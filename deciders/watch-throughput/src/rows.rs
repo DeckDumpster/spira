@@ -175,6 +175,7 @@ pub fn unlanded_rounds(batches: &[Value], now: u64) -> Vec<Unlanded> {
                 repo: b["repo"].as_str()?.to_string(),
                 batch: b["batch_id"].as_str()?.to_string(),
                 state: state.to_string(),
+                head: b["head"].as_str().unwrap_or_default().to_string(),
                 age_s: now.saturating_sub(last),
                 refusal: None,
             })

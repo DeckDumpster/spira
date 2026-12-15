@@ -63,6 +63,8 @@ use watcher_pure::iso8601::stamp;
 
 pub use watcher_pure::dependency;
 
+use crate::batcher_local::{LandAttempt, LandVerdict};
+
 pub mod rows;
 
 pub const NAME: &str = "watch.throughput";
@@ -170,6 +172,9 @@ pub struct Unlanded {
     pub repo: String,
     pub batch: String,
     pub state: String,
+    /// The head the store holds the round at.
+    #[serde(default)]
+    pub head: String,
     pub age_s: u64,
     /// The line `queue round land` refused it with, from the batcher's carry.
     #[serde(default)]
@@ -739,7 +744,7 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Verdict {
 #[serde(default)]
 struct BatcherRepo {
     blocked: BTreeMap<String, String>,
-    land_refused: BTreeMap<String, String>,
+    land_attempts: Vec<LandAttempt>,
 }
 
 #[derive(Default, Deserialize)]
@@ -765,6 +770,22 @@ fn batcher_repos(facts: Result<&Facts, &str>) -> Vec<BatcherRepo> {
                 .into_values()
         })
         .collect()
+}
+
+/// The line `u`'s head was last refused a landing with. A lost outcome says nothing either way,
+/// and a refusal of a head the round has since left says nothing of this one.
+fn land_refusal(repos: &[BatcherRepo], u: &Unlanded) -> Option<String> {
+    let last = repos
+        .iter()
+        .flat_map(|r| &r.land_attempts)
+        .filter(|a| a.batch == u.batch && a.verdict != LandVerdict::Lost)
+        .max_by_key(|a| a.at_ms)?;
+    let same_head = last.head.is_empty() || u.head.is_empty() || last.head == u.head;
+    if !(last.verdict.refused() && same_head) {
+        return None;
+    }
+    let line = last.cause.lines().rev().find(|l| !l.trim().is_empty());
+    Some(line.unwrap_or("(no stderr)").trim().to_string())
 }
 
 /// Every pool member either batcher refused, mapped to its first unlanded prerequisite.
@@ -1045,12 +1066,9 @@ impl Decider for Decide {
                     };
                 }
                 snap.blocked.extend(batcher_blocks(input.facts));
-                let refused: BTreeMap<String, String> = batcher_repos(input.facts)
-                    .into_iter()
-                    .flat_map(|r| r.land_refused)
-                    .collect();
+                let repos = batcher_repos(input.facts);
                 for u in &mut snap.unlanded {
-                    u.refusal = refused.get(&u.batch).cloned();
+                    u.refusal = land_refusal(&repos, u);
                 }
                 judged(was, &snap, now_ms, cfg)
             }

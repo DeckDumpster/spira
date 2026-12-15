@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use super::*;
+use crate::batcher_local::{LandAttempt, LandVerdict};
 
 const NOW: u64 = 10_000_000;
 
@@ -133,6 +134,7 @@ fn unlanded(age_s: u64) -> Unlanded {
         repo: "r".into(),
         batch: "bt".into(),
         state: "CERTIFIED".into(),
+        head: String::new(),
         age_s,
         refusal: None,
     }
@@ -816,7 +818,8 @@ fn blocked_by(mut r: serde_json::Value, dep: &str) -> serde_json::Value {
 }
 
 fn round(id: &str, repo: &str, state: &str, last_at: u64, greens: usize) -> serde_json::Value {
-    serde_json::json!({"batch_id": id, "repo": repo, "state": state, "last_at": last_at.to_string(),
+    serde_json::json!({"batch_id": id, "repo": repo, "state": state, "head": format!("{id}-head"),
+        "last_at": last_at.to_string(),
         "passes": (0..greens).map(|_| serde_json::json!({"verdict": "green"})).collect::<Vec<_>>()})
 }
 
@@ -905,6 +908,7 @@ fn the_counts_are_made_from_the_declared_reads_with_held_rework_and_parked_rows_
             repo: "r".into(),
             batch: "g1".into(),
             state: "GREEN".into(),
+            head: "g1-head".into(),
             age_s: 10_000 - 9700,
             refusal: None,
         }]
@@ -1112,9 +1116,19 @@ fn the_hold_releases_of_every_stalled_repos_oldest_bead_are_asked_in_turn_until_
 
 const REFUSAL: &str = "queue land-local: release abc failed to build or verify: release verify exited 1: | programs: worker-host: no answer within 5s; refused, local/main left at def";
 
-fn landing_facts(rounds: Vec<serde_json::Value>, refused: &[(&str, &str)]) -> Facts {
-    let refused: BTreeMap<&str, &str> = refused.iter().copied().collect();
-    let carry = serde_json::json!({"repos": {"spira": {"land_refused": refused}}});
+fn attempt(batch: &str, head: &str, at_ms: u64, verdict: LandVerdict) -> LandAttempt {
+    LandAttempt {
+        batch: batch.into(),
+        head: head.into(),
+        at_ms,
+        verdict,
+        cause: REFUSAL.into(),
+    }
+}
+
+/// The reads of `rounds` beside a `batcher.local` carry holding `attempts`.
+fn attempted_facts(rounds: Vec<serde_json::Value>, attempts: &[LandAttempt]) -> Facts {
+    let carry = serde_json::json!({"repos": {"spira": {"land_attempts": attempts}}});
     Facts {
         reads: reads(vec![], vec![], rounds),
         carries: BTreeMap::from([("batcher.local".to_string(), carry.to_string())]),
@@ -1138,6 +1152,17 @@ fn turned(carried: &Carry, facts: &Facts, now: u64) -> Turn {
         now * 1000,
         &cfg(),
     )
+}
+
+fn landing_facts(rounds: Vec<serde_json::Value>, refused: &[(&str, &str)]) -> Facts {
+    let attempts: Vec<LandAttempt> = refused
+        .iter()
+        .map(|(b, cause)| LandAttempt {
+            cause: cause.to_string(),
+            ..attempt(b, &format!("{b}-head"), 1, LandVerdict::Unanswered)
+        })
+        .collect();
+    attempted_facts(rounds, &attempts)
 }
 
 #[test_id(trh7yce)]
@@ -1168,6 +1193,22 @@ fn a_refusal_replaces_the_words_of_a_page_already_standing_on_the_grace() {
         now + 60,
     );
     assert!(condition(&refused.carry, "unlanded/b").is_some_and(|l| l.contains(REFUSAL)));
+}
+
+#[test_id(t4lejeb)]
+#[test]
+fn only_the_newest_known_outcome_of_the_rounds_own_head_says_it_was_refused() {
+    let now = NOW / 1000;
+    let refused = |attempts: &[LandAttempt]| {
+        let rounds = vec![round("b", "spira", "GREEN", now - 10, 1)];
+        let v = turned(&Carry::default(), &attempted_facts(rounds, attempts), now);
+        condition(&v.carry, "unlanded/b").is_some()
+    };
+    let ours = |at, verdict| attempt("b", "b-head", at, verdict);
+    assert!(refused(&[ours(1, LandVerdict::Refused)]));
+    assert!(refused(&[ours(1, LandVerdict::ReleaseRefused), ours(2, LandVerdict::Lost)]));
+    assert!(!refused(&[ours(1, LandVerdict::Refused), ours(2, LandVerdict::BaseMoved)]));
+    assert!(!refused(&[attempt("b", "an-earlier-head", 1, LandVerdict::Refused)]));
 }
 
 #[test_id(tp6p7aa)]
