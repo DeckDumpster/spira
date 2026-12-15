@@ -112,7 +112,7 @@ while read -r uid address metric threshold; do
     if [ "$uid" = "${STUB_LOST:-}" ] && { [ -n "${STUB_LOST_ALWAYS:-}" ] || ! [ -e "$STUB_DRILL/lost-$uid" ]; }; then
         : > "$STUB_DRILL/lost-$uid"
         echo "stand-in: the connection for /$path was reset" >> "$STUB_DRILL/$store.heard"
-        echo 'logger=ngalert.notifier.alertmanager org=1 level=error component=dispatcher msg="Notify for alerts failed" num_alerts=1 err="spira-ping/webhook[0]: notify retry canceled due to unrecoverable error after 1 attempts: Post \"<redacted>\": read tcp 127.0.0.1:41000->127.0.0.1:9999: read: connection reset by peer"' >> "$STUB_LOGS"
+        echo 'logger=ngalert.notifier.alertmanager org=1 level=error component=dispatcher msg="Notify for alerts failed" num_alerts=1 err="spira-ping/webhook[0]: notify retry canceled due to unrecoverable error after 1 attempts: Post \"<redacted>\": read tcp 127.0.0.1:41000->127.0.0.1:9999: read: connection reset by peer"' >> "$STUB_DRILL/${store%-v*}-g${store##*-v}.log"
         continue
     fi
     printf '/%s {"alerts":[{"status":"firing","labels":{"alertname":"%s"},"generatorURL":"http://g/alerting/grafana/%s/view?orgId=1"}]}\n' \
@@ -204,7 +204,7 @@ logs)
         : > "$STUB_READING.sent"; exec 9>"$STUB_READING"; echo "$$" >&9
     fi
     if [ -n "$follow" ] && [ "$(cat "$state/$last")" = running ]; then exec tail -n +1 -f "$STUB_LOGS"; fi
-    cat "$STUB_LOGS" ;;
+    cat "$STUB_LOGS" "$STUB_DRILL/$last.log" 2>/dev/null ;;
 inspect) for last; do :; done; [ -f "$state/$last" ] || exit 1; [ "$(cat "$state/$last")" = running ] && echo true || echo false ;;
 rm) for last; do :; done; [ -f "$state/$last" ] || exit 1; unlink "$state/$last"; echo "$last" ;;
 ps) f=""; for a; do case "$a" in name=*) f="${a#name=}"; f="${f#^}" ;; esac; done; for n in "$state"/*; do [ -e "$n" ] || continue; case "$(basename "$n")" in "$f"*) basename "$n" ;; esac; done ;;
@@ -1901,6 +1901,36 @@ fn a_post_the_stand_in_lost_is_heard_again_on_a_fresh_stack_and_the_rule_passes(
         .filter(|c| c.contains(" run -d --name spira-alert-drill-") && c.contains("--network none"))
         .count();
     assert_eq!(stores, 2, "{:?}", rig.calls());
+    rig.assert_nothing_left();
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tiv7qtl)]
+#[test]
+fn a_silent_rule_beside_one_whose_post_the_stand_in_lost_is_still_red_by_name() {
+    let mut rig = drill_rig(Backend::Podman);
+    amend(
+        &rig,
+        "spira/metrics/alert-drills/spira-concierge-reading.toml",
+        "spira_sub_acking_reader{subscriber=\"concierge\"}', value = 1,",
+        "spira_sub_acking_reader{subscriber=\"concierge\"}', value = 0,",
+    );
+    rig.set("STUB_LOST", "spira-alert-path-alive");
+    rig.commit(&format!("{ALERTING}/outside-monitor.yaml"));
+    let (rc, out) = rig.grafana(&["--base", "HEAD~1", "--drill-timeout", "5"]);
+    assert_eq!(rc, 1, "{out}");
+    assert!(
+        out.contains("red: spira-concierge-reading: did not fire within 5s")
+            && !out.contains("could not run"),
+        "{out}"
+    );
+    let line = drilled(&out);
+    assert!(
+        line.starts_with("fence: alert-drill checked 2 rules: spira-alert-path-alive ")
+            && !line.contains("spira-alert-path-alive red")
+            && line.ends_with(", spira-concierge-reading red"),
+        "{line}"
+    );
     rig.assert_nothing_left();
 }
 

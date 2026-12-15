@@ -21,6 +21,8 @@ const EVERY_RULE: [&str; 2] = ["spira/grafana-load.sh", "gate/src/alert_drill.rs
 const EVALUATION_SECS: u64 = 10;
 const RECEIVER_PORT: u16 = 9999;
 const AT_ONCE: usize = 6;
+/// What the stand-in writes, ahead of anything else, when it could not take a post whole.
+const FAULT: &str = "stand-in:";
 const PROBES: u32 = 30;
 /// A loaded host can be slow to tear a container down, and a leaked one is worse.
 const REMOVE_SECS: u64 = 90;
@@ -35,13 +37,17 @@ const STORE: &str = "http://127.0.0.1:8428/api/v1/import/prometheus";
 /// by every connection, so a line longer than one write is written under a lock.
 pub const RECEIVE: &str = r#"#!/bin/sh
 read -r method path rest
+[ -n "$path" ] || { echo "stand-in: unreadable request line from the client" >&2; exit 1; }
 len=0
 while IFS= read -r header; do
     header=${header%?}
     [ -n "$header" ] || break
     case "$header" in [Cc]ontent-[Ll]ength:*) len=$((${header#*:} + 0)) ;; esac
 done
-body=$(head -c "$len" | tr -d '\n')
+head -c "$len" > "$0.$$.in"
+[ "$(wc -c < "$0.$$.in")" -eq "$len" ] || echo "stand-in: short body for $path: not $len bytes" >&2
+body=$(tr -d '\n' < "$0.$$.in")
+rm "$0.$$.in"
 printf '%s %s\n' "$path" "$body" > "$0.$$"
 flock "$0.lock" cat "$0.$$" >&2
 rm "$0.$$"
@@ -1010,7 +1016,7 @@ fn drill_stack(
             .recv_timeout(left.min(Duration::from_millis(200)))
         {
             Ok(line) if line.starts_with(PROBE) => {}
-            Ok(line) if !line.starts_with('/') => receiver_errors.push(line),
+            Ok(line) if line.starts_with(FAULT) => receiver_errors.push(line),
             Ok(line) => {
                 let after = started.elapsed().as_secs();
                 let before = waiting.len();
@@ -1230,10 +1236,17 @@ fn drill_all(args: &Args, stage: &Stage, stacks: &[Stack]) -> Vec<(String, Outco
                     rules: lost,
                 };
                 let mut second = Vec::new();
-                let _ = drill_stack(args, stage, stacks.len() + index, &again, &mut second);
+                let ran = drill_stack(args, stage, stacks.len() + index, &again, &mut second);
                 for (uid, outcome) in second {
                     if let Some(first) = results.iter_mut().find(|(u, _)| *u == uid) {
                         first.1 = outcome;
+                    }
+                }
+                if let Err(why) = ran {
+                    for (_, outcome) in results.iter_mut() {
+                        if let Outcome::ReceiverFailed(first) = outcome {
+                            *first = format!("{first}\nthe second run on a fresh stack: {why}");
+                        }
                     }
                 }
             }
