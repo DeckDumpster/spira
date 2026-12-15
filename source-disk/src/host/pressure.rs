@@ -229,6 +229,7 @@ pub fn read(env: &Env, input: &str) -> Result<String, String> {
         tmp_floor_mib,
     };
     super::rounds::push_undriven(env);
+    super::batch_waits::push_for(env);
     super::said(FACT, &seen)
 }
 

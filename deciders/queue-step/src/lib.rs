@@ -511,7 +511,7 @@ pub struct Driven {
 }
 
 /// An outside wait as the carry holds it; `since_ms` stays while the rest of it holds.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Waiting {
     pub on: String,
     pub id: String,
