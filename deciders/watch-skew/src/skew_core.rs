@@ -6,7 +6,6 @@ pub const EXIT_OK: i32 = 0;
 pub const EXIT_FINDING: i32 = 1;
 pub const EXIT_CANNOT_CHECK: i32 = 3;
 
-/// A config that cannot resolve is "could not check", never a verdict from empty data.
 /// The registered key naming whether the Home repository ships the Spira runtime.
 pub const SHIPS_RELEASE_KEY: &str = "SPIRA_HOME_REPO_SHIPS_RELEASE";
 
@@ -20,6 +19,7 @@ pub fn ships_release(w: &dyn World) -> Result<bool, String> {
     }
 }
 
+/// A config that cannot resolve is "could not check", never a verdict from empty data.
 pub fn init_verdict(config_resolved: bool) -> Option<i32> {
     (!config_resolved).then_some(EXIT_CANNOT_CHECK)
 }

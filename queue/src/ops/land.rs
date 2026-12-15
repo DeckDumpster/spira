@@ -211,6 +211,18 @@ pub fn tree_bins(
     Err(format!("no release has {head}'s tree {tree}{unusable}"))
 }
 
+/// Refuses, naming the key, a landing verb of the Home repository whose registry lacks `SPIRA_HOME_REPO_SHIPS_RELEASE`.
+pub(super) fn refuses_unregistered_ships_key(w: &World, label: &str, c: &super::Ctx) -> bool {
+    if c.r.name != c.s.home_repo || c.s.home_ships_release.is_some() {
+        return false;
+    }
+    w.err(format!(
+        "queue {label}: {} is not a registered config key — refusing, nothing changed",
+        spira_config::process::HOME_REPO_SHIPS_RELEASE_KEY
+    ));
+    true
+}
+
 /// True when landing `repo` publishes a release: it is the Home repository, which ships the runtime, and a release is in force.
 pub fn ships_release(s: &crate::ports::Settings, repo: &str) -> bool {
     repo == s.home_repo
@@ -611,11 +623,7 @@ pub fn land_local_deferring(
         return rc(FAIL);
     };
     let name = c.r.name.clone();
-    if name == c.s.home_repo && c.s.home_ships_release.is_none() {
-        w.err(format!(
-            "queue land-local: {} is not a registered config key — refusing, nothing changed",
-            spira_config::process::HOME_REPO_SHIPS_RELEASE_KEY
-        ));
+    if refuses_unregistered_ships_key(w, "land-local", &c) {
         return rc(FAIL);
     }
     if c.r.mode != LandMode::QueueLocal {
