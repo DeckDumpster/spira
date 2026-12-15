@@ -211,7 +211,7 @@ fn an_observe_with_two_and_with_three_unreachable_running_attempts_answers_and_l
 #[test]
 fn an_observe_with_an_unreachable_cancelling_attempt_answers_and_the_attempt_stays_cancelling() {
     let rig = rig();
-    rig.flag("fail-stop");
+    rig.flag("hang-stop");
     let ids = hung_attempts(&rig, &SLOTS[..1], "CANCELLING");
     let effects = wall_effects(&rig);
     observe(&effects).expect("the observe answers inside its deadline");

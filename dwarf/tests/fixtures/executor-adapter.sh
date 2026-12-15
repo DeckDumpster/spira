@@ -8,7 +8,8 @@
 # `ended:<attempt>` (ended for that attempt only), `fail`, `twice`, `silent` or `hang` (no
 # answer until the caller's cut); a file
 # `without-status` makes the verb unknown. A file `fail-stop` makes `stop` exit non-zero; each
-# `stop` appends the attempt its request names to `stops`.
+# `stop` appends the attempt its request names to `stops`; a file `hang-stop` makes `stop` give
+# no answer until the caller's cut.
 verb=$1
 req=$2
 here=$(cd "$(dirname "$0")" && pwd)
@@ -104,6 +105,7 @@ status)
     ;;
 stop)
     echo "$(f .attempt)" >> "$here/stops"
+    [ -e "$here/hang-stop" ] && sleep 600
     if [ -e "$here/fail-stop" ]; then
         echo "worker unreachable" >&2
         exit 3
