@@ -217,7 +217,11 @@ jobs:
           TESTED_SHA: ${{ github.sha }}
         run: |
           set -uo pipefail
-          _newest="$(git tag -l 'spira-*' | bash spira/release-order.sh latest)"
+          _published="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --json tagName,isDraft --jq '.[] | select(.isDraft | not) | .tagName')" || {
+            printf 'cut: could not list the published releases\n' >&2
+            exit 1
+          }
+          _newest="$(printf '%s\n' "$_published" | bash spira/release-order.sh latest)"
           if [ -n "$_newest" ] && [ "$(git rev-parse "${_newest}^{commit}")" = "$TESTED_SHA" ]; then
             printf 'cut skipped: %s is already the newest published release (%s)\n' "$TESTED_SHA" "$_newest" | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0

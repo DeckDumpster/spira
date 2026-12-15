@@ -11,12 +11,11 @@
 # unit and the revert unit: to roll back, deploy the previous tag.
 #
 # NAMING. The home repository's tags are spira-<series>.N (series SPIRA_RELEASE_SERIES,
-# default 0.1; bumped by hand). N is one more than the larger of the number of releases on
-# the forge (drafts included) and the highest N seen, so it never repeats or goes back; the
-# cut refuses when the forge list cannot be read. A tag with an acceptance run counts as
-# seen even once retracted. Other repositories keep
-# spira-release-<reponame>-<YYYYMMDDTHHMMSSZ>. Old tags are never rewritten; release-order.sh
-# orders both forms.
+# default 0.1; bumped by hand). N is one more than the highest N of any PUBLISHED release: a
+# number is taken when its release is published, so a tag with no published release, a draft
+# and a failed cut's run count for nothing. The cut refuses when the forge's releases cannot
+# be read. Other repositories keep spira-release-<reponame>-<YYYYMMDDTHHMMSSZ>. Old tags are
+# never rewritten; release-order.sh orders both forms.
 #
 # THE BASE REF comes from spira_landref, never assumed to be 'main' — three
 # of seven repositories here use 'master'.
@@ -28,6 +27,14 @@
 #
 #           --at <sha>   Tag that commit, which must be on the base branch, instead of its
 #                        HEAD.
+#
+#           --plan       Create nothing: print tag=<the candidate> and prev=<the previous
+#                        published release> and exit. The candidate is only a name until its
+#                        release is published.
+#
+#           --rehearsal  With --plan: the commit need not be on the base branch.
+#
+#           --tag <t>    Create the tag only when the number now computed is <t>.
 #
 #           --dispatch   Ask for a release instead of cutting one locally: fires
 #                        gate.yml's workflow_dispatch with cut=true. gate.yml's
@@ -62,7 +69,7 @@ gh_refusal() {
 do_cut() {
     # First positional arg is the repo name or path (optional); remaining are flags.
     local arg="${1:-}"; shift 2>/dev/null || true
-    local pr="" branches="" dispatch="" at=""
+    local pr="" branches="" dispatch="" at="" plan="" rehearsal="" want_tag=""
     while [ $# -gt 0 ]; do
         case "$1" in
             --pr)         pr="${2:-}"; shift 2 ;;
@@ -72,6 +79,10 @@ do_cut() {
             --at)         at="${2:-}"; shift 2 ;;
             --at=*)       at="${1#--at=}"; shift ;;
             --dispatch)   dispatch=1; shift ;;
+            --plan)       plan=1; shift ;;
+            --rehearsal)  rehearsal=1; shift ;;
+            --tag)        want_tag="${2:-}"; shift 2 ;;
+            --tag=*)      want_tag="${1#--tag=}"; shift ;;
             *) printf 'release: unknown argument: %s\n' "$1" >&2; exit 2 ;;
         esac
     done
@@ -109,7 +120,7 @@ do_cut() {
             printf 'release: --at %s is not a commit in %s\n' "$at" "$repo" >&2
             exit 1
         }
-        git -C "$repo" merge-base --is-ancestor "$tip" "$base" || {
+        [ -n "$rehearsal" ] || git -C "$repo" merge-base --is-ancestor "$tip" "$base" || {
             printf 'release: --at %s is not on %s\n' "$at" "$base" >&2
             exit 1
         }
@@ -131,12 +142,23 @@ do_cut() {
         return
     fi
 
-    # Find the most recent release tag for this repository (if any).
+    # Find the most recent release for this repository (if any). A versioned release counts
+    # once it is published: a tag the forge holds no published release for is neither the
+    # previous release nor a taken number.
     local tag_prefix="spira-release-${name}-"
-    local versioned="" prev_tag
+    local versioned="" prev_tag="" published="" next=""
     [ "$name" = "$(spira_home_repo)" ] && versioned=1
     if [ -n "$versioned" ]; then
-        prev_tag="$(git -C "$repo" tag -l 'spira-*' | bash "$HERE/release-order.sh" latest)"
+        local deadline="${GH_TIMEOUT:-5}" rc err
+        err="$(mktemp)"
+        published="$(cd "$repo" && GH_TIMEOUT="$deadline" ghq release list --limit 1000 --json tagName,isDraft --jq '.[] | select(.isDraft | not) | .tagName' 2>"$err")" || {
+            rc=$?
+            gh_refusal "$rc" "$deadline" "$err" 'cannot list the forge releases'
+            exit 1
+        }
+        rm -f "$err"
+        prev_tag="$(printf '%s\n' "$published" | bash "$HERE/release-order.sh" latest)"
+        next="$(printf '%s\n' "$published" | bash "$HERE/release-order.sh" next)"
     else
         prev_tag="$(git -C "$repo" tag -l "${tag_prefix}*" | sort | tail -1)"
     fi
@@ -176,29 +198,21 @@ do_cut() {
     local tagname="${tag_prefix}${ts}"
     local n=1
     if [ -n "$versioned" ]; then
-        local deadline="${GH_TIMEOUT:-5}" listed ran err rc
-        err="$(mktemp)"
-        listed="$(cd "$repo" && GH_TIMEOUT="$deadline" ghq release list --limit 1000 --json tagName --jq '.[].tagName' 2>"$err")" || {
-            rc=$?
-            gh_refusal "$rc" "$deadline" "$err" 'cannot list the forge releases'
-            exit 1
-        }
-        ran="$(cd "$repo" && GH_TIMEOUT="$deadline" ghq run list --workflow acceptance.yml --event push --limit 1000 --json headBranch --jq '.[].headBranch' 2>"$err")" || {
-            rc=$?
-            gh_refusal "$rc" "$deadline" "$err" 'cannot list the acceptance runs'
-            exit 1
-        }
-        rm -f "$err"
-        local next
-        next="$(printf '%s\n' "$listed" | bash "$HERE/release-order.sh" next \
-            <({ git -C "$repo" tag -l 'spira-*'; printf '%s\n' "$ran"; }))"
         tagname="spira-${SPIRA_RELEASE_SERIES:-0.1}.${next}"
+        if [ -n "$plan" ]; then
+            printf 'tag=%s\nprev=%s\n' "$tagname" "$prev_tag"
+            return
+        fi
+        if [ -n "$want_tag" ] && [ "$want_tag" != "$tagname" ]; then
+            printf 'release: the next number is %s, not %s — refusing to publish under another\n' "$tagname" "$want_tag" >&2
+            exit 1
+        fi
+    else
+        while git -C "$repo" rev-parse --verify "refs/tags/$tagname" >/dev/null 2>&1; do
+            n=$((n + 1))
+            tagname="${tag_prefix}${ts}-${n}"
+        done
     fi
-    while git -C "$repo" rev-parse --verify "refs/tags/$tagname" >/dev/null 2>&1; do
-        [ -z "$versioned" ] || { printf 'release: %s already exists\n' "$tagname" >&2; exit 1; }
-        n=$((n + 1))
-        tagname="${tag_prefix}${ts}-${n}"
-    done
 
     # Build the tag message. PR and branch lines let show reconstruct the batch.
     # Bead lines may be absent for workflow or docs commits.
@@ -220,7 +234,7 @@ do_cut() {
                 printf 'bead: %s\n' "$id"
             done
         fi
-    } | git -C "$repo" tag -a "$tagname" "$sha" -F - || {
+    } | git -C "$repo" tag -a -f "$tagname" "$sha" -F - >&2 || {
         printf 'release: could not create tag %s\n' "$tagname" >&2
         exit 1
     }
@@ -304,7 +318,7 @@ CMD="${1:-}"; shift 2>/dev/null || true
 case "$CMD" in
     cut)  do_cut "$@" ;;
     show) do_show "$@" ;;
-    -h|--help) sed -n '2,34p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,/^set /p' "$0" | sed '$d'; exit 0 ;;
     *)
         printf 'usage: release.sh cut [<name-or-path>] [--dispatch]\n' >&2
         printf '       release.sh show <tag>\n' >&2

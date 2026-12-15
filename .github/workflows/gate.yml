@@ -87,7 +87,7 @@ on:
         required: false
         default: ''
       cut:
-        description: 'Cut a release from this ref (must already hold a green gate check)'
+        description: 'Cut a release from this ref: on main it must already hold a green gate check; from any other ref it is a rehearsal that publishes nothing'
         type: boolean
         required: false
         default: false
@@ -117,11 +117,15 @@ on:
 # merged PR's ref is the base branch, which would put the closed run in the group of a
 # workflow_dispatch on main and cancel a release cut (sp-i09tf9).
 #
+# A release cut on main takes the group release-cut: one cut at a time between choosing its
+# number and publishing it. A cut that arrives while another runs waits and never cancels it; a newer
+# arrival replaces a waiting one, which had chosen no number.
+#
 # merge_group behaves like push: each entry has a unique SHA, so keying on the SHA
 # prevents cancellation between distinct queue entries. A re-run of the same entry
 # would share a group and cancel the old run, which is wanted.
 concurrency:
-  group: gate-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || (github.event_name == 'push' || github.event_name == 'merge_group') && github.sha || github.ref }}
+  group: gate-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || (github.event_name == 'push' || github.event_name == 'merge_group') && github.sha || github.event_name == 'workflow_dispatch' && inputs.cut && github.ref == 'refs/heads/main' && 'release-cut' || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -751,23 +755,35 @@ jobs:
           consumer-result:    ${{ needs.suites.result }}
 
   # ---------------------------------------------------------------------------
-  # Cut the release unit. A release is asked for, not merged into existence: only
-  # an explicit workflow_dispatch naming cut: true against main reaches this job.
-  # A push to main runs the gate and nothing that tags.
+  # THE RELEASE CUT. A release is asked for, not merged into existence: only an explicit
+  # workflow_dispatch naming cut: true reaches these jobs, and a push to main runs the gate
+  # and nothing that releases.
   #
-  # ON A HOSTED RUNNER, not the provisioned one: this needs git and release.sh and
-  # nothing else, and holding a machine open for it would keep a virtual machine
-  # alive through a job that does no work on it.
+  # A RELEASE NUMBER IS TAKEN ONLY BY A RELEASE THAT EXISTS. The order is
+  #   cut      choose the candidate number (a name; nothing is made on the forge)
+  #   release  build the tarball for that name, check it, name the Testenv fixture
+  #   acceptance  `release smoke` of that tarball on a freshly provisioned machine
+  #   publish  only now make the tag and the published release, with that same file
+  # A failure or cancellation anywhere leaves nothing under the number, and `retract`
+  # removes whatever publish made before it stopped. The whole run is one concurrency group
+  # on main (above), so no other cut chooses a number between this one's choice and its
+  # publication.
+  #
+  # ON A BRANCH THE SAME JOBS RUN AS A REHEARSAL: `rehearse` prints what would be published
+  # and writes nothing. Every job that writes to the forge is conditioned on main.
+  #
+  # ON A HOSTED RUNNER, not the provisioned one: cut and publish need git and release.sh and
+  # nothing else.
   # ---------------------------------------------------------------------------
   cut:
     needs: gate
     # EXPLICIT STATUS FUNCTION (sp-7k4qh). A bare condition gets an implicit success() that
     # spans every ancestor, and a cut dispatch selects no suites and skips build/provision/
-    # suites, so a bare `if` here would skip every cut just as a bare push-triggered one did.
-    if: ${{ !cancelled() && needs.gate.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.cut == true && github.ref == 'refs/heads/main' }}
+    # suites, so a bare `if` here would skip every cut.
+    if: ${{ !cancelled() && needs.gate.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.cut == true }}
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
       checks: read
       pull-requests: read
       # The Assert gate check step below looks up the queue PR's own gate run
@@ -775,8 +791,11 @@ jobs:
       # a different scope than checks:read above.
       actions: read
     outputs:
-      tag:      ${{ steps.cut.outputs.tag }}
-      prev-tag: ${{ steps.cut.outputs.prev-tag }}
+      version:  ${{ steps.plan.outputs.version }}
+      prev-tag: ${{ steps.plan.outputs.prev-tag }}
+      sha:      ${{ steps.plan.outputs.sha }}
+      pr:       ${{ steps.plan.outputs.pr }}
+      branch:   ${{ steps.plan.outputs.branch }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -792,6 +811,9 @@ jobs:
         run: bash spira/ci-config.sh "$GITHUB_WORKSPACE"
 
       - name: Assert gate check
+        # Only a cut on main asserts a green gate and may write; a branch rehearsal asks for
+        # neither and publishes nothing.
+        if: ${{ github.ref == 'refs/heads/main' }}
         # Assert a green gate check on this SHA, and that it belongs to a queue
         # batch PR (spira/queue/*) or publish PR (spira/publish/*) whose OWN gate run tested a non-empty suite
         # list. A cut dispatch selects no suites of its own (above), so the
@@ -867,21 +889,6 @@ jobs:
           }
           printf 'cut: %s suite results found in queue PR run %s\n' "$_count" "$_run_id"
 
-      - name: Mint App token for tag push
-        # An App installation token is not subject to GitHub's anti-recursion rule,
-        # so a tag pushed with it fires acceptance.yml's push trigger directly.
-        # GITHUB_TOKEN-pushed tags are silently swallowed by that rule (sp-db8sw).
-        id: app-tok
-        env:
-          SPIRA_GH_APP_PRIVATE_KEY: ${{ secrets.SPIRA_GH_APP_PRIVATE_KEY }}
-          SPIRA_GH_APP_ID: ${{ vars.SPIRA_GH_APP_ID }}
-          SPIRA_GH_APP_INSTALLATION_ID: ${{ vars.SPIRA_GH_APP_INSTALLATION_ID }}
-        run: |
-          set -uo pipefail
-          tok="$(bash spira/app-token.sh)"
-          printf '::add-mask::%s\n' "$tok"
-          printf 'token=%s\n' "$tok" >> "$GITHUB_OUTPUT"
-
       - name: Build spira-config for release.sh
         # release.sh sources lib.sh, which resolves configuration through the Rust
         # spira-config binary; a hosted runner has none, and without it the cut died
@@ -894,104 +901,237 @@ jobs:
           cargo build --release --locked -p spira-config
           printf '%s\n' "$GITHUB_WORKSPACE/target/release" >> "$GITHUB_PATH"
 
-      - name: Cut release tag
-        id: cut
+      - name: Choose the candidate release number
+        id: plan
         env:
           SPIRA_TOML: ${{ runner.temp }}/ci-config.toml
-          GH_TOKEN: ${{ steps.app-tok.outputs.token }}
-          # A RELEASE TAG IS ANNOTATED, AND AN ANNOTATED TAG NEEDS AN IDENTITY. A
-          # hosted runner has no git identity configured, so `git tag -a` fails
-          # with "Committer identity unknown" and the cut dies after the tag name
-          # has already been computed. The domain is the harness's own synthetic
-          # one, the same shape dwarves commit under: this tag was made by a machine
-          # and should say so rather than borrow a person's address.
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GIT_AUTHOR_NAME: Spira Gate
           GIT_AUTHOR_EMAIL: gate@spira.local
           GIT_COMMITTER_NAME: Spira Gate
           GIT_COMMITTER_EMAIL: gate@spira.local
-        # release.sh exits 0 WITHOUT tagging when no commits landed since the last
-        # tag (the land ref did not move). That is the common case on a docs or
-        # workflow commit that touches only the workflow itself, and it is success,
-        # not failure — so an empty tag output is normal and the publish job skips.
+        # release.sh exits 0 WITHOUT a candidate when no commits landed since the last
+        # release. That is the common case on a docs or workflow commit that touches only
+        # the workflow itself, and it is success, not failure: the later jobs skip on an
+        # empty version.
         #
-        # THE CHECKOUT PATH IS PASSED EXPLICITLY. With no argument release.sh asks
-        # the repo-map to resolve the home repository to a checkout, and the
-        # repo-map describes an operator's own machine — in CI it resolves
-        # nothing and the cut refuses.
-        #
-        # PR AND BRANCHES come from the queue PR that merged this SHA. On a
-        # fast-forward merge the PR's head SHA is the SHA now on main, so the
-        # commits/pulls API returns the queue PR directly.
+        # THE CHECKOUT PATH IS PASSED EXPLICITLY. With no argument release.sh asks the
+        # repo-map to resolve the home repository to a checkout, and the repo-map describes
+        # an operator's own machine — in CI it resolves nothing and the cut refuses.
         run: |
           set -uo pipefail
-          _pr="$(gh api \
-            "repos/$GITHUB_REPOSITORY/commits/${{ inputs.sha || github.sha }}/pulls" \
-            --jq '.[0].number // ""' 2>/dev/null || true)"
-          _branch="$(gh api \
-            "repos/$GITHUB_REPOSITORY/commits/${{ inputs.sha || github.sha }}/pulls" \
-            --jq '.[0].head.ref // ""' 2>/dev/null || true)"
-          _prev="$(git tag -l 'spira-*' | bash spira/release-order.sh latest || true)"
+          sha="$(git rev-parse HEAD)"
           _args=""
-          [ -n "${_pr:-}" ]     && _args="$_args --pr $_pr"
-          [ -n "${_branch:-}" ] && _args="$_args --branches $_branch"
-          tag="$(bash spira/release.sh cut "$GITHUB_WORKSPACE" --at "${{ inputs.sha || github.sha }}" $_args)" || {
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            _args="--rehearsal"
+          fi
+          plan="$(bash spira/release.sh cut "$GITHUB_WORKSPACE" --at "$sha" --plan $_args)" || {
             printf 'cut: release.sh refused\n' >&2; exit 1; }
-          if [ -z "$tag" ]; then
-            printf 'cut: land ref did not move since last tag — nothing to tag\n'
-            printf 'tag=\n' >> "$GITHUB_OUTPUT"
-            printf 'prev-tag=\n' >> "$GITHUB_OUTPUT"
+          version="$(printf '%s\n' "$plan" | sed -n 's/^tag=//p')"
+          prev="$(printf '%s\n' "$plan" | sed -n 's/^prev=//p')"
+          if [ -z "$version" ]; then
+            printf 'cut: land ref did not move since the last release — nothing to release\n'
+            printf 'version=\nprev-tag=\nsha=\n' >> "$GITHUB_OUTPUT"
             printf '::notice title=spira-release::{"idle":"nothing landed since the last tag"}\n'
             exit 0
           fi
-          printf 'cut: %s (prev: %s)\n' "$tag" "${_prev:-none}"
-          # git ignores GH_TOKEN — it authenticates with whatever credential
-          # actions/checkout persisted, which is GITHUB_TOKEN. A bare `git push`
-          # here would push the tag with GITHUB_TOKEN and GitHub's anti-recursion
-          # rule would swallow it silently, so the App token must be handed to
-          # git explicitly via a credential helper (sp-db8sw, sp-njr3s).
-          # set -uo pipefail has no -e: a failed push here would otherwise be
-          # swallowed and the job would report the tag as pushed when it was
-          # not, letting publish mint the tag at whatever main's head is when
-          # it runs instead of the commit that was built (sp-j7t1e).
-          git -c http.https://github.com/.extraheader= \
-              -c credential.helper= \
-              -c credential.helper='!f(){ echo username=x-access-token; echo "password=$GH_TOKEN"; }; f' \
-              push origin "refs/tags/$tag" || {
-            printf 'cut: failed to push tag %s to origin — refusing to publish\n' "$tag" >&2
-            exit 1
-          }
-          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
-          printf 'prev-tag=%s\n' "${_prev:-}" >> "$GITHUB_OUTPUT"
-          printf '::notice title=spira-release::{"version":"%s","done":"drafted"}\n' "$tag"
+          printf 'cut: candidate %s at %s (prev: %s)\n' "$version" "$sha" "${prev:-none}"
+          # PR AND BRANCH come from the queue PR that merged this SHA: on a fast-forward merge the
+          # PR's head is the SHA now on main. The publish job's token reads no pull requests.
+          _pr="$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/pulls" --jq '.[0].number // ""' 2>/dev/null || true)"
+          _branch="$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/pulls" --jq '.[0].head.ref // ""' 2>/dev/null || true)"
+          printf 'version=%s\nprev-tag=%s\nsha=%s\npr=%s\nbranch=%s\n' "$version" "$prev" "$sha" "$_pr" "$_branch" >> "$GITHUB_OUTPUT"
+          printf '::notice title=spira-release::{"version":"%s"}\n' "$version"
 
   # ---------------------------------------------------------------------------
-  # Publish. The only path to a release: release.yml has no push trigger, so the
-  # App-token tag push from cut does not build a second one.
+  # Build and check the candidate's tarball. Nothing is made on the forge.
   # ---------------------------------------------------------------------------
-  publish:
+  release:
     needs: cut
-    if: ${{ !cancelled() && needs.cut.result == 'success' && needs.cut.outputs.tag != '' }}
+    if: ${{ !cancelled() && needs.cut.result == 'success' && needs.cut.outputs.version != '' }}
     uses: ./.github/workflows/release.yml
     permissions:
-      contents: write
+      contents: read
     with:
-      tag: ${{ needs.cut.outputs.tag }}
+      version: ${{ needs.cut.outputs.version }}
+      sha: ${{ needs.cut.outputs.sha }}
 
   # ---------------------------------------------------------------------------
-  # Retract the tag when publish fails. A tag with no release is invisible
-  # absence to a consumer; it must not outlive a failed publish.
+  # `release smoke` of that tarball on a freshly provisioned machine. A rehearsal runs it
+  # too: the same jobs execute on any ref.
   # ---------------------------------------------------------------------------
-  retract-tag:
+  acceptance:
+    needs: [cut, release]
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
+    uses: ./.github/workflows/acceptance.yml
+    secrets: inherit
+    permissions:
+      contents: write
+      id-token: write
+    with:
+      version: ${{ needs.cut.outputs.version }}
+      sha: ${{ needs.cut.outputs.sha }}
+      artifact: release-tarball-${{ needs.cut.outputs.version }}
+
+  # ---------------------------------------------------------------------------
+  # A rehearsal from a branch ends here: it says what it would publish and writes nothing,
+  # so it can make no tag, release, draft or note and spends no number.
+  # ---------------------------------------------------------------------------
+  rehearse:
+    needs: [cut, release, acceptance]
+    if: ${{ !cancelled() && github.ref != 'refs/heads/main' && needs.acceptance.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Say what a release would publish
+        env:
+          VERSION: ${{ needs.cut.outputs.version }}
+          SHA: ${{ needs.cut.outputs.sha }}
+          ASSET: ${{ needs.release.outputs.tarball }}
+        run: |
+          printf 'rehearsal: would publish %s at commit %s with asset %s — nothing was written\n' "$VERSION" "$SHA" "$ASSET" | tee -a "$GITHUB_STEP_SUMMARY"
+          printf '::notice title=spira-release::{"version":"%s","idle":"a rehearsal publishes nothing"}\n' "$VERSION"
+
+  # ---------------------------------------------------------------------------
+  # Publish: the only job that makes the tag and the release, and only on main, after
+  # acceptance passed on the tarball it attaches. That file is downloaded, never rebuilt.
+  # ---------------------------------------------------------------------------
+  publish:
+    needs: [cut, release, acceptance]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.release.result == 'success' && needs.acceptance.result == 'success' && needs.cut.outputs.version != '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.cut.outputs.version }}
+      SHA: ${{ needs.cut.outputs.sha }}
+      PR: ${{ needs.cut.outputs.pr }}
+      BRANCH: ${{ needs.cut.outputs.branch }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # A RELEASE TAG IS ANNOTATED, AND AN ANNOTATED TAG NEEDS AN IDENTITY. The domain is
+      # the harness's own synthetic one: this tag was made by a machine and should say so.
+      GIT_AUTHOR_NAME: Spira Gate
+      GIT_AUTHOR_EMAIL: gate@spira.local
+      GIT_COMMITTER_NAME: Spira Gate
+      GIT_COMMITTER_EMAIL: gate@spira.local
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.cut.outputs.sha }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Resolvable config for the release binaries
+        run: bash spira/ci-config.sh "$GITHUB_WORKSPACE"
+
+      - name: Build spira-config for release.sh
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p spira-config
+          printf '%s\n' "$GITHUB_WORKSPACE/target/release" >> "$GITHUB_PATH"
+
+      - name: Fetch the tested tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: release-tarball-${{ needs.cut.outputs.version }}
+          path: ${{ runner.temp }}/tested
+
+      - name: Verify the tarball is the tested commit's
+        # Refuse to publish when the tarball's MANIFEST names another commit than the one the
+        # tag is to point at: the tag must name the tree acceptance tested.
+        run: |
+          set -uo pipefail
+          _manifest="$(tar -xzOf "$RUNNER_TEMP"/tested/*.tar.gz --wildcards '*/MANIFEST' 2>/dev/null | sed -n 's/^commit //p')"
+          [ -n "$_manifest" ] || {
+            printf 'publish: refusing %s — no commit line in the tarball MANIFEST\n' "$VERSION" >&2; exit 1; }
+          [ "$_manifest" = "$SHA" ] || {
+            printf 'publish: refusing %s — the tag would point at %s but the tarball MANIFEST records %s\n' \
+              "$VERSION" "$SHA" "$_manifest" >&2
+            exit 1
+          }
+
+      - name: Make the numbered tag
+        # --tag refuses when the number is no longer the next one. The leftover of an earlier
+        # failed cut under this number is removed before the push: this run holds the cut lock
+        # and release.sh just found no published release under it.
+        env:
+          SPIRA_TOML: ${{ runner.temp }}/ci-config.toml
+        run: |
+          set -uo pipefail
+          _args=""
+          [ -n "$PR" ]     && _args="$_args --pr $PR"
+          [ -n "$BRANCH" ] && _args="$_args --branches $BRANCH"
+          bash spira/release.sh cut "$GITHUB_WORKSPACE" --at "$SHA" --tag "$VERSION" $_args >/dev/null || {
+            printf 'publish: release.sh refused to tag %s\n' "$VERSION" >&2; exit 1; }
+          bash spira/release-retract.sh "$VERSION" --repo "$GITHUB_REPOSITORY" || exit 1
+          git push origin "refs/tags/$VERSION" || {
+            printf 'publish: failed to push tag %s\n' "$VERSION" >&2; exit 1; }
+
+      - name: Publish the release
+        env:
+          SPIRA_TOML: ${{ runner.temp }}/ci-config.toml
+          PREV_TAG: ${{ needs.cut.outputs.prev-tag }}
+          TESTENV_IMAGE: ${{ needs.release.outputs.image }}
+          TESTENV_DIGEST: ${{ needs.release.outputs.digest }}
+        run: |
+          set -uo pipefail
+          notes="$(mktemp)"
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          if [ -n "$PREV_TAG" ]; then
+            bash spira/release-notes.sh --prev "$PREV_TAG" --this "$SHA" --tag "$VERSION" --prev-tag "$PREV_TAG" \
+              --compare-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$PREV_TAG...$VERSION" \
+              --run-url "$run_url" > "$notes" \
+              || printf 'Release %s.\n' "$VERSION" > "$notes"
+          else
+            printf 'Release %s (first release; no previous release to compare).\n' "$VERSION" > "$notes"
+          fi
+          printf '\ntested by: %s\n' "$run_url" >> "$notes"
+          bash spira/release-trailer.sh "$SHA" "$TESTENV_IMAGE" "$TESTENV_DIGEST" >> "$notes"
+          gh release create "$VERSION" \
+            --title "$VERSION" \
+            --target "$SHA" \
+            --verify-tag \
+            --notes-file "$notes" \
+            "$RUNNER_TEMP"/tested/*.tar.gz || {
+            printf 'publish: could not create the release %s\n' "$VERSION" >&2; exit 1; }
+          printf '::notice title=spira-release::{"version":"%s","done":"passed and published"}\n' "$VERSION"
+
+      - name: Record the verdict in refs/notes/acceptance
+        # The release is published and stands whatever this step does.
+        env:
+          VERDICT: ${{ needs.acceptance.outputs.verdict }}
+          COUNTS: ${{ needs.acceptance.outputs.counts }}
+        run: |
+          set -uo pipefail
+          _note="$(printf '%s\n%s %s  %s' "$VERDICT" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$VERSION" "$COUNTS")"
+          git fetch origin '+refs/notes/acceptance:refs/notes/acceptance' 2>/dev/null || true
+          git notes --ref=acceptance add -f -m "$_note" "refs/tags/$VERSION"
+          _pushed=0
+          for _attempt in 1 2 3; do
+            if git push origin 'refs/notes/acceptance' 2>&1; then _pushed=1; break; fi
+            git fetch origin '+refs/notes/acceptance:refs/notes/acceptance' 2>/dev/null || true
+            git notes --ref=acceptance add -f -m "$_note" "refs/tags/$VERSION"
+          done
+          printf '## Release %s\n\n```\n%s\n```\n' "$VERSION" "$_note" >> "$GITHUB_STEP_SUMMARY"
+          [ "$_pushed" -eq 1 ]
+
+  # ---------------------------------------------------------------------------
+  # Remove what publish made when it failed or was cancelled part-way: a tag with no
+  # release, a draft, or both. release-retract.sh never touches a published release, and
+  # fails without deleting anything when the forge does not say whether it is published.
+  # A job of its own, so it runs when publish is cancelled.
+  # ---------------------------------------------------------------------------
+  retract:
     needs: [cut, publish]
-    if: always() && needs.cut.outputs.tag != '' && (needs.publish.result == 'failure' || needs.publish.result == 'cancelled')
+    if: ${{ always() && github.ref == 'refs/heads/main' && needs.cut.outputs.version != '' && (needs.publish.result == 'failure' || needs.publish.result == 'cancelled') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Delete orphan tag
+      - uses: actions/checkout@v4
+      - name: Retract the tag and draft of the failed publication
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          tag="${{ needs.cut.outputs.tag }}"
-          gh api --method DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag"
-          printf 'retract-tag: deleted orphan tag %s\n' "$tag"
+        run: bash spira/release-retract.sh "${{ needs.cut.outputs.version }}" --repo "$GITHUB_REPOSITORY"

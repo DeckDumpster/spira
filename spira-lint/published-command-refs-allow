@@ -43,7 +43,6 @@
 6 lib.sh set
 1 path.endswith('.sh
 1 ready.sh in
-1 release download
 7 round-vm/ami-setup.sh
 1 round-vm/setup-attempt.sh
 3 round-vm/src/template.sh

@@ -4,9 +4,8 @@
 #
 #   release-order.sh sort      tags in ascending version order
 #   release-order.sh latest    the newest tag (empty when none)
-#   release-order.sh next [also]  the N for the next spira-<series>.N: stdin is the forge release
-#                              list; N is one more than the larger of its length and the highest
-#                              N in it or in the tags listed in file `also` (local tags)
+#   release-order.sh next      the N for the next spira-<series>.N: stdin is the tags of the
+#                              PUBLISHED releases; N is one more than the highest N among them
 #   release-order.sh stem <t>  the tarball stem of a tag
 #   release-order.sh tag <s>   the tag of a tarball stem
 #
@@ -30,12 +29,8 @@ case "${1:-}" in
     sort)   _ro_sorted ;;
     latest) _ro_sorted | tail -1 ;;
     next)
-        _ro_all="$(_ro_sorted)"
-        _ro_count="$(printf '%s' "$_ro_all" | grep -c . || true)"
-        _ro_max="$({ printf '%s\n' "$_ro_all"; [ -z "${2:-}" ] || cat "$2"; } \
-            | sed -n 's/^spira-[0-9]*\.[0-9]*\.\([0-9]*\)$/\1/p' | sort -n | tail -1)"
-        _ro_base=$(( _ro_count > ${_ro_max:-0} ? _ro_count : ${_ro_max:-0} ))
-        printf '%s\n' $(( _ro_base + 1 )) ;;
+        _ro_max="$(_ro_sorted | sed -n 's/^spira-[0-9]*\.[0-9]*\.\([0-9]*\)$/\1/p' | sort -n | tail -1)"
+        printf '%s\n' $(( ${_ro_max:-0} + 1 )) ;;
     stem)
         case "${2:-}" in
             spira-release-*) printf '%s\n' "${2#spira-release-}" | sed -E 's/^.*-([0-9]{8}T[0-9]{6}Z(-[0-9]+)?)$/spira-\1/' ;;
