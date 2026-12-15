@@ -411,4 +411,16 @@ mod tests {
             .collect();
         assert_eq!(pushed, [("units.read".to_string(), 1.0)]);
     }
+
+    #[test_id(tm3vz6a)]
+    #[test]
+    fn the_reads_that_push_are_the_facts_the_declaration_names() {
+        let found = runtime::programs::declared(&testkit::manifest_dir().join("..")).unwrap();
+        let ours = found.iter().find(|d| d.program == NAME).unwrap();
+        let mut declared = ours.facts.clone();
+        declared.sort();
+        let mut pushed = READS.to_vec();
+        pushed.sort();
+        assert_eq!(declared, pushed);
+    }
 }

@@ -60,9 +60,11 @@ pub const ANSWERED_AT: &str = "spira_main_health_answered_at";
 /// The unix time the landing ref has been ahead of the active release since, 0 when it is not.
 pub const AHEAD_SINCE: &str = "spira_main_ahead_of_release_since";
 
-/// A row answered when its fence passed, failed or is awaiting the release; any other reading did not judge.
-fn judged(raw: &RawStatus) -> bool {
-    !matches!(raw, RawStatus::Unobservable { .. })
+/// A row judged when its fence passed or failed. While the ref leads the release the lint fence is
+/// not run, whatever stands in for it.
+fn judged(row: &str, raw: &RawStatus, ahead_since: Option<u64>) -> bool {
+    let lint_not_run = row == "lint" && ahead_since.is_some_and(|since| since > 0);
+    matches!(raw, RawStatus::Satisfied | RawStatus::Gap { .. }) && !lint_not_run
 }
 
 /// The answer for `key`, asked only when none is held; a key-less question is always asked.
@@ -270,7 +272,10 @@ pub fn health(host: &dyn Host, now_secs: u64) -> Result<HealthSeen, String> {
     let observed = host.fences()?;
     let sink = host.metrics();
     for (key, raw) in &observed.checks {
-        if let (Some(row), true) = (key.strip_prefix("main-health:"), judged(raw)) {
+        if let Some(row) = key
+            .strip_prefix("main-health:")
+            .filter(|row| judged(row, raw, observed.ahead_since))
+        {
             sink.push(
                 &[Point::Gauge {
                     name: ANSWERED_AT,

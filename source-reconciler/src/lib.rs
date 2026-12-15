@@ -302,4 +302,43 @@ mod tests {
             assert_eq!(got, pushed, "{ahead_since:?}");
         }
     }
+
+    fn answered_rows(host: impl FnOnce(String) -> Fake) -> Vec<String> {
+        health_pushes(host, 1_700_000_123_000)
+            .iter()
+            .filter(|s| s.name == read::ANSWERED_AT)
+            .map(|s| s.label("row").unwrap().to_string())
+            .collect()
+    }
+
+    #[test_id(tr8k3dz)]
+    #[test]
+    fn a_lint_row_standing_in_for_lint_while_main_leads_the_release_is_not_a_judged_answer() {
+        let pending = RawStatus::Deliberate {
+            reason: "pending activation".into(),
+        };
+        let rows = answered_rows(|endpoint| Fake {
+            metrics_endpoint: Some(endpoint),
+            fences: vec![
+                ("main-health:lint".to_string(), pending.clone()),
+                ("main-health:test".to_string(), RawStatus::Satisfied),
+            ]
+            .into(),
+            ahead_since: Mutex::new(Some(1_699_999_000)),
+            ..Fake::default()
+        });
+        assert_eq!(rows, ["test"]);
+    }
+
+    #[test_id(t2w9hqe)]
+    #[test]
+    fn a_read_taken_while_the_world_is_held_pushes_no_answer() {
+        let rows = answered_rows(|endpoint| Fake {
+            metrics_endpoint: Some(endpoint),
+            held: Some("halted".into()),
+            fences: vec![("main-health:lint".to_string(), RawStatus::Satisfied)].into(),
+            ..Fake::default()
+        });
+        assert_eq!(rows, Vec::<String>::new());
+    }
 }
