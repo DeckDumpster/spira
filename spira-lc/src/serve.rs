@@ -72,6 +72,7 @@ fn collector_endpoint(read: impl FnOnce(&str) -> Result<String, String>) -> Resu
 struct MetricsPushed {
     counts: std::collections::BTreeMap<crate::slow::Key, crate::slow::Counts>,
     reads: std::collections::BTreeMap<String, crate::slow::ReadCounts>,
+    slow: std::collections::BTreeMap<String, u64>,
     followups: crate::followups::Pushed,
     main_file: crate::store_gauges::MainBytes,
     children: u64,
@@ -86,6 +87,8 @@ fn metrics_pass(
 ) {
     crate::slow::push_counts(metrics, &mut pushed.counts);
     crate::slow::push_reads(metrics, &mut pushed.reads);
+    crate::slow::push_slow_statements(metrics, &mut pushed.slow);
+    crate::slow::push_connect_seconds(metrics);
     crate::slow::push_gate_waits(metrics);
     crate::slow::push_children_started(metrics, &mut pushed.children);
     crate::slow::push_spans_dropped(metrics);

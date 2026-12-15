@@ -88,3 +88,80 @@ groups:
         annotations:
           summary: '{{ $labels.caller }} {{ $labels.verb }} calls of task {{ $labels.task }} have been mostly over the answer limit for 15 minutes, {{ humanizePercentage $values.A.Value }} of them in the last 15'
           runbook: sop-slow-query-lc-request-verbs
+      - uid: spira-lc-slow-statement
+        title: One statement shape keeps being slow
+        condition: C
+        noDataState: OK
+        execErrState: OK
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 3600, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: |-
+                label_replace(sum by (shape) (sum_over_time(spira_lc_slow_statements{shape=~".*SELECT column_name FROM information_schema[.]columns.*"}[1h])) and on() (max(spira_host_load1) < max(spira_host_cores)), "runbook", "sop-slow-query-admin-migrate-information-schema", "", "")
+                or label_replace(sum by (shape) (sum_over_time(spira_lc_slow_statements{shape=~".*START TRANSACTION; INSERT INTO batch [(]batch_id.*"}[1h])) and on() (max(spira_host_load1) < max(spira_host_cores)), "runbook", "sop-slow-query-batch-cut-insert", "", "")
+                or label_replace(sum by (shape) (sum_over_time(spira_lc_slow_statements{shape=~".*SELECT lc_key AS batch_id, MAX[(]at[)] AS last_at FROM event WHERE machine = [?] AND applied = [?] AND lc_key IN.*"}[1h])) and on() (max(spira_host_load1) < max(spira_host_cores)), "runbook", "sop-slow-query-batch-last-at-in-list", "", "")
+                or label_replace(sum by (shape) (sum_over_time(spira_lc_slow_statements{shape=~".*batch_id, repo, state, reason, opened_at, version FROM batch.*"}[1h])) and on() (max(spira_host_load1) < max(spira_host_cores)), "runbook", "sop-slow-query-batch-list", "", "")
+                or label_replace(sum by (shape) (sum_over_time(spira_lc_slow_statements{shape=~".*SELECT lc_key AS batch_id, JSON_UNQUOTE[(]JSON_EXTRACT[(]evidence.*FROM event WHERE machine = [?] AND event = [?] AND applied = [?] AND lc_key IN.*"}[1h])) and on() (max(spira_host_load1) < max(spira_host_cores)), "runbook", "sop-slow-query-batch-list-ejected", "", "")
+                or label_replace(sum by (shape) (sum_over_time(spira_lc_slow_statements{shape=~".*lc_key AS batch_id, JSON_UNQUOTE[(]JSON_EXTRACT[(]evidence.*",shape!~".*SELECT lc_key AS batch_id, JSON_UNQUOTE[(]JSON_EXTRACT[(]evidence.*FROM event WHERE machine = [?] AND event = [?] AND applied = [?] AND lc_key IN.*"}[1h])) and on() (max(spira_host_load1) < max(spira_host_cores)), "runbook", "sop-slow-query-batch-list-ejected-evidence", "", "")
+                or label_replace(sum by (shape) (sum_over_time(spira_lc_slow_statements{shape=~".*batch_id, bead_id, outcome FROM batch_member.*"}[1h])) and on() (max(spira_host_load1) < max(spira_host_cores)), "runbook", "sop-slow-query-batch-member-list", "", "")
+                or label_replace(sum by (shape) (sum_over_time(spira_lc_slow_statements{shape=~".*START TRANSACTION; UPDATE batch SET state = [?], parent = NULL, head = [?], base = [?].*"}[1h])) and on() (max(spira_host_load1) < max(spira_host_cores)), "runbook", "sop-slow-query-batch-state-update-txn", "", "")
+                or label_replace(sum by (shape) (sum_over_time(spira_lc_slow_statements{shape=~".*SELECT bead_id, state, tip, gate_key, holder, lease_until, holds, reason, version.*WHERE bead_id = [?].*"}[1h])) and on() (max(spira_host_load1) < max(spira_host_cores)), "runbook", "sop-slow-query-bead-point-lookup", "", "")
+                or label_replace(sum by (shape) (sum_over_time(spira_lc_slow_statements{shape=~".*INSERT INTO bead [(]bead_id, state, holds, version, updated_at[)].*"}[1h])) and on() (max(spira_host_load1) < max(spira_host_cores)), "runbook", "sop-slow-query-create-bead-insert", "", "")
+                or label_replace(sum by (shape) (sum_over_time(spira_lc_slow_statements{shape=~".*FROM delivery WHERE bead_id = [?].*"}[1h])) and on() (max(spira_host_load1) < max(spira_host_cores)), "runbook", "sop-slow-query-delivery-bead-lookup", "", "")
+                or label_replace(sum by (shape) (sum_over_time(spira_lc_slow_statements{shape=~".*bead_id, state, tip, gate_key, holder, lease_until.*WHERE bead_id = [?].*",shape!~".*SELECT bead_id, state, tip, gate_key, holder, lease_until, holds, reason, version.*WHERE bead_id = [?].*"}[1h])) and on() (max(spira_host_load1) < max(spira_host_cores)), "runbook", "sop-slow-query-lc-bead-lookup", "", "")
+                or label_replace(sum by (shape) (sum_over_time(spira_lc_slow_statements{shape=~".*SELECT bead_id, mode, state, batch_id, pr, merge_sha, version, ([(]SELECT MAX|s[.]entered AS entered_at).*"}[1h])) and on() (max(spira_host_load1) < max(spira_host_cores)), "runbook", "sop-slow-query-lc-delivery-list", "", "")
+                or label_replace(sum by (shape) (sum_over_time(spira_lc_slow_statements{shape=~".*SELECT bead_id, mode, state, batch_id, pr, merge_sha, version.*",shape!~".*SELECT bead_id, mode, state, batch_id, pr, merge_sha, version, ([(]SELECT MAX|s[.]entered AS entered_at).*"}[1h])) and on() (max(spira_host_load1) < max(spira_host_cores)), "runbook", "sop-slow-query-lc-delivery-list-load", "", "")
+                or label_replace(sum by (shape) (sum_over_time(spira_lc_slow_statements{shape=~".*INSERT INTO event [(]machine, lc_key, event, expect.*"}[1h])) and on() (max(spira_host_load1) < max(spira_host_cores)), "runbook", "sop-slow-query-lc-event-insert", "", "")
+                or label_replace(sum by (shape) (sum_over_time(spira_lc_slow_statements{shape=~".*SELECT lc_key AS issue_id, event AS event_type, SUBSTRING[(]COALESCE[(]JSON_UNQUOTE[(]JSON_EXTRACT[(]evidence.*FROM event WHERE machine = [?] AND lc_key IN.*"}[1h])) and on() (max(spira_host_load1) < max(spira_host_cores)), "runbook", "sop-slow-query-lc-facts-in-list", "", "")
+                or label_replace(sum by (shape) (sum_over_time(spira_lc_slow_statements{shape=~".*FROM event WHERE lc_key = [?] (AND machine = [?] )?ORDER BY seq.*"}[1h])) and on() (max(spira_host_load1) < max(spira_host_cores)), "runbook", "sop-slow-query-lc-history", "", "")
+                or label_replace(sum by (shape) (sum_over_time(spira_lc_slow_statements{shape=~".*bead_id, state, tip, holder, lease_until.*"}[1h])) and on() (max(spira_host_load1) < max(spira_host_cores)), "runbook", "sop-slow-query-lc-list-load", "", "")
+                or label_replace(sum by (shape) (sum_over_time(spira_lc_slow_statements{shape=~".*START TRANSACTION; UPDATE bead SET state = [?], tip = ([?]|NULL), gate_key = NULL, holder.*"}[1h])) and on() (max(spira_host_load1) < max(spira_host_cores)), "runbook", "sop-slow-query-lc-state-update-txn", "", "")
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [1] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-lc-slow-statement
+          spira_escalate_after: 1h
+        annotations:
+          summary: '{{ $labels.shape }} was slow {{ printf "%.0f" $values.A.Value }} times in an hour{{ if eq $labels.runbook "sop-slow-query-bead-point-lookup" }}, and sop-slow-query-lc-bead-lookup names a shorter match of it{{ end }}{{ if eq $labels.runbook "sop-slow-query-lc-delivery-list" }}, and sop-slow-query-lc-delivery-list-load names a shorter match of it{{ end }}{{ if eq $labels.runbook "sop-slow-query-batch-list-ejected" }}, and sop-slow-query-batch-list-ejected-evidence names a shorter match of it{{ end }}'
+          runbook: '{{ $labels.runbook }}'
+      - uid: spira-lc-connect-slow
+        title: A Dolt connect took over a second
+        condition: C
+        noDataState: OK
+        execErrState: OK
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 900, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: max(max_over_time(spira_lc_connect_seconds[15m])) and on() (max(spira_host_load1) < max(spira_host_cores))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [1] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-lc-connect-slow
+          spira_escalate_after: 1h
+        annotations:
+          summary: 'The longest Dolt connect in 15 minutes took {{ printf "%.1f" $values.A.Value }} seconds'
+          runbook: sop-slow-query-connect-host-load

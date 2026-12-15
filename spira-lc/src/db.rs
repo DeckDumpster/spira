@@ -540,8 +540,9 @@ impl<S: Session> Sessions<S> {
         let mut session = match ready {
             Some(s) => s,
             None => {
+                let started = Instant::now(); // clock-safe: measures the connect's own wall time
                 let opened = open();
-                crate::slow::record(std::time::Duration::ZERO, "CONNECT");
+                crate::slow::connected(started.elapsed());
                 opened?
             }
         };
@@ -1267,6 +1268,29 @@ mod reach_tests {
         let _abandon = read.then(abandon_reads_scoped);
         let out = pool.run(pooled(false), "select 1");
         (out.is_ok(), ran.load(Ordering::SeqCst))
+    }
+
+    #[test_id(tl7yod9)]
+    #[test]
+    fn a_pooled_connect_records_its_real_time_in_the_log_and_the_push() {
+        let d = testkit::TempDir::new("connect-time");
+        let log = d.join("s.log");
+        let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
+        crate::slow::set_threshold_ms(1);
+        let pool: Sessions<Stale> = Sessions::new(1);
+        let slow_open = || {
+            std::thread::sleep(Duration::from_millis(20)); // the connect that is slow
+            Ok(Stale { socket_gone: false })
+        };
+        let _ = pool.with_session(slow_open, |_| ((), true));
+        let line = std::fs::read_to_string(&log).unwrap();
+        let f: Vec<&str> = line.trim_end().split('\t').collect();
+        assert_eq!(f[4], "CONNECT");
+        assert!(f[3].parse::<u64>().unwrap() >= 20, "{line}");
+        let held = crate::slow::take_connect_series(std::time::SystemTime::now())
+            .expect("the connect is held for the push");
+        assert_eq!(held.name, crate::slow::CONNECT_SECONDS);
+        assert!(held.value >= 0.02, "{held:?}");
     }
 
     #[test_id(tr3c8vd)]
