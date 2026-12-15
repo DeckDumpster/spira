@@ -12570,16 +12570,72 @@ fn an_unreached_red_that_is_red_again_goes_back_and_files_nothing() {
     assert!(f.fix_beads.borrow().is_empty() && f.flip_asks.borrow().is_empty());
 }
 
+fn unreached_reds(status: &str, n: usize) -> String {
+    many_reds(status, n).replace("bin/t", "queue")
+}
+
+#[test_id(tr7d2ux)]
+#[test]
+fn unreached_flips_count_toward_the_cap_and_one_past_it_is_held_back() {
+    let f = unreached_fake(&["gate/src/x.rs"], &unreached_reds("PASS", 4));
+    *f.unit_runs
+        .borrow_mut()
+        .get_mut(&(MERGE_SHA.into(), "test"))
+        .unwrap() = (101, unreached_reds("FAIL", 4));
+    assert_eq!(f.run(), FAIL, "{}", f.stderr());
+    assert_eq!(f.fix_beads.borrow().len(), 3);
+    assert!(f.registry_rows.borrow().is_empty());
+    let verdict = verdict_message(&f);
+    assert!(
+        verdict.contains("held back by the flip cap (3): t::t000004"),
+        "{verdict}"
+    );
+}
+
+#[test_id(tn3s8wf)]
+#[test]
+fn an_unreached_flip_whose_fix_item_cannot_be_filed_is_flip_unrecorded() {
+    let f = unreached_fake(&["gate/src/x.rs"], UNREACHED_GREEN);
+    f.records.unreadable.set(true);
+    assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
+    assert!(meter(&f).contains("flip-unrecorded"), "{}", meter(&f));
+    assert!(f.fix_beads.borrow().is_empty());
+}
+
+#[test_id(tl6h1yk)]
+#[test]
+fn an_unreached_settled_red_beside_a_red_fence_leaves_the_fence_to_fail_the_gate() {
+    let f = unreached_fake(&["gate/src/x.rs"], UNREACHED_GREEN);
+    f.runs.borrow_mut().insert(
+        MERGE_SHA.into(),
+        (1, "gate-step RED rc=1 :: fence-f".into()),
+    );
+    assert_eq!(f.run(), FAIL, "{}", f.stderr());
+    assert!(
+        f.verdict_line().ends_with("suite=fence-f"),
+        "{}",
+        f.verdict_line()
+    );
+    assert!(f.flip_asks.borrow().is_empty());
+    assert_eq!(f.fix_beads.borrow().len(), 1);
+}
+
 #[test_id(tc2e7pj)]
 #[test]
 fn a_green_gate_reads_no_reach_and_reruns_nothing() {
     let green = unit_fake(&["gate/src/x.rs"]);
     assert_eq!(green.run(), PASS, "{}", green.stderr());
     assert!(rerun_cmds(&green).is_empty());
+    let twice = unreached_fake(&["gate/src/x.rs"], UNREACHED_RED);
+    twice.run();
     let flipped = unreached_fake(&["gate/src/x.rs"], UNREACHED_GREEN);
     assert_eq!(flipped.run(), PASS, "{}", flipped.stderr());
     assert!(
-        flipped.metadata_reads.get() > green.metadata_reads.get(),
-        "the reach reading is a metadata read only a red takes"
+        green.metadata_reads.get() <= twice.metadata_reads.get()
+            && twice.metadata_reads.get() < flipped.metadata_reads.get(),
+        "only a cleared red reads the graph for reach: {} {} {}",
+        green.metadata_reads.get(),
+        twice.metadata_reads.get(),
+        flipped.metadata_reads.get()
     );
 }

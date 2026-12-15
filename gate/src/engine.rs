@@ -441,9 +441,9 @@ fn rerun_red_tests<W: World>(
         } else {
             "red, then green"
         };
-        if let Reach::NotReach = reading.of(w, &at, &t) {
+        if let (Reach::NotReach, package) = reading.of(w, &at, &t) {
             let seen = format!("{how} on a rerun of the same tree {}", at.tree_id);
-            let line = settle_unreached(w, &at, name, &bead, &t, &again, &seen)?;
+            let line = settle_unreached(w, &at, name, &bead, &t, &package, &again, &seen)?;
             let green = format!("{t}:{first}/green");
             for e in at.reruns.iter_mut().filter(|e| **e == green) {
                 *e = format!("{t}:{first}/unreached");
@@ -486,7 +486,7 @@ fn rerun_red_tests<W: World>(
                 notes.push('\n');
             }
             FlipCall::Test => {
-                let line = |o: &str| o.lines().find(|l| l.contains(t.as_str()) && !l.trim_start().starts_with("SLOW ") && (spira_config::unit_tier::nextest_status(l) || l.trim_start().starts_with("test "))).map_or("(no status line)", str::trim).to_string();
+                let line = |o: &str| status_line(o, &t);
                 let title = format!("{}: {t} flipped in the gate of {bead} and was disabled — fix it or replace it with a deterministic test", at.repo);
                 let body = format!(
                     "{t} was red in the gate of {bead} and green on a rerun of the same tree {tree}; the gate judge ruled the nondeterminism the test's own, so the gate disabled it in the test registry for the registry's hold and let the item's verdict stand without it (law-a-flipping-test-is-disabled-by-a-registry-row).\n\nFirst run: {}\n{}Rerun:     {}\n\nThe judge's evidence:\n{evidence}\n\n## Build\n\nFind the nondeterminism in {t}, then fix the test or replace it with a deterministic one; it runs again when the row expires.\n",
@@ -559,6 +559,19 @@ fn rerun_red_tests<W: World>(
         charged: [ruled_ours, held].concat(),
         settled: false,
     })
+}
+
+/// The line of `out` that reports `test`'s run.
+fn status_line(out: &str, test: &str) -> String {
+    out.lines()
+        .find(|l| {
+            l.contains(test)
+                && !l.trim_start().starts_with("SLOW ")
+                && (spira_config::unit_tier::nextest_status(l)
+                    || l.trim_start().starts_with("test "))
+        })
+        .map_or("(no status line)", str::trim)
+        .to_string()
 }
 
 /// What the killed `test` was blocked on, one line each, ahead of whatever tail of `out` a reader
@@ -808,7 +821,8 @@ struct ReachReading {
 }
 
 impl ReachReading {
-    fn of<W: World>(&mut self, w: &W, at: &RerunScope, test: &str) -> Reach {
+    /// The reach of the branch's change to the package of `test`, with that package.
+    fn of<W: World>(&mut self, w: &W, at: &RerunScope, test: &str) -> (Reach, String) {
         let (graph, changed) = match self.read.get_or_insert_with(|| {
             let meta = w.cargo_metadata(at.tree, at.path, at.home)?;
             let graph = PackageGraph::from_metadata(&meta)
@@ -821,15 +835,21 @@ impl ReachReading {
             Ok((graph, changed))
         }) {
             Ok(r) => r,
-            Err(why) => return Reach::CannotTell(why.clone()),
+            Err(why) => return (Reach::CannotTell(why.clone()), String::new()),
         };
         match parse::failed_test_packages(at.out)
             .into_iter()
             .find(|(t, _)| t == test)
             .and_then(|(_, p)| p)
         {
-            Some(package) => graph.reach(changed, &[package]),
-            None => Reach::CannotTell(format!("no package of {test} is named by the red")),
+            Some(package) => (
+                graph.reach(changed, std::slice::from_ref(&package)),
+                package,
+            ),
+            None => (
+                Reach::CannotTell(format!("no package of {test} is named by the red")),
+                String::new(),
+            ),
         }
     }
 }
@@ -842,25 +862,16 @@ fn settle_unreached<W: World>(
     name: &str,
     bead: &str,
     test: &str,
+    package: &str,
     again: &str,
     seen: &str,
 ) -> Result<String, Verdict> {
     let id = crate::ports::flip_test_id(test).unwrap_or_else(|| test.to_string());
-    let reading = format!("the branch's changed files reach none of the packages of {test}, and its package graph says nothing else reads them");
-    let status = |o: &str| {
-        o.lines()
-            .find(|l| {
-                l.contains(test)
-                    && (spira_config::unit_tier::nextest_status(l)
-                        || l.trim_start().starts_with("test "))
-            })
-            .map_or("(no status line)", str::trim)
-            .to_string()
-    };
+    let reading = format!("failing packages: {package}\n- {bead}: does not reach\n");
     let title = format!("{}: {test} was red in the gate of {bead} and green on a rerun of the same tree — fix or delete it", at.repo);
     let body = format!(
-        "{test} was red in the gate of {bead} and green on a rerun of the same tree {tree}; the branch's change cannot reach it (reading below), so the gate settled the red as if it had been green. Nothing was disabled.\n\n## The reach reading\n\n{reading}\n\nFirst run: {}\nRerun:     {}\n\n## Build\n\nFind the nondeterminism in {test}, then fix or delete the test.\n",
-        status(at.out), status(again), tree = at.tree_id);
+        "{test} was red in the gate of {bead} and green on a rerun of the same tree {tree}; the branch's change cannot reach it (reading below), so the gate settled the red as if it had been green. Nothing was disabled.\n\n## The reach reading\n\n{reading}\n\nFirst run: {}\n{}Rerun:     {}\n\n## Build\n\nFind the nondeterminism in {test}, then fix or delete the test.\n",
+        status_line(at.out, test), capture_lines(at.out, test), status_line(again, test), tree = at.tree_id);
     let scope = DisableScope {
         repo: at.repo,
         name,
