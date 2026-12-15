@@ -921,6 +921,21 @@ fn the_counts_are_made_from_the_declared_reads_with_held_rework_and_parked_rows_
     assert_eq!(snap.states["building"], "WORKING");
 }
 
+#[test_id(t2qtvd7)]
+#[test]
+fn a_landing_on_the_ref_newer_than_the_newest_landed_round_is_kept() {
+    let facts = Facts {
+        reads: reads(vec![], vec![], vec![round("l", "r", "LANDED", 9000, 1)]),
+        ..Facts::default()
+    };
+    let observe = readable(vec![RepoLanding {
+        repo: "r".into(),
+        last_landing: 9500,
+        ..Default::default()
+    }]);
+    assert_eq!(whole(observe, &facts).landings[0].last_landing, 9500);
+}
+
 #[test_id(tl7plr8)]
 #[test]
 fn no_dependency_wait_is_reported_on_a_prerequisite_the_read_has_not_covered_until_it_is_asked_for()
