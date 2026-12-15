@@ -60,10 +60,21 @@ struct Fixture {
     wt: PathBuf,
     base: String,
     members: Vec<Member>,
+    site: Option<testkit::round_site::Site>,
 }
 
 impl Fixture {
     fn new(tag: &str, executor: bool) -> Fixture {
+        Fixture::build(tag, executor, None)
+    }
+
+    /// An executor whose adapter delegates to the stock worker, and whose second member carries
+    /// `marker` (`RED` or `BREAKS`) in its tree.
+    fn delegating(tag: &str, marker: &str) -> Fixture {
+        Fixture::build(tag, true, Some(marker))
+    }
+
+    fn build(tag: &str, executor: bool, site: Option<&str>) -> Fixture {
         let dir = testkit::TempDir::new(tag);
         let at = |name: &str| dir.path().join(name);
         let root = testkit::manifest_dir().join("..");
@@ -84,6 +95,9 @@ impl Fixture {
         testkit::git(&tree, &["add", "-A"]);
         // `--base` makes round-vm list the tree's fences, and a gate with no step is refused.
         std::fs::write(tree.join("gate.steps"), "step true\n").unwrap();
+        if site.is_some() {
+            testkit::round_site::Site::seed_tree(&tree, &root);
+        }
         testkit::git(&tree, &["add", "-A"]);
         testkit::git(&tree, &["commit", "-qm", "base"]);
         let base = testkit::git(&tree, &["rev-parse", "HEAD"]);
@@ -92,7 +106,11 @@ impl Fixture {
             .iter()
             .map(|id| {
                 testkit::git(&tree, &["checkout", "-q", "-b", id, &base]);
-                std::fs::write(tree.join(id), id).unwrap();
+                let file = match (site, *id) {
+                    (Some(marker), "m2") => marker,
+                    _ => id,
+                };
+                std::fs::write(tree.join(file), id).unwrap();
                 testkit::git(&tree, &["add", "-A"]);
                 testkit::git(&tree, &["commit", "-qm", id]);
                 Member {
@@ -134,10 +152,30 @@ impl Fixture {
             .unwrap();
         assert!(driver.status.success());
         std::fs::write(at("executor/driver"), driver.stdout).unwrap();
-        testkit::write_exe(
-            at("adapter"),
-            &ADAPTER.replace("@EX@", &format!("{:?}", at("executor"))),
-        );
+        let site = site.map(|_| {
+            testkit::round_site::Site::new(
+                &at("executor"),
+                &testkit::bin_exe("round-vm"),
+                &root.join("spira"),
+                &[
+                    ("SPIRA_CONTAINER_BACKEND", "docker"),
+                    ("SPIRA_DOCKER_HOST", "unix:///executor/rootless.sock"),
+                    ("SPIRA_ROUND_VM_HOST_ADDR", "192.0.2.77"),
+                    ("SPIRA_ROUND_VM_MIRROR_PORT", "9777"),
+                    ("SPIRA_ROUND_VM_CTR_FIT_SECS", "33"),
+                ],
+            )
+        });
+        let adapter = match &site {
+            Some(site) => site.adapter(),
+            None => {
+                testkit::write_exe(
+                    at("adapter"),
+                    &ADAPTER.replace("@EX@", &format!("{:?}", at("executor"))),
+                );
+                at("adapter")
+            }
+        };
         // The CPU scope is the host's; what it wraps is what is under test.
         testkit::write_exe(
             at("bin/systemd-run"),
@@ -153,13 +191,14 @@ impl Fixture {
                 ("SPIRA_ROUND_VM_STATE_DIR", at("state").to_str().unwrap()),
                 ("SPIRA_TESTENV_NETWORK", "offline"),
                 ("SPIRA_ROUND_VM_HOST_ADDR", "127.0.0.1"),
+                ("SPIRA_ROUND_VM_MIRROR_PORT", "9431"),
                 ("SPIRA_REPO_MAP", at("repos").to_str().unwrap()),
             ],
         );
         if executor {
             let out = std::process::Command::new(testkit::bin_exe("spira-config"))
                 .args(["set", "repo.spira.round_executor"])
-                .arg(at("adapter"))
+                .arg(&adapter)
                 .arg(&config)
                 .output()
                 .unwrap();
@@ -190,6 +229,7 @@ impl Fixture {
             base,
             members,
             dir,
+            site,
         }
     }
 
@@ -322,7 +362,15 @@ fn a_rerun_asked_with_no_corpus_running_is_served_on_the_executor() {
             "{want:?} not in:\n{calls}"
         );
     }
-    assert!(!calls.lines().any(|l| l == "run  "), "{calls}");
+    // No corpus runs: the one `run` is the set-up of the executor's home for the reruns.
+    assert_eq!(
+        calls.lines().filter(|l| *l == "run  ").count(),
+        1,
+        "{calls}"
+    );
+    let sent = std::fs::read_to_string(f.dir.path().join("executor/job.json")).unwrap();
+    let job: serde_json::Value = serde_json::from_str(&sent).unwrap();
+    assert_eq!(job["only"], "attribution-setup", "{sent}");
 }
 
 #[test_id(tahl0vc)]
@@ -356,4 +404,71 @@ fn a_repository_with_no_executor_never_asks_the_adapter() {
         said.contains("SPIRA_ROUND_VM_HOST_KEY"),
         "{ended:?}\n{said}"
     );
+}
+
+/// The image tag the controller computes for the round tree, held by the executor.
+fn hold_the_image(f: &Fixture) {
+    let out = std::process::Command::new(testkit::bin_exe("round-vm"))
+        .args(["image-check", "--repo", "spira", "--tree"])
+        .arg(&f.repo.path)
+        .args(["--rev", "HEAD"])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    let tag = said
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or_else(|| {
+            panic!(
+                "no tag in {said:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            )
+        })
+        .to_string();
+    f.site.as_ref().unwrap().hold_image(&tag);
+}
+
+#[test_id(t4nq9wz)]
+#[test]
+fn a_fresh_attribution_after_its_pass_was_acknowledged_names_the_member_that_breaks_the_rerun() {
+    let f = Fixture::delegating("cut-fresh", "RED");
+    let _env = f.process_env();
+    hold_the_image(&f);
+    let site = f.site.as_ref().unwrap();
+    {
+        let mut pass = f.runner();
+        let ended = corpus(&mut pass);
+        assert!(ended.is_ok(), "{ended:?}\n{}", stderr_of(&pass));
+        pass.close();
+    }
+    site.ack_all();
+    site.forget_calls();
+    assert!(site.homes().is_empty());
+
+    let mut r = f.runner();
+    let both = r.filter_green_in("unit-tests", &[], &f.members);
+    let clean = r.filter_green_in("unit-tests", &[], &f.members[..1]);
+    let breaking = r.filter_green_in("unit-tests", &[], &f.members[1..]);
+    let said = stderr_of(&r);
+    r.close();
+    assert_eq!(
+        (both, clean, breaking),
+        (Some(false), Some(true), Some(false)),
+        "{said}\n{}\n{}",
+        f.calls(),
+        site.attr_err()
+    );
+    let prepared: Vec<String> = ["b1", "b2", "b3"]
+        .iter()
+        .map(|job| head_of(&f.repo.path, &format!("spira/batcher-attr/spira-r1-{job}")))
+        .collect();
+    let tested: Vec<String> = site
+        .tested()
+        .iter()
+        .filter_map(|l| {
+            l.strip_prefix("tests ")
+                .map(|r| r.split(' ').next().unwrap().to_string())
+        })
+        .collect();
+    assert_eq!(tested, prepared, "{}", site.tested().join("\n"));
 }

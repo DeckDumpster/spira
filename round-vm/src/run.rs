@@ -1014,7 +1014,7 @@ if ! { rm -rf "$env_flake" && mkdir -p "$env_flake" && cp ~/round-work/flake.nix
     exit 3
 fi
 flake_ref="path:$env_flake#spira-env"
-build_env() { PATH="$nix_bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" nix --extra-experimental-features 'nix-command flakes' build "$flake_ref" -o "$HOME/spira-env" >&2; }
+build_env() { PATH="$PATH:$nix_bin" nix --extra-experimental-features 'nix-command flakes' build "$flake_ref" -o "$HOME/spira-env" >&2; }
 if ! build_env; then
     echo "round-vm: spira-env build failed for flake ref $flake_ref (git checkout: $(git -C ~/round-work rev-parse --short HEAD 2>&1); staged: $(ls "$env_flake" 2>&1 | tr '\n' ' ')) — dropping nix's fetcher cache and retrying once" >&2
     rm -f ~/.cache/nix/fetcher-cache-v*.sqlite*

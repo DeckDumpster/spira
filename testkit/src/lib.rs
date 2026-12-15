@@ -15,6 +15,7 @@ pub mod filing_store;
 pub mod held_lane;
 #[path = "../tests/support/lc_store.rs"]
 pub mod lc_store;
+pub mod round_site;
 pub mod scenarios;
 mod source_text;
 pub mod stall;
