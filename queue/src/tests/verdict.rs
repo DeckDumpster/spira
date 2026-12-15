@@ -1385,6 +1385,110 @@ fn harness_fault_reruns_within_the_budget_then_closes_and_returns_members() {
     assert!(mail.starts_with("mail-operator Merge queue: spira CI fault after 3 attempts\n## Note\nMerge queue batch for spira closed after 3 failed CI run attempts.\n\nPR 12 (head h1) has been closed."), "{mail}");
 }
 
+/// The `(repo, reason)` of each provision failure the verbs in `run` pushed.
+fn provision_failures(t: &T, run: impl FnOnce()) -> Vec<(String, String, f64)> {
+    let cap = spira_otel::metrics::fixture::Capture::start();
+    t.env
+        .resolved
+        .borrow_mut()
+        .insert("SPIRA_METRICS_ENDPOINT".into(), cap.addr.clone());
+    run();
+    cap.settled()
+        .iter()
+        .filter(|c| c.name == "spira_ci_provision_failed")
+        .map(|c| {
+            let label = |k| c.label(k).unwrap_or("").to_string();
+            (label("repo"), label("reason"), c.value)
+        })
+        .collect()
+}
+
+fn one(reason: &str) -> Vec<(String, String, f64)> {
+    vec![("spira".into(), reason.into(), 1.0)]
+}
+
+#[test_id(tuk07cz)]
+#[test]
+fn a_failed_provision_is_counted_under_the_reason_its_output_gives() {
+    for (answer, reason) in [
+        (
+            "provision_fault\nprovision-error: ##[error]runner sp-x never registered within 240s\n",
+            "never-registered",
+        ),
+        (
+            "provision_fault\nprovision-error: template 9000 has apt automation enabled; reseal it\n",
+            "apt-automation",
+        ),
+        ("provision_fault\ncapacity: VcpuLimitExceeded\n", "capacity"),
+        ("provision_fault\n", "other"),
+    ] {
+        let t = T::new(LandMode::Queue);
+        lc_batch(&t);
+        *t.forge.run.borrow_mut() = Some("77".into());
+        t.forge.status.borrow_mut().push(Some(answer.into()));
+        let got = provision_failures(&t, || {
+            assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
+        });
+        assert_eq!(got, one(reason), "{answer}");
+        if reason == "capacity" {
+            assert!(t.qfile("capacity-backoff").is_file());
+            assert!(has_call(&t.scripts.calls, "mail-operator Merge queue: spira waiting on capacity"));
+        }
+    }
+}
+
+#[test_id(txswbgj)]
+#[test]
+fn each_failed_provision_attempt_is_counted_once_and_no_other_fault_is() {
+    let t = T::new(LandMode::Queue);
+    lc_batch(&t);
+    *t.forge.run.borrow_mut() = Some("77".into());
+    let fault = || {
+        t.forge
+            .status
+            .borrow_mut()
+            .push(Some("provision_fault\n".into()))
+    };
+    let pass = || assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
+    let got = provision_failures(&t, || {
+        fault();
+        *t.forge.rerun_refused.borrow_mut() = true;
+        pass();
+        fault();
+        pass();
+        *t.forge.rerun_refused.borrow_mut() = false;
+        fault();
+        pass();
+        fault();
+        pass();
+        t.forge
+            .status
+            .borrow_mut()
+            .push(Some("harness_fault\n".into()));
+        pass();
+    });
+    assert_eq!(got, [one("other"), one("other")].concat(), "{}", t.out());
+}
+
+#[test_id(ty063j7)]
+#[test]
+fn a_publish_prs_failed_provision_is_counted_once_an_attempt_however_often_it_is_judged() {
+    let t = T::new(LandMode::QueueLocal);
+    publish_record(&t);
+    *t.forge.run.borrow_mut() = Some("77".into());
+    let got = provision_failures(&t, || {
+        // Two re-runs, the pass that exhausts them, and two more that find it still failed.
+        for _ in 0..5 {
+            t.forge
+                .status
+                .borrow_mut()
+                .push(Some("provision_fault\n".into()));
+            assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
+        }
+    });
+    assert_eq!(got, [one("other"), one("other"), one("other")].concat());
+}
+
 #[test_id(tptcgm6)]
 #[test]
 fn a_runner_loss_reruns_once_then_escalates_as_environment_and_ejects_nobody() {
