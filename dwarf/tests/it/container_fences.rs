@@ -2489,7 +2489,7 @@ fn the_gates_own_drop_removes_what_a_refused_removal_left_when_nothing_follows_i
         drill_and_load_inputs_changed(&rig);
         write(
             rig.dir.join("bin/gate-direct"),
-            "#!/bin/bash\nexec \"$STUB_REAL_GATE\" alert-drill \"$@\"\n",
+            "#!/bin/bash\nexec env SPIRA_HOME=\"$STUB_HOME\" \"$STUB_REAL_GATE\" alert-drill \"$@\"\n",
         );
         let direct = rig.dir.join("bin/gate-direct").display().to_string();
         let (tree, work) = (rig.tree.display().to_string(), rig.dir.join("work"));
