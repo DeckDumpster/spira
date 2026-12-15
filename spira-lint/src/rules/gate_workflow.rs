@@ -15,6 +15,8 @@ pub const GATE: &str = ".github/workflows/gate.yml";
 pub const RELEASE: &str = ".github/workflows/release.yml";
 pub const ACCEPTANCE: &str = ".github/workflows/acceptance.yml";
 pub const ACCEPTANCE_DAILY: &str = ".github/workflows/acceptance-daily.yml";
+pub const FIXTURE: &str = "spira/release-fixture.sh";
+pub const TRAILER: &str = "spira/release-trailer.sh";
 pub const IMAGE: &str = ".github/workflows/testenv-image.yml";
 pub const PROV_FIX: &str = "spira/test-fixtures/ephemeral-ci-v1/provision-action.yml";
 pub const TEAR_FIX: &str = "spira/test-fixtures/ephemeral-ci-v1/teardown-action.yml";
@@ -229,6 +231,8 @@ pub fn provisioned_jobs(text: &str) -> Vec<String> {
 pub struct Workflows {
     pub gate: Option<String>,
     pub release: Option<String>,
+    pub fixture: Option<String>,
+    pub trailer: Option<String>,
     pub acceptance: Option<String>,
     pub acceptance_daily: Option<String>,
     pub image: Option<String>,
@@ -457,28 +461,62 @@ pub fn judge(w: &Workflows) -> Vec<(&'static str, String)> {
             j.located(RELEASE, "the name-the-fixture step", &fx);
             j.want(
                 RELEASE,
-                "release.yml reads the testenv manifest without credentials",
-                "https://ghcr.io/token?service=ghcr.io&scope=repository:",
+                "release.yml runs the fixture script on the release's own testenv",
+                "bash spira/release-fixture.sh target/x86_64-unknown-linux-gnu/release/testenv",
                 &fx,
             );
+            match w.fixture.as_deref() {
+                Some(f) => {
+                    j.want(
+                        FIXTURE,
+                        "release.yml reads the testenv manifest without credentials",
+                        "https://ghcr.io/token?service=ghcr.io&scope=repository:",
+                        f,
+                    );
+                    j.want(
+                        FIXTURE,
+                        "release.yml derives the testenv tag from the release tree",
+                        "container tag --tree",
+                        f,
+                    );
+                    j.want(
+                        FIXTURE,
+                        "the fixture script survives a failed request under bash -e",
+                        "\nset +e\n",
+                        f,
+                    );
+                    j.want(
+                        FIXTURE,
+                        "the fixture script accepts exactly 64 hex characters of digest",
+                        "^sha256:[0-9a-f]{64}$",
+                        f,
+                    );
+                }
+                None => j.fail(FIXTURE, "missing".into()),
+            }
             j.want(
                 RELEASE,
-                "release.yml derives the testenv tag from the release tree",
-                "container tag --tree",
-                &fx,
-            );
-            j.want(
-                RELEASE,
-                "release.yml records testenv-image: in the notes",
-                "testenv-image: %s",
+                "release.yml records the testenv fixture in the notes",
+                "bash spira/release-trailer.sh \"$sha\" \"$TESTENV_IMAGE\" \"$TESTENV_DIGEST\"",
                 &rb,
             );
-            j.want(
-                RELEASE,
-                "release.yml records testenv-digest: in the notes",
-                "testenv-digest: %s",
-                &rb,
-            );
+            match w.trailer.as_deref() {
+                Some(t) => {
+                    j.want(
+                        TRAILER,
+                        "release.yml records testenv-image: in the notes",
+                        "testenv-image: %s",
+                        t,
+                    );
+                    j.want(
+                        TRAILER,
+                        "release.yml records testenv-digest: in the notes",
+                        "testenv-digest: %s",
+                        t,
+                    );
+                }
+                None => j.fail(TRAILER, "missing".into()),
+            }
         }
         None => j.fail(RELEASE, "missing".into()),
     }
@@ -1160,6 +1198,8 @@ impl Rule for GateWorkflow {
         [
             GATE,
             RELEASE,
+            FIXTURE,
+            TRAILER,
             ACCEPTANCE,
             ACCEPTANCE_DAILY,
             IMAGE,
@@ -1173,6 +1213,8 @@ impl Rule for GateWorkflow {
         let w = Workflows {
             gate: tree.text_of(GATE),
             release: tree.text_of(RELEASE),
+            fixture: tree.text_of(FIXTURE),
+            trailer: tree.text_of(TRAILER),
             acceptance: tree.text_of(ACCEPTANCE),
             acceptance_daily: tree.text_of(ACCEPTANCE_DAILY),
             image: tree.text_of(IMAGE),
@@ -1209,6 +1251,8 @@ mod tests {
         Workflows {
             gate: Some(include_str!("../../../.github/workflows/gate.yml").to_string()),
             release: Some(include_str!("../../../.github/workflows/release.yml").to_string()),
+            fixture: Some(include_str!("../../../spira/release-fixture.sh").to_string()),
+            trailer: Some(include_str!("../../../spira/release-trailer.sh").to_string()),
             acceptance: Some(include_str!("../../../.github/workflows/acceptance.yml").to_string()),
             acceptance_daily: Some(
                 include_str!("../../../.github/workflows/acceptance-daily.yml").to_string(),
@@ -1248,8 +1292,11 @@ mod tests {
     fn gate(w: &mut Workflows) -> &mut Option<String> {
         &mut w.gate
     }
-    fn release(w: &mut Workflows) -> &mut Option<String> {
-        &mut w.release
+    fn trailer(w: &mut Workflows) -> &mut Option<String> {
+        &mut w.trailer
+    }
+    fn fixture(w: &mut Workflows) -> &mut Option<String> {
+        &mut w.fixture
     }
     fn acc(w: &mut Workflows) -> &mut Option<String> {
         &mut w.acceptance
@@ -1616,14 +1663,14 @@ mod tests {
     #[test_id(te7pnev)]
     #[test]
     fn a_release_that_drafts_without_naming_the_testenv_fixture_is_caught() {
-        let got = planted(release, "testenv-digest: %s", "digest: %s");
+        let got = planted(trailer, "testenv-digest: %s", "digest: %s");
         assert!(
             got.iter()
                 .any(|m| m.contains("release.yml records testenv-digest: in the notes")),
             "{got:?}"
         );
         let got = planted(
-            release,
+            fixture,
             "https://ghcr.io/token?service=ghcr.io",
             "https://ghcr.io/login",
         );
