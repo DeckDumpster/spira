@@ -4,12 +4,17 @@
 
 use std::path::{Path, PathBuf};
 
-use reconciler_engine::lc::Socket;
+use reconciler_engine::lc::{Lc, Socket};
+use spira_otel::metrics::{MetricsSink, Point};
 
 use crate::host_section::{self as hs, Cfg, Config, Ports, Reaper, Stale};
 
 /// The filesystem root, where the host section measures the root role.
 pub const ROOT_PATH: &str = system_paths::ROOT;
+
+const MOUNTINFO: &str = "/proc/self/mountinfo"; // not a path: the kernel's mount table
+const LOADAVG: &str = "/proc/loadavg"; // not a path: the kernel's load average
+const CPU_ONLINE: &str = "/sys/devices/system/cpu/online"; // not a path: the kernel's online cpu list
 
 /// The config as it is on disk now.
 pub struct SpiraConfig;
@@ -67,7 +72,18 @@ impl Reaper for TargetReap {
 /// The paths the roles are measured at: `scratch` and `psi_dir` are the probes' own, as the
 /// caller resolved them, and the worktrees sit under the run directory at the declared subdir.
 pub fn cfg_of(run: &Path, scratch: Option<String>, psi_dir: Option<String>) -> Result<Cfg, String> {
+    let mountinfo = std::fs::read_to_string(MOUNTINFO).unwrap_or_default();
+    let bases = spira_config::build_dir::configured_bases()
+        .iter()
+        .filter_map(|b| {
+            let path = b.to_string_lossy().into_owned();
+            Some((hs::mount_role(&mountinfo, &path)?, path))
+        })
+        .collect();
     Ok(Cfg {
+        bases,
+        loadavg: LOADAVG.to_string(),
+        cpu_online: CPU_ONLINE.to_string(),
         scratch: scratch.unwrap_or_else(|| system_paths::TMP.to_string()),
         worktrees: run
             .join(spira_config::process::cfg("SPIRA_HOST_WORKTREE_SUBDIR")?)
@@ -78,18 +94,65 @@ pub fn cfg_of(run: &Path, scratch: Option<String>, psi_dir: Option<String>) -> R
     })
 }
 
+/// Pushes the absolute readings as gauges, fire-and-forget; a reading not taken is not pushed.
+pub fn push_gauges(sink: &MetricsSink, g: &hs::Gauges) {
+    for (role, free, size) in &g.fs {
+        sink.push(
+            &[
+                Point::Gauge {
+                    name: "spira_host_fs_free_bytes",
+                    value: *free as f64,
+                },
+                Point::Gauge {
+                    name: "spira_host_fs_size_bytes",
+                    value: *size as f64,
+                },
+            ],
+            &[("role", role)],
+        );
+    }
+    let bare = [
+        ("spira_host_io_full_avg60", g.io_full_avg60),
+        ("spira_host_load1", g.load1),
+        ("spira_host_cores", g.cores.map(|c| c as f64)),
+    ];
+    for (name, value) in bare {
+        if let Some(value) = value {
+            sink.push(&[Point::Gauge { name, value }], &[]);
+        }
+    }
+}
+
 /// One watchtower pass over the section, at the real box.
 pub fn pass(now: u64, cfg: &Cfg) -> Result<String, String> {
+    let lc = Socket(spira_store::lc_call::LcClient::configured()?);
+    let sink = MetricsSink::for_component(
+        spira_config::process::metrics_endpoint().as_deref(),
+        "watchtower",
+    );
+    pass_with(now, cfg, &lc, &sink, &|p| crate::fsstat::usage(p), &|p| {
+        std::fs::read_to_string(p).ok()
+    })
+}
+
+/// [`pass`] over the store, the sink and the readings it is given. The gauges are pushed before
+/// the store is asked, so a store that cannot answer does not silence them.
+pub fn pass_with(
+    now: u64,
+    cfg: &Cfg,
+    lc: &dyn Lc,
+    sink: &MetricsSink,
+    usage: &dyn Fn(&str) -> Option<crate::fsstat::Usage>,
+    read: &dyn Fn(&str) -> Option<String>,
+) -> Result<String, String> {
     let reaper = TargetReap {
         worktrees: PathBuf::from(&cfg.worktrees),
     };
-    let lc = Socket(spira_store::lc_call::LcClient::configured()?);
-    let sample = hs::sample(cfg, &|p| crate::fsstat::usage(p), &|p| {
-        std::fs::read_to_string(p).ok()
-    });
+    push_gauges(sink, &hs::gauges(cfg, usage, read));
+    let sample = hs::sample(cfg, usage, read);
     let r = hs::run(
         &Ports {
-            lc: &lc,
+            lc,
             config: &SpiraConfig,
             reaper: &reaper,
         },
@@ -120,4 +183,115 @@ pub fn section(run: &Path, now: u64) -> Result<String, String> {
         Some(pressure_topic::psi_dir()),
     )
     .and_then(|c| pass(now, &c))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fsstat::Usage;
+    use std::collections::BTreeMap;
+
+    struct Down;
+
+    impl Lc for Down {
+        fn call(&self, _: &[String]) -> (i32, serde_json::Value) {
+            (1, serde_json::Value::Null)
+        }
+    }
+
+    fn cfg() -> Cfg {
+        Cfg {
+            scratch: "/s".into(),
+            worktrees: "/w".into(),
+            root: "/r".into(),
+            psi_dir: "/psi".into(),
+            bases: vec![("ssd-b".into(), "/b".into())],
+            loadavg: "/load".into(),
+            cpu_online: "/online".into(),
+        }
+    }
+
+    fn usage(path: &str) -> Option<Usage> {
+        let (avail_mib, size_mib) = match path {
+            "/r" => (100, 1000),
+            "/s" => (5, 50),
+            "/w" => (7, 70),
+            "/b" => (9, 90),
+            _ => return None,
+        };
+        Some(Usage {
+            avail_mib,
+            size_mib,
+            used_pct: 0,
+            tmpfs: false,
+        })
+    }
+
+    fn run(files: &[(&str, &str)]) -> BTreeMap<(String, Option<String>), f64> {
+        let files: BTreeMap<String, String> = files
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let (_, samples) = spira_otel::metrics::fixture::capture(|sink| {
+            let _ = pass_with(0, &cfg(), &Down, sink, &usage, &|p| files.get(p).cloned());
+        });
+        samples
+            .into_iter()
+            .filter(|s| s.name.starts_with("spira_host_"))
+            .map(|s| ((s.name, s.labels.get("role").cloned()), s.value))
+            .collect()
+    }
+
+    const MIB: f64 = 1048576.0;
+    const PSI: &str = "some avg10=0.00 avg60=1.00 avg300=2.00 total=1\nfull avg10=0.00 avg60=12.50 avg300=3.00 total=1\n";
+
+    #[test_id(tr8qhjz)]
+    #[test]
+    fn a_pass_pushes_each_roles_free_and_size_bytes_the_io_avg60_load_and_cores() {
+        let got = run(&[
+            ("/psi/io", PSI),
+            ("/load", "3.25 2.00 1.00 1/100 5\n"),
+            ("/online", "0-7\n"),
+        ]);
+        let at = |name: &str, role: Option<&str>| got[&(name.to_string(), role.map(String::from))];
+        for (role, free, size) in [
+            ("root", 100.0, 1000.0),
+            ("scratch", 5.0, 50.0),
+            ("worktrees", 7.0, 70.0),
+            ("ssd-b", 9.0, 90.0),
+        ] {
+            assert_eq!(at("spira_host_fs_free_bytes", Some(role)), free * MIB);
+            assert_eq!(at("spira_host_fs_size_bytes", Some(role)), size * MIB);
+        }
+        assert_eq!(at("spira_host_io_full_avg60", None), 12.5);
+        assert_eq!(at("spira_host_load1", None), 3.25);
+        assert_eq!(at("spira_host_cores", None), 8.0);
+    }
+
+    #[test_id(tqndx63)]
+    #[test]
+    fn an_unreadable_psi_file_pushes_no_io_series_and_the_others_still_go() {
+        let got = run(&[("/load", "0.50 0 0 1/1 1"), ("/online", "0-1")]);
+        assert!(!got.keys().any(|(n, _)| n == "spira_host_io_full_avg60"));
+        assert_eq!(got[&("spira_host_load1".into(), None)], 0.5);
+        assert_eq!(got[&("spira_host_cores".into(), None)], 2.0);
+        assert!(got.contains_key(&("spira_host_fs_free_bytes".into(), Some("root".into()))));
+    }
+
+    #[test_id(tju3er3)]
+    #[test]
+    fn a_base_is_named_by_the_basename_of_the_mount_that_holds_it() {
+        let mounts = "1 0 8:1 / / rw - ext4 a b\n2 1 8:16 / /srv/ssd-b rw - ext4 a b\n";
+        assert_eq!(
+            hs::mount_role(mounts, "/srv/ssd-b/builds").as_deref(),
+            Some("ssd-b")
+        );
+        assert_eq!(hs::mount_role(mounts, "/home/x").as_deref(), Some("root"));
+        assert_eq!(
+            hs::mount_role(mounts, "/srv/ssd-bb").as_deref(),
+            Some("root")
+        );
+        assert_eq!(hs::online_cores("0-3,6,8-9"), Some(7));
+        assert_eq!(hs::online_cores("junk"), None);
+    }
 }
