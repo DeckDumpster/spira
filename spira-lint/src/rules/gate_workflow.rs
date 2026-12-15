@@ -1292,9 +1292,6 @@ mod tests {
     fn gate(w: &mut Workflows) -> &mut Option<String> {
         &mut w.gate
     }
-    fn release(w: &mut Workflows) -> &mut Option<String> {
-        &mut w.release
-    }
     fn trailer(w: &mut Workflows) -> &mut Option<String> {
         &mut w.trailer
     }
