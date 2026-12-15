@@ -834,6 +834,22 @@ fn replacement_of(item: &str, title: &str, request: &str) -> Result<bool, i32> {
     Ok(true)
 }
 
+/// `body` with each `draft N` its `Retires:` lines name replaced by the id that draft of `request`
+/// was filed as; a draft not filed yet is refused.
+fn retires_filed(request: &bead::ShowRow, body: &str) -> Result<String, String> {
+    let session = bead::Session::read(&request.notes, &request.metadata)
+        .map_err(|e| e.why("the Skuld request"))?;
+    let titles = bead::draft_blocks(&session);
+    let filed = |n: u32| {
+        let title = titles.get((n as usize).checked_sub(1)?)?;
+        let key = bead::draft_key(bead::DraftMark::Filed, title);
+        request.metadata.get(&key)?.as_str().map(str::to_string)
+    };
+    bead::retires::with_filed(body, &filed).map_err(|n| {
+        format!("a `Retires:` line names draft {n}, which has not been filed: file draft {n} first, then this one, so the line holds the id it was filed as")
+    })
+}
+
 /// Refuses (exit 2) a Concierge body no Skuld request holds verbatim, and one the source check
 /// has not matched.
 fn skuld_gate(
@@ -1619,6 +1635,13 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
             complain(&format!("bead: refusing: {why}"));
             return 2;
         }
+        let body = match retires_filed(&request, &body) {
+            Ok(b) => b,
+            Err(why) => {
+                complain(&format!("bead: refusing: {why}"));
+                return 2;
+            }
+        };
         let path = env::temp_dir().join(format!("bead-drafted-{}.md", std::process::id()));
         if let Err(e) = std::fs::write(&path, format!("Drafted by Skuld: {id}\n\n{body}")) {
             eprintln!("bead: writing {}: {e}", path.display());
@@ -1897,6 +1920,16 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
                     return 2;
                 }
                 Err(rc) => return rc,
+            }
+        }
+
+        if persona.requires_build_spec {
+            if let Ok(Some(named)) = bead::retires::parse(&body) {
+                for id in bead::retires::ids(&named) {
+                    if !depends_on.contains(&id) {
+                        depends_on.push(id);
+                    }
+                }
             }
         }
 
@@ -2407,8 +2440,12 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
                 drafted_by.as_deref(),
                 false,
             ) {
-                Ok(d) => {
+                Ok(mut d) => {
                     if replacing {
+                        match retires_filed(&d.request, &d.body) {
+                            Ok(b) => d.body = b,
+                            Err(why) => return skuld_refusal("amend", &why),
+                        }
                         if let Some(why) =
                             bead::replace_depends_refusal(&id, &d.body, &blocks_of(&shown))
                         {

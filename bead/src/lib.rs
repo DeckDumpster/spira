@@ -31,9 +31,9 @@ pub mod verdicts;
 use std::collections::{BTreeMap, HashMap};
 
 pub use drafts::{
-    declined_reason, draft_body, draft_dispositions, draft_key, held, notes, proposed_body,
-    replace_heading, replaced_by, replacements, with_depends, Disposition, Draft, DraftMark, Kind,
-    Replacement, Session, Unreadable, CAME_FROM_KEY, DECLINE_NOTE_PREFIX,
+    declined_reason, draft_blocks, draft_body, draft_dispositions, draft_key, held, notes,
+    proposed_body, replace_heading, replaced_by, replacements, with_depends, Disposition, Draft,
+    DraftMark, Kind, Replacement, Session, Unreadable, CAME_FROM_KEY, DECLINE_NOTE_PREFIX,
     DECLINE_WITHDRAWN_NOTE_PREFIX, HARNESS_NO_PROGRESS_NOTE, HARNESS_OVERRULE_NOTE,
     HARNESS_SUBMIT_NOTE,
 };
@@ -177,6 +177,35 @@ pub fn draft_depends_refusals(session: &Session) -> Vec<String> {
         .into_iter()
         .filter_map(|(title, body)| {
             depends_prose(&body).map(|t| format!("draft \"{title}\": `Depends:` carries `{t}`"))
+        })
+        .collect()
+}
+
+/// One line per draft or replacement of a builder body (one with a `## Build` section) whose
+/// `Retires:` rule refuses it, or whose `draft N` names no draft of the session or itself.
+pub fn draft_retires_refusals(session: &Session) -> Vec<String> {
+    let titles = draft_blocks(session);
+    last_drafts(session)
+        .into_iter()
+        .filter(|(_, body)| has_build_spec(body))
+        .filter_map(|(title, body)| {
+            let why = match retires::judge(Some(&title), &body) {
+                Err(why) => why,
+                Ok(named) => named.iter().find_map(|r| match r.replacement {
+                    retires::Replacement::Draft(n)
+                        if titles
+                            .get((n as usize).wrapping_sub(1))
+                            .is_none_or(|t| *t == title) =>
+                    {
+                        Some(format!(
+                            "`{}` names draft {n}, which is no other draft of this request",
+                            r.name
+                        ))
+                    }
+                    _ => None,
+                })?,
+            };
+            Some(format!("draft \"{title}\": {why}"))
         })
         .collect()
 }
