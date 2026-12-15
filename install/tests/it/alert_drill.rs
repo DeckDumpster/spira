@@ -179,6 +179,28 @@ fn read_rule(uid: &str, rule: &serde_yaml::Value) -> Rule {
     }
 }
 
+/// The label sets firing when `answer(back)` is the query's series `back` seconds before the
+/// judged evaluation.
+fn firing(rule: &Rule, mut answer: impl FnMut(u64) -> Vec<(Labels, f64)>) -> BTreeSet<Labels> {
+    let mut over = |back| -> BTreeSet<Labels> {
+        let series = answer(back);
+        if series.is_empty() && rule.fires_on_no_data {
+            return BTreeSet::from([rule.labels.clone()]);
+        }
+        series
+            .into_iter()
+            .filter(|(_, v)| *v > rule.above)
+            .map(|(l, _)| l)
+            .collect()
+    };
+    let mut held = over(0);
+    for back in (EVERY..=rule.held).step_by(EVERY as usize) {
+        let earlier = over(back);
+        held.retain(|l| earlier.contains(l));
+    }
+    held
+}
+
 struct Drill {
     addr: String,
     rules: BTreeMap<String, Rule>,
@@ -393,22 +415,7 @@ impl Set<'_> {
         let get = get(&self.drill.addr, "/internal/force_flush"); // not a path: the store's flush URL
         assert!(get.as_ref().is_some_and(|a| a.contains(" 200 ")), "{get:?}");
         let rule = &self.drill.rules[uid];
-        let over = |at| -> BTreeSet<Labels> {
-            let series = self.drill.query(&rule.query, at);
-            if series.is_empty() && rule.fires_on_no_data {
-                return BTreeSet::from([rule.labels.clone()]);
-            }
-            series
-                .into_iter()
-                .filter(|(_, v)| *v > rule.above)
-                .map(|(l, _)| l)
-                .collect()
-        };
-        let mut held = over(self.at);
-        for back in (EVERY..=rule.held).step_by(EVERY as usize) {
-            let earlier = over(self.at - back);
-            held.retain(|l| earlier.contains(l));
-        }
+        let held = firing(rule, |back| self.drill.query(&rule.query, self.at - back));
         held.into_iter()
             .map(|mut l| {
                 let set = l.remove("runbook");
@@ -944,6 +951,47 @@ data:
 fn hold(set: &Set, evaluations: u64) {
     for n in 0..evaluations {
         set.sample(n * EVERY + 10, PLANTED, 1.0, &[]);
+    }
+}
+
+#[test_id(tmcumkn)]
+#[test]
+fn the_drill_reads_a_rules_for_and_states_and_judges_its_series_without_a_store() {
+    for (said, seconds) in [
+        ("0s", 0),
+        ("5m", 300),
+        ("10m", 600),
+        ("1h", 3600),
+        ("1h30m", 5400),
+    ] {
+        assert_eq!(held_for("r", said), seconds, "{said}");
+    }
+
+    let over = |_| vec![(Labels::new(), 1.0)];
+    let rule = planted("held", "10m", "OK", "OK", "{}");
+    assert_eq!(firing(&rule, over), BTreeSet::from([Labels::new()]));
+    let gap = firing(&rule, |back| {
+        if back == 2 * EVERY {
+            vec![]
+        } else {
+            over(back)
+        }
+    });
+    assert_eq!(gap, BTreeSet::new(), "one evaluation short of the for");
+
+    let live = planted("live", "10m", "Alerting", "OK", LIVENESS);
+    assert_eq!(
+        firing(&live, |_| vec![]),
+        BTreeSet::from([labels(&[("spira_liveness", "true")])])
+    );
+    assert_eq!(firing(&rule, |_| vec![]), BTreeSet::new(), "no data is OK");
+
+    assert!(!live.fires_on_error && !rule.fires_on_error);
+    for state in ["Error", "Alerting"] {
+        assert!(
+            planted(state, "0s", "OK", state, "{}").fires_on_error,
+            "{state}"
+        );
     }
 }
 
