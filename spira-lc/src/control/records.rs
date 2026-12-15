@@ -15,7 +15,8 @@ use state_store::{Error, Object, Result};
 pub struct LifecycleRecord {
     #[serde(flatten)]
     pub row: LifecycleRow,
-    /// Fixed at create: the lane's identity and the routing key for rounds and batches.
+    /// Set at create, and changed or cleared by `set-repo` while the record is not WORKING: the
+    /// lane's identity and the routing key for rounds and batches.
     #[serde(default)]
     pub repo: Option<String>,
     /// Epoch seconds of the last write, for display only.

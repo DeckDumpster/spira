@@ -431,3 +431,30 @@ fn a_round_at_the_member_cap_is_cut_and_landed_over_older_newest_audit_entries()
     let (_, newest) = r.s.newest_audit_into(0, "LANDED").unwrap().unwrap();
     assert_eq!(newest, members.last().unwrap().0);
 }
+
+#[test_id(tu9sng3)]
+#[test]
+fn a_landing_that_lands_two_members_in_one_commit_pushes_a_sample_for_each() {
+    let b = MemBackend::new();
+    let clock = clock();
+    let (_, got) = spira_otel::metrics::fixture::capture(|sink| {
+        let r = Rig::on(b, &clock);
+        let r = Rig {
+            s: r.s.with_metrics(sink.clone()),
+            n: r.n,
+        };
+        green_round(&r);
+        let req = r.req();
+        let p = r.s.plan_land("b-1", &fast_forward(4), AT, &req).unwrap();
+        r.s.run_planned(p, &req, "land").unwrap();
+    });
+    let got: Vec<_> = got
+        .iter()
+        .filter(|m| m.name == "spira_landing_last_at")
+        .collect();
+    assert_eq!(got.len(), 2, "{got:?}");
+    for m in got {
+        assert_eq!(m.label("repo"), Some("spira"));
+        assert_eq!(m.value, AT as f64);
+    }
+}
