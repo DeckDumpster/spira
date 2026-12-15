@@ -434,6 +434,58 @@ fn check_status_provision_fault_names_a_capacity_marker_from_the_provision_log()
     );
 }
 
+#[test_id(tbgcxhf)]
+#[test]
+fn check_status_names_why_a_provision_job_failed_from_its_output_not_its_script() {
+    for (log, expected) in [
+        (
+            "2026-10-14T01:00:00.000Z   echo \"::error::runner $LABEL never registered within ${TIMEOUT}s\"\n\
+             2026-10-14T01:04:00.000Z ##[error]runner sp-x never registered within 240s\n",
+            vec!["provision-error: ##[error]runner sp-x never registered within 240s"],
+        ),
+        (
+            "2026-10-14T01:00:00.000Z template 9000 has apt automation enabled; reseal it\n",
+            vec!["provision-error: template 9000 has apt automation enabled; reseal it"],
+        ),
+        (
+            "  echo \"::error::runner $LABEL never registered within ${TIMEOUT}s\"\nssh timed out\n",
+            vec![],
+        ),
+    ] {
+        let gh = FakeGh::default();
+        gh.on(
+            &[
+                "run",
+                "list",
+                "--branch",
+                "b",
+                "--workflow",
+                "Gate",
+                "--json",
+                "databaseId,attempt,status,conclusion,headSha,url",
+                "--limit",
+                "1",
+            ],
+            0,
+            r#"[{"databaseId":7,"status":"completed","conclusion":"failure"}]"#,
+        );
+        gh.on(
+            &["api", "repos/{owner}/{repo}/actions/runs/7/jobs"],
+            0,
+            r#"{"jobs":[{"id":41,"name":"provision","conclusion":"failure"}]}"#,
+        );
+        gh.on(&["api", "repos/{owner}/{repo}/actions/jobs/41/logs"], 0, log);
+        let out = check_status(&gh, &NoProc, repo(), "Gate", "b", &Finished::new());
+        assert_eq!(out.lines[0], "provision_fault");
+        let got: Vec<&String> = out
+            .lines
+            .iter()
+            .filter(|l| l.starts_with("provision-error: "))
+            .collect();
+        assert_eq!(got, expected, "{log}");
+    }
+}
+
 #[test_id(tkj60dw)]
 #[test]
 fn check_status_red_with_only_a_non_suite_step_names_the_step_and_its_log_tail() {
