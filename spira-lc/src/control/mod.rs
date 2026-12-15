@@ -12,6 +12,7 @@ pub mod git_facts;
 mod idle;
 pub mod journal;
 pub mod landed;
+pub mod newest;
 pub use spira_lc::keys;
 pub mod readiness;
 pub mod records;

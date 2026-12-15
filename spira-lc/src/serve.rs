@@ -33,6 +33,8 @@ const EDGES_REVS_PER_TICK: usize = 1_000;
 const REFUSALS_REVS_PER_TICK: usize = 1_000;
 /// Revisions of `events/` one sweep tick folds into the landed list.
 const LANDED_REVS_PER_TICK: usize = 1_000;
+/// Revisions of `events/` one sweep tick adds to the newest-audit index, newest first.
+const NEWEST_AUDIT_REVS_PER_TICK: usize = 1_000;
 const SWEEP_EVERY: Duration = Duration::from_secs(5);
 
 static SPANS: std::sync::OnceLock<spira_otel::Sink> = std::sync::OnceLock::new();
@@ -1212,6 +1214,12 @@ fn sweep_tick<B: state_store::Backend>(
     let _holder = state_store::phases::holder_scoped("refusal-tally", "");
     if let Err(e) = store.fold_refusals(now, REFUSALS_REVS_PER_TICK) {
         eprintln!("spira-lc serve: refusal tally: {e}");
+    }
+    {
+        let _holder = state_store::phases::holder_scoped("newest-audit", "");
+        if let Err(e) = store.fold_newest_audits(NEWEST_AUDIT_REVS_PER_TICK) {
+            eprintln!("spira-lc serve: newest audit index: {e}");
+        }
     }
     let _holder = state_store::phases::holder_scoped("landed-list", "");
     if let Err(e) = store.fold_landed(now, LANDED_REVS_PER_TICK) {

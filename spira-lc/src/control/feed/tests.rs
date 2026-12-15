@@ -977,6 +977,122 @@ fn audits_newest_reads_only_the_newest_chunk_of_a_long_log() {
     );
 }
 
+/// The answer of `audits --newest --to-state LANDED` over a ten-year window, and the keys it read.
+fn newest_landed<B: Backend>(
+    s: &Store<B>,
+    counter: &std::sync::atomic::AtomicUsize,
+) -> (Value, usize) {
+    counter.store(0, Ordering::SeqCst);
+    let argv = [
+        "audits",
+        "--newest",
+        "--to-state",
+        "LANDED",
+        "--window",
+        "315360000",
+    ];
+    let answer = call(s, &argv);
+    (answer, counter.load(Ordering::SeqCst))
+}
+
+/// Drops the newest-audit index, leaving the store as one written before it existed.
+fn unindex<B: Backend>(s: &Store<B>) {
+    let (items, _) = s
+        .contract()
+        .list(&["newest-audit/"], &state_store::Selector::Everything)
+        .unwrap();
+    assert!(!items.is_empty(), "there was no index to drop");
+    for (n, item) in items.iter().enumerate() {
+        s.contract()
+            .delete(&item.key, None, &req(&format!("unindex-{n}")))
+            .unwrap();
+    }
+}
+
+#[test_id(tbwsxrs)]
+#[test]
+fn audits_newest_landed_reads_no_more_keys_however_long_since_the_landing() {
+    use crate::control::audits::CHUNK_REVS;
+    use crate::journal::counting::Counting;
+    const TIP: &str = "0123456789abcdef0123456789abcdef01234567";
+    let now = crate::db::now_epoch();
+    let fresh = || {
+        let counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let s = store(
+            Counting::new(MemBackend::new(), counter.clone()),
+            &VirtualClock::new(0),
+        );
+        (s, counter)
+    };
+    let later = 10 * CHUNK_REVS as u32;
+
+    let (s, counter) = fresh();
+    s.create("sp-l", Some("harness"), Some(TIP), now - 5_000, &req("c-l"))
+        .unwrap();
+    let steps = [
+        (
+            BeadState::Submitted,
+            BeadEventKind::GatePass {
+                tip: TIP.into(),
+                gate_key: "k".into(),
+            },
+        ),
+        (BeadState::Certified, BeadEventKind::Deliver),
+        (
+            BeadState::InDelivery,
+            BeadEventKind::Delivered {
+                merge_sha: TIP.into(),
+                proof: "p".into(),
+            },
+        ),
+    ];
+    for (version, (expect, kind)) in (1..).zip(steps) {
+        let ev = BeadEvent {
+            expect,
+            version,
+            kind,
+            actor: "ops".into(),
+            at: Some(now - 3_000),
+        };
+        let out = s.apply("sp-l", &ev, &req(&format!("l-{version}"))).unwrap();
+        assert!(matches!(out, Outcome::Applied { .. }), "{out:?}");
+    }
+    let landed = serde_json::json!({ "newest_at": now - 3_000, "lc_key": "sp-l" });
+    let (answer, at_head) = newest_landed(&s, &counter);
+    assert_eq!(answer, landed);
+    long_log(&s, 0, later, now - 2_000);
+    let (answer, buried) = newest_landed(&s, &counter);
+    assert_eq!(answer, landed);
+    assert!(
+        buried <= at_head,
+        "{buried} keys with {later} revisions since the landing, {at_head} with none"
+    );
+
+    unindex(&s);
+    assert_eq!(newest_landed(&s, &counter).0, landed, "no index: the walk");
+    while s.fold_newest_audits(CHUNK_REVS as usize).unwrap() > 0 {}
+    let (answer, rebuilt) = newest_landed(&s, &counter);
+    assert_eq!(answer, landed);
+    assert!(rebuilt <= at_head, "{rebuilt} keys once rebuilt, {at_head}");
+
+    let nothing = serde_json::json!({ "newest_at": null });
+    let (s, counter) = fresh();
+    create(&s, "sp-a");
+    let (answer, at_head) = newest_landed(&s, &counter);
+    assert_eq!(answer, nothing);
+    long_log(&s, 1, later, now - 2_000);
+    let (answer, buried) = newest_landed(&s, &counter);
+    assert_eq!(answer, nothing);
+    assert!(
+        buried <= at_head,
+        "{buried} keys after {later} revisions with no landing, {at_head} after one"
+    );
+    unindex(&s);
+    assert_eq!(newest_landed(&s, &counter).0, nothing, "no index: the walk");
+    while s.fold_newest_audits(CHUNK_REVS as usize).unwrap() > 0 {}
+    assert_eq!(newest_landed(&s, &counter), (nothing, at_head));
+}
+
 /// Extends `sp-a`'s log to `to` revisions; every audit lies inside `--newest`'s default window.
 fn long_log<B: Backend>(s: &Store<B>, from: u32, to: u32, at: i64) {
     if from == 0 {
@@ -1053,6 +1169,9 @@ fn audits_newest_walking_the_whole_window_holds_one_chunk() {
     let mut peaks = Vec::new();
     for (from, to) in [(0, 200), (200, 800)] {
         long_log(&s, from, to, at);
+        if from == 0 {
+            unindex(&s);
+        }
         let (answer, peak) = crate::peak_alloc::peak_of(|| call(&s, &argv));
         assert_eq!(
             answer,

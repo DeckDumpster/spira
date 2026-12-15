@@ -763,6 +763,7 @@ impl<B: Backend> Store<B> {
         let sub = sub_request(req, part, evidence(then, els));
         t = self.enqueue_closeouts(t, then)?;
         let planned_at = self.contract.head()?;
+        t = self.index_newest(t, then, planned_at)?;
         let entry = |id: &str| keys::history_entry(id, planned_at, &sub.id);
         for id in audited_ids(then) {
             if then.iter().filter(|a| a.lc_key == id).all(is_applied_renew) {
