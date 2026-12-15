@@ -526,14 +526,15 @@ fn a_request_the_scheduler_finishes_applied_settles_the_ask_and_a_refused_one_se
         let a = link(&rig, &id, 20_000);
         let end = std::thread::scope(|scope| {
             let waiting = scope.spawn(|| a.settle_ask());
-            let began = std::time::Instant::now();
+            let mut polls = 0;
             while rig
                 .ok(&["work-request", "list", "--state", "queued"])
                 .as_array()
                 .is_none_or(|q| q.is_empty())
             {
-                assert!(began.elapsed().as_secs() < 15, "the ask was never recorded");
-                std::thread::sleep(std::time::Duration::from_millis(20)); // waits-on: the ask's request appearing in the queue; cap 15 s
+                polls += 1;
+                assert!(polls < 750, "the ask was never recorded");
+                std::thread::sleep(std::time::Duration::from_millis(20)); // waits-on: the ask's request appearing in the queue; cap 750 polls
             }
             rig.ok(&["work-request", "take", "wr-1", "--actor", "spira-runtime"]);
             rig.ok(&[

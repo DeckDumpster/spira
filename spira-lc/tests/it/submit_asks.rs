@@ -265,11 +265,7 @@ fn a_queued_submit_whose_claim_a_successor_took_is_refused_as_stale_and_changes_
         (Some("done"), Some("refused"))
     );
     assert!(request["started_at"].is_null());
-    assert_eq!(
-        rig.json(&["show", "sp-a"]),
-        before,
-        "the successor's claim is untouched"
-    );
+    assert_eq!(standing(&rig), before, "the successor's claim is untouched");
     assert_eq!(rig.send()["state"], "refused");
 }
 
