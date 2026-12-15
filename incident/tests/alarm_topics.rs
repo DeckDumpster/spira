@@ -753,7 +753,9 @@ fn a_notification_the_broker_did_not_take_or_without_the_token_is_refused() {
     let (mut broker, d) = (Broker::up(), testkit::TempDir::new("grafana-alarm-refused"));
     let receiver = GrafanaReceiver::start(&broker, &d);
 
-    assert_eq!(receiver.post("wrong", &[alert("firing", "a", 1)]), 401);
+    // Longer than the receiver reads before it refuses, so bytes are always left over.
+    let unread = vec![alert("firing", "a", 1); 1000];
+    assert_eq!(receiver.post("wrong", &unread), 401);
     assert_eq!(grafana_topics(&broker), vec![]);
 
     broker.stop();
