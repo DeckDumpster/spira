@@ -9,10 +9,10 @@ pub use drafts::{digest, recorded, unjudged, Call, Called, Overrule, Verdict, PA
 pub const RUNE: &str = "steward";
 /// The task that files the pass on a submitted tip.
 pub const DISPATCHER: &str = "steward-change";
-/// `steward overrule`, which files the item its brief ruling lands on.
-pub const OVERRULER: &str = "steward-overrule";
 /// Who `steward rule` files its item as.
 pub const RULER: &str = "steward-rule";
+/// `steward overrule`, which files the item its brief ruling lands on.
+pub const OVERRULER: &str = "steward-overrule";
 const FITS_HEADING: &str = "## Fits with";
 
 pub fn with_section(body: &str, section: &str) -> String {
