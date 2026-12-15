@@ -3,6 +3,7 @@
 //! lifecycle coverage. Each fact is the answer to one message, read for the decider named beside
 //! it; the deciding is the decider's.
 
+mod batch_waits;
 mod build_cpu;
 mod cold_overlap;
 mod content_drift;

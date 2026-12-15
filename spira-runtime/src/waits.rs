@@ -49,6 +49,7 @@ mod tests {
                 owner: "queue.step".into(),
                 since_ms: 5,
                 ends_by: "a check".into(),
+                ..Waiting::default()
             }),
             ..RepoCarry::default()
         }

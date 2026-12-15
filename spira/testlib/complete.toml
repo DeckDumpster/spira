@@ -465,6 +465,7 @@ queue_capacity_backoff_max = "3600"
 queue_capacity_backoff_min = "300"
 queue_ci_idle_sec = "600"
 queue_ci_maxsec = 2700
+queue_wait_act_sec = 120
 queue_dir = "/fixture/userhome/spira/run/queue"
 queue_infra_retries = "2"
 queue_lock_starve_max = "5"
