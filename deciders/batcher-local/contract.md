@@ -67,6 +67,8 @@ Pure, no IO. Reuses: `screen::cut_pool` (`batcher-cut/src/screen.rs:50`), `base_
 | Landing | observe: batch settled LANDED in the lifecycle | forgotten, after `supersede_reds` with the round's members (ABANDONED: forgotten, nothing asked) |
 | Landing | land exit 0 / 3 | Promoting if staged else Done (verdict green) |
 | Landing | land refused (lock busy ×N, or any other refusal) | Done (output kept, round left open, no pause) |
+| Landing | land refused because `release verify` failed only on programs still running past their limit | Landing with no `land` asked, then `land` again: waits of 2 minutes, doubling, [`LAND_ATTEMPTS`] attempts per batch and head; after the last the round stays green and unlanded. A moved head or a round no longer green is forgotten and taken up again |
+| any | an `abandon` that did not end its round, the round still green | `abandon` again on the same waits and bound; the round is not landed meanwhile |
 | Promoting | promotion named | Certifying for the staged round (`main.rs:1069`) |
 | Done | — | Idle (`pace.advance` writes carry) |
 
@@ -95,7 +97,7 @@ Illegal: any leg event whose `round_key` is not the carried round's is refused n
 | `batcher.local.certify` | unit | wall secs | batch | head ≠ worktree (`io.rs:1662`) |
 | `batcher.local.lc_certify` | store | 10 s | bead + `round:<key>` | state ≠ SUBMITTED (`io.rs:830-849`) |
 | `batcher.local.land` | host | 900 s (unverified) | batch | not certified; lock busy retried ×`LAND_LOCK_ATTEMPTS` (`io.rs:2002`) |
-| `batcher.local.abandon` / `.promote` | store | 30 s | batch | already closed (`io.rs:1823`, `:1945`) |
+| `batcher.local.abandon` / `.promote` | store | 30 s | batch | already closed (`io.rs:1823`, `:1945`); an abandon that leaves the round open fails |
 | `batcher.local.redrive` | unit | 60 s | batch | once per orphan (`io.rs:1772`) |
 | `batcher.local.file` (incident/judgement/flip) | store | 30 s | incident ref, e.g. `round-orphan:<repo>:<batch>` | duplicate ref (`io.rs:1780`, `:2066`, `:2129`, `:2178`) |
 | `batcher.local.supersede_reds` | store | 30 s | repo + landed head + members | none: the close and the registry clearing say their failure and never block the landing |

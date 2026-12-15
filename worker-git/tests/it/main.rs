@@ -6,6 +6,7 @@
 #[macro_use]
 extern crate spira_test_id;
 
+mod abandon_refused;
 mod batcher_executor;
 mod batcher_gate_red;
 mod ci_spill;

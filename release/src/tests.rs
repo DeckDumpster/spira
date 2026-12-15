@@ -11117,3 +11117,15 @@ fn importing_a_sha_already_present_unpacks_nothing_and_changes_nothing() {
         .unwrap()
         .is_none());
 }
+
+#[test_id(tvm0s0y)]
+#[test]
+fn a_verify_only_late_programs_failed_exits_as_a_host_fault_and_any_other_failure_does_not() {
+    let found = |problems: &[&str], late| crate::verify::Findings {
+        problems: problems.iter().map(ToString::to_string).collect(),
+        late,
+    };
+    assert_eq!(found(&["slow"], 1).exit(), crate::HOST_FAULT_EXIT);
+    assert_eq!(found(&["slow", "symbols"], 1).exit(), 1);
+    assert_eq!(found(&["symbols"], 0).exit(), 1);
+}

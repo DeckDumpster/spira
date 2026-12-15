@@ -1384,6 +1384,23 @@ pub fn land(p: &Ports, input: &str) -> Result<String, String> {
         );
         return json(&base_moved_landed((p.rounds)(&repo.name), &leg.batch)?);
     }
+    if io::land_release_unanswered(run.code) {
+        eprintln!(
+            "{} {}: queue round land got no verdict on the release of {} ({})",
+            bl::NAME,
+            repo.name,
+            leg.batch,
+            run.refusal
+        );
+        return json(&Landed {
+            release_refused: Some(bl::ReleaseRefused {
+                line: run.refusal,
+                unanswered: true,
+                ..Default::default()
+            }),
+            ..Landed::default()
+        });
+    }
     if io::land_release_refused(run.code) {
         eprintln!(
             "{} {}: queue round land refused the release of {} ({})",
@@ -1402,6 +1419,7 @@ pub fn land(p: &Ports, input: &str) -> Result<String, String> {
             release_refused: Some(bl::ReleaseRefused {
                 line: run.refusal,
                 implicated,
+                unanswered: false,
             }),
             ..Landed::default()
         });
@@ -1419,29 +1437,29 @@ pub fn abandon(p: &Ports, input: &str) -> Result<String, String> {
             "batcher.local {}: abandoning round {}: {}",
             leg.repo, leg.batch, leg.why
         );
-        io::round_abandon(
+        let gone = io::round_abandon(
             &env,
             &repo_of(p, &env, &leg)?,
             &leg.batch,
             &leg.why,
             bl::NO_DRIVER,
         );
-        return Ok("{}".into());
+        return abandoned(gone, &leg.batch);
     }
     if leg.bead == bl::ROUND_UNJUDGED {
         eprintln!(
             "batcher.local {}: abandoning round {}: {}",
             leg.repo, leg.batch, leg.why
         );
-        io::round_release_unjudged(&env, &repo_of(p, &env, &leg)?, &leg.batch, &leg.why);
-        return Ok("{}".into());
+        let gone = io::round_release_unjudged(&env, &repo_of(p, &env, &leg)?, &leg.batch, &leg.why);
+        return abandoned(gone, &leg.batch);
     }
     if leg.bead == bl::ROUND_FLIP_LIMIT {
         eprintln!(
             "batcher.local {}: abandoning round {}: {}",
             leg.repo, leg.batch, leg.why
         );
-        io::round_abandon_considered(
+        let gone = io::round_abandon_considered(
             &env,
             &repo_of(p, &env, &leg)?,
             &leg.batch,
@@ -1449,7 +1467,7 @@ pub fn abandon(p: &Ports, input: &str) -> Result<String, String> {
             bl::ROUND_FLIP_LIMIT,
             &leg.why,
         );
-        return Ok("{}".into());
+        return abandoned(gone, &leg.batch);
     }
     let why = io::keep_red_evidence(
         &env.run,
@@ -1458,7 +1476,7 @@ pub fn abandon(p: &Ports, input: &str) -> Result<String, String> {
         &leg.reds,
         spira_config::process::cfg_parse::<u32>("SPIRA_SENDBACK_KEEP_DAYS"),
     );
-    io::round_abandon_ejecting(
+    let gone = io::round_abandon_ejecting(
         &env,
         &repo_of(p, &env, &leg)?,
         &leg.batch,
@@ -1467,7 +1485,12 @@ pub fn abandon(p: &Ports, input: &str) -> Result<String, String> {
         leg.ejected,
     );
     io::write_local_verdict(&env, &leg.repo, "red", &why);
-    Ok("{}".into())
+    abandoned(gone, &leg.batch)
+}
+
+fn abandoned(gone: bool, batch: &str) -> Result<String, String> {
+    gone.then(|| "{}".into())
+        .ok_or_else(|| format!("round {batch} is still open: queue round abandon did not end it"))
 }
 
 pub fn promote(p: &Ports, input: &str) -> Result<String, String> {
