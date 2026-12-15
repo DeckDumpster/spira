@@ -89,7 +89,8 @@ restarted with an empty store. The hook runs on the worker thread; a panic in it
 caller decides whether the fact is worth saying again; for state the reconnect hook usually does.
 
 **Reporter.** `Reporter` wraps a short-lived publisher for programs that are not daemons. `retain(topic,
-Some(value))` publishes state and `retain(topic, None)` clears it, each with a two-second flush.
+Some(value))` publishes state and `retain(topic, None)` clears it, each with a flush of two seconds or
+the publisher's connect deadline, whichever is longer.
 `report(text, at)` publishes chatter on `watch/<name>/event` with the payload `{level, text, at}`; `level`
 is the most urgent of the words `P0` to `P3` found in the text, and `P2` when there is none.
 

@@ -116,7 +116,9 @@ pub fn retain_on(
     topic: &str,
     value: Option<&serde_json::Value>,
 ) -> Result<(), PubError> {
-    retain_within(publisher, topic, value, FLUSH)
+    // A broker allowed longer than [`FLUSH`] to answer is allowed as long to take a value.
+    let flush = FLUSH.max(publisher.connect_deadline());
+    retain_within(publisher, topic, value, flush)
 }
 
 /// [`retain_on`] giving the broker `flush` to take the value.
