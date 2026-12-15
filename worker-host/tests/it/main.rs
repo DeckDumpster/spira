@@ -16,6 +16,7 @@ mod hold_sweep;
 mod intake;
 mod off_box;
 mod overrides;
+mod pending;
 mod reconcile;
 mod sentinel_call;
 mod slay_attempts;

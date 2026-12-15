@@ -1,0 +1,347 @@
+// A registered attempt whose completed result cannot be synced to Home is held pending and finished
+// by the reconciler once the adapter answers: the store and the adapter are real, the unit is
+// scripted away (its dwarf is gone), and the controller's repository is a real one.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde_json::Value;
+use worker_host::attempts::Reconciled;
+
+use crate::attempts::{rig, unanswered_why, Rig, SLOT};
+
+const BEAD: &str = "sp-p1";
+const BRANCH: &str = "spira/sp-p1";
+const FAKE_TIP: &str = "1111111111111111111111111111111111111111";
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+/// The controller's repository and worktree on the item branch, a worker clone one commit ahead,
+/// and the request dwarf wrote for the session.
+struct Repos {
+    repo: PathBuf,
+    base: String,
+    tip: String,
+}
+
+fn repos(rig: &Rig) -> Repos {
+    let root = rig.run_dir().parent().unwrap().to_path_buf();
+    let repo = root.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "base"]);
+    let base = git(&repo, &["rev-parse", "HEAD"]);
+    let wt = root.join("wt");
+    git(
+        &repo,
+        &["worktree", "add", "-q", "-b", BRANCH, wt.to_str().unwrap()],
+    );
+    let worker = rig.adapter_dir().join("worker");
+    std::fs::create_dir_all(&worker).unwrap();
+    git(
+        &root,
+        &[
+            "clone",
+            "-q",
+            repo.to_str().unwrap(),
+            worker.join("wt").to_str().unwrap(),
+        ],
+    );
+    git(&worker.join("wt"), &["checkout", "-q", "-B", BRANCH, &base]);
+    std::fs::write(worker.join("wt").join("b.txt"), "b\n").unwrap();
+    git(&worker.join("wt"), &["add", "."]);
+    git(
+        &worker.join("wt"),
+        &["commit", "-q", "-m", "the session's work"],
+    );
+    let tip = git(&worker.join("wt"), &["rev-parse", "HEAD"]);
+    let request = serde_json::json!({
+        "worktree": wt, "repo": repo, "branch": BRANCH, "bead": BEAD, "commit": base,
+        "store_address": root.join("door.sock"), "run_dir": rig.run_dir(),
+    });
+    std::fs::write(
+        dwarf::executor::request_path(&rig.run_dir(), BEAD),
+        request.to_string(),
+    )
+    .unwrap();
+    Repos { repo, base, tip }
+}
+
+fn row(rig: &Rig) -> Value {
+    rig.ok(&["show", BEAD])["bead"].clone()
+}
+
+fn holds(rig: &Rig) -> Vec<String> {
+    serde_json::from_str(row(rig)["holds"].as_str().unwrap()).unwrap()
+}
+
+fn claim(rig: &Rig, attempt: &str, holder: &str) {
+    let version = row(rig)["version"].as_str().unwrap().to_string();
+    let state = row(rig)["state"].as_str().unwrap().to_string();
+    rig.ok(&[
+        "event", "bead", BEAD, "--expect", &state, "--version", &version, "--actor", holder,
+        "--kind",
+        &format!(r#"{{"Claim":{{"holder":"{holder}@1.2","lease_until":4102444800,"persona":"builder"}}}}"#),
+        "--attempt", attempt,
+    ]);
+}
+
+/// A claimed item whose attempt owes a completed result and whose dwarf is gone.
+fn owed(rig: &Rig) -> String {
+    rig.ok(&["create-bead", BEAD, "--repo", "spira", "--ready"]);
+    let id = rig.on_executor(SLOT, "RUNNING");
+    claim(rig, &id, "dwarf-x");
+    rig.ok(&["owed-attempt", &id]);
+    rig.ok(&[
+        "hold",
+        BEAD,
+        "result-owed",
+        "a completed result is owed",
+        "dwarf",
+    ]);
+    id
+}
+
+fn releases(rig: &Rig, id: &str) -> usize {
+    rig.ok(&["attempt-audit", id])["audit"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|l| l["release"] == true)
+        .count()
+}
+
+fn branch_tip(r: &Repos) -> String {
+    git(&r.repo, &["rev-parse", BRANCH])
+}
+
+#[test_id(tw3q8dn)]
+#[test]
+fn a_result_that_cannot_sync_stays_pending_past_the_outage_and_is_imported_and_settled_once() {
+    let rig = rig();
+    let r = repos(&rig);
+    let id = owed(&rig);
+    rig.unit_ended(SLOT, 0);
+    rig.adapter_says("running");
+    let done = rig.pass();
+    assert!(done.steps.is_empty(), "{done:?}");
+    assert!(
+        holds(&rig).contains(&"result-owed".to_string()),
+        "{:?}",
+        holds(&rig)
+    );
+    assert_eq!(row(&rig)["state"], "WORKING");
+
+    rig.adapter_says("ended");
+    rig.answer("sync-answer", "unreachable");
+    rig.answer("tip-answer", &r.tip);
+    for _ in 0..2 {
+        let done = rig.pass();
+        assert!(done.steps.is_empty(), "{done:?}");
+        assert!(unanswered_why(&done, &id).contains("home unreachable"));
+        let shown = rig.show(&id);
+        assert_eq!(
+            (shown["state"].as_str(), shown["tip"].as_str()),
+            (Some("PENDING"), Some(r.tip.as_str()))
+        );
+        assert_eq!(shown["holds_slot"], true);
+        assert_eq!(
+            branch_tip(&r),
+            r.base,
+            "nothing is imported while sync is down"
+        );
+        assert_eq!(row(&rig)["state"], "WORKING");
+        assert!(holds(&rig).contains(&"result-owed".to_string()));
+    }
+
+    rig.unanswer("sync-answer");
+    let done = rig.pass();
+    assert_eq!(
+        done.steps,
+        [(id.clone(), "completed".to_string())],
+        "{done:?}"
+    );
+    assert_eq!(
+        branch_tip(&r),
+        r.tip,
+        "exactly the recorded tip is imported"
+    );
+    assert_eq!(rig.show(&id)["state"], "COMPLETED");
+    assert_eq!(releases(&rig, &id), 1);
+    assert!(!holds(&rig).contains(&"result-owed".to_string()));
+    assert_eq!(rig.pass(), Reconciled::default());
+    assert_eq!(releases(&rig, &id), 1);
+}
+
+#[test_id(tz5h1ve)]
+#[test]
+fn a_sync_that_states_invalid_output_settles_the_attempt_as_the_executors_failure_and_imports_nothing(
+) {
+    let rig = rig();
+    let r = repos(&rig);
+    let id = owed(&rig);
+    rig.adapter_says("ended");
+    rig.answer("tip-answer", &r.tip);
+    rig.answer("sync-answer", "unreachable");
+    rig.pass();
+    assert_eq!(rig.show(&id)["state"], "PENDING");
+    rig.answer("sync-answer", "invalid");
+    let done = rig.pass();
+    assert_eq!(done.steps, [(id.clone(), "failed".to_string())], "{done:?}");
+    let shown = rig.show(&id);
+    assert_eq!(shown["state"], "FAILED", "{shown}");
+    assert!(
+        shown["outcome"].as_str().unwrap().contains("invalid"),
+        "{shown}"
+    );
+    assert_eq!(row(&rig)["state"], "READY", "the item is released");
+    assert!(holds(&rig).is_empty());
+    assert_eq!(branch_tip(&r), r.base);
+    assert_eq!(releases(&rig, &id), 1);
+    assert_eq!(rig.pass(), Reconciled::default());
+}
+
+#[test_id(tb9k4xo)]
+#[test]
+fn a_tip_the_adapter_cannot_name_or_names_differently_imports_nothing_and_leaves_the_attempt_pending(
+) {
+    let rig = rig();
+    let r = repos(&rig);
+    let id = owed(&rig);
+    rig.adapter_says("ended");
+    let done = rig.pass();
+    assert!(done.steps.is_empty());
+    assert_eq!(rig.show(&id)["state"], "PENDING");
+    assert_eq!(rig.show(&id)["tip"], Value::Null);
+    assert_eq!(branch_tip(&r), r.base);
+
+    rig.answer("tip-answer", &r.tip);
+    rig.answer("sync-answer", "unreachable");
+    rig.pass();
+    assert_eq!(rig.show(&id)["tip"], r.tip.as_str());
+    rig.unanswer("sync-answer");
+    rig.answer("tip-answer", FAKE_TIP);
+    let done = rig.pass();
+    assert!(done.steps.is_empty(), "{done:?}");
+    let why = unanswered_why(&done, &id);
+    assert!(why.contains(FAKE_TIP) && why.contains(&r.tip), "{why}");
+    assert_eq!(rig.show(&id)["tip"], r.tip.as_str());
+    assert_eq!(branch_tip(&r), r.base);
+    assert_eq!(rig.show(&id)["state"], "PENDING");
+}
+
+#[test_id(tj2m7cs)]
+#[test]
+fn an_attempt_whose_claim_passed_to_a_successor_settles_superseded_once_and_touches_nothing_of_the_successor(
+) {
+    let rig = rig();
+    let r = repos(&rig);
+    let id = owed(&rig);
+    rig.adapter_says(&format!("ended:{id}"));
+    rig.answer("tip-answer", &r.tip);
+    rig.answer("sync-answer", "unreachable");
+    rig.pass();
+    assert_eq!(rig.show(&id)["state"], "PENDING");
+
+    // The claim ends and a successor claims the item under a newer fence.
+    rig.ok(&["unhold", BEAD, "result-owed", "operator"]);
+    rig.ok(&["unclaim", BEAD, "dwarf-x@1.2"]);
+    let next = rig.on_executor(crate::attempts::OTHER_SLOT, "RUNNING");
+    claim(&rig, &next, "dwarf-y");
+    let before = (
+        row(&rig)["state"].clone(),
+        row(&rig)["holder"].clone(),
+        holds(&rig),
+    );
+
+    let done = rig.pass();
+    assert_eq!(
+        done.steps,
+        [(id.clone(), "superseded".to_string())],
+        "{done:?}"
+    );
+    assert_eq!(rig.show(&id)["state"], "SUPERSEDED");
+    assert_eq!(releases(&rig, &id), 1);
+    assert_eq!(
+        branch_tip(&r),
+        r.base,
+        "a superseded attempt imports nothing"
+    );
+    assert_eq!(
+        (
+            row(&rig)["state"].clone(),
+            row(&rig)["holder"].clone(),
+            holds(&rig)
+        ),
+        before
+    );
+    assert_eq!(rig.show(&next)["state"], "RUNNING");
+    assert_eq!(rig.show(&next)["holds_slot"], true);
+    let again = rig.pass();
+    assert!(again.steps.is_empty(), "{again:?}");
+    assert!(
+        again.unanswered.iter().all(|(a, _)| *a == next),
+        "{again:?}"
+    );
+    assert_eq!(releases(&rig, &id), 1);
+}
+
+#[test_id(tr6u0fw)]
+#[test]
+fn a_pending_attempt_that_is_cancelled_settles_cancelled_lifts_its_hold_and_never_syncs() {
+    let rig = rig();
+    let r = repos(&rig);
+    let id = owed(&rig);
+    rig.adapter_says("ended");
+    rig.answer("tip-answer", &r.tip);
+    rig.answer("sync-answer", "unreachable");
+    rig.pass();
+    assert_eq!(rig.show(&id)["state"], "PENDING");
+    rig.ok(&["cancel-attempt", &id]);
+    rig.unanswer("sync-answer");
+    let syncs = || {
+        std::fs::read_to_string(rig.adapter_dir().join("verbs"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|v| *v == "sync")
+            .count()
+    };
+    let before = syncs();
+    let done = rig.pass();
+    assert_eq!(
+        done.steps,
+        [(id.clone(), "cancelled".to_string())],
+        "{done:?}"
+    );
+    assert_eq!(syncs(), before, "a cancelled attempt syncs nothing");
+    assert_eq!(rig.show(&id)["state"], "CANCELLED");
+    assert!(!holds(&rig).contains(&"result-owed".to_string()));
+    assert_eq!(branch_tip(&r), r.base);
+    assert_eq!(releases(&rig, &id), 1);
+}
+
+#[test_id(tm1d5ya)]
+#[test]
+fn an_attempt_owed_no_result_whose_invocation_ended_settles_on_ended_as_before() {
+    let rig = rig();
+    rig.ok(&["create-bead", BEAD, "--repo", "spira", "--ready"]);
+    let id = rig.on_executor(SLOT, "RUNNING");
+    claim(&rig, &id, "dwarf-x");
+    rig.adapter_says("ended");
+    let done = rig.pass();
+    assert_eq!(done.steps.len(), 1, "{done:?}");
+    assert_ne!(rig.show(&id)["state"], "PENDING");
+    assert!(holds(&rig).is_empty());
+}

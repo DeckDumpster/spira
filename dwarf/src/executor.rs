@@ -261,7 +261,8 @@ pub const SYNC_INVALID: &str = "invalid";
 /// An adapter's answer to `sync`. Anything not said plainly is `Unknown`, never read as either other.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SyncAnswer {
-    Synced,
+    /// Synced; the tip the adapter says it imported, when it names one.
+    Synced(Option<String>),
     Invalid(String),
     Unknown(String),
 }
@@ -343,7 +344,8 @@ impl Registered {
             Err(e) => return SyncAnswer::Unknown(e),
         };
         if out.status.success() {
-            return SyncAnswer::Synced;
+            let stated = String::from_utf8_lossy(&out.stdout);
+            return SyncAnswer::Synced(commit_id(stated.trim()));
         }
         let said = String::from_utf8_lossy(&out.stderr).trim().to_string();
         let tail = if said.is_empty() {
@@ -394,9 +396,7 @@ impl Registered {
         let text = String::from_utf8_lossy(&out.stdout);
         let lines: Vec<&str> = text.lines().collect();
         match lines.as_slice() {
-            [tip] if matches!(tip.len(), 40 | 64) && tip.bytes().all(|b| b.is_ascii_hexdigit()) => {
-                Ok(tip.to_ascii_lowercase())
-            }
+            [tip] if commit_id(tip).is_some() => Ok(tip.to_ascii_lowercase()),
             _ => Err(format!(
                 "executor {} answered the `{TIP_VERB}` verb with {} stdout lines that are not one commit id",
                 self.name,
@@ -720,7 +720,7 @@ impl AdapterLauncher {
             .as_ref()
             .is_some_and(|a| a.owed(&self.place.bead).is_ok());
         match self.exec.sync_answer(&request) {
-            SyncAnswer::Synced => {
+            SyncAnswer::Synced(_) => {
                 if let Some(a) = self.place.attempt.as_ref().filter(|_| owed) {
                     let _ = a.synced();
                     if let Ok(tip) = self.exec.tip(&attempt_request(&self.exec, &self.place)) {
@@ -744,6 +744,11 @@ impl AdapterLauncher {
             },
         }
     }
+}
+
+fn commit_id(text: &str) -> Option<String> {
+    (matches!(text.len(), 40 | 64) && text.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| text.to_ascii_lowercase())
 }
 
 fn attempt_request(exec: &Registered, place: &Placement) -> PathBuf {

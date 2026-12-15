@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use dwarf::executor::{resolve_named, Invocation, Registered};
+use dwarf::executor::{request_path, resolve_named, Invocation, Registered, SyncAnswer};
 use runtime::units::{is_live_dwarf, UnitHandle, Units};
 use serde::Deserialize;
 use spira_store::lc_call::LcClient;
@@ -31,7 +31,24 @@ pub struct Attempt {
     pub awaiting_since: Option<i64>,
     #[serde(default)]
     pub awaiting_why: Option<String>,
+    #[serde(default)]
+    pub bead: Option<String>,
+    /// A completed result is owed to this attempt.
+    #[serde(default)]
+    pub owed: bool,
+    /// The final sync answered synced.
+    #[serde(default)]
+    pub synced: bool,
+    /// The tip the invocation ended at, once Home learned it.
+    #[serde(default)]
+    pub tip: Option<String>,
+    /// A later claim than this attempt's own holds its item.
+    #[serde(default)]
+    pub claim_passed: bool,
 }
+
+const RESULT_OWED_HOLD: &str = "result-owed";
+const NOT_SUPPORTED: &str = "this store holds no items";
 
 pub trait Attempts: Send + Sync {
     /// Reserves an attempt on `slot`, returning the id the store allocated.
@@ -45,6 +62,35 @@ pub trait Attempts: Send + Sync {
     fn awaiting(&self, id: &str, why: &str) -> Result<(), String>;
     /// Every attempt not yet terminal.
     fn open(&self) -> Result<Vec<Attempt>, String>;
+    /// The invocation ended with a completed result owed and its sync not settled.
+    fn pend(&self, _id: &str) -> Result<(), String> {
+        Err(NOT_SUPPORTED.into())
+    }
+    fn synced(&self, _id: &str) -> Result<(), String> {
+        Err(NOT_SUPPORTED.into())
+    }
+    fn tip(&self, _id: &str, _tip: &str) -> Result<(), String> {
+        Err(NOT_SUPPORTED.into())
+    }
+    /// A later claim holds the attempt's item: it settles `SUPERSEDED` and frees its own slot.
+    fn supersede(&self, _id: &str) -> Result<(), String> {
+        Err(NOT_SUPPORTED.into())
+    }
+    /// Holds the item's claim while a result is owed (idempotent).
+    fn hold_item(&self, _bead: &str) -> Result<(), String> {
+        Err(NOT_SUPPORTED.into())
+    }
+    fn unhold_item(&self, _bead: &str) -> Result<(), String> {
+        Err(NOT_SUPPORTED.into())
+    }
+    /// Hands the item back with no attempt charged.
+    fn release_item(&self, _bead: &str) -> Result<(), String> {
+        Err(NOT_SUPPORTED.into())
+    }
+    /// Records that the item's claim ended with no verdict on the work, so it is not charged.
+    fn unjudged(&self, _bead: &str) -> Result<(), String> {
+        Err(NOT_SUPPORTED.into())
+    }
 }
 
 /// [`Attempts`] over the control store's verbs.
@@ -117,6 +163,77 @@ impl Attempts for LcAttempts {
         self.ask(&["await-attempt", id, "--why", why]).map(|_| ())
     }
 
+    fn pend(&self, id: &str) -> Result<(), String> {
+        self.ask(&["pend-attempt", id]).map(|_| ())
+    }
+
+    fn synced(&self, id: &str) -> Result<(), String> {
+        self.ask(&["synced-attempt", id]).map(|_| ())
+    }
+
+    fn tip(&self, id: &str, tip: &str) -> Result<(), String> {
+        self.ask(&["tip-attempt", id, "--tip", tip]).map(|_| ())
+    }
+
+    fn supersede(&self, id: &str) -> Result<(), String> {
+        self.ask(&["supersede-attempt", id]).map(|_| ())
+    }
+
+    fn hold_item(&self, bead: &str) -> Result<(), String> {
+        self.ask(&[
+            "hold",
+            bead,
+            RESULT_OWED_HOLD,
+            "a completed result is owed",
+            "sentinel-call",
+        ])
+        .map(|_| ())
+    }
+
+    fn unhold_item(&self, bead: &str) -> Result<(), String> {
+        let r = self
+            .0
+            .call(&["unhold", bead, RESULT_OWED_HOLD, "sentinel-call"])
+            .map_err(|e| e.to_string())?;
+        match r.code {
+            0 | 3 => Ok(()),
+            c => Err(format!("spira-lc unhold exited {c}: {}", r.why())),
+        }
+    }
+
+    fn unjudged(&self, bead: &str) -> Result<(), String> {
+        self.ask(&[
+            "fact",
+            "add",
+            bead,
+            "--kind",
+            "requeued",
+            "--actor",
+            "harness",
+            "--cause",
+            "unjudged-executor-failure",
+        ])
+        .map(|_| ())
+    }
+
+    fn release_item(&self, bead: &str) -> Result<(), String> {
+        let shown = self.ask(&["show", bead])?;
+        let holder = serde_json::from_str::<serde_json::Value>(&shown)
+            .map_err(|e| format!("show {bead}: {e}"))?["bead"]["holder"]
+            .as_str()
+            .map(str::to_string);
+        if let Some(holder) = holder {
+            let r = self
+                .0
+                .call(&["unclaim", bead, &holder])
+                .map_err(|e| e.to_string())?;
+            if r.code > 1 {
+                return Err(format!("spira-lc unclaim exited {}: {}", r.code, r.why()));
+            }
+        }
+        Ok(())
+    }
+
     fn open(&self) -> Result<Vec<Attempt>, String> {
         #[derive(Deserialize)]
         struct Open {
@@ -157,6 +274,25 @@ impl Adapters {
         let exec = self.resolve(executor, attempt)?;
         let request = exec.write_attempt_request(&self.run_dir, attempt)?;
         Ok(exec.status(&request))
+    }
+
+    /// Syncs the session's result with the request dwarf wrote for `bead`; `None` when that request is gone.
+    fn sync(&self, executor: &str, attempt: &str, bead: &str) -> Result<SyncAnswer, String> {
+        let exec = self.resolve(executor, attempt)?;
+        let request = request_path(&self.run_dir, bead);
+        if !request.is_file() {
+            return Err(format!(
+                "the session's request {} is gone, so its result cannot be synced",
+                request.display()
+            ));
+        }
+        Ok(exec.sync_answer(&request))
+    }
+
+    fn tip(&self, executor: &str, attempt: &str) -> Result<String, String> {
+        let exec = self.resolve(executor, attempt)?;
+        let request = exec.write_attempt_request(&self.run_dir, attempt)?;
+        exec.tip(&request)
     }
 
     fn stop(&self, executor: &str, attempt: &str) -> Result<(), String> {
@@ -208,6 +344,25 @@ pub fn reconcile(
             ("failed", "FAILED")
         };
         let ended = format!("unit ended: {}", Witnessed::say(exit.as_ref()));
+        let redrives =
+            a.owed && !live && matches!(a.state.as_str(), "STARTED" | "RUNNING" | "PENDING");
+        if let (Some(executor), true) = (a.executor.as_deref(), redrives) {
+            match redrive(attempts, adapters, &a, executor, ended_to, &ended) {
+                Redriven::Settled(what) => {
+                    exit_record::forget(&adapters.run_dir, &a.attempt_id);
+                    done.steps.push((a.attempt_id, what.into()));
+                }
+                Redriven::Waiting(mut why) => {
+                    if a.awaiting_why.as_deref() != Some(&why) {
+                        if let Err(e) = attempts.awaiting(&a.attempt_id, &why) {
+                            why = format!("{why}; not recorded as awaiting: {e}");
+                        }
+                    }
+                    done.unanswered.push((a.attempt_id, why));
+                }
+            }
+            continue;
+        }
         let step = match (a.executor.as_deref(), a.state.as_str(), live) {
             (_, "RESERVED" | "STARTED", true) => Some(("run", attempts.running(&a.attempt_id))),
             (_, "CANCELLING", true) => Some(("stop", units.stop(&handle).map_err(|e| e.to_string()))),
@@ -230,11 +385,13 @@ pub fn reconcile(
                     Ok(Invocation::Ended) => Some(match state {
                         "CANCELLING" => (
                             "cancelled",
-                            attempts.settle(
-                                &a.attempt_id,
-                                "CANCELLED",
-                                &format!("executor {executor} confirmed the invocation ended"),
-                            ),
+                            lift_hold(attempts, &a).and_then(|()| {
+                                attempts.settle(
+                                    &a.attempt_id,
+                                    "CANCELLED",
+                                    &format!("executor {executor} confirmed the invocation ended"),
+                                )
+                            }),
                         ),
                         "RESERVED" => (
                             "failed",
@@ -293,4 +450,158 @@ pub fn reconcile(
         }
     }
     Ok(done)
+}
+
+enum Redriven {
+    Settled(&'static str),
+    Waiting(String),
+}
+
+/// Lifts the result-owed hold of an attempt that owed a result, while the attempt's own claim still
+/// holds the item; a successor's hold is never touched.
+fn lift_hold(attempts: &dyn Attempts, a: &Attempt) -> Result<(), String> {
+    match a.bead.as_deref().filter(|_| a.owed && !a.claim_passed) {
+        Some(bead) => attempts.unhold_item(bead),
+        None => Ok(()),
+    }
+}
+
+/// One redrive of an attempt that owes a completed result and whose dwarf is gone. Every step is
+/// bound to the attempt's own id and recorded tip; a pass that cannot go on leaves it pending.
+fn redrive(
+    attempts: &dyn Attempts,
+    adapters: &Adapters,
+    a: &Attempt,
+    executor: &str,
+    ended_to: &str,
+    ended: &str,
+) -> Redriven {
+    let id = a.attempt_id.as_str();
+    let Some(bead) = a.bead.as_deref() else {
+        return Redriven::Waiting(format!("attempt {id} owes a result but names no item"));
+    };
+    let pending = a.state == "PENDING";
+    let confirmed = if pending {
+        Ok(())
+    } else {
+        match adapters.status(executor, id) {
+            Ok(Invocation::Ended) => Ok(()),
+            Ok(Invocation::Running) => {
+                Err(format!("executor {executor} answered `running` for {id}"))
+            }
+            Ok(Invocation::Unanswered(why)) | Err(why) => Err(why),
+        }
+    };
+    if a.claim_passed {
+        return match confirmed {
+            Ok(()) => settled("superseded", attempts.supersede(id)),
+            Err(why) => Redriven::Waiting(why),
+        };
+    }
+    if let Err(why) = confirmed {
+        return Redriven::Waiting(why);
+    }
+    if let Err(e) = attempts.hold_item(bead) {
+        return Redriven::Waiting(format!("{bead} not held for its result: {e}"));
+    }
+    if !a.synced {
+        if !pending {
+            if let Err(e) = attempts.pend(id) {
+                return Redriven::Waiting(format!("attempt {id} not recorded pending: {e}"));
+            }
+        }
+        let mut known = a.tip.clone();
+        match adapters.tip(executor, id) {
+            Ok(named) => match &known {
+                Some(held) if *held != named => {
+                    return Redriven::Waiting(format!(
+                        "executor {executor} names tip {named} for {id}, which records {held}; nothing was imported"
+                    ));
+                }
+                Some(_) => {}
+                None => {
+                    if let Err(e) = attempts.tip(id, &named) {
+                        return Redriven::Waiting(format!(
+                            "tip {named} not recorded for {id}: {e}"
+                        ));
+                    }
+                    known = Some(named);
+                }
+            },
+            Err(why) => return Redriven::Waiting(why),
+        }
+        match adapters.sync(executor, id, bead) {
+            Ok(SyncAnswer::Synced(said)) => {
+                if let (Some(said), Some(held)) = (said, &known) {
+                    if said != *held {
+                        return Redriven::Waiting(format!(
+                            "executor {executor} synced tip {said} for {id}, which records {held}"
+                        ));
+                    }
+                }
+                if let Err(e) = attempts.synced(id) {
+                    return Redriven::Waiting(format!("attempt {id} not recorded synced: {e}"));
+                }
+            }
+            Ok(SyncAnswer::Invalid(why)) => {
+                return fail_invalid(attempts, adapters, a, executor, bead, &why)
+            }
+            Ok(SyncAnswer::Unknown(why)) | Err(why) => return Redriven::Waiting(why),
+        }
+    }
+    if let Err(e) = attempts.unhold_item(bead) {
+        return Redriven::Waiting(format!("{bead} still held for its result: {e}"));
+    }
+    let what = if ended_to == "COMPLETED" {
+        "completed"
+    } else {
+        "failed"
+    };
+    settled(
+        what,
+        attempts.settle(
+            id,
+            ended_to,
+            &format!("{ended}; the result was synced to Home"),
+        ),
+    )
+}
+
+fn settled(what: &'static str, r: Result<(), String>) -> Redriven {
+    match r {
+        Ok(()) => Redriven::Settled(what),
+        Err(e) => Redriven::Waiting(e),
+    }
+}
+
+/// A sync that states invalid output is the executor's failure: the item goes back uncharged and
+/// nothing is imported or submitted.
+fn fail_invalid(
+    attempts: &dyn Attempts,
+    adapters: &Adapters,
+    a: &Attempt,
+    executor: &str,
+    bead: &str,
+    why: &str,
+) -> Redriven {
+    let id = a.attempt_id.as_str();
+    let stopped = adapters
+        .stop(executor, id)
+        .err()
+        .map_or(String::new(), |e| {
+            format!("; its stop was not confirmed: {e}")
+        });
+    if let Err(e) = attempts
+        .unhold_item(bead)
+        .and_then(|()| attempts.release_item(bead))
+    {
+        return Redriven::Waiting(format!("{bead} not released: {e}"));
+    }
+    match attempts.settle(id, "FAILED", &format!("{why}{stopped}")) {
+        Ok(()) => {
+            let _ = attempts.unjudged(bead);
+            Redriven::Settled("failed")
+        }
+        Err(e) => Redriven::Waiting(e),
+    }
 }
