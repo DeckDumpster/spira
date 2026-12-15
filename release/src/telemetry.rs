@@ -9,6 +9,7 @@ pub const OPERATIONS: &[&str] = &[
     "prune",
     "status",
     "import",
+    "bind",
     "install-tarball",
     "stage",
     "smoke",

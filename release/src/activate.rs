@@ -2046,7 +2046,8 @@ const KILL_RESTARTED: &str = "dolt-beads.service";
 const COMPILER_CACHE_BACKEND: &str = "sccache-dav.service";
 
 /// Generated registry files; the index carries a stat-derived stamp that differs on every build.
-const REGISTRY_DERIVED: [&str; 2] = ["spira/conf.d.index", "spira/conf.d.keys.generated.sh"];
+pub(crate) const GENERATED_KEYS: &str = "spira/conf.d.keys.generated.sh";
+const REGISTRY_DERIVED: [&str; 2] = ["spira/conf.d.index", GENERATED_KEYS];
 
 /// The two release roots a unit's paths resolve under: the one `current` named before this
 /// switch, and the one it switches to.
