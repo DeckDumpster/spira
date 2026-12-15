@@ -1,0 +1,3 @@
+samples = [
+    { series = 'spira_unadopted_refs', value = 1, age = 60 },
+]

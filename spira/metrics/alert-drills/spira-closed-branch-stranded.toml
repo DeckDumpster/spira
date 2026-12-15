@@ -1,0 +1,4 @@
+# The reading is a time: 1 is long past any bound.
+samples = [
+    { series = 'spira_closed_stranded_oldest_at{state="stranded"}', value = 1, age = 60 },
+]

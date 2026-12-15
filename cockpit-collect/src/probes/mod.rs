@@ -24,7 +24,9 @@ use crate::quoting::sanitize_title;
 use ports::state::{replace_if_changed, Unchanged};
 use serde_json::Value;
 use spira_config::nonwork::{self, Kind};
+use spira_config::process::metrics_sink;
 use spira_config::scheduler_link::Limit;
+use spira_otel::metrics::{MetricsSink, Point};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -1577,11 +1579,16 @@ pub fn repo_label_keys(cfg: &Cfg) -> Kv {
 // ---------------------------------------------------------------------------------------
 
 pub fn dup_refs_keys() -> Kv {
-    let mut out = Kv::new();
     let rows = io::json_rows(io::live_beads("spira,incident"));
     // An incident bead is a work bead (sp-jgjvh): whether it is over is its lifecycle row's.
     let lc_rows = rows.as_deref().and_then(|r| lc::state_index_of(&ids_of(r)));
-    let Some((rows, lc)) = rows.zip(lc_rows) else {
+    dup_refs_pass(rows.zip(lc_rows), &metrics_sink("cockpit-collect"))
+}
+
+/// `read` is the live incident beads and their lifecycle rows, `None` when either went unread.
+fn dup_refs_pass(read: Option<(Vec<Value>, HashMap<String, lc::Row>)>, sink: &MetricsSink) -> Kv {
+    let mut out = Kv::new();
+    let Some((rows, lc)) = read else {
         push(&mut out, "SP_DUP_REFS", "?");
         push(&mut out, "SP_DUP_BEADS", "?");
         return out;
@@ -1591,6 +1598,13 @@ pub fn dup_refs_keys() -> Kv {
         .into_iter()
         .filter(|(_, ids)| ids.len() > 1)
         .collect();
+    sink.push(
+        &[Point::Gauge {
+            name: "spira_duplicate_refs",
+            value: dup.len() as f64,
+        }],
+        &[],
+    );
     push(&mut out, "SP_DUP_REFS", dup.len().to_string());
     push(
         &mut out,
@@ -2164,6 +2178,43 @@ mod tests {
         let mut got = incidents_by_ref(&rows, &lc).remove("r1").unwrap();
         got.sort();
         assert_eq!(got, vec!["a", "b"]);
+    }
+
+    #[test_id(takskxj)]
+    #[test]
+    fn the_duplicate_ref_pass_pushes_the_count_it_publishes_and_nothing_when_unread() {
+        let rows: Vec<Value> = serde_json::from_str(
+            r#"[{"id":"a","status":"open","external_ref":"r1"},
+                {"id":"b","status":"open","external_ref":"r1"},
+                {"id":"c","status":"open","external_ref":"r2"},
+                {"id":"d","status":"open","external_ref":"r2"}]"#,
+        )
+        .unwrap();
+        let lc = lcmap(&[
+            ("a", "WORKING", &[]),
+            ("b", "SUBMITTED", &[]),
+            ("c", "READY", &[]),
+            ("d", "READY", &[]),
+        ]);
+        let cap = spira_otel::metrics::fixture::Capture::start();
+        let sink = MetricsSink::new(
+            Some(&cap.addr),
+            "fixture",
+            std::time::Duration::from_secs(5),
+        );
+        dup_refs_pass(None, &sink);
+        assert_eq!(cap.samples(0), [], "an unread count is not pushed");
+
+        let out = dup_refs_pass(Some((rows, lc)), &sink);
+        let published = out.iter().find(|(k, _)| k == "SP_DUP_REFS").unwrap();
+        assert_eq!(published.1, "2");
+        assert_eq!(
+            cap.samples(0)
+                .iter()
+                .map(|s| (s.name.as_str(), s.value))
+                .collect::<Vec<_>>(),
+            [("spira_duplicate_refs", 2.0)]
+        );
     }
 
     // covers: UC-cockpit-observability-13
