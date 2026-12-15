@@ -699,21 +699,31 @@ mod check_containers {
 
     impl Pass {
         /// The check's container, once the daemon reports it starting. It is known by the ID
-        /// the pass records for it, so it need not still exist when the report is read. A pass
-        /// that ends is reported, so the cap only bounds one that neither starts its check nor
-        /// ends; two waits of it stay inside the 360 s the runner gives a test.
+        /// the pass records for it, so it need not still exist when the report is read. A start
+        /// reported before its record is read is kept and looked for again. The cap only bounds
+        /// a pass that neither starts its check nor ends; two waits of it stay inside the 360 s
+        /// the runner gives a test.
         fn started(&self, home: &Home) -> String {
+            let waiting = std::time::Instant::now();
+            let mut unrecorded: Vec<String> = Vec::new();
             loop {
-                match self.said.recv_timeout(std::time::Duration::from_secs(100)) {
-                    Ok(Said::Started(id)) => {
-                        let recorded = recorded_containers(&home.dir);
-                        if recorded.iter().any(|(_, check)| *check == id) {
-                            return id;
-                        }
-                    }
+                let recorded = recorded_containers(&home.dir);
+                if let Some(id) = unrecorded
+                    .iter()
+                    .find(|id| recorded.iter().any(|(_, check)| check == *id))
+                {
+                    return id.clone();
+                }
+                match self
+                    .said
+                    .recv_timeout(std::time::Duration::from_millis(200))
+                {
+                    Ok(Said::Started(id)) => unrecorded.push(id),
                     Ok(Said::Ended(said)) => {
                         home.never_started(&format!("the pass ended: {}", last_line(&said)))
                     }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                        if waiting.elapsed() < std::time::Duration::from_secs(100) => {}
                     Err(e) => home.never_started(&format!("no start reported: {e}")),
                 }
             }
