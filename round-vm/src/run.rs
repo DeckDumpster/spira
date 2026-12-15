@@ -763,16 +763,34 @@ macro_rules! test_docker_fn {
             spira_config::test_daemon_wait_secs!(),
             r#" || { test_daemon_unready "$test_daemon_refusal"; return 3; }
     out="$(timeout 5 "$client" -H "$daemon_host" info --format '{{.SecurityOptions}}' 2>&1)" || true
-    test_daemon_unlock
     case "$out" in
-        *name=rootless*) ;;
-        *)
-            out="${out##*$'\n'}"
-            out="need docker-rootless: docker at $daemon_host: ${out:-no answer within 5s}"
-            test_daemon_unready "$out"
-            echo "round-vm: FAULT: $out" >&2
-            return 3 ;;
+        *name=rootless*)
+            out="$(
+                busybox="$(command -v busybox)" && work="$(mktemp -d)" || { echo "cannot probe the cpu quota: no busybox on PATH or no scratch directory"; exit 1; }
+                name="spira-cpu-probe-$$"
+                cleanup() { timeout 20 "$client" -H "$daemon_host" rm -f "$name" >/dev/null 2>&1; timeout 20 "$client" -H "$daemon_host" rmi -f "$name" >/dev/null 2>&1; rm -rf "$work"; }
+                trap cleanup EXIT
+                trap 'exit 1' TERM INT HUP
+                mkdir -p "$work/rootfs/bin" && cp "$busybox" "$work/rootfs/bin/busybox" && ln -s busybox "$work/rootfs/bin/cat" \
+                    && tar -C "$work/rootfs" -cf "$work/rootfs.tar" . || { echo "cannot probe the cpu quota: cannot build the probe image"; exit 1; }
+                got="$(timeout 20 "$client" -H "$daemon_host" import "$work/rootfs.tar" "$name" 2>&1)" \
+                    || { echo "cannot probe the cpu quota: the daemon refused the probe image (${got##*$'\n'})"; exit 1; }
+                got="$(timeout 20 "$client" -H "$daemon_host" run --rm --name "$name" --network none --cpus 0.5 "$name" /bin/cat /sys/fs/cgroup/cpu.max 2>&1)"
+                rc=$?
+                [ "$rc" -eq 0 ] && [ "$got" = "50000 100000" ] && exit 0
+                case "$got" in
+                    *cpu.max*|*"50000 100000"*|*cgroup*) echo "the cpu controller is not delegated to this daemon's user: a --cpus 0.5 container got rc=$rc (${got##*$'\n'}), not 50000 100000. Delegate cpu in the user manager (user@.service Delegate=), restart the daemon, then re-run" ;;
+                    *) echo "cannot probe the cpu quota: a --cpus 0.5 container got rc=$rc (${got##*$'\n'}), not 50000 100000; if the daemon cannot give a container the cpu controller, delegate cpu in the user manager (user@.service Delegate=), restart the daemon, then re-run" ;;
+                esac
+                exit 1
+            )" && { test_daemon_unlock; return 0; } ;;
+        *) out="${out##*$'\n'}"; out="${out:-no answer within 5s}" ;;
     esac
+    test_daemon_unlock
+    out="need docker-rootless: docker at $daemon_host: $out"
+    test_daemon_unready "$out"
+    echo "round-vm: FAULT: $out" >&2
+    return 3
 }
 daemon_tests() {
     [ -n "$daemon_host" ] || return 0
@@ -6707,7 +6725,7 @@ mod tests {
                 .unwrap();
                 testkit::write_exe(
                     d.path().join("docker"),
-                    &format!("#!/bin/bash\necho \"$2\" > \"$HOME/asked\"\necho \"$*\" >> \"$HOME/calls\"\necho '{options}'\n"),
+                    &format!("#!/bin/bash\necho \"$2\" > \"$HOME/asked\"\necho \"$*\" >> \"$HOME/calls\"\n[ \"$3\" = run ] && echo '50000 100000' || echo '{options}'\n"),
                 );
                 let script = format!(
                     "set -uo pipefail\nphase() {{ :; }}\nphase_failed() {{ :; }}\nwrite_round_nextest_config() {{ :; }}\nwrite_integration_timings() {{ :; }}\ntest_env() {{ echo \"ran $* for=${{SPIRA_TEST_DOCKER_HOST:-}}\"; }}\nkill() {{ echo \"killed $*\"; }}\nonly=integration-tests sampler_pid=sampler\n{}\n{path}\n",
