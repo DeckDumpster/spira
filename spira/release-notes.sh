@@ -13,8 +13,11 @@ set -uo pipefail
 
 # GitHub answers a longer release body with: HTTP 422 ... body is too long (maximum is 125000 characters)
 GITHUB_RELEASE_BODY_MAX=125000
-# release.yml appends "\ncommit: <sha>\nutc: <stamp>\n" (72 bytes) after this script's output.
-RELEASE_TRAILER_ROOM=128
+# The room release-trailer.sh's output needs after this script's, measured at the longest
+# values it can carry: a 40-character sha, a 39-character owner and a digest.
+RELEASE_TRAILER_ROOM="$(bash "$(dirname "${BASH_SOURCE[0]}")/release-trailer.sh" \
+    "$(printf 'a%.0s' {1..40})" "ghcr.io/$(printf 'o%.0s' {1..39})/spira-testenv:$(printf 't%.0s' {1..64})" \
+    "sha256:$(printf 'd%.0s' {1..64})" | wc -c)"
 
 prev="" this="" tag="" prev_tag="" repo="." run_url="" compare_url=""
 while [ $# -gt 0 ]; do
