@@ -465,7 +465,7 @@ fn live_work() -> Work {
             req,
             &mut local,
             &mut crate::bd::LiveBd,
-            &crate::composed::LiveContent,
+            &crate::composed::LiveContent::REQUEST,
             &crate::lifecycle_run_dir,
         )
     })

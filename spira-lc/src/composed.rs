@@ -211,9 +211,21 @@ impl HeldRegistry {
 }
 
 /// The bead store, as this process's configuration declares it.
-pub struct LiveContent;
+pub struct LiveContent {
+    guard_steps_bounded: bool,
+}
 
 impl LiveContent {
+    /// Answering a caller's content request, whose deadline its guard steps share.
+    pub const REQUEST: LiveContent = LiveContent {
+        guard_steps_bounded: true,
+    };
+    /// A write another verb makes on its own way, under that verb's deadline and not a content
+    /// request's.
+    pub const NESTED: LiveContent = LiveContent {
+        guard_steps_bounded: false,
+    };
+
     pub(crate) fn held_registry() -> &'static HeldRegistry {
         static HELD: std::sync::OnceLock<HeldRegistry> = std::sync::OnceLock::new();
         HELD.get_or_init(Default::default)
@@ -272,6 +284,7 @@ impl Content for LiveContent {
     fn guard_step_deadline(&self) -> Option<std::time::Duration> {
         crate::serve::pinned_deadlines()
             .ok()
+            .filter(|_| self.guard_steps_bounded)
             .map(|d| step_deadline(d.default))
     }
     fn text_policy(&self) -> Result<bead::filing::TextPolicy, String> {

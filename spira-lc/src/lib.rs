@@ -514,7 +514,7 @@ pub fn run_cli() -> i32 {
                 let ports = composed::Ports {
                     m: &mut Live,
                     bd: &mut bd::LiveBd,
-                    content: &composed::LiveContent,
+                    content: &composed::LiveContent::REQUEST,
                     stdin: &mut stdin,
                     run_dir: &lifecycle_run_dir,
                     now: db::now_epoch(),

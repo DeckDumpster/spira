@@ -3,6 +3,11 @@
 use testkit::filing_store::FilingStore;
 
 const DRAFT: &str = "### Draft: One\n\n## Build\nthe thing\nDepends: none";
+/// No source checker rostered, so a `work done` replaces a follow-up's body in its own process.
+const CONFIG_NO_CHECKER: &[(&str, &str)] = &[
+    ("SPIRA_RUNES", r#"["builder","skuld","steward"]"#),
+    ("SPIRA_SKULD_LABEL", "skuld"),
+];
 const CONFIG: &[(&str, &str)] = &[
     (
         "SPIRA_RUNES",
@@ -242,18 +247,37 @@ fn stderr_of(store: &FilingStore, args: &[&str]) -> String {
     said
 }
 
+/// A Skuld request whose draft is noted and whose waiting follow-up is titled by it, ready for
+/// its `work done`. Returns the request and the follow-up.
+fn waiting_review(store: &FilingStore) -> (String, String) {
+    let item = create(store, "One", "plan,repo:demo");
+    store.ok(&["create-bead", &item, "--repo", "demo", "--ready"]);
+    let body = format!(
+        "Review {item} (\"One\"), a follow-up builder filed. The follow-up waits on this request.\n"
+    );
+    let out = store.ok(&[
+        "content",
+        "create",
+        "Plan the work",
+        "--silent",
+        "-l",
+        "repo:demo,skuld",
+        "-d",
+        &body,
+    ]);
+    let request = out.lines().last().expect("an id").trim().to_string();
+    store.ok(&["create-bead", &request, "--repo", "demo", "--ready"]);
+    store.ok(&["work", &request, "note", DRAFT, "--writer", "session"]);
+    store.ok(&["content", "dep", "add", &item, &request, "--type", "blocks"]);
+    (request, item)
+}
+
 #[test_id(tgg4pch)]
 #[test]
 fn a_work_done_that_replaces_a_follow_ups_body_reads_no_persona_rune() {
     let runes = runes_with_a_tripwire();
     let dir = runes.path().display().to_string();
-    // With no source checker rostered a follow-up takes its draft at once, so this `work done`
-    // files nothing and replaces the body in its own process.
-    let config = [
-        ("SPIRA_RUNES", r#"["builder","skuld","steward"]"#),
-        ("SPIRA_SKULD_LABEL", "skuld"),
-        ("SPIRA_RUNES_DIR", &dir),
-    ];
+    let config = [CONFIG_NO_CHECKER, &[("SPIRA_RUNES_DIR", &dir)]].concat();
 
     // Unserved, every verb runs in the process the test starts, so its stderr is the whole story.
     let store = FilingStore::unserved("follow-up-rune-reads", &config);
@@ -275,25 +299,7 @@ fn a_work_done_that_replaces_a_follow_ups_body_reads_no_persona_rune() {
         "a filing reads every rune: {filed}"
     );
 
-    let item = create(&store, "One", "plan,repo:demo");
-    store.ok(&["create-bead", &item, "--repo", "demo", "--ready"]);
-    let body = format!(
-        "Review {item} (\"One\"), a follow-up builder filed. The follow-up waits on this request.\n"
-    );
-    let out = store.ok(&[
-        "content",
-        "create",
-        "Plan the work",
-        "--silent",
-        "-l",
-        "repo:demo,skuld",
-        "-d",
-        &body,
-    ]);
-    let request = out.lines().last().expect("an id").trim().to_string();
-    store.ok(&["create-bead", &request, "--repo", "demo", "--ready"]);
-    store.ok(&["work", &request, "note", DRAFT, "--writer", "session"]);
-    store.ok(&["content", "dep", "add", &item, &request, "--type", "blocks"]);
+    let (request, item) = waiting_review(&store);
 
     let done = stderr_of(
         &store,
@@ -313,6 +319,36 @@ fn a_work_done_that_replaces_a_follow_ups_body_reads_no_persona_rune() {
         "the body was replaced: {shown}"
     );
     assert_eq!(done.matches("zz-tripwire").count(), 0, "{done}");
+}
+
+/// Past a content request's guard step bound under the fixture's deadline.
+const PAST_A_STEP: std::time::Duration = std::time::Duration::from_millis(900);
+
+#[test_id(tkxpwh9)]
+#[test]
+fn a_work_done_whose_body_replace_is_held_past_a_content_requests_step_bound_still_lands_it() {
+    let store = FilingStore::unserved("follow-up-held-replace", CONFIG_NO_CHECKER);
+    let (request, item) = waiting_review(&store);
+
+    let held = store.hold_file("guards");
+    let done = std::thread::scope(|s| {
+        let done = s.spawn(|| {
+            store
+                .command(&testkit::bin_exe("spira-lc"))
+                .args(["work", &request, "done", "--delivers", "the drafts"])
+                .args(["--actor", "skuld"])
+                .output()
+                .expect("spira-lc runs")
+        });
+        held.release(|| std::thread::sleep(PAST_A_STEP));
+        done.join().expect("the work done")
+    });
+
+    let said = [&done.stdout[..], &done.stderr[..]].concat();
+    let said = String::from_utf8_lossy(&said);
+    assert!(done.status.success(), "{said}");
+    let shown = json(&store, &["content", "show", &item, "--json"]).to_string();
+    assert!(shown.contains("Drafted by Skuld"), "{shown}");
 }
 
 #[test_id(t9ajw2r)]

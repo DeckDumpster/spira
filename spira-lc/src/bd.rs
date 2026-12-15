@@ -542,7 +542,7 @@ fn content_write(argv: &[&str], body: &str) -> Result<(), String> {
     let ports = crate::composed::Ports {
         m: &mut StoreMachine,
         bd: &mut LiveBd,
-        content: &crate::composed::LiveContent,
+        content: &crate::composed::LiveContent::NESTED,
         stdin: &mut stdin,
         run_dir: &run_dir,
         now: crate::db::now_epoch(),

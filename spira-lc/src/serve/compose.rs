@@ -353,8 +353,8 @@ pub(crate) fn compose(
     crate::admin_writer::record_check();
     mark("writer-grants");
     // A content write's guard gives each load one step of its deadline: a cold one may not fit.
-    crate::composed::Content::registry(&crate::composed::LiveContent);
-    if let Err(e) = crate::composed::Content::policy(&crate::composed::LiveContent) {
+    crate::composed::Content::registry(&crate::composed::LiveContent::REQUEST);
+    if let Err(e) = crate::composed::Content::policy(&crate::composed::LiveContent::REQUEST) {
         eprintln!(
             "spira-lc serve: the filing policy is unloaded until a content write loads it: {e}"
         );

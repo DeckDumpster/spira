@@ -316,7 +316,7 @@ impl crate::composed::Content for Installed<'_> {
         self.filing.ask_label()
     }
     fn registry(&self) -> spira_config::repos::Registry {
-        crate::composed::LiveContent.registry()
+        crate::composed::LiveContent::REQUEST.registry()
     }
     fn policy(&self) -> Result<bead::filing::Policy, String> {
         self.filing.policy()
