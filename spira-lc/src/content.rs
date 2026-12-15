@@ -303,13 +303,15 @@ pub fn guard(
             if args.first().map(String::as_str) != Some("update") {
                 return Ok(shown);
             }
-            let filing = (g.policy)().map_err(|e| bead::guard::Refusal {
-                code: bead::filing::STILL_RUNNING,
-                text: format!(
-                    "spira-lc content: the filing policy cannot be read: {}\n",
-                    e.trim_end()
-                ),
-            })?;
+            let filing = || {
+                (g.policy)().map_err(|e| bead::guard::Refusal {
+                    code: bead::filing::STILL_RUNNING,
+                    text: format!(
+                        "spira-lc content: the filing policy cannot be read: {}\n",
+                        e.trim_end()
+                    ),
+                })
+            };
             bead::filing::retires_on_update(args, body, &filing, g.target_of).map(|()| shown)
         })
     }

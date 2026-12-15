@@ -1063,7 +1063,7 @@ pub fn create(
 pub fn retires_on_update(
     args: &mut Vec<String>,
     body: &Option<String>,
-    policy: &Policy,
+    policy: &dyn Fn() -> Result<Policy, Refusal>,
     lookup: &dyn Fn(&str) -> Option<crate::ShowRow>,
 ) -> Result<(), Refusal> {
     let writes =
@@ -1074,6 +1074,14 @@ pub fn retires_on_update(
     let Some(row) = lookup(&id) else {
         return Ok(());
     };
+    let held = row
+        .labels
+        .iter()
+        .any(|l| l.starts_with(crate::retires::AWAITS_LANDED_PREFIX));
+    if !held && matches!(crate::retires::judge(None, body), Ok(r) if r.is_empty()) {
+        return Ok(());
+    }
+    let policy = policy()?;
     let Some(persona) = policy.persona_of(&row.labels) else {
         return Ok(());
     };
