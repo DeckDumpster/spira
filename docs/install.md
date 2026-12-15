@@ -445,8 +445,7 @@ bead landed since the previous tag, and `release.sh show <tag>` prints one. Loca
 
 **Acceptance.** A cut is proved on a clean machine before it is published. `release smoke --tarball
 <path>` installs the tarball, files a probe bead and watches it land, and prints `PASS` or `FAIL`.
-`release smoke-local <tree>` runs the same thing in a container from a working tree before any tag exists. In CI the acceptance workflow runs on every release tag and publishes the
-release only on a pass.
+`release smoke-local <tree>` runs the same thing in a container from a working tree before any tag exists. In CI a cut builds the tarball for a candidate number, runs the acceptance workflow on that tarball, and only after a pass makes the numbered tag and the published release, with that same file. A cut that fails or is cancelled leaves no tag, release or draft, and its number is taken by the next cut. A cut dispatched from a branch other than `main` is a rehearsal: it runs the same jobs and publishes nothing.
 
 **Activate.** On a machine that builds its own releases: `release build`, `release verify`, `release
 activate`. The scheduler's skew task and the landing pass do this through `skew refresh` when the landing

@@ -168,14 +168,22 @@ nothing for a push. `build` compiles the binaries. `provision` creates the machi
 build as a release, installs host dependencies with `spira/runner-deps.sh`, pulls the test image, runs the
 `spira-lint` rules, runs the suites through `testenv`, retries reds once with
 `spira/gate-retry.sh` and prints diagnostics with `spira/gate-diag.sh`. `gate` reduces the others to one
-verdict. `teardown` always runs. `cut`, `publish` and `retract-tag` run only on a dispatch with `cut` set
-against `main`.
+verdict. `teardown` always runs. A dispatch with `cut` set runs `cut`, `release`, `acceptance`, then
+`publish` or `rehearse`, and `retract`. `cut` chooses a candidate number and makes nothing on the forge;
+`release` calls `release.yml` to build and check the tarball for that number; `acceptance` calls
+`acceptance.yml` on that tarball; `publish` makes the numbered annotated tag and the published release from
+that same file, only on `main` and only after acceptance passed, and records the PASS note on the tag.
+`retract` removes whatever `publish` made when it failed or was cancelled. From any other ref the same jobs
+run as a rehearsal: `rehearse` prints the version, commit and asset it would publish and writes nothing. The
+concurrency group `release-cut` admits one cut on `main` at a time, from choosing a number to publishing it.
 
 **What it proves.** That a branch passes the same lints and suites as the local gate, on a machine with no
 history. An empty selection passes. A provision failure exits 75: the branch was not tested, which is not
 the same as failing. A push to `main` selects nothing, because the pushed commit already carries a green
-run from when it was a pull-request head. The `cut` job proves, before tagging with `spira/release.sh cut`,
-that the commit has a green gate check from a run that tested a non-empty suite list.
+run from when it was a pull-request head. On `main` the `cut` job proves, before choosing a number with `spira/release.sh cut --plan`,
+that the commit has a green gate check from a run that tested a non-empty suite list. A release number is
+one past the highest published release: a tag without a published release, a draft and a failed cut count
+for nothing.
 
 ### `testenv-image.yml`
 
@@ -190,13 +198,16 @@ filter: the tag is computed by the same function the gate calls, so the two cann
 
 ### `release.yml`
 
-**Triggers.** Called by `gate.yml`'s `publish` job with a tag. It has no push trigger.
+**Triggers.** Called by `gate.yml`'s `release` job with a candidate version and a commit. It has no push
+trigger.
 
-**Jobs.** `release` checks out the tag, builds with the pinned toolchain, assembles the tarball with
-`spira/build-tarball.sh`, writes the body with `spira/release-notes.sh` (cut to the forge body limit, with a count of items left out and a compare link), and creates a draft forge release.
+**Jobs.** `release` checks out the commit, builds with the pinned toolchain, assembles the tarball named for
+the version with `spira/build-tarball.sh`, checks it carries the licence files, names the published Testenv
+fixture, and uploads the tarball as a run artifact. `gate.yml`'s `publish` job writes the body with
+`spira/release-notes.sh` (cut to the forge body limit, with a count of items left out and a compare link).
 
-**What it proves.** That the tagged tree builds with the pinned toolchain and yields a tarball. It publishes
-nothing visible: the release stays a draft until acceptance passes.
+**What it proves.** That the commit builds with the pinned toolchain and yields a tarball. It makes no tag,
+release or draft.
 
 ### `release-dry.yml`
 
@@ -211,16 +222,19 @@ than at release time.
 
 ### `acceptance.yml`
 
-**Triggers.** A push of a release tag; a manual dispatch naming a tag.
+**Triggers.** Called by `gate.yml`'s `acceptance` job with the candidate's artifact; a manual dispatch naming
+an existing release's tag. No tag push fires it.
 
-**Jobs.** `guard` skips a tag whose release is already published. `provision` creates the machine.
-`acceptance` stages `release` from the draft's own tarball, installs the stand-in agent and client
+**Jobs.** `provision` creates the machine. `acceptance` stages `release` from the tarball under test (the
+run's artifact, or the named release's asset), installs the stand-in agent and client
 (`spira/acceptance-agent.sh`, `spira/acceptance-claude-stub.sh`), and runs
-`release smoke --tarball` from that tarball's own binary. It then checks the tag still names the tested commit and publishes the release.
-`retract` runs `spira/release-retract.sh` when acceptance did not succeed. `teardown` always runs.
+`release smoke --tarball` from that tarball's own binary. `teardown` always runs. It makes no tag, release
+or draft and deletes none.
 
 **What it proves.** That the release installs on a clean machine and carries one bead from call to landing
-with no model credential. The verdict is recorded as a git note on the tag.
+with no model credential. A cut's verdict is in the run (summary, annotations, forensics artifact) and, on a
+PASS, becomes the git note on the tag `publish` makes; a manual run records its verdict as the note on the
+named tag.
 
 ### `acceptance-daily.yml`
 

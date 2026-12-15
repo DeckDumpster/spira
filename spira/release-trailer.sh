@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# release-trailer.sh — the lines release.yml appends after the notes.
+# release-trailer.sh — the lines the publish job appends after the notes.
 #
 #   release-trailer.sh <sha> <testenv-image> <testenv-digest>
 set -eu
