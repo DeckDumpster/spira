@@ -354,6 +354,110 @@ fn judge(section: &Section, faults: &mut Vec<Fault>) {
     }
 }
 
+/// The half-open range of `section`'s lines, its heading excluded.
+fn body_of(lines: &[&str], section: &str) -> Option<(usize, usize)> {
+    let head = lines.iter().position(|l| {
+        l.strip_prefix("## ")
+            .is_some_and(|t| t.trim().eq_ignore_ascii_case(section))
+    })?;
+    let end = lines[head + 1..]
+        .iter()
+        .position(|l| l.starts_with("## "))
+        .map_or(lines.len(), |i| head + 1 + i);
+    Some((head + 1, end))
+}
+
+/// An entry as written: its number, its text and the indented lines that continue it.
+struct Written<'a> {
+    number: Option<u64>,
+    lines: Vec<&'a str>,
+}
+
+impl Written<'_> {
+    /// What tells one entry from another: its words, whatever its number and wrapping.
+    fn words(&self) -> String {
+        self.lines
+            .iter()
+            .flat_map(|l| l.split_whitespace())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+fn written<'a>(section: &[&'a str]) -> Vec<Written<'a>> {
+    let mut out: Vec<Written> = Vec::new();
+    for &line in section {
+        if let Some(item) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+            let numbered = item
+                .split_once(". ")
+                .and_then(|(n, rest)| Some((n.parse().ok()?, rest)));
+            let (number, text) = numbered.map_or((None, item), |(n, rest)| (Some(n), rest));
+            out.push(Written {
+                number,
+                lines: vec![text],
+            });
+        } else if line.starts_with([' ', '\t']) && !line.trim().is_empty() {
+            if let Some(e) = out.last_mut() {
+                e.lines.push(line);
+            }
+        }
+    }
+    out
+}
+
+/// A new brief under the landing ref's Known departures.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Merged {
+    pub text: String,
+    /// The entries of the landing ref that the new brief did not list.
+    pub kept: Vec<String>,
+}
+
+/// `file` with the landing brief's Known departures kept, and each entry of the file that they
+/// lack appended in file order, numbered from one past the highest number there.
+pub fn keeping_departures(file: &str, landing: Option<&str>) -> Merged {
+    let section = "Known departures";
+    let lines: Vec<&str> = file.lines().collect();
+    let landed: Vec<&str> = landing.map(|l| l.lines().collect()).unwrap_or_default();
+    let (Some((from, to)), Some((kept_from, kept_to))) =
+        (body_of(&lines, section), body_of(&landed, section))
+    else {
+        return Merged {
+            text: file.to_string(),
+            kept: Vec::new(),
+        };
+    };
+    let held = written(&landed[kept_from..kept_to]);
+    let offered = written(&lines[from..to]);
+    let known: Vec<String> = held.iter().map(Written::words).collect();
+    let listed: Vec<String> = offered.iter().map(Written::words).collect();
+    let numbered = held.iter().any(|e| e.number.is_some());
+    let mut next = held.iter().filter_map(|e| e.number).max().unwrap_or(0);
+
+    let mut body: Vec<&str> = landed[kept_from..kept_to].to_vec();
+    while body.last().is_some_and(|l| l.trim().is_empty()) {
+        body.pop();
+    }
+    if to < lines.len() {
+        body.push("");
+    }
+    let mut out = lines.clone();
+    out.splice(from..to, body);
+    let mut text = format!("{}\n", out.join("\n"));
+    for entry in offered.iter().filter(|e| !known.contains(&e.words())) {
+        let mut item = entry.lines.join("\n");
+        if numbered || entry.number.is_some() {
+            next += 1;
+            item = format!("{next}. {item}");
+        }
+        text = with_entry(&text, section, &item).unwrap_or(text);
+    }
+    Merged {
+        text,
+        kept: known.into_iter().filter(|k| !listed.contains(k)).collect(),
+    }
+}
+
 /// `text` with `entry` as the last item under Rulings; `None` with no such section.
 pub fn with_ruling(text: &str, entry: &str) -> Option<String> {
     with_entry(text, "Rulings", entry)
@@ -363,15 +467,8 @@ pub fn with_ruling(text: &str, entry: &str) -> Option<String> {
 /// no such section.
 pub fn with_entry(text: &str, section: &str, entry: &str) -> Option<String> {
     let mut lines: Vec<&str> = text.lines().collect();
-    let head = lines.iter().position(|l| {
-        l.strip_prefix("## ")
-            .is_some_and(|t| t.trim().eq_ignore_ascii_case(section))
-    })?;
-    let end = lines[head + 1..]
-        .iter()
-        .position(|l| l.starts_with("## "))
-        .map_or(lines.len(), |i| head + 1 + i);
-    let mut body: Vec<&str> = lines[head + 1..end]
+    let (start, end) = body_of(&lines, section)?;
+    let mut body: Vec<&str> = lines[start..end]
         .iter()
         .copied()
         .filter(|l| !l.trim().eq_ignore_ascii_case("none"))
@@ -384,7 +481,7 @@ pub fn with_entry(text: &str, section: &str, entry: &str) -> Option<String> {
     if end < lines.len() {
         body.push("");
     }
-    lines.splice(head + 1..end, body);
+    lines.splice(start..end, body);
     Some(format!("{}\n", lines.join("\n")))
 }
 
@@ -520,6 +617,38 @@ mod tests {
             format!("{last}- {entry}\n")
         );
         assert_eq!(with_ruling("## Purpose\nx\n", entry), None);
+    }
+
+    #[test_id(t1tks14)]
+    #[test]
+    fn a_departure_the_file_adds_takes_the_next_number_on_the_landing_ref() {
+        let brief =
+            |departures: &str| format!("## Rulings\nnone\n\n## Known departures\n{departures}");
+        let landing = brief("- 1. one, sp-abc12\n- 2. two, sp-abc13\n");
+        let file = brief(
+            "- 1. one, sp-abc12\n- 2. mine,\n  wrapped, sp-abc14\n- 3. also mine, sp-abc15\n",
+        );
+        let merged = keeping_departures(&file, Some(&landing));
+        assert_eq!(
+            merged.text,
+            brief("- 1. one, sp-abc12\n- 2. two, sp-abc13\n- 3. mine,\n  wrapped, sp-abc14\n- 4. also mine, sp-abc15\n")
+        );
+        assert_eq!(merged.kept, ["two, sp-abc13"]);
+        let struck = keeping_departures(&brief("- 7. two, sp-abc13\n"), Some(&landing));
+        assert_eq!(
+            (struck.text, struck.kept),
+            (landing.clone(), vec!["one, sp-abc12".to_string()])
+        );
+        let none = brief("none\n");
+        assert_eq!(
+            keeping_departures(&brief("- 9. first, sp-abc12\n"), Some(&none)).text,
+            brief("- 1. first, sp-abc12\n")
+        );
+        assert_eq!(
+            keeping_departures(&brief("- plain, sp-abc12\n"), Some(&none)).text,
+            brief("- plain, sp-abc12\n")
+        );
+        assert_eq!(keeping_departures(&file, None).text, file);
     }
 
     #[test_id(tb39qta)]

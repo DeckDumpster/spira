@@ -189,6 +189,18 @@ impl rule::OwnItem for Real {
         self.git.on_land_ref(item)
     }
 
+    fn ruled_brief(&self, ask: &str, item: &str) -> Result<Option<String>, String> {
+        self.git.ruled_brief(ask, item)
+    }
+
+    fn hold_own(&self, item: &str, why: &str) -> Result<(), String> {
+        departure::Ports::hold(self, item, why)
+    }
+
+    fn release_own(&self, item: &str) -> Result<(), String> {
+        departure::Ports::release(self, item)
+    }
+
     fn other_work(&self, item: &str) -> Result<usize, String> {
         self.git.other_work(item)
     }

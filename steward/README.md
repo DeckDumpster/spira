@@ -33,15 +33,17 @@ answer, read from the fields of the ask record: state `ANSWERED` with a quote, c
 (`SPIRA_OPERATOR_ACTOR`) or on channel `chat`, which is how a session records the words he gave in chat
 (`resolve --ask <ask-id> --chat-answer ...`). The brief committed is the file's, except under **Known
 departures**: the landing ref's entries are kept, and each entry of the file they lack (compared without its
-number) is appended in file order, numbered from one past the highest number there. It exits 3, filing and
+number) is appended in file order, numbered from one past the highest number there. So a ruling strikes no
+departure: the command names each entry it kept that the file does not list. It exits 3, filing and
 committing nothing, when the ask is not answered (open, withdrawn or defaulted), was closed by anyone else
 on any other channel, the brief fails the check against the landing ref's tree, or the commit would change
 nothing, or any path but the brief. Otherwise it files an item of its own (as `steward-rule`), builds one
 commit off the landing ref whose message quotes the ask id and the answer (for a chat answer, also saying so
 and naming the session that recorded it), makes the item SUBMITTED at that commit, so no builder can claim
 it, and hands `spira/<item>` to `queue submit`, which lands it by lint. Exit 2 means it could not tell; if
-the landing failed, running the same command again lands the same item's ruling and files no second one.
-Run after it has landed, it says so; with a brief that now says something else it exits 3, since one answer
+the landing failed, running the same command again lands the same item's ruling and files no second one (an
+item that could not be made SUBMITTED is held `manual` until then). Run while it is in delivery or after it
+has landed, it says so; with a brief that says more than the ruling committed it exits 3, since one answer
 rules once.
 
 `steward depart <item>` enters a departure the steward recorded on `<item>` under **Known departures**, without an ask.

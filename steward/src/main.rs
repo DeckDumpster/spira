@@ -56,8 +56,11 @@ fn rule_verb(args: &[String]) -> i32 {
         }
     };
     match rule::run(&real, repo, ask, &text) {
-        Ok(rule::Ruled::Submitted { item, branch }) => {
+        Ok(rule::Ruled::Submitted { item, branch, kept }) => {
             println!("ruled: {item} submitted on {branch} to the queue of {repo}");
+            for entry in kept {
+                println!("kept, though the brief file does not list it: {entry}");
+            }
             0
         }
         Ok(rule::Ruled::Already { item, state }) => {

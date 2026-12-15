@@ -94,6 +94,23 @@ impl GitRepo {
             && changed.lines().all(|p| p.is_empty() || p == BRIEF_PATH))
     }
 
+    /// The brief `ask`'s ruling committed: on `item`'s branch, else by its commit on the landing ref.
+    pub fn ruled_brief(&self, ask: &str, item: &str) -> Result<Option<String>, String> {
+        let commit = match self.tip(&format!("{BRANCH_PREFIX}{item}"))? {
+            Some(tip) => tip,
+            None => {
+                let author = format!("--author={AUTHOR_EMAIL}");
+                let asked = format!("--grep=^Ask: {ask}$");
+                let args = ["log", "-1", "--format=%H", &author, &asked, &self.land_ref];
+                self.git(&args, &[])?
+            }
+        };
+        if commit.is_empty() {
+            return Ok(None);
+        }
+        bead::steward::brief_in(&self.dir, &commit)
+    }
+
     pub fn other_work(&self, item: &str) -> Result<usize, String> {
         match self.tip(&format!("{BRANCH_PREFIX}{item}"))? {
             Some(tip) if !self.only_rulings(&self.land_ref, &tip)? => {
