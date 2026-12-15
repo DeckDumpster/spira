@@ -147,7 +147,7 @@ impl<B: Backend> Store<B> {
         for (state, (at, id)) in newest {
             if self
                 .indexed_newest(&state, head)?
-                .is_none_or(|(indexed, _)| at > indexed)
+                .is_none_or(|held| (at, id.as_str()) > (held.0, held.1.as_str()))
             {
                 t = t.put(&keys::newest_audit(&state, at, &id), entry(at, &id));
             }

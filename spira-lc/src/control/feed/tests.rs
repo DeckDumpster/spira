@@ -1030,6 +1030,9 @@ fn audits_newest_landed_in_one_second_names_the_largest_bead_with_or_without_the
     assert_eq!(call(&s, &argv), largest);
     unindex(&s);
     assert_eq!(call(&s, &argv), largest, "the walk breaks the tie alike");
+    // One revision a turn, so the larger bead is read after a smaller one is indexed.
+    while s.fold_newest_audits(1).unwrap() > 0 {}
+    assert_eq!(call(&s, &argv), largest, "and so does the rebuilt index");
 }
 
 /// An empty counting store, and the count of the keys it reads.
