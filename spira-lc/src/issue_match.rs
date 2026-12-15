@@ -681,32 +681,30 @@ fn fetch(url: &str, to: &Path) -> Result<(), String> {
     let mut config = format!("url = \"{url}\"\n");
     if on_the_forge(url) {
         // Given on stdin so the token is never in a process listing.
-        let token = crate::proc::bounded("gh")?
-            .args(["auth", "token"])
-            .output()
+        let mut ask = crate::proc::bounded("gh")?;
+        let token = state_store::phases::child("gh", || ask.args(["auth", "token"]).output())
             .map_err(|e| format!("gh auth token: {e}"))?;
         let token = String::from_utf8_lossy(&token.stdout).trim().to_string();
         if !token.is_empty() {
             config.push_str(&format!("header = \"Authorization: token {token}\"\n"));
         }
     }
-    let mut child = crate::proc::bounded("curl")?
-        .args(["--silent", "--show-error", "--fail", "--location"])
+    let mut curl = crate::proc::bounded("curl")?;
+    curl.args(["--silent", "--show-error", "--fail", "--location"])
         .args(["--proto", "=https", "--max-time", "60"])
         .args(["--max-filesize", "20000000", "--config", "-", "--output"])
         .arg(to)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("curl: {e}"))?;
-    child
-        .stdin
-        .take()
-        .ok_or("curl: no stdin")?
-        .write_all(config.as_bytes())
-        .map_err(|e| format!("curl: {e}"))?;
-    let out = child.wait_with_output().map_err(|e| format!("curl: {e}"))?;
+        .stderr(std::process::Stdio::piped());
+    let out = state_store::phases::child("curl", || {
+        let mut child = curl.spawn()?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(config.as_bytes())?;
+        }
+        child.wait_with_output()
+    })
+    .map_err(|e| format!("curl: {e}"))?;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }

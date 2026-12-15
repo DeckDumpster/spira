@@ -32,6 +32,7 @@ pub const BOUND_VERBS: &[&str] = &[
     "cite-check",
     "verdict",
     "source-verdict",
+    "issue-match",
 ];
 
 pub const LANE_VERBS: &[&str] = &[

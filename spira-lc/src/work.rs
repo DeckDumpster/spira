@@ -753,18 +753,25 @@ pub(crate) fn submit_apply_verb(args: &[String]) -> (i32, String) {
         actor: &actor,
         end_on_reject: args.iter().any(|a| a == "--end-on-reject"),
     };
-    submit_steps::apply(
+    let done = submit_steps::apply(
         checkout.as_ref(),
         &crate::plane::call,
         &input.preparation,
         &input.evidence,
         &ask,
     )
-    .verb_answer()
+    .verb_answer();
+    // The answer is JSON the caller parses, so a pass not filed is said on stderr alone.
+    if done.0 == 0 {
+        if let Err(e) = crate::issue_match::file_owed(&mut crate::issue_match::Live, id) {
+            eprintln!("submit-apply: {id} is held for its issue's images and its match pass is not filed: {e}");
+        }
+    }
+    done
 }
 
 /// A successful submit's answer, naming the match pass it filed. A pass that could not be filed
-/// leaves the tip held, and the hold's deadline files it again.
+/// leaves the tip held, which the sweep reports at the hold's deadline.
 fn with_match_pass(
     done: (i32, String),
     file: impl FnOnce() -> Result<Option<String>, String>,
