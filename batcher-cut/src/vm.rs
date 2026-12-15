@@ -1412,6 +1412,10 @@ impl RoundRunner for VmRunner<'_> {
                 let job = format!("v{}", self.verify_n);
                 let branch = self.branch(&job);
                 io::set_branch(self.repo, &branch, &io::head_of(&self.wt)?)?;
+                if self.child.is_none() {
+                    self.start_serving()
+                        .map_err(|e| format!("round-vm --no-corpus not started: {e}"))?;
+                }
                 self.request(&job, &branch, suites, "round")?;
                 self.main = Main::Verify {
                     job,

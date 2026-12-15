@@ -169,6 +169,9 @@ A round red on its own corpus is never sent on. `stabilize_round` runs the corpu
 through `vm::VmRunner`, which starts `round-vm run --attr-spool` and reads results as they stream in. Each run
 names the repository with `--round-repo`, so a repository with a
 [`round_executor`](../round-vm/README.md#a-round-executor) has its corpus and reruns there and nowhere else.
+A rerun asked after the original pass was acknowledged runs on a home of its own, which the executor's
+`round-vm run --no-corpus` sets up first; a `build=round` rerun of the survivors starts such a run when none
+is serving.
 Every
 red goes to its mender through `batcher::drive` (see [a red](../batcher/README.md#a-red)); a failed
 container install, a runner killed by a signal and an undeclared config key are reds like any other. Reruns

@@ -120,8 +120,11 @@ pub struct AttrJob {
 pub const REMOTE_ATTR_SCRIPT: &str = concat!(
     r#"set -euo pipefail
 host_addr="$1" port="$2" job="$3" ref="$4" suites="$5" build="$6" toolchain="$7"
-# The launcher the corpus set up (run.rs REMOTE_SCRIPT): the round's staged release on PATH and its SPIRA_TOML.
+# The launcher the pass's own set-up left (run.rs REMOTE_SCRIPT): the round's staged release on PATH and its SPIRA_TOML.
 . "$HOME/round-launcher.env" || { echo "round-vm: no staged release on this VM (round-launcher.env)" >&2; exit 2; }
+for needs_round in artifacts dev unit integration; do
+    [ "$build" != "$needs_round" ] || [ ! -e "$HOME/round-unbuilt" ] || { echo "round-vm: the round's own tree did not build here ($(cat "$HOME/round-unbuilt")): a $build rerun has no binaries of the round to run with" >&2; exit 2; }
+done
 if [ -n "$toolchain" ]; then export RUSTUP_TOOLCHAIN="$toolchain"; fi
 reason="attribution re-run $job of the round's red"
 export SPIRA_BATCH_MAXPAR=1 SPIRA_BATCH_RESULTS="$HOME/attr-results/$job"

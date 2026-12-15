@@ -257,7 +257,7 @@ The site owns placement, transport and supervision, and names every input:
 |---|---|
 | `--checkout` | the checkout `prepare` made for this call: `round`, or `attr-<job>`. A batch whose checkout's HEAD is not the job's `commit` is refused, naming both |
 | `--base` | the `base` checkout; required unless the job has a `ci_entry` and no `lint` |
-| `--home` | the home the pass runs in, one per pass and shared by its attribution reruns; `fetch` paths are relative to it |
+| `--home` | the home the pass runs in, one per pass and shared by its attribution reruns, which find it set up by the pass's own `run` (a `--no-corpus` run sends a `run` for that); `fetch` paths are relative to it |
 | `--cargo-home` | the pass's Cargo home, used in place of the job's `cache_home`, which is a path of the controller's. A foreign entry's container mounts its `target/` and `cargo/` as the warm cache |
 
 The container backend and endpoint, `SPIRA_ROUND_VM_HOST_ADDR`, `SPIRA_ROUND_VM_MIRROR_PORT` and
@@ -473,7 +473,19 @@ corpus, whose binaries land), `workspace` (does it build), `unit` and `integrati
 or `lint`. A request is served as soon as it appears, alongside the corpus and other jobs. After
 `corpus.done`, `run` keeps serving until `close` exists and no job is in flight, or
 `SPIRA_ROUND_VM_ATTR_LINGER` seconds pass. `--no-corpus` places the pass and sends the tree, skips the
-corpus, writes `corpus.done` with `rc=0` and only serves the spool.
+corpus, writes `corpus.done` with `rc=0` and only serves the spool. A `round` request is served by a
+`--no-corpus` run as it is by any other, so a caller that has stopped its `round-vm` starts another one
+for it.
+
+On a round executor a `--no-corpus` run first sets the pass's home up, so a rerun finds what a corpus pass
+leaves for it however long ago the original pass was acknowledged: it sends the adapter's `run` verb the
+job of a corpus pass whose `only` is `attribution-setup`. The pass checks the tree out, builds the round, stages
+its release and launcher, checks the image and the sandbox and writes the unit tier's config, and runs no
+lint, fence, unit test, integration test or suite. The launcher is written last: a set-up that fails leaves
+no launcher, so each rerun answers `rc=2`, charging no member, and the cause is on `round-vm`'s stderr. A
+round whose own tree does not build still sets up, and a rerun that needs its binaries (`artifacts`, `dev`,
+`unit`, `integration`) answers `rc=2` naming the failed build; `workspace`, `lint` and `round` reruns of
+other trees are judged. A home its own pass already set up (it holds a launcher) is used as it stands.
 
 A `run` stopped by `SIGTERM`, `SIGINT` or `SIGHUP` pulls the results, the phase records and the launcher's
 output before it destroys its machine or stops its host pass.
