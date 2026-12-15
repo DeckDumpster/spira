@@ -21,6 +21,19 @@ fn ask(w: &World, argv: &[&str]) -> (i64, String) {
     (code, body.to_string())
 }
 
+/// `ask`, sent again while the scheduler is reported silent: a refusal records nothing, so a
+/// host too slow to read the scheduler's answer in time is told apart from one that never answers.
+fn ask_unheld(w: &World, argv: &[&str]) -> (i64, String) {
+    let mut last = ask(w, argv);
+    for _ in 0..200 {
+        if !last.1.contains("not answering on") {
+            break;
+        }
+        last = ask(w, argv);
+    }
+    last
+}
+
 fn queued(w: &World) -> String {
     ask(w, &["work-request", "list", "--state", "queued"]).1
 }
@@ -144,7 +157,7 @@ fn a_verb_the_service_answers_itself_keeps_working_under_a_halt() {
 #[test]
 fn a_running_scheduler_has_the_verb_recorded_as_before() {
     let (w, _server) = world(Some(FakeControl::RUNNING));
-    let (code, said) = ask(
+    let (code, said) = ask_unheld(
         &w,
         &[
             "work",

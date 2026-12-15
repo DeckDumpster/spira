@@ -330,7 +330,8 @@ fn a_run_with_no_server_fails_naming_it_and_leaves_the_database_free_for_one() {
 fn a_drill_with_the_server_killed_defers_and_leaves_the_database_free_for_one() {
     let mut b = Backup::unserved(0);
     b.start_server();
-    b.day(0, 20);
+    let run = b.lc_backup(&["run"]);
+    assert!(run.contains("lc-backup: uploaded hist"), "{run}");
     b.server = None;
     let (ok, said) = b.lc_backup_said(&["drill", "--db", DB], &[]);
     assert!(!ok, "{said}");
