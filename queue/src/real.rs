@@ -3061,8 +3061,9 @@ impl Lc for RealLc {
         version: &str,
         actor: &str,
         reason: &str,
+        known_red: bool,
     ) -> Result<(), (i32, String)> {
-        let (rc, out) = self.run(&[
+        let mut args = vec![
             "eject-member",
             batch_id,
             "--bead-id",
@@ -3075,7 +3076,11 @@ impl Lc for RealLc {
             actor,
             "--reason",
             reason,
-        ]);
+        ];
+        if known_red {
+            args.push("--known-red");
+        }
+        let (rc, out) = self.run(&args);
         if rc == 0 {
             Ok(())
         } else {

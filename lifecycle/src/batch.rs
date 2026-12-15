@@ -223,7 +223,9 @@ pub enum BatchEventKind {
     },
     /// A manual, operator/czar-initiated single-member eject, valid while OPEN, ATTRIBUTING,
     /// GREEN (which returns to OPEN: the head changed), or CI_RUNNING for a forge batch (one
-    /// with a `run`); a queue round's running pass refuses it — before any verdict exists. Distinct from the CI-driven
+    /// with a `run`); a queue round's running pass refuses it — before any verdict exists —
+    /// unless `known_red`, the eject the queue sends for a red already known at the member's
+    /// tip, which stops the pass and returns the round to OPEN. Distinct from the CI-driven
     /// PassRed->Attributing->Settle path: that path's per-member exit is logged only once CI
     /// has actually run, so a live-batch eject cannot reuse it without fabricating a verdict
     /// that never happened (design: the event log is the record of what happened).
@@ -231,6 +233,8 @@ pub enum BatchEventKind {
     Eject {
         bead_id: String,
         reason: String,
+        #[serde(default)]
+        known_red: bool,
     },
     /// STAGED -> OPEN at the head and base the staged members were re-merged onto.
     Promote {
@@ -414,6 +418,9 @@ fn primary_transition(row: &BatchRow, kind: &BatchEventKind) -> Outcome<BatchRow
             SuitesStarted { n } | Failed { n, .. } if *n < row.pass => late(row, kind, *n),
             Green => Outcome::applied(moved(BatchState::Green, None)),
             Eject { .. } if row.run.is_some() => Outcome::applied(stays()),
+            Eject {
+                known_red: true, ..
+            } => Outcome::applied(moved(BatchState::Open, None)),
             Eject { .. } => Outcome::refuse(
                 row.clone(),
                 Refusal::PassRunning {
@@ -673,6 +680,7 @@ fn event_probes() -> Vec<BatchEventKind> {
         BatchEventKind::Eject {
             bead_id: "sp-1".into(),
             reason: "manual".into(),
+            known_red: false,
         },
         BatchEventKind::Promote {
             head: "h3".into(),
@@ -949,6 +957,7 @@ mod tests {
                 BatchEventKind::Eject {
                     bead_id: "sp-1".into(),
                     reason: "red".into(),
+                    known_red: false,
                 },
             ),
         );
@@ -1029,6 +1038,7 @@ mod tests {
                     BatchEventKind::Eject {
                         bead_id: "sp-1".into(),
                         reason: "manual".into(),
+                        known_red: false,
                     },
                 ),
             );
@@ -1046,6 +1056,7 @@ mod tests {
                 BatchEventKind::Eject {
                     bead_id: "sp-1".into(),
                     reason: "manual".into(),
+                    known_red: false,
                 },
             ),
         );
@@ -1067,6 +1078,7 @@ mod tests {
                     BatchEventKind::Eject {
                         bead_id: "sp-1".into(),
                         reason: "manual".into(),
+                        known_red: false,
                     },
                 ),
             );
@@ -1088,6 +1100,77 @@ mod tests {
         }
     }
 
+    fn known_red_eject() -> BatchEventKind {
+        BatchEventKind::Eject {
+            bead_id: "sp-1".into(),
+            reason: "red at its tip".into(),
+            known_red: true,
+        }
+    }
+
+    fn running_local_pass() -> BatchRow {
+        let mut r = row(BatchState::CiRunning);
+        r.pass = 1;
+        r.phase = Some(BatchPhase::Build);
+        r
+    }
+
+    #[test_id(tn2bv6c)]
+    #[test]
+    fn a_known_red_eject_stops_a_running_local_pass_and_the_next_pass_starts() {
+        let r = running_local_pass();
+        let out = apply(&r, &ev(BatchState::CiRunning, 0, known_red_eject()));
+        assert!(out.applied, "{:?}", out.refusal);
+        assert_eq!(out.row.state, BatchState::Open);
+        let next = apply(
+            &out.row,
+            &ev(
+                BatchState::Open,
+                out.row.version,
+                BatchEventKind::PassStarted {
+                    n: 2,
+                    head: "h2".into(),
+                },
+            ),
+        );
+        assert!(next.applied, "{:?}", next.refusal);
+        assert_eq!(next.row.pass, 2);
+    }
+
+    #[test_id(tp9zr3m)]
+    #[test]
+    fn events_of_the_stopped_pass_are_refused_after_a_known_red_eject() {
+        let r = running_local_pass();
+        let out = apply(&r, &ev(BatchState::CiRunning, 0, known_red_eject()));
+        assert!(out.applied, "{:?}", out.refusal);
+        let after = out.row;
+        let late = [
+            BatchEventKind::SuitesStarted { n: 1 },
+            BatchEventKind::PassIncomplete {
+                n: 1,
+                reason: "x".into(),
+            },
+            BatchEventKind::PassGreen {
+                n: 1,
+                suites_s: 1,
+                build_s: 1,
+                runner: None,
+            },
+            BatchEventKind::PassRed {
+                n: 1,
+                red_suites: vec![],
+                suites_s: 1,
+                build_s: 1,
+                runner: None,
+            },
+        ];
+        for kind in late {
+            let o = apply(&after, &ev(BatchState::Open, after.version, kind));
+            assert!(!o.applied);
+            assert_eq!(o.row, after);
+        }
+    }
+
     #[test_id(tj4qiu6)]
     #[test]
     fn eject_from_green_voids_the_certification_and_reopens_the_batch() {
@@ -1100,6 +1183,7 @@ mod tests {
                 BatchEventKind::Eject {
                     bead_id: "sp-1".into(),
                     reason: "manual".into(),
+                    known_red: false,
                 },
             ),
         );
@@ -1148,6 +1232,7 @@ mod tests {
                     BatchEventKind::Eject {
                         bead_id: "sp-1".into(),
                         reason: "manual".into(),
+                        known_red: false,
                     },
                 ),
             );
@@ -1237,6 +1322,7 @@ mod tests {
             BatchEventKind::Eject {
                 bead_id: "sp-1".into(),
                 reason: "red".into(),
+                known_red: false,
             },
         );
         assert_eq!(r.state, BatchState::Attributing);
@@ -1701,6 +1787,7 @@ mod tests {
             BatchEventKind::Eject {
                 bead_id: "sp-1".into(),
                 reason: "m".into(),
+                known_red: false,
             },
             BatchEventKind::MemberAdded {
                 bead_id: "sp-1".into(),

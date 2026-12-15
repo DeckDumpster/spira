@@ -6790,6 +6790,122 @@ fn a_running_pass_refuses_a_plain_eject_naming_the_red_door_and_the_abandon() {
     );
 }
 
+fn real_pass_world(pass_events: &[&str]) -> (T, String) {
+    use super::verdict::on_spira_lcs_rules::{lc_bead, rules_lc};
+    let t = round_world();
+    let tips = [("sp-a", "a"), ("sp-b", "b"), ("sp-c", "c")].map(|(id, c)| (id, c.repeat(40)));
+    let lc = rules_lc(&t);
+    for (id, tip) in &tips {
+        lc_bead(&lc, id, tip, true);
+    }
+    *t.lc.rules.borrow_mut() = Some(lc);
+    let members = tips
+        .iter()
+        .map(|(id, tip)| format!("{id}:{tip}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    assert_eq!(
+        t.run(&["round", "open", "--members", &members, "--name", "real-1"]),
+        0,
+        "{}",
+        t.err()
+    );
+    let batch = batch_of(&t);
+    {
+        let rules = t.lc.rules.borrow();
+        let lc = rules.as_ref().unwrap();
+        lc.cut(&batch, "spira", "h1", "b0", &members, "test", None)
+            .expect("cut");
+        for body in pass_events {
+            let (state, version) = lc.batch_state(&batch).expect("the round");
+            lc.batch_event(&batch, &state, &version, "test", body, None)
+                .unwrap_or_else(|e| panic!("{body}: {e:?}"));
+        }
+    }
+    (t, batch)
+}
+
+const PASS_ONE: &str = r#"{"PassStarted":{"n":1,"head":"h1"}}"#;
+
+fn real_batch_state(t: &T, batch: &str) -> String {
+    t.lc.rules
+        .borrow()
+        .as_ref()
+        .unwrap()
+        .batch_state(batch)
+        .unwrap()
+        .0
+}
+
+#[test_id(t3w8ndk)]
+#[test]
+fn a_known_red_eject_on_the_real_rules_while_pass_one_runs_ejects_the_member_and_stops_the_pass() {
+    let (t, batch) = real_pass_world(&[PASS_ONE]);
+    lease_held_by_the_batcher(&t, &batch);
+    a_leg_runs(&t, &batch);
+    assert_eq!(real_batch_state(&t, &batch), "CI_RUNNING");
+    assert_eq!(red_eject_beside_pass(&t, &batch, "sp-b"), 0, "{}", t.err());
+    let tip_b = "b".repeat(40);
+    let row = t.lc.bead_row("sp-b").unwrap();
+    assert_eq!(row.state, "REWORK", "{row:?}");
+    assert_eq!(row.ejected_red_tip.as_deref(), Some(tip_b.as_str()));
+    let rec = kv_of(&t, "round");
+    assert!(!rec["members"].contains("sp-b"), "{rec:?}");
+    assert!(rec["ejected"].contains("sp-b"), "{rec:?}");
+    assert_eq!(
+        spira_config::round_ended::take_pass_ejected(&t.s().run, &batch),
+        ["sp-b"]
+    );
+    assert!(!t.scripts.round_legs_live("spira", &batch));
+    assert_eq!(t.scripts.stop_round_legs_calls.get(), 1);
+}
+
+#[test_id(t5hq2ze)]
+#[test]
+fn a_plain_eject_and_a_batcher_red_eject_on_the_real_rules_are_refused_while_pass_one_runs() {
+    let (t, batch) = real_pass_world(&[PASS_ONE]);
+    let plain = ["round", "eject", batch.as_str(), "sp-b", "--reason", "red"];
+    assert_eq!(
+        t.run(&plain),
+        crate::ops::round::PASS_RUNNING,
+        "{}",
+        t.err()
+    );
+    let by_batcher = [
+        "round",
+        "eject",
+        batch.as_str(),
+        "sp-b",
+        "--by",
+        "batcher",
+        "--reason",
+        "red",
+        "--red",
+        "--suites",
+        "integration-tests",
+    ];
+    assert_eq!(
+        t.run(&by_batcher),
+        crate::ops::round::PASS_RUNNING,
+        "{}",
+        t.err()
+    );
+    assert_eq!(real_batch_state(&t, &batch), "CI_RUNNING");
+    assert_eq!(t.lc.bead_row("sp-b").unwrap().state, "IN_DELIVERY");
+    assert!(spira_config::round_ended::take_pass_ejected(&t.s().run, &batch).is_empty());
+}
+
+#[test_id(t7ct4ua)]
+#[test]
+fn a_known_red_eject_on_the_real_rules_once_the_pass_is_red_exits_zero() {
+    let red =
+        r#"{"PassRed":{"n":1,"red_suites":["tkfuiq1"],"suites_s":1,"build_s":1,"runner":null}}"#;
+    let (t, batch) = real_pass_world(&[PASS_ONE, red]);
+    assert_eq!(real_batch_state(&t, &batch), "ATTRIBUTING");
+    assert_eq!(red_eject_beside_pass(&t, &batch, "sp-b"), 0, "{}", t.err());
+    assert_eq!(t.lc.bead_row("sp-b").unwrap().state, "REWORK");
+}
+
 #[test_id(tqe0kup)]
 #[test]
 fn a_round_abandoned_for_a_cause_that_names_no_member_red_is_abandoned_uncharged() {

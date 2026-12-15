@@ -2233,12 +2233,13 @@ impl Lc for FLc {
         v: &str,
         a: &str,
         r: &str,
+        known_red: bool,
     ) -> Result<(), (i32, String)> {
         self.calls
             .borrow_mut()
             .push(format!("eject-member {id} {bead} {s} {v} {r}"));
         if let Some(real) = &*self.rules.borrow() {
-            return real.eject_member(id, bead, s, v, a, r);
+            return real.eject_member(id, bead, s, v, a, r, known_red);
         }
         if self.deadline_after_write.get() == Some("eject-member") {
             self.deadline_after_write.set(None);
