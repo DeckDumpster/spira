@@ -200,3 +200,36 @@ fn a_difference_returns_the_item_with_the_list_and_a_miscount_is_refused() {
     let shown = store.ok(&["content", "show", &item, "--json"]);
     assert!(shown.contains("the button is blue"), "{shown}");
 }
+
+/// The verbs a branch with no `work submit` behind it arrives by: the queue's submit and the
+/// landing pass's re-tip.
+#[test_id(tossvgd)]
+#[test]
+fn a_tip_taken_by_a_served_verb_is_held_for_its_images() {
+    let store = demo("issue-match-served");
+    let out = store.ok(&[
+        "content",
+        "create",
+        "shown page",
+        "--silent",
+        "-d",
+        &format!("![view]({IMAGE})"),
+        "-l",
+        "repo:demo,plan",
+        "--external-ref",
+        "github:o/r#7",
+    ]);
+    let item = out.lines().last().expect("an id").trim().to_string();
+    store.ok(&["create-bead", &item, "--repo", "demo", "--ready"]);
+    let (first, second) = ("a".repeat(40), "b".repeat(40));
+    store.ok(&["certify", &item, &first, "submit", "queue-submit", "queue"]);
+    assert_eq!(row(&store, &item)["tip"], first);
+    assert!(row(&store, &item)["holds"]
+        .to_string()
+        .contains("issue-match"));
+    store.ok(&["resubmit-submitted", &item, &second, "landing-pass"]);
+    assert_eq!(row(&store, &item)["tip"], second);
+    assert!(row(&store, &item)["holds"]
+        .to_string()
+        .contains("issue-match"));
+}

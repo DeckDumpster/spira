@@ -66,6 +66,25 @@ fn record(world: &mut dyn World, item: &str, required: bool) -> Result<(), Strin
     world.event(&row, BeadEventKind::AwaitMatch { required })
 }
 
+/// The verbs that give a row a tip it may land.
+const MOVES_TIP: [&str; 4] = ["certify", "resubmit", "resubmit-submitted", "retip"];
+
+/// Run before a served caller verb: the row of an item naming images says so before it takes a
+/// tip. A refusal when that could not be recorded.
+pub(crate) fn before_move(argv: &[String]) -> Option<crate::callers::Answer> {
+    let [verb, id, ..] = argv else { return None };
+    // A bead with no row takes no tip, and the verb says so itself.
+    if !MOVES_TIP.contains(&verb.as_str()) || !matches!(crate::plane::bead(id), Ok(Some(_))) {
+        return None;
+    }
+    let held = bind_or_hold(&mut Live, id);
+    held.err().map(|e| crate::callers::Answer {
+        code: crate::callers::CANNOT_TELL,
+        stderr: format!("spira-lc: cannot tell whether {id} is held for its issue's images: {e} — nothing changed\n"),
+        ..Default::default()
+    })
+}
+
 /// Files the pass for `item`'s tip, once. `None` when the tip owes no match or has its pass.
 pub(crate) fn file_owed(world: &mut dyn World, item: &str) -> Result<Option<String>, String> {
     bind(world, item)?;

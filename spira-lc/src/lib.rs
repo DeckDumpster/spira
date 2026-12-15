@@ -405,33 +405,6 @@ fn close_on_land_verb(args: &[String]) -> i32 {
     })
 }
 
-/// Before a caller verb moves a tip, the row of an item naming images says so.
-fn hold_for_match(args: &[String]) -> Option<callers::Answer> {
-    let id = args.first()?;
-    if !matches!(plane::bead(id), Ok(Some(_))) {
-        return None;
-    }
-    let held = issue_match::bind_or_hold(&mut issue_match::Live, id);
-    held.err().map(|e| callers::Answer {
-        code: CANNOT_TELL,
-        stderr: format!("spira-lc: cannot tell whether {id} is held for its issue's images: {e} — nothing changed\n"),
-        ..Default::default()
-    })
-}
-
-/// The moved tip's match pass. One that cannot be filed leaves the tip held, which the sweep reports.
-fn file_for_moved_tip(args: &[String], ans: &mut callers::Answer) {
-    let Some(id) = args.first() else { return };
-    if !matches!(plane::bead(id), Ok(Some(_))) {
-        return;
-    }
-    if let Err(e) = issue_match::file_owed(&mut issue_match::Live, id) {
-        ans.stderr.push_str(&format!(
-            "spira-lc: {id} is held for its issue's images and its match pass is not filed: {e}\n"
-        ));
-    }
-}
-
 /// The verbs [`dispatch`] answers itself, past the control store's.
 const SERVED: &[(&str, Served)] = &[
     ("stats", |_| (0, slow::stats_json())),
@@ -539,6 +512,9 @@ pub fn run_cli() -> i32 {
                 );
             }
             Ok(client::Route::Direct) => {
+                if let Some(refusal) = issue_match::before_move(&args) {
+                    return emit(&args[1..], refusal);
+                }
                 let ports = composed::Ports {
                     m: &mut Live,
                     bd: &mut bd::LiveBd,
@@ -560,19 +536,7 @@ pub fn run_cli() -> i32 {
 
     // The caller verbs proved from the caller's own git checkout (callers.rs; DESIGN.md §2).
     if let Some(verb) = args.first().filter(|v| callers::is_verb(v)) {
-        let moves_tip = matches!(
-            verb.as_str(),
-            "certify" | "resubmit" | "resubmit-submitted" | "retip"
-        );
-        if moves_tip {
-            if let Some(refusal) = hold_for_match(&args[1..]) {
-                return emit(&args[1..], refusal);
-            }
-        }
-        let mut ans = callers::run(verb, &args[1..], &mut Live);
-        if moves_tip && ans.code == 0 {
-            file_for_moved_tip(&args[1..], &mut ans);
-        }
+        let ans = callers::run(verb, &args[1..], &mut Live);
         return emit(&args[1..], ans);
     }
 
