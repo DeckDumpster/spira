@@ -26,6 +26,15 @@ pub fn unit_name(base: &str, kind: &str, instance: &str) -> String {
     format!("spira-{base}-{inst}.{kind}")
 }
 
+/// The installed names of the timers `install`'s manifest ships.
+pub fn shipped_timers(instance: &str) -> [String; 3] {
+    [
+        "lc-backup.timer".into(),
+        "lc-backup-drill.timer".into(),
+        unit_name("watchdog", "timer", instance),
+    ]
+}
+
 /// `spira_unit <base> <kind> <instance> <systemctl>` -> the unit name this installation
 /// actually has loaded, or `"?"` when neither form is known to systemd
 /// (law-absence-needs-a-positive-control: a unit that cannot be found must not be queried

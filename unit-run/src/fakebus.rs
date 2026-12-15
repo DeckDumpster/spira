@@ -1,6 +1,6 @@
 //! A scripted systemd peer on a socket pair, for tests that drive the listener through the wire.
 
-use crate::dbus::{decode, message_len, Val, METHOD_RETURN};
+use crate::dbus::{decode, message_len, unit_object_path, Val, ERROR, METHOD_RETURN};
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
@@ -19,6 +19,36 @@ pub struct Bus {
     pub others: Vec<&'static str>,
     /// The match rules armed so far.
     pub matches: Vec<String>,
+    /// The timers whose properties can be asked for.
+    pub timers: Vec<Timer>,
+}
+
+pub struct Timer {
+    pub name: String,
+    pub state: &'static str,
+    /// `(NextElapseUSecRealtime, NextElapseUSecMonotonic)`; `None`: reading them is refused.
+    pub next: Option<(u64, u64)>,
+}
+
+fn timer_reply(serial: u32, timer: &Timer, iface: Option<&str>) -> Vec<u8> {
+    let mut b = Vec::new();
+    array(&mut b, 8, |b| {
+        if iface == Some(UNIT_IFACE) {
+            entry(b, "ActiveState", "s", |b| str_(b, timer.state));
+        } else if let Some((realtime, monotonic)) = timer.next {
+            for (key, v) in [
+                ("NextElapseUSecRealtime", realtime),
+                ("NextElapseUSecMonotonic", monotonic),
+            ] {
+                entry(b, key, "t", |b| b.extend_from_slice(&v.to_le_bytes()));
+            }
+        }
+    });
+    let mut r = reply(1, serial, "a{sv}", &b);
+    if iface != Some(UNIT_IFACE) && timer.next.is_none() {
+        r[1] = ERROR;
+    }
+    r
 }
 
 pub fn pad(b: &mut Vec<u8>, n: usize) {
@@ -140,7 +170,14 @@ pub fn serve(mut b: UnixStream, bus: Arc<Mutex<Bus>>) -> std::thread::JoinHandle
         {
             state.matches.push(rule.into());
         }
+        let timer = state
+            .timers
+            .iter()
+            .find(|t| m.path.as_deref() == Some(unit_object_path(&t.name).as_str()));
         let r = match (m.member.as_deref(), m.body.first().and_then(Val::as_str)) {
+            (Some("GetAll"), iface) if timer.is_some() => {
+                timer_reply(m.serial, timer.expect("matched"), iface)
+            }
             (Some("ListUnits"), _) => reply(1, m.serial, "a(ssssssouso)", &list_units(&state)),
             (_, Some(UNIT_IFACE)) if state.listed.is_some() || state.props_ended => {
                 reply(1, m.serial, "a{sv}", &unit_props(&state))

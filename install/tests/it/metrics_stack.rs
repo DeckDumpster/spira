@@ -814,7 +814,7 @@ const CONCIERGE_RULE: &str = "spira-concierge-reading";
 const STORE_RULE: &str = "spira-metrics-store-unreachable";
 
 /// The runbook rules, each with the labels its bus route groups by beside folder and title.
-pub(crate) const RUNBOOK_RULES: [(&str, &[&str]); 13] = [
+pub(crate) const RUNBOOK_RULES: [(&str, &[&str]); 14] = [
     (STORE_RULE, &[]),
     ("spira-release-activate-failed", &["error_class"]),
     ("spira-release-verify-failed", &["error_class"]),
@@ -823,6 +823,7 @@ pub(crate) const RUNBOOK_RULES: [(&str, &[&str]); 13] = [
     ("spira-builder-sessions-timing-out", &["bead"]),
     ("spira-builder-sessions-not-submitting", &["bead"]),
     ("spira-prod-unit-timed-out", &["unit"]),
+    ("spira-timer-unarmed", &["unit"]),
     ("spira-landing-pass-slow", &[]),
     (
         "spira-lifecycle-refusal-repeats",

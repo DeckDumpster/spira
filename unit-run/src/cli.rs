@@ -1,5 +1,6 @@
 //! The `unit-run` program's verbs.
 
+use crate::timers;
 use crate::watch;
 use crate::{
     accounting_dropin_path, ensure_io_accounting, io_controller_available, own_controllers_file,
@@ -229,6 +230,9 @@ struct Watcher {
     instance: String,
     marked_at: u64,
     ends: Ends,
+    /// The installed timers whose next elapse is pushed on each run end.
+    timers: [String; 3],
+    clock: fn() -> timers::Now,
     /// Whether the ends left retained for units already gone are still to be cleared.
     sweep_due: bool,
 }
@@ -268,6 +272,8 @@ impl Watcher {
             instance: instance.into(),
             marked_at: spira_config::vtime::now_epoch(),
             ends,
+            timers: spira_config::unit::shipped_timers(instance),
+            clock: timers::now,
             sweep_due: true,
         };
         w.ends.recall(resume);
@@ -281,10 +287,12 @@ impl Watcher {
     }
 
     fn record_all(&mut self, records: Vec<Record>) {
+        let mut recorded = false;
         for r in records {
             if !self.seen.insert(r.invocation_id.clone()) {
                 continue;
             }
+            recorded = true;
             self.ends.hear(&r);
             self.ends.say();
             let trig = self.triggers.of(&r.unit);
@@ -302,6 +310,28 @@ impl Watcher {
                 eprintln!("unit-run watch: {} row(s) held: {e}", self.rows.len());
             }
             push_metrics(&self.metrics, &r);
+        }
+        // Once a batch: a catch-up of many runs would push the same reading many times.
+        if recorded {
+            self.push_timers();
+        }
+    }
+
+    /// One post, so a stalled store costs one deadline however many timers there are.
+    fn push_timers(&mut self) {
+        let at = std::time::SystemTime::now();
+        let series: Vec<_> = timers::next_elapses(&mut self.conn, &self.timers, (self.clock)())
+            .into_iter()
+            .map(|(unit, value)| spira_otel::metrics::Series {
+                name: "spira_timer_next_elapse_at".into(),
+                value,
+                labels: vec![("unit".into(), unit.into())],
+                at,
+            })
+            .collect();
+        if !series.is_empty() {
+            // Fire-and-forget: the next run end reads and sends them again.
+            let _ = self.metrics.try_push_series(&series);
         }
     }
 
@@ -471,8 +501,8 @@ pub fn run_cli() -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fakebus::{serve, Bus};
-    use spira_otel::fixture::FakeStore;
+    use crate::fakebus::{serve, Bus, Timer};
+    use spira_otel::fixture::{FakeStore, Sink};
     use std::os::unix::net::UnixStream;
     use std::sync::{Arc, Mutex};
 
@@ -618,6 +648,7 @@ mod tests {
             ended_us: (now - 30) * 1_000_000,
             others: vec![],
             matches: vec![],
+            timers: vec![],
         }))
     }
 
@@ -641,6 +672,7 @@ mod tests {
             ended_us: 0,
             others: vec![],
             matches: vec![],
+            timers: vec![],
         };
         drop(life(&store, &manager));
         let stored = rows(&store, FAMILY);
@@ -690,6 +722,7 @@ mod tests {
             ended_us: 0,
             others: vec![],
             matches: vec![],
+            timers: vec![],
         };
         drop(life(&store, &manager));
         let before = (rows(&store, FAMILY), rows(&store, &started_family(FAMILY)));
@@ -975,5 +1008,110 @@ mod tests {
         testkit::broker::retain(broker.socket(), &held);
         drop(watching(&store, &bus(None, false), saying(&broker)));
         assert_eq!(retained_units(&broker), Vec::<String>::new());
+    }
+
+    const NOW_S: u64 = 1_800_000_000;
+
+    fn timer(name: &str, state: &'static str, next: Option<(u64, u64)>) -> Timer {
+        Timer {
+            name: name.into(),
+            state,
+            next,
+        }
+    }
+
+    /// A watcher over a manager holding `timers`, its metrics going to the sink returned.
+    fn timing(store: &FakeStore, timers: Vec<Timer>) -> (Watcher, Sink) {
+        let manager = bus(None, false);
+        manager.lock().unwrap().timers = timers;
+        let (mut w, _) = watching(store, &manager, Ends::default());
+        let sink = Sink::start();
+        w.metrics = spira_otel::metrics::MetricsSink::new(
+            Some(sink.addr()),
+            "spira-unit-run",
+            Duration::from_secs(2),
+        );
+        (w, sink)
+    }
+
+    fn elapses(sink: &Sink) -> Vec<(String, f64)> {
+        sink.received(Duration::ZERO)
+            .iter()
+            .filter(|s| s.name == "spira_timer_next_elapse_at")
+            .map(|s| (s.label("unit").unwrap().to_string(), s.value))
+            .collect()
+    }
+
+    #[test_id(t840toj)]
+    #[test]
+    fn a_run_end_pushes_each_active_shipped_timers_next_elapse_and_zero_for_none() {
+        let store = FakeStore::start();
+        let next = (NOW_S + 600) * 1_000_000;
+        let (mut w, sink) = timing(
+            &store,
+            vec![
+                timer("lc-backup.timer", "active", Some((next, 0))),
+                timer("lc-backup-drill.timer", "active", Some((0, u64::MAX))),
+                timer(
+                    "spira-watchdog-test-instance.timer",
+                    "inactive",
+                    Some((next, 0)),
+                ),
+            ],
+        );
+        w.record_all(vec![ran("done", 5_000_000)]);
+        assert_eq!(
+            elapses(&sink),
+            [
+                ("lc-backup.timer".to_string(), (NOW_S + 600) as f64),
+                ("lc-backup-drill.timer".to_string(), 0.0),
+            ]
+        );
+    }
+
+    #[test_id(t0vqwqh)]
+    #[test]
+    fn a_timer_with_only_a_monotonic_next_elapse_is_pushed_at_its_wall_clock_time() {
+        let store = FakeStore::start();
+        let (mut w, sink) = timing(
+            &store,
+            vec![timer(
+                "spira-watchdog-test-instance.timer",
+                "active",
+                Some((0, 620 * 1_000_000)),
+            )],
+        );
+        w.clock = || timers::Now {
+            realtime_us: NOW_S * 1_000_000,
+            monotonic_us: 500 * 1_000_000,
+        };
+        w.record_all(vec![ran("done", 5_000_000)]);
+        assert_eq!(
+            elapses(&sink),
+            [(
+                "spira-watchdog-test-instance.timer".to_string(),
+                (NOW_S + 120) as f64
+            )]
+        );
+    }
+
+    #[test_id(trfpk9b)]
+    #[test]
+    fn a_timer_that_cannot_be_read_pushes_nothing_and_the_run_end_is_still_recorded() {
+        let store = FakeStore::start();
+        let (mut w, sink) = timing(
+            &store,
+            vec![
+                timer("lc-backup.timer", "active", None),
+                timer("lc-backup-drill.timer", "active", Some((0, 0))),
+            ],
+        );
+        w.record_all(vec![ran("done", 5_000_000)]);
+        assert_eq!(rows(&store, FAMILY).len(), 1);
+        assert!(sink
+            .received(Duration::ZERO)
+            .iter()
+            .any(|s| s.name == "spira_unit_runs"));
+        assert_eq!(elapses(&sink), [("lc-backup-drill.timer".to_string(), 0.0)]);
     }
 }
