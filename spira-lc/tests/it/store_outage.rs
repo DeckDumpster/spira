@@ -165,8 +165,6 @@ fn outage(tag: &str) -> Outage {
     )
     .unwrap();
     fixture.redeclare("SPIRA_BEADS_SQL_PORT", &store.port.to_string());
-    // Sessions held from before the outage, as a running server holds them.
-    fixture.ok(&["content", "show", &bead]);
     Outage {
         fixture,
         store,
@@ -177,9 +175,8 @@ fn outage(tag: &str) -> Outage {
 impl Outage {
     fn run(&self, program: &str, args: &[&str], socket: &Path) -> Output {
         self.fixture
-            .command(&testkit::bin_exe(program))
+            .command_via(&testkit::bin_exe(program), socket)
             .args(args)
-            .env("SPIRA_LC_SOCKET", socket)
             .env("SPIRA_WORK_BEAD_ID", &self.bead)
             .env("SPIRA_RUNE", "builder")
             .output()

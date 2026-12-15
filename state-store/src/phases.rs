@@ -237,6 +237,11 @@ impl Recorder {
         self.inner().content_sent = true;
     }
 
+    /// The statement last sent never reached a live server: its connection was already dead.
+    pub fn note_content_unsent(&self) {
+        self.inner().content_sent = false;
+    }
+
     /// The content store refused this request a connection and was sent nothing of it.
     pub fn refused_unsent(&self) -> bool {
         let g = self.inner();
