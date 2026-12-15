@@ -179,6 +179,8 @@ pub struct Conf {
     pub scratch_root: PathBuf,
     /// `image --keep-log`: the build log lives here, outliving its stage.
     pub keep_log: Option<PathBuf>,
+    /// `image --retain`: image references the prune never removes.
+    pub retain: Vec<String>,
     /// The home of the ordinary pass this runs inside.
     pub pass_home: Option<PathBuf>,
     /// Whether `up` records what it starts under `pass_home`.
@@ -222,6 +224,7 @@ impl Conf {
             scratch_root: crate::worktree::scratch_root(&cfg(crate::worktree::SCRATCH_ROOT_KEY)?)?,
             harness,
             keep_log: None,
+            retain: Vec::new(),
             pass_home: pass_env(src).0,
             record_up: pass_env(src).1,
         })
@@ -246,7 +249,7 @@ pub const USAGE: &[&str] = &[
     "  probe   [--name NAME]",
     "  running  # the name of every running container on the selected backend, one per line",
     "  tag     [--tree PATH]  # print the computed image tag (the build closure hash) of PATH's Containerfile",
-    "  image   [--tree PATH] [--keep-log FILE | --no-build]  # acquire the image (pull if configured, else build); print its ref; --no-build never builds: 66 absent, 69 backend unreachable",
+    "  image   [--tree PATH] [--keep-log FILE | --no-build] [--retain REF]...  # acquire the image (pull if configured, else build); print its ref; each REF stays in the store; --no-build never builds: 66 absent, 69 backend unreachable",
     "  publish          # push the image to SPIRA_TESTENV_REGISTRY under that tag",
     "  prune   [--current REF]  # remove superseded and dangling images; sweep the unit target volumes to their cap",
 ];
@@ -535,7 +538,9 @@ impl Driver<'_> {
             if self.pq(&["pull", "-q", &remote]) && self.pq(&["tag", &remote, &img]) {
                 self.err(&format!("testenv: pulled {remote}"));
                 let landing = self.landing();
-                self.with_store(|st| st.prune_images(&img, &landing, Some(i64::MAX)));
+                self.with_store(|st| {
+                    st.prune_images_retaining(&img, &landing, &self.conf.retain, Some(i64::MAX))
+                });
                 return Some(img);
             }
             if build {
@@ -555,7 +560,9 @@ impl Driver<'_> {
             return None;
         }
         let landing = self.landing();
-        self.with_store(|st| st.prune_images(&img, &landing, Some(started)));
+        self.with_store(|st| {
+            st.prune_images_retaining(&img, &landing, &self.conf.retain, Some(started))
+        });
         Some(img)
     }
 
@@ -1715,15 +1722,24 @@ impl Driver<'_> {
 
     pub fn dispatch(&self, args: &[String]) -> i32 {
         let rest = args.get(1..).unwrap_or(&[]);
-        if let (Some(verb @ ("tag" | "image")), Some((tree, keep, no_build))) =
+        if let (Some(verb @ ("tag" | "image")), Some(flags)) =
             (args.first().map(String::as_str), tree_flags(rest))
         {
+            let TreeFlags {
+                tree,
+                keep,
+                no_build,
+                retain,
+            } = flags;
             let usable = !tree.is_empty()
                 && keep.is_none_or(|k| !k.is_empty() && verb == "image")
-                && (!no_build || verb == "image");
+                && (!no_build || verb == "image")
+                && (retain.is_empty() || verb == "image")
+                && retain.iter().all(|r| !r.is_empty());
             if usable {
                 let mut conf = self.conf_for_tree(Path::new(tree));
                 conf.keep_log = keep.map(PathBuf::from);
+                conf.retain = retain.into_iter().cloned().collect();
                 let d = Driver {
                     host: self.host,
                     conf: &conf,
@@ -1757,16 +1773,37 @@ impl Driver<'_> {
     }
 }
 
-/// `--tree PATH [--keep-log FILE | --no-build]`.
-fn tree_flags(rest: &[String]) -> Option<(&String, Option<&String>, bool)> {
-    match rest {
-        [flag, tree] if flag == "--tree" => Some((tree, None, false)),
-        [flag, tree, kflag, path] if flag == "--tree" && kflag == "--keep-log" => {
-            Some((tree, Some(path), false))
+struct TreeFlags<'a> {
+    tree: &'a String,
+    keep: Option<&'a String>,
+    no_build: bool,
+    retain: Vec<&'a String>,
+}
+
+/// `--tree PATH [--keep-log FILE | --no-build] [--retain REF]...`, the flags in any order.
+fn tree_flags(rest: &[String]) -> Option<TreeFlags<'_>> {
+    let (mut tree, mut keep, mut no_build, mut retain) = (None, None, false, Vec::new());
+    let mut i = 0;
+    while i < rest.len() {
+        match (rest[i].as_str(), rest.get(i + 1)) {
+            ("--tree", Some(v)) if tree.is_none() => tree = Some(v),
+            ("--keep-log", Some(v)) if keep.is_none() && !no_build => keep = Some(v),
+            ("--retain", Some(v)) => retain.push(v),
+            ("--no-build", _) if keep.is_none() && !no_build => {
+                no_build = true;
+                i += 1;
+                continue;
+            }
+            _ => return None,
         }
-        [flag, tree, nb] if flag == "--tree" && nb == "--no-build" => Some((tree, None, true)),
-        _ => None,
+        i += 2;
     }
+    Some(TreeFlags {
+        tree: tree?,
+        keep,
+        no_build,
+        retain,
+    })
 }
 
 pub use spira_config::recipe::{failing_step, is_step_header};
