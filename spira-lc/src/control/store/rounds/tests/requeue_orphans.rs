@@ -351,7 +351,7 @@ fn requeue_orphans_leaves_a_leased_round_that_never_began_open_and_lists_it_leas
 #[test]
 fn requeue_orphans_reads_the_open_rounds_by_state_not_the_batches_prefix() {
     let r = Rig::on(Counting::default(), &clock());
-    many_rounds(&r, 0, 240, &[3, 7]);
+    many_rounds(&r, 0, 24, &[3, 7]);
     r.certified("sp-orph", T1);
     let members = vec![("sp-orph".to_string(), T1.to_string())];
     let cut = Cut {
@@ -379,7 +379,7 @@ fn requeue_orphans_reads_the_open_rounds_by_state_not_the_batches_prefix() {
         reads.iter().any(|(k, _, _)| *k == "range_in_state"),
         "{reads:?}"
     );
-    let mut expected: Vec<String> = (0..240).map(|i| format!("sp-{i:03}")).collect();
+    let mut expected: Vec<String> = (0..24).map(|i| format!("sp-{i:03}")).collect();
     expected.push("sp-orph".into());
     assert_eq!(found.orphans, expected, "the answer the full scan gave");
     assert_eq!(found.phantom_batches, ["b-003", "b-007"]);

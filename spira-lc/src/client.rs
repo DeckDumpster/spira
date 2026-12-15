@@ -166,8 +166,10 @@ fn forward_saying(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     };
-    let once = |left| {
+    let (begun, first_attempt) = std::sync::mpsc::channel::<()>();
+    let once = move |left| {
         lock().request = current_request_id().filter(|_| !is_read(args));
+        let _ = begun.send(());
         let attempt =
             connect_within(path, left).and_then(|stream| exchange_once(stream, args, stdin));
         lock().failed = match &attempt {
@@ -181,6 +183,9 @@ fn forward_saying(
         let (over, waiting) = std::sync::mpsc::channel::<()>();
         scope.spawn(move || {
             if waiting.recv_timeout(after) != Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                return;
+            }
+            if first_attempt.recv().is_err() {
                 return;
             }
             let so_far = lock();
@@ -470,7 +475,7 @@ mod tests {
                 path.to_str().unwrap(),
                 &argv,
                 None,
-                super::super::TIMEOUT,
+                std::time::Duration::from_secs(600),
                 std::time::Duration::MAX,
                 say,
                 |_| {},

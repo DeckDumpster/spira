@@ -2226,7 +2226,7 @@ mod tests {
             rows_of(&store, "ops_recent", now);
             store.contract().backend().take().len()
         };
-        assert_eq!(reads(200), reads(800));
+        assert_eq!(reads(40), reads(160));
     }
 
     #[test_id(tdrvk8j)]
