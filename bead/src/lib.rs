@@ -17,8 +17,10 @@ pub mod guard;
 pub mod hold_review;
 pub mod identity;
 pub mod lc;
+pub mod retires;
 pub mod statute;
 pub mod steward;
+pub use drafts::draft_blocks;
 pub use drafts::issue;
 pub use drafts::review::review_filed_from;
 use drafts::review::{FOLLOWUP_WORDS, SPLIT_WORDS};
@@ -176,6 +178,35 @@ pub fn draft_depends_refusals(session: &Session) -> Vec<String> {
         .into_iter()
         .filter_map(|(title, body)| {
             depends_prose(&body).map(|t| format!("draft \"{title}\": `Depends:` carries `{t}`"))
+        })
+        .collect()
+}
+
+/// One line per draft or replacement of a builder body (one with a `## Build` section) whose
+/// `Retires:` rule refuses it, or whose `draft N` names no draft of the session or itself.
+pub fn draft_retires_refusals(session: &Session) -> Vec<String> {
+    let titles = draft_blocks(session);
+    last_drafts(session)
+        .into_iter()
+        .filter(|(_, body)| has_build_spec(body))
+        .filter_map(|(title, body)| {
+            let why = match retires::judge(Some(&title), &body) {
+                Err(why) => why,
+                Ok(named) => named.iter().find_map(|r| match r.replacement {
+                    retires::Replacement::Draft(n)
+                        if titles
+                            .get((n as usize).wrapping_sub(1))
+                            .is_none_or(|t| *t == title) =>
+                    {
+                        Some(format!(
+                            "`{}` names draft {n}, which is no other draft of this request",
+                            r.name
+                        ))
+                    }
+                    _ => None,
+                })?,
+            };
+            Some(format!("draft \"{title}\": {why}"))
         })
         .collect()
 }
@@ -984,6 +1015,8 @@ pub struct ShowRow {
     pub external_ref: String,
     pub created_at: String,
     pub metadata: serde_json::Map<String, serde_json::Value>,
+    /// The ids the item waits on by a `blocks` edge, when the payload lists its dependencies.
+    pub blocks: Vec<String>,
 }
 
 /// Parses one `bd show --json` payload — an object, or a one-element array of one (both
@@ -1057,6 +1090,15 @@ pub fn parse_show_row(json: &str) -> Option<ShowRow> {
             .get("parent")
             .and_then(|p| p.as_str())
             .map(str::to_string),
+        blocks: obj
+            .get("dependencies")
+            .and_then(|d| d.as_array())
+            .into_iter()
+            .flatten()
+            .filter(|d| d["type"] == "blocks")
+            .filter_map(|d| d["depends_on_id"].as_str())
+            .map(str::to_string)
+            .collect(),
     })
 }
 
@@ -3334,6 +3376,17 @@ mod tests {
         assert_eq!(repos_section(&BTreeMap::new()), "  (no repository map)\n");
     }
 
+    #[test_id(t7aiuin)]
+    #[test]
+    fn a_shown_item_waits_on_the_targets_of_its_blocks_edges_only() {
+        let shown = r#"[{"id":"sp-x","dependencies":[{"depends_on_id":"sp-a","type":"blocks"},{"depends_on_id":"sp-b","type":"relates-to"}]}]"#;
+        assert_eq!(parse_show_row(shown).unwrap().blocks, vec!["sp-a"]);
+        assert!(parse_show_row(r#"{"id":"sp-x"}"#)
+            .unwrap()
+            .blocks
+            .is_empty());
+    }
+
     #[test_id(t23ego9)]
     #[test]
     fn a_stack_base_must_be_live_same_repo_work() {
@@ -3348,6 +3401,7 @@ mod tests {
             external_ref: String::new(),
             created_at: String::new(),
             metadata: Default::default(),
+            blocks: Vec::new(),
         };
         assert_eq!(
             stack_after_refusal("sp-a", Some(&row("task", "open", "repo:r")), false, "r"),
@@ -3396,6 +3450,7 @@ mod tests {
                 external_ref: String::new(),
                 created_at: String::new(),
                 metadata: Default::default(),
+                blocks: Vec::new(),
             };
             self.beads.push((id.into(), row));
             self.lc.push((id.into(), "READY".into()));

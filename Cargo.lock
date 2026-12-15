@@ -18,6 +18,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "alert-routes"
+version = "0.1.0"
+dependencies = [
+ "serde_yaml",
+ "spira-test-id",
+ "testkit",
+]
+
+[[package]]
 name = "allocator-api2"
 version = "0.2.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -826,6 +835,7 @@ dependencies = [
 name = "gate"
 version = "0.1.0"
 dependencies = [
+ "alert-routes",
  "incident",
  "libc",
  "lifecycle",
@@ -1206,6 +1216,7 @@ dependencies = [
 name = "install"
 version = "0.1.0"
 dependencies = [
+ "alert-routes",
  "libc",
  "lifecycle",
  "mail",
@@ -2891,6 +2902,7 @@ dependencies = [
  "spira-test-id",
  "state-store",
  "state-store-sqlite",
+ "store-persist",
  "system-paths",
  "testkit",
  "tsd",

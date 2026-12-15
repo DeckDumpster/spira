@@ -76,7 +76,12 @@ pub fn fresh<T>(
             p.refresh_batches().ok()?;
             read(p).ok().map(|r| r.value)
         }
-        Err(LcError::Fault(_) | LcError::ReadEnded(_) | LcError::NotRunning(_)) => None,
+        Err(
+            LcError::Fault(_)
+            | LcError::ReadEnded(_)
+            | LcError::NotRunning(_)
+            | LcError::ContentUnreachable(_),
+        ) => None,
     }
 }
 

@@ -402,10 +402,35 @@ impl<S: Session> Sessions<S> {
 
     /// Runs `script` on an idle session, a fresh one while under the cap, or the next one released,
     /// given up as [`abandon_reads_scoped`] says.
+    ///
+    /// A read whose session was lost is asked again on another, up to once for each place the pool
+    /// has: a session left from before a restart is dead, and asking twice changes nothing.
     pub(crate) fn run(
         &self,
         open: impl Fn() -> Result<S, ScriptFailure>,
         script: &str,
+    ) -> Result<Vec<Vec<Value>>, ScriptFailure> {
+        let read = ABANDONABLE.with(|a| a.get());
+        let lost = std::cell::Cell::new(false);
+        let mut asked = 0;
+        loop {
+            lost.set(false);
+            let out = self.run_once(&open, script, &lost);
+            asked += 1;
+            if !(read && lost.get() && asked <= self.cap) {
+                return out;
+            }
+            if let Some(request) = state_store::phases::current() {
+                request.note_content_unsent();
+            }
+        }
+    }
+
+    fn run_once(
+        &self,
+        open: &impl Fn() -> Result<S, ScriptFailure>,
+        script: &str,
+        was_lost: &std::cell::Cell<bool>,
     ) -> Result<Vec<Vec<Value>>, ScriptFailure> {
         let until = abandon_at();
         self.with_session_until(until, open, |session| {
@@ -427,6 +452,7 @@ impl<S: Session> Sessions<S> {
             });
             let took = started.elapsed();
             let lost = session.lost();
+            was_lost.set(lost);
             if lost {
                 self.reach.lost();
             } else if out.as_ref().err().is_none_or(server_answered) {
@@ -1191,5 +1217,70 @@ mod reach_tests {
     fn a_ping_that_only_times_out_marks_nothing_and_one_that_finds_the_socket_gone_does() {
         assert!(!marked_after_a_failed_ping(false));
         assert!(marked_after_a_failed_ping(true));
+    }
+
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A session whose socket died before it was used, as one left from before a store restart.
+    struct Dead {
+        dead: bool,
+        ran: Arc<AtomicUsize>,
+    }
+
+    impl Session for Dead {
+        fn exec(&mut self, _: &str) -> Result<Vec<Vec<Value>>, ScriptFailure> {
+            self.ran.fetch_add(1, Ordering::SeqCst);
+            if self.dead {
+                return Err(ScriptFailure::CannotTell(
+                    "reading from server: unexpected end of file".into(),
+                ));
+            }
+            Ok(vec![vec![Value::from(1)]])
+        }
+        fn limit(&mut self, _: Option<Instant>) -> bool {
+            true
+        }
+        fn idle_too_long(&self) -> bool {
+            false
+        }
+        fn ping(&mut self) -> bool {
+            true
+        }
+        fn lost(&self) -> bool {
+            self.dead
+        }
+    }
+
+    fn after_a_restart(read: bool) -> (bool, usize) {
+        let pool: Sessions<Dead> = Sessions::new(2);
+        let ran = Arc::new(AtomicUsize::new(0));
+        let pooled = |dead| {
+            let ran = ran.clone();
+            move || {
+                Ok(Dead {
+                    dead,
+                    ran: ran.clone(),
+                })
+            }
+        };
+        let _ = pool.with_session(pooled(true), |_| ((), true));
+        let _abandon = read.then(abandon_reads_scoped);
+        let out = pool.run(pooled(false), "select 1");
+        (out.is_ok(), ran.load(Ordering::SeqCst))
+    }
+
+    #[test_id(tr3c8vd)]
+    #[test]
+    fn a_read_on_a_session_left_from_before_a_restart_is_asked_again_and_a_write_is_not() {
+        assert_eq!(
+            after_a_restart(true),
+            (true, 2),
+            "the dead session, then a new one"
+        );
+        assert_eq!(
+            after_a_restart(false),
+            (false, 1),
+            "a write may have applied"
+        );
     }
 }

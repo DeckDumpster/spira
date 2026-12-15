@@ -1,6 +1,6 @@
 TYPE=string
 GROUP=testenv
-DOC=WHERE THIS HOST'S TEST-ONLY CONTAINER DAEMON LISTENS (spira-test-docker.service, podman's Docker-compatible API over its own store), an absolute path ending in spira-test-docker.sock. Empty is <run>/test-docker/spira-test-docker.sock. Never the operator's own daemon socket.
+DOC=WHERE THIS HOST'S TEST-ONLY CONTAINER DAEMON LISTENS, an absolute path ending in spira-test-docker.sock. Under SPIRA_CONTAINER_BACKEND = podman it is spira-test-docker.service, podman's Docker-compatible API over its own store; empty is <run>/test-docker/spira-test-docker.sock. Under docker it is REQUIRED and names your own dedicated rootless daemon, separate from the one at SPIRA_DOCKER_HOST and never started by Spira; install, activation and units-install refuse unless it answers as rootless with its own ID and data root. Never the operator's own daemon socket.
 DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
     # EMPTY IS <run>/test-docker/spira-test-docker.sock, derived by its readers.
     : "${SPIRA_TEST_DOCKER_SOCKET:=}"

@@ -114,23 +114,32 @@ fn top_dir(unpacked: &Path) -> Option<PathBuf> {
     (entries.next().is_none() && is_dir && top.join(manifest::FILE).is_file()).then_some(top)
 }
 
-pub fn import(
+/// A tarball unpacked into a scratch directory under the releases directory and checked against
+/// its own MANIFEST. The scratch is removed when this drops.
+pub(crate) struct Unpacked {
+    pub dir: PathBuf,
+    pub top: PathBuf,
+    pub sha: String,
+    pub repo: Option<String>,
+    pub release_repo: Option<String>,
+    pub programs: BTreeMap<String, String>,
+    _guard: Cleanup,
+}
+
+/// Unpacks `tarball` and refuses unless it is the release its MANIFEST describes.
+pub(crate) fn unpack_verified(
     cfg: &Config,
     un: &dyn Unpack,
     tarball: &Path,
-    system_dirs: &[PathBuf],
-) -> Result<Built, String> {
-    let named = un.peek_manifest(tarball).and_then(|t| parse(&t).commit);
-    if let Some(built) = named.and_then(|sha| build::present(cfg, &sha, "importing")) {
-        return Ok(built);
-    }
+    label: &str,
+) -> Result<Unpacked, String> {
     fs::create_dir_all(&cfg.releases)
         .map_err(|e| format!("cannot create {}: {e}", cfg.releases.display()))?;
     let pid = std::process::id();
-    let unpacked = cfg.releases.join(format!(".stage-import-{pid}"));
+    let unpacked = cfg.releases.join(format!(".stage-{label}-{pid}"));
     let _ = fsutil::remove_tree(&unpacked);
     fs::create_dir(&unpacked).map_err(|e| format!("cannot create {}: {e}", unpacked.display()))?;
-    let _unpacked_guard = Cleanup(Some(unpacked.clone()));
+    let guard = Cleanup(Some(unpacked.clone()));
     let tree = unpacked.join("tree");
     fs::create_dir(&tree).map_err(|e| format!("cannot create {}: {e}", tree.display()))?;
     un.extract(tarball, &tree)
@@ -157,11 +166,42 @@ pub fn import(
             ))
         }
     };
+    Ok(Unpacked {
+        dir: unpacked,
+        top,
+        sha,
+        repo: m.repo,
+        release_repo: m.release_repo,
+        programs: m.programs,
+        _guard: guard,
+    })
+}
+
+pub fn import(
+    cfg: &Config,
+    un: &dyn Unpack,
+    tarball: &Path,
+    system_dirs: &[PathBuf],
+) -> Result<Built, String> {
+    let named = un.peek_manifest(tarball).and_then(|t| parse(&t).commit);
+    if let Some(built) = named.and_then(|sha| build::present(cfg, &sha, "importing")) {
+        return Ok(built);
+    }
+    let Unpacked {
+        dir: unpacked,
+        top,
+        sha,
+        repo,
+        release_repo,
+        _guard,
+        ..
+    } = unpack_verified(cfg, un, tarball, "import")?;
+    let pid = std::process::id();
     if let Some(built) = build::present(cfg, &sha, "importing") {
         return Ok(built);
     }
 
-    // The tree `git archive` would give: what the release makes for itself comes off.
+    // What the release makes for itself comes off.
     let stage = cfg.releases.join(format!(".stage-{sha}-{pid}"));
     let _ = fsutil::remove_tree(&stage);
     fsutil::make_writable(&top);
@@ -184,8 +224,8 @@ pub fn import(
         &build::Assembly {
             sha: &sha,
             programs: &programs,
-            repo: m.repo,
-            release_repo: m.release_repo,
+            repo,
+            release_repo,
             system_dirs,
         },
     )?;

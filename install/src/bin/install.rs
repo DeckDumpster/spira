@@ -1297,6 +1297,7 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
             systemctl: &systemctl,
             suspended: &no,
             world_halted: bootstrap::world_halted(),
+            probe: &install::test_daemon::Unprobed,
         };
         match install_units::diff(&ctx) {
             Ok(lines) if lines.is_empty() => skip("all units match what would be rendered"),
@@ -1366,6 +1367,7 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
             &systemctl,
             &no,
             bootstrap::world_halted(),
+            &install::test_daemon::DockerCli,
             &adapter,
         ) {
             Ok(install::orchestrate::Phase4::Installed(report)) => Some(report),

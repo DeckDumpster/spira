@@ -227,7 +227,10 @@ fn parse(args: &[String]) -> Result<Parsed, String> {
 }
 
 fn default_scope() -> Scope {
-    let mut excluded: BTreeSet<String> = ["work", "watch"].iter().map(|v| v.to_string()).collect();
+    let mut excluded: BTreeSet<String> = ["work", "watch", spira_store::lc_call::STORE_AWAIT_VERB]
+        .iter()
+        .map(|v| v.to_string())
+        .collect();
     excluded.extend(crate::composed::SWEEPS.iter().map(|v| v.to_string()));
     Scope::Default { excluded }
 }

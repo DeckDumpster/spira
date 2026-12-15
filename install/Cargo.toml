@@ -35,7 +35,7 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["lifecycle/integration", "mail/integration", "release/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-sub/integration", "system-paths/integration", "spira-otel/integration", "testkit/integration", "watchdog/integration", "spira-test-id/integration", "source-reads/integration", "spira-lint/integration", "workspace-members/integration", "sop/integration", "tsd/integration"]
+integration = ["alert-routes/integration", "lifecycle/integration", "mail/integration", "release/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-sub/integration", "system-paths/integration", "spira-otel/integration", "testkit/integration", "watchdog/integration", "spira-test-id/integration", "source-reads/integration", "spira-lint/integration", "workspace-members/integration", "sop/integration", "tsd/integration"]
 [dependencies]
 release = { path = "../release" }
 system-paths = { path = "../system-paths" }
@@ -50,6 +50,7 @@ watchdog = { path = "../watchdog" }
 runtime = { path = "../runtime" }
 
 [dev-dependencies]
+alert-routes = { path = "../alert-routes" }
 regex = "1"
 serde_yaml = "0.9"
 source-reads = { path = "../source-reads" }

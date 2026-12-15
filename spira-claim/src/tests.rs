@@ -64,6 +64,7 @@ mod full_repositories {
     use super::*;
     use serde_json::{json, Value};
     use spira_config::build_dir::{lease_for, Lease};
+    use spira_otel::metrics::{fixture::capture, fixture::fixture_sink_settled, MetricsSink};
     use spira_store::lc_call::{LcClient, Reply, Transport};
     use std::sync::Arc;
     use std::time::Duration;
@@ -193,6 +194,72 @@ mod full_repositories {
         over(Arc::new(TwoRepos))
     }
 
+    fn unsunk() -> MetricsSink {
+        MetricsSink::new(None, "t", Duration::from_secs(1))
+    }
+
+    /// One claimable item, one without the scope label, one preferring a rune that is not one,
+    /// and an epic.
+    struct FourKinds;
+
+    impl Transport for FourKinds {
+        fn exchange(&self, argv: &[String], _: Option<&str>, _: Duration) -> Result<Reply, String> {
+            let bead = |id: &str, verdict: &str, kind: &str, labels: &[&str], runes: &[&str]| {
+                let mut content = item(id, "spira");
+                content["issue_type"] = json!(kind);
+                content["labels"] = json!(labels);
+                json!({ "bead_id": id, "verdict": verdict, "blocker": null, "runes": runes, "row": row(id), "content": content, "ready_but_for_scope": verdict == "out-of-scope" })
+            };
+            let out = match argv
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .as_slice()
+            {
+                ["claimable"] => json!({ "rev": 1, "cannot_tell": 0, "beads": [
+                    bead("sp-ok", "claimable", "task", &["spira", "plan"], &["builder"]),
+                    bead("sp-bare", "out-of-scope", "task", &["plan"], &[]),
+                    bead("sp-qa", "claimable", "task", &["spira", "plan", "rune:qa"], &[]),
+                    bead("sp-epic", "claimable", "epic", &["plan"], &[]),
+                ] }),
+                _ => json!([]),
+            };
+            Ok(Reply {
+                code: 0,
+                out: out.to_string(),
+                err: String::new(),
+                read_ended: false,
+            })
+        }
+    }
+
+    /// [`FourKinds`] with the unscoped item also waiting on something.
+    struct UnscopedAndBlocked;
+
+    impl Transport for UnscopedAndBlocked {
+        fn exchange(
+            &self,
+            argv: &[String],
+            stdin: Option<&str>,
+            within: Duration,
+        ) -> Result<Reply, String> {
+            let mut reply = FourKinds.exchange(argv, stdin, within)?;
+            reply.out = reply.out.replace(
+                "\"ready_but_for_scope\":true",
+                "\"ready_but_for_scope\":false",
+            );
+            Ok(reply)
+        }
+    }
+
+    struct Unanswering;
+
+    impl Transport for Unanswering {
+        fn exchange(&self, _: &[String], _: Option<&str>, _: Duration) -> Result<Reply, String> {
+            Err("the service is down".into())
+        }
+    }
+
     fn over(service: Arc<dyn Transport>) -> Result<Store, String> {
         Ok(Store {
             lc: LcClient::over(service, true),
@@ -289,7 +356,7 @@ mod full_repositories {
 
         fn counted(&self) -> String {
             self.with_env(&self.base().display().to_string(), |env| {
-                ready_by_rune_over(&Args::parse(&[]).unwrap(), env, &open)
+                ready_by_rune_over(&Args::parse(&[]).unwrap(), env, &unsunk(), &open)
                     .unwrap()
                     .lines
             })
@@ -306,6 +373,73 @@ mod full_repositories {
                 .map(|r| r["id"].as_str().unwrap().to_string())
                 .collect()
         }
+    }
+
+    /// `(reason, rune)` to value of every unclaimable sample the bucket pass over `service` pushed.
+    fn unclaimable_pushed(
+        service: Arc<dyn Transport>,
+    ) -> (bool, std::collections::BTreeMap<(String, String), f64>) {
+        let fx = Fixture::new();
+        let base = fx.base().display().to_string();
+        let (answered, samples) = capture(|sink| {
+            fx.with_env(&base, |env| {
+                env.config.scope_label = "spira".into();
+                ready_by_rune_over(&Args::parse(&[]).unwrap(), env, sink, &|| {
+                    over(service.clone())
+                })
+                .is_ok()
+            })
+        });
+        let pushed = samples
+            .iter()
+            .filter(|s| s.name == "spira_claim_unclaimable")
+            .map(|s| {
+                let l = |k| s.label(k).unwrap_or_default().to_string();
+                ((l("reason"), l("rune")), s.value)
+            })
+            .collect();
+        (answered, pushed)
+    }
+
+    #[test_id(t5rz7gu)]
+    #[test]
+    fn the_bucket_pass_pushes_the_ready_items_no_rune_can_claim_by_reason_and_rune() {
+        let (answered, pushed) = unclaimable_pushed(Arc::new(FourKinds));
+        assert!(answered);
+        let at = |reason: &str, rune: &str| pushed.get(&(reason.into(), rune.into())).copied();
+        assert_eq!(at("scope-label", "-"), Some(1.0), "{pushed:?}");
+        assert_eq!(at("rune-preference", "qa"), Some(1.0), "{pushed:?}");
+        assert_eq!(pushed.values().sum::<f64>(), 2.0, "no epic: {pushed:?}");
+        // A count that has cleared reads 0, so its rule clears.
+        assert_eq!(at("scope-label", "builder"), Some(0.0), "{pushed:?}");
+        assert_eq!(at("rune-preference", "-"), Some(0.0), "{pushed:?}");
+    }
+
+    #[test_id(thdcymw)]
+    #[test]
+    fn an_item_that_is_not_ready_for_another_reason_is_not_counted_as_unscoped() {
+        let (_, pushed) = unclaimable_pushed(Arc::new(UnscopedAndBlocked));
+        assert_eq!(
+            pushed.get(&("scope-label".into(), "-".into())),
+            Some(&0.0),
+            "{pushed:?}"
+        );
+    }
+
+    #[test_id(tp14rvl)]
+    #[test]
+    fn a_ready_read_that_fails_pushes_no_unclaimable_count() {
+        let fx = Fixture::new();
+        let base = fx.base().display().to_string();
+        let (addr, received) = fixture_sink_settled();
+        let sink = MetricsSink::new(Some(&addr), "t", Duration::from_secs(5));
+        let answered = fx.with_env(&base, |env| {
+            ready_by_rune_over(&Args::parse(&[]).unwrap(), env, &sink, &|| {
+                over(Arc::new(Unanswering))
+            })
+        });
+        assert!(answered.is_err(), "{answered:?}");
+        assert_eq!(received.settle(), None);
     }
 
     #[test_id(tf2ky8b)]
@@ -344,7 +478,7 @@ mod full_repositories {
         let held = fx.fill_spira();
         let counted = || {
             fx.with_env(&fx.base().display().to_string(), |env| {
-                ready_by_rune_over(&Args::parse(&[]).unwrap(), env, &|| {
+                ready_by_rune_over(&Args::parse(&[]).unwrap(), env, &unsunk(), &|| {
                     over(Arc::new(Unlabelled))
                 })
                 .unwrap()
@@ -399,7 +533,7 @@ mod full_repositories {
         std::fs::write(&not_a_dir, "").unwrap();
         for base in ["", not_a_dir.to_str().unwrap()] {
             let counted = fx.with_env(base, |env| {
-                ready_by_rune_over(&Args::parse(&[]).unwrap(), env, &open).unwrap()
+                ready_by_rune_over(&Args::parse(&[]).unwrap(), env, &unsunk(), &open).unwrap()
             });
             assert_eq!(counted.lines, "", "{base:?}");
             assert!(counted.warnings.iter().any(|w| w.contains("builder") && w.contains("build folders cannot be counted")), "{:?}", counted.warnings);

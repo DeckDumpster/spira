@@ -15,6 +15,9 @@ name = "it"
 path = "tests/it/main.rs"
 required-features = ["integration"]
 
+[package.metadata.spira]
+test-bins = ["spira-lc", "spira-config"]
+
 [features]
 integration = ["ports/integration", "bead/integration", "dwarf/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "store-view/integration", "strand/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration", "reconciler-engine/integration", "spira-pub/integration", "cockpit-ops/integration", "lifecycle/integration", "spira-desired-state/integration", "held-inputs/integration"]
 [dependencies]

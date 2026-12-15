@@ -397,6 +397,29 @@ fn a_no_loop_labelled_record_is_out_of_scope_and_a_missing_scope_label_is_too() 
     assert_eq!(verdict(&plain, &[], &c).verdict, Verdict::OutOfScope);
 }
 
+#[test_id(tkcjhso)]
+#[test]
+fn an_unscoped_record_says_whether_its_labels_are_all_that_keeps_it_from_a_claim() {
+    let c = Ctx {
+        scope_label: "mine".into(),
+        ..ctx()
+    };
+    let mut r = rec("A", BeadState::Ready);
+    let free = verdict(&r, &[], &c);
+    assert_eq!(
+        (free.verdict, free.ready_but_for_scope),
+        (Verdict::OutOfScope, true)
+    );
+    r.row.holds.insert(HoldKind::Wait);
+    r.claim.as_mut().unwrap().blocks.push("B".into());
+    let b = rec("B", BeadState::Ready);
+    let held = verdict(&r, &[&b], &c);
+    assert_eq!(
+        (held.verdict, held.ready_but_for_scope),
+        (Verdict::OutOfScope, false)
+    );
+}
+
 #[test_id(ttdcz21)]
 #[test]
 fn a_reserved_id_or_a_stopped_repo_is_stopped_but_a_blocked_record_there_stays_blocked() {
@@ -830,4 +853,37 @@ fn an_in_delivery_blocker_with_a_barring_gate_red_reason_blocks_and_a_timeout_or
             "{stacks:?}"
         );
     }
+}
+
+#[test_id(t4v29f0)]
+#[test]
+fn a_deletion_waits_for_its_replacement_to_land_and_is_never_stacked_on_it() {
+    let mut item = rec("B", BeadState::Ready);
+    item.claim
+        .as_mut()
+        .unwrap()
+        .labels
+        .push(format!("{}A", edges::AWAITS_LANDED_PREFIX));
+    for st in [
+        BeadState::Ready,
+        BeadState::Working,
+        BeadState::Certified,
+        BeadState::InDelivery,
+        BeadState::Done,
+        BeadState::Dropped,
+        BeadState::Superseded,
+    ] {
+        let j = verdict(&item, &[&rec("A", st)], &ctx());
+        assert_eq!(seen(&j), blocked("A"), "{st:?}");
+        assert!(j.stack.is_empty(), "{st:?}");
+    }
+    let j = verdict(&item, &[&rec("A", BeadState::Landed)], &ctx());
+    assert_eq!(j.verdict, Verdict::Claimable);
+    let ordinary = blocked_on("B", BeadState::Ready, "A");
+    let j = verdict(&ordinary, &[&rec("A", BeadState::Done)], &ctx());
+    assert_eq!(
+        j.verdict,
+        Verdict::Claimable,
+        "an ordinary edge is judged as before"
+    );
 }

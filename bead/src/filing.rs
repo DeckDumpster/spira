@@ -816,6 +816,98 @@ pub fn build_spec_guard(persona: &str, body: &str) -> Result<(), Refusal> {
     ))
 }
 
+/// A persona that requires a build spec is refused a body that deletes a detector, alarm, alert
+/// or sender without naming the item that builds its replacement (`crate::retires`). `item` is the
+/// bead a body is stored on, with the ids it already waits on, `None` for a create. The ids the
+/// body names are returned.
+pub fn retires_guard(
+    persona: &Persona,
+    title: Option<&str>,
+    body: &str,
+    item: Option<(&str, &[String])>,
+    lookup: &dyn Fn(&str) -> Option<crate::ShowRow>,
+) -> Result<Vec<String>, Refusal> {
+    if !persona.requires_build_spec {
+        return Ok(Vec::new());
+    }
+    let retired = crate::retires::judge(title, body)
+        .map_err(|why| refuse(REFUSED, format!("bead: {why}")))?;
+    let exists = |id: &str| lookup(id).is_some();
+    let waits = item.map(|(_, w)| w);
+    if let Some(why) =
+        crate::retires::replacement_refusal(item.map(|(i, _)| i), &retired, &exists, waits)
+    {
+        return Err(refuse(REFUSED, format!("bead: {why}")));
+    }
+    Ok(crate::retires::ids(&retired))
+}
+
+fn awaiting(ids: &[String]) -> Vec<String> {
+    ids.iter()
+        .map(|i| format!("{}{i}", crate::retires::AWAITS_LANDED_PREFIX))
+        .collect()
+}
+
+/// Refuses a hand-written `awaits-landed:` label on any write: only the body-judging path sets it.
+pub fn awaiting_label_refusal(args: &[String]) -> Option<Refusal> {
+    let prefix = crate::retires::AWAITS_LANDED_PREFIX;
+    let named = value(
+        args,
+        &["--labels", "--label", "-l", "--add-label", "--remove-label"],
+    )
+    .iter()
+    .flat_map(|v| v.split(','))
+    .any(|l| l.trim().starts_with(prefix))
+        || matches!(args, [l, verb, _, label, ..]
+            if l == "label" && matches!(verb.as_str(), "add" | "remove" | "rm") && label.starts_with(prefix));
+    named.then(|| {
+        refuse(
+            REFUSED,
+            format!("bead: refusing: an `{prefix}<id>` label holds an item for the replacement its `Retires:` line names, and only a body that names one sets it; amend the body (and `bead.sh dep add` the edge) to change what the item waits on"),
+        )
+    })
+}
+
+/// A create's `-l` list with `add` joined to it.
+fn with_labels(args: &mut Vec<String>, add: &[String]) {
+    if add.is_empty() {
+        return;
+    }
+    let joined = add.join(",");
+    for i in 0..args.len() {
+        if matches!(args[i].as_str(), "--labels" | "--label" | "-l") && i + 1 < args.len() {
+            args[i + 1] = format!("{},{joined}", args[i + 1]);
+            return;
+        }
+        if let Some(v) = ["--labels=", "--label="]
+            .iter()
+            .find_map(|p| args[i].strip_prefix(p))
+        {
+            args[i] = format!("--labels={v},{joined}");
+            return;
+        }
+    }
+    args.push("-l".into());
+    args.push(joined);
+}
+
+/// The labels of a body stored on `item` that hold it for its replacements, as flags on the
+/// update that stores it: those it names that it does not carry, and those it carries no more.
+fn retire_labels(args: &mut Vec<String>, named: &[String], carried: &[String]) {
+    let wanted = awaiting(named);
+    let held: Vec<String> = carried
+        .iter()
+        .filter(|l| l.starts_with(crate::retires::AWAITS_LANDED_PREFIX))
+        .cloned()
+        .collect();
+    for l in wanted.iter().filter(|l| !held.contains(l)) {
+        args.extend(["--add-label".to_string(), l.clone()]);
+    }
+    for l in held.iter().filter(|l| !wanted.contains(l)) {
+        args.extend(["--remove-label".to_string(), l.clone()]);
+    }
+}
+
 pub fn lane_guard(
     persona: &Persona,
     repo: &str,
@@ -914,10 +1006,11 @@ pub fn persona_guards(
 /// description; the returned text is what to log. A create that names no persona's partition is
 /// not a filing and is let through.
 pub fn create(
-    args: &mut [String],
+    args: &mut Vec<String>,
     body: &mut Option<String>,
     policy: &Policy,
     vars: &Vars,
+    lookup: &dyn Fn(&str) -> Option<crate::ShowRow>,
 ) -> Result<String, Refusal> {
     if !bdq::is_create(args) {
         return Ok(String::new());
@@ -953,6 +1046,8 @@ pub fn create(
         return Err(refuse(REFUSED, "bead: --repo <name> required"));
     };
     persona_guards(persona, &repo, &text, &policy.repos, false)?;
+    let retired = retires_guard(persona, Some(&title), &text, None, lookup)?;
+    with_labels(args, &awaiting(&retired));
     if let Some(line) = contract_guard(&repo, &labels, &policy.contract, vars)? {
         recorded.insert(0, line);
     }
@@ -960,6 +1055,41 @@ pub fn create(
         put_text(args, body, prefixed(&recorded, &text));
     }
     Ok(note.shown)
+}
+
+/// What a description written onto an existing bead owes the `Retires:` rule: the body is judged
+/// whole and the update carries the labels that hold the item for the replacements it names. A
+/// bead no persona that requires a build spec files is let through.
+pub fn retires_on_update(
+    args: &mut Vec<String>,
+    body: &Option<String>,
+    policy: &dyn Fn() -> Result<Policy, Refusal>,
+    lookup: &dyn Fn(&str) -> Option<crate::ShowRow>,
+) -> Result<(), Refusal> {
+    let writes =
+        args.first().is_some_and(|v| v == "update") && args.iter().any(|a| a == "--body-file");
+    let (Some(id), Some(body)) = (args.get(1).cloned(), body.as_deref().filter(|_| writes)) else {
+        return Ok(());
+    };
+    let Some(row) = lookup(&id) else {
+        return Ok(());
+    };
+    let held = row
+        .labels
+        .iter()
+        .any(|l| l.starts_with(crate::retires::AWAITS_LANDED_PREFIX));
+    if !held && matches!(crate::retires::judge(None, body), Ok(r) if r.is_empty()) {
+        return Ok(());
+    }
+    let policy = policy()?;
+    let Some(persona) = policy.persona_of(&row.labels) else {
+        return Ok(());
+    };
+    let named = retires_guard(persona, None, body, Some((&id, &row.blocks)), lookup)?;
+    if persona.requires_build_spec {
+        retire_labels(args, &named, &row.labels);
+    }
+    Ok(())
 }
 
 /// The guards on text written to an existing bead, `bead.sh amend`'s: a `note` or a
@@ -1426,9 +1556,13 @@ mod tests {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
         let mut args = a(&["create", "T", "--labels", labels]);
-        create(&mut args, &mut Some("body".into()), policy, &|k| {
-            env.get(k).cloned()
-        })
+        create(
+            &mut args,
+            &mut Some("body".into()),
+            policy,
+            &|k| env.get(k).cloned(),
+            &|_| None,
+        )
     }
 
     #[test_id(tkj2u08)]
@@ -1530,7 +1664,7 @@ mod tests {
             "--description",
             "d",
         ]);
-        create(&mut args, &mut None, &p, &|_| None).unwrap();
+        create(&mut args, &mut None, &p, &|_| None, &|_| None).unwrap();
         assert_eq!(args.last().unwrap(), "d");
     }
 
@@ -1546,9 +1680,13 @@ mod tests {
             "--description",
             "d",
         ]);
-        create(&mut args, &mut None, &p, &|k| {
-            (k == CONTRACT_OVERRIDE_ENV).then(|| "bootstrapping".to_string())
-        })
+        create(
+            &mut args,
+            &mut None,
+            &p,
+            &|k| (k == CONTRACT_OVERRIDE_ENV).then(|| "bootstrapping".to_string()),
+            &|_| None,
+        )
         .unwrap();
         let text = args.last().unwrap();
         assert!(
@@ -1577,9 +1715,13 @@ mod tests {
             "--description",
             "d",
         ]);
-        create(&mut args, &mut None, &p, &|k| {
-            (k == CONTRACT_OVERRIDE_ENV).then(|| "bootstrapping".to_string())
-        })
+        create(
+            &mut args,
+            &mut None,
+            &p,
+            &|k| (k == CONTRACT_OVERRIDE_ENV).then(|| "bootstrapping".to_string()),
+            &|_| None,
+        )
         .unwrap();
         let text = args.last().unwrap();
         assert!(

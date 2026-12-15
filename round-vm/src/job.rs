@@ -46,11 +46,15 @@ pub struct BatchSpec {
     pub only: String,
     pub round_batch: String,
     pub members: Vec<String>,
+    /// The pass's name, for an ordinary round; the host's own config names the store.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub resume_pass: Option<String>,
     pub contract: String,
 }
 
 impl BatchSpec {
-    pub fn of(job: &BatchJob) -> BatchSpec {
+    /// `pass` names the executor pass; only a job with no `ci_entry` (so no policy run) carries it.
+    pub fn of(job: &BatchJob, pass: &str) -> BatchSpec {
         BatchSpec {
             commit: job.round_sha.clone(),
             suites: job.suites.clone(),
@@ -77,6 +81,7 @@ impl BatchSpec {
             only: job.only.clone(),
             round_batch: job.round_batch.clone(),
             members: job.members.clone(),
+            resume_pass: job.ci_entry.is_none().then(|| pass.to_string()),
             contract: build_contract(),
         }
     }

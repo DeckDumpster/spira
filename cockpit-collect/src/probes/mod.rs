@@ -9,7 +9,7 @@ mod core_detail;
 mod dwarflog;
 mod follow;
 pub mod goodput;
-mod inflight;
+pub mod inflight;
 pub mod inputs;
 pub mod lc;
 mod ratelim;

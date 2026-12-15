@@ -25,20 +25,43 @@ FAIL=0
 fail() { printf 'pre-activate: FAIL %s: %s\n' "$1" "$2" >&2; FAIL=1; }
 ok()   { printf 'pre-activate: ok   %s\n' "$1"; }
 
+# A set pin is the only config judged: the whole `:`-separated spec, never another file.
+pin="${SPIRA_TOML:-}"
+
 toml_in_force() {
     local c
-    for c in "${SPIRA_TOML:-}" \
-             "${SPIRA_REPO:-}/spira.toml" \
+    [ -n "$pin" ] && { printf '%s' "$pin"; return; }
+    for c in "${SPIRA_REPO:-}/spira.toml" \
              "${XDG_CONFIG_HOME:-$HOME/.config}/spira/spira.toml" \
              /etc/spira/spira.toml; do
         [ -n "$c" ] && [ -f "$c" ] && { printf '%s' "$c"; return; }
     done
 }
 
+# Prints the first layer of the pinned spec that is not a file, or the spec when it names none.
+spec_unusable_layer() {
+    local layer found=0 IFS=:
+    [ -n "$pin" ] || return 0
+    set -f
+    for layer in $pin; do
+        [ -n "$layer" ] || continue
+        found=1
+        [ -f "$layer" ] || { set +f; printf '%s' "$layer"; return; }
+    done
+    set +f
+    [ "$found" -eq 1 ] || printf '%s' "$pin"
+}
+
 # --- config: spira.toml (if any is in force) validates against the release's schema ---
 check_config() {
     local toml
     toml="$(toml_in_force)"
+    local bad
+    bad="$(spec_unusable_layer)"
+    if [ -n "$bad" ]; then
+        fail config "spec $toml: layer $bad is not a file"
+        return
+    fi
     if [ -z "$toml" ]; then
         ok "config (no spira.toml in force — nothing to validate)"
         return
@@ -113,6 +136,13 @@ check_registry() {
     local toml out rc failed_before="$FAIL"
     FAIL=0
     toml="$(toml_in_force)"
+    local bad
+    bad="$(spec_unusable_layer)"
+    if [ -n "$bad" ]; then
+        fail registry "spec $toml: layer $bad is not a file"
+        FAIL=$((FAIL | failed_before))
+        return
+    fi
     if [ -z "$toml" ]; then
         FAIL="$failed_before"
         ok "registry (no spira.toml in force — nothing to resolve)"

@@ -68,6 +68,7 @@ fn run_main() -> ExitCode {
         systemctl: &systemctl,
         suspended: &no_suspend,
         world_halted,
+        probe: &install::test_daemon::DockerCli,
     };
 
     let adapter = bootstrap::declared(release::deploy::KEY).unwrap_or_default();

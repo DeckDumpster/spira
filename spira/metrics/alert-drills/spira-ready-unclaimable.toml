@@ -1,0 +1,3 @@
+samples = [
+    { series = 'spira_claim_unclaimable{reason="scope-label",rune="-"}', value = 1, age = 60 },
+]

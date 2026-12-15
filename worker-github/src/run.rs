@@ -178,6 +178,7 @@ pub(crate) mod tests {
                 sha: "0123456789abcdef".into(),
                 reason: String::new(),
                 updated_at: 1,
+                ..LcBead::default()
             }))
         }
     }

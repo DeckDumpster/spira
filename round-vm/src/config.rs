@@ -243,7 +243,7 @@ fn cache_home_from_env_or_toml() -> Option<String> {
 }
 
 /// A TOML-only key: the environment first, then `spira.toml`'s `[spira]` table; empty is unset.
-fn toml_only(env_key: &str) -> Option<String> {
+pub(crate) fn toml_only(env_key: &str) -> Option<String> {
     if let Ok(v) = std::env::var(env_key) {
         if !v.trim().is_empty() {
             return Some(v);

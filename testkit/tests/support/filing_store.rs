@@ -66,6 +66,21 @@ pub fn dolt() -> Option<String> {
         })
 }
 
+fn declare(toml: &Path, key: &str, value: &str) {
+    let name = key
+        .strip_prefix("SPIRA_")
+        .unwrap_or(key)
+        .to_ascii_lowercase();
+    let out = output(
+        Command::new(crate::bin_exe("spira-config"))
+            .arg("set")
+            .arg(format!("spira.{name}"))
+            .arg(value)
+            .arg(toml),
+    );
+    assert!(out.status.success(), "set {key}: {}", text(&out.stderr));
+}
+
 fn output(command: &mut Command) -> Output {
     #[allow(
         clippy::disallowed_methods,
@@ -145,6 +160,26 @@ impl FilingStore {
         std::fs::remove_file(&self.socket).expect("the served socket");
         self.start("serve", Some(said));
         clock_relay::interpose(&self.socket, self.cuts.clone());
+    }
+
+    /// Declares `key` as `value` in the fixture's config and serves again under it.
+    pub fn redeclare(&mut self, key: &str, value: &str) {
+        declare(&self.toml, key, value);
+        self.restart_serve(" ready after ");
+    }
+
+    /// [`command`](Self::command) for a client whose config names `socket` as the service's:
+    /// a copy of the fixture's, so the service itself is not served again.
+    pub fn command_via(&self, program: &Path, socket: &Path, declared: &[(&str, &str)]) -> Command {
+        let copy = self.dir.join("client.toml");
+        std::fs::copy(&self.toml, &copy).expect("the client config");
+        declare(&copy, "SPIRA_LC_SOCKET", &socket.display().to_string());
+        for (key, value) in declared {
+            declare(&copy, key, value);
+        }
+        let mut c = self.command(program);
+        c.env("SPIRA_TOML", &copy);
+        c
     }
 
     /// Every answer the clock gave a request of this store, as `(verb, what it said)`.

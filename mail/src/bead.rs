@@ -468,6 +468,9 @@ pub fn sendmail_close_bead(
         LcError::NotRunning(m) => {
             LcError::NotRunning(format!("mail.sh: bead close failed for {bead}: {m}"))
         }
+        LcError::ContentUnreachable(m) => {
+            LcError::ContentUnreachable(format!("mail.sh: bead close failed for {bead}: {m}"))
+        }
     })?;
     let mut warnings = Vec::new();
     if kind == "question" || kind == "decision" {

@@ -2,7 +2,10 @@
 //! enabled (systemd/units.sh, in Rust). Pure data + naming, so it is unit-testable without a
 //! filesystem — callers resolve the presence flags themselves and hand them in.
 
+use crate::test_daemon::DockerTest;
 use release::units::{subscriber_unit, SUBSCRIBERS, SUB_TEMPLATE};
+
+const TEST_DAEMON_UNIT: &str = "spira-test-docker.service";
 
 /// One template this box installs. `enable` is the template-level default; a template that
 /// should never be auto-enabled (the `.service` half of a timer pair) carries `enable: false`
@@ -45,10 +48,14 @@ pub struct Inputs {
     /// (`spira_config::resolve::lc_system_mode`). Off is same-user mode, the default: this
     /// manifest then installs the operator's own `lc-serve.service` (sp-xfqnr).
     pub lc_system_mode: bool,
+    /// The backend is docker: the test daemon is the operator's, checked before the Podman unit is dropped.
+    pub docker_test: Option<DockerTest>,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct Manifest {
+    /// Set under the Docker backend; `install_units::run` and a retiring `unit-ensure` validate it first.
+    pub docker_test: Option<DockerTest>,
     /// Every template this box installs.
     pub units: Vec<Template>,
     /// Templates this box deliberately declined (an absent unit that IS listed here is a
@@ -64,7 +71,10 @@ pub struct Manifest {
 
 /// Build the manifest for this box (units.sh's top-level body, in Rust).
 pub fn build(inputs: &Inputs) -> Manifest {
-    let mut m = Manifest::default();
+    let mut m = Manifest {
+        docker_test: inputs.docker_test.clone(),
+        ..Manifest::default()
+    };
 
     // The loop itself is `spira-runtime serve`: every timer and daemon its tasks replace
     // is gone from this list (scheduler-consolidation-2026-11-03 §1, §3 P5), and the install
@@ -149,7 +159,15 @@ pub fn build(inputs: &Inputs) -> Manifest {
     // Where Grafana posts its alerts.
     m.units.push(t("spira-metrics-alarms.service", true));
     // The daemon a host round's tests reach (`docker-rootless`), on a store of its own.
-    m.units.push(t("spira-test-docker.service", true));
+    match &inputs.docker_test {
+        None => m.units.push(t(TEST_DAEMON_UNIT, true)),
+        Some(_) => {
+            m.optional.push(TEST_DAEMON_UNIT.into());
+            m.notes.push(format!(
+                "SPIRA_CONTAINER_BACKEND is docker — not installing {TEST_DAEMON_UNIT}; host rounds use the dedicated daemon at SPIRA_TEST_DOCKER_SOCKET."
+            ));
+        }
+    }
 
     // sccache-dav.service: a template whose Environment= lines bind one box's own LAN
     // address — operator inventory, never a literal in the public harness
@@ -257,6 +275,7 @@ pub fn union_template_names() -> Vec<String> {
                         dolt_data_set: dolt,
                         dolt_durable_set: dolt,
                         sccache_dav_addr_set: sccache,
+                        docker_test: None,
                         lc_system_mode: lc_system,
                         repo_is_git_checkout: repo_git,
                         ..Default::default()
@@ -312,12 +331,36 @@ mod tests {
 
     #[test_id(t28vjbc)]
     #[test]
-    fn every_box_installs_and_enables_the_test_only_daemon() {
+    fn a_podman_box_installs_and_enables_the_test_only_daemon() {
         let m = build(&Inputs::default());
         assert!(m
             .units
             .iter()
             .any(|u| u.name == "spira-test-docker.service" && u.enable));
+    }
+
+    #[test_id(tpslvy1)]
+    #[test]
+    fn a_docker_box_neither_installs_nor_enables_the_podman_test_daemon_and_says_why() {
+        let p = crate::test_daemon::tests::Paths::new();
+        let m = build(&Inputs {
+            docker_test: Some(p.declared(&p.test_sock)),
+            ..Inputs::default()
+        });
+        assert!(m
+            .units
+            .iter()
+            .all(|u| u.name != "spira-test-docker.service"));
+        assert!(m.enable("prod").iter().all(|u| !u.contains("test-docker")));
+        assert!(m.optional.iter().any(|u| u == "spira-test-docker.service"));
+        assert!(
+            m.notes
+                .iter()
+                .any(|n| n.contains("SPIRA_CONTAINER_BACKEND")),
+            "{:?}",
+            m.notes
+        );
+        assert!(m.docker_test.is_some());
     }
 
     fn inputs() -> Inputs {
@@ -326,6 +369,7 @@ mod tests {
             dolt_data_set: true,
             dolt_durable_set: false,
             sccache_dav_addr_set: false,
+            docker_test: None,
             repo_is_git_checkout: true,
             lc_system_mode: false,
         }

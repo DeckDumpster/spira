@@ -1,6 +1,8 @@
 // `spira/metrics-stack.sh` against a scripted container client on PATH.
 
 use std::io::{BufRead, BufReader};
+
+use crate::alert_drill::declared;
 use std::process::{Command, Output, Stdio};
 
 const ALREADY: &str = "Error: network name spira-metrics already used: network already exists";
@@ -224,6 +226,12 @@ stop) [ ! -f "{out}/run.pid" ] || kill "$(cat "{out}/run.pid")" ;;
 esac
 exit 0
 "#
+            ),
+        );
+        testkit::write_exe(
+            dir.join("bin/gate"),
+            &format!(
+                "#!/bin/sh\necho \"$*\" >> \"{out}/gate.log\"\nfor last; do :; done\nmkdir -p \"$last\"\n"
             ),
         );
         testkit::write_exe(
@@ -694,6 +702,37 @@ fn grafana_is_started_pointing_at_the_configured_receiver_with_its_token() {
     assert!(!calls.iter().any(|c| c.contains(DEAD_ADDRESS)), "{calls:?}");
 }
 
+#[test_id(t6y79f4)]
+#[test]
+fn grafana_mounts_the_notification_policies_assembled_from_the_routes_beside_the_rules() {
+    let u = Unit::new("podman", "echo 'HTTP Server Listen'; exit 0");
+
+    u.run(&["grafana"]);
+
+    let spira = testkit::manifest_dir()
+        .join("../spira")
+        .canonicalize()
+        .unwrap();
+    let staged = u.dir.join("data/grafana-provisioning");
+    assert_eq!(
+        u.log("gate.log"),
+        [format!(
+            "alert-routes --provisioning {s}/metrics/grafana/provisioning --routes {s}/metrics/alert-routes --out {}",
+            staged.display(),
+            s = spira.display()
+        )]
+    );
+    let calls = u.log("client.log");
+    let run = calls.iter().find(|c| c.contains(" run ")).unwrap();
+    assert!(
+        run.contains(&format!(
+            "-v {}:/etc/grafana/provisioning:ro ",
+            staged.display()
+        )),
+        "{run}"
+    );
+}
+
 #[test_id(tdcklke)]
 #[test]
 fn grafana_keeps_a_resolution_deliverable_for_longer_than_a_silence_lasts() {
@@ -813,32 +852,6 @@ const CONCIERGE_RULE: &str = "spira-concierge-reading";
 /// The one bus rule that fires when its query cannot be evaluated: a store outage is one alarm.
 const STORE_RULE: &str = "spira-metrics-store-unreachable";
 
-/// The runbook rules, each with the labels its bus route groups by beside folder and title.
-pub(crate) const RUNBOOK_RULES: [(&str, &[&str]); 16] = [
-    (STORE_RULE, &[]),
-    ("spira-release-activate-failed", &["error_class"]),
-    ("spira-release-verify-failed", &["error_class"]),
-    ("spira-bead-store-error-burst", &[]),
-    ("spira-bead-store-all-failing", &[]),
-    ("spira-builder-sessions-timing-out", &["bead"]),
-    ("spira-builder-sessions-not-submitting", &["bead"]),
-    ("spira-prod-unit-timed-out", &["unit"]),
-    ("spira-timer-unarmed", &["unit"]),
-    ("spira-landing-pass-slow", &[]),
-    (
-        "spira-lifecycle-refusal-repeats",
-        &["event", "refusal", "actor", "from_state", "key"],
-    ),
-    ("spira-lc-requests-over-limit", &["verb", "caller"]),
-    (
-        "spira-lc-requests-mostly-over-limit",
-        &["verb", "caller", "task"],
-    ),
-    ("spira-config-resolve-failed", &["component", "operation"]),
-    ("spira-unit-drift", &[]),
-    ("spira-queue-lock-held-long", &["repo", "verb"]),
-];
-
 fn alerting_dir() -> std::path::PathBuf {
     testkit::manifest_dir().join("../spira/metrics/grafana/provisioning/alerting")
 }
@@ -870,7 +883,12 @@ fn field<'a>(block: &'a str, key: &str) -> &'a str {
         .unwrap_or_else(|| panic!("no {key} in {block}"))
 }
 
+/// A provisioning file as Grafana loads it: the policies are the assembled tree.
 fn provisioned(file: &str) -> serde_yaml::Value {
+    if file == alert_routes::POLICIES {
+        let tree = testkit::manifest_dir().join("..");
+        return serde_yaml::from_str(&alert_routes::assemble_tree(&tree).unwrap()).unwrap();
+    }
     serde_yaml::from_str(&std::fs::read_to_string(alerting_dir().join(file)).unwrap()).unwrap()
 }
 
@@ -1171,14 +1189,7 @@ fn every_provisioned_rule_routes_to_the_contact_point_that_publishes_to_the_bus(
             pinging.push((uid, receivers));
         }
     }
-    let mut expected = vec![
-        "spira-forge-calls-without-a-cause",
-        "spira-forge-delivery-over-bound",
-        "spira-gate-unit-test-recompiled",
-        "spira-restart-downtime-over-bound",
-        "spira-restart-downtime-without-bound",
-    ];
-    expected.extend(RUNBOOK_RULES.iter().map(|(uid, _)| *uid));
+    let mut expected: Vec<&str> = declared().map(|r| r.uid).collect();
     expected.sort_unstable();
     assert_eq!(bus_uids, expected);
     assert_eq!(
@@ -1208,21 +1219,6 @@ fn every_alarm_reaches_the_bus_as_before_and_the_operator_after_its_escalation_t
     };
     // Grafana always groups by folder and rule title besides what a rule asks for.
     let by = |more: &[&'static str]| [&["grafana_folder", "alertname"][..], more].concat();
-    let bus = [
-        ("spira-forge-calls-without-a-cause", by(&["task"]), "1h"),
-        (
-            "spira-forge-delivery-over-bound",
-            by(&["task", "kind"]),
-            "1h",
-        ),
-        ("spira-gate-unit-test-recompiled", by(&["repo"]), "8760h"),
-        ("spira-restart-downtime-over-bound", by(&["unit"]), "8760h"),
-        (
-            "spira-restart-downtime-without-bound",
-            by(&["unit"]),
-            "8760h",
-        ),
-    ];
     let rules = provisioned_rules();
     for (uid, rule) in &rules {
         let after = text(&rule["labels"][ESCALATE_AFTER]);
@@ -1255,14 +1251,19 @@ fn every_alarm_reaches_the_bus_as_before_and_the_operator_after_its_escalation_t
             assert_eq!(sent[1].group_by, sent[0].group_by, "{uid}");
         }
     }
-    let runbook_rules = RUNBOOK_RULES.map(|(uid, more)| (uid, by(more), "8760h"));
-    for (uid, group_by, repeat) in bus.into_iter().chain(runbook_rules) {
+    for r in declared() {
         assert_eq!(
-            deliveries(&rules[uid])[0],
-            route(BUS_CONTACT, &group_by, "30s", repeat),
-            "{uid}"
+            deliveries(&rules[r.uid])[0],
+            route(BUS_CONTACT, &by(r.group_by), "30s", r.repeat),
+            "{}",
+            r.uid
         );
-        assert_eq!(text(&rules[uid]["labels"][ESCALATE_AFTER]), "1h", "{uid}");
+        assert_eq!(
+            text(&rules[r.uid]["labels"][ESCALATE_AFTER]),
+            "1h",
+            "{}",
+            r.uid
+        );
     }
 
     let contacts = list(&provisioned("contact-points.yaml")["contactPoints"]);
@@ -1320,7 +1321,7 @@ fn every_runbook_rule_states_what_a_responder_needs_and_has_a_page_route() {
         .filter(|m| m[..2] == ["spira_rule", "="])
         .map(|m| m[2].clone())
         .collect();
-    for (uid, _) in RUNBOOK_RULES {
+    for uid in declared().filter(|r| r.runbook).map(|r| r.uid) {
         let rule = rules.get(uid).unwrap_or_else(|| panic!("no rule {uid}"));
         assert_eq!(responder_faults(uid, rule, &paged), Vec::<String>::new());
     }
@@ -1424,25 +1425,16 @@ const KNOWN_SERIES: &str = "spira_gh_api_calls";
 const KNOWN_EMITTER: &str = "forge/src/spend.rs";
 const PLANTED_SERIES: &str = "spira_planted_series_nothing_emits";
 
-/// Where the series the rules read are emitted. The gate selects this crate for a change to a
-/// path its sources are seen to read, so each emitter is named here as a literal.
-fn emitter_reads() -> [std::path::PathBuf; 14] {
-    [
-        testkit::manifest_dir().join("../forge/src"),
-        testkit::manifest_dir().join("../gate/src"),
-        testkit::manifest_dir().join("../queue/src"),
-        testkit::manifest_dir().join("../release/src"),
-        testkit::manifest_dir().join("../runtime-host/src"),
-        testkit::manifest_dir().join("../sccache-dav/src"),
-        testkit::manifest_dir().join("../source-disk/src"),
-        testkit::manifest_dir().join("../spira-sub/src"),
-        testkit::manifest_dir().join("../worker-github/src"),
-        testkit::manifest_dir().join("../spira-config/src"),
-        testkit::manifest_dir().join("../spira-lc/src"),
-        testkit::manifest_dir().join("../spira-otel/src"),
-        testkit::manifest_dir().join("../tsd/src"),
-        testkit::manifest_dir().join("../unit-run/src"),
-    ]
+/// Where the series the rules read are emitted: each rule file names its own. The gate selects this
+/// crate for a change to a path its sources are seen to read, so each is a literal in its file.
+fn emitter_reads() -> Vec<std::path::PathBuf> {
+    let mut dirs: Vec<_> = crate::alert_drill::rules::ALL
+        .iter()
+        .flat_map(|c| (c.emitters)())
+        .collect();
+    dirs.sort();
+    dirs.dedup();
+    dirs
 }
 
 /// Every string literal of program code, with the files that hold it.

@@ -3710,13 +3710,14 @@ fn skuld_draft_notes_refusal(bead_id: &str, notes: &::bead::Session) -> Option<(
     }
     let mut found = ::bead::draft_depends_refusals(notes);
     found.extend(::bead::draft_trailer_refusals(notes));
+    found.extend(::bead::draft_retires_refusals(notes));
     if found.is_empty() {
         return None;
     }
     Some((
         REFUSED,
         format!(
-            "refused: work done: {bead_id} holds a draft the filer would refuse: a Depends line carries only bead ids, `draft N` or `none` (move prose into Context), and nothing follows a draft's `Open:` line but a note of its own, which starts with a `### <name>` line. Resend the whole draft, or start a note meant as information with `### <name>`.\n{}\nFix the note with `work note` and run `work done` again",
+            "refused: work done: {bead_id} holds a draft the filer would refuse: a draft that deletes a detector, alarm, alert or sender needs a `Retires: <name>; replaced by <item id | draft N>` line for each (or `Retires: none`), a Depends line holds only bead ids, `draft N` or `none` (move prose into Context), and nothing follows a draft's `Open:` line but a note of its own, which starts with a `### <name>` line. Resend the whole draft, or start a note meant as information with `### <name>`.\n{}\nFix the note with `work note` and run `work done` again",
             found.join("\n")
         ),
     ))
@@ -11349,6 +11350,39 @@ mod tests {
             &of("### Draft: Fix it\n\nDepends: sp-a, draft 1\n")
         )
         .is_none());
+    }
+
+    #[test_id(tag9ozr)]
+    #[test]
+    fn a_skuld_draft_that_deletes_an_alarm_without_a_retires_line_is_refused_at_done() {
+        let draft = |build: &str| {
+            format!(
+                "### Draft: Drop it\n\n## Outcome\nx\n\n## Build\n{build}\nOpen: q; default: d\n"
+            )
+        };
+        let (code, msg) =
+            skuld_draft_notes_refusal("sp-r", &of(&draft("Delete the alarm for stalls.")))
+                .expect("refused");
+        assert_eq!(code, REFUSED);
+        assert!(
+            msg.contains("Drop it") && msg.contains("Retires: none"),
+            "{msg}"
+        );
+        for ok in [
+            "Retires: none\nRemove the alarm's unused field",
+            "Delete the alarm.\nRetires: the alarm; replaced by sp-new",
+            "Add the alarm.",
+        ] {
+            assert_eq!(
+                skuld_draft_notes_refusal("sp-r", &of(&draft(ok))),
+                None,
+                "{ok}"
+            );
+        }
+        let two = "### Draft: First\n\n## Build\nRetires: the alarm; replaced by draft 2\nOpen: q; default: d\n### Draft: Second\n\n## Build\nAdd it.\nOpen: q; default: d\n".to_string();
+        assert_eq!(skuld_draft_notes_refusal("sp-r", &of(&two)), None);
+        let missing = two.replace("draft 2", "draft 3");
+        assert!(skuld_draft_notes_refusal("sp-r", &of(&missing)).is_some());
     }
 
     #[test_id(t8lhrc6)]

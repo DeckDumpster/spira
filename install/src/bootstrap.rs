@@ -526,6 +526,20 @@ fn is_exec(p: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// The Docker backend's endpoints, or `None` under Podman.
+fn docker_test() -> Result<Option<crate::test_daemon::DockerTest>, String> {
+    use spira_config::container_backend::{Backend, TEST_SOCKET_KEY};
+    use spira_config::process::cfg;
+    Ok(match Backend::declared()? {
+        Backend::Podman => None,
+        Backend::Docker { endpoint } => Some(crate::test_daemon::DockerTest {
+            declared_socket: cfg(TEST_SOCKET_KEY)?,
+            run: cfg("SPIRA_RUN")?,
+            fixture_endpoint: endpoint,
+        }),
+    })
+}
+
 /// Build this box's manifest from the environment, printing units.sh's own informational
 /// notes to stderr.
 pub fn manifest_from_env(instance: &str) -> Result<Manifest, String> {
@@ -535,7 +549,9 @@ pub fn manifest_from_env(instance: &str) -> Result<Manifest, String> {
     let repo_is_git_checkout = host_from_env(instance)
         .map(|h| Path::new(&h.repo).join(".git").exists())
         .unwrap_or(false);
+    let docker_test = docker_test()?;
     let m = manifest::build(&manifest::Inputs {
+        docker_test,
         instance: instance.to_string(),
         dolt_data_set: declared("SPIRA_DOLT_DATA").is_some(),
         dolt_durable_set: declared("SPIRA_DOLT_DURABLE").is_some(),

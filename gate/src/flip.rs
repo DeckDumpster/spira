@@ -115,6 +115,7 @@ pub fn file_bead_via(
     fs::create_dir_all(tmp_dir).map_err(|e| format!("{}: {e}", tmp_dir.display()))?;
     let now = spira_config::vtime::now_epoch();
     let tmp = tmp_dir.join(format!("{tag}-{repo}-{now}.txt"));
+    let body = format!("{}\n\nRetires: none\n", body.trim_end());
     fs::write(&tmp, body).map_err(|e| format!("{}: {e}", tmp.display()))?;
     // FORK-EDGE: bead.sh is the operator tool for filing; it stays
     let out = spira_config::release_env::child_path_env_for_process().and_then(|path| {
@@ -819,5 +820,6 @@ mod tests {
         let at = args.iter().position(|a| a == "--for").unwrap();
         assert_eq!(args[at + 1], "builder", "{args:?}");
         assert!(body.contains("## Build\n\nFind"), "{body}");
+        assert!(body.ends_with("\n\nRetires: none\n"), "{body}");
     }
 }

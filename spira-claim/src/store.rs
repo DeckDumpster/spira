@@ -227,7 +227,8 @@ impl Store {
                 LcError::Refused(m)
                 | LcError::Fault(m)
                 | LcError::ReadEnded(m)
-                | LcError::NotRunning(m),
+                | LcError::NotRunning(m)
+                | LcError::ContentUnreachable(m),
             ) => Err(m),
         }
     }
@@ -253,7 +254,8 @@ impl Store {
                 LcError::Refused(m)
                 | LcError::Fault(m)
                 | LcError::ReadEnded(m)
-                | LcError::NotRunning(m),
+                | LcError::NotRunning(m)
+                | LcError::ContentUnreachable(m),
             ) => Err(m),
         }
     }
@@ -408,7 +410,8 @@ impl Store {
                     None => content_error.clone().map_or(Ok(None), Err),
                 };
                 let express = rank::express_ids(&serde_json::Value::Array(vec![b["row"].clone()]).to_string())?.contains(&id);
-                Ok(ViewRow { id, verdict, runes, lifecycle, content, express })
+                let ready_but_for_scope = b["ready_but_for_scope"].as_bool().unwrap_or(false);
+                Ok(ViewRow { id, verdict, runes, ready_but_for_scope, lifecycle, content, express })
             })
             .collect::<Result<Vec<_>, String>>()?;
         let bias = match v.get("bias").filter(|b| !b.is_null()) {
@@ -711,6 +714,8 @@ pub struct ViewRow {
     pub id: String,
     pub verdict: crate::verdicts::Kind,
     pub runes: Vec<String>,
+    /// An out-of-scope row that nothing but its labels keeps from a claim.
+    pub ready_but_for_scope: bool,
     pub lifecycle: LifecycleRow,
     /// The plan row `claimable` carried: what ranking and scope read. `None` is a bead the content store holds no plan row for; an `Err` is a content store that could not be read.
     pub content: Result<Option<ReadyRow>, String>,

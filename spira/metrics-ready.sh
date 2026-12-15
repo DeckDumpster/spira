@@ -68,6 +68,7 @@ while :; do case "$1" in -H|--*) shift 2 ;; *) break ;; esac; done
 shift
 printf '%s\0' "$@" > "$METRICS_READY_ARGS"
 STUB
+printf '#!/bin/sh\nfor last; do :; done\nmkdir -p "$last"\n' > "$work/stub/gate" && chmod +x "$work/stub/gate" || exit 2
 
 # Runs the launcher for one part against a client of the selected backend that records its `run` arguments instead of starting anything.
 plan_of() {
@@ -78,6 +79,7 @@ plan_of() {
         SPIRA_CONTAINER_BACKEND="$CTR_BACKEND" SPIRA_DOCKER_HOST="$CTR_ENDPOINT" \
         METRICS_READY_ARGS="$work/args" bash "$TREE/spira/metrics-stack.sh" "$1" >"$work/plan.out" 2>&1
     mapfile -d '' PLAN <"$work/args"
+    PLAN=("${PLAN[@]//"$work/data/grafana-provisioning"/"$TREE/spira/metrics/grafana/provisioning"}")   # the launcher stages the assembled tree; the plan mounts the tree's own
     [ "${#PLAN[@]}" -gt 0 ] || { echo "metrics-ready: the launcher ran no container for $1:" >&2; cat "$work/plan.out" >&2; return 1; }
 }
 

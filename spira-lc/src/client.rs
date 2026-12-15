@@ -171,7 +171,12 @@ fn forward_saying(
         let attempt =
             connect_within(path, left).and_then(|stream| exchange_once(stream, args, stdin));
         lock().failed = match &attempt {
-            Err(Fail::NotRunning(m) | Fail::Dropped(m) | Fail::Final(m)) => Some(m.clone()),
+            Err(
+                Fail::NotRunning(m)
+                | Fail::Dropped(m)
+                | Fail::Final(m)
+                | Fail::ContentUnreachable(m),
+            ) => Some(m.clone()),
             Ok(r) => (r.code == CANNOT_TELL).then(|| r.text()),
         };
         after_attempt(&attempt);

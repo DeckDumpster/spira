@@ -57,6 +57,8 @@ pub struct Ctx {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Judgement {
     pub verdict: Verdict,
+    /// Set on [`Verdict::OutOfScope`]: nothing but its labels keeps it from a claim.
+    pub ready_but_for_scope: bool,
     pub blocker: Option<String>,
     pub missing: Vec<&'static str>,
     pub depth: u32,
@@ -97,7 +99,13 @@ fn blockers(cand: &LifecycleRecord) -> Vec<String> {
                 .filter(|b| claim.parent.as_ref() != Some(*b)),
         )
         .cloned()
-        .collect()
+        .chain(edges::awaits_landed(&claim.labels))
+        .fold(Vec::new(), |mut all, b| {
+            if !all.contains(&b) {
+                all.push(b);
+            }
+            all
+        })
 }
 
 pub fn judge(
@@ -109,6 +117,7 @@ pub fn judge(
     let own = &cand.row;
     let mut j = Judgement {
         verdict: Verdict::Claimable,
+        ready_but_for_scope: false,
         blocker: None,
         missing: Vec::new(),
         depth: 0,
@@ -148,6 +157,13 @@ pub fn judge(
         .all(|l| claim.labels.iter().any(|x| x == l))
         && !claim.labels.iter().any(|l| has(&ctx.no_loop_label, l));
     if !labelled {
+        // Judged again with no scope, so the answer says whether the labels are all of it.
+        let unscoped = Ctx {
+            scope_label: String::new(),
+            no_loop_label: String::new(),
+            ..ctx.clone()
+        };
+        j.ready_but_for_scope = judge(cand, rows, rowless, &unscoped).verdict == Verdict::Claimable;
         j.verdict = Verdict::OutOfScope;
         return j;
     }
@@ -163,6 +179,7 @@ pub fn judge(
     let split = claim.labels.iter().any(|l| l == SPLIT_LABEL);
     let mut stacked_max: Option<u32> = None;
     let mut blocked = None;
+    let awaits = edges::awaits_landed(&claim.labels);
     for bid in blockers(cand) {
         let rec = rows.get(&bid);
         j.gates.insert(bid.clone(), rec.map(LifecycleRecord::gate));
@@ -179,9 +196,11 @@ pub fn judge(
             continue;
         }
         let ok = match rec {
+            None if awaits.contains(&bid) => false,
             None => rowless
                 .get(&bid)
                 .is_some_and(|(ty, status)| rowless_done(ty, status)),
+            Some(b) if awaits.contains(&bid) => b.row.state == BeadState::Landed,
             Some(b) => {
                 let stackable = stack_max > 0
                     && !is_parent
@@ -539,6 +558,7 @@ fn answer<B: Backend>(
         .map(|(id, v)| {
             json!({
                 "bead_id": id, "verdict": v.verdict, "blocker": v.blocker, "runes": v.runes, "missing": v.missing,
+                "ready_but_for_scope": v.ready_but_for_scope,
                 "depth": v.depth, "stack": v.stack, "gates": v.gates, "row": state::listed(&rows[id], None),
                 "content": content.remove(id),
             })
@@ -555,6 +575,7 @@ fn answer<B: Backend>(
 /// One candidate's answer: the judgement and the runes that would take it.
 pub struct Viewed {
     pub verdict: Verdict,
+    pub ready_but_for_scope: bool,
     pub blocker: Option<String>,
     pub runes: Vec<String>,
     pub missing: Vec<&'static str>,
@@ -638,6 +659,7 @@ pub fn view<B: Backend>(
             };
             let v = Viewed {
                 verdict: j.verdict,
+                ready_but_for_scope: j.ready_but_for_scope,
                 blocker: j.blocker,
                 runes,
                 missing: j.missing,

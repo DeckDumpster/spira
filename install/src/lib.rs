@@ -36,6 +36,7 @@ pub mod seed_instance;
 pub mod sites;
 pub mod systemctl;
 pub mod telemetry;
+pub mod test_daemon;
 pub mod unit_drift;
 pub mod units_cli;
 pub mod values;
