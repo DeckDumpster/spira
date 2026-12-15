@@ -768,16 +768,20 @@ macro_rules! test_docker_fn {
             out="$(
                 busybox="$(command -v busybox)" && work="$(mktemp -d)" || { echo "cannot probe the cpu quota: no busybox on PATH or no scratch directory"; exit 1; }
                 name="spira-cpu-probe-$$"
+                cleanup() { timeout 20 "$client" -H "$daemon_host" rm -f "$name" >/dev/null 2>&1; timeout 20 "$client" -H "$daemon_host" rmi -f "$name" >/dev/null 2>&1; rm -rf "$work"; }
+                trap cleanup EXIT
+                trap 'exit 1' TERM INT HUP
                 mkdir -p "$work/rootfs/bin" && cp "$busybox" "$work/rootfs/bin/busybox" && ln -s busybox "$work/rootfs/bin/cat" \
-                    && tar -C "$work/rootfs" -cf "$work/rootfs.tar" . || { rm -rf "$work"; echo "cannot probe the cpu quota: cannot build the probe image"; exit 1; }
+                    && tar -C "$work/rootfs" -cf "$work/rootfs.tar" . || { echo "cannot probe the cpu quota: cannot build the probe image"; exit 1; }
                 got="$(timeout 20 "$client" -H "$daemon_host" import "$work/rootfs.tar" "$name" 2>&1)" \
-                    && got="$(timeout 20 "$client" -H "$daemon_host" run --rm --name "$name" --network none --cpus 0.5 "$name" /bin/cat /sys/fs/cgroup/cpu.max 2>&1)"
+                    || { echo "cannot probe the cpu quota: the daemon refused the probe image (${got##*$'\n'})"; exit 1; }
+                got="$(timeout 20 "$client" -H "$daemon_host" run --rm --name "$name" --network none --cpus 0.5 "$name" /bin/cat /sys/fs/cgroup/cpu.max 2>&1)"
                 rc=$?
-                timeout 20 "$client" -H "$daemon_host" rm -f "$name" >/dev/null 2>&1
-                timeout 20 "$client" -H "$daemon_host" rmi -f "$name" >/dev/null 2>&1
-                rm -rf "$work"
                 [ "$rc" -eq 0 ] && [ "$got" = "50000 100000" ] && exit 0
-                echo "the cpu controller is not delegated to this daemon's user: a --cpus 0.5 container got rc=$rc (${got##*$'\n'}), not 50000 100000. Delegate cpu in the user manager (user@.service Delegate=), restart the daemon, then re-run"
+                case "$got" in
+                    *cpu.max*|*"50000 100000"*|*cgroup*) echo "the cpu controller is not delegated to this daemon's user: a --cpus 0.5 container got rc=$rc (${got##*$'\n'}), not 50000 100000. Delegate cpu in the user manager (user@.service Delegate=), restart the daemon, then re-run" ;;
+                    *) echo "cannot probe the cpu quota: a --cpus 0.5 container got rc=$rc (${got##*$'\n'}), not 50000 100000; if the daemon cannot give a container the cpu controller, delegate cpu in the user manager (user@.service Delegate=), restart the daemon, then re-run" ;;
+                esac
                 exit 1
             )" && { test_daemon_unlock; return 0; } ;;
         *) out="${out##*$'\n'}"; out="${out:-no answer within 5s}" ;;

@@ -4,6 +4,7 @@ use crate::daemon_lock::{self, script_part as part};
 use round_vm::run::keep_top_files;
 use spira_test_id::test_id;
 use std::fs::{self, File};
+use std::path::Path as Path_;
 use std::process::Command;
 use testkit::TempDir;
 
@@ -49,6 +50,7 @@ struct Pass {
     rc: Option<i32>,
     said: String,
     record: Option<String>,
+    cleaned: String,
 }
 
 /// One pass whose `docker info` runs `info`. `held_at` names who holds the daemon's lock: the
@@ -57,15 +59,27 @@ fn pass(path: Path, info: &str, held_at: Option<&str>) -> Pass {
     pass_running(path, info, QUOTA, held_at)
 }
 
-/// As `pass`, with a daemon whose `docker run` of the probe container does `run`.
 fn pass_running(path: Path, info: &str, run: &str, held_at: Option<&str>) -> Pass {
+    pass_probing(path, info, "true", run, held_at)
+}
+
+/// As `pass`, with a daemon whose `docker import` does `import` and whose `docker run` of the
+/// probe container does `run`.
+fn pass_probing(path: Path, info: &str, import: &str, run: &str, held_at: Option<&str>) -> Pass {
+    assert!(
+        std::env::var("PATH")
+            .unwrap()
+            .split(':')
+            .any(|d| Path_::new(d).join("busybox").exists()),
+        "need busybox on PATH: the daemon probe builds its image from it"
+    );
     let d = TempDir::new("daemon-ready");
     d.mkdir("sock");
     d.mkdir("round-vm");
     fs::write(d.join("round-vm/Cargo.toml"), "docker-rootless = []\n").unwrap();
     testkit::write_exe(
         d.path().join("docker"),
-        &format!("#!/bin/bash\ncase \"$3\" in\ninfo) {info} ;;\nrun) {run} ;;\nesac\nexit 0\n"),
+        &format!("#!/bin/bash\ncase \"$3\" in\ninfo) {info} ;;\nimport) {import} ;;\nrun) {run} ;;\nrm|rmi) echo \"$*\" >> \"$HOME/cleaned\" ;;\nesac\nexit 0\n"),
     );
     let held = File::open(d.join("sock")).unwrap();
     if held_at == Some("before") {
@@ -106,6 +120,7 @@ fn pass_running(path: Path, info: &str, run: &str, held_at: Option<&str>) -> Pas
         rc: out.status.code(),
         said,
         record: fs::read_to_string(record).ok(),
+        cleaned: fs::read_to_string(d.join("cleaned")).unwrap_or_default(),
     }
 }
 
@@ -132,6 +147,30 @@ fn a_pass_whose_rootless_test_daemon_cannot_apply_a_cpu_quota_ends_unjudged_nami
             assert!(record.contains(want), "{record:?} lacks {want}: {at}");
         }
         assert!(p.said.contains("round-vm: FAULT:"), "{at}");
+        assert!(
+            p.cleaned.contains("rm -f") && p.cleaned.contains("rmi -f"),
+            "{at}"
+        );
+    }
+}
+
+#[test_id(t7916zd)]
+#[test]
+fn a_pass_whose_probe_image_the_daemon_refuses_ends_unjudged_with_no_quota_claim() {
+    let refuse = "echo 'Error response from daemon: import refused' >&2; exit 1";
+    for path in [Path::IntegrationOnly, Path::Full] {
+        let p = pass_probing(path, ROOTLESS, refuse, QUOTA, None);
+        assert_eq!(p.rc, Some(3), "{path:?}: {}", p.said);
+        let record = p.record.unwrap();
+        assert!(
+            record.contains("docker.sock") && record.contains("cannot probe"),
+            "{record}"
+        );
+        assert!(
+            !p.said.contains("--features round-vm/docker-rootless"),
+            "{}",
+            p.said
+        );
     }
 }
 
