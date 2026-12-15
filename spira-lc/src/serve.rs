@@ -2208,6 +2208,8 @@ pub(crate) fn request_deadline(argv: &[String], deadlines: &Deadlines) -> Durati
         }
         // batch-job: a repair sweep over every row, bounded at the query deadline like census's.
         Some(v) if crate::composed::SWEEPS.contains(&v) => crate::db::QUERY_DEADLINE,
+        // batch-job: a duty request posted to, or a reply read from, the Margin reader.
+        Some(v) if spira_store::lc_call::READER_VERBS.contains(&v) => crate::db::QUERY_DEADLINE,
         _ => deadlines.default,
     }
 }

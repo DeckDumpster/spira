@@ -26,6 +26,8 @@ pub const DUTY_OPEN: &str = "duty-open/";
 pub const DUTY_BY_ITEM: &str = "duty-by-item/";
 pub const DUTY_BY_OWNER: &str = "duty-by-owner/";
 pub const DUTY_BY_DEADLINE: &str = "duty-by-deadline/";
+/// One empty row per open duty with a request waiting for the operator's reply.
+pub const DUTY_ASKED: &str = "duty-asked/";
 /// Each attempt, `attempts/<id>`; the allocator behind the id is [`ATTEMPT_SEQ`]. The attempts not
 /// yet terminal also have an empty row under [`ATTEMPT_OPEN`], so reconciliation reads those alone.
 pub const ATTEMPTS: &str = "attempts/";

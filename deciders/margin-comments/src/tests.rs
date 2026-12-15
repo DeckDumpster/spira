@@ -5,11 +5,19 @@ use serde_json::json;
 const SWEEP_MS: u64 = 30_000;
 
 fn turn(event: Event, carry: &Carry, now_ms: u64) -> Decision<Carry> {
-    let facts = Facts::default();
-    Decide.decide(&Input {
+    turn_on(Ok(&Facts::default()), event, carry, now_ms)
+}
+
+fn turn_on(
+    facts: Result<&Facts, &str>,
+    event: Event,
+    carry: &Carry,
+    now_ms: u64,
+) -> Decision<Carry> {
+    Decide::default().decide(&Input {
         event: &event,
         now_ms,
-        facts: Ok(&facts),
+        facts,
         delivered: &[],
         carried: carry,
         config: &Config { sweep_ms: SWEEP_MS },
@@ -428,4 +436,83 @@ fn a_sweep_that_moves_only_its_own_time_hands_the_carry_on_unjournaled() {
     );
     assert_eq!(failed.carry.rev, 4);
     assert!(!failed.effects.contains(&Effect::CarryUnjournaled));
+}
+
+/// One duty request waiting for his reply on thread `th`.
+fn waiting() -> Facts {
+    let mut facts = Facts::default();
+    facts.reads.insert(
+        DUTY_REQUESTS.into(),
+        json!({"requests": [{"request": "du-00000001.r1", "duty_id": "du-00000001",
+                             "collection": "col", "thread": "th"}]})
+        .to_string(),
+    );
+    facts
+}
+
+fn grant_argv(d: &Decision<Carry>) -> Vec<Vec<String>> {
+    requests(d)
+        .iter()
+        .filter(|r| r.name == STORE_CALL)
+        .map(|r| decider::store_argv(&r.input).expect("an argv"))
+        .collect()
+}
+
+#[test_id(tfq9abv)]
+#[test]
+fn his_reply_on_a_duty_request_thread_asks_for_its_grant_and_nobody_elses_does() {
+    let facts = waiting();
+    let his = changed(json!([reader_comment(7, "comment_created", "c1")]));
+    let d = turn_on(Ok(&facts), his.clone(), &Carry::default(), 1);
+    assert_eq!(
+        grant_argv(&d),
+        [["grant-duty", "du-00000001.r1", "--comment", "c1"]]
+    );
+    assert_eq!(requests(&d).len(), 2, "it is still delivered");
+    let mut other = reader_comment(7, "comment_created", "c1");
+    other["author"] = json!("concierge");
+    let d = turn_on(Ok(&facts), changed(json!([other])), &Carry::default(), 1);
+    assert!(grant_argv(&d).is_empty());
+    let mut elsewhere = reader_comment(7, "comment_created", "c1");
+    elsewhere["thread_id"] = json!("another");
+    let d = turn_on(Ok(&facts), changed(json!([elsewhere])), &Carry::default(), 1);
+    assert!(grant_argv(&d).is_empty());
+}
+
+#[test_id(t7nxxfa)]
+#[test]
+fn a_reply_heard_while_the_requests_cannot_be_read_is_asked_about_at_the_next_sweep() {
+    let his = changed(json!([reader_comment(7, "comment_created", "c1")]));
+    let held = turn_on(Err("store down"), his, &Carry::default(), 1);
+    assert!(grant_argv(&held).is_empty());
+    assert_eq!(held.next_wake_ms, Some(1 + SWEEP_MS));
+    let still = turn_on(Err("store down"), Event::Woke, &held.carry, 1 + SWEEP_MS);
+    assert_eq!(still.carry.unjudged, held.carry.unjudged);
+    assert_eq!(still.next_wake_ms, Some(1 + 2 * SWEEP_MS));
+    let facts = waiting();
+    let d = turn_on(Ok(&facts), Event::Woke, &still.carry, 1 + 2 * SWEEP_MS);
+    assert_eq!(
+        grant_argv(&d),
+        [["grant-duty", "du-00000001.r1", "--comment", "c1"]]
+    );
+    assert!(d.carry.unjudged.is_empty() && d.next_wake_ms.is_none());
+}
+
+#[test_id(ttojvpl)]
+#[test]
+fn a_grant_call_that_failed_is_asked_again() {
+    let facts = waiting();
+    let his = changed(json!([reader_comment(7, "comment_created", "c1")]));
+    let asked = turn_on(Ok(&facts), his, &Carry::default(), 1);
+    let grant = requests(&asked)
+        .into_iter()
+        .find(|r| r.name == STORE_CALL)
+        .expect("a grant call");
+    let failed = turn(
+        answered(STORE_CALL, &grant.input, Outcome::Failed("x".into())),
+        &asked.carry,
+        2,
+    );
+    let swept = turn(Event::Woke, &failed.carry, 2 + SWEEP_MS);
+    assert_eq!(requests(&swept), [grant]);
 }

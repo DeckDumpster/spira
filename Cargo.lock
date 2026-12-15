@@ -613,11 +613,15 @@ name = "duty"
 version = "0.1.0"
 dependencies = [
  "lifecycle",
+ "margin-client",
+ "runtime",
  "serde_json",
  "spira-config",
+ "spira-lc",
  "spira-otel",
  "spira-store",
  "spira-test-id",
+ "state-store",
  "testkit",
 ]
 
@@ -2868,6 +2872,7 @@ dependencies = [
  "libc",
  "lifecycle",
  "mail",
+ "margin-client",
  "miniz_oxide",
  "opentelemetry-proto",
  "ports",
