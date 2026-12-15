@@ -218,6 +218,7 @@ impl Rig {
                 self.registered(),
                 request_path(&self.run, ITEM),
                 self.link(),
+                ITEM.to_string(),
             )
         });
         SessionDoor::open_with(
@@ -931,6 +932,24 @@ fn a_submit_whose_sync_cannot_reach_home_is_recorded_as_an_ask_and_reads_exit_3_
         said.contains("recorded on its attempt and is not yet applied"),
         "{said}"
     );
+    assert!(
+        rig.seen.lock().unwrap().tip_at_submit.is_none(),
+        "no submit reached the service"
+    );
+}
+
+#[test_id(tc80urm)]
+#[test]
+fn a_submit_whose_sync_states_invalid_output_disowns_the_attempt_and_relays_nothing() {
+    let rig = Rig::new().under_attempt("at-00000007");
+    rig.answer("sync-answer", "invalid");
+    let stop = Stop::default();
+    let (_, log) = rig.run(Where::Registered, "work", &stop);
+    assert!(called(&rig, "ask-attempt"), "{:?}", rig.calls());
+    assert!(called(&rig, "disown-attempt"), "{:?}", rig.calls());
+    let said = &log[log.find("submit:").expect("the session submitted")..];
+    assert!(said.contains("\"exit_code\":3"), "{said}");
+    assert!(said.contains("`sync` failed"), "{said}");
     assert!(
         rig.seen.lock().unwrap().tip_at_submit.is_none(),
         "no submit reached the service"

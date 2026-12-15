@@ -311,7 +311,7 @@ pub fn repeats(row: &AttemptRow, ev: &AttemptEvent) -> bool {
                     .is_some_and(|o| o.starts_with(RELEASED))
         }
         AttemptEvent::Owed => row.owed,
-        AttemptEvent::Disown => !row.owed,
+        AttemptEvent::Disown => !row.owed && row.unapplied_ask().is_none(),
         AttemptEvent::Pend => row.state == AttemptState::Pending,
         AttemptEvent::Tip { tip } => row.tip.as_deref() == Some(tip),
         AttemptEvent::Synced => row.synced,
@@ -401,6 +401,13 @@ pub fn apply(row: &AttemptRow, ev: &AttemptEvent) -> Result<AttemptRow, AttemptR
         AttemptEvent::Disown => {
             refuse_terminal(row)?;
             next.owed = false;
+            for ask in next
+                .asks
+                .iter_mut()
+                .filter(|a| a.state == AskState::Unapplied)
+            {
+                ask.state = AskState::Refused;
+            }
             if row.state == AttemptState::Pending {
                 next.state = AttemptState::Running;
             }
@@ -740,6 +747,17 @@ mod tests {
             apply(&done, &AttemptEvent::Pend),
             Err(AttemptRefusal::NotPendable)
         );
+    }
+
+    #[test_id(tnav4je)]
+    #[test]
+    fn a_known_invalid_sync_closes_each_unapplied_ask_as_refused() {
+        let asked = apply(&owed_and_ended(), &ask("submit")).unwrap();
+        let disowned = apply(&asked, &AttemptEvent::Disown).unwrap();
+        assert_eq!(disowned.asks[0].state, AskState::Refused);
+        assert!(disowned.unapplied_ask().is_none() && !disowned.owed);
+        assert!(!repeats(&asked, &AttemptEvent::Disown));
+        assert!(repeats(&disowned, &AttemptEvent::Disown));
     }
 
     #[test_id(tq59aj9)]
