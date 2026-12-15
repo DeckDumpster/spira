@@ -18,7 +18,8 @@ One program. Arguments are named; a positional argument is refused.
 | `design-review reply --page <path> --thread <id>` | Post standard input as a reply in that Margin thread and print the comment's URL |
 | `design-review comment --page <path> --id <id> --author <who> --anchor <text>` | Say a comment read off the review (its text on standard input) and record it as the last seen |
 | `design-review seen --page <path>` | The last comment recorded, or `none` |
-| `design-review verdict --page <path> --approved\|--closed [--last-comment <id>\|--no-comments]` | End the review: close its Margin collection and say the verdict. A doc review needs one of the last two flags, matching the record |
+| `design-review verdict --page <path> --approved\|--closed [--last-comment <id>\|--no-comments]` | End the review: close its Margin collection and say the verdict. `--approved` first opens the same pair of duties as `owe`, owed to the operator and closed only on his grant; a store that refuses fails the verdict, which can be run again. A doc review needs one of the last two flags, matching the record |
+| `design-review owe --page <path>` | Open the file duty and the land duty for a page whose record is already approved, due `SPIRA_DESIGN_FILE_WITHIN_SECS` and `SPIRA_DESIGN_LAND_WITHIN_SECS` from now; refused unless approved; opens nothing for a page that already has its pair |
 | `design-review close --page <path>` | `verdict --closed` for a Margin review; refused for a doc review |
 | `design-review status` | One line per posted page: page, state, version, URL, time posted |
 
@@ -64,8 +65,8 @@ Every refusal is one line on standard error beginning `design-review: `. The tex
 
 | Trigger | Message | Exit | What clears it |
 |---|---|---|---|
-| No verb | `no command; use one of post, reply, comment, seen, verdict, close, status (see -h)` | 2 | A verb |
-| Unknown verb | ``unknown command `<x>`; the commands are post, reply, comment, seen, verdict, close, status (see -h)`` | 2 | A listed verb |
+| No verb | `no command; use one of post, reply, comment, seen, verdict, owe, close, status (see -h)` | 2 | A verb |
+| Unknown verb | ``unknown command `<x>`; the commands are post, reply, comment, seen, verdict, owe, close, status (see -h)`` | 2 | A listed verb |
 | `post` of a page open on the other surface | `<page> is open as a <surface> review; give it its verdict before posting it as a <other> one` | 2 | `verdict` first |
 | A verdict on a doc review with neither read flag | `a verdict on a doc review needs the read of its comments: …` | 2 | Reading the doc and its comments |
 | The read flag disagrees with the record | `the read is not recorded: this verdict read through <x>, the store records <y> on <page>; …` | 2 | `comment` for each comment read |

@@ -1,4 +1,4 @@
-//! `design-review post | reply | comment | seen | verdict | close | status` — see `design-review -h`.
+//! `design-review post | reply | comment | seen | verdict | owe | close | status` — see `design-review -h`.
 
 use design_review::{run, verbs, Ports};
 use runtime::ports::WallClock;
@@ -40,6 +40,9 @@ fn main() -> std::process::ExitCode {
             stdin,
             say: spira_pub::review::say_on(spira_pub::report::Bus::Configured, "design-review"),
             store: spira_store::lc_call::LcClient::configured(),
+            windows: design_review::Windows::configured(|k| {
+                spira_config::process::cfg(k).map_err(|e| e.to_string())
+            }),
         })
     })();
     let out = match ports {
