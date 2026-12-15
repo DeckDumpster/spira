@@ -9,7 +9,7 @@
 //! `epic_parent_lookup`/`epic_rank_rows` are not here: the epic functions already exist as
 //! `select`/`epics` (DESIGN.md §2) — this bead only adds their lib.sh shims.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::rank::{LifecycleRow, ReadyRow};
 use lifecycle::bead::{BeadState, HoldKind};
@@ -33,8 +33,60 @@ pub fn lifecycle_ready_ids(lc: &HashMap<String, LifecycleRow>) -> Vec<String> {
 
 /// The bd-content half: a work type, inside every scope label, carrying no no-loop label.
 pub fn in_scope(r: &ReadyRow, scope_label: &str, no_loop_label: &str) -> bool {
+    is_work(r) && labels_match(r, &split_csv(scope_label), &split_csv(no_loop_label))
+}
+
+/// Why a ready item is one no rune can claim.
+const UNSCOPED: &str = "scope-label";
+const UNPREFERRED: &str = "rune-preference";
+
+/// The ready items no rune can claim, by `(reason, preferred rune or "-")`. `rows` pairs each
+/// with whether a rune's partition takes it. Every reason stands at 0 for each of `runes` and
+/// `-`, so a count that has cleared is said to have. A no-loop item is kept from runes on
+/// purpose and is not counted.
+pub fn unclaimable(
+    rows: &[(ReadyRow, bool)],
+    runes: &[String],
+    scope_label: &str,
+    no_loop_label: &str,
+) -> BTreeMap<(&'static str, String), u64> {
+    let mut counts: BTreeMap<(&'static str, String), u64> = [UNSCOPED, UNPREFERRED]
+        .into_iter()
+        .flat_map(|reason| {
+            runes
+                .iter()
+                .map(String::as_str)
+                .chain(["-"])
+                .map(move |rune| ((reason, rune.to_string()), 0))
+        })
+        .collect();
+    let (scope, no_loop) = (split_csv(scope_label), split_csv(no_loop_label));
+    let now = now_epoch();
+    for (r, taken) in rows {
+        if !is_work(r) || is_deferred(r, now) || no_loop.iter().any(|l| r.labels.contains(l)) {
+            continue;
+        }
+        let reason = if !labels_match(r, &scope, &[]) {
+            UNSCOPED
+        } else if !taken {
+            UNPREFERRED
+        } else {
+            continue;
+        };
+        let rune = r
+            .labels
+            .iter()
+            .filter_map(|l| l.strip_prefix("rune:"))
+            .min()
+            .unwrap_or("-");
+        *counts.entry((reason, rune.to_string())).or_default() += 1;
+    }
+    counts
+}
+
+/// An epic or an event is not work a rune claims.
+fn is_work(r: &ReadyRow) -> bool {
     !matches!(r.issue_type.as_deref(), Some("epic") | Some("event"))
-        && labels_match(r, &split_csv(scope_label), &split_csv(no_loop_label))
 }
 
 /// bd's own `--label` / `--exclude-label` reading: every `inc` label present, no `exc` one.
@@ -332,6 +384,21 @@ mod tests {
             counts,
             vec![("builder".to_string(), 1), ("warden".to_string(), 1)]
         );
+    }
+
+    #[test_id(t0w97iz)]
+    #[test]
+    fn a_deferred_or_no_loop_item_is_not_counted_unclaimable() {
+        let mut deferred = row("a", &[]);
+        deferred.defer_until = Some("2999-01-01T00:00:00Z".into());
+        let looped = row("b", &["spira", "no-loop"]);
+        let counts = unclaimable(
+            &[(deferred, false), (looped, false)],
+            &[],
+            "spira",
+            "no-loop",
+        );
+        assert_eq!(counts.values().sum::<u64>(), 0, "{counts:?}");
     }
 
     #[test_id(tnojdu8)]

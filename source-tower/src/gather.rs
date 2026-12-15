@@ -342,9 +342,13 @@ pub fn collect(
             .flat_map(|s| lc::beads_in(s).unwrap_or_default())
             .filter_map(|b| b.since)
             .collect();
-        out.idle_read = probe.is_some() && std::fs::read_to_string(&ledger_path).is_ok();
-        out.idle_while_ready =
-            idle_while_ready_hits(&ledger_path, &probe, cfg.idle_while_ready_n, &active_since);
+        (out.idle_read, out.idle_while_ready) = idle_reading(
+            &ledger_path,
+            &probe,
+            cfg.idle_while_ready_n,
+            &active_since,
+            &spira_config::process::metrics_sink("source-tower"),
+        );
     }
 
     // DISK / MEM / TMP ---------------------------------------------------------------------
@@ -577,6 +581,49 @@ fn release_status() -> Option<String> {
     use release::config::{process_env, Config, Flags};
     let cfg = Config::resolve(&Flags::default(), &process_env()).ok()?;
     release::activate::status(&cfg).ok()
+}
+
+/// Whether the sweep could be read, and its idle-while-ready hits; a sweep that was read
+/// pushes each ready rune's idle count.
+fn idle_reading(
+    ledger_path: &std::path::Path,
+    probe: &Option<seams::PipelineProbe>,
+    n: usize,
+    active_since: &[i64],
+    sink: &spira_otel::metrics::MetricsSink,
+) -> (bool, Vec<(String, u32, String)>) {
+    let read = probe.is_some() && std::fs::read_to_string(ledger_path).is_ok();
+    let hits = idle_while_ready_hits(ledger_path, probe, n, active_since);
+    if let Some(p) = probe.as_ref().filter(|_| read) {
+        push_idle_ready(sink, &p.ready_by_rune, &hits);
+    }
+    (read, hits)
+}
+
+/// `spira_rune_idle_ready` for each rune with ready work: its hit's count, else 0.
+fn push_idle_ready(
+    sink: &spira_otel::metrics::MetricsSink,
+    ready_by_rune: &[(String, u32)],
+    hits: &[(String, u32, String)],
+) {
+    let at = std::time::SystemTime::now();
+    let series: Vec<_> = ready_by_rune
+        .iter()
+        .filter(|(_, ready)| *ready > 0)
+        .map(|(rune, _)| spira_otel::metrics::Series {
+            name: "spira_rune_idle_ready".into(),
+            value: hits
+                .iter()
+                .find(|(hit, _, _)| hit == rune)
+                .map_or(0.0, |(_, ready, _)| f64::from(*ready)),
+            labels: vec![("rune".into(), rune.clone())],
+            at,
+        })
+        .collect();
+    if !series.is_empty() {
+        // Fire and forget: a lost count never costs the sweep its reading.
+        let _ = sink.try_push_series(&series);
+    }
 }
 
 /// A rune with ready work whose last N calls ALL came back "idle", no dwarf of it is
@@ -836,5 +883,65 @@ mod gate_silence_tests {
         );
         assert!(body.contains("Host round slot: free"), "{body}");
         assert!(!body.contains("Nothing is claiming them"), "{body}");
+    }
+}
+
+#[cfg(test)]
+mod idle_reading_tests {
+    use super::*;
+    use spira_otel::metrics::fixture::{capture, fixture_sink_settled};
+    use spira_otel::metrics::MetricsSink;
+
+    fn probe() -> Option<seams::PipelineProbe> {
+        Some(seams::probe_from(
+            "rune-a rune-b",
+            &|rune| u32::from(rune == "rune-b"),
+            Some("rune-a 2\nrune-b 1"),
+        ))
+    }
+
+    /// `rune` to value of every idle sample one sweep over `ledger` pushed.
+    fn pushed(ledger: &str) -> std::collections::BTreeMap<String, f64> {
+        let dir = testkit::TempDir::new("idle-reading");
+        let path = dir.path().join("dwarf-ledger.log");
+        std::fs::write(&path, ledger).unwrap();
+        let (_, samples) = capture(|sink| idle_reading(&path, &probe(), 3, &[], sink));
+        samples
+            .iter()
+            .filter(|s| s.name == "spira_rune_idle_ready")
+            .map(|s| (s.label("rune").unwrap_or_default().to_string(), s.value))
+            .collect()
+    }
+
+    #[test_id(tcwv91h)]
+    #[test]
+    fn an_idle_sweep_pushes_each_runes_ready_work_left_idle() {
+        let calls: String = ["rune-a", "rune-b"]
+            .iter()
+            .flat_map(|rune| {
+                (0..3).map(move |m| format!("2026-01-01T00:0{m}:00Z awake {rune} idle\n"))
+            })
+            .collect();
+        assert_eq!(
+            pushed(&calls),
+            [("rune-a".to_string(), 2.0), ("rune-b".to_string(), 0.0)].into()
+        );
+    }
+
+    #[test_id(tp4wjcr)]
+    #[test]
+    fn a_sweep_with_no_ledger_pushes_nothing() {
+        let dir = testkit::TempDir::new("idle-reading-none");
+        let (addr, received) = fixture_sink_settled();
+        let sink = MetricsSink::new(Some(&addr), "t", std::time::Duration::from_secs(5));
+        let (read, _) = idle_reading(
+            &dir.path().join("dwarf-ledger.log"),
+            &probe(),
+            3,
+            &[],
+            &sink,
+        );
+        assert!(!read);
+        assert_eq!(received.settle(), None);
     }
 }

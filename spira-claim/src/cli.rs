@@ -1095,6 +1095,9 @@ fn ready_cache_lookup(text: &str, me: &str) -> u64 {
 /// One claim-view read, taken whole: the claimable rows with their content, the runes that
 /// would take each, the lifecycle rows they were judged from and the express ids among them.
 struct Viewed {
+    /// Each row the view calls claimable or out of scope, with whether any rune takes it;
+    /// `None` when a row's content could not be read.
+    labelled: Option<Vec<(rank::ReadyRow, bool)>>,
     rows: Vec<rank::ReadyRow>,
     runes: HashMap<String, Vec<String>>,
     lifecycle: HashMap<String, LifecycleRow>,
@@ -1150,6 +1153,22 @@ fn viewed(a: &Args, env: &Env, st: &Store) -> Result<Viewed, String> {
         parents,
     } = st.claim_view()?;
     let (scope, no_loop) = (scope_label(a, env), no_loop_label(a, env));
+    let labelled = view
+        .iter()
+        .filter(|v| {
+            matches!(
+                v.verdict,
+                verdicts::Kind::Claimable | verdicts::Kind::OutOfScope
+            )
+        })
+        .map(|v| {
+            v.content
+                .as_ref()
+                .map(|c| c.clone().map(|c| (c, !v.runes.is_empty())))
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .ok()
+        .map(|rows| rows.into_iter().flatten().collect());
     let mut rows: Vec<rank::ReadyRow> = Vec::new();
     for v in view
         .iter()
@@ -1220,6 +1239,7 @@ fn viewed(a: &Args, env: &Env, st: &Store) -> Result<Viewed, String> {
         None => None,
     };
     Ok(Viewed {
+        labelled,
         rows,
         runes,
         lifecycle,
@@ -1710,13 +1730,15 @@ pub fn bulk_ready_by_rune() -> Result<ReadyByRune, String> {
 }
 
 fn ready_by_rune(a: &Args, env: &Env) -> Result<ReadyByRune, String> {
-    ready_by_rune_over(a, env, &|| store(a))
+    let sink = spira_config::process::metrics_sink("spira-claim");
+    ready_by_rune_over(a, env, &sink, &|| store(a))
 }
 
 /// The former ready-bucket script's bucketing ([`ready::bucket_ranked`]) over the claim view.
 fn ready_by_rune_over(
     a: &Args,
     env: &Env,
+    sink: &spira_otel::metrics::MetricsSink,
     open: &dyn Fn() -> Result<Store, String>,
 ) -> Result<ReadyByRune, String> {
     let home = rune_home()?;
@@ -1767,6 +1789,17 @@ fn ready_by_rune_over(
     }
     let st = open().map_err(|e| first_line(&e).to_string())?;
     let mut view = viewed(a, env, &st).map_err(|e| first_line(&e).to_string())?;
+    if let Some(labelled) = &view.labelled {
+        push_unclaimable(
+            sink,
+            ready::unclaimable(
+                labelled,
+                &roster(&home, &env.config.runes),
+                &scope_label(a, env),
+                &no_loop_label(a, env),
+            ),
+        );
+    }
     for (rune, labels) in &full {
         withhold_full(&mut view, rune, labels, &env.config.home_repo);
     }
@@ -1795,6 +1828,24 @@ fn ready_by_rune_over(
             s
         });
     Ok(ReadyByRune { lines, warnings })
+}
+
+fn push_unclaimable(
+    sink: &spira_otel::metrics::MetricsSink,
+    counts: BTreeMap<(&'static str, String), u64>,
+) {
+    let at = std::time::SystemTime::now();
+    let series: Vec<_> = counts
+        .into_iter()
+        .map(|((reason, rune), n)| spira_otel::metrics::Series {
+            name: "spira_claim_unclaimable".into(),
+            value: n as f64,
+            labels: vec![("reason".into(), reason.into()), ("rune".into(), rune)],
+            at,
+        })
+        .collect();
+    // Fire and forget: a lost count never costs the claim its answer.
+    let _ = sink.try_push_series(&series);
 }
 
 /// `bulk-ready-by-rune`: [`bulk_ready_by_rune`] (lib.sh:734) under the CLI's own flags.
