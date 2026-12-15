@@ -68,9 +68,6 @@ fn a_malformed_id_fails_to_compile_with_the_grammar_in_the_error() {
         ("upper", "t7K3m9q"),
     ] {
         let stderr = refused(tag, id);
-        assert!(
-            stderr.contains("a test id is `t` plus six characters of [0-9a-z]"),
-            "{id}: {stderr}"
-        );
+        assert!(stderr.contains(crate::rule::GRAMMAR), "{id}: {stderr}");
     }
 }

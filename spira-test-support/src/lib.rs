@@ -18,8 +18,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 /// A fresh scratch directory under the system temp dir, removed with everything under it
-/// when dropped — including when a failing test unwinds. The only way test code in this
-/// workspace gets scratch space (spira-lint `tmp-leak`, sp-qgfdi).
+/// when dropped, including when a failing test unwinds.
 #[derive(Debug)]
 pub struct TempDir(PathBuf);
 
@@ -113,23 +112,10 @@ pub fn git_with(dir: &Path, args: &[&str], envs: &[(&str, String)]) -> String {
     String::from_utf8_lossy(&o.stdout).trim().to_string()
 }
 
-/// A spawned test fixture process, killed when this value is dropped — including when a
-/// failing test unwinds out from under it (sp-r70dc).
-///
-/// A test fixture that stands in for a long-lived process (a fake dwarf, a fake gate —
-/// typically `bash -c "exec -a NAME sleep 9999"`, held alive only long enough for one
-/// assertion) used to be killed by an explicit `child.kill(); child.wait();` written after
-/// the assertion. A failed assertion, a `panic!`, or the test binary itself being killed
-/// (gate timeout) skips that line, and the fixture outlives the test as an orphan — found
-/// in production as a `gate.sh 9999` process surviving up to 2.8 hours, once even holding
-/// a pipe open that failed an unrelated gate run.
-///
-/// `ChildGuard::spawn` makes the child the leader of its own process group
-/// (`process_group(0)`), so `Drop` can kill the WHOLE group, not just the one pid — a
-/// fixture that backgrounds a grandchild (`sh -c "sleep 9999 &"`) leaves nothing behind
-/// either. Killing is idempotent: calling it after the child has already exited (on its
-/// own, or via an explicit `guard.kill()` the test called itself to observe the kill's
-/// effect) is a no-op, never a signal to a reused pid.
+/// A spawned test fixture process, killed when this value is dropped, including when a failing
+/// test unwinds. The child leads its own process group and `Drop` kills the whole group, so a
+/// fixture that backgrounds a grandchild leaves nothing behind. Killing is idempotent: after the
+/// child has exited it is a no-op, never a signal to a reused pid.
 #[derive(Debug)]
 pub struct ChildGuard(std::process::Child);
 
@@ -249,8 +235,7 @@ thread_local! {
 }
 
 /// Process environment edits for one test, serialized across every test thread in the
-/// binary and undone on drop — including when the test panics. The only way test code in
-/// this workspace mutates the environment (spira-lint `env-set-var-leak`).
+/// binary and undone on drop, including when the test panics.
 #[must_use]
 pub struct EnvGuard {
     _lock: std::sync::MutexGuard<'static, ()>,

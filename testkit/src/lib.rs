@@ -1375,6 +1375,47 @@ mod tests {
         assert!(alive(std::process::id()));
     }
 
+    #[test_id(tkrsoya)]
+    #[test]
+    fn a_child_that_has_exited_and_been_reaped_is_not_alive() {
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        assert!(!alive(pid));
+    }
+
+    #[test_id(tkwjzwz)]
+    #[test]
+    fn a_child_that_has_exited_and_not_been_reaped_is_not_alive() {
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        assert!(gone(child.id()));
+        assert!(!alive(child.id()));
+        child.wait().unwrap();
+    }
+
+    #[test_id(t8rp0zx)]
+    #[test]
+    fn an_executable_of_a_large_body_is_written_whole_and_runs() {
+        let dir = TempDir::new("exe-large");
+        let exe = dir.join("big");
+        let comment = "# ".to_string() + &"x".repeat(1 << 20) + "\n";
+        write_exe(&exe, &format!("#!/bin/sh\n{comment}echo ran\n"));
+        let out = std::process::Command::new(&exe).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "ran\n");
+        assert_eq!(
+            std::fs::metadata(&exe).unwrap().len(),
+            10 + 2 + (1 << 20) + 1 + 9
+        );
+    }
+
+    #[test_id(tr12fvs)]
+    #[test]
+    #[should_panic(expected = "could not write")]
+    fn an_executable_that_cannot_be_written_fails_the_test() {
+        let dir = TempDir::new("exe-missing");
+        write_exe(dir.join("no-such-dir/x"), "#!/bin/sh\n");
+    }
+
     #[test_id(tdr89zv)]
     #[test]
     fn a_process_that_stays_alive_is_not_gone_at_the_deadline() {
