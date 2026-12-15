@@ -1,0 +1,236 @@
+//! A `--no-corpus` run on a round executor whose adapter delegates to the stock worker: it sets
+//! the pass home up before it serves a rerun, so every build word is judged from an empty home.
+
+use std::path::PathBuf;
+use std::process::Command;
+
+use testkit::round_site::Site;
+
+const WORDS: [&str; 7] = [
+    "artifacts",
+    "dev",
+    "round",
+    "workspace",
+    "unit",
+    "integration",
+    "lint",
+];
+
+struct World {
+    dir: testkit::TempDir,
+    site: Site,
+}
+
+impl World {
+    fn new(tag: &str) -> World {
+        let dir = testkit::TempDir::new(tag);
+        let root = testkit::manifest_dir().join("..");
+        let at = |name: &str| dir.path().join(name);
+        let tree = at("tree");
+        std::fs::create_dir_all(&tree).unwrap();
+        testkit::git(&tree, &["init", "-q", "-b", "main"]);
+        for rel in [
+            "testenv/src/container.rs",
+            "spira-config/src/recipe.rs",
+            "spira/testenv/Containerfile",
+            "spira/deps.toml",
+            "rust-toolchain.toml",
+        ] {
+            let to = tree.join(rel);
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            std::fs::copy(root.join(rel), to).unwrap();
+        }
+        Site::seed_tree(&tree, &root);
+        std::fs::write(tree.join("gate.steps"), "step true\n").unwrap();
+        testkit::git(&tree, &["add", "-A"]);
+        testkit::git(&tree, &["commit", "-qm", "base"]);
+        testkit::git(&tree, &["checkout", "-q", "-b", "round"]);
+        std::fs::write(tree.join("member"), "m").unwrap();
+        testkit::git(&tree, &["add", "-A"]);
+        testkit::git(&tree, &["commit", "-qm", "round"]);
+
+        let site = Site::new(
+            &at("executor"),
+            &testkit::bin_exe("round-vm"),
+            &root.join("spira"),
+            &[
+                ("SPIRA_CONTAINER_BACKEND", "docker"),
+                ("SPIRA_DOCKER_HOST", "unix:///executor/rootless.sock"),
+                ("SPIRA_ROUND_VM_HOST_ADDR", "192.0.2.77"),
+                ("SPIRA_ROUND_VM_MIRROR_PORT", "9777"),
+            ],
+        );
+        let config = testkit::config_fixture::fixture(
+            &root.join("spira"),
+            dir.path(),
+            &[
+                ("SPIRA_RUN", at("run").to_str().unwrap()),
+                ("SPIRA_ROUND_VM_STATE_DIR", at("state").to_str().unwrap()),
+                ("SPIRA_TESTENV_NETWORK", "offline"),
+                ("SPIRA_ROUND_VM_HOST_ADDR", "127.0.0.1"),
+                ("SPIRA_ROUND_VM_MIRROR_PORT", "9431"),
+                ("SPIRA_REPO_MAP", at("repos").to_str().unwrap()),
+            ],
+        );
+        let set = Command::new(testkit::bin_exe("spira-config"))
+            .args(["set", "repo.spira.round_executor"])
+            .arg(site.adapter())
+            .arg(&config)
+            .output()
+            .unwrap();
+        assert!(set.status.success(), "{set:?}");
+        // The lifecycle record of the batch the reruns are for: its two members.
+        testkit::write_exe(
+            at("lc"),
+            "#!/bin/sh\necho '[{\"pass\":\"3\",\"members\":[{\"bead_id\":\"m1\"},{\"bead_id\":\"m2\"}],\"ejected\":[]}]'\n",
+        );
+        let world = World { dir, site };
+        let tag = world.image_tag();
+        world.site.hold_image(&tag);
+        world
+    }
+
+    fn tree(&self) -> PathBuf {
+        self.dir.path().join("tree")
+    }
+
+    fn round_vm(&self, args: &[&str]) -> Command {
+        let mut c = Command::new(testkit::bin_exe("round-vm"));
+        c.args(args)
+            .env_clear()
+            .env("HOME", self.dir.path())
+            .env(
+                "PATH",
+                format!(
+                    "{}:/usr/bin:/bin",
+                    testkit::bin_exe("testenv").parent().unwrap().display()
+                ),
+            )
+            .env("TMPDIR", self.dir.path())
+            .env("SPIRA_HOME", testkit::manifest_dir().join("../spira"))
+            .env("SPIRA_TOML", self.dir.path().join("config.toml"))
+            .env("SPIRA_LC_BIN", self.dir.path().join("lc"))
+            .env("SPIRA_ROUND_VM_BOOT_POLL", "0");
+        c
+    }
+
+    fn image_tag(&self) -> String {
+        let tree = self.tree();
+        let out = self
+            .round_vm(&[
+                "image-check",
+                "--repo",
+                "spira",
+                "--tree",
+                tree.to_str().unwrap(),
+                "--rev",
+                "HEAD",
+            ])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout)
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or_else(|| panic!("no tag: {out:?}"))
+            .to_string()
+    }
+
+    /// Puts each `(job, build)` to a `--no-corpus` run at once and returns what each answered
+    /// with the run's stderr.
+    fn rerun(&self, jobs: &[(&str, &str)]) -> (Vec<String>, String) {
+        let spool = self.dir.path().join("spool");
+        for d in ["req", "res"] {
+            std::fs::create_dir_all(spool.join(d)).unwrap();
+        }
+        let rev = testkit::git(&self.tree(), &["rev-parse", "HEAD"]);
+        for (job, build) in jobs {
+            std::fs::write(
+                spool.join(format!("req/{job}.req")),
+                format!("branch={rev}\nsuites=a\nbuild={build}\n"),
+            )
+            .unwrap();
+        }
+        let (tree, results, log) = (
+            self.tree(),
+            self.dir.path().join("results"),
+            self.dir.path().join("run.log"),
+        );
+        let mut command = self.round_vm(&[
+            "run",
+            tree.to_str().unwrap(),
+            "--round-repo",
+            "spira",
+            "--base",
+            "main",
+            "--lint-batch",
+            "b1",
+            "--results-dir",
+            results.to_str().unwrap(),
+            "--attr-spool",
+            spool.to_str().unwrap(),
+            "--no-corpus",
+        ]);
+        command.stderr(std::fs::File::create(&log).unwrap());
+        let mut child = testkit::ChildGuard::spawn(&mut command);
+        let answers = jobs
+            .iter()
+            .map(|(job, _)| {
+                testkit::await_file(
+                    &spool.join(format!("res/{job}.done")),
+                    std::time::Duration::from_secs(120),
+                    |p| std::fs::read_to_string(p).ok(),
+                )
+                .trim()
+                .to_string()
+            })
+            .collect();
+        std::fs::write(spool.join("close"), "").unwrap();
+        child.wait();
+        (answers, std::fs::read_to_string(log).unwrap_or_default())
+    }
+}
+
+#[test_id(tk9b2gs)]
+#[test]
+fn every_build_word_gets_past_set_up_in_an_empty_home_and_judges_the_commit_asked_for() {
+    let w = World::new("attr-setup-words");
+    let jobs: Vec<(String, &str)> = WORDS
+        .iter()
+        .map(|word| (format!("j-{word}"), *word))
+        .collect();
+    let asked: Vec<(&str, &str)> = jobs.iter().map(|(j, b)| (j.as_str(), *b)).collect();
+    let (answers, log) = w.rerun(&asked);
+    let launcher = std::fs::read_to_string(w.site.homes()[0].join("round-launcher.env")).unwrap();
+    assert_eq!(
+        answers,
+        vec!["rc=0"; WORDS.len()],
+        "{log}\n{}\n{launcher}",
+        w.site.attr_err()
+    );
+    assert!(!log.contains("no staged release"), "{log}");
+    let commit = testkit::git(&w.tree(), &["rev-parse", "HEAD"]);
+    let tested = w.site.tested();
+    assert!(!tested.is_empty());
+    for line in &tested {
+        let words: Vec<&str> = line.split(' ').collect();
+        assert_eq!(words[1], commit, "{line}");
+    }
+    let runs = w
+        .site
+        .calls()
+        .iter()
+        .filter(|c| c.starts_with("run "))
+        .count();
+    assert_eq!(runs, 1, "{}", w.site.calls().join("\n"));
+}
+
+#[test_id(th5fiyu)]
+#[test]
+fn two_reruns_asked_together_in_a_fresh_home_both_answer_after_one_set_up() {
+    let w = World::new("attr-setup-twice");
+    let (answers, log) = w.rerun(&[("j1", "workspace"), ("j2", "workspace")]);
+    assert_eq!(answers, ["rc=0", "rc=0"], "{log}");
+    let setup_log = std::fs::read_to_string(w.site.homes()[0].join("round-script.log")).unwrap();
+    assert_eq!(setup_log.matches("SETUP: this home is ready").count(), 1);
+    assert_eq!(w.site.homes().len(), 1);
+}

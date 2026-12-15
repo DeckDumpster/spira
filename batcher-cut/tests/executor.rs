@@ -429,7 +429,7 @@ fn hold_the_image(f: &Fixture) {
     f.site.as_ref().unwrap().hold_image(&tag);
 }
 
-#[test_id(t4nq9wz)]
+#[test_id(tu15ecb)]
 #[test]
 fn a_fresh_attribution_after_its_pass_was_acknowledged_names_the_member_that_breaks_the_rerun() {
     let f = Fixture::delegating("cut-fresh", "RED");
@@ -478,7 +478,7 @@ fn runs_of(f: &Fixture) -> usize {
     f.calls().lines().filter(|l| l.starts_with("run ")).count()
 }
 
-#[test_id(t8kd2xr)]
+#[test_id(tbbyu4n)]
 #[test]
 fn a_rerun_in_a_home_its_own_pass_set_up_is_judged_with_no_second_set_up() {
     let f = Fixture::delegating("cut-warm", "BREAKS-RERUN");
@@ -495,7 +495,7 @@ fn a_rerun_in_a_home_its_own_pass_set_up_is_judged_with_no_second_set_up() {
     assert_eq!(runs_of(&f), 1, "{}", f.calls());
 }
 
-#[test_id(tz3v6mh)]
+#[test_id(t8820kb)]
 #[test]
 fn one_set_up_serves_every_rerun_of_a_fresh_attribution() {
     let f = Fixture::delegating("cut-once", "RED");
@@ -526,7 +526,7 @@ fn one_set_up_serves_every_rerun_of_a_fresh_attribution() {
     assert_eq!(setups.matches("SETUP: this home is ready").count(), 1);
 }
 
-#[test_id(tq5y8ce)]
+#[test_id(tidlokl)]
 #[test]
 fn a_fresh_attribution_uses_the_executors_own_backend_and_mirror_and_the_controllers_profile() {
     let f = Fixture::delegating("cut-backend", "RED");
@@ -564,7 +564,7 @@ fn a_fresh_attribution_uses_the_executors_own_backend_and_mirror_and_the_control
     assert!(!git_config.contains("9431"), "{git_config}");
 }
 
-#[test_id(tn7w1ap)]
+#[test_id(tiro8es)]
 #[test]
 fn a_round_tree_that_does_not_build_still_leaves_the_other_trees_their_verdicts() {
     let f = Fixture::delegating("cut-broken", "BREAKS");
@@ -585,7 +585,7 @@ fn a_round_tree_that_does_not_build_still_leaves_the_other_trees_their_verdicts(
     assert!(said.contains("did not build here"), "{said}");
 }
 
-#[test_id(tg4c0ub)]
+#[test_id(tinkjiq)]
 #[test]
 fn a_set_up_that_fails_answers_no_verdict_charges_no_member_and_names_its_cause() {
     let f = Fixture::delegating("cut-setup-fault", "RED");
@@ -609,7 +609,7 @@ fn a_set_up_that_fails_answers_no_verdict_charges_no_member_and_names_its_cause(
     assert!(said.contains("attribution set-up"), "{said}");
 }
 
-#[test_id(tu8h3lj)]
+#[test_id(teqeqx3)]
 #[test]
 fn an_executor_unreachable_for_the_set_up_gives_no_verdict_and_places_nothing_here() {
     let f = Fixture::delegating("cut-setup-down", "RED");
@@ -625,7 +625,7 @@ fn an_executor_unreachable_for_the_set_up_gives_no_verdict_and_places_nothing_he
     assert!(!state.join("host-round.lock").exists() && !state.join("pool.json").exists());
 }
 
-#[test_id(tx0r5kd)]
+#[test_id(tsazydg)]
 #[test]
 fn a_later_exact_red_rerun_after_round_vm_was_stopped_runs_at_the_round_commit_with_verified_binaries(
 ) {
