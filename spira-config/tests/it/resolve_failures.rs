@@ -1,6 +1,7 @@
 //! `spira_config_resolve_failures` counts a config that cannot be read, never a `get` of a key
 //! that is not set. Each case runs the real binary against a listener standing in for the
-//! metrics endpoint.
+//! metrics endpoint. A run counts only against the config the installed scheduler unit names,
+//! so each run pins the config file it names as that one.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -95,8 +96,22 @@ fn run(args: &[&str], extra_env: &[(&str, String)]) -> Run {
         }
         tx.send(bodies).unwrap();
     });
+    let units = testkit::TempDir::new("rf-units");
+    let production = args.iter().rev().find(|a| a.ends_with(".toml"));
+    if let Some(file) = production {
+        let dir = units.path().join("systemd/user");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("spira-runtime-prod.service"),
+            format!(
+                "[Service]\nEnvironment=SPIRA_TOML={file}\nExecStart=rel/bin/spira-runtime serve\n"
+            ),
+        )
+        .unwrap();
+    }
     let mut cmd = Command::new(testkit::bin_exe("spira-config"));
     cmd.env_clear()
+        .env("XDG_CONFIG_HOME", units.path())
         .env("SPIRA_HOME", home())
         .env("SPIRA_METRICS_ENDPOINT", &addr)
         .args(args);
@@ -223,9 +238,9 @@ fn a_get_of_a_file_that_does_not_exist_is_counted() {
     assert_eq!(r.counted_for("get"), 1);
 }
 
-#[test_id(tp0k3x6)]
+#[test_id(tgxkx1s)]
 #[test]
-fn a_get_running_with_no_scheduler_and_a_get_with_no_path_are_counted() {
+fn a_get_running_with_no_scheduler_and_a_get_with_no_path_are_not_counted() {
     let sock = testkit::TempDir::new("rf-nosock");
     let sock = sock.path().join("none.sock").to_string_lossy().into_owned();
     let running = run(
@@ -233,12 +248,10 @@ fn a_get_running_with_no_scheduler_and_a_get_with_no_path_are_counted() {
         &[("SPIRA_RUNTIME_SOCKET", sock)],
     );
     assert!(!running.out.status.success());
-    assert_eq!(running.counted_for("get"), 1);
-    assert_eq!(running.counted.len(), 1);
+    assert_eq!(running.counted.len(), 0);
     let bare = run(&["get"], &[]);
     assert!(!bare.out.status.success());
-    assert_eq!(bare.counted_for("get"), 1);
-    assert_eq!(bare.counted.len(), 1);
+    assert_eq!(bare.counted.len(), 0);
 }
 
 #[test_id(tp0k3x7)]

@@ -189,7 +189,10 @@ pub fn restricted_env(
     work_dir: &str,
 ) -> BTreeMap<String, String> {
     let mut env = unbound_env(base, work_dir);
-    env.insert("SPIRA_WORK_BEAD_ID".to_string(), bead_id.to_string());
+    env.insert(
+        spira_config::resolve_alarm::BEAD_ENV.to_string(),
+        bead_id.to_string(),
+    );
     env
 }
 

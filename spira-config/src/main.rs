@@ -1874,18 +1874,37 @@ fn main() -> ExitCode {
         env_nonempty("SPIRA_METRICS_ENDPOINT").or_else(spira_config::process::metrics_endpoint);
     let op = args.first().map(String::as_str).unwrap_or("usage");
     spira_otel::metrics::process::begin(endpoint.as_deref(), "spira-config", op);
+    let production = production_target(&args);
+    let tee = production
+        .as_ref()
+        .and_then(|_| spira_config::resolve_alarm::StderrTee::start());
     let code = dispatch(&args);
+    let error = tee.and_then(spira_config::resolve_alarm::StderrTee::finish);
     let failed = format!("{code:?}") != format!("{:?}", ExitCode::SUCCESS);
-    if failed
-        && !KEY_NOT_SET.load(Ordering::Relaxed)
-        && matches!(
-            op,
-            "validate" | "get" | "export" | "resolve" | "env-bootstrap"
-        )
-    {
-        spira_otel::metrics::process::count("spira_config_resolve_failures", 1, &[]);
+    if let (true, false, Some(file)) = (failed, KEY_NOT_SET.load(Ordering::Relaxed), production) {
+        let caller = spira_config::resolve_alarm::caller_of_process();
+        spira_otel::metrics::process::count(
+            "spira_config_resolve_failures",
+            1,
+            &[
+                ("file", &file),
+                ("caller", &caller),
+                ("error", error.as_deref().unwrap_or("")),
+            ],
+        );
     }
     spira_otel::metrics::process::finish_exit(code)
+}
+
+/// The config file this run resolves when it is the installed production config.
+fn production_target(args: &[String]) -> Option<String> {
+    use spira_config::resolve_alarm as alarm;
+    let spec = alarm::target(args, env::var(alarm::TOML_ENV).ok().as_deref())?;
+    let dir = alarm::unit_dir(
+        env::var("XDG_CONFIG_HOME").ok().as_deref(),
+        env::var("HOME").ok().as_deref(),
+    )?;
+    alarm::is_production(&spec, &alarm::production_tomls(&dir)).then_some(spec)
 }
 
 type Verb = fn(&[String]) -> ExitCode;
