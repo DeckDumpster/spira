@@ -181,11 +181,12 @@ fn open(path: &str) -> Result<Store<Served>, String> {
 }
 
 fn open_with(edge: &StoreEdge) -> Result<Store<Served>, String> {
-    let metrics = Some(spira_otel::metrics::MetricsSink::new(
+    let sink = spira_otel::metrics::MetricsSink::new(
         edge.metrics_endpoint.as_deref(),
         "spira-lc",
         std::time::Duration::from_millis(250),
-    ));
+    );
+    let metrics = Some(sink.clone());
     let backend = backend_at(
         &edge.path,
         served_options_over(
@@ -217,6 +218,7 @@ fn open_with(edge: &StoreEdge) -> Result<Store<Served>, String> {
     }
     Ok(Store::new(contract, floor)
         .with_shipper(spira_otel::vlogs::Shipper::start(&edge.logs_url))
+        .with_metrics(sink)
         .with_refs(Arc::new(crate::bd::external_ref_of)))
 }
 

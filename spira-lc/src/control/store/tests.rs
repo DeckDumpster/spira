@@ -2496,3 +2496,266 @@ fn a_rejection_fenced_on_a_lapsed_claim_is_lock_lost_and_leaves_the_row() {
     assert_eq!(s.record("sp-a").unwrap().unwrap().mod_rev, before.mod_rev);
     assert_eq!(s.settled("attempt-1").unwrap(), None);
 }
+
+const LANDED_AT_S: i64 = 7_000;
+
+fn landing_kind(event: &str) -> BeadEventKind {
+    match event {
+        "ContentOnBase" => BeadEventKind::ContentOnBase {
+            proof: "merge-tree:p".into(),
+        },
+        "Delivered" => BeadEventKind::Delivered {
+            merge_sha: TIP.into(),
+            proof: "p".into(),
+        },
+        other => panic!("{other} is an edge into LANDED this test does not know how to send"),
+    }
+}
+
+/// A row in `from` that takes `kind` into LANDED, found by asking the machine itself.
+fn row_that_lands(from: BeadState, kind: &BeadEventKind) -> lifecycle::bead::LifecycleRow {
+    for tip in [Some(TIP), None] {
+        for holder in [None, Some("h")] {
+            let mut row = lifecycle::bead::LifecycleRow::filed("sp-a");
+            row.state = from;
+            row.tip = tip.map(String::from);
+            row.holder = holder.map(String::from);
+            row.lease_until = holder.map(|_| 1);
+            row.gate_key = Some("k".into());
+            row.red_deny = (from == BeadState::Rework).then(|| "d".to_string());
+            let probe = BeadEvent {
+                expect: from,
+                version: row.version,
+                kind: kind.clone(),
+                actor: "t".into(),
+                at: Some(0),
+            };
+            let out = lifecycle::bead::apply(&row, &probe);
+            if out.applied && out.row.state == BeadState::Landed {
+                return row;
+            }
+        }
+    }
+    panic!("no row in {from:?} takes {kind:?} into LANDED");
+}
+
+fn seed(
+    s: &Store<MemBackend>,
+    id: &str,
+    repo: Option<&str>,
+    mut row: lifecycle::bead::LifecycleRow,
+) {
+    row.bead_id = id.into();
+    let mut record = crate::control::records::LifecycleRecord::born(id, repo, None, 100);
+    record.row = row;
+    s.contract()
+        .create(
+            &keys::lifecycle(id),
+            state_store::Object::new(encode(&record).unwrap()),
+            &req(&format!("seed-{id}")),
+        )
+        .unwrap();
+}
+
+fn landing_ev(from: BeadState, version: u64, kind: BeadEventKind, actor: &str) -> BeadEvent {
+    ev(from, version, kind, actor, 100)
+}
+
+fn lands_at_clock(
+    f: impl FnOnce(&Store<MemBackend>, &VirtualClock),
+) -> Vec<spira_otel::metrics::fixture::Sample> {
+    let (b, clock) = (MemBackend::new(), VirtualClock::new(0));
+    clock.advance(LANDED_AT_S as u64 * 1_000);
+    spira_otel::metrics::fixture::capture(|sink| {
+        let s = open(&b, &clock).with_metrics(sink.clone());
+        f(&s, &clock);
+        // Pushes are answered before they return, so the marker ends the wait a silent run would not.
+        sink.push(
+            &[spira_otel::metrics::Point::Gauge {
+                name: "marker",
+                value: 0.0,
+            }],
+            &[],
+        );
+    })
+    .1
+    .into_iter()
+    .filter(|m| m.name == "spira_landing_last_at")
+    .collect()
+}
+
+fn only_sample(got: &[spira_otel::metrics::fixture::Sample], repo: &str) {
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].label("repo"), Some(repo), "{got:?}");
+    assert_eq!(got[0].value, LANDED_AT_S as f64, "{got:?}");
+}
+
+#[test_id(t3g74rk)]
+#[test]
+fn every_edge_into_landed_pushes_the_landing_time_labelled_with_the_items_repo() {
+    let edges: Vec<_> = lifecycle::bead::legal_edges()
+        .into_iter()
+        .filter(|e| e.to == BeadState::Landed)
+        .collect();
+    assert!(edges.len() >= 3, "{edges:?}");
+    for e in edges {
+        let kind = landing_kind(e.event);
+        let row = row_that_lands(e.from, &kind);
+        let version = row.version;
+        let got = lands_at_clock(|s, _| {
+            seed(s, "sp-a", Some("spira"), row);
+            let out = s
+                .apply(
+                    "sp-a",
+                    &landing_ev(e.from, version, kind, "t"),
+                    &req("land"),
+                )
+                .unwrap();
+            assert!(matches!(out, Outcome::Applied { .. }), "{e:?}: {out:?}");
+        });
+        assert_eq!(got.len(), 1, "{e:?}: {got:?}");
+        only_sample(&got, "spira");
+    }
+}
+
+#[test_id(twn0ydk)]
+#[test]
+fn a_landing_is_labelled_with_the_repo_the_record_has_when_it_lands_not_the_one_it_was_born_with() {
+    let got = lands_at_clock(|s, _| {
+        s.create("sp-a", Some("one"), None, 100, &req("c")).unwrap();
+        s.set_repo("sp-a", Some("two"), None, &req("sr1")).unwrap();
+        s.apply(
+            "sp-a",
+            &landing_ev(
+                BeadState::Ready,
+                0,
+                BeadEventKind::ContentOnBase {
+                    proof: "merge-tree:p".into(),
+                },
+                "t",
+            ),
+            &req("land"),
+        )
+        .unwrap();
+        s.set_repo("sp-a", Some("three"), None, &req("sr2"))
+            .unwrap();
+    });
+    only_sample(&got, "two");
+}
+
+#[test_id(t0a74vq)]
+#[test]
+fn a_hand_merge_hel_records_in_a_hold_mode_repo_pushes_that_repos_landing() {
+    let got = lands_at_clock(|s, _| {
+        let kind = BeadEventKind::ContentOnBase {
+            proof: "landed:abc".into(),
+        };
+        let row = row_that_lands(BeadState::Submitted, &kind);
+        let version = row.version;
+        seed(s, "sp-a", Some("held-repo"), row);
+        s.apply(
+            "sp-a",
+            &landing_ev(BeadState::Submitted, version, kind, "hel"),
+            &req("hel"),
+        )
+        .unwrap();
+    });
+    only_sample(&got, "held-repo");
+}
+
+#[test_id(t7bf3pj)]
+#[test]
+fn a_delivered_refused_because_hel_landed_the_item_first_pushes_nothing_more() {
+    let got = lands_at_clock(|s, _| {
+        let cob = BeadEventKind::ContentOnBase {
+            proof: "landed:abc".into(),
+        };
+        let row = row_that_lands(BeadState::InDelivery, &cob);
+        let version = row.version;
+        seed(s, "sp-a", Some("pr-repo"), row);
+        s.apply(
+            "sp-a",
+            &landing_ev(BeadState::InDelivery, version, cob, "hel"),
+            &req("hel"),
+        )
+        .unwrap();
+        let late = BeadEventKind::Delivered {
+            merge_sha: TIP.into(),
+            proof: "p".into(),
+        };
+        let out = s
+            .apply(
+                "sp-a",
+                &landing_ev(BeadState::InDelivery, version, late, "landing"),
+                &req("late"),
+            )
+            .unwrap();
+        assert!(!matches!(out, Outcome::Applied { .. }), "{out:?}");
+    });
+    only_sample(&got, "pr-repo");
+}
+
+#[test_id(tf330o3)]
+#[test]
+fn a_refused_move_a_move_elsewhere_a_repoless_landing_and_a_replay_push_one_sample_at_most() {
+    let kind = || BeadEventKind::ContentOnBase {
+        proof: "merge-tree:p".into(),
+    };
+    let none = lands_at_clock(|s, _| {
+        created(s, "sp-a");
+        let refused = s
+            .apply(
+                "sp-a",
+                &landing_ev(BeadState::Working, 0, kind(), "t"),
+                &req("wrong-state"),
+            )
+            .unwrap();
+        assert!(!matches!(refused, Outcome::Applied { .. }), "{refused:?}");
+        s.apply(
+            "sp-a",
+            &landing_ev(
+                BeadState::Ready,
+                0,
+                BeadEventKind::Retire { why: "w".into() },
+                "t",
+            ),
+            &req("retire"),
+        )
+        .unwrap();
+        s.set_repo("sp-a", Some("late"), None, &req("sr")).unwrap();
+    });
+    assert!(none.is_empty(), "{none:?}");
+
+    let repoless = lands_at_clock(|s, _| {
+        s.create("sp-b", None, None, 100, &req("c")).unwrap();
+        s.apply(
+            "sp-b",
+            &landing_ev(BeadState::Ready, 0, kind(), "t"),
+            &req("land"),
+        )
+        .unwrap();
+        s.create("sp-c", Some("x"), None, 100, &req("c2")).unwrap();
+        s.set_repo("sp-c", None, None, &req("clear")).unwrap();
+        s.apply(
+            "sp-c",
+            &landing_ev(BeadState::Ready, 0, kind(), "t"),
+            &req("land2"),
+        )
+        .unwrap();
+    });
+    assert!(repoless.is_empty(), "{repoless:?}");
+
+    let replayed = lands_at_clock(|s, _| {
+        s.create("sp-d", Some("spira"), None, 100, &req("c3"))
+            .unwrap();
+        for _ in 0..2 {
+            s.apply(
+                "sp-d",
+                &landing_ev(BeadState::Ready, 0, kind(), "t"),
+                &req("same"),
+            )
+            .unwrap();
+        }
+    });
+    only_sample(&replayed, "spira");
+}

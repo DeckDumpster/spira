@@ -19,6 +19,7 @@ pub(crate) const CASE: RuleCase = RuleCase {
         vec![
             testkit::manifest_dir().join("../source-disk/src"),
             testkit::manifest_dir().join("../landing-pass/src"),
+            testkit::manifest_dir().join("../spira-lc/src"),
         ]
     },
     drill: Some(landing_flow),

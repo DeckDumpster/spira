@@ -7597,30 +7597,6 @@ fn pushed(h: &H, cap: &spira_otel::metrics::fixture::Capture, name: &str) -> Vec
         .collect()
 }
 
-#[test_id(t8qt7tt)]
-#[test]
-fn a_landing_pushes_its_time_once_and_a_pass_that_lands_nothing_pushes_none() {
-    let mut h = H::new(LandMode::Push);
-    let cap = watched(&mut h);
-    h.git.tree.set(true);
-    h.closed("sp-d", "t0");
-    h.run();
-    assert!(
-        h.mailbox().contains("landed spira/sp-d\n"),
-        "{:?}",
-        h.out.lines()
-    );
-    assert_eq!(pushed(&h, &cap, "spira_landing_last_at"), [1000.0]);
-
-    let mut idle = H::new(LandMode::Push);
-    let cap = watched(&mut idle);
-    idle.run();
-    assert_eq!(
-        pushed(&idle, &cap, "spira_landing_last_at"),
-        Vec::<f64>::new()
-    );
-}
-
 #[test_id(tc3fmd9)]
 #[test]
 fn the_oldest_submitted_item_with_no_gate_is_pushed_as_the_ungated_time_else_the_pass_time() {

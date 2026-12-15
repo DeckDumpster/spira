@@ -55,11 +55,6 @@ fn time_of(sink: &MetricsSink, name: &'static str, repo: &str, at: u64) {
     );
 }
 
-/// A landing `repo` made at `at`, epoch seconds.
-pub fn landed_at(sink: &MetricsSink, repo: &str, at: u64) {
-    time_of(sink, "spira_landing_last_at", repo, at);
-}
-
 /// When the oldest SUBMITTED item of `repo` with no gate entered SUBMITTED, or the pass's own time when none is.
 pub fn ungated_since(sink: &MetricsSink, repo: &str, at: u64) {
     time_of(sink, "spira_landing_ungated_since", repo, at);

@@ -75,6 +75,8 @@ pub struct Store<B: Backend> {
     pub(super) idle: super::idle::Idle,
     /// Where every applied transition is shipped once its txn commits.
     shipper: Option<spira_otel::vlogs::Shipper>,
+    /// Where the time of each landing is pushed once its txn commits.
+    metrics: Option<spira_otel::metrics::MetricsSink>,
     /// A bead's external reference, read when it reaches a terminal state; `None` reads none.
     refs: Option<ExternalRefs>,
     /// Where every applied transition and claim goes to be published to the broker.
@@ -279,6 +281,7 @@ impl<B: Backend> Store<B> {
             dwell_chunk_revs: super::dwell::CHUNK_REVS,
             idle: Default::default(),
             shipper: None,
+            metrics: None,
             refs: None,
             bridge: Default::default(),
         }
@@ -293,6 +296,12 @@ impl<B: Backend> Store<B> {
     /// This store ships each transition it commits to VictoriaLogs, best effort.
     pub fn with_shipper(mut self, shipper: spira_otel::vlogs::Shipper) -> Self {
         self.shipper = Some(shipper);
+        self
+    }
+
+    /// This store pushes `spira_landing_last_at` for each item a committed transition lands.
+    pub fn with_metrics(mut self, sink: spira_otel::metrics::MetricsSink) -> Self {
+        self.metrics = Some(sink);
         self
     }
 
@@ -346,6 +355,32 @@ impl<B: Backend> Store<B> {
                 at,
                 &a.actor,
             ));
+        }
+    }
+
+    fn push_landings(&self, applied: &[Audit], rev: u64) {
+        let Some(sink) = &self.metrics else { return };
+        let landed = lifecycle::bead::BeadState::Landed.as_str();
+        let at = (self.contract.wall_ms() / 1000) as f64;
+        for a in applied.iter().filter(|a| {
+            a.applied && a.machine == "bead" && a.to_state == landed && a.from_state != landed
+        }) {
+            let Some(id) = spira_otel::vlogs::bead_id(&a.lc_key) else {
+                continue;
+            };
+            let Ok(Some(read)) = self.record_at(&id, rev) else {
+                continue;
+            };
+            let Some(repo) = read.value.repo.as_deref().filter(|r| !r.is_empty()) else {
+                continue;
+            };
+            sink.push(
+                &[spira_otel::metrics::Point::Gauge {
+                    name: "spira_landing_last_at",
+                    value: at,
+                }],
+                &[("repo", repo)],
+            );
         }
     }
 
@@ -778,6 +813,7 @@ impl<B: Backend> Store<B> {
         state_store::phases::step("publish");
         if r.succeeded && !r.already_applied {
             self.ship_transitions(then);
+            self.push_landings(then, r.rev);
             if let Some(bridge) = self.bridge.get() {
                 bridge.transitions(r.rev, then);
                 bridge.reworks(r.rev, then, |id| {
