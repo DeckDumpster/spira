@@ -943,6 +943,7 @@ impl H {
             notes: Vec::new(),
             express: labels.contains(&"express"),
             holds: Vec::new(),
+            issue_match: None,
             reason: None,
             red: None,
         };
@@ -4313,6 +4314,51 @@ fn a_submitted_bead_is_certified_only_at_its_live_tip() {
     h.git.add("spira/sp-a", "t2");
     h.run();
     assert_eq!(*h.lc.certified.borrow(), vec!["sp-a t2 pass"]);
+}
+
+/// A landable branch of an item held for a match, its last `none` given for `passed`.
+fn matched_branch(h: &H, passed: Option<&str>, holds: &[&str]) {
+    h.git.tree.set(true);
+    h.closed("sp-a", "t1");
+    let mut rows = h.beads.rows.borrow_mut();
+    let row = rows.get_mut("sp-a").unwrap();
+    row.issue_match = Some(lifecycle::bead::IssueMatch {
+        passed: passed.map(str::to_string),
+    });
+    row.holds = holds.iter().map(|s| s.to_string()).collect();
+}
+
+#[test_id(tuekz9j)]
+#[test]
+fn the_push_path_lands_only_a_matched_tip() {
+    for (passed, holds) in [
+        (None, &["issue-match"][..]),
+        (Some("an-earlier-tip"), &[][..]),
+    ] {
+        let h = H::new(LandMode::Push);
+        matched_branch(&h, passed, holds);
+        h.run();
+        assert_eq!(h.lib.count("push origin landing:main"), 0, "{passed:?}");
+    }
+    let h = H::new(LandMode::Push);
+    matched_branch(&h, Some("t1"), &[]);
+    h.run();
+    assert_eq!(
+        h.lib.count("push origin landing:main"),
+        1,
+        "{}",
+        h.mailbox()
+    );
+}
+
+#[test_id(tvqsi11)]
+#[test]
+fn a_tip_that_replaced_the_matched_one_is_handed_to_the_row_for_its_own_pass() {
+    let h = H::new(LandMode::Push);
+    matched_branch(&h, Some("an-earlier-tip"), &[]);
+    h.run();
+    assert_eq!(*h.lc.resubmits.borrow(), ["sp-a t1"]);
+    assert_eq!(h.lib.count("push origin landing:main"), 0);
 }
 
 fn held_submitted(h: &H, holds: &[&str]) {

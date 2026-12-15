@@ -28,6 +28,11 @@ capture script's. Exit 1: the product did not start or a capture is missing (its
 printed and nothing is recorded); 2: could not tell; 3: refused (no brief, no `[shots]`, a malformed
 `--widths`, a screen the brief does not name, listing the named ones, or one with no URL path).
 
+`steward render <repo> spira/<item>@<tip> <url-path> --width <css-px>` captures one URL path of an item's tip at
+one width through the same path, keeps it in `<run>/shots/match.<item>.<page>-<width>/<tip>/` and prints the
+file. It is what the issue-match pass compares with the images of an item's issue; it records no screen capture.
+It exits as `look` does.
+
 `steward rule <repo> --ask <ask-id> --item <item-id> --brief-file <path>` commits a new brief on the operator's recorded
 answer, read from the fields of the ask record: state `ANSWERED` with a quote, closed either by the operator
 (`SPIRA_OPERATOR_ACTOR`) or on channel `chat`, which is how a session records the words he gave in chat

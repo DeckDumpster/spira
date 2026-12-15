@@ -1136,6 +1136,7 @@ impl RealBeads {
                 .unwrap_or_else(|| "-".into());
             r.express = lc.get(&r.id).is_some_and(|x| x.express);
             r.holds = lc.get(&r.id).map(|x| x.holds.clone()).unwrap_or_default();
+            r.issue_match = lc.get(&r.id).and_then(|x| x.issue_match.clone());
             r.reason = lc.get(&r.id).and_then(|x| x.reason.clone());
             r.red = lc.get(&r.id).and_then(|x| {
                 Some(crate::model::JudgedRed {

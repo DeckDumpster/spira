@@ -115,6 +115,8 @@ pub fn rebase_waiting(w: &World, repo: Option<&str>) -> i32 {
     let landref = c.r.landref.clone().unwrap_or_default();
     let ids: Vec<String> = rows
         .iter()
+        // A moved tip voids a match verdict; a conflict still returns it from the round.
+        .filter(|r| r.issue_match.is_none())
         .filter(|r| queued.contains(r.bead_id.as_str()) && !on_waiting_base(r))
         .map(|r| r.bead_id.clone())
         .collect();

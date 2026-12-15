@@ -592,6 +592,16 @@ pub fn land_local_deferring(
     if require_lc(w, "land-local").is_err() {
         return rc(FAIL);
     }
+    for m in &ms {
+        let tip = w
+            .git
+            .rev_parse(&path, &m.tip)
+            .unwrap_or_else(|| m.tip.clone());
+        if let Some(why) = w.lc.bead_row(&m.id).and_then(|r| r.match_owed(&tip)) {
+            w.err(format!("queue land-local: {why}; refused, nothing changed"));
+            return rc(FAIL);
+        }
+    }
     let Some(base_sha) = w.git.rev_parse(&path, &base) else {
         w.err(format!("queue land-local: cannot resolve {base}"));
         return rc(FAIL);

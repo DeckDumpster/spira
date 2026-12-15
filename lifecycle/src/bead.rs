@@ -290,12 +290,17 @@ pub struct IssueMatch {
     pub passed: Option<String>,
 }
 
+impl IssueMatch {
+    /// Whether `tip` of an item held for a match has no `none` recorded for it.
+    pub fn owes(&self, tip: &str) -> bool {
+        self.passed.as_deref() != Some(tip)
+    }
+}
+
 impl LifecycleRow {
     /// Whether `tip` of this row may not land until `issue-match` records `none` for it.
     pub fn match_owed(&self, tip: &str) -> bool {
-        self.issue_match
-            .as_ref()
-            .is_some_and(|m| m.passed.as_deref() != Some(tip))
+        self.issue_match.as_ref().is_some_and(|m| m.owes(tip))
     }
 }
 

@@ -2,7 +2,7 @@
 
 use steward::{brief, cli, departure, overrule, rule};
 
-const USAGE: &str = "usage: steward brief-check <checkout> | steward look <repo> <ref> <screen>... [--widths <w>,<w>...] | steward rule <repo> --ask <ask-id> --item <item-id> --brief-file <path> | steward depart <item> | steward overrule <item> \"<why>\" [--ask <ask-id>] | steward machinery <tables|topics|tasks|verbs|keys> [--checkout <dir>]";
+const USAGE: &str = "usage: steward brief-check <checkout> | steward look <repo> <ref> <screen>... [--widths <w>,<w>...] | steward render <repo> spira/<item>@<tip> <url-path> --width <css-px> | steward rule <repo> --ask <ask-id> --item <item-id> --brief-file <path> | steward depart <item> | steward overrule <item> \"<why>\" [--ask <ask-id>] | steward machinery <tables|topics|tasks|verbs|keys> [--checkout <dir>]";
 
 fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     args.iter()
@@ -129,46 +129,52 @@ fn overrule_verb(args: &[String]) -> i32 {
     }
 }
 
-fn look_verb(args: &[String]) -> i32 {
-    let [repo, reference, screens @ ..] = args else {
-        eprintln!("{USAGE}");
-        return rule::CANNOT_TELL;
-    };
-    let env = |k: &str| std::env::var(k).ok();
-    let run = match testenv::settings::Settings::load(
-        &testenv::settings::Source { env: &env },
-        testenv::batch::now_epoch(),
-    ) {
-        Ok(s) => s.run,
-        Err(e) => {
-            eprintln!("steward look: {e}");
-            return rule::CANNOT_TELL;
-        }
-    };
-    let Some(harness) = testenv::run::Harness::locate(&env).map(|h| h.root) else {
-        eprintln!("steward look: cannot find the harness (SPIRA_TESTENV_HARNESS)");
-        return rule::CANNOT_TELL;
-    };
-    let registry = spira_config::repos::Registry::from_env(std::env::vars().collect(), &harness);
-    let Some(dir) = registry.root(repo).map(std::path::PathBuf::from) else {
-        eprintln!("steward look: {repo} is not in the repo registry");
-        return rule::CANNOT_TELL;
-    };
-    let rt = match (
-        std::env::current_exe(),
-        testenv::worktree::scratch_root_declared(),
-    ) {
-        (Ok(exe), Ok(scratch_root)) => testenv::runtime::Podman {
-            exe,
-            harness: harness.clone(),
-            scratch_root,
-        },
-        _ => {
-            eprintln!("steward look: cannot find the container runtime");
-            return rule::CANNOT_TELL;
-        }
-    };
-    let out = steward::look::look(repo, &dir, &run, reference, screens, &rt, &harness);
+/// What a capture needs of the box: the repository's checkout, the run store and the runtime.
+struct Capturing {
+    dir: std::path::PathBuf,
+    run: std::path::PathBuf,
+    harness: std::path::PathBuf,
+    rt: testenv::runtime::Podman,
+}
+
+impl Capturing {
+    fn locate(repo: &str) -> Result<Capturing, String> {
+        let env = |k: &str| std::env::var(k).ok();
+        let run = testenv::settings::Settings::load(
+            &testenv::settings::Source { env: &env },
+            testenv::batch::now_epoch(),
+        )?
+        .run;
+        let harness = testenv::run::Harness::locate(&env)
+            .map(|h| h.root)
+            .ok_or("cannot find the harness (SPIRA_TESTENV_HARNESS)")?;
+        let registry =
+            spira_config::repos::Registry::from_env(std::env::vars().collect(), &harness);
+        let dir = registry
+            .root(repo)
+            .map(std::path::PathBuf::from)
+            .ok_or_else(|| format!("{repo} is not in the repo registry"))?;
+        let rt = match (
+            std::env::current_exe(),
+            testenv::worktree::scratch_root_declared(),
+        ) {
+            (Ok(exe), Ok(scratch_root)) => testenv::runtime::Podman {
+                exe,
+                harness: harness.clone(),
+                scratch_root,
+            },
+            _ => return Err("cannot find the container runtime".into()),
+        };
+        Ok(Capturing {
+            dir,
+            run,
+            harness,
+            rt,
+        })
+    }
+}
+
+fn answer(out: steward::look::Outcome) -> i32 {
     if out.code == 0 {
         println!("{}", out.text);
     } else {
@@ -177,12 +183,45 @@ fn look_verb(args: &[String]) -> i32 {
     out.code
 }
 
+fn look_verb(args: &[String]) -> i32 {
+    let [repo, reference, screens @ ..] = args else {
+        eprintln!("{USAGE}");
+        return rule::CANNOT_TELL;
+    };
+    match Capturing::locate(repo) {
+        Ok(c) => answer(steward::look::look(
+            repo, &c.dir, &c.run, reference, screens, &c.rt, &c.harness,
+        )),
+        Err(e) => {
+            eprintln!("steward look: {e}");
+            rule::CANNOT_TELL
+        }
+    }
+}
+
+fn render_verb(args: &[String]) -> i32 {
+    let [repo, reference, rest @ ..] = args else {
+        eprintln!("{USAGE}");
+        return rule::CANNOT_TELL;
+    };
+    match Capturing::locate(repo) {
+        Ok(c) => answer(steward::look::render(
+            &c.dir, &c.run, reference, rest, &c.rt, &c.harness,
+        )),
+        Err(e) => {
+            eprintln!("steward render: {e}");
+            rule::CANNOT_TELL
+        }
+    }
+}
+
 type Verb = fn(&[String]) -> i32;
 
 const VERBS: &[(&str, Verb)] = &[
     ("brief-check", brief_check),
     ("depart", depart_verb),
     ("look", look_verb),
+    ("render", render_verb),
     ("rule", rule_verb),
     ("overrule", overrule_verb),
     ("machinery", cli::run),
