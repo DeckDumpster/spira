@@ -1217,6 +1217,49 @@ fn round_image_preflight_keeps_a_bounded_number_of_logs_and_the_newest_is_its_ow
 }
 
 // covers: UC-safety-fences-36
+#[test_id(t5ciht7)]
+#[test]
+fn round_image_preflight_reads_the_stage_marks_from_the_log_and_keeps_the_bound_exact() {
+    let mut rig = Rig::new(Backend::Docker);
+    rig.disk("1:1", 0);
+    rig.disk("2:2", 0);
+    let dir = rig.dir.join("cache-root/logs");
+    for i in 0..20 {
+        write(dir.join(format!("preflight-{i:03}.log")), "old\n");
+    }
+    write(
+        rig.dir.join("run-out"),
+        "@stage begin 0\n@stage rustup 99999999999\n@stage cargo 99999999999\n",
+    );
+    rig.set("STUB_RUN_SLEEP", "2");
+    let (rc, out) = rig.preflight(&["--force"]);
+    assert_eq!(rc, 0, "{out}");
+    assert_stage_seconds_add_up(&out);
+    assert!(
+        out.contains("container-start=0 apt=2 toolchain=0 rest=0"),
+        "{out}"
+    );
+    let kept = kept_logs(&rig);
+    assert_eq!(kept.len(), 20, "{kept:?}");
+    assert!(kept.contains(&kept_log(&out)), "{kept:?}");
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tc6i97c)]
+#[test]
+fn a_round_image_preflight_that_cannot_start_its_container_keeps_no_log_and_removes_none() {
+    let rig = Rig::new(Backend::Docker);
+    rig.disk("1:1", 0);
+    rig.disk("2:2", 0);
+    write(rig.dir.join("cache-root/logs/preflight-old.log"), "old\n");
+    std::fs::remove_file(rig.tree.join("rust-toolchain.toml")).unwrap();
+    let (rc, out) = rig.preflight(&["--force"]);
+    assert_eq!(rc, 1, "{out}");
+    assert!(out.contains("no channel"), "{out}");
+    assert_eq!(kept_logs(&rig).len(), 1, "{:?}", kept_logs(&rig));
+}
+
+// covers: UC-safety-fences-36
 #[test_id(tosv2vm)]
 #[test]
 fn a_skipped_round_image_preflight_keeps_no_log_and_removes_none() {

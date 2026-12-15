@@ -115,12 +115,6 @@ CACHE="$ROOT/cache"
 mkdir -p "$CACHE/registry" "$CACHE/target" "$CACHE/toolchains" "$ROOT/tmp" || exit 75
 [ "$CTR_BACKEND" != podman ] || mkdir -p "$ROOT/storage" "$ROOT/run" || exit 75
 export TMPDIR="$ROOT/tmp"
-# A run that starts its container keeps its log here; the run that writes a new one removes the
-# older ones past KEEP_LOGS (the newest is always its own).
-KEEP_LOGS=20
-mkdir -p "$ROOT/logs" || exit 75
-log="$ROOT/logs/preflight-$(date +%s%N)-$$.log"; : > "$log" || exit 75
-ls -1t "$ROOT"/logs/preflight-*.log 2>/dev/null | grep -vxF "$log" | tail -n +"$KEEP_LOGS" | while IFS= read -r old; do rm -f "$old"; done
 list="$(mktemp)"
 git -C "$TREE" ls-files -z --cached --others --exclude-standard \
     | while IFS= read -r -d '' f; do if [ -e "$TREE/$f" ] || [ -L "$TREE/$f" ]; then printf '%s\0' "$f"; fi; done > "$list" \
@@ -139,14 +133,22 @@ pkg_only=0
 phase_file=""
 [ "$plan" = package-list ] && pkg_only=1
 
+[ "$pkg_only" = 1 ] || {
+    toolchain="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' "$TREE/rust-toolchain.toml")"
+    [ -n "$toolchain" ] || { echo "round-image-preflight: no channel in rust-toolchain.toml" >&2; exit 1; }
+}
+# A run that starts its container keeps its log here; the run that writes a new one removes the
+# older ones past KEEP_LOGS (the newest is always its own).
+KEEP_LOGS=20
+mkdir -p "$ROOT/logs" || exit 75
+log="$ROOT/logs/preflight-$(date +%s%N)-$$.log"; : > "$log" || exit 75
+ls -1t "$ROOT"/logs/preflight-*.log 2>/dev/null | grep -vxF "$log" | tail -n +"$KEEP_LOGS" | while IFS= read -r old; do rm -f "$old"; done
 start=$SECONDS start_epoch=$(date +%s)
 if [ "$pkg_only" = 1 ]; then
     printf '%s\n' 'set -euo pipefail' 'export DEBIAN_FRONTEND=noninteractive' 'echo "@stage begin $(date +%s)"' 'rm -f /etc/apt/apt.conf.d/docker-clean' 'apt-get update -qq' "$apt_line" \
         | timeout "$LIMIT" "${CTR[@]}" run --name "$cname" --cidfile "$cidfile" -i --network host "$IMAGE" \
             bash -s >"$log" 2>&1
 else
-    toolchain="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' "$TREE/rust-toolchain.toml")"
-    [ -n "$toolchain" ] || { echo "round-image-preflight: no channel in rust-toolchain.toml" >&2; exit 1; }
     if [ -n "$apt_line" ]; then
         phase_file="$stage/phase"; : > "$phase_file"
         printf '%s\n' 'set -euo pipefail' 'export DEBIAN_FRONTEND=noninteractive' 'apt-get update -qq' "$apt_line" > "$stage/install.sh"
@@ -185,7 +187,7 @@ if [ "$rc" -ne 0 ]; then
     [ "$rc" -ne 124 ] || echo "round-image-preflight: killed at the ${LIMIT}s limit" >&2
     echo "round-image-preflight: failing setup line: ${line:-<none traced>}" >&2
     echo "round-image-preflight: last 40 lines:" >&2
-    tail -n 40 "$log" | cut -c1-300 >&2
+    grep -v '^@stage ' "$log" | tail -n 40 | cut -c1-300 >&2
     if [ "$apt_same" = 1 ] && [ -n "$phase_file" ] && [ "$(cat "$phase_file" 2>/dev/null)" = install ]; then
         echo "round-image-preflight: NO VERDICT — the package install failed before the tree was used, on an install line identical to ${BASE}'s; the preflight's environment, not the branch" >&2
         exit 75

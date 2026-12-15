@@ -9424,18 +9424,50 @@ mod tests {
 
     #[test_id(t9de9dw)]
     #[test]
-    fn a_green_preflight_fence_ships_its_kept_log_and_stage_times_and_they_survive_keep_top_files()
-    {
+    fn a_preflight_fence_ships_its_kept_log_and_stage_times_on_rc_0_and_on_red() {
         let func = REMOTE_SCRIPT.find("fence_run() {").unwrap();
         let loop_at = REMOTE_SCRIPT
             .find("fence_run \"$fname\" \"$fcmd\"")
             .unwrap();
         let body = &REMOTE_SCRIPT[func..loop_at];
-        let red = body.find("\"$frc\" -eq 75").unwrap();
-        let before_verdicts = &body[..red];
-        for f in PREFLIGHT_KEPT_FILES {
-            assert!(before_verdicts.contains(f), "{f} copied whatever the rc");
+        let body = body[..body.find("\nphase fences").unwrap()].to_string();
+        for rc in [0, 1] {
+            let home = TempDir::new();
+            fs::create_dir_all(home.path().join("round-work")).unwrap();
+            fs::write(home.path().join("k.log"), "kept output\n").unwrap();
+            let cmd = format!(
+                "echo 'round-image-preflight: stage seconds: apt=3'; echo 'round-image-preflight: kept log: {}/k.log'; exit {rc}",
+                home.path().display()
+            );
+            let script = format!(
+                "phase_failed() {{ :; }}\nfence_res=\"$HOME/res\"\n{body}\nfence_run pf \"$1\"\n"
+            );
+            let status = std::process::Command::new("bash")
+                .args(["-c", &script, "bash", &cmd])
+                .env_clear()
+                .env("HOME", home.path())
+                .env("PATH", std::env::var("PATH").unwrap())
+                .status()
+                .unwrap();
+            assert!(status.success());
+            let res = home.path().join("res");
+            assert_eq!(
+                fs::read_to_string(res.join("preflight-kept.log")).unwrap(),
+                "kept output\n",
+                "rc {rc}"
+            );
+            assert!(
+                fs::read_to_string(res.join("preflight-stage-times"))
+                    .unwrap()
+                    .contains("apt=3"),
+                "rc {rc}"
+            );
         }
+    }
+
+    #[test_id(tzro1mx)]
+    #[test]
+    fn the_preflight_kept_files_survive_keep_top_files() {
         let pulled = TempDir::new();
         let kept = TempDir::new();
         for f in PREFLIGHT_KEPT_FILES {
