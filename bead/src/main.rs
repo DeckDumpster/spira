@@ -88,7 +88,7 @@ fn main() {
         Some(run) => run(&home, &rest),
         None => {
             eprintln!(
-                "usage: bead.sh file \"<title>\" --for <persona> --repo <name> [--priority N] [--body-file F] [--express] [--submitted --tip <sha>] [--contract-fix] [--depends-on <id>]... [--drafted-by <request>] [--issue github:<owner>/<repo>#<n> | --no-issue] [--redraft-of <request>] [--json]\n       a --for skuld filing states its issue: --issue, --redraft-of naming a request that resolves to one, or --no-issue\n       bead.sh file \"<title>\" --kind <kind> [--repo <name>] [--part N (proposal)] [--priority N] [--body-file F] [--express] [--submitted --tip <sha>] [--json]\n       --submitted --tip <sha> files the item SUBMITTED at <sha> and creates refs/heads/spira/<id> there in the repo checkout\n       bead.sh pilgrimage <design-file> --repo <name> --after <build-id>... [--priority N]\n       bead.sh amend <id> [--note \"<text>\"] [--priority N] [--body-file F --replace | --append-body F] [--express]\n       bead.sh amend <id> --replace --drafted-by <request> [--body-file F]   (applies the request's `### Replace <id>:` note while the item is READY or REWORK; exit 2 refused)\n       bead.sh amend <id> --live --note \"<text>\" | --append-body F [--ack-within <dur>]\n       bead.sh amend <id> --ack <amend-id> --accept | --decline \"<why>\"\n       bead.sh amend --enforce <amend-id>\n       bead.sh label add|remove <id> <label>\n       bead.sh external-ref <id> --set github:<owner>/<repo>#<n> --why \"<why>\"\n       bead.sh external-ref <id> --clear --why \"<why>\"   (exit 0 changed or nothing to change, 2 refused)\n       bead.sh drop <id> --reason <text>\n       bead.sh decline-draft --request <id> --title \"<draft title>\" --reason \"<why>\"   (exit 0 recorded, 2 refused)\n       bead.sh withdraw-decline --request <id> --title \"<draft title>\" --reason \"<why>\"   (exit 0 recorded, 2 refused)\n       bead.sh dep add <id> <depends-on-id> [--type <type>]\n       bead.sh dep remove <id> <depends-on-id>\n       bead.sh lint [--all|<id>...]\n       bead.sh contract\n       bead event <kind> <target|-> <title> [detail]"
+                "usage: bead.sh file \"<title>\" --for <persona> --repo <name> [--priority N] [--body-file F] [--express] [--submitted --tip <sha>] [--contract-fix] [--depends-on <id>]... [--drafted-by <request>] [--issue github:<owner>/<repo>#<n> | --no-issue] [--redraft-of <request>] [--json]\n       a --for skuld filing states its issue: --issue, --redraft-of naming a request that resolves to one, or --no-issue\n       a builder body that deletes a detector, alarm, alert or sender carries a line for each: Retires: <name>; replaced by <item id> (the item waits on it until it has landed), or Retires: none\n       bead.sh file \"<title>\" --kind <kind> [--repo <name>] [--part N (proposal)] [--priority N] [--body-file F] [--express] [--submitted --tip <sha>] [--json]\n       --submitted --tip <sha> files the item SUBMITTED at <sha> and creates refs/heads/spira/<id> there in the repo checkout\n       bead.sh pilgrimage <design-file> --repo <name> --after <build-id>... [--priority N]\n       bead.sh amend <id> [--note \"<text>\"] [--priority N] [--body-file F --replace | --append-body F] [--express]\n       bead.sh amend <id> --replace --drafted-by <request> [--body-file F]   (applies the request's `### Replace <id>:` note while the item is READY or REWORK; exit 2 refused)\n       bead.sh amend <id> --live --note \"<text>\" | --append-body F [--ack-within <dur>]\n       bead.sh amend <id> --ack <amend-id> --accept | --decline \"<why>\"\n       bead.sh amend --enforce <amend-id>\n       bead.sh label add|remove <id> <label>\n       bead.sh external-ref <id> --set github:<owner>/<repo>#<n> --why \"<why>\"\n       bead.sh external-ref <id> --clear --why \"<why>\"   (exit 0 changed or nothing to change, 2 refused)\n       bead.sh drop <id> --reason <text>\n       bead.sh decline-draft --request <id> --title \"<draft title>\" --reason \"<why>\"   (exit 0 recorded, 2 refused)\n       bead.sh withdraw-decline --request <id> --title \"<draft title>\" --reason \"<why>\"   (exit 0 recorded, 2 refused)\n       bead.sh dep add <id> <depends-on-id> [--type <type>]\n       bead.sh dep remove <id> <depends-on-id>\n       bead.sh lint [--all|<id>...]\n       bead.sh contract\n       bead event <kind> <target|-> <title> [detail]"
             );
             2
         }
@@ -6608,6 +6608,82 @@ mod tests {
             .find(|(a, _)| a[1] == "create")
             .and_then(|(_, body)| body)
             .expect("a create was sent")
+    }
+
+    #[test_id(tyidl3p)]
+    #[test]
+    fn a_filing_that_names_its_replacement_writes_the_edge_and_stores_the_line() {
+        let dir = testkit::TempDir::new("bead-file-retires-edge");
+        let d = install(vec![("content create", 0, "sp-new\n")]);
+        let body = dir.path().join("retires.md");
+        let text = "## Build\nDelete the alarm.\nRetires: the alarm; replaced by sp-r\n";
+        std::fs::write(&body, text).unwrap();
+        let rc = file_as(dir.path(), None, &["--body-file", &body.to_string_lossy()]);
+        assert_eq!(rc, 0, "{}", said());
+        assert_eq!(created_body(&d), text);
+        assert!(
+            sent(&d).contains(&argv(&[
+                "content", "dep", "add", "sp-new", "sp-r", "--type", "blocks"
+            ])),
+            "{:?}",
+            sent(&d)
+        );
+    }
+
+    #[test_id(tf24ojj)]
+    #[test]
+    fn a_draft_naming_another_draft_as_its_replacement_files_only_after_it_and_holds_its_id() {
+        rostered();
+        let first = "## Build\nDelete the alarm.\nRetires: the alarm; replaced by draft 2";
+        let notes = format!("### Draft: A\n\n{first}\nOpen: q; default: d\n");
+        let other = "### Draft: B\n\n## Build\nAdd the new alarm.\nOpen: q; default: d\n";
+        let mut book = Notebook::session(&[&notes, other]);
+        let unfiled = request_checked(&book, None, Some(bead::source_check::Call::Match));
+        book.metadata.insert(
+            bead::draft_key(bead::DraftMark::Filed, "B"),
+            "sp-two".into(),
+        );
+        let filed = request_checked(&book, None, Some(bead::source_check::Call::Match));
+        let dir = testkit::TempDir::new("bead-file-retires-draft");
+        let body = dir.path().join("a.md");
+        std::fs::write(&body, first).unwrap();
+        let args = [
+            "--drafted-by",
+            "sp-req",
+            "--body-file",
+            &body.to_string_lossy(),
+        ];
+
+        let d = install(vec![
+            ("content show sp-req", 0, unfiled),
+            ("content create", 0, "sp-new\n"),
+        ]);
+        assert_eq!(file_titled(dir.path(), "A", "", Some("1"), &args), 2);
+        assert!(said().contains("draft 2"), "{}", said());
+        assert!(sent(&d).iter().all(|a| a[1] != "create"));
+
+        let d = install(vec![
+            ("content show sp-req", 0, filed),
+            ("content create", 0, "sp-new\n"),
+        ]);
+        assert_eq!(
+            file_titled(dir.path(), "A", "", Some("1"), &args),
+            0,
+            "{}",
+            said()
+        );
+        assert!(
+            created_body(&d).contains("\nRetires: the alarm; replaced by sp-two"),
+            "{}",
+            created_body(&d)
+        );
+        assert!(
+            sent(&d).contains(&argv(&[
+                "content", "dep", "add", "sp-new", "sp-two", "--type", "blocks"
+            ])),
+            "{:?}",
+            sent(&d)
+        );
     }
 
     #[test_id(tckgc8k)]
