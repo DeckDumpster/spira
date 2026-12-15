@@ -539,9 +539,13 @@ fn ensure_install_env(
         }
     };
     let out = init::default_out(env)?;
-    if let init::Outcome::Written(p) =
-        init::ensure_from_cli(Some(out.clone()), answers, &Default::default(), &conf_d)?
-    {
+    if let init::Outcome::Written(p) = init::ensure_from_cli(
+        init::Profile::Home,
+        Some(out.clone()),
+        answers,
+        &Default::default(),
+        &conf_d,
+    )? {
         println!("release: wrote {} from the operator's answers", p.display());
     }
     if env.get("SPIRA_TOML").is_none_or(|t| t.is_empty()) {

@@ -942,7 +942,13 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
                 return ExitCode::from(2);
             }
         };
-        match spira_config::init::ensure_from_cli(None, None, &Default::default(), &conf_d) {
+        match spira_config::init::ensure_from_cli(
+            spira_config::init::Profile::Home,
+            None,
+            None,
+            &Default::default(),
+            &conf_d,
+        ) {
             Ok(spira_config::init::Outcome::Existing(p)) => {
                 skip(&format!("config exists at {}", p.display()))
             }
