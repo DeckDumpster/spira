@@ -139,6 +139,7 @@ struct Rule {
     held: u64,
     runbook: String,
     summary: String,
+    detail: Option<String>,
     labels: Labels,
     fires_on_no_data: bool,
     fires_on_error: bool,
@@ -193,6 +194,11 @@ fn read_rule(uid: &str, rule: &serde_yaml::Value) -> Rule {
         fires_on_no_data,
         fires_on_error: rule["execErrState"].as_str().expect(uid) != "OK",
         query: step("A")["expr"].as_str().expect(uid).to_string(),
+        detail: data
+            .iter()
+            .find(|d| d["refId"].as_str() == Some("B"))
+            .and_then(|d| d["model"]["expr"].as_str())
+            .map(str::to_string),
         above: evaluator["params"][0].as_f64().expect(uid),
         held: held_for(uid, rule["for"].as_str().expect(uid)),
         runbook: rule["annotations"]["runbook"]
@@ -408,6 +414,50 @@ impl Set<'_> {
                     .fold(self.drill.rules[uid].summary.clone(), |text, (k, v)| {
                         text.replace(&format!("{{{{ $labels.{k} }}}}"), v)
                     })
+            })
+            .collect()
+    }
+
+    /// The summary of each firing label set, rendered the way Grafana does: `$labels` from the
+    /// alert's own, `$values.A.Value` from query A, `$values.B.Labels` from the newest series of
+    /// query B that carries the alert's labels, and `toTime` as a UTC time.
+    fn detailed_summaries(&self, uid: &str) -> Vec<String> {
+        let rule = &self.drill.rules[uid];
+        let detail = rule.detail.as_deref().expect("a rule with a query B");
+        let deadlines = self.drill.query(&rule.query, self.at);
+        let details = self.drill.query(detail, self.at);
+        let utc = |epoch: &str| {
+            let at = tsd::iso_utc(epoch.parse::<f64>().unwrap() as u64);
+            format!("{} +0000 UTC", at.replace('T', " ").trim_end_matches('Z'))
+        };
+        self.fired(uid)
+            .into_iter()
+            .map(|(labels, _)| {
+                let mut text = rule.summary.clone();
+                let value = deadlines
+                    .iter()
+                    .find(|(l, _)| *l == labels)
+                    .map(|(_, v)| v.to_string())
+                    .expect("query A answers the firing label set");
+                text = text.replace("{{ $values.A.Value | toTime }}", &utc(&value));
+                text = text.replace(
+                    "{{ $labels.opened_at | toTime }}",
+                    &utc(&labels["opened_at"]),
+                );
+                let matching: Vec<&Labels> = details
+                    .iter()
+                    .map(|(l, _)| l)
+                    .filter(|l| labels.iter().all(|(k, v)| l.get(k) == Some(v)))
+                    .collect();
+                assert_eq!(matching.len(), 1, "{uid}: one detail for {labels:?}");
+                for (k, v) in matching[0] {
+                    text = text.replace(&format!("{{{{ $values.B.Labels.{k} }}}}"), v);
+                }
+                for (k, v) in &labels {
+                    text = text.replace(&format!("{{{{ $labels.{k} }}}}"), v);
+                }
+                assert!(!text.contains("{{"), "{uid}: unrendered: {text}");
+                text
             })
             .collect()
     }

@@ -102,6 +102,7 @@ fn metrics_pass(
             Ok(series) => crate::slow::hold_gauges(series),
             Err(e) => eprintln!("spira-lc serve: store file gauges: {e}"),
         }
+        crate::store_gauges::hold_owed_overdue(store, SystemTime::now());
         match store.open_attempts() {
             Ok(open) => {
                 let states: Vec<_> = open.iter().map(|a| a.row.state).collect();

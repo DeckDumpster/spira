@@ -1,0 +1,4 @@
+samples = [
+    { series = 'spira_owed_duty_overdue_deadline_seconds{id="du-drill",owner="drill",opened_at="1797000000"}', value = 1797600000, age = 60 },
+    { series = 'spira_owed_duty_overdue_detail{id="du-drill",owner="drill",opened_at="1797000000",text="drill duty",condition="items-landed=sp-a",waited_on="sp-a=WORKING"}', value = 1, age = 60 },
+]

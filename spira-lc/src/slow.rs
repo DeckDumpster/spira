@@ -770,6 +770,12 @@ pub fn hold_gauges(series: Vec<spira_otel::metrics::Series>) {
     hold_in(held_map(), series);
 }
 
+/// What the next push would send is what the next hold names: a test starts each from nothing.
+#[cfg(test)]
+pub fn forget_held() {
+    held_map().lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
 #[cfg(test)]
 pub fn held() -> Vec<spira_otel::metrics::Series> {
     held_map()

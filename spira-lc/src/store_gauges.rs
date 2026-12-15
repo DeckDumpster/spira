@@ -11,6 +11,102 @@ pub const ATTEMPTS_OPEN_GAUGE: &str = "spira_attempts_open";
 pub const ATTEMPT_STALE_REFUSED: &str = "spira_attempt_stale_refused_total";
 pub const FAMILY_BYTES_GAUGE: &str = "spira_state_store_family_bytes";
 
+pub const OWED_OVERDUE_GAUGE: &str = "spira_owed_duty_overdue_deadline_seconds";
+pub const OWED_OVERDUE_DETAIL_GAUGE: &str = "spira_owed_duty_overdue_detail";
+
+/// One series per open owed duty past its deadline: its deadline, under the labels that never
+/// change; and, beside it, what the alert's summary shows, which does.
+pub fn owed_overdue_series(
+    owed: &[crate::control::store::DutyRecord],
+    waited_on: impl Fn(&lifecycle::duty::DutyRow) -> String,
+    at: SystemTime,
+) -> Vec<Series> {
+    let mut out = Vec::new();
+    for d in owed {
+        let row = &d.row;
+        let identity = vec![
+            ("id".to_string(), row.duty_id.clone()),
+            ("owner".to_string(), row.owner.clone()),
+            ("opened_at".to_string(), d.opened_at.to_string()),
+        ];
+        out.push(Series {
+            name: OWED_OVERDUE_GAUGE.into(),
+            value: row.deadline as f64,
+            labels: identity.clone(),
+            at,
+        });
+        let mut detail = identity;
+        detail.extend([
+            ("text".to_string(), row.text.clone()),
+            (
+                "condition".to_string(),
+                row.condition
+                    .as_ref()
+                    .map_or_else(|| "none".into(), |c| c.spec()),
+            ),
+            ("waited_on".to_string(), waited_on(row)),
+        ]);
+        out.push(Series {
+            name: OWED_OVERDUE_DETAIL_GAUGE.into(),
+            value: 1.0,
+            labels: detail,
+            at,
+        });
+    }
+    out
+}
+
+/// What a duty's condition waits on, as it stands: each awaited item and its state, or the ask's
+/// state. A condition on a fact the store does not hold reads "not tracked".
+pub fn waited_on(
+    row: &lifecycle::duty::DutyRow,
+    item_state: impl Fn(&str) -> String,
+    ask_state: impl Fn(&str) -> String,
+) -> String {
+    let Some(c) = &row.condition else {
+        return "nothing".into();
+    };
+    let items = |ids: Vec<&str>| {
+        ids.into_iter()
+            .map(|i| format!("{i}={}", item_state(i)))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    match (c.name.as_str(), c.arg.as_deref(), row.item.as_deref()) {
+        ("items-landed", Some(list), _) => items(list.split(',').collect()),
+        ("item-state" | "item-live", _, Some(i)) => items(vec![i]),
+        ("ask-answered", Some(ask), _) => format!("{ask}={}", ask_state(ask)),
+        _ => "not tracked".into(),
+    }
+}
+
+/// Holds the owed-duty gauges for the next push: what the store holds of each open owed duty past
+/// its deadline at `now`. A duty no longer open is no longer held, so its series stops.
+pub fn hold_owed_overdue<B: Backend>(store: &crate::control::store::Store<B>, now: SystemTime) {
+    let secs = now
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let owed = match store.owed_overdue(secs) {
+        Ok(o) => o,
+        Err(e) => return eprintln!("spira-lc serve: owed duty gauges: {e}"),
+    };
+    let said = |found: state_store::Result<Option<&'static str>>| match found {
+        Ok(Some(state)) => state.to_string(),
+        Ok(None) => "unknown".into(),
+        Err(_) => "unreadable".into(),
+    };
+    let item = |id: &str| {
+        said(
+            store
+                .record(id)
+                .map(|r| r.map(|r| r.value.row.state.as_str())),
+        )
+    };
+    let ask = |id: &str| said(store.ask(id).map(|a| a.map(|a| a.row.state.as_str())));
+    let series = owed_overdue_series(&owed, |row| waited_on(row, item, ask), now);
+    crate::slow::hold_gauges(series);
+}
+
 /// The main file's size and free bytes, as last read.
 #[derive(Default)]
 pub struct MainBytes {
@@ -94,6 +190,30 @@ pub fn attempt_series(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_id(tscfs5b)]
+    #[test]
+    fn a_duty_waiting_on_listed_items_shows_each_one_and_its_state() {
+        use lifecycle::duty::{Condition, DutyRow};
+        let waits = |when: &str, item: Option<&str>| {
+            let c = Condition::parse(when, item).unwrap();
+            DutyRow::open("du-1", "o", item.map(String::from), Some(c), 1, "t")
+        };
+        let state = |i: &str| if i == "sp-a" { "WORKING" } else { "LANDED" }.to_string();
+        let ask = |a: &str| format!("{a}-state");
+        assert_eq!(
+            waited_on(&waits("items-landed=sp-a,sp-b", None), state, ask),
+            "sp-a=WORKING,sp-b=LANDED"
+        );
+        assert_eq!(
+            waited_on(&waits("ask-answered=sp-q", None), state, ask),
+            "sp-q=sp-q-state"
+        );
+        assert_eq!(
+            waited_on(&waits("fleet-idle", None), state, ask),
+            "not tracked"
+        );
+    }
     use state_store::{MemBackend, Rev, Write};
     use std::time::Duration;
 

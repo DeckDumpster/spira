@@ -894,6 +894,95 @@ fn an_ask_sent_again_posts_him_nothing_and_a_post_that_fails_leaves_nothing_open
     assert_eq!(r.json(&["show-duty", &third])["pending"], Value::Null);
 }
 
+fn overdue_gauge(r: &Rig, now: i64) -> Vec<spira_otel::metrics::Series> {
+    let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(now as u64);
+    crate::slow::forget_held();
+    crate::store_gauges::hold_owed_overdue(&r.s, at);
+    crate::slow::held()
+}
+
+fn deadline_series(all: &[spira_otel::metrics::Series]) -> Vec<&spira_otel::metrics::Series> {
+    all.iter()
+        .filter(|s| s.name == crate::store_gauges::OWED_OVERDUE_GAUGE)
+        .collect()
+}
+
+#[test_id(tm55d05)]
+#[test]
+fn an_owed_duty_past_its_deadline_is_pushed_under_its_id_owner_and_opened_at_alone() {
+    let r = Rig::new();
+    let id = r.add("concierge", None, "2000", "re-cut stage 2");
+    r.json(&["change-duty", &id, "--owed-to", "operator"]);
+    let stored = r.s.duty(&id).unwrap().unwrap();
+    let all = overdue_gauge(&r, AT);
+    let gauge = deadline_series(&all);
+    assert_eq!(gauge.len(), 1);
+    let mut labels = gauge[0].labels.clone();
+    labels.sort();
+    assert_eq!(
+        labels,
+        [
+            ("id".to_string(), id.clone()),
+            ("opened_at".to_string(), stored.opened_at.to_string()),
+            ("owner".to_string(), "concierge".to_string()),
+        ]
+    );
+    assert_eq!(gauge[0].value, 2000.0);
+}
+
+#[test_id(t50xiwe)]
+#[test]
+fn a_duty_keeps_one_label_set_while_its_text_condition_and_waited_on_state_change() {
+    let r = Rig::new();
+    let id = r.add("concierge", None, "2000", "first words");
+    r.json(&["change-duty", &id, "--owed-to", "operator"]);
+    let before = overdue_gauge(&r, AT);
+    r.force(&id, |row| {
+        row.text = "other words".into();
+        row.condition = Some(lifecycle::duty::Condition::parse("items-landed=sp-a", None).unwrap());
+        row.state = DutyState::Due;
+    });
+    let after = overdue_gauge(&r, AT);
+    assert_eq!(
+        deadline_series(&before)[0].labels,
+        deadline_series(&after)[0].labels
+    );
+    let detail = |all: &[spira_otel::metrics::Series]| {
+        all.iter()
+            .find(|s| s.name == crate::store_gauges::OWED_OVERDUE_DETAIL_GAUGE)
+            .unwrap()
+            .labels
+            .clone()
+    };
+    assert_ne!(
+        detail(&before),
+        detail(&after),
+        "the detail follows what changed"
+    );
+}
+
+#[test_id(tq4n5f6)]
+#[test]
+fn only_an_open_owed_duty_past_its_deadline_is_pushed() {
+    let r = Rig::new();
+    r.add("concierge", None, "2000", "not owed");
+    let ahead = r.add(
+        "concierge",
+        None,
+        &(AT + 600).to_string(),
+        "owed, not yet due",
+    );
+    r.json(&["change-duty", &ahead, "--owed-to", "operator"]);
+    assert!(overdue_gauge(&r, AT).is_empty(), "unowed and not yet due");
+    assert_eq!(deadline_series(&overdue_gauge(&r, AT + 600)).len(), 1);
+
+    let done = r.add("concierge", None, "2000", "owed, then done");
+    r.json(&["change-duty", &done, "--owed-to", "operator"]);
+    assert_eq!(deadline_series(&overdue_gauge(&r, AT)).len(), 1);
+    r.json(&["close-duty", &done, "--exit", "done", "--text", "did"]);
+    assert!(overdue_gauge(&r, AT).is_empty());
+}
+
 #[test_id(tdn0001)]
 #[test]
 fn a_done_on_the_duty_a_design_approval_opens_records_a_request_and_leaves_it_open() {
