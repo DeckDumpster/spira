@@ -41,6 +41,8 @@ pub const HELP: &str = "duty: what an agent owes, a row in the lifecycle store.
       --when is one of item-state=<STATE> and item-live (both need --item), round-finished=<repo>,
       fleet-idle, release-active=<release>, items-landed=<id,id,...> (DUE once every one is LANDED)
       and ask-answered=<ask-id> (DUE once that ask is closed ANSWERED); the last two take no --item.
+      item-live is DUE once the active release's history names the item; where spira.home_repo_ships_release
+      is false, once the item is LANDED.
   duty list [--owner <role>] [--item <id>] [--state <STATE>] [--overdue] [--limit N] [--after <cursor>] [--json]
   duty list --owed [--owner <role>] [--item <id>] [--json]
       Every open duty owed to the operator, oldest first: id, owner, deadline, age, overdue, the

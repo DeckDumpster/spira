@@ -433,6 +433,14 @@ swap puts the previous state back and prints `activating <sha> failed, rolled ba
 
 Then file one bead (see [operating](operating.md)) and watch it move through its states in the cockpit.
 
+### A Home repository that ships no Spira runtime
+
+To keep a Home repository's landing and publication while managing the runtime apart, register the
+repository under the name `spira` (its own row in the repository map, mode `queue.local`) and set
+`spira.home_repo_ships_release` to `false` with `spira-config set`. Landings then build and activate no release; upgrade the
+runtime with `release import <tarball>`, `release verify <sha>` and `release activate <sha>` on a published
+artifact, never with `deploy.sh`. A failed verify or activation leaves the prior release active.
+
 ## Upgrading
 
 An upgrade is a new release made current. The steps are the same whether a person or the harness takes

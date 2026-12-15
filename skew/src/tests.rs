@@ -289,7 +289,12 @@ impl World for Fake {
         if self.unreadable_env.borrow().iter().any(|u| u == k) {
             return Err(format!("cannot read {k}"));
         }
-        Ok(self.env.borrow().get(k).cloned())
+        Ok(self
+            .env
+            .borrow()
+            .get(k)
+            .cloned()
+            .or_else(|| (k == crate::SHIPS_RELEASE_KEY).then(|| "1".to_string())))
     }
     fn is_symlink(&self, p: &Path) -> bool {
         self.symlinks.borrow().contains_key(p)
@@ -1823,4 +1828,92 @@ fn check_cannot_check_when_gh_cannot_list_the_forge_releases_and_says_why() {
         said.contains("HTTP 401: bad credentials") && said.contains("gh credential"),
         "{said}"
     );
+}
+
+// ====================================== a Home repository that ships no release
+
+fn unshipped_home() -> Fake {
+    let f = Fake::default();
+    *f.release_verify_ok.borrow_mut() = true;
+    f.set_env(crate::SHIPS_RELEASE_KEY, "0");
+    f.set_env("SPIRA_RELEASES", "releases");
+    f.symlinks
+        .borrow_mut()
+        .insert(PathBuf::from("releases/current"), "rel-1".into());
+    f.files.borrow_mut().insert(
+        PathBuf::from("releases/rel-1/MANIFEST"),
+        format!("commit {}\n", "a".repeat(40)),
+    );
+    *f.home_repo.borrow_mut() = "home".into();
+    f.repo_roots
+        .borrow_mut()
+        .insert("home".into(), PathBuf::from("repo"));
+    f.git_repos.borrow_mut().push(PathBuf::from("repo"));
+    f.landrefs
+        .borrow_mut()
+        .insert("home".into(), "local/main".into());
+    f.landrefs
+        .borrow_mut()
+        .insert("repo".into(), "local/main".into());
+    f
+}
+
+#[test_id(tjrw9r5)]
+#[test]
+fn a_queue_local_release_is_not_compared_with_a_home_repository_that_ships_none() {
+    for ancestor in [false, true] {
+        let f = unshipped_home();
+        f.repo_lands
+            .borrow_mut()
+            .insert("home".into(), "queue.local".into());
+        f.rev_parse
+            .borrow_mut()
+            .insert("repo|local/main".into(), "tip123".into());
+        if ancestor {
+            f.ancestors
+                .borrow_mut()
+                .push(("a".repeat(40), "tip123".into()));
+        }
+        assert_eq!(check(&f, true), EXIT_OK, "{}", f.stdout_joined());
+        assert!(f.mail_calls.borrow().is_empty());
+        assert_eq!(refresh(&f, None, false), 0, "{}", f.stdout_joined());
+        assert!(f.mail_calls.borrow().is_empty());
+    }
+}
+
+#[test_id(tjrw9r6)]
+#[test]
+fn a_queue_local_release_failing_verify_is_still_tampered_when_the_home_repository_ships_none() {
+    let f = unshipped_home();
+    f.repo_lands
+        .borrow_mut()
+        .insert("home".into(), "queue.local".into());
+    *f.release_verify_ok.borrow_mut() = false;
+    *f.release_verify_out.borrow_mut() = "hash mismatch".into();
+    assert_eq!(check(&f, true), EXIT_FINDING);
+    assert!(f.stdout_joined().contains("LOCAL-TAMPERED"));
+    assert!(!f.mail_calls.borrow().is_empty());
+}
+
+#[test_id(tjrw9r7)]
+#[test]
+fn a_home_checkout_behind_its_landing_ref_is_brought_to_it_with_no_release_when_it_ships_none() {
+    let f = unshipped_home();
+    f.landrefs
+        .borrow_mut()
+        .insert("repo".into(), "origin/main".into());
+    f.rev_list_counts
+        .borrow_mut()
+        .insert("repo|HEAD..origin/main".into(), 2);
+    f.current_branches
+        .borrow_mut()
+        .insert("repo".into(), "main".into());
+    *f.release_bva_ok.borrow_mut() = true;
+    assert_eq!(refresh(&f, Some("repo"), false), 0);
+    let out = f.stdout_joined();
+    assert!(
+        out.contains("refreshed to origin/main (2 commit(s))"),
+        "{out}"
+    );
+    assert!(!out.contains("new release"), "{out}");
 }

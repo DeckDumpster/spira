@@ -59,8 +59,9 @@ pub fn snapshot(w: &dyn World, cfg: &Config) -> Snapshot {
         w.landref(&repo)
     };
     let tip = base.as_ref().and_then(|b| w.rev_parse(&repo, b, false));
+    let head = w.rev_parse(&repo, "HEAD", false);
     let behind = match (&manifest_commit, &tip) {
-        (Some(m), Some(t)) if m != t && w.is_ancestor(&repo, m, t) => {
+        (Some(m), Some(t)) if cfg.ships_release && m != t && w.is_ancestor(&repo, m, t) => {
             w.rev_list_count(&repo, &format!("{m}..{t}"))
         }
         _ => None,
@@ -117,6 +118,7 @@ pub fn snapshot(w: &dyn World, cfg: &Config) -> Snapshot {
         stamps: BTreeMap::new(),
         behind,
         tag_commits,
+        head,
     }
 }
 

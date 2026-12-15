@@ -1091,6 +1091,9 @@ impl Lib for RealLib {
             publish_no_run_secs: unregistered_is_none(spira_config::process::cfg_parse::<u64>(
                 "SPIRA_PUBLISH_NO_RUN_SECS",
             ))?,
+            home_ships_release: unregistered_is_none(
+                spira_config::process::home_repo_ships_release(),
+            )?,
             gate_timeout: unregistered_is_none(spira_config::process::cfg_parse::<u64>(
                 "SPIRA_GATE_TIMEOUT",
             ))?,

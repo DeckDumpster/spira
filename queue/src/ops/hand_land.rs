@@ -363,6 +363,9 @@ pub fn hand_land(w: &World, a: &Args) -> i32 {
     let Ok(c) = resolve(w, label, a.repo) else {
         return FAIL;
     };
+    if super::land::refuses_unregistered_ships_key(w, label, &c) {
+        return FAIL;
+    }
     let Ok(path) = repo_path(w, label, &c) else {
         return FAIL;
     };

@@ -14,6 +14,7 @@ struct Fixture {
     dir: TempDir,
     repo: PathBuf,
     release: String,
+    ships: bool,
 }
 
 impl Fixture {
@@ -35,7 +36,12 @@ impl Fixture {
         std::os::unix::fs::symlink(releases.join(&release), releases.join("current")).unwrap();
         spira_config::process::fixture_repo_map(dir.path(), &["spira"]);
         dir.mkdir("run");
-        Fixture { dir, repo, release }
+        Fixture {
+            dir,
+            repo,
+            release,
+            ships: true,
+        }
     }
 
     /// A commit made at `committed` that local/main moves to at `landed`.
@@ -63,6 +69,7 @@ impl Fixture {
                 "SPIRA_REPO_MAP" => path("fixture.repos"),
                 "SPIRA_RELEASES" => path("releases"),
                 "SPIRA_MAIN_HEALTH_ACTIVATION_GRACE_SECS" => GRACE.to_string(),
+                "SPIRA_HOME_REPO_SHIPS_RELEASE" => self.ships.to_string(),
                 "SPIRA_RECONCILER_GRACE_SECS"
                 | "SPIRA_MAIN_HEALTH_FENCE_DEADLINE_SECS"
                 | "SPIRA_HOLD_DIAGNOSIS_DEADLINE_SECS" => "30".into(),
@@ -145,4 +152,33 @@ fn the_read_reports_when_main_began_leading_the_release_and_0_once_they_are_equa
     assert_eq!(f.health_at(LANDED + GRACE + 1).ahead_since, Some(LANDED));
     std::fs::remove_dir_all(f.repo.join(".git/logs")).unwrap();
     assert_eq!(f.health_at(LANDED + 60).ahead_since, None);
+}
+
+fn a_release_lag_is_read_nowhere(f: &Fixture, now: u64) {
+    let health = f.health_at(now);
+    assert_eq!(health.ahead_since, Some(0));
+    for c in &health.checks {
+        match &c.raw {
+            RawStatus::Deliberate { reason } => {
+                assert!(!reason.contains("pending activation"), "{reason}")
+            }
+            RawStatus::Gap { desired, .. } => {
+                assert!(
+                    !desired.contains("the active release contains"),
+                    "{desired}"
+                )
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test_id(tjrwh01)]
+#[test]
+fn a_home_repository_that_ships_no_release_is_judged_whatever_the_active_release_holds() {
+    let mut f = Fixture::new();
+    f.ships = false;
+    f.land(COMMITTED + 100, LANDED);
+    a_release_lag_is_read_nowhere(&f, LANDED + GRACE + 1);
+    a_release_lag_is_read_nowhere(&f, LANDED + 60);
 }

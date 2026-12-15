@@ -131,6 +131,7 @@ pub struct Config {
     pub hold_diagnosis_deadline_secs: u64,
     /// Whether the earlier message may stand in for a diagnosis verdict that did not come.
     pub hold_diagnosis_fallback: bool,
+    pub home_repo_ships_release: bool,
     pub warden_label: String,
     pub scope_label: String,
     /// Reads with an in-process form; `None` launches the programs `seams` names.
@@ -244,6 +245,7 @@ impl Config {
         "SPIRA_NO_PROGRESS_BREAKER_WINDOW_MINUTES",
         "SPIRA_HOLD_DIAGNOSIS_DEADLINE_SECS",
         "SPIRA_HOLD_DIAGNOSIS_FALLBACK",
+        "SPIRA_HOME_REPO_SHIPS_RELEASE",
         "SPIRA_WARDEN_LABEL",
         "SPIRA_SCOPE_LABEL",
     ];
@@ -330,6 +332,9 @@ impl Config {
             breaker,
             hold_diagnosis_deadline_secs: parsed::<u64>(get, "SPIRA_HOLD_DIAGNOSIS_DEADLINE_SECS")?,
             hold_diagnosis_fallback: get("SPIRA_HOLD_DIAGNOSIS_FALLBACK")?.trim() != "0",
+            home_repo_ships_release: spira_config::process::ships_release_of(&get(
+                "SPIRA_HOME_REPO_SHIPS_RELEASE",
+            )?)?,
             warden_label: get("SPIRA_WARDEN_LABEL")?,
             scope_label: get("SPIRA_SCOPE_LABEL")?,
             host: None,
@@ -1001,6 +1006,10 @@ fn lint_awaiting_activation(
     sha: &str,
     ahead_since: &mut Option<u64>,
 ) -> Option<RawStatus> {
+    if !cfg.home_repo_ships_release {
+        *ahead_since = Some(0);
+        return None;
+    }
     let git = &cfg.seams.git;
     let release = cfg.commit_of(Path::new(repo), &active_release(cfg));
     let release = release.as_str();

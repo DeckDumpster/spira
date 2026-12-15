@@ -47,6 +47,7 @@ The hold sweep decides in `deciders/hold-sweep`; this crate carries only what it
 ## How it fails
 
 - While `local/main` is ahead of the active release, lint is not judged: it reads pending until `SPIRA_MAIN_HEALTH_ACTIVATION_GRACE_SECS` after the ref first moved onto a commit the release lacks (its reflog), then a gap. With no reflog entry to date that move, the row is unknown.
+- With `spira.home_repo_ships_release` `false` the row never reads "pending activation" or the activation gap: lint is judged on `local/main` and the ahead-of-release time is 0, so `spira-activation-lagging` and `spira-main-health-unanswered` do not page for it.
 - A config key that does not resolve: `Config::from_process` returns the error and the task refuses.
 - An input an observer cannot read yields an unknown reading for that row, which hands off after grace like a gap.
 - A remedy step that fails or times out is logged; the next pass sees the gap persist and the engine backs the row off.

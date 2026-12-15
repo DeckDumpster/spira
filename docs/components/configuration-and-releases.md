@@ -53,6 +53,8 @@ A few terms recur across the six crates.
 
 ## Main flow: changing the running harness
 
+Where `spira.home_repo_ships_release` is `false`, a landing in the Home repository starts none of these steps: the runtime in force changes only by `release import`, `release verify` and `release activate`.
+
 1. **Build and verify.** `release build` records the release as `cut`; `release verify` checks the tree
    against its `MANIFEST`, checks the templates' programs exist, and runs the release's own pre-activation
    script. Passing records `accepted`.
