@@ -699,11 +699,12 @@ mod check_containers {
 
     impl Pass {
         /// The check's container, once the daemon reports it starting. It is known by the ID
-        /// the pass records for it, so it need not still exist when the report is read. The cap
-        /// only bounds a pass that neither starts its check nor ends.
+        /// the pass records for it, so it need not still exist when the report is read. A pass
+        /// that ends is reported, so the cap only bounds one that neither starts its check nor
+        /// ends; two waits of it stay inside the 360 s the runner gives a test.
         fn started(&self, home: &Home) -> String {
             loop {
-                match self.said.recv_timeout(std::time::Duration::from_secs(60)) {
+                match self.said.recv_timeout(std::time::Duration::from_secs(100)) {
                     Ok(Said::Started(id)) => {
                         let recorded = recorded_containers(&home.dir);
                         if recorded.iter().any(|(_, check)| *check == id) {
