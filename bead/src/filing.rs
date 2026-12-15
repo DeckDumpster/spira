@@ -848,6 +848,26 @@ fn awaiting(ids: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// Refuses a hand-written `awaits-landed:` label on any write: only the body-judging path sets it.
+pub fn awaiting_label_refusal(args: &[String]) -> Option<Refusal> {
+    let prefix = crate::retires::AWAITS_LANDED_PREFIX;
+    let named = value(
+        args,
+        &["--labels", "--label", "-l", "--add-label", "--remove-label"],
+    )
+    .iter()
+    .flat_map(|v| v.split(','))
+    .any(|l| l.trim().starts_with(prefix))
+        || matches!(args, [l, verb, _, label, ..]
+            if l == "label" && matches!(verb.as_str(), "add" | "remove" | "rm") && label.starts_with(prefix));
+    named.then(|| {
+        refuse(
+            REFUSED,
+            format!("bead: refusing: an `{prefix}<id>` label holds an item for the replacement its `Retires:` line names, and only a body that names one sets it; amend the body (and `bead.sh dep add` the edge) to change what the item waits on"),
+        )
+    })
+}
+
 /// A create's `-l` list with `add` joined to it.
 fn with_labels(args: &mut Vec<String>, add: &[String]) {
     if add.is_empty() {

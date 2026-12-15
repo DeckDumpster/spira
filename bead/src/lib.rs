@@ -1095,8 +1095,8 @@ pub fn parse_show_row(json: &str) -> Option<ShowRow> {
             .and_then(|d| d.as_array())
             .into_iter()
             .flatten()
-            .filter(|d| d["type"] == "blocks" || d["dependency_type"] == "blocks")
-            .filter_map(|d| d["depends_on_id"].as_str().or(d["id"].as_str()))
+            .filter(|d| d["type"] == "blocks")
+            .filter_map(|d| d["depends_on_id"].as_str())
             .map(str::to_string)
             .collect(),
     })
@@ -3374,6 +3374,17 @@ mod tests {
         let repos = repos_by_name("custrepo-one | /tmp/one | push | origin/main | | true | plan\n");
         assert_eq!(repos_section(&repos), "  custrepo-one\n");
         assert_eq!(repos_section(&BTreeMap::new()), "  (no repository map)\n");
+    }
+
+    #[test_id(t7aiuin)]
+    #[test]
+    fn a_shown_item_waits_on_the_targets_of_its_blocks_edges_only() {
+        let shown = r#"[{"id":"sp-x","dependencies":[{"depends_on_id":"sp-a","type":"blocks"},{"depends_on_id":"sp-b","type":"relates-to"}]}]"#;
+        assert_eq!(parse_show_row(shown).unwrap().blocks, vec!["sp-a"]);
+        assert!(parse_show_row(r#"{"id":"sp-x"}"#)
+            .unwrap()
+            .blocks
+            .is_empty());
     }
 
     #[test_id(t23ego9)]

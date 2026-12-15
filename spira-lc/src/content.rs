@@ -239,6 +239,13 @@ pub fn guard(
         registry: g.registry,
     };
     blocks_edge(args, g)?;
+    if let Some(r) = bead::filing::awaiting_label_refusal(args) {
+        return Err(Answer {
+            code: bead::guard::REFUSED,
+            stderr: r.text,
+            ..Default::default()
+        });
+    }
     own_parent_wait(args, g);
     let mut log = match bead::guard::write(args, body.as_deref(), &ctx) {
         Ok(bead::guard::Admit {
@@ -1694,7 +1701,7 @@ mod tests {
 
     fn shown(labels: &[&str], blocks: &[&str]) -> bead::ShowRow {
         bead::ShowRow {
-            title: "T".into(),
+            title: "Delete the alarm".into(),
             labels: labels.iter().map(|l| l.to_string()).collect(),
             status: "open".into(),
             issue_type: "task".into(),
@@ -1801,6 +1808,72 @@ mod tests {
             ]
         );
         assert!(update("sp-a", "Retires: none").0.is_ok());
+    }
+
+    #[test_id(ttsr033)]
+    #[test]
+    fn an_append_and_an_accepted_live_amendment_are_judged_as_the_whole_body_they_make() {
+        let seen = |id: &str| (id == "sp-a").then(|| shown(&["builder-lane", "repo:spira"], &[]));
+        let old = builder_body("Add the report.");
+        let joined =
+            bead::appended_body(&old, "Also delete the slow-query detector.", "2026-12-14");
+        let judged =
+            |args: &[&str]| filing_guard_seeing(&v(args), Some(&joined), &caller(&[]), &seen).0;
+        let (code, text) = judged(&["update", "sp-a", "--body-file", "-"]).expect_err("append");
+        assert_eq!(code, bead::guard::REFUSED);
+        assert!(text.contains("Retires: none"), "{text}");
+        let live = judged(&[
+            "update",
+            "sp-a",
+            "--body-file",
+            "-",
+            bead::claimdesc::FORCE_FLAG,
+            "bead.sh amend",
+        ]);
+        assert!(live.expect_err("live").1.contains("Retires: none"));
+        let ok = bead::appended_body(&old, "Retires: none", "2026-12-14");
+        let allowed = filing_guard_seeing(
+            &v(&["update", "sp-a", "--body-file", "-"]),
+            Some(&ok),
+            &caller(&[]),
+            &seen,
+        )
+        .0;
+        assert_eq!(allowed, Ok(()));
+    }
+
+    #[test_id(t3lj0e1)]
+    #[test]
+    fn an_awaits_landed_label_is_set_only_by_a_body_that_names_a_replacement() {
+        let seen = |_: &str| {
+            Some(shown(
+                &["builder-lane", "repo:spira", "awaits-landed:sp-r"],
+                &["sp-r"],
+            ))
+        };
+        for args in [
+            &["label", "remove", "sp-a", "awaits-landed:sp-r"][..],
+            &["label", "add", "sp-a", "awaits-landed:sp-x"][..],
+            &["update", "sp-a", "--remove-label", "awaits-landed:sp-r"][..],
+            &["update", "sp-a", "--add-label", "awaits-landed:sp-x"][..],
+            &[
+                "create",
+                "T",
+                "--labels",
+                "builder-lane,repo:spira,awaits-landed:sp-x",
+                "--body-file",
+                "-",
+            ][..],
+        ] {
+            let body = args
+                .contains(&"--body-file")
+                .then(|| builder_body("Add it."));
+            let (code, text) = filing_guard_seeing(&v(args), body.as_deref(), &caller(&[]), &seen)
+                .0
+                .expect_err(&args.join(" "));
+            assert_eq!(code, bead::guard::REFUSED, "{args:?}");
+            assert!(text.contains("awaits-landed"), "{text}");
+        }
     }
 
     #[test_id(t3hfwau)]

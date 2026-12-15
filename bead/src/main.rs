@@ -766,15 +766,9 @@ fn row_or_retry(id: &str) -> Result<Option<bead::ShowRow>, i32> {
 
 /// The ids the shown item is blocked by.
 fn blocks_of(shown: &str) -> Vec<String> {
-    let v: serde_json::Value = serde_json::from_str(shown).unwrap_or_default();
-    let item = v.get(0).unwrap_or(&v);
-    item["dependencies"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|d| d["type"] == "blocks")
-        .filter_map(|d| d["depends_on_id"].as_str().map(str::to_string))
-        .collect()
+    bead::parse_show_row(shown)
+        .map(|r| r.blocks)
+        .unwrap_or_default()
 }
 
 /// The lifecycle row of `item`, `None` when it has none.
