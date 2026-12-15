@@ -1489,6 +1489,30 @@ fn a_publish_prs_failed_provision_is_counted_once_an_attempt_however_often_it_is
     assert_eq!(got, [one("other"), one("other"), one("other")].concat());
 }
 
+#[test_id(tpuuvzx)]
+#[test]
+fn a_provision_failure_on_a_rebuilt_head_is_counted_though_its_retries_start_again() {
+    let t = T::new(LandMode::Queue);
+    lc_batch(&t);
+    *t.forge.run.borrow_mut() = Some("77".into());
+    *t.forge.rerun_refused.borrow_mut() = true;
+    let fault = || {
+        t.forge
+            .status
+            .borrow_mut()
+            .push(Some("provision_fault\n".into()));
+        assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
+    };
+    let got = provision_failures(&t, || {
+        fault();
+        // What a moved-base rebuild leaves: a new head, no retries, the rest of the record.
+        let rebuilt = record(&t).replace("head=h1\n", "head=h2\n");
+        t.open_record(&rebuilt);
+        fault();
+    });
+    assert_eq!(got, [one("other"), one("other")].concat());
+}
+
 #[test_id(tptcgm6)]
 #[test]
 fn a_runner_loss_reruns_once_then_escalates_as_environment_and_ejects_nobody() {

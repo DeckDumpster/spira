@@ -1777,8 +1777,10 @@ fn count_batch_provision_failure(w: &World, c: &Ctx, b: &Batch, out: &str) {
     if first_line(out) != "provision_fault" {
         return;
     }
-    let attempt = b.kv.get("retries").unwrap_or("0").trim();
-    if b.kv.get(PROVISION_COUNTED) == Some(attempt) {
+    // The head too: a rebuild starts the retries again.
+    let retries = b.kv.get("retries").unwrap_or("0").trim();
+    let attempt = format!("{}/{retries}", b.head);
+    if b.kv.get(PROVISION_COUNTED) == Some(attempt.as_str()) {
         return;
     }
     count_provision_failure(w, b.name, out);
@@ -1787,7 +1789,7 @@ fn count_batch_provision_failure(w: &World, c: &Ctx, b: &Batch, out: &str) {
         c,
         b,
         &[PROVISION_COUNTED],
-        &[(PROVISION_COUNTED, attempt)],
+        &[(PROVISION_COUNTED, &attempt)],
     ) {
         w.err(format!(
             "verdict {}: cannot record that the provision failure was counted: {e}",
