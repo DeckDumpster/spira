@@ -11827,3 +11827,108 @@ fn a_binding_is_never_read_or_written_outside_its_directory() {
         assert!(crate::bind::save(&state, &b).is_err(), "{name:?}");
     }
 }
+
+fn world_over_an_installed_test_daemon(backend: &str) -> World {
+    let w = World::with_git_and_reg(
+        FakeGit::default(),
+        Registered {
+            container_backend: backend.into(),
+            ..Default::default()
+        },
+    );
+    let rel = w.cfg.releases.join(A);
+    file(&rel.join("systemd/spira-test-docker.service"), NEW_UNIT);
+    let m = Manifest {
+        commit: A.into(),
+        built: None,
+        repo: None,
+        entries: Manifest::scan(&rel).unwrap(),
+    };
+    fs::write(rel.join("MANIFEST"), m.render()).unwrap();
+    file(&w.cfg.unit_dir.join(TEST_DAEMON), OLD_UNIT);
+    w
+}
+
+const TEST_DAEMON: &str = "spira-test-docker-prod.service";
+
+fn activate_asking(
+    w: &World,
+    sc: &FakeSystemctl,
+    ensure: &dyn Fn(&Config, &str) -> Result<(), String>,
+) -> Result<activate::Switched, String> {
+    let (reads, nix) = (FakeReads::serving(), FakeNix::default());
+    let ctx = activate::Ctx {
+        unit_ensure: ensure,
+        ..ctx_with_nix(w, sc, &nix, &reads)
+    };
+    activate::activate(&ctx, A, None)
+}
+
+#[test_id(t92d741)]
+#[test]
+fn under_the_docker_backend_an_activation_neither_rerenders_nor_restarts_nor_retires_the_test_daemon_itself(
+) {
+    let w = world_over_an_installed_test_daemon("docker");
+    let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    let out = activate_asking(&w, &sc, &|_, _| Ok(())).unwrap();
+    assert_eq!(
+        fs::read_to_string(w.cfg.unit_dir.join(TEST_DAEMON)).unwrap(),
+        OLD_UNIT
+    );
+    assert!(
+        out.rewritten.is_empty() && out.retired.is_empty(),
+        "{out:?}"
+    );
+    assert!(sc.restarts.borrow().is_empty(), "{:?}", sc.restarts);
+}
+
+#[test_id(tn8e55k)]
+#[test]
+fn a_refused_test_daemon_check_rolls_the_activation_back_with_the_unit_still_installed() {
+    let w = world_over_an_installed_test_daemon("docker");
+    let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    let e = activate_asking(&w, &sc, &|_, _| {
+        Err("SPIRA_TEST_DOCKER_SOCKET is empty".into())
+    })
+    .unwrap_err();
+    assert!(
+        e.contains("SPIRA_TEST_DOCKER_SOCKET") && e.contains("rolled back"),
+        "{e}"
+    );
+    assert_eq!(
+        fs::read_to_string(w.cfg.unit_dir.join(TEST_DAEMON)).unwrap(),
+        OLD_UNIT
+    );
+    assert!(activate::current(&w.cfg).is_none_or(|c| c != A));
+}
+
+#[test_id(t1jdv1i)]
+#[test]
+fn under_podman_an_activation_still_rerenders_the_test_daemon() {
+    let w = world_over_an_installed_test_daemon("podman");
+    let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    let out = activate_asking(&w, &sc, &|_, _| Ok(())).unwrap();
+    assert_eq!(
+        fs::read_to_string(w.cfg.unit_dir.join(TEST_DAEMON)).unwrap(),
+        NEW_UNIT
+    );
+    assert!(out.rewritten.iter().any(|u| u == TEST_DAEMON), "{out:?}");
+}
+
+#[test_id(tcmwa6u)]
+#[test]
+fn only_the_podman_test_daemon_under_the_docker_backend_is_left_to_unit_ensure() {
+    let host = |b: &str| BTreeMap::from([("SPIRA_CONTAINER_BACKEND".to_string(), b.to_string())]);
+    assert!(units::left_to_unit_ensure(
+        "spira-test-docker.service",
+        &host("docker")
+    ));
+    assert!(!units::left_to_unit_ensure(
+        "spira-test-docker.service",
+        &host("podman")
+    ));
+    assert!(!units::left_to_unit_ensure(
+        "spira-tool.service",
+        &host("docker")
+    ));
+}

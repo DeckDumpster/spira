@@ -47,6 +47,7 @@ fn inputs(instance: &str) -> Inputs {
         dolt_data_set: true,
         dolt_durable_set: false,
         sccache_dav_addr_set: false,
+        docker_test: None,
         repo_is_git_checkout: true,
         lc_system_mode: false,
     }
@@ -65,6 +66,7 @@ fn rendered(instance: &str, manifest: &Manifest) -> Vec<(String, String, String)
         systemctl: &sc,
         suspended: &none,
         world_halted: false,
+        probe: &crate::test_daemon::Unprobed,
     };
     render_all(&ctx).unwrap()
 }
@@ -185,6 +187,7 @@ fn every_spira_unit_a_rendered_unit_depends_on_is_one_the_manifest_installs() {
         &build(&Inputs {
             dolt_durable_set: true,
             sccache_dav_addr_set: true,
+            docker_test: None,
             ..inputs("beta")
         }),
     );
@@ -251,6 +254,7 @@ fn an_optional_unit_is_declined_with_a_note_until_its_prerequisite_is_present() 
     let with = build(&Inputs {
         dolt_data_set: true,
         sccache_dav_addr_set: true,
+        docker_test: None,
         ..inputs("beta")
     });
     for u in ["dolt-beads.service", "sccache-dav.service"] {
@@ -367,6 +371,7 @@ fn ctx<'a>(
         systemctl: sc,
         suspended: none,
         world_halted: false,
+        probe: &crate::test_daemon::Unprobed,
     }
 }
 
@@ -721,6 +726,7 @@ fn shipped_unit_files_are_listed_enabled_periodic_limited_and_watchdogged_correc
                     dolt_data_set: dolt,
                     dolt_durable_set: dolt,
                     sccache_dav_addr_set: sccache,
+                    docker_test: None,
                     lc_system_mode: lc_system,
                     ..inputs("t")
                 });

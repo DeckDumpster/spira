@@ -284,6 +284,7 @@ pub fn phase_4_units(
     systemctl: &dyn Systemctl,
     suspended: &dyn Fn(&str) -> bool,
     world_halted: bool,
+    probe: &dyn crate::test_daemon::DaemonProbe,
     adapter: &str,
 ) -> Result<Phase4, String> {
     if let Some(line) = crate::adapter::aside("install", adapter)? {
@@ -297,6 +298,7 @@ pub fn phase_4_units(
         systemctl,
         suspended,
         world_halted,
+        probe,
     };
     Ok(Phase4::Installed(install_units::run(&ctx)))
 }

@@ -63,6 +63,7 @@ pub struct Registered {
     pub sccache_dav_addr: String,
     pub sccache_dav_root: String,
     pub test_docker_socket: String,
+    pub container_backend: String,
     pub lc_password_file: String,
     pub lc_store_path: String,
     pub repo_map: String,
@@ -99,6 +100,7 @@ pub struct Config {
     sccache_dav_addr: String,
     sccache_dav_root: String,
     test_docker_socket: String,
+    container_backend: String,
     lc_password_file: String,
     lc_store_path: String,
     repo_map: String,
@@ -189,6 +191,7 @@ impl Config {
             // unregistered there is unset, and unset means the run directory's store.
             sccache_dav_root: cfg("SPIRA_SCCACHE_DAV_ROOT").unwrap_or_default(),
             test_docker_socket: cfg("SPIRA_TEST_DOCKER_SOCKET").unwrap_or_default(),
+            container_backend: cfg(spira_config::container_backend::BACKEND_KEY)?,
             lc_password_file: cfg("SPIRA_LC_PASSWORD_FILE")?,
             lc_store_path: cfg("SPIRA_LC_STORE_PATH")?,
             repo_map: cfg("SPIRA_REPO_MAP")?,
@@ -268,6 +271,7 @@ impl Config {
             sccache_dav_addr: reg.sccache_dav_addr.clone(),
             sccache_dav_root: reg.sccache_dav_root.clone(),
             test_docker_socket: reg.test_docker_socket.clone(),
+            container_backend: reg.container_backend.clone(),
             lc_password_file: reg.lc_password_file.clone(),
             lc_store_path: reg.lc_store_path.clone(),
             repo_map: reg.repo_map.clone(),
@@ -413,6 +417,10 @@ impl Config {
             })
             .unwrap_or_default();
         let test_dir = test_socket.rsplit_once('/').map_or("", |(d, _)| d);
+        m.insert(
+            spira_config::container_backend::BACKEND_KEY.into(),
+            self.container_backend.clone(),
+        );
         m.insert("TEST_DOCKER_DIR".into(), test_dir.to_string());
         m.insert("SPIRA_TEST_DOCKER_SOCKET".into(), test_socket);
         let socket = spira_config::broker::socket_path(&run, &|_| Ok(self.broker_socket.clone()));
