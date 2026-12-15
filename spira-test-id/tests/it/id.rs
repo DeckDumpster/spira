@@ -1,9 +1,9 @@
 //! The id rule, included as the source file the package carries.
 
 #[path = "../../src/id.rs"]
-mod id;
+mod rule;
 
-use id::{check_id, GRAMMAR};
+use rule::{check_id, GRAMMAR};
 
 fn refusal(id: &str) -> String {
     check_id(id).expect_err(id)
