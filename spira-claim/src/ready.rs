@@ -391,12 +391,12 @@ mod tests {
     fn a_deferred_or_no_loop_item_is_not_counted_unclaimable() {
         let mut deferred = row("a", &[]);
         deferred.defer_until = Some("2999-01-01T00:00:00Z".into());
-        let looped = row("b", &["spira", "no-loop"]);
+        let looped = row("b", &["spira", "held-x"]);
         let counts = unclaimable(
             &[(deferred, false), (looped, false)],
             &[],
             "spira",
-            "no-loop",
+            "held-x",
         );
         assert_eq!(counts.values().sum::<u64>(), 0, "{counts:?}");
     }
