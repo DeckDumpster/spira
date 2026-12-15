@@ -213,8 +213,9 @@ fn a_lapsed_claim_refuses_the_old_preparation_and_the_original_attempt_applies_i
     assert_eq!((rig.state().as_str(), rig.submits()), ("SUBMITTED", 1));
     let (code, said) = rig.lc(&["relock-attempt", &rig.attempt]);
     assert_eq!(
-        code, 3,
-        "an item that left WORKING has no claim to take again: {said}"
+        (code, said.trim()),
+        (0, r#"{"relocked":false}"#),
+        "an item its own tip already left WORKING is not stranded by a later pass"
     );
 }
 
