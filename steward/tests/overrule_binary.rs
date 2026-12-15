@@ -39,22 +39,16 @@ struct World {
 }
 
 impl World {
-    /// `None` where there is no dolt.
+    /// Served as production is, so that `work file` receives its body and a verb that writes more
+    /// than once has each write judged by the code. `None` where there is no dolt.
     fn new() -> Option<World> {
-        World::over(|| FilingStore::unserved("steward-overrule", &[]))
-    }
-
-    /// Served as production is, so that `work file` receives its body.
-    fn served() -> Option<World> {
-        World::over(|| FilingStore::serving("steward-depart", &[]))
-    }
-
-    fn over(store: impl FnOnce() -> FilingStore) -> Option<World> {
         if testkit::filing_store::dolt().is_none() {
             eprintln!("SKIP: no dolt in TESTDB_DOLT, on PATH or in ~/spira-env/bin");
             return None;
         }
-        let w = World { store: store() };
+        let w = World {
+            store: FilingStore::serving("steward-overrule", &[]),
+        };
         let repo = w.repo();
         std::fs::create_dir_all(repo.join("src")).unwrap();
         std::fs::create_dir_all(repo.join(".spira")).unwrap();
@@ -98,24 +92,11 @@ impl World {
         self.dir().join("repo")
     }
 
-    /// Runs the command `make` builds. A guard step cut by the served deadline answers before
-    /// anything is written, so on a loaded host that answer alone is asked again, as its callers do.
     fn run_split(&self, make: impl Fn() -> Command) -> (Option<i32>, String, String) {
-        let mut tries = 0;
-        loop {
-            let out = make().output().unwrap();
-            let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-            let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-            tries += 1;
-            let overran = format!("{stdout}{stderr}");
-            if tries < 8
-                && overran.contains("cannot tell:")
-                && overran.contains("against its bound of")
-            {
-                continue;
-            }
-            return (out.status.code(), stdout, stderr);
-        }
+        let out = self.store.run(make);
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        (out.status.code(), stdout, stderr)
     }
 
     fn run(&self, make: impl Fn() -> Command) -> (Option<i32>, String) {
@@ -398,7 +379,7 @@ fn a_returned_draft_files_after_the_overrule_and_the_why_lands_as_a_ruling() {
     let file = || w.file_draft(&request, &body);
     let (code, said) = file();
     assert_eq!(code, Some(2), "{said}");
-    assert!(said.contains("steward overrule"), "{said}");
+    assert!(said.contains("declined: returned by the steward"), "{said}");
 
     let (code, said) = w.overrule(&[
         &request,

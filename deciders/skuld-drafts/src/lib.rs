@@ -23,14 +23,13 @@ use drafts::issue::{self, Named};
 use drafts::source_check::{self, failing_rows, fingerprint, judgeable, ledger_command, open_gaps, pass_title, drafts_named, redraft_chain, redraft_of, redraft_round, redrafted_from, uncovered, Pass};
 use drafts::{
     depends_line, draft_blocks, draft_dispositions, draft_key, is_bead_token, last_headed,
-    unjudged, Called, DraftMark, Disposition, Filing as Answer, Kind, Session,
+    DraftMark, Disposition, Filing as Answer, Kind, Session,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const NAME: &str = "skuld-drafts";
 const LABEL_KEY: &str = "SPIRA_SKULD_LABEL";
-const DEADLINE_KEY: &str = "SPIRA_STEWARD_DEADLINE_SECS";
 const CHECK_DEADLINE_KEY: &str = "SPIRA_SOURCE_CHECK_DEADLINE_SECS";
 /// The round of a chain of redrafts at which nothing is redrafted and the operator is asked.
 const LAST_ROUND: usize = 3;
@@ -62,10 +61,8 @@ const DECLINE_VERB: &str = "skuld-decline";
 /// untitled.
 const REDRAFT: &str = "";
 /// The request-metadata records whose change makes a refused filing worth trying again.
-const RECORDS: [&str; 5] = [
+const RECORDS: [&str; 3] = [
     "skuld_declined.",
-    "steward_verdict.",
-    "steward_overrule.",
     source_check::VERDICT_PREFIX,
     source_check::OVERRULE_PREFIX,
 ];
@@ -77,7 +74,6 @@ pub const ROUND: usize = 100;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     pub label: String,
-    pub steward_deadline_secs: u64,
     pub check_deadline_secs: u64,
 }
 
@@ -89,8 +85,6 @@ pub struct Req {
     pub priority: u8,
     pub drafts: usize,
     pub unfiled: usize,
-    /// Set while a dispatched steward pass owes verdicts.
-    pub steward: Option<Owed>,
     /// The repository the request is for; a pass is filed for it.
     pub repo: Option<String>,
     /// Which drafts and amendments no source-check verdict lists, as one fingerprint; empty when
@@ -233,7 +227,6 @@ impl Req {
 fn matched(r: &Req, rostered: Option<bool>) -> bool {
     r.repo.is_some()
         && rostered == Some(true)
-        && r.steward.is_none()
         && r.held.is_empty()
         && r.check == Check::Clear
         && r.owed.is_empty()
@@ -249,13 +242,6 @@ pub enum Check {
     Owed { pass: String, due_ms: Option<u64> },
     /// A `gaps` verdict stands: its count and the ledger's failing rows.
     Gaps { n: u32, rows: Vec<String> },
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Owed {
-    pub pass: String,
-    pub drafts: usize,
-    pub due_ms: u64,
 }
 
 /// A look under way: the revision it reads to, the candidates not yet read, the ones whose states
@@ -489,10 +475,10 @@ fn redrafted(links: &[Link], r: &Req) -> bool {
         && r.todo.iter().all(|t| naming(links, &r.id, &t.title).is_some())
 }
 
-/// The count of the gaps that `r` is held with, once no steward pass is owed.
+/// The count of the gaps that `r` is held with.
 fn gapped(r: &Req) -> Option<u32> {
     match r.check {
-        Check::Gaps { n, .. } if r.steward.is_none() && (r.unfiled > 0 || !r.held.is_empty()) => Some(n),
+        Check::Gaps { n, .. } if r.unfiled > 0 || !r.held.is_empty() => Some(n),
         _ => None,
     }
 }
@@ -527,14 +513,6 @@ fn rows_that_fit(rows: &[String]) -> String {
 
 fn line(r: &Req, now_ms: u64, cx: &Context<'_>) -> String {
     let (id, title, n) = (&r.id, plain(&r.title), r.priority);
-    if let Some(owed) = &r.steward {
-        let (waiting, pass) = (owed.drafts, &owed.pass);
-        return if now_ms >= owed.due_ms {
-            format!("Skuld request {id} \"{title}\" P{n} — OVERDUE: no steward verdict on {waiting} draft(s) by the pass's deadline (pass {pass}); they stay unfileable")
-        } else {
-            format!("Skuld request {id} \"{title}\" P{n} — {waiting} draft(s) await the steward's verdict (pass {pass}); file after it")
-        };
-    }
     let head = format!("Skuld request {id} \"{title}\" P{n} —");
     if !r.held.is_empty() && matches!(r.check, Check::Clear) {
         return format!("{head} the source check allows its held reviews and amendments, and they are not applied: {}; apply them with spira-lc skuld-apply {id}, or the operator admits them: steward overrule {id} \"<why>\"", r.held.join(" "));
@@ -943,16 +921,6 @@ fn read(
     let issue_ref = issue::sourced_ref(&description, &external_ref, origin)
         .unwrap_or_default()
         .to_string();
-    let steward = Called::recorded(&metadata)
-        .filter(|_| issue_ref.is_empty())
-        .and_then(|called| {
-            let waiting = unjudged(&session, &metadata).len();
-            (waiting > 0).then(|| Owed {
-                pass: called.pass,
-                drafts: waiting,
-                due_ms: (called.ready.max(0) as u64 + config.steward_deadline_secs) * 1000,
-            })
-        });
     let owing = uncovered(judgeable(&session, &metadata), &metadata);
     let repo = row["labels"]
         .as_array()
@@ -1024,7 +992,6 @@ fn read(
         priority: row["priority"].as_u64().map_or(2, |p| p.min(3) as u8),
         drafts: all.len(),
         unfiled,
-        steward,
         repo,
         check,
         owed: if owing.is_empty() { String::new() } else { fingerprint(&owing) },
@@ -1427,8 +1394,8 @@ impl Decide {
         declining.retain(|_, owed| !owed.is_empty());
         let mut standing: Vec<Standing> = vec![];
         for r in look.requests.iter().filter(|r| r.unfiled > 0 || !r.held.is_empty()) {
-            let at = match (&r.check, r.steward.is_none()) {
-                (Check::Gaps { .. }, true) => position(chains, &r.id),
+            let at = match &r.check {
+                Check::Gaps { .. } => position(chains, &r.id),
                 _ => None,
             };
             if at.is_some() && redrafted(chains, r) {
@@ -1484,12 +1451,10 @@ impl Decide {
         let deadline = look
             .requests
             .iter()
-            .filter_map(|r| r.steward.as_ref())
-            .map(|o| o.due_ms)
-            .chain(look.requests.iter().filter_map(|r| match r.check {
-                Check::Owed { due_ms, .. } if r.steward.is_none() && (r.unfiled > 0 || !r.held.is_empty()) && look.rostered == Some(true) => due_ms,
+            .filter_map(|r| match r.check {
+                Check::Owed { due_ms, .. } if (r.unfiled > 0 || !r.held.is_empty()) && look.rostered == Some(true) => due_ms,
                 _ => None,
-            }))
+            })
             .filter(|at| *at > now)
             .min();
         let more = full.then_some(now + CADENCE_MS);
@@ -1812,14 +1777,8 @@ impl Decider for Decide {
         if label.is_empty() {
             return Err(format!("{LABEL_KEY} is not set"));
         }
-        let raw = values.get(DEADLINE_KEY)?;
-        let steward_deadline_secs = raw
-            .trim()
-            .parse::<u64>()
-            .map_err(|_| format!("{DEADLINE_KEY} must be a number of seconds, got {raw:?}"))?;
         Ok(Config {
             label,
-            steward_deadline_secs,
             check_deadline_secs: {
                 let raw = values.get(CHECK_DEADLINE_KEY)?;
                 raw.trim()
@@ -1900,7 +1859,6 @@ mod tests {
     fn config() -> Config {
         Config {
             label: "skuld".into(),
-            steward_deadline_secs: 600,
             check_deadline_secs: 300,
         }
     }
@@ -2258,43 +2216,6 @@ mod tests {
         assert!(held(&d).is_empty() && !published(&d).is_empty());
     }
 
-    fn owed(ready: &[i64], now: u64) -> Decision<Carry> {
-        let mut world = World::default();
-        let mut keys = vec![];
-        for (n, ready) in ready.iter().enumerate() {
-            let mut metadata = serde_json::Map::new();
-            metadata.insert("steward_pass".into(), format!("p9@{ready}@x").into());
-            let printed = content(&["skuld"], &["### Draft: A\n\nx\n".into()], Value::Object(metadata));
-            world = world.with(&format!("sp-{n}"), "DONE", Ok(printed));
-            keys.push(format!("sp-{n}"));
-        }
-        let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
-        look(&at(40), 60, &keys, &world, now)
-    }
-
-    #[test_id(t6z4zh8)]
-    #[test]
-    fn a_line_says_drafts_await_the_steward_until_the_deadline_and_overdue_after_it() {
-        let due = (1_000u64 + 600) * 1000;
-        let before = owed(&[1_000], due - 1);
-        assert!(before.carry.watch.held[0]
-            .line
-            .contains("await the steward's verdict (pass p9)"));
-        let after = owed(&[1_000], due);
-        assert!(after.carry.watch.held[0].line.contains("OVERDUE"));
-    }
-
-    #[test_id(tv7bi0h)]
-    #[test]
-    fn the_deadline_of_a_pass_that_is_owed_is_a_wake_of_its_own_and_the_earliest_wins() {
-        let due = |ready: u64| (ready + 600) * 1000;
-        let now = due(1_000) - 5_000;
-        assert_eq!(owed(&[1_000], now).next_wake_ms, Some(due(1_000)));
-        assert_eq!(owed(&[3_000, 1_000, 2_000], now).next_wake_ms, Some(due(1_000)));
-        assert_eq!(owed(&[100, 1_000], now).next_wake_ms, Some(due(1_000)), "a deadline behind is no wake");
-        assert_eq!(owed(&[1_000], due(1_000) + 1).next_wake_ms, None);
-    }
-
     fn two(first: Result<String, &str>, second: Result<String, &str>) -> World {
         World::default().with("sp-a", "DONE", first).with("sp-b", "DONE", second)
     }
@@ -2412,15 +2333,13 @@ mod tests {
     #[test_id(t6vpahu)]
     #[test]
     fn the_label_must_be_set_and_the_deadline_a_number_or_the_start_is_refused_naming_the_key() {
-        let ok = Decide::configure(&Values::of([(LABEL_KEY, "skuld"), (DEADLINE_KEY, "600"), (CHECK_DEADLINE_KEY, "300")])).unwrap();
+        let ok = Decide::configure(&Values::of([(LABEL_KEY, "skuld"), (CHECK_DEADLINE_KEY, "300")])).unwrap();
         assert_eq!(ok, config());
-        for (label, deadline, key) in [("", "600", LABEL_KEY), ("skuld", "soon", DEADLINE_KEY)] {
-            let why = Decide::configure(&Values::of([(LABEL_KEY, label), (DEADLINE_KEY, deadline), (CHECK_DEADLINE_KEY, "300")])).unwrap_err();
+        for (label, deadline, key) in [("", "600", LABEL_KEY), ("skuld", "soon", CHECK_DEADLINE_KEY)] {
+            let why = Decide::configure(&Values::of([(LABEL_KEY, label), (CHECK_DEADLINE_KEY, deadline)])).unwrap_err();
             assert!(why.contains(key), "{why}");
         }
-        let why = Decide::configure(&Values::of([(LABEL_KEY, "skuld"), (DEADLINE_KEY, "600"), (CHECK_DEADLINE_KEY, "soon")])).unwrap_err();
-        assert!(why.contains(CHECK_DEADLINE_KEY), "{why}");
-        let why = Decide::configure(&Values::of([(LABEL_KEY, "skuld"), (DEADLINE_KEY, "600")])).unwrap_err();
+        let why = Decide::configure(&Values::of([(LABEL_KEY, "skuld")])).unwrap_err();
         assert!(why.contains(CHECK_DEADLINE_KEY), "{why}");
         assert_eq!(Decide::min_gap_ms(&ok), CADENCE_MS);
     }
@@ -2649,16 +2568,6 @@ mod tests {
     fn a_request_whose_drafts_a_verdict_lists_files_no_pass() {
         let world = rostered_world().with("sp-r", "DONE", Ok(drafted(&["A", "B"], &[verdict_over(&["A", "B"])])));
         assert!(filed_for(&look(&at(40), 60, &["sp-r"], &world, NOW)).is_empty());
-    }
-
-    #[test_id(tefw9fk)]
-    #[test]
-    fn a_request_whose_steward_pass_is_owed_still_gets_its_source_check_pass_and_neither_waits_on_the_other() {
-        let steward = ("steward_pass".to_string(), "p9@1000@x".to_string());
-        let world = rostered_world().with("sp-r", "DONE", Ok(drafted(&["A"], &[steward])));
-        let d = look(&at(40), 60, &["sp-r"], &world, NOW);
-        assert_eq!(filed_for(&d), ["sp-r"]);
-        assert!(d.carry.watch.held[0].line.contains("await the steward's verdict"));
     }
 
     #[test_id(t8hq1ab)]

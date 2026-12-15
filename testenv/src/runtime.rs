@@ -4,6 +4,7 @@
 
 use ports::Keep;
 use spira_config::bounded::Counted as _;
+use spira_config::container_backend::Backend;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -333,6 +334,15 @@ pub trait ContainerRuntime: Send + Sync {
     /// `podman container inspect --format <format> <name>`; None on failure or empty output.
     fn inspect(&self, name: &str, format: &str) -> Option<String>;
     fn exists(&self, name: &str) -> bool;
+    /// The daemon this runtime starts its containers on.
+    fn daemon(&self) -> Option<Backend> {
+        None
+    }
+    /// Whether the daemon itself says it holds no container `id` (or of that name); a call that
+    /// fails is not that.
+    fn gone(&self, _id: &str) -> bool {
+        false
+    }
     /// Every container (running or not) whose name starts with `prefix`.
     fn names_with_prefix(&self, prefix: &str) -> Vec<String>;
     /// Force-remove with no stop grace (`rm -f -t 0`), then both cargo volumes — the orphan
@@ -418,7 +428,6 @@ pub fn select(
     harness: PathBuf,
     scratch_root: PathBuf,
 ) -> Result<Box<dyn ContainerRuntime>, String> {
-    use spira_config::container_backend::Backend;
     Ok(match Backend::declared()? {
         Backend::Podman => Box::new(Podman {
             exe,
@@ -637,6 +646,11 @@ impl Podman {
     }
 }
 
+/// Whether an `inspect` answer is the daemon saying it holds no such container.
+pub(crate) fn answers_gone(o: &ExecOutcome) -> bool {
+    !o.ok() && spira_config::pass_fixtures::says_no_such(&o.output)
+}
+
 pub fn engine_exec_args(req: &ExecRequest) -> Vec<String> {
     let mut a = vec!["exec".to_string()];
     if let Some(u) = &req.user {
@@ -718,6 +732,14 @@ impl ContainerRuntime for Podman {
 
     fn exists(&self, name: &str) -> bool {
         self.podman_quiet(&["container", "exists", name])
+    }
+
+    fn daemon(&self) -> Option<Backend> {
+        Some(Backend::Podman)
+    }
+
+    fn gone(&self, id: &str) -> bool {
+        answers_gone(&self.podman_ask(&["container", "inspect", "--format", "{{.Id}}", id]))
     }
 
     fn check_offline(&self, images: &[String], _results: &Path) -> Result<(), String> {
@@ -959,6 +981,20 @@ mod tests {
         let mut cmd = std::process::Command::new(&podman);
         cmd.args(super::engine_exec_args(&req));
         super::exec_via(cmd, &req).rc
+    }
+
+    #[test_id(tubg122)]
+    #[test]
+    fn only_the_daemons_own_no_such_container_answers_gone() {
+        let says = |rc: i32, output: &str| {
+            super::answers_gone(&super::ExecOutcome {
+                rc,
+                output: output.into(),
+            })
+        };
+        assert!(says(1, "Error: no such container abc"));
+        assert!(!says(0, "abc"), "still held");
+        assert!(!says(125, "cannot connect to podman"), "a failed call");
     }
 
     #[test_id(tnbpppa)]

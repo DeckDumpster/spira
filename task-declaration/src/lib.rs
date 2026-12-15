@@ -249,6 +249,12 @@ pub fn is_scanned(name: &str) -> bool {
     name != "target" && !name.starts_with('.')
 }
 
+/// What a build watches under the workspace `root` for `scan_workspace`: the one place a
+/// declaration may live, as cargo dates a watched directory by everything under it.
+pub fn watched_paths(root: &Path) -> Vec<PathBuf> {
+    vec![root.join(DECIDERS_DIR)]
+}
+
 /// Every declaration under the workspace `root`. One in any place but a directory directly under
 /// `deciders/` is refused naming the file.
 pub fn scan_workspace(root: &Path) -> Result<Vec<Declaration>, String> {
@@ -556,6 +562,51 @@ mod tests {
             .map(|d| d.name)
             .collect();
         assert_eq!(names, ["idle"]);
+    }
+
+    fn covered(watched: &[PathBuf], path: &Path) -> bool {
+        watched.iter().any(|w| path.starts_with(w))
+    }
+
+    #[test_id(t6uj2g9)]
+    #[test]
+    fn a_build_watches_the_declaration_files_and_no_directory_that_holds_none() {
+        let dir = TempDir::new("task-declaration-watched");
+        let root = dir.path().to_path_buf();
+        decider_dir(&root, "one", "stream = \"task.one\"\n");
+        write(&root, "sibling/src/lib.rs", "");
+        let watched = watched_paths(&root);
+        let sibling = root.join("sibling");
+        assert!(
+            watched
+                .iter()
+                .all(|w| !w.starts_with(&sibling) && !sibling.starts_with(w)),
+            "{watched:?}"
+        );
+        for file in [FILE, ROW_FILE] {
+            let path = root.join("deciders/one").join(file);
+            assert!(covered(&watched, &path), "{path:?}: {watched:?}");
+        }
+    }
+
+    // Cargo dates a watched directory by everything under it, and re-runs every time for a
+    // watched path that is missing.
+    #[test_id(takekft)]
+    #[test]
+    fn a_build_watches_a_directory_that_outlives_a_declaration_being_added_or_removed() {
+        let dir = TempDir::new("task-declaration-watched-change");
+        let root = dir.path().to_path_buf();
+        decider_dir(&root, "one", "");
+        write(&root, "deciders/held/src/lib.rs", "");
+        let watched = watched_paths(&root);
+        for rel in ["deciders/held/task.toml", "deciders/new/task.toml"] {
+            write(&root, rel, "name = \"added\"\nmode = \"act\"\n");
+            assert!(covered(&watched, &root.join(rel)), "{rel}: {watched:?}");
+            fs::remove_file(root.join(rel)).unwrap();
+        }
+        fs::remove_dir_all(root.join("deciders/one")).unwrap();
+        assert!(covered(&watched, &root.join("deciders/one/task.toml")));
+        assert!(watched.iter().all(|w| w.is_dir()), "{watched:?}");
     }
 
     fn decider_dir(root: &Path, name: &str, row: &str) {

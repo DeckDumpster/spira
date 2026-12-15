@@ -94,6 +94,7 @@ pub use nonwork_pure as nonwork;
 pub mod kept_suspects;
 pub mod launch;
 pub mod overrides;
+pub mod pass_fixtures;
 pub mod pin;
 pub mod process;
 pub mod proof;

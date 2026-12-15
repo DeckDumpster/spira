@@ -1,8 +1,8 @@
-# steward.rune — the Steward: reads each Skuld draft for a repository with a product brief and
-# says whether it fits, before it can be filed. Woken by a pass bead, never by plan work.
+# steward.rune — the Steward: reads a submitted change against its product's brief, and keeps the
+# brief current after a landing. Woken by a pass bead, never by plan work.
 
 RUNE_NAME=steward
-RUNE_DESC="Steward — judges a draft against its product's brief and never files or edits"
+RUNE_DESC="Steward — judges a built change against its product's brief and never files or edits"
 
 # The partition is the steward label alone: a steward that matched the plan label would be a
 # second builder.

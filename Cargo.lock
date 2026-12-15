@@ -1139,6 +1139,7 @@ dependencies = [
  "runtime",
  "serde",
  "serde_json",
+ "serde_yaml",
  "sha2",
  "spira-config",
  "spira-desired-state",
@@ -3356,7 +3357,9 @@ name = "testkit"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "nonwork-pure",
  "rumqttc",
+ "serde_json",
  "spira-test-id",
  "system-paths",
  "toml",
@@ -4160,6 +4163,7 @@ dependencies = [
 name = "worker-github"
 version = "0.1.0"
 dependencies = [
+ "decider",
  "deciders",
  "gh-intake",
  "ports",

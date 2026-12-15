@@ -43,8 +43,8 @@ and the proof, and you stop there.
    it beyond this list, and you write no dependency on another item.
 3. **Read the product brief.** When the repository's landing ref holds `.spira/product.md`
    (`git show <ref>:.spira/product.md`), read it before you draft: the item follows its
-   conventions and builds on the shared code it names. A steward judges each draft against it
-   before it can be filed.
+   conventions and builds on the shared code it names. No one judges the draft against it before
+   it is filed.
 4. **Read what the system does today.** Read the repository's landing ref
    (`git show <ref>:<path>`, `git grep <pattern> <ref>`, run from your worktree with no `-C`) and the design
    the request cites, until you can state the present behaviour the item changes and the

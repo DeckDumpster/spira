@@ -2209,21 +2209,6 @@ mod tests {
         assert!(skuld_drafted("B", "body b\nDepends: none", "skuld", "sp-r", &l, notes).is_ok());
         let body = draft_body(notes, "B").expect("draft B").body;
         assert_eq!(body, "body b\nDepends: none");
-        let mut metadata = serde_json::Map::new();
-        let verdict = drafts::Verdict {
-            call: drafts::Call::Fits,
-            draft: drafts::digest("body b\nDepends: none"),
-            text: String::new(),
-        };
-        metadata.insert(
-            drafts::draft_key(drafts::DraftMark::Verdict, "B"),
-            serde_json::Value::String(verdict.encode()),
-        );
-        metadata.insert(
-            drafts::draft_key(drafts::DraftMark::Declined, "A"),
-            serde_json::Value::String("dup of sp-x".into()),
-        );
-        assert!(!drafts::unjudged(notes, &metadata).contains(&"B".to_string()));
     }
 
     #[test_id(t7lt8f9)]

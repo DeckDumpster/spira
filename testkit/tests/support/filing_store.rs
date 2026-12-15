@@ -9,7 +9,8 @@ use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 
-use crate::TempDir;
+use crate::clock_relay::{self, Clock, Cuts};
+use crate::{Signal, TempDir};
 
 use super::lc_store::{home, text};
 
@@ -22,6 +23,48 @@ pub struct FilingStore {
     port: String,
     children: Vec<Child>,
     override_contract: bool,
+    dolt_pid: i32,
+    cuts: Cuts,
+}
+
+/// The content store's server, stopped until this drops: every statement sent it waits.
+pub struct PausedContent(i32);
+
+impl Drop for PausedContent {
+    fn drop(&mut self) {
+        signal(self.0, libc::SIGCONT);
+    }
+}
+
+fn signal(pid: i32, what: libc::c_int) {
+    // SAFETY: kill takes no pointer; the pid is the fixture's own dolt, alive until it is torn down.
+    let sent = unsafe { libc::kill(pid, what) };
+    assert_eq!(sent, 0, "kill {pid}: {}", std::io::Error::last_os_error());
+}
+
+/// A file made a pipe: whoever reads it is held until the test hands it the text.
+pub struct HeldFile {
+    path: PathBuf,
+    text: Vec<u8>,
+}
+
+impl HeldFile {
+    /// Waits for a reader, runs `while_held`, then gives it the file's text and leaves the file as
+    /// it was for every later reader.
+    pub fn release(self, while_held: impl FnOnce()) {
+        let (opened, reader) = std::sync::mpsc::channel();
+        let path = self.path.clone();
+        std::thread::spawn(move || opened.send(std::fs::OpenOptions::new().write(true).open(path)));
+        let mut pipe = reader
+            .recv_timeout(clock_relay::CAP)
+            .unwrap_or_else(|e| panic!("nothing opened {}: {e}", self.path.display()))
+            .expect("the pipe opens");
+        while_held();
+        let beside = self.path.with_extension("released");
+        std::fs::write(&beside, &self.text).unwrap();
+        std::fs::rename(&beside, &self.path).unwrap();
+        pipe.write_all(&self.text).expect("the reader takes it");
+    }
 }
 
 /// The dolt a private store is run by; `None` where there is none.
@@ -103,6 +146,7 @@ impl FilingStore {
         store.override_contract = override_contract;
         store.socket = socket;
         store.start("serve", Some(said));
+        store.front();
         store.start("work-run", None);
         store
     }
@@ -113,7 +157,61 @@ impl FilingStore {
         let mut old = self.children.remove(0);
         let _ = old.kill();
         let _ = old.wait();
+        std::fs::remove_file(&self.socket).expect("the served socket");
         self.start("serve", Some(said));
+        self.front();
+    }
+
+    /// Puts the clock relay on the socket every client dials, the server moved behind it: nothing
+    /// a test reads from the store then depends on how long the host took.
+    fn front(&mut self) {
+        let upstream = self.socket.with_extension("served");
+        std::fs::rename(&self.socket, &upstream).expect("the server's socket");
+        clock_relay::front(&self.socket, upstream, self.cuts.clone(), clock_relay::CAP);
+    }
+
+    /// Every answer the clock gave a request of this store, as `(verb, what it said)`.
+    pub fn clock_cuts(&self) -> Vec<(String, Clock)> {
+        self.cuts.read().clone()
+    }
+
+    /// Blocks until the server has given `verb` the `kind` answer.
+    pub fn await_clock_cut(&self, verb: &str, kind: Clock) {
+        self.await_clock_cuts(0, verb, kind);
+    }
+
+    /// [`await_clock_cut`](Self::await_clock_cut), past the first `from` answers the clock gave.
+    pub fn await_clock_cuts(&self, from: usize, verb: &str, kind: Clock) {
+        self.cuts.wait(clock_relay::CAP, |seen| {
+            seen.iter()
+                .skip(from)
+                .any(|(v, k)| v == verb && *k == kind)
+                .then_some(())
+                .ok_or_else(|| format!("the server never gave `{verb}` {kind:?}; it gave {seen:?}"))
+        });
+    }
+
+    /// Stops the content store's server until the answer drops.
+    pub fn pause_content(&self) -> PausedContent {
+        signal(self.dolt_pid, libc::SIGSTOP);
+        PausedContent(self.dolt_pid)
+    }
+
+    /// Makes `name`, a file of the fixture, hold whoever next reads it.
+    pub fn hold_file(&self, name: &str) -> HeldFile {
+        let path = self.dir.join(name);
+        let text = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        std::fs::remove_file(&path).unwrap();
+        let c = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: mkfifo reads a NUL-terminated path this fixture owns.
+        let made = unsafe { libc::mkfifo(c.as_ptr(), 0o600) };
+        assert_eq!(
+            made,
+            0,
+            "mkfifo {name}: {}",
+            std::io::Error::last_os_error()
+        );
+        HeldFile { path, text }
     }
 
     /// The store with nothing serving it: each `spira-lc` run opens it itself.
@@ -196,6 +294,10 @@ impl FilingStore {
             port: value("TESTDB_SERVER_PORT"),
             children: vec![],
             override_contract: true,
+            dolt_pid: value("TESTDB_SERVER_PID")
+                .parse()
+                .expect("testdb names its server"),
+            cuts: Cuts::new(Signal::new(Vec::new())),
         };
         for verb in [
             "admin-create-store",
@@ -205,6 +307,32 @@ impl FilingStore {
             store.ok(&[verb]);
         }
         store
+    }
+
+    /// Commits `brief` as `demo`'s product brief on its landing ref.
+    pub fn write_brief(&self, brief: &str) {
+        let repo = self.dir.join("repo");
+        std::fs::create_dir_all(repo.join(".spira")).expect("the brief's directory");
+        std::fs::write(repo.join(".spira/product.md"), brief).expect("the brief is written");
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["add", "-A"],
+            &["commit", "-q", "-m", "brief"],
+            &["update-ref", "refs/remotes/local/main", "HEAD"],
+        ] {
+            #[allow(
+                clippy::disallowed_methods,
+                reason = "test scaffolding: no scheduler task starts it"
+            )]
+            let done = Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .status()
+                .expect("git runs");
+            assert!(done.success(), "git {args:?}");
+        }
     }
 
     /// The fixture's own directory: `repo`, `repos`, `release`, `home` and `run` are under it.
@@ -277,9 +405,20 @@ impl FilingStore {
         c
     }
 
+    /// What `make`'s command answered once the code, not a clock, answered it. A served store's
+    /// relay sees to that for what crosses the socket; with nothing serving, the guard is timed in
+    /// the command's own process and a `spira-lc content` command it refused is run again.
+    pub fn run(&self, make: impl Fn() -> Command) -> Output {
+        clock_relay::rerun(make, clock_relay::CAP)
+    }
+
     /// What `spira-lc <args>` printed; it must have succeeded.
     pub fn ok(&self, args: &[&str]) -> String {
-        let out = output(self.command(&crate::bin_exe("spira-lc")).args(args));
+        let out = self.run(|| {
+            let mut c = self.command(&crate::bin_exe("spira-lc"));
+            c.args(args);
+            c
+        });
         assert!(
             out.status.success(),
             "{args:?}: {}{}",
@@ -292,7 +431,11 @@ impl FilingStore {
     /// `bead.sh <args>` as the Concierge runs it by hand; it must have succeeded.
     pub fn concierge(&self, args: &[&str]) {
         let script = self.dir.join("release/spira/bead.sh");
-        let out = output(self.command(&script).env("SPIRA_CONCIERGE", "1").args(args));
+        let out = self.run(|| {
+            let mut c = self.command(&script);
+            c.env("SPIRA_CONCIERGE", "1").args(args);
+            c
+        });
         assert!(out.status.success(), "{args:?}: {}", text(&out.stderr));
     }
 }

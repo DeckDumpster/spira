@@ -486,7 +486,9 @@ the group evaluation interval. Each container also ends and removes itself some 
 past its rule's limit, so a run killed without a chance to clean up leaves nothing running.
 
 A rule passes when its firing notification reaches its ping contact point, or the root policy's for
-a rule with none. A `DatasourceError` notification passes only an unreachable-store drill. Silence
+a rule with none. A `DatasourceError` notification passes only an unreachable-store drill. That
+drill keeps listening for `--drill-quiet` (45 s) after its rule fires, and any other notification,
+on any route, is a red: a store outage is one alarm. Silence
 at `--drill-timeout` (240 s) plus the rule's own `for`, or no drill, is a red naming the rule. A receiver that does not answer
 a probe, or a container that does not start, is exit 75. A drill takes a little over a minute:
 Grafana applies provisioned routes a minute after it starts.

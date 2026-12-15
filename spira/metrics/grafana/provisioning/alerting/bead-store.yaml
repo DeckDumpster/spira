@@ -9,7 +9,7 @@ groups:
         title: Bead-store calls are failing in a burst
         condition: C
         noDataState: OK
-        execErrState: Error
+        execErrState: OK
         for: 0s
         data:
           - refId: A
@@ -38,7 +38,7 @@ groups:
         title: Every bead-store call is failing
         condition: C
         noDataState: OK
-        execErrState: Error
+        execErrState: OK
         for: 5m
         data:
           - refId: A

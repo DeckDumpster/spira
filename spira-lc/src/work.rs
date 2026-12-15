@@ -1876,7 +1876,7 @@ fn cmd_done(bead_id: &str, args: &[String]) -> (i32, String) {
     }
     // A pass is filed through bead.sh, which lc-serve cannot start.
     if actor != "groomer" && crate::plan::serving() {
-        match done_files_a_pass(bead_id) {
+        match owes_a_source_check_pass(bead_id) {
             Ok(false) => {}
             Ok(true) => {
                 let call = split_reserved(args);
@@ -1951,12 +1951,8 @@ fn cmd_source_verdict(
     }
 }
 
-/// Whether this Done starts `bead.sh`: every pass it files does.
-fn done_files_a_pass(bead_id: &str) -> Result<bool, String> {
-    Ok(owes_a_steward_dispatch(bead_id)? || owes_a_source_check_pass(bead_id)?)
-}
-
-/// A review that is refused files nothing, so its refusal is left to the Done that meets it.
+/// Whether this Done files a pass, which starts `bead.sh`. A review that is refused files
+/// nothing, so its refusal is left to the Done that meets it.
 fn owes_a_source_check_pass(bead_id: &str) -> Result<bool, String> {
     if !skuld_labelled(bead_id).map_err(|(_, e)| e)? || !source_check_rostered()? {
         return Ok(false);
@@ -1972,51 +1968,25 @@ fn owes_a_source_check_pass(bead_id: &str) -> Result<bool, String> {
     }
 }
 
-/// Whether this Done will file a steward pass: a Skuld request for a repository, holding a draft
-/// the steward has not judged and no follow-up takes as its body.
-fn owes_a_steward_dispatch(bead_id: &str) -> Result<bool, String> {
-    let labels = crate::bd::labels(bead_id)?;
-    if !labels.contains(&spira_config::process::cfg("SPIRA_SKULD_LABEL")?)
-        || !labels.iter().any(|l| l.starts_with("repo:"))
-        || issue_sourced(bead_id)?
-    {
-        return Ok(false);
-    }
-    let reviewed: Vec<String> = crate::bd::blocked_dependents(bead_id)?
-        .into_iter()
-        .map(|d| d.title.trim().to_string())
-        .collect();
-    Ok(
-        ::bead::steward::unjudged(&session_of(bead_id)?, &crate::bd::metadata(bead_id)?)
-            .iter()
-            .any(|title| !reviewed.contains(title)),
-    )
-}
-
 fn issue_sourced(request: &str) -> Result<bool, String> {
     crate::steward_pass::issue_sourced(request, &crate::steward_pass::Live)
 }
 
-/// What a Done owes the steward: a Skuld request with a brief dispatches its pass first, and a
-/// pass ends only with every verdict recorded.
+/// What a Done owes: a source-check or steward pass ends only with its verdicts recorded.
 fn steward_done_refusal(bead_id: &str) -> Option<(i32, String)> {
     let read = crate::bd::labels(bead_id).and_then(|l| {
         Ok((
             l,
-            spira_config::process::cfg("SPIRA_SKULD_LABEL")?,
             spira_config::process::cfg("SPIRA_STEWARD_LABEL")?,
             spira_config::process::cfg("SPIRA_SOURCE_CHECK_LABEL")?,
         ))
     });
-    let (labels, skuld, steward, source_check) = match read {
+    let (labels, steward, source_check) = match read {
         Ok(r) => r,
         Err(e) => return Some((CANNOT_TELL, format!("cannot tell: {e}"))),
     };
     if labels.contains(&source_check) {
         return crate::source_check::unjudged(bead_id, &crate::source_check::Live);
-    }
-    if labels.contains(&skuld) {
-        return crate::steward_pass::dispatch(bead_id, &mut crate::steward_pass::Live).err();
     }
     if labels.contains(&steward) {
         return crate::steward_pass::unjudged(bead_id, &crate::steward_pass::Live);
@@ -3799,13 +3769,6 @@ fn cmd_blocked(bead_id: &str, args: &[String]) -> (i32, String) {
         Ok(a) => a,
         Err(e) => return e,
     };
-    if actor == ::bead::steward::RUNE {
-        if let Some(refusal) =
-            crate::steward_pass::ask_refusal("blocked", bead_id, &crate::steward_pass::Live)
-        {
-            return refusal;
-        }
-    }
     let Some(question) = args.first() else {
         return (CANNOT_TELL, "work blocked: missing \"<question>\"".into());
     };
@@ -6545,13 +6508,6 @@ fn refusal_answer((code, out): &(i32, String)) -> Option<String> {
 
 fn cmd_lane(bound: &str, verb: &str, rest: &[String]) -> (i32, String) {
     let call = split_reserved(rest);
-    if verb == "ask" && call.actor.as_deref() == Some(::bead::steward::RUNE) {
-        if let Some(refusal) =
-            crate::steward_pass::ask_refusal(verb, bound, &crate::steward_pass::Live)
-        {
-            return refusal;
-        }
-    }
     let prefix = match crate::cutover::row_prefix() {
         Ok(p) => p,
         Err(e) => return (CANNOT_TELL, format!("cannot tell: work {verb}: {e}")),

@@ -117,7 +117,7 @@ pub(super) fn verdict(
             row.title
         )));
     }
-    if said.call == Call::FitsWith.as_str() || said.call == Call::Return.as_str() {
+    if !matches!(Call::parse(&said.call), Some(Call::Fits | Call::Departs)) {
         return Err(refused("a built change is fits or departs"));
     }
     let facts = cannot(&format!("reading {item}'s verdicts"), world.facts(item))?;
@@ -148,7 +148,6 @@ pub(super) fn verdict(
         &said,
         &steward::Judged {
             draft: &diff,
-            request_body: &row.description,
             asks_mechanism,
         },
         sources.as_ref(),

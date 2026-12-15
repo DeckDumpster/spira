@@ -664,6 +664,64 @@ fn a_firing_grafana_rule_carries_the_runbook_its_annotation_names() {
     assert_eq!(value["runbook"], "alarm-restart-over-bound", "{value}");
 }
 
+/// The provisioned rule `uid`, as Grafana reads it.
+fn provisioned_rule(uid: &str) -> serde_yaml::Value {
+    let dir = testkit::manifest_dir().join("../spira/metrics/grafana/provisioning/alerting");
+    std::fs::read_dir(dir)
+        .unwrap()
+        .flat_map(|e| {
+            let doc: serde_yaml::Value =
+                serde_yaml::from_str(&std::fs::read_to_string(e.unwrap().path()).unwrap()).unwrap();
+            doc["groups"].as_sequence().cloned().unwrap_or_default()
+        })
+        .flat_map(|g| g["rules"].as_sequence().cloned().unwrap_or_default())
+        .find(|r| r["uid"].as_str() == Some(uid))
+        .unwrap_or_else(|| panic!("no rule {uid}"))
+}
+
+#[test_id(tiglyt5)]
+#[test]
+fn the_metrics_store_rule_is_held_with_its_title_summary_and_runbook_until_it_resolves() {
+    const UID: &str = "spira-metrics-store-unreachable";
+    let rule = provisioned_rule(UID);
+    let said = |v: &serde_yaml::Value| v.as_str().unwrap().to_string();
+    let title = said(&rule["title"]);
+    let (summary, runbook) = (
+        said(&rule["annotations"]["summary"]),
+        said(&rule["annotations"]["runbook"]),
+    );
+    assert_eq!(title, "The metrics store is unreachable");
+    assert_eq!(runbook, "alarm-metrics-store-unreachable");
+    // What Grafana posts for an evaluation error read as firing: the rule's own name and
+    // annotations, beside the reason.
+    let notified = |status: &str| {
+        serde_json::json!({
+            "status": status,
+            "labels": {"alertname": title, "spira_rule": UID},
+            "annotations": {"summary": summary, "runbook": runbook, "Error": "connection refused"},
+            "startsAt": "2026-01-02T03:04:05Z",
+            "endsAt": "0001-01-01T00:00:00Z",
+            "fingerprint": "fp-store",
+        })
+    };
+    let (broker, d) = (Broker::up(), testkit::TempDir::new("grafana-alarm-store"));
+    let receiver = GrafanaReceiver::start(&broker, &d);
+
+    assert_eq!(receiver.post(TOKEN, &[notified("firing")]), 200);
+
+    let held = grafana_topics(&broker);
+    let [(topic, value)] = held.as_slice() else {
+        panic!("one alarm: {held:?}")
+    };
+    assert_eq!(topic, "alarm/grafana/spira-metrics-store-unreachable");
+    assert_eq!(value["title"], title.as_str(), "{value}");
+    assert_eq!(value["summary"], summary.as_str(), "{value}");
+    assert_eq!(value["runbook"], runbook.as_str(), "{value}");
+
+    assert_eq!(receiver.post(TOKEN, &[notified("resolved")]), 200);
+    assert_eq!(grafana_topics(&broker), vec![]);
+}
+
 #[test_id(tzwbadz)]
 #[test]
 fn a_rule_firing_for_two_label_sets_is_cleared_when_both_have_resolved() {

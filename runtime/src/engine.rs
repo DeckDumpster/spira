@@ -375,6 +375,8 @@ struct Ticking {
     topic_deferred: Option<RunCause>,
     /// When each kind of forge delivery first woke the row since its last tick, and the ones its running tick carries.
     forge_heard: BTreeMap<ForgeKind, u64>,
+    /// The delivery not yet run: whichever run takes its keys is its run.
+    forge_cause: Option<RunCause>,
     forge_run: BTreeMap<ForgeKind, u64>,
     /// Ids of the timers this task armed, whose rows are kept with its wake row.
     armed: BTreeSet<String>,
@@ -841,6 +843,7 @@ impl Engine {
                             pending_files: BTreeSet::new(),
                             pending_keys: BTreeSet::new(),
                             forge_heard: BTreeMap::new(),
+                            forge_cause: None,
                             forge_run: BTreeMap::new(),
                             armed: BTreeSet::new(),
                             stalled: None,
@@ -2655,6 +2658,7 @@ impl Engine {
                         .insert(forge_delivery(change.kind, &change.repository));
                 }
                 let cause = RunCause::new(CauseKind::Forge, &change.repository);
+                t.forge_cause = Some(cause.clone());
                 if flying.contains(name) {
                     t.forge_deferred
                         .get_or_insert((now.saturating_add(delay), cause));
@@ -2728,6 +2732,7 @@ impl Engine {
         t.heard.clear();
         t.sweep_from = t.last_rev;
         t.forge_run = std::mem::take(&mut t.forge_heard);
+        let cause = t.forge_cause.take().unwrap_or(cause);
         t.sweep_at_rev = self.sweep.as_ref().and_then(|w| w.changes.rev());
         let id = format!("{}/{tag}", stream.0);
         let correlation = CorrelationId(derive_id(format!("wake/{id}/{at}")));
@@ -2789,7 +2794,8 @@ impl Engine {
                     .ticking
                     .get_mut(name)
                     .and_then(|t| t.signal_cause.take());
-                let cause = if signal.is_some() {
+                // A run takes its reached due with it, so it is that due's run.
+                let cause = if signal.is_some() && due.is_none() {
                     armed.unwrap_or_else(|| RunCause::new(CauseKind::Event, ""))
                 } else {
                     RunCause::new(CauseKind::Timer, self.ticking[name].tag.as_str())
@@ -5355,6 +5361,28 @@ mod tests {
         reg.with_wake(wake)
     }
 
+    #[test_id(t3wx4kv)]
+    #[test]
+    fn a_run_that_takes_a_delivery_is_the_deliverys_however_it_was_already_armed() {
+        let (clock, changes) = quiet();
+        let reg = woken("a", &["a/"], false, 0, &[], false);
+        let wake = crate::event::Wake {
+            forge: vec![ForgeKind::Issue],
+            ..reg.wake.clone().unwrap()
+        };
+        let (mut e, sink) = booted(vec![reg.with_wake(wake)], &clock, &changes);
+        changed(&mut e, "c1", &["a/x"], false);
+        forge_changed(&mut e, "d1", "acme/widgets", ForgeKind::Issue, Some(1));
+        e.run_until_idle().unwrap();
+        let causes: Vec<_> = sink
+            .records()
+            .iter()
+            .filter(|r| r.get("unit") == Some(&RUN_UNIT.into()))
+            .map(|r| r.get("cause").cloned())
+            .collect();
+        assert_eq!(causes[1..], [Some("forge".into())]);
+    }
+
     fn forge_changed(
         e: &mut Engine,
         id: &str,
@@ -6757,6 +6785,29 @@ mod tests {
         }
         e.run_until_idle().unwrap();
         (e, sink)
+    }
+
+    #[test_id(t0zagdc)]
+    #[test]
+    fn a_store_change_waiting_when_a_due_is_reached_runs_the_row_once_with_the_due_as_its_cause() {
+        let (clock, changes) = quiet();
+        let (mut e, sink) = booted(
+            vec![woken("a", &["a/"], false, 30_000, &[30_000], false)],
+            &clock,
+            &changes,
+        );
+        clock.advance(5_000);
+        changed(&mut e, "c1", &["a/x"], false);
+        e.run_until_idle().unwrap();
+        clock.advance(25_000);
+        e.run_until_idle().unwrap();
+        let causes: Vec<_> = sink
+            .records()
+            .iter()
+            .filter(|r| r.get("unit") == Some(&RUN_UNIT.into()))
+            .map(|r| r.get("cause").cloned())
+            .collect();
+        assert_eq!(causes[1..], [Some("timer".into())]);
     }
 
     #[test_id(to8fhp6)]

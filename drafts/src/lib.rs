@@ -1,5 +1,5 @@
 //! A Skuld request's drafts as its notes and metadata record them: the headings that open a draft
-//! or an amendment, what became of each draft, and which still await the steward's verdict.
+//! or an amendment, and what became of each draft.
 
 #[cfg(test)]
 #[macro_use]
@@ -515,13 +515,9 @@ impl Filing {
     }
 }
 
-/// The request-metadata key naming the pass dispatched for it ([`Called`]).
-pub const PASS_KEY: &str = "steward_pass";
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Call {
     Fits,
-    FitsWith,
     Return,
     /// An issue-sourced item departs from the brief: recorded and noted, nothing held.
     Departs,
@@ -531,14 +527,13 @@ impl Call {
     pub fn as_str(self) -> &'static str {
         match self {
             Call::Fits => "fits",
-            Call::FitsWith => "fits-with",
             Call::Return => "return",
             Call::Departs => "departs",
         }
     }
 
     pub fn parse(s: &str) -> Option<Call> {
-        [Call::Fits, Call::FitsWith, Call::Return, Call::Departs]
+        [Call::Fits, Call::Return, Call::Departs]
             .into_iter()
             .find(|c| c.as_str() == s)
     }
@@ -549,7 +544,7 @@ pub struct Verdict {
     pub call: Call,
     /// The digest of the draft text it judged: a redraft needs a fresh verdict.
     pub draft: String,
-    /// The `## Fits with` text of a fits-with, or what a return says the draft missed.
+    /// What a return says was missed, or what a departure departs from.
     pub text: String,
 }
 
@@ -615,64 +610,6 @@ impl Overrule {
     }
 }
 
-/// The drafts of a request neither filed nor declined whose current text has no verdict. A review
-/// held for the source check is not the steward's to judge.
-pub fn unjudged(
-    session: &Session,
-    metadata: &serde_json::Map<String, serde_json::Value>,
-) -> Vec<String> {
-    let held = held(session, metadata);
-    draft_dispositions(session, metadata)
-        .into_iter()
-        .filter(|(title, d)| {
-            *d == Disposition::Unfiled
-                && !held.iter().any(|(t, _)| t == title)
-                && recorded(metadata, title).map(|v| v.draft)
-                    != proposed_body(session, title).map(|d| digest(&d.body))
-        })
-        .map(|(title, _)| title)
-        .collect()
-}
-
-/// What [`PASS_KEY`] records: the pass, when its drafts were ready, and which drafts it was
-/// called for, so a redraft calls a new one and a repeated `work done` does not.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Called {
-    pub pass: String,
-    pub ready: i64,
-    pub drafts: String,
-}
-
-impl Called {
-    pub fn encode(&self) -> String {
-        format!("{}@{}@{}", self.pass, self.ready, self.drafts)
-    }
-
-    pub fn recorded(metadata: &serde_json::Map<String, serde_json::Value>) -> Option<Called> {
-        let mut parts = metadata.get(PASS_KEY)?.as_str()?.splitn(3, '@');
-        Some(Called {
-            pass: parts.next()?.to_string(),
-            ready: parts.next()?.parse().ok()?,
-            drafts: parts.next()?.to_string(),
-        })
-    }
-
-    /// The identity of the drafts a pass is called for.
-    pub fn drafts_of(session: &Session, titles: &[String]) -> String {
-        let mut each: Vec<String> = titles
-            .iter()
-            .map(|t| {
-                let text = proposed_body(session, t)
-                    .map(|d| d.body)
-                    .unwrap_or_default();
-                format!("{t}\n{}", digest(&text))
-            })
-            .collect();
-        each.sort();
-        digest(&each.join("\n"))
-    }
-}
-
 /// A draft's own text: what comes before its `Open:` line.
 fn own_text(body: &str) -> String {
     body.replace("\r\n", "\n")
@@ -720,7 +657,6 @@ mod tests {
             draft_dispositions(&session, &empty),
             vec![("T".to_string(), Disposition::Unfiled)]
         );
-        assert_eq!(unjudged(&session, &empty), vec!["T".to_string()]);
         let retitled = notes::Notebook::session(&[&format!(
             "{notes}{}\n\nlater\n",
             replace_heading("sp-x", "T2")

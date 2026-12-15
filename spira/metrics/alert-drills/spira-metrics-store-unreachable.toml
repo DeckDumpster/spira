@@ -1,0 +1,2 @@
+# The rule reads a constant: only a store that cannot be queried fires it.
+store = "unreachable"

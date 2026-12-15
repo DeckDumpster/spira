@@ -758,6 +758,23 @@ pub(crate) use test_docker_fn;
 #[cfg(test)]
 pub(crate) const UNIT_ENV_FN: &str = unit_env_fn!();
 
+/// The line that puts a pass's testenv runs on record: each fixture container they start is
+/// written under this home ([`spira_config::pass_fixtures`]) for `reap-checks` and a stop to find.
+macro_rules! pass_home_export {
+    () => {
+        "export ROUND_PASS_HOME=\"$HOME\"\n"
+    };
+}
+pub const PASS_HOME_EXPORT: &str = pass_home_export!();
+
+/// The same for an attribution rerun, under [`spira_config::pass_fixtures::RERUN_HOME`].
+macro_rules! rerun_home_export {
+    () => {
+        "export ROUND_PASS_HOME=\"$HOME/round-reruns\"\n"
+    };
+}
+pub(crate) use rerun_home_export;
+
 /// The VM side of a round. The VM is a LAUNCHER (design runtime-is-a-release, sp-dvfea): it
 /// builds the round's tree, stages that build as a release (`release build --bin-dir`, the
 /// same layout production and GitHub CI run, sp-6cbna) and sets `SPIRA_RELEASE` and `PATH`
@@ -772,7 +789,9 @@ macro_rules! round_script {
         concat!(
     r#"set -Eeuo pipefail
 unset SPIRA_HOME
-host_addr="$1" port="$2" suites="$3" maxpar="$4" toolchain="$5" cache_home="$6" registry="$7" setup_alarm="$8" cap="$9" post_guard="${10}" lint="${11}" round_ref="${12}" round_sha="${13}"
+"#,
+    pass_home_export!(),
+    r#"host_addr="$1" port="$2" suites="$3" maxpar="$4" toolchain="$5" cache_home="$6" registry="$7" setup_alarm="$8" cap="$9" post_guard="${10}" lint="${11}" round_ref="${12}" round_sha="${13}"
 testenv_limits="${15:-}" resume_url="${16:-}" fences="${17:-}" want_tag="${18:-}"
 deny_list="${19:-}" deny_filter_line="${20:-}" only="${23:-}" round_batch="${25:-}" members="${26:-}" ctr_backend="${27}" ctr_endpoint="${28:-}" components="${29:-}" ctr_fit_secs="${30}" testenv_network="${31:-}" tailscale="${32:-}" testenv_fixture_security="${33:-}"
 probe_fixture=""
@@ -1497,7 +1516,7 @@ fi
 # network and security profile are the ones every suite's fixture gets.
 probe_red() { echo "round-vm: $1: $2" >&2; exit 3; }
 probe_fixture="spira-probe-$$-$t_start"
-probe_up="$(testenv container up --no-build --name "$probe_fixture" --checkout "$HOME/round-work" 2>&1)" ||
+probe_up="$(ROUND_PASS_RECORD_UP=1 testenv container up --no-build --name "$probe_fixture" --checkout "$HOME/round-work" 2>&1)" ||
     probe_red BWRAP-PROBE-START-FAILED "the fixture did not start from localhost/spira-testenv:$tag: $probe_up"
 # `up` does not wait for the whole user session, so ask until it is there or the wait is spent.
 probe_session_up() {
@@ -6279,6 +6298,25 @@ mod tests {
         assert!(progress_refusal("b1", Some(2), b"", b"").contains("said nothing"));
     }
     use super::*;
+
+    #[test_id(to5mjnj)]
+    #[test]
+    fn the_round_script_asks_for_its_probe_fixture_to_be_recorded() {
+        let up = format!(
+            "{}=1 testenv container up ",
+            spira_config::pass_fixtures::RECORD_UP_ENV
+        );
+        assert!(REMOTE_SCRIPT.contains(&up));
+        assert_eq!(REMOTE_SCRIPT.matches("testenv container up ").count(), 1);
+    }
+
+    #[test_id(tra34kz)]
+    #[test]
+    fn the_round_script_puts_its_testenv_runs_on_record_before_anything_runs() {
+        let export = "export ROUND_PASS_HOME=\"$HOME\"\n";
+        let at = REMOTE_SCRIPT.find(export).expect("exported");
+        assert!(at < REMOTE_SCRIPT.find("host_addr=\"$1\"").unwrap());
+    }
 
     use crate::config::Fields;
     use crate::host::LocalRemote;

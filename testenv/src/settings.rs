@@ -100,6 +100,8 @@ pub struct Settings {
     pub incident_cmd: Option<PathBuf>,
     pub round_batch_id: Option<String>,
     pub round_members: u64,
+    /// Set inside an ordinary pass: the fixture container is recorded under it.
+    pub pass_home: Option<PathBuf>,
     pub run_id: String,
     /// Where the scratch and warm slots live (`SPIRA_TESTENV_SCRATCH_ROOT`); unset refuses.
     pub scratch_root: PathBuf,
@@ -287,6 +289,7 @@ impl Settings {
             incident_cmd: path("SPIRA_BATCH_INCIDENT_CMD"),
             round_batch_id: src.get(ROUND_BATCH_ID_ENV),
             round_members: src.num("SPIRA_ROUND_MEMBERS").unwrap_or(0),
+            pass_home: path(spira_config::pass_fixtures::PASS_HOME_ENV),
             run_id: src
                 .get("GITHUB_RUN_ID")
                 .or_else(|| src.get("SPIRA_BATCH_RUN_ID"))

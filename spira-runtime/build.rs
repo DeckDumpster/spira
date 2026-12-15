@@ -6,13 +6,8 @@ use std::path::PathBuf;
 
 fn main() {
     let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("..");
-    for entry in std::fs::read_dir(&root).expect("the workspace root") {
-        let entry = entry.expect("a workspace entry");
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if entry.path().is_dir() && task_declaration::is_scanned(&name) {
-            println!("cargo:rerun-if-changed={}", entry.path().display());
-        }
+    for path in task_declaration::watched_paths(&root) {
+        println!("cargo:rerun-if-changed={}", path.display());
     }
     let declared = task_declaration::scan_workspace(&root)
         .unwrap_or_else(|e| panic!("task declarations: {e}"));

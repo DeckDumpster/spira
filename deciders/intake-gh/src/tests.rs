@@ -52,6 +52,7 @@ fn snap(existing: Option<ExistingIssues>, issues: Vec<GhIssue>) -> Snapshot {
         closed: vec![],
         offline: false,
         read: Default::default(),
+        owes: false,
     }
 }
 
@@ -206,7 +207,8 @@ fn a_wake_asks_the_observe_for_the_carry_the_config_and_the_refs_the_store_holds
         held,
         [("b-1", "github:org/repo#1"), ("b-2", "github-untrusted:org/repo#2")]
     );
-    assert_eq!((d.carry, d.next_wake_ms), (carry, None));
+    let asking = Carry { reading: Some(NOW_MS), ..carry };
+    assert_eq!((d.carry, d.next_wake_ms), (asking, None));
 }
 
 #[test_id(t4cfxp8)]
@@ -262,6 +264,93 @@ fn a_wake_reads_whole_only_on_a_delivery_or_a_due_reached_and_offline_otherwise(
     };
     assert!(asked(at(due - 1)));
     assert!(!asked(at(due)));
+}
+
+#[test_id(thm54x1)]
+#[test]
+fn a_read_the_observe_owes_is_asked_once_by_its_own_due_and_not_again_while_that_ask_is_out() {
+    let mut owes = snap(Some(ExistingIssues::File), vec![]);
+    (owes.offline, owes.owes) = (true, true);
+    let armed = observed(&seen(&[]), &owes);
+    let due = armed.next_wake_ms.expect("the observe's owed read is armed");
+    assert_eq!((armed.carry.owed_at, due), (Some(NOW_MS + 1), NOW_MS + 1));
+
+    let at = |carry: &Carry, now| {
+        turn_with(Event::Woke, carry, now, Ok(&refs_fact(serde_json::json!([]))), &["store:*"])
+    };
+    let asked = |d: &Decision<Carry>| -> ObserveIn {
+        let Effect::Probe(p) = &d.effects[0] else { panic!("{:?}", d.effects) };
+        serde_json::from_str(&p.input).unwrap()
+    };
+    let early = at(&armed.carry, due - 1);
+    assert!(!asked(&early).catch_up);
+    assert_eq!(early.next_wake_ms, Some(due), "an earlier wake keeps the due armed");
+
+    let catch_up = at(&armed.carry, due);
+    assert!(asked(&catch_up).catch_up && asked(&catch_up).offline);
+    let between = at(&catch_up.carry, due + 1);
+    assert!(!asked(&between).catch_up);
+    let Effect::Probe(offline) = &between.effects[0] else { panic!("{:?}", between.effects) };
+    let said = Outcome::Succeeded(serde_json::to_string(&owes).unwrap());
+    let event = answer(OBSERVE, &offline.input, said);
+    let still_owed = turn_with(event, &between.carry, due + 1, Ok(&Facts::default()), &[]);
+    assert_eq!((still_owed.carry.owed_at, still_owed.next_wake_ms), (None, None));
+}
+
+fn woke_at(carry: &Carry, now_ms: u64) -> Decision<Carry> {
+    let facts = refs_fact(serde_json::json!([]));
+    turn_with(Event::Woke, carry, now_ms, Ok(&facts), &["store:*"])
+}
+
+fn asked_by(d: &Decision<Carry>) -> (ObserveIn, String) {
+    let Effect::Probe(p) = &d.effects[0] else { panic!("{:?}", d.effects) };
+    (serde_json::from_str(&p.input).unwrap(), p.input.clone())
+}
+
+#[test_id(ttyxtbb)]
+#[test]
+fn a_reached_retry_is_taken_once_until_its_read_is_answered_or_overdue() {
+    let armed = observed(&seen(&[]), &rate_limited(NOW + 90)).carry;
+    let due = armed.look_at.expect("the reset is armed");
+    let first = woke_at(&armed, due);
+    assert!(!asked_by(&first).0.offline);
+    assert!(asked_by(&woke_at(&first.carry, due + 1)).0.offline);
+    let overdue = woke_at(&first.carry, due + OBSERVE_DEADLINE_MS);
+    assert!(!asked_by(&overdue).0.offline, "an ask never answered holds nothing back");
+}
+
+#[test_id(tf7tztp)]
+#[test]
+fn a_retry_that_fell_due_while_a_catch_up_was_out_is_still_armed_when_it_answers() {
+    let mut owes = snap(Some(ExistingIssues::File), vec![]);
+    (owes.offline, owes.owes) = (true, true);
+    let mut carry = observed(&seen(&[]), &owes).carry;
+    let retry = Failing { count: 1, since: 1, why: "boom".into(), due: Some(NOW_MS + 5), ..Failing::default() };
+    carry.failing.insert("org/other".into(), retry.clone());
+    carry.look_at = retry.due;
+    let catch_up = woke_at(&carry, NOW_MS + 1);
+    let (ask, input) = asked_by(&catch_up);
+    assert!(ask.catch_up);
+    let mut read = snap(Some(ExistingIssues::File), vec![]);
+    read.targets.push(Target { slug: "org/other".into(), ..target(None) });
+    read.offline = true;
+    read.read = [SLUG.to_string()].into();
+    let said = Outcome::Succeeded(serde_json::to_string(&read).unwrap());
+    let answered = turn_with(answer(OBSERVE, &input, said), &catch_up.carry, NOW_MS + 10, Ok(&Facts::default()), &[]);
+    assert_eq!(answered.next_wake_ms, Some(NOW_MS + 11));
+    assert!(!asked_by(&woke_at(&answered.carry, NOW_MS + 11)).0.offline);
+}
+
+#[test_id(ta7q70m)]
+#[test]
+fn a_retry_read_lost_with_a_stopping_process_is_armed_again() {
+    let armed = observed(&seen(&[]), &rate_limited(NOW + 90)).carry;
+    let due = armed.look_at.expect("the reset is armed");
+    let first = woke_at(&armed, due);
+    let lost = Outcome::TimedOut { lost_at_restart: true };
+    let event = answer(OBSERVE, &asked_by(&first).1, lost);
+    let d = turn_with(event, &first.carry, due + 7, Ok(&Facts::default()), &[]);
+    assert_eq!((d.carry.reading, d.next_wake_ms), (None, Some(due + 8)));
 }
 
 #[test_id(tr22tqc)]
