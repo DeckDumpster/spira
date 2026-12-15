@@ -473,6 +473,48 @@ pub(crate) use stage_bins_fn;
 #[cfg(test)]
 pub(crate) const ROUND_COPY_FN: &str = round_copy_fn!();
 
+/// The round's own cache server: on a port no other pass on this host holds, never the default
+/// one every builder compiles through, and started under a short TMPDIR because its startup
+/// socket lies there and a pass home can be longer than a socket path may be.
+macro_rules! sccache_server_fn {
+    () => {
+        r#"sccache_tmp="" sccache_lock_fd=""
+port_listening() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+claim_sccache_port() {
+    local p
+    for p in $(seq 4300 4499); do
+        { exec {sccache_lock_fd}>"/tmp/spira-sccache-port-$p"; } 2>/dev/null || continue
+        if flock -n "$sccache_lock_fd" && ! port_listening "$p"; then export SCCACHE_SERVER_PORT="$p"; return 0; fi
+        exec {sccache_lock_fd}>&-
+    done
+    return 1
+}
+sccache_server() { TMPDIR="$sccache_tmp" "$RUSTC_WRAPPER" "$@"; }
+start_sccache() {
+    export SCCACHE_STARTUP_TIMEOUT="${SCCACHE_STARTUP_TIMEOUT:-120}"
+    for attempt in 1 2; do
+        if sccache_server --start-server >&2; then
+            echo "round-vm: sccache server started (attempt $attempt)" >&2
+            return 0
+        fi
+        echo "round-vm: sccache server start failed (attempt $attempt)" >&2
+        sccache_server --stop-server >/dev/null 2>&1 || true
+    done
+    return 1
+}
+sccache_begin() {
+    sccache_tmp="$(mktemp -d /tmp/spira-sccache.XXXXXX)" && claim_sccache_port && start_sccache
+}
+sccache_end() {
+    [ -z "$sccache_tmp" ] || { [ -z "${RUSTC_WRAPPER:-}" ] || sccache_server --stop-server >/dev/null 2>&1 || true; rm -rf "$sccache_tmp"; }
+}
+"#
+    };
+}
+
+/// What the round runs to start and stop its cache server.
+pub const SCCACHE_SERVER_FNS: &str = sccache_server_fn!();
+
 /// The container client a pass starts its containers with, on the backend the host sent (`$27`, `$28`):
 /// a round VM's is always Podman. An unusable backend is a fault with no verdict, never an absent image.
 macro_rules! container_client_fn {
@@ -671,7 +713,7 @@ printf '%s %s %s - - - %s\n' "$status" 1 "$(( $(date +%s) - t0 ))" "$rc" > "$res
 macro_rules! unit_env_words {
     () => {
         concat!(r#"env -i RUST_TEST_THREADS="#, spira_config::run_test_threads_literal!(), r#" CARGO_BUILD_JOBS="$(nproc)" HOME="$HOME" PATH="$HOME/spira-env/bin:$CARGO_HOME/bin:$HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin" \
-        CARGO_HOME="$CARGO_HOME" RUSTC_WRAPPER="${RUSTC_WRAPPER:-}" SCCACHE_IGNORE_SERVER_IO_ERROR=1 SCCACHE_SERVER_PORT="${SCCACHE_SERVER_PORT:-4226}" \
+        CARGO_HOME="$CARGO_HOME" RUSTC_WRAPPER="${RUSTC_WRAPPER:-}" SCCACHE_IGNORE_SERVER_IO_ERROR=1 SCCACHE_SERVER_PORT="${SCCACHE_SERVER_PORT:-}" \
         SCCACHE_WEBDAV_ENDPOINT="${SCCACHE_WEBDAV_ENDPOINT:-}" SCCACHE_WEBDAV_KEY_PREFIX="${SCCACHE_WEBDAV_KEY_PREFIX:-}" \
         ${SPIRA_TEST_DOCKER_HOST:+SPIRA_TEST_DOCKER_HOST="$SPIRA_TEST_DOCKER_HOST"} \
         ${SPIRA_TEST_DOCKER_BIN:+SPIRA_TEST_DOCKER_BIN="$SPIRA_TEST_DOCKER_BIN"} \
@@ -827,6 +869,7 @@ round_err() {
 trap 'round_err $? $LINENO "$BASH_COMMAND"' ERR
 "#,
     phase_stamp_fn!(),
+    sccache_server_fn!(),
     r#"phase() { round_phase="$1"; echo "round-vm: PHASE $1" >&2; phase_stamp "$1"; }
 phase_failed() {
     [ -n "$fault_phase" ] || { fault_phase="$1"; fault_rc="$2"; }
@@ -853,7 +896,7 @@ round_exit() {
     { mkdir -p "$dir" && cp -f ~/round-script.log "$dir/round-script.log"; } 2>/dev/null || true
     round_marker "$rc"
     # The round's own cache server ends with the round: nothing of a pass outlives it.
-    if [ -n "${SCCACHE_SERVER_PORT:-}" ] && [ -n "${RUSTC_WRAPPER:-}" ]; then "$RUSTC_WRAPPER" --stop-server >/dev/null 2>&1 || true; fi
+    sccache_end
     exit "$rc"
 }
 trap round_exit EXIT
@@ -1086,24 +1129,8 @@ export SCCACHE_IGNORE_SERVER_IO_ERROR=1
 export SCCACHE_WEBDAV_ENDPOINT="http://${host_addr}:9431"
 export SCCACHE_WEBDAV_KEY_PREFIX="/"
 export SCCACHE_ERROR_LOG="$HOME/sccache-error.log"
-# The round's own cache server, on its own port: on a shared host the default port is the server
-# every builder compiles through, and a round that stops and restarts that one kills their builds
-# and leaves it living in the round's process group. A server left on this port is a round's own.
-export SCCACHE_SERVER_PORT=4231
-start_sccache() {
-    export SCCACHE_STARTUP_TIMEOUT="${SCCACHE_STARTUP_TIMEOUT:-120}"
-    for attempt in 1 2; do
-        if "$RUSTC_WRAPPER" --start-server >&2; then
-            echo "round-vm: sccache server started (attempt $attempt)" >&2
-            return 0
-        fi
-        echo "round-vm: sccache server start failed (attempt $attempt)" >&2
-        "$RUSTC_WRAPPER" --stop-server >/dev/null 2>&1 || true
-    done
-    return 1
-}
 sccache_mode="with sccache"
-if ! start_sccache; then
+if ! sccache_begin; then
     echo "round-vm: sccache server would not start; building WITHOUT sccache (cold, slower)" >&2
     export RUSTC_WRAPPER=""
     sccache_mode="without sccache (fallback after two failed server starts)"
@@ -1486,7 +1513,7 @@ check_round_owned() {
 check_round_owned
 # The attribution reruns (spool.rs REMOTE_ATTR_SCRIPT) source this and run the batch, which
 # refuses without the round's config: SPIRA_TOML rides with the release (sp-anhnd6).
-printf 'export SPIRA_RELEASE=%q\nexport SPIRA_HOME=%q\nexport SPIRA_REPO=%q\nexport SPIRA_TOML=%q\nexport PATH=%q\nexport CARGO_HOME=%q\nexport RUSTC_WRAPPER=%q\nexport SCCACHE_SERVER_PORT=%q\nexport SCCACHE_WEBDAV_ENDPOINT=%q\nexport SCCACHE_WEBDAV_KEY_PREFIX=%q\n' "$SPIRA_RELEASE" "$SPIRA_HOME" "$SPIRA_REPO" "$SPIRA_TOML" "$PATH" "${CARGO_HOME:-}" "${RUSTC_WRAPPER:-}" "${SCCACHE_SERVER_PORT:-4226}" "${SCCACHE_WEBDAV_ENDPOINT:-}" "${SCCACHE_WEBDAV_KEY_PREFIX:-}" > ~/round-launcher.env
+printf 'export SPIRA_RELEASE=%q\nexport SPIRA_HOME=%q\nexport SPIRA_REPO=%q\nexport SPIRA_TOML=%q\nexport PATH=%q\nexport CARGO_HOME=%q\nexport RUSTC_WRAPPER=%q\nexport SCCACHE_SERVER_PORT=%q\nexport SCCACHE_WEBDAV_ENDPOINT=%q\nexport SCCACHE_WEBDAV_KEY_PREFIX=%q\n' "$SPIRA_RELEASE" "$SPIRA_HOME" "$SPIRA_REPO" "$SPIRA_TOML" "$PATH" "${CARGO_HOME:-}" "${RUSTC_WRAPPER:-}" "${SCCACHE_SERVER_PORT:-}" "${SCCACHE_WEBDAV_ENDPOINT:-}" "${SCCACHE_WEBDAV_KEY_PREFIX:-}" > ~/round-launcher.env
 printf '%s' "$deny_list" > ~/round-deny-list
 export SPIRA_TEST_DENY_LIST="$HOME/round-deny-list"
 printf 'export SPIRA_TEST_DENY_LIST=%q\nexport SPIRA_ROUND_MEMBERS=%q\n' "$SPIRA_TEST_DENY_LIST" "$members" >> ~/round-launcher.env
@@ -8409,6 +8436,30 @@ mod tests {
             REMOTE_SCRIPT.contains("$SPIRA_RELEASE/spira:$HOME/spira-env/bin:"),
             "the launcher PATH keeps it"
         );
+    }
+
+    #[test_id(tcs5scr)]
+    #[test]
+    fn every_cargo_call_of_a_pass_uses_the_port_it_claimed_and_exit_stops_only_that_server() {
+        for fixed in ["=4231", "=4226", ":-4226"] {
+            assert!(
+                !REMOTE_SCRIPT.contains(&format!("SCCACHE_SERVER_PORT{fixed}")),
+                "{fixed}"
+            );
+        }
+        let begin = REMOTE_SCRIPT.find("if ! sccache_begin; then").unwrap();
+        let build = REMOTE_SCRIPT.find("cargo build -j").unwrap();
+        assert!(begin < build);
+        let exit = REMOTE_SCRIPT.find("round_exit() {").unwrap();
+        assert!(REMOTE_SCRIPT[exit..].contains("    sccache_end\n"));
+        let launcher = line_of_script("> ~/round-launcher.env");
+        assert!(launcher.contains("export SCCACHE_SERVER_PORT=%q"));
+        assert!(launcher.contains("\"${SCCACHE_SERVER_PORT:-}\""));
+        assert!(unit_env_words!().contains("SCCACHE_SERVER_PORT=\"${SCCACHE_SERVER_PORT:-}\""));
+    }
+
+    fn line_of_script(needle: &str) -> &'static str {
+        REMOTE_SCRIPT.lines().find(|l| l.contains(needle)).unwrap()
     }
 
     #[test_id(tdoa5ht)]
