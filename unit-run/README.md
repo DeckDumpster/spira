@@ -41,6 +41,11 @@ never cleared. Readers treat a clearing as a withdrawal, not an end.
 **Metrics:** `spira_unit_runs` (count) and `spira_unit_run_seconds`, labelled `unit` and `result`. Transient
 unit names of the form `run-r<hex>.service` are collapsed to `run-*.service` in the label.
 
+After the run ends it records, `watch` also pushes `spira_timer_next_elapse_at`, labelled `unit`, for each
+active timer the install ships (`spira_config::unit::shipped_timers`): the next elapse in wall-clock seconds,
+a monotonic one converted, or `0` when systemd states none. A timer that is not active, or cannot be read,
+is not pushed.
+
 **Library:** `dbus::{Conn, Msg, Val, bus_path, unit_object_path, encode_call, encode_call_with, encode_signal,
 encode_empty_return, decode, message_len}`; `watch::{Tracker, Next, unit_name, MANAGER, MATCH_RULES}`;
 `Record`, `record_fields`, `ensure_io_accounting`; and `run_cli`, the program itself.

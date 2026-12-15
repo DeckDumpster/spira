@@ -643,6 +643,35 @@ fn unit_and_landing(d: &Drill) {
     set.quiet(SLOW, "a land under the bound, and another operation");
 }
 
+fn timer_unarmed(d: &Drill) {
+    const UID: &str = "spira-timer-unarmed";
+    let unit = [("unit", "spira-watchdog-prod.timer")];
+    // `next` pushed once before each of the latest `evaluations`, the newest `ago` evaluations old.
+    let pushed = |set: &Set, ago: u64, evaluations: u64, next: f64| {
+        for n in ago..ago + evaluations {
+            set.sample(n * EVERY + 10, "spira_timer_next_elapse_at", next, &unit);
+        }
+    };
+    // The evaluations at 0, 5, … 60 minutes back.
+    const HOUR: u64 = 13;
+
+    let set = d.set();
+    pushed(&set, 0, HOUR, 0.0);
+    set.fires(UID, &unit, "sop-timer-onactivesec-rearm");
+
+    let set = d.set();
+    pushed(&set, 0, HOUR - 1, 0.0);
+    set.quiet(UID, "one evaluation short of an hour");
+
+    let set = d.set();
+    pushed(&set, 0, HOUR, (set.at + 60) as f64);
+    set.quiet(UID, "a real next elapse");
+
+    let set = d.set();
+    pushed(&set, 4, HOUR, 0.0);
+    set.quiet(UID, "a timer no longer reported");
+}
+
 fn lifecycle_refusals(d: &Drill) {
     const UID: &str = "spira-lifecycle-refusal-repeats";
     let t = |event, refusal, actor, from, key| Transition {
@@ -1120,6 +1149,9 @@ fn each_runbook_rule_fires_on_its_condition_with_its_runbook_and_not_otherwise()
     config_resolve(&drill);
     metrics_store(&drill);
     unit_drift(&drill);
+    timer_unarmed(&drill);
+    // Last: every case above needs the store.
     drop(vm);
     assert!(!drill.fires_store_down("spira-unit-drift"));
+    assert!(!drill.fires_store_down("spira-timer-unarmed"));
 }

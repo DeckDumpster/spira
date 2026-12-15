@@ -812,6 +812,7 @@ mod adoption_tests {
             ended_us: 4_000_000,
             others: vec![],
             matches: vec![],
+            timers: vec![],
         }));
         let peer = serve(b, bus.clone());
         let mut conn = Conn::over(a);

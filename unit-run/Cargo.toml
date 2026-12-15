@@ -19,6 +19,7 @@ test = false
 integration = ["spira-config/integration", "spira-otel/integration", "testkit/integration", "system-paths/integration", "tsd/integration", "spira-test-id/integration", "spira-pub/integration", "ports/integration"]
 [dependencies]
 system-paths = { path = "../system-paths" }
+libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 spira-config = { path = "../spira-config" }

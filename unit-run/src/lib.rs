@@ -7,6 +7,7 @@
 extern crate spira_test_id;
 mod cli;
 pub mod dbus;
+mod timers;
 pub mod watch;
 
 #[cfg(any(test, feature = "integration"))]
