@@ -1,4 +1,4 @@
-# The last three branches are every verb and caller no earlier branch selects.
+# The second rule covers every verb and caller the first selects none of.
 apiVersion: 1
 groups:
   - orgId: 1
@@ -38,12 +38,6 @@ groups:
                   and (sum by (verb, caller) (sum_over_time(spira_lc_requests_over{verb="ship-status"}[15m])) / sum by (verb, caller) (sum_over_time(spira_lc_requests{verb="ship-status"}[15m])) >= 0.5)), "runbook", "sop-slow-query-request-cut-ship-status", "", "")
                 or label_replace((sum by (verb, caller) (sum_over_time(spira_lc_requests_over{verb="work",caller="work"}[15m]))
                   and (sum by (verb, caller) (sum_over_time(spira_lc_requests_over{verb="work",caller="work"}[15m])) / sum by (verb, caller) (sum_over_time(spira_lc_requests{verb="work",caller="work"}[15m])) >= 0.5)), "runbook", "sop-slow-query-request-work-broker", "", "")
-                or label_replace((sum by (verb, caller, task) (sum_over_time(spira_lc_requests_over{verb!~"reconciler-row|publish-readiness|content|journal|dwell|mend-watch|plan|publish-section|ship-status|work"}[15m]))
-                  and (sum by (verb, caller, task) (sum_over_time(spira_lc_requests_over{verb!~"reconciler-row|publish-readiness|content|journal|dwell|mend-watch|plan|publish-section|ship-status|work"}[15m])) / sum by (verb, caller, task) (sum_over_time(spira_lc_requests{verb!~"reconciler-row|publish-readiness|content|journal|dwell|mend-watch|plan|publish-section|ship-status|work"}[15m])) >= 0.5)), "runbook", "sop-slow-query-lc-request-verbs", "", "")
-                or label_replace((sum by (verb, caller, task) (sum_over_time(spira_lc_requests_over{verb="content",caller!~"spira-runtime|dwarf"}[15m]))
-                  and (sum by (verb, caller, task) (sum_over_time(spira_lc_requests_over{verb="content",caller!~"spira-runtime|dwarf"}[15m])) / sum by (verb, caller, task) (sum_over_time(spira_lc_requests{verb="content",caller!~"spira-runtime|dwarf"}[15m])) >= 0.5)), "runbook", "sop-slow-query-lc-request-verbs", "", "")
-                or label_replace((sum by (verb, caller, task) (sum_over_time(spira_lc_requests_over{verb="work",caller!="work"}[15m]))
-                  and (sum by (verb, caller, task) (sum_over_time(spira_lc_requests_over{verb="work",caller!="work"}[15m])) / sum by (verb, caller, task) (sum_over_time(spira_lc_requests{verb="work",caller!="work"}[15m])) >= 0.5)), "runbook", "sop-slow-query-lc-request-verbs", "", "")
           - refId: C
             datasourceUid: __expr__
             model:
@@ -57,5 +51,40 @@ groups:
           spira_rule: spira-lc-requests-over-limit
           spira_escalate_after: 1h
         annotations:
-          summary: '{{ $labels.caller }} {{ $labels.verb }} requests{{ if $labels.task }} of task {{ $labels.task }}{{ end }} keep going over the answer limit, {{ printf "%.0f" $values.A.Value }} of them in 15 minutes'
+          summary: '{{ $labels.caller }} {{ $labels.verb }} requests keep going over the answer limit, {{ printf "%.0f" $values.A.Value }} of them in 15 minutes'
           runbook: '{{ $labels.runbook }}'
+      - uid: spira-lc-requests-mostly-over-limit
+        title: One task's store calls stay mostly over the answer limit
+        condition: C
+        noDataState: OK
+        execErrState: OK
+        for: 15m
+        data:
+          - refId: A
+            relativeTimeRange: { from: 900, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: |-
+                sum by (verb, caller, task) (sum_over_time(spira_lc_requests_over{verb!~"reconciler-row|publish-readiness|content|journal|dwell|mend-watch|plan|publish-section|ship-status|work",task!~"|-"}[15m]))
+                  / sum by (verb, caller, task) (sum_over_time(spira_lc_requests{verb!~"reconciler-row|publish-readiness|content|journal|dwell|mend-watch|plan|publish-section|ship-status|work",task!~"|-"}[15m]))
+                or sum by (verb, caller, task) (sum_over_time(spira_lc_requests_over{verb="content",caller!~"spira-runtime|dwarf",task!~"|-"}[15m]))
+                  / sum by (verb, caller, task) (sum_over_time(spira_lc_requests{verb="content",caller!~"spira-runtime|dwarf",task!~"|-"}[15m]))
+                or sum by (verb, caller, task) (sum_over_time(spira_lc_requests_over{verb="work",caller!="work",task!~"|-"}[15m]))
+                  / sum by (verb, caller, task) (sum_over_time(spira_lc_requests{verb="work",caller!="work",task!~"|-"}[15m]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0.5] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-lc-requests-mostly-over-limit
+          spira_escalate_after: 1h
+        annotations:
+          summary: '{{ $labels.caller }} {{ $labels.verb }} calls of task {{ $labels.task }} have been mostly over the answer limit for 15 minutes, {{ humanizePercentage $values.A.Value }} of them in the last 15'
+          runbook: sop-slow-query-lc-request-verbs

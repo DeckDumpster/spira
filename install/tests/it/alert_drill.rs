@@ -332,9 +332,21 @@ impl Set<'_> {
 
     /// `total` requests of which `over` passed the answer limit, as one push interval's deltas.
     fn requests(&self, total: u32, over: u32, verb: &str, caller: &str, task: &str) {
+        self.requests_at(60, total, over, verb, caller, task);
+    }
+
+    fn requests_at(&self, back: u64, total: u32, over: u32, verb: &str, caller: &str, task: &str) {
         let labels = [("verb", verb), ("caller", caller), ("task", task)];
-        self.sample(60, "spira_lc_requests", total.into(), &labels);
-        self.sample(60, "spira_lc_requests_over", over.into(), &labels);
+        self.sample(back, "spira_lc_requests", total.into(), &labels);
+        self.sample(back, "spira_lc_requests_over", over.into(), &labels);
+    }
+
+    /// The same push in every evaluation interval of the last 30 minutes, so each 15-minute
+    /// window an evaluation reads in the last 15 minutes holds this share.
+    fn sustained(&self, total: u32, over: u32, verb: &str, caller: &str, task: &str) {
+        for back in (60..1800).step_by(EVERY as usize) {
+            self.requests_at(back, total, over, verb, caller, task);
+        }
     }
 
     /// The label sets the rule fires on, each with the runbook its annotation renders to.
@@ -690,6 +702,8 @@ fn lifecycle_refusals(d: &Drill) {
 
 fn store_requests(d: &Drill) {
     const UID: &str = "spira-lc-requests-over-limit";
+    const MOSTLY: &str = "spira-lc-requests-mostly-over-limit";
+    const VERBS: &str = "sop-slow-query-lc-request-verbs";
     for (verb, caller, runbook) in [
         ("reconciler-row", "dwarf", "pre-work-stall-writes"),
         ("publish-readiness", "gate", "pre-work-stall-writes"),
@@ -716,16 +730,55 @@ fn store_requests(d: &Drill) {
             &[("verb", verb), ("caller", caller)],
             &format!("sop-slow-query-{runbook}"),
         );
+        let set = d.set();
+        set.sustained(8, 8, verb, caller, "t1");
+        set.quiet(MOSTLY, "a verb and caller with a runbook of its own");
     }
     for (verb, caller) in [("show", "dwarf"), ("content", "gate"), ("work", "gate")] {
         let set = d.set();
-        set.requests(8, 5, verb, caller, "t1");
+        set.sustained(8, 5, verb, caller, "t1");
         set.fires(
-            UID,
+            MOSTLY,
             &[("verb", verb), ("caller", caller), ("task", "t1")],
-            "sop-slow-query-lc-request-verbs",
+            VERBS,
         );
+        set.quiet(UID, "a verb and caller with no runbook of its own");
     }
+
+    let set = d.set();
+    // One call a push: 3 of 3 in each 15-minute window.
+    set.sustained(1, 1, "show", "dwarf", "t1");
+    set.fires(
+        MOSTLY,
+        &[("verb", "show"), ("caller", "dwarf"), ("task", "t1")],
+        VERBS,
+    );
+
+    let set = d.set();
+    set.requests(8, 7, "reconcile-content", "source-disk", "-");
+    set.quiet(UID, "a burst of a verb with no runbook of its own");
+    set.quiet(MOSTLY, "cut calls of no task");
+    // One case per branch of the rule's query, each of which excludes the no-task labels itself.
+    for (verb, caller) in [
+        ("reconcile-content", "source-disk"),
+        ("content", "gate"),
+        ("work", "gate"),
+    ] {
+        for task in ["-", ""] {
+            let set = d.set();
+            set.sustained(8, 7, verb, caller, task);
+            set.quiet(MOSTLY, "calls of no task, mostly cut for 15 minutes");
+        }
+    }
+    let set = d.set();
+    for (back, total, over) in [(60, 3, 3), (360, 3, 2), (660, 2, 2)] {
+        set.requests_at(back, total, over, "reconcile-content", "source-disk", "t1");
+    }
+    set.quiet(UID, "a burst of a verb with no runbook of its own");
+    set.quiet(MOSTLY, "mostly cut in one 15-minute window only");
+    let set = d.set();
+    set.sustained(10, 5, "show", "dwarf", "t1");
+    set.quiet(MOSTLY, "exactly half over the limit");
 
     let set = d.set();
     set.requests(4, 4, "plan", "gate", "t1");
@@ -738,6 +791,7 @@ fn store_requests(d: &Drill) {
         set.requests(1, 1, "show", "dwarf", task);
     }
     set.quiet(UID, "one over-limit request for each of five tasks");
+    set.quiet(MOSTLY, "one over-limit request for each of five tasks");
 }
 
 fn config_resolve(d: &Drill) {
