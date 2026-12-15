@@ -256,31 +256,30 @@ impl Rig {
     }
 
     fn with_metrics_data(backend: Backend, set: bool) -> Rig {
+        Rig::with_config(backend, set, &[])
+    }
+
+    fn with_config(backend: Backend, set: bool, extra: &[(&str, &str)]) -> Rig {
         let dir = TempDir::new("container-fences");
         let endpoint = format!("unix://{}/rootless.sock", dir.display());
         let (name, host) = match backend {
             Backend::Docker => ("docker", endpoint.as_str()),
             Backend::Podman => ("podman", ""),
         };
-        let toml = spira_config::process::fixture_toml(
-            &dir,
-            &[
-                ("SPIRA_CONTAINER_BACKEND", name),
-                ("SPIRA_DOCKER_HOST", host),
-                (
-                    "SPIRA_METRICS_DATA",
-                    &if set {
-                        dir.join("metrics-data").display().to_string()
-                    } else {
-                        String::new()
-                    },
-                ),
-                (
-                    "SPIRA_PREFLIGHT_CACHE_ROOT",
-                    &dir.join("cache-root").display().to_string(),
-                ),
-            ],
-        );
+        let metrics_data = if set {
+            dir.join("metrics-data").display().to_string()
+        } else {
+            String::new()
+        };
+        let cache_root = dir.join("cache-root").display().to_string();
+        let mut keys = vec![
+            ("SPIRA_CONTAINER_BACKEND", name),
+            ("SPIRA_DOCKER_HOST", host),
+            ("SPIRA_METRICS_DATA", metrics_data.as_str()),
+            ("SPIRA_PREFLIGHT_CACHE_ROOT", cache_root.as_str()),
+        ];
+        keys.extend_from_slice(extra);
+        let toml = spira_config::process::fixture_toml(&dir, &keys);
         let doc = spira_config::validate(&std::fs::read_to_string(&toml).unwrap()).unwrap();
         let home = spira();
         let repo = home.parent().unwrap().to_path_buf();
@@ -1339,7 +1338,7 @@ fn interrupted_leaves_nothing(rig: &Rig, script: &str, args: &[&str], container:
 #[test]
 fn round_image_preflight_and_metrics_ready_leave_no_container_when_interrupted() {
     for b in BOTH {
-        let mut rig = Rig::new(b);
+        let mut rig = Rig::with_config(b, true, &[("SPIRA_PREFLIGHT_TIMEOUT", "1")]);
         rig.disk("1:1", 0);
         rig.disk("2:2", 0);
         rig.set("STUB_RUN_SLEEP", "3");
@@ -1367,11 +1366,10 @@ fn round_image_preflight_and_metrics_ready_leave_no_container_when_interrupted()
 #[test]
 fn round_image_preflight_and_metrics_ready_leave_no_container_at_their_time_limit() {
     for b in BOTH {
-        let mut rig = Rig::new(b);
+        let mut rig = Rig::with_config(b, true, &[("SPIRA_PREFLIGHT_TIMEOUT", "1")]);
         rig.disk("1:1", 0);
         rig.disk("2:2", 0);
         rig.set("STUB_RUN_SLEEP", "3");
-        rig.set("SPIRA_PREFLIGHT_TIMEOUT", "1");
         let (rc, out) = rig.preflight(&["--force"]);
         assert_eq!(rc, 1, "{out}");
         assert!(out.contains("killed at the 1s limit"), "{out}");

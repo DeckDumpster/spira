@@ -11008,7 +11008,7 @@ fn a_ci_entry_cut_by_the_hang_guard_names_its_phase_and_recertifies_once_then_is
             "clone 100 - -\npull 110 - -\nentry 120 - -\n",
         )],
     );
-    let why = "FAULT over-cap guard=hang-guard phase=entry elapsed=1406s guard=1400s cap=700s";
+    let why = "FAULT over-cap guard=hang-guard phase=entry elapsed=1406s guard=2664s cap=700s";
     assert!(
         t.out().lines().any(|l| l == format!("fault={why}")),
         "{}",
@@ -11024,6 +11024,21 @@ fn a_ci_entry_cut_by_the_hang_guard_names_its_phase_and_recertifies_once_then_is
         page.contains(why) && !page.contains("suite_cap_s"),
         "the page names a foreign round's cut, not suites it has none of: {page}"
     );
+}
+
+#[test_id(t96nnmv)]
+#[test]
+fn the_hang_guard_allows_the_preflight_limit_on_top_of_the_suites_cap_and_ci_entry_cut_reports_it()
+{
+    let (cap, limit) = (900, 1234);
+    let guard = crate::real::hang_guard_secs(cap, limit);
+    assert!(
+        guard > cap * crate::real::ROUND_HANG_GUARD_FACTOR + limit,
+        "guard {guard}s leaves the preflight fence no room inside its own limit of {limit}s"
+    );
+    let results = testkit::TempDir::new("hang-guard-cut");
+    let why = crate::ops::round::ci_entry_cut(&results, 124, 1800, cap, limit).unwrap();
+    assert!(why.contains(&format!("guard={guard}s ")), "{why}");
 }
 
 #[test_id(txlettw)]

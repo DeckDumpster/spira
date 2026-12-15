@@ -1,0 +1,8 @@
+TYPE=u32
+GROUP=round
+DOC=SECONDS THE ROUND IMAGE PREFLIGHT FENCE MAY RUN before it is killed. The queue's hang guard on a round pass allows this on top of the suites' cap.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    # SECONDS THE ROUND IMAGE PREFLIGHT FENCE MAY RUN before it is killed. The hang guard on a
+    # round pass adds this to the suites' cap, so the fence is never cut inside its own limit.
+    : "${SPIRA_PREFLIGHT_TIMEOUT:=1500}"
+SPIRA_CONF_DEFAULT_EOF
