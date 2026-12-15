@@ -654,14 +654,7 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
                 bin_dir: a.bin_dir.clone(),
                 clean_worker: clean_worker(&a),
             };
-            let b = build::build(&cfg, &RealGit, &RealCargo, &o).map_err(|r| {
-                let code = if r.host_conflict {
-                    release::HOST_CONFLICT_EXIT
-                } else {
-                    1
-                };
-                (code, r.why)
-            })?;
+            let b = build::build(&cfg, &RealGit, &RealCargo, &o).map_err(|r| (r.exit(), r.why))?;
             machine::record(&cfg, &b.sha, ReleaseState::Cut, "built").map_err(fail)?;
             println!("{}", b.sha);
         }

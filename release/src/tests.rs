@@ -11305,6 +11305,13 @@ fn a_verify_only_late_programs_failed_exits_as_a_host_fault_and_any_other_failur
         ..Default::default()
     };
     assert_eq!(found(&["slow"], 1).exit(), crate::HOST_FAULT_EXIT);
+    let host = |problems: usize| crate::verify::Findings {
+        problems: vec!["p".into(); problems],
+        host_conflicts: 1,
+        ..Default::default()
+    };
+    assert_eq!(host(1).exit(), crate::HOST_CONFLICT_EXIT);
+    assert_eq!(host(2).exit(), 1, "another problem beside the host's clash");
     assert_eq!(found(&["slow", "symbols"], 1).exit(), 1);
     assert_eq!(found(&["symbols"], 0).exit(), 1);
 }
@@ -11648,6 +11655,7 @@ fn a_clash_with_an_executable_a_clean_worker_lacks_is_the_hosts_for_a_name_the_b
     w.plant("usr/local/bin", "tool");
     let r = w.build(&[]).unwrap_err();
     assert!(r.host_conflict, "{r}");
+    assert_eq!(r.exit(), crate::HOST_CONFLICT_EXIT);
     assert!(r.why.contains("usr/local/bin/tool"), "{r}");
     assert!(r.why.contains("bin/tool"), "{r}");
     assert!(r.why.contains("host"), "{r}");

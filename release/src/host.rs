@@ -142,6 +142,17 @@ pub struct Refusal {
     pub host_conflict: bool,
 }
 
+impl Refusal {
+    /// The exit `release build` ends with for this refusal.
+    pub fn exit(&self) -> u8 {
+        if self.host_conflict {
+            crate::HOST_CONFLICT_EXIT
+        } else {
+            1
+        }
+    }
+}
+
 impl From<String> for Refusal {
     fn from(why: String) -> Refusal {
         Refusal {
