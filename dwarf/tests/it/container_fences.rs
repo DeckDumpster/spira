@@ -109,6 +109,12 @@ while read -r uid address metric threshold; do
         done < "$STUB_DRILL/$store.samples"
         [ -n "$over" ] || continue
     fi
+    if [ "$uid" = "${STUB_LOST:-}" ] && { [ -n "${STUB_LOST_ALWAYS:-}" ] || ! [ -e "$STUB_DRILL/lost-$uid" ]; }; then
+        : > "$STUB_DRILL/lost-$uid"
+        echo "stand-in: the connection for /$path was reset" >> "$STUB_DRILL/$store.heard"
+        echo 'logger=ngalert.notifier.alertmanager org=1 level=error component=dispatcher msg="Notify for alerts failed" num_alerts=1 err="spira-ping/webhook[0]: notify retry canceled due to unrecoverable error after 1 attempts: Post \"<redacted>\": read tcp 127.0.0.1:41000->127.0.0.1:9999: read: connection reset by peer"' >> "$STUB_LOGS"
+        continue
+    fi
     printf '/%s {"alerts":[{"status":"firing","labels":{"alertname":"%s"},"generatorURL":"http://g/alerting/grafana/%s/view?orgId=1"}]}\n' \
         "$path" "$name" "$uid" >> "$STUB_DRILL/$store.heard"
 done < "$STUB_RULES"
@@ -1866,6 +1872,72 @@ fn a_silent_rule_is_red_by_name_beside_one_that_fires_on_the_same_stack() {
         .filter(|c| c.contains(" run -d --name spira-alert-drill-") && c.contains("--network none"))
         .count();
     assert_eq!(stores, 1, "{:?}", rig.calls());
+    rig.assert_nothing_left();
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tna11uq)]
+#[test]
+fn a_post_the_stand_in_lost_is_heard_again_on_a_fresh_stack_and_the_rule_passes() {
+    let mut rig = drill_rig(Backend::Podman);
+    rig.set("STUB_LOST", "spira-concierge-reading");
+    rig.commit(&format!("{ALERTING}/outside-monitor.yaml"));
+    let (rc, out) = rig.grafana(&["--base", "HEAD~1", "--drill-timeout", "10"]);
+    assert_eq!(rc, 0, "{out}");
+    assert!(
+        !out.contains("did not fire") && !out.contains("could not run"),
+        "{out}"
+    );
+    let line = drilled(&out);
+    assert!(
+        line.contains("checked 2 rules: spira-alert-path-alive ")
+            && line.contains(", spira-concierge-reading ")
+            && !line.contains("not run"),
+        "{line}"
+    );
+    let stores = rig
+        .calls()
+        .iter()
+        .filter(|c| c.contains(" run -d --name spira-alert-drill-") && c.contains("--network none"))
+        .count();
+    assert_eq!(stores, 2, "{:?}", rig.calls());
+    rig.assert_nothing_left();
+}
+
+// covers: UC-safety-fences-36
+#[test_id(td04tlf)]
+#[test]
+fn a_rule_whose_post_the_stand_in_keeps_losing_could_not_run_and_quotes_both_errors() {
+    let mut rig = drill_rig(Backend::Podman);
+    rig.set("STUB_LOST", "spira-concierge-reading");
+    rig.set("STUB_LOST_ALWAYS", "1");
+    rig.commit(&format!("{ALERTING}/outside-monitor.yaml"));
+    let (rc, out) = rig.grafana(&["--base", "HEAD~1", "--drill-timeout", "10"]);
+    assert_eq!(rc, 75, "{out}");
+    assert!(
+        !out.contains("did not fire") && !out.contains("red:"),
+        "{out}"
+    );
+    let verdict = out
+        .lines()
+        .find(|l| l.starts_with("alert-drill: could not run: spira-concierge-reading:"))
+        .unwrap_or_else(|| panic!("{out}"));
+    assert!(
+        verdict.contains(
+            "stand-in: the connection for /SPIRA_METRICS_CONCIERGE_READING_PING_URL was reset"
+        ),
+        "{verdict}"
+    );
+    assert!(
+        out.contains("Notify for alerts failed") && out.contains("read: connection reset by peer"),
+        "{out}"
+    );
+    let line = drilled(&out);
+    assert!(
+        line.starts_with("fence: alert-drill checked 2 rules: spira-alert-path-alive ")
+            && line.ends_with(", spira-concierge-reading not run"),
+        "{line}"
+    );
     rig.assert_nothing_left();
 }
 

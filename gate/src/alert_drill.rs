@@ -525,6 +525,8 @@ pub enum Outcome {
     /// The tree's fault.
     Red(String),
     CouldNotRun(String),
+    /// The stand-in failed a post and Grafana does not send it again: the rule was not judged.
+    ReceiverFailed(String),
 }
 
 /// The exit status and the report: every drilled rule, then the one `fence:` line.
@@ -538,7 +540,7 @@ pub fn report(results: &[(String, Outcome)]) -> (i32, String) {
                 out.push_str(&format!("alert-drill: red: {uid}: {why}\n"));
                 format!("{uid} red")
             }
-            Outcome::CouldNotRun(why) => {
+            Outcome::CouldNotRun(why) | Outcome::ReceiverFailed(why) => {
                 out.push_str(&format!("alert-drill: could not run: {uid}: {why}\n"));
                 format!("{uid} not run")
             }
@@ -553,7 +555,7 @@ pub fn report(results: &[(String, Outcome)]) -> (i32, String) {
         1
     } else if results
         .iter()
-        .any(|(_, o)| matches!(o, Outcome::CouldNotRun(_)))
+        .any(|(_, o)| matches!(o, Outcome::CouldNotRun(_) | Outcome::ReceiverFailed(_)))
     {
         75
     } else {
@@ -702,15 +704,18 @@ fn entrypoint(client: &Client, image: &str) -> Result<String, String> {
     }
 }
 
-/// The end of the Grafana log's warnings and errors about rules and notifications.
-fn complaints(client: &Client, grafana: &str, uid: &str) -> String {
+fn grafana_log(client: &Client, grafana: &str) -> String {
     let mut logs = client.command(10, &["logs", grafana]);
     let Ok(out) = logs.output() else {
         return String::new();
     };
     let text = [out.stdout, out.stderr].concat();
-    let text = String::from_utf8_lossy(&text);
-    let mut lines: Vec<&str> = text
+    String::from_utf8_lossy(&text).into_owned()
+}
+
+/// The end of the Grafana log's warnings and errors about rules and notifications.
+fn complaints(log: &str, uid: &str) -> String {
+    let mut lines: Vec<&str> = log
         .lines()
         .filter(|l| {
             l.contains(uid)
@@ -720,6 +725,14 @@ fn complaints(client: &Client, grafana: &str, uid: &str) -> String {
         .collect();
     lines.drain(..lines.len().saturating_sub(15));
     lines.join("\n")
+}
+
+/// Grafana's account of a post the stand-in failed. It names no rule, so it clears none.
+fn failed_posts(log: &str) -> Vec<&str> {
+    let stand_in = format!("127.0.0.1:{RECEIVER_PORT}");
+    log.lines()
+        .filter(|l| l.contains("Notify for alerts failed") && l.contains(&stand_in))
+        .collect()
 }
 
 struct Receiving {
@@ -973,6 +986,7 @@ fn drill_stack(
     let mut written = Instant::now();
     let mut waiting = stack.rules.clone();
     let mut heard = BTreeMap::new();
+    let mut receiver_errors: Vec<String> = Vec::new();
     let mut outage_fired: Option<(&Rule, u64, Instant)> = None;
     loop {
         if INTERRUPTED.load(Ordering::SeqCst) {
@@ -996,6 +1010,7 @@ fn drill_stack(
             .recv_timeout(left.min(Duration::from_millis(200)))
         {
             Ok(line) if line.starts_with(PROBE) => {}
+            Ok(line) if !line.starts_with('/') => receiver_errors.push(line),
             Ok(line) => {
                 let after = started.elapsed().as_secs();
                 let before = waiting.len();
@@ -1040,19 +1055,33 @@ fn drill_stack(
         ));
     }
     listening(&client, &store, &receiving.lines)?;
+    let log = grafana_log(&client, &grafana);
+    let failed = failed_posts(&log);
     for (rule, _) in waiting {
         eprintln!(
             "alert-drill: {}: the stand-in heard: {heard:?}; Grafana's last complaints:\n{}",
             rule.uid,
-            complaints(&client, &grafana, &rule.uid)
+            complaints(&log, &rule.uid)
         );
         results.push((
             rule.uid.clone(),
-            Outcome::Red(format!(
-                "did not fire within {}s: no notification reached ${}",
-                limit.as_secs(),
-                rule.route
-            )),
+            if failed.is_empty() {
+                Outcome::Red(format!(
+                    "did not fire within {}s: no notification reached ${}",
+                    limit.as_secs(),
+                    rule.route
+                ))
+            } else {
+                Outcome::ReceiverFailed(format!(
+                    "the stand-in receiver failed a post and Grafana does not send it again, so this rule's page could not be heard; the receiver said: {}; Grafana said:\n{}",
+                    if receiver_errors.is_empty() {
+                        "nothing".to_string()
+                    } else {
+                        receiver_errors.join(" | ")
+                    },
+                    failed.join("\n")
+                ))
+            },
         ));
     }
     Ok(())
@@ -1184,6 +1213,29 @@ fn drill_all(args: &Args, stage: &Stage, stacks: &[Stack]) -> Vec<(String, Outco
                     .map(|uid| (uid.clone(), Outcome::CouldNotRun(why.clone())))
                     .collect();
                 results.extend(unjudged);
+            }
+            let lost: Vec<_> = stack
+                .rules
+                .iter()
+                .filter(|(r, _)| {
+                    results
+                        .iter()
+                        .any(|(uid, o)| *uid == r.uid && matches!(o, Outcome::ReceiverFailed(_)))
+                })
+                .cloned()
+                .collect();
+            if !lost.is_empty() {
+                let again = Stack {
+                    cutoff: stack.cutoff,
+                    rules: lost,
+                };
+                let mut second = Vec::new();
+                let _ = drill_stack(args, stage, stacks.len() + index, &again, &mut second);
+                for (uid, outcome) in second {
+                    if let Some(first) = results.iter_mut().find(|(u, _)| *u == uid) {
+                        first.1 = outcome;
+                    }
+                }
             }
             done.extend(results);
         }
@@ -1669,5 +1721,24 @@ contactPoints:
         );
         assert_eq!(report(&results[2..]).0, 75);
         assert_eq!(report(&results[..1]).0, 0);
+    }
+
+    #[test_id(tsvil9c)]
+    #[test]
+    fn a_failed_post_to_the_stand_in_is_told_from_the_default_emails_noise_and_reports_as_not_run()
+    {
+        let log = "level=error msg=\"Notify for alerts failed\" err=\"grafana-default-email/email[0]: SMTP not configured\"\n\
+level=error msg=\"Notify for alerts failed\" err=\"spira-page/webhook[0]: Post: read tcp 127.0.0.1:1->127.0.0.1:9999: read: connection reset by peer\"\n\
+level=info msg=\"Sending alerts to local notifier\"";
+        let failed = failed_posts(log);
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert!(failed[0].contains("connection reset by peer"));
+        assert!(failed_posts("level=info msg=fine").is_empty());
+        let (rc, out) = report(&[("a".into(), Outcome::ReceiverFailed("why".into()))]);
+        assert_eq!(rc, 75);
+        assert!(
+            out.contains("could not run: a: why") && out.contains("a not run"),
+            "{out}"
+        );
     }
 }
