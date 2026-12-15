@@ -1426,7 +1426,7 @@ const PLANTED_SERIES: &str = "spira_planted_series_nothing_emits";
 
 /// Where the series the rules read are emitted. The gate selects this crate for a change to a
 /// path its sources are seen to read, so each emitter is named here as a literal.
-fn emitter_reads() -> [std::path::PathBuf; 13] {
+fn emitter_reads() -> [std::path::PathBuf; 14] {
     [
         testkit::manifest_dir().join("../forge/src"),
         testkit::manifest_dir().join("../gate/src"),
