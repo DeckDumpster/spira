@@ -4,8 +4,8 @@
 
 **Reads:** Per `queue` and `queue.local` repository: the open batch, its pull request and check status from the forge, the standing publish record
 
-**Writes or publishes:** Lands a green batch, closes its beads, pushes, closes or reruns pull requests, cancels runs, ejects a red member, runs the judgement leg as a unit, files a fix-forward bug, notifies by mail, writes queue records; publishes the retained topic `pr/<repo>/<n>` for a batch pull request right after reading it (opened, failed with the failing checks, green, merged, closed; only on a change); emits `queue.step.cut_wanted` and `queue.step.publish_wanted`
+**Writes or publishes:** Lands a green batch, closes its beads, pushes, closes or reruns pull requests, starts CI on a batch whose forge listed no run, cancels a stuck run, settles a green batch the forge was asked to merge and has not, cancels runs, ejects a red member, runs the judgement leg as a unit, files a fix-forward bug, notifies by mail, writes queue records; publishes the retained topic `pr/<repo>/<n>` for a batch pull request right after reading it (opened, failed with the failing checks, green, merged, closed; only on a change); emits `queue.step.cut_wanted` and `queue.step.publish_wanted`
 
 **Library:** `queue`, `forge`
 
-**On failure:** A busy repository is skipped, not failed. The land is compare-and-set on the batch state. A run is rerun at most once. A batch the Concierge claimed is left alone.
+**On failure:** A wait that outlasts its bound (`SPIRA_QUEUE_WAIT_ACT_SEC`, or the stuck-run rule for a run in progress) is acted on once; an action that fails sends no mail, and the rule `spira-forge-batch-wait-stuck` pages. A busy repository is skipped, not failed. The land is compare-and-set on the batch state. A run is rerun at most once. A batch the Concierge claimed is left alone.

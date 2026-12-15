@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use deciders::queue_step::{
     pr_state_of, CheckRead, ForgeAnswer, ForgeAsk, ForgePlan, ObserveIn, PublishRec, Reads, Repo,
-    RepoAnswer, Snapshot, Step, NAME,
+    RepoAnswer, RunRead, Snapshot, Step, NAME,
 };
 use runtime::event::EffectSpec;
 use runtime::ports::{Proc, ProcSpec, SysProc};
@@ -20,8 +20,11 @@ use crate::env::Env;
 pub type ForgeRead<'a> = &'a dyn Fn(&str, &[&str]) -> Result<String, String>;
 
 /// What the plan reads of one batch's pull request: its state, its check when the state leaves
-/// one to read, and whether the check's failures are tests the flip rerun takes.
-pub fn read_plan(forge: ForgeRead, plan: &Reads) -> Result<(String, Option<String>, bool), String> {
+/// one to read, whether the check's failures are tests the flip rerun takes, and for a pending
+/// check of a batch the queue owns, the run it waits on.
+pub type Planned = (String, Option<String>, bool, Option<RunRead>);
+
+pub fn read_plan(forge: ForgeRead, plan: &Reads) -> Result<Planned, String> {
     let pr_state = forge("pr-state", &[&plan.pr])?;
     let status = match plan.check_for(pr_state_of(&pr_state)) {
         CheckRead::Read => Some(forge("check-status", &[&plan.pr, &plan.branch])?),
@@ -30,7 +33,33 @@ pub fn read_plan(forge: ForgeRead, plan: &Reads) -> Result<(String, Option<Strin
     let candidate = status
         .as_deref()
         .is_some_and(|s| queue::ops::verdict::flip_candidate(s).is_some());
-    Ok((pr_state, status, candidate))
+    let run = match status.as_deref() {
+        Some(s) if plan.batcher_owned && pending_with_a_listing(s) => run_of(forge, &plan.branch),
+        _ => None,
+    };
+    Ok((pr_state, status, candidate, run))
+}
+
+/// A pending answer that does not say the run listing was empty.
+fn pending_with_a_listing(status: &str) -> bool {
+    deciders::queue_step::Check::of(status) == deciders::queue_step::Check::Pending
+        && !status.lines().any(|l| l.starts_with("no-run: "))
+}
+
+/// The branch's run, and what the forge reports of its age; none when no run is listed.
+fn run_of(forge: ForgeRead, branch: &str) -> Option<RunRead> {
+    let id = forge("run-id", &[branch])
+        .ok()
+        .map(|o| o.trim().to_string())
+        .filter(|id| !id.is_empty())?;
+    let meta = forge("run-metadata", &[&id]).unwrap_or_default();
+    let (started, last_activity) = queue::ops::verdict::parse_run_metadata(&meta);
+    Some(RunRead {
+        timeout_sec: queue::ops::verdict::parse_declared_timeout(&meta).unwrap_or(0),
+        id,
+        started,
+        last_activity,
+    })
 }
 
 use queue::ports::Lc as _;
@@ -255,10 +284,11 @@ pub fn forge_read(e: &Env, _: &str, spec: &EffectSpec) -> Result<String, String>
         };
         let mut said = RepoAnswer::default();
         if let Some(ForgePlan::Read(plan)) = &reads.batch {
-            let (pr_state, status, candidate) = read_plan(&forge, plan)?;
+            let (pr_state, status, candidate, run) = read_plan(&forge, plan)?;
             said.pr_state = Some(pr_state);
             said.status = status;
             said.candidate = candidate;
+            said.run = run;
         }
         if let Some((pr, branch)) = &reads.publish {
             said.publish_status = Some(forge("check-status", &[&pr.to_string(), branch])?);
@@ -419,6 +449,16 @@ pub fn cancel_runs(e: &Env, _: &str, spec: &EffectSpec) -> Result<String, String
         .ok_or_else(|| format!("{}: not every run on {} was cancelled", s.repo, s.branch))
 }
 
+/// CI started on the batch branch by the forge's dispatch.
+pub fn dispatch(e: &Env, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    let s = step(spec)?;
+    let dir = root(&e.registry()?, &s.repo)?;
+    let r = e.forge(&dir, "dispatch", &[&s.branch, ""], None)?;
+    r.ok()
+        .then(|| "{}".to_string())
+        .ok_or_else(|| format!("dispatch {}: {}", s.branch, r.err.trim()))
+}
+
 /// The branch's last run, re-run once (`workflow-rerun`); the forge may decide against it.
 pub fn rerun(e: &Env, _: &str, spec: &EffectSpec) -> Result<String, String> {
     let s = step(spec)?;
@@ -539,10 +579,63 @@ mod tests {
     #[test]
     fn a_red_check_naming_tests_is_one_the_flip_rerun_takes_and_one_naming_a_suite_is_not() {
         let named = "red\nfailed-step: Tests\nstep-log: FAILED tests/test_a.py::test_one - boom\nstep-log: 1 failed";
-        let (_, status, candidate) = read_plan(&forge(named), &plan()).unwrap();
+        let (_, status, candidate, _) = read_plan(&forge(named), &plan()).unwrap();
         assert_eq!((status.as_deref(), candidate), (Some(named), true));
-        let (_, _, candidate) = read_plan(&forge("red\nred-suite: unit"), &plan()).unwrap();
+        let (_, _, candidate, _) = read_plan(&forge("red\nred-suite: unit"), &plan()).unwrap();
         assert!(!candidate);
+    }
+
+    /// The forge answering `status` to the check and `run_id`, `meta` to the run reads.
+    fn running(
+        status: &'static str,
+        run_id: &'static str,
+        meta: &'static str,
+    ) -> impl Fn(&str, &[&str]) -> Result<String, String> {
+        move |verb, _| {
+            Ok(match verb {
+                "pr-state" => "OPEN",
+                "check-status" => status,
+                "run-id" => run_id,
+                "run-metadata" => meta,
+                other => return Err(format!("unexpected {other}")),
+            }
+            .to_string())
+        }
+    }
+
+    #[test_id(tmtwzw6)]
+    #[test]
+    fn a_pending_check_of_a_batch_the_queue_owns_reads_the_run_it_waits_on_and_none_when_no_run_is_listed(
+    ) {
+        let meta =
+            "run-status: in_progress\nstarted-at: 1000\nlast-activity: 1500\ntimeout-sec: 7200\n";
+        let (_, _, _, run) = read_plan(&running("pending", "77\n", meta), &plan()).unwrap();
+        let run = run.expect("the listed run is read");
+        assert_eq!(
+            (
+                run.id.as_str(),
+                run.started,
+                run.last_activity,
+                run.timeout_sec
+            ),
+            ("77", Some(1000), Some(1500), 7200)
+        );
+        let (_, _, _, none) = read_plan(&running("pending", "", ""), &plan()).unwrap();
+        assert_eq!(none, None, "a failed listing names no run");
+        let (_, _, _, empty) =
+            read_plan(&running("pending\nno-run: Gate", "77", meta), &plan()).unwrap();
+        assert_eq!(
+            empty, None,
+            "an empty listing is not asked of the run reads"
+        );
+        let hand = Reads {
+            batcher_owned: false,
+            ..plan()
+        };
+        let (_, _, _, owned) = read_plan(&running("pending", "77", meta), &hand).unwrap();
+        assert_eq!(owned, None, "a hand's batch has no run read for the queue");
+        let (_, _, _, concluded) = read_plan(&running("green", "77", meta), &plan()).unwrap();
+        assert_eq!(concluded, None);
     }
 
     #[test_id(tc69fjd)]
