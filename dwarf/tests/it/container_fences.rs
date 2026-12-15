@@ -193,7 +193,7 @@ run)
     fi
     echo running > "$state/$name"
     case "$network" in container:*) drill-grafana "${network#container:}" ;; esac
-    if [ "$detached" = 1 ]; then echo "$name"; exit 0; fi
+    if [ "$detached" = 1 ]; then [ -z "${STUB_DETACHED_SLEEP:-}" ] || sleep "$STUB_DETACHED_SLEEP"; echo "$name"; exit 0; fi
     [ ! -f "$STUB_RUN_OUT" ] || cat "$STUB_RUN_OUT"
     [ -z "${STUB_RUN_SLEEP:-}" ] || sleep "$STUB_RUN_SLEEP"
     echo exited > "$state/$name"
@@ -1994,6 +1994,19 @@ fn a_rule_whose_post_the_stand_in_keeps_losing_could_not_run_and_quotes_both_err
             && line.ends_with(", spira-concierge-reading not run"),
         "{line}"
     );
+    rig.assert_nothing_left();
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tak69h7)]
+#[test]
+fn a_drills_time_limit_starts_when_grafana_does_not_when_its_setup_does() {
+    let mut rig = drill_rig(Backend::Podman);
+    rig.set("STUB_DETACHED_SLEEP", "2");
+    rig.commit(&format!("{ALERTING}/outside-monitor.yaml"));
+    let (rc, out) = rig.grafana(&["--base", "HEAD~1", "--drill-timeout", "3"]);
+    assert_eq!(rc, 0, "{out}");
+    assert!(!out.contains("did not fire"), "{out}");
     rig.assert_nothing_left();
 }
 
