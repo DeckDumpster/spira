@@ -25,10 +25,12 @@ FAIL=0
 fail() { printf 'pre-activate: FAIL %s: %s\n' "$1" "$2" >&2; FAIL=1; }
 ok()   { printf 'pre-activate: ok   %s\n' "$1"; }
 
-# A set SPIRA_TOML is the only config judged: whole spec, `:`-separated layers, none falls through.
+# A set pin is the only config judged: the whole `:`-separated spec, never another file.
+pin="${SPIRA_TOML:-}"
+
 toml_in_force() {
     local c
-    [ -n "${SPIRA_TOML:-}" ] && { printf '%s' "$SPIRA_TOML"; return; }
+    [ -n "$pin" ] && { printf '%s' "$pin"; return; }
     for c in "${SPIRA_REPO:-}/spira.toml" \
              "${XDG_CONFIG_HOME:-$HOME/.config}/spira/spira.toml" \
              /etc/spira/spira.toml; do
@@ -36,18 +38,18 @@ toml_in_force() {
     done
 }
 
-# Prints the first layer of the spec in SPIRA_TOML that is not a file, or the spec when it names none.
+# Prints the first layer of the pinned spec that is not a file, or the spec when it names none.
 spec_unusable_layer() {
     local layer found=0 IFS=:
-    [ -n "${SPIRA_TOML:-}" ] || return 0
+    [ -n "$pin" ] || return 0
     set -f
-    for layer in $SPIRA_TOML; do
+    for layer in $pin; do
         [ -n "$layer" ] || continue
         found=1
         [ -f "$layer" ] || { set +f; printf '%s' "$layer"; return; }
     done
     set +f
-    [ "$found" -eq 1 ] || printf '%s' "$SPIRA_TOML"
+    [ "$found" -eq 1 ] || printf '%s' "$pin"
 }
 
 # --- config: spira.toml (if any is in force) validates against the release's schema ---
@@ -57,7 +59,7 @@ check_config() {
     local bad
     bad="$(spec_unusable_layer)"
     if [ -n "$bad" ]; then
-        fail config "SPIRA_TOML=$toml: layer $bad is not a file"
+        fail config "spec $toml: layer $bad is not a file"
         return
     fi
     if [ -z "$toml" ]; then
@@ -137,7 +139,7 @@ check_registry() {
     local bad
     bad="$(spec_unusable_layer)"
     if [ -n "$bad" ]; then
-        fail registry "SPIRA_TOML=$toml: layer $bad is not a file"
+        fail registry "spec $toml: layer $bad is not a file"
         FAIL=$((FAIL | failed_before))
         return
     fi
