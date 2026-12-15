@@ -3432,6 +3432,14 @@ fn stage_two_candidates(docker: bool, registry: &str) {
                 f.calls.borrow()
             );
         }
+        for pin in ["active", "rollback"] {
+            assert!(
+                f.errs().contains(&format!("kept {}", tagged(pin)))
+                    && f.errs().contains("— retained"),
+                "{}",
+                f.errs()
+            );
+        }
         for gone in &stale {
             assert!(
                 removes(&f, gone.as_str()),

@@ -324,6 +324,22 @@ impl Store<'_> {
         let cur_id = tagged.remove(cur).id;
         tagged.retain(|i| i.id != cur_id);
         tagged.sort_by_key(|i| std::cmp::Reverse(i.created));
+        let mut retained = BTreeSet::new();
+        for r in retain {
+            match tagged.iter().find(|i| names(i).iter().any(|n| n == r)) {
+                Some(i) => {
+                    retained.insert(i.id.clone());
+                }
+                None if r == current => {}
+                None => {
+                    (self.log)(&format!(
+                        "testenv: prune: the retained image {r} is not in the store — removing no tagged image"
+                    ));
+                    tagged.clear();
+                    break;
+                }
+            }
+        }
         let landing_id = match landing {
             Landing::Unregistered => None,
             Landing::Unknown => {
@@ -343,22 +359,6 @@ impl Store<'_> {
                 }
             },
         };
-        let mut retained = BTreeSet::new();
-        for r in retain {
-            match tagged.iter().find(|i| names(i).iter().any(|n| n == r)) {
-                Some(i) => {
-                    retained.insert(i.id.clone());
-                }
-                None if r == current => {}
-                None => {
-                    (self.log)(&format!(
-                        "testenv: prune: the retained image {r} is not in the store — removing no tagged image"
-                    ));
-                    tagged.clear();
-                    break;
-                }
-            }
-        }
         let mut freed = 0;
         let mut older = 0;
         for img in tagged.iter() {
