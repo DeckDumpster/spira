@@ -19,6 +19,7 @@ pub mod identity;
 pub mod lc;
 pub mod statute;
 pub mod steward;
+pub use drafts::issue;
 pub use drafts::review::review_filed_from;
 use drafts::review::{FOLLOWUP_WORDS, SPLIT_WORDS};
 pub use drafts::source_check;

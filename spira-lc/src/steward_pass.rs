@@ -45,8 +45,6 @@ pub trait World {
     /// When the item was last submitted, if its history says.
     fn submitted_at(&self, item: &str) -> Option<i64>;
     fn is_home(&self, repo: &str) -> Result<bool, String>;
-    /// The bead's own `github:` reference, if it has one.
-    fn github_ref(&self, id: &str) -> Result<Option<String>, String>;
     /// The surfaces the repository's open amendments name, which the change pass treats as listed.
     fn covered(&self, _repo: &str) -> Vec<String> {
         Vec::new()
@@ -77,16 +75,6 @@ fn cannot<T>(what: &str, r: Result<T, String>) -> Result<T, (i32, String)> {
 
 fn refused(why: impl std::fmt::Display) -> (i32, String) {
     (REFUSED, format!("refused: work verdict: {why}"))
-}
-
-/// Whether `request`'s source is a GitHub issue the intake trusted ([`drafts::issue`]).
-pub(crate) fn issue_sourced(request: &str, world: &dyn World) -> Result<bool, String> {
-    let github = |id: &str| world.github_ref(id).map(Option::unwrap_or_default);
-    drafts::issue::sourced_by(
-        &world.row(request)?.description,
-        &github(request)?,
-        |origin| Ok((world.row(origin)?.description, github(origin)?)),
-    )
 }
 
 fn pass_of(bound: &str, world: &dyn World) -> Result<Pass, (i32, String)> {
@@ -396,10 +384,6 @@ impl World for Live {
         spira_config::process::cfg("SPIRA_HOME_REPO").map(|h| h == repo)
     }
 
-    fn github_ref(&self, id: &str) -> Result<Option<String>, String> {
-        crate::bd::github_ref(id)
-    }
-
     fn covered(&self, repo: &str) -> Vec<String> {
         match steward::checkout_of(repo) {
             Ok(Some((root, _))) => spira_config::change_pass::covered(&root),
@@ -497,9 +481,6 @@ mod tests {
         }
         fn is_home(&self, _: &str) -> Result<bool, String> {
             Ok(false)
-        }
-        fn github_ref(&self, _: &str) -> Result<Option<String>, String> {
-            Ok(None)
         }
         fn set_metadata(&mut self, _: &str, key: &str, value: &str) -> Result<(), String> {
             self.metadata.insert(key.into(), value.into());

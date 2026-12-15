@@ -74,6 +74,16 @@ pub fn printed(ledger: &Value) -> Vec<String> {
             vec!["default".into(), quoted(&d["question"]), text(&d["taken"])],
         ));
     }
+    for a in each("artifacts") {
+        let mut fields = vec!["artifact".into(), text(&a["mark"]), text(&a["url"])];
+        if a["draft_line"].is_string() {
+            fields.push(format!("draft line: {}", quoted(&a["draft_line"])));
+        }
+        out.push(line("artifacts", a, fields));
+    }
+    for s in each("starts") {
+        out.push(line("starts", s, vec!["start".into(), quoted(s)]));
+    }
     for f in each("findings") {
         out.push(line("findings", f, vec!["finding".into(), text(f)]));
     }
@@ -132,6 +142,9 @@ pub struct Ledger {
     observations: Vec<(String, String)>,
     acceptance: Vec<(String, bool)>,
     defaults: Vec<(String, String)>,
+    /// Each artifact and, where a draft names it, the line that does.
+    artifacts: Vec<(String, Option<String>)>,
+    starts: Vec<String>,
     findings: Vec<String>,
 }
 
@@ -264,6 +277,36 @@ impl Ledger {
                     }
                     ledger.defaults.push((question, taken));
                 }
+                "artifact" => {
+                    let (url, said) = match fields.as_slice() {
+                        [url, "unnamed"] => (*url, None),
+                        [url, "named", said] => (*url, Some(unquoted(said))),
+                        _ => return Err(bad(
+                            "an artifact is named, with the draft line that names it, or unnamed",
+                        )),
+                    };
+                    let url = url.trim_matches(['<', '>', '`']).to_string();
+                    if let Some(said) = &said {
+                        if !drafted(said) {
+                            return Err(bad(
+                                "the draft line quoted is in none of the drafts judged",
+                            ));
+                        }
+                        if !said.contains(&url) {
+                            return Err(bad(
+                                "the draft line quoted does not name the artifact's URL",
+                            ));
+                        }
+                    }
+                    ledger.artifacts.push((url, said));
+                }
+                "start" => {
+                    let said = unquoted(rest);
+                    if said.is_empty() || !drafted(&said) {
+                        return Err(bad("the draft line quoted is in none of the drafts judged"));
+                    }
+                    ledger.starts.push(said);
+                }
                 "finding" => ledger.findings.push(rest.trim().to_string()),
                 other => return Err(bad(&format!("an unknown row kind {other:?}"))),
             }
@@ -271,8 +314,18 @@ impl Ledger {
         Ok(ledger)
     }
 
+    /// The `artifacts` no row is about.
+    pub fn unwalked<'a>(&self, artifacts: &'a [String]) -> Vec<&'a str> {
+        artifacts
+            .iter()
+            .filter(|a| !self.artifacts.iter().any(|(url, _)| url == *a))
+            .map(String::as_str)
+            .collect()
+    }
+
     /// The rows that make a verdict gaps: a requirement missing, weakened or contradicted, a
-    /// premise that is false, an acceptance step that fails, and a finding.
+    /// premise that is false, an acceptance step that fails, an artifact unnamed, another starting
+    /// point and a finding.
     pub fn failures(&self) -> usize {
         self.requirements
             .iter()
@@ -284,6 +337,12 @@ impl Ledger {
                 .filter(|(_, p, _)| *p == Premise::False)
                 .count()
             + self.acceptance.iter().filter(|(_, ok)| !ok).count()
+            + self
+                .artifacts
+                .iter()
+                .filter(|(_, said)| said.is_none())
+                .count()
+            + self.starts.len()
             + self.findings.len()
     }
 
@@ -304,6 +363,8 @@ impl Ledger {
             "observations": self.observations.iter().map(|(q, w)| json!({"quote": q, "why": w})).collect::<Vec<_>>(),
             "acceptance": self.acceptance.iter().map(|(s, ok)| json!({"step": s, "passes": ok})).collect::<Vec<_>>(),
             "defaults": self.defaults.iter().map(|(q, t)| json!({"question": q, "taken": t})).collect::<Vec<_>>(),
+            "artifacts": self.artifacts.iter().map(|(u, l)| json!({"url": u, "mark": if l.is_some() { "named" } else { "unnamed" }, "draft_line": l})).collect::<Vec<_>>(),
+            "starts": self.starts,
             "findings": self.findings,
         })
     }

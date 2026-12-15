@@ -297,9 +297,10 @@ pub static ENTRIES: &[Entry] = &[
         group: Group::Ask,
         does: "`show <request>`, for anyone, with or without a bound bead: every verdict recorded on the request, with the drafts it judged and each row of its ledger. The rest is the source-check persona's: `show` prints the request's source resolved, its own body as the brief under review, each draft and amendment to judge with its digest, and the repository and its landing ref, in numbered parts that each name the next when it is too large for one answer, the last ending `# End of packet`; otherwise records one verdict, `match` or `gaps <n>`, on the request with the ledger on stdin.",
         when: "`show <request>` to read what the check recorded; otherwise source-check persona only, once for the pass's request.",
-        args: &["show <request>", "show", "show --part <k> --packet <name>   (the call an earlier part named)", "match | gaps <n>   (the ledger on stdin or from --body-file <file>: requirement:, adds:, identity:, premise:, observation:, acceptance:, default: and finding: rows, one a line)"],
+        args: &["show <request>", "show", "show --part <k> --packet <name>   (the call an earlier part named)", "match | gaps <n>   (the ledger on stdin or from --body-file <file>: requirement:, adds:, identity:, premise:, observation:, acceptance:, default:, artifact:, start: and finding: rows, one a line)"],
         checks: &[
-            "a match is refused over a missing, weakened or contradicted requirement, a false premise, a failed acceptance step or a finding; gaps <n> is refused unless n is the count of those",
+            "a match is refused over a missing, weakened or contradicted requirement, a false premise, a failed acceptance step, an unnamed artifact, another starting point or a finding; gaps <n> is refused unless n is the count of those",
+            "a verdict on an issue-sourced request holds an `artifact:` row for each artifact the packet lists and does not say another draft names",
             "a delivered requirement quotes a line of a draft judged, and a premise marked true names a path at the landing ref",
             "a request that names no source, or one that does not resolve, is never a match",
             "a draft or amendment takes one verdict over its title and digest",

@@ -1836,7 +1836,7 @@ impl Reopening {
     fn new(actor: &str) -> Reopening {
         let cfg = base_cfg();
         let http = FakeHttp::default();
-        http.set(&issues_url(&cfg, 1), 200, r#"[{"number":672,"title":"sign-in refused","body":"x","state_reason":"reopened","user":{"login":"stranger"},"labels":[],"author_association":"NONE"}]"#);
+        http.set(&issues_url(&cfg, 1), 200, r#"[{"number":672,"title":"sign-in refused","body":"match ![view](https://example.com/view.png)","state_reason":"reopened","user":{"login":"stranger"},"labels":[],"author_association":"NONE"}]"#);
         http.set(
             &format!("{}/repos/acme/widgets/issues/672/events?per_page=100&page=1", cfg.api),
             200,
@@ -1901,8 +1901,8 @@ impl Reopening {
 
 #[test_id(t6dutne)]
 #[test]
-fn a_reopen_after_every_bead_settled_is_filed_again_naming_them_with_the_comments_since_the_close()
-{
+fn a_reopen_after_every_bead_settled_is_filed_again_with_the_issue_and_the_comments_since_the_close(
+) {
     let w = Reopening::new("maintainer");
 
     let report = w.run();
@@ -1926,6 +1926,10 @@ fn a_reopen_after_every_bead_settled_is_filed_again_naming_them_with_the_comment
     let fenced = fenced
         .strip_suffix("[END UNTRUSTED TEXT]\n")
         .unwrap_or_else(|| panic!("{body}"));
+    assert!(
+        fenced.starts_with("match ![view](https://example.com/view.png)\n"),
+        "{body}"
+    );
     assert!(
         fenced.contains("reporter at 2026-01-02T03:00:00Z")
             && fenced.contains("production refuses every sign-in"),

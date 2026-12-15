@@ -953,7 +953,14 @@ fn file(
 /// A work filing's body: a first filing's, or the request a reopened issue makes.
 fn work_body(f: &Filing) -> String {
     match &f.reopen {
-        Some(r) => gh::reopen_body(&f.ext_ref, &f.reopen_of, &r.actor, &r.at_text, &r.comments),
+        Some(r) => gh::reopen_body(
+            &f.ext_ref,
+            &f.text,
+            &f.reopen_of,
+            &r.actor,
+            &r.at_text,
+            &r.comments,
+        ),
         None => gh::work_body(&f.ext_ref, &f.author, &f.text),
     }
 }

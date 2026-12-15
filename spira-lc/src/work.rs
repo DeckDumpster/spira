@@ -79,7 +79,6 @@ fn run(
         "skuld-amend" => cmd_skuld_amend(rest),
         "skuld-redraft" => cmd_skuld_redraft(rest),
         "skuld-decline" => cmd_skuld_decline(rest),
-        "skuld-note" => cmd_skuld_note(rest),
         other if LANE_VERBS.contains(&other) => cmd_lane(bead_id, other, rest),
         other => (
             CANNOT_TELL,
@@ -1955,10 +1954,7 @@ fn cmd_source_verdict(
 /// Whether this Done files a pass, which starts `bead.sh`. A review that is refused files
 /// nothing, so its refusal is left to the Done that meets it.
 fn owes_a_source_check_pass(bead_id: &str) -> Result<bool, String> {
-    if !skuld_labelled(bead_id).map_err(|(_, e)| e)?
-        || !source_check_rostered()?
-        || issue_sourced(bead_id)?
-    {
+    if !skuld_labelled(bead_id).map_err(|(_, e)| e)? || !source_check_rostered()? {
         return Ok(false);
     }
     let review = review_of(bead_id, &LiveHeld)?;
@@ -1970,10 +1966,6 @@ fn owes_a_source_check_pass(bead_id: &str) -> Result<bool, String> {
         Err((REFUSED, _)) => Ok(false),
         Err((_, e)) => Err(e),
     }
-}
-
-fn issue_sourced(request: &str) -> Result<bool, String> {
-    crate::steward_pass::issue_sourced(request, &crate::steward_pass::Live)
 }
 
 /// What a Done owes: a source-check or steward pass ends only with its verdicts recorded.
@@ -2246,11 +2238,6 @@ fn skuld_review_apply(bead_id: &str) -> Option<(i32, String)> {
                 format!("cannot tell: whether source-check is rostered: {e}"),
             ))
         }
-    };
-    // Nothing of an issue-sourced request waits for the source check.
-    let rostered = match issue_sourced(bead_id) {
-        Ok(issue) => rostered && !issue,
-        Err(e) => return Some((CANNOT_TELL, format!("cannot tell: {e}"))),
     };
     match review_of(bead_id, &LiveHeld) {
         Ok(review) => review.on_done(rostered, &LiveHeld),
@@ -3063,12 +3050,6 @@ fn cmd_skuld_redraft(rest: &[String]) -> (i32, String) {
             "refused: usage: skuld-redraft <request>".to_string(),
         );
     };
-    match issue_sourced(request) {
-        Ok(false) => {}
-        // Gaps over an issue-sourced request redraft nothing.
-        Ok(true) => return answer(drafts::Filing::Waiting),
-        Err(e) => return cannot_tell(request, &e),
-    }
     let unnamed = match redraft_owing(request) {
         Ok(Owing::Stands(id)) => return stands_filed(request, &id),
         Ok(Owing::Unnamed(titles)) => titles,
@@ -3146,48 +3127,9 @@ fn cmd_skuld_decline(rest: &[String]) -> (i32, String) {
             "refused: usage: skuld-decline <request> <title> <reason>".to_string(),
         );
     };
-    match issue_sourced(request) {
-        Ok(false) => {}
-        Ok(true) => {
-            return answer(drafts::Filing::Refused(format!(
-                "{request} is from a GitHub issue the operator filed, so the source check declines none of its drafts; they file as they stand, and its ledger is noted on the items"
-            )))
-        }
-        Err(e) => return cannot_tell(request, &e),
-    }
     match crate::bd::metadata(request) {
         Ok(m) => decline_as_standing(&m, request, title, reason, as_the_concierge),
         Err(e) => cannot_tell(request, &e),
-    }
-}
-
-/// `work - skuld-note <request> <item>`: notes the source check's recorded verdicts on an item
-/// filed from an issue-sourced request, and records which verdicts it was noted with.
-fn cmd_skuld_note(rest: &[String]) -> (i32, String) {
-    let args = split_reserved(rest).args;
-    let [request, item] = args.as_slice() else {
-        return (
-            REFUSED,
-            "refused: usage: skuld-note <request> <item>".to_string(),
-        );
-    };
-    let noted = || -> Result<bool, String> {
-        let metadata = crate::bd::metadata(request)?;
-        let Some(note) = ::bead::source_check::verdict_note(request, &metadata) else {
-            return Ok(false);
-        };
-        crate::bd::amend_note(item, &note)?;
-        crate::bd::request_metadata(
-            request,
-            &drafts::issue::noted_key(item),
-            &::bead::source_check::verdict_mark(&metadata),
-        )?;
-        Ok(true)
-    };
-    match noted() {
-        Ok(true) => answer(drafts::Filing::Done(item.to_string())),
-        Ok(false) => answer(drafts::Filing::Waiting),
-        Err(e) => cannot_tell(item, &e),
     }
 }
 
@@ -4803,7 +4745,6 @@ pub const LANE_VERBS: &[&str] = &[
     "skuld-amend",
     "skuld-redraft",
     "skuld-decline",
-    "skuld-note",
 ];
 
 const BOUND_VERBS: &[&str] = &[
@@ -5152,7 +5093,6 @@ pub const ALLOW: &[(&str, &[&str])] = &[
     ("skuld-amend", &[drafts::FILER]),
     ("skuld-redraft", &[drafts::FILER]),
     ("skuld-decline", &[drafts::FILER]),
-    ("skuld-note", &[drafts::FILER]),
     // Tools.
     ("groom sweep", &["groomer"]),
     ("groom split-piece", &["groomer"]),
