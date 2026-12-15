@@ -54,13 +54,18 @@ struct Pass {
 /// One pass whose `docker info` runs `info`. `held_at` names who holds the daemon's lock: the
 /// probe finds it `"before"` it starts, or the daemon tests find it after the `"suite"`.
 fn pass(path: Path, info: &str, held_at: Option<&str>) -> Pass {
+    pass_running(path, info, QUOTA, held_at)
+}
+
+/// As `pass`, with a daemon whose `docker run` of the probe container does `run`.
+fn pass_running(path: Path, info: &str, run: &str, held_at: Option<&str>) -> Pass {
     let d = TempDir::new("daemon-ready");
     d.mkdir("sock");
     d.mkdir("round-vm");
     fs::write(d.join("round-vm/Cargo.toml"), "docker-rootless = []\n").unwrap();
     testkit::write_exe(
         d.path().join("docker"),
-        &format!("#!/bin/bash\n[ \"$3\" = info ] || exit 0\n{info}\n"),
+        &format!("#!/bin/bash\ncase \"$3\" in\ninfo) {info} ;;\nrun) {run} ;;\nesac\nexit 0\n"),
     );
     let held = File::open(d.join("sock")).unwrap();
     if held_at == Some("before") {
@@ -105,6 +110,30 @@ fn pass(path: Path, info: &str, held_at: Option<&str>) -> Pass {
 }
 
 const ROOTLESS: &str = "echo '[name=rootless]'";
+const QUOTA: &str = "echo '50000 100000'";
+
+#[test_id(tf6a64p)]
+#[test]
+fn a_pass_whose_rootless_test_daemon_cannot_apply_a_cpu_quota_ends_unjudged_naming_the_cpu_controller(
+) {
+    let no_quota = "echo 'cat: /sys/fs/cgroup/cpu.max: No such file or directory' >&2; exit 1";
+    for path in [Path::IntegrationOnly, Path::Full] {
+        let p = pass_running(path, ROOTLESS, no_quota, None);
+        let at = format!("{path:?}: {}", p.said);
+        assert_eq!(p.rc, Some(3), "{at}");
+        assert!(
+            !p.said
+                .lines()
+                .any(|l| l.contains("--features round-vm/docker-rootless")),
+            "{at}"
+        );
+        let record = p.record.unwrap_or_else(|| panic!("no record: {at}"));
+        for want in ["docker.sock", "cpu", "cpu.max", "Delegate="] {
+            assert!(record.contains(want), "{record:?} lacks {want}: {at}");
+        }
+        assert!(p.said.contains("round-vm: FAULT:"), "{at}");
+    }
+}
 
 #[test_id(t8oo1db)]
 #[test]

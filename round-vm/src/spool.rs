@@ -872,7 +872,9 @@ mod tests {
             fs::create_dir_all(d.path().join("bin")).unwrap();
             testkit::write_exe(
                 d.path().join("bin/docker"),
-                &format!("#!/bin/bash\necho '{options}'\n"),
+                &format!(
+                    "#!/bin/bash\n[ \"$3\" = run ] && echo '50000 100000' || echo '{options}'\n"
+                ),
             );
             testkit::write_exe(
                 d.path().join("bin/declare-daemon"),
