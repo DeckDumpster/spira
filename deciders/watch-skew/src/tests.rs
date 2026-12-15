@@ -13,6 +13,7 @@ fn config() -> Config {
         gh: "bin/gh".into(),
         run: "nowhere/run".into(),
         queue_dir: "q".into(),
+        ships_release: true,
     }
 }
 
@@ -434,8 +435,11 @@ fn the_answer_to_a_question_a_log_line_or_a_refresh_changes_nothing() {
 
 #[test_id(th2v7yj)]
 #[test]
-fn the_six_declared_keys_are_the_config_the_decision_runs_under_and_a_missing_one_is_refused_by_name() {
-    let pairs: Vec<(&str, &str)> = KEYS.iter().map(|k| (*k, "elsewhere")).collect();
+fn the_seven_declared_keys_are_the_config_the_decision_runs_under_and_a_missing_one_is_refused_by_name() {
+    let pairs: Vec<(&str, &str)> = KEYS
+        .iter()
+        .map(|k| (*k, if k.ends_with("SHIPS_RELEASE") { "1" } else { "elsewhere" }))
+        .collect();
     let configured = Decide::configure(&Values::of(pairs.iter().copied())).unwrap();
     assert_eq!(configured.releases, "elsewhere");
     let body = serde_json::to_string(&snap(Mode::Local, RUNNING, TIP)).unwrap();
@@ -443,4 +447,58 @@ fn the_six_declared_keys_are_the_config_the_decision_runs_under_and_a_missing_on
     assert_eq!(questions(&d).len(), 2, "{:?}", d.effects);
     let why = Decide::configure(&Values::of(pairs[1..].iter().copied())).unwrap_err();
     assert!(why.contains("SPIRA_RELEASES"), "{why}");
+}
+
+fn unshipped() -> Config {
+    Config {
+        ships_release: false,
+        ..config()
+    }
+}
+
+fn turn_unshipped(carried: &Carry, s: &Snapshot, now_ms: u64) -> Decision<Carry> {
+    let body = serde_json::to_string(s).unwrap();
+    call_under(&unshipped(), &observed(Outcome::Succeeded(body)), carried, now_ms)
+}
+
+#[test_id(tjrw9r8)]
+#[test]
+fn a_local_release_is_asked_about_only_for_its_own_verify_when_the_home_repository_ships_none() {
+    for behind in [None, Some(2)] {
+        let s = Snapshot {
+            behind,
+            ..snap(Mode::Local, RUNNING, TIP)
+        };
+        let d = turn_unshipped(&Carry::default(), &s, 0);
+        assert!(d.effects.is_empty(), "{behind:?}: {:?}", d.effects);
+    }
+    let d = turn_unshipped(&Carry::default(), &behind_and_tampered(), 0);
+    let qs = questions(&d);
+    assert_eq!(qs.len(), 1, "{qs:?}");
+    assert!(qs[0].body.contains("LOCAL-TAMPERED"));
+}
+
+#[test_id(tjrw9r9)]
+#[test]
+fn a_refresh_is_asked_by_the_checkouts_own_commit_when_the_home_repository_ships_none() {
+    let at_tip = Snapshot {
+        head: Some(TIP.into()),
+        ..snap(Mode::Release, RUNNING, TIP)
+    };
+    let d = turn_unshipped(&Carry::default(), &at_tip, 0);
+    assert!(requests(&d, REFRESH).is_empty(), "{:?}", d.effects);
+    let held = Snapshot {
+        queue_lock_held: true,
+        ..at_tip
+    };
+    let d = turn_unshipped(&Carry::default(), &held, 5 * CADENCE_MS);
+    assert!(requests(&d, REFRESH).is_empty());
+    assert_eq!((d.carry.declined_since, d.carry.declined.len()), (None, 0));
+
+    let behind = Snapshot {
+        head: Some(RUNNING.into()),
+        ..snap(Mode::Release, TIP, TIP)
+    };
+    let d = turn_unshipped(&Carry::default(), &behind, 0);
+    assert_eq!(requests(&d, REFRESH).len(), 1, "{:?}", d.effects);
 }

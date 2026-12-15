@@ -1372,6 +1372,7 @@ pub(crate) mod tests {
             gh: "gh".into(),
             run: "run".into(),
             queue_dir: "q".into(),
+            ships_release: true,
         };
         let (_, acts) = skew_decides::decide(&Default::default(), &quiet, 0, &config);
         assert!(acts.is_empty(), "{acts:?}");

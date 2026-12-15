@@ -25,6 +25,7 @@ const CONFIG: &[(&str, &str)] = &[
     ("SPIRA_GH", "elsewhere/gh"),
     ("SPIRA_RUN", "elsewhere/run"),
     ("SPIRA_QUEUE_DIR", "elsewhere/queue"),
+    ("SPIRA_HOME_REPO_SHIPS_RELEASE", "1"),
 ];
 
 fn registered() -> (task_declaration::Declaration, runtime::event::Registration) {
