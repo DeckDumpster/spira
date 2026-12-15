@@ -209,3 +209,44 @@ pub(crate) fn require_policies_resolve(root: &toml::Value) -> Result<(), String>
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn doc(personas: &str) -> SpiraToml {
+        let text = format!(
+            "[executor.remote]\ncommand = [\"/adapter\"]\n\n\
+             [launch_profile.near]\nagent = \"a\"\n\n\
+             [launch_profile.far]\nexecutor = \"remote\"\nagent = \"b\"\n\n\
+             [launch_profile.ghost]\nexecutor = \"nowhere\"\nagent = \"c\"\n\n{personas}"
+        );
+        toml::from_str(&text).unwrap()
+    }
+
+    #[test_id(tr9rg01)]
+    #[test]
+    fn only_a_registered_executor_counts_and_an_unregistered_one_or_a_missing_profile_never_does() {
+        let d = doc("[persona.reg]\nexecutor = \"remote\"\n\
+             [persona.loc]\nexecutor = \"local\"\n\
+             [persona.unreg]\nexecutor = \"nowhere\"\n\
+             [persona.mixed]\nlaunch_policy = { near = 1, far = 1 }\n\
+             [persona.zero]\nlaunch_policy = { near = 1, far = 0 }\n\
+             [persona.ghost]\nlaunch_policy = { near = 1, ghost = 1 }\n\
+             [persona.undeclared]\nlaunch_policy = { near = 1, nope = 1 }\n\
+             [persona.plain]\nmodel = \"m\"\n");
+        let got = |p: &str| runs_on_registered(&d, p);
+        assert!(got("reg") && got("mixed"));
+        for p in [
+            "loc",
+            "unreg",
+            "zero",
+            "ghost",
+            "undeclared",
+            "plain",
+            "absent",
+        ] {
+            assert!(!got(p), "{p}");
+        }
+    }
+}

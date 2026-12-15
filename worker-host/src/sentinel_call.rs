@@ -1475,31 +1475,63 @@ mod tests {
         for r in ["regagent", "regdir", "mixed", "localonly"] {
             std::fs::write(runes.join(format!("{r}.rune")), "RUNE_NAME=x\n").unwrap();
         }
-        for (rune, reserved) in [
-            ("regagent", true),
-            ("regdir", true),
-            ("mixed", true),
-            ("localonly", false),
-        ] {
-            let calling = Pausing {
-                run: dir.path().to_path_buf(),
-                home: home.clone(),
-                reserved: Default::default(),
-            };
-            let units = units::ScriptedUnits::new(std::sync::Arc::new(
-                runtime::ports::VirtualClock::new(0),
-            ));
-            let input = serde_json::json!({"rune": rune, "key": "k-1", "require_express": false})
-                .to_string();
-            let said = unit_start(&calling, &units, &input);
-            let asked = !calling.reserved.lock().unwrap().is_empty();
-            assert_eq!(asked, reserved, "{rune}: {said:?}");
-            if !reserved {
-                assert!(said
-                    .unwrap_err()
-                    .contains("capacity is paused or unreadable"));
+        let run_all = || {
+            for (rune, reserved) in [
+                ("regagent", true),
+                ("regdir", true),
+                ("mixed", true),
+                ("localonly", false),
+            ] {
+                let calling = Pausing {
+                    run: dir.path().to_path_buf(),
+                    home: home.clone(),
+                    reserved: Default::default(),
+                };
+                let units = units::ScriptedUnits::new(std::sync::Arc::new(
+                    runtime::ports::VirtualClock::new(0),
+                ));
+                let input =
+                    serde_json::json!({"rune": rune, "key": "k-1", "require_express": false})
+                        .to_string();
+                let said = unit_start(&calling, &units, &input);
+                let asked = !calling.reserved.lock().unwrap().is_empty();
+                assert_eq!(asked, reserved, "{rune}: {said:?}");
+                if !reserved {
+                    assert!(said
+                        .unwrap_err()
+                        .contains("capacity is paused or unreadable"));
+                }
             }
-        }
+        };
+        run_all();
+        pause_all(dir.path(), "garbage");
+        run_all();
+
+        std::fs::write(
+            dir.path().join("capacity-pause"),
+            "9999999999 2099-01-01T00:00:00Z out\n",
+        )
+        .unwrap();
+        std::fs::write(runes.join("plain.rune"), "RUNE_NAME=x\n").unwrap();
+        let default_paused = deciders::sentinel_call::Recheck {
+            capacity: Capacity::Paused,
+            capacity_by_rune: got.clone(),
+            runes: [("plain".to_string(), RuneCfg::default())].into(),
+            ..Default::default()
+        };
+        assert!(deciders::sentinel_call::start_refusal("plain", &default_paused).is_some());
+        let calling = Pausing {
+            run: dir.path().to_path_buf(),
+            home: home.clone(),
+            reserved: Default::default(),
+        };
+        let units =
+            units::ScriptedUnits::new(std::sync::Arc::new(runtime::ports::VirtualClock::new(0)));
+        let input = r#"{"rune":"plain","key":"k-1","require_express":false}"#;
+        assert!(unit_start(&calling, &units, input)
+            .unwrap_err()
+            .contains("capacity is paused"));
+        assert!(calling.reserved.lock().unwrap().is_empty());
     }
 
     /// [`Calling`] over a run directory, as the process reads its pauses, reserving nothing for real.
