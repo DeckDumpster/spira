@@ -1368,6 +1368,30 @@ mod tests {
         );
     }
 
+    const TWO_RED: &str = "x\ngate-step RED rc=1 :: a\ny\ngate-step RED rc=1 :: b\n";
+
+    #[test_id(tbw9bup)]
+    #[test]
+    fn charged_steps_drops_the_inherited_unit_and_names_it_in_one_line() {
+        let (why, steps) = charged_steps(TWO_RED, &["a".to_string()]);
+        assert_eq!(steps, vec![("b".to_string(), "y".to_string())]);
+        assert_eq!(
+            why,
+            vec!["inherited from the base, not charged to this branch: a".to_string()]
+        );
+    }
+
+    #[test_id(tdv928w)]
+    #[test]
+    fn charged_steps_with_nothing_inherited_or_nothing_left_keeps_every_step() {
+        let all = red_steps(TWO_RED);
+        assert_eq!(charged_steps(TWO_RED, &[]), (Vec::new(), all.clone()));
+        let every = ["a".to_string(), "b".to_string()];
+        assert_eq!(charged_steps(TWO_RED, &every), (Vec::new(), all.clone()));
+        let unmarked = ["zzz".to_string()];
+        assert_eq!(charged_steps(TWO_RED, &unmarked), (Vec::new(), all));
+    }
+
     #[test_id(tpel3j6)]
     #[test]
     fn an_indented_marker_still_splits_the_steps_and_attribution_lines_are_recorded_as_why() {
