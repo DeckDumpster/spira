@@ -162,4 +162,249 @@ mod tests {
         let err = escalate("{").unwrap_err();
         assert!(err.starts_with(ESCALATE), "{err}");
     }
+
+    const RELEASE: &str = "r1";
+    const LANDREF: &str = "local/main";
+
+    /// A Home repository whose history is `chain` (oldest first), landing ref at its end and
+    /// the release in force built from `chain[release_at]`.
+    struct History {
+        chain: Vec<&'static str>,
+        release_at: usize,
+    }
+
+    impl History {
+        fn at(&self, rev: &str) -> Option<usize> {
+            self.chain.iter().position(|c| *c == rev)
+        }
+        fn resolve(&self, rev: &str) -> Option<String> {
+            match rev {
+                "HEAD" | LANDREF => self.chain.last().map(|c| c.to_string()),
+                _ => self.at(rev).map(|i| self.chain[i].to_string()),
+            }
+        }
+    }
+
+    impl World for History {
+        fn repo_names(&self) -> Vec<String> {
+            unimplemented!("snapshot does not read it")
+        }
+        fn repo_root(&self, _name: &str) -> Option<PathBuf> {
+            Some(PathBuf::from("spira-repo"))
+        }
+        fn repo_field(&self, _name: &str, _field: &str) -> Option<String> {
+            unimplemented!("snapshot does not read it")
+        }
+        fn same_repo(&self, _a: &Path, _b: &Path) -> bool {
+            unimplemented!("snapshot does not read it")
+        }
+        fn repo_store(&self, _path: &Path) -> Option<PathBuf> {
+            unimplemented!("snapshot does not read it")
+        }
+        fn home_repo(&self) -> String {
+            "spira".into()
+        }
+        fn landref(&self, _repo: &Path) -> Option<String> {
+            Some(LANDREF.into())
+        }
+        fn repo_land(&self, _name: &str) -> String {
+            "queue.local".into()
+        }
+        fn ref_remote(&self, _base: &str, _repo: &Path) -> Option<String> {
+            unimplemented!("snapshot does not read it")
+        }
+        fn ref_branch(&self, _base: &str) -> String {
+            unimplemented!("snapshot does not read it")
+        }
+        fn is_git_repo(&self, _p: &Path) -> bool {
+            true
+        }
+        fn harness_in_ref(&self, _repo: &Path, _ref_: &str) -> Vec<String> {
+            unimplemented!("snapshot does not read it")
+        }
+        fn changed_files(&self, _repo: &Path, _base: &str, _ref_: &str) -> Vec<String> {
+            unimplemented!("snapshot does not read it")
+        }
+        fn tags_matching(&self, _repo: &Path, _pattern: &str) -> Vec<String> {
+            vec![]
+        }
+        fn local_tag_sidecars(&self, _dir: &Path) -> Vec<String> {
+            vec![]
+        }
+        fn rev_parse(&self, _repo: &Path, rev: &str, _peel: bool) -> Option<String> {
+            self.resolve(rev)
+        }
+        fn rev_parse_short(&self, _repo: &Path, _rev: &str) -> Option<String> {
+            unimplemented!("snapshot does not read it")
+        }
+        fn is_ancestor(&self, _repo: &Path, ancestor: &str, descendant: &str) -> bool {
+            self.at(ancestor)
+                .zip(self.at(descendant))
+                .is_some_and(|(a, d)| a <= d)
+        }
+        fn rev_list_count(&self, _repo: &Path, range: &str) -> Option<u64> {
+            range
+                .split_once("..")
+                .and_then(|(a, d)| Some((self.at(d)? - self.at(a)?) as u64))
+        }
+        fn current_branch(&self, _repo: &Path) -> String {
+            unimplemented!("snapshot does not read it")
+        }
+        fn dirty_tracked(&self, _repo: &Path) -> String {
+            unimplemented!("snapshot does not read it")
+        }
+        fn stash_push(&self, _repo: &Path, _tag: &str) -> Result<(), String> {
+            unimplemented!("snapshot does not read it")
+        }
+        fn restore_deleted(&self, _repo: &Path) -> Result<(), String> {
+            unimplemented!("snapshot does not read it")
+        }
+        fn fetch(&self, _repo: &Path, _remote: &str) -> bool {
+            unimplemented!("snapshot does not read it")
+        }
+        fn diff_status(
+            &self,
+            _repo: &Path,
+            _range: &str,
+        ) -> Vec<deciders::watch_skew::ports::StatusRow> {
+            unimplemented!("snapshot does not read it")
+        }
+        fn show_file(&self, _repo: &Path, _rev: &str, _path: &str) -> Option<Vec<u8>> {
+            unimplemented!("snapshot does not read it")
+        }
+        fn file_mode(&self, _repo: &Path, _rev: &str, _path: &str) -> Option<String> {
+            unimplemented!("snapshot does not read it")
+        }
+        fn reset_mixed(&self, _repo: &Path, _rev: &str) -> bool {
+            unimplemented!("snapshot does not read it")
+        }
+        fn merge_ff_only(&self, _repo: &Path, _rev: &str) -> bool {
+            unimplemented!("snapshot does not read it")
+        }
+        fn release_verify_no_pre_activate(
+            &self,
+            _name: &str,
+            _releases: Option<&Path>,
+        ) -> (bool, String) {
+            (true, String::new())
+        }
+        fn release_status(&self) -> String {
+            String::new()
+        }
+        fn release_build_verify_activate(
+            &self,
+            _sha: &str,
+            _repo: &Path,
+            _base: &str,
+            _releases: &Path,
+        ) -> Result<(), String> {
+            unimplemented!("snapshot does not read it")
+        }
+        fn overrides_apply(&self, _repo: &Path) {
+            unimplemented!("snapshot does not read it")
+        }
+        fn gh_release_list(&self, _slug: &str) -> Result<String, String> {
+            unimplemented!("snapshot does not read it")
+        }
+        fn mail_send_question(
+            &self,
+            _subject: &str,
+            _body: &str,
+            _default_action: &str,
+        ) -> Result<(), String> {
+            unimplemented!("snapshot does not read it")
+        }
+        fn now_stamp(&self) -> String {
+            unimplemented!("snapshot does not read it")
+        }
+        fn env(&self, _k: &str) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+        fn is_symlink(&self, _p: &Path) -> bool {
+            true
+        }
+        fn readlink(&self, _p: &Path) -> Option<String> {
+            Some(RELEASE.into())
+        }
+        fn exists(&self, _p: &Path) -> bool {
+            unimplemented!("snapshot does not read it")
+        }
+        fn read_to_string(&self, _p: &Path) -> Option<String> {
+            Some(format!(
+                "release {RELEASE}\nrepo spira\ncommit {}\n",
+                self.chain[self.release_at]
+            ))
+        }
+        fn write_staged(
+            &self,
+            _p: &Path,
+            _content: &[u8],
+            _executable: bool,
+        ) -> Result<(), String> {
+            unimplemented!("snapshot does not read it")
+        }
+        fn remove_file(&self, _p: &Path) {
+            unimplemented!("snapshot does not read it")
+        }
+        fn mkdir_p(&self, _p: &Path) {
+            unimplemented!("snapshot does not read it")
+        }
+        fn queue_lock_held(&self, _repo_name: &str) -> bool {
+            false
+        }
+        fn stamp_read(&self, _key: &str) -> Option<String> {
+            unimplemented!("snapshot does not read it")
+        }
+        fn stamp_write(&self, _key: &str, _val: &str) {
+            unimplemented!("snapshot does not read it")
+        }
+        fn run_log_append(&self, _name: &str, _line: &str) {
+            unimplemented!("snapshot does not read it")
+        }
+        fn index_lock_age_secs(&self, _repo: &Path) -> Option<u64> {
+            unimplemented!("snapshot does not read it")
+        }
+        fn remove_index_lock(&self, _repo: &Path) -> Result<(), String> {
+            unimplemented!("snapshot does not read it")
+        }
+        fn git_running_in(&self, _repo: &Path) -> bool {
+            unimplemented!("snapshot does not read it")
+        }
+        fn out(&self, _s: &str) {
+            unimplemented!("snapshot does not read it")
+        }
+        fn err(&self, _s: &str) {
+            unimplemented!("snapshot does not read it")
+        }
+    }
+
+    fn config(ships_release: bool) -> Config {
+        Config {
+            releases: "releases".into(),
+            release_repo: String::new(),
+            gh_intake_repo: String::new(),
+            gh: String::new(),
+            run: "run".into(),
+            queue_dir: "queue".into(),
+            ships_release,
+        }
+    }
+
+    fn behind(ships_release: bool) -> Option<u64> {
+        let history = History {
+            chain: vec!["c0", "c1", "c2", "c3", "c4"],
+            release_at: 1,
+        };
+        let snap = snapshot(&history, &config(ships_release));
+        assert_eq!(snap.manifest_commit.as_deref(), Some("c1"));
+        assert_eq!(snap.tip.as_deref(), Some("c4"));
+        snap.behind
+    }
+
+    #[test_id(tjrwq07)]
+    #[test]
+    fn a_release_behind_the_landing_ref_is_counted_only_when_the_home_repository_ships_it() {
+        assert_eq!(behind(true), Some(3));
+        assert_eq!(behind(false), None);
+    }
 }

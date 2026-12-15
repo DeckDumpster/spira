@@ -159,7 +159,10 @@ fn main() {
     }
 
     if verb == "submit" {
-        if let Err(e) = reads_gate() {
+        if let Err(e) = std::env::current_dir()
+            .map_err(|e| e.to_string())
+            .and_then(|cwd| work::reads::reads_gate(&cwd, &std::env::vars().collect()))
+        {
             eprintln!("{}", refusal(R::SubmitReads, "submit", &[("err", &e)]));
             {
                 let code = REFUSED;
@@ -1174,34 +1177,6 @@ fn brief_gate() -> Result<(), String> {
     let land = spira_config::repos::landref(&reg, &checkout.to_string_lossy()).ok_or("the landing ref cannot be resolved, so the branch cannot be checked for a change to the product brief")?;
     let root = git_line(&["rev-parse", "--show-toplevel"]).ok_or("not inside a git worktree")?;
     work::brief::gate(std::path::Path::new(&root), &land)
-}
-
-/// Refuses a submit to the home repository whose branch removes something the active release
-/// reads; a release or landing ref that cannot be identified refuses.
-fn reads_gate() -> Result<(), String> {
-    let root = git_line(&["rev-parse", "--show-toplevel"]).ok_or("not inside a git worktree")?;
-    let common = git_line(&["rev-parse", "--path-format=absolute", "--git-common-dir"])
-        .ok_or("cannot read the git dir")?;
-    let checkout = std::path::Path::new(&common)
-        .parent()
-        .ok_or("cannot find the checkout")?;
-    let reg =
-        spira_config::repos::Registry::from_env_checkout(std::env::vars().collect(), checkout);
-    let checkout = checkout.to_string_lossy();
-    if reg.name_at(&checkout).as_deref() != Some(reg.home_repo()) {
-        return Ok(());
-    }
-    let land = spira_config::repos::landref(&reg, &checkout).ok_or("the landing ref cannot be resolved, so the branch cannot be checked for removals the active release reads")?;
-    let root = std::path::Path::new(&root);
-    let release = std::env::var(spira_config::RELEASE_ENV).ok();
-    let ships_release = spira_config::process::home_repo_ships_release()?;
-    work::reads::submit_gate(
-        root,
-        &land,
-        release.as_deref(),
-        reg.home_repo(),
-        ships_release,
-    )
 }
 
 /// Refuses a submit to a non-home repository whose diff against its landing ref edits a contract

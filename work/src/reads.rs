@@ -51,6 +51,50 @@ const fn same(a: &[u8], b: &[u8]) -> bool {
     true
 }
 
+fn git_at(cwd: &Path, args: &[&str]) -> Option<String> {
+    let o = spira_config::bounded::bounded("git")
+        .arg("-C")
+        .arg(cwd)
+        .args(args)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    Some(String::from_utf8_lossy(&o.stdout).trim().to_string())
+}
+
+/// Refuses a submit to the home repository whose branch removes something the active release
+/// reads; a release or landing ref that cannot be identified refuses. Registry, release and
+/// the home repository's setting are all read from `env` and the process config.
+pub fn reads_gate(
+    cwd: &Path,
+    env: &std::collections::BTreeMap<String, String>,
+) -> Result<(), String> {
+    let root = git_at(cwd, &["rev-parse", "--show-toplevel"]).ok_or("not inside a git worktree")?;
+    let common = git_at(
+        cwd,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )
+    .ok_or("cannot read the git dir")?;
+    let checkout = Path::new(&common)
+        .parent()
+        .ok_or("cannot find the checkout")?;
+    let reg = spira_config::repos::Registry::from_env_checkout(env.clone(), checkout);
+    let checkout = checkout.to_string_lossy();
+    if reg.name_at(&checkout).as_deref() != Some(reg.home_repo()) {
+        return Ok(());
+    }
+    let land = spira_config::repos::landref(&reg, &checkout).ok_or("the landing ref cannot be resolved, so the branch cannot be checked for removals the active release reads")?;
+    let release = env.get(spira_config::RELEASE_ENV);
+    let ships_release = spira_config::process::home_repo_ships_release()?;
+    submit_gate(
+        Path::new(&root),
+        &land,
+        release.map(String::as_str),
+        reg.home_repo(),
+        ships_release,
+    )
+}
+
 /// A submit to the home repository: judged against the release in force unless that release is of
 /// another repository, or the home repository ships no release.
 pub fn submit_gate(

@@ -330,6 +330,8 @@ mod tests {
         assert_eq!(rows, ["test"]);
     }
 
+    /// Guards `judged` in read.rs, not the setting: a passed lint row is a judged answer when
+    /// `ahead_since` is `Some(0)`; only a positive lead means lint did not run.
     #[test_id(tjrwh02)]
     #[test]
     fn a_lint_row_that_passed_is_a_judged_answer_when_main_is_read_as_not_ahead_of_the_release() {

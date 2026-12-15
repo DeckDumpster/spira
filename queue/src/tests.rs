@@ -98,6 +98,8 @@ struct FGit {
     /// The base the last worktree was cut at, and whether a merge then names it in the head it makes.
     cut_on: RefCell<String>,
     heads_name_their_base: Cell<bool>,
+    /// The head every merge makes, when a test needs one a local-pass record can name.
+    merged_as: RefCell<Option<String>>,
     /// A worktree add makes its directory and a worktree remove deletes it, as the real git does.
     materialise: Cell<bool>,
     /// A sha `worktree_add_detached` refuses to check out.
@@ -362,7 +364,9 @@ impl Git for FGit {
             return false;
         }
         let base = self.cut_on.borrow().clone();
-        let head = if self.heads_name_their_base.get() && base != "b0" {
+        let head = if let Some(h) = self.merged_as.borrow().clone() {
+            h
+        } else if self.heads_name_their_base.get() && base != "b0" {
             format!("merged-{tip}@{base}")
         } else {
             format!("merged-{tip}")
