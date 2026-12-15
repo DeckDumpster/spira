@@ -1,0 +1,5 @@
+samples = [
+    { series = 'spira_lc_connect_seconds', value = 1.5, age = 40 },
+    { series = 'spira_host_load1', value = 1, age = 40 },
+    { series = 'spira_host_cores', value = 4, age = 40 },
+]

@@ -1,0 +1,5 @@
+samples = [
+    { series = 'spira_lc_slow_statements{shape="SELECT seq FROM event WHERE lc_key = ? ORDER BY seq"}', value = 2, age = 40 },
+    { series = 'spira_host_load1', value = 1, age = 40 },
+    { series = 'spira_host_cores', value = 4, age = 40 },
+]
