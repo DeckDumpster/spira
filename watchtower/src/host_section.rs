@@ -17,6 +17,88 @@ pub struct Cfg {
     pub worktrees: String,
     pub root: String,
     pub psi_dir: String,
+    /// The build-directory bases, each as (its mount's role, its path).
+    pub bases: Vec<(String, String)>,
+    pub loadavg: String,
+    pub cpu_online: String,
+}
+
+/// What the box looked like this pass in absolute terms, for the metrics store: each reading is
+/// `None` or absent where it could not be taken, never a zero.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Gauges {
+    /// (role, free bytes, total bytes)
+    pub fs: Vec<(String, u64, u64)>,
+    pub io_full_avg60: Option<f64>,
+    pub load1: Option<f64>,
+    pub cores: Option<u64>,
+}
+
+const MIB: u64 = 1 << 20;
+
+/// The role of the deepest mount of `mountinfo` that holds `path`: its basename, `root` for `/`.
+pub fn mount_role(mountinfo: &str, path: &str) -> Option<String> {
+    let path = std::path::Path::new(path);
+    let mount = mountinfo
+        .lines()
+        .filter_map(|l| l.split_whitespace().nth(4))
+        .filter(|m| path.starts_with(m))
+        .max_by_key(|m| m.len())?;
+    Some(if mount == "/" {
+        "root".to_string()
+    } else {
+        std::path::Path::new(mount)
+            .file_name()?
+            .to_string_lossy()
+            .into_owned()
+    })
+}
+
+/// The count of cpus a `/sys/devices/system/cpu/online` list (`0-3,5`) names.
+pub fn online_cores(list: &str) -> Option<u64> {
+    list.trim()
+        .split(',')
+        .map(|r| match r.split_once('-') {
+            Some((a, b)) => Some(b.parse::<u64>().ok()?.checked_sub(a.parse().ok()?)? + 1),
+            None => r.parse::<u64>().ok().map(|_| 1),
+        })
+        .sum()
+}
+
+/// The absolute readings of the box at the roles' paths and the bases.
+pub fn gauges(
+    cfg: &Cfg,
+    usage: &dyn Fn(&str) -> Option<crate::fsstat::Usage>,
+    read: &dyn Fn(&str) -> Option<String>,
+) -> Gauges {
+    let mut fs: Vec<(String, u64, u64)> = Vec::new();
+    let roles = [
+        ("root", &cfg.root),
+        ("scratch", &cfg.scratch),
+        ("worktrees", &cfg.worktrees),
+    ]
+    .into_iter()
+    .map(|(r, p)| (r.to_string(), p.clone()))
+    .chain(cfg.bases.iter().cloned());
+    for (role, path) in roles {
+        let Some(u) = usage(&path).filter(|u| u.size_mib > 0) else {
+            continue;
+        };
+        if fs.iter().all(|(r, ..)| *r != role) {
+            fs.push((
+                role,
+                u.avail_mib.max(0) as u64 * MIB,
+                u.size_mib as u64 * MIB,
+            ));
+        }
+    }
+    Gauges {
+        fs,
+        io_full_avg60: read(&format!("{}/io", cfg.psi_dir))
+            .and_then(|t| pressure_topic::psi::psi_full_avg60(&t)),
+        load1: read(&cfg.loadavg).and_then(|t| t.split_whitespace().next()?.parse().ok()),
+        cores: read(&cfg.cpu_online).and_then(|t| online_cores(&t)),
+    }
 }
 
 /// What the box looked like this pass: each free share and the io `full avg300`, `None` where

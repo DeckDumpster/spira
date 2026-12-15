@@ -1,0 +1,4 @@
+samples = [
+    { series = 'build_dir_pool_bytes', value = 200, age = 40 },
+    { series = 'build_dir_budget_bytes', value = 100, age = 40 },
+]

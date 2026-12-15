@@ -1,0 +1,102 @@
+# The host section pushes each filesystem's free and size bytes every two minutes; a pass that cannot
+# read pushes nothing, so each rule reads no data as OK. The lookback is a few passes, so a host that
+# stopped pushing stops counting.
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: host
+    folder: Spira
+    interval: 5m
+    rules:
+      - uid: spira-root-disk-filling
+        title: The root filesystem is over 90% used
+        condition: C
+        noDataState: OK
+        execErrState: OK
+        for: 10m
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: 1 - max by (role) (last_over_time(spira_host_fs_free_bytes{role="root"}[5m])) / max by (role) (last_over_time(spira_host_fs_size_bytes{role="root"}[5m]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0.9] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-root-disk-filling
+          spira_escalate_after: 1h
+        annotations:
+          summary: 'The root filesystem is {{ humanizePercentage $values.A.Value }} used'
+          runbook: sop-disk-full-container-image-accumulation
+      - uid: spira-host-io-pressure
+        title: The host has been under io pressure
+        condition: C
+        noDataState: OK
+        execErrState: OK
+        for: 5m
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: max(last_over_time(spira_host_io_full_avg60[5m])) >= 10
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-host-io-pressure
+          spira_escalate_after: 1h
+        annotations:
+          summary: 'io full avg60 is {{ printf "%.1f" $values.A.Value }}, at or over 10 for five minutes'
+          runbook: sop-pressure-psi-io-recurring
+      # Each branch is scaled so that 1 is its bound: the pool at 1.2 times its budget, a base at 90% used.
+      # A base is any role the host section does not name itself.
+      - uid: spira-build-pool-disk-filling
+        title: The build pool is over its budget or a build disk is filling
+        condition: C
+        noDataState: OK
+        execErrState: OK
+        for: 10m
+        data:
+          - refId: A
+            relativeTimeRange: { from: 3600, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: |-
+                label_replace(max(last_over_time(build_dir_pool_bytes[1h])) / (1.2 * max(last_over_time(build_dir_budget_bytes[1h]))), "branch", "the pool is well over its budget", "", "")
+                or
+                label_replace(max by (role) (1 - max by (role) (last_over_time(spira_host_fs_free_bytes{role!~"root|scratch|worktrees"}[5m])) / max by (role) (last_over_time(spira_host_fs_size_bytes{role!~"root|scratch|worktrees"}[5m]))) / 0.9 unless on() (max(last_over_time(build_dir_pool_bytes[1h])) > max(last_over_time(build_dir_budget_bytes[1h]))), "branch", "a build base is over 90% used while the pool is within budget", "", "")
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [1] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-build-pool-disk-filling
+          spira_escalate_after: 1h
+        annotations:
+          summary: 'The build pool is filling: {{ $labels.branch }}'
+          runbook: sop-build-pool-disk-filling

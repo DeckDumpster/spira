@@ -91,6 +91,12 @@ pub const LOGIN_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:
 pub const PSI_IO: &str = "/proc/pressure/io";
 /// The CPU pressure-stall file.
 pub const PSI_CPU: &str = "/proc/pressure/cpu";
+/// The kernel's mount table, as this process sees it.
+pub const PROC_SELF_MOUNTINFO: &str = "/proc/self/mountinfo";
+/// The kernel's load averages.
+pub const PROC_LOADAVG: &str = "/proc/loadavg";
+/// The list of online cpus.
+pub const SYS_CPU_ONLINE: &str = "/sys/devices/system/cpu/online";
 /// The system lifecycle controller's socket.
 pub const LC_SYSTEM_SOCKET: &str = "/run/spira-lc/sock";
 /// The dovecot unit drop-in the mail host carries.
