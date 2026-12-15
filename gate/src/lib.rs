@@ -61,6 +61,7 @@ pub const USAGE: &str = "usage:
   gate fixture-config --tree <dir> [--base <rev>]
   gate spawn-tally --tree <dir> (--base <rev> | --all)             refuse an uncounted program start
   gate testenv-image --tree <dir> --base <rev>                      get the testenv image of a tree that changes its inputs
+  gate alert-routes --provisioning <dir> --routes <dir> --out <dir>   write the provisioning with its notification policies assembled
   gate alert-drill --tree <dir> (--base <rev> | --force) ... -- <client>   fire each changed alert rule from its drill
   gate grafana-log [--follow <copy>] < log                         read a started Grafana's log: 0 provisioned, 1 refused, 3 unfinished
   gate check-crates [--repo <path>] < changed-paths                the packages cargo check must cover

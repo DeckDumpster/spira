@@ -14,6 +14,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const DRILLS: &str = "spira/metrics/alert-drills";
+const ROUTES: &str = alert_routes::ROUTES;
 const ALERTING: &str = "spira/metrics/grafana/provisioning/alerting";
 /// A change to one of these can move how any rule is drilled.
 const EVERY_RULE: [&str; 2] = ["spira/grafana-load.sh", "gate/src/alert_drill.rs"];
@@ -394,6 +395,7 @@ pub fn select<'a>(
                 || changed.iter().any(|c| {
                     *c == format!("{ALERTING}/{}", r.file)
                         || *c == format!("{DRILLS}/{}.toml", r.uid)
+                        || *c == format!("{ROUTES}/{}.yaml", r.uid)
                 })
                 || before
                     .get(&r.uid)
@@ -1076,18 +1078,35 @@ fn changed_paths(tree: &Path, base: &str, head: &str) -> Result<Vec<String>, Str
         .collect())
 }
 
-/// The alerting directory where `head` forked from `base`.
+/// The alerting directory where `head` forked from `base`, its notification policies assembled.
 fn alerting_at(tree: &Path, base: &str, head: &str) -> Result<Vec<(String, String)>, String> {
     let git = Git::new(tree);
     let fork = git.merge_base(base, head)?;
-    git.files(&fork, ALERTING)
+    let read = |dir: &str| -> Result<Vec<(String, String)>, String> {
+        git.files(&fork, dir)
+            .into_iter()
+            .map(|path| {
+                let content = git
+                    .show(&fork, &path)
+                    .ok_or(format!("git show {fork}:{path} failed"))?;
+                let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+                Ok((name, content))
+            })
+            .collect()
+    };
+    assembled(read(ALERTING)?, &read(ROUTES)?)
+}
+
+/// `files` with its `policies.yaml` replaced by the tree assembled from it and `routes`.
+fn assembled(
+    files: Vec<(String, String)>,
+    routes: &[(String, String)],
+) -> Result<Vec<(String, String)>, String> {
+    files
         .into_iter()
-        .map(|path| {
-            let content = git
-                .show(&fork, &path)
-                .ok_or(format!("git show {fork}:{path} failed"))?;
-            let name = path.rsplit('/').next().unwrap_or(&path).to_string();
-            Ok((name, content))
+        .map(|(name, content)| match name == alert_routes::POLICIES {
+            true => Ok((name, alert_routes::assemble(&content, routes)?)),
+            false => Ok((name, content)),
         })
         .collect()
 }
@@ -1098,6 +1117,7 @@ type Staged = (Provisioning, Vec<(String, String)>, Stage);
 fn stage(args: &Args) -> Result<Staged, String> {
     let provisioning = args.tree.join("spira/metrics/grafana/provisioning");
     let staged = args.work.join("provisioning");
+    let assembled_policies = alert_routes::assemble_tree(&args.tree)?;
     let mut alerting = Vec::new();
     for dir in ["alerting", "dashboards", "datasources"] {
         let from = provisioning.join(dir);
@@ -1110,6 +1130,9 @@ fn stage(args: &Args) -> Result<Staged, String> {
             let name = entry.file_name().to_string_lossy().into_owned();
             let mut content = std::fs::read_to_string(entry.path())
                 .map_err(|e| format!("{}: {e}", entry.path().display()))?;
+            if dir == "alerting" && name == alert_routes::POLICIES {
+                content = assembled_policies.clone();
+            }
             if dir == "alerting" {
                 alerting.push((name.clone(), content.clone()));
                 content = hasten(&content).map_err(|e| format!("{name}: {e}"))?;
@@ -1210,6 +1233,49 @@ fn run(args: &Args) -> Result<i32, String> {
     Ok(rc)
 }
 
+/// `gate alert-routes --provisioning DIR --routes DIR --out DIR`: the provisioning, with its
+/// assembled policies, as Grafana is to load it.
+pub fn routes_main(argv: &[String]) -> i32 {
+    let usage = "usage: gate alert-routes --provisioning <dir> --routes <dir> --out <dir>";
+    let [a, provisioning, b, routes, c, out] = argv else {
+        eprintln!("{usage}");
+        return 2;
+    };
+    if [a, b, c] != ["--provisioning", "--routes", "--out"] {
+        eprintln!("{usage}");
+        return 2;
+    }
+    match provision_into(Path::new(provisioning), Path::new(routes), Path::new(out)) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("gate alert-routes: {e}");
+            1
+        }
+    }
+}
+
+fn provision_into(from: &Path, routes: &Path, out: &Path) -> Result<(), String> {
+    let policies = alert_routes::assemble_dirs(from, routes)?;
+    for dir in ["alerting", "dashboards", "datasources"] {
+        std::fs::create_dir_all(out.join(dir)).map_err(|e| e.to_string())?;
+        let Ok(entries) = std::fs::read_dir(from.join(dir)) else {
+            continue;
+        };
+        for entry in entries {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let name = entry.file_name();
+            let to = out.join(dir).join(&name);
+            if dir == "alerting" && name == alert_routes::POLICIES {
+                std::fs::write(&to, &policies).map_err(|e| e.to_string())?;
+            } else {
+                std::fs::copy(entry.path(), &to)
+                    .map_err(|e| format!("{}: {e}", entry.path().display()))?;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn main(argv: &[String]) -> i32 {
     let args = match parse_args(argv) {
         Ok(a) => a,
@@ -1278,6 +1344,14 @@ groups: [{ rules: [{ uid: a }, { uid: b }] }]
         ] {
             assert!(selected(&unmoved).is_empty(), "{unmoved}");
         }
+    }
+
+    #[test_id(tl3tlos)]
+    #[test]
+    fn a_changed_route_file_selects_its_rule_and_no_other() {
+        assert_eq!(selected(&format!("{ROUTES}/b.yaml")), ["b"]);
+        assert_eq!(selected(&format!("{ROUTES}/a.yaml")), ["a"]);
+        assert!(selected(&format!("{ROUTES}/c.yaml")).is_empty());
     }
 
     const POINTS: &str = "contactPoints:

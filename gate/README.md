@@ -474,11 +474,22 @@ cannot be applied is a refusal, never an unconfined run.
 Every provisioned Grafana rule has a drill, `spira/metrics/alert-drills/<uid>.toml`: the readings
 that drive it to fire, as `samples = [{ series, value, age }]` (age in seconds before the write),
 or `store = "unreachable"` for a rule that fires when the store cannot be read. A new rule brings
-its drill.
+files of its own and edits none:
 
-`spira/grafana-load.sh` runs `gate alert-drill` when a diff touches an alerting file, a drill, the
-script or `gate/src/alert_drill.rs`; nothing at activation, smoke or rollback does. A changed rule
-file or drill drills its rules. So does a changed notification path: the contact point a rule
+- its rule, in a file of `spira/metrics/grafana/provisioning/alerting/`;
+- its drill, `spira/metrics/alert-drills/<uid>.toml`;
+- its notification route, `spira/metrics/alert-routes/<uid>.yaml`: a list of routes, each matching
+  `spira_rule` = the uid, which the `alert-routes` crate assembles ahead of the root policy's own
+  routes in `policies.yaml` into the one tree Grafana loads (`gate alert-routes` writes it for the
+  production launcher and `grafana-load.sh`; the drill assembles it in process);
+- its install drill case, facts and emitters, `install/tests/it/rules/<case>.rs`: which labels its
+  route groups by, its repeat, whether it is a runbook rule, the function that drives its install
+  drill and the directories that emit the series it reads. `install/build.rs` finds the file by
+  directory.
+
+`spira/grafana-load.sh` runs `gate alert-drill` when a diff touches an alerting file, a route, a
+drill, the script or `gate/src/alert_drill.rs`; nothing at activation, smoke or rollback does. A
+changed rule file, drill or route file drills its rules. So does a changed notification path: the contact point a rule
 reaches, that point's definition and the settings of the policy that matches its labels, compared
 with where the branch forked. A routing change that moves no path drills nothing; the script or the
 drill's source drills every rule.
