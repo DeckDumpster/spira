@@ -35,7 +35,7 @@ cleanup() {
     local rc=$?
     [ "$rc" = 75 ] && [ "$FORCE" != 1 ] && [ -n "$inputs" ] && declare -F ctr_report_inputs >/dev/null && ctr_report_inputs round-image-preflight $inputs spira/round-image-preflight.sh
     [ -n "$cname" ] && timeout 5 "${CTR[@]}" "${CTR_RM[@]}" "$cname" >/dev/null 2>&1
-    rm -rf ${stage:+"$stage"}; rm -f ${log:+"$log"} ${list:+"$list"} ${cidfile:+"$cidfile"}
+    rm -rf ${stage:+"$stage"}; rm -f ${list:+"$list"} ${cidfile:+"$cidfile"}
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
@@ -120,7 +120,7 @@ CACHE="$ROOT/cache"
 mkdir -p "$CACHE/registry" "$CACHE/target" "$CACHE/toolchains" "$ROOT/tmp" || exit 75
 [ "$CTR_BACKEND" != podman ] || mkdir -p "$ROOT/storage" "$ROOT/run" || exit 75
 export TMPDIR="$ROOT/tmp"
-log="$(mktemp)"; list="$(mktemp)"
+list="$(mktemp)"
 git -C "$TREE" ls-files -z --cached --others --exclude-standard \
     | while IFS= read -r -d '' f; do if [ -e "$TREE/$f" ] || [ -L "$TREE/$f" ]; then printf '%s\0' "$f"; fi; done > "$list" \
     || { echo "round-image-preflight: cannot list the tree's source files" >&2; exit 1; }
@@ -138,14 +138,22 @@ pkg_only=0
 phase_file=""
 [ "$plan" = package-list ] && pkg_only=1
 
-start=$SECONDS
+[ "$pkg_only" = 1 ] || {
+    toolchain="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' "$TREE/rust-toolchain.toml")"
+    [ -n "$toolchain" ] || { echo "round-image-preflight: no channel in rust-toolchain.toml" >&2; exit 1; }
+}
+# A run that starts its container keeps its log here; the run that writes a new one removes the
+# older ones past KEEP_LOGS (the newest is always its own).
+KEEP_LOGS=20
+mkdir -p "$ROOT/logs" || exit 75
+log="$ROOT/logs/preflight-$(date +%s%N)-$$.log"; : > "$log" || exit 75
+ls -1t "$ROOT"/logs/preflight-*.log 2>/dev/null | grep -vxF "$log" | tail -n +"$KEEP_LOGS" | while IFS= read -r old; do rm -f "$old"; done
+start=$SECONDS start_epoch=$(date +%s)
 if [ "$pkg_only" = 1 ]; then
-    printf '%s\n' 'set -euo pipefail' 'export DEBIAN_FRONTEND=noninteractive' 'rm -f /etc/apt/apt.conf.d/docker-clean' 'apt-get update -qq' "$apt_line" \
+    printf '%s\n' 'set -euo pipefail' 'export DEBIAN_FRONTEND=noninteractive' 'echo "@stage begin $(date +%s)"' 'rm -f /etc/apt/apt.conf.d/docker-clean' 'apt-get update -qq' "$apt_line" \
         | timeout "$LIMIT" "${CTR[@]}" run --name "$cname" --cidfile "$cidfile" -i --network host "$IMAGE" \
             bash -s >"$log" 2>&1
 else
-    toolchain="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' "$TREE/rust-toolchain.toml")"
-    [ -n "$toolchain" ] || { echo "round-image-preflight: no channel in rust-toolchain.toml" >&2; exit 1; }
     if [ -n "$apt_line" ]; then
         phase_file="$stage/phase"; : > "$phase_file"
         printf '%s\n' 'set -euo pipefail' 'export DEBIAN_FRONTEND=noninteractive' 'apt-get update -qq' "$apt_line" > "$stage/install.sh"
@@ -157,13 +165,34 @@ fi
 rc=$?
 wall=$((SECONDS - start))
 
+# Stage seconds are offsets of the guest's marks from the start, clamped into [previous, wall] so
+# the four stages add up to the wall; a mark that never came leaves its stage 0.
+_mark() { sed -n "s/^@stage $1 \([0-9][0-9]*\)\$/\1/p" "$log" | head -n 1; }
+_offset() {   # _offset <mark> <previous>
+    local m o
+    m="$(_mark "$1")"; o="$2"
+    [ -z "$m" ] || o=$((m - start_epoch))
+    [ "$o" -ge "$2" ] || o="$2"
+    [ "$o" -le "$wall" ] || o="$wall"
+    echo "$o"
+}
+c_begin="$(_offset begin 0)"
+if [ "$pkg_only" = 1 ]; then c_apt="$wall"; c_tool="$wall"; else c_apt="$(_offset rustup "$c_begin")"; c_tool="$(_offset cargo "$c_apt")"; fi
+stages="container-start=$c_begin apt=$((c_apt - c_begin)) toolchain=$((c_tool - c_apt)) rest=$((wall - c_tool))"
+echo "stage-seconds: $stages (wall ${wall}s)" >> "$log"
+report_kept() {
+    echo "round-image-preflight: stage seconds: $stages"
+    echo "round-image-preflight: kept log: $log"
+}
+
 if [ "$rc" -ne 0 ]; then
     line="$(grep -E '^\++ ' "$log" | tail -n 1)"
     echo "round-image-preflight: RED rc=$rc after ${wall}s (image $IMAGE)" >&2
+    report_kept >&2
     [ "$rc" -ne 124 ] || echo "round-image-preflight: killed at the ${LIMIT}s limit" >&2
     echo "round-image-preflight: failing setup line: ${line:-<none traced>}" >&2
     echo "round-image-preflight: last 40 lines:" >&2
-    tail -n 40 "$log" | cut -c1-300 >&2
+    grep -v '^@stage ' "$log" | tail -n 40 | cut -c1-300 >&2
     if [ "$apt_same" = 1 ] && [ -n "$phase_file" ] && [ "$(cat "$phase_file" 2>/dev/null)" = install ]; then
         echo "round-image-preflight: NO VERDICT — the package install failed before the tree was used, on an install line identical to ${BASE}'s; the preflight's environment, not the branch" >&2
         exit 75
@@ -172,8 +201,10 @@ if [ "$rc" -ne 0 ]; then
 fi
 if [ "$pkg_only" = 1 ]; then
     echo "round-image-preflight: package list installs; wall ${wall}s"
+    report_kept
     echo "fence: round-image-preflight checked $npaths recipe paths against the diff (1 touched, package list installed)"
     exit 0
 fi
 echo "round-image-preflight: setup exited 0; wall ${wall}s"
+report_kept
 echo "fence: round-image-preflight checked $npaths recipe paths against the diff ($(echo $hit | wc -w) touched, setup ran)"

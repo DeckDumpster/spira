@@ -1706,6 +1706,11 @@ fence_run() {
     frc=$?
     mkdir -p "$fence_res"
     echo "$name $(( $(date +%s) - t0 )) $frc" >> "$fence_res/fence-times"
+    kept_log=$(sed -n 's/^round-image-preflight: kept log: //p' ~/round-fence-"$name".out | tail -n 1)
+    if [ -n "$kept_log" ] && [ -f "$kept_log" ]; then
+        cp "$kept_log" "$fence_res/preflight-kept.log"
+        grep '^round-image-preflight: stage seconds: ' ~/round-fence-"$name".out | tail -n 1 > "$fence_res/preflight-stage-times"
+    fi
     if [ "$frc" -eq 75 ]; then
         echo "round-vm: FENCE $name: NO VERDICT (rc=75)" >&2
         head -40 ~/round-fence-"$name".out >&2
@@ -3805,6 +3810,8 @@ pub const DISK_USAGE: &str = "disk-usage";
 
 /// What REMOTE_SCRIPT records each fence's seconds in, at the top of the results.
 pub const FENCE_TIMES: &str = "fence-times";
+/// The round-image preflight's kept log and stage seconds, pulled on a pass and on a red.
+pub const PREFLIGHT_KEPT_FILES: [&str; 2] = ["preflight-kept.log", "preflight-stage-times"];
 
 /// What REMOTE_SCRIPT writes after the unit tier, green or red: its build and run seconds and nextest's per-test lines.
 pub const UNIT_TIMINGS: &str = "unit-timings";
@@ -3951,6 +3958,7 @@ pub fn keep_top_files(pulled: &Path, results_dir: &Path) {
         round_codes::TEST_DAEMON_UNREADY_FILE,
     ]
     .into_iter()
+    .chain(PREFLIGHT_KEPT_FILES)
     .chain(PROGRESS_FILES)
     .chain(TEST_PHASE_FILES)
     .chain(SCRIPT_FILES);
@@ -9412,6 +9420,63 @@ mod tests {
         .unwrap();
         keep_top_files(pulled.path(), kept.path());
         assert!(kept.path().join(UNIT_TIMINGS).is_file());
+    }
+
+    #[test_id(t9de9dw)]
+    #[test]
+    fn a_preflight_fence_ships_its_kept_log_and_stage_times_on_rc_0_and_on_red() {
+        let func = REMOTE_SCRIPT.find("fence_run() {").unwrap();
+        let loop_at = REMOTE_SCRIPT
+            .find("fence_run \"$fname\" \"$fcmd\"")
+            .unwrap();
+        let body = &REMOTE_SCRIPT[func..loop_at];
+        let body = body[..body.find("\nphase fences").unwrap()].to_string();
+        for rc in [0, 1] {
+            let home = TempDir::new();
+            fs::create_dir_all(home.path().join("round-work")).unwrap();
+            fs::write(home.path().join("k.log"), "kept output\n").unwrap();
+            let cmd = format!(
+                "echo 'round-image-preflight: stage seconds: apt=3'; echo 'round-image-preflight: kept log: {}/k.log'; exit {rc}",
+                home.path().display()
+            );
+            let script = format!(
+                "phase_failed() {{ :; }}\nfence_res=\"$HOME/res\"\n{body}\nfence_run pf \"$1\"\n"
+            );
+            let status = std::process::Command::new("bash")
+                .args(["-c", &script, "bash", &cmd])
+                .env_clear()
+                .env("HOME", home.path())
+                .env("PATH", std::env::var("PATH").unwrap())
+                .status()
+                .unwrap();
+            assert!(status.success());
+            let res = home.path().join("res");
+            assert_eq!(
+                fs::read_to_string(res.join("preflight-kept.log")).unwrap(),
+                "kept output\n",
+                "rc {rc}"
+            );
+            assert!(
+                fs::read_to_string(res.join("preflight-stage-times"))
+                    .unwrap()
+                    .contains("apt=3"),
+                "rc {rc}"
+            );
+        }
+    }
+
+    #[test_id(tzro1mx)]
+    #[test]
+    fn the_preflight_kept_files_survive_keep_top_files() {
+        let pulled = TempDir::new();
+        let kept = TempDir::new();
+        for f in PREFLIGHT_KEPT_FILES {
+            fs::write(pulled.path().join(f), "x\n").unwrap();
+        }
+        keep_top_files(pulled.path(), kept.path());
+        for f in PREFLIGHT_KEPT_FILES {
+            assert!(kept.path().join(f).is_file(), "{f}");
+        }
     }
 
     #[test_id(t5og7pn)]

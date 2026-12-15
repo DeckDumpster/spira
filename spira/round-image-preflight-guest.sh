@@ -13,6 +13,19 @@
 set -euo pipefail
 toolchain="$1"
 export DEBIAN_FRONTEND=noninteractive
+echo "@stage begin $(date +%s)"
+# Stage marks for the host's stage seconds: the first rustup and the first cargo process.
+(
+    seen=""
+    while :; do
+        for want in rustup cargo; do
+            case " $seen " in *" $want "*) continue ;; esac
+            if grep -qx "$want" /proc/[0-9]*/comm 2>/dev/null; then seen="$seen $want"; echo "@stage $want $(date +%s)"; fi
+        done
+        case " $seen " in *" cargo "*) break ;; esac
+        sleep 1
+    done
+) &
 # Unpacked with fresh mtimes: the target cache is shared across branches, and cargo would otherwise
 # keep an artifact another branch built from newer-dated, different source.
 rm -rf /root/tree && mkdir -p /root/tree && tar --null -C /src -T /tree.list -cf - | tar -C /root/tree -mxf -
