@@ -112,6 +112,7 @@ struct Rule {
     held: u64,
     runbook: String,
     summary: String,
+    detail: Option<String>,
     labels: Labels,
     fires_on_no_data: bool,
     fires_on_error: bool,
@@ -166,6 +167,11 @@ fn read_rule(uid: &str, rule: &serde_yaml::Value) -> Rule {
         fires_on_no_data,
         fires_on_error: rule["execErrState"].as_str().expect(uid) != "OK",
         query: step("A")["expr"].as_str().expect(uid).to_string(),
+        detail: data
+            .iter()
+            .find(|d| d["refId"].as_str() == Some("B"))
+            .and_then(|d| d["model"]["expr"].as_str())
+            .map(str::to_string),
         above: evaluator["params"][0].as_f64().expect(uid),
         held: held_for(uid, rule["for"].as_str().expect(uid)),
         runbook: rule["annotations"]["runbook"]
@@ -381,6 +387,50 @@ impl Set<'_> {
                     .fold(self.drill.rules[uid].summary.clone(), |text, (k, v)| {
                         text.replace(&format!("{{{{ $labels.{k} }}}}"), v)
                     })
+            })
+            .collect()
+    }
+
+    /// The summary of each firing label set, rendered the way Grafana does: `$labels` from the
+    /// alert's own, `$values.A.Value` from query A, `$values.B.Labels` from the newest series of
+    /// query B that carries the alert's labels, and `toTime` as a UTC time.
+    fn detailed_summaries(&self, uid: &str) -> Vec<String> {
+        let rule = &self.drill.rules[uid];
+        let detail = rule.detail.as_deref().expect("a rule with a query B");
+        let deadlines = self.drill.query(&rule.query, self.at);
+        let details = self.drill.query(detail, self.at);
+        let utc = |epoch: &str| {
+            let at = tsd::iso_utc(epoch.parse::<f64>().unwrap() as u64);
+            format!("{} +0000 UTC", at.replace('T', " ").trim_end_matches('Z'))
+        };
+        self.fired(uid)
+            .into_iter()
+            .map(|(labels, _)| {
+                let mut text = rule.summary.clone();
+                let value = deadlines
+                    .iter()
+                    .find(|(l, _)| *l == labels)
+                    .map(|(_, v)| v.to_string())
+                    .expect("query A answers the firing label set");
+                text = text.replace("{{ $values.A.Value | toTime }}", &utc(&value));
+                text = text.replace(
+                    "{{ $labels.opened_at | toTime }}",
+                    &utc(&labels["opened_at"]),
+                );
+                let matching: Vec<&Labels> = details
+                    .iter()
+                    .map(|(l, _)| l)
+                    .filter(|l| labels.iter().all(|(k, v)| l.get(k) == Some(v)))
+                    .collect();
+                assert_eq!(matching.len(), 1, "{uid}: one detail for {labels:?}");
+                for (k, v) in matching[0] {
+                    text = text.replace(&format!("{{{{ $values.B.Labels.{k} }}}}"), v);
+                }
+                for (k, v) in &labels {
+                    text = text.replace(&format!("{{{{ $labels.{k} }}}}"), v);
+                }
+                assert!(!text.contains("{{"), "{uid}: unrendered: {text}");
+                text
             })
             .collect()
     }
@@ -932,6 +982,92 @@ fn metrics_store(d: &Drill) {
         .quiet("spira-metrics-store-unreachable", "the store answers");
 }
 
+/// What the store pushes for one overdue owed duty: its deadline under the labels that never
+/// change, and its detail under those and what does.
+fn owed_duty(set: &Set, back: u64, id: &str, text: &str, waited_on: &str) {
+    const DEADLINE: &str = "1797600000";
+    let identity = [("id", id), ("owner", "concierge"), ("opened_at", OPENED_AT)];
+    set.sample(
+        back,
+        "spira_owed_duty_overdue_deadline_seconds",
+        DEADLINE.parse().unwrap(),
+        &identity,
+    );
+    let detail = [
+        identity.to_vec(),
+        vec![
+            ("text", text),
+            ("condition", "items-landed=sp-a,sp-b"),
+            ("waited_on", waited_on),
+        ],
+    ]
+    .concat();
+    set.sample(back, "spira_owed_duty_overdue_detail", 1.0, &detail);
+}
+
+const OPENED_AT: &str = "1797000000";
+
+fn owed_duties(d: &Drill) {
+    const UID: &str = "spira-owed-duty-overdue";
+    const RUNBOOK: &str = "sop-owed-duty-overdue-do-it-or-ask-him";
+    let key = |id| [("id", id), ("owner", "concierge"), ("opened_at", OPENED_AT)];
+    let before = "sp-a=WORKING,sp-b=LANDED";
+    let after = "sp-a=SUBMITTED,sp-b=LANDED";
+
+    let one = d.set();
+    owed_duty(&one, 60, "du-1", "re-cut stage 2", before);
+    one.fires(UID, &key("du-1"), RUNBOOK);
+    let said = one.detailed_summaries(UID);
+    assert_eq!(said.len(), 1);
+    for part in [
+        "du-1",
+        "re-cut stage 2",
+        "items-landed=sp-a,sp-b",
+        before,
+        "owed since 2026-12-11 14:40:00 +0000 UTC",
+        "its deadline 2026-12-18 13:20:00 +0000 UTC",
+    ] {
+        assert!(said[0].contains(part), "{part} not in {}", said[0]);
+    }
+
+    let two = d.set();
+    owed_duty(&two, 60, "du-1", "a", before);
+    owed_duty(&two, 60, "du-2", "b", before);
+    assert_eq!(
+        two.fired(UID)
+            .into_iter()
+            .map(|(l, _)| l)
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from([labels(&key("du-1")), labels(&key("du-2"))])
+    );
+
+    d.set().quiet(UID, "no overdue owed duty is pushed");
+
+    let moved = d.set();
+    owed_duty(&moved, 360, "du-1", "re-cut stage 2", before);
+    owed_duty(&moved, 60, "du-1", "re-cut stage 2", after);
+    moved.fires(UID, &key("du-1"), RUNBOOK);
+    let said = moved.detailed_summaries(UID);
+    assert_eq!(said.len(), 1);
+    assert!(
+        said[0].contains(after) && !said[0].contains(before),
+        "{}",
+        said[0]
+    );
+
+    let reworded = d.set();
+    owed_duty(&reworded, 360, "du-1", "re-cut stage 2", before);
+    owed_duty(&reworded, 60, "du-1", "re-cut stage 3", before);
+    reworded.fires(UID, &key("du-1"), RUNBOOK);
+    let said = reworded.detailed_summaries(UID);
+    assert_eq!(said.len(), 1);
+    assert!(
+        said[0].contains("re-cut stage 3") && !said[0].contains("stage 2"),
+        "{}",
+        said[0]
+    );
+}
+
 /// A drill over `rules` on a store of its own, or `None` where no container test was asked for.
 fn drill(rules: BTreeMap<String, Rule>) -> Option<(Vm, Drill)> {
     let Some((vm, addr)) = start() else {
@@ -1132,6 +1268,7 @@ fn each_runbook_rule_fires_on_its_condition_with_its_runbook_and_not_otherwise()
     lifecycle_refusals(&drill);
     store_requests(&drill);
     config_resolve(&drill);
+    owed_duties(&drill);
     metrics_store(&drill);
     timer_unarmed(&drill);
     // Last: every case above needs the store.

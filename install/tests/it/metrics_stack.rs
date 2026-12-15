@@ -814,7 +814,7 @@ const CONCIERGE_RULE: &str = "spira-concierge-reading";
 const STORE_RULE: &str = "spira-metrics-store-unreachable";
 
 /// The runbook rules, each with the labels its bus route groups by beside folder and title.
-pub(crate) const RUNBOOK_RULES: [(&str, &[&str]); 14] = [
+pub(crate) const RUNBOOK_RULES: [(&str, &[&str]); 15] = [
     (STORE_RULE, &[]),
     ("spira-release-activate-failed", &["error_class"]),
     ("spira-release-verify-failed", &["error_class"]),
@@ -835,6 +835,7 @@ pub(crate) const RUNBOOK_RULES: [(&str, &[&str]); 14] = [
         &["verb", "caller", "task"],
     ),
     ("spira-config-resolve-failed", &["component", "operation"]),
+    ("spira-owed-duty-overdue", &["id", "owner", "opened_at"]),
 ];
 
 fn alerting_dir() -> std::path::PathBuf {

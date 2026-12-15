@@ -1,0 +1,49 @@
+# Identity is the duty's id, owner and opened_at, none of which changes while it is overdue. Text,
+# condition and waited-on state arrive as labels of query B only, so a change to them never makes a
+# new alert.
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: owed-duties
+    folder: Spira
+    interval: 5m
+    rules:
+      - uid: spira-owed-duty-overdue
+        title: A duty owed to the operator is past its deadline
+        condition: C
+        noDataState: OK
+        execErrState: OK
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 900, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: max by (id, owner, opened_at) (spira_owed_duty_overdue_deadline_seconds)
+          - refId: B
+            relativeTimeRange: { from: 900, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: B
+              instant: true
+              expr: |-
+                timestamp(spira_owed_duty_overdue_detail)
+                  == on (id, owner, opened_at) group_left ()
+                max by (id, owner, opened_at) (timestamp(spira_owed_duty_overdue_detail))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-owed-duty-overdue
+          spira_escalate_after: 1h
+        annotations:
+          summary: '{{ $labels.owner }} owes the operator {{ $labels.id }} ({{ $values.B.Labels.text }}), owed since {{ $labels.opened_at | toTime }}, its deadline {{ $values.A.Value | toTime }} passed, condition {{ $values.B.Labels.condition }}, waiting on {{ $values.B.Labels.waited_on }}; do it, or ask the operator through the duty''s request to move it'
+          runbook: sop-owed-duty-overdue-do-it-or-ask-him

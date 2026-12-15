@@ -495,6 +495,16 @@ impl<B: Backend> Store<B> {
         Err(lost_races(&key))
     }
 
+    /// The open duties owed to the operator whose deadline is at or before `now`.
+    pub fn owed_overdue(&self, now: i64) -> Result<Vec<DutyRecord>> {
+        let filter = DutyFilter {
+            owed: true,
+            ..DutyFilter::default()
+        };
+        let owed = self.duties_page(&filter, None, usize::MAX)?;
+        Ok(owed.into_iter().filter(|r| r.row.deadline <= now).collect())
+    }
+
     /// The open duties not yet marked overdue, soonest deadline first, up to `through` when given.
     pub fn duties_by_deadline(
         &self,

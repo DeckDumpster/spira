@@ -151,6 +151,13 @@ policies:
         group_interval: 5m
         repeat_interval: 8760h
       - receiver: spira-page
+        object_matchers: [[spira_rule, "=", spira-owed-duty-overdue]]
+        continue: true
+        group_by: [grafana_folder, alertname, id, owner, opened_at]
+        group_wait: 30s
+        group_interval: 5m
+        repeat_interval: 8760h
+      - receiver: spira-page
         object_matchers: [[spira_rule, "=", spira-metrics-store-unreachable]]
         continue: true
         group_by: [grafana_folder, alertname]
