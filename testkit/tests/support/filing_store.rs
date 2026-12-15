@@ -170,10 +170,13 @@ impl FilingStore {
 
     /// [`command`](Self::command) for a client whose config names `socket` as the service's:
     /// a copy of the fixture's, so the service itself is not served again.
-    pub fn command_via(&self, program: &Path, socket: &Path) -> Command {
+    pub fn command_via(&self, program: &Path, socket: &Path, declared: &[(&str, &str)]) -> Command {
         let copy = self.dir.join("client.toml");
         std::fs::copy(&self.toml, &copy).expect("the client config");
         declare(&copy, "SPIRA_LC_SOCKET", &socket.display().to_string());
+        for (key, value) in declared {
+            declare(&copy, key, value);
+        }
         let mut c = self.command(program);
         c.env("SPIRA_TOML", &copy);
         c

@@ -74,25 +74,22 @@ pub const READER_VERBS: &[&str] = &["change-duty", "close-duty", "grant-duty"];
 /// [`READER_VERBS`] call the service's query deadline, every other verb [`DEADLINE`].
 pub fn call_wait(argv: &[String]) -> Duration {
     match argv.first().map(String::as_str) {
-        Some("watch") => {
-            let hold = argv
-                .iter()
-                .position(|a| a == "--wait-ms")
-                .and_then(|i| argv.get(i + 1))
-                .and_then(|v| v.parse::<u64>().ok());
-            Duration::from_millis(hold.unwrap_or(WATCH_HOLD_MS)) + WATCH_MARGIN + WATCH_ANSWER
-        }
-        Some(STORE_AWAIT_VERB) => {
-            let hold = argv
-                .iter()
-                .position(|a| a == "--wait-ms")
-                .and_then(|i| argv.get(i + 1))
-                .and_then(|v| v.parse::<u64>().ok());
-            Duration::from_millis(hold.unwrap_or(WATCH_HOLD_MS)) + WATCH_MARGIN + WATCH_ANSWER
+        Some("watch" | STORE_AWAIT_VERB) => {
+            Duration::from_millis(wait_ms(argv).unwrap_or(WATCH_HOLD_MS))
+                + WATCH_MARGIN
+                + WATCH_ANSWER
         }
         Some(v) if SWEEPS.contains(&v) || READER_VERBS.contains(&v) => SWEEP_DEADLINE,
         _ => DEADLINE,
     }
+}
+
+/// The hold a watch or a [`STORE_AWAIT_VERB`] call asks for, if it names one.
+pub fn wait_ms(argv: &[String]) -> Option<u64> {
+    argv.iter()
+        .position(|a| a == "--wait-ms")
+        .and_then(|i| argv.get(i + 1))
+        .and_then(|v| v.parse::<u64>().ok())
 }
 
 /// How long one call waits: [`call_wait`], cut to a shorter deadline the caller set.
@@ -547,6 +544,7 @@ fn attempts(
     let mut refused_since: Option<Duration> = None;
     let mut held_out = Duration::ZERO;
     let mut store_bound: Option<Duration> = None;
+    let mut accepted = false;
     let budget_spent = |now: Duration, refused_since: Option<Duration>, held_out: Duration| {
         let holding = refused_since.map_or(Duration::ZERO, |at| now.saturating_sub(at));
         now.saturating_sub(held_out).saturating_sub(holding)
@@ -599,6 +597,30 @@ fn attempts(
                         bound.as_secs_f64()
                     )));
                 }
+                // The store took the hold's connection and spira-lc's was refused again at once:
+                // pace the next hold as a retry is, so a disagreement of the two cannot spin.
+                if std::mem::take(&mut accepted) {
+                    if let Some(load) = policy.take() {
+                        match load() {
+                            Ok(p) => {
+                                next = p.backoff;
+                                read = Some(p);
+                            }
+                            Err(e) => return Err(unreachable(&format!(", not sent again: {e}"))),
+                        }
+                    }
+                    if let Some(p) = read {
+                        pace.sleep(next.min(p.backoff_max).min(end - now));
+                        next = next.saturating_mul(2).min(p.backoff_max);
+                    }
+                }
+                let now = since();
+                if now >= end {
+                    return Err(unreachable(&format!(
+                        ", the restart bound of {} s spent",
+                        bound.as_secs_f64()
+                    )));
+                }
                 let ask = [
                     STORE_AWAIT_VERB.to_string(),
                     "--wait-ms".into(),
@@ -608,10 +630,8 @@ fn attempts(
                         .to_string(),
                 ];
                 match (held.hold)(&ask, call_wait(&ask)) {
-                    Ok(h)
-                        if h.code == 0
-                            || h.text().contains(STILL_REFUSING_MESSAGE)
-                            || was_cut(&h) => {}
+                    Ok(h) if h.code == 0 => accepted = true,
+                    Ok(h) if h.text().contains(STILL_REFUSING_MESSAGE) || was_cut(&h) => {}
                     Err(Fail::Dropped(_) | Fail::NotRunning(_)) => {}
                     Ok(h) => {
                         return Err(unreachable(&format!(
@@ -634,6 +654,7 @@ fn attempts(
         } else if let Some(at) = refused_since.take() {
             held_out += since().saturating_sub(at);
         }
+        accepted = false;
         let last = match answer {
             Ok(r) if request.is_none() && r.code == CANNOT_TELL && r.text() == DEADLINE_ANSWER => {
                 return Err(Fail::Final(format!(
@@ -2750,6 +2771,68 @@ mod tests {
             panic!("{got:?}")
         };
         assert!(why.contains("SPIRA_RESTART_DOWNTIME_BOUND_S"), "{why}");
+    }
+
+    #[test_id(tf6b2zs)]
+    #[test]
+    fn the_retry_budget_does_not_count_the_time_a_refusing_store_held_the_call() {
+        let argv: Vec<String> = ["hold", "sp-a"].map(String::from).to_vec();
+        let clock = Arc::new(Virtual::default());
+        let sends = Mutex::new(0);
+        let got = paced(clock.clone(), || {
+            retrying_awaiting(
+                &argv,
+                Path::new("sock"),
+                DEADLINE,
+                Duration::MAX,
+                (|| Ok(policy(2_000)), || Ok(Duration::from_secs(60))),
+                |_| {
+                    let mut n = sends.lock().unwrap();
+                    *n += 1;
+                    Ok(match *n {
+                        1 => reply(CANNOT_TELL, REFUSED_ANSWER),
+                        _ => reply(CANNOT_TELL, RESTART_CUT_ANSWER),
+                    })
+                },
+                |_, _| {
+                    crate::lifecycle_row::Pace::sleep(&*clock, Duration::from_secs(45));
+                    Ok(reply(0, ""))
+                },
+            )
+        });
+        let Err(Fail::Dropped(why)) = got else {
+            panic!("{got:?}")
+        };
+        assert!(why.contains("the retry budget spent"), "{why}");
+        let slept = clock.slept.lock().unwrap();
+        assert_eq!(slept[0], Duration::from_secs(45), "the hold");
+        assert_eq!(
+            slept[1..].iter().sum::<Duration>(),
+            Duration::from_millis(2_000),
+            "the budget counted from the hold's end"
+        );
+    }
+
+    #[test_id(tk9r1ev)]
+    #[test]
+    fn a_hold_the_store_ends_by_accepting_while_the_call_is_refused_again_is_paced() {
+        let argv: Vec<String> = ["hold", "sp-a"].map(String::from).to_vec();
+        let clock = Arc::new(Virtual::default());
+        let got = paced(clock.clone(), || {
+            retrying_awaiting(
+                &argv,
+                Path::new("sock"),
+                DEADLINE,
+                Duration::MAX,
+                (|| Ok(policy(30_000)), || Ok(Duration::from_secs(5))),
+                |_| Ok(reply(CANNOT_TELL, REFUSED_ANSWER)),
+                |_, _| Ok(reply(0, "")),
+            )
+        });
+        assert!(matches!(got, Err(Fail::ContentUnreachable(_))), "{got:?}");
+        let slept = clock.slept.lock().unwrap();
+        assert_eq!(slept.iter().sum::<Duration>(), Duration::from_secs(5));
+        assert!(slept.len() > 1, "paused between holds: {slept:?}");
     }
 
     #[test_id(t0qsx47)]

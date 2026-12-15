@@ -2217,8 +2217,7 @@ pub(crate) fn request_deadline(argv: &[String], deadlines: &Deadlines) -> Durati
         Some("work") => crate::db::QUERY_DEADLINE,
         // batch-job: a watch holds as long as its caller asked, so the cutoff is that hold plus a margin, not the request default.
         Some("watch") => {
-            let hold = crate::flag(argv, "--wait-ms")
-                .and_then(|v| v.parse::<u64>().ok())
+            let hold = spira_store::lc_call::wait_ms(argv)
                 .map_or(state_store::MAX_WATCH_WAIT_MS, |ms| {
                     ms.min(state_store::MAX_WATCH_WAIT_MS)
                 });
@@ -2230,8 +2229,7 @@ pub(crate) fn request_deadline(argv: &[String], deadlines: &Deadlines) -> Durati
         Some(v) if spira_store::lc_call::READER_VERBS.contains(&v) => crate::db::QUERY_DEADLINE,
         // batch-job: a hold on the content store coming back, as long as the caller asked.
         Some(spira_store::lc_call::STORE_AWAIT_VERB) => {
-            let hold = crate::flag(argv, "--wait-ms")
-                .and_then(|v| v.parse::<u64>().ok())
+            let hold = spira_store::lc_call::wait_ms(argv)
                 .map_or(spira_store::lc_call::WATCH_HOLD_MS, |ms| {
                     ms.min(spira_store::lc_call::WATCH_HOLD_MS)
                 });
@@ -2438,3 +2436,44 @@ pub(crate) mod record;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod unsent_tests {
+    use super::*;
+    use state_store::phases::Recorder;
+
+    fn cannot_tell() -> Answer {
+        Answer::out(crate::CANNOT_TELL, "cannot tell: boom".into())
+    }
+
+    #[test_id(tmp4x1c)]
+    #[test]
+    fn only_a_refused_request_with_nothing_sent_is_marked_and_kept_from_the_ledger() {
+        let refused = Recorder::default();
+        refused.note_content_refused();
+        let marked = unsent_if_refused(cannot_tell(), &refused);
+        assert!(
+            marked
+                .stderr
+                .contains(spira_store::lc_call::CONTENT_REFUSED_MESSAGE)
+                && marked.rejudge
+        );
+
+        let sent = Recorder::default();
+        sent.note_content_refused();
+        sent.note_content_sent();
+        let kept = unsent_if_refused(cannot_tell(), &sent);
+        assert_eq!(
+            (kept, false),
+            (cannot_tell(), false),
+            "a write that reached Dolt keeps its answer"
+        );
+
+        let applied = unsent_if_refused(Answer::out(0, "ok".into()), &refused);
+        assert_eq!(
+            applied,
+            Answer::out(0, "ok".into()),
+            "an answer that is not cannot-tell"
+        );
+    }
+}

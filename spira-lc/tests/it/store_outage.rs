@@ -95,7 +95,7 @@ impl Store {
 
 /// A socket in front of the served one that brings the store back when a caller starts waiting
 /// for it, and keeps every request head.
-fn relay(path: &Path, served: PathBuf, store: Store) -> Arc<Mutex<Vec<String>>> {
+fn relay(path: &Path, served: PathBuf, store: Option<Store>) -> Arc<Mutex<Vec<String>>> {
     let listener = UnixListener::bind(path).expect("the relay socket");
     let heads = Arc::new(Mutex::new(Vec::<String>::new()));
     let seen = heads.clone();
@@ -115,7 +115,7 @@ fn relay(path: &Path, served: PathBuf, store: Store) -> Arc<Mutex<Vec<String>>> 
                     return;
                 }
                 seen.lock().unwrap().push(head.clone());
-                if head.contains("\"store-await\"") {
+                if let (true, Some(store)) = (head.contains("\"store-await\""), &store) {
                     let mut done = brought_up.lock().unwrap();
                     if !*done {
                         store.up();
@@ -174,8 +174,18 @@ fn outage(tag: &str) -> Outage {
 
 impl Outage {
     fn run(&self, program: &str, args: &[&str], socket: &Path) -> Output {
+        self.run_declaring(program, args, socket, &[])
+    }
+
+    fn run_declaring(
+        &self,
+        program: &str,
+        args: &[&str],
+        socket: &Path,
+        declared: &[(&str, &str)],
+    ) -> Output {
         self.fixture
-            .command_via(&testkit::bin_exe(program), socket)
+            .command_via(&testkit::bin_exe(program), socket, declared)
             .args(args)
             .env("SPIRA_WORK_BEAD_ID", &self.bead)
             .env("SPIRA_RUNE", "builder")
@@ -197,7 +207,11 @@ fn said(out: &Output) -> String {
 fn a_work_note_made_while_the_store_refuses_connections_is_stored_once_it_answers() {
     let o = outage("store-outage-write");
     let socket = o.fixture.dir().join("relay.sock");
-    let heads = relay(&socket, o.fixture.socket().to_path_buf(), o.store.clone());
+    let heads = relay(
+        &socket,
+        o.fixture.socket().to_path_buf(),
+        Some(o.store.clone()),
+    );
 
     o.store.down();
     let out = o.run("work", &["note", "carried-note"], &socket);
@@ -217,11 +231,53 @@ fn a_work_note_made_while_the_store_refuses_connections_is_stored_once_it_answer
 fn a_content_read_made_while_the_store_refuses_connections_answers_with_the_row() {
     let o = outage("store-outage-read");
     let socket = o.fixture.dir().join("relay.sock");
-    relay(&socket, o.fixture.socket().to_path_buf(), o.store.clone());
+    relay(
+        &socket,
+        o.fixture.socket().to_path_buf(),
+        Some(o.store.clone()),
+    );
 
     o.store.down();
     let out = o.run("spira-lc", &["content", "show", &o.bead], &socket);
 
     assert_eq!(out.status.code(), Some(0), "{}", said(&out));
     assert!(said(&out).contains("Carried"), "{}", said(&out));
+}
+
+#[test_id(tz3o7qb)]
+#[test]
+fn a_store_that_stays_down_past_its_unit_bound_fails_the_call_saying_nothing_was_sent() {
+    let o = outage("store-outage-bound");
+    let socket = o.fixture.dir().join("relay.sock");
+    let heads = relay(&socket, o.fixture.socket().to_path_buf(), None);
+
+    o.store.down();
+    let out = o.run_declaring(
+        "work",
+        &["note", "never-stored"],
+        &socket,
+        &[(
+            "SPIRA_RESTART_DOWNTIME_UNIT_BOUNDS_S",
+            "dolt-beads.service=2",
+        )],
+    );
+
+    let said = said(&out);
+    assert_eq!(out.status.code(), Some(2), "{said}");
+    assert!(
+        said.contains("content store not reachable")
+            && said.contains("nothing was sent to it")
+            && said.contains("attempt(s) over"),
+        "{said}"
+    );
+    let sends = heads
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|h| h.contains("never-stored"))
+        .count();
+    assert!(sends >= 1, "{sends}");
+    o.store.up();
+    let row = o.fixture.ok(&["content", "show", &o.bead]);
+    assert_eq!(row.matches("never-stored").count(), 0, "{row}");
 }
