@@ -17,6 +17,7 @@ pub mod guard;
 pub mod hold_review;
 pub mod identity;
 pub mod lc;
+pub mod retires;
 pub mod statute;
 pub mod steward;
 pub use drafts::issue;

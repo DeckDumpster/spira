@@ -9,6 +9,21 @@ use serde::{Deserialize, Serialize};
 /// `blocked-by` and `depends-on` aliases as `blocks`; a row from another reader may carry them.
 pub const BLOCKING_TYPES: [&str; 3] = ["blocks", "blocked-by", "depends-on"];
 
+/// A label `awaits-landed:<id>` holds its bead until `<id>` has LANDED: a blocker in any other
+/// state, a finished one included, keeps it waiting and is never stacked on. The label is stored
+/// with the item when its body names a replacement, so the claim never reads the body.
+pub const AWAITS_LANDED_PREFIX: &str = "awaits-landed:";
+
+/// The ids `labels` hold the bead for until they have landed.
+pub fn awaits_landed(labels: &[String]) -> Vec<String> {
+    labels
+        .iter()
+        .filter_map(|l| l.strip_prefix(AWAITS_LANDED_PREFIX))
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 /// One edge from a dependent to the bead it names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Edge<'a> {

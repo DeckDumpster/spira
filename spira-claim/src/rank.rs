@@ -542,7 +542,15 @@ pub fn blockers(r: &ReadyRow) -> Vec<String> {
         .iter()
         .filter(|p| !p.is_empty() && **p != r.id)
         .cloned();
-    parent.chain(declared_blockers(r)).collect()
+    parent
+        .chain(declared_blockers(r))
+        .chain(edges::awaits_landed(&r.labels))
+        .fold(Vec::new(), |mut all, b| {
+            if !all.contains(&b) {
+                all.push(b);
+            }
+            all
+        })
 }
 
 /// A parent that does not hold its child back, by [`edges::blocks`].
@@ -706,12 +714,15 @@ pub fn stack_plan(
     let own_repo = cand.label_value("repo:");
     let mut stack = Stack::new();
     let mut stacked_max: Option<u32> = None;
+    let awaits = edges::awaits_landed(&cand.labels);
     for bid in blockers(cand) {
         let rec = bd.get(&bid);
         if cand.parent.as_deref() == Some(bid.as_str()) && parent_exempt(cand, &bid, lc) {
             continue;
         }
         let ok = match lc.get(&bid) {
+            None if awaits.contains(&bid) => false,
+            Some(row) if awaits.contains(&bid) => row.state == BeadState::Landed,
             None => spira_config::edges::blocker_finished(
                 None,
                 rec.map(|r| (r.issue_type.as_deref(), r.status.as_deref())),
@@ -1454,6 +1465,48 @@ mod tests {
         let (stack, depth) = stack_plan(&blocked_on("B", "A"), &lc, &bd, 4).unwrap();
         assert_eq!(depth, 1);
         assert_eq!(stack.get("A").map(String::as_str), Some("tip-A"));
+    }
+
+    #[test_id(t18rv37)]
+    #[test]
+    fn a_deletion_waits_for_its_replacement_to_land_and_is_never_stacked_on_it() {
+        let mut item = blocked_on("B", "A");
+        item.labels
+            .push(format!("{}A", edges::AWAITS_LANDED_PREFIX));
+        let bd: HashMap<_, _> = [bdrec("A", "open", "task", "spira")].into();
+        for st in [
+            BeadState::Ready,
+            BeadState::Working,
+            BeadState::Certified,
+            BeadState::InDelivery,
+            BeadState::Done,
+            BeadState::Dropped,
+            BeadState::Superseded,
+        ] {
+            let lc: HashMap<_, _> =
+                [lcrow("B", BeadState::Ready, &[], 0), lcrow("A", st, &[], 0)].into();
+            assert_eq!(
+                stack_plan(&item, &lc, &bd, 4),
+                Err(Verdict::Blocked("A".into())),
+                "{st:?}"
+            );
+        }
+        let lc: HashMap<_, _> = [
+            lcrow("B", BeadState::Ready, &[], 0),
+            lcrow("A", BeadState::Landed, &[], 0),
+        ]
+        .into();
+        assert_eq!(stack_plan(&item, &lc, &bd, 4), Ok((Stack::new(), 0)));
+        let ordinary = blocked_on("B", "A");
+        let lc: HashMap<_, _> = [
+            lcrow("B", BeadState::Ready, &[], 0),
+            lcrow("A", BeadState::Done, &[], 0),
+        ]
+        .into();
+        assert!(
+            stack_plan(&ordinary, &lc, &bd, 4).is_ok(),
+            "an ordinary edge is judged as before"
+        );
     }
 
     #[test_id(tjnw8ic)]
