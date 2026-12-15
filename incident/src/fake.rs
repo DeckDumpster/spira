@@ -155,6 +155,9 @@ impl FakeBd {
                 bead::BUILD_HEADING
             ));
         }
+        if bead::rune_partition(labels) == Some(spira_config::Lane::Plan) {
+            bead::retires::judge(None, body).map_err(|why| format!("bead: {why}"))?;
+        }
         match bead::lane_check(labels, repo, &bead::repos_by_name(map), false) {
             bead::LaneCheck::Admitted => Ok(()),
             bead::LaneCheck::Refused(m) => Err(m),
