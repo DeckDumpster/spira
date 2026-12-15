@@ -16,6 +16,7 @@ use crate::stall;
 use crate::stopped::Stopped;
 use crate::tier::{self, Tier};
 use crate::toolkey;
+use batcher::unitattr::{PackageGraph, Reach};
 use lifecycle::certify_answer::CertifyCause;
 use rebase_stale::merge_into;
 use spira_config::ejection;
@@ -408,6 +409,7 @@ fn rerun_red_tests<W: World>(
     };
     let (mut notes, mut judged, mut held, mut charged) = (String::new(), 0, Vec::new(), Vec::new());
     let mut ruled_ours: Vec<String> = Vec::new();
+    let mut reading = ReachReading::default();
     for t in cleared {
         let first = parse::red_kind(at.out, &t);
         if let Some((killed_at, rerun)) = load_kill(at.out, &again, &t) {
@@ -439,6 +441,17 @@ fn rerun_red_tests<W: World>(
         } else {
             "red, then green"
         };
+        if let Reach::NotReach = reading.of(w, &at, &t) {
+            let seen = format!("{how} on a rerun of the same tree {}", at.tree_id);
+            let line = settle_unreached(w, &at, name, &bead, &t, &again, &seen)?;
+            let green = format!("{t}:{first}/green");
+            for e in at.reruns.iter_mut().filter(|e| **e == green) {
+                *e = format!("{t}:{first}/unreached");
+            }
+            notes.push_str(&line);
+            notes.push('\n');
+            continue;
+        }
         let judge_cmd = narrowed_rerun(at.out, std::slice::from_ref(&t), &rerun_cmd, at.comp);
         let ruled = judge_cleared(w, &mut at, &t, &again, &judge_cmd);
         let relabel = |reruns: &mut Vec<String>, to: &str| {
@@ -736,8 +749,29 @@ struct DisableScope<'a> {
     seen: &'a str,
 }
 
-/// The fix bead (the open one, else a new one) and the registry row that disable `test`; the note line on success. A record that
-/// cannot be written is the `flip-unrecorded` NO_VERDICT: a flip is never passed without it.
+/// The fix bead of `test` (the open one, else a new one). A record that cannot be written is the
+/// `flip-unrecorded` NO_VERDICT: a flip is never passed without it.
+fn record_fix<W: World>(
+    w: &W,
+    at: &DisableScope,
+    test: &str,
+    id: &str,
+    title: &str,
+    body: &str,
+) -> Result<String, Verdict> {
+    let records = w.fix_records();
+    crate::flip::fix_item(&*records, at.repo, id, &mut || {
+        w.file_flip_fix(at.bead, at.repo, test, title, body)
+    })
+    .map_err(|e| unrecordable(at, test, "its fix bead could not be filed", e))
+}
+
+fn unrecordable(at: &DisableScope, test: &str, what: &str, e: String) -> Verdict {
+    v(NOVERDICT, "flip-unrecorded", format!(
+        "gate: {}'s test {test} flipped ({}), but {what}: {e}\ngate: a flip is never passed without its record; no verdict for {}.", at.name, at.seen, at.bead))
+}
+
+/// The fix bead and the registry row that disable `test`; the note line on success.
 fn disable_test<W: World>(
     w: &W,
     at: &DisableScope,
@@ -747,17 +781,11 @@ fn disable_test<W: World>(
     body: &str,
     reason: &str,
 ) -> Result<String, Verdict> {
-    let unrecordable = |what: &str, e: String| {
-        v(NOVERDICT, "flip-unrecorded", format!(
-        "gate: {}'s test {test} flipped ({}), but {what}: {e}\ngate: a flip is never passed without its record; no verdict for {}.", at.name, at.seen, at.bead))
-    };
-    let records = w.fix_records();
-    let fix = crate::flip::fix_item(&*records, at.repo, id, &mut || {
-        w.file_flip_fix(at.bead, at.repo, test, title, body)
-    })
-    .map_err(|e| unrecordable("its fix bead could not be filed", e))?;
+    let fix = record_fix(w, at, test, id, title, body)?;
     let row = w.registry_disable(id, &fix, reason).map_err(|e| {
         unrecordable(
+            at,
+            test,
             &format!("its registry row could not be written (fix bead {fix})"),
             e,
         )
@@ -768,6 +796,80 @@ fn disable_test<W: World>(
         at.seen,
         &until[..10]
     );
+    w.eprint(&line);
+    Ok(line)
+}
+
+/// The round's reach reading of a cleared red, taken at the first one: the merged tree's package
+/// graph and the branch's changed files.
+#[derive(Default)]
+struct ReachReading {
+    read: Option<Result<(PackageGraph, Vec<String>), String>>,
+}
+
+impl ReachReading {
+    fn of<W: World>(&mut self, w: &W, at: &RerunScope, test: &str) -> Reach {
+        let (graph, changed) = match self.read.get_or_insert_with(|| {
+            let meta = w.cargo_metadata(at.tree, at.path, at.home)?;
+            let graph = PackageGraph::from_metadata(&meta)
+                .ok_or("cargo metadata of the workspace was not readable")?;
+            let changed = w
+                .diff_raw(at.repo_path, at.base_rev, at.rev)?
+                .into_iter()
+                .map(|c| c.path)
+                .collect();
+            Ok((graph, changed))
+        }) {
+            Ok(r) => r,
+            Err(why) => return Reach::CannotTell(why.clone()),
+        };
+        match parse::failed_test_packages(at.out)
+            .into_iter()
+            .find(|(t, _)| t == test)
+            .and_then(|(_, p)| p)
+        {
+            Some(package) => graph.reach(changed, &[package]),
+            None => Reach::CannotTell(format!("no package of {test} is named by the red")),
+        }
+    }
+}
+
+/// An unreached red that passed its rerun: no judge, no row; the test's one open fix item, else a
+/// new one carrying the reading. The note line.
+fn settle_unreached<W: World>(
+    w: &W,
+    at: &RerunScope,
+    name: &str,
+    bead: &str,
+    test: &str,
+    again: &str,
+    seen: &str,
+) -> Result<String, Verdict> {
+    let id = crate::ports::flip_test_id(test).unwrap_or_else(|| test.to_string());
+    let reading = format!("the branch's changed files reach none of the packages of {test}, and its package graph says nothing else reads them");
+    let status = |o: &str| {
+        o.lines()
+            .find(|l| {
+                l.contains(test)
+                    && (spira_config::unit_tier::nextest_status(l)
+                        || l.trim_start().starts_with("test "))
+            })
+            .map_or("(no status line)", str::trim)
+            .to_string()
+    };
+    let title = format!("{}: {test} was red in the gate of {bead} and green on a rerun of the same tree — fix or delete it", at.repo);
+    let body = format!(
+        "{test} was red in the gate of {bead} and green on a rerun of the same tree {tree}; the branch's change cannot reach it (reading below), so the gate settled the red as if it had been green. Nothing was disabled.\n\n## The reach reading\n\n{reading}\n\nFirst run: {}\nRerun:     {}\n\n## Build\n\nFind the nondeterminism in {test}, then fix or delete the test.\n",
+        status(at.out), status(again), tree = at.tree_id);
+    let scope = DisableScope {
+        repo: at.repo,
+        name,
+        bead,
+        seen,
+    };
+    let fix = record_fix(w, &scope, test, &id, &title, &body)?;
+    let line =
+        format!("gate: unreached — {test} {seen}; {reading}; no judge, no row; fix bead {fix}");
     w.eprint(&line);
     Ok(line)
 }

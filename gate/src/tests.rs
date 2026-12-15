@@ -146,6 +146,7 @@ struct Fake {
     touched: RefCell<Result<Vec<Changed>, String>>,
     /// `cargo metadata` JSON by the revision the tree holds (the last checkout).
     metadata: RefCell<HashMap<String, Result<String, String>>>,
+    metadata_reads: Cell<usize>,
     /// What each member's integration tests call, by member name.
     /// (status, output) of a unit phase by (tree revision, the phase's first word after
     /// `cargo build …` is the build, `cargo test …` the tests.
@@ -419,6 +420,7 @@ impl Fake {
             policy: RefCell::new(Ok(None)),
             touched: RefCell::new(Ok(Vec::new())),
             metadata: RefCell::new(HashMap::new()),
+            metadata_reads: Cell::new(0),
             unit_runs: RefCell::new(HashMap::new()),
             timing_report: RefCell::new(None),
             writes: RefCell::default(),
@@ -1321,6 +1323,7 @@ impl World for Fake {
         self.policy.borrow().clone()
     }
     fn cargo_metadata(&self, _: &Path, _: &str, _: &str) -> Result<String, String> {
+        self.metadata_reads.set(self.metadata_reads.get() + 1);
         let at = self.checkouts.borrow().last().cloned().unwrap_or_default();
         self.metadata.borrow().get(&at).cloned().unwrap_or_else(|| {
             Ok(metadata_json(&[
@@ -5499,6 +5502,7 @@ fn assert_base_builds_its_helpers(f: &Fake, rerun: &str) {
 fn a_flip_judges_base_rerun_builds_the_helpers_the_base_declares() {
     let f = rerun_fake(INTEGRATION_RED, Some(INTEGRATION_GREEN));
     declare_helpers(&f, "spira-runtime");
+    touch(&f, &["spira-runtime/src/x.rs"]);
     *f.judge_calls_on_flip.borrow_mut() = vec![Side::Base, Side::Branch];
     f.phase_secs.set(7);
     f.run();
@@ -5545,6 +5549,7 @@ fn a_judges_whole_rerun_of_a_libtest_red_builds_the_helpers_the_base_declares() 
         ),
     );
     declare_helpers(&f, "sim");
+    touch(&f, &["sim/src/x.rs"]);
     *f.judge_calls_on_flip.borrow_mut() = vec![Side::Base, Side::Branch];
     f.run();
     assert_eq!(f.flip_asks.borrow().len(), 1, "{}", f.stderr());
@@ -12489,4 +12494,92 @@ fn a_gate_flip_whose_records_cannot_be_read_is_flip_unrecorded_and_files_nothing
     assert!(meter(&f).contains("flip-unrecorded"), "{}", meter(&f));
     assert!(f.stderr().contains("t::t0aaaaa"), "{}", f.stderr());
     assert!(f.fix_beads.borrow().is_empty() && f.registry_rows.borrow().is_empty());
+}
+
+const UNREACHED_RED: &str = "        FAIL [   0.010s] (1/1) queue t::t0aaaaa\n     Summary [   0.010s] 1 test run: 0 passed, 1 failed, 0 skipped";
+const UNREACHED_GREEN: &str = "        PASS [   0.010s] (1/1) queue t::t0aaaaa\n     Summary [   0.010s] 1 test run: 1 passed, 0 failed, 0 skipped";
+
+/// A red of `queue`'s `t::t0aaaaa`, green on the rerun, the branch touching `path`, the judge unscripted.
+fn unreached_fake(paths: &[&str], again: &str) -> Fake {
+    let f = rerun_fake(UNREACHED_RED, Some(again));
+    *f.flip_judge.borrow_mut() = Err("the judge is not scripted".into());
+    touch(&f, paths);
+    f
+}
+
+#[test_id(tuhr3qa)]
+#[test]
+fn an_unreached_red_that_goes_green_is_settled_with_one_fix_item_and_no_row() {
+    let f = unreached_fake(&["gate/src/x.rs"], UNREACHED_GREEN);
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    let said = f.stderr();
+    assert!(
+        said.contains("unreached") && said.contains("t::t0aaaaa") && said.contains("sp-fix1"),
+        "{said}"
+    );
+    assert!(f.flip_asks.borrow().is_empty());
+    assert!(f.registry_rows.borrow().is_empty());
+    let filed = f.fix_beads.borrow();
+    assert_eq!(filed.len(), 1);
+    let body = &filed[0].3;
+    assert!(body.contains("## The reach reading"), "{body}");
+    assert!(body.contains("## Build"), "{body}");
+    assert!(body.contains("FAIL") && body.contains("PASS"), "{body}");
+}
+
+#[test_id(tkq6d1m)]
+#[test]
+fn an_unreached_green_names_the_open_fix_item_of_its_test_and_files_nothing() {
+    let f = unreached_fake(&["gate/src/x.rs"], UNREACHED_GREEN);
+    f.records.item("sp-hand", "test:t0aaaaa", "READY");
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    assert!(f.fix_beads.borrow().is_empty());
+    assert!(f.registry_rows.borrow().is_empty());
+    assert!(f.stderr().contains("sp-hand"), "{}", f.stderr());
+}
+
+#[test_id(tw8n2ze)]
+#[test]
+fn a_reached_red_that_goes_green_still_goes_to_the_judge_and_files_no_fix_item() {
+    let f = unreached_fake(&["queue/src/x.rs"], UNREACHED_GREEN);
+    assert_eq!(f.run(), FAIL, "{}", f.stderr());
+    assert!(meter(&f).contains("branch-red"), "{}", meter(&f));
+    assert_eq!(f.flip_asks.borrow().len(), 1);
+    assert!(f.fix_beads.borrow().is_empty());
+}
+
+#[test_id(tb5y0cr)]
+#[test]
+fn a_red_the_reading_cannot_tell_about_still_goes_to_the_judge() {
+    let f = unreached_fake(
+        &["gate/src/x.rs", "spira/held-by-no-package.toml"],
+        UNREACHED_GREEN,
+    );
+    assert_eq!(f.run(), FAIL, "{}", f.stderr());
+    assert!(meter(&f).contains("branch-red"), "{}", meter(&f));
+    assert_eq!(f.flip_asks.borrow().len(), 1);
+    assert!(f.fix_beads.borrow().is_empty());
+}
+
+#[test_id(tz9m4va)]
+#[test]
+fn an_unreached_red_that_is_red_again_goes_back_and_files_nothing() {
+    let f = unreached_fake(&["gate/src/x.rs"], UNREACHED_RED);
+    assert_eq!(f.run(), FAIL, "{}", f.stderr());
+    assert!(meter(&f).contains("branch-red"), "{}", meter(&f));
+    assert!(f.fix_beads.borrow().is_empty() && f.flip_asks.borrow().is_empty());
+}
+
+#[test_id(tc2e7pj)]
+#[test]
+fn a_green_gate_reads_no_reach_and_reruns_nothing() {
+    let green = unit_fake(&["gate/src/x.rs"]);
+    assert_eq!(green.run(), PASS, "{}", green.stderr());
+    assert!(rerun_cmds(&green).is_empty());
+    let flipped = unreached_fake(&["gate/src/x.rs"], UNREACHED_GREEN);
+    assert_eq!(flipped.run(), PASS, "{}", flipped.stderr());
+    assert!(
+        flipped.metadata_reads.get() > green.metadata_reads.get(),
+        "the reach reading is a metadata read only a red takes"
+    );
 }
