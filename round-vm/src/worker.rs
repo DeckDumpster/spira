@@ -158,10 +158,25 @@ struct ResumeStore {
 
 impl ResumeStore {
     fn read() -> Option<ResumeStore> {
-        let set = |k: &str| crate::config::toml_only(k);
+        let url = crate::config::toml_only("SPIRA_ROUND_VM_RESUME_URL")?;
+        Self::of(
+            url,
+            crate::config::toml_only("SPIRA_ROUND_VM_RESUME_CREDENTIALS"),
+        )
+    }
+
+    /// A `dir:` store that is not absolute would resolve inside the pass's home and be lost with it.
+    fn of(url: String, credentials: Option<String>) -> Option<ResumeStore> {
+        if url
+            .strip_prefix("dir:")
+            .is_some_and(|d| !d.starts_with('/'))
+        {
+            eprintln!("round-vm worker: RESUME-FAILED: the resume store {url} is not an absolute path, so a re-run of this tree skips nothing");
+            return None;
+        }
         Some(ResumeStore {
-            url: set("SPIRA_ROUND_VM_RESUME_URL")?,
-            credentials: set("SPIRA_ROUND_VM_RESUME_CREDENTIALS").map(PathBuf::from),
+            url,
+            credentials: credentials.map(PathBuf::from),
         })
     }
 }
@@ -260,6 +275,8 @@ fn batch(args: &[String]) -> Result<i32, String> {
             None => m.drop_ref("refs/heads/base"),
         }
     })?;
+    let resume = ResumeStore::read();
+    let credentials = resume.as_ref().and_then(|r| r.credentials.clone());
     let job = batch_job(
         spec,
         Site {
@@ -269,7 +286,7 @@ fn batch(args: &[String]) -> Result<i32, String> {
             cargo_home,
             ssh_log: home.join(crate::run::SSH_LOG_FILE),
             round_ref: round_ref.clone(),
-            resume: ResumeStore::read(),
+            resume,
         },
     )?;
     let job = Arc::new(job);
@@ -280,7 +297,7 @@ fn batch(args: &[String]) -> Result<i32, String> {
         cancel.cancel.raise();
     });
     let remote = LocalRemote { home };
-    deliver_resume_credentials(&remote, &job);
+    deliver_resume_credentials(&remote, &job, credentials.as_deref());
     let ran = remote.run_batch("", &job);
     if let Err(e) = mirror.drop_ref(&round_ref) {
         eprintln!("round-vm worker: {e}");
@@ -291,8 +308,8 @@ fn batch(args: &[String]) -> Result<i32, String> {
     }
 }
 
-fn deliver_resume_credentials(remote: &LocalRemote, job: &BatchJob) {
-    let Some(dir) = ResumeStore::read().and_then(|r| r.credentials) else {
+fn deliver_resume_credentials(remote: &LocalRemote, job: &BatchJob, credentials: Option<&Path>) {
+    let Some(dir) = credentials else {
         return;
     };
     if job
@@ -300,7 +317,7 @@ fn deliver_resume_credentials(remote: &LocalRemote, job: &BatchJob) {
         .as_deref()
         .is_some_and(|u| u.starts_with("s3://"))
     {
-        crate::run::push_resume_credentials(remote, "", &dir);
+        crate::run::push_resume_credentials(remote, "", dir);
     }
 }
 
@@ -525,5 +542,14 @@ mod tests {
         assert_eq!(job.resume_url, None);
         let job = batch_job(ordinary_spec(None), site(store())).unwrap();
         assert_eq!(job.resume_url, None);
+    }
+
+    #[test_id(t2oz3ct)]
+    #[test]
+    fn a_relative_dir_store_is_refused_and_an_absolute_or_s3_one_is_kept() {
+        assert!(ResumeStore::of("dir:rel/store".into(), None).is_none());
+        assert!(ResumeStore::of("dir:/abs/store".into(), None).is_some());
+        let s3 = ResumeStore::of("s3://b/p".into(), Some("/creds".into())).unwrap();
+        assert_eq!(s3.credentials.as_deref(), Some(Path::new("/creds")));
     }
 }

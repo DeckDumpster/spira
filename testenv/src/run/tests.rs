@@ -1217,6 +1217,7 @@ mod admission_wait {
         backend: Option<spira_config::container_backend::Backend>,
         new_tree: bool,
         unit_crates: Option<&'a str>,
+        pass: Option<&'a str>,
     }
 
     impl<'a> ResumeRun<'a> {
@@ -1229,6 +1230,7 @@ mod admission_wait {
                 backend: None,
                 new_tree: false,
                 unit_crates: None,
+                pass: None,
             }
         }
         fn again(mut self) -> Self {
@@ -1239,12 +1241,17 @@ mod admission_wait {
 
     /// Whether the run reported its suite `resumed`, against the directory store at `store`.
     fn resumed_in(store: &Path, run: &ResumeRun) -> bool {
+        resumed_line(store, run).is_some()
+    }
+
+    /// The line a run said of its resumed suite, against the directory store at `store`.
+    fn resumed_line(store: &Path, run: &ResumeRun) -> Option<String> {
         let spec = format!("dir:{}", store.display());
-        let mut env = vec![
-            ("SPIRA_TESTENV_RESUME", spec.as_str()),
-            ("GITHUB_RUN_ID", "77"),
-            ("GITHUB_RUN_ATTEMPT", run.attempt),
-        ];
+        let mut env = vec![("SPIRA_TESTENV_RESUME", spec.as_str())];
+        match run.pass {
+            Some(pass) => env.push((crate::resume::PASS_ENV, pass)),
+            None => env.extend([("GITHUB_RUN_ID", "77"), ("GITHUB_RUN_ATTEMPT", run.attempt)]),
+        }
         env.extend(run.env.iter().copied());
         let bins = testkit::TempDir::new("testenv-resume-bins");
         let suite = if run.unit_crates.is_some() {
@@ -1286,7 +1293,7 @@ mod admission_wait {
             &Toolchain(run.toolchain),
         );
         assert!(last.starts_with("VERDICT GREEN"), "{lines:#?}");
-        lines.iter().any(|l| l.contains("resumed:"))
+        lines.iter().find(|l| l.contains("resumed:")).cloned()
     }
 
     /// A first run, then `second` against the same store; whether `second` resumed.
@@ -1317,6 +1324,45 @@ mod admission_wait {
         };
         assert!(second_resumes(unit("c"), unit("c").again()));
         assert!(!second_resumes(unit("c"), unit("c,d").again()));
+    }
+
+    fn under_pass(pass: &'static str) -> ResumeRun<'static> {
+        ResumeRun {
+            pass: Some(pass),
+            ..ResumeRun::first()
+        }
+    }
+
+    #[test_id(tsewp64)]
+    #[test]
+    fn a_replacement_pass_skips_the_suite_a_lost_pass_passed_and_names_that_pass() {
+        let store = testkit::TempDir::new("testenv-resume-pass");
+        assert!(resumed_line(store.path(), &under_pass("b.p1")).is_none());
+        let said = resumed_line(store.path(), &under_pass("b.p2")).expect("resumed");
+        assert!(said.contains("passed in pass b.p1"), "{said}");
+        assert!(resumed_in(store.path(), &under_pass("b.p1")));
+    }
+
+    #[test_id(t55w6ft)]
+    #[test]
+    fn a_replacement_pass_reruns_the_suite_after_a_changed_tree_or_fixture_profile() {
+        let again = |tweak: fn(&mut ResumeRun<'static>)| {
+            let mut second = under_pass("b.p2");
+            tweak(&mut second);
+            second_resumes(under_pass("b.p1"), second)
+        };
+        assert!(again(|_| {}));
+        assert!(!again(|r| r.new_tree = true));
+        assert!(!again(|r| r.env.push(("SPIRA_TESTENV_NETWORK", "offline"))));
+        assert!(!again(|r| r
+            .env
+            .push(("SPIRA_TESTENV_FIXTURE_SECURITY", "--cap-drop=ALL"))));
+    }
+
+    #[test_id(tc8s8gr)]
+    #[test]
+    fn a_record_naming_no_pass_is_not_used_by_a_pass() {
+        assert!(!second_resumes(ResumeRun::first(), under_pass("b.p2")));
     }
 
     #[test_id(tkmcj51)]
@@ -1368,6 +1414,7 @@ mod admission_wait {
             backend: None,
             new_tree: false,
             unit_crates: None,
+            pass: None,
         }
     }
 
