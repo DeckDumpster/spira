@@ -1,0 +1,38 @@
+# The series holds the time the world entered DRAINING, 0 once resumed; the drain-check sweep
+# repeats it while the drain stamp stands, so its lookback outlives only a few missed sweeps.
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: world
+    folder: Spira
+    interval: 5m
+    rules:
+      - uid: spira-world-drain-stall
+        title: The world has been draining too long
+        condition: C
+        noDataState: OK
+        execErrState: OK
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: time() - (max(last_over_time(spira_world_draining_since[10m])) > 0)
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [900] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-world-drain-stall
+          spira_escalate_after: 1h
+        annotations:
+          summary: 'The world has been draining for {{ printf "%.0f" $values.A.Value }}s, so resume it with world.sh resume if its drain is no longer wanted'
+          runbook: sop-world-drain-stall

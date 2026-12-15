@@ -778,6 +778,7 @@ fn drain(parsed: DrainArgs) -> i32 {
     };
     let _ = std::fs::remove_file(spira_world::drain::paged_marker(&drain_stamp_or_die()));
     let sock = runtime_socket_or_die();
+    push_draining_since(drain.since_epoch);
     let scheduler_line = engage_drain(
         &scheduler::Socket(&sock),
         &drain_stamp_or_die(),
@@ -944,8 +945,19 @@ fn drain_check_and_page() -> spira_world::drain::Outcome {
     )
 }
 
+const DRAINING_SINCE: &str = "spira_world_draining_since";
+
+fn push_draining_since(since: Option<u64>) {
+    if let Some(since) = since {
+        spira_otel::metrics::process::gauge(DRAINING_SINCE, since as f64, &[]);
+    }
+}
+
 fn cmd_drain_check() -> i32 {
     use spira_world::drain::Outcome;
+    if let Ok(text) = std::fs::read_to_string(drain_stamp_or_die()) {
+        push_draining_since(spira_world::drain::Drain::parse(&text).since_epoch);
+    }
     match drain_check_and_page() {
         Outcome::PageFailed => {
             eprintln!("spira: drain-check could not page the concierge — will retry");
@@ -1755,6 +1767,9 @@ fn main() {
         )
     {
         spira_otel::metrics::process::count("spira_world_state_changes", 1, &[("to", &cmd)]);
+    }
+    if rc == 0 && !helped && cmd == "resume" {
+        spira_otel::metrics::process::gauge(DRAINING_SINCE, 0.0, &[]);
     }
     spira_otel::metrics::process::finish_and_exit(rc);
 }

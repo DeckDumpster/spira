@@ -1,0 +1,4 @@
+# The value is the start time: any time long past is a long drain.
+samples = [
+    { series = 'spira_world_draining_since', value = 1, age = 40 },
+]

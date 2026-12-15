@@ -83,6 +83,10 @@ pub fn count(name: &str, value: u64, labels: &[(&str, &str)]) {
     with(|r| r.count(name, value, labels));
 }
 
+pub fn gauge(name: &str, value: f64, labels: &[(&str, &str)]) {
+    with(|r| r.gauge(name, value, labels));
+}
+
 pub fn seconds(name: &str, value: f64, labels: &[(&str, &str)]) {
     with(|r| r.seconds(name, value, labels));
 }
