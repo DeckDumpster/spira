@@ -176,9 +176,9 @@ thread_local! {
 /// The issue `reference` (`github:<owner>/<repo>#<n>`) holds on GitHub now, body only.
 fn read_issue_body(reference: &str) -> Result<String, String> {
     #[cfg(test)]
-    return TEST_ISSUE_BODY.with(|b| match &*b.borrow() {
-        Err(e) if e.is_empty() => Err("no issue seam installed".to_string()),
-        r => r.clone(),
+    return TEST_ISSUE_BODY.with(|b| match (reference, &*b.borrow()) {
+        (_, Err(e)) if e.is_empty() => Err("no issue seam installed".to_string()),
+        (_, r) => r.clone(),
     });
     #[cfg(not(test))]
     {
