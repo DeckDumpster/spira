@@ -228,11 +228,8 @@ pub fn gate_open(template_name: &str, host: &BTreeMap<String, String>) -> bool {
 /// unit podman serves for host rounds, under the Docker backend, where the operator's own daemon
 /// stands in and `unit-ensure --retire` retires it once that daemon has been checked.
 pub fn left_to_unit_ensure(template_name: &str, host: &BTreeMap<String, String>) -> bool {
-    let podman_test_daemon = template_name
-        .strip_prefix("spira-")
-        .and_then(|n| n.strip_suffix(".service"))
-        == Some("test-docker");
-    podman_test_daemon
+    const PODMAN_TEST_DAEMON: &str = "test-docker";
+    template_name == format!("spira-{PODMAN_TEST_DAEMON}.service")
         && host
             .get(spira_config::container_backend::BACKEND_KEY)
             .is_some_and(|b| b.trim() == "docker")
