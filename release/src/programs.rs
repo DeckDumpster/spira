@@ -36,16 +36,49 @@ pub const HUNG: Limits = Limits {
     exit: Duration::from_secs(30),
 };
 
+/// What is wrong with one program.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Problem {
+    pub why: String,
+    /// The program was still running and only missed its time limit, which a loaded host causes
+    /// as readily as a hang does.
+    pub late: bool,
+}
+
+impl Problem {
+    fn broken(why: impl Into<String>) -> Problem {
+        Problem {
+            why: why.into(),
+            late: false,
+        }
+    }
+
+    fn late(why: impl Into<String>) -> Problem {
+        Problem {
+            why: why.into(),
+            late: true,
+        }
+    }
+}
+
+/// [`faults`] as the lines alone.
+pub fn problems(rel: &Path, env: &[(String, String)], limits: Limits) -> Vec<String> {
+    faults(rel, env, limits)
+        .into_iter()
+        .map(|p| p.why)
+        .collect()
+}
+
 /// A problem per program of release `rel` that does not start, answer or exit. `env` overrides the
 /// caller's own, as pre-activate's does. A release with no declarations has none to check;
 /// one whose declarations cannot be read is refused.
-pub fn problems(rel: &Path, env: &[(String, String)], limits: Limits) -> Vec<String> {
+pub fn faults(rel: &Path, env: &[(String, String)], limits: Limits) -> Vec<Problem> {
     let found = match declared(rel) {
         Ok(found) => found,
         Err(e) => {
-            return vec![format!(
+            return vec![Problem::broken(format!(
                 "programs: cannot read the release's declarations: {e}"
-            )]
+            ))]
         }
     };
     std::thread::scope(|s| {
@@ -59,9 +92,11 @@ pub fn problems(rel: &Path, env: &[(String, String)], limits: Limits) -> Vec<Str
             .filter_map(|(d, t)| {
                 let why = t
                     .join()
-                    .unwrap_or_else(|_| Err("the check panicked".into()));
-                why.err()
-                    .map(|why| format!("programs: {}: {why}", d.program))
+                    .unwrap_or_else(|_| Err(Problem::broken("the check panicked")));
+                why.err().map(|p| Problem {
+                    why: format!("programs: {}: {}", d.program, p.why),
+                    ..p
+                })
             })
             .collect()
     })
@@ -72,9 +107,9 @@ fn check(
     d: &Declaration,
     env: &[(String, String)],
     limits: Limits,
-) -> Result<(), String> {
+) -> Result<(), Problem> {
     let path = rel.join("bin").join(&d.program);
-    let (ours, theirs) = UnixStream::pair().map_err(|e| e.to_string())?;
+    let (ours, theirs) = UnixStream::pair().map_err(|e| Problem::broken(e.to_string()))?;
     // batch-job: the answer and the exit are each held to `limits`; the program is killed past them
     let child = Command::new(&path)
         .envs(env.iter().map(|(k, v)| (k, v)))
@@ -84,25 +119,31 @@ fn check(
         .process_group(0)
         .counted()
         .spawn()
-        .map_err(|e| format!("cannot start {}: {e}", path.display()))?;
+        .map_err(|e| Problem::broken(format!("cannot start {}: {e}", path.display())))?;
     let mut child = Started(child);
     if let Err(gone) = ask(&ours, limits.answer) {
         return Err(match gone {
-            Asked::Gone(how) => match child.exits_within(GONE_GRACE) {
+            Asked::Gone(how) => Problem::broken(match child.exits_within(GONE_GRACE) {
                 Ok(status) => format!("exited ({status}): {how}"),
                 Err(_) => how,
-            },
-            Asked::Silent(how) => how,
+            }),
+            Asked::Wrong(how) => Problem::broken(how),
+            Asked::Late(how) => Problem::late(how),
         });
     }
     drop(ours);
-    child.exits_within(limits.exit).map(drop)
+    child
+        .exits_within(limits.exit)
+        .map(drop)
+        .map_err(Problem::late)
 }
 
-/// Why a message got no answer: the program closed its socket, or it is there and said nothing.
+/// Why a message got no answer: the program closed its socket, answered wrongly, or is there and
+/// said nothing in time.
 enum Asked {
     Gone(String),
-    Silent(String),
+    Wrong(String),
+    Late(String),
 }
 
 fn ask(socket: &UnixStream, within: Duration) -> Result<(), Asked> {
@@ -120,8 +161,8 @@ fn ask(socket: &UnixStream, within: Duration) -> Result<(), Asked> {
     socket
         .set_write_timeout(Some(sent))
         .and_then(|()| socket.set_read_timeout(Some(sent)))
-        .map_err(|e| Asked::Silent(e.to_string()))?;
-    let line = serde_json::to_string(&request).map_err(|e| Asked::Silent(e.to_string()))?;
+        .map_err(|e| Asked::Wrong(e.to_string()))?;
+    let line = serde_json::to_string(&request).map_err(|e| Asked::Wrong(e.to_string()))?;
     let mut to = socket;
     if let Err(e) = writeln!(to, "{line}").and_then(|()| to.flush()) {
         return Err(Asked::Gone(format!("it was not sent the message ({e})")));
@@ -131,11 +172,11 @@ fn ask(socket: &UnixStream, within: Duration) -> Result<(), Asked> {
         Ok(0) => Err(Asked::Gone("its socket closed without an answer".into())),
         Ok(_) => match serde_json::from_str::<Response>(&reply) {
             Ok(r) if r.id == request.id => Ok(()),
-            Ok(r) => Err(Asked::Silent(format!(
+            Ok(r) => Err(Asked::Wrong(format!(
                 "answered message {} to message {}",
                 r.id, request.id
             ))),
-            Err(e) => Err(Asked::Silent(format!(
+            Err(e) => Err(Asked::Wrong(format!(
                 "answered something unreadable ({e}): {}",
                 reply.trim()
             ))),
@@ -146,7 +187,7 @@ fn ask(socket: &UnixStream, within: Duration) -> Result<(), Asked> {
                 std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
             ) =>
         {
-            Err(Asked::Silent(format!(
+            Err(Asked::Late(format!(
                 "no answer within {}s",
                 within.as_secs_f64()
             )))

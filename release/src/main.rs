@@ -650,7 +650,7 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
         }
         "verify" => {
             want(1)?;
-            let p = verify::verify(
+            let found = verify::findings(
                 &cfg,
                 &rest[0],
                 &VerifyOpts {
@@ -660,10 +660,11 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
                 },
             )
             .map_err(fail)?;
-            if !p.is_empty() {
+            if !found.problems.is_empty() {
+                let lines = found.problems.join("\n  ");
                 return Err((
-                    1,
-                    format!("release {} FAILS verify:\n  {}", rest[0], p.join("\n  ")),
+                    found.exit(),
+                    format!("release {} FAILS verify:\n  {lines}", rest[0]),
                 ));
             }
             machine::record(&cfg, &rest[0], ReleaseState::Accepted, "verified").map_err(fail)?;

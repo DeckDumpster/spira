@@ -16105,6 +16105,24 @@ fn a_round_whose_release_fails_verify_is_refused_with_its_own_exit_and_nothing_l
     assert_eq!(t.git.get("refs/heads/local/main").as_deref(), Some("b0"));
 }
 
+#[test_id(tvn5g8f)]
+#[test]
+fn a_release_verify_that_only_got_no_answer_leaves_the_round_to_be_landed_again() {
+    let (t, batch) = certified_round();
+    t.scripts.release_rc.borrow_mut().insert(
+        "verify".into(),
+        (
+            75,
+            "release: programs: worker-host: no answer within 5s".into(),
+        ),
+    );
+    let rc = t.run(&["round", "land", &batch]);
+    assert_eq!(rc, 10, "{}", t.err());
+    assert_eq!(t.git.get("refs/heads/local/main").as_deref(), Some("b0"));
+    t.scripts.release_rc.borrow_mut().clear();
+    assert_eq!(t.run(&["round", "land", &batch]), 0, "{}", t.err());
+}
+
 fn deploy_faulting_round(detached: bool) -> (T, String) {
     let (t, batch) = certified_round();
     if detached {

@@ -47,6 +47,8 @@ pub const LAND_STACKED: i32 = 7;
 pub const LAND_BASE_MOVED: i32 = 8;
 /// `land-local`'s and `round land`'s exit when the release built from the head failed `release build` or `release verify`: nothing landed.
 pub const LAND_RELEASE_REFUSED: i32 = 9;
+/// `land-local`'s and `round land`'s exit when `release verify` failed for a cause outside the head: nothing landed, and the same head is worth landing again.
+pub const LAND_RELEASE_UNANSWERED: i32 = 10;
 
 /// Resolved settings plus the named (or home) repository.
 pub struct Ctx {
