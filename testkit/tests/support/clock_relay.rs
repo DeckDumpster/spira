@@ -545,3 +545,10 @@ pub fn front(listen: &Path, upstream: PathBuf, cuts: Cuts, cap: Duration) {
         }
     });
 }
+
+/// Moves the server bound on `socket` behind a relay that takes its place there.
+pub fn interpose(socket: &Path, cuts: Cuts) {
+    let upstream = socket.with_extension("served");
+    std::fs::rename(socket, &upstream).expect("the server's socket");
+    front(socket, upstream, cuts, CAP);
+}

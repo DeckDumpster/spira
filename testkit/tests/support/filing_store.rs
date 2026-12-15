@@ -131,7 +131,7 @@ impl FilingStore {
         store.override_contract = override_contract;
         store.socket = socket;
         store.start("serve", Some(said));
-        store.front();
+        clock_relay::interpose(&store.socket, store.cuts.clone());
         store.start("work-run", None);
         store
     }
@@ -144,15 +144,7 @@ impl FilingStore {
         let _ = old.wait();
         std::fs::remove_file(&self.socket).expect("the served socket");
         self.start("serve", Some(said));
-        self.front();
-    }
-
-    /// Puts the clock relay on the socket every client dials, the server moved behind it: nothing
-    /// a test reads from the store then depends on how long the host took.
-    fn front(&mut self) {
-        let upstream = self.socket.with_extension("served");
-        std::fs::rename(&self.socket, &upstream).expect("the server's socket");
-        clock_relay::front(&self.socket, upstream, self.cuts.clone(), clock_relay::CAP);
+        clock_relay::interpose(&self.socket, self.cuts.clone());
     }
 
     /// Every answer the clock gave a request of this store, as `(verb, what it said)`.

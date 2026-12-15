@@ -93,15 +93,6 @@ impl LcStore {
         store
     }
 
-    /// Puts the clock relay on the socket every client dials, the server moved behind it, so no
-    /// read or write is answered by how long the host took.
-    fn front(&self) {
-        let upstream = self.socket.with_extension("served");
-        std::fs::rename(&self.socket, &upstream).expect("the server's socket");
-        let cuts = Cuts::new(Signal::new(Vec::new()));
-        clock_relay::front(&self.socket, upstream, cuts, clock_relay::CAP);
-    }
-
     fn serve(&mut self, now: Option<u64>) {
         let mut command = self.command(&["serve"]);
         if let Some(now) = now {
@@ -127,7 +118,7 @@ impl LcStore {
         }
         std::thread::spawn(move || std::io::copy(&mut stderr, &mut std::io::sink()));
         self.child = Some(child);
-        self.front();
+        clock_relay::interpose(&self.socket, Cuts::new(Signal::new(Vec::new())));
     }
 
     /// Serves the same store again with its clock pinned at `now` epoch seconds, so what it holds
