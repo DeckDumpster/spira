@@ -3206,7 +3206,7 @@ impl<'a> Run<'a> {
                 Some(e) => Some(crate::executor::sync_before_submit(
                     e,
                     request.to_path_buf(),
-                    self.attempt_link().map_err(&refuse)?,
+                    self.attempt_link().map_err(refuse)?,
                 )),
                 None => None,
             },
