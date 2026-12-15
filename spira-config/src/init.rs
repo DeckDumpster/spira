@@ -365,10 +365,10 @@ fn pingable(url: &str) -> bool {
 
 /// Refuses, at install, the metrics answers `metrics-stack.sh` would refuse at unit start.
 fn check_metrics_stack(a: &BTreeMap<String, String>) -> Result<(), String> {
-    check_metrics_stack_as(Profile::Home, a)
+    check_stack(a, &METRICS_STACK[2..])
 }
 
-fn check_metrics_stack_as(profile: Profile, a: &BTreeMap<String, String>) -> Result<(), String> {
+fn check_stack(a: &BTreeMap<String, String>, urls: &[&str]) -> Result<(), String> {
     let data = &a[METRICS_STACK[0]];
     if !Path::new(data).is_absolute() {
         return Err(format!(
@@ -383,11 +383,8 @@ fn check_metrics_stack_as(profile: Profile, a: &BTreeMap<String, String>) -> Res
             METRICS_STACK[1]
         ));
     }
-    for key in &METRICS_STACK[2..] {
+    for key in urls {
         let url = &a[*key];
-        if profile.outside_monitor(key) && url.is_empty() {
-            continue;
-        }
         if !pingable(url) {
             return Err(format!(
                 "answer {key} = {url:?}: must be an http or https URL"
@@ -449,7 +446,17 @@ pub fn render_as(
         &a[BACKEND.0],
         a.get(DOCKER_HOST.0).map_or("", String::as_str),
     )?;
-    check_metrics_stack_as(profile, &a)?;
+    match profile {
+        Profile::Home => check_metrics_stack(&a)?,
+        Profile::Worker => {
+            let given: Vec<&str> = METRICS_STACK[2..]
+                .iter()
+                .copied()
+                .filter(|k| !a[*k].is_empty())
+                .collect();
+            check_stack(&a, &given)?;
+        }
+    }
     let home = home_of(&a);
     let repo = home.parent().unwrap_or(Path::new("/")).to_path_buf();
 
