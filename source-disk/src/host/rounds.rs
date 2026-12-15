@@ -1,6 +1,4 @@
-//! `spira_round_undriven_since{repo}`: pushed on every sentinel pass for each registered
-//! repository, the time since which its open round has been undriven (the pass's own time when
-//! none is, or when a pause stands). A repository that could not be read is left out.
+//! `spira_round_undriven_since{repo}`, pushed on every sentinel pass.
 
 use std::path::Path;
 
@@ -151,6 +149,7 @@ mod tests {
         let reads = Reads {
             run: c.dir.path(),
             rounds: &|repo| match repo {
+                "broken" => Err("the queue state cannot be read".into()),
                 "one" => Ok(vec![batcher_cut::io::OpenRound {
                     id: "b1".into(),
                     age_secs: NOW - OPENED,
@@ -161,7 +160,7 @@ mod tests {
             certify: &|_, _| (false, None),
             units,
         };
-        let repos = ["one".to_string(), "two".to_string()];
+        let repos = ["one", "two", "broken"].map(String::from);
         let since = undriven(&repos, &reads, NOW);
         let sink = spira_otel::metrics::sink_for(Some(&cap.addr), "test");
         push(&sink, &since, std::time::SystemTime::now());
@@ -180,6 +179,10 @@ mod tests {
         let got = seen(&c, c.units.as_ref());
         assert_eq!(got["one"], at(OPENED), "no driver: the round's open time");
         assert_eq!(got["two"], at(NOW), "no round open: the pass's time");
+        assert!(
+            !got.contains_key("broken"),
+            "an unreadable queue is not pushed"
+        );
 
         recert(&c, UnitState::Inactive);
         assert_eq!(seen(&c, c.units.as_ref())["one"], at(RECERT_STARTED));

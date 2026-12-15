@@ -6266,11 +6266,15 @@ pub fn unlocked_retrying<T>(
     Ok(out)
 }
 
-fn drive_marker(env: &Env, repo: &str, batch: &str) -> Option<fs::File> {
-    let path = env
-        .queue_dir
+/// The lock a `round certify` of `batch` holds for its whole run.
+pub fn certify_lock_path(env: &Env, repo: &str, batch: &str) -> PathBuf {
+    env.queue_dir
         .join(repo)
-        .join(format!("certify-{batch}.lock"));
+        .join(format!("certify-{batch}.lock"))
+}
+
+fn drive_marker(env: &Env, repo: &str, batch: &str) -> Option<fs::File> {
+    let path = certify_lock_path(env, repo, batch);
     let f = fs::OpenOptions::new()
         .create(true)
         .write(true)
@@ -6287,10 +6291,7 @@ fn drive_marker(env: &Env, repo: &str, batch: &str) -> Option<fs::File> {
 
 /// Whether a `round certify` of `batch` is running, asked of the lock it holds for its whole run.
 pub fn certify_driven(env: &Env, repo: &str, batch: &str) -> bool {
-    let path = env
-        .queue_dir
-        .join(repo)
-        .join(format!("certify-{batch}.lock"));
+    let path = certify_lock_path(env, repo, batch);
     if !path.exists() {
         return false;
     }
