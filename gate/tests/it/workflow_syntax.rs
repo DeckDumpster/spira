@@ -154,6 +154,27 @@ fn the_runner_context_in_a_steps_env_and_with_passes() {
     assert!(ok, "{out}");
 }
 
+#[test_id(tj8aj9g)]
+#[test]
+fn an_unknown_job_key_is_refused_with_its_line() {
+    let text = format!("{HEAD}    bogus-key: 1\n    steps:\n      - run: echo\n");
+    let t = tree_with("extra.yml", &text);
+    let (ok, out) = run(&t);
+    assert!(
+        !ok && out.contains("extra.yml:5:") && out.contains("bogus-key"),
+        "{out}"
+    );
+}
+
+#[test_id(twbknx0)]
+#[test]
+fn style_advice_and_shell_lint_of_run_bodies_are_not_red() {
+    let text = "on: push\njobs:\n  a:\n    runs-on: no-such-label\n    steps:\n      - run: |\n          echo ${{ github.event.head_commit.message }}\n          cat $UNQUOTED | grep x\n";
+    let t = tree_with("extra.yml", text);
+    let (ok, out) = run(&t);
+    assert!(ok, "{out}");
+}
+
 #[test_id(t30utav)]
 #[test]
 fn without_actionlint_the_fence_skips_visibly_until_a_release_supplies_it_then_refuses() {

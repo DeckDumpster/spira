@@ -89,7 +89,7 @@ step bash spira/grafana-load.sh --base "$SPIRA_GATE_BASE"
 step bash spira/metrics-ready.sh --base "$SPIRA_GATE_BASE"
 # Every provisioned CI workflow spills to EC2 only; prints `fence: ci-spill-guard checked <n> provision steps`.
 step bash spira/ci-spill-guard.sh --gate .
-# Every workflow file parses by GitHub's own rules (actionlint); prints `fence: workflow-syntax checked <n> workflow files`. Until a release supplies actionlint the line says the check did not run.
+# Every workflow file parses by GitHub's own rules (actionlint).
 step bash spira/workflow-syntax.sh --gate .
 # A branch touching the alerting provisioning names only runbooks on the SOP shelf; prints `fence: alert-runbooks checked <n> <unit>`.
 # The store is the gate's to reach, not a round guest's (hence the gate's own SPIRA_GATE_REPO), and `own` below

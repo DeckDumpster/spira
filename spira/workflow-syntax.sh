@@ -4,13 +4,7 @@
 #
 #   workflow-syntax.sh --gate <tree>   scan as a gate fence (prints `fence: ...`)
 #
-# actionlint knows which expression context is legal at which place (the `runner` context is
-# not available in a job's `env:`, `secrets` not in a job's `if:`), which text rules over this
-# repository's conventions cannot. Style advice (untrusted-input hints, unknown runner labels)
-# and shell lint of `run:` bodies are not findings: GitHub parses those files.
-#
-# Until a release that lists actionlint in spira/deps.toml is in force, a missing actionlint is
-# a visible skip; afterwards it is a refusal naming it (law-a-control-that-cannot-check-must-refuse).
+# A missing actionlint is a visible skip until a release lists it in spira/deps.toml, then a refusal.
 
 # covers: spira/workflow-syntax.sh .github/workflows/*
 set -uo pipefail
