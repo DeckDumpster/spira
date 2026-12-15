@@ -1,0 +1,3 @@
+samples = [
+    { series = 'spira_ci_provision_failed{repo="drill",reason="other"}', value = 1, age = 60 },
+]

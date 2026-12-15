@@ -1,0 +1,3 @@
+samples = [
+    { series = 'spira_round_vm_clones{outcome="no-network"}', value = 1, age = 60 },
+]
