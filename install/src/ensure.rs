@@ -923,6 +923,20 @@ pub(crate) mod tests {
 
         #[test_id(touj8ne)]
         #[test]
+        fn the_binarys_entry_point_succeeds_on_a_docker_host_whose_probe_would_fail() {
+            let b = host_box(true);
+            let p = Paths::new();
+            let (m, probe, sus) = (manifest(Some(p.declared(""))), failing(), |_: &str| false);
+            let Ok(Under::Ran(r)) = run_under(&ctx(&b, &m, &probe, &sus), false, "", &[]) else {
+                panic!("the landing pass's ensure did not run");
+            };
+            assert!(r.errors.is_empty(), "{:?}", r.errors);
+            assert!(probe.calls.borrow().is_empty());
+            assert!(b.unit_dir.join(UNIT).exists());
+        }
+
+        #[test_id(tvty8i0)]
+        #[test]
         fn an_activations_ensure_refuses_a_bad_endpoint_before_writing_or_retiring_anything() {
             let p = Paths::new();
             let b = host_box(true);
