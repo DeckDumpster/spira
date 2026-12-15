@@ -619,7 +619,7 @@ fn added(before: &[String], after: &[String]) -> Vec<String> {
 #[test_id(tsrhgz1)]
 #[test]
 fn a_ruled_brief_reaches_the_landing_ref_on_an_item_of_its_own_and_only_once() {
-    let Some(w) = World::served() else { return };
+    let Some(w) = World::new() else { return };
     w.commit_brief(&["1. one, sp-abc12", "2. two, sp-abc13"]);
     let other = w.create("someone else's");
     git(&w.repo(), &["branch", &format!("spira/{other}")]);
@@ -669,7 +669,7 @@ fn a_ruled_brief_reaches_the_landing_ref_on_an_item_of_its_own_and_only_once() {
 #[test_id(ti59am4)]
 #[test]
 fn a_departure_written_with_a_number_the_landing_ref_has_since_taken_gets_the_next_one() {
-    let Some(w) = World::served() else { return };
+    let Some(w) = World::new() else { return };
     w.commit_brief(&["1. one, sp-abc12"]);
     let file = ["1. one, sp-abc12", "2. the cube, sp-abc14"];
     w.commit_brief(&["1. one, sp-abc12", "2. taken meanwhile, sp-abc13"]);
@@ -691,7 +691,7 @@ fn a_departure_written_with_a_number_the_landing_ref_has_since_taken_gets_the_ne
 #[test_id(tq7749m)]
 #[test]
 fn a_ruling_whose_landing_failed_is_landed_by_the_same_command_on_the_same_item() {
-    let Some(w) = World::served() else { return };
+    let Some(w) = World::new() else { return };
     w.answered("sp-ask1", QUOTE);
     let queue = w.dir().join("bin/queue");
     let lands = std::fs::read_to_string(&queue).unwrap();
