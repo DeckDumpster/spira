@@ -443,7 +443,19 @@ fn rerun_red_tests<W: World>(
         };
         if let (Reach::NotReach, package) = reading.of(w, &at, &t) {
             let seen = format!("{how} on a rerun of the same tree {}", at.tree_id);
-            let line = settle_unreached(w, &at, name, &bead, &t, &package, &again, &seen)?;
+            let line = settle_unreached(
+                w,
+                &at,
+                &DisableScope {
+                    repo: at.repo,
+                    name,
+                    bead: &bead,
+                    seen: &seen,
+                },
+                &t,
+                &package,
+                &again,
+            )?;
             let green = format!("{t}:{first}/green");
             for e in at.reruns.iter_mut().filter(|e| **e == green) {
                 *e = format!("{t}:{first}/unreached");
@@ -859,28 +871,23 @@ impl ReachReading {
 fn settle_unreached<W: World>(
     w: &W,
     at: &RerunScope,
-    name: &str,
-    bead: &str,
+    scope: &DisableScope,
     test: &str,
     package: &str,
     again: &str,
-    seen: &str,
 ) -> Result<String, Verdict> {
+    let (bead, seen) = (scope.bead, scope.seen);
     let id = crate::ports::flip_test_id(test).unwrap_or_else(|| test.to_string());
     let reading = format!("failing packages: {package}\n- {bead}: does not reach\n");
     let title = format!("{}: {test} was red in the gate of {bead} and green on a rerun of the same tree — fix or delete it", at.repo);
     let body = format!(
         "{test} was red in the gate of {bead} and green on a rerun of the same tree {tree}; the branch's change cannot reach it (reading below), so the gate settled the red as if it had been green. Nothing was disabled.\n\n## The reach reading\n\n{reading}\n\nFirst run: {}\n{}Rerun:     {}\n\n## Build\n\nFind the nondeterminism in {test}, then fix or delete the test.\n",
         status_line(at.out, test), capture_lines(at.out, test), status_line(again, test), tree = at.tree_id);
-    let scope = DisableScope {
-        repo: at.repo,
-        name,
-        bead,
-        seen,
-    };
-    let fix = record_fix(w, &scope, test, &id, &title, &body)?;
-    let line =
-        format!("gate: unreached — {test} {seen}; {reading}; no judge, no row; fix bead {fix}");
+    let fix = record_fix(w, scope, test, &id, &title, &body)?;
+    let line = format!(
+        "gate: unreached — {test} {seen}; {}; no judge, no row; fix bead {fix}",
+        reading.trim().replace('\n', "; ")
+    );
     w.eprint(&line);
     Ok(line)
 }
