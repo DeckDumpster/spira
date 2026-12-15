@@ -249,8 +249,72 @@ pub fn exes_of(pids: &[u32]) -> Vec<std::path::PathBuf> {
         .collect()
 }
 
+/// How a daemon-reload failed: by its call limit, or in any other way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReloadFailure {
+    TimedOut(String),
+    Failed(String),
+}
+
+impl ReloadFailure {
+    pub fn said(&self) -> &str {
+        match self {
+            ReloadFailure::TimedOut(s) | ReloadFailure::Failed(s) => s,
+        }
+    }
+}
+
+/// What the user manager has loaded of the unit files on disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Loaded {
+    /// The files on disk.
+    OnDisk,
+    /// Older files than those on disk.
+    Older,
+    CannotTell(String),
+}
+
+impl std::fmt::Display for Loaded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Loaded::OnDisk => f.write_str("the files on disk"),
+            Loaded::Older => f.write_str("older files than those on disk"),
+            Loaded::CannotTell(why) => write!(f, "could not be read ({why})"),
+        }
+    }
+}
+
+/// Whether a call's exit status is the call limit's, as opposed to the program's own.
+pub fn ended_by_limit(status: std::process::ExitStatus) -> bool {
+    status.code() == Some(spira_config::bounded::EXIT_DEADLINE)
+}
+
+/// Reads `NeedDaemonReload=` lines from `systemctl show`: one per unit asked about.
+pub fn parse_loaded(text: &str, units: usize) -> Loaded {
+    let flags: Vec<&str> = text
+        .lines()
+        .filter_map(|l| l.strip_prefix("NeedDaemonReload="))
+        .collect();
+    if units == 0 || flags.len() != units {
+        return Loaded::CannotTell(format!("{} answers for {units} unit(s)", flags.len()));
+    }
+    if flags.contains(&"yes") {
+        Loaded::Older
+    } else {
+        Loaded::OnDisk
+    }
+}
+
 pub trait Systemctl {
     fn daemon_reload(&self) -> Result<(), String>;
+    /// [`Systemctl::daemon_reload`], telling a call ended by its limit from any other failure.
+    fn reload(&self) -> Result<(), ReloadFailure> {
+        self.daemon_reload().map_err(ReloadFailure::Failed)
+    }
+    /// What the manager has loaded of `units`' files, as it reports it.
+    fn loaded(&self, _units: &[String]) -> Loaded {
+        Loaded::CannotTell("not modelled".into())
+    }
     /// A state read by a spawned `systemctl`. Activation never makes one: it reads over
     /// [`Events::state`], and its tests count the calls here to hold that.
     fn state(&self, unit: &str) -> Result<UnitState, String>;
@@ -336,19 +400,29 @@ impl RealSystemctl {
     }
 
     fn run_for(&self, args: &[&str], secs: &str) -> Result<String, String> {
+        self.run_classed(args, secs)
+            .map_err(|f| f.said().to_string())
+    }
+
+    fn run_classed(&self, args: &[&str], secs: &str) -> Result<String, ReloadFailure> {
         let out = spira_config::bounded::bounded_for(&self.program, secs)
             .arg("--user")
             .args(args)
             .output()
-            .map_err(|e| format!("cannot run {}: {e}", self.program))?;
+            .map_err(|e| ReloadFailure::Failed(format!("cannot run {}: {e}", self.program)))?;
         if !out.status.success() {
-            return Err(format!(
+            let said = format!(
                 "{} --user {} failed ({}): {}",
                 self.program,
                 args.join(" "),
                 out.status,
                 String::from_utf8_lossy(&out.stderr).trim()
-            ));
+            );
+            return Err(if ended_by_limit(out.status) {
+                ReloadFailure::TimedOut(said)
+            } else {
+                ReloadFailure::Failed(said)
+            });
         }
         Ok(String::from_utf8_lossy(&out.stdout).to_string())
     }
@@ -426,6 +500,19 @@ pub fn parse_show(text: &str) -> UnitState {
 impl Systemctl for RealSystemctl {
     fn daemon_reload(&self) -> Result<(), String> {
         self.run(&["daemon-reload"]).map(|_| ())
+    }
+    fn reload(&self) -> Result<(), ReloadFailure> {
+        self.run_classed(&["daemon-reload"], &self.call_secs)
+            .map(|_| ())
+    }
+    fn loaded(&self, units: &[String]) -> Loaded {
+        let mut args = vec!["show"];
+        args.extend(units.iter().map(String::as_str));
+        args.extend(["-p", "NeedDaemonReload"]);
+        match self.run(&args) {
+            Ok(t) => parse_loaded(&t, units.len()),
+            Err(e) => Loaded::CannotTell(e),
+        }
     }
     fn state(&self, unit: &str) -> Result<UnitState, String> {
         self.run(&[

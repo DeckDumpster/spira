@@ -10,7 +10,7 @@ use crate::fsutil;
 use crate::git::Git;
 use crate::machine::{self, Cause, Detail, Previous, Ready, ReleaseState};
 use crate::spira_env;
-use crate::systemctl::{Settled, Systemctl, Watch};
+use crate::systemctl::{Loaded, ReloadFailure, Settled, Systemctl, Watch};
 use crate::units;
 use crate::verify;
 use crate::waiting;
@@ -437,11 +437,11 @@ pub fn hotfix_rule(
 }
 
 /// A unit file this switch rewrote.
-struct Change {
-    unit: String,
-    path: PathBuf,
-    old: String,
-    new: String,
+pub(crate) struct Change {
+    pub(crate) unit: String,
+    pub(crate) path: PathBuf,
+    pub(crate) old: String,
+    pub(crate) new: String,
 }
 
 /// What a successful switch did.
@@ -727,12 +727,17 @@ fn switch(
                 prev.as_deref(),
                 Some(snap),
                 None,
+                sha,
                 back,
             );
             return Err(format!("{e}; rolled back{undo}"));
         }
     }
-    if let Err(e) = ctx.sc.daemon_reload() {
+    if let Err(e) = reload_retrying(ctx.sc, &unit_names(&changes)) {
+        if matches!(e, ReloadFailure::TimedOut(_)) {
+            judged.cause.set(Some(Cause::ManagerTimedOut));
+        }
+        let e = e.said().to_string();
         let undo = undo(
             ctx,
             env.as_ref(),
@@ -741,6 +746,7 @@ fn switch(
             prev.as_deref(),
             snap.as_ref(),
             None,
+            sha,
             back,
         );
         return Err(format!("daemon-reload failed: {e}; rolled back{undo}"));
@@ -761,6 +767,7 @@ fn switch(
                     prev.as_deref(),
                     snap.as_ref(),
                     None,
+                    sha,
                     back,
                 );
                 return Err(format!("{e}; nothing was restarted; rolled back{undo}"));
@@ -783,6 +790,7 @@ fn switch(
                     prev.as_deref(),
                     Some(snap),
                     None,
+                    sha,
                     back,
                 );
                 return Err(format!("{e}; nothing was restarted; rolled back{undo}"));
@@ -803,6 +811,7 @@ fn switch(
                 prev.as_deref(),
                 snap.as_ref(),
                 None,
+                sha,
                 back,
             );
             let shipped = if added.is_empty() {
@@ -852,6 +861,7 @@ fn switch(
                     prev.as_deref(),
                     snap.as_ref(),
                     None,
+                    sha,
                     back,
                 );
                 return Err(format!(
@@ -888,6 +898,7 @@ fn switch(
                     prev.as_deref(),
                     snap.as_ref(),
                     None,
+                    sha,
                     back,
                 );
                 return Err(format!("cannot record that {sha} waits on its units, so the reconciler would restart them: {e}; nothing was restarted; rolled back{undo}"));
@@ -1036,6 +1047,7 @@ fn switch(
                 watch: &mut watch,
                 waited_on: &waited_on,
             }),
+            sha,
             back,
         );
         *judged.why.borrow_mut() = one_line(&failed.join("; "));
@@ -1687,6 +1699,52 @@ fn unsettled(s: &Settled) -> Option<String> {
     }
 }
 
+fn unit_names(changes: &[Change]) -> Vec<String> {
+    changes.iter().map(|c| c.unit.clone()).collect()
+}
+
+/// A daemon-reload that, when it hits its call limit, is sent again only if the manager says the
+/// timed-out one did not take effect; only a second limit is returned as a timeout.
+fn reload_retrying(sc: &dyn Systemctl, units: &[String]) -> Result<(), ReloadFailure> {
+    match sc.reload() {
+        Err(ReloadFailure::TimedOut(_)) => match sc.loaded(units) {
+            Loaded::OnDisk => Ok(()),
+            _ => sc.reload(),
+        },
+        other => other,
+    }
+}
+
+/// Which release's unit files the rewritten paths hold now.
+pub(crate) fn on_disk(changes: &[Change], prev: Option<&str>, sha: &str) -> String {
+    let mut held: Vec<String> = changes
+        .iter()
+        .map(|c| match fs::read_to_string(&c.path) {
+            Ok(t) if t == c.new => sha.to_string(),
+            Ok(t) if t == c.old => prev.unwrap_or("none").to_string(),
+            Ok(_) => "neither release".to_string(),
+            Err(e) => format!("unreadable ({e})"),
+        })
+        .collect();
+    held.sort();
+    held.dedup();
+    match held.len() {
+        0 => prev.unwrap_or("none").to_string(),
+        1 => held.remove(0),
+        _ => format!("a mix of {}", held.join(" and ")),
+    }
+}
+
+fn current_release(link: &Path) -> String {
+    match fs::read_link(link) {
+        Ok(t) => t.file_name().map_or_else(
+            || t.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        ),
+        Err(e) => format!("none ({e})"),
+    }
+}
+
 /// Put everything back: the tool env, unit files, the broker config, `current`, daemon-reload, and restart what was
 /// restarted so it runs the old release again. Returns "" or the problems undoing hit.
 #[allow(clippy::too_many_arguments)] // each is one thing the undo puts back
@@ -1698,6 +1756,7 @@ fn undo(
     prev: Option<&str>,
     snap: Option<&deploy::Snapshot>,
     cycling: Option<Cycling>,
+    sha: &str,
     back: &ConfigBack,
 ) -> String {
     let config = back.restore();
@@ -1723,8 +1782,18 @@ fn undo(
             }
         }
     }
-    if let Err(e) = ctx.sc.daemon_reload() {
-        errs.push(format!("daemon-reload: {e}"));
+    let units = unit_names(changes);
+    if let Err(e) = reload_retrying(ctx.sc, &units) {
+        let mut said = format!("daemon-reload: {}", e.said());
+        if matches!(e, ReloadFailure::TimedOut(_)) {
+            said.push_str(&format!(
+                "\n    unit files on disk: {}; current: {}; the manager has loaded: {}",
+                on_disk(changes, prev, sha),
+                current_release(&cur_link),
+                ctx.sc.loaded(&units)
+            ));
+        }
+        errs.push(said);
     }
     if let Some(c) = cycling {
         for u in c.restarted {
