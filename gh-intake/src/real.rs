@@ -1,5 +1,5 @@
 use crate::ports::{
-    Bd, Closeouts, Gh, Git, Http, LcBead, Lifecycle, Mail, Pending, Repo, Seen, Stamp,
+    Bd, Closeouts, Gh, Git, Http, LcBead, Lifecycle, Mail, Matched, Pending, Repo, Seen, Stamp,
 };
 use spira_config::bounded::Counted as _;
 use std::io::Write;
@@ -267,7 +267,20 @@ pub fn parse_show(code: Option<i32>, stdout: &[u8]) -> Result<Option<LcBead>, St
         sha,
         reason: text(bead.get("reason")),
         updated_at,
+        tip: text(bead.get("tip")),
+        matched: matched_of(bead.get("issue_match")),
     }))
+}
+
+fn matched_of(record: Option<&serde_json::Value>) -> Matched {
+    match record {
+        None | Some(serde_json::Value::Null) => Matched::Unrecorded,
+        Some(r) => match r.get("passed") {
+            None | Some(serde_json::Value::Null) => Matched::Unrecorded,
+            Some(serde_json::Value::String(tip)) => Matched::Passed(tip.clone()),
+            Some(_) => Matched::Unreadable("issue_match.passed is no tip".into()),
+        },
+    }
 }
 
 /// How the content door answered a create.
@@ -543,11 +556,16 @@ fn send_in_process(args: &mail::cmds::SendArgs, body: String) -> Result<String, 
 impl RealMail {
     /// `mail send operator <flags>` with `body` on stdin, through the fixture's stand-in
     /// program: stdout discarded, stderr the error text.
-    fn stand_in_send(bin: &str, flags: &[&str], body: &[u8]) -> Result<String, String> {
+    fn stand_in_send(
+        bin: &str,
+        mailbox: &str,
+        flags: &[&str],
+        body: &[u8],
+    ) -> Result<String, String> {
         // FORK-EDGE: a fixture's SPIRA_MAIL_BIN stand-in only; production sends in-process
         let mut child = spira_config::bounded::bounded(bin)
             .arg("send")
-            .arg("operator")
+            .arg(mailbox)
             .args(flags)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -572,7 +590,7 @@ impl RealMail {
         body: &[u8],
     ) -> Result<String, String> {
         match &self.stand_in {
-            Some(bin) => Self::stand_in_send(bin, flags, body),
+            Some(bin) => Self::stand_in_send(bin, args.mailbox, flags, body),
             None => (self.send)(args, String::from_utf8_lossy(body).into_owned()),
         }
     }
@@ -640,6 +658,31 @@ impl Mail for RealMail {
             &flags,
             body,
         )
+    }
+
+    fn send_concierge_question(
+        &self,
+        from: &str,
+        subject: &str,
+        default: &str,
+        bead_id: &str,
+        body: &[u8],
+    ) -> Result<String, String> {
+        let flags = [
+            "--from",
+            from,
+            "--subject",
+            subject,
+            "--kind",
+            "question",
+            "--default",
+            default,
+            "--bead",
+            bead_id,
+        ];
+        let mut args = operator_args(from, subject, "question", default, "", bead_id);
+        args.mailbox = "concierge";
+        self.deliver(&args, &flags, body)
     }
 }
 
@@ -774,6 +817,33 @@ mod lifecycle_tests {
         assert_eq!(stamped(r#","updated_at":"1796003240""#), 1_796_003_240);
         assert_eq!(stamped(""), u64::MAX);
         assert_eq!(stamped(r#","updated_at":"soon""#), u64::MAX);
+    }
+
+    #[test_id(trcerxl)]
+    #[test]
+    fn show_reads_the_verdict_recorded_for_a_tip_and_refuses_a_record_that_is_none() {
+        let read = |record: &str| {
+            parse_show(
+                Some(0),
+                format!(r#"{{"bead":{{"state":"LANDED","tip":"tt"{record}}}}}"#).as_bytes(),
+            )
+            .unwrap()
+            .unwrap()
+            .matched
+        };
+        assert_eq!(read(""), Matched::Unrecorded);
+        assert_eq!(
+            read(r#","issue_match":{"passed":null}"#),
+            Matched::Unrecorded
+        );
+        assert_eq!(
+            read(r#","issue_match":{"passed":"tt"}"#),
+            Matched::Passed("tt".into())
+        );
+        assert!(matches!(
+            read(r#","issue_match":{"passed":7}"#),
+            Matched::Unreadable(_)
+        ));
     }
 
     #[test_id(tnfcfdj)]

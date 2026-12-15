@@ -7,7 +7,7 @@
 //! the public tracker (law-beads-is-never-public): every string sent to GitHub below is built
 //! from a commit sha/subject (already public) or a fixed sentence.
 
-use crate::ports::{Bd, Closeouts, Gh, Git, Lifecycle, Mail, Pending, Repo};
+use crate::ports::{Bd, Closeouts, Gh, Git, LcBead, Lifecycle, Mail, Matched, Pending, Repo};
 use lifecycle::provenance::{self, ExternalOutcome, Trail, TrailRow};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -53,6 +53,18 @@ mod run_state {
         let dir = run.join("gh-left-open");
         let _ = fs::create_dir_all(&dir);
         let _ = fs::write(dir.join(id), b"");
+    }
+
+    /// `gh-unmatched/<what>/<issue>`: what was last said of the issue's unmatched images.
+    pub fn said_is(run: &Path, what: &str, issue: &str, said: &str) -> bool {
+        std::fs::read_to_string(run.join("gh-unmatched").join(what).join(issue))
+            .is_ok_and(|s| s == said)
+    }
+
+    pub fn said_write(run: &Path, what: &str, issue: &str, said: &str) {
+        let dir = run.join("gh-unmatched").join(what);
+        let _ = fs::create_dir_all(&dir);
+        let _ = fs::write(dir.join(issue), said);
     }
 
     pub fn mark_exists(run: &Path, id: &str) -> bool {
@@ -314,8 +326,7 @@ fn settle(d: &Deps, ctx: &Ctx, p: &Pending, asked: &BTreeSet<String>) -> (Verdic
             }
         }
         Ok(Trail::Settled { outcome, via }) => {
-            let (done, log) = report_outcome(d, ctx, id, &p.external_ref, &outcome, &via);
-            (if done { Verdict::Done } else { Verdict::Failed }, log)
+            report_outcome(d, ctx, id, &p.external_ref, &outcome, &via)
         }
         Ok(Trail::Broken(_)) => settle_broken(d, ctx, id, &p.external_ref, asked),
     }
@@ -350,9 +361,14 @@ fn close_landed(d: &Deps, ctx: &Ctx, id: &str, sha: &str) -> (Verdict, Vec<Strin
         d.bd.show_json(id)
             .map(|v| repo_path_of(d, &v))
             .unwrap_or_default();
-    let log = gh_issue_closeout(d, ctx, id, sha, &repo_path);
+    let (log, held) = closeout_step(d, ctx, id, sha, &repo_path);
     let done = run_state::mark_exists(&ctx.run, id) || run_state::left_open_exists(&ctx.run, id);
-    (if done { Verdict::Done } else { Verdict::Failed }, log)
+    let verdict = match (done, held) {
+        (true, _) => Verdict::Done,
+        (false, Held::Images) => Verdict::Wait,
+        (false, Held::No) => Verdict::Failed,
+    };
+    (verdict, log)
 }
 
 /// Comments the outcome of a settled, non-landing trail on the issue, once per supersede
@@ -365,16 +381,16 @@ fn report_outcome(
     ext: &str,
     outcome: &ExternalOutcome,
     via: &[String],
-) -> (bool, Vec<String>) {
+) -> (Verdict, Vec<String>) {
     let mut log = Vec::new();
     let Some((gh_repo, issue_n)) = parse_gh_ref(ext) else {
-        return (true, log);
+        return (Verdict::Done, log);
     };
     let siblings = match siblings_of(d, ctx, id, ext, None) {
         Ok(s) => s,
         Err(why) => {
             log.push(unreadable(id, ext, &why));
-            return (false, log);
+            return (Verdict::Failed, log);
         }
     };
     let (closes, shared, pairing) = match &siblings {
@@ -386,6 +402,19 @@ fn report_outcome(
             ..
         } => (outcome.closes_issue() || *sibling_closes, *shared, pairing),
     };
+    if let (true, Siblings::Settled { items, .. }) = (closes, &siblings) {
+        match image_gate(d, ctx, id, ext, items) {
+            Gate::Clear => {}
+            Gate::Held(l) => {
+                log.extend(l);
+                return (Verdict::Wait, log);
+            }
+            Gate::Failed(l) => {
+                log.extend(l);
+                return (Verdict::Failed, log);
+            }
+        }
+    }
     let partner_posted = pairing
         .group
         .iter()
@@ -406,18 +435,18 @@ fn report_outcome(
             log.push(format!(
                 "gh-closeout {id}: could not comment the outcome on {ext}"
             ));
-            return (false, log);
+            return (Verdict::Failed, log);
         }
         run_state::reported_write(&ctx.run, id);
     }
     if let Siblings::InFlight { settled, items, .. } = siblings {
         run_state::left_open_write(&ctx.run, id);
         log.push(format!("gh-closeout {id}: reported {outcome:?} and left {ext} open ({settled} of {items} items settled)"));
-        return (true, log);
+        return (Verdict::Done, log);
     }
     if !closes {
         log.push(format!("gh-closeout {id}: reported {outcome:?} on {ext}"));
-        return (true, log);
+        return (Verdict::Done, log);
     }
     if already_closed
         || run_state::mark_exists(&ctx.run, id)
@@ -427,10 +456,10 @@ fn report_outcome(
         log.push(format!(
             "gh-closeout {id}: reported {outcome:?} and closed {ext}"
         ));
-        return (true, log);
+        return (Verdict::Done, log);
     }
     log.push(format!("gh-closeout {id}: could not close {ext}"));
-    (false, log)
+    (Verdict::Failed, log)
 }
 
 /// A broken trail says nothing public of its own: it waits for its siblings, closes the issue
@@ -445,7 +474,7 @@ fn settle_broken(
     let Some((gh_repo, issue_n)) = parse_gh_ref(ext) else {
         return (Verdict::Done, Vec::new());
     };
-    let (commits, sibling_closes, shared) = match siblings_of(d, ctx, id, ext, None) {
+    let (commits, sibling_closes, shared, items) = match siblings_of(d, ctx, id, ext, None) {
         Err(why) => return (Verdict::Failed, vec![unreadable(id, ext, &why)]),
         Ok(Siblings::InFlight { settled, items, .. }) => {
             run_state::left_open_write(&ctx.run, id);
@@ -460,8 +489,9 @@ fn settle_broken(
             commits,
             sibling_closes,
             shared,
+            items,
             ..
-        }) => (commits, sibling_closes, shared),
+        }) => (commits, sibling_closes, shared, items),
     };
     if !sibling_closes {
         if shared && asked.contains(ext) {
@@ -483,6 +513,11 @@ fn settle_broken(
                 "gh-closeout {id}: {ext} already closed on forge — skipping"
             )],
         );
+    }
+    match image_gate(d, ctx, id, ext, &items) {
+        Gate::Clear => {}
+        Gate::Held(l) => return (Verdict::Wait, l),
+        Gate::Failed(l) => return (Verdict::Failed, l),
     }
     if !commits.is_empty() && !run_state::reported_exists(&ctx.run, id) {
         if !d
@@ -509,6 +544,189 @@ fn settle_broken(
     )
 }
 
+enum Gate {
+    Clear,
+    /// The issue stays open: its unmatched images are told, once.
+    Held(Vec<String>),
+    Failed(Vec<String>),
+}
+
+/// An image of the issue no landed, matched item stands for, and the items that name it.
+struct Unmatched {
+    url: String,
+    named_by: Vec<String>,
+}
+
+fn filed_of(d: &Deps, id: &str) -> Result<bead::issue::Filed, String> {
+    let shown =
+        d.bd.show_json(id)
+            .ok_or(format!("{id} could not be read"))?;
+    let row = show_row(&shown).ok_or(format!("{id} is no bead row"))?;
+    let text = |k: &str| {
+        row.get(k)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    Ok(bead::issue::Filed {
+        description: text("description"),
+        external_ref: text("external_ref"),
+        drafted_by: row
+            .get("metadata")
+            .and_then(|m| m.get(bead::DRAFTED_BY_KEY))
+            .and_then(|v| v.as_str())
+            .filter(|v| !v.is_empty())
+            .map(str::to_string),
+    })
+}
+
+/// The images `item` names, and the issue text they come from.
+fn named_by(d: &Deps, item: &str) -> Result<(Vec<String>, String), String> {
+    let (images, issue) = bead::issue::named_images(&filed_of(d, item)?, |r| filed_of(d, r))?;
+    Ok((images.into_iter().map(|i| i.url).collect(), issue))
+}
+
+/// The bead `item` comes to: itself, or the end of its supersedes. `None` when that is not landed.
+fn landed_through(d: &Deps, item: &str) -> Result<Option<(String, LcBead)>, String> {
+    let mut seen = BTreeSet::new();
+    let mut at = item.to_string();
+    loop {
+        let Some(b) = d.lc.bead(&at)? else {
+            return Ok(None);
+        };
+        match b.state.as_str() {
+            "LANDED" => return Ok(Some((at, b))),
+            "SUPERSEDED" if seen.insert(at.clone()) => at = b.reason,
+            _ => return Ok(None),
+        }
+    }
+}
+
+/// The issue's images that no item of it stands behind with a landed tip matched to none.
+fn unmatched_images(d: &Deps, items: &[String]) -> Result<Vec<Unmatched>, String> {
+    let mut images: Vec<String> = Vec::new();
+    let mut naming: Vec<(&str, Vec<String>)> = Vec::new();
+    for item in items {
+        let (named, issue) = named_by(d, item)?;
+        for url in bead::issue::images(&issue) {
+            if !images.contains(&url) {
+                images.push(url);
+            }
+        }
+        naming.push((item, named));
+    }
+    let mut left = Vec::new();
+    for url in images {
+        let named_by: Vec<String> = naming
+            .iter()
+            .filter(|(_, n)| n.contains(&url))
+            .map(|(i, _)| i.to_string())
+            .collect();
+        let mut stood_for = false;
+        for item in &named_by {
+            let Some((end, row)) = landed_through(d, item)? else {
+                continue;
+            };
+            if let Matched::Unreadable(why) = &row.matched {
+                return Err(format!("the verdict on {end} is unreadable ({why})"));
+            }
+            if row.tip_matched() && (end == *item || named_by_item(d, &end)?.contains(&url)) {
+                stood_for = true;
+            }
+        }
+        if !stood_for {
+            left.push(Unmatched { url, named_by });
+        }
+    }
+    Ok(left)
+}
+
+fn named_by_item(d: &Deps, item: &str) -> Result<Vec<String>, String> {
+    named_by(d, item).map(|(n, _)| n)
+}
+
+/// Whether the issue may close: it embeds no image its items leave unmatched. Otherwise the
+/// issue is told which, and the Concierge, once for as long as the same images are unmatched.
+fn image_gate(d: &Deps, ctx: &Ctx, id: &str, ext: &str, items: &[String]) -> Gate {
+    let Some((gh_repo, issue_n)) = parse_gh_ref(ext) else {
+        return Gate::Clear;
+    };
+    let left = match unmatched_images(d, items) {
+        Ok(l) => l,
+        Err(why) => return Gate::Failed(vec![unreadable(id, ext, &why)]),
+    };
+    if left.is_empty() {
+        return Gate::Clear;
+    }
+    let key = ext.replace(['/', ':', '#'], "_");
+    let said = left
+        .iter()
+        .map(|u| u.url.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut log = Vec::new();
+    if !run_state::said_is(&ctx.run, "commented", &key, &said) {
+        let lines: Vec<String> = left
+            .iter()
+            .map(|u| {
+                let how = if u.named_by.is_empty() {
+                    "no item names it"
+                } else {
+                    "no landed item that names it has a recorded match with no difference"
+                };
+                format!("- {}: {how}", u.url)
+            })
+            .collect();
+        let body = format!(
+            "This issue stays open: its images are not all matched by what landed.\n\n{}",
+            lines.join("\n")
+        );
+        if !d.gh.issue_comment(&gh_repo, &issue_n, &body) {
+            return Gate::Failed(vec![format!(
+                "gh-closeout {id}: could not comment on {ext}"
+            )]);
+        }
+        run_state::said_write(&ctx.run, "commented", &key, &said);
+    }
+    if !run_state::said_is(&ctx.run, "asked", &key, &said) {
+        let mut named: Vec<&str> = left
+            .iter()
+            .flat_map(|u| u.named_by.iter().map(String::as_str))
+            .collect();
+        named.sort_unstable();
+        named.dedup();
+        let named = if named.is_empty() {
+            items.iter().map(String::as_str).collect()
+        } else {
+            named
+        };
+        let subject = format!("{ext} stays open: images not matched");
+        let default = "leave the issue open until its items land again with no difference";
+        let images: String = left.iter().map(|u| format!("- {}\n", u.url)).collect();
+        let body = format!(
+            "{ext} has settled, but these images have no landed item matched to them with no difference:\n\n{images}\nItems of the issue: {}\n",
+            named.join(", ")
+        );
+        if let Err(e) = d.mail.send_concierge_question(
+            "Landing gate <gate@spira>",
+            &subject,
+            default,
+            id,
+            body.as_bytes(),
+        ) {
+            return Gate::Failed(vec![format!(
+                "gh-closeout {id}: could not tell the Concierge ({e})"
+            )]);
+        }
+        run_state::said_write(&ctx.run, "asked", &key, &said);
+    }
+    log.push(format!(
+        "gh-closeout {id}: left {ext} open, {} image(s) not matched",
+        left.len()
+    ));
+    Gate::Held(log)
+}
+
 /// The other items on a bead's issue, as far as its settlement is concerned.
 enum Siblings {
     InFlight {
@@ -518,6 +736,8 @@ enum Siblings {
         pairing: Pairing,
     },
     Settled {
+        /// Every item of the issue: the bead and its siblings, not the intake request.
+        items: Vec<String>,
         /// Every landed commit on the issue, with the checkout holding it.
         commits: Vec<(String, PathBuf)>,
         /// A sibling landed, or settled with an outcome that closes an issue.
@@ -652,6 +872,7 @@ fn siblings_of(
         }
     } else {
         Siblings::Settled {
+            items: items.iter().map(|i| i.to_string()).collect(),
             commits,
             sibling_closes,
             shared: known
@@ -691,11 +912,28 @@ pub fn gh_issue_closeout(
     sha: &str,
     repo_path: &Path,
 ) -> Vec<String> {
+    closeout_step(d, ctx, id, sha, repo_path).0
+}
+
+/// Whether a closeout stopped short of closing because the issue's images are not all matched.
+#[derive(PartialEq, Eq)]
+enum Held {
+    No,
+    Images,
+}
+
+fn closeout_step(
+    d: &Deps,
+    ctx: &Ctx,
+    id: &str,
+    sha: &str,
+    repo_path: &Path,
+) -> (Vec<String>, Held) {
     let mut log = Vec::new();
     // A left-open bead has said its part: closing from here would skip the comment that names
     // every commit, which belongs to the landing that settles the last item.
     if run_state::mark_exists(&ctx.run, id) || run_state::left_open_exists(&ctx.run, id) {
-        return log;
+        return (log, Held::No);
     }
 
     let ext_ref =
@@ -703,28 +941,41 @@ pub fn gh_issue_closeout(
             .map(|v| text_of(&v, "external_ref"))
             .unwrap_or_default();
     if !ext_ref.starts_with("github:") {
-        return log;
+        return (log, Held::No);
     }
 
     let Some((gh_repo, issue_n)) = parse_gh_ref(&ext_ref) else {
         log.push(format!(
             "gh-closeout {id}: malformed external_ref {ext_ref} — skipping"
         ));
-        return log;
+        return (log, Held::No);
     };
 
     if d.gh.issue_state(&gh_repo, &issue_n) == "CLOSED" {
         run_state::mark_write(&ctx.run, id);
-        return log;
+        return (log, Held::No);
     }
 
     let siblings = match siblings_of(d, ctx, id, &ext_ref, Some((sha, repo_path))) {
         Ok(s) => s,
         Err(why) => {
             log.push(unreadable(id, &ext_ref, &why));
-            return log;
+            return (log, Held::No);
         }
     };
+    if let Siblings::Settled { items, .. } = &siblings {
+        match image_gate(d, ctx, id, &ext_ref, items) {
+            Gate::Clear => {}
+            Gate::Held(l) => {
+                log.extend(l);
+                return (log, Held::Images);
+            }
+            Gate::Failed(l) => {
+                log.extend(l);
+                return (log, Held::No);
+            }
+        }
+    }
     let (sha_short, own) = landed_comment(d, repo_path, &gh_repo, sha);
     if !run_state::reported_exists(&ctx.run, id) {
         let body = match &siblings {
@@ -735,14 +986,14 @@ pub fn gh_issue_closeout(
         };
         if !d.gh.issue_comment(&gh_repo, &issue_n, &body) {
             log.push(format!("gh-closeout {id}: could not comment on {ext_ref}"));
-            return log;
+            return (log, Held::No);
         }
         run_state::reported_write(&ctx.run, id);
     }
     if let Siblings::InFlight { landed, items, .. } = siblings {
         run_state::left_open_write(&ctx.run, id);
         log.push(format!("gh-closeout {id}: left {ext_ref} open at {sha_short} ({landed} of {items} items landed)"));
-        return log;
+        return (log, Held::No);
     }
     if d.gh.issue_close(&gh_repo, &issue_n) {
         run_state::mark_write(&ctx.run, id);
@@ -750,7 +1001,7 @@ pub fn gh_issue_closeout(
     } else {
         log.push(format!("gh-closeout {id}: could not close {ext_ref}"));
     }
-    log
+    (log, Held::No)
 }
 
 /// Asks the operator what to tell an issue whose bead ended with no landing, once: the ask's id
@@ -911,7 +1162,7 @@ mod tests {
                     state: state.into(),
                     sha: sha.into(),
                     reason: reason.into(),
-                    updated_at: 0,
+                    ..LcBead::default()
                 },
             );
             if matches!(state, "LANDED" | "SUPERSEDED" | "DROPPED")
@@ -1075,6 +1326,7 @@ mod tests {
     #[derive(Default)]
     struct FakeMail {
         sent: RefCell<Vec<String>>,
+        concierge: RefCell<Vec<(String, String)>>,
     }
 
     impl Mail for FakeMail {
@@ -1091,6 +1343,19 @@ mod tests {
         ) -> Result<String, String> {
             self.sent.borrow_mut().push(subject.to_string());
             Ok("sp-ask1".to_string())
+        }
+        fn send_concierge_question(
+            &self,
+            _: &str,
+            subject: &str,
+            _: &str,
+            _: &str,
+            body: &[u8],
+        ) -> Result<String, String> {
+            self.concierge
+                .borrow_mut()
+                .push((subject.to_string(), String::from_utf8_lossy(body).into()));
+            Ok("sp-ask2".to_string())
         }
     }
 
@@ -2096,5 +2361,167 @@ mod tests {
                 "superseded {superseded}"
             );
         }
+    }
+
+    const PICTURED: &str = "github:o/r#9";
+    const SHOT_A: &str = "https://example.test/a.png";
+    const SHOT_B: &str = "https://example.test/b.png";
+
+    /// An issue embedding `shots`, its Skuld request, and one landed item per entry of `items`,
+    /// each naming the shots it lists; no verdict is recorded on any.
+    fn pictured_world(shots: &[&str], items: &[(&str, &[&str])]) -> World {
+        let w = World::default();
+        w.bead("sp-req", PICTURED, "OPEN", "", "", "");
+        let issue: String = shots.iter().map(|s| format!("![shot]({s})\n")).collect();
+        w.describe("sp-req", &issue, None, &["scribe"]);
+        for (id, named) in items {
+            w.bead(id, PICTURED, "LANDED", "", &format!("{id}-merge"), "");
+            let desc: String = named.iter().map(|s| format!("match {s}\n")).collect();
+            w.describe(id, &desc, Some("sp-req"), &[]);
+            w.beads.borrow_mut().get_mut(*id).unwrap().tip = format!("{id}-tip");
+        }
+        w
+    }
+
+    impl World {
+        fn describe(&self, id: &str, desc: &str, drafted_by: Option<&str>, labels: &[&str]) {
+            let mut show = self.show.borrow_mut();
+            let row = show.get_mut(id).unwrap();
+            row["description"] = desc.into();
+            if let Some(r) = drafted_by {
+                row["metadata"] = serde_json::json!({ bead::DRAFTED_BY_KEY: r });
+            }
+            if !labels.is_empty() {
+                row["labels"] = serde_json::json!(labels);
+            }
+        }
+        fn record(&self, id: &str, matched: Matched) {
+            self.beads.borrow_mut().get_mut(id).unwrap().matched = matched;
+        }
+        fn passed(&self, id: &str) {
+            self.record(id, Matched::Passed(format!("{id}-tip")));
+        }
+    }
+
+    #[test_id(t5ja8ng)]
+    #[test]
+    fn an_issue_whose_image_has_no_match_stays_open_with_one_comment_and_one_ask() {
+        let tmp = testkit::TempDir::new("gh-intake-unmatched");
+        let w = pictured_world(&[SHOT_A], &[("sp-i", &[SHOT_A])]);
+        let (gh, mail) = (FakeGh::default(), FakeMail::default());
+        drain_over(&w, &gh, &mail, tmp.path());
+        assert!(gh.closes.borrow().is_empty());
+        {
+            let comments = gh.comments.borrow();
+            assert_eq!(comments.len(), 1, "{comments:?}");
+            assert!(comments[0].2.contains(SHOT_A), "{comments:?}");
+        }
+        {
+            let asks = mail.concierge.borrow();
+            assert_eq!(asks.len(), 1);
+            assert!(
+                asks[0].0.contains(PICTURED) && asks[0].1.contains("sp-i"),
+                "{asks:?}"
+            );
+        }
+        assert!(
+            w.rows.borrow().contains_key("sp-i"),
+            "the row stays pending"
+        );
+        drain_over(&w, &gh, &mail, tmp.path());
+        assert_eq!(gh.comments.borrow().len(), 1, "no second comment");
+        assert_eq!(mail.concierge.borrow().len(), 1, "no second ask");
+        assert!(gh.closes.borrow().is_empty());
+        assert_eq!(w.rows.borrow()["sp-i"].attempts, 0);
+        w.passed("sp-i");
+        drain_over(&w, &gh, &mail, tmp.path());
+        assert_eq!(gh.closes.borrow().len(), 1, "a later match closes it");
+        assert!(w.rows.borrow().is_empty());
+    }
+
+    #[test_id(tevj3il)]
+    #[test]
+    fn an_issue_whose_only_image_is_matched_closes_with_the_one_commit_comment() {
+        let tmp = testkit::TempDir::new("gh-intake-matched");
+        let w = pictured_world(&[SHOT_A], &[("sp-i", &[SHOT_A])]);
+        w.passed("sp-i");
+        let (gh, mail) = (FakeGh::default(), FakeMail::default());
+        drain_over(&w, &gh, &mail, tmp.path());
+        assert_eq!(gh.closes.borrow().len(), 1);
+        let comments = gh.comments.borrow();
+        assert_eq!(comments.len(), 1);
+        assert!(
+            comments[0].2.starts_with("Fixed in sp-i-me"),
+            "{comments:?}"
+        );
+        assert!(mail.concierge.borrow().is_empty());
+    }
+
+    #[test_id(teniucb)]
+    #[test]
+    fn two_items_each_naming_one_image_close_the_issue_once_both_are_matched() {
+        let tmp = testkit::TempDir::new("gh-intake-two-images");
+        let w = pictured_world(
+            &[SHOT_A, SHOT_B],
+            &[("sp-i", &[SHOT_A]), ("sp-j", &[SHOT_B])],
+        );
+        let (gh, mail) = (FakeGh::default(), FakeMail::default());
+        w.passed("sp-i");
+        drain_over(&w, &gh, &mail, tmp.path());
+        assert!(
+            gh.closes.borrow().is_empty(),
+            "the second image has no match"
+        );
+        assert!(gh
+            .comments
+            .borrow()
+            .iter()
+            .all(|c| c.2.contains(SHOT_B) && !c.2.contains(SHOT_A)));
+        w.passed("sp-j");
+        drain_over(&w, &gh, &mail, tmp.path());
+        assert_eq!(gh.closes.borrow().len(), 1);
+        assert!(w.rows.borrow().is_empty());
+    }
+
+    #[test_id(tud0tj8)]
+    #[test]
+    fn an_image_no_item_names_holds_the_issue_open_and_says_so() {
+        let tmp = testkit::TempDir::new("gh-intake-unnamed-image");
+        let w = pictured_world(&[SHOT_A, SHOT_B], &[("sp-i", &[SHOT_A])]);
+        w.passed("sp-i");
+        let (gh, mail) = (FakeGh::default(), FakeMail::default());
+        drain_over(&w, &gh, &mail, tmp.path());
+        assert!(gh.closes.borrow().is_empty());
+        let comments = gh.comments.borrow();
+        assert!(
+            comments[0]
+                .2
+                .contains(&format!("{SHOT_B}: no item names it")),
+            "{comments:?}"
+        );
+    }
+
+    #[test_id(t56qha4)]
+    #[test]
+    fn a_verdict_that_cannot_be_read_closes_nothing() {
+        let tmp = testkit::TempDir::new("gh-intake-verdict-unreadable");
+        let w = pictured_world(&[SHOT_A], &[("sp-i", &[SHOT_A])]);
+        w.record("sp-i", Matched::Unreadable("not a tip".into()));
+        let (gh, mail) = (FakeGh::default(), FakeMail::default());
+        drain_over(&w, &gh, &mail, tmp.path());
+        assert!(gh.closes.borrow().is_empty() && gh.comments.borrow().is_empty());
+        assert!(mail.concierge.borrow().is_empty());
+        assert_eq!(w.rows.borrow()["sp-i"].attempts, 1);
+    }
+
+    #[test_id(t3unecf)]
+    #[test]
+    fn a_verdict_recorded_for_another_tip_does_not_count() {
+        let tmp = testkit::TempDir::new("gh-intake-verdict-stale");
+        let w = pictured_world(&[SHOT_A], &[("sp-i", &[SHOT_A])]);
+        w.record("sp-i", Matched::Passed("an-older-tip".into()));
+        let (gh, mail) = (FakeGh::default(), FakeMail::default());
+        drain_over(&w, &gh, &mail, tmp.path());
+        assert!(gh.closes.borrow().is_empty());
     }
 }

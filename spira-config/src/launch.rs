@@ -101,6 +101,28 @@ fn policy_in(doc: &SpiraToml, persona: &str, p: &PersonaSection) -> Result<Optio
     }))
 }
 
+/// Whether `persona` runs on at least one registered executor: a profile its `launch_policy`
+/// weights above 0, else its own `executor`. An executor or profile the document does not
+/// register counts as none.
+pub fn runs_on_registered(doc: &SpiraToml, persona: &str) -> bool {
+    let Some(p) = doc.persona.get(persona) else {
+        return false;
+    };
+    let registered =
+        |executor: &str| executor != LOCAL_EXECUTOR && doc.executor.contains_key(executor);
+    if p.launch_policy.is_empty() {
+        return p.executor.as_deref().is_some_and(registered);
+    }
+    p.launch_policy.iter().any(|(name, w)| {
+        *w > 0
+            && doc
+                .launch_profile
+                .get(name)
+                .and_then(|s| s.executor.as_deref())
+                .is_some_and(registered)
+    })
+}
+
 /// `[launch_profile.<name>]` as a [`Profile`], its executor `local` or registered.
 pub fn profile_of(
     doc: &SpiraToml,
@@ -186,4 +208,45 @@ pub(crate) fn require_policies_resolve(root: &toml::Value) -> Result<(), String>
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn doc(personas: &str) -> SpiraToml {
+        let text = format!(
+            "[executor.remote]\ncommand = [\"/adapter\"]\n\n\
+             [launch_profile.near]\nagent = \"a\"\n\n\
+             [launch_profile.far]\nexecutor = \"remote\"\nagent = \"b\"\n\n\
+             [launch_profile.ghost]\nexecutor = \"nowhere\"\nagent = \"c\"\n\n{personas}"
+        );
+        toml::from_str(&text).unwrap()
+    }
+
+    #[test_id(tr9rg01)]
+    #[test]
+    fn only_a_registered_executor_counts_and_an_unregistered_one_or_a_missing_profile_never_does() {
+        let d = doc("[persona.reg]\nexecutor = \"remote\"\n\
+             [persona.loc]\nexecutor = \"local\"\n\
+             [persona.unreg]\nexecutor = \"nowhere\"\n\
+             [persona.mixed]\nlaunch_policy = { near = 1, far = 1 }\n\
+             [persona.zero]\nlaunch_policy = { near = 1, far = 0 }\n\
+             [persona.ghost]\nlaunch_policy = { near = 1, ghost = 1 }\n\
+             [persona.undeclared]\nlaunch_policy = { near = 1, nope = 1 }\n\
+             [persona.plain]\nmodel = \"m\"\n");
+        let got = |p: &str| runs_on_registered(&d, p);
+        assert!(got("reg") && got("mixed"));
+        for p in [
+            "loc",
+            "unreg",
+            "zero",
+            "ghost",
+            "undeclared",
+            "plain",
+            "absent",
+        ] {
+            assert!(!got(p), "{p}");
+        }
+    }
 }
