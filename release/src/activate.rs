@@ -567,10 +567,9 @@ fn switch(
     require_ready: bool,
     live: &Live<'_>,
     intent: &Intent,
-    judged: &Judged,
-    txn: Option<&Txn>,
+    back: &ConfigBack,
 ) -> Result<Switched, String> {
-    let back = ConfigBack { txn, judged };
+    let judged = back.judged;
     let cfg = ctx.cfg;
     let rel = verify::release_dir(cfg, sha)?;
     let instance = cfg.instance();
@@ -725,7 +724,7 @@ fn switch(
                 prev.as_deref(),
                 Some(snap),
                 None,
-                &back,
+                back,
             );
             return Err(format!("{e}; rolled back{undo}"));
         }
@@ -739,7 +738,7 @@ fn switch(
             prev.as_deref(),
             snap.as_ref(),
             None,
-            &back,
+            back,
         );
         return Err(format!("daemon-reload failed: {e}; rolled back{undo}"));
     }
@@ -759,7 +758,7 @@ fn switch(
                     prev.as_deref(),
                     snap.as_ref(),
                     None,
-                    &back,
+                    back,
                 );
                 return Err(format!("{e}; nothing was restarted; rolled back{undo}"));
             }
@@ -781,7 +780,7 @@ fn switch(
                     prev.as_deref(),
                     Some(snap),
                     None,
-                    &back,
+                    back,
                 );
                 return Err(format!("{e}; nothing was restarted; rolled back{undo}"));
             }
@@ -801,7 +800,7 @@ fn switch(
                 prev.as_deref(),
                 snap.as_ref(),
                 None,
-                &back,
+                back,
             );
             let shipped = if added.is_empty() {
                 String::new()
@@ -850,7 +849,7 @@ fn switch(
                     prev.as_deref(),
                     snap.as_ref(),
                     None,
-                    &back,
+                    back,
                 );
                 return Err(format!(
                     "cannot read the state of {unit}: {e}; rolled back{undo}"
@@ -886,7 +885,7 @@ fn switch(
                     prev.as_deref(),
                     snap.as_ref(),
                     None,
-                    &back,
+                    back,
                 );
                 return Err(format!("cannot record that {sha} waits on its units, so the reconciler would restart them: {e}; nothing was restarted; rolled back{undo}"));
             }
@@ -1034,7 +1033,7 @@ fn switch(
                 watch: &mut watch,
                 waited_on: &waited_on,
             }),
-            &back,
+            back,
         );
         *judged.why.borrow_mut() = one_line(&failed.join("; "));
         let config_failure = judged.config_failure.borrow().clone();
@@ -1687,6 +1686,7 @@ fn unsettled(s: &Settled) -> Option<String> {
 
 /// Put everything back: the tool env, unit files, the broker config, `current`, daemon-reload, and restart what was
 /// restarted so it runs the old release again. Returns "" or the problems undoing hit.
+#[allow(clippy::too_many_arguments)] // each is one thing the undo puts back
 fn undo(
     ctx: &Ctx,
     env: Option<&spira_env::Built>,
@@ -1964,19 +1964,11 @@ fn switch_with_config(
     if let Some(t) = txn {
         t.apply_pre()?;
     }
-    let out = match switch(
-        ctx,
-        sha,
-        install_new,
-        require_ready,
-        live,
-        &intent,
-        judged,
-        txn,
-    ) {
+    let back = ConfigBack { txn, judged };
+    let out = match switch(ctx, sha, install_new, require_ready, live, &intent, &back) {
         Ok(o) => o,
         Err(e) => {
-            let late = ConfigBack { txn, judged }.restore();
+            let late = back.restore();
             return Err(format!("{e}{late}"));
         }
     };
