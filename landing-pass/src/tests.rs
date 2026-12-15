@@ -7485,3 +7485,37 @@ fn a_matched_tip_is_not_rebased_when_its_base_has_moved_unless_it_conflicts() {
     h.run();
     assert_eq!(h.lib.count("rebase spira/sp-a"), 1);
 }
+
+#[test_id(t3ucjur)]
+#[test]
+fn a_matched_tip_left_behind_is_not_rebased_when_another_branch_lands() {
+    let h = H::new(LandMode::Push);
+    h.git.tree.set(true);
+    // Both are judged; only the second lands.
+    for (i, id) in ["sp-a", "sp-d"].iter().enumerate() {
+        let mut b = h.bead(id, "closed", &[]);
+        b.priority = i as i64;
+        h.beads.rows.borrow_mut().insert(id.to_string(), b);
+        h.git.add(&format!("spira/{id}"), &format!("t{i}"));
+    }
+    h.beads
+        .rows
+        .borrow_mut()
+        .get_mut("sp-a")
+        .unwrap()
+        .issue_match = Some(lifecycle::bead::IssueMatch {
+        passed: Some("t0".into()),
+    });
+    let nv = "gate: VERDICT=NO_VERDICT reason=lock branch=b repo=spira suite=-\n";
+    h.tools
+        .gates
+        .borrow_mut()
+        .insert("spira/sp-a".into(), (75, nv.into()));
+    h.run();
+    assert!(
+        h.mailbox().contains("landed spira/sp-d\n"),
+        "{}",
+        h.mailbox()
+    );
+    assert_eq!(h.lib.count("rebase spira/sp-a "), 0);
+}

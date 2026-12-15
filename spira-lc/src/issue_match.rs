@@ -174,12 +174,15 @@ pub(crate) fn done_refusal(world: &dyn World, pass: &str) -> Option<(i32, String
     };
     match world.metadata(pass, VERDICT_KEY) {
         Ok(Some(v)) if v.ends_with(&t.tip) => None,
-        Ok(_) => waiting(world, &t).ok().map(|_| {
-            (
+        Ok(_) => match waiting(world, &t) {
+            Ok(_) => Some((
                 REFUSED,
                 format!("refused: work done: no verdict is recorded for {} at {}; record one with `work issue-match none|differences <n>|cannot-check`", t.item, t.tip),
-            )
-        }),
+            )),
+            // A moot pass owes nothing; a row that cannot be read is not known to be moot.
+            Err((REFUSED, _)) => None,
+            Err(unread) => Some(unread),
+        },
         Err(e) => Some(cannot(e)),
     }
 }

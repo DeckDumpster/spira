@@ -18,6 +18,7 @@ struct Fake {
     asks: Vec<(String, String)>,
     run: testkit::TempDir,
     unreadable: bool,
+    rows_unreadable: bool,
 }
 
 impl Fake {
@@ -33,6 +34,7 @@ impl Fake {
             asks: Vec::new(),
             run: testkit::TempDir::new("issue-match"),
             unreadable: false,
+            rows_unreadable: false,
         };
         f.bodies.insert(ITEM.into(), format!("The page.\n{body}"));
         let mut row = LifecycleRow::filed(ITEM);
@@ -85,6 +87,9 @@ impl World for Fake {
         })
     }
     fn row(&self, id: &str) -> Result<LifecycleRow, String> {
+        if self.rows_unreadable {
+            return Err("the control store did not answer".into());
+        }
         Ok(self.rows[id].clone())
     }
     fn repo(&self, _: &str) -> Result<String, String> {
@@ -383,4 +388,12 @@ fn a_webp_is_named_by_its_format_and_an_svg_is_said_to_be_unviewable() {
     );
     std::fs::write(&file, b"<?xml version=\"1.0\"?><svg width=\"9\"/>").unwrap();
     assert!(describe(&file).contains("cannot-check"));
+}
+
+#[test_id(t8t52wm)]
+#[test]
+fn a_pass_whose_row_cannot_be_read_may_not_finish() {
+    let mut f = Fake::submitted(&[ONE]);
+    f.rows_unreadable = true;
+    assert_eq!(done_refusal(&f, PASS).unwrap().0, CANNOT_TELL);
 }
