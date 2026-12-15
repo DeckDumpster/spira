@@ -700,9 +700,11 @@ mod check_containers {
     impl Pass {
         /// The check's container, once the daemon reports it starting. It is known by the ID
         /// the pass records for it, so it need not still exist when the report is read. A start
-        /// reported before its record is read is kept and looked for again. No clock bounds the
-        /// wait: the pass ending is reported, and the test target's own deadline bounds the rest.
+        /// reported before its record is read is kept and looked for again. The cap only bounds
+        /// a pass that neither starts its check nor ends; two waits of it stay inside the 360 s
+        /// the runner gives a test.
         fn started(&self, home: &Home) -> String {
+            let waiting = std::time::Instant::now();
             let mut unrecorded: Vec<String> = Vec::new();
             loop {
                 let recorded = recorded_containers(&home.dir);
@@ -720,7 +722,8 @@ mod check_containers {
                     Ok(Said::Ended(said)) => {
                         home.never_started(&format!("the pass ended: {}", last_line(&said)))
                     }
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                        if waiting.elapsed() < std::time::Duration::from_secs(100) => {}
                     Err(e) => home.never_started(&format!("no start reported: {e}")),
                 }
             }
