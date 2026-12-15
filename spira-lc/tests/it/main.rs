@@ -13,6 +13,7 @@ mod follow_up_pass;
 mod hold;
 mod issue_match;
 mod issue_sourced;
+mod lapsed_claim;
 mod lc_backup_drill;
 mod long_body;
 mod retire_ops;
