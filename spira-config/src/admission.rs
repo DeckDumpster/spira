@@ -317,12 +317,7 @@ impl RealProcs {
     }
 }
 
-fn stat_fields(pid: u32) -> Option<Vec<String>> {
-    let s = fs::read_to_string(format!("{}/{pid}/stat", system_paths::PROC)).ok()?;
-    // comm may contain spaces and parens: the fields after it start past the LAST ')'.
-    let rest = &s[s.rfind(')')? + 1..];
-    Some(rest.split_whitespace().map(str::to_string).collect())
-}
+use spira_provider_sdk::compile_clock::process_stat_fields as stat_fields;
 
 impl Procs for RealProcs {
     fn start_of(&self, pid: u32) -> Option<u64> {

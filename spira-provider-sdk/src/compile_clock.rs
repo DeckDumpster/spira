@@ -37,11 +37,17 @@ pub fn mark(dir: &Path, pid: u32, start: u64) -> std::io::Result<Compiling> {
 /// The start time of process `pid` in clock ticks since boot (field 22 of `/proc/<pid>/stat`);
 /// `None` when it does not exist.
 pub fn process_start(pid: u32) -> Option<u64> {
+    // stat_fields()[0] is field 3 (state); starttime is field 22, so [19].
+    process_stat_fields(pid)?.get(19)?.parse().ok()
+}
+
+/// The fields of `/proc/<pid>/stat` after the command name, from field 3 (the state); `None`
+/// when the process does not exist.
+pub fn process_stat_fields(pid: u32) -> Option<Vec<String>> {
     let s = std::fs::read_to_string(format!("{}/{pid}/stat", crate::paths::PROC)).ok()?;
     // comm may contain spaces and parens: the fields after it start past the LAST ')'.
     let rest = &s[s.rfind(')')? + 1..];
-    // rest[0] is field 3 (state); starttime is field 22, so rest[19].
-    rest.split_whitespace().nth(19)?.parse().ok()
+    Some(rest.split_whitespace().map(str::to_string).collect())
 }
 
 /// Whether a marked compile in `dir` still runs: any marker whose process is running now.

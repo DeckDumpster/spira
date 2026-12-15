@@ -488,6 +488,14 @@ mod tests {
             .status()
             .unwrap();
         assert_eq!(started() - before, 1);
+        let spec = ProcSpec {
+            prog: "true".into(),
+            args: vec![],
+            stdin: vec![],
+            deadline: Duration::from_secs(30),
+        };
+        SysProc.run(&spec).unwrap();
+        assert_eq!(started() - before, 2);
         assert_eq!(spira_provider_sdk::tally::started(), started());
     }
 

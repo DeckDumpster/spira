@@ -1059,12 +1059,11 @@ fn names_absent_from<'a>(names: &[&'a str], env: &serde_json::Value) -> Vec<&'a 
         .collect()
 }
 
-#[test_id(tr2h8vz)]
-#[test]
-fn every_environment_name_the_sdk_publishes_is_in_the_request_env_of_a_session_with_a_deadline() {
+/// The `env` of the request a registered executor is given for a session with `timeout`.
+fn request_env(timeout: Option<u64>) -> serde_json::Value {
     use spira_provider_sdk::env_names;
     let rig = Rig::new();
-    let mut spec = rig.spec("work", Some(600));
+    let mut spec = rig.spec("work", timeout);
     let door = rig.run.join(format!("{ITEM}.door.sock"));
     let mut dwarfs_own: BTreeMap<String, String> = env_names::ALL
         .iter()
@@ -1087,15 +1086,29 @@ fn every_environment_name_the_sdk_publishes_is_in_the_request_env_of_a_session_w
     let request: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(request_path(&rig.run, ITEM)).unwrap())
             .unwrap();
-    let env = &request["env"];
-    assert_eq!(names_absent_from(env_names::ALL, env), Vec::<&str>::new());
+    request["env"].clone()
+}
+
+#[test_id(tr2h8vz)]
+#[test]
+fn every_environment_name_the_sdk_publishes_is_in_the_request_env_of_a_session_with_a_deadline() {
+    use spira_provider_sdk::env_names;
+    let env = request_env(Some(600));
+    assert_eq!(names_absent_from(env_names::ALL, &env), Vec::<&str>::new());
     assert_eq!(
-        names_absent_from(&[env_names::COMPILE_MARKS], env),
-        Vec::<&str>::new()
-    );
-    assert_eq!(
-        names_absent_from(&["DWARF_ATTEMPT"], env),
+        names_absent_from(&["DWARF_ATTEMPT"], &env),
         vec!["DWARF_ATTEMPT"],
         "the check must be able to find a name that is not there"
+    );
+}
+
+#[test_id(t4ia5pr)]
+#[test]
+fn the_compile_marks_name_is_in_the_request_env_only_when_the_session_has_a_deadline() {
+    use spira_provider_sdk::env_names;
+    let without = request_env(None);
+    assert_eq!(
+        names_absent_from(&[env_names::COMPILE_MARKS], &without),
+        vec![env_names::COMPILE_MARKS]
     );
 }
