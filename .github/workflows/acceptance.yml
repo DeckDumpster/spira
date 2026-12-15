@@ -1,17 +1,19 @@
-# acceptance.yml — run `release smoke` against a release tag's own tarball on a genuinely
-# clean machine, record PASS/FAIL in refs/notes/acceptance on the tag, publish the draft
-# release on PASS and retract it otherwise.
+# acceptance.yml — run `release smoke` against a release tarball on a genuinely clean
+# machine, and say whether it passed. It makes no tag, release or draft and deletes none.
 #
-# The candidate's own bin/release is taken out of the draft release's tarball and runs the
-# smoke against that tarball: the command `release smoke-local` runs locally. Nothing is
-# compiled on the machine under test. Every FAIL line of the smoke is an ::error::
-# annotation on the failed job.
+# TWO WAYS IN
+#   workflow_call: gate.yml's cut passes the candidate tarball it built (an artifact of
+#     the same run). The candidate has no tag and no release yet; gate.yml's publish job
+#     makes both from this very file when this passes. The verdict is in the run: the
+#     summary, the annotations and the forensics artifact.
+#   workflow_dispatch: a manual run against the tarball of an existing release's tag. The
+#     verdict is recorded in refs/notes/acceptance on that tag; the release and the tag are
+#     left as they are, whatever the verdict.
 #
-# TRIGGERS
-#   push to spira-release-* / spira-<x>.<y>.<n> tags: fired by gate.yml's cut job, which
-#     pushes the tag using a GitHub App installation token so the anti-recursion rule does
-#     not apply.
-#   workflow_dispatch: for manual runs outside the release pipeline.
+# The candidate's own bin/release is taken out of the tarball and runs the smoke against
+# that tarball: the command `release smoke-local` runs locally. Nothing is compiled on the
+# machine under test. Every FAIL line of the smoke is an ::error:: annotation on the failed
+# job.
 #
 # The note's first line is PASS or FAIL (cockpit reads it); the second is
 # `<rfc3339> <tag>  <n> passed, <m> failed`.
@@ -23,10 +25,27 @@
 name: Acceptance
 
 on:
-  push:
-    tags:
-      - 'spira-release-*'
-      - 'spira-[0-9]*.[0-9]*.[0-9]*'
+  workflow_call:
+    inputs:
+      version:
+        description: Candidate release version whose tarball is tested
+        required: true
+        type: string
+      sha:
+        description: The commit the tarball was built from
+        required: true
+        type: string
+      artifact:
+        description: The artifact holding the tarball
+        required: true
+        type: string
+    outputs:
+      verdict:
+        description: PASS or FAIL
+        value: ${{ jobs.acceptance.outputs.verdict }}
+      counts:
+        description: The smoke's `<n> passed, <m> failed` line
+        value: ${{ jobs.acceptance.outputs.counts }}
   workflow_dispatch:
     inputs:
       tag:
@@ -34,7 +53,7 @@ on:
         required: true
 
 concurrency:
-  group: acceptance-${{ inputs.tag || github.ref_name }}
+  group: acceptance-${{ inputs.version || inputs.tag }}
   cancel-in-progress: false
 
 permissions:
@@ -44,68 +63,15 @@ jobs:
   # The release run's own statement for the Concierge's release-run event (forge-wakes.md):
   # a typed notice, stated first so a run that fails or is cancelled early still carries it.
   announce:
+    if: inputs.tag != ''
     runs-on: ubuntu-latest
     steps:
-      - run: printf '::notice title=spira-release::{"kind":"acceptance","version":"%s"}\n' "${{ inputs.tag || github.ref_name }}"
-
-  # ---------------------------------------------------------------------------
-  # Refuse to spend a machine re-running acceptance against a tag whose release
-  # has already been published. Correcting a tag by hand (moving it to the
-  # right commit) re-fires the push trigger below against that release; without
-  # this a later failure would reach the retract step for a release every later
-  # acceptance run depends on (sp-j7t1e). workflow_dispatch is a deliberate
-  # manual re-run and is never skipped.
-  # ---------------------------------------------------------------------------
-  guard:
-    runs-on: ubuntu-latest
-    if: github.event_name == 'push'
-    outputs:
-      already-published: ${{ steps.check.outputs.already-published }}
-      reason: ${{ steps.check.outputs.reason }}
-    permissions:
-      contents: read
-    steps:
-      - name: Check whether this tag's release is already published
-        id: check
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -uo pipefail
-          _tag="${{ github.ref_name }}"
-          _earlier="$(gh run list --workflow acceptance.yml --repo "$GITHUB_REPOSITORY" --event push \
-            --branch "$_tag" --json databaseId \
-            --jq "[.[] | select(.databaseId < ${{ github.run_id }})] | length" 2>/dev/null || echo 0)"
-          if [ "${_earlier:-0}" -gt 0 ]; then
-            printf 'guard: an earlier acceptance run exists for %s — one run per tag, skipping\n' "$_tag"
-            printf 'already-published=true\nreason=earlier-run\n' >> "$GITHUB_OUTPUT"
-            printf '::notice title=spira-release::{"idle":"an earlier acceptance run exists for this tag"}\n'
-            exit 0
-          fi
-          _draft="$(gh release view "$_tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || echo true)"
-          if [ "$_draft" = "false" ]; then
-            printf 'guard: %s is already published — skipping acceptance re-run\n' "$_tag"
-            printf 'already-published=true\n' >> "$GITHUB_OUTPUT"
-            printf '::notice title=spira-release::{"idle":"the release is already published"}\n'
-          else
-            printf 'already-published=false\n' >> "$GITHUB_OUTPUT"
-          fi
-
-  # A guard skip for an earlier run is not a pass: nothing was tested.
-  skipped:
-    needs: guard
-    if: needs.guard.outputs.reason == 'earlier-run'
-    runs-on: ubuntu-latest
-    steps:
-      - run: |
-          echo "::error::acceptance did not run for ${{ github.ref_name }}: an earlier run exists for this tag"
-          exit 1
+      - run: printf '::notice title=spira-release::{"kind":"acceptance","version":"%s"}\n' "${{ inputs.tag }}"
 
   # ---------------------------------------------------------------------------
   # Create the machine the acceptance run will use.
   # ---------------------------------------------------------------------------
   provision:
-    needs: guard
-    if: always() && needs.guard.outputs.already-published != 'true'
     runs-on: ubuntu-latest
     outputs:
       vmid:  ${{ steps.vm.outputs.vmid }}
@@ -151,26 +117,27 @@ jobs:
   # The acceptance run itself, on the provisioned machine.
   # ---------------------------------------------------------------------------
   acceptance:
-    needs: [provision, guard]
+    needs: provision
     # needs.provision.result == 'success' is load-bearing, not decorative:
     # always() alone (the pre-sp-5a30t condition) queues this job on
     # runs-on's runner label even when provision FAILED, and no runner will
     # ever register under a label provision never finished minting. The job
     # then sits queued until someone cancels it or GitHub's 24h limit expires
-    # it (sp-5a30t). !cancelled() keeps it running when guard was skipped
-    # (workflow_dispatch) without readmitting a failed provision the way
-    # always() did.
-    if: ${{ !cancelled() && needs.provision.result == 'success' && needs.guard.outputs.already-published != 'true' }}
+    # it (sp-5a30t). !cancelled() without always() never readmits a failed provision.
+    if: ${{ !cancelled() && needs.provision.result == 'success' }}
     runs-on: [self-hosted, "${{ needs.provision.outputs.label }}"]
     # The asset wait (up to 10 min), machine preparation and the smoke's 900 s budget.
     timeout-minutes: 45
     permissions:
       contents: write
+    outputs:
+      verdict: ${{ steps.verdict.outputs.verdict }}
+      counts: ${{ steps.verdict.outputs.counts }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.ref_name }}
+          ref: ${{ inputs.sha || inputs.tag }}
           fetch-depth: 0
           fetch-tags: true
 
@@ -229,30 +196,39 @@ jobs:
           _env="$(nix --extra-experimental-features 'nix-command flakes' build "path:$PWD#spira-env" --no-link --print-out-paths)"
           sudo install -m 0755 "$_env/bin/dolt" /usr/local/bin/dolt
 
+      - name: Fetch the candidate tarball
+        if: inputs.artifact != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}
+          path: ${{ runner.temp }}/candidate-download
+
       - name: Stage the candidate's release binary
-        # `release smoke` is the candidate's own bin/release, taken from the tarball
-        # release.yml attached to the draft. The upload can trail the tag push (sp-5olmi),
-        # so wait for the asset, bounded, as the smoke does; no asset fails the job,
-        # which retracts the draft exactly as a failed smoke would.
+        # `release smoke` is the candidate's own bin/release, taken from the tarball under
+        # test: the run's artifact for a cut, the release's asset for a manual run. A manual
+        # run waits, bounded, for the asset as the smoke does.
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -uo pipefail
-          _tag="${{ inputs.tag || github.ref_name }}"
-          _dl="$(mktemp -d)"
-          for _i in $(seq 40); do
-            gh release view "$_tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' \
-              2>/dev/null | grep -q '\.tar\.gz$' && break
-            sleep 15
-          done
-          gh release download "$_tag" --repo "$GITHUB_REPOSITORY" --pattern 'spira-*.tar.gz' --dir "$_dl" || {
-            printf 'acceptance: no spira-*.tar.gz asset on %s — release.yml upload never appeared\n' "$_tag" >&2
-            exit 1
-          }
+          _dl="${{ runner.temp }}/candidate-download"
+          if [ -z "${{ inputs.artifact }}" ]; then
+            _tag="${{ inputs.tag }}"
+            mkdir -p "$_dl"
+            for _i in $(seq 40); do
+              gh release view "$_tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' \
+                2>/dev/null | grep -q '\.tar\.gz$' && break
+              sleep 15
+            done
+            gh release download "$_tag" --repo "$GITHUB_REPOSITORY" --pattern 'spira-*.tar.gz' --dir "$_dl" || {
+              printf 'acceptance: no spira-*.tar.gz asset on %s\n' "$_tag" >&2
+              exit 1
+            }
+          fi
           mkdir -p "$HOME/.local/bin" "$HOME/candidate"
           cp "$_dl"/spira-*.tar.gz "$HOME/candidate/"
           tar -xzOf "$_dl"/spira-*.tar.gz --wildcards '*/bin/release' > "$HOME/.local/bin/release" || {
-            printf 'acceptance: %s tarball carries no bin/release\n' "$_tag" >&2
+            printf 'acceptance: the tarball carries no bin/release\n' >&2
             exit 1
           }
           chmod +x "$HOME/.local/bin/release"
@@ -279,18 +255,27 @@ jobs:
           [ -f "$HOME/acceptance-smoke.log" ] || exit 0
           "$HOME/.local/bin/release" smoke-annotate "$HOME/acceptance-smoke.log"
 
-      - name: Record the verdict in refs/notes/acceptance
+      - name: Report the verdict
+        id: verdict
         if: always()
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -uo pipefail
-          _tag="${{ inputs.tag || github.ref_name }}"
+          _what="${{ inputs.version || inputs.tag }}"
           _log="$HOME/acceptance-smoke.log"
           _counts="$(grep -E '^[0-9]+ passed, [0-9]+ failed$' "$_log" 2>/dev/null | tail -1)"
           if [ "$(sed -n 's/^verdict: //p' "$_log" 2>/dev/null | tail -1)" = PASS ]; then _v=PASS; else _v=FAIL; fi
           [ -n "$_counts" ] || _counts="no verdict reached"
-          _note="$(printf '%s\n%s %s  %s' "$_v" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$_tag" "$_counts")"
+          printf 'verdict=%s\ncounts=%s\n' "$_v" "$_counts" >> "$GITHUB_OUTPUT"
+          printf '## Acceptance: %s\n\n```\n%s\n%s %s  %s\n```\n' "$_what" "$_v" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$_what" "$_counts" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Record the verdict in refs/notes/acceptance
+        # A manual run names an existing release's tag, which carries the note. A cut has no
+        # tag yet: its publish job records a PASS on the tag it then makes.
+        if: always() && inputs.tag != ''
+        run: |
+          set -uo pipefail
+          _tag="${{ inputs.tag }}"
+          _note="$(printf '%s\n%s %s  %s' "${{ steps.verdict.outputs.verdict }}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$_tag" "${{ steps.verdict.outputs.counts }}")"
           git config user.email "acceptance@spira.local"
           git config user.name "Spira Acceptance"
           git fetch origin '+refs/notes/acceptance:refs/notes/acceptance' 2>/dev/null || true
@@ -301,94 +286,25 @@ jobs:
             git fetch origin '+refs/notes/acceptance:refs/notes/acceptance' 2>/dev/null || true
             git notes --ref=acceptance add -f -m "$_note" "refs/tags/$_tag"
           done
-          {
-            printf '## Acceptance: %s\n\n```\n%s\n```\n' "$_tag" "$_note"
-            [ "$_pushed" -eq 1 ] && printf 'pushed refs/notes/acceptance\n'
-          } >> "$GITHUB_STEP_SUMMARY"
           [ "$_pushed" -eq 1 ]
 
       - name: Upload forensics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: acceptance-forensics-${{ inputs.tag || github.ref_name }}
+          name: acceptance-forensics-${{ inputs.version || inputs.tag }}
           path: ~/acceptance-forensics
           if-no-files-found: warn
 
-      - name: Verify the tag is bound to the tested commit
-        # Refuse to publish when the remote tag has drifted from the commit the
-        # tested tarball's MANIFEST records. Without this, undrafting a release
-        # whose tag never reached the remote lets GitHub mint the tag at whatever
-        # main's head is at that moment, disagreeing with what was tested
-        # (sp-j7t1e). Reads the MANIFEST fresh from the release asset rather than
-        # from local install state, which phases B/C/D repoint to other releases.
-        if: success()
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -uo pipefail
-          _tag="${{ inputs.tag || github.ref_name }}"
-          _tag_commit="$(git rev-parse "${_tag}^{commit}" 2>/dev/null)" || {
-            printf 'acceptance: refusing to publish %s — tag does not resolve to a commit\n' "$_tag" >&2
-            exit 1
-          }
-          _dl="$(mktemp -d)"
-          gh release download "$_tag" --repo "$GITHUB_REPOSITORY" --pattern '*.tar.gz' --dir "$_dl" || {
-            printf 'acceptance: refusing to publish %s — could not download release asset to verify MANIFEST\n' "$_tag" >&2
-            exit 1
-          }
-          _manifest_commit="$(tar -xzOf "$_dl"/*.tar.gz --wildcards '*/MANIFEST' 2>/dev/null | sed -n 's/^commit //p')"
-          [ -n "$_manifest_commit" ] || {
-            printf 'acceptance: refusing to publish %s — no commit line in release asset MANIFEST\n' "$_tag" >&2
-            exit 1
-          }
-          [ "$_manifest_commit" = "$_tag_commit" ] || {
-            printf 'acceptance: refusing to publish %s — tag resolves to %s but MANIFEST records %s\n' \
-              "$_tag" "$_tag_commit" "$_manifest_commit" >&2
-            exit 1
-          }
-          printf 'acceptance: verified tag %s matches MANIFEST commit %s\n' "$_tag" "$_manifest_commit"
-
-      - name: Publish release on PASS
-        # The release was created as a draft by release.yml so acceptance could test the
-        # exact artifact. Undraft it now that acceptance passed.
-        if: success()
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          _tag="${{ inputs.tag || github.ref_name }}"
-          gh release edit "$_tag" --draft=false --repo "$GITHUB_REPOSITORY"
-          printf 'acceptance: published %s\n' "$_tag"
-          printf '::notice title=spira-release::{"done":"passed and published"}\n'
-
   # ---------------------------------------------------------------------------
-  # Retract the draft of a cut that did not publish. A job of its own, not a step of
-  # acceptance: when provision fails acceptance is skipped and a step in it never runs.
-  # release-retract.sh refuses a published release.
-  # ---------------------------------------------------------------------------
-  retract:
-    needs: [guard, acceptance]
-    if: ${{ always() && needs.guard.outputs.already-published != 'true' && needs.acceptance.result != 'success' }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-      - name: Retract release and tag
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: bash spira/release-retract.sh "${{ inputs.tag || github.ref_name }}" --repo "$GITHUB_REPOSITORY"
-
-  # ---------------------------------------------------------------------------
-  # Destroy the machine. Runs even when provision or acceptance fail — but not
-  # when the guard skipped them, since no machine was ever provisioned.
+  # Destroy the machine. Runs even when provision or acceptance fail.
   #
   # CANCEL BY THE PLAIN ENDPOINT ONLY. See gate.yml's teardown job: a
   # force-cancel skips this job's `if: always()` entirely and leaks the VM.
   # ---------------------------------------------------------------------------
   teardown:
-    needs: [provision, acceptance, guard]
-    if: always() && needs.guard.outputs.already-published != 'true'
+    needs: [provision, acceptance]
+    if: always()
     runs-on: ubuntu-latest
     permissions:
       contents: read

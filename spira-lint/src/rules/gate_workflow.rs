@@ -227,6 +227,274 @@ pub fn provisioned_jobs(text: &str) -> Vec<String> {
     out
 }
 
+/// The text without its comment lines: a comment naming a command provides nothing.
+fn code_of(text: &str) -> String {
+    join(
+        &text
+            .lines()
+            .filter(|l| !l.trim_start().starts_with('#'))
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// The jobs of a workflow, as (name, code of its block).
+fn jobs_of(text: &str) -> Vec<(String, String)> {
+    let ls: Vec<&str> = text.lines().collect();
+    let Some(start) = ls.iter().position(|l| *l == "jobs:") else {
+        return Vec::new();
+    };
+    let mut out: Vec<(String, Vec<&str>)> = Vec::new();
+    for l in &ls[start + 1..] {
+        if is_key2(l) {
+            out.push((l.trim().trim_end_matches(':').to_string(), Vec::new()));
+        } else if let Some(cur) = out.last_mut() {
+            cur.1.push(l);
+        }
+    }
+    out.into_iter()
+        .map(|(n, b)| (n, code_of(&join(&b))))
+        .collect()
+}
+
+/// The jobs a job names in `needs:` (a name or a flow list).
+fn needs_of(body: &str) -> Vec<String> {
+    body.lines()
+        .find_map(|l| l.strip_prefix("    needs:"))
+        .map(|r| {
+            r.trim()
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .split(',')
+                .map(|n| n.trim().to_string())
+                .filter(|n| !n.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Whether `job` is `target` or needs it, directly or through other jobs.
+fn needs_through(jobs: &[(String, String)], job: &str, target: &str) -> bool {
+    let mut seen: Vec<String> = Vec::new();
+    let mut todo = vec![job.to_string()];
+    while let Some(j) = todo.pop() {
+        if j == target {
+            return true;
+        }
+        if seen.contains(&j) {
+            continue;
+        }
+        if let Some((_, body)) = jobs.iter().find(|(n, _)| *n == j) {
+            todo.extend(needs_of(body));
+        }
+        seen.push(j);
+    }
+    false
+}
+
+/// A line that pushes a ref (a notes push is not one) or makes a release or draft.
+fn makes_tag_or_release(code: &str) -> bool {
+    code.lines().any(|l| {
+        l.contains("gh release create")
+            || l.contains("gh release edit")
+            || l.contains("gh release upload")
+            || ((l.contains("git push") || l.contains("push origin")) && !l.contains("refs/notes"))
+    })
+}
+
+/// A line that writes to the forge at all: a tag, release, draft or note, or a deletion of one.
+fn writes_to_forge(code: &str) -> bool {
+    makes_tag_or_release(code)
+        || code.lines().any(|l| {
+            l.contains("git notes")
+                || l.contains("refs/notes")
+                || l.contains("release-retract.sh")
+                || l.contains("gh release delete")
+                || l.contains("--method DELETE")
+        })
+}
+
+/// The release cut's order: the tag and the release come last, from the file acceptance
+/// tested, one cut at a time, and a ref other than main writes nothing.
+fn release_order(j: &mut Judge, w: &Workflows) {
+    let Some(g) = w.gate.as_deref() else { return };
+    let jobs = jobs_of(g);
+    other_files_make_nothing(j, w);
+    let acceptance_job = jobs
+        .iter()
+        .find(|(_, b)| b.contains("uses: ./.github/workflows/acceptance.yml"))
+        .map(|(n, _)| n.clone());
+    j.located(
+        GATE,
+        "the job calling acceptance.yml",
+        acceptance_job.as_deref().unwrap_or(""),
+    );
+    let conc = concurrency(g);
+    for needle in ["'release-cut'", "inputs.cut"] {
+        j.want(
+            GATE,
+            "gate.yml's concurrency group admits one cut at a time",
+            needle,
+            &conc,
+        );
+    }
+    for (name, body) in &jobs {
+        if makes_tag_or_release(body) {
+            publisher_follows_acceptance(j, g, &jobs, name, acceptance_job.as_deref());
+        }
+        if writes_to_forge(body) && !job_if(g, name).contains("github.ref == 'refs/heads/main'") {
+            j.fail(GATE, format!("job '{name}' can write a tag, release, draft or note from a ref other than main"));
+        }
+        if name != "publish" && body.contains("\"done\"") {
+            j.fail(
+                GATE,
+                format!("job '{name}' states done: only a published release does"),
+            );
+        }
+    }
+    rehearsal_runs_every_job(j, g, &jobs);
+    publication_and_retraction(j, w, g, acceptance_job.as_deref().unwrap_or(""));
+}
+
+/// The other workflows make no tag, release or draft, and none builds an archive after acceptance.
+fn other_files_make_nothing(j: &mut Judge, w: &Workflows) {
+    for (file, text) in [
+        (RELEASE, &w.release),
+        (ACCEPTANCE, &w.acceptance),
+        (ACCEPTANCE_DAILY, &w.acceptance_daily),
+    ] {
+        let Some(t) = text.as_deref() else { continue };
+        let code = code_of(t);
+        if makes_tag_or_release(&code) {
+            j.fail(
+                file,
+                "pushes a release tag or makes a release or draft outside gate.yml's publish job: it is outside the concurrency group that admits one cut at a time, and acceptance's verdict is not reported before it".into(),
+            );
+        }
+        if file == ACCEPTANCE && (code.contains("build-tarball.sh") || code.contains("tar -c")) {
+            j.fail(file, "builds an archive after acceptance: the published asset must be the file acceptance tested".into());
+        }
+    }
+}
+
+/// A job that can push a tag or make a release needs the acceptance job's success, and takes
+/// the file it tested from the run's artifact without rebuilding it.
+fn publisher_follows_acceptance(
+    j: &mut Judge,
+    g: &str,
+    jobs: &[(String, String)],
+    name: &str,
+    acceptance_job: Option<&str>,
+) {
+    let body = jobs
+        .iter()
+        .find(|(n, _)| n == name)
+        .map_or("", |(_, b)| b.as_str());
+    let after_verdict = acceptance_job.is_some_and(|a| name != a && needs_through(jobs, name, a))
+        && job_if(g, name).contains("needs.acceptance.result == 'success'");
+    if !after_verdict {
+        j.fail(GATE, format!("job '{name}' can push a release tag or make a release or draft before the acceptance verdict is reported"));
+    }
+    for needle in [
+        "build-tarball.sh",
+        "make release-bins",
+        "tar -c",
+        "gh release upload",
+    ] {
+        if body.contains(needle) {
+            j.fail(GATE, format!("job '{name}' runs {needle:?}: the published asset must be the file acceptance tested, never rebuilt or repacked"));
+        }
+    }
+    if !(body.contains("download-artifact") && body.contains("release-tarball-")) {
+        j.fail(
+            GATE,
+            format!("job '{name}' does not take the tested tarball from the run's artifact"),
+        );
+    }
+}
+
+/// A dispatched cut off main runs the cut, build and acceptance jobs, and ends in a rehearsal
+/// that writes nothing.
+fn rehearsal_runs_every_job(j: &mut Judge, g: &str, jobs: &[(String, String)]) {
+    for job in ["cut", "release", "acceptance"] {
+        let cond = job_if(g, job);
+        j.located(GATE, &format!("the {job} job's if:"), &cond);
+        if cond.contains("github.ref") {
+            j.fail(GATE, format!("a dispatched branch cut skips the {job} job: a rehearsal runs the same jobs on any ref"));
+        }
+    }
+    match jobs.iter().find(|(n, _)| n == "rehearse") {
+        Some((_, body)) => {
+            if writes_to_forge(body) {
+                j.fail(GATE, "the rehearse job writes to the forge".into());
+            }
+            j.want(
+                GATE,
+                "a rehearsal's notice says idle, never done",
+                "\"idle\"",
+                body,
+            );
+        }
+        None => j.fail(
+            GATE,
+            "the rehearse job was not located (positive control)".into(),
+        ),
+    }
+}
+
+/// Publication checks the tarball's commit, a failed one is retracted, and the build uploads
+/// the file acceptance and publication both take.
+fn publication_and_retraction(j: &mut Judge, w: &Workflows, g: &str, acceptance_job: &str) {
+    let publish = block(g, "publish");
+    j.located(GATE, "the publish job block", &publish);
+    j.want(
+        GATE,
+        "publication is refused when the tarball's commit differs from the tag's",
+        "Verify the tarball is the tested commit's",
+        &publish,
+    );
+    j.want(
+        GATE,
+        "the tag is made for the number the tarball was named with",
+        "--tag \"$VERSION\"",
+        &publish,
+    );
+    let retract_if = job_if(g, "retract");
+    j.located(GATE, "the retract job's if:", &retract_if);
+    for (d, n) in [
+        ("retract fires even when publish is cancelled", "always()"),
+        (
+            "retract fires on a failed publication",
+            "needs.publish.result == 'failure'",
+        ),
+        (
+            "retract fires on a cancelled publication",
+            "needs.publish.result == 'cancelled'",
+        ),
+    ] {
+        j.want(GATE, d, n, &retract_if);
+    }
+    j.want(
+        GATE,
+        "retract runs release-retract.sh",
+        "spira/release-retract.sh",
+        &block(g, "retract"),
+    );
+    if let Some(r) = w.release.as_deref() {
+        j.want(
+            RELEASE,
+            "release.yml uploads the tarball for acceptance and publication",
+            "name: release-tarball-",
+            r,
+        );
+    }
+    j.want(
+        GATE,
+        "acceptance is handed the build's artifact",
+        "artifact: release-tarball-",
+        &block(g, acceptance_job),
+    );
+}
+
 /// The workflow files, as read (`None` = absent).
 pub struct Workflows {
     pub gate: Option<String>,
@@ -368,10 +636,10 @@ pub fn judge(w: &Workflows) -> Vec<(&'static str, String)> {
     j.located(GATE, "the cut job's if: condition", &cut_if);
     j.want(GATE, "a job depends on the gate", "needs:", g);
     j.want(GATE, "release.sh cut is what tags", "release.sh", g);
-    j.want(
+    j.nowant(
         GATE,
-        "cut is restricted to the base branch",
-        "refs/heads/main",
+        "a dispatched branch cut is a rehearsal, so the cut job is not skipped off main",
+        "github.ref",
         &cut_if,
     );
     j.want(
@@ -402,8 +670,14 @@ pub fn judge(w: &Workflows) -> Vec<(&'static str, String)> {
     );
     j.want(
         GATE,
-        "publish requires cut to have passed",
-        "needs.cut.result == 'success'",
+        "publish requires acceptance to have passed",
+        "needs.acceptance.result == 'success'",
+        &pub_if,
+    );
+    j.want(
+        GATE,
+        "publish writes only from main",
+        "github.ref == 'refs/heads/main'",
         &pub_if,
     );
     // 4c. cut sources its positive control from the run that tested the SHA (sp-5h238)
@@ -413,7 +687,7 @@ pub fn judge(w: &Workflows) -> Vec<(&'static str, String)> {
             Some(i) => join(
                 &ls[i..]
                     .iter()
-                    .take_while(|l| **l != "  publish:")
+                    .take_while(|l| **l != "  release:")
                     .copied()
                     .collect::<Vec<_>>(),
             ),
@@ -426,11 +700,17 @@ pub fn judge(w: &Workflows) -> Vec<(&'static str, String)> {
         "for _rid in",
         &cut_step,
     );
-    // 5. publishing does not rely on the tag trigger
+    // 5. the cut builds and tests its candidate by direct calls; no tag trigger is involved
     j.want(
         GATE,
         "release.yml is invoked directly",
         "uses: ./.github/workflows/release.yml",
+        g,
+    );
+    j.want(
+        GATE,
+        "acceptance.yml is invoked directly",
+        "uses: ./.github/workflows/acceptance.yml",
         g,
     );
     match w.release.as_deref() {
@@ -440,21 +720,6 @@ pub fn judge(w: &Workflows) -> Vec<(&'static str, String)> {
                 "release.yml accepts being called",
                 "workflow_call",
                 r,
-            );
-            // 24. the draft release is pinned to the built commit (sp-j7t1e)
-            let rb = step(r, "Create GitHub release (draft)", true);
-            j.located(RELEASE, "the create-draft step", &rb);
-            j.want(
-                RELEASE,
-                "release.yml resolves the checked-out commit",
-                "git rev-parse HEAD",
-                &rb,
-            );
-            j.want(
-                RELEASE,
-                "release.yml passes --target to gh release create",
-                "--target",
-                &rb,
             );
             // the release names the anonymously pullable fixture of its own tree
             let fx = step(r, "Name the published Testenv fixture", true);
@@ -494,11 +759,31 @@ pub fn judge(w: &Workflows) -> Vec<(&'static str, String)> {
                 }
                 None => j.fail(FIXTURE, "missing".into()),
             }
+            let pb = step(g, "Publish the release", true);
+            j.located(GATE, "the publish job's Publish the release step", &pb);
             j.want(
-                RELEASE,
-                "release.yml records the testenv fixture in the notes",
-                "bash spira/release-trailer.sh \"$sha\" \"$TESTENV_IMAGE\" \"$TESTENV_DIGEST\"",
-                &rb,
+                GATE,
+                "the publish step records the testenv fixture in the notes",
+                "bash spira/release-trailer.sh \"$SHA\" \"$TESTENV_IMAGE\" \"$TESTENV_DIGEST\"",
+                &pb,
+            );
+            j.want(
+                GATE,
+                "the release is pinned to the tested commit",
+                "--target \"$SHA\"",
+                &pb,
+            );
+            j.want(
+                GATE,
+                "the release is made only on the tag it names",
+                "--verify-tag",
+                &pb,
+            );
+            j.want(
+                GATE,
+                "the release links the run that tested it",
+                "--run-url \"$run_url\"",
+                &pb,
             );
             match w.trailer.as_deref() {
                 Some(t) => {
@@ -717,29 +1002,19 @@ pub fn judge(w: &Workflows) -> Vec<(&'static str, String)> {
             "actions: read",
         ),
         ("release.sh cut receives the workspace", "release.sh cut"),
-        // 18. acceptance fires via an App-token tag push
-        ("cut mints an App token", "app-tok"),
-        ("cut reads the App private key", "SPIRA_GH_APP_PRIVATE_KEY"),
-        ("cut's tag push uses the App token", "app-tok.outputs.token"),
-        (
-            "cut's tag push clears the checkout-persisted credential",
-            "extraheader",
-        ),
-        (
-            "cut's tag push routes through a credential helper",
-            "credential.helper",
-        ),
-        // 23. cut refuses the job when the tag push fails (sp-j7t1e)
-        (
-            "cut checks the tag push for failure",
-            "push origin \"refs/tags/$tag\" || {",
-        ),
-        ("a failed tag push exits the job non-zero", "exit 1"),
+        ("cut chooses the candidate without making a tag", "--plan"),
+        ("a refused cut exits the job non-zero", "exit 1"),
     ] {
         j.want(GATE, d, n, &cut);
     }
     let assert = step(&cut, "Assert gate check", true);
     j.located(GATE, "the cut's Assert gate check step", &assert);
+    j.want(
+        GATE,
+        "the green gate assertion runs on main",
+        "if: ${{ github.ref == 'refs/heads/main' }}",
+        &assert,
+    );
     for (d, n) in [
         (
             "cut accepts queue and publish PR heads (sp-3e2wt)",
@@ -780,9 +1055,9 @@ pub fn judge(w: &Workflows) -> Vec<(&'static str, String)> {
         &build,
     );
     let line_of = |t: &str| cut.lines().position(|l| l == t);
-    match (line_of("      - name: Build spira-config for release.sh"), line_of("      - name: Cut release tag")) {
+    match (line_of("      - name: Build spira-config for release.sh"), line_of("      - name: Choose the candidate release number")) {
         (Some(b), Some(c)) if b < c => {}
-        _ => j.fail(GATE, "cut builds spira-config before release.sh runs (sp-y5wki): expected the build step before \"Cut release tag\"".into()),
+        _ => j.fail(GATE, "cut builds spira-config before release.sh runs (sp-y5wki): expected the build step before \"Choose the candidate release number\"".into()),
     }
     let cut_out = between(
         &cut,
@@ -1034,35 +1309,9 @@ pub fn judge(w: &Workflows) -> Vec<(&'static str, String)> {
                     "workflow_dispatch",
                 ),
                 ("acceptance.yml accepts a tag input", "tag:"),
-                // 25. the tag must agree with the tested MANIFEST (sp-j7t1e)
                 (
-                    "acceptance.yml verifies the tag before publishing",
-                    "Verify the tag is bound to the tested commit",
-                ),
-                (
-                    "the verify step resolves the tag to a commit",
-                    "git rev-parse \"${_tag}^{commit}\"",
-                ),
-                (
-                    "the verify step reads the release asset's MANIFEST",
-                    "release download",
-                ),
-                (
-                    "the verify step compares against the MANIFEST commit",
-                    "$_manifest_commit\" = \"$_tag_commit\"",
-                ),
-                // 27. a re-run against an already-published tag is skipped
-                (
-                    "provision is gated on the guard output",
-                    "needs.guard.outputs.already-published",
-                ),
-                (
-                    "acceptance is gated on the guard output",
-                    "needs: [provision, guard]",
-                ),
-                (
-                    "teardown is gated on the guard output",
-                    "needs: [provision, acceptance, guard]",
+                    "acceptance.yml can be called with the candidate's artifact",
+                    "artifact:",
                 ),
                 (
                     "acceptance puts nix on PATH for spira-install",
@@ -1072,19 +1321,19 @@ pub fn judge(w: &Workflows) -> Vec<(&'static str, String)> {
                 j.want(ACCEPTANCE, d, n, a);
             }
             host_podman(&mut j, ACCEPTANCE, a);
-            // 28. acceptance is the release gate: it fires on release tags and by hand, never on a branch push
+            // acceptance is called by a cut or run by hand on an existing release; no push fires it
             let on = on_block(a);
             j.located(ACCEPTANCE, "the on: block", &on);
             j.want(
                 ACCEPTANCE,
-                "acceptance fires on release tags",
-                "'spira-release-*'",
+                "acceptance is called by the cut",
+                "workflow_call",
                 &on,
             );
-            j.want(
+            j.nowant(
                 ACCEPTANCE,
-                "acceptance fires on versioned release tags",
-                "'spira-[0-9]*.[0-9]*.[0-9]*'",
+                "acceptance does not fire on a push",
+                "push:",
                 &on,
             );
             j.nowant(
@@ -1099,47 +1348,28 @@ pub fn judge(w: &Workflows) -> Vec<(&'static str, String)> {
                 "pull_request",
                 &on,
             );
-            // 26. retract is a job of its own, so a skipped acceptance still retracts; the script refuses a published release
-            let rj = block(a, "retract");
-            j.located(ACCEPTANCE, "the retract job", &rj);
+            let code = code_of(a);
+            for needle in ["release-retract", "release delete", "release edit"] {
+                j.nowant(
+                    ACCEPTANCE,
+                    "acceptance never deletes or publishes a release or its tag",
+                    needle,
+                    &code,
+                );
+            }
+            let note = step(a, "Record the verdict in refs/notes/acceptance", true);
+            j.located(ACCEPTANCE, "the note step", &note);
             j.want(
                 ACCEPTANCE,
-                "retract runs release-retract.sh",
-                "spira/release-retract.sh",
-                &rj,
-            );
-            let retract_if = job_if(a, "retract");
-            j.want(
-                ACCEPTANCE,
-                "retract fires even when acceptance is skipped or cancelled",
-                "always()",
-                &retract_if,
-            );
-            j.want(
-                ACCEPTANCE,
-                "retract does not fire on a success",
-                "needs.acceptance.result != 'success'",
-                &retract_if,
+                "only a run by hand on an existing tag writes a note",
+                "inputs.tag != ''",
+                &note,
             );
             j.want(
                 ACCEPTANCE,
-                "retract skips an already-published tag",
-                "already-published != 'true'",
-                &retract_if,
-            );
-            let gj = block(a, "guard");
-            j.located(ACCEPTANCE, "the guard job", &gj);
-            j.want(
-                ACCEPTANCE,
-                "guard runs only on a tag push",
-                "github.event_name == 'push'",
-                &gj,
-            );
-            j.want(
-                ACCEPTANCE,
-                "guard checks whether the release already published",
-                "isDraft",
-                &gj,
+                "acceptance reports its verdict as a job output",
+                "verdict:",
+                a,
             );
         }
         None => j.fail(ACCEPTANCE, "missing".into()),
@@ -1148,6 +1378,7 @@ pub fn judge(w: &Workflows) -> Vec<(&'static str, String)> {
         Some(a) => host_podman(&mut j, ACCEPTANCE_DAILY, a),
         None => j.fail(ACCEPTANCE_DAILY, "missing".into()),
     }
+    release_order(&mut j, w);
     // The absences: pushes cannot cut, no fixed runner label, no floating image tag.
     j.nowant(
         GATE,
@@ -1408,7 +1639,7 @@ mod tests {
     #[test]
     fn a_cut_without_the_spira_config_build_is_caught() {
         let build = "      - name: Build spira-config for release.sh";
-        let cut = "      - name: Cut release tag";
+        let cut = "      - name: Choose the candidate release number";
         let got = planted(gate, build, "      - name: Something else");
         assert!(
             got.iter()
@@ -1492,8 +1723,8 @@ mod tests {
     fn a_pull_request_group_keyed_on_the_ref_is_caught() {
         let got = planted(
             gate,
-            "group: gate-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || (github.event_name == 'push' || github.event_name == 'merge_group') && github.sha || github.ref }}",
-            "group: gate-${{ (github.event_name == 'push' || github.event_name == 'merge_group') && github.sha || github.ref }}",
+            "group: gate-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) ||",
+            "group: gate-${{ ",
         );
         assert!(
             got.iter()
@@ -1565,8 +1796,8 @@ mod tests {
         assert!(provision_if_ok(""));
         let got = planted(
             acc,
-            "!cancelled() && needs.provision.result == 'success' &&",
-            "always() &&",
+            "!cancelled() && needs.provision.result == 'success' }}",
+            "always() }}",
         );
         assert!(
             got.iter()
@@ -1579,13 +1810,13 @@ mod tests {
     #[test]
     fn a_retract_that_ignores_cancellation_is_caught() {
         let got = planted(
-            acc,
-            "needs.acceptance.result != 'success' }}",
-            "needs.acceptance.result == 'failure' }}",
+            gate,
+            "|| needs.publish.result == 'cancelled') }}",
+            "|| needs.publish.result == 'skipped') }}",
         );
         assert!(
             got.iter()
-                .any(|m| m.contains("retract does not fire on a success")),
+                .any(|m| m.contains("retract fires on a cancelled publication")),
             "{got:?}"
         );
     }
@@ -1742,8 +1973,8 @@ mod tests {
     fn acceptance_firing_on_a_branch_push_is_caught() {
         let got = planted(
             acc,
-            "    tags:\n      - 'spira-release-*'",
-            "    branches: [main]",
+            "on:\n  workflow_call:",
+            "on:\n  push:\n    branches: [main]\n  workflow_call:",
         );
         assert!(
             got.iter()
@@ -1751,7 +1982,16 @@ mod tests {
             "{got:?}"
         );
         assert!(
-            got.iter().any(|m| m.contains("fires on release tags")),
+            got.iter().any(|m| m.contains("does not fire on a push")),
+            "{got:?}"
+        );
+        let got = planted(
+            acc,
+            "on:\n  workflow_call:",
+            "on:\n  push:\n    tags: ['spira-*']\n  workflow_call:",
+        );
+        assert!(
+            got.iter().any(|m| m.contains("does not fire on a push")),
             "{got:?}"
         );
         assert!(on_block("on:\n  push:\n    tags: [x]\njobs:\n  a:\n").contains("tags"));
@@ -1902,6 +2142,193 @@ mod tests {
         assert_eq!(
             required_inputs("inputs:\n  vm-token:\n    required: false\n  pve-ca-cert:\n    required: true\nruns:\n  x:\n    required: true\n"),
             vec!["pve-ca-cert"]
+        );
+    }
+    fn has(got: &[String], needle: &str) -> bool {
+        got.iter().any(|m| m.contains(needle))
+    }
+
+    #[test_id(tjy6c94)]
+    #[test]
+    fn a_workflow_set_that_can_push_a_tag_or_make_a_release_before_the_verdict_is_reported() {
+        let got = planted(
+            gate,
+            "if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.release.result == 'success' && needs.acceptance.result == 'success' &&",
+            "if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.release.result == 'success' &&",
+        );
+        assert!(
+            has(&got, "job 'publish' can push a release tag or make a release or draft before the acceptance verdict is reported"),
+            "{got:?}"
+        );
+        let got = planted(
+            gate,
+            "      - name: Build spira-config for release.sh\n",
+            "      - name: Tag early\n        run: git push origin \"refs/tags/$tag\"\n\n      - name: Build spira-config for release.sh\n",
+        );
+        assert!(
+            has(
+                &got,
+                "job 'cut' can push a release tag or make a release or draft before"
+            ),
+            "{got:?}"
+        );
+        let got = planted(
+            acc,
+            "      - name: Report the verdict\n",
+            "      - name: Draft early\n        run: gh release create \"$tag\" --draft\n\n      - name: Report the verdict\n",
+        );
+        assert!(has(&got, "outside gate.yml's publish job"), "{got:?}");
+        let mut w = shipped();
+        w.release = w.release.map(|r| {
+            r.replacen(
+                "      - name: Upload the tarball\n",
+                "      - name: Draft\n        run: gh release create \"$tag\" --draft\n\n      - name: Upload the tarball\n",
+                1,
+            )
+        });
+        let got: Vec<String> = judge(&w).into_iter().map(|(_, m)| m).collect();
+        assert!(has(&got, "outside gate.yml's publish job"), "{got:?}");
+    }
+
+    #[test_id(thw0q07)]
+    #[test]
+    fn a_publication_outside_the_one_cut_at_a_time_group_is_reported() {
+        let got = planted(gate, "&& 'release-cut' ||", "&& github.ref ||");
+        assert!(
+            has(
+                &got,
+                "gate.yml's concurrency group admits one cut at a time"
+            ),
+            "{got:?}"
+        );
+        let got = planted(
+            acc,
+            "      - name: Report the verdict\n",
+            "      - name: Publish\n        run: gh release edit \"$tag\" --draft=false\n\n      - name: Report the verdict\n",
+        );
+        assert!(
+            has(
+                &got,
+                "outside the concurrency group that admits one cut at a time"
+            ),
+            "{got:?}"
+        );
+    }
+
+    #[test_id(tivua06)]
+    #[test]
+    fn a_published_asset_rebuilt_after_acceptance_is_reported() {
+        let got = planted(
+            gate,
+            "      - name: Publish the release\n",
+            "      - name: Rebuild\n        run: bash spira/build-tarball.sh build --name x\n\n      - name: Publish the release\n",
+        );
+        assert!(
+            has(
+                &got,
+                "the published asset must be the file acceptance tested, never rebuilt or repacked"
+            ),
+            "{got:?}"
+        );
+        let got = planted(
+            gate,
+            "      - name: Publish the release\n",
+            "      - name: Repack\n        run: tar -czf x.tar.gz y\n\n      - name: Publish the release\n",
+        );
+        assert!(has(&got, "never rebuilt or repacked"), "{got:?}");
+        let got = planted(
+            gate,
+            "          name: release-tarball-${{ needs.cut.outputs.version }}\n          path: ${{ runner.temp }}/tested",
+            "          name: something-else\n          path: ${{ runner.temp }}/tested",
+        );
+        assert!(
+            has(
+                &got,
+                "does not take the tested tarball from the run's artifact"
+            ),
+            "{got:?}"
+        );
+        let got = planted(
+            acc,
+            "      - name: Report the verdict\n",
+            "      - name: Repack\n        run: tar -czf x.tar.gz y\n\n      - name: Report the verdict\n",
+        );
+        assert!(has(&got, "builds an archive after acceptance"), "{got:?}");
+    }
+
+    #[test_id(tpck01j)]
+    #[test]
+    fn a_branch_that_can_write_to_the_forge_or_skip_the_cut_is_reported() {
+        let got = planted(
+            gate,
+            "if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.release.result == 'success'",
+            "if: ${{ !cancelled() && needs.release.result == 'success'",
+        );
+        assert!(
+            has(
+                &got,
+                "job 'publish' can write a tag, release, draft or note from a ref other than main"
+            ),
+            "{got:?}"
+        );
+        let got = planted(
+            gate,
+            "if: ${{ always() && github.ref == 'refs/heads/main' && needs.cut.outputs.version != ''",
+            "if: ${{ always() && needs.cut.outputs.version != ''",
+        );
+        assert!(
+            has(
+                &got,
+                "job 'retract' can write a tag, release, draft or note from a ref other than main"
+            ),
+            "{got:?}"
+        );
+        let got = planted(
+            gate,
+            "&& inputs.cut == true }}\n    runs-on",
+            "&& inputs.cut == true && github.ref == 'refs/heads/main' }}\n    runs-on",
+        );
+        assert!(
+            has(&got, "a dispatched branch cut skips the cut job"),
+            "{got:?}"
+        );
+        let got = planted(
+            gate,
+            "if: ${{ !cancelled() && needs.release.result == 'success' }}\n    uses: ./.github/workflows/acceptance.yml",
+            "if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.release.result == 'success' }}\n    uses: ./.github/workflows/acceptance.yml",
+        );
+        assert!(
+            has(&got, "a dispatched branch cut skips the acceptance job"),
+            "{got:?}"
+        );
+        let got = planted(
+            gate,
+            "if: ${{ !cancelled() && needs.cut.result == 'success' && needs.cut.outputs.version != '' }}\n    uses: ./.github/workflows/release.yml",
+            "if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.cut.result == 'success' && needs.cut.outputs.version != '' }}\n    uses: ./.github/workflows/release.yml",
+        );
+        assert!(
+            has(&got, "a dispatched branch cut skips the release job"),
+            "{got:?}"
+        );
+        let got = planted(
+            gate,
+            "        if: ${{ github.ref == 'refs/heads/main' }}\n",
+            "",
+        );
+        assert!(
+            has(&got, "the green gate assertion runs on main"),
+            "{got:?}"
+        );
+        let got = planted(
+            gate,
+            "\"idle\":\"a rehearsal publishes nothing\"",
+            "\"done\":\"a rehearsal published\"",
+        );
+        assert!(has(&got, "job 'rehearse' states done"), "{got:?}");
+        let got = planted(acc, "if: always() && inputs.tag != ''", "if: always()");
+        assert!(
+            has(&got, "only a run by hand on an existing tag writes a note"),
+            "{got:?}"
         );
     }
 }
