@@ -501,9 +501,21 @@ fn cmd_resolve_sh(all: bool, file: Option<&str>, conf_d_override: Option<&str>) 
         }
     };
 
-    let toml_path = match file {
-        Some(f) => Some(PathBuf::from(f)),
-        None => locate(None).found(),
+    let conf_d = conf_d_override
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join("conf.d"));
+    let toml_path = match file
+        .map(str::to_string)
+        .or_else(|| locate(None).found().map(|p| p.display().to_string()))
+    {
+        Some(f) => match staged_for_other_tree(&f, &conf_d) {
+            Ok(staged) => Some(PathBuf::from(staged.unwrap_or(f))),
+            Err(e) => {
+                eprintln!("spira-config resolve: {e}");
+                return ExitCode::FAILURE;
+            }
+        },
+        None => None,
     };
     let doc = match toml_path {
         Some(p) => match load(&p) {
@@ -516,9 +528,6 @@ fn cmd_resolve_sh(all: bool, file: Option<&str>, conf_d_override: Option<&str>) 
         None => None,
     };
 
-    let conf_d = conf_d_override
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join("conf.d"));
     let env_map: BTreeMap<String, String> = env::vars().collect();
     match resolve(ResolveInput {
         env: &env_map,
@@ -1900,11 +1909,55 @@ fn main() -> ExitCode {
 fn production_target(args: &[String]) -> Option<String> {
     use spira_config::resolve_alarm as alarm;
     let spec = alarm::target(args, env::var(alarm::TOML_ENV).ok().as_deref())?;
-    let dir = alarm::unit_dir(
+    is_production_spec(&spec).then_some(spec)
+}
+
+fn is_production_spec(spec: &str) -> bool {
+    use spira_config::resolve_alarm as alarm;
+    alarm::unit_dir(
         env::var("XDG_CONFIG_HOME").ok().as_deref(),
         env::var("HOME").ok().as_deref(),
-    )?;
-    alarm::is_production(&spec, &alarm::production_tomls(&dir)).then_some(spec)
+    )
+    .is_some_and(|dir| alarm::is_production(spec, &alarm::production_tomls(&dir)))
+}
+
+/// A tree other than the active release resolving the production config reads it with that
+/// tree's own config delta applied, as `release config-stage` prints it; a delta that does not
+/// apply is that command's error, never the unstaged config.
+fn staged_for_other_tree(file: &str, conf_d: &Path) -> Result<Option<String>, String> {
+    let Some(active) = env_nonempty(spira_config::RELEASE_ENV) else {
+        return Ok(None);
+    };
+    let spira_dir = conf_d.parent().filter(|_| conf_d.ends_with("conf.d"));
+    let Some(tree) = spira_dir
+        .filter(|d| d.ends_with("spira"))
+        .and_then(Path::parent)
+    else {
+        return Ok(None);
+    };
+    let same = |a: &Path, b: &Path| {
+        a == b || matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
+    };
+    if same(tree, Path::new(&active)) || !is_production_spec(file) {
+        return Ok(None);
+    }
+    let release = spira_config::release_env::tool("release")?;
+    let out = spira_config::bounded::bounded(release)
+        .args(["config-stage".as_ref(), tree.as_os_str()])
+        .env(spira_config::process::TOML_ENV, file)
+        .output()
+        .map_err(|e| format!("release config-stage: {e}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr)
+            .trim()
+            .lines()
+            .next()
+            .unwrap_or("release config-stage failed")
+            .to_string());
+    }
+    Ok(Some(
+        String::from_utf8_lossy(&out.stdout).trim().to_string(),
+    ))
 }
 
 type Verb = fn(&[String]) -> ExitCode;
