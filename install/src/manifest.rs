@@ -3,7 +3,9 @@
 //! filesystem — callers resolve the presence flags themselves and hand them in.
 
 use crate::test_daemon::DockerTest;
-use release::units::{subscriber_unit, SUBSCRIBERS, SUB_TEMPLATE};
+use release::units::{
+    subscriber_unit, PODMAN_TEST_DAEMON as TEST_DAEMON_UNIT, SUBSCRIBERS, SUB_TEMPLATE,
+};
 
 /// One template this box installs. `enable` is the template-level default; a template that
 /// should never be auto-enabled (the `.service` half of a timer pair) carries `enable: false`
@@ -19,8 +21,6 @@ pub struct Template {
 fn is_instanced(template: &str) -> bool {
     template.ends_with("@.service")
 }
-
-const TEST_DAEMON_UNIT: &str = "spira-test-docker.service";
 
 fn t(name: &str, enable: bool) -> Template {
     Template {
@@ -342,10 +342,9 @@ mod tests {
     #[test_id(tpslvy1)]
     #[test]
     fn a_docker_box_neither_installs_nor_enables_the_podman_test_daemon_and_says_why() {
+        let p = crate::test_daemon::tests::Paths::new();
         let m = build(&Inputs {
-            docker_test: Some(crate::test_daemon::tests::declared(
-                crate::test_daemon::tests::TEST_SOCK,
-            )),
+            docker_test: Some(p.declared(&p.test_sock)),
             ..Inputs::default()
         });
         assert!(m

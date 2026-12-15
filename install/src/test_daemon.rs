@@ -141,8 +141,54 @@ pub(crate) mod tests {
     use std::cell::RefCell;
     use std::collections::BTreeMap;
 
-    pub const FIXTURE: &str = "unix:///run/user/1000/docker.sock";
-    pub const TEST_SOCK: &str = "/run/user/1000/spira-test-docker.sock";
+    /// The endpoints of one fixture host, under a scratch directory.
+    pub struct Paths {
+        _dir: testkit::TempDir,
+        pub test_sock: String,
+        pub podman_sock: String,
+        pub fixture: String,
+    }
+
+    impl Paths {
+        pub fn new() -> Paths {
+            let dir = testkit::TempDir::new("test-daemon-paths");
+            let root = dir.path().display().to_string();
+            Paths {
+                test_sock: format!(
+                    "{root}/{}",
+                    spira_config::container_backend::TEST_SOCKET_NAME
+                ),
+                podman_sock: format!("{root}/podman.sock"),
+                fixture: format!("unix://{root}/docker.sock"),
+                _dir: dir,
+            }
+        }
+
+        pub fn test_endpoint(&self) -> String {
+            format!("unix://{}", self.test_sock)
+        }
+
+        pub fn declared(&self, socket: &str) -> DockerTest {
+            DockerTest {
+                declared_socket: socket.into(),
+                run: "run".into(),
+                fixture_endpoint: self.fixture.clone(),
+            }
+        }
+
+        pub fn healthy(&self) -> Stub {
+            let mut s = Stub::default();
+            s.answers.insert(
+                self.test_endpoint(),
+                Ok(info("T", "data/test", "[name=seccomp name=rootless]")),
+            );
+            s.answers.insert(
+                self.fixture.clone(),
+                Ok(info("F", "data/fixture", "[name=rootless]")),
+            );
+            s
+        }
+    }
 
     #[derive(Default)]
     pub struct Stub {
@@ -168,89 +214,70 @@ pub(crate) mod tests {
         }
     }
 
-    pub fn healthy() -> Stub {
-        let mut s = Stub::default();
-        s.answers.insert(
-            format!("unix://{TEST_SOCK}"),
-            Ok(info("T", "/data/test", "[name=seccomp name=rootless]")),
-        );
-        s.answers.insert(
-            FIXTURE.into(),
-            Ok(info("F", "/data/fixture", "[name=rootless]")),
-        );
-        s
-    }
-
-    pub fn declared(socket: &str) -> DockerTest {
-        DockerTest {
-            declared_socket: socket.into(),
-            run: "/run/spira".into(),
-            fixture_endpoint: FIXTURE.into(),
-        }
-    }
-
-    #[test_id(tncftyo)]
+    #[test_id(thyhuuv)]
     #[test]
     fn a_rootless_daemon_of_its_own_passes() {
-        assert_eq!(validate(&declared(TEST_SOCK), &healthy()), Ok(()));
+        let p = Paths::new();
+        assert_eq!(validate(&p.declared(&p.test_sock), &p.healthy()), Ok(()));
     }
 
-    #[test_id(tf184wq)]
+    #[test_id(t9ekuhs)]
     #[test]
     fn an_empty_declaration_is_refused_without_probing() {
-        let s = healthy();
-        let e = validate(&declared(""), &s).unwrap_err();
+        let p = Paths::new();
+        let s = p.healthy();
+        let e = validate(&p.declared(""), &s).unwrap_err();
         assert!(e.contains(TEST_SOCKET_KEY) && e.contains("empty"), "{e}");
         assert!(s.calls.borrow().is_empty());
     }
 
-    #[test_id(tbd5sed)]
+    #[test_id(tercvpv)]
     #[test]
     fn a_socket_the_config_refuses_is_refused_naming_the_key() {
-        let e = validate(&declared("/run/user/1000/podman.sock"), &healthy()).unwrap_err();
+        let p = Paths::new();
+        let e = validate(&p.declared(&p.podman_sock), &p.healthy()).unwrap_err();
         assert!(e.contains(TEST_SOCKET_KEY), "{e}");
     }
 
-    #[test_id(trgviim)]
+    #[test_id(trtf2cy)]
     #[test]
     fn the_fixture_daemons_own_path_is_refused_naming_both_keys() {
-        let mut t = declared(TEST_SOCK);
-        t.fixture_endpoint = format!("unix://{TEST_SOCK}");
-        let e = validate(&t, &healthy()).unwrap_err();
+        let p = Paths::new();
+        let mut t = p.declared(&p.test_sock);
+        t.fixture_endpoint = p.test_endpoint();
+        let e = validate(&t, &p.healthy()).unwrap_err();
         assert!(
             e.contains(TEST_SOCKET_KEY) && e.contains(DOCKER_HOST_KEY),
             "{e}"
         );
     }
 
-    #[test_id(txth3n9)]
+    #[test_id(tav13rf)]
     #[test]
     fn a_silent_or_non_rootless_endpoint_is_refused_with_what_it_answered() {
-        let mut s = healthy();
-        s.answers.insert(
-            format!("unix://{TEST_SOCK}"),
-            Err("no answer (exit 1: refused)".into()),
-        );
-        let e = validate(&declared(TEST_SOCK), &s).unwrap_err();
+        let p = Paths::new();
+        let mut s = p.healthy();
+        s.answers
+            .insert(p.test_endpoint(), Err("no answer (exit 1: refused)".into()));
+        let e = validate(&p.declared(&p.test_sock), &s).unwrap_err();
         assert!(e.contains(TEST_SOCKET_KEY) && e.contains("refused"), "{e}");
         s.answers.insert(
-            format!("unix://{TEST_SOCK}"),
-            Ok(info("T", "/data/test", "[name=seccomp]")),
+            p.test_endpoint(),
+            Ok(info("T", "data/test", "[name=seccomp]")),
         );
-        let e = validate(&declared(TEST_SOCK), &s).unwrap_err();
+        let e = validate(&p.declared(&p.test_sock), &s).unwrap_err();
         assert!(e.contains("name=seccomp") && e.contains("rootless"), "{e}");
     }
 
-    #[test_id(tqkyubj)]
+    #[test_id(tuxmeee)]
     #[test]
     fn the_same_id_or_the_same_data_root_as_the_fixture_daemon_is_refused() {
-        for (id, root) in [("F", "/data/test"), ("T", "/data/fixture")] {
-            let mut s = healthy();
-            s.answers.insert(
-                format!("unix://{TEST_SOCK}"),
-                Ok(info(id, root, "[name=rootless]")),
-            );
-            let e = validate(&declared(TEST_SOCK), &s).unwrap_err();
+        for (id, root) in [("F", "data/test"), ("T", "data/fixture")] {
+            let p = Paths::new();
+            let mut s = p.healthy();
+            s.answers
+                .insert(p.test_endpoint(), Ok(info(id, root, "[name=rootless]")));
+            let e = validate(&p.declared(&p.test_sock), &s).unwrap_err();
             assert!(
                 e.contains(TEST_SOCKET_KEY) && e.contains(DOCKER_HOST_KEY),
                 "{e}"
@@ -258,25 +285,22 @@ pub(crate) mod tests {
         }
     }
 
-    #[test_id(t1tzoba)]
+    #[test_id(tnlpmig)]
     #[test]
     fn a_fixture_daemon_that_cannot_be_read_refuses_rather_than_passes() {
-        let mut s = healthy();
-        s.answers.remove(FIXTURE);
-        let e = validate(&declared(TEST_SOCK), &s).unwrap_err();
+        let p = Paths::new();
+        let mut s = p.healthy();
+        s.answers.remove(&p.fixture);
+        let e = validate(&p.declared(&p.test_sock), &s).unwrap_err();
         assert!(e.contains(DOCKER_HOST_KEY), "{e}");
     }
 
-    #[test_id(tkxvn0l)]
+    #[test_id(t1w06zi)]
     #[test]
     fn docker_info_output_parses_into_its_three_fields() {
         assert_eq!(
-            parse_info("abc|/home/u/.local/share/docker|[name=seccomp name=rootless]\n"),
-            Ok(info(
-                "abc",
-                "/home/u/.local/share/docker",
-                "[name=seccomp name=rootless]"
-            ))
+            parse_info("abc|data/docker|[name=seccomp name=rootless]\n"),
+            Ok(info("abc", "data/docker", "[name=seccomp name=rootless]"))
         );
         assert!(parse_info("garbage").is_err());
     }

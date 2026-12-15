@@ -815,7 +815,7 @@ pub(crate) mod tests {
     mod docker_backend {
         use super::*;
         use crate::install_units;
-        use crate::test_daemon::tests::{declared, healthy, info, Stub, FIXTURE, TEST_SOCK};
+        use crate::test_daemon::tests::{info, Paths, Stub};
         use crate::test_daemon::DockerTest;
 
         const UNIT: &str = "spira-test-docker-prod.service";
@@ -888,8 +888,9 @@ pub(crate) mod tests {
         #[test_id(tci0xog)]
         #[test]
         fn the_landing_passs_ensure_installs_no_test_daemon_and_never_probes_on_a_bare_host() {
+            let p = Paths::new();
             let b = host_box(false);
-            let (m, probe, sus) = (manifest(Some(declared(""))), failing(), |_: &str| false);
+            let (m, probe, sus) = (manifest(Some(p.declared(""))), failing(), |_: &str| false);
             let r = run(&ctx(&b, &m, &probe, &sus), false);
             assert!(r.errors.is_empty(), "{:?}", r.errors);
             assert!(probe.calls.borrow().is_empty());
@@ -907,8 +908,9 @@ pub(crate) mod tests {
         #[test_id(te517ey)]
         #[test]
         fn the_landing_passs_ensure_leaves_an_installed_test_daemon_as_it_is() {
+            let p = Paths::new();
             let b = host_box(true);
-            let (m, probe, sus) = (manifest(Some(declared(""))), failing(), |_: &str| false);
+            let (m, probe, sus) = (manifest(Some(p.declared(""))), failing(), |_: &str| false);
             let r = run(&ctx(&b, &m, &probe, &sus), false);
             assert!(r.errors.is_empty(), "{:?}", r.errors);
             assert!(probe.calls.borrow().is_empty());
@@ -922,12 +924,13 @@ pub(crate) mod tests {
         #[test_id(touj8ne)]
         #[test]
         fn an_activations_ensure_refuses_a_bad_endpoint_before_writing_or_retiring_anything() {
+            let p = Paths::new();
             let b = host_box(true);
-            let (m, sus) = (manifest(Some(declared(TEST_SOCK))), |_: &str| false);
-            let mut same = healthy();
+            let (m, sus) = (manifest(Some(p.declared(&p.test_sock))), |_: &str| false);
+            let mut same = p.healthy();
             same.answers.insert(
-                format!("unix://{TEST_SOCK}"),
-                Ok(info("F", "/data/test", "[name=rootless]")),
+                p.test_endpoint(),
+                Ok(info("F", "data/test", "[name=rootless]")),
             );
             let r = run(&ctx(&b, &m, &same, &sus), true);
             assert_eq!(r.errors.len(), 1, "{:?}", r.errors);
@@ -944,9 +947,10 @@ pub(crate) mod tests {
         #[test_id(tq377en)]
         #[test]
         fn an_activations_ensure_retires_the_test_daemon_once_the_endpoint_passes() {
+            let p = Paths::new();
             let b = host_box(true);
-            let (m, sus) = (manifest(Some(declared(TEST_SOCK))), |_: &str| false);
-            let ok = healthy();
+            let (m, sus) = (manifest(Some(p.declared(&p.test_sock))), |_: &str| false);
+            let ok = p.healthy();
             let r = run(&ctx(&b, &m, &ok, &sus), true);
             assert!(r.errors.is_empty(), "{:?}", r.errors);
             assert!(!b.unit_dir.join(UNIT).exists());
@@ -956,35 +960,40 @@ pub(crate) mod tests {
         #[test_id(tb7pamz)]
         #[test]
         fn units_install_refuses_each_bad_endpoint_naming_its_key_and_writes_nothing() {
-            let mut same_root = healthy();
+            let p = Paths::new();
+            let mut same_root = p.healthy();
             same_root.answers.insert(
-                format!("unix://{TEST_SOCK}"),
-                Ok(info("T", "/data/fixture", "[name=rootless]")),
+                p.test_endpoint(),
+                Ok(info("T", "data/fixture", "[name=rootless]")),
             );
-            let mut not_rootless = healthy();
+            let mut not_rootless = p.healthy();
             not_rootless.answers.insert(
-                format!("unix://{TEST_SOCK}"),
-                Ok(info("T", "/data/test", "[name=seccomp]")),
+                p.test_endpoint(),
+                Ok(info("T", "data/test", "[name=seccomp]")),
             );
-            let mut same_id = healthy();
+            let mut same_id = p.healthy();
             same_id.answers.insert(
-                format!("unix://{TEST_SOCK}"),
-                Ok(info("F", "/data/test", "[name=rootless]")),
+                p.test_endpoint(),
+                Ok(info("F", "data/test", "[name=rootless]")),
             );
-            let mut own = declared(TEST_SOCK);
-            own.fixture_endpoint = format!("unix://{TEST_SOCK}");
+            let mut own = p.declared(&p.test_sock);
+            own.fixture_endpoint = p.test_endpoint();
             let cases: Vec<(DockerTest, Stub, &str)> = vec![
-                (declared(""), healthy(), "SPIRA_TEST_DOCKER_SOCKET"),
+                (p.declared(""), p.healthy(), "SPIRA_TEST_DOCKER_SOCKET"),
                 (
-                    declared("/x/podman.sock"),
-                    healthy(),
+                    p.declared(&p.podman_sock),
+                    p.healthy(),
                     "SPIRA_TEST_DOCKER_SOCKET",
                 ),
-                (own, healthy(), "SPIRA_DOCKER_HOST"),
-                (declared(TEST_SOCK), failing(), "SPIRA_TEST_DOCKER_SOCKET"),
-                (declared(TEST_SOCK), not_rootless, "name=seccomp"),
-                (declared(TEST_SOCK), same_id, "SPIRA_DOCKER_HOST"),
-                (declared(TEST_SOCK), same_root, "SPIRA_DOCKER_HOST"),
+                (own, p.healthy(), "SPIRA_DOCKER_HOST"),
+                (
+                    p.declared(&p.test_sock),
+                    failing(),
+                    "SPIRA_TEST_DOCKER_SOCKET",
+                ),
+                (p.declared(&p.test_sock), not_rootless, "name=seccomp"),
+                (p.declared(&p.test_sock), same_id, "SPIRA_DOCKER_HOST"),
+                (p.declared(&p.test_sock), same_root, "SPIRA_DOCKER_HOST"),
             ];
             for (t, probe, names) in cases {
                 let b = host_box(true);
@@ -1000,9 +1009,10 @@ pub(crate) mod tests {
         #[test_id(t7hn50e)]
         #[test]
         fn units_install_with_a_passing_endpoint_removes_the_earlier_releases_test_daemon() {
+            let p = Paths::new();
             let b = host_box(true);
-            let (m, sus) = (manifest(Some(declared(TEST_SOCK))), |_: &str| true);
-            let ok = healthy();
+            let (m, sus) = (manifest(Some(p.declared(&p.test_sock))), |_: &str| true);
+            let ok = p.healthy();
             let r = install_units::run(&ctx(&b, &m, &ok, &sus));
             assert!(r.errors.is_empty(), "{:?}", r.errors);
             assert!(!b.unit_dir.join(UNIT).exists());
@@ -1014,9 +1024,10 @@ pub(crate) mod tests {
         #[test_id(tw5l343)]
         #[test]
         fn phase_4_refuses_an_empty_declaration_and_passes_a_good_endpoint_without_the_unit() {
+            let p = Paths::new();
             let b = host_box(false);
             let sus = |_: &str| true;
-            let bad = manifest(Some(declared("")));
+            let bad = manifest(Some(p.declared("")));
             let Ok(crate::orchestrate::Phase4::Installed(r)) = crate::orchestrate::phase_4_units(
                 &b.unit_dir,
                 &b.tmpl_dir,
@@ -1025,7 +1036,7 @@ pub(crate) mod tests {
                 &b.sc,
                 &sus,
                 false,
-                &healthy(),
+                &p.healthy(),
                 "",
             ) else {
                 panic!("phase 4 did not run");
@@ -1034,7 +1045,7 @@ pub(crate) mod tests {
             assert!(r.errors[0].contains("SPIRA_TEST_DOCKER_SOCKET"));
             assert!(std::fs::read_dir(&b.unit_dir).unwrap().next().is_none());
 
-            let good = manifest(Some(declared(TEST_SOCK)));
+            let good = manifest(Some(p.declared(&p.test_sock)));
             let Ok(crate::orchestrate::Phase4::Installed(r)) = crate::orchestrate::phase_4_units(
                 &b.unit_dir,
                 &b.tmpl_dir,
@@ -1043,7 +1054,7 @@ pub(crate) mod tests {
                 &b.sc,
                 &sus,
                 false,
-                &healthy(),
+                &p.healthy(),
                 "",
             ) else {
                 panic!("phase 4 did not run");
@@ -1069,7 +1080,6 @@ pub(crate) mod tests {
             assert!(r.errors.is_empty(), "{:?}", r.errors);
             assert!(b.unit_dir.join(UNIT).exists());
             assert!(probe.calls.borrow().is_empty());
-            let _ = (&b.base, FIXTURE);
         }
     }
 }
