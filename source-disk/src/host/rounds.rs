@@ -12,13 +12,15 @@ use crate::sentinel::Env;
 
 pub const SERIES: &str = "spira_round_undriven_since";
 
+/// Whether a batch's certify lock is held, and when its latest drive began (seconds).
+pub type Certify<'a> = &'a dyn Fn(&str, &str) -> (bool, Option<u64>);
+
 /// What the pass reads a repository's rounds through.
 pub struct Reads<'a> {
     pub run: &'a Path,
     /// The repository's open rounds as the queue records them, with their age.
     pub rounds: &'a dyn Fn(&str) -> Result<Vec<batcher_cut::io::OpenRound>, String>,
-    /// Whether a batch's certify lock is held, and when its latest drive began (seconds).
-    pub certify: &'a dyn Fn(&str, &str) -> (bool, Option<u64>),
+    pub certify: Certify<'a>,
     pub units: &'a dyn Units,
 }
 
