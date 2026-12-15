@@ -1365,7 +1365,7 @@ mod tests {
     fn config(dir: &Path, personas: &[(&str, &str)]) -> PathBuf {
         let toml = spira_config::process::fixture_toml(dir, &[]);
         let mut text = std::fs::read_to_string(&toml).unwrap();
-        text.push_str("\n");
+        text.push('\n');
         text.push_str(EXEC);
         for (name, body) in personas {
             text.push_str(&format!("[persona.{name}]\n{body}\n\n"));
