@@ -197,11 +197,66 @@ fn land_attempts_of_one_head_are_bounded_and_the_round_then_stays_green_and_unla
 fn a_green_round_whose_abandon_failed_is_abandoned_again_and_is_not_landed() {
     let refused = serde_json::json!({"release_refused": {"line": "release failed"}});
     let d = land_at_h1(Outcome::Succeeded(refused.to_string()));
-    let lost = reply(&d, ABANDON, failed("systemd: auth: os error 11"));
+    let mut lost = reply(&d, ABANDON, failed("systemd: auth: os error 11"));
+    // With the head off the never-land list, only the owed abandon keeps the round unlanded.
+    lost.carry
+        .carry
+        .repos
+        .get_mut(R)
+        .unwrap()
+        .release_refused
+        .clear();
     let later = observed_at(&Policy::default(), &lost.carry, green_b1(), LATE);
     assert_eq!(key_of(&later, ABANDON), key_of(&d, ABANDON));
     assert!(!asks(&later, LAND), "{:?}", names(&later));
     let done = reply(&later, ABANDON, Outcome::Succeeded("{}".into()));
-    let after = observed_at(&Policy::default(), &done.carry, green_b1(), 2 * LATE);
-    assert!(!asks(&after, ABANDON), "{:?}", names(&after));
+    assert!(rc(&done.carry).owed_abandons.is_empty());
+}
+
+#[test_id(ttguxaj)]
+#[test]
+fn a_refused_abandon_is_asked_a_bounded_number_of_times() {
+    let refused = serde_json::json!({"release_refused": {"line": "release failed"}});
+    let landed = land_at_h1(Outcome::Succeeded(refused.to_string()));
+    let mut d = reply(&landed, ABANDON, failed("os error 11"));
+    let mut asked = 1;
+    for day in 1..20 {
+        let next = observed_at(&Policy::default(), &d.carry, green_b1(), NOW + day * LATE);
+        assert!(!asks(&next, LAND));
+        d = next;
+        if asks(&d, ABANDON) {
+            asked += 1;
+            d = reply(&d, ABANDON, failed("os error 11"));
+        }
+    }
+    assert_eq!(asked, LAND_ATTEMPTS);
+}
+
+#[test_id(tvgludr)]
+#[test]
+fn a_waiting_round_whose_head_moved_or_that_is_no_longer_green_is_let_go() {
+    let waiting = land_at_h1(unanswered());
+    for changed in [("h2", "green"), ("h1", "attributing")] {
+        let mut repo = green_b1();
+        let open = repo.open_round.as_mut().unwrap();
+        (open.head, open.phase) = (changed.0.into(), changed.1.into());
+        let next = observed_at(&Policy::default(), &waiting.carry, repo, LATE);
+        assert!(!asks(&next, LAND), "{changed:?}");
+        assert!(no_batch(&next.carry), "{changed:?}");
+    }
+}
+
+#[test_id(txy9xiy)]
+#[test]
+fn a_waiting_round_landed_by_hand_is_forgotten() {
+    let waiting = land_at_h1(unanswered());
+    let repo = Repo {
+        settled: vec!["B1".into()],
+        landed: vec!["B1".into()],
+        live_legs: Some(vec![]),
+        ..pooled(&[])
+    };
+    let next = observed(&waiting.carry, repo);
+    assert!(asks(&next, SUPERSEDE_REDS), "{:?}", names(&next));
+    assert_eq!(state_of(&next.carry), State::Idle);
 }

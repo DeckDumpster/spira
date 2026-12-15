@@ -258,3 +258,16 @@ fn a_program_still_running_past_a_limit_is_marked_late_and_one_that_exited_is_no
     late.sort();
     assert_eq!(late, [(false, false), (true, true)]);
 }
+
+#[test_id(t9ag3eo)]
+#[test]
+fn a_release_only_late_programs_failed_exits_verify_as_a_host_fault() {
+    let rel = testkit::TempDir::new("programs-late-exit");
+    ship(rel.path(), "worker-mute", "sleep 30\n");
+    let mut found = release::verify::Findings::default();
+    found.add_programs(faults(rel.path(), &[], LIMITS));
+    assert_eq!(found.exit(), release::HOST_FAULT_EXIT);
+    ship(rel.path(), "source-quits", "exit 3\n");
+    found.add_programs(faults(rel.path(), &[], LIMITS));
+    assert_eq!(found.exit(), 1);
+}

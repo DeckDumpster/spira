@@ -891,7 +891,7 @@ pub struct RepoCarry {
     /// the rest of the repo's carry being this one's.
     #[serde(default)]
     pub above: Vec<RepoCarry>,
-    /// Refused land attempts, newest last.
+    /// Land attempts, newest last.
     #[serde(default)]
     pub land_attempts: Vec<LandAttempt>,
     /// The round is `Landing` with no `land` asked: the next attempt is not due, or none is left.
@@ -933,7 +933,7 @@ pub struct RepoCarry {
     pub recut: Option<pace::Recut>,
 }
 
-/// One `round land` of a head that refused.
+/// One `round land` of a head.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LandAttempt {
     pub batch: String,
@@ -946,6 +946,11 @@ pub struct LandAttempt {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LandVerdict {
+    Landed,
+    /// The base moved under the round: it is certified again.
+    BaseMoved,
+    /// The outcome never came back.
+    Lost,
     /// The head's release failed: the head is never landed again.
     ReleaseRefused,
     /// The release got no verdict for a cause outside the head: landed again.
@@ -4435,6 +4440,7 @@ impl Machine<'_> {
                 self.assembled(a, leg);
             }
             (State::Opened, ROUND_OPEN) if !ok && body == task_names::LOST_AT_RESTART => eprintln!("{NAME} {}: round open's outcome was lost at a restart — the next tick adopts the open round", self.repo),
+            (State::Landing, LAND) if !ok && body == task_names::LOST_AT_RESTART => self.record_land(LandVerdict::Lost, body),
             // Whether it ran is unknown, so it is no refusal: the ticks read what it did.
             _ if !ok && body == task_names::LOST_AT_RESTART => {}
             (State::Opened, ROUND_OPEN) => {
@@ -4492,6 +4498,7 @@ impl Machine<'_> {
             (State::Landing, LAND) if ok => {
                 let l: Landed = serde_json::from_str(body).unwrap_or_default();
                 if let Some(base) = l.base_moved {
+                    self.record_land(LandVerdict::BaseMoved, &base);
                     self.base_moved(&base);
                     return;
                 }
@@ -4503,6 +4510,7 @@ impl Machine<'_> {
                     }
                     return;
                 }
+                self.record_land(LandVerdict::Landed, "");
                 self.acts.push(Leg { key: format!("supersede:{}", leg.batch), batch: leg.batch.clone(), members: leg.members.clone(), ..Leg::on(self.repo) }.act(SUPERSEDE_REDS));
                 self.wake_publish();
                 self.landed();
@@ -4726,16 +4734,14 @@ impl Machine<'_> {
     /// Asks again each abandon that did not end a round still green.
     pub fn retry_abandons(&mut self, repo: &Repo) {
         self.rc.owed_abandons.retain(|o| {
-            !repo
-                .open_rounds()
-                .any(|r| r.id == o.leg.batch && r.phase != "green")
+            repo.open_rounds()
+                .any(|r| r.id == o.leg.batch && r.phase == "green")
         });
         if !self.unsent(repo, ABANDON) {
             return;
         }
         for owed in &self.rc.owed_abandons {
-            let stands = repo.open_rounds().any(|r| r.id == owed.leg.batch);
-            if stands && retry_due_ms(owed.tries, owed.at_ms).is_some_and(|at| self.now_ms >= at) {
+            if retry_due_ms(owed.tries, owed.at_ms).is_some_and(|at| self.now_ms >= at) {
                 self.acts.push(owed.leg.act(ABANDON));
             }
         }

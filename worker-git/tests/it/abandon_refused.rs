@@ -35,16 +35,19 @@ fn an_abandon_the_queue_refuses_is_a_failed_effect() {
         raise_alarm: &none,
         clear_alarm: &none,
     };
-    let leg = serde_json::json!({
-        "repo": "fixture",
-        "batch": "B1",
-        "bead": deciders::batcher_local::NO_DRIVER,
-        "why": "no driver",
-    });
+    use deciders::batcher_local as bl;
+    for bead in ["", bl::NO_DRIVER, bl::ROUND_UNJUDGED, bl::ROUND_FLIP_LIMIT] {
+        let leg = serde_json::json!({
+            "repo": "fixture",
+            "batch": "B1",
+            "bead": bead,
+            "why": "refused",
+        });
 
-    let why = worker::abandon(&ports, &leg.to_string()).unwrap_err();
+        let why = worker::abandon(&ports, &leg.to_string()).unwrap_err();
 
-    assert!(why.contains("B1 is still open"), "{why}");
+        assert!(why.contains("B1 is still open"), "{bead:?}: {why}");
+    }
 }
 
 #[test_id(t4yj1ct)]
