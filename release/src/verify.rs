@@ -84,6 +84,21 @@ pub fn verify(cfg: &Config, sha: &str, o: &VerifyOpts) -> Result<Vec<String>, St
     findings(cfg, sha, o).map(|f| f.problems)
 }
 
+/// `release verify`'s whole decision: a release with any problem exits non-zero and stays
+/// as recorded; one without is recorded `accepted`.
+pub fn verdict(cfg: &Config, sha: &str, o: &VerifyOpts) -> Result<(), (u8, String)> {
+    let found = findings(cfg, sha, o).map_err(|e| (1, e))?;
+    if !found.problems.is_empty() {
+        let lines = found.problems.join("\n  ");
+        return Err((
+            found.exit(),
+            format!("release {sha} FAILS verify:\n  {lines}"),
+        ));
+    }
+    crate::machine::record(cfg, sha, crate::machine::ReleaseState::Accepted, "verified")
+        .map_err(|e| (1, e))
+}
+
 pub fn findings(cfg: &Config, sha: &str, o: &VerifyOpts) -> Result<Findings, String> {
     let mut programs = Findings::default();
     let rel = release_dir(cfg, sha)?;

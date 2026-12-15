@@ -667,7 +667,7 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
         }
         "verify" => {
             want(1)?;
-            let found = verify::findings(
+            verify::verdict(
                 &cfg,
                 &rest[0],
                 &VerifyOpts {
@@ -676,16 +676,7 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
                     clean_worker: clean_worker(&a),
                     nix: &release::spira_env::RealNix,
                 },
-            )
-            .map_err(fail)?;
-            if !found.problems.is_empty() {
-                let lines = found.problems.join("\n  ");
-                return Err((
-                    found.exit(),
-                    format!("release {} FAILS verify:\n  {lines}", rest[0]),
-                ));
-            }
-            machine::record(&cfg, &rest[0], ReleaseState::Accepted, "verified").map_err(fail)?;
+            )?;
             println!("release {} verifies", rest[0]);
         }
         "activate" | "rollback" => {
