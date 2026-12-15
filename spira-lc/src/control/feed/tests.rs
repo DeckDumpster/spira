@@ -977,6 +977,156 @@ fn audits_newest_reads_only_the_newest_chunk_of_a_long_log() {
     );
 }
 
+/// The answer of `audits --newest --to-state LANDED` over a ten-year window, and the keys it read.
+fn newest_landed<B: Backend>(
+    s: &Store<B>,
+    counter: &std::sync::atomic::AtomicUsize,
+) -> (Value, usize) {
+    counter.store(0, Ordering::SeqCst);
+    let argv = [
+        "audits",
+        "--newest",
+        "--to-state",
+        "LANDED",
+        "--window",
+        "315360000",
+    ];
+    let answer = call(s, &argv);
+    (answer, counter.load(Ordering::SeqCst))
+}
+
+/// Drops the newest-audit index, leaving the store as one written before it existed.
+fn unindex<B: Backend>(s: &Store<B>) {
+    let (items, _) = s
+        .contract()
+        .list(&["newest-audit/"], &state_store::Selector::Everything)
+        .unwrap();
+    assert!(!items.is_empty(), "there was no index to drop");
+    for (n, item) in items.iter().enumerate() {
+        s.contract()
+            .delete(&item.key, None, &req(&format!("unindex-{n}")))
+            .unwrap();
+    }
+}
+
+#[test_id(tkfzkac)]
+#[test]
+fn audits_newest_landed_in_one_second_names_the_largest_bead_with_or_without_the_index() {
+    let s = store(MemBackend::new(), &VirtualClock::new(0));
+    let at = crate::db::now_epoch() - 100;
+    for id in ["sp-b", "sp-bb", "sp-a"] {
+        create(&s, id);
+        let ev = BeadEvent {
+            expect: BeadState::Ready,
+            version: 0,
+            kind: BeadEventKind::Express,
+            actor: "ops".into(),
+            at: Some(at),
+        };
+        s.apply(id, &ev, &req(&format!("x-{id}"))).unwrap();
+    }
+    let argv = ["audits", "--newest", "--to-state", "READY"];
+    let largest = serde_json::json!({ "newest_at": at, "lc_key": "sp-bb" });
+    assert_eq!(call(&s, &argv), largest);
+    unindex(&s);
+    assert_eq!(call(&s, &argv), largest, "the walk breaks the tie alike");
+    // One revision a turn, so the larger bead is read after a smaller one is indexed.
+    while s.fold_newest_audits(1).unwrap() > 0 {}
+    assert_eq!(call(&s, &argv), largest, "and so does the rebuilt index");
+}
+
+/// An empty counting store, and the count of the keys it reads.
+fn counted_store() -> (
+    Store<crate::journal::counting::Counting>,
+    Arc<std::sync::atomic::AtomicUsize>,
+) {
+    let counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let backend = crate::journal::counting::Counting::new(MemBackend::new(), counter.clone());
+    (store(backend, &VirtualClock::new(0)), counter)
+}
+
+/// Revisions of other events behind the answer: enough that a walk back to it shows.
+const BURIED: u32 = 10 * crate::control::audits::CHUNK_REVS as u32;
+
+#[test_id(tbwsxrs)]
+#[test]
+fn audits_newest_landed_reads_no_more_keys_however_long_since_the_landing() {
+    use crate::control::audits::CHUNK_REVS;
+    const TIP: &str = "0123456789abcdef0123456789abcdef01234567";
+    let now = crate::db::now_epoch();
+    let (s, counter) = counted_store();
+    s.create("sp-l", Some("harness"), Some(TIP), now - 5_000, &req("c-l"))
+        .unwrap();
+    let steps = [
+        (
+            BeadState::Submitted,
+            BeadEventKind::GatePass {
+                tip: TIP.into(),
+                gate_key: "k".into(),
+            },
+        ),
+        (BeadState::Certified, BeadEventKind::Deliver),
+        (
+            BeadState::InDelivery,
+            BeadEventKind::Delivered {
+                merge_sha: TIP.into(),
+                proof: "p".into(),
+            },
+        ),
+    ];
+    for (version, (expect, kind)) in (1..).zip(steps) {
+        let ev = BeadEvent {
+            expect,
+            version,
+            kind,
+            actor: "ops".into(),
+            at: Some(now - 3_000),
+        };
+        let out = s.apply("sp-l", &ev, &req(&format!("l-{version}"))).unwrap();
+        assert!(matches!(out, Outcome::Applied { .. }), "{out:?}");
+    }
+    let landed = serde_json::json!({ "newest_at": now - 3_000, "lc_key": "sp-l" });
+    let (answer, at_head) = newest_landed(&s, &counter);
+    assert_eq!(answer, landed);
+    long_log(&s, 0, BURIED, now - 2_000);
+    let (answer, buried) = newest_landed(&s, &counter);
+    assert_eq!(answer, landed);
+    assert!(
+        buried <= at_head,
+        "{buried} keys with {BURIED} revisions since the landing, {at_head} with none"
+    );
+
+    unindex(&s);
+    assert_eq!(newest_landed(&s, &counter).0, landed, "no index: the walk");
+    while s.fold_newest_audits(CHUNK_REVS as usize).unwrap() > 0 {}
+    let (answer, rebuilt) = newest_landed(&s, &counter);
+    assert_eq!(answer, landed);
+    assert!(rebuilt <= at_head, "{rebuilt} keys once rebuilt, {at_head}");
+}
+
+#[test_id(t9abknp)]
+#[test]
+fn audits_newest_landed_with_no_landing_reads_no_more_keys_however_long_the_log() {
+    use crate::control::audits::CHUNK_REVS;
+    let now = crate::db::now_epoch();
+    let nothing = serde_json::json!({ "newest_at": null });
+    let (s, counter) = counted_store();
+    create(&s, "sp-a");
+    let (answer, at_head) = newest_landed(&s, &counter);
+    assert_eq!(answer, nothing);
+    long_log(&s, 1, BURIED, now - 2_000);
+    let (answer, buried) = newest_landed(&s, &counter);
+    assert_eq!(answer, nothing);
+    assert!(
+        buried <= at_head,
+        "{buried} keys after {BURIED} revisions with no landing, {at_head} after one"
+    );
+    unindex(&s);
+    assert_eq!(newest_landed(&s, &counter).0, nothing, "no index: the walk");
+    while s.fold_newest_audits(CHUNK_REVS as usize).unwrap() > 0 {}
+    assert_eq!(newest_landed(&s, &counter), (nothing, at_head));
+}
+
 /// Extends `sp-a`'s log to `to` revisions; every audit lies inside `--newest`'s default window.
 fn long_log<B: Backend>(s: &Store<B>, from: u32, to: u32, at: i64) {
     if from == 0 {
@@ -1053,6 +1203,9 @@ fn audits_newest_walking_the_whole_window_holds_one_chunk() {
     let mut peaks = Vec::new();
     for (from, to) in [(0, 200), (200, 800)] {
         long_log(&s, from, to, at);
+        if from == 0 {
+            unindex(&s);
+        }
         let (answer, peak) = crate::peak_alloc::peak_of(|| call(&s, &argv));
         assert_eq!(
             answer,

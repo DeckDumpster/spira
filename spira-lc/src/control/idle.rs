@@ -1,6 +1,7 @@
 //! What the SWEEP thread's loops hold in memory between turns, so a turn on a store nobody has
 //! written to asks it nothing. Dropping any of it is safe: the next turn reads the store again.
 
+use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, MutexGuard};
 
 use state_store::Object;
@@ -60,6 +61,8 @@ pub(super) struct Idle {
     pub edges: Slot,
     pub refusals: Slot,
     pub landed: Slot,
+    /// The newest-audit index has reached the start of the log.
+    pub newest_built: AtomicBool,
     /// The head the mending rows were read at, and the earliest deadline among them.
     mending: Mutex<Option<(u64, Option<i64>)>>,
 }
