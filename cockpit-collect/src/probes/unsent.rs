@@ -6,6 +6,7 @@ use super::{inputs, push, Cfg, Kv};
 use crate::io;
 use crate::quoting::parse_iso8601;
 use serde_json::Value;
+use spira_otel::metrics::{MetricsSink, Point};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::Mutex;
@@ -37,15 +38,17 @@ fn branch_backlog_section(out: &mut Kv, cfg: &Cfg) -> Option<i64> {
         .filter(|r| reg.land(r) == "queue")
         .collect();
     let forge = forge_batches(&forge_repos, &super::round::batch_show);
-    let in_delivery: std::collections::HashMap<String, super::lc::LcRow> =
-        super::lc::list(Some("IN_DELIVERY"))
-            .unwrap_or_default()
-            .into_iter()
-            .map(|r| (r.id.clone(), r))
-            .collect();
+    let listed = super::lc::list(Some("IN_DELIVERY"));
+    let delivery_unread = listed.is_none();
+    let in_delivery: std::collections::HashMap<String, super::lc::LcRow> = listed
+        .unwrap_or_default()
+        .into_iter()
+        .map(|r| (r.id.clone(), r))
+        .collect();
     // A branch's bead state is its lifecycle row's (design §3.4, sp-mve9i): one read for
     // every branch instead of a bd show per branch.
     let mut backlog = Backlog::new(super::lc::state_index_of(&branch_ids(&reg)));
+    backlog.tally.delivery_unread = delivery_unread;
     let batch_wait: i64 = cfg.queue_batch_wait;
     let grace: i64 = cfg.batched_stranded_grace;
 
@@ -117,6 +120,7 @@ fn branch_backlog_section(out: &mut Kv, cfg: &Cfg) -> Option<i64> {
     push(out, "SP_AWAITING_ROUND", t.awaiting_round.to_string());
     push_closed_stranded(out, t);
     backlog.publish(out);
+    backlog.push_metrics(&spira_config::process::metrics_sink("cockpit-collect"), now);
     backlog.tally.due
 }
 
@@ -151,6 +155,64 @@ impl Backlog {
 
     fn publish(&self, out: &mut Kv) {
         push_backlog(out, &self.tally, self.fail);
+    }
+
+    /// The rules judge the latest reading, so one that found nothing is pushed only when all
+    /// it rests on was read: an unread zero would clear a firing alarm.
+    fn push_metrics(&self, sink: &MetricsSink, now: i64) {
+        if self.fail {
+            return;
+        }
+        let t = &self.tally;
+        // A time, not an age; "nothing to age" reads as the time the probe looked.
+        let at = |oldest: Option<i64>| oldest.unwrap_or(now) as f64;
+        let oldest = t.oldest.filter(|_| t.n > 0);
+        if oldest.is_some() || !t.bead_unread {
+            let repo = oldest
+                .and(t.oldest_branch.as_ref())
+                .map_or("-", |(_, repo)| repo.as_str());
+            sink.push(
+                &[Point::Gauge {
+                    name: "spira_unsent_oldest_at",
+                    value: at(oldest),
+                }],
+                &[("repo", repo)],
+            );
+        }
+        // Without the IN_DELIVERY list a delivering bead reads as closed and stranded.
+        if !t.delivery_unread && (t.closed_stranded_oldest.is_some() || !t.bead_unread) {
+            // "none" is marked apart from a time, which would otherwise age past the bound.
+            let state = match t.closed_stranded_oldest {
+                Some(_) => "stranded",
+                None => "none",
+            };
+            sink.push(
+                &[Point::Gauge {
+                    name: "spira_closed_stranded_oldest_at",
+                    value: at(t.closed_stranded_oldest),
+                }],
+                &[("state", state)],
+            );
+        }
+        let counts: Vec<Point> = [
+            (
+                "spira_batched_stranded",
+                t.batched_stranded,
+                t.delivery_unread || t.batch_unread,
+            ),
+            ("spira_unadopted_refs", t.unadopted, t.bead_unread),
+            ("spira_orphan_work", t.orphan_work, t.bead_unread),
+        ]
+        .into_iter()
+        .filter(|(_, count, unread)| *count > 0 || !unread)
+        .map(|(name, count, _)| Point::Gauge {
+            name,
+            value: count as f64,
+        })
+        .collect();
+        if !counts.is_empty() {
+            sink.push(&counts, &[]);
+        }
     }
 }
 
@@ -229,6 +291,12 @@ struct Tally {
     closed_stranded_oldest: Option<i64>,
     awaiting_round: usize,
     due: Option<i64>,
+    /// Some branch's bead could not be looked up.
+    bead_unread: bool,
+    /// The IN_DELIVERY list did not answer.
+    delivery_unread: bool,
+    /// A delivering bead's batch or round could not be read.
+    batch_unread: bool,
 }
 
 impl Tally {
@@ -274,7 +342,10 @@ impl Tally {
 
             let status = status_of(id);
             match status {
-                BeadStatus::ProbeFailed => continue,
+                BeadStatus::ProbeFailed => {
+                    self.bead_unread = true;
+                    continue;
+                }
                 BeadStatus::NoBead => {
                     if b.starts_with("spira/round-") {
                         continue;
@@ -327,6 +398,8 @@ impl Tally {
                 if let Some(row) = in_delivery.get(id) {
                     let stranded_since = stranded_since(row.updated_at, now, grace);
                     // A repo the queue or the round view could not answer for cannot be told stranded.
+                    self.batch_unread |=
+                        round_members.is_none() || matches!(forge_batch, Some(None));
                     if let (Some(round_members), false) =
                         (round_members, matches!(forge_batch, Some(None)))
                     {
@@ -1451,6 +1524,138 @@ mod tests {
         assert_eq!(
             t.batched_stranded, 1,
             "a readable view that does not name it is a stranding"
+        );
+    }
+
+    fn pushed(backlog: &Backlog) -> Vec<(String, f64, Option<String>)> {
+        let cap = spira_otel::metrics::fixture::Capture::start();
+        let sink = MetricsSink::new(
+            Some(&cap.addr),
+            "fixture",
+            std::time::Duration::from_secs(5),
+        );
+        // A push returns only once the capture has recorded it.
+        backlog.push_metrics(&sink, 100_000);
+        let samples = cap.samples(0);
+        let mut got: Vec<_> = samples
+            .into_iter()
+            .map(|s| (s.name, s.value, s.labels.into_values().next()))
+            .collect();
+        got.sort_by(|a, b| a.0.cmp(&b.0));
+        got
+    }
+
+    fn series(name: &str, value: f64) -> (String, f64, Option<String>) {
+        (name.to_string(), value, None)
+    }
+
+    fn answered(tally: Tally) -> Backlog {
+        Backlog {
+            rows: Some(HashMap::new()),
+            tally,
+            fail: false,
+        }
+    }
+
+    #[test_id(tbdu2fx)]
+    #[test]
+    fn the_probe_pushes_each_backlog_reading_as_a_gauge_of_what_it_counted_or_saw() {
+        let no_batch: Option<ForgeBatch> = Some(ForgeBatch::default());
+        let lines = "spira/sp-open 80000\nspira/sp-done 70000\nspira/sp-bat 90000\nspira/tmp-stray 90000\nspira/sp-true-stray 90000\n";
+        let t = tally_of(
+            lines,
+            &[("sp-bat", 100_000 - TEST_GRACE - 1)],
+            Some(&no_batch),
+            1800,
+        );
+        let mut out = Kv::new();
+        push_oldest(&mut out, &t);
+        let oldest: f64 = value(&out, "SP_UNSENT_OLDEST_H").unwrap().parse().unwrap();
+        assert_eq!(oldest, 80000.0);
+        assert_eq!(
+            pushed(&answered(t)),
+            [
+                series("spira_batched_stranded", 1.0),
+                (
+                    "spira_closed_stranded_oldest_at".to_string(),
+                    99940.0,
+                    Some("stranded".to_string())
+                ),
+                series("spira_orphan_work", 1.0),
+                series("spira_unadopted_refs", 1.0),
+                (
+                    "spira_unsent_oldest_at".to_string(),
+                    oldest,
+                    Some("r".to_string())
+                ),
+            ]
+        );
+    }
+
+    #[test_id(t8ae9ex)]
+    #[test]
+    fn a_backlog_with_nothing_unsent_or_stranded_pushes_the_time_it_looked() {
+        assert_eq!(
+            pushed(&answered(Tally::default())),
+            [
+                series("spira_batched_stranded", 0.0),
+                (
+                    "spira_closed_stranded_oldest_at".to_string(),
+                    100_000.0,
+                    Some("none".to_string())
+                ),
+                series("spira_orphan_work", 0.0),
+                series("spira_unadopted_refs", 0.0),
+                (
+                    "spira_unsent_oldest_at".to_string(),
+                    100_000.0,
+                    Some("-".to_string())
+                ),
+            ]
+        );
+    }
+
+    #[test_id(tl759gc)]
+    #[test]
+    fn an_unreadable_backlog_pushes_no_reading() {
+        let mut unreadable = answered(Tally::default());
+        unreadable.fail = true;
+        assert_eq!(pushed(&unreadable), []);
+    }
+
+    #[test_id(tc6uwox)]
+    #[test]
+    fn a_pass_that_could_not_read_something_pushes_no_reading_that_found_nothing_there() {
+        let stale = 100_000 - TEST_GRACE - 1;
+        let lines = "spira/sp-lookup 90000\nspira/sp-bat 90000\n";
+        let mut t = tally_with_rounds(lines, &[("sp-bat", stale)], None, 1800, &None);
+        t.delivery_unread = true;
+        assert_eq!(
+            pushed(&answered(t)),
+            [(
+                "spira_unsent_oldest_at".to_string(),
+                90000.0,
+                Some("r".to_string())
+            )]
+        );
+        let t = tally_of("spira/sp-lookup 90000\n", &[], None, 1800);
+        assert_eq!(
+            pushed(&answered(t)),
+            [series("spira_batched_stranded", 0.0)]
+        );
+        let t = tally_of(
+            "spira/sp-lookup 90000\nspira/tmp-stray 90000\n",
+            &[],
+            None,
+            1800,
+        );
+        assert_eq!(
+            pushed(&answered(t)),
+            [
+                series("spira_batched_stranded", 0.0),
+                series("spira_orphan_work", 1.0),
+            ],
+            "what was found is still reported"
         );
     }
 

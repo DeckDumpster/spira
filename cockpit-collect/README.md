@@ -47,7 +47,12 @@ The cockpit snapshot program's three tiers and their probes (cadence is in each 
 Configuration keys read by the probes (`probes::Cfg::load`): `COCKPIT_TRACE_LINES`,
 `SPIRA_MAX_LIVE_DWARVES`, `SPIRA_SCOPE_LABEL`, `SPIRA_CZAR_LABEL`, `SPIRA_QUEUE_BATCH_WAIT`,
 `SPIRA_BATCHED_STRANDED_GRACE_SECS`, `SPIRA_CERT_WINDOW_MINS`, `SPIRA_CI_PARK_MAX` and `SPIRA_REPO_MAP`,
-plus `SPIRA_RUN`.
+plus `SPIRA_RUN`. `unsent` and `dup_refs` also push to `SPIRA_METRICS_ENDPOINT` the gauges the
+branch-backlog alert rules read: `spira_unsent_oldest_at{repo}` and `spira_closed_stranded_oldest_at`
+(epoch times, the probe's own when there is none), `spira_batched_stranded`,
+`spira_unadopted_refs`, `spira_orphan_work` and `spira_duplicate_refs`. A reading that could not be
+taken is not pushed, and a pass that left something unread pushes a count or time only if it found one. The probes push only when they run, so the rules judge the latest reading however
+old; `repo="-"` and `state="none"` mark a reading that found nothing to age.
 Whether a scheduler writes at all is `SPIRA_RUNTIME_COCKPIT_TIER_WRITE`, read by the scheduler.
 
 Environment-only settings: `SPIRA_CAPACITY_PAUSE` (path of the capacity pause file), and the

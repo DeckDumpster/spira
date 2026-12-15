@@ -1,0 +1,4 @@
+# The reading is a time: 1 is long past any bound.
+samples = [
+    { series = 'spira_unsent_oldest_at{repo="drill"}', value = 1, age = 60 },
+]

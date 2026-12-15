@@ -1,0 +1,183 @@
+# The readings are pushed only when what they read changes, so each rule judges the latest one however
+# old, over the store's whole retention, and none fires on missing data.
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: branch-backlog
+    folder: Spira
+    interval: 5m
+    rules:
+      - uid: spira-unsent-branch-old
+        title: The oldest unsent branch is over a day old
+        condition: C
+        noDataState: OK
+        execErrState: OK
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 2592000, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: time() - min by (repo) (last_over_time(spira_unsent_oldest_at{repo!="-"}[30d]) and on (repo) (tlast_over_time(spira_unsent_oldest_at[30d]) == scalar(max(tlast_over_time(spira_unsent_oldest_at[30d])))))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [86400] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-unsent-branch-old
+          spira_escalate_after: 1h
+        annotations:
+          summary: 'The oldest unsent branch, in {{ $labels.repo }}, is over 24 hours old (the same reading serves sop-sp-kogm-batched-lifecycle-gap and sop-orphaned-branches-blocking-sending)'
+          runbook: sop-sp-kogm-sending-age
+      - uid: spira-closed-branch-stranded
+        title: A closed item's branch has been stranded over a day
+        condition: C
+        noDataState: OK
+        execErrState: OK
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 2592000, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: time() - min(last_over_time(spira_closed_stranded_oldest_at{state="stranded"}[30d]) and on (state) (tlast_over_time(spira_closed_stranded_oldest_at[30d]) == scalar(max(tlast_over_time(spira_closed_stranded_oldest_at[30d])))))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [86400] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-closed-branch-stranded
+          spira_escalate_after: 1h
+        annotations:
+          summary: 'The oldest branch left behind by a closed item is over 24 hours old'
+          runbook: sop-closed-branch-cleanup-missed
+      - uid: spira-batched-branch-stranded
+        title: Delivering branches are in no open batch
+        condition: C
+        noDataState: OK
+        execErrState: OK
+        for: 15m
+        data:
+          - refId: A
+            relativeTimeRange: { from: 2592000, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: max(last_over_time(spira_batched_stranded[30d]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-batched-branch-stranded
+          spira_escalate_after: 1h
+        annotations:
+          summary: '{{ printf "%.0f" $values.A.Value }} delivering branches have been in no open batch for 15 minutes'
+          runbook: sop-batched-stranded-branch
+      - uid: spira-unadopted-refs
+        title: Unadopted branches stay
+        condition: C
+        noDataState: OK
+        execErrState: OK
+        for: 1h
+        data:
+          - refId: A
+            relativeTimeRange: { from: 2592000, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: max(last_over_time(spira_unadopted_refs[30d]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-unadopted-refs
+          spira_escalate_after: 1h
+        annotations:
+          summary: '{{ printf "%.0f" $values.A.Value }} branches with no item, already on the base, have stayed for an hour'
+          runbook: sop-unadopted-ref-held-by-worktree
+      - uid: spira-orphan-work
+        title: Branches with no item hold work
+        condition: C
+        noDataState: OK
+        execErrState: OK
+        for: 15m
+        data:
+          - refId: A
+            relativeTimeRange: { from: 2592000, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: max(last_over_time(spira_orphan_work[30d]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-orphan-work
+          spira_escalate_after: 1h
+        annotations:
+          summary: '{{ printf "%.0f" $values.A.Value }} branches with no item have held unlanded work for 15 minutes'
+          runbook: sop-round-branch-orphan-work
+      - uid: spira-duplicate-refs
+        title: One external ref is held by two items
+        condition: C
+        noDataState: OK
+        execErrState: OK
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 2592000, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: max(last_over_time(spira_duplicate_refs[30d]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-duplicate-refs
+          spira_escalate_after: 1h
+        annotations:
+          summary: '{{ printf "%.0f" $values.A.Value }} external refs are each held by two or more live items'
+          runbook: sop-dedup-meter-toctou-race
