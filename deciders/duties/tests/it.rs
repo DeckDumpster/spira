@@ -96,6 +96,8 @@ fn the_duty_an_answer_opens_on_a_served_store_is_due_the_configured_seconds_afte
     let store = LcStore::serving_with("duties-follow-through", &[("SPIRA_ASK_FOLLOWTHROUGH_SECS", "777")]);
     store.ok(&["create-ask", "sp-q"]);
     store.ok(&["close-ask", "sp-q", "--exit", "answered", "--quote", "yes", "--channel", "pane", "--actor", "t"]);
+    // close-ask answers 0 with the duty still owed when its deadline passes between its two writes.
+    store.ok(&["open-ask-duty", "sp-q"]);
     let json = |argv: &[&str]| serde_json::from_str::<serde_json::Value>(&store.ok(argv)).unwrap();
     let asks = json(&["list-asks", "--bare", "--ids", "sp-q"]);
     let closed: u64 = asks[0]["closed_at"].as_str().unwrap().parse().unwrap();
