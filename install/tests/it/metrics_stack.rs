@@ -970,11 +970,24 @@ const LIVENESS_LABEL: &str = "spira_liveness";
 /// A rule `<uid>-series-missing` pages on its series' absence for the rule `<uid>`, which shares its runbook.
 const MISSING_SUFFIX: &str = "-series-missing";
 
-fn held_zero(said: &str) -> bool {
-    said.trim_end_matches(|c: char| c.is_ascii_alphabetic())
-        .parse::<u64>()
-        .is_ok_and(|n| n == 0)
+/// The seconds of a `for` written as whole numbers and unit letters; none for one it cannot read.
+fn held_seconds(said: &str) -> Option<u64> {
+    said.split_inclusive(|c: char| c.is_ascii_alphabetic())
+        .map(|part| {
+            let (n, unit) = part.split_at(part.len() - 1);
+            let scale = match unit {
+                "s" => 1,
+                "m" => 60,
+                "h" => 3600,
+                _ => return None,
+            };
+            Some(n.parse::<u64>().ok()? * scale)
+        })
+        .sum()
 }
+
+/// A liveness rule's `for` outlasts at least one evaluation of its group, or it pages at the first.
+const LIVENESS_MIN_FOR_S: u64 = 300;
 
 /// Every fault of every rule in the provisioning files `(name, text)` against the rule format:
 /// the fields it must state, the states a liveness or ping rule must read, one rule per runbook.
@@ -1037,10 +1050,13 @@ fn format_faults(files: &[(String, String)]) -> (Vec<String>, Vec<String>) {
             if liveness && no_data != "Alerting" {
                 wrong.push("is a liveness rule and must have noDataState: Alerting".into());
             }
-            if liveness && no_data == "Alerting" && held_zero(&said(&rule["for"])) {
+            if liveness
+                && no_data == "Alerting"
+                && held_seconds(&said(&rule["for"])).is_none_or(|s| s < LIVENESS_MIN_FOR_S)
+            {
                 wrong.push(
-                    "is a liveness rule whose missing-data page has no bound: its for must outlast \
-                     the producer's restart"
+                    "is a liveness rule whose missing-data page has no bound: its for must be at least 5m, \
+                     the producer's restart and first pass"
                         .into(),
                 );
             }
@@ -1151,8 +1167,19 @@ fn the_rule_format_check_reports_each_planted_fault() {
                 ("noDataState: OK", "noDataState: Alerting")
             ]
         )]),
-        ["h (planted.yaml): is a liveness rule whose missing-data page has no bound: its for must \
-          outlast the producer's restart"]
+        ["h (planted.yaml): is a liveness rule whose missing-data page has no bound: its for must be at \
+          least 5m, the producer's restart and first pass"]
+    );
+    assert_eq!(
+        found(&[rule(
+            "j",
+            &[
+                ("for: 0s", "for: 1m\n        labels: { spira_liveness: \"true\" }"),
+                ("noDataState: OK", "noDataState: Alerting")
+            ]
+        )]),
+        ["j (planted.yaml): is a liveness rule whose missing-data page has no bound: its for must be at \
+          least 5m, the producer's restart and first pass"]
     );
     assert_eq!(
         found(&[rule(

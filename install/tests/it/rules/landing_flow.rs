@@ -55,7 +55,7 @@ fn landing_flow(d: &Drill) {
     let set = d.set();
     waiting(&set, 0.0);
     set.quiet(STALLED, "nothing waits");
-    d.set().quiet(STALLED, "no series is the other rule's page");
+    d.set().loaded(0).quiet(STALLED, "no series is the other rule's page, at the first evaluation after loading");
 
     // The producer's start-up and first pass, rounded up to a whole evaluation.
     let bound = EVERY;

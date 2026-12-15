@@ -307,7 +307,6 @@ impl Drill {
                     .as_object()
                     .unwrap()
                     .iter()
-                    .filter(|(k, _)| *k != "service.name") // TMPSTRIP
                     .map(|(k, v)| (k.clone(), v.as_str().unwrap().to_string()))
                     .collect();
                 (labels, s["value"][1].as_str().unwrap().parse().unwrap())

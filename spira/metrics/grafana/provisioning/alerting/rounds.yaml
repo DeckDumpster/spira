@@ -39,10 +39,7 @@ groups:
         condition: C
         noDataState: Alerting
         execErrState: OK
-        # The bound is the producer's start-up after an activation plus its first pass: under 90s of
-        # restart and a 120s sentinel pass, rounded up to the group's 300s evaluation. Grafana counts
-        # `for` from the first evaluation that finds no data, which is after the later of the last
-        # push and the rule's loading.
+        # The bound: a restart under 90s plus the sentinel's 120s pass, rounded up to the 300s evaluation.
         for: 5m
         data:
           - refId: A

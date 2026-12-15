@@ -37,7 +37,7 @@ fn round_open_undriven(d: &Drill) {
     pushed(19).quiet(UID, "undriven for nineteen minutes");
     pushed(0).quiet(UID, "the pass's own time");
     pushed(21).quiet(MISSING, "the series answers");
-    d.set().quiet(UID, "no series is the other rule's page");
+    d.set().loaded(0).quiet(UID, "no series is the other rule's page, at the first evaluation after loading");
 
     // The producer's start-up and first pass, rounded up to a whole evaluation.
     let bound = EVERY;
