@@ -12,7 +12,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dwarf::executor::{
-    request_path, AdapterLauncher, AttemptLink, Placement, Readiness, ReadyRequest, Registered,
+    request_path, AdapterLauncher, AttemptLink, Invocation, Placement, Readiness, ReadyRequest,
+    Registered,
 };
 use dwarf::ports::{Env, RealExec};
 use dwarf::session::{RealLauncher, SessionClock, SessionSpec, Stop, WallClock};
@@ -70,6 +71,8 @@ struct Rig {
     upstream: PathBuf,
     seen: Arc<Mutex<Seen>>,
     attempt: Option<&'static str>,
+    /// The adapter's argv instead of the shell fixture's.
+    adapter_argv: Option<Vec<String>>,
 }
 
 impl Rig {
@@ -102,6 +105,8 @@ impl Rig {
             include_str!("../fixtures/executor-adapter.sh"),
         );
         std::fs::create_dir_all(root.join("out")).unwrap();
+        std::fs::create_dir_all(root.join("model-bin")).unwrap();
+        testkit::write_exe(root.join("model-bin/work"), "#!/bin/sh\nexit 0\n");
         let upstream = root.join("upstream.sock");
         let seen = Arc::new(Mutex::new(Seen {
             scripted: vec![
@@ -128,7 +133,14 @@ impl Rig {
             upstream,
             seen,
             attempt: None,
+            adapter_argv: None,
         }
+    }
+
+    /// The registered executor is `argv`: a program built elsewhere, which keeps its own state.
+    fn on_adapter(mut self, argv: Vec<String>) -> Rig {
+        self.adapter_argv = Some(argv);
+        self
     }
 
     fn under_attempt(mut self, id: &'static str) -> Rig {
@@ -165,8 +177,12 @@ impl Rig {
         std::fs::write(&task, TASK).unwrap();
         std::fs::write(self.run.join(format!("{ITEM}.system.md")), SYSTEM).unwrap();
         let door = self.run.join(format!("{ITEM}.door.sock"));
+        let toolkit = self.root.join("model-bin");
         let env = BTreeMap::from([
-            ("PATH".to_string(), std::env::var("PATH").unwrap()),
+            (
+                "PATH".to_string(),
+                format!("{}:{}", toolkit.display(), std::env::var("PATH").unwrap()),
+            ),
             ("SPIRA_LC_SOCKET".to_string(), door.display().to_string()),
             ("AGENT_MODE".to_string(), mode.to_string()),
             ("AGENT_ITEM".to_string(), ITEM.to_string()),
@@ -200,7 +216,10 @@ impl Rig {
     fn registered(&self) -> Registered {
         Registered {
             name: "far".into(),
-            argv: vec![self.adapter.join("adapter").display().to_string()],
+            argv: self
+                .adapter_argv
+                .clone()
+                .unwrap_or_else(|| vec![self.adapter.join("adapter").display().to_string()]),
         }
     }
 
@@ -1111,4 +1130,129 @@ fn the_compile_marks_name_is_in_the_request_env_only_when_the_session_has_a_dead
         names_absent_from(&[env_names::COMPILE_MARKS], &without),
         vec![env_names::COMPILE_MARKS]
     );
+}
+
+/// The independent executor, built the way a provider builds it: from the release's package
+/// files in a directory that holds nothing else of this tree. Returns the argv that registers it.
+fn built_executor(scratch: &testkit::TempDir) -> Vec<String> {
+    let root = Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap())
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let script = root.join("spira/release-files.sh");
+    let files = scratch.mkdir("files");
+    let tarball = scratch.join("spira-0.0.0.tar.gz");
+    std::fs::write(&tarball, "tarball").unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new("bash")
+            .arg(&script)
+            .args(args)
+            .env("CARGO_NET_OFFLINE", "true")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    run(&[
+        "make",
+        "--workspace",
+        root.to_str().unwrap(),
+        "--tarball",
+        tarball.to_str().unwrap(),
+        "--version",
+        "spira-0.0.0",
+        "--commit",
+        "none",
+        "--out",
+        files.to_str().unwrap(),
+    ]);
+    let built = run(&[
+        "executor",
+        "--from",
+        root.join("examples/linux-executor").to_str().unwrap(),
+        "--files",
+        files.to_str().unwrap(),
+        "--work",
+        scratch.join("work").to_str().unwrap(),
+        "--target-dir",
+        scratch.join("target").to_str().unwrap(),
+    ]);
+    let exe = built
+        .lines()
+        .find_map(|l| l.strip_prefix("executor: "))
+        .expect("the build names the executor")
+        .to_string();
+    vec![
+        exe,
+        "--state".into(),
+        scratch.join("state").display().to_string(),
+    ]
+}
+
+#[test_id(tt1cwh6)]
+#[test]
+fn a_session_on_the_built_executor_runs_to_its_end_with_its_commit_on_the_item_branch() {
+    let scratch = testkit::TempDir::new("built-executor");
+    let rig = Rig::new()
+        .under_attempt("at-1")
+        .on_adapter(built_executor(&scratch));
+    let (rc, log) = rig.run(Where::Registered, "work", &Stop::default());
+    assert_eq!(rc, 7, "{log}");
+    let tip = rig.seen.lock().unwrap().tip_at_submit.clone();
+    let tip = tip.unwrap_or_else(|| panic!("no submit reached the service: {log}"));
+    assert_ne!(tip, rig.base);
+    assert_eq!(commit_on_item_branch(&rig), Some(tip.clone()));
+    let request = rig
+        .registered()
+        .write_attempt_request(&rig.run, "at-1")
+        .unwrap();
+    assert_eq!(rig.registered().status(&request), Invocation::Ended);
+    assert_eq!(rig.registered().tip(&request), Ok(tip));
+}
+
+#[test_id(t5nqljb)]
+#[test]
+fn a_stop_ends_the_built_executors_agent_and_its_child_and_its_attempt_is_ended() {
+    let scratch = testkit::TempDir::new("built-executor-stop");
+    let rig = Rig::new()
+        .under_attempt("at-1")
+        .on_adapter(built_executor(&scratch));
+    let stop = Stop::default();
+    let (rc, log) = std::thread::scope(|sc| {
+        let run = sc.spawn(|| rig.run(Where::Registered, "tree", &stop));
+        let pidfile = rig.out().join("child.pid");
+        let log = rig.run.join(format!("{ITEM}.log"));
+        for _ in 0..600 {
+            if std::fs::read_to_string(&log).is_ok_and(|t| t.contains("up\n")) && pidfile.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50)); // clock-safe: caps a wait for the agent's own line in the trace
+        }
+        stop.record(15);
+        run.join().unwrap()
+    });
+    assert_eq!(rc, 128 + 15, "{log}");
+    let pid: i32 = std::fs::read_to_string(rig.out().join("child.pid"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let gone = (0..200).any(|_| {
+        // SAFETY: signal 0 only asks whether the process exists.
+        let dead = unsafe { libc::kill(pid, 0) } != 0;
+        if !dead {
+            std::thread::sleep(Duration::from_millis(25)); // clock-safe: caps a wait for the child's exit after its group was signalled
+        }
+        dead
+    });
+    assert!(gone, "the child outlived the stop");
+    let request = rig
+        .registered()
+        .write_attempt_request(&rig.run, "at-1")
+        .unwrap();
+    assert_eq!(rig.registered().status(&request), Invocation::Ended);
 }

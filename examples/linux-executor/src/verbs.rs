@@ -2,6 +2,7 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
 use spira_provider_sdk::bounded::{self, children};
@@ -9,6 +10,9 @@ use spira_provider_sdk::{compile_clock, paths, tally, toolkit};
 
 use crate::request::Request;
 use crate::state::{Attempt, Proc, State};
+
+/// The signal this process was asked to end the session on, 0 while none has come.
+static ENDED_BY_SIGNAL: AtomicI32 = AtomicI32::new(0);
 
 /// How long `stop` waits for the session to end on TERM before it ends the tree.
 const STOP_GRACE: Duration = Duration::from_secs(10);
@@ -135,7 +139,10 @@ fn run(r: &Request, s: &State) -> Result<u8, String> {
     attempt.set_session(&session)?;
     end_on_term(child.id());
     let status = child.wait().map_err(|e| e.to_string())?;
-    let code = status.code().unwrap_or(1);
+    let code = match ENDED_BY_SIGNAL.load(Ordering::SeqCst) {
+        0 => status.code().unwrap_or(1),
+        signal => 128 + signal,
+    };
     let branch = r.text("branch")?;
     if let Ok(tip) = git(&r.path("repo")?, &["rev-parse", branch]) {
         attempt.write("tip", &tip)?;
@@ -162,6 +169,7 @@ fn end_on_term(session: u32) {
         let mut got = 0;
         // SAFETY: `set` is initialised above and `got` is a valid out pointer.
         if unsafe { libc::sigwait(&set, &mut got) } == 0 {
+            ENDED_BY_SIGNAL.store(got, Ordering::SeqCst);
             end_tree(session);
         }
     });
