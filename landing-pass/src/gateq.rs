@@ -74,6 +74,9 @@ pub struct Job {
     /// The tip changes the gate's own files, so no round takes it until its gate passes it.
     #[serde(default)]
     pub gate_owned: bool,
+    /// The repository's rounds never take the host round slot.
+    #[serde(default)]
+    pub rounds_off_host: bool,
     /// Gate runs of this tip that died at the cap, each as its `ran=` and `phases=` evidence.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deaths: Vec<String>,
@@ -186,6 +189,7 @@ impl Job {
             priority: no_priority(),
             express: false,
             gate_owned: false,
+            rounds_off_host: false,
             deaths: Vec::new(),
         }
     }
@@ -201,9 +205,14 @@ impl Job {
         self.gate_owned = gate_owned;
         self
     }
-    /// Whether the gate worker claims it, and leaves it running, while a host round is open.
+    pub fn with_rounds_off_host(mut self, rounds_off_host: bool) -> Job {
+        self.rounds_off_host = rounds_off_host;
+        self
+    }
+    /// Whether the gate worker claims it, and leaves it running, while a host round is open: it
+    /// is express or gate-owned, or its repository's rounds never take the host.
     pub fn keeps_host(&self) -> bool {
-        self.express || self.gate_owned
+        self.express || self.gate_owned || self.rounds_off_host
     }
 }
 
@@ -302,12 +311,12 @@ impl GateQueue {
     }
 
     /// Queue a job. Ok(false): this branch at this tip is already queued, claimed or done, and a
-    /// queued one takes the job's gate-owned mark. A job or verdict for the same branch at another tip is dropped: the tree it judged
+    /// queued one takes the job's gate-owned and off-host marks. A job or verdict for the same branch at another tip is dropped: the tree it judged
     /// no longer exists.
     pub fn enqueue(&self, job: &Job) -> std::io::Result<bool> {
         if let Some(at) = self.find(&job.repo, &job.branch, &job.tip) {
             if at == Where::Inbox {
-                self.mark_gate_owned(job)?;
+                self.remark(job)?;
             }
             return Ok(false);
         }
@@ -329,20 +338,23 @@ impl GateQueue {
 
     /// Out of the inbox while it is rewritten, so a claim meanwhile is refused and never leaves
     /// a second copy queued.
-    fn mark_gate_owned(&self, job: &Job) -> std::io::Result<()> {
+    fn remark(&self, job: &Job) -> std::io::Result<()> {
         let path = self.dir(Where::Inbox).join(job.file());
         let queued = fs::read_to_string(&path)
             .ok()
             .and_then(|t| serde_json::from_str::<Job>(&t).ok());
-        let Some(queued) = queued.filter(|q| q.gate_owned != job.gate_owned) else {
+        let marks = |j: &Job| (j.gate_owned, j.rounds_off_host);
+        let Some(queued) = queued.filter(|q| marks(q) != marks(job)) else {
             return Ok(());
         };
         let taken = path.with_extension("marking");
         if fs::rename(&path, &taken).is_err() {
             return Ok(());
         }
-        let body = serde_json::to_string(&queued.with_gate_owned(job.gate_owned))
-            .map_err(std::io::Error::other)?;
+        let marked = queued
+            .with_gate_owned(job.gate_owned)
+            .with_rounds_off_host(job.rounds_off_host);
+        let body = serde_json::to_string(&marked).map_err(std::io::Error::other)?;
         match atomic_write(&path, &body) {
             Ok(()) => fs::remove_file(&taken),
             Err(e) => fs::rename(&taken, &path).and(Err(e)),

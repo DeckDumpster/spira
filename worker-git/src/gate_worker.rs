@@ -89,6 +89,7 @@ pub fn task_job(j: &landing_pass::gateq::Job) -> Job {
         fix: j.fix,
         express: j.express,
         gate_owned: j.gate_owned,
+        rounds_off_host: j.rounds_off_host,
         priority: j.priority.clamp(0, i64::from(u8::MAX)) as u8,
         enqueued_ms: (j.queued / 1_000_000) as u64,
     }
@@ -414,8 +415,10 @@ mod tests {
     #[test]
     fn the_job_the_decider_reads_carries_the_queues_gate_owned_mark() {
         let job = landing_pass::gateq::Job::new("spira", "spira/sp-a", "sp-a", "t1", false)
-            .with_gate_owned(true);
-        assert!(crate::gate_worker::task_job(&job).gate_owned);
+            .with_gate_owned(true)
+            .with_rounds_off_host(true);
+        let read = crate::gate_worker::task_job(&job);
+        assert!(read.gate_owned && read.rounds_off_host);
     }
 
     #[test_id(t0c0q7h)]

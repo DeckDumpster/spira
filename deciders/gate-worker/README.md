@@ -3,14 +3,26 @@
 Drains the local gate queue, `SPIRA_CERTIFY_PAR` slots at once, and files one verdict per job.
 A wake asks `worker-git` to observe (the queue, the host's gate admission, whether a host round
 is open and how each started leg ended). From that snapshot an idle slot claims the next job
-(fix branches, then express, then gate-owned, then priority, then the repository running the
-fewest, then the oldest; only an express or gate-owned job while a host round is open; and no second gate while a host round is open and the host's io pressure `some avg10` is above `SPIRA_GATE_IO_SOME_AVG10_MAX`, until the pressure falls or the other gate ends), the claim asks the branch's tip, a tip
+(fix branches, then express, then overdue, then gate-owned, then priority, then the repository
+running the fewest, then the oldest; only an express, gate-owned or off-host job while a host round is open; and no second gate while a host round is open and the host's io pressure `some avg10` is above `SPIRA_GATE_IO_SOME_AVG10_MAX`, until the pressure falls or the other gate ends), the claim asks the branch's tip, a tip
 that matches starts the gate as a transient unit keyed by its slot, and one that moved or is gone
-discards the claim. A gate-owned job is one whose tip changes the gate's own files (the landing
+discards the claim.
+
+Each claim counts against every job left waiting, and the carry keeps the count. A job
+`MAX_CLAIMS_AHEAD` claims have gone ahead of is overdue: it goes before every job but a fix or
+express one, the most passed over first. While a host round holds an overdue job back, no job that
+is less overdue starts, unless it is fix, express or off-host, so the slot is free for the overdue
+job in the gap between rounds. A job's count starts again once it is claimed.
+
+An off-host job is one whose repository's rounds never take the host round slot (the landing pass
+marks a `queue.forge` repository's jobs each time it queues them): no host round holds it back or
+cancels it.
+
+A gate-owned job is one whose tip changes the gate's own files (the landing
 pass marks it each time it queues it, and leaves a manually held item unmarked): the batcher leaves such a change out of every cut until this gate
 passes it, so it is gated while rounds run back to back instead of waiting for a gap that may
-never be long enough for a leg. While a host round is open every job that is neither express nor
-gate-owned gives up the host: a claim whose leg has not been asked for goes back to the inbox, and a gating one has `gate.worker.cancel` asked of it on each pass until its leg ends. The cancelled run ends `NO_VERDICT reason=host-round`, records nothing in the lifecycle, and filing it puts the job back in the inbox as it was. A leg that ended is filed: a verdict that is not PASS keeps its output first.
+never be long enough for a leg. While a host round is open every job that is neither express,
+gate-owned nor off-host gives up the host: a claim whose leg has not been asked for goes back to the inbox, and a gating one has `gate.worker.cancel` asked of it on each pass until its leg ends. The cancelled run ends `NO_VERDICT reason=host-round`, records nothing in the lifecycle, and filing it puts the job back in the inbox as it was. A leg that ended is filed: a verdict that is not PASS keeps its output first.
 A leg whose start was refused is filed as not started. A slot waiting on an answer for two
 minutes is recovered, and a request that fails or times out (not one lost at a restart) wakes it
 again 30 s on. A filed verdict wakes it at once. A request lost at a restart changes nothing: a
