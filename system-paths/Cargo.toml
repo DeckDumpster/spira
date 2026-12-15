@@ -7,6 +7,7 @@ publish = false
 description = "system-paths — the one crate that names a real absolute system path (host or guest); everything else is relative or joined to a run-time root."
 
 [features]
-integration = []
+integration = ["spira-provider-sdk/integration"]
 
 [dependencies]
+spira-provider-sdk = { path = "../spira-provider-sdk" }

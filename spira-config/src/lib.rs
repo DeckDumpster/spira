@@ -420,7 +420,7 @@ fn union_into(
 /// the root of the release the running system executes — `spira-releases/<sha>`, and until
 /// the release deploy lands (sp-gkfg1) the harness checkout's root, which has `bin/` and
 /// `spira/` in the same places.
-pub const RELEASE_ENV: &str = "SPIRA_RELEASE";
+pub const RELEASE_ENV: &str = spira_provider_sdk::env_names::RELEASE;
 
 /// The system directories every launcher's PATH ends with (the release's name-clash rule
 /// checks these, `release::SYSTEM_DIRS`).
@@ -1393,11 +1393,7 @@ fn require_roster_covers_partitions(root: &toml::Value) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether `p` can be a bead id prefix: non-empty ASCII letters, digits and `_` — never a
-/// hyphen, which is the separator between the prefix and the id.
-pub fn valid_id_prefix(p: &str) -> bool {
-    !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
+pub use spira_provider_sdk::ids::valid_id_prefix;
 
 /// THE ID PREFIX FAILS CLOSED (sp-k6m1m). A `[spira]` table that sets anything must name
 /// `id_prefix`, and it must be a usable prefix. It used to be derived in conf.sh from the

@@ -1050,3 +1050,65 @@ fn a_service_that_cannot_record_pending_still_ends_the_session_result_pending() 
     assert!(stop.result_pending().is_some());
     assert_eq!(stop.executor_failure(), None);
 }
+
+fn names_absent_from<'a>(names: &[&'a str], env: &serde_json::Value) -> Vec<&'a str> {
+    names
+        .iter()
+        .copied()
+        .filter(|n| env.get(n).is_none())
+        .collect()
+}
+
+/// The `env` of the request a registered executor is given for a session with `timeout`.
+fn request_env(timeout: Option<u64>) -> serde_json::Value {
+    use spira_provider_sdk::env_names;
+    let rig = Rig::new();
+    let mut spec = rig.spec("work", timeout);
+    let door = rig.run.join(format!("{ITEM}.door.sock"));
+    let mut dwarfs_own: BTreeMap<String, String> = env_names::ALL
+        .iter()
+        .map(|n| (n.to_string(), format!("{n}-value")))
+        .collect();
+    dwarfs_own.insert(env_names::LC_SOCKET.into(), door.display().to_string());
+    dwarfs_own.insert("HOME".into(), "home".into());
+    dwarfs_own.insert("DWARF_ATTEMPT".into(), "at-1".into());
+    spec.env.extend(
+        dwarf::restrict::restricted_env(ITEM, &dwarfs_own, "rel/model-bin")
+            .into_iter()
+            .filter(|(k, _)| k != "PATH"),
+    );
+    let door = rig.door(Where::Registered);
+    let rc =
+        rig.launcher(Where::Registered, &door)
+            .on(&spec, &Stop::default(), &WallClock::default());
+    drop(door);
+    assert_eq!(rc, 7);
+    let request: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(request_path(&rig.run, ITEM)).unwrap())
+            .unwrap();
+    request["env"].clone()
+}
+
+#[test_id(tr2h8vz)]
+#[test]
+fn every_environment_name_the_sdk_publishes_is_in_the_request_env_of_a_session_with_a_deadline() {
+    use spira_provider_sdk::env_names;
+    let env = request_env(Some(600));
+    assert_eq!(names_absent_from(env_names::ALL, &env), Vec::<&str>::new());
+    assert_eq!(
+        names_absent_from(&["DWARF_ATTEMPT"], &env),
+        vec!["DWARF_ATTEMPT"],
+        "the check must be able to find a name that is not there"
+    );
+}
+
+#[test_id(t4ia5pr)]
+#[test]
+fn the_compile_marks_name_is_in_the_request_env_only_when_the_session_has_a_deadline() {
+    use spira_provider_sdk::env_names;
+    let without = request_env(None);
+    assert_eq!(
+        names_absent_from(&[env_names::COMPILE_MARKS], &without),
+        vec![env_names::COMPILE_MARKS]
+    );
+}

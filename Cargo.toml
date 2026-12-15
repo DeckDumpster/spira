@@ -70,6 +70,8 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.system-paths]
 opt-level = 2
+[profile.dev.package.spira-provider-sdk]
+opt-level = 2
 [profile.dev.package.spira-otel]
 opt-level = 2
 [profile.dev.package.lifecycle]

@@ -1,0 +1,31 @@
+[package]
+name = "spira-provider-sdk"
+license.workspace = true
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+autotests = false
+readme = "README.md"
+description = "spira-provider-sdk — what a Rust executor registered with Spira builds against: bounded process supervision, start accounting, the Work toolkit and compile marks, the request's environment names, and host path and id helpers. Linux only."
+keywords = ["spira", "provider", "executor"]
+categories = ["os::linux-apis"]
+include = ["src/**/*.rs", "Cargo.toml", "README.md", "LICENSE", "NOTICE"]
+
+[package.metadata.spira]
+platform = "linux"
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+required-features = ["integration"]
+
+[features]
+integration = ["spira-test-id/integration", "testkit/integration"]
+
+[dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+spira-test-id = { path = "../spira-test-id" }
+testkit = { path = "../testkit" }
+serde_json = { version = "1", features = ["preserve_order"] }

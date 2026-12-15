@@ -802,7 +802,7 @@ impl AdapterLauncher {
         let mut env = spec.env.clone();
         if let Some(m) = &marks {
             env.insert(
-                spira_config::compile_clock::DIR_ENV.to_string(),
+                spira_provider_sdk::env_names::COMPILE_MARKS.to_string(),
                 m.display().to_string(),
             );
         }
