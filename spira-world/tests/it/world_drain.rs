@@ -402,3 +402,63 @@ fn bare_world_still_runs_status() {
     );
     assert!(!ran.stdout.is_empty(), "{}", ran.stderr);
 }
+
+const DRAINING_SINCE: &str = "spira_world_draining_since";
+
+impl Rig {
+    /// The value of each `spira_world_draining_since` sample pushed so far.
+    fn draining_since(&self) -> Vec<f64> {
+        self.sink.expect(&["spira_component_invocations"], FAILSAFE);
+        spira_otel::fixture::points_in(&self.sink.raw())
+            .into_iter()
+            .filter(|p| p.name == DRAINING_SINCE)
+            .map(|p| p.value)
+            .collect()
+    }
+}
+
+fn stamp_since(rig: &Rig) -> f64 {
+    let text = std::fs::read_to_string(rig.run_dir().join("world.draining")).unwrap();
+    text.lines()
+        .find_map(|l| l.strip_prefix("since-epoch "))
+        .expect("the stamp records its start")
+        .parse()
+        .unwrap()
+}
+
+#[test_id(tdsn7a1)]
+#[test]
+fn drain_pushes_the_stamps_start_time_and_drain_check_pushes_it_again() {
+    let rig = Rig::new("drain-since");
+    let ran = rig.world(&["drain", "--timeout", "30"]);
+    assert_eq!(ran.code, 0, "{}{}", ran.stdout, ran.stderr);
+    let since = stamp_since(&rig);
+    assert!(since > 1.0e9, "{since}");
+    assert_eq!(rig.draining_since(), vec![since]);
+
+    let rig2 = Rig::new("drain-since-check");
+    std::fs::write(
+        rig2.run_dir().join("world.draining"),
+        "stamp\nrefuses\nholds\nowner o\nuntil u\nsince-epoch 1700000000\n",
+    )
+    .unwrap();
+    let ran = rig2.world(&["drain-check"]);
+    assert_eq!(ran.code, 0, "{}{}", ran.stdout, ran.stderr);
+    assert_eq!(rig2.draining_since(), vec![1_700_000_000.0]);
+}
+
+#[test_id(tdsr8b2)]
+#[test]
+fn resume_pushes_zero_and_drain_check_without_a_stamp_pushes_nothing() {
+    let rig = Rig::new("drain-since-resume");
+    std::fs::write(rig.run_dir().join("world.draining"), "seed").unwrap();
+    std::fs::write(rig.run_dir().join("world.halted"), "seed").unwrap();
+    let ran = rig.world(&["resume"]);
+    assert_eq!(ran.code, 0, "{}{}", ran.stdout, ran.stderr);
+    assert_eq!(rig.draining_since(), vec![0.0]);
+
+    let rig = Rig::new("drain-since-none");
+    let ran = rig.world(&["drain-check"]);
+    assert_eq!(ran.code, 0, "{}{}", ran.stdout, ran.stderr);
+    assert_eq!(rig.draining_since(), Vec::<f64>::new());
+}

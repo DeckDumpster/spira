@@ -1825,6 +1825,11 @@ pub mod otlp {
             String::from_utf8_lossy(&self.got.read()).into_owned()
         }
 
+        /// The bodies pushed so far, as bytes: concatenated OTLP requests decode as one request.
+        pub fn raw(&self) -> Vec<u8> {
+            self.got.read().clone()
+        }
+
         /// Waits up to `within` for every needle to appear in the pushed bodies; panics naming the missing ones.
         pub fn expect(&self, needles: &[&str], within: Duration) -> String {
             self.got.wait(within, |got| {

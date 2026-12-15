@@ -472,6 +472,11 @@ impl Run {
         self.extra_point(Point::Seconds { name, value }, labels);
     }
 
+    /// The latest value of a gauge this component keeps, carrying the run's component and operation.
+    pub fn gauge(&self, name: &str, value: f64, labels: &[(&str, &str)]) {
+        self.extra_point(Point::Gauge { name, value }, labels);
+    }
+
     fn extra_point(&self, point: Point, labels: &[(&str, &str)]) {
         let mut all = vec![
             ("component", self.component.as_str()),
