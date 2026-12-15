@@ -748,7 +748,7 @@ pub fn push_connect_seconds(sink: &spira_otel::metrics::MetricsSink) {
     let Some(series) = take_connect_series(std::time::SystemTime::now()) else {
         return;
     };
-    if sink.try_push_series(&[series.clone()]).is_err() {
+    if sink.try_push_series(std::slice::from_ref(&series)).is_err() {
         if let Ok(mut c) = COUNTERS.lock() {
             c.connect_max = c.connect_max.max(Duration::from_secs_f64(series.value));
         }
