@@ -2192,13 +2192,20 @@ fn run_recorded(
                 }
             }
         });
+    let pass = (deps.env)(crate::resume::PASS_ENV).filter(|p| !p.is_empty());
     let resume = resume.map(|backend| {
         let label = crate::resume::attempt_label(
             (deps.env)("GITHUB_RUN_ID").as_deref(),
             (deps.env)("GITHUB_RUN_ATTEMPT").as_deref(),
+            pass.as_deref(),
         );
         let first_attempt = (deps.env)("GITHUB_RUN_ATTEMPT").as_deref() == Some("1");
         let store = crate::resume::Store::new(backend, &key_inputs, &label, !first_attempt);
+        let store = if pass.is_some() {
+            store.pass_only()
+        } else {
+            store
+        };
         let removed = store.prune(s.results_retention.rounds_keep);
         if removed > 0 {
             deps.log(&format!(
@@ -2217,9 +2224,14 @@ fn run_recorded(
         for n in std::mem::take(&mut active) {
             match store.passed(&n).filter(|_| !quarantined.contains(&n)) {
                 Some(from) => {
-                    deps.log(&format!(
-                        "resumed: {n} passed in run/attempt {from} for this tree — not run again"
-                    ));
+                    deps.log(&match from.strip_prefix(crate::resume::PASS_PREFIX) {
+                        Some(name) => format!(
+                            "resumed: {n} passed in pass {name} for this tree — not run again"
+                        ),
+                        None => format!(
+                            "resumed: {n} passed in run/attempt {from} for this tree — not run again"
+                        ),
+                    });
                     let rec = ResultRecord {
                         status: Status::Ok,
                         epoch: now_epoch(),
