@@ -1277,6 +1277,33 @@ fn every_alarm_reaches_the_bus_as_before_and_the_operator_after_its_escalation_t
     );
 }
 
+/// What a runbook rule lacks of what its responder needs, given the rules the policy tree pages.
+fn responder_faults(uid: &str, rule: &serde_yaml::Value, paged: &[String]) -> Vec<String> {
+    let mut wrong = Vec::new();
+    for field in ["summary", "runbook"] {
+        if text(&rule["annotations"][field]).is_empty() {
+            wrong.push(format!("{uid}: lacks {field}"));
+        }
+    }
+    if text(&rule["for"]).is_empty() {
+        wrong.push(format!("{uid}: lacks for"));
+    }
+    let no_data = match text(&rule["labels"][LIVENESS_LABEL]).as_str() {
+        "true" => "Alerting",
+        _ => "OK",
+    };
+    if text(&rule["noDataState"]) != no_data {
+        wrong.push(format!("{uid}: must have noDataState: {no_data}"));
+    }
+    if text(&rule["labels"][ESCALATE_AFTER]) != "1h" {
+        wrong.push(format!("{uid}: must have {ESCALATE_AFTER}: 1h"));
+    }
+    if !paged.iter().any(|p| p == uid) {
+        wrong.push(format!("{uid}: no page route: {paged:?}"));
+    }
+    wrong
+}
+
 #[test_id(tgilo4e)]
 #[test]
 fn every_runbook_rule_states_what_a_responder_needs_and_has_a_page_route() {
@@ -1292,13 +1319,30 @@ fn every_runbook_rule_states_what_a_responder_needs_and_has_a_page_route() {
         .collect();
     for (uid, _) in RUNBOOK_RULES {
         let rule = rules.get(uid).unwrap_or_else(|| panic!("no rule {uid}"));
-        assert!(!text(&rule["annotations"]["summary"]).is_empty(), "{uid}");
-        assert!(!text(&rule["annotations"]["runbook"]).is_empty(), "{uid}");
-        assert!(!text(&rule["for"]).is_empty(), "{uid}");
-        assert_eq!(text(&rule["noDataState"]), "OK", "{uid}");
-        assert_eq!(text(&rule["labels"][ESCALATE_AFTER]), "1h", "{uid}");
-        assert!(paged.iter().any(|p| p == uid), "{uid}: {paged:?}");
+        assert_eq!(responder_faults(uid, rule, &paged), Vec::<String>::new());
     }
+}
+
+#[test_id(tt8hid0)]
+#[test]
+fn a_responder_check_wants_alerting_on_no_data_from_a_liveness_rule_alone() {
+    let paged = vec!["r".to_string()];
+    let faults = |labels: &str, no_data: &str| {
+        let yaml = format!(
+            "for: 0s\nnoDataState: {no_data}\n\
+             labels: {{ {ESCALATE_AFTER}: 1h{labels} }}\n\
+             annotations: {{ summary: s, runbook: b }}\n"
+        );
+        responder_faults("r", &serde_yaml::from_str(&yaml).unwrap(), &paged)
+    };
+    let liveness = format!(", {LIVENESS_LABEL}: \"true\"");
+    assert_eq!(faults(&liveness, "Alerting"), Vec::<String>::new());
+    assert_eq!(faults("", "OK"), Vec::<String>::new());
+    assert_eq!(faults("", "Alerting"), ["r: must have noDataState: OK"]);
+    assert_eq!(
+        faults(&liveness, "OK"),
+        ["r: must have noDataState: Alerting"]
+    );
 }
 
 #[test_id(t95dvcx)]
