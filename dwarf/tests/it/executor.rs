@@ -50,6 +50,8 @@ struct Seen {
     verbs_at_record: Option<Vec<String>>,
     /// The store refuses to record an executor: the attempt is terminal.
     refuse_record: bool,
+    /// The store refuses this verb with exit 3.
+    refuse_verb: Option<&'static str>,
     /// The store refuses to record a placement.
     refuse_place: bool,
     /// The adapter verbs already run when the attempt's placement was recorded.
@@ -128,6 +130,14 @@ impl Rig {
 
     fn flag(&self, name: &str) {
         std::fs::write(self.adapter.join(name), "").unwrap();
+    }
+
+    fn answer(&self, name: &str, text: &str) {
+        std::fs::write(self.adapter.join(name), text).unwrap();
+    }
+
+    fn calls(&self) -> Vec<String> {
+        self.seen.lock().unwrap().lines.clone()
     }
 
     fn verbs(&self) -> Vec<String> {
@@ -295,6 +305,12 @@ fn answer(stream: UnixStream, seen: &Mutex<Seen>, repo: &Path, adapter: &Path) {
                 .write_all(format!("{{\"exit_code\":3,\"len\":{}}}\n{why}", why.len()).as_bytes());
             return;
         }
+    }
+    if s.refuse_verb.is_some_and(|v| line.contains(v)) {
+        let why = "refused: the attempt cannot take the move";
+        let _ = (&stream)
+            .write_all(format!("{{\"exit_code\":3,\"len\":{}}}\n{why}", why.len()).as_bytes());
+        return;
     }
     let _ = (&stream).write_all(b"{\"exit_code\":0,\"len\":2}\nok");
 }
@@ -771,4 +787,98 @@ fn a_stop_the_adapter_fails_is_named_unconfirmed_in_the_recorded_failure_with_it
     assert!(why.contains("worker vanished"), "{why}");
     assert!(why.contains("remote stop was not confirmed"), "{why}");
     assert!(why.contains("worker unreachable"), "{why}");
+}
+
+fn called(rig: &Rig, verb: &str) -> bool {
+    rig.calls().iter().any(|l| l.contains(verb))
+}
+
+#[test_id(tp7e3hd)]
+#[test]
+fn a_final_sync_that_cannot_reach_home_holds_the_result_pending_instead_of_failing_the_session() {
+    let rig = Rig::new().under_attempt("at-00000007");
+    rig.answer("sync-answer", "unreachable");
+    let stop = Stop::default();
+    rig.run(Where::Registered, "work", &stop);
+    assert_eq!(stop.executor_failure(), None);
+    let why = stop.result_pending().expect("the result is held pending");
+    assert!(why.contains("home unreachable"), "{why}");
+    assert!(called(&rig, "owed-attempt") && called(&rig, "result-owed"));
+    assert!(called(&rig, "pend-attempt"));
+    assert!(
+        !rig.verbs().contains(&"stop".to_string()),
+        "{:?}",
+        rig.verbs()
+    );
+}
+
+#[test_id(tg2s9km)]
+#[test]
+fn a_final_sync_ended_by_a_signal_is_unknown_never_invalid_and_holds_the_result_pending() {
+    let rig = Rig::new().under_attempt("at-00000007");
+    rig.answer("sync-answer", "signal");
+    let stop = Stop::default();
+    rig.run(Where::Registered, "work", &stop);
+    assert!(stop.result_pending().is_some());
+    assert_eq!(stop.executor_failure(), None);
+}
+
+#[test_id(tk4v8nc)]
+#[test]
+fn a_final_sync_that_states_invalid_output_is_the_executors_failure_and_holds_nothing_pending() {
+    let rig = Rig::new().under_attempt("at-00000007");
+    rig.answer("sync-answer", "invalid");
+    let stop = Stop::default();
+    rig.run(Where::Registered, "work", &stop);
+    let why = stop.executor_failure().expect("the executor failed");
+    assert!(why.contains("invalid"), "{why}");
+    assert_eq!(stop.result_pending(), None);
+    assert!(called(&rig, "disown-attempt") && called(&rig, "unhold"));
+    assert!(!called(&rig, "pend-attempt"));
+    assert!(
+        rig.verbs().contains(&"stop".to_string()),
+        "{:?}",
+        rig.verbs()
+    );
+}
+
+#[test_id(ta6y1wr)]
+#[test]
+fn a_session_under_no_attempt_whose_final_sync_fails_is_lost_as_before() {
+    let rig = Rig::new();
+    rig.answer("sync-answer", "unreachable");
+    let stop = Stop::default();
+    rig.run(Where::Registered, "work", &stop);
+    assert!(stop.executor_failure().is_some());
+    assert_eq!(stop.result_pending(), None);
+}
+
+#[test_id(tf8c5ju)]
+#[test]
+fn a_synced_result_is_recorded_synced_with_the_tip_the_adapter_names_and_is_never_pending() {
+    let rig = Rig::new().under_attempt("at-00000007");
+    rig.answer("tip-answer", &format!("{}\n", "a".repeat(40)));
+    let stop = Stop::default();
+    rig.run(Where::Registered, "work", &stop);
+    assert_eq!(stop.result_pending(), None);
+    assert_eq!(stop.executor_failure(), None);
+    assert!(called(&rig, "synced-attempt"));
+    assert!(rig
+        .calls()
+        .iter()
+        .any(|l| l.contains("tip-attempt") && l.contains(&"a".repeat(40))));
+    assert!(!called(&rig, "pend-attempt"));
+}
+
+#[test_id(t0z8qpl)]
+#[test]
+fn a_result_that_cannot_be_recorded_pending_is_disowned_before_the_session_is_lost() {
+    let rig = Rig::new().under_attempt("at-00000007");
+    rig.answer("sync-answer", "unreachable");
+    rig.seen.lock().unwrap().refuse_verb = Some("pend-attempt");
+    let stop = Stop::default();
+    rig.run(Where::Registered, "work", &stop);
+    assert!(stop.executor_failure().is_some());
+    assert_eq!(stop.result_pending(), None);
+    assert!(called(&rig, "disown-attempt") && called(&rig, "unhold"));
 }

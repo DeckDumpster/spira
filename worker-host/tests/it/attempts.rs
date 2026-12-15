@@ -97,6 +97,22 @@ impl Rig {
         std::fs::write(self.adapter.join("status-answer"), status).unwrap();
     }
 
+    pub(crate) fn answer(&self, name: &str, text: &str) {
+        std::fs::write(self.adapter.join(name), text).unwrap();
+    }
+
+    pub(crate) fn unanswer(&self, name: &str) {
+        let _ = std::fs::remove_file(self.adapter.join(name));
+    }
+
+    pub(crate) fn adapter_dir(&self) -> &std::path::Path {
+        &self.adapter
+    }
+
+    pub(crate) fn run_dir(&self) -> std::path::PathBuf {
+        self.root.join("run")
+    }
+
     pub(crate) fn flag(&self, name: &str) {
         std::fs::write(self.adapter.join(name), "").unwrap();
     }

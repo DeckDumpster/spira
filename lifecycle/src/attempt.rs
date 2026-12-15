@@ -15,6 +15,9 @@ pub enum AttemptState {
     Reserved,
     Started,
     Running,
+    /// A completed result is held until its sync settles: the invocation ended, the session is not
+    /// an executor failure, and the slot stays held.
+    Pending,
     Cancelling,
     Completed,
     Failed,
@@ -39,6 +42,7 @@ impl AttemptState {
             AttemptState::Reserved => "RESERVED",
             AttemptState::Started => "STARTED",
             AttemptState::Running => "RUNNING",
+            AttemptState::Pending => "PENDING",
             AttemptState::Cancelling => "CANCELLING",
             AttemptState::Completed => "COMPLETED",
             AttemptState::Failed => "FAILED",
@@ -53,6 +57,7 @@ impl AttemptState {
             "RESERVED" => AttemptState::Reserved,
             "STARTED" => AttemptState::Started,
             "RUNNING" => AttemptState::Running,
+            "PENDING" => AttemptState::Pending,
             "CANCELLING" => AttemptState::Cancelling,
             "COMPLETED" => AttemptState::Completed,
             "FAILED" => AttemptState::Failed,
@@ -104,6 +109,15 @@ pub struct AttemptRow {
     pub awaiting_since: Option<i64>,
     #[serde(default)]
     pub awaiting_why: Option<String>,
+    /// A completed result is owed: the invocation ended with no failure stated, or a submit was asked.
+    #[serde(default)]
+    pub owed: bool,
+    /// The final sync answered synced.
+    #[serde(default)]
+    pub synced: bool,
+    /// The tip the invocation ended at, once Home has learned it; never changes after.
+    #[serde(default)]
+    pub tip: Option<String>,
 }
 
 impl AttemptRow {
@@ -126,6 +140,9 @@ impl AttemptRow {
             placement: None,
             awaiting_since: None,
             awaiting_why: None,
+            owed: false,
+            synced: false,
+            tip: None,
         }
     }
 }
@@ -152,6 +169,16 @@ pub enum AttemptEvent {
     Await { at: i64, why: String },
     /// An operator released an attempt awaiting confirmation, settling it `Cancelled`.
     Release { by: String, why: String },
+    /// A completed result is owed to this attempt.
+    Owed,
+    /// The sync answered known invalid output: no completed result is owed.
+    Disown,
+    /// The invocation ended and the result's sync has not settled: the attempt waits as pending.
+    Pend,
+    /// Home learned the tip the invocation ended at.
+    Tip { tip: String },
+    /// The final sync answered synced.
+    Synced,
 }
 
 impl AttemptEvent {
@@ -167,6 +194,11 @@ impl AttemptEvent {
             AttemptEvent::Placement(_) => "Placement",
             AttemptEvent::Await { .. } => "Await",
             AttemptEvent::Release { .. } => "Release",
+            AttemptEvent::Owed => "Owed",
+            AttemptEvent::Disown => "Disown",
+            AttemptEvent::Pend => "Pend",
+            AttemptEvent::Tip { .. } => "Tip",
+            AttemptEvent::Synced => "Synced",
         }
     }
 }
@@ -192,6 +224,12 @@ pub enum AttemptRefusal {
     NoExecutor,
     /// A release of an attempt that is not awaiting its executor's confirmation.
     NotAwaiting { state: String },
+    /// A completed result is owed to no attempt in this state: it is being cancelled.
+    NotOwable { state: String },
+    /// The attempt owes no completed result, or its sync already settled: nothing is pending.
+    NotPendable,
+    /// The attempt already records another tip.
+    TipBound { held: String },
 }
 
 pub struct Applied {
@@ -225,6 +263,11 @@ pub fn repeats(row: &AttemptRow, ev: &AttemptEvent) -> bool {
                     .as_deref()
                     .is_some_and(|o| o.starts_with(RELEASED))
         }
+        AttemptEvent::Owed => row.owed,
+        AttemptEvent::Disown => !row.owed,
+        AttemptEvent::Pend => row.state == AttemptState::Pending,
+        AttemptEvent::Tip { tip } => row.tip.as_deref() == Some(tip),
+        AttemptEvent::Synced => row.synced,
     }
 }
 
@@ -284,6 +327,40 @@ pub fn apply(row: &AttemptRow, ev: &AttemptEvent) -> Result<AttemptRow, AttemptR
         AttemptEvent::Cancel => {
             refuse_terminal(row)?;
             next.state = AttemptState::Cancelling;
+        }
+        AttemptEvent::Owed => {
+            refuse_terminal(row)?;
+            if row.state == AttemptState::Cancelling {
+                return Err(AttemptRefusal::NotOwable {
+                    state: row.state.as_str().into(),
+                });
+            }
+            next.owed = true;
+        }
+        AttemptEvent::Disown => {
+            refuse_terminal(row)?;
+            next.owed = false;
+            if row.state == AttemptState::Pending {
+                next.state = AttemptState::Running;
+            }
+        }
+        AttemptEvent::Pend => {
+            refuse_terminal(row)?;
+            if !row.owed || row.synced || row.state == AttemptState::Cancelling {
+                return Err(AttemptRefusal::NotPendable);
+            }
+            next.state = AttemptState::Pending;
+        }
+        AttemptEvent::Tip { tip } => {
+            refuse_terminal(row)?;
+            if let Some(held) = &row.tip {
+                return Err(AttemptRefusal::TipBound { held: held.clone() });
+            }
+            next.tip = Some(tip.clone());
+        }
+        AttemptEvent::Synced => {
+            refuse_terminal(row)?;
+            next.synced = true;
         }
         AttemptEvent::Started => {
             refuse_terminal(row)?;
@@ -427,5 +504,70 @@ mod tests {
                 Err(AttemptRefusal::NotTerminal { .. })
             ));
         }
+    }
+
+    fn owed_and_ended() -> AttemptRow {
+        let r = apply(&row(), &AttemptEvent::Executor { name: "far".into() }).unwrap();
+        apply(&r, &AttemptEvent::Owed).unwrap()
+    }
+
+    #[test_id(t8yb16w)]
+    #[test]
+    fn an_attempt_with_a_result_owed_and_no_settled_sync_pends_and_a_cancelling_one_never_does() {
+        let pending = apply(&owed_and_ended(), &AttemptEvent::Pend).unwrap();
+        assert_eq!(pending.state, AttemptState::Pending);
+        assert!(repeats(&pending, &AttemptEvent::Pend));
+        assert_eq!(
+            apply(&row(), &AttemptEvent::Pend),
+            Err(AttemptRefusal::NotPendable),
+            "nothing is owed"
+        );
+        let cancelling = apply(&row(), &AttemptEvent::Cancel).unwrap();
+        assert!(matches!(
+            apply(&cancelling, &AttemptEvent::Owed),
+            Err(AttemptRefusal::NotOwable { .. })
+        ));
+        let synced = apply(&owed_and_ended(), &AttemptEvent::Synced).unwrap();
+        assert_eq!(
+            apply(&synced, &AttemptEvent::Pend),
+            Err(AttemptRefusal::NotPendable)
+        );
+    }
+
+    #[test_id(tl3ohc2)]
+    #[test]
+    fn a_pending_attempt_settles_and_cancels_through_the_moves_every_attempt_has() {
+        let pending = apply(&owed_and_ended(), &AttemptEvent::Pend).unwrap();
+        let done = apply(&pending, &settle(AttemptState::Completed)).unwrap();
+        assert!(done.state.is_terminal());
+        let cancelling = apply(&pending, &AttemptEvent::Cancel).unwrap();
+        assert_eq!(cancelling.state, AttemptState::Cancelling);
+        assert!(AttemptState::Pending < AttemptState::Cancelling);
+        assert!(!AttemptState::Pending.is_terminal());
+    }
+
+    #[test_id(tk9lyqe)]
+    #[test]
+    fn a_known_invalid_sync_disowns_the_result_so_nothing_stays_pending() {
+        let pending = apply(&owed_and_ended(), &AttemptEvent::Pend).unwrap();
+        let disowned = apply(&pending, &AttemptEvent::Disown).unwrap();
+        assert!(!disowned.owed && disowned.state == AttemptState::Running);
+        assert!(repeats(&disowned, &AttemptEvent::Disown));
+        assert_eq!(
+            apply(&disowned, &AttemptEvent::Pend),
+            Err(AttemptRefusal::NotPendable)
+        );
+    }
+
+    #[test_id(tq59aj9)]
+    #[test]
+    fn the_tip_is_recorded_once_and_a_different_one_is_refused_never_replaced() {
+        let r = apply(&row(), &AttemptEvent::Tip { tip: "aaa".into() }).unwrap();
+        let again = AttemptEvent::Tip { tip: "aaa".into() };
+        assert!(repeats(&r, &again));
+        assert_eq!(
+            apply(&r, &AttemptEvent::Tip { tip: "bbb".into() }),
+            Err(AttemptRefusal::TipBound { held: "aaa".into() })
+        );
     }
 }

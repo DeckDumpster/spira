@@ -112,6 +112,45 @@ fn an_attempt_is_reserved_with_a_store_allocated_id_and_holds_its_slot_until_it_
     assert_eq!(open["attempts"].as_array().unwrap().len(), 2);
 }
 
+#[test_id(ttma1sv)]
+#[test]
+fn a_result_owed_is_pended_with_its_tip_once_and_a_cancelling_attempt_is_owed_nothing() {
+    let r = Rig::new();
+    let a = r.reserve("unit-a", None);
+    r.json(&["run-attempt", &a]);
+    r.json(&["owed-attempt", &a]);
+    let pended = r.json(&["pend-attempt", &a]);
+    assert_eq!(
+        (pended["state"].as_str(), pended["owed"].as_bool()),
+        (Some("PENDING"), Some(true))
+    );
+    assert_eq!(r.json(&["pend-attempt", &a])["repeat"], true);
+    r.json(&["tip-attempt", &a, "--tip", "aaa"]);
+    let (rc, why) = r.lc(&["tip-attempt", &a, "--tip", "bbb"]);
+    assert_eq!(rc, 3, "{why}");
+    assert!(why.contains("aaa"), "{why}");
+    assert_eq!(r.json(&["show-attempt", &a])["tip"], "aaa");
+
+    let b = r.reserve("unit-b", None);
+    r.json(&["cancel-attempt", &b]);
+    let (rc, why) = r.lc(&["owed-attempt", &b]);
+    assert_eq!(rc, 3, "{why}");
+    let (rc, _) = r.lc(&["pend-attempt", &b]);
+    assert_eq!(rc, 3, "nothing is owed, so nothing pends");
+}
+
+#[test_id(tu8a7ll)]
+#[test]
+fn an_attempt_superseded_by_the_reconciler_frees_its_own_slot_exactly_once() {
+    let r = Rig::new();
+    let a = r.reserve("unit-a", None);
+    r.json(&["supersede-attempt", &a]);
+    assert_eq!(r.state(&a), "SUPERSEDED");
+    assert_eq!(r.releases("unit-a"), 1);
+    assert_eq!(r.json(&["supersede-attempt", &a])["repeat"], true);
+    assert_eq!(r.releases("unit-a"), 1);
+}
+
 #[test_id(tqhjfui)]
 #[test]
 fn start_run_cancel_and_settle_each_answer_their_first_outcome_when_repeated() {

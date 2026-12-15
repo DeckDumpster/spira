@@ -88,7 +88,25 @@ pub struct AttemptLink {
     pub lc: spira_store::lc_call::LcClient,
 }
 
+/// The hold that keeps an item's claim live while its attempt owes a completed result.
+const RESULT_OWED_HOLD: &str = "result-owed";
+
 impl AttemptLink {
+    fn move_to(&self, verb: &str, extra: &[&str]) -> Result<(), String> {
+        let mut args = vec![verb, self.id.as_str()];
+        args.extend_from_slice(extra);
+        let r = self.lc.call(&args).map_err(|e| e.to_string())?;
+        if r.code == 0 {
+            return Ok(());
+        }
+        Err(format!(
+            "attempt {} {verb}: spira-lc exited {}: {}",
+            self.id,
+            r.code,
+            r.why()
+        ))
+    }
+
     /// Records the placement the adapter reported. A store that refuses or does not answer is an `Err`.
     pub fn place(&self, [allocation, engine, model]: &[String; 3]) -> Result<(), String> {
         let r = self
@@ -113,6 +131,49 @@ impl AttemptLink {
             r.code,
             r.why()
         ))
+    }
+
+    /// Records that a completed result is owed and holds the item's claim for it, before the final
+    /// sync starts. Refused for an attempt being cancelled, which is owed nothing.
+    pub fn owed(&self, bead: &str) -> Result<(), String> {
+        self.move_to("owed-attempt", &[])?;
+        let held = self
+            .lc
+            .call(&[
+                "hold",
+                bead,
+                RESULT_OWED_HOLD,
+                "a completed result is owed",
+                "dwarf",
+            ])
+            .map_err(|e| e.to_string())?;
+        if held.code == 0 {
+            return Ok(());
+        }
+        let _ = self.move_to("disown-attempt", &[]);
+        Err(format!(
+            "{bead} not held for its result: spira-lc exited {}: {}",
+            held.code,
+            held.why()
+        ))
+    }
+
+    /// The final sync answered known invalid output: no result is owed, and the claim is no longer held for it.
+    pub fn disowned(&self, bead: &str) {
+        let _ = self.move_to("disown-attempt", &[]);
+        let _ = self.lc.call(&["unhold", bead, RESULT_OWED_HOLD, "dwarf"]);
+    }
+
+    pub fn pending(&self) -> Result<(), String> {
+        self.move_to("pend-attempt", &[])
+    }
+
+    pub fn synced(&self) -> Result<(), String> {
+        self.move_to("synced-attempt", &[])
+    }
+
+    pub fn tip(&self, tip: &str) -> Result<(), String> {
+        self.move_to("tip-attempt", &["--tip", tip])
     }
 
     /// Records `executor` on the attempt, so the controller can ask that adapter whether the
@@ -254,6 +315,21 @@ impl Registered {
     }
 }
 
+/// The verb that reports the tip one attempt's invocation ended at.
+pub const TIP_VERB: &str = "tip";
+
+/// The first stdout line of a non-zero `sync` that states known invalid output.
+pub const SYNC_INVALID: &str = "invalid";
+
+/// An adapter's answer to `sync`. Anything not said plainly is `Unknown`, never read as either other.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SyncAnswer {
+    /// Synced; the tip the adapter says it imported, when it names one.
+    Synced(Option<String>),
+    Invalid(String),
+    Unknown(String),
+}
+
 /// The verb that reports whether one attempt's invocation has ended.
 pub const STATUS_VERB: &str = "status";
 
@@ -321,6 +397,74 @@ impl Registered {
                 &said,
             ),
             _ => unanswered(format!("{} stdout lines, not one", lines.len()), &said),
+        }
+    }
+
+    /// Runs `sync` with `request`, cut at the step deadline.
+    pub fn sync_answer(&self, request: &Path) -> SyncAnswer {
+        let out = match self.verb("sync", request, STEP_DEADLINE_SECS) {
+            Ok(o) => o,
+            Err(e) => return SyncAnswer::Unknown(e),
+        };
+        if out.status.success() {
+            let stated = String::from_utf8_lossy(&out.stdout);
+            return SyncAnswer::Synced(commit_id(stated.trim()));
+        }
+        let said = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let tail = if said.is_empty() {
+            String::new()
+        } else {
+            format!(": {said}")
+        };
+        let code = match out.status.code() {
+            Some(124 | 137) => "cut at its deadline".to_string(),
+            Some(c) => format!("exit {c}"),
+            None => "a signal".to_string(),
+        };
+        let stated = String::from_utf8_lossy(&out.stdout);
+        let invalid = out
+            .status
+            .code()
+            .filter(|c| !matches!(c, 124 | 137))
+            .and_then(|_| {
+                let line = stated.lines().next()?.trim();
+                let why = line.strip_prefix(SYNC_INVALID)?;
+                (why.is_empty() || why.starts_with(' ')).then(|| why.trim().to_string())
+            });
+        match invalid {
+            Some(why) => SyncAnswer::Invalid(format!(
+                "executor {} `sync` answered invalid output{}{why}",
+                self.name,
+                if why.is_empty() { "" } else { ": " }
+            )),
+            None => SyncAnswer::Unknown(format!(
+                "executor {} `sync` did not settle ({code}){tail}",
+                self.name
+            )),
+        }
+    }
+
+    /// The tip the invocation ended at, as the adapter names it with only an executor and an attempt.
+    pub fn tip(&self, request: &Path) -> Result<String, String> {
+        let out = self.verb(TIP_VERB, request, PROBE_DEADLINE_SECS)?;
+        if !out.status.success() {
+            return Err(format!(
+                "executor {} did not name the tip (exit {})",
+                self.name,
+                out.status
+                    .code()
+                    .map_or("a signal".into(), |c| c.to_string())
+            ));
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let lines: Vec<&str> = text.lines().collect();
+        match lines.as_slice() {
+            [tip] if commit_id(tip).is_some() => Ok(tip.to_ascii_lowercase()),
+            _ => Err(format!(
+                "executor {} answered the `{TIP_VERB}` verb with {} stdout lines that are not one commit id",
+                self.name,
+                lines.len()
+            )),
         }
     }
 
@@ -645,11 +789,52 @@ impl AdapterLauncher {
                 &format!("executor {} adapter could not be started", self.exec.name),
             );
         }
-        if let Err(e) = self.exec.step("sync", &request) {
-            return self.lost(stop, &request, &e);
+        let owed = self
+            .place
+            .attempt
+            .as_ref()
+            .is_some_and(|a| a.owed(&self.place.bead).is_ok());
+        match self.exec.sync_answer(&request) {
+            SyncAnswer::Synced(_) => {
+                if let Some(a) = self.place.attempt.as_ref().filter(|_| owed) {
+                    let _ = a.synced();
+                    if let Ok(tip) = self.exec.tip(&attempt_request(&self.exec, &self.place)) {
+                        let _ = a.tip(&tip);
+                    }
+                }
+                rc
+            }
+            SyncAnswer::Invalid(why) => {
+                if let Some(a) = self.place.attempt.as_ref().filter(|_| owed) {
+                    a.disowned(&self.place.bead);
+                }
+                self.lost(stop, &request, &why)
+            }
+            SyncAnswer::Unknown(why) => match self.place.attempt.as_ref().filter(|_| owed) {
+                Some(a) if a.pending().is_ok() => {
+                    stop.hold_result_pending(&why);
+                    rc
+                }
+                other => {
+                    if let Some(a) = other {
+                        a.disowned(&self.place.bead);
+                    }
+                    self.lost(stop, &request, &why)
+                }
+            },
         }
-        rc
     }
+}
+
+fn commit_id(text: &str) -> Option<String> {
+    (matches!(text.len(), 40 | 64) && text.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| text.to_ascii_lowercase())
+}
+
+fn attempt_request(exec: &Registered, place: &Placement) -> PathBuf {
+    let id = place.attempt.as_ref().map_or("", |a| a.id.as_str());
+    exec.write_attempt_request(&place.run_dir, id)
+        .unwrap_or_else(|_| attempt_request_path(&place.run_dir, id))
 }
 
 fn failure_text(file: &Path) -> Option<String> {

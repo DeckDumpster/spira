@@ -82,6 +82,7 @@ pub enum NoteKey {
     ActivationStopped,
     HarnessRed,
     LeaseRefused,
+    ResultPending,
     Unlanded,
     NoProgress,
     NotJudged,
@@ -108,6 +109,8 @@ pub struct DispositionIn {
     pub activation: Option<String>,
     pub harness_red: bool,
     pub lease_refused: bool,
+    /// The session's completed result awaits its sync: the attempt is pending, nothing is released.
+    pub result_pending: bool,
     pub outcome: Option<String>,
     pub submitted: bool,
     /// Did THIS session's own turn move the branch tip (sp-1zxru-2)? Distinct from
@@ -223,6 +226,9 @@ pub fn disposition(i: &DispositionIn) -> Disposition {
     };
     if i.sent_back {
         return d("sent-back", false, None, SentBack);
+    }
+    if i.result_pending {
+        return d("result-pending", false, None, ResultPending);
     }
     if i.capacity {
         return d("capacity", false, Some("unjudged-capacity"), Capacity);
@@ -644,6 +650,22 @@ pub fn harness_red_streak(lines: &[&str]) -> i64 {
 
 #[cfg(test)]
 mod tests {
+    #[test_id(tk0hs47)]
+    #[test]
+    fn a_result_pending_is_neither_a_release_nor_a_charge_whatever_else_the_row_reads() {
+        let i = DispositionIn {
+            result_pending: true,
+            submitted: true,
+            session_rc: 1,
+            status: "SUBMITTED".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            disposition(&i),
+            d("result-pending", false, None, NoteKey::ResultPending)
+        );
+    }
+
     #[test_id(t6s7du3)]
     #[test]
     fn a_session_under_fifteen_minutes_old_has_no_marks() {

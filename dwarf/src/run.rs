@@ -54,6 +54,9 @@ pub enum Abort {
     /// Every build folder of the bead's repository is leased: nothing is wrong with the work or
     /// the harness, so the teardown releases the bead and parks nothing.
     LeaseRefused(String),
+    /// The session finished but its result could not be synced to Home: the attempt holds it
+    /// pending, so the teardown leaves the item, its claim and its slot as they are.
+    Pending(String),
 }
 
 pub struct Deps<'a> {
@@ -119,6 +122,7 @@ pub struct State {
     /// Why the run failed with no session launched.
     pub pre_session_why: Option<String>,
     pub lease_refused: Option<String>,
+    pub result_pending: Option<String>,
     /// The claude session id this run launched or resumed (empty before launch).
     pub session_id: String,
     pub session_rc: i32,
@@ -958,6 +962,10 @@ impl<'a> Run<'a> {
             }
             Err(Abort::LeaseRefused(m)) => {
                 self.s.lease_refused = Some(m);
+                0
+            }
+            Err(Abort::Pending(m)) => {
+                self.s.result_pending = Some(m);
                 0
             }
             Err(Abort::Exit(n, why)) => {
@@ -3135,6 +3143,9 @@ impl<'a> Run<'a> {
         }
         self.s.session_rc = rc;
         self.log(&format!("{}: {bead} session exited rc={rc}", self.f()));
+        if let Some(why) = self.stop.result_pending() {
+            return Err(Abort::Pending(why));
+        }
         Ok(())
     }
 

@@ -43,9 +43,12 @@ impl Default for Decide {
     }
 }
 
+/// A row held `wait`, or held while a registered attempt owes a completed result under its claim.
 fn waiting(r: &LcRow) -> bool {
-    r.holds.iter().any(|h| h == "wait")
+    r.holds.iter().any(|h| h == "wait" || h == RESULT_OWED)
 }
+
+const RESULT_OWED: &str = "result-owed";
 
 /// The WORKING rows not held `wait` whose lease expired more than `grace` ago, or expired at all
 /// with no live holder, or whose holder's session is provably gone, each with the seconds since the
@@ -313,6 +316,19 @@ mod tests {
         let off = Config { off: true, ..config() };
         let stale = facts(&[working("sp-a", NOW_S - 20_000, "[]")], &live);
         assert!(turn_with(&off, Ok(&stale)).effects.is_empty());
+    }
+
+    #[test_id(t03k8d8)]
+    #[test]
+    fn a_row_held_while_a_result_is_owed_is_not_reclaimed_past_its_lease_or_with_its_holder_gone() {
+        let gone = lives(false, true);
+        for lease in [NOW_S - 20_000, NOW_S + 600] {
+            let rows = [working("sp-a", lease, r#"["result-owed"]"#)];
+            let d = turn_with(&config(), Ok(&facts(&rows, &gone)));
+            assert!(d.effects.is_empty(), "{lease}: {:?}", d.effects);
+        }
+        let plain = [working("sp-a", NOW_S - 20_000, "[]")];
+        assert_eq!(requests(&turn_with(&config(), Ok(&facts(&plain, &gone)))).len(), 3);
     }
 
     #[test_id(t8btydq)]

@@ -25,6 +25,12 @@ pub const VERBS: &[&str] = &[
     "executor-attempt",
     "place-attempt",
     "await-attempt",
+    "owed-attempt",
+    "disown-attempt",
+    "pend-attempt",
+    "tip-attempt",
+    "synced-attempt",
+    "supersede-attempt",
     "release-attempt",
     "attempt-output",
     "attempt-audit",
@@ -53,6 +59,27 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, 
         Some("executor-attempt") => executor(store, rest, call),
         Some("place-attempt") => place(store, rest, call),
         Some("await-attempt") => await_confirmation(store, rest, call),
+        Some("owed-attempt") => with_id(rest, "owed-attempt", |id| {
+            moved(store, id, AttemptEvent::Owed, None, call)
+        }),
+        Some("disown-attempt") => with_id(rest, "disown-attempt", |id| {
+            moved(store, id, AttemptEvent::Disown, None, call)
+        }),
+        Some("pend-attempt") => with_id(rest, "pend-attempt", |id| {
+            moved(store, id, AttemptEvent::Pend, None, call)
+        }),
+        Some("synced-attempt") => with_id(rest, "synced-attempt", |id| {
+            moved(store, id, AttemptEvent::Synced, None, call)
+        }),
+        Some("tip-attempt") => with_id(rest, "tip-attempt", |id| {
+            match flag(rest, "--tip").filter(|t| !t.is_empty()) {
+                Some(tip) => moved(store, id, AttemptEvent::Tip { tip }, None, call),
+                None => usage("tip-attempt", "--tip is required"),
+            }
+        }),
+        Some("supersede-attempt") => with_id(rest, "supersede-attempt", |id| {
+            moved(store, id, AttemptEvent::Supersede, None, call)
+        }),
         Some("release-attempt") => release(store, rest, call),
         Some("attempt-output") => output(store, rest, call),
         Some("attempt-audit") => with_id(rest, "attempt-audit", |id| audit(store, id)),
@@ -87,6 +114,9 @@ fn view(a: &AttemptRecord) -> Value {
         "state": row.state.as_str(),
         "outcome": row.outcome,
         "executor": row.executor,
+        "owed": row.owed,
+        "synced": row.synced,
+        "tip": row.tip,
         "placement": row.placement,
         "awaiting_since": if row.state.is_terminal() { None } else { row.awaiting_since },
         "awaiting_why": if row.state.is_terminal() { None } else { row.awaiting_why.clone() },
@@ -165,12 +195,31 @@ fn show<B: Backend>(store: &Store<B>, id: &str) -> (i32, String) {
 /// The attempts not yet terminal: what reconciliation walks.
 fn list<B: Backend>(store: &Store<B>) -> (i32, String) {
     match store.open_attempts() {
-        Ok(found) => (
-            0,
-            json!({ "attempts": found.iter().map(view).collect::<Vec<_>>() }).to_string(),
-        ),
+        Ok(found) => {
+            let mut views = Vec::new();
+            for a in &found {
+                let mut v = view(a);
+                match claim_passed(store, &a.row) {
+                    Ok(p) => v["claim_passed"] = p.into(),
+                    Err(e) => return cannot_tell(e),
+                }
+                views.push(v);
+            }
+            (0, json!({ "attempts": views }).to_string())
+        }
         Err(e) => cannot_tell(e),
     }
+}
+
+/// A later claim than the attempt's own holds its item: the item belongs to a successor now.
+fn claim_passed<B: Backend>(
+    store: &Store<B>,
+    row: &lifecycle::attempt::AttemptRow,
+) -> state_store::Result<bool> {
+    let (Some(bead), Some(fence)) = (row.bead.as_deref(), row.fence) else {
+        return Ok(false);
+    };
+    Ok(store.claim_rev(bead)?.is_some_and(|c| c > fence.main))
 }
 
 /// `claim-attempts <bead-id>`: the non-terminal attempts bound to the claim now holding the bead;
@@ -230,6 +279,15 @@ fn refusal(id: &str, verb: &str, r: &AttemptRefusal) -> String {
         ),
         AttemptRefusal::NotAwaiting { state } => format!(
             "refused: {verb}: attempt {id} is {state}, not awaiting its executor's confirmation; only an attempt a reconciliation pass left unconfirmed is released"
+        ),
+        AttemptRefusal::NotOwable { state } => format!(
+            "refused: {verb}: attempt {id} is {state}; a cancelled attempt is owed no result"
+        ),
+        AttemptRefusal::NotPendable => format!(
+            "refused: {verb}: attempt {id} owes no completed result or its sync already settled; nothing is pending"
+        ),
+        AttemptRefusal::TipBound { held } => format!(
+            "refused: {verb}: attempt {id} already records tip {held}; a different tip is never recorded"
         ),
         AttemptRefusal::NoExecutor => format!(
             "refused: {verb}: attempt {id} records no executor, so none is awaited"

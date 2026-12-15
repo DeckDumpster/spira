@@ -160,6 +160,9 @@ pub enum HoldKind {
     /// A tip of an item that names its issue's images, not yet matched. The machine alone places
     /// and lifts it, from [`LifecycleRow::issue_match`].
     IssueMatch,
+    /// A registered attempt owes a completed result under this claim: dead-holder-reclaim leaves the
+    /// row alone. Lifted by the attempt's settle, a submit applied, a cancel or any move off WORKING.
+    ResultOwed,
 }
 
 impl HoldKind {
@@ -170,6 +173,7 @@ impl HoldKind {
             HoldKind::Wait => "wait",
             HoldKind::Manual => "manual",
             HoldKind::IssueMatch => "issue-match",
+            HoldKind::ResultOwed => "result-owed",
         }
     }
 
@@ -181,6 +185,7 @@ impl HoldKind {
             "wait" => HoldKind::Wait,
             "manual" => HoldKind::Manual,
             "issue-match" => HoldKind::IssueMatch,
+            "result-owed" => HoldKind::ResultOwed,
             _ => return None,
         })
     }
@@ -987,6 +992,9 @@ pub fn apply(row: &LifecycleRow, ev: &BeadEvent) -> Outcome<LifecycleRow> {
     }
     if out.applied {
         bind_match(ev, &mut out.row);
+    }
+    if out.applied && out.row.state != BeadState::Working {
+        out.row.holds.remove(&HoldKind::ResultOwed);
     }
     if out.applied && out.row.state.is_terminal() {
         out.row.takeover = None;
@@ -3950,6 +3958,21 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test_id(t48a2ju)]
+    #[test]
+    fn a_result_owed_hold_stands_while_working_and_goes_when_the_row_leaves_working() {
+        let mut r = row(BeadState::Working);
+        r.holds.insert(HoldKind::ResultOwed);
+        let renewed = apply(&r, &ev(BeadState::Working, 0, BeadEventKind::Release));
+        assert!(renewed.applied, "{:?}", renewed.refusal);
+        assert_ne!(renewed.row.state, BeadState::Working);
+        assert!(!renewed.row.holds.contains(&HoldKind::ResultOwed));
+        assert_eq!(
+            HoldKind::from_str("result-owed"),
+            Some(HoldKind::ResultOwed)
+        );
     }
 
     #[test_id(ts27urm)]

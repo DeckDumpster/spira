@@ -8,11 +8,11 @@ const DISPATCHED: &str = "\
     cite-check claim-attempts claimable close close-ask close-duty close-epic close-on-land \
     condition content content-landed content-on-base create-ask \
     create-bead create-duty cut deadline deadline-check delete-bead-row deliver dep-add \
-    dep-remove disposition drop drop-bead drop-orphans drop-row duty-deadlines dwell \
+    dep-remove disown-attempt disposition drop drop-bead drop-orphans drop-row duty-deadlines dwell \
     eject-member event event-seq events executor-attempt express fact gh-closeout git-fact held \
     history hold holder-dead holds incidents incoming-hold journal land list list-asks \
     list-attempts list-duties list-held list-state lock mark-duty mark-rejudge mend-watch \
-    mending ops-bead ops-graph ops-refusals ops-transitions ops-view phase plan plane-bead \
+    mending ops-bead ops-graph ops-refusals ops-transitions ops-view owed-attempt pend-attempt phase plan plane-bead \
     plane-ejected plane-gate-red plane-watermarks planning-watermark promote promote-filed \
     publish-readiness publish-section rc reconcile-asks reconcile-closed reconcile-content \
     reconcile-epics reject-attempt release release-attempt renew reopen reply \
@@ -20,8 +20,8 @@ const DISPATCHED: &str = "\
     resubmit-submitted retip rostered run-attempt section serve set-carrier set-claim-inputs \
     set-repo settle-attempt ship-status show show-ask show-attempt show-batch show-duty \
     skew-check skuld-apply stage start-attempt state stats store-usage submit-apply \
-    submit-attempt submit-observe submit-prepare submit-prepared supersede sync-claim-inputs \
-    takeover takeover-end task-reads topics unclaim unhold unland watch withdraw-ask work \
+    submit-attempt submit-observe submit-prepare submit-prepared supersede supersede-attempt sync-claim-inputs synced-attempt \
+    takeover takeover-end task-reads tip-attempt topics unclaim unhold unland watch withdraw-ask work \
     work-exec work-request work-run writer-grants";
 
 #[test_id(tzhjelh)]

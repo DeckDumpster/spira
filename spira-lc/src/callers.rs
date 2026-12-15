@@ -813,6 +813,7 @@ fn hold_cause(k: HoldKind) -> HoldCause {
         HoldKind::Wait => HoldCause::UnlandedBlocker,
         HoldKind::Manual => HoldCause::ManualHold,
         HoldKind::IssueMatch => HoldCause::Verification,
+        HoldKind::ResultOwed => HoldCause::ResultOwed,
     }
 }
 

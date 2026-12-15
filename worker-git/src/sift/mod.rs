@@ -267,13 +267,15 @@ mod tests {
             HoldKind::Wait,
             HoldKind::Manual,
             HoldKind::IssueMatch,
+            HoldKind::ResultOwed,
         ];
         let _every_kind_is_listed = |k: HoldKind| match k {
             HoldKind::Poison
             | HoldKind::Ask
             | HoldKind::Wait
             | HoldKind::Manual
-            | HoldKind::IssueMatch => (),
+            | HoldKind::IssueMatch
+            | HoldKind::ResultOwed => (),
         };
         let spelled: Vec<&str> = kinds
             .iter()

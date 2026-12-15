@@ -7,8 +7,11 @@
 # `status` answers what the file `status-answer` holds (`running` when absent): `ended`,
 # `ended:<attempt>` (ended for that attempt only), `fail`, `twice` or `silent`; a file
 # `without-status` makes the verb unknown. A file `fail-stop` makes `stop` exit non-zero; each
-# `stop` appends the attempt its request names to `stops`. A file `placement` beside it is copied to
-# the request's `placement_file` during `prepare`.
+# `stop` appends the attempt its request names to `stops`. `sync` answers what the file
+# `sync-answer` holds when present: `unreachable` (exit 3, Home cannot be reached), `signal`
+# (ended by a signal) or `invalid` (exit 3 stating invalid output); otherwise it syncs. `tip`
+# answers what the file `tip-answer` holds, and fails when absent.
+# A file `placement` beside it is copied to the request's `placement_file` during `prepare`.
 verb=$1
 req=$2
 here=$(cd "$(dirname "$0")" && pwd)
@@ -55,7 +58,22 @@ run)
     exec "$@"
     ;;
 sync)
+    case "$(cat "$here/sync-answer" 2>/dev/null)" in
+    unreachable)
+        echo "home unreachable" >&2
+        exit 3
+        ;;
+    signal) kill -KILL $$ ;;
+    invalid)
+        echo "invalid the branch holds no loadable commit"
+        exit 3
+        ;;
+    esac
     git -C "$wt" fetch -q "$worker/wt" "$branch" && git -C "$wt" merge -q --ff-only FETCH_HEAD
+    ;;
+tip)
+    [ -e "$here/tip-answer" ] || exit 3
+    cat "$here/tip-answer"
     ;;
 ready)
     if [ -e "$here/without-ready" ]; then
