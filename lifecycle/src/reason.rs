@@ -180,6 +180,8 @@ pub enum HoldCause {
     Sequencing,
     /// a manual hold that vouches for the row's tip.
     Verification,
+    /// a registered attempt owes a completed result under the claim.
+    ResultOwed,
 }
 
 impl HoldCause {
@@ -193,6 +195,7 @@ impl HoldCause {
             HoldCause::ManualHold => "manual-hold",
             HoldCause::Sequencing => "sequencing",
             HoldCause::Verification => "verification",
+            HoldCause::ResultOwed => "result-owed",
         }
     }
 
@@ -207,6 +210,7 @@ impl HoldCause {
             "manual-hold" => HoldCause::ManualHold,
             "sequencing" => HoldCause::Sequencing,
             "verification" => HoldCause::Verification,
+            "result-owed" => HoldCause::ResultOwed,
             _ => return None,
         })
     }
@@ -238,7 +242,7 @@ mod tests {
         DropReason::Unwanted,
         DropReason::Cleared,
     ];
-    const ALL_HOLD_CAUSE: [HoldCause; 8] = [
+    const ALL_HOLD_CAUSE: [HoldCause; 9] = [
         HoldCause::AttemptsExhausted,
         HoldCause::OperatorQuestion,
         HoldCause::UnlandedBlocker,
@@ -247,6 +251,7 @@ mod tests {
         HoldCause::ManualHold,
         HoldCause::Sequencing,
         HoldCause::Verification,
+        HoldCause::ResultOwed,
     ];
 
     #[test_id(ttr5vtl)]
