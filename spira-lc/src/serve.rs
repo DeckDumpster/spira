@@ -102,7 +102,7 @@ fn metrics_pass(
             Ok(series) => crate::slow::hold_gauges(series),
             Err(e) => eprintln!("spira-lc serve: store file gauges: {e}"),
         }
-        push_owed_overdue(store);
+        crate::store_gauges::hold_owed_overdue(store, SystemTime::now());
         match store.open_attempts() {
             Ok(open) => {
                 let states: Vec<_> = open.iter().map(|a| a.row.state).collect();
@@ -117,32 +117,6 @@ fn metrics_pass(
     }
     crate::slow::push_held(metrics);
     crate::slow::push_rss(metrics);
-}
-
-fn push_owed_overdue(store: &crate::control::store::Store<crate::control::served::Served>) {
-    let now = SystemTime::now();
-    let secs = now
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64);
-    let owed = match store.owed_overdue(secs) {
-        Ok(o) => o,
-        Err(e) => return eprintln!("spira-lc serve: owed duty gauges: {e}"),
-    };
-    let item = |id: &str| match store.record(id) {
-        Ok(Some(r)) => r.value.row.state.as_str().to_string(),
-        Ok(None) => "unknown".into(),
-        Err(_) => "unreadable".into(),
-    };
-    let ask = |id: &str| match store.ask(id) {
-        Ok(Some(a)) => a.row.state.as_str().to_string(),
-        Ok(None) => "unknown".into(),
-        Err(_) => "unreadable".into(),
-    };
-    crate::slow::hold_gauges(crate::store_gauges::owed_overdue_series(
-        &owed,
-        |row| crate::store_gauges::waited_on(row, item, ask),
-        now,
-    ));
 }
 
 pub(crate) const DEADLINE_KEY: &str = "SPIRA_LC_REQUEST_DEADLINE_MS";

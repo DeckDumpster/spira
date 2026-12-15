@@ -895,18 +895,10 @@ fn an_ask_sent_again_posts_him_nothing_and_a_post_that_fails_leaves_nothing_open
 }
 
 fn overdue_gauge(r: &Rig, now: i64) -> Vec<spira_otel::metrics::Series> {
-    let owed = r.s.owed_overdue(now).unwrap();
-    crate::store_gauges::owed_overdue_series(
-        &owed,
-        |row| {
-            crate::store_gauges::waited_on(
-                row,
-                |i| format!("{i}-{}", row.state.as_str()),
-                |a| a.into(),
-            )
-        },
-        std::time::SystemTime::UNIX_EPOCH,
-    )
+    let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(now as u64);
+    crate::slow::forget_held();
+    crate::store_gauges::hold_owed_overdue(&r.s, at);
+    crate::slow::held()
 }
 
 fn deadline_series(all: &[spira_otel::metrics::Series]) -> Vec<&spira_otel::metrics::Series> {

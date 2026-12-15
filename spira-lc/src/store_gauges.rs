@@ -80,6 +80,33 @@ pub fn waited_on(
     }
 }
 
+/// Holds the owed-duty gauges for the next push: what the store holds of each open owed duty past
+/// its deadline at `now`. A duty no longer open is no longer held, so its series stops.
+pub fn hold_owed_overdue<B: Backend>(store: &crate::control::store::Store<B>, now: SystemTime) {
+    let secs = now
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let owed = match store.owed_overdue(secs) {
+        Ok(o) => o,
+        Err(e) => return eprintln!("spira-lc serve: owed duty gauges: {e}"),
+    };
+    let said = |found: state_store::Result<Option<&'static str>>| match found {
+        Ok(Some(state)) => state.to_string(),
+        Ok(None) => "unknown".into(),
+        Err(_) => "unreadable".into(),
+    };
+    let item = |id: &str| {
+        said(
+            store
+                .record(id)
+                .map(|r| r.map(|r| r.value.row.state.as_str())),
+        )
+    };
+    let ask = |id: &str| said(store.ask(id).map(|a| a.map(|a| a.row.state.as_str())));
+    let series = owed_overdue_series(&owed, |row| waited_on(row, item, ask), now);
+    crate::slow::hold_gauges(series);
+}
+
 /// The main file's size and free bytes, as last read.
 #[derive(Default)]
 pub struct MainBytes {
