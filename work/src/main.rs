@@ -637,10 +637,14 @@ fn diff_against(base: &str) -> Option<Vec<u8>> {
     o.ok().filter(|o| o.status.success()).map(|o| o.stdout)
 }
 
+/// Cargo resolves a toolchain and takes the build lock before it answers, so the generic call
+/// bound cuts it on a loaded host.
+const CARGO_METADATA_SECS: &str = "60";
+
 /// The workspace as cargo reports it, or `verb`'s refusal saying why cargo did not.
 fn cargo_metadata(verb: &str) -> Result<String, String> {
-    use spira_config::bounded::{bounded, CALL_TIMEOUT_SECS, EXIT_DEADLINE};
-    let o = bounded("cargo")
+    use spira_config::bounded::{bounded_for, EXIT_DEADLINE};
+    let o = bounded_for("cargo", CARGO_METADATA_SECS)
         .args(["metadata", "--format-version", "1", "--no-deps"])
         .output()
         .map_err(|e| refusal(R::CargoNotRun, verb, &[("err", &e.to_string())]))?;
@@ -649,7 +653,7 @@ fn cargo_metadata(verb: &str) -> Result<String, String> {
     }
     let status = o.status.code().unwrap_or(-1);
     let why = match status {
-        EXIT_DEADLINE => refusal(R::CargoCut, verb, &[("secs", CALL_TIMEOUT_SECS)]),
+        EXIT_DEADLINE => refusal(R::CargoCut, verb, &[("secs", CARGO_METADATA_SECS)]),
         126 | 127 => refusal(
             R::CargoNotRun,
             verb,
