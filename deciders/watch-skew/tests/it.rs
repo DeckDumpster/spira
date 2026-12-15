@@ -75,12 +75,12 @@ fn rig(mode: Mode) -> TaskRig {
 
 #[test_id(tcc7exf)]
 #[test]
-fn the_directory_alone_declares_the_four_requests_their_pools_the_six_keys_and_no_cause_in_the_store() {
+fn the_directory_alone_declares_the_four_requests_their_pools_the_seven_keys_and_no_cause_in_the_store() {
     let (declared, _) = registered();
     assert_eq!(declared.name, NAME);
     assert_eq!(declared.stream.as_deref(), Some("watch.skew"));
     assert_eq!(declared.effects, [OBSERVE, ESCALATE, LOG, REFRESH]);
-    assert_eq!(declared.keys.len(), 6);
+    assert_eq!(declared.keys.len(), 7);
     assert_eq!((declared.wakes.len(), declared.reads.len()), (0, 0));
     assert_eq!(declared.period, None, "a task runs on a cause, not on a period");
     assert!(declared.signal.is_empty());
