@@ -1214,6 +1214,7 @@ mod admission_wait {
         toolchain: &'static str,
         backend: Option<spira_config::container_backend::Backend>,
         new_tree: bool,
+        unit_crates: Option<&'a str>,
     }
 
     impl<'a> ResumeRun<'a> {
@@ -1225,6 +1226,7 @@ mod admission_wait {
                 toolchain: "rustc 1",
                 backend: None,
                 new_tree: false,
+                unit_crates: None,
             }
         }
         fn again(mut self) -> Self {
@@ -1243,7 +1245,15 @@ mod admission_wait {
         ];
         env.extend(run.env.iter().copied());
         let bins = testkit::TempDir::new("testenv-resume-bins");
-        let mut flags = vec!["--suites", "test-a.sh"];
+        let suite = if run.unit_crates.is_some() {
+            "unit-tests.sh"
+        } else {
+            "test-a.sh"
+        };
+        let mut flags = vec!["--suites", suite];
+        if let Some(crates) = run.unit_crates {
+            flags.extend(["--crates", crates]);
+        }
         let dir = bins.path().display().to_string();
         if let Some(content) = run.bins {
             for name in crate::prebuilt::FLOOR {
@@ -1252,7 +1262,7 @@ mod admission_wait {
             flags.extend(["--artifacts", dir.as_str()]);
         }
         let setup = |rt: &FakeRuntime, root: &Path| {
-            rt.suite("test-a.sh", 0, "TAP version 14\n1..1\nok 1 - one\n");
+            rt.suite(suite, 0, "TAP version 14\n1..1\nok 1 - one\n");
             *rt.backend.lock().unwrap() = run.backend.clone();
             if run.new_tree {
                 let repo = root.join("repo");
@@ -1263,11 +1273,11 @@ mod admission_wait {
         };
         let (last, _, _, lines) = run_flags_built(
             "none",
-            "test-a.sh",
+            suite,
             None,
             None,
             &flags,
-            "",
+            if run.unit_crates.is_some() { "x" } else { "" },
             &env,
             &setup,
             &|| {},
@@ -1297,6 +1307,17 @@ mod admission_wait {
     }
 
     #[test_id(t72ev7e)]
+    #[test]
+    fn a_unit_tier_pass_is_not_reused_for_another_crate_selection() {
+        let unit = |crates| ResumeRun {
+            unit_crates: Some(crates),
+            ..ResumeRun::first()
+        };
+        assert!(second_resumes(unit("c"), unit("c").again()));
+        assert!(!second_resumes(unit("c"), unit("c,d").again()));
+    }
+
+    #[test_id(tkmcj51)]
     #[test]
     fn a_changed_tree_runs_the_suite_again() {
         let mut second = ResumeRun::first().again();
@@ -1344,6 +1365,7 @@ mod admission_wait {
             toolchain,
             backend: None,
             new_tree: false,
+            unit_crates: None,
         }
     }
 
