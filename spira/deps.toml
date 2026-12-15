@@ -231,6 +231,14 @@ version_min = ""
 version_probe = "shellcheck --version | sed -n 's/^version: //p'"
 
 [[dep]]
+name = "actionlint"
+tier = "dev"
+provider = "spira-env"
+purpose = "the gate's workflow-syntax fence: judges .github/workflows files by GitHub's own rules; pinned by flake.nix's spira-env"
+version_min = ""
+version_probe = "actionlint -version | head -1"
+
+[[dep]]
 name = "habits"
 tier = "release"
 purpose = "Spira's habits binary, from the release's bin/"
