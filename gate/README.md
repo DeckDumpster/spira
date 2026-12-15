@@ -478,18 +478,25 @@ its drill.
 
 `spira/grafana-load.sh` runs `gate alert-drill` when a diff touches an alerting file, a drill, the
 script or `gate/src/alert_drill.rs`; nothing at activation, smoke or rollback does. A changed rule
-file or drill drills its rules; `policies.yaml`, `contact-points.yaml` or the run itself drills all.
-Each rule gets its own VictoriaMetrics and Grafana, six at a time, so one drill's readings cannot
-fire another's rule. The two share a network namespace with no network and publish nothing. Every
-contact point points at a stand-in receiver inside it. The tree's provisioning is unchanged but for
-the group evaluation interval. Each container also ends and removes itself some minutes
-past its rule's limit, so a run killed without a chance to clean up leaves nothing running.
+file or drill drills its rules. So does a changed notification path: the contact point a rule
+reaches, that point's definition and the settings of the policy that matches its labels, compared
+with where the branch forked. A routing change that moves no path drills nothing; the script or the
+drill's source drills every rule.
+
+Rules share a VictoriaMetrics and a Grafana only when no drill's series names a metric another
+rule's query reads, so one drill's readings cannot fire another's rule; an unreachable-store drill
+is always alone. Six such stacks run at a time. The two containers share a network namespace with no
+network and publish nothing. Every contact point points at a stand-in receiver inside it. The tree's
+provisioning is unchanged but for the group evaluation interval, 10 s, and each rule's `for`, held
+for as many of those evaluations as it spans of the tree's. Each container also ends and removes
+itself some minutes past the drill's cutoff, so a run killed without a chance to clean up leaves
+nothing running.
 
 A rule passes when its firing notification reaches its ping contact point, or the root policy's for
 a rule with none. A `DatasourceError` notification passes only an unreachable-store drill. That
 drill keeps listening for `--drill-quiet` (45 s) after its rule fires, and any other notification,
 on any route, is a red: a store outage is one alarm. Silence
-at `--drill-timeout` (240 s) plus the rule's own `for`, or no drill, is a red naming the rule. A receiver that does not answer
+at `--drill-timeout` (240 s), or no drill, is a red naming the rule. A receiver that does not answer
 a probe, or a container that does not start, is exit 75. A drill takes a little over a minute:
 Grafana applies provisioned routes a minute after it starts.
 

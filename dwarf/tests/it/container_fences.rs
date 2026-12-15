@@ -76,7 +76,7 @@ esac
 /// metric `-` is a rule that always fires. A store that cannot be read is heard only from the rules
 /// whose provisioned `execErrState` is not `OK`. As the real one does, it takes each address from its
 /// environment, and evaluates often enough to fire only with the lowered interval in both its
-/// environment and the provisioning it has mounted.
+/// environment and the provisioning it has mounted, and no hold still counted in minutes.
 const DRILL_GRAFANA: &str = r#"#!/bin/bash
 store="$1"
 mkdir -p "$STUB_DRILL"
@@ -88,6 +88,7 @@ grep -qx 'GF_UNIFIED_ALERTING_MIN_INTERVAL=10s' <<<"$args" || exit 0
 mounted="$(grep -m1 ':/etc/grafana/provisioning:ro$' <<<"$args")"
 intervals="$(grep -rhE '^[ -]*interval:' "${mounted%%:*}/alerting")"
 [ -n "$intervals" ] && ! grep -qv ': 10s$' <<<"$intervals" || exit 0
+! grep -rqE '^ *for: .*[mh]' "${mounted%%:*}/alerting" || exit 0
 errs="$(awk '/uid:/ {u=$NF} /execErrState:/ && $NF != "OK" {print u}' "${mounted%%:*}"/alerting/*.yaml)"
 while read -r uid address metric threshold; do
     url="$(grep -m1 "^$address=" <<<"$args")"
@@ -1671,6 +1672,40 @@ fn a_changed_ping_rule_file_passes_each_of_its_rules_by_its_own_ping() {
 }
 
 // covers: UC-safety-fences-36
+#[test_id(t7kzyrk)]
+#[test]
+fn a_silent_rule_is_red_by_name_beside_one_that_fires_on_the_same_stack() {
+    let rig = drill_rig(Backend::Podman);
+    amend(
+        &rig,
+        "spira/metrics/alert-drills/spira-concierge-reading.toml",
+        "spira_sub_acking_reader{subscriber=\"concierge\"}', value = 1,",
+        "spira_sub_acking_reader{subscriber=\"concierge\"}', value = 0,",
+    );
+    rig.commit(&format!("{ALERTING}/outside-monitor.yaml"));
+    let (rc, out) = rig.grafana(&["--base", "HEAD~1", "--drill-timeout", "3"]);
+    assert_eq!(rc, 1, "{out}");
+    assert!(
+        out.contains("red: spira-concierge-reading: did not fire within 3s")
+            && !out.contains("red: spira-alert-path-alive"),
+        "{out}"
+    );
+    let line = drilled(&out);
+    assert!(
+        line.contains("checked 2 rules: spira-alert-path-alive ")
+            && line.ends_with(", spira-concierge-reading red"),
+        "{line}"
+    );
+    let stores = rig
+        .calls()
+        .iter()
+        .filter(|c| c.contains(" run -d --name spira-alert-drill-") && c.contains("--network none"))
+        .count();
+    assert_eq!(stores, 1, "{:?}", rig.calls());
+    rig.assert_nothing_left();
+}
+
+// covers: UC-safety-fences-36
 #[test_id(txjbcnc)]
 #[test]
 fn a_drill_under_its_rules_threshold_is_red_at_the_time_limit_and_leaves_nothing() {
@@ -1690,6 +1725,83 @@ fn a_drill_under_its_rules_threshold_is_red_at_the_time_limit_and_leaves_nothing
         );
         rig.assert_nothing_left();
         rig.assert_endpoint_only();
+    }
+}
+
+const HELD_RULE: &str = "spira-gate-unit-test-recompiled";
+
+/// A rig whose last commit holds `HELD_RULE` for fifteen minutes.
+fn held_rig(b: Backend) -> Rig {
+    let rig = drill_rig(b);
+    amend(
+        &rig,
+        &format!("{ALERTING}/gate-recompile.yaml"),
+        "for: 0s",
+        "for: 15m",
+    );
+    rig
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tw82pyt)]
+#[test]
+fn a_rule_that_holds_for_minutes_fires_inside_the_cutoff_of_one_that_does_not() {
+    for b in BOTH {
+        let rig = held_rig(b);
+        let (rc, out) = rig.grafana(&["--base", "HEAD~1", "--drill-timeout", "60"]);
+        assert_eq!(rc, 0, "{out}");
+        assert!(
+            drilled(&out).contains(&format!("checked 1 rules: {HELD_RULE} ")),
+            "{out}"
+        );
+        rig.assert_nothing_left();
+    }
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tpztrh1)]
+#[test]
+fn a_rule_that_holds_for_minutes_is_red_at_the_cutoff_when_its_drill_is_under_threshold() {
+    let rig = held_rig(Backend::Podman);
+    amend(
+        &rig,
+        &format!("spira/metrics/alert-drills/{HELD_RULE}.toml"),
+        "value = 3,",
+        "value = 0,",
+    );
+    let (rc, out) = rig.grafana(&["--base", "HEAD~1", "--drill-timeout", "60"]);
+    assert_eq!(rc, 1, "{out}");
+    assert!(
+        out.contains(&format!("red: {HELD_RULE}: did not fire within 60s")),
+        "{out}"
+    );
+    rig.assert_nothing_left();
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tfcq6dy)]
+#[test]
+fn a_changed_route_drills_only_the_rule_it_routes() {
+    for b in BOTH {
+        let rig = drill_rig(b);
+        let route = |receiver: &str| {
+            format!(
+                "- receiver: {receiver}\n        object_matchers: [[spira_rule, \"=\", spira-landing-pass-slow]]"
+            )
+        };
+        amend(
+            &rig,
+            &format!("{ALERTING}/policies.yaml"),
+            &route("spira-page"),
+            &route("spira-page-cleared"),
+        );
+        let (rc, out) = rig.grafana(&["--base", "HEAD~1"]);
+        assert_eq!(rc, 0, "{out}");
+        assert!(
+            drilled(&out).contains("checked 1 rules: spira-landing-pass-slow "),
+            "{out}"
+        );
+        rig.assert_nothing_left();
     }
 }
 
