@@ -126,10 +126,18 @@ fn capacity_of(run: &Path, now_s: i64) -> Capacity {
     capacity_of_dirs(run, "", &[], now_s)
 }
 
-/// Each of `runes` that signs in from its own Claude config directories, with them in list order. A
-/// config that cannot be read names none: dwarf refuses the session itself then, so the default
-/// pause is all that is left to gate on.
-fn own_dirs<'a>(runes: impl IntoIterator<Item = &'a String>) -> BTreeMap<String, Vec<PathBuf>> {
+/// How a rune's capacity is gated.
+enum Account {
+    /// By its own pause over these scopes.
+    Own(Vec<PathBuf>),
+    /// Its sessions run on a registered executor, which answers for its own readiness: its own
+    /// pause does not gate it, and it does not fall to the default pause.
+    Executor,
+}
+
+/// Each of `runes` that has its own pause scope. A config that cannot be read names none: dwarf
+/// refuses the session itself then, so the default pause is all that is left to gate on.
+fn accounts_of<'a>(runes: impl IntoIterator<Item = &'a String>) -> BTreeMap<String, Account> {
     let Some(doc) = spira_config::process::spec()
         .ok()
         .and_then(|spec| spira_config::load(Path::new(&spec)).ok())
@@ -139,8 +147,33 @@ fn own_dirs<'a>(runes: impl IntoIterator<Item = &'a String>) -> BTreeMap<String,
     runes
         .into_iter()
         .filter_map(|r| {
-            Some((r.clone(), doc.persona.get(r)?.pause_scopes())).filter(|(_, d)| !d.is_empty())
+            let scopes = doc.persona.get(r)?.pause_scopes();
+            if scopes.is_empty() {
+                None
+            } else if spira_config::launch::runs_on_registered(&doc, r) {
+                Some((r.clone(), Account::Executor))
+            } else {
+                Some((r.clone(), Account::Own(scopes)))
+            }
         })
+        .collect()
+}
+
+fn capacity_of_account(run: &Path, rune: &str, account: &Account, now_s: i64) -> Capacity {
+    match account {
+        Account::Own(dirs) => capacity_of_dirs(run, rune, dirs, now_s),
+        Account::Executor => Capacity::Clear,
+    }
+}
+
+fn rune_capacities(
+    run: &Path,
+    accounts: &BTreeMap<String, Account>,
+    now_s: i64,
+) -> BTreeMap<String, Capacity> {
+    accounts
+        .iter()
+        .map(|(r, a)| (r.clone(), capacity_of_account(run, r, a, now_s)))
         .collect()
 }
 
@@ -154,8 +187,8 @@ fn capacity_ends(run: &Path, rune: &str, dirs: &[PathBuf], now_s: i64) -> Option
 
 /// The pause of `rune`: its own config directories' when it signs in from them, else the default.
 fn capacity_of_rune(run: &Path, rune: &str, now_s: i64) -> Capacity {
-    match own_dirs([&rune.to_string()]).remove(rune) {
-        Some(dirs) => capacity_of_dirs(run, rune, &dirs, now_s),
+    match accounts_of([&rune.to_string()]).remove(rune) {
+        Some(account) => capacity_of_account(run, rune, &account, now_s),
         None => capacity_of(run, now_s),
     }
 }
@@ -435,16 +468,16 @@ fn gather_fresh(e: &Env, pinned: &BTreeMap<String, String>) -> Result<Gathered, 
         })
         .collect();
     let snap_ms = now_ms();
-    let dirs = own_dirs(&roster);
+    let dirs = accounts_of(&roster);
     let now_s = (snap_ms / 1000) as i64;
     let capacity_ends_s = std::iter::once(capacity_ends(&run, "", &[], now_s))
-        .chain(dirs.iter().map(|(r, d)| capacity_ends(&run, r, d, now_s)))
+        .chain(dirs.iter().map(|(r, a)| match a {
+            Account::Own(d) => capacity_ends(&run, r, d, now_s),
+            Account::Executor => None,
+        }))
         .flatten()
         .min();
-    let capacity_by_rune = dirs
-        .into_iter()
-        .map(|(r, d)| (r.clone(), capacity_of_dirs(&run, &r, &d, now_s)))
-        .collect();
+    let capacity_by_rune = rune_capacities(&run, &dirs, now_s);
     let mut snap = Snapshot {
         world: world_of(&run),
         skew: skew(),
@@ -861,13 +894,7 @@ fn recheck(e: &Env, runes: &[String]) -> Result<String, String> {
         world: world_of(&run),
         skew: skew(),
         capacity: capacity_of(&run, now_s),
-        capacity_by_rune: own_dirs(runes)
-            .into_iter()
-            .map(|(r, dirs)| {
-                let capacity = capacity_of_dirs(&run, &r, &dirs, now_s);
-                (r, capacity)
-            })
-            .collect(),
+        capacity_by_rune: rune_capacities(&run, &accounts_of(runes), now_s),
         runes: runes
             .iter()
             .filter(|r| runes_dir.join(format!("{r}.rune")).is_file())
@@ -1328,5 +1355,213 @@ mod tests {
             "{:?}",
             snap.counted_units
         );
+    }
+
+    const EXEC: &str = "[executor.remote]\ncommand = [\"/opt/adapter\"]\n\n\
+        [launch_profile.near]\nagent = \"/opt/near\"\nmodel = \"m\"\n\n\
+        [launch_profile.far]\nexecutor = \"remote\"\nagent = \"/opt/far\"\nmodel = \"m\"\n\n";
+
+    /// A config with each persona in `personas` (name, body), under `SPIRA_TOML`.
+    fn config(dir: &Path, personas: &[(&str, &str)]) -> PathBuf {
+        let toml = spira_config::process::fixture_toml(dir, &[]);
+        let mut text = std::fs::read_to_string(&toml).unwrap();
+        text.push_str("\n");
+        text.push_str(EXEC);
+        for (name, body) in personas {
+            text.push_str(&format!("[persona.{name}]\n{body}\n\n"));
+        }
+        std::fs::write(&toml, text).unwrap();
+        toml
+    }
+
+    fn plant_pause(run: &Path, rune: &str, scope: &Path, body: &str) {
+        let file = spira_config::claude_usage::pause_file(&run.join("capacity-pause"), rune, scope);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, format!("{body}\n{}\n", scope.display())).unwrap();
+    }
+
+    const PERSONAS: &[(&str, &str)] = &[
+        ("regagent", "executor = \"remote\"\nagent = \"/opt/far\""),
+        (
+            "regdir",
+            "executor = \"remote\"\nclaude_config_dir = \"/acct/regdir\"",
+        ),
+        (
+            "mixed",
+            "agent = \"/opt/near\"\nlaunch_policy = { near = 1, far = 1 }",
+        ),
+        (
+            "localonly",
+            "agent = \"/opt/near\"\nlaunch_policy = { near = 1 }",
+        ),
+        (
+            "zeroed",
+            "agent = \"/opt/near\"\nlaunch_policy = { near = 1, far = 0 }",
+        ),
+        ("plain", "executor = \"remote\""),
+    ];
+
+    fn pause_all(run: &Path, body: &str) {
+        let agent = |a: &str| spira_config::claude_usage::agent_scope(a);
+        plant_pause(run, "regagent", &agent("/opt/far"), body);
+        plant_pause(run, "regdir", Path::new("/acct/regdir"), body);
+        plant_pause(run, "mixed", &agent("/opt/near"), body);
+        plant_pause(run, "localonly", &agent("/opt/near"), body);
+        plant_pause(run, "zeroed", &agent("/opt/near"), body);
+    }
+
+    fn capacities_under(body: &str) -> (testkit::TempDir, BTreeMap<String, Capacity>) {
+        let dir = testkit::TempDir::new("sentinel-call-registered-capacity");
+        let toml = config(dir.path(), PERSONAS);
+        let _env = testkit::env(&[("SPIRA_TOML", toml.to_str())]);
+        pause_all(dir.path(), body);
+        let runes: Vec<String> = PERSONAS.iter().map(|(n, _)| n.to_string()).collect();
+        let got = rune_capacities(dir.path(), &accounts_of(&runes), 1_000);
+        (dir, got)
+    }
+
+    #[test_id(tr3gst1)]
+    #[test]
+    fn a_rune_that_runs_on_a_registered_executor_is_not_gated_by_its_own_pause_and_a_local_one_still_is(
+    ) {
+        for (body, local) in [
+            ("9999999999 2099-01-01T00:00:00Z out", Capacity::Paused),
+            ("garbage", Capacity::Unknown),
+        ] {
+            let (_dir, got) = capacities_under(body);
+            for r in ["regagent", "regdir", "mixed"] {
+                assert_eq!(got[r], Capacity::Clear, "{r} under {body}");
+            }
+            for r in ["localonly", "zeroed"] {
+                assert_eq!(got[r], local, "{r} under {body}");
+            }
+            assert!(
+                !got.contains_key("plain"),
+                "no scope: the default pause governs it"
+            );
+        }
+    }
+
+    #[test_id(tr3gst2)]
+    #[test]
+    fn the_recheck_and_the_unit_start_let_a_registered_rune_through_its_own_pause_and_refuse_a_local_one(
+    ) {
+        let (dir, got) = capacities_under("9999999999 2099-01-01T00:00:00Z out");
+        let recheck = |r: &str| {
+            let read = deciders::sentinel_call::Recheck {
+                capacity: Capacity::Clear,
+                capacity_by_rune: got.clone(),
+                runes: [(r.to_string(), RuneCfg::default())].into(),
+                ..Default::default()
+            };
+            deciders::sentinel_call::start_refusal(r, &read)
+        };
+        assert_eq!(recheck("regagent"), None);
+        assert_eq!(recheck("mixed"), None);
+        assert!(recheck("localonly")
+            .unwrap()
+            .ends_with("the account's capacity is paused or unreadable — not calling"));
+
+        let toml = spira_config::process::spec().unwrap().into();
+        let home = dir.path().join("home");
+        let runes = home.join("runes");
+        let _env = testkit::env(&[
+            ("SPIRA_TOML", toml.to_str()),
+            ("SPIRA_RUNES_DIR", runes.to_str()),
+        ]);
+        std::fs::create_dir_all(&runes).unwrap();
+        for r in ["regagent", "regdir", "mixed", "localonly"] {
+            std::fs::write(runes.join(format!("{r}.rune")), "RUNE_NAME=x\n").unwrap();
+        }
+        for (rune, reserved) in [
+            ("regagent", true),
+            ("regdir", true),
+            ("mixed", true),
+            ("localonly", false),
+        ] {
+            let calling = Pausing {
+                run: dir.path().to_path_buf(),
+                home: home.clone(),
+                reserved: Default::default(),
+            };
+            let units = units::ScriptedUnits::new(std::sync::Arc::new(
+                runtime::ports::VirtualClock::new(0),
+            ));
+            let input = serde_json::json!({"rune": rune, "key": "k-1", "require_express": false})
+                .to_string();
+            let said = unit_start(&calling, &units, &input);
+            let asked = !calling.reserved.lock().unwrap().is_empty();
+            assert_eq!(asked, reserved, "{rune}: {said:?}");
+            if !reserved {
+                assert!(said
+                    .unwrap_err()
+                    .contains("capacity is paused or unreadable"));
+            }
+        }
+    }
+
+    /// [`Calling`] over a run directory, as the process reads its pauses, reserving nothing for real.
+    struct Pausing {
+        run: PathBuf,
+        home: PathBuf,
+        reserved: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl crate::attempts::Attempts for Pausing {
+        fn reserve(&self, rune: &str, _: &str, _: &str) -> Result<String, String> {
+            self.reserved.lock().unwrap().push(rune.to_string());
+            Err("no store in this test".into())
+        }
+        fn started(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn running(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn cancel(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn settle(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn awaiting(&self, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn open(&self) -> Result<Vec<crate::attempts::Attempt>, String> {
+            Ok(vec![])
+        }
+    }
+
+    impl Calling for Pausing {
+        fn attempts(&self) -> &dyn crate::attempts::Attempts {
+            self
+        }
+        fn run_dir(&self) -> &Path {
+            &self.run
+        }
+        fn skew(&self) -> Option<String> {
+            None
+        }
+        fn capacity(&self, rune: &str) -> Capacity {
+            capacity_of_rune(&self.run, rune, 1_000)
+        }
+        fn home(&self) -> Result<PathBuf, String> {
+            Ok(self.home.clone())
+        }
+        fn dwarf(&self) -> Result<String, String> {
+            Ok("rel/bin/dwarf".into())
+        }
+        fn unit_env(&self) -> Result<Vec<(String, String)>, String> {
+            Ok(vec![])
+        }
+        fn cpu_weight(&self) -> Result<u64, String> {
+            Ok(30)
+        }
+        fn stop_post(&self) -> Result<Vec<String>, String> {
+            Ok(vec![])
+        }
+        fn recorder(&self) -> Result<String, String> {
+            Ok("rel/bin/worker-host".into())
+        }
     }
 }

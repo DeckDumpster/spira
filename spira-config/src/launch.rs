@@ -101,6 +101,28 @@ fn policy_in(doc: &SpiraToml, persona: &str, p: &PersonaSection) -> Result<Optio
     }))
 }
 
+/// Whether `persona` runs on at least one registered executor: a profile its `launch_policy`
+/// weights above 0, else its own `executor`. An executor or profile the document does not
+/// register counts as none.
+pub fn runs_on_registered(doc: &SpiraToml, persona: &str) -> bool {
+    let Some(p) = doc.persona.get(persona) else {
+        return false;
+    };
+    let registered =
+        |executor: &str| executor != LOCAL_EXECUTOR && doc.executor.contains_key(executor);
+    if p.launch_policy.is_empty() {
+        return p.executor.as_deref().is_some_and(registered);
+    }
+    p.launch_policy.iter().any(|(name, w)| {
+        *w > 0
+            && doc
+                .launch_profile
+                .get(name)
+                .and_then(|s| s.executor.as_deref())
+                .is_some_and(registered)
+    })
+}
+
 /// `[launch_profile.<name>]` as a [`Profile`], its executor `local` or registered.
 pub fn profile_of(
     doc: &SpiraToml,
