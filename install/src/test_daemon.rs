@@ -6,6 +6,8 @@
 use spira_config::container_backend::{test_docker_socket, DOCKER_HOST_KEY, TEST_SOCKET_KEY};
 
 const PROBE_SECS: &str = "15";
+const CPU_PROBE_CPUS: &str = "0.5";
+const CPU_PROBE_QUOTA: &str = "50000 100000";
 
 /// The endpoints a Docker-backend host declares, as data.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,6 +29,9 @@ pub struct DaemonInfo {
 pub trait DaemonProbe {
     /// `docker info` of the daemon at `endpoint` (a `unix://` URL).
     fn info(&self, endpoint: &str) -> Result<DaemonInfo, String>;
+    /// The `cpu.max` a container started with `--cpus 0.5` on an image already on the daemon
+    /// reads; never pulls.
+    fn cpu_max(&self, endpoint: &str) -> Result<String, String>;
 }
 
 /// The probe of a context that never checks the endpoint; reaching it is a bug.
@@ -36,11 +41,82 @@ impl DaemonProbe for Unprobed {
     fn info(&self, endpoint: &str) -> Result<DaemonInfo, String> {
         Err(format!("no probe was supplied for {endpoint}"))
     }
+
+    fn cpu_max(&self, endpoint: &str) -> Result<String, String> {
+        Err(format!("no probe was supplied for {endpoint}"))
+    }
 }
 
 pub struct DockerCli;
 
+impl DockerCli {
+    fn run(endpoint: &str, args: &[&str]) -> Result<String, String> {
+        let mut c = spira_config::bounded::bounded_for("docker", PROBE_SECS);
+        for k in spira_config::container_backend::CLIENT_ENV {
+            c.env_remove(k);
+        }
+        let o = c
+            .arg("-H")
+            .arg(endpoint)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_err(|e| format!("the docker client is not runnable: {e}"))?;
+        if !o.status.success() {
+            let err = String::from_utf8_lossy(&o.stderr);
+            let last = err.lines().last().unwrap_or("").trim();
+            return Err(format!("{}: {last}", o.status));
+        }
+        Ok(String::from_utf8_lossy(&o.stdout).into_owned())
+    }
+}
+
 impl DaemonProbe for DockerCli {
+    fn cpu_max(&self, endpoint: &str) -> Result<String, String> {
+        let images = Self::run(endpoint, &["image", "ls", "--format", "{{.ID}}"])?;
+        let ids: Vec<&str> = images
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
+        if ids.is_empty() {
+            return Err(
+                "the daemon holds no image to probe with, and the probe never pulls".into(),
+            );
+        }
+        let name = format!("spira-cpu-probe-{}", std::process::id());
+        let cpu_max = format!("{}/cpu.max", system_paths::SYS_FS_CGROUP);
+        let mut last = String::new();
+        for image in ids {
+            match Self::run(
+                endpoint,
+                &[
+                    "run",
+                    "--rm",
+                    "--name",
+                    &name,
+                    "--pull",
+                    "never",
+                    "--network",
+                    "none",
+                    "--cpus",
+                    CPU_PROBE_CPUS,
+                    "--entrypoint",
+                    "cat",
+                    image,
+                    &cpu_max,
+                ],
+            ) {
+                Ok(m) => return Ok(m),
+                Err(e) => {
+                    let _ = Self::run(endpoint, &["rm", "-f", &name]);
+                    last = e;
+                }
+            }
+        }
+        Err(last)
+    }
+
     fn info(&self, endpoint: &str) -> Result<DaemonInfo, String> {
         let mut c = spira_config::bounded::bounded_for("docker", PROBE_SECS);
         for k in spira_config::container_backend::CLIENT_ENV {
@@ -132,7 +208,17 @@ pub fn validate(t: &DockerTest, probe: &dyn DaemonProbe) -> Result<(), String> {
             way_through(&socket)
         ));
     }
-    Ok(())
+    let fix = "delegate cpu to the daemon user's systemd manager (Delegate=cpu in a user@.service drop-in), restart the daemon, then re-run";
+    match probe.cpu_max(&endpoint) {
+        Ok(m) if m.trim() == CPU_PROBE_QUOTA => Ok(()),
+        Ok(m) => Err(format!(
+            "{TEST_SOCKET_KEY} = {socket}: a container started with --cpus {CPU_PROBE_CPUS} read cpu.max {:?}, not {CPU_PROBE_QUOTA:?}: the cpu controller is not delegated to this daemon; {fix}",
+            m.trim()
+        )),
+        Err(e) => Err(format!(
+            "{TEST_SOCKET_KEY} = {socket}: the --cpus {CPU_PROBE_CPUS} probe container could not run, so the cpu controller cannot be shown present (last error: {e}); {fix}, with an image loaded on the daemon"
+        )),
+    }
 }
 
 #[cfg(test)]
@@ -186,6 +272,8 @@ pub(crate) mod tests {
                 self.fixture.clone(),
                 Ok(info("F", "data/fixture", "[name=rootless]")),
             );
+            s.cpu
+                .insert(self.test_endpoint(), Ok("50000 100000\n".into()));
             s
         }
     }
@@ -193,6 +281,7 @@ pub(crate) mod tests {
     #[derive(Default)]
     pub struct Stub {
         pub answers: BTreeMap<String, Result<DaemonInfo, String>>,
+        pub cpu: BTreeMap<String, Result<String, String>>,
         pub calls: RefCell<Vec<String>>,
     }
 
@@ -200,6 +289,13 @@ pub(crate) mod tests {
         fn info(&self, endpoint: &str) -> Result<DaemonInfo, String> {
             self.calls.borrow_mut().push(endpoint.into());
             self.answers
+                .get(endpoint)
+                .cloned()
+                .unwrap_or_else(|| Err("no answer".into()))
+        }
+
+        fn cpu_max(&self, endpoint: &str) -> Result<String, String> {
+            self.cpu
                 .get(endpoint)
                 .cloned()
                 .unwrap_or_else(|| Err("no answer".into()))
@@ -293,6 +389,28 @@ pub(crate) mod tests {
         s.answers.remove(&p.fixture);
         let e = validate(&p.declared(&p.test_sock), &s).unwrap_err();
         assert!(e.contains(DOCKER_HOST_KEY), "{e}");
+    }
+
+    #[test_id(to0zup1)]
+    #[test]
+    fn a_daemon_that_cannot_apply_a_cpu_quota_or_be_probed_for_one_is_refused() {
+        let p = Paths::new();
+        for got in [
+            Ok("max 100000\n".to_string()),
+            Err("exit status: 125: cpu controller missing".to_string()),
+        ] {
+            let mut s = p.healthy();
+            s.cpu.insert(p.test_endpoint(), got);
+            let e = validate(&p.declared(&p.test_sock), &s).unwrap_err();
+            assert!(
+                e.contains(TEST_SOCKET_KEY) && e.contains(&p.test_sock) && e.contains("cpu"),
+                "{e}"
+            );
+            assert!(e.contains("Delegate=") && e.contains("re-run"), "{e}");
+        }
+        let mut s = p.healthy();
+        s.cpu.clear();
+        assert!(validate(&p.declared(&p.test_sock), &s).is_err());
     }
 
     #[test_id(t1w06zi)]
