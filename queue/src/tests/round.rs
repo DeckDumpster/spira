@@ -17699,7 +17699,6 @@ fn certify_as_the_batcher(t: &T, batch: &str) -> i32 {
 fn eject_beside_pass_and_stop_it(t: &T, batch: &str, id: &str, tip: &str) {
     assert_eq!(red_eject_beside_pass(t, batch, id), 0, "{}", t.err());
     let held = format!("held-{id}");
-    let wt = PathBuf::from(&kv_of(t, "round")["worktree"]);
     let record = t.qfile("round");
     let text = fs::read_to_string(&record).unwrap();
     let text: Vec<String> = text
@@ -17710,7 +17709,7 @@ fn eject_beside_pass_and_stop_it(t: &T, batch: &str, id: &str, tip: &str) {
         })
         .collect();
     fs::write(&record, text.join("\n") + "\n").unwrap();
-    t.git.set(&format!("{}:HEAD", wt.display()), &held);
+    t.git.set("HEAD", &held);
     t.git.ancestor(tip, &held);
     t.scripts.pass_alive.set(false);
     *t.lc.batch_view.borrow_mut() = Some(("OPEN".into(), 4, 1, String::new()));

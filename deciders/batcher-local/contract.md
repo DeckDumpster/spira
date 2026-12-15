@@ -51,6 +51,7 @@ Pure, no IO. Reuses: `screen::cut_pool` (`batcher-cut/src/screen.rs:50`), `base_
 | Corpus, Attributing, Certifying | observe: no leg carries the round, its record names red suites (`red=`), first time on this head | Attributing (the pass's kept results are attributed; pace untouched) |
 | Corpus, Attributing, Certifying | observe: the same, a second time on the same head | Done (`red_naming` the red suites, pace Red) |
 | Corpus, Attributing, Certifying | observe: no leg, no recorded red, no verdict | Done (`abandon` as no-driver, pace Infra) |
+| Certifying | `unit.ran` certify of a round a member was ejected from beside its stopped pass (`queue round eject --red` by the Concierge or operator) | The certify itself rebuilds the round's tree from the recorded members on the recorded base, once the stopped pass no longer uses it (`PASS_RUNNING`: certify again after that pass ends), and runs the pass: no abandon, whatever the number of such ejects. Members that do not merge without the ejected one end the round, its cause naming them and the conflict |
 | Mending | `mending.settled` or timer 900 s (`main.rs:368`) | Certifying |
 | Certifying | `unit.ran` green | Landing (`lc_certify`, `land`) |
 | Certifying | `unit.ran` red (VM lost, no output, slot held and busy excepted) | Attributing, `after_certify` (the certify pass's own results are the prior); the judge names the cause, this task none |
