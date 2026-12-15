@@ -1,7 +1,7 @@
 // `main-health:lint` while local/main is ahead of the active release, against a real repository.
 // Every date is fixed: the commits', the reflog's and the pass's clock.
 
-use reconciler::{observe_main_health, Config, Seams, MAIN_REF};
+use reconciler::{observe_main_health_since, Config, MainHealth, Seams, MAIN_REF};
 use reconciler_engine::core::RawStatus;
 use std::path::PathBuf;
 use testkit::{git, git_at, TempDir};
@@ -54,7 +54,7 @@ impl Fixture {
         );
     }
 
-    fn lint_at(&self, now: u64) -> RawStatus {
+    fn health_at(&self, now: u64) -> MainHealth {
         let path = |rel: &str| self.dir.path().join(rel).to_string_lossy().into_owned();
         let get = |key: &str| -> Result<String, String> {
             Ok(match key {
@@ -78,7 +78,12 @@ impl Fixture {
             String::new(),
         )
         .unwrap();
-        observe_main_health(&cfg)
+        observe_main_health_since(&cfg)
+    }
+
+    fn lint_at(&self, now: u64) -> RawStatus {
+        self.health_at(now)
+            .checks
             .into_iter()
             .find(|c| c.key == "main-health:lint")
             .expect("a lint check while main is ahead of the release")
@@ -129,4 +134,15 @@ fn a_landing_ref_with_no_reflog_cannot_date_the_lag() {
     std::fs::remove_dir_all(f.repo.join(".git/logs")).unwrap();
     let raw = f.lint_at(LANDED + 60);
     assert!(matches!(raw, RawStatus::Unobservable { .. }), "{raw:?}");
+}
+
+#[test_id(tyd2m6w)]
+#[test]
+fn the_read_reports_when_main_began_leading_the_release_and_0_once_they_are_equal() {
+    let f = Fixture::new();
+    assert_eq!(f.health_at(LANDED).ahead_since, Some(0));
+    f.land(COMMITTED + 100, LANDED);
+    assert_eq!(f.health_at(LANDED + GRACE + 1).ahead_since, Some(LANDED));
+    std::fs::remove_dir_all(f.repo.join(".git/logs")).unwrap();
+    assert_eq!(f.health_at(LANDED + 60).ahead_since, None);
 }

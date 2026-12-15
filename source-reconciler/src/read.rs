@@ -14,6 +14,7 @@ use deciders::reconciler_wire::{
 use reconciler::Seams;
 use reconciler_engine::core::RawStatus;
 use spira_config::git_refs::Ref;
+use spira_otel::metrics::{self, MetricsSink, Point};
 
 /// Everything outside the program a reading or a step goes through.
 pub trait Host: Sync {
@@ -36,7 +37,9 @@ pub trait Host: Sync {
     /// `forge stranded-runners` of `repo`, or why it did not answer.
     fn stranded_runners(&self, repo: &Path) -> Result<String, String>;
     /// The landing ref's fences, as the reconciler judges them.
-    fn fences(&self) -> Result<Vec<(String, RawStatus)>, String>;
+    fn fences(&self) -> Result<Fences, String>;
+    /// Where this program's own readings of itself are pushed.
+    fn metrics(&self) -> MetricsSink;
     /// The retained value of each `bead/<id>/state` topic, by topic.
     fn retained(&self) -> Result<BTreeMap<String, Vec<u8>>, String>;
     /// Runs one step's program; the error names it and how it failed.
@@ -44,6 +47,22 @@ pub trait Host: Sync {
     fn seams(&self) -> Result<Seams, String>;
     /// Answers kept between messages, keyed by the shas that decide them.
     fn memo(&self) -> &Mutex<reconciler::Memo>;
+}
+
+/// The fences' checks by key, and since when the landing ref has been ahead of the active release.
+pub struct Fences {
+    pub checks: Vec<(String, RawStatus)>,
+    pub ahead_since: Option<u64>,
+}
+
+/// The unix time a row last gave a judged answer, labelled by `row`.
+pub const ANSWERED_AT: &str = "spira_main_health_answered_at";
+/// The unix time the landing ref has been ahead of the active release since, 0 when it is not.
+pub const AHEAD_SINCE: &str = "spira_main_ahead_of_release_since";
+
+/// A row answered when its fence passed, failed or is awaiting the release; any other reading did not judge.
+fn judged(raw: &RawStatus) -> bool {
+    !matches!(raw, RawStatus::Unobservable { .. })
 }
 
 /// The answer for `key`, asked only when none is held; a key-less question is always asked.
@@ -240,16 +259,38 @@ pub fn stranded(host: &dyn Host, ask: &StrandedAsk) -> StrandedSeen {
     seen
 }
 
-/// The landing ref's fences.
-pub fn health(host: &dyn Host) -> Result<HealthSeen, String> {
+/// The landing ref's fences, pushing when each row last answered and since when the ref has led the release.
+pub fn health(host: &dyn Host, now_secs: u64) -> Result<HealthSeen, String> {
     if let Some(held) = host.held() {
         return Ok(HealthSeen {
             held: Some(held),
             fences: vec![],
         });
     }
-    let fences = host
-        .fences()?
+    let observed = host.fences()?;
+    let sink = host.metrics();
+    for (key, raw) in &observed.checks {
+        if let (Some(row), true) = (key.strip_prefix("main-health:"), judged(raw)) {
+            sink.push(
+                &[Point::Gauge {
+                    name: ANSWERED_AT,
+                    value: now_secs as f64,
+                }],
+                &[("row", row)],
+            );
+        }
+    }
+    if let Some(since) = observed.ahead_since {
+        sink.push(
+            &[Point::Gauge {
+                name: AHEAD_SINCE,
+                value: since as f64,
+            }],
+            &[],
+        );
+    }
+    let fences = observed
+        .checks
         .into_iter()
         .map(|(key, raw)| Fence {
             key,
@@ -379,12 +420,22 @@ impl Host for Real {
         )
     }
 
-    fn fences(&self) -> Result<Vec<(String, RawStatus)>, String> {
+    fn fences(&self) -> Result<Fences, String> {
         let cfg = reconciler::Config::from_process(self.seams()?)?.with_memo(self.memo.clone());
-        Ok(reconciler::observe_main_health(&cfg)
-            .into_iter()
-            .map(|c| (c.key, c.raw))
-            .collect())
+        let seen = reconciler::observe_main_health_since(&cfg);
+        Ok(Fences {
+            checks: seen.checks.into_iter().map(|c| (c.key, c.raw)).collect(),
+            ahead_since: seen.ahead_since,
+        })
+    }
+
+    fn metrics(&self) -> MetricsSink {
+        metrics::sink_for(
+            spira_config::process::cfg("SPIRA_METRICS_ENDPOINT")
+                .ok()
+                .as_deref(),
+            crate::NAME,
+        )
     }
 
     fn retained(&self) -> Result<BTreeMap<String, Vec<u8>>, String> {
@@ -595,11 +646,11 @@ mod tests {
             ),
             ("main-health:lifecycle-guard".into(), RawStatus::Satisfied),
         ];
-        let seen = health(&host).unwrap();
+        let seen = health(&host, 7).unwrap();
         assert_eq!(seen.fences[0].verdict, Verdict::Red("red".into()));
         assert_eq!(seen.fences[1].verdict, Verdict::Passes);
         host.held = Some("halted".into());
-        assert!(health(&host).unwrap().fences.is_empty());
+        assert!(health(&host, 7).unwrap().fences.is_empty());
     }
 
     #[test_id(t0zb8em)]
