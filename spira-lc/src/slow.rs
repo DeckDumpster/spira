@@ -730,7 +730,9 @@ pub fn push_slow_statements(
     }
 }
 
-fn take_connect_series(at: std::time::SystemTime) -> Option<spira_otel::metrics::Series> {
+pub(crate) fn take_connect_series(
+    at: std::time::SystemTime,
+) -> Option<spira_otel::metrics::Series> {
     let mut c = COUNTERS.lock().ok()?;
     let longest = std::mem::take(&mut c.connect_max);
     (!longest.is_zero()).then(|| spira_otel::metrics::Series {
@@ -741,10 +743,15 @@ fn take_connect_series(at: std::time::SystemTime) -> Option<spira_otel::metrics:
     })
 }
 
-/// Pushes the longest connect since the last push, and forgets it.
+/// Pushes the longest connect since the last push; one that cannot be pushed is kept for the next.
 pub fn push_connect_seconds(sink: &spira_otel::metrics::MetricsSink) {
-    if let Some(series) = take_connect_series(std::time::SystemTime::now()) {
-        let _ = sink.try_push_series(&[series]);
+    let Some(series) = take_connect_series(std::time::SystemTime::now()) else {
+        return;
+    };
+    if sink.try_push_series(&[series.clone()]).is_err() {
+        if let Ok(mut c) = COUNTERS.lock() {
+            c.connect_max = c.connect_max.max(Duration::from_secs_f64(series.value));
+        }
     }
 }
 
@@ -1672,29 +1679,82 @@ mod tests {
         record(Duration::from_millis(2500), &sql("sp-bbb"));
         record(Duration::from_millis(5), &sql("sp-ccc"));
         let want = shape(&sql("x"));
-        let pushed = BTreeMap::new();
-        let c = COUNTERS.lock().unwrap();
-        let got = slow_series_since(&c, &pushed, std::time::SystemTime::now());
-        let mine: Vec<_> = got
-            .iter()
-            .filter(|s| s.labels.iter().any(|(_, v)| v.contains("slowcount_probe")))
-            .collect();
-        assert_eq!(mine.len(), 1, "{got:?}");
-        assert_eq!(mine[0].name, SLOW_STATEMENTS);
-        assert_eq!(mine[0].value, 2.0);
-        assert_eq!(mine[0].labels, [("shape".to_string(), want)]);
+        let mine = |series: &[spira_otel::metrics::Series]| -> Vec<spira_otel::metrics::Series> {
+            series
+                .iter()
+                .filter(|s| s.labels.iter().any(|(_, v)| v.contains("slowcount_probe")))
+                .cloned()
+                .collect()
+        };
+        let mut pushed = BTreeMap::new();
+        let down = spira_otel::metrics::MetricsSink::new(None, "test", Duration::from_secs(2));
+        push_slow_statements(&down, &mut pushed);
         assert!(
-            !mine[0].labels[0].1.contains("sp-"),
+            !pushed.contains_key(&want),
+            "a failed push advances nothing"
+        );
+        let c = COUNTERS.lock().unwrap();
+        let got = mine(&slow_series_since(
+            &c,
+            &pushed,
+            std::time::SystemTime::now(),
+        ));
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0].name, SLOW_STATEMENTS);
+        assert_eq!(got[0].value, 2.0);
+        assert_eq!(got[0].labels, [("shape".to_string(), want.clone())]);
+        assert!(
+            !got[0].labels[0].1.contains("sp-"),
             "no literal in the label"
         );
-        let pushed = c.slow.clone();
+        drop(c);
+        let collector = spira_otel::fixture::Collector::start();
+        push_slow_statements(&sink_to(&collector), &mut pushed);
+        assert_eq!(pushed.get(&want), Some(&2), "a push that went advances");
+        let c = COUNTERS.lock().unwrap();
         assert!(
-            slow_series_since(&c, &pushed, std::time::SystemTime::now()).is_empty(),
+            mine(&slow_series_since(
+                &c,
+                &pushed,
+                std::time::SystemTime::now()
+            ))
+            .is_empty(),
             "nothing moved, nothing pushed"
         );
     }
 
-    #[test_id(t2le5jq)]
+    #[test_id(tm5nt9w)]
+    #[test]
+    fn a_slow_statement_of_a_lost_connection_is_logged_but_not_counted() {
+        let d = testkit::TempDir::new("slow-count-lost");
+        let log = d.join("s.log");
+        let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
+        set_threshold_ms(1000);
+        record_statement(
+            Duration::from_millis(1500),
+            "SELECT 1 FROM lostcount_probe",
+            true,
+        );
+        assert!(std::fs::read_to_string(&log)
+            .unwrap()
+            .contains("lostcount_probe"));
+        let c = COUNTERS.lock().unwrap();
+        assert!(!c.slow.keys().any(|k| k.contains("lostcount_probe")));
+    }
+
+    #[test_id(ts97xsa)]
+    #[test]
+    fn a_connect_that_cannot_be_pushed_is_kept_for_the_next_push() {
+        set_threshold_ms(u64::MAX);
+        take_connect_series(std::time::SystemTime::now());
+        connected(Duration::from_millis(1500));
+        let down = spira_otel::metrics::MetricsSink::new(None, "test", Duration::from_secs(2));
+        push_connect_seconds(&down);
+        let kept = take_connect_series(std::time::SystemTime::now()).expect("kept");
+        assert!(kept.value >= 1.5, "{kept:?}");
+    }
+
+    #[test_id(tqeisp2)]
     #[test]
     fn a_connect_is_held_with_its_time_and_logged_when_over_the_limit() {
         let d = testkit::TempDir::new("slow-connect");

@@ -1287,15 +1287,10 @@ mod reach_tests {
         let f: Vec<&str> = line.trim_end().split('\t').collect();
         assert_eq!(f[4], "CONNECT");
         assert!(f[3].parse::<u64>().unwrap() >= 20, "{line}");
-        let collector = spira_otel::fixture::Collector::start();
-        let sink = spira_otel::metrics::MetricsSink::new(
-            Some(collector.addr()),
-            "test",
-            Duration::from_secs(2),
-        );
-        crate::slow::push_connect_seconds(&sink);
-        let body = String::from_utf8_lossy(&collector.posts()[0].body).into_owned();
-        assert!(body.contains(crate::slow::CONNECT_SECONDS), "{body:?}");
+        let held = crate::slow::take_connect_series(std::time::SystemTime::now())
+            .expect("the connect is held for the push");
+        assert_eq!(held.name, crate::slow::CONNECT_SECONDS);
+        assert!(held.value >= 0.02, "{held:?}");
     }
 
     #[test_id(tr3c8vd)]
