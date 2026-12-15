@@ -1460,9 +1460,16 @@ release_red() {
     awk 'NF && (/is not declared/ || n++ < 20)' ~/round-release.err >&2
     exit 4
 }
+release_host_conflict() {
+    [ "$2" = 83 ] || return 0
+    echo "round-vm: RELEASE-HOST-CONFLICT at $1 — executables this worker has and a clean worker of its executor lacks refuse the head's release; the host's, not the head's, so the round is not judged:" >&2
+    awk 'NF && n++ < 20' ~/round-release.err >&2
+    exit 83
+}
+image_entries=/etc/spira-round-image-entries
 SPIRA_HOME="$HOME/round-work/spira" SPIRA_TOML="$SPIRA_TOML" target/release/spira-config validate > /dev/null 2> ~/round-release.err || release_red "config"
-rel_sha="$(SPIRA_HOME="$HOME/round-work/spira" target/release/release build "$(git rev-parse HEAD)" --repo "$HOME/round-work" --bin-dir "$HOME/round-work/target/release" --releases "$HOME/round-releases" 2> ~/round-release.err)" || release_red "build"
-SPIRA_HOME="$HOME/round-work/spira" target/release/release verify "$rel_sha" --no-pre-activate --releases "$HOME/round-releases" > /dev/null 2> ~/round-release.err || release_red "verify"
+rel_sha="$(SPIRA_HOME="$HOME/round-work/spira" target/release/release build "$(git rev-parse HEAD)" --repo "$HOME/round-work" --bin-dir "$HOME/round-work/target/release" --clean-image-entries "$image_entries" --releases "$HOME/round-releases" 2> ~/round-release.err)" || { release_host_conflict build $?; release_red "build"; }
+SPIRA_HOME="$HOME/round-work/spira" target/release/release verify "$rel_sha" --no-pre-activate --clean-image-entries "$image_entries" --releases "$HOME/round-releases" > /dev/null 2> ~/round-release.err || { release_host_conflict verify $?; release_red "verify"; }
 prune_release_intermediates
 prune_other_releases "$rel_sha"
 export SPIRA_RELEASE="$HOME/round-releases/$rel_sha"
@@ -5585,6 +5592,7 @@ pub fn refuse(why: std::fmt::Arguments) -> i32 {
 pub fn exit_for_remote(rc: i32) -> i32 {
     match rc {
         1..=4 | 124 => rc,
+        round_codes::RELEASE_HOST_CONFLICT => rc,
         _ => {
             refuse(format_args!("the remote runner exited {rc}, outside testenv's contract (0-4) — no verdict; see its output above"))
         }
@@ -8186,6 +8194,69 @@ mod tests {
         }
         assert!(REMOTE_SCRIPT.contains("RELEASE-VERIFY: RED at $1"));
         assert!(REMOTE_SCRIPT.contains("~/round-release.err >&2\n    exit 4"));
+    }
+
+    fn release_refusal(rc: i32, err: &str) -> (Option<i32>, String) {
+        let d = TempDir::new();
+        std::fs::write(d.path().join("round-release.err"), err).unwrap();
+        let script = format!(
+            "{}\n{}\nrelease_host_conflict build {rc}; release_red build",
+            script_fn("release_host_conflict"),
+            script_fn("release_red")
+        );
+        let out = std::process::Command::new("bash")
+            .args(["-c", &script])
+            .env_clear()
+            .env("HOME", d.path())
+            .env("PATH", system_paths::SYSTEM_PATH_MIN)
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+
+    #[test_id(tn3ur8x)]
+    #[test]
+    fn a_release_refused_by_the_hosts_own_executable_ends_unjudged_naming_the_host_path() {
+        let (code, err) = release_refusal(
+            round_codes::RELEASE_HOST_CONFLICT,
+            "release: x is refused: bin/round-vm shadows /usr/local/bin/round-vm\n",
+        );
+        assert_eq!(code, Some(round_codes::RELEASE_HOST_CONFLICT), "{err}");
+        assert!(err.contains("usr/local/bin/round-vm"), "{err}");
+        assert!(err.contains("the host's"), "{err}");
+        assert!(!err.contains("RELEASE-VERIFY: RED"), "{err}");
+    }
+
+    #[test_id(t7qk2dm)]
+    #[test]
+    fn a_release_refused_for_the_candidates_own_fault_is_still_red_at_exit_4() {
+        for rc in [1, 2, 75] {
+            let (code, err) =
+                release_refusal(rc, "release: bin/node shadows /usr/local/bin/node\n");
+            assert_eq!(code, Some(4), "rc {rc}: {err}");
+            assert!(err.contains("RELEASE-VERIFY: RED at build"), "{err}");
+        }
+    }
+
+    #[test_id(tp9w5hs)]
+    #[test]
+    fn the_script_reads_the_host_conflict_exit_and_the_image_record_the_recipe_writes() {
+        assert!(REMOTE_SCRIPT.contains(&format!(
+            "[ \"$2\" = {} ] || return 0",
+            round_codes::RELEASE_HOST_CONFLICT
+        )));
+        assert_eq!(exit_for_remote(round_codes::RELEASE_HOST_CONFLICT), 83);
+        let record = format!("{}/spira-round-image-entries", system_paths::ETC);
+        assert!(REMOTE_SCRIPT.contains(&format!("image_entries={record}")));
+        assert!(include_str!("../ami-setup.sh").contains(&format!("> {record}")));
+        for step in ["build", "verify"] {
+            assert!(REMOTE_SCRIPT.contains(&format!(
+                "release_host_conflict {step} $?; release_red \"{step}\""
+            )));
+        }
     }
 
     #[test_id(tfhywcs)]

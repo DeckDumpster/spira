@@ -22,6 +22,11 @@ pub const VM_NO_OUTPUT: i32 = 77;
 /// VM was leased, no verdict, no member at fault, and the pass is run again on the same head.
 pub const HOST_SLOT_HELD: i32 = 78;
 
+/// round-vm's exit, and certify's pass judgement's input, when the head's release was refused
+/// only by executables this worker has and a clean worker of its executor lacks: no verdict, no
+/// member at fault, and the same head is placed again. It is `release`'s own exit for it.
+pub const RELEASE_HOST_CONFLICT: i32 = 83;
+
 /// eject's and rebuild's exit when a pass of the round is still running: nothing changed, and the
 /// caller issues the same verb again once no pass is running.
 pub const PASS_RUNNING: i32 = 79;

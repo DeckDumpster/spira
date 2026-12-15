@@ -3,6 +3,7 @@
 use crate::config::Config;
 use crate::fsutil;
 use crate::git::Git;
+use crate::host::{self, Clash, CleanWorker, Refusal};
 use crate::manifest::{self, Manifest};
 use spira_config::bounded::Counted as _;
 use std::fs;
@@ -73,6 +74,8 @@ pub struct BuildOpts<'a> {
     /// commit) instead of running cargo (law-deploy-the-tested-artifacts). The caller vouches
     /// that it holds `<commit>`'s build; the same every-declared-binary rule applies.
     pub bin_dir: Option<PathBuf>,
+    /// What a clean worker of this executor carries; `None` sorts no clash by cause.
+    pub clean_worker: Option<CleanWorker>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -173,7 +176,7 @@ pub fn build(
     git: &dyn Git,
     cargo: &dyn Cargo,
     o: &BuildOpts,
-) -> Result<Built, String> {
+) -> Result<Built, Refusal> {
     let sha = git.resolve(o.repo, o.commit)?;
     if let Some(built) = present(cfg, &sha, "rebuilding") {
         return Ok(built);
@@ -234,6 +237,7 @@ pub fn build(
             repo: cfg.home_repo(),
             release_repo: None,
             system_dirs: &o.system_dirs,
+            clean_worker: o.clean_worker.as_ref(),
         },
     )?;
     stage_guard.0 = None;
@@ -276,6 +280,7 @@ pub(crate) struct Assembly<'a> {
     pub repo: Option<String>,
     pub release_repo: Option<String>,
     pub system_dirs: &'a [PathBuf],
+    pub clean_worker: Option<&'a CleanWorker>,
 }
 
 pub(crate) struct Assembled {
@@ -285,11 +290,11 @@ pub(crate) struct Assembled {
 
 /// Makes the staged source tree the release `dir`: `bin/`, compat names, `model-bin/`, the
 /// registry index, the pin file and the MANIFEST, read-only, then renamed into place.
-pub(crate) fn assemble(stage: &Path, dir: &Path, a: &Assembly) -> Result<Assembled, String> {
+pub(crate) fn assemble(stage: &Path, dir: &Path, a: &Assembly) -> Result<Assembled, Refusal> {
     let sha = a.sha;
     let bins = crate::workspace::expected_bins(stage)?;
     if bins.is_empty() {
-        return Err(format!("{sha}: the workspace declares no [[bin]] targets"));
+        return Err(format!("{sha}: the workspace declares no [[bin]] targets").into());
     }
     let bin_dir = stage.join("bin");
     fs::create_dir(&bin_dir).map_err(|e| format!("cannot create {}: {e}", bin_dir.display()))?;
@@ -309,7 +314,8 @@ pub(crate) fn assemble(stage: &Path, dir: &Path, a: &Assembly) -> Result<Assembl
             missing.join(", "),
             a.programs.display(),
             if missing.len() == 1 { "it" } else { "them" }
-        ));
+        )
+        .into());
     }
 
     // COMPAT NAMES (sp-6onps-compat, a P0): spira/deps.toml's [[compat]] table, read the
@@ -325,12 +331,9 @@ pub(crate) fn assemble(stage: &Path, dir: &Path, a: &Assembly) -> Result<Assembl
 
     write_registry_index(stage).map_err(|e| format!("{sha}: {e}"))?;
 
-    let clashes = clashes(stage, a.system_dirs);
-    if !clashes.is_empty() {
-        return Err(format!(
-            "{sha} would shadow system commands: {}",
-            clashes.join("; ")
-        ));
+    let found = clash_list(stage, a.system_dirs);
+    if !found.is_empty() {
+        return Err(host::refusal(sha, found, a.clean_worker));
     }
 
     spira_config::pin::create(stage)
@@ -429,6 +432,14 @@ pub fn write_registry_index(stage: &Path) -> Result<(), String> {
 /// Executables directly in `<rel>/bin` or `<rel>/spira` whose name is also a command in one
 /// of `system_dirs` (DESIGN.md "Name clashes"), as `<rel path> shadows <system path>`.
 pub fn clashes(rel: &Path, system_dirs: &[PathBuf]) -> Vec<String> {
+    clash_list(rel, system_dirs)
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// [`clashes`], one value for each.
+pub fn clash_list(rel: &Path, system_dirs: &[PathBuf]) -> Vec<Clash> {
     let mut out = Vec::new();
     for sub in ["bin", "spira"] {
         let Ok(rd) = fs::read_dir(rel.join(sub)) else {
@@ -444,7 +455,11 @@ pub fn clashes(rel: &Path, system_dirs: &[PathBuf]) -> Vec<String> {
             for d in system_dirs {
                 let sys = d.join(&n);
                 if fs::symlink_metadata(&sys).is_ok() {
-                    out.push(format!("{sub}/{n} shadows {}", sys.display()));
+                    out.push(Clash {
+                        sub,
+                        name: n.clone(),
+                        system: sys,
+                    });
                 }
             }
         }

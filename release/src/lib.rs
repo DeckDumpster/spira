@@ -17,6 +17,7 @@ pub mod deps_check;
 pub mod downtime;
 pub mod fsutil;
 pub mod git;
+pub mod host;
 pub mod import;
 pub mod install;
 pub mod intake;
@@ -40,6 +41,11 @@ pub mod workspace;
 /// `release verify`'s exit when only late programs failed it (EX_TEMPFAIL): the cause may be
 /// the host's, not the release's.
 pub const HOST_FAULT_EXIT: u8 = 75;
+
+/// `release build`'s and `release verify`'s exit when every name clash is with an executable this
+/// worker has and a clean worker of its executor would not: the same release is worth building
+/// again once the worker is cleaned.
+pub const HOST_CONFLICT_EXIT: u8 = 83;
 
 /// The directories every launcher's PATH ends with (DESIGN.md "Name clashes"). A release
 /// executable with the same name as a command in one of these would shadow it.

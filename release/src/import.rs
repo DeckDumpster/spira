@@ -187,6 +187,7 @@ pub fn import(
             repo: m.repo,
             release_repo: m.release_repo,
             system_dirs,
+            clean_worker: None,
         },
     )?;
     stage_guard.0 = None;

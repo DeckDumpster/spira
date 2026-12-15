@@ -1860,9 +1860,10 @@ fn build_a(
         commit: A,
         target_dir: None,
         system_dirs: Vec::new(),
+        clean_worker: None,
         bin_dir,
     };
-    crate::build::build(&w.cfg, &w._git, cargo, &o)
+    crate::build::build(&w.cfg, &w._git, cargo, &o).map_err(String::from)
 }
 
 #[test_id(tvid6zu)]
@@ -5378,6 +5379,7 @@ fn verify_symbol_problems(lc: &[u8]) -> Vec<String> {
     let o = verify::VerifyOpts {
         pre_activate: false,
         system_dirs: vec![],
+        clean_worker: None,
         nix: &FakeNix::default(),
     };
     verify::verify(&w.cfg, A, &o)
@@ -5788,6 +5790,7 @@ fn verify_names_a_runtime_program_missing_from_the_release_path_as_a_deps_proble
     let o = verify::VerifyOpts {
         pre_activate: true,
         system_dirs: vec![],
+        clean_worker: None,
         nix: &FakeNix::default(),
     };
     let p = verify::verify(&w.cfg, A, &o).unwrap();
@@ -5810,6 +5813,7 @@ fn verify_names_a_runtime_program_missing_from_the_release_path_as_a_deps_proble
     let o = verify::VerifyOpts {
         pre_activate: true,
         system_dirs: vec![],
+        clean_worker: None,
         nix: &FakeNix::default(),
     };
     let p = verify::verify(&w.cfg, A, &o).unwrap();
@@ -5820,6 +5824,7 @@ fn verify_names_a_runtime_program_missing_from_the_release_path_as_a_deps_proble
     let o = verify::VerifyOpts {
         pre_activate: false,
         system_dirs: vec![],
+        clean_worker: None,
         nix: &FakeNix::default(),
     };
     let p = verify::verify(&w.cfg, A, &o).unwrap();
@@ -5890,6 +5895,7 @@ fn verify_a_flake_release(nix: FakeNix, installed: &[&str], more_rows: &str) -> 
     let o = verify::VerifyOpts {
         pre_activate: true,
         system_dirs: vec![],
+        clean_worker: None,
         nix: &nix,
     };
     let p = verify::verify(&w.cfg, A, &o).unwrap();
@@ -6015,6 +6021,7 @@ fn verify_without_pre_activate_calls_no_nix_for_a_flake_release() {
     let o = verify::VerifyOpts {
         pre_activate: false,
         system_dirs: vec![],
+        clean_worker: None,
         nix: &nix,
     };
     let p = verify::verify(&w.cfg, A, &o).unwrap();
@@ -6045,6 +6052,7 @@ fn verify_finds_a_spira_env_program_in_the_env_bin_without_a_link_or_a_tail() {
     let o = verify::VerifyOpts {
         pre_activate: true,
         system_dirs: vec![],
+        clean_worker: None,
         nix: &FakeNix::default(),
     };
     let p = verify::verify(&w.cfg, A, &o).unwrap();
@@ -8265,6 +8273,7 @@ fn verify_refuses_a_release_that_declares_a_program_it_does_not_ship_and_passes_
     let o = verify::VerifyOpts {
         pre_activate: true,
         system_dirs: vec![],
+        clean_worker: None,
         nix: &FakeNix::default(),
     };
     seal();
@@ -11165,6 +11174,7 @@ fn an_imported_release_verifies_activates_under_an_adapter_and_rolls_back() {
         &crate::verify::VerifyOpts {
             pre_activate: false,
             system_dirs: Vec::new(),
+            clean_worker: None,
             nix: &FakeNix::default(),
         },
     )
@@ -11292,6 +11302,7 @@ fn a_verify_only_late_programs_failed_exits_as_a_host_fault_and_any_other_failur
     let found = |problems: &[&str], late| crate::verify::Findings {
         problems: problems.iter().map(ToString::to_string).collect(),
         late,
+        ..Default::default()
     };
     assert_eq!(found(&["slow"], 1).exit(), crate::HOST_FAULT_EXIT);
     assert_eq!(found(&["slow", "symbols"], 1).exit(), 1);
@@ -11517,4 +11528,249 @@ fn a_config_that_cannot_be_put_back_after_a_failed_required_rollback_is_named_be
     let failure = e.find("CONFIG RESTORE INCOMPLETE").expect(&e);
     let verdict = e.find(&format!("previous release {B} restored")).expect(&e);
     assert!(failure < verdict, "{e}");
+}
+
+// -------------------------------------------- a name clash sorted by who put the system entry there
+
+/// A stand-in root for a worker: its three system directories, the OS's package lists and
+/// alternatives records, and the entries its executor's image adds.
+struct Worker {
+    sb: Sandbox,
+}
+
+impl Worker {
+    /// `image_entries`: the one name the image recipe links into `/usr/local/bin`.
+    fn new(image_entries: Option<&str>) -> Worker {
+        let w = Worker { sb: Sandbox::new() };
+        for d in ["usr/local/bin", "usr/bin", "bin"] {
+            fs::create_dir_all(w.root().join(d)).unwrap();
+        }
+        file(
+            &w.root().join("var/lib/dpkg/info/coreutils.list"),
+            &format!("{0}/install\n{0}/ls\n", system_paths::USR_BIN),
+        );
+        file(
+            &w.root().join("var/lib/dpkg/alternatives/awk"),
+            "auto\n/usr/bin/awk\nnawk\n/usr/bin/nawk\n\n/usr/bin/gawk\n10\n",
+        );
+        if let Some(text) = image_entries {
+            let line = if text.is_empty() {
+                String::new()
+            } else {
+                format!("{}/{text}\n", system_paths::USR_LOCAL_BIN)
+            };
+            file(&w.root().join("image-entries"), &line);
+        }
+        w
+    }
+    fn root(&self) -> &Path {
+        self.sb.p()
+    }
+    fn plant(&self, dir: &str, name: &str) {
+        exe(&self.root().join(dir).join(name), "#!/bin/sh\n");
+    }
+    fn clean(&self) -> crate::host::CleanWorker {
+        crate::host::CleanWorker {
+            root: self.root().to_path_buf(),
+            package_lists: self.root().join("var/lib/dpkg/info"),
+            alternatives: self.root().join("var/lib/dpkg/alternatives"),
+            image_entries: self.root().join("image-entries"),
+        }
+    }
+    fn system_dirs(&self) -> Vec<PathBuf> {
+        ["usr/local/bin", "usr/bin", "bin"]
+            .iter()
+            .map(|d| self.root().join(d))
+            .collect()
+    }
+    /// `A` built from a bin dir holding `tool` and one `spira/<name>` for each of `adds`.
+    fn build(&self, adds: &[&str]) -> Result<crate::build::Built, crate::host::Refusal> {
+        let git = FakeGit {
+            extra: adds
+                .iter()
+                .map(|n| (format!("spira/{n}"), "#!/bin/sh\n".to_string(), true))
+                .collect(),
+            ..FakeGit::default()
+        };
+        let w = World::with_git(git);
+        let tested = w._sb.p().join("tested");
+        exe(&tested.join("tool"), "#!/bin/sh\n");
+        let o = crate::build::BuildOpts {
+            repo: Path::new("repo"),
+            commit: A,
+            target_dir: None,
+            system_dirs: self.system_dirs(),
+            bin_dir: Some(tested),
+            clean_worker: Some(self.clean()),
+        };
+        let cargo = FakeCargo {
+            targets: RefCell::default(),
+            fails: true,
+        };
+        let got = crate::build::build(&w.cfg, &w._git, &cargo, &o);
+        if let Err(r) = &got {
+            assert!(!w.cfg.releases.join(A).exists(), "refused: {r}");
+        }
+        got
+    }
+    /// What `release verify` says of a release holding `tool` and the `spira/` names `adds`.
+    fn verify_exit(&self, adds: &[&str]) -> (u8, String) {
+        let w = World::with_git(FakeGit::default());
+        let rel = w.cfg.releases.join(A);
+        exe(&rel.join("bin/tool"), "#!/bin/sh\n");
+        for n in adds {
+            exe(&rel.join("spira").join(n), "#!/bin/sh\n");
+        }
+        let o = verify::VerifyOpts {
+            pre_activate: false,
+            system_dirs: self.system_dirs(),
+            clean_worker: Some(self.clean()),
+            nix: &spira_env::RealNix,
+        };
+        let f = verify::findings(&w.cfg, A, &o).unwrap();
+        let clash: Vec<_> = f
+            .problems
+            .iter()
+            .filter(|p| p.starts_with("name clash"))
+            .cloned()
+            .collect();
+        assert_eq!(clash.len() as u8, u8::from(!clash.is_empty()), "{clash:?}");
+        let mut only = f;
+        only.problems.retain(|p| p.starts_with("name clash"));
+        (only.exit(), clash.join("|"))
+    }
+}
+
+#[test_id(tj1x4qa)]
+#[test]
+fn a_clash_with_an_executable_a_clean_worker_lacks_is_the_hosts_for_a_name_the_base_ships() {
+    let w = Worker::new(Some("node"));
+    w.plant("usr/local/bin", "tool");
+    let r = w.build(&[]).unwrap_err();
+    assert!(r.host_conflict, "{r}");
+    assert!(r.why.contains("usr/local/bin/tool"), "{r}");
+    assert!(r.why.contains("bin/tool"), "{r}");
+    assert!(r.why.contains("host"), "{r}");
+    assert_eq!(w.verify_exit(&[]).0, crate::HOST_CONFLICT_EXIT);
+}
+
+#[test_id(t8mzv2c)]
+#[test]
+fn a_clash_with_an_executable_a_clean_worker_lacks_is_the_hosts_for_a_name_the_candidate_adds() {
+    let w = Worker::new(Some("node"));
+    w.plant("usr/local/bin", "round-vm");
+    let r = w.build(&["round-vm"]).unwrap_err();
+    assert!(r.host_conflict, "{r}");
+    assert!(r.why.contains("spira/round-vm"), "{r}");
+    assert_eq!(w.verify_exit(&["round-vm"]).0, crate::HOST_CONFLICT_EXIT);
+}
+
+#[test_id(tq5d7ne)]
+#[test]
+fn a_build_with_the_host_conflict_gone_builds_the_same_commit() {
+    let w = Worker::new(Some("node"));
+    w.plant("usr/local/bin", "tool");
+    assert!(w.build(&[]).unwrap_err().host_conflict);
+    fs::remove_file(w.root().join("usr/local/bin/tool")).unwrap();
+    assert_eq!(w.build(&[]).unwrap().sha, A);
+}
+
+#[test_id(tz3bw9k)]
+#[test]
+fn a_candidate_binary_named_like_a_clean_workers_entry_is_the_candidates_refusal() {
+    let w = Worker::new(Some("node"));
+    for (dir, name, kind) in [
+        ("usr/bin", "install", "package"),
+        ("usr/bin", "awk", "alternatives"),
+        ("usr/local/bin", "node", "image"),
+    ] {
+        w.plant(dir, name);
+        let r = w.build(&[name]).unwrap_err();
+        assert!(!r.host_conflict, "{kind}: {r}");
+        assert!(
+            r.why.contains(&format!("spira/{name} shadows")),
+            "{kind}: {r}"
+        );
+        assert_eq!(w.verify_exit(&[name]).0, 1, "{kind}");
+        fs::remove_file(w.root().join(dir).join(name)).unwrap();
+    }
+}
+
+#[test_id(tr8c2fh)]
+#[test]
+fn both_kinds_of_clash_in_one_refusal_are_the_candidates() {
+    let w = Worker::new(Some("node"));
+    w.plant("usr/bin", "install");
+    w.plant("usr/local/bin", "tool");
+    let r = w.build(&["install"]).unwrap_err();
+    assert!(!r.host_conflict, "{r}");
+    assert!(
+        r.why.contains("usr/bin/install") && r.why.contains("usr/local/bin/tool"),
+        "{r}"
+    );
+    assert_eq!(w.verify_exit(&["install"]).0, 1);
+}
+
+#[test_id(tk6y1pd)]
+#[test]
+fn an_unreadable_baseline_leaves_every_clash_the_candidates_and_says_so() {
+    let no_image = Worker::new(None);
+    no_image.plant("usr/local/bin", "tool");
+    let r = no_image.build(&[]).unwrap_err();
+    assert!(!r.host_conflict, "{r}");
+    assert!(
+        r.why.contains("could not be read") && r.why.contains("image-entries"),
+        "{r}"
+    );
+    assert_eq!(no_image.verify_exit(&[]).0, 1);
+
+    let no_packages = Worker::new(Some(""));
+    fs::remove_dir_all(no_packages.root().join("var/lib/dpkg/info")).unwrap();
+    no_packages.plant("usr/local/bin", "tool");
+    let r = no_packages.build(&[]).unwrap_err();
+    assert!(
+        !r.host_conflict && r.why.contains("could not be read"),
+        "{r}"
+    );
+}
+
+#[test_id(tb2n7ws)]
+#[test]
+fn what_a_clean_worker_carries_is_per_executor() {
+    let b = Worker::new(Some("foo"));
+    b.plant("usr/local/bin", "foo");
+    let r = b.build(&["foo"]).unwrap_err();
+    assert!(!r.host_conflict, "{r}");
+    b.plant("usr/local/bin", "node");
+    fs::remove_file(b.root().join("usr/local/bin/foo")).unwrap();
+    let r = b.build(&["node"]).unwrap_err();
+    assert!(r.host_conflict, "{r}");
+}
+
+#[test_id(tw4h9ue)]
+#[test]
+fn a_build_without_a_baseline_refuses_every_clash_as_the_candidates() {
+    let w = Worker::new(Some(""));
+    w.plant("usr/local/bin", "tool");
+    let git = FakeGit::default();
+    let world = World::with_git(git);
+    let tested = world._sb.p().join("tested");
+    exe(&tested.join("tool"), "#!/bin/sh\n");
+    let o = crate::build::BuildOpts {
+        repo: Path::new("repo"),
+        commit: A,
+        target_dir: None,
+        system_dirs: w.system_dirs(),
+        bin_dir: Some(tested),
+        clean_worker: None,
+    };
+    let cargo = FakeCargo {
+        targets: RefCell::default(),
+        fails: true,
+    };
+    let r = crate::build::build(&world.cfg, &world._git, &cargo, &o).unwrap_err();
+    assert!(
+        !r.host_conflict && r.why.contains("would shadow system commands"),
+        "{r}"
+    );
 }

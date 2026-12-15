@@ -67,6 +67,7 @@ cargo install --locked cargo-llvm-cov --version "$llvm_cov"
 ln -sfn "$cache_home/bin/cargo-llvm-cov" /usr/local/bin/cargo-llvm-cov
 rustup component add llvm-tools --toolchain "$toolchain"
 for d in $foreign; do bash "$d/deploy/runner-deps.sh" --check; done
+find /usr/local/bin -mindepth 1 -maxdepth 1 | sort > /etc/spira-round-image-entries
 printf 'CARGO_HOME=%s\n' "$cache_home" > /etc/spira-round-ami.env
 [ -z "${SPIRA_RECIPE_SHA:-}" ] || printf '%s\n' "$SPIRA_RECIPE_SHA" > /etc/spira-round-recipe-sha
 # The snapshot copies every block written, deleted or not, until it is discarded.

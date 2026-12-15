@@ -8035,6 +8035,76 @@ fn certify_saves_the_compiler_errors_of_a_failed_workspace_build_and_quotes_the_
     );
 }
 
+fn certify_with_vm_ending(rc: i32, err: &str) -> (T, String) {
+    let t = round_world();
+    assert_eq!(
+        t.run(&["round", "open", "--members", "sp-a"]),
+        0,
+        "{}",
+        t.err()
+    );
+    let batch = batch_of(&t);
+    *t.scripts.round_vm.borrow_mut() = RunOut {
+        rc,
+        out: String::new(),
+        err: err.into(),
+    };
+    (t, batch)
+}
+
+#[test_id(t4zx8re)]
+#[test]
+fn a_round_whose_release_was_refused_by_the_hosts_own_executable_is_infra_and_admits_the_head_again(
+) {
+    assert_eq!(
+        i32::from(release::HOST_CONFLICT_EXIT),
+        round_codes::RELEASE_HOST_CONFLICT
+    );
+    let (t, batch) = certify_with_vm_ending(
+        round_codes::RELEASE_HOST_CONFLICT,
+        "round-vm: RELEASE-HOST-CONFLICT at build — the host's, not the head's:\nrelease: bin/round-vm shadows /usr/local/bin/round-vm",
+    );
+    assert_eq!(t.run(&["round", "certify", &batch]), 4, "{}", t.err());
+    assert!(t.out().contains("fault=infra-fault"), "{}", t.out());
+    assert!(!t.out().contains("red="), "{}", t.out());
+    assert!(t.err().contains("usr/local/bin/round-vm"), "{}", t.err());
+    let round = kv_of(&t, "round");
+    assert!(round["members"].contains("sp-a"), "{round:?}");
+    assert!(!round.contains_key("red"), "{round:?}");
+    assert!(!t.lib.has("bead_reopen"), "{:?}", t.lib.calls.borrow());
+    assert!(
+        !t.lib
+            .calls
+            .borrow()
+            .iter()
+            .any(|c| c.to_lowercase().contains("mender")),
+        "{:?}",
+        t.lib.calls.borrow()
+    );
+    *t.scripts.round_vm.borrow_mut() = RunOut {
+        rc: 0,
+        out: String::new(),
+        err: "round-vm: UNIT-TESTS: PASS (3 test binaries)".into(),
+    };
+    *t.scripts.round_vm_results.borrow_mut() = vec![("test-a.sh".into(), "ok".into())];
+    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
+    assert!(t.out().contains("GREEN"), "{}", t.out());
+}
+
+#[test_id(tm6pq3j)]
+#[test]
+fn a_round_whose_release_the_candidate_made_invalid_is_still_the_members_red() {
+    for why in [
+        "RELEASE-VERIFY: RED at build — the head's release cannot be built and verified, so it could not land:\nrelease: bin/node shadows /usr/local/bin/node",
+        "RELEASE-VERIFY: RED at verify — the head's release cannot be built and verified, so it could not land:\nname clash: bin/x shadows /usr/bin/x",
+    ] {
+        let (t, batch) = certify_with_vm_ending(4, &format!("round-vm: {why}"));
+        assert_eq!(t.run(&["round", "certify", &batch]), 1, "{}", t.err());
+        assert!(t.out().contains("red=workspace-build"), "{}", t.out());
+        assert!(!t.out().contains("fault=infra-fault"), "{}", t.out());
+    }
+}
+
 #[test_id(tfd2z7o)]
 #[test]
 fn a_workspace_build_that_died_of_the_environment_is_not_the_members_red() {
@@ -16121,6 +16191,46 @@ fn a_release_verify_that_only_got_no_answer_leaves_the_round_to_be_landed_again(
     assert_eq!(t.git.get("refs/heads/local/main").as_deref(), Some("b0"));
     t.scripts.release_rc.borrow_mut().clear();
     assert_eq!(t.run(&["round", "land", &batch]), 0, "{}", t.err());
+}
+
+#[test_id(tc7ew1v)]
+#[test]
+fn a_release_build_refused_by_the_hosts_own_executable_leaves_the_round_to_be_landed_again() {
+    let (t, batch) = certified_round();
+    t.scripts.release_rc.borrow_mut().insert(
+        "build".into(),
+        (
+            i32::from(release::HOST_CONFLICT_EXIT),
+            "bin/round-vm shadows /usr/local/bin/round-vm, the host's".into(),
+        ),
+    );
+    assert_eq!(
+        t.run(&["round", "land", &batch]),
+        crate::ops::LAND_RELEASE_UNANSWERED,
+        "{}",
+        t.err()
+    );
+    assert!(t.err().contains("usr/local/bin/round-vm"), "{}", t.err());
+    assert_eq!(t.git.get("refs/heads/local/main").as_deref(), Some("b0"));
+    t.scripts.release_rc.borrow_mut().clear();
+    assert_eq!(t.run(&["round", "land", &batch]), 0, "{}", t.err());
+}
+
+#[test_id(tg5nb0u)]
+#[test]
+fn a_release_build_refused_for_the_candidates_own_fault_is_still_refused() {
+    let (t, batch) = certified_round();
+    t.scripts.release_rc.borrow_mut().insert(
+        "build".into(),
+        (1, "bin/node shadows /usr/local/bin/node".into()),
+    );
+    assert_eq!(
+        t.run(&["round", "land", &batch]),
+        crate::ops::LAND_RELEASE_REFUSED,
+        "{}",
+        t.err()
+    );
+    assert_eq!(t.git.get("refs/heads/local/main").as_deref(), Some("b0"));
 }
 
 fn deploy_faulting_round(detached: bool) -> (T, String) {
