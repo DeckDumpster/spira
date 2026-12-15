@@ -840,7 +840,6 @@ fn drill_stack(
         remove: &args.remove,
         names: Vec::new(),
     };
-    let started = Instant::now();
     let limit = stack.cutoff;
     let unreachable = stack
         .rules
@@ -993,7 +992,8 @@ fn drill_stack(
         .call(60, &run.iter().map(String::as_str).collect::<Vec<_>>(), "")
         .map_err(|e| format!("could not start {}: {e}", args.grafana_image))?;
 
-    let mut written = Instant::now();
+    let started = Instant::now();
+    let mut written = started;
     let mut waiting = stack.rules.clone();
     let mut heard = BTreeMap::new();
     let mut receiver_errors: Vec<String> = Vec::new();
