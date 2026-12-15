@@ -13,12 +13,14 @@ groups:
         for: 0s
         data:
           - refId: A
-            relativeTimeRange: { from: 600, to: 0 }
+            relativeTimeRange:
+              from: ${SPIRA_THROUGHPUT_STALL_SECS}
+              to: 0
             datasourceUid: spira-vm
             model:
               refId: A
               instant: true
-              expr: (max by (repo) (last_over_time(spira_landing_waiting[5m])) unless on (repo) count by (repo) (last_over_time(spira_landing_last_at[10m]))) or (max by (repo) (last_over_time(spira_landing_waiting[5m])) * 0)
+              expr: (max by (repo) (last_over_time(spira_landing_waiting[5m])) unless on (repo) count by (repo) (last_over_time(spira_landing_last_at[${SPIRA_THROUGHPUT_STALL_SECS}s]))) or (max by (repo) (last_over_time(spira_landing_waiting[5m])) * 0)
           - refId: C
             datasourceUid: __expr__
             model:
@@ -32,7 +34,7 @@ groups:
           spira_rule: spira-landing-stalled
           spira_escalate_after: 1h
         annotations:
-          summary: '{{ $labels.repo }} has unheld items waiting and nothing has landed there in 600s'
+          summary: '{{ $labels.repo }} has unheld items waiting and nothing has landed there in ${SPIRA_THROUGHPUT_STALL_SECS}s'
           runbook: sop-throughput-stall-red-tip-refuses-cut
       - uid: spira-landing-stalled-no-series
         title: The sentinel has stopped pushing how many items wait on a repository

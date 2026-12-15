@@ -114,6 +114,12 @@ pub(crate) fn declared_value(
     crate::shell_value(spira.get(&crate::registry::field_of(key))?)
 }
 
+/// `key` as `$SPIRA_TOML` declares it plainly, for a caller with no harness home to read the
+/// registry from; `Err`, naming the key, when the file does not declare it.
+pub fn cfg_declared(key: &str) -> Result<String, String> {
+    declared_fast(key).ok_or_else(|| format!("{key} is not declared plainly in $SPIRA_TOML"))
+}
+
 fn declared_fast(key: &str) -> Option<String> {
     static MERGED: OnceLock<Option<toml::map::Map<String, toml::Value>>> = OnceLock::new();
     let merged = MERGED.get_or_init(|| {

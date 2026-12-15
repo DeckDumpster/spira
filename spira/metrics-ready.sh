@@ -2,7 +2,7 @@
 #
 # metrics-ready.sh — start each pinned metrics image as the tree's launcher runs it; fail when one never prints the text the launcher waits for.
 #
-#   metrics-ready.sh --base REF [--tree DIR] [--head REF] [--timeout SECS] | --force
+#   metrics-ready.sh --base REF [--tree DIR] [--head REF] [--gate-bin PATH] [--timeout SECS] | --force
 #
 # Runs only when the diff base...head touches spira/metrics/stack.env, spira/metrics-stack.sh, spira/container-client.sh or this script; any
 # other branch pays one git diff. Arguments and mounts are what the tree's launcher passes to the backend's client
@@ -17,12 +17,13 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 
-TREE="$PWD" BASE="" HEAD_REF=HEAD FORCE=0 LIMIT=120
+TREE="$PWD" BASE="" HEAD_REF=HEAD FORCE=0 LIMIT=120 GATE=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --tree) TREE="$2"; shift 2 ;;
         --base) BASE="$2"; shift 2 ;;
         --head) HEAD_REF="$2"; shift 2 ;;
+        --gate-bin) GATE=("$2"); shift 2 ;;
         --timeout) LIMIT="$2"; shift 2 ;;
         --force) FORCE=1; shift ;;
         *) echo "metrics-ready: unknown argument: $1" >&2; exit 2 ;;
@@ -68,6 +69,13 @@ while :; do case "$1" in -H|--*) shift 2 ;; *) break ;; esac; done
 shift
 printf '%s\0' "$@" > "$METRICS_READY_ARGS"
 STUB
+# The launcher's own `gate alert-routes` is stubbed; Grafana loads the tree's provisioning as the tree's gate assembles it, with the key's resolved value in the rules.
+if [ ${#GATE[@]} = 0 ]; then
+    # batch-job: compiles the tree's own gate, which a release older than this step lacks the subcommand of
+    GATE=(timeout 600 cargo run -q --manifest-path "$TREE/Cargo.toml" -p gate --)
+fi
+"${GATE[@]}" alert-routes --provisioning "$TREE/spira/metrics/grafana/provisioning" --routes "$TREE/spira/metrics/alert-routes" --out "$work/provisioning" </dev/null || { echo "metrics-ready: the tree's provisioning does not assemble" >&2; exit 1; }
+chmod -R a+rX "$work/provisioning"
 printf '#!/bin/sh\nfor last; do :; done\nmkdir -p "$last"\n' > "$work/stub/gate" && chmod +x "$work/stub/gate" || exit 2
 
 # Runs the launcher for one part against a client of the selected backend that records its `run` arguments instead of starting anything.
@@ -79,7 +87,7 @@ plan_of() {
         SPIRA_CONTAINER_BACKEND="$CTR_BACKEND" SPIRA_DOCKER_HOST="$CTR_ENDPOINT" \
         METRICS_READY_ARGS="$work/args" bash "$TREE/spira/metrics-stack.sh" "$1" >"$work/plan.out" 2>&1
     mapfile -d '' PLAN <"$work/args"
-    PLAN=("${PLAN[@]//"$work/data/grafana-provisioning"/"$TREE/spira/metrics/grafana/provisioning"}")   # the launcher stages the assembled tree; the plan mounts the tree's own
+    PLAN=("${PLAN[@]//"$work/data/grafana-provisioning"/"$work/provisioning"}")   # the launcher stages the assembled tree; the plan mounts the one the tree's gate assembled above
     [ "${#PLAN[@]}" -gt 0 ] || { echo "metrics-ready: the launcher ran no container for $1:" >&2; cat "$work/plan.out" >&2; return 1; }
 }
 
