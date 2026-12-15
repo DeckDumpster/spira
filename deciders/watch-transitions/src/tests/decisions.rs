@@ -218,6 +218,7 @@ fn values(change: &[(&str, &str)]) -> Values {
             "SPIRA_TRANSITIONS_TASK_BOUND" => (*k, "60"),
             "SPIRA_TRANSITIONS_PERIOD" => (*k, "120"),
             "SPIRA_TRANSITIONS_HEARTBEAT_BOUND" => (*k, "120"),
+            "SPIRA_HOME_REPO_SHIPS_RELEASE" => (*k, "true"),
             "SPIRA_TRANSITIONS_RELEASE_REPO"
             | "SPIRA_RELEASES"
             | "SPIRA_REPO_MAP"
@@ -620,6 +621,24 @@ fn an_unactivated_landing_pages_for_the_release_repo_alone() {
     assert!(page(&d).contains("last activation never"), "{}", page(&d));
     s.landed_after.insert("rel".into(), NOW - 1499);
     assert!(stalled(&first(&s)).is_empty());
+}
+
+#[test_id(tjrwt01)]
+#[test]
+fn a_home_repository_that_ships_no_release_owes_no_activation_and_wakes_for_none() {
+    let mut s = readable(vec![]);
+    s.last.insert("rel".into(), BTreeMap::new());
+    s.landed_after.insert("rel".into(), NOW - 1600);
+    let config = Config {
+        ships_release: false,
+        ..cfg()
+    };
+    let d = call_with(&config, observed(&s), &facts(), &Carry::default(), NOW_MS);
+    assert!(stalled(&d).is_empty(), "{:?}", stalled(&d));
+    assert!(!page(&d).contains("not yet active"), "{}", page(&d));
+    s.landed_after.insert("rel".into(), NOW - 100);
+    let d = call_with(&config, observed(&s), &facts(), &Carry::default(), NOW_MS);
+    assert_eq!(wake(&d), None);
 }
 
 // ---- stall judgement: owners ----

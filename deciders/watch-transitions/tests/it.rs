@@ -30,6 +30,7 @@ fn config() -> Vec<(String, String)> {
                 "SPIRA_TRANSITIONS_TASK_BOUND" => "60".into(),
                 "SPIRA_TRANSITIONS_WORKING_MIN" | "SPIRA_CERTIFY_PAR" | "SPIRA_ROUND_MAX_OPEN" => "2".into(),
                 "SPIRA_TRANSITIONS_RELEASE_REPO" => "rel".into(),
+                "SPIRA_HOME_REPO_SHIPS_RELEASE" => "true".into(),
                 "SPIRA_RELEASES" | "SPIRA_REPO_MAP" | "SPIRA_RUN" => "unread".into(),
                 _ => "1800".into(),
             };

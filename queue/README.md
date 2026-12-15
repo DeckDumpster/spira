@@ -298,6 +298,8 @@ records each member as delivered, mails the landing, starts `rebase-waiting` in 
 remove the landed branches. A landing of the harness repository also starts `gate prebuild` in a unit of its
 own (its output is `<run>/gate-prebuild.log`), so the gates that follow start from a build of what landed.
 
+With `spira.home_repo_ships_release` `false` (the Home repository's runtime is managed apart) a landing of the Home repository builds, verifies and activates no release: it needs no `--worktree` binaries, `releases/current` is left as it was, and a text-only tip lands by lint as in any other repository. `queue rollback-local` then moves the ref back and needs no release of that head. The key is read only where a Home repository is landed; a missing key refuses the landing, naming it.
+
 `land-local` is the step underneath, and the only writer of a local landing ref. It checks, in order, with
 every refusal leaving nothing changed:
 
@@ -451,6 +453,8 @@ round, and no bead moves, so a discarded stage returns nothing. There is one sta
 `round open` and `round stage` both refuse, as `not-in-force`, a member whose blocker changes a path the
 gate definition on the landing ref declares its own while the running release does not carry that blocker.
 What cannot be read refuses too, as `in-force-unread`.
+
+With `spira.home_repo_ships_release` `false` the rule holds back no member for a Home repository: the runtime is not built from that repository's landings, so no ancestry against the release is read.
 
 A `LANDED` blocker with no full-sha tip is judged from the commit its landing proof names on the landing
 ref: carried when the release contains it, else `not-in-force` until a release that does is active. A row

@@ -524,6 +524,7 @@ mod unanswered {
 
     fn cfg(run: &Path) -> Config {
         Config {
+            ships_release: true,
             period_s: 120,
             working_min: 2,
             submit_bound_s: 600,

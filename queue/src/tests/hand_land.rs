@@ -1377,3 +1377,35 @@ fn a_submitted_text_only_tip_lands_by_lint_on_the_binaries_of_a_bound_release() 
     let calls = t.scripts.calls.borrow().join("\n");
     assert!(!calls.contains("gate "), "{calls}");
 }
+
+#[test_id(tjrw9q6)]
+#[test]
+fn a_hand_landing_of_the_home_repository_whose_runtime_is_managed_apart_builds_nothing() {
+    let (mut t, _keep) = certified_harness_world();
+    t.lib.s.home_ships_release = Some(false);
+    let before = fs::read_link(t.s().releases.clone().unwrap().join("current")).unwrap();
+    assert_eq!(hand_land(&t, &["--dry-run"]), 0, "{}", t.err());
+    assert!(!t.out().contains("will build the release"), "{}", t.out());
+    assert_eq!(hand_land(&t, &["--round", "wait"]), 0, "{}", t.err());
+    assert!(build_calls(&t).is_empty(), "{:?}", build_calls(&t));
+    assert!(release_argv(&t).is_empty(), "{:?}", release_argv(&t));
+    assert_eq!(t.landed_ref().as_deref(), Some(TIP));
+    assert_eq!(
+        fs::read_link(t.s().releases.clone().unwrap().join("current")).unwrap(),
+        before
+    );
+}
+
+#[test_id(tft3ttp)]
+#[test]
+fn a_hand_landing_of_the_home_repository_with_the_key_unregistered_is_refused_naming_it() {
+    let (mut t, _keep) = certified_harness_world();
+    t.lib.s.home_ships_release = None;
+    assert_ne!(hand_land(&t, &["--round", "wait"]), 0);
+    assert!(
+        t.err().contains("SPIRA_HOME_REPO_SHIPS_RELEASE"),
+        "{}",
+        t.err()
+    );
+    assert_ne!(t.landed_ref().as_deref(), Some(TIP));
+}

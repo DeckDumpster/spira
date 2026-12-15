@@ -17,6 +17,7 @@ fn cfg() -> Config {
         activate_bound_s: 1500,
         ask_bound_s: 700,
         release_repo: "rel".into(),
+        ships_release: true,
         heartbeat_bound_s: 120,
         task_bound_s: 60,
         round_max_open: 2,
@@ -64,13 +65,23 @@ fn facts() -> Facts {
 }
 
 fn call(event: Event, facts: &Facts, carried: &Carry, now_ms: u64) -> Decision<Carry> {
+    call_with(&cfg(), event, facts, carried, now_ms)
+}
+
+fn call_with(
+    config: &Config,
+    event: Event,
+    facts: &Facts,
+    carried: &Carry,
+    now_ms: u64,
+) -> Decision<Carry> {
     Decide::default().decide(&Input {
         event: &event,
         now_ms,
         facts: Ok(facts),
         delivered: &[],
         carried,
-        config: &cfg(),
+        config,
     })
 }
 
@@ -567,6 +578,7 @@ fn a_refused_bound_is_refused_by_its_key_and_good_values_configure() {
         .iter()
         .map(|k| match *k {
             "SPIRA_TRANSITIONS_TASK_BOUND" => (*k, "60"),
+            "SPIRA_HOME_REPO_SHIPS_RELEASE" => (*k, "true"),
             "SPIRA_TRANSITIONS_RELEASE_REPO"
             | "SPIRA_RELEASES"
             | "SPIRA_REPO_MAP"
@@ -1112,6 +1124,7 @@ fn a_config_with_no_reconciler_grace_is_refused_by_name() {
         .filter(|k| **k != "SPIRA_RECONCILER_GRACE_SECS")
         .map(|k| match *k {
             "SPIRA_TRANSITIONS_TASK_BOUND" => (*k, "60"),
+            "SPIRA_HOME_REPO_SHIPS_RELEASE" => (*k, "true"),
             _ => (*k, "900"),
         })
         .collect();

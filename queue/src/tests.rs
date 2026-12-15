@@ -17,6 +17,7 @@ use crate::testutil::tmpdir;
 
 mod forge_store;
 mod hand_land;
+mod home_apart;
 mod issue_match;
 mod rebase;
 mod revert;
@@ -2884,6 +2885,7 @@ impl T {
             publish_red_escalate_after: 3,
             publish_defer_max: Some(3),
             publish_no_run_secs: Some(600),
+            home_ships_release: Some(true),
             gate_timeout: Some(2700),
             gate_lock_wait: Some("0".into()),
         };

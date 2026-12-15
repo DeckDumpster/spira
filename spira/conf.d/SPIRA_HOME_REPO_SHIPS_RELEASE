@@ -1,0 +1,6 @@
+TYPE=bool
+GROUP=release
+DOC=SPIRA_HOME_REPO_SHIPS_RELEASE — 1 when a landing in the Home repository builds, verifies and activates the Spira runtime (self-hosting Spira); 0 when the runtime is managed apart, changed only by release import, verify and activate.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_HOME_REPO_SHIPS_RELEASE:=1}"
+SPIRA_CONF_DEFAULT_EOF

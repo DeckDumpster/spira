@@ -17,7 +17,7 @@ const ROW: &str = include_str!("../row.toml");
 const FAR: &str = "4102444800";
 
 fn served(store: &LcStore, releases: &str) -> (TaskRig, String, runtime::event::EventKind) {
-    let (declared, reg) = registered::<duties::Decide>(DECLARATION, ROW, &[("SPIRA_RELEASES", releases)]);
+    let (declared, reg) = registered::<duties::Decide>(DECLARATION, ROW, &[("SPIRA_RELEASES", releases), ("SPIRA_HOME_REPO_SHIPS_RELEASE", "true")]);
     let socket = store.socket().to_path_buf();
     let facts = StoreFacts { lc_socket: socket.clone(), bound: FETCH_BOUND };
     let (rig, stream, tick) = rig_of(&declared, reg, Arc::new(Given::default()));
@@ -109,7 +109,7 @@ fn the_duty_an_answer_opens_on_a_served_store_is_due_the_configured_seconds_afte
 #[test_id(t2s00tw)]
 #[test]
 fn the_registered_row_is_woken_by_every_store_key_the_decider_reads_a_move_from() {
-    let (declared, _) = registered::<duties::Decide>(DECLARATION, ROW, &[("SPIRA_RELEASES", "releases-here")]);
+    let (declared, _) = registered::<duties::Decide>(DECLARATION, ROW, &[("SPIRA_RELEASES", "releases-here"), ("SPIRA_HOME_REPO_SHIPS_RELEASE", "true")]);
     assert_eq!(declared.wakes, duties::READS);
     assert_eq!(declared.reads, [duties::READS, duties::LOOKS].concat());
 }
@@ -177,7 +177,7 @@ fn a_topic_the_journal_holds_as_published_is_not_published_again_on_the_first_tu
     assert_eq!(published(&fresh), 1, "{:?}", names(&fresh));
 
     let (mut rig, stream, tick) = served(&store, "releases-here");
-    let (declared, reg) = registered::<duties::Decide>(DECLARATION, ROW, &[("SPIRA_RELEASES", "releases-here")]);
+    let (declared, reg) = registered::<duties::Decide>(DECLARATION, ROW, &[("SPIRA_RELEASES", "releases-here"), ("SPIRA_HOME_REPO_SHIPS_RELEASE", "true")]);
     let held = serde_json::json!({
         "key": id,
         "value": {

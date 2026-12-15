@@ -52,6 +52,7 @@ pub(crate) fn settings() -> Settings {
             "SPIRA_LC_LIFECYCLE_ON_STORE" => "0".into(),
             "SPIRA_CERTIFY_PAR" => "1".into(),
             "SPIRA_TRANSITIONS_TASK_BOUND" => "60".into(),
+            "SPIRA_HOME_REPO_SHIPS_RELEASE" => "true".into(),
             k if k.ends_with("_CALENDAR") => fixture["spira"][spira_config::registry::field_of(k)]
                 .as_str()
                 .ok_or_else(|| format!("{k} has no value in the complete fixture"))?

@@ -1194,11 +1194,14 @@ fn reads_gate() -> Result<(), String> {
     let land = spira_config::repos::landref(&reg, &checkout).ok_or("the landing ref cannot be resolved, so the branch cannot be checked for removals the active release reads")?;
     let root = std::path::Path::new(&root);
     let release = std::env::var(spira_config::RELEASE_ENV).ok();
-    if work::reads::release_of_another_repository(release.as_deref(), reg.home_repo()) {
-        return Ok(());
-    }
-    let sha = work::reads::release_commit(root, release.as_deref())?;
-    work::reads::gate(root, &land, &sha)
+    let ships_release = spira_config::process::home_repo_ships_release()?;
+    work::reads::submit_gate(
+        root,
+        &land,
+        release.as_deref(),
+        reg.home_repo(),
+        ships_release,
+    )
 }
 
 /// Refuses a submit to a non-home repository whose diff against its landing ref edits a contract

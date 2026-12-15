@@ -6,6 +6,19 @@ pub const EXIT_OK: i32 = 0;
 pub const EXIT_FINDING: i32 = 1;
 pub const EXIT_CANNOT_CHECK: i32 = 3;
 
+/// The registered key naming whether the Home repository ships the Spira runtime.
+pub const SHIPS_RELEASE_KEY: &str = "SPIRA_HOME_REPO_SHIPS_RELEASE";
+
+/// What the key says, through the world's one door to config; unreadable or unset refuses.
+pub fn ships_release(w: &dyn World) -> Result<bool, String> {
+    match w.env(SHIPS_RELEASE_KEY)?.as_deref().map(str::trim) {
+        Some("1" | "true") => Ok(true),
+        Some("0" | "false") => Ok(false),
+        Some(o) => Err(format!("{SHIPS_RELEASE_KEY} is {o:?}, not a boolean")),
+        None => Err(format!("{SHIPS_RELEASE_KEY} is not set")),
+    }
+}
+
 /// A config that cannot resolve is "could not check", never a verdict from empty data.
 pub fn init_verdict(config_resolved: bool) -> Option<i32> {
     (!config_resolved).then_some(EXIT_CANNOT_CHECK)
@@ -443,6 +456,16 @@ pub fn check_local(
     manifest_commit: &str,
     escalate_flag: bool,
 ) -> i32 {
+    let ships = match ships_release(w) {
+        Ok(v) => v,
+        Err(e) => {
+            w.err(&format!("skew: {e}"));
+            return EXIT_CANNOT_CHECK;
+        }
+    };
+    if !ships {
+        return check_unshipped(w, activated_name, escalate_flag);
+    }
     let home = w.home_repo();
     let Some(repo) = w.repo_root(&home) else {
         w.err(&format!(
@@ -548,6 +571,33 @@ pub fn check_local(
     if escalate_flag {
         let key = format!("v2:LOCAL-BEHIND={cond_behind} LOCAL-TAMPERED={cond_tampered}");
         escalate(w, &key, &findings);
+    }
+    EXIT_FINDING
+}
+
+/// The runtime is managed apart from the Home repository: only its own verify can fail it.
+fn check_unshipped(w: &dyn World, activated_name: &str, escalate_flag: bool) -> i32 {
+    let releases = match w.env("SPIRA_RELEASES") {
+        Ok(v) => v.map(PathBuf::from),
+        Err(e) => {
+            w.err(&format!("skew: {e}"));
+            return EXIT_CANNOT_CHECK;
+        }
+    };
+    let (ok, verify_out) = w.release_verify_no_pre_activate(activated_name, releases.as_deref());
+    if ok {
+        w.out(&format!(
+            "skew: in effect — {activated_name}; MANIFEST verifies; the home repository ships no release, so it is not compared with it"
+        ));
+        return EXIT_OK;
+    }
+    let findings = format!(
+        "LOCAL-TAMPERED release {activated_name} fails verify: {}\n",
+        verify_out.replace('\n', " ")
+    );
+    w.out(&findings);
+    if escalate_flag {
+        escalate(w, "v2:LOCAL-BEHIND=0 LOCAL-TAMPERED=1", &findings);
     }
     EXIT_FINDING
 }
@@ -658,12 +708,20 @@ pub fn refresh(w: &dyn World, repo_arg: Option<&str>, no_fetch: bool) -> i32 {
         };
     }
 
-    let mut is_product_repo = false;
+    let ships = match ships_release(w) {
+        Ok(v) => v,
+        Err(e) => return cannot_check(w, &format!("skew: refresh: {e}")),
+    };
+    let mut is_product_repo = !ships;
     if let Some(name) = repo_name_for_path(w, &repo) {
         if w.repo_land(&name) == "queue.local" {
+            if !ships && name == w.home_repo() {
+                w.out("skew: refresh: queue.local — the home repository ships no release; nothing to deploy");
+                return 0;
+            }
             return refresh_check_only(w, &repo, &name);
         }
-        is_product_repo = name != w.home_repo();
+        is_product_repo = is_product_repo || name != w.home_repo();
     }
 
     let releases = match w.env("SPIRA_RELEASES") {

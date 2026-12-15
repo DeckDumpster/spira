@@ -135,6 +135,9 @@ pub struct Env {
     /// The running release's `commit` and `repo` (its MANIFEST); an unreadable release is an `Err`, never a default.
     pub commit: Result<String, String>,
     pub repo: Result<String, String>,
+    /// The Home repository's name, and `SPIRA_HOME_REPO_SHIPS_RELEASE`: whether a landing of it makes the running release.
+    pub home_repo: String,
+    pub home_ships_release: Result<bool, String>,
 }
 
 fn now() -> u64 {
@@ -174,7 +177,11 @@ fn run_status(cmd: &mut impl crate::gitport::Argv) -> bool {
 /// conf.sh does when this (bare, unit-launched) process's own environment lacks them
 /// (sp-z3eyk).
 pub fn registry(env: &Env) -> spira_config::repos::Registry {
-    spira_config::repos::Registry::from_env(std::env::vars().collect(), &env.home)
+    registry_of(&env.home)
+}
+
+pub fn registry_of(home: &Path) -> spira_config::repos::Registry {
+    spira_config::repos::Registry::from_env(std::env::vars().collect(), home)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1430,6 +1437,9 @@ type NotInForceSetup = (Option<gate::def::Def>, String, String);
 /// The landing ref's gate definition when it declares `own` lines and the release is this repo's
 /// (`None` otherwise), with the landing sha and the release commit.
 fn not_in_force_setup(env: &Env, repo: &Repo) -> Result<NotInForceSetup, String> {
+    if repo.name == env.home_repo && !env.home_ships_release.clone()? {
+        return Ok((None, String::new(), String::new()));
+    }
     let commit = env.commit.clone()?;
     let release_repo = env.repo.clone()?;
     let base_sha = resolve_base_sha(repo)?;
@@ -6363,6 +6373,8 @@ pub fn lifecycle_tests_env(dir: &Path) -> Env {
         },
         commit: Err("no release".into()),
         repo: Err("no release".into()),
+        home_repo: "home".into(),
+        home_ships_release: Ok(true),
     }
 }
 
@@ -7117,5 +7129,153 @@ mod steward_pool_tests {
         assert_eq!(left, ["held-issue-match"]);
         let (kept, left, _) = pool("", &match_holds(true));
         assert_eq!(kept, ["sp-a"], "{left:?}");
+    }
+}
+
+#[cfg(test)]
+mod not_in_force_tests {
+    use super::*;
+    use spira_test_id::test_id;
+    use std::collections::BTreeMap;
+
+    struct Fx {
+        dir: testkit::TempDir,
+        repo: Repo,
+        release: String,
+        blocker: String,
+    }
+
+    /// `main` owns `queue/`; the release is the base commit, and sp-a landed a change under `queue/` after it.
+    fn fixture(owned_path: &str) -> Fx {
+        let dir = testkit::TempDir::new("not-in-force");
+        let path = dir.path().join("repo");
+        std::fs::create_dir(&path).unwrap();
+        testkit::git(&path, &["init", "-q", "-b", "main"]);
+        std::fs::write(path.join("gate.steps"), "step true\nown queue/\n").unwrap();
+        testkit::git(&path, &["add", "."]);
+        testkit::git(&path, &["commit", "-qm", "base"]);
+        let release = testkit::git(&path, &["rev-parse", "HEAD"]);
+        std::fs::create_dir_all(path.join(owned_path).parent().unwrap()).unwrap();
+        std::fs::write(path.join(owned_path), "x\n").unwrap();
+        testkit::git(&path, &["add", "."]);
+        testkit::git(&path, &["commit", "-qm", "sp-a"]);
+        let blocker = testkit::git(&path, &["rev-parse", "HEAD"]);
+        let repo = Repo {
+            name: "r".into(),
+            path,
+            base: "main".into(),
+            forge: PathBuf::from("forge"),
+            land: Land::Local,
+        };
+        Fx {
+            dir,
+            repo,
+            release,
+            blocker,
+        }
+    }
+
+    fn judged(
+        fx: &Fx,
+        ships: Result<bool, String>,
+        release: Result<String, String>,
+    ) -> Vec<LeftOut> {
+        let mut env = lifecycle_tests_env(fx.dir.path());
+        env.home_repo = "r".into();
+        env.home_ships_release = ships;
+        env.commit = release;
+        env.repo = Ok("r".into());
+        let rows = format!(
+            r#"[{{"bead_id":"sp-a","state":"LANDED","tip":"{}","repo":"r"}}]"#,
+            fx.blocker
+        );
+        *env.handed.lock().unwrap() = Some(std::sync::Arc::new(crate::handed::Handed::new(
+            None,
+            Some(&rows),
+            &["sp-a".to_string()],
+            &BTreeMap::new(),
+        )));
+        let member = Member {
+            id: "sp-b".into(),
+            tip: "b".repeat(40),
+            title: String::new(),
+            priority: Some(2),
+            express: false,
+            base_fix: false,
+            certified_at: 0,
+            stack: Default::default(),
+            blocked_by: Vec::new(),
+            provisional: false,
+            entangled: Vec::new(),
+        };
+        let blockers = BTreeMap::from([("sp-b".to_string(), vec!["sp-a".to_string()])]);
+        let (kept, left) = left_out_not_in_force(&env, &fx.repo, vec![member], &blockers);
+        assert_eq!(kept.len() + left.len(), 1);
+        left
+    }
+
+    #[test_id(tjrw9b1)]
+    #[test]
+    fn a_member_whose_landed_blocker_changed_an_owned_path_the_release_lacks_is_taken_when_the_home_repository_ships_no_runtime(
+    ) {
+        let fx = fixture("queue/x.rs");
+        let left = judged(&fx, Ok(false), Ok(fx.release.clone()));
+        assert!(
+            left.is_empty(),
+            "{:?}",
+            left.iter().map(|l| &l.id).collect::<Vec<_>>()
+        );
+    }
+
+    #[test_id(tjrw9b2)]
+    #[test]
+    fn a_member_is_taken_when_the_runtimes_commit_cannot_be_read_and_the_home_repository_ships_no_runtime(
+    ) {
+        let fx = fixture("docs/x.md");
+        let left = judged(&fx, Ok(false), Err("no release".into()));
+        assert!(left.is_empty());
+    }
+
+    #[test_id(tjrw9b3)]
+    #[test]
+    fn the_same_member_is_still_left_out_as_not_in_force_when_the_home_repository_ships_the_runtime(
+    ) {
+        let fx = fixture("queue/x.rs");
+        let left = judged(&fx, Ok(true), Ok(fx.release.clone()));
+        assert!(matches!(
+            left[..],
+            [LeftOut {
+                cause: Cause::NotInForce { .. },
+                ..
+            }]
+        ));
+        let unread = judged(&fx, Ok(true), Err("no release".into()));
+        assert!(matches!(
+            unread[..],
+            [LeftOut {
+                cause: Cause::InForceUnread { .. },
+                ..
+            }]
+        ));
+    }
+
+    #[test_id(tjrw9b4)]
+    #[test]
+    fn an_unreadable_key_leaves_a_member_of_the_home_repository_out_naming_it() {
+        let fx = fixture("queue/x.rs");
+        let left = judged(
+            &fx,
+            Err("SPIRA_HOME_REPO_SHIPS_RELEASE is not set".into()),
+            Ok(fx.release.clone()),
+        );
+        match &left[..] {
+            [LeftOut {
+                cause: Cause::InForceUnread { error, .. },
+                ..
+            }] => {
+                assert!(error.contains("SPIRA_HOME_REPO_SHIPS_RELEASE"), "{error}")
+            }
+            other => panic!("{}", other.len()),
+        }
     }
 }
