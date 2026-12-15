@@ -164,6 +164,11 @@ pub fn parse_run_args(args: &[String]) -> Result<RunArgs, String> {
                         "round-vm run: --only takes one step name, not {v:?}"
                     ));
                 }
+                if v == ATTR_SETUP {
+                    return Err(format!(
+                        "round-vm run: --only {v} is the word of an attribution set-up, not a step"
+                    ));
+                }
                 r.only = Some(v);
             }
             "--ci-entry" => r.ci_entry = Some(val()?).filter(|v| !v.trim().is_empty()),
@@ -775,6 +780,15 @@ macro_rules! rerun_home_export {
 }
 pub(crate) use rerun_home_export;
 
+macro_rules! attr_setup_word {
+    () => {
+        "attribution-setup"
+    };
+}
+
+/// The `only` word of a run that sets a pass home up for attribution reruns and judges nothing.
+pub const ATTR_SETUP: &str = attr_setup_word!();
+
 /// The VM side of a round. The VM is a LAUNCHER (design runtime-is-a-release, sp-dvfea): it
 /// builds the round's tree, stages that build as a release (`release build --bin-dir`, the
 /// same layout production and GitHub CI run, sp-6cbna) and sets `SPIRA_RELEASE` and `PATH`
@@ -795,7 +809,13 @@ unset SPIRA_HOME
 testenv_limits="${15:-}" resume_url="${16:-}" fences="${17:-}" want_tag="${18:-}"
 deny_list="${19:-}" deny_filter_line="${20:-}" only="${23:-}" round_batch="${25:-}" members="${26:-}" ctr_backend="${27}" ctr_endpoint="${28:-}" components="${29:-}" ctr_fit_secs="${30}" testenv_network="${31:-}" tailscale="${32:-}" testenv_fixture_security="${33:-}"
 probe_fixture=""
-rm -rf ~/round-bins ~/round-launcher.env ~/round-setup.log ~/round-script.log ~/round-work/.runtime/spira/batch-results/round-phases
+setup_only=""
+[ "$only" != ""#, attr_setup_word!(), r#"" ] || setup_only=1
+if [ -n "$setup_only" ] && [ -e ~/round-launcher.env ]; then
+    echo "round-vm: this home was set up by its own pass: used as it stands" >&2
+    exit 0
+fi
+rm -rf ~/round-bins ~/round-launcher.env ~/round-launcher.env.pending ~/round-unbuilt ~/round-setup.log ~/round-script.log ~/round-work/.runtime/spira/batch-results/round-phases
 mkdir -p ~/round-work/.runtime/spira/batch-results
 : > ~/round-runner.out
 "#,
@@ -834,9 +854,19 @@ drop_probe_fixture() {
     testenv container down --name "$probe_fixture" --volumes --no-grace --force-foreign >&2 || echo "round-vm: the sandbox probe's fixture $probe_fixture was not removed" >&2
     probe_fixture=""
 }
+# A round that is red because its own tree does not build still has trees to attribute: the launcher carries the toolchain alone, and `round-unbuilt` tells the reruns that need the round's own binaries to answer no verdict.
+setup_unbuilt() {
+    printf 'phase=%s\n' "$1" > ~/round-unbuilt || return 1
+    printf '%s' "$deny_list" > ~/round-deny-list || return 1
+    printf 'export PATH=%q\nexport CARGO_HOME=%q\nexport RUSTC_WRAPPER=%q\nexport SCCACHE_SERVER_PORT=%q\nexport SCCACHE_WEBDAV_ENDPOINT=%q\nexport SCCACHE_WEBDAV_KEY_PREFIX=%q\nexport SPIRA_TEST_DENY_LIST=%q\nexport SPIRA_ROUND_MEMBERS=%q\n' "$HOME/spira-env/bin:${CARGO_HOME:-}/bin:$HOME/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" "${CARGO_HOME:-}" "${RUSTC_WRAPPER:-}" "${SCCACHE_SERVER_PORT:-4226}" "${SCCACHE_WEBDAV_ENDPOINT:-}" "${SCCACHE_WEBDAV_KEY_PREFIX:-}" "$HOME/round-deny-list" "$members" > "$HOME/round-launcher.env"
+}
 round_exit() {
     local rc=$? dir="$HOME/round-work/.runtime/spira/batch-results" i
     trap - EXIT
+    if [ "$rc" -eq 4 ] && [ -n "$setup_only" ] && setup_unbuilt "$round_phase"; then
+        echo "round-vm: SETUP: the round's own tree did not build here (phase $round_phase); reruns of other trees are still served" >&2
+        rc=0
+    fi
     phase_stamp end
     drop_probe_fixture
     # A copier lives until its input closes, so one already gone died before the script ended.
@@ -1204,7 +1234,15 @@ unit_nextest() {
 }
 "#,
     test_docker_fn!(),
-    r#"phase unit-build
+    r#"write_round_nextest_config() {
+    local secs periods tsecs tperiods
+    secs="$(target/release/spira-config get spira.unit_test_deadline_secs)" && periods="$(target/release/spira-config get spira.unit_test_deadline_periods)" || { echo "round-vm: cannot read the unit-test deadline (spira.unit_test_deadline_secs, spira.unit_test_deadline_periods) from the round's config" >&2; exit 2; }
+    tsecs="$(target/release/spira-config get spira.integration_test_deadline_secs)" && tperiods="$(target/release/spira-config get spira.integration_test_deadline_periods)" || { echo "round-vm: cannot read the tests/ deadline (spira.integration_test_deadline_secs, spira.integration_test_deadline_periods) from the round's config" >&2; exit 2; }
+    write_unit_nextest_config "$secs" "$periods" "$tsecs" "$tperiods" "$HOME/round-nextest.toml" "$deny_filter_line"
+}
+unit_build_secs=0
+if [ -z "$setup_only" ]; then
+phase unit-build
 unit_build_mark="$HOME/round-work/.runtime/spira/batch-results/unit-build"
 mkdir -p "$(dirname "$unit_build_mark")"
 echo building > "$unit_build_mark"
@@ -1230,6 +1268,7 @@ unit_build_secs=$(( $(date +%s) - t_ut ))
 unit_total=$(grep -c '^ *Executable ' ~/round-unit-build.log)
 echo "round-vm: built ${unit_total} unit-test binaries in $(( $(date +%s) - t_ut ))s" >&2
 prune_superseded_unit
+fi
 # One line per unit-test binary as it finishes, from cargo's own "Running" and "test result:"
 # lines on stdin: UNIT-TEST <binary> ok|FAILED (k/M). The totals are the --no-run listing's.
 # A nextest log (the unit tier) streams instead each red test by name, with nextest's own k/total.
@@ -1487,6 +1526,7 @@ printf 'export SPIRA_RELEASE=%q\nexport SPIRA_HOME=%q\nexport SPIRA_REPO=%q\nexp
 printf '%s' "$deny_list" > ~/round-deny-list
 export SPIRA_TEST_DENY_LIST="$HOME/round-deny-list"
 printf 'export SPIRA_TEST_DENY_LIST=%q\nexport SPIRA_ROUND_MEMBERS=%q\n' "$SPIRA_TEST_DENY_LIST" "$members" >> ~/round-launcher.env
+[ -z "$setup_only" ] || mv ~/round-launcher.env ~/round-launcher.env.pending
 echo "round-vm: launcher: SPIRA_RELEASE=$SPIRA_RELEASE" >&2
 image_absent_red() {
     local res="$HOME/round-work/.runtime/spira/batch-results"
@@ -1536,6 +1576,12 @@ else
 fi
 drop_probe_fixture
 setup_secs=$(( $(date +%s) - t_start - unit_build_secs ))
+if [ -n "$setup_only" ]; then
+    write_round_nextest_config
+    mv ~/round-launcher.env.pending ~/round-launcher.env
+    echo "round-vm: SETUP: this home is ready for attribution reruns; no check of the round ran" >&2
+    exit 0
+fi
 if [ -n "$registry" ]; then export SPIRA_TESTENV_REGISTRY="$registry"; fi
 disk_report build
 # Each passed suite is recorded to the resume prefix as it passes, so a VM that dies loses none.
@@ -1665,12 +1711,6 @@ if [ -n "$lint" ] && { [ "${lint_rc:-0}" -ne 0 ] || [ -n "$fence_fail" ]; }; the
     kill "$sampler_pid" 2>/dev/null
     exit 1
 fi
-write_round_nextest_config() {
-    local secs periods tsecs tperiods
-    secs="$(target/release/spira-config get spira.unit_test_deadline_secs)" && periods="$(target/release/spira-config get spira.unit_test_deadline_periods)" || { echo "round-vm: cannot read the unit-test deadline (spira.unit_test_deadline_secs, spira.unit_test_deadline_periods) from the round's config" >&2; exit 2; }
-    tsecs="$(target/release/spira-config get spira.integration_test_deadline_secs)" && tperiods="$(target/release/spira-config get spira.integration_test_deadline_periods)" || { echo "round-vm: cannot read the tests/ deadline (spira.integration_test_deadline_secs, spira.integration_test_deadline_periods) from the round's config" >&2; exit 2; }
-    write_unit_nextest_config "$secs" "$periods" "$tsecs" "$tperiods" "$HOME/round-nextest.toml" "$deny_filter_line"
-}
 write_integration_timings() {
     { echo "unit_build_secs 0"; echo "unit_secs $1"; echo "load1 $2"; grep -E '"#,
     spira_config::unit_tier_timing_lines!(),
@@ -5155,7 +5195,10 @@ fn on_vm_run(
         resume_url: resume_url_for(&vm.handle, args.ci_entry.is_none() && args.executor.is_none(), cfg.resume_url.as_deref(), env.host_plan.map(|p| p.home.as_path())),
         fences: args.fences.clone().unwrap_or_default(),
         deny_list: args.deny_list.clone().unwrap_or_default(),
-        only: args.only.clone().unwrap_or_default(),
+        only: match (&args.only, args.no_corpus && args.executor.is_some()) {
+            (_, true) => ATTR_SETUP.to_string(),
+            (only, false) => only.clone().unwrap_or_default(),
+        },
         round_batch: args.round_batch.clone().unwrap_or_default(),
         members: lint_members(env, args),
         container,
@@ -5280,6 +5323,9 @@ fn on_vm_run(
             attr_time: &attr_time,
         };
         if args.no_corpus {
+            if args.executor.is_some() {
+                set_up_attribution_home(env, vm, &job);
+            }
             if let Err(e) = server.spool.corpus_done(0) {
                 eprintln!("round-vm run: {e}");
             }
@@ -5368,6 +5414,17 @@ fn on_vm_run(
         .unwrap_or_else(|e| e.into_inner())
         .attribution_s = attr_time.secs();
     code
+}
+
+/// Sets an executor's home for this run up from the stock driver before any rerun is served,
+/// so every rerun of the run finds it. A fault is not a verdict: the home then holds no launcher,
+/// and each rerun answers `rc=2`.
+fn set_up_attribution_home(env: &RunEnv, vm: &Vm, job: &BatchJob) {
+    match env.remote.run_batch(&vm.addr, job) {
+        Ok(0) => {}
+        Ok(rc) => eprintln!("round-vm run: attribution set-up on {} ended with {rc}: reruns of this run answer rc=2", vm.addr),
+        Err(e) => eprintln!("round-vm run: attribution set-up on {} failed: {e}: reruns of this run answer rc=2", vm.addr),
+    }
 }
 
 /// The batch's ssh returned 255 on a VM that is still running. Reconnects and waits, within the
