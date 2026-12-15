@@ -8,7 +8,7 @@ groups:
       - uid: spira-landing-stalled
         title: Items wait on a repository and nothing has landed there
         condition: C
-        noDataState: Alerting
+        noDataState: OK
         execErrState: OK
         for: 0s
         data:
@@ -29,11 +29,44 @@ groups:
                 - evaluator: { type: gt, params: [0] }
         labels:
           spira_page: "true"
-          spira_liveness: "true"
           spira_rule: spira-landing-stalled
           spira_escalate_after: 1h
         annotations:
-          summary: '{{ $labels.repo }} has unheld items waiting and nothing has landed there in 600s, or the sentinel is not reporting how many wait'
+          summary: '{{ $labels.repo }} has unheld items waiting and nothing has landed there in 600s'
+          runbook: sop-throughput-stall-red-tip-refuses-cut
+      - uid: spira-landing-stalled-series-missing
+        title: The sentinel has stopped pushing how many items wait on a repository
+        condition: C
+        noDataState: Alerting
+        execErrState: OK
+        # The bound is the producer's start-up after an activation plus its first pass: under 90s of
+        # restart and a 120s sentinel pass, rounded up to the group's 300s evaluation. Grafana counts
+        # `for` from the first evaluation that finds no data, which is after the later of the last
+        # push and the rule's loading.
+        for: 5m
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: count(spira_landing_waiting) * 0
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        labels:
+          spira_liveness: "true"
+          spira_page: "true"
+          spira_rule: spira-landing-stalled-series-missing
+          spira_escalate_after: 1h
+        annotations:
+          summary: 'spira_landing_waiting is missing, and the sentinel pushes it on every pass'
           runbook: sop-throughput-stall-red-tip-refuses-cut
       - uid: spira-submitted-ungated
         title: A SUBMITTED item has had no gate for too long
