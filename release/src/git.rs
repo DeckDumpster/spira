@@ -172,7 +172,7 @@ fn tree_of_dir(dir: &Path) -> Result<String, String> {
                         &["hash-object", "--no-filters", "--stdin"],
                         target.as_bytes(),
                     )?;
-                    entries.push(format!("120000 {} \t{rel}\n", id.trim()));
+                    entries.push(format!("120000 {}\t{rel}\n", id.trim()));
                 }
             }
         }

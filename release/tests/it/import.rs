@@ -414,3 +414,103 @@ fn a_release_binds_to_a_snapshot_commit_only_when_its_source_tree_is_exactly_the
     );
     fsutil::make_writable(&releases);
 }
+
+#[test_id(tj3nq8w)]
+#[test]
+fn a_release_whose_source_tracks_a_symlink_binds_to_a_snapshot_with_the_same_link_only() {
+    let dir = TempDir::new("release-bind-link");
+    let origin = dir.join("origin");
+    source_repo(&origin);
+    std::os::unix::fs::symlink("Cargo.toml", origin.join("tool/linked.toml")).unwrap();
+    git(&origin, &["add", "-A"]);
+    git(&origin, &["commit", "-q", "-m", "link"]);
+    let tarball = packed_tarball(&dir, &origin, "generated\n");
+
+    let exact = snapshot_repo(&dir.join("exact"), &origin, None);
+    snapshot_repo(&dir.join("retargeted"), &origin, None);
+    let link = dir.join("retargeted/tool/linked.toml");
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink("elsewhere", &link).unwrap();
+    git(
+        &dir.join("retargeted"),
+        &["commit", "-q", "-am", "retarget"],
+    );
+    let retargeted = git(&dir.join("retargeted"), &["rev-parse", "HEAD"]);
+    snapshot_repo(&dir.join("plain"), &origin, None);
+    let file_in_place = dir.join("plain/tool/linked.toml");
+    std::fs::remove_file(&file_in_place).unwrap();
+    std::fs::write(&file_in_place, "Cargo.toml").unwrap();
+    git(&dir.join("plain"), &["commit", "-q", "-am", "plain"]);
+    let plain = git(&dir.join("plain"), &["rev-parse", "HEAD"]);
+
+    let source = testkit::manifest_dir().join("../spira");
+    let config = dir.join(spira_config::FILE_NAME);
+    std::fs::copy(source.join("testlib/complete.toml"), &config).unwrap();
+    let releases = dir.join("releases");
+    let release = |args: &[&std::ffi::OsStr]| -> Output {
+        Command::new(testkit::bin_exe("release"))
+            .args(args)
+            .arg("--releases")
+            .arg(&releases)
+            .arg("--run")
+            .arg(dir.join("run"))
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", dir.join("home"))
+            .env("SPIRA_TOML", &config)
+            .env("SPIRA_HOME", &source)
+            .output()
+            .unwrap()
+    };
+    let said = |o: &Output| {
+        format!(
+            "{}: {}{}",
+            o.status,
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        )
+    };
+    let bind = |repo: &str, commit: &str| {
+        release(&[
+            "bind".as_ref(),
+            "create".as_ref(),
+            SHA.as_ref(),
+            commit.as_ref(),
+            tarball.as_os_str(),
+            "--repo".as_ref(),
+            dir.join(repo).as_os_str(),
+        ])
+    };
+    let out = release(&["import".as_ref(), tarball.as_os_str()]);
+    assert!(out.status.success(), "{}", said(&out));
+
+    for (repo, commit, path) in [
+        (
+            "retargeted",
+            &retargeted,
+            "tool/linked.toml: symlink target differs",
+        ),
+        ("plain", &plain, "tool/linked.toml: kind differs"),
+    ] {
+        let out = bind(repo, commit);
+        assert!(!out.status.success(), "{}", said(&out));
+        assert!(said(&out).contains(path), "{}", said(&out));
+        let out = release(&["bind".as_ref(), "list".as_ref()]);
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "", "{}", said(&out));
+    }
+
+    let out = bind("exact", &exact);
+    assert!(out.status.success(), "{}", said(&out));
+    let out = release(&["bind".as_ref(), "read".as_ref(), SHA.as_ref()]);
+    let tree = git(
+        &dir.join("exact"),
+        &["rev-parse", &format!("{exact}^{{tree}}")],
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        format!("{SHA} {exact} {tree}"),
+        "{}",
+        said(&out)
+    );
+    fsutil::make_writable(&releases);
+}
