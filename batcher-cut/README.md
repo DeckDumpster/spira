@@ -135,6 +135,8 @@ If the release, the definition or git cannot be read, the dependent stays out. A
 tip is judged from its landing proof, and one that cannot be judged is raised on `watch/in-force/<blocker>`,
 as [queue](../queue/README.md) describes for `round open`.
 
+With `spira.home_repo_ships_release` `false` the cut applies this rule to no member of the Home repository, and reads no ancestry against the running release.
+
 ### Left-out beads
 
 Every pooled bead a cut refuses is named with its cause. The first time a given bead, cause and tip is
