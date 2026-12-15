@@ -6071,6 +6071,162 @@ fn the_shipped_pre_activate_script_starts_no_version_probe() {
     assert!(!text.contains("version_probe"), "{}", script.display());
 }
 
+// The subject is the shipped script itself, so these tests spawn it: no in-process caller
+// exists. Everything it calls is a stub inside the fixture release or on its PATH.
+struct PreActivateRun {
+    code: Option<i32>,
+    out: String,
+    err: String,
+    seen: String,
+}
+
+fn run_pre_activate(
+    tag: &str,
+    layers: &[(&str, &str)],
+    spec: impl Fn(&Path) -> String,
+) -> (PreActivateRun, TempDir) {
+    let d = TempDir::new(tag);
+    let root = d.path().to_path_buf();
+    let rel = root.join("rel");
+    let record = root.join("record");
+    let script = spira_config::resolve::checkout_root_for_process()
+        .unwrap()
+        .join("spira/pre-activate.sh");
+    stub(
+        &rel.join("bin/spira-config"),
+        "#!/bin/sh\nlast=\nfor a; do last=$a; done\nIFS=:\nfor f in $last; do grep -q INVALID \"$f\" && { echo \"invalid layer $f\"; exit 1; }; done\nexit 0\n",
+    );
+    for b in ["queue", "spira-runtime"] {
+        stub(
+            &rel.join("bin").join(b),
+            &format!(
+                "#!/bin/sh\necho \"{b} $SPIRA_TOML\" >> {}\n",
+                record.display()
+            ),
+        );
+    }
+    stub(&rel.join("bin/units-install"), "#!/bin/sh\nexit 0\n");
+    stub(&rel.join("spira/self-test.sh"), "#!/bin/sh\nexit 0\n");
+    file(&rel.join("systemd/spira-runtime.service"), "[Service]\n");
+    stub(&root.join("path/spira-lc"), "#!/bin/sh\nexit 0\n");
+    for (name, body) in layers {
+        file(&root.join(name), body);
+    }
+    let home = root.join("home");
+    let xdg = root.join("xdg");
+    file(
+        &xdg.join("spira").join(spira_config::FILE_NAME),
+        "[spira]\n",
+    );
+    let spec = spec(&root);
+    let out = std::process::Command::new("bash")
+        .arg(&script)
+        .arg(&rel)
+        .env_clear()
+        .env(
+            "PATH",
+            format!("{}:/usr/bin:/bin", root.join("path").display()),
+        )
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", &xdg)
+        .env("SPIRA_TOML", &spec)
+        .output()
+        .unwrap();
+    let r = PreActivateRun {
+        code: out.status.code(),
+        out: String::from_utf8_lossy(&out.stdout).into(),
+        err: String::from_utf8_lossy(&out.stderr).into(),
+        seen: fs::read_to_string(&record).unwrap_or_default(),
+    };
+    (r, d)
+}
+
+fn layered(root: &Path) -> String {
+    format!(
+        "{}:{}",
+        root.join("base.toml").display(),
+        root.join("override.toml").display()
+    )
+}
+
+#[test_id(t4vav52)]
+#[test]
+fn pre_activate_checks_config_and_registry_against_a_layered_spec() {
+    let (r, d) = run_pre_activate(
+        "pa-layered",
+        &[("base.toml", "[spira]\n"), ("override.toml", "[spira]\n")],
+        layered,
+    );
+    assert_eq!(r.code, Some(0), "{} {}", r.out, r.err);
+    assert!(r.out.contains("pre-activate: ok   config\n"), "{}", r.out);
+    assert!(r.out.contains("pre-activate: ok   registry\n"), "{}", r.out);
+    assert!(!r.out.contains("nothing to validate"), "{}", r.out);
+    let spec = layered(d.path());
+    for b in ["queue", "spira-runtime"] {
+        assert!(r.seen.contains(&format!("{b} {spec}\n")), "{b}: {}", r.seen);
+    }
+    assert!(!r.seen.contains("xdg"), "{}", r.seen);
+}
+
+#[test_id(tp4nh9i)]
+#[test]
+fn pre_activate_fails_config_when_an_override_layer_is_invalid() {
+    let (r, d) = run_pre_activate(
+        "pa-invalid",
+        &[("base.toml", "[spira]\n"), ("override.toml", "INVALID\n")],
+        layered,
+    );
+    assert_eq!(r.code, Some(1), "{} {}", r.out, r.err);
+    assert!(r.err.contains("pre-activate: FAIL config:"), "{}", r.err);
+    assert!(
+        r.err
+            .contains(&d.path().join("override.toml").display().to_string()),
+        "{}",
+        r.err
+    );
+    assert!(!r.seen.contains("xdg"), "{}", r.seen);
+}
+
+#[test_id(tpufmnk)]
+#[test]
+fn pre_activate_fails_both_checks_when_a_named_layer_is_missing() {
+    let (r, d) = run_pre_activate("pa-missing", &[("base.toml", "[spira]\n")], layered);
+    let missing = d.path().join("override.toml").display().to_string();
+    assert_eq!(r.code, Some(1), "{} {}", r.out, r.err);
+    for check in ["config", "registry"] {
+        let line = format!("pre-activate: FAIL {check}:");
+        let l = r
+            .err
+            .lines()
+            .find(|l| l.starts_with(&line))
+            .unwrap_or_else(|| panic!("{check}: {}", r.err));
+        assert!(l.contains(&missing), "{l}");
+    }
+    assert!(r.seen.is_empty(), "{}", r.seen);
+    assert!(
+        !r.out.contains("ok   config") && !r.out.contains("ok   registry"),
+        "{}",
+        r.out
+    );
+}
+
+#[test_id(t9e2vau)]
+#[test]
+fn pre_activate_checks_a_single_file_spec_as_before() {
+    let (r, d) = run_pre_activate("pa-single", &[("only.toml", "[spira]\n")], |root| {
+        root.join("only.toml").display().to_string()
+    });
+    assert_eq!(r.code, Some(0), "{} {}", r.out, r.err);
+    assert!(
+        r.out.contains("pre-activate: ok   config\n")
+            && r.out.contains("pre-activate: ok   registry\n"),
+        "{}",
+        r.out
+    );
+    let spec = d.path().join("only.toml").display().to_string();
+    assert!(r.seen.contains(&format!("queue {spec}\n")), "{}", r.seen);
+}
+
 #[test_id(tbhmdm1)]
 #[test]
 fn deps_problems_never_start_the_program_they_resolve() {
