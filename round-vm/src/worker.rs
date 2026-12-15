@@ -548,8 +548,10 @@ mod tests {
     #[test]
     fn a_relative_dir_store_is_refused_and_an_absolute_or_s3_one_is_kept() {
         assert!(ResumeStore::of("dir:rel/store".into(), None).is_none());
-        assert!(ResumeStore::of("dir:/abs/store".into(), None).is_some());
-        let s3 = ResumeStore::of("s3://b/p".into(), Some("/creds".into())).unwrap();
-        assert_eq!(s3.credentials.as_deref(), Some(Path::new("/creds")));
+        let abs = testkit::TempDir::new("worker-resume-abs");
+        let store = format!("dir:{}", abs.path().display());
+        assert!(ResumeStore::of(store, None).is_some());
+        let s3 = ResumeStore::of("s3://b/p".into(), Some("creds".into())).unwrap();
+        assert_eq!(s3.credentials.as_deref(), Some(Path::new("creds")));
     }
 }
