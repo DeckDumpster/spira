@@ -1154,7 +1154,12 @@ fn changed_paths(tree: &Path, base: &str, head: &str) -> Result<Vec<String>, Str
 }
 
 /// The alerting directory where `head` forked from `base`, its notification policies assembled.
-fn alerting_at(tree: &Path, base: &str, head: &str) -> Result<Vec<(String, String)>, String> {
+fn alerting_at(
+    tree: &Path,
+    base: &str,
+    head: &str,
+    stall_secs: u64,
+) -> Result<Vec<(String, String)>, String> {
     let git = Git::new(tree);
     let fork = git.merge_base(base, head)?;
     let read = |dir: &str| -> Result<Vec<(String, String)>, String> {
@@ -1165,7 +1170,7 @@ fn alerting_at(tree: &Path, base: &str, head: &str) -> Result<Vec<(String, Strin
                     .show(&fork, &path)
                     .ok_or(format!("git show {fork}:{path} failed"))?;
                 let name = path.rsplit('/').next().unwrap_or(&path).to_string();
-                Ok((name, content))
+                Ok((name, alert_routes::with_stall_secs(&content, stall_secs)))
             })
             .collect()
     };
@@ -1189,7 +1194,21 @@ fn assembled(
 /// The tree's alerting files, and a copy of its provisioning with the hastened intervals.
 type Staged = (Provisioning, Vec<(String, String)>, Stage);
 
-fn stage(args: &Args) -> Result<Staged, String> {
+/// The install's own `SPIRA_THROUGHPUT_STALL_SECS`; refused, named, when it does not resolve.
+fn stall_secs() -> Result<u64, String> {
+    stall_secs_from(spira_config::process::cfg)
+}
+
+fn stall_secs_from(cfg: impl Fn(&str) -> Result<String, String>) -> Result<u64, String> {
+    let key = alert_routes::STALL_KEY;
+    let value = cfg(key).map_err(|e| format!("{key}: {e}"))?;
+    value
+        .trim()
+        .parse()
+        .map_err(|_| format!("{key}: {value:?} is not a number of seconds"))
+}
+
+fn stage(args: &Args, stall_secs: u64) -> Result<Staged, String> {
     let provisioning = args.tree.join("spira/metrics/grafana/provisioning");
     let staged = args.work.join("provisioning");
     let assembled_policies = alert_routes::assemble_tree(&args.tree)?;
@@ -1209,6 +1228,7 @@ fn stage(args: &Args) -> Result<Staged, String> {
                 content = assembled_policies.clone();
             }
             if dir == "alerting" {
+                content = alert_routes::with_stall_secs(&content, stall_secs);
                 alerting.push((name.clone(), content.clone()));
                 content = hasten(&content).map_err(|e| format!("{name}: {e}"))?;
             }
@@ -1306,12 +1326,13 @@ fn drill_all(args: &Args, stage: &Stage, stacks: &[Stack]) -> Vec<(String, Outco
 }
 
 fn run(args: &Args) -> Result<i32, String> {
-    let (read, alerting, stage) = stage(args)?;
+    let stall_secs = stall_secs()?;
+    let (read, alerting, stage) = stage(args, stall_secs)?;
     let selected: Vec<&Rule> = match &args.base {
         Some(base) => select(
             &read.rules,
             &changed_paths(&args.tree, base, &args.head)?,
-            &alerting_at(&args.tree, base, &args.head)?,
+            &alerting_at(&args.tree, base, &args.head, stall_secs)?,
             &alerting,
         ),
         None => read.rules.iter().collect(),
@@ -1350,7 +1371,15 @@ pub fn routes_main(argv: &[String]) -> i32 {
         eprintln!("{usage}");
         return 2;
     }
-    match provision_into(Path::new(provisioning), Path::new(routes), Path::new(out)) {
+    let provisioned = stall_secs().and_then(|secs| {
+        provision_into(
+            Path::new(provisioning),
+            Path::new(routes),
+            Path::new(out),
+            secs,
+        )
+    });
+    match provisioned {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("gate alert-routes: {e}");
@@ -1359,7 +1388,7 @@ pub fn routes_main(argv: &[String]) -> i32 {
     }
 }
 
-fn provision_into(from: &Path, routes: &Path, out: &Path) -> Result<(), String> {
+fn provision_into(from: &Path, routes: &Path, out: &Path, stall_secs: u64) -> Result<(), String> {
     let policies = alert_routes::assemble_dirs(from, routes)?;
     for dir in ["alerting", "dashboards", "datasources"] {
         std::fs::create_dir_all(out.join(dir)).map_err(|e| e.to_string())?;
@@ -1372,6 +1401,11 @@ fn provision_into(from: &Path, routes: &Path, out: &Path) -> Result<(), String> 
             let to = out.join(dir).join(&name);
             if dir == "alerting" && name == alert_routes::POLICIES {
                 std::fs::write(&to, &policies).map_err(|e| e.to_string())?;
+            } else if dir == "alerting" {
+                let text = std::fs::read_to_string(entry.path())
+                    .map_err(|e| format!("{}: {e}", entry.path().display()))?;
+                std::fs::write(&to, alert_routes::with_stall_secs(&text, stall_secs))
+                    .map_err(|e| e.to_string())?;
             } else {
                 std::fs::copy(entry.path(), &to)
                     .map_err(|e| format!("{}: {e}", entry.path().display()))?;
@@ -1406,6 +1440,59 @@ pub fn main(argv: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn landing_stalled_in(out: &Path) -> String {
+        let text = std::fs::read_to_string(out.join("alerting/landing-flow.yaml")).unwrap();
+        let doc: Value = serde_yaml::from_str(&text).unwrap();
+        let rule = list(&doc, "groups")
+            .flat_map(|g| list(g, "rules"))
+            .find(|r| text_of(r, "uid") == "spira-landing-stalled")
+            .cloned()
+            .unwrap();
+        serde_yaml::to_string(&rule).unwrap()
+    }
+
+    fn text_of(v: &Value, key: &str) -> String {
+        text(v, key).unwrap_or_default().to_string()
+    }
+
+    fn provisioned_at(stall_secs: u64) -> String {
+        let tree = testkit::manifest_dir().join("..");
+        let out = testkit::TempDir::new("alert-routes-stall");
+        provision_into(
+            &tree.join("spira/metrics/grafana/provisioning"),
+            &tree.join(alert_routes::ROUTES),
+            out.path(),
+            stall_secs,
+        )
+        .unwrap();
+        landing_stalled_in(out.path())
+    }
+
+    #[test_id(tmon15z)]
+    #[test]
+    fn the_landing_stalled_rule_is_provisioned_with_the_stall_time_in_all_three_places() {
+        for secs in [7200, 600] {
+            let rule = provisioned_at(secs);
+            assert!(
+                rule.contains(&format!("spira_landing_last_at[{secs}s]")),
+                "{rule}"
+            );
+            assert!(rule.contains(&format!("from: {secs}\n")), "{rule}");
+            assert!(rule.contains(&format!("in {secs}s")), "{rule}");
+            assert!(!rule.contains("${") && !rule.contains("[10m]"), "{rule}");
+        }
+    }
+
+    #[test_id(tsq31se)]
+    #[test]
+    fn an_unresolvable_stall_key_is_refused_by_name_with_no_number_filled_in() {
+        let missing = stall_secs_from(|_| Err("no config".into())).unwrap_err();
+        assert!(missing.contains("SPIRA_THROUGHPUT_STALL_SECS"), "{missing}");
+        let odd = stall_secs_from(|_| Ok("soon".into())).unwrap_err();
+        assert!(odd.contains("SPIRA_THROUGHPUT_STALL_SECS"), "{odd}");
+        assert_eq!(stall_secs_from(|_| Ok("7200".into())), Ok(7200));
+    }
 
     fn rule(uid: &str, file: &str) -> Rule {
         Rule {

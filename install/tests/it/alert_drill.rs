@@ -19,6 +19,9 @@ use crate::metrics_stack::provisioned_rules;
 const IMAGE: &str = "docker.io/victoriametrics/victoria-metrics:v1.102.1";
 /// The group interval every drilled rule is provisioned with.
 pub(crate) const EVERY: u64 = 300;
+/// The stall time a rule is drilled at under its own uid; `<uid>@LONG_STALL` is the same rule at this one.
+pub(crate) const SHORT_STALL: u64 = 600;
+pub(crate) const LONG_STALL: u64 = 7200;
 /// Far enough apart that no sample set is inside another's longest window.
 const SLOT: u64 = 3 * 86400;
 
@@ -778,13 +781,25 @@ fn the_drill_judges_a_stopped_store_by_exec_err_state() {
 #[test]
 fn each_runbook_rule_fires_on_its_condition_with_its_runbook_and_not_otherwise() {
     let provisioned = provisioned_rules();
+    let at = |rule: &serde_yaml::Value, secs: u64| -> serde_yaml::Value {
+        let text = alert_routes::with_stall_secs(&serde_yaml::to_string(rule).unwrap(), secs);
+        serde_yaml::from_str(&text).unwrap()
+    };
     let rules = declared()
         .filter(|r| r.runbook)
-        .map(|r| {
+        .flat_map(|r| {
             let rule = provisioned
                 .get(r.uid)
                 .unwrap_or_else(|| panic!("no rule {}", r.uid));
-            (r.uid.to_string(), read_rule(r.uid, rule))
+            let mut read = vec![(r.uid.to_string(), read_rule(r.uid, &at(rule, SHORT_STALL)))];
+            if serde_yaml::to_string(rule)
+                .unwrap()
+                .contains(alert_routes::STALL_KEY)
+            {
+                let long = read_rule(r.uid, &at(rule, LONG_STALL));
+                read.push((format!("{}@{LONG_STALL}", r.uid), long));
+            }
+            read
         })
         .collect();
     let Some((vm, drill)) = drill(rules) else {

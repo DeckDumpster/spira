@@ -25,7 +25,7 @@ const RELEASE: &str = "#!/bin/bash\n[ \"$1\" = config-stage ] && printf '%s\\n' 
 const TRIPWIRE: &str =
     "#!/bin/bash\necho \"$(basename \"$0\") $*\" >> \"$STUB_TRIPWIRE\"\nexit 1\n";
 const GATE: &str = r#"#!/bin/bash
-[ "$1" != alert-drill ] || exec "$STUB_REAL_GATE" "$@"
+[ "$1" != alert-drill ] || exec env SPIRA_HOME="$STUB_HOME" "$STUB_REAL_GATE" "$@"
 if [ "$1" = alert-routes ]; then
     while [ $# -gt 0 ]; do case "$1" in --provisioning) from="$2" ;; --out) out="$2" ;; esac; shift; done
     cp -r "$from" "$out"
@@ -525,6 +525,7 @@ impl Rig {
             .env("GIT_CONFIG_GLOBAL", system_paths::DEV_NULL)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("STUB_TOML", &self.toml)
+            .env("STUB_HOME", spira())
             .env("STUB_RESOLVED", self.dir.join("resolved.sh"))
             .env("STUB_CALLS", self.dir.join("calls"))
             .env("STUB_TRIPWIRE", self.dir.join("tripwire"))
@@ -566,8 +567,8 @@ impl Rig {
     }
 
     fn metrics(&self, extra: &[&str]) -> (i32, String) {
-        let tree = self.tree.display().to_string();
-        let mut a = vec!["--tree", &tree];
+        let (gate, tree) = (self.gate_bin(), self.tree.display().to_string());
+        let mut a = vec!["--tree", &tree, "--gate-bin", &gate];
         a.extend_from_slice(extra);
         self.run("metrics-ready.sh", &a)
     }
@@ -718,7 +719,7 @@ fn metrics_ready_replays_the_podman_arguments_the_launcher_passes() {
     .join(" ");
     assert_eq!(
         recorded("grafana"),
-        format!("{head} -v LIVE/grafana/plugins:/var/lib/grafana/plugins:ro {common} --user 0:0 {grafana_env} -v WORK/data/grafana.credential:/run/credential:ro -v WORK/data/grafana-alarm.credential:/run/alarm-token:ro -v WORK/data/grafana:/var/lib/grafana -v TREE/spira/metrics/grafana/provisioning:/etc/grafana/provisioning:ro -v TREE/spira/metrics/grafana/dashboards:/var/lib/grafana-dashboards:ro docker.io/grafana/grafana:11.2.0")
+        format!("{head} -v LIVE/grafana/plugins:/var/lib/grafana/plugins:ro {common} --user 0:0 {grafana_env} -v WORK/data/grafana.credential:/run/credential:ro -v WORK/data/grafana-alarm.credential:/run/alarm-token:ro -v WORK/data/grafana:/var/lib/grafana -v WORK/provisioning:/etc/grafana/provisioning:ro -v TREE/spira/metrics/grafana/dashboards:/var/lib/grafana-dashboards:ro docker.io/grafana/grafana:11.2.0")
     );
 }
 
@@ -1540,7 +1541,7 @@ fn round_image_preflight_and_metrics_ready_leave_no_container_when_interrupted()
         interrupted_leaves_nothing(
             &rig,
             "metrics-ready.sh",
-            &["--tree", &tree, "--force"],
+            &["--tree", &tree, "--gate-bin", &rig.gate_bin(), "--force"],
             "spira-metrics-ready",
         );
     }
