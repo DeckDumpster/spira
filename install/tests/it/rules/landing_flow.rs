@@ -52,6 +52,15 @@ fn landing_flow(d: &Drill) {
     waiting(&set, 2.0);
     set.sample(300, "spira_landing_last_at", 1.0, &repo);
     set.quiet(STALLED, "a landing five minutes back");
+    let long = format!("{STALLED}@{LONG_STALL}");
+    let set = d.set();
+    waiting(&set, 2.0);
+    set.sample(1500, "spira_landing_last_at", 1.0, &repo);
+    set.quiet(&long, "a landing 1500s back is inside the 7200s stall time");
+    let set = d.set();
+    waiting(&set, 2.0);
+    set.sample(7300, "spira_landing_last_at", 1.0, &repo);
+    set.fires(&long, &repo, STALLED_RUNBOOK);
     let set = d.set();
     waiting(&set, 0.0);
     set.quiet(STALLED, "nothing waits");

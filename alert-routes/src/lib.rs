@@ -11,6 +11,12 @@ use std::path::Path;
 
 pub const ROUTES: &str = "spira/metrics/alert-routes";
 pub const POLICIES: &str = "policies.yaml";
+pub const STALL_KEY: &str = "SPIRA_THROUGHPUT_STALL_SECS";
+
+/// `text` with each `${SPIRA_THROUGHPUT_STALL_SECS}` placeholder replaced by `secs`.
+pub fn with_stall_secs(text: &str, secs: u64) -> String {
+    text.replace(&format!("${{{STALL_KEY}}}"), &secs.to_string())
+}
 
 /// The tree: `policies` (the root policy) with the routes of each `(file name, text)` placed ahead of
 /// its own, in file-name order. A file holds a list of routes, each matching the `spira_rule` its
@@ -99,6 +105,13 @@ mod tests {
     use super::*;
 
     const ROOT: &str = "policies:\n  - receiver: bus\n    routes:\n      - receiver: escalate\n        object_matchers: [[spira_escalate_after, \"=\", 1h]]\n";
+    #[test_id(tkkygeb)]
+    #[test]
+    fn every_stall_placeholder_takes_the_seconds_and_other_text_is_left_alone() {
+        let text = "[${SPIRA_THROUGHPUT_STALL_SECS}s] from: ${SPIRA_THROUGHPUT_STALL_SECS} [5m]";
+        assert_eq!(with_stall_secs(text, 7200), "[7200s] from: 7200 [5m]");
+    }
+
     fn route(rule: &str) -> String {
         format!(
             "- receiver: bus\n  object_matchers: [[spira_rule, \"=\", {rule}]]\n  continue: true\n"
