@@ -3,7 +3,8 @@
 //! slot is the unit's name, so one invocation is found again after a lost start reply or a restart.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use dwarf::executor::{resolve_named, Invocation, Registered};
@@ -185,13 +186,44 @@ pub fn reconcile(
     adapters: &Adapters,
     now_s: i64,
 ) -> Result<Reconciled, String> {
+    pass(attempts, units, adapters, now_s, |_| true)
+}
+
+/// [`reconcile`] of the attempts that record no executor: settled from their units' facts, asking
+/// no adapter.
+pub fn reconcile_local(
+    attempts: &dyn Attempts,
+    units: &dyn Units,
+    adapters: &Adapters,
+    now_s: i64,
+) -> Result<Reconciled, String> {
+    pass(attempts, units, adapters, now_s, |a| a.executor.is_none())
+}
+
+/// [`reconcile`] of the attempts that record an executor, whose adapter is asked.
+pub fn reconcile_executed(
+    attempts: &dyn Attempts,
+    units: &dyn Units,
+    adapters: &Adapters,
+    now_s: i64,
+) -> Result<Reconciled, String> {
+    pass(attempts, units, adapters, now_s, |a| a.executor.is_some())
+}
+
+fn pass(
+    attempts: &dyn Attempts,
+    units: &dyn Units,
+    adapters: &Adapters,
+    now_s: i64,
+    only: impl Fn(&Attempt) -> bool,
+) -> Result<Reconciled, String> {
     let mut done = Reconciled::default();
     // Listed before the attempts are read: a record is only ever written for an attempt already
     // reserved, so one listed here and not open is finished with.
     let records = exit_record::listed(&adapters.run_dir);
     let open = attempts.open()?;
     exit_record::sweep(records, |id| open.iter().any(|a| a.attempt_id == id));
-    for a in open {
+    for a in open.into_iter().filter(|a| only(a)) {
         let handle = UnitHandle::named(&a.slot);
         let facts = match units.facts(&handle) {
             Ok(f) => f,
@@ -296,80 +328,44 @@ pub fn reconcile(
     Ok(done)
 }
 
-#[derive(Default)]
-struct Gate {
-    busy: bool,
-    passes: u64,
-}
+static APART: AtomicBool = AtomicBool::new(false);
 
-static GATE: (Mutex<Gate>, Condvar) = (
-    Mutex::new(Gate {
-        busy: false,
-        passes: 0,
-    }),
-    Condvar::new(),
-);
-
-/// The longest [`wait_for_pass`] waits for a pass to end.
-const PASS_WAIT: Duration = Duration::from_secs(60);
-
-/// Starts [`reconcile`] on its own thread so an executor's slow answer holds no request. One pass
-/// runs at a time and each asks every open attempt; a start while one runs is not queued, and the
-/// next observe starts it again. Whether a pass was started.
+/// Starts [`reconcile_executed`] on its own thread so an executor's slow answer holds no request.
+/// One pass runs at a time; a start while one runs is declined and the next observe starts it
+/// again. Whether a pass was started.
 pub fn reconcile_apart(
     attempts: Arc<dyn Attempts>,
     units: Arc<dyn Units>,
     adapters: Adapters,
     now_s: i64,
 ) -> bool {
-    {
-        let mut gate = GATE.0.lock().unwrap_or_else(|p| p.into_inner());
-        if gate.busy {
-            return false;
-        }
-        gate.busy = true;
+    if APART.swap(true, Ordering::SeqCst) {
+        return false;
     }
-    let ended = || {
-        let mut gate = GATE.0.lock().unwrap_or_else(|p| p.into_inner());
-        gate.busy = false;
-        gate.passes += 1;
-        GATE.1.notify_all();
-    };
     let spawned = std::thread::Builder::new()
         .name("attempt-reconcile".into())
         .spawn(move || {
-            match reconcile(&*attempts, &*units, &adapters, now_s) {
-                Ok(done) if done.unanswered.is_empty() => {}
-                Ok(done) => eprintln!(
-                    "worker-host: attempts not answered this pass: {}",
-                    done.unanswered
-                        .iter()
-                        .map(|(id, why)| format!("{id} ({why})"))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
-                Err(e) => eprintln!("worker-host: attempt reconciliation: {e}"),
-            }
-            ended();
+            say(reconcile_executed(&*attempts, &*units, &adapters, now_s));
+            APART.store(false, Ordering::SeqCst);
         });
     if spawned.is_err() {
-        let mut gate = GATE.0.lock().unwrap_or_else(|p| p.into_inner());
-        gate.busy = false;
+        APART.store(false, Ordering::SeqCst);
     }
     spawned.is_ok()
 }
 
-/// How many apart passes have ended.
-pub fn passes_ended() -> u64 {
-    GATE.0.lock().unwrap_or_else(|p| p.into_inner()).passes
-}
-
-/// Waits until more than `seen` passes have ended, which [`passes_ended`] counts.
-pub fn wait_for_pass(seen: u64) -> bool {
-    let gate = GATE.0.lock().unwrap_or_else(|p| p.into_inner());
-    let (gate, _) = GATE
-        .1
-        .wait_timeout_while(gate, PASS_WAIT, |g| g.passes <= seen)
-        .unwrap_or_else(|p| p.into_inner());
-    gate.passes > seen
+/// What a pass left unanswered, said where the program's stderr goes.
+pub fn say(pass: Result<Reconciled, String>) {
+    match pass {
+        Ok(done) if done.unanswered.is_empty() => {}
+        Ok(done) => eprintln!(
+            "worker-host: attempts not answered this pass: {}",
+            done.unanswered
+                .iter()
+                .map(|(id, why)| format!("{id} ({why})"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Err(e) => eprintln!("worker-host: attempt reconciliation: {e}"),
+    }
 }

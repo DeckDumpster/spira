@@ -1,7 +1,5 @@
-// A registered attempt whose executor is slow or unreachable holds no scheduler observe: the
-// observe is asked with the decider's own deadline, judged on the wall clock, while the
-// attempts' units are absent and the adapter's `status` does not answer until its cut. The
-// attempts stay open and hold their slots until the adapter says `ended`.
+// An observe asked with the decider's own deadline, judged on the wall clock, answers while the
+// registered attempts' executors do not.
 
 use std::sync::Arc;
 
@@ -124,9 +122,7 @@ fn hung_attempts(rig: &Rig, slots: &[&str], state: &str) -> Vec<String> {
     slots.iter().map(|s| rig.on_executor(s, state)).collect()
 }
 
-/// Asks the observe again, then waits on the store's own watch, until `ready` holds of every
-/// attempt: an apart pass runs after the observe answers, and one that is running leaves the
-/// next observe to start the next.
+/// Waits on the store's watch, after each `kick`, until `ready` holds of every attempt.
 fn until(rig: &Rig, ids: &[String], kick: &dyn Fn(), ready: impl Fn(&Value) -> bool) {
     let mut from = u64::MAX.to_string();
     for _ in 0..WATCHES {
@@ -192,8 +188,8 @@ fn held_in(rig: &Rig, ids: &[String], state: &str) {
 #[test]
 fn an_observe_with_one_unreachable_running_attempt_answers_and_leaves_it_open_and_holding_its_slot()
 {
-    let (rig, effects, ids) = observed_with_open_attempts(1, "RUNNING");
-    until(&rig, &ids, &|| asked(&effects), is_awaiting);
+    let (rig, _effects, ids) = observed_with_open_attempts(1, "RUNNING");
+    until(&rig, &ids, &|| (), is_awaiting);
     held_in(&rig, &ids, "RUNNING");
 }
 
@@ -201,8 +197,8 @@ fn an_observe_with_one_unreachable_running_attempt_answers_and_leaves_it_open_an
 #[test]
 fn an_observe_with_two_and_with_three_unreachable_running_attempts_answers_and_leaves_each_open() {
     for count in [2, 3] {
-        let (rig, effects, ids) = observed_with_open_attempts(count, "RUNNING");
-        until(&rig, &ids, &|| asked(&effects), is_awaiting);
+        let (rig, _effects, ids) = observed_with_open_attempts(count, "RUNNING");
+        until(&rig, &ids, &|| (), is_awaiting);
         held_in(&rig, &ids, "RUNNING");
     }
 }
@@ -215,7 +211,7 @@ fn an_observe_with_an_unreachable_cancelling_attempt_answers_and_the_attempt_sta
     let ids = hung_attempts(&rig, &SLOTS[..1], "CANCELLING");
     let effects = wall_effects(&rig);
     observe(&effects).expect("the observe answers inside its deadline");
-    until(&rig, &ids, &|| asked(&effects), is_awaiting);
+    until(&rig, &ids, &|| (), is_awaiting);
     held_in(&rig, &ids, "CANCELLING");
 }
 
@@ -223,7 +219,7 @@ fn an_observe_with_an_unreachable_cancelling_attempt_answers_and_the_attempt_sta
 #[test]
 fn when_the_executor_later_confirms_each_attempt_settles_once_and_its_slot_is_free() {
     let (rig, effects, ids) = observed_with_open_attempts(2, "RUNNING");
-    until(&rig, &ids, &|| asked(&effects), is_awaiting);
+    until(&rig, &ids, &|| (), is_awaiting);
     held_in(&rig, &ids, "RUNNING");
     rig.adapter_says("ended");
     until(&rig, &ids, &|| asked(&effects), |shown| {
@@ -284,4 +280,44 @@ fn a_scheduler_pass_claims_the_eligible_bead_while_two_unreachable_attempts_stay
     assert!(observed.is_some_and(|(_, r)| r.is_ok()), "{said:#?}");
     assert!(said.iter().any(|(n, _)| n == sc::UNIT_START), "{said:#?}");
     held_in(&rig, &ids, "RUNNING");
+}
+
+#[test_id(tg5nv3c)]
+#[test]
+fn a_pass_started_while_one_runs_is_declined_and_the_running_one_leaves_the_attempt_fenced() {
+    let rig = rig();
+    let ids = hung_attempts(&rig, &SLOTS[..1], "RUNNING");
+    let units = || -> Arc<dyn runtime::units::Units> {
+        Arc::new(runtime::units::ScriptedUnits::new(Arc::new(
+            runtime::ports::VirtualClock::new(0),
+        )))
+    };
+    let start = || {
+        worker_host::attempts::reconcile_apart(
+            Arc::new(worker_host::attempts::LcAttempts::socket(
+                rig.store.socket(),
+            )),
+            units(),
+            rig.adapters("executors.toml"),
+            0,
+        )
+    };
+    assert!(start(), "the first start runs a pass");
+    assert!(!start(), "a start while a pass runs is declined");
+    until(&rig, &ids, &|| (), is_awaiting);
+    held_in(&rig, &ids, "RUNNING");
+}
+
+#[test_id(tl9fa2u)]
+#[test]
+fn a_local_attempt_whose_unit_is_gone_is_settled_before_the_observe_answers() {
+    let rig = rig();
+    let id = rig.reserve(SLOT);
+    rig.ok(&["start-attempt", &id]);
+    rig.ok(&["run-attempt", &id]);
+    let effects = wall_effects(&rig);
+    observe(&effects).expect("the observe answers");
+    let shown = rig.show(&id);
+    assert_eq!(shown["state"], "FAILED", "{shown}");
+    assert_eq!(shown["holds_slot"], false, "{shown}");
 }

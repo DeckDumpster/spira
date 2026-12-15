@@ -572,14 +572,20 @@ pub fn observe(e: &Env, input: &str) -> Result<String, String> {
         return recheck(e, runes);
     }
     if let Some(units) = &e.units {
+        let attempts = crate::attempts::LcAttempts::socket(e.lc_socket.as_path());
+        let adapters = crate::attempts::Adapters {
+            spec: spira_config::process::spec().unwrap_or_default(),
+            run_dir: e.run_dir.clone(),
+        };
+        let now_s = (now_ms() / 1000) as i64;
+        crate::attempts::say(crate::attempts::reconcile_local(
+            &attempts, &**units, &adapters, now_s,
+        ));
         crate::attempts::reconcile_apart(
-            std::sync::Arc::new(crate::attempts::LcAttempts::socket(e.lc_socket.as_path())),
+            std::sync::Arc::new(attempts),
             units.clone(),
-            crate::attempts::Adapters {
-                spec: spira_config::process::spec().unwrap_or_default(),
-                run_dir: e.run_dir.clone(),
-            },
-            (now_ms() / 1000) as i64,
+            adapters,
+            now_s,
         );
     }
     let pinned = &req.pinned;
