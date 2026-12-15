@@ -4,8 +4,8 @@
 //! `sccache`, `bwrap`) as stand-ins on the pass's `PATH`. The round's own tools (`release`,
 //! `spira-config`, `testenv`, `spira-lint`) are what the stand-in `cargo` leaves in `target/`.
 //!
-//! A tree's files tell the stand-ins what it does: `BREAKS` makes `cargo build` fail, `RED` makes
-//! its tests and lint report red.
+//! A tree's files tell the stand-ins what it does: `BREAKS` makes `cargo build` fail, `BREAKS-RERUN`
+//! only in the clone of an attribution rerun, `RED` makes its tests and lint report red.
 
 use std::path::{Path, PathBuf};
 
@@ -55,12 +55,14 @@ case $sub in
 metadata) echo '{}' ;;
 build)
   [ ! -e "$tree/BREAKS" ] || { echo "error: could not compile: $tree carries BREAKS" >&2; exit 101; }
+  case $tree in */attr/*) [ ! -e "$tree/BREAKS-RERUN" ] || { echo "error: could not compile: $tree carries BREAKS-RERUN" >&2; exit 101; } ;; esac
   profile=debug
   case " $* " in *" --profile release "*|*" --release "*) profile=release ;; *" --profile unittest "*) profile=unittest ;; esac
   out=${CARGO_TARGET_DIR:-$tree/target}/$profile
   mkdir -p "$out"
   for b in release spira-config testenv spira-lint; do cp "$EX/stubs/$b" "$out/$b"; done ;;
 nextest|test)
+  case " $* " in *" --no-run "*) echo "  Executable unittests src/lib.rs (target/unittest/deps/unit-0123456789abcdef)"; exit 0 ;; esac
   echo "tests $(git -C "$tree" rev-parse HEAD) tests" >> "$EX/tested.log"
   [ ! -e "$tree/RED" ] || { echo "test x ... FAILED"; exit 100; } ;;
 esac
@@ -87,6 +89,7 @@ last=${args[${#args[@]}-1]}
 if [ -d "$last" ]; then tree=$last; else tree=$PWD; fi
 echo "$suites $(git -C "$tree" rev-parse HEAD) ${kind:-round}" >> "$EX/tested.log"
 mkdir -p "$SPIRA_BATCH_RESULTS"
+echo "tree=$(git -C "$tree" rev-parse 'HEAD^{tree}')" > "$SPIRA_BATCH_RESULTS/batch.meta"
 if [ -e "$tree/RED" ]; then
   echo "red 1 0 - - - 1" > "$SPIRA_BATCH_RESULTS/${suites%%,*}.result"; exit 1
 fi
@@ -133,6 +136,8 @@ exit 0
 "#;
 
 const NIX: &str = r#"#!/bin/bash
+EX=@EX@
+[ ! -e "$EX/fail-nix" ] || { echo "nix: the build of the spira-env fails here" >&2; exit 1; }
 while [ $# -gt 0 ]; do case $1 in -o) link=$2; shift 2 ;; *) shift ;; esac; done
 mkdir -p "$link-store/bin" && ln -sfn "$link-store" "$link"
 printf '#!/bin/sh\necho dolt version stand-in\n' > "$link-store/bin/dolt" && chmod +x "$link-store/bin/dolt"
@@ -192,10 +197,10 @@ impl Site {
         for (name, body) in [
             ("stubs/spira-config", SPIRA_CONFIG),
             ("stubs/release", RELEASE),
-            ("cargo/bin/nix", NIX),
         ] {
             crate::write_exe(at(name), body);
         }
+        crate::write_exe(at("cargo/bin/nix"), &fill(NIX));
         for name in ["docker", "podman"] {
             crate::write_exe(
                 at(&format!("cargo/bin/{name}")),
@@ -299,6 +304,11 @@ impl Site {
     /// Makes a verb answer "unreachable".
     pub fn take_down(&self, verb: &str) {
         std::fs::write(self.root.join(format!("down-{verb}")), "").unwrap();
+    }
+
+    /// Makes the stand-in `nix` fail, so no pass home can be set up.
+    pub fn break_nix(&self) {
+        std::fs::write(self.root.join("fail-nix"), "").unwrap();
     }
 
     fn read(&self, name: &str) -> String {

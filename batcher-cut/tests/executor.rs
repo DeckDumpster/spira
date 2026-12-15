@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use batcher::core::Member;
-use batcher::drive::{MainKind, MainPoll, RoundRunner};
+use batcher::drive::{MainEnd, MainKind, MainPoll, RoundRunner};
 use batcher_cut::io::{self, Env, Land, Repo};
 use batcher_cut::vm::VmRunner;
 
@@ -163,6 +163,7 @@ impl Fixture {
                     ("SPIRA_ROUND_VM_HOST_ADDR", "192.0.2.77"),
                     ("SPIRA_ROUND_VM_MIRROR_PORT", "9777"),
                     ("SPIRA_ROUND_VM_CTR_FIT_SECS", "33"),
+                    ("SPIRA_TESTENV_NETWORK", "default"),
                 ],
             )
         });
@@ -471,4 +472,198 @@ fn a_fresh_attribution_after_its_pass_was_acknowledged_names_the_member_that_bre
         })
         .collect();
     assert_eq!(tested, prepared, "{}", site.tested().join("\n"));
+}
+
+fn runs_of(f: &Fixture) -> usize {
+    f.calls().lines().filter(|l| l.starts_with("run ")).count()
+}
+
+#[test_id(t8kd2xr)]
+#[test]
+fn a_rerun_in_a_home_its_own_pass_set_up_is_judged_with_no_second_set_up() {
+    let f = Fixture::delegating("cut-warm", "BREAKS-RERUN");
+    let _env = f.process_env();
+    hold_the_image(&f);
+    let mut r = f.runner();
+    // The pass's own set-up leaves the launcher; its lint, with no batch to name members, ends it.
+    let _ = corpus(&mut r);
+    let red = r.filter_green_in("workspace-build", &[], &f.members[1..]);
+    let green = r.filter_green_in("workspace-build", &[], &f.members[..1]);
+    let said = stderr_of(&r);
+    r.close();
+    assert_eq!((red, green), (Some(false), Some(true)), "{said}");
+    assert_eq!(runs_of(&f), 1, "{}", f.calls());
+}
+
+#[test_id(tz3v6mh)]
+#[test]
+fn one_set_up_serves_every_rerun_of_a_fresh_attribution() {
+    let f = Fixture::delegating("cut-once", "RED");
+    let _env = f.process_env();
+    hold_the_image(&f);
+    let mut r = f.runner();
+    for subset in [&f.members[..], &f.members[..1], &f.members[1..]] {
+        r.filter_green_in("unit-tests", &[], subset);
+    }
+    r.close();
+    assert_eq!(runs_of(&f), 1, "{}", f.calls());
+    let setups = std::fs::read_to_string(
+        f.dir
+            .path()
+            .join("executor/homes")
+            .join(
+                f.calls()
+                    .lines()
+                    .find(|l| l.starts_with("run "))
+                    .unwrap()
+                    .rsplit(' ')
+                    .next()
+                    .unwrap(),
+            )
+            .join("round-script.log"),
+    )
+    .unwrap();
+    assert_eq!(setups.matches("SETUP: this home is ready").count(), 1);
+}
+
+#[test_id(tq5y8ce)]
+#[test]
+fn a_fresh_attribution_uses_the_executors_own_backend_and_mirror_and_the_controllers_profile() {
+    let f = Fixture::delegating("cut-backend", "RED");
+    let _env = f.process_env();
+    hold_the_image(&f);
+    let site = f.site.as_ref().unwrap();
+    let mut r = f.runner();
+    let verdict = r.filter_green_in("unit-tests", &[], &f.members[1..]);
+    let said = stderr_of(&r);
+    r.close();
+    assert_eq!(verdict, Some(false), "{said}");
+    let engine = site.engine_calls();
+    assert!(!engine.is_empty());
+    for call in &engine {
+        assert!(
+            call.starts_with("docker -H unix:///executor/rootless.sock "),
+            "{call}\n{}",
+            engine.join("\n")
+        );
+    }
+    let home = &site.homes()[0];
+    let config = std::fs::read_to_string(home.join("round-config.toml")).unwrap();
+    for want in [
+        "container_backend = \"docker\"",
+        "docker_host = \"unix:///executor/rootless.sock\"",
+        "testenv_network = \"offline\"",
+    ] {
+        assert!(config.contains(want), "{want}: {config}");
+    }
+    let git_config = std::fs::read_to_string(home.join(".gitconfig")).unwrap();
+    assert!(
+        git_config.contains("git://192.0.2.77:9777/"),
+        "{git_config}"
+    );
+    assert!(!git_config.contains("9431"), "{git_config}");
+}
+
+#[test_id(tn7w1ap)]
+#[test]
+fn a_round_tree_that_does_not_build_still_leaves_the_other_trees_their_verdicts() {
+    let f = Fixture::delegating("cut-broken", "BREAKS");
+    let _env = f.process_env();
+    hold_the_image(&f);
+    let mut r = f.runner();
+    let base = r.filter_green_in("workspace-build", &[], &[]);
+    let clean = r.filter_green_in("workspace-build", &[], &f.members[..1]);
+    let breaking = r.filter_green_in("workspace-build", &[], &f.members[1..]);
+    let said = stderr_of(&r);
+    r.close();
+    assert_eq!(
+        (base, clean, breaking),
+        (Some(true), Some(true), Some(false)),
+        "{said}\n{}",
+        f.site.as_ref().unwrap().attr_err()
+    );
+    assert!(said.contains("did not build here"), "{said}");
+}
+
+#[test_id(tg4c0ub)]
+#[test]
+fn a_set_up_that_fails_answers_no_verdict_charges_no_member_and_names_its_cause() {
+    let f = Fixture::delegating("cut-setup-fault", "RED");
+    let _env = f.process_env();
+    hold_the_image(&f);
+    f.site.as_ref().unwrap().break_nix();
+    let mut r = f.runner();
+    let verdicts: Vec<_> = [&f.members[..], &f.members[1..]]
+        .iter()
+        .map(|subset| r.filter_green_in("unit-tests", &[], subset))
+        .collect();
+    let faults = r.probe_faults();
+    let said = stderr_of(&r);
+    r.close();
+    assert_eq!(verdicts, [None, None], "{said}");
+    assert_eq!(faults.len(), 2, "{faults:?}");
+    assert!(
+        said.contains("the build of the spira-env fails here"),
+        "{said}"
+    );
+    assert!(said.contains("attribution set-up"), "{said}");
+}
+
+#[test_id(tu8h3lj)]
+#[test]
+fn an_executor_unreachable_for_the_set_up_gives_no_verdict_and_places_nothing_here() {
+    let f = Fixture::delegating("cut-setup-down", "RED");
+    let _env = f.process_env();
+    hold_the_image(&f);
+    f.site.as_ref().unwrap().take_down("run");
+    let mut r = f.runner();
+    let verdict = r.filter_green_in("unit-tests", &[], &f.members[1..]);
+    r.close();
+    assert_eq!(verdict, None, "{}", f.calls());
+    assert!(r.results.join("runner.unavailable").is_file());
+    let state = f.dir.path().join("state");
+    assert!(!state.join("host-round.lock").exists() && !state.join("pool.json").exists());
+}
+
+#[test_id(tx0r5kd)]
+#[test]
+fn a_later_exact_red_rerun_after_round_vm_was_stopped_runs_at_the_round_commit_with_verified_binaries(
+) {
+    let f = Fixture::delegating("cut-exact", "RED");
+    let _env = f.process_env();
+    hold_the_image(&f);
+    let site = f.site.as_ref().unwrap();
+    let mut r = f.runner();
+    assert_eq!(
+        r.filter_green_in("unit-tests", &[], &f.members[1..]),
+        Some(false)
+    );
+    r.stop_main().unwrap();
+    site.forget_calls();
+
+    r.start_main(MainKind::Verify, &["a".to_string()]).unwrap();
+    let mut polled = None;
+    for _ in 0..2400 {
+        let p = r.poll_main().unwrap();
+        if p.done.is_some() {
+            polled = Some(p);
+            break;
+        }
+        r.wait();
+    }
+    let said = stderr_of(&r);
+    r.close();
+    let polled = polled.unwrap_or_else(|| panic!("the rerun never ended\n{said}"));
+    assert!(
+        matches!(polled.done, Some(MainEnd::Ran)),
+        "{:?}\n{said}",
+        polled.done
+    );
+    let round = head_of(&f.wt, "HEAD");
+    assert!(
+        site.tested().contains(&format!("a {round} release")),
+        "{}",
+        site.tested().join("\n")
+    );
+    assert!(f.wt.join("target/release/testenv").is_file());
 }
