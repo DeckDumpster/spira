@@ -25,10 +25,11 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["release/integration", "sentinel/integration", "spira-store/integration", "strand/integration", "watchtower/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "decider/integration", "task-kernel/integration", "runtime/integration", "spira-config/integration", "ports/integration", "spira-otel/integration", "system-paths/integration", "install/integration", "testenv/integration", "hel/integration"]
+integration = ["release/integration", "sentinel/integration", "spira-store/integration", "strand/integration", "watchtower/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "decider/integration", "task-kernel/integration", "runtime/integration", "spira-config/integration", "ports/integration", "spira-otel/integration", "system-paths/integration", "install/integration", "testenv/integration", "hel/integration", "worker-git/integration", "batcher-cut/integration"]
 
 [dependencies]
 decider = { path = "../decider" }
+batcher-cut = { path = "../batcher-cut" }
 deciders = { path = "../deciders" }
 hel = { path = "../hel" }
 install = { path = "../install" }
@@ -37,6 +38,7 @@ sentinel = { path = "../sentinel" }
 spira-store = { path = "../spira-store" }
 strand = { path = "../strand" }
 watchtower = { path = "../watchtower" }
+worker-git = { path = "../worker-git" }
 ports = { path = "../ports" }
 runtime = { path = "../runtime" }
 serde = { version = "1", features = ["derive"] }
