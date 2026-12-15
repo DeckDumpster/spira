@@ -57,6 +57,8 @@ pub struct Ctx {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Judgement {
     pub verdict: Verdict,
+    /// Set on [`Verdict::OutOfScope`]: nothing but its labels keeps it from a claim.
+    pub ready_but_for_scope: bool,
     pub blocker: Option<String>,
     pub missing: Vec<&'static str>,
     pub depth: u32,
@@ -115,6 +117,7 @@ pub fn judge(
     let own = &cand.row;
     let mut j = Judgement {
         verdict: Verdict::Claimable,
+        ready_but_for_scope: false,
         blocker: None,
         missing: Vec::new(),
         depth: 0,
@@ -154,6 +157,13 @@ pub fn judge(
         .all(|l| claim.labels.iter().any(|x| x == l))
         && !claim.labels.iter().any(|l| has(&ctx.no_loop_label, l));
     if !labelled {
+        // Judged again with no scope, so the answer says whether the labels are all of it.
+        let unscoped = Ctx {
+            scope_label: String::new(),
+            no_loop_label: String::new(),
+            ..ctx.clone()
+        };
+        j.ready_but_for_scope = judge(cand, rows, rowless, &unscoped).verdict == Verdict::Claimable;
         j.verdict = Verdict::OutOfScope;
         return j;
     }
@@ -548,6 +558,7 @@ fn answer<B: Backend>(
         .map(|(id, v)| {
             json!({
                 "bead_id": id, "verdict": v.verdict, "blocker": v.blocker, "runes": v.runes, "missing": v.missing,
+                "ready_but_for_scope": v.ready_but_for_scope,
                 "depth": v.depth, "stack": v.stack, "gates": v.gates, "row": state::listed(&rows[id], None),
                 "content": content.remove(id),
             })
@@ -564,6 +575,7 @@ fn answer<B: Backend>(
 /// One candidate's answer: the judgement and the runes that would take it.
 pub struct Viewed {
     pub verdict: Verdict,
+    pub ready_but_for_scope: bool,
     pub blocker: Option<String>,
     pub runes: Vec<String>,
     pub missing: Vec<&'static str>,
@@ -647,6 +659,7 @@ pub fn view<B: Backend>(
             };
             let v = Viewed {
                 verdict: j.verdict,
+                ready_but_for_scope: j.ready_but_for_scope,
                 blocker: j.blocker,
                 runes,
                 missing: j.missing,

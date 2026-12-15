@@ -337,16 +337,13 @@ pub fn collect(
                 .to_string(),
             None => "?".to_string(),
         };
-        let active_since: Vec<i64> = ["WORKING", "SUBMITTED"]
-            .iter()
-            .flat_map(|s| lc::beads_in(s).unwrap_or_default())
-            .filter_map(|b| b.since)
-            .collect();
+        let entered = ["WORKING", "SUBMITTED"]
+            .map(|s| lc::beads_in(s).map(|beads| beads.iter().filter_map(|b| b.since).collect()));
         (out.idle_read, out.idle_while_ready) = idle_reading(
             &ledger_path,
             &probe,
             cfg.idle_while_ready_n,
-            &active_since,
+            &entered,
             &spira_config::process::metrics_sink("source-tower"),
         );
     }
@@ -589,12 +586,14 @@ fn idle_reading(
     ledger_path: &std::path::Path,
     probe: &Option<seams::PipelineProbe>,
     n: usize,
-    active_since: &[i64],
+    entered: &[Option<Vec<i64>>],
     sink: &spira_otel::metrics::MetricsSink,
 ) -> (bool, Vec<(String, u32, String)>) {
     let read = probe.is_some() && std::fs::read_to_string(ledger_path).is_ok();
-    let hits = idle_while_ready_hits(ledger_path, probe, n, active_since);
-    if let Some(p) = probe.as_ref().filter(|_| read) {
+    let active_since: Vec<i64> = entered.iter().flatten().flatten().copied().collect();
+    let hits = idle_while_ready_hits(ledger_path, probe, n, &active_since);
+    let entered_read = entered.iter().all(Option::is_some);
+    if let Some(p) = probe.as_ref().filter(|_| read && entered_read) {
         push_idle_ready(sink, &p.ready_by_rune, &hits);
     }
     (read, hits)
@@ -900,12 +899,17 @@ mod idle_reading_tests {
         ))
     }
 
+    /// Both lifecycle reads answered, with nothing entered.
+    fn entered() -> [Option<Vec<i64>>; 2] {
+        [Some(vec![]), Some(vec![])]
+    }
+
     /// `rune` to value of every idle sample one sweep over `ledger` pushed.
     fn pushed(ledger: &str) -> std::collections::BTreeMap<String, f64> {
         let dir = testkit::TempDir::new("idle-reading");
         let path = dir.path().join("dwarf-ledger.log");
         std::fs::write(&path, ledger).unwrap();
-        let (_, samples) = capture(|sink| idle_reading(&path, &probe(), 3, &[], sink));
+        let (_, samples) = capture(|sink| idle_reading(&path, &probe(), 3, &entered(), sink));
         samples
             .iter()
             .filter(|s| s.name == "spira_rune_idle_ready")
@@ -938,10 +942,26 @@ mod idle_reading_tests {
             &dir.path().join("dwarf-ledger.log"),
             &probe(),
             3,
-            &[],
+            &entered(),
             &sink,
         );
         assert!(!read);
+        assert_eq!(received.settle(), None);
+    }
+
+    #[test_id(tzv57az)]
+    #[test]
+    fn a_sweep_that_could_not_read_what_entered_work_pushes_nothing() {
+        let dir = testkit::TempDir::new("idle-reading-unread");
+        let path = dir.path().join("dwarf-ledger.log");
+        let calls: String = (0..3)
+            .map(|m| format!("2026-01-01T00:0{m}:00Z awake rune-a idle\n"))
+            .collect();
+        std::fs::write(&path, calls).unwrap();
+        let (addr, received) = fixture_sink_settled();
+        let sink = MetricsSink::new(Some(&addr), "t", std::time::Duration::from_secs(5));
+        let (_, hits) = idle_reading(&path, &probe(), 3, &[Some(vec![]), None], &sink);
+        assert_eq!(hits.len(), 1, "the decider's hits stand: {hits:?}");
         assert_eq!(received.settle(), None);
     }
 }

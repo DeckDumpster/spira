@@ -1143,6 +1143,37 @@ fn dropped_by(ids: impl IntoIterator<Item = String>, rule: &str) -> Vec<Dropped>
         .collect()
 }
 
+/// Each row nothing but its labels could keep from a claim, with whether a rune takes it;
+/// `None` when one's content could not be read.
+fn labelled_rows(
+    view: &[crate::store::ViewRow],
+    run: &std::path::Path,
+) -> Option<Vec<(rank::ReadyRow, bool)>> {
+    let mut rows = Vec::new();
+    let mut taken = BTreeSet::new();
+    for v in view.iter().filter(|v| {
+        v.verdict == verdicts::Kind::Claimable
+            || (v.verdict == verdicts::Kind::OutOfScope && v.ready_but_for_scope)
+    }) {
+        if let Some(row) = v.content.as_ref().ok()? {
+            if !v.runes.is_empty() {
+                taken.insert(row.id.clone());
+            }
+            rows.push(row.clone());
+        }
+    }
+    retain_unstopped(&mut rows, run);
+    retain_unoccupied(&mut rows, run);
+    Some(
+        rows.into_iter()
+            .map(|r| {
+                let has_rune = taken.contains(&r.id);
+                (r, has_rune)
+            })
+            .collect(),
+    )
+}
+
 /// What the claim view says is claimable now, asked of the control store when it is read; the
 /// content rows are fetched only for those, for ranking. An unreadable view is the read's error:
 /// nothing here judges in its place.
@@ -1153,22 +1184,7 @@ fn viewed(a: &Args, env: &Env, st: &Store) -> Result<Viewed, String> {
         parents,
     } = st.claim_view()?;
     let (scope, no_loop) = (scope_label(a, env), no_loop_label(a, env));
-    let labelled = view
-        .iter()
-        .filter(|v| {
-            matches!(
-                v.verdict,
-                verdicts::Kind::Claimable | verdicts::Kind::OutOfScope
-            )
-        })
-        .map(|v| {
-            v.content
-                .as_ref()
-                .map(|c| c.clone().map(|c| (c, !v.runes.is_empty())))
-        })
-        .collect::<Result<Vec<_>, _>>()
-        .ok()
-        .map(|rows| rows.into_iter().flatten().collect());
+    let labelled = labelled_rows(&view, std::path::Path::new(&env.config.run));
     let mut rows: Vec<rank::ReadyRow> = Vec::new();
     for v in view
         .iter()

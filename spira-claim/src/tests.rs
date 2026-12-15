@@ -208,7 +208,7 @@ mod full_repositories {
                 let mut content = item(id, "spira");
                 content["issue_type"] = json!(kind);
                 content["labels"] = json!(labels);
-                json!({ "bead_id": id, "verdict": verdict, "blocker": null, "runes": runes, "row": row(id), "content": content })
+                json!({ "bead_id": id, "verdict": verdict, "blocker": null, "runes": runes, "row": row(id), "content": content, "ready_but_for_scope": verdict == "out-of-scope" })
             };
             let out = match argv
                 .iter()
@@ -230,6 +230,25 @@ mod full_repositories {
                 err: String::new(),
                 read_ended: false,
             })
+        }
+    }
+
+    /// [`FourKinds`] with the unscoped item also waiting on something.
+    struct UnscopedAndBlocked;
+
+    impl Transport for UnscopedAndBlocked {
+        fn exchange(
+            &self,
+            argv: &[String],
+            stdin: Option<&str>,
+            within: Duration,
+        ) -> Result<Reply, String> {
+            let mut reply = FourKinds.exchange(argv, stdin, within)?;
+            reply.out = reply.out.replace(
+                "\"ready_but_for_scope\":true",
+                "\"ready_but_for_scope\":false",
+            );
+            Ok(reply)
         }
     }
 
@@ -394,6 +413,17 @@ mod full_repositories {
         // A count that has cleared reads 0, so its rule clears.
         assert_eq!(at("scope-label", "builder"), Some(0.0), "{pushed:?}");
         assert_eq!(at("rune-preference", "-"), Some(0.0), "{pushed:?}");
+    }
+
+    #[test_id(thdcymw)]
+    #[test]
+    fn an_item_that_is_not_ready_for_another_reason_is_not_counted_as_unscoped() {
+        let (_, pushed) = unclaimable_pushed(Arc::new(UnscopedAndBlocked));
+        assert_eq!(
+            pushed.get(&("scope-label".into(), "-".into())),
+            Some(&0.0),
+            "{pushed:?}"
+        );
     }
 
     #[test_id(tp14rvl)]
