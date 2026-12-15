@@ -9,6 +9,12 @@ pub(crate) const CASE: RuleCase = RuleCase {
             runbook: true,
         },
         Declared {
+            uid: MISSING,
+            group_by: &[],
+            repeat: "8760h",
+            runbook: true,
+        },
+        Declared {
             uid: UNGATED,
             group_by: &["repo"],
             repeat: "8760h",
@@ -26,6 +32,7 @@ pub(crate) const CASE: RuleCase = RuleCase {
 };
 
 const STALLED: &str = "spira-landing-stalled";
+const MISSING: &str = "spira-landing-stalled-no-series";
 const UNGATED: &str = "spira-submitted-ungated";
 const STALLED_RUNBOOK: &str = "sop-throughput-stall-red-tip-refuses-cut";
 const UNGATED_RUNBOOK: &str = "sop-landing-pass-bead-read-blinded";
@@ -48,16 +55,46 @@ fn landing_flow(d: &Drill) {
     let set = d.set();
     waiting(&set, 0.0);
     set.quiet(STALLED, "nothing waits");
-    d.set().fires(
-        STALLED,
-        &[
-            ("spira_escalate_after", "1h"),
-            ("spira_liveness", "true"),
-            ("spira_page", "true"),
-            ("spira_rule", STALLED),
-        ],
-        STALLED_RUNBOOK,
+    d.set().loaded(0).quiet(STALLED, "no series is the other rule's page, at the first evaluation after loading");
+
+    // The producer's start-up and first pass, rounded up to a whole evaluation.
+    let bound = EVERY;
+    let missing = [
+        ("spira_escalate_after", "1h"),
+        ("spira_liveness", "true"),
+        ("spira_page", "true"),
+        ("spira_rule", MISSING),
+    ];
+    let set = d.set();
+    waiting(&set, 2.0);
+    set.quiet(MISSING, "the series answers");
+    for loaded in [0, EVERY / 2, bound - 1] {
+        d.set().loaded(loaded).quiet(
+            MISSING,
+            "a series never pushed within the bound since loading",
+        );
+    }
+    d.set().loaded(bound).fires(MISSING, &missing, STALLED_RUNBOOK);
+    d.set().fires(MISSING, &missing, STALLED_RUNBOOK);
+
+    let restart = |back: u64| {
+        let set = d.set();
+        set.sample(back, "spira_landing_waiting", 2.0, &repo);
+        set
+    };
+    let set = restart(400);
+    set.quiet(MISSING, "a restart's absence is shorter than the bound");
+    set.quiet(STALLED, "no series is not a stall");
+    restart(700).fires(MISSING, &missing, STALLED_RUNBOOK);
+
+    let page = d.set().missing_page(MISSING);
+    assert!(
+        page.contains("spira_landing_waiting") && page.contains("sentinel") && page.contains("missing"),
+        "{page}"
     );
+    for bad in ["[no value]", "%!", "release ", "run "] {
+        assert!(!page.contains(bad), "{bad}: {page}");
+    }
 
     // The series holds a time: `time() - value` is the age, so a value is set from the evaluation.
     let age = |set: &Set, secs: u64| {

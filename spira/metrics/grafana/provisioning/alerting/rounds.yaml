@@ -8,7 +8,7 @@ groups:
       - uid: spira-round-open-undriven
         title: A round has been open with no driver
         condition: C
-        noDataState: Alerting
+        noDataState: OK
         execErrState: OK
         for: 0s
         data:
@@ -28,10 +28,40 @@ groups:
               conditions:
                 - evaluator: { type: gt, params: [1200] }
         labels:
-          spira_liveness: "true"
           spira_page: "true"
           spira_rule: spira-round-open-undriven
           spira_escalate_after: 1h
         annotations:
           summary: 'A round of {{ $labels.repo }} has had no driver for {{ printf "%.0f" $values.A.Value }}s, so run release round-recert --batch <batch> --repo {{ $labels.repo }}'
+          runbook: sop-round-open-undriven
+      - uid: spira-round-open-undriven-no-series
+        title: The sentinel has stopped pushing how long a round has been undriven
+        condition: C
+        noDataState: Alerting
+        execErrState: OK
+        # The bound: a restart under 90s plus the sentinel's 120s pass, rounded up to the 300s evaluation.
+        for: 5m
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: count(spira_round_undriven_since) * 0
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        labels:
+          spira_liveness: "true"
+          spira_page: "true"
+          spira_rule: spira-round-open-undriven-no-series
+          spira_escalate_after: 1h
+        annotations:
+          summary: 'spira_round_undriven_since is missing, and the sentinel pushes it on every pass'
           runbook: sop-round-open-undriven

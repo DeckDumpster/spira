@@ -213,8 +213,16 @@ fn read_rule(uid: &str, rule: &serde_yaml::Value) -> Rule {
 }
 
 /// The label sets firing when `answer(back)` is the query's series `back` seconds before the
-/// judged evaluation.
-fn firing(rule: &Rule, mut answer: impl FnMut(u64) -> Vec<(Labels, f64)>) -> BTreeSet<Labels> {
+/// judged evaluation, for a rule loaded `loaded_ago` seconds before it: a rule is first evaluated
+/// when it loads, so a `for` reaching back past that has not been held.
+fn firing(
+    rule: &Rule,
+    loaded_ago: u64,
+    mut answer: impl FnMut(u64) -> Vec<(Labels, f64)>,
+) -> BTreeSet<Labels> {
+    if rule.held > loaded_ago {
+        return BTreeSet::new();
+    }
     let mut over = |back| -> BTreeSet<Labels> {
         let series = answer(back);
         if series.is_empty() && rule.fires_on_no_data {
@@ -234,6 +242,9 @@ fn firing(rule: &Rule, mut answer: impl FnMut(u64) -> Vec<(Labels, f64)>) -> BTr
     held
 }
 
+/// A rule loaded before any evaluation the drill reaches back to.
+const LOADED_LONG_AGO: u64 = u64::MAX;
+
 pub(crate) struct Drill {
     addr: String,
     rules: BTreeMap<String, Rule>,
@@ -246,6 +257,7 @@ pub(crate) struct Drill {
 struct Set<'a> {
     drill: &'a Drill,
     at: u64,
+    loaded_ago: u64,
 }
 
 impl Drill {
@@ -254,6 +266,7 @@ impl Drill {
         Set {
             drill: self,
             at: self.newest - n * SLOT,
+            loaded_ago: LOADED_LONG_AGO,
         }
     }
 
@@ -315,6 +328,39 @@ fn encode(s: &str) -> String {
 }
 
 impl Set<'_> {
+    /// The rules were loaded `seconds` before the evaluation that judges this set.
+    fn loaded(self, seconds: u64) -> Self {
+        Set {
+            loaded_ago: seconds,
+            ..self
+        }
+    }
+
+    /// The rule's summary as Grafana renders it for a page raised on missing data: the rule's own
+    /// labels and no value for any query.
+    fn missing_page(&self, uid: &str) -> String {
+        let rule = &self.drill.rules[uid];
+        let mut text = String::new();
+        let mut rest = rule.summary.as_str();
+        while let Some((before, after)) = rest.split_once("{{") {
+            let (inside, tail) = after
+                .split_once("}}")
+                .unwrap_or_else(|| panic!("{uid}: unclosed template: {}", rule.summary));
+            text.push_str(before);
+            let inside = inside.trim();
+            let rendered = match inside.strip_prefix("$labels.") {
+                Some(k) => rule.labels.get(k).map_or("[no value]", String::as_str),
+                None if inside.starts_with("printf") && inside.contains("$values.") => "%!f(<nil>)",
+                None if inside.starts_with("$values.") => "[no value]",
+                None => panic!("{uid}: unmodelled template: {inside}"),
+            };
+            text.push_str(rendered);
+            rest = tail;
+        }
+        text.push_str(rest);
+        text
+    }
+
     /// One gauge sample `back` seconds before the evaluation, as a counter or a delta is pushed.
     fn sample(&self, back: u64, name: &str, value: f64, labels: &[(&str, &str)]) {
         let seq = self.drill.seq.replace(self.drill.seq.get() + 1);
@@ -492,7 +538,9 @@ impl Set<'_> {
         let get = get(&self.drill.addr, "/internal/force_flush"); // not a path: the store's flush URL
         assert!(get.as_ref().is_some_and(|a| a.contains(" 200 ")), "{get:?}");
         let rule = &self.drill.rules[uid];
-        let held = firing(rule, |back| self.drill.query(&rule.query, self.at - back));
+        let held = firing(rule, self.loaded_ago, |back| {
+            self.drill.query(&rule.query, self.at - back)
+        });
         held.into_iter()
             .map(|mut l| {
                 let set = l.remove("runbook");
@@ -591,8 +639,11 @@ fn the_drill_reads_a_rules_for_and_states_and_judges_its_series_without_a_store(
 
     let over = |_| vec![(Labels::new(), 1.0)];
     let rule = planted("held", "10m", "OK", "OK", "{}");
-    assert_eq!(firing(&rule, over), BTreeSet::from([Labels::new()]));
-    let gap = firing(&rule, |back| {
+    assert_eq!(
+        firing(&rule, LOADED_LONG_AGO, over),
+        BTreeSet::from([Labels::new()])
+    );
+    let gap = firing(&rule, LOADED_LONG_AGO, |back| {
         if back == 2 * EVERY {
             vec![]
         } else {
@@ -603,10 +654,31 @@ fn the_drill_reads_a_rules_for_and_states_and_judges_its_series_without_a_store(
 
     let live = planted("live", "10m", "Alerting", "OK", LIVENESS);
     assert_eq!(
-        firing(&live, |_| vec![]),
+        firing(&live, LOADED_LONG_AGO, |_| vec![]),
         BTreeSet::from([labels(&[("spira_liveness", "true")])])
     );
-    assert_eq!(firing(&rule, |_| vec![]), BTreeSet::new(), "no data is OK");
+    assert_eq!(
+        firing(&rule, LOADED_LONG_AGO, |_| vec![]),
+        BTreeSet::new(),
+        "no data is OK"
+    );
+
+    let loaded = |seconds| firing(&live, seconds, |_| vec![]);
+    assert_eq!(
+        loaded(0),
+        BTreeSet::new(),
+        "the first evaluation after loading"
+    );
+    assert_eq!(
+        loaded(EVERY),
+        BTreeSet::new(),
+        "one evaluation short of the for"
+    );
+    assert_eq!(
+        loaded(2 * EVERY).len(),
+        1,
+        "the for has been held since loading"
+    );
 
     assert!(!live.fires_on_error && !rule.fires_on_error);
     for state in ["Error", "Alerting"] {

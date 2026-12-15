@@ -967,6 +967,27 @@ pub(crate) fn provisioned_rules() -> std::collections::BTreeMap<String, serde_ya
 }
 
 const LIVENESS_LABEL: &str = "spira_liveness";
+/// A rule `<uid>-no-series` pages on its series' absence for the rule `<uid>`, which shares its runbook.
+const MISSING_SUFFIX: &str = "-no-series";
+
+/// The seconds of a `for` written as whole numbers and unit letters; none for one it cannot read.
+fn held_seconds(said: &str) -> Option<u64> {
+    said.split_inclusive(|c: char| c.is_ascii_alphabetic())
+        .map(|part| {
+            let (n, unit) = part.split_at(part.len() - 1);
+            let scale = match unit {
+                "s" => 1,
+                "m" => 60,
+                "h" => 3600,
+                _ => return None,
+            };
+            Some(n.parse::<u64>().ok()? * scale)
+        })
+        .sum()
+}
+
+/// A liveness rule's `for` outlasts at least one evaluation of its group, or it pages at the first.
+const LIVENESS_MIN_FOR_S: u64 = 300;
 
 /// Every fault of every rule in the provisioning files `(name, text)` against the rule format:
 /// the fields it must state, the states a liveness or ping rule must read, one rule per runbook.
@@ -1011,8 +1032,12 @@ fn format_faults(files: &[(String, String)]) -> (Vec<String>, Vec<String>) {
             if named.is_empty() {
                 wrong.push("lacks runbook".to_string());
             }
+            let owner = uid.strip_suffix(MISSING_SUFFIX).unwrap_or(&uid).to_string();
             for runbook in named {
-                runbooks.entry(runbook).or_default().push(uid.clone());
+                let owners = runbooks.entry(runbook).or_default();
+                if !owners.contains(&owner) {
+                    owners.push(owner.clone());
+                }
             }
             let ping = [ALERT_PATH_CONTACT, CONCIERGE_CONTACT]
                 .contains(&said(&rule["notification_settings"]["receiver"]).as_str());
@@ -1024,6 +1049,16 @@ fn format_faults(files: &[(String, String)]) -> (Vec<String>, Vec<String>) {
             }
             if liveness && no_data != "Alerting" {
                 wrong.push("is a liveness rule and must have noDataState: Alerting".into());
+            }
+            if liveness
+                && no_data == "Alerting"
+                && held_seconds(&said(&rule["for"])).is_none_or(|s| s < LIVENESS_MIN_FOR_S)
+            {
+                wrong.push(
+                    "is a liveness rule whose missing-data page has no bound: its for must be at least 5m, \
+                     the producer's restart and first pass"
+                        .into(),
+                );
             }
             if (ping || liveness) && error == "KeepLast" {
                 wrong.push("must not have execErrState: KeepLast".into());
@@ -1123,6 +1158,41 @@ fn the_rule_format_check_reports_each_planted_fault() {
             )]
         )]),
         ["b (planted.yaml): is a liveness rule and must have noDataState: Alerting"]
+    );
+    assert_eq!(
+        found(&[rule(
+            "h",
+            &[
+                ("for: 0s", "for: 0s\n        labels: { spira_liveness: \"true\" }"),
+                ("noDataState: OK", "noDataState: Alerting")
+            ]
+        )]),
+        ["h (planted.yaml): is a liveness rule whose missing-data page has no bound: its for must be at \
+          least 5m, the producer's restart and first pass"]
+    );
+    assert_eq!(
+        found(&[rule(
+            "j",
+            &[
+                ("for: 0s", "for: 1m\n        labels: { spira_liveness: \"true\" }"),
+                ("noDataState: OK", "noDataState: Alerting")
+            ]
+        )]),
+        ["j (planted.yaml): is a liveness rule whose missing-data page has no bound: its for must be at \
+          least 5m, the producer's restart and first pass"]
+    );
+    assert_eq!(
+        found(&[rule(
+            "i",
+            &[
+                (
+                    "for: 0s",
+                    "for: 5m\n        labels: { spira_liveness: \"true\" }"
+                ),
+                ("noDataState: OK", "noDataState: Alerting")
+            ]
+        )]),
+        Vec::<String>::new()
     );
     let ping = format!("        notification_settings: {{ receiver: {ALERT_PATH_CONTACT} }}\n");
     let pinging = rule("c", &[("execErrState: OK", "execErrState: KeepLast")]) + &ping;
