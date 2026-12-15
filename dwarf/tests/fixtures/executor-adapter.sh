@@ -5,11 +5,9 @@
 # `ready-answer` beside it holds (`open` when absent): `open`, `unavailable <why>`, `fail`, `silent`
 # or `hang`; a file `without-ready` makes the verb unknown, as for an adapter that lacks it.
 # `status` answers what the file `status-answer` holds (`running` when absent): `ended`,
-# `ended:<attempt>` (ended for that attempt only), `fail`, `twice`, `silent` or `hang` (no
-# answer until the caller's cut); a file
+# `ended:<attempt>` (ended for that attempt only), `fail`, `twice` or `silent`; a file
 # `without-status` makes the verb unknown. A file `fail-stop` makes `stop` exit non-zero; each
-# `stop` appends the attempt its request names to `stops`; a file `hang-stop` makes `stop` give
-# no answer until the caller's cut.
+# `stop` appends the attempt its request names to `stops`.
 verb=$1
 req=$2
 here=$(cd "$(dirname "$0")" && pwd)
@@ -96,7 +94,7 @@ status)
         echo ended
         ;;
     silent) ;;
-    hang) sleep 600 ;;
+    hang) sleep 600 ;; # no answer until the caller's cut
     ended:*)
         if [ "$(f .attempt)" = "${answer#ended:}" ]; then echo ended; else echo running; fi
         ;;
@@ -105,6 +103,7 @@ status)
     ;;
 stop)
     echo "$(f .attempt)" >> "$here/stops"
+    # a file `hang-stop` makes `stop` give no answer until the caller's cut
     [ -e "$here/hang-stop" ] && sleep 600
     if [ -e "$here/fail-stop" ]; then
         echo "worker unreachable" >&2
