@@ -1,0 +1,4 @@
+# The value is the take time: any time long past is a long hold.
+samples = [
+    { series = 'spira_queue_lock_taken_at{repo="drill",verb="drill"}', value = 1, age = 40 },
+]

@@ -814,7 +814,7 @@ const CONCIERGE_RULE: &str = "spira-concierge-reading";
 const STORE_RULE: &str = "spira-metrics-store-unreachable";
 
 /// The runbook rules, each with the labels its bus route groups by beside folder and title.
-pub(crate) const RUNBOOK_RULES: [(&str, &[&str]); 15] = [
+pub(crate) const RUNBOOK_RULES: [(&str, &[&str]); 16] = [
     (STORE_RULE, &[]),
     ("spira-release-activate-failed", &["error_class"]),
     ("spira-release-verify-failed", &["error_class"]),
@@ -836,6 +836,7 @@ pub(crate) const RUNBOOK_RULES: [(&str, &[&str]); 15] = [
     ),
     ("spira-config-resolve-failed", &["component", "operation"]),
     ("spira-unit-drift", &[]),
+    ("spira-queue-lock-held-long", &["repo", "verb"]),
 ];
 
 fn alerting_dir() -> std::path::PathBuf {
@@ -1425,10 +1426,11 @@ const PLANTED_SERIES: &str = "spira_planted_series_nothing_emits";
 
 /// Where the series the rules read are emitted. The gate selects this crate for a change to a
 /// path its sources are seen to read, so each emitter is named here as a literal.
-fn emitter_reads() -> [std::path::PathBuf; 13] {
+fn emitter_reads() -> [std::path::PathBuf; 14] {
     [
         testkit::manifest_dir().join("../forge/src"),
         testkit::manifest_dir().join("../gate/src"),
+        testkit::manifest_dir().join("../queue/src"),
         testkit::manifest_dir().join("../release/src"),
         testkit::manifest_dir().join("../runtime-host/src"),
         testkit::manifest_dir().join("../sccache-dav/src"),

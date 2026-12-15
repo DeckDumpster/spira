@@ -183,3 +183,60 @@ fn the_round_executor_context_and_the_end_of_a_pass_follow_the_declared_config()
          end-pass --repo r --pass round-9.p2 --ack\n"
     );
 }
+
+#[test_id(tjgt9l7)]
+#[test]
+fn a_verb_of_the_queue_program_pushes_its_take_time_to_the_configured_store_then_0() {
+    let _env = testkit::env_read();
+    let harness = queue::conf::harness_home().expect("run under `work test`");
+    let dir = testkit::TempDir::new("queue-taken-at");
+    let repo = dir.mkdir("repo");
+    testkit::git(&repo, &["init", "-q", "-b", "main"]);
+    testkit::git(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
+    let store = testkit::lc_store::LcStore::serving("queue-taken-at-lc");
+    let map = dir.join("repos.map");
+    std::fs::write(&map, format!("planted|{}|push|main||\n", repo.display())).unwrap();
+    let cap = spira_otel::metrics::fixture::Capture::start();
+    let toml = testkit::config_fixture::fixture(
+        &harness,
+        dir.path(),
+        &[
+            ("SPIRA_RUN", dir.mkdir("run").to_str().unwrap()),
+            ("SPIRA_QUEUE_DIR", dir.mkdir("queue").to_str().unwrap()),
+            ("SPIRA_LC_SOCKET", store.socket().to_str().unwrap()),
+            ("SPIRA_REPO_MAP", map.to_str().unwrap()),
+            ("SPIRA_METRICS_ENDPOINT", &cap.addr),
+        ],
+    );
+    let bins = dir.mkdir("release/bin");
+    std::os::unix::fs::symlink(testkit::bin_exe("spira-lc"), bins.join("spira-lc")).unwrap();
+    // Named by the config and never run by this verb.
+    testkit::write_exe(bins.join("batcher"), "#!/bin/sh\nexit 0\n");
+    let path = format!("{}:{}", bins.display(), std::env::var("PATH").unwrap());
+    let out = std::process::Command::new(testkit::bin_exe("queue"))
+        .args(["abandon", "planted", "--reason", "drill"])
+        .env_clear()
+        .env("SPIRA_TOML", &toml)
+        .env("SPIRA_REPO_MAP", &map)
+        .env("SPIRA_HOME", &harness)
+        .env("SPIRA_RELEASE", dir.join("release"))
+        .env("PATH", path)
+        .env("HOME", dir.path())
+        .output()
+        .unwrap();
+    let taken: Vec<_> = cap
+        .samples(0)
+        .into_iter()
+        .filter(|s| s.name == queue::telemetry::TAKEN_AT)
+        .collect();
+    let values: Vec<f64> = taken.iter().map(|s| s.value).collect();
+    assert!(
+        matches!(values[..], [at, 0.0] if at > 0.0),
+        "{values:?}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        (taken[0].label("repo"), taken[0].label("verb")),
+        (Some("planted"), Some("abandon"))
+    );
+}

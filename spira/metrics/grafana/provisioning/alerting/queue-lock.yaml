@@ -1,0 +1,38 @@
+# The series holds the time the lock was taken, 0 once given back. The lookback is a few beats, so a
+# holder that died stops counting.
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: queue-lock
+    folder: Spira
+    interval: 5m
+    rules:
+      - uid: spira-queue-lock-held-long
+        title: A queue lock has been held too long
+        condition: C
+        noDataState: OK
+        execErrState: OK
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: time() - (max by (repo, verb) (last_over_time(spira_queue_lock_taken_at[90s])) > 0)
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [600] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-queue-lock-held-long
+          spira_escalate_after: 1h
+        annotations:
+          summary: '{{ $labels.verb }} has held the queue lock of {{ $labels.repo }} for {{ printf "%.0f" $values.A.Value }}s'
+          runbook: sop-sp-hsxk8
