@@ -6,6 +6,7 @@ mod container_backend_cli;
 mod fresh_clone;
 mod resolve_alarm;
 mod resolve_failures;
+mod resolve_staged;
 mod set_release;
 mod stall_capture;
 mod unmarked;
