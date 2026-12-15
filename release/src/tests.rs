@@ -12313,3 +12313,39 @@ fn the_managers_need_daemon_reload_answers_are_read_as_loaded_state() {
     );
     assert!(matches!(parse_loaded("", 2), Loaded::CannotTell(_)));
 }
+
+#[test_id(tmrbf2a)]
+#[test]
+fn the_release_on_disk_is_named_from_the_unit_files_the_undo_left() {
+    let t = TempDir::new("on-disk");
+    let change = |name: &str, on_disk: &str| {
+        let path = t.path().join(name);
+        fs::write(&path, on_disk).unwrap();
+        activate::Change {
+            unit: name.into(),
+            path,
+            old: "old".into(),
+            new: "new".into(),
+        }
+    };
+    assert_eq!(
+        activate::on_disk(
+            &[change("a", "old"), change("b", "old")],
+            Some("prev"),
+            "next"
+        ),
+        "prev"
+    );
+    assert_eq!(
+        activate::on_disk(&[change("a", "new")], Some("prev"), "next"),
+        "next"
+    );
+    assert_eq!(
+        activate::on_disk(
+            &[change("a", "old"), change("b", "new")],
+            Some("prev"),
+            "next"
+        ),
+        "a mix of next and prev"
+    );
+}

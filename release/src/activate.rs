@@ -437,11 +437,11 @@ pub fn hotfix_rule(
 }
 
 /// A unit file this switch rewrote.
-struct Change {
-    unit: String,
-    path: PathBuf,
-    old: String,
-    new: String,
+pub(crate) struct Change {
+    pub(crate) unit: String,
+    pub(crate) path: PathBuf,
+    pub(crate) old: String,
+    pub(crate) new: String,
 }
 
 /// What a successful switch did.
@@ -1716,7 +1716,7 @@ fn reload_retrying(sc: &dyn Systemctl, units: &[String]) -> Result<(), ReloadFai
 }
 
 /// Which release's unit files the rewritten paths hold now.
-fn on_disk(changes: &[Change], prev: Option<&str>, sha: &str) -> String {
+pub(crate) fn on_disk(changes: &[Change], prev: Option<&str>, sha: &str) -> String {
     let mut held: Vec<String> = changes
         .iter()
         .map(|c| match fs::read_to_string(&c.path) {
