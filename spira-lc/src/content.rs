@@ -286,13 +286,22 @@ pub fn guard(
     };
     let shown = if bead::bdq::is_create(args) {
         let policy = (g.policy)().map_err(unreadable)?;
-        bead::filing::create(args, body, &policy, &vars)
+        bead::filing::create(args, body, &policy, &vars, g.target_of)
     } else if args.first().map(String::as_str) == Some("label") {
         let policy = (g.policy)().map_err(unreadable)?;
         bead::filing::label_write(args, &policy).map(|()| String::new())
     } else {
         let policy = (g.text_policy)().map_err(unreadable)?;
-        bead::filing::amend_text(args, body, g.repo_of, &policy, &vars)
+        bead::filing::amend_text(args, body, g.repo_of, &policy, &vars).and_then(|shown| {
+            let filing = (g.policy)().map_err(|e| bead::guard::Refusal {
+                code: bead::filing::STILL_RUNNING,
+                text: format!(
+                    "spira-lc content: the filing policy cannot be read: {}\n",
+                    e.trim_end()
+                ),
+            })?;
+            bead::filing::retires_on_update(args, body, &filing, g.target_of).map(|()| shown)
+        })
     }
     // Only a check still running is "cannot tell" on the wire; the contract's own refusal code would read as one.
     .map_err(|r| Answer {
@@ -1561,6 +1570,15 @@ mod tests {
         body: Option<&str>,
         env: &BTreeMap<String, String>,
     ) -> (Verdict, Vec<String>, Option<String>) {
+        filing_guard_seeing(args, body, env, &|_| None)
+    }
+
+    fn filing_guard_seeing(
+        args: &[String],
+        body: Option<&str>,
+        env: &BTreeMap<String, String>,
+        target_of: &dyn Fn(&str) -> Option<bead::ShowRow>,
+    ) -> (Verdict, Vec<String>, Option<String>) {
         let ask = || Ok::<_, String>(ASK.to_string());
         let policy = || Ok(filing_policy());
         let text_policy = || {
@@ -1577,7 +1595,7 @@ mod tests {
             policy: &policy,
             text_policy: &text_policy,
             repo_of: &|id| (id == "sp-a").then(|| "spira".to_string()),
-            target_of: &|_| None,
+            target_of,
             incident_label: &incident,
             now: NOW,
             forced: Default::default(),
@@ -1670,6 +1688,117 @@ mod tests {
         String,
         BTreeMap<String, String>,
     );
+
+    fn shown(labels: &[&str], blocks: &[&str]) -> bead::ShowRow {
+        bead::ShowRow {
+            title: "T".into(),
+            labels: labels.iter().map(|l| l.to_string()).collect(),
+            status: "open".into(),
+            issue_type: "task".into(),
+            description: String::new(),
+            notes: String::new(),
+            parent: None,
+            external_ref: String::new(),
+            created_at: String::new(),
+            metadata: Default::default(),
+            blocks: blocks.iter().map(|b| b.to_string()).collect(),
+        }
+    }
+
+    fn builder_body(build: &str) -> String {
+        format!("## Outcome\nx\n\n## Build\n{build}\n")
+    }
+
+    #[test_id(taxas42)]
+    #[test]
+    fn a_create_that_deletes_an_alarm_is_refused_unless_it_names_a_replacement_that_exists() {
+        let seen = |id: &str| (id == "sp-r").then(|| shown(&[], &[]));
+        let file = |title: &str, build: &str| {
+            filing_guard_seeing(
+                &v(&[
+                    "create",
+                    title,
+                    "--labels",
+                    "builder-lane,repo:spira",
+                    "--body-file",
+                    "-",
+                ]),
+                Some(&builder_body(build)),
+                &caller(&[]),
+                &seen,
+            )
+        };
+        let refusal = |build: &str| file("T", build).0.expect_err(build);
+        for build in [
+            "Delete the round-red alarm.",
+            "Retires: the round-red alarm",
+            "Retires: the round-red alarm; replaced by sp-gone",
+        ] {
+            let (code, text) = refusal(build);
+            assert_eq!(code, bead::guard::REFUSED, "{build}");
+            assert!(text.contains("Retires: none"), "{build}: {text}");
+        }
+        assert!(file("Remove the alert for stalls", "Do it.").0.is_err());
+        let (ok, args, _) = file(
+            "T",
+            "Delete the alarm.\nRetires: the alarm; replaced by sp-r",
+        );
+        assert_eq!(ok, Ok(()));
+        assert!(
+            args.iter().any(|a| a.contains("awaits-landed:sp-r")),
+            "{args:?}"
+        );
+        assert!(file("T", "Retires: none\nRemove the alarm's unused field")
+            .0
+            .is_ok());
+        assert!(file("T", "Delete:\n- the unused flag").0.is_ok());
+    }
+
+    #[test_id(t7bdlzr)]
+    #[test]
+    fn a_body_update_is_judged_whole_and_carries_the_labels_that_hold_the_item_for_its_replacement()
+    {
+        let seen = |id: &str| match id {
+            "sp-a" => Some(shown(
+                &["builder-lane", "repo:spira", "awaits-landed:sp-old"],
+                &["sp-old", "sp-r"],
+            )),
+            "sp-b" => Some(shown(&["builder-lane", "repo:spira"], &["sp-old"])),
+            "sp-r" | "sp-old" => Some(shown(&[], &[])),
+            _ => None,
+        };
+        let update = |id: &str, build: &str| {
+            filing_guard_seeing(
+                &v(&["update", id, "--body-file", "-"]),
+                Some(&builder_body(build)),
+                &caller(&[]),
+                &seen,
+            )
+        };
+        let (code, text) = update("sp-a", "Delete the sender.").0.expect_err("prose");
+        assert_eq!(code, bead::guard::REFUSED);
+        assert!(text.contains("Retires: none"), "{text}");
+        let (_, text) = update(
+            "sp-b",
+            "Delete the sender.\nRetires: the sender; replaced by sp-r",
+        )
+        .0
+        .expect_err("no edge");
+        assert!(text.contains("bead.sh dep add sp-b sp-r"), "{text}");
+        let (ok, args, _) = update("sp-a", "Retires: the sender; replaced by sp-r");
+        assert_eq!(ok, Ok(()));
+        let tail: Vec<&str> = args.iter().map(String::as_str).skip(4).collect();
+        assert_eq!(
+            tail,
+            [
+                "--add-label",
+                "awaits-landed:sp-r",
+                "--remove-label",
+                "awaits-landed:sp-old"
+            ]
+        );
+        assert!(update("sp-a", "Retires: none").0.is_ok());
+    }
 
     #[test_id(t3hfwau)]
     #[test]

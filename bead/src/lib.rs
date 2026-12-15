@@ -985,6 +985,8 @@ pub struct ShowRow {
     pub external_ref: String,
     pub created_at: String,
     pub metadata: serde_json::Map<String, serde_json::Value>,
+    /// The ids the item waits on by a `blocks` edge, when the payload lists its dependencies.
+    pub blocks: Vec<String>,
 }
 
 /// Parses one `bd show --json` payload — an object, or a one-element array of one (both
@@ -1058,6 +1060,15 @@ pub fn parse_show_row(json: &str) -> Option<ShowRow> {
             .get("parent")
             .and_then(|p| p.as_str())
             .map(str::to_string),
+        blocks: obj
+            .get("dependencies")
+            .and_then(|d| d.as_array())
+            .into_iter()
+            .flatten()
+            .filter(|d| d["type"] == "blocks" || d["dependency_type"] == "blocks")
+            .filter_map(|d| d["depends_on_id"].as_str().or(d["id"].as_str()))
+            .map(str::to_string)
+            .collect(),
     })
 }
 
@@ -3349,6 +3360,7 @@ mod tests {
             external_ref: String::new(),
             created_at: String::new(),
             metadata: Default::default(),
+            blocks: Vec::new(),
         };
         assert_eq!(
             stack_after_refusal("sp-a", Some(&row("task", "open", "repo:r")), false, "r"),
@@ -3397,6 +3409,7 @@ mod tests {
                 external_ref: String::new(),
                 created_at: String::new(),
                 metadata: Default::default(),
+                blocks: Vec::new(),
             };
             self.beads.push((id.into(), row));
             self.lc.push((id.into(), "READY".into()));
