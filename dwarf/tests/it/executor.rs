@@ -50,6 +50,10 @@ struct Seen {
     verbs_at_record: Option<Vec<String>>,
     /// The store refuses to record an executor: the attempt is terminal.
     refuse_record: bool,
+    /// The store refuses to record a placement.
+    refuse_place: bool,
+    /// The adapter verbs already run when the attempt's placement was recorded.
+    verbs_at_place: Option<Vec<String>>,
 }
 
 struct Rig {
@@ -272,6 +276,21 @@ fn answer(stream: UnixStream, seen: &Mutex<Seen>, repo: &Path, adapter: &Path) {
         );
         if s.refuse_record {
             let why = "refused: executor-attempt: attempt at-1: Terminal { state: \"FAILED\" }";
+            let _ = (&stream)
+                .write_all(format!("{{\"exit_code\":3,\"len\":{}}}\n{why}", why.len()).as_bytes());
+            return;
+        }
+    }
+    if line.contains("place-attempt") {
+        s.verbs_at_place = Some(
+            std::fs::read_to_string(adapter.join("verbs"))
+                .unwrap_or_default()
+                .lines()
+                .map(String::from)
+                .collect(),
+        );
+        if s.refuse_place {
+            let why = "refused: place-attempt: attempt at-1: Terminal { state: \"SUPERSEDED\" }";
             let _ = (&stream)
                 .write_all(format!("{{\"exit_code\":3,\"len\":{}}}\n{why}", why.len()).as_bytes());
             return;
@@ -652,6 +671,80 @@ fn a_session_whose_attempt_cannot_record_its_executor_runs_no_adapter_verb_and_f
         "{why}"
     );
     assert_eq!(log, "", "no session ran");
+}
+
+fn placement_line(seen: &Seen) -> Option<&String> {
+    seen.lines.iter().find(|l| l.contains("place-attempt"))
+}
+
+#[test_id(tpy4sl9)]
+#[test]
+fn a_placement_the_adapter_writes_in_prepare_is_recorded_after_the_executor_and_before_run() {
+    let rig = Rig::new().under_attempt("at-00000007");
+    std::fs::write(
+        rig.adapter.join("placement"),
+        r#"{"allocation":"ws-a","engine":"claude","model":"m-1"}"#,
+    )
+    .unwrap();
+    let stop = Stop::default();
+    rig.run(Where::Registered, "work", &stop);
+    assert_eq!(stop.executor_failure(), None);
+    let seen = rig.seen.lock().unwrap();
+    let at = |needle: &str| seen.lines.iter().position(|l| l.contains(needle));
+    let placed = placement_line(&seen).expect("a placement was recorded");
+    for want in ["at-00000007", "ws-a", "claude", "m-1"] {
+        assert!(placed.contains(want), "{placed}");
+    }
+    assert!(at("executor-attempt") < at("place-attempt"));
+    assert_eq!(seen.verbs_at_place, Some(vec!["prepare".to_string()]));
+    assert!(rig.verbs().contains(&"run".to_string()));
+}
+
+#[test_id(t7o0lrv)]
+#[test]
+fn an_adapter_that_writes_no_placement_leaves_the_attempt_unplaced_and_the_session_runs() {
+    let rig = Rig::new().under_attempt("at-00000007");
+    let stop = Stop::default();
+    rig.run(Where::Registered, "work", &stop);
+    assert_eq!(stop.executor_failure(), None);
+    assert!(placement_line(&rig.seen.lock().unwrap()).is_none());
+    assert!(rig.verbs().contains(&"run".to_string()));
+}
+
+#[test_id(tw5thqe)]
+#[test]
+fn a_placement_with_an_empty_model_runs_no_session_and_the_failure_names_the_model() {
+    let rig = Rig::new().under_attempt("at-00000007");
+    std::fs::write(
+        rig.adapter.join("placement"),
+        r#"{"allocation":"ws-a","engine":"claude","model":""}"#,
+    )
+    .unwrap();
+    let stop = Stop::default();
+    let (rc, _) = rig.run(Where::Registered, "work", &stop);
+    assert_ne!(rc, 0);
+    assert!(!rig.verbs().contains(&"run".to_string()));
+    assert!(placement_line(&rig.seen.lock().unwrap()).is_none());
+    let why = stop.executor_failure().expect("a failure is recorded");
+    assert!(why.contains("model"), "{why}");
+}
+
+#[test_id(ta3wwia)]
+#[test]
+fn a_store_that_refuses_the_placement_runs_no_session_and_fails_as_the_executors() {
+    let rig = Rig::new().under_attempt("at-00000007");
+    std::fs::write(
+        rig.adapter.join("placement"),
+        r#"{"allocation":"ws-a","engine":"claude","model":"m-1"}"#,
+    )
+    .unwrap();
+    rig.seen.lock().unwrap().refuse_place = true;
+    let stop = Stop::default();
+    let (rc, _) = rig.run(Where::Registered, "work", &stop);
+    assert_ne!(rc, 0);
+    assert!(!rig.verbs().contains(&"run".to_string()));
+    let why = stop.executor_failure().expect("a failure is recorded");
+    assert!(why.contains("SUPERSEDED"), "{why}");
 }
 
 #[test_id(tm3p8vd)]

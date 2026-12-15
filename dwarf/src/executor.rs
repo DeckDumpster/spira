@@ -89,6 +89,32 @@ pub struct AttemptLink {
 }
 
 impl AttemptLink {
+    /// Records the placement the adapter reported. A store that refuses or does not answer is an `Err`.
+    pub fn place(&self, [allocation, engine, model]: &[String; 3]) -> Result<(), String> {
+        let r = self
+            .lc
+            .call(&[
+                "place-attempt",
+                &self.id,
+                "--allocation",
+                allocation,
+                "--engine",
+                engine,
+                "--model",
+                model,
+            ])
+            .map_err(|e| e.to_string())?;
+        if r.code == 0 {
+            return Ok(());
+        }
+        Err(format!(
+            "attempt {} could not record its placement: spira-lc exited {}: {}",
+            self.id,
+            r.code,
+            r.why()
+        ))
+    }
+
     /// Records `executor` on the attempt, so the controller can ask that adapter whether the
     /// invocation ended. A store that refuses or does not answer is an `Err`.
     pub fn record(&self, executor: &str) -> Result<(), String> {
@@ -108,6 +134,42 @@ impl AttemptLink {
     }
 }
 
+/// Where the adapter reports having placed the session: three non-empty strings.
+#[derive(Debug, serde::Deserialize)]
+struct Reported {
+    allocation: Option<String>,
+    engine: Option<String>,
+    model: Option<String>,
+}
+
+fn reported_placement(file: &Path) -> Result<Option<[String; 3]>, String> {
+    let Ok(text) = std::fs::read_to_string(file) else {
+        return Ok(None);
+    };
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    let r: Reported = serde_json::from_str(&text).map_err(|e| {
+        format!(
+            "the placement file {} is not a placement object: {e}",
+            file.display()
+        )
+    })?;
+    let field = |name: &str, v: Option<String>| {
+        v.filter(|v| !v.trim().is_empty()).ok_or_else(|| {
+            format!(
+                "the placement file {} holds no non-empty {name}",
+                file.display()
+            )
+        })
+    };
+    Ok(Some([
+        field("allocation", r.allocation)?,
+        field("engine", r.engine)?,
+        field("model", r.model)?,
+    ]))
+}
+
 #[derive(Serialize)]
 struct Request<'a> {
     executor: &'a str,
@@ -122,6 +184,7 @@ struct Request<'a> {
     store_address: &'a Path,
     log: &'a Path,
     failure_file: &'a Path,
+    placement_file: &'a Path,
     compile_marks: Option<PathBuf>,
     system_prompt: &'a str,
     task: &'a str,
@@ -436,10 +499,12 @@ impl SessionClock for AdapterClock<'_> {
 
 impl AdapterLauncher {
     /// The request file for `spec`, written owner-only.
-    fn write_request(&self, spec: &SessionSpec) -> Result<(PathBuf, PathBuf), String> {
+    fn write_request(&self, spec: &SessionSpec) -> Result<(PathBuf, PathBuf, PathBuf), String> {
         let path = request_path(&self.place.run_dir, &self.place.bead);
         let failure = spec.log.with_extension("executor-failure");
         let _ = std::fs::remove_file(&failure);
+        let placement = spec.log.with_extension("executor-placement");
+        let _ = std::fs::remove_file(&placement);
         let marks = spec.timeout.map(|_| spec.log.with_extension("compiling"));
         let mut env = spec.env.clone();
         if let Some(m) = &marks {
@@ -461,6 +526,7 @@ impl AdapterLauncher {
             store_address: &self.place.store_address,
             log: &spec.log,
             failure_file: &failure,
+            placement_file: &placement,
             compile_marks: marks,
             system_prompt: &self.place.system_prompt,
             task: &self.place.task,
@@ -470,7 +536,7 @@ impl AdapterLauncher {
         };
         let body = serde_json::to_vec_pretty(&request).map_err(|e| e.to_string())?;
         write_private(&path, &body).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-        Ok((path, failure))
+        Ok((path, failure, placement))
     }
 
     fn lost(&self, stop: &Stop, request: &Path, why: &str) -> i32 {
@@ -510,7 +576,7 @@ impl AdapterLauncher {
                 return 1;
             }
         }
-        let (request, failure) = match self.write_request(spec) {
+        let (request, failure, placement) = match self.write_request(spec) {
             Ok(r) => r,
             Err(e) => {
                 stop.fail_executor(&e);
@@ -519,6 +585,15 @@ impl AdapterLauncher {
         };
         if let Err(e) = self.exec.step("prepare", &request) {
             return self.lost(stop, &request, &failure_text(&failure).unwrap_or(e));
+        }
+        match reported_placement(&placement) {
+            Err(e) => return self.lost(stop, &request, &e),
+            Ok(Some(p)) => {
+                if let Some(Err(e)) = self.place.attempt.as_ref().map(|a| a.place(&p)) {
+                    return self.lost(stop, &request, &e);
+                }
+            }
+            Ok(None) => {}
         }
         let (Ok(stdin), Ok(out)) = (
             std::fs::File::open(&spec.stdin_file),
