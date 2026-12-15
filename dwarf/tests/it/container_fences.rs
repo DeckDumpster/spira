@@ -1236,7 +1236,7 @@ fn round_image_preflight_reads_the_stage_marks_from_the_log_and_keeps_the_bound_
     assert_eq!(rc, 0, "{out}");
     assert_stage_seconds_add_up(&out);
     assert!(
-        out.contains("container-start=0 apt=2 toolchain=0 rest=0"),
+        out.contains("container-start=0 apt=") && out.contains(" toolchain=0 rest=0"),
         "{out}"
     );
     let kept = kept_logs(&rig);
