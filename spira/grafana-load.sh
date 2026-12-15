@@ -17,7 +17,10 @@
 # `grafana-load: could not run: <cause>` and exits 75, which the gate records as no verdict.
 #
 # The drill runs when the diff touches the alerting files, spira/metrics/alert-drills/, this script
-# or the drill's source, after a load that passed. It exits 1 naming a rule that did not fire.
+# or the drill's source, after a load that passed. It drills the rules whose rule file, drill or
+# notification path the branch changes, and every rule for this script or the drill's source. A
+# rule's `for` is shortened with the group interval, so it adds nothing to the drill's cutoff.
+# It exits 1 naming a rule that did not fire.
 #
 # Not covered: a panel's queries, and anything that needs the production credential, the alarm
 # receiver or the network the live unit joins.
@@ -42,8 +45,8 @@ while [ $# -gt 0 ]; do
 done
 DRILL_GATE=("${GATE[@]}")
 if [ ${#GATE[@]} = 0 ]; then
-    # batch-job: every rule's drill at its limit, in batches
-    DRILL_GATE=(timeout 1800 cargo run -q --manifest-path "$TREE/Cargo.toml" -p gate --)
+    # batch-job: compiles the tree's gate, then drills every rule's stack at its cutoff
+    DRILL_GATE=(timeout 600 cargo run -q --manifest-path "$TREE/Cargo.toml" -p gate --)
     # batch-job: compiles the tree's own gate, which a release older than this step lacks the subcommand of
     # outlives the log follower's $LIMIT, so the limit is never reported as the reader failing
     GATE=(timeout "$((LIMIT + 30))" cargo run -q --manifest-path "$TREE/Cargo.toml" -p gate --)
