@@ -3,7 +3,7 @@ use crate::alert_drill::*;
 pub(crate) const CASE: RuleCase = RuleCase {
     rules: &[Declared {
         uid: "spira-config-resolve-failed",
-        group_by: &["component", "operation"],
+        group_by: &["component", "operation", "file", "caller", "error"],
         repeat: "8760h",
         runbook: true,
     }],
@@ -13,10 +13,20 @@ pub(crate) const CASE: RuleCase = RuleCase {
 
 fn config_resolve(d: &Drill) {
     const UID: &str = "spira-config-resolve-failed";
-    let labels = [("component", "spira-config"), ("operation", "get")];
+    let labels = [
+        ("component", "spira-config"),
+        ("operation", "get"),
+        ("file", "h/cfg/prod.toml"),
+        ("caller", "spira-loom-prod.service"),
+        ("error", "spira-config: expected newline at line 3"),
+    ];
     let set = d.set();
     set.count(1, "spira_config_resolve_failures", &labels);
     set.fires(UID, &labels, "sop-toml-gate-basic-string-breaks-config");
+    assert_eq!(
+        set.summaries(UID),
+        ["spira-loom-prod.service failed to get h/cfg/prod.toml: spira-config: expected newline at line 3"]
+    );
     let set = d.set();
     set.sample(1200, "spira_config_resolve_failures", 1.0, &labels);
     set.quiet(UID, "an old failure");
