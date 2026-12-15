@@ -2,6 +2,7 @@
 //! have no lifecycle row.
 
 use deciders::rowless_beads_check::{Limits, Plan, Seen};
+use spira_otel::metrics::Point;
 use spira_store::lc_call::LcClient;
 
 use crate::sentinel::Env;
@@ -113,14 +114,33 @@ pub fn sweep(plan: &Plan, store: &dyn Store) -> (Option<u64>, bool, Result<Vec<S
     (watermark, unmoved, missing)
 }
 
+pub const OPEN_SERIES: &str = "spira_rowless_open_items";
+
 pub fn read(env: &Env, input: &str) -> Result<String, String> {
+    read_with(env, input, &LcClient::configured())
+}
+
+fn read_with(env: &Env, input: &str, store: &dyn Store) -> Result<String, String> {
     let plan: Plan = serde_json::from_str(input).map_err(|e| format!("{FACT}: {e}"))?;
     let number = |key: &str, default: i64| {
         (env.getenv)(key)
             .and_then(|v| v.trim().parse::<i64>().ok())
             .unwrap_or(default)
     };
-    let (watermark, unmoved, missing) = sweep(&plan, &LcClient::configured());
+    let (watermark, unmoved, missing) = sweep(&plan, store);
+    if let Ok(ids) = &missing {
+        spira_otel::metrics::sink_for(
+            (env.cfg)("SPIRA_METRICS_ENDPOINT").ok().as_deref(),
+            crate::NAME,
+        )
+        .push(
+            &[Point::Gauge {
+                name: OPEN_SERIES,
+                value: ids.len() as f64,
+            }],
+            &[],
+        );
+    }
     super::said(
         FACT,
         &Seen {
@@ -179,6 +199,75 @@ mod tests {
                 other => Err(format!("unexpected {other:?}")),
             }
         }
+    }
+
+    /// The series a whole read pushes to the endpoint its configuration names.
+    fn pushed(store: &dyn Store) -> Vec<spira_otel::metrics::fixture::Sample> {
+        let capture = spira_otel::metrics::fixture::Capture::start();
+        let cfg = |key: &str| {
+            Ok(match key {
+                "SPIRA_METRICS_ENDPOINT" => capture.addr.clone(),
+                _ => String::new(),
+            })
+        };
+        let env = Env {
+            cfg: &cfg,
+            getenv: &|_| None,
+            repos: &crate::Real,
+            git: &crate::Real,
+        };
+        let input = serde_json::to_string(&plan(None, &[], None)).unwrap();
+        read_with(&env, &input, store).unwrap();
+        // Each push is answered once recorded, so the control's arrival ends the read's too.
+        spira_otel::metrics::MetricsSink::new(
+            Some(&capture.addr),
+            "t",
+            std::time::Duration::from_secs(5),
+        )
+        .push(
+            &[Point::Gauge {
+                name: "control",
+                value: 1.0,
+            }],
+            &[],
+        );
+        let samples = capture.samples(1);
+        assert!(samples.iter().any(|s| s.name == "control"), "{samples:?}");
+        samples
+            .into_iter()
+            .filter(|s| s.name == OPEN_SERIES)
+            .collect()
+    }
+
+    struct Unreadable(Held);
+
+    impl Store for Unreadable {
+        fn content_list(&self, args: &[&str]) -> Result<String, String> {
+            self.0.content_list(args)
+        }
+
+        fn answer(&self, argv: &[&str]) -> Result<String, String> {
+            match argv {
+                ["list", ..] => Err("store down".into()),
+                _ => self.0.answer(argv),
+            }
+        }
+    }
+
+    #[test_id(t6ryse4)]
+    #[test]
+    fn a_completed_read_pushes_the_count_of_open_items_with_no_row() {
+        let got = pushed(&held(vec!["sp-a", "sp-b", "sp-c"], &["sp-a", "sp-c"]));
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0].value, 1.0);
+        assert!(got[0].labels.keys().all(|k| k == "service.name"), "{got:?}");
+    }
+
+    #[test_id(tla7pu9)]
+    #[test]
+    fn a_read_whose_rows_could_not_be_read_pushes_no_count() {
+        let got = pushed(&Unreadable(held(vec!["sp-a"], &[])));
+        assert!(got.is_empty(), "{got:?}");
     }
 
     fn held(open: Vec<&'static str>, rows: &[&str]) -> Held {
