@@ -1104,6 +1104,7 @@ fn unreachable_field(unreachable: bool) -> String {
     }
 }
 
+#[cfg(test)]
 pub fn record(took: Duration, sql: &str) {
     record_statement(took, sql, false);
 }
