@@ -713,13 +713,14 @@ fn his_no_declines_keeps_his_words_and_a_later_yes_cannot_revive_it() {
     let (id, request, thread) = r.asked(&m);
     let no = says(&m, &thread, READER, "no, keep it", LATER_MS);
     let yes = says(&m, &thread, READER, "yes", LATER_MS + 1);
-    let not_first = r.grant(&m, &request, &yes);
-    assert_eq!(not_first["answered"], false, "{not_first}");
-    assert_eq!(r.grant(&m, &request, &no)["answered"], true);
+    // The call that carried his "no" never arrived; the later one still answers by it.
+    assert_eq!(r.grant(&m, &request, &yes)["answered"], true);
+    assert_eq!(r.grant(&m, &request, &no)["answered"], false);
     assert_eq!(r.grant(&m, &request, &yes)["answered"], false);
     let shown = r.json(&["show-duty", &id]);
     assert_eq!(shown["deadline"].as_i64(), Some(2000));
     assert_eq!(shown["pending"], Value::Null);
+    assert_eq!(shown["requests"][0]["comment"].as_str(), Some(no.as_str()));
     assert_eq!(
         (
             shown["requests"][0]["answer"].as_str(),
@@ -857,4 +858,38 @@ fn the_mark_set_on_an_existing_duty_is_never_cleared_and_list_owed_names_only_th
         (Some(marked.as_str()), Some(0))
     );
     assert_eq!(r.ids(&[]), [plain, marked]);
+}
+
+#[test_id(t7ih4js)]
+#[test]
+fn an_ask_sent_again_posts_him_nothing_and_a_post_that_fails_leaves_nothing_open() {
+    let (r, m) = (Rig::new(), FakeMargin::default());
+    let (id, request, _) = r.asked(&m);
+    let same = ["change-duty", &id, "--deadline", "9000", "--why", "blocked"];
+    let (rc, out) = r.read_by(&m, &same);
+    assert_eq!(rc, 0, "{out}");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["pending"]["id"].as_str(), Some(request.as_str()));
+    assert_eq!(m.comments_posted().len(), 1);
+    let other = ["change-duty", &id, "--deadline", "9500", "--why", "blocked"];
+    assert_eq!(r.read_by(&m, &other).0, 3);
+
+    r.asked(&m);
+    let third = r.add("concierge", None, "2000", "x");
+    r.json(&["change-duty", &third, "--owed-to", "operator"]);
+    m.fail_comment_number(3);
+    let (rc, out) = r.read_by(
+        &m,
+        &[
+            "change-duty",
+            &third,
+            "--deadline",
+            "9000",
+            "--why",
+            "blocked",
+        ],
+    );
+    assert_eq!(rc, 2, "{out}");
+    assert_eq!(m.closed(), ["col3"]);
+    assert_eq!(r.json(&["show-duty", &third])["pending"], Value::Null);
 }

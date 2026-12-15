@@ -120,6 +120,39 @@ fn a_later_deadline_on_an_owed_duty_is_put_to_him_and_the_deadline_stands() {
     assert!(shown.contains("pending request: none"), "{shown}");
 }
 
+#[test_id(te6t8s5)]
+#[test]
+fn a_duty_added_done_on_grant_is_not_closed_by_its_owners_done() {
+    let d = Desk::new();
+    let id = d.duty(&[
+        "add",
+        "--text",
+        "delete the alarm",
+        "--by",
+        "2026-12-15T18:00:00Z",
+        "--done-on-grant",
+    ]);
+    let done = d.duty(&[
+        "done",
+        "--id",
+        &id,
+        "--did",
+        "deleted",
+        "--why",
+        "no replacement",
+    ]);
+    assert!(done.contains("not applied"), "{done}");
+    let shown = d.duty(&["show", "--id", &id]);
+    for part in [
+        "state: WAITING",
+        "owed to operator: true",
+        "done on grant: true",
+        "mark it done: deleted",
+    ] {
+        assert!(shown.contains(part), "{part}: {shown}");
+    }
+}
+
 #[test_id(trkk0rg)]
 #[test]
 fn list_owed_names_each_open_owed_duty_with_its_age_and_pending_request() {

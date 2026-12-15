@@ -533,6 +533,10 @@ pub fn method_of(argv: &[String]) -> String {
             Some(view) => format!("ops-view:{view}"),
             None => "ops-view".to_string(),
         },
+        // A duty change carrying a reason may post to the Margin reader before it answers.
+        Some(v @ ("change-duty" | "close-duty")) if argv.iter().any(|a| a == "--why") => {
+            format!("{v}:ask")
+        }
         Some(v) => v.to_string(),
         None => "-".to_string(),
     }
@@ -1279,6 +1283,16 @@ mod tests {
             assert!(!is_batch_method(&method_of(&argv)), "{verb}");
         }
         assert!(is_batch_method("work:read"));
+    }
+
+    #[test_id(ttxb454)]
+    #[test]
+    fn only_a_duty_change_carrying_a_reason_is_named_apart_as_one_that_may_wait_on_the_reader() {
+        let method = |a: &[&str]| method_of(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        for verb in ["change-duty", "close-duty"] {
+            assert_eq!(method(&[verb, "du-1"]), verb);
+            assert_eq!(method(&[verb, "du-1", "--why", "x"]), format!("{verb}:ask"));
+        }
     }
 
     #[test_id(tubxbzw)]

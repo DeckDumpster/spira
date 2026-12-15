@@ -289,39 +289,46 @@ impl<B: Backend> Store<B> {
             return Ok(DutyMove::NoDuty);
         };
         let why = why.map(str::trim).filter(|w| !w.is_empty());
-        let trial = |asking| {
-            let ev = DutyEvent {
-                expect: rec.row.state,
-                version: rec.row.version,
-                kind: kind.clone(),
-                asking,
-            };
-            duty::apply(&rec.row, &ev)
+        // The machine judges the words first, so nothing it would refuse is put to him.
+        let ev = DutyEvent {
+            expect: rec.row.state,
+            version: rec.row.version,
+            kind: kind.clone(),
+            asking: None,
         };
-        let (Some(Refusal::GrantNeeded), Some(why)) = (trial(None).refusal, why) else {
+        let refusal = duty::apply(&rec.row, &ev).refusal;
+        let (Some(why), Some(asked)) = (why, duty::needs_grant(&rec.row, &kind)) else {
             return self.apply_duty(id, kind, None, at, req);
         };
-        let mut asking = Asking {
+        match refusal {
+            Some(Refusal::GrantNeeded) => {}
+            // A call sent again is answered with the request it already recorded, not a new post.
+            Some(Refusal::RequestPending { .. })
+                if rec
+                    .row
+                    .pending()
+                    .is_some_and(|p| p.asked == asked && p.why == why) =>
+            {
+                return Ok(DutyMove::Asked(Box::new(rec)));
+            }
+            _ => return self.apply_duty(id, kind, None, at, req),
+        }
+        let margin = reader();
+        let thread = post_request(margin.as_ref(), &rec.row, &asked, why)
+            .map_err(|e| Error::Backend(format!("the request was not put to the operator: {e}")))?;
+        let collection = thread.collection.clone();
+        let asking = Asking {
             why: why.to_string(),
             by: rec.row.owner.clone(),
             at,
-            thread: MarginThread {
-                collection: String::new(),
-                thread: String::new(),
-                url: String::new(),
-            },
+            thread,
         };
-        let Some(asked) = trial(Some(asking.clone()))
-            .row
-            .requests
-            .pop()
-            .map(|r| r.asked)
-        else {
-            return self.apply_duty(id, kind, Some(asking), at, req);
-        };
-        asking.thread = post_request(reader().as_ref(), &rec.row, &asked, why)
-            .map_err(|e| Error::Backend(format!("the request was not put to the operator: {e}")))?;
-        self.apply_duty(id, kind, Some(asking), at, req)
+        let out = self.apply_duty(id, kind, Some(asking), at, req)?;
+        if !matches!(out, DutyMove::Asked(_)) {
+            // Best effort: the refusal is the answer either way.
+            let _ = margin.close(&collection);
+        }
+        Ok(out)
     }
 
     /// Answers request `request` with the comment `comment_id` as the reader holds it on that
@@ -359,29 +366,26 @@ impl<B: Backend> Store<B> {
                 created_at_ms: c.created_at_ms,
             })
             .collect();
-        let Some(named) = comments.iter().find(|c| c.id == comment_id) else {
-            return Ok(Grant::Nothing(format!(
-                "the thread of {request} holds no comment {comment_id}"
-            )));
-        };
-        let Some(first) = comments
+        // His first reply decides, whichever of his replies is named: the call that carried the
+        // first may have been lost, and a later word does not revise it.
+        let first = comments
             .iter()
-            .filter(|c| asked.answerable_by(c))
-            .min_by_key(|c| c.created_at_ms)
-        else {
+            .any(|c| c.id == comment_id && asked.answerable_by(c))
+            .then(|| {
+                comments
+                    .iter()
+                    .filter(|c| asked.answerable_by(c))
+                    .min_by_key(|c| c.created_at_ms)
+            })
+            .flatten();
+        let Some(first) = first else {
             return Ok(Grant::Nothing(format!(
-                "the operator has not replied to {request}"
+                "the thread of {request} holds no reply of the operator's {comment_id}"
             )));
         };
-        if first.id != named.id {
-            return Ok(Grant::Nothing(format!(
-                "comment {comment_id} is not the operator's first reply to {request}; {} is",
-                first.id
-            )));
-        }
         let kind = DutyEventKind::Answer {
             request: request.to_string(),
-            comment: named.clone(),
+            comment: first.clone(),
         };
         Ok(match self.apply_duty(id, kind, None, at, req)? {
             DutyMove::Moved(d) | DutyMove::Asked(d) => Grant::Answered(d),
@@ -638,7 +642,12 @@ fn post_request(
         first: 1,
         last: 1,
     };
-    let comment = margin.post_comment(&collection.id, &anchor, &body, false, None)?;
+    let comment = margin
+        .post_comment(&collection.id, &anchor, &body, false, None)
+        .inspect_err(|_| {
+            // Best effort: the post's own failure is what is reported.
+            let _ = margin.close(&collection.id);
+        })?;
     Ok(MarginThread {
         collection: collection.id,
         thread: comment.thread,

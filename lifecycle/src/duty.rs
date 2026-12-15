@@ -458,7 +458,7 @@ pub fn apply(row: &DutyRow, ev: &DutyEvent) -> Outcome<DutyRow> {
 
 /// The request `kind` amounts to when an owed duty will not take it on the session's word: a
 /// later deadline, another condition or text, a withdrawal, and done where he asked for that.
-fn needs_grant(row: &DutyRow, kind: &DutyEventKind) -> Option<Asked> {
+pub fn needs_grant(row: &DutyRow, kind: &DutyEventKind) -> Option<Asked> {
     if !row.owed_to_operator {
         return None;
     }
