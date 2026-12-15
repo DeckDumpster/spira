@@ -160,7 +160,13 @@ fn world(run: &Path) -> Option<World> {
 
 /// One row for each non-terminal attempt; `None` when the records cannot be read.
 fn dwarf_rows(src: &Dwarves) -> Option<Vec<Row>> {
-    let answer: serde_json::Value = serde_json::from_str(&(src.attempts)()?).ok()?;
+    attempt_rows(&(src.attempts)()?, src.model)
+}
+
+/// The rows of a `list-attempts` answer; `model` is the persona's model, shown for an attempt
+/// whose adapter reported no placement.
+pub fn attempt_rows(answer: &str, model: &dyn Fn(&str) -> Option<String>) -> Option<Vec<Row>> {
+    let answer: serde_json::Value = serde_json::from_str(answer).ok()?;
     let mut rows = Vec::new();
     for a in answer.get("attempts")?.as_array()? {
         let text = |k: &str| a.get(k).and_then(|v| v.as_str());
@@ -174,9 +180,14 @@ fn dwarf_rows(src: &Dwarves) -> Option<Vec<Row>> {
             .get("awaiting_since")
             .and_then(|v| v.as_i64())
             .filter(|t| *t > 0);
-        let who = text("executor")
-            .filter(|e| !e.is_empty())
-            .map_or_else(|| text("worker"), Some)?;
+        let placement = a.get("placement").filter(|p| !p.is_null());
+        let placed = |k: &str| placement?.get(k)?.as_str().filter(|v| !v.is_empty());
+        let who = match placed("allocation") {
+            Some(allocation) => allocation,
+            None => text("executor")
+                .filter(|e| !e.is_empty())
+                .map_or_else(|| text("worker"), Some)?,
+        };
         let phase = state.as_str().to_lowercase();
         let mut parts = vec![rune.to_string(), who.to_string(), text("slot")?.to_string()];
         match awaiting {
@@ -186,7 +197,11 @@ fn dwarf_rows(src: &Dwarves) -> Option<Vec<Row>> {
             }
             None => parts.push(phase.clone()),
         }
-        parts.extend((src.model)(rune));
+        match (placement, placed("engine"), placed("model")) {
+            (None, ..) => parts.extend(model(rune)),
+            (Some(_), Some(engine), Some(m)) => parts.push(format!("{engine}/{m}")),
+            (Some(_), ..) => {}
+        }
         let why = awaiting.map(|_| match text("awaiting_why").filter(|w| !w.is_empty()) {
             Some(w) => format!("{phase}: {w}"),
             None => phase.clone(),
@@ -351,6 +366,72 @@ mod tests {
             "state": state, "reserved_at": 700,
         })
         .to_string()
+    }
+
+    fn placed_attempt(id: &str, slot: &str, state: &str, p: (&str, &str, &str)) -> String {
+        serde_json::json!({
+            "attempt_id": id, "rune": "builder", "worker": "w-9", "slot": slot, "bead": id,
+            "state": state, "executor": "far", "reserved_at": 700,
+            "placement": {"allocation": p.0, "engine": p.1, "model": p.2},
+        })
+        .to_string()
+    }
+
+    #[test_id(t9xs8xy)]
+    #[test]
+    fn an_attempt_with_a_placement_shows_its_allocation_and_engine_model_not_the_adapter_or_persona(
+    ) {
+        let f = Fixture::new(
+            "inflight-placed",
+            Some(answer(&[
+                placed_attempt("sp-a", "slot-a", "RUNNING", ("ws-a", "claude", "m-1")),
+                placed_attempt("sp-b", "slot-b", "RUNNING", ("ws-b", "codex", "m-2")),
+            ])),
+        );
+        let kv = f.pass();
+        assert_eq!(
+            get(&kv, "SP_INFLIGHT_ROW0"),
+            "dwarf|sp-a|builder ws-a slot-a running claude/m-1|700||"
+        );
+        assert_eq!(
+            get(&kv, "SP_INFLIGHT_ROW1"),
+            "dwarf|sp-b|builder ws-b slot-b running codex/m-2|700||"
+        );
+    }
+
+    #[test_id(tfuobn4)]
+    #[test]
+    fn an_awaiting_attempt_with_a_placement_keeps_the_awaiting_form_with_the_placement() {
+        let mut a: serde_json::Value = serde_json::from_str(&placed_attempt(
+            "sp-a",
+            "slot-a",
+            "CANCELLING",
+            ("ws-a", "claude", "m-1"),
+        ))
+        .unwrap();
+        a["awaiting_since"] = 800.into();
+        a["awaiting_why"] = "stop sent".into();
+        let rows = attempt_rows(&answer(&[a.to_string()]), &|_| Some("claude-x".into())).unwrap();
+        assert_eq!(
+            rows[0].detail,
+            "builder ws-a slot-a awaiting confirmation sp-a claude/m-1"
+        );
+        assert_eq!(rows[0].why.as_deref(), Some("cancelling: stop sent"));
+    }
+
+    #[test_id(t4sd8xz)]
+    #[test]
+    fn an_incomplete_placement_shows_no_persona_model_beside_the_reported_allocation() {
+        let mut a: serde_json::Value = serde_json::from_str(&placed_attempt(
+            "sp-a",
+            "slot-a",
+            "RUNNING",
+            ("ws-a", "claude", ""),
+        ))
+        .unwrap();
+        a["placement"]["engine"] = "claude".into();
+        let rows = attempt_rows(&answer(&[a.to_string()]), &|_| Some("claude-x".into())).unwrap();
+        assert_eq!(rows[0].detail, "builder ws-a slot-a running");
     }
 
     fn answer(attempts: &[String]) -> String {

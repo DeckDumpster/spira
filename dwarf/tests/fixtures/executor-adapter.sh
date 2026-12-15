@@ -7,7 +7,8 @@
 # `status` answers what the file `status-answer` holds (`running` when absent): `ended`,
 # `ended:<attempt>` (ended for that attempt only), `fail`, `twice` or `silent`; a file
 # `without-status` makes the verb unknown. A file `fail-stop` makes `stop` exit non-zero; each
-# `stop` appends the attempt its request names to `stops`.
+# `stop` appends the attempt its request names to `stops`. A file `placement` beside it is copied to
+# the request's `placement_file` during `prepare`.
 verb=$1
 req=$2
 here=$(cd "$(dirname "$0")" && pwd)
@@ -27,7 +28,8 @@ prepare)
     fi
     rm -rf "$worker/wt"
     git clone -q "$repo" "$worker/wt" &&
-        git -C "$worker/wt" checkout -q -B "$branch" "$(f .commit)"
+        git -C "$worker/wt" checkout -q -B "$branch" "$(f .commit)" &&
+        if [ -e "$here/placement" ]; then cp "$here/placement" "$(f .placement_file)"; fi
     ;;
 run)
     eval set -- "$(jq -r '["env","-i"] + (.env|to_entries|map("\(.key)=\(.value)")) + [.prog] + .args | @sh' "$req")"
