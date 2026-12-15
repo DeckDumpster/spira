@@ -12,10 +12,6 @@ use crate::host_section::{self as hs, Cfg, Config, Ports, Reaper, Stale};
 /// The filesystem root, where the host section measures the root role.
 pub const ROOT_PATH: &str = system_paths::ROOT;
 
-const MOUNTINFO: &str = "/proc/self/mountinfo"; // not a path: the kernel's mount table
-const LOADAVG: &str = "/proc/loadavg"; // not a path: the kernel's load average
-const CPU_ONLINE: &str = "/sys/devices/system/cpu/online"; // not a path: the kernel's online cpu list
-
 /// The config as it is on disk now.
 pub struct SpiraConfig;
 
@@ -72,7 +68,7 @@ impl Reaper for TargetReap {
 /// The paths the roles are measured at: `scratch` and `psi_dir` are the probes' own, as the
 /// caller resolved them, and the worktrees sit under the run directory at the declared subdir.
 pub fn cfg_of(run: &Path, scratch: Option<String>, psi_dir: Option<String>) -> Result<Cfg, String> {
-    let mountinfo = std::fs::read_to_string(MOUNTINFO).unwrap_or_default();
+    let mountinfo = std::fs::read_to_string(system_paths::PROC_SELF_MOUNTINFO).unwrap_or_default();
     let bases = spira_config::build_dir::configured_bases()
         .iter()
         .filter_map(|b| {
@@ -82,8 +78,8 @@ pub fn cfg_of(run: &Path, scratch: Option<String>, psi_dir: Option<String>) -> R
         .collect();
     Ok(Cfg {
         bases,
-        loadavg: LOADAVG.to_string(),
-        cpu_online: CPU_ONLINE.to_string(),
+        loadavg: system_paths::PROC_LOADAVG.to_string(),
+        cpu_online: system_paths::SYS_CPU_ONLINE.to_string(),
         scratch: scratch.unwrap_or_else(|| system_paths::TMP.to_string()),
         worktrees: run
             .join(spira_config::process::cfg("SPIRA_HOST_WORKTREE_SUBDIR")?)
@@ -201,22 +197,22 @@ mod tests {
 
     fn cfg() -> Cfg {
         Cfg {
-            scratch: "/s".into(),
-            worktrees: "/w".into(),
-            root: "/r".into(),
-            psi_dir: "/psi".into(),
-            bases: vec![("ssd-b".into(), "/b".into())],
-            loadavg: "/load".into(),
-            cpu_online: "/online".into(),
+            scratch: "s".into(),
+            worktrees: "w".into(),
+            root: "r".into(),
+            psi_dir: "psi".into(),
+            bases: vec![("ssd-b".into(), "b".into())],
+            loadavg: "load".into(),
+            cpu_online: "online".into(),
         }
     }
 
     fn usage(path: &str) -> Option<Usage> {
         let (avail_mib, size_mib) = match path {
-            "/r" => (100, 1000),
-            "/s" => (5, 50),
-            "/w" => (7, 70),
-            "/b" => (9, 90),
+            "r" => (100, 1000),
+            "s" => (5, 50),
+            "w" => (7, 70),
+            "b" => (9, 90),
             _ => return None,
         };
         Some(Usage {
@@ -249,9 +245,9 @@ mod tests {
     #[test]
     fn a_pass_pushes_each_roles_free_and_size_bytes_the_io_avg60_load_and_cores() {
         let got = run(&[
-            ("/psi/io", PSI),
-            ("/load", "3.25 2.00 1.00 1/100 5\n"),
-            ("/online", "0-7\n"),
+            ("psi/io", PSI),
+            ("load", "3.25 2.00 1.00 1/100 5\n"),
+            ("online", "0-7\n"),
         ]);
         let at = |name: &str, role: Option<&str>| got[&(name.to_string(), role.map(String::from))];
         for (role, free, size) in [
@@ -271,7 +267,7 @@ mod tests {
     #[test_id(tqndx63)]
     #[test]
     fn an_unreadable_psi_file_pushes_no_io_series_and_the_others_still_go() {
-        let got = run(&[("/load", "0.50 0 0 1/1 1"), ("/online", "0-1")]);
+        let got = run(&[("load", "0.50 0 0 1/1 1"), ("online", "0-1")]);
         assert!(!got.keys().any(|(n, _)| n == "spira_host_io_full_avg60"));
         assert_eq!(got[&("spira_host_load1".into(), None)], 0.5);
         assert_eq!(got[&("spira_host_cores".into(), None)], 2.0);
@@ -281,16 +277,16 @@ mod tests {
     #[test_id(tju3er3)]
     #[test]
     fn a_base_is_named_by_the_basename_of_the_mount_that_holds_it() {
-        let mounts = "1 0 8:1 / / rw - ext4 a b\n2 1 8:16 / /srv/ssd-b rw - ext4 a b\n";
-        assert_eq!(
-            hs::mount_role(mounts, "/srv/ssd-b/builds").as_deref(),
-            Some("ssd-b")
+        let abs = |p: &str| format!("{}{p}", system_paths::ROOT);
+        let mounts = format!(
+            "1 0 8:1 {r} {r} rw - ext4 a b\n2 1 8:16 {r} {} rw - ext4 a b\n",
+            abs("srv/ssd-b"),
+            r = system_paths::ROOT
         );
-        assert_eq!(hs::mount_role(mounts, "/home/x").as_deref(), Some("root"));
-        assert_eq!(
-            hs::mount_role(mounts, "/srv/ssd-bb").as_deref(),
-            Some("root")
-        );
+        let role = |p: &str| hs::mount_role(&mounts, &abs(p));
+        assert_eq!(role("srv/ssd-b/builds").as_deref(), Some("ssd-b"));
+        assert_eq!(role("home/x").as_deref(), Some("root"));
+        assert_eq!(role("srv/ssd-bb").as_deref(), Some("root"));
         assert_eq!(hs::online_cores("0-3,6,8-9"), Some(7));
         assert_eq!(hs::online_cores("junk"), None);
     }
