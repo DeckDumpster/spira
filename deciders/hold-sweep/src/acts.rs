@@ -109,6 +109,12 @@ impl Diag {
             .ok_or_else(|| format!("spira-lc list --ids {bead}: the row names no repo"))
     }
 
+    pub fn tip(&self, bead: &str) -> Result<String, String> {
+        text(&self.row_of(bead)?, "tip")
+            .filter(|t| !t.is_empty())
+            .ok_or_else(|| format!("spira-lc list --ids {bead}: the row names no tip"))
+    }
+
     /// The bead's `github:` reference; `Err` when its show answer cannot be read.
     pub fn github_ref(&self, bead: &str) -> Result<Option<String>, String> {
         let shown: Value = serde_json::from_str(self.issue.trim())
@@ -273,6 +279,21 @@ pub fn steps_of(hold: &Hold, action: &Action, ctx: &Ctx) -> Result<Vec<Step>, St
                     "{missing}bead: {bead}\npoisoned by {}\nreason: {reason}\n\nlast {} lifecycle events:\n{history}\ncurrent row:\n{show}\nUnpoison it (spira-lc unhold {bead} poison) or drop it. The sweep never lifts a poison.\n",
                     hold.actor.as_deref().unwrap_or("unknown"),
                     super::history::HISTORY_TAIL_LEN,
+                ),
+            ));
+        }
+        Action::ReportUnmatched => {
+            let tip = ctx
+                .diag
+                .ok_or_else(|| format!("spira-lc list --ids {bead}: not read"))?
+                .tip(bead)?;
+            steps.push(note(
+                "concierge",
+                &format!("HOLD SWEEP: {bead} has no issue-match verdict by its deadline"),
+                &format!(
+                    "bead: {bead}\ntip: {tip}\nsubmitted {} ago\n\nNo issue-match pass has recorded a verdict on this tip, so it is held and is not landed. Its pass is the item titled \"Issue match: {bead} at {}\"; see why that one has not finished, or that none was filed. The sweep does not lift the hold: only a verdict does.\n",
+                    age_h(hold.since, now),
+                    tip.get(..10).unwrap_or(&tip),
                 ),
             ));
         }

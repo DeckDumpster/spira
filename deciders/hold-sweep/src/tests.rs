@@ -21,6 +21,7 @@ fn values(shadow: &str, claims: &str, window: &str, fallback: &str) -> Values {
         (DEADLINE_KEY, "900"),
         (FALLBACK_KEY, fallback),
         (HOME_REPO_KEY, "home-repo"),
+        (MATCH_DEADLINE_KEY, "600"),
     ])
 }
 
@@ -939,18 +940,18 @@ fn the_decider_declares_the_holds_of_each_kind_the_open_asks_and_one_beads_histo
     assert_eq!(named(ROW)[2], cursor);
     assert_eq!(named(ISSUE)[6], cursor);
     assert!(!named(ISSUE).contains(&Arg::text("show")), "an unknown bead is an error from content show, and the cursor is none between beads");
-    assert_eq!(asks.len(), 8);
+    assert_eq!(asks.len(), 9);
 }
 
 #[test_id(to76bxc)]
 #[test]
 fn the_config_reads_the_kill_switch_the_breaker_the_deadline_and_the_fallback_from_the_declared_keys() {
     let cfg = Decide::configure(&values("disk holds", "3", "90", "1")).unwrap();
-    assert_eq!(cfg, Config { shadow: true, breaker: Breaker::new(3, 90), deadline_secs: 900, fallback: true, home_repo: "home-repo".into() });
+    assert_eq!(cfg, Config { shadow: true, breaker: Breaker::new(3, 90), deadline_secs: 900, fallback: true, home_repo: "home-repo".into(), match_deadline_secs: 600 });
     assert!(Decide::configure(&values("*", "3", "90", "0")).unwrap().shadow);
     let other = Decide::configure(&values("disk", "3", "90", " 0 ")).unwrap();
     assert_eq!((other.shadow, other.fallback), (false, false));
-    let why = Decide::configure(&Values::of([(SHADOW_KEY, ""), (CLAIMS_KEY, "1"), (WINDOW_KEY, "1"), (DEADLINE_KEY, "soon"), (FALLBACK_KEY, "1")])).unwrap_err();
+    let why = Decide::configure(&Values::of([(SHADOW_KEY, ""), (CLAIMS_KEY, "1"), (WINDOW_KEY, "1"), (DEADLINE_KEY, "soon"), (FALLBACK_KEY, "1"), (MATCH_DEADLINE_KEY, "1")])).unwrap_err();
     assert!(why.contains(DEADLINE_KEY), "{why}");
 }
 
@@ -1084,4 +1085,36 @@ fn a_hold_placed_as_the_pass_began_is_judged_by_the_next_pass_not_this_one() {
     assert!(got.mails().is_empty(), "{:?}", got.mails());
     assert_eq!(got.wake, Some((NOW + 1) * 1000));
     assert_eq!(run.pass(NOW + 1, ok).mails().len(), 1);
+}
+
+#[test_id(t3ncdkb)]
+#[test]
+fn a_tip_with_no_match_verdict_by_its_deadline_is_reported_once_naming_item_and_tip() {
+    let tip = "a".repeat(40);
+    let mut store = Store::default().with(
+        Kind::Match,
+        "sp-a",
+        vec![event("Submit", "", "", "builder", NOW)],
+    );
+    store.rows.insert(
+        "sp-a".into(),
+        json!([{"bead_id": "sp-a", "repo": "spira", "tip": tip}]).to_string(),
+    );
+    let mut r = run(store);
+
+    let early = r.pass(NOW + 599, ok);
+    assert!(early.mails().is_empty(), "{:?}", early.mails());
+    assert_eq!(early.wake, Some((NOW + 600) * 1000));
+
+    let due = r.pass(NOW + 600, ok).mails();
+    assert_eq!(due.len(), 1, "{due:?}");
+    assert_eq!(due[0].mailbox, "concierge");
+    assert!(due[0].subject.contains("sp-a"), "{}", due[0].subject);
+    assert!(due[0].body.contains(&tip), "{}", due[0].body);
+    assert!(r.pass(NOW + 10_000, ok).mails().is_empty());
+
+    let moved = event("Submit", "", "", "builder", NOW + 20_000);
+    r.store.history.get_mut("sp-a").unwrap().push(moved);
+    assert!(r.pass(NOW + 20_001, ok).mails().is_empty());
+    assert_eq!(r.pass(NOW + 20_600, ok).mails().len(), 1);
 }

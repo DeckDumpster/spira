@@ -2,7 +2,8 @@
 
 Looks over every live hold and acts on the ones that have stood too long: raises an ask nobody
 has answered, resurfaces a delivered one after 24 hours, reminds the placer of a manual hold every
-72 hours, and gives a poisoned bead or a tripped no-progress breaker to a diagnosing agent. A
+72 hours, reports to the Concierge a tip held for its issue's images with no `issue-match` verdict
+`SPIRA_ISSUE_MATCH_DEADLINE_SECS` after it was taken (once per tip), and gives a poisoned bead or a tripped no-progress breaker to a diagnosing agent. A
 `wait` past its time is left to `hold-lift`. It wakes on a change under `lifecycle/`,
 `readiness/` or `planning/`, a verdict file, and the earliest time it armed for a standing hold.
 
@@ -24,6 +25,7 @@ reads a bead's events; `acts` builds the steps of an act and the texts they send
 - `SPIRA_RECONCILER_SHADOW_KINDS`: kinds the sweep records but does not act on (`*` for all).
 - `SPIRA_NO_PROGRESS_BREAKER_CLAIMS` and `..._WINDOW_MINUTES`: the breaker; unset or zero skips
   every wait and says so.
+- `SPIRA_ISSUE_MATCH_DEADLINE_SECS`: how long a tip waits for its match verdict.
 - `SPIRA_HOME_REPO`: where a diagnosis's harness defect is filed for Skuld.
 - `SPIRA_HOLD_DIAGNOSIS_DEADLINE_SECS` and `SPIRA_HOLD_DIAGNOSIS_FALLBACK` (`1` mails the concierge and holds on no verdict).
 

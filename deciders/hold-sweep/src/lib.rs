@@ -22,7 +22,7 @@ use delivered::{Delivery, Known, Looked};
 pub use acts::{case_of, stem, CaseCall, CaseOp, CaseRef, Diag, Mail, Start, Step, ACTOR};
 pub use history::{bead_ids, ends_terminal, exits_from_history, live_hold_from_history, open_asks};
 pub use rule::{
-    decide, key_of, next_act_at, Action, Answer, AskMail, Breaker, Exit, Hold, Kind, NoVerdict,
+    decide, key_of, match_due, next_act_at, Action, Answer, AskMail, Breaker, Exit, Hold, Kind, NoVerdict,
     Subject, VerdictKind,
 };
 
@@ -42,6 +42,7 @@ pub const WINDOW_KEY: &str = "SPIRA_NO_PROGRESS_BREAKER_WINDOW_MINUTES";
 pub const DEADLINE_KEY: &str = "SPIRA_HOLD_DIAGNOSIS_DEADLINE_SECS";
 pub const FALLBACK_KEY: &str = "SPIRA_HOLD_DIAGNOSIS_FALLBACK";
 pub const HOME_REPO_KEY: &str = "SPIRA_HOME_REPO";
+pub const MATCH_DEADLINE_KEY: &str = "SPIRA_ISSUE_MATCH_DEADLINE_SECS";
 /// The diagnosis cases' directory under the run directory, and every `spira/` branch of any repository.
 pub const DIAGNOSIS_DIR: &str = "hold-diagnosis";
 pub const SPIRA_BRANCH_TOPICS: &str = "ref/+/refs/heads/spira/#";
@@ -56,11 +57,12 @@ const SHADOW_KIND: &str = "holds";
 const LOOK_DEADLINE_MS: u64 = 10_000;
 const MAIL_DEADLINE_MS: u64 = 10_000;
 const STEP_DEADLINE_MS: u64 = 30_000;
-const HOLD_FACTS: [(Kind, &str); 4] = [
+const HOLD_FACTS: [(Kind, &str); 5] = [
     (Kind::Wait, "holds-wait"),
     (Kind::Ask, "holds-ask"),
     (Kind::Poison, "holds-poison"),
     (Kind::Operator, "holds-operator"),
+    (Kind::Match, "holds-issue-match"),
 ];
 
 /// What the sweep decides by: the kill switch, the breaker, and how long a diagnosing session has.
@@ -74,6 +76,8 @@ pub struct Config {
     pub fallback: bool,
     /// Where a harness defect is filed.
     pub home_repo: String,
+    /// How long a submitted tip waits for its issue-match verdict before that is reported.
+    pub match_deadline_secs: u64,
 }
 
 /// The remedy events and log lines of a sweep, as the record effect writes them.
@@ -804,7 +808,8 @@ fn build(
     } else {
         vec![]
     };
-    let diag = (kinds.contains(&Kind::Poison) || !exits.is_empty()).then(|| Diag {
+    let reads_row = kinds.contains(&Kind::Poison) || kinds.contains(&Kind::Match);
+    let diag = (reads_row || !exits.is_empty()).then(|| Diag {
         history: history.to_string(),
         row: row.to_string(),
         issue: issue.to_string(),
@@ -893,6 +898,11 @@ impl Decide {
                 window_secs,
                 no_verdict: None,
             }),
+            None if hold.kind == Kind::Match => {
+                match_due(hold, cfg.match_deadline_secs, sweep.acted.get(&key).copied())
+                    .filter(|at| *at <= now)
+                    .map(|_| Action::ReportUnmatched)
+            }
             None => decide(now, hold, ask.as_ref(), sweep.acted.get(&key).copied()),
         };
         let Some(candidate) = candidate else {
@@ -1090,7 +1100,14 @@ impl Decide {
                         },
                         _ => None,
                     };
-                    next_act_at(now, &h.hold, ask.as_ref(), sweep.acted.get(&h.hold.key()).copied())
+                    let acted = sweep.acted.get(&h.hold.key()).copied();
+                    match h.hold.kind {
+                        Kind::Match => {
+                            match_due(&h.hold, input.config.match_deadline_secs, acted)
+                                .filter(|at| *at > now)
+                        }
+                        _ => next_act_at(now, &h.hold, ask.as_ref(), acted),
+                    }
                 }));
             }
         }
@@ -1142,6 +1159,7 @@ impl Decider for Decide {
                 .map_err(|_| format!("{key} is not a valid value: {raw:?}"))
         };
         let deadline = values.get(DEADLINE_KEY)?;
+        let match_deadline = values.get(MATCH_DEADLINE_KEY)?;
         Ok(Config {
             shadow: values
                 .get(SHADOW_KEY)?
@@ -1156,6 +1174,9 @@ impl Decider for Decide {
                 .map_err(|_| format!("{DEADLINE_KEY} is not a valid value: {deadline:?}"))?,
             fallback: values.get(FALLBACK_KEY)?.trim() != "0",
             home_repo: values.get(HOME_REPO_KEY)?.to_string(),
+            match_deadline_secs: match_deadline.trim().parse().map_err(|_| {
+                format!("{MATCH_DEADLINE_KEY} is not a valid value: {match_deadline:?}")
+            })?,
         })
     }
 

@@ -16,10 +16,18 @@ pub enum Kind {
     Ask,
     Poison,
     Operator,
+    #[serde(rename = "issue-match")]
+    Match,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 4] = [Kind::Wait, Kind::Ask, Kind::Poison, Kind::Operator];
+    pub const ALL: [Kind; 5] = [
+        Kind::Wait,
+        Kind::Ask,
+        Kind::Poison,
+        Kind::Operator,
+        Kind::Match,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -27,6 +35,7 @@ impl Kind {
             Kind::Ask => "ask",
             Kind::Poison => "poison",
             Kind::Operator => "operator",
+            Kind::Match => "issue-match",
         }
     }
 }
@@ -187,6 +196,8 @@ pub enum Action {
         no_verdict: Option<NoVerdict>,
     },
     RemindManual,
+    /// The match pass gave no verdict on the held tip by its deadline.
+    ReportUnmatched,
     /// The act an agent's verdict names.
     Execute {
         subject: Subject,
@@ -209,6 +220,7 @@ impl Action {
             Action::ResurfaceAsk { .. } => "resurface-ask",
             Action::DiagnosePoison { .. } => "diagnose-poison",
             Action::RemindManual => "remind-manual",
+            Action::ReportUnmatched => "report-unmatched",
         }
     }
 }
@@ -225,6 +237,15 @@ pub fn snooze_until(reason: &str) -> Option<i64> {
         .strip_prefix(SNOOZE_PREFIX)
         .or_else(|| reason.strip_prefix(CHECKPOINT_PREFIX))?;
     rest.split_whitespace().next()?.parse().ok()
+}
+
+/// When the match pass of the tip held since `hold.since` is overdue; `None` once that was
+/// reported, or when the store records no time for the tip.
+pub fn match_due(hold: &Hold, deadline_secs: u64, last_acted: Option<u64>) -> Option<u64> {
+    let since = hold.since?;
+    last_acted
+        .is_none_or(|t| t < since)
+        .then(|| since.saturating_add(deadline_secs))
 }
 
 /// `ask` is the newest open ask for this bead; `last_acted` is when the sweep last
@@ -271,6 +292,8 @@ pub fn decide(
             };
             (age? >= MANUAL_REMIND_SECS && due).then_some(Action::RemindManual)
         }
+        // Its deadline is configured: `match_due` judges it.
+        Kind::Match => None,
     }
 }
 
@@ -283,7 +306,7 @@ pub fn next_act_at(
     last_acted: Option<u64>,
 ) -> Option<u64> {
     let at = match hold.kind {
-        Kind::Wait | Kind::Poison => return None,
+        Kind::Wait | Kind::Poison | Kind::Match => return None,
         Kind::Ask => match ask {
             None => last_acted? + ASK_RESURFACE_SECS,
             Some(m) => m.delivered_at? + ASK_RESURFACE_SECS,
