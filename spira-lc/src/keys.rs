@@ -289,8 +289,9 @@ pub fn landed_entry(at: i64, id: &str) -> String {
     format!("{LANDED_AT}{at:010}/{id}")
 }
 
-/// The newest applied bead audit into each state, `newest-audit/into/<state>/<inverted at>/<bead>`
-/// so the first key is the newest, and `newest-audit/built`, where `fold_newest_audits` has read to.
+/// The newest applied bead audit into each state,
+/// `newest-audit/into/<state>/<inverted at>/<inverted bead>`, so the first key is the largest
+/// `(at, bead)`, and `newest-audit/built`, where `fold_newest_audits` has read to.
 pub const NEWEST_AUDIT: &str = "newest-audit/into/";
 pub const NEWEST_AUDIT_BUILT: &str = "newest-audit/built";
 
@@ -300,7 +301,9 @@ pub fn newest_audits(state: &str) -> String {
 
 pub fn newest_audit(state: &str, at: i64, id: &str) -> String {
     let newest_first = u64::MAX - u64::try_from(at).unwrap_or(0);
-    format!("{}{newest_first:020}/{id}", newest_audits(state))
+    // Each byte inverted, then a terminator above any of them, so a longer id sorts first.
+    let larger_first: String = id.bytes().map(|b| format!("{:02x}", !b)).collect();
+    format!("{}{newest_first:020}/{larger_first}~", newest_audits(state))
 }
 
 /// Every history entry of `id`: one per txn whose audit names it.

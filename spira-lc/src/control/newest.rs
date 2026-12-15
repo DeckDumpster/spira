@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 
 use serde_json::json;
+use state_store::limits::MAX_TXN_OPS;
 use state_store::{events_key, Backend, Compare, Object, Request, Result, Txn, EVENTS_PREFIX};
 
 use super::audits::move_of;
@@ -15,6 +16,9 @@ use super::store::Store;
 
 /// Older entries of a state one write removes: more than racing writers can leave behind.
 const SUPERSEDED: usize = 8;
+
+/// The request and events keys the contract adds to a txn, which count toward its op limit.
+const BOOKKEEPING: usize = 2;
 
 /// The largest `(at, lc_key)` seen per state.
 type Newest = BTreeMap<String, (i64, String)>;
@@ -38,8 +42,8 @@ fn built(below: u64) -> Object {
 }
 
 impl<B: Backend> Store<B> {
-    /// Adds to `t` the index entry of each state `then` moves a bead into. A store whose log is
-    /// empty at `planned_at` is also marked complete.
+    /// Adds to `t` the index entry of each state `then` moves a bead into; `t` already holds its
+    /// other ops. A store whose log is empty at `planned_at` is also marked complete.
     pub(super) fn index_newest(&self, mut t: Txn, then: &[Audit], planned_at: u64) -> Result<Txn> {
         if planned_at == 0 {
             t = t.put(keys::NEWEST_AUDIT_BUILT, built(0));
@@ -48,16 +52,28 @@ impl<B: Backend> Store<B> {
         for a in then.iter().filter(|a| a.applied && a.machine == "bead") {
             keep(&mut newest, &a.to_state, a.at, &a.lc_key);
         }
-        for (state, (at, id)) in newest {
-            let key = keys::newest_audit(&state, at, &id);
+        let added: Vec<(String, String)> = newest
+            .into_iter()
+            .map(|(state, (at, id))| {
+                let key = keys::newest_audit(&state, at, &id);
+                t = std::mem::take(&mut t).put(&key, entry(at, &id));
+                (state, key)
+            })
+            .collect();
+        // Superseded entries go only while the txn has room: a full round's cascade must still
+        // commit, and a later write removes what this one leaves.
+        for (state, key) in added {
+            let room = MAX_TXN_OPS.saturating_sub(t.ops.len() + BOOKKEEPING);
+            if room == 0 {
+                break;
+            }
             let older = self.contract().range_at(
                 &keys::newest_audits(&state),
                 Some(&key),
-                SUPERSEDED,
+                SUPERSEDED.min(room),
                 planned_at,
             )?;
             t = older.iter().fold(t, |t, i| t.delete(&i.key));
-            t = t.put(&key, entry(at, &id));
         }
         Ok(t)
     }
@@ -147,5 +163,64 @@ impl<B: Backend> Store<B> {
             self.idle.committed(done.rev);
         }
         Ok(below - lo)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use runtime::ports::VirtualClock;
+    use state_store::{Config, Contract, MemBackend, Ports};
+
+    use super::*;
+
+    fn audit(id: &str, to: &str, at: i64) -> Audit {
+        Audit {
+            machine: "bead".into(),
+            lc_key: id.into(),
+            event: "Deliver".into(),
+            expect: "CERTIFIED".into(),
+            from_state: "CERTIFIED".into(),
+            to_state: to.into(),
+            applied: true,
+            refusal: None,
+            evidence: json!({}),
+            actor: "t".into(),
+            at,
+        }
+    }
+
+    #[test_id(tqxpms1)]
+    #[test]
+    fn a_txn_near_the_op_limit_is_indexed_without_passing_it() {
+        let c = Contract::open(
+            MemBackend::new(),
+            Ports::virtual_clock(&VirtualClock::new(0)),
+            Config {
+                min_lock_ttl_ms: 1_000,
+            },
+        )
+        .unwrap();
+        let s = Store::new(c, 1_000);
+        let older = [audit("sp-a", "REWORK", 1), audit("sp-b", "LANDED", 1)];
+        let t = s.index_newest(Txn::new(), &older, 0).unwrap();
+        assert!(
+            s.contract()
+                .txn(&t, &Request::new("old", "t", "t"))
+                .unwrap()
+                .succeeded
+        );
+
+        let full = (0..MAX_TXN_OPS - BOOKKEEPING - 3).fold(Txn::new(), |t, n| {
+            t.put(&format!("pad/{n}"), Object::new(json!(n)))
+        });
+        let newer = [audit("sp-c", "REWORK", 2), audit("sp-d", "LANDED", 2)];
+        let t = s
+            .index_newest(full, &newer, s.contract().head().unwrap())
+            .unwrap();
+        assert_eq!(
+            t.ops.len() + BOOKKEEPING,
+            MAX_TXN_OPS,
+            "two puts and the one delete that fits"
+        );
     }
 }

@@ -1009,24 +1009,49 @@ fn unindex<B: Backend>(s: &Store<B>) {
     }
 }
 
+#[test_id(tkfzkac)]
+#[test]
+fn audits_newest_landed_in_one_second_names_the_largest_bead_with_or_without_the_index() {
+    let s = store(MemBackend::new(), &VirtualClock::new(0));
+    let at = crate::db::now_epoch() - 100;
+    for id in ["sp-b", "sp-bb", "sp-a"] {
+        create(&s, id);
+        let ev = BeadEvent {
+            expect: BeadState::Ready,
+            version: 0,
+            kind: BeadEventKind::Express,
+            actor: "ops".into(),
+            at: Some(at),
+        };
+        s.apply(id, &ev, &req(&format!("x-{id}"))).unwrap();
+    }
+    let argv = ["audits", "--newest", "--to-state", "READY"];
+    let largest = serde_json::json!({ "newest_at": at, "lc_key": "sp-bb" });
+    assert_eq!(call(&s, &argv), largest);
+    unindex(&s);
+    assert_eq!(call(&s, &argv), largest, "the walk breaks the tie alike");
+}
+
+/// An empty counting store, and the count of the keys it reads.
+fn counted_store() -> (
+    Store<crate::journal::counting::Counting>,
+    Arc<std::sync::atomic::AtomicUsize>,
+) {
+    let counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let backend = crate::journal::counting::Counting::new(MemBackend::new(), counter.clone());
+    (store(backend, &VirtualClock::new(0)), counter)
+}
+
+/// Revisions of other events behind the answer: enough that a walk back to it shows.
+const BURIED: u32 = 10 * crate::control::audits::CHUNK_REVS as u32;
+
 #[test_id(tbwsxrs)]
 #[test]
 fn audits_newest_landed_reads_no_more_keys_however_long_since_the_landing() {
     use crate::control::audits::CHUNK_REVS;
-    use crate::journal::counting::Counting;
     const TIP: &str = "0123456789abcdef0123456789abcdef01234567";
     let now = crate::db::now_epoch();
-    let fresh = || {
-        let counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let s = store(
-            Counting::new(MemBackend::new(), counter.clone()),
-            &VirtualClock::new(0),
-        );
-        (s, counter)
-    };
-    let later = 10 * CHUNK_REVS as u32;
-
-    let (s, counter) = fresh();
+    let (s, counter) = counted_store();
     s.create("sp-l", Some("harness"), Some(TIP), now - 5_000, &req("c-l"))
         .unwrap();
     let steps = [
@@ -1060,12 +1085,12 @@ fn audits_newest_landed_reads_no_more_keys_however_long_since_the_landing() {
     let landed = serde_json::json!({ "newest_at": now - 3_000, "lc_key": "sp-l" });
     let (answer, at_head) = newest_landed(&s, &counter);
     assert_eq!(answer, landed);
-    long_log(&s, 0, later, now - 2_000);
+    long_log(&s, 0, BURIED, now - 2_000);
     let (answer, buried) = newest_landed(&s, &counter);
     assert_eq!(answer, landed);
     assert!(
         buried <= at_head,
-        "{buried} keys with {later} revisions since the landing, {at_head} with none"
+        "{buried} keys with {BURIED} revisions since the landing, {at_head} with none"
     );
 
     unindex(&s);
@@ -1074,18 +1099,24 @@ fn audits_newest_landed_reads_no_more_keys_however_long_since_the_landing() {
     let (answer, rebuilt) = newest_landed(&s, &counter);
     assert_eq!(answer, landed);
     assert!(rebuilt <= at_head, "{rebuilt} keys once rebuilt, {at_head}");
+}
 
+#[test_id(t9abknp)]
+#[test]
+fn audits_newest_landed_with_no_landing_reads_no_more_keys_however_long_the_log() {
+    use crate::control::audits::CHUNK_REVS;
+    let now = crate::db::now_epoch();
     let nothing = serde_json::json!({ "newest_at": null });
-    let (s, counter) = fresh();
+    let (s, counter) = counted_store();
     create(&s, "sp-a");
     let (answer, at_head) = newest_landed(&s, &counter);
     assert_eq!(answer, nothing);
-    long_log(&s, 1, later, now - 2_000);
+    long_log(&s, 1, BURIED, now - 2_000);
     let (answer, buried) = newest_landed(&s, &counter);
     assert_eq!(answer, nothing);
     assert!(
         buried <= at_head,
-        "{buried} keys after {later} revisions with no landing, {at_head} after one"
+        "{buried} keys after {BURIED} revisions with no landing, {at_head} after one"
     );
     unindex(&s);
     assert_eq!(newest_landed(&s, &counter).0, nothing, "no index: the walk");
