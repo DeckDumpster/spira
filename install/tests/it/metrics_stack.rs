@@ -814,7 +814,7 @@ const CONCIERGE_RULE: &str = "spira-concierge-reading";
 const STORE_RULE: &str = "spira-metrics-store-unreachable";
 
 /// The runbook rules, each with the labels its bus route groups by beside folder and title.
-pub(crate) const RUNBOOK_RULES: [(&str, &[&str]); 12] = [
+pub(crate) const RUNBOOK_RULES: [(&str, &[&str]); 13] = [
     (STORE_RULE, &[]),
     ("spira-release-activate-failed", &["error_class"]),
     ("spira-release-verify-failed", &["error_class"]),
@@ -828,7 +828,11 @@ pub(crate) const RUNBOOK_RULES: [(&str, &[&str]); 12] = [
         "spira-lifecycle-refusal-repeats",
         &["event", "refusal", "actor", "from_state", "key"],
     ),
-    ("spira-lc-requests-over-limit", &["verb", "caller", "task"]),
+    ("spira-lc-requests-over-limit", &["verb", "caller"]),
+    (
+        "spira-lc-requests-mostly-over-limit",
+        &["verb", "caller", "task"],
+    ),
     ("spira-config-resolve-failed", &["component", "operation"]),
 ];
 
@@ -1294,6 +1298,19 @@ fn every_runbook_rule_states_what_a_responder_needs_and_has_a_page_route() {
         assert_eq!(text(&rule["noDataState"]), "OK", "{uid}");
         assert_eq!(text(&rule["labels"][ESCALATE_AFTER]), "1h", "{uid}");
         assert!(paged.iter().any(|p| p == uid), "{uid}: {paged:?}");
+    }
+}
+
+#[test_id(t95dvcx)]
+#[test]
+fn the_mostly_over_limit_summary_states_the_share_and_names_the_task() {
+    let rules = provisioned_rules();
+    let summary = text(&rules["spira-lc-requests-mostly-over-limit"]["annotations"]["summary"]);
+    for needed in [
+        "{{ humanizePercentage $values.A.Value }}",
+        "{{ $labels.task }}",
+    ] {
+        assert!(summary.contains(needed), "{needed}: {summary}");
     }
 }
 
