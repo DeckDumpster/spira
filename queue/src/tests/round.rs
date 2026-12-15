@@ -6154,13 +6154,16 @@ fn a_pass_left_open_is_closed_incomplete_so_the_next_certify_starts_cleanly() {
 }
 
 fn pass_world() -> (T, String) {
-    let t = round_world();
+    pass_world_of(round_world(), "sp-a:ta,sp-b:tb,sp-c:tc")
+}
+
+fn pass_world_of(t: T, members: &str) -> (T, String) {
     t.git
         .anc
         .borrow_mut()
         .remove(&("tb".to_string(), "merged-tc".to_string()));
     assert_eq!(
-        t.run(&["round", "open", "--members", "sp-a:ta,sp-b:tb,sp-c:tc"]),
+        t.run(&["round", "open", "--members", members]),
         0,
         "{}",
         t.err()
@@ -17687,4 +17690,183 @@ fn discarding_a_staged_round_leaves_no_retained_ref_of_its_branch() {
     );
     t.refs = spira_pub::refs::RefBus::off();
     assert_eq!(broker.retained("ref/spira/#"), []);
+}
+
+fn certify_as_the_batcher(t: &T, batch: &str) -> i32 {
+    t.run(&["round", "certify", batch, "--lease-token", PASS_LEASE])
+}
+
+fn eject_beside_pass_and_stop_it(t: &T, batch: &str, id: &str, tip: &str) {
+    assert_eq!(red_eject_beside_pass(t, batch, id), 0, "{}", t.err());
+    let held = format!("held-{id}");
+    let record = t.qfile("round");
+    let text = fs::read_to_string(&record).unwrap();
+    let text: Vec<String> = text
+        .lines()
+        .map(|l| match l.starts_with("head=") {
+            true => format!("head={held}"),
+            false => l.to_string(),
+        })
+        .collect();
+    fs::write(&record, text.join("\n") + "\n").unwrap();
+    t.git.set("HEAD", &held);
+    t.git.ancestor(tip, &held);
+    t.scripts.pass_alive.set(false);
+    *t.lc.batch_view.borrow_mut() = Some(("OPEN".into(), 4, 1, String::new()));
+}
+
+fn pass_started(t: &T, batch: &str) -> usize {
+    events_of(t, batch)
+        .iter()
+        .filter(|e| e.contains("PassStarted"))
+        .count()
+}
+
+#[test_id(t8k3m1d)]
+#[test]
+fn certify_after_an_eject_beside_a_pass_rebuilds_the_tree_without_the_member_and_runs_the_pass() {
+    let (t, batch) = pass_world();
+    lease_held_by_the_batcher(&t, &batch);
+    declare_own_testenv(&t);
+    eject_beside_pass_and_stop_it(&t, &batch, "sp-b", "tb");
+
+    assert_eq!(certify_as_the_batcher(&t, &batch), 0, "{}", t.err());
+    assert_eq!(kv_of(&t, "round")["head"], "merged-tc");
+    assert!(!kv_of(&t, "round").contains_key("rebuild-owed"));
+    assert_eq!(pass_started(&t, &batch), 1);
+    assert_eq!(round_phase(&t), "GREEN");
+}
+
+#[test_id(tq4x7yn)]
+#[test]
+fn certify_waits_for_a_stopped_pass_that_still_uses_the_tree() {
+    let (t, batch) = pass_world();
+    lease_held_by_the_batcher(&t, &batch);
+    declare_own_testenv(&t);
+    eject_beside_pass_and_stop_it(&t, &batch, "sp-b", "tb");
+    t.scripts.pass_alive.set(true);
+
+    assert_eq!(
+        certify_as_the_batcher(&t, &batch),
+        round_codes::CERTIFY_BUSY,
+        "{}",
+        t.err()
+    );
+    assert_eq!(pass_started(&t, &batch), 0);
+    assert_eq!(kv_of(&t, "round")["rebuild-owed"], "1");
+}
+
+#[test_id(tz2c9pa)]
+#[test]
+fn three_ejects_beside_passes_each_rebuild_on_the_next_certify() {
+    let t = round_world();
+    t.lc_row("sp-d", "CERTIFIED", "td", 100);
+    t.git.ancestor("td", "merged-td");
+    t.git.ancestor("b0", "merged-td");
+    t.git
+        .trees
+        .borrow_mut()
+        .insert("merged-td".into(), T_ROUND.into());
+    for tip in ["ta", "tb", "tc"] {
+        t.git
+            .anc
+            .borrow_mut()
+            .remove(&(tip.to_string(), "merged-td".to_string()));
+    }
+    let (t, batch) = pass_world_of(t, "sp-a:ta,sp-b:tb,sp-c:tc,sp-d:td");
+    lease_held_by_the_batcher(&t, &batch);
+    declare_own_testenv(&t);
+    for (id, tip) in [("sp-a", "ta"), ("sp-b", "tb"), ("sp-c", "tc")] {
+        *t.lc.batch_view.borrow_mut() = Some(("CI_RUNNING".into(), 4, 1, "suites".into()));
+        t.scripts.pass_alive.set(true);
+        t.git
+            .anc
+            .borrow_mut()
+            .remove(&(tip.to_string(), "merged-td".to_string()));
+        eject_beside_pass_and_stop_it(&t, &batch, id, tip);
+        let before = pass_started(&t, &batch);
+        assert_eq!(certify_as_the_batcher(&t, &batch), 0, "{id}: {}", t.err());
+        assert_eq!(pass_started(&t, &batch), before + 1, "{id}: {}", t.err());
+        assert_eq!(kv_of(&t, "round")["head"], "merged-td");
+    }
+    assert_eq!(kv_of(&t, "round")["members"], "sp-d:td");
+}
+
+#[test_id(t4m2xqe)]
+#[test]
+fn an_eject_beside_a_pass_asks_the_next_certify_to_rebuild_the_tree() {
+    let (t, batch) = pass_world();
+    lease_held_by_the_batcher(&t, &batch);
+    assert_eq!(red_eject_beside_pass(&t, &batch, "sp-b"), 0, "{}", t.err());
+    assert_eq!(kv_of(&t, "round")["rebuild-owed"], "1");
+}
+
+#[test_id(t5r8wle)]
+#[test]
+fn a_member_stacked_on_the_ejected_one_leaves_the_rebuilt_tree_with_it() {
+    let (t, batch) = pass_world();
+    lease_held_by_the_batcher(&t, &batch);
+    declare_own_testenv(&t);
+    share(&t, "tb", "tc", "own-commit-of-b");
+    t.git.ancestor("tb", "tc");
+    eject_beside_pass_and_stop_it(&t, &batch, "sp-b", "tb");
+    t.git.ancestor("tc", "held-sp-b");
+
+    assert_eq!(certify_as_the_batcher(&t, &batch), 0, "{}", t.err());
+    assert_eq!(kv_of(&t, "round")["head"], "merged-ta");
+    assert_eq!(kv_of(&t, "round")["members"], "sp-a:ta");
+}
+
+#[test_id(tv6j2hs)]
+#[test]
+fn remaining_members_that_conflict_without_the_ejected_one_end_the_round_naming_them() {
+    let (t, batch) = pass_world();
+    lease_held_by_the_batcher(&t, &batch);
+    declare_own_testenv(&t);
+    eject_beside_pass_and_stop_it(&t, &batch, "sp-b", "tb");
+    t.git.merge_fail.borrow_mut().insert("tc".into());
+
+    assert_ne!(certify_as_the_batcher(&t, &batch), 0);
+    let e = t.err();
+    assert!(
+        e.contains("sp-a sp-c cannot be merged without sp-b")
+            && e.contains("sp-c no longer merges"),
+        "{e}"
+    );
+    let result = fs::read_to_string(marker(&t, &batch, "result")).unwrap();
+    assert!(
+        result.contains("abandoned:") && result.contains("sp-c") && !result.contains("no-driver"),
+        "{result}"
+    );
+    assert_eq!(pass_started(&t, &batch), 0);
+}
+
+#[test_id(tg9d4fz)]
+#[test]
+fn a_departure_record_nothing_read_does_not_stop_the_next_pass() {
+    let (t, batch) = pass_world();
+    lease_held_by_the_batcher(&t, &batch);
+    declare_own_testenv(&t);
+    eject_beside_pass_and_stop_it(&t, &batch, "sp-b", "tb");
+
+    assert_eq!(certify_as_the_batcher(&t, &batch), 0, "{}", t.err());
+    assert!(spira_config::round_ended::take_pass_ejected(&t.s().run, &batch).is_empty());
+}
+
+#[test_id(tj7n5ub)]
+#[test]
+fn an_attribution_pass_starting_clears_a_departure_record_nothing_read() {
+    let t = round_world();
+    assert_eq!(
+        t.run(&["round", "open", "--members", "sp-a:ta,sp-b:tb"]),
+        0,
+        "{}",
+        t.err()
+    );
+    let batch = batch_of(&t);
+    *t.lc.batch_view.borrow_mut() = Some(("ATTRIBUTING".into(), 4, 1, String::new()));
+    spira_config::round_ended::mark_pass_ejected(&t.s().run, &batch, &["sp-x".into()]).unwrap();
+
+    assert_eq!(t.run(&["round", "pass-start", &batch]), 0, "{}", t.err());
+    assert!(spira_config::round_ended::take_pass_ejected(&t.s().run, &batch).is_empty());
 }

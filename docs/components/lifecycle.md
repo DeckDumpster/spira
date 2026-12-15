@@ -147,7 +147,7 @@ All batch events from `queue` carry the actor `queue`. "Raw" here is `spira-lc e
 | `ATTRIBUTING` | `Settle` | `SETTLED` | Raw only; no caller |
 | Any live state except `STAGED` | `Abandon` | `ABANDONED` | `queue`, verbs `abandon-batch` and `requeue-orphans` |
 
-An `Eject` while a locally run pass is in progress is refused as `PassRunning`, except the `known_red` eject the queue sends for a red already known at the member's tip: it stops the pass and returns the round to `OPEN`, where the next `PassStarted` is accepted and events of the stopped pass are refused; events for a pass older than the
+An `Eject` while a locally run pass is in progress is refused as `PassRunning`, except the `known_red` eject the queue sends for a red already known at the member's tip: it stops the pass and returns the round to `OPEN`, where the next `PassStarted` is accepted and events of the stopped pass are refused. The eject leaves the round's tree as it was and records that it is owed a rebuild; the round's next `queue round certify` rebuilds it on the recorded base from the members that remain (the ejected member, and any member stacked on it, are gone from it), once the stopped pass no longer uses it, and starts the pass on that tree. Remaining members that do not merge without the ejected one end the round with a cause that names them and the conflict. The departure record the eject leaves for a driver of the stopped pass is dropped when the next pass starts, whether or not anything read it. Certify and `pass-start` still refuse a tree that holds an ejected member (`--no-rebuild`). Events for a pass older than the
 row's are refused as `LateBoundary`.
 
 ## The ask and mending machines
