@@ -11304,9 +11304,7 @@ mod tests {
                 "{ok}"
             );
         }
-        let two = format!(
-            "### Draft: First\n\n## Build\nRetires: the alarm; replaced by draft 2\nOpen: q; default: d\n### Draft: Second\n\n## Build\nAdd it.\nOpen: q; default: d\n"
-        );
+        let two = "### Draft: First\n\n## Build\nRetires: the alarm; replaced by draft 2\nOpen: q; default: d\n### Draft: Second\n\n## Build\nAdd it.\nOpen: q; default: d\n".to_string();
         assert_eq!(skuld_draft_notes_refusal("sp-r", &of(&two)), None);
         let missing = two.replace("draft 2", "draft 3");
         assert!(skuld_draft_notes_refusal("sp-r", &of(&missing)).is_some());
