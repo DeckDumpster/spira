@@ -142,7 +142,7 @@ The commands you will use:
 
 | Command | What it does |
 |---|---|
-| `spira-config init [--out F] [--answers F] [--<key> V]...` | Writes a first document. An existing file is validated and left alone. |
+| `spira-config init [--profile home\|worker] [--out F] [--answers F] [--<key> V]...` | Writes a first document. An existing file is validated and left alone. `--profile home` (the default) asks for the three outside-monitor URLs (`metrics_alert_path_ping_url`, `metrics_concierge_reading_ping_url`, `metrics_escalation_url`); `--profile worker`, for a stateless model workspace that never starts the metrics stack, leaves them out and writes each declared `""` (an answered one is still checked). |
 | `spira-config validate [file]` | Strict validation, including that every required key is declared; prints `ok`, with warnings on stderr. |
 | `spira-config get <path> [file]` | Prints one value by dotted path, for example `spira.run` or `repo.<name>.mode`. |
 | `spira-config get --running <KEY>` | Asks the running scheduler which value it holds. |

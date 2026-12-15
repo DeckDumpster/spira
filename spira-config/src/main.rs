@@ -1,6 +1,6 @@
 //! `spira-config` — validate, read, export and edit `spira.toml`.
 //!
-//!   spira-config init [--out F] [--answers F] [--<key> V]...
+//!   spira-config init [--profile home|worker] [--out F] [--answers F] [--<key> V]...
 //!                                       a fresh box's spira.toml from the operator's
 //!                                       answers; an existing one is validated, never
 //!                                       overwritten (spira_config::init)
@@ -1831,9 +1831,23 @@ fn cmd_local_pass(args: &[String]) -> ExitCode {
     }
 }
 
+const INIT_HELP: &str =
+    "usage: spira-config init [--profile home|worker] [--out F] [--answers F] [--<key> VALUE]...
+
+  --profile home    (default) asks for and checks every install answer, the three
+                    outside-monitor URLs (metrics_alert_path_ping_url,
+                    metrics_concierge_reading_ping_url, metrics_escalation_url) included
+  --profile worker  a stateless model workspace on a registered executor: leaves the three
+                    outside-monitor URLs out, writes each declared empty, and still checks one
+                    that is answered; every other answer is asked and checked as home does";
+
 /// `spira-config init`: a fresh box's spira.toml from the operator's answers
 /// (`spira_config::init`) — validated and used when one is already there, never overwritten.
 fn cmd_init(args: &[String]) -> ExitCode {
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        println!("{INIT_HELP}");
+        return ExitCode::SUCCESS;
+    }
     let (mut flags, rest) = match spira_config::init::split_flags(args, &[]) {
         Ok(x) => x,
         Err(e) => {
@@ -1850,6 +1864,18 @@ fn cmd_init(args: &[String]) -> ExitCode {
     }
     let out = flags.remove("out").map(std::path::PathBuf::from);
     let answers = flags.remove("answers").map(std::path::PathBuf::from);
+    let profile = match flags
+        .remove("profile")
+        .as_deref()
+        .map(spira_config::init::Profile::parse)
+    {
+        None => spira_config::init::Profile::Home,
+        Some(Ok(p)) => p,
+        Some(Err(e)) => {
+            eprintln!("spira-config init: {e}");
+            return ExitCode::from(2);
+        }
+    };
     // Every other key's registered default comes from this release's own registry.
     let conf_d = match spira_config::resolve::locate_home_for_process() {
         Ok(h) => spira_config::resolve::default_conf_d(&h),
@@ -1858,7 +1884,7 @@ fn cmd_init(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match spira_config::init::ensure_from_cli(out, answers.as_deref(), &flags, &conf_d) {
+    match spira_config::init::ensure_from_cli(profile, out, answers.as_deref(), &flags, &conf_d) {
         Ok(spira_config::init::Outcome::Existing(p)) => {
             println!("spira-config init: using existing {}", p.display());
             ExitCode::SUCCESS
@@ -2128,7 +2154,7 @@ fn dispatch(args: &[String]) -> ExitCode {
                 "usage: spira-config <validate|get|export|resolve|env-bootstrap|\n\
                  \x20       set|unset|writer|unmarked|mark|schema|rune|unit|deps|repo> ...\n\
                  \n\
-                 \x20 init [--out F] [--answers F] [--<key> VALUE]...\n\
+                 \x20 init [--profile home|worker] [--out F] [--answers F] [--<key> VALUE]...\n\
                  \x20 validate [file]\n\
                  \x20 get <dotted.path> [file]\n\
                  \x20 export --sh [file]\n\
