@@ -1,0 +1,38 @@
+# The count is pushed by each sweep that read every item it set out to check; the rule judges the
+# latest one however old, and none fires on missing data.
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: lifecycle-rows
+    folder: Spira
+    interval: 5m
+    rules:
+      - uid: spira-rowless-items
+        title: Open items have no lifecycle row
+        condition: C
+        noDataState: OK
+        execErrState: OK
+        for: 5m
+        data:
+          - refId: A
+            relativeTimeRange: { from: 2592000, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: max(last_over_time(spira_rowless_open_items[30d]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-rowless-items
+          spira_escalate_after: 1h
+        annotations:
+          summary: '{{ printf "%.0f" $values.A.Value }} open items have no lifecycle row and cannot be claimed (triage chooses between sop-bead-missing-lifecycle-row-audit and sop-rowless-beads-lifecycle-enforce-off)'
+          runbook: sop-lifecycle-rowless-beads
