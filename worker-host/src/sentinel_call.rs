@@ -1357,17 +1357,18 @@ mod tests {
         );
     }
 
-    const EXEC: &str = "[executor.remote]\ncommand = [\"/opt/adapter\"]\n\n\
-        [launch_profile.near]\nagent = \"/opt/near\"\nmodel = \"m\"\n\n\
-        [launch_profile.far]\nexecutor = \"remote\"\nagent = \"/opt/far\"\nmodel = \"m\"\n\n";
+    const EXEC: &str = "[executor.remote]\ncommand = [\"@/adapter\"]\n\n\
+        [launch_profile.near]\nagent = \"@/near\"\nmodel = \"m\"\n\n\
+        [launch_profile.far]\nexecutor = \"remote\"\nagent = \"@/far\"\nmodel = \"m\"\n\n";
 
     /// A config with each persona in `personas` (name, body), under `SPIRA_TOML`.
     fn config(dir: &Path, personas: &[(&str, &str)]) -> PathBuf {
         let toml = spira_config::process::fixture_toml(dir, &[]);
         let mut text = std::fs::read_to_string(&toml).unwrap();
         text.push('\n');
-        text.push_str(EXEC);
+        text.push_str(&EXEC.replace('@', &dir.display().to_string()));
         for (name, body) in personas {
+            let body = body.replace('@', &dir.display().to_string());
             text.push_str(&format!("[persona.{name}]\n{body}\n\n"));
         }
         std::fs::write(&toml, text).unwrap();
@@ -1381,33 +1382,34 @@ mod tests {
     }
 
     const PERSONAS: &[(&str, &str)] = &[
-        ("regagent", "executor = \"remote\"\nagent = \"/opt/far\""),
+        ("regagent", "executor = \"remote\"\nagent = \"@/far\""),
         (
             "regdir",
-            "executor = \"remote\"\nclaude_config_dir = \"/acct/regdir\"",
+            "executor = \"remote\"\nclaude_config_dir = \"@/regdir\"",
         ),
         (
             "mixed",
-            "agent = \"/opt/near\"\nlaunch_policy = { near = 1, far = 1 }",
+            "agent = \"@/near\"\nlaunch_policy = { near = 1, far = 1 }",
         ),
         (
             "localonly",
-            "agent = \"/opt/near\"\nlaunch_policy = { near = 1 }",
+            "agent = \"@/near\"\nlaunch_policy = { near = 1 }",
         ),
         (
             "zeroed",
-            "agent = \"/opt/near\"\nlaunch_policy = { near = 1, far = 0 }",
+            "agent = \"@/near\"\nlaunch_policy = { near = 1, far = 0 }",
         ),
         ("plain", "executor = \"remote\""),
     ];
 
     fn pause_all(run: &Path, body: &str) {
-        let agent = |a: &str| spira_config::claude_usage::agent_scope(a);
-        plant_pause(run, "regagent", &agent("/opt/far"), body);
-        plant_pause(run, "regdir", Path::new("/acct/regdir"), body);
-        plant_pause(run, "mixed", &agent("/opt/near"), body);
-        plant_pause(run, "localonly", &agent("/opt/near"), body);
-        plant_pause(run, "zeroed", &agent("/opt/near"), body);
+        let agent =
+            |a: &str| spira_config::claude_usage::agent_scope(&format!("{}/{a}", run.display()));
+        plant_pause(run, "regagent", &agent("far"), body);
+        plant_pause(run, "regdir", &run.join("regdir"), body);
+        plant_pause(run, "mixed", &agent("near"), body);
+        plant_pause(run, "localonly", &agent("near"), body);
+        plant_pause(run, "zeroed", &agent("near"), body);
     }
 
     fn capacities_under(body: &str) -> (testkit::TempDir, BTreeMap<String, Capacity>) {
