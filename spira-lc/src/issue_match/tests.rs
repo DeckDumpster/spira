@@ -315,3 +315,72 @@ fn the_forge_token_goes_only_to_the_forge() {
         assert!(!on_the_forge(url), "{url}");
     }
 }
+
+#[test_id(tl345w2)]
+#[test]
+fn differences_return_the_item_from_certified_and_from_delivery() {
+    for state in [BeadState::Certified, BeadState::InDelivery] {
+        let mut f = Fake::submitted(&[ONE]);
+        f.rows.get_mut(ITEM).unwrap().state = state;
+        let a = f.render(TIP, "a-390");
+        f.say(&["differences", "1"], &format!("image 1 | {a} | blue"))
+            .unwrap();
+        assert_eq!(f.rows[ITEM].state, BeadState::Rework, "{state:?}");
+    }
+}
+
+#[test_id(tbpmzs3)]
+#[test]
+fn a_pass_run_by_hand_on_a_landed_item_records_its_differences_and_moves_nothing() {
+    let mut f = Fake::submitted(&[ONE]);
+    f.rows.get_mut(ITEM).unwrap().state = BeadState::Landed;
+    assert!(done_refusal(&f, PASS).is_some(), "it still owes a verdict");
+    let a = f.render(TIP, "a-390");
+    f.say(&["differences", "1"], &format!("image 1 | {a} | blue"))
+        .unwrap();
+    assert_eq!(f.rows[ITEM].state, BeadState::Landed);
+    assert!(f.notes.last().unwrap().1.contains("blue"));
+    assert_eq!(done_refusal(&f, PASS), None);
+}
+
+#[test_id(tkkulfl)]
+#[test]
+fn a_tip_that_could_not_be_checked_says_so_on_the_item_and_can_be_passed_again() {
+    let mut f = Fake::submitted(&[ONE]);
+    file_owed(&mut f, ITEM).unwrap();
+    f.say(&["cannot-check"], "no route").unwrap();
+    assert_eq!(
+        f.metadata(ITEM, VERDICT_KEY).unwrap(),
+        Some(format!("cannot-check {TIP}"))
+    );
+    let args = ["file".to_string()];
+    let again = ["file".to_string(), "--again".to_string()];
+    verb(&mut f, ITEM, &args, None).unwrap();
+    assert_eq!(f.filed.len(), 1, "one pass for a tip");
+    verb(&mut f, ITEM, &again, None).unwrap();
+    assert_eq!(f.filed.len(), 2);
+    assert_eq!(f.metadata(ITEM, VERDICT_KEY).unwrap(), Some(String::new()));
+}
+
+/// A WebP header of the extended form, `width` pixels wide.
+fn webp_of(width: u32) -> Vec<u8> {
+    let mut b = b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\0\0\0\0".to_vec();
+    b.extend(&(width - 1).to_le_bytes()[..3]);
+    b.extend([0; 3]);
+    b
+}
+
+#[test_id(tg2cuyu)]
+#[test]
+fn a_webp_is_named_by_its_format_and_an_svg_is_said_to_be_unviewable() {
+    let dir = testkit::TempDir::new("issue-match-shapes");
+    let file = dir.join("image-1");
+    std::fs::write(&file, webp_of(780)).unwrap();
+    let said = describe(&file);
+    assert!(
+        said.contains("image-1.webp") && said.contains("Pixel width: 780"),
+        "{said}"
+    );
+    std::fs::write(&file, b"<?xml version=\"1.0\"?><svg width=\"9\"/>").unwrap();
+    assert!(describe(&file).contains("cannot-check"));
+}

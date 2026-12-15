@@ -1001,6 +1001,21 @@ pub fn apply(row: &LifecycleRow, ev: &BeadEvent) -> Outcome<LifecycleRow> {
 }
 
 /// The `issue-match` hold stands exactly while a delivery could take an unmatched tip.
+fn reopened(row: &LifecycleRow, tip: &str, cause: &str, bars_tip: bool) -> Outcome<LifecycleRow> {
+    if row.tip.as_deref() != Some(tip) {
+        return tip_mismatch(row, tip);
+    }
+    let mut new = row.clone();
+    new.holds.remove(&HoldKind::Wait);
+    new.state = BeadState::Rework;
+    new.reason = (!cause.is_empty()).then(|| cause.to_string());
+    if bars_tip {
+        new.ejected_red_tip = row.tip.clone();
+    }
+    new.version += 1;
+    Outcome::applied(new)
+}
+
 fn bind_match(ev: &BeadEvent, row: &mut LifecycleRow) {
     let deliverable = matches!(
         row.state,
@@ -1969,20 +1984,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
                 tip,
                 cause,
                 bars_tip,
-            } => {
-                if row.tip.as_deref() != Some(tip.as_str()) {
-                    return tip_mismatch(row, tip);
-                }
-                let mut new = row.clone();
-                new.holds.remove(&HoldKind::Wait);
-                new.state = BeadState::Rework;
-                new.reason = (!cause.is_empty()).then(|| cause.clone());
-                if *bars_tip {
-                    new.ejected_red_tip = row.tip.clone();
-                }
-                new.version += 1;
-                Outcome::applied(new)
-            }
+            } => reopened(row, tip, cause, *bars_tip),
             // A row written before Submit cleared the holder keeps a dead one; reaping it
             // leaves the state alone.
             HolderDead => {
@@ -2118,6 +2120,11 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
                 new.version += 1;
                 Outcome::applied(new)
             }
+            Reopened {
+                tip,
+                cause,
+                bars_tip,
+            } => reopened(row, tip, cause, *bars_tip),
             BaseWithdrawn { prereq, tip } => base_withdrawn(row, prereq, tip),
             Claim { .. }
             | Release
@@ -2153,7 +2160,6 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             | Rejected { .. }
             | RejudgeRed { .. }
             | Promote
-            | Reopened { .. }
             | Takeover { .. }
             | TakeoverEnd { .. }
             | AwaitMatch { .. }

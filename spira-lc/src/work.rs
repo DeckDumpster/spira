@@ -5095,6 +5095,7 @@ fn run_recorded(request: &crate::control::work_requests::WorkRequest) -> (i32, S
 
 const ANY: &[&str] = &["*"];
 const LEDGER_READ_OP: &str = "source-verdict ledger";
+const MATCH_FILE_OP: &str = "issue-match file";
 
 /// THE allow table: operation → the personas that may run it (`*`: every persona). An
 /// operation absent from this table is refused for everyone. A tool verb's operation is
@@ -5116,6 +5117,7 @@ pub const ALLOW: &[(&str, &[&str])] = &[
     ("verdict", &["steward"]),
     ("source-verdict", &[::bead::source_check::RUNE]),
     ("issue-match", &[crate::issue_match::PERSONA]),
+    (MATCH_FILE_OP, &["reconciler", "concierge"]),
     // `source-verdict show <request>`: the recorded verdicts, read back.
     (LEDGER_READ_OP, ANY),
     // Reads and the operator mailbox.
@@ -5248,6 +5250,9 @@ pub fn split_reserved(rest: &[String]) -> Call {
 pub fn op_key(verb: &str, args: &[String]) -> String {
     if is_ledger_read(verb, args) {
         return LEDGER_READ_OP.to_string();
+    }
+    if verb == "issue-match" && args.first().is_some_and(|a| a == "file") {
+        return MATCH_FILE_OP.to_string();
     }
     match TOOLS.iter().find(|(v, _)| *v == verb) {
         Some(_) if verb != "census" => {

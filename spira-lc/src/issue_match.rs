@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use ::bead::issue::{self, Filed, Image};
 use lifecycle::bead::{BeadEventKind, BeadState, LifecycleRow};
+use lifecycle::reason::ReturnedReason;
 
 use crate::{CANNOT_TELL, REFUSED};
 
@@ -123,9 +124,13 @@ fn refused(why: impl std::fmt::Display) -> (i32, String) {
     (REFUSED, format!("refused: work issue-match: {why}"))
 }
 
-/// The row, only while it still waits on a match of the pass's tip.
-fn waiting(world: &dyn World, t: &Target) -> Result<LifecycleRow, (i32, String)> {
+/// The row, with whether a verdict moves it. A landed item takes one that moves nothing, which is
+/// how a pass is run by hand on a change already on the landing ref.
+fn waiting(world: &dyn World, t: &Target) -> Result<(LifecycleRow, bool), (i32, String)> {
     let row = world.row(&t.item).map_err(cannot)?;
+    if row.state == BeadState::Landed {
+        return Ok((row, false));
+    }
     let awaits = matches!(
         row.state,
         BeadState::Submitted | BeadState::Certified | BeadState::InDelivery
@@ -139,7 +144,7 @@ fn waiting(world: &dyn World, t: &Target) -> Result<LifecycleRow, (i32, String)>
             t.tip
         )));
     }
-    Ok(row)
+    Ok((row, true))
 }
 
 /// Why this pass may not finish yet.
@@ -160,7 +165,25 @@ pub(crate) fn done_refusal(world: &dyn World, pass: &str) -> Option<(i32, String
     }
 }
 
-/// `work issue-match show|none|differences <n>|cannot-check`, for the bound pass.
+/// Files the pass `item`'s tip owes; `again` forgets the one filed and its verdict first.
+pub(crate) fn file(
+    world: &mut dyn World,
+    item: &str,
+    again: bool,
+) -> Result<String, (i32, String)> {
+    if again {
+        for key in [FILED_KEY, VERDICT_KEY] {
+            world.set_metadata(item, key, "").map_err(cannot)?;
+        }
+    }
+    Ok(match file_owed(world, item).map_err(cannot)? {
+        Some(pass) => format!("filed {pass} for {item}"),
+        None => format!("{item} owes no pass that is not already filed"),
+    })
+}
+
+/// `work issue-match show|none|differences <n>|cannot-check`, for the bound pass, and
+/// `file [--again]`, bound to the item itself.
 pub(crate) fn verb(
     world: &mut dyn World,
     pass: &str,
@@ -172,6 +195,11 @@ pub(crate) fn verb(
         .map(String::as_str)
         .filter(|a| *a != "-")
         .collect();
+    match words.as_slice() {
+        ["file"] => return file(world, pass, false),
+        ["file", "--again"] => return file(world, pass, true),
+        _ => {}
+    }
     let t = target(world, pass)?;
     match words.as_slice() {
         ["show"] => show(world, &t),
@@ -235,6 +263,12 @@ fn describe(file: &Path) -> String {
         Ok(b) => b,
         Err(e) => return format!("Could not be read: {e}\n"),
     };
+    if bytes.windows(4).any(|w| w == b"<svg") {
+        return format!(
+            "File: {}\nAn SVG cannot be viewed as an image here: record `cannot-check`.\n",
+            file.display()
+        );
+    }
     let Some(shape) = shape(&bytes) else {
         return format!(
             "File: {}\nIts size could not be read here; if you cannot read it either, it is `cannot-check`.\n",
@@ -282,6 +316,9 @@ fn shape(b: &[u8]) -> Option<Shape> {
     if b.starts_with(&[0xFF, 0xD8]) {
         return jpeg(b);
     }
+    if b.starts_with(b"RIFF") && b.get(8..12) == Some(b"WEBP") {
+        return webp(b);
+    }
     if b.starts_with(b"GIF8") {
         let width = u16::from_le_bytes(b.get(6..8)?.try_into().ok()?);
         return Some(Shape {
@@ -291,6 +328,24 @@ fn shape(b: &[u8]) -> Option<Shape> {
         });
     }
     None
+}
+
+fn webp(b: &[u8]) -> Option<Shape> {
+    let le = |at: usize, len: usize| {
+        b.get(at..at + len)
+            .map(|s| s.iter().rev().fold(0u32, |n, x| (n << 8) | u32::from(*x)))
+    };
+    let width = match b.get(12..16)? {
+        b"VP8 " => le(26, 2)? & 0x3FFF,
+        b"VP8L" => (le(21, 2)? & 0x3FFF) + 1,
+        b"VP8X" => le(24, 3)? + 1,
+        _ => return None,
+    };
+    Some(Shape {
+        extension: "webp",
+        width,
+        density: 1,
+    })
 }
 
 fn png(b: &[u8]) -> Option<Shape> {
@@ -418,7 +473,7 @@ fn none(
     t: &Target,
     stdin: Option<&str>,
 ) -> Result<String, (i32, String)> {
-    let row = waiting(world, t)?;
+    let (row, moves) = waiting(world, t)?;
     let images = named(world, &t.item).map_err(cannot)?;
     let mut renders: Vec<(&str, PathBuf)> = Vec::new();
     for (n, cells) in rows(stdin).iter().enumerate() {
@@ -434,9 +489,11 @@ fn none(
     {
         return Err(refused(format!("no render is given for {}", missing.url)));
     }
-    world
-        .event(&row, BeadEventKind::Matched { tip: t.tip.clone() })
-        .map_err(cannot)?;
+    if moves {
+        world
+            .event(&row, BeadEventKind::Matched { tip: t.tip.clone() })
+            .map_err(cannot)?;
+    }
     let listed: Vec<String> = renders
         .iter()
         .map(|(url, render)| format!("- {url} | {}", render.display()))
@@ -462,7 +519,7 @@ fn differences(
     n: &str,
     stdin: Option<&str>,
 ) -> Result<String, (i32, String)> {
-    let row = waiting(world, t)?;
+    let (row, moves) = waiting(world, t)?;
     let images = named(world, &t.item).map_err(cannot)?;
     let listed = rows(stdin);
     let n: usize = n
@@ -490,6 +547,9 @@ fn differences(
         }
         lines.push(format!("- {url} | {} | {what}", kept.display()));
     }
+    if moves {
+        world.event(&row, sent_back(&row, &t.tip)).map_err(cannot)?;
+    }
     world
         .note(
             &t.item,
@@ -500,18 +560,25 @@ fn differences(
             ),
         )
         .map_err(cannot)?;
-    world
-        .event(
-            &row,
-            BeadEventKind::Reopened {
-                tip: t.tip.clone(),
-                cause: "issue-match-differences".into(),
-                bars_tip: true,
-            },
-        )
-        .map_err(cannot)?;
     settle(world, pass, "differences", t)?;
-    Ok(format!("recorded: {} returns to REWORK", t.item))
+    Ok(match moves {
+        true => format!("recorded: {} returns to REWORK", t.item),
+        false => format!("recorded on {}, which has landed", t.item),
+    })
+}
+
+/// The move to REWORK the row's state allows.
+fn sent_back(row: &LifecycleRow, tip: &str) -> BeadEventKind {
+    if row.state == BeadState::InDelivery {
+        return BeadEventKind::Returned {
+            reason: ReturnedReason::PrChangesRequested,
+        };
+    }
+    BeadEventKind::Reopened {
+        tip: tip.into(),
+        cause: "issue-match-differences".into(),
+        bars_tip: true,
+    }
 }
 
 fn cannot_check(
@@ -534,12 +601,16 @@ fn cannot_check(
         )
         .map_err(cannot)?;
     world
+        .set_metadata(&t.item, VERDICT_KEY, &format!("cannot-check {}", t.tip))
+        .map_err(cannot)?;
+    world
         .ask_concierge(
             &t.item,
             &format!("{} cannot be checked against its issue's images", t.item),
             &format!(
-                "The issue-match pass could not check {} at {}, so it does not land.\n\n{why}",
-                t.item, t.tip
+                "The issue-match pass could not check {item} at {}, so it does not land.\n\n{why}\n\nOnce what stopped it is put right, run the pass again: `spira-lc work {item} issue-match file --again --actor concierge`.",
+                t.tip,
+                item = t.item
             ),
         )
         .map_err(cannot)?;
