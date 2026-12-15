@@ -239,6 +239,7 @@ pub struct Store {
     env_key: String,
     attempt: String,
     prior_attempt: bool,
+    pass_only: bool,
     records: Arc<OnceLock<(HashMap<String, String>, std::time::Duration)>>,
     pending: Arc<Pending>,
 }
@@ -271,9 +272,16 @@ impl Store {
             env_key: inputs.resume_env_key(),
             attempt: attempt.to_string(),
             prior_attempt,
+            pass_only: false,
             records: Arc::new(OnceLock::new()),
             pending: Arc::new(Pending::default()),
         }
+    }
+
+    /// An executor pass takes only the records that name a pass.
+    pub fn pass_only(mut self) -> Store {
+        self.pass_only = true;
+        self
     }
 
     /// [`Backend::prune`], sparing this run's own tree.
@@ -337,7 +345,8 @@ impl Store {
                     && *s == suite
                     && !attempt.is_empty() =>
             {
-                Some((*attempt).to_string())
+                (!self.pass_only || attempt.starts_with(PASS_PREFIX))
+                    .then(|| (*attempt).to_string())
             }
             _ => None,
         }
@@ -362,8 +371,16 @@ impl Store {
     }
 }
 
-/// `<run id>/<attempt>` of this job, `local` outside CI.
-pub fn attempt_label(run_id: Option<&str>, attempt: Option<&str>) -> String {
+/// Set by a round script to the executor pass's name; set, the run records and reads by pass.
+pub const PASS_ENV: &str = "ROUND_RESUME_PASS";
+
+pub const PASS_PREFIX: &str = "pass:";
+
+/// `pass:<name>` for an executor pass, else `<run id>/<attempt>` of this job, `local` outside CI.
+pub fn attempt_label(run_id: Option<&str>, attempt: Option<&str>, pass: Option<&str>) -> String {
+    if let Some(pass) = pass.filter(|p| !p.is_empty()) {
+        return format!("{PASS_PREFIX}{pass}");
+    }
     match run_id.filter(|r| !r.is_empty()) {
         Some(r) => format!("{r}/{}", attempt.filter(|a| !a.is_empty()).unwrap_or("1")),
         None => "local".into(),
@@ -588,8 +605,51 @@ mod tests {
     #[test_id(ter3rcx)]
     #[test]
     fn the_attempt_label_names_run_and_attempt() {
-        assert_eq!(attempt_label(Some("77"), Some("2")), "77/2");
-        assert_eq!(attempt_label(Some("77"), None), "77/1");
-        assert_eq!(attempt_label(None, Some("2")), "local");
+        assert_eq!(attempt_label(Some("77"), Some("2"), None), "77/2");
+        assert_eq!(attempt_label(Some("77"), None, None), "77/1");
+        assert_eq!(attempt_label(None, Some("2"), None), "local");
+    }
+
+    #[test_id(tz92hql)]
+    #[test]
+    fn an_executor_pass_labels_its_records_with_its_name_and_takes_only_such_records() {
+        assert_eq!(attempt_label(None, None, Some("b.p1")), "pass:b.p1");
+        let d = testkit::TempDir::new("resume-pass");
+        let spec = format!("dir:{}", d.path().join("store").display());
+        let backend = backend_from_spec(&spec, Path::new("aws")).unwrap().unwrap();
+        let key = inputs("t", "img", &["a", "b"]);
+        let write = |label: &str, suite: &str| {
+            let s = Store::new(backend.clone(), &key, label, true);
+            s.record(suite);
+            s.flush();
+        };
+        write("pass:b.p1", "a");
+        write("local", "b");
+        let ordinary = Store::new(backend.clone(), &key, "x", true);
+        assert_eq!(ordinary.passed("b").as_deref(), Some("local"));
+        let pass = Store::new(backend, &key, "pass:b.p2", true).pass_only();
+        assert_eq!(pass.passed("a").as_deref(), Some("pass:b.p1"));
+        assert_eq!(pass.passed("b"), None);
+    }
+
+    #[test_id(t41r5bn)]
+    #[test]
+    fn a_suite_resumes_only_under_the_same_tree_and_fixture_profile() {
+        let d = testkit::TempDir::new("resume-profile");
+        let spec = format!("dir:{}", d.path().join("store").display());
+        let backend = backend_from_spec(&spec, Path::new("aws")).unwrap().unwrap();
+        let base = inputs("t", "img", &["a", "b"]);
+        let first = Store::new(backend.clone(), &base, "pass:p1", true).pass_only();
+        first.record("a");
+        first.flush();
+        let second = |k: &KeyInputs| Store::new(backend.clone(), k, "pass:p2", true).pass_only();
+        assert_eq!(second(&base).passed("a").as_deref(), Some("pass:p1"));
+        assert_eq!(second(&inputs("t2", "img", &["a", "b"])).passed("a"), None);
+        let mut net = inputs("t", "img", &["a", "b"]);
+        net.execution.network = "offline".into();
+        assert_eq!(second(&net).passed("a"), None);
+        let mut sec = inputs("t", "img", &["a", "b"]);
+        sec.execution.security = vec!["--x".into()];
+        assert_eq!(second(&sec).passed("a"), None);
     }
 }

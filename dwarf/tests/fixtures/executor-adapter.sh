@@ -11,6 +11,7 @@
 # `sync-answer` holds when present: `unreachable` (exit 3, Home cannot be reached), `signal`
 # (ended by a signal) or `invalid` (exit 3 stating invalid output); otherwise it syncs. `tip`
 # answers what the file `tip-answer` holds, and fails when absent.
+# A file `placement` beside it is copied to the request's `placement_file` during `prepare`.
 verb=$1
 req=$2
 here=$(cd "$(dirname "$0")" && pwd)
@@ -30,7 +31,8 @@ prepare)
     fi
     rm -rf "$worker/wt"
     git clone -q "$repo" "$worker/wt" &&
-        git -C "$worker/wt" checkout -q -B "$branch" "$(f .commit)"
+        git -C "$worker/wt" checkout -q -B "$branch" "$(f .commit)" &&
+        if [ -e "$here/placement" ]; then cp "$here/placement" "$(f .placement_file)"; fi
     ;;
 run)
     eval set -- "$(jq -r '["env","-i"] + (.env|to_entries|map("\(.key)=\(.value)")) + [.prog] + .args | @sh' "$req")"

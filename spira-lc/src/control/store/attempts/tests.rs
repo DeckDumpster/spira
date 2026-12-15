@@ -467,3 +467,108 @@ fn claim_attempts_still_names_the_claims_attempt_once_its_lapsed_lock_is_collect
     assert!(r.s.holder_fence("sp-x").unwrap().is_none());
     assert_eq!(named(&r), [a.as_str()]);
 }
+
+#[test_id(tf8ju55)]
+#[test]
+fn a_placement_for_a_superseded_attempt_is_refused_and_the_successors_is_untouched() {
+    let r = Rig::new();
+    let a = r.reserve("unit-a", None);
+    let b = r.reserve("unit-a", Some(&a));
+    let place = |id: &str, ws: &str, engine: &str| {
+        r.lc(&[
+            "place-attempt",
+            id,
+            "--allocation",
+            ws,
+            "--engine",
+            engine,
+            "--model",
+            "m-1",
+        ])
+    };
+    assert_eq!(place(&b, "ws-b", "codex").0, 0);
+    let (rc, out) = place(&a, "ws-a", "claude");
+    assert_eq!(rc, 3, "{out}");
+    assert!(out.contains("SUPERSEDED"), "{out}");
+    assert!(
+        r.audit(&a)
+            .iter()
+            .any(|l| l.event == "Placement" && !l.applied),
+        "the refusal is audited under the reporting attempt"
+    );
+    let shown = r.json(&["show-attempt", &b]);
+    assert_eq!(shown["placement"]["allocation"], "ws-b");
+    assert_eq!(shown["placement"]["engine"], "codex");
+    assert_eq!(r.json(&["show-attempt", &a])["placement"], Value::Null);
+}
+
+#[test_id(twpn7om)]
+#[test]
+fn a_repeated_placement_adds_no_audit_and_a_different_one_is_refused_naming_the_held() {
+    let r = Rig::new();
+    let a = r.reserve("unit-a", None);
+    let argv = |ws: &'static str| {
+        [
+            "place-attempt",
+            a.as_str(),
+            "--allocation",
+            ws,
+            "--engine",
+            "claude",
+            "--model",
+            "m-1",
+        ]
+    };
+    assert_eq!(r.json(&argv("ws-a"))["repeat"], false);
+    let audited = r.audit(&a).len();
+    assert_eq!(r.json(&argv("ws-a"))["repeat"], true);
+    assert_eq!(r.audit(&a).len(), audited);
+    let (rc, out) = r.lc(&argv("ws-z"));
+    assert_eq!(rc, 3, "{out}");
+    assert!(out.contains("ws-a"), "{out}");
+}
+
+#[test_id(tzrjt7p)]
+#[test]
+fn a_placement_missing_a_field_is_refused_naming_it_and_stores_nothing() {
+    let r = Rig::new();
+    let a = r.reserve("unit-a", None);
+    let (rc, out) = r.lc(&[
+        "place-attempt",
+        &a,
+        "--allocation",
+        "ws-a",
+        "--engine",
+        "",
+        "--model",
+        "m-1",
+    ]);
+    assert_eq!(rc, 3, "{out}");
+    assert!(out.contains("--engine"), "{out}");
+    assert_eq!(r.json(&["show-attempt", &a])["placement"], Value::Null);
+}
+
+#[test_id(tdg81pe)]
+#[test]
+fn a_placement_repeated_on_a_settled_attempt_is_refused_not_answered_as_a_repeat() {
+    let r = Rig::new();
+    let a = r.reserve("unit-a", None);
+    r.json(&["bind-attempt", &a, "--bead", "sp-x", "--fence", "5.0"]);
+    let argv = [
+        "place-attempt",
+        a.as_str(),
+        "--allocation",
+        "ws-a",
+        "--engine",
+        "claude",
+        "--model",
+        "m-1",
+    ];
+    r.json(&argv);
+    let listed = r.json(&["list-attempts"]);
+    assert_eq!(listed["attempts"][0]["placement"]["model"], "m-1");
+    r.json(&["settle-attempt", &a, "--to", "COMPLETED", "--why", "done"]);
+    let (rc, out) = r.lc(&argv);
+    assert_eq!(rc, 3, "{out}");
+    assert!(out.contains("COMPLETED"), "{out}");
+}

@@ -195,6 +195,7 @@ fn host_job(p: &Pass, backend: &str, entry: &str, commit: String) -> BatchJob {
         cache_home: None,
         testenv_registry: None,
         resume_url: None,
+        resume_pass: None,
         setup_alarm_secs: 0,
         cap_secs: 600,
         testenv_limits: String::new(),

@@ -369,8 +369,8 @@ impl Executor {
     }
 }
 
-pub(crate) fn job_json(job: &BatchJob) -> String {
-    crate::job::to_json(&BatchSpec::of(job))
+pub(crate) fn job_json(job: &BatchJob, pass: &str) -> String {
+    crate::job::to_json(&BatchSpec::of(job, pass))
 }
 
 fn attr_json(job: &AttrJob) -> String {
@@ -402,7 +402,7 @@ impl Remote for ExecutorRemote {
             .spawn()
             .map_err(|e| ex.said("run", Fail::Spawn(e.to_string())))?;
         if let Some(mut si) = child.stdin.take() {
-            let _ = si.write_all(job_json(job).as_bytes());
+            let _ = si.write_all(job_json(job, &ex.round).as_bytes());
         }
         loop {
             if let Some(st) = child.try_wait().map_err(|e| e.to_string())? {
@@ -501,7 +501,7 @@ impl ExecutorRemote {
     fn run_pass(&self, job: &BatchJob) -> Result<i32, String> {
         let ex = &self.0;
         if !ex.holds_pass()? {
-            ex.start(&job_json(job))?;
+            ex.start(&job_json(job, &ex.round))?;
         }
         let wait = job.cap_secs + job.post_guard_secs + job.setup_alarm_secs;
         let deadline = std::time::Instant::now() + Duration::from_secs(wait);
@@ -813,6 +813,7 @@ mod tests {
             cache_home: Some("ctl/cargo".into()),
             testenv_registry: Some("registry.example/spira".into()),
             resume_url: None,
+            resume_pass: None,
             setup_alarm_secs: 45,
             cap_secs: 900,
             testenv_limits: "testenv_suite_cap = 600\n".into(),
@@ -847,7 +848,7 @@ mod tests {
     #[test]
     fn the_job_json_decodes_to_every_field_the_controller_sent_and_its_contract() {
         let job = batch_job();
-        let got: BatchSpec = crate::job::decode(&job_json(&job)).unwrap();
+        let got: BatchSpec = crate::job::decode(&job_json(&job, "p7")).unwrap();
         assert_eq!(
             got,
             BatchSpec {
@@ -876,6 +877,7 @@ mod tests {
                 only: "unit-tests".into(),
                 round_batch: "b7".into(),
                 members: vec!["m1".into(), "m2".into()],
+                resume_pass: None,
                 contract: build_contract(),
             }
         );
@@ -910,7 +912,7 @@ mod tests {
     #[test_id(trqpwav)]
     #[test]
     fn a_job_of_another_contract_or_none_is_refused_naming_both_and_the_release() {
-        let sent = job_json(&batch_job());
+        let sent = job_json(&batch_job(), "p7");
         for (body, theirs) in [
             (sent.replace(&build_contract(), "0ld"), "contract 0ld"),
             (
@@ -933,7 +935,7 @@ mod tests {
     #[test_id(ts5psbg)]
     #[test]
     fn a_job_of_this_contract_that_lacks_or_adds_a_key_is_refused_naming_it() {
-        let sent = job_json(&batch_job());
+        let sent = job_json(&batch_job(), "p7");
         let missing = sent.replace("\"ci_image\":\"img:1\",", "");
         let said = crate::job::decode::<BatchSpec>(&missing).unwrap_err();
         for part in [
@@ -948,5 +950,20 @@ mod tests {
         for part in ["novel", env!("CARGO_PKG_VERSION"), "install a round driver"] {
             assert!(said.contains(part), "{part}: {said}");
         }
+    }
+
+    #[test_id(txqvmto)]
+    #[test]
+    fn an_ordinary_job_names_its_pass_and_a_policy_or_ci_entry_job_names_none() {
+        let mut ordinary = batch_job();
+        ordinary.ci_entry = None;
+        ordinary.resume_url = Some("s3://ctl-bucket/ctl-prefix".into());
+        let sent = job_json(&ordinary, "b.p2");
+        let json: serde_json::Value = serde_json::from_str(&sent).unwrap();
+        assert_eq!(json["resume_pass"], "b.p2");
+        assert!(!sent.contains("ctl-bucket"), "{sent}");
+        let policy = job_json(&batch_job(), "b.p2");
+        let json: serde_json::Value = serde_json::from_str(&policy).unwrap();
+        assert!(json["resume_pass"].is_null());
     }
 }

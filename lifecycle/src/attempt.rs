@@ -77,6 +77,14 @@ pub struct FenceToken {
     pub sub: u32,
 }
 
+/// Where the registered executor's adapter placed the session, as the adapter reported it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Placement {
+    pub allocation: String,
+    pub engine: String,
+    pub model: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AttemptRow {
     pub attempt_id: String,
@@ -93,6 +101,9 @@ pub struct AttemptRow {
     /// The registered executor whose adapter places this attempt's session; `None` is `local`.
     #[serde(default)]
     pub executor: Option<String>,
+    /// The placement the executor's adapter reported; `None` until it does.
+    #[serde(default)]
+    pub placement: Option<Placement>,
     /// When a pass first left the attempt unsettled for want of the adapter's confirmation.
     #[serde(default)]
     pub awaiting_since: Option<i64>,
@@ -126,6 +137,7 @@ impl AttemptRow {
             state: AttemptState::Reserved,
             outcome: None,
             executor: None,
+            placement: None,
             awaiting_since: None,
             awaiting_why: None,
             owed: false,
@@ -151,6 +163,8 @@ pub enum AttemptEvent {
     Supersede,
     /// The session runs on registered executor `name`; recorded before any adapter verb runs.
     Executor { name: String },
+    /// The adapter reports where it placed the session.
+    Placement(Placement),
     /// A pass left the attempt unsettled: the adapter has not confirmed the invocation ended.
     Await { at: i64, why: String },
     /// An operator released an attempt awaiting confirmation, settling it `Cancelled`.
@@ -177,6 +191,7 @@ impl AttemptEvent {
             AttemptEvent::Settle { .. } => "Settle",
             AttemptEvent::Supersede => "Supersede",
             AttemptEvent::Executor { .. } => "Executor",
+            AttemptEvent::Placement(_) => "Placement",
             AttemptEvent::Await { .. } => "Await",
             AttemptEvent::Release { .. } => "Release",
             AttemptEvent::Owed => "Owed",
@@ -203,6 +218,8 @@ pub enum AttemptRefusal {
     },
     /// The attempt already records another executor.
     ExecutorBound { held: String },
+    /// The attempt already holds another placement.
+    PlacementBound { held: Placement },
     /// The attempt records no executor, so no adapter's confirmation is awaited.
     NoExecutor,
     /// A release of an attempt that is not awaiting its executor's confirmation.
@@ -233,6 +250,7 @@ pub fn repeats(row: &AttemptRow, ev: &AttemptEvent) -> bool {
         AttemptEvent::Executor { name } => {
             !row.state.is_terminal() && row.executor.as_deref() == Some(name)
         }
+        AttemptEvent::Placement(p) => !row.state.is_terminal() && row.placement.as_ref() == Some(p),
         AttemptEvent::Await { why, .. } => {
             !row.state.is_terminal()
                 && row.awaiting_since.is_some()
@@ -273,6 +291,13 @@ pub fn apply(row: &AttemptRow, ev: &AttemptEvent) -> Result<AttemptRow, AttemptR
                 return Err(AttemptRefusal::ExecutorBound { held: held.clone() });
             }
             next.executor = Some(name.clone());
+        }
+        AttemptEvent::Placement(p) => {
+            refuse_terminal(row)?;
+            if let Some(held) = &row.placement {
+                return Err(AttemptRefusal::PlacementBound { held: held.clone() });
+            }
+            next.placement = Some(p.clone());
         }
         AttemptEvent::Await { at, why } => {
             refuse_terminal(row)?;
@@ -421,6 +446,33 @@ mod tests {
         let released = apply(&awaiting, &release).unwrap();
         assert!(repeats(&released, &release));
         assert_eq!(released.state, AttemptState::Cancelled);
+    }
+
+    #[test_id(t6xqgcu)]
+    #[test]
+    fn an_attempt_takes_one_placement_and_a_repeat_is_answered_not_made() {
+        let p = |a: &str| {
+            AttemptEvent::Placement(Placement {
+                allocation: a.into(),
+                engine: "claude".into(),
+                model: "m-1".into(),
+            })
+        };
+        let placed = apply(&row(), &p("ws-a")).unwrap();
+        assert!(repeats(&placed, &p("ws-a")));
+        assert!(!repeats(&placed, &p("ws-b")));
+        assert!(matches!(
+            apply(&placed, &p("ws-b")),
+            Err(AttemptRefusal::PlacementBound { .. })
+        ));
+        let old: AttemptRow = serde_json::from_value(serde_json::json!({
+            "attempt_id": "at-1", "rune": "builder", "worker": "w", "slot": "slot",
+            "bead": null, "fence": null, "state": "Reserved", "outcome": null
+        }))
+        .unwrap();
+        assert_eq!(old.placement, None);
+        let ended = apply(&placed, &settle(AttemptState::Failed)).unwrap();
+        assert!(!repeats(&ended, &p("ws-a")));
     }
 
     #[test_id(tnv26hl)]
