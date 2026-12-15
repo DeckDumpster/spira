@@ -382,11 +382,10 @@ pub fn apply(row: &DutyRow, ev: &DutyEvent) -> Outcome<DutyRow> {
                 return illegal("to empty text");
             }
         }
-        DutyEventKind::Done { did: words } | DutyEventKind::Withdraw { reason: words } => {
-            if words.trim().is_empty() {
+        DutyEventKind::Done { did: words } | DutyEventKind::Withdraw { reason: words }
+            if words.trim().is_empty() => {
                 return illegal("without words");
             }
-        }
         _ => {}
     }
     let mut next = row.clone();
