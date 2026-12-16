@@ -4186,6 +4186,8 @@ dependencies = [
  "habits",
  "repo-contract",
  "rule",
+ "saga",
+ "saga-claude",
  "serde_json",
  "spira-config",
  "spira-otel",

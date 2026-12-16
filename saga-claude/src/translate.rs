@@ -435,10 +435,11 @@ fn speaker_of(e: &Value) -> Speaker {
 
 /// A whole file of Claude Code's output, or of a session file it keeps, as saga entries.
 pub fn translate_file(path: &Path) -> std::io::Result<Vec<Entry>> {
-    let text = std::fs::read(path)?;
+    Ok(translate(&String::from_utf8_lossy(&std::fs::read(path)?)))
+}
+
+/// The entries of a whole output; what carries no time of its own is stamped 0.
+pub fn translate(text: &str) -> Vec<Entry> {
     let mut t = Translator::default();
-    Ok(String::from_utf8_lossy(&text)
-        .lines()
-        .flat_map(|l| t.line(l, 0))
-        .collect())
+    text.lines().flat_map(|l| t.line(l, 0)).collect()
 }

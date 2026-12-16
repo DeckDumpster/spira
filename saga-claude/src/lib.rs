@@ -6,7 +6,7 @@ mod usage;
 
 pub mod lines;
 
-pub use translate::{translate_file, Translator, TOOL};
+pub use translate::{translate, translate_file, Translator, TOOL};
 pub use usage::{Pump, UsageTail};
 
 /// The flags that make Claude Code report what [`Translator`] reads. `partial` also streams the
