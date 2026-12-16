@@ -6,6 +6,8 @@ use serde_json::Value;
 use spira_store::lc_call::LcClient;
 use spira_store::lc_state::Row as LifecycleRow;
 
+use crate::filing::CheckRun;
+use crate::verdicts::Settled;
 use crate::{branch_candidate, branch_label, parse_list_ids, parse_show_row, LintSource, ShowRow};
 
 const CHUNK: usize = 500;
@@ -99,6 +101,36 @@ fn file_under(
         &[("persona", persona), ("repo", repo), ("kind", "work")],
     );
     Ok(id)
+}
+
+/// The content door's verb for the landing-contract verdict it holds on a repo.
+pub const CONTRACT_VERDICT_VERB: &str = "contract-verdict";
+
+/// The verdict as [`CONTRACT_VERDICT_VERB`] prints it.
+pub fn verdict_text(settled: &Settled) -> String {
+    match settled {
+        Ok(run) => {
+            serde_json::json!({"code": run.code, "stdout": run.stdout, "stderr": run.stderr})
+        }
+        Err(fault) => serde_json::json!({"fault": fault}),
+    }
+    .to_string()
+}
+
+/// The door's verdict on `repo`, waiting out a check still unsettled.
+pub fn contract_verdict(client: &LcClient, repo: &str) -> Settled {
+    let out = write(client, &[CONTRACT_VERDICT_VERB, repo], None)
+        .map_err(|e| format!("the content door gave no contract verdict: {e}"))?;
+    let v: Value = serde_json::from_str(&out)
+        .map_err(|e| format!("unreadable contract verdict {out:?}: {e}"))?;
+    if let Some(fault) = v["fault"].as_str() {
+        return Err(fault.to_string());
+    }
+    Ok(CheckRun {
+        code: v["code"].as_i64().map(|c| c as i32),
+        stdout: v["stdout"].as_str().unwrap_or_default().to_string(),
+        stderr: v["stderr"].as_str().unwrap_or_default().to_string(),
+    })
 }
 
 /// `bead.sh label add <id> <label>` through the door.

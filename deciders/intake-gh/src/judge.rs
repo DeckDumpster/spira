@@ -8,7 +8,7 @@ use super::text;
 use super::{
     Act, Carry, Close, Digest, ExistingIssues, Filing, GhIssue, KnownRef, Note,
     Pages, Refusal, ReopenNote, Snapshot, Target, Unverifiable, CLOSE_PROMOTED, DIGEST, FILE_UNTRUSTED,
-    FILE_WORK, HOUR_S, NAME, NOTE_DEADLINE_MS, NOTE_SEEN, PUBLISH, STORE_DEADLINE_MS,
+    FILE_DEADLINE_MS, FILE_WORK, HOUR_S, NAME, NOTE_DEADLINE_MS, NOTE_SEEN, PUBLISH,
     UNVERIFIABLE,
 };
 use super::Failing;
@@ -282,7 +282,7 @@ pub fn judge(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>, Option<String>
                         reopen_of,
                         reopen,
                     },
-                    STORE_DEADLINE_MS,
+                    FILE_DEADLINE_MS,
                 ));
                 filing.push(issue.number);
                 if told.contains(&issue.number) {
@@ -344,7 +344,7 @@ pub fn judge(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>, Option<String>
                     reopen_of: vec![],
                     reopen: None,
                 },
-                STORE_DEADLINE_MS,
+                FILE_DEADLINE_MS,
             ));
             filing.push(issue.number);
             digested.push(issue.number);

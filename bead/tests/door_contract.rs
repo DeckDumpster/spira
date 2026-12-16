@@ -30,10 +30,7 @@ fn a_door_check_that_overruns_its_bound_is_killed_with_its_children_and_cannot_t
     .expect_err("filing admitted");
 
     assert!(refusal.text.contains("cannot tell whether deck meets the landing contract: repo-contract check gave exit 124"), "{}", refusal.text);
-    assert_eq!(
-        std::fs::read_to_string(argv).unwrap().trim(),
-        "check --cached-shell deck"
-    );
+    assert_eq!(std::fs::read_to_string(argv).unwrap().trim(), "check deck");
     let pid = std::fs::read_to_string(grandchild)
         .unwrap()
         .trim()

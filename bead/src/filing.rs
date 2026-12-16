@@ -11,7 +11,7 @@ use std::time::Duration;
 use spira_config::RepoSection;
 
 use crate::guard::Refusal;
-use crate::verdicts::{Asked, ContractState, Verdicts};
+use crate::verdicts::{Asked, ContractState, Settled, Verdicts};
 use crate::{bdq, identity, lane_check, repos_by_name, statute, LaneCheck};
 
 pub type Vars<'a> = dyn Fn(&str) -> Option<String> + 'a;
@@ -418,17 +418,7 @@ type Checker = Arc<dyn Fn(&str) -> Result<CheckRun, String> + Send + Sync>;
 /// How the release's `repo-contract` is run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Invocation {
-    pub cached_shell: bool,
     pub bound: Duration,
-}
-
-/// The arguments that check `repo`; with `cached_shell` the check realises no dev shell.
-pub fn checker_argv(repo: &str, cached_shell: bool) -> Vec<String> {
-    std::iter::once("check")
-        .chain(cached_shell.then_some("--cached-shell"))
-        .chain([repo])
-        .map(str::to_string)
-        .collect()
 }
 
 /// The home repo, which is never checked, and the check run on any other.
@@ -504,28 +494,18 @@ impl Contract {
         }
     }
 
-    /// The installation's: the release's `repo-contract`, every clause, bounded.
-    pub fn real(home_repo: impl Into<String>) -> Contract {
-        // batch-job: a full check may realise a dev shell through nix; no request waits on it.
-        Contract::installed(
-            home_repo,
-            Invocation {
-                cached_shell: false,
-                bound: Duration::from_secs(300),
-            },
-        )
+    /// The verdict the content door holds for a repo: the one check it runs per repo and state,
+    /// waited on until it settles.
+    pub fn asking(home_repo: impl Into<String>, door: spira_store::lc_call::LcClient) -> Contract {
+        Contract::new(home_repo, move |repo| {
+            crate::door::contract_verdict(&door, repo)
+        })
     }
 
-    /// The content door's: the check runs inside a request, so it realises no dev shell and is
-    /// killed at `deadline`.
-    pub fn door(home_repo: impl Into<String>, deadline: Duration) -> Contract {
-        Contract::installed(
-            home_repo,
-            Invocation {
-                cached_shell: true,
-                bound: deadline,
-            },
-        )
+    /// The content door's: the release's `repo-contract`, every clause, its dev shell realised,
+    /// killed with its children at `bound`.
+    pub fn door(home_repo: impl Into<String>, bound: Duration) -> Contract {
+        Contract::installed(home_repo, Invocation { bound })
     }
 
     /// How long a request waits on a check, when verdicts are remembered.
@@ -552,20 +532,15 @@ impl Contract {
     }
 
     fn installed(home_repo: impl Into<String>, invocation: Invocation) -> Contract {
-        let Invocation {
-            cached_shell,
-            bound,
-        } = invocation;
+        let bound = invocation.bound;
         let contract = Contract::new(home_repo, move |repo| {
             let exe = spira_config::release_env::tool("repo-contract")?;
             let mut check =
                 spira_config::bounded::bounded_for(exe, &bound.as_secs_f64().to_string());
-            if cached_shell {
-                // Its git calls lead process groups of their own, with watchdogs that die with it.
-                check.kill_tree();
-            }
+            // Its git calls lead process groups of their own, with watchdogs that die with it.
+            check.kill_tree();
             let out = check
-                .args(checker_argv(repo, cached_shell))
+                .args(["check", repo])
                 .output()
                 .map_err(|e| format!("cannot run repo-contract: {e}"))?;
             Ok(CheckRun {
@@ -578,6 +553,37 @@ impl Contract {
             invocation: Some(invocation),
             ..contract
         }
+    }
+
+    /// The verdict on `repo`; `None` while its remembered check is unsettled after this
+    /// contract's wait (`crate::verdicts::take_unsettled` then holds it).
+    pub fn judge(&self, repo: &str) -> Option<Settled> {
+        self.judge_within(repo, self.remembers_for().unwrap_or_default())
+    }
+
+    /// [`judge`](Self::judge) waiting `wait` rather than this contract's own.
+    pub fn judge_within(&self, repo: &str, wait: Duration) -> Option<Settled> {
+        let Some(m) = &self.memory else {
+            return Some((self.check)(repo));
+        };
+        let state = (m.state)(repo);
+        let (check, name) = (self.check.clone(), repo.to_string());
+        match m
+            .verdicts
+            .ask(repo, state.as_ref(), wait, move || check(&name))
+        {
+            Asked::Settled(settled) => Some(settled),
+            Asked::StillRunning => None,
+        }
+    }
+
+    /// The commit `repo` is judged at, as a refusal names it.
+    fn at(&self, repo: &str) -> String {
+        self.memory
+            .as_ref()
+            .and_then(|m| (m.state)(repo))
+            .map(|s| s.at())
+            .unwrap_or_default()
     }
 
     /// Admits everything.
@@ -855,28 +861,16 @@ pub fn contract_guard(
     let exits = format!(
         "bring it in line with `repo-contract scaffold {repo}` filed as `bead.sh file ... --contract-fix`, or set {CONTRACT_OVERRIDE_ENV}=\"<why>\" to file anyway"
     );
-    let settled = match &contract.memory {
-        None => (contract.check)(repo),
-        Some(m) => {
-            let state = (m.state)(repo);
-            let (check, name) = (contract.check.clone(), repo.to_string());
-            match m
-                .verdicts
-                .ask(repo, state.as_ref(), m.wait, move || check(&name))
-            {
-                Asked::Settled(settled) => settled,
-                Asked::StillRunning => {
-                    let at = state
-                        .map(|s| format!(" at {}", s.commit.chars().take(12).collect::<String>()))
-                        .unwrap_or_default();
-                    let headline = format!("cannot tell whether {repo} meets the landing contract: the contract check for {repo}{at} is still running; file again once it finishes");
-                    return match identity::override_reason(vars(CONTRACT_OVERRIDE_ENV)) {
-                        Some(why) => Ok(Some(format!("Contract considered: {why}\n{headline}"))),
-                        None => Err(refuse(STILL_RUNNING, format!("bead: refusing: {headline}"))),
-                    };
-                }
+    let Some(settled) = contract.judge(repo) else {
+        let at = contract.at(repo);
+        let headline = format!("cannot tell whether {repo} meets the landing contract: the contract check for {repo}{at} is still running; file again once it finishes");
+        return match identity::override_reason(vars(CONTRACT_OVERRIDE_ENV)) {
+            Some(why) => {
+                crate::verdicts::take_unsettled();
+                Ok(Some(format!("Contract considered: {why}\n{headline}")))
             }
-        }
+            None => Err(refuse(STILL_RUNNING, format!("bead: refusing: {headline}"))),
+        };
     };
     let mut code = REFUSED;
     let (headline, detail) = match settled {
@@ -1673,16 +1667,6 @@ mod tests {
             .starts_with("bead: label add: refusing — builder-lane is a partition label"));
         assert!(partition_label("remove", "rune:x", &parts).is_err());
         assert_eq!(partition_label("add", "docs", &parts), Ok(()));
-    }
-
-    #[test_id(tg066rh)]
-    #[test]
-    fn only_a_cached_shell_check_asks_repo_contract_to_realise_nothing() {
-        assert_eq!(
-            checker_argv("r", true),
-            a(&["check", "--cached-shell", "r"])
-        );
-        assert_eq!(checker_argv("r", false), a(&["check", "r"]));
     }
 
     const NOT_MET: &str =

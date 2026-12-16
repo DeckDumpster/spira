@@ -2167,7 +2167,14 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
         }
 
         let mut labels = bead::with_contract_fix(work_labels(&rune_labels, &repo), contract_fix);
-        let contract = bead::filing::Contract::real(cfg_label("SPIRA_HOME_REPO"));
+        let door = match lc() {
+            Ok(door) => door,
+            Err(e) => {
+                eprintln!("bead: {e}");
+                return 2;
+            }
+        };
+        let contract = bead::filing::Contract::asking(cfg_label("SPIRA_HOME_REPO"), door);
         let filed_labels: Vec<String> = labels.split(',').map(str::to_string).collect();
         match bead::filing::contract_guard(&repo, &filed_labels, &contract, &|k| env::var(k).ok()) {
             Ok(Some(line)) => {

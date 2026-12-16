@@ -450,7 +450,7 @@ fn an_issue_from_a_trusted_author_is_filed_as_work_with_the_config_the_runner_ne
     let d = observed(&seen(&[]), &s);
     assert_eq!(names(&d), [FILE_WORK]);
     let work = only(&d, FILE_WORK);
-    assert_eq!(work.deadline_ms, 120_000);
+    assert_eq!(work.deadline_ms, 390_000);
     let pinned: Pinned<Filing> = serde_json::from_str(&work.input).unwrap();
     assert_eq!(pinned.cfg["SPIRA_SCOPE_LABEL"], SCOPE);
     assert_eq!(pinned.cfg["SPIRA_GH_INTAKE_PRIORITY"], "3");

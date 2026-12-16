@@ -550,21 +550,37 @@ pub fn run_cli() -> i32 {
                 if let Some(refusal) = issue_match::before_move(&args) {
                     return emit(&args[1..], refusal);
                 }
-                let ports = composed::Ports {
-                    m: &mut Live,
-                    bd: &mut bd::LiveBd,
-                    content: &composed::LiveContent::REQUEST,
-                    stdin: &mut stdin,
-                    run_dir: &lifecycle_run_dir,
-                    now: db::now_epoch(),
-                    caller: &spira_store::lc_call::guard_vars(std::env::vars()),
-                };
-                let ans = composed::run(&args, ports);
+                // Read once: a filing that waits out its contract check runs again.
+                let mut body = None;
+                let ans = serve::parked::settle_here(&mut || {
+                    let mut read = || body.get_or_insert_with(&mut stdin).clone();
+                    let ports = composed::Ports {
+                        m: &mut Live,
+                        bd: &mut bd::LiveBd,
+                        content: &composed::LiveContent::REQUEST,
+                        stdin: &mut read,
+                        run_dir: &lifecycle_run_dir,
+                        now: db::now_epoch(),
+                        caller: &spira_store::lc_call::guard_vars(std::env::vars()),
+                    };
+                    composed::run(&args, ports)
+                });
                 return emit(&args[1..], ans);
             }
             Err(e) => {
                 eprintln!("{e}");
                 return CANNOT_TELL;
+            }
+        }
+    }
+
+    if let [verb, repo] = args.as_slice() {
+        if verb == bead::door::CONTRACT_VERDICT_VERB {
+            if let Ok(client::Route::Direct) = client::route() {
+                let ans = serve::parked::settle_here(&mut || {
+                    composed::contract_verdict(&composed::LiveContent::REQUEST, repo)
+                });
+                return emit(&[], ans);
             }
         }
     }

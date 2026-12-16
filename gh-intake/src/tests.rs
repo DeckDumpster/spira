@@ -375,6 +375,120 @@ fn the_hand_run_takes_its_work_label_from_the_skuld_key_and_refuses_without_it()
     );
 }
 
+/// The content door with the contract check unsettled: a create is recorded, and the hold on it
+/// answers with the bead once the verdict is met.
+struct UnsettledDoor(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+impl spira_store::lc_call::Transport for UnsettledDoor {
+    fn exchange(
+        &self,
+        argv: &[String],
+        _: Option<&str>,
+        _: std::time::Duration,
+    ) -> Result<spira_store::lc_call::Reply, String> {
+        self.0.lock().unwrap().push(argv[..2].join(" "));
+        let (code, out) = match argv[0].as_str() {
+            "filing-await" => (0, "sp-new\n"),
+            _ => (2, "parked wf-1\n"),
+        };
+        Ok(spira_store::lc_call::Reply {
+            code,
+            out: out.into(),
+            err: String::new(),
+            read_ended: false,
+        })
+    }
+}
+
+/// [`FakeBd`] whose creates go through the real client of an [`UnsettledDoor`].
+struct OverDoor {
+    bd: FakeBd,
+    door: crate::real::RealBd,
+}
+
+impl Bd for OverDoor {
+    fn by_ref(&self, external_ref: &str) -> Result<Vec<KnownRef>, String> {
+        self.bd.by_ref(external_ref)
+    }
+    fn create(
+        &self,
+        title: &str,
+        external_ref: &str,
+        labels: &str,
+        priority: &str,
+        body: &[u8],
+    ) -> Result<String, String> {
+        let id = self
+            .door
+            .create(title, external_ref, labels, priority, body)?;
+        let labels: Vec<&str> = labels.split(',').collect();
+        self.bd.seed(external_ref, &id, &labels);
+        Ok(id)
+    }
+    fn note(&self, id: &str, text: &str) -> bool {
+        self.bd.note(id, text)
+    }
+    fn close(&self, id: &str, reason: &str) -> bool {
+        self.bd.close(id, reason)
+    }
+    fn show_json(&self, id: &str) -> Option<serde_json::Value> {
+        self.bd.show_json(id)
+    }
+    fn dep_remove(&self, id: &str, other: &str) -> bool {
+        self.bd.dep_remove(id, other)
+    }
+    fn dep_relate(&self, from: &str, to: &str) -> bool {
+        self.bd.dep_relate(from, to)
+    }
+}
+
+#[test_id(tzb5diz)]
+#[test]
+fn a_filing_that_meets_an_unsettled_verdict_is_filed_in_the_same_pass() {
+    let cfg = base_cfg();
+    let http = FakeHttp::default();
+    http.set(&issues_url(&cfg, 1), 200, r#"[{"number":1,"title":"t","body":"b","user":{"login":"alice"},"labels":[],"author_association":"OWNER"}]"#);
+    let calls: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+    let lc = spira_store::lc_call::LcClient::over(
+        std::sync::Arc::new(UnsettledDoor(calls.clone())),
+        true,
+    );
+    let bd = OverDoor {
+        bd: FakeBd::default(),
+        door: crate::real::RealBd { lc: Some(lc) },
+    };
+    bd.bd.seed("seed", "sp-seed", &["spira"]);
+    let repo = FakeRepo {
+        root: Some("repos/widgets".to_string()),
+        registered: vec![],
+        existing: Some(ExistingIssues::FromNow),
+    };
+
+    let report = run(
+        &http,
+        &bd,
+        &FakeLc::default(),
+        &repo,
+        &FakeMail::default(),
+        &stamp(),
+        &seen_of(&cfg),
+        &cfg,
+    );
+
+    assert!(
+        report
+            .out
+            .iter()
+            .any(|l| l.contains("created 1 work bead(s)")),
+        "{:?}",
+        report.out
+    );
+    assert_eq!(
+        *calls.lock().unwrap(),
+        ["content create", "filing-await wf-1"]
+    );
+}
+
 #[test_id(tcg8x79)]
 #[test]
 fn a_refused_filing_warns_with_the_stores_own_reason() {
