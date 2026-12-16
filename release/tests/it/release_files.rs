@@ -511,7 +511,7 @@ fn the_gate_is_red_for_changed_sdk_source_under_a_version_a_release_carries_and_
     let (_dir, tree) = tagged_workspace();
     let green = ok(&script(&["gate", s(&tree)]));
     assert!(
-        green.contains("fence: release-versions checked 3 packages"),
+        green.contains("fence: release-files checked 3 packages"),
         "{green}"
     );
 

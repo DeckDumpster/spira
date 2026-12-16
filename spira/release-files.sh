@@ -268,7 +268,7 @@ cmd_gate() {
             git -C "$tree" diff --quiet "$base" -- "$pkg" || changed=1
         done
         if [ "$changed" = 0 ]; then
-            printf 'fence: release-versions checked %s packages (source unchanged since %s)\n' "$(wc -w <<<"$PACKAGES")" "$base"
+            printf 'fence: release-files checked %s packages (source unchanged since %s)\n' "$(wc -w <<<"$PACKAGES")" "$base"
             return 0
         fi
     fi
@@ -298,7 +298,7 @@ cmd_gate() {
         rm -rf "${work:?}/$pkg"
     done
     rm -rf "$work"
-    printf 'fence: release-versions checked %s packages\n' "$checked"
+    printf 'fence: release-files checked %s packages\n' "$checked"
 }
 
 main() {
