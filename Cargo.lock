@@ -2890,6 +2890,7 @@ name = "spira-lc"
 version = "1.0.0"
 dependencies = [
  "bead",
+ "deciders",
  "drafts",
  "libc",
  "lifecycle",

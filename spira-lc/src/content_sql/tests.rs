@@ -13,6 +13,8 @@ struct Fake {
     tagged: Vec<(&'static str, &'static str)>,
     /// An `issues` read answers only the rows whose id it names.
     by_named_id: bool,
+    /// An `issues` read answers only the columns it selects, and an edge read only the type it asks.
+    as_selected: bool,
     columns: Mutex<Vec<(String, String)>>,
     seen: Mutex<Vec<String>>,
     reply: Mutex<Vec<Value>>,
@@ -45,7 +47,13 @@ impl Sql for Fake {
             return Ok(self.labels.clone());
         }
         if sql.contains(".dependencies WHERE issue_id IN") {
-            return Ok(self.deps.clone());
+            let parents_only = self.as_selected && sql.contains("`type` = 'parent-child'");
+            return Ok(self
+                .deps
+                .iter()
+                .filter(|d| !parents_only || d["type"] == "parent-child")
+                .cloned()
+                .collect());
         }
         if sql.contains("updated_at > '") && sql.ends_with("ORDER BY updated_at") {
             return Ok(self.changed.clone());
@@ -61,6 +69,17 @@ impl Sql for Fake {
                     !self.by_named_id || sql.contains(&format!("'{}'", r["id"].as_str().unwrap()))
                 })
                 .cloned()
+                .map(|mut r| {
+                    if self.as_selected {
+                        let selected: BTreeSet<&str> = select_list(sql)
+                            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                            .collect();
+                        r.as_object_mut()
+                            .unwrap()
+                            .retain(|k, _| selected.contains(k.as_str()));
+                    }
+                    r
+                })
                 .collect());
         }
         Ok(self.reply.lock().unwrap().clone())
@@ -1589,4 +1608,101 @@ fn notes_read_is_one_statement_and_answers_the_notes_and_the_record() {
     assert_eq!(got[0]["notes"], "one");
     assert_eq!(got[0]["metadata"]["note_writers"], "0:3:ask-answer;");
     assert_eq!(f.seen.lock().unwrap().len(), 1);
+}
+
+/// A store whose beads hold everything the sweep reads and everything it does not.
+fn swept() -> Fake {
+    let with = |id: &str, extra: Value| {
+        let mut row = issue(id, id);
+        row.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        row
+    };
+    let edge = |from: &str, on: &str, kind: &str| json!({ "issue_id": from, "depends_on_issue_id": on, "type": kind });
+    let meta = |key: &str, value: &str| json!({ "metadata": json!({ key: value }).to_string() });
+    Fake {
+        issues: vec![
+            with("sp-child", json!({ "issue_type": "bug" })),
+            with("sp-drafted", meta(drafts::DRAFTED_BY_KEY, "sp-req")),
+            with("sp-came", meta(drafts::CAME_FROM_KEY, "sp-origin")),
+            with("sp-ref", json!({ "external_ref": "gh-7" })),
+            with(
+                "sp-long",
+                json!({ "design": "d", "acceptance_criteria": "a", "notes": "n" }),
+            ),
+        ],
+        labels: vec![json!({ "issue_id": "sp-child", "label": "plan" })],
+        deps: vec![
+            edge("sp-child", "sp-blocker", "blocks"),
+            edge("sp-child", "sp-epic", "parent-child"),
+            edge("sp-long", "sp-blocker", "blocks"),
+        ],
+        counts: vec![json!({ "issue_id": "sp-long", "n": "3" })],
+        as_selected: true,
+        ..Fake::default()
+    }
+}
+
+fn sweep_answer(f: &Fake) -> String {
+    let argv = deciders::bead_sweep::content_argv();
+    answer(f, DB, &argv[1..]).unwrap()
+}
+
+#[test_id(tuljk24)]
+#[test]
+fn the_sweeps_read_asks_for_no_long_text_no_comments_and_only_parent_edges() {
+    let f = swept();
+    sweep_answer(&f);
+    let seen = f.seen.lock().unwrap().clone();
+    let issues = select_list(&seen[0]);
+    for col in TEXT {
+        assert!(!issues.contains(col), "{col} in {issues}");
+    }
+    assert!(issues.contains("metadata"), "{issues}");
+    assert!(!seen.iter().any(|q| q.contains(".comments")), "{seen:?}");
+    let edges: Vec<&String> = seen
+        .iter()
+        .filter(|q| q.contains(".dependencies"))
+        .collect();
+    assert!(
+        !edges.is_empty() && edges.iter().all(|q| q.contains("`type` = 'parent-child'")),
+        "{seen:?}"
+    );
+}
+
+#[test_id(tuob7sy)]
+#[test]
+fn the_sweep_reads_the_same_beads_from_its_read_as_from_the_full_list() {
+    let beads = |printed: String| deciders::bead_sweep::live_beads(&printed).unwrap();
+    let full = beads(
+        answer(
+            &swept(),
+            DB,
+            &v(&[
+                "list",
+                "--status",
+                "open,in_progress,blocked,deferred",
+                "--json",
+                "--limit",
+                "0",
+            ]),
+        )
+        .unwrap(),
+    );
+    let by = |id: &str| full.iter().find(|b| b.id == id).unwrap();
+    assert_eq!(by("sp-child").parent.as_deref(), Some("sp-epic"));
+    assert_eq!(by("sp-drafted").drafted_by.as_deref(), Some("sp-req"));
+    assert_eq!(by("sp-came").came_from.as_deref(), Some("sp-origin"));
+    assert_eq!(by("sp-ref").external_ref.as_deref(), Some("gh-7"));
+    assert_eq!(beads(sweep_answer(&swept())), full);
+}
+
+#[test_id(tuvm495)]
+#[test]
+fn a_lineage_list_cannot_also_be_brief_or_descriptions() {
+    for other in ["--brief", "--descriptions"] {
+        let e = parse(&v(&["list", "--lineage", other])).unwrap_err();
+        assert!(e.contains("--lineage") && e.contains(other), "{e}");
+    }
 }
