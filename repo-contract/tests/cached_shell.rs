@@ -100,6 +100,7 @@ impl Fx {
 #[test_id(ta4q27h)]
 #[test]
 fn a_realised_dev_shell_on_the_landing_ref_is_judged_without_cutting_a_worktree() {
+    let _env = testkit::env_read();
     let f = fixture();
     let key = f.prime_cache();
     for flags in [&[][..], &["--cached-shell"][..]] {
@@ -115,6 +116,7 @@ fn a_realised_dev_shell_on_the_landing_ref_is_judged_without_cutting_a_worktree(
 #[test_id(tgkzxq0)]
 #[test]
 fn a_cached_shell_check_of_an_unrealised_shell_says_so_and_runs_nothing() {
+    let _env = testkit::env_read();
     let f = fixture();
     let key = repo_contract::shell::cache_key(FLAKE.as_bytes(), LOCK.as_bytes());
     let (code, text) = f.check(&["--cached-shell"]);
@@ -132,6 +134,7 @@ fn a_cached_shell_check_of_an_unrealised_shell_says_so_and_runs_nothing() {
 #[test_id(tlru29u)]
 #[test]
 fn a_full_check_of_an_unrealised_shell_still_realises_it_through_nix() {
+    let _env = testkit::env_read();
     let f = fixture();
     let root = f.dir.path().join("run/worktree");
     std::fs::remove_dir(&root).unwrap();
@@ -143,4 +146,35 @@ fn a_full_check_of_an_unrealised_shell_still_realises_it_through_nix() {
         "{text}"
     );
     assert_eq!(code, Some(2), "{text}");
+}
+
+#[test_id(td7x1kq)]
+#[test]
+fn a_full_checks_worktree_checkout_runs_under_the_deadline_the_check_gives_it() {
+    use repo_contract::ports::Ports;
+    let f = fixture();
+    let root = f.dir.path().join("run/worktree");
+    std::fs::remove_dir(&root).unwrap();
+    std::fs::create_dir(&root).unwrap();
+    let repo = f.dir.path().join("fixture");
+    std::fs::write(repo.join(".gitattributes"), "slow filter=slow\n").unwrap();
+    std::fs::write(repo.join("slow"), "body\n").unwrap();
+    testkit::git(&repo, &["add", "-A"]);
+    testkit::git(&repo, &["commit", "-q", "-m", "slow"]);
+    testkit::git(&repo, &["config", "filter.slow.smudge", "sleep 2; cat"]);
+    let home = spira_config::resolve::locate_home_for_process().unwrap();
+    let _env = testkit::env(&[
+        ("SPIRA_TOML", Some(f.toml.to_str().unwrap())),
+        ("SPIRA_HOME", Some(home.to_str().unwrap())),
+    ]);
+
+    let ports = repo_contract::real::Real::from_env()
+        .unwrap()
+        .cut_deadline("0.5");
+    let why = ports.shell_env("fixture", None).unwrap_err();
+
+    assert!(
+        why.contains("cannot cut a worktree from local/main"),
+        "{why}"
+    );
 }
