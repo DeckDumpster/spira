@@ -8,19 +8,6 @@ use crate::{draft_dispositions, last_note, listing, Disposition, Kind, Session};
 
 pub const RUNE: &str = "source-check";
 
-/// The request line naming the approved design it is drafted from.
-pub const DESIGN_LINE: &str = "Source: design ";
-
-/// How many `Redraft of:` steps lead back to a request's origin.
-pub const ORIGIN_DEPTH: usize = 4;
-
-/// Whether `path` stays under the wiki checkout it is joined to.
-pub fn design_path_ok(path: &str) -> bool {
-    !path.is_empty()
-        && !path.starts_with('/')
-        && !path.split('/').any(|part| part == ".." || part.is_empty())
-}
-
 /// The ledger rows the verdict accepts, one a line: its refusals and the pass's prompt list these.
 pub const LEDGER_FORMS: &[&str] = &[
     "requirement: \"<the source's words>\" | delivered | \"<the draft line>\"",

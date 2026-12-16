@@ -212,57 +212,6 @@ pub struct Run<'a> {
     pub s: State,
 }
 
-impl Run<'_> {
-    fn rows(&self, argv: &[&str]) -> Result<serde_json::Value, String> {
-        let o = self.d.bd.bd(&s(argv)); // BDQ_READ_CONSIDERED="through the content door, as every read here"
-        if !o.success() {
-            return Err(format!("rc={}: {}", o.code, o.stderr.trim()));
-        }
-        serde_json::from_str(&util::json_only(&o.stdout)).map_err(|e| format!("not JSON: {e}"))
-    }
-
-    fn listed(&self, flag: &str, value: &str) -> Result<Vec<serde_json::Value>, String> {
-        let rows = self.rows(&["list", "--all", "--limit", "0", flag, value, "--json"])?; // BDQ_READ_CONSIDERED="through the content door"
-        rows.as_array()
-            .cloned()
-            .ok_or_else(|| "the answer is not a list".to_string())
-    }
-}
-
-impl bead::plan::Reads for Run<'_> {
-    fn item(&self, id: &str) -> Result<serde_json::Value, String> {
-        self.rows(&["show", id, "--json"]) // BDQ_READ_CONSIDERED="through the content door"
-    }
-
-    fn drafted_by(&self, request: &str) -> Result<Vec<serde_json::Value>, String> {
-        let field = format!("{}={request}", bead::DRAFTED_BY_KEY);
-        self.listed("--metadata-field", &field)
-    }
-
-    fn children(&self, epic: &str) -> Result<Vec<serde_json::Value>, String> {
-        self.listed("--parent", epic)
-    }
-
-    fn state(&self, id: &str) -> Result<String, String> {
-        let o = self.d.exec.exec("spira-lc", &s(&["show", id]), None, None); // BDQ_READ_CONSIDERED="the spira-lc lifecycle door, not a bd read"
-        match o.code {
-            0 => spira_store::lc_state::parse_show(&o.stdout)?
-                .map(|r| r.state)
-                .ok_or_else(|| "the answer carries no state".to_string()),
-            1 => Ok("no lifecycle row".to_string()),
-            code => Err(format!("rc={code}: {}", o.stderr.trim())),
-        }
-    }
-
-    fn design(&self, path: &str) -> Result<Option<String>, String> {
-        let wiki = self.conf.s("SPIRA_WIKI");
-        if wiki.is_empty() {
-            return Err("SPIRA_WIKI is not set".to_string());
-        }
-        bead::read_design(&wiki, path)
-    }
-}
-
 impl<'a> Run<'a> {
     pub fn now(&self) -> i64 {
         (self.d.clock)()
@@ -2587,7 +2536,6 @@ impl<'a> Run<'a> {
             String::new()
         };
         let images = self.match_brief();
-        let plan = bead::plan::resolve(&bead, &*self).section();
         let task = brief::static_prompt(
             &leads,
             &brief::TaskFacts {
@@ -2600,7 +2548,6 @@ impl<'a> Run<'a> {
                 deadline: &deadline,
                 description: &field("description"),
                 images: &images,
-                plan: &plan,
                 notes: &notes,
                 history: &history,
                 prior: &prior,

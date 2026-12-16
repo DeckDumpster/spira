@@ -6560,7 +6560,9 @@ pub(crate) fn open_items(
                 format!("cannot tell: {id} is {state} and the content store has no row for it"),
             );
         };
-        let outcome = c["description"].as_str().and_then(::bead::plan::outcome);
+        let outcome = c["description"]
+            .as_str()
+            .and_then(|d| ::bead::section(d, "## Outcome"));
         let mut item = OpenItem {
             id,
             state,

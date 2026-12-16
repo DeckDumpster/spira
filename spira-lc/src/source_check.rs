@@ -7,7 +7,6 @@ use std::collections::BTreeMap;
 use ::bead::source_check::{self as sc, Call, Judged, Pass, Record};
 use ::bead::steward::redraft_of;
 use drafts::depends::{Deps, Report};
-use drafts::source_check::{design_path_ok, DESIGN_LINE, ORIGIN_DEPTH};
 
 use crate::{CANNOT_TELL, REFUSED};
 
@@ -75,8 +74,16 @@ pub enum Source {
     None,
 }
 
+const DESIGN_LINE: &str = "Source: design ";
 const WORDS_LINE: &str = "Source: words";
 const FILER_TEXT_HEADING: &str = "## The filer's text";
+const ORIGIN_DEPTH: usize = 4;
+
+fn design_path_ok(path: &str) -> bool {
+    !path.is_empty()
+        && !path.starts_with('/')
+        && !path.split('/').any(|part| part == ".." || part.is_empty())
+}
 
 /// The description and external ref of `id`, or of its origin when it is a redraft.
 fn origin_of(id: &str, row: &Row, world: &dyn World) -> Result<(String, String), (i32, String)> {
@@ -680,7 +687,11 @@ impl World for Live {
 
     fn design(&self, path: &str) -> Result<Option<String>, String> {
         let wiki = spira_config::process::cfg("SPIRA_WIKI")?;
-        ::bead::read_design(&wiki, path)
+        match std::fs::read_to_string(std::path::Path::new(&wiki).join(path)) {
+            Ok(text) => Ok(Some(text)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("{path}: {e}")),
+        }
     }
 
     fn landing_ref(&self, repo: &str) -> Result<String, String> {

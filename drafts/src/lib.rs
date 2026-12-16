@@ -11,7 +11,6 @@ pub mod depends;
 pub mod issue;
 pub mod notes;
 pub mod owed;
-pub mod plan;
 pub mod review;
 pub mod shape;
 pub mod source_check;
