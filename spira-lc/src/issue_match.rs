@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
+use ::bead::issue::source::{self, Link, Record};
 use ::bead::issue::{self, Filed, Image};
 use ::bead::shape::shape;
 use lifecycle::bead::{BeadEventKind, BeadState, LifecycleRow};
@@ -20,6 +21,15 @@ pub(crate) const VERDICT_KEY: &str = "issue_match_verdict";
 const APPLE_HEADING: &str = "Each row below comes from an Apple system face no Linux capture can carry, and is not the item's to fix.";
 /// Opens the third cell of such a row.
 const APPLE_MARK: &str = "apple-face";
+/// On the item's note, above the differences the host makes.
+const HOST_HEADING: &str = "Each row below differs from the image in the built page's render and in the linked source's render on this host alike: it is the host's, and not the item's to fix.";
+const HOST_MARK: &str = "host-drawn";
+/// Opens the third cell of a row naming the source render an image was compared with.
+const SOURCE_MARK: &str = "source-render";
+/// Opens the third cell of a row saying no linked page shows its image.
+const NO_SOURCE_MARK: &str = "no-source";
+/// On the pass: the source pages `show` listed, `page <url>` or `failed <url>` a line.
+const SOURCES_KEY: &str = "issue_match_sources";
 
 pub(crate) trait World {
     fn filed(&self, id: &str) -> Result<Filed, String>;
@@ -43,12 +53,20 @@ pub(crate) trait World {
     fn run_dir(&self) -> Result<PathBuf, String>;
     /// The pass's own description.
     fn body(&self, id: &str) -> Result<String, String>;
+    /// Git in `repo`'s checkout: its trimmed stdout.
+    fn git(&mut self, repo: &str, args: &[&str]) -> Result<String, String>;
 }
 
 /// The images `item` is to match, each with what the issue says of it.
 pub(crate) fn named(world: &dyn World, item: &str) -> Result<Vec<Image>, String> {
+    named_with_sources(world, item).map(|(images, _)| images)
+}
+
+/// The images `item` is to match and the source pages the same issue links.
+fn named_with_sources(world: &dyn World, item: &str) -> Result<(Vec<Image>, Vec<Link>), String> {
     let filed = world.filed(item)?;
-    issue::named_images(&filed, |id| world.filed(id)).map(|(images, _)| images)
+    issue::named_images(&filed, |id| world.filed(id))
+        .map(|(images, issue)| (images, source::links(&issue)))
 }
 
 /// Records on `item`'s row whether its tips are held for a match, as its body now reads.
@@ -235,13 +253,13 @@ pub(crate) fn verb(
     }
     let t = target(world, pass)?;
     match words.as_slice() {
-        ["show"] => show(world, &t),
+        ["show"] => show(world, pass, &t),
         ["none"] => none(world, pass, &t, stdin),
         ["differences", n] => differences(world, pass, &t, n, stdin),
         ["cannot-check"] => cannot_check(world, pass, &t, stdin),
         _ => Err((
             CANNOT_TELL,
-            "work issue-match: usage: work issue-match show | none | differences <n> | cannot-check (rows on stdin; a row of an Apple system face is `<image> | <render path> | apple-face <face>: <what differs>`)".into(),
+            "work issue-match: usage: work issue-match show | none | differences <n> | cannot-check (rows on stdin; a third cell of `source-render <path>`, `no-source: <why>`, `host-drawn <path>: <what differs>` or `apple-face <face>: <what differs>` is not counted)".into(),
         )),
     }
 }
@@ -250,8 +268,8 @@ fn image_dir(world: &dyn World, item: &str) -> Result<PathBuf, (i32, String)> {
     Ok(world.run_dir().map_err(cannot)?.join(PERSONA).join(item))
 }
 
-fn show(world: &mut dyn World, t: &Target) -> Result<String, (i32, String)> {
-    let images = named(world, &t.item).map_err(cannot)?;
+fn show(world: &mut dyn World, pass: &str, t: &Target) -> Result<String, (i32, String)> {
+    let (images, links) = named_with_sources(world, &t.item).map_err(cannot)?;
     if images.is_empty() {
         bind(world, &t.item).map_err(cannot)?;
         return Ok(format!(
@@ -262,23 +280,35 @@ fn show(world: &mut dyn World, t: &Target) -> Result<String, (i32, String)> {
     let repo = world.repo(&t.item).map_err(cannot)?;
     let dir = image_dir(world, &t.item)?;
     std::fs::create_dir_all(&dir).map_err(|e| cannot(format!("{}: {e}", dir.display())))?;
+    let render = format!("steward render {repo} spira/{}@{}", t.item, t.tip);
     let mut out = format!(
         "Item: {}\nRepo: {repo}\nTip: {}\n\n{}\n",
         t.item,
         t.tip,
         issue::MATCH_RULE
     );
+    let mut files = Vec::new();
     for (i, image) in images.iter().enumerate() {
         let file = dir.join(format!("image-{}", i + 1));
         out.push_str(&format!("\n## Image {}\nURL: {}\n", i + 1, image.url));
-        let render = format!("steward render {repo} spira/{}@{}", t.item, t.tip);
         match world.fetch(&image.url, &file) {
-            Ok(()) => out.push_str(&describe(&file, &render)),
+            Ok(()) => {
+                let (said, sized) = describe(&file, &render);
+                out.push_str(&said);
+                files.extend(sized.map(|file| (i + 1, file)));
+            }
             Err(e) => out.push_str(&format!(
                 "Could not be fetched: {e}\nAn image you cannot read is `cannot-check`.\n"
             )),
         }
         out.push_str(&format!("What the issue says of it:\n{}\n", image.text));
+    }
+    if !links.is_empty() {
+        let (section, listed) = sources(world, &repo, &dir, &links, &render, &files);
+        out.push_str(&section);
+        world
+            .set_metadata(pass, SOURCES_KEY, &listed)
+            .map_err(cannot)?;
     }
     out.push_str(
         "\n## Rendering\n\
@@ -293,39 +323,111 @@ fn show(world: &mut dyn World, t: &Target) -> Result<String, (i32, String)> {
     Ok(out)
 }
 
+/// The linked source pages as `show` lists them, each with its render command for every image,
+/// and the record of what was listed.
+fn sources(
+    world: &mut dyn World,
+    repo: &str,
+    dir: &Path,
+    links: &[Link],
+    render: &str,
+    files: &[(usize, PathBuf)],
+) -> (String, String) {
+    let mut pages: Vec<(String, Option<PathBuf>)> = Vec::new();
+    let mut failed: Vec<(String, String)> = Vec::new();
+    for link in links {
+        let found = source::pages(&mut |args| world.git(repo, args), link).and_then(|found| {
+            found
+                .into_iter()
+                .map(|url| {
+                    let attached = matches!(link, Link::Attached { .. });
+                    let held = dir.join(format!("source-{}.html", pages.len() + 1));
+                    match attached {
+                        true => world.fetch(&url, &held).map(|()| (url, Some(held))),
+                        false => Ok((url, None)),
+                    }
+                })
+                .collect::<Result<Vec<_>, _>>()
+        });
+        match found {
+            Ok(found) => {
+                for page in found {
+                    if !pages.iter().any(|(url, _)| *url == page.0) {
+                        pages.push(page);
+                    }
+                }
+            }
+            Err(e) => failed.push((link.url(), e)),
+        }
+    }
+    if pages.is_empty() && failed.is_empty() {
+        return (String::new(), String::new());
+    }
+    let mut out = String::from(
+        "\n## Linked source pages\nThe issue links the working source of its pages. For each image, \
+         render the page that shows its state at the width you render the tip, and compare render \
+         with render. A command prints the source render's path.\n",
+    );
+    let mut listed = String::new();
+    for (url, held) in &pages {
+        listed.push_str(&format!("page {url}\n"));
+        out.push_str(&format!("\n### {url}\n"));
+        let held = held
+            .as_ref()
+            .map_or(String::new(), |f| format!(" --file {}", f.display()));
+        for (k, file) in files {
+            out.push_str(&format!(
+                "Against image {k}: {render} --source {url}{held} --width <css-px> --image {}\n",
+                file.display()
+            ));
+        }
+    }
+    for (url, e) in &failed {
+        listed.push_str(&format!("failed {url}\n"));
+        out.push_str(&format!(
+            "\n### {url}\nCould not be fetched: {e}\nAn image this page shows is `cannot-check`: \
+             name the page and this error.\n"
+        ));
+    }
+    (out, listed)
+}
+
 /// The fetched file named by its format, with the width a render of it takes by default and the
-/// command, begun by `render`, that makes one.
-fn describe(file: &Path, render: &str) -> String {
+/// command, begun by `render`, that makes one; and that file, where a render can be taken of it.
+fn describe(file: &Path, render: &str) -> (String, Option<PathBuf>) {
     let bytes = match std::fs::read(file) {
         Ok(b) => b,
-        Err(e) => return format!("Could not be read: {e}\n"),
+        Err(e) => return (format!("Could not be read: {e}\n"), None),
     };
     if bytes.windows(4).any(|w| w == b"<svg") {
-        return format!(
+        let said = format!(
             "File: {}\nAn SVG cannot be viewed as an image here: record `cannot-check`.\n",
             file.display()
         );
+        return (said, None);
     }
     let Some(shape) = shape(&bytes) else {
-        return format!(
+        let said = format!(
             "File: {}\nIts size could not be read, so no render can be compared with it: record `cannot-check`.\n",
             file.display()
         );
+        return (said, None);
     };
     let named = file.with_extension(shape.extension);
     let file = match std::fs::rename(file, &named) {
         Ok(()) => named,
         Err(_) => file.to_path_buf(),
     };
-    format!(
-        "File: {file}\nPixel width: {}, declared density: {}, default render width: {}\n\
-         Pixel height: {}\nRender: {render} <url-path> --width <css-px> --image {file}\n",
+    let said = format!(
+        "File: {path}\nPixel width: {}, declared density: {}, default render width: {}\n\
+         Pixel height: {}\nRender: {render} <url-path> --width <css-px> --image {path}\n",
         shape.width,
         shape.density,
         (shape.width / shape.density).max(1),
         shape.height,
-        file = file.display(),
-    )
+        path = file.display(),
+    );
+    (said, Some(file))
 }
 
 /// The non-empty lines of the verdict's body, each cut at `|`.
@@ -366,24 +468,103 @@ fn kept_render(
             t.item, t.tip
         )));
     }
+    keep(world, t, given, &n.to_string())
+}
+
+/// Copies the render `given` beside the images, under `prefix`.
+fn keep(
+    world: &dyn World,
+    t: &Target,
+    given: &Path,
+    prefix: &str,
+) -> Result<PathBuf, (i32, String)> {
     let dir = image_dir(world, &t.item)?.join(&t.tip);
     let name = given.file_name().unwrap_or_default().to_string_lossy();
-    let kept = dir.join(format!("{n}-{name}"));
+    let kept = dir.join(format!("{prefix}-{name}"));
     std::fs::create_dir_all(&dir)
         .and_then(|()| std::fs::copy(given, &kept))
-        .map_err(|e| cannot(format!("keeping {path}: {e}")))?;
+        .map_err(|e| cannot(format!("keeping {}: {e}", given.display())))?;
     Ok(kept)
 }
 
-/// The URL of the image a row names: its own, or `image <k>`.
-fn image_of<'a>(images: &'a [Image], cell: &str) -> Result<&'a str, (i32, String)> {
+/// The store key a render is kept under.
+fn key_of(render: &Path) -> Option<&str> {
+    render.parent()?.parent()?.file_name()?.to_str()
+}
+
+/// The viewport and image size a render's store key ends in.
+fn taken_at(key: &str) -> Option<&str> {
+    Some(key.rsplit_once('-')?.1)
+}
+
+/// The source render `path` names, taken against image `k` of a page `show` listed at the shape of
+/// the tip's render `built`, kept with its record beside that render.
+fn kept_source(
+    world: &dyn World,
+    t: &Target,
+    listed: &Listed,
+    (n, k): (usize, usize),
+    built: &Path,
+    path: &str,
+) -> Result<SourceRender, (i32, String)> {
+    let not = |why: &str| {
+        refused(format!(
+            "{path:?} is not a source render for image {k}: {why}; make one with the command `show` gives"
+        ))
+    };
+    let run = world.run_dir().map_err(cannot)?;
+    let given = Path::new(path);
+    let ours = given.strip_prefix(run.join("shots")).ok().is_some_and(|p| {
+        let parts: Vec<_> = p
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy())
+            .collect();
+        matches!(parts.as_slice(), [key, tip, _file]
+            if key.starts_with(&format!("{}{}.", source::KEY_PREFIX, t.item)) && *tip == t.tip)
+    });
+    if !ours || !given.is_file() {
+        return Err(not("no source render of this item at this tip"));
+    }
+    let record = std::fs::read_to_string(format!("{path}.{}", source::RECORD_EXTENSION))
+        .ok()
+        .and_then(|text| Record::parse(&text))
+        .ok_or_else(|| not("it records no source"))?;
+    if !listed.pages.contains(&record.url) {
+        return Err(not("the issue links no such page"));
+    }
+    let taken = Path::new(&record.image).file_stem();
+    if taken.and_then(|s| s.to_str()) != Some(format!("image-{k}").as_str()) {
+        return Err(not("it was taken against another image"));
+    }
+    let shape = key_of(given)
+        .and_then(|key| key.strip_suffix(&format!(".image-{k}")))
+        .and_then(taken_at);
+    if shape.is_none() || shape != key_of(built).and_then(taken_at) {
+        return Err(not(
+            "it was not taken at the viewport and size of the tip's render on this row",
+        ));
+    }
+    let prefix = format!("source-{n}");
+    let file = keep(world, t, given, &prefix)?;
+    let kept_record = format!("{}.{}", file.display(), source::RECORD_EXTENSION);
+    std::fs::write(&kept_record, record.text())
+        .map_err(|e| cannot(format!("keeping {kept_record}: {e}")))?;
+    Ok(SourceRender {
+        url: record.url,
+        commit: record.commit,
+        file,
+    })
+}
+
+/// The number and URL of the image a row names: its own URL, or `image <k>`.
+fn image_of<'a>(images: &'a [Image], cell: &str) -> Result<(usize, &'a str), (i32, String)> {
     images
         .iter()
         .enumerate()
         .find(|(i, image)| {
             image.url == cell || cell.eq_ignore_ascii_case(&format!("image {}", i + 1))
         })
-        .map(|(_, image)| image.url.as_str())
+        .map(|(i, image)| (i + 1, image.url.as_str()))
         .ok_or_else(|| refused(format!("{cell:?} is not one of the item's images")))
 }
 
@@ -413,6 +594,77 @@ enum Found {
         face: String,
         what: String,
     },
+    Compared(SourceRender),
+    NoSource(String),
+    Host {
+        source: SourceRender,
+        what: String,
+    },
+}
+
+struct SourceRender {
+    url: String,
+    commit: String,
+    file: PathBuf,
+}
+
+/// What `show` listed for this pass.
+#[derive(Default)]
+struct Listed {
+    pages: Vec<String>,
+    failed: Vec<String>,
+}
+
+impl Listed {
+    fn linked(&self) -> bool {
+        !self.pages.is_empty() || !self.failed.is_empty()
+    }
+}
+
+/// Refused where the issue links source that `show` never listed, so no verdict passes it over.
+fn listed(world: &dyn World, pass: &str, links: &[Link]) -> Result<Listed, (i32, String)> {
+    if links.is_empty() {
+        return Ok(Listed::default());
+    }
+    let text = world
+        .metadata(pass, SOURCES_KEY)
+        .map_err(cannot)?
+        .ok_or_else(|| {
+            refused("the issue links source pages; run `work issue-match show` first")
+        })?;
+    let of = |kind: &str| {
+        text.lines()
+            .filter_map(|l| l.strip_prefix(kind)?.strip_prefix(' '))
+            .map(str::to_string)
+            .collect()
+    };
+    Ok(Listed {
+        pages: of("page"),
+        failed: of("failed"),
+    })
+}
+
+/// Where the issue links source, every image says which source render it was compared with, or
+/// why no linked page shows it.
+fn covered(images: &[Image], listed: &Listed, rows: &[Judged]) -> Result<(), (i32, String)> {
+    for image in images {
+        let of = || rows.iter().filter(|r| r.url == image.url);
+        let compared = of().any(|r| matches!(r.found, Found::Compared(_) | Found::Host { .. }));
+        let none = of().any(|r| matches!(r.found, Found::NoSource(_)));
+        let apple = of().any(|r| matches!(r.found, Found::AppleFace { .. }));
+        let url = &image.url;
+        if compared && (none || apple) {
+            return Err(refused(format!(
+                "{url} was compared with a source render, so it takes no `{NO_SOURCE_MARK}` or `{APPLE_MARK}` row"
+            )));
+        }
+        if listed.linked() && !compared && !none {
+            return Err(refused(format!(
+                "{url} names neither its source render (`{SOURCE_MARK} <path>`) nor why no linked page shows it (`{NO_SOURCE_MARK}: <why>`)"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Whether `face` names one of the faces `MATCH_RULE` excuses, however a font stack spells it.
@@ -443,7 +695,34 @@ fn is_apple_face(face: &str) -> bool {
     .any(|rest| rest.is_empty() || CUTS.iter().any(|cut| rest.starts_with(cut)))
 }
 
-fn found(third: &str) -> Result<Found, (i32, String)> {
+fn found(
+    world: &dyn World,
+    t: &Target,
+    listed: &Listed,
+    at: (usize, usize),
+    built: &Path,
+    third: &str,
+) -> Result<Found, (i32, String)> {
+    if let Some(path) = third.strip_prefix(SOURCE_MARK) {
+        return kept_source(world, t, listed, at, built, path.trim()).map(Found::Compared);
+    }
+    if let Some(why) = third.strip_prefix(NO_SOURCE_MARK) {
+        return match why.trim_start_matches(':').trim() {
+            "" => Err(refused("a row says why no linked page shows its image")),
+            why => Ok(Found::NoSource(why.into())),
+        };
+    }
+    if let Some(marked) = third.strip_prefix(HOST_MARK) {
+        let (path, what) = marked.split_once(": ").unwrap_or((marked, ""));
+        let source = kept_source(world, t, listed, at, built, path.trim())?;
+        return match what.trim() {
+            "" => Err(refused("a row says what differs")),
+            what => Ok(Found::Host {
+                source,
+                what: what.into(),
+            }),
+        };
+    }
     let Some(marked) = third.strip_prefix(APPLE_MARK) else {
         return match third {
             "" => Err(refused("a row says what differs")),
@@ -466,14 +745,18 @@ fn found(third: &str) -> Result<Found, (i32, String)> {
     }
 }
 
+/// Whether the row is one that no count of differences takes.
 fn is_marked(cells: &[String]) -> bool {
-    matches!(cells, [_, _, third] if third.starts_with(APPLE_MARK))
+    matches!(cells, [_, _, third] if [APPLE_MARK, HOST_MARK, SOURCE_MARK, NO_SOURCE_MARK]
+        .iter()
+        .any(|mark| third.starts_with(mark)))
 }
 
 fn judged(
     world: &dyn World,
     t: &Target,
     images: &[Image],
+    listed: &Listed,
     n: usize,
     cells: &[String],
     shape: &str,
@@ -483,29 +766,78 @@ fn judged(
         [image, render, third] => (image, render, Some(third)),
         _ => return Err(refused(shape)),
     };
-    let url = image_of(images, image)?.to_string();
+    let (k, url) = image_of(images, image)?;
+    let url = url.to_string();
+    let built = Path::new(render);
     let render = kept_render(world, t, n, render)?;
-    let found = third.map_or(Ok(Found::Nothing), |third| found(third))?;
+    let found = third.map_or(Ok(Found::Nothing), |third| {
+        found(world, t, listed, (n, k), built, third)
+    })?;
     Ok(Judged { url, render, found })
 }
 
-/// The marked rows as the item's note lists them, under their heading; empty when there are none.
-fn apple_section(rows: &[Judged]) -> String {
+/// The rows `line` names as the item's note lists them, under `heading`; empty when there are none.
+fn section(heading: &str, rows: &[Judged], line: impl Fn(&Judged) -> Option<String>) -> String {
     let listed: String = rows
         .iter()
-        .filter_map(|r| match &r.found {
-            Found::AppleFace { face, what } => Some(format!(
-                "\n- {} | {} | {face}: {what}",
-                r.url,
-                r.render.display()
-            )),
-            _ => None,
-        })
+        .filter_map(line)
+        .map(|l| format!("\n- {l}"))
         .collect();
     match listed.is_empty() {
         true => listed,
-        false => format!("\n\n{APPLE_HEADING}{listed}"),
+        false => format!("\n\n{heading}{listed}"),
     }
+}
+
+/// A row that records no difference: what was looked at.
+fn looked(r: &Judged) -> Option<String> {
+    let (url, render) = (&r.url, r.render.display());
+    match &r.found {
+        Found::Nothing => Some(format!("{url} | {render}")),
+        Found::Compared(s) => Some(format!(
+            "{url} | {render} | {SOURCE_MARK} {} of {} at {}",
+            s.file.display(),
+            s.url,
+            s.commit
+        )),
+        Found::NoSource(why) => Some(format!("{url} | {render} | no linked page shows it: {why}")),
+        _ => None,
+    }
+}
+
+/// The linked pages no render could be taken of, so the item's reader sees what was not compared.
+fn unread(listed: &Listed) -> String {
+    match listed.failed.is_empty() {
+        true => String::new(),
+        false => format!(
+            "\n\nLinked pages that could not be fetched: {}",
+            listed.failed.join(", ")
+        ),
+    }
+}
+
+/// The rows recorded and not counted: the host's, and the Apple system faces'.
+fn set_aside(rows: &[Judged]) -> String {
+    let host = section(HOST_HEADING, rows, |r| match &r.found {
+        Found::Host { source, what } => Some(format!(
+            "{} | {} | {SOURCE_MARK} {} of {} at {} | {what}",
+            r.url,
+            r.render.display(),
+            source.file.display(),
+            source.url,
+            source.commit
+        )),
+        _ => None,
+    });
+    let apple = section(APPLE_HEADING, rows, |r| match &r.found {
+        Found::AppleFace { face, what } => Some(format!(
+            "{} | {} | {face}: {what}",
+            r.url,
+            r.render.display()
+        )),
+        _ => None,
+    });
+    host + &apple
 }
 
 fn none(
@@ -514,15 +846,16 @@ fn none(
     t: &Target,
     stdin: Option<&str>,
 ) -> Result<String, (i32, String)> {
-    const SHAPE: &str = "each row of a `none` is `<image> | <render path>`, or that and `| apple-face <face>: <what differs>`";
+    const SHAPE: &str = "each row of a `none` is `<image> | <render path>`, or that and `| source-render <path>`, `| no-source: <why>`, `| host-drawn <source render path>: <what differs>` or `| apple-face <face>: <what differs>`";
     let (row, moves) = waiting(world, t)?;
-    let images = named(world, &t.item).map_err(cannot)?;
+    let (images, links) = named_with_sources(world, &t.item).map_err(cannot)?;
+    let listed = listed(world, pass, &links)?;
     let mut judgements = Vec::new();
     for (n, cells) in rows(stdin).iter().enumerate() {
         if cells.len() == 3 && !is_marked(cells) {
             return Err(refused(SHAPE));
         }
-        judgements.push(judged(world, t, &images, n + 1, cells, SHAPE)?);
+        judgements.push(judged(world, t, &images, &listed, n + 1, cells, SHAPE)?);
     }
     if let Some(missing) = images
         .iter()
@@ -530,6 +863,7 @@ fn none(
     {
         return Err(refused(format!("no render is given for {}", missing.url)));
     }
+    covered(&images, &listed, &judgements)?;
     if moves {
         world
             .event(&row, BeadEventKind::Matched { tip: t.tip.clone() })
@@ -537,16 +871,17 @@ fn none(
     }
     let renders: String = judgements
         .iter()
-        .filter(|j| matches!(j.found, Found::Nothing))
-        .map(|j| format!("\n- {} | {}", j.url, j.render.display()))
+        .filter_map(looked)
+        .map(|l| format!("\n- {l}"))
         .collect();
     world
         .note(
             &t.item,
             &format!(
-                "Issue match at {}: no difference.{renders}{}",
+                "Issue match at {}: no difference.{renders}{}{}",
                 t.tip,
-                apple_section(&judgements)
+                set_aside(&judgements),
+                unread(&listed)
             ),
         )
         .map_err(cannot)?;
@@ -563,9 +898,9 @@ fn differences(
 ) -> Result<String, (i32, String)> {
     const SHAPE: &str = "each row of a `differences` is `<image> | <render path> | <what differs>`";
     let (row, moves) = waiting(world, t)?;
-    let images = named(world, &t.item).map_err(cannot)?;
-    let listed = rows(stdin);
-    let counted = listed.iter().filter(|cells| !is_marked(cells)).count();
+    let (images, links) = named_with_sources(world, &t.item).map_err(cannot)?;
+    let given = rows(stdin);
+    let counted = given.iter().filter(|cells| !is_marked(cells)).count();
     let not_a_count = || refused(format!("{n:?} is not a count of differences"));
     let n: usize = n.parse().map_err(|_| not_a_count())?;
     if counted != n {
@@ -574,17 +909,21 @@ fn differences(
         )));
     }
     if n == 0 {
-        return match listed.is_empty() {
+        return match given.is_empty() {
             true => Err(not_a_count()),
             false => none(world, pass, t, stdin),
         };
     }
+    let listed = listed(world, pass, &links)?;
     let mut judgements = Vec::new();
-    for (i, cells) in listed.iter().enumerate() {
+    for (i, cells) in given.iter().enumerate() {
         if cells.len() != 3 {
             return Err(refused(SHAPE));
         }
-        judgements.push(judged(world, t, &images, i + 1, cells, SHAPE)?);
+        judgements.push(judged(world, t, &images, &listed, i + 1, cells, SHAPE)?);
+    }
+    if listed.linked() {
+        covered(&images, &listed, &judgements)?;
     }
     if moves {
         world.event(&row, sent_back(&row, &t.tip)).map_err(cannot)?;
@@ -602,9 +941,14 @@ fn differences(
         .note(
             &t.item,
             &format!(
-                "Issue match at {}: {n} difference(s) from the issue's images. Each is fixed before the item lands.{differing}{}",
+                "Issue match at {}: {n} difference(s) from the issue's images. Each is fixed before the item lands.{differing}{}{}{}",
                 t.tip,
-                apple_section(&judgements)
+                section("Compared with:", &judgements, |r| match r.found {
+                    Found::Nothing => None,
+                    _ => looked(r),
+                }),
+                set_aside(&judgements),
+                unread(&listed)
             ),
         )
         .map_err(cannot)?;
@@ -785,6 +1129,22 @@ impl World for Live {
 
     fn body(&self, id: &str) -> Result<String, String> {
         crate::bd::description(id)
+    }
+
+    fn git(&mut self, repo: &str, args: &[&str]) -> Result<String, String> {
+        let dir = crate::repo_config::registered_root(repo)?;
+        let mut git = crate::git_evidence::git_in(&dir).map_err(|e| format!("git: {e}"))?;
+        git.args(args);
+        for var in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
+            git.env_remove(var);
+        }
+        let out =
+            state_store::phases::child("git", || git.output()).map_err(|e| format!("git: {e}"))?;
+        if !out.status.success() {
+            let said = String::from_utf8_lossy(&out.stderr);
+            return Err(format!("git {}: {}", args[0], said.trim()));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
     }
 }
 

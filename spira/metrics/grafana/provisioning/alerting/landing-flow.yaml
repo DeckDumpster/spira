@@ -20,7 +20,7 @@ groups:
             model:
               refId: A
               instant: true
-              expr: (max by (repo) (last_over_time(spira_landing_waiting[5m])) unless on (repo) count by (repo) (last_over_time(spira_landing_last_at[${SPIRA_THROUGHPUT_STALL_SECS}s]))) or (max by (repo) (last_over_time(spira_landing_waiting[5m])) * 0)
+              expr: (max by (repo) (last_over_time(spira_landing_waiting[5m])) and on (repo) (time() - max by (repo) (last_over_time(spira_landing_waiting_since[5m])) > ${SPIRA_THROUGHPUT_STALL_SECS}) unless on (repo) count by (repo) (last_over_time(spira_landing_last_at[${SPIRA_THROUGHPUT_STALL_SECS}s]))) or (max by (repo) (last_over_time(spira_landing_waiting[5m])) * 0)
           - refId: C
             datasourceUid: __expr__
             model:

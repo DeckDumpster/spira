@@ -12,7 +12,7 @@ use crate::sentinel::Env;
 pub const FACT: &str = "pressure.read";
 const TMP_FLOOR_MIB: i64 = 6144;
 
-fn wall_now() -> i64 {
+pub(super) fn wall_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64)

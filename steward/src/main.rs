@@ -262,6 +262,7 @@ fn main() {
         None => {
             eprintln!("{USAGE}");
             eprintln!("{}", steward::look::RENDER_USAGE);
+            eprintln!("{}", steward::look::SOURCE_USAGE);
             rule::CANNOT_TELL
         }
     };

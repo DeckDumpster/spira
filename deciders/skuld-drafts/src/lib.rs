@@ -19,10 +19,11 @@ use decider::{
     store_argv, Arg, Ask, Asked, Decider, Decision, Effect, Event, Facts, Input, Outcome, Request,
     Row, Values, PUBLISH, STORE_CALL,
 };
+use drafts::depends::{self, Report};
 use drafts::issue::{self, Named};
 use drafts::source_check::{self, failing_rows, fingerprint, judgeable, ledger_command, open_gaps, pass_title, drafts_named, redraft_chain, redraft_count, redraft_of, redrafted_by, redrafted_from, Filer, uncovered, Pass};
 use drafts::{
-    depends_line, draft_blocks, draft_dispositions, draft_key, is_bead_token, last_headed,
+    depends_line, draft_blocks, draft_dispositions, draft_key, last_headed,
     DraftMark, Disposition, Filing as Answer, Kind, Session,
 };
 use serde::{Deserialize, Serialize};
@@ -48,6 +49,8 @@ const CALL_DEADLINE_MS: u64 = 330_000;
 /// Makes `work file` answer a refused filing as [`Answer::Refused`], apart from a call that failed.
 const ANSWER_REFUSAL: &str = "--answer-refusal";
 const CONTRACT_FIX: &str = "--contract-fix";
+/// Says what a request's `Depends:` lines name now.
+const DEPENDS_VERB: &str = "skuld-depends";
 /// `spira_config::scoped_stop::CONTRACT_FIX_LABEL`, which a decider cannot depend on; a test holds
 /// them equal.
 const CONTRACT_FIX_LABEL: &str = "repo-contract-fix";
@@ -133,7 +136,10 @@ pub struct Todo {
 /// What a draft's `Depends:` line names.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Dep {
+    /// An item, or a request only the store can tell apart from one.
     Bead(String),
+    /// A reference to another issue's or request's work, as written.
+    Work(String),
     /// Another draft of the request, by title.
     Draft(String),
 }
@@ -156,15 +162,32 @@ fn refusal<'a>(refused: &'a Refusals, r: &Req, title: &str) -> Option<&'a Refusa
 }
 
 impl Req {
-    /// The ids `--depends-on` names for `t`; `None` while a draft it names is not filed.
-    fn waits_on(&self, t: &Todo) -> Option<Vec<String>> {
-        t.depends
+    /// The ids `--depends-on` names for `t`, once each; `None` while a draft it names is not
+    /// filed, or while `report` does not resolve every other thing it names.
+    fn waits_on(&self, t: &Todo, report: Option<&Report>) -> Option<Vec<String>> {
+        let mut ids = Vec::new();
+        for d in &t.depends {
+            let named = match d {
+                Dep::Draft(title) => vec![self.filed.get(title)?.clone()],
+                Dep::Bead(token) | Dep::Work(token) => {
+                    report?.drafts.get(&t.title)?.resolved.get(token)?.clone()
+                }
+            };
+            for id in named {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+        }
+        Some(ids)
+    }
+
+    /// Whether a line of an unfiled draft names what only the store can resolve.
+    fn names_work(&self) -> bool {
+        self.todo
             .iter()
-            .map(|d| match d {
-                Dep::Bead(id) => Some(id.clone()),
-                Dep::Draft(title) => self.filed.get(title).cloned(),
-            })
-            .collect()
+            .flat_map(|t| &t.depends)
+            .any(|d| matches!(d, Dep::Bead(_) | Dep::Work(_)))
     }
 
     /// The unfiled drafts that name `title`, directly or through another of them.
@@ -192,7 +215,7 @@ impl Req {
                 .flat_map(|t| t.depends.iter())
                 .filter_map(|d| match d {
                     Dep::Draft(on) => Some(on.as_str()),
-                    Dep::Bead(_) => None,
+                    Dep::Bead(_) | Dep::Work(_) => None,
                 })
                 .collect::<Vec<_>>()
         };
@@ -284,6 +307,10 @@ pub struct Look {
     pub calling: Option<(String, String)>,
     /// The states of the items to be replaced: asked while `probing`, then kept.
     pub probing: bool,
+    /// The request whose `Depends:` lines are being resolved.
+    pub resolving: Option<String>,
+    /// What each request's lines name, `None` where it could not be read.
+    pub resolved: BTreeMap<String, Option<Report>>,
     pub waiting: Option<BTreeSet<String>>,
     /// Calls this look has made and will not make again, by request and title.
     pub tried: Vec<(String, String)>,
@@ -505,6 +532,7 @@ struct Context<'a> {
     refused: &'a Refusals,
     pass_refused: &'a BTreeMap<String, Refusal>,
     held_items: &'a BTreeSet<String>,
+    resolved: &'a BTreeMap<String, Option<Report>>,
     rostered: Option<bool>,
     position: Option<&'a Position>,
     ask: Option<&'a str>,
@@ -620,6 +648,30 @@ fn filing(r: &Req, head: &str, cx: &Context<'_>) -> String {
         }
         said.extend(cycle);
         said.extend(behind);
+    }
+    match cx.resolved.get(id) {
+        Some(Some(report)) => {
+            for t in r.todo.iter().filter(|t| !said.contains(&t.title)) {
+                let Some(deps) = report.drafts.get(&t.title) else {
+                    continue;
+                };
+                for w in &deps.waits {
+                    line.push_str(&format!("; \"{}\" waits for {}: {}", plain(&t.title), plain(&w.reference), plain(&w.why)));
+                }
+                for n in &deps.never {
+                    stuck = true;
+                    line.push_str(&format!("; \"{}\" names {}, which can never resolve: {}", plain(&t.title), plain(&n.reference), plain(&n.why)));
+                }
+                if !deps.waits.is_empty() || !deps.never.is_empty() {
+                    let behind = r.behind(&t.title);
+                    if !behind.is_empty() {
+                        line.push_str(&format!(" (held back behind it: {})", named(&behind)));
+                    }
+                }
+            }
+        }
+        Some(None) => line.push_str("; what the Depends: lines name could not be read, and is read again"),
+        None => {}
     }
     for t in r.todo.iter().filter(|t| !said.contains(&t.title)) {
         if let Some(item) = &t.replaces {
@@ -870,15 +922,10 @@ fn depends_of(body: &str, blocks: &[String]) -> Vec<Dep> {
     depends_line(body)
         .unwrap_or_default()
         .into_iter()
-        .filter_map(|t| {
-            let number = t
-                .to_ascii_lowercase()
-                .strip_prefix("draft ")
-                .and_then(|n| n.parse::<usize>().ok());
-            match number {
-                Some(n) => blocks.get(n.checked_sub(1)?).map(|t| Dep::Draft(t.clone())),
-                None => is_bead_token(&t).then_some(Dep::Bead(t)),
-            }
+        .filter_map(|t| match depends::token(&t)? {
+            depends::Token::Draft(n) => blocks.get(n.checked_sub(1)?).map(|t| Dep::Draft(t.clone())),
+            depends::Token::Id(_) => Some(Dep::Bead(t)),
+            depends::Token::Work(_) => Some(Dep::Work(t)),
         })
         .collect()
 }
@@ -1145,6 +1192,21 @@ impl Decide {
                 return Self::kept(carry, next, effects, None);
             }
         }
+        let unresolved = look
+            .requests
+            .iter()
+            .find(|r| matched(r, look.rostered) && r.names_work() && !look.resolved.contains_key(&r.id))
+            .map(|r| r.id.clone());
+        if let Some(request) = unresolved {
+            effects.push(Effect::Probe(Request::store_call(
+                &format!("{NAME}:depends:{request}:{}", look.tried.len()),
+                &[DEPENDS_VERB, &request],
+                SHOW_DEADLINE_MS,
+            )));
+            look.resolving = Some(request);
+            let next = Carry { look: Some(look), ..carry.clone() };
+            return Self::kept(carry, next, effects, None);
+        }
         let call = look.requests.iter().filter(|r| matched(r, look.rostered)).find_map(|r| {
             r.todo.iter().filter(|t| open(&look, r, t)).find_map(|t| {
                 let argv = match &t.replaces {
@@ -1156,7 +1218,8 @@ impl Decide {
                     }
                     None => {
                         let mut argv = file_argv(&r.id, &t.title);
-                        for on in r.waits_on(t)? {
+                        let report = look.resolved.get(&r.id).and_then(Option::as_ref);
+                        for on in r.waits_on(t, report)? {
                             argv.extend(["--depends-on".to_string(), on]);
                         }
                         argv
@@ -1294,6 +1357,23 @@ impl Decide {
         Self::act(input, look, vec![])
     }
 
+    /// The step after the store said what one request's `Depends:` lines name.
+    fn depends_answered(input: &Input<'_, Carry, Config>, request: &str, outcome: &Outcome) -> Decision<Carry> {
+        let carry = input.carried;
+        let Some(look) = carry.look.as_ref().filter(|l| l.resolving.as_deref() == Some(request)) else {
+            return Self::unchanged(carry, None);
+        };
+        let mut look = look.clone();
+        look.resolving = None;
+        let report: Option<Report> = match outcome {
+            Outcome::Succeeded(printed) => serde_json::from_str(printed.trim()).ok(),
+            _ => None,
+        };
+        look.retry |= report.is_none();
+        look.resolved.insert(request.to_string(), report);
+        Self::act(input, look, vec![])
+    }
+
     /// The step after one filing or replacement was answered.
     fn call_answered(input: &Input<'_, Carry, Config>, argv: &[String], outcome: &Outcome) -> Decision<Carry> {
         let carry = input.carried;
@@ -1339,6 +1419,10 @@ impl Decide {
                     }
                     verb => {
                         r.done(title, &id);
+                        // What was waited for may just have been filed: it is resolved again.
+                        look.resolved.retain(|_, report| {
+                            report.as_ref().is_some_and(|x| x.drafts.values().all(|d| d.waits.is_empty()))
+                        });
                         if verb == AMEND_VERB {
                             format!("applied the replacement of {id}")
                         } else {
@@ -1357,7 +1441,8 @@ impl Decide {
                 let refused = Refusal { inputs: r.inputs.clone(), why };
                 look.refusals.entry(request.clone()).or_default().insert(title.to_string(), refused);
             }
-            Some(Answer::Waiting) => look.held_items.extend(argv.get(4).cloned()),
+            Some(Answer::Waiting) if argv[2] == AMEND_VERB => look.held_items.extend(argv.get(4).cloned()),
+            Some(Answer::Waiting) => {}
             None => look.retry = true,
         }
         if relist {
@@ -1431,7 +1516,7 @@ impl Decide {
                     effects.push(ask);
                 }
             }
-            let cx = Context { refused: &refused, pass_refused: &pass_refused, held_items: &look.held_items, rostered: look.rostered, position: at.as_ref(), ask: raised.get(&r.id).map(String::as_str) };
+            let cx = Context { refused: &refused, pass_refused: &pass_refused, held_items: &look.held_items, resolved: &look.resolved, rostered: look.rostered, position: at.as_ref(), ask: raised.get(&r.id).map(String::as_str) };
             standing.push(Standing { id: r.id.clone(), subject: r.id.clone(), line: line(r, now, &cx) });
         }
         standing.extend(
@@ -1503,6 +1588,7 @@ impl Decide {
                 || !look.asked.is_empty()
                 || look.listing
                 || look.probing
+                || look.resolving.is_some()
                 || look.calling.is_some()
             {
                 return Ok(Self::unchanged(carry, None));
@@ -1856,6 +1942,9 @@ impl Decider for Decide {
                         Self::call_answered(input, argv, outcome)
                     }
                     Some([list, ..]) if list == "list" => Self::items_answered(input, outcome),
+                    Some([verb, request]) if verb == DEPENDS_VERB => {
+                        Self::depends_answered(input, request, outcome)
+                    }
                     Some(argv @ [first, ..]) if first == "work" || first == "content" => {
                         Self::filed(input, argv, outcome)
                     }
@@ -2102,7 +2191,7 @@ mod tests {
         };
         let held_items = held_items.iter().map(|i| i.to_string()).collect();
         let refused = Refusals::new();
-        let cx = Context { refused: &refused, pass_refused: &BTreeMap::new(), held_items: &held_items, rostered: Some(true), position: None, ask: None };
+        let cx = Context { refused: &refused, pass_refused: &BTreeMap::new(), held_items: &held_items, resolved: &BTreeMap::new(), rostered: Some(true), position: None, ask: None };
         line(&r, NOW, &cx)
     }
 

@@ -185,7 +185,11 @@ fn test_tiers(p: &dyn Ports, repo: &str, tree: Option<&Path>) -> Judged {
 fn landing(p: &dyn Ports, repo: &str) -> Judged {
     let pieces = p.landing_pieces(repo);
     if let Some(bad) = pieces.iter().find(|x| !x.ok) {
-        return Ok(Outcome::NotMet(format!("{}: {}", bad.name, bad.detail)));
+        let why = format!("{}: {}", bad.name, bad.detail);
+        if bad.untold {
+            return Err(why);
+        }
+        return Ok(Outcome::NotMet(why));
     }
     let mode = p.land_mode(repo);
     if mode == "queue" || mode == "queue.forge" {
@@ -291,6 +295,8 @@ mod tests {
         shell: Option<Vec<&'static str>>,
         shell_fault: Option<Result<String, String>>,
         bad_piece: Option<(&'static str, &'static str)>,
+        untold: bool,
+        lookup: Option<i32>,
         gate_piece: Option<&'static str>,
         mode: &'static str,
         workflow: &'static str,
@@ -305,6 +311,11 @@ mod tests {
             Ok(self.policy.map(String::from))
         }
         fn read(&self, _: &str, tree: Option<&Path>, rel: &str) -> Result<Option<String>, String> {
+            if let Some(code) = self.lookup {
+                return crate::real::read_committed(&format!("main:{rel}"), &|_| {
+                    Ok(crate::real::tests::ended(code, ""))
+                });
+            }
             let files = match (&self.tree_files, tree) {
                 (Some(t), Some(_)) => t,
                 _ => &self.files,
@@ -336,12 +347,14 @@ mod tests {
                 name: "registered".into(),
                 detail: "in the repo registry".into(),
                 ok: true,
+                untold: false,
             }];
             if let Some(d) = self.gate_piece {
                 v.push(Piece {
                     name: "gate".into(),
                     detail: d.into(),
                     ok: true,
+                    untold: false,
                 });
             }
             if let Some((n, d)) = self.bad_piece {
@@ -349,6 +362,7 @@ mod tests {
                     name: n.into(),
                     detail: d.into(),
                     ok: false,
+                    untold: self.untold,
                 });
             }
             v
@@ -570,6 +584,51 @@ mod tests {
             .starts_with("not met landing: the forge workflow \"Gate\" is not a file"));
         f.mode = "queue.local";
         assert!(line(&f, Clause::Landing).starts_with("met landing"));
+    }
+
+    #[test_id(tyyme7q)]
+    #[test]
+    fn a_piece_that_could_not_be_told_makes_the_row_cannot_tell_and_exits_two() {
+        for (piece, detail) in [
+            ("landref", "tried origin/main: was killed at its 5s deadline"),
+            (
+                "worktree",
+                "cannot cut a worktree from origin/main: git worktree add: was killed at its 5s deadline",
+            ),
+            ("test-entry", "git cat-file -e origin/main:.spira/testenv.toml: was killed at its 5s deadline"),
+        ] {
+            let mut f = green();
+            f.bad_piece = Some((piece, detail));
+            f.untold = true;
+            assert_eq!(
+                line(&f, Clause::Landing),
+                format!("cannot tell landing: {piece}: {detail}")
+            );
+            assert_eq!(run(&f, "r", None, &[Clause::Landing], &mut |_| {}), 2);
+        }
+    }
+
+    #[test_id(tfx22ay)]
+    #[test]
+    fn a_lookup_git_did_not_answer_is_cannot_tell_and_never_a_missing_file() {
+        for (code, said) in [
+            (124, "was killed at its 5s deadline"),
+            (137, "was killed by signal 9"),
+            (127, "program not found (exit 127)"),
+        ] {
+            let mut f = green();
+            f.lookup = Some(code);
+            assert_eq!(
+                line(&f, Clause::Deploy),
+                format!("cannot tell deploy: git cat-file -e main:{DEPLOY}: {said}")
+            );
+        }
+        let mut f = green();
+        f.lookup = Some(128);
+        assert_eq!(
+            line(&f, Clause::Deploy),
+            format!("not met deploy: {DEPLOY} does not exist")
+        );
     }
 
     #[test_id(tk860rx)]

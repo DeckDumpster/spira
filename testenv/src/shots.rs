@@ -27,6 +27,7 @@ const DEFAULT_HEIGHT: u32 = 900;
 const FRONTEND: &str = "frontend/";
 const SHOTS_MOUNT: &str = system_paths::guest::SHOTS;
 const SCRIPTS_MOUNT: &str = system_paths::guest::SPIRA_SHOTS;
+const SOURCE_MOUNT: &str = system_paths::guest::SOURCE_PAGE;
 
 pub use spira_config::change_pass::shot_dir;
 
@@ -351,7 +352,17 @@ pub fn shoot(
     let pages = &call.pages;
     capture_themed(run, bead, tip, pages, &viewports, &call.themes, &|out| {
         run_container(
-            rt, decl, shots, tree, out, harness, pages, &viewports, &env, &log,
+            rt,
+            decl,
+            shots,
+            tree,
+            out,
+            harness,
+            pages,
+            &viewports,
+            &env,
+            &[],
+            &log,
         )
     })
 }
@@ -549,6 +560,7 @@ pub fn capture_commit(
         pages,
         &viewports,
         &[],
+        None,
         rt,
         harness,
     )
@@ -578,9 +590,70 @@ pub fn capture_fitted(
         &[page.to_string()],
         &[fit.viewport()],
         &fit.env(),
+        None,
         rt,
         harness,
     )
+}
+
+/// A linked source page to render: the tree holding it, and its path there as a URL writes it.
+pub struct SourcePage<'a> {
+    pub tree: &'a Path,
+    pub path: &'a str,
+}
+
+/// [`capture_fitted`] of a page of another tree, served by the capture script itself: the
+/// repository's `[shots]` run over its tip supplies the same image, interpreter and browser.
+/// Kept as `<name>-<viewport>.png`, where `name` is a slug.
+#[allow(clippy::too_many_arguments)]
+pub fn capture_source(
+    repo: &Path,
+    run: &Path,
+    bead: &str,
+    sha: &str,
+    decl: &Decl,
+    shots: &Shots,
+    name: &str,
+    source: &SourcePage,
+    fit: &Fit,
+    rt: &dyn ContainerRuntime,
+    harness: &Path,
+) -> (i32, String) {
+    let mut env = fit.env();
+    env.push(("SHOTS_SOURCE_DIR".into(), SOURCE_MOUNT.into()));
+    env.push((
+        "SHOTS_SOURCE_PAGE".into(),
+        format!("{name}={}", source.path),
+    ));
+    capture_tree(
+        repo,
+        run,
+        bead,
+        sha,
+        decl,
+        shots,
+        &[name.to_string()],
+        &[fit.viewport()],
+        &env,
+        Some(source.tree),
+        rt,
+        harness,
+    )
+}
+
+/// Runs `with` over a scratch worktree of `repo` at `sha`, removed afterwards whatever it says.
+pub fn with_worktree<T>(
+    repo: &Path,
+    tree: &Path,
+    sha: &str,
+    with: impl FnOnce(&Path) -> T,
+) -> Result<T, String> {
+    let added = std::fs::create_dir_all(tree.parent().unwrap_or(tree)).is_ok()
+        && worktree_add(repo, tree, sha);
+    let out = added.then(|| with(tree));
+    worktree_remove(repo, tree);
+    let _ = std::fs::remove_dir_all(tree);
+    out.ok_or_else(|| format!("shots: cannot check out {sha}"))
 }
 
 fn as_viewports(widths: &[u32]) -> Vec<String> {
@@ -598,30 +671,37 @@ fn capture_tree(
     pages: &[String],
     viewports: &[String],
     env: &[(String, String)],
+    source: Option<&Path>,
     rt: &dyn ContainerRuntime,
     harness: &Path,
 ) -> (i32, String) {
     let tree = run
         .join("shots-tree")
         .join(format!("{bead}-{}", std::process::id()));
-    let added = std::fs::create_dir_all(tree.parent().unwrap_or(run)).is_ok()
-        && worktree_add(repo, &tree, sha);
-    if !added {
-        return (
+    let log = run.join("shots").join(bead).join(format!("{sha}.log"));
+    // The product is asked for no page of its own when the capture is of a source.
+    let served: &[String] = match source {
+        Some(_) => &[],
+        None => pages,
+    };
+    let mounts: Vec<(PathBuf, String)> = source
+        .map(|s| (s.to_path_buf(), SOURCE_MOUNT.into()))
+        .into_iter()
+        .collect();
+    let out = with_worktree(repo, &tree, sha, |tree| {
+        let _ = std::fs::create_dir_all(log.parent().unwrap_or(run));
+        capture(run, bead, sha, pages, viewports, &|out| {
+            run_container(
+                rt, decl, shots, tree, out, harness, served, viewports, env, &mounts, &log,
+            )
+        })
+    });
+    out.unwrap_or_else(|_| {
+        (
             RC_FAULT,
             format!("shots: cannot check out {sha} for the {bead} capture"),
-        );
-    }
-    let log = run.join("shots").join(bead).join(format!("{sha}.log"));
-    let _ = std::fs::create_dir_all(log.parent().unwrap_or(run));
-    let out = capture(run, bead, sha, pages, viewports, &|out| {
-        run_container(
-            rt, decl, shots, &tree, out, harness, pages, viewports, env, &log,
         )
-    });
-    worktree_remove(repo, &tree);
-    let _ = std::fs::remove_dir_all(&tree);
-    out
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -635,6 +715,7 @@ fn run_container(
     pages: &[String],
     viewports: &[String],
     env: &[(String, String)],
+    mounts: &[(PathBuf, String)],
     log: &Path,
 ) -> (i32, String) {
     let pairs: Vec<String> = pages.iter().map(|p| format!("{}={p}", slug(p))).collect();
@@ -671,6 +752,7 @@ fn run_container(
         ..RunRequest::default()
     };
     req.env.extend_from_slice(env);
+    req.mounts.extend_from_slice(mounts);
     let o = rt.run_once(&req);
     rt.purge(&req.name);
     let tail: Vec<String> = std::fs::read_to_string(log)

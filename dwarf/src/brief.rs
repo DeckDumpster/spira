@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use bead::{issue, source_check};
+use bead::{depends, issue, source_check};
 use spira_config::fact_kind::{self, FactKind};
 
 // ---- the blocks computed from repo-map / the fixture / the clock ----------------------
@@ -409,8 +409,8 @@ pub fn static_system(template: &str, id: &str, worktree: &str, repo_dir: &str) -
         .replace("{{REPO_DIR}}", repo_dir)
 }
 
-/// The rule `issue-match` judges by, and the images it will compare, for an item that names
-/// images of its issue; empty for any other. `row` is the item and `show` the content door's
+/// The rule `issue-match` judges by, and the images it will compare with the source pages the
+/// issue links, for an item that names images of its issue; empty for any other. `row` is the item and `show` the content door's
 /// answer for another one.
 pub fn match_brief(
     row: &serde_json::Value,
@@ -433,10 +433,17 @@ pub fn match_brief(
     });
     let listed = match images {
         Ok((images, _)) if images.is_empty() => return String::new(),
-        Ok((images, _)) => images
-            .iter()
-            .map(|i| format!("- {}\n", i.url))
-            .collect::<String>(),
+        Ok((images, issue)) => {
+            let mut listed: String = images.iter().map(|i| format!("- {}\n", i.url)).collect();
+            let sources = issue::source::links(&issue);
+            if !sources.is_empty() {
+                listed.push_str("\nLinked source pages of the issue:\n");
+                for link in sources {
+                    listed.push_str(&format!("- {}\n", link.url()));
+                }
+            }
+            listed
+        }
         Err(why) => format!("Which of its issue's images this item names cannot be read: {why}\n"),
     };
     format!("## The issue's images\n\n{}\n\n{listed}", issue::MATCH_RULE)
@@ -857,6 +864,7 @@ pub fn render_prompt(runes: &str, t: &Tokens, banner: Option<&str>) -> String {
             &source_check::LEDGER_FORMS.join("\n    "),
         )
         .replace("{{OBSERVATION_RULE}}", source_check::OBSERVATION_RULE)
+        .replace("{{DEPENDS_RULE}}", depends::FORM_RULE)
         .replace("{{ISSUE_RULE}}", issue::RULE)
         .replace("{{SHELL_RULE}}", SHELL_RULE)
         .replace("{{ISSUE_MATCH_RULE}}", issue::MATCH_RULE);
@@ -1501,6 +1509,25 @@ mod tests {
         assert_eq!(match_brief(&item("no image"), |_| Ok(request.clone())), "");
         let unread = match_brief(&item("x"), |_| Err("store down".into()));
         assert!(unread.contains(issue::MATCH_RULE) && unread.contains("store down"));
+        assert!(!told.contains("Linked source pages"), "{told}");
+    }
+
+    #[test_id(t3exszt)]
+    #[test]
+    fn a_builder_reads_the_source_pages_its_images_issue_links_beside_them() {
+        let page = "https://github.com/o/r/blob/design/system/docs/c.html";
+        let request = serde_json::json!({
+            "id": "sp-r",
+            "external_ref": "github:o/r#8",
+            "description": format!("![grid](https://example.com/grid.png)\n\n[source]({page})"),
+        });
+        let item = serde_json::json!({
+            "id": "sp-a",
+            "description": "Match https://example.com/grid.png",
+            "metadata": {bead::DRAFTED_BY_KEY: "sp-r"},
+        });
+        let told = match_brief(&item, |_| Ok(request.clone()));
+        assert!(told.contains(&format!("- {page}\n")), "{told}");
     }
 
     #[test_id(tor8906)]
@@ -1546,6 +1573,34 @@ mod tests {
             assert!(p.contains(said), "the check's own words: {said}\n{p}");
         }
         assert!(!p.contains("{{"), "{p}");
+    }
+
+    #[test_id(t8adjyl)]
+    #[test]
+    fn the_source_check_brief_and_refusal_say_named_work_is_ordered_first_and_unnamed_still_fails()
+    {
+        let t = Tokens::default();
+        let p = render_prompt(include_str!("../../spira/runes/source-check.md"), &t, None);
+        for said in [
+            "The work a draft's `Depends:` line names",
+            "is ordered before the item",
+            "is not failed because the work is unfiled, unlanded or has no ids",
+            "unlanded work that the line does not name still fails",
+        ] {
+            assert!(source_check::OBSERVATION_RULE.contains(said), "{said}");
+            assert!(p.contains(said), "{said}\n{p}");
+        }
+    }
+
+    #[test_id(tkgjf7i)]
+    #[test]
+    fn skuld_is_told_the_forms_of_the_depends_line_in_the_words_done_refuses_with() {
+        let p = render_prompt(
+            include_str!("../../spira/runes/skuld.md"),
+            &Tokens::default(),
+            None,
+        );
+        assert!(p.contains(depends::FORM_RULE), "{p}");
     }
 
     #[test_id(thhp0ys)]

@@ -239,6 +239,13 @@ pub struct Carry {
     pub published: Published,
     /// The ids the next turn's terminal read asks the store for, comma-joined; [`NO_IDS`] for none.
     pub asking: String,
+    /// The passes in a row that could not read their facts.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub failures: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 impl Default for Carry {
@@ -247,6 +254,7 @@ impl Default for Carry {
             seen: BTreeSet::new(),
             published: Published::new(),
             asking: NO_IDS.to_string(),
+            failures: 0,
         }
     }
 }
@@ -866,6 +874,7 @@ fn pass(
         published,
         seen: found.into_iter().map(|s| s.key).collect(),
         asking: carry.asking.clone(),
+        failures: 0,
     };
     (next, change)
 }
@@ -1000,14 +1009,15 @@ fn claim_why(view: &Value) -> Option<String> {
     )
 }
 
-/// The arguments of the live content beads read: every live status, no limit.
+/// The arguments of the live content beads read: every live status, no limit, and only what
+/// [`live_beads`] takes from a row.
 pub fn content_argv() -> Vec<String> {
     let [flag, filter] = status_args(Kind::Ask, Which::Live);
     ["content", "list"]
         .map(String::from)
         .into_iter()
         .chain([flag, filter])
-        .chain(["--json", "--limit", "0"].map(String::from))
+        .chain(["--lineage", "--json", "--limit", "0"].map(String::from))
         .collect()
 }
 
@@ -1250,6 +1260,19 @@ fn unchanged(carry: &Carry) -> Decision<Carry> {
     }
 }
 
+/// Decides nothing and takes the pass again on the shared retry schedule.
+fn retry(carry: &Carry, now_ms: u64) -> Decision<Carry> {
+    let failures = carry.failures.saturating_add(1).min(decider::RETRIES + 1);
+    Decision {
+        effects: vec![],
+        carry: Carry {
+            failures,
+            ..carry.clone()
+        },
+        next_wake_ms: decider::retry_at_ms(failures, now_ms),
+    }
+}
+
 /// Carries `asking` to the next turn's read without journaling it.
 fn asking(carry: &Carry, ids: &BTreeSet<String>) -> (Carry, Vec<Effect>) {
     let next = Carry {
@@ -1306,7 +1329,7 @@ impl Decide {
             return unchanged(carry);
         };
         let Ok(facts) = input.facts else {
-            return unchanged(carry);
+            return retry(carry, now_ms);
         };
         let Ok(read) = read(cfg, facts) else {
             return unchanged(carry);
@@ -1403,6 +1426,7 @@ impl Decider for Decide {
         decider::Row::Map("published"),
         decider::Row::Set("seen"),
         decider::Row::Field("asking"),
+        decider::Row::Field("failures"),
     ];
     const WATCHES: &'static [Watch] = &[
         Watch::RepoMap,

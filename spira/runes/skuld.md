@@ -170,9 +170,17 @@ as a new note that replaces the draft of the same heading, never a paragraph aft
 A note that is not a draft or an amendment starts with a `### <name>` line; it is then a note of
 its own, and a draft's `Open:` line may be followed by it.
 
-Each draft carries one line, `Depends: draft N, …` when it needs another draft of this
-request, or `Depends: none`. The line names only drafts of this request. The Concierge files
-one edge for each draft it names.
+Each draft carries one `Depends:` line, and one edge is filed for each item it comes to.
+
+{{DEPENDS_RULE}}
+
+Name another draft of this request as `draft N`. When the request's source says the work is built
+on, or needs, another issue's or request's work, name that issue or request on the line, with a
+draft's title when only that draft is needed; "part of" an epic is not such a statement. Work with
+no item ids yet is named the same way: the draft is held until it is filed, so that is no reason
+for an `Open:` line or an ask. Write no dependency for an overlap you only noticed in the list of
+open items. A replacement, and a draft that becomes a reviewed follow-up's body, names no issue or
+request.
 
 ## Leaving an amendment
 

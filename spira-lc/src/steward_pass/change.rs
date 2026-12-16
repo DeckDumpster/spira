@@ -7,8 +7,34 @@ use spira_config::change_pass::{self, Selection};
 use spira_config::fact_kind::{STEWARD_DEPARTURE, STEWARD_VERDICT};
 
 use super::{cannot, refused, Counted, World, CHANGE_PASS};
+use crate::control::work_requests::OUTPUT_MAX;
 
-const DIFF_SHOWN: usize = 150_000;
+/// `lead`, the brief, the diff and `look`, within what a recorded answer keeps: its cut would fall
+/// on the item at the head. The diff is shortened first, then the brief; `lead` and `look` never.
+fn fitted(lead: &str, brief: &str, diff: &str, look: &str, change: &Change) -> String {
+    let Change { base, tip, .. } = change;
+    let heading = format!("\n\n# The diff, {base}..{tip}\n\n");
+    let whole = format!("{lead}{brief}{heading}{diff}\n{look}");
+    if whole.len() <= OUTPUT_MAX {
+        return whole;
+    }
+    let cut = format!(
+        "\n[the diff is cut here; read all of it from your worktree with `git diff {base} {tip}`]"
+    );
+    let room = OUTPUT_MAX.saturating_sub(lead.len() + heading.len() + cut.len() + 1 + look.len());
+    if let Some(left) = room.checked_sub(brief.len()) {
+        return format!(
+            "{lead}{brief}{heading}{}{cut}\n{look}",
+            &diff[..diff.floor_char_boundary(left)]
+        );
+    }
+    let cut_brief = format!(
+        "\n[the brief is cut here; read all of it with `git show {tip}:{}`]",
+        spira_config::BRIEF_PATH
+    );
+    let brief = &brief[..brief.floor_char_boundary(room.saturating_sub(cut_brief.len()))];
+    format!("{lead}{brief}{cut_brief}{heading}{cut}\n{look}")
+}
 
 fn selection(
     brief: &str,
@@ -35,26 +61,14 @@ pub(super) fn show(
 ) -> Result<String, (i32, String)> {
     let row = cannot(&format!("reading {item}"), world.row(item))?;
     let sources = cannot("reading the brief", world.sources(repo, Some(&change.tip)))?;
-    let (selected, mut diff) = selection(sources.brief(), repo, change, world)?;
-    if diff.len() > DIFF_SHOWN {
-        let mut end = DIFF_SHOWN;
-        while !diff.is_char_boundary(end) {
-            end -= 1;
-        }
-        diff.truncate(end);
-        diff.push_str(&format!(
-            "\n[cut here; read the other changed files with git show {}:<path>]\n",
-            change.tip
-        ));
-    }
-    let mut out = format!(
-        "# The item ({item}): {title}\n\nVerdict title: {title}\nBranch: spira/{item}\nTip: {tip}\n\n{body}\n\n# The product brief of {repo}, at the tip\n\n{brief}\n\n# The diff, {base}..{tip}\n\n{diff}\n",
+    let (selected, diff) = selection(sources.brief(), repo, change, world)?;
+    let lead = format!(
+        "# The item ({item}): {title}\n\nVerdict title: {title}\nBranch: spira/{item}\nTip: {tip}\n\n{body}\n\n# The product brief of {repo}, at the tip\n\n",
         title = row.title,
         tip = change.tip,
-        base = change.base,
         body = row.description.trim(),
-        brief = sources.brief().trim(),
     );
+    let mut look = String::new();
     let screens = selected.map(|s| s.screens).unwrap_or_default();
     if !screens.is_empty() {
         let mut names: Vec<&str> = Vec::new();
@@ -73,12 +87,12 @@ pub(super) fn show(
             })
             .collect::<Vec<_>>()
             .join(" ");
-        out.push_str(&format!(
+        look = format!(
             "\n# A screen changed\n\nCapture it beside its siblings, in one call, before the verdict:\n\n    steward look {repo} spira/{item}@{tip} {names}\n",
             tip = change.tip
-        ));
+        );
     }
-    Ok(out)
+    Ok(fitted(&lead, sources.brief().trim(), &diff, &look, change))
 }
 
 pub(super) fn unjudged(

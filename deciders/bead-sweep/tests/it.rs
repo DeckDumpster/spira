@@ -4,6 +4,7 @@
 //! answered at the fact source in the JSON `content list` prints, and the file reads answered by a
 //! double of the observe.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use decider::{Ask, Decider, Facts};
@@ -240,4 +241,93 @@ fn an_observe_that_failed_or_was_lost_at_a_restart_repairs_nothing_and_is_asked_
     lost.reopen(registration_with_row::<bs::Decide>(DECLARATION, ROW, CONFIG).1).unwrap();
     lost.boot_again().unwrap();
     assert!(lost.requested().iter().all(|q| q.name != bs::REPAIR));
+}
+
+/// Answers every declared read from a fixed world, except that each of the first `failing` turns
+/// that hear an observe answer cannot read its facts. The observe double sets `answering`.
+struct LostOnAnswer {
+    answering: Arc<AtomicBool>,
+    failing: Mutex<u32>,
+}
+
+impl FactSource for LostOnAnswer {
+    fn fetch(&self, _: &str, asks: &[Ask]) -> Result<Facts, String> {
+        if self.answering.swap(false, Ordering::SeqCst) {
+            let mut left = self.failing.lock().unwrap();
+            if *left > 0 {
+                *left -= 1;
+                return Err("content list finished past its deadline".into());
+            }
+        }
+        let mut facts = Facts::default();
+        for ask in asks {
+            if let Ask::Read { fact, .. } = ask {
+                let printed = match fact.as_str() {
+                    bs::ROWS => r#"[{"bead_id":"sp-a","state":"READY","holds":["poison"],"reason":"x","claim":{}}]"#,
+                    bs::CONTENT => r#"[{"id":"sp-a","status":"open","labels":[],"priority":2,"title":"t"}]"#,
+                    bs::BIAS => "null",
+                    _ => "[]",
+                };
+                facts.reads.insert(fact.clone(), printed.to_string());
+            }
+        }
+        Ok(facts)
+    }
+}
+
+/// A rig woken once, with the gap at 1800 s, losing the facts of its first `failing` answering turns.
+fn losing(failing: u32) -> TaskRig {
+    let config: Vec<(&str, &str)> = CONFIG
+        .iter()
+        .map(|&(k, v)| match k {
+            "SPIRA_RUNTIME_BEAD_SWEEP_SECS" => (k, "1800"),
+            _ => (k, v),
+        })
+        .collect();
+    let (declared, reg) = registration_with_row::<bs::Decide>(DECLARATION, ROW, &config);
+    let answering = Arc::new(AtomicBool::new(false));
+    let heard = answering.clone();
+    let files = serde_json::to_string(&bs::Files::default()).expect("files are json");
+    let mut rig = TaskRig::new(1, reg)
+        .expect("the row boots")
+        .with_facts(Arc::new(LostOnAnswer {
+            answering,
+            failing: Mutex::new(failing),
+        }))
+        .with_sweep()
+        .double(bs::OBSERVE, move |_| {
+            heard.store(true, Ordering::SeqCst);
+            Ok(files.clone())
+        })
+        .double("watch.publish", |_| Ok(String::new()));
+    let (_, stream, tick) = task_kernel::decide::boot(&declared.name);
+    rig.tick(stream, tick).expect("the first wake");
+    rig
+}
+
+fn times_of(rig: &TaskRig, name: &str) -> Vec<u64> {
+    rig.requested()
+        .iter()
+        .filter(|q| q.name == name)
+        .map(|q| q.at)
+        .collect()
+}
+
+#[test_id(txkiall)]
+#[test]
+fn a_pass_that_lost_its_facts_is_taken_again_a_minute_later_with_no_event_and_judged() {
+    let mut rig = losing(1);
+    rig.advance(1_799_000).unwrap();
+    assert_eq!(times_of(&rig, bs::OBSERVE), [0, 60_000]);
+    assert_eq!(times_of(&rig, "watch.publish"), [60_000], "only the second pass is judged");
+}
+
+#[test_id(tignn54)]
+#[test]
+fn a_store_that_stays_unreadable_is_retried_five_times_at_doubling_gaps_and_then_left() {
+    let mut rig = losing(u32::MAX);
+    rig.advance(24 * 3_600_000).unwrap();
+    let minutes: Vec<u64> = times_of(&rig, bs::OBSERVE).iter().map(|t| t / 60_000).collect();
+    assert_eq!(minutes, [0, 1, 3, 7, 15, 31]);
+    assert!(times_of(&rig, "watch.publish").is_empty());
 }

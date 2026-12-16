@@ -10,6 +10,23 @@ makes has an event in the table, or where the table says what replaces the look.
 It is read from the code, not from a design. Files and functions are named only as references to
 where a read is made.
 
+## An accepted delivery across a restart
+
+A delivery the runtime answers OK is owed to every task that declares its kind until that task has
+acted on it. The debt is in the task's saved wake row, committed in the delivery's own turn and so
+before GitHub hears the answer: one entry for each kind and repository, however many deliveries
+arrive.
+
+A task has acted once the run that took the delivery has had its decision committed and none of
+that run's memory-only requests, those asked while handling an earlier answer included, is
+unanswered. A failed or timed-out answer is an answer. A journaled effect survives a restart by
+itself and keeps no delivery open. A delivery heard after the run decided stays owed.
+
+At start, each task with owed deliveries runs once for all of them, cause `forge`, handed the same
+`forge:<kind>:<repository>` keys, waiting for no minimum gap or store change, and whether or not its
+saved store revision can be trusted. `forge.delivery_to_act_ms` counts from the first journaling.
+A run cut after asking for a journaled effect may ask for it again.
+
 ## How to read the tables
 
 - **Where** is how the read leaves the process. *in process, http* is `ureq` in this process.

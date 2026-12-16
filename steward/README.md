@@ -78,6 +78,17 @@ up, the render is scaled to the image's pixel size, and it is kept under
 `match.<item>.<page>-<width>x<height>.<image-width>x<image-height>/`. A kept file of any other size is removed and
 the capture fails, naming both sizes.
 
+`steward render <repo> spira/<item>@<tip> --source <page-url> [--file <attached-html>] --width <css-px> --image
+<file>` renders a source page an issue links, with the same image, browser, viewport, scale and size as the render
+of the tip against that image: the tip's `[shots]` runs, and the capture script serves the source's tree in place of
+the product. `<page-url>` is a file of a repository (`.../blob/<branch>/<path>.html`; the branch may hold a slash),
+read from the checkout's remote-tracking ref as `work issue-match show` last fetched it, with every file of that
+commit beside it. A request outside the page's folder that the tree does not hold at its path (a root-absolute
+asset) is served the one file whose path ends with it; that and every unanswered request are printed after the render. An attached page takes `--file`, the download `show` kept, and is
+rendered alone. It is kept under `<run>/shots/source.<item>.…/<tip>/` with a `.source` file naming the URL, the
+commit and the image, so it is never a render of the tip. The checkout or copy it renders from is removed when it
+ends. Exit 1: the capture failed; 2: the page could not be read; 3: refused.
+
 ## Drafts
 
 No Skuld draft takes a steward verdict: `work done` files no pass for a request and `bead file
@@ -91,6 +102,9 @@ steward fact, and a tip is admitted, rebased and landed the same with or without
 A submitted tip is read when its diff touches a file the brief at that tip lists under Surfaces or Conventions
 (`spira_config::change_pass`). The runtime's `steward-change` task files one pass per such tip at submit, with
 the item's request, brief, diff and branch and no note of the builder's, and records each such landing.
+`work verdict show` fits one recorded answer: the item and the capture command are whole, a diff that
+does not fit is shortened, then the brief, each with the `git` command that reads the rest. A pass that
+can give no verdict ends with `work done --no-verdict "<why>"`, which notes the why on the item.
 `work verdict` takes `fits` or `departs`, on an item SUBMITTED, in a round or already LANDED. `departs` quotes
 the diff and cites the brief line; it is noted on the item and recorded as a `steward-departure` fact, which
 `steward depart` enters. `return` is refused, and no verdict moves the item's state. A pass that fails, stalls

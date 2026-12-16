@@ -8,6 +8,43 @@ use std::collections::BTreeMap;
 
 include!(concat!(env!("OUT_DIR"), "/it_modules.rs"));
 
+/// `reg` with the wake the service composes for `D`'s row, which a delivery of `forge` wakes.
+pub fn woken_by_forge<D: decider::Decider>(
+    declared: &task_declaration::Declaration,
+    reg: runtime::event::Registration,
+    forge: &'static [runtime::ForgeKind],
+) -> runtime::event::Registration {
+    let keys: Vec<(&str, &str)> = declared.keys.iter().map(|k| (k.as_str(), "1")).collect();
+    let pins = Pins::of(&keys, std::path::Path::new("run"));
+    let wake = task_kernel::decide::wake_of::<D, _>(&pins, declared_wake::<D>(declared, &pins));
+    reg.with_wake(runtime::Wake {
+        forge: forge.to_vec(),
+        ..wake
+    })
+}
+
+/// A delivery of `kind` as the forge hook submits it.
+pub fn deliver_forge(
+    rig: &mut runtime::taskrig::TaskRig,
+    repository: &str,
+    kind: runtime::ForgeKind,
+    number: u64,
+) {
+    let change = runtime::ForgeChanged {
+        repository: repository.into(),
+        kind,
+        number: Some(number),
+        made_ms: None,
+    };
+    rig.deliver(runtime::FORGE_STREAM, change.kind())
+        .expect("the delivery is heard");
+}
+
+/// How often `rig`'s task has asked for `effect`.
+pub fn times_asked(rig: &runtime::taskrig::TaskRig, effect: &str) -> usize {
+    rig.requested().iter().filter(|q| q.name == effect).count()
+}
+
 /// The registration the scheduler composes for the decider `D` declared by `declaration`, its
 /// config keys taking the values `config` gives.
 pub fn registration<D: decider::Decider + Default + 'static>(

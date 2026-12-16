@@ -28,6 +28,10 @@ Any other wake asks offline, and an offline ask makes no request: it decides fro
 the held pages. The program's instances share one record of what has been read, so a second
 instance the host starts while the first is busy is not a start.
 
+A read is out until it is answered or its 120 s deadline passes. A turn that finds a retry or an
+owed first read held back by it arms a due for that deadline, so a read a restart dropped is made
+again.
+
 ## Dues
 
 The rate limit's reset, the 3 h rate-limit alarm, and the retries of a failed read: the refs

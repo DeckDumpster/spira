@@ -281,7 +281,7 @@ pub static ENTRIES: &[Entry] = &[
     Entry {
         verb: "verdict",
         group: Group::Ask,
-        does: "The steward's: on a built change, `show` prints the item, the brief and the diff, the verdict is fits or departs and binds the tip, departs is noted and recorded on the item, and neither moves its state. `show` on an upkeep pass prints what the landing left to judge, which takes no verdict. No Skuld draft takes a verdict.",
+        does: "The steward's: on a built change, `show` prints the item, the brief and the diff, the verdict is fits or departs and binds the tip, departs is noted and recorded on the item, and neither moves its state. `show` prints the item whole and fits one recorded answer: a long diff is shortened, then a long brief, each saying where to read the rest. `show` on an upkeep pass prints what the landing left to judge, which takes no verdict. No Skuld draft takes a verdict.",
         when: "Steward persona only, once for each submitted tip.",
         args: &["show", "\"<item title>\" fits|departs [-]   (departs reads its text on stdin, or from --body-file)", "[--quote \"<the diff's words>\"]   (departs)", "[--adds-mechanism yes|no] [--existing <name|nothing>] [--unused-because \"<why>\"]   (the home repository)"],
         checks: &[
@@ -311,12 +311,13 @@ pub static ENTRIES: &[Entry] = &[
     Entry {
         verb: "issue-match",
         group: Group::Ask,
-        does: "`show` fetches the images the item is to match, with what the issue says of each, and prints the rule and the render command; otherwise records the pass's one verdict for the tip it was filed for. `none` lets that tip land, `differences <n>` returns the item to REWORK with the list, `cannot-check` keeps it unlanded and tells the Concierge.",
+        does: "`show` fetches the images the item is to match, with what the issue says of each, and prints the rule, the render command and each linked source page with its own; otherwise records the pass's one verdict for the tip it was filed for. `none` lets that tip land, `differences <n>` returns the item to REWORK with the list, `cannot-check` keeps it unlanded and tells the Concierge.",
         when: "Issue-match persona only, for the item its pass names.",
         args: &[
             "show",
             "none   (stdin: `<image> | <render path>`, one line for every image; an image is its URL or `image <k>`)",
             "differences <n>   (stdin: `<image> | <render path> | <what differs>`, one line each)",
+            "where the issue links source, each image also has, never counted in <n>: `<image> | <render path> | source-render <path>`, `| no-source: <why>` or `| host-drawn <source render path>: <what differs>`",
             "an Apple system face, under `none` or `differences`: `<image> | <render path> | apple-face <face>: <what differs>`, never counted in <n>",
             "cannot-check   (stdin: which image or state, and why)",
         ],
@@ -324,6 +325,7 @@ pub static ENTRIES: &[Entry] = &[
             "a render is a `steward render` of this item at this tip",
             "a `none` renders every image; `differences <n>` has exactly n unmarked rows",
             "a marked row names an Apple system face the match rule lists; a verdict with no unmarked row lets the tip land",
+            "where the issue links source, a verdict follows `show`; a `source-render` or `host-drawn` row cites a source render of a listed page taken against that image at the viewport of the tip render on that row, and every image has one or says `no-source`",
             "the item still waits at the tip the pass names",
         ],
         refusals: &[],
@@ -511,10 +513,11 @@ pub static ENTRIES: &[Entry] = &[
         group: Group::Submit,
         does: "Closes a bead whose deliverable is not code on this branch (child beads, a document, mail).",
         when: "You produced something other than a commit.",
-        args: &["--delivers \"<what you produced, or where it lives>\"", "verdict flags as for submit"],
+        args: &["--delivers \"<what you produced, or where it lives>\"", "verdict flags as for submit", "[--no-verdict \"<why>\"]   (a steward pass that can give no verdict; the why is noted on the item)"],
         checks: &[
             "the bead is the bound one",
             "a bead with a `Target:` line carries a verdict",
+            "a steward pass on a built change has its verdict, or --no-verdict says why it can give none",
             "your rune's `RUNE_WORKING_EXITS` names DONE; a rune without it is refused and asks with `work blocked` that the bead be closed",
         ],
         refusals: &[],

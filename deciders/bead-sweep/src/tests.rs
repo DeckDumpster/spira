@@ -1165,7 +1165,7 @@ fn the_declared_content_read_is_every_live_status_with_no_limit() {
         .collect();
     assert_eq!(
         words,
-        ["content", "list", "--status", "open,in_progress,blocked,deferred", "--json", "--limit", "0"]
+        ["content", "list", "--status", "open,in_progress,blocked,deferred", "--lineage", "--json", "--limit", "0"]
     );
 }
 
@@ -1268,4 +1268,37 @@ fn an_ask_line_already_said_stands_while_delivery_cannot_be_read() {
         seen.push(carry.seen.contains(UNANSWERED));
     }
     assert_eq!(seen, [true, true], "{:?}", carry.seen);
+}
+
+/// The turn that hears the observe answer and cannot read its facts.
+fn lost(carry: &Carry) -> Decision<Carry> {
+    turn(
+        answered(OBSERVE, "", Outcome::Succeeded(files_of(&Snapshot::default()))),
+        carry,
+        Err("content list finished past its deadline"),
+        NOW_MS,
+    )
+}
+
+#[test_id(tppherc)]
+#[test]
+fn an_answered_observe_with_no_facts_arms_a_retry_a_minute_on_and_does_nothing_else() {
+    let d = lost(&Carry::default());
+    assert!(d.effects.is_empty(), "{:?}", d.effects);
+    assert_eq!(d.next_wake_ms, Some(NOW_MS + 60_000));
+    assert!(d.carry.seen.is_empty() && d.carry.published.is_empty());
+}
+
+#[test_id(t0mnwrr)]
+#[test]
+fn a_run_of_lost_passes_outlives_an_unfinished_turn_and_ends_at_a_judged_pass() {
+    let first = lost(&Carry::default());
+    let woke = turn(Event::Woke, &first.carry, Ok(&Facts::default()), NOW_MS);
+    let unread = snap(vec![], vec![bead("sp-n", &[])]);
+    let asked_again = look(&unread, None, "", &woke.carry);
+    assert!(!requests(&asked_again, OBSERVE).is_empty());
+    let second = lost(&asked_again.carry);
+    assert_eq!(second.next_wake_ms, Some(NOW_MS + 120_000));
+    let pass = look(&snap(vec![], vec![]), None, "{\"ids\":[]}", &second.carry);
+    assert_eq!(lost(&pass.carry).next_wake_ms, Some(NOW_MS + 60_000));
 }

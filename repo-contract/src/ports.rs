@@ -9,6 +9,8 @@ pub struct Piece {
     pub name: String,
     pub detail: String,
     pub ok: bool,
+    /// Not ok because git could not be asked: the check cannot tell.
+    pub untold: bool,
 }
 
 /// Every method that can fail for a reason other than the repository's contract returns `Err`:

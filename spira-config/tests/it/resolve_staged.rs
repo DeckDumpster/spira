@@ -110,6 +110,7 @@ impl World {
             .env("SPIRA_REPO", repo())
             .env("SPIRA_WORK_BEAD_ID", "sp-testbead")
             .env("SPIRA_METRICS_ENDPOINT", &sink.addr)
+            .env(spira_otel::metrics::process::DEADLINE_ENV, "30000")
             .output()
             .unwrap();
         (

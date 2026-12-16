@@ -788,6 +788,7 @@ mod tests {
             facts_runs: vec![crate::hosted::FactsRun {
                 task: "batcher.local".into(),
                 since: 1_000,
+                at: Some(1_000),
                 turns: 9,
                 why: "seq: gone".into(),
             }],

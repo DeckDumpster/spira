@@ -39,7 +39,12 @@ const UNGATED_RUNBOOK: &str = "sop-landing-pass-bead-read-blinded";
 
 fn landing_flow(d: &Drill) {
     let repo = [("repo", "spira")];
-    let waiting = |set: &Set, n: f64| set.sample(60, "spira_landing_waiting", n, &repo);
+    // `spira_landing_waiting_since` holds a time, so a wait's age is set from the evaluation.
+    let waited = |set: &Set, n: f64, secs: u64| {
+        set.sample(60, "spira_landing_waiting", n, &repo);
+        set.sample(60, "spira_landing_waiting_since", (set.at - secs) as f64, &repo);
+    };
+    let waiting = |set: &Set, n: f64| waited(set, n, 7300);
 
     let set = d.set();
     waiting(&set, 2.0);
@@ -57,6 +62,10 @@ fn landing_flow(d: &Drill) {
     waiting(&set, 2.0);
     set.sample(1500, "spira_landing_last_at", 1.0, &repo);
     set.quiet(&long, "a landing 1500s back is inside the 7200s stall time");
+    let set = d.set();
+    waited(&set, 2.0, 1500);
+    set.sample(7300, "spira_landing_last_at", 1.0, &repo);
+    set.quiet(&long, "an idle repository that has just received work");
     let set = d.set();
     waiting(&set, 2.0);
     set.sample(7300, "spira_landing_last_at", 1.0, &repo);
