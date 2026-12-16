@@ -505,6 +505,90 @@ fn a_docker_container_of_the_same_name_that_is_not_this_installs_is_never_touche
     }
 }
 
+/// A process named `comm`, holding a child that stands for the container: it records the TERM it
+/// gets in `delivered` and ends. Both end when the returned process's stdin closes.
+fn main_process(comm: &str, delivered: &std::path::Path) -> std::process::Child {
+    let script = format!(
+        r#"printf {comm} > /proc/$$/comm
+exec 3<&0
+bash -c 'trap "echo TERM >> {delivered}; exit 0" TERM; echo up; read -r _ <&3' &
+wait
+read -r _"#,
+        delivered = delivered.display()
+    );
+    let mut main = Command::new("bash")
+        .args(["-c", &script])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut up = String::new();
+    BufReader::new(main.stdout.take().unwrap())
+        .read_line(&mut up)
+        .unwrap();
+    assert_eq!(up, "up\n");
+    main
+}
+
+#[test_id(tshlj00)]
+#[test]
+fn a_stop_client_that_stalls_before_it_signals_does_not_keep_the_container_waiting() {
+    for (backend, comm) in [("podman", "conmon"), ("docker", "spira-dockerrun")] {
+        let u = Unit::new(backend, "exit 0");
+        let delivered = u.dir.join("delivered");
+        let out_dir = u.dir.display().to_string();
+        // `stop` never reaches the container; only docker's `kill` does, on the daemon's side.
+        testkit::write_exe(
+            u.dir.join("bin").join(backend),
+            &format!(
+                r#"#!/bin/sh
+echo "$*" >> "{out_dir}/client.log"
+case " $* " in
+*' info '*) echo name=rootless ;;
+*' inspect '*) echo "{out_dir}/data" ;;
+*' kill --signal TERM grafana '*) echo TERM >> "{out_dir}/delivered" ;;
+*' stop '*) exec sleep 1000 ;;
+esac
+"#
+            ),
+        );
+        let main = main_process(comm, &delivered);
+        let grace = unit_grace("grafana");
+        let spira = testkit::manifest_dir().join("../spira");
+        let base = u.command(&["stop", "grafana", &grace]);
+
+        let mut step = Command::new("timeout");
+        step.args(["15", "/bin/sh", "-c", &exec_stop("grafana", &spira)])
+            .env_clear()
+            .envs(base.get_envs().filter_map(|(k, v)| Some((k, v?))))
+            .env("MAINPID", main.id().to_string())
+            .stdin(Stdio::null());
+        let out = step.output().unwrap();
+        let mut main = main;
+        drop(main.stdin.take());
+        main.wait().unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(&delivered).unwrap_or_default(),
+            "TERM\n",
+            "{backend}: the stop must reach the container: {}",
+            stderr(&out)
+        );
+        let stop = format!("stop --ignore -t {grace} grafana");
+        let stop = if backend == "docker" {
+            format!("stop -t {grace} grafana")
+        } else {
+            stop
+        };
+        assert!(
+            u.log("client.log").iter().any(|c| c.ends_with(&stop)),
+            "{backend}: {:?}",
+            u.log("client.log")
+        );
+        assert_eq!(out.status.code(), Some(0), "{backend}: {}", stderr(&out));
+    }
+}
+
 #[test_id(t7czu1e)]
 #[test]
 fn each_units_exec_stop_stops_its_part_when_the_main_process_is_conmon() {
