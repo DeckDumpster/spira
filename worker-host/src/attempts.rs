@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use dwarf::executor::{request_path, resolve_named, Invocation, Registered, SyncAnswer};
+use dwarf::executor::{request_path, resolve_named, Cuts, Invocation, Registered, SyncAnswer};
 use runtime::units::{is_live_dwarf, UnitHandle, Units};
 use serde::Deserialize;
 use spira_store::lc_call::LcClient;
@@ -361,12 +361,16 @@ pub fn cancel_slot(attempts: &dyn Attempts, slot: &str) -> Result<(), String> {
 pub struct Adapters {
     pub spec: String,
     pub run_dir: PathBuf,
+    pub cuts: Cuts,
 }
 
 impl Adapters {
     fn resolve(&self, executor: &str, attempt: &str) -> Result<Registered, String> {
         match resolve_named(&self.spec, &format!("attempt {attempt}"), executor) {
-            Ok(Some(r)) => Ok(r),
+            Ok(Some(r)) => Ok(Registered {
+                cuts: self.cuts,
+                ..r
+            }),
             Ok(None) => Err(format!("executor {executor} is not an adapter")),
             Err(e) => Err(e),
         }

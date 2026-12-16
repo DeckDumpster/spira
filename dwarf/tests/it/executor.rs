@@ -12,17 +12,23 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dwarf::executor::{
-    request_path, AdapterLauncher, AttemptLink, Invocation, Placement, Readiness, ReadyRequest,
-    Registered,
+    request_path, AdapterLauncher, AttemptLink, Cuts, Invocation, Placement, Readiness,
+    ReadyRequest, Registered,
 };
 use dwarf::ports::{Env, RealExec};
-use dwarf::session::{RealLauncher, SessionClock, SessionSpec, Stop, WallClock};
+use dwarf::session::{Proc, RealLauncher, SessionClock, SessionSpec, Stop, WallClock};
 use spira_store::session_door::{Binding, SessionDoor};
 
 const ITEM: &str = "sp-x";
 const BRANCH: &str = "spira/sp-x";
 const TASK: &str = "do the thing\nexactly\n";
 const SYSTEM: &str = "you are a builder\n";
+/// Only stops a hung adapter: a verb a test asserts on ends with the adapter's own answer.
+const HANG_CAP: &str = "60";
+const CUTS: Cuts = Cuts {
+    probe: HANG_CAP,
+    step: HANG_CAP,
+};
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
@@ -220,6 +226,7 @@ impl Rig {
                 .adapter_argv
                 .clone()
                 .unwrap_or_else(|| vec![self.adapter.join("adapter").display().to_string()]),
+            cuts: CUTS,
         }
     }
 
@@ -614,6 +621,7 @@ fn ready_answer(answer: Option<&str>, secs: u64) -> (Readiness, Rig) {
     let exec = Registered {
         name: "far".into(),
         argv: vec![rig.adapter.join("adapter").display().to_string()],
+        cuts: Cuts::default(),
     };
     let env = Env::new(Default::default(), Default::default());
     let request = rig.run.join("builder.far.ready.json");
@@ -673,6 +681,42 @@ fn an_adapter_that_fails_overruns_is_silent_or_lacks_the_verb_is_unreadable_and_
             "{text}"
         );
     }
+}
+
+#[test_id(tp9m3zc)]
+#[test]
+fn the_processes_an_adapter_reports_are_the_sessions_and_a_failing_probe_reports_none() {
+    let dir = testkit::TempDir::new("dwarf-procs");
+    let adapter = dir.join("adapter");
+    testkit::write_exe(
+        &adapter,
+        "#!/bin/sh\n[ \"$1\" = procs ] || exit 1\n[ -e \"$0.down\" ] && exit 3\necho '{\"pid\":7,\"start\":100,\"wchar\":12,\"argv\":\"cargo build\"}'\necho 'not json'\necho '{\"pid\":8,\"start\":101,\"wchar\":null,\"argv\":\"sleep 5\"}'\n",
+    );
+    let exec = Registered {
+        name: "far".into(),
+        argv: vec![adapter.display().to_string()],
+        cuts: CUTS,
+    };
+    let got = exec.procs(&dir.join("request.json"));
+    assert_eq!(
+        got,
+        vec![
+            Proc {
+                pid: 7,
+                start: 100,
+                wchar: Some(12),
+                argv: "cargo build".into()
+            },
+            Proc {
+                pid: 8,
+                start: 101,
+                wchar: None,
+                argv: "sleep 5".into()
+            },
+        ]
+    );
+    std::fs::write(dir.join("adapter.down"), "").unwrap();
+    assert!(exec.procs(&dir.join("request.json")).is_empty());
 }
 
 #[test_id(tx7b1qe)]
