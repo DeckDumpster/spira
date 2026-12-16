@@ -766,10 +766,9 @@ impl Run<'_> {
             i.operator_wait = true;
         } else if self.sv("lc_bead_verified", &s(&[&id])).success() {
             i.submitted = true;
-        } else if session
-            .as_deref()
-            .is_some_and(decide::session_yield_headless)
-        {
+        } else if self.s.logf.as_deref().is_some_and(|log| {
+            decide::yielded_headless(&saga::saga_path(log), &self.conf.trace_mark())
+        }) {
             i.yield_headless = true;
         } else if !self.s.session_started {
             i.activation = self.activation_during_run();

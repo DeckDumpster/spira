@@ -187,11 +187,7 @@ pub fn read_tail(path: &Path, mark: &str, cap: u64) -> Result<Option<Vec<Entry>>
 
 /// Whether what a session's writer put out is a saga of this version, whole.
 pub fn check_output(bytes: &[u8], mark: &str) -> Result<(), String> {
-    let mut whole = bytes.to_vec();
-    if !whole.ends_with(b"\n") && !whole.is_empty() {
-        whole.push(b'\n');
-    }
-    let got = entries(&whole, mark).map_err(|(_, why)| why)?;
+    let got = entries(bytes, mark).map_err(|(_, why)| why)?;
     if got.is_empty() {
         return Err("the session wrote no saga".to_string());
     }
@@ -199,6 +195,20 @@ pub fn check_output(bytes: &[u8], mark: &str) -> Result<(), String> {
         return Err(HEADERLESS.to_string());
     }
     Ok(())
+}
+
+/// Cuts a line never ended off what `path` gained after `from`, so that the next attempt's
+/// mark starts a line of its own.
+pub fn drop_unterminated(path: &Path, from: u64) -> std::io::Result<()> {
+    let bytes = std::fs::read(path)?;
+    if bytes.len() as u64 <= from || bytes.ends_with(b"\n") {
+        return Ok(());
+    }
+    let whole = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)?
+        .set_len(from.max(whole as u64))
 }
 
 #[cfg(test)]
@@ -242,6 +252,13 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test_id(ty5wdec)]
+    #[test]
+    fn a_saga_cut_mid_line_is_judged_by_its_whole_lines() {
+        let cut = opened() + "{\"at\":1,\"ent";
+        assert_eq!(check_output(cut.as_bytes(), MARK), Ok(()));
     }
 
     #[test_id(t3ga6se)]

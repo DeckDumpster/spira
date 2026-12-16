@@ -519,45 +519,10 @@ pub fn wiki_commit_paths(writes: &[String], dirty: &[String]) -> Vec<String> {
 
 // ---- groom claims (family Q) -------------------------------------------------------------
 
-fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y.rem_euclid(400);
-    let mp = (if m > 2 { m - 3 } else { m + 9 }) as i64;
-    let doy = (153 * mp + 2) / 5 + d as i64 - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
 /// A minimal ISO-8601 timestamp parser — `YYYY-MM-DDTHH:MM:SS[.ffffff](Z|+HH:MM|-HH:MM)` —
 /// matching what `datetime.fromisoformat(ts.replace("Z", "+00:00"))` accepted in bash.
 pub(crate) fn parse_iso(s: &str) -> Option<i64> {
-    let b = s.trim().as_bytes();
-    if b.len() < 19 {
-        return None;
-    }
-    let y: i64 = s.get(0..4)?.parse().ok()?;
-    let mo: u32 = s.get(5..7)?.parse().ok()?;
-    let d: u32 = s.get(8..10)?.parse().ok()?;
-    let h: i64 = s.get(11..13)?.parse().ok()?;
-    let mi: i64 = s.get(14..16)?.parse().ok()?;
-    let se: i64 = s.get(17..19)?.parse().ok()?;
-    let mut epoch = days_from_civil(y, mo, d) * 86_400 + h * 3600 + mi * 60 + se;
-    let mut rest = s[19..].trim();
-    if let Some(r) = rest.strip_prefix('.') {
-        rest = r.trim_start_matches(|c: char| c.is_ascii_digit());
-    }
-    if rest == "Z" || rest.is_empty() {
-        return Some(epoch);
-    }
-    if let Some(off) = rest.strip_prefix('+').or_else(|| rest.strip_prefix('-')) {
-        let sign = if rest.starts_with('-') { -1 } else { 1 };
-        let oh: i64 = off.get(0..2)?.parse().ok()?;
-        let om: i64 = off.get(3..5)?.parse().ok()?;
-        epoch -= sign * (oh * 3600 + om * 60);
-        return Some(epoch);
-    }
-    Some(epoch)
+    saga::time::parse_ms(s).map(|ms| ms.div_euclid(1000))
 }
 
 /// `groom_claims_verified <new-log-lines> <ask-json> <epoch>` -> "" (nothing claimed, or

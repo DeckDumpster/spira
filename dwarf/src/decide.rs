@@ -507,6 +507,17 @@ pub fn session_yield_headless(saga: &[Entry]) -> bool {
     })
 }
 
+/// How much of an attempt's end [`yielded_headless`] judges.
+const YIELD_TAIL_BYTES: u64 = 50_000;
+
+/// [`session_yield_headless`] over the end of the current attempt.
+pub fn yielded_headless(saga: &std::path::Path, mark: &str) -> bool {
+    saga::read_tail(saga, mark, YIELD_TAIL_BYTES)
+        .ok()
+        .flatten()
+        .is_some_and(|tail| session_yield_headless(&tail))
+}
+
 /// The session's own last word (sp-1zxru), trimmed. Used only to label a no-progress exit with
 /// the dwarf's own one-line reason — never to decide anything (that stays
 /// [`session_outcome`]'s). `None` for a saga with no words from the agent at all.
@@ -556,6 +567,32 @@ pub fn harness_red_streak(lines: &[&str]) -> i64 {
 
 #[cfg(test)]
 mod tests {
+    #[test_id(teavjt5)]
+    #[test]
+    fn a_background_call_left_far_behind_does_not_read_as_a_headless_yield() {
+        let dir = testkit::TempDir::new("yield-tail");
+        let path = dir.join("sp-a.saga");
+        let background = Entry::new(
+            0,
+            Body::CallStarted {
+                id: "b".into(),
+                kind: saga::Kind::Execute,
+                name: "Bash".into(),
+                input: serde_json::Value::Null,
+                background: saga::Told::Full(true),
+                speaker: Speaker::Agent,
+            },
+        )
+        .line();
+        let early = make::opened() + &background;
+        std::fs::write(&path, &early).unwrap();
+        assert!(yielded_headless(&path, "=== spira attempt"));
+
+        let later = make::said("still working").repeat(1_000);
+        std::fs::write(&path, early + &later).unwrap();
+        assert!(!yielded_headless(&path, "=== spira attempt"));
+    }
+
     #[test_id(tk0hs47)]
     #[test]
     fn a_result_pending_is_neither_a_release_nor_a_charge_whatever_else_the_row_reads() {

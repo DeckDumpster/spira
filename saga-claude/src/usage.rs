@@ -2,7 +2,6 @@
 //! the sign-in's usage lines, handed on.
 
 use crate::Translator;
-use saga::Entry;
 use spira_config::claude_usage;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -58,8 +57,7 @@ impl Pump {
         let got = appended(&self.raw, &mut self.offset, last);
         let lines: String = String::from_utf8_lossy(&got)
             .lines()
-            .flat_map(|l| self.translator.line(l, now_ms))
-            .map(|e| Entry::line(&e))
+            .map(|l| self.translator.written(l, now_ms))
             .collect();
         if lines.is_empty() {
             return Ok(());

@@ -61,10 +61,9 @@ fn claude(prog: &str, args: &[String]) -> std::io::Result<u8> {
             Err(e) => return Err(e),
         }
         let _ = std::io::stderr().write_all(&line);
-        emit(
-            &mut out,
-            translator.line(&String::from_utf8_lossy(&line), now_ms()),
-        )?;
+        let added = translator.written(&String::from_utf8_lossy(&line), now_ms());
+        out.write_all(added.as_bytes())?;
+        out.flush()?;
     }
     let status = child.wait()?;
     let code = status.code().unwrap_or_else(|| {

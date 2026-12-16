@@ -1379,3 +1379,25 @@ fn a_run_that_prints_the_tools_own_stream_is_the_executors_failure_not_an_attemp
     assert!(why.contains("printed no saga"), "{why}");
     assert!(rig.verbs().contains(&"stop".to_string()));
 }
+
+#[test_id(tblwljt)]
+#[test]
+fn a_session_whose_saga_is_cut_mid_line_is_an_attempt_and_the_cut_line_is_dropped() {
+    let rig = Rig::new();
+    rig.flag("without-adapter");
+    let cut = rig.root.join("cut.saga");
+    let whole = saga::make::opened() + &saga::make::said("working");
+    std::fs::write(&cut, format!("{whole}{{\"at\":1,\"ent")).unwrap();
+    let mut spec = rig.spec("replay", None);
+    spec.prog = "cat".into();
+    spec.args = vec![cut.display().to_string()];
+    let door = rig.door(Where::Registered);
+    let stop = Stop::default();
+    let rc = rig
+        .launcher(Where::Registered, &door)
+        .on(&spec, &stop, &WallClock::default());
+    drop(door);
+    assert_eq!(rc, 0, "{:?}", stop.executor_failure());
+    let kept = std::fs::read_to_string(saga::saga_path(&spec.log)).unwrap();
+    assert!(kept.ends_with(&whole), "{kept}");
+}

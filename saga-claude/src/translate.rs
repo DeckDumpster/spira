@@ -35,6 +35,8 @@ pub struct Translator {
     busy: Option<(Busy, bool, i64)>,
     request: Option<(String, Option<i64>)>,
     resets_at: Option<i64>,
+    /// A rejected `rate_limit_event` was read.
+    rejected: bool,
 }
 
 fn str_at<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
@@ -55,24 +57,6 @@ fn truthy(v: Option<&Value>) -> bool {
         Some(Value::Array(a)) => !a.is_empty(),
         Some(Value::Object(o)) => !o.is_empty(),
     }
-}
-
-/// `YYYY-MM-DDTHH:MM:SS[.mmm]Z` as milliseconds since the epoch.
-fn parse_ms(s: &str) -> Option<i64> {
-    let n = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
-    let (y, mo, d) = (n(0..4)?, n(5..7)?, n(8..10)?);
-    let (h, mi, se) = (n(11..13)?, n(14..16)?, n(17..19)?);
-    let ms = s
-        .get(20..23)
-        .and_then(|f| f.parse::<i64>().ok())
-        .unwrap_or(0);
-    let y = if mo <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y.rem_euclid(400);
-    let mp = if mo > 2 { mo - 3 } else { mo + 9 };
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
-    Some((days * 86_400 + h * 3600 + mi * 60 + se) * 1000 + ms)
 }
 
 fn kind_of(name: &str) -> Kind {
@@ -144,6 +128,26 @@ impl Translator {
         })]
     }
 
+    fn writes_saga(&mut self, first: &Value) -> bool {
+        *self
+            .writes_saga
+            .get_or_insert_with(|| str_at(first, "entry") == Some("session_opened"))
+    }
+
+    /// What one line of output adds to the saga file. From a tool that writes its own saga an
+    /// object is kept as it came, so that what cannot be read is refused by the reader naming it.
+    pub fn written(&mut self, line: &str, now: i64) -> String {
+        let text = line.trim();
+        if text.starts_with('{') {
+            let first = serde_json::from_str::<Value>(text).unwrap_or(Value::Null);
+            if self.writes_saga(&first) {
+                self.opened = true;
+                return format!("{text}\n");
+            }
+        }
+        self.line(line, now).iter().map(Entry::line).collect()
+    }
+
     fn entry(&self, body: Body) -> Entry {
         Entry::new(self.at, body)
     }
@@ -162,16 +166,7 @@ impl Translator {
             self.at = self.at.max(now);
             return self.busy(Busy::Model, true);
         };
-        let writes_saga = *self.writes_saga.get_or_insert_with(|| {
-            matches!(
-                Entry::parse(line),
-                Ok(Entry {
-                    body: Body::SessionOpened { .. },
-                    ..
-                })
-            )
-        });
-        if writes_saga {
+        if self.writes_saga(&e) {
             self.opened = true;
             self.at = self.at.max(now);
             return match Entry::parse(line) {
@@ -181,7 +176,7 @@ impl Translator {
         }
         let stamp = str_at(&e, "written_at")
             .or_else(|| str_at(&e, "timestamp"))
-            .and_then(parse_ms);
+            .and_then(saga::time::parse_ms);
         self.at = stamp.unwrap_or_else(|| self.at.max(now));
         match str_at(&e, "type") {
             Some("system") if str_at(&e, "subtype") == Some("init") => self.init(&e),
@@ -346,6 +341,7 @@ impl Translator {
         }
         let resets = info.and_then(|i| i.get("resetsAt")).and_then(Value::as_i64);
         self.resets_at = self.resets_at.max(resets);
+        self.rejected = true;
         self.after_header(Body::TurnEnded {
             outcome: Outcome::Refused,
             why: Why::AccountRefused {
@@ -372,7 +368,7 @@ impl Translator {
                 LIMIT_TEXT.iter().any(|t| d.contains(t))
             });
         let status = status.and_then(Value::as_i64);
-        let why = if limited || (api_refused && status == Some(429)) {
+        let why = if limited || (self.rejected && status == Some(429)) {
             Why::AccountRefused {
                 resets_at: Told::of(self.resets_at),
             }
@@ -472,6 +468,49 @@ mod recorded {
         ] {
             let written: String = translate(stream).iter().map(saga::Entry::line).collect();
             assert_eq!(written, saga, "{name}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod judged {
+    use super::*;
+    use spira_test_id::test_id;
+
+    fn whys(line: &str) -> Vec<Why> {
+        translate(line)
+            .into_iter()
+            .filter_map(|e| match e.body {
+                Body::TurnEnded { why, .. } => Some(why),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test_id(t6bhgb3)]
+    #[test]
+    fn a_429_that_names_no_limit_does_not_pause_the_account() {
+        let line =
+            r#"{"type":"result","subtype":"success","is_error":true,"api_error_status":429}"#;
+        assert_eq!(
+            whys(line),
+            [Why::ApiError {
+                status: Told::Full(429)
+            }]
+        );
+    }
+
+    #[test_id(tnpxwjz)]
+    #[test]
+    fn a_tools_own_saga_is_kept_as_it_wrote_it_for_the_readers_to_refuse() {
+        for first in [
+            saga::make::opened(),
+            saga::make::opened().replace("\"version\":1", "\"version\":2"),
+        ] {
+            let mut t = Translator::default();
+            let lines = [first.trim_end(), "{\"entry\":\"not one\"}"];
+            let written: String = lines.iter().map(|l| t.written(l, 7)).collect();
+            assert_eq!(written, format!("{}\n{}\n", lines[0], lines[1]));
         }
     }
 }

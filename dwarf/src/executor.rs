@@ -962,6 +962,9 @@ impl AdapterLauncher {
                 &format!("executor {} adapter could not be started", self.exec.name),
             );
         }
+        if let Err(e) = saga::drop_unterminated(&saga, before) {
+            eprintln!("dwarf: the saga's cut line could not be removed: {e}");
+        }
         let printed = std::fs::read(&saga).unwrap_or_default();
         let printed = printed.get(before as usize..).unwrap_or_default();
         if let Err(why) = saga::check_output(printed, "") {
