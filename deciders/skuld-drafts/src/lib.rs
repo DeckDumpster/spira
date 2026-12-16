@@ -529,7 +529,7 @@ fn line(r: &Req, now_ms: u64, cx: &Context<'_>) -> String {
     let head = format!("Skuld request {id} \"{title}\" P{n} —");
     if !r.held.is_empty() && matches!(r.check, Check::Clear) {
         let admit = r.operators("or the operator admits them: steward overrule");
-        return format!("{head} the source check allows its held reviews and amendments, and they are not applied: {}; apply them with spira-lc skuld-apply {id}{admit}", r.held.join(" "));
+        return format!("{head} the source check allows its held reviews and amendments, and they are not applied: {}; apply them with spira-lc skuld-apply {id}{admit}; {}", r.held.join(" "), decline_exit(id));
     }
     if cx.rostered == Some(true) {
         match &r.check {
@@ -644,7 +644,7 @@ fn filing(r: &Req, head: &str, cx: &Context<'_>) -> String {
         }
     }
     if stuck {
-        line.push_str(&format!("; decline one: bead.sh decline-draft --request {id} --title \"<title>\" --reason \"<why>\""));
+        line.push_str(&format!("; {}", decline_exit(id)));
     }
     line
 }
@@ -665,8 +665,8 @@ fn ready(r: &Req, head: &str, note: &str) -> String {
         .map(|item| format!("; apply the replacement of {item} while it is READY or REWORK: bead.sh amend {item} --replace --drafted-by {id}"))
         .collect();
     format!(
-        "{head} {} drafts, {} unfiled{note} — drafts: work read {id}{file}{apply}; decline one: bead.sh decline-draft --request {id} --title \"<title>\" --reason \"<why>\"",
-        r.drafts, r.unfiled
+        "{head} {} drafts, {} unfiled{note} — drafts: work read {id}{file}{apply}; {}",
+        r.drafts, r.unfiled, decline_exit(id)
     )
 }
 
@@ -852,10 +852,16 @@ fn holding(r: &Req) -> String {
         return String::new();
     }
     format!(
-        "; it holds {} unapplied until the source check allows them, and each follow-up among them waits{}",
+        "; it holds {} unapplied until the source check allows them, and each follow-up among them waits{}; {}",
         r.held.join(" "),
-        r.operators(": the operator admits them as they stand with steward overrule")
+        r.operators(": the operator admits them as they stand with steward overrule"),
+        decline_exit(&r.id)
     )
+}
+
+/// The Concierge's way to clear a draft, review or amendment that will not be filed or applied.
+fn decline_exit(id: &str) -> String {
+    format!("decline one: bead.sh decline-draft --request {id} --title \"<title>\" --reason \"<why>\"")
 }
 
 /// What a draft's `Depends:` line names, a `draft K` out of range or a token that is no id left
@@ -2224,6 +2230,24 @@ mod tests {
         assert!(held(&d).is_empty(), "a held request is read again though nothing moved for it");
     }
 
+    #[test_id(tr9bek8)]
+    #[test]
+    fn a_heading_with_no_blank_line_is_counted_unfiled_until_it_is_declined() {
+        let notes: [String; 2] = ["### Draft: A\n\nthe text\n".into(), "### Draft: B\nunreadable\n".into()];
+        let world = |metadata: Value| World::default().with("sp-r", "DONE", Ok(content(&["skuld"], &notes, metadata)));
+        let standing = world(serde_json::json!({}));
+        let d = look(&at(40), 60, &["sp-r"], &standing, NOW);
+        assert!(line_of(&d, "sp-r").contains("2 drafts, 2 unfiled"), "{}", line_of(&d, "sp-r"));
+        let carry = holding(&["sp-r"], &standing);
+        let settled = world(serde_json::json!({
+            draft_key(DraftMark::Filed, "A"): "sp-new",
+            draft_key(DraftMark::Declined, "B"): "no draft is read under it",
+        }));
+        let d = look(&carry, 70, &["sp-r"], &settled, NOW + 1);
+        assert!(held(&d).is_empty());
+        assert_eq!(published(&d)[0].clear, ["sp-r"]);
+    }
+
     #[test_id(tlonvbm)]
     #[test]
     fn a_request_that_is_held_is_read_again_whatever_moved_so_it_is_released_when_it_stops_being_done() {
@@ -2614,6 +2638,36 @@ mod tests {
         ];
         let after = rostered_world().with("sp-r", "DONE", Ok(shown(&applied)));
         assert!(held(&look(&at(40), 60, &["sp-r"], &after, NOW)).is_empty());
+    }
+
+    #[test_id(tlye2dr)]
+    #[test]
+    fn a_held_amendment_names_its_decline_and_the_declined_mark_clears_the_row() {
+        let notes: [String; 2] = ["### Draft: A\n\nthe text of A\n".into(), "### Amend sp-item: B\n\nevidence\n".into()];
+        let judged = judgeable(&read_texts(&notes), &serde_json::Map::new());
+        let verdict = |call| source_check::Record { call, judged: judged.clone(), ledger: serde_json::json!({"findings": ["wrong"]}) };
+        let world = |call, extra: Value| {
+            let record = verdict(call);
+            let mut metadata = serde_json::json!({
+                draft_key(DraftMark::Filed, "A"): "sp-new",
+                draft_key(DraftMark::Held, "B"): "sp-item",
+                record.key(): record.encode(),
+            });
+            metadata.as_object_mut().unwrap().extend(extra.as_object().cloned().unwrap_or_default());
+            let shown = content(&["skuld", "repo:spira"], &notes, metadata);
+            rostered_world().with("sp-r", "DONE", Ok(shown))
+        };
+        for call in [source_check::Call::Gaps(1), source_check::Call::Match] {
+            let d = look(&at(40), 60, &["sp-r"], &world(call, serde_json::json!({})), NOW);
+            assert_eq!(held(&d), ["sp-r"]);
+            let line = line_of(&d, "sp-r");
+            assert!(line.contains("bead.sh decline-draft --request sp-r --title \"<title>\" --reason \"<why>\""), "{line}");
+        }
+        let carry = holding(&["sp-r"], &world(source_check::Call::Gaps(1), serde_json::json!({})));
+        let declined = serde_json::json!({ draft_key(DraftMark::Declined, "B"): "the item no longer waits" });
+        let d = look(&carry, 70, &["sp-r"], &world(source_check::Call::Gaps(1), declined), NOW + 1);
+        assert!(held(&d).is_empty());
+        assert_eq!(published(&d)[0].clear, ["sp-r"]);
     }
 
     #[test_id(tmlklah)]

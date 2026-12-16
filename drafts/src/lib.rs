@@ -443,26 +443,34 @@ pub fn held_marks(metadata: &serde_json::Map<String, serde_json::Value>) -> Vec<
         .collect()
 }
 
-/// The reviews and amendments of a request not yet applied, by title: the id each waits on.
+/// Each title marked held and not yet applied, declined or not, with the id it waits on: what a
+/// decline can be repeated or withdrawn over.
+pub fn held_marked(
+    session: &Session,
+    metadata: &serde_json::Map<String, serde_json::Value>,
+) -> Vec<(String, String)> {
+    last_headed(session)
+        .into_iter()
+        .filter_map(|(h, _)| {
+            let id = metadata
+                .get(&draft_key(DraftMark::Held, &h.title))?
+                .as_str()
+                .filter(|v| !v.is_empty())?
+                .to_string();
+            Some((h.title, id))
+        })
+        .collect()
+}
+
+/// The reviews and amendments of a request not yet applied or declined, by title: the id each
+/// waits on.
 pub fn held(
     session: &Session,
     metadata: &serde_json::Map<String, serde_json::Value>,
 ) -> Vec<(String, String)> {
-    let read = |kind, title: &str| {
-        metadata
-            .get(&draft_key(kind, title))
-            .and_then(|v| v.as_str())
-            .filter(|v| !v.is_empty())
-            .map(str::to_string)
-    };
-    last_headed(session)
+    held_marked(session, metadata)
         .into_iter()
-        .filter_map(|(h, _)| {
-            let id = read(DraftMark::Held, &h.title)?;
-            read(DraftMark::Declined, &h.title)
-                .is_none()
-                .then_some((h.title, id))
-        })
+        .filter(|(title, _)| declined_reason(metadata, title).is_none())
         .collect()
 }
 
