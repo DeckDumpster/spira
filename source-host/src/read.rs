@@ -32,21 +32,54 @@ pub struct Listing {
     pub files: BTreeMap<String, String>,
 }
 
+/// How a client command's run ended without an answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Failed {
+    /// Ended at its call bound: the client is slow, not broken.
+    Cut { ms: u64 },
+    /// Never ended on its own, so a reading gave up on it.
+    GivenUp { secs: u64 },
+    /// It failed of itself, or could not be run.
+    Said(String),
+}
+
+impl Failed {
+    /// What an unanswered reading adds of the run before it.
+    fn before(&self) -> String {
+        match self {
+            Failed::Cut { ms } => format!("; the last one was cut off after {ms} ms"),
+            Failed::GivenUp { secs } => format!("; the earlier run was ended after {secs} s"),
+            Failed::Said(why) => format!("; the last one failed: {why}"),
+        }
+    }
+}
+
+/// Why a reading has no value: a client cut off at its bound is answered, any other way is not.
+#[derive(Debug)]
+enum Why {
+    Slow(String),
+    Unanswered(String),
+}
+
+fn cut_off(command: &str, ms: u64) -> Why {
+    Why::Slow(format!("{command} was cut off after {ms} ms"))
+}
+
 /// One client command run off the reply path: every reading that asks for it waits on the same run.
 #[derive(Default)]
 pub struct Later {
-    said: Mutex<Option<Result<String, String>>>,
+    said: Mutex<Option<Result<String, Failed>>>,
     came: Condvar,
 }
 
 impl Later {
-    pub fn say(&self, answer: Result<String, String>) {
+    pub fn say(&self, answer: Result<String, Failed>) {
         *self.said.lock().unwrap_or_else(|p| p.into_inner()) = Some(answer);
         self.came.notify_all();
     }
 
     /// How the run ended, if it has or does within `wait`.
-    fn within(&self, wait: Duration) -> Option<Result<String, String>> {
+    fn within(&self, wait: Duration) -> Option<Result<String, Failed>> {
         let said = self.said.lock().unwrap_or_else(|p| p.into_inner());
         self.came
             .wait_timeout_while(said, wait, |said| said.is_none())
@@ -56,17 +89,107 @@ impl Later {
     }
 }
 
-/// A count of dangling images still running, under the storage stamp it was asked at.
+/// The most runs of one command that were given up on and have still not ended.
+const LEFT_MAX: usize = 2;
+
 #[derive(Clone)]
-struct Counting {
-    key: Option<String>,
+struct Run {
     since_ms: u64,
-    run: Arc<Later>,
+    later: Arc<Later>,
 }
+
+/// One command's runs: the one readings wait on, with what it was asked under, and those given up
+/// on that have not ended.
+struct Asking<K> {
+    running: Option<(K, Run)>,
+    left: Vec<Run>,
+}
+
+impl<K> Default for Asking<K> {
+    fn default() -> Self {
+        Asking {
+            running: None,
+            left: vec![],
+        }
+    }
+}
+
+impl<K: Clone> Asking<K> {
+    fn start(&mut self, host: &dyn Host, client: &Client, rest: &[&str], key: K) {
+        let since_ms = host.clock().now_ms();
+        let later = start(host, client, rest);
+        self.running = Some((key, Run { since_ms, later }));
+    }
+
+    /// The run that has ended since it was last looked at.
+    fn ended(&mut self) -> Option<(K, Result<String, Failed>)> {
+        let (key, run) = self.running.as_ref()?;
+        let ended = (key.clone(), run.later.within(Duration::ZERO)?);
+        self.running = None;
+        Some(ended)
+    }
+
+    /// Forgets `run`, whose answer has been taken.
+    fn took(&mut self, run: &Run) {
+        if self
+            .running
+            .as_ref()
+            .is_some_and(|(_, r)| Arc::ptr_eq(&r.later, &run.later))
+        {
+            self.running = None;
+        }
+    }
+
+    /// Gives up on a run older than `bound_ms` that has not ended, and says so.
+    fn give_up(&mut self, host: &dyn Host, command: &str, bound_ms: u64) -> Option<Failed> {
+        let (_, run) = self.running.as_ref()?;
+        let ran = host.clock().now_ms().saturating_sub(run.since_ms);
+        if ran <= bound_ms || run.later.within(Duration::ZERO).is_some() {
+            return None;
+        }
+        let secs = ran / 1000;
+        self.left.extend(self.running.take().map(|(_, run)| run));
+        host.say(format!(
+            "{}: {command}: ended the run after {secs} s without an answer",
+            crate::NAME
+        ));
+        Some(Failed::GivenUp { secs })
+    }
+
+    /// Why no further run may be started, if none may.
+    fn full(&mut self, now_ms: u64) -> Option<String> {
+        self.left
+            .retain(|r| r.later.within(Duration::ZERO).is_none());
+        (self.left.len() >= LEFT_MAX).then(|| {
+            let ages: Vec<String> = self
+                .left
+                .iter()
+                .map(|r| format!("{} s", now_ms.saturating_sub(r.since_ms) / 1000))
+                .collect();
+            format!(
+                "; {} ended runs are still there, running for {}, and no other is started",
+                ages.len(),
+                ages.join(" and ")
+            )
+        })
+    }
+}
+
+/// The bound of one client call.
+fn call_bound() -> Duration {
+    Duration::from_secs(
+        spira_config::bounded::CALL_TIMEOUT_SECS
+            .parse()
+            .expect("the call deadline is whole seconds"),
+    )
+}
+
+/// `info` is tried twice, each try under the call bound.
+const INFO_TRIES: u32 = 2;
 
 /// How a count ended: the number, with the storage stamp it was counted under (none where the
 /// backend has no stamp), or why there is none.
-type Counted = Result<(Option<String>, u64), String>;
+type Counted = Result<(Option<String>, u64), Failed>;
 
 /// What the program has kept between messages: the backend's storage root and the `info` asking
 /// for it, how the last dangling count ended and the count now running; the cockpit identity last
@@ -76,10 +199,10 @@ pub struct Memo {
     /// The backend the root and counts below were asked of.
     backend: Option<Backend>,
     graph_root: Option<String>,
-    root_asked: Option<Arc<Later>>,
-    root_failed: Option<String>,
+    root: Asking<()>,
+    root_failed: Option<Failed>,
     last_count: Option<Counted>,
-    counting: Option<Counting>,
+    count: Asking<Option<String>>,
     cockpit_whole: Option<String>,
 }
 
@@ -296,9 +419,12 @@ pub fn disk(host: &dyn Host, ask: &DiskAsk) -> DiskSeen {
     paths.extend(Some(store.clone()).filter(|s| !s.is_empty()));
     let mut backend_refused = None;
     let until = Instant::now() + host.client_wait();
-    match client(host).and_then(|c| graph_root(host, &c, until)) {
+    let root = client(host)
+        .map_err(Why::Unanswered)
+        .and_then(|c| graph_root(host, &c, until));
+    match root {
         Ok(root) => paths.extend(root),
-        Err(e) => backend_refused = Some(e),
+        Err(Why::Slow(why) | Why::Unanswered(why)) => backend_refused = Some(why),
     }
     let mut out: Vec<PathSeen> = vec![];
     for path in paths {
@@ -329,9 +455,9 @@ fn left(until: Instant) -> Duration {
     until.saturating_duration_since(Instant::now())
 }
 
-fn named(answer: Result<String, String>) -> Result<String, String> {
+fn named(answer: Result<String, Failed>) -> Result<String, Failed> {
     answer.and_then(|out| match out.trim() {
-        "" => Err("it named no root".to_string()),
+        "" => Err(Failed::Said("it named no root".to_string())),
         root => Ok(root.to_string()),
     })
 }
@@ -339,7 +465,7 @@ fn named(answer: Result<String, String>) -> Result<String, String> {
 /// The backend's storage root, none when its client is not installed, and why not when `info`
 /// failed or has yet to answer by `until`: neither of those is an absent backend. A named root is
 /// kept for good, being configuration, and a failed `info` is asked again by the next reading.
-fn graph_root(host: &dyn Host, client: &Client, until: Instant) -> Result<Option<String>, String> {
+fn graph_root(host: &dyn Host, client: &Client, until: Instant) -> Result<Option<String>, Why> {
     let info = format!("{} info", client.backend.name());
     let run = {
         let mut m = memo(host);
@@ -354,9 +480,7 @@ fn graph_root(host: &dyn Host, client: &Client, until: Instant) -> Result<Option
             return Ok(Some(root.clone()));
         }
         // A run that ended with nobody waiting: a root is taken, a failure is stale.
-        let ended = m.root_asked.as_ref().and_then(|l| l.within(Duration::ZERO));
-        if let Some(answer) = ended {
-            m.root_asked = None;
+        if let Some(((), answer)) = m.root.ended() {
             match named(answer) {
                 Ok(root) => {
                     m.graph_root = Some(root.clone());
@@ -365,28 +489,38 @@ fn graph_root(host: &dyn Host, client: &Client, until: Instant) -> Result<Option
                 Err(why) => m.root_failed = Some(why),
             }
         }
-        match &m.root_asked {
-            Some(run) => run.clone(),
-            None => {
-                if !host.installed(&client.program) {
-                    return Ok(None);
-                }
-                let run = start(host, client, &client.root_args());
-                m.root_asked = Some(run.clone());
-                run
-            }
+        let bound = call_bound() * INFO_TRIES;
+        if let Some(given_up) = m.root.give_up(host, &info, bound.as_millis() as u64) {
+            m.root_failed = Some(given_up);
         }
+        if m.root.running.is_none() {
+            if !host.installed(&client.program) {
+                return Ok(None);
+            }
+            if let Some(left) = m.root.full(host.clock().now_ms()) {
+                return Err(Why::Unanswered(format!(
+                    "{info} has not answered yet{left}"
+                )));
+            }
+            m.root.start(host, client, &client.root_args(), ());
+        }
+        let Some((_, run)) = &m.root.running else {
+            unreachable!("a run was just started if none was there")
+        };
+        run.clone()
     };
-    let answer = run.within(left(until));
+    let answer = run.later.within(left(until));
     let mut m = memo(host);
     let Some(answer) = answer else {
-        let last = m.root_failed.as_ref();
-        let last = last.map_or_else(String::new, |why| format!("; the last one failed: {why}"));
-        return Err(format!("{info} has not answered yet{last}"));
+        return Err(match &m.root_failed {
+            Some(Failed::Cut { ms }) => cut_off(&info, *ms),
+            last => Why::Unanswered(format!(
+                "{info} has not answered yet{}",
+                last.as_ref().map_or_else(String::new, Failed::before)
+            )),
+        });
     };
-    if m.root_asked.as_ref().is_some_and(|l| Arc::ptr_eq(l, &run)) {
-        m.root_asked = None;
-    }
+    m.root.took(&run);
     match named(answer) {
         Ok(root) => {
             m.graph_root = Some(root.clone());
@@ -394,75 +528,90 @@ fn graph_root(host: &dyn Host, client: &Client, until: Instant) -> Result<Option
         }
         Err(why) => {
             m.root_failed = Some(why.clone());
-            Err(format!("{info} failed: {why}"))
+            Err(match why {
+                Failed::Cut { ms } => cut_off(&info, ms),
+                Failed::Said(why) => Why::Unanswered(format!("{info} failed: {why}")),
+                given_up => Why::Unanswered(format!("{info} failed{}", given_up.before())),
+            })
         }
     }
 }
 
-fn counted(answer: Result<String, String>, key: Option<String>) -> Counted {
+const COUNT: [&str; 4] = ["images", "--quiet", "--filter", "dangling=true"];
+
+/// A first reading that gave up on `info` asks for the count beside it, so the next one has both
+/// without waiting for either in turn. The root, and so the stamp, is not known yet.
+fn count_beside_info(host: &dyn Host, client: &Client) {
+    let mut m = memo(host);
+    if m.root.running.is_some() && m.count.running.is_none() && m.last_count.is_none() {
+        m.count.start(host, client, &COUNT, None);
+    }
+}
+
+fn counted(answer: Result<String, Failed>, key: Option<String>) -> Counted {
     let n = answer?.lines().filter(|l| !l.trim().is_empty()).count();
     Ok((key, n as u64))
 }
 
 /// The dangling images, or why the client could not list them. A count still running at `until`
 /// is answered with the last one, and is an error when there is none or the last run failed: it
-/// says how long this run has been going and why that one failed.
+/// says how long this run has been going and why that one failed. A run cut off at its bound is
+/// said to be slow instead, and one past its bound that never ended is given up on.
 fn dangling(
     host: &dyn Host,
     client: &Client,
     key: Option<String>,
     until: Instant,
-) -> Result<u64, String> {
-    let Counting { key, since_ms, run } = {
+) -> Result<u64, Why> {
+    let images = format!("{} images", client.backend.name());
+    let (key, run) = {
         let mut m = memo(host);
-        let ended = m
-            .counting
-            .as_ref()
-            .and_then(|c| Some((c.key.clone(), c.run.within(Duration::ZERO)?)));
-        if let Some((k, answer)) = ended {
-            m.counting = None;
+        if let Some((k, answer)) = m.count.ended() {
             m.last_count = Some(counted(answer, k));
         }
         match &m.last_count {
             Some(Ok((k, n))) if key.is_some() && *k == key => return Ok(*n),
             _ => {}
         }
-        m.counting
-            .get_or_insert_with(|| {
-                let rest = ["images", "--quiet", "--filter", "dangling=true"];
-                Counting {
-                    key,
-                    since_ms: host.clock().now_ms(),
-                    run: start(host, client, &rest),
-                }
-            })
-            .clone()
+        let bound = call_bound().as_millis() as u64;
+        if let Some(given_up) = m.count.give_up(host, &images, bound) {
+            m.last_count = Some(Err(given_up));
+        }
+        if m.count.running.is_none() {
+            if let Some(left) = m.count.full(host.clock().now_ms()) {
+                return Err(Why::Unanswered(format!(
+                    "{images} has not answered yet{left}"
+                )));
+            }
+            m.count.start(host, client, &COUNT, key);
+        }
+        let Some(running) = &m.count.running else {
+            unreachable!("a run was just started if none was there")
+        };
+        running.clone()
     };
-    let answer = run.within(left(until));
+    let answer = run.later.within(left(until));
     let mut m = memo(host);
     let Some(answer) = answer else {
-        let failed = match &m.last_count {
+        let last = match &m.last_count {
             Some(Ok((_, n))) => return Ok(*n),
-            Some(Err(why)) => format!("; the last one failed: {why}"),
+            Some(Err(Failed::Cut { ms })) => return Err(cut_off(&images, *ms)),
+            Some(Err(why)) => why.before(),
             None => String::new(),
         };
-        let ran = host.clock().now_ms().saturating_sub(since_ms) / 1000;
-        return Err(format!(
-            "{} images has not answered yet, running for {ran} s{failed}",
-            client.backend.name()
-        ));
+        let ran = host.clock().now_ms().saturating_sub(run.since_ms) / 1000;
+        return Err(Why::Unanswered(format!(
+            "{images} has not answered yet, running for {ran} s{last}"
+        )));
     };
-    if m.counting
-        .as_ref()
-        .is_some_and(|c| Arc::ptr_eq(&c.run, &run))
-    {
-        m.counting = None;
-    }
+    m.count.took(&run);
     let ended = counted(answer, key);
     m.last_count = Some(ended.clone());
-    ended
-        .map(|(_, n)| n)
-        .map_err(|why| format!("{} images failed: {why}", client.backend.name()))
+    ended.map(|(_, n)| n).map_err(|why| match why {
+        Failed::Cut { ms } => cut_off(&images, ms),
+        Failed::Said(why) => Why::Unanswered(format!("{images} failed: {why}")),
+        given_up => Why::Unanswered(format!("{images} failed{}", given_up.before())),
+    })
 }
 
 fn images_stamp(graph_root: &str) -> Option<String> {
@@ -502,32 +651,43 @@ pub fn images(host: &dyn Host) -> Result<ImagesSeen, String> {
     let client = client(host)?;
     let backend = Some(client.backend.name().to_string());
     let until = Instant::now() + host.client_wait();
+    let unread = |slow| {
+        Ok(ImagesSeen {
+            held: held.clone(),
+            backend: backend.clone(),
+            slow,
+            ..ImagesSeen::default()
+        })
+    };
     let root = match graph_root(host, &client, until) {
         Ok(Some(root)) => root,
-        // A held world is judged by no row, so it is said rather than the failure.
-        Err(why) if held.is_none() => return Err(why),
-        _ => {
-            return Ok(ImagesSeen {
-                held,
-                backend,
-                ..ImagesSeen::default()
-            })
+        Ok(None) => return unread(None),
+        Err(why) => {
+            count_beside_info(host, &client);
+            // A held world is judged by no row, so it is said rather than the failure.
+            return match why {
+                _ if held.is_some() => unread(None),
+                Why::Slow(slow) => unread(Some(slow)),
+                Why::Unanswered(why) => Err(why),
+            };
         }
     };
     let stamped = matches!(client.backend, Backend::Podman);
     let key = stamped
         .then(|| storage_stamp(&root).map(|s| format!("{root}:{s}")))
         .flatten();
-    let dangling = match dangling(host, &client, key, until) {
-        Ok(n) => Some(n),
-        Err(why) if held.is_none() => return Err(why),
-        Err(_) => None,
+    let (dangling, slow) = match dangling(host, &client, key, until) {
+        Ok(n) => (Some(n), None),
+        Err(_) if held.is_some() => (None, None),
+        Err(Why::Slow(slow)) => (None, Some(slow)),
+        Err(Why::Unanswered(why)) => return Err(why),
     };
     Ok(ImagesSeen {
         held,
         root: Some(root),
         dangling,
         backend,
+        slow,
     })
 }
 
@@ -782,14 +942,32 @@ impl Host for Real {
         let program = program.to_string();
         let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
         // Only `info` is asked again: a cold one can outlast its bound and finds the cache warm.
-        let again = args.iter().any(|a| a == "info");
+        let tries = if args.iter().any(|a| a == "info") {
+            INFO_TRIES
+        } else {
+            1
+        };
         std::thread::spawn(move || {
             let began = Instant::now();
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            let run = || reconciler::run_cmd_stdout_without(&program, &args, scrub);
-            said.say(run().or_else(|e| if again { run() } else { Err(e) }));
+            let run = || crate::client_run::run(&program, &args, scrub, call_bound());
+            let mut answer = run();
+            for _ in 1..tries {
+                answer = answer.or_else(|_| run());
+            }
+            let took = began.elapsed();
             let what = format!("{program} {}", args.join(" "));
-            if let Some(slow) = crate::slow(&what, began.elapsed(), crate::SLOW) {
+            let answer = answer.map_err(|why| match why {
+                Failed::Cut { .. } => {
+                    let ms = took.as_millis() as u64;
+                    // loop-safe: no event loop here
+                    eprintln!("{}: {what} was cut off after {ms} ms", crate::NAME);
+                    Failed::Cut { ms }
+                }
+                other => other,
+            });
+            said.say(answer);
+            if let Some(slow) = crate::slow(&what, took, crate::SLOW) {
                 eprintln!("{slow}"); // loop-safe: no event loop here
             }
         });
@@ -1154,17 +1332,106 @@ mod tests {
         assert!(why.contains("the last one failed: exit 1"), "{why}");
     }
 
-    #[test_id(tf2k7fr)]
+    fn docker_counting_one() -> Fake {
+        let mut host = Fake::declaring("docker", "unix:///run/docker.sock");
+        host.docker_out.insert("info".into(), "droot".into());
+        host.docker_out.insert("images".into(), "a\n".into());
+        host
+    }
+
+    #[test_id(tpxdytu)]
     #[test]
-    fn a_count_that_never_returns_is_said_with_how_long_it_has_run() {
+    fn a_count_past_its_bound_is_ended_and_asked_again() {
         let mut host = Fake::declaring("podman", "");
         host.podman_out.insert("info".into(), "graph".into());
         host.images_hang = true;
         assert!(images(&host).is_err());
-        host.clock.advance(300_000);
+        host.clock.advance(7_000);
         let why = images(&host).unwrap_err();
-        assert!(why.contains("running for 300 s"), "{why}");
-        assert_eq!(host.podman_asked("images"), 1);
+        assert_eq!(host.podman_asked("images"), 2);
+        assert!(why.contains("podman images has not answered yet"), "{why}");
+        assert!(why.contains("the earlier run was ended after 7 s"), "{why}");
+        images(&host).unwrap_err();
+        let ended: Vec<_> = host
+            .with("say ")
+            .into_iter()
+            .filter(|l| l.contains("ended the run"))
+            .collect();
+        assert_eq!(
+            ended,
+            ["source-host: podman images: ended the run after 7 s without an answer"]
+        );
+    }
+
+    #[test_id(tw0mdhx)]
+    #[test]
+    fn an_info_is_given_up_on_only_past_the_bound_of_its_two_tries() {
+        let mut host = Fake::declaring("podman", "");
+        host.info_hangs = true;
+        assert!(images(&host).is_err());
+        host.clock.advance(6_000);
+        assert!(images(&host).is_err());
+        assert_eq!(host.podman_asked("info"), 1);
+        host.clock.advance(4_001);
+        let why = images(&host).unwrap_err();
+        assert_eq!(host.podman_asked("info"), 2);
+        assert!(why.contains("podman info has not answered yet"), "{why}");
+        assert!(
+            why.contains("the earlier run was ended after 10 s"),
+            "{why}"
+        );
+    }
+
+    #[test_id(tqmm3sv)]
+    #[test]
+    fn a_recount_past_its_bound_is_not_hidden_by_the_count_before_it() {
+        let mut host = docker_counting_one();
+        assert_eq!(images(&host).unwrap().dangling, Some(1));
+        host.images_hang = true;
+        assert_eq!(images(&host).unwrap().dangling, Some(1));
+        host.clock.advance(5_001);
+        let why = images(&host).unwrap_err();
+        assert!(why.contains("the earlier run was ended after 5 s"), "{why}");
+    }
+
+    #[test_id(tal1gli)]
+    #[test]
+    fn the_answer_of_a_run_given_up_on_is_not_used() {
+        let mut host = docker_counting_one();
+        host.images_hang = true;
+        assert!(images(&host).is_err());
+        host.clock.advance(5_001);
+        assert!(images(&host).is_err());
+        let fresh = host.images_waiting.lock().unwrap().pop().unwrap();
+        host.finish_images(Some("a\nb\nc\n"));
+        assert!(
+            images(&host).is_err(),
+            "the fresh run is still the one waited on"
+        );
+        fresh.say(Ok("a\n".into()));
+        host.images_hang = false;
+        assert_eq!(images(&host).unwrap().dangling, Some(1));
+    }
+
+    #[test_id(td2i3es)]
+    #[test]
+    fn two_runs_that_never_end_are_the_most_left_behind() {
+        let mut host = docker_counting_one();
+        host.images_hang = true;
+        assert!(images(&host).is_err());
+        host.clock.advance(5_001);
+        assert!(images(&host).is_err());
+        host.clock.advance(5_001);
+        let why = images(&host).unwrap_err();
+        assert_eq!(host.docker_asked("images"), 2);
+        assert!(why.contains("docker images has not answered yet"), "{why}");
+        assert!(
+            why.contains("2 ended runs are still there, running for 10 s and 5 s"),
+            "{why}"
+        );
+        host.finish_images(None);
+        images(&host).unwrap_err();
+        assert_eq!(host.docker_asked("images"), 3);
     }
 
     #[test_id(tecnkjc)]

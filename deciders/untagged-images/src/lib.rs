@@ -34,6 +34,10 @@ fn judge(body: &str, max: u64) -> Result<Judged, String> {
         .map_err(|e| format!("{}: unreadable: {e}", wire::IMAGES_READ))?;
     let reading = match (&seen.held, &seen.root, seen.dangling) {
         (Some(_), _, _) => Reading::Unknown,
+        _ if seen.slow.is_some() => Reading::Slow {
+            who: "the container backend".into(),
+            why: seen.slow.clone().unwrap_or_default(),
+        },
         (None, None, _) => Reading::Gap(0.0),
         (None, Some(_), None) => Reading::Unreadable(format!(
             "{} could not list its dangling images",
@@ -93,6 +97,7 @@ mod tests {
             root: root.map(String::from),
             dangling,
             backend: Some("docker".into()),
+            slow: None,
         }
     }
 
@@ -181,6 +186,35 @@ mod tests {
         assert_eq!(raised(&d).len(), 1);
         assert!(raised(&d)[0].1.contains("unanswered past grace"));
         assert!(d.iter().all(|t| steps(&t.effects).is_empty()));
+    }
+
+    #[test_id(tz3rep7)]
+    #[test]
+    fn a_backend_slow_past_the_grace_is_raised_once_as_slow_with_its_time() {
+        for root in [Some("graph"), None] {
+            let slow = ImagesSeen {
+                slow: Some("docker images was cut off after 5003 ms".into()),
+                ..seen(root, None)
+            };
+            assert!(raised(&turns_until(GRACE_MS - BACKSTOP_MS, &slow)).is_empty());
+            let late = turns_until(GRACE_MS + 2 * BACKSTOP_MS, &slow);
+            assert_eq!(
+                raised(&late),
+                [(
+                    "reconciler:untagged-images".to_string(),
+                    "reconciler row untagged-images: the container backend is slow to answer past grace"
+                        .to_string()
+                )],
+                "{root:?}"
+            );
+            let bodies: Vec<_> = late
+                .iter()
+                .flat_map(|d| crate::row_hysteresis::fixture::calls(&d.effects))
+                .filter(|argv| argv[0] == "incidents")
+                .map(|argv| argv[2].clone())
+                .collect();
+            assert!(bodies[0].contains("cut off after 5003 ms"), "{bodies:?}");
+        }
     }
 
     #[test_id(trudhyc)]

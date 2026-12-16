@@ -6,6 +6,7 @@ extern crate spira_test_id;
 
 use std::fs;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use deciders::host_wire::{DiskSeen, ImagesSeen};
 use ports::Clock;
@@ -255,9 +256,9 @@ fn an_info_still_running_is_answered_as_unanswered_and_taken_once_it_ends() {
     assert!(why.contains("has not answered yet"), "{why}");
 
     fs::write(&gate, "go\n").unwrap();
-    let cap = std::time::Instant::now() + std::time::Duration::from_secs(30); // clock-safe: caps the wait for the info's answer
+    let cap = Instant::now() + Duration::from_secs(30); // clock-safe: caps the wait for the info's answer
     let mut r = ask(&host, "images.read", "");
-    while r.err.is_some() && std::time::Instant::now() < cap {
+    while r.err.is_some() && Instant::now() < cap {
         // clock-safe: the same cap
         std::thread::yield_now();
         r = ask(&host, "images.read", "");
@@ -594,4 +595,193 @@ fn an_image_that_cannot_be_kept_stops_the_image_prune_and_not_the_volume_prune()
     assert!(disk.resolves(&p) && disk.resolves(&u));
     assert!(!disk.called("image prune -f"), "{:?}", disk.calls());
     assert!(disk.called("volume prune -f"), "{:?}", disk.calls());
+}
+
+/// A `Real` host whose podman is `script`, run from the fixture's own directory with
+/// `@GRAPH@` replaced by the root it names.
+fn scripted(script: &str) -> (testkit::TempDir, testkit::EnvGuard, std::ffi::OsString) {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let dir = testkit::TempDir::new("source-host-scripted");
+    let at = |p: &str| dir.path().join(p);
+    for d in ["bin", "release/bin", "run", "graph"] {
+        fs::create_dir_all(at(d)).unwrap();
+    }
+    for tool in RELEASE_TOOLS {
+        testkit::write_exe(at("release/bin").join(tool), "#!/bin/sh\nexit 0\n");
+    }
+    testkit::write_exe(
+        at("bin/podman"),
+        &format!(
+            "#!/bin/sh\nPATH='{}'\ncd '{}'\n{}",
+            path.to_string_lossy(),
+            dir.path().display(),
+            script.replace("@GRAPH@", &at("graph").to_string_lossy()),
+        ),
+    );
+    let toml = spira_config::process::fixture_toml(
+        dir.path(),
+        &[
+            ("SPIRA_RUN", &at("run").to_string_lossy()),
+            ("SPIRA_CONTAINER_BACKEND", "podman"),
+            ("SPIRA_DOCKER_HOST", ENDPOINT),
+        ],
+    );
+    let env = testkit::env(&[
+        (spira_config::process::TOML_ENV, toml.to_str()),
+        (spira_config::RELEASE_ENV, at("release").to_str()),
+        ("PATH", at("bin").to_str()),
+    ]);
+    (dir, env, path)
+}
+
+/// Waits for `done`, for no longer than `cap`; whether it happened.
+fn awaited(cap: Duration, done: impl Fn() -> bool) -> bool {
+    let end = Instant::now() + cap; // clock-safe: caps the wait for a signal
+    while !done() {
+        if Instant::now() >= end {
+            // clock-safe: the same cap
+            return false;
+        }
+        std::thread::yield_now();
+    }
+    true
+}
+
+fn threads_and_pipes() -> (usize, usize) {
+    let threads = fs::read_dir("/proc/self/task").unwrap().count();
+    let pipes = fs::read_dir("/proc/self/fd")
+        .unwrap()
+        .flatten()
+        .filter_map(|f| fs::read_link(f.path()).ok())
+        .filter(|to| to.to_string_lossy().starts_with("pipe:"))
+        .count();
+    (threads, pipes)
+}
+
+fn gone(pid_file: &Path) -> bool {
+    let pid = fs::read_to_string(pid_file).unwrap();
+    fs::read_to_string(format!("/proc/{}/stat", pid.trim()))
+        .map_or(true, |stat| stat.contains(") Z "))
+}
+
+/// The first three counts are, in turn: one that exits leaving a detached process on its output,
+/// one that runs on with a child outside its group on its output, and one merely slow. The next
+/// two answer, and every later one is slow.
+const STUCK: &str = r#"case "$1" in
+info) echo '@GRAPH@' ;;
+images)
+    n=1
+    while ! mkdir "call$n" 2>/dev/null; do n=$((n + 1)); done
+    case $n in
+    1) setsid sleep 120 & echo $! > detached ;;
+    2) setsid sleep 120 & echo $! > child
+       echo $$ > client
+       : > ready
+       wait ;;
+    4|5) echo x ;;
+    *) exec sleep 120 ;;
+    esac ;;
+esac
+"#;
+
+#[test_id(t4w5w70)]
+#[test]
+fn a_stuck_count_is_ended_at_its_bound_and_a_slow_one_is_answered_as_slow() {
+    let (dir, _env, _) = scripted(STUCK);
+    let at = |p: &str| dir.path().join(p);
+    let before = threads_and_pipes();
+    let hosts = [Real::default(), Real::default(), Real::default()];
+    let began = Instant::now(); // clock-safe: the real bound is what is proved
+    std::thread::scope(|s| {
+        for (n, host) in hosts.iter().enumerate() {
+            let r = s.spawn(move || ask(host, "images.read", ""));
+            assert!(awaited(Duration::from_secs(30), || at(&format!(
+                "call{}",
+                n + 1
+            ))
+            .exists()));
+            drop(r);
+        }
+    });
+    assert!(awaited(Duration::from_secs(30), || at("ready").exists()));
+    let past = Duration::from_millis(5_500);
+    std::thread::sleep(past.saturating_sub(began.elapsed())); // clock-safe: waits out the call bound
+
+    for host in &hosts[..2] {
+        let seen: ImagesSeen = answered(&ask(host, "images.read", ""));
+        assert_eq!((seen.dangling, seen.slow), (Some(1), None));
+    }
+    assert!(
+        awaited(Duration::from_secs(30), || {
+            let now = threads_and_pipes();
+            now.0 <= before.0 && now.1 <= before.1
+        }),
+        "threads and pipes {:?}, before {before:?}",
+        threads_and_pipes()
+    );
+    assert!(awaited(Duration::from_secs(30), || gone(&at("client"))
+        && gone(&at("child"))));
+    let detached = fs::read_to_string(at("detached")).unwrap();
+    // SAFETY: the process this test's own script left behind.
+    unsafe { libc::kill(detached.trim().parse().unwrap(), libc::SIGKILL) };
+
+    let seen: ImagesSeen = answered(&ask(&hosts[2], "images.read", ""));
+    assert_eq!(seen.dangling, None);
+    let slow = seen.slow.expect("a reason");
+    let ms: u64 = slow
+        .strip_prefix("podman images was cut off after ")
+        .and_then(|s| s.strip_suffix(" ms"))
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| panic!("{slow}"));
+    assert!(ms >= 5_000, "{slow}");
+}
+
+/// `info` is held on `gate` the first time, and each count takes longer than a reading waits.
+const COLD: &str = r#"case "$1" in
+info) [ -e asked ] || { : > asked; read -r _ < gate; }
+      echo '@GRAPH@' ;;
+images) sleep 3; echo x; : > counted ;;
+esac
+"#;
+
+fn a_fresh_program_answers_by_its_second_read(disk_between: bool) {
+    let (dir, _env, _) = scripted(COLD);
+    let gate = dir.path().join("gate");
+    let c = std::ffi::CString::new(gate.to_str().unwrap()).unwrap();
+    // SAFETY: a NUL-terminated path inside this test's own directory.
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    let host = Real::default();
+
+    let why = ask(&host, "images.read", "").err.unwrap();
+    assert!(why.contains("podman info has not answered yet"), "{why}");
+    fs::write(&gate, "go\n").unwrap();
+    // A count asked for by now has ended; one asked for only by the next read cannot have.
+    awaited(Duration::from_secs(4), || {
+        dir.path().join("counted").exists()
+    });
+    if disk_between {
+        let disk: DiskSeen = answered(&ask(&host, "disk.read", r#"{"paths":[]}"#));
+        assert_eq!(disk.backend_refused, None);
+    }
+
+    let seen: ImagesSeen = answered(&ask(&host, "images.read", ""));
+    assert_eq!(
+        (seen.root, seen.dangling),
+        (
+            Some(dir.path().join("graph").to_string_lossy().into()),
+            Some(1)
+        )
+    );
+}
+
+#[test_id(tt9gf98)]
+#[test]
+fn a_fresh_program_has_the_root_and_the_count_by_its_second_read() {
+    a_fresh_program_answers_by_its_second_read(false);
+}
+
+#[test_id(tp779io)]
+#[test]
+fn a_root_taken_by_the_disk_read_still_leaves_the_count_for_the_next_read() {
+    a_fresh_program_answers_by_its_second_read(true);
 }

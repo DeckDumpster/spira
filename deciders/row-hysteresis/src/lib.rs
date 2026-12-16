@@ -93,6 +93,9 @@ pub enum Reading {
     Unknown,
     /// The facts were read and cannot be understood; handed on if it stays so past the grace.
     Unreadable(String),
+    /// What the row reads of answered that it is too slow to say; handed on if it stays so past
+    /// the grace.
+    Slow { who: String, why: String },
     /// The size of the gap, zero when there is none.
     Gap(f64),
 }
@@ -222,13 +225,15 @@ impl Keep {
     /// and says whether a step may be taken.
     pub fn look(&mut self, now: u64, reading: Reading, row: &Row, limits: &Limits) -> Looked {
         let mut out = Looked::default();
-        if let Reading::Unreadable(why) = &reading {
+        let standing = match &reading {
+            Reading::Unreadable(why) => Some(("its reading has gone unanswered".into(), why)),
+            Reading::Slow { who, why } => Some((format!("{who} is slow to answer"), why)),
+            Reading::Unknown | Reading::Gap(_) => None,
+        };
+        if let Some((what, why)) = standing {
             let (since, raised) = self.unreadable.get_or_insert((now, false));
             if !*raised && now.saturating_sub(*since) >= limits.grace_ms {
-                let title = format!(
-                    "reconciler row {}: its reading has gone unanswered past grace",
-                    row.name
-                );
+                let title = format!("reconciler row {}: {what} past grace", row.name);
                 let body = format!(
                     "row: {}\nunit: {}\nunreadable since: {}ms\nraised: {now}ms\nlast answer: {why}\n",
                     row.name, row.resource, since
