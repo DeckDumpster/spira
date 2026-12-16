@@ -205,7 +205,7 @@ mod tests {
     #[test]
     fn every_fact_a_decider_asks_for_names_a_part_the_program_takes() {
         use tower_readings::fact::*;
-        for fact in [FAILED_UNITS, DRAIN, COUNTERS, STRANDED, RELEASE, GATE, IDLE] {
+        for fact in [FAILED_UNITS, DRAIN, COUNTERS, RELEASE, GATE, IDLE] {
             assert!(Part::of_fact(fact).is_some(), "{fact}");
         }
         assert_eq!(Part::of_fact("alarm"), None);

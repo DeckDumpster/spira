@@ -7,10 +7,6 @@ pub struct Readings {
     pub snap_stale_s: i64,
     pub drain_mins: Option<i64>,
     pub drain_warn_mins: i64,
-    pub unsent_oldest_h: Option<i64>,
-    pub unsent_warn_h: i64,
-    pub closed_oldest_h: Option<i64>,
-    pub closed_warn_h: i64,
     pub gate_queued: Vec<i64>,
     pub gate_silence_window_s: i64,
     pub noverdict_mtimes: Vec<i64>,
@@ -54,14 +50,6 @@ pub fn named(r: &Readings) -> Vec<Due> {
             crossing(r.now, r.drain_mins, r.drain_warn_mins, 60),
         ),
         (
-            "unsent hours",
-            crossing(r.now, r.unsent_oldest_h, r.unsent_warn_h, 3600),
-        ),
-        (
-            "closed-stranded hours",
-            crossing(r.now, r.closed_oldest_h, r.closed_warn_h, 3600),
-        ),
-        (
             "gate queue silence window",
             leaves(r.now, &r.gate_queued, r.gate_silence_window_s),
         ),
@@ -95,10 +83,6 @@ mod tests {
             snap_stale_s: 60,
             drain_mins: None,
             drain_warn_mins: 10,
-            unsent_oldest_h: None,
-            unsent_warn_h: 4,
-            closed_oldest_h: None,
-            closed_warn_h: 6,
             gate_queued: vec![],
             gate_silence_window_s: 100,
             noverdict_mtimes: vec![],
@@ -121,12 +105,10 @@ mod tests {
     fn a_reading_below_its_limit_is_due_when_the_clock_alone_crosses_it() {
         let r = Readings {
             drain_mins: Some(4),
-            unsent_oldest_h: Some(3),
             ..idle(1000)
         };
         let dues = named(&r);
         assert_eq!(at(&dues, "drain minutes"), Some(1000 + 6 * 60));
-        assert_eq!(at(&dues, "unsent hours"), Some(1000 + 3600));
     }
 
     #[test_id(tthkqb5)]
@@ -134,7 +116,6 @@ mod tests {
     fn a_reading_already_at_its_limit_is_not_due() {
         let r = Readings {
             drain_mins: Some(10),
-            closed_oldest_h: Some(9),
             ..idle(1000)
         };
         assert!(named(&r).is_empty());

@@ -2,5 +2,5 @@ name = "drain"
 mode = "act"
 wakes = ["lifecycle/", "planning/", "readiness/"]
 reads = ["events/", "locks/lifecycle/"]
-effects = ["source-tower.sweep.drain", "source-tower.alarm", "source-tower.clear", "source-tower.drain-check"]
-keys = ["SPIRA_DB", "SPIRA_HOME_REPO"]
+effects = ["source-tower.sweep.drain", "source-tower.drain-check"]
+keys = []

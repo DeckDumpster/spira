@@ -39,8 +39,6 @@ pub struct Cfg {
     pub cgroup_root: String,
     /// The per-unit samples the last pass left in its caller's carry.
     pub cpu_throttle_prev: std::collections::BTreeMap<String, crate::cpu_throttle::Sample>,
-    pub unsent_warn_h: i64,
-    pub closed_stranded_warn_h: i64,
     pub drain_warn_mins: i64,
     pub idle_while_ready_n: usize,
     pub units: std::sync::Arc<dyn runtime::units::Units>,

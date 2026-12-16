@@ -17,7 +17,6 @@ pub enum Part {
     FailedUnits,
     Drain,
     Counters,
-    Stranded,
     Release,
     Gate,
     Idle,
@@ -30,7 +29,6 @@ impl Part {
             FAILED_UNITS => Part::FailedUnits,
             DRAIN => Part::Drain,
             COUNTERS => Part::Counters,
-            STRANDED => Part::Stranded,
             RELEASE => Part::Release,
             GATE => Part::Gate,
             IDLE => Part::Idle,
@@ -153,13 +151,10 @@ pub fn collect(
     let mut out = SweepData {
         now,
         limits: Limits {
-            unsent_warn_h: cfg.unsent_warn_h,
-            closed_stranded_warn_h: cfg.closed_stranded_warn_h,
             drain_warn_mins: cfg.drain_warn_mins,
             gate_silence_window_s: cfg.gate_silence_window_s,
             idle_while_ready_n: cfg.idle_while_ready_n,
             failed_units_warn_mins: cfg.failed_units_warn_mins,
-            spira_run: run.display().to_string(),
         },
         failed_units_warn_mins: cfg.failed_units_warn_mins,
         ask_label: cfg.ask_label.clone(),
@@ -220,7 +215,7 @@ pub fn collect(
     // COCKPIT SNAPSHOT -------------------------------------------------------------------
     let mut env = Env::new();
     let mut snap_age = None;
-    if takes(&[Part::Counters, Part::Stranded]) {
+    if takes(&[Part::Counters]) {
         let snapshot = spira_pub::cockpit::read(&cfg.broker_socket).ok();
         let (age, no_reply) =
             read_snapshot(&mut env, snapshot.as_deref(), &cfg.scheduler_socket, now);
@@ -248,11 +243,6 @@ pub fn collect(
             _ => "?".to_string(),
         };
     }
-    if takes(&[Part::Stranded]) {
-        out.in_delivery = lc::beads_in_on(&cfg.lc, "IN_DELIVERY")
-            .map(|rows| rows.into_iter().map(|b| b.id).collect());
-    }
-
     // LANDING FIELD ------------------------------------------------------------------
     if takes(&[]) {
         let (since_land_disp, last_land_id) = landing_field(&cfg.lc, now);
@@ -438,12 +428,6 @@ pub fn collect(
             _ => None,
         },
         drain_warn_mins: cfg.drain_warn_mins,
-        unsent_oldest_h: env.raw("SP_UNSENT_OLDEST_H").and_then(|v| v.parse().ok()),
-        unsent_warn_h: cfg.unsent_warn_h,
-        closed_oldest_h: env
-            .raw("SP_CLOSED_STRANDED_OLDEST_H")
-            .and_then(|v| v.parse().ok()),
-        closed_warn_h: cfg.closed_stranded_warn_h,
         gate_queued,
         gate_silence_window_s: cfg.gate_silence_window_s,
         noverdict_mtimes: if takes(&[]) && cfg.noverdict_window_s > 0 {

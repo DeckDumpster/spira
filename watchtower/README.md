@@ -62,7 +62,7 @@ Other detector keys: `SPIRA_PR_STALL_MINS` (`pr-stall`); `SPIRA_CZAR_LABEL` and
 `SPIRA_RELEASE_SKEW_DWARF_MAX_SECS` (`release-skew`); `SPIRA_DEPLOY_FAULT_RETRY_SECS` (`deploy-fault`);
 `SPIRA_SCCACHE_WEDGE_MINS` (`sccache-wedge`); `SPIRA_SLOW_QUERY_MS` and `SPIRA_SLOW_QUERY_LOG` (`slow-query`); `SPIRA_CONDITIONS_MAX_FILE` (the number
 of conditions raised per pass). The sweep's own limits include `SPIRA_DRAIN_WARN_MINS`,
-`SPIRA_UNSENT_WARN_H`, `SPIRA_CLOSED_STRANDED_WARN_H`, `SPIRA_FAILED_UNITS_WARN_MINS`,
+`SPIRA_FAILED_UNITS_WARN_MINS`,
 `SPIRA_IDLE_WHILE_READY_N`, `SPIRA_DISK_WARN_PCT` and `SPIRA_MEM_WARN_MB`.
 
 Topics: `host/pressure`, published when a pressure reading crosses its line. Alarm topics go through the
@@ -95,9 +95,8 @@ References all begin `incident:`, for example `incident:queue-throttle-stall`,
 
 `source-tower`'s `gather::collect` reads the fields of the one part a fact asks for, under a per-probe deadline, so one
 slow source cannot stall the reading; a field that could not be read reads as `?`, never as zero. One decider per escalation (`deciders/`) raises what
-`escalate` finds in it (a drain that has not finished, the oldest unsent outbound message, unadopted refs, a pending hotfix,
-batches stranded or open too long, closed beads stranded, a silent gate, a rune reporting idle while work is ready,
-and failed units). A nominal sweep raises nothing. A sweep that is
+`escalate` finds in it (a pending hotfix, batches open too long, a silent gate and failed units). The `drain` and
+`idle-while-ready` deciders only take their readings, which the Grafana rules read. A nominal sweep raises nothing. A sweep that is
 not halted clears the alarms whose condition `escalate::ended` positively reads as ended.
 
 ### Detectors

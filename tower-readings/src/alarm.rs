@@ -161,10 +161,6 @@ pub trait Rule: Send + Sync + 'static {
     const WATCHES: &'static [decider::Watch] = &WORLD;
     fn findings(d: &SweepData, who: &Who) -> Vec<Finding>;
     fn ended(d: &SweepData, reference: &str) -> bool;
-    /// What else it asks of the outside when the readings are in.
-    fn also(_d: &SweepData, _owner: &str, _now_ms: u64) -> Vec<Effect> {
-        vec![]
-    }
 }
 
 pub struct Escalates<R>(PhantomData<R>);
@@ -213,9 +209,8 @@ impl<R: Rule> Decider for Escalates<R> {
                 }
                 let mut carry = input.carried.clone();
                 let findings = R::findings(&d, &input.config.who());
-                let mut effects =
+                let effects =
                     raise_and_clear(&mut carry, R::NAME, &d, input.now_ms, &findings, R::ended);
-                effects.extend(R::also(&d, R::NAME, input.now_ms));
                 let next_wake_ms = next_wake_ms(&carry, &d, input.now_ms, &[]);
                 Decision {
                     effects,
@@ -231,7 +226,7 @@ impl<R: Rule> Decider for Escalates<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::{Drain, Halt};
+    use crate::data::Halt;
     use crate::escalate;
     use crate::testing::*;
 
@@ -239,34 +234,30 @@ mod tests {
 
     impl Rule for Idle {
         const NAME: &'static str = "idle";
-        const FACT: &'static str = crate::fact::DRAIN;
+        const FACT: &'static str = crate::fact::COUNTERS;
         const ASKS: &'static [Ask] = &[Ask::Published {
-            fact: crate::fact::DRAIN,
+            fact: crate::fact::COUNTERS,
         }];
 
         fn findings(d: &SweepData, who: &Who) -> Vec<Finding> {
-            escalate::drain(d, who)
+            escalate::batched_too_long(d, who)
         }
 
         fn ended(d: &SweepData, reference: &str) -> bool {
-            escalate::drain_ended(d, reference)
+            escalate::batched_too_long_ended(d, reference)
         }
     }
 
-    fn draining(mins: i64) -> SweepData {
-        SweepData {
-            drain: Drain::Draining {
-                since: "since".into(),
-                mins: Some(mins),
-            },
-            ..readings(NOW_MS)
-        }
+    fn counted(n: &str) -> SweepData {
+        let mut d = readings(NOW_MS);
+        d.env.set("SP_BATCHED_TOO_LONG", n);
+        d
     }
 
     fn wake_at(d: &SweepData, carried: &Carry, now_ms: u64) -> Decision<Carry> {
         turn(
             &Escalates::<Idle>::default(),
-            crate::fact::DRAIN,
+            crate::fact::COUNTERS,
             d,
             carried,
             now_ms,
@@ -276,11 +267,11 @@ mod tests {
     #[test_id(tvm1zff)]
     #[test]
     fn a_finding_is_raised_once_and_again_only_when_the_reminder_window_has_passed() {
-        let first = wake_at(&draining(20), &Carry::default(), NOW_MS);
+        let first = wake_at(&counted("1"), &Carry::default(), NOW_MS);
         assert_eq!(alarms(&first).len(), 1);
-        let soon = wake_at(&draining(20), &first.carry, NOW_MS + (REMIND_S - 1) * 1000);
+        let soon = wake_at(&counted("1"), &first.carry, NOW_MS + (REMIND_S - 1) * 1000);
         assert!(alarms(&soon).is_empty(), "{:?}", soon.effects);
-        let later = wake_at(&draining(20), &first.carry, NOW_MS + REMIND_S * 1000);
+        let later = wake_at(&counted("1"), &first.carry, NOW_MS + REMIND_S * 1000);
         assert_eq!(alarms(&later).len(), 1);
     }
 
@@ -288,13 +279,13 @@ mod tests {
     #[test]
     fn a_held_alarm_whose_reading_has_ended_is_cleared_and_forgotten_so_it_is_raised_at_once_if_it_returns(
     ) {
-        let first = wake_at(&draining(20), &Carry::default(), NOW_MS);
-        let mut over = readings(NOW_MS + 60_000);
-        over.held = vec![format!("incident:{}", escalate::DRAINING)];
+        let first = wake_at(&counted("1"), &Carry::default(), NOW_MS);
+        let mut over = counted("0");
+        over.held = vec![escalate::BATCHED_TOO_LONG.to_string()];
         let cleared = wake_at(&over, &first.carry, NOW_MS + 60_000);
         assert_eq!(clears(&cleared), over.held);
         assert!(cleared.carry.alarmed.is_empty());
-        let back = wake_at(&draining(20), &cleared.carry, NOW_MS + 120_000);
+        let back = wake_at(&counted("1"), &cleared.carry, NOW_MS + 120_000);
         assert_eq!(alarms(&back).len(), 1);
     }
 
@@ -309,9 +300,9 @@ mod tests {
     #[test_id(txwol4n)]
     #[test]
     fn a_halted_world_asks_for_nothing_and_carries_nothing_new() {
-        let mut d = draining(20);
+        let mut d = counted("1");
         d.halt = Some(Halt::default());
-        d.held = vec![format!("incident:{}", escalate::DRAINING)];
+        d.held = vec![escalate::BATCHED_TOO_LONG.to_string()];
         let carried = Carry {
             alarmed: [("old".to_string(), 1)].into(),
         };
@@ -338,14 +329,14 @@ mod tests {
     #[test]
     fn the_decider_wakes_when_a_reading_crosses_with_no_write_or_an_alarm_window_ends_whichever_is_first(
     ) {
-        let mut d = draining(5);
+        let mut d = counted("0");
         d.due_at = vec![crate::Due {
             at: (NOW_MS / 1000) as i64 + 600,
             reading: "drain minutes".into(),
         }];
         let got = wake_at(&d, &Carry::default(), NOW_MS);
         assert_eq!(got.next_wake_ms, Some(NOW_MS + 600_000));
-        let raised = wake_at(&draining(20), &Carry::default(), NOW_MS);
+        let raised = wake_at(&counted("1"), &Carry::default(), NOW_MS);
         assert_eq!(raised.next_wake_ms, Some(NOW_MS + REMIND_S * 1000));
         let quiet = wake_at(&readings(NOW_MS), &Carry::default(), NOW_MS);
         assert_eq!(quiet.next_wake_ms, None);

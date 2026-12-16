@@ -118,8 +118,6 @@ pub fn sweep_cfg() -> Result<sweep::Cfg, String> {
         cpu_throttle_prev: Default::default(),
         cgroup_root: getenv("SPIRA_CGROUP_ROOT")
             .unwrap_or_else(|| system_paths::SYS_FS_CGROUP.to_string()),
-        unsent_warn_h: getenv_i64("SPIRA_UNSENT_WARN_H", 24),
-        closed_stranded_warn_h: getenv_i64("SPIRA_CLOSED_STRANDED_WARN_H", 48),
         drain_warn_mins: getenv_i64("SPIRA_DRAIN_WARN_MINS", 15),
         idle_while_ready_n: getenv_i64("SPIRA_IDLE_WHILE_READY_N", 5).max(0) as usize,
         units: runtime::units::host(getenv("SPIRA_SYSTEMCTL").as_deref()),
