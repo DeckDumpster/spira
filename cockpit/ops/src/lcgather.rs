@@ -2154,6 +2154,23 @@ mod tests {
         assert!(path.is_file(), "a document that is gone is written again");
     }
 
+    #[test_id(tbow9ih)]
+    #[test]
+    fn a_saga_of_another_version_or_with_a_broken_line_is_shown_refused_by_name() {
+        let dir = testkit::TempDir::new("lcgather-refused-saga");
+        let version = saga::make::opened().replace("\"version\":1", "\"version\":2");
+        for (name, text, line) in [
+            ("version.saga", version, 1),
+            ("broken.saga", saga::make::opened() + "{not an entry\n", 2),
+        ] {
+            let log = dir.path().join(name);
+            std::fs::write(&log, text).unwrap();
+            let tail = read_tail(&log, "=== spira attempt").unwrap();
+            let named = format!("refused saga {}:{line}:", log.display());
+            assert!(tail.lines[0].contains(&named), "{:?}", tail.lines);
+        }
+    }
+
     #[test_id(tab8p5s)]
     #[test]
     fn a_working_beads_growing_log_reaches_the_pane_without_rewriting_the_document() {

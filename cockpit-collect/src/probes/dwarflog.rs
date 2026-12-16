@@ -155,6 +155,23 @@ mod tests {
         assert_eq!(logs.bytes_read, built + said("two").len() as u64);
     }
 
+    #[test_id(ttbu6jy)]
+    #[test]
+    fn a_saga_of_another_version_or_with_a_broken_line_is_shown_refused_by_name() {
+        let dir = testkit::TempDir::new("dwarflog-refused");
+        let version = opened().replace("\"version\":1", "\"version\":2");
+        for (name, text, line) in [
+            ("version.saga", version, 1),
+            ("broken.saga", opened() + "{not an entry\n", 2),
+        ] {
+            let log = dir.join(name);
+            append(&log, &text);
+            let tail = followed(&mut DwarfLogs::default(), &log);
+            let named = format!("refused saga {}:{line}:", log.display());
+            assert!(tail.contains(&named), "{tail}");
+        }
+    }
+
     #[test_id(t1m91mh)]
     #[test]
     fn a_new_attempt_mark_starts_the_fold_again() {
