@@ -212,7 +212,7 @@ pub type StreamOf = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 enum Face {
     /// A backend that reads the world: drained on a wake that leaves something to
-    /// drain, or every `every` when it has none.
+    /// drain, or every `every` when it has no bus wake.
     Polled { every: Duration },
     /// The simulator's units: drained when the virtual clock reaches the next end.
     Scripted(Arc<ScriptedUnits>),
@@ -276,7 +276,7 @@ impl UnitRanSource {
     }
 
     /// The real face: a drain at start, then one per wake (or per `every` for a backend with
-    /// nothing to wait on), each submission awaited so a full channel holds the rest in the
+    /// no bus wake), each submission awaited so a full channel holds the rest in the
     /// socket and the backend's pending signals.
     async fn run_polled(self, every: Duration, tx: mpsc::Sender<Submit>) {
         let wake = match self.completions.wake() {
