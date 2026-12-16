@@ -30,7 +30,7 @@ Library modules other crates use:
 
 | Module | Contents |
 |---|---|
-| `logic` | The triage rules (`run`, `reopen_verdict`, `in_flight`, `author_has_access`, `actor_has_access`, `membership_hidden`), the GitHub readers (`fetch_open_issues`, `rate_limit_reset`, `accept_actor_of`, `reopen_event_of`, `closer_of`, `comments_since`) and the text builders (`work_body`, `reopen_body`, `untrusted_body`, `work_labels`, `render_digest`, `digest_subject`, `unverifiable_note`, `seen_again_note`, `promoted_reason`, `reopened_reason`). |
+| `logic` | The triage rules (`run`, `reopen_verdict`, `in_flight`, `author_has_access`, `actor_has_access`, `membership_hidden`), the GitHub readers (`fetch_open_issues`, `rate_limit_reset`, `accept_actor_of`, `reopen_event_of`, `closer_of`, `comments_since`, `epic_of`) and the text builders (`work_body`, `reopen_body`, `untrusted_body`, `work_labels`, `render_digest`, `digest_subject`, `unverifiable_note`, `seen_again_note`, `promoted_reason`, `reopened_reason`). |
 | `model` | `GhIssue`, parsers for issue pages, events and comments, `epoch`, `github_slug`. |
 | `ports` | One trait per external dependency: `Http`, `Bd`, `Lifecycle`, `Repo`, `Mail`, `Gh`, `Git`, `Closeouts`, `Stamp`, `Seen`. |
 | `real` | The production adapter for each port, plus `by_ref_on`, `parse_show`, `parse_pending`. |
@@ -108,6 +108,13 @@ A trusted issue becomes a work bead whose body is `work_body`: a request to draf
 the author, a SHA-256 of the issue text, and the text itself fenced as untrusted data. If an untrusted record
 for the same issue exists, it is closed through the lifecycle machine with a "Promoted" reason. New untrusted
 records of one repository are listed in one operator note (`render_digest`).
+
+When the issue has a GitHub sub-issue parent (its epic, `epic_of`), a work body also carries the epic's ref,
+author, digest and text in a fence of its own; a reopen reads it again. The text is carried only when its author
+passes the trust rule; otherwise the body names the epic and says it was left out. An epic that cannot be read
+defers the issue to the next pass; `intake.gh` retries it as a failed read and, once the retries are spent,
+keeps a condition naming the issue and the error. A trust probe with no usable answer is such a failure. The
+epic's links are not the issue's artifacts.
 
 A reopened issue whose reference already has beads is judged by `reopen_verdict`. While any bead is not in a
 terminal lifecycle state, the issue stays tracked by it. Once all are terminal, the issue's last `reopened`
@@ -198,6 +205,7 @@ reason's named evidence, or a fixed sentence. Bead bodies and notes are never se
 | API answers a JSON object, or non-JSON | `the API refused: <message>` or a fixed "not JSON" refusal, exit 1 | Fix the slug or wait for the API. |
 | More than 2000 open issues | `more than 2000 open issues — refusing to page further`, exit 1 | Fewer open issues. |
 | Rate limit | `deferred: ...` and exit 0; after 3 hours without success, exit 1 naming the last success and reset time | GitHub's reset. |
+| The epic above an issue cannot be read | `<ref> is deferred to the next pass: cannot read the epic above ...`; `backfill` exits 1 | The next pass. |
 | Store refuses a create | `WARNING: could not create work bead for <ref>: <why>`; the pass continues | The next pass retries. |
 | A filed work bead lacks the scope label | `ingest filed work that nothing will pick up`, listing the beads, exit 1 | Add the label. |
 | Lifecycle or events lookup fails for a reopen | `could not judge the reopen of <ref>`, exit 1 | The next pass. |

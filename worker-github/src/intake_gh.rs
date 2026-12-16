@@ -6,6 +6,7 @@ use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
 use deciders::intake_gh::*;
+use drafts::issue::epic::Epic;
 use gh_intake::logic as gh;
 use gh_intake::ports::ExistingIssues as Registered;
 use serde::{Deserialize, Serialize};
@@ -832,6 +833,11 @@ pub fn reopen_answers(
                 && !has_access
                 && !event.actor.is_empty()
                 && gh::membership_hidden(http, api, slug, &event.actor);
+            let epic = if has_access {
+                epic_above(http, api, slug, i.number)
+            } else {
+                Ok(None)
+            };
             let comments = if has_access {
                 gh::comments_since(http, api, slug, i.number, event.closed_at.unwrap_or(0))?
             } else {
@@ -846,6 +852,7 @@ pub fn reopen_answers(
                 has_access,
                 hidden,
                 comments,
+                epic,
             }))
         });
         match answer {
@@ -854,6 +861,17 @@ pub fn reopen_answers(
         }
     }
     Ok(out)
+}
+
+/// The epic above an issue about to become work; a failure is said here, and defers the issue.
+fn epic_above(
+    http: &dyn gh_intake::ports::Http,
+    api: &str,
+    slug: &str,
+    number: u64,
+) -> Result<Option<Epic>, String> {
+    gh::epic_of(http, api, slug, number)
+        .inspect_err(|e| eprintln!("{NAME}: {slug}#{number} is left for a later tick: {e}"))
 }
 
 /// Trust answers for the issues not seen before, and those recorded as untrusted and now
@@ -878,6 +896,7 @@ pub fn trust_answers(
                 actor: None,
                 has_access: true,
                 hidden: false,
+                epic: epic_above(http, api, slug, i.number),
             });
             continue;
         }
@@ -892,6 +911,11 @@ pub fn trust_answers(
                     actor: Some(actor),
                     has_access,
                     hidden,
+                    epic: if has_access {
+                        epic_above(http, api, slug, i.number)
+                    } else {
+                        Ok(None)
+                    },
                 });
                 if has_access {
                     continue;
@@ -913,7 +937,7 @@ fn file(
     lc_socket: &Path,
     input: &str,
     labels: impl Fn(&BTreeMap<String, String>, &Filing) -> (String, String),
-    body: impl Fn(&Filing) -> String,
+    body: impl Fn(&Filing) -> Result<String, String>,
 ) -> Result<String, String> {
     use gh_intake::real::Filed;
     let p: Pinned<Filing> = parse(input)?;
@@ -940,7 +964,9 @@ fn file(
         &p.act.ext_ref,
         &labels,
         &priority,
-        body(&p.act).as_bytes(),
+        body(&p.act)
+            .map_err(|why| not_created(&p.act.ext_ref, &why))?
+            .as_bytes(),
     ) {
         Ok(Filed::Id(_)) => Ok(format!("filed {}", p.act.ext_ref)),
         Ok(Filed::Refused(refused)) => {
@@ -951,7 +977,7 @@ fn file(
 }
 
 /// A work filing's body: a first filing's, or the request a reopened issue makes.
-fn work_body(f: &Filing) -> String {
+fn work_body(f: &Filing) -> Result<String, String> {
     match &f.reopen {
         Some(r) => gh::reopen_body(
             &f.ext_ref,
@@ -960,8 +986,9 @@ fn work_body(f: &Filing) -> String {
             &r.actor,
             &r.at_text,
             &r.comments,
+            f.epic.as_ref(),
         ),
-        None => gh::work_body(&f.ext_ref, &f.author, &f.text),
+        None => gh::work_body(&f.ext_ref, &f.author, &f.text, f.epic.as_ref()),
     }
 }
 
@@ -990,7 +1017,7 @@ pub fn run_file_untrusted(lc_socket: &Path, input: &str) -> Result<String, Strin
         lc_socket,
         input,
         |_, _| (gh::UNTRUSTED_LABEL.to_string(), "4".to_string()),
-        |f| gh::untrusted_body(&f.ext_ref, &f.author, &f.text),
+        |f| Ok(gh::untrusted_body(&f.ext_ref, &f.author, &f.text)),
     )
 }
 
@@ -1030,6 +1057,99 @@ mod tests {
             self.0.borrow_mut().push(url.to_string());
             Ok((200, b"[]".to_vec()))
         }
+    }
+
+    struct NoParent;
+
+    impl gh_intake::ports::Http for NoParent {
+        fn get(&self, url: &str, _: u64) -> Result<(u16, Vec<u8>), String> {
+            Ok((if url.ends_with("/parent") { 502 } else { 204 }, Vec::new()))
+        }
+    }
+
+    #[test_id(t8vk8sq)]
+    #[test]
+    fn a_trusted_issue_whose_epic_is_unread_is_answered_as_unread_not_as_no_epic() {
+        let mut issue = reopened(7);
+        issue.reopened = false;
+        issue.association = "OWNER".into();
+        let (accept, _) = trust_answers(
+            &NoParent,
+            "api",
+            "o/r",
+            std::slice::from_ref(&issue),
+            Some(&vec![]),
+            None,
+        );
+        assert!(
+            accept[0].epic.as_ref().is_err_and(|e| e.contains("502")),
+            "{accept:?}"
+        );
+    }
+
+    struct UnderEpic;
+
+    impl gh_intake::ports::Http for UnderEpic {
+        fn get(&self, url: &str, _: u64) -> Result<(u16, Vec<u8>), String> {
+            let said = if url.ends_with("/parent") {
+                r#"{"number":8,"body":"the design","user":{"login":"who"},"author_association":"OWNER","repository_url":"api/repos/o/r"}"#
+            } else if url.contains("/events") {
+                r#"[{"event":"reopened","created_at":"2026-01-02T03:04:05Z","actor":{"login":"maint"}}]"#
+            } else if url.contains("/comments") {
+                "[]"
+            } else {
+                return Ok((204, Vec::new()));
+            };
+            Ok((200, said.as_bytes().to_vec()))
+        }
+    }
+
+    #[test_id(tb5jxgo)]
+    #[test]
+    fn a_reopen_is_answered_with_the_epic_read_again() {
+        let settled = Settled {
+            slug: "o/r".into(),
+            number: 7,
+            last_write: 0,
+        };
+        let answered =
+            reopen_answers(&UnderEpic, "api", "o/r", &[reopened(7)], &[settled]).unwrap();
+        let epic = answered[0].epic.clone().unwrap().unwrap();
+        assert_eq!(epic.text.as_deref(), Some("the design"));
+    }
+
+    #[test_id(t4k3wuc)]
+    #[test]
+    fn a_work_filings_body_carries_the_epic_it_was_asked_with() {
+        let filing = Filing {
+            title: "t".into(),
+            ext_ref: "github:o/r#1".into(),
+            bead_repo: "r".into(),
+            author: "a".into(),
+            text: "b".into(),
+            reopen_of: vec![],
+            reopen: None,
+            epic: Some(Epic {
+                reference: "github:o/r#8".into(),
+                author: "who".into(),
+                text: Some("the design".into()),
+            }),
+        };
+        let again = Filing {
+            reopen: Some(ReopenNote {
+                actor: "maint".into(),
+                at_text: "then".into(),
+                comments: vec![],
+            }),
+            ..filing.clone()
+        };
+        assert!(work_body(&again).unwrap().contains("\nthe design\n"));
+        let body = work_body(&filing).unwrap();
+        assert!(
+            body.contains("\nEpic above the issue: github:o/r#8\n")
+                && body.contains("\nthe design\n"),
+            "{body}"
+        );
     }
 
     fn reopened(number: u64) -> gh_intake::model::GhIssue {

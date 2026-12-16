@@ -129,30 +129,13 @@ pub fn page_len(body: &[u8]) -> Result<usize, String> {
     }
 }
 
-/// Trust by GitHub's own access control (law-work-enters-only-from-the-operator):
-/// OWNER, MEMBER or COLLABORATOR is trusted outright.
-pub fn association_trusted(assoc: &str) -> bool {
-    matches!(assoc, "OWNER" | "MEMBER" | "COLLABORATOR")
-}
+pub use bead::issue::epic::{association_trusted, permission_grants_access};
 
 /// `spira:accept` as a whole label, not a substring — the bash matched
 /// `case " $gh_labels " in *" spira:accept "*)`, which is exact-token matching over a
 /// space-joined list; this is the same test over the parsed label vector.
 pub fn has_accept_label(labels: &[String]) -> bool {
     labels.iter().any(|l| l == "spira:accept")
-}
-
-/// `permission` field of the collaborators/permission endpoint: admin, maintain or write
-/// grants access; anything else, or a body that doesn't parse, does not
-/// (law-a-pattern-match-is-not-an-identity-check — the label alone is never enough).
-pub fn permission_grants_access(body: &[u8]) -> bool {
-    let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
-        return false;
-    };
-    matches!(
-        v.get("permission").and_then(|p| p.as_str()),
-        Some("admin") | Some("maintain") | Some("write")
-    )
 }
 
 /// The `actor.login` of the LAST `labeled` event applying `spira:accept`, from the issue's

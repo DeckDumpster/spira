@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use bead::claimdesc::{notify_live_dwarf, Notified};
+use bead::issue::epic;
 use bead::{
     epic_blocks_refusal, incident_blocks_refusal, is_blocks_type, non_work_labels,
     parse_blocks_targets, parse_created_id, parse_list_ids, parse_show_row, persona_line,
@@ -172,6 +173,8 @@ fn git(args: &[&str]) -> (i32, String) {
 #[cfg(test)]
 thread_local! {
     static TEST_ISSUE_BODY: std::cell::RefCell<Result<String, String>> = const { std::cell::RefCell::new(Err(String::new())) };
+    /// What GitHub answers for the parent of the issue; unset, it has none.
+    static TEST_PARENT: std::cell::RefCell<Option<Result<(u16, String), String>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// The issue `reference` (`github:<owner>/<repo>#<n>`) holds on GitHub now, body only.
@@ -187,22 +190,71 @@ fn read_issue_body(reference: &str) -> Result<String, String> {
             .strip_prefix("github:")
             .and_then(|r| r.split_once('#'))
             .ok_or_else(|| format!("{reference}: not a GitHub reference"))?;
-        let gh = spira_config::process::cfg("SPIRA_GH")
-            .ok()
-            .filter(|g| !g.is_empty())
-            .unwrap_or_else(|| "gh".into());
-        let secs = spira_config::process::cfg("SPIRA_GH_TIMEOUT")
-            .ok()
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| "30".into());
-        let out = spira_config::bounded::bounded_for(gh, &secs)
-            .args([
-                "issue", "view", n, "--repo", slug, "--json", "body", "-q", ".body",
-            ])
-            .stdin(std::process::Stdio::null())
-            .output()
-            .map_err(|e| format!("cannot run gh: {e}"))?;
+        let (out, secs) = run_gh(&[
+            "issue", "view", n, "--repo", slug, "--json", "body", "-q", ".body",
+        ])?;
         issue_body_of(out.status.code(), &out.stdout, &out.stderr, &secs)
+    }
+}
+
+#[cfg(not(test))]
+fn run_gh(args: &[&str]) -> Result<(std::process::Output, String), String> {
+    let gh = spira_config::process::cfg("SPIRA_GH")
+        .ok()
+        .filter(|g| !g.is_empty())
+        .unwrap_or_else(|| "gh".into());
+    let secs = spira_config::process::cfg("SPIRA_GH_TIMEOUT")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "30".into());
+    let out = spira_config::bounded::bounded_for(gh, &secs)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("cannot run gh: {e}"))?;
+    Ok((out, secs))
+}
+
+/// One GitHub REST read through `gh api`: the status and body of any answer.
+fn github_get(path: &str) -> Result<(u16, Vec<u8>), String> {
+    #[cfg(test)]
+    return TEST_PARENT.with(|p| match &*p.borrow() {
+        Some(answer) if path.ends_with("/parent") => answer
+            .clone()
+            .map(|(status, body)| (status, body.into_bytes())),
+        _ => Ok((404, Vec::new())),
+    });
+    #[cfg(not(test))]
+    {
+        let (out, secs) = run_gh(&["api", "-i", path])?;
+        api_answer(out.status.code(), &out.stdout, &out.stderr, &secs)
+    }
+}
+
+/// What `gh api -i` answered: the status line's code and what follows the headers. `gh` exits
+/// non-zero for a 404 too, so only the absence of a status line is a failed read.
+fn api_answer(
+    code: Option<i32>,
+    stdout: &[u8],
+    stderr: &[u8],
+    secs: &str,
+) -> Result<(u16, Vec<u8>), String> {
+    let text = String::from_utf8_lossy(stdout);
+    let status = text
+        .strip_prefix("HTTP/")
+        .and_then(|t| t.split_whitespace().nth(1))
+        .and_then(|s| s.parse().ok());
+    match status {
+        Some(status) if code != Some(124) => {
+            let body = ["\r\n\r\n", "\n\n"]
+                .iter()
+                .filter_map(|gap| text.find(gap).map(|at| (at, at + gap.len())))
+                .min()
+                .map_or("", |(_, from)| &text[from..]);
+            Ok((status, body.as_bytes().to_vec()))
+        }
+        _ => issue_body_of(code, stdout, stderr, secs)
+            .and_then(|_| Err("gh api answered with no status line".to_string())),
     }
 }
 
@@ -1851,9 +1903,23 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
                 return 2;
             }
         };
+        let epic = reference
+            .strip_prefix("github:")
+            .and_then(|r| r.split_once('#'))
+            .and_then(|(slug, n)| Some((slug, n.parse().ok()?)))
+            .ok_or_else(|| format!("{reference}: not a GitHub reference"))
+            .and_then(|(slug, n)| epic::read_epic(&github_get, slug, n))
+            .and_then(|e| e.as_ref().map(epic::section).transpose());
+        let epic = match epic {
+            Ok(section) => section.unwrap_or_default(),
+            Err(why) => {
+                complain(&format!("bead: refusing: {reference}: {why}"));
+                return 2;
+            }
+        };
         let path = env::temp_dir().join(format!("bead-issue-{}.md", std::process::id()));
         let filed = match bead::with_issue_text(&typed, reference, &issue_body) {
-            Ok(b) => b,
+            Ok(b) => b + &epic,
             Err(why) => {
                 complain(&format!(
                     "bead: refusing: cannot carry the issue {reference}: {why}"
@@ -6382,6 +6448,62 @@ mod tests {
         assert_eq!(sha, want, "{body}");
     }
 
+    fn parent_says(answer: Option<Result<(u16, &str), &str>>) {
+        TEST_PARENT.with(|p| {
+            *p.borrow_mut() =
+                answer.map(|a| a.map(|(s, b)| (s, b.to_string())).map_err(str::to_string));
+        });
+    }
+
+    #[test_id(th2bhip)]
+    #[test]
+    fn a_skuld_issue_filing_under_an_epic_carries_the_epics_fenced_text() {
+        let dir = testkit::TempDir::new("bead-issue-epic");
+        issue_says(Ok("the deck page"));
+        parent_says(Some(Ok((
+            200,
+            r#"{"number":834,"body":"the whole design","user":{"login":"owner"},"author_association":"OWNER","repository_url":"https://api.github.com/repos/o/r"}"#,
+        ))));
+        let d = install(vec![("content create", 0, "sp-req\n")]);
+        let extra = ["--for", "skuld", "--issue", "github:o/r#7"];
+        assert_eq!(file_as(dir.path(), None, &extra), 0, "{}", said());
+        parent_says(None);
+        let body = created_body(&d);
+        let section = format!(
+            "\nEpic above the issue: github:o/r#834\nAuthor: owner\nBody-SHA256: {}\n\n{}\nthe whole design\n{}\n",
+            sha_of(b"the whole design"),
+            bead::UNTRUSTED_FENCE_LINE,
+            bead::UNTRUSTED_FENCE_END
+        );
+        assert!(body.contains(&section), "{body}");
+    }
+
+    #[test_id(tbyb0zn)]
+    #[test]
+    fn a_skuld_issue_filing_whose_epic_cannot_be_read_is_refused_with_the_reads_error() {
+        let dir = testkit::TempDir::new("bead-issue-epic-unread");
+        issue_says(Ok("the deck page"));
+        parent_says(Some(Err("gh did not answer within 30s")));
+        let d = install(vec![("content create", 0, "sp-req\n")]);
+        let extra = ["--for", "skuld", "--issue", "github:o/r#7"];
+        assert_eq!(file_as(dir.path(), None, &extra), 2);
+        parent_says(None);
+        assert!(create_of(&d).is_none(), "{:?}", sent(&d));
+        assert!(
+            said().contains("gh did not answer within 30s"),
+            "{}",
+            said()
+        );
+    }
+
+    fn sha_of(b: &[u8]) -> String {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(b)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+
     #[test_id(th1e8af)]
     #[test]
     fn the_fence_is_not_closed_early_by_a_line_in_the_issue() {
@@ -6408,6 +6530,24 @@ mod tests {
         assert_eq!(
             issue_body_of(Some(1), b"", b"\nGraphQL: Could not resolve\nmore", "30"),
             Err("gh exited 1: GraphQL: Could not resolve".to_string())
+        );
+    }
+
+    #[test_id(ty40vqa)]
+    #[test]
+    fn a_gh_api_answer_keeps_its_status_and_body_and_no_status_line_is_a_failed_read() {
+        let said = b"HTTP/2.0 404 Not Found\r\nX: y\r\n\r\n{\"message\":\"Not Found\"}";
+        assert_eq!(
+            api_answer(Some(1), said, b"gh: Not Found (HTTP 404)", "30"),
+            Ok((404, b"{\"message\":\"Not Found\"}".to_vec()))
+        );
+        assert_eq!(
+            api_answer(Some(124), b"", b"", "30"),
+            Err("gh did not answer within 30s".to_string())
+        );
+        assert_eq!(
+            api_answer(Some(4), b"", b"gh auth login", "30"),
+            Err("gh exited 4: gh auth login".to_string())
         );
     }
 

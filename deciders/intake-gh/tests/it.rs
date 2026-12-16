@@ -58,7 +58,7 @@ fn untrusted() -> gh::KnownRef {
 }
 
 fn accepted() -> gh::Accept {
-    gh::Accept { slug: SLUG.into(), number: 6, actor: Some("maint".into()), has_access: true, hidden: false }
+    gh::Accept { slug: SLUG.into(), number: 6, actor: Some("maint".into()), has_access: true, hidden: false, epic: Ok(None) }
 }
 
 type Told = Arc<std::sync::Mutex<Vec<Result<String, String>>>>;

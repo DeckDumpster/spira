@@ -77,6 +77,7 @@ fn accept(number: u64, has_access: bool) -> Accept {
         actor: Some("maint".into()),
         has_access,
         hidden: false,
+        epic: Ok(None),
     }
 }
 
@@ -729,6 +730,7 @@ fn a_reopened_issue_whose_beads_have_settled_is_filed_again_naming_the_earlier_b
         has_access: true,
         hidden: false,
         comments: vec![("a".into(), "t".into(), "x".into())],
+        epic: Ok(None),
     }];
     let d = observed(&seen(&[9]), &s);
     let work = only(&d, FILE_WORK);
@@ -761,6 +763,7 @@ fn reopened_nine() -> (Snapshot, Reopened) {
         has_access: true,
         hidden: false,
         comments: vec![],
+        epic: Ok(None),
     };
     (s, reopen)
 }
@@ -902,6 +905,7 @@ fn a_reopened_issue_with_no_answer_from_github_keeps_its_carry_and_asks_nothing(
         has_access: true,
         hidden: false,
         comments: vec![],
+        epic: Ok(None),
     }];
     assert_eq!(names(&observed(&seen(&[9]), &s)), [FILE_WORK], "answered, the reopen is filed");
     assert_eq!(d.carry.seen[SLUG], [9]);
@@ -962,6 +966,7 @@ fn filed_answer(name: &str, ext_ref: &str, outcome: Outcome, at: u64) -> Decisio
             text: "b".into(),
             reopen_of: vec![],
             reopen: None,
+            epic: None,
         },
     };
     let carried = seen(&[]);
@@ -1007,6 +1012,7 @@ fn said(carry: &Carry, name: &str, repo: &str, outcome: Outcome) -> Carry {
             text: "b".into(),
             reopen_of: vec![],
             reopen: None,
+            epic: None,
         },
     };
     let event = answer(name, &serde_json::to_string(&input).unwrap(), outcome);
@@ -1354,4 +1360,57 @@ fn a_passed_retry_held_by_a_read_is_kept_when_an_offline_answer_moves_the_failin
     let d = turn_with(event, &carry, NOW_MS, Ok(&rows), &[]);
     assert!(!d.carry.failing.contains_key(LIFECYCLE), "the answer moved the failing reads");
     assert_eq!((d.carry.look_at, d.next_wake_ms), (retry.due, Some(NOW_MS - 5 + OBSERVE_DEADLINE_MS)));
+}
+
+#[test_id(te3wx56)]
+#[test]
+fn a_trusted_issue_whose_epic_could_not_be_read_is_neither_filed_nor_settled() {
+    let mut s = snap(Some(ExistingIssues::File), vec![issue(9)]);
+    s.accept = vec![Accept {
+        epic: Err("HTTP 502".into()),
+        ..accept(9, true)
+    }];
+
+    let d = observed(&seen(&[]), &s);
+
+    assert!(names(&d).is_empty(), "{:?}", names(&d));
+    assert!(d.carry.seen[SLUG].is_empty(), "{:?}", d.carry.seen);
+    let failing = &d.carry.failing[SLUG];
+    assert!(
+        failing.why.contains("#9") && failing.why.contains("HTTP 502") && failing.due.is_some(),
+        "{failing:?}"
+    );
+
+    let epic = Epic {
+        reference: "github:org/repo#834".into(),
+        author: "maint".into(),
+        text: Some("the design".into()),
+    };
+    s.accept = vec![Accept {
+        epic: Ok(Some(epic.clone())),
+        ..accept(9, true)
+    }];
+    let d = observed(&d.carry, &s);
+    let f: Filing = act(&only(&d, FILE_WORK));
+    assert_eq!(f.epic, Some(epic));
+    assert!(!d.carry.failing.contains_key(SLUG), "{:?}", d.carry.failing);
+}
+
+#[test_id(t9s8ij4)]
+#[test]
+fn a_reopened_issues_filing_carries_the_epic_its_reopen_was_answered_with() {
+    let (mut s, mut reopen) = reopened_nine();
+    let epic = Epic {
+        reference: "github:org/repo#834".into(),
+        author: "maint".into(),
+        text: Some("the design".into()),
+    };
+    reopen.epic = Ok(Some(epic.clone()));
+    s.reopens = vec![reopen];
+
+    let facts = facts_of(both_beads(), both_rows("DONE"));
+    let d = observed_with(&asking("b-8,b-9"), &s, &facts);
+
+    let f: Filing = act(&only(&d, FILE_WORK));
+    assert_eq!(f.epic, Some(epic));
 }
