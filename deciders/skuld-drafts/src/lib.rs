@@ -20,6 +20,7 @@ use decider::{
     Row, Values, PUBLISH, STORE_CALL,
 };
 use drafts::issue::{self, Named};
+use drafts::owed::Step;
 use drafts::source_check::{self, failing_rows, fingerprint, judgeable, ledger_command, open_gaps, pass_title, drafts_named, redraft_chain, redraft_count, redraft_of, redrafted_by, redrafted_from, Filer, uncovered, Pass};
 use drafts::{
     depends_line, draft_blocks, draft_dispositions, draft_key, is_bead_token, last_headed,
@@ -57,12 +58,17 @@ const AMEND_VERB: &str = "skuld-amend";
 /// The verbs that file a gapped request's redraft and decline a draft it replaces.
 const REDRAFT_VERB: &str = "skuld-redraft";
 const DECLINE_VERB: &str = "skuld-decline";
+/// The verb that applies held reviews once their steps are recorded done.
+const HELD_VERB: &str = "skuld-held";
+/// What that call and its refusal are kept under, beside the drafts' titles.
+const HELD: &str = "\n";
 /// What a redraft call and its refusal are kept under, beside the drafts' titles; no draft is
 /// untitled.
 const REDRAFT: &str = "";
 /// The request-metadata records whose change makes a refused filing worth trying again.
-const RECORDS: [&str; 3] = [
+const RECORDS: [&str; 4] = [
     "skuld_declined.",
+    "skuld_owed.",
     source_check::VERDICT_PREFIX,
     source_check::OVERRULE_PREFIX,
 ];
@@ -96,6 +102,9 @@ pub struct Req {
     /// The items whose replacement is neither applied nor declined; each is one of `unfiled`.
     #[serde(default)]
     pub replacing: Vec<String>,
+    /// Whether anything it holds waits for the source check alone, not only for a step owed.
+    #[serde(default)]
+    pub held_on_check: bool,
     /// The fingerprint a source-check pass recorded on the request was called for.
     pub called: String,
     /// Where the source check stands over the drafts.
@@ -128,6 +137,15 @@ pub struct Todo {
     pub title: String,
     pub replaces: Option<String>,
     pub depends: Vec<Dep>,
+    /// A held review: it is applied to its follow-up, never filed.
+    #[serde(default)]
+    pub review: bool,
+    /// The steps still owed before it is filed or applied.
+    #[serde(default)]
+    pub owed: Vec<Step>,
+    /// It has such steps, owed or recorded.
+    #[serde(default)]
+    pub stepped: bool,
 }
 
 /// What a draft's `Depends:` line names.
@@ -209,6 +227,25 @@ impl Req {
         false
     }
 
+    fn owing(&self) -> impl Iterator<Item = &Todo> {
+        self.todo.iter().filter(|t| !t.owed.is_empty())
+    }
+
+    /// Whether a held review's steps are all recorded, so it may be applied.
+    fn applicable(&self) -> bool {
+        self.todo.iter().any(|t| t.review && t.stepped && t.owed.is_empty())
+    }
+
+    /// Takes the held reviews whose steps were recorded as applied.
+    fn applied_held(&mut self) {
+        let before = self.todo.len();
+        self.todo.retain(|t| !(t.review && t.stepped && t.owed.is_empty()));
+        self.unfiled = self.unfiled.saturating_sub(before - self.todo.len());
+        if !self.held_on_check && !self.todo.iter().any(|t| t.review) {
+            self.held.clear();
+        }
+    }
+
     /// Takes `title` as filed or applied as `id`.
     fn done(&mut self, title: &str, id: &str) {
         let Some(at) = self.todo.iter().position(|t| t.title == title) else {
@@ -237,7 +274,7 @@ impl Req {
 fn matched(r: &Req, rostered: Option<bool>) -> bool {
     r.repo.is_some()
         && rostered == Some(true)
-        && r.held.is_empty()
+        && !r.held_on_check
         && r.check == Check::Clear
         && r.owed.is_empty()
 }
@@ -524,12 +561,33 @@ fn rows_that_fit(rows: &[String]) -> String {
     shown
 }
 
+/// What a line adds for each draft held for a step owed before filing, and the command that
+/// records it done.
+fn owed_said(r: &Req) -> String {
+    let mut said = String::new();
+    for t in r.owing() {
+        let steps: Vec<String> = t
+            .owed
+            .iter()
+            .map(|s| format!("{}, by {}", plain(&s.what), plain(&s.who)))
+            .collect();
+        said.push_str(&format!("; \"{}\" is held before filing: {}", plain(&t.title), steps.join("; ")));
+        let behind = r.behind(&t.title);
+        if !behind.is_empty() {
+            let named: Vec<String> = behind.iter().map(|t| format!("\"{}\"", plain(t))).collect();
+            said.push_str(&format!(" (held back behind it: {})", named.join(", ")));
+        }
+        said.push_str(&format!("; once it is done, record it: {}", drafts::owed::done_command(&r.id, &t.title)));
+    }
+    said
+}
+
 fn line(r: &Req, now_ms: u64, cx: &Context<'_>) -> String {
     let (id, title, n) = (&r.id, plain(&r.title), r.priority);
     let head = format!("Skuld request {id} \"{title}\" P{n} —");
-    if !r.held.is_empty() && matches!(r.check, Check::Clear) {
+    if r.held_on_check && matches!(r.check, Check::Clear) {
         let admit = r.operators("or the operator admits them: steward overrule");
-        return format!("{head} the source check allows its held reviews and amendments, and they are not applied: {}; apply them with spira-lc skuld-apply {id}{admit}; {}", r.held.join(" "), decline_exit(id));
+        return format!("{head} the source check allows its held reviews and amendments, and they are not applied: {}; apply them with spira-lc skuld-apply {id}{admit}; {}{}", r.held.join(" "), decline_exit(id), owed_said(r));
     }
     if cx.rostered == Some(true) {
         match &r.check {
@@ -621,7 +679,24 @@ fn filing(r: &Req, head: &str, cx: &Context<'_>) -> String {
         said.extend(cycle);
         said.extend(behind);
     }
+    if r.owing().next().is_some() {
+        stuck = true;
+        line.push_str(&owed_said(r));
+        for t in r.owing() {
+            said.insert(t.title.clone());
+            said.extend(r.behind(&t.title));
+        }
+    }
+    if let Some(x) = refusal(cx.refused, r, HELD) {
+        stuck = true;
+        let why = x.why.lines().find(|l| !l.trim().is_empty()).unwrap_or_default();
+        line.push_str(&format!("; applying its held reviews was refused: {}", plain(why)));
+    }
     for t in r.todo.iter().filter(|t| !said.contains(&t.title)) {
+        if t.review {
+            line.push_str(&format!("; the review \"{}\" is not applied yet; the call is made again", plain(&t.title)));
+            continue;
+        }
         if let Some(item) = &t.replaces {
             line.push_str(&if cx.held_items.contains(item) {
                 format!("; the replacement of {item} waits until it is READY or REWORK")
@@ -654,7 +729,8 @@ fn ready(r: &Req, head: &str, note: &str) -> String {
     let (id, n) = (&r.id, r.priority);
     let note = if note.is_empty() { String::new() } else { format!(" — {note}") };
     let fix = if r.contract_fix { format!(" {CONTRACT_FIX}") } else { String::new() };
-    let file = if r.replacing.is_empty() || r.unfiled > r.replacing.len() {
+    let by_hand = r.todo.is_empty() || r.todo.iter().any(|t| t.owed.is_empty() && !t.review && t.replaces.is_none());
+    let file = if by_hand {
         format!("; file each in order: bead.sh file \"<title>\" --for builder --repo <repo> --priority {n} --drafted-by {id}{fix} [--depends-on <id>]...")
     } else {
         String::new()
@@ -662,17 +738,22 @@ fn ready(r: &Req, head: &str, note: &str) -> String {
     let apply: String = r
         .replacing
         .iter()
+        .filter(|item| !r.owing().any(|t| t.replaces.as_ref() == Some(*item)))
         .map(|item| format!("; apply the replacement of {item} while it is READY or REWORK: bead.sh amend {item} --replace --drafted-by {id}"))
         .collect();
     format!(
-        "{head} {} drafts, {} unfiled{note} — drafts: work read {id}{file}{apply}; {}",
-        r.drafts, r.unfiled, decline_exit(id)
+        "{head} {} drafts, {} unfiled{note} — drafts: work read {id}{file}{apply}; {}{}",
+        r.drafts, r.unfiled, decline_exit(id), owed_said(r)
     )
 }
 
 fn file_argv(request: &str, title: &str) -> Vec<String> {
     let filing = ["work", "-", FILE_VERB, request, title];
     filing.map(str::to_string).to_vec()
+}
+
+fn held_argv(request: &str) -> Vec<String> {
+    ["work", "-", HELD_VERB, request].map(str::to_string).to_vec()
 }
 
 fn redraft_argv(request: &str) -> Vec<String> {
@@ -986,7 +1067,8 @@ fn read(
             (!id.is_empty()).then(|| (t.clone(), id.to_string()))
         }))
         .collect();
-    let todo = last_headed(&session)
+    let reviews: BTreeSet<String> = drafts::held(&session, &metadata).into_iter().map(|(t, _)| t).collect();
+    let todo: Vec<Todo> = last_headed(&session)
         .into_iter()
         .filter(|(h, _)| unfiled_titles.contains(&&h.title))
         .filter_map(|(h, body)| {
@@ -995,9 +1077,13 @@ fn read(
                 Kind::Replace(item) => (Some(item), vec![]),
                 Kind::Amend(_) => return None,
             };
-            Some(Todo { title: h.title, replaces, depends })
+            let owed = drafts::owed::owed(&session, &metadata, &h.title);
+            let stepped = !drafts::owed::current(&session, &h.title).is_empty();
+            let review = reviews.contains(&h.title);
+            Some(Todo { title: h.title, replaces, depends, review, owed, stepped })
         })
         .collect();
+    let held_on_check = reviews.iter().any(|title| !todo.iter().any(|t| t.title == *title && t.stepped));
     let records: String = metadata
         .iter()
         .filter(|(k, _)| RECORDS.iter().any(|p| k.starts_with(p)))
@@ -1005,6 +1091,7 @@ fn read(
         .collect();
     Ok(Some(Req {
         replacing,
+        held_on_check,
         todo,
         filed,
         inputs: drafts::digest(&format!("{notes}\0{records}")),
@@ -1121,6 +1208,8 @@ impl Decide {
         let carry = input.carried;
         let open = |look: &Look, r: &Req, t: &Todo| {
             !look.tried.contains(&(r.id.clone(), t.title.clone()))
+                && t.owed.is_empty()
+                && !t.review
                 && refusal(&carry.refused, r, &t.title).is_none()
         };
         if look.waiting.is_none() {
@@ -1185,6 +1274,14 @@ impl Decide {
         let mut declining = carry.declining.clone();
         let call = call
             .map(|(r, title, replaces, argv)| (r.id.clone(), r.inputs.clone(), title, Some(replaces), argv))
+            .or_else(|| {
+                let r = look.requests.iter().find(|r| {
+                    r.applicable()
+                        && !look.tried.contains(&(r.id.clone(), HELD.to_string()))
+                        && refusal(&carry.refused, r, HELD).is_none()
+                })?;
+                Some((r.id.clone(), r.inputs.clone(), HELD.to_string(), None, held_argv(&r.id)))
+            })
             .or_else(|| {
                 let (r, argv) = Self::next_redraft(carry, &look)?;
                 Some((r.id.clone(), r.inputs.clone(), REDRAFT.to_string(), None, argv))
@@ -1299,6 +1396,7 @@ impl Decide {
         let carry = input.carried;
         let title = match argv[2].as_str() {
             REDRAFT_VERB => Some(REDRAFT),
+            HELD_VERB => Some(HELD),
             AMEND_VERB => argv.get(5).map(String::as_str),
             _ => argv.get(4).map(String::as_str),
         };
@@ -1333,6 +1431,10 @@ impl Decide {
                         relist = true;
                         format!("filed the redraft {id}")
                     }
+                    HELD_VERB => {
+                        r.applied_held();
+                        format!("applied the held reviews: {id}")
+                    }
                     DECLINE_VERB => {
                         let reason = argv.get(5).map_or("", String::as_str);
                         format!("declined \"{}\" ({reason})", plain(title))
@@ -1357,7 +1459,8 @@ impl Decide {
                 let refused = Refusal { inputs: r.inputs.clone(), why };
                 look.refusals.entry(request.clone()).or_default().insert(title.to_string(), refused);
             }
-            Some(Answer::Waiting) => look.held_items.extend(argv.get(4).cloned()),
+            Some(Answer::Waiting) if argv[2] == AMEND_VERB => look.held_items.extend(argv.get(4).cloned()),
+            Some(Answer::Waiting) => {}
             None => look.retry = true,
         }
         if relist {
@@ -1381,7 +1484,7 @@ impl Decide {
         for r in &look.requests {
             if let Some(held) = refused.get_mut(&r.id) {
                 held.retain(|title, x| {
-                    x.inputs == r.inputs && (title == REDRAFT || r.todo.iter().any(|t| t.title == *title))
+                    x.inputs == r.inputs && (title == REDRAFT || title == HELD || r.todo.iter().any(|t| t.title == *title))
                 });
             }
         }
@@ -1851,7 +1954,7 @@ impl Decider for Decide {
                         Self::ask_answered(input, id.map_or("", String::as_str), outcome)
                     }
                     Some(argv @ [work, _, verb, ..])
-                        if work == "work" && [FILE_VERB, AMEND_VERB, REDRAFT_VERB, DECLINE_VERB].contains(&verb.as_str()) =>
+                        if work == "work" && [FILE_VERB, AMEND_VERB, REDRAFT_VERB, DECLINE_VERB, HELD_VERB].contains(&verb.as_str()) =>
                     {
                         Self::call_answered(input, argv, outcome)
                     }
@@ -2111,6 +2214,7 @@ mod tests {
             title: title.into(),
             replaces: None,
             depends: on.iter().map(|t| Dep::Draft(t.to_string())).collect(),
+            ..Todo::default()
         }
     }
 
@@ -2128,7 +2232,7 @@ mod tests {
     #[test_id(twnx62b)]
     #[test]
     fn a_replacement_is_said_to_wait_only_when_its_item_was_seen_held() {
-        let replacement = || vec![Todo { title: "Old".into(), replaces: Some("sp-old".into()), depends: vec![] }];
+        let replacement = || vec![Todo { title: "Old".into(), replaces: Some("sp-old".into()), depends: vec![], ..Todo::default() }];
         let seen = matched_line(replacement(), &["sp-old"]);
         assert!(seen.contains("sp-old waits until it is READY or REWORK"), "{seen}");
         let unseen = matched_line(replacement(), &[]);

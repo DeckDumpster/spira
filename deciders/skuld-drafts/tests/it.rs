@@ -1518,3 +1518,158 @@ fn a_chain_only_spira_redrafts_still_stops_at_round_three_with_one_ask() {
     assert_eq!(asks(&f).len(), 1, "{:?}", asks(&f));
     assert!(filer.redrafts_from(&at).is_empty());
 }
+
+const OWES: &str = "### Draft: One\n\n## Build\nthe first thing\nBefore filing: write sop-x with `sop write`; by the Concierge\nDepends: none";
+
+impl Filer {
+    fn without_source_check(tag: &str) -> Filer {
+        Filer(FilingStore::serving(tag, &[("SPIRA_RUNES", r#"["builder","skuld"]"#), ("SPIRA_SKULD_LABEL", "skuld")]))
+    }
+
+    fn body(&self, id: &str) -> String {
+        self.issue(id)["description"].as_str().unwrap_or("").to_string()
+    }
+
+    fn owed_done(&self, request: &str, title: &str) {
+        self.concierge(&["owed-done", "--request", request, "--title", title, "--did", "wrote it"]);
+    }
+
+    fn held(&self, id: &str) -> bool {
+        self.row(id)["holds"].to_string().contains("manual")
+    }
+
+    /// A follow-up titled `One` and the DONE request reviewing it, with the revision before it ended.
+    fn reviewed(&self, express: bool) -> (String, String, u64) {
+        let request = self.create("Plan the work", "repo:demo,skuld", "1");
+        self.ok(&["create-bead", &request, "--repo", "demo", "--ready"]);
+        self.ok(&["work", &request, "note", OWES, "--writer", "session"]);
+        let item = self.create("One", "plan,repo:demo", "1");
+        self.ok(&["create-bead", &item, "--repo", "demo", "--ready"]);
+        if express {
+            self.ok(&["express", &item]);
+        }
+        self.ok(&["content", "dep", "add", &item, &request, "--type", "blocks"]);
+        let carried = head_of(&self.ok(&["event-seq", "--head"]));
+        self.ok(&["work", &request, "done", "--delivers", "the drafts", "--actor", "skuld"]);
+        (request, item, carried)
+    }
+}
+
+/// `named`: the source check no longer stands before the step, so the line names it.
+fn assert_waiting_then_applied(filer: &Filer, request: &str, item: &str, carried: u64, named: bool) {
+    let mut f = filing_world(filer, carried);
+    f.w.woken();
+    assert!(!filer.body(item).contains("the first thing"), "{}", filer.body(item));
+    assert!(filer.held(item), "{}", filer.row(item));
+    let line = f.line(request).expect("held");
+    let says = line.contains("write sop-x") && line.contains("by the Concierge") && line.contains(&format!("bead.sh owed-done --request {request} --title \"One\" --did"));
+    assert_eq!(says, named, "{line}");
+    filer.owed_done(request, "One");
+    f.again();
+    assert!(filer.body(item).contains("the first thing"), "{} {:?}", filer.body(item), f.w.published());
+    assert!(!filer.held(item), "{}", filer.row(item));
+    assert_eq!(f.line(request), None);
+}
+
+#[test_id(t3al94l)]
+#[test]
+fn a_draft_that_owes_a_step_is_held_with_its_command_and_filed_once_it_is_recorded() {
+    let filer = Filer::new("skuld-drafts-owed");
+    let (request, carried) = filer.request(&[OWES, TWO, BY_HAND], false);
+    let mut f = filing_world(&filer, carried);
+    f.w.woken();
+    assert_eq!(filer.items().len(), 1, "{:?}", f.w.published());
+    filer.filed_as(&request, "By hand");
+    let line = f.line(&request).expect("held");
+    assert!(
+        line.contains("\"One\"")
+            && line.contains("write sop-x with `sop write`")
+            && line.contains("by the Concierge")
+            && line.contains("held back behind it: \"Two\"")
+            && line.contains(&format!("bead.sh owed-done --request {request} --title \"One\" --did")),
+        "{line}"
+    );
+    filer.owed_done(&request, "One");
+    f.again();
+    let (one, two) = (filer.filed_as(&request, "One"), filer.filed_as(&request, "Two"));
+    assert_eq!(blocks(&filer.issue(&two)), [one]);
+    assert_eq!(filer.items().len(), 3);
+    assert_eq!(f.line(&request), None);
+}
+
+#[test_id(t7d0nlf)]
+#[test]
+fn a_replacement_that_owes_a_step_is_applied_only_once_it_is_recorded() {
+    let filer = Filer::new("skuld-drafts-owed-replace");
+    let item = filer.create("Ready one", "repo:demo,plan,spira", "2");
+    filer.ok(&["create-bead", &item, "--repo", "demo", "--ready"]);
+    let replace = format!("### Replace {item}: Ready one\n\n## Build\nthe new body\nBefore filing: write sop-x; by the Concierge");
+    let (request, carried) = filer.request(&[&replace], false);
+    let mut f = filing_world(&filer, carried);
+    f.w.woken();
+    let by_hand = filer.run(|| {
+        let mut c = filer.command(&filer.dir().join("release/spira/bead.sh"));
+        c.env("SPIRA_CONCIERGE", "1").args(["amend", &item, "--replace", "--drafted-by", &request]);
+        c
+    });
+    let said = String::from_utf8_lossy(&by_hand.stderr).into_owned();
+    assert_eq!(by_hand.status.code(), Some(2), "{said}");
+    assert!(said.contains("write sop-x") && said.contains("owed-done"), "{said}");
+    assert!(!filer.body(&item).contains("the new body"), "{}", filer.body(&item));
+    assert!(f.line(&request).expect("held").contains("owed-done"));
+    filer.owed_done(&request, "Ready one");
+    f.again();
+    assert!(filer.body(&item).contains("the new body"), "{}", filer.body(&item));
+    assert_eq!(f.line(&request), None);
+}
+
+#[test_id(tiif5i9)]
+#[test]
+fn a_review_that_owes_a_step_waits_at_done_without_a_source_check() {
+    let filer = Filer::without_source_check("skuld-drafts-owed-nocheck");
+    let (request, item, carried) = filer.reviewed(false);
+    assert_waiting_then_applied(&filer, &request, &item, carried, true);
+}
+
+#[test_id(tauhckm)]
+#[test]
+fn a_review_of_an_express_follow_up_that_owes_a_step_waits_at_done() {
+    let filer = Filer::new("skuld-drafts-owed-express");
+    let (request, item, carried) = filer.reviewed(true);
+    assert_waiting_then_applied(&filer, &request, &item, carried, false);
+}
+
+#[test_id(tzxmh9e)]
+#[test]
+fn a_matched_review_that_owes_a_step_waits_through_skuld_apply() {
+    let filer = Filer::new("skuld-drafts-owed-match");
+    let (request, item, carried) = filer.reviewed(false);
+    filer.judge(&request);
+    filer.ok(&["skuld-apply", &request]);
+    assert_waiting_then_applied(&filer, &request, &item, carried, true);
+}
+
+#[test_id(tzcfvev)]
+#[test]
+fn an_overrule_does_not_file_a_draft_before_its_step_is_recorded() {
+    let filer = Filer::new("skuld-drafts-owed-overrule");
+    let (request, carried) = filer.gapped(&[OWES], false);
+    let shown = filer.issue(&request);
+    let metadata = shown["metadata"].as_object().cloned().unwrap_or_default();
+    let session = drafts::Session::read(shown["notes"].as_str().unwrap(), &metadata).expect("the notes read");
+    let overrule = drafts::source_check::Overruled {
+        judged: drafts::source_check::judgeable(&session, &metadata),
+        why: "as written".into(),
+        by: "operator".into(),
+        authority: "operator".into(),
+    };
+    let pair = format!("{}={}", overrule.key(), overrule.encode());
+    filer.ok(&["content", "update", &request, "--set-metadata", &pair]);
+    let mut f = filing_world(&filer, carried);
+    f.w.woken();
+    assert!(filer.items().is_empty(), "{:?}", f.w.published());
+    assert!(f.line(&request).expect("held").contains("owed-done"));
+    filer.owed_done(&request, "One");
+    f.again();
+    assert_eq!(filer.items().len(), 1, "{:?}", f.w.published());
+}
