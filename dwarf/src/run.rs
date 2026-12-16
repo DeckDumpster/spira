@@ -3124,6 +3124,8 @@ impl<'a> Run<'a> {
             env: spec_env,
             timeout: self.rune.timeout_seconds,
             halted: Some(self.run_dir().join("world.halted")),
+            // No tool declares a box yet.
+            boxed: None,
         };
         if let Some(why) = brief::spent_wall(self.s.wall_deadline, self.now()) {
             pilgrim_site::close(self.d.exec, signin.as_ref());

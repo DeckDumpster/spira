@@ -221,6 +221,7 @@ impl Rig {
             env,
             timeout,
             halted: None,
+            boxed: None,
         }
     }
 

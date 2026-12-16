@@ -2865,6 +2865,58 @@ pub(crate) mod verdict_run {
         assert!(cap.0.lock().unwrap().is_empty(), "nothing started on local");
     }
 
+    struct BoxNotSetUp;
+    impl Launcher for BoxNotSetUp {
+        fn run(&self, _: &SessionSpec, stop: &Stop) -> i32 {
+            stop.fail_executor("the box could not be set up: the second user (uid 1000)");
+            crate::boxed::NOT_SET_UP
+        }
+    }
+
+    #[test_id(tz6zotc)]
+    #[test]
+    fn a_box_that_cannot_be_set_up_ends_the_session_as_a_harness_failure_which_charges_no_attempt()
+    {
+        let _otel = OTEL.lock().unwrap_or_else(|e| e.into_inner());
+        let root = testkit::TempDir::new("dwarf-box-fails");
+        let mut vars = super::super::complete_vars();
+        vars.insert("SPIRA_REPO".into(), "shared".into());
+        vars.insert(
+            "SPIRA_TOML".into(),
+            spec_over(root.path(), "[persona.builder]\nmodel = \"claude-x\"\n"),
+        );
+        let cwd = std::env::current_dir().unwrap();
+        let res = with_run_launching(
+            vars,
+            &NoBd,
+            Dirty(vec![]),
+            &Lc,
+            &|| 0,
+            &Seams(Default::default()),
+            &Mute::default(),
+            &BoxNotSetUp,
+            "",
+            |r| {
+                r.s.logf = Some(root.join("log"));
+                r.rune = Rune::from_vars("builder", &Default::default());
+                let bin = root.join("model-bin");
+                std::fs::create_dir_all(&bin).unwrap();
+                testkit::write_exe(bin.join("work"), "#!/bin/sh\n");
+                r.d.env.set(
+                    spira_config::release_env::MODEL_BIN_OVERRIDE_ENV,
+                    &bin.display().to_string(),
+                );
+                r.conf.run = root.join("run");
+                r.session(root.path())
+            },
+        );
+        std::env::set_current_dir(cwd).unwrap();
+        assert!(
+            matches!(&res, Err(crate::run::Abort::Harness(m)) if m.contains("the second user")),
+            "{res:?}"
+        );
+    }
+
     #[test_id(twlsmsg)]
     #[test]
     fn a_builder_session_signs_in_from_its_runes_configured_directory_and_czar_does_not() {

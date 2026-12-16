@@ -1,0 +1,1047 @@
+//! A session in a box: a rootless podman container over a read-only rootfs of the host's toolchain,
+//! with no network. The tool runs as the container's root (the host user) on its sign-in; the
+//! commands it runs through a shell run as a second user ([`crate::boxed_init`]). What leaves the
+//! box: the work tree, the session's own commits, `work` through the session door, and the
+//! addresses the tool declares. See README.md.
+
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use serde::{Deserialize, Serialize};
+use spira_config::bounded::bounded_for;
+use spira_provider_sdk::env_names;
+use spira_store::session_door::{BeforeSubmit, Binding, SessionDoor, SubmitStep};
+
+use crate::session::{self, SessionClock, SessionSpec, Stop};
+
+use system_paths::boxed::{
+    BIN, BIN_WORK, CONFIG, GIT, HOME, INIT, MARKER, OBJECTS, REAL_SHELLS, RELEASE, RUN, SIGNIN,
+    SIGNIN_DIR, SOCKETS, STATUS, WORK, WORK_DOTGIT,
+};
+
+pub const LABEL: &str = "spira.box";
+pub const COMMAND_UID: u32 = 1000;
+pub const NOT_SET_UP: i32 = 125;
+
+/// Only stops a hung engine or git; none of these calls waits on the session.
+const STEP_SECS: &str = "300";
+
+/// An address the tool may reach: a host name, never a literal address, and one port.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Address {
+    pub host: String,
+    pub port: u16,
+}
+
+/// What a tool declares to run in the box.
+#[derive(Debug, Clone, Default)]
+pub struct Declares {
+    /// A host directory or a podman volume holding the sign-in; it is the tool's `HOME`.
+    pub signin: String,
+    pub addresses: Vec<Address>,
+    /// The tool's own install directories, mounted read-only where they are on the host.
+    pub dirs: Vec<PathBuf>,
+    pub env: BTreeMap<String, String>,
+}
+
+/// What one boxed session needs beyond its [`SessionSpec`].
+#[derive(Debug, Clone)]
+pub struct BoxSpec {
+    pub tool: Declares,
+    pub bead: String,
+    pub id_prefix: String,
+    /// This session's own scratch directory; emptied before and removed after.
+    pub state: PathBuf,
+    /// The `dwarf` binary, mounted in as the box's init and shell shim.
+    pub init: PathBuf,
+    pub command_uid: u32,
+}
+
+/// What [`crate::boxed_init`] reads, root-only, from inside.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Inside {
+    pub prog: String,
+    pub args: Vec<String>,
+    pub tool_env: BTreeMap<String, String>,
+    pub command_env: BTreeMap<String, String>,
+    pub uid: u32,
+    /// Loopback listeners: address, port, and the socket each is forwarded to.
+    pub listen: Vec<(String, u16, String)>,
+}
+
+/// Runs the session in a box and removes the box. A box that cannot be set up as stated starts no
+/// tool and is recorded on `stop` as the executor's failure, which charges no attempt.
+pub fn run(spec: &SessionSpec, bx: &BoxSpec, stop: &Stop, clock: &dyn SessionClock) -> i32 {
+    let refuse = |why: &str| {
+        let why = format!("the box could not be set up: {why}");
+        // The refusal can come before anything has made the trace, and `note` only appends.
+        let _ = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&spec.log);
+        session::note(&spec.log, &why);
+        stop.fail_executor(&why);
+        NOT_SET_UP
+    };
+    let prepared = match Prepared::new(spec, bx) {
+        Ok(p) => p,
+        Err(why) => return refuse(&why),
+    };
+    let rc = match prepared.command(spec) {
+        Ok(cmd) => session::supervise(spec, stop, clock, cmd, None),
+        Err(why) => return refuse(&why),
+    };
+    let status = |f: &str| std::fs::read_to_string(bx.state.join("status").join(f)).ok();
+    let ready = status("ready").is_some();
+    let failed = status("failed");
+    drop(prepared);
+    if !ready && stop.signalled().is_none() {
+        return refuse(failed.as_deref().unwrap_or(&format!(
+            "the container engine ended rc={rc} before the box was ready"
+        )));
+    }
+    rc
+}
+
+fn name_of(bead: &str) -> String {
+    format!("spira-box-{bead}-{}", std::process::id())
+}
+
+fn call(program: &str, args: &[&str]) -> Result<String, String> {
+    let out = bounded_for(program, STEP_SECS)
+        .args(args)
+        .output()
+        .map_err(|e| format!("cannot run {program}: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "`{program} {}` failed ({}): {}",
+            args.join(" "),
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let dir = dir.display().to_string();
+    let mut all = vec!["-C", dir.as_str()];
+    all.extend(args);
+    call("git", &all)
+}
+
+/// The session's tree, its branch and where the host keeps both.
+#[derive(Clone)]
+struct Tree {
+    work: PathBuf,
+    git_dir: PathBuf,
+    common: PathBuf,
+    branch: String,
+}
+
+impl Tree {
+    fn of(work: &Path) -> Result<Tree, String> {
+        if !work.join(".git").is_file() {
+            return Err(format!("{} is not a linked git worktree", work.display()));
+        }
+        let at = |flag: &str| {
+            git(work, &["rev-parse", "--path-format=absolute", flag]).map(PathBuf::from)
+        };
+        Ok(Tree {
+            work: work.to_path_buf(),
+            git_dir: at("--git-dir")?,
+            common: at("--git-common-dir")?,
+            branch: git(work, &["symbolic-ref", "-q", "HEAD"])
+                .map_err(|e| format!("the work tree is on no branch: {e}"))?,
+        })
+    }
+
+    /// A git directory of the box's own: the host's refs and index, no hooks, no host config,
+    /// and the host's objects only to read.
+    fn private_git(&self, to: &Path) -> Result<(), String> {
+        let io = |e: std::io::Error| format!("cannot make the box's git directory: {e}");
+        for d in ["objects", "refs/heads", "info"] {
+            std::fs::create_dir_all(to.join(d)).map_err(io)?;
+        }
+        std::fs::write(to.join("HEAD"), format!("ref: {}\n", self.branch)).map_err(io)?;
+        std::fs::write(
+            to.join("config"),
+            format!("[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = {WORK}\n"),
+        )
+        .map_err(io)?;
+        let refs = git(
+            &self.work,
+            &["for-each-ref", "--format=%(objectname) %(refname)"],
+        )?;
+        std::fs::write(to.join("packed-refs"), format!("{refs}\n")).map_err(io)?;
+        std::fs::copy(self.git_dir.join("index"), to.join("index")).map_err(io)?;
+        let _ = std::fs::copy(self.common.join("info/exclude"), to.join("info/exclude"));
+        Ok(())
+    }
+
+    /// Brings the box's commits on the session's branch to the host: objects are copied, never
+    /// fetched, so nothing in the box's git directory is ever run or read as config. A branch the
+    /// box has not moved since the last time is left alone.
+    fn sync(&self, state: &Path) -> Result<(), String> {
+        let private = state.join("git");
+        let tip = read_ref(&private, &self.branch)?;
+        let brought = state.join("brought");
+        let matched = std::fs::read_to_string(&brought).unwrap_or_default();
+        if matched == tip {
+            return Ok(());
+        }
+        let host = format!("--git-dir={}", self.git_dir.display());
+        let now = call("git", &[&host, "rev-parse", &self.branch])?;
+        if tip == now {
+            return put(&brought, &tip);
+        }
+        if matched != now {
+            return Err(format!(
+                "the host branch moved to {now} since the box last matched it"
+            ));
+        }
+        let common = format!("--git-dir={}", self.common.display());
+        let mut pack = bounded_for("git", STEP_SECS)
+            .args([&common, "pack-objects", "-q", "--stdout", "--revs"])
+            .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", private.join("objects"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("git pack-objects: {e}"))?;
+        if let Some(mut revs) = pack.stdin.take() {
+            writeln!(revs, "{tip}\n^{now}").map_err(|e| format!("git pack-objects: {e}"))?;
+        }
+        let packed = pack
+            .wait_with_output()
+            .map_err(|e| format!("git pack-objects: {e}"))?;
+        if !packed.status.success() {
+            return Err(format!("the box's commits at {tip} cannot be read"));
+        }
+        let mut unpack = bounded_for("git", STEP_SECS)
+            .args([&common, "unpack-objects", "-q"])
+            .stdin(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("git unpack-objects: {e}"))?;
+        if let Some(mut to) = unpack.stdin.take() {
+            to.write_all(&packed.stdout)
+                .map_err(|e| format!("git unpack-objects: {e}"))?;
+        }
+        if !unpack
+            .wait()
+            .map_err(|e| format!("git unpack-objects: {e}"))?
+            .success()
+        {
+            return Err(format!("the box's commits at {tip} cannot be written"));
+        }
+        call("git", &[&host, "update-ref", &self.branch, &tip, &now])?;
+        let work = format!("--work-tree={}", self.work.display());
+        call("git", &[&host, &work, "read-tree", &tip])?;
+        put(&brought, &tip)
+    }
+}
+
+/// What the box's git directory holds that [`Tree::sync`] does not bring over: a HEAD off the
+/// session's branch, or another ref made or moved.
+fn strays(state: &Path, branch: &str) -> Option<String> {
+    let private = state.join("git");
+    let head = std::fs::read_to_string(private.join("HEAD")).unwrap_or_default();
+    if head.trim() != format!("ref: {branch}") {
+        return Some(format!("the box's HEAD is not on {branch}"));
+    }
+    let listed = |file: PathBuf| -> BTreeMap<String, String> {
+        std::fs::read_to_string(file)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.split_once(' '))
+            .map(|(sha, name)| (name.to_string(), sha.to_string()))
+            .collect()
+    };
+    let mut now = listed(private.join("packed-refs"));
+    let mut dirs = vec![private.join("refs")];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                dirs.push(entry.path());
+            } else if let Ok(name) = entry.path().strip_prefix(&private) {
+                let sha = std::fs::read_to_string(entry.path()).unwrap_or_default();
+                now.insert(shown(name), sha.trim().to_string());
+            }
+        }
+    }
+    let was = listed(state.join("refs"));
+    now.iter()
+        .find(|(name, sha)| name.as_str() != branch && was.get(*name) != Some(sha))
+        .map(|(name, _)| format!("the box holds {name}, which was not brought over"))
+}
+
+/// An earlier box's scratch directory: removed once everything it holds is on the host, else set
+/// aside under another name. Never deleted while it may hold the only copy of a commit.
+fn clear_left(tree: &Tree, state: &Path, log: &Path) -> Result<(), String> {
+    let private = state.join("git");
+    let held = private.is_dir();
+    give_back(&if held {
+        vec![&tree.work, state]
+    } else {
+        vec![state]
+    })?;
+    let unbrought = held
+        .then(|| {
+            tree.sync(state)
+                .err()
+                .or_else(|| strays(state, &tree.branch))
+        })
+        .flatten();
+    let Some(why) = unbrought else {
+        return std::fs::remove_dir_all(state)
+            .map_err(|e| format!("cannot empty {}: {e}", state.display()));
+    };
+    let aside = (1..)
+        .map(|n| PathBuf::from(format!("{}.kept-{n}", state.display())))
+        .find(|p| !p.exists())
+        .ok_or("no name is left to set the earlier box aside under")?;
+    std::fs::rename(state, &aside)
+        .map_err(|e| format!("cannot set {} aside: {e}", state.display()))?;
+    session::note(
+        log,
+        &format!(
+            "box: an earlier box: {why}; it is kept at {}",
+            aside.display()
+        ),
+    );
+    Ok(())
+}
+
+/// The commit `name` points at in `git_dir`, read as text: a loose ref, else a packed one.
+fn read_ref(git_dir: &Path, name: &str) -> Result<String, String> {
+    let loose = std::fs::read_to_string(git_dir.join(name)).ok();
+    let found = loose.or_else(|| {
+        let packed = std::fs::read_to_string(git_dir.join("packed-refs")).ok()?;
+        packed
+            .lines()
+            .find_map(|l| l.strip_suffix(name)?.strip_suffix(' ').map(str::to_string))
+    });
+    found
+        .map(|t| t.trim().to_string())
+        .filter(|t| t.len() >= 40 && t.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(|| format!("the box's {name} names no commit"))
+}
+
+trait Half: Read + Write + Send + Sized + 'static {
+    fn split(&self) -> std::io::Result<Self>;
+    fn done_writing(&self);
+}
+
+impl Half for UnixStream {
+    fn split(&self) -> std::io::Result<Self> {
+        self.try_clone()
+    }
+    fn done_writing(&self) {
+        let _ = self.shutdown(Shutdown::Write);
+    }
+}
+
+impl Half for TcpStream {
+    fn split(&self) -> std::io::Result<Self> {
+        self.try_clone()
+    }
+    fn done_writing(&self) {
+        let _ = self.shutdown(Shutdown::Write);
+    }
+}
+
+/// Copies both ways until both sides have finished writing.
+fn join<A: Half, B: Half>(a: A, b: B) {
+    let (Ok(mut from_a), Ok(mut to_b)) = (a.split(), b.split()) else {
+        return;
+    };
+    let up = std::thread::spawn(move || {
+        let _ = std::io::copy(&mut from_a, &mut to_b);
+        to_b.done_writing();
+    });
+    let (mut from_b, mut to_a) = (b, a);
+    let _ = std::io::copy(&mut from_b, &mut to_a);
+    to_a.done_writing();
+    let _ = up.join();
+}
+
+pub(crate) fn forward_tcp(listener: TcpListener, socket: PathBuf) {
+    std::thread::spawn(move || {
+        for client in listener.incoming().flatten() {
+            let socket = socket.clone();
+            std::thread::spawn(move || {
+                if let Ok(up) = UnixStream::connect(&socket) {
+                    join(client, up);
+                }
+            });
+        }
+    });
+}
+
+pub(crate) fn forward_unix(listener: UnixListener, socket: PathBuf) {
+    std::thread::spawn(move || {
+        for client in listener.incoming().flatten() {
+            let socket = socket.clone();
+            std::thread::spawn(move || {
+                if let Ok(up) = UnixStream::connect(&socket) {
+                    join(client, up);
+                }
+            });
+        }
+    });
+}
+
+/// The host's ends of the box's sockets. Dropping it closes the lifeline, on which a box whose
+/// dwarf has gone ends itself, and stops every forwarder.
+struct Relays {
+    shut: Arc<AtomicBool>,
+    paths: Vec<PathBuf>,
+    threads: Vec<std::thread::JoinHandle<()>>,
+    lifeline: Arc<Mutex<Vec<UnixStream>>>,
+}
+
+impl Relays {
+    fn serve(
+        &mut self,
+        path: PathBuf,
+        each: impl Fn(UnixStream) + Send + Sync + 'static,
+    ) -> Result<(), String> {
+        let listener = UnixListener::bind(&path)
+            .map_err(|e| format!("the network: cannot listen on {}: {e}", path.display()))?;
+        let (shut, each) = (Arc::clone(&self.shut), Arc::new(each));
+        self.paths.push(path);
+        self.threads.push(std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                if shut.load(Ordering::SeqCst) {
+                    return;
+                }
+                let Ok(stream) = stream else { continue };
+                let each = Arc::clone(&each);
+                std::thread::spawn(move || each(stream));
+            }
+        }));
+        Ok(())
+    }
+}
+
+impl Drop for Relays {
+    fn drop(&mut self) {
+        self.shut.store(true, Ordering::SeqCst);
+        for path in &self.paths {
+            let _ = UnixStream::connect(path);
+        }
+        for t in self.threads.drain(..) {
+            let _ = t.join();
+        }
+        self.lifeline
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
+}
+
+/// A box ready to run. Dropping it removes the container, gives the tree back to the host user,
+/// brings the commits over and removes the scratch directory.
+struct Prepared {
+    bx: BoxSpec,
+    tree: Tree,
+    log: PathBuf,
+    work_mode: u32,
+    args: Vec<String>,
+    relays: Option<Relays>,
+    door: Option<SessionDoor>,
+}
+
+impl Prepared {
+    fn new(spec: &SessionSpec, bx: &BoxSpec) -> Result<Prepared, String> {
+        let tree = Tree::of(&spec.cwd)?;
+        let rootless = call(
+            "podman",
+            &["info", "--format", "{{.Host.Security.Rootless}}"],
+        )?;
+        if rootless != "true" {
+            return Err("podman is not rootless".to_string());
+        }
+        remove_stale(&bx.bead)?;
+        let work_mode = std::fs::metadata(&tree.work)
+            .map_err(|e| format!("{}: {e}", tree.work.display()))?
+            .permissions()
+            .mode();
+        if bx.state.exists() {
+            clear_left(&tree, &bx.state, &spec.log)?;
+        }
+        let mut p = Prepared {
+            bx: bx.clone(),
+            tree,
+            log: spec.log.clone(),
+            work_mode,
+            args: Vec::new(),
+            relays: None,
+            door: None,
+        };
+        p.lay_out(spec)?;
+        Ok(p)
+    }
+
+    fn lay_out(&mut self, spec: &SessionSpec) -> Result<(), String> {
+        let bx = &self.bx;
+        let state = bx.state.clone();
+        for dir in [&state, &state.join("sock"), &state.join("status")] {
+            private(dir)?;
+        }
+        self.tree.private_git(&state.join("git"))?;
+        std::fs::copy(state.join("git/packed-refs"), state.join("refs"))
+            .map_err(|e| cannot_write(&state.join("refs"), e))?;
+        put(
+            &state.join("brought"),
+            &read_ref(&state.join("git"), &self.tree.branch)?,
+        )?;
+        put(&state.join("dotgit"), &format!("gitdir: {GIT}\n"))?;
+
+        let host = HostTools::of(spec)?;
+        let mounts = mounts(&self.tree, &self.bx, &host)?;
+        let root = state.join("rootfs");
+        lay_rootfs(&root, &mounts)?;
+        lay_etc(&root, &self.bx)?;
+
+        self.door = Some(door(spec, &self.bx, self.tree.clone(), host.work.clone())?);
+        let (relays, listen, hosts) = relays(&self.bx)?;
+        self.relays = Some(relays);
+        put(&root.join("etc/hosts"), &hosts)?;
+
+        let inside = inside(spec, &self.bx, &host, listen);
+        let inside = serde_json::to_string(&inside).map_err(|e| e.to_string())?;
+        put(&state.join("status/box.json"), &inside)?;
+        self.args = engine_args(&self.bx.bead, mounts, &root)?;
+        Ok(())
+    }
+
+    fn command(&self, spec: &SessionSpec) -> Result<Command, String> {
+        let open = |e: std::io::Error| format!("cannot open the session's task or trace: {e}");
+        let stdin = std::fs::File::open(&spec.stdin_file).map_err(open)?;
+        let out = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&spec.log)
+            .map_err(open)?;
+        let err = out.try_clone().map_err(open)?;
+        let mut cmd = Command::new("podman");
+        cmd.args(&self.args)
+            .stdin(stdin)
+            .stdout(out)
+            .stderr(err)
+            .process_group(0);
+        Ok(cmd)
+    }
+}
+
+fn shown(p: &Path) -> String {
+    p.display().to_string()
+}
+
+fn cannot_write(what: &Path, e: std::io::Error) -> String {
+    format!("cannot write {}: {e}", what.display())
+}
+
+fn make(dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| cannot_write(dir, e))
+}
+
+fn put(path: &Path, text: &str) -> Result<(), String> {
+    std::fs::write(path, text).map_err(|e| cannot_write(path, e))
+}
+
+/// A directory only the host user, and so only the tool in the box, can enter.
+fn private(dir: &Path) -> Result<(), String> {
+    make(dir)?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+        .map_err(|e| cannot_write(dir, e))
+}
+
+/// What the box takes from the host's own install.
+struct HostTools {
+    cargo_bin: PathBuf,
+    cargo_registry: PathBuf,
+    rustup: PathBuf,
+    env_bin: PathBuf,
+    work: PathBuf,
+    registry: PathBuf,
+}
+
+impl HostTools {
+    fn of(spec: &SessionSpec) -> Result<HostTools, String> {
+        let home = spec
+            .env
+            .get("HOME")
+            .filter(|h| !h.is_empty())
+            .ok_or("HOME is unset: the build tools cannot be found")?;
+        let work = spec
+            .env
+            .get("PATH")
+            .and_then(|p| crate::restrict::work_bin_dir(p, |f| f.is_file()))
+            .map(|d| Path::new(&d).join("work"))
+            .ok_or("`work` is not on the session's PATH")?;
+        let work = std::fs::canonicalize(&work).map_err(|e| format!("{}: {e}", work.display()))?;
+        let release = spec
+            .env
+            .get(env_names::RELEASE)
+            .filter(|r| !r.is_empty())
+            .map(PathBuf::from)
+            .ok_or_else(|| format!("{} is unset: no config registry", env_names::RELEASE))?;
+        let registry = release.join("spira/conf.d");
+        if !registry.is_dir() {
+            return Err(format!("{} holds no config registry", registry.display()));
+        }
+        Ok(HostTools {
+            cargo_bin: Path::new(home).join(".cargo/bin"),
+            cargo_registry: Path::new(home).join(".cargo/registry"),
+            rustup: Path::new(home).join(".rustup"),
+            env_bin: PathBuf::from(spira_config::spira_env_bin(home)),
+            work,
+            registry,
+        })
+    }
+}
+
+struct Mount {
+    src: String,
+    dst: String,
+    mode: &'static str,
+    file: bool,
+}
+
+/// In order: a later mount may sit inside an earlier one.
+#[derive(Default)]
+struct Mounts(Vec<Mount>);
+
+impl Mounts {
+    fn add(&mut self, src: &Path, dst: &str, mode: &'static str) {
+        self.0.push(Mount {
+            src: shown(src),
+            dst: dst.to_string(),
+            mode,
+            file: src.is_file(),
+        });
+    }
+
+    /// A host directory, read-only where the host has it; nothing when the host has none.
+    fn same(&mut self, dir: &Path) {
+        if dir.is_dir() {
+            self.add(dir, &shown(dir), "ro");
+        }
+    }
+}
+
+fn mounts(tree: &Tree, bx: &BoxSpec, host: &HostTools) -> Result<Mounts, String> {
+    let mut m = Mounts::default();
+    use system_paths::{ETC_ALTERNATIVES, ETC_SSL, NIX, USR};
+    for p in [USR, NIX, ETC_ALTERNATIVES, ETC_SSL] {
+        m.same(Path::new(p));
+    }
+    for p in [&host.cargo_bin, &host.rustup, &host.env_bin] {
+        m.same(p);
+    }
+    for p in &bx.tool.dirs {
+        if !p.is_dir() {
+            return Err(format!("the tool's directory {} is missing", p.display()));
+        }
+        m.same(p);
+    }
+    let borrowed = std::fs::read_to_string(tree.common.join("objects/info/alternates"));
+    for p in borrowed.unwrap_or_default().lines() {
+        m.same(Path::new(p));
+    }
+    if host.cargo_registry.is_dir() {
+        m.add(
+            &host.cargo_registry,
+            &format!("{HOME}/.cargo/registry"),
+            "ro",
+        );
+    }
+    m.add(&tree.work, WORK, "rw");
+    m.add(&bx.state.join("dotgit"), WORK_DOTGIT, "ro");
+    m.add(&bx.state.join("git"), GIT, "rw");
+    m.add(&tree.common.join("objects"), OBJECTS, "ro");
+    m.add(&bx.state.join("sock"), SOCKETS, "rw");
+    m.add(&bx.state.join("status"), STATUS, "rw");
+    m.add(&host.registry, &format!("{RELEASE}/spira/conf.d"), "ro");
+    m.add(&host.work, BIN_WORK, "ro");
+    m.add(&bx.init, INIT, "ro");
+    shim_shells(&mut m, &bx.init)?;
+    if bx.tool.signin.is_empty() || Path::new(&bx.tool.signin).starts_with(&tree.work) {
+        return Err("the tool's sign-in is unset or inside the work tree".to_string());
+    }
+    m.0.push(Mount {
+        src: bx.tool.signin.clone(),
+        dst: SIGNIN.to_string(),
+        mode: "rw",
+        file: false,
+    });
+    Ok(m)
+}
+
+/// Puts `init` where each shell is, and the shell itself where only `init` looks.
+fn shim_shells(m: &mut Mounts, init: &Path) -> Result<(), String> {
+    for shell in [system_paths::BIN_SH, system_paths::BIN_BASH] {
+        let real = std::fs::canonicalize(shell).map_err(|e| format!("{shell}: {e}"))?;
+        let name = real
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if !["sh", "bash", "dash"].contains(&name.as_str()) {
+            return Err(format!(
+                "the second user: no shim for the shell {}",
+                real.display()
+            ));
+        }
+        let kept = format!("{REAL_SHELLS}/{name}");
+        if m.0.iter().all(|at| at.dst != kept) {
+            m.add(&real, &kept, "ro");
+            m.add(init, &shown(&real), "ro");
+        }
+    }
+    Ok(())
+}
+
+/// The read-only root's own skeleton: every mount point, and the host's `/bin`-style links.
+fn lay_rootfs(root: &Path, mounts: &Mounts) -> Result<(), String> {
+    let at = |p: &str| root.join(p.trim_start_matches('/'));
+    for d in [
+        "proc", "sys", "dev", "tmp", "run", "var/tmp", "etc", "usr", RUN, HOME,
+    ] {
+        make(&at(d))?;
+    }
+    for m in &mounts.0 {
+        // Already in the host's /usr, or inside the work tree.
+        if Path::new(&m.dst).starts_with(system_paths::USR) && m.dst != system_paths::USR
+            || m.dst == WORK_DOTGIT
+        {
+            continue;
+        }
+        if m.file {
+            make(at(&m.dst).parent().unwrap_or(root))?;
+            put(&at(&m.dst), "")?;
+        } else {
+            make(&at(&m.dst))?;
+        }
+    }
+    for link in ["bin", "sbin", "lib", "lib32", "lib64"] {
+        if let Ok(to) = std::fs::read_link(Path::new("/").join(link)) {
+            std::os::unix::fs::symlink(&to, root.join(link)).map_err(|e| cannot_write(root, e))?;
+        }
+    }
+    put(&at(MARKER), "")?;
+    private(&at(SIGNIN_DIR))
+}
+
+fn lay_etc(root: &Path, bx: &BoxSpec) -> Result<(), String> {
+    let uid = bx.command_uid;
+    put(
+        &root.join("etc/passwd"),
+        &format!(
+            "root:x:0:{uid}:tool:{SIGNIN}:{sh}\nworker:x:{uid}:{uid}::{HOME}:{sh}\n",
+            sh = system_paths::BIN_SH
+        ),
+    )?;
+    put(
+        &root.join("etc/group"),
+        &format!("root:x:0:\nworker:x:{uid}:\n"),
+    )?;
+    put(&root.join("etc/nsswitch.conf"), "hosts: files\n")?;
+    // Two users share one tree, so git's ownership check can only get in the way.
+    put(&root.join("etc/gitconfig"), "[safe]\n\tdirectory = *\n")?;
+    put(
+        &root.join(CONFIG.trim_start_matches('/')),
+        &format!(
+            "[spira]\ninstance = \"prod\"\nid_prefix = {}\nlc_socket = \"{RUN}/lc.sock\"\n",
+            serde_json::json!(bx.id_prefix)
+        ),
+    )
+}
+
+type Listen = Vec<(String, u16, String)>;
+
+/// The host's ends of the lifeline, the door and each declared address; with them the listeners
+/// the box is to open and the names its `hosts` file holds.
+fn relays(bx: &BoxSpec) -> Result<(Relays, Listen, String), String> {
+    let sock = bx.state.join("sock");
+    let mut relays = Relays {
+        shut: Arc::default(),
+        paths: Vec::new(),
+        threads: Vec::new(),
+        lifeline: Arc::default(),
+    };
+    let lifeline = Arc::clone(&relays.lifeline);
+    relays.serve(sock.join("life.sock"), move |s| {
+        lifeline.lock().unwrap_or_else(|e| e.into_inner()).push(s);
+    })?;
+
+    let mut hosts = "127.0.0.1 localhost\n".to_string();
+    let mut listen = Vec::new();
+    for (i, a) in bx.tool.addresses.iter().enumerate() {
+        check_address(a)?;
+        let ip = if a.host == "localhost" {
+            "127.0.0.1".to_string()
+        } else {
+            let ip = format!("127.0.1.{}", i + 1);
+            hosts.push_str(&format!("{ip} {}\n", a.host));
+            ip
+        };
+        let to = a.clone();
+        relays.serve(sock.join(format!("{i}.sock")), move |client| {
+            if let Ok(up) = TcpStream::connect((to.host.as_str(), to.port)) {
+                join(client, up);
+            }
+        })?;
+        listen.push((ip, a.port, format!("{SOCKETS}/{i}.sock")));
+    }
+    Ok((relays, listen, hosts))
+}
+
+fn check_address(a: &Address) -> Result<(), String> {
+    let named = !a.host.is_empty()
+        && a.host.parse::<std::net::IpAddr>().is_err()
+        && a.host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.');
+    let resolves = (a.host.as_str(), a.port)
+        .to_socket_addrs()
+        .is_ok_and(|mut found| found.next().is_some());
+    if named && a.port != 0 && resolves {
+        Ok(())
+    } else {
+        Err(format!(
+            "the network: {}:{} is not a host name that resolves and a port",
+            a.host, a.port
+        ))
+    }
+}
+
+/// The box's own session door, in front of the session's: the same requests are admitted, and
+/// before a submit is relayed the box's commits are brought to the host and the submit fences run
+/// there.
+fn door(
+    spec: &SessionSpec,
+    bx: &BoxSpec,
+    tree: Tree,
+    work: PathBuf,
+) -> Result<SessionDoor, String> {
+    let need = |k: &str| {
+        spec.env
+            .get(k)
+            .filter(|v| !v.is_empty())
+            .cloned()
+            .ok_or_else(|| format!("the session has no {k}, so `work` has no door"))
+    };
+    let (upstream, persona) = (need(env_names::LC_SOCKET)?, need(env_names::RUNE)?);
+    let prefix = bx.id_prefix.clone();
+    let state = bx.state.clone();
+    let env = spec.env.clone();
+    let fences: BeforeSubmit = Box::new(move |_| {
+        if let Err(why) = tree.sync(&state) {
+            return SubmitStep::Refused(why);
+        }
+        let judged = bounded_for(&work, STEP_SECS)
+            .args(["submit", "--fences-only"])
+            .env_clear()
+            .envs(&env)
+            .current_dir(&tree.work)
+            .output();
+        match judged {
+            Ok(o) if o.status.success() => SubmitStep::Relay(None),
+            Ok(o) => SubmitStep::Refused(String::from_utf8_lossy(&o.stderr).trim().to_string()),
+            Err(e) => SubmitStep::Refused(format!("the submit fences could not be run: {e}")),
+        }
+    });
+    SessionDoor::open_with(
+        &bx.state.join("sock/door.sock"),
+        Path::new(&upstream),
+        Binding {
+            item: bx.bead.clone(),
+            persona,
+            is_item_id: Box::new(move |s| bead::looks_like_bead_id(&prefix, s)),
+        },
+        Some(fences),
+    )
+}
+
+/// The environments: the commands', and the tool's, which alone names the sign-in.
+fn inside(spec: &SessionSpec, bx: &BoxSpec, host: &HostTools, listen: Listen) -> Inside {
+    let path = [
+        BIN.to_string(),
+        shown(&host.env_bin),
+        system_paths::SYSTEM_PATH_MIN.to_string(),
+        shown(&host.cargo_bin),
+    ]
+    .join(":");
+    let mut common: BTreeMap<String, String> = [
+        env_names::RUNE,
+        env_names::DWARF,
+        env_names::BEAD_ID,
+        env_names::WORK_BEAD_ID,
+        "BEADS_ACTOR",
+        "TERM",
+        "LANG",
+        "GIT_AUTHOR_NAME",
+        "GIT_AUTHOR_EMAIL",
+        "GIT_COMMITTER_NAME",
+        "GIT_COMMITTER_EMAIL",
+    ]
+    .iter()
+    .filter_map(|k| Some((k.to_string(), spec.env.get(*k)?.clone())))
+    .collect();
+    for (k, v) in [
+        ("PATH", path.as_str()),
+        ("HOME", HOME),
+        ("TMPDIR", system_paths::TMP),
+        (env_names::WORK, WORK),
+        (env_names::LC_SOCKET, &format!("{RUN}/lc.sock")),
+        (env_names::TOML, CONFIG),
+        (env_names::RELEASE, RELEASE),
+        ("GIT_ALTERNATE_OBJECT_DIRECTORIES", OBJECTS),
+        ("RUSTUP_HOME", &shown(&host.rustup)),
+        ("CARGO_HOME", &format!("{HOME}/.cargo")),
+        ("CARGO_NET_OFFLINE", "true"),
+    ] {
+        common.insert(k.to_string(), v.to_string());
+    }
+    let mut tool_env = common.clone();
+    tool_env.extend(bx.tool.env.clone());
+    tool_env.insert("HOME".to_string(), SIGNIN.to_string());
+    Inside {
+        prog: spec.prog.clone(),
+        args: spec.args.clone(),
+        tool_env,
+        command_env: common,
+        uid: bx.command_uid,
+        listen,
+    }
+}
+
+fn engine_args(bead: &str, mounts: Mounts, root: &Path) -> Result<Vec<String>, String> {
+    let mut args: Vec<String> = [
+        "run",
+        "--rm",
+        "-i",
+        "--network",
+        "none",
+        "--no-hosts",
+        "--read-only",
+        "--security-opt",
+        "no-new-privileges",
+        "--http-proxy=false",
+    ]
+    .map(str::to_string)
+    .to_vec();
+    args.extend([
+        "--tmpfs".to_string(),
+        format!("{RUN}:rw,mode=0755"),
+        "--tmpfs".to_string(),
+        format!("{HOME}:rw,exec,mode=1777"),
+        "--name".to_string(),
+    ]);
+    args.push(name_of(bead));
+    args.extend(["--label".to_string(), format!("{LABEL}={bead}")]);
+    for m in mounts.0 {
+        if m.src.contains(':') {
+            return Err(format!("cannot mount {}: its name holds a colon", m.src));
+        }
+        args.extend([
+            "--volume".to_string(),
+            format!("{}:{}:{}", m.src, m.dst, m.mode),
+        ]);
+    }
+    args.extend([
+        "--rootfs".to_string(),
+        shown(root),
+        INIT.to_string(),
+        "box-init".to_string(),
+    ]);
+    Ok(args)
+}
+
+impl Drop for Prepared {
+    fn drop(&mut self) {
+        let note = |why: String| session::note(&self.log, &format!("box: {why}"));
+        if let Err(why) = call(
+            "podman",
+            &["rm", "-f", "--ignore", "-t", "0", &name_of(&self.bx.bead)],
+        ) {
+            note(why);
+        }
+        drop((self.relays.take(), self.door.take()));
+        let private = self.bx.state.join("git");
+        if private.is_dir() {
+            if let Err(why) = give_back(&[&self.tree.work, &self.bx.state]) {
+                note(why);
+            }
+            let mode = std::fs::Permissions::from_mode(self.work_mode);
+            if let Err(e) = std::fs::set_permissions(&self.tree.work, mode) {
+                note(format!("cannot restore the work tree's mode: {e}"));
+            }
+            let unbrought = self
+                .tree
+                .sync(&self.bx.state)
+                .err()
+                .or_else(|| strays(&self.bx.state, &self.tree.branch));
+            if let Some(why) = unbrought {
+                note(format!(
+                    "{why}; its git directory is kept at {}",
+                    private.display()
+                ));
+                return;
+            }
+        }
+        if let Err(e) = std::fs::remove_dir_all(&self.bx.state) {
+            note(format!("cannot remove {}: {e}", self.bx.state.display()));
+        }
+    }
+}
+
+/// Files the second user made belong to a subordinate id on the host; make them the host user's.
+fn give_back(paths: &[&Path]) -> Result<(), String> {
+    let shown: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
+    let mut args = vec!["unshare", "chown", "-Rh", "0:0"];
+    args.extend(shown.iter().map(String::as_str));
+    call("podman", &args).map(drop)
+}
+
+/// A box an earlier session of this item left behind.
+fn remove_stale(bead: &str) -> Result<(), String> {
+    let filter = format!("label={LABEL}={bead}");
+    let left = call("podman", &["ps", "-a", "-q", "--filter", &filter])?;
+    for id in left.lines() {
+        call("podman", &["rm", "-f", "--ignore", "-t", "0", id])?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SHA: &str = "0123456789012345678901234567890123456789";
+
+    #[test_id(tbito41)]
+    #[test]
+    fn a_ref_is_read_loose_then_packed_and_only_as_a_commit_id() {
+        let d = testkit::TempDir::new("box-ref");
+        let name = "refs/heads/spira/sp-x";
+        std::fs::write(
+            d.join("packed-refs"),
+            format!("{SHA} refs/heads/spira/sp-x-2\n{SHA} {name}\n"),
+        )
+        .unwrap();
+        assert_eq!(read_ref(&d, name).unwrap(), SHA);
+        std::fs::create_dir_all(d.join("refs/heads/spira")).unwrap();
+        std::fs::write(d.join(name), "ref: refs/heads/main\n").unwrap();
+        assert!(read_ref(&d, name).is_err());
+    }
+}
