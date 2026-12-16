@@ -497,6 +497,8 @@ pub struct TaskFacts<'a> {
     pub description: &'a str,
     /// [`match_brief`]'s answer.
     pub images: &'a str,
+    /// [`bead::plan::Plan::section`].
+    pub plan: &'a str,
     pub notes: &'a str,
     pub history: &'a str,
     pub prior: &'a str,
@@ -529,6 +531,9 @@ pub fn static_task(f: &TaskFacts) -> String {
             "\n## Prior attempt\n{}\n",
             f.prior.trim_end_matches('\n')
         ));
+    }
+    if !f.plan.is_empty() {
+        s.push_str(&format!("\n{}\n", f.plan.trim_end_matches('\n')));
     }
     if !f.lint_rules.trim().is_empty() {
         s.push_str(&format!("\n{}\n", f.lint_rules.trim_end_matches('\n')));
@@ -1201,6 +1206,7 @@ mod tests {
             deadline: "**This session has no wall-clock deadline.**",
             description: "## Outcome\n\nIt works.\n",
             images: "",
+            plan: "",
             notes,
             prior,
             lint_rules: "",

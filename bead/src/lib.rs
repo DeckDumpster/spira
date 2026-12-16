@@ -24,6 +24,7 @@ pub mod steward;
 pub use drafts::depends;
 pub use drafts::draft_blocks;
 pub use drafts::issue;
+pub use drafts::plan;
 pub use drafts::review::review_filed_from;
 use drafts::review::{FOLLOWUP_WORDS, SPLIT_WORDS};
 pub use drafts::shape;
