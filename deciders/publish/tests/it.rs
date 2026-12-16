@@ -197,11 +197,14 @@ fn a_push_delivery_whose_read_a_restart_cut_is_read_again_with_no_store_reload()
     let (stream, tick) = boot(&declared);
     rig.declare(&declared.name, &stream, tick.clone());
     deliver_forge(&mut rig, runtime::ForgeKind::Push);
-    rig.advance(60_000).unwrap();
+    rig.advance(1_000).unwrap();
     assert_eq!(times_asked(&rig, p::OBSERVE), 1, "{:?}", rig.requested());
 
     rig.reopen(woken()).expect("the runtime restarts");
     rig.declare(&declared.name, &stream, tick);
-    rig.advance(60_000).unwrap();
+    rig.advance(1_000).unwrap();
     assert_eq!(times_asked(&rig, p::OBSERVE), 2, "{:?}", rig.requested());
+    let again = rig.requested().iter().filter(|q| q.name == p::OBSERVE).nth(1).unwrap();
+    let said: p::ObserveIn = serde_json::from_str(&again.input).unwrap();
+    assert!(said.read, "the delivery's read: {said:?}");
 }

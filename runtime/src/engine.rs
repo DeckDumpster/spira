@@ -379,11 +379,10 @@ struct Ticking {
     /// The newest payload of each declared topic heard since the task's previous tick, and a wake held while an effect of the task was in flight.
     pending_topics: BTreeMap<String, String>,
     topic_deferred: Option<RunCause>,
-    /// When each kind of forge delivery first woke the row since its last tick, and the ones its running tick carries.
+    /// When each kind of forge delivery first woke the row, until a run decides and takes it.
     forge_heard: BTreeMap<ForgeKind, ForgeHeard>,
     /// The delivery not yet run: whichever run takes its keys is its run.
     forge_cause: Option<RunCause>,
-    forge_run: BTreeMap<ForgeKind, ForgeRun>,
     owed: Owed,
     /// Ids of the timers this task armed, whose rows are kept with its wake row.
     armed: BTreeSet<String>,
@@ -476,11 +475,13 @@ pub const STORE_KEYS_OVERFLOW: &str = "store:*";
 struct ForgeHeard {
     journaled: u64,
     dispatched: u64,
+    /// Whether an effect of the task was in flight when it was heard.
+    held: bool,
     /// The milliseconds from made to journal that fell before the runtime had started, and the rest; none for a delivery that did not say when it was made.
     before: Option<(u64, u64)>,
 }
 
-/// A heard delivery as the run that carries it began.
+/// A heard delivery as the run that carries it decided.
 #[derive(Clone, Copy, Debug)]
 struct ForgeRun {
     heard: ForgeHeard,
@@ -599,8 +600,6 @@ pub struct Engine {
     /// The timer behind each queued local tick.
     tick_of: BTreeMap<EventId, ScheduleRow>,
     resolves: BTreeMap<EventId, String>,
-    /// Whether the handler being called is acting for a run that carries owed deliveries.
-    of_run: bool,
     /// The wake of each recent event, and whether the event began a run (`true`) or derives from one.
     wakes: BTreeMap<EventId, (Wake, bool)>,
     wake_order: VecDeque<EventId>,
@@ -639,6 +638,10 @@ pub struct Engine {
     sweep_counted: BTreeSet<EventId>,
     /// What began each run, for the events whose wake is remembered.
     causes: BTreeMap<EventId, RunCause>,
+    /// The deliveries each deciding run took, by its tick, until the task first acts for them.
+    forge_runs: BTreeMap<EventId, (String, BTreeMap<ForgeKind, ForgeRun>)>,
+    /// The run in `forge_runs` each event descends from.
+    forge_run_of: BTreeMap<EventId, EventId>,
 }
 
 impl Ticking {
@@ -676,6 +679,7 @@ impl Ticking {
             let heard = ForgeHeard {
                 journaled: delivery.journaled,
                 dispatched: now,
+                held: false,
                 before: delivery.before,
             };
             let first = self.forge_heard.entry(kind).or_insert(heard);
@@ -692,6 +696,34 @@ impl Ticking {
             self.signal_at = Some(now);
             self.owed.hear(delivery);
         }
+    }
+
+    /// The deliveries heard so far, for the run deciding at `now`. One still held by an effect waited behind it until now, and `window` never passes the delivery's own.
+    fn take_forge(&mut self, now: u64) -> BTreeMap<ForgeKind, ForgeRun> {
+        let released = self.forge_ready.take();
+        let delay = self.wake.delivery.delay_ms().unwrap_or(0);
+        std::mem::take(&mut self.forge_heard)
+            .into_iter()
+            .map(|(kind, heard)| {
+                let ready = if heard.held {
+                    released.unwrap_or(now)
+                } else {
+                    heard.dispatched
+                }
+                .max(heard.dispatched);
+                let due = heard
+                    .dispatched
+                    .saturating_add(delay)
+                    .clamp(ready, now.max(ready));
+                let run = ForgeRun {
+                    heard,
+                    ready,
+                    due,
+                    started: now,
+                };
+                (kind, run)
+            })
+            .collect()
     }
 
     /// Whether the sweep may run this task for a store move: not when it reads no store key, and not when everything it heard under its reads was heard on demand.
@@ -905,7 +937,6 @@ impl Engine {
                             pending_keys: BTreeSet::new(),
                             forge_heard: BTreeMap::new(),
                             forge_cause: None,
-                            forge_run: BTreeMap::new(),
                             owed: Owed::default(),
                             armed: BTreeSet::new(),
                             stalled: None,
@@ -992,6 +1023,8 @@ impl Engine {
             boot_tags: BTreeMap::new(),
             boot_kinds: BTreeMap::new(),
             causes: BTreeMap::new(),
+            forge_runs: BTreeMap::new(),
+            forge_run_of: BTreeMap::new(),
             ticking,
             saved_wake: BTreeMap::new(),
             forgotten: BTreeSet::new(),
@@ -1007,7 +1040,6 @@ impl Engine {
             routine_units: Vec::new(),
             forge_repos: None,
             booted_ms: 0,
-            of_run: false,
             sweep_run: BTreeMap::new(),
             heard_rev: None,
             lost_rev: None,
@@ -2029,6 +2061,8 @@ impl Engine {
                     self.sweep_run.remove(&old);
                     self.sweep_counted.remove(&old);
                     self.causes.remove(&old);
+                    self.forge_runs.remove(&old);
+                    self.forge_run_of.remove(&old);
                 }
             }
         }
@@ -2048,12 +2082,18 @@ impl Engine {
     }
 
     /// A task's first act in a run that carried forge deliveries says how long each waited since it was journaled.
-    fn note_forge_act(&mut self, task: &str) {
-        let Some(t) = self.ticking.get_mut(task) else {
+    fn note_forge_act(&mut self, task: &str, ev: &EventId) {
+        let Some(tick) = self.forge_run_of.get(ev) else {
+            return;
+        };
+        if self.forge_runs.get(tick).is_none_or(|(t, _)| t != task) {
+            return;
+        }
+        let Some((_, carried)) = self.forge_runs.remove(tick) else {
             return;
         };
         let now = self.clock.now_ms();
-        for (kind, run) in std::mem::take(&mut t.forge_run) {
+        for (kind, run) in carried {
             let (journaled, started) = (run.heard.journaled, run.started.min(now));
             let mut at = journaled;
             let mut part = |end: u64| {
@@ -2093,6 +2133,9 @@ impl Engine {
         self.set_wake(id, wake, false);
         if let Some(run) = self.sweep_run.get(cause).cloned() {
             self.sweep_run.insert(id.clone(), run);
+        }
+        if let Some(run) = self.forge_run_of.get(cause).cloned() {
+            self.forge_run_of.insert(id.clone(), run);
         }
     }
 
@@ -2291,7 +2334,7 @@ impl Engine {
                 Command::Effect(spec) if mode == Mode::Act => {
                     match self.request(handler, &ev.stream, id, spec, ev, ev.at)? {
                         Some(req) => {
-                            self.note_forge_act(handler);
+                            self.note_forge_act(handler, &ev.id);
                             self.found_work(ev, handler);
                             self.wrote(own, req, false)
                         }
@@ -2367,7 +2410,7 @@ impl Engine {
                     self.memory_only.insert(req.id.0.clone());
                     self.owners.insert(req.id.0.clone(), handler.into());
                     self.requesters.insert(req.id.0.clone(), handler.into());
-                    if self.of_run {
+                    if self.forge_run_of.contains_key(&ev.id) {
                         if let Some(t) = self.ticking.get_mut(handler) {
                             t.owed.asked(&req.id.0);
                         }
@@ -2506,10 +2549,6 @@ impl Engine {
             (t.last_tick_at, t.last_rev, t.signal_at, t.due_at) = (now, rev, None, None);
             t.ran = true;
             t.stalled = None;
-            // A delivery still held behind an effect is its own later run's.
-            if t.forge_deferred.is_none() && t.owed.take() {
-                self.of_run = true;
-            }
             t.heard.clear();
             if t.ran_at().is_some() {
                 self.dirty_ran.insert(name.to_string());
@@ -2518,6 +2557,16 @@ impl Engine {
                 self.dirty_wake.insert(name.to_string());
             } else {
                 self.rev_pending.insert(name.to_string());
+            }
+            t.owed.take();
+            let carried = t.take_forge(now);
+            if !carried.is_empty() {
+                self.forge_runs
+                    .insert(ev.id.clone(), (name.to_string(), carried));
+                self.forge_run_of.insert(ev.id.clone(), ev.id.clone());
+            }
+            if let Some(cause) = t.forge_cause.take() {
+                self.causes.insert(ev.id.clone(), cause);
             }
             let keys = std::mem::take(&mut t.pending_keys);
             t.topic_deferred = None;
@@ -2746,6 +2795,7 @@ impl Engine {
         let heard = ForgeHeard {
             journaled: ev.at,
             dispatched: now,
+            held: false,
             before: change.made_ms.map(|made| {
                 let total = ev.at.saturating_sub(made);
                 let restart = self.booted_ms.saturating_sub(made).min(total);
@@ -2759,7 +2809,10 @@ impl Engine {
             .filter(|(_, t)| t.wake.forge.contains(&change.kind))
         {
             if let Some(delay) = t.wake.delivery.delay_ms() {
-                t.forge_heard.entry(change.kind).or_insert(heard);
+                let held = flying.contains(name);
+                t.forge_heard
+                    .entry(change.kind)
+                    .or_insert(ForgeHeard { held, ..heard });
                 if t.wake.keys {
                     t.pending_keys
                         .insert(forge_delivery(change.kind, &change.repository));
@@ -2773,7 +2826,7 @@ impl Engine {
                 self.dirty_wake.insert(name.clone());
                 let cause = RunCause::new(CauseKind::Forge, &change.repository);
                 t.forge_cause = Some(cause.clone());
-                if flying.contains(name) {
+                if held {
                     t.forge_deferred
                         .get_or_insert((now.saturating_add(delay), cause));
                 } else {
@@ -2845,21 +2898,6 @@ impl Engine {
         };
         t.heard.clear();
         t.sweep_from = t.last_rev;
-        let (ready, started) = (t.forge_ready.take(), self.clock.now_ms());
-        t.forge_run = std::mem::take(&mut t.forge_heard)
-            .into_iter()
-            .map(|(kind, heard)| {
-                let ready = ready.unwrap_or(heard.dispatched).max(heard.dispatched);
-                let run = ForgeRun {
-                    heard,
-                    ready,
-                    due: at.max(ready),
-                    started,
-                };
-                (kind, run)
-            })
-            .collect();
-        let cause = t.forge_cause.take().unwrap_or(cause);
         t.sweep_at_rev = self.sweep.as_ref().and_then(|w| w.changes.rev());
         let id = format!("{}/{tag}", stream.0);
         let correlation = CorrelationId(derive_id(format!("wake/{id}/{at}")));
@@ -3147,21 +3185,16 @@ impl Engine {
 
     fn offer_to(&mut self, regs: &[Registration], ev: &Event) -> Result<()> {
         let requester = self.requester(ev);
-        let answered = ev
-            .cause
-            .as_ref()
-            .filter(|_| is_outcome(&ev.kind.tag))
-            .and_then(|request| {
-                self.ticking
-                    .iter_mut()
-                    .find_map(|(name, t)| t.owed.answered(&request.0).then(|| name.clone()))
-            });
+        if let Some(request) = ev.cause.as_ref().filter(|_| is_outcome(&ev.kind.tag)) {
+            for t in self.ticking.values_mut() {
+                t.owed.answered(&request.0);
+            }
+        }
         for reg in regs {
             let (name, mode, handler) = (reg.name.as_str(), reg.mode, &reg.handler);
-            self.of_run = answered.as_deref() == Some(name);
             if !handler.interests().contains(&ev.kind.tag.as_str()) {
                 // An answer the task does not hear still ends its request.
-                self.settle_owed(name);
+                self.settle_owed(name, &ev.id);
                 continue;
             }
             if requester.as_deref().is_some_and(|r| r != name)
@@ -3273,7 +3306,7 @@ impl Engine {
                         admitted: 0,
                     });
                 }
-                self.settle_owed(name);
+                self.settle_owed(name, &ev.id);
                 continue;
             }
             let wide = self.dispatch_unit(ev, name, mode, stalls);
@@ -3311,7 +3344,7 @@ impl Engine {
                     wide.set("outcome", if done.is_ok() { "ok" } else { "error" });
                     self.finish(&wide);
                     done?;
-                    self.settle_owed(name);
+                    self.settle_owed(name, &ev.id);
                     if stalls > 0 {
                         self.suspects.remove(&(ev.id.clone(), name.to_string()));
                     }
@@ -3330,8 +3363,10 @@ impl Engine {
     }
 
     /// The run being handled has had its say: with nothing of it unanswered, what it carried is owed no longer.
-    fn settle_owed(&mut self, name: &str) {
-        if self.of_run && self.ticking.get_mut(name).is_some_and(|t| t.owed.settle()) {
+    fn settle_owed(&mut self, name: &str, ev: &EventId) {
+        if self.forge_run_of.contains_key(ev)
+            && self.ticking.get_mut(name).is_some_and(|t| t.owed.settle())
+        {
             self.dirty_wake.insert(name.into());
         }
     }
@@ -6408,6 +6443,158 @@ mod tests {
         );
         assert_eq!(acts[0]["delivery_to_act_ms"], 12_000);
         assert_eq!((acts[0]["restart_ms"], acts[0]["before_ms"]), (0, 0));
+    }
+
+    /// Every run asks for another 24 s on (and its next period, when it has one), and acts while told to.
+    struct Gated {
+        acts: Arc<std::sync::atomic::AtomicBool>,
+        period_ms: Option<u64>,
+    }
+
+    impl Handler for Gated {
+        fn interests(&self) -> &[EventKindTag] {
+            &["s"]
+        }
+        fn handle(&self, ctx: &Ctx, _: &Projection, ev: &Event) -> Vec<Command> {
+            let mut cmds = vec![Command::Due {
+                at: ctx.now() + 24_000,
+            }];
+            if let Some(period) = self.period_ms {
+                cmds.push(Command::Timer {
+                    at: ctx.now() + period,
+                    kind: ev.kind.clone(),
+                });
+            }
+            if self.acts.load(std::sync::atomic::Ordering::SeqCst) {
+                let key = format!("w{}", ctx.now());
+                cmds.push(Command::Effect(EffectSpec::keyed(
+                    "write", key, "", 600_000,
+                )));
+            }
+            cmds
+        }
+    }
+
+    fn gated_engine(
+        period_ms: Option<u64>,
+    ) -> (
+        Engine,
+        VirtualClock,
+        Arc<crate::wide::MemSink>,
+        Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        let (clock, changes) = quiet();
+        let sink = crate::wide::MemSink::new();
+        let acts = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let wake = crate::event::Wake {
+            forge: vec![ForgeKind::Issue],
+            period_ms,
+            ..Default::default()
+        };
+        let gated = Gated {
+            acts: acts.clone(),
+            period_ms,
+        };
+        let regs = vec![Registration::new("s", gated).with_wake(wake)];
+        let mut e = Engine::open(MemJournal::new(), Arc::new(clock.clone()), regs, 1)
+            .unwrap()
+            .with_sweep(3_600_000, changes)
+            .with_sink(sink.clone())
+            .with_forge_repos(["acme/widgets".to_string()].into());
+        match period_ms {
+            Some(_) => e.declare("s", "s", EventKind::new("s", "")),
+            None => e.start("s", EventKind::new("s", "")),
+        }
+        (e, clock, sink, acts)
+    }
+
+    fn assert_one_record(sink: &crate::wide::MemSink, in_flight: i64, total: i64) {
+        let acts = act_parts(sink);
+        assert_eq!(acts.len(), 1, "{acts:?}");
+        assert_eq!(acts[0]["window_ms"], 0, "{acts:?}");
+        assert_eq!(acts[0]["in_flight_ms"], in_flight, "{acts:?}");
+        assert_eq!(acts[0]["delivery_to_act_ms"], total, "{acts:?}");
+        assert_eq!(after_journal(&acts[0]).values().sum::<i64>(), total);
+    }
+
+    #[test_id(ttlascx)]
+    #[test]
+    fn a_delivery_heard_after_a_run_was_queued_and_before_it_decides_is_that_runs() {
+        let (mut e, clock, sink, _) = gated_engine(None);
+        settle(&mut e);
+        clock.advance(24_000);
+        made_at(&mut e, "d1", None);
+        settle(&mut e);
+        let by_that_run = act_parts(&sink);
+        clock.advance(24_000);
+        settle(&mut e);
+        assert_one_record(&sink, 0, 0);
+        assert_eq!(by_that_run, act_parts(&sink), "written at that run's act");
+    }
+
+    #[test_id(tzzr5c3)]
+    #[test]
+    fn a_delivery_heard_as_the_tasks_period_timer_begins_a_run_is_that_runs() {
+        let (mut e, clock, sink, _) = gated_engine(Some(100_000));
+        clock.advance(100_000);
+        made_at(&mut e, "d1", None);
+        settle(&mut e);
+        let by_that_run = act_parts(&sink);
+        clock.advance(24_000);
+        settle(&mut e);
+        assert_one_record(&sink, 0, 0);
+        assert_eq!(by_that_run, act_parts(&sink), "written at that run's act");
+    }
+
+    #[test_id(tqtoval)]
+    #[test]
+    fn a_delivery_taken_by_a_run_that_does_not_act_is_recorded_for_no_later_run() {
+        let (mut e, clock, sink, acts) = gated_engine(None);
+        settle(&mut e);
+        acts.store(false, std::sync::atomic::Ordering::SeqCst);
+        clock.advance(24_000);
+        made_at(&mut e, "d1", None);
+        settle(&mut e);
+        acts.store(true, std::sync::atomic::Ordering::SeqCst);
+        clock.advance(24_000);
+        settle(&mut e);
+        assert_eq!(act_parts(&sink), Vec::<BTreeMap<String, i64>>::new());
+    }
+
+    #[test_id(tty81gf)]
+    #[test]
+    fn a_delivery_another_run_takes_while_an_effect_is_in_flight_waited_in_flight() {
+        let (mut e, clock, sink, _) = gated_engine(None);
+        e.run_until_idle().unwrap();
+        made_at(&mut e, "d1", None);
+        e.run_until_idle().unwrap();
+        clock.advance(24_000);
+        e.run_until_idle().unwrap();
+        assert_one_record(&sink, 24_000, 24_000);
+    }
+
+    #[test_id(tlm65mp)]
+    #[test]
+    fn a_run_that_looks_keeps_its_delivery_when_another_run_begins_before_the_answer() {
+        let (clock, changes) = quiet();
+        let sink = crate::wide::MemSink::new();
+        let mut e = staged_engine(&clock, changes, &sink, 0, true);
+        settle(&mut e);
+        made_at(&mut e, "d1", None);
+        e.run_until_idle().unwrap();
+        clock.advance(5_000);
+        e.wake("s");
+        e.run_until_idle().unwrap();
+        let first = e
+            .pending_effects()
+            .into_iter()
+            .min_by_key(|p| p.requested_at)
+            .expect("both looks are unanswered")
+            .key;
+        e.complete(&first, Outcome::Succeeded(String::new()))
+            .unwrap();
+        e.run_until_idle().unwrap();
+        assert_one_record(&sink, 0, 5_000);
     }
 
     #[test_id(te4j29q)]

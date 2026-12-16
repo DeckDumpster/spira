@@ -164,12 +164,12 @@ fn a_delivery_cut_by_a_restart(kind: ForgeKind) {
     let mut rig = rig.hanging(OBSERVE);
     rig.declare(NAME, stream, tick.clone());
     deliver_forge(&mut rig, kind);
-    rig.advance(60_000).unwrap();
+    rig.advance(1_000).unwrap();
     assert_eq!((times_asked(&rig, OBSERVE), observed.lock().unwrap().len()), (1, 0), "the read is unanswered");
 
     rig.reopen(woken()).expect("the runtime restarts");
     rig.declare(NAME, stream, tick);
-    rig.advance(60_000).unwrap();
+    rig.advance(1_000).unwrap();
     assert_eq!(times_asked(&rig, OBSERVE), 2, "{:?}", rig.requested());
     assert_eq!(times_asked(&rig, OPERATOR_NOTE), 1, "{:?}", rig.requested());
 }

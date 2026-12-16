@@ -38,13 +38,11 @@ impl Owed {
         self.waiting.entry(key).or_insert(delivery);
     }
 
-    /// A run begins and takes what waits; `false` when nothing did.
-    pub fn take(&mut self) -> bool {
-        let took = !self.waiting.is_empty();
+    /// A run decides and takes what waits.
+    pub fn take(&mut self) {
         for (key, delivery) in std::mem::take(&mut self.waiting) {
             self.carried.entry(key).or_insert(delivery);
         }
-        took
     }
 
     /// The carrying run asked for something only memory holds.
@@ -52,9 +50,8 @@ impl Owed {
         self.awaiting.insert(request.into());
     }
 
-    /// `true` when `request` was one of the carrying run's.
-    pub fn answered(&mut self, request: &str) -> bool {
-        self.awaiting.remove(request)
+    pub fn answered(&mut self, request: &str) {
+        self.awaiting.remove(request);
     }
 
     /// Clears what was carried once nothing of its run is unanswered; `true` when it did.
