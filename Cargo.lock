@@ -2739,6 +2739,7 @@ name = "source-submission"
 version = "0.1.0"
 dependencies = [
  "deciders",
+ "inotify",
  "libc",
  "mail",
  "release",

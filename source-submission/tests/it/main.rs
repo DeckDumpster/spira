@@ -165,3 +165,12 @@ fn the_program_exits_when_the_schedulers_end_of_the_socket_closes() {
     rig.stop_scheduler();
     assert!(testkit::gone(pid), "the program outlived its scheduler");
 }
+
+#[test_id(tmt5hbi)]
+#[test]
+fn a_program_with_no_settings_listens_once_they_are_written_with_no_message_sent() {
+    let rig = Rig::with_address("");
+    rig.wait_for_said("dormant: the submission settings are empty");
+    rig.configure_address("127.0.0.1");
+    rig.wait_for_listeners(1);
+}

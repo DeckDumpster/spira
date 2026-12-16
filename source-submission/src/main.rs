@@ -16,7 +16,12 @@ fn serve() -> Result<(), String> {
         let socket = tokio::net::UnixStream::from_std(socket).map_err(|e| e.to_string())?;
         source_submission::serve(
             socket,
-            Arc::new(source_submission::read_round),
+            source_submission::Ports {
+                read: Arc::new(source_submission::read_round),
+                config_files: spira_config::process::spec()
+                    .map(|s| spira_config::repo_admin::layers(s.as_ref())),
+                host: Arc::new(source_submission::wake::Kernel),
+            },
             source_submission::Timing::default(),
         )
         .await
