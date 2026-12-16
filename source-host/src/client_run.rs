@@ -33,7 +33,7 @@ fn drain(pipe: &mut Option<impl Read>, ready: bool, into: &mut Vec<u8>) {
 }
 
 /// What `program` printed when it exited zero, or how it failed. It is cut off at `bound` when it
-/// has not both exited and closed its output by then.
+/// is still running then, or exited zero and something still holds its output.
 pub fn run(
     program: &str,
     args: &[&str],
@@ -99,6 +99,8 @@ pub fn run(
         drain(&mut out, fds[1].revents != 0, &mut said);
         drain(&mut err, fds[2].revents != 0, &mut complained);
     }
+    // A client that had already exited of itself is judged by its status, held pipe or not.
+    let running = cut && exit.is_some();
     if cut {
         // Before the reap, while the pid is still the client's.
         child.kill_tree();
@@ -106,7 +108,7 @@ pub fn run(
     // Before the wait: a client SIGKILL cannot end holds this thread, but no pipe.
     drop((out, err));
     let status = child.wait().map_err(unrun)?;
-    if cut {
+    if running || (cut && status.success()) {
         return Err(Failed::Cut {
             ms: began.elapsed().as_millis() as u64,
         });

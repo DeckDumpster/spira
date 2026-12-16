@@ -787,3 +787,32 @@ fn a_fresh_program_has_the_root_and_the_count_by_its_second_read() {
 fn a_root_taken_by_the_disk_read_still_leaves_the_count_for_the_next_read() {
     a_fresh_program_answers_by_its_second_read(true);
 }
+
+#[test_id(tdx9h8l)]
+#[test]
+fn a_count_that_exited_nonzero_is_an_error_even_with_its_output_held_past_the_bound() {
+    let (dir, _env, _) = scripted(
+        r#"case "$1" in
+info) echo '@GRAPH@' ;;
+images) setsid sleep 120 & echo $! >> held
+        echo broken >&2
+        exit 1 ;;
+esac
+"#,
+    );
+    let host = Real::default();
+    let began = Instant::now(); // clock-safe: the real bound is what is proved
+    assert!(ask(&host, "images.read", "").err.is_some());
+    let past = Duration::from_millis(5_500);
+    std::thread::sleep(past.saturating_sub(began.elapsed())); // clock-safe: waits out the call bound
+    let second = ask(&host, "images.read", "");
+    for pid in lines(&dir.path().join("held")) {
+        // SAFETY: the processes this test's own script left behind.
+        unsafe { libc::kill(pid.parse().unwrap(), libc::SIGKILL) };
+    }
+    let why = second.err.expect("a failed command is not a slow one");
+    assert!(
+        why.contains("exit status: 1") && why.contains("broken"),
+        "{why}"
+    );
+}
