@@ -533,13 +533,7 @@ fn kill_group_and_reap(child: &mut Child) -> std::io::Result<ExitStatus> {
 
 impl Proc for SysProc {
     fn run(&self, spec: &ProcSpec) -> Result<ProcOutput, String> {
-        run_group(
-            spec,
-            |elapsed| elapsed >= spec.deadline,
-            |drains, until| {
-                wait_all_closed(drains, until);
-            },
-        )
+        run_group(spec, |elapsed| elapsed >= spec.deadline, wait_all_closed)
     }
 }
 
@@ -548,7 +542,7 @@ impl Proc for SysProc {
 fn run_group(
     spec: &ProcSpec,
     mut expired: impl FnMut(Duration) -> bool,
-    wait_drains: impl FnOnce(&[&Drain], Instant),
+    wait_drains: impl FnOnce(&[&Drain], Instant) -> bool,
 ) -> Result<ProcOutput, String> {
     count_start(spec.prog.as_ref());
     #[allow(
@@ -909,11 +903,19 @@ mod tests {
             |elapsed| elapsed >= deadline,
             |drains, until| {
                 assert!(until >= before + deadline, "the cap is the deadline");
+                assert!(
+                    until <= Instant::now() + deadline,
+                    "the cap is the deadline"
+                );
                 // The cap comes once the output has been read, however late that is.
+                let hung = soon();
                 while captured(drains[0]) != b"first\n" {
+                    assert!(Instant::now() < hung, "read {:?}", captured(drains[0]));
                     std::thread::yield_now();
                 }
-                assert!(!wait_all_closed(drains, Instant::now()), "the holder holds");
+                let closed = wait_all_closed(drains, Instant::now());
+                assert!(!closed, "the holder holds");
+                closed
             },
         )
         .unwrap();
@@ -934,7 +936,7 @@ mod tests {
             stdin: vec![],
             deadline: Duration::from_secs(60),
         };
-        run_group(&spec, |_| ready.exists(), |_, _| {}).unwrap_err()
+        run_group(&spec, |_| ready.exists(), wait_all_closed).unwrap_err()
     }
 
     // Exception to law-a-unit-test-calls-no-binary: the subject is the deadline of a real child.
