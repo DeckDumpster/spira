@@ -195,9 +195,10 @@ stays below it. It is ended at the first of two bounds:
   the command then, and reports `Command timed out after <n>` itself; it takes no output written later.
 - **Silence bound:** two fifths of `SPIRA_HEIMDALL_STILL_SECS`. The command is ended when a whole such
   window passes with no new process and no output written, so within two windows of its last movement
-  and before `builder-still`. A `sleep <N>` within its seconds, a compile `work test` marks and a
-  running compiler do not count as still. Nothing else is exempt. The result exits 124 and names the
-  bound and the elapsed time.
+  and before `builder-still`. A `sleep <N>` within its seconds, a compile `work test` marks, a
+  `rustc`, `rustdoc` or `clippy-driver` using CPU, and an `sccache` client of one (the shared server does
+  its work) do not count as still. Nothing else is exempt. The result exits 124 and names the bound and
+  the elapsed time.
 
 At either bound every process the command started is ended: children, pipeline, and any with its own
 session or process group or with no parent left. The agent, the session's other commands and services the
