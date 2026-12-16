@@ -95,7 +95,7 @@ fn asked(host: &dyn Host) -> Option<Asked> {
 
 /// A new scheduler life has not yet asked any read an earlier one did, so until it does none of
 /// them owes an answer. A read no life has asked is left unsaid: nothing may ever ask it.
-pub fn announce(host: &dyn Host, now_secs: u64) {
+fn announce(host: &dyn Host, now_secs: u64) {
     let Some(asked) = asked(host) else {
         return;
     };
@@ -195,6 +195,18 @@ fn send(to: &Mutex<(impl Write, std::io::Result<()>)>, response: &Response) {
     if wrote.is_err() {
         to.1 = wrote;
     }
+}
+
+/// The program as the scheduler starts it: it says what a new scheduler life has not yet asked,
+/// then serves.
+pub fn run(
+    from: impl BufRead,
+    to: impl Write + Send,
+    clock: &dyn Clock,
+    host: &dyn Host,
+) -> std::io::Result<()> {
+    announce(host, clock.now_ms() / 1000);
+    serve(from, to, clock, host)
 }
 
 /// Answers each line of `from` on `to` until `from` ends. Each is answered on its own thread, so
@@ -550,6 +562,12 @@ mod tests {
             .collect()
     }
 
+    /// The program started with its clock at `secs` and nothing to answer.
+    fn start(host: &Fake, secs: u64) {
+        let nothing = &b""[..];
+        run(nothing, &mut vec![], &At(secs * 1000), host).unwrap();
+    }
+
     #[test_id(twoeamc)]
     #[test]
     fn an_unanswered_read_keeps_its_first_asks_time_until_the_scheduler_restarts() {
@@ -582,13 +600,37 @@ mod tests {
     fn a_new_scheduler_life_waives_the_reads_an_earlier_one_asked_and_no_other() {
         let run = testkit::TempDir::new("source-host-announce");
         let (host, sink) = units_pushes(&run, "a");
-        announce(&host, 1);
+        start(&host, 1);
         ask_at(&host, "units.read", 1);
-        announce(&host, 2);
+        start(&host, 2);
         assert_eq!(pushed(&sink, WAIVED_AT), []);
         let (host, sink) = units_pushes(&run, "b");
-        announce(&host, 3);
-        announce(&host, 4);
+        start(&host, 3);
+        start(&host, 4);
         assert_eq!(pushed(&sink, WAIVED_AT), [("units.read".to_string(), 3)]);
+    }
+
+    #[test_id(t9bcr5f)]
+    #[test]
+    fn a_read_pushes_when_it_was_first_asked_while_it_is_still_running() {
+        let run_dir = testkit::TempDir::new("source-host-running");
+        let (mut host, sink) = units_pushes(&run_dir, "a");
+        host.free_hangs = true;
+        host.free.insert("var".into(), 50);
+        std::thread::scope(|s| {
+            let request = Request {
+                id: 1,
+                fact: "disk.read".into(),
+                input: r#"{"paths":["var"]}"#.into(),
+                now_ms: 7_000,
+                deadline_ms: 5_000,
+            };
+            let line = format!("{}\n", serde_json::to_string(&request).unwrap());
+            let host = &host;
+            s.spawn(move || serve(line.as_bytes(), &mut vec![], &At(7_000), host).unwrap());
+            let first = sink.samples(1);
+            host.release();
+            assert_eq!(first[0].name, ASKED_SINCE);
+        });
     }
 }

@@ -3,7 +3,6 @@
 //! scheduler life wrote is not read.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -31,24 +30,18 @@ impl Asked {
         serde_json::from_str(&std::fs::read_to_string(self.dir.join(name)).ok()?).ok()
     }
 
-    /// Whether it was written. Renamed into place: another instance may be reading.
+    /// Whether it was written. Atomically: another instance may be reading.
     fn write(&self, name: &str, since: Option<u64>) -> bool {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let next = self.dir.join(format!(
-            ".{name}.{}.{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
         let kept = Kept {
             life: self.life.clone(),
             since,
         };
+        let path = self.dir.join(name);
         let written = std::fs::create_dir_all(&self.dir)
-            .and_then(|()| Ok(serde_json::to_vec(&kept)?))
-            .and_then(|bytes| std::fs::write(&next, bytes))
-            .and_then(|()| std::fs::rename(&next, self.dir.join(name)));
+            .and_then(|()| Ok(serde_json::to_string(&kept)?))
+            .and_then(|text| spira_config::write_atomic(&path, &text));
         if let Err(e) = &written {
-            eprintln!("asked: {}: {e}", self.dir.join(name).display()); // loop-safe: no event loop here
+            eprintln!("asked: {}: {e}", path.display()); // loop-safe: no event loop here
         }
         written.is_ok()
     }

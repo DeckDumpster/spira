@@ -16,7 +16,9 @@ use deciders::reconciler_wire as wire;
 use ports::{Clock, WallClock};
 use runtime::programs::{Request, Response};
 
-pub use read::{announce, Host, Real};
+pub use read::{Host, Real};
+
+use read::announce;
 
 pub const NAME: &str = "source-reconciler";
 
@@ -61,6 +63,18 @@ fn answer(clock: &dyn Clock, host: &dyn Host, request: &Request) -> Result<Strin
         wire::QUEUE_EJECT | wire::FORGE_RERUN => steps::run(host, fact, text),
         other => Err(format!("{NAME} publishes no fact {other:?}")),
     }
+}
+
+/// The program as the scheduler starts it: it says what a new scheduler life has not yet asked,
+/// then serves.
+pub fn run(
+    from: impl BufRead,
+    to: impl Write,
+    clock: &dyn Clock,
+    host: &dyn Host,
+) -> std::io::Result<()> {
+    announce(host, clock.now_ms() / 1000);
+    serve(from, to, clock, host)
 }
 
 /// Answers each line of `from` on `to` until `from` ends.
@@ -547,9 +561,13 @@ mod tests {
     #[test]
     fn a_new_scheduler_life_says_once_that_no_row_has_been_asked_yet() {
         let asks = Asks::new();
-        announce(&asks.instance("a"), 1_000);
-        announce(&asks.instance("a"), 1_100);
-        announce(&asks.instance("b"), 1_200);
+        let start = |life: &str, secs: u64| {
+            let host = asks.instance(life);
+            run(&b""[..], &mut vec![], &At(secs * 1000), &host).unwrap();
+        };
+        start("a", 1_000);
+        start("a", 1_100);
+        start("b", 1_200);
         let waived = |secs| [("lint".into(), secs), ("lifecycle-guard".into(), secs)];
         assert_eq!(
             asks.pushed(read::WAIVED_AT),

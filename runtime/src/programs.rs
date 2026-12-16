@@ -97,6 +97,11 @@ pub struct Journaled {
 /// restarts, whatever it does with the program meanwhile.
 pub const LIFE_ENV: &str = "SCHEDULER_LIFE";
 
+/// The life a started program is in. One run by hand has no host to name it, and is its own.
+pub fn host_life() -> String {
+    std::env::var(LIFE_ENV).unwrap_or_else(|_| format!("hand-{}", std::process::id()))
+}
+
 /// The longest a message may wait for its reply (`law-calls-have-deadlines`).
 pub const DEADLINE_MAX_MS: u64 = 5_000;
 

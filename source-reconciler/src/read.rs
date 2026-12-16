@@ -293,7 +293,7 @@ fn asked(host: &dyn Host) -> Option<Asked> {
 
 /// A new scheduler life has asked nothing yet, so until it does no row owes an answer. A program
 /// started again within a life says nothing.
-pub fn announce(host: &dyn Host, now_secs: u64) {
+pub(crate) fn announce(host: &dyn Host, now_secs: u64) {
     let Some(asked) = asked(host) else {
         return;
     };
@@ -503,9 +503,7 @@ impl Host for Real {
     }
 
     fn life(&self) -> String {
-        // Run by hand, with no scheduler to name one, a process is its own life.
-        std::env::var(runtime::programs::LIFE_ENV)
-            .unwrap_or_else(|_| format!("hand-{}", std::process::id()))
+        runtime::programs::host_life()
     }
 
     fn metrics(&self) -> MetricsSink {
