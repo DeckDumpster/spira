@@ -7,6 +7,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Seek, Write};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -72,9 +73,167 @@ pub fn record_path(state: &Path) -> PathBuf {
     state.join(RECORD)
 }
 
-/// How long a reader's momentary share lock, or a record still being written, is waited out.
-const SETTLE_TRIES: u32 = 20;
-const SETTLE_PAUSE: std::time::Duration = std::time::Duration::from_millis(10);
+/// What a wait is capped by, and the seam a test acts through once the waiter is waiting.
+pub(crate) struct Wait<'a> {
+    deadline: Duration,
+    waiting: &'a dyn Fn(),
+}
+
+impl Wait<'_> {
+    const CAP: Duration = Duration::from_secs(5);
+
+    #[cfg(test)]
+    pub(crate) fn on_waiting<'b>(self, waiting: &'b dyn Fn()) -> Wait<'b> {
+        Wait {
+            deadline: self.deadline,
+            waiting,
+        }
+    }
+
+    pub(crate) fn within(deadline: Duration) -> Wait<'static> {
+        Wait {
+            deadline,
+            waiting: &|| {},
+        }
+    }
+}
+
+impl Default for Wait<'_> {
+    fn default() -> Self {
+        Wait::within(Wait::CAP)
+    }
+}
+
+/// Takes `op` on `file`, blocked in the kernel until the lock is released; a timer interrupts
+/// the wait at the deadline.
+fn lock_within(
+    file: &File,
+    op: libc::c_int,
+    path: &Path,
+    wait: &Wait,
+    what: &str,
+) -> Result<(), String> {
+    match lock(file, op) {
+        Ok(()) => return Ok(()),
+        Err(e) if e.raw_os_error() == Some(libc::EWOULDBLOCK) => {}
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    }
+    (wait.waiting)();
+    let end = Instant::now() + wait.deadline;
+    let timer = Timer::new().map_err(|e| format!("{}: {e}", path.display()))?;
+    loop {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(format!(
+                "{}: timed out after {:?} waiting for {what} to be released",
+                path.display(),
+                wait.deadline
+            ));
+        }
+        timer.arm(left);
+        let got = unsafe { libc::flock(file.as_raw_fd(), op) };
+        let err = std::io::Error::last_os_error();
+        timer.disarm();
+        if got == 0 {
+            return Ok(());
+        }
+        if err.raw_os_error() != Some(libc::EINTR) {
+            return Err(format!("{}: {err}", path.display()));
+        }
+    }
+}
+
+extern "C" fn interrupt(_: libc::c_int) {}
+
+/// A one-shot timer that interrupts this thread's blocking call with a signal whose handler
+/// does nothing and is not restarted.
+struct Timer(libc::timer_t);
+
+impl Timer {
+    fn signal() -> libc::c_int {
+        libc::SIGRTMIN() + 1
+    }
+
+    fn new() -> std::io::Result<Timer> {
+        static HANDLER: std::sync::Once = std::sync::Once::new();
+        HANDLER.call_once(|| unsafe {
+            let mut act: libc::sigaction = std::mem::zeroed();
+            act.sa_sigaction = interrupt as extern "C" fn(libc::c_int) as usize;
+            libc::sigemptyset(&mut act.sa_mask);
+            libc::sigaction(Timer::signal(), &act, std::ptr::null_mut());
+        });
+        let mut event: libc::sigevent = unsafe { std::mem::zeroed() };
+        event.sigev_notify = libc::SIGEV_THREAD_ID;
+        event.sigev_signo = Timer::signal();
+        event.sigev_notify_thread_id = unsafe { libc::gettid() };
+        let mut id: libc::timer_t = std::ptr::null_mut();
+        match unsafe { libc::timer_create(libc::CLOCK_MONOTONIC, &mut event, &mut id) } {
+            0 => Ok(Timer(id)),
+            _ => Err(std::io::Error::last_os_error()),
+        }
+    }
+
+    /// The interval only re-sends a signal that arrived before the call blocked.
+    fn arm(&self, left: Duration) {
+        let at = |d: Duration| libc::timespec {
+            tv_sec: d.as_secs() as libc::time_t,
+            tv_nsec: d.subsec_nanos() as _,
+        };
+        let spec = libc::itimerspec {
+            it_interval: at(Duration::from_millis(10)),
+            it_value: at(left),
+        };
+        unsafe { libc::timer_settime(self.0, 0, &spec, std::ptr::null_mut()) };
+    }
+
+    fn disarm(&self) {
+        let spec: libc::itimerspec = unsafe { std::mem::zeroed() };
+        unsafe { libc::timer_settime(self.0, 0, &spec, std::ptr::null_mut()) };
+    }
+}
+
+impl Drop for Timer {
+    fn drop(&mut self) {
+        unsafe { libc::timer_delete(self.0) };
+    }
+}
+
+/// Wakes on a write to, or the close of, the file it watches.
+struct Watch(std::os::fd::OwnedFd);
+
+impl Watch {
+    fn new(path: &Path) -> Result<Watch, String> {
+        let said = |e: std::io::Error| format!("{}: {e}", path.display());
+        let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
+        if fd < 0 {
+            return Err(said(std::io::Error::last_os_error()));
+        }
+        let owned = unsafe { std::os::fd::FromRawFd::from_raw_fd(fd) };
+        let c = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let mask = libc::IN_MODIFY | libc::IN_CLOSE_WRITE;
+        if unsafe { libc::inotify_add_watch(fd, c.as_ptr(), mask) } < 0 {
+            return Err(said(std::io::Error::last_os_error()));
+        }
+        Ok(Watch(owned))
+    }
+
+    /// Blocks until the file changes or `left` has passed; whether it changed.
+    fn changed_within(&self, left: Duration) -> bool {
+        let mut poll = libc::pollfd {
+            fd: self.0.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ms = left.as_millis().saturating_add(1).min(i32::MAX as u128) as i32;
+        let ready = unsafe { libc::poll(&mut poll, 1, ms) };
+        if ready != 0 {
+            let mut buf = [0u8; 4096];
+            while unsafe { libc::read(poll.fd, buf.as_mut_ptr().cast(), buf.len()) } > 0 {}
+        }
+        ready != 0
+    }
+}
 
 /// Records that `sha`'s activation waits on `units`. `Err` when another activation holds the
 /// record or it cannot be written.
@@ -89,6 +248,16 @@ pub fn begin_with(
     units: &[String],
     clock: Box<dyn Fn() -> u64>,
 ) -> Result<Held, String> {
+    begin_in(state, sha, units, clock, &Wait::default())
+}
+
+pub(crate) fn begin_in(
+    state: &Path,
+    sha: &str,
+    units: &[String],
+    clock: Box<dyn Fn() -> u64>,
+    wait: &Wait,
+) -> Result<Held, String> {
     let path = record_path(state);
     let said = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
     let mut file = OpenOptions::new()
@@ -98,14 +267,13 @@ pub fn begin_with(
         .write(true)
         .open(&path)
         .map_err(|e| said(&e))?;
-    let mut tries = 0;
-    while let Err(e) = lock(&file, libc::LOCK_EX) {
-        tries += 1;
-        if tries >= SETTLE_TRIES {
-            return Err(said(&format!("another activation holds the record ({e})")));
-        }
-        std::thread::sleep(SETTLE_PAUSE); // clock-safe: a reader's share lock lasts microseconds
-    }
+    lock_within(
+        &file,
+        libc::LOCK_EX,
+        &path,
+        wait,
+        "a share lock or another activation",
+    )?;
     let body = serde_json::to_string(&Waiting {
         sha: sha.to_string(),
         units: units.to_vec(),
@@ -143,17 +311,17 @@ impl Drop for Held {
 /// The activation running now and the units it waits on; `None` when none runs. `Err` when
 /// one holds the record and it cannot be read: that is not "none".
 pub fn query(state: &Path) -> Result<Option<Waiting>, String> {
+    query_in(state, &Wait::default())
+}
+
+pub(crate) fn query_in(state: &Path, wait: &Wait) -> Result<Option<Waiting>, String> {
     let path = record_path(state);
     let file = match File::open(&path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
-    match lock(&file, libc::LOCK_SH) {
-        Ok(()) => Ok(None),
-        Err(e) if e.raw_os_error() == Some(libc::EWOULDBLOCK) => held_record(&file, &path),
-        Err(e) => Err(format!("{}: {e}", path.display())),
-    }
+    held_record(&file, &path, wait)
 }
 
 /// When each activation was restarting units, rollbacks included, in epoch seconds with both
@@ -202,16 +370,12 @@ pub enum NotClaimed {
     Unusable(String),
 }
 
-/// Takes the exclusion without waiting for another run.
+/// Takes the exclusion without waiting for another run; a reader's share lock is waited out.
 pub fn claim(state: &Path) -> Result<Run, NotClaimed> {
-    claim_with(state, &|| {
-        // waits-on: a reader dropping its share lock; cap SETTLE_TRIES
-        std::thread::sleep(SETTLE_PAUSE) // clock-safe: it lasts microseconds
-    })
+    claim_in(state, &Wait::default())
 }
 
-/// [`claim`], `pause` between the looks that find only a reader's share lock.
-pub fn claim_with(state: &Path, pause: &dyn Fn()) -> Result<Run, NotClaimed> {
+pub(crate) fn claim_in(state: &Path, wait: &Wait) -> Result<Run, NotClaimed> {
     let path = state.join(RUN_RECORD);
     let unusable =
         |e: &dyn std::fmt::Display| NotClaimed::Unusable(format!("{}: {e}", path.display()));
@@ -223,20 +387,23 @@ pub fn claim_with(state: &Path, pause: &dyn Fn()) -> Result<Run, NotClaimed> {
         .write(true)
         .open(&path)
         .map_err(|e| unusable(&e))?;
-    let mut tries = 0;
-    while let Err(e) = lock(&file, libc::LOCK_EX) {
-        if e.raw_os_error() != Some(libc::EWOULDBLOCK) {
-            return Err(unusable(&e));
+    match lock(&file, libc::LOCK_EX) {
+        Ok(()) => {}
+        Err(e) if e.raw_os_error() != Some(libc::EWOULDBLOCK) => return Err(unusable(&e)),
+        Err(_) => {
+            if let Some(sha) = holder(&file, &path, wait).map_err(NotClaimed::Unusable)? {
+                return Err(NotClaimed::Held(sha));
+            }
+            let _ = lock(&file, libc::LOCK_UN);
+            if let Err(timeout) =
+                lock_within(&file, libc::LOCK_EX, &path, wait, "a reader's share lock")
+            {
+                return match holder(&file, &path, &Wait::within(Duration::ZERO)) {
+                    Ok(Some(sha)) => Err(NotClaimed::Held(sha)),
+                    _ => Err(NotClaimed::Unusable(timeout)),
+                };
+            }
         }
-        if let Some(sha) = holder(&file, &path).map_err(NotClaimed::Unusable)? {
-            return Err(NotClaimed::Held(sha));
-        }
-        let _ = lock(&file, libc::LOCK_UN);
-        tries += 1;
-        if tries >= SETTLE_TRIES {
-            return Err(unusable(&"readers never let it go"));
-        }
-        pause();
     }
     // A killed run leaves its sha behind; a contender must not be told that one.
     file.set_len(0).map_err(|e| unusable(&e))?;
@@ -281,27 +448,51 @@ impl Drop for Run {
 
 /// The release named by the run holding the record open in `file`; `None` when none holds it,
 /// leaving `file` share-locked.
-fn holder(file: &File, path: &Path) -> Result<Option<String>, String> {
+fn holder(file: &File, path: &Path, wait: &Wait) -> Result<Option<String>, String> {
+    settled(file, path, wait)
+}
+
+/// The text a holder of `file` has written, waiting for it to write or let go; `None` when
+/// none holds it, leaving `file` share-locked.
+fn settled(file: &File, path: &Path, wait: &Wait) -> Result<Option<String>, String> {
     if lock(file, libc::LOCK_SH).is_ok() {
         return Ok(None);
     }
-    for _ in 0..SETTLE_TRIES {
-        let sha = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        if !sha.is_empty() {
-            return Ok(Some(sha));
+    let watch = Watch::new(path)?;
+    let end = Instant::now() + wait.deadline;
+    let mut announced = false;
+    loop {
+        let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if !text.is_empty() {
+            return Ok(Some(text));
         }
         if lock(file, libc::LOCK_SH).is_ok() {
             return Ok(None);
         }
-        std::thread::sleep(SETTLE_PAUSE); // clock-safe: the holder writes its record right after locking
+        if !announced {
+            announced = true;
+            (wait.waiting)();
+        }
+        if !watch.changed_within(end.saturating_duration_since(Instant::now()))
+            && Instant::now() >= end
+        {
+            return Err(format!(
+                "{}: timed out after {:?} waiting for the holder to write its record",
+                path.display(),
+                wait.deadline
+            ));
+        }
     }
-    Ok(Some(String::new()))
 }
 
 /// What `release activating` answers: the units wait of the activation running now, else the
 /// run itself, which waits on none yet. It says "none" only when another run would be let in.
 pub fn activating(state: &Path) -> Result<Option<Waiting>, String> {
-    if let Some(waiting) = query(state)? {
+    activating_in(state, &Wait::default())
+}
+
+pub(crate) fn activating_in(state: &Path, wait: &Wait) -> Result<Option<Waiting>, String> {
+    if let Some(waiting) = query_in(state, wait)? {
         return Ok(Some(waiting));
     }
     let path = state.join(RUN_RECORD);
@@ -310,17 +501,10 @@ pub fn activating(state: &Path) -> Result<Option<Waiting>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
-    match holder(&file, &path)? {
-        None => Ok(None),
-        Some(sha) if sha.is_empty() => Err(format!(
-            "{}: an activation holds it but names no release",
-            path.display()
-        )),
-        Some(sha) => Ok(Some(Waiting {
-            sha,
-            units: Vec::new(),
-        })),
-    }
+    Ok(holder(&file, &path, wait)?.map(|sha| Waiting {
+        sha,
+        units: Vec::new(),
+    }))
 }
 
 /// The sha of an activation that was running at any moment from `from` to `to` (epoch
@@ -330,7 +514,7 @@ pub fn ran_between(state: &Path, from: u64, to: u64) -> Result<Option<String>, S
     let path = state.join(RUN_RECORD);
     let mut found = None;
     match File::open(&path) {
-        Ok(file) => found = holder(&file, &path)?.filter(|sha| !sha.is_empty()),
+        Ok(file) => found = holder(&file, &path, &Wait::default())?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(format!("{}: {e}", path.display())),
     }
@@ -357,20 +541,10 @@ pub fn ran_between(state: &Path, from: u64, to: u64) -> Result<Option<String>, S
     Ok(found.or(ended))
 }
 
-/// An empty record is one still being written, or one whose holder is closing it: the close is
-/// heard before the lock is gone.
-fn held_record(file: &File, path: &Path) -> Result<Option<Waiting>, String> {
-    let mut text = String::new();
-    for _ in 0..SETTLE_TRIES {
-        text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        if !text.is_empty() {
-            break;
-        }
-        if lock(file, libc::LOCK_SH).is_ok() {
-            return Ok(None);
-        }
-        std::thread::sleep(SETTLE_PAUSE); // clock-safe: the holder writes its record right after locking
-    }
+fn held_record(file: &File, path: &Path, wait: &Wait) -> Result<Option<Waiting>, String> {
+    let Some(text) = settled(file, path, wait)? else {
+        return Ok(None);
+    };
     serde_json::from_str(&text).map(Some).map_err(|e| {
         format!(
             "{}: an activation holds it but its record is unreadable: {e}",
@@ -387,6 +561,9 @@ mod writer_closing_tests {
         let state = testkit::TempDir::new("waiting-closing");
         let path = crate::waiting::record_path(state.path());
         let file = std::fs::File::create(&path).unwrap();
-        assert_eq!(crate::waiting::held_record(&file, &path), Ok(None));
+        assert_eq!(
+            crate::waiting::held_record(&file, &path, &Default::default()),
+            Ok(None)
+        );
     }
 }
