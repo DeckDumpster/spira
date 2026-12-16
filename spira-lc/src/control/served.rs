@@ -59,13 +59,49 @@ fn nonzero_read_limit(ms: u64) -> Result<u64, String> {
     }
 }
 
-/// The wall clock lock expiries are read on: the whole second events are stamped at, pinned with
-/// the rest of the process by `SPIRA_NOW`, so a lease reads back as the second it was asked for.
+/// The wall clock events are stamped on: the whole second pinned with the rest of the process by
+/// `SPIRA_NOW`, so a lease reads back as the second it was asked for. A lock's life is judged on
+/// the store's monotonic clock (`lock_clock`), not on this one.
 pub(crate) struct Wall;
 
 impl Clock for Wall {
     fn now_ms(&self) -> u64 {
         spira_config::vtime::now_epoch().saturating_mul(1_000)
+    }
+}
+
+/// The clock a lock's life is judged on. With `SPIRA_LC_LOCK_CLOCK_FILE` empty it is the elapsed
+/// real time since the process started; with a path it is the milliseconds that file holds
+/// (0 until it exists; a garbled or unreadable file panics rather than freeze the locks), which a test rewrites to move every lock's life.
+pub(crate) fn lock_clock(file: &str) -> Arc<dyn Clock> {
+    if file.is_empty() {
+        Arc::new(MonotonicClock::new())
+    } else {
+        Arc::new(FileClock(std::path::PathBuf::from(file)))
+    }
+}
+
+struct FileClock(std::path::PathBuf);
+
+impl Clock for FileClock {
+    fn now_ms(&self) -> u64 {
+        match std::fs::read_to_string(&self.0) {
+            Ok(t) => t
+                .trim()
+                .parse()
+                .unwrap_or_else(|e| panic!("lock clock file {}: {t:?}: {e}", self.0.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(e) => panic!("lock clock file {}: {e}", self.0.display()),
+        }
+    }
+}
+
+fn ports_for(edge: &StoreEdge) -> Ports {
+    Ports {
+        mono: lock_clock(&edge.lock_clock_file),
+        wall: Arc::new(Wall),
+        watch_slice: None,
+        watch_page: state_store::WATCH_PAGE,
     }
 }
 
@@ -145,6 +181,7 @@ pub(crate) struct StoreEdge {
     pub max_read_ms: u64,
     pub slow_query: std::time::Duration,
     pub lock_floor_ms: u64,
+    pub lock_clock_file: String,
     pub logs_url: String,
     pub metrics_endpoint: Option<String>,
     pub serving: bool,
@@ -164,6 +201,7 @@ impl StoreEdge {
             metrics_endpoint: cfg("SPIRA_METRICS_ENDPOINT").ok(),
             slow_query: crate::slow::threshold_from(cfg("SPIRA_SLOW_QUERY_MS"))?,
             lock_floor_ms: lock_floor_ms()?,
+            lock_clock_file: cfg("SPIRA_LC_LOCK_CLOCK_FILE")?,
             logs_url: cfg("SPIRA_VICTORIALOGS_URL").map_err(|e| e.to_string())?,
             serving,
             run_dir: crate::lifecycle_run_dir(),
@@ -199,12 +237,7 @@ fn open_with(edge: &StoreEdge) -> Result<Store<Served>, String> {
         )?,
     )?;
     let floor = edge.lock_floor_ms;
-    let ports = Ports {
-        mono: Arc::new(MonotonicClock::new()),
-        wall: Arc::new(Wall),
-        watch_slice: None,
-        watch_page: state_store::WATCH_PAGE,
-    };
+    let ports = ports_for(edge);
     let contract = Contract::open(
         backend,
         ports,
@@ -693,6 +726,46 @@ fn sections_on<B: state_store::Backend>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_id(tkjvdl1)]
+    #[test]
+    fn the_lock_clock_is_elapsed_real_time_unset_and_the_file_a_test_moves_when_set() {
+        let dir = testkit::TempDir::new("lock-clock");
+        let file = dir.join("now_ms");
+        std::fs::write(&file, "123456789").unwrap();
+
+        let real = lock_clock("");
+        let (first, later) = (real.now_ms(), real.now_ms());
+        assert!(first <= later && first != 123_456_789, "{first} {later}");
+
+        let moved = lock_clock(file.to_str().unwrap());
+        assert_eq!(moved.now_ms(), 123_456_789);
+        std::fs::write(&file, "123456790\n").unwrap();
+        assert_eq!(moved.now_ms(), 123_456_790);
+        assert_eq!(lock_clock(dir.join("absent").to_str().unwrap()).now_ms(), 0);
+    }
+
+    #[test_id(t5x8pc6)]
+    #[test]
+    fn the_store_edge_reads_the_lock_clock_key_and_the_store_opens_on_it() {
+        keep_no_config_file();
+        let dir = testkit::TempDir::new("lock-clock-edge");
+        let file = dir.join("now_ms");
+        let toml = spira_config::process::fixture_toml(
+            dir.path(),
+            &[("lc_lock_clock_file", file.to_str().unwrap())],
+        );
+        let _env = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap()))]);
+        let edge = StoreEdge::from_process("unused", false).unwrap();
+        assert_eq!(edge.lock_clock_file, file.to_str().unwrap());
+        std::fs::write(&file, "123456789").unwrap();
+        assert_eq!(ports_for(&edge).mono.now_ms(), 123_456_789);
+        let unset = StoreEdge {
+            lock_clock_file: String::new(),
+            ..edge
+        };
+        assert_ne!(ports_for(&unset).mono.now_ms(), 123_456_789);
+    }
 
     #[test_id(tn9s0et)]
     #[test]
