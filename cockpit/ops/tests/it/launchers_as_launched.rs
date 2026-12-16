@@ -1080,7 +1080,7 @@ struct LaptopRig {
 impl LaptopRig {
     fn new() -> LaptopRig {
         let dir = TempDir::new("laptop-half");
-        let release = dir.join("worker/releases/aaaa");
+        let release = dir.join("worker/aaaa");
         for d in ["bin", "cockpit/remote"] {
             std::fs::create_dir_all(release.join(d)).unwrap();
         }
@@ -1092,10 +1092,10 @@ impl LaptopRig {
             release.join("bin/cockpit-remote"),
             "#!/bin/sh\necho \"cockpit-remote $*\"\n",
         );
-        std::os::unix::fs::symlink("aaaa", dir.join("worker/releases/current")).unwrap();
+        std::os::unix::fs::symlink("aaaa", dir.join("worker/active")).unwrap();
         std::fs::create_dir_all(dir.join("worker/.local/bin")).unwrap();
         std::os::unix::fs::symlink(
-            dir.join("worker/releases/current/bin/cockpit-remote"),
+            dir.join("worker/active/bin/cockpit-remote"),
             dir.join("worker/.local/bin/cockpit-remote"),
         )
         .unwrap();
