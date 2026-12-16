@@ -94,9 +94,7 @@ impl Drop for SetOnDrop {
 
 /// Waits for every drain to close, or `until`, and says whether all did.
 fn wait_all_closed(drains: &[&Drain], until: Instant) -> bool {
-    drains
-        .iter()
-        .fold(true, |all, d| d.wait_closed(until) && all)
+    drains.iter().all(|d| d.wait_closed(until))
 }
 
 /// Starts reading `pipe` on a thread called `name`.
