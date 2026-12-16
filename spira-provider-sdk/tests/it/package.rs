@@ -137,7 +137,10 @@ fn a_program_builds_against_the_unpacked_package_alone_and_uses_every_group() {
         ],
     );
     assert_ok("cargo package", &packed);
-    let crate_file = target.join("package").join(format!("{SDK}-0.1.0.crate"));
+    let version = env!("CARGO_PKG_VERSION");
+    let crate_file = target
+        .join("package")
+        .join(format!("{SDK}-{version}.crate"));
     assert!(crate_file.is_file(), "{}", crate_file.display());
 
     let alone = testkit::TempDir::new("sdk-alone");
