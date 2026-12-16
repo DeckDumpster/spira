@@ -526,8 +526,6 @@ fn a_box_ends_and_gives_the_tree_back_when_its_dwarf_is_killed() {
         std::thread::yield_now();
     }
     let name = format!("spira-box-{ITEM}-{}", dwarf.id());
-    dwarf.kill().unwrap();
-    dwarf.wait().unwrap();
     let exists = || {
         Command::new("podman")
             .args(["container", "exists", &name])
@@ -535,6 +533,9 @@ fn a_box_ends_and_gives_the_tree_back_when_its_dwarf_is_killed() {
             .unwrap()
             .success()
     };
+    assert!(exists(), "the session runs in a box");
+    dwarf.kill().unwrap();
+    dwarf.wait().unwrap();
     while exists() {
         std::thread::yield_now();
     }
