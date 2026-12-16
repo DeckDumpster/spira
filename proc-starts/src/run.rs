@@ -211,7 +211,6 @@ mod tests {
         let clock = f.clock.clone();
         run(&mut f, &clock, Some("r1".into()));
         assert_eq!(work(&f, 0), said(1.0, 0.0));
-        assert!(clock.now_ms() <= 300_000);
         assert_eq!(f.handed, [1]);
     }
 

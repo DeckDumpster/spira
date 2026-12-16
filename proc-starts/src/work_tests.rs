@@ -30,11 +30,11 @@ fn test_runs_in_any_repository_are_tests() {
     for line in [
         "cargo test",
         "cargo-nextest nextest run",
-        "/v/bin/python3 /v/bin/pytest -n 8",
+        "v/bin/python3 v/bin/pytest -n 8",
         "python -W error -m pytest -q",
-        "node /n/bin/npm test",
+        "node n/bin/npm test",
         "npm run test:unit",
-        "node /n/jest.js",
+        "node n/jest.js",
         "go test ./...",
     ] {
         assert_eq!(of(line), Some(Kind::Test), "{line}");
@@ -45,9 +45,9 @@ fn test_runs_in_any_repository_are_tests() {
 #[test_id(tghrxb7)]
 #[test]
 fn a_gate_judging_a_branch_and_a_running_round_are_told_apart() {
-    assert_eq!(of("/r/bin/gate spira/sp-1 spira"), Some(Kind::Gate));
+    assert_eq!(of("r/bin/gate spira/sp-1 spira"), Some(Kind::Gate));
     assert_eq!(
-        of("gate --home /h --release-bins spira/sp-1"),
+        of("gate --home h --release-bins spira/sp-1"),
         Some(Kind::Gate)
     );
     for line in [
@@ -64,7 +64,7 @@ fn a_gate_judging_a_branch_and_a_running_round_are_told_apart() {
 fn an_open_session_an_idle_worker_and_a_question_about_work_are_no_work() {
     for line in [
         "claude -p",
-        "node /n/cli.js",
+        "node n/cli.js",
         "python3 -c import-execnet",
         "python3 server.py",
         "gate-worker",
