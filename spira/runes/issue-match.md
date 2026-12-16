@@ -19,7 +19,11 @@ It is the rule the builder was given. You do not soften it.
    text and every stand-in file `show` prints, to the end, before you list a difference: a sentence
    far from an image may say that something in it exists only in the mock.
 3. For each image, work out the state it shows and the URL path that reaches that state. Read the
-   repository at your worktree to find the route.
+   repository at your worktree to find the route. A state reached by clicking, hovering,
+   scrolling or typing on the page is rendered with steps, given after the render command in the
+   order they happen: `--click '<locator>'`, `--hover '<locator>'`, `--scroll '<locator>'` or
+   `--type '<locator>' '<text>'`. A step that fails is tried again with another locator for the
+   same element before anything else is recorded.
 4. Render the tip at that path with the image's render command, choosing the width in the order
    `show` gives. You compare at that one viewport only: what differs only at another is no
    difference. The render's file name ends in its viewport, `<css-width>x<css-height>`.
@@ -43,8 +47,10 @@ A difference that the issue's text or a stand-in file says exists only in the mo
 `mock-only` row, quoting the words that say so, whether or not a source render shares it. A
 difference no text explains is counted as before.
 
-A tip that renders nothing like the image is a difference, listed. A state no URL path reaches, an
-image you cannot read, or a render that fails is `cannot-check`: never guess, and never pass over it.
+A tip that renders nothing like the image is a difference, listed. A state that the page reaches
+only by some other gesture (a drag, a file chosen, a timed change) is `cannot-check`, naming the
+gesture; so is a state no URL path and no step reaches, an image you cannot read, or a render that
+fails: never guess, and never pass over it.
 
 ## The verdict
 

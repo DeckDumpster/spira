@@ -435,7 +435,7 @@ fn show_gives_each_image_its_render_command_and_the_order_for_the_width() {
     let dir = f.run.join(format!("issue-match/{ITEM}"));
     for n in [1, 2] {
         let command = format!(
-            "steward render demo spira/{ITEM}@{TIP} <url-path> --width <css-px> --image {}",
+            "steward render demo spira/{ITEM}@{TIP} <url-path> --width <css-px> --image {} [<step>]...\n",
             dir.join(format!("image-{n}.png")).display()
         );
         assert!(out.contains(&command), "{out}");
@@ -447,6 +447,14 @@ fn show_gives_each_image_its_render_command_and_the_order_for_the_width() {
     let default = at("3. failing that, the image's default render width");
     assert!(stated < lined_up && lined_up < default, "{out}");
     assert_eq!(out.matches("1. the width").count(), 1, "{out}");
+    for said in [
+        "A state reached by clicking, hovering, scrolling or typing on the page is rendered with steps.",
+        "`--click '<locator>'`, `--hover '<locator>'`, `--scroll '<locator>'` and `--type '<locator>' '<text>'`",
+        "A step that fails is tried again with another locator for the same element before anything else is recorded.",
+        "A state the page reaches only by some other gesture (a drag, a file chosen, a timed change) is `cannot-check`, naming the gesture.",
+    ] {
+        at(said);
+    }
 }
 
 #[test_id(t2x8vv2)]
@@ -620,6 +628,7 @@ impl Fake {
                 .join(format!("issue-match/{ITEM}/image-{k}.png"))
                 .display()
                 .to_string(),
+            steps: Vec::new(),
         };
         std::fs::write(format!("{}.source", file.display()), record.text()).unwrap();
         file.display().to_string()
@@ -642,13 +651,17 @@ fn show_lists_each_linked_source_page_with_the_command_that_renders_it() {
         let out = f.say(&["show"], "").unwrap();
         let image = f.run.join(format!("issue-match/{ITEM}/image-1.png"));
         let command = format!(
-            "steward render demo spira/{ITEM}@{TIP} --source {PAGE} --width <css-px> --image {}",
+            "steward render demo spira/{ITEM}@{TIP} --source {PAGE} --width <css-px> --image {} [<step>]...\n",
             image.display()
         );
         assert!(out.contains("## Linked source pages"), "{out}");
         assert!(out.contains(&format!("### {PAGE}\n")), "{out}");
         assert!(out.contains(&command), "{out}");
         assert!(!out.contains("components.js"), "{out}");
+        assert!(
+            out.contains("adding the query to its `--source` URL"),
+            "{out}"
+        );
     }
 }
 
@@ -719,8 +732,10 @@ fn the_shipped_rune_admits_the_source_render_command_show_prints() {
     let command = out
         .lines()
         .find_map(|l| l.strip_prefix("Against image 1: "))
+        .and_then(|l| l.strip_suffix(" [<step>]..."))
         .expect(&out)
-        .replace("<css-px>", "390");
+        .replace("<css-px>", "390")
+        + " --click 'text=See Create >> nth=1' --type 'input[name=\"q\"]' 'bolt'";
     let rune =
         std::fs::read_to_string(testkit::manifest_dir().join("../spira/runes/issue-match.rune"))
             .unwrap();
@@ -878,6 +893,32 @@ fn the_source_renders_record_is_kept_beside_the_tips_render_and_its_commit_noted
     let record = std::fs::read_to_string(kept).unwrap();
     assert!(record.contains(PAGE) && record.contains(SHA), "{record}");
     assert!(f.notes.last().unwrap().1.contains(SHA));
+}
+
+#[test_id(t5gcr24)]
+#[test]
+fn renders_taken_with_steps_record_none_and_the_tip_lands() {
+    let mut f = Fake::shown();
+    let a = f.render(TIP, "cubes_1-s1f-390x325.780x650");
+    let url = format!("{PAGE}?embed");
+    let s = f.source_render(&url, 1);
+    let record = std::fs::read_to_string(format!("{s}.source")).unwrap();
+    std::fs::write(
+        format!("{s}.source"),
+        format!("{record}step: click text=See Create\n"),
+    )
+    .unwrap();
+    f.say(&["none"], &format!("image 1 | {a} | source-render {s}"))
+        .unwrap();
+    assert!(!f.held());
+    let kept = f
+        .run
+        .join(format!("issue-match/{ITEM}/{TIP}/source-1-p-1.png.source"));
+    let kept = std::fs::read_to_string(kept).unwrap();
+    assert!(
+        kept.contains(&url) && kept.contains("step: click text=See Create"),
+        "{kept}"
+    );
 }
 
 /// What the issue says away from every image.
