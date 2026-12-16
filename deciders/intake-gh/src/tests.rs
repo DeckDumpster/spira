@@ -294,7 +294,8 @@ fn a_read_the_observe_owes_is_asked_once_by_its_own_due_and_not_again_while_that
     let said = Outcome::Succeeded(serde_json::to_string(&owes).unwrap());
     let event = answer(OBSERVE, &offline.input, said);
     let still_owed = turn_with(event, &between.carry, due + 1, Ok(&Facts::default()), &[]);
-    assert_eq!((still_owed.carry.owed_at, still_owed.next_wake_ms), (None, None));
+    let deadline = due + OBSERVE_DEADLINE_MS;
+    assert_eq!((still_owed.carry.owed_at, still_owed.next_wake_ms), (Some(deadline), Some(deadline)));
 }
 
 fn woke_at(carry: &Carry, now_ms: u64) -> Decision<Carry> {
@@ -1303,4 +1304,16 @@ fn the_carry_keeps_the_rows_it_was_stored_as_and_the_decider_declares_the_effect
     }
     let refused = Decide::configure(&Values::of([("SPIRA_SCOPE_LABEL", "x")]));
     assert!(refused.unwrap_err().contains("SPIRA_"));
+}
+
+#[test_id(tkl4ffx)]
+#[test]
+fn a_read_never_answered_does_not_hold_back_an_owed_read_past_its_deadline() {
+    let mut owes = snap(Some(ExistingIssues::File), vec![]);
+    (owes.offline, owes.owes) = (true, true);
+    let stale = Carry { reading: Some(NOW_MS - OBSERVE_DEADLINE_MS), ..seen(&[]) };
+    let offline = serde_json::to_string(&ObserveIn { offline: true, ..ObserveIn::default() }).unwrap();
+    let said = Outcome::Succeeded(serde_json::to_string(&owes).unwrap());
+    let d = turn_with(answer(OBSERVE, &offline, said), &stale, NOW_MS, Ok(&Facts::default()), &[]);
+    assert_eq!((d.carry.owed_at, d.next_wake_ms), (Some(NOW_MS + 1), Some(NOW_MS + 1)));
 }

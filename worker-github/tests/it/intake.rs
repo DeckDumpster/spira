@@ -476,6 +476,33 @@ impl runtime::facts::FactSource for Store {
     }
 }
 
+/// The row the service registers for `intake.gh`, its GitHub at `api`.
+fn registration(api: String) -> runtime::Registration {
+    let settings = Settings::from_lookup(&move |k| {
+        let fixture: toml::Table = spira_config::process::complete_fixture_text()
+            .parse()
+            .expect("complete.toml parses");
+        Ok(match k {
+            "SPIRA_TASK_MODE_OVERRIDES" => String::new(),
+            "SPIRA_POOL_CAP_CONTAINER" => "2".into(),
+            "SPIRA_LC_LIFECYCLE_ON_STORE" => "0".into(),
+            "SPIRA_GH_INTAKE_API" => api.clone(),
+            "SPIRA_GH_INTAKE_REPO" => "org/app".into(),
+            "SPIRA_GH_INTAKE_BEAD_REPO" => HOME_REPO.into(),
+            k if k.ends_with("_CALENDAR") => fixture["spira"][spira_config::registry::field_of(k)]
+                .as_str()
+                .ok_or_else(|| format!("{k} has no value in the complete fixture"))?
+                .to_string(),
+            _ => "300".into(),
+        })
+    })
+    .expect("the settings resolve");
+    spira_runtime::registrations(&settings)
+        .into_iter()
+        .find(|r| r.name == intake::NAME)
+        .expect("intake.gh is registered")
+}
+
 /// `intake.gh` as the service registers it, on a virtual clock, its observe the built program's.
 struct Scheduler {
     rig: TaskRig,
@@ -493,31 +520,7 @@ impl Scheduler {
         github: Forge,
         observe: impl Fn(&str) -> Result<String, String> + Send + Sync + 'static,
     ) -> Scheduler {
-        let api = github.api.clone();
-        let settings = Settings::from_lookup(&move |k| {
-            let fixture: toml::Table = spira_config::process::complete_fixture_text()
-                .parse()
-                .expect("complete.toml parses");
-            Ok(match k {
-                "SPIRA_TASK_MODE_OVERRIDES" => String::new(),
-                "SPIRA_POOL_CAP_CONTAINER" => "2".into(),
-                "SPIRA_LC_LIFECYCLE_ON_STORE" => "0".into(),
-                "SPIRA_GH_INTAKE_API" => api.clone(),
-                "SPIRA_GH_INTAKE_REPO" => "org/app".into(),
-                "SPIRA_GH_INTAKE_BEAD_REPO" => HOME_REPO.into(),
-                k if k.ends_with("_CALENDAR") => fixture["spira"]
-                    [spira_config::registry::field_of(k)]
-                .as_str()
-                .ok_or_else(|| format!("{k} has no value in the complete fixture"))?
-                .to_string(),
-                _ => "300".into(),
-            })
-        })
-        .expect("the settings resolve");
-        let row = spira_runtime::registrations(&settings)
-            .into_iter()
-            .find(|r| r.name == intake::NAME)
-            .expect("intake.gh is registered");
+        let row = registration(github.api.clone());
         let bead = Arc::new(std::sync::Mutex::new("READY"));
         let mut rig = TaskRig::new(1, row)
             .expect("the row boots")
@@ -709,4 +712,97 @@ fn a_new_instance_owes_the_read_only_once_none_is_left_or_the_scheduler_changed(
     let _next = join(&run, 2).expect("an instance of a new scheduler");
     assert!(owes(), "another scheduler's record is not this one's");
     drop(restarted);
+}
+
+/// What a restarted observe says to `ask`: an owed read until one is asked, GitHub rate limited
+/// when `limited`.
+fn said(ask: &intake::ObserveIn, limited: bool) -> String {
+    let page = match limited {
+        true => intake::Pages::RateLimited { reset: 1_090 },
+        false => intake::Pages::Issues(vec![]),
+    };
+    let read = match ask.catch_up {
+        true => ["org/app".to_string()].into(),
+        false => Default::default(),
+    };
+    serde_json::to_string(&Snapshot {
+        halted: false,
+        targets: vec![intake::Target {
+            slug: "org/app".into(),
+            bead_repo: HOME_REPO.into(),
+            root_ok: true,
+            existing_issues: Some(intake::ExistingIssues::File),
+        }],
+        store: vec![],
+        now: 1_000,
+        pages: [("org/app".to_string(), page)].into(),
+        accept: vec![],
+        contributor_hidden: vec![],
+        reopens: vec![],
+        closed: vec![],
+        offline: ask.offline,
+        read,
+        owes: ask.offline && !ask.catch_up,
+    })
+    .unwrap()
+}
+
+/// Lets the start of `intake.gh` and the `settle` ms after it run, leaves unanswered the read the
+/// due `after` ms later asks, restarts the runtime at once, and returns what the observe is asked
+/// by that read's deadline. The first read answered is rate limited when `limited`.
+fn asked_after_a_cut(
+    limited: bool,
+    settle: u64,
+    after: u64,
+    cut: fn(&intake::ObserveIn) -> bool,
+) -> Vec<intake::ObserveIn> {
+    let limited = AtomicBool::new(limited);
+    let github = forge(false);
+    let api = github.api.clone();
+    let mut s = Scheduler::new(github, move |input| {
+        let ask: intake::ObserveIn = serde_json::from_str(input).unwrap();
+        let read = !ask.offline || ask.catch_up;
+        Ok(said(&ask, read && limited.swap(false, Ordering::SeqCst)))
+    });
+    let asks = |rig: &TaskRig, from: usize| -> Vec<intake::ObserveIn> {
+        rig.requested()[from..]
+            .iter()
+            .filter(|r| r.name == intake::OBSERVE)
+            .map(|r| serde_json::from_str(&r.input).unwrap())
+            .collect()
+    };
+    s.store_wake();
+    s.rig.advance(settle).expect("the start's dues run");
+    s.rig = s.rig.hanging(intake::OBSERVE);
+    let before = s.rig.requested().len();
+    s.rig.advance(after).expect("the due runs");
+    let out = asks(&s.rig, before);
+    assert!(out.iter().any(cut), "the read to be cut is out: {out:?}");
+    let deadline = s.rig.now() + intake::OBSERVE_DEADLINE_MS;
+    let before = s.rig.requested().len();
+    s.rig
+        .reopen(registration(api))
+        .expect("the runtime restarts");
+    let tick = EventKind::new(intake::TICK, "");
+    s.rig.declare(intake::NAME, STREAM, tick);
+    s.rig
+        .advance(deadline - s.rig.now())
+        .expect("the clock reaches the deadline");
+    asks(&s.rig, before)
+}
+
+#[test_id(t1ra4nn)]
+#[test]
+fn a_retry_read_a_restart_cut_is_made_again_by_its_deadline() {
+    let asked = asked_after_a_cut(true, 1, 90_000, |ask| !ask.offline);
+    let whole = asked.iter().filter(|a| !a.offline).count();
+    assert_eq!(whole, 1, "one more whole read: {asked:?}");
+}
+
+#[test_id(tduo1f4)]
+#[test]
+fn an_owed_first_read_a_restart_cut_is_made_again_by_its_deadline() {
+    let asked = asked_after_a_cut(false, 0, 1, |ask| ask.catch_up);
+    let catch_ups = asked.iter().filter(|a| a.catch_up).count();
+    assert_eq!(catch_ups, 1, "one more catch-up: {asked:?}");
 }
