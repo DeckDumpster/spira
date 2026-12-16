@@ -3648,10 +3648,17 @@ fn draft_ask(verb: &str, why_reason: &str, args: &[String]) -> Result<DraftAsk, 
         Ok(s) => s,
         Err(e) => return refuse(e.why(&request)),
     };
-    if bead::proposed_body(&session, &title).is_none() {
+    let drafted = bead::draft_dispositions(&session, &row.metadata);
+    let marked = drafts::held_marked(&session, &row.metadata);
+    let counted = drafted
+        .iter()
+        .map(|(t, _)| t)
+        .chain(marked.iter().map(|(t, _)| t));
+    if !counted.into_iter().any(|t| t == &title) {
         return refuse(format!(
-            "{request} holds no `### Draft: {title}` or replacement of that title ({})",
-            bead::draft_titles_held(&session)
+            "{request}: \"{title}\" cannot be declined: {}; what can be declined: {}",
+            why_uncounted(&session, &title),
+            declinable_titles(&drafted, &marked)
         ));
     }
     Ok(DraftAsk {
@@ -3661,6 +3668,55 @@ fn draft_ask(verb: &str, why_reason: &str, args: &[String]) -> Result<DraftAsk, 
         row,
         session,
     })
+}
+
+/// Why neither the drafts nor the held reviews of a request count `title`.
+fn why_uncounted(session: &bead::Session, title: &str) -> String {
+    match drafts::headed(session, title).last() {
+        None => "no `### Draft:`, `### Amend` or `### Replace` heading of its notes has that title".to_string(),
+        Some((drafts::Kind::Amend(item), ..)) => format!(
+            "its last heading amends {item}, and no review of it is held (never held, or already applied)"
+        ),
+        Some(_) => "a later replacement of the same item supersedes it".to_string(),
+    }
+}
+
+/// The titles a decline accepts, a filed draft with no held review left out.
+fn declinable_titles(
+    drafted: &[(String, bead::Disposition)],
+    marked: &[(String, String)],
+) -> String {
+    let unfiled: Vec<&String> = drafted
+        .iter()
+        .filter(|(_, d)| !matches!(d, bead::Disposition::Filed(_)))
+        .map(|(t, _)| t)
+        .collect();
+    let held: Vec<&String> = marked
+        .iter()
+        .map(|(t, _)| t)
+        .filter(|t| !unfiled.contains(t))
+        .collect();
+    let named = |titles: &[&String]| {
+        titles
+            .iter()
+            .map(|t| format!("{t:?}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut said = vec![];
+    if !unfiled.is_empty() {
+        said.push(format!("the notes carry drafts titled {}", named(&unfiled)));
+    }
+    if !held.is_empty() {
+        said.push(format!(
+            "it holds reviews or amendments titled {}",
+            named(&held)
+        ));
+    }
+    if said.is_empty() {
+        return "nothing".to_string();
+    }
+    said.join(" and ")
 }
 
 fn record_decline(verb: &str, request: &str, title: &str, value: &str) -> Result<(), i32> {
@@ -3687,8 +3743,13 @@ fn cmd_decline_draft(args: &[String]) -> i32 {
         Ok(ask) => ask,
         Err(rc) => return rc,
     };
-    let held = bead::draft_dispositions(&session, &row.metadata);
-    if let Some((_, bead::Disposition::Filed(item))) = held.iter().find(|(t, _)| t == &title) {
+    let drafted = bead::draft_dispositions(&session, &row.metadata);
+    let reviewed = drafts::held_marked(&session, &row.metadata)
+        .iter()
+        .any(|(t, _)| t == &title);
+    if let Some((_, bead::Disposition::Filed(item))) =
+        drafted.iter().find(|(t, _)| t == &title && !reviewed)
+    {
         complain(&format!(
             "bead: decline-draft: draft \"{title}\" is already filed as {item}"
         ));
@@ -8061,6 +8122,99 @@ mod tests {
             &bead::draft_key(bead::DraftMark::Declined, "A"),
             "dup",
         )
+    }
+
+    #[test_id(tatk0wc)]
+    #[test]
+    fn a_draft_with_no_blank_line_after_its_heading_is_declined_and_the_decline_withdrawn() {
+        let row = request_noting("### Draft: T\n## Build\nthe thing", None);
+        let d = install(vec![("content show sp-req", 0, row)]);
+        let args = ["--request", "sp-req", "--title", "T", "--reason", "dup"];
+        assert_eq!(cmd_decline_draft(&argv(&args)), 0, "{}", said());
+        let key = bead::draft_key(bead::DraftMark::Declined, "T");
+        let recorded = format!("content update sp-req --set-metadata {key}=dup");
+        assert!(
+            sent(&d).iter().any(|a| a.join(" ") == recorded),
+            "{:?}",
+            sent(&d)
+        );
+        assert!(writes(&d)
+            .iter()
+            .any(|(a, t)| a[1] == "note" && t.as_deref() == Some("Draft declined: \"T\" — dup")));
+        let (rc, _) = withdraw(with_metadata(row, &key, "dup"), "T", "file it after all");
+        assert_eq!(rc, 0, "{}", said());
+    }
+
+    #[test_id(twqwn7v)]
+    #[test]
+    fn a_held_amendment_is_declined_lifting_its_review_hold_and_the_decline_withdrawn() {
+        let row = with_metadata(
+            request_noting("### Amend sp-item: B\n\nevidence", None),
+            &bead::draft_key(bead::DraftMark::Held, "B"),
+            "sp-item",
+        );
+        let (rc, d) = decline(row, "B", under_review(), REQUESTS, FOLLOW_UP);
+        assert_eq!(rc, 0, "{}", said());
+        let key = bead::draft_key(bead::DraftMark::Declined, "B");
+        let recorded = format!("content update sp-req --set-metadata {key}=dup");
+        assert!(
+            sent(&d).iter().any(|a| a.join(" ") == recorded),
+            "{:?}",
+            sent(&d)
+        );
+        assert!(writes(&d)
+            .iter()
+            .any(|(a, t)| a[1] == "note" && t.as_deref() == Some("Draft declined: \"B\" — dup")));
+        assert_eq!(lifted(&d).0, ["sp-f manual"], "{:?}", sent(&d));
+        let (rc, _) = withdraw(with_metadata(row, &key, "dup"), "B", "apply it after all");
+        assert_eq!(rc, 0, "{}", said());
+    }
+
+    #[test_id(ty1x4mo)]
+    #[test]
+    fn a_title_held_only_as_an_unmarked_amendment_is_refused_and_not_listed_as_declinable() {
+        let row = with_metadata(
+            request_noting(
+                "### Draft: A\n\nfirst\n### Draft: B\n\nsecond\n### Amend sp-item: B\n\nevidence\n### Amend sp-held: C\n\nmore",
+                None,
+            ),
+            &bead::draft_key(bead::DraftMark::Held, "C"),
+            "sp-held",
+        );
+        let d = install(vec![("content show sp-req", 0, row)]);
+        let args = ["--request", "sp-req", "--title", "B", "--reason", "x"];
+        assert_eq!(cmd_decline_draft(&argv(&args)), 2);
+        let said = said();
+        let (why, listed) = said.split_once("what can be declined:").expect("a list");
+        assert!(why.contains("amends sp-item"), "{said}");
+        assert!(
+            listed.contains("\"A\"") && listed.contains("\"C\""),
+            "{said}"
+        );
+        assert!(!listed.contains("\"B\""), "{said}");
+        assert!(writes(&d).is_empty(), "{:?}", sent(&d));
+    }
+
+    #[test_id(t6d4bvy)]
+    #[test]
+    fn a_filed_title_is_declinable_only_while_a_review_of_it_is_held() {
+        let filed = with_metadata(draft_request(), &filed_key(), "sp-new");
+        let d = install(vec![("content show sp-req", 0, filed)]);
+        let args = ["--request", "sp-req", "--title", "Nope", "--reason", "x"];
+        assert_eq!(cmd_decline_draft(&argv(&args)), 2);
+        assert!(
+            said().ends_with("what can be declined: nothing"),
+            "{}",
+            said()
+        );
+        assert!(writes(&d).is_empty(), "{:?}", sent(&d));
+        let held = with_metadata(
+            filed,
+            &bead::draft_key(bead::DraftMark::Held, "T"),
+            "sp-item",
+        );
+        let (rc, _) = decline(held, "T", under_review(), REQUESTS, FOLLOW_UP);
+        assert_eq!(rc, 0, "{}", said());
     }
 
     #[test_id(t6j65u0)]
