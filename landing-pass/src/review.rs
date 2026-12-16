@@ -5,6 +5,8 @@ use gate::test_review::{session, ARMED_KEY, CUTOFF_KEY};
 use spira_config::bounded::bounded_for;
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::OnceLock;
+use std::time::Duration;
 
 /// Starts the detached program that begins and runs the review of `bead`'s `tip`, when review is armed.
 pub fn start(repo: &str, bead: &str, tip: &str) -> Result<(), String> {
@@ -30,15 +32,61 @@ pub fn look(bead: &str, tip: &str) -> Option<Record> {
     record::read(Path::new(&run), bead, tip)
 }
 
+/// What a wait for a review reads and is woken by.
+pub trait Watch {
+    fn look(&self) -> Option<Record>;
+    fn now(&self) -> u64;
+    /// Returns when the review's end is announced, or after `within`.
+    fn until_ended(&self, within: Duration);
+}
+
 /// The review once it has ended, or at `until`.
 pub fn wait(bead: &str, tip: &str, until: u64) -> Option<Record> {
-    loop {
-        let rec = look(bead, tip)?;
-        if rec.state == record::State::Ended || gate::test_review::now_secs() >= until {
-            return Some(rec);
+    wait_on(&Broker { bead, tip }, until)
+}
+
+pub fn wait_on(w: &dyn Watch, until: u64) -> Option<Record> {
+    let rec = w.look()?;
+    let now = w.now();
+    if rec.state == record::State::Ended || now >= until {
+        return Some(rec);
+    }
+    w.until_ended(Duration::from_secs(until - now));
+    w.look()
+}
+
+struct Broker<'a> {
+    bead: &'a str,
+    tip: &'a str,
+}
+
+fn mirror() -> &'static Result<spira_pub::Retained, String> {
+    static MIRROR: OnceLock<Result<spira_pub::Retained, String>> = OnceLock::new();
+    MIRROR.get_or_init(|| {
+        spira_pub::Retained::configured(
+            spira_pub::topics::TEST_REVIEW_ENDS,
+            "landing-pass-review",
+            &|k| spira_config::process::cfg(k),
+        )
+    })
+}
+
+impl Watch for Broker<'_> {
+    fn look(&self) -> Option<Record> {
+        look(self.bead, self.tip)
+    }
+    fn now(&self) -> u64 {
+        gate::test_review::now_secs()
+    }
+    fn until_ended(&self, within: Duration) {
+        let topic = spira_pub::topics::test_review_end(self.bead, self.tip);
+        match mirror() {
+            Ok(m) => drop(m.wait_for(within, |v| v.contains_key(&topic))),
+            Err(e) => {
+                eprintln!("landing-pass: the review's end is not heard: {e}");
+                std::thread::sleep(within);
+            }
         }
-        // waits-on: the review's state file; cap: the review's cutoff
-        std::thread::sleep(std::time::Duration::from_secs(1));
     }
 }
 
@@ -86,4 +134,83 @@ pub fn judge(ask: &gate::ports::RefuteAsk) -> Result<gate::ports::Refuted, Strin
         cfg("SPIRA_RUN")?,
     );
     gate::judge::ask_refutation(&agent, &model, &Path::new(&run).join("gate-judge"), ask)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+
+    struct Fake {
+        record: RefCell<Option<Record>>,
+        reads: Cell<u32>,
+        now: Cell<u64>,
+        waits: RefCell<Vec<Duration>>,
+        ends_during_wait: bool,
+    }
+
+    impl Fake {
+        fn running(ends_during_wait: bool) -> Fake {
+            Fake {
+                record: RefCell::new(Some(Record::running("sp-a", "abc", 0, 60, vec![]))),
+                reads: Cell::new(0),
+                now: Cell::new(10),
+                waits: RefCell::new(vec![]),
+                ends_during_wait,
+            }
+        }
+    }
+
+    impl Watch for Fake {
+        fn look(&self) -> Option<Record> {
+            self.reads.set(self.reads.get() + 1);
+            self.record.borrow().clone()
+        }
+        fn now(&self) -> u64 {
+            self.now.get()
+        }
+        fn until_ended(&self, within: Duration) {
+            self.waits.borrow_mut().push(within);
+            if self.ends_during_wait {
+                if let Some(r) = self.record.borrow_mut().as_mut() {
+                    r.state = record::State::Ended;
+                }
+            } else {
+                self.now.set(self.now.get() + within.as_secs());
+            }
+        }
+    }
+
+    #[test_id(tpuj9gq)]
+    #[test]
+    fn a_review_that_ends_during_the_wait_is_read_once_before_and_once_after_it() {
+        let w = Fake::running(true);
+        let rec = wait_on(&w, 70).expect("a record");
+        assert_eq!(rec.state, record::State::Ended);
+        assert_eq!(w.reads.get(), 2);
+        assert_eq!(*w.waits.borrow(), vec![Duration::from_secs(60)]);
+    }
+
+    #[test_id(t4xv8ei)]
+    #[test]
+    fn a_review_not_ended_by_the_cap_is_returned_at_the_cap_with_no_read_between() {
+        let w = Fake::running(false);
+        let rec = wait_on(&w, 70).expect("a record");
+        assert_eq!(rec.state, record::State::Running);
+        assert_eq!(w.reads.get(), 2);
+        assert_eq!(w.waits.borrow().len(), 1);
+    }
+
+    #[test_id(txa5xk3)]
+    #[test]
+    fn a_review_with_no_record_returns_none_at_once_and_an_ended_one_without_waiting() {
+        let w = Fake::running(false);
+        *w.record.borrow_mut() = None;
+        assert!(wait_on(&w, 70).is_none());
+        assert!(w.waits.borrow().is_empty());
+        let w = Fake::running(false);
+        w.record.borrow_mut().as_mut().unwrap().state = record::State::Ended;
+        assert!(wait_on(&w, 70).is_some());
+        assert_eq!((w.reads.get(), w.waits.borrow().len()), (1, 0));
+    }
 }

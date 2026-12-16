@@ -197,6 +197,17 @@ impl record::Effects for Real {
     }
 
     fn emit(&self, rec: &record::Record) {
+        crate::publish::send(
+            spira_pub::Publisher::new("gate"),
+            &[(
+                spira_pub::topics::test_review_end(&rec.bead, &rec.tip),
+                serde_json::json!({
+                    "verdict": rec.verdict,
+                    "ended_by": rec.ended_by,
+                    "at": super::now_secs(),
+                }),
+            )],
+        );
         let endpoint = crate::real::collector_endpoint(spira_config::process::cfg);
         push_send_backs(
             &spira_otel::metrics::MetricsSink::for_component(Some(endpoint.as_str()), "spira-gate"),

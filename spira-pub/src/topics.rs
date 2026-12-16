@@ -101,6 +101,17 @@ pub fn noverdict(repo: &str, key: &str) -> String {
     )
 }
 
+/// The test code review of a bead's tip once it has ended, retained: `{verdict, ended_by, at}`.
+pub const TEST_REVIEW_ENDS: &str = "test-review/+/+";
+
+pub fn test_review_end(bead: &str, tip: &str) -> String {
+    format!(
+        "test-review/{}/{}",
+        crate::segment(bead),
+        crate::segment(&tip[..tip.len().min(12)])
+    )
+}
+
 /// The queue's admission throttle, retained while engaged and cleared when lifted:
 /// `{since, depth, since_land_m}`.
 pub const QUEUE_THROTTLE: &str = "throttle/queue";
@@ -231,6 +242,14 @@ pub fn identity(topic: &str) -> &'static [&'static str] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_id(t1b3e9l)]
+    #[test]
+    fn a_review_ends_on_a_topic_of_its_bead_and_tip_prefix_that_its_filter_selects() {
+        let t = test_review_end("sp-a", "0123456789abcdef0123");
+        assert_eq!(t, "test-review/sp-a/0123456789ab");
+        assert!(filter_selects(TEST_REVIEW_ENDS, &t));
+    }
 
     #[test_id(tpedv1y)]
     #[test]
