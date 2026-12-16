@@ -1066,3 +1066,254 @@ fn the_fresh_start_retry_leaves_one_active_unit_and_it_holds_the_server() {
         r.concierge(&["stop"]);
     }
 }
+
+const LAPTOP_HALF: &str = "cockpit/remote/cockpit-spira";
+const LAPTOP_INSTALL: &str = "cockpit/remote/cockpit-spira-install";
+
+/// A laptop whose only `ssh` records its arguments and runs the remote command as a worker would:
+/// in the worker's home, whose `~/.local/bin/cockpit-remote` links into its active release.
+struct LaptopRig {
+    dir: TempDir,
+    release: PathBuf,
+}
+
+impl LaptopRig {
+    fn new() -> LaptopRig {
+        let dir = TempDir::new("laptop-half");
+        let release = dir.join("worker/releases/aaaa");
+        for d in ["bin", "cockpit/remote"] {
+            std::fs::create_dir_all(release.join(d)).unwrap();
+        }
+        for half in [LAPTOP_HALF, LAPTOP_INSTALL] {
+            std::fs::copy(repo().join(half), release.join(half))
+                .unwrap_or_else(|e| panic!("no {half} to release: {e}"));
+        }
+        testkit::write_exe(
+            release.join("bin/cockpit-remote"),
+            "#!/bin/sh\necho \"cockpit-remote $*\"\n",
+        );
+        std::os::unix::fs::symlink("aaaa", dir.join("worker/releases/current")).unwrap();
+        std::fs::create_dir_all(dir.join("worker/.local/bin")).unwrap();
+        std::os::unix::fs::symlink(
+            dir.join("worker/releases/current/bin/cockpit-remote"),
+            dir.join("worker/.local/bin/cockpit-remote"),
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.join("stubs")).unwrap();
+        std::fs::create_dir_all(dir.join("laptop")).unwrap();
+        let sh = format!("{}/sh", system_paths::BIN);
+        testkit::write_exe(
+            dir.join("stubs/ssh"),
+            &format!(
+                "#!{sh}\necho \"$*\" >> \"${{0%/*}}/ssh.calls\"\nwhile case $1 in -*) :;; *) false;; esac; do shift; done\nshift\nHOME=\"${{0%/*}}/../worker\" PATH={path} exec {sh} -c \"$1\"\n",
+                path = sys_path()
+            ),
+        );
+        std::os::unix::fs::symlink(on_test_path("dash"), dir.join("stubs/sh")).unwrap();
+        LaptopRig { dir, release }
+    }
+
+    fn home(&self) -> PathBuf {
+        self.dir.join("laptop")
+    }
+
+    /// The release's laptop half under `dash`, its `PATH` holding nothing but the stubs.
+    fn cockpit_spira(&self, host: Option<&str>, args: &[&str]) -> Output {
+        let _ = std::fs::remove_file(self.dir.join("stubs/ssh.calls"));
+        let mut c = Command::new(on_test_path("dash"));
+        c.env_clear()
+            .env("HOME", self.home())
+            .env("PATH", self.dir.join("stubs"))
+            .arg(self.release.join(LAPTOP_HALF))
+            .args(args)
+            .stdin(Stdio::null());
+        if let Some(h) = host {
+            c.env("COCKPIT_HOST", h);
+        }
+        c.output().unwrap()
+    }
+
+    fn ssh_calls(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir.join("stubs/ssh.calls"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn record(&self, worker: &str) {
+        let dir = self.home().join(".config/cockpit-spira");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("worker"), format!("{worker}\n")).unwrap();
+    }
+}
+
+/// A program of the pinned tool environment the tests run under.
+fn on_test_path(program: &str) -> PathBuf {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|d| d.join(program))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| panic!("{program} is not on PATH"))
+}
+
+fn dials(worker: &str, verb: &str) -> String {
+    format!("-t {worker} exec \"$HOME/.local/bin/cockpit-remote\" {verb}")
+}
+
+// covers: UC-operator-launchers-16
+#[test_id(t8qj4cl)]
+#[test]
+fn the_laptop_half_runs_the_workers_cockpit_remote_with_the_verb_it_was_given() {
+    let rig = LaptopRig::new();
+    rig.record("recorded-worker");
+    for (args, verb) in [
+        (&[][..], "attach"),
+        (&["attach"], "attach"),
+        (&["status"], "status"),
+        (&["rotate"], "rotate"),
+        (&["rotate", "--force"], "rotate --force"),
+        (&["rotate", "--dry-run"], "rotate --dry-run"),
+    ] {
+        let run = rig.cockpit_spira(None, args);
+        assert_eq!(run.status.code(), Some(0), "{args:?}: {}", text(&run));
+        assert_eq!(
+            rig.ssh_calls(),
+            [dials("recorded-worker", verb)],
+            "{args:?}"
+        );
+        assert_eq!(text(&run), format!("cockpit-remote {verb}\n"), "{args:?}");
+    }
+
+    rig.cockpit_spira(Some("env-worker"), &["status"]);
+    assert_eq!(rig.ssh_calls(), [dials("env-worker", "status")]);
+    rig.cockpit_spira(Some(""), &["status"]);
+    assert_eq!(rig.ssh_calls(), [dials("recorded-worker", "status")]);
+
+    for args in [
+        &["frobnicate"][..],
+        &["status", "; true"],
+        &["rotate", "--in-unit"],
+    ] {
+        let run = rig.cockpit_spira(None, args);
+        let said = text(&run);
+        assert_eq!(run.status.code(), Some(2), "{args:?}: {said}");
+        for name in ["attach", "status", "rotate"] {
+            assert!(said.contains(name), "{args:?}: {said}");
+        }
+        assert!(
+            rig.ssh_calls().is_empty(),
+            "{args:?}: {:?}",
+            rig.ssh_calls()
+        );
+    }
+
+    std::fs::remove_dir_all(rig.home().join(".config")).unwrap();
+    let unset = rig.cockpit_spira(None, &[]);
+    assert_eq!(unset.status.code(), Some(1), "{}", text(&unset));
+    assert!(
+        text(&unset).contains("COCKPIT_HOST") && text(&unset).contains("install step"),
+        "{}",
+        text(&unset)
+    );
+    assert!(rig.ssh_calls().is_empty(), "{:?}", rig.ssh_calls());
+}
+
+// covers: UC-operator-launchers-16
+#[test_id(tvtu4y4)]
+#[test]
+fn the_laptop_half_is_posix_sh_that_a_mac_runs_with_nothing_installed() {
+    let rig = LaptopRig::new();
+    let lint = |file: &Path| {
+        Command::new(on_test_path("shellcheck"))
+            .args(["--norc", "--shell=sh"])
+            .arg(file)
+            .output()
+            .unwrap()
+    };
+    let planted = rig.dir.join("planted");
+    std::fs::write(&planted, "#!/bin/sh\n[[ -n $1 ]] && source ./x\n").unwrap();
+    let refused = lint(&planted);
+    assert!(
+        !refused.status.success() && text(&refused).contains("SC3"),
+        "the lint does not refuse bash: {}",
+        text(&refused)
+    );
+
+    for half in [LAPTOP_HALF, LAPTOP_INSTALL] {
+        let file = rig.release.join(half);
+        let clean = lint(&file);
+        assert!(clean.status.success(), "{half}: {}", text(&clean));
+        let bytes = std::fs::read(&file).unwrap();
+        assert!(bytes.starts_with(b"#!/bin/sh\n"), "{half}");
+        assert_ne!(&bytes[..4], b"\x7fELF", "{half}");
+    }
+}
+
+/// The guide's own install command, with its placeholder filled in.
+fn documented_install(worker: &str) -> String {
+    let guide = std::fs::read_to_string(repo().join("docs/operating.md")).unwrap();
+    let line = guide
+        .lines()
+        .find(|l| l.contains("cockpit-spira-install") && l.starts_with("w="))
+        .expect("docs/operating.md gives no install command");
+    line.replace("WORKER", worker)
+}
+
+// covers: UC-operator-launchers-17
+#[test_id(tfx337a)]
+#[test]
+fn the_documented_install_step_installs_the_workers_laptop_half_and_records_the_worker() {
+    let rig = LaptopRig::new();
+    let path = format!("{}:{}", rig.dir.join("stubs").display(), sys_path());
+    let install = |worker: &str| {
+        Command::new(on_test_path("dash"))
+            .env_clear()
+            .env("HOME", rig.home())
+            .env("PATH", &path)
+            .args(["-c", &documented_install(worker)])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let installed = rig.home().join(".local/bin/cockpit-spira");
+
+    for worker in ["first-worker", "second-worker"] {
+        std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
+        std::fs::write(&installed, "an older copy").unwrap();
+        let run = install(worker);
+        assert_eq!(run.status.code(), Some(0), "{}", text(&run));
+        let said = String::from_utf8_lossy(&run.stdout);
+        assert!(
+            said.contains(&installed.display().to_string()) && said.contains(worker),
+            "{said}"
+        );
+        assert_eq!(
+            std::fs::read(&installed).unwrap(),
+            std::fs::read(repo().join(LAPTOP_HALF)).unwrap()
+        );
+        let run = Command::new(&installed)
+            .env_clear()
+            .env("HOME", rig.home())
+            .env("PATH", &path)
+            .arg("status")
+            .output()
+            .unwrap();
+        assert_eq!(text(&run), "cockpit-remote status\n");
+        assert_eq!(
+            rig.ssh_calls().last(),
+            Some(&dials(worker, "status")),
+            "the recorded worker is the one dialled"
+        );
+    }
+
+    std::fs::remove_file(rig.release.join(LAPTOP_HALF)).unwrap();
+    let before = std::fs::read(&installed).unwrap();
+    let failed = install("third-worker");
+    assert_eq!(failed.status.code(), Some(1), "{}", text(&failed));
+    assert!(text(&failed).contains("spira-install"), "{}", text(&failed));
+    assert_eq!(std::fs::read(&installed).unwrap(), before);
+    assert_eq!(
+        std::fs::read_to_string(rig.home().join(".config/cockpit-spira/worker")).unwrap(),
+        "second-worker\n"
+    );
+}

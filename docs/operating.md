@@ -34,7 +34,7 @@ while round work runs inside the session unless `--force`, and alerts you when t
 new session does not confirm its handoff. Never follow it with `up`. `ensure-cockpit status` changes
 nothing and reports the release, world, resume id, cockpit, whether a dead session holds the session scope,
 and the last rotation. Progress of a rotation is in `<run>/concierge-notes/detached/rotate.log`; its record is
-`<run>/concierge-notes/rotations.jsonl`.
+`<run>/concierge-notes/rotations.jsonl`. To do this from another machine, see [the remote cockpit](#the-remote-cockpit).
 
 **To print the same view without a terminal layout:** `lc-view once` prints one frame, and `health once`
 prints the ops pane's tree, with the pane's saved fold state, at the size asked. If the frame is the single line
@@ -87,6 +87,38 @@ classes that already have an open remedy are left out unless the flag is given.
 
 Each kind of state has one owning command, and the commands in this guide are those. Do not read state
 from the files, logs or process lists another component owns: their formats are private to it.
+
+## The remote cockpit
+
+The cockpit runs on the worker, the machine Spira is installed on. From a laptop (macOS or Linux, with `ssh`
+and no Spira) you open it over plain `ssh`.
+
+**On the worker** there is `cockpit-remote`, linked into `~/.local/bin` by `spira-install` through
+`<releases>/current`. It needs no login profile: it takes its release from where it sits and its config from
+the usual place, or from `SPIRA_TOML`.
+
+| Worker command | Does |
+|---|---|
+| `cockpit-remote` or `cockpit-remote attach` | Builds or repairs the cockpit and attaches this terminal to it. |
+| `cockpit-remote status` | Says what is there and changes nothing. |
+| `cockpit-remote rotate [--force] [--dry-run]` | Replaces the Concierge with a fresh session, shows its progress, then attaches. `--force` rotates while round work runs inside the session, which dies; `--dry-run` writes the handoff and prints what would be done. |
+
+**On the laptop** there is `cockpit-spira`, one `sh` script. To install it, run this with the worker's ssh
+name in place of `WORKER`:
+
+```sh
+w=WORKER; ssh "$w" 'cat "$(dirname "$(readlink -f ~/.local/bin/cockpit-remote)")/../cockpit/remote/cockpit-spira-install"' | sh -s -- "$w"
+```
+
+It copies `cockpit-spira` from the worker's active release to `~/.local/bin/cockpit-spira` (put that directory
+on your `PATH`), records the worker in `~/.config/cockpit-spira/worker` and prints both. Run it again to update
+the copy or to change the worker. `COCKPIT_HOST`, when set, names the worker instead of the recorded one.
+
+| Laptop command | Does |
+|---|---|
+| `cockpit-spira` or `cockpit-spira attach` | `cockpit-remote attach` on the worker. |
+| `cockpit-spira status` | `cockpit-remote status` on the worker. |
+| `cockpit-spira rotate [--force] [--dry-run]` | `cockpit-remote rotate` on the worker, with the same flags. |
 
 ## Filing work
 

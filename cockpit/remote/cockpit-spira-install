@@ -1,0 +1,28 @@
+#!/bin/sh
+# Read from the worker over ssh and piped into the laptop's sh (docs/operating.md, "The remote cockpit").
+set -eu
+
+# A function, so that a transfer cut short runs nothing.
+main() {
+    if [ "$#" -ne 1 ] || [ -z "$1" ]; then
+        echo "cockpit-spira-install: give it one argument, your ssh name for the worker" >&2
+        exit 2
+    fi
+    worker=$1
+    bin=$HOME/.local/bin
+    conf=$HOME/.config/cockpit-spira
+    new=$bin/.cockpit-spira.new
+    mkdir -p "$bin" "$conf"
+    # shellcheck disable=SC2016 # the worker's shell expands it
+    if ! ssh -n "$worker" 'cat "$(dirname "$(readlink -f "$HOME/.local/bin/cockpit-remote")")/../cockpit/remote/cockpit-spira"' > "$new" || [ ! -s "$new" ]; then
+        rm -f "$new"
+        echo "cockpit-spira-install: could not fetch cockpit-spira from $worker; check that 'ssh $worker' works and that spira-install has run there" >&2
+        exit 1
+    fi
+    chmod 755 "$new"
+    mv -f "$new" "$bin/cockpit-spira"
+    printf '%s\n' "$worker" > "$conf/worker"
+    echo "installed $bin/cockpit-spira; it opens the cockpit on $worker"
+}
+
+main "$@"

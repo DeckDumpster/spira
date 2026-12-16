@@ -71,6 +71,7 @@
             openssl
             rust-code-analysis  # 0.0.25 — rust-code-analysis-cli, the habit hooks' per-function complexity
             shellcheck          # the habit hooks' shell lint
+            dash                # the strict POSIX sh the tests run the cockpit's laptop half under
             actionlint          # the gate's workflow-syntax fence: GitHub's rules for workflow files (rhysd/actionlint)
             mold                # the linker for workspace builds (sp-mgmjhy)
             elfutils            # eu-stack, the userspace backtrace spira-config's stall-capture wrapper takes of a test killed at its slow timeout
