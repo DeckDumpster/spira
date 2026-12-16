@@ -1448,3 +1448,338 @@ fn a_chain_only_spira_redrafts_still_stops_at_round_three_with_one_ask() {
     assert_eq!(asks(&f).len(), 1, "{:?}", asks(&f));
     assert!(filer.redrafts_from(&at).is_empty());
 }
+
+const A_ISSUE: &str = "github:o/demo#1";
+const B_ISSUE: &str = "github:o/demo#2";
+const DROP: &str = r#"{"Drop":{"reason":"unwanted"}}"#;
+const SUPERSEDE: &str = r#"{"Supersede":{"by":"sp-another"}}"#;
+
+fn waiting(title: &str, on: &str) -> String {
+    format!("### Draft: {title}\n\n## Build\nthe dependent thing\nDepends: {on}")
+}
+
+fn drafted(title: &str) -> String {
+    format!("### Draft: {title}\n\n## Build\nwork named {title}\nDepends: none")
+}
+
+impl Filer {
+    /// A Skuld request with the brief `brief`, sourced from `issue` where one is given, holding
+    /// `notes`, not yet done.
+    fn opened(&self, issue: Option<&str>, brief: &str, notes: &[&str]) -> String {
+        let id = self.create_with("Plan the work", "repo:demo,skuld", "1", brief);
+        if let Some(issue) = issue {
+            self.ok(&["content", "update", &id, "--external-ref", issue]);
+        }
+        self.ok(&["create-bead", &id, "--repo", "demo", "--ready"]);
+        for note in notes {
+            self.ok(&["work", &id, "note", note, "--writer", "session"]);
+        }
+        id
+    }
+
+    /// An [`opened`](Self::opened) request the source check matched, then done; with the
+    /// revision read before it ended.
+    fn matched(&self, issue: Option<&str>, notes: &[&str]) -> (String, u64) {
+        let id = self.opened(issue, BRIEF, notes);
+        self.judge(&id);
+        (id.clone(), self.finish(&id))
+    }
+
+    fn finish(&self, id: &str) -> u64 {
+        let carried = head_of(&self.ok(&["event-seq", "--head"]));
+        self.event(id, r#"{"Done":{"delivers":"the drafts"}}"#);
+        carried
+    }
+
+    fn filed_by_hand(&self, request: &str, title: &str) -> String {
+        self.concierge(&[
+            "file", title, "--for", "builder", "--repo", "demo", "--priority", "1", "--drafted-by",
+            request,
+        ]);
+        self.filed_as(request, title)
+    }
+
+    fn unfiled(&self, request: &str, title: &str) -> bool {
+        let key = draft_key(DraftMark::Filed, title);
+        self.issue(request)["metadata"][&key].as_str().is_none()
+    }
+
+    fn edges_of(&self, request: &str, title: &str) -> std::collections::BTreeSet<String> {
+        let found = blocks(&self.issue(&self.filed_as(request, title)));
+        let once: std::collections::BTreeSet<String> = found.iter().cloned().collect();
+        assert_eq!(once.len(), found.len(), "an edge twice: {found:?}");
+        once
+    }
+}
+
+fn set(ids: &[&str]) -> std::collections::BTreeSet<String> {
+    ids.iter().map(|i| i.to_string()).collect()
+}
+
+#[track_caller]
+fn held_line(f: &Filing, request: &str, said: &[&str]) -> String {
+    let line = f.line(request).expect("held");
+    for part in said {
+        assert!(line.contains(part), "{part}: {line}");
+    }
+    line
+}
+
+#[test_id(tbt4y4w)]
+#[test]
+fn a_draft_naming_an_issues_unfiled_work_is_filed_with_its_edges_when_the_last_of_it_is() {
+    let filer = Filer::new("skuld-drafts-waits-issue");
+    let theirs = [drafted("First"), drafted("Second"), drafted("Third")];
+    let b = filer.opened(Some(B_ISSUE), BRIEF, &[&theirs[0], &theirs[1], &theirs[2]]);
+    let carried = filer.finish(&b);
+    let (a, _) = filer.matched(Some(A_ISSUE), &[&waiting("After", B_ISSUE)]);
+    let mut f = filing_world(&filer, carried);
+    f.w.woken();
+    held_line(&f, &a, &["\"After\" waits for", B_ISSUE, "\"First\", \"Second\", \"Third\""]);
+    assert!(filer.unfiled(&a, "After"));
+    filer.judge(&b);
+    f.again();
+    let items: Vec<String> = ["First", "Second", "Third"].map(|t| filer.filed_as(&b, t)).to_vec();
+    assert_eq!(filer.edges_of(&a, "After"), items.into_iter().collect());
+    assert_eq!(f.line(&a), None);
+    let about_a: Vec<Vec<String>> = f
+        .called
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|argv| argv.iter().any(|word| word.contains(&a)))
+        .cloned()
+        .collect();
+    assert_eq!(about_a.len(), 1, "no redraft, pass or ask: {about_a:?}");
+    assert_eq!(about_a[0][2], "skuld-file", "{about_a:?}");
+}
+
+#[test_id(t2gvgcg)]
+#[test]
+fn a_reference_by_request_id_waits_for_all_of_it_and_one_with_a_title_only_for_that_draft() {
+    let filer = Filer::new("skuld-drafts-waits-id");
+    let title = "Say \"go\", then stop";
+    let said = drafted(title);
+    let other = waiting("Other", "sp-nothere");
+    let (b, carried) = filer.matched(None, &[&said, &other]);
+    let named = format!("{b} \"Say \\\"go\\\", then stop\"");
+    let (titled, _) = filer.matched(None, &[&waiting("By title", &named)]);
+    let (whole, _) = filer.matched(None, &[&waiting("Whole", &b)]);
+    let mut f = filing_world(&filer, carried);
+    f.w.woken();
+    let first = filer.filed_as(&b, title);
+    assert_eq!(filer.edges_of(&titled, "By title"), set(&[&first]));
+    held_line(&f, &whole, &["\"Whole\" waits for", &b, "has not filed \"Other\""]);
+    assert!(filer.unfiled(&whole, "Whole"));
+    filer.ok(&["work", &b, "note", &drafted("Other"), "--writer", "session"]);
+    filer.judge(&b);
+    f.again();
+    let second = filer.filed_as(&b, "Other");
+    assert_eq!(filer.edges_of(&whole, "Whole"), set(&[&first, &second]));
+}
+
+#[test_id(tn61f1i)]
+#[test]
+fn a_reference_to_an_issue_with_no_request_yet_waits_for_one() {
+    let filer = Filer::new("skuld-drafts-waits-none-yet");
+    let (a, carried) = filer.matched(None, &[&waiting("After", B_ISSUE), &drafted("Free")]);
+    let mut f = filing_world(&filer, carried);
+    f.w.woken();
+    assert!(!filer.unfiled(&a, "Free"), "a draft that does not wait is filed");
+    held_line(&f, &a, &["\"After\" waits for", B_ISSUE, "no request for it yet"]);
+    assert!(filer.unfiled(&a, "After"));
+    let (b, _) = filer.matched(Some(B_ISSUE), &[&drafted("Theirs")]);
+    f.again();
+    let item = filer.filed_as(&b, "Theirs");
+    assert_eq!(filer.edges_of(&a, "After"), set(&[&item]));
+}
+
+#[test_id(tsgywcz)]
+#[test]
+fn a_reference_to_a_redrafted_request_resolves_to_what_its_redraft_filed() {
+    let filer = Filer::new("skuld-drafts-waits-redraft");
+    let (b, _) = filer.matched(None, &[&drafted("Old")]);
+    let declined = format!("{}=redrafted", draft_key(DraftMark::Declined, "Old"));
+    filer.ok(&["content", "update", &b, "--set-metadata", &declined]);
+    let brief = format!(
+        "{BRIEF}\n\n{}\n{}",
+        drafts::source_check::redraft_line(&b),
+        drafts::source_check::from_line(&b)
+    );
+    let c = filer.opened(None, &brief, &[&drafted("New")]);
+    filer.judge(&c);
+    let carried = filer.finish(&c);
+    let (a, _) = filer.matched(None, &[&waiting("After", &b)]);
+    let mut f = filing_world(&filer, carried);
+    f.w.woken();
+    let item = filer.filed_as(&c, "New");
+    assert_eq!(filer.edges_of(&a, "After"), set(&[&item]));
+}
+
+#[test_id(tp09fmo)]
+#[test]
+fn a_reference_to_work_that_ended_as_an_amendment_waits_on_the_amended_item() {
+    let filer = Filer::new("skuld-drafts-waits-amended");
+    let item = filer.create("Old work", "repo:demo,plan,spira", "2");
+    filer.ok(&["create-bead", &item, "--repo", "demo", "--ready"]);
+    let amend = format!("### Amend {item}: Old work\n\nmore evidence");
+    let (b, _) = filer.matched(None, &[&amend]);
+    let (a, carried) = filer.matched(None, &[&waiting("After", &b)]);
+    let mut f = filing_world(&filer, carried);
+    f.w.woken();
+    assert_eq!(filer.edges_of(&a, "After"), set(&[&item]));
+}
+
+#[test_id(tbb1cd8)]
+#[test]
+fn a_reference_to_a_request_done_before_the_decider_read_resolves() {
+    let filer = Filer::new("skuld-drafts-waits-earlier");
+    let (b, _) = filer.matched(None, &[&drafted("Theirs")]);
+    let item = filer.filed_by_hand(&b, "Theirs");
+    let (a, carried) = filer.matched(None, &[&waiting("After", &b)]);
+    let mut f = filing_world(&filer, carried);
+    f.w.woken();
+    assert_eq!(filer.edges_of(&a, "After"), set(&[&item]));
+    assert_eq!(f.line(&b), None);
+}
+
+#[test_id(t442fux)]
+#[test]
+fn a_request_of_an_issue_that_was_dropped_or_superseded_stands_for_nothing() {
+    for (tag, ended) in [("skuld-drafts-void-dropped", DROP), ("skuld-drafts-void-superseded", SUPERSEDE)] {
+        let filer = Filer::new(tag);
+        let duplicate = filer.opened(Some(B_ISSUE), BRIEF, &[&drafted("Duplicate")]);
+        filer.event(&duplicate, ended);
+        let (b, _) = filer.matched(Some(B_ISSUE), &[&drafted("Theirs")]);
+        let item = filer.filed_by_hand(&b, "Theirs");
+        let (a, carried) = filer.matched(None, &[&waiting("After", B_ISSUE)]);
+        let mut f = filing_world(&filer, carried);
+        f.w.woken();
+        assert_eq!(filer.edges_of(&a, "After"), set(&[&item]));
+    }
+}
+
+#[test_id(tzq8e59)]
+#[test]
+fn a_reference_to_work_that_only_ended_dropped_says_so_until_a_new_request_is_made() {
+    let filer = Filer::new("skuld-drafts-void-only");
+    let dropped = filer.opened(Some(B_ISSUE), BRIEF, &[]);
+    filer.event(&dropped, DROP);
+    let superseded = filer.opened(None, BRIEF, &[]);
+    filer.event(&superseded, SUPERSEDE);
+    let (by_issue, carried) = filer.matched(None, &[&waiting("By issue", B_ISSUE)]);
+    let (by_id, _) = filer.matched(None, &[&waiting("By id", &superseded)]);
+    let mut f = filing_world(&filer, carried);
+    f.w.woken();
+    held_line(&f, &by_issue, &[B_ISSUE, "can never resolve", "DROPPED", "bead.sh decline-draft"]);
+    held_line(&f, &by_id, &[&superseded, "can never resolve", "SUPERSEDED", "bead.sh decline-draft"]);
+    assert!(filer.items().is_empty());
+    let (b, _) = filer.matched(Some(B_ISSUE), &[&drafted("Theirs")]);
+    f.again();
+    let item = filer.filed_as(&b, "Theirs");
+    assert_eq!(filer.edges_of(&by_issue, "By issue"), set(&[&item]));
+    assert!(filer.unfiled(&by_id, "By id"));
+}
+
+#[test_id(tzgq4ui)]
+#[test]
+fn a_reference_that_can_never_resolve_is_named_with_its_reason_and_way_out() {
+    let filer = Filer::new("skuld-drafts-never");
+    let (empty, _) = filer.matched(None, &[&drafted("Gone")]);
+    let declined = format!("{}=a duplicate", draft_key(DraftMark::Declined, "Gone"));
+    filer.ok(&["content", "update", &empty, "--set-metadata", &declined]);
+    let (other, _) = filer.matched(None, &[&drafted("Theirs")]);
+    filer.filed_by_hand(&other, "Theirs");
+    let origin = filer.opened(None, BRIEF, &[]);
+    filer.event(&origin, DROP);
+    let chained = format!(
+        "{BRIEF}\n\n{}\n{}",
+        drafts::source_check::redraft_line(&origin),
+        drafts::source_check::from_line(&origin)
+    );
+    let (no_item, carried) = filer.matched(None, &[&waiting("No item", &empty)]);
+    let untitled = format!("{other} \"Missing\"");
+    let (no_title, _) = filer.matched(None, &[&waiting("No title", &untitled)]);
+    let own = filer.opened(None, &chained, &[&waiting("Own chain", &origin)]);
+    filer.judge(&own);
+    filer.finish(&own);
+    let mut f = filing_world(&filer, carried);
+    f.w.woken();
+    for (request, reference, why) in [
+        (&no_item, empty.as_str(), "came to no item"),
+        (&no_title, untitled.as_str(), "no filed draft titled \"Missing\""),
+        (&own, origin.as_str(), "own chain"),
+    ] {
+        held_line(&f, request, &[reference, "can never resolve", why, "bead.sh decline-draft"]);
+    }
+    assert_eq!(filer.items().len(), 1, "only the hand filing");
+}
+
+#[test_id(tbwatdk)]
+#[test]
+fn requests_whose_references_lead_back_to_each_other_each_name_the_loop() {
+    let filer = Filer::new("skuld-drafts-loop");
+    let (a, carried) = filer.matched(Some(A_ISSUE), &[&waiting("Mine", B_ISSUE)]);
+    let (b, _) = filer.matched(Some(B_ISSUE), &[&waiting("Theirs", A_ISSUE)]);
+    let mut f = filing_world(&filer, carried);
+    f.w.woken();
+    for (request, reference) in [(&a, B_ISSUE), (&b, A_ISSUE)] {
+        held_line(&f, request, &[reference, "lead back to each other", &a, &b, "bead.sh decline-draft"]);
+    }
+    assert!(filer.items().is_empty());
+}
+
+#[test_id(tdpp8z8)]
+#[test]
+fn a_restart_while_a_draft_waits_loses_nothing() {
+    let filer = Filer::new("skuld-drafts-waits-restart");
+    let (a, carried) = filer.matched(None, &[&waiting("After", B_ISSUE)]);
+    let mut f = filing_world(&filer, carried);
+    f.w.woken();
+    held_line(&f, &a, &["no request for it yet"]);
+    f.w.restarted();
+    let (b, _) = filer.matched(Some(B_ISSUE), &[&drafted("Theirs")]);
+    f.again();
+    f.again();
+    let item = filer.filed_as(&b, "Theirs");
+    assert_eq!(filer.edges_of(&a, "After"), set(&[&item]));
+    assert_eq!(filer.items().len(), 2);
+}
+
+#[test_id(tjicuo0)]
+#[test]
+fn a_hand_filing_takes_exactly_the_ids_the_line_resolves_to() {
+    let filer = Filer::new("skuld-drafts-by-hand-refs");
+    let (b, _) = filer.matched(None, &[&drafted("Theirs")]);
+    let (a, _) = filer.matched(None, &[&waiting("After", &b)]);
+    let refused = |depends: &[&str]| {
+        let script = filer.dir().join("release/spira/bead.sh");
+        let out = filer.run(|| {
+            let mut c = filer.command(&script);
+            c.env("SPIRA_CONCIERGE", "1").args([
+                "file", "After", "--for", "builder", "--repo", "demo", "--priority", "1",
+                "--drafted-by", &a,
+            ]);
+            for on in depends {
+                c.args(["--depends-on", on]);
+            }
+            c
+        });
+        assert_eq!(out.status.code(), Some(2), "{depends:?}");
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    let early = refused(&[&b]);
+    assert!(early.contains(&format!("{b} has not resolved yet")) && early.contains("\"Theirs\""), "{early}");
+    let item = filer.filed_by_hand(&b, "Theirs");
+    let other = filer.create("Unrelated", "repo:demo,plan,spira", "2");
+    filer.ok(&["create-bead", &other, "--repo", "demo", "--ready"]);
+    let missing = refused(&[]);
+    assert!(missing.contains(&format!("missing [{item}]")), "{missing}");
+    let extra = refused(&[&item, &other]);
+    assert!(extra.contains(&format!("not named by the line [{other}]")), "{extra}");
+    filer.concierge(&[
+        "file", "After", "--for", "builder", "--repo", "demo", "--priority", "1", "--drafted-by",
+        &a, "--depends-on", &item,
+    ]);
+    assert_eq!(filer.edges_of(&a, "After"), set(&[&item]));
+}
