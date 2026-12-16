@@ -4,7 +4,7 @@ use super::ports::{ConciergePane, Ctx};
 use super::record::{self, Outcome};
 use super::up::{rotation_unit, scope_report};
 
-fn outcome_word(o: Outcome) -> &'static str {
+pub(super) fn outcome_word(o: Outcome) -> &'static str {
     match o {
         Outcome::Confirmed => "confirmed",
         Outcome::Unconfirmed => "UNCONFIRMED",
