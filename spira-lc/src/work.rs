@@ -3272,7 +3272,6 @@ fn reference_moved(request: &str, title: &str, passed: &[String]) -> bool {
                 || d.resolved.values().flatten().any(|i| !passed.contains(i)))
     })
 }
-}
 
 /// `work - skuld-amend <request> <item> <title>`: applies the request's replacement of `item` as
 /// `bead.sh amend --replace --drafted-by` does, while the item waits.
