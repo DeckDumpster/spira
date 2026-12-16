@@ -38,7 +38,8 @@ fn checkout() -> PathBuf {
 type Seen = Arc<Mutex<Vec<(String, String)>>>;
 
 struct Rig {
-    root: TempDir,
+    root: PathBuf,
+    _dir: Option<TempDir>,
     repo: PathBuf,
     run: PathBuf,
     work: PathBuf,
@@ -80,12 +81,6 @@ impl Rig {
         std::fs::create_dir_all(&repo).unwrap();
         git(&repo, &["init", "-q", "-b", "main"]);
         std::fs::write(repo.join("a.txt"), "a\n").unwrap();
-        std::fs::create_dir_all(repo.join(".spira")).unwrap();
-        std::fs::write(
-            repo.join(".spira/checks.toml"),
-            "[[check]]\nname = \"mark\"\nrun = \"touch checks-ran\"\nbudget_ms = 60000\n",
-        )
-        .unwrap();
         git(&repo, &["add", "."]);
         git(&repo, &["commit", "-q", "-m", "base"]);
         let work = run.join("worktree").join(ITEM);
@@ -106,6 +101,18 @@ impl Rig {
         }
         std::fs::write(root.join("signin/token"), SECRET).unwrap();
         std::os::unix::fs::symlink(testkit::bin_exe("work"), root.join("model-bin/work")).unwrap();
+        let mut rig = Rig::at(root.path().to_path_buf());
+        rig._dir = Some(root);
+        rig
+    }
+
+    /// The doors and the lifecycle service over a rig's files.
+    fn at(root: PathBuf) -> Rig {
+        let (repo, run) = (root.join("repo"), root.join("run"));
+        let work = run.join("worktree").join(ITEM);
+        for sock in [root.join("upstream.sock"), run.join("door.sock")] {
+            let _ = std::fs::remove_file(sock);
+        }
         let upstream = root.join("upstream.sock");
         let seen: Seen = Arc::default();
         let listener = UnixListener::bind(&upstream).unwrap();
@@ -137,6 +144,7 @@ impl Rig {
         .unwrap();
         Rig {
             root,
+            _dir: None,
             repo,
             run,
             work,
@@ -403,10 +411,6 @@ fn only_the_work_tree_and_the_sessions_own_commits_reach_the_host() {
         log.contains("session's scratch"),
         "a fence run on the host: {log}"
     );
-    assert!(
-        !rig.work.join("checks-ran").exists(),
-        "a declared check ran for the box: {log}"
-    );
     let seen = rig.seen.lock().unwrap();
     let submits: Vec<&(String, String)> = seen
         .iter()
@@ -505,8 +509,10 @@ fn a_box_ends_and_gives_the_tree_back_when_its_dwarf_is_killed() {
     }
     if std::env::var_os(AS_DWARF).is_some() {
         let rig = Rig::new();
-        println!("\nrig {}", rig.root.path().display());
-        rig.launch(&rig.spec("touch started; sleep 120"));
+        println!("\nrig {}", rig.root.display());
+        rig.launch(&rig.spec(
+            "echo k > kept && git add kept && git commit -qm before-the-kill; touch started; sleep 120",
+        ));
         return;
     }
     let mut dwarf = Command::new(std::env::current_exe().unwrap())
@@ -541,5 +547,67 @@ fn a_box_ends_and_gives_the_tree_back_when_its_dwarf_is_killed() {
     }
     let owner = |p: &Path| std::fs::metadata(p).unwrap().uid();
     assert_eq!(owner(&work.join("started")), owner(&root));
+
+    let next = Rig::at(root.clone());
+    next.run_in_box("true");
+    assert_eq!(
+        git(&next.repo, &["log", "--format=%s", "-1", BRANCH]),
+        "before-the-kill"
+    );
     std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test_id(tt1b13m)]
+#[test]
+fn a_boxed_submit_of_a_repository_that_declares_checks_is_refused_and_not_relayed() {
+    if skip() {
+        return;
+    }
+    let rig = Rig::new();
+    let log = rig.run_in_box(
+        "mkdir .spira
+         printf '[[check]]\\nname = \"mark\"\\nrun = \"touch checks-ran\"\\nbudget_ms = 60000\\n' > .spira/checks.toml
+         git add .spira && git commit -qm checks
+         work submit; echo submitted=$?",
+    );
+    assert!(log.contains("submitted=3"), "{log}");
+    assert!(log.contains("declares checks"), "{log}");
+    assert!(!rig.work.join("checks-ran").exists(), "{log}");
+    let seen = rig.seen.lock().unwrap();
+    assert!(
+        !seen.iter().any(|(argv, _)| argv.contains("\"submit\"")),
+        "{seen:?}"
+    );
+}
+
+#[test_id(tvwagp7)]
+#[test]
+fn commits_the_box_cannot_bring_over_are_kept_and_never_deleted() {
+    if skip() {
+        return;
+    }
+    let rig = Rig::new();
+    let log = rig.run_in_box(
+        "git checkout -q --detach && echo d > detached && git add detached && git commit -qm detached",
+    );
+    assert!(log.contains("HEAD is not on"), "{log}");
+    assert!(rig.state().join("git").is_dir(), "{log}");
+    let log = rig.run_in_box("git branch -q aside && echo made-a-branch");
+    let kept = PathBuf::from(format!("{}.kept-1", rig.state().display()));
+    assert!(kept.join("git").is_dir(), "{log}");
+    assert!(log.contains("refs/heads/aside"), "{log}");
+}
+
+/// Needs no container: the refusal comes before the engine is asked for anything.
+#[test_id(tlvxei3)]
+#[test]
+fn a_box_that_cannot_be_set_up_is_recorded_as_the_executors_failure() {
+    let rig = Rig::new();
+    let mut spec = rig.spec("touch ran");
+    spec.cwd = rig.root.clone();
+    let (rc, log, stop) = rig.launch(&spec);
+    assert_eq!(rc, NOT_SET_UP, "{log}");
+    let why = stop.executor_failure().expect("recorded for the teardown");
+    assert!(why.contains("is not a linked git worktree"), "{why}");
+    assert!(log.contains(&why), "{log}");
 }

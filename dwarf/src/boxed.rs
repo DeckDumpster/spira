@@ -82,6 +82,11 @@ pub struct Inside {
 pub fn run(spec: &SessionSpec, bx: &BoxSpec, stop: &Stop, clock: &dyn SessionClock) -> i32 {
     let refuse = |why: &str| {
         let why = format!("the box could not be set up: {why}");
+        // The refusal can come before anything has made the trace, and `note` only appends.
+        let _ = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&spec.log);
         session::note(&spec.log, &why);
         stop.fail_executor(&why);
         NOT_SET_UP
@@ -189,13 +194,19 @@ impl Tree {
         let private = state.join("git");
         let tip = read_ref(&private, &self.branch)?;
         let brought = state.join("brought");
-        if std::fs::read_to_string(&brought).is_ok_and(|b| b == tip) {
+        let matched = std::fs::read_to_string(&brought).unwrap_or_default();
+        if matched == tip {
             return Ok(());
         }
         let host = format!("--git-dir={}", self.git_dir.display());
         let now = call("git", &[&host, "rev-parse", &self.branch])?;
         if tip == now {
             return put(&brought, &tip);
+        }
+        if matched != now {
+            return Err(format!(
+                "the host branch moved to {now} since the box last matched it"
+            ));
         }
         let common = format!("--git-dir={}", self.common.display());
         let mut pack = bounded_for("git", STEP_SECS)
@@ -235,6 +246,77 @@ impl Tree {
         call("git", &[&host, &work, "read-tree", &tip])?;
         put(&brought, &tip)
     }
+}
+
+/// What the box's git directory holds that [`Tree::sync`] does not bring over: a HEAD off the
+/// session's branch, or another ref made or moved.
+fn strays(state: &Path, branch: &str) -> Option<String> {
+    let private = state.join("git");
+    let head = std::fs::read_to_string(private.join("HEAD")).unwrap_or_default();
+    if head.trim() != format!("ref: {branch}") {
+        return Some(format!("the box's HEAD is not on {branch}"));
+    }
+    let listed = |file: PathBuf| -> BTreeMap<String, String> {
+        std::fs::read_to_string(file)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.split_once(' '))
+            .map(|(sha, name)| (name.to_string(), sha.to_string()))
+            .collect()
+    };
+    let mut now = listed(private.join("packed-refs"));
+    let mut dirs = vec![private.join("refs")];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                dirs.push(entry.path());
+            } else if let Ok(name) = entry.path().strip_prefix(&private) {
+                let sha = std::fs::read_to_string(entry.path()).unwrap_or_default();
+                now.insert(shown(name), sha.trim().to_string());
+            }
+        }
+    }
+    let was = listed(state.join("refs"));
+    now.iter()
+        .find(|(name, sha)| name.as_str() != branch && was.get(*name) != Some(sha))
+        .map(|(name, _)| format!("the box holds {name}, which was not brought over"))
+}
+
+/// An earlier box's scratch directory: removed once everything it holds is on the host, else set
+/// aside under another name. Never deleted while it may hold the only copy of a commit.
+fn clear_left(tree: &Tree, state: &Path, log: &Path) -> Result<(), String> {
+    let private = state.join("git");
+    let held = private.is_dir();
+    give_back(&if held {
+        vec![&tree.work, state]
+    } else {
+        vec![state]
+    })?;
+    let unbrought = held
+        .then(|| {
+            tree.sync(state)
+                .err()
+                .or_else(|| strays(state, &tree.branch))
+        })
+        .flatten();
+    let Some(why) = unbrought else {
+        return std::fs::remove_dir_all(state)
+            .map_err(|e| format!("cannot empty {}: {e}", state.display()));
+    };
+    let aside = (1..)
+        .map(|n| PathBuf::from(format!("{}.kept-{n}", state.display())))
+        .find(|p| !p.exists())
+        .ok_or("no name is left to set the earlier box aside under")?;
+    std::fs::rename(state, &aside)
+        .map_err(|e| format!("cannot set {} aside: {e}", state.display()))?;
+    session::note(
+        log,
+        &format!(
+            "box: an earlier box: {why}; it is kept at {}",
+            aside.display()
+        ),
+    );
+    Ok(())
 }
 
 /// The commit `name` points at in `git_dir`, read as text: a loose ref, else a packed one.
@@ -379,6 +461,7 @@ struct Prepared {
 
 impl Prepared {
     fn new(spec: &SessionSpec, bx: &BoxSpec) -> Result<Prepared, String> {
+        let tree = Tree::of(&spec.cwd)?;
         let rootless = call(
             "podman",
             &["info", "--format", "{{.Host.Security.Rootless}}"],
@@ -387,15 +470,12 @@ impl Prepared {
             return Err("podman is not rootless".to_string());
         }
         remove_stale(&bx.bead)?;
-        let tree = Tree::of(&spec.cwd)?;
         let work_mode = std::fs::metadata(&tree.work)
             .map_err(|e| format!("{}: {e}", tree.work.display()))?
             .permissions()
             .mode();
         if bx.state.exists() {
-            give_back(&[&bx.state])?;
-            std::fs::remove_dir_all(&bx.state)
-                .map_err(|e| format!("cannot empty {}: {e}", bx.state.display()))?;
+            clear_left(&tree, &bx.state, &spec.log)?;
         }
         let mut p = Prepared {
             bx: bx.clone(),
@@ -417,6 +497,8 @@ impl Prepared {
             private(dir)?;
         }
         self.tree.private_git(&state.join("git"))?;
+        std::fs::copy(state.join("git/packed-refs"), state.join("refs"))
+            .map_err(|e| cannot_write(&state.join("refs"), e))?;
         put(
             &state.join("brought"),
             &read_ref(&state.join("git"), &self.tree.branch)?,
@@ -512,8 +594,7 @@ impl HostTools {
             .get(env_names::RELEASE)
             .filter(|r| !r.is_empty())
             .map(PathBuf::from)
-            .or_else(|| Some(work.parent()?.parent()?.to_path_buf()))
-            .ok_or("no release holds `work`")?;
+            .ok_or_else(|| format!("{} is unset: no config registry", env_names::RELEASE))?;
         let registry = release.join("spira/conf.d");
         if !registry.is_dir() {
             return Err(format!("{} holds no config registry", registry.display()));
@@ -905,7 +986,12 @@ impl Drop for Prepared {
             if let Err(e) = std::fs::set_permissions(&self.tree.work, mode) {
                 note(format!("cannot restore the work tree's mode: {e}"));
             }
-            if let Err(why) = self.tree.sync(&self.bx.state) {
+            let unbrought = self
+                .tree
+                .sync(&self.bx.state)
+                .err()
+                .or_else(|| strays(&self.bx.state, &self.tree.branch));
+            if let Some(why) = unbrought {
                 note(format!(
                     "{why}; its git directory is kept at {}",
                     private.display()
