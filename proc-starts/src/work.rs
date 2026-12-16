@@ -161,12 +161,41 @@ fn program<'a, 'w>(argv: &'w [&'a str]) -> Option<(&'a str, &'w [&'a str])> {
     Some((name, args))
 }
 
+/// A tool told to stay up after its work: open with nothing to compile or test. `-w` is jest's
+/// worker count, so it is read per tool.
+fn stays_open(name: &str, args: &[&str]) -> bool {
+    let watch = args.iter().any(|a| {
+        a.starts_with("--watch") || a.starts_with("--serve") || a.starts_with("--service")
+    });
+    let short = matches!(
+        name,
+        "tsc" | "esbuild" | "next" | "vite" | "vitest" | "webpack"
+    ) && args.contains(&"-w");
+    let verb = name == "vitest" && matches!(args.first(), Some(&("watch" | "dev")));
+    watch || short || verb
+}
+
+/// Whether a compose command builds and then ends: `up --build` attached serves its containers
+/// for as long as it is open.
+fn compose_build(args: &[&str]) -> bool {
+    const VALUED: [&str; 5] = ["-f", "--file", "-p", "--project-name", "--profile"];
+    let Some((word, rest)) = subcommand(args, &VALUED) else {
+        return false;
+    };
+    let detached = rest
+        .iter()
+        .any(|a| matches!(*a, "-d" | "--detach" | "--wait"));
+    let returns = word == "create" || (detached && matches!(word, "up" | "run"));
+    matches!(word, "build" | "bake") || (returns && rest.contains(&"--build"))
+}
+
 fn image_build(args: &[&str]) -> bool {
     const VALUED: [&str; 6] = ["-H", "--host", "--context", "--config", "-l", "--log-level"];
     match subcommand(args, &VALUED) {
         Some(("build", _)) => true,
-        Some(("buildx" | "image" | "compose" | "builder", rest)) => {
-            matches!(subcommand(rest, &["-f", "--file", "-p", "--builder"]), Some((w, r))
+        Some(("compose", rest)) => compose_build(rest),
+        Some(("buildx" | "image" | "builder", rest)) => {
+            matches!(subcommand(rest, &["-f", "--file", "--builder"]), Some((w, r))
                 if w == "build" || w == "bake" || (w == "buildx" && image_build(r)))
         }
         _ => false,
@@ -200,13 +229,16 @@ pub fn kind(argv: &[String]) -> Option<Kind> {
     };
     let (name, args) = program(&words)?;
     let sub = |valued: &[&str]| subcommand(args, valued).map(|(w, _)| w);
+    if stays_open(name, args) {
+        return None;
+    }
     match name {
         "rustc" | "clippy-driver" | "cargo-clippy" | "cc1" | "cc1plus" | "collect2" | "ld"
         | "ld.bfd" | "ld.gold" | "ld.lld" | "lld" | "mold" | "clang" | "clang++" | "esbuild" => {
             Some(Kind::Build)
         }
-        // A watching compiler or a development server stands open with nothing to compile.
-        "tsc" => (!args.iter().any(|a| matches!(*a, "-w" | "--watch"))).then_some(Kind::Build),
+        "tsc" => Some(Kind::Build),
+        // A development server stands open with nothing to compile.
         "next" | "vite" | "webpack" => (sub(&[])? == "build").then_some(Kind::Build),
         "cargo-nextest" | "pytest" | "py.test" | "unittest" | "jest" | "vitest" | "mocha"
         | "node-test" => Some(Kind::Test),
@@ -235,8 +267,11 @@ pub fn kind(argv: &[String]) -> Option<Kind> {
                 _ => None,
             }
         }
-        "docker" | "podman" | "docker-buildx" | "docker-compose" => {
-            image_build(args).then_some(Kind::Build)
+        "docker" | "podman" | "docker-buildx" => image_build(args).then_some(Kind::Build),
+        // The plugin is run as `docker-compose compose <command>`, the standalone without it.
+        "docker-compose" => {
+            let args = args.strip_prefix(&["compose"]).unwrap_or(args);
+            compose_build(args).then_some(Kind::Build)
         }
         "buildah" => {
             matches!(sub(&["--root", "--runroot"])?, "bud" | "build").then_some(Kind::Build)

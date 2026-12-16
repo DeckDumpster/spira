@@ -36,13 +36,18 @@ use spira_otel::metrics::MetricsSink;
 
 use bpf::Kernel;
 
+const KEYS: [&str; 1] = ["SPIRA_RUN"];
+
 fn sink() -> MetricsSink {
     spira_config::process::metrics_sink("proc-starts")
 }
 
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("check-config") {
-        std::process::exit(spira_config::process::check_config_verb("proc-starts", &[]));
+        std::process::exit(spira_config::process::check_config_verb(
+            "proc-starts",
+            &KEYS,
+        ));
     }
     if std::env::args().len() > 1 {
         eprintln!("usage: proc-starts | check-config");
@@ -60,7 +65,7 @@ fn status() -> Result<String, String> {
 }
 
 fn start() -> Result<(), String> {
-    spira_config::process::check_config(&[])?;
+    spira_config::process::check_config(&KEYS)?;
     let release = spira_config::release_env::release_root_for_process()?
         .display()
         .to_string();
