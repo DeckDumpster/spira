@@ -183,21 +183,11 @@ impl ServerEffectors for SystemEffectors {
     }
 
     fn unit_active(&self) -> bool {
-        let active = || {
-            crate::bounded::bounded(Path::new("systemctl"))
-                .args(["--user", "is-active", "--quiet", SERVER_UNIT])
-                .output()
-                .map(|o| o.status.success())
-                .unwrap_or(false)
-        };
-        // A server that cannot bind its port fails moments after the start: active must hold across polls.
-        for _ in 0..3 {
-            if !active() {
-                return false;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(200)); // waits-on: the unit's state; cap 3 polls
-        }
-        true
+        crate::bounded::bounded(Path::new("systemctl"))
+            .args(["--user", "is-active", "--quiet", SERVER_UNIT])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
     }
 }
 
