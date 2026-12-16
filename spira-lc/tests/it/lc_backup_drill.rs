@@ -3,6 +3,8 @@
 //! reached only through its running server.
 
 use crate::{home, text, World};
+use spira_otel::metrics::fixture::{Capture, Sample};
+use std::collections::BTreeMap;
 use std::io::BufRead;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -338,4 +340,160 @@ fn a_drill_with_the_server_killed_defers_and_leaves_the_database_free_for_one() 
     assert!(said.contains("DEFERRED"), "{said}");
     assert!(said.contains("live store did not answer a probe"), "{said}");
     b.a_server_starts_and_answers();
+}
+
+/// The stamp's time as the file says it.
+fn stamp_of(path: &Path) -> f64 {
+    let text = std::fs::read_to_string(path).unwrap();
+    text.split_whitespace().next().unwrap().parse().unwrap()
+}
+
+/// What one series told, by store (`""` for a series with no store).
+fn told(samples: &[Sample], series: &str) -> BTreeMap<String, f64> {
+    samples
+        .iter()
+        .filter(|s| s.name == series)
+        .map(|s| (s.label("store").unwrap_or("").to_string(), s.value))
+        .collect()
+}
+
+fn by_store(pairs: &[(&str, f64)]) -> BTreeMap<String, f64> {
+    pairs.iter().map(|(k, v)| (k.to_string(), *v)).collect()
+}
+
+const OK_AT: &str = "spira_backup_ok_at";
+const DRILL_AT: &str = "spira_restore_drill_ok_at";
+const MAX_AGE: &str = "spira_backup_max_age_seconds";
+
+impl Backup {
+    fn declare(&self, key: &str, value: &str) {
+        let set = Command::new(testkit::bin_exe("spira-config"))
+            .args(["set", &format!("spira.{key}"), value])
+            .arg(&self.w.toml)
+            .output()
+            .expect("spira-config runs");
+        assert!(set.status.success(), "{}", text(&set.stderr));
+    }
+
+    fn pushes_to(&self, addr: &str) {
+        self.declare("metrics_endpoint", addr);
+        self.declare("lc_backup_max_age", "1234");
+    }
+
+    fn run_file(&self, path: &str) -> std::path::PathBuf {
+        self.w.dir.join("run").join(path)
+    }
+
+    fn drill_ok(&self, store: &str) -> std::path::PathBuf {
+        self.run_file(&format!("lc-backup/{store}/drill.ok"))
+    }
+}
+
+#[test_id(tp2ddrt)]
+#[test]
+fn a_run_tells_each_stores_last_good_backup_and_passed_drill_with_the_bound() {
+    let b = Backup::new();
+    let sink = Capture::start();
+    b.pushes_to(&sink.addr);
+    std::fs::create_dir_all(b.drill_ok(DB).parent().unwrap()).unwrap();
+    std::fs::write(b.drill_ok(DB), "1700000000\n").unwrap();
+    b.lc_backup(&["run"]);
+    let said = sink.samples(0);
+    assert_eq!(
+        told(&said, OK_AT),
+        by_store(&[
+            (DB, stamp_of(&b.run_file(&format!("lc-backup.{DB}.ok")))),
+            (
+                "test-registry",
+                stamp_of(&b.run_file("lc-backup.test-registry.ok"))
+            ),
+        ])
+    );
+    assert_eq!(told(&said, MAX_AGE), by_store(&[("", 1234.0)]));
+    assert_eq!(
+        told(&said, DRILL_AT),
+        by_store(&[(DB, 1700000000.0), ("control", 0.0)])
+    );
+}
+
+#[test_id(tkhjzr0)]
+#[test]
+fn a_passing_drill_tells_the_time_it_passed() {
+    let b = Backup::new();
+    b.declare("lc_store_path", "");
+    b.lc_backup(&["run"]);
+    let sink = Capture::start();
+    b.pushes_to(&sink.addr);
+    b.lc_backup(&["drill", "--db", DB]);
+    let said = sink.samples(0);
+    assert_eq!(
+        told(&said, DRILL_AT),
+        by_store(&[(DB, stamp_of(&b.drill_ok(DB)))])
+    );
+    assert_eq!(told(&said, OK_AT), by_store(&[]), "a drill tells drills");
+}
+
+#[test_id(tmjg82c)]
+#[test]
+fn a_run_with_no_server_still_tells_the_last_stamp_or_zero() {
+    let b = Backup::unserved(30);
+    let sink = Capture::start();
+    b.pushes_to(&sink.addr);
+    std::fs::write(
+        b.run_file(&format!("lc-backup.{DB}.ok")),
+        "1700000000 h -\n",
+    )
+    .unwrap();
+    let (ok, said) = b.lc_backup_said(&["run"], &[]);
+    assert!(!ok, "{said}");
+    let told_ok = told(&sink.samples(0), OK_AT);
+    assert_eq!(told_ok.get(DB), Some(&1700000000.0), "{said}");
+
+    std::fs::remove_file(b.run_file(&format!("lc-backup.{DB}.ok"))).unwrap();
+    let sink = Capture::start();
+    b.pushes_to(&sink.addr);
+    let (ok, said) = b.lc_backup_said(&["run"], &[]);
+    assert!(!ok, "{said}");
+    assert_eq!(told(&sink.samples(0), OK_AT).get(DB), Some(&0.0), "{said}");
+}
+
+#[test_id(tkgtncx)]
+#[test]
+fn a_run_refused_for_want_of_a_destination_still_tells() {
+    let b = Backup::unserved(30);
+    let sink = Capture::start();
+    b.pushes_to(&sink.addr);
+    b.declare("lc_backup_url", "");
+    let (ok, said) = b.lc_backup_said(&["run"], &[]);
+    assert!(!ok, "{said}");
+    assert!(said.contains("SPIRA_LC_BACKUP_URL is empty"), "{said}");
+    let samples = sink.samples(0);
+    assert_eq!(
+        told(&samples, OK_AT),
+        by_store(&[(DB, 0.0), ("test-registry", 0.0)])
+    );
+    assert_eq!(told(&samples, MAX_AGE), by_store(&[("", 1234.0)]));
+}
+
+#[test_id(tbo5yzx)]
+#[test]
+fn a_refused_push_changes_no_exit_and_the_next_run_tells_both_series() {
+    let b = Backup::new();
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .to_string();
+    b.pushes_to(&closed);
+    let run = b.lc_backup(&["run"]);
+    assert!(run.contains("the push failed"), "{run}");
+    let drill = b.lc_backup(&["drill", "--db", DB]);
+    assert!(drill.contains("the push failed"), "{drill}");
+
+    let sink = Capture::start();
+    b.pushes_to(&sink.addr);
+    b.lc_backup(&["run"]);
+    let said = sink.samples(0);
+    assert!(told(&said, OK_AT)[DB] > 0.0);
+    assert_eq!(told(&said, DRILL_AT)[DB], stamp_of(&b.drill_ok(DB)));
 }

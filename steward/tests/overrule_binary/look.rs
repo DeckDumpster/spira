@@ -641,6 +641,7 @@ fn served(tree: &Path, page: &str) -> (bool, String, String) {
         .env("SHOTS_SOURCE_PAGE", format!("p={page}"))
         .env("SHOTS_OUT", work.path())
         .env("SHOTS_WIDTHS", "390x300")
+        .env("SHOTS_HEIGHT", "900")
         .env("SEEN", &seen)
         .status()
         .unwrap()

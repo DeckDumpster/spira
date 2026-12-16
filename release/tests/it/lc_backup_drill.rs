@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
+use spira_otel::metrics::fixture::Capture;
 use testkit::{await_file, write_exe, TempDir};
 
 const SPIRA_CONFIG: &str = "#!/bin/bash\ncase \"$1\" in resolve) cat \"$STUB_RESOLVED\" ;; env-bootstrap) ;; *) exit 1 ;; esac\n";
@@ -18,6 +19,7 @@ fn repo() -> PathBuf {
 struct Rig {
     dir: TempDir,
     store: bool,
+    sink: Capture,
 }
 
 impl Rig {
@@ -43,6 +45,7 @@ impl Rig {
         } else {
             String::new()
         };
+        let sink = Capture::start();
         let toml = spira_config::process::fixture_toml(
             &dir,
             &[
@@ -55,6 +58,7 @@ impl Rig {
                 ("SPIRA_LC_STORE_PATH", &store_path),
                 ("SPIRA_DOLT_DATA", &shown(data)),
                 ("SPIRA_DB", ""),
+                ("SPIRA_METRICS_ENDPOINT", &sink.addr),
             ],
         );
         let doc = spira_config::validate(&std::fs::read_to_string(&toml).unwrap()).unwrap();
@@ -74,7 +78,8 @@ impl Rig {
         write_exe(
             bin.join("spira-lc"),
             &format!(
-                "#!/bin/bash\ncase \"$1\" in admin-drill) [ -z \"$STUB_BLOCK_CONTROL\" ] || {{ {BLOCK} }} ;; admin-dolt-assemble) echo '{HEAD} x 1 m-{HEAD}' ;; esac\n"
+                "#!/bin/bash\ncase \"$1\" in admin-backup-times) exec {} \"$@\" ;; admin-drill) [ -z \"$STUB_BLOCK_CONTROL\" ] || {{ {BLOCK} }} ;; admin-dolt-assemble) echo '{HEAD} x 1 m-{HEAD}' ;; esac\n",
+                testkit::bin_exe("spira-lc").display()
             ),
         );
         write_exe(
@@ -85,7 +90,28 @@ impl Rig {
             bin.join("mail"),
             "#!/bin/bash\necho \"$*\" >> \"$STUB_MAIL\"\n",
         );
-        Rig { dir, store }
+        Rig { dir, store, sink }
+    }
+
+    fn declare(&self, key: &str, value: &str) {
+        let toml = self.dir.join(spira_config::FILE_NAME);
+        let set = Command::new(testkit::bin_exe("spira-config"))
+            .args(["set", &format!("spira.{key}"), value])
+            .arg(&toml)
+            .output()
+            .expect("spira-config runs");
+        assert!(set.status.success());
+        let doc = spira_config::validate(&std::fs::read_to_string(&toml).unwrap()).unwrap();
+        let spira = repo().join("spira");
+        let resolved = spira_config::resolve::resolve(spira_config::resolve::ResolveInput {
+            env: &BTreeMap::new(),
+            home: &spira,
+            repo: &repo(),
+            toml: Some(&doc),
+            conf_d: &spira.join("conf.d"),
+        })
+        .unwrap_or_else(|_| panic!("the fixture config resolves"));
+        std::fs::write(self.dir.join("resolved.sh"), resolved.to_sh_all()).unwrap();
     }
 
     fn command(&self, args: &[&str]) -> Command {
@@ -105,6 +131,7 @@ impl Rig {
                 ),
             )
             .env("SPIRA_TOML", d.join(spira_config::FILE_NAME))
+            .env("SPIRA_RELEASE", d.join("rel"))
             .env("STUB_RESOLVED", d.join("resolved.sh"))
             .env("STUB_BLOCKED", d.join("blocked"))
             .env("STUB_MAIL", d.join("mail.log"))
@@ -319,4 +346,75 @@ fn the_drill_unit_leaves_a_clean_script_exit_unfailed_and_keeps_its_timeout_and_
             "{key} would change what a stop leaves: {text}"
         );
     }
+}
+
+impl Rig {
+    /// The drill times pushed so far, by store.
+    fn told(&self) -> BTreeMap<String, f64> {
+        self.sink
+            .samples(0)
+            .into_iter()
+            .filter(|s| s.name == "spira_restore_drill_ok_at")
+            .map(|s| (s.label("store").unwrap().to_string(), s.value))
+            .collect()
+    }
+
+    fn passed_before(&self, store: &str, at: u64) {
+        let ok = self.dir.join("run/lc-backup").join(store).join("drill.ok");
+        std::fs::create_dir_all(ok.parent().unwrap()).unwrap();
+        std::fs::write(ok, format!("{at}\n")).unwrap();
+    }
+}
+
+fn stores(pairs: &[(&str, f64)]) -> BTreeMap<String, f64> {
+    pairs.iter().map(|(k, v)| (k.to_string(), *v)).collect()
+}
+
+#[test_id(t15ejof)]
+#[test]
+fn a_failing_drill_tells_each_stores_previous_pass() {
+    let rig = Rig::new(false);
+    rig.passed_before("beads", 1700000000);
+    std::fs::remove_file(rig.dir.join("run/lc-backup.beads.ok")).unwrap();
+    let out = rig.command(&["drill"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(rig.told(), stores(&[("beads", 1700000000.0)]));
+}
+
+#[test_id(ttqwq64)]
+#[test]
+fn a_deferred_drill_tells_each_stores_previous_pass() {
+    let rig = Rig::new(false);
+    rig.passed_before("beads", 1700000000);
+    std::fs::remove_file(rig.dir.join("data/.dolt/sql-server.info")).unwrap();
+    rig.declare("lc_backup_drill_wait_secs", "0");
+    let out = rig.command(&["drill"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(rig.verdict("beads").contains("DEFERRED"));
+    assert_eq!(rig.told(), stores(&[("beads", 1700000000.0)]));
+}
+
+#[test_id(t8jh2f5)]
+#[test]
+fn an_operator_stopped_drill_tells_the_previous_pass_and_the_control_store() {
+    let rig = Rig::new(true);
+    rig.passed_before("beads", 1700000000);
+    rig.stop_drill(&["drill"], &[]);
+    assert_eq!(
+        rig.told(),
+        stores(&[("beads", 1700000000.0), ("control", 0.0)])
+    );
+}
+
+#[test_id(tqszsxy)]
+#[test]
+fn a_drill_of_one_store_tells_every_drilled_store() {
+    let rig = Rig::new(true);
+    rig.passed_before("control", 1700000001);
+    std::fs::remove_file(rig.dir.join("run/lc-backup.beads.ok")).unwrap();
+    rig.command(&["drill", "--db", "beads"]).output().unwrap();
+    assert_eq!(
+        rig.told(),
+        stores(&[("beads", 0.0), ("control", 1700000001.0)])
+    );
 }

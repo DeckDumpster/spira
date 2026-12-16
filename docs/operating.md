@@ -468,6 +468,9 @@ copies laid out as the destination is, then compares each database's row counts 
 Both reach a live database only through its running server: with the server down a run fails and a drill
 defers.
 
+`run` and `drill` end by pushing each store's last good backup and last passed drill (`0` for none) to
+the metrics store, where Grafana pages when either is stale or has never been told.
+
 The upload credential can only add objects. Nothing in the harness reads, lists or deletes the
 destination, so you download a backup under your own identity, then restore the local copy. A `file://`
 destination needs only a copy.

@@ -1,0 +1,5 @@
+# The value is the time the wait began: any time long past is a revision waiting past the bound.
+samples = [
+    { series = 'spira_lc_unshipped_since', value = 1, age = 40 },
+    { series = 'spira_lc_unshipped_bound_seconds', value = 319, age = 40 },
+]

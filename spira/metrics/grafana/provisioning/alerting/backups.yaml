@@ -1,0 +1,98 @@
+# The backup run pushes each store's times, so a rule judges the latest one however old, over the
+# store's whole retention: a run that stops ages into its alarm. Only the stale rules' silence on no
+# data is covered, by the no-series rule.
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: backups
+    folder: Spira
+    interval: 5m
+    rules:
+      - uid: spira-backup-stale
+        title: A store's off-box backup is too old
+        condition: C
+        noDataState: OK
+        execErrState: OK
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 2592000, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: (time() - max by (store) (last_over_time(spira_backup_ok_at[30d]) and on (store) (tlast_over_time(spira_backup_ok_at[30d]) == scalar(max(tlast_over_time(spira_backup_ok_at[30d])))))) - scalar(max(last_over_time(spira_backup_max_age_seconds[30d])))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-backup-stale
+          spira_escalate_after: 1h
+        annotations:
+          summary: '{{ $labels.store }} has no good off-box backup within SPIRA_LC_BACKUP_MAX_AGE'
+          runbook: sop-alarm-backup-stale
+      - uid: spira-restore-drill-stale
+        title: A store's restore drill has not passed in 8 days
+        condition: C
+        noDataState: OK
+        execErrState: OK
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 2592000, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: time() - max by (store) (last_over_time(spira_restore_drill_ok_at[30d]) and on (store) (tlast_over_time(spira_restore_drill_ok_at[30d]) == scalar(max(tlast_over_time(spira_restore_drill_ok_at[30d])))))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [691200] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-restore-drill-stale
+          spira_escalate_after: 1h
+        annotations:
+          summary: 'No restore drill of {{ $labels.store }} has passed within eight days, so its backups are unproven'
+          runbook: sop-alarm-restore-drill-stale
+      - uid: spira-backup-stale-no-series
+        title: Nothing is telling when the stores were backed up
+        condition: C
+        noDataState: Alerting
+        execErrState: OK
+        for: 1h
+        data:
+          - refId: A
+            relativeTimeRange: { from: 2592000, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: count(last_over_time(spira_backup_ok_at[30d])) * count(last_over_time(spira_restore_drill_ok_at[30d])) * 0
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        labels:
+          spira_liveness: "true"
+          spira_page: "true"
+          spira_rule: spira-backup-stale-no-series
+          spira_escalate_after: 1h
+        annotations:
+          summary: 'The backup or restore-drill times are missing, and lc-backup.service pushes both on every run'
+          runbook: sop-alarm-backup-stale

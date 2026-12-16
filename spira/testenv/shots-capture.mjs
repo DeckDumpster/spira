@@ -1,6 +1,8 @@
 // Viewport captures of the pages named in SHOTS_PAGES ("slug=/path" words) at each of
-// SHOTS_WIDTHS (W, 900 high, or WxH), written to SHOTS_OUT as <slug>-<entry>.png at SHOTS_SCALE
-// device pixels per CSS pixel. A page that fails to capture exits non-zero naming it.
+// SHOTS_WIDTHS (W, SHOTS_HEIGHT high, or WxH), written to SHOTS_OUT as <slug>-<entry>.png at SHOTS_SCALE
+// device pixels per CSS pixel. With SHOTS_THEMES, once per theme as <slug>-<entry>-<theme>.png,
+// the theme stored under localStorage[SHOTS_THEME_KEY] before the page loads. A page that fails
+// to capture exits non-zero naming it.
 // With SHOTS_SOURCE_PAGE, that one page of the tree at SHOTS_SOURCE_DIR is served and captured
 // instead. SHOTS_OUT/unserved lists each request the tree did not answer at its own path.
 import { readdirSync } from 'node:fs';
@@ -60,11 +62,19 @@ const base = source
   : process.env.SHOTS_BASE_URL;
 const out = process.env.SHOTS_OUT;
 const viewports = (process.env.SHOTS_WIDTHS || '').split(',').filter(Boolean);
+const defaultHeight = Number(process.env.SHOTS_HEIGHT);
 const scale = Number(process.env.SHOTS_SCALE || 1);
 const size = process.env.SHOTS_SIZE?.split('x').map(Number);
+const themeKey = process.env.SHOTS_THEME_KEY;
+const themes = (process.env.SHOTS_THEMES || '').split(',').filter(Boolean);
 const pages = (source || process.env.SHOTS_PAGES || '').split(/\s+/).filter(Boolean).map((p) => p.split(/=(.*)/s));
-if (!base || !out || !viewports.length || !pages.length) {
-  console.error('shots-capture: SHOTS_BASE_URL, SHOTS_OUT, SHOTS_WIDTHS and SHOTS_PAGES are required');
+if (!base || !out || !viewports.length || !defaultHeight || !pages.length) {
+  console.error('shots-capture: SHOTS_BASE_URL, SHOTS_OUT, SHOTS_WIDTHS, SHOTS_HEIGHT and SHOTS_PAGES are required');
+  process.exit(2);
+}
+
+if (themes.length && !themeKey) {
+  console.error('shots-capture: SHOTS_THEMES needs SHOTS_THEME_KEY');
   process.exit(2);
 }
 
@@ -93,17 +103,25 @@ async function cropped(png) {
 let failed = 0;
 for (const [slug, path] of pages) {
   for (const viewport of viewports) {
-    try {
-      const [width, height = 900] = viewport.split('x').map(Number);
-      const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: scale });
-      const answer = await page.goto(new URL(path, base).href, { waitUntil: 'networkidle' });
-      if (source && !answer.ok()) throw new Error(`the source page answered ${answer.status()}`);
-      const png = await page.screenshot({ fullPage: false });
-      await page.close();
-      await writeFile(`${out}/${slug}-${viewport}.png`, size ? await cropped(png) : png);
-    } catch (e) {
-      failed++;
-      console.error(`shots-capture: ${path} at ${viewport}px: ${e.message}`);
+    for (const theme of themes.length ? themes : [null]) {
+      const name = theme ? `${slug}-${viewport}-${theme}` : `${slug}-${viewport}`;
+      try {
+        const [width, height = defaultHeight] = viewport.split('x').map(Number);
+        const url = new URL(path, base);
+        // Seeded storage, not an init script: that would overwrite the page's own later writes.
+        const storageState = theme
+          ? { cookies: [], origins: [{ origin: url.origin, localStorage: [{ name: themeKey, value: theme }] }] }
+          : undefined;
+        const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: scale, storageState });
+        const answer = await page.goto(url.href, { waitUntil: 'networkidle' });
+        if (source && !answer.ok()) throw new Error(`the source page answered ${answer.status()}`);
+        const png = await page.screenshot({ fullPage: false });
+        await page.close();
+        await writeFile(`${out}/${name}.png`, size ? await cropped(png) : png);
+      } catch (e) {
+        failed++;
+        console.error(`shots-capture: ${path} at ${viewport}${theme ? ` in ${theme}` : 'px'}: ${e.message}`);
+      }
     }
   }
 }

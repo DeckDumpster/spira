@@ -117,6 +117,8 @@ fn set_in_another_layer(spec: &Path, target: &Path, name: &str, key: &str) -> bo
 }
 
 fn git_command(secs: &str, repo: &Path, args: &[&str]) -> crate::bounded::Bounded {
+    #[cfg(test)]
+    tests::record_deadline(args, secs);
     let mut cmd = crate::bounded::bounded_for("git", secs);
     cmd.arg("-C")
         .arg(repo)
@@ -1392,18 +1394,25 @@ fn reap_dead_checks_reporting(
     n
 }
 
-pub fn cut_worktree(repo: &Path, land: &str) -> Result<Worktree, String> {
-    cut_worktree_in(&worktree_root()?, repo, land)
+/// A full checkout of `land`; `secs` is the deadline of the checkout alone.
+pub fn cut_worktree(repo: &Path, land: &str, secs: &str) -> Result<Worktree, String> {
+    cut_worktree_in(&worktree_root()?, repo, land, secs)
 }
 
-pub fn cut_worktree_in(root: &Path, repo: &Path, land: &str) -> Result<Worktree, String> {
-    add_worktree_in(root, repo, land, &[], &pid_alive)
+pub fn cut_worktree_in(
+    root: &Path,
+    repo: &Path,
+    land: &str,
+    secs: &str,
+) -> Result<Worktree, String> {
+    add_worktree_in(root, repo, land, &[], secs, &pid_alive)
 }
 
 /// [`cut_worktree_in`] writing no files: it proves git can add the worktree, at a cost that
 /// does not grow with the tree.
 pub fn probe_worktree_in(root: &Path, repo: &Path, land: &str) -> Result<Worktree, String> {
-    add_worktree_in(root, repo, land, &["--no-checkout"], &pid_alive)
+    let secs = crate::bounded::CALL_TIMEOUT_SECS;
+    add_worktree_in(root, repo, land, &["--no-checkout"], secs, &pid_alive)
 }
 
 fn add_worktree_in(
@@ -1411,6 +1420,7 @@ fn add_worktree_in(
     repo: &Path,
     land: &str,
     flags: &[&str],
+    secs: &str,
     pid_alive: &dyn Fn(u32) -> bool,
 ) -> Result<Worktree, String> {
     std::fs::create_dir_all(root).map_err(|e| format!("{}: {e}", root.display()))?;
@@ -1430,11 +1440,9 @@ fn add_worktree_in(
         dir,
     };
     let dir = guard.dir.display().to_string();
-    git(
-        repo,
-        &[&["worktree", "add", "-q", "--detach"], flags, &[&dir, land]].concat(),
-    )
-    .map_err(|e| format!("cannot cut a worktree from {land}: {e}"))?;
+    let add = [&["worktree", "add", "-q", "--detach"], flags, &[&dir, land]].concat();
+    git_result(&add, git_command(secs, repo, &add).output())
+        .map_err(|e| format!("cannot cut a worktree from {land}: {e}"))?;
     Ok(guard)
 }
 
@@ -1840,13 +1848,59 @@ mod tests {
         repo
     }
 
+    thread_local! {
+        static DEADLINES: std::cell::RefCell<Vec<(String, String)>> = Default::default();
+    }
+
+    pub(super) fn record_deadline(args: &[&str], secs: &str) {
+        DEADLINES.with(|d| d.borrow_mut().push((args.join(" "), secs.to_string())));
+    }
+
+    fn deadlines() -> Vec<(String, String)> {
+        DEADLINES.with(|d| d.take())
+    }
+
+    // Real git: the calls are the ones a cut and a probe really make.
+    #[test_id(tb30yhc)]
+    #[test]
+    fn a_cut_gives_only_the_checkout_the_callers_deadline() {
+        let d = testkit::TempDir::new("wt-deadline");
+        let repo = repo_with_commit(d.path());
+        deadlines();
+        drop(cut_worktree_in(&d.path().join("wt"), &repo, "main", "77").unwrap());
+        let (cut, others): (Vec<_>, Vec<_>) = deadlines()
+            .into_iter()
+            .partition(|(args, _)| args.starts_with("worktree add"));
+        assert_eq!(cut.len(), 1, "{cut:?}");
+        assert_eq!(cut[0].1, "77", "{cut:?}");
+        assert!(!others.is_empty());
+        for (args, secs) in others {
+            assert_eq!(secs, crate::bounded::CALL_TIMEOUT_SECS, "{args}");
+        }
+    }
+
+    // Real git: the calls are the ones a probe really makes.
+    #[test_id(tqoh4fp)]
+    #[test]
+    fn a_probe_cut_runs_every_git_call_under_the_call_deadline() {
+        let d = testkit::TempDir::new("wt-probe-deadline");
+        let repo = repo_with_commit(d.path());
+        deadlines();
+        drop(probe_worktree_in(&d.path().join("wt"), &repo, "main").unwrap());
+        let calls = deadlines();
+        assert!(calls.iter().any(|(a, _)| a.starts_with("worktree add")));
+        for (args, secs) in calls {
+            assert_eq!(secs, crate::bounded::CALL_TIMEOUT_SECS, "{args}");
+        }
+    }
+
     #[test_id(the9gp9)]
     #[test]
     fn a_locked_check_worktree_is_removed_when_its_guard_drops() {
         let d = testkit::TempDir::new("wt-locked");
         let repo = repo_with_commit(d.path());
         let root = d.path().join("wt");
-        let wt = cut_worktree_in(&root, &repo, "main").unwrap();
+        let wt = cut_worktree_in(&root, &repo, "main", "5").unwrap();
         git(
             &repo,
             &["worktree", "lock", &wt.path().display().to_string()],
@@ -1863,7 +1917,7 @@ mod tests {
         let d = testkit::TempDir::new("wt-dead-locked");
         let repo = repo_with_commit(d.path());
         let root = d.path().join("wt");
-        let wt = cut_worktree_in(&root, &repo, "main").unwrap();
+        let wt = cut_worktree_in(&root, &repo, "main", "5").unwrap();
         let tree = wt.path();
         git(&repo, &["worktree", "lock", &tree.display().to_string()]).unwrap();
         std::mem::forget(wt);
@@ -1906,7 +1960,7 @@ mod tests {
         // git reads the empty `commondir`, and refuses the add, only once `gitdir` names a tree.
         for gitdir in [gone.as_str(), ""] {
             let admin = killed_registration(&repo, "repo-check-4242-1", gitdir);
-            let wt = add_worktree_in(&root, &repo, "main", flags, &|p| p != 4242).unwrap();
+            let wt = add_worktree_in(&root, &repo, "main", flags, "5", &|p| p != 4242).unwrap();
             assert!(!admin.exists(), "gitdir {gitdir:?}");
             let listed = git(&repo, &["worktree", "list"]).unwrap();
             assert!(!listed.contains("repo-check-4242"), "{listed}");
@@ -1954,7 +2008,7 @@ mod tests {
             })
         };
         let before = snapshot();
-        let wt = add_worktree_in(&d.path().join("wt"), &repo, "main", &[], &|_| true).unwrap();
+        let wt = add_worktree_in(&d.path().join("wt"), &repo, "main", &[], "5", &|_| true).unwrap();
         assert_eq!(snapshot(), before);
         drop(wt);
     }
@@ -1965,7 +2019,7 @@ mod tests {
         let d = testkit::TempDir::new("wt-failed");
         let repo = repo_with_commit(d.path());
         let root = d.path().join("wt");
-        assert!(cut_worktree_in(&root, &repo, "no-such-ref").is_err());
+        assert!(cut_worktree_in(&root, &repo, "no-such-ref", "5").is_err());
         let listed = git(&repo, &["worktree", "list"]).unwrap();
         assert!(!listed.contains("repo-check-"), "{listed}");
         assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
@@ -1986,7 +2040,7 @@ mod tests {
         let listed = git(&repo, &["worktree", "list"]).unwrap();
         assert!(!listed.contains("repo-check-"), "{listed}");
         assert!(
-            cut_worktree_in(&f._d.path().join("wt"), &repo, "local/main").is_err(),
+            cut_worktree_in(&f._d.path().join("wt"), &repo, "local/main", "5").is_err(),
             "the fixture's checkout does not fail"
         );
     }
