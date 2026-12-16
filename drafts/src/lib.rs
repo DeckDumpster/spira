@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 pub mod issue;
 pub mod notes;
 pub mod review;
+pub mod shape;
 pub mod source_check;
 
 pub use notes::{Flaw, Session, Unreadable};

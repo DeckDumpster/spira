@@ -68,14 +68,41 @@ pub fn pages_for(changed: &str) -> Vec<String> {
     pages
 }
 
+/// A capture at one image's shape: the viewport that fills it, scaled to its pixel size.
+pub struct Fit {
+    pub css_width: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Fit {
+    /// The capture script's `WxH` viewport entry: the image's height over its scale, rounded up.
+    pub fn viewport(&self) -> String {
+        let tall = (u64::from(self.height) * u64::from(self.css_width))
+            .div_ceil(u64::from(self.width.max(1)));
+        format!("{}x{tall}", self.css_width)
+    }
+
+    fn env(&self) -> Vec<(String, String)> {
+        let scale = f64::from(self.width) / f64::from(self.css_width);
+        vec![
+            ("SHOTS_SCALE".into(), scale.to_string()),
+            (
+                "SHOTS_SIZE".into(),
+                format!("{}x{}", self.width, self.height),
+            ),
+        ]
+    }
+}
+
 /// Clears the tip's directory, runs `capture` into it, and requires one non-empty file per page
 /// and width. A failure leaves no directory behind, so a partial capture can never satisfy the guard.
-pub fn capture(
+pub fn capture<W: std::fmt::Display>(
     run: &Path,
     bead: &str,
     tip: &str,
     pages: &[String],
-    widths: &[u32],
+    widths: &[W],
     capture: &dyn Fn(&Path) -> (i32, String),
 ) -> (i32, String) {
     let dir = shot_dir(run, bead, tip);
@@ -241,11 +268,22 @@ pub fn main(
     let (Some(rt), Some(harness)) = (rt, harness) else {
         return fault("shots: cannot find the harness (SPIRA_TESTENV_HARNESS)".into());
     };
-    let widths = widths.unwrap_or_else(|| shots.widths.clone());
+    let widths = as_viewports(&widths.unwrap_or_else(|| shots.widths.clone()));
     let run_dir = run.to_path_buf();
     let log = run_dir.join("shots").join(&bead).join(format!("{tip}.log"));
     let (rc, msg) = capture(run, &bead, &tip, pages, &widths, &|out| {
-        run_container(rt, &decl, shots, &tree, out, harness, pages, &widths, &log)
+        run_container(
+            rt,
+            &decl,
+            shots,
+            &tree,
+            out,
+            harness,
+            pages,
+            &widths,
+            &[],
+            &log,
+        )
     });
     if rc == 0 {
         println!("{msg}");
@@ -363,6 +401,69 @@ pub fn capture_commit(
     rt: &dyn ContainerRuntime,
     harness: &Path,
 ) -> (i32, String) {
+    let viewports = as_viewports(widths);
+    capture_tree(
+        repo,
+        run,
+        bead,
+        sha,
+        decl,
+        shots,
+        pages,
+        &viewports,
+        &[],
+        rt,
+        harness,
+    )
+}
+
+/// [`capture_commit`] of one page at `fit`, kept as `<slug>-<viewport>.png`.
+#[allow(clippy::too_many_arguments)]
+pub fn capture_fitted(
+    repo: &Path,
+    run: &Path,
+    bead: &str,
+    sha: &str,
+    decl: &Decl,
+    shots: &Shots,
+    page: &str,
+    fit: &Fit,
+    rt: &dyn ContainerRuntime,
+    harness: &Path,
+) -> (i32, String) {
+    capture_tree(
+        repo,
+        run,
+        bead,
+        sha,
+        decl,
+        shots,
+        &[page.to_string()],
+        &[fit.viewport()],
+        &fit.env(),
+        rt,
+        harness,
+    )
+}
+
+fn as_viewports(widths: &[u32]) -> Vec<String> {
+    widths.iter().map(u32::to_string).collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn capture_tree(
+    repo: &Path,
+    run: &Path,
+    bead: &str,
+    sha: &str,
+    decl: &Decl,
+    shots: &Shots,
+    pages: &[String],
+    viewports: &[String],
+    env: &[(String, String)],
+    rt: &dyn ContainerRuntime,
+    harness: &Path,
+) -> (i32, String) {
     let tree = run
         .join("shots-tree")
         .join(format!("{bead}-{}", std::process::id()));
@@ -376,8 +477,10 @@ pub fn capture_commit(
     }
     let log = run.join("shots").join(bead).join(format!("{sha}.log"));
     let _ = std::fs::create_dir_all(log.parent().unwrap_or(run));
-    let out = capture(run, bead, sha, pages, widths, &|out| {
-        run_container(rt, decl, shots, &tree, out, harness, pages, widths, &log)
+    let out = capture(run, bead, sha, pages, viewports, &|out| {
+        run_container(
+            rt, decl, shots, &tree, out, harness, pages, viewports, env, &log,
+        )
     });
     worktree_remove(repo, &tree);
     let _ = std::fs::remove_dir_all(&tree);
@@ -393,11 +496,12 @@ fn run_container(
     out: &Path,
     harness: &Path,
     pages: &[String],
-    widths: &[u32],
+    viewports: &[String],
+    env: &[(String, String)],
     log: &Path,
 ) -> (i32, String) {
     let pairs: Vec<String> = pages.iter().map(|p| format!("{}={p}", slug(p))).collect();
-    let req = RunRequest {
+    let mut req = RunRequest {
         name: format!(
             "testenv-shots-{}-{}",
             std::process::id(),
@@ -409,14 +513,7 @@ fn run_container(
         env: vec![
             ("SHOTS_OUT".into(), SHOTS_MOUNT.into()),
             ("SHOTS_PAGES".into(), pairs.join(" ")),
-            (
-                "SHOTS_WIDTHS".into(),
-                widths
-                    .iter()
-                    .map(u32::to_string)
-                    .collect::<Vec<_>>()
-                    .join(","),
-            ),
+            ("SHOTS_WIDTHS".into(), viewports.join(",")),
             (
                 "SHOTS_CAPTURE".into(),
                 format!("{SCRIPTS_MOUNT}/shots-capture.mjs"),
@@ -435,6 +532,7 @@ fn run_container(
         output: log.to_path_buf(),
         ..RunRequest::default()
     };
+    req.env.extend_from_slice(env);
     let o = rt.run_once(&req);
     rt.purge(&req.name);
     let tail: Vec<String> = std::fs::read_to_string(log)

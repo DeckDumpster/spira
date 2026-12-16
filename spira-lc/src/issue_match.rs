@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use ::bead::issue::{self, Filed, Image};
+use ::bead::shape::shape;
 use lifecycle::bead::{BeadEventKind, BeadState, LifecycleRow};
 use lifecycle::reason::ReturnedReason;
 
@@ -264,27 +265,31 @@ fn show(world: &mut dyn World, t: &Target) -> Result<String, (i32, String)> {
     for (i, image) in images.iter().enumerate() {
         let file = dir.join(format!("image-{}", i + 1));
         out.push_str(&format!("\n## Image {}\nURL: {}\n", i + 1, image.url));
+        let render = format!("steward render {repo} spira/{}@{}", t.item, t.tip);
         match world.fetch(&image.url, &file) {
-            Ok(()) => out.push_str(&describe(&file)),
+            Ok(()) => out.push_str(&describe(&file, &render)),
             Err(e) => out.push_str(&format!(
                 "Could not be fetched: {e}\nAn image you cannot read is `cannot-check`.\n"
             )),
         }
         out.push_str(&format!("What the issue says of it:\n{}\n", image.text));
     }
-    out.push_str(&format!(
+    out.push_str(
         "\n## Rendering\n\
-         steward render {repo} spira/{item}@{tip} <url-path> --width <css-px>\n\
-         The width is the one the issue states; failing that, the default given with the image. \
+         Each image's render command keeps a render of the image's own pixel size. Choose its CSS \
+         viewport width in this order, and compare at that one viewport only:\n\
+         1. the width the issue's text states;\n\
+         2. failing that, the width at which the scaled render's columns, margins and panel widths \
+         line up with the image's;\n\
+         3. failing that, the image's default render width.\n\
          A state no URL path reaches is `cannot-check`.\n",
-        item = t.item,
-        tip = t.tip,
-    ));
+    );
     Ok(out)
 }
 
-/// The fetched file named by its format, with the width a render of it takes by default.
-fn describe(file: &Path) -> String {
+/// The fetched file named by its format, with the width a render of it takes by default and the
+/// command, begun by `render`, that makes one.
+fn describe(file: &Path, render: &str) -> String {
     let bytes = match std::fs::read(file) {
         Ok(b) => b,
         Err(e) => return format!("Could not be read: {e}\n"),
@@ -297,7 +302,7 @@ fn describe(file: &Path) -> String {
     }
     let Some(shape) = shape(&bytes) else {
         return format!(
-            "File: {}\nIts size could not be read here; if you cannot read it either, it is `cannot-check`.\n",
+            "File: {}\nIts size could not be read, so no render can be compared with it: record `cannot-check`.\n",
             file.display()
         );
     };
@@ -307,120 +312,14 @@ fn describe(file: &Path) -> String {
         Err(_) => file.to_path_buf(),
     };
     format!(
-        "File: {}\nPixel width: {}, declared density: {}, default render width: {}\n",
-        file.display(),
+        "File: {file}\nPixel width: {}, declared density: {}, default render width: {}\n\
+         Pixel height: {}\nRender: {render} <url-path> --width <css-px> --image {file}\n",
         shape.width,
         shape.density,
-        (shape.width / shape.density).max(1)
+        (shape.width / shape.density).max(1),
+        shape.height,
+        file = file.display(),
     )
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct Shape {
-    extension: &'static str,
-    width: u32,
-    density: u32,
-}
-
-/// Pixels per point from a declared resolution: 72 and 96 dpi are 1, 144 is 2.
-fn density_of(dpi: f64) -> u32 {
-    ((dpi / 72.0).floor() as u32).max(1)
-}
-
-fn be32(b: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_be_bytes(b.get(at..at + 4)?.try_into().ok()?))
-}
-
-fn be16(b: &[u8], at: usize) -> Option<u16> {
-    Some(u16::from_be_bytes(b.get(at..at + 2)?.try_into().ok()?))
-}
-
-fn shape(b: &[u8]) -> Option<Shape> {
-    if b.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return png(b);
-    }
-    if b.starts_with(&[0xFF, 0xD8]) {
-        return jpeg(b);
-    }
-    if b.starts_with(b"RIFF") && b.get(8..12) == Some(b"WEBP") {
-        return webp(b);
-    }
-    if b.starts_with(b"GIF8") {
-        let width = u16::from_le_bytes(b.get(6..8)?.try_into().ok()?);
-        return Some(Shape {
-            extension: "gif",
-            width: width.into(),
-            density: 1,
-        });
-    }
-    None
-}
-
-fn webp(b: &[u8]) -> Option<Shape> {
-    let le = |at: usize, len: usize| {
-        b.get(at..at + len)
-            .map(|s| s.iter().rev().fold(0u32, |n, x| (n << 8) | u32::from(*x)))
-    };
-    let width = match b.get(12..16)? {
-        b"VP8 " => le(26, 2)? & 0x3FFF,
-        b"VP8L" => (le(21, 2)? & 0x3FFF) + 1,
-        b"VP8X" => le(24, 3)? + 1,
-        _ => return None,
-    };
-    Some(Shape {
-        extension: "webp",
-        width,
-        density: 1,
-    })
-}
-
-fn png(b: &[u8]) -> Option<Shape> {
-    let mut density = 1;
-    let mut at = 8;
-    while let (Some(len), Some(kind)) = (be32(b, at), b.get(at + 4..at + 8)) {
-        if kind == b"IDAT" {
-            break;
-        }
-        // Unit 1 is pixels per metre.
-        if kind == b"pHYs" && b.get(at + 16) == Some(&1) {
-            density = density_of(f64::from(be32(b, at + 8)?) * 0.0254 + 0.5);
-        }
-        at = at.checked_add(12 + len as usize)?;
-    }
-    Some(Shape {
-        extension: "png",
-        width: be32(b, 16)?,
-        density,
-    })
-}
-
-/// The density a JFIF segment at `at` declares: unit 1 is dots per inch, 2 per centimetre.
-fn jfif_density(b: &[u8], at: usize) -> Option<u32> {
-    let x = f64::from(be16(b, at + 12)?);
-    match b.get(at + 11)? {
-        1 => Some(density_of(x)),
-        2 => Some(density_of(x * 2.54)),
-        _ => None,
-    }
-}
-
-fn jpeg(b: &[u8]) -> Option<Shape> {
-    let (mut at, mut density) = (2, 1);
-    while b.get(at) == Some(&0xFF) {
-        let marker = *b.get(at + 1)?;
-        if marker == 0xE0 && b.get(at + 4..at + 9) == Some(b"JFIF\0") {
-            density = jfif_density(b, at).unwrap_or(density);
-        }
-        if matches!(marker, 0xC0..=0xC3) {
-            return Some(Shape {
-                extension: "jpg",
-                width: be16(b, at + 7)?.into(),
-                density,
-            });
-        }
-        at += 2 + usize::from(be16(b, at + 2)?);
-    }
-    None
 }
 
 /// The non-empty lines of the verdict's body, each cut at `|`.

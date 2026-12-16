@@ -152,7 +152,8 @@ fn png(width: u32, ppm: Option<u32>) -> Vec<u8> {
         b.extend([0; 4]);
     };
     let mut head = width.to_be_bytes().to_vec();
-    head.extend([0; 9]);
+    head.extend(650u32.to_be_bytes());
+    head.extend([0; 5]);
     chunk(b"IHDR", head);
     if let Some(ppm) = ppm {
         let mut phys = ppm.to_be_bytes().to_vec();
@@ -414,6 +415,28 @@ fn show_fetches_each_image_and_names_its_default_width() {
     );
 }
 
+#[test_id(t2shu7k)]
+#[test]
+fn show_gives_each_image_its_render_command_and_the_order_for_the_width() {
+    let mut f = Fake::submitted(&[ONE, TWO]);
+    let out = f.say(&["show"], "").unwrap();
+    let dir = f.run.join(format!("issue-match/{ITEM}"));
+    for n in [1, 2] {
+        let command = format!(
+            "steward render demo spira/{ITEM}@{TIP} <url-path> --width <css-px> --image {}",
+            dir.join(format!("image-{n}.png")).display()
+        );
+        assert!(out.contains(&command), "{out}");
+    }
+    assert_eq!(out.matches("Pixel height: 650").count(), 2, "{out}");
+    let at = |said: &str| out.find(said).unwrap_or_else(|| panic!("{said}: {out}"));
+    let stated = at("1. the width the issue's text states");
+    let lined_up = at("columns, margins and panel widths line up with the image's");
+    let default = at("3. failing that, the image's default render width");
+    assert!(stated < lined_up && lined_up < default, "{out}");
+    assert_eq!(out.matches("1. the width").count(), 1, "{out}");
+}
+
 #[test_id(t2x8vv2)]
 #[test]
 fn a_png_with_no_declared_density_is_read_at_one() {
@@ -496,13 +519,24 @@ fn a_webp_is_named_by_its_format_and_an_svg_is_said_to_be_unviewable() {
     let dir = testkit::TempDir::new("issue-match-shapes");
     let file = dir.join("image-1");
     std::fs::write(&file, webp_of(780)).unwrap();
-    let said = describe(&file);
+    let said = describe(&file, "steward render");
     assert!(
         said.contains("image-1.webp") && said.contains("Pixel width: 780"),
         "{said}"
     );
     std::fs::write(&file, b"<?xml version=\"1.0\"?><svg width=\"9\"/>").unwrap();
-    assert!(describe(&file).contains("cannot-check"));
+    assert!(describe(&file, "steward render").contains("cannot-check"));
+}
+
+#[test_id(t3lhrcj)]
+#[test]
+fn an_image_of_no_readable_size_is_cannot_check_and_gets_no_render_command() {
+    let dir = testkit::TempDir::new("issue-match-unsized");
+    let file = dir.join("image-1");
+    std::fs::write(&file, b"\xFF\xD8torn").unwrap();
+    let said = describe(&file, "steward render");
+    assert!(said.contains("record `cannot-check`"), "{said}");
+    assert!(!said.contains("Render:"), "{said}");
 }
 
 #[test_id(t8t52wm)]
