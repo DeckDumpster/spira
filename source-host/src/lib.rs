@@ -565,7 +565,7 @@ mod tests {
     /// The program started with its clock at `secs` and nothing to answer.
     fn start(host: &Fake, secs: u64) {
         let nothing = &b""[..];
-        run(nothing, &mut vec![], &At(secs * 1000), host).unwrap();
+        run(nothing, vec![], &At(secs * 1000), host).unwrap();
     }
 
     #[test_id(twoeamc)]
@@ -627,7 +627,7 @@ mod tests {
             };
             let line = format!("{}\n", serde_json::to_string(&request).unwrap());
             let host = &host;
-            s.spawn(move || serve(line.as_bytes(), &mut vec![], &At(7_000), host).unwrap());
+            s.spawn(move || serve(line.as_bytes(), vec![], &At(7_000), host).unwrap());
             let first = sink.samples(1);
             host.release();
             assert_eq!(first[0].name, ASKED_SINCE);
