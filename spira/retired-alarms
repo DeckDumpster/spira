@@ -9,3 +9,5 @@ incident:hel-closed-stranded
 incident:dedup-meter-nonzero
 incident:DRAINING: world.sh calls gated
 incident:idle-while-ready:*
+incident:deploy-fault:*
+incident:queue-throttle-stall

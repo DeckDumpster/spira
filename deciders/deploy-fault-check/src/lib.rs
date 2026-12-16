@@ -1,20 +1,17 @@
 //! DEPLOY FAULT: a landing whose release deploy failed leaves a marker naming its head. While it
-//! stands the landed work is not in force: alarm, and retry at most once per interval. A marker the
-//! release in force already carries is cleared, a retry that failed is not repeated on unchanged
-//! inputs, and a pass that cannot tell whether the release in force carries the head retries nothing.
-
-use std::collections::BTreeMap;
+//! stands the landed work is not in force: retry at most once per interval. A marker the release in
+//! force already carries is cleared, a retry that failed is not repeated on unchanged inputs, and a
+//! pass that cannot tell whether the release in force carries the head retries nothing.
 
 use decider::{Ask, Decider, Decision, Effect, Event, Input, Outcome, Values};
 use serde::{Deserialize, Serialize};
 
 use crate::host_checks_wire::{request, DEPLOY};
-use crate::sentinel_wire::{heard, read, Alarm, Heard, ALARM, EVERY_MS};
+use crate::sentinel_wire::{heard, read, Heard, EVERY_MS};
 
 pub const NAME: &str = "deploy-fault-check";
 /// The message that asks for every queue repository's deploy-fault marker and what it stands against.
 pub const READ: &str = "source-disk.deploy.faults";
-const PREFIX: &str = "incident:deploy-fault:";
 
 /// The deploy faults as the source read them, and the limits the retries run under.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -27,7 +24,6 @@ pub struct Seen {
     pub release_bin: String,
     /// The release store, when the box names one.
     pub releases: Option<String>,
-    pub noted: Vec<String>,
 }
 
 /// One queue repository directory.
@@ -89,21 +85,9 @@ impl Band {
     }
 }
 
-/// Why a `manager_timed_out` redrive is not asked on this pass; none when the band reads clear.
-fn band_wait(band: &BandRead) -> Option<String> {
-    match band {
-        BandRead::Band(b) if b.clear() => None,
-        BandRead::Band(b) => Some(format!(
-            "not activated: the redrive waits for host pressure to clear (cpu {} avg300{}, io {} avg300{})",
-            b.cpu,
-            if b.cpu_over { " over its line" } else { "" },
-            b.io,
-            if b.io_over { " over its line" } else { "" },
-        )),
-        BandRead::Unreadable(why) => Some(format!(
-            "not activated: the redrive waits for the host pressure band, which could not be read: {why}"
-        )),
-    }
+/// Whether a `manager_timed_out` redrive waits for the band to read clear.
+fn band_waits(cause: Option<Cause>, band: &BandRead) -> bool {
+    cause == Some(Cause::ManagerTimedOut) && !matches!(band, BandRead::Band(b) if b.clear())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,18 +96,12 @@ pub struct Fault {
     pub cause: Option<Cause>,
     pub head: String,
     pub why: String,
-    /// The marker's path.
-    pub path: String,
     /// The retry stamp's text; empty when there is none.
     pub stamp: String,
     /// Whether the head's release is built in the store.
     pub built: bool,
-    /// The binary a retry runs: the head's own when built, else the release binary.
-    pub runs: String,
-    pub spec: String,
     /// The digest of what an attempt runs against.
     pub identity: String,
-    pub checkout: Result<String, String>,
     pub standing: Standing,
     /// The first unit the head's rollback failed on too that is not active, with its state.
     pub waiting: Option<(String, String)>,
@@ -178,13 +156,6 @@ pub struct Retry {
     pub repo: String,
     pub host_fault: bool,
     pub cause: Option<Cause>,
-    /// What the answer's alarm says.
-    pub why: String,
-    pub path: String,
-    pub checkout: Result<String, String>,
-    pub spec: String,
-    pub runs: String,
-    pub held: bool,
 }
 
 impl Retry {
@@ -205,15 +176,6 @@ pub enum Answer {
     Not(String),
 }
 
-/// What the check keeps between turns.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct State {
-    /// Per repository, the head and reason last said for a fault whose standing could not be told.
-    pub blind: BTreeMap<String, String>,
-    /// Raises that replace a held alarm, sent once its clear is answered.
-    pub after_clear: BTreeMap<String, Alarm>,
-}
-
 pub fn retry_due(last: Option<i64>, now: i64, retry_secs: i64) -> bool {
     last.is_none_or(|t| now - t >= retry_secs)
 }
@@ -228,20 +190,9 @@ fn last_attempt(stamp: &str, head: &str) -> Option<i64> {
     }
 }
 
-/// The failure the stamp holds for `head` under `identity`: its lines after `<head> <epoch>`.
-fn failed_under<'a>(stamp: &'a str, head: &str, identity: &str) -> Option<&'a str> {
-    last_attempt(stamp, head)?;
-    let mut lines = stamp.splitn(3, '\n').skip(1);
-    (lines.next() == Some(identity)).then(|| lines.next().unwrap_or(""))
-}
-
-fn refused(release_bin: &str, spec: &str, runs: &str, failure: &str) -> String {
-    let own = if runs == release_bin {
-        String::new()
-    } else {
-        format!(" or {runs}")
-    };
-    format!("{failure}. The retry is refused until an input changes: the release binary {release_bin}{own}, or the configuration {spec}")
+/// Whether the stamp records a failure of `head` under `identity`, its line after `<head> <epoch>`.
+fn failed_under(stamp: &str, head: &str, identity: &str) -> bool {
+    last_attempt(stamp, head).is_some() && stamp.split('\n').nth(1) == Some(identity)
 }
 
 const UNDO_MARK: &str = "UNDO INCOMPLETE:";
@@ -271,65 +222,6 @@ pub fn host_failed_units(why: &str) -> Vec<String> {
     units
 }
 
-/// The first failed-unit segment of a fault's `why` (`<unit>.service: ...`), else `why` cut short.
-fn first_failure(why: &str) -> String {
-    why.split(" | ")
-        .map(str::trim)
-        .find(|seg| {
-            seg.split_once(": ").is_some_and(|(t, _)| {
-                !t.contains(char::is_whitespace)
-                    && (t.ends_with(".service") || t.ends_with(".timer"))
-            })
-        })
-        .map_or_else(|| why.chars().take(200).collect(), str::to_string)
-}
-
-fn reference(name: &str, head: &str) -> String {
-    format!("{PREFIX}{name}:{head}")
-}
-
-/// The alarm a standing fault raises, with the last attempt's text.
-fn alarm(
-    name: &str,
-    head: &str,
-    why: &str,
-    path: &str,
-    checkout: &Result<String, String>,
-    retried: &str,
-) -> Alarm {
-    let short: String = head.chars().take(12).collect();
-    let title = format!(
-        "LAND DEPLOY FAULT: {name} release {short} not activated — {}",
-        first_failure(why)
-    );
-    let checkout = checkout
-        .clone()
-        .unwrap_or_else(|_| format!("<checkout of {name}>"));
-    let body = format!(
-        "{head} landed on {name} but its release was not activated: {why}\n\nCurrent is untouched, so the landed work is not in force. Last attempt: {retried}.\n\nThe marker {path} clears when the release in force contains {head}, or when this check activates {head}'s accepted release; to retry by hand: `release build {head} --repo {checkout}` then `release verify {head}` and `release activate {head}`.\n"
-    );
-    Alarm::raise(&title, &body, 1, &reference(name, head), "deploy-fault")
-}
-
-/// A raise that replaces the held alarm under its reference: the intake drops the body of a
-/// reference it already holds, so the held one is cleared first and this is raised on its answer.
-fn afresh(raise: Alarm, held: bool, state: &mut State, now_ms: u64, out: &mut Vec<Effect>) {
-    let Alarm::Raise { reference, .. } = &raise else {
-        return;
-    };
-    if held {
-        out.push(
-            Alarm::Clear {
-                references: vec![reference.clone()],
-            }
-            .effect(now_ms),
-        );
-        state.after_clear.insert(reference.clone(), raise);
-    } else {
-        out.push(raise.effect(now_ms));
-    }
-}
-
 impl Act {
     pub fn effect(&self, now_ms: u64) -> Effect {
         match self {
@@ -352,48 +244,19 @@ impl Act {
     }
 }
 
-fn band_wait_of(cause: Option<Cause>, band: &BandRead) -> Option<String> {
-    (cause == Some(Cause::ManagerTimedOut))
-        .then(|| band_wait(band))
-        .flatten()
-}
-
-/// What one fault asks for this turn; whether it still stands.
-fn fault(
-    seen: &Seen,
-    repo: &Repo,
-    f: &Fault,
-    state: &mut State,
-    now_ms: u64,
-) -> (Vec<Effect>, bool) {
+/// The retry one fault asks for this turn, or the clear of a marker that no longer stands.
+fn fault(seen: &Seen, repo: &Repo, f: &Fault, now_ms: u64) -> Option<Effect> {
     let now = (now_ms / 1000) as i64;
     let (name, head) = (&repo.name, &f.head);
-    let reference = reference(name, head);
-    let held = seen.noted.contains(&reference);
-    let raise = |retried: &str| alarm(name, head, &f.why, &f.path, &f.checkout, retried);
-    let mut out = vec![];
     let (current, fault_state, checkout) = match &f.standing {
-        Standing::Cannot(cannot) => {
-            let said = format!("{head}\n{cannot}");
-            let text = format!(
-                "no retry: cannot tell whether the release in force contains {head}: {cannot}"
-            );
-            if state.blind.get(name) == Some(&said) {
-                out.push(raise(&text).effect(now_ms));
-            } else {
-                state.blind.insert(name.clone(), said);
-                afresh(raise(&text), held, state, now_ms, &mut out);
-            }
-            return (out, true);
-        }
+        Standing::Cannot(_) => return None,
         Standing::Carried(_) => {
-            state.blind.remove(name);
             let clear = Act::Clear {
                 name: name.clone(),
                 dir: repo.dir.clone(),
                 head: head.clone(),
             };
-            return (vec![clear.effect(now_ms)], false);
+            return Some(clear.effect(now_ms));
         }
         Standing::Behind {
             current,
@@ -401,60 +264,41 @@ fn fault(
             repo,
         } => (current, state, repo),
     };
-    state.blind.remove(name);
     let host_units = if fault_state == "rolled_back" {
         host_failed_units(&f.why)
     } else {
         Vec::new()
     };
     let cause = f.cause.filter(|_| fault_state == "rolled_back");
-    let waiting = f.waiting.as_ref().filter(|_| !host_units.is_empty());
-    let last = last_attempt(&f.stamp, head);
+    let waiting = f.waiting.is_some() && !host_units.is_empty();
     let redrive = !host_units.is_empty() || cause.is_some();
-    let due = redrive || retry_due(last, now, seen.retry_secs);
+    let due = redrive || retry_due(last_attempt(&f.stamp, head), now, seen.retry_secs);
     let activates = f.built && (redrive || matches!(fault_state.as_str(), "accepted" | "published"));
-    let busy = f.activating.as_ref().filter(|_| due && activates);
-    let retried = if let Some(failure) = failed_under(&f.stamp, head, &f.identity) {
-        refused(&seen.release_bin, &f.spec, &f.runs, failure)
-    } else if let Some(unit) = &f.live {
-        format!("`release activate {head}` is still running in {unit}")
-    } else if let Some((unit, unit_state)) = waiting {
-        format!("not activated: waits for {unit} to be active (it is {unit_state}); its restart failed on the previous release too, so the fault is the host's")
-    } else if let Some(sha) = busy {
-        format!("not activated: another activation is running; retrying next pass (an activation of {sha} is running)")
-    } else if let Some(wait) = band_wait_of(cause, &seen.band) {
-        wait
-    } else if due {
-        let retry = Retry {
-            name: name.clone(),
-            dir: repo.dir.clone(),
-            head: head.clone(),
-            at: now,
-            identity: f.identity.clone(),
-            release_bin: seen.release_bin.clone(),
-            build_timeout_secs: seen.build_timeout_secs,
-            releases: seen.releases.clone().filter(|_| f.built),
-            current: current.clone(),
-            state: fault_state.clone(),
-            repo: checkout.clone(),
-            host_fault: !host_units.is_empty(),
-            cause,
-            why: f.why.clone(),
-            path: f.path.clone(),
-            checkout: f.checkout.clone(),
-            spec: f.spec.clone(),
-            runs: f.runs.clone(),
-            held,
-        };
-        return (vec![Act::Retry(Box::new(retry)).effect(now_ms)], true);
-    } else {
-        format!(
-            "retry not yet due (last attempt {}s ago, every {}s)",
-            now - last.unwrap_or(now),
-            seen.retry_secs
-        )
+    if failed_under(&f.stamp, head, &f.identity)
+        || f.live.is_some()
+        || waiting
+        || (activates && f.activating.is_some())
+        || band_waits(cause, &seen.band)
+        || !due
+    {
+        return None;
+    }
+    let retry = Retry {
+        name: name.clone(),
+        dir: repo.dir.clone(),
+        head: head.clone(),
+        at: now,
+        identity: f.identity.clone(),
+        release_bin: seen.release_bin.clone(),
+        build_timeout_secs: seen.build_timeout_secs,
+        releases: seen.releases.clone().filter(|_| f.built),
+        current: current.clone(),
+        state: fault_state.clone(),
+        repo: checkout.clone(),
+        host_fault: !host_units.is_empty(),
+        cause,
     };
-    (vec![raise(&retried).effect(now_ms)], true)
+    Some(Act::Retry(Box::new(retry)).effect(now_ms))
 }
 
 /// When to read again without a watched change: the next standing fault's retry falling due, or
@@ -475,79 +319,22 @@ fn next_retry_ms(seen: &Seen, now_ms: u64) -> Option<u64> {
         .min()
 }
 
-/// One reading: what each fault asks for, and the held alarms of faults no longer standing cleared.
-fn pass(seen: &Seen, was: &State, now_ms: u64) -> (Vec<Effect>, State) {
-    let mut state = was.clone();
-    let mut out = vec![];
-    let (mut standing, mut unread) = (Vec::new(), Vec::new());
-    for repo in &seen.repos {
-        match &repo.marker {
-            Marker::Absent => {}
-            Marker::Unread(_) => unread.push(format!("{PREFIX}{}:", repo.name)),
-            Marker::Fault(f) => {
-                let (effects, stands) = fault(seen, repo, f, &mut state, now_ms);
-                out.extend(effects);
-                if stands {
-                    standing.push(reference(&repo.name, &f.head));
-                }
-            }
-        }
-    }
-    state.after_clear.retain(|r, _| standing.contains(r));
-    let ended: Vec<String> = seen
-        .noted
+/// One reading: what each fault asks for.
+fn pass(seen: &Seen, now_ms: u64) -> Vec<Effect> {
+    seen.repos
         .iter()
-        .filter(|r| {
-            r.starts_with(PREFIX)
-                && !standing.contains(r)
-                && !unread.iter().any(|u| r.starts_with(u.as_str()))
+        .filter_map(|repo| match &repo.marker {
+            Marker::Fault(f) => fault(seen, repo, f, now_ms),
+            Marker::Absent | Marker::Unread(_) => None,
         })
-        .cloned()
-        .collect();
-    if !ended.is_empty() {
-        out.push(Alarm::Clear { references: ended }.effect(now_ms));
-    }
-    (out, state)
-}
-
-/// A retry's end: an activation clears the marker and its held alarm, a failure replaces the alarm,
-/// anything else raises it with what the attempt said.
-fn retried(r: &Retry, answer: &Answer, state: &mut State, now_ms: u64) -> Vec<Effect> {
-    let raise = |text: &str| alarm(&r.name, &r.head, &r.why, &r.path, &r.checkout, text);
-    let mut out = vec![];
-    match answer {
-        Answer::Activated(_) => {
-            out.push(
-                Act::Clear {
-                    name: r.name.clone(),
-                    dir: r.dir.clone(),
-                    head: r.head.clone(),
-                }
-                .effect(now_ms),
-            );
-            if r.held {
-                out.push(
-                    Alarm::Clear {
-                        references: vec![reference(&r.name, &r.head)],
-                    }
-                    .effect(now_ms),
-                );
-            }
-        }
-        Answer::Failed(failure) => {
-            let text = refused(&r.release_bin, &r.spec, &r.runs, failure);
-            afresh(raise(&text), r.held, state, now_ms, &mut out);
-        }
-        Answer::Not(text) => out.push(raise(text).effect(now_ms)),
-    }
-    out
+        .collect()
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Decide;
 
 impl Decider for Decide {
-    type State = State;
+    type State = ();
     type Config = ();
 
     const WATCHES: &'static [decider::Watch] = &[
@@ -568,11 +355,10 @@ impl Decider for Decide {
         &[]
     }
 
-    fn decide(&self, input: &Input<'_, State, ()>) -> Decision<State> {
-        let mut state = input.carried.clone();
+    fn decide(&self, input: &Input<'_, (), ()>) -> Decision<()> {
         let mut decision = Decision {
             effects: vec![],
-            carry: state.clone(),
+            carry: (),
             next_wake_ms: None,
         };
         match heard(input.event, READ) {
@@ -583,7 +369,7 @@ impl Decider for Decide {
             Heard::Read { body: Ok(body), .. } => {
                 if let Ok(seen) = serde_json::from_str::<Seen>(body) {
                     decision.next_wake_ms = next_retry_ms(&seen, input.now_ms);
-                    (decision.effects, decision.carry) = pass(&seen, &state, input.now_ms);
+                    decision.effects = pass(&seen, input.now_ms);
                 }
                 return decision;
             }
@@ -596,23 +382,21 @@ impl Decider for Decide {
             if let (Ok(Act::Retry(r)), Outcome::Succeeded(body)) =
                 (serde_json::from_str::<Act>(&asked.input), outcome)
             {
-                if let Ok(answer) = serde_json::from_str::<Answer>(body) {
-                    decision.effects = retried(&r, &answer, &mut state, input.now_ms);
+                match serde_json::from_str::<Answer>(body) {
+                    Ok(Answer::Activated(_)) => {
+                        let clear = Act::Clear {
+                            name: r.name,
+                            dir: r.dir,
+                            head: r.head,
+                        };
+                        decision.effects = vec![clear.effect(input.now_ms)];
+                    }
                     // The attempt may be refused for a running activation, or still running.
-                    if matches!(answer, Answer::Not(_)) {
+                    Ok(Answer::Not(_)) => {
                         decision.next_wake_ms = Some(input.now_ms + EVERY_MS);
                     }
-                    decision.carry = state;
+                    Ok(Answer::Failed(_)) | Err(_) => {}
                 }
-            }
-        } else if asked.name == ALARM {
-            if let Ok(Alarm::Clear { references }) = serde_json::from_str(&asked.input) {
-                for r in references {
-                    if let Some(raise) = state.after_clear.remove(&r) {
-                        decision.effects.push(raise.effect(input.now_ms));
-                    }
-                }
-                decision.carry = state;
             }
         }
         decision
@@ -626,7 +410,6 @@ mod tests {
 
     const NOW_S: i64 = 1_000_000;
     const HEAD: &str = "abc123";
-    const REF: &str = "incident:deploy-fault:alpha:abc123";
 
     fn behind(state: &str) -> Standing {
         Standing::Behind {
@@ -640,13 +423,9 @@ mod tests {
         Fault {
             head: HEAD.into(),
             why: "web.service: restart failed: exit 1".into(),
-            path: "queue/alpha/deploy-fault".into(),
             stamp: stamp.into(),
             built: true,
-            runs: "store/abc123/bin/release".into(),
-            spec: "config-layer.toml".into(),
             identity: "id-1".into(),
-            checkout: Ok("checkout-alpha".into()),
             standing,
             waiting: None,
             live: None,
@@ -659,7 +438,7 @@ mod tests {
         Marker::Fault(Box::new(fault(standing, stamp)))
     }
 
-    fn seen(marker: Marker, noted: &[&str]) -> Seen {
+    fn seen(marker: Marker) -> Seen {
         Seen {
             repos: vec![Repo {
                 name: "alpha".into(),
@@ -671,7 +450,6 @@ mod tests {
             build_timeout_secs: 600,
             release_bin: "bin/release".into(),
             releases: Some("store".into()),
-            noted: noted.iter().map(|s| s.to_string()).collect(),
         }
     }
 
@@ -687,7 +465,7 @@ mod tests {
     fn timed_out(band: BandRead) -> Seen {
         let mut f = fault(behind("rolled_back"), &format!("{HEAD} {}", NOW_S - 10));
         f.cause = Some(Cause::ManagerTimedOut);
-        let mut s = seen(Marker::Fault(Box::new(f)), &[]);
+        let mut s = seen(Marker::Fault(Box::new(f)));
         s.band = band;
         s
     }
@@ -695,7 +473,7 @@ mod tests {
     #[test_id(tm7q2xa)]
     #[test]
     fn a_manager_timeout_is_redriven_at_once_when_the_band_reads_clear() {
-        let d = turn(&reading(&timed_out(band(false, false))), &State::default());
+        let d = turn(&reading(&timed_out(band(false, false))), &());
         let (retry, _, _) = the_retry(&d);
         assert!(retry.redrive());
         assert_eq!(retry.cause, Some(Cause::ManagerTimedOut));
@@ -703,23 +481,17 @@ mod tests {
 
     #[test_id(tm7q2xb)]
     #[test]
-    fn a_manager_timeout_waits_for_host_pressure_and_says_what_the_band_reads() {
-        let d = turn(&reading(&timed_out(band(true, false))), &State::default());
+    fn a_manager_timeout_waits_for_host_pressure() {
+        let d = turn(&reading(&timed_out(band(true, false))), &());
         assert!(deploys(&d).is_empty());
-        let [alarm] = &alarms(&d)[..] else { panic!() };
-        let text = body(alarm);
-        assert!(text.contains("redrive waits for host pressure to clear"), "{text}");
-        assert!(text.contains("cpu 71.5"), "{text}");
-        assert!(!text.contains("retry not yet due"), "{text}");
     }
 
     #[test_id(tm7q2xc)]
     #[test]
-    fn a_manager_timeout_with_an_unreadable_band_asks_nothing_and_says_why() {
+    fn a_manager_timeout_with_an_unreadable_band_asks_nothing() {
         let s = timed_out(BandRead::Unreadable("band.json: gone".into()));
-        let d = turn(&reading(&s), &State::default());
+        let d = turn(&reading(&s), &());
         assert!(deploys(&d).is_empty());
-        assert!(body(&alarms(&d)[0]).contains("could not be read: band.json: gone"));
     }
 
     #[test_id(tm7q2xd)]
@@ -731,7 +503,7 @@ mod tests {
             decider::Watch::File(decider::Root::Run, p)
                 if run.join(p) == spira_config::holds::band_path(run)
         )));
-        let over = turn(&reading(&timed_out(band(false, true))), &State::default());
+        let over = turn(&reading(&timed_out(band(false, true))), &());
         assert!(deploys(&over).is_empty());
         assert_eq!(over.next_wake_ms, Some((NOW_S as u64 - 10 + 1800) * 1000));
         let woke = turn(&Event::Woke, &over.carry);
@@ -746,9 +518,8 @@ mod tests {
         let mut s = timed_out(band(false, false));
         let Marker::Fault(f) = &mut s.repos[0].marker else { panic!() };
         f.stamp = format!("{HEAD} {}\nid-1\nmanager did not answer", NOW_S - 10);
-        let d = turn(&reading(&s), &State::default());
+        let d = turn(&reading(&s), &());
         assert!(deploys(&d).is_empty());
-        assert!(body(&alarms(&d)[0]).contains("refused"));
     }
 
     fn answered(name: &str, input: &str, outcome: Outcome) -> Event {
@@ -769,7 +540,7 @@ mod tests {
         )
     }
 
-    fn turn(event: &Event, carried: &State) -> Decision<State> {
+    fn turn(event: &Event, carried: &()) -> Decision<()> {
         Decide.decide(&Input {
             event,
             now_ms: NOW_S as u64 * 1000,
@@ -780,7 +551,7 @@ mod tests {
         })
     }
 
-    fn asked<T: serde::de::DeserializeOwned>(d: &Decision<State>, name: &str) -> Vec<T> {
+    fn asked<T: serde::de::DeserializeOwned>(d: &Decision<()>, name: &str) -> Vec<T> {
         d.effects
             .iter()
             .filter_map(|e| match e {
@@ -790,23 +561,12 @@ mod tests {
             .collect()
     }
 
-    fn alarms(d: &Decision<State>) -> Vec<Alarm> {
-        asked(d, ALARM)
-    }
-
-    fn deploys(d: &Decision<State>) -> Vec<Act> {
+    fn deploys(d: &Decision<()>) -> Vec<Act> {
         asked(d, DEPLOY)
     }
 
-    fn body(a: &Alarm) -> &str {
-        match a {
-            Alarm::Raise { body, .. } => body,
-            Alarm::Clear { .. } => panic!("{a:?}"),
-        }
-    }
-
     /// The one retry a turn asked for, with the request's input and deadline.
-    fn the_retry(d: &Decision<State>) -> (Retry, String, u64) {
+    fn the_retry(d: &Decision<()>) -> (Retry, String, u64) {
         let [Effect::Request(r)] = &d.effects[..] else {
             panic!("{:?}", d.effects)
         };
@@ -819,7 +579,7 @@ mod tests {
     #[test_id(tkz0jot)]
     #[test]
     fn a_wake_asks_the_source_and_wakes_again() {
-        let d = turn(&Event::Woke, &State::default());
+        let d = turn(&Event::Woke, &());
         let [Effect::Probe(p)] = &d.effects[..] else {
             panic!("{:?}", d.effects)
         };
@@ -830,12 +590,9 @@ mod tests {
 
     #[test_id(t67ue5y)]
     #[test]
-    fn a_marker_the_release_in_force_carries_asks_for_its_clear_and_raises_nothing() {
+    fn a_marker_the_release_in_force_carries_asks_for_its_clear() {
         let carried = Standing::Carried("abc123 is already current".into());
-        let d = turn(
-            &reading(&seen(faulted(carried, ""), &[])),
-            &State::default(),
-        );
+        let d = turn(&reading(&seen(faulted(carried, ""))), &());
         assert_eq!(
             deploys(&d),
             [Act::Clear {
@@ -844,17 +601,13 @@ mod tests {
                 head: HEAD.into(),
             }]
         );
-        assert!(alarms(&d).is_empty(), "{:?}", d.effects);
     }
 
     #[test_id(tq2b7p0)]
     #[test]
-    fn a_retry_due_at_its_interval_asks_for_one_and_a_second_before_it_raises_the_standing_alarm() {
+    fn a_retry_due_at_its_interval_asks_for_one_and_a_second_before_it_asks_for_none() {
         let at = format!("{HEAD} {}", NOW_S - 1800);
-        let due = turn(
-            &reading(&seen(faulted(behind("accepted"), &at), &[])),
-            &State::default(),
-        );
+        let due = turn(&reading(&seen(faulted(behind("accepted"), &at))), &());
         let (retry, _, deadline_ms) = the_retry(&due);
         assert_eq!(
             (retry.at, retry.releases.as_deref(), retry.host_fault),
@@ -862,106 +615,24 @@ mod tests {
         );
         assert_eq!(deadline_ms, 660_000);
         let early = format!("{HEAD} {}", NOW_S - 1799);
-        let not_yet = turn(
-            &reading(&seen(faulted(behind("accepted"), &early), &[])),
-            &State::default(),
-        );
+        let not_yet = turn(&reading(&seen(faulted(behind("accepted"), &early))), &());
         assert!(deploys(&not_yet).is_empty());
-        let [raised] = &alarms(&not_yet)[..] else {
-            panic!("{:?}", not_yet.effects)
-        };
-        let Alarm::Raise {
-            reference,
-            priority,
-            title,
-            ..
-        } = raised
-        else {
-            panic!("{raised:?}")
-        };
-        assert_eq!((reference.as_str(), *priority), (REF, 1));
-        assert!(
-            title.starts_with(
-                "LAND DEPLOY FAULT: alpha release abc123 not activated — web.service: restart failed"
-            ),
-            "{title}"
-        );
-        assert!(
-            body(raised).contains("retry not yet due (last attempt 1799s ago, every 1800s)"),
-            "{}",
-            body(raised)
-        );
+        assert_eq!(not_yet.next_wake_ms, Some((NOW_S as u64 + 1) * 1000));
     }
 
     #[test_id(tokylvq)]
     #[test]
-    fn a_failure_stamped_under_the_same_identity_refuses_the_retry_and_says_so() {
+    fn a_failure_stamped_under_the_same_identity_refuses_the_retry() {
         let stamp =
             format!("{HEAD} 1\nid-1\nretry `release activate {HEAD}` failed (exit 1): boom");
-        let d = turn(
-            &reading(&seen(faulted(behind("accepted"), &stamp), &[])),
-            &State::default(),
-        );
+        let d = turn(&reading(&seen(faulted(behind("accepted"), &stamp))), &());
         assert!(deploys(&d).is_empty());
-        let [raised] = &alarms(&d)[..] else {
-            panic!("{:?}", d.effects)
-        };
-        let refused = "boom. The retry is refused until an input changes: the release binary bin/release or store/abc123/bin/release, or the configuration config-layer.toml";
-        assert!(body(raised).contains(refused), "{}", body(raised));
-    }
-
-    #[test_id(tfxq5gg)]
-    #[test]
-    fn a_failed_retry_raises_the_alarm_with_its_failure_and_replaces_a_held_one_after_its_clear() {
-        for held in [false, true] {
-            let noted: &[&str] = if held { &[REF] } else { &[] };
-            let first = turn(
-                &reading(&seen(faulted(behind("accepted"), ""), noted)),
-                &State::default(),
-            );
-            let (retry, input, _) = the_retry(&first);
-            assert_eq!(retry.held, held);
-            let failed = serde_json::to_string(&Answer::Failed("build broke".into())).unwrap();
-            let d = turn(
-                &answered(DEPLOY, &input, Outcome::Succeeded(failed)),
-                &first.carry,
-            );
-            let raised = if held {
-                let [clear @ Alarm::Clear { references }] = &alarms(&d)[..] else {
-                    panic!("{:?}", d.effects)
-                };
-                assert_eq!(references, &[REF]);
-                let after = turn(
-                    &answered(
-                        ALARM,
-                        &serde_json::to_string(clear).unwrap(),
-                        Outcome::Succeeded("1 cleared".into()),
-                    ),
-                    &d.carry,
-                );
-                assert!(after.carry.after_clear.is_empty());
-                alarms(&after)
-            } else {
-                alarms(&d)
-            };
-            let [raise] = &raised[..] else {
-                panic!("{raised:?}")
-            };
-            assert!(
-                body(raise).contains("Last attempt: build broke. The retry is refused"),
-                "{}",
-                body(raise)
-            );
-        }
     }
 
     #[test_id(tqfdj4l)]
     #[test]
-    fn an_activated_retry_clears_the_marker_and_its_held_alarm_and_any_other_end_raises_its_text() {
-        let first = turn(
-            &reading(&seen(faulted(behind("accepted"), ""), &[REF])),
-            &State::default(),
-        );
+    fn an_activated_retry_clears_the_marker_and_any_other_end_keeps_it() {
+        let first = turn(&reading(&seen(faulted(behind("accepted"), ""))), &());
         let (_, input, _) = the_retry(&first);
         let answer = |a: Answer| {
             turn(
@@ -970,67 +641,21 @@ mod tests {
                     &input,
                     Outcome::Succeeded(serde_json::to_string(&a).unwrap()),
                 ),
-                &first.carry,
+                &(),
             )
         };
         let done = answer(Answer::Activated("succeeded".into()));
         assert!(matches!(&deploys(&done)[..], [Act::Clear { head, .. }] if head == HEAD));
-        assert_eq!(
-            alarms(&done),
-            [Alarm::Clear {
-                references: vec![REF.into()]
-            }]
-        );
         let not = answer(Answer::Not("another activation holds the lock".into()));
-        let [raised] = &alarms(&not)[..] else {
-            panic!("{:?}", not.effects)
-        };
-        assert!(body(raised).contains("Last attempt: another activation holds the lock."));
-    }
-
-    #[test_id(tbaxflm)]
-    #[test]
-    fn a_gone_marker_clears_its_held_alarm_and_an_unreadable_one_keeps_it() {
-        let gone = turn(&reading(&seen(Marker::Absent, &[REF])), &State::default());
-        assert_eq!(
-            alarms(&gone),
-            [Alarm::Clear {
-                references: vec![REF.into()]
-            }]
-        );
-        let unread = turn(
-            &reading(&seen(Marker::Unread("unreadable marker".into()), &[REF])),
-            &State::default(),
-        );
-        assert!(unread.effects.is_empty(), "{:?}", unread.effects);
-        let none_held = turn(&reading(&seen(Marker::Absent, &[])), &State::default());
-        assert!(none_held.effects.is_empty());
+        assert!(deploys(&not).is_empty());
     }
 
     #[test_id(tjj6gt4)]
     #[test]
-    fn a_standing_that_cannot_be_told_retries_nothing_and_replaces_its_alarm_only_for_a_new_reason()
-    {
-        let blind = |why: &str| faulted(Standing::Cannot(why.into()), "");
-        let first = turn(
-            &reading(&seen(blind("git failed"), &[REF])),
-            &State::default(),
-        );
-        assert!(deploys(&first).is_empty());
-        assert!(matches!(&alarms(&first)[..], [Alarm::Clear { .. }]));
-        assert!(first.carry.after_clear.contains_key(REF));
-        let again = turn(&reading(&seen(blind("git failed"), &[REF])), &first.carry);
-        let [raised] = &alarms(&again)[..] else {
-            panic!("{:?}", again.effects)
-        };
-        assert!(body(raised).contains(
-            "no retry: cannot tell whether the release in force contains abc123: git failed"
-        ));
-        let new = turn(
-            &reading(&seen(blind("status failed"), &[REF])),
-            &again.carry,
-        );
-        assert!(matches!(&alarms(&new)[..], [Alarm::Clear { .. }]));
+    fn a_standing_that_cannot_be_told_retries_nothing() {
+        let blind = faulted(Standing::Cannot("git failed".into()), "");
+        let d = turn(&reading(&seen(blind)), &());
+        assert!(deploys(&d).is_empty());
     }
 
     #[test_id(t1ap6zw)]
@@ -1040,19 +665,10 @@ mod tests {
         let mut f = fault(behind("rolled_back"), &format!("{HEAD} {NOW_S}"));
         f.why = why.into();
         f.waiting = Some(("a.service".into(), "failed".into()));
-        let waits = turn(
-            &reading(&seen(Marker::Fault(Box::new(f.clone())), &[])),
-            &State::default(),
-        );
+        let waits = turn(&reading(&seen(Marker::Fault(Box::new(f.clone())))), &());
         assert!(deploys(&waits).is_empty());
-        assert!(
-            body(&alarms(&waits)[0]).contains("waits for a.service to be active (it is failed)")
-        );
         f.waiting = None;
-        let now = turn(
-            &reading(&seen(Marker::Fault(Box::new(f)), &[])),
-            &State::default(),
-        );
+        let now = turn(&reading(&seen(Marker::Fault(Box::new(f)))), &());
         assert!(the_retry(&now).0.host_fault);
     }
 
@@ -1062,10 +678,7 @@ mod tests {
         let retried = |stamp: &str, cause: Option<Cause>, state: &str| {
             let mut f = fault(behind(state), stamp);
             f.cause = cause;
-            turn(
-                &reading(&seen(Marker::Fault(Box::new(f)), &[])),
-                &State::default(),
-            )
+            turn(&reading(&seen(Marker::Fault(Box::new(f)))), &())
         };
         let cause = Some(Cause::StoreCannotTell);
         for stamp in [String::new(), format!("{HEAD} {}", NOW_S - 1)] {
@@ -1076,10 +689,8 @@ mod tests {
         let failed = format!("{HEAD} {}\nid-1\nretry failed", NOW_S - 1);
         let d = retried(&failed, cause, "rolled_back");
         assert!(deploys(&d).is_empty());
-        assert!(body(&alarms(&d)[0]).contains("The retry is refused until an input changes"));
         let other = retried(&format!("{HEAD} {}", NOW_S - 1), None, "rolled_back");
         assert!(deploys(&other).is_empty());
-        assert!(body(&alarms(&other)[0]).contains("retry not yet due"));
         assert!(deploys(&retried(&format!("{HEAD} {}", NOW_S - 1), cause, "accepted")).is_empty());
     }
 
@@ -1087,31 +698,23 @@ mod tests {
         NOW_S as u64 * 1000 + EVERY_MS
     }
 
-    const REFUSED: &str = "The retry is refused until an input changes";
-
     #[test_id(trbgmxr)]
     #[test]
     fn a_retry_refused_for_a_running_activation_is_asked_again_on_the_next_reading() {
         let rolled_back = || {
             let mut f = fault(behind("rolled_back"), "");
             f.cause = Some(Cause::StoreCannotTell);
-            seen(Marker::Fault(Box::new(f)), &[])
+            seen(Marker::Fault(Box::new(f)))
         };
-        let first = turn(&reading(&rolled_back()), &State::default());
+        let first = turn(&reading(&rolled_back()), &());
         let (_, input, _) = the_retry(&first);
         let busy = serde_json::to_string(&Answer::Not(
             "not activated: another activation is running; retrying next pass".into(),
         ))
         .unwrap();
-        let answered = turn(
-            &answered(DEPLOY, &input, Outcome::Succeeded(busy)),
-            &first.carry,
-        );
-        assert!(!body(&alarms(&answered)[0]).contains(REFUSED));
+        let answered = turn(&answered(DEPLOY, &input, Outcome::Succeeded(busy)), &());
         assert_eq!(answered.next_wake_ms, Some(next_pass_ms()));
-        let next = turn(&reading(&rolled_back()), &answered.carry);
-        assert!(alarms(&next).is_empty(), "{:?}", next.effects);
-        the_retry(&next);
+        the_retry(&turn(&reading(&rolled_back()), &()));
     }
 
     #[test_id(trretnc)]
@@ -1120,8 +723,8 @@ mod tests {
         let mut f = fault(behind("rolled_back"), "");
         f.activating = Some("beef".into());
         let d = turn(
-            &reading(&seen(Marker::Fault(Box::new(f)), &[])),
-            &State::default(),
+            &reading(&seen(Marker::Fault(Box::new(f)))),
+            &(),
         );
         the_retry(&d);
     }
@@ -1132,46 +735,33 @@ mod tests {
         let mut f = fault(behind("accepted"), "");
         f.live = Some("unit".into());
         let d = turn(
-            &reading(&seen(Marker::Fault(Box::new(f)), &[])),
-            &State::default(),
+            &reading(&seen(Marker::Fault(Box::new(f)))),
+            &(),
         );
         assert_eq!(d.next_wake_ms, Some(next_pass_ms()));
     }
 
     #[test_id(tye4qgf)]
     #[test]
-    fn a_due_retry_waits_while_an_activation_runs_and_says_which() {
+    fn a_due_retry_waits_while_an_activation_runs() {
         let running = |stamp: &str, built: bool| {
             let mut f = fault(behind("rolled_back"), stamp);
             f.cause = Some(Cause::StoreCannotTell);
             f.activating = Some("beef".into());
             f.built = built;
-            turn(
-                &reading(&seen(Marker::Fault(Box::new(f)), &[])),
-                &State::default(),
-            )
+            turn(&reading(&seen(Marker::Fault(Box::new(f)))), &())
         };
         let waits = running("", true);
         assert!(deploys(&waits).is_empty(), "{:?}", waits.effects);
-        let said = body(&alarms(&waits)[0]).to_string();
-        assert!(
-            said.contains("not activated: another activation is running; retrying next pass (an activation of beef is running)"),
-            "{said}"
-        );
-        assert!(!said.contains(REFUSED), "{said}");
         assert_eq!(waits.next_wake_ms, Some(next_pass_ms()));
         the_retry(&running("", false));
         let failed = format!("{HEAD} 1\nid-1\nretry failed");
-        assert!(body(&alarms(&running(&failed, true))[0]).contains(REFUSED));
+        assert!(deploys(&running(&failed, true)).is_empty());
     }
 
     #[test_id(tx4he3i)]
     #[test]
-    fn a_source_reported_down_raises_and_clears_nothing_and_keeps_its_carry() {
-        let carried = State {
-            blind: [("alpha".to_string(), "abc123\nwhy".to_string())].into(),
-            ..State::default()
-        };
+    fn a_source_reported_down_asks_for_nothing() {
         for outcome in [
             Outcome::Failed("source-disk exited: exit status: 3".into()),
             Outcome::TimedOut {
@@ -1179,9 +769,8 @@ mod tests {
             },
             Outcome::Succeeded("not json".into()),
         ] {
-            let d = turn(&answered(READ, "null", outcome), &carried);
+            let d = turn(&answered(READ, "null", outcome), &());
             assert!(d.effects.is_empty(), "{:?}", d.effects);
-            assert_eq!(d.carry, carried);
         }
     }
 }
