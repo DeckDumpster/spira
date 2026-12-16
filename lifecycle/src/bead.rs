@@ -218,6 +218,9 @@ pub struct LifecycleRow {
     /// When the last hold on the row was lifted; unset when none was or the event carried no time.
     #[serde(default)]
     pub unheld_at: Option<i64>,
+    /// When the row entered SUBMITTED, kept while it stays SUBMITTED, CERTIFIED or IN_DELIVERY.
+    #[serde(default)]
+    pub waiting_since: Option<i64>,
     /// The one sanctioned way to put a bead ahead of the line; orthogonal to state.
     #[serde(default)]
     pub express: bool,
@@ -371,6 +374,7 @@ impl LifecycleRow {
             stack_depth: 0,
             since: None,
             unheld_at: None,
+            waiting_since: None,
             express: false,
             phase: None,
             disposition: None,
@@ -958,6 +962,9 @@ pub fn apply(row: &LifecycleRow, ev: &BeadEvent) -> Outcome<LifecycleRow> {
         }
         out.row.since = ev.at;
     }
+    if out.applied {
+        stamp_waiting(row, ev, &mut out.row);
+    }
     if out.applied && out.row.state != row.state {
         out.row.phase = (out.row.state == BeadState::Working).then_some(DwarfPhase::Claimed);
         out.row.disposition = None;
@@ -1022,6 +1029,21 @@ fn reopened(row: &LifecycleRow, tip: &str, cause: &str, bars_tip: bool) -> Outco
     }
     new.version += 1;
     Outcome::applied(new)
+}
+
+/// Falls back to `since` for a row that was waiting before the field existed.
+fn stamp_waiting(before: &LifecycleRow, ev: &BeadEvent, after: &mut LifecycleRow) {
+    let waits = |s| {
+        matches!(
+            s,
+            BeadState::Submitted | BeadState::Certified | BeadState::InDelivery
+        )
+    };
+    after.waiting_since = match (waits(before.state), waits(after.state)) {
+        (_, false) => None,
+        (false, true) => ev.at,
+        (true, true) => before.waiting_since.or(before.since),
+    };
 }
 
 fn bind_match(ev: &BeadEvent, row: &mut LifecycleRow) {
@@ -3726,6 +3748,64 @@ mod tests {
         let out = apply(&r, &e);
         assert!(out.applied, "{:?}", out.refusal);
         assert_eq!(out.row.unheld_at, Some(91));
+    }
+
+    #[test_id(tjnf7cv)]
+    #[test]
+    fn a_landing_wait_starts_at_submitted_and_keeps_that_start_until_the_row_stops_waiting() {
+        let at = |r: &LifecycleRow, at: i64, kind: BeadEventKind| {
+            let mut e = ev(r.state, r.version, kind);
+            e.at = Some(at);
+            let out = apply(r, &e);
+            assert!(out.applied, "{:?}", out.refusal);
+            out.row
+        };
+        let mut r = row(BeadState::Working);
+        r.tip = Some(TIP.into());
+        r.holder = Some("test".into());
+        let submitted = at(&r, 10, BeadEventKind::Submit { tip: TIP.into() });
+        let certified = at(
+            &submitted,
+            20,
+            BeadEventKind::GatePass {
+                tip: TIP.into(),
+                gate_key: "k".into(),
+            },
+        );
+        let delivering = at(&certified, 30, BeadEventKind::Deliver);
+        let requeued = at(
+            &delivering,
+            40,
+            BeadEventKind::Requeued {
+                tip: TIP.into(),
+                red: false,
+                cause: None,
+            },
+        );
+        for r in [&submitted, &certified, &delivering, &requeued] {
+            assert_eq!(r.waiting_since, Some(10), "{:?}", r.state);
+        }
+        let back = at(
+            &delivering,
+            50,
+            BeadEventKind::Returned {
+                reason: ReturnedReason::BatchEjectedRed,
+            },
+        );
+        assert_eq!((back.state, back.waiting_since), (BeadState::Rework, None));
+
+        let mut legacy = row(BeadState::Submitted);
+        legacy.tip = Some(TIP.into());
+        legacy.since = Some(5);
+        let moved = at(
+            &legacy,
+            60,
+            BeadEventKind::GatePass {
+                tip: TIP.into(),
+                gate_key: "k".into(),
+            },
+        );
+        assert_eq!(moved.waiting_since, Some(5));
     }
 
     #[test_id(t63ftvu)]
