@@ -5,6 +5,8 @@ use std::io::BufReader;
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 
+use ports::Clock;
+
 fn main() {
     let run = spira_otel::metrics::Run::begin(
         spira_config::process::cfg("SPIRA_METRICS_ENDPOINT")
@@ -22,11 +24,13 @@ fn main() {
             std::process::exit(run.finish(1)); // loop-safe: same
         }
     };
+    let real = source_reconciler::Real::default();
+    source_reconciler::announce(&real, source_reconciler::ProgramClock.now_ms() / 1000);
     let served = source_reconciler::serve(
         BufReader::new(socket),
         to,
         &source_reconciler::ProgramClock,
-        &source_reconciler::Real::default(),
+        &real,
     );
     if let Err(e) = &served {
         eprintln!("source-reconciler: {e}"); // loop-safe: no event loop here

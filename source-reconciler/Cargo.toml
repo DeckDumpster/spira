@@ -17,7 +17,7 @@ path = "src/main.rs"
 test = false
 
 [features]
-integration = ["deciders/integration", "ports/integration", "reconciler/integration", "reconciler-engine/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-test-id/integration", "testkit/integration"]
+integration = ["decider/integration", "deciders/integration", "ports/integration", "reconciler/integration", "reconciler-engine/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-test-id/integration", "testkit/integration"]
 
 [dependencies]
 deciders = { path = "../deciders" }
@@ -32,5 +32,6 @@ spira-otel = { path = "../spira-otel" }
 spira-pub = { path = "../spira-pub" }
 
 [dev-dependencies]
+decider = { path = "../decider" }
 spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }

@@ -93,6 +93,10 @@ pub struct Journaled {
     pub err: Option<String>,
 }
 
+/// The variable a host names its own life in to every program it starts: one value until the host
+/// restarts, whatever it does with the program meanwhile.
+pub const LIFE_ENV: &str = "SCHEDULER_LIFE";
+
 /// The longest a message may wait for its reply (`law-calls-have-deadlines`).
 pub const DEADLINE_MAX_MS: u64 = 5_000;
 

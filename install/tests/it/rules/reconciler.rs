@@ -50,6 +50,8 @@ const SOURCE_HOST_MISSING: &str = "spira-source-host-unanswered-no-series";
 const AHEAD_SINCE: &str = "spira_main_ahead_of_release_since";
 const ROW_ANSWERED: &str = "spira_main_health_answered_at";
 const READ_ANSWERED: &str = "spira_source_host_answered_at";
+const ROW_ASKED: &str = "spira_main_health_asked_since";
+const ROW_WAIVED: &str = "spira_main_health_waived_at";
 
 /// The labels a series-missing rule fires with.
 fn on_no_data(uid: &str) -> [(&str, &str); 4] {
@@ -63,6 +65,7 @@ fn on_no_data(uid: &str) -> [(&str, &str); 4] {
 
 fn reconciler(d: &Drill) {
     activation_lagging(d);
+    row_silence(d);
     unanswered(
         d,
         (MAIN_HEALTH, MAIN_HEALTH_MISSING, "the reconciler"),
@@ -102,6 +105,76 @@ fn activation_lagging(d: &Drill) {
     let set = d.set();
     set.sample(700, AHEAD_SINCE, (set.at - 700 - GRACE - 10) as f64, &[]);
     set.quiet(LAGGING, "a lag no read has said for ten minutes");
+}
+
+/// A main-health row's silence runs only over time it was asked and owed an answer. An ask pushes
+/// when the row was first asked, whenever that was; a row owing none, when it was found so.
+fn row_silence(d: &Drill) {
+    const RUNBOOK: &str = "sop-main-health-lint-unanswered";
+    const LINT: &[(&str, &str)] = &[("row", "lint")];
+    let answered = |set: &Set, ago: u64| {
+        set.sample(ago, ROW_ANSWERED, (set.at - ago) as f64, LINT);
+    };
+    let asked = |set: &Set, ago: u64, first: u64| {
+        set.sample(ago, ROW_ASKED, (set.at - first) as f64, LINT);
+    };
+    let waived = |set: &Set, ago: u64| {
+        set.sample(ago, ROW_WAIVED, (set.at - ago) as f64, LINT);
+    };
+    let both_quiet = |set: &Set, why: &str| {
+        set.quiet(MAIN_HEALTH, why);
+        set.quiet(MAIN_HEALTH_MISSING, why);
+    };
+
+    let set = d.set();
+    answered(&set, 680);
+    asked(&set, 300, 300);
+    asked(&set, 10, 300);
+    both_quiet(&set, "silence from before a restart is not counted");
+
+    let set = d.set();
+    asked(&set, 610, 610);
+    asked(&set, 10, 610);
+    set.fires(MAIN_HEALTH, LINT, RUNBOOK);
+    let page = set.aged_page(MAIN_HEALTH);
+    assert!(
+        page.contains("has given no judged answer for 610s"),
+        "{page}"
+    );
+
+    let set = d.set();
+    asked(&set, 1000, 1000);
+    set.fires(MAIN_HEALTH_MISSING, &on_no_data(MAIN_HEALTH_MISSING), RUNBOOK);
+    let set = d.set();
+    asked(&set, 400, 400);
+    set.quiet(MAIN_HEALTH_MISSING, "an ask is a push");
+
+    let set = d.set();
+    answered(&set, 680);
+    set.sample(10, AHEAD_SINCE, (set.at - 600) as f64, &[]);
+    asked(&set, 10, 10);
+    waived(&set, 10);
+    both_quiet(&set, "lint waits on an activation");
+
+    let set = d.set();
+    answered(&set, 680);
+    waived(&set, 10);
+    both_quiet(&set, "the world is held");
+}
+
+#[test_id(tyx5qnz)]
+#[test]
+fn each_reconciler_rule_fires_on_its_condition_and_not_otherwise() {
+    let provisioned = crate::metrics_stack::provisioned_rules();
+    let rules = CASE
+        .rules
+        .iter()
+        .map(|r| (r.uid.to_string(), read_rule(r.uid, &provisioned[r.uid])))
+        .collect();
+    let Some((_vm, d)) = drill(rules) else {
+        return;
+    };
+    reconciler(&d);
 }
 
 /// A row or read of `series` fires `uid` past ten minutes without an answer; `missing` pages once
