@@ -1252,6 +1252,7 @@ fn incident_recording(w: &World, sha: &str, status: i32) -> PathBuf {
         ),
     );
     let rel = w.cfg.releases.join(sha);
+    file(&rel.join("spira/retired-alarms"), "");
     fs::remove_file(rel.join("MANIFEST")).unwrap();
     let manifest = Manifest {
         commit: sha.into(),
@@ -1288,6 +1289,55 @@ fn a_retired_alarm_clear_that_fails_does_not_undo_the_activation() {
 
     assert!(ran.exists());
     assert_eq!(current_of(&w), B);
+}
+
+#[test_id(tih5swv)]
+#[test]
+fn an_activation_that_cannot_shed_its_dropped_keys_still_clears_its_retired_alarms() {
+    let mut w = world_with_a_broker_on_a("sock/b.sock");
+    w._git.delta_for = Some((B.to_string(), "removed = [\"spira.old_key\"]\n".into()));
+    exe(
+        &w.cfg.releases.join(B).join("bin/spira-config"),
+        "#!/bin/sh\nexit 0\n",
+    );
+    let ran = incident_recording(&w, B, 0);
+    // Left by the previous activation, so this one removes it once the switch stands.
+    let state = w.cfg.state_dir().unwrap();
+    config_delta::save_retired(&state, &["spira.old_key".into()]).unwrap();
+    let spec = PathBuf::from(w.cfg.toml_spec().unwrap());
+    file(&spec, "[spira]\nid_prefix = \"sp\"\nold_key = 1\n");
+    let mut sc = broker_running(&w);
+    sc.on_restart = Some(Box::new(move || {
+        fs::write(&spec, "not a config [").unwrap();
+        String::new()
+    }));
+
+    let e = activate_sha(&w, &sc, B).unwrap_err();
+
+    assert!(e.contains("could not be removed"), "{e}");
+    assert!(ran.exists());
+}
+
+#[test_id(t41imub)]
+#[test]
+fn a_release_that_ships_no_retired_list_is_not_asked_to_clear_one() {
+    let w = world_with_a_broker_on_a("sock/b.sock");
+    let ran = incident_recording(&w, A, 0);
+    let rel = w.cfg.releases.join(A);
+    fs::remove_file(rel.join("spira/retired-alarms")).unwrap();
+    fs::remove_file(rel.join("MANIFEST")).unwrap();
+    let manifest = Manifest {
+        commit: A.into(),
+        built: None,
+        repo: None,
+        entries: Manifest::scan(&rel).unwrap(),
+    };
+    fs::write(rel.join("MANIFEST"), manifest.render()).unwrap();
+    activate_sha(&w, &broker_running(&w), B).unwrap();
+
+    rollback_with(&w, &broker_running(&w)).unwrap();
+
+    assert!(!ran.exists());
 }
 
 #[test_id(tp5ewbe)]

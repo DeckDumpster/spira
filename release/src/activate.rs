@@ -2376,11 +2376,12 @@ pub fn activate(ctx: &Ctx, sha: &str, hotfix_reason: Option<&str>) -> Result<Swi
                 });
             }
         };
+    // The release is in force even when its config could not be shed.
+    clear_retired_alarms(ctx, sha);
     if let Some(e) = late {
         return Err(e);
     }
     announce(ctx, sha, &out.restarted);
-    clear_retired_alarms(ctx, sha);
     out.notices.extend(kept);
     out.notices.extend(notice);
     Ok(out)
@@ -2410,10 +2411,10 @@ fn announce(ctx: &Ctx, sha: &str, restarted: &[String]) {
 
 /// Has the release now in force clear the held alarms on its retired list (`incident
 /// clear-retired`). The switch already stands, so a failure is only said; the next activation
-/// tries again. A release with no `incident` has no list.
+/// tries again. A release that ships no list predates the verb, and is not asked.
 fn clear_retired_alarms(ctx: &Ctx, sha: &str) {
     let done = verify::release_dir(ctx.cfg, sha).and_then(|rel| {
-        if !fsutil::is_executable(&rel.join("bin/incident")) {
+        if !rel.join("spira/retired-alarms").is_file() {
             return Ok(());
         }
         let status = run_new_release(ctx.cfg, &rel, "incident", "clear-retired")?;

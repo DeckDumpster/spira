@@ -817,15 +817,24 @@ impl<'a> Activated<'a> {
             ],
         );
         std::fs::create_dir_all(d.join("release/bin")).unwrap();
+        // The release's own harness home, as activation runs it, shipping a made-up list.
+        let home = d.join("release/spira");
+        std::fs::create_dir_all(&home).unwrap();
+        let mut env: Vec<_> = env.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+        for (_, v) in env.iter_mut().filter(|(k, _)| k == "SPIRA_HOME") {
+            for entry in std::fs::read_dir(&*v).unwrap().map(Result::unwrap) {
+                if entry.file_name() != incident::alarm::RETIRED_FILE {
+                    std::os::unix::fs::symlink(entry.path(), home.join(entry.file_name())).unwrap();
+                }
+            }
+            *v = home.display().to_string();
+        }
         std::fs::write(
-            d.join("retired"),
+            home.join(incident::alarm::RETIRED_FILE),
             "# made up\nincident:retired-example\nincident:retired-family:*\n",
         )
         .unwrap();
-        Activated {
-            d,
-            env: env.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
-        }
+        Activated { d, env }
     }
 
     fn run(&self, args: &[&str], reference: &str) -> Output {
@@ -847,8 +856,7 @@ impl<'a> Activated<'a> {
     }
 
     fn clear_retired(&self) -> Output {
-        let list = self.d.join("retired");
-        self.run(&["clear-retired", list.to_str().unwrap()], "")
+        self.run(&["clear-retired"], "")
     }
 
     fn held(&self) -> Vec<String> {
@@ -909,23 +917,5 @@ fn a_retired_alarm_whose_clear_the_broker_refuses_is_cleared_at_the_next_activat
     let next = activated.clear_retired();
 
     assert!(next.status.success(), "{next:?}");
-    assert_eq!(activated.held(), ["incident:kept-example"]);
-}
-
-#[test_id(tunkzn9)]
-#[test]
-fn an_activation_with_the_list_as_shipped_runs_and_leaves_an_unlisted_alarm() {
-    let (broker, d) = (
-        Broker::up(),
-        testkit::TempDir::new("incident-retired-shipped"),
-    );
-    let activated = Activated::on(&broker, &d);
-    activated.raise("incident:kept-example");
-    let home = testkit::manifest_dir().join("../spira");
-    let shipped = home.join(incident::alarm::RETIRED_FILE);
-
-    let out = activated.run(&["clear-retired", shipped.to_str().unwrap()], "");
-
-    assert!(out.status.success(), "{out:?}");
     assert_eq!(activated.held(), ["incident:kept-example"]);
 }

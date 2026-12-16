@@ -21,7 +21,7 @@ Program `incident`:
 | `systemd <unit>` | Raise an incident for a failed unit, with the unit manager's report as the body. |
 | `alarm <title>` | Hold a retained alarm topic for the reference (body on stdin). Prints `noted` or `deduped`. |
 | `alarm --clear <reference>` | Clear the topic and forget the alarm. Prints `cleared`. |
-| `clear-retired [<list>]` | Clear every held alarm on the retired list (default `spira/retired-alarms` of the running release). `release activate` and `release rollback` run it. One the broker refuses keeps its row for the next activation. |
+| `clear-retired` | Clear every held alarm on the running release's retired list, `spira/retired-alarms`. `release activate` and `release rollback` run it. One the broker refuses keeps its row for the next activation. |
 | `retry [<reference>]` | Make unfiled intake rows eligible now. Prints `retried <n>`. |
 | `grafana-alarms` | Serve Grafana's webhook: each firing rule is held on `alarm/grafana/<rule uid>`. Runs until stopped. |
 | `list` | Print open incidents and unfiled intake rows. |
