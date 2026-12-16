@@ -467,3 +467,14 @@ fn resume_pushes_zero_and_drain_check_without_a_stamp_pushes_nothing() {
     assert_eq!(ran.code, 0, "{}{}", ran.stdout, ran.stderr);
     assert_eq!(rig.draining_since(), Vec::<f64>::new());
 }
+
+#[test_id(t7yq8kw)]
+#[test]
+fn a_resume_that_lifts_the_drain_pushes_zero_even_when_the_scheduler_resume_fails() {
+    let rig = Rig::new("drain-since-unjournaled");
+    std::fs::write(rig.run_dir().join("world.draining"), "seed").unwrap();
+    let ran = rig.world(&["resume"]);
+    assert_eq!(ran.code, 1, "{}{}", ran.stdout, ran.stderr);
+    assert!(!rig.run_dir().join("world.draining").exists());
+    assert_eq!(rig.draining_since(), vec![0.0]);
+}

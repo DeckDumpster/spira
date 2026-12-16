@@ -997,6 +997,10 @@ fn cmd_resume() -> i32 {
     if was_draining {
         let _ = std::fs::remove_file(drain_stamp_or_die());
     }
+    // Keyed on the stamp, not the exit code: nothing pushes again once it is gone.
+    if !drain_stamp_or_die().is_file() {
+        push_draining(0.0);
+    }
     // A stopped world is lifted by `start`, never by `resume`.
     let lifted = lift_scheduler(
         &scheduler::Socket(&runtime_socket_or_die()),
@@ -1782,9 +1786,6 @@ fn main() {
         )
     {
         spira_otel::metrics::process::count("spira_world_state_changes", 1, &[("to", &cmd)]);
-    }
-    if rc == 0 && !helped && cmd == "resume" {
-        push_draining(0.0);
     }
     spira_otel::metrics::process::finish_and_exit(rc);
 }
