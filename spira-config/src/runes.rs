@@ -227,6 +227,10 @@ pub fn rune_get(home: &Path, rune: &str, var: &str, default: &str) -> String {
     v
 }
 
+/// Declared by a rune whose session is not shown its item's notes; the value names what does
+/// reach that session.
+pub const NOTES_WITHHELD_KEY: &str = "RUNE_NOTES_WITHHELD";
+
 /// The closed list of resource classes a rune may declare in `RUNE_USES`.
 pub const RESOURCE_CLASSES: &[&str] = &["build-disk", "cpu", "memory", "network"];
 

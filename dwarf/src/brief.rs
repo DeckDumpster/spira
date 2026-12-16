@@ -283,7 +283,20 @@ pub fn bound_bead_notes(text: &str, keep: usize, max_chars: usize) -> String {
         .find(&text[start..])
         .map(|t| start + t.start())
         .unwrap_or(text.len());
-    let (head, mut notes, tail) = (&text[..start], text[start..end].to_string(), &text[end..]);
+    let (head, notes, tail) = (&text[..start], &text[start..end], &text[end..]);
+    format!("{head}{}{tail}", bound_notes(notes, keep, max_chars))
+}
+
+/// `text` with its NOTES section removed, for a rune that is not shown notes.
+pub fn without_notes(text: &str) -> String {
+    let notes_re =
+        regex::Regex::new(r"(?ms)^NOTES$.*?(^(?:LABELS:|CHILDREN$|BLOCKS$|RELATED$|COMMENTS$)|\z)")
+            .unwrap();
+    notes_re.replace(text, "$1").into_owned()
+}
+
+fn bound_notes(notes: &str, keep: usize, max_chars: usize) -> String {
+    let mut notes = notes.to_string();
     let lines: Vec<&str> = notes.split('\n').collect();
     let marker = regex::Regex::new(r"^\s*Recurrence (\d+) at \S+\.\s*$").unwrap();
     let starts: Vec<usize> = lines
@@ -312,7 +325,30 @@ pub fn bound_bead_notes(text: &str, keep: usize, max_chars: usize) -> String {
         let tailpart: String = chars[chars.len() - max_chars..].iter().collect();
         notes = format!("\n  [notes truncated to the last {max_chars} characters]\n{tailpart}");
     }
-    format!("{head}{notes}{tail}")
+    notes
+}
+
+/// The item's own text, for a brief whose template does not show the item; empty without any.
+pub fn item_brief(
+    id: &str,
+    description: &str,
+    notes: &str,
+    keep: usize,
+    max_chars: usize,
+) -> String {
+    let (description, notes) = (description.trim(), notes.trim());
+    if description.is_empty() && notes.is_empty() {
+        return String::new();
+    }
+    let mut s = format!("\n## Your item, {id}\n");
+    if !description.is_empty() {
+        s.push_str(&format!("\n{description}\n"));
+    }
+    if !notes.is_empty() {
+        let notes = bound_notes(notes, keep, max_chars);
+        s.push_str(&format!("\n## Notes\n{}\n", notes.trim_matches('\n')));
+    }
+    s
 }
 
 pub fn dirty_brief(dirty: &[String]) -> String {
@@ -2539,6 +2575,22 @@ mod tests {
             d.contains("am-d") && d.contains("declined (no)") && !d.contains("am-p"),
             "{d}"
         );
+    }
+
+    #[test_id(twv9zuj)]
+    #[test]
+    fn an_item_with_no_note_adds_no_notes_section() {
+        assert_eq!(item_brief("sp-x", "", " ", 5, 100), "");
+        let s = item_brief("sp-x", "d", "", 5, 100);
+        assert!(s.contains("d") && !s.contains("## Notes"), "{s}");
+    }
+
+    #[test_id(tzlp4o7)]
+    #[test]
+    fn a_withheld_rune_loses_the_notes_section_and_keeps_what_follows() {
+        let body = "t\nNOTES\nsecret\nCHILDREN\nsp-c";
+        assert_eq!(without_notes(body), "t\nCHILDREN\nsp-c");
+        assert_eq!(without_notes("t\nNOTES\nsecret"), "t\n");
     }
 
     // test-brief-notes.sh T6: BEAD_BODY is passed through bound_bead_notes.

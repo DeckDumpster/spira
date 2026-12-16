@@ -2263,11 +2263,15 @@ impl<'a> Run<'a> {
         self.check_stop()?;
 
         // ---- the brief ----
-        if self.rune.static_prompt {
-            self.write_static_prompt(&work, &n_prior, &prior_log, &rebase_text)?;
-        } else {
-            self.write_prompt(&work, fixture_ms, &resume, &slain, &rebase_text, &dirty)?;
-        }
+        self.write_brief(
+            &work,
+            fixture_ms,
+            (&n_prior, &prior_log),
+            &resume,
+            &slain,
+            &rebase_text,
+            &dirty,
+        )?;
 
         // ---- the groom log, before ----
         self.s.session_epoch = self.now();
@@ -2424,6 +2428,25 @@ impl<'a> Run<'a> {
         })
     }
 
+    /// The session's system.md and task.md, by the rune's kind of brief.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn write_brief(
+        &mut self,
+        work: &Path,
+        fixture_ms: u64,
+        (n_prior, prior_log): (&str, &str),
+        resume: &str,
+        slain: &str,
+        rebase: &str,
+        dirty: &[String],
+    ) -> Result<(), Abort> {
+        if self.rune.static_prompt {
+            self.write_static_prompt(work, n_prior, prior_log, rebase)
+        } else {
+            self.write_prompt(work, fixture_ms, resume, slain, rebase, dirty)
+        }
+    }
+
     pub(crate) fn write_static_prompt(
         &mut self,
         work: &Path,
@@ -2457,7 +2480,11 @@ impl<'a> Run<'a> {
                 .to_string()
         };
         let max = self.conf.i("SPIRA_BRIEF_NOTES_MAX_CHARS").max(0) as usize;
-        let notes = brief::tail_notes(field("notes").trim(), max);
+        let notes = if self.rune.notes_withheld {
+            String::new()
+        } else {
+            brief::tail_notes(field("notes").trim(), max)
+        };
 
         let mut prior = String::new();
         if !matches!(n_prior, "" | "0" | "?") {
@@ -2587,6 +2614,11 @@ impl<'a> Run<'a> {
             .to_string();
         let keep = self.conf.i("SPIRA_BRIEF_KEEP_RECURRENCES").max(0) as usize;
         let max = self.conf.i("SPIRA_BRIEF_NOTES_MAX_CHARS").max(0) as usize;
+        let body = if self.rune.notes_withheld {
+            brief::without_notes(&body)
+        } else {
+            body
+        };
         let mut body = brief::bound_bead_notes(&format!("{body}\n"), keep, max)
             .trim_end_matches('\n')
             .to_string();
@@ -2675,6 +2707,15 @@ impl<'a> Run<'a> {
         // The model has no bd and no path into the release (sp-st0mm, sp-zf4q3): no prompt
         // names the database or the harness's home, so neither is handed over.
         single.retain(|(k, _)| !brief::WITHHELD.contains(k));
+        // A template that does not show the item still owes the session what was said on it.
+        let unshown = if runes.contains("{{BEAD}}") || self.rune.notes_withheld {
+            String::new()
+        } else {
+            let row: serde_json::Value = serde_json::from_str(&self.held_raw()).unwrap_or_default();
+            let row = if row.is_array() { &row[0] } else { &row };
+            let field = |k: &str| row[k].as_str().unwrap_or("").to_string();
+            brief::item_brief(&bead, &field("description"), &field("notes"), keep, max)
+        };
         let tokens = Tokens {
             single,
             bead: body,
@@ -2686,6 +2727,7 @@ impl<'a> Run<'a> {
         let prompt = brief::render_prompt(&runes, &tokens, banner.as_deref());
         let statutes = self.statutes().map_err(Abort::Die)?;
         let (sys, mut task) = brief::split(&statutes, &prompt);
+        task.push_str(&unshown);
         task.push_str(&self.s.rejection_brief);
         task.push_str(&brief::dirty_brief(dirty));
         // These are about commits, and name commands an enforced session is refused.

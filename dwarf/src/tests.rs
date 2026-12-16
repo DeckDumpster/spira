@@ -6302,6 +6302,87 @@ pub(crate) mod verdict_run {
         std::fs::read_to_string(dir.path().join(format!("{}.task.md", r.s.bead))).unwrap()
     }
 
+    struct NotedBd;
+    impl Bd for NotedBd {
+        fn bd(&self, _: &[String]) -> Out {
+            Out::ok("[]")
+        }
+        fn text(&self, id: &str) -> Out {
+            Out::ok(format!(
+                "{id} · t\n\nDESCRIPTION\nd\n\nNOTES\nthe-note-text\n"
+            ))
+        }
+    }
+
+    /// The task prompt written for `name`'s shipped rune over an item carrying a note.
+    fn noted_task(name: &str) -> String {
+        static BD: NotedBd = NotedBd;
+        let shipped = |file: String| {
+            std::fs::read_to_string(testkit::manifest_dir().join("../spira/runes").join(file))
+        };
+        let vars = shipped(format!("{name}.rune"))
+            .unwrap()
+            .lines()
+            .filter_map(|l| l.split_once('='))
+            .filter(|(k, _)| k.starts_with("RUNE_") && *k != "RUNE_STATUTE_CORE")
+            .map(|(k, v)| (k.to_string(), v.trim_matches('"').to_string()))
+            .collect();
+        let template = shipped(format!("{name}.md")).unwrap();
+        let row = serde_json::json!({"id": "sp-x", "title": "t", "description": "the-description-text", "notes": "the-note-text"});
+        rendered_task(
+            &BlockedLc("sp-dep"),
+            "other",
+            Rune::from_vars(name, &vars),
+            |r| {
+                std::fs::write(r.home().join(format!("runes/{name}.md")), template).unwrap();
+                r.d.bd = &BD;
+                r.s.claimed_raw = row.to_string();
+                r.write_brief(Path::new("w"), 0, ("", ""), "", "", "", &[])
+            },
+        )
+    }
+
+    fn shipped_rune_names() -> Vec<String> {
+        let mut names: Vec<String> =
+            std::fs::read_dir(testkit::manifest_dir().join("../spira/runes"))
+                .unwrap()
+                .filter_map(|e| e.unwrap().file_name().into_string().ok())
+                .filter_map(|f| f.strip_suffix(".rune").map(str::to_string))
+                .collect();
+        names.sort();
+        names
+    }
+
+    #[test_id(tsvous6)]
+    #[test]
+    fn an_issue_match_session_is_shown_the_note_on_its_pass() {
+        let task = noted_task("issue-match");
+        assert!(task.contains("the-note-text"), "{task}");
+        assert!(task.contains("the-description-text"), "{task}");
+    }
+
+    #[test_id(tb09jwu)]
+    #[test]
+    fn every_shipped_rune_not_declared_otherwise_is_shown_the_note() {
+        let names = shipped_rune_names();
+        for known in ["builder", "issue-match", "skuld", "source-check", "steward"] {
+            assert!(names.iter().any(|n| n == known), "{names:?}");
+        }
+        let unshown: Vec<&String> = names
+            .iter()
+            .filter(|n| *n != "steward")
+            .filter(|n| !noted_task(n).contains("the-note-text"))
+            .collect();
+        assert!(unshown.is_empty(), "shown no note: {unshown:?}");
+    }
+
+    #[test_id(t07ty4g)]
+    #[test]
+    fn the_steward_session_is_not_shown_the_note_on_its_item() {
+        let task = noted_task("steward");
+        assert!(!task.contains("the-note-text"), "{task}");
+    }
+
     /// The content door's answer to a listing of the Skuld requests: a chain of three, newest first.
     struct Requests(Result<&'static str, &'static str>);
     impl Bd for Requests {

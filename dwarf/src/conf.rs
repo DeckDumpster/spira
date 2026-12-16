@@ -45,6 +45,8 @@ pub struct Rune {
     pub requires_build_spec: bool,
     pub habits: bool,
     pub static_prompt: bool,
+    /// The session is not shown its item's notes.
+    pub notes_withheld: bool,
 }
 
 fn get<'a>(m: &'a BTreeMap<String, String>, k: &str) -> Option<&'a str> {
@@ -121,6 +123,7 @@ impl Rune {
             requires_build_spec: get(v, "RUNE_REQUIRES_BUILD_SPEC") == Some("1"),
             habits: get(v, "RUNE_HABITS") == Some("1"),
             static_prompt: get(v, "RUNE_STATIC_PROMPT") == Some("1"),
+            notes_withheld: get(v, "RUNE_NOTES_WITHHELD").is_some_and(|s| !s.is_empty()),
         }
     }
 

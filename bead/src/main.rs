@@ -10,7 +10,7 @@ use std::env;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use bead::claimdesc::notify_live_dwarf;
+use bead::claimdesc::{notify_live_dwarf, Notified};
 use bead::{
     epic_blocks_refusal, incident_blocks_refusal, is_blocks_type, non_work_labels,
     parse_blocks_targets, parse_created_id, parse_list_ids, parse_show_row, persona_line,
@@ -2981,14 +2981,23 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
     // "nothing to notify".
     let run = spira_config::process::cfg("SPIRA_RUN").unwrap_or_default();
     let mail = spira_config::process::cfg("SPIRA_MAIL").unwrap_or_default();
-    for line in bead::claimdesc::amend_report(
-        &id,
-        &applied,
-        &notify_live_dwarf(&id, &changed, &run, &mail),
-    ) {
+    let notified = notify_live_dwarf(&id, &changed, &run, &mail);
+    let claimants = match notified {
+        Notified::NoLiveHolder => claimants_of(home, &id),
+        _ => Ok(Vec::new()),
+    };
+    for line in bead::claimdesc::amend_report(&id, &applied, &notified, &claimants) {
         println!("bead: amend: {line}");
     }
     rc
+}
+
+fn claimants_of(home: &str, id: &str) -> bead::claimdesc::Claimants {
+    let (_, shown) = door(&s(&["show", id, "--json"]));
+    let row =
+        bead::parse_show_row(&shown).ok_or_else(|| format!("{id}'s labels cannot be read"))?;
+    let roster = spira_config::process::cfg("SPIRA_RUNES")?;
+    bead::claimdesc::claimants(Path::new(&runes_home(home)), &roster, &row.labels)
 }
 
 fn now_epoch() -> i64 {
