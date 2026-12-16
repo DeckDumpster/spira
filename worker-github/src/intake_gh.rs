@@ -834,9 +834,9 @@ pub fn reopen_answers(
                 && !event.actor.is_empty()
                 && gh::membership_hidden(http, api, slug, &event.actor);
             let epic = if has_access {
-                gh::epic_of(http, api, slug, i.number)?
+                epic_above(http, api, slug, i.number)
             } else {
-                None
+                Ok(None)
             };
             let comments = if has_access {
                 gh::comments_since(http, api, slug, i.number, event.closed_at.unwrap_or(0))?
@@ -1087,6 +1087,37 @@ mod tests {
         );
     }
 
+    struct UnderEpic;
+
+    impl gh_intake::ports::Http for UnderEpic {
+        fn get(&self, url: &str, _: u64) -> Result<(u16, Vec<u8>), String> {
+            let said = if url.ends_with("/parent") {
+                r#"{"number":8,"body":"the design","user":{"login":"who"},"author_association":"OWNER","repository_url":"api/repos/o/r"}"#
+            } else if url.contains("/events") {
+                r#"[{"event":"reopened","created_at":"2026-01-02T03:04:05Z","actor":{"login":"maint"}}]"#
+            } else if url.contains("/comments") {
+                "[]"
+            } else {
+                return Ok((204, Vec::new()));
+            };
+            Ok((200, said.as_bytes().to_vec()))
+        }
+    }
+
+    #[test_id(tb5jxgo)]
+    #[test]
+    fn a_reopen_is_answered_with_the_epic_read_again() {
+        let settled = Settled {
+            slug: "o/r".into(),
+            number: 7,
+            last_write: 0,
+        };
+        let answered =
+            reopen_answers(&UnderEpic, "api", "o/r", &[reopened(7)], &[settled]).unwrap();
+        let epic = answered[0].epic.clone().unwrap().unwrap();
+        assert_eq!(epic.text.as_deref(), Some("the design"));
+    }
+
     #[test_id(t4k3wuc)]
     #[test]
     fn a_work_filings_body_carries_the_epic_it_was_asked_with() {
@@ -1104,6 +1135,15 @@ mod tests {
                 text: Some("the design".into()),
             }),
         };
+        let again = Filing {
+            reopen: Some(ReopenNote {
+                actor: "maint".into(),
+                at_text: "then".into(),
+                comments: vec![],
+            }),
+            ..filing.clone()
+        };
+        assert!(work_body(&again).unwrap().contains("\nthe design\n"));
         let body = work_body(&filing).unwrap();
         assert!(
             body.contains("\nEpic above the issue: github:o/r#8\n")

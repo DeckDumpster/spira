@@ -730,7 +730,7 @@ fn a_reopened_issue_whose_beads_have_settled_is_filed_again_naming_the_earlier_b
         has_access: true,
         hidden: false,
         comments: vec![("a".into(), "t".into(), "x".into())],
-        epic: None,
+        epic: Ok(None),
     }];
     let d = observed(&seen(&[9]), &s);
     let work = only(&d, FILE_WORK);
@@ -763,7 +763,7 @@ fn reopened_nine() -> (Snapshot, Reopened) {
         has_access: true,
         hidden: false,
         comments: vec![],
-        epic: None,
+        epic: Ok(None),
     };
     (s, reopen)
 }
@@ -905,7 +905,7 @@ fn a_reopened_issue_with_no_answer_from_github_keeps_its_carry_and_asks_nothing(
         has_access: true,
         hidden: false,
         comments: vec![],
-        epic: None,
+        epic: Ok(None),
     }];
     assert_eq!(names(&observed(&seen(&[9]), &s)), [FILE_WORK], "answered, the reopen is filed");
     assert_eq!(d.carry.seen[SLUG], [9]);
@@ -1375,6 +1375,11 @@ fn a_trusted_issue_whose_epic_could_not_be_read_is_neither_filed_nor_settled() {
 
     assert!(names(&d).is_empty(), "{:?}", names(&d));
     assert!(d.carry.seen[SLUG].is_empty(), "{:?}", d.carry.seen);
+    let failing = &d.carry.failing[SLUG];
+    assert!(
+        failing.why.contains("#9") && failing.why.contains("HTTP 502") && failing.due.is_some(),
+        "{failing:?}"
+    );
 
     let epic = Epic {
         reference: "github:org/repo#834".into(),
@@ -1386,6 +1391,26 @@ fn a_trusted_issue_whose_epic_could_not_be_read_is_neither_filed_nor_settled() {
         ..accept(9, true)
     }];
     let d = observed(&d.carry, &s);
+    let f: Filing = act(&only(&d, FILE_WORK));
+    assert_eq!(f.epic, Some(epic));
+    assert!(!d.carry.failing.contains_key(SLUG), "{:?}", d.carry.failing);
+}
+
+#[test_id(t9s8ij4)]
+#[test]
+fn a_reopened_issues_filing_carries_the_epic_its_reopen_was_answered_with() {
+    let (mut s, mut reopen) = reopened_nine();
+    let epic = Epic {
+        reference: "github:org/repo#834".into(),
+        author: "maint".into(),
+        text: Some("the design".into()),
+    };
+    reopen.epic = Ok(Some(epic.clone()));
+    s.reopens = vec![reopen];
+
+    let facts = facts_of(both_beads(), both_rows("DONE"));
+    let d = observed_with(&asking("b-8,b-9"), &s, &facts);
+
     let f: Filing = act(&only(&d, FILE_WORK));
     assert_eq!(f.epic, Some(epic));
 }

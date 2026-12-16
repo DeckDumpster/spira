@@ -316,7 +316,9 @@ fn retries(next: &mut Carry, snap: &Snapshot, alarmed: bool, now_ms: u64) {
         .any(|p| matches!(p, Pages::RateLimited { reset } if *reset > snap.now));
     for t in snap.targets.iter().filter(|t| snap.was_read(&t.slug)) {
         let why = match snap.pages.get(&t.slug) {
-            Some(Pages::Issues(page)) => {
+            Some(Pages::Issues(page)) => match unread_epic(snap, &t.slug) {
+                Some(why) => why,
+                None => {
                 let unsettled: Vec<String> = next
                     .open
                     .get(&t.slug)
@@ -330,7 +332,8 @@ fn retries(next: &mut Carry, snap: &Snapshot, alarmed: bool, now_ms: u64) {
                     continue;
                 }
                 format!("no answer settled how {} closed", unsettled.join(", "))
-            }
+                }
+            },
             Some(Pages::Error(why)) => why.clone(),
             Some(Pages::RateLimited { reset }) if *reset <= snap.now => {
                 "rate limited, naming no reset still ahead".to_string()
@@ -348,6 +351,24 @@ fn retries(next: &mut Carry, snap: &Snapshot, alarmed: bool, now_ms: u64) {
     next.limit_at = limit_after_ms(next, snap, alarmed)
         .map(|ms| now_ms + ms)
         .or(next.limit_at.filter(|_| snap.offline));
+}
+
+/// The first issue of `slug` deferred because the epic above it could not be read, named with
+/// the read's error: its slug is asked again as any failed read is.
+fn unread_epic(snap: &Snapshot, slug: &str) -> Option<String> {
+    let accepted = snap
+        .accept
+        .iter()
+        .filter(|a| a.slug == slug)
+        .map(|a| (a.number, &a.epic));
+    let reopened = snap
+        .reopens
+        .iter()
+        .filter(|r| r.slug == slug)
+        .map(|r| (r.number, &r.epic));
+    accepted
+        .chain(reopened)
+        .find_map(|(n, epic)| epic.as_ref().err().map(|e| format!("#{n} is deferred: {e}")))
 }
 
 fn request(act: &Act) -> Effect {

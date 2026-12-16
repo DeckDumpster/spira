@@ -384,6 +384,14 @@ fn intake_under_epic(parent: Option<(u16, String)>) -> (Report, FakeBd) {
     let cfg = base_cfg();
     let http = FakeHttp::default();
     http.set(
+        &format!(
+            "{}/repos/{}/collaborators/stranger/permission",
+            cfg.api, cfg.repo
+        ),
+        200,
+        r#"{"permission":"read"}"#,
+    );
+    http.set(
         &issues_url(&cfg, 1),
         200,
         r#"[{"number":1,"title":"deck page","body":"the deck page","user":{"login":"alice"},"labels":[],"author_association":"OWNER"}]"#,
@@ -2990,4 +2998,30 @@ fn backfill_looks_up_under_the_configured_spelling_of_the_slug() {
 
     assert_eq!(issue_lines(&report), ["tracked #11 sp-x"]);
     assert!(creates(&bd).is_empty());
+}
+
+#[test_id(t44oljx)]
+#[test]
+fn backfill_carries_the_epic_and_refuses_the_issue_whose_epic_cannot_be_read() {
+    let under = base_cfg();
+    for (status, filed) in [(200, true), (502, false)] {
+        let (cfg, http, bd, repo) = backfill_world(Some(ExistingIssues::FromNow));
+        for n in [11, 12] {
+            http.set(
+                &parent_url(&under, n),
+                status,
+                &epic_json(&under, "owner", "OWNER"),
+            );
+        }
+        let report = backfill(&http, &bd, &repo, &cfg, "widgets");
+        let bodies: Vec<String> = bd
+            .beads
+            .borrow()
+            .iter()
+            .filter_map(|b| b["body"].as_str().map(String::from))
+            .collect();
+        assert_eq!(!bodies.is_empty(), filed, "{:?}", report.err);
+        assert!(bodies.iter().all(|b| b.ends_with(&epic_section("owner"))));
+        assert_eq!(report.code == 0, filed, "{:?}", report.err);
+    }
 }

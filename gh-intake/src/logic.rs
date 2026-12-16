@@ -939,9 +939,12 @@ pub fn actor_has_access(http: &dyn Http, api: &str, repo: &str, login: &str) -> 
     epic::actor_has_access(&get, repo, login)
 }
 
+/// Each read of an epic is one of many inside the observe's deadline.
+const EPIC_TIMEOUT_S: u64 = 5;
+
 /// The epic above issue `n`, `None` when it has none; `Err` is no answer.
 pub fn epic_of(http: &dyn Http, api: &str, slug: &str, n: u64) -> Result<Option<Epic>, String> {
-    let get = |path: &str| http.get(&format!("{api}/{path}"), 30);
+    let get = |path: &str| http.get(&format!("{api}/{path}"), EPIC_TIMEOUT_S);
     epic::read_epic(&get, slug, n)
 }
 

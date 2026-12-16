@@ -241,7 +241,7 @@ pub fn judge(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>, Option<String>
                 ),
             };
             let epic = match &refile {
-                Some((r, _)) => Ok(r.epic.clone()),
+                Some((r, _)) => r.epic.clone(),
                 None => accept.map_or(Ok(None), |a| a.epic.clone()),
             };
             if becomes_work {

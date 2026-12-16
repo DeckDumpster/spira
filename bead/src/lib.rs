@@ -548,19 +548,10 @@ pub fn issue_ref(text: &str) -> Result<&str, String> {
 /// `typed` followed by `issue_body` exactly as read, inside the untrusted-text fence, with the
 /// sha256 of that body ahead of it as the intake writes it.
 pub fn with_issue_text(typed: &str, reference: &str, issue_body: &str) -> Result<String, String> {
-    use sha2::{Digest, Sha256};
-    if issue_body.lines().any(|l| l.trim() == UNTRUSTED_FENCE_END) {
-        return Err(format!(
-            "the issue holds a line {UNTRUSTED_FENCE_END}, which would close the fence early"
-        ));
-    }
-    let sha: String = Sha256::digest(issue_body.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
     Ok(format!(
-        "{}\n\nIngested from {reference}\nBody-SHA256: {sha}\n\n{UNTRUSTED_FENCE_LINE}\n{issue_body}\n{UNTRUSTED_FENCE_END}\n",
-        typed.trim_end()
+        "{}\n\nIngested from {reference}\n{}",
+        typed.trim_end(),
+        drafts::issue::epic::fenced("the issue", issue_body)?
     ))
 }
 

@@ -131,8 +131,8 @@ pub struct Reopened {
     /// (login, time, text)
     pub comments: Vec<(String, String, String)>,
     /// The epic above the issue, read again for this reopen.
-    #[serde(default)]
-    pub epic: Option<Epic>,
+    #[serde(default = "no_epic")]
+    pub epic: Result<Option<Epic>, String>,
 }
 
 /// One slug's issue pages as the probe read them.

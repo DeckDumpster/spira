@@ -53,6 +53,42 @@ pub fn actor_has_access(get: &Get, repo: &str, login: &str) -> bool {
     }
 }
 
+/// [`actor_has_access`] for an epic's author, where no usable answer is an error: an epic is
+/// left out only on a real no.
+fn author_of_epic_has_access(get: &Get, repo: &str, login: &str) -> Result<bool, String> {
+    let org = repo.split('/').next().unwrap_or("");
+    if let Ok((204, _)) = get(&format!("orgs/{org}/members/{login}")) {
+        return Ok(true);
+    }
+    let (status, body) = get(&format!("repos/{repo}/collaborators/{login}/permission"))?;
+    let limited = String::from_utf8_lossy(&body)
+        .to_ascii_lowercase()
+        .contains("rate limit");
+    match status {
+        200..=399 => Ok(permission_grants_access(&body)),
+        403 if !limited => Ok(false),
+        404 => Ok(false),
+        _ => Err(format!("the access of {login}: HTTP {status}")),
+    }
+}
+
+/// `text` inside the untrusted-text fence, with the sha256 of `text` ahead of it. `what` names
+/// the text in the refusal of one that would close the fence early.
+pub fn fenced(what: &str, text: &str) -> Result<String, String> {
+    if text.lines().any(|l| l.trim() == UNTRUSTED_FENCE_END) {
+        return Err(format!(
+            "{what} holds a line {UNTRUSTED_FENCE_END}, which would close the fence early"
+        ));
+    }
+    let sha: String = Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    Ok(format!(
+        "Body-SHA256: {sha}\n\n{UNTRUSTED_FENCE_LINE}\n{text}\n{UNTRUSTED_FENCE_END}\n"
+    ))
+}
+
 /// The epic above issue `number` of `repo`, `None` when it has none. `Err` is no answer, which is
 /// never read as no epic.
 pub fn read_epic(get: &Get, repo: &str, number: u64) -> Result<Option<Epic>, String> {
@@ -77,7 +113,8 @@ pub fn read_epic(get: &Get, repo: &str, number: u64) -> Result<Option<Epic>, Str
     // Another repository's association says nothing about who may put work into this one.
     let here = parent_repo.eq_ignore_ascii_case(repo)
         && association_trusted(v["author_association"].as_str().unwrap_or(""));
-    let trusted = here || (!author.is_empty() && actor_has_access(get, repo, &author));
+    let trusted = here
+        || (!author.is_empty() && author_of_epic_has_access(get, repo, &author).map_err(failed)?);
     Ok(Some(Epic {
         reference: format!("github:{parent_repo}#{parent}"),
         text: trusted.then(|| v["body"].as_str().unwrap_or("").to_string()),
@@ -94,18 +131,7 @@ pub fn section(epic: &Epic) -> Result<String, String> {
     let Some(text) = &epic.text else {
         return Ok(format!("{head}Left out as untrusted: its author does not pass the intake's trust rule, so its text is not carried.\n"));
     };
-    if text.lines().any(|l| l.trim() == UNTRUSTED_FENCE_END) {
-        return Err(format!(
-            "the epic {reference} holds a line {UNTRUSTED_FENCE_END}, which would close the fence early"
-        ));
-    }
-    let sha: String = Sha256::digest(text.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    Ok(format!(
-        "{head}Body-SHA256: {sha}\n\n{UNTRUSTED_FENCE_LINE}\n{text}\n{UNTRUSTED_FENCE_END}\n"
-    ))
+    Ok(head + &fenced(&format!("the epic {reference}"), text)?)
 }
 
 /// A request's `body` without the epic's section: the epic's links are not the issue's artifacts.
@@ -143,6 +169,24 @@ mod tests {
         let dead = |_: &str| Err("timed out".to_string());
         let why = read_epic(&dead, "o/r", 7).unwrap_err();
         assert!(why.contains("o/r#7") && why.contains("timed out"), "{why}");
+    }
+
+    #[test_id(txt704x)]
+    #[test]
+    fn a_trust_probe_with_no_usable_answer_fails_the_read_and_a_real_no_leaves_the_text_out() {
+        let probe = |status: u16| {
+            move |path: &str| match path {
+                "repos/o/r/issues/7/parent" => Ok((200, parent("o/r", "NONE"))),
+                "repos/o/r/collaborators/who/permission" => Ok((status, Vec::new())),
+                _ => Ok((404, Vec::new())),
+            }
+        };
+        let why = read_epic(&probe(502), "o/r", 7).unwrap_err();
+        assert!(why.contains("HTTP 502"), "{why}");
+        assert_eq!(
+            read_epic(&probe(404), "o/r", 7).unwrap().unwrap().text,
+            None
+        );
     }
 
     #[test_id(t53ht54)]

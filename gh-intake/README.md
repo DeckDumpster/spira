@@ -112,7 +112,9 @@ records of one repository are listed in one operator note (`render_digest`).
 When the issue has a GitHub sub-issue parent (its epic, `epic_of`), a work body also carries the epic's ref,
 author, digest and text in a fence of its own; a reopen reads it again. The text is carried only when its author
 passes the trust rule; otherwise the body names the epic and says it was left out. An epic that cannot be read
-defers the issue to the next pass. The epic's links are not the issue's artifacts.
+defers the issue to the next pass; `intake.gh` retries it as a failed read and, once the retries are spent,
+keeps a condition naming the issue and the error. A trust probe with no usable answer is such a failure. The
+epic's links are not the issue's artifacts.
 
 A reopened issue whose reference already has beads is judged by `reopen_verdict`. While any bead is not in a
 terminal lifecycle state, the issue stays tracked by it. Once all are terminal, the issue's last `reopened`
