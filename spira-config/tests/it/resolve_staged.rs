@@ -78,6 +78,13 @@ impl World {
         rel
     }
 
+    fn release_that(&self, script: &str) -> PathBuf {
+        let rel = self.dir.path().join("active");
+        std::fs::create_dir_all(rel.join("bin")).unwrap();
+        testkit::write_exe(rel.join("bin/release"), script);
+        rel
+    }
+
     fn resolve(&self, sink: &Sink, release: &Path, tree: &Path) -> (Option<i32>, String, String) {
         self.resolve_with(sink, release, tree, &tree.join("spira/conf.d"))
     }
@@ -285,4 +292,63 @@ fn a_superseded_release_whose_delta_is_already_written_resolves_the_production_c
     assert_eq!(code, Some(0), "{stderr}");
     assert!(stdout.contains(VALUE), "{stdout}");
     assert!(!pushed(&sink).contains(POINT));
+}
+
+#[test_id(tr0k18l)]
+#[test]
+fn a_tree_with_a_directory_the_stage_cannot_enter_resolves_because_the_stage_does_not_walk_the_tree(
+) {
+    use std::os::unix::fs::PermissionsExt;
+    let w = World::new("staged-no-walk");
+    let tree = w.tree("tree", &format!("[spira]\nstaged_probe_sec = {VALUE}\n"));
+    let sealed = tree.join("sealed");
+    std::fs::create_dir_all(&sealed).unwrap();
+    let open = std::fs::metadata(&sealed).unwrap().permissions();
+    std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(0o000)).unwrap();
+    assert!(
+        std::fs::read_dir(&sealed).is_err(),
+        "the directory must be unreadable for this test to mean anything"
+    );
+    let sink = Sink::start();
+    let (code, stdout, stderr) = w.resolve(&sink, &w.active_release(), &tree);
+    std::fs::set_permissions(&sealed, open).unwrap();
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(
+        stdout.contains(&format!("{KEY}={VALUE}")) || stdout.contains(&format!("{KEY}='{VALUE}'")),
+        "{stdout}"
+    );
+    assert!(!pushed(&sink).contains(POINT));
+}
+
+#[test_id(txql18f)]
+#[test]
+fn a_stage_killed_at_the_deadline_without_a_word_is_counted_as_killed_at_the_deadline() {
+    let w = World::new("staged-deadline");
+    let tree = w.tree("tree", &format!("[spira]\nstaged_probe_sec = {VALUE}\n"));
+    let release = w.release_that("#!/bin/sh\nexec sleep 600\n");
+    let sink = Sink::start();
+    let (code, stdout, stderr) = w.resolve(&sink, &release, &tree);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(stderr.contains("killed at its 5s deadline"), "{stderr}");
+    let text = sink.expect(&[POINT], Duration::from_secs(30));
+    assert_eq!(text.matches(POINT).count(), 1);
+    assert!(text.contains("killed at its 5s deadline"), "{text:?}");
+}
+
+#[test_id(tij7v0i)]
+#[test]
+fn a_stage_exiting_non_zero_without_a_word_is_counted_with_its_exit_code() {
+    let w = World::new("staged-exit");
+    let tree = w.tree("tree", &format!("[spira]\nstaged_probe_sec = {VALUE}\n"));
+    let release = w.release_that("#!/bin/sh\nexit 3\n");
+    let sink = Sink::start();
+    let (code, stdout, stderr) = w.resolve(&sink, &release, &tree);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(stderr.contains("exited 3 with no message"), "{stderr}");
+    assert!(!stderr.contains("is not declared"), "{stderr}");
+    let text = sink.expect(&[POINT], Duration::from_secs(30));
+    assert_eq!(text.matches(POINT).count(), 1);
+    assert!(text.contains("exited 3 with no message"), "{text:?}");
 }
