@@ -204,7 +204,8 @@ Past the last point of undo: superseded tool environments are collected, failed 
 one-shot units get up to `--drain-wait` seconds to finish and are then restarted, units listing changed
 `X-Spira-StartWhenChanged` paths are started, the channel plugin is given to the agent client, and keys the
 release removes are deleted from `spira.toml` (see "Removed keys" below for which are held back).
-`release/active` is published, and `prune` runs; a `prune` failure never fails the activation.
+`release/active` is published, the release's `incident clear-retired` clears the held alarms on its retired
+list (a failure is warned of), and `prune` runs; a `prune` failure never fails the activation.
 
 Details of those steps that an operator meets:
 
@@ -382,7 +383,7 @@ read checks are skipped (the release served before), and a unit that does not co
 more and then reported instead of undoing the switch; `--require-ready` removes that difference (a unit that
 does not come up undoes the switch, as in an activation). Afterwards the top entry is popped from `history`,
 the undo record is cleared, the hotfix record is set to what the previous entry was activated with (or
-cleared), `release/active` is published, and the release that was left is recorded `rolled_back`.
+cleared), `release/active` is published, the restored release clears its retired alarms, and the release that was left is recorded `rolled_back`.
 
 With `--require-ready`, a target that is not ready leaves `history`, the top activation's undo record, the
 retired-keys record and the hotfix record as they were, publishes nothing and does not record the starting

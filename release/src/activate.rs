@@ -2107,7 +2107,7 @@ fn run_new_release(
     arg: &str,
 ) -> Result<std::process::ExitStatus, String> {
     let bin = rel.join("bin").join(tool);
-    // batch-job: installs what the new release adds, bounded at 120 s by timeout(1)
+    // batch-job: one step of the new release's own, bounded at 120 s by timeout(1)
     let mut cmd = Command::new("timeout");
     cmd.arg("120").arg(&bin).arg(arg).env_remove("SPIRA_REPO");
     for (k, v) in verify::pre_activate_env(cfg, rel)? {
@@ -2380,6 +2380,7 @@ pub fn activate(ctx: &Ctx, sha: &str, hotfix_reason: Option<&str>) -> Result<Swi
         return Err(e);
     }
     announce(ctx, sha, &out.restarted);
+    clear_retired_alarms(ctx, sha);
     out.notices.extend(kept);
     out.notices.extend(notice);
     Ok(out)
@@ -2404,6 +2405,27 @@ fn announce(ctx: &Ctx, sha: &str, restarted: &[String]) {
     });
     if let Err(e) = sent {
         eprintln!("release: WARN: {sha} is active; release/active was not published: {e}");
+    }
+}
+
+/// Has the release now in force clear the held alarms on its retired list (`incident
+/// clear-retired`). The switch already stands, so a failure is only said; the next activation
+/// tries again. A release with no `incident` has no list.
+fn clear_retired_alarms(ctx: &Ctx, sha: &str) {
+    let done = verify::release_dir(ctx.cfg, sha).and_then(|rel| {
+        if !fsutil::is_executable(&rel.join("bin/incident")) {
+            return Ok(());
+        }
+        let status = run_new_release(ctx.cfg, &rel, "incident", "clear-retired")?;
+        status
+            .success()
+            .then_some(())
+            .ok_or_else(|| status.to_string())
+    });
+    if let Err(e) = done {
+        (ctx.report)(&format!(
+            "release: WARN: {sha} is active; its retired alarms were not all cleared: {e}"
+        ));
     }
 }
 
@@ -2588,6 +2610,7 @@ fn rollback_with(ctx: &Ctx, require_ready: bool) -> Result<String, String> {
     });
     write_hotfix(&state, rec.as_ref())?;
     announce(ctx, &prev.sha, &switched.restarted);
+    clear_retired_alarms(ctx, &prev.sha);
     if !switched.down.is_empty() {
         let units: Vec<String> = switched
             .down

@@ -5,6 +5,7 @@
 //!   incident file <title> [-|<file>]  file one from an arbitrary payload
 //!   incident alarm <title> [-|<file>]  publish a detector's condition, no bead
 //!   incident alarm --clear <reference>  the condition ended: clear its retained `alarm/<reference>`
+//!   incident clear-retired [<list>]   clear held alarms on the retired list; run at activation
 //!   incident grafana-alarms [address] hold Grafana's notifications as `alarm/grafana/<rule uid>`
 //!   incident retry [<reference>]      make refused and unread rows pending again
 //!   incident list                     open incidents, then the unfiled rows
@@ -59,6 +60,31 @@ fn cmd_alarm_clear(env: &Env, reference: &str) -> ExitCode {
         }
         Err(e) => {
             eprintln!("incident: alarm --clear: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `incident clear-retired [<list>]`: the list defaults to the running release's own.
+fn cmd_clear_retired(env: &Env, list: Option<&str>) -> ExitCode {
+    let done = list
+        .map(|l| Ok(std::path::PathBuf::from(l)))
+        .unwrap_or_else(|| spira_home_dir().map(|h| h.join(incident::alarm::RETIRED_FILE)))
+        .and_then(|path| {
+            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
+        })
+        .and_then(|text| {
+            incident::alarm::clear_retired_held(env, &Reporter::new("incident"), &text)
+        });
+    match done {
+        Ok(cleared) => {
+            for reference in &cleared {
+                println!("cleared {reference}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("incident: clear-retired: {e}");
             ExitCode::FAILURE
         }
     }
@@ -325,6 +351,9 @@ fn main() -> ExitCode {
     match args.first().map(String::as_str) {
         Some("alarms-pass") => return cmd_alarms_pass(&env_cfg, &args[1..]),
         Some("page") => return cmd_page(&env_cfg, &args[1..]),
+        Some("clear-retired") => {
+            return cmd_clear_retired(&env_cfg, args.get(1).map(String::as_str))
+        }
         _ => {}
     }
 
@@ -418,7 +447,7 @@ fn main() -> ExitCode {
             }
         }
         _ => {
-            eprintln!("incident.sh — turn a production event into a bead or a held alarm\n\n  incident systemd <unit>           file an incident for a failed systemd user unit\n  incident file <title> [-|<file>]  file one from an arbitrary payload\n  incident alarm <title> [-|<file>]  note a detector's condition, no bead\n  incident alarm --clear <reference>  the condition ended\n  incident grafana-alarms           hold Grafana's notifications as alarm topics\n  incident retry [<reference>]      make refused and unread rows pending again\n  incident list                     open incidents, then the unfiled rows\n  incident collapse <dup> --of <keep>  mark a duplicate incident\n  incident alarms-pass [--no-fallback]  the alarms component's minute pass\n  incident page --no-fallback --probe <mailbox> [--interval S] | --probe-health [--max-age S]");
+            eprintln!("incident.sh — turn a production event into a bead or a held alarm\n\n  incident systemd <unit>           file an incident for a failed systemd user unit\n  incident file <title> [-|<file>]  file one from an arbitrary payload\n  incident alarm <title> [-|<file>]  note a detector's condition, no bead\n  incident alarm --clear <reference>  the condition ended\n  incident clear-retired [<list>]   clear held alarms on the retired list\n  incident grafana-alarms           hold Grafana's notifications as alarm topics\n  incident retry [<reference>]      make refused and unread rows pending again\n  incident list                     open incidents, then the unfiled rows\n  incident collapse <dup> --of <keep>  mark a duplicate incident\n  incident alarms-pass [--no-fallback]  the alarms component's minute pass\n  incident page --no-fallback --probe <mailbox> [--interval S] | --probe-health [--max-age S]");
             ExitCode::from(1)
         }
     }

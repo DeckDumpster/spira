@@ -1240,6 +1240,56 @@ fn restarts_of_the_broker(sc: &FakeSystemctl) -> usize {
     sc.restarts.borrow().iter().filter(|u| *u == BROKER).count()
 }
 
+/// A stand-in `incident` in `sha`'s release that appends its arguments to the answered file and
+/// exits `status`.
+fn incident_recording(w: &World, sha: &str, status: i32) -> PathBuf {
+    let record = w.cfg.releases.join(format!("incident-ran-{sha}"));
+    exe(
+        &w.cfg.releases.join(sha).join("bin/incident"),
+        &format!(
+            "#!/bin/sh\necho \"$SPIRA_RELEASE $*\" >> '{}'\nexit {status}\n",
+            record.display()
+        ),
+    );
+    let rel = w.cfg.releases.join(sha);
+    fs::remove_file(rel.join("MANIFEST")).unwrap();
+    let manifest = Manifest {
+        commit: sha.into(),
+        built: None,
+        repo: None,
+        entries: Manifest::scan(&rel).unwrap(),
+    };
+    fs::write(rel.join("MANIFEST"), manifest.render()).unwrap();
+    record
+}
+
+#[test_id(tkzb4op)]
+#[test]
+fn activation_and_rollback_each_have_the_release_in_force_clear_its_retired_alarms() {
+    let w = world_with_a_broker_on_a("sock/b.sock");
+    let (ran_a, ran_b) = (incident_recording(&w, A, 0), incident_recording(&w, B, 0));
+    let ran = |record: &Path| fs::read_to_string(record).unwrap_or_default();
+    let line = |sha: &str| format!("{} clear-retired\n", w.cfg.releases.join(sha).display());
+
+    activate_sha(&w, &broker_running(&w), B).unwrap();
+    assert_eq!((ran(&ran_a), ran(&ran_b)), (String::new(), line(B)));
+
+    rollback_with(&w, &broker_running(&w)).unwrap();
+    assert_eq!((ran(&ran_a), ran(&ran_b)), (line(A), line(B)));
+}
+
+#[test_id(t5kjvek)]
+#[test]
+fn a_retired_alarm_clear_that_fails_does_not_undo_the_activation() {
+    let w = world_with_a_broker_on_a("sock/b.sock");
+    let ran = incident_recording(&w, B, 1);
+
+    activate_sha(&w, &broker_running(&w), B).unwrap();
+
+    assert!(ran.exists());
+    assert_eq!(current_of(&w), B);
+}
+
 #[test_id(tp5ewbe)]
 #[test]
 fn activate_and_rollback_each_place_their_releases_broker_config_and_restart_the_broker() {
