@@ -387,8 +387,9 @@ impl Tally {
                 self.held_names.push(id.to_string());
             }
             if !held && !matches!(status, BeadStatus::Closed { .. }) {
+                // A tip already on the land ref dates the base commit, not work waiting to be sent.
                 if let Some(ts) = ts {
-                    if self.oldest.map(|o| ts < o).unwrap_or(true) {
+                    if self.oldest.map(|o| ts < o).unwrap_or(true) && !on_base(b) {
                         self.oldest = Some(ts);
                         self.oldest_branch = Some((b.to_string(), repo.to_string()));
                     }
@@ -1353,6 +1354,16 @@ mod tests {
     /// Runs `(repo, id, epoch, state, holds)` branches through the backlog the probe publishes
     /// from; `answered` is whether the lifecycle machine gave their rows.
     fn backlog_of(branches: &[(&str, &str, i64, &str, &[&str])], answered: bool) -> (Tally, Kv) {
+        let (backlog, out) = backlog_on(branches, answered, &[]);
+        (backlog.tally, out)
+    }
+
+    /// [`backlog_of`], with the branches of `on_land` having no commit outside the landing ref.
+    fn backlog_on(
+        branches: &[(&str, &str, i64, &str, &[&str])],
+        answered: bool,
+        on_land: &[&str],
+    ) -> (Backlog, Kv) {
         let rows: HashMap<String, super::super::lc::Row> = branches
             .iter()
             .map(|(_, id, _, state, holds)| {
@@ -1378,11 +1389,13 @@ mod tests {
                 round_members: &rounds,
                 forge_batch: None,
             };
-            backlog.repo(&ctx, Some(&format!("spira/{id} {ts}\n")), &|_| false);
+            backlog.repo(&ctx, Some(&format!("spira/{id} {ts}\n")), &|b| {
+                on_land.iter().any(|id| b == format!("spira/{id}"))
+            });
         }
         let mut out = Kv::new();
         backlog.publish(&mut out);
-        (backlog.tally, out)
+        (backlog, out)
     }
 
     fn value<'a>(out: &'a Kv, key: &str) -> Option<&'a str> {
@@ -1421,6 +1434,58 @@ mod tests {
     #[test]
     fn when_every_unsent_branch_is_manually_held_there_is_no_oldest() {
         let (_, out) = backlog_of(&[("alpha", "sp-held", 92000, "READY", &["manual"])], true);
+        assert_eq!(
+            (
+                value(&out, "SP_UNSENT_OLDEST_H"),
+                value(&out, "SP_UNSENT_OLDEST_AT"),
+                value(&out, "SP_UNSENT_OLDEST_BRANCH"),
+                value(&out, "SP_UNSENT_OLDEST_REPO"),
+            ),
+            (Some("0"), Some("0"), Some("?"), Some("?"))
+        );
+    }
+
+    #[test_id(tze4j5s)]
+    #[test]
+    fn a_branch_with_no_commit_of_its_own_is_never_the_oldest_unsent() {
+        let (backlog, out) = backlog_on(
+            &[
+                ("alpha", "sp-bare", 92000, "READY", &[]),
+                ("alpha", "sp-own", 196400, "READY", &[]),
+            ],
+            true,
+            &["sp-bare"],
+        );
+        assert_eq!(
+            (
+                value(&out, "SP_UNSENT"),
+                value(&out, "SP_UNSENT_OLDEST_BRANCH"),
+                value(&out, "SP_UNSENT_OLDEST_H"),
+                value(&out, "SP_UNSENT_OLDEST_AT"),
+            ),
+            (
+                Some("2"),
+                Some("spira/sp-own"),
+                Some("196400"),
+                Some("196400")
+            )
+        );
+        let aged: Vec<f64> = pushed(&backlog)
+            .into_iter()
+            .filter(|(name, ..)| name == "spira_unsent_oldest_at")
+            .map(|(_, at, _)| at)
+            .collect();
+        assert_eq!(aged, [196400.0]);
+    }
+
+    #[test_id(tqvehhy)]
+    #[test]
+    fn when_no_unsent_branch_has_a_commit_of_its_own_there_is_no_oldest() {
+        let (_, out) = backlog_on(
+            &[("alpha", "sp-bare", 92000, "READY", &[])],
+            true,
+            &["sp-bare"],
+        );
         assert_eq!(
             (
                 value(&out, "SP_UNSENT_OLDEST_H"),
