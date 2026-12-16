@@ -1,7 +1,9 @@
 //! A member of a round abandoned unjudged is tried again alone: who owes, when the mark lifts,
 //! and which side the next cut takes.
 
-use batcher_pure::{core, cut};
+use std::collections::BTreeSet;
+
+use batcher_pure::{core, cut, pace};
 use serde::{Deserialize, Serialize};
 
 use super::{select_split, Machine, Repo};
@@ -29,32 +31,18 @@ enum Side {
 
 /// `repo` without the owing members and what stacks on them, naming each of the latter.
 fn free_of(repo: &Repo, owing: &[Owing]) -> (Repo, Vec<cut::LeftOut>) {
-    let mut barred: Vec<String> = owing.iter().map(|o| o.id.clone()).collect();
-    let mut stacked = Vec::new();
-    loop {
-        let found = repo.pool.iter().find_map(|m| {
-            if barred.contains(&m.id) {
-                return None;
-            }
-            let prereq = m
-                .core(&repo.blockers)
-                .stack
-                .into_keys()
-                .find(|p| barred.contains(p))?;
-            Some(cut::LeftOut {
-                id: m.id.clone(),
-                tip: m.tip.clone(),
-                cause: cut::Cause::StackedOn { prereq },
-            })
-        });
-        let Some(out) = found else { break };
-        barred.push(out.id.clone());
-        stacked.push(out);
-    }
-    let pool = repo
+    let barred: BTreeSet<String> = owing.iter().map(|o| o.id.clone()).collect();
+    let rest: Vec<core::Member> = repo
         .pool
         .iter()
         .filter(|m| !barred.contains(&m.id))
+        .map(|m| m.core(&repo.blockers))
+        .collect();
+    let (kept, stacked) = cut::drop_stacked_on_barred(rest, barred);
+    let pool = repo
+        .pool
+        .iter()
+        .filter(|m| kept.iter().any(|k| k.id == m.id))
         .cloned()
         .collect();
     (
@@ -126,6 +114,18 @@ impl Machine<'_> {
         });
     }
 
+    /// Whether the cut of `key` on `base` is held or ended unjudged with no override.
+    fn cannot_be_made(&self, base: &str, key: &str, recuts: &[pace::Recut]) -> bool {
+        let id = super::identity(base, key);
+        self.rc.held_keys.iter().any(|k| k == key)
+            || self
+                .rc
+                .unjudged
+                .iter()
+                .find(|u| u.identity() == id || u.selections.contains(&id))
+                .is_some_and(|u| u.allowed(recuts).is_none())
+    }
+
     /// The free members' cut or one owing member alone, whichever side's turn it is and can be made.
     pub fn choose_cut(
         &mut self,
@@ -185,7 +185,10 @@ impl Machine<'_> {
                 if !owing.is_empty() {
                     self.rc.owing_turn = *side == Side::Free;
                 }
-                if *side == Side::Solo {
+                let free_could_be_made = selection
+                    .as_ref()
+                    .is_ok_and(|(_, key)| !self.cannot_be_made(base, key, &repo.recuts));
+                if *side == Side::Solo && free_could_be_made {
                     let alone = pool[0].id.clone();
                     let waiting = selection.iter().flat_map(|(free, _)| free);
                     let waiting: Vec<cut::LeftOut> = waiting

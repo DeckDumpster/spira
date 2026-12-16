@@ -269,3 +269,113 @@ fn a_marked_branch_that_moved_or_is_gone_lifts_the_mark_while_the_member_is_away
     let d = observed(&away.carry, on("base1", &["a", "b"]));
     assert_eq!(cut_of(&d), ["b"]);
 }
+
+#[test_id(tdyshw7)]
+#[test]
+fn free_members_whose_own_cut_is_held_are_not_told_the_next_cut_takes_them() {
+    let free = observed(&owing(&["a"]), on("base0", &["a", "c"]));
+    let merged_nothing = Assembled {
+        wt: "wt0".into(),
+        base: "base0".into(),
+        ..Assembled::default()
+    };
+    let held = reply(&free, ASSEMBLE, ok(&merged_nothing));
+    let d = observed(&held.carry, on("base1", &["a", "c"]));
+    assert_eq!(cut_of(&d), ["a"]);
+    let held_on_this_base = observed(&held.carry, on("base0", &["a", "c"]));
+    assert_eq!(tag_of(&held_on_this_base, "c"), "");
+}
+
+/// `a` owing, a free round of `c` certifying at head `h1`, and `a` cut alone on top of it.
+fn stacked_solo() -> Decision<Kept> {
+    let policy = Policy {
+        max_open: 2,
+        ..Policy::default()
+    };
+    let free = observed(&owing(&["a"]), on("base0", &["a", "c"]));
+    let mut below = certifying(&free, "B2");
+    below.carry.repos.get_mut(R).unwrap().head = "h1".into();
+    let repo = Repo {
+        open_round: Some(listed_round("B2", "c", "h1", "opened")),
+        ..on("base0", &["a", "c"])
+    };
+    let solo = observed_with(&policy, &below, repo);
+    assert_eq!(cut_of(&solo), ["a"]);
+    solo
+}
+
+fn listed_round(id: &str, member: &str, head: &str, phase: &str) -> Round {
+    Round {
+        id: id.into(),
+        members: vec![member.into()],
+        tips: vec![format!("tip-{member}")],
+        head: head.into(),
+        base: "base0".into(),
+        worktree: "wt0".into(),
+        phase: phase.into(),
+        driven: true,
+        ..Round::default()
+    }
+}
+
+#[test_id(t5v6nbn)]
+#[test]
+fn a_solo_round_held_green_over_a_round_below_readmits_its_member() {
+    let kept = certifying(&stacked_solo(), "B3");
+    assert!(!rc(&kept).owing.is_empty());
+    let unit = rc(&kept).rounds()[1].leg.clone().unwrap();
+    let green = turn(ran_heard(&unit, Exit::Code(0), ""), &kept, &quiet());
+    assert_eq!(rc(&green.carry).rounds()[1].state, State::Certified);
+    assert!(rc(&green.carry).owing.is_empty());
+}
+
+#[test_id(tw3yxod)]
+#[test]
+fn a_solo_round_the_queue_lists_green_readmits_its_member() {
+    let free = observed(&owing(&["a"]), on("base0", &["a", "c"]));
+    let solo = observed(&landed(&free, "B2"), on("base1", &["a"]));
+    let kept = certifying(&solo, "B3");
+    let repo = Repo {
+        open_round: Some(listed_round("B3", "a", "h3", "green")),
+        ..on("base1", &["a"])
+    };
+    let d = observed(&kept, repo);
+    assert_eq!(state_of(&d.carry), State::Landing);
+    assert!(rc(&d.carry).owing.is_empty());
+}
+
+#[test_id(tnzxnpg)]
+#[test]
+fn a_stacked_solo_round_the_queue_lists_green_readmits_its_member() {
+    let policy = Policy {
+        max_open: 2,
+        ..Policy::default()
+    };
+    let kept = certifying(&stacked_solo(), "B3");
+    let repo = Repo {
+        open_round: Some(listed_round("B2", "c", "h1", "opened")),
+        open_above: vec![listed_round("B3", "a", "h3", "green")],
+        ..on("base0", &["a", "c"])
+    };
+    let d = observed_with(&policy, &kept, repo);
+    assert_eq!(rc(&d.carry).rounds()[1].state, State::Certified);
+    assert!(rc(&d.carry).owing.is_empty());
+}
+
+#[test_id(tmqorfz)]
+#[test]
+fn an_adopted_green_round_at_the_tip_readmits_its_member() {
+    let repo = Repo {
+        open_round: Some(Round {
+            driven: false,
+            age_secs: UNDRIVEN_GRACE_S,
+            ..listed_round("B9", "a", "h9", "green")
+        }),
+        ..on("base0", &["a"])
+    };
+    let kept = owing(&["a"]);
+    assert!(!rc(&kept).owing.is_empty());
+    let d = observed(&kept, repo);
+    assert_eq!(state_of(&d.carry), State::Landing);
+    assert!(rc(&d.carry).owing.is_empty());
+}

@@ -1,6 +1,6 @@
 //! What a cut says about a member it left out, a member that conflicted and an eject that was held.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::core::Member;
 
@@ -407,6 +407,32 @@ impl HeldEject {
 
 /// The actor the batcher passes as `--by` to the queue verbs it acts with.
 pub const BATCHER_ACTOR: &str = "batcher";
+
+/// Drops every member whose recorded stack names a barred bead, or a member dropped for that
+/// reason, and returns each drop with the prerequisite it stacks on.
+pub fn drop_stacked_on_barred(
+    members: Vec<Member>,
+    mut barred: BTreeSet<String>,
+) -> (Vec<Member>, Vec<LeftOut>) {
+    let mut kept = members;
+    let mut dropped = Vec::new();
+    loop {
+        let found = kept.iter().enumerate().find_map(|(i, m)| {
+            let prereq = m.stack.keys().find(|p| barred.contains(*p))?;
+            Some((i, prereq.clone()))
+        });
+        let Some((i, prereq)) = found else {
+            return (kept, dropped);
+        };
+        let m = kept.remove(i);
+        barred.insert(m.id.clone());
+        dropped.push(LeftOut {
+            id: m.id,
+            tip: m.tip,
+            cause: Cause::StackedOn { prereq },
+        });
+    }
+}
 
 /// The members whose current tip carries a pass. A bead with none is not yet screened and waits
 /// for the next cut.
