@@ -89,6 +89,17 @@ fn main() {
             };
         }
     };
+    if verb == "submit" && verb_args == ["--fences-only"] {
+        let code = match submit_fences().and_then(|()| unrunnable_for_a_box()) {
+            Ok(()) => 0,
+            Err(refused) => {
+                eprintln!("{refused}");
+                REFUSED
+            }
+        };
+        spira_otel::metrics::process::finish(code);
+        std::process::exit(code)
+    }
     let actor = spira_store::lc_call::session_actor();
     // A lane verb never consults the prefix, so it never reads it and never fails on it.
     let prefix = if work::needs_binding(&verb, &verb_args) {
@@ -109,7 +120,10 @@ fn main() {
     } else {
         false
     };
-    if verb == "submit" && !checks_passed_at_tip() && {
+    // A boxed session's checks run at the gate, and its fences on the host before the request is
+    // relayed: nothing the box wrote is run for them.
+    let boxed = std::path::Path::new(system_paths::boxed::MARKER).exists();
+    if verb == "submit" && !boxed && !checks_passed_at_tip() && {
         let (code, waived) = run_checks(&[], base_red, "submit");
         red_tests = waived;
         code != 0
@@ -121,54 +135,14 @@ fn main() {
             std::process::exit(code)
         };
     }
-    if verb == "submit" {
-        if let Err(e) = scratch_gate() {
-            eprintln!("{}", refusal(R::SubmitScratch, "submit", &[("err", &e)]));
-            {
-                let code = REFUSED;
-                spira_otel::metrics::process::finish(code);
-                std::process::exit(code)
-            };
-        }
-    }
-
-    if verb == "submit" {
-        if let Err(e) = brief_gate() {
-            eprintln!("{}", refusal(R::SubmitBrief, "submit", &[("err", &e)]));
-            {
-                let code = REFUSED;
-                spira_otel::metrics::process::finish(code);
-                std::process::exit(code)
-            };
-        }
-    }
-
-    if verb == "submit" {
-        if let Err(e) = contract_gate() {
-            if e.starts_with("not met ") {
-                eprintln!("work submit: refused: the branch changes the repository's landing contract and leaves it unmet:\n{e}\nfix the contract files, commit, and run `work submit` again; `repo-contract check <repo> --tree .` shows every clause");
-            } else {
-                eprintln!("work submit: refused: the branch changes the repository's landing contract and it cannot be judged: {e}");
-            }
-            {
-                let code = REFUSED;
-                spira_otel::metrics::process::finish(code);
-                std::process::exit(code)
-            };
-        }
-    }
-
-    if verb == "submit" {
-        if let Err(e) = std::env::current_dir()
-            .map_err(|e| e.to_string())
-            .and_then(|cwd| work::reads::reads_gate(&cwd, &std::env::vars().collect()))
-        {
-            eprintln!("{}", refusal(R::SubmitReads, "submit", &[("err", &e)]));
-            {
-                let code = REFUSED;
-                spira_otel::metrics::process::finish(code);
-                std::process::exit(code)
-            };
+    if verb == "submit" && !boxed {
+        let refused = submit_fences()
+            .err()
+            .or_else(|| contract_gate(true).err().map(contract_refusal));
+        if let Some(refused) = refused {
+            eprintln!("{refused}");
+            spira_otel::metrics::process::finish(REFUSED);
+            std::process::exit(REFUSED)
         }
     }
 
@@ -1147,6 +1121,24 @@ fn law(args: &[String]) -> i32 {
     }
 }
 
+/// The fences that only read git: session scratch, the product brief, and what the release reads.
+fn submit_fences() -> Result<(), String> {
+    scratch_gate().map_err(|e| refusal(R::SubmitScratch, "submit", &[("err", &e)]))?;
+    brief_gate().map_err(|e| refusal(R::SubmitBrief, "submit", &[("err", &e)]))?;
+    std::env::current_dir()
+        .map_err(|e| e.to_string())
+        .and_then(|cwd| work::reads::reads_gate(&cwd, &std::env::vars().collect()))
+        .map_err(|e| refusal(R::SubmitReads, "submit", &[("err", &e)]))
+}
+
+fn contract_refusal(e: String) -> String {
+    if e.starts_with("not met ") {
+        format!("work submit: refused: the branch changes the repository's landing contract and leaves it unmet:\n{e}\nfix the contract files, commit, and run `work submit` again; `repo-contract check <repo> --tree .` shows every clause")
+    } else {
+        format!("work submit: refused: the branch changes the repository's landing contract and it cannot be judged: {e}")
+    }
+}
+
 /// Refuses a submit whose branch adds a session-scratch path against its landing ref, in any
 /// repository; an unresolvable landing ref or unreadable diff refuses.
 fn scratch_gate() -> Result<(), String> {
@@ -1181,7 +1173,7 @@ fn brief_gate() -> Result<(), String> {
 
 /// Refuses a submit to a non-home repository whose diff against its landing ref edits a contract
 /// file and leaves the environment or deploy clause not met on this worktree.
-fn contract_gate() -> Result<(), String> {
+fn contract_gate(evaluate: bool) -> Result<(), String> {
     let root = git_line(&["rev-parse", "--show-toplevel"]).ok_or("not inside a git worktree")?;
     let common = git_line(&["rev-parse", "--path-format=absolute", "--git-common-dir"])
         .ok_or("cannot read the git dir")?;
@@ -1211,6 +1203,9 @@ fn contract_gate() -> Result<(), String> {
     if !work::contract::touches_contract(&changed) {
         return Ok(());
     }
+    if !evaluate {
+        return Err("the branch edits a contract file".to_string());
+    }
     let dirs = work::trusted::process_dirs(false);
     let exe = work::trusted::resolve("repo-contract", &dirs)
         .ok_or("repo-contract is not on the release's bin/; cannot judge the contract")?;
@@ -1239,6 +1234,21 @@ fn contract_gate() -> Result<(), String> {
             Ok(())
         }
     }
+}
+
+/// Judging either would run what a box wrote as the host user, so a boxed submit that needs one is
+/// refused: never relayed unjudged.
+fn unrunnable_for_a_box() -> Result<(), String> {
+    let cannot = |what: &str| {
+        format!("work submit: refused: {what}, and a boxed session has no way yet to run that")
+    };
+    let root = git_line(&["rev-parse", "--show-toplevel"]).ok_or("not inside a git worktree")?;
+    match work::declared_rows(std::path::Path::new(&root)) {
+        Ok(rows) if rows.is_empty() => {}
+        Ok(_) => return Err(cannot("this repository declares checks")),
+        Err(e) => return Err(cannot(&format!("its checks cannot be read ({e})"))),
+    }
+    contract_gate(false).map_err(|e| cannot(&e))
 }
 
 /// `work checks [--list]`: the repository's `[[check]]` rows from `.spira/checks.toml`, run in

@@ -304,6 +304,9 @@ fn run_bound(args: &[String]) -> i32 {
 }
 
 fn main() {
+    if let Some(code) = dwarf::boxed_init::dispatch() {
+        std::process::exit(code)
+    }
     if std::env::args().nth(1).as_deref() == Some(dwarf::bound::FLAG) {
         let args: Vec<String> = std::env::args().skip(2).collect();
         std::process::exit(run_bound(&args));

@@ -162,6 +162,8 @@ pub struct SessionSpec {
     pub timeout: Option<u64>,
     /// The world-halted stamp: while it exists, a signal waits for a turn boundary first.
     pub halted: Option<PathBuf>,
+    /// The box the session runs in; `None` runs it on the host.
+    pub boxed: Option<crate::boxed::BoxSpec>,
 }
 
 pub trait Launcher: Send + Sync {
@@ -170,7 +172,7 @@ pub trait Launcher: Send + Sync {
 }
 
 /// One line of the launcher's own in the session's log.
-fn note(log: &Path, line: &str) {
+pub(crate) fn note(log: &Path, line: &str) {
     use std::io::Write;
     if let Ok(mut f) = OpenOptions::new().append(true).open(log) {
         let _ = writeln!(f, "dwarf: {line}");
@@ -215,6 +217,9 @@ impl Launcher for RealLauncher {
 impl RealLauncher {
     pub fn run_on(&self, spec: &SessionSpec, stop: &Stop, clock: &dyn SessionClock) -> i32 {
         use std::os::unix::process::CommandExt;
+        if let Some(bx) = &spec.boxed {
+            return crate::boxed::run(spec, bx, stop, clock);
+        }
         let Ok(stdin) = std::fs::File::open(&spec.stdin_file) else {
             return 1;
         };
