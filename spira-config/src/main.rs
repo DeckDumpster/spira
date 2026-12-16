@@ -998,6 +998,15 @@ fn cmd_repo_own(args: &[String]) -> ExitCode {
     }
 }
 
+fn piece_line(repo: &str, p: &spira_config::repo_admin::Piece) -> String {
+    let mark = match (p.ok, p.untold) {
+        (true, _) => "ok  ",
+        (false, false) => "FAIL",
+        (false, true) => "cannot tell",
+    };
+    format!("{mark} {repo}: {}: {}", p.name, p.detail)
+}
+
 fn cmd_repo_check(reg: &Registry, args: &[String]) -> ExitCode {
     let names: Vec<String> = match args.first().map(String::as_str) {
         Some("--all") => reg.all(),
@@ -1010,12 +1019,7 @@ fn cmd_repo_check(reg: &Registry, args: &[String]) -> ExitCode {
     let mut red = false;
     for name in &names {
         for p in spira_config::repo_admin::check(reg, name) {
-            println!(
-                "{} {name}: {}: {}",
-                if p.ok { "ok  " } else { "FAIL" },
-                p.name,
-                p.detail
-            );
+            println!("{}", piece_line(name, &p));
             red |= !p.ok;
         }
     }
@@ -2006,17 +2010,7 @@ fn staged_for_other_tree(file: &str, conf_d: &Path) -> Result<Option<String>, St
 }
 
 fn how_it_ended(code: Option<i32>) -> String {
-    use spira_config::bounded::{
-        CALL_TIMEOUT_SECS, EXIT_DEADLINE, EXIT_NOT_EXECUTABLE, EXIT_NOT_FOUND,
-    };
-    match code {
-        Some(EXIT_DEADLINE) => format!("was killed at its {CALL_TIMEOUT_SECS}s deadline"),
-        Some(EXIT_NOT_FOUND) => "program not found (exit 127)".to_string(),
-        Some(EXIT_NOT_EXECUTABLE) => "program not executable (exit 126)".to_string(),
-        Some(n) if n > 128 => format!("was killed by signal {}", n - 128),
-        Some(n) => format!("exited {n} with no message"),
-        None => "ended with no exit status".to_string(),
-    }
+    spira_config::bounded::how_it_ended(code, spira_config::bounded::CALL_TIMEOUT_SECS)
 }
 
 type Verb = fn(&[String]) -> ExitCode;
@@ -2242,6 +2236,25 @@ mod tests {
 
     use super::exit_for_told;
     use std::process::ExitCode;
+
+    #[test_id(tuk5osa)]
+    #[test]
+    fn a_piece_that_could_not_be_told_is_not_printed_as_missing() {
+        let line = |ok, untold| {
+            crate::piece_line(
+                "r",
+                &spira_config::repo_admin::Piece {
+                    name: "gate",
+                    detail: "why".into(),
+                    ok,
+                    untold,
+                },
+            )
+        };
+        assert_eq!(line(true, false), "ok   r: gate: why");
+        assert_eq!(line(false, false), "FAIL r: gate: why");
+        assert_eq!(line(false, true), "cannot tell r: gate: why");
+    }
 
     #[test_id(tc5oufl)]
     #[test]

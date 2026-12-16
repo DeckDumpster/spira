@@ -77,7 +77,7 @@ fn landref(reg: &Registry, name: &str, root: &str) -> Option<String> {
     let key = refs_digest(path)
         .zip(config_key(path))
         .map(|(refs, config)| format!("{refs}\0{config}\0{declared}"));
-    let missing = (!declared.is_empty()).then(|| format!("tried {declared}: exit 1"));
+    let missing = (!declared.is_empty()).then(|| repos::missing_ref_reason(&declared));
     held_on(
         path,
         "branch-guard-landref",

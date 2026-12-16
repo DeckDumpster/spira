@@ -127,27 +127,53 @@ fn git_command(secs: &str, repo: &Path, args: &[&str]) -> crate::bounded::Bounde
     cmd
 }
 
-fn git_result(args: &[&str], out: std::io::Result<std::process::Output>) -> Result<String, String> {
-    let out = out.map_err(|e| format!("git {}: {e}", args.join(" ")))?;
-    if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-    } else {
-        Err(format!(
-            "git {}: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&out.stderr).trim()
-        ))
+/// A failed git call. `unanswered` when it was killed or did not run: git then said nothing
+/// about the repository, and whatever rests on it cannot be told.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitError {
+    why: String,
+    unanswered: bool,
+}
+
+impl std::fmt::Display for GitError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.why)
     }
 }
 
-fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
-    git_result(
-        args,
-        git_command(crate::bounded::CALL_TIMEOUT_SECS, repo, args).output(),
-    )
+impl From<GitError> for String {
+    fn from(e: GitError) -> String {
+        e.why
+    }
 }
 
-fn git_stdin(repo: &Path, args: &[&str], input: &str) -> Result<String, String> {
+/// `secs` is the deadline the call ran under.
+fn git_result(
+    args: &[&str],
+    secs: &str,
+    out: std::io::Result<std::process::Output>,
+) -> Result<String, GitError> {
+    let out = out.map_err(|e| GitError {
+        why: format!("git {}: {e}", args.join(" ")),
+        unanswered: true,
+    })?;
+    if out.status.success() {
+        return Ok(String::from_utf8_lossy(&out.stdout).trim().to_string());
+    }
+    let code = out.status.code();
+    let said = crate::bounded::failure_words(code, &out.stderr, secs);
+    Err(GitError {
+        why: format!("git {}: {said}", args.join(" ")),
+        unanswered: !crate::bounded::answered(code),
+    })
+}
+
+fn git(repo: &Path, args: &[&str]) -> Result<String, GitError> {
+    let secs = crate::bounded::CALL_TIMEOUT_SECS;
+    git_result(args, secs, git_command(secs, repo, args).output())
+}
+
+fn git_stdin(repo: &Path, args: &[&str], input: &str) -> Result<String, GitError> {
     let mut cmd = git_command(crate::bounded::CALL_TIMEOUT_SECS, repo, args);
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -158,13 +184,13 @@ fn git_stdin(repo: &Path, args: &[&str], input: &str) -> Result<String, String> 
         }
         child.wait_with_output()
     });
-    git_result(args, out)
+    git_result(args, crate::bounded::CALL_TIMEOUT_SECS, out)
 }
 
-fn git_indexed(repo: &Path, index: &Path, args: &[&str]) -> Result<String, String> {
+fn git_indexed(repo: &Path, index: &Path, args: &[&str]) -> Result<String, GitError> {
     let mut cmd = git_command(crate::bounded::CALL_TIMEOUT_SECS, repo, args);
     cmd.env("GIT_INDEX_FILE", index);
-    git_result(args, cmd.output())
+    git_result(args, crate::bounded::CALL_TIMEOUT_SECS, cmd.output())
 }
 
 fn git_ok(repo: &Path, args: &[&str]) -> bool {
@@ -470,20 +496,21 @@ impl Drop for ScratchDir {
 /// checked out has no say in where the commit goes.
 fn seed(a: &AddArgs, land_ref: &str, did: &mut Vec<String>) -> Result<(), String> {
     let repo = a.path.as_path();
-    let mut missing: Vec<(&str, &str)> = [
-        (TESTENV_DECL, TESTENV_TEMPLATE),
-        (UNITS_DECL, UNITS_TEMPLATE),
-    ]
-    .into_iter()
-    .filter(|(rel, _)| !in_tree(repo, land_ref, rel))
-    .collect();
+    let mut missing: Vec<(&str, &str)> = Vec::new();
     // A queue.forge landing ref is remote-tracking: its local branch takes the commit.
     let branch = match a.queue {
         Queue::Local => land_ref.to_string(),
         Queue::Forge => repos::ref_branch(land_ref),
     };
     let tip = format!("refs/heads/{branch}");
-    missing.retain(|(rel, _)| !in_tree(repo, &tip, rel));
+    for (rel, body) in [
+        (TESTENV_DECL, TESTENV_TEMPLATE),
+        (UNITS_DECL, UNITS_TEMPLATE),
+    ] {
+        if !in_tree(&git, repo, land_ref, rel)? && !in_tree(&git, repo, &tip, rel)? {
+            missing.push((rel, body));
+        }
+    }
     if missing.is_empty() {
         return Ok(());
     }
@@ -1025,7 +1052,33 @@ pub struct Piece {
     pub name: &'static str,
     pub detail: String,
     pub ok: bool,
+    /// Not ok because git could not be asked, which says nothing of what is missing.
+    pub untold: bool,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Fail {
+    Missing(String),
+    Untold(String),
+}
+
+impl From<String> for Fail {
+    fn from(why: String) -> Fail {
+        Fail::Missing(why)
+    }
+}
+
+impl From<GitError> for Fail {
+    fn from(e: GitError) -> Fail {
+        if e.unanswered {
+            Fail::Untold(e.why)
+        } else {
+            Fail::Missing(e.why)
+        }
+    }
+}
+
+type Git<'a> = dyn Fn(&Path, &[&str]) -> Result<String, GitError> + 'a;
 
 fn command_exists(cmd: &str) -> bool {
     let Some(word) = cmd.split_whitespace().next() else {
@@ -1041,13 +1094,28 @@ fn command_exists(cmd: &str) -> bool {
         .any(|d| Path::new(d).join(word).is_file())
 }
 
-fn in_tree(repo: &Path, land_ref: &str, rel: &str) -> bool {
-    git_ok(repo, &["cat-file", "-e", &format!("{land_ref}:{rel}")])
+/// `Ok(None)` only when git itself answered that it has no such object.
+fn answer(found: Result<String, GitError>) -> Result<Option<String>, GitError> {
+    match found {
+        Ok(out) => Ok(Some(out)),
+        Err(e) if e.unanswered => Err(e),
+        Err(_) => Ok(None),
+    }
 }
 
-fn publish_piece(reg: &Registry, name: &str, path: &Path, land: &str) -> Result<String, String> {
+fn in_tree(git: &Git, repo: &Path, land_ref: &str, rel: &str) -> Result<bool, GitError> {
+    Ok(answer(git(repo, &["cat-file", "-e", &format!("{land_ref}:{rel}")]))?.is_some())
+}
+
+fn publish_piece(
+    git: &Git,
+    reg: &Registry,
+    name: &str,
+    path: &Path,
+    land: &str,
+) -> Result<String, Fail> {
     if !reg.publish_declared(name) {
-        return Err(format!("no [publish.{name}] block"));
+        return Err(Fail::Missing(format!("no [publish.{name}] block")));
     }
     if !repos::publishes_nowhere(reg, name, &BTreeMap::new()) {
         let p = reg.publish.get(name).cloned().unwrap_or_default();
@@ -1058,18 +1126,46 @@ fn publish_piece(reg: &Registry, name: &str, path: &Path, land: &str) -> Result<
             p.branch.unwrap_or_default()
         ));
     }
-    if in_tree(path, land, DEPLOY_WORKFLOW) {
-        return Err(format!(
+    if in_tree(git, path, land, DEPLOY_WORKFLOW)? {
+        return Err(Fail::Missing(format!(
             "deploys from the forge ({DEPLOY_WORKFLOW} on {land}) but publishes nowhere ([publish.{name}] remote = \"none\") — set it with spira-config repo set {name} publish-remote <remote>"
-        ));
+        )));
     }
     Ok(format!(
         "[publish.{name}] remote = \"none\": publishes nowhere"
     ))
 }
 
-fn show(repo: &Path, land_ref: &str, rel: &str) -> Option<String> {
-    git(repo, &["show", &format!("{land_ref}:{rel}")]).ok()
+fn show(git: &Git, repo: &Path, land_ref: &str, rel: &str) -> Result<Option<String>, GitError> {
+    answer(git(repo, &["show", &format!("{land_ref}:{rel}")]))
+}
+
+fn test_entry_piece(git: &Git, path: &Path, land: &str) -> Result<String, Fail> {
+    if in_tree(git, path, land, TESTENV_DECL)? || in_tree(git, path, land, HARNESS_IMAGE)? {
+        Ok(format!("test entry point on {land}"))
+    } else {
+        Err(Fail::Missing(format!(
+            "{TESTENV_DECL} is not committed on {land}"
+        )))
+    }
+}
+
+fn units_piece(git: &Git, path: &Path, land: &str) -> Result<String, Fail> {
+    Ok(if in_tree(git, path, land, UNITS_DECL)? {
+        format!("{UNITS_DECL} on {land}")
+    } else {
+        "no units declared".to_string()
+    })
+}
+
+fn landref_piece(found: Result<String, repos::LandrefError>) -> Result<String, Fail> {
+    found.map_err(|e| {
+        if e.unanswered {
+            Fail::Untold(e.why)
+        } else {
+            Fail::Missing("the landing ref does not resolve".to_string())
+        }
+    })
 }
 
 fn owns_exit() -> String {
@@ -1078,10 +1174,20 @@ fn owns_exit() -> String {
     )
 }
 
-fn gate_detail(reg: &Registry, name: &str, path: &Path, land: &str) -> Result<String, String> {
+fn gate_detail(
+    git: &Git,
+    reg: &Registry,
+    name: &str,
+    path: &Path,
+    land: &str,
+) -> Result<String, Fail> {
     use crate::gate_source::{resolve, GateSource};
     match crate::check_policy::read(name) {
-        Err(e) => return Err(format!("the registered check policy cannot be read: {e}")),
+        Err(e) => {
+            return Err(Fail::Missing(format!(
+                "the registered check policy cannot be read: {e}"
+            )))
+        }
         Ok(Some(p)) => {
             return Ok(format!(
                 "the operator's check policy {} ({} checks)",
@@ -1093,13 +1199,13 @@ fn gate_detail(reg: &Registry, name: &str, path: &Path, land: &str) -> Result<St
     }
     let owned = crate::gate_owned::read(name)
         .map_err(|e| format!("the registered gate-owned paths cannot be read: {e}"))?;
-    let declaration = show(path, land, TESTENV_DECL);
+    let declaration = show(git, path, land, TESTENV_DECL)?;
     let mode = reg.land(name);
     let column = reg.gate(name).unwrap_or_default();
     let source = resolve(
-        in_tree(path, land, "gate.steps"),
+        in_tree(git, path, land, "gate.steps")?,
         declaration.as_deref(),
-        in_tree(path, land, HARNESS_IMAGE),
+        in_tree(git, path, land, HARNESS_IMAGE)?,
         &mode,
         &column,
     )
@@ -1109,10 +1215,10 @@ fn gate_detail(reg: &Registry, name: &str, path: &Path, land: &str) -> Result<St
         GateSource::Testenv { tiers, build_tier }
             if !owned.is_empty() && tiers.is_empty() && !build_tier =>
         {
-            Err(format!(
+            Err(Fail::Missing(format!(
                 "certifies nothing: {TESTENV_DECL} on {land} declares no tier its gate would run{}",
                 owns_exit()
-            ))
+            )))
         }
         GateSource::Testenv { tiers, build_tier } => Ok(format!(
             "testenv default tiers: {}{}",
@@ -1120,21 +1226,21 @@ fn gate_detail(reg: &Registry, name: &str, path: &Path, land: &str) -> Result<St
             if build_tier { ", build tier" } else { "" }
         )),
         GateSource::Column(c) if command_exists(&c) => Ok(c),
-        GateSource::Column(c) => Err(format!("command not found: {c}")),
+        GateSource::Column(c) => Err(Fail::Missing(format!("command not found: {c}"))),
         GateSource::Nothing { .. } if matches!(mode.as_str(), "queue" | "queue.forge") => {
             Ok("certifies nothing; the round's pull request CI judges".to_string())
         }
         GateSource::Nothing { .. } if mode == "pr" => {
             Ok("certifies nothing; the pull request's CI judges".to_string())
         }
-        GateSource::Nothing { .. } => Err(format!(
+        GateSource::Nothing { .. } => Err(Fail::Missing(format!(
             "certifies nothing: {land} has no gate.steps and no ci_entry in {TESTENV_DECL}{}",
             if owned.is_empty() {
                 String::new()
             } else {
                 owns_exit()
             }
-        )),
+        ))),
     }
 }
 
@@ -1148,17 +1254,43 @@ fn check_cutting_in(
     name: &str,
     tree_root: &dyn Fn() -> Result<PathBuf, String>,
 ) -> Vec<Piece> {
+    let probe =
+        |root: &Path, repo: &Path, land: &str| probe_worktree_in(root, repo, land).map(|_| ());
+    let asks = Asks {
+        landref: &repos::run_git,
+        probe: &probe,
+        git: &git,
+    };
+    check_asking(reg, name, tree_root, &asks)
+}
+
+/// The git calls the pieces rest on.
+struct Asks<'a> {
+    landref: &'a repos::GitRun<'a>,
+    probe: &'a dyn Fn(&Path, &Path, &str) -> Result<(), GitError>,
+    git: &'a Git<'a>,
+}
+
+fn check_asking(
+    reg: &Registry,
+    name: &str,
+    tree_root: &dyn Fn() -> Result<PathBuf, String>,
+    asks: &Asks,
+) -> Vec<Piece> {
+    let git = asks.git;
     let mut out: Vec<Piece> = Vec::new();
     macro_rules! piece {
         ($n:expr, $r:expr) => {{
-            let (ok, detail): (bool, String) = match $r {
-                Ok(d) => (true, d),
-                Err(d) => (false, d),
+            let (ok, untold, detail): (bool, bool, String) = match $r.map_err(Fail::from) {
+                Ok(d) => (true, false, d),
+                Err(Fail::Missing(d)) => (false, false, d),
+                Err(Fail::Untold(d)) => (false, true, d),
             };
             out.push(Piece {
                 name: $n,
                 detail,
                 ok,
+                untold,
             });
             if !ok {
                 return out;
@@ -1183,25 +1315,23 @@ fn check_cutting_in(
             Err(format!("{root:?} is not a git checkout"))
         }
     );
-    let land = repos::landref(reg, name);
-    piece!(
-        "landref",
-        land.clone()
-            .ok_or_else(|| "the landing ref does not resolve".to_string())
-    );
+    let land = repos::landref_lookup(reg, name, asks.landref);
+    piece!("landref", landref_piece(land.clone()));
     let land = land.expect("checked");
     piece!(
         "worktree",
-        tree_root()
-            .and_then(|r| probe_worktree_in(&r, &path, &land))
-            .map(|_| format!("cut from {land}"))
+        tree_root().map_err(Fail::Missing).and_then(|r| {
+            (asks.probe)(&r, &path, &land)
+                .map(|()| format!("cut from {land}"))
+                .map_err(Fail::from)
+        })
     );
     {
         let v = reg.format(name).unwrap_or_default();
         piece!(
             "format",
             if v.is_empty() {
-                Ok("none declared".to_string())
+                Ok::<_, String>("none declared".to_string())
             } else if command_exists(&v) {
                 Ok(v)
             } else {
@@ -1209,51 +1339,34 @@ fn check_cutting_in(
             }
         );
     }
-    piece!("gate", gate_detail(reg, name, &path, &land));
-    piece!(
-        "test-entry",
-        if in_tree(&path, &land, TESTENV_DECL) || in_tree(&path, &land, HARNESS_IMAGE) {
-            Ok(format!("test entry point on {land}"))
-        } else {
-            Err(format!("{TESTENV_DECL} is not committed on {land}"))
-        }
-    );
-    out.push(Piece {
-        name: "units",
-        detail: if in_tree(&path, &land, UNITS_DECL) {
-            format!("{UNITS_DECL} on {land}")
-        } else {
-            "no units declared".to_string()
-        },
-        ok: true,
-    });
+    piece!("gate", gate_detail(git, reg, name, &path, &land));
+    piece!("test-entry", test_entry_piece(git, &path, &land));
+    piece!("units", units_piece(git, &path, &land));
     let mode = reg.land(name);
-    let remote = repos::ref_remote(&land, Some(&root));
+    let remote = repos::ref_remote_told(&land, &root).map_err(Fail::Untold);
     match mode.as_str() {
         "queue.local" => {
             piece!(
                 "queue-mode",
-                if remote.is_none() {
-                    Ok(format!("{land} is a local branch"))
-                } else {
-                    Err(format!(
+                remote.and_then(|r| match r {
+                    None => Ok(format!("{land} is a local branch")),
+                    Some(_) => Err(Fail::Missing(format!(
                         "queue.local needs a local landing ref, {land} is remote-tracking"
-                    ))
-                }
+                    ))),
+                })
             );
-            piece!("publish", publish_piece(reg, name, &path, &land));
+            piece!("publish", publish_piece(git, reg, name, &path, &land));
         }
         "queue" | "queue.forge" | "pr" => {
             let needs = if mode == "pr" { "pr" } else { "queue.forge" };
             piece!(
                 "queue-mode",
-                if remote.is_some() {
-                    Ok(format!("{land} tracks a remote"))
-                } else {
-                    Err(format!(
+                remote.and_then(|r| match r {
+                    Some(_) => Ok(format!("{land} tracks a remote")),
+                    None => Err(Fail::Missing(format!(
                         "{needs} needs a remote landing ref, {land} is local"
-                    ))
-                }
+                    ))),
+                })
             );
         }
         other => piece!(
@@ -1396,7 +1509,7 @@ fn reap_dead_checks_reporting(
 
 /// A full checkout of `land`; `secs` is the deadline of the checkout alone.
 pub fn cut_worktree(repo: &Path, land: &str, secs: &str) -> Result<Worktree, String> {
-    cut_worktree_in(&worktree_root()?, repo, land, secs)
+    Ok(cut_worktree_in(&worktree_root()?, repo, land, secs)?)
 }
 
 pub fn cut_worktree_in(
@@ -1404,15 +1517,22 @@ pub fn cut_worktree_in(
     repo: &Path,
     land: &str,
     secs: &str,
-) -> Result<Worktree, String> {
+) -> Result<Worktree, GitError> {
     add_worktree_in(root, repo, land, &[], secs, &pid_alive)
 }
 
 /// [`cut_worktree_in`] writing no files: it proves git can add the worktree, at a cost that
 /// does not grow with the tree.
-pub fn probe_worktree_in(root: &Path, repo: &Path, land: &str) -> Result<Worktree, String> {
+pub fn probe_worktree_in(root: &Path, repo: &Path, land: &str) -> Result<Worktree, GitError> {
     let secs = crate::bounded::CALL_TIMEOUT_SECS;
     add_worktree_in(root, repo, land, &["--no-checkout"], secs, &pid_alive)
+}
+
+fn cut_failed(land: &str, e: GitError) -> GitError {
+    GitError {
+        why: format!("cannot cut a worktree from {land}: {e}"),
+        ..e
+    }
 }
 
 fn add_worktree_in(
@@ -1422,8 +1542,11 @@ fn add_worktree_in(
     flags: &[&str],
     secs: &str,
     pid_alive: &dyn Fn(u32) -> bool,
-) -> Result<Worktree, String> {
-    std::fs::create_dir_all(root).map_err(|e| format!("{}: {e}", root.display()))?;
+) -> Result<Worktree, GitError> {
+    std::fs::create_dir_all(root).map_err(|e| GitError {
+        why: format!("{}: {e}", root.display()),
+        unanswered: false,
+    })?;
     reap_dead_checks(root, pid_alive);
     reap_dead_registrations(repo, pid_alive);
     let _ = git(repo, &["worktree", "prune"]);
@@ -1441,8 +1564,8 @@ fn add_worktree_in(
     };
     let dir = guard.dir.display().to_string();
     let add = [&["worktree", "add", "-q", "--detach"], flags, &[&dir, land]].concat();
-    git_result(&add, git_command(secs, repo, &add).output())
-        .map_err(|e| format!("cannot cut a worktree from {land}: {e}"))?;
+    git_result(&add, secs, git_command(secs, repo, &add).output())
+        .map_err(|e| cut_failed(land, e))?;
     Ok(guard)
 }
 
@@ -1496,7 +1619,7 @@ mod tests {
         let policy = "[[check]]\nname = \"lint\"\nargv = [\"x\"]\nimage = \"i\"\n";
         crate::repo_policy::set("fixture", "home", policy, &both(&f)).unwrap();
         let _env = testkit::env(&[("SPIRA_TOML", Some(f.toml.to_str().unwrap()))]);
-        let detail = gate_detail(&reg(&f), "fixture", f._d.path(), "local/main").unwrap();
+        let detail = gate_detail(&git, &reg(&f), "fixture", f._d.path(), "local/main").unwrap();
         assert!(detail.contains("the operator's check policy"), "{detail}");
     }
 
@@ -1507,17 +1630,194 @@ mod tests {
         let f = fx();
         let t = registered(&f);
         let _env = testkit::env(&[("SPIRA_TOML", Some(f.toml.to_str().unwrap()))]);
-        let nothing = |f: &Fx| gate_detail(&reg(f), "fixture", f._d.path(), "local/main");
-        let bare = nothing(&f).unwrap_err();
+        let nothing =
+            |f: &Fx| match gate_detail(&git, &reg(f), "fixture", f._d.path(), "local/main") {
+                Err(Fail::Missing(e)) => e,
+                other => panic!("{other:?}"),
+            };
+        let bare = nothing(&f);
         assert!(!bare.contains("gate-owned"), "{bare}");
         crate::repo_own::set("fixture", &["ci/checks.toml".to_string()], &t).unwrap();
-        let e = nothing(&f).unwrap_err();
+        let e = nothing(&f);
         assert!(
             e.contains("gate-owned") && e.contains("gate.steps") && e.contains("ci_entry"),
             "{e}"
         );
         crate::repo_own::rm("fixture", &t).unwrap();
-        assert!(!nothing(&f).unwrap_err().contains("gate-owned"));
+        assert!(!nothing(&f).contains("gate-owned"));
+    }
+
+    fn ended(code: i32, stderr: &str) -> std::io::Result<std::process::Output> {
+        use std::os::unix::process::ExitStatusExt;
+        Ok(std::process::Output {
+            status: std::process::ExitStatus::from_raw(code << 8),
+            stdout: Vec::new(),
+            stderr: stderr.into(),
+        })
+    }
+
+    fn said(code: i32, stderr: &str) -> String {
+        let args = ["worktree", "add", "d", "main"];
+        git_result(&args, "7", ended(code, stderr))
+            .unwrap_err()
+            .to_string()
+    }
+
+    #[test_id(tuo5c5p)]
+    #[test]
+    fn a_silent_git_failure_says_how_it_ended_under_the_deadline_it_ran_with() {
+        assert_eq!(
+            said(124, ""),
+            "git worktree add d main: was killed at its 7s deadline"
+        );
+        assert_eq!(
+            said(137, ""),
+            "git worktree add d main: was killed by signal 9"
+        );
+        assert_eq!(
+            said(3, "\n"),
+            "git worktree add d main: exited 3 with no message"
+        );
+    }
+
+    #[test_id(tqnkz3d)]
+    #[test]
+    fn a_git_failure_with_stderr_reads_as_git_wrote_it() {
+        for code in [128, 124] {
+            assert_eq!(
+                said(code, "fatal: x\n"),
+                "git worktree add d main: fatal: x"
+            );
+        }
+    }
+
+    fn lookups(code: i32) -> impl Fn(&Path, &[&str]) -> Result<String, GitError> {
+        move |_, args| git_result(args, "5", ended(code, ""))
+    }
+
+    #[test_id(t86ak1l)]
+    #[test]
+    fn a_killed_file_lookup_cannot_tell_any_piece_that_rests_on_it() {
+        let (git, repo) = (lookups(124), Path::new("nonexistent"));
+        let why = "git cat-file -e main:.spira/testenv.toml: was killed at its 5s deadline";
+        assert_eq!(
+            test_entry_piece(&git, repo, "main"),
+            Err(Fail::Untold(why.into()))
+        );
+        assert!(matches!(
+            units_piece(&git, repo, "main"),
+            Err(Fail::Untold(_))
+        ));
+        assert!(matches!(show(&git, repo, "main", "f"), Err(e) if e.unanswered));
+        let f = fx();
+        let t = registered(&f);
+        set("fixture", "publish-remote", "none", &t).unwrap();
+        let _env = testkit::env(&[("SPIRA_TOML", Some(f.toml.to_str().unwrap()))]);
+        assert!(matches!(
+            publish_piece(&git, &reg(&f), "fixture", repo, "main"),
+            Err(Fail::Untold(_))
+        ));
+        assert!(matches!(
+            gate_detail(&git, &reg(&f), "fixture", repo, "main"),
+            Err(Fail::Untold(_))
+        ));
+    }
+
+    #[test_id(tlqdp86)]
+    #[test]
+    fn a_file_git_says_it_lacks_is_still_missing() {
+        let (git, repo) = (lookups(128), Path::new("nonexistent"));
+        assert_eq!(
+            test_entry_piece(&git, repo, "main"),
+            Err(Fail::Missing(
+                ".spira/testenv.toml is not committed on main".into()
+            ))
+        );
+        assert_eq!(
+            units_piece(&git, repo, "main"),
+            Ok("no units declared".into())
+        );
+    }
+
+    #[test_id(tdfmnvo)]
+    #[test]
+    fn a_killed_call_under_check_marks_its_piece_could_not_tell() {
+        let f = fx();
+        let checkout = f._d.path().join("fx");
+        std::fs::create_dir_all(checkout.join(".git")).unwrap();
+        std::fs::write(
+            &f.map,
+            format!(
+                "fixture | {} | queue.local | local/main | | | plan\n",
+                checkout.display()
+            ),
+        )
+        .unwrap();
+        let _env = testkit::env(&[("SPIRA_TOML", Some(f.toml.to_str().unwrap()))]);
+        let last = |probe: i32, lookup: i32| {
+            let probe = move |_: &Path, _: &Path, land: &str| {
+                let found = git_result(&["worktree", "add"], "5", ended(probe, ""));
+                found.map(|_| ()).map_err(|e| cut_failed(land, e))
+            };
+            let git = lookups(lookup);
+            let asks = Asks {
+                landref: &|_, _, _| ended(0, ""),
+                probe: &probe,
+                git: &git,
+            };
+            let root = || Ok(f._d.path().join("wt"));
+            check_asking(&reg(&f), "fixture", &root, &asks)
+                .pop()
+                .unwrap()
+        };
+        let cut = last(124, 0);
+        assert_eq!(
+            (cut.name, cut.untold, cut.detail.as_str()),
+            (
+                "worktree",
+                true,
+                "cannot cut a worktree from local/main: git worktree add: was killed at its 5s deadline"
+            )
+        );
+        let file = last(0, 137);
+        assert_eq!((file.name, file.ok, file.untold), ("gate", false, true));
+        let refused = last(128, 0);
+        assert_eq!(
+            (refused.name, refused.ok, refused.untold),
+            ("worktree", false, false)
+        );
+    }
+
+    #[test_id(t0zqcqa)]
+    #[test]
+    fn a_killed_landing_ref_lookup_cannot_tell_and_a_missing_ref_does_not_resolve() {
+        let d = testkit::TempDir::new("landref-killed");
+        std::fs::create_dir(d.path().join(".git")).unwrap();
+        let row = format!(
+            "fixture | {} | queue.local | local/main | | | plan\n",
+            d.path().display()
+        );
+        let reg = Registry::new(Some(&row), &BTreeMap::new(), Path::new("nonexistent"));
+        let asked = |code: i32| {
+            landref_piece(repos::landref_lookup(&reg, "fixture", &move |_, _, _| {
+                ended(code, "")
+            }))
+        };
+        assert_eq!(
+            asked(124),
+            Err(Fail::Untold(
+                "tried local/main: was killed at its 5s deadline".into()
+            ))
+        );
+        assert_eq!(
+            asked(1),
+            Err(Fail::Missing("the landing ref does not resolve".into()))
+        );
+        let refused = repos::landref_lookup(&reg, "fixture", &|_, _, _| ended(1, ""));
+        assert_eq!(
+            refused.unwrap_err().why,
+            repos::missing_ref_reason("local/main")
+        );
     }
 
     #[test_id(txwf3lf)]
@@ -2735,7 +3035,10 @@ mod tests {
             ),
         )
         .unwrap();
-        publish_piece(&reg(f), "fixture", repo, "local/main")
+        publish_piece(&git, &reg(f), "fixture", repo, "local/main").map_err(|e| match e {
+            Fail::Missing(why) => why,
+            untold => panic!("{untold:?}"),
+        })
     }
 
     #[test_id(tl3p0ae)]
