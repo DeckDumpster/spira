@@ -1311,3 +1311,140 @@ fn a_contract_fix_requests_pass_is_admitted_and_recorded_on_it() {
     let labels = filer.issue(pass)["labels"].to_string();
     assert!(labels.contains("repo-contract-fix"), "{labels}");
 }
+
+impl Filer {
+    /// A Skuld request made from `from` by `by`, as `bead.sh file --redraft-of` records it.
+    fn redrafted(&self, origin: &str, from: &str, by: &str) -> String {
+        let brief = format!("Redraft of: {origin}\nRedrafted from: {from}\nRedrafted by: {by}\n\n{BRIEF}");
+        self.create_with("Plan the work", "repo:demo,skuld", "1", &brief)
+    }
+
+    /// A chain of Spira's own redrafts standing at round 3 with gaps: `(origin, round 2, round 3)`.
+    fn round_three(&self, issue: Option<&str>) -> (String, String, String) {
+        let origin = self.create_with("Plan the work", "repo:demo,skuld", "1", BRIEF);
+        if let Some(issue) = issue {
+            self.ok(&["content", "update", &origin, "--external-ref", issue]);
+        }
+        let second = self.redrafted(&origin, &origin, "spira");
+        let third = self.redrafted(&origin, &second, "spira");
+        (origin, second, third)
+    }
+
+    /// The Concierge's correction of `request`, with its first draft sent back with gaps.
+    fn correction_with_gaps(&self, request: &str, title: &str, issue: bool) -> (String, u64) {
+        let before = self.redrafts_of("");
+        let mut filing = vec![
+            "file", title, "--for", "skuld", "--repo", "demo", "--priority", "1",
+            "--redraft-of", request,
+        ];
+        filing.extend((!issue).then_some("--no-issue"));
+        self.concierge(&filing);
+        let correction = self
+            .redrafts_of("")
+            .into_iter()
+            .find(|id| !before.contains(id))
+            .expect("the correction");
+        let body = self.issue(&correction)["description"].as_str().unwrap_or("").to_string();
+        assert!(body.contains("Redrafted by: concierge"), "{body}");
+        let carried = self.gap(&correction);
+        (correction, carried)
+    }
+
+    fn gap(&self, id: &str) -> u64 {
+        self.done_after(id, &[ONE], false, drafts::source_check::Call::Gaps(2), ledger())
+    }
+
+    /// The members of the chain whose Spira-made redraft was filed from `from`.
+    fn redrafts_from(&self, from: &str) -> Vec<String> {
+        self.redrafts_of("")
+            .into_iter()
+            .filter(|id| {
+                self.issue(id)["description"].as_str().unwrap_or("").contains(&format!("Redrafted from: {from}\n"))
+            })
+            .collect()
+    }
+}
+
+fn asks(f: &Filing) -> Vec<Vec<String>> {
+    f.called.lock().unwrap().iter().filter(|a| a.get(2).is_some_and(|v| v == "ask")).cloned().collect()
+}
+
+#[test_id(tkmqrqw)]
+#[test]
+fn a_correction_the_concierge_files_of_a_round_three_request_is_redrafted_not_asked_about() {
+    for corrections in [1, 2] {
+        let filer = Filer::new(&format!("skuld-drafts-correct-{corrections}"));
+        let (origin, _, third) = filer.round_three(Some("github:o/r#7"));
+        for part in 0..corrections {
+            let (correction, carried) = filer.correction_with_gaps(&third, &format!("Plan the work, part {part}"), true);
+            let mut f = filing_world(&filer, carried);
+            f.w.woken();
+            let filed = filer.redrafts_from(&correction);
+            assert_eq!(filed.len(), 1, "{:?}", f.w.published());
+            assert!(asks(&f).is_empty(), "{:?}", asks(&f));
+            let body = filer.issue(&correction)["description"].as_str().unwrap().to_string();
+            assert_eq!(drafts::source_check::redraft_of(&body), Some(origin.as_str()), "{body}");
+            assert_eq!(filer.issue(&correction)["external_ref"], "github:o/r#7");
+            assert_eq!(filer.issue(&filed[0])["external_ref"], "github:o/r#7");
+            assert!(filer.issue(&filed[0])["description"].as_str().unwrap().contains("Redrafted by: spira"));
+        }
+    }
+}
+
+#[test_id(tot9hzy)]
+#[test]
+fn gaps_at_the_third_round_of_a_correction_raise_one_ask_naming_only_that_count() {
+    let filer = Filer::new("skuld-drafts-correct-count");
+    let (_, second, third) = filer.round_three(None);
+    let (correction, carried) = filer.correction_with_gaps(&third, "Plan the work", false);
+    let mut f = filing_world(&filer, carried);
+    f.w.woken();
+    let two = filer.redrafts_from(&correction).pop().expect("round 2");
+    let carried = filer.gap(&two);
+    let mut f = filing_world(&filer, carried);
+    f.w.woken();
+    let three = filer.redrafts_from(&two).pop().expect("round 3");
+    assert!(asks(&f).is_empty());
+    let carried = filer.gap(&three);
+    let mut f = filing_world(&filer, carried);
+    f.w.woken();
+    let asked = asks(&f);
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    let said = asked[0].join(" ");
+    assert!(said.contains("round 3"), "{said}");
+    for member in [&correction, &two, &three] {
+        assert!(said.contains(member.as_str()), "{member}: {said}");
+    }
+    for before in [&second, &third] {
+        assert!(!said.contains(before.as_str()), "{before}: {said}");
+    }
+    let line = f.line(&three).expect("held");
+    assert!(line.contains("round 3 of a chain"), "{line}");
+    for member in [&correction, &two] {
+        assert!(line.contains(member.as_str()), "{member}: {line}");
+    }
+    for before in [&second, &third] {
+        assert!(!line.contains(before.as_str()), "{before}: {line}");
+    }
+    assert!(filer.redrafts_from(&three).is_empty());
+}
+
+#[test_id(t8wfblb)]
+#[test]
+fn a_chain_only_spira_redrafts_still_stops_at_round_three_with_one_ask() {
+    let filer = Filer::new("skuld-drafts-spira-only");
+    let origin = filer.create_with("Plan the work", "repo:demo,skuld", "1", BRIEF);
+    let mut at = origin.clone();
+    let mut carried = filer.gap(&at);
+    for _ in 0..2 {
+        let mut f = filing_world(&filer, carried);
+        f.w.woken();
+        assert!(asks(&f).is_empty());
+        at = filer.redrafts_from(&at).pop().expect("a redraft");
+        carried = filer.gap(&at);
+    }
+    let mut f = filing_world(&filer, carried);
+    f.w.woken();
+    assert_eq!(asks(&f).len(), 1, "{:?}", asks(&f));
+    assert!(filer.redrafts_from(&at).is_empty());
+}

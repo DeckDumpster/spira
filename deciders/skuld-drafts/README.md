@@ -55,7 +55,7 @@ Each redraft names, under `## Drafts to redraft`, the drafts it redrafts, and re
 it was made from. A draft neither filed nor declined is declined, through `work skuld-decline`,
 only against a redraft made from its request that names it; another redraft is filed for the drafts
 none names. The request is released once each is named, and both are said on
-`watch/skuld-drafts/event`. Redrafts made from one request are one round of the chain. A
+`watch/skuld-drafts/event`. Redrafts made from one request are one round of the chain. A redraft records who filed it, and one the Concierge files with `--redraft-of` keeps the chain's origin, source and issue and starts its own count at round 1; the ask for a count's third round and the line name only the requests of that count. A redraft filed before the record counts as one Spira filed. A
 refused redraft keeps the request held, its line naming the refusal, and is tried again only once
 the request's notes or records change. A refused decline is said once on the event topic and stays owed
 the same way, until the draft is filed. Both calls are journaled before they are made, so a look

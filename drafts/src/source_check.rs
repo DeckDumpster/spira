@@ -500,6 +500,37 @@ pub fn redraft_chain<'a>(
 }
 
 const REDRAFTED_FROM: &str = "Redrafted from: ";
+pub const REDRAFTED_BY: &str = "Redrafted by: ";
+
+/// Who filed a redraft request. The filing declares it; a redraft filed before it did records none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Filer {
+    Concierge,
+    Spira,
+}
+
+impl Filer {
+    fn word(self) -> &'static str {
+        match self {
+            Filer::Concierge => "concierge",
+            Filer::Spira => "spira",
+        }
+    }
+}
+
+pub fn by_line(filer: Filer) -> String {
+    format!("{REDRAFTED_BY}{}", filer.word())
+}
+
+pub fn redrafted_by(description: &str) -> Option<Filer> {
+    let said = description
+        .lines()
+        .find_map(|l| l.strip_prefix(REDRAFTED_BY))?
+        .trim();
+    [Filer::Concierge, Filer::Spira]
+        .into_iter()
+        .find(|f| f.word() == said)
+}
 const DRAFTS_HEADING: &str = "## Drafts to redraft";
 
 /// The line naming the request a redraft was made from, which may itself be a redraft.
@@ -556,31 +587,47 @@ pub fn without_drafts_section(body: &str) -> String {
         .collect()
 }
 
-/// The round of `id` in its chain: the origin is 1 and a redraft is one past the request it was
-/// made from, so two redrafts of one request share a round. A redraft that records no such request
-/// is one past the member made before it. Each request is `(id, origin, made from, when made)`.
+/// The round of `id` in its chain, ignoring who filed each request: see [`redraft_count`].
 pub fn redraft_round(
     requests: &[(&str, Option<&str>, Option<&str>, &str)],
     id: &str,
 ) -> Option<usize> {
+    let counted: Vec<_> = requests
+        .iter()
+        .map(|r| (r.0, r.1, r.2, r.3, None))
+        .collect();
+    redraft_count(&counted, id).map(|c| c.0)
+}
+
+/// A request as the count of rounds sees it: `(id, origin, made from, when made, who filed it)`.
+pub type Counted<'a> = (
+    &'a str,
+    Option<&'a str>,
+    Option<&'a str>,
+    &'a str,
+    Option<Filer>,
+);
+
+/// The round of `id` in its count, and the request the count starts at. The origin starts the
+/// first count and a redraft the Concierge filed starts its own, each round 1. Otherwise a redraft is
+/// one past the request it was made from, so two redrafts of one request share a round; one that
+/// records no such request is one past the member made before it.
+pub fn redraft_count<'a>(requests: &[Counted<'a>], id: &str) -> Option<(usize, &'a str)> {
     let ordered: Vec<_> = requests.iter().map(|r| (r.0, r.1, r.3)).collect();
     let (members, at) = redraft_chain(&ordered, id)?;
     let mut at = at - 1;
     let mut round = 1;
     for _ in 0..members.len() {
-        if at == 0 {
+        let me = requests.iter().find(|r| r.0 == members[at])?;
+        if at == 0 || me.4 == Some(Filer::Concierge) {
             break;
         }
-        let parent = requests
-            .iter()
-            .find(|r| r.0 == members[at])
-            .and_then(|r| r.2);
-        at = parent
-            .and_then(|p| members.iter().position(|m| *m == p))
-            .unwrap_or(at - 1);
+        at =
+            me.2.and_then(|p| members.iter().position(|m| *m == p))
+                .unwrap_or(at - 1);
         round += 1;
     }
-    Some(round)
+    Some((round, members[at]))
 }
 
 /// [`redraft_chain`] of `request` over the Skuld requests `listed` as `content list
@@ -710,6 +757,25 @@ mod tests {
             [round("sp-z"), round("sp-a"), round("sp-b"), round("sp-c")],
             [Some(1), Some(2), Some(2), Some(3)]
         );
+    }
+
+    #[test_id(t551hc1)]
+    #[test]
+    fn a_redraft_the_concierge_files_starts_a_count_at_round_one_whatever_it_was_made_from() {
+        use super::Filer::{Concierge, Spira};
+        let requests = [
+            ("sp-o", None, None, "1", None),
+            ("sp-b", Some("sp-o"), Some("sp-o"), "2", Some(Spira)),
+            ("sp-c", Some("sp-o"), Some("sp-b"), "3", Some(Spira)),
+            ("sp-fix", Some("sp-o"), Some("sp-c"), "4", Some(Concierge)),
+            ("sp-fix2", Some("sp-o"), Some("sp-c"), "5", Some(Concierge)),
+            ("sp-d", Some("sp-o"), Some("sp-fix"), "6", Some(Spira)),
+        ];
+        let at = |id| super::redraft_count(&requests, id);
+        assert_eq!(at("sp-c"), Some((3, "sp-o")));
+        assert_eq!(at("sp-fix"), Some((1, "sp-fix")));
+        assert_eq!(at("sp-fix2"), Some((1, "sp-fix2")));
+        assert_eq!(at("sp-d"), Some((2, "sp-fix")));
     }
 
     #[test_id(tkri3jv)]

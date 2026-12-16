@@ -20,7 +20,7 @@ use decider::{
     Row, Values, PUBLISH, STORE_CALL,
 };
 use drafts::issue::{self, Named};
-use drafts::source_check::{self, failing_rows, fingerprint, judgeable, ledger_command, open_gaps, pass_title, drafts_named, redraft_chain, redraft_of, redraft_round, redrafted_from, uncovered, Pass};
+use drafts::source_check::{self, failing_rows, fingerprint, judgeable, ledger_command, open_gaps, pass_title, drafts_named, redraft_chain, redraft_count, redraft_of, redrafted_by, redrafted_from, Filer, uncovered, Pass};
 use drafts::{
     depends_line, draft_blocks, draft_dispositions, draft_key, is_bead_token, last_headed,
     DraftMark, Disposition, Filing as Answer, Kind, Session,
@@ -311,6 +311,9 @@ pub struct Link {
     /// The request this redraft was made from.
     #[serde(default)]
     pub parent: Option<String>,
+    /// Who filed it, where the filing said.
+    #[serde(default)]
+    pub filer: Option<Filer>,
     /// The drafts of that request it names.
     #[serde(default)]
     pub names: Vec<String>,
@@ -457,14 +460,14 @@ pub struct Position {
 fn position(links: &[Link], id: &str) -> Option<Position> {
     let requests: Vec<_> = links
         .iter()
-        .map(|l| (l.id.as_str(), l.origin.as_deref(), l.parent.as_deref(), l.created.as_str()))
+        .map(|l| (l.id.as_str(), l.origin.as_deref(), l.parent.as_deref(), l.created.as_str(), l.filer))
         .collect();
-    let round = redraft_round(&requests, id)?;
+    let (round, start) = redraft_count(&requests, id)?;
     let ordered: Vec<_> = requests.iter().map(|r| (r.0, r.1, r.3)).collect();
     let members = redraft_chain(&ordered, id)?
         .0
         .into_iter()
-        .filter(|m| redraft_round(&requests, m).is_some_and(|at| at <= round))
+        .filter(|m| redraft_count(&requests, m).is_some_and(|(at, from)| at <= round && from == start))
         .map(str::to_string)
         .collect();
     Some(Position { members, round })
@@ -769,6 +772,7 @@ fn links(printed: &str) -> Result<Vec<Link>, String> {
                 origin: redraft_of(r["description"].as_str().unwrap_or("")).map(str::to_string),
                 created: r["created_at"].as_str().unwrap_or("").to_string(),
                 parent: redrafted_from(r["description"].as_str().unwrap_or("")).map(str::to_string),
+                filer: redrafted_by(r["description"].as_str().unwrap_or("")),
                 names: drafts_named(r["description"].as_str().unwrap_or("")),
             })
         })
