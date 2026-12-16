@@ -539,11 +539,12 @@ fn door_create_writes(
                 "bead: file: cannot read the items that hold the title {title_read:?} (the content door exited {list_code}); nothing was created; retry"
             ));
         };
+        let compared = body.filter(|_| !argv.contains(&BODY_VARIES));
         let pass_label = cfg_label("SPIRA_ISSUE_MATCH_LABEL");
         bead::filing::judge_prior(
             &bead::filing::Filing {
                 title: title_read,
-                body,
+                body: compared,
                 issue_match_pass: labels.contains(&pass_label.as_str()),
             },
             &found,
@@ -1183,6 +1184,9 @@ fn now_secs() -> Result<i64, String> {
         .map_err(|e| e.to_string())
 }
 
+/// Metadata of a filing whose resend is known by its title alone.
+const BODY_VARIES: &str = "body_varies=true";
+
 /// Files `rune`'s pass bead, waiting on `waits_on`.
 #[allow(clippy::too_many_arguments)]
 fn file_pass(
@@ -1205,6 +1209,9 @@ fn file_pass(
         "--body-file",
         "-",
         "--silent",
+        // The pass says when it was asked for, so a resend's body differs and is not compared.
+        "--metadata-field",
+        BODY_VARIES,
     ]);
     match door_create(
         &mut std::io::sink(),
@@ -4995,6 +5002,77 @@ mod tests {
     }
 
     #[test_id(tlxpst8)]
+    #[test]
+    fn a_refusal_over_an_item_a_dwarf_holds_names_the_live_amendment() {
+        let dir = testkit::TempDir::new("bead-door-held-live");
+        let _env = configured(dir.path());
+        script_git(vec![]);
+        let d = install(vec![
+            ("content list", 0, HELD_OTHER_BODY),
+            (
+                "show sp-held",
+                0,
+                r#"{"bead":{"bead_id":"sp-held","state":"WORKING"}}"#,
+            ),
+        ]);
+        let mut out = Vec::new();
+        let rc = door_create(
+            &mut out,
+            &argv(&["create", "T", "--silent"]),
+            Some("the new text"),
+            None,
+            &[],
+            Some("T"),
+            Some("T"),
+            false,
+            None,
+            Some("r"),
+            None,
+            None,
+            false,
+        );
+        assert_eq!((rc, sent(&d).len()), (bead::filing::NOT_THIS_FILING, 0));
+        assert!(
+            said().contains("in state WORKING")
+                && said().contains("bead.sh amend sp-held --live --append-body"),
+            "{}",
+            said()
+        );
+    }
+
+    #[test_id(t5kampz)]
+    #[test]
+    fn a_resent_source_check_pass_is_answered_with_the_pass_whenever_it_was_asked_for() {
+        let dir = testkit::TempDir::new("bead-door-check-resend");
+        let _env = configured(dir.path());
+        script_git(vec![]);
+        let held = serde_json::json!([{
+            "id": "sp-pass",
+            "title": format!("{} (sp-item)", bead::source_check::pass_title("sp-req")),
+            "issue_type": "task",
+            "labels": ["spira", "source-check", "repo:r"],
+            "description": "Request: sp-req\nReady: 1\nItem: sp-item\n",
+            "created_at": "2999-01-01T00:00:00Z",
+        }]);
+        let d = install(vec![(
+            "content list",
+            0,
+            Box::leak(held.to_string().into_boxed_str()),
+        )]);
+        let home = testkit::manifest_dir().join("../spira");
+        file_source_check_pass(
+            &home.to_string_lossy(),
+            "sp-item",
+            "sp-req",
+            "r",
+            "fp",
+            false,
+        );
+        assert!(creates(&d).is_empty(), "{:?}", creates(&d));
+        assert!(!said().contains("was not"), "{}", said());
+    }
+
+    #[test_id(t8ws24y)]
     #[test]
     fn a_refused_issue_match_pass_names_the_refiling_verb_for_the_passs_item() {
         let (rc, d, lines) = file_over_held(&["--for", "issue-match"]);
