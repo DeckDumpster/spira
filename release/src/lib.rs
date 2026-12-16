@@ -22,6 +22,7 @@ pub mod host;
 pub mod import;
 pub mod install;
 pub mod intake;
+pub mod local_units;
 pub mod machine;
 pub mod manifest;
 pub mod programs;
