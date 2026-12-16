@@ -288,7 +288,7 @@ session's own, for example 124 at the wall cap.
 **Executors.** `persona.<rune>.executor` names where the rune's item sessions run: `local` (the default, a
 process on this host) or an `[executor.<name>]` registered in the config document, whose `command` is an
 adapter program the deployment supplies. Dwarf still claims, renders the brief, keeps the lease, reads the
-trace, judges and tears down the same way for both. The adapter is run as `<command…> <verb> <request.json>`,
+saga, judges and tears down the same way for both. The adapter is run as `<command…> <verb> <request.json>`,
 the request being the JSON file `<run>/<bead>.executor.json` (owner-only): `executor`, `bead`, `persona`,
 `repo`, `branch`, `commit` (the branch tip the session starts from), `worktree`, `run_dir`, `store_address`
 (the session's own door to the lifecycle service), `log`, `failure_file`, `placement_file`, `compile_marks`, `system_prompt`,
