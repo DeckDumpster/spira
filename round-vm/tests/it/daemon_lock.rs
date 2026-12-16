@@ -1,5 +1,6 @@
 //! The round script's `daemon_tests` against the lock on the test daemon's socket directory.
 
+use crate::rootless_docker::pass_support::fifo;
 use round_vm::run::REMOTE_SCRIPT;
 use spira_test_id::test_id;
 use std::fs::File;
@@ -74,13 +75,6 @@ impl Daemon {
             ),
         )
     }
-}
-
-fn fifo(path: PathBuf) -> PathBuf {
-    let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
-    // SAFETY: a NUL-terminated path, read only during the call.
-    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
-    path
 }
 
 #[test_id(t82ttxd)]
