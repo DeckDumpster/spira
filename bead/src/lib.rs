@@ -24,6 +24,7 @@ pub use drafts::draft_blocks;
 pub use drafts::issue;
 pub use drafts::review::review_filed_from;
 use drafts::review::{FOLLOWUP_WORDS, SPLIT_WORDS};
+pub use drafts::shape;
 pub use drafts::source_check;
 /// Set to `1` in the Concierge's session: its filings are held to the Skuld draft gates.
 pub const CONCIERGE_ENV: &str = "SPIRA_CONCIERGE";

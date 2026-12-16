@@ -4,6 +4,7 @@
 use crate::brief;
 use crate::rule::{CANNOT_TELL, REFUSED};
 use crate::{BRANCH_PREFIX, BRIEF_PATH};
+use bead::shape::shape;
 use std::path::Path;
 use testenv::foreign::{Decl, Shots};
 use testenv::runtime::ContainerRuntime;
@@ -83,11 +84,49 @@ fn capture_path(
     Ok((decl, declared))
 }
 
-const RENDER_USAGE: &str =
-    "usage: steward render <repo> spira/<item>@<tip> <url-path> --width <css-px>";
+pub const RENDER_USAGE: &str =
+    "usage: steward render <repo> spira/<item>@<tip> <url-path> --width <css-px> [--image <file>]";
+
+/// The capture that reproduces the image at `file` from a viewport `css_width` wide.
+fn fit_of(file: &str, css_width: u32) -> Result<shots::Fit, Outcome> {
+    let refuse = |why: String| done(REFUSED, format!("steward render: --image {file}: {why}"));
+    let bytes = std::fs::read(file).map_err(|e| refuse(e.to_string()))?;
+    match shape(&bytes) {
+        Some(s) if s.width > 0 && s.height > 0 => Ok(shots::Fit {
+            css_width,
+            width: s.width,
+            height: s.height,
+        }),
+        _ => Err(refuse("its pixel size cannot be read".into())),
+    }
+}
+
+/// Removes a render that is not the image's size, so no verdict can cite it.
+fn held_to_size(file: &Path, fit: &shots::Fit) -> Outcome {
+    let taken = std::fs::read(file).ok().and_then(|b| shape(&b));
+    if taken
+        .as_ref()
+        .is_some_and(|s| (s.width, s.height) == (fit.width, fit.height))
+    {
+        return done(0, file.display().to_string());
+    }
+    let taken = taken.map_or("unreadable".into(), |s| format!("{}x{}", s.width, s.height));
+    let why = format!(
+        "steward render: render is {taken}, the image is {}x{}",
+        fit.width, fit.height
+    );
+    match std::fs::remove_file(file) {
+        Ok(()) => done(CAPTURE_FAILED, why),
+        Err(e) => done(
+            CANNOT_TELL,
+            format!("{why}; {} could not be removed: {e}", file.display()),
+        ),
+    }
+}
 
 /// One URL path of an item's tip at one width, filed where `work issue-match` reads its renders:
-/// `match.<item>.<page>-<width>`, a key no screen capture shares.
+/// `match.<item>.<page>-<width>`, a key no screen capture shares. Against an image the viewport
+/// takes the image's shape, and the key names it and the image's size.
 pub fn render(
     repo: &Path,
     run: &Path,
@@ -96,9 +135,14 @@ pub fn render(
     rt: &dyn ContainerRuntime,
     harness: &Path,
 ) -> Outcome {
-    let (page, width) = match args {
-        [page, flag, width] if flag == "--width" && page.starts_with('/') => {
-            (page, width.parse::<u32>().ok().filter(|w| *w > 0))
+    let (page, width, image) = match args {
+        [page, flag, width, rest @ ..] if flag == "--width" && page.starts_with('/') => {
+            let image = match rest {
+                [] => None,
+                [flag, file] if flag == "--image" => Some(file),
+                _ => return done(REFUSED, RENDER_USAGE.to_string()),
+            };
+            (page, width.parse::<u32>().ok().filter(|w| *w > 0), image)
         }
         _ => return done(REFUSED, RENDER_USAGE.to_string()),
     };
@@ -108,6 +152,10 @@ pub fn render(
     let (Some((item, branch, at)), Some(width)) = (target, width) else {
         return done(REFUSED, RENDER_USAGE.to_string());
     };
+    let fit = match image.map(|file| fit_of(file, width)).transpose() {
+        Ok(f) => f,
+        Err(out) => return out,
+    };
     let tip = match tip_of(repo, at, "render") {
         Ok(t) => t,
         Err(out) => return out,
@@ -116,23 +164,36 @@ pub fn render(
         Ok(d) => d,
         Err(out) => return out,
     };
-    let key = format!("match.{item}.{}-{width}", shots::slug(page));
-    let (rc, msg) = shots::capture_commit(
-        repo,
-        run,
-        &key,
-        &tip,
-        &decl,
-        &declared,
-        std::slice::from_ref(page),
-        &[width],
-        rt,
-        harness,
-    );
-    let file = shots::shot_dir(run, &key, &tip).join(format!("{}-{width}.png", shots::slug(page)));
-    match rc {
-        0 => done(0, file.display().to_string()),
-        2 => done(CANNOT_TELL, msg),
+    let slug = shots::slug(page);
+    let viewport = fit
+        .as_ref()
+        .map_or_else(|| width.to_string(), shots::Fit::viewport);
+    let key = match &fit {
+        Some(f) => format!("match.{item}.{slug}-{viewport}.{}x{}", f.width, f.height),
+        None => format!("match.{item}.{slug}-{viewport}"),
+    };
+    let (rc, msg) = match &fit {
+        Some(fit) => shots::capture_fitted(
+            repo, run, &key, &tip, &decl, &declared, page, fit, rt, harness,
+        ),
+        None => shots::capture_commit(
+            repo,
+            run,
+            &key,
+            &tip,
+            &decl,
+            &declared,
+            std::slice::from_ref(page),
+            &[width],
+            rt,
+            harness,
+        ),
+    };
+    let file = shots::shot_dir(run, &key, &tip).join(format!("{slug}-{viewport}.png"));
+    match (rc, fit) {
+        (0, Some(fit)) => held_to_size(&file, &fit),
+        (0, None) => done(0, file.display().to_string()),
+        (2, _) => done(CANNOT_TELL, msg),
         _ => done(CAPTURE_FAILED, msg),
     }
 }

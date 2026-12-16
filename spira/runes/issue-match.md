@@ -12,13 +12,15 @@ It is the rule the builder was given. You do not soften it.
 
 ## Steps
 
-1. Run `work issue-match show`. It prints the item, the tip, each image as a local file, the
-   width and density it declares, what the issue says of it, and the render command.
+1. Run `work issue-match show`. It prints the item, the tip, each image as a local file, its
+   pixel size and density, what the issue says of it, its render command, and the order for choosing
+   the viewport width.
 2. Read every image file with the Read tool, and what the issue says of it.
 3. For each image, work out the state it shows and the URL path that reaches that state. Read the
    repository at your worktree to find the route.
-4. Render the tip at that path and at the image's viewport width, with the command `show` printed.
-   The width is the one the issue's text states; failing that, the image's default width.
+4. Render the tip at that path with the image's render command, choosing the width in the order
+   `show` gives. You compare at that one viewport only: what differs only at another is no
+   difference. The render's file name ends in its viewport, `<css-width>x<css-height>`.
 5. Read the render with the Read tool, beside its image. List every visible difference in layout,
    content, order, colour, size and wording. A product brief, a convention or a smaller build
    excuses none of them.
@@ -34,7 +36,7 @@ can write. An image is named by its URL or as `image <k>`.
     work issue-match none --body-file {{SCRATCH}}/rows.md
         one row for every image: image 1 | <render path>
     work issue-match differences <n> --body-file {{SCRATCH}}/rows.md
-        n rows: image 1 | <render path> | <what differs, in one line>
+        n rows: image 1 | <render path> | at <css-width>x<css-height>: <what differs, in one line>
     work issue-match cannot-check --body-file {{SCRATCH}}/rows.md
         which image or state, and why
 

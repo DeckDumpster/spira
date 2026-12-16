@@ -73,6 +73,10 @@ not tell; if the overrule was already recorded, running it again finishes it.
 one width through the same path, keeps it in `<run>/shots/match.<item>.<page>-<width>/<tip>/` and prints the
 file. It is what the issue-match pass compares with the images of an item's issue; it records no screen capture.
 It exits as `look` does.
+With `--image <file>` the viewport is the image's pixel height over the scale (image width / `--width`), rounded
+up, the render is scaled to the image's pixel size, and it is kept under
+`match.<item>.<page>-<width>x<height>.<image-width>x<image-height>/`. A kept file of any other size is removed and
+the capture fails, naming both sizes.
 
 ## Drafts
 

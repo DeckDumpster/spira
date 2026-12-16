@@ -214,12 +214,9 @@ fn look_verb(args: &[String]) -> i32 {
     }
 }
 
-const RENDER_USAGE: &str =
-    "usage: steward render <repo> spira/<item>@<tip> <url-path> --width <css-px>";
-
 fn render_verb(args: &[String]) -> i32 {
     let [repo, reference, rest @ ..] = args else {
-        eprintln!("{RENDER_USAGE}");
+        eprintln!("{}", steward::look::RENDER_USAGE);
         return rule::CANNOT_TELL;
     };
     match Capturing::locate(repo) {
@@ -264,7 +261,7 @@ fn main() {
         Some(serve) => serve(&args[1..]),
         None => {
             eprintln!("{USAGE}");
-            eprintln!("{RENDER_USAGE}");
+            eprintln!("{}", steward::look::RENDER_USAGE);
             rule::CANNOT_TELL
         }
     };
