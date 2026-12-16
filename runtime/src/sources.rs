@@ -750,10 +750,11 @@ mod tests {
         assert_eq!(err.what, "room.dead");
     }
 
-    /// A backend that counts its drains and says when each is made.
+    /// A backend that counts its drains, and the looks a source takes before one on the loop.
     struct Drains {
         of: Arc<dyn UnitCompletions>,
         made: AtomicU64,
+        looks: AtomicU64,
         each: Notify,
     }
 
@@ -762,12 +763,17 @@ mod tests {
             Arc::new(Drains {
                 of,
                 made: AtomicU64::new(0),
+                looks: AtomicU64::new(0),
                 each: Notify::new(),
             })
         }
 
         fn made(&self) -> u64 {
             self.made.load(Ordering::SeqCst)
+        }
+
+        fn looks(&self) -> u64 {
+            self.looks.load(Ordering::SeqCst)
         }
     }
 
@@ -782,6 +788,11 @@ mod tests {
 
         fn ran(&self) -> Result<Vec<UnitRan>> {
             self.of.ran()
+        }
+
+        fn settled(&self) -> bool {
+            self.looks.fetch_add(1, Ordering::SeqCst);
+            self.of.settled()
         }
 
         fn ended(&self) -> crate::units::Drained {
@@ -816,9 +827,9 @@ mod tests {
 
     /// Ten seconds of tokio time in which the source drains nothing and submits nothing.
     async fn stays_still(drains: &Drains, rx: &mut mpsc::Receiver<Submit>) {
-        let made = drains.made();
+        let before = (drains.looks(), drains.made());
         tokio::time::sleep(Duration::from_secs(10)).await;
-        assert_eq!(drains.made(), made, "a drain with no wake");
+        assert_eq!((drains.looks(), drains.made()), before, "a drain on time");
         assert!(rx.try_recv().is_err(), "submitted with no end");
     }
 
@@ -843,10 +854,13 @@ mod tests {
     async fn the_real_face_drains_at_start_and_then_only_on_its_backends_wake() {
         let clock = crate::ports::VirtualClock::new(0);
         let units = Arc::new(ScriptedUnits::new(Arc::new(clock.clone())));
+        let first = one_run(&units, 10_000);
+        units.stop(&first).unwrap();
         let drains = Drains::over(units.clone());
         let (tx, mut rx) = mpsc::channel(4);
         let running = tokio::spawn(Box::new(real_face(drains.clone())).run(tx));
-        drains.each.notified().await;
+        let got = rx.recv().await.expect("the drain at start");
+        assert_eq!(ran(&got).handle, first);
         let h = one_run(&units, 500);
         stays_still(&drains, &mut rx).await;
         assert_eq!(drains.made(), 1, "the drain at start");
@@ -869,19 +883,25 @@ mod tests {
         let units = Arc::new(crate::units::ProcessUnits::new(Arc::new(
             crate::ports::VirtualClock::new(0),
         )));
+        let start = |key: &str| {
+            units
+                .start(&crate::units::UnitSpec {
+                    task: "sweep".into(),
+                    key: key.into(),
+                    argv: vec!["sleep".into(), "30".into()],
+                    env: vec![],
+                    cwd: None,
+                })
+                .unwrap()
+        };
+        let first = start("first");
+        units.stop(&first).unwrap();
         let drains = Drains::over(units.clone());
         let (tx, mut rx) = mpsc::channel(4);
         let running = tokio::spawn(Box::new(real_face(drains.clone())).run(tx));
-        drains.each.notified().await;
-        let h = units
-            .start(&crate::units::UnitSpec {
-                task: "sweep".into(),
-                key: "k".into(),
-                argv: vec!["sleep".into(), "30".into()],
-                env: vec![],
-                cwd: None,
-            })
-            .unwrap();
+        let got = rx.recv().await.expect("the drain at start");
+        assert_eq!(ran(&got).handle, first);
+        let h = start("second");
         stays_still(&drains, &mut rx).await;
         units.stop(&h).unwrap();
         let got = rx.recv().await.expect("the run's end");
