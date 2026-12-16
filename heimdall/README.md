@@ -35,7 +35,7 @@ The alert causes `classify` can produce:
 | `gate-noverdict-streak/<repo>` | Since the last PASS, N different beads ended `NO_VERDICT` for the same reason. |
 | `gate-cold-streak/<repo>` | The newest N gates that prepared a build directory all built it cold. Raised, it stands until one builds `builder` or `warm`. |
 | `builder-still:<bead>` | A live builder's command tree has written nothing for longer than `still_secs`. |
-| `facts-unavailable/<task>` | A scheduler task's turns have all lacked their facts for longer than `facts_secs`: the alert says the task is stopped and names its age, turn count and latest reason. Not judged while the world is halted or draining; an unreadable `scheduler status` holds a raised one. |
+| `facts-unavailable/<task>` | A scheduler task has had no good turn for longer than `facts_secs`, counted from its first turn without facts: the alert says the task is stopped and names the number of turns without facts and the time since a good one; the evidence adds how long ago the latest failed turn was, and its reason. Not judged while the world is halted or draining; an unreadable `scheduler status` holds a raised one. |
 | `broker-down` | The broker refused or timed out a connect on two passes running (handled in `broker`, not `classify`). |
 
 ## When it looks
