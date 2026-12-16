@@ -378,7 +378,7 @@ mod tests {
             "r/worktree/sp-a_old/x",
             "r/worktree/sp-a~1",
             "other/worktree/sp-a",
-            "/x/r/worktree/sp-a",
+            "x/r/worktree/sp-a",
             "r/worktree/x-sp-a",
         ] {
             assert!(named(none).is_empty(), "{none}");

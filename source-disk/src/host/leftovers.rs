@@ -528,7 +528,7 @@ mod tests {
     fn an_object_is_attributed_to_the_beads_its_worktree_paths_name_and_a_bare_mention_attributes_nothing(
     ) {
         let sep = std::path::MAIN_SEPARATOR;
-        let wt = |id: &str| format!("{sep}run{sep}worktree{sep}{id}{sep}src");
+        let wt = |id: &str| format!("run{sep}worktree{sep}{id}{sep}src");
         let host = Units(vec![
             container("named", &format!("{}\n{}", wt("sp-old1"), wt("sp-held1"))),
             container("bare", "mentions sp-old1 in a label"),
@@ -539,7 +539,7 @@ mod tests {
             &host,
             &Fixed,
             &Backend::Podman,
-            at("/run"),
+            at("run"),
             vec!["incident:x".into()],
         )
         .unwrap();
@@ -586,7 +586,7 @@ mod tests {
             &NoUserManager(vec![]),
             &Fixed,
             &Backend::Podman,
-            at("/r"),
+            at("r"),
             vec![],
         )
         .unwrap_err();
@@ -614,7 +614,7 @@ mod tests {
             Ok(vec![Found {
                 kind: Kind::Unit,
                 name: "u.service".into(),
-                text: "WorkingDirectory=/r/worktree/sp-old1".into(),
+                text: "WorkingDirectory=r/worktree/sp-old1".into(),
                 state: None,
             }])
         }
@@ -624,10 +624,10 @@ mod tests {
     #[test]
     fn docker_output_yields_the_container_and_volume_of_an_ended_session_and_names_the_create_command_unsupported(
     ) {
-        let inspect = r#"[{"Id":"abc","Name":"/old","Mounts":[{"Source":"/r/worktree/sp-old1/src"}],"Config":{"WorkingDir":"/w","Labels":{},"Cmd":["sh"],"Entrypoint":null}}]"#;
-        let ls = "{\"Name\":\"vol\",\"Labels\":\"a=b,path=/r/worktree/sp-old1\"}\n{\"Name\":\"other\",\"Labels\":\"\"}\n";
+        let inspect = r#"[{"Id":"abc","Name":"/old","Mounts":[{"Source":"r/worktree/sp-old1/src"}],"Config":{"WorkingDir":"/w","Labels":{},"Cmd":["sh"],"Entrypoint":null}}]"#;
+        let ls = "{\"Name\":\"vol\",\"Labels\":\"a=b,path=r/worktree/sp-old1\"}\n{\"Name\":\"other\",\"Labels\":\"\"}\n";
         let host = Listed(containers_of(inspect).unwrap(), volumes_of(ls).unwrap());
-        let seen = seen(&host, &Fixed, &docker(), at("/r"), vec![]).unwrap();
+        let seen = seen(&host, &Fixed, &docker(), at("r"), vec![]).unwrap();
         assert_eq!(
             seen.objects
                 .iter()
@@ -642,7 +642,7 @@ mod tests {
         assert_eq!(seen.backend.name, "docker");
         assert_eq!(seen.backend.endpoint.as_deref(), Some(DOCKER_ENDPOINT));
         assert_eq!(seen.unsupported, ["the container's create command"]);
-        let podman = super::seen(&host, &Fixed, &Backend::Podman, at("/r"), vec![]).unwrap();
+        let podman = super::seen(&host, &Fixed, &Backend::Podman, at("r"), vec![]).unwrap();
         assert!(podman.unsupported.is_empty());
         assert_eq!(podman.backend.endpoint, None);
     }
@@ -672,11 +672,11 @@ mod tests {
     fn the_harness_own_docker_container_stays_excluded_and_a_container_with_no_worktree_field_is_not_attributed(
     ) {
         let inspect = format!(
-            r#"[{{"Id":"abc","Name":"/hidden","Config":{{"Labels":{{}}}}}},{{"Id":"def","Name":"/{}x","Mounts":[{{"Source":"/r/worktree/sp-old1"}}]}}]"#,
+            r#"[{{"Id":"abc","Name":"/hidden","Config":{{"Labels":{{}}}}}},{{"Id":"def","Name":"/{}x","Mounts":[{{"Source":"r/worktree/sp-old1"}}]}}]"#,
             testenv::container::DEFAULT_NAME
         );
         let host = Listed(containers_of(&inspect).unwrap(), vec![]);
-        let seen = seen(&host, &Fixed, &docker(), at("/r"), vec![]).unwrap();
+        let seen = seen(&host, &Fixed, &docker(), at("r"), vec![]).unwrap();
         assert!(
             seen.objects.iter().all(|o| o.kind == Kind::Unit),
             "{:?}",
@@ -702,7 +702,7 @@ mod tests {
     #[test_id(tqpigl3)]
     #[test]
     fn a_daemon_that_does_not_answer_is_an_error_naming_the_backend_and_endpoint() {
-        let err = seen(&DaemonDown, &Fixed, &docker(), at("/r"), vec![]).unwrap_err();
+        let err = seen(&DaemonDown, &Fixed, &docker(), at("r"), vec![]).unwrap_err();
         assert!(
             err.contains("docker") && err.contains(DOCKER_ENDPOINT),
             "{err}"
