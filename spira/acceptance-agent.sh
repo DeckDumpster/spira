@@ -3,7 +3,7 @@
 # Set SPIRA_AGENT to this path. Replaces claude in dwarf.sh: drains stdin
 # (the dwarf prompt), commits acceptance-probe-<bead-id>.txt, finishes the bead with
 # `work submit` exactly as `work prime` tells a real model to, and
-# prints the minimal JSON result dwarf.sh expects.
+# prints its own saga, which the adapter passes through.
 #
 # IT RUNS IN THE MODEL'S RESTRICTED ENVIRONMENT AND MAY USE NOTHING A MODEL CANNOT. Under
 # lifecycle enforcement that environment has no bd, no SPIRA_DB and no release bin/ — PATH
@@ -16,11 +16,21 @@ set -uo pipefail
 
 cat >/dev/null  # drain the dwarf prompt from stdin
 
+told() { printf '{"told":"full","value":%s}' "$1"; }
+untold='{"told":"not"}'
+printf '{"at":%s000,"entry":"session_opened","version":1,"tool":"acceptance-agent","model":%s,"session":%s,"declares":{"asks_about":[],"refusal_carries_reason":false,"mid_session_messages":"none","resumes":false,"exit_codes":false}}\n' \
+    "$(date +%s)" "$untold" "$untold"
+turn_ended() {
+    printf '{"at":%s000,"entry":"turn_ended","outcome":"done","why":"finished","label":%s,"detail":%s,"spent":{"duration_ms":%s,"api_ms_total":%s,"model_turns":%s,"input_tokens":%s,"cache_read_tokens":%s,"output_tokens":%s,"thinking_tokens":%s,"cost_usd_total":%s}}\n' \
+        "$(date +%s)" "$(told '"success"')" "$untold" "$(told 100)" "$untold" "$(told 1)" \
+        "$untold" "$untold" "$untold" "$untold" "$(told 0)"
+}
+
 # A SWEEP SESSION HAS NO BEAD. Sweep personas call the agent with no
 # BEAD_ID; there is nothing to commit or close, so report a finished turn and succeed. Exiting
 # 1 here left the unit FAILED and every later deploy's pre-health check refused on it.
 if [ -z "${BEAD_ID:-}" ]; then
-    printf '{"type":"result","subtype":"success","is_error":false,"duration_ms":100,"num_turns":1,"total_cost_usd":0}\n'
+    turn_ended
     exit 0
 fi
 
@@ -38,4 +48,4 @@ if ! work submit; then
     exit 1
 fi
 
-printf '{"type":"result","subtype":"success","is_error":false,"duration_ms":100,"num_turns":1,"total_cost_usd":0}\n'
+turn_ended
