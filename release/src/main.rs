@@ -722,6 +722,7 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
                 adapter: &release::deploy::RealAdapter::default(),
                 unit_ensure: &activate::ensure_new_units,
                 channel_plugin: &activate::install_channel_plugin,
+                world: &release::sessions::run_world,
                 report: &|l| eprintln!("{l}"),
                 gc,
                 publisher: &|| spira_pub::Publisher::new("release"),

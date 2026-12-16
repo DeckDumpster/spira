@@ -9,6 +9,7 @@ use crate::downtime::Timings;
 use crate::fsutil;
 use crate::git::Git;
 use crate::machine::{self, Cause, Detail, Previous, Ready, ReleaseState};
+use crate::sessions;
 use crate::spira_env;
 use crate::systemctl::{Loaded, ReloadFailure, Settled, Systemctl, Watch};
 use crate::units;
@@ -228,6 +229,8 @@ pub struct Ctx<'a> {
     pub unit_ensure: &'a dyn Fn(&Config, &str) -> Result<(), String>,
     /// Gives the client the channel plugin the new release ships: [`install_channel_plugin`].
     pub channel_plugin: &'a dyn Fn(&Config, &str) -> Result<(), String>,
+    /// Runs a release's `world` with these arguments: [`crate::sessions::run_world`].
+    pub world: &'a dyn Fn(&Config, &Path, &[&str]) -> Result<(), String>,
     /// Collects the envs a switch supersedes; `None` collects nothing.
     pub gc: Option<spira_env::Collector<'a>>,
     /// The publisher `release/active` goes out on, built only once an activation stands.
@@ -2050,6 +2053,7 @@ fn switch_with_config(
         ));
     }
     let intent = intend(ctx, sha, &rel, txn)?;
+    let _sessions = sessions::finish_first(ctx, &rel)?;
     if let Some(t) = txn {
         t.apply_pre()?;
     }

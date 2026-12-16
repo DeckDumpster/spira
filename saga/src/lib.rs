@@ -240,6 +240,13 @@ mod tests {
     use super::*;
     use spira_test_id::test_id;
 
+    #[test_id(tys0gs7)]
+    #[test]
+    fn the_version_a_release_ships_is_the_one_its_readers_read() {
+        let shipped = include_str!("../../spira/saga-version");
+        assert_eq!(shipped.trim(), VERSION.to_string());
+    }
+
     fn opened(version: u32) -> Entry {
         Entry::new(
             1,

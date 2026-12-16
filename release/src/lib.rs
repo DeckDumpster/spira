@@ -30,6 +30,7 @@ pub mod prune;
 pub mod repo;
 pub mod round_recert;
 pub mod session_hook;
+pub mod sessions;
 pub mod smoke;
 pub mod spira_env;
 pub mod symbols;

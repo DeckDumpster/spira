@@ -338,13 +338,7 @@ fn the_executor_builds_and_passes_its_tests_alone_with_only_the_package_files() 
 fn the_same_executor_source_builds_against_two_compatible_sdk_packages_changing_only_the_pins() {
     let (dir, tree) = workspace();
     let first = make(&tree, &dir.mkdir("one"), "c0ffee");
-    let manifest = tree.join(SDK).join("Cargo.toml");
-    let bumped = std::fs::read_to_string(&manifest).unwrap().replacen(
-        "version = \"0.1.0\"",
-        "version = \"0.1.1\"",
-        1,
-    );
-    std::fs::write(&manifest, bumped).unwrap();
+    let (was, now) = bump_sdk(&tree);
     let second = make(&tree, &dir.mkdir("two"), "c0ffef");
     let (pins_one, pins_two) = (
         ok(&script(&["pins", "--dir", s(&first)])),
@@ -357,8 +351,12 @@ fn the_same_executor_source_builds_against_two_compatible_sdk_packages_changing_
         .collect();
     assert_eq!(changed.len(), 1, "{changed:?}");
     assert!(
-        changed[0].0.starts_with("spira-provider-sdk 0.1.0 ")
-            && changed[0].1.starts_with("spira-provider-sdk 0.1.1 ")
+        changed[0]
+            .0
+            .starts_with(&format!("spira-provider-sdk {was} "))
+            && changed[0]
+                .1
+                .starts_with(&format!("spira-provider-sdk {now} "))
     );
     let target = dir.mkdir("target");
     for (n, files) in [&first, &second].into_iter().enumerate() {
@@ -369,6 +367,26 @@ fn the_same_executor_source_builds_against_two_compatible_sdk_packages_changing_
         ));
         assert!(out.contains("test result: ok"), "{out}");
     }
+}
+
+/// Moves the SDK in `tree` to its next patch version: the version it had, and the one it has.
+fn bump_sdk(tree: &Path) -> (String, String) {
+    let manifest = tree.join(SDK).join("Cargo.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    let was = text
+        .lines()
+        .find_map(|l| l.strip_prefix("version = \"")?.strip_suffix('"'))
+        .expect("the SDK states its version")
+        .to_string();
+    let (series, patch) = was.rsplit_once('.').unwrap();
+    let now = format!("{series}.{}", patch.parse::<u32>().unwrap() + 1);
+    let bumped = text.replacen(
+        &format!("version = \"{was}\""),
+        &format!("version = \"{now}\""),
+        1,
+    );
+    std::fs::write(manifest, bumped).unwrap();
+    (was, now)
 }
 
 /// A scratch git repository with `files` (path, body), tagged `tag` once committed.
@@ -518,18 +536,12 @@ fn the_gate_is_red_for_changed_sdk_source_under_a_version_a_release_carries_and_
     change_sdk(&tree);
     commit_all(&tree, "change the SDK");
     let why = refused(&script(&["gate", s(&tree)]));
+    let (was, _) = bump_sdk(&tree);
     assert!(
-        why.contains(SDK) && why.contains("0.1.0") && why.contains("spira-0.1.49"),
+        why.contains(SDK) && why.contains(&was) && why.contains("spira-0.1.49"),
         "{why}"
     );
 
-    let manifest = tree.join(SDK).join("Cargo.toml");
-    let bumped = std::fs::read_to_string(&manifest).unwrap().replacen(
-        "version = \"0.1.0\"",
-        "version = \"0.1.1\"",
-        1,
-    );
-    std::fs::write(manifest, bumped).unwrap();
     ok(&script(&["gate", s(&tree)]));
 }
 
