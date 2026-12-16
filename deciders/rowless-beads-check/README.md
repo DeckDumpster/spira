@@ -11,8 +11,12 @@ clock skew) and at those the last sweep found missing.
 `source-disk` makes the store calls (`rowless.read`): it reads the planning watermark, lists the
 open beads the plan names unless the watermark has not moved since the last sweep, adds the
 carried ones and asks `list --ids` which of them have a row. A store that did not answer keeps the
-last sweep. It reads `SPIRA_ROWLESS_FULL_SWEEP_SECS` (3600) from its environment and passes it back
-in the reading; the interval reaches the next plan through the carry.
+last sweep. It reads `SPIRA_ROWLESS_SUSTAIN_SECS` (300) and
+`SPIRA_ROWLESS_FULL_SWEEP_SECS` (3600) from its environment and passes them back in the reading;
+the full-sweep interval reaches the next plan through the carry.
+
+A bead found missing is swept again once, the sustain window after it was first seen, so a row
+written meanwhile leaves the pushed count with no further event.
 
 Keys: `SPIRA_CONDITIONS_MAX_FILE`.
 

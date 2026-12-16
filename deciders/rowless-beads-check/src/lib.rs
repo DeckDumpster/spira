@@ -3,7 +3,7 @@
 //! full sweep of every live bead runs once per full-sweep interval. The check raises nothing:
 //! `spira-rowless-items` reads the count each sweep's read pushes.
 
-use decider::{Ask, Decider, Decision, Input, Values};
+use decider::{Ask, Decider, Decision, Event, Input, Outcome, Values};
 use serde::{Deserialize, Serialize};
 
 use crate::host_checks_wire::{turn, Carry, Probe, Reading};
@@ -32,6 +32,7 @@ pub struct Plan {
 /// The configuration the source reads from its environment.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Limits {
+    pub sustain_secs: i64,
     pub full_secs: i64,
 }
 
@@ -116,6 +117,32 @@ pub fn swept_to(seen: Seen, own: &Own) -> Own {
     }
 }
 
+/// The sustain window of a sweep the store answered.
+fn swept_with(event: &Event) -> Option<i64> {
+    let Event::Answered {
+        asked,
+        outcome: Outcome::Succeeded(body),
+    } = event
+    else {
+        return None;
+    };
+    let seen: Seen = serde_json::from_str(body).ok().filter(|_| asked.name == READ)?;
+    seen.missing.is_ok().then_some(seen.limits.sustain_secs)
+}
+
+/// When to sweep again with no event: once, when a missing bead has stood the sustain window. A
+/// row written meanwhile then leaves the pushed count.
+fn look_again(carry: &mut Carry<Own>, sustain_secs: i64, now_ms: u64) -> Option<u64> {
+    let now_s = (now_ms / 1000) as i64;
+    if carry.own.sweep.as_ref().is_none_or(|s| s.missing.is_empty()) {
+        carry.standing.pending.remove(NAME);
+        return None;
+    }
+    let since = *carry.standing.pending.entry(NAME.into()).or_insert(now_s);
+    let at = since.saturating_add(sustain_secs);
+    (at > now_s).then(|| at as u64 * 1000)
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Decide;
 
@@ -178,17 +205,26 @@ impl Decider for Decide {
     }
 
     fn decide(&self, input: &Input<'_, Carry<Own>, Config>) -> Decision<Carry<Own>> {
-        turn::<Decide>(input)
+        let mut d = turn::<Decide>(input);
+        if let Some(sustain_secs) = swept_with(input.event) {
+            d.next_wake_ms = look_again(&mut d.carry, sustain_secs, input.now_ms);
+        }
+        d
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use decider::{Asked, Effect, Event, Outcome};
+    use decider::{Asked, Effect};
+
+    const SUSTAIN: i64 = 300;
 
     fn limits() -> Limits {
-        Limits { full_secs: 3600 }
+        Limits {
+            sustain_secs: SUSTAIN,
+            full_secs: 3600,
+        }
     }
 
     fn answered(name: &str, input: &str, outcome: Outcome) -> Event {
@@ -226,6 +262,43 @@ mod tests {
             carried,
             config: &Config { max_file: 3 },
         })
+    }
+
+    #[test_id(t93rqrw)]
+    #[test]
+    fn a_missing_bead_is_swept_again_once_when_it_has_stood_the_sustain_window() {
+        let t0 = 1_000_000;
+        let first = turn_at(
+            &swept(&Carry::default(), t0, &["sp-a"]),
+            t0,
+            &Carry::default(),
+        );
+        let due = t0 + SUSTAIN;
+        assert_eq!(first.next_wake_ms, Some(due as u64 * 1000));
+        let early = turn_at(
+            &swept(&first.carry, t0 + 100, &["sp-a"]),
+            t0 + 100,
+            &first.carry,
+        );
+        assert_eq!(early.next_wake_ms, first.next_wake_ms);
+        let woke = turn_at(&Event::Woke, due, &early.carry);
+        let [Effect::Probe(p)] = &woke.effects[..] else {
+            panic!("{:?}", woke.effects)
+        };
+        assert_eq!(p.name, READ);
+        let at = turn_at(&swept(&early.carry, due, &["sp-a"]), due, &early.carry);
+        assert_eq!(at.next_wake_ms, None);
+        let filled = turn_at(&swept(&at.carry, due + 1, &[]), due + 1, &at.carry);
+        let again = turn_at(
+            &swept(&filled.carry, due + 2, &["sp-b"]),
+            due + 2,
+            &filled.carry,
+        );
+        assert_eq!(
+            again.next_wake_ms,
+            Some((due + 2 + SUSTAIN) as u64 * 1000),
+            "a later missing bead starts its own window"
+        );
     }
 
     #[test_id(taqk28t)]

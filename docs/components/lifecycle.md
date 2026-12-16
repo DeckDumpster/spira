@@ -175,7 +175,7 @@ row's are refused as `LateBoundary`.
 | [Dwarves and work](dwarves-and-work.md) | The `work` client binds the bead id and the persona; `dwarf` makes and renews claims | The `work` verbs and their persona table; `claimable`; `renew`, `phase`, `disposition`, `takeover` |
 | [Gates and tests](gates-and-tests.md) | The gate runs `lifecycle-guard --gate .` and reports verdicts | `certify`; the guard's refusal message |
 | [Rounds and landing](rounds-and-landing.md) | `queue` sends every batch event; `landing-pass` and `hel` supply git proof of landings | `cut`, `stage`, `promote`, `land`, `eject-member`, `abandon-batch`, `requeue-orphans`, `rc`, the mending verbs, `close-on-land` |
-| [Detection and repair](detection-and-repair.md) | Watchers read the slow-query log and the conditions; the reconciler runs the guard as a fence | `condition`, `incidents`, `stats`, the `ops-*` read models, the reconcile verbs |
+| [Detection and repair](detection-and-repair.md) | Alert rules read the store metrics and watchers the conditions; the reconciler runs the guard as a fence | `condition`, `incidents`, `stats`, the `ops-*` read models, the reconcile verbs |
 | [Messaging and law](messaging-and-law.md) | The broker for retained topics; `mail` carries an ask to the operator and closes it | Topics `bead/<id>/state`, `bead/<id>/sessions`, `incident/<ref>`, `ask/<id>`; the ask records |
 | [Cockpit](cockpit.md) | Nothing | `ops-view`, `ops-bead`, `ops-graph`, `ops-transitions`, `ops-refusals`; `reply` and `close-ask` |
 | [Intake](intake.md) | Close reasons that name an outcome for externally filed beads | `gh-closeout`, and `lifecycle::provenance::trace` to follow a request through supersedes |

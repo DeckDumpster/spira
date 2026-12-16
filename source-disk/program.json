@@ -42,7 +42,7 @@
     "oom.read": "{\"units\":null,\"hold_secs\":21600}",
     "pressure.read": "{\"tmp_path\":\"\",\"tmp_floor_mib\":0,\"tmp\":null}",
     "cold-overlap.read": "{\"io\":null,\"held\":null}",
-    "rowless.read": "{\"asked\":{\"at\":0,\"created_after\":null,\"carried\":[],\"watermark\":null},\"watermark\":null,\"unmoved\":false,\"missing\":{\"Ok\":[]},\"limits\":{\"full_secs\":3600}}",
+    "rowless.read": "{\"asked\":{\"at\":0,\"created_after\":null,\"carried\":[],\"watermark\":null},\"watermark\":null,\"unmoved\":false,\"missing\":{\"Ok\":[]},\"limits\":{\"sustain_secs\":300,\"full_secs\":3600}}",
     "content-drift.read": "{\"read\":{\"Ok\":{\"through\":0,\"drifted\":[]}},\"slack\":10,\"sustain_secs\":1800}",
     "liveness.read": "{\"holder_alive\":{},\"session_gone\":{},\"repo_resolves\":{}}"
   }

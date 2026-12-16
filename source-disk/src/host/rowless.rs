@@ -144,6 +144,9 @@ fn read_with(env: &Env, input: &str, store: &dyn Store) -> Result<String, String
             unmoved,
             missing,
             limits: Limits {
+                sustain_secs: (env.getenv)("SPIRA_ROWLESS_SUSTAIN_SECS")
+                    .and_then(|v| v.trim().parse::<i64>().ok())
+                    .unwrap_or(300),
                 full_secs: (env.getenv)("SPIRA_ROWLESS_FULL_SWEEP_SECS")
                     .and_then(|v| v.trim().parse::<i64>().ok())
                     .unwrap_or(3600)

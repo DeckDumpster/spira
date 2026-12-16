@@ -21,8 +21,7 @@ The detectors, by the name the sentinel runs them under (`<name>-check`):
 | `release-skew` | Running programs from a release other than the active one | Raises it. |
 | `deploy-fault` | A recorded activation fault | Reads the checkout of the repository the marker's directory names from the repo map, never from `$SPIRA_REPO`. Clears a fault the release in force already contains. When it cannot tell (no row, git or `release status` cannot answer), retries nothing. Otherwise retries the build or activation at most once per interval, never repeating a failed one until the release binary or the configuration changes. |
 | `sccache-wedge` | A build cache server that accepts connections and answers nothing | Stops the server and raises it. |
-| `conditions` | Nine standing host conditions (below) | Raises one alarm per standing condition that no open bead holds; when the condition ends, clears the alarm and closes any open bead on its reference. |
-| `slow-query` | New rows in the store's slow-query log | Raises it. A request that spent most of its time waiting for its work to begin is a pre-work stall (`REQUEST-STALLED`, or named so among the cuts), never query-attributable. |
+| `conditions` | Seven standing host conditions (below) | Raises one alarm per standing condition that no open bead holds; when the condition ends, clears the alarm and closes any open bead on its reference. |
 | `drift` | Installed files that differ from the active release | Raises it. |
 | `session-leftover` | A container or volume of the selected backend (podman or rootless Docker) or a user unit that names the worktree or bead of a session that has ended and whose bead has no live holder | Raises one alarm per object, `incident:session-leftover-<kind>-<object>`, naming the kind, the object, the bead and the session uuid; clears it when the object is gone or the bead has a holder again. Removes and stops nothing. |
 
@@ -60,7 +59,7 @@ Library modules beyond the detectors: `sweep` (`collect`, `escalate`, `cfg`), `i
 Other detector keys: `SPIRA_PR_STALL_MINS` (`pr-stall`); `SPIRA_CZAR_LABEL` and
 `SPIRA_CZAR_OUTCOME_LOOKBACK_HOURS` (`czar-outcome`); `SPIRA_RELEASE_SKEW_MAX_SECS` and
 `SPIRA_RELEASE_SKEW_DWARF_MAX_SECS` (`release-skew`); `SPIRA_DEPLOY_FAULT_RETRY_SECS` (`deploy-fault`);
-`SPIRA_SCCACHE_WEDGE_MINS` (`sccache-wedge`); `SPIRA_SLOW_QUERY_MS` and `SPIRA_SLOW_QUERY_LOG` (`slow-query`); `SPIRA_CONDITIONS_MAX_FILE` (the number
+`SPIRA_SCCACHE_WEDGE_MINS` (`sccache-wedge`); `SPIRA_CONDITIONS_MAX_FILE` (the number
 of conditions raised per pass). The sweep's own limits include `SPIRA_DRAIN_WARN_MINS`,
 `SPIRA_FAILED_UNITS_WARN_MINS`,
 `SPIRA_IDLE_WHILE_READY_N`, `SPIRA_DISK_WARN_PCT` and `SPIRA_MEM_WARN_MB`.
