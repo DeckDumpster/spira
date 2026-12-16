@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 pub mod depends;
 pub mod issue;
 pub mod notes;
+pub mod owed;
 pub mod review;
 pub mod shape;
 pub mod source_check;
@@ -353,6 +354,8 @@ pub enum DraftMark {
     Verdict,
     /// The item a review or an amendment waits to be applied to, until the source check allows it.
     Held,
+    /// The record that the steps a draft owes before filing are done.
+    Owed,
 }
 
 /// The request-metadata key that records `mark` for the draft titled `title`.
@@ -365,6 +368,7 @@ pub fn draft_key(kind: DraftMark, title: &str) -> String {
         DraftMark::Declined => "skuld_declined",
         DraftMark::Verdict => "steward_verdict",
         DraftMark::Held => "skuld_held",
+        DraftMark::Owed => "skuld_owed",
     };
     format!("{prefix}.{h}")
 }

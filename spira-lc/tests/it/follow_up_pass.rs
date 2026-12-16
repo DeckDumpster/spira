@@ -390,3 +390,80 @@ fn text_written_onto_an_item_is_still_refused_by_the_identity_terms_and_statute_
         }
     }
 }
+
+#[test_id(t1tt4y8)]
+#[test]
+fn done_refuses_a_step_for_the_concierge_that_nothing_would_hold_the_draft_for() {
+    let store = FilingStore::serving("follow-up-owed-refusal", CONFIG);
+    let request = create(&store, "Plan the work", "repo:demo,skuld");
+    store.ok(&["create-bead", &request, "--repo", "demo", "--ready"]);
+    let done = |draft: &str| {
+        store.ok(&["work", &request, "note", draft, "--writer", "session"]);
+        let out = store
+            .command(&testkit::bin_exe("spira-lc"))
+            .args([
+                "work",
+                &request,
+                "done",
+                "--delivers",
+                "the drafts",
+                "--actor",
+                "skuld",
+            ])
+            .output()
+            .expect("spira-lc runs");
+        (
+            out.status.success(),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ),
+        )
+    };
+    let runbook = format!("{DRAFT}\n\n## Runbook (Concierge)\nwrite it first");
+    for refused in [
+        runbook.clone(),
+        format!("{DRAFT}\nBefore filing: write the runbook"),
+    ] {
+        let (ok, said) = done(&refused);
+        assert!(
+            !ok && said.contains("\"One\"")
+                && said.contains("Before filing: <what is owed>; by <who>"),
+            "{refused}: {said}"
+        );
+    }
+    let (ok, said) = done(&format!(
+        "{runbook}\nBefore filing: write the runbook; by the Concierge"
+    ));
+    assert!(ok, "{said}");
+
+    let control = create(&store, "Plan more", "repo:demo,skuld");
+    store.ok(&["create-bead", &control, "--repo", "demo", "--ready"]);
+    store.ok(&[
+        "work",
+        &control,
+        "note",
+        "### Draft: Two\n\n## Control run (Concierge)\nmeasure it",
+        "--writer",
+        "session",
+    ]);
+    let out = store
+        .command(&testkit::bin_exe("spira-lc"))
+        .args([
+            "work",
+            &control,
+            "done",
+            "--delivers",
+            "the drafts",
+            "--actor",
+            "skuld",
+        ])
+        .output()
+        .expect("spira-lc runs");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

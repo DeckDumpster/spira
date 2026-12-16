@@ -77,3 +77,13 @@ Where `source-check` is rostered, a review that would replace a follow-up's body
 are not applied at `work done`: the request records each under `skuld_held.*` and the follow-up is
 held. The line names what is held until a `match` over it, or the operator's `steward overrule`,
 applies it (`spira-lc skuld-apply <request>` applies what the check already allows).
+
+A draft, replacement or review may name a step owed before filing: `Before filing: <what is owed>;
+by <who>`, above any `Open:` line. While no record on the request says those lines are done
+(`bead.sh owed-done`, kept under `skuld_owed.*`), nothing files or applies the text: not this look,
+a hand filing, `work done` or `skuld-apply`, whatever a match, an overrule, an express mark or an
+absent source check would allow. A follow-up under such a review is held. The line names each held
+draft, each step and who owes it, what waits behind it and the command that records it; the other
+drafts are filed as usual. The record holds while the draft is resent with the same lines. Once it
+is written, the look files or applies what the check allows, a held review through
+`work skuld-held`.

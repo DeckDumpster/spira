@@ -28,6 +28,7 @@ const VERBS: &[(&str, Verb)] = &[
     ("external-ref", |_, rest| cmd_external_ref(rest)),
     ("drop", |_, rest| cmd_drop(rest)),
     ("decline-draft", |_, rest| cmd_decline_draft(rest)),
+    ("owed-done", |_, rest| cmd_owed_done(rest)),
     ("withdraw-decline", |_, rest| cmd_withdraw_decline(rest)),
     ("backfill-drafted-by", |_, rest| {
         cmd_backfill_drafted_by(rest)
@@ -88,7 +89,7 @@ fn main() {
         Some(run) => run(&home, &rest),
         None => {
             eprintln!(
-                "usage: bead.sh file \"<title>\" --for <persona> --repo <name> [--priority N] [--body-file F] [--express] [--anew] [--submitted --tip <sha>] [--contract-fix] [--depends-on <id>]... [--drafted-by <request>] [--issue github:<owner>/<repo>#<n> | --no-issue] [--redraft-of <request> [--automatic-redraft]] [--json]\n       --anew files a new item though an earlier one holds the title; without it that item answers a retry or refuses the filing\n       a --for skuld filing states its issue: --issue, --redraft-of naming a request that resolves to one, or --no-issue\n       a builder body that deletes a detector, alarm, alert or sender carries a line for each: Retires: <name>; replaced by <item id> (the item waits on it until it has landed), or Retires: none\n       bead.sh file \"<title>\" --kind <kind> [--repo <name>] [--part N (proposal)] [--priority N] [--body-file F] [--express] [--submitted --tip <sha>] [--json]\n       --submitted --tip <sha> files the item SUBMITTED at <sha> and creates refs/heads/spira/<id> there in the repo checkout\n       bead.sh pilgrimage <design-file> --repo <name> --after <build-id>... [--priority N]\n       bead.sh amend <id> [--note \"<text>\"] [--priority N] [--body-file F --replace | --append-body F] [--express]\n       bead.sh amend <id> --replace --drafted-by <request> [--body-file F]   (applies the request's `### Replace <id>:` note while the item is READY or REWORK; exit 2 refused)\n       bead.sh amend <id> --live --note \"<text>\" | --append-body F [--ack-within <dur>]\n       bead.sh amend <id> --ack <amend-id> --accept | --decline \"<why>\"\n       bead.sh amend --enforce <amend-id>\n       bead.sh label add|remove <id> <label>\n       bead.sh external-ref <id> --set github:<owner>/<repo>#<n> --why \"<why>\"\n       bead.sh external-ref <id> --clear --why \"<why>\"   (exit 0 changed or nothing to change, 2 refused)\n       bead.sh drop <id> --reason <text>\n       bead.sh decline-draft --request <id> --title \"<draft title>\" --reason \"<why>\"   (exit 0 recorded, 2 refused)\n       bead.sh withdraw-decline --request <id> --title \"<draft title>\" --reason \"<why>\"   (exit 0 recorded, 2 refused)\n       bead.sh dep add <id> <depends-on-id> [--type <type>]\n       bead.sh dep remove <id> <depends-on-id>\n       bead.sh lint [--all|<id>...]\n       bead.sh contract\n       bead event <kind> <target|-> <title> [detail]"
+                "usage: bead.sh file \"<title>\" --for <persona> --repo <name> [--priority N] [--body-file F] [--express] [--anew] [--submitted --tip <sha>] [--contract-fix] [--depends-on <id>]... [--drafted-by <request>] [--issue github:<owner>/<repo>#<n> | --no-issue] [--redraft-of <request> [--automatic-redraft]] [--json]\n       --anew files a new item though an earlier one holds the title; without it that item answers a retry or refuses the filing\n       a --for skuld filing states its issue: --issue, --redraft-of naming a request that resolves to one, or --no-issue\n       a builder body that deletes a detector, alarm, alert or sender carries a line for each: Retires: <name>; replaced by <item id> (the item waits on it until it has landed), or Retires: none\n       bead.sh file \"<title>\" --kind <kind> [--repo <name>] [--part N (proposal)] [--priority N] [--body-file F] [--express] [--submitted --tip <sha>] [--json]\n       --submitted --tip <sha> files the item SUBMITTED at <sha> and creates refs/heads/spira/<id> there in the repo checkout\n       bead.sh pilgrimage <design-file> --repo <name> --after <build-id>... [--priority N]\n       bead.sh amend <id> [--note \"<text>\"] [--priority N] [--body-file F --replace | --append-body F] [--express]\n       bead.sh amend <id> --replace --drafted-by <request> [--body-file F]   (applies the request's `### Replace <id>:` note while the item is READY or REWORK; exit 2 refused)\n       bead.sh amend <id> --live --note \"<text>\" | --append-body F [--ack-within <dur>]\n       bead.sh amend <id> --ack <amend-id> --accept | --decline \"<why>\"\n       bead.sh amend --enforce <amend-id>\n       bead.sh label add|remove <id> <label>\n       bead.sh external-ref <id> --set github:<owner>/<repo>#<n> --why \"<why>\"\n       bead.sh external-ref <id> --clear --why \"<why>\"   (exit 0 changed or nothing to change, 2 refused)\n       bead.sh drop <id> --reason <text>\n       bead.sh decline-draft --request <id> --title \"<draft title>\" --reason \"<why>\"   (exit 0 recorded, 2 refused)\n       bead.sh owed-done --request <id> --title \"<draft title>\" --did \"<what was done>\"   (exit 0 recorded, 2 refused)\n       bead.sh withdraw-decline --request <id> --title \"<draft title>\" --reason \"<why>\"   (exit 0 recorded, 2 refused)\n       bead.sh dep add <id> <depends-on-id> [--type <type>]\n       bead.sh dep remove <id> <depends-on-id>\n       bead.sh lint [--all|<id>...]\n       bead.sh contract\n       bead event <kind> <target|-> <title> [detail]"
             );
             2
         }
@@ -1037,6 +1038,18 @@ fn skuld_gate(
     };
     if let Some(why) = bead::declined_reason(&row.metadata, title) {
         return refuse(format!("{id} records draft \"{title}\" declined: {why}; to do that work, file a new Skuld request (bead.sh file \"<title>\" --for skuld --repo <r> --redraft-of {id} --body-file <the redraft>) and file that request's own draft; if the decline was a mistake, withdraw it: bead.sh withdraw-decline --request {id} --title \"{title}\" --reason \"<why>\""));
+    }
+    let owed = drafts::owed::owed(&session, &row.metadata, title);
+    if !owed.is_empty() {
+        let steps: Vec<String> = owed
+            .iter()
+            .map(|s| format!("{}, by {}", s.what, s.who))
+            .collect();
+        return refuse(format!(
+            "draft \"{title}\" on {id} is held before filing: {}; once it is done, record it: {}",
+            steps.join("; "),
+            drafts::owed::done_command(id, title)
+        ));
     }
     let taken;
     let body = match body {
@@ -3766,9 +3779,15 @@ struct DraftAsk {
     session: bead::Session,
 }
 
-/// Parses `--request --title --reason` and reads the request; `Err` is the exit code to return.
-fn draft_ask(verb: &str, why_reason: &str, args: &[String]) -> Result<DraftAsk, i32> {
-    let usage = format!("usage: bead.sh {verb} --request <id> --title \"<draft title>\" --reason \"<why>\"   (exit 0 recorded, 2 refused)");
+/// Parses `--request --title` and the verb's `value` flag, and reads the request; `Err` is the
+/// exit code to return. The value comes back as `reason`.
+fn draft_ask(
+    verb: &str,
+    (value, holds): (&str, &str),
+    why_value: &str,
+    args: &[String],
+) -> Result<DraftAsk, i32> {
+    let usage = format!("usage: bead.sh {verb} --request <id> --title \"<draft title>\" {value} \"{holds}\"   (exit 0 recorded, 2 refused)");
     let refuse = |why: String| {
         complain(&format!("bead: {verb}: {why}"));
         Err(2)
@@ -3783,14 +3802,14 @@ fn draft_ask(verb: &str, why_reason: &str, args: &[String]) -> Result<DraftAsk, 
             }
             "--request" => request = it.next().cloned(),
             "--title" => title = it.next().cloned(),
-            "--reason" => reason = it.next().cloned(),
+            x if x == value => reason = it.next().cloned(),
             x if !x.starts_with('-') => {
                 let flag = if request.is_none() {
                     "--request"
                 } else if title.is_none() {
                     "--title"
                 } else {
-                    "--reason"
+                    value
                 };
                 return refuse(format!("bare word {x:?}; name it with {flag}\n{usage}"));
             }
@@ -3805,7 +3824,7 @@ fn draft_ask(verb: &str, why_reason: &str, args: &[String]) -> Result<DraftAsk, 
         .filter(|r| !r.is_empty())
     else {
         return refuse(format!(
-            "--reason is required and may not be blank: {why_reason}\n{usage}"
+            "{value} is required and may not be blank: {why_value}\n{usage}"
         ));
     };
     let Some(row) = shown_row(&request) else {
@@ -3816,19 +3835,6 @@ fn draft_ask(verb: &str, why_reason: &str, args: &[String]) -> Result<DraftAsk, 
         Ok(s) => s,
         Err(e) => return refuse(e.why(&request)),
     };
-    let drafted = bead::draft_dispositions(&session, &row.metadata);
-    let marked = drafts::held_marked(&session, &row.metadata);
-    let counted = drafted
-        .iter()
-        .map(|(t, _)| t)
-        .chain(marked.iter().map(|(t, _)| t));
-    if !counted.into_iter().any(|t| t == &title) {
-        return refuse(format!(
-            "{request}: \"{title}\" cannot be declined: {}; what can be declined: {}",
-            why_uncounted(&session, &title),
-            declinable_titles(&drafted, &marked)
-        ));
-    }
     Ok(DraftAsk {
         request,
         title,
@@ -3836,6 +3842,33 @@ fn draft_ask(verb: &str, why_reason: &str, args: &[String]) -> Result<DraftAsk, 
         row,
         session,
     })
+}
+
+/// [`draft_ask`] for a title that can be declined.
+fn decline_ask(verb: &str, why_value: &str, args: &[String]) -> Result<DraftAsk, i32> {
+    let ask = draft_ask(verb, ("--reason", "<why>"), why_value, args)?;
+    let DraftAsk {
+        request,
+        title,
+        row,
+        session,
+        ..
+    } = &ask;
+    let drafted = bead::draft_dispositions(session, &row.metadata);
+    let marked = drafts::held_marked(session, &row.metadata);
+    let mut counted = drafted
+        .iter()
+        .map(|(t, _)| t)
+        .chain(marked.iter().map(|(t, _)| t));
+    if !counted.any(|t| t == title) {
+        complain(&format!(
+            "bead: {verb}: {request}: \"{title}\" cannot be declined: {}; what can be declined: {}",
+            why_uncounted(session, title),
+            declinable_titles(&drafted, &marked)
+        ));
+        return Err(2);
+    }
+    Ok(ask)
 }
 
 /// Why neither the drafts nor the held reviews of a request count `title`.
@@ -3899,6 +3932,65 @@ fn record_decline(verb: &str, request: &str, title: &str, value: &str) -> Result
     })
 }
 
+/// Records that the steps draft `--title` on `--request` owes before filing are done.
+fn cmd_owed_done(args: &[String]) -> i32 {
+    let DraftAsk {
+        request,
+        title,
+        reason: did,
+        session,
+        ..
+    } = match draft_ask(
+        "owed-done",
+        ("--did", "<what was done>"),
+        "say what was done",
+        args,
+    ) {
+        Ok(a) => a,
+        Err(rc) => return rc,
+    };
+    // One line, so nothing in it reads as a heading of the request's notes.
+    let did = did.split_whitespace().collect::<Vec<_>>().join(" ");
+    let title = title.as_str();
+    let refuse = |why: String| {
+        complain(&format!("bead: owed-done: {why}"));
+        2
+    };
+    if bead::proposed_body(&session, title).is_none() {
+        return refuse(format!(
+            "{request} holds no draft or replacement titled \"{title}\"; {}",
+            bead::draft_titles_held(&session)
+        ));
+    }
+    let lines = drafts::owed::current(&session, title);
+    if lines.is_empty() {
+        return refuse(format!(
+            "draft \"{title}\" on {request} has no `{}` line, so it owes nothing",
+            drafts::owed::PREFIX
+        ));
+    }
+    let by = amender();
+    let key = bead::draft_key(bead::DraftMark::Owed, title);
+    let record = drafts::owed::record(&lines, &by, &did);
+    if let Err(why) = set_metadata(&request, &key, &record) {
+        complain(&format!(
+            "bead: owed-done: not recorded on {request}: {why}"
+        ));
+        return 1;
+    }
+    let steps = lines.join("; ");
+    let rc = put_note(
+        &request,
+        &format!("Owed step done: \"{title}\" by {by} — {did} ({steps})"),
+    );
+    if rc != 0 {
+        complain(&format!(
+            "bead: owed-done: recorded on {request}, but its note was not written"
+        ));
+    }
+    rc
+}
+
 /// Records that Skuld's draft `--title` on `--request` is declined, with the reason.
 fn cmd_decline_draft(args: &[String]) -> i32 {
     let DraftAsk {
@@ -3907,7 +3999,7 @@ fn cmd_decline_draft(args: &[String]) -> i32 {
         reason,
         row,
         session,
-    } = match draft_ask("decline-draft", "say why the draft is not filed", args) {
+    } = match decline_ask("decline-draft", "say why the draft is not filed", args) {
         Ok(ask) => ask,
         Err(rc) => return rc,
     };
@@ -4039,7 +4131,7 @@ fn cmd_withdraw_decline(args: &[String]) -> i32 {
         reason,
         row,
         ..
-    } = match draft_ask("withdraw-decline", "say why the decline is withdrawn", args) {
+    } = match decline_ask("withdraw-decline", "say why the decline is withdrawn", args) {
         Ok(ask) => ask,
         Err(rc) => return rc,
     };
@@ -9001,6 +9093,92 @@ mod tests {
         let (rc, d) = file_titled_from(declined_a(""), "A", &["--drafted-by", "sp-req"]);
         assert_eq!(rc, 0, "{}", said());
         assert!(created(&d));
+    }
+
+    const OWING: &str =
+        "### Draft: T\n\n## Build\nthe thing\nBefore filing: write sop-x; by the Concierge";
+
+    fn owing_recorded(line: &str) -> &'static str {
+        with_metadata(
+            request_noting(OWING, None),
+            &bead::draft_key(bead::DraftMark::Owed, "T"),
+            &drafts::owed::record(&[line.to_string()], "concierge", "wrote it"),
+        )
+    }
+
+    #[test_id(ti4srsq)]
+    #[test]
+    fn a_draft_that_owes_a_step_is_refused_with_its_command_until_it_is_recorded() {
+        for roster in ["builder skuld source-check", "builder skuld"] {
+            TEST_RUNES.with(|r| r.set(roster));
+            TEST_SAID.with(|s| s.borrow_mut().clear());
+            let (rc, d) = file_titled_from(request_noting(OWING, None), "T", &[]);
+            assert_eq!(rc, 2, "{roster}: {}", said());
+            assert!(writes(&d).is_empty(), "{roster}: {:?}", sent(&d));
+            for part in [
+                "write sop-x, by the Concierge",
+                "bead.sh owed-done --request sp-req --title \"T\"",
+            ] {
+                assert!(said().contains(part), "{roster}: no {part} in {}", said());
+            }
+            drop(d);
+            let (rc, d) = file_titled_from(
+                owing_recorded("Before filing: write sop-x; by the Concierge"),
+                "T",
+                &[],
+            );
+            assert_eq!(rc, 0, "{roster}: {}", said());
+            assert!(created(&d));
+        }
+    }
+
+    #[test_id(tv167bd)]
+    #[test]
+    fn a_draft_resent_with_other_steps_is_held_again() {
+        let (rc, d) = file_titled_from(
+            owing_recorded("Before filing: write sop-y; by the Concierge"),
+            "T",
+            &[],
+        );
+        assert_eq!(rc, 2, "{}", said());
+        assert!(writes(&d).is_empty(), "{:?}", sent(&d));
+    }
+
+    fn owed_done(row: &'static str, title: &str, did: &str) -> (i32, Arc<Door>) {
+        let d = install(vec![("content show sp-req", 0, row)]);
+        let args = ["--request", "sp-req", "--title", title, "--did", did];
+        (cmd_owed_done(&argv(&args)), d)
+    }
+
+    #[test_id(tuouwjz)]
+    #[test]
+    fn owed_done_records_who_did_what_and_notes_it() {
+        let (rc, d) = owed_done(request_noting(OWING, None), "T", "wrote\n### Draft: T");
+        assert_eq!(rc, 0, "{}", said());
+        let key = bead::draft_key(bead::DraftMark::Owed, "T");
+        let sent = sent(&d);
+        assert!(
+            sent.iter().any(|a| a
+                .iter()
+                .any(|x| x.starts_with(&format!("{key}=")) && x.contains("wrote ### Draft: T"))),
+            "{sent:?}"
+        );
+        assert!(sent.iter().any(|a| a[1] == "note"), "{sent:?}");
+    }
+
+    #[test_id(tqwfqxx)]
+    #[test]
+    fn owed_done_refuses_a_blank_did_an_unknown_title_and_a_draft_that_owes_nothing() {
+        let plain = request_noting("### Draft: T\n\n## Build\nthe thing", None);
+        for (row, title, did) in [
+            (request_noting(OWING, None), "T", "  "),
+            (request_noting(OWING, None), "Other", "done"),
+            (plain, "T", "done"),
+        ] {
+            let (rc, d) = owed_done(row, title, did);
+            assert_eq!(rc, 2, "{title} {did:?}: {}", said());
+            assert!(writes(&d).is_empty(), "{title} {did:?}: {:?}", sent(&d));
+        }
     }
 
     fn withdraw(row: &'static str, title: &str, reason: &str) -> (i32, Arc<Door>) {

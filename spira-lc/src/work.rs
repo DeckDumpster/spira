@@ -133,6 +133,7 @@ fn run(
         "skuld-amend" => cmd_skuld_amend(rest),
         "skuld-redraft" => cmd_skuld_redraft(rest),
         "skuld-decline" => cmd_skuld_decline(rest),
+        "skuld-held" => cmd_skuld_held(rest),
         other if LANE_VERBS.contains(&other) => cmd_lane(bead_id, other, rest),
         other => (
             CANNOT_TELL,
@@ -2454,6 +2455,8 @@ trait Applying: ::bead::settle::Releasing {
     /// Lifts the source check's hold on `dep`; false where it holds none.
     fn release(&self, dep: &str) -> Result<bool, String>;
     fn express(&self, dep: &str) -> Result<bool, String>;
+    /// Whether the source check is in force.
+    fn rostered(&self) -> Result<bool, String>;
     /// Whether a source-check pass of `request` already waits on `dep`.
     fn pass_waits(&self, request: &str, dep: &str) -> Result<bool, String>;
     /// Files the source-check pass that reads `dep` once it lands.
@@ -2465,7 +2468,7 @@ trait Applying: ::bead::settle::Releasing {
 
     /// Keeps `dep` unclaimable until the source check lets `request`'s review apply. A review
     /// hold naming another request is re-pointed; a hold of any other reason stands.
-    fn hold(&self, dep: &str, request: &str) -> Result<(), String> {
+    fn hold(&self, dep: &str, request: &str, why: String) -> Result<(), String> {
         let ours = match self.manual_hold(dep)? {
             None => false,
             Some(None) => true,
@@ -2476,7 +2479,7 @@ trait Applying: ::bead::settle::Releasing {
         if !ours {
             return Ok(());
         }
-        self.set_manual_hold(dep, ::bead::source_check::hold_why(request))
+        self.set_manual_hold(dep, why)
     }
 
     /// Makes `id` wait on `on` by a `blocks` edge, once. A pair holds one edge, so any other
@@ -2561,8 +2564,12 @@ impl Review {
         };
         for (dep, _) in &later {
             let title = self.title_of(dep);
+            let why = match self.owed(&title).first() {
+                Some(step) => ::bead::source_check::owed_hold_why(&self.request, &step.who),
+                None => ::bead::source_check::hold_why(&self.request),
+            };
             let fault = w
-                .hold(dep, &self.request)
+                .hold(dep, &self.request, why)
                 .and_then(|()| w.record(&self.request, &self.held_value(&title, dep)));
             if let Err(e) = fault {
                 return Some((CANNOT_TELL, format!("cannot tell: {} was left WORKING; {dep} could not be held for the source check (run work done again): {e}", self.request)));
@@ -2612,13 +2619,15 @@ impl Review {
         )?;
         let (mut now, mut later) = (Vec::new(), Vec::new());
         for (dep, verdict) in verdicts {
-            let express = !rostered
-                || w.express(&dep).map_err(|e| {
-                    (
-                        CANNOT_TELL,
-                        format!("cannot tell: whether {dep} is express: {e}"),
-                    )
-                })?;
+            let owes = matches!(&verdict, Verdict::Draft(_, title) if !self.owed(title).is_empty());
+            let express = !owes
+                && (!rostered
+                    || w.express(&dep).map_err(|e| {
+                        (
+                            CANNOT_TELL,
+                            format!("cannot tell: whether {dep} is express: {e}"),
+                        )
+                    })?);
             if express {
                 now.push((dep, verdict))
             } else {
@@ -2658,6 +2667,25 @@ impl Review {
     ) -> Result<bool, String> {
         let note = folded_note(&self.request, dep, self.filed.as_ref(), &a.evidence);
         w.noted(&a.survivor, &note)
+    }
+
+    /// The steps the draft `title` still owes before it is applied.
+    fn owed(&self, title: &str) -> Vec<drafts::owed::Step> {
+        drafts::owed::owed(&self.notes, &self.metadata, title)
+    }
+
+    /// Whether `title`, held over `id` for a step since recorded, needs no source check: none is
+    /// in force, or `id` is express.
+    fn unchecked_after_its_step(
+        &self,
+        w: &dyn Applying,
+        title: &str,
+        id: &str,
+    ) -> Result<bool, String> {
+        if drafts::owed::current(&self.notes, title).is_empty() {
+            return Ok(false);
+        }
+        Ok(!w.rostered()? || w.express(id)?)
     }
 
     fn title_of(&self, dep: &str) -> String {
@@ -2741,13 +2769,62 @@ impl Review {
             || ::bead::source_check::overruled(&self.metadata, &j.title, &j.digest)
     }
 
-    /// What is held and what lets it apply; the ids whose hold this run lifted, none while any
-    /// is not allowed. The judgment comes before anything is applied, so a refusal changes
-    /// nothing, and a repeat of an application that was cut short finishes it.
+    fn pass_over_unchecked(
+        &self,
+        unchecked: &[(String, String)],
+        verdicts: &[(String, Verdict)],
+        w: &dyn Applying,
+    ) -> Result<(), (i32, String)> {
+        let failed = |e: String| {
+            (CANNOT_TELL, format!("cannot tell: {}: the source-check pass that reads it once it lands was not filed: {e}", self.request))
+        };
+        if unchecked.is_empty() || !w.rostered().map_err(failed)? {
+            return Ok(());
+        }
+        for (dep, verdict) in verdicts {
+            let Verdict::Draft(_, title) = verdict else {
+                continue;
+            };
+            if unchecked.iter().any(|(_, id)| id == dep)
+                && !w.pass_waits(&self.request, dep).map_err(failed)?
+            {
+                let drafts = ::bead::source_check::fingerprint(&[self.judged(title)]);
+                w.pass_over(&self.request, dep, &drafts).map_err(failed)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// What is held and what lets it apply; the ids whose hold this run lifted. While any is not
+    /// allowed, only those that owed a step are applied, so none waits on a sibling's match. The
+    /// judgment comes before anything is applied, so a refusal changes nothing, and a repeat of an
+    /// application that was cut short finishes it.
     fn on_allowed(&self, w: &dyn Applying) -> Result<Vec<String>, (i32, String)> {
-        let held = ::bead::held(&self.notes, &self.metadata);
-        if !held.iter().all(|(title, _)| self.allowed(title)) {
-            return Ok(Vec::new());
+        let mut held = ::bead::held(&self.notes, &self.metadata);
+        held.retain(|(title, _)| self.owed(title).is_empty());
+        // Applied with no verdict over them, so a pass still reads each once it lands.
+        let mut unchecked = Vec::new();
+        let mut waiting = std::collections::BTreeSet::new();
+        for (title, id) in &held {
+            if self.allowed(title) {
+                continue;
+            }
+            let needs_none = self
+                .unchecked_after_its_step(w, title, id)
+                .map_err(|e| (CANNOT_TELL, format!("cannot tell: reading {id}: {e}")))?;
+            if needs_none {
+                unchecked.push((title.clone(), id.clone()));
+            } else {
+                waiting.insert(title.clone());
+            }
+        }
+        if !waiting.is_empty() {
+            held.retain(|(title, _)| {
+                !waiting.contains(title) && !drafts::owed::current(&self.notes, title).is_empty()
+            });
+            if held.is_empty() {
+                return Ok(Vec::new());
+            }
         }
         let unfinished = |e: String| {
             (
@@ -2803,6 +2880,7 @@ impl Review {
                 |id| w.item(id),
                 |dep, a| self.folded_already(w, dep, a),
             )?;
+            self.pass_over_unchecked(&unchecked, &verdicts, w)?;
             refuse_or(self.apply(verdicts, w))?;
         }
         let mut released = Vec::new();
@@ -2992,6 +3070,9 @@ impl Applying for LiveHeld {
             return Ok(false);
         }
         ::bead::settle::Releasing::unhold(self, dep).map(|()| true)
+    }
+    fn rostered(&self) -> Result<bool, String> {
+        source_check_rostered()
     }
     fn express(&self, dep: &str) -> Result<bool, String> {
         Ok(crate::plane::bead(dep)
@@ -3486,6 +3567,35 @@ fn decline_as_standing(
     }
 }
 
+/// `work - skuld-held <request>`: applies the held reviews whose steps before filing are recorded
+/// done, as `skuld-apply` does; `Waiting` while nothing could be applied.
+fn cmd_skuld_held(rest: &[String]) -> (i32, String) {
+    let args = split_reserved(rest).args;
+    let [request] = args.as_slice() else {
+        return (REFUSED, "refused: usage: skuld-held <request>".to_string());
+    };
+    let before = match held_by(request) {
+        Ok(h) => h,
+        Err(e) => return cannot_tell(request, &e),
+    };
+    match apply_allowed(request) {
+        Ok(_) => match held_by(request) {
+            Ok(after) if after.len() < before.len() => {
+                let applied: Vec<&str> = before
+                    .iter()
+                    .filter(|h| !after.contains(h))
+                    .map(|(_, id)| id.as_str())
+                    .collect();
+                answer(drafts::Filing::Done(applied.join(" ")))
+            }
+            Ok(_) => answer(drafts::Filing::Waiting),
+            Err(e) => cannot_tell(request, &e),
+        },
+        Err((REFUSED, why)) => answer(drafts::Filing::Refused(why)),
+        Err(refusal) => refusal,
+    }
+}
+
 /// The request whose held notes `id` is, or that holds the follow-up `id`.
 fn held_request(id: &str) -> Result<Option<String>, String> {
     let skuld = spira_config::process::cfg("SPIRA_SKULD_LABEL")?;
@@ -3944,6 +4054,10 @@ fn skuld_draft_notes_refusal(bead_id: &str, notes: &::bead::Session) -> Option<(
     let amends = ::bead::amend_refusals(notes);
     if !amends.is_empty() {
         return Some((REFUSED, format!("refused: work done: {bead_id} holds an amendment that would move no evidence.\n{}\nResend it with `work note` and run `work done` again", amends.join("\n"))));
+    }
+    let owed = drafts::owed::refusals(notes);
+    if !owed.is_empty() {
+        return Some((REFUSED, format!("refused: work done: {bead_id} holds a step owed before filing that nothing would hold it for.\n{}\nResend it with `work note` and run `work done` again", owed.join("\n"))));
     }
     let mut found = ::bead::draft_depends_refusals(notes);
     found.extend(::bead::draft_trailer_refusals(notes));
@@ -5072,6 +5186,7 @@ pub const LANE_VERBS: &[&str] = &[
     "skuld-amend",
     "skuld-redraft",
     "skuld-decline",
+    "skuld-held",
 ];
 
 const BOUND_VERBS: &[&str] = &[
@@ -5445,6 +5560,7 @@ pub const ALLOW: &[(&str, &[&str])] = &[
     ("skuld-amend", &[drafts::FILER]),
     ("skuld-redraft", &[drafts::FILER]),
     ("skuld-decline", &[drafts::FILER]),
+    ("skuld-held", &[drafts::FILER]),
     // Tools.
     ("groom sweep", &["groomer"]),
     ("groom split-piece", &["groomer"]),
@@ -7558,6 +7674,8 @@ mod tests {
         reasons: std::cell::RefCell<std::collections::BTreeMap<String, String>>,
         noted: std::cell::RefCell<Vec<(String, String)>>,
         passes: std::cell::RefCell<Vec<(String, String)>>,
+        /// Items that are not express where `express` is set.
+        not_express: std::cell::RefCell<std::collections::BTreeSet<String>>,
         metadata: std::cell::RefCell<serde_json::Map<String, serde_json::Value>>,
         recorded: std::cell::RefCell<Vec<String>>,
         release_fails: std::cell::Cell<bool>,
@@ -7714,8 +7832,11 @@ mod tests {
                 .is_none_or(|why| why.starts_with(::bead::source_check::HOLD_WHY));
             Ok(ours && self.held.borrow_mut().remove(dep))
         }
-        fn express(&self, _: &str) -> Result<bool, String> {
-            Ok(self.express)
+        fn rostered(&self) -> Result<bool, String> {
+            Ok(true)
+        }
+        fn express(&self, dep: &str) -> Result<bool, String> {
+            Ok(self.express && !self.not_express.borrow().contains(dep))
         }
         fn pass_waits(&self, request: &str, dep: &str) -> Result<bool, String> {
             Ok(self.passes.borrow().contains(&(request.into(), dep.into())))
@@ -8085,6 +8206,34 @@ mod tests {
         assert_eq!(applied, Ok(vec!["sp-f1".to_string(), "sp-f2".to_string()]));
         assert!(held_now(&world).is_empty());
         assert_eq!(declined_note(&world, "sp-f2").len(), 1);
+    }
+
+    #[test_id(txa00m6)]
+    #[test]
+    fn a_review_whose_step_is_recorded_is_applied_and_read_beside_one_still_awaiting_its_match() {
+        const NOTES: &str = "### Draft: Fix it\n\nthe new body\nBefore filing: write sop-x; by the Concierge\n\n### Draft: Fix more\n\nmore\n";
+        let world = Held {
+            express: true,
+            ..Held::default()
+        };
+        for (id, title) in TWO_FOLLOWUPS {
+            hold(&world, id, ::bead::source_check::hold_why("sp-r1"));
+            mark(&world, ::bead::DraftMark::Held, title, id);
+        }
+        let line = "Before filing: write sop-x; by the Concierge".to_string();
+        let done = drafts::owed::record(&[line], "concierge", "wrote it");
+        mark(&world, ::bead::DraftMark::Owed, "Fix it", &done);
+        // The second follow-up is not express, so it still awaits its match.
+        world.not_express.borrow_mut().insert("sp-f2".into());
+
+        let applied = reviewing("sp-r1", NOTES, &world, &TWO_FOLLOWUPS).on_allowed(&world);
+        assert_eq!(applied, Ok(vec!["sp-f1".to_string()]));
+        assert!(!world.bodies.borrow().contains_key("sp-f2"));
+        assert_eq!(held_now(&world), ["sp-f2"]);
+        assert_eq!(
+            *world.passes.borrow(),
+            [("sp-r1".to_string(), "sp-f1".to_string())]
+        );
     }
 
     /// A redraft whose notes draft `sp-f1` only, both follow-ups' holds naming it.
@@ -9200,6 +9349,9 @@ mod tests {
         }
         fn release(&self, dep: &str) -> Result<bool, String> {
             self.made("release", dep).map(|()| true)
+        }
+        fn rostered(&self) -> Result<bool, String> {
+            Ok(true)
         }
         fn express(&self, _: &str) -> Result<bool, String> {
             Ok(false)

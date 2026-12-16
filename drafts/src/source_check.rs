@@ -39,6 +39,11 @@ pub fn hold_why(request: &str) -> String {
     format!("{HOLD_WHY} {request} is applied when the source check matches it; if it does not, the line on `watch/skuld-drafts/{request}` says who decides")
 }
 
+/// [`hold_why`] for a review that also waits for a step owed before filing, owed by `who`.
+pub fn owed_hold_why(request: &str, who: &str) -> String {
+    format!("{HOLD_WHY} {request} is applied once the step {who} owes before filing is recorded done and, where the source check is in force for it, the check matches it; the line on `watch/skuld-drafts/{request}` names the step and the command")
+}
+
 /// The request a review hold's reason names; `None` for a hold of any other reason.
 pub fn held_for(reason: &str) -> Option<&str> {
     reason
