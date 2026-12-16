@@ -2,6 +2,7 @@
 //! gathered inputs, each is now a Rust function with its table as a test.
 
 use crate::bd;
+use saga::{Body, Entry, Outcome, Sort, Speaker};
 use spira_config::nonwork;
 
 /// `world_stop_decide`.
@@ -424,54 +425,51 @@ pub fn open_ask_blocker(
         })
 }
 
-/// `session_outcome`'s classification over an already-extracted trace segment (lib.sh's
-/// "WHAT ENDED THIS SESSION" doc). `None` means the trace file itself is missing or
-/// unreadable — `unknown`, never guessed at as a verdict about the work
+/// What ended this session, from its saga. `None` means there is no saga to read —
+/// `unknown`, never guessed at as a verdict about the work
 /// (law-absence-needs-a-positive-control).
 ///
-/// Deterministic and cheap: the presence of one tool call and of a terminal `result` record
+/// Deterministic and cheap: the presence of one call and of a turn the tool reported ending
 /// answers the whole question. Only `unlanded` may charge an attempt (`outcome_charges`).
-pub fn session_outcome(segment: Option<&str>) -> &'static str {
-    let Some(seg) = segment else { return "unknown" };
-    if !seg.lines().any(|l| l.starts_with('{')) {
-        return "refused";
-    }
-    let acted = seg.lines().any(|l| l.contains("\"type\":\"tool_use\""));
-    let last = seg.lines().rfind(|l| l.contains("\"type\":\"result\""));
+pub fn session_outcome(saga: Option<&[Entry]>) -> &'static str {
+    let Some(saga) = saga else { return "unknown" };
+    let acted = saga
+        .iter()
+        .any(|e| matches!(e.body, Body::CallStarted { .. }));
+    let last = saga.iter().rev().find_map(|e| match &e.body {
+        Body::TurnEnded {
+            outcome,
+            spent: Some(_),
+            ..
+        } => Some(*outcome),
+        _ => None,
+    });
     match last {
-        None => {
-            if acted {
-                "killed"
-            } else {
-                "refused"
-            }
-        }
-        Some(l) if l.contains("\"api_error_status\":null") => {
-            if acted {
-                "unlanded"
-            } else {
-                "refused"
-            }
-        }
-        Some(l) if l.contains("\"api_error_status\"") || l.contains("\"error\":\"rate_limit\"") => {
-            "refused"
-        }
-        Some(_) => {
-            if acted {
-                "unlanded"
-            } else {
-                "refused"
-            }
-        }
+        Some(Outcome::Refused) => "refused",
+        _ if !acted => "refused",
+        Some(_) => "unlanded",
+        None => "killed",
     }
+}
+
+/// The agent's non-blank words, in order.
+fn said(saga: &[Entry]) -> impl DoubleEndedIterator<Item = &str> {
+    saga.iter().filter_map(|e| match &e.body {
+        Body::Message {
+            speaker: Speaker::Agent | Speaker::SubAgent,
+            sort: Sort::Said,
+            text,
+        } if !text.trim().is_empty() => Some(text.as_str()),
+        _ => None,
+    })
 }
 
 /// `session_yield_headless`: did the session's last turn end waiting for a background task
 /// notification with no channel for the wakeup to arrive on (headless has none)? Two ways
-/// in: the model's own closing prose says so, OR the trace shows a tool call the harness
-/// moved to the background with no later `tool_result` for that same `tool_use_id` (sp-47d49
-/// — most sessions cut off this way just end their turn on unrelated text).
-pub fn session_yield_headless(segment: &str) -> bool {
+/// in: the model's own closing prose says so, OR the saga shows a call the tool moved to the
+/// background with no later end for that same call (sp-47d49 — most sessions cut off this way
+/// just end their turn on unrelated text).
+pub fn session_yield_headless(saga: &[Entry]) -> bool {
     const PATTERNS: &[&str] = &[
         r"background task notification",
         r"background.{0,30}(wait|waiting|woken|wake|notification)",
@@ -480,65 +478,17 @@ pub fn session_yield_headless(segment: &str) -> bool {
         r"run_in_background",
     ];
     let backgrounded = regex::Regex::new(r"(?i)moved to the background").unwrap();
-    let mut last_text = String::new();
-    let mut pending: std::collections::BTreeMap<String, bool> = std::collections::BTreeMap::new();
-    for line in segment.lines() {
-        let line = line.trim();
-        if !line.starts_with('{') {
-            continue;
-        }
-        let Ok(e) = serde_json::from_str::<serde_json::Value>(line) else {
-            continue;
-        };
-        let etype = e.get("type").and_then(|t| t.as_str()).unwrap_or("");
-        let content: Vec<serde_json::Value> = e
-            .get("message")
-            .and_then(|m| m.get("content"))
-            .and_then(|c| c.as_array())
-            .cloned()
-            .unwrap_or_default();
-        match etype {
-            "assistant" => {
-                for c in &content {
-                    match c.get("type").and_then(|t| t.as_str()) {
-                        Some("text") => {
-                            if let Some(t) = c.get("text").and_then(|t| t.as_str()) {
-                                if !t.trim().is_empty() {
-                                    last_text = t.to_string();
-                                }
-                            }
-                        }
-                        Some("tool_use") => {
-                            if let (Some(id), Some(input)) =
-                                (c.get("id").and_then(|i| i.as_str()), c.get("input"))
-                            {
-                                if truthy(input.get("run_in_background")) {
-                                    pending.insert(id.to_string(), true);
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                }
+    let mut pending = std::collections::BTreeSet::new();
+    for e in saga {
+        match &e.body {
+            Body::CallStarted { id, background, .. } if background.value() == Some(&true) => {
+                pending.insert(id);
             }
-            "user" => {
-                for c in &content {
-                    if c.get("type").and_then(|t| t.as_str()) != Some("tool_result") {
-                        continue;
-                    }
-                    let Some(tid) = c.get("tool_use_id").and_then(|t| t.as_str()) else {
-                        continue;
-                    };
-                    let text = match c.get("content") {
-                        Some(serde_json::Value::String(s)) => s.clone(),
-                        Some(v) => v.to_string(),
-                        None => "null".to_string(),
-                    };
-                    if backgrounded.is_match(&text) {
-                        pending.insert(tid.to_string(), true);
-                    } else {
-                        pending.remove(tid);
-                    }
+            Body::CallEnded { id, output, .. } => {
+                if output.value().is_some_and(|o| backgrounded.is_match(o)) {
+                    pending.insert(id);
+                } else {
+                    pending.remove(id);
                 }
             }
             _ => {}
@@ -547,52 +497,32 @@ pub fn session_yield_headless(segment: &str) -> bool {
     if !pending.is_empty() {
         return true;
     }
-    if last_text.is_empty() {
+    let Some(last) = said(saga).next_back() else {
         return false;
-    }
+    };
     PATTERNS.iter().any(|p| {
         regex::Regex::new(&format!("(?is){p}"))
             .unwrap()
-            .is_match(&last_text)
+            .is_match(last)
     })
 }
 
-/// The session's own last word (sp-1zxru): the last non-empty assistant text block in the
-/// trace segment, trimmed. Used only to label a no-progress exit with the dwarf's own
-/// one-line reason — never to decide anything (that stays [`session_outcome`]'s).
-/// `None` for a segment with no readable assistant text at all (missing trace, pure tool
-/// noise, or nothing parses).
-pub fn last_assistant_text(segment: Option<&str>) -> Option<String> {
-    let seg = segment?;
-    let mut last = String::new();
-    for line in seg.lines() {
-        let line = line.trim();
-        if !line.starts_with('{') {
-            continue;
-        }
-        let Ok(e) = serde_json::from_str::<serde_json::Value>(line) else {
-            continue;
-        };
-        if e.get("type").and_then(|t| t.as_str()) != Some("assistant") {
-            continue;
-        }
-        let content: Vec<serde_json::Value> = e
-            .get("message")
-            .and_then(|m| m.get("content"))
-            .and_then(|c| c.as_array())
-            .cloned()
-            .unwrap_or_default();
-        for c in &content {
-            if c.get("type").and_then(|t| t.as_str()) == Some("text") {
-                if let Some(t) = c.get("text").and_then(|t| t.as_str()) {
-                    if !t.trim().is_empty() {
-                        last = t.trim().to_string();
-                    }
-                }
-            }
-        }
-    }
-    (!last.is_empty()).then_some(last)
+/// How much of an attempt's end [`yielded_headless`] judges.
+const YIELD_TAIL_BYTES: u64 = 50_000;
+
+/// [`session_yield_headless`] over the end of the current attempt.
+pub fn yielded_headless(saga: &std::path::Path, mark: &str) -> bool {
+    saga::read_tail(saga, mark, YIELD_TAIL_BYTES)
+        .ok()
+        .flatten()
+        .is_some_and(|tail| session_yield_headless(&tail))
+}
+
+/// The session's own last word (sp-1zxru), trimmed. Used only to label a no-progress exit with
+/// the dwarf's own one-line reason — never to decide anything (that stays
+/// [`session_outcome`]'s). `None` for a saga with no words from the agent at all.
+pub fn last_assistant_text(saga: Option<&[Entry]>) -> Option<String> {
+    said(saga?).next_back().map(|t| t.trim().to_string())
 }
 
 /// The no-progress backoff window (sp-1zxru): starts at 30 minutes and doubles with every
@@ -604,19 +534,6 @@ pub fn last_assistant_text(segment: Option<&str>) -> Option<String> {
 pub fn no_progress_backoff_minutes(streak: i64) -> i64 {
     let shift = streak.saturating_sub(1).clamp(0, 6) as u32;
     30i64 << shift
-}
-
-/// Python truthiness over a JSON value (`None`/`false`/`0`/`""`/`[]`/`{}` are the only falsy
-/// shapes) — `run_in_background`'s own test in the original lib.sh helper.
-fn truthy(v: Option<&serde_json::Value>) -> bool {
-    match v {
-        None | Some(serde_json::Value::Null) => false,
-        Some(serde_json::Value::Bool(b)) => *b,
-        Some(serde_json::Value::Number(n)) => n.as_f64().is_some_and(|f| f != 0.0),
-        Some(serde_json::Value::String(s)) => !s.is_empty(),
-        Some(serde_json::Value::Array(a)) => !a.is_empty(),
-        Some(serde_json::Value::Object(o)) => !o.is_empty(),
-    }
 }
 
 /// `rapid_recur_streak <threshold>`: the count of trailing `done` lines (already
@@ -650,6 +567,32 @@ pub fn harness_red_streak(lines: &[&str]) -> i64 {
 
 #[cfg(test)]
 mod tests {
+    #[test_id(teavjt5)]
+    #[test]
+    fn a_background_call_left_far_behind_does_not_read_as_a_headless_yield() {
+        let dir = testkit::TempDir::new("yield-tail");
+        let path = dir.join("sp-a.saga");
+        let background = Entry::new(
+            0,
+            Body::CallStarted {
+                id: "b".into(),
+                kind: saga::Kind::Execute,
+                name: "Bash".into(),
+                input: serde_json::Value::Null,
+                background: saga::Told::Full(true),
+                speaker: Speaker::Agent,
+            },
+        )
+        .line();
+        let early = make::opened() + &background;
+        std::fs::write(&path, &early).unwrap();
+        assert!(yielded_headless(&path, "=== spira attempt"));
+
+        let later = make::said("still working").repeat(1_000);
+        std::fs::write(&path, early + &later).unwrap();
+        assert!(!yielded_headless(&path, "=== spira attempt"));
+    }
+
     #[test_id(tk0hs47)]
     #[test]
     fn a_result_pending_is_neither_a_release_nor_a_charge_whatever_else_the_row_reads() {
@@ -802,6 +745,7 @@ mod tests {
     }
 
     use super::*;
+    use saga::{make, Why};
 
     #[test_id(t8tz8au)]
     #[test]
@@ -1150,70 +1094,56 @@ mod tests {
         assert!(blocks_targets(&own("relates-to")).is_empty());
     }
 
+    fn entries(lines: &[String]) -> Vec<Entry> {
+        lines.iter().map(|l| Entry::parse(l).unwrap()).collect()
+    }
+
+    fn call() -> String {
+        make::call("c", "Bash", serde_json::json!({}))
+    }
+
     #[test_id(t5dmwov)]
     #[test]
     fn session_outcome_table() {
+        let of = |lines: &[String]| session_outcome(Some(&entries(lines)));
+        let ended = |o| make::turn_end(o, Why::Finished, "");
         assert_eq!(
             session_outcome(None),
             "unknown",
-            "a missing/unreadable trace is not classified at all"
+            "a missing saga is not classified at all"
         );
         assert_eq!(
-            session_outcome(Some("")),
+            of(&[make::opened()]),
             "refused",
-            "an empty trace is a session that never ran"
+            "a saga holding nothing is a session that never ran"
         );
         assert_eq!(
-            session_outcome(Some(
-                "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"x\"}\n\
-                 {\"type\":\"assistant\",\"message\":{\"model\":\"<synthetic>\",\"content\":[{\"type\":\"text\",\"text\":\"session limit reached\"}]},\"error\":\"rate_limit\"}\n\
-                 {\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"api_error_status\":429,\"result\":\"session limit reached\"}\n"
-            )),
+            of(&[make::said("session limit reached"), ended(Outcome::Refused)]),
             "refused",
-            "a rate-limited session is not an attempt"
+            "a refused session is not an attempt"
         );
         assert_eq!(
-            session_outcome(Some(
-                "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"x\"}\n\
-                 {\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{}}]}}\n\
-                 {\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"api_error_status\":429}\n"
-            )),
+            of(&[call(), ended(Outcome::Refused)]),
             "refused",
             "a session refused after it acted is still not an attempt"
         );
         assert_eq!(
-            session_outcome(Some(
-                "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"x\"}\n\
-                 {\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Edit\",\"input\":{}}]}}\n\
-                 {\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"num_turns\":40}\n"
-            )),
+            of(&[call(), ended(Outcome::Done)]),
             "unlanded",
             "a session that ran to its own end and left the bead open IS an attempt"
         );
         assert_eq!(
-            session_outcome(Some(
-                "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{}}]}}\n\
-                 {\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"api_error_status\":null}\n"
-            )),
-            "unlanded",
-            "api_error_status:null is an attempt, not a refusal (sp-1g37h)"
-        );
-        assert_eq!(
-            session_outcome(Some(
-                "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{}}]}}\n\
-                 {\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Now I will\"}]}}\n"
-            )),
+            of(&[call(), make::said("Now I will")]),
             "killed",
             "a session killed mid-work is not an attempt"
         );
         assert_eq!(
-            session_outcome(Some("{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Let me look.\"}]}}\n")),
+            of(&[make::said("Let me look.")]),
             "refused",
-            "a truncated trace with no tool call is not an attempt"
+            "a cut-off saga with no call is not an attempt"
         );
     }
 
-    // test-rapid-recur.sh's rapid_recur_streak table.
     #[test_id(tovy15h)]
     #[test]
     fn rapid_recur_streak_table() {
@@ -1295,19 +1225,19 @@ mod tests {
     #[test_id(tnosp3d)]
     #[test]
     fn last_assistant_text_takes_the_last_nonempty_block() {
-        assert_eq!(last_assistant_text(None), None, "no trace at all");
-        assert_eq!(last_assistant_text(Some("")), None, "empty trace");
-        assert_eq!(last_assistant_text(Some("not json\nnot json either")), None);
-        let seg = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"first\"}]}}\n\
-                   {\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\"}]}}\n\
-                   {\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Nothing has changed since the last check, so I'm leaving the bead open with a note\"}]}}\n";
-        assert_eq!(last_assistant_text(Some(seg)), Some("Nothing has changed since the last check, so I'm leaving the bead open with a note".to_string()));
-        let blank = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"kept\"}]}}\n\
-                     {\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"   \"}]}}\n";
+        let of = |lines: &[String]| last_assistant_text(Some(&entries(lines)));
+        assert_eq!(last_assistant_text(None), None, "no saga at all");
+        assert_eq!(of(&[]), None, "empty saga");
+        let note =
+            "Nothing has changed since the last check, so I'm leaving the bead open with a note";
         assert_eq!(
-            last_assistant_text(Some(blank)),
+            of(&[make::said("first"), call(), make::said(note)]),
+            Some(note.to_string())
+        );
+        assert_eq!(
+            of(&[make::said("kept"), make::said("   ")]),
             Some("kept".to_string()),
-            "a later blank text block does not overwrite a real one"
+            "a later blank message does not overwrite a real one"
         );
     }
 

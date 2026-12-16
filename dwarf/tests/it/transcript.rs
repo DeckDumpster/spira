@@ -10,16 +10,16 @@ fn the_transcript_is_read_from_the_configured_run_directory_under_the_configured
     let d = TempDir::new("dwarf-transcript-config");
     let run = d.join("elsewhere");
     std::fs::create_dir_all(&run).unwrap();
-    let said = |t: &str| {
-        format!("{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":\"{t}\"}}]}}}}\n")
+    let attempt = |n: u32, t: &str| {
+        format!(
+            "=== spira attempt {n}\n{}{}",
+            saga::make::opened(),
+            saga::make::said(t)
+        )
     };
     std::fs::write(
-        run.join("zz-x.log"),
-        format!(
-            "=== spira attempt 1\n{}=== spira attempt 2\n{}",
-            said("earlier"),
-            said("current")
-        ),
+        run.join("zz-x.saga"),
+        attempt(1, "earlier") + &attempt(2, "current"),
     )
     .unwrap();
     let toml = spira_config::process::fixture_toml(

@@ -580,8 +580,12 @@ impl<'a> Run<'a> {
 
     /// `ledger_done <rc> <status>`: the line, then tsd and the rapid-recur check.
     pub fn ledger_done(&self, rc: i32, status: &str) {
-        let mut fields =
-            ledger::session_result_fields(self.s.logf.as_deref(), &self.conf.trace_mark());
+        let saga = self.s.logf.as_deref().map(saga::saga_path);
+        let mut fields = ledger::session_result_fields(saga.as_deref(), &self.conf.trace_mark())
+            .unwrap_or_else(|refusal| {
+                self.log(&format!("{}: {}: {refusal}", self.f(), self.s.bead));
+                ledger::SessionFields::default()
+            });
         fields.fill_wall(
             self.s
                 .session_wall_s
@@ -1945,6 +1949,7 @@ impl<'a> Run<'a> {
         let mark =
             ledger::trace_mark_line(&logf, &self.s.dwarf, &self.conf.trace_mark(), self.now());
         append(&logf, &format!("{mark}\n"));
+        append(&saga::saga_path(&logf), &format!("{mark}\n"));
         self.s.pidfile = Some(pidfile);
         self.s.logf = Some(logf);
     }
@@ -2246,8 +2251,8 @@ impl<'a> Run<'a> {
                 &self
                     .s
                     .logf
-                    .as_ref()
-                    .map(|p| p.display().to_string())
+                    .as_deref()
+                    .map(|p| saga::saga_path(p).display().to_string())
                     .unwrap_or_default(),
             );
         }
@@ -2897,17 +2902,14 @@ impl<'a> Run<'a> {
             labels.push(("profile", l.profile.as_str()));
         }
         spira_otel::metrics::process::event("attempt", &labels);
-        let mut a = s(&[
-            "-p",
-            "--output-format",
-            "stream-json",
-            "--verbose",
-            "--include-partial-messages",
+        let mut a = s(&["-p"]);
+        a.extend(saga_claude::launch_flags(true));
+        a.extend(s(&[
             "--system-prompt-snapshot",
             "on",
             flag,
             &sys_file.display().to_string(),
-        ]);
+        ]));
         a.extend(s(&["--model", &model]));
         a.extend(
             self.rune
@@ -3203,7 +3205,7 @@ impl<'a> Run<'a> {
             feed.started(launched, sessions);
         }
         let rc = match &self.s.executor {
-            None => self.d.launcher.run(&spec, &self.stop),
+            None => self.run_translating(&spec),
             Some(exec) => {
                 let read = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
                 crate::executor::AdapterLauncher {
@@ -3247,6 +3249,30 @@ impl<'a> Run<'a> {
             return Err(Abort::Pending(why));
         }
         Ok(())
+    }
+
+    /// Runs the session on this host, writing its saga beside the output as that grows.
+    fn run_translating(&self, spec: &SessionSpec) -> i32 {
+        let mut pump = saga_claude::Pump::new(spec.log.clone(), saga::saga_path(&spec.log));
+        let clock = self.d.clock;
+        std::thread::scope(|sc| {
+            let (running, exited) = std::sync::mpsc::channel::<()>();
+            sc.spawn(move || loop {
+                let last = !matches!(
+                    exited.recv_timeout(SAGA_EVERY),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                );
+                if let Err(e) = pump.step(clock() * 1000, last) {
+                    eprintln!("dwarf: the saga could not be written: {e}");
+                }
+                if last {
+                    break;
+                }
+            });
+            let rc = self.d.launcher.run(spec, &self.stop);
+            drop(running);
+            rc
+        })
     }
 
     /// The attempt this dwarf was started under, with the store that holds it.
@@ -3693,6 +3719,9 @@ impl<'a> Run<'a> {
     }
 }
 
+/// How long a line of output can wait to reach the saga.
+const SAGA_EVERY: Duration = Duration::from_millis(200);
+
 /// The heartbeat's view of the world.
 pub struct RealBeat<'a> {
     pub logf: PathBuf,
@@ -3718,7 +3747,7 @@ pub struct RealBeat<'a> {
     /// `Registry` is cheap to clone (a repo-map's rows, a handful of strings).
     pub repos: spira_config::repos::Registry,
     pub feed: Option<Arc<SessionFeed>>,
-    pub usage: std::sync::Mutex<Option<crate::usage_tail::UsageTail>>,
+    pub usage: std::sync::Mutex<Option<saga_claude::UsageTail>>,
     pub repo: PathBuf,
     /// The registered executor the session runs on: its processes are read from there.
     pub executor: Option<crate::executor::Registered>,
@@ -3731,17 +3760,8 @@ pub fn usage_tail_for(
     dir: Option<&Path>,
     trace: PathBuf,
     run: PathBuf,
-) -> Option<crate::usage_tail::UsageTail> {
-    dir.map(|d| {
-        let offset = std::fs::metadata(&trace).map_or(0, |m| m.len());
-        crate::usage_tail::UsageTail {
-            trace,
-            run,
-            dir: d.to_path_buf(),
-            offset,
-            recorded: false,
-        }
-    })
+) -> Option<saga_claude::UsageTail> {
+    dir.map(|d| saga_claude::UsageTail::from_end(d, trace, run))
 }
 
 impl Beat for RealBeat<'_> {
@@ -3771,10 +3791,10 @@ impl Beat for RealBeat<'_> {
         }
     }
     fn trace_mtime(&self) -> i64 {
-        session::mtime(&self.logf)
+        session::mtime(&saga::saga_path(&self.logf))
     }
     fn trace_progress(&self) -> u64 {
-        crate::checkpoint::trace_progress(&self.logf)
+        crate::checkpoint::trace_progress(&saga::saga_path(&self.logf))
     }
     fn fuse(&self) -> String {
         // `base` (family W, base refs): spira_config::repos in-process (sp-o88bx, "wave
@@ -3797,7 +3817,7 @@ impl Beat for RealBeat<'_> {
         trace::dwarf_fuse_minutes(&self.work, commit_ahead_ts, (self.clock)())
     }
     fn trace_last(&self, n: usize) -> String {
-        let t = trace::trace_last(&self.logf, &self.mark);
+        let t = trace::trace_last(&saga::saga_path(&self.logf), &self.mark);
         let b = t.as_bytes();
         String::from_utf8_lossy(&b[..b.len().min(n)]).into_owned()
     }

@@ -1,5 +1,6 @@
 //! `work review`: one read-only reviewer session over the bound work item and the branch diff.
 
+use saga::{Body, Entry};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -54,16 +55,9 @@ pub fn input(item: &str, diff: &str) -> String {
 
 pub fn agent_argv(model: &str) -> Vec<String> {
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-    let mut a = s(&[
-        "-p",
-        "--output-format",
-        "stream-json",
-        "--verbose",
-        "--model",
-        model,
-        "--system-prompt",
-        REVIEWER_PROMPT,
-    ]);
+    let mut a = s(&["-p"]);
+    a.extend(saga_claude::launch_flags(false));
+    a.extend(s(&["--model", model, "--system-prompt", REVIEWER_PROMPT]));
     a.extend(s(&[
         "--tools",
         "Read,Grep,Glob,Bash",
@@ -123,7 +117,7 @@ pub enum Outcome {
     Failed(String),
 }
 
-/// What the reviewer did, read from its stream-json transcript.
+/// What the reviewer did, read from its saga.
 #[derive(Debug, Default, PartialEq)]
 pub struct Summary {
     pub tool_calls: std::collections::BTreeMap<String, u64>,
@@ -131,14 +125,12 @@ pub struct Summary {
     pub findings: usize,
 }
 
-/// The reviewer's final text: the `result` event of a stream-json transcript.
-pub fn verdict_text(transcript: &str) -> Option<String> {
-    transcript
-        .lines()
-        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-        .filter(|v| v["type"] == "result")
-        .filter_map(|v| v["result"].as_str().map(str::to_string))
-        .next_back()
+/// The reviewer's final text: what its last ended turn said.
+pub fn verdict_text(saga: &[Entry]) -> Option<String> {
+    saga.iter().rev().find_map(|e| match &e.body {
+        Body::TurnEnded { detail, .. } => detail.value().cloned(),
+        _ => None,
+    })
 }
 
 /// `work law <arg>` when a Bash command is a `work law` call; the arg is empty for the table of contents.
@@ -147,37 +139,26 @@ fn law_arg(command: &str) -> Option<String> {
     (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim().to_string())
 }
 
-pub fn summarize(transcript: &str, verdict: &str) -> Summary {
+pub fn summarize(saga: &[Entry], verdict: &str) -> Summary {
     let mut out = Summary {
         findings: verdict.lines().filter(|l| l.starts_with("- ")).count(),
         ..Summary::default()
     };
-    for v in transcript
-        .lines()
-        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-    {
-        if v["type"] != "assistant" {
+    for e in saga {
+        let Body::CallStarted { name, input, .. } = &e.body else {
             continue;
-        }
-        for block in v["message"]["content"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|b| b["type"] == "tool_use")
-        {
-            let name = block["name"].as_str().unwrap_or("?");
-            *out.tool_calls.entry(name.to_string()).or_default() += 1;
-            if name == "Bash" {
-                out.law_calls
-                    .extend(block["input"]["command"].as_str().and_then(law_arg));
-            }
+        };
+        *out.tool_calls.entry(name.clone()).or_default() += 1;
+        if name == "Bash" {
+            out.law_calls
+                .extend(input["command"].as_str().and_then(law_arg));
         }
     }
     out
 }
 
-/// Keeps the transcript at `<run>/<work-id>.review-<n>.jsonl` (n counts this session's reviews) and
-/// appends one summary line to `<run>/review-summary.jsonl`.
+/// Keeps the transcript at `<run>/<work-id>.review-<n>.jsonl` (n counts this session's reviews),
+/// its saga beside it, and appends one summary line to `<run>/review-summary.jsonl`.
 pub fn keep(
     run_dir: &Path,
     work_id: &str,
@@ -195,11 +176,15 @@ pub fn keep(
     let taken = std::fs::read_dir(run_dir)
         .map_err(io)?
         .flatten()
-        .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(&prefix) && n.ends_with(".jsonl"))
         .count();
     let path = run_dir.join(format!("{prefix}{}.jsonl", taken + 1));
     std::fs::write(&path, transcript).map_err(io)?;
-    let s = summarize(transcript, verdict);
+    let saga = saga_claude::translate(transcript);
+    let text: String = saga.iter().map(Entry::line).collect();
+    std::fs::write(path.with_extension("saga"), text).map_err(io)?;
+    let s = summarize(&saga, verdict);
     let line = serde_json::json!({"work": work_id, "review": taken + 1, "transcript": path, "tool_calls": s.tool_calls, "law_calls": s.law_calls.len(), "law_args": s.law_calls, "findings": s.findings});
     let mut f = std::fs::OpenOptions::new()
         .create(true)
@@ -261,16 +246,18 @@ pub fn run(
     );
     match status {
         None => Ok((Outcome::TimedOut, out)),
-        Some(st) => match verdict_text(&out).filter(|v| !v.trim().is_empty()) {
-            Some(v) if st.success() => Ok((Outcome::Findings(v), out)),
-            _ => Ok((
-                Outcome::Failed(format!(
-                    "the reviewer session failed ({st}): {}",
-                    err.trim()
+        Some(st) => {
+            match verdict_text(&saga_claude::translate(&out)).filter(|v| !v.trim().is_empty()) {
+                Some(v) if st.success() => Ok((Outcome::Findings(v), out)),
+                _ => Ok((
+                    Outcome::Failed(format!(
+                        "the reviewer session failed ({st}): {}",
+                        err.trim()
+                    )),
+                    out,
                 )),
-                out,
-            )),
-        },
+            }
+        }
     }
 }
 
@@ -319,6 +306,71 @@ mod agent_tests {
         match reviewer_agent("builder", &spec, Ok("installed-agent".into()), &dirs) {
             Err(AgentErr::Config(e)) => assert!(e.contains("absent-agent"), "{e}"),
             _ => panic!("a missing persona agent must be refused"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod saga_tests {
+    use super::*;
+
+    #[test_id(t665hli)]
+    #[test]
+    fn another_tools_saga_is_summarized_and_its_untold_verdict_is_none() {
+        macro_rules! acp {
+            ($($name:literal),*) => {[$((
+                $name,
+                include_str!(concat!("../../saga/tests/fixtures/acp/", $name, ".saga")),
+            )),*]};
+        }
+        for (name, text) in acp!(
+            "agy-never-answered",
+            "agy-refused-then-told-why",
+            "codex-refused-then-told-why"
+        ) {
+            let saga = saga::entries(text.as_bytes(), "").unwrap();
+            assert_eq!(verdict_text(&saga), None, "{name}");
+            let calls: u64 = summarize(&saga, "").tool_calls.values().sum();
+            let started = saga
+                .iter()
+                .filter(|e| matches!(e.body, Body::CallStarted { .. }))
+                .count();
+            assert_eq!(calls, started as u64, "{name}");
+            assert!(calls > 0, "{name}");
+        }
+    }
+
+    #[test_id(t5knz0x)]
+    #[test]
+    fn a_recorded_sessions_saga_gives_the_verdict_and_calls_its_stream_gave() {
+        macro_rules! recorded {
+            ($($name:literal),*) => {[$((
+                $name,
+                include_str!(concat!("../../saga-claude/tests/fixtures/claude/", $name, ".stream")),
+                include_str!(concat!("../../saga-claude/tests/fixtures/claude/", $name, ".review.json")),
+            )),*]};
+        }
+        for (name, stream, want) in recorded!(
+            "done",
+            "fence-refused",
+            "stopped",
+            "silent",
+            "unfinished",
+            "account-refused"
+        ) {
+            let saga = saga_claude::translate(stream);
+            let verdict = verdict_text(&saga);
+            let got = summarize(&saga, verdict.as_deref().unwrap_or(""));
+            assert_eq!(
+                serde_json::json!({
+                    "verdict": verdict,
+                    "tool_calls": got.tool_calls,
+                    "law_calls": got.law_calls,
+                    "findings": got.findings,
+                }),
+                serde_json::from_str::<serde_json::Value>(want).unwrap(),
+                "{name}"
+            );
         }
     }
 }

@@ -1,0 +1,8 @@
+{"at":1797448299899,"entry":"session_opened","version":1,"tool":"claude-code","model":{"told":"full","value":"claude-haiku-5-5"},"session":{"told":"full","value":"15a6a848-c8a6-4973-b51e-ee6dc1402055"},"declares":{"asks_about":["edit","execute","fetch"],"refusal_carries_reason":true,"mid_session_messages":"a hook after each call","resumes":true,"exit_codes":false}}
+{"at":1797448299904,"entry":"still_working","busy":"model","moved":true,"request":{"told":"not"},"context_tokens":{"told":"not"}}
+{"at":1797448300874,"entry":"still_working","busy":"model","moved":true,"request":{"told":"full","value":"msg_011Ci5wBP1gppUgwhZURKXDC"},"context_tokens":{"told":"full","value":17864}}
+{"at":1797448300874,"entry":"call_started","id":"toolu_015Np2997A43ytus257uSVcp","kind":"execute","name":"Bash","input":{"command":"echo begin","description":"Print begin"},"background":{"told":"full","value":false},"speaker":"agent"}
+{"at":1797448300881,"entry":"still_working","busy":"model","moved":true,"request":{"told":"not"},"context_tokens":{"told":"not"}}
+{"at":1797448300949,"entry":"call_ended","id":"toolu_015Np2997A43ytus257uSVcp","outcome":"done","exit":{"told":"not"},"output":{"told":"full","value":"begin"}}
+{"at":1797448301741,"entry":"still_working","busy":"model","moved":true,"request":{"told":"full","value":"msg_011Ci5wBTGvJbMdvqsW8fTZy"},"context_tokens":{"told":"full","value":17969}}
+{"at":1797448301741,"entry":"still_working","busy":"model","moved":true,"request":{"told":"not"},"context_tokens":{"told":"not"}}

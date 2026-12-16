@@ -1053,6 +1053,7 @@ fn rollback_with(w: &World, sc: &FakeSystemctl) -> Result<String, String> {
         adapter: &NoAdapter,
         unit_ensure: &activate::ensure_new_units,
         channel_plugin: &no_channel_plugin,
+        world: &no_world,
         settle: Duration::from_millis(10),
         steady: Duration::from_secs(60),
         warm_wait: Duration::from_secs(60),
@@ -1065,6 +1066,82 @@ fn rollback_with(w: &World, sc: &FakeSystemctl) -> Result<String, String> {
         downtime: None,
     };
     activate::rollback(&ctx)
+}
+
+fn no_world(_: &Config, _: &Path, args: &[&str]) -> Result<(), String> {
+    Err(format!("this test drains nothing: {args:?}"))
+}
+
+/// The broker world, with `B` shipping a saga version `A` does not.
+fn world_changing_the_saga_version() -> World {
+    let w = world_with_a_broker_on_a("broker.sock");
+    let rel = w.cfg.releases.join(B);
+    file(&rel.join(crate::sessions::VERSION_FILE), "2\n");
+    let m = Manifest {
+        commit: B.into(),
+        built: None,
+        repo: None,
+        entries: Manifest::scan(&rel).unwrap(),
+    };
+    fs::write(rel.join("MANIFEST"), m.render()).unwrap();
+    w
+}
+
+/// Activates `B`, recording each `world` verb with the release current when it was asked.
+fn activate_over_a_saga_change(
+    w: &World,
+    drain: Result<(), String>,
+) -> (Result<activate::Switched, String>, Vec<(String, String)>) {
+    let asked = RefCell::new(Vec::new());
+    let sc = broker_running(w);
+    let out = activate_sha_in_world(w, &sc, B, &|_, from, args| {
+        assert_eq!(from, w.cfg.releases.join(A));
+        asked
+            .borrow_mut()
+            .push((args[0].to_string(), current_of(w)));
+        match args[0] {
+            "drain" => drain.clone(),
+            _ => Ok(()),
+        }
+    });
+    (out, asked.into_inner())
+}
+
+fn asked_when(verb: &str, current: &str) -> (String, String) {
+    (verb.to_string(), current.to_string())
+}
+
+#[test_id(ta2cwzf)]
+#[test]
+fn a_change_of_saga_version_drains_the_world_before_the_switch_and_resumes_after() {
+    let w = world_changing_the_saga_version();
+    let (out, asked) = activate_over_a_saga_change(&w, Ok(()));
+    out.unwrap();
+    assert_eq!(asked, [asked_when("drain", A), asked_when("resume", B)]);
+}
+
+#[test_id(tl35u0y)]
+#[test]
+fn sessions_that_do_not_finish_leave_the_running_release_current() {
+    let w = world_changing_the_saga_version();
+    let (out, asked) = activate_over_a_saga_change(&w, Err("one dwarf still live".into()));
+    let why = out.expect_err("activation must refuse");
+    assert!(why.contains("one dwarf still live"), "{why}");
+    assert_eq!(current_of(&w), A);
+    assert_eq!(asked, [asked_when("drain", A), asked_when("resume", A)]);
+}
+
+#[test_id(ty6wstr)]
+#[test]
+fn a_drain_already_in_force_is_left_in_force() {
+    let w = world_changing_the_saga_version();
+    file(
+        &w.cfg.run.as_ref().unwrap().join("world.draining"),
+        "held\n",
+    );
+    let (out, asked) = activate_over_a_saga_change(&w, Ok(()));
+    out.unwrap();
+    assert_eq!(asked, [asked_when("drain", A)]);
 }
 
 fn current_of(w: &World) -> String {
@@ -1209,6 +1286,15 @@ fn broker_running(w: &World) -> FakeSystemctl {
 }
 
 fn activate_sha(w: &World, sc: &FakeSystemctl, sha: &str) -> Result<activate::Switched, String> {
+    activate_sha_in_world(w, sc, sha, &no_world)
+}
+
+fn activate_sha_in_world(
+    w: &World,
+    sc: &FakeSystemctl,
+    sha: &str,
+    world: &activate::World<'_>,
+) -> Result<activate::Switched, String> {
     let reads = FakeReads::serving();
     let nix = FakeNix::default();
     let ctx = activate::Ctx {
@@ -1222,6 +1308,7 @@ fn activate_sha(w: &World, sc: &FakeSystemctl, sha: &str) -> Result<activate::Sw
         adapter: &NoAdapter,
         unit_ensure: &activate::ensure_new_units,
         channel_plugin: &no_channel_plugin,
+        world,
         settle: Duration::from_millis(10),
         steady: Duration::from_secs(60),
         warm_wait: Duration::from_secs(60),
@@ -1461,6 +1548,7 @@ fn the_broker_is_restarted_though_the_new_releases_unit_ensure_writes_the_same_c
         adapter: &NoAdapter,
         unit_ensure: &unit_ensure,
         channel_plugin: &no_channel_plugin,
+        world: &no_world,
         settle: Duration::from_millis(10),
         steady: Duration::from_secs(60),
         warm_wait: Duration::from_secs(60),
@@ -1532,6 +1620,7 @@ fn an_activation_that_adds_a_unit_leaves_the_outgoing_process_no_release_in_forc
         adapter: &NoAdapter,
         unit_ensure: &unit_ensure,
         channel_plugin: &no_channel_plugin,
+        world: &no_world,
         settle: Duration::from_millis(10),
         steady: Duration::from_secs(60),
         warm_wait: Duration::from_secs(60),
@@ -1662,6 +1751,7 @@ fn rollback_publishing(w: &World, sc: &FakeSystemctl, socket: &Path) -> Result<S
         adapter: &NoAdapter,
         unit_ensure: &activate::ensure_new_units,
         channel_plugin: &no_channel_plugin,
+        world: &no_world,
         settle: Duration::from_millis(10),
         steady: Duration::from_secs(60),
         warm_wait: Duration::from_secs(60),
@@ -1708,6 +1798,7 @@ fn activate_publishing(
         adapter: &NoAdapter,
         unit_ensure: &activate::ensure_new_units,
         channel_plugin: &no_channel_plugin,
+        world: &no_world,
         settle: Duration::from_millis(10),
         steady: Duration::from_secs(60),
         warm_wait: Duration::from_secs(60),
@@ -1937,6 +2028,7 @@ fn activate_as_the_batcher(w: &World, sc: &FakeSystemctl) -> Result<activate::Sw
         adapter: &NoAdapter,
         unit_ensure: &activate::ensure_new_units,
         channel_plugin: &no_channel_plugin,
+        world: &no_world,
         settle: Duration::from_millis(10),
         steady: Duration::from_secs(60),
         warm_wait: Duration::from_secs(60),
@@ -3861,6 +3953,7 @@ fn activate_reporting(
         adapter: &NoAdapter,
         unit_ensure: &activate::ensure_new_units,
         channel_plugin: &no_channel_plugin,
+        world: &no_world,
         settle: Duration::from_millis(10),
         steady,
         warm_wait,
@@ -3945,6 +4038,7 @@ fn activate_with_plugin_step(
     let report = |line: &str| said.borrow_mut().push(line.to_string());
     let ctx = activate::Ctx {
         channel_plugin: &channel_plugin,
+        world: &no_world,
         report: &report,
         ..ctx_with_nix(&w, &sc, &nix, &reads)
     };
@@ -6677,6 +6771,7 @@ fn ctx_with_nix<'a>(
         adapter: &NoAdapter,
         unit_ensure: &activate::ensure_new_units,
         channel_plugin: &no_channel_plugin,
+        world: &no_world,
         settle: Duration::from_millis(10),
         steady: Duration::from_secs(60),
         warm_wait: Duration::from_secs(60),
@@ -8265,6 +8360,7 @@ fn activate_as(
         adapter: &NoAdapter,
         unit_ensure: &activate::ensure_new_units,
         channel_plugin: &no_channel_plugin,
+        world: &no_world,
         settle: Duration::from_millis(10),
         steady: Duration::from_secs(60),
         warm_wait: Duration::from_secs(60),

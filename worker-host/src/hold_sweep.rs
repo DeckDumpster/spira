@@ -190,7 +190,7 @@ impl Hold<'_> {
             started: s.now,
             deadline: s.deadline,
             reason: s.reason.clone(),
-            transcript: run.join(format!("{bead}.log")).display().to_string(),
+            transcript: run.join(format!("{bead}.saga")).display().to_string(),
             claims: claims_of(&s.history, s.breaker)?,
             history: history_lines(&s.history),
             session: String::new(),

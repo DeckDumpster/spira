@@ -49,17 +49,13 @@ set -uo pipefail
 CMD="${1:-status}"; shift 2>/dev/null || true
 APPLY=0; [ "${1:-}" = "--apply" ] && APPLY=1
 
-# Every bead whose surviving log shows the account refusing its session, with the epoch the
+# Every bead whose surviving saga shows the account refusing its session, with the epoch the
 # window was said to reopen. Printed as "<id> <epoch>" so callers do not re-parse prose.
 scan() {
     local f id at
-    for f in "$SPIRA_RUN"/*.log; do
+    for f in "$SPIRA_RUN"/*.saga; do
         [ -e "$f" ] || continue
-        id="$(basename "$f" .log)"
-        # The ledger and the harness's own logs live in this directory too and are not
-        # session traces. A bead id is what dwarf.sh names its log after; anything else here
-        # belongs to some other writer.
-        case "$id" in dwarf-*|sentinel|landing|reflect|collector|beadtable|strands) continue ;; esac
+        id="$(basename "$f" .saga)"
         at="$(capacity_reset_at "$f")" || continue
         printf '%s %s\n' "$id" "$at"
     done
@@ -94,8 +90,8 @@ scan)
     # ZERO IS A CLAIM AND IT NEEDS A CONTROL. An empty scan and a scan pointed at the wrong
     # directory print the same nothing, so say which directory was read and how many session
     # logs were in it (law-absence-needs-a-positive-control).
-    printf -- '--- %s session log(s) read from %s, %s refused\n' \
-        "$(ls -1 "$SPIRA_RUN"/*.log 2>/dev/null | wc -l)" "$SPIRA_RUN" "$n"
+    printf -- '--- %s session saga(s) read from %s, %s refused\n' \
+        "$(ls -1 "$SPIRA_RUN"/*.saga 2>/dev/null | wc -l)" "$SPIRA_RUN" "$n"
     ;;
 
 reclassify)
@@ -109,7 +105,7 @@ reclassify)
         # the fingerprint, and is withdrawn normally. Growth alone cannot pay a log back
         # twice: scan reaches here only while the LAST segment is a refusal, and an attempt
         # that appends anything else takes the log out of scan's answer entirely.
-        fp="$(capacity_log_fingerprint "$SPIRA_RUN/$id.log")" || continue
+        fp="$(capacity_log_fingerprint "$SPIRA_RUN/$id.saga")" || continue
         if [ "$fp" = "$(capacity_withdrawn_fp "$id")" ]; then
             already=$((already+1))
             printf 'ALREADY  %-20s this log was already given back; attempts now %s\n' \
@@ -145,7 +141,7 @@ reclassify)
                 n=$((n-1)); refused=$((refused+1))
                 continue
             fi
-            printf 'Attempt %s withdrawn: its session was refused by the account for want of capacity, not by anything about this work. Evidence: %s/%s.log ends in a rejected rate_limit_event.' "$cur" "$SPIRA_RUN" "$id" |
+            printf 'Attempt %s withdrawn: its session was refused by the account for want of capacity, not by anything about this work. Evidence: %s/%s.saga ends with the account refusing the session.' "$cur" "$SPIRA_RUN" "$id" |
                 spira-lc content note "$id" --stdin --writer capacity.sh >/dev/null 2>&1
             # A bead poisoned only by that attempt is no longer poisoned. Its hold goes with
             # it — leaving it would keep the bead out of every rune's claimable set for a

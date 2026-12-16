@@ -5,6 +5,7 @@
 #[macro_use]
 extern crate spira_test_id;
 
+pub mod adapter;
 pub mod bounded;
 pub mod compile_clock;
 pub mod env_names;

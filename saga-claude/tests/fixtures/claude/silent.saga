@@ -1,0 +1,13 @@
+{"at":1797448299902,"entry":"session_opened","version":1,"tool":"claude-code","model":{"told":"full","value":"claude-haiku-5-5"},"session":{"told":"full","value":"82975c29-6d03-4aeb-91e2-e19ccbfe5625"},"declares":{"asks_about":["edit","execute","fetch"],"refusal_carries_reason":true,"mid_session_messages":"a hook after each call","resumes":true,"exit_codes":false}}
+{"at":1797448299907,"entry":"still_working","busy":"model","moved":true,"request":{"told":"not"},"context_tokens":{"told":"not"}}
+{"at":1797448300883,"entry":"still_working","busy":"model","moved":true,"request":{"told":"full","value":"msg_011Ci5wBP2BRR8QCxQ6se8pr"},"context_tokens":{"told":"full","value":17869}}
+{"at":1797448300883,"entry":"call_started","id":"toolu_01N4G9k4i4AgP48FyVy7GamK","kind":"execute","name":"Bash","input":{"command":"echo starting","description":"Print starting marker"},"background":{"told":"full","value":false},"speaker":"agent"}
+{"at":1797448300890,"entry":"still_working","busy":"model","moved":true,"request":{"told":"not"},"context_tokens":{"told":"not"}}
+{"at":1797448300951,"entry":"call_ended","id":"toolu_01N4G9k4i4AgP48FyVy7GamK","outcome":"done","exit":{"told":"not"},"output":{"told":"full","value":"starting"}}
+{"at":1797448301161,"entry":"call_started","id":"toolu_01PuPz9bxBQ6QcMDayEPMk1G","kind":"execute","name":"Bash","input":{"command":"sleep 90","description":"Sleep for 90 seconds","timeout":120000},"background":{"told":"full","value":false},"speaker":"agent"}
+{"at":1797448301165,"entry":"still_working","busy":"model","moved":true,"request":{"told":"not"},"context_tokens":{"told":"not"}}
+{"at":1797448304187,"entry":"still_working","busy":"model","moved":true,"request":{"told":"not"},"context_tokens":{"told":"not"}}
+{"at":1797448331184,"entry":"still_working","busy":"command","moved":false,"request":{"told":"not"},"context_tokens":{"told":"not"}}
+{"at":1797448361182,"entry":"still_working","busy":"command","moved":false,"request":{"told":"not"},"context_tokens":{"told":"not"}}
+{"at":1797448374598,"entry":"still_working","busy":"model","moved":true,"request":{"told":"not"},"context_tokens":{"told":"not"}}
+{"at":1797448374606,"entry":"call_ended","id":"toolu_01PuPz9bxBQ6QcMDayEPMk1G","outcome":"failed","exit":{"told":"not"},"output":{"told":"full","value":"Exit code 137\n\n\nThis command was cut off: it was killed while Claude Code was shutting down, so any exit code comes from the kill, not from the command. It will not be rerun automatically and may be half done. Check what it completed before you continue or rerun it. If it could have brought the machine down, for example by using too much memory, do the work another way."}}

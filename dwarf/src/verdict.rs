@@ -202,8 +202,17 @@ impl Run<'_> {
             .collect();
         dirty.sort();
         dirty.dedup();
-        let logf = self.s.logf.clone().unwrap_or_default();
-        let writes = trace::wiki_write_paths(&logf, Path::new(&wiki), &self.conf.trace_mark());
+        let saga = self
+            .s
+            .logf
+            .as_deref()
+            .map(saga::saga_path)
+            .unwrap_or_default();
+        let writes = trace::wiki_write_paths(&saga, Path::new(&wiki), &self.conf.trace_mark())
+            .unwrap_or_else(|refusal| {
+                self.log(&format!("{}: wiki writes not read: {refusal}", self.f()));
+                Vec::new()
+            });
         let committed = trace::wiki_commit_paths(&writes, &dirty);
         let new = committed.join("\n");
         if new.is_empty() {

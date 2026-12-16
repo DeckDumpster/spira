@@ -555,7 +555,7 @@ impl Run<'_> {
             .s
             .logf
             .as_deref()
-            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|p| std::fs::read_to_string(saga::saga_path(p)).ok())
             .unwrap_or_default();
         if log.contains("cargo check") || log.contains("build-fence") {
             return;
@@ -706,7 +706,17 @@ impl Run<'_> {
         // resetsAt") still counts as a capacity return — see capacity.rs's own doc.
         let sent_back_why = self.stop.sent_back_why();
         i.sent_back = sent_back_why.is_some();
-        let cr = crate::capacity::reset_at(Path::new(&logf), &self.conf.trace_mark());
+        let saga = self.s.logf.as_deref().map(saga::saga_path);
+        let session =
+            ledger::session(saga.as_deref(), &self.conf.trace_mark()).unwrap_or_else(|refusal| {
+                self.log(&format!("{f}: {id}: {refusal}"));
+                None
+            });
+        let cr = saga.as_deref().and_then(|p| {
+            crate::capacity::reset_at(p, &self.conf.trace_mark())
+                .ok()
+                .flatten()
+        });
         if i.sent_back {
             // the row is already back in the queue: nothing to gather, nothing to charge
         } else if let Some(r) = cr {
@@ -756,19 +766,18 @@ impl Run<'_> {
             i.operator_wait = true;
         } else if self.sv("lc_bead_verified", &s(&[&id])).success() {
             i.submitted = true;
-        } else if ledger::trace_segment(self.s.logf.as_deref(), 50_000, &self.conf.trace_mark())
-            .is_some_and(|seg| decide::session_yield_headless(&seg))
-        {
+        } else if self.s.logf.as_deref().is_some_and(|log| {
+            decide::yielded_headless(&saga::saga_path(log), &self.conf.trace_mark())
+        }) {
             i.yield_headless = true;
         } else if !self.s.session_started {
             i.activation = self.activation_during_run();
         } else {
-            let seg = ledger::trace_segment(self.s.logf.as_deref(), 0, &self.conf.trace_mark());
             // The dwarf's own last word, gathered here and used only if the disposition
             // below lands on NoProgress (sp-1zxru) — never consulted for the decision
             // itself, which stays session_outcome's and committed's alone.
-            unlanded_reason = decide::last_assistant_text(seg.as_deref()).unwrap_or_default();
-            i.outcome = Some(decide::session_outcome(seg.as_deref()).to_string());
+            unlanded_reason = decide::last_assistant_text(session.as_deref()).unwrap_or_default();
+            i.outcome = Some(decide::session_outcome(session.as_deref()).to_string());
         }
         // SESSION_RC, committed and REQUEUE_CAUSE are passed whatever was gathered, as
         // dwarf.sh passed them; the precedence lives in decide::disposition.

@@ -287,7 +287,9 @@ fn session_started(conf: &Conf, id: &str, transcript_rows: &[&str]) {
 }
 
 fn said(text: &str) -> String {
-    serde_json::json!({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}).to_string()
+    saga_claude::lines::assistant_text(text)
+        .trim_end()
+        .to_string()
 }
 
 /// A world whose fresh start works: concierge.sh start records the new id and, when the

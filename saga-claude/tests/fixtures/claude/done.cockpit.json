@@ -1,0 +1,4 @@
+[
+  "▸ Bash ls missing-file",
+  "I created notes.txt with \"alpha\", changed it to \"beta\", and `cat` printed \"beta\"; `ls missing-file` failed with exit code 2 because the file doesn't exist, as expected."
+]

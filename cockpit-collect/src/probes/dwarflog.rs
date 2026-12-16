@@ -1,4 +1,4 @@
-//! Each live dwarf's log, folded once: a pass reads only what was appended since the last.
+//! Each live dwarf's saga, folded once: a pass reads only what was appended since the last.
 
 use super::follow::FileState;
 use dwarf::trace::Scan;
@@ -33,13 +33,15 @@ impl DwarfLogs {
             Some(log) => {
                 if meta.len() != log.seen {
                     let fold = &mut log.fold;
+                    let mut at = log.file.offset;
                     let read = log
                         .file
                         .read_appended(path, &meta, &mut self.bytes_read, |line| {
                             if line.starts_with(mark.as_bytes()) {
-                                *fold = Scan::new(tail_len);
+                                *fold = Scan::new(path, at, tail_len);
                             }
-                            fold.feed_bytes(line);
+                            at += line.len() as u64;
+                            fold.feed_bytes(line, mark);
                         });
                     if !read {
                         // The next pass builds it again.
@@ -51,16 +53,16 @@ impl DwarfLogs {
             }
             None => {
                 self.logs.remove(path);
-                let (from, segment) = dwarf::ledger::attempt_trace_at(path, 0, mark)?;
+                let (from, segment) = saga::attempt_bytes(path, 0, mark)?;
                 self.bytes_read += segment.len() as u64;
                 // A half-written last line is left for the pass that finds it whole.
                 let whole = segment
                     .iter()
                     .rposition(|&b| b == b'\n')
                     .map_or(0, |i| i + 1);
-                let mut fold = Scan::new(tail_len);
+                let mut fold = Scan::new(path, from, tail_len);
                 for line in segment[..whole].split_inclusive(|&b| b == b'\n') {
-                    fold.feed_bytes(line);
+                    fold.feed_bytes(line, mark);
                 }
                 let file = FileState::at(&meta, from + whole as u64);
                 self.logs.insert(
@@ -95,8 +97,13 @@ mod tests {
     const MARK: &str = "=== attempt-under-test";
     const NOW: i64 = 9_000;
 
-    fn said(id: &str, text: &str) -> String {
-        format!("{{\"type\":\"assistant\",\"message\":{{\"id\":\"{id}\",\"content\":[{{\"type\":\"text\",\"text\":\"{text}\"}}]}}}}\n")
+    fn said(text: &str) -> String {
+        saga::make::said(text)
+    }
+
+    /// An attempt's saga as it starts.
+    fn opened() -> String {
+        saga::make::opened()
     }
 
     fn append(path: &Path, text: &str) {
@@ -122,39 +129,98 @@ mod tests {
     #[test]
     fn a_pass_reads_only_the_bytes_appended_since_the_last_one() {
         let dir = testkit::TempDir::new("dwarflog-appended");
-        let log = dir.join("sp-a.log");
+        let log = dir.join("sp-a.saga");
         append(
             &log,
-            &(said("old", "an earlier attempt") + &format!("{MARK} 2\n") + &said("m1", "one")),
+            &(opened()
+                + &said("an earlier attempt")
+                + &format!("{MARK} 2\n")
+                + &opened()
+                + &said("one")),
         );
         let mut logs = DwarfLogs::default();
         assert_eq!(followed(&mut logs, &log), "  one");
         let built = logs.bytes_read;
         assert_eq!(
             built,
-            (format!("{MARK} 2\n").len() + said("m1", "one").len()) as u64,
+            (format!("{MARK} 2\n").len() + opened().len() + said("one").len()) as u64,
             "only the last attempt"
         );
 
         followed(&mut logs, &log);
         assert_eq!(logs.bytes_read, built);
 
-        append(&log, &said("m2", "two"));
+        append(&log, &said("two"));
         assert_eq!(followed(&mut logs, &log), "  one\n  two");
-        assert_eq!(logs.bytes_read, built + said("m2", "two").len() as u64);
+        assert_eq!(logs.bytes_read, built + said("two").len() as u64);
+    }
+
+    #[test_id(ttbu6jy)]
+    #[test]
+    fn a_saga_of_another_version_or_with_a_broken_line_is_shown_refused_by_name() {
+        let dir = testkit::TempDir::new("dwarflog-refused");
+        let version = opened().replace("\"version\":1", "\"version\":2");
+        for (name, text, line) in [
+            ("version.saga", version, 1),
+            ("broken.saga", opened() + "{not an entry\n", 2),
+        ] {
+            let log = dir.join(name);
+            append(&log, &text);
+            let tail = followed(&mut DwarfLogs::default(), &log);
+            let named = format!("refused saga {}:{line}:", log.display());
+            assert!(tail.contains(&named), "{tail}");
+        }
+    }
+
+    #[test_id(t2jye4k)]
+    #[test]
+    fn a_recorded_session_of_each_tool_reaches_the_pane_entry_by_entry() {
+        let sessions = [
+            (
+                "claude",
+                include_str!("../../../saga-claude/tests/fixtures/claude/done.saga"),
+            ),
+            (
+                "agy-never-answered",
+                include_str!("../../../saga/tests/fixtures/acp/agy-never-answered.saga"),
+            ),
+            (
+                "agy-refused",
+                include_str!("../../../saga/tests/fixtures/acp/agy-refused-then-told-why.saga"),
+            ),
+            (
+                "codex-refused",
+                include_str!("../../../saga/tests/fixtures/acp/codex-refused-then-told-why.saga"),
+            ),
+        ];
+        let dir = testkit::TempDir::new("dwarflog-recorded");
+        for (name, text) in sessions {
+            let log = dir.join(format!("{name}.saga"));
+            let mut logs = DwarfLogs::default();
+            for line in text.split_inclusive('\n') {
+                append(&log, line);
+                let tail = followed(&mut logs, &log);
+                assert!(!tail.contains("refused saga"), "{name}: {tail}");
+                let entry = saga::Entry::parse(line.trim_end()).unwrap();
+                if let saga::Body::CallStarted { name: call, .. } = entry.body {
+                    let last = tail.lines().last().unwrap_or_default();
+                    assert!(last.contains(&call), "{name}: {call}: {tail}");
+                }
+            }
+        }
     }
 
     #[test_id(t1m91mh)]
     #[test]
     fn a_new_attempt_mark_starts_the_fold_again() {
         let dir = testkit::TempDir::new("dwarflog-mark");
-        let log = dir.join("sp-a.log");
-        append(&log, &(format!("{MARK} 1\n") + &said("m1", "one")));
+        let log = dir.join("sp-a.saga");
+        append(&log, &(format!("{MARK} 1\n") + &opened() + &said("one")));
         let mut logs = DwarfLogs::default();
         followed(&mut logs, &log);
         append(
             &log,
-            &(said("m2", "two") + &format!("{MARK} 2\n") + &said("m3", "three")),
+            &(said("two") + &format!("{MARK} 2\n") + &opened() + &said("three")),
         );
         assert_eq!(followed(&mut logs, &log), "  three");
     }
@@ -163,13 +229,11 @@ mod tests {
     #[test]
     fn a_line_half_written_at_either_kind_of_read_is_taken_once_it_is_whole() {
         let dir = testkit::TempDir::new("dwarflog-torn");
-        let log = dir.join("sp-a.log");
+        let log = dir.join("sp-a.saga");
         let mut logs = DwarfLogs::default();
-        for (id, text) in [
-            ("m1", "found at the first read"),
-            ("m2", "found at a later read"),
-        ] {
-            let line = said(id, text);
+        append(&log, &opened());
+        for text in ["found at the first read", "found at a later read"] {
+            let line = said(text);
             let (head, rest) = line.split_at(30);
             append(&log, head);
             logs.read(&log, MARK, 5).unwrap();
@@ -182,8 +246,8 @@ mod tests {
     #[test]
     fn an_append_that_cannot_be_read_is_unreadable_and_the_next_pass_builds_again() {
         let dir = testkit::TempDir::new("dwarflog-failed");
-        let log = dir.join("sp-a.log");
-        append(&log, &said("m1", "one"));
+        let log = dir.join("sp-a.saga");
+        append(&log, &(opened() + &said("one")));
         let mut logs = DwarfLogs::default();
         followed(&mut logs, &log);
         // A directory in the log's place, under the held identity, opens and then fails to read.
@@ -204,22 +268,22 @@ mod tests {
     #[test]
     fn a_replaced_or_shortened_log_is_folded_again_from_its_last_attempt() {
         let dir = testkit::TempDir::new("dwarflog-replaced");
-        let log = dir.join("sp-a.log");
-        append(&log, &(said("m1", "one") + &said("m2", "two")));
+        let log = dir.join("sp-a.saga");
+        append(&log, &(opened() + &said("one") + &said("two")));
         let mut logs = DwarfLogs::default();
         followed(&mut logs, &log);
 
-        std::fs::write(&log, said("m3", "cut")).unwrap();
+        std::fs::write(&log, opened() + &said("cut")).unwrap();
         assert_eq!(followed(&mut logs, &log), "  cut");
 
         let next = dir.join("next");
         append(
             &next,
-            &(said(
-                "old",
-                "an earlier attempt, and longer than what it replaces",
-            ) + &format!("{MARK} 2\n")
-                + &said("m4", "new file")),
+            &(opened()
+                + &said("an earlier attempt, and longer than what it replaces")
+                + &format!("{MARK} 2\n")
+                + &opened()
+                + &said("new file")),
         );
         std::fs::rename(&next, &log).unwrap();
         assert_eq!(followed(&mut logs, &log), "  new file");
@@ -229,9 +293,9 @@ mod tests {
     #[test]
     fn a_log_that_is_gone_or_no_longer_live_is_forgotten() {
         let dir = testkit::TempDir::new("dwarflog-forgotten");
-        let (a, b) = (dir.join("sp-a.log"), dir.join("sp-b.log"));
-        append(&a, &said("m1", "one"));
-        append(&b, &said("m1", "one"));
+        let (a, b) = (dir.join("sp-a.saga"), dir.join("sp-b.saga"));
+        append(&a, &(opened() + &said("one")));
+        append(&b, &(opened() + &said("one")));
         let mut logs = DwarfLogs::default();
         followed(&mut logs, &a);
         followed(&mut logs, &b);

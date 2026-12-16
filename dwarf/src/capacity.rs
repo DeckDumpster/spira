@@ -34,6 +34,8 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
+use saga::{Body, Why};
+
 use crate::conf::Conf;
 use crate::ledger;
 use crate::ports::Exec;
@@ -666,60 +668,23 @@ fn probe(
 // capacity_reset_at — the OTHER side of the contract: did THIS session die to a refusal.
 // =========================================================================================
 
-/// `capacity_reset_at <logfile>`: `Some(epoch)` (`Some(0)` if the refusal carried no
-/// `resetsAt` at all) if the LAST attempt's segment ended in the account refusing the
-/// session; `None` for anything else — "the log does not exist", "the log is
-/// unparseable" and "the session failed for its own reasons" ALIKE, on purpose: reading a
-/// genuine failure as an outage would stop a bead ever being poisoned (lib.sh's own
-/// comment, carried over unchanged — that is the property CHECK 4 holds).
-pub fn reset_at(logfile: &Path, mark: &str) -> Option<i64> {
-    let meta = std::fs::metadata(logfile).ok()?;
-    if !meta.is_file() || meta.len() == 0 {
-        return None;
-    }
-    let seg = ledger::attempt_trace(logfile, 0, mark);
-    let text = String::from_utf8_lossy(&seg);
-
-    const LIMIT_TEXT: [&str; 3] = ["hit your session limit", "usage limit", "rate limit"];
-    let (mut reset, mut hit) = (0i64, false);
-    for line in text.lines() {
-        let line = line.trim();
-        if !line.starts_with('{') {
-            continue;
-        }
-        let Ok(d) = serde_json::from_str::<serde_json::Value>(line) else {
-            continue;
-        };
-        if !d.is_object() {
-            continue;
-        }
-        match d.get("type").and_then(|t| t.as_str()) {
-            Some("rate_limit_event") => {
-                let info = d.get("rate_limit_info");
-                if info.and_then(|i| i.get("status")).and_then(|s| s.as_str()) == Some("rejected") {
-                    hit = true;
-                    if let Some(r) = info
-                        .and_then(|i| i.get("resetsAt"))
-                        .and_then(|v| v.as_i64())
-                    {
-                        reset = reset.max(r);
-                    }
-                }
-            }
-            Some("result") if d.get("is_error").and_then(|b| b.as_bool()) == Some(true) => {
-                let text_field = d
-                    .get("result")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_lowercase();
-                if LIMIT_TEXT.iter().any(|t| text_field.contains(t)) {
-                    hit = true;
-                }
-            }
-            _ => {}
-        }
-    }
-    hit.then_some(reset)
+/// `capacity_reset_at <saga>`: `Some(epoch)` (`Some(0)` if the refusal carried no reset time)
+/// if the LAST attempt ended in the account refusing the session; `None` for anything else —
+/// "there is no saga" and "the session failed for its own reasons" ALIKE, on purpose: reading a
+/// genuine failure as an outage would stop a bead ever being poisoned (CHECK 4 holds that
+/// property). A saga that cannot be read is refused by name.
+pub fn reset_at(saga: &Path, mark: &str) -> Result<Option<i64>, saga::Refusal> {
+    let refusals = ledger::session(Some(saga), mark)?
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|e| match e.body {
+            Body::TurnEnded {
+                why: Why::AccountRefused { resets_at },
+                ..
+            } => Some(resets_at.value().copied().unwrap_or(0)),
+            _ => None,
+        });
+    Ok(refusals.max())
 }
 
 // =========================================================================================
@@ -767,6 +732,7 @@ pub fn withdrawn_mark(
 mod tests {
     use super::*;
     use crate::util::Out;
+    use saga::{make, Outcome};
     use std::sync::Mutex;
 
     fn dir() -> testkit::TempDir {
@@ -934,78 +900,58 @@ mod tests {
 
     const MARK: &str = "=== spira attempt";
 
+    fn saga_of(entries: &[String]) -> String {
+        make::opened() + &entries.concat()
+    }
+
+    fn reset_of(text: &str) -> Option<i64> {
+        let d = dir();
+        let p = d.join("a.saga");
+        std::fs::write(&p, text).unwrap();
+        reset_at(&p, MARK).unwrap()
+    }
+
     #[test_id(t20zxqd)]
     #[test]
-    fn missing_or_empty_log_is_none() {
+    fn missing_or_empty_saga_is_none() {
         let d = dir();
-        assert_eq!(reset_at(&d.join("missing.log"), MARK), None);
-        let empty = d.join("empty.log");
-        std::fs::write(&empty, "").unwrap();
-        assert_eq!(reset_at(&empty, MARK), None);
+        assert_eq!(reset_at(&d.join("missing.saga"), MARK), Ok(None));
+        assert_eq!(reset_of(""), None);
     }
 
     #[test_id(t7hqran)]
     #[test]
     fn a_genuine_failure_is_none_not_a_refusal() {
-        let d = dir();
-        let p = d.join("a.log");
-        std::fs::write(
-            &p,
-            "{\"type\":\"result\",\"is_error\":true,\"result\":\"some other error\"}\n",
-        )
-        .unwrap();
-        assert_eq!(reset_at(&p, MARK), None);
+        let failed = make::turn_end(Outcome::Failed, Why::Error, "some other error");
+        assert_eq!(reset_of(&saga_of(&[failed])), None);
     }
 
     #[test_id(ty9e4y9)]
     #[test]
-    fn a_rejected_rate_limit_event_with_resets_at_is_some_of_the_epoch() {
-        let d = dir();
-        let p = d.join("a.log");
-        std::fs::write(&p, r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1750003600}}"#.to_string() + "\n").unwrap();
-        assert_eq!(reset_at(&p, MARK), Some(1_750_003_600));
+    fn an_account_refusal_with_a_reset_time_is_some_of_the_epoch() {
+        let refused = make::account_refused(Some(1_750_003_600));
+        assert_eq!(reset_of(&saga_of(&[refused])), Some(1_750_003_600));
     }
 
     #[test_id(tm0nx2u)]
     #[test]
-    fn a_refusal_with_no_resets_at_is_some_zero_never_none() {
-        let d = dir();
-        let p = d.join("a.log");
-        std::fs::write(
-            &p,
-            "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"rejected\"}}\n",
-        )
-        .unwrap();
+    fn a_refusal_with_no_reset_time_is_some_zero_never_none() {
         assert_eq!(
-            reset_at(&p, MARK),
+            reset_of(&saga_of(&[make::account_refused(None)])),
             Some(0),
-            "a refusal with an unparseable/missing resetsAt is still a refusal"
+            "a refusal with no reset time is still a refusal"
         );
-    }
-
-    #[test_id(twvae5b)]
-    #[test]
-    fn the_terminal_result_text_is_the_fallback_for_a_refusal_without_a_rate_limit_event() {
-        let d = dir();
-        let p = d.join("a.log");
-        std::fs::write(&p, "{\"type\":\"result\",\"is_error\":true,\"result\":\"You have hit your session limit, try later\"}\n").unwrap();
-        assert_eq!(reset_at(&p, MARK), Some(0));
     }
 
     #[test_id(tfldfx0)]
     #[test]
-    fn only_the_last_attempt_segment_is_read() {
-        let d = dir();
-        let p = d.join("a.log");
-        std::fs::write(
-            &p,
-            format!(
-                "{MARK} 1 dwarf=a\n{{\"type\":\"rate_limit_event\",\"rate_limit_info\":{{\"status\":\"rejected\",\"resetsAt\":111}}}}\n{MARK} 2 dwarf=b\n{{\"type\":\"result\",\"is_error\":false}}\n"
-            ),
-        )
-        .unwrap();
+    fn only_the_last_attempt_is_read() {
+        let first = saga_of(&[make::account_refused(Some(111))]);
+        let second = saga_of(&[make::turn_end(Outcome::Done, Why::Finished, "")]);
         assert_eq!(
-            reset_at(&p, MARK),
+            reset_of(&format!(
+                "{MARK} 1 dwarf=a\n{first}{MARK} 2 dwarf=b\n{second}"
+            )),
             None,
             "attempt 1's refusal must not leak into attempt 2's verdict"
         );
@@ -1013,17 +959,13 @@ mod tests {
 
     #[test_id(tol9cdd)]
     #[test]
-    fn a_429_in_a_token_count_is_not_a_bare_http_status() {
-        // Regression for the substring trap lib.sh's own header warns about: a bare grep
-        // for "429"/"503" matches token counts, never an HTTP status.
+    fn a_saga_of_another_version_is_refused_by_name() {
         let d = dir();
-        let p = d.join("a.log");
-        std::fs::write(
-            &p,
-            "{\"type\":\"result\",\"is_error\":false,\"cache_read_input_tokens\":142902}\n",
-        )
-        .unwrap();
-        assert_eq!(reset_at(&p, MARK), None);
+        let p = d.join("a.saga");
+        std::fs::write(&p, make::opened().replace("\"version\":1", "\"version\":9")).unwrap();
+        let refusal = reset_at(&p, MARK).unwrap_err().to_string();
+        assert!(refusal.contains("saga version 9"), "{refusal}");
+        assert!(refusal.contains("a.saga:1"), "{refusal}");
     }
 
     // ---- the owner's check: the four cases of test-capacity-probe.sh (retired, wave 4.26) -

@@ -1,0 +1,20 @@
+[package]
+name = "saga-claude"
+license.workspace = true
+version = "1.0.0"
+edition = "2021"
+description = "saga-claude — the Claude Code adapter: the one reader of Claude Code's own output, which writes the saga."
+
+[lib]
+path = "src/lib.rs"
+[dependencies]
+saga = { path = "../saga" }
+serde_json = { version = "1", features = ["preserve_order"] }
+spira-config = { path = "../spira-config" }
+
+[dev-dependencies]
+spira-test-id = { path = "../spira-test-id" }
+testkit = { path = "../testkit" }
+
+[features]
+integration = ["saga/integration", "spira-config/integration", "spira-test-id/integration", "testkit/integration"]
