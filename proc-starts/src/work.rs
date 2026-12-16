@@ -11,6 +11,13 @@ pub const COMMS: &[&str] = &[
     "clippy-driver",
     "cc1",
     "cc1plus",
+    "clang",
+    "clang++",
+    "tsc",
+    "esbuild",
+    "next",
+    "vite",
+    "webpack",
     "collect2",
     "ld",
     "ld.bfd",
@@ -127,6 +134,7 @@ fn script<'a, 'w>(mut args: &'w [&'a str]) -> Option<(&'a str, &'w [&'a str])> {
     while let Some((&a, rest)) = args.split_first() {
         match a {
             "-c" | "-e" => return None,
+            "--test" => return Some(("node-test", rest)),
             "-m" => return rest.split_first().map(|(&m, r)| (m, r)),
             "-W" | "-X" | "-o" => args = rest.get(1..).unwrap_or_default(),
             _ if a.starts_with('-') => args = rest,
@@ -178,9 +186,8 @@ fn gate(args: &[&str]) -> Option<Kind> {
         "prebuild" | "spawn-tally" | "check-crates" | "lint-run" | "fence-run" | "fences"
         | "testenv-image" => Some(Kind::Build),
         "alert-drill" => Some(Kind::Test),
-        "status" | "cancel" | "grafana-log" | "alert-routes" | "fixture-config" | "help" => None,
-        other if other.starts_with('-') || other.starts_with("test-review") => None,
-        _ => Some(Kind::Gate),
+        // A branch names a ref with a `/`; any other word is a verb that judges nothing.
+        other => (!other.starts_with('-') && other.contains('/')).then_some(Kind::Gate),
     }
 }
 
@@ -195,10 +202,14 @@ pub fn kind(argv: &[String]) -> Option<Kind> {
     let sub = |valued: &[&str]| subcommand(args, valued).map(|(w, _)| w);
     match name {
         "rustc" | "clippy-driver" | "cargo-clippy" | "cc1" | "cc1plus" | "collect2" | "ld"
-        | "ld.bfd" | "ld.gold" | "ld.lld" | "lld" | "mold" => Some(Kind::Build),
-        "cargo-nextest" | "pytest" | "py.test" | "unittest" | "jest" | "vitest" | "mocha" => {
-            Some(Kind::Test)
+        | "ld.bfd" | "ld.gold" | "ld.lld" | "lld" | "mold" | "clang" | "clang++" | "esbuild" => {
+            Some(Kind::Build)
         }
+        // A watching compiler or a development server stands open with nothing to compile.
+        "tsc" => (!args.iter().any(|a| matches!(*a, "-w" | "--watch"))).then_some(Kind::Build),
+        "next" | "vite" | "webpack" => (sub(&[])? == "build").then_some(Kind::Build),
+        "cargo-nextest" | "pytest" | "py.test" | "unittest" | "jest" | "vitest" | "mocha"
+        | "node-test" => Some(Kind::Test),
         "cargo" => match sub(&["--config", "-C", "-Z", "--color", "--manifest-path"])? {
             "build" | "b" | "check" | "c" | "clippy" | "doc" | "rustc" | "install" => {
                 Some(Kind::Build)
@@ -239,8 +250,12 @@ pub fn kind(argv: &[String]) -> Option<Kind> {
         "round-vm" => (sub(&[])? == "run").then_some(Kind::Round),
         "queue" => {
             let (word, rest) = subcommand(args, &[])?;
-            (word == "round" && matches!(subcommand(rest, &[])?.0, "certify" | "land"))
-                .then_some(Kind::Round)
+            (word == "round"
+                && matches!(
+                    subcommand(rest, &[])?.0,
+                    "certify" | "land" | "stage" | "stage-test"
+                ))
+            .then_some(Kind::Round)
         }
         _ => None,
     }

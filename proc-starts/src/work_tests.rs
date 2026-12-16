@@ -1,4 +1,4 @@
-use crate::work::{kind, running, Kind, Procs};
+use crate::work::{kind, running, Kind, Procs, COMMS};
 
 fn of(line: &str) -> Option<Kind> {
     kind(&line.split(' ').map(String::from).collect::<Vec<_>>())
@@ -19,6 +19,10 @@ fn compiles_and_image_builds_are_builds() {
         "podman image build .",
         "buildah bud .",
         "gate prebuild spira",
+        "clang -c x.c",
+        "node n/bin/tsc -p .",
+        "node n/bin/next build",
+        "esbuild a.ts --bundle",
     ] {
         assert_eq!(of(line), Some(Kind::Build), "{line}");
     }
@@ -36,6 +40,7 @@ fn test_runs_in_any_repository_are_tests() {
         "npm run test:unit",
         "node n/jest.js",
         "go test ./...",
+        "node --test t/a.js",
     ] {
         assert_eq!(of(line), Some(Kind::Test), "{line}");
     }
@@ -54,6 +59,7 @@ fn a_gate_judging_a_branch_and_a_running_round_are_told_apart() {
         "batcher cut spira",
         "round-vm run --repo spira",
         "queue round certify b spira",
+        "queue round stage-test spira",
     ] {
         assert_eq!(of(line), Some(Kind::Round), "{line}");
     }
@@ -69,6 +75,9 @@ fn an_open_session_an_idle_worker_and_a_question_about_work_are_no_work() {
         "python3 server.py",
         "gate-worker",
         "gate status sp-1",
+        "gate some-new-verb spira",
+        "node n/bin/tsc --watch",
+        "node n/bin/next dev",
         "gate --definition spira",
         "gate test-review-run x",
         "batcher pairs spira",
@@ -80,6 +89,56 @@ fn an_open_session_an_idle_worker_and_a_question_about_work_are_no_work() {
         "sccache",
     ] {
         assert_eq!(of(line), None, "{line}");
+    }
+}
+
+#[test_id(t9gy0k7)]
+#[test]
+fn every_program_that_can_be_work_is_one_the_kernel_marks() {
+    for name in [
+        "cargo",
+        "cargo-nextest",
+        "cargo-clippy",
+        "rustc",
+        "clippy-driver",
+        "cc1",
+        "cc1plus",
+        "clang",
+        "clang++",
+        "collect2",
+        "ld",
+        "ld.bfd",
+        "ld.gold",
+        "ld.lld",
+        "lld",
+        "mold",
+        "go",
+        "pytest",
+        "py.test",
+        "python3",
+        "node",
+        "npm",
+        "pnpm",
+        "yarn",
+        "tsc",
+        "esbuild",
+        "next",
+        "vite",
+        "webpack",
+        "jest",
+        "vitest",
+        "mocha",
+        "docker",
+        "docker-buildx",
+        "docker-compose",
+        "podman",
+        "buildah",
+        "gate",
+        "batcher",
+        "round-vm",
+        "queue",
+    ] {
+        assert!(COMMS.contains(&name), "{name}");
     }
 }
 

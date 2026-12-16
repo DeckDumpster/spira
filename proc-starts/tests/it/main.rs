@@ -61,10 +61,20 @@ fn each_kind_of_work_counts_from_its_start_to_its_end() {
         ("docker", "build -t x .", [1, 0, 0, 0]),
         ("gate", "spira/sp-1 spira", [0, 0, 1, 0]),
         ("batcher", "cut spira", [0, 0, 0, 1]),
+        ("round-vm", "run wt", [0, 0, 0, 1]),
+        ("queue", "round certify b spira", [0, 0, 0, 1]),
         ("gate-worker", "0", [0; 4]),
         ("claude", "-p", [0; 4]),
     ] {
         let child = start(&dir, name, args);
+        // The name the kernel matches is the one it gave this process.
+        let comm =
+            std::fs::read_to_string(format!("{}/{}/comm", system_paths::PROC, child.id())).unwrap();
+        assert_eq!(
+            work::COMMS.contains(&comm.trim_end()),
+            want != [0; 4],
+            "{name} runs as {comm}"
+        );
         let mut marked = Marked(vec![child.id()]);
         assert_eq!(running(&mut marked), Some(want), "{name} {args}");
         end(child);
