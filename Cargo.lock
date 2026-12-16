@@ -323,6 +323,7 @@ dependencies = [
  "ports",
  "reconciler-engine",
  "runtime",
+ "saga",
  "serde_json",
  "spira-config",
  "spira-desired-state",

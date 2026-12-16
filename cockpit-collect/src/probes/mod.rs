@@ -522,7 +522,7 @@ fn dwarf_rows(cfg: &Cfg, run: &Path, dwarves: &[DwarfProc], logs: &mut dwarflog:
             .ok()
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| "=== spira attempt".to_string());
-        let log_path = run.join(format!("{bead}.log"));
+        let log_path = run.join(format!("{bead}.saga"));
         let read_at = io::now();
         let tl = usize::try_from(cfg.trace_lines).unwrap_or(0);
         let (stats, tail) = match logs.read(&log_path, &mark, tl) {
@@ -1130,8 +1130,13 @@ mod now_pass_tests {
         );
     }
 
+    /// One request of the model, and the command it ran.
     fn tool_line(id: &str, command: &str) -> String {
-        format!("{{\"type\":\"assistant\",\"message\":{{\"id\":\"{id}\",\"content\":[{{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{{\"command\":\"{command}\"}}}}]}}}}\n")
+        let request = saga::make::busy().replace(
+            r#""request":{"told":"not"}"#,
+            &format!(r#""request":{{"told":"full","value":"{id}"}}"#),
+        );
+        request + &saga::make::call("c", "Bash", serde_json::json!({ "command": command }))
     }
 
     #[test_id(t32vdza)]
@@ -1139,11 +1144,11 @@ mod now_pass_tests {
     fn a_pass_over_a_log_that_has_not_grown_reads_none_of_it() {
         let w = World::new("cockpit-now-unread");
         w.dwarf(41, "sp-one");
-        let log = w.run.join("sp-one.log");
+        let log = w.run.join("sp-one.saga");
         let first = tool_line("m1", "aaaa") + &tool_line("m1", "bbbb");
         let other = tool_line("m1", "cccc") + &tool_line("m2", "dddd");
         assert_eq!(first.len(), other.len());
-        std::fs::write(&log, &first).unwrap();
+        std::fs::write(&log, saga::make::opened() + &first).unwrap();
         let read = |kv: &HashMap<String, String>| {
             (kv["SP_DWARF0_TURNS"].clone(), kv["SP_DWARF0_ACT"].clone())
         };
@@ -1152,7 +1157,7 @@ mod now_pass_tests {
 
         let written = std::fs::metadata(&log).unwrap().modified().unwrap();
         let mut f = std::fs::File::options().write(true).open(&log).unwrap();
-        std::io::Write::write_all(&mut f, other.as_bytes()).unwrap();
+        std::io::Write::write_all(&mut f, (saga::make::opened() + &other).as_bytes()).unwrap();
         f.set_modified(written).unwrap();
         assert_eq!(
             read(&w.pass()),
@@ -1174,7 +1179,7 @@ mod now_pass_tests {
         let w = World::new("cockpit-now-tail");
         w.trace_lines.set(2);
         w.dwarf(42, "sp-one");
-        let log = w.run.join("sp-one.log");
+        let log = w.run.join("sp-one.saga");
         let unlogged = w.pass();
         assert_eq!(
             (
@@ -1185,7 +1190,7 @@ mod now_pass_tests {
         );
         assert_eq!(unlogged["SP_DWARF0_ACT0"], "(no session log)");
 
-        std::fs::write(&log, tool_line("m1", "first")).unwrap();
+        std::fs::write(&log, saga::make::opened() + &tool_line("m1", "first")).unwrap();
         assert_eq!(w.pass()["SP_DWARF0_ACT0"], "  $ Bash first");
 
         let appended = tool_line("m2", "second") + &tool_line("m3", "third");
