@@ -1,0 +1,37 @@
+#!/bin/sh
+# The cockpit's laptop half: it picks the worker and the verb, and cockpit-remote there does the rest.
+# It runs on a machine with no Spira, so it uses POSIX sh and ssh only.
+set -u
+
+refuse() {
+    printf "cockpit-spira: unknown argument '%s'; the verbs are attach, status and rotate [--force] [--dry-run]\n" "$1" >&2
+    exit 2
+}
+
+verb=${1:-attach}
+[ "$#" -eq 0 ] || shift
+# Only known words reach the remote shell.
+case $verb in
+    attach | status) [ "$#" -eq 0 ] || refuse "$1" ;;
+    rotate)
+        for flag in "$@"; do
+            case $flag in
+                --force | --dry-run) verb="$verb $flag" ;;
+                *) refuse "$flag" ;;
+            esac
+        done
+        ;;
+    *) refuse "$verb" ;;
+esac
+
+worker=${COCKPIT_HOST:-}
+record=$HOME/.config/cockpit-spira/worker
+if [ -z "$worker" ] && [ -r "$record" ]; then
+    read -r worker < "$record"
+fi
+if [ -z "$worker" ]; then
+    echo "cockpit-spira: no worker is set; set COCKPIT_HOST to your ssh name for the worker, or run the install step in Spira's docs/operating.md, \"The remote cockpit\"" >&2
+    exit 1
+fi
+
+exec ssh -t "$worker" "exec \"\$HOME/.local/bin/cockpit-remote\" $verb"

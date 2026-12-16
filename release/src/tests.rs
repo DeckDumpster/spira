@@ -8448,6 +8448,43 @@ fn a_release_of_this_workspace_ships_cockpit_remote_in_bin() {
     assert!(bins.iter().any(|b| b == "cockpit-remote"), "{bins:?}");
 }
 
+// covers: UC-operator-launchers-16
+#[test_id(tjgqxai)]
+#[test]
+fn a_built_release_holds_the_laptop_half_and_its_install_step_executable() {
+    let repo = testkit::manifest_dir().join("..").canonicalize().unwrap();
+    let halves = [
+        "cockpit/remote/cockpit-spira",
+        "cockpit/remote/cockpit-spira-install",
+    ];
+    let extra = halves
+        .iter()
+        .map(|p| {
+            let at = repo.join(p);
+            assert!(crate::fsutil::is_executable(&at), "{p} is not executable");
+            (p.to_string(), fs::read_to_string(at).unwrap(), true)
+        })
+        .collect();
+    let w = World::with_git(FakeGit {
+        extra,
+        ..Default::default()
+    });
+    let cargo = FakeCargo {
+        targets: RefCell::default(),
+        fails: false,
+    };
+    let built = build_a(&w, &cargo, None).unwrap();
+    for p in halves {
+        let held = built.dir.join(p);
+        assert!(crate::fsutil::is_executable(&held), "{p}");
+        assert_eq!(
+            fs::read(held).unwrap(),
+            fs::read(repo.join(p)).unwrap(),
+            "{p}"
+        );
+    }
+}
+
 #[test_id(t4oe4c9)]
 #[test]
 fn a_pattern_member_list_ships_the_bins_of_each_crate_it_matches() {

@@ -226,9 +226,17 @@ absent = "regen.sh fails naming the package to add (llvmPackages.clang-unwrapped
 name = "shellcheck"
 tier = "optional"
 provider = "spira-env"
-purpose = "shell lint for the shellcheck habit; without it that habit says it was skipped"
+purpose = "shell lint for the shellcheck habit (without it that habit says it was skipped) and for the test of the cockpit's laptop half"
 version_min = ""
 version_probe = "shellcheck --version | sed -n 's/^version: //p'"
+
+[[dep]]
+name = "dash"
+tier = "dev"
+provider = "spira-env"
+purpose = "the strict POSIX sh the tests run the cockpit's laptop half under; pinned by flake.nix's spira-env"
+version_min = ""
+version_probe = "readlink -f \"$(command -v dash)\""
 
 [[dep]]
 name = "actionlint"

@@ -77,6 +77,16 @@ tier = "T1"
 statement = "`cockpit-remote` ships in every release's `bin/`, is linked at `~/.local/bin/cockpit-remote` through `<releases>/current`, and from a bare ssh environment takes `attach` (also no argument, `brain`, `hunk`) to the cockpit build-repair-attach `status` to the read-only report and `rotate [--force] [--dry-run]` to the rotation, followed to its recorded end and then attached when confirmed, refusing any other argument."
 
 [[use_case]]
+id = "UC-operator-launchers-16"
+tier = "T1"
+statement = "`cockpit-spira` ships in every release as a POSIX `sh` script, takes its worker from `COCKPIT_HOST` or else the recorded one, runs the worker's `cockpit-remote` over `ssh -t` with `attach` (also no argument), `status` or `rotate [--force] [--dry-run]`, and with another argument or no worker refuses and runs no ssh."
+
+[[use_case]]
+id = "UC-operator-launchers-17"
+tier = "T1"
+statement = "The install step the operating guide gives copies `cockpit-spira` from the worker's active release to `~/.local/bin`, records the worker and prints both; run again it replaces them, and a failed fetch changes neither."
+
+[[use_case]]
 id = "UC-operator-launchers-15"
 tier = "T3"
 statement = "`concierge.sh start`, repeated with stops between, leaves exactly one transient unit active for the Concierge's tmux server, the one holding the live server, on a first launch and on the fresh-start retry; a start beside a running session creates none."
