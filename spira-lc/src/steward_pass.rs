@@ -124,7 +124,7 @@ pub fn unjudged(bound: &str, world: &dyn World) -> Option<(i32, String)> {
         Ok(missing) => Some((
             REFUSED,
             format!(
-                "refused: work done: no verdict yet for {}; record each with `work verdict`",
+                "refused: work done: no verdict yet for {}; record each with `work verdict`, or, if this pass can give none, add --no-verdict \"<why>\" to `work done`",
                 missing
                     .iter()
                     .map(|t| format!("\"{t}\""))
@@ -134,6 +134,28 @@ pub fn unjudged(bound: &str, world: &dyn World) -> Option<(i32, String)> {
         )),
         Err(refusal) => Some(refusal),
     }
+}
+
+/// What `work done` refuses a pass for. One that can give no verdict closes on `why`, noted on
+/// the item: the steward advises, so nothing is owed past the note.
+pub fn done_refusal(
+    bound: &str,
+    why: Option<&str>,
+    world: &mut dyn World,
+) -> Option<(i32, String)> {
+    let (code, refusal) = unjudged(bound, world)?;
+    let why = why.map(str::trim).filter(|w| !w.is_empty());
+    let (REFUSED, Some(why)) = (code, why) else {
+        return Some((code, refusal));
+    };
+    let noted = pass_of(bound, world).and_then(|pass| {
+        let Some((item, change)) = change_of(&pass, world)? else {
+            return Err((code, refusal));
+        };
+        let note = format!("Steward gave no verdict at {}: {why}", change.tip);
+        cannot("noting why there is no verdict", world.note(&item, &note))
+    });
+    noted.err()
 }
 
 /// A pass with no tip to read: an upkeep, or one filed over a draft or an unbuilt item.
@@ -441,11 +463,11 @@ mod tests {
 
     const BRIEF: &str = "## Surfaces\n- Cards: at `/cards`, served by `web/cards.rs`; siblings: Decks\n- Decks: at `/decks`, served by `web/decks.rs`\n\n## Conventions\n- use the helper\n";
 
-    struct Tree;
+    struct Tree(String);
 
     impl Sources for Tree {
         fn brief(&self) -> &str {
-            BRIEF
+            &self.0
         }
         fn path_exists(&self, _: &str) -> bool {
             false
@@ -466,6 +488,8 @@ mod tests {
         captured: Vec<String>,
         standing: Option<Standing>,
         submitted: Option<i64>,
+        brief: Option<String>,
+        diff: Option<String>,
     }
 
     impl World for Fake {
@@ -477,7 +501,8 @@ mod tests {
             })
         }
         fn sources(&self, _: &str, _: Option<&str>) -> Result<Box<dyn Sources>, String> {
-            Ok(Box::new(Tree))
+            let brief = self.brief.clone().unwrap_or_else(|| BRIEF.to_string());
+            Ok(Box::new(Tree(brief)))
         }
         fn is_home(&self, _: &str) -> Result<bool, String> {
             Ok(false)
@@ -491,7 +516,9 @@ mod tests {
             Ok(())
         }
         fn changed(&self, _: &str, _: &str, _: &str) -> Result<(Vec<String>, String), String> {
-            Ok((self.changed.clone(), "+fn draw_cards_by_hand()\n".into()))
+            let diff = self.diff.clone();
+            let diff = diff.unwrap_or_else(|| "+fn draw_cards_by_hand()\n".into());
+            Ok((self.changed.clone(), diff))
         }
         fn facts(&self, _: &str) -> Result<spira_config::change_pass::Facts, String> {
             Ok(self.facts.clone())
@@ -729,5 +756,151 @@ mod tests {
             Some("fits")
         );
         assert_eq!(unjudged("sp-pass", &w), None);
+    }
+
+    const REQUEST: &str = "## Build\nfirst line of the request\nsecond\nlast line of the request";
+    const LOOK: &str = "steward look deck spira/sp-x@t1 Cards Decks";
+    const DIFF_NOTICE: &str = "`git diff b0 t1`";
+
+    /// A brief of about `bytes`, listing [`BRIEF`]'s screens, between two marker lines.
+    fn long_brief(bytes: usize) -> String {
+        let mut brief = format!("{BRIEF}- the brief's first rule\n");
+        while brief.len() < bytes {
+            brief.push_str("- another convention of the product\n");
+        }
+        brief + "- the brief's last rule"
+    }
+
+    /// A diff of about `bytes` whose last line is the only one that says `draw_the_very_end`.
+    fn long_diff(bytes: usize) -> String {
+        let mut diff = String::from("+the diff starts here\n");
+        while diff.len() < bytes {
+            diff.push_str("+a line of the change, é\n");
+        }
+        diff + "+fn draw_the_very_end()\n"
+    }
+
+    fn large(paths: &[&str], brief: usize, diff: usize) -> Fake {
+        let mut w = submitted(paths);
+        w.rows.insert("sp-x".into(), row("Draw", REQUEST));
+        w.brief = Some(long_brief(brief));
+        w.diff = Some(long_diff(diff));
+        w
+    }
+
+    /// `show`'s answer as the steward receives it: after the recorded-answer limit.
+    fn received(w: &mut Fake) -> String {
+        let shown = say(w, "sp-pass", &["show"], None).unwrap();
+        crate::control::work_requests::capped(&shown).0
+    }
+
+    fn assert_holds(answer: &str, parts: &[&str]) {
+        for part in parts {
+            assert!(answer.contains(part), "missing {part}: {:.400}", answer);
+        }
+    }
+
+    #[test_id(tlb22en)]
+    #[test]
+    fn a_large_change_is_answered_with_the_whole_item_and_brief_and_a_shortened_diff() {
+        for diff in [40_000, 400_000] {
+            let mut w = large(&["lib/draw.rs"], 17_000, diff);
+            let answer = received(&mut w);
+            let brief = long_brief(17_000);
+            assert_holds(
+                &answer,
+                &[
+                    "# The item (sp-x): Draw\n\nVerdict title: Draw\nBranch: spira/sp-x\nTip: t1",
+                    REQUEST,
+                    &brief,
+                    "+the diff starts here",
+                    DIFF_NOTICE,
+                ],
+            );
+            assert!(!answer.contains("[output truncated"), "{diff}");
+            assert!(!answer.contains("draw_the_very_end"), "{diff}");
+        }
+    }
+
+    #[test_id(tgl85tv)]
+    #[test]
+    fn a_large_change_to_a_screen_keeps_the_whole_look_command() {
+        let mut w = large(&["web/cards.rs"], 17_000, 400_000);
+        let answer = received(&mut w);
+        assert_holds(&answer, &["# The item (sp-x): Draw", DIFF_NOTICE, LOOK]);
+    }
+
+    #[test_id(tejlgmg)]
+    #[test]
+    fn a_brief_that_leaves_no_room_is_shortened_and_the_item_is_not() {
+        let mut w = large(&["web/cards.rs"], 60_000, 400_000);
+        let answer = received(&mut w);
+        assert_holds(
+            &answer,
+            &[
+                "# The item (sp-x): Draw",
+                REQUEST,
+                "the brief's first rule",
+                "`git show t1:.spira/product.md`",
+                DIFF_NOTICE,
+                LOOK,
+            ],
+        );
+        assert!(!answer.contains("the brief's last rule"));
+        assert!(!answer.contains("+the diff starts here"));
+        assert!(!answer.contains("[output truncated"));
+    }
+
+    #[test_id(te6v8r9)]
+    #[test]
+    fn a_departure_may_quote_the_part_of_the_diff_show_left_out() {
+        let mut w = large(&["lib/draw.rs"], 17_000, 400_000);
+        assert!(!received(&mut w).contains("draw_the_very_end"));
+        let departs = ["Draw", "departs", "--quote", "draw_the_very_end", "-"];
+        let cites = "brief: \"use the helper\"";
+        say(&mut w, "sp-pass", &departs, Some(cites)).unwrap();
+        assert_eq!(
+            spira_config::change_pass::verdict_at(&w.facts, "t1"),
+            Some("departs")
+        );
+    }
+
+    #[test_id(txvg7dj)]
+    #[test]
+    fn a_change_that_fits_is_shown_uncut() {
+        let mut w = large(&["lib/draw.rs"], 17_000, 20_000);
+        let answer = received(&mut w);
+        assert_holds(&answer, &["draw_the_very_end"]);
+        assert!(!answer.contains(DIFF_NOTICE) && !answer.contains("is cut here"));
+    }
+
+    #[test_id(tsv461a)]
+    #[test]
+    fn a_pass_that_cannot_give_a_verdict_closes_on_its_reason_noted_on_the_item() {
+        let mut w = submitted(&["web/cards.rs"]);
+        for why in [None, Some("  ")] {
+            let (code, refusal) = done_refusal("sp-pass", why, &mut w).unwrap();
+            assert_eq!(code, REFUSED);
+            assert!(refusal.contains("--no-verdict"), "{refusal}");
+        }
+        assert!(w.notes.is_empty());
+
+        let why = Some("the capture would not start");
+        assert_eq!(done_refusal("sp-pass", why, &mut w), None);
+        assert_eq!(
+            w.notes["sp-x"],
+            "Steward gave no verdict at t1: the capture would not start"
+        );
+        assert!(w.facts.is_empty() && w.counted.is_empty() && w.metadata.is_empty());
+    }
+
+    #[test_id(ttrhhkc)]
+    #[test]
+    fn a_judged_pass_closes_without_a_note_of_having_no_verdict() {
+        let mut w = submitted(&["lib/draw.rs"]);
+        say(&mut w, "sp-pass", &["Draw", "fits"], None).unwrap();
+        let before = w.notes["sp-x"].clone();
+        assert_eq!(done_refusal("sp-pass", Some("why"), &mut w), None);
+        assert_eq!(w.notes["sp-x"], before);
     }
 }
