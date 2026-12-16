@@ -42,7 +42,6 @@ groups:
         condition: C
         noDataState: Alerting
         execErrState: OK
-        # The bound: a restart under 90s plus a turn at most one sweep later, inside the 5m window held for one 300s evaluation.
         for: 5m
         data:
           - refId: A
