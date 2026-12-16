@@ -198,6 +198,10 @@ fn a_tree_with_a_directory_the_stage_cannot_enter_resolves_because_the_stage_doe
     std::fs::create_dir_all(&sealed).unwrap();
     let open = std::fs::metadata(&sealed).unwrap().permissions();
     std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(0o000)).unwrap();
+    assert!(
+        std::fs::read_dir(&sealed).is_err(),
+        "the directory must be unreadable for this test to mean anything"
+    );
     let sink = Sink::start();
     let (code, stdout, stderr) = w.resolve(&sink, &w.active_release(), &tree);
     std::fs::set_permissions(&sealed, open).unwrap();

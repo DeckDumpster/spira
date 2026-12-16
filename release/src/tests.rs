@@ -3447,6 +3447,51 @@ fn verify_stages_the_task_mode_overrides_activation_would_write() {
     );
 }
 
+#[test_id(tcn3xvl)]
+#[test]
+fn a_live_override_in_a_tree_that_declares_no_task_refuses_the_stage() {
+    let w = World::with_git(FakeGit::default());
+    let rel = w.cfg.releases.join("no-tasks");
+    declare_overrides_key(&rel);
+    exe(&rel.join("bin/spira-config"), "#!/bin/sh\nexit 0\n");
+    let toml = Path::new(&w.cfg.toml_spec().unwrap()).to_path_buf();
+    file(
+        &toml,
+        "[spira]\nid_prefix = \"sp\"\ntask_mode_overrides = \"heartbeat=observe\"\n",
+    );
+    let e = verify::staged_config(&w.cfg, &rel).unwrap_err();
+    assert!(e.contains("declares no task"), "{e}");
+}
+
+#[test_id(t1pvvdo)]
+#[test]
+fn a_blank_override_stages_without_reading_the_tree_for_tasks() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = World::with_git(FakeGit::default());
+    let rel = w.cfg.releases.join("sealed");
+    declare_overrides_key(&rel);
+    exe(&rel.join("bin/spira-config"), "#!/bin/sh\nexit 0\n");
+    let toml = Path::new(&w.cfg.toml_spec().unwrap()).to_path_buf();
+    file(
+        &toml,
+        "[spira]\nid_prefix = \"sp\"\ntask_mode_overrides = \"\"\n",
+    );
+    let sealed = rel.join("sealed");
+    fs::create_dir_all(&sealed).unwrap();
+    let open = fs::metadata(&sealed).unwrap().permissions();
+    fs::set_permissions(&sealed, fs::Permissions::from_mode(0o000)).unwrap();
+    let readable = fs::read_dir(&sealed).is_ok();
+    let staged = verify::staged_config(&w.cfg, &rel);
+    fs::set_permissions(&sealed, open).unwrap();
+    assert!(
+        !readable,
+        "the directory must be unreadable for this test to mean anything"
+    );
+    if let Some((dir, _)) = staged.unwrap_or_else(|e| panic!("{e}")) {
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
 #[test_id(tr1okwi)]
 #[test]
 fn a_tree_whose_tasks_still_name_a_group_or_lie_outside_deciders_is_read_by_name_and_keeps_its_overrides(
