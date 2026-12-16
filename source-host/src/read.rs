@@ -1402,6 +1402,7 @@ mod tests {
         assert!(images(&host).is_err());
         host.clock.advance(5_001);
         assert!(images(&host).is_err());
+        assert_eq!(host.docker_asked("images"), 2);
         let fresh = host.images_waiting.lock().unwrap().pop().unwrap();
         host.finish_images(Some("a\nb\nc\n"));
         assert!(
