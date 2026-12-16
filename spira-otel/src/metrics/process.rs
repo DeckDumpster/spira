@@ -10,8 +10,9 @@ use super::{code_of, error_class, outcome_of, MetricsSink, Run};
 
 /// What the push may add to the command's own wall time; a slower endpoint loses the sample.
 pub const DEADLINE: Duration = Duration::from_millis(250);
-/// The OpenTelemetry exporter's variable for that limit, in milliseconds; `0` pushes nothing.
-pub const DEADLINE_ENV: &str = "OTEL_EXPORTER_OTLP_METRICS_TIMEOUT";
+/// Overrides [`DEADLINE`] in milliseconds, `0` pushing nothing, for a caller that waits for the
+/// sample. Not the OpenTelemetry exporter's variable, which a host may set for its own exporter.
+pub const DEADLINE_ENV: &str = "OTLP_EXIT_PUSH_DEADLINE_MS";
 
 /// [`DEADLINE`] unless [`DEADLINE_ENV`] holds a whole number of milliseconds.
 pub fn deadline() -> Duration {
@@ -158,7 +159,7 @@ mod tests {
 
     #[test_id(twq18jf)]
     #[test]
-    fn the_push_deadline_is_the_exporters_when_it_names_milliseconds_else_the_default() {
+    fn the_push_deadline_is_the_override_when_it_names_milliseconds_else_the_default() {
         assert_eq!(deadline_from(Some("30000")), Duration::from_secs(30));
         assert_eq!(deadline_from(Some("0")), Duration::ZERO);
         assert_eq!(deadline_from(Some("soon")), DEADLINE);
