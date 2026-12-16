@@ -1832,6 +1832,123 @@ pub(crate) mod verdict_run {
         }
     }
 
+    /// The `--settings` the session port is launched with under a heimdall threshold of `still`.
+    fn settings_launched_under(still: Option<&str>) -> serde_json::Value {
+        let _otel = OTEL.lock().unwrap_or_else(|e| e.into_inner());
+        let work = testkit::TempDir::new("dwarf-bounds-launch");
+        let w = work.path().to_path_buf();
+        std::fs::create_dir_all(w.join("bin")).unwrap();
+        testkit::write_exe(w.join("bin/dwarf"), "#!/bin/sh\n");
+        let port = ScratchAtLaunch {
+            dir: w.join("none"),
+            seen: Default::default(),
+        };
+        let mut vars = crate::tests::complete_vars();
+        vars.insert("SPIRA_REPO".into(), "shared".into());
+        if let Some(still) = still {
+            vars.insert("SPIRA_HEIMDALL_STILL_SECS".into(), still.into());
+        }
+        let cwd = std::env::current_dir().unwrap();
+        let res = with_run_launching(
+            vars,
+            &NoBd,
+            Dirty(vec![]),
+            &Lc,
+            &|| 0,
+            &Seams(Default::default()),
+            &Mute::default(),
+            &port,
+            "",
+            |r| {
+                r.s.logf = Some(w.join("log"));
+                r.s.bead = "sp-x".into();
+                r.s.model_override = Some("m".into());
+                let bin = w.join("model-bin");
+                std::fs::create_dir_all(&bin).unwrap();
+                testkit::write_exe(bin.join("work"), "#!/bin/sh\n");
+                r.d.env.set(
+                    spira_config::release_env::MODEL_BIN_OVERRIDE_ENV,
+                    &bin.display().to_string(),
+                );
+                r.conf.run = w.join("run");
+                r.conf.home = w.join("spira");
+                let ran = r.session(&w).map_err(|a| format!("{a:?}"));
+                r.hb_done.store(true, std::sync::atomic::Ordering::SeqCst);
+                r.teardown(0);
+                ran
+            },
+        );
+        std::env::set_current_dir(cwd).unwrap();
+        res.unwrap();
+        let seen = port.seen.lock().unwrap();
+        let args = &seen[0].0;
+        let at = args.iter().position(|a| a == "--settings").unwrap();
+        serde_json::from_str(&args[at + 1]).unwrap()
+    }
+
+    #[test_id(tqablyv)]
+    #[test]
+    fn a_session_on_a_registered_executor_is_given_no_shell_prefix() {
+        let work = testkit::TempDir::new("dwarf-bounds-executor");
+        let w = work.path().to_path_buf();
+        std::fs::create_dir_all(w.join("bin")).unwrap();
+        testkit::write_exe(w.join("bin/dwarf"), "#!/bin/sh\n");
+        let mut vars = crate::tests::complete_vars();
+        vars.insert("SPIRA_REPO".into(), "shared".into());
+        let settings = with_run_launching(
+            vars,
+            &NoBd,
+            Dirty(vec![]),
+            &Lc,
+            &|| 0,
+            &Seams(Default::default()),
+            &Mute::default(),
+            &Launched(Default::default()),
+            "",
+            |r| {
+                r.s.model_override = Some("m".into());
+                r.conf.run = w.join("run");
+                r.conf.home = w.join("spira");
+                let mut settings = |executor| {
+                    r.s.executor = executor;
+                    let args = r.claude_argv(&w.join("sys")).unwrap();
+                    let at = args.iter().position(|a| a == "--settings").unwrap();
+                    args[at + 1].clone()
+                };
+                let local = settings(None);
+                let remote = settings(Some(crate::executor::Registered {
+                    name: "r".into(),
+                    argv: vec!["adapter".into()],
+                }));
+                (local, remote)
+            },
+        );
+        assert!(
+            settings.0.contains("CLAUDE_CODE_SHELL_PREFIX"),
+            "{}",
+            settings.0
+        );
+        assert!(
+            !settings.1.contains("CLAUDE_CODE_SHELL_PREFIX"),
+            "{}",
+            settings.1
+        );
+    }
+
+    #[test_id(tct2e7x)]
+    #[test]
+    fn a_launched_session_is_given_a_silence_bound_below_the_configured_alarm() {
+        for (site, still) in [(None, 900), (Some("600"), 600)] {
+            let settings = settings_launched_under(site);
+            let prefix = settings["env"]["CLAUDE_CODE_SHELL_PREFIX"]
+                .as_str()
+                .unwrap_or_else(|| panic!("no shell prefix: {settings}"));
+            let (program, ms) = prefix.split_once(" --bound-run ").unwrap();
+            assert!(Path::new(program).ends_with("bin/dwarf"), "{prefix}");
+            assert_eq!(ms.parse::<u64>().unwrap(), still * 400, "{site:?}");
+        }
+    }
+
     #[test_id(tdocdsy)]
     #[test]
     fn an_enforced_session_is_launched_on_an_empty_scratch_it_may_write_and_teardown_removes_it() {

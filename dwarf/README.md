@@ -180,10 +180,37 @@ no forge tokens). Its `PATH` holds the release's `model-bin/` directory, which h
 the toolchain and the rune's `RUNE_BINS`; a release without `model-bin/work` refuses the start. The `--settings` JSON registers the
 hooks: PostToolUse mail delivery and, for a habits rune, `habits`; PreToolUse `dwarf-fence.sh`,
 `dwarf-amend-block.sh`, `statute-check-hook.sh`, `script-running-guard.sh`, `dwarf search-fence` and, for
-shell calls, `dwarf bash-stdin`. A rune that builds leases one build directory for the bead and points
+shell calls, `dwarf bash-stdin`. A local session's shell prefix is `dwarf --bound-run` (Command bounds, below). A rune that builds leases one build directory for the bead and points
 `CARGO_TARGET_DIR` at it. Dwarves started together sleep a random jitter first. A pilgrim rune walks the real
 system: when the repository names an MCP server, `pilgrim-login` signs it in to the site before the session
 and the server is released after it (`pilgrim_site.rs`); with no site, nothing runs first.
+
+**Command bounds.** A local session's `--settings` sets `CLAUDE_CODE_SHELL_PREFIX` to
+`dwarf --bound-run <ms>`, which leaves the call's command text alone, so allow lists match it as written.
+The client runs hooks and MCP servers through the prefix too; only a shell-tool command line is bounded.
+The command runs below a child subreaper, so a process that takes its own session or loses its parent
+stays below it. It is ended at the first of two bounds:
+
+- **Time limit:** the call's `timeout`, or the 30-minute default, at most 60 minutes. The client signals
+  the command then, and reports `Command timed out after <n>` itself; it takes no output written later.
+- **Silence bound:** two fifths of `SPIRA_HEIMDALL_STILL_SECS`. The command is ended when a whole such
+  window passes with no new process and no output written, so within two windows of its last movement
+  and before `builder-still`. A `sleep <N>` within its seconds, a compile `work test` marks, a
+  `rustc`, `rustdoc` or `clippy-driver` using CPU, and an `sccache` client of one (the shared server does
+  its work) do not count as still. Nothing else is exempt. The result exits 124 and names the bound and
+  the elapsed time.
+
+At either bound every process the command started is ended: children, pipeline, and any with its own
+session or process group or with no parent left. The agent, the session's other commands and services the
+command only talked to (`spira-sccache-server`) are left alone. A command that ends within its bounds is
+as it would be without the prefix. `builder-still` is the fallback when this fails.
+
+**The host's `/tmp`** is not private, and a command can still create files there. A private one for an
+unprivileged session needs a user namespace around it, inside which `work test`'s bubblewrap sandbox is
+refused. The session's `TMPDIR` is inside its worktree and goes with it; the builder's brief says only
+that a base copy for "seen red", and its build target, go under `$TMPDIR` and never a literal `/tmp`
+path, and nothing of any other file; `sweep.reclaim` removes idle top-level directories but not plain
+files, nor directories holding a socket or fifo; the host's own tmpfiles age rule takes the rest.
 
 **Heartbeat.** Every `RUNE_HEARTBEAT_SECONDS` the heartbeat thread renews the claim lease to now plus the
 lease length, renews the identity lease, and publishes the session's state and age marks. It decides from

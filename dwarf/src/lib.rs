@@ -7,6 +7,7 @@ extern crate spira_test_id;
 pub mod account_pick;
 pub mod bash_stdin;
 pub mod bd;
+pub mod bound;
 pub mod brief;
 pub mod capacity;
 pub mod capacity_cli;
