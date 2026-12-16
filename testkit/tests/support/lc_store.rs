@@ -14,7 +14,16 @@ pub struct LcStore {
     socket: PathBuf,
     toml: PathBuf,
     child: Option<Child>,
+    lock_clock: Option<LockClock>,
 }
+
+struct LockClock {
+    file: PathBuf,
+    now_ms: std::cell::Cell<u64>,
+}
+
+/// Far past the end of any lock a test takes, so one move lapses every lock held.
+const LAPSE_MS: u64 = 3_600_000;
 
 pub(super) fn home() -> PathBuf {
     let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
@@ -60,12 +69,34 @@ impl LcStore {
     /// [`LcStore::serving`] with `extra` config keys declared, such as a backup destination,
     /// which starts the store's shipper.
     pub fn serving_with(tag: &str, extra: &[(&str, &str)]) -> LcStore {
+        LcStore::create(tag, extra, false)
+    }
+
+    /// [`LcStore::serving_with`] with the clock its locks are judged on held still at zero until
+    /// [`LcStore::lapse_locks`] moves it, so a lock lives exactly as long as the test lets it.
+    pub fn serving_on_lock_clock(tag: &str, extra: &[(&str, &str)]) -> LcStore {
+        LcStore::create(tag, extra, true)
+    }
+
+    fn create(tag: &str, extra: &[(&str, &str)], moved_clock: bool) -> LcStore {
         let dir = TempDir::new(tag);
         let run = dir.join("run");
         std::fs::create_dir_all(&run).unwrap();
         std::fs::create_dir_all(dir.join("home")).unwrap();
         std::fs::create_dir_all(dir.join("release/bin")).unwrap();
         let socket = dir.join("lc.sock");
+        let lock_clock = moved_clock.then(|| {
+            let file = dir.join("lock_now_ms");
+            std::fs::write(&file, "0").unwrap();
+            LockClock {
+                file,
+                now_ms: std::cell::Cell::new(0),
+            }
+        });
+        let clock_file = lock_clock
+            .as_ref()
+            .map(|c| c.file.display().to_string())
+            .unwrap_or_default();
         let declared = [
             ("SPIRA_WORKSPACES", dir.display().to_string()),
             ("SPIRA_RUN", run.display().to_string()),
@@ -74,6 +105,7 @@ impl LcStore {
                 dir.join("control.db").display().to_string(),
             ),
             ("SPIRA_LC_SOCKET", socket.display().to_string()),
+            ("SPIRA_LC_LOCK_CLOCK_FILE", clock_file),
         ];
         let declared: Vec<(&str, &str)> = declared
             .iter()
@@ -86,6 +118,7 @@ impl LcStore {
             socket,
             toml,
             child: None,
+            lock_clock,
         };
         let created = store.lc(&["admin-create-store"]);
         assert!(created.status.success(), "{}", text(&created.stderr));
@@ -130,6 +163,20 @@ impl LcStore {
         }
         std::fs::remove_file(&self.socket).expect("the served socket");
         self.serve(Some(now));
+    }
+
+    /// Moves the clock the store judges locks on past the end of every lock it holds and every
+    /// lock it grants until the next call, while the store stays open.
+    pub fn lapse_locks(&self) {
+        let clock = self
+            .lock_clock
+            .as_ref()
+            .expect("served by serving_on_lock_clock");
+        let to = clock.now_ms.get() + LAPSE_MS;
+        clock.now_ms.set(to);
+        let staged = clock.file.with_extension("new");
+        std::fs::write(&staged, to.to_string()).unwrap();
+        std::fs::rename(staged, &clock.file).unwrap();
     }
 
     /// The config the store is served under, for another program that reads it.

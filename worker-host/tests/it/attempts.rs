@@ -27,7 +27,15 @@ pub(crate) fn rig() -> Rig {
 }
 
 pub(crate) fn rig_with(extra: &[(&str, &str)]) -> Rig {
-    let store = LcStore::serving_with("host-attempts", extra);
+    rig_on(LcStore::serving_with("host-attempts", extra))
+}
+
+/// A rig whose store judges its locks on a clock only [`LcStore::lapse_locks`] moves.
+pub(crate) fn rig_on_lock_clock(extra: &[(&str, &str)]) -> Rig {
+    rig_on(LcStore::serving_on_lock_clock("host-attempts", extra))
+}
+
+fn rig_on(store: LcStore) -> Rig {
     let root = testkit::TempDir::new("host-attempts-rig");
     let adapter = root.join("adapter");
     std::fs::create_dir_all(&adapter).unwrap();
