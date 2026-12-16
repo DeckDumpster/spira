@@ -107,24 +107,20 @@ fn depart_verb(args: &[String]) -> i32 {
 }
 
 fn surfaces_verb(args: &[String]) -> i32 {
-    let usage = || {
+    let Some(bead::steward::SurfacesArgs {
+        repo,
+        head,
+        landed,
+        file,
+    }) = bead::steward::surfaces_args(args)
+    else {
         eprintln!("{USAGE}");
-        rule::CANNOT_TELL
-    };
-    let [repo, rest @ ..] = args else {
-        return usage();
-    };
-    let (Some(head), Some(items), Some(file)) = (
-        flag(rest, "--head"),
-        flag(rest, "--items"),
-        flag(rest, "--brief-file"),
-    ) else {
-        return usage();
+        return rule::CANNOT_TELL;
     };
     let text = if file == "-" {
         std::io::read_to_string(std::io::stdin())
     } else {
-        std::fs::read_to_string(file)
+        std::fs::read_to_string(&file)
     };
     let text = match text {
         Ok(t) => t,
@@ -133,22 +129,17 @@ fn surfaces_verb(args: &[String]) -> i32 {
             return rule::CANNOT_TELL;
         }
     };
-    let real = match steward::real::Real::for_repo(repo) {
+    let real = match steward::real::Real::for_repo(&repo) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("steward surfaces: cannot tell: {e}");
             return rule::CANNOT_TELL;
         }
     };
-    let items: Vec<String> = items
-        .split(',')
-        .filter(|i| !i.is_empty())
-        .map(str::to_string)
-        .collect();
     let request = surfaces::Request {
-        repo,
-        head,
-        items: &items,
+        repo: &repo,
+        head: &head,
+        items: &landed,
         brief: &text,
     };
     match surfaces::run(&real, &request) {

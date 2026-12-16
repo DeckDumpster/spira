@@ -351,6 +351,50 @@ pub fn surfaces_section(base: &str, head: &str, landed: &[String], untrue: &[Str
     )
 }
 
+/// The `steward surfaces` command; the corrected brief goes on its stdin.
+pub fn surfaces_argv(repo: &str, head: &str, landed: &[String]) -> Vec<String> {
+    let landed = landed.join(",");
+    [
+        "surfaces",
+        repo,
+        "--head",
+        head,
+        "--items",
+        &landed,
+        "--brief-file",
+        "-",
+    ]
+    .map(String::from)
+    .to_vec()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct SurfacesArgs {
+    pub repo: String,
+    pub head: String,
+    pub landed: Vec<String>,
+    pub file: String,
+}
+
+/// What follows the verb of a [`surfaces_argv`].
+pub fn surfaces_args(args: &[String]) -> Option<SurfacesArgs> {
+    let (repo, rest) = args.split_first()?;
+    let flag = |name: &str| {
+        let at = rest.iter().position(|a| a == name)?;
+        rest.get(at + 1).cloned()
+    };
+    Some(SurfacesArgs {
+        repo: repo.clone(),
+        head: flag("--head")?,
+        landed: flag("--items")?
+            .split(',')
+            .filter(|i| !i.is_empty())
+            .map(str::to_string)
+            .collect(),
+        file: flag("--brief-file")?,
+    })
+}
+
 /// The landed items a [`surfaces_section`] names.
 pub fn landed_of(description: &str) -> Vec<String> {
     description

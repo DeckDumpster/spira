@@ -81,6 +81,13 @@ fn changes(named: &str) -> Vec<Changed> {
         .collect()
 }
 
+fn renames_of(changed: &[Changed]) -> Vec<(String, String)> {
+    changed
+        .iter()
+        .filter_map(|c| Some((c.from.clone()?, c.path.clone())))
+        .collect()
+}
+
 /// Every file of a tree and every directory that holds one.
 struct Tree {
     entries: BTreeSet<String>,
@@ -234,10 +241,34 @@ impl Looking<'_> {
         let changed = changes(&named);
         let at_head = Tree::read(&git, &head)?;
         let exists = |p: &str| at_head.has(p);
-        let renames: Vec<(String, String)> = changed
-            .iter()
-            .filter_map(|c| Some((c.from.clone()?, c.path.clone())))
-            .collect();
+        let mut renames = renames_of(&changed);
+        // A Surfaces path gone before `base` is one no correction reached: the commit that took
+        // it still says where it went and who took it.
+        let at_base = Tree::read(&git, &base)?;
+        let (mut earlier, mut fresh): (Vec<String>, bool) = (Vec::new(), false);
+        for path in spira_config::brief::untrue_surfaces(&brief, &exists) {
+            if at_base.has(&path) {
+                fresh = true;
+                continue;
+            }
+            let gone = git(&[
+                "log",
+                "-1",
+                "--format=%H %s",
+                "--no-renames",
+                "--diff-filter=D",
+                &head,
+                "--",
+                &path,
+            ])?; // BDQ_READ_CONSIDERED="git log, no bead store"
+            let Some((commit, subject)) = gone.trim().split_once(' ') else {
+                continue;
+            };
+            let took = format!("{commit}^..{commit}");
+            let named = git(&["diff", "--name-status", "-M", "--no-color", &took])?; // BDQ_READ_CONSIDERED="git diff, no bead store"
+            renames.extend(renames_of(&changes(&named)));
+            earlier.extend(spira_config::brief::item_ids(subject));
+        }
         let mut found = brief_upkeep::broken_pointers(&brief, &exists, &renames);
         let broken = found.len() as u32;
         let mut correction = None;
@@ -247,7 +278,11 @@ impl Looking<'_> {
                 .iter_mut()
                 .filter(|a| a.kind == brief_upkeep::Kind::Surfaces)
                 .for_each(|a| a.text = None),
-            brief_upkeep::Correction::Left => {}
+            // No corrected brief would pass, so these are amendments like any other.
+            brief_upkeep::Correction::Left => found
+                .iter_mut()
+                .filter(|a| a.kind == brief_upkeep::Kind::Surfaces)
+                .for_each(|a| a.kind = brief_upkeep::Kind::Pointer),
         }
         let mut mended: Vec<brief_upkeep::Amendment> = Vec::new();
         if correction.is_some() {
@@ -267,7 +302,6 @@ impl Looking<'_> {
         if repo == self.home_repo {
             surfaces = self.machinery(&checkout, &base, &head, &brief)?;
         } else {
-            let at_base = Tree::read(&git, &base)?;
             for dir in new_directories(&added, &at_base) {
                 surfaces.extend(brief_upkeep::unlisted_surface(
                     &brief,
@@ -329,7 +363,7 @@ impl Looking<'_> {
             base,
             correction: correction.filter(|_| !corrected.is_empty()),
             corrected,
-            items: ids,
+            items: if earlier.is_empty() { ids } else { earlier },
             amendments,
             open,
             broken,
@@ -474,11 +508,7 @@ fn correct(at: &Looking, surfaces: &Surfaces, faults: &[Amendment]) -> Result<()
     if owed.is_empty() {
         return Ok(());
     }
-    // Recorded only once landed: a failure leaves the fault for a later pass.
-    let carrier = (at.correct)(surfaces)?;
-    let item = surfaces.items.first().map_or("", String::as_str);
-    owed.iter()
-        .try_for_each(|a| record(at, item, &carrier, surfaces.repo, a))
+    (at.correct)(surfaces).map(drop)
 }
 
 fn session(pass: &Pass, at: &Looking) -> Result<(), String> {
@@ -524,7 +554,8 @@ fn session(pass: &Pass, at: &Looking) -> Result<(), String> {
         .find(|l| !l.is_empty())
         .ok_or("work file printed no id")?;
     fact(at, &item, STEWARD_PASS.as_str(), &format!("{marker} {id}"))?;
-    for a in pass.amendments.iter().filter(|a| a.text.is_none()) {
+    let judged = pass.amendments.iter().filter(|a| a.text.is_none());
+    for a in judged.filter(|a| a.kind != "surfaces") {
         record(at, &item, id, &pass.repo, a)?;
     }
     Ok(())
@@ -691,7 +722,7 @@ mod tests {
             sent.lock().unwrap().push(m.to_string());
             Ok("sp-ask9".to_string())
         };
-        let carriers = Carriers::at(dir);
+        let carriers = Carriers::at(dir, store);
         let correct = |s: &Surfaces| carriers.run(s.repo, s.head, s.items, s.brief);
         with(&Looking {
             lc: &lc,
@@ -735,11 +766,15 @@ mod tests {
     /// per title, under `.git/carriers`, `landed` once its branch is handed to the queue.
     struct Carriers {
         git: GitRepo,
+        store: Arc<Store>,
+        queue_down: bool,
     }
 
     impl Carriers {
-        fn at(dir: &Path) -> Carriers {
+        fn at(dir: &Path, store: &Arc<Store>) -> Carriers {
             Carriers {
+                store: store.clone(),
+                queue_down: dir.join(".git/queue-down").exists(),
                 git: GitRepo {
                     dir: dir.to_path_buf(),
                     land_ref: "main".into(),
@@ -795,12 +830,15 @@ mod tests {
             self.git.exists_at_land_ref(path)
         }
         fn item(&self, id: &str) -> Result<Option<rule::ItemRecord>, String> {
-            let landed = self.git.tip(&format!("spira/{id}"))?.is_some();
+            let landed = !self.queue_down && self.git.tip(&format!("spira/{id}"))?.is_some();
             Ok(Some(rule::ItemRecord {
                 repo: "app".into(),
                 state: if landed { "SUBMITTED" } else { "READY" }.into(),
                 held_by: None,
-                holds: vec![],
+                holds: match std::fs::read_to_string(self.git.dir.join(".git/held")) {
+                    Ok(held) if held == id => vec!["manual".into()],
+                    _ => vec![],
+                },
             }))
         }
         fn foreign_commits(&self, item: &str) -> Result<usize, String> {
@@ -816,6 +854,9 @@ mod tests {
             self.git.publish(item, draft)
         }
         fn land(&self, _: &str) -> Result<(), String> {
+            if self.queue_down {
+                return Err("the queue is down".into());
+            }
             Ok(())
         }
     }
@@ -830,7 +871,8 @@ mod tests {
         fn landing_brief(&self) -> Result<Option<String>, String> {
             bead::steward::brief_in(&self.git.dir, &self.git.land_ref)
         }
-        fn record(&self, _: &str, _: FactKind, _: &str) -> Result<(), String> {
+        fn record(&self, _: &str, _: FactKind, cause: &str) -> Result<(), String> {
+            self.store.facts.lock().unwrap().push(cause.to_string());
             Ok(())
         }
         fn file_entry_item(&self, _: &str, title: &str, _: &str, _: u8) -> Result<String, String> {
@@ -839,11 +881,11 @@ mod tests {
         fn withdraw(&self, item: &str) -> Result<(), String> {
             self.git.withdraw(item)
         }
-        fn hold(&self, _: &str, _: &str) -> Result<(), String> {
-            Ok(())
+        fn hold(&self, item: &str, _: &str) -> Result<(), String> {
+            std::fs::write(self.git.dir.join(".git/held"), item).map_err(|e| e.to_string())
         }
         fn release(&self, _: &str) -> Result<(), String> {
-            Ok(())
+            std::fs::remove_file(self.git.dir.join(".git/held")).map_err(|e| e.to_string())
         }
     }
 
@@ -866,12 +908,16 @@ mod tests {
         }
 
         fn pass(&self) -> Pass {
+            self.pass_after("sp-one", &self.base)
+        }
+
+        fn pass_after(&self, item: &str, seen: &str) -> Pass {
             let asked = Asked {
                 landed: vec![Row {
-                    bead_id: "sp-one".into(),
+                    bead_id: item.into(),
                     tip: None,
                 }],
-                seen: [("app".to_string(), self.base.clone())].into(),
+                seen: [("app".to_string(), seen.to_string())].into(),
             };
             let said = looking(&self.dir, &self.store, &self.sent, |at| observe(&asked, at));
             let mut snap: Snapshot = serde_json::from_str(&said.unwrap()).unwrap();
@@ -892,7 +938,7 @@ mod tests {
         }
 
         fn carriers(&self) -> usize {
-            Carriers::at(&self.dir).list().len()
+            Carriers::at(&self.dir, &self.store).list().len()
         }
 
         fn at(&self, rev: &str, format: &str) -> String {
@@ -974,7 +1020,7 @@ mod tests {
         );
         up.act(&again);
         up.act(&first);
-        Carriers::at(&up.dir)
+        Carriers::at(&up.dir, &up.store)
             .run(
                 "app",
                 &first.head,
@@ -1004,7 +1050,7 @@ mod tests {
             filed[0]
         );
         let landed = bead::steward::landed_of(&filed[0]);
-        Carriers::at(&up.dir)
+        Carriers::at(&up.dir, &up.store)
             .run("app", &pass.head, &landed, corrected)
             .unwrap();
         assert_eq!(up.carriers(), 1);
@@ -1320,5 +1366,82 @@ mod tests {
         let diff = vec!["billing/invoice.rs".to_string()];
         assert!(change_pass::select(&brief, &diff, &[]).is_none());
         assert!(change_pass::select(&brief, &diff, &change_pass::covered(&dir)).is_some());
+    }
+
+    #[test_id(t7qc4yn)]
+    #[test]
+    fn a_failed_landing_holds_the_carrier_and_a_later_pass_lands_the_rename_on_that_one() {
+        let up = landed(rename_cards);
+        testkit::git(
+            &up.dir,
+            &["commit", "-q", "--amend", "-m", "spira: land sp-ren4me"],
+        );
+        std::fs::write(up.dir.join(".git/queue-down"), "").unwrap();
+        let first = up.pass();
+        let sink = MetricsSink::new(None, "t", std::time::Duration::from_millis(10));
+        let correct = &deciders::steward_upkeep::actions(&first)[0];
+        let refused = looking(&up.dir, &up.store, &up.sent, |at| act(correct, at, &sink));
+        assert!(refused.unwrap_err().contains("the queue is down"));
+        assert_eq!(
+            std::fs::read_to_string(up.dir.join(".git/held")).unwrap(),
+            "sp-carry1"
+        );
+        assert!(up.store.facts.lock().unwrap().is_empty());
+
+        std::fs::remove_file(up.dir.join(".git/queue-down")).unwrap();
+        let seen = first.head.clone();
+        testkit::git(
+            &up.dir,
+            &["commit", "-q", "--allow-empty", "-m", "another landing"],
+        );
+        let again = up.pass_after("sp-later", &seen);
+        assert_eq!(again.items, ["sp-ren4me"], "{again:?}");
+        up.act(&again);
+        assert!(!up.dir.join(".git/held").exists(), "released");
+        assert_eq!(up.carriers(), 1);
+        assert!(up
+            .brief_at("spira/sp-carry1")
+            .contains("`web/cards_page.rs`"));
+        assert!(up.at("spira/sp-carry1", "%B").contains("Landed: sp-ren4me"));
+        assert!(up.sent.lock().unwrap().is_empty());
+    }
+
+    #[test_id(t3hw9ke)]
+    #[test]
+    fn a_judged_entry_no_correction_reached_is_handed_over_again() {
+        let up = landed(|dir| {
+            testkit::git(dir, &["rm", "-q", "web/cards.rs"]);
+        });
+        let first = up.pass();
+        up.act(&first);
+        assert!(up.store.facts.lock().unwrap().is_empty());
+        testkit::git(
+            &up.dir,
+            &["commit", "-q", "--allow-empty", "-m", "another landing"],
+        );
+        let again = up.pass_after("sp-later", &first.head);
+        assert_eq!(again.amendments.len(), 1, "{again:?}");
+        assert_eq!(again.amendments[0].kind, "surfaces");
+    }
+
+    #[test_id(t6ud2mf)]
+    #[test]
+    fn a_removed_surface_no_corrected_brief_could_pass_is_left_to_judge_as_an_amendment() {
+        let brief = BRIEF.replace(
+            "## Conventions\nnone",
+            "## Conventions\n- ids are opaque - example: `lib/id.rs`; code: `lib/id.rs`",
+        );
+        let up = landed_over(&brief, |dir| {
+            testkit::git(dir, &["rm", "-q", "web/cards.rs", "lib/id.rs"]);
+        });
+        let pass = up.pass();
+        assert!(
+            pass.amendments.iter().all(|a| a.kind == "pointer"),
+            "{pass:?}"
+        );
+        up.act(&pass);
+        let filed = up.store.filed.lock().unwrap();
+        assert_eq!(filed.len(), 1);
+        assert!(filed[0].contains("## To judge") && !filed[0].contains("## Surfaces to correct"));
     }
 }

@@ -4,9 +4,10 @@
 
 use std::fmt;
 
+use spira_config::fact_kind::STEWARD_AMENDMENT;
 use spira_store::lc_state;
 
-use crate::departure::{is_dead, Ports};
+use crate::departure::{is_dead, land_on_carrier, Ports, Uncarried};
 use crate::rule::{self, Failure as RuleFailure};
 use crate::{brief, BRANCH_PREFIX, BRIEF_PATH};
 
@@ -142,33 +143,23 @@ pub fn run(p: &dyn Ports, r: &Request) -> Result<Outcome, Failure> {
         carrier = file(&format!("{title} (at {at})"))?;
     }
     let row = p.item(&carrier).map_err(tell)?;
-    if row
-        .as_ref()
-        .is_some_and(|i| lc_state::past_builder(&i.state))
-    {
+    if row.is_some_and(|i| lc_state::past_builder(&i.state)) {
         return Ok(Outcome::Already { item: carrier });
     }
-    if row.is_some_and(|i| i.holds.iter().any(|h| h == "manual")) {
-        p.release(&carrier).map_err(tell)?;
+    let why = format!("the Surfaces correction on {BRANCH_PREFIX}{carrier} is not committed; `steward surfaces` releases this");
+    let landed = land_on_carrier(p, r.repo, &carrier, r.brief, &message(r, &before), &why);
+    let branch = landed.map_err(|e| match e {
+        Uncarried::CannotTell(e) => Failure::CannotTell(e),
+        Uncarried::Commit(e) => Failure::Commit(e),
+    })?;
+    // Recorded only once on its way, so a fault no correction reached is handed over again.
+    for path in &untrue {
+        let cause = format!("{carrier} {} pointer:{path} {path}", r.repo);
+        p.record(&carrier, STEWARD_AMENDMENT, &cause)
+            .map_err(tell)?;
     }
-    p.withdraw(&carrier).map_err(tell)?;
-    match rule::commit(p, r.repo, &carrier, r.brief, &message(r, &before)) {
-        Ok(branch) => Ok(Outcome::Submitted {
-            item: carrier,
-            branch,
-        }),
-        Err(e) => {
-            // A queue that took the branch and then failed has moved the item: leave it.
-            let untaken = p
-                .item(&carrier)
-                .map_err(tell)?
-                .is_some_and(|i| lc_state::is_claimable(&i.state));
-            if untaken {
-                p.withdraw(&carrier).map_err(tell)?;
-                let why = format!("the Surfaces correction on {BRANCH_PREFIX}{carrier} is not committed; `steward surfaces` releases this");
-                p.hold(&carrier, &why).map_err(tell)?;
-            }
-            Err(Failure::Commit(e))
-        }
-    }
+    Ok(Outcome::Submitted {
+        item: carrier,
+        branch,
+    })
 }

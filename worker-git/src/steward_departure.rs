@@ -177,18 +177,7 @@ pub fn surfaces(
 ) -> Result<String, String> {
     let ran = env.proc.run(&runtime::ports::ProcSpec {
         prog: steward.to_string(),
-        args: [
-            "surfaces",
-            s.repo,
-            "--head",
-            s.head,
-            "--items",
-            &s.items.join(","),
-            "--brief-file",
-            "-",
-        ]
-        .map(String::from)
-        .to_vec(),
+        args: bead::steward::surfaces_argv(s.repo, s.head, s.items),
         stdin: s.brief.as_bytes().to_vec(),
         deadline: ACT_BOUND,
     })?;
@@ -326,5 +315,54 @@ mod tests {
         let root = testkit::TempDir::new("git-departure-act");
         let why = act_with(&env(root.path()), "bin/steward", r#"{"id":"sp-new"}"#).unwrap_err();
         assert!(why.contains("Exit: mend it"), "{why}");
+    }
+
+    /// Answers as `steward surfaces` does, and keeps what it was run with.
+    struct Surfacing(std::sync::Mutex<Vec<ProcSpec>>, i32);
+
+    impl Proc for Surfacing {
+        fn run(&self, spec: &ProcSpec) -> Result<ProcOutput, String> {
+            self.0.lock().unwrap().push(spec.clone());
+            Ok(ProcOutput {
+                code: Some(self.1),
+                stdout: b"corrected: submitted on spira/sp-c\nsp-c\n".to_vec(),
+                stderr: b"refused: Exit: mend it".to_vec(),
+            })
+        }
+    }
+
+    #[test_id(t2nf7qa)]
+    #[test]
+    fn a_correction_runs_steward_surfaces_with_the_brief_on_stdin_and_names_its_carrier() {
+        let root = testkit::TempDir::new("git-surfaces-act");
+        let items = ["sp-a".to_string(), "sp-b".to_string()];
+        let correction = crate::steward_upkeep::Surfaces {
+            repo: "app",
+            head: "h1",
+            items: &items,
+            brief: "the brief\n",
+        };
+        let ran = |code| {
+            let proc = Arc::new(Surfacing(Default::default(), code));
+            let mut env = env(root.path());
+            env.proc = proc.clone();
+            let said = surfaces(&env, "bin/steward", &correction);
+            let spec = proc.0.lock().unwrap().remove(0);
+            (said, spec)
+        };
+        let (said, spec) = ran(0);
+        assert_eq!(said, Ok("sp-c".to_string()));
+        assert_eq!(spec.stdin, b"the brief\n");
+        let parsed = bead::steward::surfaces_args(&spec.args[1..]).expect("accepted");
+        assert_eq!(
+            (
+                spec.args[0].as_str(),
+                parsed.repo.as_str(),
+                parsed.head.as_str()
+            ),
+            ("surfaces", "app", "h1")
+        );
+        assert_eq!((parsed.landed, parsed.file.as_str()), (items.to_vec(), "-"));
+        assert!(ran(3).0.unwrap_err().contains("Exit: mend it"));
     }
 }

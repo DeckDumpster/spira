@@ -1,5 +1,6 @@
 //! STEWARD UPKEEP: after an item lands in a repository with a brief, the brief is checked against
-//! the landing ref's new head, and each drift reaches the operator as an amendment ask. It is a
+//! the landing ref's new head. A Surfaces path a landing made untrue is corrected with no ask; every
+//! other drift reaches the operator as an amendment ask. It is a
 //! consequence of the `LANDED` transition, never a step of it: no landing path asks it, and
 //! nothing it does holds an item.
 //!

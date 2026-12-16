@@ -545,6 +545,14 @@ pub fn not_in_tree(path: &str) -> String {
     format!("points at {path}, which is not in the tree")
 }
 
+/// The item ids `text` names.
+pub fn item_ids(text: &str) -> Vec<String> {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+        .filter(|t| is_item_id(t))
+        .map(str::to_string)
+        .collect()
+}
+
 /// The Surfaces pointers of `text` that do not resolve.
 pub fn untrue_surfaces(text: &str, exists: &dyn Fn(&str) -> bool) -> Vec<String> {
     pointers(text)

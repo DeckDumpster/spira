@@ -458,17 +458,7 @@ impl World for Live {
         items: &[String],
         brief: &str,
     ) -> Result<String, (i32, String)> {
-        let args = [
-            "surfaces",
-            repo,
-            "--head",
-            head,
-            "--items",
-            &items.join(","),
-            "--brief-file",
-            "-",
-        ]
-        .map(String::from);
+        let args = steward::surfaces_argv(repo, head, items);
         match crate::bd::tool("steward", &args, Some(brief), steward::RUNE, 240) {
             (0, out) => Ok(out),
             (code, out) => Err((code, out)),
