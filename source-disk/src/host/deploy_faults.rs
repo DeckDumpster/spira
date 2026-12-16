@@ -185,7 +185,7 @@ fn activation_live(units: &dyn Units, head: &str) -> Option<String> {
     matches!(state, UnitState::Active | UnitState::Activating).then_some(name)
 }
 
-fn fault(ctx: &Ctx, name: &str, path: &Path, head: String, why: String) -> Fault {
+fn fault(ctx: &Ctx, name: &str, head: String, why: String) -> Fault {
     let stamp = std::fs::read_to_string(stamp_path(&ctx.run, name)).unwrap_or_default();
     let built = ctx
         .releases
@@ -201,13 +201,9 @@ fn fault(ctx: &Ctx, name: &str, path: &Path, head: String, why: String) -> Fault
         .unwrap_or_else(|e| (Standing::Cannot(e), None));
     let (waiting, live, activating) = running(ctx.units.as_ref(), &ctx.run, &standing, &why, &head);
     Fault {
-        path: path.display().to_string(),
         stamp,
         built: built.is_some(),
-        runs,
-        spec: ctx.spec.clone(),
         identity,
-        checkout,
         standing,
         waiting,
         live,
@@ -259,9 +255,7 @@ pub fn read(env: &Env) -> Result<String, String> {
             let marker = match marker(&path) {
                 Ok(None) => Marker::Absent,
                 Err(e) => Marker::Unread(e),
-                Ok(Some((head, why))) => {
-                    Marker::Fault(Box::new(fault(&ctx, &name, &path, head, why)))
-                }
+                Ok(Some((head, why))) => Marker::Fault(Box::new(fault(&ctx, &name, head, why))),
             };
             Repo {
                 dir: dir.display().to_string(),
@@ -279,7 +273,6 @@ pub fn read(env: &Env) -> Result<String, String> {
             build_timeout_secs: number("SPIRA_DEPLOY_FAULT_BUILD_TIMEOUT", 1800).max(1) as u64,
             release_bin: ctx.release_bin.clone(),
             releases: ctx.releases.as_ref().map(|r| r.display().to_string()),
-            noted: watchtower::incident::noted(&ctx.run),
         },
     )
 }

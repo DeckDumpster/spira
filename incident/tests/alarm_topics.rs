@@ -944,3 +944,28 @@ fn activation_on_the_shipped_list_clears_what_the_sweep_left_held_and_keeps_gate
     assert!(out.status.success(), "{out:?}");
     assert_eq!(activated.held(), ["incident:gate-silent"]);
 }
+
+#[test_id(tniokxv)]
+#[test]
+fn activation_on_the_shipped_list_clears_the_deploy_fault_and_queue_stall_alarms_and_keeps_the_throttles_own(
+) {
+    let (broker, d) = (
+        Broker::up(),
+        testkit::TempDir::new("incident-retired-repairs"),
+    );
+    let shipped = testkit::manifest_dir().join("../spira/retired-alarms");
+    let activated = Activated::listing(&broker, &d, &std::fs::read_to_string(shipped).unwrap());
+    for reference in [
+        "incident:deploy-fault:alpha:abc123",
+        "incident:queue-throttle-stall",
+        "incident:queue-throttle-engaged",
+    ] {
+        activated.raise(reference);
+    }
+    assert_eq!(activated.held().len(), 3);
+
+    let out = activated.clear_retired();
+
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(activated.held(), ["incident:queue-throttle-engaged"]);
+}

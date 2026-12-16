@@ -66,7 +66,7 @@ pub enum Retry {
     Activated(String),
     /// A build or activation ran and failed: not repeated on the same inputs.
     Failed(String),
-    /// Anything else, as the alarm's "last attempt" text.
+    /// Anything else: looked at again on the next pass.
     Not(String),
 }
 

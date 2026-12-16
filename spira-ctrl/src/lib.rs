@@ -201,7 +201,6 @@ pub const WATCHTOWER_CONDITIONS: &[&str] = &[
     "batched-too-long",
     "czar-not-cleared",
     "czar-unclaimed",
-    "deploy-fault",
     "disabled-timer",
     "failed-unit",
     "failing-units",
@@ -217,7 +216,6 @@ pub const WATCHTOWER_CONDITIONS: &[&str] = &[
     "slow-query",
     "throttle-engaged",
     "throttle-lifted",
-    "throttle-stall",
 ];
 
 /// A subject is consultable when something reads it: a watchtower condition, or a subject

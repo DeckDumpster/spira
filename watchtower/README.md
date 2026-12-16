@@ -14,12 +14,12 @@ The detectors, by the name the sentinel runs them under (`<name>-check`):
 
 | Detector | Finds | Does |
 |---|---|---|
-| `throttle` | Landing queue depth over its limit | Writes the throttle stamp while the queue drains and lifts it after; a deep queue that is not draining is raised as a stall. Reads refs in the home repository's repo-map checkout, and refuses to run when the map names none. |
+| `throttle` | Landing queue depth over its limit | Writes the throttle stamp while the queue drains and lifts it after; a deep queue that is not draining is not throttled. Reads refs in the home repository's repo-map checkout, and refuses to run when the map names none. |
 | `czar-outcome` | A Czar trigger bead nobody claimed within `SPIRA_CZAR_UNCLAIMED_MINS`, or one that was handed on while its condition still stands after `SPIRA_CZAR_OUTCOME_MINS` | Raises it, as `incident:czar-unclaimed-<id>` or `incident:czar-not-cleared-<id>`. The Czar closing a trigger shows the Czar ran, not that the condition cleared. |
 | `pr-stall` | A certified pr-mode bead with no pull request | A certified pr-mode bead older than the stall window: raise. |
 | `lock-holders` | In a stalled queue, a held landing, gate or queue lock, unless every held lock is a live `round` verb of its repository's open round | Raises it once for the stall, naming each lock and its record (priority 1 when a recorded holder is dead or missing); clears it when the stall ends. Reads refs in the home repository's repo-map checkout, and refuses to run when the map names none. |
 | `release-skew` | Running programs from a release other than the active one | Raises it. |
-| `deploy-fault` | A recorded activation fault | Reads the checkout of the repository the marker's directory names from the repo map, never from `$SPIRA_REPO`. Clears a fault the release in force already contains. When it cannot tell (no row, git or `release status` cannot answer), retries nothing and raises it with the reason. Otherwise retries the build or activation at most once per interval, never repeating a failed one until the release binary or the configuration changes; raises it. |
+| `deploy-fault` | A recorded activation fault | Reads the checkout of the repository the marker's directory names from the repo map, never from `$SPIRA_REPO`. Clears a fault the release in force already contains. When it cannot tell (no row, git or `release status` cannot answer), retries nothing. Otherwise retries the build or activation at most once per interval, never repeating a failed one until the release binary or the configuration changes. |
 | `sccache-wedge` | A build cache server that accepts connections and answers nothing | Stops the server and raises it. |
 | `conditions` | Nine standing host conditions (below) | Raises one alarm per standing condition that no open bead holds; when the condition ends, clears the alarm and closes any open bead on its reference. |
 | `slow-query` | New rows in the store's slow-query log | Raises it. A request that spent most of its time waiting for its work to begin is a pre-work stall (`REQUEST-STALLED`, or named so among the cuts), never query-attributable. |
@@ -70,7 +70,7 @@ incident library.
 
 "Raises" in this document means the incident library's `alarm`: a retained alarm topic for the reference,
 announced once a day while it stands. A bead is filed only when the reference already has a closed bead.
-References all begin `incident:`, for example `incident:queue-throttle-stall`,
+References all begin `incident:`, for example `incident:queue-throttle-engaged`,
 `incident:failed-unit-<unit>`, `incident:release-skew`.
 
 ## State it owns
@@ -79,7 +79,7 @@ References all begin `incident:`, for example `incident:queue-throttle-stall`,
 |---|---|
 | `<run>/queue-throttled`, or the path in `SPIRA_THROTTLE_STAMP` | Present while the landing queue is throttled. |
 | `<queue dir>/<repo>/deploy-fault` | Read, and removed when the fault clears. |
-| `<run>/deploy-fault-retry.<repo>`, `<run>/deploy-fault-blind.<repo>` | The last retry of a standing fault, and why the last pass could not judge it. |
+| `<run>/deploy-fault-retry.<repo>`, `<run>/deploy-fault-blind.<repo>` | The last retry of a standing fault; the blind file is only removed with a cleared fault. |
 | `<run>/lapsed/` | Leases found lapsed. |
 | `<run>/cpu-throttle.state`, `<run>/release-skew.since` | Previous readings the sweep and the skew detector compare against. |
 | `<run>/slow-queries.offset`, `<run>/slow-queries.quiet-since` | The byte offset read in the slow-query log, and since when it has been quiet. |
@@ -114,9 +114,9 @@ apart, because throttling a queue that has stopped draining delays the repair in
 | Reading | Result |
 |---|---|
 | Depth at or over `SPIRA_QUEUE_THROTTLE_DEPTH_AT`, and a landing within `SPIRA_QUEUE_THROTTLE_STALL_MINS` | Write the stamp and raise `incident:queue-throttle-engaged`. Builders are held; other runes continue. |
-| Depth at or over the limit, and no landing within that time, or the time unknown | Write no stamp; raise `incident:queue-throttle-stall`. An unknown drain is read as no drain. |
+| Depth at or over the limit, and no landing within that time, or the time unknown | Write no stamp. An unknown drain is read as no drain. |
 | Stamp present and depth under `SPIRA_QUEUE_THROTTLE_RELEASE_AT` | Remove the stamp and raise `incident:queue-throttle-lifted`, which the next quiet pass ends. |
-| `SPIRA_QUEUE_THROTTLE_OVERRIDE` is `off` | Remove the stamp and end all three alarms. |
+| `SPIRA_QUEUE_THROTTLE_OVERRIDE` is `off` | Remove the stamp and end the engaged and lifted alarms. |
 
 The gap between the two depth limits is the hysteresis. A depth that could not be read skips the pass.
 
