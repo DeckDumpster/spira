@@ -1091,8 +1091,7 @@ fn the_scripted_client_does_not_bring_back_a_container_removed_while_its_run_was
             "#!/bin/bash\necho held > \"$STUB_HELD\"\nread -r _ < \"$STUB_HELD.release\"\n",
         );
         let release = rig.dir.join("held.release");
-        let c = std::ffi::CString::new(release.as_os_str().as_encoded_bytes()).unwrap();
-        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        fifo(&release);
         let held = follower_at(&rig, "held");
         let client = |args: &[&str]| {
             let (name, mut all) = match b {
