@@ -7752,6 +7752,7 @@ fn the_forge_wake_alerts_go_to_the_contact_point_and_the_two_latency_alerts_fire
         "spira_forge_changed_dropped",
         "spira_forge_changed_caught_up",
         "spira_runtime_forge_delivery_to_act_seconds",
+        "spira_runtime_forge_delivery_parts_seconds",
         "spira_runtime_task_runs_total",
         "spira_archive_bytes_written",
     ];

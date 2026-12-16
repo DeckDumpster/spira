@@ -1661,6 +1661,7 @@ mod tests {
                 repository: "r".into(),
                 kind,
                 number: Some(1),
+                made_ms: None,
             };
             rig.deliver(runtime::event::FORGE_STREAM, change.kind())
                 .unwrap();

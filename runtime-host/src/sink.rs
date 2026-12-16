@@ -27,6 +27,17 @@ const SWEEP_FOUND_UNIT: &str = "wake.sweep_found";
 const TASK_RUN_UNIT: &str = runtime::engine::RUN_UNIT;
 const FORGE_ACT_UNIT: &str = runtime::engine::FORGE_ACT_UNIT;
 pub const FORGE_DELIVERY_TO_ACT_SECONDS: &str = "spira_runtime_forge_delivery_to_act_seconds";
+/// The delivery's total again, with its non-zero parts as the `parts` label.
+pub const FORGE_DELIVERY_PARTS_SECONDS: &str = "spira_runtime_forge_delivery_parts_seconds";
+const FORGE_PARTS: [&str; 7] = [
+    "restart",
+    "before",
+    "dispatch",
+    "in_flight",
+    "window",
+    "late_start",
+    "run",
+];
 /// Metrics only, never logged: starts no effect record carries.
 const UNTALLIED_UNIT: &str = "children.untallied";
 
@@ -196,13 +207,29 @@ fn push_metrics(metrics: &MetricsSink, body: &str, attrs: &[(String, Attr)]) {
             find("forge.kind"),
             find("forge.delivery_to_act_ms"),
         ) {
-            metrics.push(
-                &[Point::Seconds {
-                    name: FORGE_DELIVERY_TO_ACT_SECONDS,
+            let total = Point::Seconds {
+                name: FORGE_DELIVERY_TO_ACT_SECONDS,
+                value: *ms as f64 / 1e3,
+            };
+            metrics.push(&[total], &[("task", task), ("kind", kind)]);
+            let parts: Vec<String> = FORGE_PARTS
+                .iter()
+                .filter_map(|part| match find(&format!("forge.{part}_ms")) {
+                    Some(Attr::Int(ms)) if *ms > 0 => Some(format!("{part} {}s", *ms as f64 / 1e3)),
+                    _ => None,
+                })
+                .collect();
+            if !parts.is_empty() {
+                let total = Point::Seconds {
+                    name: FORGE_DELIVERY_PARTS_SECONDS,
                     value: *ms as f64 / 1e3,
-                }],
-                &[("task", task), ("kind", kind)],
-            );
+                };
+                let parts = parts.join(", ");
+                metrics.push(
+                    &[total],
+                    &[("task", task), ("kind", kind), ("parts", &parts)],
+                );
+            }
         }
         return;
     }
@@ -252,7 +279,7 @@ fn attr(v: &Value) -> Attr {
 impl WideSink for OtlpSink {
     fn emit(&self, fields: &Fields) {
         self.drain_untallied();
-        let metric_only = matches!(fields.get("unit"), Some(Value::Str(u)) if u == TASK_RUN_UNIT || u == FORGE_ACT_UNIT);
+        let metric_only = matches!(fields.get("unit"), Some(Value::Str(u)) if u == TASK_RUN_UNIT);
         let unwritten = metric_only || (!self.debug && is_routine(fields));
         // An idle task's cost is mostly in routine effects: they are measured, never logged.
         if unwritten
@@ -374,6 +401,73 @@ mod tests {
         assert_eq!(
             attr(hit[0], "facts.unavailable"),
             Some("seq: store unavailable".to_string())
+        );
+    }
+
+    fn forge_act() -> Fields {
+        let mut fields = Fields::new();
+        let mut set = |k: &str, v: Value| {
+            fields.insert(k.to_string(), v);
+        };
+        set("unit", Value::Str(FORGE_ACT_UNIT.into()));
+        set("task", Value::Str("intake.gh".into()));
+        set("forge.kind", Value::Str("issue".into()));
+        set("forge.delivery_to_act_ms", Value::Int(11_000));
+        for (part, ms) in [
+            ("restart", 30_000),
+            ("before", 0),
+            ("dispatch", 0),
+            ("in_flight", 0),
+            ("window", 4_000),
+            ("late_start", 0),
+            ("run", 7_000),
+        ] {
+            set(&format!("forge.{part}_ms"), Value::Int(ms));
+        }
+        fields
+    }
+
+    #[test_id(tr64vio)]
+    #[test]
+    fn a_forge_act_unit_is_written_with_every_part_and_still_pushes_its_total() {
+        let logs = spira_otel::fixture::Collector::start();
+        let store = spira_otel::fixture::Sink::start();
+        let metrics = MetricsSink::new(Some(store.addr()), "rt", std::time::Duration::from_secs(5));
+        let sink = OtlpSink::with_metrics(LogSink::new(logs.addr(), "rt"), 64, metrics, false);
+        sink.emit(&forge_act());
+        sink.close();
+        let written = logs.events();
+        assert_eq!(written.len(), 1, "{written:?}");
+        let int = |k: &str| match written[0].attr(k) {
+            Some(Attr::Int(i)) => Some(*i),
+            _ => None,
+        };
+        for (part, ms) in [
+            ("restart", 30_000),
+            ("before", 0),
+            ("dispatch", 0),
+            ("in_flight", 0),
+            ("window", 4_000),
+            ("late_start", 0),
+            ("run", 7_000),
+        ] {
+            assert_eq!(int(&format!("forge.{part}_ms")), Some(ms), "{part}");
+        }
+        assert_eq!(int("forge.delivery_to_act_ms"), Some(11_000));
+        let pushed = store.received(std::time::Duration::from_secs(3));
+        let of = |name: &str| -> Vec<_> { pushed.iter().filter(|p| p.name == name).collect() };
+        let total = of(FORGE_DELIVERY_TO_ACT_SECONDS);
+        assert_eq!(total.len(), 1, "{pushed:?}");
+        assert_eq!(total[0].value, 11.0);
+        assert_eq!(total[0].labels.len(), 2, "{:?}", total[0].labels);
+        assert_eq!(total[0].label("task"), Some("intake.gh"));
+        assert_eq!(total[0].label("kind"), Some("issue"));
+        let parts = of(FORGE_DELIVERY_PARTS_SECONDS);
+        assert_eq!(parts.len(), 1, "{pushed:?}");
+        assert_eq!(parts[0].value, 11.0);
+        assert_eq!(
+            parts[0].label("parts"),
+            Some("restart 30s, window 4s, run 7s")
         );
     }
 }
