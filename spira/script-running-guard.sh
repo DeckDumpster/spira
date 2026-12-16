@@ -4,34 +4,37 @@
 # inode shifts the text under it. The exit is a sibling temp file and mv over the path.
 #
 # Override: SCRIPT_RUNNING_EDIT_CONSIDERED=1 (in the hook's environment).
+# INPUT: a PreToolUse payload on stdin, or with --call a call-started line.
 # Exit 2 BLOCKS the tool call and feeds stderr back to the model. Exit 0 allows.
 set -uo pipefail
+here="$(cd "$(dirname "$0")" && pwd -P)"
+. "$here/hooks/fence-guard.sh" || { echo "script-running-guard: its guard cannot be read; refused" >&2; exit 2; }
 
-payload="$(cat)"
-[ -z "${SCRIPT_RUNNING_EDIT_CONSIDERED:-}" ] || exit 0
+if [ "${1:-}" != --judge ]; then
+    [ -z "${SCRIPT_RUNNING_EDIT_CONSIDERED:-}" ] || exit 0
+    fence_guard script-running-guard 25 "$0" "$@"
+fi
+shift
+fence_read script-running-guard "$here/../bin" "${1:-}"
 
-GUARD_PAYLOAD="$payload" PROC_ROOT="${SPIRA_PROC_ROOT:-/proc}" python3 -c '
-import json, os, re, shlex, sys
+printf '%s' "$CALL_COMMAND" |
+    GUARD_KIND="$CALL_KIND" GUARD_NAME="$CALL_NAME" GUARD_PATHS="$CALL_PATHS" GUARD_CWD="$CALL_CWD" \
+    PROC_ROOT="${SPIRA_PROC_ROOT:-/proc}" python3 -c '
+import os, re, shlex, sys
 
-try:
-    d = json.loads(os.environ.get("GUARD_PAYLOAD", ""))
-except Exception:
-    sys.exit(0)
 proc = os.environ["PROC_ROOT"]
-tool = d.get("tool_name", "")
-ti = d.get("tool_input") or {}
-cwd = d.get("cwd") or os.getcwd()
+tool = os.environ["GUARD_NAME"]
+kind = os.environ["GUARD_KIND"]
+cmd = sys.stdin.read()
+cwd = os.environ["GUARD_CWD"] or os.getcwd()
 
 def resolve(p, base=cwd):
     return os.path.realpath(os.path.join(base, os.path.expanduser(p)))
 
 cands = []
-if tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
-    p = ti.get("file_path") or ti.get("notebook_path") or ""
-    if p:
-        cands.append(resolve(p))
-elif tool == "Bash":
-    cmd = ti.get("command", "")
+if kind in ("edit", "delete", "move"):
+    cands.extend(resolve(p) for p in os.environ["GUARD_PATHS"].split("\n") if p)
+if cmd:
     toks = []
     try:
         toks = shlex.split(cmd, posix=True)
@@ -124,3 +127,6 @@ for c, p in bad.items():
         "keeps the old inode), or set SCRIPT_RUNNING_EDIT_CONSIDERED=1.\n" % (tool, c, ",".join(p)))
 sys.exit(2)
 '
+rc=$?
+[ "$rc" != 0 ] || fence_allow
+exit "$rc"

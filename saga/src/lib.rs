@@ -8,8 +8,10 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 mod attempt;
+mod call;
 pub mod make;
 pub mod time;
+pub use call::Call;
 pub use attempt::{
     attempt_bytes, check_output, drop_unterminated, entries, read_attempt, read_tail, Refusal,
 };

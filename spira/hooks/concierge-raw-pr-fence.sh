@@ -8,22 +8,24 @@
 # Override: CONCIERGE_RAW_PR_CONSIDERED="<why>", set in the hook's env or as a prefix on the
 # command itself. Unregistered repositories are unaffected. Exit 2 blocks.
 set -uo pipefail
+here="$(cd "$(dirname "$0")" && pwd -P)"
+. "$here/fence-guard.sh" || { echo "concierge-raw-pr-fence: its guard cannot be read; refused" >&2; exit 2; }
 
-PAYLOAD="$(cat 2>/dev/null || true)"
-[ "${SPIRA_CONCIERGE:-}" = 1 ] || exit 0
-[ -z "${CONCIERGE_RAW_PR_CONSIDERED:-}" ] || exit 0
+if [ "${1:-}" != --judge ]; then
+    [ "${SPIRA_CONCIERGE:-}" = 1 ] || exit 0
+    [ -z "${CONCIERGE_RAW_PR_CONSIDERED:-}" ] || exit 0
+    fence_guard concierge-raw-pr-fence 25 "$0" "$@"
+fi
+shift
+fence_read concierge-raw-pr-fence "$here/../../bin" "${1:-}"
+[ -n "$CALL_COMMAND" ] || fence_allow
 
-GUARD_PAYLOAD="$PAYLOAD" GUARD_PWD="$PWD" GUARD_CONFIG="${SPIRA_CONFIG_BIN:-spira-config}" python3 -I -c '
-import json, os, re, shlex, subprocess, sys
+printf '%s' "$CALL_COMMAND" |
+    GUARD_CWD="$CALL_CWD" GUARD_PWD="$PWD" GUARD_CONFIG="${SPIRA_CONFIG_BIN:-spira-config}" python3 -I -c '
+import os, re, shlex, subprocess, sys
 
-try:
-    d = json.loads(os.environ["GUARD_PAYLOAD"])
-except Exception:
-    sys.exit(0)
-if d.get("tool_name") != "Bash":
-    sys.exit(0)
-cmd = (d.get("tool_input") or {}).get("command", "")
-cwd = d.get("cwd") or os.environ["GUARD_PWD"]
+cmd = sys.stdin.read()
+cwd = os.environ["GUARD_CWD"] or os.environ["GUARD_PWD"]
 cfg = os.environ["GUARD_CONFIG"]
 
 def run(*a):
@@ -116,3 +118,6 @@ for kind, a, target, env in steps():
         sys.exit(2)
 sys.exit(0)
 '
+rc=$?
+[ "$rc" != 0 ] || fence_allow
+exit "$rc"

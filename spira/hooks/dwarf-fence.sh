@@ -7,16 +7,27 @@
 # OVERRIDE (operator incidents only): the operator sets SPIRA_DWARF_OVERRIDE=1 before
 # starting the session; a dwarf cannot set it from inside a running session.
 #
-# EXIT: 0 always. Block by printing {"decision":"block","reason":"..."} to stdout.
+# INPUT: a PreToolUse payload on stdin, or with --call a call-started line.
+# EXIT: 0 allows, and blocks by printing {"decision":"block","reason":"..."}; 2 refuses a call
+# it cannot judge.
 set -uo pipefail
-[ -n "${SPIRA_DWARF:-}" ] || exit 0
+here="$(cd "$(dirname "$0")" && pwd -P)"
+. "$here/fence-guard.sh" || { echo "dwarf-fence: its guard cannot be read; refused" >&2; exit 2; }
 
-[ -z "${SPIRA_DWARF_OVERRIDE:-}" ] || {
-    printf 'dwarf-fence: SPIRA_DWARF_OVERRIDE set — bypassing fence (dwarf=%s)\n' "$SPIRA_DWARF" >&2
-    exit 0
-}
+if [ "${1:-}" != --judge ]; then
+    [ -n "${SPIRA_DWARF:-}" ] || exit 0
+    [ -z "${SPIRA_DWARF_OVERRIDE:-}" ] || {
+        printf 'dwarf-fence: SPIRA_DWARF_OVERRIDE set — bypassing fence (dwarf=%s)\n' "$SPIRA_DWARF" >&2
+        exit 0
+    }
+    fence_guard dwarf-fence 25 "$0" "$@"
+fi
+shift
+fence_read dwarf-fence "$here/../../bin" "${1:-}"
 
-payload="$(cat 2>/dev/null || true)"
+payload="$CALL_INPUT
+$CALL_COMMAND
+$CALL_PATHS"
 
 # The database admin credential is the release/activation path's alone; a dwarf that can
 # read it can act as database root over the store (any tool, any shape that names the file).
@@ -24,7 +35,7 @@ case "$payload" in
     *spira-lc-admin.credential*)
         printf 'dwarf-fence: BLOCKED dwarf=%s bead=%s: dwarves may not touch the database admin credential\n' "${SPIRA_DWARF:-?}" "${BEAD_ID:-?}" >&2
         printf '{"decision":"block","reason":"dwarves may not touch the database admin credential (spira-lc-admin.credential belongs to the release/activation path)"}\n'
-        exit 0 ;;
+        exit 11 ;;
 esac
 
 # bd's own credentials file carries the beads database user's password.
@@ -32,94 +43,68 @@ case "$payload" in
     *beads/credentials*|*BEADS_CREDENTIALS_FILE*)
         printf 'dwarf-fence: BLOCKED dwarf=%s bead=%s: dwarves may not touch the beads credentials file\n' "${SPIRA_DWARF:-?}" "${BEAD_ID:-?}" >&2
         printf '{"decision":"block","reason":"dwarves may not touch the beads database credentials (beads/credentials belongs to bd and the install path)"}\n'
-        exit 0 ;;
+        exit 11 ;;
 esac
-
-tool="$(printf '%s' "$payload" | python3 -c '
-import json, sys
-try: d = json.load(sys.stdin); print(d.get("tool_name",""))
-except Exception: print("")' 2>/dev/null)"
 
 # A dwarf works only in its bead's worktree: the client would put an isolated subagent's tree
 # in the harness checkout, outside the sanctioned root, with no lease and no holder record.
 worktree_reason=""
-case "$tool" in
+case "$CALL_NAME" in
     EnterWorktree)
         worktree_reason="EnterWorktree is refused: a dwarf works only in its bead's own worktree" ;;
     Agent|Task)
-        iso="$(printf '%s' "$payload" | python3 -c '
-import json, sys
-try: d = json.load(sys.stdin); print(d.get("tool_input",{}).get("isolation",""))
-except Exception: print("")' 2>/dev/null)"
-        [ "$iso" != "worktree" ] || worktree_reason="isolation worktree is refused: a dwarf works only in its bead's own worktree" ;;
+        [ "$CALL_ISOLATION" != "worktree" ] || worktree_reason="isolation worktree is refused: a dwarf works only in its bead's own worktree" ;;
 esac
 if [ -n "$worktree_reason" ]; then
     worktree_reason="$worktree_reason. Run the subagent without isolation, in the bead's own worktree, or split independent deliverables with work split"
     printf 'dwarf-fence: BLOCKED bead=%s: %s\n' "${BEAD_ID:-?}" "$worktree_reason" >&2
     printf '{"decision":"block","reason":"%s"}\n' \
         "$(printf '%s' "$worktree_reason" | sed 's/"/\\"/g')"
-    exit 0
+    exit 11
 fi
 
-# Write/Edit carry no shell command to parse, but they can still land bytes in
-# $SPIRA_PROD the same as a Bash redirect (sp-qsr44 gap 6: this guard used to
-# inspect Bash only, so Write/Edit into prod passed through unrefused).
-if [ "$tool" = "Write" ] || [ "$tool" = "Edit" ]; then
-    file_path="$(printf '%s' "$payload" | python3 -c '
-import json, sys
-try: d = json.load(sys.stdin); print(d.get("tool_input",{}).get("file_path",""))
-except Exception: print("")' 2>/dev/null)"
-    tw_reason=""
-    if [ -n "$file_path" ] && [ -n "${SPIRA_PROD:-}" ]; then
-        case "$file_path" in
-            "${SPIRA_PROD}"|"${SPIRA_PROD}"/*)
-                tw_reason="dwarves may not write to the production checkout \$SPIRA_PROD via $tool (sp-kz8ob: use SPIRA_DWARF_OVERRIDE=1 for incidents)" ;;
-        esac
-    fi
-    # The operator's own config (repo-map, spira.toml, ...) is not this dwarf's ref either
-    # (law-an-dwarf-touches-only-its-own-ref): sp-iks0y, a dwarf Edit landed an unlanded
-    # clause in the operator's live repo-map and broke every gate reading it.
-    if [ -z "$tw_reason" ] && [ -n "$file_path" ]; then
+# A change to a file carries no shell command to parse, but it can still land bytes in
+# $SPIRA_PROD the same as a redirect.
+case "$CALL_KIND" in
+    edit|delete|move)
         _config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/spira"
-        case "$file_path" in
-            "${_config_dir}"|"${_config_dir}"/*)
-                tw_reason="dwarves may not write to the operator's config \$HOME/.config/spira via $tool (sp-iks0y: a config change belongs in the bead's notes as a deploy step; use SPIRA_DWARF_OVERRIDE=1 for incidents)" ;;
-        esac
-    fi
-    if [ -n "$tw_reason" ]; then
-        printf 'dwarf-fence: BLOCKED dwarf=%s bead=%s: %s\n' \
-            "${SPIRA_DWARF:-?}" "${BEAD_ID:-?}" "$tw_reason" >&2
-        printf '{"decision":"block","reason":"%s"}\n' \
-            "$(printf '%s' "$tw_reason" | sed 's/"/\\"/g')"
-    fi
-    exit 0
-fi
+        tw_reason=""
+        while IFS= read -r file_path; do
+            if [ -n "${SPIRA_PROD:-}" ]; then
+                case "$file_path" in
+                    "${SPIRA_PROD}"|"${SPIRA_PROD}"/*)
+                        tw_reason="dwarves may not write to the production checkout \$SPIRA_PROD via $CALL_NAME (sp-kz8ob: use SPIRA_DWARF_OVERRIDE=1 for incidents)" ;;
+                esac
+            fi
+            # The operator's own config is not this dwarf's ref either (law-an-dwarf-touches-only-its-own-ref).
+            case "$file_path" in
+                "${_config_dir}"|"${_config_dir}"/*)
+                    tw_reason="dwarves may not write to the operator's config \$HOME/.config/spira via $CALL_NAME (sp-iks0y: a config change belongs in the bead's notes as a deploy step; use SPIRA_DWARF_OVERRIDE=1 for incidents)" ;;
+            esac
+        done <<<"$CALL_PATHS"
+        if [ -n "$tw_reason" ]; then
+            printf 'dwarf-fence: BLOCKED dwarf=%s bead=%s: %s\n' \
+                "${SPIRA_DWARF:-?}" "${BEAD_ID:-?}" "$tw_reason" >&2
+            fence_block "$tw_reason"
+        fi ;;
+esac
 
-[ "$tool" = "Bash" ] || exit 0
+cmd="$CALL_COMMAND"
+[ -n "$cmd" ] || fence_allow
 
 # STRUCTURAL, NOT CHARGED-AFTER-THE-FACT (sp-4o925). A headless session has no notification
 # channel: backgrounding a command and ending the turn to "wait for" it orphans the process
 # when the session exits, and dwarf.sh's yield-headless disposition only charges an attempt
 # for a mistake already made. Refusing the parameter removes the mechanism instead.
-rib="$(printf '%s' "$payload" | python3 -c '
-import json, sys
-try: d = json.load(sys.stdin); print("1" if d.get("tool_input",{}).get("run_in_background") else "")
-except Exception: print("")' 2>/dev/null)"
+rib="$CALL_BACKGROUND"
 if [ "$rib" = "1" ]; then
     reason="dwarf sessions run headless and cannot be woken by a background task notification (sp-4o925: run_in_background is refused) — run this command in the foreground instead"
     printf 'dwarf-fence: BLOCKED dwarf=%s bead=%s: %s\n' \
         "${SPIRA_DWARF:-?}" "${BEAD_ID:-?}" "$reason" >&2
     printf '{"decision":"block","reason":"%s"}\n' \
         "$(printf '%s' "$reason" | sed 's/"/\\"/g')"
-    exit 0
+    exit 11
 fi
-
-cmd="$(printf '%s' "$payload" | python3 -c '
-import json, sys
-try: d = json.load(sys.stdin); print(d.get("tool_input",{}).get("command",""))
-except Exception: print("")' 2>/dev/null)"
-
-[ -n "$cmd" ] || exit 0
 
 # Returns "1" if $1 is executed in $2 — by bare name (the release's tools are invoked by
 # name on PATH, sp-gypjk) or by a path ending /$1, directly or through bash/sh/source; ""
@@ -129,11 +114,11 @@ except Exception: print("")' 2>/dev/null)"
 # it counts as a hit, so e.g. "release build"/"release status" pass while "release
 # activate" does not (used for the release crate's own mutating subcommands, sp-jsnbm).
 _exec_ctx() {
-    python3 -c '
+    printf '%s' "$2" | fence_py -c '
 import sys, re
-script = sys.argv[1]; cmd = sys.argv[2]
-allow = sys.argv[3] if len(sys.argv) > 3 else ""
-deny = sys.argv[4].split(",") if len(sys.argv) > 4 and sys.argv[4] else None
+script = sys.argv[1]; cmd = sys.stdin.read()
+allow = sys.argv[2] if len(sys.argv) > 2 else ""
+deny = sys.argv[3].split(",") if len(sys.argv) > 3 and sys.argv[3] else None
 EXEC = {"bash", "sh", "ksh", "zsh", "dash", "source", ".", "exec", "env", "timeout"}
 def is_script(tok):
     return tok == script or tok.endswith("/" + script)
@@ -174,7 +159,7 @@ def hit(text, depth=0):
             return True
     return False
 if hit(cmd): print("1")
-' "$@" 2>/dev/null
+' "$1" "${@:3}"
 }
 
 reason=""
@@ -247,7 +232,7 @@ if [ -z "$reason" ] && [ -n "${SPIRA_RUN:-}" ]; then
             reason="dwarves may not write to \$SPIRA_RUN/queue (sp-kz8ob: use SPIRA_DWARF_OVERRIDE=1 for incidents)" ;;
     esac
     if [ -z "$reason" ]; then
-        _run_write="$(printf '%s' "$cmd" | python3 -c '
+        _run_write="$(printf '%s' "$cmd" | fence_py -c '
 import sys, re
 cmd = sys.stdin.read()
 guarded = sys.argv[1:]
@@ -272,7 +257,7 @@ for seg in re.split(r"&&|\|\||;|\||\n", cmd):
         for t in toks[1:]:
             if t == "-i" or (t.startswith("-") and not t.startswith("--") and "i" in t[1:]):
                 print("1"); sys.exit(0)
-' "${SPIRA_RUN}/queue" 2>/dev/null)"
+' "${SPIRA_RUN}/queue")"
         [ "$_run_write" = "1" ] && reason="dwarves may not write to \$SPIRA_RUN/queue (sp-kz8ob: use SPIRA_DWARF_OVERRIDE=1 for incidents)"
     fi
 fi
@@ -288,7 +273,7 @@ if [ -z "$reason" ]; then
             reason="dwarves may not write to the operator's config \$HOME/.config/spira (sp-iks0y: a config change belongs in the bead's notes as a deploy step; use SPIRA_DWARF_OVERRIDE=1 for incidents)" ;;
     esac
     if [ -z "$reason" ]; then
-        _config_write="$(printf '%s' "$cmd" | python3 -c '
+        _config_write="$(printf '%s' "$cmd" | fence_py -c '
 import sys, re
 cmd = sys.stdin.read()
 guarded = sys.argv[1]
@@ -313,7 +298,7 @@ for seg in re.split(r"&&|\|\||;|\||\n", cmd):
         for t in toks[1:]:
             if t == "-i" or (t.startswith("-") and not t.startswith("--") and "i" in t[1:]):
                 print("1"); sys.exit(0)
-' "$_config_dir" 2>/dev/null)"
+' "$_config_dir")"
         [ "$_config_write" = "1" ] && reason="dwarves may not write to the operator's config \$HOME/.config/spira (sp-iks0y: a config change belongs in the bead's notes as a deploy step; use SPIRA_DWARF_OVERRIDE=1 for incidents)"
     fi
 fi
@@ -329,7 +314,7 @@ if [ -z "$reason" ] && [ -n "${SPIRA_PROD:-}" ]; then
             reason="dwarves may not write to the production checkout \$SPIRA_PROD (sp-kz8ob: use SPIRA_DWARF_OVERRIDE=1 for incidents)" ;;
     esac
     if [ -z "$reason" ]; then
-        _prod_write="$(printf '%s' "$cmd" | python3 -c '
+        _prod_write="$(printf '%s' "$cmd" | fence_py -c '
 import sys, re
 cmd = sys.stdin.read()
 prod = sys.argv[1]
@@ -364,7 +349,7 @@ for seg in re.split(r"&&|\|\||;|\||\n", cmd):
                     print("1"); sys.exit(0)
                 break
             i += 1
-' "${SPIRA_PROD}" 2>/dev/null)"
+' "${SPIRA_PROD}")"
         [ "$_prod_write" = "1" ] && reason="dwarves may not write to the production checkout \$SPIRA_PROD (sp-kz8ob: use SPIRA_DWARF_OVERRIDE=1 for incidents)"
     fi
 fi
@@ -374,7 +359,7 @@ fi
 if [ -z "$reason" ]; then
     case "$cmd" in
         *grep*|*jq*)
-            _leak="$(printf '%s' "$cmd" | python3 -c '
+            _leak="$(printf '%s' "$cmd" | fence_py -c '
 import re, shlex, sys
 try:
     lex = shlex.shlex(sys.stdin.read(), posix=True, punctuation_chars=True)
@@ -418,7 +403,7 @@ for seg in segs:
             print("pager"); break
     if name == "jq" and any(re.search(r"\$ENV\b|(?<![.\w$/-])env(?![\w-])", a) for a in args):
         print("env"); break
-' 2>/dev/null)"
+' )"
             [ "$_leak" = "pager" ] && reason="git grep -O runs a program on the files it matches: search without it"
             [ "$_leak" = "env" ] &&
                 reason="jq env and \$ENV print a process's environment into the transcript: pass the one value with --arg" ;;
@@ -426,7 +411,7 @@ for seg in segs:
 fi
 
 if [ -z "$reason" ]; then
-    _pattern_kill="$(printf '%s' "$cmd" | python3 -c '
+    _pattern_kill="$(printf '%s' "$cmd" | fence_py -c '
 import re, shlex, sys
 PREFIX = {"sudo", "env", "timeout", "nohup", "nice", "command", "exec", "time"}
 FINDERS = {"pgrep", "pidof", "pkill", "ps", "grep", "awk", "pidwait"}
@@ -481,14 +466,14 @@ def hit(text, depth=0):
             pipeline = []
     return False
 if hit(sys.stdin.read()): print("1")
-' 2>/dev/null)"
+' )"
     [ "$_pattern_kill" = "1" ] && \
         reason="dwarves may not kill by pattern (pkill, killall, pgrep|xargs kill match other sessions' processes, the Concierge's included; law-guard-binds-the-caller): kill by PID after reading /proc/<pid>/cmdline, or stop a systemd unit by name with systemctl --user stop <unit>; SPIRA_DWARF_OVERRIDE=1 for incidents"
 fi
 
 # A restricted PATH does not stop an absolute path. `dwarf search-fence` (search_fence.rs STORE_REFUSAL) is the override-proof twin of this rule.
 if [ -z "$reason" ]; then
-    _direct_bd="$(printf '%s' "$cmd" | python3 -c '
+    _direct_bd="$(printf '%s' "$cmd" | fence_py -c '
 import re, shlex, sys
 BD = {"bd", "bd-embedded", "bdq"}
 PREFIX = {"sudo", "env", "timeout", "nohup", "nice", "command", "exec", "time", "xargs"}
@@ -556,16 +541,16 @@ def hit(text, depth=0):
                     return True
     return False
 if hit(strip_heredocs(sys.stdin.read())): print("1")
-' 2>/dev/null)"
+' )"
     [ "$_direct_bd" = "1" ] && \
         reason="dwarves may not run bd/bdq directly (law-only-spira-lc-talks-to-the-stores): file with work file \"<title>\" --for builder --repo <name> --body-file -, note with work note-on <id> -, find with work search \"<q>\"; SPIRA_DWARF_OVERRIDE=1 for incidents"
 fi
 
-[ -n "$reason" ] || exit 0
+[ -n "$reason" ] || fence_allow
 
 printf 'dwarf-fence: BLOCKED dwarf=%s bead=%s: %s\n' \
     "${SPIRA_DWARF:-?}" "${BEAD_ID:-?}" "$reason" >&2
 
 printf '{"decision":"block","reason":"%s"}\n' \
     "$(printf '%s' "$reason" | sed 's/"/\\"/g')"
-exit 0
+exit 11
