@@ -65,7 +65,7 @@ one lane plus `repo:<name>`. It then runs the guards in order and stops at the f
    the Concierge session (`SPIRA_CONCIERGE=1`), except one whose parent process is `rule`. No steward
    verdict is asked of a draft. A steward session (`SPIRA_RUNE=steward`)
    files nothing.
-6. A `Depends:` line in the body must agree with the `--depends-on` flags, and each named bead must exist.
+6. A `Depends:` line in the body must agree with the `--depends-on` flags, and each named bead must exist. A reference to an issue or request (`drafts::depends`) stands for the items `spira-lc skuld-depends` resolves it to; one not yet resolved is refused.
 
 The repository map is read through `spira-config`'s parser, so the lane vocabulary has one spelling. A map
 that parser cannot read in full (for example one row naming an unknown lane) is treated as an empty map,

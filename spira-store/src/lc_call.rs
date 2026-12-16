@@ -297,6 +297,7 @@ pub fn is_read(argv: &[String]) -> bool {
             | ["bias", "show" | "groups"]
             | ["incoming-hold", "show", ..]
             | ["journal", "has-done", ..]
+            | ["skuld-depends", ..]
             | ["task-reads"]
             | ["list-duty-requests"]
     )

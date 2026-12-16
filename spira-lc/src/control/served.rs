@@ -550,6 +550,7 @@ fn is_sections(verb: &str) -> bool {
 pub(crate) fn verbs() -> impl Iterator<Item = &'static str> {
     spira_config::verbs::names(WATERMARK)
         .chain(std::iter::once(ROSTERED_VERB))
+        .chain(std::iter::once(crate::depends::VERB))
         .chain(section_verbs())
         .chain(lifecycle_verbs())
         .chain(verbs::VERBS.iter().copied())
@@ -559,6 +560,7 @@ pub(crate) fn verbs() -> impl Iterator<Item = &'static str> {
 pub(crate) enum Route {
     Watermark(Watermark),
     Rostered,
+    SkuldDepends,
     Sections,
     Store,
 }
@@ -569,6 +571,8 @@ pub(crate) fn route(verb: &str) -> Option<Route> {
         Some(Route::Watermark(*serve))
     } else if verb == ROSTERED_VERB {
         Some(Route::Rostered)
+    } else if verb == crate::depends::VERB {
+        Some(Route::SkuldDepends)
     } else if is_sections(verb) {
         Some(Route::Sections)
     } else {
@@ -582,6 +586,7 @@ pub fn dispatch(args: &[String]) -> Option<(i32, String)> {
     match route(verb)? {
         Route::Watermark(serve) => return Some(serve(args)),
         Route::Rostered => return Some(rostered(args)),
+        Route::SkuldDepends => return Some(crate::depends::verb(args)),
         Route::Sections => return Some(dispatch_sections(args)),
         Route::Store => {}
     }

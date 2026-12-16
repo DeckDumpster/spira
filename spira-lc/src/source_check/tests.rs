@@ -5,6 +5,7 @@ use ::bead::source_check as sc;
 
 use super::*;
 use crate::CANNOT_TELL;
+use drafts::{draft_key, DraftMark};
 
 const NOTES: &str = "### Draft: A\n\nfirst draft line\n\n### Draft: B\n\nsecond draft line\n\n";
 
@@ -59,7 +60,38 @@ impl Fake {
     }
 }
 
+impl drafts::depends::Store for Fake {
+    fn redrafts(&self, origin: &str) -> Result<Vec<drafts::depends::Link>, String> {
+        let links = self.rows.iter();
+        Ok(links
+            .map(|(id, r)| drafts::depends::Link::of(id, &r.description))
+            .filter(|l| l.origin.as_deref() == Some(origin))
+            .collect())
+    }
+    fn carrying(&self, issue: &str) -> Result<Vec<String>, String> {
+        let carrying = self.rows.iter().filter(|(_, r)| r.external_ref == issue);
+        Ok(carrying.map(|(id, _)| id.clone()).collect())
+    }
+    fn row(&self, id: &str) -> Result<Option<drafts::depends::Row>, String> {
+        Ok(self.rows.get(id).map(|r| drafts::depends::Row {
+            repo: Some("spira".into()),
+            external_ref: r.external_ref.clone(),
+            description: r.description.clone(),
+            notes: r.notes.clone(),
+            metadata: r.metadata.clone(),
+            state: self
+                .states
+                .get(id)
+                .map_or(String::new(), |s| s.as_str().to_string()),
+            request: id != "sp-pass",
+        }))
+    }
+}
+
 impl World for Fake {
+    fn depends(&self, request: &str) -> Result<Report, String> {
+        drafts::depends::evaluate(request, self)
+    }
     fn row(&self, id: &str) -> Result<Row, String> {
         let r = self.rows.get(id).ok_or("no such row")?;
         Ok(Row {
@@ -1161,4 +1193,54 @@ fn a_verdict_on_a_request_that_owes_none_is_refused_with_the_moot_exit_and_recor
             "{why}"
         );
     }
+}
+
+#[test_id(tii8v89)]
+#[test]
+fn show_prints_what_each_reference_names_and_the_drafts_digest_does_not_move_when_it_resolves() {
+    let mut fake = Fake::pass("Source: design designs/x.md\n\nThe request.");
+    fake.designs.insert("designs/x.md".into(), "DESIGN".into());
+    session_notes(
+        fake.rows.get_mut("sp-req").unwrap(),
+        "### Draft: A\n\nbuild it\nDepends: github:o/r#7\n".into(),
+    );
+    let mut theirs = row(
+        "Theirs",
+        "brief",
+        "### Draft: One\n\nx\n\n### Draft: Two\n\ny\n",
+    );
+    theirs.external_ref = "github:o/r#7".into();
+    theirs
+        .metadata
+        .insert(draft_key(DraftMark::Filed, "One"), "sp-i1".into());
+    fake.rows.insert("sp-b".into(), theirs);
+    fake.states
+        .insert("sp-b".into(), lifecycle::bead::BeadState::Done);
+    let before = shown(&fake);
+    for said in [
+        "Depends: github:o/r#7",
+        "- github:o/r#7: waits: request sp-b has not filed \"Two\"",
+        "  - request sp-b DONE",
+        "    - \"One\": item sp-i1",
+        "    - \"Two\": not filed",
+    ] {
+        assert!(before.contains(said), "{said}\n{before}");
+    }
+    fake.rows
+        .get_mut("sp-b")
+        .unwrap()
+        .metadata
+        .insert(draft_key(DraftMark::Filed, "Two"), "sp-i2".into());
+    let after = shown(&fake);
+    assert!(
+        after.contains("- github:o/r#7: resolved to sp-i1 sp-i2"),
+        "{after}"
+    );
+    let heading = |packet: &str| {
+        let line = packet
+            .lines()
+            .find(|l| l.starts_with("# To judge: A (digest "));
+        line.unwrap().to_string()
+    };
+    assert_eq!(heading(&before), heading(&after));
 }

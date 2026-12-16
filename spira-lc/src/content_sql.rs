@@ -177,6 +177,7 @@ pub struct List {
     /// `(key, value)` rows the metadata must hold.
     pub metadata: Vec<(String, String)>,
     pub title_contains: Option<String>,
+    pub description_contains: Option<String>,
     pub priority: Option<i64>,
     pub times: Vec<(&'static str, &'static str, String)>,
     /// The row was rewritten, or an event or comment filed, after this: a label change moves only
@@ -347,6 +348,7 @@ fn parse_list(a: &[String]) -> Result<List, String> {
                     "--metadata-field" => l.metadata.push(metadata_field(&v)?),
                     "--external-contains" => l.external_contains = Some(v),
                     "--title" | "--title-contains" => l.title_contains = Some(v),
+                    "--desc-contains" => l.description_contains = Some(v),
                     "--priority" | "-p" => l.priority = Some(v.trim_start_matches(['P', 'p']).parse().map_err(|_| format!("--priority takes 0-4 or P0-P4, not {v:?}"))?),
                     "--closed-after" => l.times.push(("closed_at", ">", instant(f, &v)?)),
                     "--closed-before" => l.times.push(("closed_at", "<", instant(f, &v)?)),
@@ -630,6 +632,12 @@ impl List {
         }
         if let Some(x) = &self.title_contains {
             w.push(format!("LOCATE(LOWER('{}'), LOWER(title)) > 0", escape(x)));
+        }
+        if let Some(x) = &self.description_contains {
+            w.push(format!(
+                "LOCATE(LOWER('{}'), LOWER(description)) > 0",
+                escape(x)
+            ));
         }
         if let Some(p) = self.priority {
             w.push(format!("priority = {p}"));

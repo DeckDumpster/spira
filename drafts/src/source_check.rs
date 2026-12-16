@@ -30,7 +30,7 @@ pub const LEDGER_FORMS: &[&str] = &[
 ];
 
 /// Which row a draft's line about another item takes; the reviewer decides, never the check.
-pub const OBSERVATION_RULE: &str = "A draft's statement about another item's state or branch is a dated observation. Record it as an `observation` row, which is not counted, when it would not change what the builder builds. Record it as a `false` premise when it would mislead the builder about what to build (a file that has moved, a test that does not exist, a branch the Acceptance relies on). An Acceptance step that depends on another item's unlanded branch is a failed `acceptance` row.";
+pub const OBSERVATION_RULE: &str = "A draft's statement about another item's state or branch is a dated observation. Record it as an `observation` row, which is not counted, when it would not change what the builder builds. Record it as a `false` premise when it would mislead the builder about what to build (a file that has moved, a test that does not exist, a branch the Acceptance relies on). An Acceptance step that depends on another item's unlanded branch is a failed `acceptance` row. The work a draft's `Depends:` line names (a bead id, `draft N`, a request or an issue) is ordered before the item: a step resting on that work is not failed because the work is unfiled, unlanded or has no ids. A step resting on another issue's or item's unlanded work that the line does not name still fails.";
 
 /// Opens the reason of the hold a held review places; only a hold so reasoned is lifted on apply.
 pub const HOLD_WHY: &str = "its Skuld review";

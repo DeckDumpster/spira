@@ -2253,7 +2253,48 @@ fn skuld_draft_refusal(bead_id: &str) -> Option<(i32, String)> {
         return None;
     }
     match session_of(bead_id) {
-        Ok(notes) => skuld_draft_notes_refusal(bead_id, &notes),
+        Ok(notes) => skuld_draft_notes_refusal(bead_id, &notes).or_else(|| {
+            if !drafts::depends::reads_needed(
+                drafts::last_drafts(&notes).iter().map(|(_, b)| b.as_str()),
+            ) {
+                return None;
+            }
+            match review_of(bead_id, &LiveHeld) {
+                Ok(review) => skuld_depends_refusal(
+                    bead_id,
+                    &notes,
+                    &review.dependents,
+                    &crate::depends::Live,
+                ),
+                Err(e) => Some((CANNOT_TELL, format!("cannot tell: {e}"))),
+            }
+        }),
+        Err(e) => Some((CANNOT_TELL, format!("cannot tell: {e}"))),
+    }
+}
+
+/// The refusal a `Depends:` line earns by what it names. A replacement, and a draft that becomes
+/// one of `followups`' body, is filed as no new item and so may name no reference.
+fn skuld_depends_refusal(
+    bead_id: &str,
+    notes: &::bead::Session,
+    followups: &[(String, String)],
+    store: &dyn drafts::depends::Store,
+) -> Option<(i32, String)> {
+    let new_item = |title: &str| {
+        ::bead::replaced_by(notes, title).is_none()
+            && !followups.iter().any(|(_, t)| t.trim() == title)
+    };
+    match drafts::depends::done_refusals(bead_id, notes, &new_item, store) {
+        Ok(found) if found.is_empty() => None,
+        Ok(found) => Some((
+            REFUSED,
+            format!(
+                "refused: work done: {bead_id} holds a `Depends:` line no filing could follow. {}\n{}\nResend the whole draft with `work note` and run `work done` again",
+                drafts::depends::FORM_RULE,
+                found.join("\n")
+            ),
+        )),
         Err(e) => Some((CANNOT_TELL, format!("cannot tell: {e}"))),
     }
 }
@@ -3212,12 +3253,24 @@ fn cmd_skuld_file(rest: &[String]) -> (i32, String) {
     argv.extend(express.then(|| s("--express")));
     argv.extend(contract_fix.then(|| s("--contract-fix")));
     argv.extend(depends.iter().cloned());
-    filed(filing_outcome(
-        request,
-        title,
-        None,
-        as_the_concierge(&argv),
-    ))
+    let ran = as_the_concierge(&argv);
+    // A reference that moved between the decider's read and the filing is a wait, not a refusal
+    // of the text.
+    if ran.0 == 2 && reference_moved(request, title, depends) {
+        return answer(drafts::Filing::Waiting);
+    }
+    filed(filing_outcome(request, title, None, ran))
+}
+
+fn reference_moved(request: &str, title: &str, passed: &[String]) -> bool {
+    let Ok(report) = drafts::depends::evaluate(request, &crate::depends::Live) else {
+        return false;
+    };
+    report.drafts.get(title.trim()).is_some_and(|d| {
+        !d.named.is_empty()
+            && (d.unresolved().is_some()
+                || d.resolved.values().flatten().any(|i| !passed.contains(i)))
+    })
 }
 
 /// `work - skuld-amend <request> <item> <title>`: applies the request's replacement of `item` as
@@ -3896,8 +3949,9 @@ fn skuld_draft_notes_refusal(bead_id: &str, notes: &::bead::Session) -> Option<(
     Some((
         REFUSED,
         format!(
-            "refused: work done: {bead_id} holds a draft the filer would refuse: a draft that deletes a detector, alarm, alert or sender needs a `Retires: <name>; replaced by <item id | draft N>` line for each (or `Retires: none`), a Depends line holds only bead ids, `draft N` or `none` (move prose into Context), and nothing follows a draft's `Open:` line but a note of its own, which starts with a `### <name>` line. Resend the whole draft, or start a note meant as information with `### <name>`.\n{}\nFix the note with `work note` and run `work done` again",
-            found.join("\n")
+            "refused: work done: {bead_id} holds a draft the filer would refuse: a draft that deletes a detector, alarm, alert or sender needs a `Retires: <name>; replaced by <item id | draft N>` line for each (or `Retires: none`), {FORM_RULE} Move prose into Context, and nothing follows a draft's `Open:` line but a note of its own, which starts with a `### <name>` line. Resend the whole draft, or start a note meant as information with `### <name>`.\n{}\nFix the note with `work note` and run `work done` again",
+            found.join("\n"),
+            FORM_RULE = drafts::depends::FORM_RULE,
         ),
     ))
 }
@@ -11885,6 +11939,45 @@ mod tests {
             &of("### Draft: Fix it\n\nDepends: sp-a, draft 1\n")
         )
         .is_none());
+    }
+
+    #[test_id(tgqxx3b)]
+    #[test]
+    fn a_skuld_draft_referencing_other_work_is_accepted_at_done_in_each_form() {
+        for line in [
+            "github:o/r#7",
+            "sp-req",
+            r#"github:o/r#7 "Add \"x\", and y""#,
+            r#"sp-req "T", sp-a, draft 1"#,
+        ] {
+            let notes = of(&format!("### Draft: Fix it\n\nDepends: {line}\n"));
+            assert_eq!(skuld_draft_notes_refusal("sp-r", &notes), None, "{line}");
+        }
+    }
+
+    #[test_id(tvgke5b)]
+    #[test]
+    fn a_reference_on_a_draft_that_becomes_a_follow_ups_body_is_refused_at_done() {
+        struct Empty;
+        impl drafts::depends::Store for Empty {
+            fn redrafts(&self, _: &str) -> Result<Vec<drafts::depends::Link>, String> {
+                Ok(vec![])
+            }
+            fn carrying(&self, _: &str) -> Result<Vec<String>, String> {
+                Ok(vec![])
+            }
+            fn row(&self, _: &str) -> Result<Option<drafts::depends::Row>, String> {
+                Ok(None)
+            }
+        }
+        let notes = of("### Draft: Fix x\n\nDepends: github:o/r#7\n");
+        assert_eq!(skuld_depends_refusal("sp-r", &notes, &[], &Empty), None);
+        let (code, msg) = skuld_depends_refusal("sp-r", &notes, &deps(), &Empty).expect("refused");
+        assert_eq!(code, REFUSED);
+        assert!(
+            msg.contains("github:o/r#7") && msg.contains("not filed as a new item"),
+            "{msg}"
+        );
     }
 
     #[test_id(tag9ozr)]
