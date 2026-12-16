@@ -17,6 +17,7 @@ struct Backup {
     w: World,
     port: u16,
     server: Option<ChildGuard>,
+    run: std::path::PathBuf,
 }
 
 impl Backup {
@@ -63,10 +64,12 @@ impl Backup {
             "#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = --out ] && : > \"$2\"; shift; done\n",
         );
         std::fs::create_dir_all(w.dir.join("data").join(DB)).unwrap();
+        let run = w.dir.join("run");
         let b = Backup {
             w,
             port,
             server: None,
+            run,
         };
         b.dolt(&["config", "--global", "--add", "user.name", "fixture"]);
         b.dolt(&[
@@ -181,11 +184,35 @@ impl Backup {
     }
 
     fn stamped(&self) -> bool {
-        self.w
-            .dir
-            .join("run")
-            .join(format!("lc-backup.{DB}.ok"))
-            .exists()
+        self.run_file(&format!("lc-backup.{DB}.ok")).exists()
+    }
+
+    /// Declares a `SPIRA_RUN` so long that an entry in it can be named but not stat'ed: its
+    /// absolute path passes the kernel's limit. `hold_an_unreadable_entry` makes one.
+    fn runs_in_a_deep_directory(&mut self) {
+        let mut deep = self.w.dir.join("deep-run");
+        while deep.as_os_str().len() < 3850 {
+            deep.push("d".repeat((3899 - deep.as_os_str().len()).min(200)));
+        }
+        std::fs::create_dir_all(&deep).unwrap();
+        self.declare("run", deep.to_str().unwrap());
+        self.run = deep;
+    }
+
+    fn hold_an_unreadable_entry(&self) {
+        let name = "e".repeat(250);
+        let made = Command::new("mkdir")
+            .arg(&name)
+            .current_dir(&self.run)
+            .status()
+            .expect("mkdir runs");
+        assert!(made.success());
+        let listed = std::fs::read_dir(&self.run)
+            .unwrap()
+            .any(|e| e.unwrap().file_name() == name.as_str());
+        assert!(listed, "the entry is listed");
+        let stat = std::fs::symlink_metadata(self.run.join(&name)).unwrap_err();
+        assert_eq!(stat.kind(), std::io::ErrorKind::InvalidFilename, "{stat}");
     }
 
     /// A server starting on the data directory answers only if nothing left its lock held.
@@ -420,7 +447,7 @@ impl Backup {
     }
 
     fn run_file(&self, path: &str) -> std::path::PathBuf {
-        self.w.dir.join("run").join(path)
+        self.run.join(path)
     }
 
     fn drill_ok(&self, store: &str) -> std::path::PathBuf {
@@ -555,4 +582,36 @@ fn a_child_left_behind_by_any_program_holds_neither_lock_against_the_next_run() 
         });
         assert!(alive, "no child of {program} is still running: {left}");
     }
+}
+
+#[test_id(tl2ldy4)]
+#[test]
+fn a_drill_passes_beside_an_entry_in_the_run_directory_that_cannot_be_read() {
+    let mut b = Backup::unserved(0);
+    b.runs_in_a_deep_directory();
+    b.declare("lc_store_path", "");
+    b.start_server();
+    b.lc_backup(&["run"]);
+    b.hold_an_unreadable_entry();
+    let said = b.lc_backup(&["drill"]);
+    let verdict =
+        std::fs::read_to_string(b.run_file(&format!("lc-backup/{DB}/drill.verdict"))).unwrap();
+    assert!(
+        verdict.starts_with(&format!("lc-backup: drill ok — {DB}:")),
+        "{verdict}\n{said}"
+    );
+    assert!(!verdict.contains("live stderr"), "{verdict}");
+    assert!(!said.contains("failed to load database names"), "{said}");
+}
+
+#[test_id(t5k5ez2)]
+#[test]
+fn a_run_uploads_and_stamps_beside_an_entry_in_the_run_directory_that_cannot_be_read() {
+    let mut b = Backup::unserved(30);
+    b.runs_in_a_deep_directory();
+    b.start_server();
+    b.hold_an_unreadable_entry();
+    let said = b.lc_backup(&["run"]);
+    assert!(said.contains("lc-backup: uploaded hist"), "{said}");
+    assert!(b.stamped(), "{said}");
 }
