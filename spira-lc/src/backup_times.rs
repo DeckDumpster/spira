@@ -60,7 +60,13 @@ pub fn run(args: &[String]) -> (i32, String) {
     };
     let endpoint = match spira_config::process::cfg("SPIRA_METRICS_ENDPOINT") {
         Ok(e) if !e.trim().is_empty() => e,
-        _ => return (0, String::new()),
+        Ok(_) => return (0, String::new()),
+        Err(e) => {
+            return (
+                1,
+                format!("admin-backup-times: SPIRA_METRICS_ENDPOINT does not resolve: {e}"),
+            )
+        }
     };
     match MetricsSink::for_component(Some(&endpoint), "lc-backup").try_push_series(&series) {
         Ok(()) => (0, String::new()),
