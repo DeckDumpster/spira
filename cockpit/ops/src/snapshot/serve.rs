@@ -516,7 +516,10 @@ fn watch_units(
             .wake()
             .ok()
             .flatten()
-            .map(|w| w.fd)
+            .and_then(|w| match w {
+                runtime::units::Wake::Bus(bus) => Some(bus.fd),
+                runtime::units::Wake::Owed(_) => None,
+            })
             .map(|fd| {
                 use std::os::fd::AsRawFd;
                 let mut p = libc::pollfd {

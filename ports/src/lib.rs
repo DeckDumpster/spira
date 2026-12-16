@@ -246,6 +246,16 @@ impl Future for WallReached {
     }
 }
 
+/// [`AlarmClock::reached`] for a clock that reads the wall unless `held_ms` pins it. A held time
+/// stands still, so a later one is never reached.
+pub fn reached_unless_held(held_ms: Option<u64>, at_ms: u64) -> Reached {
+    match held_ms {
+        None => WallClock.reached(at_ms),
+        Some(now) if now >= at_ms => Box::pin(std::future::ready(())),
+        Some(_) => Box::pin(std::future::pending()),
+    }
+}
+
 /// Parks until the wall clock reads `at_ms`, then wakes the waiter. The park is monotonic, so a
 /// clock stepped forward (or a suspend) makes this late by the step, as a `RuntimeMaxSec` is.
 fn ring(at_ms: u64, alarm: &Mutex<Alarm>) {
@@ -981,6 +991,15 @@ mod tests {
         assert_eq!(woken.0.load(Ordering::SeqCst), 1);
         assert!(poll(&mut reached, &woken).is_ready());
         assert!(poll(&mut clock.reached(500), &woken).is_ready());
+    }
+
+    #[test_id(tb00tuk)]
+    #[test]
+    fn a_held_time_is_reached_only_when_it_has_already_passed() {
+        let woken = Arc::new(Woken::default());
+        assert!(poll(&mut reached_unless_held(Some(500), 500), &woken).is_ready());
+        assert!(poll(&mut reached_unless_held(Some(500), 501), &woken).is_pending());
+        assert!(poll(&mut reached_unless_held(None, 0), &woken).is_ready());
     }
 
     #[test_id(tlhz61s)]

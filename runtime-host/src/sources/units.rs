@@ -13,7 +13,7 @@ use runtime::ports::Clock;
 use runtime::sources::UnitRanSource;
 use runtime::units::{RanOutput, UnitCompletions, UnitRan, Wake};
 
-/// How often the source drains a backend that has no wake to wait on, and retries a failed drain.
+/// How often the source drains a backend that has no bus wake, and retries a failed drain.
 pub const DRAIN_EVERY: Duration = Duration::from_millis(500);
 
 /// The source over `completions`: the instance the host's `unit.*` effects run on, so a

@@ -19,7 +19,7 @@ use crate::event::{FileChanged, StoreChanged, FILE_STREAM};
 use crate::host::Submit;
 use crate::offload::{self, OffloadError};
 use crate::ports::{AlarmClock, Clock};
-use crate::units::{RanOutput, ScriptedUnits, UnitCompletions, UnitRan, Wake, UNIT_RAN};
+use crate::units::{BusWake, RanOutput, ScriptedUnits, UnitCompletions, UnitRan, Wake, UNIT_RAN};
 use crate::{Result, RuntimeError};
 
 /// What a source is while it runs: a future on the scheduler's runtime.
@@ -212,7 +212,7 @@ pub type StreamOf = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 enum Face {
     /// A backend that reads the world: drained on a wake that leaves something to
-    /// drain, or every `every` when it has none.
+    /// drain, or every `every` when it has no bus wake.
     Polled { every: Duration },
     /// The simulator's units: drained when the virtual clock reaches the next end.
     Scripted(Arc<ScriptedUnits>),
@@ -276,7 +276,7 @@ impl UnitRanSource {
     }
 
     /// The real face: a drain at start, then one per wake (or per `every` for a backend with
-    /// nothing to wait on), each submission awaited so a full channel holds the rest in the
+    /// no bus wake), each submission awaited so a full channel holds the rest in the
     /// socket and the backend's pending signals.
     async fn run_polled(self, every: Duration, tx: mpsc::Sender<Submit>) {
         let wake = match self.completions.wake() {
@@ -291,7 +291,7 @@ impl UnitRanSource {
             }
         };
         let (afd, pending) = match wake {
-            Some(Wake { fd, pending }) => {
+            Some(Wake::Bus(BusWake { fd, pending })) => {
                 match AsyncFd::with_interest(fd, Interest::READABLE) {
                     Ok(afd) => (Some(afd), Some(pending)),
                     Err(e) => {
@@ -301,7 +301,7 @@ impl UnitRanSource {
                     }
                 }
             }
-            None => (None, None),
+            Some(Wake::Owed(_)) | None => (None, None),
         };
         // The first drain, and each after a failed one, is made whatever the connection holds.
         let mut healthy = false;
@@ -318,7 +318,7 @@ impl UnitRanSource {
                     }
                 }
             }
-            let retry = tokio::time::sleep(every); // clock-safe: paces the retry and the poll of a backend with no wake on the source's own task
+            let retry = tokio::time::sleep(every); // clock-safe: paces the retry and the poll of a backend with no bus wake on the source's own task
             tokio::pin!(retry);
             match (&afd, &pending) {
                 (Some(afd), Some(pending)) if healthy => tokio::select! {

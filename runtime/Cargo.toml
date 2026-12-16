@@ -11,6 +11,7 @@ integration = ["lifecycle/integration", "spira-config/integration", "spira-otel/
 task-names = { path = "../task-names" }
 unit-model = { path = "../unit-model" }
 decider = { path = "../decider" }
+libc = "0.2"
 system-paths = { path = "../system-paths" }
 lifecycle = { path = "../lifecycle" }
 spira-otel = { path = "../spira-otel" }

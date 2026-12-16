@@ -155,7 +155,7 @@ pub fn reap_landed_branch(
 /// The unit backend for this platform: the user manager over D-Bus on Linux, a plain child
 /// process elsewhere.
 pub fn default_units() -> Result<Box<dyn Units>, String> {
-    let clock: Arc<dyn runtime::ports::Clock> = Arc::new(runtime::ports::WallClock);
+    let clock: Arc<dyn runtime::ports::AlarmClock> = Arc::new(runtime::ports::WallClock);
     #[cfg(target_os = "linux")]
     {
         runtime::units::SystemdUnits::connect(clock)

@@ -19,11 +19,13 @@ use spira_config::bounded::Counted as _;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 
-use crate::ports::Clock;
+use crate::ports::{AlarmClock, Clock, Reached};
 use crate::{Result, RuntimeError};
 pub use unit_model::{
     digest, escape, parse_unit_name, repo_stem_prefix, round_stem, tail, unescape, unit_name, Exit,
@@ -376,10 +378,20 @@ pub struct UnitProcess {
     pub comm: String,
 }
 
-/// What announces a backend's next end: its connection's descriptor, readable when the bus has
-/// bytes the backend has not read, and `pending`, notified when a call already pulled a signal
-/// the backend has not handed out. The descriptor is a duplicate, to wait on and never to read.
-pub struct Wake {
+/// How a reader waits for a backend's next end.
+pub enum Wake {
+    Bus(BusWake),
+    /// A backend with no descriptor.
+    Owed(NextEnd),
+}
+
+/// Each call is ready once the backend owes its reader an end, at once while it still does.
+pub type NextEnd = Box<dyn Fn() -> Reached + Send + Sync>;
+
+/// A bus connection's descriptor, readable when the bus has bytes the backend has not read, and
+/// `pending`, notified when a call already pulled a signal the backend has not handed out. The
+/// descriptor is a duplicate, to wait on and never to read.
+pub struct BusWake {
     pub fd: std::os::fd::OwnedFd,
     pub pending: Arc<tokio::sync::Notify>,
 }
@@ -424,7 +436,7 @@ pub trait UnitCompletions: Send + Sync {
 /// so a backend drained through this face has no ends left for [`UnitCompletions`].
 pub trait UnitChanges: Send + Sync {
     /// Also subscribes to unit-file changes and manager reloads; how to wait for the next signal.
-    fn follow_changes(&self) -> Result<Wake>;
+    fn follow_changes(&self) -> Result<BusWake>;
 
     /// Drains the signals held now, reading no unit: true when one reports a change. A service or
     /// timer saying what it last said is none: loading any unit makes the manager say it again.
@@ -1013,6 +1025,43 @@ fn run_detail(
 }
 
 // ---------------------------------------------------------------------------------------------
+// The wake of the two backends that have no descriptor.
+
+/// When a backend next owes its reader an end.
+enum Due {
+    Now,
+    At(u64),
+    OnChange,
+}
+
+/// Looks again at each `changed`, so a waiter also hears of runs that began after it did.
+fn owed_wake(
+    clock: Arc<dyn AlarmClock>,
+    changed: watch::Sender<()>,
+    due: impl Fn() -> Due + Send + Sync + 'static,
+) -> Wake {
+    let due = Arc::new(due);
+    Wake::Owed(Box::new(move || {
+        let (clock, changed, due) = (clock.clone(), changed.clone(), due.clone());
+        Box::pin(async move {
+            let mut seen = changed.subscribe();
+            loop {
+                let reached = match due() {
+                    Due::Now => return,
+                    Due::At(at) => clock.reached(at),
+                    Due::OnChange => Box::pin(std::future::pending()),
+                };
+                tokio::select! {
+                    _ = reached => return,
+                    // `changed` is held here, so the channel cannot close.
+                    _ = seen.changed() => {}
+                }
+            }
+        })
+    }))
+}
+
+// ---------------------------------------------------------------------------------------------
 // ProcessUnits: a child process per unit. It answers for its own children only: it has no unit
 // files, no installed units, no timers and no cgroup, so it refuses what needs any of those.
 
@@ -1061,10 +1110,61 @@ fn process_refuses(p: &UnitProps) -> Vec<&'static str> {
     .collect()
 }
 
-pub struct ProcessUnits {
-    clock: Arc<dyn Clock>,
-    units: Mutex<BTreeMap<String, Running>>,
+/// A child not yet reported ended, as its backend's wake sees it.
+struct Watched {
+    bound_at: Option<u64>,
+    exited: Arc<AtomicBool>,
+}
+
+/// What the wake reads, apart from the units lock: a drain under that lock can take
+/// [`DRAIN_GRACE`], and the wake is polled on the loop.
+struct Exits {
+    running: Mutex<BTreeMap<String, Watched>>,
     ended: Mutex<VecDeque<(UnitRan, RanOutput)>>,
+    changed: watch::Sender<()>,
+}
+
+impl Exits {
+    fn due(&self) -> Due {
+        if !lock(&self.ended).is_empty() {
+            return Due::Now;
+        }
+        let running = lock(&self.running);
+        if running.values().any(|w| w.exited.load(Ordering::SeqCst)) {
+            return Due::Now;
+        }
+        running
+            .values()
+            .filter_map(|w| w.bound_at)
+            .min()
+            .map_or(Due::OnChange, Due::At)
+    }
+}
+
+/// Blocks until the child `pid` has ended, leaving it for `try_wait` to reap.
+fn await_exit(pid: u32) {
+    loop {
+        // SAFETY: all-zero is a valid `siginfo_t`, which `waitid` writes into and nothing reads.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: `info` is one `siginfo_t` for the length of the call.
+        let rc = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
+        if rc == 0 || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+            return;
+        }
+    }
+}
+
+pub struct ProcessUnits {
+    clock: Arc<dyn AlarmClock>,
+    units: Mutex<BTreeMap<String, Running>>,
+    exits: Arc<Exits>,
 }
 
 #[cfg(unix)]
@@ -1083,12 +1183,53 @@ fn exit_of(s: std::process::ExitStatus) -> Exit {
 }
 
 impl ProcessUnits {
-    pub fn new(clock: Arc<dyn Clock>) -> Self {
+    pub fn new(clock: Arc<dyn AlarmClock>) -> Self {
         ProcessUnits {
             clock,
             units: Mutex::new(BTreeMap::new()),
-            ended: Mutex::new(VecDeque::new()),
+            exits: Arc::new(Exits {
+                running: Mutex::default(),
+                ended: Mutex::default(),
+                changed: watch::Sender::new(()),
+            }),
         }
+    }
+
+    /// Tells the wake of a child just started, and waits for its exit on a thread of its own. A
+    /// child whose exit nothing would report is killed rather than left to run.
+    fn watch(
+        &self,
+        name: &str,
+        child: &mut Child,
+        started_ms: u64,
+        props: &UnitProps,
+    ) -> Result<()> {
+        let exited = Arc::new(AtomicBool::new(false));
+        lock(&self.exits.running).insert(
+            name.into(),
+            Watched {
+                bound_at: props
+                    .runtime_max_ms
+                    .map(|max| started_ms.saturating_add(max)),
+                exited: exited.clone(),
+            },
+        );
+        let (pid, changed) = (child.id(), self.exits.changed.clone());
+        let waiter = std::thread::Builder::new()
+            .name(format!("unit-wait-{name}"))
+            .spawn(move || {
+                await_exit(pid);
+                exited.store(true, Ordering::SeqCst);
+                changed.send_replace(());
+            });
+        if let Err(e) = waiter {
+            let _ = child.kill();
+            let _ = child.wait();
+            lock(&self.exits.running).remove(name);
+            return Err(RuntimeError::new(format!("exit waiter for {name}: {e}")));
+        }
+        self.exits.changed.send_replace(());
+        Ok(())
     }
 
     // batch-job: a unit's process runs for its task's life; UnitProps' own timeout bounds it, not a call cap
@@ -1158,7 +1299,7 @@ impl ProcessUnits {
         r.ended_ms = Some(now);
         let out = r.captured.take().map(|c| drain(&c)).unwrap_or_default();
         Self::stop_post(name, r);
-        lock(&self.ended).push_back((
+        lock(&self.exits.ended).push_back((
             UnitRan {
                 handle: UnitHandle::named(name),
                 exit,
@@ -1166,6 +1307,8 @@ impl ProcessUnits {
             },
             out,
         ));
+        lock(&self.exits.running).remove(name);
+        self.exits.changed.send_replace(());
     }
 
     /// `ExecStopPost`: each command runs once the main process has ended, with the unit's own
@@ -1237,14 +1380,16 @@ impl ProcessUnits {
                 h.name
             )));
         }
-        let (child, captured) = Self::spawn(&h.name, spec, scope, props)?;
+        let (mut child, captured) = Self::spawn(&h.name, spec, scope, props)?;
+        let started_ms = self.clock.now_ms();
+        self.watch(&h.name, &mut child, started_ms, props)?;
         units.insert(
             h.name.clone(),
             Running {
                 spec: spec.clone(),
                 pid: Some(child.id()),
                 child: Some(child),
-                started_ms: self.clock.now_ms(),
+                started_ms,
                 exit: None,
                 ended_ms: None,
                 scope,
@@ -1291,11 +1436,13 @@ impl Units for ProcessUnits {
             RuntimeError::refused(format!("{} was not started by this backend", h.name))
         })?;
         self.kill(&h.name, r);
-        let (child, captured) = Self::spawn(&h.name, &r.spec, r.scope, &r.props)?;
+        let (mut child, captured) = Self::spawn(&h.name, &r.spec, r.scope, &r.props)?;
+        let started_ms = self.clock.now_ms();
+        self.watch(&h.name, &mut child, started_ms, &r.props)?;
         r.pid = Some(child.id());
         r.child = Some(child);
         r.captured = captured;
-        r.started_ms = self.clock.now_ms();
+        r.started_ms = started_ms;
         r.ended_ms = None;
         Ok(())
     }
@@ -1386,13 +1533,22 @@ impl Units for ProcessUnits {
 }
 
 impl UnitCompletions for ProcessUnits {
+    fn wake(&self) -> Result<Option<Wake>> {
+        let exits = self.exits.clone();
+        Ok(Some(owed_wake(
+            self.clock.clone(),
+            self.exits.changed.clone(),
+            move || exits.due(),
+        )))
+    }
+
     fn ran(&self) -> Result<Vec<UnitRan>> {
         Ok(self.ended()?.into_iter().map(|(r, _)| r).collect())
     }
 
     fn ended(&self) -> Result<Vec<(UnitRan, RanOutput)>> {
         self.reap();
-        Ok(lock(&self.ended).drain(..).collect())
+        Ok(lock(&self.exits.ended).drain(..).collect())
     }
 }
 
@@ -1431,16 +1587,32 @@ struct Script {
     unwatched: BTreeSet<String>,
 }
 
+impl Script {
+    fn next_end_at(&self) -> Option<u64> {
+        self.live.values().map(|l| l.start + l.duration).min()
+    }
+
+    fn due(&self) -> Due {
+        if !self.ended.is_empty() {
+            return Due::Now;
+        }
+        self.next_end_at().map_or(Due::OnChange, Due::At)
+    }
+}
+
 pub struct ScriptedUnits {
-    clock: Arc<dyn Clock>,
-    s: Mutex<Script>,
+    clock: Arc<dyn AlarmClock>,
+    s: Arc<Mutex<Script>>,
+    /// Sent when a run starts or an end is queued.
+    changed: watch::Sender<()>,
 }
 
 impl ScriptedUnits {
-    pub fn new(clock: Arc<dyn Clock>) -> Self {
+    pub fn new(clock: Arc<dyn AlarmClock>) -> Self {
         ScriptedUnits {
             clock,
-            s: Mutex::new(Script::default()),
+            s: Arc::default(),
+            changed: watch::Sender::new(()),
         }
     }
 
@@ -1522,11 +1694,7 @@ impl ScriptedUnits {
     /// When the earliest running unit ends on the virtual clock: the time a completion
     /// source next has something to deliver.
     pub fn next_end_at(&self) -> Option<u64> {
-        lock(&self.s)
-            .live
-            .values()
-            .map(|l| l.start + l.duration)
-            .min()
+        lock(&self.s).next_end_at()
     }
 
     fn settle(&self, s: &mut Script) {
@@ -1552,6 +1720,7 @@ impl ScriptedUnits {
                     },
                     l.out,
                 ));
+                self.changed.send_replace(());
             }
         }
     }
@@ -1589,6 +1758,7 @@ impl ScriptedUnits {
                 out,
             },
         );
+        self.changed.send_replace(());
         Ok(h)
     }
 
@@ -1678,6 +1848,7 @@ impl Units for ScriptedUnits {
                 },
                 l.out,
             ));
+            self.changed.send_replace(());
         }
         Ok(())
     }
@@ -1804,6 +1975,15 @@ impl Units for ScriptedUnits {
 }
 
 impl UnitCompletions for ScriptedUnits {
+    fn wake(&self) -> Result<Option<Wake>> {
+        let s = self.s.clone();
+        Ok(Some(owed_wake(
+            self.clock.clone(),
+            self.changed.clone(),
+            move || lock(&s).due(),
+        )))
+    }
+
     fn follow(&self, names: &[String]) -> Result<()> {
         let mut s = lock(&self.s);
         for n in names {
@@ -2972,7 +3152,7 @@ mod systemd {
     }
 
     impl<B: Bus> UnitChanges for SystemdUnits<B> {
-        fn follow_changes(&self) -> Result<Wake> {
+        fn follow_changes(&self) -> Result<BusWake> {
             for rule in FILE_RULES {
                 lock(&self.bus)
                     .call(
@@ -2984,8 +3164,10 @@ mod systemd {
                     )
                     .map_err(fault)?;
             }
-            self.wake()?
-                .ok_or_else(|| fault("no wake for the bus connection".into()))
+            match self.wake()? {
+                Some(Wake::Bus(wake)) => Ok(wake),
+                _ => Err(fault("no wake for the bus connection".into())),
+            }
         }
 
         fn drain_changes(&self) -> Result<bool> {
@@ -3027,7 +3209,7 @@ mod systemd {
             let pending = self.pending.clone();
             let notify = pending.clone();
             bus.on_pending(Arc::new(move || notify.notify_one()));
-            Ok(Some(Wake { fd, pending }))
+            Ok(Some(Wake::Bus(BusWake { fd, pending })))
         }
 
         fn follow(&self, names: &[String]) -> Result<()> {
@@ -3244,7 +3426,7 @@ impl Backend {
 }
 
 /// The backend [`UNITS_KEY`] names in this process's environment.
-pub fn from_env(clock: Arc<dyn Clock>) -> Result<Backend> {
+pub fn from_env(clock: Arc<dyn AlarmClock>) -> Result<Backend> {
     from_value(clock, std::env::var(UNITS_KEY).ok().as_deref())
 }
 
@@ -3252,7 +3434,7 @@ pub fn from_env(clock: Arc<dyn Clock>) -> Result<Backend> {
 /// test stub) outranks the default `systemd`, which would otherwise bypass it onto the live
 /// user manager; `scripted` and `process` are chosen deliberately and stand.
 pub fn for_host(
-    clock: Arc<dyn Clock>,
+    clock: Arc<dyn AlarmClock>,
     units: Option<&str>,
     systemctl: Option<&str>,
 ) -> Result<Backend> {
@@ -3316,17 +3498,17 @@ pub fn host(systemctl: Option<&str>) -> Arc<dyn Units> {
 }
 
 /// The backend `value` names; see [`UNITS_KEY`]. An unknown value is refused, naming it.
-pub fn from_value(clock: Arc<dyn Clock>, value: Option<&str>) -> Result<Backend> {
+pub fn from_value(clock: Arc<dyn AlarmClock>, value: Option<&str>) -> Result<Backend> {
     backend(clock, value, false)
 }
 
 /// [`from_value`] for the runtime's own start: a `systemd` backend waits for the bus up to
 /// [`START_BUS_BUDGET`].
-pub fn from_value_for_start(clock: Arc<dyn Clock>, value: Option<&str>) -> Result<Backend> {
+pub fn from_value_for_start(clock: Arc<dyn AlarmClock>, value: Option<&str>) -> Result<Backend> {
     backend(clock, value, true)
 }
 
-fn backend(clock: Arc<dyn Clock>, value: Option<&str>, start: bool) -> Result<Backend> {
+fn backend(clock: Arc<dyn AlarmClock>, value: Option<&str>, start: bool) -> Result<Backend> {
     match value.map(str::trim).filter(|v| !v.is_empty()) {
         Some("scripted") => Ok(Backend::Scripted(Arc::new(ScriptedUnits::new(clock)))),
         Some("process") => Ok(Backend::Process(Arc::new(ProcessUnits::new(clock)))),
@@ -3461,7 +3643,7 @@ mod tests {
     #[test_id(tbud16j)]
     #[test]
     fn a_systemctl_override_outranks_the_default_backend_but_not_a_deliberate_one() {
-        let clock = || -> Arc<dyn Clock> { Arc::new(VirtualClock::new(0)) };
+        let clock = || -> Arc<dyn AlarmClock> { Arc::new(VirtualClock::new(0)) };
         let kind = |units, sysctl| for_host(clock(), units, sysctl).map(|b| b.kind());
         assert_eq!(kind(Some("systemd"), Some("stub/units-cli")), Ok("cli"));
         assert_eq!(kind(None, Some("stub/units-cli")), Ok("cli"));
@@ -4297,6 +4479,221 @@ mod tests {
             .is_refused());
     }
 
+    /// A backend's wake, polled by hand: whether it was woken, and whether it is ready.
+    struct Waiting {
+        next: NextEnd,
+        reached: Reached,
+        woken: Arc<Woken>,
+    }
+
+    #[derive(Default)]
+    struct Woken(AtomicBool);
+
+    impl std::task::Wake for Woken {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    impl Waiting {
+        fn on(u: &dyn UnitCompletions) -> Self {
+            let next = next_end(u);
+            let reached = next();
+            Waiting {
+                next,
+                reached,
+                woken: Arc::default(),
+            }
+        }
+
+        fn ready(&mut self) -> bool {
+            let waker = std::task::Waker::from(self.woken.clone());
+            let mut cx = std::task::Context::from_waker(&waker);
+            let ready = self.reached.as_mut().poll(&mut cx).is_ready();
+            if ready {
+                self.reached = (self.next)();
+            } else {
+                // Only a wake after this poll counts.
+                self.woken.0.store(false, Ordering::SeqCst);
+            }
+            ready
+        }
+
+        /// Woken since last asked, and then ready.
+        fn fired(&mut self) -> bool {
+            self.woken.0.swap(false, Ordering::SeqCst) && self.ready()
+        }
+    }
+
+    fn next_end(u: &dyn UnitCompletions) -> NextEnd {
+        match u.wake().unwrap() {
+            Some(Wake::Owed(next)) => next,
+            _ => panic!("the backend has no wake of its own"),
+        }
+    }
+
+    /// A child that exits 3 once the fifo it reads has been opened and closed.
+    #[cfg(unix)]
+    fn held_child(dir: &testkit::TempDir) -> (PathBuf, UnitSpec) {
+        let fifo = dir.path().join("go");
+        let c = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: a NUL-terminated path this test owns.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let script = "read _ <\"$1\"; exit 3";
+        let held = spec(
+            "t",
+            "k",
+            &["sh", "-c", script, "sh", fifo.to_str().unwrap()],
+        );
+        (fifo, held)
+    }
+
+    /// A real child, so `law-a-unit-test-calls-no-binary` does not hold here: the wake is the
+    /// operating system's report of its exit.
+    #[cfg(unix)]
+    #[test_id(tixih66)]
+    #[tokio::test]
+    async fn a_childs_exit_fires_the_process_units_wake() {
+        let dir = testkit::TempDir::new("units-wake");
+        let (fifo, held) = held_child(&dir);
+        let u = ProcessUnits::new(Arc::new(VirtualClock::new(0)));
+        let h = u.start(&held).unwrap();
+        let mut wake = Waiting::on(&u);
+        assert!(!wake.ready(), "the child still runs");
+        // Opens once the child is reading; closing it ends the read.
+        drop(std::fs::OpenOptions::new().write(true).open(&fifo).unwrap());
+        wake.reached.await;
+        let ran = u.ran().unwrap();
+        assert_eq!(ran.len(), 1);
+        assert_eq!((&ran[0].handle, ran[0].exit), (&h, Exit::Code(3)));
+        assert!(u.ran().unwrap().is_empty(), "once");
+        assert!(!Waiting::on(&u).ready(), "nothing is owed after the drain");
+    }
+
+    /// A real child, so `law-a-unit-test-calls-no-binary` does not hold here: `RuntimeMaxSec`
+    /// kills a process.
+    #[cfg(unix)]
+    #[test_id(tz6pa1w)]
+    #[test]
+    fn the_runtime_bound_fires_the_process_units_wake() {
+        let clock = VirtualClock::new(0);
+        let u = ProcessUnits::new(Arc::new(clock.clone()));
+        let mut wake = Waiting::on(&u);
+        assert!(!wake.ready(), "nothing runs");
+        let props = UnitProps {
+            runtime_max_ms: Some(1_000),
+            ..UnitProps::default()
+        };
+        let h = u
+            .start_with(&spec("t", "k", &["sleep", "30"]), &props)
+            .unwrap();
+        assert!(!wake.ready());
+        clock.advance_to(999);
+        assert!(!wake.ready(), "within the bound");
+        clock.advance_to(1_000);
+        assert!(wake.fired(), "the bound is due");
+        let ran = u.ran().unwrap();
+        assert_eq!(ran.len(), 1);
+        assert_eq!((&ran[0].handle, ran[0].exit), (&h, Exit::Signal(9)));
+        assert!(!Waiting::on(&u).ready(), "nothing is owed after the drain");
+    }
+
+    #[test_id(t0gr4yr)]
+    #[test]
+    fn a_scripted_run_started_after_the_wait_began_fires_the_wake_at_its_end() {
+        let clock = VirtualClock::new(0);
+        let u = ScriptedUnits::new(Arc::new(clock.clone()));
+        let mut wake = Waiting::on(&u);
+        assert!(!wake.ready(), "no run is live");
+        u.script("sweep", 500, Exit::Code(0));
+        let h = u.start(&spec("sweep", "k", &["x"])).unwrap();
+        assert!(!wake.ready());
+        clock.advance_to(499);
+        assert!(!wake.ready());
+        clock.advance_to(500);
+        assert!(wake.fired());
+        assert_eq!(u.ran().unwrap()[0].handle, h);
+        assert!(!Waiting::on(&u).ready(), "nothing is owed after the drain");
+    }
+
+    #[test_id(tlmmed9)]
+    #[test]
+    fn a_stopped_scripted_run_fires_the_wake() {
+        let clock = VirtualClock::new(0);
+        let u = ScriptedUnits::new(Arc::new(clock.clone()));
+        u.script("sweep", 10_000, Exit::Code(0));
+        let h = u.start(&spec("sweep", "k", &["x"])).unwrap();
+        clock.advance_to(100);
+        let mut wake = Waiting::on(&u);
+        assert!(!wake.ready());
+        u.stop(&h).unwrap();
+        assert!(wake.fired());
+        assert_eq!(
+            u.ran().unwrap(),
+            vec![UnitRan {
+                handle: h,
+                exit: Exit::Signal(15),
+                duration_ms: 100
+            }]
+        );
+        assert!(!Waiting::on(&u).ready(), "nothing is owed after the drain");
+    }
+
+    #[test_id(tjazyi3)]
+    #[test]
+    fn an_end_moved_by_a_read_still_fires_the_wake() {
+        let clock = VirtualClock::new(0);
+        let u = ScriptedUnits::new(Arc::new(clock.clone()));
+        u.script("sweep", 500, Exit::Code(0));
+        let h = u.start(&spec("sweep", "k", &["x"])).unwrap();
+        let mut wake = Waiting::on(&u);
+        assert!(!wake.ready());
+        clock.advance_to(600);
+        assert!(wake.fired(), "the run's end is reached");
+        u.detail(&h).unwrap();
+        assert_eq!(u.next_end_at(), None);
+        assert!(Waiting::on(&u).ready(), "the end is still owed");
+        assert_eq!(u.ran().unwrap().len(), 1);
+        assert!(u.ran().unwrap().is_empty());
+        assert!(!Waiting::on(&u).ready(), "nothing is owed after the drain");
+    }
+
+    /// A real child, so `law-a-unit-test-calls-no-binary` does not hold here: `stop` kills one.
+    #[cfg(unix)]
+    #[test_id(t2gw0mv)]
+    #[test]
+    fn a_stopped_process_unit_fires_the_wake_and_stays_owed_until_drained() {
+        let u = ProcessUnits::new(Arc::new(VirtualClock::new(0)));
+        let h = u.start(&spec("t", "k", &["sleep", "30"])).unwrap();
+        let mut wake = Waiting::on(&u);
+        assert!(!wake.ready());
+        u.stop(&h).unwrap();
+        assert!(wake.fired());
+        u.detail(&h).unwrap();
+        assert!(Waiting::on(&u).ready(), "a read does not take the end");
+        assert_eq!(u.ran().unwrap().len(), 1);
+        assert!(!Waiting::on(&u).ready(), "nothing is owed after the drain");
+    }
+
+    /// A real child, so `law-a-unit-test-calls-no-binary` does not hold here: the wake is the
+    /// operating system's report of the second child's exit.
+    #[cfg(unix)]
+    #[test_id(trh1c09)]
+    #[tokio::test]
+    async fn a_restarted_process_units_new_child_fires_the_wake() {
+        let dir = testkit::TempDir::new("units-wake-restart");
+        let (fifo, held) = held_child(&dir);
+        let u = ProcessUnits::new(Arc::new(VirtualClock::new(0)));
+        let h = u.start(&held).unwrap();
+        u.restart(&h).unwrap();
+        assert_eq!(u.ran().unwrap().len(), 1, "the first child's end");
+        let mut wake = Waiting::on(&u);
+        assert!(!wake.ready(), "the second child still runs");
+        drop(std::fs::OpenOptions::new().write(true).open(&fifo).unwrap());
+        wake.reached.await;
+        assert_eq!(u.ran().unwrap()[0].exit, Exit::Code(3));
+    }
+
     #[test_id(t5j4rf2)]
     #[test]
     fn a_tail_is_the_last_four_kib_on_a_character_boundary() {
@@ -4673,7 +5070,7 @@ mod tests {
     #[test_id(thtbvio)]
     #[test]
     fn the_backend_is_chosen_by_its_config_value() {
-        let c: Arc<dyn Clock> = Arc::new(VirtualClock::new(0));
+        let c: Arc<dyn AlarmClock> = Arc::new(VirtualClock::new(0));
         let b = from_value(c.clone(), Some("scripted")).unwrap();
         assert_eq!(b.kind(), "scripted");
         let s = b
@@ -6319,6 +6716,9 @@ mod tests {
                 .wake()
                 .unwrap()
                 .expect("a bus backend has something to wait on");
+            let Wake::Bus(wake) = wake else {
+                panic!("a bus backend waits on its descriptor");
+            };
             let afd =
                 tokio::io::unix::AsyncFd::with_interest(wake.fd, tokio::io::Interest::READABLE)
                     .unwrap();
