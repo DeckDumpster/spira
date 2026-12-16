@@ -35,7 +35,8 @@ prepare)
         if [ -e "$here/placement" ]; then cp "$here/placement" "$(f .placement_file)"; fi
     ;;
 run)
-    eval set -- "$(jq -r '["env","-i"] + (.env|to_entries|map("\(.key)=\(.value)")) + [.prog] + .args | @sh' "$req")"
+    # the shipped adapter program runs the tool; its stdout is the saga, its stderr the raw output
+    eval set -- "$(jq -r --arg adapter "$(cat "$here/program")" '["env","-i"] + (.env|to_entries|map("\(.key)=\(.value)")) + [$adapter, "claude", .prog] + .args | @sh' "$req")"
     if ! bwrap --bind / / true 2>/dev/null; then
         echo shared >> "$here/verbs"
         set -- sh -c 'cd "$0" && exec "$@"' "$wt" "$@"

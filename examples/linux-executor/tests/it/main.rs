@@ -45,6 +45,8 @@ impl Rig {
                 worktree.to_str().unwrap(),
             ],
         );
+        // Stands for the adapter program: runs what follows the tool's name as a child.
+        write_exe(root.path().join("adapter"), "#!/bin/sh\nshift\n\"$@\"\n");
         let toolkit = root.mkdir("model-bin");
         write_exe(toolkit.join("work"), "#!/bin/sh\nexit 0\n");
         root.mkdir("run");
@@ -100,10 +102,17 @@ impl Rig {
         file
     }
 
-    fn verb(&self, verb: &str, request: &Path) -> Output {
-        Command::new(executor())
-            .arg("--state")
+    fn command(&self) -> Command {
+        let mut c = Command::new(executor());
+        c.arg("--state")
             .arg(self.state())
+            .arg("--adapter")
+            .arg(self.root.path().join("adapter"));
+        c
+    }
+
+    fn verb(&self, verb: &str, request: &Path) -> Output {
+        self.command()
             .arg(verb)
             .arg(request)
             .output()
@@ -165,9 +174,8 @@ fn an_attempt_that_has_not_ended_is_running_and_one_never_started_here_is_ended(
     let rig = Rig::new();
     let req = rig.request("r", &["sleep 300"]);
     assert_eq!(rig.says("status", &req), "ended");
-    let mut run = Command::new(executor())
-        .arg("--state")
-        .arg(rig.state())
+    let mut run = rig
+        .command()
         .arg("run")
         .arg(&req)
         .stdin(Stdio::null())
@@ -198,9 +206,8 @@ fn stop_ends_the_agent_and_the_process_it_started() {
         child_file.display()
     );
     let req = rig.request("r", &[&script]);
-    let mut run = Command::new(executor())
-        .arg("--state")
-        .arg(rig.state())
+    let mut run = rig
+        .command()
         .arg("run")
         .arg(&req)
         .stdin(Stdio::null())

@@ -110,6 +110,11 @@ impl Rig {
             adapter.join("adapter"),
             include_str!("../fixtures/executor-adapter.sh"),
         );
+        std::fs::write(
+            adapter.join("program"),
+            testkit::bin_exe("saga-adapter").display().to_string(),
+        )
+        .unwrap();
         std::fs::create_dir_all(root.join("out")).unwrap();
         std::fs::create_dir_all(root.join("model-bin")).unwrap();
         testkit::write_exe(root.join("model-bin/work"), "#!/bin/sh\nexit 0\n");
@@ -1235,6 +1240,8 @@ fn built_executor(scratch: &testkit::TempDir) -> Vec<String> {
         exe,
         "--state".into(),
         scratch.join("state").display().to_string(),
+        "--adapter".into(),
+        testkit::bin_exe("saga-adapter").display().to_string(),
     ]
 }
 

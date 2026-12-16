@@ -15,7 +15,7 @@ packages alone. It is source in this repository and no member of its workspace: 
 |---|---|
 | `ready` | `open` when `git` runs, else `unavailable <why>`. |
 | `prepare` | Checks the item id, that the worktree is at `commit`, and that a directory of the session's `PATH` holds the Work toolkit's `work`; writes the placement. A refusal goes to `failure_file`. |
-| `run` | Runs `prog` with the request's `env` and nothing else, in the worktree, and answers its exit code. TERM ends the session's tree and exits 128 plus the signal. |
+| `run` | Runs `prog` through the release's `saga-adapter` (`--adapter <program>`, else the one on the executor's own `PATH`) with the request's `env` and nothing else, in the worktree; prints the session's saga on stdout and answers its exit code. TERM ends the session's tree and exits 128 plus the signal. |
 | `sync` | `invalid` unless the worktree is on `branch`; else the branch's tip. The session's commits are already on the branch, being made in the repository's own worktree. |
 | `tip` | The branch tip recorded when the invocation ended; exit 3 until then. |
 | `procs` | The processes of the session's group as JSON lines. |

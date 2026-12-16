@@ -4,17 +4,11 @@ license.workspace = true
 version = "1.0.0"
 edition = "2021"
 autotests = false
-description = "saga-claude — the Claude Code adapter: the one reader of Claude Code's own output, which writes the saga; and saga-adapter, the program a registered executor runs sessions through."
+description = "saga-claude — the Claude Code adapter: the one reader of Claude Code's own output, which writes the saga."
 
 [lib]
 path = "src/lib.rs"
-
-[[bin]]
-name = "saga-adapter"
-path = "src/main.rs"
-
 [dependencies]
-libc = "0.2"
 saga = { path = "../saga" }
 serde_json = { version = "1", features = ["preserve_order"] }
 spira-config = { path = "../spira-config" }

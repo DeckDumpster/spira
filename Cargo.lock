@@ -2357,10 +2357,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "saga-claude"
+name = "saga-adapter"
 version = "1.0.0"
 dependencies = [
  "libc",
+ "saga",
+ "saga-claude",
+]
+
+[[package]]
+name = "saga-claude"
+version = "1.0.0"
+dependencies = [
  "saga",
  "serde_json",
  "spira-config",
@@ -2981,7 +2989,7 @@ dependencies = [
 
 [[package]]
 name = "spira-provider-sdk"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "serde_json",

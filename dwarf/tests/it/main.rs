@@ -7,6 +7,7 @@ mod container_fences;
 mod container_outlive;
 mod executor;
 mod fences;
+mod parity;
 mod rune_seam;
 mod session_clock;
 mod session_descendants;
