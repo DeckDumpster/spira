@@ -9166,7 +9166,7 @@ fn web_with(p: &Planned, unit: &str, fragment: Option<(&str, &str)>) -> Vec<Valu
 
 const SITE: &str = "web.service.d/20-site.conf";
 
-#[test_id(tz3d8vq)]
+#[test_id(trz2q89)]
 #[test]
 fn an_activation_places_a_drop_in_in_a_new_directory_records_it_and_restarts_only_its_parent() {
     let p = Planned::new();
@@ -9207,7 +9207,7 @@ fn an_activation_places_a_drop_in_in_a_new_directory_records_it_and_restarts_onl
     );
 }
 
-#[test_id(t8m1ycr)]
+#[test_id(tjk743t)]
 #[test]
 fn a_release_that_changes_only_a_drop_ins_content_or_mode_restarts_its_running_parent_and_defers_one_that_is_down(
 ) {
@@ -9248,7 +9248,7 @@ fn a_release_that_changes_only_a_drop_ins_content_or_mode_restarts_its_running_p
     }
 }
 
-#[test_id(tk5w0ph)]
+#[test_id(tof2kak)]
 #[test]
 fn a_release_that_omits_a_drop_in_removes_that_file_only_and_a_rollback_puts_it_back() {
     let p = Planned::new();
@@ -9272,7 +9272,7 @@ fn a_release_that_omits_a_drop_in_removes_that_file_only_and_a_rollback_puts_it_
     assert_eq!(mode_of(&p.unit(SITE)), 0o640);
 }
 
-#[test_id(tr2n6ub)]
+#[test_id(tozxjh7)]
 #[test]
 fn a_failed_activation_puts_a_drop_in_back_whether_it_changed_went_or_was_added() {
     let a = Some(("a", "0640"));
@@ -9309,7 +9309,7 @@ fn a_failed_activation_puts_a_drop_in_back_whether_it_changed_went_or_was_added(
     }
 }
 
-#[test_id(tn9x4gj)]
+#[test_id(ti52sey)]
 #[test]
 fn a_recorded_drop_in_whose_directory_is_gone_is_nothing_to_remove() {
     let p = Planned::new();
@@ -9328,7 +9328,7 @@ fn a_recorded_drop_in_whose_directory_is_gone_is_nothing_to_remove() {
     assert_eq!(record.drop_ins().count(), 0);
 }
 
-#[test_id(tw6c3fe)]
+#[test_id(thoj2xd)]
 #[test]
 fn emptying_the_key_removes_a_recorded_drop_in() {
     let mut p = Planned::new();
@@ -9345,7 +9345,7 @@ fn emptying_the_key_removes_a_recorded_drop_in() {
     assert!(!p.unit(SITE).exists());
 }
 
-#[test_id(tj1p7ha)]
+#[test_id(tpeg918)]
 #[test]
 fn a_plan_that_the_operators_manifest_declares_a_drop_in_of_is_refused_naming_both_until_it_is_undeclared(
 ) {
@@ -9376,7 +9376,7 @@ fn a_plan_that_the_operators_manifest_declares_a_drop_in_of_is_refused_naming_bo
     assert_eq!(fs::read_to_string(p.unit(SITE)).unwrap(), frag("a"));
 }
 
-#[test_id(tb4y8ks)]
+#[test_id(tdrjbbu)]
 #[test]
 fn a_manifest_that_exists_and_cannot_be_read_refuses_a_plan_with_a_drop_in_and_an_absent_one_declares_nothing(
 ) {
@@ -9405,7 +9405,7 @@ fn a_manifest_that_exists_and_cannot_be_read_refuses_a_plan_with_a_drop_in_and_a
     assert!(p.unit(SITE).exists());
 }
 
-#[test_id(tc8e5ln)]
+#[test_id(t5bynke)]
 #[test]
 fn a_record_of_units_and_environment_files_loads_as_before_and_one_with_a_drop_in_round_trips() {
     let p = Planned::new();

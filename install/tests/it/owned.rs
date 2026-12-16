@@ -173,7 +173,7 @@ fn owned_lists_every_planned_unit_and_environment_file_for_removal() {
     }
 }
 
-#[test_id(tp4d1nz)]
+#[test_id(t8nvtyn)]
 #[test]
 fn owned_lists_and_checks_a_planned_drop_in_present_then_absent() {
     let h = Planned::new();
@@ -206,7 +206,7 @@ fn owned_lists_and_checks_a_planned_drop_in_present_then_absent() {
     );
 }
 
-#[test_id(tq7w2kc)]
+#[test_id(tt2wb68)]
 #[test]
 fn uninstall_removes_exactly_a_planned_drop_in_and_dry_run_removes_nothing() {
     let h = Planned::new();

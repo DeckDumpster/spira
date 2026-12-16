@@ -336,15 +336,6 @@ for _un_f in "${_un_env_files[@]+"${_un_env_files[@]}"}"; do
 done
 unset _un_f
 
-# Only the exact fragment: its directory and any other fragment in it are not the plan's.
-_un_dropins_removed=0
-for _un_f in "${_un_plan_dropins[@]+"${_un_plan_dropins[@]}"}"; do
-    [ -f "$_un_f" ] || continue
-    rm -f "$_un_f" && { _un_dropins_removed=1; printf '  removed %s (a drop-in placed by the deployment adapter'"'"'s plan)\n' "$_un_f"; }
-done
-[ "$_un_dropins_removed" = 1 ] && { "${SPIRA_SYSTEMCTL:-systemctl}" --user daemon-reload 2>/dev/null || true; }
-unset _un_f _un_dropins_removed
-
 # ---------------------------------------------------------------------------
 # 2. LINGER. Disable only if install.sh's own stamp says THIS install turned it on
 # (install.sh writes $SPIRA_RUN/install-linger-enabled only when it flips linger, never
@@ -425,11 +416,18 @@ fi
 #    exact shape, which the call site cannot promise still set (the reason this
 #    removes each drop-in directly below, rather than delegating to it).
 # ---------------------------------------------------------------------------
-if [ "${#_un_dropin_paths[@]}" -gt 0 ]; then
-    printf '\nRemoving alert drop-ins...\n'
+# Plan drop-ins: only the exact fragment, never its directory or another fragment in it.
+_un_plan_dropins_removed=0
+for _un_f in "${_un_plan_dropins[@]+"${_un_plan_dropins[@]}"}"; do
+    [ -f "$_un_f" ] || continue
+    rm -f "$_un_f" && { _un_plan_dropins_removed=1; printf '  removed %s (a drop-in placed by the deployment adapter'"'"'s plan)\n' "$_un_f"; }
+done
+unset _un_f
+if [ "${#_un_dropin_paths[@]}" -gt 0 ] || [ "$_un_plan_dropins_removed" = 1 ]; then
+    [ "${#_un_dropin_paths[@]}" -gt 0 ] && printf '\nRemoving alert drop-ins...\n'
     # The dropin file names tell us exactly which ones exist; remove each directly
     # in case SPIRA_ALERT_GLOB is no longer set in the environment.
-    for _un_dp in "${_un_dropin_paths[@]}"; do
+    for _un_dp in "${_un_dropin_paths[@]+"${_un_dropin_paths[@]}"}"; do
         if [ -f "$_un_dp" ]; then
             rm -f "$_un_dp"
             rmdir "$(dirname "$_un_dp")" 2>/dev/null || true

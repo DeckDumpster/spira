@@ -387,7 +387,7 @@ mod tests {
         assert_eq!(why, None);
     }
 
-    #[test_id(tx5r0jd)]
+    #[test_id(tksaqkh)]
     #[test]
     fn a_recorded_drop_in_is_clean_until_it_is_deleted_or_edited_and_an_unplanned_one_is_unshipped_until_declared(
     ) {
@@ -432,7 +432,7 @@ mod tests {
         assert!(said(&h).contains(&missing), "deleted");
     }
 
-    #[test_id(tf2k8ze)]
+    #[test_id(twd4u3c)]
     #[test]
     fn the_listings_print_a_drop_in_and_the_enable_list_does_not_name_it() {
         let h = Host::with_drop_in();
