@@ -96,6 +96,20 @@ Four sections, in this order, as Markdown:
 
 Scope lives inside Build and Acceptance, in positive terms: what is in, said plainly.
 
+## A step owed before filing
+
+When somebody other than the item's builder has to do something before the item may be filed (the
+Concierge writes a runbook the build's gate reads, say), say so in the draft, the replacement or
+the review of a follow-up, one line for each step, starting its line and above any `Open:` line:
+
+    Before filing: <what is owed>; by <who>
+
+Spira does not file or apply that text until the step is recorded done, and tells the Concierge
+what is owed. A section addressed to the Concierge does not do this: nobody reads it before the
+item is filed. `work done` refuses a `Before filing:` line that lacks the step or the `; by <who>`,
+and a `## …(Concierge)` section, other than `## Control run (Concierge)`, in a text with no
+`Before filing:` line.
+
 ## An item that changes what a person sees
 
 A page change is a small item, and its acceptance is sized to match.
