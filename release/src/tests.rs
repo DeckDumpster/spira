@@ -4103,7 +4103,14 @@ fn a_record_left_by_a_dead_activation_answers_none_and_an_unreadable_held_one_is
     assert_eq!(crate::waiting::query(d.path()), Ok(None), "nobody holds it");
     let held = crate::waiting::begin(d.path(), A, &["u.service".into()]).unwrap();
     assert!(
-        crate::waiting::begin(d.path(), "other", &[]).is_err(),
+        crate::waiting::begin_in(
+            d.path(),
+            "other",
+            &[],
+            Box::new(|| 0),
+            &crate::waiting::Wait::within(Duration::from_millis(20))
+        )
+        .is_err(),
         "one activation at a time"
     );
     assert_eq!(
@@ -4208,7 +4215,21 @@ fn a_held_record_with_nothing_written_is_an_error_not_none() {
         unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&file), libc::LOCK_EX) },
         0
     );
-    assert!(crate::waiting::query(d.path()).is_err());
+    let err = crate::waiting::query_in(
+        d.path(),
+        &crate::waiting::Wait::within(Duration::from_millis(20)),
+    )
+    .unwrap_err();
+    assert!(
+        err.contains("activating") && err.contains("waiting for the holder to write"),
+        "{err}"
+    );
+    let err = crate::waiting::activating_in(
+        d.path(),
+        &crate::waiting::Wait::within(Duration::from_millis(20)),
+    )
+    .unwrap_err();
+    assert!(err.contains("waiting for the holder to write"), "{err}");
 }
 
 #[test_id(tv8kat3)]
@@ -11033,8 +11054,105 @@ fn a_reader_looking_at_the_run_record_never_gets_a_run_refused() {
     let d = TempDir::new("waiting-reader");
     let reader = fs::File::create(d.path().join("activation-run")).unwrap();
     reader.lock_shared().unwrap();
-    crate::waiting::claim_with(d.path(), &|| reader.unlock().unwrap())
-        .expect("a share lock is not a run");
+    crate::waiting::claim_in(
+        d.path(),
+        &crate::waiting::Wait::default().on_waiting(&|| reader.unlock().unwrap()),
+    )
+    .expect("a share lock is not a run");
+}
+
+#[test_id(t33vpj6)]
+#[test]
+fn a_reader_that_never_lets_go_gets_claim_and_begin_a_deadline_error_naming_what_they_waited_for() {
+    let d = TempDir::new("waiting-reader-stays");
+    let within = crate::waiting::Wait::within(Duration::from_millis(20));
+    let reader = fs::File::create(d.path().join("activation-run")).unwrap();
+    reader.lock_shared().unwrap();
+    let Err(crate::waiting::NotClaimed::Unusable(e)) = crate::waiting::claim_in(d.path(), &within)
+    else {
+        panic!("a reader that stays must not be a run")
+    };
+    assert!(
+        e.contains("activation-run") && e.contains("a reader's share lock"),
+        "{e}"
+    );
+    let reader = fs::File::create(d.path().join("activating")).unwrap();
+    reader.lock_shared().unwrap();
+    let e = crate::waiting::begin_in(d.path(), A, &[], Box::new(|| 0), &within)
+        .err()
+        .unwrap();
+    assert!(
+        e.contains("activating") && e.contains("a share lock"),
+        "{e}"
+    );
+}
+
+#[test_id(tkp5dw7)]
+#[test]
+fn a_begin_waits_for_a_reader_to_let_go_of_the_activating_record() {
+    let d = TempDir::new("waiting-begin-reader");
+    let reader = fs::File::create(d.path().join("activating")).unwrap();
+    reader.lock_shared().unwrap();
+    let held = crate::waiting::begin_in(
+        d.path(),
+        A,
+        &["u.service".into()],
+        Box::new(|| 0),
+        &crate::waiting::Wait::default().on_waiting(&|| reader.unlock().unwrap()),
+    )
+    .expect("a share lock is not an activation");
+    assert_eq!(
+        crate::waiting::query(d.path()).unwrap().unwrap().units,
+        ["u.service"]
+    );
+    drop(held);
+}
+
+#[test_id(tqaiack)]
+#[test]
+fn an_activating_answer_waits_for_a_run_to_write_its_sha() {
+    let d = TempDir::new("waiting-run-write");
+    let run = fs::File::create(d.path().join("activation-run")).unwrap();
+    run.lock().unwrap();
+    let answer = crate::waiting::activating_in(
+        d.path(),
+        &crate::waiting::Wait::default().on_waiting(&|| {
+            use std::io::Write;
+            (&run).write_all(A.as_bytes()).unwrap()
+        }),
+    );
+    assert_eq!(
+        answer,
+        Ok(Some(crate::waiting::Waiting {
+            sha: A.into(),
+            units: Vec::new()
+        }))
+    );
+    run.unlock().unwrap();
+}
+
+#[test_id(tj7ip44)]
+#[test]
+fn a_query_waits_for_a_holder_to_write_its_record() {
+    let d = TempDir::new("waiting-query-write");
+    let holder = fs::File::create(d.path().join("activating")).unwrap();
+    holder.lock().unwrap();
+    let answer = crate::waiting::query_in(
+        d.path(),
+        &crate::waiting::Wait::default().on_waiting(&|| {
+            use std::io::Write;
+            (&holder)
+                .write_all(br#"{"sha":"x","units":["u.service"]}"#)
+                .unwrap()
+        }),
+    );
+    assert_eq!(
+        answer,
+        Ok(Some(crate::waiting::Waiting {
+            sha: "x".into(),
+            units: vec!["u.service".into()]
+        }))
+    );
 }
 
 #[test_id(tcc6vry)]
