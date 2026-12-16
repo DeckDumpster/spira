@@ -655,7 +655,6 @@ pub fn complete(
 ) -> Result<Option<Delta>, String> {
     let mut d = delta.unwrap_or_default();
     let mut unset = Vec::new();
-    let declared = declared_tasks(rel)?;
     let known: std::collections::BTreeSet<String> = match active {
         Some(a) => registry_keys(a)?.into_iter().map(|k| k.name).collect(),
         None => Default::default(),
@@ -668,21 +667,22 @@ pub fn complete(
                 .rev()
                 .find_map(|t| get(t, &path))
                 .and_then(Value::as_str);
-            match (live, declared.as_ref()) {
-                (Some(live), Some(declared)) => {
-                    if let Some((kept, lines)) = drop_undeclared_overrides(live, declared) {
-                        for line in lines {
-                            eprintln!("{line}");
+            if let Some(live) = live.filter(|l| !l.trim().is_empty()) {
+                match declared_tasks(rel)? {
+                    Some(declared) => {
+                        if let Some((kept, lines)) = drop_undeclared_overrides(live, &declared) {
+                            for line in lines {
+                                eprintln!("{line}");
+                            }
+                            d.replaced.insert(path.clone(), Value::String(kept));
                         }
-                        d.replaced.insert(path.clone(), Value::String(kept));
+                    }
+                    None => {
+                        return Err(format!(
+                            "spira.task_mode_overrides is {live:?} but this release declares no task (no task.toml under it); nothing changed"
+                        ));
                     }
                 }
-                (Some(live), None) if !live.trim().is_empty() => {
-                    return Err(format!(
-                        "spira.task_mode_overrides is {live:?} but this release declares no task (no task.toml under it); nothing changed"
-                    ));
-                }
-                _ => {}
             }
         }
         if d.added.contains_key(&path)
