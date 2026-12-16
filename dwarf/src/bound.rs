@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use spira_config::bounded::Counted as _;
 use spira_config::compile_clock;
 
-use crate::session::{declared_sleep, descendants, local_age_secs, tree_moved, Proc};
+use crate::session::{descendants, local_age_secs, sleeping, tree_moved, Proc};
 
 pub const FLAG: &str = "--bound-run";
 
@@ -30,36 +30,69 @@ const SIGNAL_GRACE: Duration = Duration::from_millis(200);
 /// A killed process that will not die (another user's) is left after this.
 const REAP_LIMIT: Duration = Duration::from_secs(5);
 
+/// The threshold a `still_secs` that is no positive number stands for: the shipped one.
+const SHIPPED_STILL_SECS: u64 = 900;
+
 /// The silence bound in force for the heimdall threshold `still_secs`. A command is ended once a
 /// whole window of this length passes with nothing moving, so at most two of them after its last
 /// movement: two fifths keeps that before the alarm.
 pub fn silence_bound(still_secs: &str) -> Duration {
-    let still = still_secs.trim().parse::<u64>().unwrap_or(0).max(1);
+    let still = still_secs
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|s| *s > 0)
+        .unwrap_or(SHIPPED_STILL_SECS);
     Duration::from_millis(still.saturating_mul(400))
 }
 
-fn is_compiler(argv: &str) -> bool {
-    let program = argv.split(' ').next().unwrap_or_default();
+fn is_compiler(program: &str) -> bool {
     matches!(
         Path::new(program).file_name().and_then(|n| n.to_str()),
-        Some("rustc" | "rustdoc" | "clippy-driver" | "sccache")
+        Some("rustc" | "rustdoc" | "clippy-driver")
     )
 }
 
+/// Whether `p` is a compile in progress: a compiler that used CPU since the last window (`busy`),
+/// or an `sccache` client of one, which idles while the shared server does the work.
+fn compiles(p: &Proc, busy: &dyn Fn(&Proc) -> bool) -> bool {
+    let mut words = p.argv.split(' ');
+    let program = words.next().unwrap_or_default();
+    if Path::new(program)
+        .file_name()
+        .is_some_and(|n| n == "sccache")
+    {
+        return words.next().is_some_and(is_compiler);
+    }
+    is_compiler(program) && busy(p)
+}
+
 /// Whether the command moved during a window, or is in a wait that does not count as still.
-/// The age reading truncates both ends, so it can be a whole second high: hence `<=`.
+/// The age reading truncates both ends, so it can be a whole second high: hence the slack.
 fn stirred(
     before: &[Proc],
     now: &[Proc],
     age_secs: &dyn Fn(&Proc) -> Option<i64>,
+    busy: &dyn Fn(&Proc) -> bool,
     marked_compile: bool,
 ) -> bool {
     marked_compile
         || tree_moved(before, now)
-        || now.iter().any(|p| {
-            is_compiler(&p.argv)
-                || declared_sleep(&p.argv).is_some_and(|n| age_secs(p).is_some_and(|a| a <= n))
+        || now.iter().any(|p| compiles(p, busy))
+        || sleeping(now, age_secs, 1)
+}
+
+/// The CPU ticks each compiler in `tree` has used.
+fn compiler_cpu(tree: &[Proc]) -> Vec<(u32, u64)> {
+    tree.iter()
+        .filter(|p| is_compiler(p.argv.split(' ').next().unwrap_or_default()))
+        .filter_map(|p| {
+            // Fields 14 and 15 of `stat`, utime and stime; the list starts at field 3.
+            let f = compile_clock::process_stat_fields(p.pid)?;
+            let tick = |i: usize| f.get(i)?.parse::<u64>().ok();
+            Some((p.pid, tick(11)? + tick(12)?))
         })
+        .collect()
 }
 
 fn shell() -> String {
@@ -233,6 +266,7 @@ fn contained(silence: Duration, mut cmd: Command) -> std::io::Result<i32> {
         128 + libc::SIGTERM
     };
     let mut seen: Vec<Proc> = Vec::new();
+    let mut seen_cpu: Vec<(u32, u64)> = Vec::new();
     let mut deadline = start + silence;
     loop {
         let [exited, told] = wait_readable([pidfd.as_raw_fd(), ended.as_raw_fd()], deadline);
@@ -242,18 +276,23 @@ fn contained(silence: Duration, mut cmd: Command) -> std::io::Result<i32> {
         if exited {
             let status = child.wait()?;
             // The client signals the whole tree: the shell can die before our own signal lands.
-            let cut = status.signal().is_some();
-            if cut && wait_readable([ended.as_raw_fd()], Instant::now() + SIGNAL_GRACE)[0] {
+            // A shell that died of a signal of its own ended within its bounds.
+            if status.signal().is_some()
+                && wait_readable([ended.as_raw_fd()], Instant::now() + SIGNAL_GRACE)[0]
+            {
                 return Ok(at_limit());
-            }
-            if cut {
-                end_tree(&children);
             }
             return Ok(crate::util::exit_code(status));
         }
         let now = descendants(std::process::id() as i32);
         let age = |p: &Proc| local_age_secs(p);
-        if !stirred(&seen, &now, &age, marks.compiling(&now)) {
+        let cpu = compiler_cpu(&now);
+        // A compiler first seen is new movement already.
+        let busy = |p: &Proc| {
+            let ticks = |v: &[(u32, u64)]| v.iter().find(|c| c.0 == p.pid).map(|c| c.1);
+            ticks(&cpu) > ticks(&seen_cpu)
+        };
+        if !stirred(&seen, &now, &age, &busy, marks.compiling(&now)) {
             end_tree(&children);
             eprintln!(
                 "dwarf: timed out: this command reached the silence bound after {}s (nothing started and nothing written for {:.1}s); every process it started was ended",
@@ -263,6 +302,7 @@ fn contained(silence: Duration, mut cmd: Command) -> std::io::Result<i32> {
             return Ok(SILENT_EXIT);
         }
         seen = now;
+        seen_cpu = cpu;
         deadline = Instant::now() + silence;
     }
 }
@@ -287,6 +327,13 @@ mod tests {
             let b = silence_bound(&still.to_string());
             assert!(b * 2 < Duration::from_secs(still), "{still}: {b:?}");
         }
+        for unusable in ["", "0", "15m"] {
+            assert_eq!(
+                silence_bound(unusable),
+                silence_bound("900"),
+                "{unusable:?}"
+            );
+        }
     }
 
     #[test_id(t48nqpn)]
@@ -294,23 +341,25 @@ mod tests {
     fn a_window_is_still_only_when_nothing_moved_and_no_wait_is_declared_or_compiling() {
         let before = [proc(1, 5, "cat")];
         let young = |_: &Proc| Some(3);
-        let still = |now: &[Proc]| !stirred(&before, now, &young, false);
+        let idle = |_: &Proc| false;
+        let still = |now: &[Proc]| !stirred(&before, now, &young, &idle, false);
         assert!(still(&[proc(1, 5, "cat")]));
         assert!(!still(&[proc(1, 6, "cat")]), "it wrote");
         assert!(!still(&[proc(1, 5, "cat"), proc(2, 0, "sh")]), "it started");
-        assert!(stirred(&before, &before, &young, true), "a marked compile");
-        for argv in [
-            "nix/bin/rustc --crate-name a",
-            "sccache t/rustc -",
-            "sleep 9",
-        ] {
-            let p = [proc(1, 5, argv)];
-            assert!(stirred(&p, &p, &young, false), "{argv}");
-        }
-        let p = [proc(1, 5, "sleep 2")];
         assert!(
-            !stirred(&p, &p, &young, false),
-            "a sleep past its seconds is still"
+            stirred(&before, &before, &young, &idle, true),
+            "a marked compile"
         );
+        let working = |_: &Proc| true;
+        let one = |argv: &str, busy: &dyn Fn(&Proc) -> bool| {
+            let p = [proc(1, 5, argv)];
+            stirred(&p, &p, &young, busy, false)
+        };
+        assert!(one("nix/bin/rustc --crate-name a", &working));
+        assert!(!one("rustc --crate-name a", &idle), "a hung compiler");
+        assert!(one("sccache t/rustc -", &idle), "its server does the work");
+        assert!(!one("sccache", &working), "an idle server of its own");
+        assert!(one("sleep 9", &idle));
+        assert!(!one("sleep 2", &idle), "a sleep past its seconds is still");
     }
 }

@@ -486,9 +486,16 @@ pub(crate) fn tree_moved(before: &[Proc], now: &[Proc]) -> bool {
 }
 
 /// `sleep <N>`, whole seconds.
-pub(crate) fn declared_sleep(argv: &str) -> Option<i64> {
+fn declared_sleep(argv: &str) -> Option<i64> {
     let (prog, secs) = argv.split_once(' ')?;
     (Path::new(prog).file_name()? == "sleep").then(|| secs.parse().ok())?
+}
+
+/// Whether a `sleep <N>` among `procs` is still within its seconds, its age read `slack` high.
+pub(crate) fn sleeping(procs: &[Proc], age: &dyn Fn(&Proc) -> Option<i64>, slack: i64) -> bool {
+    procs
+        .iter()
+        .any(|p| declared_sleep(&p.argv).is_some_and(|n| age(p).is_some_and(|a| a < n + slack)))
 }
 
 /// What the previous beat saw, to tell a still session from a quiet one.
@@ -539,9 +546,7 @@ impl Heartbeat {
             Vec::new()
         };
         let moved = progress != seen.progress || tree_moved(&seen.procs, &procs);
-        let sleeping = procs.iter().any(|p| {
-            declared_sleep(&p.argv).is_some_and(|n| b.age_secs(p, now).is_some_and(|age| age < n))
-        });
+        let sleeping = sleeping(&procs, &|p| b.age_secs(p, now), 0);
         // The newest process is the one the command is waiting on: the test binary, not its shell.
         let newest = procs
             .iter()

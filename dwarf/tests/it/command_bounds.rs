@@ -301,6 +301,52 @@ fn ending_one_command_leaves_the_sessions_other_commands_and_outsiders_running()
     assert!(other.output.ends_with("released\n"), "{other:?}");
 }
 
+#[test_id(th9ffx0)]
+#[test]
+fn a_hook_sent_through_the_prefix_keeps_its_input_output_and_status_and_is_not_bounded() {
+    let s = Session::new("bounds-hook", "2");
+    let prefix = s.settings["env"]["CLAUDE_CODE_SHELL_PREFIX"]
+        .as_str()
+        .unwrap();
+    let (program, args) = prefix.rsplit_once(" -").unwrap();
+    // Silent for longer than two windows, with no mark of a shell-tool command.
+    let hook = "mkfifo f; read -t 3 <> f; cat; exit 2";
+    let line = format!("{} -{args} {}", quote(program), quote(hook));
+    let mut child = Command::new("bash")
+        .args(["-c", &line])
+        .current_dir(&*s.dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"payload").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(
+        (out.status.code(), out.stdout.as_slice()),
+        (Some(2), b"payload".as_slice())
+    );
+}
+
+#[test_id(tswgo4t)]
+#[test]
+fn a_shell_that_dies_of_its_own_signal_in_time_leaves_its_background_process() {
+    let s = Session::new("bounds-own-signal", "900");
+    let back = s
+        .start(
+            "a",
+            "sleep 60 >/dev/null 2>&1 & echo $! > bg; kill -TERM $$",
+        )
+        .back(GIVE_UP);
+    let bg: u32 = std::fs::read_to_string(s.dir.join("bg"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let bg = Leftover(bg);
+    assert_eq!(back.code, 143, "{back:?}");
+    assert!(kill(bg.0, 0), "the background process was ended: {back:?}");
+}
+
 #[test_id(tkkplas)]
 #[test]
 fn a_command_that_ends_in_time_keeps_its_output_exit_status_and_directory() {

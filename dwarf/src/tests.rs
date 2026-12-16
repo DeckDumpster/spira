@@ -1886,6 +1886,55 @@ pub(crate) mod verdict_run {
         serde_json::from_str(&args[at + 1]).unwrap()
     }
 
+    #[test_id(tqablyv)]
+    #[test]
+    fn a_session_on_a_registered_executor_is_given_no_shell_prefix() {
+        let work = testkit::TempDir::new("dwarf-bounds-executor");
+        let w = work.path().to_path_buf();
+        std::fs::create_dir_all(w.join("bin")).unwrap();
+        testkit::write_exe(w.join("bin/dwarf"), "#!/bin/sh\n");
+        let mut vars = crate::tests::complete_vars();
+        vars.insert("SPIRA_REPO".into(), "shared".into());
+        let settings = with_run_launching(
+            vars,
+            &NoBd,
+            Dirty(vec![]),
+            &Lc,
+            &|| 0,
+            &Seams(Default::default()),
+            &Mute::default(),
+            &Launched(Default::default()),
+            "",
+            |r| {
+                r.s.model_override = Some("m".into());
+                r.conf.run = w.join("run");
+                r.conf.home = w.join("spira");
+                let mut settings = |executor| {
+                    r.s.executor = executor;
+                    let args = r.claude_argv(&w.join("sys")).unwrap();
+                    let at = args.iter().position(|a| a == "--settings").unwrap();
+                    args[at + 1].clone()
+                };
+                let local = settings(None);
+                let remote = settings(Some(crate::executor::Registered {
+                    name: "r".into(),
+                    argv: vec!["adapter".into()],
+                }));
+                (local, remote)
+            },
+        );
+        assert!(
+            settings.0.contains("CLAUDE_CODE_SHELL_PREFIX"),
+            "{}",
+            settings.0
+        );
+        assert!(
+            !settings.1.contains("CLAUDE_CODE_SHELL_PREFIX"),
+            "{}",
+            settings.1
+        );
+    }
+
     #[test_id(tct2e7x)]
     #[test]
     fn a_launched_session_is_given_a_silence_bound_below_the_configured_alarm() {
