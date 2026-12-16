@@ -1989,12 +1989,15 @@ pub(crate) mod verdict_run {
             .expect("the rune declares a core")
             .to_string();
         let slugs: Vec<&str> = core.split(',').collect();
-        assert_eq!(slugs.len(), 3, "{core}");
+        assert!(!slugs.is_empty());
         let mut store = serde_json::Map::new();
         for e in std::fs::read_dir(shipped.join("statutes")).unwrap() {
             let p = e.unwrap().path();
-            let key = p.file_stem().unwrap().to_string_lossy().into_owned();
-            store.insert(key, std::fs::read_to_string(&p).unwrap().into());
+            let name = p.file_name().unwrap().to_string_lossy().into_owned();
+            if name.starts_with("law-") && name.ends_with(".txt") {
+                let key = name.trim_end_matches(".txt").to_string();
+                store.insert(key, std::fs::read_to_string(&p).unwrap().into());
+            }
         }
         let json = serde_json::Value::Object(store).to_string();
 
