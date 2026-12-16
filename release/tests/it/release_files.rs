@@ -408,6 +408,21 @@ fn the_previous_executor_is_skipped_by_name_when_there_is_none_or_it_shipped_non
         ]))
     };
     assert!(run("", &tree).contains("no previous release"));
+    let missing = refused(&script(&[
+        "prev-executor",
+        "--prev",
+        "spira-0.1.2",
+        "--tree",
+        s(&tree),
+        "--files",
+        s(&files),
+        "--work",
+        s(&work),
+    ]));
+    assert!(
+        missing.contains("spira-0.1.2") && missing.contains("fetch the tags"),
+        "{missing}"
+    );
     assert!(run("spira-0.1.49", &tree).contains("shipped no executor source"));
 
     let sdk_manifest = "[package]\nname = \"x\"\nversion = \"0.0.5\"\n";

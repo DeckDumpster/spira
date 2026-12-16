@@ -22,7 +22,7 @@ while read -r name version sha; do
     tar -xzf "$file" -C "$here/vendor/$name" --strip-components=1
     n=$((n + 1))
 done < "$here/spira-pins"
-[ "$n" -gt 0 ] || { echo "build.sh: spira-pins pins no package" >&2; exit 1; }
+[ "$n" -gt 0 ] || { echo "build.sh: spira-pins pins no package; write it with release-files.sh pins --dir <the release's files>" >&2; exit 1; }
 
 cd "$here"
 export CARGO_TARGET_DIR="$target"

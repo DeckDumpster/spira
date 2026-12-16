@@ -30,6 +30,8 @@ struct Fake {
     /// Whether the item filed second, which runs through the registered executor, gets as far
     /// as its commit on origin; and how many items were filed.
     executor_lands: bool,
+    /// Whether the executor kept the record of a session that ran, which a refused `prepare` does not.
+    executor_ran: bool,
     filed: Cell<u32>,
 }
 
@@ -67,6 +69,7 @@ impl Fake {
             image_glibc: "glibc 2.35\n",
             pull_rc: 0,
             executor_lands: true,
+            executor_ran: true,
             filed: Cell::new(0),
         }
     }
@@ -144,7 +147,7 @@ impl Fake {
                 if self.commit_on_origin { "sp-abc123: probe\n" } else { "" },
                 if self.executor_lands { format!("{EXECUTOR_ITEM}: probe\n") } else { String::new() }
             )),
-            ("find", [dir, ..]) if dir.ends_with("executor-state/attempts") => ok(if self.executor_lands { "x/ended\n" } else { "" }),
+            ("find", [dir, ..]) if dir.ends_with("executor-state/attempts") && args.contains(&"started") => ok(if self.executor_ran { "x/started\n" } else { "" }),
             _ => ok(""),
         }
     }
@@ -1261,4 +1264,21 @@ fn without_an_executor_the_smoke_files_one_item_and_registers_nothing() {
     assert_eq!(v.fail, 0, "{}", text(&v));
     assert!(!f.log.borrow().iter().any(|c| c.prog == "spira-config"));
     assert!(!text(&v).contains("executor"));
+}
+
+#[test_id(tqcgkeb)]
+#[test]
+fn an_executor_that_refused_the_session_records_no_run_even_when_the_item_landed() {
+    let root = TempDir::new("smoke-executor-no-run");
+    let mut f = Fake::new();
+    f.executor_ran = false;
+    let v = run(&f, &with_executor(&root)).unwrap();
+    assert_eq!(v.code(), 1);
+    assert!(
+        text(&v)
+            .lines()
+            .any(|l| l.contains("FAIL") && l.contains("executor session recorded")),
+        "{}",
+        text(&v)
+    );
 }

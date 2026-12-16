@@ -219,6 +219,8 @@ cmd_prev_executor() {
         echo "previous executor: there is no previous release, so there is no earlier executor to build"
         return 0
     fi
+    git -C "$tree" rev-parse --verify --quiet "$prev^{commit}" >/dev/null \
+        || die "refusing: $tree does not hold the tag $prev, so what that release shipped cannot be read (fetch the tags)"
     git -C "$tree" cat-file -e "$prev:$EXECUTOR_SOURCE/build.sh" 2>/dev/null || {
         echo "previous executor: $prev shipped no executor source, so there is no earlier executor to build"
         return 0

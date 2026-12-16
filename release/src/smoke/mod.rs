@@ -930,14 +930,14 @@ impl Smoke<'_> {
             let found = self.h.run(&Cmd::new("find").args([
                 Self::s(&state.join("attempts")),
                 "-name".into(),
-                "ended".into(),
+                "started".into(),
             ]));
             if found.rc == 0 && !found.out.trim().is_empty() {
                 self.ok(&ran);
             } else {
                 self.bad(
                     &ran,
-                    &format!("the executor holds no ended session under {}: the item did not run through it\n{}", state.display(), found.text),
+                    &format!("the executor holds no finished session under {}: the item did not run through it\n{}", state.display(), found.text),
                 );
             }
         }
