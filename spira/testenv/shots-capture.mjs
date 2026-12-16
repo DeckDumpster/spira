@@ -107,7 +107,14 @@ const ACTIONS = {
   click: (element) => element.click({ timeout: 10000 }),
   hover: (element) => element.hover({ timeout: 10000 }),
   scroll: (element) => element.scrollIntoViewIfNeeded({ timeout: 10000 }),
-  type: (element, text) => element.pressSequentially(text, { timeout: 10000 }),
+  // Keys sent to an element that cannot hold focus go nowhere and throw nothing.
+  type: async (element, text) => {
+    await element.focus({ timeout: 10000 });
+    if (!(await element.evaluate((e) => e.matches(':focus') && !e.readOnly))) {
+      throw new Error('the element takes no typed text');
+    }
+    await element.pressSequentially(text, { timeout: 10000 });
+  },
 };
 
 // waitForLoadState alone returns at once for a navigation that already went idle, so the requests a

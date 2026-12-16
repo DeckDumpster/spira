@@ -707,6 +707,9 @@ export const chromium = {
     newPage: async ({ viewport }) => {
       let doc;
       let said;
+      const heard = {};
+      const emit = (event, request) => heard[event]?.(request);
+      let loading;
       const locator = (selector) => {
         const [, base, nth] = selector.match(/^(.*?)(?: >> nth=(\d+))?$/);
         const all = (doc.elements || []).filter((e) => e.names.includes(base));
@@ -714,13 +717,21 @@ export const chromium = {
         const act = (action, text) => async () => {
           for (const e of found) {
             if (e.fails) throw new Error(`${e.fails}\nCall log:\n  - waiting`);
-            if (e.on === action && (e.typed === undefined || e.typed === text)) said = e.says;
+            if (e.on !== action || (e.typed !== undefined && e.typed !== text)) continue;
+            if (e.after) {
+              loading = { ticks: e.after, says: e.says };
+              emit('request', loading);
+            } else {
+              said = e.says;
+            }
           }
         };
         const self = {
           count: async () => found.length,
           first: () => self,
           waitFor: async () => { if (!found.length) throw new Error('timeout'); },
+          focus: async () => {},
+          evaluate: async () => found.every((e) => !e.untypable),
           click: act('click'),
           hover: act('hover'),
           scrollIntoViewIfNeeded: act('scroll'),
@@ -730,8 +741,14 @@ export const chromium = {
       };
       return {
         close: async () => {},
-        on: () => {},
-        waitForTimeout: async () => {},
+        on: (event, heed) => { heard[event] = heed; },
+        waitForTimeout: async () => {
+          if (loading && --loading.ticks === 0) {
+            said = loading.says;
+            emit('requestfinished', loading);
+            loading = undefined;
+          }
+        },
         waitForLoadState: async () => {},
         locator,
         goto: async (href) => {
@@ -963,11 +980,21 @@ fn steps_run_in_the_order_given() {
     shows(&act(&p, &rt, &args), "a");
 }
 
+#[test_id(thrxdhx)]
+#[test]
+fn a_capture_waits_for_the_requests_a_step_started() {
+    let (p, rt) = acting(
+        r##"{"says":"spinner","elements":[{"names":["#go"],"on":"click","after":40,"says":"loaded"}]}"##,
+    );
+    let args = [TIP_PAGE, "--width", "390", "--click", "#go"];
+    shows(&act(&p, &rt, &args), "loaded");
+}
+
 #[test_id(tfbfzcz)]
 #[test]
 fn a_step_that_cannot_be_taken_fails_naming_it_and_keeps_nothing() {
     let (p, rt) = acting(
-        r##"{"says":"list","elements":[{"names":["text=Two"]},{"names":["text=Two"]},{"names":["#hidden"],"fails":"element is not visible"}]}"##,
+        r##"{"says":"list","elements":[{"names":["text=Two"]},{"names":["text=Two"]},{"names":["#hidden"],"fails":"element is not visible"},{"names":["#wrapper"],"untypable":true}]}"##,
     );
     let image = image_of(&p, (1152, 650));
     for (locator, said) in [
@@ -975,18 +1002,33 @@ fn a_step_that_cannot_be_taken_fails_naming_it_and_keeps_nothing() {
         ("text=Two", &["matched 2 elements", ">> nth=<k>"][..]),
         ("#hidden", &["element is not visible"][..]),
     ] {
-        for from in [
-            &[TIP_PAGE, "--width", "390"][..],
-            &["--source", SOURCE, "--width", "1440", "--image", &image],
-        ] {
-            let out = act(&p, &rt, &[from, &["--click", locator]].concat());
-            assert_eq!(out.code, steward::look::CAPTURE_FAILED, "{}", out.text);
-            for want in [&["step 1", "click", locator][..], said].concat() {
-                assert!(out.text.contains(want), "{want}: {}", out.text);
-            }
-            let kept = files_under(p.run.path(), &p.run.path().join("shots"));
-            assert!(!kept.iter().any(|f| f.ends_with(".png")), "{kept:?}");
+        refused(&p, &rt, &image, &["--click", locator], locator, said);
+    }
+    let said = &["the element takes no typed text"][..];
+    refused(
+        &p,
+        &rt,
+        &image,
+        &["--type", "#wrapper", "bolt"],
+        "#wrapper",
+        said,
+    );
+}
+
+/// `step` fails both forms of render, naming itself and `said`, and leaves no image.
+fn refused(p: &Product, rt: &Acting, image: &str, step: &[&str], locator: &str, said: &[&str]) {
+    for from in [
+        &[TIP_PAGE, "--width", "390"][..],
+        &["--source", SOURCE, "--width", "1440", "--image", image],
+    ] {
+        let out = act(p, rt, &[from, step].concat());
+        assert_eq!(out.code, steward::look::CAPTURE_FAILED, "{}", out.text);
+        let action = &step[0][2..];
+        for want in [&["step 1", action, locator][..], said].concat() {
+            assert!(out.text.contains(want), "{want}: {}", out.text);
         }
+        let kept = files_under(p.run.path(), &p.run.path().join("shots"));
+        assert!(!kept.iter().any(|f| f.ends_with(".png")), "{kept:?}");
     }
 }
 

@@ -78,6 +78,13 @@ up, the render is scaled to the image's pixel size, and it is kept under
 `match.<item>.<page>-<width>x<height>.<image-width>x<image-height>/`. A kept file of any other size is removed and
 the capture fails, naming both sizes.
 
+Both forms take steps, repeatable and run in the order given after the page loads: `--click <locator>`,
+`--hover <locator>`, `--scroll <locator>` and `--type <locator> <text>`, each on the one element its Playwright
+locator matches (`>> nth=<k>` picks one of several). The page settles after each. A step that matches none or
+several, or fails in the browser, fails the capture naming it, and nothing is kept. A render with steps adds
+`-s<hash of the steps>` to the page's name in its path, and a source render's `.source` file has a `step:` line
+for each. A query or fragment on a `--source` URL is loaded with the page.
+
 `steward render <repo> spira/<item>@<tip> --source <page-url> [--file <attached-html>] --width <css-px> --image
 <file>` renders a source page an issue links, with the same image, browser, viewport, scale and size as the render
 of the tip against that image: the tip's `[shots]` runs, and the capture script serves the source's tree in place of
