@@ -18,7 +18,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const USAGE: &str =
-    "usage: release smoke --tarball <path> [--agent <path>]\n       release smoke-local <tree>";
+    "usage: release smoke --tarball <path> [--agent <path>] [--executor <path>]\n       release smoke-local <tree>";
 
 /// Everything after the install starts is cut here.
 pub const BUDGET_SECS: u64 = 900;
@@ -29,6 +29,9 @@ const POLL_SECS: u64 = 5;
 const KICK_SECS: u64 = 120;
 
 pub const SCRATCH_NAME: &str = "smoke-repo";
+const EXECUTOR_NAME: &str = "independent";
+const EXECUTOR_PERSONA: &str = "builder";
+const EXECUTOR_PREFIX: &str = "executor ";
 /// The container backend the smoke's config declares.
 const CONTAINER_BACKEND: &str = "podman";
 const LANDED_LIFECYCLE: [&str; 5] = ["READY", "WORKING", "SUBMITTED", "CERTIFIED", "LANDED"];
@@ -37,6 +40,8 @@ const LANDED_LIFECYCLE: [&str; 5] = ["READY", "WORKING", "SUBMITTED", "CERTIFIED
 pub struct Opts {
     pub tarball: PathBuf,
     pub agent: Option<PathBuf>,
+    /// A built registered executor to land a second item through.
+    pub executor: Option<PathBuf>,
     pub home: PathBuf,
     pub xdg_config: PathBuf,
     pub tmp: PathBuf,
@@ -83,8 +88,8 @@ impl Verdict {
 }
 
 /// Parse `release smoke`'s arguments; `Err` is a usage error.
-pub fn parse_args(argv: &[String]) -> Result<(PathBuf, Option<PathBuf>), String> {
-    let (mut tarball, mut agent) = (None, None);
+pub fn parse_args(argv: &[String]) -> Result<(PathBuf, Option<PathBuf>, Option<PathBuf>), String> {
+    let (mut tarball, mut agent, mut executor) = (None, None, None);
     let mut it = argv.iter();
     while let Some(x) = it.next() {
         let (name, inline) = match x.split_once('=') {
@@ -100,10 +105,15 @@ pub fn parse_args(argv: &[String]) -> Result<(PathBuf, Option<PathBuf>), String>
         match name {
             "--tarball" => tarball = Some(PathBuf::from(value()?)),
             "--agent" => agent = Some(PathBuf::from(value()?)),
+            "--executor" => executor = Some(PathBuf::from(value()?)),
             _ => return Err(format!("unknown argument {x}")),
         }
     }
-    Ok((tarball.ok_or("--tarball <path> is required")?, agent))
+    Ok((
+        tarball.ok_or("--tarball <path> is required")?,
+        agent,
+        executor,
+    ))
 }
 
 fn past_model(state: &str) -> bool {
@@ -195,6 +205,8 @@ struct Smoke<'h> {
     blocked: Option<String>,
     item: Option<String>,
     kicks: RefCell<Vec<String>>,
+    /// Put before the name of each check of the item landed through the registered executor.
+    prefix: &'static str,
 }
 
 fn cut_reason() -> String {
@@ -627,7 +639,7 @@ impl<'h> Smoke<'h> {
     }
 
     fn file_item(&mut self) -> Option<String> {
-        let name = "item filed";
+        let name = &format!("{}item filed", self.prefix);
         if !self.begin(name) {
             return None;
         }
@@ -723,6 +735,7 @@ impl<'h> Smoke<'h> {
         own: u64,
         mut cond: impl FnMut(&Smoke) -> bool,
     ) -> bool {
+        let name = &format!("{}{name}", self.prefix);
         if !self.begin(name) {
             return false;
         }
@@ -822,6 +835,7 @@ pub fn run(h: &dyn Host, o: &Opts) -> Result<Verdict, Vec<String>> {
         blocked: None,
         item: None,
         kicks: RefCell::new(Vec::new()),
+        prefix: "",
     };
     let missing = s.prerequisites();
     if !missing.is_empty() {
@@ -847,6 +861,9 @@ pub fn run(h: &dyn Host, o: &Opts) -> Result<Verdict, Vec<String>> {
             }
         }
     }
+    if let Some(exe) = o.executor.as_deref() {
+        s.executor_item(exe);
+    }
     let verdict = format!(
         "{} passed, {} failed\nverdict: {}",
         s.pass,
@@ -863,6 +880,69 @@ pub fn run(h: &dyn Host, o: &Opts) -> Result<Verdict, Vec<String>> {
 }
 
 impl Smoke<'_> {
+    /// Registers the built executor for the builder persona and lands a second item through it.
+    fn executor_item(&mut self, exe: &Path) {
+        self.prefix = EXECUTOR_PREFIX;
+        let registered = format!("{EXECUTOR_PREFIX}registered");
+        let state = self.o.tmp.join("executor-state");
+        let command = serde_json::json!([Self::s(exe), "--state", Self::s(&state)]).to_string();
+        let toml = Self::s(&self.o.toml());
+        let sets = [
+            self.tool("spira-config").args([
+                "set",
+                &format!("executor.{EXECUTOR_NAME}.command"),
+                &command,
+                &toml,
+            ]),
+            self.tool("spira-config").args([
+                "set",
+                &format!("persona.{EXECUTOR_PERSONA}.executor"),
+                EXECUTOR_NAME,
+                &toml,
+            ]),
+        ];
+        if self.begin(&registered) {
+            let failed = sets.iter().find_map(|c| {
+                let o = self.h.run(c);
+                (o.rc != 0).then(|| format!("`{}` {}", c.line(), whole(&o)))
+            });
+            match failed {
+                Some(why) => self.bad(&registered, &why),
+                None => self.ok(&registered),
+            }
+        }
+        let base = self
+            .h
+            .run(&self.git(&["rev-parse", "origin/main"]))
+            .out
+            .trim()
+            .to_string();
+        match self.file_item() {
+            Some(id) => self.item(&id, &base),
+            None => {
+                for n in ["claimed", "built", "gated", "landed"] {
+                    self.begin(&format!("{EXECUTOR_PREFIX}{n}"));
+                }
+            }
+        }
+        let ran = format!("{EXECUTOR_PREFIX}session recorded");
+        if self.begin(&ran) {
+            let found = self.h.run(&Cmd::new("find").args([
+                Self::s(&state.join("attempts")),
+                "-name".into(),
+                "started".into(),
+            ]));
+            if found.rc == 0 && !found.out.trim().is_empty() {
+                self.ok(&ran);
+            } else {
+                self.bad(
+                    &ran,
+                    &format!("the executor holds no finished session under {}: the item did not run through it\n{}", state.display(), found.text),
+                );
+            }
+        }
+    }
+
     fn install_unreached(&mut self) {
         for n in [
             "install-tarball",
@@ -878,7 +958,7 @@ impl Smoke<'_> {
 
 /// `release smoke <argv>`: 0 PASS, 1 FAIL, 2 usage or a missing prerequisite.
 pub fn main(argv: &[String]) -> u8 {
-    let (tarball, agent) = match parse_args(argv) {
+    let (tarball, agent, executor) = match parse_args(argv) {
         Ok(a) => a,
         Err(m) => {
             eprintln!("release smoke: {m}\n{USAGE}");
@@ -906,6 +986,7 @@ pub fn main(argv: &[String]) -> u8 {
     let o = Opts {
         tarball: fs::canonicalize(&tarball).unwrap_or(tarball),
         agent,
+        executor,
         xdg_config: env("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".config")),

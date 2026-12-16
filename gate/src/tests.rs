@@ -10136,6 +10136,7 @@ fn fences_fake(paths: &[&str]) -> Fake {
     f.prints("spira/metrics-ready.sh", &["metrics-ready"]);
     f.prints("spira/ci-spill-guard.sh", &["ci-spill-guard"]);
     f.prints("spira/workflow-syntax.sh", &["workflow-syntax"]);
+    f.prints("spira/release-files.sh", &["release-files"]);
     f.prints("spira/boundary.sh", &["boundary"]);
     f.prints("$SPIRA_SOP_BIN", &["alert-runbooks"]);
     *f.mode.borrow_mut() = Ok(GateMode::Fences);

@@ -8,6 +8,12 @@ use testkit::TempDir;
 const TEST_ID: &str = "spira-test-id";
 const SUPPORT: &str = "spira-test-support";
 
+fn package_version(name: &str) -> String {
+    let manifest = std::fs::read_to_string(workspace_root().join(name).join("Cargo.toml")).unwrap();
+    let table: toml::Table = manifest.parse().unwrap();
+    table["package"]["version"].as_str().unwrap().to_string()
+}
+
 fn workspace_root() -> PathBuf {
     testkit::manifest_dir()
         .parent()
@@ -167,7 +173,10 @@ fn the_packages_build_and_pass_their_tests_unpacked_alone_and_serve_a_provider_t
 
     let alone = TempDir::new("test-packages-alone");
     for name in [TEST_ID, SUPPORT] {
-        let crate_file = target.join("package").join(format!("{name}-0.1.0.crate"));
+        let version = package_version(name);
+        let crate_file = target
+            .join("package")
+            .join(format!("{name}-{version}.crate"));
         assert!(crate_file.is_file(), "{}", crate_file.display());
         let unpacked = alone.mkdir(name);
         let tar = Command::new("tar")

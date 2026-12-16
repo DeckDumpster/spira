@@ -28,6 +28,22 @@ provider from compiling, or changes a documented behaviour, takes an incompatibl
 its source takes a compatible one. Starting at `0.1.0`, an incompatible change moves the minor number until
 `1.0.0`.
 
+## Pinning a release
+
+Each Spira release carries this package, `spira-test-support` and `spira-test-id` as `.crate` files beside the
+runtime tarball, and `release-record.json`, which names the release, its commit, the tarball and each package
+with its version and SHA-256 (the release notes repeat them). A provider pins a release by its tag and those
+checksums and builds from the downloaded files and third-party crates only:
+
+1. Download the `.crate` files and `release-record.json` of the tag into one directory.
+2. Write the provider's pins file, one `<name> <version> <sha256>` line per package, from the record.
+3. Before building, compare each file's `sha256sum` with its pin, unpack it to `vendor/<name>`, and depend on it
+   with `spira-provider-sdk = { version = "0.1", path = "vendor/spira-provider-sdk" }`.
+
+A compatible later release changes the pins file and nothing else. `examples/linux-executor` is a complete
+provider that does this: its `build.sh` is steps 2 and 3, and `spira/release-files.sh pins` writes its pins from a
+record.
+
 ## State it owns
 
 None. A compile mark is one file in the directory the launcher names; the tally is process memory.

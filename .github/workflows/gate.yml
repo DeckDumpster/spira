@@ -972,6 +972,8 @@ jobs:
       version: ${{ needs.cut.outputs.version }}
       sha: ${{ needs.cut.outputs.sha }}
       artifact: release-tarball-${{ needs.cut.outputs.version }}
+      files-artifact: ${{ needs.release.outputs.files-artifact }}
+      prev-tag: ${{ needs.cut.outputs.prev-tag }}
 
   # ---------------------------------------------------------------------------
   # A rehearsal from a branch ends here: it says what it would publish and writes nothing,
@@ -984,6 +986,17 @@ jobs:
     permissions:
       contents: read
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.cut.outputs.sha }}
+
+      - name: Fetch the files a release would publish
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.release.outputs.files-artifact }}
+          path: ${{ runner.temp }}/tested
+
       - name: Say what a release would publish
         env:
           VERSION: ${{ needs.cut.outputs.version }}
@@ -991,6 +1004,10 @@ jobs:
           ASSET: ${{ needs.release.outputs.tarball }}
         run: |
           printf 'rehearsal: would publish %s at commit %s with asset %s — nothing was written\n' "$VERSION" "$SHA" "$ASSET" | tee -a "$GITHUB_STEP_SUMMARY"
+          {
+            printf 'rehearsal: the packages and the record it would publish, beside %s:\n' "$ASSET"
+            bash spira/release-files.sh describe --dir "$RUNNER_TEMP/tested"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
           printf '::notice title=spira-release::{"version":"%s","idle":"a rehearsal publishes nothing"}\n' "$VERSION"
 
   # ---------------------------------------------------------------------------
@@ -1037,6 +1054,17 @@ jobs:
         with:
           name: release-tarball-${{ needs.cut.outputs.version }}
           path: ${{ runner.temp }}/tested
+
+      - name: Fetch the tested packages and record
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.release.outputs.files-artifact }}
+          path: ${{ runner.temp }}/tested
+
+      - name: Verify the files are the ones the record names
+        # The files acceptance tested are the files attached: each is checked against the record
+        # before the tag exists, and one that changed since is refused by name.
+        run: bash spira/release-files.sh verify --dir "$RUNNER_TEMP/tested" --commit "$SHA"
 
       - name: Verify the tarball is the tested commit's
         # Refuse to publish when the tarball's MANIFEST names another commit than the one the
@@ -1088,13 +1116,14 @@ jobs:
             printf 'Release %s (first release; no previous release to compare).\n' "$VERSION" > "$notes"
           fi
           printf '\ntested by: %s\n' "$run_url" >> "$notes"
+          bash spira/release-files.sh describe --dir "$RUNNER_TEMP/tested" --notes >> "$notes"
           bash spira/release-trailer.sh "$SHA" "$TESTENV_IMAGE" "$TESTENV_DIGEST" >> "$notes"
           gh release create "$VERSION" \
             --title "$VERSION" \
             --target "$SHA" \
             --verify-tag \
             --notes-file "$notes" \
-            "$RUNNER_TEMP"/tested/*.tar.gz || {
+            "$RUNNER_TEMP"/tested/*.tar.gz "$RUNNER_TEMP"/tested/*.crate "$RUNNER_TEMP"/tested/release-record.json || {
             printf 'publish: could not create the release %s\n' "$VERSION" >&2; exit 1; }
           printf '::notice title=spira-release::{"version":"%s","done":"passed and published"}\n' "$VERSION"
 

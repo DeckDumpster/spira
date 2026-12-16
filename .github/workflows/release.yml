@@ -1,6 +1,7 @@
-# release.yml — build the release tarball of a candidate version and its checks. It makes no
-# tag, release or draft: gate.yml's publish job does, from the tarball this workflow uploads
-# once acceptance has passed on that same file.
+# release.yml — build the release tarball of a candidate version, the cargo packages a provider
+# builds against and the record naming them, and its checks. It makes no tag, release or draft:
+# gate.yml's publish job does, from the files this workflow uploads once acceptance has passed
+# on those same files.
 #
 # Called by gate.yml's release job. The version is only a name until publication: the
 # tarball's name and top-level directory carry it, so it is chosen before the build.
@@ -29,6 +30,9 @@ on:
       tarball:
         description: 'File name of the uploaded tarball'
         value: ${{ jobs.release.outputs.tarball }}
+      files-artifact:
+        description: 'The artifact holding the packages and the record'
+        value: ${{ jobs.release.outputs.files-artifact }}
       image:
         description: 'The published Testenv fixture of this tree'
         value: ${{ jobs.release.outputs.image }}
@@ -43,6 +47,7 @@ jobs:
       contents: read
     outputs:
       tarball: ${{ steps.tarball.outputs.file }}
+      files-artifact: release-files-${{ inputs.version }}
       image: ${{ steps.fixture.outputs.image }}
       digest: ${{ steps.fixture.outputs.digest }}
     steps:
@@ -89,6 +94,18 @@ jobs:
           tar -tzf "$tarball" | grep -q '/NOTICE$' || {
             printf 'release: %s carries no NOTICE\n' "$tarball" >&2; exit 1; }
 
+      - name: Make the release files
+        # The packages and the record beside the tarball: the record names the tarball, each
+        # package, their versions and SHA-256s, so the checked files are the ones acceptance gets.
+        run: |
+          set -euo pipefail
+          bash spira/release-files.sh make --workspace . \
+            --tarball "${{ steps.tarball.outputs.path }}" \
+            --version "${{ inputs.version }}" --commit "${{ inputs.sha }}" \
+            --out "$RUNNER_TEMP/artifacts"
+          bash spira/release-files.sh verify --dir "$RUNNER_TEMP/artifacts" --commit "${{ inputs.sha }}"
+          bash spira/release-files.sh describe --dir "$RUNNER_TEMP/artifacts" | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Name the published Testenv fixture
         id: fixture
         env:
@@ -103,4 +120,13 @@ jobs:
         with:
           name: release-tarball-${{ inputs.version }}
           path: ${{ steps.tarball.outputs.path }}
+          if-no-files-found: error
+
+      - name: Upload the packages and the record
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-files-${{ inputs.version }}
+          path: |
+            ${{ runner.temp }}/artifacts/*.crate
+            ${{ runner.temp }}/artifacts/release-record.json
           if-no-files-found: error

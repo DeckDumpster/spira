@@ -1,0 +1,31 @@
+[package]
+name = "linux-executor"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+publish = false
+autotests = false
+description = "linux-executor — a registered executor for Spira that runs a session on this Linux host, built only from Spira's release packages."
+
+[[bin]]
+name = "linux-executor"
+path = "src/main.rs"
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+required-features = ["integration"]
+
+[features]
+integration = ["spira-provider-sdk/integration", "spira-test-support/integration", "spira-test-id/integration"]
+
+[workspace]
+
+[dependencies]
+spira-provider-sdk = { version = "0.1", path = "vendor/spira-provider-sdk" }
+libc = "0.2"
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[dev-dependencies]
+spira-test-support = { version = "0.1", path = "vendor/spira-test-support" }
+spira-test-id = { version = "0.1", path = "vendor/spira-test-id" }
