@@ -16,7 +16,7 @@ activation, the readiness check and the watchtower call them; so does an operato
 | `stop [--why T] [--cause C] [--work\|--observability\|--maintenance\|--all\|--hard] [--round-drain] [--round-drain-timeout SECS] [--grace SECS]` | halt the loop, stop units of the chosen planes, slay live dwarves |
 | `start [planes]` | undo a stop |
 | `drain [--until T] [--owner O] [--owner-pid PID\|--owner-unit UNIT] [--reboot] [--timeout\|--for\|--deadline SECS]` | stop new work and wait for live dwarves to finish |
-| `drain-check` | page if a drain has outlived its limit or its owner |
+| `drain-check` | push the start time of a standing drain |
 | `resume` | end a drain; never lifts a stop |
 | `pause --repo R [--lanes L] --reason T --until T` | stop some lanes of one repository |
 | `pause --reserve BEADS` | keep named beads from being claimed |
@@ -98,8 +98,9 @@ and exits 1. It refuses while cutover mode is on.
 
 **Drain.** A drain stops new claims and lets running work finish. `drain` writes the drain stamp, halts the
 scheduler, and polls every 10 seconds until no dwarf is live. At `--deadline` it slays what remains and
-reopens the beads; at a plain timeout it reports `NOT DRAINED`, pages, and exits 1. Nothing but `resume`
-removes the stamp. `drain-check` pages once when the drain is past its limit or its owner is gone.
+reopens the beads; at a plain timeout it reports `NOT DRAINED` and exits 1. Nothing but `resume`
+removes the stamp. `drain-check` pushes
+`spira_world_draining_since` while the stamp stands; the drain-stall alert rule reads it.
 `resume` removes the drain stamp and asks the scheduler to resume, except when the halt stamp is present:
 a stopped world stays halted until `start`, and `resume` says so and exits 0.
 

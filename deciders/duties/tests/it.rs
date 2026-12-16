@@ -72,6 +72,48 @@ fn a_mark_the_store_refuses_is_answered_as_a_failure_and_asks_for_nothing_more()
     assert!(!names(&rig).contains(&duties::MAIL.to_string()), "{:?}", names(&rig));
 }
 
+#[test_id(tycq07y)]
+#[test]
+fn an_overdue_duty_is_mailed_only_when_it_is_neither_the_concierges_nor_owed_to_the_operator() {
+    let store = LcStore::serving("duties-mail");
+    let make = |owner: &str, owed: &[&str]| {
+        let mut argv = vec!["create-duty", "--owner", owner, "--deadline", "0", "--text", "do it", "--item", "it", "--when", "release-active=none"];
+        argv.extend(owed);
+        let made = store.ok(&argv);
+        serde_json::from_str::<serde_json::Value>(&made).unwrap()["duty_id"].as_str().unwrap().to_string()
+    };
+    let concierges = make("concierge", &[]);
+    let owed = make("o", &["--owed-to", "operator"]);
+    let unreported = make("o", &[]);
+    let (mut rig, stream, tick) = served(&store, "releases-here");
+    rig.tick(&stream, tick).expect("the wake runs");
+    rig.advance(0).expect("the turn runs");
+
+    let listed = serde_json::from_str::<serde_json::Value>(&store.ok(&["list-duties"])).unwrap();
+    let published: Vec<serde_json::Value> = rig
+        .requested()
+        .iter()
+        .filter(|r| r.name == decider::PUBLISH)
+        .map(|r| serde_json::from_str(&r.input).unwrap())
+        .collect();
+    for (id, owner) in [(&concierges, "concierge"), (&owed, "o"), (&unreported, "o")] {
+        let row = listed["duties"].as_array().unwrap().iter().find(|d| d["duty_id"] == id.as_str()).unwrap();
+        assert_eq!(row["overdue"], true, "{row}");
+        let prefix = format!("duty/{owner}");
+        assert!(
+            published.iter().any(|c| c["prefix"] == prefix.as_str() && c["set"][id.as_str()]["state"] == "OVERDUE"),
+            "{id}: {published:?}"
+        );
+    }
+    let mailed: Vec<String> = rig
+        .requested()
+        .iter()
+        .filter(|r| r.name == duties::MAIL)
+        .map(|r| serde_json::from_str::<duties::Duty>(&r.input).unwrap().duty_id)
+        .collect();
+    assert_eq!(mailed, [unreported]);
+}
+
 #[test_id(tv707ml)]
 #[test]
 fn a_duty_on_an_ask_answered_before_it_was_added_is_marked_due_over_a_served_store() {

@@ -776,7 +776,6 @@ fn drain(parsed: DrainArgs) -> i32 {
         cap_secs: Some(if dslay || !for_given { dtimeout } else { dfor }),
         since_epoch: Some(now_epoch()),
     };
-    let _ = std::fs::remove_file(spira_world::drain::paged_marker(&drain_stamp_or_die()));
     let sock = runtime_socket_or_die();
     push_draining_since(drain.since_epoch);
     let scheduler_line = engage_drain(
@@ -901,7 +900,6 @@ fn drain(parsed: DrainArgs) -> i32 {
                 pending.join(" ")
             );
             eprintln!("spira: calls REMAIN GATED. Lift with: {exe} resume");
-            drain_check_and_page();
             return 1;
         }
         if waited.is_multiple_of(60) && waited > 0 {
@@ -923,26 +921,6 @@ fn owner_alive(d: &spira_world::drain::Drain) -> Option<bool> {
     d.owner_unit
         .as_deref()
         .map(|u| sysctl::run(&["is-active", u]) == "active")
-}
-
-fn page_concierge(subject: &str, body: &str) -> bool {
-    spira_world::mail_out::send_configured(&spira_world::mail_out::Letter {
-        mailbox: "concierge",
-        subject,
-        kind: "alert",
-        body,
-    })
-}
-
-fn drain_check_and_page() -> spira_world::drain::Outcome {
-    let stragglers = live_beads();
-    spira_world::drain::check(
-        &drain_stamp_or_die(),
-        now_epoch(),
-        owner_alive,
-        &stragglers,
-        page_concierge,
-    )
 }
 
 const DRAINING_SINCE: &str = "spira_world_draining_since";
@@ -969,30 +947,19 @@ fn push_draining(value: f64) {
 }
 
 fn cmd_drain_check() -> i32 {
-    use spira_world::drain::Outcome;
-    if let Ok(text) = std::fs::read_to_string(drain_stamp_or_die()) {
-        push_draining_since(spira_world::drain::Drain::parse(&text).since_epoch);
+    match std::fs::read_to_string(drain_stamp_or_die()) {
+        Ok(text) => push_draining_since(spira_world::drain::Drain::parse(&text).since_epoch),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            eprintln!("spira: drain-check could not read the drain stamp: {e}");
+            return 1;
+        }
     }
-    match drain_check_and_page() {
-        Outcome::PageFailed => {
-            eprintln!("spira: drain-check could not page the concierge — will retry");
-            1
-        }
-        Outcome::PagedCap => {
-            println!("spira: drain past its cap — paged; the drain stays in force");
-            0
-        }
-        Outcome::PagedOrphan => {
-            println!("spira: drain owner is gone — reported as orphaned; the drain stays in force");
-            0
-        }
-        Outcome::Quiet | Outcome::NotDraining => 0,
-    }
+    0
 }
 
 fn cmd_resume() -> i32 {
     let _ = std::fs::remove_file(spira_world::reboot_marker().unwrap_or_else(|e| die(&e)));
-    let _ = std::fs::remove_file(spira_world::drain::paged_marker(&drain_stamp_or_die()));
     let was_draining = drain_stamp_or_die().is_file();
     if was_draining {
         let _ = std::fs::remove_file(drain_stamp_or_die());
