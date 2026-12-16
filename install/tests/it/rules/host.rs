@@ -25,6 +25,7 @@ pub(crate) const CASE: RuleCase = RuleCase {
         vec![
             testkit::manifest_dir().join("../watchtower/src"),
             testkit::manifest_dir().join("../spira-config/src"),
+            testkit::manifest_dir().join("../proc-starts/src"),
         ]
     },
     drill: Some(host),
@@ -52,9 +53,16 @@ fn host(d: &Drill) {
         });
         set
     };
-    fs("root", 9.0, 3).fires(ROOT, &[("role", "root")], "sop-disk-full-container-image-accumulation");
+    fs("root", 9.0, 3).fires(
+        ROOT,
+        &[("role", "root")],
+        "sop-disk-full-container-image-accumulation",
+    );
     fs("root", 11.0, 3).quiet(ROOT, "a root 89% used");
-    fs("root", 9.0, 2).quiet(ROOT, "a root over 90% used for one evaluation short of ten minutes");
+    fs("root", 9.0, 2).quiet(
+        ROOT,
+        "a root over 90% used for one evaluation short of ten minutes",
+    );
     fs("scratch", 1.0, 3).quiet(ROOT, "a scratch disk filling is not the root");
 
     let io = |value: f64, evaluations| {
@@ -68,6 +76,29 @@ fn host(d: &Drill) {
     io(9.9, 2).quiet(IO, "an avg60 just under 10");
     io(20.0, 1).quiet(IO, "an avg60 over 10 for one evaluation");
     d.set().quiet(IO, "no io reading");
+
+    // Pressure at 20 throughout; `running` is each evaluation's work sample for one kind, if any.
+    let working = |kind: &str, running: [Option<f64>; 3]| {
+        let set = d.set();
+        held(3, &|back| {
+            set.sample(back, "spira_host_io_full_avg60", 20.0, &[]);
+            if let Some(n) = running[(2 - back / EVERY) as usize] {
+                set.sample(back, "spira_work_running", n, &[("kind", kind)]);
+            }
+        });
+        set
+    };
+    for kind in ["build", "test", "gate", "round"] {
+        working(kind, [Some(1.0); 3]).quiet(IO, "pressure beside running work");
+    }
+    let io_fires = |running: [Option<f64>; 3]| {
+        working("build", running).fires(IO, &[], "sop-pressure-psi-io-recurring");
+    };
+    io_fires([None, None, None]);
+    io_fires([None, Some(0.0), Some(0.0)]);
+    io_fires([Some(1.0), Some(0.0), Some(0.0)]);
+    // A reporter that dies stops counting as running once its last sample leaves the lookback.
+    io_fires([Some(1.0), None, None]);
     d.set().quiet(ROOT, "no root reading");
     d.set().quiet(POOL, "no pool or base reading");
 
@@ -102,10 +133,17 @@ fn host(d: &Drill) {
     let set = d.set();
     held(3, &|back| {
         set.sample(back, "spira_host_fs_free_bytes", 9.0, &[("role", "ssd-b")]);
-        set.sample(back, "spira_host_fs_size_bytes", 100.0, &[("role", "ssd-b")]);
+        set.sample(
+            back,
+            "spira_host_fs_size_bytes",
+            100.0,
+            &[("role", "ssd-b")],
+        );
     });
     set.fires(POOL, &[("branch", BASE_BRANCH), ("role", "ssd-b")], runbook);
     pool(50.0, 100.0, Some(("ssd-b", 11.0)), 3).quiet(POOL, "a base 89% used");
-    pool(110.0, 100.0, Some(("ssd-b", 9.0)), 3).quiet(POOL, "a base filling while the pool is over its budget");
-    pool(50.0, 100.0, Some(("root", 9.0)), 3).quiet(POOL, "the root filesystem is not a build base");
+    pool(110.0, 100.0, Some(("ssd-b", 9.0)), 3)
+        .quiet(POOL, "a base filling while the pool is over its budget");
+    pool(50.0, 100.0, Some(("root", 9.0)), 3)
+        .quiet(POOL, "the root filesystem is not a build base");
 }

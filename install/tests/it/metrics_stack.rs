@@ -1695,6 +1695,34 @@ fn install_reads(root: &std::path::Path) -> source_reads::Reads {
     source_reads::Reads::scan(root, &[install])
 }
 
+#[test_id(thzi0cw)]
+#[test]
+fn a_dashboard_shows_the_io_pressure_beside_the_running_work_over_one_time_range() {
+    let dir = testkit::manifest_dir().join("../spira/metrics/grafana/dashboards");
+    let shown = std::fs::read_dir(dir).unwrap().any(|entry| {
+        let text = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+        let dash: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let panels = dash["panels"].as_array().cloned().unwrap_or_default();
+        // A panel with its own `timeFrom` or `timeShift` leaves the dashboard's range.
+        let queries = |series: &str| {
+            panels.iter().any(|p| {
+                p["timeFrom"].is_null()
+                    && p["timeShift"].is_null()
+                    && p["targets"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|t| t["expr"].as_str().is_some_and(|e| e.contains(series)))
+            })
+        };
+        queries("spira_host_io_full_avg60") && queries("spira_work_running")
+    });
+    assert!(
+        shown,
+        "no dashboard shows the pressure beside the running work"
+    );
+}
+
 #[test_id(tzo0trt)]
 #[test]
 fn every_series_a_provisioned_alert_rule_reads_is_emitted_by_program_code() {

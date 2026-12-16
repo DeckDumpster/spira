@@ -44,6 +44,11 @@ struct { __uint(type, MAP_LRU_HASH); __uint(max_entries, 4096); __type(key, __u6
 struct { __uint(type, MAP_ARRAY); __uint(max_entries, 2); __type(key, __u32); __type(value, __u64); } dropped SEC(".maps");
 struct { __uint(type, MAP_PERCPU_ARRAY); __uint(max_entries, 4); __type(key, __u32); __type(value, struct cost_val); } cost SEC(".maps");
 
+// The live processes of the command names user space lists in work_comms, keyed by pid.
+struct comm_key { char comm[16]; };
+struct { __uint(type, MAP_HASH); __uint(max_entries, 128); __type(key, struct comm_key); __type(value, __u8); } work_comms SEC(".maps");
+struct { __uint(type, MAP_HASH); __uint(max_entries, 8192); __type(key, __u32); __type(value, __u8); } live SEC(".maps");
+
 static void *(*bpf_map_lookup_elem)(void *map, const void *key) = (void *)1;
 static long (*bpf_map_update_elem)(void *map, const void *key, const void *value, __u64 flags) = (void *)2;
 static long (*bpf_map_delete_elem)(void *map, const void *key) = (void *)3;
@@ -165,5 +170,32 @@ int on_mkdir(__u64 *ctx)
 	bpf_probe_read_kernel_str(v.path, PATH_MAX_BYTES, path);
 	bpf_map_update_elem(&names, &id, &v, 0);
 	charge(PROG_MKDIR, t0);
+	return 0;
+}
+
+// Programs of their own, so a kernel that refuses them still counts starts.
+SEC("tp_btf/sched_process_exec")
+int on_work_exec(__u64 *ctx)
+{
+	struct task_struct *p = (struct task_struct *)ctx[0];
+	__u32 pid = p->pid;
+	struct comm_key k = {};
+	bpf_get_current_comm(k.comm, 16);
+	__u8 one = 1;
+	if (bpf_map_lookup_elem(&work_comms, &k))
+		bpf_map_update_elem(&live, &pid, &one, 0);
+	else
+		bpf_map_delete_elem(&live, &pid);
+	return 0;
+}
+
+SEC("tp_btf/sched_process_exit")
+int on_work_exit(__u64 *ctx)
+{
+	struct task_struct *p = (struct task_struct *)ctx[0];
+	if (p->pid == p->tgid) {
+		__u32 pid = p->pid;
+		bpf_map_delete_elem(&live, &pid);
+	}
 	return 0;
 }

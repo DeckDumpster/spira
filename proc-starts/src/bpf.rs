@@ -14,6 +14,7 @@ use spira_otel::metrics::Series;
 
 use crate::run::Host;
 use crate::totals::{cpu_seconds, host_forks, Drain, StartCount};
+use crate::work::Procs;
 
 #[repr(C, align(8))]
 struct Aligned<T: ?Sized>(T);
@@ -28,12 +29,19 @@ const PROGRAMS: [(&str, &str); 4] = [
     ("on_mkdir", "cgroup_mkdir"),
 ];
 
+const WORK_PROGRAMS: [(&str, &str); 2] = [
+    ("on_work_exec", "sched_process_exec"),
+    ("on_work_exit", "sched_process_exit"),
+];
+
 const START_KEY: usize = 40;
 const COMM: usize = 16;
 const PATH: usize = 256;
 const CACHE_MAX: usize = 20_000;
 
 const BPF_MAP_LOOKUP_ELEM: libc::c_int = 1;
+const BPF_MAP_UPDATE_ELEM: libc::c_int = 2;
+const BPF_MAP_DELETE_ELEM: libc::c_int = 3;
 const BPF_MAP_GET_NEXT_KEY: libc::c_int = 4;
 const BPF_MAP_LOOKUP_AND_DELETE_ELEM: libc::c_int = 21;
 
@@ -54,13 +62,17 @@ fn elem(cmd: libc::c_int, fd: RawFd, key: *const u8, value: *mut u8) -> io::Resu
         value: value as u64,
         flags: 0,
     };
+    syscall(cmd, &mut a)
+}
+
+fn syscall(cmd: libc::c_int, a: &mut ElemAttr) -> io::Result<()> {
     // SAFETY: `a` is the leading part of union bpf_attr the kernel reads for element commands;
     // key and value point at buffers sized to the map's key and value.
     let r = unsafe {
         libc::syscall(
             libc::SYS_bpf,
             cmd,
-            &mut a as *mut ElemAttr,
+            a as *mut ElemAttr,
             std::mem::size_of::<ElemAttr>(),
         )
     };
@@ -69,6 +81,12 @@ fn elem(cmd: libc::c_int, fd: RawFd, key: *const u8, value: *mut u8) -> io::Resu
     } else {
         Ok(())
     }
+}
+
+/// Sets a one-byte value.
+fn put(fd: RawFd, key: &[u8], value: u8) -> io::Result<()> {
+    let mut v = value;
+    elem(BPF_MAP_UPDATE_ELEM, fd, key.as_ptr(), &mut v)
 }
 
 fn keys(fd: RawFd, key_size: usize) -> Vec<Vec<u8>> {
@@ -127,6 +145,9 @@ fn fd_of(map: &Map) -> RawFd {
 pub struct Kernel {
     _ebpf: Ebpf,
     maps: [Map; 7],
+    live: Map,
+    /// The work programs are attached; without them nothing is marked and nothing is reported.
+    tracking: bool,
     cpus: usize,
     release_root: String,
     clk_tck: f64,
@@ -140,7 +161,7 @@ impl Kernel {
         let mut ebpf =
             Ebpf::load(&ALIGNED.0).map_err(|e| format!("cannot load the bpf object: {e}"))?;
         let btf = Btf::from_sys_fs().map_err(|e| format!("cannot read the kernel's BTF: {e}"))?;
-        for (prog, tracepoint) in PROGRAMS {
+        let btf_attach = |ebpf: &mut Ebpf, prog: &str, tracepoint: &str| -> Result<(), String> {
             let p: &mut BtfTracePoint = ebpf
                 .program_mut(prog)
                 .ok_or(format!("object has no program {prog}"))?
@@ -150,6 +171,10 @@ impl Kernel {
                 .map_err(|e| format!("cannot load {prog} on {tracepoint}: {e}"))?;
             p.attach()
                 .map_err(|e| format!("cannot attach {prog} to {tracepoint}: {e}"))?;
+            Ok(())
+        };
+        for (prog, tracepoint) in PROGRAMS {
+            btf_attach(&mut ebpf, prog, tracepoint)?;
         }
         let mut take = |name: &str| {
             ebpf.take_map(name)
@@ -164,18 +189,45 @@ impl Kernel {
             take("pending")?,
             take("execs")?,
         ];
+        let work_comms = take("work_comms")?;
+        let live = take("live")?;
+        let tracking = WORK_PROGRAMS
+            .iter()
+            .try_for_each(|(prog, tracepoint)| btf_attach(&mut ebpf, prog, tracepoint))
+            .and_then(|()| {
+                crate::work::COMMS.iter().try_for_each(|name| {
+                    let mut key = [0u8; COMM];
+                    let n = name.len().min(COMM - 1);
+                    key[..n].copy_from_slice(&name.as_bytes()[..n]);
+                    put(fd_of(&work_comms), &key, 1)
+                        .map_err(|e| format!("cannot list {name} as work: {e}"))
+                })
+            })
+            .map_err(|e| eprintln!("proc-starts: running work is not reported: {e}"))
+            .is_ok();
         let cpus = aya::util::nr_cpus().map_err(|(what, e)| format!("{what}: {e}"))? as usize;
         // SAFETY: sysconf reads nothing from memory.
         let clk_tck = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as f64;
         Ok(Kernel {
             _ebpf: ebpf,
             maps,
+            live,
+            tracking,
             cpus,
             release_root,
             clk_tck,
             cache: HashMap::new(),
             walked: false,
         })
+    }
+
+    /// Marks the pids the process before this one left marked.
+    pub fn mark(&mut self, pids: &[u32]) {
+        for pid in pids {
+            if let Err(e) = put(fd_of(&self.live), &pid.to_ne_bytes(), 1) {
+                eprintln!("proc-starts: cannot mark pid {pid}: {e}");
+            }
+        }
     }
 
     fn walk(&mut self, dir: &Path, path: &str) {
@@ -199,7 +251,37 @@ impl Kernel {
     }
 }
 
+impl Procs for Kernel {
+    fn marked(&mut self) -> Option<Vec<u32>> {
+        self.tracking.then(|| {
+            keys(fd_of(&self.live), 4)
+                .into_iter()
+                .filter_map(|k| Some(u32::from_ne_bytes(k.try_into().ok()?)))
+                .collect()
+        })
+    }
+
+    fn argv(&mut self, pid: u32) -> Option<Vec<String>> {
+        crate::work::read_argv(pid)
+    }
+
+    fn unmark(&mut self, pid: u32) {
+        let _ = elem(
+            BPF_MAP_DELETE_ELEM,
+            fd_of(&self.live),
+            pid.to_ne_bytes().as_ptr(),
+            std::ptr::null_mut(),
+        );
+    }
+}
+
 impl Host for Kernel {
+    fn hand_over(&mut self, pids: &[u32]) {
+        if let Err(e) = crate::handover::leave(pids) {
+            eprintln!("proc-starts: cannot hand the running work over: {e}");
+        }
+    }
+
     fn sleep(&mut self, d: Duration) {
         std::thread::sleep(d); // waits-on: nothing — the drain period is the method
     }

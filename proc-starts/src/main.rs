@@ -13,6 +13,7 @@
 //! - `spira_proc_thread_starts_total`: forked threads. Starts plus thread starts are the
 //!   `sched_process_fork` hits, which `spira_proc_starts_bpf_runs_total{prog="fork"}` counts.
 //! - `spira_proc_execs_total`: every `sched_process_exec`, including an exec with no fork.
+//! - `spira_work_running`: not a count of starts but the work processes running now ([`work`]).
 //! - `spira_proc_host_forks_total`: `/proc/stat processes`, which also counts `copy_process`
 //!   callers that fire no fork tracepoint.
 
@@ -23,8 +24,12 @@ extern crate spira_test_id;
 mod bpf;
 mod caps;
 mod classify;
+mod handover;
 mod run;
 mod totals;
+mod work;
+#[cfg(test)]
+mod work_tests;
 
 use ports::WallClock;
 use spira_otel::metrics::MetricsSink;
@@ -66,6 +71,10 @@ fn start() -> Result<(), String> {
     let started_on = std::fs::read_link(&release)
         .ok()
         .map(|p| p.display().to_string());
+    kernel.mark(&handover::take().unwrap_or_else(|e| {
+        eprintln!("proc-starts: running work was not handed over: {e}");
+        Vec::new()
+    }));
     run::run(&mut kernel, &WallClock, started_on);
     Ok(())
 }
@@ -124,6 +133,10 @@ mod object_tests {
             "tp_btf/sched_process_exec",
             "tp_btf/sched_process_exit",
             "tp_btf/cgroup_mkdir",
+            "on_work_exec",
+            "on_work_exit",
+            "work_comms",
+            "live",
             "pending",
             "starts",
             "threads",

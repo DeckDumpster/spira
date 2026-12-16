@@ -6,12 +6,13 @@ use std::time::{Duration, SystemTime};
 use ports::Clock;
 use spira_otel::metrics::Series;
 
-use crate::totals::{Drain, Totals};
+use crate::totals::{work_series, Drain, Totals};
+use crate::work::{self, Procs};
 
 pub const INTERVAL: Duration = Duration::from_secs(20);
 
 /// Everything the loop touches outside itself.
-pub trait Host {
+pub trait Host: Procs {
     fn sleep(&mut self, d: Duration);
     /// `readlink` of the release root; `None` when it cannot be read.
     fn release(&mut self) -> Option<String>;
@@ -19,6 +20,8 @@ pub trait Host {
     fn resolve(&mut self, cgroup: u64) -> Option<String>;
     fn self_cpu_seconds(&mut self) -> f64;
     fn push(&mut self, series: &[Series]) -> Result<(), String>;
+    /// Leaves the marked pids for the process that replaces this one, which did not see them exec.
+    fn hand_over(&mut self, pids: &[u32]);
 }
 
 /// Runs until the release link names a different release than `started_on`, after one last push.
@@ -35,7 +38,11 @@ pub fn run(host: &mut dyn Host, clock: &dyn Clock, started_on: Option<String>) {
         }
         let at = SystemTime::UNIX_EPOCH + Duration::from_millis(clock.now_ms());
         let cpu = host.self_cpu_seconds();
-        if let Err(e) = host.push(&totals.series(cpu, at)) {
+        let mut series = totals.series(cpu, at);
+        if let Some(running) = work::running(host) {
+            series.extend(work_series(running, at));
+        }
+        if let Err(e) = host.push(&series) {
             eprintln!("proc-starts: push failed: {e}");
         }
         if let Some(now) = host
@@ -43,6 +50,8 @@ pub fn run(host: &mut dyn Host, clock: &dyn Clock, started_on: Option<String>) {
             .filter(|now| started_on.as_ref() != Some(now))
         {
             eprintln!("proc-starts: release is now {now}; exiting for the supervisor to restart");
+            let marked = host.marked().unwrap_or_default();
+            host.hand_over(&marked);
             return;
         }
     }
@@ -60,11 +69,32 @@ mod tests {
         pushes: Vec<Vec<Series>>,
         push_fails: bool,
         drains: u32,
+        /// The marked pids and the argv each still answers with.
+        work: Option<Vec<(u32, Option<&'static str>)>>,
+        handed: Vec<u32>,
+    }
+
+    impl Procs for Fake {
+        fn marked(&mut self) -> Option<Vec<u32>> {
+            Some(self.work.as_ref()?.iter().map(|w| w.0).collect())
+        }
+        fn argv(&mut self, pid: u32) -> Option<Vec<String>> {
+            let line = self.work.as_ref()?.iter().find(|w| w.0 == pid)?.1?;
+            Some(line.split(' ').map(String::from).collect())
+        }
+        fn unmark(&mut self, pid: u32) {
+            if let Some(w) = self.work.as_mut() {
+                w.retain(|w| w.0 != pid);
+            }
+        }
     }
 
     impl Host for Fake {
         fn sleep(&mut self, d: Duration) {
             self.clock.advance(d.as_millis() as u64);
+        }
+        fn hand_over(&mut self, pids: &[u32]) {
+            self.handed = pids.to_vec();
         }
         fn release(&mut self) -> Option<String> {
             self.releases.remove(0)
@@ -104,6 +134,8 @@ mod tests {
             pushes: vec![],
             push_fails,
             drains: 0,
+            work: None,
+            handed: vec![],
         }
     }
 
@@ -150,5 +182,55 @@ mod tests {
         let clock = f.clock.clone();
         run(&mut f, &clock, Some("r1".into()));
         assert_eq!((total(&f, 0), total(&f, 1)), (2.0, 4.0));
+    }
+
+    fn work(f: &Fake, at: usize) -> Vec<(String, f64)> {
+        f.pushes[at]
+            .iter()
+            .filter(|s| s.name == crate::totals::WORK_RUNNING)
+            .map(|s| (s.labels[0].1.clone(), s.value))
+            .collect()
+    }
+
+    fn said(build: f64, round: f64) -> Vec<(String, f64)> {
+        [
+            ("build", build),
+            ("test", 0.0),
+            ("gate", 0.0),
+            ("round", round),
+        ]
+        .map(|(k, v)| (k.to_string(), v))
+        .to_vec()
+    }
+
+    #[test_id(t5ksvzk)]
+    #[test]
+    fn work_killed_unreported_stops_counting_on_the_next_push() {
+        let mut f = fake(&[Some("r1"), Some("r2")], false);
+        f.work = Some(vec![(1, Some("cargo build")), (2, None)]);
+        let clock = f.clock.clone();
+        run(&mut f, &clock, Some("r1".into()));
+        assert_eq!(work(&f, 0), said(1.0, 0.0));
+        assert!(clock.now_ms() <= 300_000);
+        assert_eq!(f.handed, [1]);
+    }
+
+    #[test_id(tci8lsy)]
+    #[test]
+    fn every_push_says_each_kind_even_when_none_is_running() {
+        let mut f = fake(&[Some("r2")], false);
+        f.work = Some(vec![]);
+        let clock = f.clock.clone();
+        run(&mut f, &clock, Some("r1".into()));
+        assert_eq!(work(&f, 0), said(0.0, 0.0));
+    }
+
+    #[test_id(te3dr2i)]
+    #[test]
+    fn untracked_work_is_not_reported_as_none_running() {
+        let mut f = fake(&[Some("r2")], false);
+        let clock = f.clock.clone();
+        run(&mut f, &clock, Some("r1".into()));
+        assert_eq!(work(&f, 0), []);
     }
 }

@@ -5,7 +5,8 @@ in, the program that was started and the program that started it. It exists to a
 how much" for a harness whose cost is dominated by short-lived child processes, without sampling and without
 tracing in user space: the counting is done inside the kernel by a small eBPF program, and a user-space loop
 drains the counts every 20 seconds and pushes them to the metrics store as cumulative series. It is a
-long-running system service. It uses [`spira-otel`](../spira-otel/README.md) to push,
+long-running system service. It also says which of the loop's work is running now, which the io pressure page
+(`spira-host-io-pressure`) is quiet beside. It uses [`spira-otel`](../spira-otel/README.md) to push,
 [`spira-config`](../spira-config/README.md) for the sink and release root, [`ports`](../ports/README.md) for
 its clock, and the [`runtime`](../runtime/README.md) crate's unit-name parser to classify units.
 
@@ -34,11 +35,15 @@ release root.
 | `spira_proc_starts_dropped_total` | `reason` = `pending_full` or `counts_full` | Events the kernel program could not record because a map was full. |
 | `spira_proc_starts_bpf_ns_total`, `spira_proc_starts_bpf_runs_total` | `prog` = `fork`, `exec`, `exit`, `mkdir` | Time spent in, and runs of, each kernel program. |
 | `spira_proc_starts_self_cpu_seconds` | none | The service's own user plus system CPU. |
+| `spira_work_running` | `kind` = `build`, `test`, `gate` or `round` | A gauge: processes doing that work now. All four are pushed, zeros included; none is pushed while work is not tracked. |
+
+**Run file.** `<run>/proc-starts.live` holds the marked pids between a release change and the next start, which
+reads and removes it.
 
 ## State it owns
 
 - The eBPF maps it creates in the kernel while it runs: `pending`, `starts`, `threads`, `execs`, `names`,
-  `dropped`, `cost`. They vanish with the process.
+  `dropped`, `cost`, `work_comms`, `live`. They vanish with the process.
 - The committed build artefacts `bpf/proc_starts.bpf.o` and `bpf/proc_starts.bpf.manifest`, generated from
   `bpf/proc_starts.bpf.c` by `bpf/regen.sh`. The manifest records the SHA-256 of source and object, the clang
   version and the flags.
@@ -70,6 +75,13 @@ run count to a per-CPU `cost` slot. When `pending` or a count map is full, the e
 totals, not deleted), and reads `processes` from `/proc/stat`. `Totals::fold` adds the drained counts to
 in-process totals; because totals live in user space, a failed push loses nothing and the next push carries
 the sum.
+
+**Running work.** A second pair of programs on the exec and exit tracepoints keeps in `live` the pids whose
+exec'd command name is listed in `work_comms` (`work::COMMS`). At each drain the service reads the argv of each
+such pid and `work::kind` decides whether it is a compile or image build, a test run, a gate judging a branch,
+or a round; a pid that has ended is dropped. An open session, an idle gate worker and a status query are none of
+these. If the kernel refuses either program the starts are still counted and no work series is pushed, so the
+page fires as it would with no reporter.
 
 **Naming the unit.** A count is keyed by cgroup id. `resolve` maps an id to a path from a cache built by
 walking the cgroup filesystem (a cgroup directory's inode number is its id), re-walking at most once per drain
@@ -116,5 +128,6 @@ Unit tests only; none loads a program into a kernel. `run.rs` drives the loop wi
 and a failed push keeps totals. `caps.rs` tests the capability checks on sample status text. `classify.rs`
 tests each row of the table above. `totals.rs` tests folding, the unresolved class, and the exact series names
 and labels. Two tests guard the committed object: its hash and its source's hash must match the manifest, and
-it must contain the four tracepoint section names and seven map names. The kernel programs themselves, the map
+it must contain the tracepoint section names, the program names of the work pair and the map names. `work.rs`
+classifies sample command lines, and `tests/it/` counts real processes by their `/proc` argv. The kernel programs themselves, the map
 drain in `bpf.rs` and the capability drop are not covered by automated tests.

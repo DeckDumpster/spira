@@ -37,6 +37,7 @@ groups:
         annotations:
           summary: 'The root filesystem is {{ humanizePercentage $values.A.Value }} used'
           runbook: sop-disk-full-container-image-accumulation
+      # proc-starts says what is running; no series at all reads as nothing running, so it pages.
       - uid: spira-host-io-pressure
         title: The host has been under io pressure
         condition: C
@@ -50,7 +51,7 @@ groups:
             model:
               refId: A
               instant: true
-              expr: max(last_over_time(spira_host_io_full_avg60[5m])) >= 10
+              expr: max(last_over_time(spira_host_io_full_avg60[5m])) >= 10 unless on() (max(last_over_time(spira_work_running[5m])) > 0)
           - refId: C
             datasourceUid: __expr__
             model:

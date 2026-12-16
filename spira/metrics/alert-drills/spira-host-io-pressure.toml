@@ -1,3 +1,4 @@
 samples = [
     { series = 'spira_host_io_full_avg60', value = 20, age = 40 },
+    { series = 'spira_work_running{kind="build"}', value = 0, age = 40 },
 ]
