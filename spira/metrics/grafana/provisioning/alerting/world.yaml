@@ -1,5 +1,6 @@
-# The series holds the time the world entered DRAINING, 0 once resumed; the drain-check sweep
-# repeats it while the drain stamp stands, so its lookback outlives only a few missed sweeps.
+# The series holds the time the world entered DRAINING, 0 once resumed. Nothing repeats it at a
+# cadence, so the lookback is the store's whole retention. A series labelled by the command that
+# pushed it is not read: its resume landed on another series.
 apiVersion: 1
 groups:
   - orgId: 1
@@ -15,12 +16,12 @@ groups:
         for: 0s
         data:
           - refId: A
-            relativeTimeRange: { from: 600, to: 0 }
+            relativeTimeRange: { from: 2592000, to: 0 }
             datasourceUid: spira-vm
             model:
               refId: A
               instant: true
-              expr: time() - (max(last_over_time(spira_world_draining_since[10m])) > 0)
+              expr: time() - (max(last_over_time(spira_world_draining_since{operation=""}[30d])) > 0)
           - refId: C
             datasourceUid: __expr__
             model:

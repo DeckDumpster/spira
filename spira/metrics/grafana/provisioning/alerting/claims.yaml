@@ -44,12 +44,12 @@ groups:
         for: 30m
         data:
           - refId: A
-            relativeTimeRange: { from: 600, to: 0 }
+            relativeTimeRange: { from: 172800, to: 0 }
             datasourceUid: spira-vm
             model:
               refId: A
               instant: true
-              expr: max by (rune) (spira_rune_idle_ready)
+              expr: max by (rune) (last_over_time(spira_rune_idle_ready[48h]))
           - refId: C
             datasourceUid: __expr__
             model:

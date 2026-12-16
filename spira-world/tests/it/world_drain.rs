@@ -406,12 +406,17 @@ fn bare_world_still_runs_status() {
 const DRAINING_SINCE: &str = "spira_world_draining_since";
 
 impl Rig {
-    /// The value of each `spira_world_draining_since` sample pushed so far.
+    /// The value of each `spira_world_draining_since` sample pushed so far. Each must be on the
+    /// one unlabelled series, or a resume's 0 never supersedes the drain's start.
     fn draining_since(&self) -> Vec<f64> {
         self.sink.expect(&["spira_component_invocations"], FAILSAFE);
         spira_otel::fixture::points_in(&self.sink.raw())
             .into_iter()
             .filter(|p| p.name == DRAINING_SINCE)
+            .inspect(|p| {
+                assert_eq!(p.service, "spira-world");
+                assert_eq!(p.labels, []);
+            })
             .map(|p| p.value)
             .collect()
     }
@@ -461,4 +466,15 @@ fn resume_pushes_zero_and_drain_check_without_a_stamp_pushes_nothing() {
     let ran = rig.world(&["drain-check"]);
     assert_eq!(ran.code, 0, "{}{}", ran.stdout, ran.stderr);
     assert_eq!(rig.draining_since(), Vec::<f64>::new());
+}
+
+#[test_id(t7yq8kw)]
+#[test]
+fn a_resume_that_lifts_the_drain_pushes_zero_even_when_the_scheduler_resume_fails() {
+    let rig = Rig::new("drain-since-unjournaled");
+    std::fs::write(rig.run_dir().join("world.draining"), "seed").unwrap();
+    let ran = rig.world(&["resume"]);
+    assert_eq!(ran.code, 1, "{}{}", ran.stdout, ran.stderr);
+    assert!(!rig.run_dir().join("world.draining").exists());
+    assert_eq!(rig.draining_since(), vec![0.0]);
 }

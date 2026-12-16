@@ -18,7 +18,7 @@ groups:
             model:
               refId: A
               instant: true
-              expr: time() - spira_round_undriven_since
+              expr: max by (repo) (time() - spira_round_undriven_since)
           - refId: C
             datasourceUid: __expr__
             model:

@@ -49,11 +49,23 @@ fn claims(d: &Drill) {
     }
 
     let labels = [("rune", "builder")];
-    level(7, "spira_rune_idle_ready", 2.0, &labels).fires(
-        IDLE,
-        &labels,
-        "sop-idle-while-ready-unclaimable-count",
-    );
-    level(6, "spira_rune_idle_ready", 2.0, &labels).quiet(IDLE, "one evaluation short of the for");
-    level(7, "spira_rune_idle_ready", 0.0, &labels).quiet(IDLE, "not idle");
+    // One sample a sweep: `(seconds before the evaluation, the count it pushed)`. Sweeps are at
+    // least thirty minutes apart.
+    let swept = |sweeps: &[(u64, f64)]| {
+        let set = d.set();
+        for (ago, ready) in sweeps {
+            set.sample(*ago, "spira_rune_idle_ready", *ready, &labels);
+        }
+        set
+    };
+    let runbook = "sop-idle-while-ready-unclaimable-count";
+    for sweeps in [
+        &[(3 * 3600 + 300, 2.0), (300, 2.0)][..],
+        &[(3 * 3600 - 300, 2.0)],
+        &[(26 * 3600, 2.0)],
+    ] {
+        swept(sweeps).fires(IDLE, &labels, runbook);
+    }
+    swept(&[(65 * 60, 2.0), (35 * 60, 2.0), (300, 0.0)]).quiet(IDLE, "not idle any more");
+    swept(&[(25 * 60, 2.0)]).quiet(IDLE, "not yet thirty minutes");
 }
