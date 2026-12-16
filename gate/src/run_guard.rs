@@ -2,29 +2,26 @@
 //! however it ends.
 //!
 //! `watch` waits on the run's pidfd. `client` is the run's container client: a `run` holds a
-//! shared lock that the watch takes exclusively before it lists, so a start already asked for is
-//! waited for and a later one is refused. Both move to a systemd scope of their own where there
-//! is a user manager, so ending the run's unit does not end them.
+//! shared lock, so the watch removes what there is at once, waits for a start already asked for
+//! and removes again; a later one is refused. Both move to a systemd scope of their own where
+//! there is a user manager, so ending the run's unit does not end them.
 
 use crate::alert_drill::Client;
-use spira_config::bounded::bounded_for;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "usage: gate run-guard exe
-       gate run-guard watch <dir> <pid> <log> <load-name> <drill-name> <remove-words> -- <client>
-       gate run-guard client <dir> <client-words> <client> <args>...";
+       gate run-guard watch <dir> <pid> <log> <load-name> <drill-name> <remove-words> <start-secs> -- <client>
+       gate run-guard client <dir> <start-secs> <client-words> <client> <args>...";
 /// Longer than any run: past it the run is taken to be stuck and is left alone, said in the log.
 const RUN_SECS: u64 = 6 * 3600;
-const START_SECS: u64 = 120;
-/// Outlasts a start at its own limit.
-const STARTS_DONE_SECS: u64 = START_SECS + 30;
+/// How much longer than a start's own limit the watch waits for it.
+const START_SPARE_SECS: u64 = 30;
 const CALL_SECS: u64 = 30;
 const REMOVE_ATTEMPTS: u32 = 3;
 /// What `docker run` itself exits with when it starts nothing.
@@ -40,20 +37,41 @@ fn scoped(dir: &Path) -> PathBuf {
     dir.join("scoped")
 }
 
+/// Where the user manager listens, for a caller whose environment does not say: a gate step's
+/// does not.
+fn user_runtime_dir() -> Option<String> {
+    if std::env::var_os("XDG_RUNTIME_DIR").is_some() {
+        return None;
+    }
+    // SAFETY: getuid takes nothing and cannot fail.
+    let uid = unsafe { libc::getuid() };
+    let dir = format!("{}/user/{uid}", system_paths::RUN);
+    Path::new(&dir).join("bus").exists().then_some(dir)
+}
+
+/// `args` in a scope of its own, under the environment this process has.
 fn in_own_scope(args: &[&str]) -> std::process::Command {
     // batch-job: exec-replaced or probed under systemd's own reply timeout
     let mut c = std::process::Command::new("systemd-run");
-    c.args(["--user", "--scope", "--quiet", "--collect", "--"])
-        .args(args);
+    c.args(["--user", "--scope", "--quiet", "--collect", "--"]);
+    if let Some(dir) = user_runtime_dir() {
+        c.env("XDG_RUNTIME_DIR", dir)
+            .args(["env", "-u", "XDG_RUNTIME_DIR"]);
+    }
+    c.args(args);
     c
 }
 
-fn has_user_manager() -> bool {
-    in_own_scope(&["true"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+/// Err is why nothing here can leave the run's unit.
+fn user_manager() -> Result<(), String> {
+    let out = in_own_scope(&["true"])
+        .output()
+        .map_err(|e| format!("systemd-run: {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&out.stderr);
+    Err(said.trim().lines().last().unwrap_or("").to_string())
 }
 
 /// Out of the run's process group, so that a kill of the group is not a kill of this.
@@ -197,7 +215,7 @@ fn watch(argv: &[String]) -> Result<(), String> {
         Some((last, rest)) if last == "--scoped" => (rest, true),
         _ => (words, false),
     };
-    let [dir, pid, log, load, drill, remove] = words else {
+    let [dir, pid, log, load, drill, remove, start_secs] = words else {
         return Err(USAGE.into());
     };
     if client.is_empty() {
@@ -205,7 +223,17 @@ fn watch(argv: &[String]) -> Result<(), String> {
     }
     let dir = Path::new(dir);
     leave_the_group();
-    if !already && has_user_manager() {
+    let start_secs: u64 = start_secs
+        .parse()
+        .map_err(|e| format!("start-secs {start_secs}: {e}"))?;
+    let manager = match already {
+        true => Ok(()),
+        false => user_manager(),
+    };
+    if let Err(why) = &manager {
+        eprintln!("run-guard: no systemd user manager ({why}); ending this run's unit would end the guard with it");
+    }
+    if !already && manager.is_ok() {
         std::fs::write(scoped(dir), "").map_err(|e| e.to_string())?;
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let exe = exe.to_str().ok_or("the gate binary's path is not UTF-8")?;
@@ -249,46 +277,66 @@ fn watch(argv: &[String]) -> Result<(), String> {
             ));
         }
     }
-    if let Err(why) = lock(&held, libc::LOCK_EX, Duration::from_secs(STARTS_DONE_SECS)) {
-        let _ = writeln!(log, "run-guard: a start of run {pid} is still going: {why}");
-    }
-    // Gone before anything is listed: a start that gets the lock later finds no run.
+    // Gone before anything is listed: a start asked for from here on finds no run.
     let _ = std::fs::remove_file(starts(dir));
-    Run {
+    let run = Run {
         client: Client { argv: client },
         remove: remove.split_whitespace().collect(),
         load,
         drill,
+    };
+    run.remove_all(&mut log);
+    let within = Duration::from_secs(start_secs + START_SPARE_SECS);
+    if let Err(why) = lock(&held, libc::LOCK_EX, within) {
+        let _ = writeln!(log, "run-guard: a start of run {pid} is still going: {why}");
     }
-    .remove_all(&mut log);
+    run.remove_all(&mut log);
     Ok(())
 }
 
-/// The client's `run`, holding the run's start lock; refused once the run is over.
-fn start(dir: &Path, command: &[String]) -> Result<i32, String> {
+/// The client's `run`, holding the run's start lock; refused once the run is over. The client
+/// stays in this process's group and dies with it, so a caller's deadline reaches it.
+fn start(dir: &Path, secs: u64, command: &[String]) -> Result<i32, String> {
     leave_the_group();
-    let refused = || Ok(REFUSED);
-    let Ok(held) = File::open(starts(dir)) else {
+    let refused = || {
         eprintln!("run-guard: the run is over; starting no container");
+        Ok(REFUSED)
+    };
+    let Ok(held) = File::open(starts(dir)) else {
         return refused();
     };
-    lock(&held, libc::LOCK_SH, Duration::from_secs(STARTS_DONE_SECS))?;
+    let within = Duration::from_secs(secs);
+    lock(&held, libc::LOCK_SH, within)?;
     if !starts(dir).exists() {
-        eprintln!("run-guard: the run is over; starting no container");
         return refused();
     }
-    let status = bounded_for(&command[0], &START_SECS.to_string())
-        .args(&command[1..])
-        .status()
-        .map_err(|e| format!("{}: {e}", command[0]))?;
+    // batch-job: waited for on its pidfd below, under the caller's start limit
+    let mut c = std::process::Command::new(&command[0]);
+    c.args(&command[1..]);
+    // SAFETY: prctl is async-signal-safe and touches no memory of the parent.
+    unsafe {
+        c.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+            Ok(())
+        })
+    };
+    let mut child = c.spawn().map_err(|e| format!("{}: {e}", command[0]))?;
+    if let Some(running) = process(child.id())? {
+        if !ended(&running, within)? {
+            eprintln!("run-guard: the start was still going after {secs}s; ending it");
+            let _ = child.kill();
+        }
+    }
+    let status = child.wait().map_err(|e| format!("{}: {e}", command[0]))?;
     Ok(status.code().unwrap_or(1))
 }
 
 fn client(argv: &[String]) -> Result<i32, String> {
-    let [dir, words, rest @ ..] = argv else {
+    let [dir, secs, words, rest @ ..] = argv else {
         return Err(USAGE.into());
     };
     let words: usize = words.parse().map_err(|e| format!("{words}: {e}"))?;
+    let limit: u64 = secs.parse().map_err(|e| format!("{secs}: {e}"))?;
     if words == 0 || rest.len() <= words {
         return Err(USAGE.into());
     }
@@ -304,12 +352,12 @@ fn client(argv: &[String]) -> Result<i32, String> {
         return exec(c);
     }
     if !scoped(dir).exists() {
-        return start(dir, rest);
+        return start(dir, limit, rest);
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let exe = exe.to_str().ok_or("the gate binary's path is not UTF-8")?;
     let dir = dir.to_str().ok_or("the guard directory is not UTF-8")?;
-    let mut again = vec![exe, "run-guard", "start", dir];
+    let mut again = vec![exe, "run-guard", "start", dir, secs];
     again.extend(rest.iter().map(String::as_str));
     exec(in_own_scope(&again))
 }
@@ -324,9 +372,10 @@ pub fn main(argv: &[String]) -> i32 {
             .map_err(|e| e.to_string()),
         Some((verb, rest)) if verb == "watch" => watch(rest).map(|()| 0),
         Some((verb, rest)) if verb == "client" => client(rest),
-        Some((verb, [dir, command @ ..])) if verb == "start" && !command.is_empty() => {
-            start(Path::new(dir), command)
-        }
+        Some((verb, [dir, secs, command @ ..])) if verb == "start" && !command.is_empty() => secs
+            .parse()
+            .map_err(|e| format!("{secs}: {e}"))
+            .and_then(|secs| start(Path::new(dir), secs, command)),
         _ => Err(USAGE.into()),
     };
     done.unwrap_or_else(|e| {

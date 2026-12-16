@@ -122,13 +122,13 @@ guard_log="$SPIRA_RUN/run-guard.log"
 mkdir -p "$SPIRA_RUN" 2>/dev/null && { : >>"$guard_log"; } 2>/dev/null || guard_log="${TMPDIR:-/tmp}/spira-run-guard.log"
 guard_exe="$("${DRILL_GATE[@]}" run-guard exe </dev/null)" && mkdir "$scratch/guard" \
     || { echo "grafana-load: could not run: the gate binary cannot guard this run's containers" >&2; exit 75; }
-exec {ready_fd}< <(exec "$guard_exe" run-guard watch "$scratch/guard" "$$" "$guard_log" "$name" "$drill_name" "${CTR_RM[*]}" -- "${CTR[@]}" </dev/null)
+exec {ready_fd}< <(exec "$guard_exe" run-guard watch "$scratch/guard" "$$" "$guard_log" "$name" "$drill_name" "${CTR_RM[*]}" "$LIMIT" -- "${CTR[@]}" </dev/null)
 guard=$!
 read -r -t 60 -u "$ready_fd" ready && [ "$ready" = ready ] \
     || { echo "grafana-load: could not run: the guard of this run's containers did not start" >&2; exit 75; }
 exec {ready_fd}<&-
 # the client every container start goes through
-CTR_START=("$guard_exe" run-guard client "$scratch/guard" "${#CTR[@]}" "${CTR[@]}")
+CTR_START=("$guard_exe" run-guard client "$scratch/guard" "$LIMIT" "${#CTR[@]}" "${CTR[@]}")
 
 drill_rules() {   # exits with the drill's verdict
     local force=() rc

@@ -193,6 +193,7 @@ run)
             shift
         done
     fi
+    if [ -p "${STUB_RUN_HELD:-}" ]; then echo "$name" > "$STUB_RUN_HELD"; read -r _ < "$STUB_RUN_HELD.release"; fi
     echo running > "$state/$name"
     case "$network" in container:*) mkdir -p "$state/../netns"; echo "${network#container:}" > "$state/../netns/$name" ;; esac
     case "$network" in container:*) drill-grafana "${network#container:}" ;; esac
@@ -225,7 +226,7 @@ rm) for last; do :; done; [ -f "$state/$last" ] || exit 1
         done
     fi
     unlink "$state/$last"; echo "$last" ;;
-ps) f=""; for a; do case "$a" in name=*) f="${a#name=}" ;; esac; done; for n in "$state"/*; do [ -e "$n" ] || continue; basename "$n" | grep -E -- "$f" || true; done ;;
+ps) f=""; for a; do case "$a" in name=*) f="${a#name=}" ;; esac; done; [ ! -p "${STUB_LISTED:-}" ] || echo "$f" > "$STUB_LISTED"; for n in "$state"/*; do [ -e "$n" ] || continue; basename "$n" | grep -E -- "$f" || true; done ;;
 image) [ -z "${STUB_IMAGE_ABSENT:-}" ] || case "$*" in *"$STUB_IMAGE_ABSENT"*) exit 1 ;; esac
     case "$*" in *Entrypoint*) for last; do :; done; echo "entrypoint-of-$last" ;; esac ;;
 exec) [ -z "${STUB_HEALTH_DOWN:-}" ] || exit 1; drill-exec "$@" ;;
@@ -2562,5 +2563,217 @@ fn the_gates_own_drop_removes_what_a_refused_removal_left_when_nothing_follows_i
         assert_eq!(o.status.code(), Some(1), "{out}");
         assert!(out.contains("did not fire within 3s"), "{out}");
         assert_no_drill_or_load_container(&rig);
+    }
+}
+
+fn fifo(path: &Path) {
+    let c = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+}
+
+/// Every line written to the FIFO at `path`, by however many writers in turn.
+fn lines_of(path: PathBuf) -> std::sync::mpsc::Receiver<String> {
+    fifo(&path);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        while let Ok(said) = std::fs::read_to_string(&path) {
+            if said.lines().any(|l| tx.send(l.to_string()).is_err()) {
+                break;
+            }
+        }
+    });
+    rx
+}
+
+fn next(rx: &std::sync::mpsc::Receiver<String>) -> String {
+    rx.recv_timeout(std::time::Duration::from_secs(30)) // clock-safe: caps the wait for the client's line
+        .expect("the scripted client said nothing")
+}
+
+/// A guard over the run whose process is `pid`, on the rig's scripted backend.
+struct Guard<'a> {
+    rig: &'a Rig,
+    dir: PathBuf,
+}
+
+const GUARDED_LOAD: &str = "spira-grafana-load-7";
+const GUARDED_STORE: &str = "spira-alert-drill-7-v0";
+
+impl<'a> Guard<'a> {
+    fn new(rig: &'a Rig) -> Self {
+        let dir = rig.dir.join("guard");
+        std::fs::create_dir_all(&dir).unwrap();
+        testkit::write_exe(
+            rig.dir.join("bin/run-guard"),
+            "#!/bin/bash\nexec \"$STUB_REAL_GATE\" run-guard \"$@\"\n",
+        );
+        Guard { rig, dir }
+    }
+
+    fn client(&self) -> Vec<String> {
+        match self.rig.backend {
+            Backend::Docker => vec!["docker".into(), "-H".into(), self.rig.endpoint.clone()],
+            Backend::Podman => vec!["podman".into()],
+        }
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let exe = self.rig.dir.join("bin/run-guard").display().to_string();
+        let mut c = self.rig.command(&exe, args);
+        c.env_remove("DOCKER_HOST");
+        c
+    }
+
+    fn watch(&self, pid: u32) -> Command {
+        let (dir, pid) = (self.dir.display().to_string(), pid.to_string());
+        let log = self.rig.dir.join("guard.log").display().to_string();
+        let mut args = vec![
+            "watch",
+            &dir,
+            &pid,
+            &log,
+            GUARDED_LOAD,
+            "spira-alert-drill-7",
+            "rm -f -v",
+            "30",
+            "--",
+        ];
+        let client = self.client();
+        args.extend(client.iter().map(String::as_str));
+        let mut c = self.command(&args);
+        c.env("STUB_LISTED", self.rig.dir.join("listed"));
+        c
+    }
+
+    /// The guard, watching: its directory is ready for starts.
+    fn watching(&self, pid: u32) -> std::process::Child {
+        let mut watch = self.watch(pid).stdout(Stdio::piped()).spawn().unwrap();
+        let mut ready = String::new();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(watch.stdout.take().unwrap()),
+            &mut ready,
+        )
+        .unwrap();
+        assert_eq!(ready, "ready\n");
+        watch
+    }
+
+    fn start(&self) -> Command {
+        let dir = self.dir.display().to_string();
+        let client = self.client();
+        let words = client.len().to_string();
+        let mut args = vec!["client", &dir, "30", &words];
+        args.extend(client.iter().map(String::as_str));
+        args.extend(["run", "-d", "--name", GUARDED_STORE, "image"]);
+        self.command(&args)
+    }
+}
+
+fn a_run_process() -> std::process::Child {
+    Command::new("sleep").arg("600").spawn().unwrap()
+}
+
+// covers: UC-safety-fences-36
+#[test_id(t0zxi70)]
+#[test]
+fn a_start_in_flight_when_the_run_dies_is_removed_and_a_later_one_is_refused() {
+    for b in BOTH {
+        let rig = Rig::new(b);
+        let guard = Guard::new(&rig);
+        let mut run = a_run_process();
+        let mut watch = guard.watching(run.id());
+        let held = lines_of(rig.dir.join("held"));
+        fifo(&rig.dir.join("held.release"));
+        let listed = lines_of(rig.dir.join("listed"));
+        let mut starting = guard
+            .start()
+            .env("STUB_RUN_HELD", rig.dir.join("held"))
+            .spawn()
+            .unwrap();
+        assert_eq!(next(&held), GUARDED_STORE);
+        run.kill().unwrap();
+        run.wait().unwrap();
+        // The first pass lists the load and the drill and finds nothing yet.
+        next(&listed);
+        next(&listed);
+        // The second waits for the start, so nothing more is listed while it is held.
+        let early = listed.recv_timeout(std::time::Duration::from_secs(2)); // clock-safe: a bounded look for a listing that must not come
+        assert!(
+            early.is_err(),
+            "the watch did not wait for the start: {early:?}"
+        );
+        std::fs::write(rig.dir.join("held.release"), "go\n").unwrap();
+        assert!(starting.wait().unwrap().success());
+        assert!(watch.wait().unwrap().success());
+        assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
+
+        assert_eq!(guard.start().status().unwrap().code(), Some(125));
+        assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
+        rig.assert_endpoint_only();
+    }
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tueu1a9)]
+#[test]
+fn a_callers_kill_of_a_start_takes_the_backend_client_with_it() {
+    let rig = Rig::new(Backend::Podman);
+    let guard = Guard::new(&rig);
+    let mut run = a_run_process();
+    let mut watch = guard.watching(run.id());
+    let held = lines_of(rig.dir.join("held"));
+    fifo(&rig.dir.join("held.release"));
+    let mut starting = guard
+        .start()
+        .env("STUB_RUN_HELD", rig.dir.join("held"))
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    assert_eq!(next(&held), GUARDED_STORE);
+    let mut out = starting.stdout.take().unwrap();
+    let (tx, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = std::io::Read::read_to_end(&mut out, &mut Vec::new());
+        let _ = tx.send(());
+    });
+    starting.kill().unwrap();
+    starting.wait().unwrap();
+    ended
+        .recv_timeout(std::time::Duration::from_secs(30)) // clock-safe: caps the wait for the client's pipe to close
+        .expect("the backend client outlived the start");
+    run.kill().unwrap();
+    run.wait().unwrap();
+    assert!(watch.wait().unwrap().success());
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tu1l6wf)]
+#[test]
+fn a_container_that_cannot_be_removed_is_named_with_the_backends_error() {
+    for b in BOTH {
+        let mut rig = Rig::new(b);
+        rig.set("STUB_RM_REFUSES", "99");
+        write(rig.dir.join("state").join(GUARDED_LOAD), "running\n");
+        let mut run = Command::new("true").spawn().unwrap();
+        let pid = run.id();
+        run.wait().unwrap();
+        let guard = Guard::new(&rig);
+        assert!(guard.watch(pid).output().unwrap().status.success());
+        let log = std::fs::read_to_string(rig.dir.join("guard.log")).unwrap();
+        assert!(
+            log.contains(&format!("could not remove {GUARDED_LOAD}: "))
+                && log.contains("it is changing state"),
+            "{log}"
+        );
+
+        write(rig.dir.join("logs"), PROVISIONED);
+        let (rc, out) = rig.grafana(&["--force"]);
+        assert_eq!(rc, 0, "{out}");
+        assert!(
+            out.lines()
+                .any(|l| l.starts_with("could not remove spira-grafana-load-")
+                    && l.contains("it is changing state")),
+            "{out}"
+        );
     }
 }

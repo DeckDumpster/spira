@@ -1534,7 +1534,7 @@ groups: [{ rules: [{ uid: a }, { uid: b }] }]
     fn a_changed_rule_file_or_drill_selects_its_rules_and_a_changed_drill_run_every_rule() {
         assert_eq!(selected(&format!("{ALERTING}/two.yaml")), ["b"]);
         assert_eq!(selected(&format!("{DRILLS}/a.toml")), ["a"]);
-        for every in ["spira/grafana-load.sh", "gate/src/alert_drill.rs"] {
+        for every in EVERY_RULE {
             assert_eq!(selected(every), ["a", "b"], "{every}");
         }
         for unmoved in [

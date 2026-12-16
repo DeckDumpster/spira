@@ -12,6 +12,8 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use testkit::git;
 
+const KILL: &[&str] = &["kill", "--signal=SIGKILL", "--kill-whom=all"];
+const IMAGE: &str = "docker.io/victoriametrics/victoria-metrics:v1.102.1";
 const UP: Duration = Duration::from_secs(150);
 const GONE: Duration = Duration::from_secs(30);
 const DRILL: &str = "spira/metrics/alert-drills/spira-gate-unit-test-recompiled.toml";
@@ -130,17 +132,17 @@ fn of_run(name: &str, pid: u32) -> bool {
 }
 
 impl Events {
-    fn until_started(&self, names: &[String], said: &dyn Fn() -> String) {
+    fn until(&self, event: &str, names: &[String], said: &dyn Fn() -> String) {
         let mut waiting: BTreeSet<&str> = names.iter().map(String::as_str).collect();
         let until = Instant::now() + UP;
         while !waiting.is_empty() {
             let left = until.saturating_duration_since(Instant::now());
             match self.lines.recv_timeout(left) {
-                Ok((what, name)) if what == "start" => {
+                Ok((what, name)) if what == event => {
                     waiting.remove(name.as_str());
                 }
                 Ok(_) => {}
-                Err(why) => panic!("{waiting:?} never started ({why:?}): {}", said()),
+                Err(why) => panic!("no {event} of {waiting:?} ({why:?}): {}", said()),
             }
         }
     }
@@ -237,6 +239,11 @@ fn rig(host: &Host, load: bool) -> (Rig, &'static str) {
     } else {
         "HEAD~1"
     };
+    let manager = Command::new("systemd-run")
+        .args(["--user", "--scope", "--quiet", "--collect", "true"])
+        .status()
+        .expect("systemd-run");
+    assert!(manager.success(), "no systemd user manager: {manager}");
     for key in ["HOME", "XDG_RUNTIME_DIR"] {
         let v = std::env::var(key).unwrap_or_else(|_| panic!("{key} is not set"));
         rig.set(key, &v);
@@ -353,6 +360,33 @@ fn assert_gone(host: &Host, events: &Events, pid: u32, up: &[String], said: &Sai
     );
 }
 
+/// A start asked for through the killed run's client, as a drill it started would ask.
+fn refuses_a_start(host: &Host, rig: &Rig, pid: u32) {
+    let dir = std::fs::read_dir(rig.dir.join("tmp"))
+        .unwrap()
+        .map(|e| e.unwrap().path().join("guard"))
+        .find(|p| p.is_dir())
+        .expect("the killed run left its scratch");
+    let words = host.argv.len().to_string();
+    let name = format!("spira-alert-drill-{pid}-v9");
+    let gate = testkit::bin_exe("gate");
+    let o = Command::new(gate)
+        .args(["run-guard", "client"])
+        .arg(dir)
+        .args(["30", &words])
+        .args(&host.argv)
+        .args(["run", "-d", "--name", &name, "--pull", "never"])
+        .args(["--network", "none", "--entrypoint", "sleep", IMAGE, "600"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        o.status.code(),
+        Some(125),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+}
+
 /// Starts the run directly, sees its containers up, SIGKILLs `grafana-load.sh` alone and requires
 /// them gone, and nothing further brought up.
 fn killed_alone(load: bool, another_run: bool) {
@@ -368,7 +402,6 @@ fn killed_alone(load: bool, another_run: bool) {
         others: vec![],
     };
     if another_run {
-        let image = "docker.io/victoriametrics/victoria-metrics:v1.102.1";
         let args = [
             "run",
             "-d",
@@ -381,7 +414,7 @@ fn killed_alone(load: bool, another_run: bool) {
             "--rm",
             "--entrypoint",
             "sleep",
-            image,
+            IMAGE,
             "600",
         ];
         cleanup.others.push(other.clone());
@@ -400,7 +433,7 @@ fn killed_alone(load: bool, another_run: bool) {
     (cleanup.pid, cleanup.group) = (pid, true);
     let said = said(&mut child);
     let up = expected(pid, load);
-    events.until_started(&up, &|| said.text());
+    events.until("start", &up, &|| said.text());
     let listed = host.listed(pid);
     for name in &up {
         assert!(listed.contains(name), "{name} is not listed: {listed:?}");
@@ -409,6 +442,7 @@ fn killed_alone(load: bool, another_run: bool) {
     child.wait().unwrap();
     assert_gone(&host, &events, pid, &up, &said);
     said.assert_every_process_ends();
+    refuses_a_start(&host, &rig, pid);
     assert_eq!(host.listed(pid), Vec::<String>::new(), "{}", said.text());
     cleanup.group = false;
     if another_run {
@@ -438,9 +472,16 @@ fn a_killed_run_that_only_drills_leaves_no_container() {
     killed_alone(false, false);
 }
 
-/// Starts the run inside a transient user service, as a session runs, sees its containers up,
-/// ends the unit with `end` and requires them gone.
-fn unit_ended(tag: &str, end: &[&str]) {
+#[derive(Clone, Copy)]
+enum At {
+    AllUp,
+    /// The load's `run` has been asked for and may not have returned.
+    LoadStarting,
+}
+
+/// Starts the run inside a transient user service, as a session runs, with a gate step's lack of
+/// a user bus address, ends the unit with `end` once it is `at` and requires its containers gone.
+fn unit_ended(tag: &str, end: &[&str], at: At) {
     let Some(host) = host() else { return };
     let (rig, base) = rig(&host, true);
     let events = events(&host);
@@ -461,7 +502,10 @@ fn unit_ended(tag: &str, end: &[&str]) {
     }
     // A file, since systemd expands `$` in a unit's arguments.
     let wrapper = rig.dir.join("says-its-pid");
-    testkit::write_exe(&wrapper, "#!/bin/bash\necho \"run-pid $$\"\nexec \"$@\"\n");
+    testkit::write_exe(
+        &wrapper,
+        "#!/bin/bash\nunset XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS\necho \"run-pid $$\"\nexec \"$@\"\n",
+    );
     run.arg("--")
         .arg(&wrapper)
         .arg(inner.get_program())
@@ -483,12 +527,22 @@ fn unit_ended(tag: &str, end: &[&str]) {
         .recv_timeout(Duration::from_secs(30)) // clock-safe: caps the wait for the unit's first line
         .unwrap_or_else(|e| panic!("the unit never said its pid ({e}): {}", said.text()));
     cleanup.pid = pid;
-    let up = expected(pid, true);
-    events.until_started(&up, &|| said.text());
-    let listed = host.listed(pid);
-    for name in &up {
-        assert!(listed.contains(name), "{name} is not listed: {listed:?}");
-    }
+    let up = match at {
+        At::AllUp => {
+            let up = expected(pid, true);
+            events.until("start", &up, &|| said.text());
+            let listed = host.listed(pid);
+            for name in &up {
+                assert!(listed.contains(name), "{name} is not listed: {listed:?}");
+            }
+            up
+        }
+        At::LoadStarting => {
+            let load = vec![format!("spira-grafana-load-{pid}")];
+            events.until("create", &load, &|| said.text());
+            load
+        }
+    };
     let mut args = end.to_vec();
     args.push(&unit);
     let o = systemctl(&args).output().unwrap();
@@ -502,12 +556,19 @@ fn unit_ended(tag: &str, end: &[&str]) {
 #[test_id(tx295tk)]
 #[test]
 fn a_killed_session_unit_leaves_no_container() {
-    unit_ended("kill", &["kill", "--signal=SIGKILL", "--kill-whom=all"]);
+    unit_ended("kill", KILL, At::AllUp);
 }
 
 // covers: UC-safety-fences-36
 #[test_id(thvy407)]
 #[test]
 fn a_stopped_session_unit_leaves_no_container() {
-    unit_ended("stop", &["stop"]);
+    unit_ended("stop", &["stop"], At::AllUp);
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tdz99om)]
+#[test]
+fn a_session_unit_killed_while_a_container_is_starting_leaves_none() {
+    unit_ended("starting", KILL, At::LoadStarting);
 }
