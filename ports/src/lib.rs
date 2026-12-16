@@ -28,7 +28,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
-use std::thread::{JoinHandle, Thread};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// How much of what a [`Drain`] reads it holds on to.
@@ -223,7 +223,7 @@ fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 struct WallReached {
     at_ms: u64,
     alarm: Arc<Mutex<Alarm>>,
-    timer: Option<Thread>,
+    timer: Option<JoinHandle<()>>,
 }
 
 impl Future for WallReached {
@@ -240,14 +240,14 @@ impl Future for WallReached {
         if !state.running {
             state.running = true;
             let alarm = alarm.clone();
-            let timer = std::thread::spawn(move || ring(at_ms, &alarm));
-            self.timer = Some(timer.thread().clone());
+            self.timer = Some(std::thread::spawn(move || ring(at_ms, &alarm)));
         }
         Poll::Pending
     }
 }
 
-/// Parks until the wall clock reads `at_ms`, then wakes the waiter.
+/// Parks until the wall clock reads `at_ms`, then wakes the waiter. The park is monotonic, so a
+/// clock stepped forward (or a suspend) makes this late by the step, as a `RuntimeMaxSec` is.
 fn ring(at_ms: u64, alarm: &Mutex<Alarm>) {
     loop {
         let mut state = held(alarm);
@@ -266,15 +266,22 @@ fn ring(at_ms: u64, alarm: &Mutex<Alarm>) {
     }
 }
 
-impl Drop for WallReached {
-    fn drop(&mut self) {
+impl WallReached {
+    /// Ends the timer thread, handing it back to whoever wants to see it go.
+    fn cancel(&mut self) -> Option<JoinHandle<()>> {
         let mut state = held(&self.alarm);
         state.cancelled = true;
         state.waker = None;
         drop(state);
-        if let Some(timer) = &self.timer {
-            timer.unpark();
-        }
+        let timer = self.timer.take()?;
+        timer.thread().unpark();
+        Some(timer)
+    }
+}
+
+impl Drop for WallReached {
+    fn drop(&mut self) {
+        self.cancel();
     }
 }
 
@@ -1014,6 +1021,37 @@ mod tests {
             .expect("the time came and nothing said so");
         assert!(WallClock.now_ms() >= at);
         assert!(reached.as_mut().poll(&mut cx).is_ready());
+    }
+
+    #[test_id(t6likx7)]
+    #[test]
+    fn a_waiter_dropped_before_its_time_is_forgotten_by_its_virtual_clock() {
+        let clock = VirtualClock::new(0);
+        let woken = Arc::new(Woken::default());
+        let mut reached = clock.reached(500);
+        assert!(poll(&mut reached, &woken).is_pending());
+        drop(reached);
+        assert!(held(&clock.0.waiting).wakers.is_empty());
+        clock.advance_to(500);
+        assert_eq!(woken.0.load(Ordering::SeqCst), 0);
+    }
+
+    #[test_id(t1sqhhi)]
+    #[test]
+    fn cancelling_a_wall_clock_waiter_ends_its_timer_thread_long_before_its_time() {
+        let woken = Arc::new(Woken::default());
+        let waker = std::task::Waker::from(woken.clone());
+        let mut reached = WallReached {
+            at_ms: WallClock.now_ms() + 3_600_000,
+            alarm: Arc::default(),
+            timer: None,
+        };
+        assert!(Pin::new(&mut reached)
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending());
+        let timer = reached.cancel().expect("a pending waiter has a timer");
+        timer.join().unwrap();
+        assert_eq!(woken.0.load(Ordering::SeqCst), 0);
     }
 
     #[test_id(t1ykcwv)]

@@ -380,6 +380,7 @@ async fn say(line: String) {
 #[cfg(test)]
 mod tests {
 
+    use runtime::ports::{AlarmClock as _, Clock as _, WallClock};
     use runtime::programs::Message;
 
     use super::*;
@@ -469,7 +470,13 @@ mod tests {
         let (tx, _rx) = mpsc::channel(1);
         let stopped = handle.stopped.notified();
         let _running = tokio::spawn(Box::new(source).run(tx));
-        stopped.await;
+        // Real time: the program is stopped on a pool thread, which paused time would run past.
+        tokio::select! {
+            () = stopped => {}
+            () = WallClock.reached(WallClock.now_ms() + 30_000) => {
+                panic!("the supervisor never said the program ended")
+            }
+        }
         let asked = handle.clone();
         let reply = tokio::task::spawn_blocking(move || asked.ask(&message(), &Wait::begin(None)))
             .await
