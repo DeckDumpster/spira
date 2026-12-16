@@ -116,7 +116,7 @@ apart, because throttling a queue that has stopped draining delays the repair in
 | Depth at or over `SPIRA_QUEUE_THROTTLE_DEPTH_AT`, and a landing within `SPIRA_QUEUE_THROTTLE_STALL_MINS` | Write the stamp and raise `incident:queue-throttle-engaged`. Builders are held; other runes continue. |
 | Depth at or over the limit, and no landing within that time, or the time unknown | Write no stamp. An unknown drain is read as no drain. |
 | Stamp present and depth under `SPIRA_QUEUE_THROTTLE_RELEASE_AT` | Remove the stamp and raise `incident:queue-throttle-lifted`, which the next quiet pass ends. |
-| `SPIRA_QUEUE_THROTTLE_OVERRIDE` is `off` | Remove the stamp and end all three alarms. |
+| `SPIRA_QUEUE_THROTTLE_OVERRIDE` is `off` | Remove the stamp and end the engaged and lifted alarms. |
 
 The gap between the two depth limits is the hysteresis. A depth that could not be read skips the pass.
 

@@ -631,7 +631,7 @@ mod tests {
 
     #[test_id(tqfdj4l)]
     #[test]
-    fn an_activated_retry_clears_the_marker_and_any_other_end_keeps_it() {
+    fn an_activated_retry_clears_the_marker_and_a_failed_or_unfinished_one_keeps_it() {
         let first = turn(&reading(&seen(faulted(behind("accepted"), ""))), &());
         let (_, input, _) = the_retry(&first);
         let answer = |a: Answer| {
@@ -648,6 +648,9 @@ mod tests {
         assert!(matches!(&deploys(&done)[..], [Act::Clear { head, .. }] if head == HEAD));
         let not = answer(Answer::Not("another activation holds the lock".into()));
         assert!(deploys(&not).is_empty());
+        let failed = answer(Answer::Failed("build broke".into()));
+        assert!(deploys(&failed).is_empty());
+        assert_eq!(failed.next_wake_ms, None);
     }
 
     #[test_id(tjj6gt4)]
