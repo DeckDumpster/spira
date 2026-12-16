@@ -438,7 +438,6 @@ path = "/fixture/userhome/.local/bin:/fixture/userhome/.cargo/bin"
 pilgrim_label = "pilgrimage"
 skuld_label = "draft"
 steward_label = "steward"
-steward_deadline_secs = 1800
 source_check_label = "source-check"
 issue_match_label = "issue-match"
 issue_match_deadline_secs = 3600

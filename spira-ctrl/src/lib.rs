@@ -211,9 +211,7 @@ pub const WATCHTOWER_CONDITIONS: &[&str] = &[
     "release-currency",
     "release-skew",
     "release-store",
-    "rowless-beads",
     "sccache-wedge",
-    "slow-query",
     "throttle-engaged",
     "throttle-lifted",
 ];

@@ -1,4 +1,4 @@
-//! What the sentinel's host checks read: units, cgroup counters, pressure and disk, the checkout
+//! What the sentinel's host checks read: units, cgroup counters, pressure, the checkout
 //! and its unit files, podman, the release store, the deploy markers and the control store's
 //! lifecycle coverage. Each fact is the answer to one message, read for the decider named beside
 //! it; the deciding is the decider's.
@@ -8,7 +8,6 @@ mod build_cpu;
 mod cold_overlap;
 mod content_drift;
 mod deploy_faults;
-mod disk;
 mod drift;
 mod failed_units;
 pub mod landing;
@@ -39,7 +38,6 @@ pub const FACTS: &[&str] = &[
     failed_units::FACT,
     oom::FACT,
     pressure::FACT,
-    disk::FACT,
     cold_overlap::FACT,
     rowless::FACT,
     content_drift::FACT,
@@ -59,7 +57,6 @@ pub fn answer(env: &Env, fact: &str, input: &str) -> Option<Result<String, Strin
         failed_units::FACT => failed_units::read(env, input),
         oom::FACT => oom::read(env),
         pressure::FACT => pressure::read(env, input),
-        disk::FACT => disk::read(env),
         cold_overlap::FACT => cold_overlap::read(env),
         rowless::FACT => rowless::read(env, input),
         content_drift::FACT => content_drift::read(env, input),
@@ -87,7 +84,6 @@ pub fn parses(fact: &str, body: &str) -> Result<(), String> {
         failed_units::FACT => as_::<deciders::failing_units_check::Seen>(body),
         oom::FACT => as_::<deciders::oom_restarts_check::Seen>(body),
         pressure::FACT => as_::<deciders::pressure_check::Seen>(body),
-        disk::FACT => as_::<deciders::disk_room_check::Seen>(body),
         cold_overlap::FACT => as_::<deciders::cold_overlap_check::Seen>(body),
         rowless::FACT => as_::<deciders::rowless_beads_check::Seen>(body),
         content_drift::FACT => as_::<deciders::content_drift_check::Seen>(body),

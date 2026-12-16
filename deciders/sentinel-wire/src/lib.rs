@@ -12,8 +12,6 @@ pub const SOURCE: &str = "source-disk";
 pub const QUEUE_READ: &str = "source-disk.queue.read";
 /// The message that asks which repository holds each certified branch.
 pub const REPO_BRANCHES: &str = "source-disk.repo.branches";
-/// The message that asks for the slow-query log's new lines and the spent retry budgets.
-pub const SLOW_QUERY_READ: &str = "source-disk.slow-query.read";
 /// The message that asks which alarms the intake holds.
 pub const ALARMS_HELD: &str = "source-disk.alarms.held";
 
@@ -325,41 +323,6 @@ pub struct BranchesSeen {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HeldSeen {
-    pub noted: Vec<String>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SlowAsk {
-    /// Where the last pass stopped; none before any pass has.
-    pub offset: Option<u64>,
-    pub after_ms: i64,
-    pub upto_ms: i64,
-    pub endpoint: String,
-}
-
-/// The slow-query log's lines past the offset, whole lines only.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Tail {
-    pub from: u64,
-    pub end: u64,
-    pub text: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Spent {
-    pub verb: String,
-    pub caller: String,
-    pub attempts: String,
-    pub millis: u64,
-    pub last: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SlowSeen {
-    /// None when there is no slow-query log.
-    pub log: Option<Tail>,
-    /// The retry budgets spent in the window, or why the metrics store could not be read.
-    pub spent: Result<Vec<Spent>, String>,
     pub noted: Vec<String>,
 }
 

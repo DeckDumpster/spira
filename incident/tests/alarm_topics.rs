@@ -799,6 +799,36 @@ fn a_request_that_never_finishes_is_answered_and_dropped() {
     assert!(reply.starts_with("HTTP/1.1 400 "), "{reply:?}");
 }
 
+#[test_id(tolthnq)]
+#[test]
+fn activation_on_the_shipped_list_clears_what_the_host_checks_left_held_and_keeps_what_still_raises(
+) {
+    let (broker, d) = (
+        Broker::up(),
+        testkit::TempDir::new("incident-retired-host-checks"),
+    );
+    let shipped = testkit::manifest_dir().join("../spira/retired-alarms");
+    let activated = Activated::listing(&broker, &d, &std::fs::read_to_string(shipped).unwrap());
+    for reference in [
+        "incident:pressure-disk-free-data",
+        "incident:slow-query",
+        "incident:lifecycle-rowless-beads",
+        "incident:pressure-tmp-held",
+        "reconciler:main-health",
+    ] {
+        activated.raise(reference);
+    }
+    assert_eq!(activated.held().len(), 5);
+
+    let out = activated.clear_retired();
+
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        activated.held(),
+        ["incident:pressure-tmp-held", "reconciler:main-health"]
+    );
+}
+
 /// `incident` run as activation runs it, over `d` as its run directory.
 struct Activated<'a> {
     d: &'a testkit::TempDir,

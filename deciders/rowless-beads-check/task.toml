@@ -1,5 +1,5 @@
 name = "rowless-beads-check"
 mode = "act"
 wakes = ["lifecycle/", "planning/"]
-effects = ["source-disk.rowless.read", "sentinel-pass.condition"]
+effects = ["source-disk.rowless.read"]
 keys = ["SPIRA_CONDITIONS_MAX_FILE"]
