@@ -21,6 +21,7 @@ pub mod retires;
 pub mod settle;
 pub mod statute;
 pub mod steward;
+pub use drafts::depends;
 pub use drafts::draft_blocks;
 pub use drafts::issue;
 pub use drafts::review::review_filed_from;
@@ -156,21 +157,11 @@ pub fn with_contract_fix(labels: String, contract_fix: bool) -> String {
     }
 }
 
-fn is_depends_token(t: &str) -> bool {
-    let lower = t.to_ascii_lowercase();
-    let draft = lower
-        .strip_prefix("draft ")
-        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-    lower == "none" || draft || is_bead_token(t)
-}
-
-/// The first token of a body's `Depends:` line that is not a bead id, `draft N` or `none`.
+/// The first token of a body's `Depends:` line that no form of it admits.
 pub fn depends_prose(body: &str) -> Option<String> {
-    depends_raw(body)?
-        .split(',')
-        .map(str::trim)
-        .find(|t| !t.is_empty() && !is_depends_token(t))
-        .map(str::to_string)
+    drafts::depends::split_line(depends_raw(body)?)
+        .into_iter()
+        .find(|t| !drafts::depends::admits(t))
 }
 
 /// One line per draft title whose last `### Draft:` note has a `Depends:` line carrying a token
@@ -237,6 +228,9 @@ pub fn replace_depends_refusal(item: &str, body: &str, blocks: &[String]) -> Opt
     if depends_prose(body).is_some() {
         return depends_refusal(body, blocks);
     }
+    if let Some(t) = depends_references(body).first() {
+        return Some(format!("the replacement's `Depends:` line names `{t}`; a replacement files no item, so it carries no reference: name the ids {item} already waits on, or `none`"));
+    }
     let Some(named) = depends_line(body) else {
         return depends_refusal(body, &[]);
     };
@@ -254,11 +248,97 @@ pub fn replace_depends_refusal(item: &str, body: &str, blocks: &[String]) -> Opt
     })
 }
 
+fn prose_refusal(token: &str) -> String {
+    format!(
+        "the body's `Depends:` line carries `{token}`. {} So move the prose into Context",
+        drafts::depends::FORM_RULE
+    )
+}
+
+/// The tokens of a body's `Depends:` line that are references whatever the store holds.
+pub fn depends_references(body: &str) -> Vec<String> {
+    let work = |t: &String| {
+        matches!(
+            drafts::depends::token(t),
+            Some(drafts::depends::Token::Work(_))
+        )
+    };
+    depends_line(body)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(work)
+        .collect()
+}
+
+/// Whether the line names `draft N` or a reference: what only the request's record turns into ids.
+pub fn depends_needs_record(body: &str) -> bool {
+    let tokens = depends_line(body).unwrap_or_default();
+    tokens.iter().any(|t| {
+        matches!(
+            drafts::depends::token(t),
+            Some(drafts::depends::Token::Draft(_) | drafts::depends::Token::Work(_))
+        )
+    })
+}
+
+/// [`depends_refusal`] for such a line: `--depends-on` is exactly the ids `deps` says its
+/// references resolve to, the ids it names bare, and the id `filed` gives each `draft N`.
+pub fn depends_refusal_over(
+    body: &str,
+    depends_on: &[String],
+    deps: &drafts::depends::Deps,
+    filed: &dyn Fn(u32) -> Option<String>,
+) -> Option<String> {
+    if let Some(t) = depends_prose(body) {
+        return Some(prose_refusal(&t));
+    }
+    if let Some(why) = deps.unresolved() {
+        return Some(format!("the body's `Depends:` line names {why}. Spira files a matched draft itself once every reference resolves"));
+    }
+    let mut expected = std::collections::BTreeSet::new();
+    for t in depends_line(body).unwrap_or_default() {
+        match (deps.resolved.get(&t), drafts::depends::token(&t)) {
+            (Some(ids), _) => expected.extend(ids.iter().cloned()),
+            (None, Some(drafts::depends::Token::Id(id))) => {
+                expected.insert(id);
+            }
+            (None, Some(drafts::depends::Token::Draft(n))) => match u32::try_from(n).ok().and_then(filed) {
+                Some(id) => {
+                    expected.insert(id);
+                }
+                None => return Some(format!("the body's `Depends:` line names draft {n}, which has not been filed: file draft {n} first")),
+            },
+            (None, Some(drafts::depends::Token::Work(_)) | None) => {}
+        }
+    }
+    let missing: Vec<&str> = expected
+        .iter()
+        .filter(|i| !depends_on.contains(i))
+        .map(String::as_str)
+        .collect();
+    let extra: Vec<&str> = depends_on
+        .iter()
+        .filter(|d| !expected.contains(*d))
+        .map(String::as_str)
+        .collect();
+    if missing.is_empty() && extra.is_empty() {
+        return None;
+    }
+    let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+    Some(format!(
+        "the body's `Depends:` line resolves to [{}], but --depends-on is [{}]: missing [{}], not named by the line [{}]. Pass --depends-on <id> for each",
+        expected.join(", "),
+        depends_on.join(", "),
+        missing.join(", "),
+        extra.join(", ")
+    ))
+}
+
 /// Why a Skuld-drafted body's dependencies and the `--depends-on` set disagree, or `None`.
 /// Prose alone files no edge, so "depends on" needs the line; the line needs the flag.
 pub fn depends_refusal(body: &str, depends_on: &[String]) -> Option<String> {
     if let Some(t) = depends_prose(body) {
-        return Some(format!("the body's `Depends:` line carries `{t}`; a Depends line carries only bead ids, `draft N` or `none`; move the prose into Context"));
+        return Some(prose_refusal(&t));
     }
     let Some(named) = depends_line(body) else {
         return body.to_ascii_lowercase().contains("depends on").then(|| {
@@ -1433,6 +1513,55 @@ pub fn readback_of_filings<'a>(
         issue_type,
         newer_than,
     )
+}
+
+/// Metadata naming the one filing that asked for an item of its own whatever else holds its title.
+pub const FILED_ANEW_KEY: &str = "filed_anew";
+
+/// `listing` cut to the rows that record `nonce`: all a `--anew` filing may be answered with.
+pub fn only_anew(listing: &str, nonce: &str) -> String {
+    let Ok(serde_json::Value::Array(mut rows)) = serde_json::from_str(listing) else {
+        return listing.to_string();
+    };
+    rows.retain(|r| r["metadata"][FILED_ANEW_KEY] == nonce);
+    serde_json::Value::Array(rows).to_string()
+}
+
+/// An item of the title that can be this filing's own.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Earlier {
+    pub id: String,
+    pub body: String,
+    created_at: String,
+}
+
+/// The rows [`readback`] would take for this filing's, newest first, whatever their state; `None`
+/// when the listing cannot be read.
+#[allow(clippy::too_many_arguments)]
+pub fn earlier(
+    list_code: i32,
+    listing: &str,
+    title: &str,
+    since: &str,
+    drafted_by: Option<&str>,
+    labels: &[&str],
+    issue_type: Option<&str>,
+    newer_than: Option<&str>,
+) -> Option<Vec<Earlier>> {
+    let rows = listed_rows(list_code, listing)?;
+    let mut found: Vec<Earlier> = titled_since(&rows, title, since, drafted_by)
+        .filter(|d| own(d, labels, issue_type, drafted_by, newer_than))
+        .map(|d| {
+            let text = |k: &str| d.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            Some(Earlier {
+                id: d.get("id")?.as_str()?.to_string(),
+                body: text("description"),
+                created_at: text("created_at"),
+            })
+        })
+        .collect::<Option<_>>()?;
+    found.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    Some(found)
 }
 
 /// The beads of the title that [`readback`] passes over: each id with

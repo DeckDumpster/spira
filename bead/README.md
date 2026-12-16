@@ -16,7 +16,7 @@ Programs: `bead`, and `bdsim`, a test stand-in that answers bead-store subcomman
 
 | Verb | What it does |
 |---|---|
-| `file "<title>" --for <persona> --repo <name> [--priority N] [--body-file F] [--express] [--depends-on <id>]… [--stack-after <id>] [--parent <id>] [--drafted-by <request>] [--target …] [--json]` | Files a work bead for a persona. With `--drafted-by` and no `--body-file`, the body is the request's last draft of the title, through its `Open:` line. |
+| `file "<title>" --for <persona> --repo <name> [--priority N] [--body-file F] [--express] [--anew] [--depends-on <id>]… [--stack-after <id>] [--parent <id>] [--drafted-by <request>] [--target …] [--json]` | Files a work bead for a persona. With `--drafted-by` and no `--body-file`, the body is the request's last draft of the title, through its `Open:` line. |
 | `file "<title>" --kind <kind> [--repo <name>] [--part N]` | Files a non-work bead (a question, an incident, a proposal). |
 | `decline-draft --request <id> --title "<t>" --reason "<why>"`, `withdraw-decline …` (same flags) | Records that a request's draft is not filed, or withdraws that record, each noted on the request. A declined draft is refused by `file` and `amend --replace`. Once a request has no title left to apply, file or decline, whichever step settled it releases every item its review still holds (`bead::settle`); `spira-lc skuld-apply <request>` finishes a release that failed. |
 | `owed-done --request <id> --title "<t>" --did "<what was done>"` | Records on the request that the steps a draft or replacement owes before filing (its `Before filing: <what>; by <who>` lines) are done, and by whom, and notes it. Until then `file` and `amend --replace` refuse the draft (exit 2, naming the steps and this command), and Spira neither files nor applies it. The record covers the lines as they read; other lines hold the draft again. A blank `--did`, a title the request does not hold, or a draft with no such line is refused and nothing is written. |
@@ -66,7 +66,7 @@ one lane plus `repo:<name>`. It then runs the guards in order and stops at the f
    the Concierge session (`SPIRA_CONCIERGE=1`), except one whose parent process is `rule`. No steward
    verdict is asked of a draft. A steward session (`SPIRA_RUNE=steward`)
    files nothing.
-6. A `Depends:` line in the body must agree with the `--depends-on` flags, and each named bead must exist.
+6. A `Depends:` line in the body must agree with the `--depends-on` flags, and each named bead must exist. A reference to an issue or request (`drafts::depends`) stands for the items `spira-lc skuld-depends` resolves it to; one not yet resolved is refused.
 
 The repository map is read through `spira-config`'s parser, so the lane vocabulary has one spelling. A map
 that parser cannot read in full (for example one row naming an unknown lane) is treated as an empty map,
@@ -82,6 +82,17 @@ leaves the row `OPEN`, and the scheduler's `bead-sweep` task promotes a row left
 --ready` creates a row directly in `READY`; `bead file` does not use it, and names it as the repair when
 its own row write failed. The content write and the row write are keyed by a request id so a retry after a
 lost reply does not file twice. Express is a lifecycle property, not a label.
+
+**Retries.** Before it creates, `file` reads the items that could be this filing's own: the same title,
+labels and type, the same drafting request for a drafted filing, created within
+`SPIRA_BEAD_FILE_RETRY_WINDOW_SECS`, whether their content row is open or closed, insights included. State
+is the lifecycle row's; an item with no row has no state and counts as live. A live item holding the body
+this filing sends (or any body, when the filing gives none) is a retry: `file` completes it, prints its id
+and says on stderr that nothing new was created. An insight holding the body is a retry too. Any other
+match refuses the filing: a finished item whatever its body, or a live one holding another body. A refusal
+writes nothing to the item or its drafting request. If the items, or the state of one, cannot be read,
+nothing is created and `file` exits 75. `--anew` skips the lookup and files an item of its own, which only
+that filing's own resends can answer; `issue-match file --again` uses it.
 
 **Amending.** A bead no dwarf holds is edited in place. A bead under a live session cannot be: `--live`
 writes an amendment file into the dwarf's mailbox, and the session's `dwarf-amend-block.sh` hook blocks
@@ -148,6 +159,8 @@ timestamp is always the wall clock. Key files older than twice the window are pr
 | `--depends-on` names nothing | `bead: --depends-on <id>: no such bead` | 2 | Name an existing bead. |
 | `--submitted` without a tip | `bead: --submitted requires --tip <sha>: the lifecycle row is created SUBMITTED at that tip, so no claimable READY window exists` | 2 | Pass `--tip`. |
 | Proposal without a part | `bead: refusing: a law proposal is filed into a Part of the code. Pass --part <n>; the Parts are:` and the list | 2 | Pass `--part`. |
+| The item holding the title is finished, or holds another body | `bead: file: refusing: <id>, in state <S>, already holds the title "<t>" and is finished` (or `holds another body`); `nothing was created and the body given was not recorded anywhere`, then the way on: `issue-match file --again`, `bead.sh amend <id> [--live] --append-body <file>`, or a new title. Nothing on stdout | 2 | Run the command named. |
+| The items holding the title, or the state of one, cannot be read | `bead: file: cannot read …` or `cannot tell what state <id> is in …; nothing was created; retry` | 75 | Retry. |
 | Content written, lifecycle row not | `bead: file: <id> filed but its lifecycle row was not created: <error>; … Repair: spira-lc create-bead <id> --ready` | 1 | Run the named repair. |
 | Hand-set lane label | `bead: label <verb>: refusing — <label> is a partition label; …` | 1 | Let `--for` choose labels. |
 | `amend --body-file` without `--replace` | `bead: amend: --body-file REPLACES the description of <id>; pass --replace to do that, or --append-body F …` | 2 | Choose one. |

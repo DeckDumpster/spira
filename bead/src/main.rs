@@ -89,7 +89,7 @@ fn main() {
         Some(run) => run(&home, &rest),
         None => {
             eprintln!(
-                "usage: bead.sh file \"<title>\" --for <persona> --repo <name> [--priority N] [--body-file F] [--express] [--submitted --tip <sha>] [--contract-fix] [--depends-on <id>]... [--drafted-by <request>] [--issue github:<owner>/<repo>#<n> | --no-issue] [--redraft-of <request> [--automatic-redraft]] [--json]\n       a --for skuld filing states its issue: --issue, --redraft-of naming a request that resolves to one, or --no-issue\n       a builder body that deletes a detector, alarm, alert or sender carries a line for each: Retires: <name>; replaced by <item id> (the item waits on it until it has landed), or Retires: none\n       bead.sh file \"<title>\" --kind <kind> [--repo <name>] [--part N (proposal)] [--priority N] [--body-file F] [--express] [--submitted --tip <sha>] [--json]\n       --submitted --tip <sha> files the item SUBMITTED at <sha> and creates refs/heads/spira/<id> there in the repo checkout\n       bead.sh pilgrimage <design-file> --repo <name> --after <build-id>... [--priority N]\n       bead.sh amend <id> [--note \"<text>\"] [--priority N] [--body-file F --replace | --append-body F] [--express]\n       bead.sh amend <id> --replace --drafted-by <request> [--body-file F]   (applies the request's `### Replace <id>:` note while the item is READY or REWORK; exit 2 refused)\n       bead.sh amend <id> --live --note \"<text>\" | --append-body F [--ack-within <dur>]\n       bead.sh amend <id> --ack <amend-id> --accept | --decline \"<why>\"\n       bead.sh amend --enforce <amend-id>\n       bead.sh label add|remove <id> <label>\n       bead.sh external-ref <id> --set github:<owner>/<repo>#<n> --why \"<why>\"\n       bead.sh external-ref <id> --clear --why \"<why>\"   (exit 0 changed or nothing to change, 2 refused)\n       bead.sh drop <id> --reason <text>\n       bead.sh decline-draft --request <id> --title \"<draft title>\" --reason \"<why>\"   (exit 0 recorded, 2 refused)\n       bead.sh owed-done --request <id> --title \"<draft title>\" --did \"<what was done>\"   (exit 0 recorded, 2 refused)\n       bead.sh withdraw-decline --request <id> --title \"<draft title>\" --reason \"<why>\"   (exit 0 recorded, 2 refused)\n       bead.sh dep add <id> <depends-on-id> [--type <type>]\n       bead.sh dep remove <id> <depends-on-id>\n       bead.sh lint [--all|<id>...]\n       bead.sh contract\n       bead event <kind> <target|-> <title> [detail]"
+                "usage: bead.sh file \"<title>\" --for <persona> --repo <name> [--priority N] [--body-file F] [--express] [--anew] [--submitted --tip <sha>] [--contract-fix] [--depends-on <id>]... [--drafted-by <request>] [--issue github:<owner>/<repo>#<n> | --no-issue] [--redraft-of <request> [--automatic-redraft]] [--json]\n       --anew files a new item though an earlier one holds the title; without it that item answers a retry or refuses the filing\n       a --for skuld filing states its issue: --issue, --redraft-of naming a request that resolves to one, or --no-issue\n       a builder body that deletes a detector, alarm, alert or sender carries a line for each: Retires: <name>; replaced by <item id> (the item waits on it until it has landed), or Retires: none\n       bead.sh file \"<title>\" --kind <kind> [--repo <name>] [--part N (proposal)] [--priority N] [--body-file F] [--express] [--submitted --tip <sha>] [--json]\n       --submitted --tip <sha> files the item SUBMITTED at <sha> and creates refs/heads/spira/<id> there in the repo checkout\n       bead.sh pilgrimage <design-file> --repo <name> --after <build-id>... [--priority N]\n       bead.sh amend <id> [--note \"<text>\"] [--priority N] [--body-file F --replace | --append-body F] [--express]\n       bead.sh amend <id> --replace --drafted-by <request> [--body-file F]   (applies the request's `### Replace <id>:` note while the item is READY or REWORK; exit 2 refused)\n       bead.sh amend <id> --live --note \"<text>\" | --append-body F [--ack-within <dur>]\n       bead.sh amend <id> --ack <amend-id> --accept | --decline \"<why>\"\n       bead.sh amend --enforce <amend-id>\n       bead.sh label add|remove <id> <label>\n       bead.sh external-ref <id> --set github:<owner>/<repo>#<n> --why \"<why>\"\n       bead.sh external-ref <id> --clear --why \"<why>\"   (exit 0 changed or nothing to change, 2 refused)\n       bead.sh drop <id> --reason <text>\n       bead.sh decline-draft --request <id> --title \"<draft title>\" --reason \"<why>\"   (exit 0 recorded, 2 refused)\n       bead.sh owed-done --request <id> --title \"<draft title>\" --did \"<what was done>\"   (exit 0 recorded, 2 refused)\n       bead.sh withdraw-decline --request <id> --title \"<draft title>\" --reason \"<why>\"   (exit 0 recorded, 2 refused)\n       bead.sh dep add <id> <depends-on-id> [--type <type>]\n       bead.sh dep remove <id> <depends-on-id>\n       bead.sh lint [--all|<id>...]\n       bead.sh contract\n       bead event <kind> <target|-> <title> [detail]"
             );
             2
         }
@@ -463,6 +463,11 @@ fn door_create_writes(
     );
     let mut create_sent = false;
     let ears = std::cell::RefCell::new(None::<Result<spira_pub::Retained, String>>);
+    // A filing that names itself wants an item of its own: only that item can answer it.
+    let anew = argv_owned
+        .iter()
+        .find_map(|a| a.strip_prefix(&format!("{}=", bead::FILED_ANEW_KEY)))
+        .map(str::to_string);
     let mut create = || {
         create_sent = true;
         ears.replace(Some(listen_for_filings()));
@@ -480,24 +485,79 @@ fn door_create_writes(
             .copied()
             .unwrap_or("task"),
     );
-    let mut others = Vec::new();
-    let mut read = || {
-        let (list_code, listing) = door(&s(&["list", "--limit", "0", "--json"]));
-        let title = lookup_title.unwrap_or_default();
-        others = bead::passed_over(
+    let title_read = lookup_title.unwrap_or_default();
+    // Closed rows too: a finished item holds its title. The door compares `>`, so the floor is a
+    // second early and the window itself is applied to the rows.
+    let floor = bead::bdq::utc_stamp_nanos(
+        std::time::SystemTime::now() - std::time::Duration::from_secs(window + 1),
+    )[..19]
+        .to_string()
+        + "Z";
+    let listed = || {
+        let (code, listing) = door(&s(&[
+            "list",
+            "--all",
+            "--limit",
+            "0",
+            "--json",
+            "--title-exact",
+            title_read,
+            "--created-after",
+            &floor,
+        ]));
+        match &anew {
+            Some(nonce) => (code, bead::only_anew(&listing, nonce)),
+            None => (code, listing),
+        }
+    };
+    let others = std::cell::RefCell::new(Vec::new());
+    let mut prior = || {
+        if anew.is_some() {
+            return bead::filing::Prior::Absent;
+        }
+        let (list_code, listing) = listed();
+        *others.borrow_mut() = bead::passed_over(
             list_code,
             &listing,
-            title,
+            title_read,
             &since[..19],
             drafted_by,
             &labels,
             issue_type,
             newer_than,
         );
+        let Some(found) = bead::earlier(
+            list_code,
+            &listing,
+            title_read,
+            &since[..19],
+            drafted_by,
+            &labels,
+            issue_type,
+            newer_than,
+        ) else {
+            return bead::filing::Prior::Unread(format!(
+                "bead: file: cannot read the items that hold the title {title_read:?} (the content door exited {list_code}); nothing was created; retry"
+            ));
+        };
+        let compared = body.filter(|_| !argv.contains(&BODY_VARIES));
+        let pass_label = cfg_label("SPIRA_ISSUE_MATCH_LABEL");
+        bead::filing::judge_prior(
+            &bead::filing::Filing {
+                title: title_read,
+                body: compared,
+                issue_match_pass: labels.contains(&pass_label.as_str()),
+            },
+            &found,
+            &mut row_of_item,
+        )
+    };
+    let mut read = || {
+        let (list_code, listing) = listed();
         bead::readback(
             list_code,
             &listing,
-            title,
+            title_read,
             &since[..19],
             drafted_by,
             &labels,
@@ -518,8 +578,14 @@ fn door_create_writes(
         match ears.wait_for(left, |filed| filed.keys().any(|t| !seen.contains(t))) {
             Ok(filed) => {
                 seen.extend(filed.keys().cloned());
+                let ours = |payload: &&[u8]| {
+                    anew.as_ref().is_none_or(|nonce| {
+                        serde_json::from_slice::<serde_json::Value>(payload)
+                            .is_ok_and(|r| r["metadata"][bead::FILED_ANEW_KEY] == nonce.as_str())
+                    })
+                };
                 bead::filing::Heard::Filing(bead::readback_of_filings(
-                    filed.values().map(Vec::as_slice),
+                    filed.values().map(Vec::as_slice).filter(ours),
                     lookup_title.unwrap_or_default(),
                     &since[..19],
                     drafted_by,
@@ -533,10 +599,11 @@ fn door_create_writes(
         }
     };
     let utc = || bead::bdq::utc_stamp_nanos(std::time::SystemTime::now())[..19].to_string() + "Z";
-    let mut say = |t: &str| eprintln!("{t}");
+    let mut say = |t: &str| complain(t);
     let (code, stdout) = bead::filing::create_or_find(
         lookup_title,
         &mut bead::filing::CreateDoor {
+            prior: &mut prior,
             create: &mut create,
             read: &mut read,
             hear: &mut hear,
@@ -545,8 +612,12 @@ fn door_create_writes(
             json: argv.contains(&"--json"),
         },
     );
+    // Nothing of the item holding the title is written: not its row, its edges or its request.
+    if code == bead::filing::NOT_THIS_FILING {
+        return code;
+    }
     if create_sent && code == 0 && parse_created_id(&stdout).is_some() {
-        for (id, held) in &others {
+        for (id, held) in others.borrow().iter() {
             complain(&format!("bead: file: {id} shares the title but is not this filing's ({held}); filed a new bead"));
         }
     }
@@ -927,18 +998,20 @@ fn replacement_of(item: &str, title: &str, request: &str) -> Result<bool, i32> {
     Ok(true)
 }
 
+/// The id draft `n` of `request` was filed as; `titles` are its drafts in order.
+fn filed_draft(request: &bead::ShowRow, titles: &[String], n: u32) -> Option<String> {
+    let title = titles.get((n as usize).checked_sub(1)?)?;
+    let key = bead::draft_key(bead::DraftMark::Filed, title);
+    request.metadata.get(&key)?.as_str().map(str::to_string)
+}
+
 /// `body` with each `draft N` its `Retires:` lines name replaced by the id that draft of `request`
 /// was filed as; a draft not filed yet is refused.
 fn retires_filed(request: &bead::ShowRow, body: &str) -> Result<String, String> {
     let session = bead::Session::read(&request.notes, &request.metadata)
         .map_err(|e| e.why("the Skuld request"))?;
     let titles = bead::draft_blocks(&session);
-    let filed = |n: u32| {
-        let title = titles.get((n as usize).checked_sub(1)?)?;
-        let key = bead::draft_key(bead::DraftMark::Filed, title);
-        request.metadata.get(&key)?.as_str().map(str::to_string)
-    };
-    bead::retires::with_filed(body, &filed).map_err(|n| {
+    bead::retires::with_filed(body, &|n| filed_draft(request, &titles, n)).map_err(|n| {
         format!("a `Retires:` line names draft {n}, which has not been filed: file draft {n} first, then this one, so the line holds the id it was filed as")
     })
 }
@@ -1066,6 +1139,40 @@ fn skuld_gate(
     })
 }
 
+/// What the `Depends:` line of `request`'s draft `title` resolves to, `None` when it names no
+/// reference: items alone are checked as written.
+fn line_deps(request: &str, title: &str, body: &str) -> Result<Option<drafts::depends::Deps>, i32> {
+    let mut needed = !bead::depends_references(body).is_empty();
+    if !needed {
+        let label = cfg_label("SPIRA_SKULD_LABEL");
+        for t in drafts::depends_line(body).unwrap_or_default() {
+            if let Some(drafts::depends::Token::Id(named)) = drafts::depends::token(&t) {
+                needed |= row_or_retry(&named)?.is_some_and(|r| r.labels.contains(&label));
+            }
+        }
+    }
+    if !needed {
+        return Ok(None);
+    }
+    let cannot = |why: String| {
+        cannot_tell(&format!(
+            "cannot tell what the Depends: line of \"{title}\" names, so the filing waits: {why}; retry"
+        ))
+    };
+    let reply = lc()
+        .and_then(|c| {
+            c.call(&["skuld-depends", request])
+                .map_err(|e| e.to_string())
+        })
+        .map_err(cannot)?;
+    if reply.code != 0 {
+        return Err(cannot(reply.err.trim().to_string()));
+    }
+    let report: drafts::depends::Report =
+        serde_json::from_str(reply.out.trim()).map_err(|e| cannot(e.to_string()))?;
+    Ok(report.drafts.get(title.trim()).cloned())
+}
+
 /// Whether `source-check` is in the roster the config declares; a declared empty roster holds every shipped rune.
 fn source_check_rostered() -> Result<bool, String> {
     let home = spira_config::resolve::locate_home_for_process()?;
@@ -1126,6 +1233,9 @@ fn now_secs() -> Result<i64, String> {
         .map_err(|e| e.to_string())
 }
 
+/// Metadata of a filing whose resend is known by its title alone.
+const BODY_VARIES: &str = "body_varies=true";
+
 /// Files `rune`'s pass bead, waiting on `waits_on`.
 #[allow(clippy::too_many_arguments)]
 fn file_pass(
@@ -1148,6 +1258,9 @@ fn file_pass(
         "--body-file",
         "-",
         "--silent",
+        // The pass says when it was asked for, so a resend's body differs and is not compared.
+        "--metadata-field",
+        BODY_VARIES,
     ]);
     match door_create(
         &mut std::io::sink(),
@@ -1459,6 +1572,7 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
     let mut contract_fix = false;
     let mut tip: Option<String> = None;
     let mut json = false;
+    let mut anew = false;
     let mut parent: Option<String> = None;
     let mut target: Option<String> = None;
     let mut stack_after: Option<String> = None;
@@ -1556,6 +1670,7 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
                 parent = args.get(i).cloned();
             }
             "--express" => express = true,
+            "--anew" => anew = true,
             "--submitted" => submitted = true,
             "--contract-fix" => contract_fix = true,
             "--tip" => {
@@ -1786,7 +1901,27 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
             }
         }
         github_ref = issue.clone().or(resolved);
-        if let Some(why) = bead::depends_refusal(&body, &depends_on) {
+        let deps = match line_deps(&id, &title, &body) {
+            Ok(d) => d,
+            Err(rc) => return rc,
+        };
+        let refused = if deps.is_some() || bead::depends_needs_record(&body) {
+            match bead::Session::read(&request.notes, &request.metadata) {
+                Ok(session) => {
+                    let titles = bead::draft_blocks(&session);
+                    bead::depends_refusal_over(
+                        &body,
+                        &depends_on,
+                        &deps.unwrap_or_default(),
+                        &|n| filed_draft(&request, &titles, n),
+                    )
+                }
+                Err(e) => Some(e.why("the Skuld request")),
+            }
+        } else {
+            bead::depends_refusal(&body, &depends_on)
+        };
+        if let Some(why) = refused {
             complain(&format!("bead: refusing: {why}"));
             return 2;
         }
@@ -1925,6 +2060,11 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
             return code;
         }
     };
+
+    if anew && kind != "work" {
+        eprintln!("bead: --anew applies only to work beads");
+        return 2;
+    }
 
     if submitted && kind != "work" {
         eprintln!("bead: --submitted applies only to work beads");
@@ -2123,6 +2263,18 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
             bd_args.push("--metadata-field".into());
             bd_args.push(format!("{}={t}", spira_store::FLIP_TEST_KEY));
         }
+        if anew {
+            // Also what keeps the store's request ledger from answering with an earlier send.
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            bd_args.push("--metadata-field".into());
+            bd_args.push(format!(
+                "{}={nonce}-{}",
+                bead::FILED_ANEW_KEY,
+                std::process::id()
+            ));
+        }
         let create_body = match body_file
             .as_deref()
             .map(std::fs::read_to_string)
@@ -2164,6 +2316,9 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
             redrafted_at.as_deref(),
             is_skuld_request,
         );
+        if rc == bead::filing::NOT_THIS_FILING {
+            return 2;
+        }
         let printed = String::from_utf8_lossy(&printed);
         print!("{printed}");
         // Its filer remembers a refusal, so a store that did not answer must not look like one.
@@ -2277,6 +2432,9 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
             None,
             false,
         );
+        if rc == bead::filing::NOT_THIS_FILING {
+            return 2;
+        }
         if rc == 0 {
             spira_otel::metrics::process::count(
                 "spira_beads_filed",
@@ -4241,7 +4399,12 @@ mod tests {
                         .find(|(p, _, _)| line.starts_with(p))
                         .copied()
                 })
-                .unwrap_or(("", 0, ""));
+                // Unscripted: nothing holds a title, and no item has a lifecycle row.
+                .unwrap_or(match argv[0].as_str() {
+                    "show" => ("", 1, ""),
+                    _ if line.starts_with("content list") => ("", 0, "[]"),
+                    _ => ("", 0, ""),
+                });
             Ok(Reply {
                 code,
                 out: if code == 0 {
@@ -4283,7 +4446,11 @@ mod tests {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(a, _)| !READS.contains(&a[1].as_str()) && !(a[1] == "dep" && a[2] == "list"))
+            .filter(|(a, _)| {
+                a[0] != "show"
+                    && !READS.contains(&a[1].as_str())
+                    && !(a[1] == "dep" && a[2] == "list")
+            })
             .cloned()
             .collect()
     }
@@ -4927,8 +5094,212 @@ mod tests {
         );
         assert_eq!(
             filed(LISTED_OWN_AND_OTHER),
-            (0, "sp-own\n".to_string(), String::new())
+            (
+                0,
+                "sp-own\n".to_string(),
+                "bead: file: nothing new was created: sp-own, no lifecycle state, is an earlier send of this filing of \"T\", reporting it as filed".to_string()
+            )
         );
+    }
+
+    /// An open item of title `T`, of every label a filing here carries.
+    const HELD_OTHER_BODY: &str = r#"[{"id":"sp-held","title":"T","issue_type":"task","labels":["spira","plan","issue-match","repo:home"],"description":"Item: sp-item\nthe old text\n","metadata":{"drafted_by":"sp-req"},"created_at":"2999-01-01T00:00:00Z"}]"#;
+
+    /// Files `T` with `extra` over the store holding `HELD_OTHER_BODY`.
+    fn file_over_held(extra: &[&str]) -> (i32, Arc<Door>, String) {
+        let dir = testkit::TempDir::new("bead-door-held");
+        let d = install(vec![("content list", 0, HELD_OTHER_BODY)]);
+        TEST_SAID.with(|s| s.borrow_mut().clear());
+        let given = body_with(dir.path(), "## Build\nthe new text\n");
+        let mut args = vec!["--body-file", given.as_str()];
+        args.extend(extra);
+        let rc = file_through_the_command(dir.path(), &args);
+        (rc, d, said())
+    }
+
+    fn assert_nothing_filed(rc: i32, d: &Door, lines: &str) {
+        assert_eq!(rc, 2, "{lines}");
+        assert!(sent(d).is_empty(), "{:?}", sent(d));
+        for part in [
+            "sp-held, with no lifecycle state",
+            "holds another body; nothing was created",
+            "body given was not recorded",
+        ] {
+            assert!(lines.contains(part), "{lines}");
+        }
+    }
+
+    #[test_id(ta62tdo)]
+    #[test]
+    fn a_work_or_record_filing_over_a_live_item_of_another_body_writes_nothing() {
+        let (rc, d, lines) = file_over_held(&["--for", "builder"]);
+        assert_nothing_filed(rc, &d, &lines);
+        assert!(
+            lines.contains("bead.sh amend sp-held --append-body"),
+            "{lines}"
+        );
+
+        TEST_SCHEMA_NAME.with(|t| t.set(Some(Ok("spira"))));
+        let (rc, d, lines) = file_over_held(&["--kind", "event", "--json"]);
+        TEST_SCHEMA_NAME.with(|t| t.set(None));
+        assert_nothing_filed(rc, &d, &lines);
+    }
+
+    #[test_id(tlxpst8)]
+    #[test]
+    fn a_refusal_over_an_item_a_dwarf_holds_names_the_live_amendment() {
+        let dir = testkit::TempDir::new("bead-door-held-live");
+        let _env = configured(dir.path());
+        script_git(vec![]);
+        let d = install(vec![
+            ("content list", 0, HELD_OTHER_BODY),
+            (
+                "show sp-held",
+                0,
+                r#"{"bead":{"bead_id":"sp-held","state":"WORKING"}}"#,
+            ),
+        ]);
+        let mut out = Vec::new();
+        let rc = door_create(
+            &mut out,
+            &argv(&["create", "T", "--silent"]),
+            Some("the new text"),
+            None,
+            &[],
+            Some("T"),
+            Some("T"),
+            false,
+            None,
+            Some("r"),
+            None,
+            None,
+            false,
+        );
+        assert_eq!((rc, sent(&d).len()), (bead::filing::NOT_THIS_FILING, 0));
+        assert!(
+            said().contains("in state WORKING")
+                && said().contains("bead.sh amend sp-held --live --append-body"),
+            "{}",
+            said()
+        );
+    }
+
+    #[test_id(t5kampz)]
+    #[test]
+    fn a_resent_source_check_pass_is_answered_with_the_pass_whenever_it_was_asked_for() {
+        let dir = testkit::TempDir::new("bead-door-check-resend");
+        let _env = configured(dir.path());
+        script_git(vec![]);
+        let held = serde_json::json!([{
+            "id": "sp-pass",
+            "title": format!("{} (sp-item)", bead::source_check::pass_title("sp-req")),
+            "issue_type": "task",
+            "labels": ["spira", "source-check", "repo:r"],
+            "description": "Request: sp-req\nReady: 1\nItem: sp-item\n",
+            "created_at": "2999-01-01T00:00:00Z",
+        }]);
+        let d = install(vec![(
+            "content list",
+            0,
+            Box::leak(held.to_string().into_boxed_str()),
+        )]);
+        let home = testkit::manifest_dir().join("../spira");
+        file_source_check_pass(
+            &home.to_string_lossy(),
+            "sp-item",
+            "sp-req",
+            "r",
+            "fp",
+            false,
+        );
+        assert!(creates(&d).is_empty(), "{:?}", creates(&d));
+        assert!(!said().contains("was not"), "{}", said());
+    }
+
+    #[test_id(t8ws24y)]
+    #[test]
+    fn a_refused_issue_match_pass_names_the_refiling_verb_for_the_passs_item() {
+        let (rc, d, lines) = file_over_held(&["--for", "issue-match"]);
+        assert_nothing_filed(rc, &d, &lines);
+        assert!(
+            lines.contains("spira-lc work sp-item issue-match file --again --actor <who>"),
+            "{lines}"
+        );
+    }
+
+    #[test_id(txmj3np)]
+    #[test]
+    fn a_drafted_filing_over_a_live_item_of_another_body_records_nothing_on_the_request() {
+        let dir = testkit::TempDir::new("bead-door-held-draft");
+        let _env = configured(dir.path());
+        script_git(vec![]);
+        let d = install(vec![("content list", 0, HELD_OTHER_BODY)]);
+        let mut out = Vec::new();
+        let rc = door_create(
+            &mut out,
+            &argv(&["create", "T", "--silent"]),
+            Some("the new text"),
+            None,
+            &["sp-a".to_string()],
+            Some("T"),
+            Some("T"),
+            true,
+            None,
+            Some("r"),
+            Some("sp-req"),
+            None,
+            false,
+        );
+        assert_eq!(
+            (rc, out.len(), sent(&d).len()),
+            (bead::filing::NOT_THIS_FILING, 0, 0),
+            "{}",
+            said()
+        );
+    }
+
+    #[test_id(t1r5qpt)]
+    #[test]
+    fn a_filing_that_cannot_read_the_state_of_the_item_holding_its_title_exits_75() {
+        let dir = testkit::TempDir::new("bead-door-unread");
+        let _env = configured(dir.path());
+        for (listing, show, says) in [
+            (
+                HELD_OTHER_BODY,
+                ("show sp-held", 2, "the store is away"),
+                "cannot tell what state sp-held is in",
+            ),
+            (
+                "not a listing",
+                ("show sp-held", 1, ""),
+                "cannot read the items that hold the title",
+            ),
+        ] {
+            script_git(vec![]);
+            let d = install(vec![("content list", 0, listing), show]);
+            let mut out = Vec::new();
+            let rc = door_create(
+                &mut out,
+                &argv(&["create", "T", "--silent"]),
+                None,
+                None,
+                &[],
+                Some("T"),
+                Some("T"),
+                false,
+                None,
+                Some("r"),
+                None,
+                None,
+                false,
+            );
+            assert_eq!((rc, out.len(), sent(&d).len()), (75, 0, 0), "{}", said());
+            assert!(
+                said().contains(says) && said().contains("retry"),
+                "{}",
+                said()
+            );
+        }
     }
 
     const LISTED_NOW: &str =
@@ -5516,13 +5887,17 @@ mod tests {
     /// Files a redraft of the last of `named`, over a listing of `listed`; the create answers
     /// `sp-re`.
     fn redraft_over(named: &[&str], listed: &[&str]) -> Arc<Door> {
+        redraft_over_listing(named, redraft_rounds(listed))
+    }
+
+    fn redraft_over_listing(named: &[&str], listing: &'static str) -> Arc<Door> {
         let dir = testkit::TempDir::new("bead-redraft-rounds");
         let rows: Vec<serde_json::Value> = serde_json::from_str(redraft_rounds(named)).unwrap();
         let shown = rows.last().unwrap().to_string();
         let request = *named.last().unwrap();
         let d = install(vec![
             ("content show", 0, Box::leak(shown.into_boxed_str())),
-            ("content list", 0, redraft_rounds(listed)),
+            ("content list", 0, listing),
             ("content create", 0, "sp-re\n"),
         ]);
         TEST_SAID.with(|s| s.borrow_mut().clear());
@@ -5572,7 +5947,12 @@ mod tests {
     #[test]
     fn a_retry_of_a_redraft_already_filed_finds_it_and_not_an_earlier_round() {
         let chain = ["sp-orig", "sp-mid", "sp-new"];
-        let d = redraft_over(&chain, &["sp-orig", "sp-mid", "sp-new", "sp-lost"]);
+        let sent_body = created_body(&redraft_over(&chain, &chain));
+        let mut listing: serde_json::Value =
+            serde_json::from_str(redraft_rounds(&["sp-orig", "sp-mid", "sp-new", "sp-lost"]))
+                .unwrap();
+        listing[3]["description"] = sent_body.into();
+        let d = redraft_over_listing(&chain, Box::leak(listing.to_string().into_boxed_str()));
         assert!(creates(&d).is_empty());
         assert_eq!(filed_as(&d), ["sp-lost"]);
     }
@@ -6632,7 +7012,10 @@ mod tests {
         let notes = "### Draft: First\n\n## Build\nthe first\nDepends: none\n### Draft: Second\n\n## Build\nthe second\nDepends: draft 1\nOpen: nothing\nSubmitted: work committed on branch x";
         let (drafts, submitted) = notes.rsplit_once('\n').unwrap();
         let book = by(&[("session", drafts), ("dwarf", submitted)]);
-        let request = serde_json::json!([{"id": "sp-req", "labels": ["spira", "draft"], "notes": book.notes, "metadata": book.metadata}]).to_string();
+        let mut metadata = book.metadata;
+        let filed = bead::draft_key(bead::DraftMark::Filed, "First");
+        metadata.insert(filed, "sp-one".into());
+        let request = serde_json::json!([{"id": "sp-req", "labels": ["spira", "draft"], "notes": book.notes, "metadata": metadata}]).to_string();
         let dir = testkit::TempDir::new("bead-persona-skuld-path");
         let file_args = |more: &[&str]| {
             let mut a = vec![

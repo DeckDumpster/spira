@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use bead::{issue, source_check};
+use bead::{depends, issue, source_check};
 use spira_config::fact_kind::{self, FactKind};
 
 // ---- the blocks computed from repo-map / the fixture / the clock ----------------------
@@ -864,6 +864,7 @@ pub fn render_prompt(runes: &str, t: &Tokens, banner: Option<&str>) -> String {
             &source_check::LEDGER_FORMS.join("\n    "),
         )
         .replace("{{OBSERVATION_RULE}}", source_check::OBSERVATION_RULE)
+        .replace("{{DEPENDS_RULE}}", depends::FORM_RULE)
         .replace("{{ISSUE_RULE}}", issue::RULE)
         .replace("{{SHELL_RULE}}", SHELL_RULE)
         .replace("{{ISSUE_MATCH_RULE}}", issue::MATCH_RULE);
@@ -1572,6 +1573,34 @@ mod tests {
             assert!(p.contains(said), "the check's own words: {said}\n{p}");
         }
         assert!(!p.contains("{{"), "{p}");
+    }
+
+    #[test_id(t8adjyl)]
+    #[test]
+    fn the_source_check_brief_and_refusal_say_named_work_is_ordered_first_and_unnamed_still_fails()
+    {
+        let t = Tokens::default();
+        let p = render_prompt(include_str!("../../spira/runes/source-check.md"), &t, None);
+        for said in [
+            "The work a draft's `Depends:` line names",
+            "is ordered before the item",
+            "is not failed because the work is unfiled, unlanded or has no ids",
+            "unlanded work that the line does not name still fails",
+        ] {
+            assert!(source_check::OBSERVATION_RULE.contains(said), "{said}");
+            assert!(p.contains(said), "{said}\n{p}");
+        }
+    }
+
+    #[test_id(tkgjf7i)]
+    #[test]
+    fn skuld_is_told_the_forms_of_the_depends_line_in_the_words_done_refuses_with() {
+        let p = render_prompt(
+            include_str!("../../spira/runes/skuld.md"),
+            &Tokens::default(),
+            None,
+        );
+        assert!(p.contains(depends::FORM_RULE), "{p}");
     }
 
     #[test_id(thhp0ys)]

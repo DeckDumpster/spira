@@ -48,6 +48,12 @@ pass was called; `gaps` with the failing rows of the ledger; or clear. A chain's
 or, for an issue-sourced request, the Concierge; the line names it. The chain is read from the origins the redrafts name, listed only while
 a request holds `gaps` and something unknown to the last listing moved.
 
+A `Depends:` line may name another issue's or request's work (`drafts::depends`). Before filing, the
+look asks `spira-lc skuld-depends <request>` what each matched request's lines name. A draft with a
+reference not yet resolved is not filed and costs no redraft, pass or ask; its request's line names
+the reference and what it still lacks, or why it can never resolve. The change that resolves it
+moves the store, which wakes the look that files the draft, with one edge to each item.
+
 Where `source-check` is rostered and finds `gaps` before the chain's third round, the look files the
 redraft through `work skuld-redraft`: `bead.sh file --for skuld --redraft-of`, with the request's
 title, repository, priority and express mark, its brief followed by every failing row of the ledger.

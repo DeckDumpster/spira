@@ -32,9 +32,10 @@ inside the command. A citation is `brief: "<whole line>"` (one to a line),
 refused. When the request itself departs from the brief, give fits and note the amendment you
 propose, as an upkeep pass does.
 
-When the diff `show` prints is too long to read whole, read the change from your worktree with no
-`-C`, using the base and tip it prints: `git diff --stat <base> <tip>` for the files, then
-`git diff <base> <tip>` for the change.
+`show` prints the item whole. When the diff is long it is shortened, and says so: read the change
+from your worktree with no `-C`, using the base and tip it prints: `git diff --stat <base> <tip>`
+for the files, then `git diff <base> <tip>` for the change. A brief too long to fit beside the item
+is shortened the same way; read all of it with `git show <tip>:.spira/product.md`.
 
 When a screen changed, capture it beside its siblings first with the `steward look` command
 `show` prints; a verdict is refused unless the changed screen and a sibling were captured at the
@@ -74,3 +75,8 @@ A pass `show` refuses because it reads no submitted tip owes nothing. Otherwise,
 has a verdict, or the upkeep is judged:
 
     work done --delivers "<n> verdict(s) on {{BEAD_ID}}"
+
+If you cannot make the comparison, do not guess: end the pass and say why in one plain sentence,
+which is noted on the item:
+
+    work done --delivers "no verdict on {{BEAD_ID}}" --no-verdict "<why>"

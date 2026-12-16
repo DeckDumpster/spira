@@ -245,6 +245,47 @@ fn a_tip_taken_by_a_served_verb_is_held_for_its_images() {
     }
 }
 
+#[test_id(t5pohmy)]
+#[test]
+fn filing_again_files_a_new_pass_however_recently_the_last_was_filed() {
+    let store = demo("issue-match-again");
+    let (item, _) = submitted(&store, "shown page", &format!("The page\n![view]({IMAGE})"));
+    let first = passes(&store)[0]["id"].as_str().unwrap().to_string();
+    let again = || {
+        let out = work(
+            &store,
+            &item,
+            &["issue-match", "file", "--again", "--actor", "concierge"],
+        );
+        assert!(out.status.success(), "{}", said(&out));
+        said(&out)
+    };
+    for count in [2, 3] {
+        let told = again();
+        let filed = passes(&store);
+        assert_eq!(filed.len(), count, "{told}");
+        assert!(
+            filed
+                .iter()
+                .any(|p| p["id"] != first && told.contains(p["id"].as_str().unwrap())),
+            "{told}"
+        );
+    }
+
+    for pass in passes(&store) {
+        let id = pass["id"].as_str().unwrap().to_string();
+        let dropped = store
+            .command(&store.dir().join("release/spira/bead.sh"))
+            .args(["drop", &id, "--reason", "finished for the test"])
+            .output()
+            .expect("bead.sh runs");
+        assert!(dropped.status.success(), "{}", said(&dropped));
+        store.close_content_row(&id);
+    }
+    again();
+    assert_eq!(passes(&store).len(), 4);
+}
+
 /// `show` through the served verb, the registry and a real checkout: the branch holds a slash and
 /// the folder link lists its pages. The forge is the checkout itself, under the forge's push URL.
 #[test_id(trxs0zq)]

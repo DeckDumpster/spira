@@ -153,3 +153,62 @@ fn a_departure_on_a_landed_item_is_noted_and_recorded_and_a_return_is_refused() 
     ]);
     assert!(facts.contains("Draw cards"), "{facts}");
 }
+
+#[test_id(tlm7gp0)]
+#[test]
+fn work_done_on_a_pass_that_can_give_no_verdict_closes_on_its_reason_noted_on_the_item() {
+    let store = FilingStore::serving(
+        "change-no-verdict",
+        &[("SPIRA_RUNES", r#"["builder","steward"]"#)],
+    );
+    let item = create(
+        &store,
+        "Draw cards",
+        "## Build\ndraw cards",
+        "plan,repo:demo",
+    );
+    store.ok(&[
+        "create-bead",
+        &item,
+        "--repo",
+        "demo",
+        "--submitted-tip",
+        "t1",
+    ]);
+    let body = format!("Item: {item}\nRepo: demo\nReady: 1\nTip: t1\nBase: b0\n");
+    let pass = create(&store, "Steward pass", &body, "steward,repo:demo");
+    store.ok(&["create-bead", &pass, "--repo", "demo", "--ready"]);
+    let done = |extra: &[&str]| {
+        store
+            .command(&testkit::bin_exe("spira-lc"))
+            .args([
+                "work",
+                &pass,
+                "done",
+                "--delivers",
+                "none",
+                "--actor",
+                "steward",
+            ])
+            .args(extra)
+            .output()
+            .expect("spira-lc runs")
+    };
+
+    let refused = done(&[]);
+    assert_eq!(refused.status.code(), Some(3), "{}", said(&refused));
+    assert!(
+        said(&refused).contains("--no-verdict"),
+        "{}",
+        said(&refused)
+    );
+
+    let closed = done(&["--no-verdict", "the capture would not start"]);
+    assert!(closed.status.success(), "{}", said(&closed));
+    assert_eq!(state(&store, &pass), "DONE");
+    let shown = store.ok(&["content", "show", &item, "--json"]);
+    assert!(
+        shown.contains("Steward gave no verdict at t1: the capture would not start"),
+        "{shown}"
+    );
+}

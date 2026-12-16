@@ -7,6 +7,7 @@ extern crate spira_test_id;
 
 use sha2::{Digest, Sha256};
 
+pub mod depends;
 pub mod issue;
 pub mod notes;
 pub mod owed;
@@ -311,11 +312,10 @@ pub fn depends_raw(body: &str) -> Option<&str> {
 
 /// The tokens of a body's `Depends:` line, `none` naming no one; `None` without a line.
 pub fn depends_line(body: &str) -> Option<Vec<String>> {
-    let line = depends_raw(body)?;
     Some(
-        line.split(',')
-            .map(|t| t.trim().to_string())
-            .filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case("none"))
+        depends::split_line(depends_raw(body)?)
+            .into_iter()
+            .filter(|t| !t.eq_ignore_ascii_case("none"))
             .collect(),
     )
 }

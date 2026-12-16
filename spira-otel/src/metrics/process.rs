@@ -10,6 +10,19 @@ use super::{code_of, error_class, outcome_of, MetricsSink, Run};
 
 /// What the push may add to the command's own wall time; a slower endpoint loses the sample.
 pub const DEADLINE: Duration = Duration::from_millis(250);
+/// Overrides [`DEADLINE`] in milliseconds, `0` pushing nothing, for a caller that waits for the
+/// sample. Not the OpenTelemetry exporter's variable, which a host may set for its own exporter.
+pub const DEADLINE_ENV: &str = "OTLP_EXIT_PUSH_DEADLINE_MS";
+
+/// [`DEADLINE`] unless [`DEADLINE_ENV`] holds a whole number of milliseconds.
+pub fn deadline() -> Duration {
+    deadline_from(std::env::var(DEADLINE_ENV).ok().as_deref())
+}
+
+fn deadline_from(set: Option<&str>) -> Duration {
+    set.and_then(|v| v.trim().parse().ok())
+        .map_or(DEADLINE, Duration::from_millis)
+}
 
 static CURRENT: Mutex<Option<Run>> = Mutex::new(None);
 /// Tests that use [`CURRENT`] hold this: it is one slot for the whole test binary.
@@ -64,7 +77,7 @@ fn start(service: &str, component: &str, endpoint: impl FnOnce() -> Option<Strin
         unsafe { atexit(at_exit) };
     });
     let endpoint = endpoint();
-    let sink = MetricsSink::new(endpoint.as_deref(), service, DEADLINE);
+    let sink = MetricsSink::new(endpoint.as_deref(), service, deadline());
     if let Ok(mut g) = CURRENT.lock() {
         *g = Some(Run::on(sink, component, "run"));
     }
@@ -142,6 +155,15 @@ mod tests {
     #[test]
     fn the_exit_time_push_deadline_is_within_the_hot_read_budget() {
         assert!(DEADLINE <= Duration::from_millis(250));
+    }
+
+    #[test_id(twq18jf)]
+    #[test]
+    fn the_push_deadline_is_the_override_when_it_names_milliseconds_else_the_default() {
+        assert_eq!(deadline_from(Some("30000")), Duration::from_secs(30));
+        assert_eq!(deadline_from(Some("0")), Duration::ZERO);
+        assert_eq!(deadline_from(Some("soon")), DEADLINE);
+        assert_eq!(deadline_from(None), DEADLINE);
     }
 
     #[test_id(t3cmerb)]
