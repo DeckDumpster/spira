@@ -300,8 +300,8 @@ mod tests {
         assert!(!still(&[proc(1, 5, "cat"), proc(2, 0, "sh")]), "it started");
         assert!(stirred(&before, &before, &young, true), "a marked compile");
         for argv in [
-            "/usr/bin/rustc --crate-name a",
-            "sccache /t/rustc -",
+            "nix/bin/rustc --crate-name a",
+            "sccache t/rustc -",
             "sleep 9",
         ] {
             let p = [proc(1, 5, argv)];

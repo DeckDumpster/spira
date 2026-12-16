@@ -1895,7 +1895,7 @@ pub(crate) mod verdict_run {
                 .as_str()
                 .unwrap_or_else(|| panic!("no shell prefix: {settings}"));
             let (program, ms) = prefix.split_once(" --bound-run ").unwrap();
-            assert!(program.ends_with("/bin/dwarf"), "{prefix}");
+            assert!(Path::new(program).ends_with("bin/dwarf"), "{prefix}");
             assert_eq!(ms.parse::<u64>().unwrap(), still * 400, "{site:?}");
         }
     }
