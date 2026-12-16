@@ -1993,7 +1993,7 @@ pub fn run_with_fixtures(
     let until = script.until;
     let clock = VirtualClock::new(0);
     let c: Arc<dyn Clock> = Arc::new(clock.clone());
-    let units = Arc::new(ScriptedUnits::new(c.clone()));
+    let units = Arc::new(ScriptedUnits::new(Arc::new(clock.clone())));
     let mut lc = Lc::default();
     for b in &script.beads {
         lc.due.push((b.at, Due::File(b.id.clone())));
