@@ -1,10 +1,11 @@
 //! MAIN HEALTH: the landing ref passes the fences every branch is judged by, since a red base
 //! turns every bead's gate red. `source-reconciler` runs the fences on a checkout of the landing
 //! ref; the row declares no step, and a red fence standing past the grace is handed to an incident.
+//! An unread or unobservable fence is handed to none.
 
 use decider::{Ask, Decider, Decision, Effect, Input, Row, Values};
 
-use crate::host_wire::{self as host, Carry, HostRow, Judged};
+use crate::host_wire::{self as host, Carry, HostRow, Judged, Unread};
 use crate::reconciler_wire::{self as wire, HealthSeen, Verdict};
 use crate::row_hysteresis::{self as hysteresis, Limits};
 
@@ -59,7 +60,7 @@ impl Decider for Decide {
     }
 
     fn decide(&self, input: &Input<'_, Carry, Limits>) -> Decision<Carry> {
-        let mut d = host::turn(&ROW, input, input.config, &(), judge);
+        let mut d = host::turn_with(&ROW, input, input.config, Unread::Ignored, &(), judge);
         for e in &mut d.effects {
             if let Effect::Probe(r) = e {
                 r.deadline_ms = wire::MAIN_HEALTH_DEADLINE_MS;
@@ -134,6 +135,24 @@ mod tests {
         );
     }
 
+    #[test_id(turzblb)]
+    #[test]
+    fn a_reading_that_fails_between_two_red_ones_does_not_restart_the_red_fences_grace() {
+        let red = answered(wire::MAIN_HEALTH_READ, &seen(&[red()]));
+        let first = looked(&Decide, &limits(), 0, &Carry::default(), &red);
+        let failing = failed(wire::MAIN_HEALTH_READ, "source-reconciler exited");
+        let between = looked(&Decide, &limits(), BACKSTOP_MS, &first.carry, &failing);
+        let again = looked(&Decide, &limits(), GRACE_MS, &between.carry, &red);
+        assert_eq!(
+            incidents(&again.effects),
+            [(
+                "reconciler:main-health".to_string(),
+                "reconciler row main-health: a gap with no declared step has stood past grace"
+                    .to_string()
+            )]
+        );
+    }
+
     #[test_id(t7y629q)]
     #[test]
     fn a_red_fence_short_of_the_grace_is_not_handed_on() {
@@ -174,27 +193,6 @@ mod tests {
             &answered(wire::MAIN_HEALTH_READ, &s),
         );
         assert_eq!(d.carry.keep, Default::default());
-    }
-
-    #[test_id(thbm0qc)]
-    #[test]
-    fn a_source_reported_down_is_an_unread_reading_handed_on_past_the_grace() {
-        let turns = standing(
-            &Decide,
-            &limits(),
-            BACKSTOP_MS,
-            GRACE_MS,
-            &failed(wire::MAIN_HEALTH_READ, "source-reconciler exited"),
-        );
-        let raised: Vec<_> = turns.iter().flat_map(|d| incidents(&d.effects)).collect();
-        assert_eq!(
-            raised,
-            [(
-                "reconciler:main-health".to_string(),
-                "reconciler row main-health: its reading has gone unanswered past grace"
-                    .to_string()
-            )]
-        );
     }
 
     #[test_id(td2hr0h)]

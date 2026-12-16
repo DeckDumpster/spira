@@ -8,4 +8,4 @@
 
 **Library:** `decider`, `reconciler`
 
-**On failure:** A fence that cannot be observed is an unknown reading, handed to an incident once it has stood past `SPIRA_RECONCILER_GRACE_SECS`; a source that is down hands nothing on.
+**On failure:** A fence that cannot be observed and a source that is down are unknown readings and hand nothing on; `spira-main-health-unanswered` pages for them.

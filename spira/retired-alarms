@@ -9,3 +9,6 @@ incident:hel-closed-stranded
 incident:dedup-meter-nonzero
 incident:DRAINING: world.sh calls gated
 incident:idle-while-ready:*
+incident:pressure-disk-free-*
+incident:slow-query
+incident:lifecycle-rowless-beads

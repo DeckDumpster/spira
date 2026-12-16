@@ -1,17 +1,17 @@
 //! ROWLESS BEADS: an open bead with no lifecycle row can never be claimed. Each sweep after the
 //! first full one looks only at beads created since the last check and those already missing; a
-//! full sweep of every live bead runs once per full-sweep interval.
+//! full sweep of every live bead runs once per full-sweep interval. The check raises nothing:
+//! `spira-rowless-items` reads the count each sweep's read pushes.
 
 use decider::{Ask, Decider, Decision, Input, Values};
 use serde::{Deserialize, Serialize};
 
-use crate::host_checks_wire::{turn, Carry, Cond, Probe, Reading};
+use crate::host_checks_wire::{turn, Carry, Probe, Reading};
 use crate::sentinel_wire::EVERY_MS;
 
 pub const NAME: &str = "rowless-beads-check";
 /// The message that sweeps the store for open beads with no lifecycle row.
 pub const READ: &str = "source-disk.rowless.read";
-pub const REFERENCE: &str = "incident:lifecycle-rowless-beads";
 const MAX_FILE: &str = "SPIRA_CONDITIONS_MAX_FILE";
 /// How far before the last check a partial sweep reaches back, for clock skew.
 const OVERLAP_SECS: i64 = 120;
@@ -32,8 +32,6 @@ pub struct Plan {
 /// The configuration the source reads from its environment.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Limits {
-    pub cap: usize,
-    pub sustain_secs: i64,
     pub full_secs: i64,
 }
 
@@ -93,35 +91,10 @@ pub fn plan(own: &Own, now: i64) -> Plan {
     }
 }
 
-pub fn cond(missing: &[String], cap: usize, sustain_secs: i64) -> Option<Cond> {
-    if missing.is_empty() {
-        return None;
-    }
-    let shown: Vec<&str> = missing
-        .iter()
-        .take(cap.max(1))
-        .map(String::as_str)
-        .collect();
-    let more = missing.len() - shown.len();
-    Some(Cond {
-        key: "rowless-beads".into(),
-        reference: REFERENCE.into(),
-        title: "LIFECYCLE: open beads have no lifecycle row and can never be claimed".into(),
-        body: format!(
-            "{} open bead(s) have no lifecycle record so no builder can claim them: {}{}.\n\nA creation path did not run `spira-lc create-bead`. Create the rows (`spira-lc create-bead <id>`) and find the path that filed them.\n",
-            missing.len(),
-            shown.join(", "),
-            if more > 0 { format!(" (+{more} more)") } else { String::new() }
-        ),
-        priority: 0,
-        sustain_secs,
-    })
-}
-
-/// The condition `seen` makes and the sweep it leaves; a store that did not answer is unknown.
-pub fn reading(seen: Seen, own: &Own) -> (Reading, Own) {
+/// The sweep `seen` leaves; a store that did not answer leaves the last one.
+pub fn swept_to(seen: Seen, own: &Own) -> Own {
     let Ok(missing) = seen.missing else {
-        return (Reading::Unknown, own.clone());
+        return own.clone();
     };
     let now = seen.asked.at;
     let prior = own.sweep.as_ref();
@@ -137,14 +110,10 @@ pub fn reading(seen: Seen, own: &Own) -> (Reading, Own) {
         watermark: seen.watermark,
         missing,
     };
-    let standing = cond(&next.missing, seen.limits.cap, seen.limits.sustain_secs);
-    (
-        Reading::Standing(standing.into_iter().collect()),
-        Own {
-            sweep: Some(next),
-            full_secs: seen.limits.full_secs,
-        },
-    )
+    Own {
+        sweep: Some(next),
+        full_secs: seen.limits.full_secs,
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -162,7 +131,8 @@ impl Probe for Decide {
 
     fn reading(_: &Config, body: &str, own: &Own, _: i64) -> Result<(Reading, Own), String> {
         let seen: Seen = serde_json::from_str(body).map_err(|e| format!("{READ}: {e}"))?;
-        Ok(reading(seen, own))
+        // Unknown, never an empty standing set: that would clear what an earlier release filed.
+        Ok((Reading::Unknown, swept_to(seen, own)))
     }
 
     fn max_file(cfg: &Config) -> usize {
@@ -215,17 +185,10 @@ impl Decider for Decide {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::host_checks_wire::{CondAct, CONDITION, NOTED};
     use decider::{Asked, Effect, Event, Outcome};
 
-    const SUSTAIN: i64 = 300;
-
     fn limits() -> Limits {
-        Limits {
-            cap: 20,
-            sustain_secs: SUSTAIN,
-            full_secs: 3600,
-        }
+        Limits { full_secs: 3600 }
     }
 
     fn answered(name: &str, input: &str, outcome: Outcome) -> Event {
@@ -265,84 +228,13 @@ mod tests {
         })
     }
 
-    fn acts(d: &Decision<Carry<Own>>) -> Vec<CondAct> {
-        d.effects
-            .iter()
-            .filter_map(|e| match e {
-                Effect::Request(r) if r.name == CONDITION => serde_json::from_str(&r.input).ok(),
-                _ => None,
-            })
-            .collect()
-    }
-
-    #[test_id(trywyyc)]
-    #[test]
-    fn one_rowless_bead_raises_once_it_has_stood_the_sustain_and_not_a_second_before() {
-        let t0 = 1_000_000;
-        let first = turn_at(
-            &swept(&Carry::default(), t0, &["sp-a"]),
-            t0,
-            &Carry::default(),
-        );
-        assert!(acts(&first).is_empty(), "{:?}", first.effects);
-        let early = t0 + SUSTAIN - 1;
-        let before = turn_at(&swept(&first.carry, early, &["sp-a"]), early, &first.carry);
-        assert!(acts(&before).is_empty(), "{:?}", before.effects);
-        let due = t0 + SUSTAIN;
-        let at = turn_at(&swept(&before.carry, due, &["sp-a"]), due, &before.carry);
-        let [CondAct::Raise {
-            reference,
-            body,
-            priority,
-            ..
-        }] = &acts(&at)[..]
-        else {
-            panic!("{:?}", at.effects)
-        };
-        assert_eq!((reference.as_str(), *priority), (REFERENCE, 0));
-        assert!(
-            body.contains("1 open bead(s)") && body.contains("sp-a"),
-            "{body}"
-        );
-    }
-
-    #[test_id(tv4q8x3)]
-    #[test]
-    fn a_sweep_that_finds_none_clears_the_raised_condition() {
-        let t0 = 1_000_000;
-        let over = turn_at(
-            &swept(&Carry::default(), t0, &["sp-a"]),
-            t0,
-            &Carry::default(),
-        );
-        let due = t0 + SUSTAIN;
-        let raise = turn_at(&swept(&over.carry, due, &["sp-a"]), due, &over.carry);
-        let [Effect::Request(r), Effect::CarryUnjournaled] = &raise.effects[..] else {
-            panic!("{:?}", raise.effects)
-        };
-        let raised = turn_at(
-            &answered(CONDITION, &r.input, Outcome::Succeeded(NOTED.into())),
-            due,
-            &raise.carry,
-        );
-        let none = turn_at(
-            &swept(&raised.carry, due + 120, &[]),
-            due + 120,
-            &raised.carry,
-        );
-        let [CondAct::Clear { reference, .. }] = &acts(&none)[..] else {
-            panic!("{:?}", none.effects)
-        };
-        assert_eq!(reference, REFERENCE);
-    }
-
     #[test_id(taqk28t)]
     #[test]
     fn a_source_reported_down_or_a_store_that_did_not_answer_raises_clears_and_moves_nothing() {
         let t0 = 1_000_000;
         let raised = Carry {
             standing: crate::host_checks_wire::Standing {
-                filed: [("rowless-beads".to_string(), REFERENCE.to_string())].into(),
+                filed: [("rowless-beads".to_string(), "a-held-reference".to_string())].into(),
                 ..Default::default()
             },
             own: Own {

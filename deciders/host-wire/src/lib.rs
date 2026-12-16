@@ -279,6 +279,15 @@ fn hand_unstepped(
     Some(hysteresis::raise(limits, &row.row, now, &title, &body))
 }
 
+/// What a row does with a reading that went unanswered or could not be observed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Unread {
+    /// Handed to an incident once it has stood past the grace.
+    HandedOn,
+    /// Unknown: no incident, and the gap's history stands.
+    Ignored,
+}
+
 /// The one turn of a host row. A wake asks the source; the
 /// answer is judged and stepped on; a source that failed or did not answer is a reading that went
 /// unanswered; a refused incident is raised again.
@@ -286,6 +295,18 @@ pub fn turn<C>(
     row: &HostRow,
     input: &Input<'_, Carry, C>,
     limits: &Limits,
+    ask: &impl Serialize,
+    judge: impl FnOnce(&str) -> Result<Judged, String>,
+) -> decider::Decision<Carry> {
+    turn_with(row, input, limits, Unread::HandedOn, ask, judge)
+}
+
+/// [`turn`] for a row that says what an unread reading does.
+pub fn turn_with<C>(
+    row: &HostRow,
+    input: &Input<'_, Carry, C>,
+    limits: &Limits,
+    unread: Unread,
     ask: &impl Serialize,
     judge: impl FnOnce(&str) -> Result<Judged, String>,
 ) -> decider::Decision<Carry> {
@@ -312,12 +333,16 @@ pub fn turn<C>(
                     steps: vec![],
                 },
             };
-            let gap = match judged.reading {
+            let reading = match judged.reading {
+                Reading::Unreadable(_) if unread == Unread::Ignored => Reading::Unknown,
+                other => other,
+            };
+            let gap = match reading {
                 Reading::Gap(g) => g,
                 _ => 0.0,
             };
             let now = asked_ms;
-            let looked = keep.look(now, judged.reading, &row.row, limits);
+            let looked = keep.look(now, reading, &row.row, limits);
             effects.extend(looked.effects);
             if row.steps {
                 if let Some(on) = looked.step_on {
