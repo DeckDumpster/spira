@@ -76,7 +76,8 @@ Where `spira.home_repo_ships_release` is `false`, a landing in the Home reposito
    `unit-ensure` to install units that are new. It restarts the services whose inputs changed (the store
    server first), waits for them, and checks the store answers reads. Any failure after the swap restores
    the tool environment, unit files, `current`, the configuration and the restarted units. Success records
-   `activated` and publishes `release/active`.
+   `activated`, publishes `release/active` and clears the held alarms on the release's retired list
+   (`spira/retired-alarms`).
 
 4. **Check.** `doctor` reports health. `skew check` reports whether the activated release is the latest;
    `units-install --diff` reports whether installed units still match the templates.

@@ -324,6 +324,50 @@ pub fn clear_superseded(
     Ok(over)
 }
 
+/// The shipped list, under the harness home, of references whose detectors are gone.
+pub const RETIRED_FILE: &str = "retired-alarms";
+
+/// Whether `reference` is on `list`: one exact reference a line, or a prefix ended by `*`.
+/// Blank lines and `#` comments are skipped. A bare `*` retires nothing: it would clear every alarm.
+fn retired(list: &str, reference: &str) -> bool {
+    list.lines().map(str::trim).any(|entry| {
+        !entry.starts_with('#')
+            && match entry.strip_suffix('*') {
+                Some(prefix) => !prefix.is_empty() && reference.starts_with(prefix),
+                None => entry == reference,
+            }
+    })
+}
+
+/// [`clear`]s every held alarm on `list`, under the incident lock. One the broker does not take
+/// keeps its row for the next call, and the others are still cleared. Answers those cleared.
+pub fn clear_retired_held(
+    env: &intake::Env,
+    reporter: &Reporter,
+    list: &str,
+) -> Result<Vec<String>, String> {
+    let state_path = env.spira_run_path(STATE_FILE);
+    with_incident_lock(&env.lock_path, env.lock_wait_s, || {
+        let mut cleared = Vec::new();
+        let mut refused = Vec::new();
+        for row in read(&state_path)? {
+            if !retired(list, &row.reference) {
+                continue;
+            }
+            match clear(reporter, &state_path, &row.reference) {
+                Ok(()) => cleared.push(row.reference),
+                Err(e) => refused.push(e),
+            }
+        }
+        if refused.is_empty() {
+            Ok(cleared)
+        } else {
+            Err(refused.join("; "))
+        }
+    })
+    .unwrap_or_else(|| Err("another intake held the lock".into()))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Raised {
     Noted,
@@ -445,6 +489,22 @@ mod tests {
         let (due, s) = decide(&s, "incident:y", 1001);
         assert!(due);
         assert!(s.contains("incident:x\t1000") && s.contains("incident:y\t1001"));
+    }
+
+    #[test_id(tvb6l06)]
+    #[test]
+    fn the_retired_list_matches_a_whole_reference_or_a_starred_prefix_and_never_everything() {
+        let list = "# incident:comment*\n\n  incident:a \nincident:family:*\n*\n";
+        for (reference, on) in [
+            ("incident:a", true),
+            ("incident:ab", false),
+            ("incident:family:x", true),
+            ("incident:family", false),
+            ("incident:comment", false),
+            ("incident:other", false),
+        ] {
+            assert_eq!(retired(list, reference), on, "{reference}");
+        }
     }
 
     #[test_id(tr4pe04)]

@@ -798,3 +798,124 @@ fn a_request_that_never_finishes_is_answered_and_dropped() {
 
     assert!(reply.starts_with("HTTP/1.1 400 "), "{reply:?}");
 }
+
+/// `incident` run as activation runs it, over `d` as its run directory.
+struct Activated<'a> {
+    d: &'a testkit::TempDir,
+    env: Vec<(String, String)>,
+}
+
+impl<'a> Activated<'a> {
+    fn on(broker: &Broker, d: &'a testkit::TempDir) -> Self {
+        let env = spira_config::process::fixture_metrics_env(
+            d,
+            "",
+            &[
+                ("SPIRA_BROKER_SOCKET", broker.socket().to_str().unwrap()),
+                ("SPIRA_RUN", d.path().to_str().unwrap()),
+                ("SPIRA_PUB_CONNECT_DEADLINE_MS", "60000"),
+            ],
+        );
+        std::fs::create_dir_all(d.join("release/bin")).unwrap();
+        // The release's own harness home, as activation runs it, shipping a made-up list.
+        let home = d.join("release/spira");
+        std::fs::create_dir_all(&home).unwrap();
+        let mut env: Vec<_> = env.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+        for (_, v) in env.iter_mut().filter(|(k, _)| k == "SPIRA_HOME") {
+            for entry in std::fs::read_dir(&*v).unwrap().map(Result::unwrap) {
+                if entry.file_name() != incident::alarm::RETIRED_FILE {
+                    std::os::unix::fs::symlink(entry.path(), home.join(entry.file_name())).unwrap();
+                }
+            }
+            *v = home.display().to_string();
+        }
+        std::fs::write(
+            home.join(incident::alarm::RETIRED_FILE),
+            "# made up\nincident:retired-example\nincident:retired-family:*\n",
+        )
+        .unwrap();
+        Activated { d, env }
+    }
+
+    fn run(&self, args: &[&str], reference: &str) -> Output {
+        std::process::Command::new(testkit::bin_exe("incident"))
+            .args(args)
+            .env_clear()
+            .envs(self.env.clone())
+            .env("SPIRA_RELEASE", self.d.join("release"))
+            .env("HOME", self.d.path())
+            .env("SPIRA_INCIDENT_REF", reference)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    }
+
+    fn raise(&self, reference: &str) {
+        let out = self.run(&["alarm", "made up", "-"], reference);
+        assert!(out.status.success(), "{out:?}");
+    }
+
+    fn clear_retired(&self) -> Output {
+        self.run(&["clear-retired"], "")
+    }
+
+    fn held(&self) -> Vec<String> {
+        let state = std::fs::read_to_string(self.d.join("incident-alarms.tsv")).unwrap();
+        let mut held = incident::alarm::references(&state);
+        held.sort();
+        held
+    }
+}
+
+const RETIRED: [&str; 3] = [
+    "incident:kept-example",
+    "incident:retired-example",
+    "incident:retired-family:builder",
+];
+
+#[test_id(t3ozm6s)]
+#[test]
+fn activation_clears_the_held_alarms_the_list_retires_and_leaves_the_others() {
+    let (broker, d) = (Broker::up(), testkit::TempDir::new("incident-retired"));
+    let activated = Activated::on(&broker, &d);
+    for reference in RETIRED {
+        activated.raise(reference);
+    }
+    let before = alarms(&broker);
+    assert_eq!(before.len(), 3, "{before:?}");
+
+    let out = activated.clear_retired();
+
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(activated.held(), ["incident:kept-example"]);
+    let kept: Vec<_> = before
+        .into_iter()
+        .filter(|(t, _)| t == "alarm/incident:kept-example")
+        .collect();
+    assert_eq!(alarms(&broker), kept);
+}
+
+#[test_id(tsfbjem)]
+#[test]
+fn a_retired_alarm_whose_clear_the_broker_refuses_is_cleared_at_the_next_activation() {
+    let (mut broker, d) = (
+        Broker::up(),
+        testkit::TempDir::new("incident-retired-refused"),
+    );
+    let activated = Activated::on(&broker, &d);
+    for reference in RETIRED {
+        activated.raise(reference);
+    }
+    broker.stop();
+
+    let refused = activated.clear_retired();
+
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert_eq!(activated.held(), RETIRED);
+
+    broker.restart();
+    let next = activated.clear_retired();
+
+    assert!(next.status.success(), "{next:?}");
+    assert_eq!(activated.held(), ["incident:kept-example"]);
+}
