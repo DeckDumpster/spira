@@ -2388,6 +2388,8 @@ fn skuld_review_apply(bead_id: &str) -> Option<(i32, String)> {
 
 /// What applying a request's notes does to the world.
 trait Applying: ::bead::settle::Releasing {
+    /// Whether `id` is done with, so nothing more will be written on it.
+    fn ended(&self, id: &str) -> Result<bool, String>;
     /// The request's metadata as it stands now.
     fn metadata_now(
         &self,
@@ -2468,12 +2470,23 @@ impl Review {
             return Some(refusal);
         }
         self.release_settled(w).err().map(|e| {
+            // Lets `skuld-apply` finish this while the request is still WORKING.
+            let _ = w.record(&self.request, &format!("{RELEASE_OWED}=1"));
             (CANNOT_TELL, format!("cannot tell: {0} was left WORKING; a follow-up it holds was not released (run work done again, or spira-lc skuld-apply {0}): {e}", self.request))
         })
     }
 
     fn release_settled(&self, w: &dyn Applying) -> Result<Vec<String>, String> {
         release_settled(&self.request, w, || Ok(self.notes.clone()))
+    }
+
+    /// A request not yet done, a fresh redraft say, has settled nothing though nothing of it is
+    /// outstanding.
+    fn release_on_apply(&self, w: &dyn Applying) -> Result<Vec<String>, String> {
+        if !self.metadata.contains_key(RELEASE_OWED) && !w.ended(&self.request)? {
+            return Ok(Vec::new());
+        }
+        self.release_settled(w)
     }
 
     fn hold_or_apply(&self, rostered: bool, w: &dyn Applying) -> Option<(i32, String)> {
@@ -2700,7 +2713,7 @@ impl Review {
             )
         };
         if held.is_empty() {
-            return self.release_settled(w).map_err(unfinished);
+            return self.release_on_apply(w).map_err(unfinished);
         }
         let amends = ::bead::amend_notes(&self.notes);
         let amend_of = |title: &str| amends.iter().find(|a| a.title == title);
@@ -2773,10 +2786,13 @@ impl Review {
                 })
                 .map_err(|e| unreleased(id, e))?;
         }
-        released.extend(self.release_settled(w).map_err(unfinished)?);
+        released.extend(self.release_on_apply(w).map_err(unfinished)?);
         Ok(released)
     }
 }
+
+/// Set on a request whose `work done` could not release what it holds.
+const RELEASE_OWED: &str = "skuld_release_owed";
 
 /// [`::bead::settle::release_settled`] over the request's metadata as it stands.
 fn release_settled(
@@ -2867,6 +2883,10 @@ impl ::bead::settle::Releasing for LiveHeld {
 }
 
 impl Applying for LiveHeld {
+    fn ended(&self, id: &str) -> Result<bool, String> {
+        let row = crate::plane::bead(id).map_err(|e| format!("{e:?}"))?;
+        Ok(row.is_some_and(|r| r.state.is_terminal()))
+    }
     fn metadata_now(
         &self,
         request: &str,
@@ -7497,6 +7517,8 @@ mod tests {
         edges: std::cell::RefCell<Vec<(String, String, String)>>,
         /// The unhold a settled request makes fails once.
         unhold_fails: std::cell::Cell<bool>,
+        /// The request is not done yet.
+        working: bool,
         replaced: std::cell::Cell<usize>,
     }
 
@@ -7538,6 +7560,9 @@ mod tests {
     }
 
     impl super::Applying for Held {
+        fn ended(&self, _: &str) -> Result<bool, String> {
+            Ok(!self.working)
+        }
         fn item(&self, id: &str) -> Result<super::Item, String> {
             let filer = id == "sp-b";
             Ok(super::Item {
@@ -8050,6 +8075,47 @@ mod tests {
         assert_eq!(held_now(&world), ["sp-later", "sp-parked"]);
         assert_eq!(world.replaced.get(), 1, "the body is applied once");
         assert_eq!(declined_note(&world, "sp-f2").len(), 1);
+    }
+
+    #[test_id(tlhxgoo)]
+    #[test]
+    fn applying_a_redraft_that_is_not_done_releases_none_of_the_holds_moved_to_it() {
+        let world = Held {
+            working: true,
+            ..Held::default()
+        };
+        hold(&world, "sp-f2", ::bead::source_check::hold_why("sp-r2"));
+        let applied = reviewing("sp-r2", "", &world, &[]).on_allowed(&world);
+        assert_eq!(applied, Ok(vec![]));
+        assert_eq!(held_now(&world), ["sp-f2"]);
+        assert!(declined_note(&world, "sp-f2").is_empty());
+    }
+
+    #[test_id(thwgqim)]
+    #[test]
+    fn apply_finishes_the_release_a_done_that_left_the_request_working_owes() {
+        let world = Held {
+            working: true,
+            ..moved_to_a_redraft(true)
+        };
+        world.unhold_fails.set(true);
+        let review = || reviewing("sp-r2", DRAFT, &world, &FOLLOWUP);
+        assert!(review().on_done(true, &world).is_some());
+        let applied = review().on_allowed(&world);
+        assert_eq!(applied, Ok(vec!["sp-f1".to_string(), "sp-f2".to_string()]));
+    }
+
+    #[test_id(tmsw5sy)]
+    #[test]
+    fn work_done_with_a_review_still_held_releases_no_declined_follow_up() {
+        let world = moved_to_a_redraft(false);
+        let done = reviewing("sp-r2", DRAFT, &world, &FOLLOWUP).on_done(true, &world);
+        assert_eq!(done, None);
+        assert_eq!(
+            held_now(&world),
+            ["sp-f1", "sp-f2", "sp-later", "sp-parked"]
+        );
+        assert!(declined_note(&world, "sp-f2").is_empty());
     }
 
     /// `sp-r1` holds a review of `sp-f1`, declined, and `title` is what Spira filed or applied.
@@ -9023,6 +9089,9 @@ mod tests {
     }
 
     impl super::Applying for Writes {
+        fn ended(&self, _: &str) -> Result<bool, String> {
+            Ok(true)
+        }
         fn metadata_now(
             &self,
             _: &str,

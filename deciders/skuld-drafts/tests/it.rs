@@ -844,6 +844,26 @@ fn assert_released_as_declined(filer: &Filer, follow_up: &str) {
     assert_eq!(notes.matches("was declined: it stands as filed").count(), 1, "{notes}");
 }
 
+/// The verbs, over a title already filed or applied with a declined review's hold still standing.
+#[test_id(tlgxd32)]
+#[test]
+fn a_repeat_of_spiras_filing_or_replacement_releases_what_still_stands() {
+    let filer = Filer::new("skuld-drafts-release-repeat");
+    let (request, _) = filer.request(&[GONE, ONE], false);
+    let item = filer.create("One", "plan,repo:demo", "1");
+    filer.ok(&["create-bead", &item, "--repo", "demo", "--ready"]);
+    let mark = format!("{}={item}", draft_key(DraftMark::Filed, "One"));
+    filer.ok(&["content", "update", &request, "--set-metadata", &mark]);
+    for verb in [vec!["skuld-file", &request, "One"], vec!["skuld-amend", &request, &item, "One"]] {
+        let follow_up = declined_follow_up(&filer, &request);
+        let mut argv = vec!["work", "-"];
+        argv.extend(verb);
+        argv.extend(["--actor", drafts::FILER]);
+        filer.ok(&argv);
+        assert_released_as_declined(&filer, &follow_up);
+    }
+}
+
 const GONE: &str = "### Draft: Gone\n\n## Build\nthe dropped thing\nDepends: none";
 
 #[test_id(twirz9u)]
