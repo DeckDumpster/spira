@@ -4512,6 +4512,9 @@ mod tests {
             let ready = self.reached.as_mut().poll(&mut cx).is_ready();
             if ready {
                 self.reached = (self.next)();
+            } else {
+                // Only a wake after this poll counts.
+                self.woken.0.store(false, Ordering::SeqCst);
             }
             ready
         }
@@ -4529,6 +4532,22 @@ mod tests {
         }
     }
 
+    /// A child that exits 3 once the fifo it reads has been opened and closed.
+    #[cfg(unix)]
+    fn held_child(dir: &testkit::TempDir) -> (PathBuf, UnitSpec) {
+        let fifo = dir.path().join("go");
+        let c = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: a NUL-terminated path this test owns.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let script = "read _ <\"$1\"; exit 3";
+        let held = spec(
+            "t",
+            "k",
+            &["sh", "-c", script, "sh", fifo.to_str().unwrap()],
+        );
+        (fifo, held)
+    }
+
     /// A real child, so `law-a-unit-test-calls-no-binary` does not hold here: the wake is the
     /// operating system's report of its exit.
     #[cfg(unix)]
@@ -4536,30 +4555,14 @@ mod tests {
     #[tokio::test]
     async fn a_childs_exit_fires_the_process_units_wake() {
         let dir = testkit::TempDir::new("units-wake");
-        let fifo = dir.path().join("go");
-        let c = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
-        // SAFETY: a NUL-terminated path this test owns.
-        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let (fifo, held) = held_child(&dir);
         let u = ProcessUnits::new(Arc::new(VirtualClock::new(0)));
-        let next = next_end(&u);
-        let h = u
-            .start(&spec(
-                "t",
-                "k",
-                &[
-                    "sh",
-                    "-c",
-                    "read _ <\"$1\"; exit 3",
-                    "sh",
-                    fifo.to_str().unwrap(),
-                ],
-            ))
-            .unwrap();
+        let h = u.start(&held).unwrap();
         let mut wake = Waiting::on(&u);
         assert!(!wake.ready(), "the child still runs");
         // Opens once the child is reading; closing it ends the read.
         drop(std::fs::OpenOptions::new().write(true).open(&fifo).unwrap());
-        next().await;
+        wake.reached.await;
         let ran = u.ran().unwrap();
         assert_eq!(ran.len(), 1);
         assert_eq!((&ran[0].handle, ran[0].exit), (&h, Exit::Code(3)));
@@ -4653,6 +4656,42 @@ mod tests {
         assert_eq!(u.ran().unwrap().len(), 1);
         assert!(u.ran().unwrap().is_empty());
         assert!(!Waiting::on(&u).ready(), "nothing is owed after the drain");
+    }
+
+    /// A real child, so `law-a-unit-test-calls-no-binary` does not hold here: `stop` kills one.
+    #[cfg(unix)]
+    #[test_id(t2gw0mv)]
+    #[test]
+    fn a_stopped_process_unit_fires_the_wake_and_stays_owed_until_drained() {
+        let u = ProcessUnits::new(Arc::new(VirtualClock::new(0)));
+        let h = u.start(&spec("t", "k", &["sleep", "30"])).unwrap();
+        let mut wake = Waiting::on(&u);
+        assert!(!wake.ready());
+        u.stop(&h).unwrap();
+        assert!(wake.fired());
+        u.detail(&h).unwrap();
+        assert!(Waiting::on(&u).ready(), "a read does not take the end");
+        assert_eq!(u.ran().unwrap().len(), 1);
+        assert!(!Waiting::on(&u).ready(), "nothing is owed after the drain");
+    }
+
+    /// A real child, so `law-a-unit-test-calls-no-binary` does not hold here: the wake is the
+    /// operating system's report of the second child's exit.
+    #[cfg(unix)]
+    #[test_id(trh1c09)]
+    #[tokio::test]
+    async fn a_restarted_process_units_new_child_fires_the_wake() {
+        let dir = testkit::TempDir::new("units-wake-restart");
+        let (fifo, held) = held_child(&dir);
+        let u = ProcessUnits::new(Arc::new(VirtualClock::new(0)));
+        let h = u.start(&held).unwrap();
+        u.restart(&h).unwrap();
+        assert_eq!(u.ran().unwrap().len(), 1, "the first child's end");
+        let mut wake = Waiting::on(&u);
+        assert!(!wake.ready(), "the second child still runs");
+        drop(std::fs::OpenOptions::new().write(true).open(&fifo).unwrap());
+        wake.reached.await;
+        assert_eq!(u.ran().unwrap()[0].exit, Exit::Code(3));
     }
 
     #[test_id(t5j4rf2)]

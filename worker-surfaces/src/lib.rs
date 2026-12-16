@@ -40,13 +40,9 @@ impl Clock for ProgramClock {
 }
 
 impl AlarmClock for ProgramClock {
-    /// Under an override the time stands still, so a later one is never reached.
     fn reached(&self, at_ms: u64) -> Reached {
-        match spira_config::vtime::override_epoch() {
-            None => WallClock.reached(at_ms),
-            Some(_) if self.now_ms() >= at_ms => Box::pin(std::future::ready(())),
-            Some(_) => Box::pin(std::future::pending()),
-        }
+        let held = spira_config::vtime::override_epoch().map(|s| s * 1000);
+        ports::reached_unless_held(held, at_ms)
     }
 }
 
