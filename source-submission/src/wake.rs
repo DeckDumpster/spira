@@ -29,10 +29,12 @@ pub enum Report {
 }
 
 /// Whether a socket on `held` can keep `addr` from being bound: same port, on the same address
-/// or a wildcard of either family (a `[::]` listener holds the IPv4 port too).
+/// or with a wildcard on either side (a `[::]` listener holds the IPv4 port too).
 fn overlaps(held: SocketAddr, addr: SocketAddr) -> bool {
     held.port() == addr.port()
-        && (held.ip().is_unspecified() || held.ip().to_canonical() == addr.ip().to_canonical())
+        && (held.ip().is_unspecified()
+            || addr.ip().is_unspecified()
+            || held.ip().to_canonical() == addr.ip().to_canonical())
 }
 
 /// Whether `report` says a socket that could have held `addr` is gone.
@@ -516,6 +518,10 @@ mod tests {
         for other in ["127.0.0.1:2526", "127.0.0.2:2525", "[::1]:2525"] {
             assert!(!frees(&destroyed(other), ours), "{other}");
         }
+        assert!(frees(
+            &destroyed("127.0.0.2:2525"),
+            "0.0.0.0:2525".parse().unwrap()
+        ));
         assert!(frees(&Report::Lost, ours));
     }
 
