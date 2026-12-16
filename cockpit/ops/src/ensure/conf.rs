@@ -22,6 +22,8 @@ pub struct Conf {
     pub dash_session: String,
     pub socket: String,
     pub session: String,
+    /// Seconds a follower waits for a rotation's end, as configured; judged by the follower.
+    pub rotate_wait: String,
 }
 
 fn named(env: &BTreeMap<String, String>, key: &str) -> Result<String, String> {
@@ -86,6 +88,7 @@ impl Conf {
                 .get("CONCIERGE_SESSION")
                 .cloned()
                 .unwrap_or_else(|| "concierge".into()),
+            rotate_wait: r.get(super::follow::WAIT_KEY).to_string(),
         })
     }
 

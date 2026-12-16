@@ -48,6 +48,23 @@ pub trait Cmds {
     fn run(&self, cmd: &Cmd) -> Out;
 }
 
+/// The main process of a unit, as a waiter needs it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MainProcess {
+    Running(u32),
+    /// The unit is running and names no process yet.
+    Unnamed,
+    Gone,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Waited {
+    Ready,
+    /// The process ended and `ready` still does not hold.
+    Exited,
+    TimedOut,
+}
+
 /// A unit started to outlive the session that asked for it.
 #[derive(Clone, Debug)]
 pub struct Detached {
@@ -63,6 +80,7 @@ pub trait Sysd {
     fn processes(&self, unit: &str) -> Result<Vec<UnitProcess>, String>;
     /// Blocks until the unit is no longer running or `max` has passed; true when it ended.
     fn wait_end(&self, unit: &str, max: Duration) -> Result<bool, String>;
+    fn main_process(&self, unit: &str) -> Result<MainProcess, String>;
     fn start_detached(&self, unit: &str, spec: &Detached) -> Result<(), String>;
 }
 
@@ -87,6 +105,15 @@ pub trait Events {
     /// Blocks until `ready` holds or `max` has passed, looking again whenever something in `dirs`
     /// changes; the watch is set before the first look, so no change is missed. True when ready.
     fn wait_until(&self, dirs: &[PathBuf], max: Duration, ready: &dyn Fn() -> bool) -> bool;
+    /// [`Events::wait_until`] that also ends when `process` does; it is asked again at each
+    /// change until it names one.
+    fn wait_until_or_exit(
+        &self,
+        dirs: &[PathBuf],
+        process: &dyn Fn() -> MainProcess,
+        max: Duration,
+        ready: &dyn Fn() -> bool,
+    ) -> Waited;
     /// Blocks until process `pid` no longer exists or `max` has passed; true when it is gone.
     fn pid_gone(&self, pid: u32, max: Duration) -> bool;
 }

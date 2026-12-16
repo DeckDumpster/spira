@@ -198,6 +198,11 @@ pub fn up(x: &mut Ctx, a: &UpArgs, caller_tmux: Option<&str>) -> i32 {
     if let Err(code) = wait_rotation(x) {
         return code;
     }
+    attach(x, a, caller_tmux)
+}
+
+/// [`up`] once no rotation is in the way.
+pub fn attach(x: &mut Ctx, a: &UpArgs, caller_tmux: Option<&str>) -> i32 {
     if !heal(x, a.force) {
         x.term
             .err("ensure-cockpit: FAILED — the cockpit has no Concierge pane (reason above)");

@@ -311,7 +311,7 @@ pub static ENTRIES: &[Entry] = &[
     Entry {
         verb: "issue-match",
         group: Group::Ask,
-        does: "`show` fetches the images the item is to match, with what the issue says of each, and prints the rule, the render command and each linked source page with its own; otherwise records the pass's one verdict for the tip it was filed for. `none` lets that tip land, `differences <n>` returns the item to REWORK with the list, `cannot-check` keeps it unlanded and tells the Concierge.",
+        does: "`show` fetches the images the item is to match, with what the issue says of each, and prints the rule, the render command and each linked source page with its own; otherwise records the pass's one verdict for the tip it was filed for. `none` lets that tip land, `differences <n>` returns the item to REWORK with the list, `unreachable` returns it naming the states the built page gives no way to check, `cannot-check` keeps it unlanded and tells the Concierge.",
         when: "Issue-match persona only, for the item its pass names.",
         args: &[
             "show",
@@ -319,7 +319,8 @@ pub static ENTRIES: &[Entry] = &[
             "differences <n>   (stdin: `<image> | <render path> | <what differs>`, one line each)",
             "where the issue links source, each image also has, never counted in <n>: `<image> | <render path> | source-render <path>`, `| no-source: <why>` or `| host-drawn <source render path>: <what differs>`",
             "an Apple system face, under `none` or `differences`: `<image> | <render path> | apple-face <face>: <what differs>`, never counted in <n>",
-            "cannot-check   (stdin: which image or state, and why)",
+            "unreachable   (stdin: `<image> | <the state it shows> | no-path: <what is missing>` or `| no-content: <what is missing>`, one line each)",
+            "cannot-check   (stdin: `<image or source page> | <why> | grant: <what to grant>`, one line each)",
         ],
         checks: &[
             "a render is a `steward render` of this item at this tip",

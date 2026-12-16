@@ -1,0 +1,6 @@
+TYPE=u64
+GROUP=sessions
+DOC=COCKPIT_ROTATE_WAIT_SECS — Seconds `cockpit-remote rotate` waits for the rotation it started to record its end before it gives up, naming what it waited for. The rotation itself carries on.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${COCKPIT_ROTATE_WAIT_SECS:=600}"
+SPIRA_CONF_DEFAULT_EOF

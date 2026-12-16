@@ -1,13 +1,15 @@
-//! `cockpit-remote attach|status` — the one command a remote operator's ssh runs, from the
+//! `cockpit-remote attach|status|rotate` — the one command a remote operator's ssh runs, from the
 //! release it sits in, with no login profile behind it.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::ensure::cli::{self, Mode};
+use crate::ensure::follow;
+use crate::ensure::rotate::RotateArgs;
 use crate::ensure::up::UpArgs;
 
-pub const USAGE: &str = "usage: cockpit-remote [attach|status]\n  attach   build or repair the cockpit and attach this terminal to it (the default)\n  status   say what is there and change nothing\n";
+pub const USAGE: &str = "usage: cockpit-remote [attach|status|rotate [--force] [--dry-run]]\n  attach   build or repair the cockpit and attach this terminal to it (the default)\n  status   say what is there and change nothing\n  rotate   replace the Concierge with a fresh session, show its progress, then attach\n           --force    rotate even while round work runs inside the session (it will die)\n           --dry-run  write the handoff and print what would be done; change nothing else\n";
 
 /// `brain` and `hunk` are what the dialer that predates `attach` passed.
 pub fn parse(args: &[String]) -> Result<Mode, String> {
@@ -15,10 +17,23 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
         [] => Ok(Mode::Up(UpArgs::default())),
         [a] if matches!(a.as_str(), "attach" | "brain" | "hunk") => Ok(Mode::Up(UpArgs::default())),
         [a] if a == "status" => Ok(Mode::Status),
-        [a, ..] => Err(format!(
-            "unknown argument '{a}'; the modes are attach and status"
-        )),
+        [a, flags @ ..] if a == "rotate" => {
+            let mut r = RotateArgs::default();
+            for f in flags {
+                match f.as_str() {
+                    "--force" => r.force = true,
+                    "--dry-run" => r.dry_run = true,
+                    other => return Err(unknown(other)),
+                }
+            }
+            Ok(Mode::Rotate(r))
+        }
+        [a, ..] => Err(unknown(a)),
     }
+}
+
+fn unknown(a: &str) -> String {
+    format!("unknown argument '{a}'; the modes are attach, status and rotate")
 }
 
 /// The release a `cockpit-remote` binary belongs to: the directory holding its `bin/`.
@@ -82,7 +97,15 @@ pub fn main_exit() -> std::process::ExitCode {
             for key in [spira_config::RELEASE_ENV, spira_config::process::TOML_ENV] {
                 std::env::set_var(key, &env[key]);
             }
-            cli::run(mode, &env)
+            match mode {
+                Mode::Rotate(a) => {
+                    let caller_tmux = env.get("TMUX").map(String::as_str);
+                    cli::with_ctx(&env, "cockpit-remote", "rotate", |x| {
+                        follow::rotate_and_follow(x, &a, caller_tmux)
+                    })
+                }
+                mode => cli::run(mode, &env),
+            }
         }
         Err(e) => {
             eprintln!("cockpit-remote: {e}");
@@ -94,6 +117,7 @@ pub fn main_exit() -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ensure::rotate::RotateArgs;
 
     fn args(words: &str) -> Vec<String> {
         words.split_whitespace().map(str::to_string).collect()
@@ -120,6 +144,32 @@ mod tests {
             "{e}"
         );
         assert!(parse(&args("attach extra")).is_err());
+    }
+
+    // covers: UC-operator-launchers-14
+    #[test_id(te9vnm1)]
+    #[test]
+    fn rotate_takes_force_and_dry_run_and_an_unknown_argument_names_all_three_modes() {
+        for (words, force, dry_run) in [
+            ("rotate", false, false),
+            ("rotate --force", true, false),
+            ("rotate --dry-run", false, true),
+            ("rotate --force --dry-run", true, true),
+        ] {
+            let want = RotateArgs {
+                force,
+                dry_run,
+                in_unit: false,
+            };
+            assert_eq!(parse(&args(words)), Ok(Mode::Rotate(want)), "{words}");
+        }
+        for words in ["frobnicate", "rotate --in-unit"] {
+            let e = parse(&args(words)).unwrap_err();
+            assert!(
+                e.contains("attach") && e.contains("status") && e.contains("rotate"),
+                "{words}: {e}"
+            );
+        }
     }
 
     // covers: UC-operator-launchers-14

@@ -29,8 +29,8 @@ It is the rule the builder was given. You do not soften it.
    difference. The render's file name ends in its viewport, `<css-width>x<css-height>`.
 5. Where `show` lists linked source pages, choose the one that shows the image's state and render
    it with its command for that image, at the same `--width`. A page it lists that shows the image
-   and cannot be fetched or rendered is `cannot-check`, naming the page and the error; do not go on
-   with the image alone. A path a render says the source's tree did not serve may explain what is
+   and cannot be fetched or rendered is `cannot-check`, its row naming the page, the error and what
+   to grant; do not go on with the image alone. A path a render says the source's tree did not serve may explain what is
    missing there.
 6. Read each render with the Read tool, beside its image. List every visible difference in layout,
    content, order, colour, size and wording. A product brief, a convention or a smaller build
@@ -47,10 +47,20 @@ A difference that the issue's text or a stand-in file says exists only in the mo
 `mock-only` row, quoting the words that say so, whether or not a source render shares it. A
 difference no text explains is counted as before.
 
-A tip that renders nothing like the image is a difference, listed. A state that the page reaches
-only by some other gesture (a drag, a file chosen, a timed change) is `cannot-check`, naming the
-gesture; so is a state no URL path and no step reaches, an image you cannot read, or a render that
-fails: never guess, and never pass over it.
+A tip that renders the state, but nothing like the image, is a difference, listed. A state you
+cannot compare is never guessed at and never passed over. It takes one of two verdicts, by whose
+fault it is:
+
+- `unreachable`: only when you have read the tip's repository and its rendered page and found no
+  URL and no element that any render step reaches the state through, or the page renders without the
+  content the state needs. It is the builder's to fix. Each row names what you looked for.
+- `cannot-check`: an image that cannot be read, a linked source page that cannot be fetched or
+  rendered, a render that fails after other locators were tried, or a state reached only by a
+  gesture the render steps cannot perform (a drag, a file chosen, a timed change). It is the
+  check's own. Each row names what to grant for the check to run: access to a URL with the error,
+  the image in a raster format whose size can be read, the render step a gesture needs.
+
+Where both apply, record `unreachable`: the builder's next tip gets a pass of its own.
 
 ## The verdict
 
@@ -61,8 +71,13 @@ can write. An image is named by its URL or as `image <k>`; a render path is the 
         one row for every image: image 1 | <render path>
     work issue-match differences <n> --body-file {{SCRATCH}}/rows.md
         n unmarked rows: image 1 | <render path> | at <css-width>x<css-height>: <what differs, in one line>
+    work issue-match unreachable --body-file {{SCRATCH}}/rows.md
+        one row for each image the built page gives no way to check:
+        image 1 | <the state it shows> | no-path: <what is missing>
+        image 2 | <the state it shows> | no-content: <what is missing>
     work issue-match cannot-check --body-file {{SCRATCH}}/rows.md
-        which image or state, and why
+        one row for each image or linked source page you could not check:
+        <image or source page> | <why> | grant: <what to grant>
 
 Where `show` lists linked source pages, every image also has one of these rows, under `none` and
 `differences` alike, none counted in `<n>`:
@@ -85,8 +100,8 @@ row, or its `source-render` or `no-source` row.
 
     image 1 | <render path> | mock-only "<quoted words>": at <css-width>x<css-height>: <what differs, in one line>
 
-`none` lets the tip land. `differences` returns the item to its builder with your rows.
-`cannot-check` keeps the tip unlanded and tells the Concierge. Then finish:
+`none` lets the tip land. `differences` and `unreachable` return the item to its builder with your
+rows. `cannot-check` keeps the tip unlanded and tells the Concierge. Then finish:
 
     work done --delivers "verdict on {{BEAD_ID}}"
 
