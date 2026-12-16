@@ -7115,6 +7115,25 @@ pub(crate) mod verdict_run {
         assert!(plan.contains("what sp-ready delivers"), "{plan}");
     }
 
+    #[test_id(tobzzmr)]
+    #[test]
+    fn an_epic_and_its_children_that_name_the_design_stay_in_a_requests_plan() {
+        let named = "wiki/projects/x/designs/d.md";
+        let mut ask = request(DESIGN_SOURCE);
+        ask["parent"] = "sp-e".into();
+        let rows = vec![
+            ask,
+            serde_json::json!({"id": "sp-e", "title": "the epic", "issue_type": "epic",
+                "description": format!("the text of sp-e, serving {named}")}),
+            serde_json::json!({"id": "sp-ready", "title": "t", "parent": "sp-e",
+                "description": format!("## Outcome\nbuilds {named} by hand")}),
+        ];
+        let task = skuld_planned_task(Planned { rows, down: "" }, &[(named, "text")]);
+        let plan = plan_of(&task);
+        assert!(plan.contains("the text of sp-e"), "{plan}");
+        assert!(plan.contains("#### sp-ready · READY"), "{plan}");
+    }
+
     #[test_id(tat6fv5)]
     #[test]
     fn a_part_of_a_requests_plan_that_cannot_be_read_is_named_to_skuld() {

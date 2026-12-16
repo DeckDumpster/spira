@@ -274,7 +274,7 @@ pub fn resolve(id: &str, reads: &dyn Reads) -> Plan {
     plan
 }
 
-/// Every request that names one of `designs`, and `chain`, each with its redrafts.
+/// Every item that may be a request of one of `designs`, and `chain`, each with its redrafts.
 fn requests_of(
     reads: &dyn Reads,
     chain: &[Item],
@@ -286,7 +286,7 @@ fn requests_of(
         let rows = reads.mentioning(path);
         let naming = listed(rows, &format!("the requests of {path}"), unread)
             .into_iter()
-            .filter(|i| i.drafted_by.is_none())
+            .filter(|i| i.drafted_by.is_none() && i.issue_type != "epic")
             .filter(|i| {
                 source_design(&i.description) == Some(path)
                     || named_designs(&i.description).any(|p| p == path)
@@ -323,20 +323,23 @@ pub fn resolve_request(id: &str, reads: &dyn Reads) -> Plan {
 
     let mut found = BTreeMap::new();
     let mut seen: Vec<String> = chain.iter().map(|r| r.id.clone()).collect();
-    if !design_paths.is_empty() {
-        for request in requests_of(reads, &chain, &design_paths, &mut plan.unread) {
-            gather(
-                &mut found,
-                reads.drafted_by(&request),
-                format!("the items drafted by {request}"),
-                &mut plan.unread,
-            );
-            seen.push(request);
-        }
-    }
     for request in &chain {
         if plan.epics.is_empty() {
             walk_epics(reads, request, &mut seen, &mut found, &mut plan);
+        }
+    }
+    if !design_paths.is_empty() {
+        for request in requests_of(reads, &chain, &design_paths, &mut plan.unread) {
+            let drafted = listed(
+                reads.drafted_by(&request),
+                &format!("the items drafted by {request}"),
+                &mut plan.unread,
+            );
+            // Only drafting shows it was a request; naming the design does not.
+            if !drafted.is_empty() {
+                seen.push(request);
+            }
+            found.extend(drafted.into_iter().map(|i| (i.id.clone(), i)));
         }
     }
     complete(reads, &mut plan, design_paths, found, &seen);

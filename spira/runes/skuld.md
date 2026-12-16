@@ -67,8 +67,8 @@ draft's Context, with that error line, and take nothing about that part as settl
    conventions and builds on the shared code it names. No one judges the draft against it before
    it is filed.
 4. **Read what the system does today.** Read the repository's landing ref
-   (`git show <ref>:<path>`, `git grep <pattern> <ref>`, run from your worktree with no `-C`) and the design
-   the request cites, until you can state the present behaviour the item changes and the
+   (`git show <ref>:<path>`, `git grep <pattern> <ref>`, run from your worktree with no `-C`)
+   until you can state the present behaviour the item changes and the
    component it lives in. State what you find as behaviour: what the system does, not where
    in the code it does it.
 5. **Check the item against the law.** `work law` lists the statutes; `work law <slug>`
