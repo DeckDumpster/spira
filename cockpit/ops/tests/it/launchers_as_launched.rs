@@ -555,6 +555,206 @@ fn cockpit_remote_status_runs_from_a_bare_ssh_environment_in_the_release_it_sits
     );
 }
 
+/// The installed `cockpit-remote` over a bare ssh environment, with the unit manager, the unit's
+/// own program and tmux stood in. `SPIRA_UNITS` picks the stubbed host.
+struct RotateRig {
+    rig: Rig,
+    stubs: PathBuf,
+}
+
+const OLD_ROTATION: &str = "{\"id\":\"old\",\"event\":\"start\",\"at\":1}\n{\"id\":\"old\",\"event\":\"end\",\"at\":2,\"outcome\":\"failed\",\"detail\":\"an earlier reason\"}\n";
+
+const STUB_TMUX: &str = r#"#!/bin/sh
+here="$(dirname "$0")"
+echo "$*" >> "$here/tmux.calls"
+case "$*" in
+*list-panes*pane_pid*) echo "|4242" ;;
+*list-clients*) echo 4242 ;;
+esac
+exit 0
+"#;
+
+const STUB_BUSY_SYSTEMCTL: &str = r#"#!/bin/sh
+printf 'Id=%s\nLoadState=loaded\nActiveState=active\n' "$3"
+"#;
+
+impl RotateRig {
+    fn new(wait_secs: &str) -> RotateRig {
+        let rig = Rig::new();
+        std::fs::copy(
+            testkit::bin_exe("cockpit-remote"),
+            rig.release.join("bin/cockpit-remote"),
+        )
+        .unwrap();
+        let config = rig.dir.join(".config/spira").join(spira_config::FILE_NAME);
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        let text = std::fs::read_to_string(&rig.toml).unwrap();
+        let key = "cockpit_rotate_wait_secs = ";
+        let set: String = text
+            .lines()
+            .map(|l| {
+                if l.starts_with(key) {
+                    format!("{key}{wait_secs}\n")
+                } else {
+                    format!("{l}\n")
+                }
+            })
+            .collect();
+        assert!(set.contains(&format!("{key}{wait_secs}")), "{set}");
+        std::fs::write(&config, set).unwrap();
+        let stubs = rig.dir.join("stubs");
+        std::fs::create_dir_all(&stubs).unwrap();
+        testkit::write_exe(stubs.join("tmux"), STUB_TMUX);
+        testkit::write_exe(stubs.join("systemctl"), STUB_BUSY_SYSTEMCTL);
+        let notes = rig.dir.join("run/concierge-notes");
+        std::fs::create_dir_all(notes.join("detached")).unwrap();
+        std::fs::write(notes.join("rotations.jsonl"), OLD_ROTATION).unwrap();
+        std::fs::write(
+            notes.join("detached/rotate.log"),
+            "a line of an earlier rotation\n",
+        )
+        .unwrap();
+        RotateRig { rig, stubs }
+    }
+
+    /// The program the rotation unit runs: two progress lines, then `ending`.
+    fn unit_that(&self, ending: &str) {
+        let records = self.rig.dir.join("run/concierge-notes/rotations.jsonl");
+        let body = format!(
+            r#"#!/bin/sh
+records='{records}'
+echo "$$" > '{pid}'
+echo '{{"id":"new","event":"start","at":3}}' >> "$records"
+echo 'rotate: starting'
+echo 'rotate: old session has exited'
+{ending}
+"#,
+            records = records.display(),
+            pid = self.rig.dir.join("unit.pid").display(),
+        );
+        testkit::write_exe(self.rig.release.join("bin/ensure-cockpit"), &body);
+    }
+
+    fn rotate(&self, units: &str, args: &[&str]) -> Output {
+        Command::new(self.rig.release.join("bin/cockpit-remote"))
+            .env_clear()
+            .env("HOME", &*self.rig.dir)
+            .env("PATH", format!("{}:{}", self.stubs.display(), sys_path()))
+            .env("TMUX_TMPDIR", &*self.rig.dir)
+            .env("STUB_RESOLVED", self.rig.dir.join("resolved.sh"))
+            .env("SPIRA_UNITS", units)
+            .arg("rotate")
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    }
+
+    fn attached(&self) -> bool {
+        std::fs::read_to_string(self.stubs.join("tmux.calls"))
+            .is_ok_and(|c| c.lines().any(|l| l == "attach -t =cockpit"))
+    }
+}
+
+fn ends(outcome: &str, detail: &str) -> String {
+    format!(
+        r#"echo '{{"id":"new","event":"end","at":4,"outcome":"{outcome}","detail":"{detail}"}}' >> "$records""#
+    )
+}
+
+// covers: UC-operator-launchers-14
+#[test_id(t2072mr)]
+#[test]
+fn cockpit_remote_rotate_shows_a_good_rotations_progress_and_outcome_then_attaches() {
+    let r = RotateRig::new("60");
+    r.unit_that(&ends("confirmed", "new-session-id"));
+    let run = r.rotate("process", &[]);
+    let out = text(&run);
+    assert_eq!(run.status.code(), Some(0), "{out}");
+    for said in [
+        "rotating the Concierge session in ",
+        "rotate: starting",
+        "rotate: old session has exited",
+        "rotation new ended: confirmed",
+    ] {
+        assert!(out.contains(said), "no {said:?}: {out}");
+    }
+    assert!(!out.contains("earlier"), "an earlier rotation shown: {out}");
+    assert!(r.attached(), "{out}");
+}
+
+// covers: UC-operator-launchers-14
+#[test_id(t63dnc0)]
+#[test]
+fn cockpit_remote_rotate_that_fails_exits_nonzero_with_the_records_reason_and_does_not_attach() {
+    let r = RotateRig::new("60");
+    r.unit_that(&ends("failed", "concierge.sh start failed: no such model"));
+    let run = r.rotate("process", &["--force"]);
+    let out = text(&run);
+    assert_eq!(run.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("rotation new ended: FAILED: concierge.sh start failed: no such model"),
+        "{out}"
+    );
+    assert!(!r.attached(), "{out}");
+}
+
+// covers: UC-operator-launchers-14
+#[test_id(t0s4d1q)]
+#[test]
+fn cockpit_remote_rotate_is_refused_while_one_is_in_flight_and_does_not_attach() {
+    let r = RotateRig::new("60");
+    r.unit_that("exit 0");
+    let run = r.rotate("cli", &[]);
+    let out = text(&run);
+    assert_eq!(run.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("ensure-cockpit rotate: REFUSED: a rotation is already in flight"),
+        "{out}"
+    );
+    assert!(
+        !r.rig.dir.join("unit.pid").exists() && !r.attached(),
+        "{out}"
+    );
+}
+
+// covers: UC-operator-launchers-14
+#[test_id(tewo1yb)]
+#[test]
+fn cockpit_remote_rotate_past_its_deadline_exits_nonzero_naming_what_it_waited_for() {
+    let r = RotateRig::new("1");
+    r.unit_that("exec sleep 600");
+    let run = r.rotate("process", &[]);
+    let pid = std::fs::read_to_string(r.rig.dir.join("unit.pid")).unwrap();
+    unsafe { libc::kill(pid.trim().parse().unwrap(), libc::SIGKILL) };
+    let out = text(&run);
+    assert_eq!(run.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("waited 1 s for the rotation in ") && out.contains("rotations.jsonl"),
+        "{out}"
+    );
+    assert!(out.contains("rotate: starting") && !r.attached(), "{out}");
+}
+
+// covers: UC-operator-launchers-14
+#[test_id(td9cnrr)]
+#[test]
+fn cockpit_remote_rotate_dry_run_says_what_it_would_do_and_does_not_attach() {
+    let r = RotateRig::new("60");
+    r.unit_that("exit 0");
+    let run = r.rotate("process", &["--dry-run"]);
+    let out = text(&run);
+    assert_eq!(run.status.code(), Some(0), "{out}");
+    assert!(
+        out.contains("rotate: dry run: would stop the session"),
+        "{out}"
+    );
+    assert!(
+        !r.rig.dir.join("unit.pid").exists() && !r.attached(),
+        "{out}"
+    );
+}
+
 const UNIT_SYSTEMD_RUN: &str = r#"#!/bin/sh
 unit=""; remain=0; scope=0
 while [ $# -gt 0 ]; do

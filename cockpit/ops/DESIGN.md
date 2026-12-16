@@ -85,4 +85,7 @@ through a queue), the forge repository and every path come from the configuratio
 - The handoff drops the detached-jobs section (the units it listed belonged to the private launcher) and
   lists the one forge repository the configuration names.
 - `rotate` returns when its unit has started; the cockpit is relaunched inside the unit, so no `up` follows.
+  `cockpit-remote rotate` runs the same call in-process, then follows that rotation's log and record until
+  its end or `COCKPIT_ROTATE_WAIT_SECS`, and attaches as `up` does, without waiting on the unit: the
+  record's end is the last thing a confirmed rotation writes.
 - Run from the login environment with `SPIRA_TOML` and `SPIRA_RELEASE`; there is no default path.

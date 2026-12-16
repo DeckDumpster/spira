@@ -133,10 +133,24 @@ pub fn main_exit() -> std::process::ExitCode {
 
 /// Runs `mode` against the configuration `env` resolves to.
 pub fn run(mode: Mode, env: &BTreeMap<String, String>) -> std::process::ExitCode {
+    let label = name(&mode);
+    let caller_tmux = env.get("TMUX").map(String::as_str);
+    with_ctx(env, "ensure-cockpit", label, |x| {
+        dispatch(mode, x, caller_tmux)
+    })
+}
+
+/// Runs `body` against the configuration `env` resolves to, and reports it as `program.label`.
+pub fn with_ctx(
+    env: &BTreeMap<String, String>,
+    program: &str,
+    label: &str,
+    body: impl FnOnce(&mut Ctx) -> i32,
+) -> std::process::ExitCode {
     let conf = match Conf::from_env(env) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("ensure-cockpit: {e}");
+            eprintln!("{program}: {e}");
             return std::process::ExitCode::from(1);
         }
     };
@@ -148,13 +162,13 @@ pub fn run(mode: Mode, env: &BTreeMap<String, String>) -> std::process::ExitCode
         term: &mut term,
         deadlines: Deadlines::default(),
     };
-    let (label, begun, wall) = (name(&mode), Instant::now(), SystemTime::now());
-    let code = dispatch(mode, &mut x, env.get("TMUX").map(String::as_str));
+    let (begun, wall) = (Instant::now(), SystemTime::now());
+    let code = body(&mut x);
     spira_otel::ops::emit(
         &conf.collector,
-        "ensure-cockpit",
+        program,
         &spira_otel::ops::Op {
-            operation: format!("ensure-cockpit.{label}"),
+            operation: format!("{program}.{label}"),
             phase: None,
             subject: conf.release.display().to_string(),
             repo: None,
