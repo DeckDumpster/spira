@@ -443,3 +443,35 @@ pub fn translate(text: &str) -> Vec<Entry> {
     let mut t = Translator::default();
     text.lines().flat_map(|l| t.line(l, 0)).collect()
 }
+
+#[cfg(test)]
+mod recorded {
+    use super::translate;
+    use spira_test_id::test_id;
+
+    macro_rules! session {
+        ($name:literal) => {
+            (
+                $name,
+                include_str!(concat!("../tests/fixtures/claude/", $name, ".stream")),
+                include_str!(concat!("../tests/fixtures/claude/", $name, ".saga")),
+            )
+        };
+    }
+
+    #[test_id(tw9jekd)]
+    #[test]
+    fn each_recorded_session_translates_to_the_saga_committed_beside_it() {
+        for (name, stream, saga) in [
+            session!("done"),
+            session!("fence-refused"),
+            session!("stopped"),
+            session!("silent"),
+            session!("unfinished"),
+            session!("account-refused"),
+        ] {
+            let written: String = translate(stream).iter().map(saga::Entry::line).collect();
+            assert_eq!(written, saga, "{name}");
+        }
+    }
+}

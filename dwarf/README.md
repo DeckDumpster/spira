@@ -8,7 +8,7 @@ whether the attempt counts against the bead) is decided by a program and never b
 scheduler's call task starts it as a transient systemd unit; it calls `spira-claim` for ranking, `spira-lc`
 for the lifecycle row and the bead's content, git for the worktree, and the agent program named by
 `SPIRA_AGENT` for the session. The crate is also a library that `sentinel`, `census`,
-`cockpit-collect` and `spira-runtime` link for the capacity pause, the trace readers.
+`cockpit-collect` and `spira-runtime` link for the capacity pause, the saga readers.
 
 ## Interface
 
@@ -23,7 +23,7 @@ directory; without it the directory is `SPIRA_HOME`, else `<release>/spira`.
 | `dwarf <rune> --directed <bead> --by … --reason … [--replaced <dwarf>]` | The form `direct` launches inside the unit; not typed by hand. |
 | `dwarf --escape <rune> [--dry-run]` | Start a dwarf of a rune directly, skipping the pool and lane arithmetic of the call planner. |
 | `dwarf stop <bead> [--why <text>]` | Ask the live dwarf on a bead to stop at its next heartbeat. Exit 0 requested, 1 refused, 2 usage. |
-| `dwarf transcript --bead <id> [--last <n> \| --all]` | Print the item's session log: the last 20 moments of the current attempt, the last `n`, or every attempt. Credentials print as `***`; nothing is changed. Exit 0 printed, 1 unreadable, 2 usage. |
+| `dwarf transcript --bead <id> [--last <n> \| --all]` | Print the item's session, read from its saga: the last 20 moments of the current attempt, the last `n`, or every attempt. Credentials print as `***`; nothing is changed. Exit 0 printed, 1 unreadable, 2 usage. |
 | `dwarf capacity <verb>` | Read or write the account capacity pause: `paused`, `pause-set`, `pause-until`, `pause-why`, `reset-at`, `log-fingerprint`, `withdrawn-fp`, `withdrawn-mark`. |
 | `dwarf fast-tier <repo> <work> <branch> <base>` | Run the pre-handoff checks on a checkout; a `spira/<id>` branch names the item. Exit 0 green, 1 red, 2 usage, 3 a tool failure that judges nothing. |
 | `dwarf search-fence [--run <dir> --worktree <dir>]` | PreToolUse hook: reads the hook payload on stdin, prints a block decision or nothing. Always exits 0. |
@@ -78,7 +78,7 @@ call jitter key and the build-directory keys owned by `spira-config`. Environmen
 `SPIRA_BDJSON_FIXTURE`, and the four `SPIRA_CAPACITY_*` file and backoff overrides.
 
 Library entry points other crates use: `capacity::pause_state` and `capacity::check_and_probe`,
-`trace` (trace readers), `naming::dwarf_named` and `fast_tier`.
+`trace` (saga readers), `naming::dwarf_named` and `fast_tier`.
 
 Topics published (retained, through the broker): `session/<bead>/state` and
 `session/<bead>/age/<15m|30m|60m>`. It subscribes to nothing.
@@ -87,10 +87,11 @@ Topics published (retained, through the broker): `session/<bead>/state` and
 
 | Path or record | Format |
 |---|---|
-| `<run>/dwarf-ledger.log` | Append-only, one line per event: `<UTC time> born <rune> <pid>`, `awake <rune> <what>`, `done <rune> <bead> rc=<n> status=<word> <session fields>`. A session field the trace does not give is `?`, never 0. |
+| `<run>/dwarf-ledger.log` | Append-only, one line per event: `<UTC time> born <rune> <pid>`, `awake <rune> <what>`, `done <rune> <bead> rc=<n> status=<word> <session fields>`. A session field the saga does not give is `?`, never 0. |
 | `<run>/dwarf-<rune>-<bead>.pid`, `.name`, and its lease file | Identity of a live dwarf: pid, dwarf name, lease expiry. |
 | `<run>/dwarf/<bead>.lease` | The heartbeat's current lease deadline as an epoch; removed at teardown. |
-| `<run>/<bead>.log` | The session trace: the agent's stream-JSON output, each attempt headed by a mark line. |
+| `<run>/<bead>.saga` | The session: one entry per line, appended while it runs, each attempt headed by a mark line. Everything that reads a session reads this. A line of another saga version, or one that cannot be read, is refused naming the file and line. |
+| `<run>/<bead>.log` | The tool's raw output, each attempt headed by the same mark line; kept as evidence. |
 | `<run>/<bead>.system.md`, `<run>/<bead>.task.md` | The rendered brief: system prompt and first message. |
 | `<run>/scratch/<bead>/` | An enforced session's scratch, outside every worktree: the files `work` reads a body from. Emptied at session start, removed at its end. |
 | `<run>/worktree/<bead>/` | The bead's git worktree on branch `spira/<bead>`. |
@@ -116,14 +117,14 @@ rune's label predicate is empty or does not include the scope label.
 before any check that takes time. `awake` is written once the decline or the claim is decided, and `done`
 is the disposition. A `born` with no `awake` after it is therefore a dwarf that died at start. A dry run
 writes no ledger line. The session fields of `done` (wall and API seconds, turns, token counts, cost) are
-read from the last attempt's segment of the trace.
+read from the last attempt's segment of the saga.
 
 **Decline.** Before any claim the run checks, in order: the rune's own count of live dwarves against its cap
 (one for a single-flight rune, `SPIRA_MAX_DWARVES` for an elastic one); `<run>/world.halted`; a scoped stop
 for the dwarves lane; `<run>/world.draining`; and the account capacity pause. Any of these writes an `awake`
 ledger line with the reason and exits 0. A directed dwarf checks only the capacity pause.
 
-**Capacity pause.** When a session's trace shows the account's usage window was spent, the teardown writes
+**Capacity pause.** When a session's saga shows the account's usage window was spent, the teardown writes
 `<run>/capacity-pause` with the reset time. `capacity::check_and_probe` is the only code that clears a stale
 pause or spends a probe session to test whether capacity is back; every other reader calls
 `capacity::pause_state`, which only reads. An unreadable pause file is treated as paused.
@@ -174,7 +175,7 @@ send-back sections (the last fast-tier red, round or gate reds, unanswered amend
 name the bead database or the harness home are withheld.
 
 **Session.** The agent runs in its own process group with stdin from the task file and output appended to
-the trace. Its environment is built from an allow-list (`restrict.rs`), not inherited: `HOME`, the lifecycle
+the log, from which the saga is written as it arrives. Its environment is built from an allow-list (`restrict.rs`), not inherited: `HOME`, the lifecycle
 socket, the bead binding `SPIRA_WORK_BEAD_ID`, git identity, the build cache and target variables, and
 fences that only refuse (`GH_CONFIG_DIR` pointing at an empty directory, a `GIT_SSH_COMMAND` that fails,
 no forge tokens). Its `PATH` holds the release's `model-bin/` directory, which holds only `spira_config::release_env::MODEL_BINS`, plus
@@ -215,7 +216,7 @@ files, nor directories holding a socket or fifo; the host's own tmpfiles age rul
 
 **Heartbeat.** Every `RUNE_HEARTBEAT_SECONDS` the heartbeat thread renews the claim lease to now plus the
 lease length, renews the identity lease, and publishes the session's state and age marks. It decides from
-the trace and the session's descendants: a session that produced output or is in a harness wait renews; a
+the saga and the session's descendants: a session that produced output or is in a harness wait renews; a
 still session past its lease deadline lapses; a session whose deliverable has not moved for
 `SPIRA_THRASH_MINUTES` while turns advanced is a thrash. A lapse, a thrash, a stop request, or a renewal
 that shows the bead was sent back signals the session's process group and records the disposition on the
@@ -256,7 +257,7 @@ fixture, removes the session's scratch directory, restores a stopped world, and 
 | `harness-red` | no | The harness could not start the session; after a streak the bead is held and the Concierge asked. |
 | `lease-refused` | no | Every build directory was leased; released. |
 | `requeue-thrash` / `requeue-thrash-charged` | no / yes | Charged only once the streak at an unchanged tip reaches `SPIRA_THRASH_STREAK_CAP`. |
-| `lapsed` | yes | The trace went silent past the lease. |
+| `lapsed` | yes | The saga went silent past the lease. |
 | `decision-blocked` | no | An open ask blocks the bead. |
 | `timeout` | no | The wall cap ended the session with nothing committed. |
 | `requeue-<cause>` | no | A verdict check put the bead back. |
@@ -266,7 +267,7 @@ fixture, removes the session's scratch directory, restores a stopped world, and 
 | `pre-session` | yes | The dwarf died during setup. |
 | unlanded | yes | The session ran to its own end, moved the branch, and left the bead open. |
 | no progress | no | The session ran to its own end and the branch tip did not move; held with a backoff. |
-| not judged | no | The trace shows a refused or killed session. |
+| not judged | no | The saga shows a refused or killed session. |
 
 For a submitted bead with its own commit, the fast tier (`fast_tier.rs`) rebases against the base and runs
 the lint and build fence on the branch's diff. A red reopens the bead with a digest of the failure; a

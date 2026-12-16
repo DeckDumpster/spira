@@ -12,6 +12,7 @@ A library, no program and no configuration keys.
 
 | Module | What a provider gets |
 |---|---|
+| `adapter` | The adapter program a release ships, for a `run` verb to start: its name (`PROGRAM`), finding it on the provider's own `PATH` (`resolve`), and the arguments that run a Claude Code session through it (`claude_args`). |
 | `bounded` | Start a program with a deadline (`bounded`, `bounded_for`), capture or stream its output, and end its process group (or, with `kill_tree`, its whole tree). A bounded call answers `timeout`'s exit codes: 124 at the deadline, 128 plus the signal, 127 missing program, 126 not executable, 125 unreadable deadline. |
 | `tally` | The count of programs started: `started()` for this process, `counting` and `Tally` by program name within a scope, `Counted` for a spawn path of the provider's own. |
 | `toolkit` | The Work toolkit's directory name (`MODEL_BIN_DIR`) and its programs (`MODEL_BINS`). |

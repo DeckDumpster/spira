@@ -3,7 +3,6 @@ name = "saga-claude"
 license.workspace = true
 version = "1.0.0"
 edition = "2021"
-autotests = false
 description = "saga-claude — the Claude Code adapter: the one reader of Claude Code's own output, which writes the saga."
 
 [lib]
@@ -19,8 +18,3 @@ testkit = { path = "../testkit" }
 
 [features]
 integration = ["saga/integration", "spira-config/integration", "spira-test-id/integration", "testkit/integration"]
-
-[[test]]
-name = "it"
-path = "tests/it/main.rs"
-required-features = ["integration"]
