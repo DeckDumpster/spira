@@ -6768,7 +6768,12 @@ pub(crate) mod verdict_run {
                         let (key, value) = field.split_once('=').unwrap_or_default();
                         r["metadata"][key] == value
                     }),
-                    _ => Out::ok("[]"),
+                    _ => match value_of("--desc-contains") {
+                        Some(text) => {
+                            list(&|r| r["description"].as_str().is_some_and(|d| d.contains(text)))
+                        }
+                        None => Out::ok("[]"),
+                    },
                 },
                 _ => Out::ok("[]"),
             }
@@ -7040,6 +7045,145 @@ pub(crate) mod verdict_run {
         ] {
             assert!(told.contains(said), "{said}: {told}");
         }
+    }
+
+    /// Skuld's task for the request `sp-req` over `rows`, with `designs` in its wiki checkout.
+    fn skuld_planned_task(store: Planned, designs: &[(&str, &str)]) -> String {
+        let wiki = testkit::TempDir::new("dwarf-skuld-plan-wiki");
+        for (path, text) in designs {
+            let at = wiki.path().join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+        let vars = [("RUNE_PERMISSIONS".to_string(), "enforced".to_string())];
+        let rune = Rune::from_vars("skuld", &vars.into_iter().collect());
+        rendered_task(&PlanStates, "spira", rune, |r| {
+            std::fs::write(
+                r.home().join("runes/skuld.md"),
+                include_str!("../../spira/runes/skuld.md"),
+            )
+            .unwrap();
+            r.conf
+                .v
+                .insert("SPIRA_WIKI".into(), wiki.path().display().to_string());
+            let store: &'static Planned = Box::leak(Box::new(store));
+            r.d.bd = store;
+            r.s.bead = "sp-req".into();
+            r.write_prompt(Path::new("w"), 0, "", "", "", &[])
+        })
+    }
+
+    const DESIGN_SOURCE: &str = "Source: design wiki/projects/x/designs/d.md";
+
+    #[test_id(t2z4tiz)]
+    #[test]
+    fn skuld_is_handed_its_requests_design_and_the_items_of_earlier_requests_of_it() {
+        let design = "# The design\n\n## Behaviour\nThe deck remembers its place.\n";
+        let mut redraft = request("Redraft of: sp-old");
+        redraft["id"] = "sp-again".into();
+        let mut old = request(DESIGN_SOURCE);
+        old["id"] = "sp-old".into();
+        let rows = vec![
+            request(DESIGN_SOURCE),
+            old,
+            redraft,
+            closed(drafted("sp-landed", "sp-old", "the earlier neighbour")),
+            drafted("sp-ready", "sp-again", "the redrafted neighbour"),
+        ];
+        let task = skuld_planned_task(
+            Planned { rows, down: "" },
+            &[("wiki/projects/x/designs/d.md", design)],
+        );
+        let plan = plan_of(&task);
+        assert!(plan.contains("What this request is a part of."), "{plan}");
+        assert!(plan.contains(design.trim_end()), "{plan}");
+        for said in [
+            "#### sp-landed · LANDED · title of sp-landed\n\nthe earlier neighbour\n",
+            "#### sp-ready · READY · title of sp-ready\n\nthe redrafted neighbour\n",
+        ] {
+            assert!(plan.contains(said), "{said}: {plan}");
+        }
+        assert!(!plan.contains("cannot be"), "{plan}");
+    }
+
+    #[test_id(tap720k)]
+    #[test]
+    fn skuld_is_handed_the_epic_its_requests_origin_is_under_and_its_other_children() {
+        let mut origin = request("Source: words");
+        origin["id"] = "sp-old".into();
+        origin["parent"] = "sp-e".into();
+        let rows = vec![
+            request("Redraft of: sp-old"),
+            origin,
+            serde_json::json!({"id": "sp-e", "title": "the epic", "issue_type": "epic",
+                "description": "the text of sp-e"}),
+            serde_json::json!({"id": "sp-ready", "title": "t", "parent": "sp-e",
+                "description": "## Outcome\nwhat sp-ready delivers"}),
+        ];
+        let task = skuld_planned_task(Planned { rows, down: "" }, &[]);
+        let plan = plan_of(&task);
+        assert!(plan.contains("the text of sp-e\n"), "{plan}");
+        assert!(plan.contains("what sp-ready delivers"), "{plan}");
+    }
+
+    #[test_id(tobzzmr)]
+    #[test]
+    fn an_epic_and_its_children_that_name_the_design_stay_in_a_requests_plan() {
+        let named = "wiki/projects/x/designs/d.md";
+        let mut ask = request(DESIGN_SOURCE);
+        ask["parent"] = "sp-e".into();
+        let rows = vec![
+            ask,
+            serde_json::json!({"id": "sp-e", "title": "the epic", "issue_type": "epic",
+                "description": format!("the text of sp-e, serving {named}")}),
+            serde_json::json!({"id": "sp-ready", "title": "t", "parent": "sp-e",
+                "description": format!("## Outcome\nbuilds {named} by hand")}),
+        ];
+        let task = skuld_planned_task(Planned { rows, down: "" }, &[(named, "text")]);
+        let plan = plan_of(&task);
+        assert!(plan.contains("the text of sp-e"), "{plan}");
+        assert!(plan.contains("#### sp-ready · READY"), "{plan}");
+    }
+
+    #[test_id(tat6fv5)]
+    #[test]
+    fn a_part_of_a_requests_plan_that_cannot_be_read_is_named_to_skuld() {
+        let store = Planned {
+            rows: vec![request(DESIGN_SOURCE)],
+            down: "--desc-contains",
+        };
+        let task = skuld_planned_task(store, &[]);
+        let plan = plan_of(&task);
+        for said in [
+            "Cannot be read: the wiki checkout holds no such file",
+            "the requests of wiki/projects/x/designs/d.md cannot be listed: rc=2: store down",
+        ] {
+            assert!(plan.contains(said), "{said}: {plan}");
+        }
+    }
+
+    #[test_id(towl7ng)]
+    #[test]
+    fn a_request_that_is_part_of_nothing_larger_is_briefed_without_a_plan() {
+        let rows = vec![request("Source: words")];
+        let task = skuld_planned_task(Planned { rows, down: "" }, &[]);
+        assert!(!task.contains("\n## The plan\n\nWhat this"), "{task}");
+    }
+
+    #[test_id(tm0ktt0)]
+    #[test]
+    fn skuld_is_told_to_read_the_whole_plan_and_to_guard_the_work_not_the_reading() {
+        let rune = include_str!("../../spira/runes/skuld.md");
+        let told = rune.split_whitespace().collect::<Vec<_>>().join(" ");
+        for said in [
+            "Read the whole plan before you draft any item of it",
+            "together carry everything the plan specifies for the part of the work the request asks for",
+            "State guardrails, in positive terms",
+            "never tell a builder not to read something",
+        ] {
+            assert!(told.contains(said), "{said}: {told}");
+        }
+        assert!(!told.contains("you read only what you need"), "{told}");
     }
 
     static OTEL: Mutex<()> = Mutex::new(());
