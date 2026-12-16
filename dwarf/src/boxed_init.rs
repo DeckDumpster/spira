@@ -1,0 +1,291 @@
+//! The inside of a box ([`crate::boxed`]): `dwarf` mounted in as PID 1 and over each shell.
+//!
+//! Init sets up the forwarders and the second user, proves both, and only then starts the tool.
+//! A shell started by the container's root drops to that user before it runs anything.
+
+use std::io::Read;
+use std::net::TcpListener;
+use std::os::unix::fs::{lchown, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use spira_config::bounded::Counted as _;
+
+use system_paths::boxed::{
+    GIT, INIT, REAL_SHELLS, RUN, SIGNIN, SOCKETS, STATUS, WORK, WORK_DOTGIT,
+};
+
+use crate::boxed::{forward_tcp, forward_unix, Inside, NOT_SET_UP};
+
+/// How long the tool has to end after a TERM before the box ends anyway.
+const TERM_GRACE: Duration = Duration::from_secs(5);
+
+/// The exit code when this process is one of the box's own roles, else `None`.
+pub fn dispatch() -> Option<i32> {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    let name = Path::new(args.first()?).file_name()?.to_str()?;
+    if ["sh", "bash", "dash"].contains(&name.trim_start_matches('-'))
+        && Path::new(REAL_SHELLS).is_dir()
+    {
+        return Some(shell(&args));
+    }
+    if std::env::current_exe().ok()? != Path::new(INIT) {
+        return None;
+    }
+    match args.get(1)?.to_str()? {
+        "box-init" => Some(init()),
+        "box-probe" => Some(probe()),
+        _ => None,
+    }
+}
+
+fn inside() -> Result<Inside, String> {
+    let file = format!("{STATUS}/box.json");
+    let text = std::fs::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?;
+    serde_json::from_str(&text).map_err(|e| format!("{file}: {e}"))
+}
+
+/// Stands where a shell was: the real one, as the second user when root asked.
+fn shell(args: &[std::ffi::OsString]) -> i32 {
+    let fail = |why: String| {
+        eprintln!("box shell: {why}");
+        126
+    };
+    let exe = match std::env::current_exe() {
+        Ok(e) => e,
+        Err(e) => return fail(e.to_string()),
+    };
+    let Some(real) = exe.file_name().map(|n| Path::new(REAL_SHELLS).join(n)) else {
+        return fail(format!("{} names no shell", exe.display()));
+    };
+    let mut cmd = Command::new(real);
+    cmd.arg0(&args[0]).args(&args[1..]);
+    // SAFETY: getuid only reads this process's id.
+    if unsafe { libc::getuid() } == 0 {
+        let inside = match inside() {
+            Ok(i) => i,
+            Err(why) => return fail(why),
+        };
+        cmd.env_clear()
+            .envs(inside.command_env)
+            .uid(inside.uid)
+            .gid(inside.uid);
+        // SAFETY: umask and close_range are async-signal-safe and touch no memory.
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::umask(0o002);
+                // Nothing the tool holds open passes to a command.
+                libc::syscall(
+                    libc::SYS_close_range,
+                    3u32,
+                    u32::MAX,
+                    libc::CLOSE_RANGE_CLOEXEC,
+                );
+                Ok(())
+            });
+        }
+    }
+    fail(cmd.exec().to_string())
+}
+
+/// Run as the second user: the sign-in must be closed to it and the work tree open.
+fn probe() -> i32 {
+    let denied = |p: &str| matches!(std::fs::read_dir(p), Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied);
+    if !denied(SIGNIN) {
+        eprintln!("the second user can read the sign-in");
+        return 1;
+    }
+    let written = Path::new(WORK).join(format!(".box-probe-{}", std::process::id()));
+    if let Err(e) = std::fs::write(&written, "").and_then(|()| std::fs::remove_file(&written)) {
+        eprintln!("the second user cannot write the work tree: {e}");
+        return 1;
+    }
+    0
+}
+
+/// Gives everything under `dir` to `uid`, following no link.
+fn own(dir: &Path, uid: u32, skip: &Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path == skip {
+            continue;
+        }
+        lchown(&path, Some(uid), Some(uid))?;
+        if entry.file_type()?.is_dir() {
+            own(&path, uid, skip)?;
+        }
+    }
+    Ok(())
+}
+
+/// The work tree and the box's git directory, handed to `uid`. The tree's own top stays the
+/// tool user's, shared by group, so both users write it.
+fn hand_over(uid: u32) -> std::io::Result<()> {
+    let dotgit = PathBuf::from(WORK_DOTGIT);
+    own(Path::new(WORK), uid, &dotgit)?;
+    own(Path::new(GIT), uid, &dotgit)?;
+    lchown(GIT, Some(uid), Some(uid))?;
+    lchown(WORK, None, Some(uid))?;
+    let mode = std::fs::metadata(WORK)?.permissions().mode();
+    std::fs::set_permissions(WORK, PermissionsExt::from_mode(mode | 0o2070))
+}
+
+/// Undoes [`hand_over`]: everything is the tool user's, so the host user's, again.
+fn give_back() -> std::io::Result<()> {
+    let dotgit = PathBuf::from(WORK_DOTGIT);
+    own(Path::new(WORK), 0, &dotgit)?;
+    own(Path::new(GIT), 0, &dotgit)?;
+    lchown(GIT, Some(0), Some(0))?;
+    lchown(WORK, None, Some(0))
+}
+
+fn only_loopback() -> Result<(), String> {
+    let dev = std::fs::read_to_string(system_paths::PROC_NET_DEV)
+        .map_err(|e| format!("the network: cannot read the interfaces: {e}"))?;
+    let others: Vec<&str> = dev
+        .lines()
+        .skip(2)
+        .filter_map(|l| l.split(':').next())
+        .map(str::trim)
+        .filter(|i| *i != "lo")
+        .collect();
+    if others.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("the network: the box has {}", others.join(", ")))
+    }
+}
+
+fn set_up(inside: &Inside) -> Result<(), String> {
+    only_loopback()?;
+    for (ip, port, socket) in &inside.listen {
+        let listener = TcpListener::bind((ip.as_str(), *port))
+            .map_err(|e| format!("the network: cannot listen on {ip}:{port}: {e}"))?;
+        forward_tcp(listener, PathBuf::from(socket));
+    }
+    let lc = format!("{RUN}/lc.sock");
+    let listener = UnixListener::bind(&lc).map_err(|e| format!("{lc}: {e}"))?;
+    std::fs::set_permissions(&lc, PermissionsExt::from_mode(0o666))
+        .map_err(|e| format!("{lc}: {e}"))?;
+    forward_unix(listener, PathBuf::from(format!("{SOCKETS}/door.sock")));
+
+    let uid = inside.uid;
+    let second = |why: String| format!("the second user (uid {uid}): {why}");
+    if uid == 0 {
+        return Err(second("is the tool's own user".to_string()));
+    }
+    hand_over(uid).map_err(|e| second(format!("cannot be given the work tree: {e}")))?;
+    let proof = Command::new(INIT)
+        .arg("box-probe")
+        .uid(uid)
+        .gid(uid)
+        .counted()
+        .output()
+        .map_err(|e| second(format!("cannot be run as: {e}")))?;
+    if !proof.status.success() {
+        return Err(second(
+            String::from_utf8_lossy(&proof.stderr).trim().to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Ends when dwarf does: its end of this socket closes with it, however it dies.
+fn lifeline(gone: Arc<AtomicBool>) -> Result<(), String> {
+    let mut life = UnixStream::connect(format!("{SOCKETS}/life.sock"))
+        .map_err(|e| format!("the lifeline to dwarf: {e}"))?;
+    std::thread::spawn(move || {
+        let _ = life.read(&mut [0u8; 1]);
+        gone.store(true, Ordering::SeqCst);
+    });
+    Ok(())
+}
+
+fn init() -> i32 {
+    let fail = |why: String| {
+        eprintln!("box: {why}");
+        let _ = std::fs::write(format!("{STATUS}/failed"), &why);
+        NOT_SET_UP
+    };
+    let inside = match inside() {
+        Ok(i) => i,
+        Err(why) => return fail(why),
+    };
+    let asked = Arc::new(AtomicBool::new(false));
+    for sig in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
+        if let Err(e) = signal_hook::flag::register(sig, Arc::clone(&asked)) {
+            return fail(format!("cannot watch signals: {e}"));
+        }
+    }
+    if let Err(why) = set_up(&inside).and_then(|()| lifeline(Arc::clone(&asked))) {
+        return fail(why);
+    }
+    if let Err(e) = std::fs::write(format!("{STATUS}/ready"), "") {
+        return fail(format!("cannot say the box is ready: {e}"));
+    }
+    let code = tool(&inside, &asked);
+    // SAFETY: from PID 1, -1 is every other process in the box and no other.
+    unsafe { libc::kill(-1, libc::SIGKILL) };
+    // Here as well as on the host: a box whose dwarf is gone has nobody else to do it.
+    if let Err(e) = give_back() {
+        eprintln!("box: cannot give the work tree back: {e}");
+    }
+    code
+}
+
+/// Runs the tool to its end, reaping as PID 1 must; its exit code.
+fn tool(inside: &Inside, asked: &AtomicBool) -> i32 {
+    let mut cmd = Command::new(&inside.prog);
+    cmd.args(&inside.args)
+        .env_clear()
+        .envs(&inside.tool_env)
+        .current_dir(WORK)
+        .gid(inside.uid);
+    // SAFETY: umask is async-signal-safe and touches no memory.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::umask(0o002);
+            Ok(())
+        });
+    }
+    let child = match cmd.counted().spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("box: cannot start {}: {e}", inside.prog);
+            return 127;
+        }
+    };
+    let mut ending: Option<Instant> = None;
+    loop {
+        let mut status = 0;
+        // SAFETY: waitpid writes only to the status we pass.
+        let ended = unsafe { libc::waitpid(-1, &mut status, libc::WNOHANG) };
+        if ended == child.id() as i32 {
+            return if libc::WIFSIGNALED(status) {
+                128 + libc::WTERMSIG(status)
+            } else {
+                libc::WEXITSTATUS(status)
+            };
+        }
+        if ended > 0 {
+            continue;
+        }
+        if asked.load(Ordering::SeqCst) {
+            let since = *ending.get_or_insert_with(|| {
+                // SAFETY: as above, every other process in the box.
+                unsafe { libc::kill(-1, libc::SIGTERM) };
+                Instant::now()
+            });
+            if since.elapsed() >= TERM_GRACE {
+                return 128 + libc::SIGTERM;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}

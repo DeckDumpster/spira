@@ -1,6 +1,7 @@
 #[macro_use]
 extern crate spira_test_id;
 
+mod boxed;
 mod capacity_topics;
 mod command_bounds;
 mod container_fences;

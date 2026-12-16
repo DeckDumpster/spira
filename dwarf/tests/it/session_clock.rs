@@ -68,6 +68,7 @@ fn spec(d: &Path, prog: &str, args: &[&str]) -> SessionSpec {
         env: BTreeMap::from([("PATH".to_string(), std::env::var("PATH").unwrap())]),
         timeout: Some(CAP_SECS),
         halted: None,
+        boxed: None,
     }
 }
 

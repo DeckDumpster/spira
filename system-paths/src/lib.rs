@@ -4,6 +4,54 @@ pub use spira_provider_sdk::paths::*;
 
 /// The system lifecycle controller's socket.
 pub const LC_SYSTEM_SOCKET: &str = "/run/spira-lc/sock";
+/// The host's program and library tree.
+pub const USR: &str = "/usr";
+/// The nix store and its profiles.
+pub const NIX: &str = "/nix";
+/// The distribution's alternative-program links.
+pub const ETC_ALTERNATIVES: &str = "/etc/alternatives";
+/// The system's certificate store.
+pub const ETC_SSL: &str = "/etc/ssl";
+/// The network interfaces of this process's namespace.
+pub const PROC_NET_DEV: &str = "/proc/net/dev";
+
+/// Paths inside a boxed session: fixed, so nothing about the host's layout has to be there.
+pub mod boxed {
+    /// The work tree.
+    pub const WORK: &str = "/work";
+    /// The work tree's git pointer.
+    pub const WORK_DOTGIT: &str = "/work/.git";
+    /// `dwarf`, as the box's init and shell shim.
+    pub const INIT: &str = "/spira/init";
+    /// Where the real shells are once the shim stands in their place.
+    pub const REAL_SHELLS: &str = "/spira/real";
+    /// The only tool on the commands' PATH that speaks to Spira.
+    pub const BIN: &str = "/spira/bin";
+    /// `work` in it.
+    pub const BIN_WORK: &str = "/spira/bin/work";
+    /// The sign-in's parent, closed to all but the tool's user.
+    pub const SIGNIN_DIR: &str = "/spira/signin";
+    /// The sign-in, the tool's `HOME`.
+    pub const SIGNIN: &str = "/spira/signin/home";
+    /// What init reads and says, closed to all but the tool's user.
+    pub const STATUS: &str = "/spira/status";
+    /// The sockets out of the box, closed to all but the tool's user.
+    pub const SOCKETS: &str = "/spira/sock";
+    /// The sockets the commands may connect to.
+    pub const RUN: &str = "/spira/run";
+    /// The box's own git directory.
+    pub const GIT: &str = "/spira/git";
+    /// The host's objects, read-only.
+    pub const OBJECTS: &str = "/spira/objects";
+    /// The commands' `HOME`.
+    pub const HOME: &str = "/spira/home";
+    /// The release stand-in, holding the config registry and nothing else.
+    pub const RELEASE: &str = "/spira/release";
+    /// The box's own config.
+    pub const CONFIG: &str = "/spira/config.toml";
+    /// Present only in a box's root filesystem, which no host session can write.
+    pub const MARKER: &str = "/spira/boxed";
+}
 /// The dovecot unit drop-in the mail host carries.
 pub const DOVECOT_DROPIN: &str = "/etc/systemd/system/dovecot.service.d/spira-tailnet.conf";
 /// The coding agent client's root-owned settings, which apply to every session on the host.

@@ -97,6 +97,8 @@ Topics published (retained, through the broker): `session/<bead>/state` and
 | `<run>/dwarf/<bead>.stop` | A stop request: one line of reason. |
 | `<run>/capacity-pause`, `capacity-probe-last`, `capacity-withdrawn` | The account capacity pause, the last probe time, and the ledger of refusals already repaid. |
 | `<run>/capacity-pause.d/<rune>@<key>`, `capacity-probe-last.d/<rune>@<key>` | The same for a rune that signs in from its own `claude_config_dir`, one file per (rune, directory); `<key>` is the directory path with `/` as `%`. The pause's second line names that directory, and a pause naming another is ignored and removed. A rune is paused only when every directory it lists is. A rune that names its own `agent` and no directory keeps `<rune>@agent:<program>` instead, so one program's limit pauses only the runes that run it. |
+| `<run>/box/<bead>/` | A boxed session's scratch: its root filesystem, sockets and private git directory. Removed when the session ends; kept, with a line in the trace, only if its commits could not be brought over, until the item's next box empties it. |
+| Containers labelled `spira.box=<bead>` | A boxed session's container: removed when the session ends, and any left over is removed before the item's next box starts. |
 | `<mail>/dwarf-<bead>/{new,cur,tmp}` | The dwarf's mailbox, open while its session runs. |
 | `<gitdir>/spira-dirty-before` | Files dirty in the worktree before the session, one per line. |
 | Lifecycle facts `session` and `checkpointed` | `session` is `<uuid> <rune> <persona hash> <worktree>`; `checkpointed` is an epoch. |
@@ -333,6 +335,36 @@ readiness verdict; the claim is still a compare-and-set, so only one directed dw
 launches an ordinary dwarf of a rune without the planner's pool arithmetic, for the case where the planner
 itself is what is broken.
 
+## A session in a box
+
+`SessionSpec::boxed` runs a session in a rootless podman container instead of on the host (`boxed.rs`
+outside, `boxed_init.rs` inside). Whether a tool needs one is the tool's declaration (`boxed::Declares`:
+its sign-in, the addresses it may reach, its install directories). No tool declares one yet, so `dwarf`
+starts every session on the host.
+
+- **Filesystem.** A read-only root made of the host's `/usr`, `/nix` and build tools. Writable: the work
+  tree (at `/work`), the box's own git directory, the sign-in (the tool's `HOME`) and tmpfs. The run
+  directory, the lifecycle socket and the release are not there; only `work` and the config registry.
+- **Users.** The tool is the container's root, which is the host user. `dwarf` stands where each shell
+  is, so a command run through a shell by root drops to a second user first, with no way back. A
+  program the tool executes without a shell is the tool's own and keeps its user.
+- **Network.** None. Each declared `host:port` is a loopback listener in the box, forwarded over a unix
+  socket to the host.
+- **`work`.** Forwarded to a session door of the box's own, then the session's door, so the same requests
+  are refused as on the host. Before a `work submit` is relayed, the box's commits are copied to the
+  host branch and the submit fences that only read git run there.
+- **Checks.** A boxed `work submit` runs none of the repository's declared checks, and not the landing
+  contract check, which evaluates the branch's tree: running either on the host would run what the box
+  wrote as the host user. The gate judges both.
+- **Git.** The box commits into its own git directory, with the host's objects read-only. Only the
+  session's branch comes back, as copied objects: nothing in the box's git directory is run or read as
+  config, and no hook runs in the box.
+- **End.** The container is removed however the session ends; one whose `dwarf` is gone ends itself,
+  because its lifeline socket closes. The work tree is given back to the host user.
+- **Refusal.** A box that cannot be set up as stated (no rootless podman, an address that is not a
+  resolvable host name, a second user that cannot be made or can read the sign-in, a network other than
+  loopback) starts no tool and ends as a harness failure: released, no attempt charged.
+
 ## How it fails
 
 | Trigger | What is printed or recorded | What clears it |
@@ -347,6 +379,7 @@ itself is what is broken.
 | Worktree belongs to another repository and cannot be moved | `FATAL … could not be moved aside` | Remove the obstruction by hand. |
 | Landing ref unresolvable | Bead note explaining the missing `base`; exit 1 | Declare the base in the repository map. |
 | Declared core statute missing | `core statute(s) declared but not found`; no session starts | Enact the statute or fix the list. |
+| A box that cannot be set up | `the box could not be set up: <what>` in the trace; harness red, no attempt charged | What it names. |
 | No `model-bin/work` in the release | `work-env: … refusing to start the model` | Activate a release that ships it, or set the override directory. |
 | No build directory base configured for a building rune | Harness red, no attempt charged | Set the build base key. |
 | Every build directory leased | `lease-refused`, bead released | A lease ending. |
@@ -362,7 +395,9 @@ environment, the settings JSON and the argv grammar are tested with recording fa
 model. `mimir_brief_tests.rs` and `persona_tools_tests.rs` pin properties of the shipped runes.
 
 Integration tests under `tests/` need the `integration` feature: `fences.rs` exercises the worktree hooks
-and session fences against real git repositories, `session_descendants.rs` and `session_tmp_ignored.rs` the process and scratch-directory handling. Not covered here: a real model
+and session fences against real git repositories, `session_descendants.rs` and `session_tmp_ignored.rs` the process and scratch-directory handling.
+`boxed.rs` holds the escape tests of a boxed session. They need rootless podman, so they skip unless
+`SPIRA_VM_CONTAINER_TEST` is set, and are run in a `testenv container up --nested-containers` container. Not covered here: a real model
 session, and the fast tier against a real toolchain (`dwarf fast-tier` exists so acceptance can run it).
 
 See also [the group document](../docs/components/dwarves-and-work.md).
