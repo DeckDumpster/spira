@@ -8,22 +8,38 @@ fn tree(paths: &'static [&'static str]) -> impl Fn(&str) -> bool {
 
 #[test_id(tn7wq3k)]
 #[test]
-fn a_renamed_pointer_is_one_amendment_whose_text_passes_the_check_in_the_new_tree() {
+fn a_renamed_surfaces_pointer_gives_a_corrected_brief_that_passes_the_check_in_the_new_tree() {
+    let brief = BRIEF.replace("example: `web/cards.rs`", "example: `lib/id.rs`");
     let new = tree(&["web/cards_page.rs", "lib/id.rs", "web/legacy.rs"]);
     let renames = [("web/cards.rs".to_string(), "web/cards_page.rs".to_string())];
-    let found = broken_pointers(BRIEF, &new, &renames);
+    let found = broken_pointers(&brief, &new, &renames);
     assert_eq!(found.len(), 1, "{found:?}");
-    assert_eq!(found[0].subject, "web/cards.rs");
-    let text = found[0]
-        .text
-        .as_deref()
-        .expect("a rename has its corrected text");
+    assert_eq!(found[0].kind, Kind::Surfaces);
+    let Correction::Renamed(text) = surfaces_correction(&brief, &found, &new, &renames) else {
+        panic!("a rename needs no judgement");
+    };
     assert!(text.contains("`web/cards_page.rs`") && !text.contains("`web/cards.rs`"));
+    assert_eq!(crate::brief::check(&text, &new), vec![]);
+}
+
+#[test_id(t1qp6vd)]
+#[test]
+fn a_removed_surfaces_path_is_judged_only_when_nothing_else_stands_in_the_way() {
+    let brief = BRIEF.replace("example: `web/cards.rs`", "example: `lib/id.rs`");
+    let gone = tree(&["lib/id.rs", "web/legacy.rs"]);
+    let found = broken_pointers(&brief, &gone, &[]);
     assert_eq!(
-        crate::brief::check(text, &new),
-        vec![],
-        "the corrected brief is whole"
+        surfaces_correction(&brief, &found, &gone, &[]),
+        Correction::Judged
     );
+    let worse = tree(&["web/legacy.rs"]);
+    let found = broken_pointers(&brief, &worse, &[]);
+    assert_eq!(
+        surfaces_correction(&brief, &found, &worse, &[]),
+        Correction::Left
+    );
+    let shared = broken_pointers(BRIEF, &gone, &[]);
+    assert_eq!(shared[0].kind, Kind::Pointer, "Conventions names it too");
 }
 
 #[test_id(t4dgs6p)]

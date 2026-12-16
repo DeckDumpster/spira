@@ -1,6 +1,7 @@
 # steward
 
-A product's brief, `.spira/product.md`, and the only ways it changes.
+A product's brief, `.spira/product.md`, and the only ways it changes: the operator's ruling (`rule`), a departure the
+steward recorded (`depart`), and a Surfaces entry a landed change made untrue (`surfaces`).
 
 `steward brief-check <checkout>` exits 0 for a brief with the six sections **Purpose**, **Surfaces**,
 **Conventions**, **How to run it**, **Rulings** and **Known departures**, each entry well formed, and every
@@ -58,7 +59,18 @@ try releases it; a carrier sent back is committed again from the new landing ref
 is, and a dropped one is replaced. Exit 3: refused, naming the exit (no departure, a brief that would fail the
 check). Exit 2: could not tell. The `steward-departure` task runs it; nothing holds `<item>` for it.
 
-`work submit` refuses any branch that changes `.spira/product.md`; `rule` is its exit.
+`steward surfaces <repo> --head <sha> --items <id>,... --brief-file <path|->` corrects the Surfaces entries a
+landed change made untrue, without an ask: a Surfaces entry records what the code serves, and the landed change
+decided that. It refuses a brief that changes anything outside Surfaces, changes an entry that names no path
+missing from the landing ref, adds an entry, or fails `steward brief-check`, and it refuses when every Surfaces
+path resolves. It is committed and submitted by lint as `depart` does, on an item filed to carry it and titled
+by the missing paths, so a failed landing is retried on the same item (held `manual` until then) and no second is
+filed. The commit message names the landed items and each entry as it was and as it reads. It prints the carrier
+last. Exit 3: refused, naming the exit. Exit 2: could not tell.
+
+`work submit` refuses any branch that changes `.spira/product.md`: drop the change and submit, since the steward
+updates Surfaces after the change lands. A change to any other section is put to the operator, and `rule` lands
+it.
 
 `steward overrule <item> "<why>" [--ask <ask-id>]` admits past the source check what the operator will not
 have redrafted: `<item>` is the Skuld request whose drafts or amendments have no `match`, or a follow-up it
@@ -125,7 +137,13 @@ The `steward-upkeep` task is woken by the `LANDED` transition of an item, in eve
 checks the brief against the landing ref's new head. No landing path waits on it and its failure holds
 nothing. Landings that arrive while a pass runs fold into one pass over the newest head.
 
-- A path the brief points at that no longer resolves is an amendment, with the corrected text when the
+- A path only Surfaces names that no longer resolves is corrected with no ask. Where every such path was
+  renamed, the pass follows the renames and lands the brief (`steward surfaces`). Where one was removed or
+  replaced, a steward session judges what now serves the surface from the landed items, their diffs and the
+  tree, and lands the brief with `work verdict surfaces --body-file <file>`; it strikes an entry whose surface
+  the landing removed. A correction whose brief would fail `brief-check` is not committed, and the faults are
+  amendments as below.
+- Any other path the brief points at that no longer resolves is an amendment, with the corrected text when the
   landing renamed it.
 - A table, topic, task or verb (`steward machinery`, before and after, for Spira) or a new directory
   (other products) that Surfaces does not list is an amendment that adds an entry.
@@ -135,7 +153,7 @@ nothing. Landings that arrive while a pass runs fold into one pass over the newe
   a steward session, which is dispatched only when the pass found a candidate. It asks nobody: the
   amendment it proposes is a note on its pass.
 
-Each amendment is one ask to the operator carrying the whole proposed brief and a default, recorded as a
+Each amendment other than a Surfaces correction is one ask to the operator carrying the whole proposed brief and a default, recorded as a
 `steward-amendment` fact so a later landing does not ask it again. Accepting it is `steward rule` with
 that ask. While one is open, a change to a surface it names is passed to the steward as if the brief
 listed it. The "Product stewards" row shows each product's open amendments, the oldest one's age and its

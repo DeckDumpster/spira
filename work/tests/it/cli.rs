@@ -102,3 +102,44 @@ fn the_ledger_command_the_gaps_line_prints_reaches_the_socket_with_no_bead_bound
         "{line}"
     );
 }
+
+#[test_id(t5vr2ha)]
+#[test]
+fn a_submit_that_changes_the_brief_is_told_to_drop_the_change_and_submit() {
+    let d = testkit::TempDir::new("work-brief");
+    let repo = d.path().join("spira");
+    std::fs::create_dir(&repo).unwrap();
+    testkit::git(&repo, &["init", "-q", "-b", "work"]);
+    testkit::git(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
+    testkit::git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let head = "refs/remotes/origin/HEAD";
+    testkit::git(&repo, &["symbolic-ref", head, "refs/remotes/origin/main"]);
+    testkit::git(&repo, &["checkout", "-q", "-b", "spira/sp-x"]);
+    std::fs::create_dir(repo.join(".spira")).unwrap();
+    std::fs::write(repo.join(".spira/product.md"), "## Purpose\nx\n").unwrap();
+    testkit::git(&repo, &["add", "-A"]);
+    testkit::git(&repo, &["commit", "-qm", "sp-x: the brief"]);
+    let toml = spira_config::process::fixture_toml(d.path(), &[]);
+    let home = spira_config::process::spira_home();
+    let path = std::path::PathBuf::from(std::env::var_os("PATH").unwrap());
+    let env = [
+        ("PATH", path.as_path()),
+        ("SPIRA_HOME", home.as_path()),
+        ("SPIRA_TOML", toml.as_path()),
+        ("SPIRA_WORK_BEAD_ID", std::path::Path::new("sp-x")),
+    ];
+    let mut c = Command::new(testkit::bin_exe("work"));
+    c.arg("submit").current_dir(&repo).env_clear().envs(env);
+    let o = c.output().unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(3), "{err}");
+    assert!(
+        err.contains("drop the change to `.spira/product.md` from the branch and submit"),
+        "{err}"
+    );
+    assert!(
+        err.contains("the steward updates Surfaces after the change lands"),
+        "{err}"
+    );
+    assert!(!err.contains("in an ask"), "{err}");
+}
