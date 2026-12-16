@@ -72,37 +72,22 @@ fn a_release_on_disk_ships_the_skills_its_marketplace_plugins_hold() {
     );
 }
 
-// covers: UC-safety-fences-38
-#[test_id(ta6hwi9)]
+#[test_id(txwtlj3)]
 #[test]
-fn the_audit_of_a_release_on_disk_reads_what_its_components_publish() {
-    let root = testkit::TempDir::new("published-release");
-    let write = |path: &str, text: &str| {
-        let path = root.path().join(path);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
-    };
-    write("spira/runes/r.md", "nothing to name\n");
-    std::fs::create_dir_all(root.path().join("bin")).unwrap();
-    testkit::write_exe(root.path().join("bin/work"), "#!/bin/sh\necho read\n");
+fn a_release_with_no_workspace_source_has_its_prompts_judged() {
+    let root = testkit::TempDir::new("sourceless-release");
+    let runes = root.path().join("spira/runes");
+    std::fs::create_dir_all(&runes).unwrap();
+    std::fs::write(runes.join("r.md"), "run gone.sh now\n").unwrap();
     let home = root.path().join("spira").to_string_lossy().into_owned();
-    let audited = || audit_home(&BTreeMap::new(), &home);
 
-    let refused = audited().err().unwrap();
-    assert!(refused.contains("no workspace source"), "{refused}");
-
-    write("Cargo.toml", "[workspace]\nmembers = [\"work\"]\n");
-    write("work/Cargo.toml", "[package]\nname = \"work\"\n");
-    write(
-        "work/src/main.rs",
-        "fn main() { \"next: work read; work nosuch\"; }\n",
-    );
-    let report = audited().unwrap();
+    let report = audit_home(&BTreeMap::new(), &home).unwrap();
     assert_eq!(
-        report.lines[2..],
+        report.lines,
         [
-            "work/src/main.rs:1: work nosuch",
-            "1 of 1 published texts name something the release does not have",
+            "0 of 0 statutes name something the release does not have",
+            "runes/r.md:1: gone.sh",
+            "1 of 1 persona prompts name something the release does not have",
         ]
     );
     assert_eq!(report.exit, 0);

@@ -1,13 +1,10 @@
 //! The audit: which tools and verbs does each statute name, which tools, skills and paths does
-//! each persona prompt name, which commands do the published texts name, and does the activated
-//! release have them. Pure but for [`release_file`] and [`release_ask`], which the caller passes
-//! in as the [`Release`] the judgement reads.
+//! each persona prompt name, and does the activated release have them. Pure but for
+//! [`release_file`] and [`release_ask`], which the caller passes in as the [`Release`] the
+//! judgement reads.
 
-use spira_lint::published::{self, Text};
-use spira_lint::shipped::Shipped;
 use spira_lint::tool_refs;
 pub use spira_lint::tool_refs::{extract_refs, ToolRef};
-use spira_lint::{LintError, Tree};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -159,79 +156,6 @@ pub fn prompt_findings(
     .collect()
 }
 
-/// The texts a release's components publish, and the names it ships.
-pub struct Published {
-    texts: Vec<Text>,
-    names: BTreeSet<String>,
-}
-
-/// Every file under `root` but build output and dot-directories; links are not followed.
-fn release_files(root: &Path, under: &str, out: &mut Vec<String>) -> Result<(), String> {
-    let dir = root.join(under);
-    let unread = |e: std::io::Error| format!("{}: {e}", dir.display());
-    for entry in std::fs::read_dir(&dir).map_err(unread)? {
-        let entry = entry.map_err(unread)?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let path = if under.is_empty() {
-            name.clone()
-        } else {
-            format!("{under}/{name}")
-        };
-        let kind = entry.file_type().map_err(unread)?;
-        if kind.is_file() {
-            out.push(path);
-        } else if kind.is_dir() && !name.starts_with('.') && name != "target" {
-            release_files(root, &path, out)?;
-        }
-    }
-    Ok(())
-}
-
-/// The published texts of the release at `root`; refused when it holds no workspace source.
-pub fn published_in(root: &Path) -> Result<Published, String> {
-    let mut files = Vec::new();
-    release_files(root, "", &mut files)?;
-    let tree = Tree::from_paths(root, files, Vec::<String>::new());
-    let read = || Ok((published::texts(&tree)?, Shipped::of(&tree)?.names()));
-    let (texts, names) = read().map_err(|e: LintError| format!("{}: {e}", root.display()))?;
-    Ok(Published { texts, names })
-}
-
-impl Published {
-    /// What the texts name that the release lacks, as `<path>:<line>: <token>`, one finding per
-    /// path and token; and how many texts named any.
-    fn judge(&self, release: &Release) -> (Vec<String>, Vec<Finding>, usize) {
-        let mut misses: BTreeSet<(&str, usize, String)> = BTreeSet::new();
-        let mut naming = 0;
-        for text in &self.texts {
-            let mut any = false;
-            for (line, r) in text.refs(&self.names) {
-                if let Some(token) = release.miss(&r) {
-                    misses.insert((&text.path, line, token));
-                    any = true;
-                }
-            }
-            naming += usize::from(any);
-        }
-        let lines = misses
-            .iter()
-            .map(|(path, line, token)| format!("{path}:{line}: {token}"))
-            .collect();
-        let slugs: BTreeSet<(&str, &str)> = misses
-            .iter()
-            .map(|(path, _, token)| (*path, token.as_str()))
-            .collect();
-        let findings = slugs
-            .into_iter()
-            .map(|(path, token)| Finding {
-                slug: format!("{path}: {token}"),
-                missing: vec![token.to_string()],
-            })
-            .collect();
-        (lines, findings, naming)
-    }
-}
-
 pub fn audit(memories: &BTreeMap<String, serde_json::Value>, release: &Release) -> Vec<Finding> {
     memories
         .iter()
@@ -262,17 +186,6 @@ pub fn report(
     resolve_path: &dyn Fn(&str) -> bool,
     release: &Release,
 ) -> Report {
-    report_with(memories, prompts, None, resolve_path, release)
-}
-
-/// [`report`], with the release's published texts judged after its prompts.
-pub fn report_with(
-    memories: &BTreeMap<String, serde_json::Value>,
-    prompts: &[(String, String)],
-    published: Option<&Published>,
-    resolve_path: &dyn Fn(&str) -> bool,
-    release: &Release,
-) -> Report {
     let mut findings = audit(memories, release);
     let mut lines: Vec<String> = findings
         .iter()
@@ -300,15 +213,6 @@ pub fn report_with(
         prompts.len()
     ));
     findings.extend(of_prompts);
-    if let Some(published) = published {
-        let (of_texts, filed, naming) = published.judge(release);
-        lines.extend(of_texts);
-        lines.push(format!(
-            "{naming} of {} published texts name something the release does not have",
-            published.texts.len()
-        ));
-        findings.extend(filed);
-    }
     let untold = release.cannot_tell();
     let exit = if untold.is_empty() { 0 } else { 2 };
     lines.extend(untold);
@@ -345,8 +249,8 @@ fn read_prompts(home: &str) -> Result<Vec<(String, String)>, String> {
         .collect()
 }
 
-/// Everything `rule audit` judges: the statutes in `memories`, and the persona prompts and
-/// published texts of the release whose `SPIRA_HOME` is `home`, asked of that release's tools.
+/// Everything `rule audit` judges: the statutes in `memories`, and the persona prompts of the
+/// release whose `SPIRA_HOME` is `home`, asked of that release's tools.
 pub fn audit_home(
     memories: &BTreeMap<String, serde_json::Value>,
     home: &str,
@@ -356,7 +260,6 @@ pub fn audit_home(
         .parent()
         .map(Path::to_path_buf)
         .unwrap_or_default();
-    let published = published_in(&root).map_err(|e| format!("rule: audit: {e}"))?;
     let bins: BTreeSet<String> = std::fs::read_dir(root.join("bin"))
         .into_iter()
         .flatten()
@@ -367,23 +270,10 @@ pub fn audit_home(
     let file = release_file(home);
     let ask = release_ask(home);
     let release = Release::new(&file, &ask);
-    Ok(report_with(
-        memories,
-        &prompts,
-        Some(&published),
-        &resolve,
-        &release,
-    ))
+    Ok(report(memories, &prompts, &resolve, &release))
 }
 
 pub fn finding_title(f: &Finding) -> String {
-    // Only a published text's slug is `<path>: <token>`.
-    if f.slug.contains(": ") {
-        return format!(
-            "Published text names something that does not exist: {}",
-            f.slug
-        );
-    }
     if f.slug.starts_with("runes/") {
         return format!(
             "Persona prompt {} names a tool, skill or path that does not exist: {}",
@@ -475,9 +365,6 @@ pub fn to_file<'a>(
 
 /// The body of the bead filed for a finding titled `title`.
 pub fn bead_body(title: &str) -> String {
-    if title.starts_with("Published text ") {
-        return format!("{title}\n\nA line this component publishes names the above and the activated release has no such script, tool or verb. Build it, or change the line to name what exists.\n");
-    }
     if title.starts_with("Persona prompt ") {
         return format!("{title}\n\nThe prompt names the above and the activated release has no such tool, skill or path. Amend the prompt to name what exists.\n");
     }
@@ -828,122 +715,5 @@ mod tests {
 
         let release = Release::new(&compiled_files, &compiled_states);
         assert_eq!(report(&m, &prompts, &|_| false, &release).exit, 0);
-    }
-
-    /// A release on disk whose decider publishes `gone.sh` and whose watcher publishes a `work`
-    /// verb, with `extra` added.
-    fn published_release(extra: &[(&str, &str)]) -> (testkit::TempDir, Published) {
-        let t = testkit::TempDir::new("audit-published");
-        let files = [
-            (
-                "Cargo.toml",
-                "[workspace]\nmembers = [\"deciders/x\", \"runtime-watchers\", \"work\"]\n",
-            ),
-            ("deciders/x/Cargo.toml", "[package]\nname = \"x\"\n"),
-            (
-                "deciders/x/src/lib.rs",
-                "pub fn row() -> &'static str {\n    \"fix it: gone.sh run\"\n}\n",
-            ),
-            (
-                "runtime-watchers/Cargo.toml",
-                "[package]\nname = \"runtime-watchers\"\n",
-            ),
-            (
-                "runtime-watchers/src/lib.rs",
-                "pub const LINE: &str = \"`work nosuch`\";\n",
-            ),
-            ("work/Cargo.toml", "[package]\nname = \"work\"\n"),
-            ("work/src/main.rs", "fn main() {}\n"),
-        ];
-        for (path, text) in files.iter().chain(extra) {
-            let path = t.join(path);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, text).unwrap();
-        }
-        let published = published_in(&t).unwrap();
-        (t, published)
-    }
-
-    fn judged(
-        published: &Published,
-        file: &dyn Fn(&str) -> Option<String>,
-        verbs: Verbs,
-    ) -> Report {
-        let ask = |_: &str| {
-            verbs
-                .clone()
-                .map(|v| v.iter().map(|v| format!("{v}\n")).collect())
-        };
-        let release = Release::new(file, &ask);
-        report_with(&BTreeMap::new(), &[], Some(published), &|_| false, &release)
-    }
-
-    const NONE_OF: [&str; 2] = [
-        "0 of 0 statutes name something the release does not have",
-        "0 of 0 persona prompts name something the release does not have",
-    ];
-
-    // covers: UC-safety-fences-38
-    #[test_id(t8aaotl)]
-    #[test]
-    fn a_command_a_releases_published_text_names_and_the_release_lacks_is_a_finding() {
-        let (_t, published) = published_release(&[]);
-        let work = |n: &str| (n == "work").then(String::new);
-        let r = judged(&published, &work, Ok(["read".to_string()].into()));
-        assert_eq!(
-            r.lines,
-            [
-                NONE_OF[0],
-                NONE_OF[1],
-                "deciders/x/src/lib.rs:2: gone.sh",
-                "runtime-watchers/src/lib.rs:1: work nosuch",
-                "2 of 2 published texts name something the release does not have",
-            ]
-        );
-        assert_eq!(r.exit, 0);
-        let titles: Vec<String> = r.findings.iter().map(finding_title).collect();
-        assert_eq!(
-            titles[0],
-            "Published text names something that does not exist: deciders/x/src/lib.rs: gone.sh"
-        );
-        assert!(bead_body(&titles[0]).contains("this component publishes"));
-        let (filed, _) = to_file(&r.findings, &titles[..1], 5);
-        assert_eq!(filed, [&r.findings[1]]);
-
-        let all = |n: &str| matches!(n, "work" | "gone.sh").then(|| "\"run\"".to_string());
-        let clean = judged(&published, &all, Ok(["nosuch".to_string()].into()));
-        assert_eq!(
-            clean.lines,
-            [
-                NONE_OF[0],
-                NONE_OF[1],
-                "0 of 2 published texts name something the release does not have",
-            ]
-        );
-        assert!(clean.findings.is_empty());
-    }
-
-    // covers: UC-safety-fences-38
-    #[test_id(t68wdqz)]
-    #[test]
-    fn a_published_verb_of_a_tool_that_cannot_be_asked_is_cannot_tell() {
-        let (_t, published) = published_release(&[]);
-        let work = |n: &str| (n == "work").then(String::new);
-        let r = judged(&published, &work, Err("`--verbs` failed".to_string()));
-        assert_eq!(r.exit, 2);
-        assert_eq!(
-            r.lines.last().unwrap(),
-            "rule: audit cannot tell which verbs work serves: `--verbs` failed — its verbs are not judged"
-        );
-        assert!(!r.lines.iter().any(|l| l.ends_with("work nosuch")));
-    }
-
-    // covers: UC-safety-fences-38
-    #[test_id(tm6qtbf)]
-    #[test]
-    fn a_release_with_no_workspace_source_is_refused() {
-        let t = testkit::TempDir::new("audit-no-source");
-        std::fs::write(t.join("readme"), "x").unwrap();
-        assert!(published_in(&t).is_err());
     }
 }
