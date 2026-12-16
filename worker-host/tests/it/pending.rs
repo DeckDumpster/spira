@@ -708,33 +708,26 @@ fn a_second_submit_after_a_refused_ask_is_sent_once_by_the_redrive() {
     assert_eq!(requests(&rig), 2);
 }
 
-fn soon() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64
-        + 1
-}
+/// A claim whose lease ended before any lock the store grants, so its lock is the floor.
+const LAPSED_LEASE: i64 = 1;
 
 fn asking_rig_until(lease_until: i64) -> (Rig, String, testkit::TempDir) {
     let dir = testkit::TempDir::new("pending-scheduler");
     let socket = scheduler_running(&dir);
-    let rig = crate::attempts::rig_with(&[("SPIRA_RUNTIME_SOCKET", &socket)]);
+    let rig = crate::attempts::rig_on_lock_clock(&[("SPIRA_RUNTIME_SOCKET", &socket)]);
     let id = owed_until(&rig, lease_until);
     rig.ok(&["ask-attempt", &id, "--argv-json", SUBMIT]);
     rig.ok(&["synced-attempt", &id]);
     (rig, id, dir)
 }
 
-/// Returns once the item's claim lock has lapsed.
+/// Moves the store's lock clock past every lock held, then checks the claim has lapsed.
 fn lapsed(rig: &Rig) {
-    for _ in 0..500 {
-        if rig.ok(&["submit-observe", BEAD])["fence"].is_null() {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20)); // waits-on: the claim lock's expiry; cap 500 polls
-    }
-    panic!("the claim lock never lapsed");
+    rig.store.lapse_locks();
+    assert!(
+        rig.ok(&["submit-observe", BEAD])["fence"].is_null(),
+        "the claim lock is still live"
+    );
 }
 
 /// What the scheduler does with a queued submit once Submit prepares: the preparation observes the
@@ -770,7 +763,7 @@ fn submit_now(rig: &Rig, tip: &str, attempt: &str) -> (i32, Value) {
 #[test_id(tpxwl7q)]
 #[test]
 fn an_owed_result_outlasts_its_claim_lease_and_settles_through_the_original_attempt_once() {
-    let (rig, id, _scheduler) = asking_rig_until(soon());
+    let (rig, id, _scheduler) = asking_rig_until(LAPSED_LEASE);
     let r = repos(&rig);
     lapsed(&rig);
     gone(&rig, &r);
@@ -811,7 +804,7 @@ fn refused_under_a_lapse(rig: &Rig, request: &str) -> Reconciled {
 #[test_id(to0mklv)]
 #[test]
 fn a_submit_refused_after_the_claim_lapsed_is_asked_again_and_applies_the_tip_once() {
-    let (rig, id, _scheduler) = asking_rig_until(soon());
+    let (rig, id, _scheduler) = asking_rig_until(LAPSED_LEASE);
     let r = repos(&rig);
     lapsed(&rig);
     gone(&rig, &r);
@@ -847,7 +840,7 @@ fn a_submit_refused_after_the_claim_lapsed_is_asked_again_and_applies_the_tip_on
 
 /// A result whose submit is refused under every claim taken for it, and so cannot settle itself.
 fn stranded() -> (Rig, String, Repos, testkit::TempDir) {
-    let (rig, id, scheduler) = asking_rig_until(soon());
+    let (rig, id, scheduler) = asking_rig_until(LAPSED_LEASE);
     let r = repos(&rig);
     lapsed(&rig);
     gone(&rig, &r);
@@ -947,7 +940,7 @@ fn an_operators_discard_of_a_stranded_result_applies_nothing_and_frees_the_item(
 #[test_id(tlayno8)]
 #[test]
 fn an_owed_attempt_whose_item_left_working_is_stranded_not_settled_with_its_tip_unapplied() {
-    let (rig, id, _scheduler) = asking_rig_until(soon());
+    let (rig, id, _scheduler) = asking_rig_until(LAPSED_LEASE);
     let r = repos(&rig);
     lapsed(&rig);
     rig.ok(&["unhold", BEAD, "result-owed", "operator"]);
@@ -978,9 +971,9 @@ fn an_owed_attempt_whose_item_left_working_is_stranded_not_settled_with_its_tip_
 #[test]
 fn an_owed_attempt_whose_lapsed_claim_a_successor_took_settles_superseded_and_touches_nothing_of_the_successor(
 ) {
-    let rig = rig();
+    let rig = crate::attempts::rig_on_lock_clock(&[]);
     let r = repos(&rig);
-    let id = owed_until(&rig, soon());
+    let id = owed_until(&rig, LAPSED_LEASE);
     rig.adapter_says(&format!("ended:{id}"));
     rig.answer("tip-answer", &r.tip);
     rig.answer("sync-answer", "unreachable");
