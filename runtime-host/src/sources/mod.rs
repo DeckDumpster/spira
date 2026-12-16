@@ -80,13 +80,9 @@ pub fn real(
     s.register(Box::new(MailArrived { mailboxes }))
         .map_err(|e| e.to_string())?;
     let (unit_ran_name, stream_of) = unit_ran;
-    s.register(Box::new(units::over(
-        unit_ran_name,
-        completions,
-        clock.clone(),
-        stream_of,
-    )))
-    .map_err(|e| e.to_string())?;
+    let unit_ran = units::over(unit_ran_name, completions, clock.clone(), stream_of)
+        .map_err(|e| e.to_string())?;
+    s.register(Box::new(unit_ran)).map_err(|e| e.to_string())?;
     if let Some((views, table, socket)) = store {
         s.register(Box::new(store_changed::StoreChanged {
             views,
