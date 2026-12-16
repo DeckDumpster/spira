@@ -22,6 +22,8 @@ pub(crate) const EVERY: u64 = 300;
 /// The stall time a rule is drilled at under its own uid; `<uid>@LONG_STALL` is the same rule at this one.
 pub(crate) const SHORT_STALL: u64 = 600;
 pub(crate) const LONG_STALL: u64 = 7200;
+/// The watchdog bound every rule is drilled at.
+pub(crate) const WATCHDOG_BOUND: u64 = 240;
 /// Far enough apart that no sample set is inside another's longest window.
 const SLOT: u64 = 3 * 86400;
 
@@ -467,6 +469,25 @@ impl Set<'_> {
             .collect()
     }
 
+    /// The summary of the one label set the rule fires on, its `printf "%.0f" $values.A.Value`
+    /// rendered from query A.
+    fn aged_page(&self, uid: &str) -> String {
+        let rule = &self.drill.rules[uid];
+        let fired = self.fired(uid);
+        assert_eq!(fired.len(), 1, "{uid}: {fired:?}");
+        let (labels, _) = fired.into_iter().next().unwrap();
+        let (_, value) = self
+            .drill
+            .query(&rule.query, self.at)
+            .into_iter()
+            .find(|(l, _)| *l == labels)
+            .unwrap_or_else(|| panic!("{uid}: query A does not answer {labels:?}"));
+        rule.summary.replace(
+            "{{ printf \"%.0f\" $values.A.Value }}",
+            &format!("{value:.0}"),
+        )
+    }
+
     /// The summary of each firing label set, rendered the way Grafana does: `$labels` from the
     /// alert's own, `$values.A.Value` from query A, `$values.B.Labels` from the newest series of
     /// query B that carries the alert's labels, and `toTime` as a UTC time.
@@ -782,7 +803,11 @@ fn the_drill_judges_a_stopped_store_by_exec_err_state() {
 fn each_runbook_rule_fires_on_its_condition_with_its_runbook_and_not_otherwise() {
     let provisioned = provisioned_rules();
     let at = |rule: &serde_yaml::Value, secs: u64| -> serde_yaml::Value {
-        let text = alert_routes::with_stall_secs(&serde_yaml::to_string(rule).unwrap(), secs);
+        let bounds = alert_routes::Bounds {
+            stall_secs: secs,
+            watchdog_secs: WATCHDOG_BOUND,
+        };
+        let text = alert_routes::with_bounds(&serde_yaml::to_string(rule).unwrap(), bounds);
         serde_yaml::from_str(&text).unwrap()
     };
     let rules = declared()

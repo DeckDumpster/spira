@@ -1,0 +1,70 @@
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: scheduler
+    folder: Spira
+    interval: 5m
+    rules:
+      - uid: spira-scheduler-not-turning
+        title: The scheduler has stopped committing turns
+        condition: C
+        noDataState: OK
+        execErrState: OK
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: time() - max(last_over_time(spira_scheduler_turn_at[10m]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params:
+                      - ${SPIRA_WATCHDOG_BOUND_SECS}
+        labels:
+          spira_page: "true"
+          spira_rule: spira-scheduler-not-turning
+          spira_escalate_after: 1h
+        annotations:
+          summary: 'The scheduler has committed no turn for {{ printf "%.0f" $values.A.Value }}s'
+          runbook: sop-alarm-scheduler-not-turning
+      - uid: spira-scheduler-not-turning-no-series
+        title: The scheduler has stopped pushing its turn time
+        condition: C
+        noDataState: Alerting
+        execErrState: OK
+        # The bound: a restart under 90s plus a turn at most one sweep later, inside the 5m window held for one 300s evaluation.
+        for: 5m
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: count(last_over_time(spira_scheduler_turn_at[5m])) * 0
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        labels:
+          spira_liveness: "true"
+          spira_page: "true"
+          spira_rule: spira-scheduler-not-turning-no-series
+          spira_escalate_after: 1h
+        annotations:
+          summary: 'The scheduler turn time spira_scheduler_turn_at is missing, and the scheduler pushes it on every committed turn'
+          runbook: sop-alarm-scheduler-not-turning
