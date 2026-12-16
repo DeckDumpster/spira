@@ -533,79 +533,89 @@ fn kill_group_and_reap(child: &mut Child) -> std::io::Result<ExitStatus> {
 
 impl Proc for SysProc {
     fn run(&self, spec: &ProcSpec) -> Result<ProcOutput, String> {
-        count_start(spec.prog.as_ref());
-        #[allow(
-            clippy::disallowed_methods,
-            reason = "SysProc counts the start itself, above"
-        )]
-        let mut child = Command::new(&spec.prog)
-            .args(&spec.args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .process_group(0)
-            .spawn()
-            .map_err(|e| format!("spawn {}: {e}", spec.prog))?;
-        let mut stdin = child.stdin.take().ok_or("no stdin pipe")?;
-        let input = spec.stdin.clone();
-        std::thread::spawn(move || {
-            let _ = stdin.write_all(&input);
-        });
-        // Drained while the child runs: a child writing past the pipe buffer blocks until read,
-        // and a wait that reads only after exit reports that stall as a missed deadline.
-        let stdout = child.stdout.take().ok_or("no stdout pipe")?;
-        let stderr = child.stderr.take().ok_or("no stderr pipe")?;
-        let drains = drain("proc-stdout", stdout, Keep::All)
-            .and_then(|o| Ok((o, drain("proc-stderr", stderr, Keep::All)?)));
-        let (out, err) = match drains {
-            Ok(d) => d,
+        run_group(spec, |elapsed| elapsed >= spec.deadline, wait_all_closed)
+    }
+}
+
+/// [`SysProc::run`], with its two waits on time passed in: whether a program still running after
+/// `elapsed` is past its deadline, and the wait for an exited program's pipes to close by `until`.
+fn run_group(
+    spec: &ProcSpec,
+    mut expired: impl FnMut(Duration) -> bool,
+    wait_drains: impl FnOnce(&[&Drain], Instant) -> bool,
+) -> Result<ProcOutput, String> {
+    count_start(spec.prog.as_ref());
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "SysProc counts the start itself, above"
+    )]
+    let mut child = Command::new(&spec.prog)
+        .args(&spec.args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .map_err(|e| format!("spawn {}: {e}", spec.prog))?;
+    let mut stdin = child.stdin.take().ok_or("no stdin pipe")?;
+    let input = spec.stdin.clone();
+    std::thread::spawn(move || {
+        let _ = stdin.write_all(&input);
+    });
+    // Drained while the child runs: a child writing past the pipe buffer blocks until read,
+    // and a wait that reads only after exit reports that stall as a missed deadline.
+    let stdout = child.stdout.take().ok_or("no stdout pipe")?;
+    let stderr = child.stderr.take().ok_or("no stderr pipe")?;
+    let drains = drain("proc-stdout", stdout, Keep::All)
+        .and_then(|o| Ok((o, drain("proc-stderr", stderr, Keep::All)?)));
+    let (out, err) = match drains {
+        Ok(d) => d,
+        Err(e) => {
+            let _ = kill_group_and_reap(&mut child);
+            return Err(format!("output reader for {}: {e}", spec.prog));
+        }
+    };
+    let started = Instant::now();
+    loop {
+        match exited(&child) {
+            Ok(true) => break,
+            Ok(false) if !expired(started.elapsed()) => {
+                std::thread::sleep(Duration::from_millis(2))
+            }
+            Ok(false) => {
+                // SAFETY: no memory is involved.
+                unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGTERM) };
+                let termed = Instant::now();
+                while termed.elapsed() < TERM_GRACE && matches!(exited(&child), Ok(false)) {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                let _ = kill_group_and_reap(&mut child);
+                err.wait_closed(Instant::now() + DRAIN_GRACE);
+                return Err(format!(
+                    "{} exceeded its {:?} deadline; {}",
+                    spec.prog,
+                    spec.deadline,
+                    printed(&err.take())
+                ));
+            }
             Err(e) => {
                 let _ = kill_group_and_reap(&mut child);
-                return Err(format!("output reader for {}: {e}", spec.prog));
-            }
-        };
-        let started = Instant::now();
-        loop {
-            match exited(&child) {
-                Ok(true) => break,
-                Ok(false) if started.elapsed() < spec.deadline => {
-                    std::thread::sleep(Duration::from_millis(2))
-                }
-                Ok(false) => {
-                    // SAFETY: no memory is involved.
-                    unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGTERM) };
-                    let termed = Instant::now();
-                    while termed.elapsed() < TERM_GRACE && matches!(exited(&child), Ok(false)) {
-                        std::thread::sleep(Duration::from_millis(2));
-                    }
-                    let _ = kill_group_and_reap(&mut child);
-                    err.wait_closed(Instant::now() + DRAIN_GRACE);
-                    return Err(format!(
-                        "{} exceeded its {:?} deadline; {}",
-                        spec.prog,
-                        spec.deadline,
-                        printed(&err.take())
-                    ));
-                }
-                Err(e) => {
-                    let _ = kill_group_and_reap(&mut child);
-                    return Err(format!("wait for {}: {e}", spec.prog));
-                }
+                return Err(format!("wait for {}: {e}", spec.prog));
             }
         }
-        let status =
-            kill_group_and_reap(&mut child).map_err(|e| format!("wait for {}: {e}", spec.prog))?;
-        let reaped = Instant::now();
-        wait_all_closed(
-            &[&out, &err],
-            (started + spec.deadline).max(reaped + DRAIN_GRACE),
-        );
-        Ok(ProcOutput {
-            code: status.code(),
-            stdout: out.take(),
-            stderr: err.take(),
-        })
     }
+    let status =
+        kill_group_and_reap(&mut child).map_err(|e| format!("wait for {}: {e}", spec.prog))?;
+    let reaped = Instant::now();
+    wait_drains(
+        &[&out, &err],
+        (started + spec.deadline).max(reaped + DRAIN_GRACE),
+    );
+    Ok(ProcOutput {
+        code: status.code(),
+        stdout: out.take(),
+        stderr: err.take(),
+    })
 }
 
 /// A `Proc` that counts every program it is asked to run, then refuses it or hands it on.
@@ -886,11 +896,62 @@ mod tests {
         let _spawns = SPAWNS.lock().unwrap_or_else(|e| e.into_inner());
         let dir = testkit::TempDir::new("holder-open");
         let gate = fifo(&dir);
-        let out = SysProc
-            .run(&holder_spec(&gate, Duration::from_millis(100)))
-            .unwrap();
-        assert_eq!(out.stdout, b"first\n");
+        let deadline = Duration::from_secs(60);
+        let before = Instant::now();
+        let out = run_group(
+            &holder_spec(&gate, deadline),
+            |elapsed| elapsed >= deadline,
+            |drains, until| {
+                assert!(until >= before + deadline, "the cap is the deadline");
+                assert!(
+                    until <= Instant::now() + deadline,
+                    "the cap is the deadline"
+                );
+                // The cap comes once the output has been read, however late that is.
+                let hung = soon();
+                while captured(drains[0]) != b"first\n" {
+                    assert!(Instant::now() < hung, "read {:?}", captured(drains[0]));
+                    std::thread::yield_now();
+                }
+                let closed = wait_all_closed(drains, Instant::now());
+                assert!(!closed, "the holder holds");
+                closed
+            },
+        )
+        .unwrap();
+        assert_eq!((out.code, out.stdout), (Some(0), b"first\n".to_vec()));
         release(&gate);
+    }
+
+    fn captured(drain: &Drain) -> Vec<u8> {
+        let held = drain.captured.lock().unwrap_or_else(|e| e.into_inner());
+        held.clone().unwrap_or_default()
+    }
+
+    /// Runs `script` and ends its deadline once it has created `ready`, however long it takes to.
+    fn expire_once_ready(script: String, ready: &std::path::Path) -> String {
+        let spec = ProcSpec {
+            prog: "sh".into(),
+            args: vec!["-c".into(), script],
+            stdin: vec![],
+            deadline: Duration::from_secs(60),
+        };
+        run_group(&spec, |_| ready.exists(), wait_all_closed).unwrap_err()
+    }
+
+    // Exception to law-a-unit-test-calls-no-binary: the subject is the deadline of a real child.
+    #[test_id(triuq4o)]
+    #[test]
+    fn a_program_still_running_at_its_deadline_is_an_error_naming_it() {
+        let _spawns = SPAWNS.lock().unwrap_or_else(|e| e.into_inner());
+        let spec = ProcSpec {
+            prog: "sleep".into(),
+            args: vec!["600".into()],
+            stdin: vec![],
+            deadline: Duration::from_millis(20),
+        };
+        let err = SysProc.run(&spec).unwrap_err();
+        assert!(err.contains("exceeded its 20ms deadline"), "{err}");
     }
 
     // Exception to law-a-unit-test-calls-no-binary: the subject is signal delivery to a real child.
@@ -899,18 +960,13 @@ mod tests {
     fn a_program_past_its_deadline_gets_sigterm_before_it_is_killed() {
         let _spawns = SPAWNS.lock().unwrap_or_else(|e| e.into_inner());
         let dir = testkit::TempDir::new("sigterm");
-        let marker = dir.path().join("termed");
+        let (ready, marker) = (dir.path().join("ready"), dir.path().join("termed"));
         let script = format!(
-            "trap \"touch {}; exit 0\" TERM; while :; do sleep 0.05; done",
-            marker.display()
+            "trap \": > {}; exit 0\" TERM; : > {}; while :; do sleep 0.05; done",
+            marker.display(),
+            ready.display()
         );
-        let spec = ProcSpec {
-            prog: "sh".into(),
-            args: vec!["-c".into(), script],
-            stdin: vec![],
-            deadline: Duration::from_millis(200),
-        };
-        let err = SysProc.run(&spec).unwrap_err();
+        let err = expire_once_ready(script, &ready);
         assert!(err.contains("exceeded its"), "{err}");
         assert!(
             marker.exists(),
@@ -924,19 +980,15 @@ mod tests {
     fn a_program_that_ignores_sigterm_is_killed_after_the_grace() {
         let _spawns = SPAWNS.lock().unwrap_or_else(|e| e.into_inner());
         let dir = testkit::TempDir::new("sigkill");
-        let (pidfile, termed) = (dir.path().join("pid"), dir.path().join("termed"));
+        let (pidfile, ready) = (dir.path().join("pid"), dir.path().join("ready"));
+        let termed = dir.path().join("termed");
         let script = format!(
-            "echo $$ > {}; trap \"touch {}\" TERM; while :; do sleep 0.05; done",
+            "echo $$ > {}; trap \": > {}\" TERM; : > {}; while :; do sleep 0.05; done",
             pidfile.display(),
-            termed.display()
+            termed.display(),
+            ready.display()
         );
-        let spec = ProcSpec {
-            prog: "sh".into(),
-            args: vec!["-c".into(), script],
-            stdin: vec![],
-            deadline: Duration::from_millis(200),
-        };
-        let err = SysProc.run(&spec).unwrap_err();
+        let err = expire_once_ready(script, &ready);
         assert!(err.contains("exceeded its"), "{err}");
         assert!(termed.exists(), "the program was not sent SIGTERM first");
         let pid: u32 = std::fs::read_to_string(&pidfile)
