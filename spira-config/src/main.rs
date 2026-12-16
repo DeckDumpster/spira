@@ -1974,16 +1974,29 @@ fn staged_for_other_tree(file: &str, conf_d: &Path) -> Result<Option<String>, St
         .output()
         .map_err(|e| format!("release config-stage: {e}"))?;
     if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr)
-            .trim()
-            .lines()
-            .next()
-            .unwrap_or("release config-stage failed")
-            .to_string());
+        let said = String::from_utf8_lossy(&out.stderr);
+        return Err(match said.trim().lines().next() {
+            Some(line) => line.to_string(),
+            None => format!("release config-stage {}", how_it_ended(out.status.code())),
+        });
     }
     Ok(Some(
         String::from_utf8_lossy(&out.stdout).trim().to_string(),
     ))
+}
+
+fn how_it_ended(code: Option<i32>) -> String {
+    use spira_config::bounded::{
+        CALL_TIMEOUT_SECS, EXIT_DEADLINE, EXIT_NOT_EXECUTABLE, EXIT_NOT_FOUND,
+    };
+    match code {
+        Some(EXIT_DEADLINE) => format!("was killed at its {CALL_TIMEOUT_SECS}s deadline"),
+        Some(EXIT_NOT_FOUND) => "program not found (exit 127)".to_string(),
+        Some(EXIT_NOT_EXECUTABLE) => "program not executable (exit 126)".to_string(),
+        Some(n) if n > 128 => format!("was killed by signal {}", n - 128),
+        Some(n) => format!("exited {n} with no message"),
+        None => "ended with no exit status".to_string(),
+    }
 }
 
 type Verb = fn(&[String]) -> ExitCode;
@@ -2209,6 +2222,17 @@ mod tests {
 
     use super::exit_for_told;
     use std::process::ExitCode;
+
+    #[test_id(tc5oufl)]
+    #[test]
+    fn a_stage_that_printed_nothing_is_named_by_how_it_ended() {
+        let said = |c| crate::how_it_ended(Some(c));
+        assert_eq!(said(124), "was killed at its 5s deadline");
+        assert_eq!(said(137), "was killed by signal 9");
+        assert_eq!(said(3), "exited 3 with no message");
+        assert!(said(127).contains("not found"));
+        assert!(crate::how_it_ended(None).contains("no exit status"));
+    }
 
     #[test_id(tpm8ifr)]
     #[test]
