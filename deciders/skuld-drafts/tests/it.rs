@@ -1418,6 +1418,14 @@ fn gaps_at_the_third_round_of_a_correction_raise_one_ask_naming_only_that_count(
     for before in [&second, &third] {
         assert!(!said.contains(before.as_str()), "{before}: {said}");
     }
+    let line = f.line(&three).expect("held");
+    assert!(line.contains("round 3 of a chain"), "{line}");
+    for member in [&correction, &two] {
+        assert!(line.contains(member.as_str()), "{member}: {line}");
+    }
+    for before in [&second, &third] {
+        assert!(!line.contains(before.as_str()), "{before}: {line}");
+    }
     assert!(filer.redrafts_from(&three).is_empty());
 }
 

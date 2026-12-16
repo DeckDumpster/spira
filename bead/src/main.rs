@@ -5935,6 +5935,42 @@ mod tests {
         assert!(body.contains("returned text"), "{body}");
     }
 
+    #[test_id(tn8n4qo)]
+    #[test]
+    fn a_redraft_records_who_filed_it_and_the_automatic_mark_needs_a_redraft() {
+        let dir = testkit::TempDir::new("bead-redraft-filer");
+        let new1 = r#"[{"id":"sp-new1","labels":["spira","draft"],"description":"Redraft of: sp-req\n","external_ref":"github:o/r#7"}]"#;
+        for (extra, line) in [
+            (&[][..], "Redrafted by: concierge\n"),
+            (&["--automatic-redraft"][..], "Redrafted by: spira\n"),
+        ] {
+            let d = install(vec![
+                ("content show sp-new1", 0, new1),
+                ("content create", 0, "sp-new2\n"),
+            ]);
+            let given = body_with(dir.path(), "returned text\n");
+            let mut args = vec![
+                "--for",
+                "skuld",
+                "--redraft-of",
+                "sp-new1",
+                "--body-file",
+                &given,
+            ];
+            args.extend(extra);
+            assert_eq!(file_as(dir.path(), None, &args), 0, "{}", said());
+            assert!(created_body(&d).contains(line), "{}", created_body(&d));
+        }
+        let d = install(vec![("content create", 0, "sp-new2\n")]);
+        let rc = file_as(
+            dir.path(),
+            None,
+            &["--for", "skuld", "--no-issue", "--automatic-redraft"],
+        );
+        assert_eq!(rc, 2);
+        assert!(create_of(&d).is_none());
+    }
+
     #[test_id(tixz6uz)]
     #[test]
     fn a_filing_for_any_persona_can_name_its_issue_under_a_rule_parent_too() {
