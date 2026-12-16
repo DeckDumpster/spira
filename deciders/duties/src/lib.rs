@@ -63,6 +63,8 @@ const OVERDUE_BATCH: usize = 200;
 const OWED_BATCH: usize = 200;
 const STEP_MS: u64 = 1_000;
 pub const OPERATOR_FROM: &str = "Duties <duties@spira>";
+/// The owner whose duties its own `duty/` subscription tells.
+const CONCIERGE: &str = "concierge";
 
 /// A duty as `spira-lc` answers it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,6 +79,7 @@ pub struct Duty {
     pub text: String,
     pub state: String,
     pub overdue: bool,
+    pub owed_to_operator: bool,
     pub version: u64,
 }
 
@@ -132,6 +135,11 @@ impl Duty {
             (_, "DUE") => Some(self.topic_value("DUE")),
             _ => None,
         }
+    }
+
+    /// Whether the mail is the only thing that tells anyone this duty is overdue.
+    fn mailed_when_overdue(&self) -> bool {
+        !self.owed_to_operator && self.owner != CONCIERGE
     }
 
     fn topic_value(&self, state: &str) -> Value {
@@ -670,7 +678,7 @@ impl Decide {
         let mut next = carry.clone();
         next.held.insert(duty.duty_id.clone(), held(duty, value.clone()));
         let mut effects = vec![publish(duty, Some(value), input.now_ms)];
-        if overdue {
+        if overdue && duty.mailed_when_overdue() {
             effects.push(request(
                 MAIL,
                 format!("{NAME}/{}/mail", duty.duty_id),

@@ -22,6 +22,7 @@ fn duty(id: &str, state: &str, condition: Option<&str>) -> Duty {
         text: "do it".into(),
         state: state.into(),
         overdue: false,
+        owed_to_operator: false,
         version: 3,
     }
 }
