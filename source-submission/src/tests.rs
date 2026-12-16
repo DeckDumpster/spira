@@ -87,7 +87,7 @@ fn served(
     let (ours, theirs) = UnixStream::pair().unwrap();
     let ports = Ports {
         read: Arc::new(read),
-        config_files,
+        config_files: Ok(config_files),
         host,
     };
     let program = tokio::spawn(serve(theirs, ports, FAST));
@@ -428,6 +428,24 @@ async fn an_absent_address_is_bound_again_when_that_address_is_added_and_for_no_
     added.send(Report::Added(config(port).addr)).unwrap();
     eventually("the listener took the added address", || answers(port)).await;
     assert_eq!(binds.load(Ordering::SeqCst), 2);
+}
+
+#[test_id(t7da303)]
+#[tokio::test]
+async fn a_deaf_program_listens_when_a_write_moves_it_off_the_held_port() {
+    let blocker = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let (taken, free) = (blocker.local_addr().unwrap().port(), free_port());
+    let dir = testkit::TempDir::new("submission-moved");
+    let written = dir.path().join("settings");
+    let file = written.clone();
+    let read = move || Round {
+        config: Ok(Some(config(if file.exists() { free } else { taken }))),
+        delivery: None,
+    };
+    let (mut scheduler, _program) = served(read, vec![written.clone()], Arc::new(Kernel));
+    scheduler.ask(LISTEN, "").await.unwrap_err();
+    std::fs::write(&written, "").unwrap();
+    eventually("the listener took the other port", || answers(free)).await;
 }
 
 #[test_id(t5ua4fw)]

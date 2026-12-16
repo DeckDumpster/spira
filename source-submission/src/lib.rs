@@ -70,8 +70,8 @@ pub fn read_round() -> Round {
 /// What the program meets outside its socket.
 pub struct Ports {
     pub read: Reader,
-    /// The files the config resolves from.
-    pub config_files: Vec<PathBuf>,
+    /// The files the config resolves from, or why they cannot be named.
+    pub config_files: Result<Vec<PathBuf>, String>,
     pub host: Arc<dyn Host>,
 }
 
@@ -167,6 +167,45 @@ impl Waits {
     }
 }
 
+/// What one look found: a config to listen on, or why there is none, with the watch on the files
+/// it came from.
+struct Look {
+    found: Result<(spira_submission::Config, Option<Delivery>), String>,
+    files: Option<Files>,
+    unwatched: Vec<String>,
+}
+
+/// Blocking, so on the pool. Each file is watched before it is looked at.
+fn look(
+    read: &Reader,
+    config_files: &Result<Vec<PathBuf>, String>,
+    mut files: Option<Files>,
+    mut unwatched: Vec<String>,
+) -> Look {
+    match config_files {
+        Ok(paths) => watch(&mut files, paths, &mut unwatched),
+        Err(e) => unwatched.push(format!("cannot watch the config files: {e}")),
+    }
+    let round = read();
+    let found = match round.config {
+        Err(why) => Err(why),
+        Ok(None) => Err("the submission settings are empty".into()),
+        Ok(Some(c)) => {
+            watch(&mut files, [&c.cert, &c.key], &mut unwatched);
+            if c.cert.is_file() && c.key.is_file() {
+                Ok((c, round.delivery))
+            } else {
+                Err("the certificate or key is not a file".into())
+            }
+        }
+    };
+    Look {
+        found,
+        files,
+        unwatched,
+    }
+}
+
 /// Adds `paths` to the watch, noting each one that cannot be watched.
 fn watch<'a>(
     files: &mut Option<Files>,
@@ -211,31 +250,22 @@ impl Listener {
         }
         self.waits = Waits::default();
         let mut unwatched = vec![];
-        let mut files = Files::new()
+        let files = Files::new()
             .map_err(|e| unwatched.push(format!("cannot watch the files: {e}")))
             .ok();
-        watch(&mut files, &self.ports.config_files, &mut unwatched);
-        let read = self.ports.read.clone();
-        let round = tokio::task::spawn_blocking(move || read())
+        let (read, config_files) = (self.ports.read.clone(), self.ports.config_files.clone());
+        let Look {
+            found,
+            files,
+            mut unwatched,
+        } = tokio::task::spawn_blocking(move || look(&read, &config_files, files, unwatched))
             .await
             .map_err(|e| e.to_string())?;
-        if let Ok(Some(c)) = &round.config {
-            watch(&mut files, [&c.cert, &c.key], &mut unwatched);
-        }
-        let why = match &round.config {
-            Err(why) => Some(why.clone()),
-            Ok(None) => Some("the submission settings are empty".into()),
-            Ok(Some(c)) if !(c.cert.is_file() && c.key.is_file()) => {
-                Some("the certificate or key is not a file".into())
-            }
-            Ok(Some(_)) => None,
-        };
-        let cfg = match (why, round.config) {
-            (None, Ok(Some(c))) => c,
-            (why, _) => {
+        let (cfg, delivery) = match found {
+            Ok(found) => found,
+            Err(why) => {
                 self.waits.files = files;
-                let why = with_unwatched(why.unwrap_or_default(), &unwatched);
-                return self.dormant(why).await;
+                return self.dormant(with_unwatched(why, &unwatched)).await;
             }
         };
         let addr = cfg.socket();
@@ -246,7 +276,7 @@ impl Listener {
                 let serving = smtp::accept_on(
                     tcp,
                     cfg,
-                    round.delivery,
+                    delivery,
                     self.link.clone(),
                     self.timing.io,
                     self.timing.io + Duration::from_secs(1),

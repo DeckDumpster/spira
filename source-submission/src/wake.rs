@@ -282,13 +282,12 @@ fn entries(path: &Path, hops: u8, out: &mut BTreeSet<(PathBuf, OsString)>) {
     }
 }
 
-/// The inotify watch on the files a program that is not listening needs.
+/// The inotify watch on the files a program that is not listening needs. It serves one wait:
+/// what it was armed for may have moved by then, so the next look arms a new one.
 pub struct Files {
     fd: AsyncFd<Inotify>,
-    files: Vec<PathBuf>,
-    /// Per watch descriptor, the names in its directory that matter.
-    watched: BTreeMap<i32, BTreeSet<OsString>>,
-    dirs: BTreeMap<i32, PathBuf>,
+    /// Per watch descriptor, the directory and the names in it that matter.
+    watched: BTreeMap<i32, (PathBuf, BTreeSet<OsString>)>,
 }
 
 impl Files {
@@ -296,94 +295,75 @@ impl Files {
         let inotify = Inotify::init().map_err(|e| e.to_string())?;
         Ok(Files {
             fd: AsyncFd::with_interest(inotify, Interest::READABLE).map_err(|e| e.to_string())?,
-            files: vec![],
             watched: BTreeMap::new(),
-            dirs: BTreeMap::new(),
         })
     }
 
     /// Watches `file`, which need not exist yet.
     pub fn add(&mut self, file: &Path) -> Result<(), String> {
-        self.arm(file)?;
-        self.files.push(file.to_path_buf());
-        Ok(())
-    }
-
-    fn arm(&mut self, file: &Path) -> Result<(), String> {
-        let mut wanted = BTreeSet::new();
-        entries(file, 8, &mut wanted);
-        for (dir, name) in wanted {
-            let wd = self
-                .fd
-                .get_ref()
-                .watches()
-                .add(
-                    &dir,
-                    WatchMask::CLOSE_WRITE
-                        | WatchMask::MOVED_TO
-                        | WatchMask::CREATE
-                        | WatchMask::DELETE_SELF
-                        | WatchMask::MOVE_SELF
-                        | WatchMask::ONLYDIR,
-                )
-                .map_err(|e| format!("{}: {e}", dir.display()))?
-                .get_watch_descriptor_id();
-            self.watched.entry(wd).or_default().insert(name);
-            self.dirs.insert(wd, dir);
+        let mut armed = BTreeSet::new();
+        loop {
+            let mut wanted = BTreeSet::new();
+            entries(file, 8, &mut wanted);
+            // Looked at again once watched: what appeared in between would never be heard.
+            if wanted.is_subset(&armed) {
+                return Ok(());
+            }
+            for (dir, name) in wanted {
+                let wd = self
+                    .fd
+                    .get_ref()
+                    .watches()
+                    .add(
+                        &dir,
+                        WatchMask::CLOSE_WRITE
+                            | WatchMask::MOVED_TO
+                            | WatchMask::CREATE
+                            | WatchMask::DELETE_SELF
+                            | WatchMask::MOVE_SELF
+                            | WatchMask::ONLYDIR,
+                    )
+                    .map_err(|e| format!("{}: {e}", dir.display()))?
+                    .get_watch_descriptor_id();
+                let (_, names) = self
+                    .watched
+                    .entry(wd)
+                    .or_insert_with(|| (dir.clone(), BTreeSet::new()));
+                names.insert(name.clone());
+                armed.insert((dir, name));
+            }
         }
-        Ok(())
     }
 
-    /// Whether what is queued changed one of the files.
+    /// Whether what is queued may have changed one of the files.
     fn drain(&mut self) -> Result<bool, String> {
         let mut buf = [0u8; 16 * 1024];
-        let (mut written, mut moved) = (false, false);
+        let mut changed = false;
         loop {
             let events = match self.fd.get_mut().read_events(&mut buf) {
                 Ok(events) => events,
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(changed),
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(e) => return Err(e.to_string()),
             };
             for event in events {
-                if event.mask.contains(EventMask::Q_OVERFLOW) {
-                    written = true;
-                }
-                if event
-                    .mask
-                    .intersects(EventMask::DELETE_SELF | EventMask::MOVE_SELF)
-                {
-                    moved = true;
+                if event.mask.intersects(
+                    EventMask::Q_OVERFLOW | EventMask::DELETE_SELF | EventMask::MOVE_SELF,
+                ) {
+                    changed = true;
                 }
                 let wd = event.wd.get_watch_descriptor_id();
-                let Some(name) = event
-                    .name
-                    .filter(|n| self.watched.get(&wd).is_some_and(|w| w.contains(*n)))
-                else {
+                let (Some(name), Some((dir, names))) = (event.name, self.watched.get(&wd)) else {
                     continue;
                 };
                 // A new regular file is heard when it is closed; a link or directory never is.
-                if event.mask.contains(EventMask::CREATE)
+                let unwritten = event.mask.contains(EventMask::CREATE)
                     && !event.mask.contains(EventMask::ISDIR)
-                    && self.dirs.get(&wd).is_some_and(|dir| {
-                        std::fs::symlink_metadata(dir.join(name))
-                            .is_ok_and(|m| m.is_file() && m.nlink() == 1)
-                    })
-                {
-                    continue;
-                }
-                moved = true;
-                written |= !event.mask.contains(EventMask::ISDIR);
+                    && std::fs::symlink_metadata(dir.join(name))
+                        .is_ok_and(|m| m.is_file() && m.nlink() == 1);
+                changed |= names.contains(name) && !unwritten;
             }
         }
-        if moved {
-            for file in self.files.clone() {
-                self.arm(&file)?;
-                // A directory or link moved into place brings its file with it.
-                written |= file.is_file();
-            }
-        }
-        Ok(written)
     }
 
     /// Resolves when one of the files may read differently. A call dropped before it resolves

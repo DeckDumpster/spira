@@ -19,8 +19,7 @@ fn serve() -> Result<(), String> {
             source_submission::Ports {
                 read: Arc::new(source_submission::read_round),
                 config_files: spira_config::process::spec()
-                    .map(|s| spira_config::repo_admin::layers(s.as_ref()))
-                    .unwrap_or_default(),
+                    .map(|s| spira_config::repo_admin::layers(s.as_ref())),
                 host: Arc::new(source_submission::wake::Kernel),
             },
             source_submission::Timing::default(),
