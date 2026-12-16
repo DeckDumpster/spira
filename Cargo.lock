@@ -355,6 +355,8 @@ dependencies = [
  "ring",
  "round-vm",
  "runtime",
+ "saga",
+ "saga-claude",
  "serde",
  "serde_json",
  "spira-claim",

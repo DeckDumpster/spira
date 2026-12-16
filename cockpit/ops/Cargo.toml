@@ -60,7 +60,7 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["bead/integration", "ctx-meter/integration", "hel/integration", "mail/integration", "runtime/integration", "spira-claim/integration", "spira-config/integration", "spira-store/integration", "store-view/integration", "spira-otel/integration", "spira-world/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration", "spira-pub/integration", "release/integration", "cockpit-collect/integration", "round-vm/integration"]
+integration = ["saga/integration", "saga-claude/integration", "bead/integration", "ctx-meter/integration", "hel/integration", "mail/integration", "runtime/integration", "spira-claim/integration", "spira-config/integration", "spira-store/integration", "store-view/integration", "spira-otel/integration", "spira-world/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration", "spira-pub/integration", "release/integration", "cockpit-collect/integration", "round-vm/integration"]
 
 [dependencies]
 crossterm = "0.28"
@@ -73,6 +73,8 @@ spira-store = { path = "../../spira-store" }
 store-view = { path = "../../store-view" }
 bead = { path = "../../bead" }
 ctx-meter = { path = "../../ctx-meter" }
+saga = { path = "../../saga" }
+saga-claude = { path = "../../saga-claude" }
 hel = { path = "../../hel" }
 spira-claim = { path = "../../spira-claim" }
 mail = { path = "../../mail" }

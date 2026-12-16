@@ -11,6 +11,7 @@
 //! served by loom from the document the scheduler writes). Both draw the same `View`, so the
 //! pane and the page cannot disagree about a number. Everything below the gather is pure.
 
+use saga::{Body, Entry, Sort, Speaker};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
@@ -501,7 +502,7 @@ pub struct Meta {
     pub notes_tail: String,
 }
 
-/// The tail of one dwarf's session log: its last meaningful lines and the log's mtime.
+/// The tail of one dwarf's saga: its last meaningful lines and the saga's mtime.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Tail {
     pub lines: Vec<String>,
@@ -512,65 +513,39 @@ pub const TAIL_BYTES: u64 = 64 * 1024;
 pub const STALE_WARN_S: i64 = 300;
 pub const STALE_BAD_S: i64 = 900;
 
-/// The last `n` assistant text / tool-call lines of stream-json `bytes`, oldest first. `partial`
-/// says the bytes start mid-file, so the first line may be cut and is dropped.
-pub fn tail_lines(bytes: &[u8], partial: bool, n: usize) -> Vec<String> {
-    let text = String::from_utf8_lossy(bytes);
-    let mut lines = text.lines();
-    if partial {
-        lines.next();
-    }
-    let mut found: Vec<String> = Vec::new();
-    for l in lines.collect::<Vec<_>>().into_iter().rev() {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(l) else {
-            continue;
-        };
-        if v["type"] != "assistant" {
-            continue;
-        }
-        let Some(blocks) = v["message"]["content"].as_array() else {
-            continue;
-        };
-        for b in blocks.iter().rev() {
-            let line = match b["type"].as_str() {
-                Some("text") => b["text"]
-                    .as_str()
-                    .unwrap_or("")
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" "),
-                Some("tool_use") => {
-                    let input = &b["input"];
-                    let arg = [
-                        "command",
-                        "file_path",
-                        "pattern",
-                        "path",
-                        "description",
-                        "prompt",
-                    ]
-                    .iter()
-                    .find_map(|k| input[*k].as_str())
-                    .unwrap_or("");
-                    format!(
-                        "▸ {} {}",
-                        b["name"].as_str().unwrap_or("?"),
-                        arg.split_whitespace().collect::<Vec<_>>().join(" ")
-                    )
-                    .trim_end()
-                    .to_string()
-                }
-                _ => continue,
-            };
-            if !line.is_empty() {
-                found.push(line);
-                if found.len() == n {
-                    found.reverse();
-                    return found;
-                }
+/// The last `n` lines the agent said or called in `saga`, oldest first.
+pub fn tail_lines(saga: &[Entry], n: usize) -> Vec<String> {
+    let words = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut found: Vec<String> = saga
+        .iter()
+        .rev()
+        .filter_map(|e| match &e.body {
+            Body::Message {
+                speaker: Speaker::Agent | Speaker::SubAgent,
+                sort: Sort::Said,
+                text,
+            } => Some(words(text)),
+            Body::CallStarted { name, input, .. } => {
+                let arg = [
+                    "command",
+                    "CommandLine",
+                    "file_path",
+                    "Path",
+                    "pattern",
+                    "path",
+                    "description",
+                    "prompt",
+                ]
+                .iter()
+                .find_map(|k| input[*k].as_str())
+                .unwrap_or("");
+                Some(format!("▸ {name} {}", words(arg)).trim_end().to_string())
             }
-        }
-    }
+            _ => None,
+        })
+        .filter(|line| !line.is_empty())
+        .take(n)
+        .collect();
     found.reverse();
     found
 }
@@ -4968,17 +4943,6 @@ mod tests {
         assert_page_draws_the_tree(&v);
     }
 
-    fn log_line(kind: &str, body: &str) -> String {
-        match kind {
-            "text" => format!(
-                r#"{{"type":"assistant","message":{{"content":[{{"type":"text","text":"{body}"}}]}}}}"#
-            ),
-            _ => format!(
-                r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","name":"Bash","input":{{"command":"{body}"}}}}]}}}}"#
-            ),
-        }
-    }
-
     fn working(tail: Option<Tail>) -> Snapshot {
         let mut r = row("sp-w", "WORKING", 1);
         r.holder = Some("dwarf-warden".into());
@@ -4992,30 +4956,46 @@ mod tests {
     #[test_id(twdnb37)]
     #[test]
     fn tail_lines_takes_the_last_two_meaningful_lines_and_skips_noise() {
-        let log = [
-            r#"{"type":"system","subtype":"init"}"#.to_string(),
-            log_line("text", "first"),
-            log_line("text", "reading   the   file"),
-            r#"{"type":"user","message":{"content":[]}}"#.to_string(),
-            log_line("tool", "cargo test"),
-            "not json".to_string(),
+        let saga: Vec<Entry> = [
+            saga::make::opened(),
+            saga::make::said("first"),
+            saga::make::said("reading   the   file"),
+            saga::make::ended("c", "output"),
+            saga::make::call("c", "Bash", serde_json::json!({"command": "cargo test"})),
+            saga::make::busy(),
         ]
-        .join("\n");
+        .iter()
+        .map(|l| Entry::parse(l).unwrap())
+        .collect();
         assert_eq!(
-            tail_lines(log.as_bytes(), false, 2),
+            tail_lines(&saga, 2),
             vec!["reading the file", "▸ Bash cargo test"]
         );
     }
 
-    #[test_id(tvctnvf)]
+    #[test_id(tcvs4zz)]
     #[test]
-    fn tail_lines_drops_the_cut_first_line_of_a_partial_read() {
-        let log = format!(
-            "{}\n{}",
-            &log_line("text", "cut")[10..],
-            log_line("text", "whole")
-        );
-        assert_eq!(tail_lines(log.as_bytes(), true, 2), vec!["whole"]);
+    fn a_recorded_sessions_saga_shows_the_lines_its_stream_showed() {
+        macro_rules! recorded {
+            ($($name:literal),*) => {[$((
+                $name,
+                include_str!(concat!("../../../saga-claude/tests/fixtures/claude/", $name, ".stream")),
+                include_str!(concat!("../../../saga-claude/tests/fixtures/claude/", $name, ".cockpit.json")),
+            )),*]};
+        }
+        for (name, stream, shown) in recorded!(
+            "done",
+            "fence-refused",
+            "stopped",
+            "silent",
+            "unfinished",
+            "account-refused"
+        ) {
+            let mut claude = saga_claude::Translator::default();
+            let saga: Vec<Entry> = stream.lines().flat_map(|l| claude.line(l, 0)).collect();
+            let shown: Vec<String> = serde_json::from_str(shown).unwrap();
+            assert_eq!(tail_lines(&saga, 2), shown, "{name}");
+        }
     }
 
     #[test_id(tnmmagv)]
