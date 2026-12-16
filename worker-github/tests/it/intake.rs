@@ -714,55 +714,23 @@ fn a_new_instance_owes_the_read_only_once_none_is_left_or_the_scheduler_changed(
     drop(restarted);
 }
 
-/// What a restarted observe says to `ask`: an owed read until one is asked, GitHub rate limited
-/// when `limited`.
-fn said(ask: &intake::ObserveIn, limited: bool) -> String {
-    let page = match limited {
-        true => intake::Pages::RateLimited { reset: 1_090 },
-        false => intake::Pages::Issues(vec![]),
-    };
-    let read = match ask.catch_up {
-        true => ["org/app".to_string()].into(),
-        false => Default::default(),
-    };
-    serde_json::to_string(&Snapshot {
-        halted: false,
-        targets: vec![intake::Target {
-            slug: "org/app".into(),
-            bead_repo: HOME_REPO.into(),
-            root_ok: true,
-            existing_issues: Some(intake::ExistingIssues::File),
-        }],
-        store: vec![],
-        now: 1_000,
-        pages: [("org/app".to_string(), page)].into(),
-        accept: vec![],
-        contributor_hidden: vec![],
-        reopens: vec![],
-        closed: vec![],
-        offline: ask.offline,
-        read,
-        owes: ask.offline && !ask.catch_up,
-    })
-    .unwrap()
-}
-
 /// Lets the start of `intake.gh` and the `settle` ms after it run, leaves unanswered the read the
-/// due `after` ms later asks, restarts the runtime at once, and returns what the observe is asked
-/// by that read's deadline. The first read answered is rate limited when `limited`.
+/// due `after` ms later asks, restarts the runtime and its programs at once, and returns what the
+/// observe is asked by that read's deadline. GitHub fails until that due when `failing`.
 fn asked_after_a_cut(
-    limited: bool,
+    failing: bool,
     settle: u64,
     after: u64,
     cut: fn(&intake::ObserveIn) -> bool,
 ) -> Vec<intake::ObserveIn> {
-    let limited = AtomicBool::new(limited);
+    let w = Arc::new(world());
     let github = forge(false);
+    github.down.store(failing, Ordering::SeqCst);
     let api = github.api.clone();
+    let effects = Arc::new(std::sync::Mutex::new(program(hosted(&w))));
+    let running = effects.clone();
     let mut s = Scheduler::new(github, move |input| {
-        let ask: intake::ObserveIn = serde_json::from_str(input).unwrap();
-        let read = !ask.offline || ask.catch_up;
-        Ok(said(&ask, read && limited.swap(false, Ordering::SeqCst)))
+        ask(&running.lock().unwrap(), "intake.gh.observe", input)
     });
     let asks = |rig: &TaskRig, from: usize| -> Vec<intake::ObserveIn> {
         rig.requested()[from..]
@@ -773,6 +741,7 @@ fn asked_after_a_cut(
     };
     s.store_wake();
     s.rig.advance(settle).expect("the start's dues run");
+    s.github.down.store(false, Ordering::SeqCst);
     s.rig = s.rig.hanging(intake::OBSERVE);
     let before = s.rig.requested().len();
     s.rig.advance(after).expect("the due runs");
@@ -780,11 +749,12 @@ fn asked_after_a_cut(
     assert!(out.iter().any(cut), "the read to be cut is out: {out:?}");
     let deadline = s.rig.now() + intake::OBSERVE_DEADLINE_MS;
     let before = s.rig.requested().len();
+    *effects.lock().unwrap() = program(hosted(&w));
     s.rig
         .reopen(registration(api))
         .expect("the runtime restarts");
-    let tick = EventKind::new(intake::TICK, "");
-    s.rig.declare(intake::NAME, STREAM, tick);
+    s.rig
+        .declare(intake::NAME, STREAM, EventKind::new(intake::TICK, ""));
     s.rig
         .advance(deadline - s.rig.now())
         .expect("the clock reaches the deadline");
@@ -794,7 +764,7 @@ fn asked_after_a_cut(
 #[test_id(t1ra4nn)]
 #[test]
 fn a_retry_read_a_restart_cut_is_made_again_by_its_deadline() {
-    let asked = asked_after_a_cut(true, 1, 90_000, |ask| !ask.offline);
+    let asked = asked_after_a_cut(true, 1, decider::RETRY_BASE_MS, |ask| !ask.offline);
     let whole = asked.iter().filter(|a| !a.offline).count();
     assert_eq!(whole, 1, "one more whole read: {asked:?}");
 }
