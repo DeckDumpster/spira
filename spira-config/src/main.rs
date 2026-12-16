@@ -1947,6 +1947,22 @@ fn is_production_spec(spec: &str) -> bool {
     .is_some_and(|dir| alarm::is_production(spec, &alarm::production_tomls(&dir)))
 }
 
+/// The release `current` names under the releases directory the production config gives;
+/// `None` when it cannot be read, and the caller's `SPIRA_RELEASE` stands for the active release.
+fn current_release(file: &str) -> Option<PathBuf> {
+    let doc = spira_config::load(Path::new(file)).ok()?;
+    let releases = spira_config::get_path(&doc, "spira.releases").filter(|r| !r.is_empty())?;
+    fs::read_link(Path::new(&releases).join("current"))
+        .ok()
+        .map(|t| {
+            if t.is_absolute() {
+                t
+            } else {
+                Path::new(&releases).join(t)
+            }
+        })
+}
+
 /// A tree other than the active release resolving the production config reads it with that
 /// tree's own config delta applied, as `release config-stage` prints it; a delta that does not
 /// apply is that command's error, never the unstaged config.
@@ -1964,7 +1980,11 @@ fn staged_for_other_tree(file: &str, conf_d: &Path) -> Result<Option<String>, St
     let same = |a: &Path, b: &Path| {
         a == b || matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
     };
-    if same(tree, Path::new(&active)) || !is_production_spec(file) {
+    if !is_production_spec(file) {
+        return Ok(None);
+    }
+    let active = current_release(file).unwrap_or_else(|| PathBuf::from(active));
+    if same(tree, &active) {
         return Ok(None);
     }
     let release = spira_config::release_env::tool("release")?;

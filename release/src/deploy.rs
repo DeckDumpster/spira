@@ -3,6 +3,7 @@
 //! documented in `release/README.md` ("Deployment adapter").
 
 use crate::fsutil;
+use crate::local_units::{self, LocalUnits};
 use crate::machine::Ready;
 use crate::systemctl::{Systemctl, Watch};
 use serde_json::{json, Value};
@@ -18,6 +19,7 @@ pub const READY_KEY: &str = "SPIRA_DEPLOY_READY_SECS";
 const CONFIG_KEY: &str = "spira.deploy_adapter";
 const RECORD: &str = "deployed";
 const DEADLINE: &str = "60";
+pub const SPIRA_DROPINS: [&str; 2] = ["50-spira-intake.conf", "cadence.conf"];
 const UNIT_TYPES: [&str; 6] = ["service", "socket", "timer", "path", "target", "slice"];
 const UNIT_SECTIONS: [&str; 7] = [
     "Unit", "Service", "Socket", "Timer", "Path", "Install", "Slice",
@@ -27,6 +29,7 @@ const UNIT_SECTIONS: [&str; 7] = [
 pub enum Kind {
     Unit,
     Environment,
+    DropIn,
 }
 
 impl Kind {
@@ -34,6 +37,7 @@ impl Kind {
         match self {
             Kind::Unit => "unit",
             Kind::Environment => "environment",
+            Kind::DropIn => "drop-in",
         }
     }
 }
@@ -282,6 +286,38 @@ pub struct Rules<'a> {
     pub config_files: Vec<PathBuf>,
     /// Installed units the built-in renderer would manage here.
     pub managed: BTreeSet<String>,
+    /// The local-units manifest as the operator keeps it: where it is, and its declarations or why they cannot be read.
+    pub local_units: LocalManifest,
+}
+
+pub struct LocalManifest {
+    pub path: String,
+    pub declared: Result<LocalUnits, String>,
+}
+
+impl LocalManifest {
+    /// The manifest at `path` (`SPIRA_LOCAL_UNITS`), judged by the rules the drift check uses.
+    pub fn at(path: &str) -> LocalManifest {
+        LocalManifest {
+            path: path.to_string(),
+            declared: local_units::read(path).map(|t| local_units::local_units(&t)),
+        }
+    }
+
+    /// As [`LocalManifest::at`], or unreadable when the key itself could not be resolved.
+    pub fn of(path: &str, refusal: &str) -> LocalManifest {
+        if refusal.is_empty() {
+            return LocalManifest::at(path);
+        }
+        LocalManifest {
+            path: path.to_string(),
+            declared: Err(refusal.to_string()),
+        }
+    }
+
+    pub fn none() -> LocalManifest {
+        LocalManifest::at("")
+    }
 }
 
 /// Asks the adapter for `request`'s plan and judges it; the refusal lists every problem.
@@ -332,8 +368,9 @@ fn parse(text: &str) -> Result<Plan, Vec<String>> {
         let kind = match kind {
             "unit" => Kind::Unit,
             "environment" => Kind::Environment,
+            "drop-in" => Kind::DropIn,
             _ => {
-                problems.push(format!("{at}: kind must be unit or environment"));
+                problems.push(format!("{at}: kind must be unit, environment or drop-in"));
                 continue;
             }
         };
@@ -351,6 +388,7 @@ fn parse(text: &str) -> Result<Plan, Vec<String>> {
                 problems.push(format!("{at}: a unit must say whether it is enabled"));
                 continue;
             }
+            (Kind::DropIn, _) => false,
             (_, e) => e.unwrap_or(false),
         };
         entries.push(Entry {
@@ -395,12 +433,12 @@ fn valid_unit_name(name: &str) -> bool {
     let Some((stem, ty)) = name.rsplit_once('.') else {
         return false;
     };
-    UNIT_TYPES.contains(&ty)
-        && !stem.is_empty()
-        && !stem.starts_with('.')
-        && stem
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '.' | '\\' | '@' | '-'))
+    UNIT_TYPES.contains(&ty) && !stem.is_empty() && !stem.starts_with('.') && unit_name_chars(stem)
+}
+
+fn unit_name_chars(s: &str) -> bool {
+    s.chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '.' | '\\' | '@' | '-'))
 }
 
 fn is_unit_file(content: &str) -> bool {
@@ -438,7 +476,10 @@ fn target_problem(path: &Path) -> Option<String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Some(format!("cannot look at {}: {e}", path.display())),
     }
-    let dir = path.parent()?;
+    unwritable(path.parent()?)
+}
+
+fn unwritable(dir: &Path) -> Option<String> {
     let writable = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes())
         .is_ok_and(|c| unsafe { libc::access(c.as_ptr(), libc::W_OK | libc::X_OK) } == 0)
         && dir.is_dir();
@@ -483,14 +524,109 @@ fn judge_environment(e: &Entry, rules: &Rules, problems: &mut Vec<String>) {
     }
 }
 
+fn valid_fragment_name(name: &str) -> bool {
+    name.strip_suffix(".conf")
+        .is_some_and(|stem| !stem.is_empty() && !stem.starts_with('.') && unit_name_chars(stem))
+}
+
+/// The `<unit_dir>/<unit>.d/<fragment>.conf` shape of a drop-in's path: the directory and the parent unit's name.
+fn dropin_dir<'p>(path: &'p Path, unit_dir: &Path) -> Option<(&'p Path, String)> {
+    let dir = path.parent()?;
+    let dirname = dir.file_name()?.to_string_lossy().into_owned();
+    let direct = dir.parent() == Some(unit_dir)
+        || matches!((canonical_parent(dir), canonical_parent(&unit_dir.join(&dirname))), (Some(a), Some(b)) if a == b);
+    direct.then(|| {
+        (
+            dir,
+            dirname.strip_suffix(".d").unwrap_or(&dirname).to_string(),
+        )
+    })
+}
+
+/// The parent unit a drop-in at `path` belongs to.
+pub fn dropin_parent(path: &Path) -> Option<String> {
+    let dirname = path.parent()?.file_name()?.to_string_lossy().into_owned();
+    dirname.strip_suffix(".d").map(str::to_string)
+}
+
+fn judge_dropin(e: &Entry, plan: &Plan, rules: &Rules, problems: &mut Vec<String>) {
+    let at = e.path.display();
+    let Some((dir, parent)) = dropin_dir(&e.path, rules.unit_dir) else {
+        problems.push(format!(
+            "drop-in {at} is not exactly {}/<unit>.d/<fragment>.conf",
+            rules.unit_dir.display()
+        ));
+        return;
+    };
+    let dirname = dir.file_name().unwrap_or_default().to_string_lossy();
+    if !dirname.ends_with(".d") || !valid_unit_name(&parent) {
+        problems.push(format!(
+            "drop-in {at}: {dirname} is not <valid unit name>.d"
+        ));
+    } else if !plan.units().any(|u| u.name() == parent) {
+        problems.push(format!(
+            "drop-in {at} belongs to {parent}, which is not a unit of this plan: another owner's unit, or none, so the plan does not own its drop-in"
+        ));
+    }
+    let name = e.name();
+    if !valid_fragment_name(&name) {
+        problems.push(format!(
+            "drop-in {at}: {name} is not a fragment name (<name>.conf, not starting with a dot)"
+        ));
+    }
+    if SPIRA_DROPINS.contains(&name.as_str()) {
+        problems.push(format!(
+            "drop-in {at} is {name}, which another Spira mechanism owns"
+        ));
+    }
+    if !is_unit_file(&e.content) {
+        problems.push(format!("the content of drop-in {at} is not a unit file"));
+    }
+    match fs::symlink_metadata(dir) {
+        Ok(m) if m.file_type().is_symlink() => {
+            problems.push(format!("drop-in directory {} is a symlink", dir.display()))
+        }
+        Ok(m) if !m.is_dir() => problems.push(format!(
+            "drop-in directory {} is not a directory",
+            dir.display()
+        )),
+        _ => {}
+    }
+    if let (Ok(declared), Ok(rel)) = (
+        &rules.local_units.declared,
+        e.path.strip_prefix(rules.unit_dir),
+    ) {
+        if declared.declares_exact(&rel.to_string_lossy()) {
+            problems.push(format!(
+                "drop-in {at} is declared by the operator in {}: remove either the declaration or the plan entry",
+                rules.local_units.path
+            ));
+        }
+    }
+}
+
+/// Why a drop-in cannot be written: its file is a symlink or not a regular file, or the directory it lands in (the unit directory when `<unit>.d` is not made yet) cannot be written.
+fn dropin_target_problem(path: &Path, unit_dir: &Path) -> Option<String> {
+    let dir = path.parent()?;
+    match fs::symlink_metadata(dir) {
+        Ok(m) if m.is_dir() => target_problem(path),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => unwritable(unit_dir),
+        _ => None,
+    }
+}
+
 fn judge(plan: &Plan, rules: &Rules) -> Vec<String> {
     let mut problems = Vec::new();
     if plan.units().next().is_none() {
         problems.push("the plan has no unit".into());
     }
     let mut seen = BTreeSet::new();
-    for e in &plan.entries {
-        if !seen.insert(e.path.clone()) {
+    for (i, e) in plan.entries.iter().enumerate() {
+        if !seen.insert(e.path.clone())
+            || plan.entries[..i]
+                .iter()
+                .any(|o| same_file(&o.path, &e.path))
+        {
             problems.push(format!("{} is named twice", e.path.display()));
         } else if !normal(&e.path) {
             problems.push(format!(
@@ -501,9 +637,21 @@ fn judge(plan: &Plan, rules: &Rules) -> Vec<String> {
             match e.kind {
                 Kind::Unit => judge_unit(e, rules, &mut problems),
                 Kind::Environment => judge_environment(e, rules, &mut problems),
+                Kind::DropIn => judge_dropin(e, plan, rules, &mut problems),
             }
-            problems.extend(target_problem(&e.path));
+            problems.extend(match e.kind {
+                Kind::DropIn => dropin_target_problem(&e.path, rules.unit_dir),
+                _ => target_problem(&e.path),
+            });
         }
+    }
+    if let (Err(why), true) = (
+        &rules.local_units.declared,
+        plan.entries.iter().any(|e| e.kind == Kind::DropIn),
+    ) {
+        problems.push(format!(
+            "the plan has a drop-in, and whether the operator declares it cannot be told: {why}"
+        ));
     }
     let named: BTreeSet<String> = plan.units().map(Entry::name).collect();
     for m in rules.managed.difference(&named) {
@@ -606,11 +754,12 @@ impl Record {
             let kind = match kind {
                 "unit" => Kind::Unit,
                 "environment" => Kind::Environment,
+                "drop-in" => Kind::DropIn,
                 _ => return Err(bad(l)),
             };
             let enabled = match (kind, enabled) {
                 (Kind::Unit, "enabled") => true,
-                (Kind::Unit, "disabled") | (Kind::Environment, "-") => false,
+                (Kind::Unit, "disabled") | (Kind::Environment | Kind::DropIn, "-") => false,
                 _ => return Err(bad(l)),
             };
             let mode = u32::from_str_radix(mode, 8).map_err(|_| bad(l))?;
@@ -647,6 +796,10 @@ impl Record {
 
     pub fn environment_files(&self) -> impl Iterator<Item = &Placed> {
         self.files.iter().filter(|f| f.kind == Kind::Environment)
+    }
+
+    pub fn drop_ins(&self) -> impl Iterator<Item = &Placed> {
+        self.files.iter().filter(|f| f.kind == Kind::DropIn)
     }
 
     /// The names of the planned units that are enabled.
@@ -687,7 +840,7 @@ impl Record {
             .iter()
             .map(|f| {
                 let enabled = match (f.kind, f.enabled) {
-                    (Kind::Environment, _) => "-",
+                    (Kind::Environment | Kind::DropIn, _) => "-",
                     (Kind::Unit, true) => "enabled",
                     (Kind::Unit, false) => "disabled",
                 };
@@ -740,7 +893,13 @@ pub fn removals(
         })
         .cloned()
         .collect();
-    let problems: Vec<String> = gone.iter().filter_map(|(_, p)| target_problem(p)).collect();
+    let problems: Vec<String> = gone
+        .iter()
+        .filter_map(|(k, p)| match k {
+            Kind::DropIn if p.symlink_metadata().is_err() => None,
+            _ => target_problem(p),
+        })
+        .collect();
     if problems.is_empty() {
         Ok(gone)
     } else {
@@ -792,6 +951,7 @@ pub struct Snapshot {
     priors: Vec<Prior>,
     removed: Vec<UnitPrior>,
     added: Vec<String>,
+    new_dirs: Vec<PathBuf>,
     record_before: Option<String>,
     record: PathBuf,
 }
@@ -860,11 +1020,19 @@ impl Snapshot {
             })
             .map(Entry::name)
             .collect();
+        let new_dirs = planned
+            .iter()
+            .filter(|e| e.kind == Kind::DropIn)
+            .filter_map(|e| e.path.parent())
+            .filter(|d| !d.exists())
+            .map(Path::to_path_buf)
+            .collect();
         let record = state.join(RECORD);
         Ok(Snapshot {
             priors,
             removed,
             added,
+            new_dirs,
             record_before: fs::read_to_string(&record).ok(),
             record,
         })
@@ -873,6 +1041,12 @@ impl Snapshot {
     /// Writes every planned file.
     pub fn place(&self, plan: &Plan) -> Result<(), String> {
         for e in &plan.entries {
+            if e.kind == Kind::DropIn {
+                if let Some(dir) = e.path.parent() {
+                    fs::create_dir_all(dir)
+                        .map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
+                }
+            }
             write_file(&e.path, e.content.as_bytes(), e.mode)?;
         }
         Ok(())
@@ -951,6 +1125,9 @@ impl Snapshot {
                 },
             };
             errs.extend(done.err());
+        }
+        for d in &self.new_dirs {
+            let _ = fs::remove_dir(d);
         }
         let record = match &self.record_before {
             Some(t) => fsutil::write_atomic(&self.record, t),

@@ -8832,6 +8832,20 @@ fn planned_problems(p: &Planned) -> Vec<(&'static str, String, &'static str)> {
         SVC,
     );
     p.release(A, &[]);
+    let real_dir = p.w._sb.p().join("real.d");
+    fs::create_dir_all(&real_dir).unwrap();
+    fs::create_dir_all(p.unit("web.service.d")).unwrap();
+    let alias = p.w._sb.p().join("alias.d");
+    std::os::unix::fs::symlink(p.unit("web.service.d"), &alias).unwrap();
+    let sym_dir = p.unit("sym.service.d");
+    std::os::unix::fs::symlink(&real_dir, &sym_dir).unwrap();
+    file(&p.unit("reg.service.d"), "");
+    fs::create_dir_all(p.unit("link.service.d")).unwrap();
+    std::os::unix::fs::symlink(
+        system_paths::DEV_NULL,
+        p.unit("link.service.d/20-site.conf"),
+    )
+    .unwrap();
     vec![
         ("not JSON", "this is not a plan".into(), "not JSON"),
         ("no files", "{}".into(), "no \"files\""),
@@ -8914,6 +8928,156 @@ fn planned_problems(p: &Planned) -> Vec<(&'static str, String, &'static str)> {
                 env_entry(&locked.join("a.env"), "A=1", "0600"),
             ]),
             "cannot be written",
+        ),
+        (
+            "a drop-in directly in the unit directory",
+            plan(vec![
+                good("web.service"),
+                dropin_entry(&p.unit("20-site.conf"), &frag("x"), "0644"),
+            ]),
+            "is not exactly",
+        ),
+        (
+            "a drop-in one directory too deep",
+            plan(vec![
+                good("web.service"),
+                dropin_entry(&p.unit("a/b.service.d/20-site.conf"), &frag("x"), "0644"),
+            ]),
+            "is not exactly",
+        ),
+        (
+            "a drop-in outside the unit directory",
+            plan(vec![
+                good("web.service"),
+                dropin_entry(&p.env("web.service.d/20-site.conf"), &frag("x"), "0644"),
+            ]),
+            "is not exactly",
+        ),
+        (
+            "a drop-in directory that is not a unit name",
+            plan(vec![
+                good("web.service"),
+                dropin_entry(&p.unit("not a unit.d/20-site.conf"), &frag("x"), "0644"),
+            ]),
+            "is not <valid unit name>.d",
+        ),
+        (
+            "a fragment that is not .conf",
+            plan(vec![
+                good("web.service"),
+                dropin_entry(&p.unit("web.service.d/20-site.txt"), &frag("x"), "0644"),
+            ]),
+            "is not a fragment name",
+        ),
+        (
+            "a hidden fragment",
+            plan(vec![
+                good("web.service"),
+                dropin_entry(&p.unit("web.service.d/.hidden.conf"), &frag("x"), "0644"),
+            ]),
+            "is not a fragment name",
+        ),
+        (
+            "a fragment with no name",
+            plan(vec![
+                good("web.service"),
+                dropin_entry(&p.unit("web.service.d/.conf"), &frag("x"), "0644"),
+            ]),
+            "is not a fragment name",
+        ),
+        (
+            "a fragment name with a space",
+            plan(vec![
+                good("web.service"),
+                dropin_entry(&p.unit("web.service.d/20 site.conf"), &frag("x"), "0644"),
+            ]),
+            "is not a fragment name",
+        ),
+        (
+            "a drop-in directory that is a symlink",
+            plan(vec![
+                good("sym.service"),
+                dropin_entry(&sym_dir.join("20-site.conf"), &frag("x"), "0644"),
+            ]),
+            "is a symlink",
+        ),
+        (
+            "a drop-in directory that is a regular file",
+            plan(vec![
+                good("reg.service"),
+                dropin_entry(&p.unit("reg.service.d/20-site.conf"), &frag("x"), "0644"),
+            ]),
+            "is not a directory",
+        ),
+        (
+            "a drop-in that is a symlink",
+            plan(vec![
+                good("link.service"),
+                dropin_entry(&p.unit("link.service.d/20-site.conf"), &frag("x"), "0644"),
+            ]),
+            "is a symlink (an operator's mask)",
+        ),
+        (
+            "a drop-in whose content is not a unit file",
+            plan(vec![
+                good("web.service"),
+                dropin_entry(&p.unit("web.service.d/20-site.conf"), "echo hi\n", "0644"),
+            ]),
+            "the content of drop-in",
+        ),
+        (
+            "the intake drop-in",
+            plan(vec![
+                good("web.service"),
+                dropin_entry(
+                    &p.unit("web.service.d/50-spira-intake.conf"),
+                    &frag("x"),
+                    "0644",
+                ),
+            ]),
+            "another Spira mechanism",
+        ),
+        (
+            "the cadence drop-in",
+            plan(vec![
+                good("web.service"),
+                dropin_entry(&p.unit("web.service.d/cadence.conf"), &frag("x"), "0644"),
+            ]),
+            "another Spira mechanism",
+        ),
+        (
+            "the same drop-in twice",
+            plan(vec![
+                good("web.service"),
+                dropin_entry(&p.unit("web.service.d/20-site.conf"), &frag("x"), "0644"),
+                dropin_entry(&p.unit("web.service.d/20-site.conf"), &frag("y"), "0644"),
+            ]),
+            "named twice",
+        ),
+        (
+            "a drop-in reached twice, once through a symlinked directory",
+            plan(vec![
+                good("web.service"),
+                dropin_entry(&p.unit("web.service.d/20-site.conf"), &frag("x"), "0644"),
+                dropin_entry(&alias.join("20-site.conf"), &frag("y"), "0644"),
+            ]),
+            "named twice",
+        ),
+        (
+            "a unit and a drop-in naming the same file",
+            plan(vec![
+                good("web.service"),
+                dropin_entry(&p.unit("web.service"), &frag("x"), "0644"),
+            ]),
+            "named twice",
+        ),
+        (
+            "a drop-in whose parent is not in the plan",
+            plan(vec![
+                good("a.service"),
+                dropin_entry(&p.unit("web.service.d/20-site.conf"), &frag("x"), "0644"),
+            ]),
+            "is not a unit of this plan",
         ),
         (
             "an installed unit the built-in renderer manages",
@@ -9042,6 +9206,291 @@ fn a_rollback_whose_plan_is_invalid_is_refused_before_anything_changes() {
 
     assert!(e.contains("nothing changed"), "{e}");
     assert_eq!(p.standing(&sc, &units), before);
+}
+
+fn dropin_entry(path: &Path, content: &str, mode: &str) -> Value {
+    json!({"path": path, "kind": "drop-in", "content": content, "mode": mode})
+}
+
+fn frag(tag: &str) -> String {
+    format!("[Service]\nEnvironment=SITE={tag}\n")
+}
+
+fn mode_of(f: &Path) -> u32 {
+    fs::metadata(f).unwrap().permissions().mode() & 0o7777
+}
+
+/// `web.service` with a drop-in at `<unit_dir>/web.service.d/20-site.conf`.
+fn web_with(p: &Planned, unit: &str, fragment: Option<(&str, &str)>) -> Vec<Value> {
+    let mut files = vec![unit_entry(&p.unit("web.service"), &svc(unit), true)];
+    files.extend(
+        fragment.map(|(c, m)| dropin_entry(&p.unit("web.service.d/20-site.conf"), &frag(c), m)),
+    );
+    files
+}
+
+const SITE: &str = "web.service.d/20-site.conf";
+
+#[test_id(trz2q89)]
+#[test]
+fn an_activation_places_a_drop_in_in_a_new_directory_records_it_and_restarts_only_its_parent() {
+    let p = Planned::new();
+    let sc = p.sc();
+    file(&p.unit("web.service"), &svc("old"));
+    up(&sc, "web.service", "simple");
+    p.adapter.plan(A, web_with(&p, "a", Some(("a", "0640"))));
+    assert!(
+        !p.unit("web.service.d").exists(),
+        "positive control: no directory yet"
+    );
+
+    p.activate(&sc, A).unwrap();
+
+    let at = p.unit(SITE);
+    assert_eq!(fs::read_to_string(&at).unwrap(), frag("a"));
+    assert_eq!(mode_of(&at), 0o640);
+    let record = deploy::Record::read(&p.w.cfg.state_dir().unwrap()).unwrap();
+    let held: Vec<_> = record
+        .drop_ins()
+        .map(|d| (d.path.clone(), d.mode, d.digest.clone()))
+        .collect();
+    assert_eq!(
+        held,
+        [(at, 0o640, fsutil::sha256_bytes(frag("a").as_bytes()))]
+    );
+    assert_eq!(record.departures(), vec![]);
+    assert_eq!(record.enabled_units(), ["web.service"]);
+    assert!(*sc.reloads.borrow() > 0);
+    assert_eq!(*sc.restarts.borrow(), ["web.service"]);
+    assert!(
+        sc.changes.borrow().is_empty(),
+        "nothing is enabled for a fragment"
+    );
+    assert_eq!(
+        p.adapter.readied.borrow()[0]["units"],
+        json!(["web.service"])
+    );
+}
+
+#[test_id(tjk743t)]
+#[test]
+fn a_release_that_changes_only_a_drop_ins_content_or_mode_restarts_its_running_parent_and_defers_one_that_is_down(
+) {
+    for (what, changed) in [("content", ("b", "0640")), ("mode", ("a", "0600"))] {
+        for running in [true, false] {
+            let p = Planned::new();
+            let sc = p.sc();
+            file(&p.unit("web.service"), &svc("old"));
+            if running {
+                up(&sc, "web.service", "simple");
+            }
+            p.adapter.plan(A, web_with(&p, "a", Some(("a", "0640"))));
+            p.adapter.plan(B, web_with(&p, "a", Some(changed)));
+            p.activate(&sc, A).unwrap();
+            sc.restarts.borrow_mut().clear();
+
+            let out = p.activate(&sc, B).unwrap();
+
+            let at = format!("{what}, running {running}");
+            assert_eq!(
+                fs::read_to_string(p.unit(SITE)).unwrap(),
+                frag(changed.0),
+                "{at}"
+            );
+            assert_eq!(
+                mode_of(&p.unit(SITE)),
+                u32::from_str_radix(changed.1, 8).unwrap(),
+                "{at}"
+            );
+            if running {
+                assert_eq!(*sc.restarts.borrow(), ["web.service"], "{at}");
+                assert!(out.deferred.is_empty(), "{at}");
+            } else {
+                assert!(sc.restarts.borrow().is_empty(), "{at}");
+                assert_eq!(out.deferred, ["web.service"], "{at}");
+            }
+        }
+    }
+}
+
+#[test_id(tof2kak)]
+#[test]
+fn a_release_that_omits_a_drop_in_removes_that_file_only_and_a_rollback_puts_it_back() {
+    let p = Planned::new();
+    let sc = p.sc();
+    file(&p.unit("web.service"), &svc("old"));
+    up(&sc, "web.service", "simple");
+    p.adapter.plan(A, web_with(&p, "a", Some(("a", "0640"))));
+    p.adapter.plan(B, web_with(&p, "a", None));
+    p.activate(&sc, A).unwrap();
+    let other = p.unit("web.service.d/30-unplanned.conf");
+    file(&other, &frag("operator"));
+
+    p.activate(&sc, B).unwrap();
+
+    assert!(!p.unit(SITE).exists());
+    assert!(other.exists() && p.unit("web.service.d").is_dir());
+    assert!(sc.disabled.borrow().is_empty());
+    assert!(!sc.changes.borrow().iter().any(|c| c.contains("disable")));
+    p.rollback(&sc).unwrap();
+    assert_eq!(fs::read_to_string(p.unit(SITE)).unwrap(), frag("a"));
+    assert_eq!(mode_of(&p.unit(SITE)), 0o640);
+}
+
+#[test_id(tozxjh7)]
+#[test]
+fn a_failed_activation_puts_a_drop_in_back_whether_it_changed_went_or_was_added() {
+    let a = Some(("a", "0640"));
+    for (what, b) in [
+        ("changed", Some(("b", "0600"))),
+        ("omitted", None),
+        ("added", a),
+    ] {
+        let p = Planned::new();
+        let mut sc = p.sc();
+        sc.poison = Some("poisoned".into());
+        file(&p.unit("web.service"), &svc("old"));
+        up(&sc, "web.service", "simple");
+        let first = if what == "added" { None } else { a };
+        p.adapter.plan(A, web_with(&p, "a", first));
+        p.adapter.plan(B, web_with(&p, "poisoned", b));
+        p.activate(&sc, A).unwrap();
+        let record = fs::read_to_string(p.w.cfg.state_dir().unwrap().join("deployed")).unwrap();
+        let before = first.map(|(c, _)| (frag(c), mode_of(&p.unit(SITE))));
+
+        let e = p.activate(&sc, B).unwrap_err();
+
+        assert!(e.contains(&format!("rolled back to {A}")), "{what}: {e}");
+        assert!(!e.contains("UNDO INCOMPLETE"), "{what}: {e}");
+        let after = p.unit(SITE).exists().then(|| {
+            (
+                fs::read_to_string(p.unit(SITE)).unwrap(),
+                mode_of(&p.unit(SITE)),
+            )
+        });
+        assert_eq!(after, before, "{what}");
+        let held = fs::read_to_string(p.w.cfg.state_dir().unwrap().join("deployed")).unwrap();
+        assert_eq!(held, record, "{what}");
+    }
+}
+
+#[test_id(ti52sey)]
+#[test]
+fn a_recorded_drop_in_whose_directory_is_gone_is_nothing_to_remove() {
+    let p = Planned::new();
+    let sc = p.sc();
+    file(&p.unit("web.service"), &svc("old"));
+    p.adapter.plan(A, web_with(&p, "a", Some(("a", "0640"))));
+    p.adapter.plan(B, web_with(&p, "a", None));
+    p.activate(&sc, A).unwrap();
+    assert!(p.unit(SITE).exists(), "positive control: it was placed");
+    fs::remove_dir_all(p.unit("web.service.d")).unwrap();
+
+    p.activate(&sc, B).unwrap();
+
+    assert!(!p.unit("web.service.d").exists());
+    let record = deploy::Record::read(&p.w.cfg.state_dir().unwrap()).unwrap();
+    assert_eq!(record.drop_ins().count(), 0);
+}
+
+#[test_id(thoj2xd)]
+#[test]
+fn emptying_the_key_removes_a_recorded_drop_in() {
+    let mut p = Planned::new();
+    let sc = p.sc();
+    file(&p.unit("web.service"), &svc("old"));
+    p.adapter.plan(A, web_with(&p, "a", Some(("a", "0640"))));
+    p.activate(&sc, A).unwrap();
+    assert!(p.unit(SITE).exists(), "positive control: it was placed");
+    p.w.cfg.deploy_adapter = String::new();
+    p.release(B, &[]);
+
+    p.activate(&sc, B).unwrap();
+
+    assert!(!p.unit(SITE).exists());
+}
+
+#[test_id(tpeg918)]
+#[test]
+fn a_plan_that_the_operators_manifest_declares_a_drop_in_of_is_refused_naming_both_until_it_is_undeclared(
+) {
+    let mut p = Planned::new();
+    let sc = p.sc();
+    let manifest = p.w._sb.p().join("local-units.toml");
+    p.w.cfg.local_units = manifest.display().to_string();
+    file(&p.unit("web.service"), &svc("old"));
+    file(&p.unit(SITE), &frag("operator"));
+    p.adapter.plan(A, web_with(&p, "a", Some(("a", "0640"))));
+    file(
+        &manifest,
+        &format!("[[unit]]\npath = \"{SITE}\"\nbead = \"sp-x\"\n"),
+    );
+
+    let e = p.activate(&sc, A).unwrap_err();
+
+    assert!(
+        e.contains(&p.unit(SITE).display().to_string())
+            && e.contains(&manifest.display().to_string()),
+        "{e}"
+    );
+    assert!(e.contains("nothing changed"), "{e}");
+    assert_eq!(fs::read_to_string(p.unit(SITE)).unwrap(), frag("operator"));
+    file(&manifest, "");
+    p.adapter.plan(B, web_with(&p, "a", Some(("a", "0640"))));
+    p.activate(&sc, B).unwrap();
+    assert_eq!(fs::read_to_string(p.unit(SITE)).unwrap(), frag("a"));
+}
+
+#[test_id(tdrjbbu)]
+#[test]
+fn a_manifest_that_exists_and_cannot_be_read_refuses_a_plan_with_a_drop_in_and_an_absent_one_declares_nothing(
+) {
+    let mut p = Planned::new();
+    let sc = p.sc();
+    file(&p.unit("web.service"), &svc("old"));
+    p.adapter.plan(A, web_with(&p, "a", Some(("a", "0640"))));
+    p.w.cfg.local_units = p.w._sb.p().join("absent.toml").display().to_string();
+    let unreadable = p.w._sb.p().join("unreadable");
+    fs::create_dir_all(&unreadable).unwrap();
+
+    p.w.cfg.local_units = unreadable.display().to_string();
+    let e = p.activate(&sc, A).unwrap_err();
+    assert!(
+        e.contains(&unreadable.display().to_string()) && e.contains("nothing changed"),
+        "{e}"
+    );
+    assert!(!p.unit(SITE).exists());
+    p.adapter.plan(B, web_with(&p, "a", None));
+    p.activate(&sc, B).unwrap();
+    p.w.cfg.local_units = p.w._sb.p().join("absent.toml").display().to_string();
+    let c = "cccccccccccccccccccccccccccccccccccccccc";
+    p.release(c, &[]);
+    p.adapter.plan(c, web_with(&p, "a", Some(("a", "0640"))));
+    p.activate(&sc, c).unwrap();
+    assert!(p.unit(SITE).exists());
+}
+
+#[test_id(t5bynke)]
+#[test]
+fn a_record_of_units_and_environment_files_loads_as_before_and_one_with_a_drop_in_round_trips() {
+    let p = Planned::new();
+    let state = p.w.cfg.state_dir().unwrap();
+    fs::create_dir_all(&state).unwrap();
+    let d = "a".repeat(64);
+    let old = format!("unit {d} 0644 enabled /u/web.service\nenvironment {d} 0600 - /e/web.env\n");
+    file(&state.join("deployed"), &old);
+    let record = deploy::Record::load(&state).unwrap().unwrap();
+    assert_eq!(record.files.len(), 2);
+    assert!(record.drop_ins().next().is_none());
+    record.save(&state).unwrap();
+    assert_eq!(fs::read_to_string(state.join("deployed")).unwrap(), old);
+
+    let with = format!("{old}drop-in {d} 0640 - /u/web.service.d/20-site.conf\n");
+    file(&state.join("deployed"), &with);
+    let record = deploy::Record::load(&state).unwrap().unwrap();
+    assert_eq!(record.drop_ins().count(), 1);
+    record.save(&state).unwrap();
+    assert_eq!(fs::read_to_string(state.join("deployed")).unwrap(), with);
 }
 
 #[test_id(t3v9mqn)]

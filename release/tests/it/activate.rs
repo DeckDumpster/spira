@@ -246,6 +246,86 @@ fn a_new_delta_key_is_written_before_anything_reads_without_it(file: &str, value
     assert_key_is_live(&install, value);
 }
 
+const RESOLVE_FAILURES: &str = "spira_config_resolve_failures";
+
+/// A verify then an activate of a release adding a required key, with the real `spira-config`
+/// as the release's own, while an older release is `current` and the config is production's.
+#[test_id(t7k5j04)]
+#[test]
+fn verifying_then_activating_a_release_that_adds_a_key_counts_no_resolve_failure() {
+    let install = Install::new();
+    declare_new_key(&install, "config-delta.d/x.toml", "http://fixture.invalid");
+    let rel = install.dir.join("releases").join(&install.sha);
+    std::fs::remove_file(rel.join("bin/spira-config")).unwrap();
+    std::fs::remove_file(rel.join("bin/spira-lc")).unwrap();
+    std::fs::copy(
+        testkit::bin_exe("spira-config"),
+        rel.join("bin/spira-config"),
+    )
+    .unwrap();
+    std::fs::copy(testkit::bin_exe("spira-lc"), rel.join("bin/spira-lc")).unwrap();
+    std::fs::write(rel.join("spira/deps.toml"), "").unwrap();
+    testkit::write_exe(rel.join("spira/pre-activate.sh"), "#!/bin/sh\nexit 0\n");
+    install.seal();
+    release::fsutil::set_readonly(&rel).unwrap();
+    struct Writable(PathBuf);
+    impl Drop for Writable {
+        fn drop(&mut self) {
+            release::fsutil::make_writable(&self.0);
+        }
+    }
+    let _writable = Writable(install.dir.join("releases"));
+    let older = install.dir.join("releases/older");
+    std::fs::create_dir_all(older.join("bin")).unwrap();
+    std::os::unix::fs::symlink(&older, install.dir.join("releases/current")).unwrap();
+    let xdg = install.dir.join("xdg");
+    std::fs::create_dir_all(xdg.join("systemd/user")).unwrap();
+    let spec = format!(
+        "{}:{}",
+        install.dir.join("base.toml").display(),
+        install.dir.join("override.toml").display()
+    );
+    std::fs::write(
+        xdg.join("systemd/user/spira-runtime-prod.service"),
+        format!(
+            "[Service]\nEnvironment=SPIRA_TOML={spec}\nExecStart=rel/bin/spira-runtime serve\n"
+        ),
+    )
+    .unwrap();
+    let sink = testkit::otlp::Sink::start();
+    let run = |args: &[&str]| {
+        let mut command = Command::new(testkit::bin_exe("release"));
+        command.args(args);
+        let mut command = install.isolated(command);
+        command
+            .env("XDG_CONFIG_HOME", &xdg)
+            .env("SPIRA_REPO", &rel)
+            .env("SPIRA_METRICS_ENDPOINT", &sink.addr);
+        command.output().unwrap()
+    };
+
+    let verified = run(&["verify", SHA]);
+    let said = String::from_utf8_lossy(&verified.stderr);
+    assert!(verified.status.success(), "{said}");
+    release::fsutil::make_writable(&rel);
+    testkit::write_exe(
+        rel.join("bin/spira-lc"),
+        "#!/bin/sh\ncase \"$1\" in list) echo '[]' ;; *) echo ok ;; esac\n",
+    );
+    install.seal();
+    release::fsutil::set_readonly(&rel).unwrap();
+    let activated = run(&["activate", SHA, "--settle", "0"]);
+    let said = String::from_utf8_lossy(&activated.stderr);
+    assert!(activated.status.success(), "{said}");
+
+    let pushed = sink.expect(
+        &["spira_component_invocations"],
+        std::time::Duration::from_secs(30),
+    );
+    assert!(!pushed.contains(RESOLVE_FAILURES), "{pushed}");
+    assert_key_is_live(&install, "http://fixture.invalid");
+}
+
 fn git(repo: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .arg("-C")

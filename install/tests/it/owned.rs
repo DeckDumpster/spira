@@ -13,6 +13,7 @@ struct Planned {
     dir: testkit::TempDir,
     home: std::path::PathBuf,
     env: std::path::PathBuf,
+    dropin: std::path::PathBuf,
 }
 
 impl Planned {
@@ -20,6 +21,8 @@ impl Planned {
         let dir = testkit::TempDir::new("owned-planned");
         let (bin, home) = (dir.join("bin"), dir.join("home"));
         let env = dir.join("etc/web.env");
+        let dropin = dir.join("u/shop-web.service.d/20-site.conf");
+        std::fs::create_dir_all(dropin.parent().unwrap()).unwrap();
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::create_dir_all(env.parent().unwrap()).unwrap();
         std::fs::create_dir_all(home.join(".config/systemd/user")).unwrap();
@@ -35,6 +38,7 @@ impl Planned {
                 entry(&dir.join("u/shop-web.service"), Kind::Unit, true),
                 entry(&dir.join("u/shop-sweep.timer"), Kind::Unit, false),
                 entry(&env, Kind::Environment, false),
+                entry(&dropin, Kind::DropIn, false),
             ],
         };
         let said: String = manifest_lines(&Record::of_plan(&plan))
@@ -45,8 +49,21 @@ impl Planned {
             bin.join("units-install"),
             &format!("#!/bin/sh\ncat <<'EOF'\n{said}EOF\n"),
         );
-        testkit::write_exe(bin.join("systemctl"), "#!/bin/sh\nexit 0\n");
-        Planned { dir, home, env }
+        let log = dir.join("systemctl.log");
+        testkit::write_exe(
+            bin.join("systemctl"),
+            &format!("#!/bin/sh\necho \"$@\" >> {}\nexit 0\n", log.display()),
+        );
+        Planned {
+            dir,
+            home,
+            env,
+            dropin,
+        }
+    }
+
+    fn systemctl_calls(&self) -> String {
+        std::fs::read_to_string(self.dir.join("systemctl.log")).unwrap_or_default()
     }
 
     /// `script` run in a minimal environment whose `units-install` is the stub.
@@ -154,4 +171,94 @@ fn owned_lists_every_planned_unit_and_environment_file_for_removal() {
             String::from_utf8_lossy(&out.stderr)
         );
     }
+}
+
+#[test_id(t8nvtyn)]
+#[test]
+fn owned_lists_and_checks_a_planned_drop_in_present_then_absent() {
+    let h = Planned::new();
+    std::fs::write(&h.dropin, "[Service]\nNice=5\n").unwrap();
+    let row = |out: std::process::Output| {
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .find(|l| l.starts_with("drop-in|"))
+            .map(str::to_string)
+            .unwrap_or_default()
+    };
+    let at = h.dropin.display();
+
+    let listed = row(h.run("owned.sh", &["list", "prod"]));
+    let present = row(h.run("owned.sh", &["check", "prod"]));
+    std::fs::remove_file(&h.dropin).unwrap();
+    let absent = row(h.run("owned.sh", &["check", "prod"]));
+
+    assert_eq!(
+        listed,
+        format!("drop-in|shop-web.service.d/20-site.conf|{at}|install|optional")
+    );
+    assert_eq!(
+        present,
+        format!("drop-in|shop-web.service.d/20-site.conf|{at}|present")
+    );
+    assert_eq!(
+        absent,
+        format!("drop-in|shop-web.service.d/20-site.conf|{at}|absent")
+    );
+}
+
+#[test_id(tt2wb68)]
+#[test]
+fn uninstall_removes_exactly_a_planned_drop_in_and_dry_run_removes_nothing() {
+    let h = Planned::new();
+    let other = h.dropin.with_file_name("30-unplanned.conf");
+    std::fs::write(&h.dropin, "[Service]\nNice=5\n").unwrap();
+    std::fs::write(&other, "[Service]\nNice=7\n").unwrap();
+
+    let dry = h.run("uninstall.sh", &["--dry-run"]);
+    let dry_said = String::from_utf8_lossy(&dry.stdout).into_owned();
+    let kept = h.dropin.exists();
+    let reloads_before = h.systemctl_calls().matches("daemon-reload").count();
+    let yes = h.run("uninstall.sh", &["--yes"]);
+
+    let said = String::from_utf8_lossy(&yes.stdout);
+    assert!(
+        yes.status.success(),
+        "{said}{}",
+        String::from_utf8_lossy(&yes.stderr)
+    );
+    assert!(
+        dry_said.contains(&h.dropin.display().to_string()),
+        "{dry_said}"
+    );
+    assert!(kept, "a dry run removed the fragment");
+    assert_eq!(reloads_before, 0, "a dry run reloaded systemd");
+    assert!(!h.dropin.exists(), "{said}");
+    assert!(other.exists(), "an unplanned fragment was removed");
+    assert!(
+        h.dropin.parent().unwrap().is_dir(),
+        "its directory was removed"
+    );
+    assert!(h.systemctl_calls().contains("daemon-reload"));
+}
+
+#[test_id(ts4ggdo)]
+#[test]
+fn uninstall_asks_for_the_reload_after_a_drop_in_removal_only_when_one_was_removed() {
+    let reloads = |placed: bool| {
+        let h = Planned::new();
+        if placed {
+            std::fs::write(&h.dropin, "[Service]\nNice=5\n").unwrap();
+        }
+        let out = h.run("uninstall.sh", &["--yes"]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        h.systemctl_calls().matches("daemon-reload").count()
+    };
+
+    let (without, with) = (reloads(false), reloads(true));
+
+    assert_eq!(with, without + 1);
 }

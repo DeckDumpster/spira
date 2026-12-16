@@ -128,6 +128,7 @@ _un_manifest="$(owned.sh list "${SPIRA_INSTANCE:-prod}" 2>/dev/null)" || {
 _un_unit_names=()
 _un_unit_paths=()
 _un_env_files=()
+_un_plan_dropins=()
 _un_linger_user=""
 _un_session_settings=""
 _un_dropin_paths=()
@@ -139,6 +140,7 @@ while IFS='|' read -r kind id loc phase retention; do
     case "$kind" in
         unit)         _un_unit_names+=("$id"); _un_unit_paths+=("$loc") ;;
         environment-file) _un_env_files+=("$loc") ;;
+        drop-in)      _un_plan_dropins+=("$loc") ;;
         linger)       _un_linger_user="$id" ;;
         session-hook) [ -z "$_un_session_settings" ] && _un_session_settings="$loc" ;;
         alert-dropin) _un_dropin_ids+=("$id"); _un_dropin_paths+=("$loc") ;;
@@ -175,6 +177,7 @@ printf 'Spira instance: %s\n' "${SPIRA_INSTANCE:-prod}"
 
 _un_lines "units (stop, disable, remove)" "${_un_unit_names[@]+"${_un_unit_names[@]}"}"
 _un_lines "environment files (remove)" "${_un_env_files[@]+"${_un_env_files[@]}"}"
+_un_lines "systemd drop-ins placed by the plan (remove the file only)" "${_un_plan_dropins[@]+"${_un_plan_dropins[@]}"}"
 [ -n "$_un_linger_user" ] && printf '\n  linger: %s\n' "$_un_linger_user"
 _un_lines "~/.local/bin symlinks" "${_un_bin_links[@]+"${_un_bin_links[@]}"}"
 [ -n "$_un_session_settings" ] && printf '\n  session hooks: %s\n' "$_un_session_settings"
@@ -413,11 +416,18 @@ fi
 #    exact shape, which the call site cannot promise still set (the reason this
 #    removes each drop-in directly below, rather than delegating to it).
 # ---------------------------------------------------------------------------
-if [ "${#_un_dropin_paths[@]}" -gt 0 ]; then
-    printf '\nRemoving alert drop-ins...\n'
+# Plan drop-ins: only the exact fragment, never its directory or another fragment in it.
+_un_plan_dropins_removed=0
+for _un_f in "${_un_plan_dropins[@]+"${_un_plan_dropins[@]}"}"; do
+    [ -f "$_un_f" ] || continue
+    rm -f "$_un_f" && { _un_plan_dropins_removed=1; printf '  removed %s (a drop-in placed by the deployment adapter'"'"'s plan)\n' "$_un_f"; }
+done
+unset _un_f
+if [ "${#_un_dropin_paths[@]}" -gt 0 ] || [ "$_un_plan_dropins_removed" = 1 ]; then
+    [ "${#_un_dropin_paths[@]}" -gt 0 ] && printf '\nRemoving alert drop-ins...\n'
     # The dropin file names tell us exactly which ones exist; remove each directly
     # in case SPIRA_ALERT_GLOB is no longer set in the environment.
-    for _un_dp in "${_un_dropin_paths[@]}"; do
+    for _un_dp in "${_un_dropin_paths[@]+"${_un_dropin_paths[@]}"}"; do
         if [ -f "$_un_dp" ]; then
             rm -f "$_un_dp"
             rmdir "$(dirname "$_un_dp")" 2>/dev/null || true

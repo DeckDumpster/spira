@@ -37,6 +37,7 @@ impl Host {
             run: None,
             config_files: vec![],
             managed: BTreeSet::new(),
+            local_units: deploy::LocalManifest::none(),
         };
         let request = Request {
             sha: SHA,
