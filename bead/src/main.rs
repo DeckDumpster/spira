@@ -6589,7 +6589,10 @@ mod tests {
         let notes = "### Draft: First\n\n## Build\nthe first\nDepends: none\n### Draft: Second\n\n## Build\nthe second\nDepends: draft 1\nOpen: nothing\nSubmitted: work committed on branch x";
         let (drafts, submitted) = notes.rsplit_once('\n').unwrap();
         let book = by(&[("session", drafts), ("dwarf", submitted)]);
-        let request = serde_json::json!([{"id": "sp-req", "labels": ["spira", "draft"], "notes": book.notes, "metadata": book.metadata}]).to_string();
+        let mut metadata = book.metadata;
+        let filed = bead::draft_key(bead::DraftMark::Filed, "First");
+        metadata.insert(filed, "sp-one".into());
+        let request = serde_json::json!([{"id": "sp-req", "labels": ["spira", "draft"], "notes": book.notes, "metadata": metadata}]).to_string();
         let dir = testkit::TempDir::new("bead-persona-skuld-path");
         let file_args = |more: &[&str]| {
             let mut a = vec![
