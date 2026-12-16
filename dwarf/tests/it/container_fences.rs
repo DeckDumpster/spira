@@ -194,13 +194,14 @@ run)
         done
     fi
     if [ -p "${STUB_RUN_HELD:-}" ]; then echo "$name" > "$STUB_RUN_HELD"; read -r _ < "$STUB_RUN_HELD.release"; fi
-    echo running > "$state/$name"
+    exec 8>"$state/$name"   # an exit after `rm` must not bring the container back
+    echo running >&8
     case "$network" in container:*) mkdir -p "$state/../netns"; echo "${network#container:}" > "$state/../netns/$name" ;; esac
     case "$network" in container:*) drill-grafana "${network#container:}" ;; esac
     if [ "$detached" = 1 ]; then [ -z "${STUB_DETACHED_SLEEP:-}" ] || sleep "$STUB_DETACHED_SLEEP"; echo "$name"; exit 0; fi
     [ ! -f "$STUB_RUN_OUT" ] || cat "$STUB_RUN_OUT"
     [ -z "${STUB_RUN_SLEEP:-}" ] || sleep "$STUB_RUN_SLEEP"
-    echo exited > "$state/$name"
+    echo exited > /proc/self/fd/8
     exit "${STUB_RUN_RC:-0}" ;;
 logs)
     follow=""; for a; do [ "$a" != -f ] || follow=1; last="$a"; done
@@ -1074,6 +1075,43 @@ fn a_fence_whose_image_or_plugin_the_host_lacks_could_not_run_and_starts_nothing
             "{:?}",
             rig.calls()
         );
+    }
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tbhj7pq)]
+#[test]
+fn the_scripted_client_does_not_bring_back_a_container_removed_while_its_run_was_ending() {
+    for b in BOTH {
+        let mut rig = Rig::new(b);
+        rig.set("STUB_RUN_SLEEP", "1");
+        rig.set("STUB_HELD", &rig.dir.join("held").display().to_string());
+        testkit::write_exe(
+            rig.dir.join("bin/sleep"),
+            "#!/bin/bash\necho held > \"$STUB_HELD\"\nread -r _ < \"$STUB_HELD.release\"\n",
+        );
+        let release = rig.dir.join("held.release");
+        let c = std::ffi::CString::new(release.as_os_str().as_encoded_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let held = follower_at(&rig, "held");
+        let client = |args: &[&str]| {
+            let (name, mut all) = match b {
+                Backend::Docker => ("docker", vec!["-H", rig.endpoint.as_str()]),
+                Backend::Podman => ("podman", vec![]),
+            };
+            all.extend_from_slice(args);
+            let mut c = rig.command(&rig.dir.join("bin").join(name).display().to_string(), &all);
+            c.env_remove("DOCKER_HOST");
+            c
+        };
+
+        let mut running = client(&["run", "--name", "c", "image"]).spawn().unwrap();
+        heard(&held);
+        assert_eq!(rig.state(), ["c"]);
+        assert!(client(&["rm", "-f", "c"]).status().unwrap().success());
+        std::fs::write(&release, "\n").unwrap();
+        assert!(running.wait().unwrap().success());
+        assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
     }
 }
 
