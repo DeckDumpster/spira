@@ -492,7 +492,7 @@ files of its own and edits none:
   directory.
 
 `spira/grafana-load.sh` runs `gate alert-drill` when a diff touches an alerting file, a route, a
-drill, the script or `gate/src/alert_drill.rs`; nothing at activation, smoke or rollback does. A
+drill, the script, `gate/src/alert_drill.rs` or `gate/src/run_guard.rs`; nothing at activation, smoke or rollback does. A
 changed rule file, drill or route file drills its rules. So does a changed notification path: the contact point a rule
 reaches, that point's definition and the settings of the policy that matches its labels, compared
 with where the branch forked. A routing change that moves no path drills nothing; the script or the
@@ -504,8 +504,14 @@ is always alone. Six such stacks run at a time. The two containers share a netwo
 network and publish nothing. Every contact point points at a stand-in receiver inside it. The tree's
 provisioning is unchanged but for the group evaluation interval, 10 s, and each rule's `for`, held
 for as many of those evaluations as it spans of the tree's. Each container also ends and removes
-itself some minutes past the drill's cutoff, so a run killed without a chance to clean up leaves
-nothing running.
+itself some minutes past the drill's cutoff.
+
+A run of `grafana-load.sh` killed without a chance to clean up leaves no container either: `gate
+run-guard watch` waits on the run's pidfd and removes the load's and the drill's containers when it
+ends. It runs in a systemd user scope of its own, so ending the run's unit does not end it (a host
+with no user manager keeps it in a process group of its own, which survives a kill of the run alone).
+Every container `run` goes through `gate run-guard client`, which holds a lock the watch waits for
+and refuses once the run is over. What it cannot remove it names in `$SPIRA_RUN/run-guard.log`.
 
 A rule passes when its firing notification reaches its ping contact point, or the root policy's for
 a rule with none. A `DatasourceError` notification passes only an unreachable-store drill. That

@@ -18,7 +18,11 @@ use alert_routes::Bounds;
 const ROUTES: &str = alert_routes::ROUTES;
 const ALERTING: &str = "spira/metrics/grafana/provisioning/alerting";
 /// A change to one of these can move how any rule is drilled.
-const EVERY_RULE: [&str; 2] = ["spira/grafana-load.sh", "gate/src/alert_drill.rs"];
+const EVERY_RULE: [&str; 3] = [
+    "spira/grafana-load.sh",
+    "gate/src/alert_drill.rs",
+    "gate/src/run_guard.rs",
+];
 const EVALUATION_SECS: u64 = 10;
 const RECEIVER_PORT: u16 = 9999;
 const AT_ONCE: usize = 6;
@@ -648,8 +652,8 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(parsed)
 }
 
-struct Client<'a> {
-    argv: &'a [String],
+pub(crate) struct Client<'a> {
+    pub(crate) argv: &'a [String],
 }
 
 impl Client<'_> {
@@ -660,7 +664,7 @@ impl Client<'_> {
     }
 
     /// True only when the backend lists no container of that name; a listing that fails is not "gone".
-    fn is_gone(&self, name: &str) -> bool {
+    pub(crate) fn is_gone(&self, name: &str) -> bool {
         let filter = format!("name=^{name}$");
         self.call(
             LIST_SECS,
@@ -670,8 +674,30 @@ impl Client<'_> {
         .is_ok_and(|listed| listed.trim().is_empty())
     }
 
+    /// Asks again after a refusal and confirms it is gone; `Err` names a container still there
+    /// and what the backend said. `secs` bounds each attempt.
+    pub(crate) fn remove(&self, remove: &[&str], name: &str, secs: u64) -> Result<(), String> {
+        let mut args = remove.to_vec();
+        args.push(name);
+        let mut said = String::new();
+        let until = Instant::now() + Duration::from_secs(2 * secs);
+        let gone = (0..REMOVE_ATTEMPTS).any(|attempt| {
+            if attempt > 0 && Instant::now() >= until {
+                return false;
+            }
+            if let Err(e) = self.call(secs, &args, "") {
+                said = e;
+            }
+            self.is_gone(name)
+        });
+        match gone {
+            true => Ok(()),
+            false => Err(format!("could not remove {name}: {said}")),
+        }
+    }
+
     /// Stdout on success; the last line of stderr otherwise.
-    fn call(&self, secs: u64, args: &[&str], stdin: &str) -> Result<String, String> {
+    pub(crate) fn call(&self, secs: u64, args: &[&str], stdin: &str) -> Result<String, String> {
         let mut c = self.command(secs, args);
         c.stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -704,22 +730,10 @@ struct Containers<'a> {
 
 impl Drop for Containers<'_> {
     fn drop(&mut self) {
+        let remove: Vec<&str> = self.remove.iter().map(String::as_str).collect();
         for name in self.names.iter().rev() {
-            let mut args: Vec<&str> = self.remove.iter().map(String::as_str).collect();
-            args.push(name);
-            let mut said = String::new();
-            let until = Instant::now() + Duration::from_secs(2 * REMOVE_SECS);
-            let gone = (0..REMOVE_ATTEMPTS).any(|attempt| {
-                if attempt > 0 && Instant::now() >= until {
-                    return false;
-                }
-                if let Err(e) = self.client.call(REMOVE_SECS, &args, "") {
-                    said = e;
-                }
-                self.client.is_gone(name)
-            });
-            if !gone {
-                eprintln!("alert-drill: could not remove {name}: {said}");
+            if let Err(why) = self.client.remove(&remove, name, REMOVE_SECS) {
+                eprintln!("alert-drill: {why}");
             }
         }
     }
@@ -1553,7 +1567,7 @@ groups: [{ rules: [{ uid: a }, { uid: b }] }]
     fn a_changed_rule_file_or_drill_selects_its_rules_and_a_changed_drill_run_every_rule() {
         assert_eq!(selected(&format!("{ALERTING}/two.yaml")), ["b"]);
         assert_eq!(selected(&format!("{DRILLS}/a.toml")), ["a"]);
-        for every in ["spira/grafana-load.sh", "gate/src/alert_drill.rs"] {
+        for every in EVERY_RULE {
             assert_eq!(selected(every), ["a", "b"], "{every}");
         }
         for unmoved in [

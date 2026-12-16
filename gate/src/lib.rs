@@ -38,6 +38,7 @@ pub mod real;
 pub mod rebuilt;
 pub mod recording;
 pub mod redcache;
+pub mod run_guard;
 pub mod section;
 pub mod spawn_tally;
 pub mod stall;
@@ -63,6 +64,7 @@ pub const USAGE: &str = "usage:
   gate testenv-image --tree <dir> --base <rev>                      get the testenv image of a tree that changes its inputs
   gate alert-routes --provisioning <dir> --routes <dir> --out <dir>   write the provisioning with its notification policies assembled
   gate alert-drill --tree <dir> (--base <rev> | --force) ... -- <client>   fire each changed alert rule from its drill
+  gate run-guard watch|client ...   remove a run's containers when the run's process ends
   gate grafana-log [--follow <copy>] < log                         read a started Grafana's log: 0 provisioned, 1 refused, 3 unfinished
   gate check-crates [--repo <path>] < changed-paths                the packages cargo check must cover
   gate lint-run --tree <dir> --base <ref> [--bead <id>]             run the tree's lint step before a submit

@@ -12,7 +12,7 @@ fn sys_path() -> String {
     format!("{}:{}", system_paths::USR_BIN, system_paths::BIN)
 }
 
-fn spira() -> PathBuf {
+pub(crate) fn spira() -> PathBuf {
     testkit::manifest_dir()
         .join("../spira")
         .canonicalize()
@@ -26,6 +26,7 @@ const TRIPWIRE: &str =
     "#!/bin/bash\necho \"$(basename \"$0\") $*\" >> \"$STUB_TRIPWIRE\"\nexit 1\n";
 const GATE: &str = r#"#!/bin/bash
 [ "$1" != alert-drill ] || exec "$STUB_REAL_GATE" "$@"
+[ "$1" != run-guard ] || exec "$STUB_REAL_GATE" "$@"
 if [ "$1" = alert-routes ]; then
     while [ $# -gt 0 ]; do case "$1" in --provisioning) from="$2" ;; --out) out="$2" ;; esac; shift; done
     cp -r "$from" "$out"
@@ -192,6 +193,7 @@ run)
             shift
         done
     fi
+    if [ -p "${STUB_RUN_HELD:-}" ]; then echo "$name" > "$STUB_RUN_HELD"; read -r _ < "$STUB_RUN_HELD.release"; fi
     echo running > "$state/$name"
     case "$network" in container:*) mkdir -p "$state/../netns"; echo "${network#container:}" > "$state/../netns/$name" ;; esac
     case "$network" in container:*) drill-grafana "${network#container:}" ;; esac
@@ -224,7 +226,12 @@ rm) for last; do :; done; [ -f "$state/$last" ] || exit 1
         done
     fi
     unlink "$state/$last"; echo "$last" ;;
-ps) f=""; for a; do case "$a" in name=*) f="${a#name=}" ;; esac; done; for n in "$state"/*; do [ -e "$n" ] || continue; basename "$n" | grep -E -- "$f" || true; done ;;
+ps)
+    if [ -n "${STUB_PS_REFUSES:-}" ]; then
+        seen="$(cat "$state/../ps-refused" 2>/dev/null || echo 0)"
+        if [ "$seen" -lt "$STUB_PS_REFUSES" ]; then echo $((seen + 1)) > "$state/../ps-refused"; echo "Error: the listing is busy" >&2; exit 125; fi
+    fi
+    f=""; for a; do case "$a" in name=*) f="${a#name=}" ;; esac; done; [ ! -p "${STUB_LISTED:-}" ] || echo "$f" > "$STUB_LISTED"; for n in "$state"/*; do [ -e "$n" ] || continue; basename "$n" | grep -E -- "$f" || true; done ;;
 image) [ -z "${STUB_IMAGE_ABSENT:-}" ] || case "$*" in *"$STUB_IMAGE_ABSENT"*) exit 1 ;; esac
     case "$*" in *Entrypoint*) for last; do :; done; echo "entrypoint-of-$last" ;; esac ;;
 exec) [ -z "${STUB_HEALTH_DOWN:-}" ] || exit 1; drill-exec "$@" ;;
@@ -233,16 +240,16 @@ esac
 "#;
 
 #[derive(Clone, Copy, PartialEq)]
-enum Backend {
+pub(crate) enum Backend {
     Docker,
     Podman,
 }
 
-struct Rig {
-    dir: TempDir,
+pub(crate) struct Rig {
+    pub(crate) dir: TempDir,
     toml: PathBuf,
     backend: Backend,
-    tree: PathBuf,
+    pub(crate) tree: PathBuf,
     endpoint: String,
     env: Vec<(String, String)>,
     system_path: String,
@@ -265,13 +272,13 @@ impl Drop for Rig {
     }
 }
 
-fn write(path: impl AsRef<Path>, text: &str) {
+pub(crate) fn write(path: impl AsRef<Path>, text: &str) {
     let p = path.as_ref();
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
     std::fs::write(p, text).unwrap();
 }
 
-const COMMIT: [&str; 4] = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+pub(crate) const COMMIT: [&str; 4] = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
 
 impl Rig {
     fn new(backend: Backend) -> Rig {
@@ -282,7 +289,25 @@ impl Rig {
         Rig::with_config(backend, set, &[])
     }
 
-    fn with_config(backend: Backend, set: bool, extra: &[(&str, &str)]) -> Rig {
+    /// The rig with the host's own backend client on its PATH in place of the scripted one.
+    pub(crate) fn real(backend: Backend, extra: &[(&str, &str)]) -> Rig {
+        let rig = Rig::with_config(backend, false, extra);
+        std::fs::remove_file(rig.dir.join("bin/podman")).ok();
+        std::fs::remove_file(rig.dir.join("bin/docker")).ok();
+        let bin = rig.system_bin();
+        let name = match backend {
+            Backend::Docker => "docker",
+            Backend::Podman => "podman",
+        };
+        let real = std::env::split_paths(&std::env::var_os("PATH").expect("PATH"))
+            .map(|d| d.join(name))
+            .find(|p| p.is_file())
+            .unwrap_or_else(|| panic!("no {name} on PATH"));
+        std::os::unix::fs::symlink(real, bin.join(name)).unwrap();
+        rig
+    }
+
+    pub(crate) fn with_config(backend: Backend, set: bool, extra: &[(&str, &str)]) -> Rig {
         let dir = TempDir::new("container-fences");
         let endpoint = format!("unix://{}/rootless.sock", dir.display());
         let (name, host) = match backend {
@@ -295,7 +320,9 @@ impl Rig {
             String::new()
         };
         let cache_root = dir.join("cache-root").display().to_string();
+        let run_dir = dir.join("run").display().to_string();
         let mut keys = vec![
+            ("SPIRA_RUN", run_dir.as_str()),
             ("SPIRA_CONTAINER_BACKEND", name),
             ("SPIRA_DOCKER_HOST", host),
             ("SPIRA_METRICS_DATA", metrics_data.as_str()),
@@ -377,12 +404,13 @@ impl Rig {
             dir.join("plan"),
             "plan=setup\nnpaths=3\ntouched=flake.nix\n",
         );
+        let gate = testkit::bin_exe("gate").display().to_string();
         Rig {
             toml,
             backend,
             tree,
             endpoint,
-            env: vec![],
+            env: vec![("STUB_REAL_GATE".into(), gate)],
             system_path: sys_path(),
             dir,
         }
@@ -452,7 +480,7 @@ impl Rig {
         std::fs::read_to_string(self.dir.join("tripwire")).unwrap_or_default()
     }
 
-    fn commit(&self, file: &str) {
+    pub(crate) fn commit(&self, file: &str) {
         let path = self.tree.join(file);
         let before = std::fs::read_to_string(&path).unwrap_or_default();
         write(path, &format!("{before}# changed\n"));
@@ -462,7 +490,7 @@ impl Rig {
         git(&self.tree, &c);
     }
 
-    fn set(&mut self, k: &str, v: &str) {
+    pub(crate) fn set(&mut self, k: &str, v: &str) {
         self.env.push((k.into(), v.into()));
     }
 
@@ -504,7 +532,7 @@ impl Rig {
         bin
     }
 
-    fn command(&self, script: &str, args: &[&str]) -> Command {
+    pub(crate) fn command(&self, script: &str, args: &[&str]) -> Command {
         let mut c = Command::new("bash");
         c.arg(spira().join(script))
             .args(args)
@@ -1759,7 +1787,7 @@ const STORE_DRILL: &str = "spira/metrics/alert-drills/spira-metrics-store-unreac
 
 /// A rig whose tree carries the shipped alert rules and drills, drilled by the built gate.
 fn drill_rig(b: Backend) -> Rig {
-    let mut rig = Rig::new(b);
+    let rig = Rig::new(b);
     for dir in [ALERTING, "spira/metrics/alert-drills", ROUTES] {
         std::fs::create_dir_all(rig.tree.join(dir)).unwrap();
         let from = spira().join("..").join(dir);
@@ -1773,8 +1801,6 @@ fn drill_rig(b: Backend) -> Rig {
     c.extend(["commit", "-qm", "rules"]);
     git(&rig.tree, &c);
     write(rig.dir.join("logs"), PROVISIONED);
-    let gate = testkit::bin_exe("gate").display().to_string();
-    rig.set("STUB_REAL_GATE", &gate);
     rig
 }
 
@@ -2543,4 +2569,363 @@ fn the_gates_own_drop_removes_what_a_refused_removal_left_when_nothing_follows_i
         assert!(out.contains("did not fire within 3s"), "{out}");
         assert_no_drill_or_load_container(&rig);
     }
+}
+
+fn fifo(path: &Path) {
+    let c = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+}
+
+/// Every line written to the FIFO at `path`, by however many writers in turn.
+fn lines_of(path: PathBuf) -> std::sync::mpsc::Receiver<String> {
+    fifo(&path);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        while let Ok(said) = std::fs::read_to_string(&path) {
+            if said.lines().any(|l| tx.send(l.to_string()).is_err()) {
+                break;
+            }
+        }
+    });
+    rx
+}
+
+fn next(rx: &std::sync::mpsc::Receiver<String>) -> String {
+    rx.recv_timeout(std::time::Duration::from_secs(30)) // clock-safe: caps the wait for the client's line
+        .expect("the scripted client said nothing")
+}
+
+fn readable(fd: std::os::fd::RawFd) -> bool {
+    let mut p = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one pollfd, owned by this frame.
+    unsafe { libc::poll(&mut p, 1, 30_000) == 1 }
+}
+
+/// The child's exit, or a failure once it has had 30 s.
+fn exited(child: &mut std::process::Child) -> std::process::ExitStatus {
+    // SAFETY: pidfd_open takes no pointer; the descriptor is owned here.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, child.id() as libc::pid_t, 0) };
+    assert!(fd >= 0, "pidfd_open: {}", std::io::Error::last_os_error());
+    // SAFETY: a new descriptor nothing else owns.
+    let fd = unsafe { <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(fd as i32) };
+    assert!(
+        readable(std::os::fd::AsRawFd::as_raw_fd(&fd)),
+        "still running after 30s"
+    );
+    child.wait().unwrap()
+}
+
+/// Runs `command` so that the end of every process it leaves, its guard among them, is an event:
+/// each inherits the write end of one pipe.
+fn holding_a_pipe(command: &mut Command) -> (std::process::Child, std::sync::mpsc::Receiver<()>) {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::process::CommandExt;
+    let mut fds = [0i32; 2];
+    // SAFETY: pipe2 fills the two descriptors this frame then owns.
+    assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
+    // SAFETY: both are new descriptors nothing else owns.
+    let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+    let raw = write.as_raw_fd();
+    // SAFETY: dup2 is async-signal-safe.
+    unsafe {
+        command.pre_exec(move || {
+            libc::dup2(raw, 9);
+            Ok(())
+        })
+    };
+    let child = command.spawn().unwrap();
+    drop(write);
+    let (tx, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = std::io::Read::read_to_end(&mut std::fs::File::from(read), &mut Vec::new());
+        let _ = tx.send(());
+    });
+    (child, ended)
+}
+
+fn every_process_ended(ended: &std::sync::mpsc::Receiver<()>) {
+    ended
+        .recv_timeout(std::time::Duration::from_secs(90)) // clock-safe: caps the wait for the pipe to close
+        .expect("a process of the run is still there");
+}
+
+/// A guard over the run whose process is `pid`, on the rig's scripted backend.
+struct Guard<'a> {
+    rig: &'a Rig,
+    dir: PathBuf,
+}
+
+const GUARDED_LOAD: &str = "spira-grafana-load-7";
+const GUARDED_STORE: &str = "spira-alert-drill-7-v0";
+
+impl<'a> Guard<'a> {
+    fn new(rig: &'a Rig) -> Self {
+        let dir = rig.dir.join("guard");
+        std::fs::create_dir_all(&dir).unwrap();
+        testkit::write_exe(
+            rig.dir.join("bin/run-guard"),
+            "#!/bin/bash\nexec \"$STUB_REAL_GATE\" run-guard \"$@\"\n",
+        );
+        Guard { rig, dir }
+    }
+
+    fn client(&self) -> Vec<String> {
+        match self.rig.backend {
+            Backend::Docker => vec!["docker".into(), "-H".into(), self.rig.endpoint.clone()],
+            Backend::Podman => vec!["podman".into()],
+        }
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let exe = self.rig.dir.join("bin/run-guard").display().to_string();
+        let mut c = self.rig.command(&exe, args);
+        c.env_remove("DOCKER_HOST");
+        c
+    }
+
+    fn watch(&self, pid: u32) -> Command {
+        let (dir, pid) = (self.dir.display().to_string(), pid.to_string());
+        let log = self.rig.dir.join("guard.log").display().to_string();
+        let mut args = vec![
+            "watch",
+            &dir,
+            &pid,
+            &log,
+            GUARDED_LOAD,
+            "spira-alert-drill-7",
+            "rm -f -v",
+            "30",
+            "--",
+        ];
+        let client = self.client();
+        args.extend(client.iter().map(String::as_str));
+        let mut c = self.command(&args);
+        c.env("STUB_LISTED", self.rig.dir.join("listed"));
+        c
+    }
+
+    /// The guard, watching: its directory is ready for starts.
+    fn watching(&self, pid: u32) -> std::process::Child {
+        let mut watch = self.watch(pid).stdout(Stdio::piped()).spawn().unwrap();
+        let out = watch.stdout.take().unwrap();
+        assert!(
+            readable(std::os::fd::AsRawFd::as_raw_fd(&out)),
+            "the guard never said it was ready"
+        );
+        let mut ready = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(out), &mut ready).unwrap();
+        assert_eq!(ready, "ready\n");
+        watch
+    }
+
+    fn start(&self) -> Command {
+        let dir = self.dir.display().to_string();
+        let client = self.client();
+        let words = client.len().to_string();
+        let mut args = vec!["client", &dir, "30", &words];
+        args.extend(client.iter().map(String::as_str));
+        args.extend(["run", "-d", "--name", GUARDED_STORE, "image"]);
+        self.command(&args)
+    }
+}
+
+fn a_run_process() -> std::process::Child {
+    Command::new("sleep").arg("600").spawn().unwrap()
+}
+
+// covers: UC-safety-fences-36
+#[test_id(t0zxi70)]
+#[test]
+fn a_start_in_flight_when_the_run_dies_is_removed_and_a_later_one_is_refused() {
+    for b in BOTH {
+        let rig = Rig::new(b);
+        let guard = Guard::new(&rig);
+        let mut run = a_run_process();
+        let mut watch = guard.watching(run.id());
+        let held = lines_of(rig.dir.join("held"));
+        fifo(&rig.dir.join("held.release"));
+        let listed = lines_of(rig.dir.join("listed"));
+        let mut starting = guard
+            .start()
+            .env("STUB_RUN_HELD", rig.dir.join("held"))
+            .spawn()
+            .unwrap();
+        assert_eq!(next(&held), GUARDED_STORE);
+        run.kill().unwrap();
+        run.wait().unwrap();
+        // The first pass lists the load and the drill and finds nothing yet.
+        next(&listed);
+        next(&listed);
+        // The second waits for the start, so nothing more is listed while it is held.
+        let early = listed.recv_timeout(std::time::Duration::from_secs(2)); // clock-safe: a bounded look for a listing that must not come
+        assert!(
+            early.is_err(),
+            "the watch did not wait for the start: {early:?}"
+        );
+        std::fs::write(rig.dir.join("held.release"), "go\n").unwrap();
+        assert!(exited(&mut starting).success());
+        assert!(exited(&mut watch).success());
+        assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
+
+        assert_eq!(guard.start().status().unwrap().code(), Some(125));
+        assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
+        rig.assert_endpoint_only();
+    }
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tueu1a9)]
+#[test]
+fn a_callers_kill_of_a_start_takes_the_backend_client_with_it() {
+    let rig = Rig::new(Backend::Podman);
+    let guard = Guard::new(&rig);
+    let mut run = a_run_process();
+    let mut watch = guard.watching(run.id());
+    let held = lines_of(rig.dir.join("held"));
+    fifo(&rig.dir.join("held.release"));
+    let mut starting = guard
+        .start()
+        .env("STUB_RUN_HELD", rig.dir.join("held"))
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    assert_eq!(next(&held), GUARDED_STORE);
+    let mut out = starting.stdout.take().unwrap();
+    let (tx, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = std::io::Read::read_to_end(&mut out, &mut Vec::new());
+        let _ = tx.send(());
+    });
+    starting.kill().unwrap();
+    exited(&mut starting);
+    ended
+        .recv_timeout(std::time::Duration::from_secs(30)) // clock-safe: caps the wait for the client's pipe to close
+        .expect("the backend client outlived the start");
+    run.kill().unwrap();
+    run.wait().unwrap();
+    assert!(exited(&mut watch).success());
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tu1l6wf)]
+#[test]
+fn a_container_that_cannot_be_removed_is_named_with_the_backends_error() {
+    for b in BOTH {
+        let mut rig = Rig::new(b);
+        rig.set("STUB_RM_REFUSES", "99");
+        write(rig.dir.join("state").join(GUARDED_LOAD), "running\n");
+        let mut run = Command::new("true").spawn().unwrap();
+        let pid = run.id();
+        run.wait().unwrap();
+        let guard = Guard::new(&rig);
+        assert!(guard.watch(pid).output().unwrap().status.success());
+        let log = std::fs::read_to_string(rig.dir.join("guard.log")).unwrap();
+        assert!(
+            log.contains(&format!("could not remove {GUARDED_LOAD}: "))
+                && log.contains("it is changing state"),
+            "{log}"
+        );
+
+        write(rig.dir.join("logs"), PROVISIONED);
+        let (rc, out) = rig.grafana(&["--force"]);
+        assert_eq!(rc, 0, "{out}");
+        assert!(
+            out.lines()
+                .any(|l| l.starts_with("could not remove spira-grafana-load-")
+                    && l.contains("it is changing state")),
+            "{out}"
+        );
+    }
+}
+
+// covers: UC-safety-fences-36
+#[test_id(t4m5tok)]
+#[test]
+fn what_the_trap_could_not_remove_the_guard_removes_after_the_run() {
+    for b in BOTH {
+        let mut rig = Rig::new(b);
+        rig.set("STUB_RM_REFUSES", "3");
+        write(rig.dir.join("logs"), PROVISIONED);
+        let (gate, tree) = (rig.gate_bin(), rig.tree.display().to_string());
+        let mut command = rig.command(
+            "grafana-load.sh",
+            &["--tree", &tree, "--gate-bin", &gate, "--force"],
+        );
+        command.stdout(Stdio::null()).stderr(Stdio::piped());
+        let (child, ended) = holding_a_pipe(&mut command);
+        let out = child.wait_with_output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            said.contains("could not remove spira-grafana-load-"),
+            "{said}"
+        );
+        every_process_ended(&ended);
+        assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
+    }
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tdg76wa)]
+#[test]
+fn a_refused_listing_does_not_end_the_guard_with_the_containers_up() {
+    let mut rig = Rig::new(Backend::Podman);
+    rig.set("STUB_PS_REFUSES", "2");
+    write(rig.dir.join("state").join(GUARDED_LOAD), "running\n");
+    let mut run = Command::new("true").spawn().unwrap();
+    let pid = run.id();
+    run.wait().unwrap();
+    let guard = Guard::new(&rig);
+    assert!(guard.watch(pid).output().unwrap().status.success());
+    assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tt5oso7)]
+#[test]
+fn a_host_with_no_user_manager_drills_the_same_and_a_killed_run_is_still_cleaned() {
+    let rig = drill_rig(Backend::Podman);
+    testkit::write_exe(
+        rig.dir.join("bin/systemd-run"),
+        "#!/bin/bash\necho 'Failed to connect to bus' >&2\nexit 1\n",
+    );
+    drill_and_load_inputs_changed(&rig);
+    let (rc, out) = rig.grafana(&["--base", "HEAD~1", "--drill-timeout", "60"]);
+    assert_eq!(rc, 0, "{out}");
+    assert!(out.contains("fence: grafana-load checked"), "{out}");
+    drilled(&out);
+    assert!(out.contains("no systemd user manager"), "{out}");
+
+    write(rig.dir.join("rules"), "");
+    let drilling = follower_at(&rig, "drilling");
+    let (gate, tree) = (rig.gate_bin(), rig.tree.display().to_string());
+    let mut command = rig.command(
+        "grafana-load.sh",
+        &[
+            "--tree",
+            &tree,
+            "--gate-bin",
+            &gate,
+            "--base",
+            "HEAD~1",
+            "--drill-timeout",
+            "10",
+        ],
+    );
+    command.stdout(Stdio::null()).stderr(Stdio::null());
+    let (mut child, ended) = holding_a_pipe(&mut command);
+    assert!(heard(&drilling).is_some());
+    child.kill().unwrap();
+    child.wait().unwrap();
+    every_process_ended(&ended);
+    assert_no_drill_or_load_container_left(&rig);
+}
+
+/// As `assert_no_drill_or_load_container`, for a run killed with its scratch still there.
+fn assert_no_drill_or_load_container_left(rig: &Rig) {
+    let left = drill_and_load_containers(rig);
+    assert!(left.is_empty(), "container left: {left:?}");
 }
