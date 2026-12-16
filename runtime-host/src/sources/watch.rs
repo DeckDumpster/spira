@@ -12,7 +12,9 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 #[cfg(any(test, not(target_os = "linux")))]
-use runtime::sources::on_pool;
+use runtime::offload::Pool;
+#[cfg(any(test, not(target_os = "linux")))]
+use runtime::sources::on_pool_over;
 
 /// Each watched directory that gained files, with their names, in directory order. A directory
 /// with no names is one whose events were lost: anything in it may have changed.
@@ -91,16 +93,23 @@ pub struct ListingWatch<N> {
     dirs: Seen,
     noticed: BTreeSet<PathBuf>,
     lost: bool,
+    pool: Arc<Pool>,
 }
 
 #[cfg(any(test, not(target_os = "linux")))]
 impl<N: Notices> ListingWatch<N> {
     pub fn new(notices: N) -> Self {
+        Self::over(notices, Pool::global())
+    }
+
+    /// Lists on `pool` rather than the global offload pool.
+    pub fn over(notices: N, pool: Arc<Pool>) -> Self {
         ListingWatch {
             notices,
             dirs: Seen::new(),
             noticed: BTreeSet::new(),
             lost: false,
+            pool,
         }
     }
 }
@@ -159,9 +168,10 @@ impl<N: Notices> Watch for ListingWatch<N> {
                     .filter(|(dir, _)| self.noticed.contains(*dir))
                     .map(|(dir, names)| (dir.clone(), names.clone()))
                     .collect();
-                let (out, listed) = on_pool("mail.listing", Arc::new(move || look(&due)))
-                    .await
-                    .map_err(|e| e.to_string())?;
+                let (out, listed) =
+                    on_pool_over(&self.pool, "mail.listing", Arc::new(move || look(&due)))
+                        .await
+                        .map_err(|e| e.to_string())?;
                 // No await from here to the return: a dropped wait records nothing it did not deliver.
                 self.dirs.extend(listed);
                 self.noticed.clear();
@@ -529,7 +539,12 @@ mod tests {
     async fn a_wait_dropped_while_listing_loses_the_notice() {
         let dir = testkit::TempDir::new("watch-dropped");
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut watch = ListingWatch::new(Given(rx));
+        let pool = Pool::new(1, 4);
+        let (hold, held) = std::sync::mpsc::channel::<()>();
+        let busy = pool
+            .offload("test.hold", None, move || held.recv())
+            .unwrap();
+        let mut watch = ListingWatch::over(Given(rx), pool);
         watch.add(dir.path()).unwrap();
         std::fs::write(dir.path().join("m1"), b"x").unwrap();
         tx.send(Notice::Dir(dir.path().to_path_buf())).unwrap();
@@ -537,6 +552,8 @@ mod tests {
             let mut wait = watch.changed();
             assert!(futures_poll_once(&mut wait).is_none());
         }
+        hold.send(()).unwrap();
+        busy.await.unwrap().unwrap();
         let heard = watch.changed().await.unwrap();
         assert_eq!(
             heard,
