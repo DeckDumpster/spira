@@ -6,8 +6,8 @@
 //!
 //! The program listens only once told to (`listen`), so an instance the release check starts
 //! never takes the address. A program that is told to and cannot listen waits for a cause
-//! ([`wake`]): a write to the files it needs, or the kernel's report that what stopped its bind
-//! may have gone. Nothing is retried on a timer.
+//! ([`wake`]): a write to the files it needs, the kernel's report that what stopped its bind may
+//! have gone, or the expiry of the sockets that hold its port. Nothing is retried on an interval.
 
 #[cfg(test)]
 #[macro_use]
@@ -29,6 +29,7 @@ use spira_submission::IO_TIMEOUT;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::mpsc;
+use tokio::time::{sleep_until, Instant};
 
 use crate::link::Link;
 use crate::smtp::{say, Delivery, Serving};
@@ -125,6 +126,8 @@ impl Awaited {
 struct Waits {
     files: Option<Files>,
     kernel: Option<(Box<dyn Reports>, Awaited)>,
+    /// When the sockets that hold the port will have expired.
+    lapse: Option<Instant>,
 }
 
 impl Waits {
@@ -148,7 +151,14 @@ impl Waits {
                 None => std::future::pending().await,
             }
         };
+        let lapse = async {
+            match self.lapse {
+                Some(at) => sleep_until(at).await, // clock-safe: the kernel's own expiry, which it reports to nobody
+                None => std::future::pending().await,
+            }
+        };
         let (broke_files, why) = tokio::select! {
+            () = lapse => return Ok(()),
             woke = files => match woke {
                 Ok(()) => return Ok(()),
                 Err(e) => (true, format!("cannot watch the files: {e}")),
@@ -271,6 +281,8 @@ impl Listener {
         let addr = cfg.socket();
         let freed = self.ports.host.destroyed_sockets();
         let added = self.ports.host.added_addresses();
+        // After the subscription and before the bind: whatever takes the port later is reported.
+        let holders = self.ports.host.holders();
         match self.ports.host.bind(addr).await {
             Ok(tcp) => {
                 let serving = smtp::accept_on(
@@ -303,7 +315,21 @@ impl Listener {
                         .ok()
                         .map(|reports| (reports, awaited))
                 });
-                self.waits = Waits { files, kernel };
+                let lapse = match (e.kind(), holders) {
+                    (ErrorKind::AddrInUse, Ok(holders)) => {
+                        wake::lapses(&holders, addr).map(|left| Instant::now() + left)
+                    }
+                    (ErrorKind::AddrInUse, Err(e)) => {
+                        unwatched.push(format!("cannot list the sockets on the address: {e}"));
+                        None
+                    }
+                    _ => None,
+                };
+                self.waits = Waits {
+                    files,
+                    kernel,
+                    lapse,
+                };
                 let why = with_unwatched(format!("bind {addr}: {e}"), &unwatched);
                 let again = last.as_ref() != Some(&why);
                 self.state = State::Deaf { last: why.clone() };
