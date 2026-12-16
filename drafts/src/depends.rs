@@ -695,22 +695,22 @@ pub fn reads_needed<'a>(bodies: impl IntoIterator<Item = &'a str>) -> bool {
     })
 }
 
-/// What the line of each unfiled draft and replacement of `request` comes to now.
+/// What the line of each draft and replacement of `request` not declined comes to now.
 pub fn evaluate(request: &str, store: &dyn Store) -> Result<Report, String> {
     let row = store
         .row(request)?
         .ok_or_else(|| format!("no such bead {request}"))?;
     let session = Session::read(&row.notes, &row.metadata).map_err(|e| e.why(request))?;
-    let unfiled: Vec<Entry> = entries(&session, &row.metadata)
+    let standing: Vec<Entry> = entries(&session, &row.metadata)
         .into_iter()
-        .filter(|e| e.stands == Stands::Unfiled)
+        .filter(|e| e.stands != Stands::Nothing)
         .collect();
     let mut report = Report::default();
-    if !reads_needed(unfiled.iter().map(|e| e.body.as_str())) {
+    if !reads_needed(standing.iter().map(|e| e.body.as_str())) {
         return Ok(report);
     }
     let mut world = World::open(store, request)?;
-    for e in unfiled {
+    for e in standing {
         if let Some(deps) = world.deps(request, &e.title, &e.body)? {
             report.drafts.insert(e.title, deps);
         }

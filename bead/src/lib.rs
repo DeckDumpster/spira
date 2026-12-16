@@ -155,21 +155,11 @@ pub fn with_contract_fix(labels: String, contract_fix: bool) -> String {
     }
 }
 
-fn is_depends_token(t: &str) -> bool {
-    let lower = t.to_ascii_lowercase();
-    let draft = lower
-        .strip_prefix("draft ")
-        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-    lower == "none" || draft || is_bead_token(t)
-}
-
-/// The first token of a body's `Depends:` line that is not a bead id, `draft N` or `none`.
+/// The first token of a body's `Depends:` line that no form of it admits.
 pub fn depends_prose(body: &str) -> Option<String> {
-    depends_raw(body)?
-        .split(',')
-        .map(str::trim)
-        .find(|t| !t.is_empty() && !is_depends_token(t))
-        .map(str::to_string)
+    drafts::depends::split_line(depends_raw(body)?)
+        .into_iter()
+        .find(|t| !drafts::depends::admits(t))
 }
 
 /// One line per draft title whose last `### Draft:` note has a `Depends:` line carrying a token
@@ -236,6 +226,9 @@ pub fn replace_depends_refusal(item: &str, body: &str, blocks: &[String]) -> Opt
     if depends_prose(body).is_some() {
         return depends_refusal(body, blocks);
     }
+    if let Some(t) = depends_references(body).first() {
+        return Some(format!("the replacement's `Depends:` line names `{t}`; a replacement files no item, so it carries no reference: name the ids {item} already waits on, or `none`"));
+    }
     let Some(named) = depends_line(body) else {
         return depends_refusal(body, &[]);
     };
@@ -253,11 +246,85 @@ pub fn replace_depends_refusal(item: &str, body: &str, blocks: &[String]) -> Opt
     })
 }
 
+fn prose_refusal(token: &str) -> String {
+    format!(
+        "the body's `Depends:` line carries `{token}`. {} Move the prose into Context",
+        drafts::depends::FORM_RULE
+    )
+}
+
+/// The tokens of a body's `Depends:` line that are references whatever the store holds.
+pub fn depends_references(body: &str) -> Vec<String> {
+    let work = |t: &String| {
+        matches!(
+            drafts::depends::token(t),
+            Some(drafts::depends::Token::Work(_))
+        )
+    };
+    depends_line(body)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(work)
+        .collect()
+}
+
+/// [`depends_refusal`] for a line that names a reference: `--depends-on` is exactly what `deps`
+/// says the line resolves to, and one id more for each `draft N`.
+pub fn depends_refusal_over(
+    body: &str,
+    depends_on: &[String],
+    deps: &drafts::depends::Deps,
+) -> Option<String> {
+    if let Some(t) = depends_prose(body) {
+        return Some(prose_refusal(&t));
+    }
+    if let Some(why) = deps.unresolved() {
+        return Some(format!("the body's `Depends:` line names {why}. Spira files a matched draft itself once every reference resolves"));
+    }
+    let named = depends_line(body).unwrap_or_default();
+    let draft_count = named
+        .iter()
+        .filter(|t| {
+            matches!(
+                drafts::depends::token(t),
+                Some(drafts::depends::Token::Draft(_))
+            )
+        })
+        .count();
+    let expected: std::collections::BTreeSet<&String> = named
+        .iter()
+        .filter_map(|t| deps.resolved.get(t))
+        .flatten()
+        .collect();
+    let missing: Vec<&str> = expected
+        .iter()
+        .filter(|i| !depends_on.contains(i))
+        .map(|i| i.as_str())
+        .collect();
+    let extra: Vec<&str> = depends_on
+        .iter()
+        .filter(|d| !expected.contains(d))
+        .map(String::as_str)
+        .collect();
+    if missing.is_empty() && extra.len() == draft_count {
+        return None;
+    }
+    let expected: Vec<&str> = expected.iter().map(|i| i.as_str()).collect();
+    Some(format!(
+        "the body's `Depends:` line resolves to [{}]{}, but --depends-on is [{}]: missing [{}], not named by the line [{}]. Pass --depends-on <id> for each",
+        expected.join(", "),
+        if draft_count > 0 { format!(" plus the id of each of its {draft_count} `draft N`") } else { String::new() },
+        depends_on.join(", "),
+        missing.join(", "),
+        extra.join(", ")
+    ))
+}
+
 /// Why a Skuld-drafted body's dependencies and the `--depends-on` set disagree, or `None`.
 /// Prose alone files no edge, so "depends on" needs the line; the line needs the flag.
 pub fn depends_refusal(body: &str, depends_on: &[String]) -> Option<String> {
     if let Some(t) = depends_prose(body) {
-        return Some(format!("the body's `Depends:` line carries `{t}`; a Depends line carries only bead ids, `draft N` or `none`; move the prose into Context"));
+        return Some(prose_refusal(&t));
     }
     let Some(named) = depends_line(body) else {
         return body.to_ascii_lowercase().contains("depends on").then(|| {

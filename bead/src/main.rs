@@ -1051,6 +1051,40 @@ fn skuld_gate(
     })
 }
 
+/// What the `Depends:` line of `request`'s draft `title` resolves to, `None` when it names no
+/// reference: items alone are checked as written.
+fn line_deps(request: &str, title: &str, body: &str) -> Result<Option<drafts::depends::Deps>, i32> {
+    let mut needed = !bead::depends_references(body).is_empty();
+    if !needed {
+        let label = cfg_label("SPIRA_SKULD_LABEL");
+        for t in drafts::depends_line(body).unwrap_or_default() {
+            if let Some(drafts::depends::Token::Id(named)) = drafts::depends::token(&t) {
+                needed |= row_or_retry(&named)?.is_some_and(|r| r.labels.contains(&label));
+            }
+        }
+    }
+    if !needed {
+        return Ok(None);
+    }
+    let cannot = |why: String| {
+        cannot_tell(&format!(
+            "cannot tell what the Depends: line of \"{title}\" names, so the filing waits: {why}; retry"
+        ))
+    };
+    let reply = lc()
+        .and_then(|c| {
+            c.call(&["skuld-depends", request])
+                .map_err(|e| e.to_string())
+        })
+        .map_err(cannot)?;
+    if reply.code != 0 {
+        return Err(cannot(reply.err.trim().to_string()));
+    }
+    let report: drafts::depends::Report =
+        serde_json::from_str(reply.out.trim()).map_err(|e| cannot(e.to_string()))?;
+    Ok(report.drafts.get(title.trim()).cloned())
+}
+
 /// Whether `source-check` is in the roster the config declares; a declared empty roster holds every shipped rune.
 fn source_check_rostered() -> Result<bool, String> {
     let home = spira_config::resolve::locate_home_for_process()?;
@@ -1771,7 +1805,12 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
             }
         }
         github_ref = issue.clone().or(resolved);
-        if let Some(why) = bead::depends_refusal(&body, &depends_on) {
+        let refused = match line_deps(&id, &title, &body) {
+            Ok(Some(deps)) => bead::depends_refusal_over(&body, &depends_on, &deps),
+            Ok(None) => bead::depends_refusal(&body, &depends_on),
+            Err(rc) => return rc,
+        };
+        if let Some(why) = refused {
             complain(&format!("bead: refusing: {why}"));
             return 2;
         }
