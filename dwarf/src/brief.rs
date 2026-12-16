@@ -409,8 +409,8 @@ pub fn static_system(template: &str, id: &str, worktree: &str, repo_dir: &str) -
         .replace("{{REPO_DIR}}", repo_dir)
 }
 
-/// The rule `issue-match` judges by, and the images it will compare, for an item that names
-/// images of its issue; empty for any other. `row` is the item and `show` the content door's
+/// The rule `issue-match` judges by, and the images it will compare with the source pages the
+/// issue links, for an item that names images of its issue; empty for any other. `row` is the item and `show` the content door's
 /// answer for another one.
 pub fn match_brief(
     row: &serde_json::Value,
@@ -433,10 +433,17 @@ pub fn match_brief(
     });
     let listed = match images {
         Ok((images, _)) if images.is_empty() => return String::new(),
-        Ok((images, _)) => images
-            .iter()
-            .map(|i| format!("- {}\n", i.url))
-            .collect::<String>(),
+        Ok((images, issue)) => {
+            let mut listed: String = images.iter().map(|i| format!("- {}\n", i.url)).collect();
+            let sources = issue::source::links(&issue);
+            if !sources.is_empty() {
+                listed.push_str("\nLinked source pages of the issue:\n");
+                for link in sources {
+                    listed.push_str(&format!("- {}\n", link.url()));
+                }
+            }
+            listed
+        }
         Err(why) => format!("Which of its issue's images this item names cannot be read: {why}\n"),
     };
     format!("## The issue's images\n\n{}\n\n{listed}", issue::MATCH_RULE)
@@ -1501,6 +1508,25 @@ mod tests {
         assert_eq!(match_brief(&item("no image"), |_| Ok(request.clone())), "");
         let unread = match_brief(&item("x"), |_| Err("store down".into()));
         assert!(unread.contains(issue::MATCH_RULE) && unread.contains("store down"));
+        assert!(!told.contains("Linked source pages"), "{told}");
+    }
+
+    #[test_id(t3exszt)]
+    #[test]
+    fn a_builder_reads_the_source_pages_its_images_issue_links_beside_them() {
+        let page = "https://github.com/o/r/blob/design/system/docs/c.html";
+        let request = serde_json::json!({
+            "id": "sp-r",
+            "external_ref": "github:o/r#8",
+            "description": format!("![grid](https://example.com/grid.png)\n\n[source]({page})"),
+        });
+        let item = serde_json::json!({
+            "id": "sp-a",
+            "description": "Match https://example.com/grid.png",
+            "metadata": {bead::DRAFTED_BY_KEY: "sp-r"},
+        });
+        let told = match_brief(&item, |_| Ok(request.clone()));
+        assert!(told.contains(&format!("- {page}\n")), "{told}");
     }
 
     #[test_id(tor8906)]

@@ -61,6 +61,8 @@ pub mod guest {
     pub const SRC: &str = "/src";
     /// The screenshot mount.
     pub const SHOTS: &str = "/shots";
+    /// The mount of a linked source page's tree, for a render of it.
+    pub const SOURCE_PAGE: &str = "/spira-source";
     /// The screenshot-script mount.
     pub const SPIRA_SHOTS: &str = "/spira-shots";
     /// Where a release's `bin/` is mounted to run it under another glibc.

@@ -311,12 +311,13 @@ pub static ENTRIES: &[Entry] = &[
     Entry {
         verb: "issue-match",
         group: Group::Ask,
-        does: "`show` fetches the images the item is to match, with what the issue says of each, and prints the rule and the render command; otherwise records the pass's one verdict for the tip it was filed for. `none` lets that tip land, `differences <n>` returns the item to REWORK with the list, `cannot-check` keeps it unlanded and tells the Concierge.",
+        does: "`show` fetches the images the item is to match, with what the issue says of each, and prints the rule, the render command and each linked source page with its own; otherwise records the pass's one verdict for the tip it was filed for. `none` lets that tip land, `differences <n>` returns the item to REWORK with the list, `cannot-check` keeps it unlanded and tells the Concierge.",
         when: "Issue-match persona only, for the item its pass names.",
         args: &[
             "show",
             "none   (stdin: `<image> | <render path>`, one line for every image; an image is its URL or `image <k>`)",
             "differences <n>   (stdin: `<image> | <render path> | <what differs>`, one line each)",
+            "where the issue links source, each image also has, never counted in <n>: `<image> | <render path> | source-render <path>`, `| no-source: <why>` or `| host-drawn <source render path>: <what differs>`",
             "an Apple system face, under `none` or `differences`: `<image> | <render path> | apple-face <face>: <what differs>`, never counted in <n>",
             "cannot-check   (stdin: which image or state, and why)",
         ],
@@ -324,6 +325,7 @@ pub static ENTRIES: &[Entry] = &[
             "a render is a `steward render` of this item at this tip",
             "a `none` renders every image; `differences <n>` has exactly n unmarked rows",
             "a marked row names an Apple system face the match rule lists; a verdict with no unmarked row lets the tip land",
+            "where the issue links source, a verdict follows `show`; a `source-render` or `host-drawn` row cites a source render of a listed page taken against that image at the viewport of the tip render on that row, and every image has one or says `no-source`",
             "the item still waits at the tip the pass names",
         ],
         refusals: &[],

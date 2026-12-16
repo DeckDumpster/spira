@@ -52,6 +52,9 @@ fn png(width: u32, height: u32) -> Vec<u8> {
     out
 }
 
+/// A capture's image, viewports, scale and size, and what its source mount held.
+type Run = (String, String, String, String, Vec<String>);
+
 /// Writes a PNG for every page and width it is asked for, and keeps what it was asked.
 #[derive(Default)]
 struct Camera {
@@ -60,11 +63,16 @@ struct Camera {
     size: Mutex<Option<(u32, u32)>>,
     /// The `SHOTS_SCALE` and `SHOTS_SIZE` of each capture that names them.
     fitted: Mutex<Vec<(String, String)>>,
+    runs: Mutex<Vec<Run>>,
+    /// Set, a capture writes nothing and fails.
+    broken: Mutex<bool>,
 }
 
 impl ContainerRuntime for Camera {
     fn run_once(&self, req: &RunRequest) -> ExecOutcome {
-        let pairs: Vec<(&str, &str)> = var(req, "SHOTS_PAGES")
+        let source = req.env.iter().find(|(k, _)| k == "SHOTS_SOURCE_PAGE");
+        let pairs: Vec<(&str, &str)> = source
+            .map_or_else(|| var(req, "SHOTS_PAGES"), |(_, p)| p)
             .split(' ')
             .map(|p| p.split_once('=').unwrap())
             .collect();
@@ -76,6 +84,28 @@ impl ContainerRuntime for Camera {
                 .lock()
                 .unwrap()
                 .push((fitted.0.into(), fitted.1.into()));
+        }
+        let option = |key: &str| {
+            let found = req.env.iter().find(|(k, _)| k == key);
+            found.map_or_else(String::new, |(_, v)| v.clone())
+        };
+        let held = req
+            .mounts
+            .iter()
+            .find(|(_, guest)| guest == system_paths::guest::SOURCE_PAGE)
+            .map_or_else(Vec::new, |(tree, _)| files_under(tree, tree));
+        self.runs.lock().unwrap().push((
+            req.image.clone(),
+            widths.to_string(),
+            option("SHOTS_SCALE"),
+            option("SHOTS_SIZE"),
+            held,
+        ));
+        if *self.broken.lock().unwrap() {
+            return ExecOutcome {
+                rc: 1,
+                ..ExecOutcome::default()
+            };
         }
         for (slug, _) in &pairs {
             for w in widths.split(',') {
@@ -112,6 +142,22 @@ impl ContainerRuntime for Camera {
     fn copy_out(&self, _: &str, _: &str, _: &Path, _: Option<Instant>) -> Result<(), String> {
         unreachable!()
     }
+}
+
+fn files_under(root: &Path, dir: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.file_name().unwrap() == ".git" {
+            continue;
+        }
+        match path.is_dir() {
+            true => found.extend(files_under(root, &path)),
+            false => found.push(path.strip_prefix(root).unwrap().display().to_string()),
+        }
+    }
+    found.sort();
+    found
 }
 
 struct Product {
@@ -371,4 +417,271 @@ fn an_image_whose_size_cannot_be_read_is_refused_naming_it_and_captures_nothing(
         assert!(out.text.contains(&file), "{}", out.text);
     }
     assert!(p.asked().is_empty());
+}
+
+const SOURCE: &str = "https://github.com/o/r/blob/design/system/docs/system/page.html";
+
+/// A product whose forge remote also holds the branch `design/system`, with a source page.
+fn designed() -> Product {
+    let p = Product::new();
+    let repo = p.repo.path();
+    git(
+        repo,
+        &["remote", "add", "origin", "https://github.com/o/r.git"],
+    );
+    git(repo, &["checkout", "-q", "-b", "drawn"]);
+    std::fs::create_dir_all(repo.join("docs/system")).unwrap();
+    for file in ["page.html", "page.css", "page.js"] {
+        std::fs::write(repo.join("docs/system").join(file), file).unwrap();
+    }
+    git(repo, &["add", "-A"]);
+    git(repo, &["commit", "-q", "-m", "design"]);
+    git(
+        repo,
+        &["update-ref", "refs/remotes/origin/design/system", "HEAD"],
+    );
+    git(repo, &["checkout", "-q", "main"]);
+    git(repo, &["branch", "-q", "-D", "drawn"]);
+    p
+}
+
+fn render_args(p: &Product, args: &[&str]) -> Outcome {
+    let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+    steward::look::render(
+        p.repo.path(),
+        p.run.path(),
+        &format!("spira/sp-x@{}", p.sha),
+        &args,
+        &p.camera,
+        p.run.path(),
+    )
+}
+
+fn image_of(p: &Product, size: (u32, u32)) -> String {
+    let file = p.run.path().join("issue-match/sp-x/image-1.png");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, png(size.0, size.1)).unwrap();
+    *p.camera.size.lock().unwrap() = Some(size);
+    file.display().to_string()
+}
+
+fn left_over(p: &Product) -> Vec<PathBuf> {
+    std::fs::read_dir(p.run.path().join("shots-tree"))
+        .map_or_else(|_| Vec::new(), |d| d.map(|e| e.unwrap().path()).collect())
+}
+
+#[test_id(tm3761v)]
+#[test]
+fn a_source_page_is_rendered_as_the_tip_is_with_its_sibling_files_and_recorded() {
+    let p = designed();
+    let image = image_of(&p, (1152, 650));
+    let page = "/cubes/1"; // not a path: a URL path
+    let tip = render_args(&p, &[page, "--width", "1440", "--image", &image]);
+    assert_eq!(tip.code, 0, "{}", tip.text);
+    let out = render_args(
+        &p,
+        &["--source", SOURCE, "--width", "1440", "--image", &image],
+    );
+    assert_eq!(out.code, 0, "{}", out.text);
+
+    let runs = std::mem::take(&mut *p.camera.runs.lock().unwrap());
+    let shape = |r: &Run| (r.0.clone(), r.1.clone(), r.2.clone(), r.3.clone());
+    assert_eq!(shape(&runs[1]), shape(&runs[0]));
+    assert_eq!(
+        runs[1].4,
+        [
+            ".spira/product.md",
+            ".spira/testenv.toml",
+            "docs/system/page.css",
+            "docs/system/page.html",
+            "docs/system/page.js",
+        ]
+    );
+    assert!(left_over(&p).is_empty(), "{:?}", left_over(&p));
+
+    let file = PathBuf::from(&out.text);
+    let under = file.strip_prefix(p.run.path().join("shots")).unwrap();
+    assert!(
+        under.to_string_lossy().starts_with("source.sp-x."),
+        "{}",
+        out.text
+    );
+    let record = std::fs::read_to_string(format!("{}.source", out.text)).unwrap();
+    let commit = git(p.repo.path(), &["rev-parse", "origin/design/system"]);
+    assert!(
+        record.contains(SOURCE) && record.contains(&commit) && record.contains(&image),
+        "{record}"
+    );
+}
+
+#[test_id(tfykszz)]
+#[test]
+fn a_failed_source_capture_leaves_no_tree_behind() {
+    let p = designed();
+    let image = image_of(&p, (1152, 650));
+    *p.camera.broken.lock().unwrap() = true;
+    let out = render_args(
+        &p,
+        &["--source", SOURCE, "--width", "1440", "--image", &image],
+    );
+    assert_eq!(out.code, steward::look::CAPTURE_FAILED, "{}", out.text);
+    assert!(out.text.contains(SOURCE), "{}", out.text);
+    assert_eq!(p.camera.runs.lock().unwrap().len(), 1);
+    assert!(left_over(&p).is_empty(), "{:?}", left_over(&p));
+}
+
+#[test_id(tuz22t5)]
+#[test]
+fn an_attached_page_is_rendered_alone_and_only_from_a_download() {
+    let p = designed();
+    let image = image_of(&p, (1152, 650));
+    let url = "https://github.com/user-attachments/files/9/mock.html";
+    let held = p.run.path().join("issue-match/sp-x/source-1.html");
+    std::fs::write(&held, "<p>mock</p>").unwrap();
+    let held = held.display().to_string();
+    let args = [
+        "--source", url, "--file", &held, "--width", "1440", "--image", &image,
+    ];
+    let out = render_args(&p, &args);
+    assert_eq!(out.code, 0, "{}", out.text);
+    assert_eq!(p.camera.runs.lock().unwrap()[0].4, ["page.html"]);
+    assert!(left_over(&p).is_empty());
+
+    let own = p.run.path().join("scratch.html");
+    std::fs::write(&own, "<p>mine</p>").unwrap();
+    let own = own.display().to_string();
+    let args = [
+        "--source", url, "--file", &own, "--width", "1440", "--image", &image,
+    ];
+    assert_eq!(render_args(&p, &args).code, 3);
+    assert_eq!(p.camera.runs.lock().unwrap().len(), 1);
+}
+
+#[test_id(tjwmwwh)]
+#[test]
+fn a_source_page_the_checkout_does_not_hold_is_not_captured() {
+    let p = designed();
+    let image = image_of(&p, (1152, 650));
+    for url in [
+        "https://github.com/o/r/blob/design/system/docs/system/gone.html",
+        "https://github.com/o/r/blob/nobranch/docs/system/page.html",
+        "https://github.com/o/other/blob/design/system/docs/system/page.html",
+    ] {
+        let out = render_args(&p, &["--source", url, "--width", "1440", "--image", &image]);
+        assert_eq!(out.code, 2, "{url}: {}", out.text);
+        assert!(out.text.contains(url), "{}", out.text);
+    }
+    assert!(p.camera.runs.lock().unwrap().is_empty());
+}
+
+#[test_id(tubrax2)]
+#[test]
+fn one_page_against_two_images_of_one_size_keeps_a_render_and_record_of_each() {
+    let p = designed();
+    let first = image_of(&p, (1152, 650));
+    let second = p.run.path().join("issue-match/sp-x/image-2.png");
+    std::fs::copy(&first, &second).unwrap();
+    let second = second.display().to_string();
+    let kept: Vec<String> = [&first, &second]
+        .iter()
+        .map(|image| {
+            let args = ["--source", SOURCE, "--width", "1440", "--image", image];
+            render_args(&p, &args).text
+        })
+        .collect();
+    for (file, image) in kept.iter().zip([&first, &second]) {
+        let record = std::fs::read_to_string(format!("{file}.source")).unwrap();
+        assert!(record.contains(image.as_str()), "{record}");
+    }
+}
+
+/// A `playwright` whose page fetches what it is sent to and every `src` it names.
+const BROWSER: &str = r#"
+import { appendFile } from 'node:fs/promises';
+const log = async (url) => {
+  const got = await fetch(url);
+  await appendFile(process.env.SEEN, `${new URL(url).pathname} ${got.status} ${got.ok ? await got.text() : ''}\n`);
+  return { ok: () => got.ok, status: () => got.status };
+};
+export const chromium = {
+  launch: async () => ({
+    close: async () => {},
+    newPage: async () => ({
+      close: async () => {},
+      screenshot: async () => Buffer.from('png'),
+      goto: async (url) => {
+        const answer = await log(url);
+        if (answer.ok()) {
+          const page = await (await fetch(url)).text();
+          for (const [, asset] of page.matchAll(/src="([^"]*)"/g)) await log(new URL(asset, url).href);
+        }
+        return answer;
+      },
+    }),
+  }),
+};
+"#;
+
+/// The capture script's run over `tree` for `page`: whether it passed, what the browser fetched
+/// and what it listed as unserved.
+fn served(tree: &Path, page: &str) -> (bool, String, String) {
+    let work = TempDir::new("source-server");
+    let module = work.path().join("node_modules/playwright");
+    std::fs::create_dir_all(&module).unwrap();
+    let package = r#"{"type":"module","exports":"./index.js"}"#;
+    std::fs::write(module.join("package.json"), package).unwrap();
+    std::fs::write(module.join("index.js"), BROWSER).unwrap();
+    let script = work.path().join("shots-capture.mjs");
+    let shipped = testkit::manifest_dir().join("../spira/testenv/shots-capture.mjs");
+    std::fs::copy(shipped, &script).unwrap();
+    let seen = work.path().join("seen");
+    let passed = std::process::Command::new("node")
+        .arg(&script)
+        .env("SHOTS_SOURCE_DIR", tree)
+        .env("SHOTS_SOURCE_PAGE", format!("p={page}"))
+        .env("SHOTS_OUT", work.path())
+        .env("SHOTS_WIDTHS", "390x300")
+        .env("SHOTS_HEIGHT", "900")
+        .env("SEEN", &seen)
+        .status()
+        .unwrap()
+        .success();
+    let read = |file: &Path| std::fs::read_to_string(file).unwrap_or_default();
+    (passed, read(&seen), read(&work.path().join("unserved")))
+}
+
+#[test_id(trbbtib)]
+#[test]
+fn the_capture_script_serves_the_pages_own_tree_and_names_what_it_did_not_hold() {
+    let dir = TempDir::new("source-tree");
+    let tree = dir.path().join("tree");
+    let page = r#"<img src="beside.js"><img src="/static/app.css"><img src="gone.js"><img src="/..%2Fsecret">"#;
+    for (file, text) in [
+        ("docs/page.html", page),
+        ("docs/beside.js", "beside"),
+        ("app/static/app.css", "rooted"),
+        ("other/gone.js", "another file"),
+        ("../secret", "secret"),
+    ] {
+        let file = tree.join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+    let (passed, seen, unserved) = served(&tree, "/docs/page.html"); // not a path: URL paths
+    assert!(passed, "{seen}");
+    let answered = [
+        "/docs/beside.js 200 beside", // not a path: URL paths
+        "/static/app.css 200 rooted", // not a path: URL paths
+        "/docs/gone.js 404",          // not a path: URL paths
+    ];
+    for said in answered {
+        assert!(seen.contains(said), "{said}: {seen}");
+    }
+    assert!(!seen.contains("200 secret"), "{seen}");
+    let elsewhere = "/static/app.css (served from app/static/app.css)"; // not a path: URL paths
+    for said in ["/docs/gone.js", elsewhere] {
+        // not a path: URL paths
+        assert!(unserved.contains(said), "{said}: {unserved}");
+    }
+    assert!(!served(&tree, "/docs/absent.html").0); // not a path: URL paths
 }
