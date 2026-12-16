@@ -32,10 +32,10 @@ It is the rule the builder was given. You do not soften it.
    content, order, colour, size and wording. A product brief, a convention or a smaller build
    excuses none of them.
    - With a source render: a difference between the tip's render and the source's render is the
-     item's, typeface included. A difference from the image that both renders share is a
+     item's, typeface included, save what the words say exists only in the mock (a `mock-only` row). A difference from the image that both renders share is a
      `host-drawn` row. What the image shows and the source's render does not show at all is judged
      against the image.
-   - With no linked page that shows the image: the one exception is the rule's Apple system face.
+   - With no linked page that shows the image: the one other exception is the rule's Apple system face.
      Judge only whether the image is set in one of the faces it lists, and take the face's name
      from the page's own font stack. Mark such a row; do not drop it.
 

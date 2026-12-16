@@ -309,13 +309,15 @@ fn show(world: &mut dyn World, pass: &str, t: &Target) -> Result<String, (i32, S
         }
         out.push_str(&format!("What the issue says of it:\n{}\n", image.text));
     }
-    let kept = stand_ins_dir(&dir, pass);
-    match std::fs::remove_dir_all(&kept) {
+    // Cleared whole: an earlier print's files, and an earlier pass's, are quotable by nobody.
+    let every = dir.join(STAND_INS_DIR);
+    match std::fs::remove_dir_all(&every) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-            return Err(cannot(format!("{}: {e}", kept.display())))
+            return Err(cannot(format!("{}: {e}", every.display())))
         }
         _ => {}
     }
+    let kept = stand_ins_dir(&dir, pass);
     if !links.is_empty() {
         let (section, listed, stand_ins) = sources(world, &repo, &dir, &links, &render, &files);
         out.push_str(&section);
@@ -851,7 +853,7 @@ fn mock_only(listed: &Listed, cell: &str) -> Result<Found, (i32, String)> {
     if wanted.is_empty() {
         return Err(refused(format!("`{MOCK_MARK}` quotes no words")));
     }
-    if !listed.said.iter().any(|text| text.contains(&wanted)) {
+    if !listed.said.iter().any(|text| quoted_in(text, &wanted)) {
         return Err(refused(format!(
             "\"{quote}\" does not appear word for word in the issue's text or in a stand-in file `show` printed; a difference no text explains is counted, unmarked"
         )));
@@ -859,6 +861,19 @@ fn mock_only(listed: &Listed, cell: &str) -> Result<Found, (i32, String)> {
     Ok(Found::MockOnly {
         quote: quote.into(),
         what: format!("at {at}"),
+    })
+}
+
+/// Whether `text` holds `quote` as whole words: neither end of it falls inside a word.
+fn quoted_in(text: &str, quote: &str) -> bool {
+    let inside = |a: Option<char>, b: Option<char>| {
+        a.is_some_and(char::is_alphanumeric) && b.is_some_and(char::is_alphanumeric)
+    };
+    text.char_indices().any(|(at, _)| {
+        text[at..].strip_prefix(quote).is_some_and(|after| {
+            !inside(text[..at].chars().next_back(), quote.chars().next())
+                && !inside(quote.chars().next_back(), after.chars().next())
+        })
     })
 }
 

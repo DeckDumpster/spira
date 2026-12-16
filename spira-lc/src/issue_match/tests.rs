@@ -969,6 +969,14 @@ fn a_mock_only_row_is_refused_unless_it_quotes_printed_words_and_says_what_diffe
             "mock-only \"the crop is never built\": at 390x325: x",
             "word for word",
         ),
+        (
+            "mock-only \"ock shows a stand-in\": at 390x325: x",
+            "word for word",
+        ),
+        (
+            "mock-only \"The mock shows a stand-i\": at 390x325: x",
+            "word for word",
+        ),
         ("mock-only \"\": at 390x325: x", "quotes no words"),
         ("mock-only \"  \": at 390x325: x", "quotes no words"),
         (
@@ -1005,4 +1013,66 @@ fn a_mock_only_row_stands_in_for_neither_a_render_row_nor_a_source_row() {
         .unwrap_err();
     assert!(why.contains("no-source"), "{why}");
     assert!(f.held());
+}
+
+/// The forge after the stand-in files have left the folder.
+fn forge_without_stand_ins(args: &[&str]) -> Result<String, String> {
+    match args {
+        ["ls-tree", ..] => Ok(String::new()),
+        _ => forge(args),
+    }
+}
+
+/// A forge that holds the linked page and will not list its folder.
+fn forge_that_will_not_list(args: &[&str]) -> Result<String, String> {
+    match args {
+        ["ls-tree", ..] => Err("the tree is unreadable".into()),
+        _ => forge(args),
+    }
+}
+
+#[test_id(tb94343)]
+#[test]
+fn a_quote_matches_however_the_issues_lines_wrap() {
+    let mut f = Fake::linking("The count here\nis invented by the mock.");
+    let a = f.render(TIP, BUILT);
+    f.say(
+        &["none"],
+        &format!(
+            "image 1 | {a}\nimage 1 | {a} | mock-only \"count here is invented\": at 390x325: x"
+        ),
+    )
+    .unwrap();
+    assert!(!f.held());
+}
+
+#[test_id(tmypdv4)]
+#[test]
+fn only_what_the_last_show_printed_can_be_quoted() {
+    let mut f = Fake::shown();
+    f.forge = forge_without_stand_ins;
+    f.say(&["show"], "").unwrap();
+    let (a, s) = (f.render(TIP, BUILT), f.source_render(PAGE, 1));
+    let rows = format!(
+        "image 1 | {a} | source-render {s}\n\
+         image 1 | {a} | mock-only \"the mock invents a count\": at 390x325: x"
+    );
+    let (code, why) = f.say(&["none"], &rows).unwrap_err();
+    assert!(code == REFUSED && why.contains("word for word"), "{why}");
+}
+
+#[test_id(tnb5gej)]
+#[test]
+fn a_folder_that_cannot_be_listed_is_named_and_its_linked_page_still_listed() {
+    let mut f = Fake::linking(PAGE);
+    f.forge = forge_that_will_not_list;
+    let out = f.say(&["show"], "").unwrap();
+    assert!(
+        out.contains(&format!("### {PAGE}\nAgainst image 1: ")),
+        "{out}"
+    );
+    assert!(
+        out.contains("could not be listed: the tree is unreadable"),
+        "{out}"
+    );
 }
