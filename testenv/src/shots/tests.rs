@@ -288,6 +288,8 @@ fn a_call_naming_no_theme_hands_the_container_none() {
         "{msg}"
     );
     let asked = rt.once_calls.lock().unwrap();
+    let height = ("SHOTS_HEIGHT".to_string(), "900".to_string());
+    assert!(asked[0].env.contains(&height), "{:?}", asked[0].env);
     assert!(
         asked[0]
             .env

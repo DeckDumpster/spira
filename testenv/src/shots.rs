@@ -196,12 +196,12 @@ pub(crate) fn changed_paths(repo: &Path, tip: &str, bases: &[&str]) -> Option<St
     git(repo, &["diff", "--name-only", &format!("{base}...{tip}")])
 }
 
+/// [`parse_viewports`] for a caller that takes widths alone: an entry naming a height is refused.
 pub fn parse_widths(v: &str) -> Option<Vec<u32>> {
-    let w: Option<Vec<u32>> = v
-        .split(',')
-        .map(|x| x.parse::<u32>().ok().filter(|n| *n > 0))
-        .collect();
-    w.filter(|w| !w.is_empty())
+    parse_viewports(v)?
+        .into_iter()
+        .map(|v| v.named_height.is_none().then_some(v.width))
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -651,6 +651,7 @@ fn run_container(
             ("SHOTS_OUT".into(), SHOTS_MOUNT.into()),
             ("SHOTS_PAGES".into(), pairs.join(" ")),
             ("SHOTS_WIDTHS".into(), viewports.join(",")),
+            ("SHOTS_HEIGHT".into(), DEFAULT_HEIGHT.to_string()),
             (
                 "SHOTS_CAPTURE".into(),
                 format!("{SCRIPTS_MOUNT}/shots-capture.mjs"),

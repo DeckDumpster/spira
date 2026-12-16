@@ -1,5 +1,5 @@
 // Viewport captures of the pages named in SHOTS_PAGES ("slug=/path" words) at each of
-// SHOTS_WIDTHS (W, 900 high, or WxH), written to SHOTS_OUT as <slug>-<entry>.png at SHOTS_SCALE
+// SHOTS_WIDTHS (W, SHOTS_HEIGHT high, or WxH), written to SHOTS_OUT as <slug>-<entry>.png at SHOTS_SCALE
 // device pixels per CSS pixel. With SHOTS_THEMES, once per theme as <slug>-<entry>-<theme>.png,
 // the theme stored under localStorage[SHOTS_THEME_KEY] before the page loads. A page that fails
 // to capture exits non-zero naming it.
@@ -9,13 +9,14 @@ import { chromium } from 'playwright';
 const base = process.env.SHOTS_BASE_URL;
 const out = process.env.SHOTS_OUT;
 const viewports = (process.env.SHOTS_WIDTHS || '').split(',').filter(Boolean);
+const defaultHeight = Number(process.env.SHOTS_HEIGHT);
 const scale = Number(process.env.SHOTS_SCALE || 1);
 const size = process.env.SHOTS_SIZE?.split('x').map(Number);
 const themeKey = process.env.SHOTS_THEME_KEY;
 const themes = (process.env.SHOTS_THEMES || '').split(',').filter(Boolean);
 const pages = (process.env.SHOTS_PAGES || '').split(/\s+/).filter(Boolean).map((p) => p.split(/=(.*)/s));
-if (!base || !out || !viewports.length || !pages.length) {
-  console.error('shots-capture: SHOTS_BASE_URL, SHOTS_OUT, SHOTS_WIDTHS and SHOTS_PAGES are required');
+if (!base || !out || !viewports.length || !defaultHeight || !pages.length) {
+  console.error('shots-capture: SHOTS_BASE_URL, SHOTS_OUT, SHOTS_WIDTHS, SHOTS_HEIGHT and SHOTS_PAGES are required');
   process.exit(2);
 }
 
@@ -52,7 +53,7 @@ for (const [slug, path] of pages) {
     for (const theme of themes.length ? themes : [null]) {
       const name = theme ? `${slug}-${viewport}-${theme}` : `${slug}-${viewport}`;
       try {
-        const [width, height = 900] = viewport.split('x').map(Number);
+        const [width, height = defaultHeight] = viewport.split('x').map(Number);
         const url = new URL(path, base);
         // Seeded storage, not an init script: that would overwrite the page's own later writes.
         const storageState = theme
