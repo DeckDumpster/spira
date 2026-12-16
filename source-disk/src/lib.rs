@@ -49,7 +49,6 @@ fn answer(clock: &dyn Clock, env: &Env, request: &Request) -> Result<String, Str
         "alarms.held" => sentinel::alarms_held(env),
         "stack-conflicts.read" => sentinel::stack_conflicts(env),
         "push-branches.read" => sentinel::push_branches(env),
-        "slow-query.read" => sentinel::slow_query_read(env, &request.input),
         other => host::answer(env, other, &request.input)
             .unwrap_or_else(|| Err(format!("{NAME} publishes no fact {other:?}"))),
     }
@@ -195,7 +194,6 @@ mod tests {
             host::landing::FACT,
             "queue.read",
             "repo.branches",
-            "slow-query.read",
             "stack-conflicts.read",
             "push-branches.read",
             decider::WIKI_DIRTY,
@@ -222,7 +220,6 @@ mod tests {
         serde_json::from_str::<deciders::sentinel_wire::BranchesSeen>(wire("repo.branches"))
             .unwrap();
         serde_json::from_str::<deciders::sentinel_wire::HeldSeen>(wire("alarms.held")).unwrap();
-        serde_json::from_str::<deciders::sentinel_wire::SlowSeen>(wire("slow-query.read")).unwrap();
         serde_json::from_str::<deciders::queue_starved::Seen>(wire("stack-conflicts.read"))
             .unwrap();
         serde_json::from_str::<deciders::pilgrimage_close::Seen>(wire("push-branches.read"))

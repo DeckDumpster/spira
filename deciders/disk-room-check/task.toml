@@ -1,4 +1,0 @@
-name = "disk-room-check"
-mode = "act"
-effects = ["source-disk.disk.read", "sentinel-pass.condition"]
-keys = ["SPIRA_DISK_FLOOR_PCT", "SPIRA_CONDITIONS_MAX_FILE"]

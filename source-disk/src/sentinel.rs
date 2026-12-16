@@ -1,16 +1,13 @@
 //! What the sentinel's store and log checks read outside the store: the queue's branches, the lock
-//! files and the throttle stamp, the repository holding each certified branch, the slow-query log
-//! and the metrics store, and the alarms the intake holds. Each fact is the answer to
+//! files and the throttle stamp, the repository holding each certified branch, and the alarms the
+//! intake holds. Each fact is the answer to
 //! one message; the reading is data and the deciding is the check's.
 
-use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use deciders::sentinel_wire::{
     Branch, BranchesAsk, BranchesSeen, Certified, Found, HeldSeen, Holder, QueueAsk, QueueSeen,
-    SlowAsk, SlowSeen, Spent, Tail,
 };
-use spira_store::lc_call::{BUDGET_SPENT_SERIES, UNALARMED_MARKS};
 
 /// What the program reads configuration, the environment, the repository map and git through.
 pub struct Env<'a> {
@@ -249,78 +246,6 @@ pub fn push_branches(env: &Env) -> Result<String, String> {
     said(
         "push-branches.read",
         &deciders::pilgrimage_close::Seen { branches },
-    )
-}
-
-/// The whole lines of `file` from `offset` (the start when it is past the end), and where they end.
-fn tail(file: &Path, offset: Option<u64>, legacy: &Path) -> Option<Tail> {
-    let mut f = std::fs::File::open(file).ok()?;
-    let len = f.metadata().ok()?.len();
-    let mut from = offset
-        .or_else(|| std::fs::read_to_string(legacy).ok()?.trim().parse().ok())
-        .unwrap_or(0);
-    if from > len {
-        from = 0;
-    }
-    f.seek(SeekFrom::Start(from)).ok()?;
-    let mut bytes = vec![];
-    f.read_to_end(&mut bytes).ok()?;
-    let whole = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
-    let text = String::from_utf8_lossy(&bytes[..whole])
-        .lines()
-        .filter(|l| !l.split('\t').any(|f| UNALARMED_MARKS.contains(&f)))
-        .map(|l| format!("{l}\n"))
-        .collect();
-    Some(Tail {
-        from,
-        end: from + whole as u64,
-        text,
-    })
-}
-
-/// The retry budgets callers gave up on between `after_ms` (exclusive) and `upto_ms`, from the
-/// metrics store; no endpoint is no metrics stack.
-fn spent(ask: &SlowAsk) -> Result<Vec<Spent>, String> {
-    if ask.endpoint.trim().is_empty() {
-        return Ok(vec![]);
-    }
-    let series = spira_otel::query::Store::new(Some(&ask.endpoint))
-        .and_then(|s| s.export(BUDGET_SPENT_SERIES, (ask.after_ms / 1000).max(0) as u64))
-        .map_err(|e| e.to_string())?;
-    let mut out = vec![];
-    for s in series {
-        let label = |k: &str| s.labels.get(k).cloned().unwrap_or_else(|| "-".into());
-        for (_, millis) in s
-            .samples
-            .iter()
-            .filter(|(at, _)| *at > ask.after_ms && *at <= ask.upto_ms)
-        {
-            out.push(Spent {
-                verb: label("verb"),
-                caller: label("caller"),
-                attempts: label("attempts"),
-                millis: *millis as u64,
-                last: label("last"),
-            });
-        }
-    }
-    Ok(out)
-}
-
-/// `slow-query.read`: the slow-query log past the offset, the spent retry budgets and the held alarms.
-pub fn slow_query_read(env: &Env, text: &str) -> Result<String, String> {
-    let ask: SlowAsk = input("slow-query.read", text)?;
-    let run = run_dir(env)?;
-    let log = (env.getenv)("SPIRA_SLOW_QUERY_LOG")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| run.join("slow-queries.log"));
-    said(
-        "slow-query.read",
-        &SlowSeen {
-            log: tail(&log, ask.offset, &run.join("slow-queries.offset")),
-            spent: spent(&ask),
-            noted: noted(&run),
-        },
     )
 }
 
@@ -582,44 +507,6 @@ mod tests {
         );
         assert_eq!(seen.markers.keys().collect::<Vec<_>>(), ["sp-p"]);
         assert_eq!(seen.markers["sp-p"].0, "tip1");
-    }
-
-    #[test_id(t1ocvcr)]
-    #[test]
-    fn the_slow_log_is_read_in_whole_lines_from_the_offset_without_the_lines_the_store_marks_as_its_own(
-    ) {
-        let dir = testkit::TempDir::new("source-slow");
-        let log = dir.path().join("slow-queries.log");
-        std::fs::write(
-            &log,
-            "1\tshow\tc\t900\tSELECT\n2\tshow\tc\t900\tSELECT\trestart=1\n3\tshow\tc\t900\tSELECT\tcontent_store_unreachable=1\n4\tshow\tc\t1\tparti",
-        )
-        .unwrap();
-        let legacy = dir.path().join("slow-queries.offset");
-        let first = tail(&log, None, &legacy).unwrap();
-        assert_eq!(
-            (first.from, first.text.as_str()),
-            (0, "1\tshow\tc\t900\tSELECT\n")
-        );
-        assert_eq!(first.end as usize, "1\tshow\tc\t900\tSELECT\n2\tshow\tc\t900\tSELECT\trestart=1\n3\tshow\tc\t900\tSELECT\tcontent_store_unreachable=1\n".len());
-        let again = tail(&log, Some(first.end), &legacy).unwrap();
-        assert_eq!((again.text.as_str(), again.end), ("", first.end));
-        let past = tail(&log, Some(9_999), &legacy).unwrap();
-        assert_eq!(past.from, 0);
-        std::fs::write(&legacy, "23").unwrap();
-        assert_eq!(tail(&log, None, &legacy).unwrap().from, 23);
-        assert_eq!(tail(&dir.path().join("none.log"), None, &legacy), None);
-    }
-
-    #[test_id(tqoqbfy)]
-    #[test]
-    fn a_slow_query_read_with_no_metrics_endpoint_has_no_spent_budgets_and_no_log_is_none() {
-        let dir = testkit::TempDir::new("source-slow-read");
-        let f = fixture(dir.path());
-        let ask = serde_json::to_string(&SlowAsk::default()).unwrap();
-        let seen: SlowSeen =
-            serde_json::from_str(&with(&f, |e| slow_query_read(e, &ask)).unwrap()).unwrap();
-        assert_eq!((seen.log, seen.spent), (None, Ok(vec![])));
     }
 
     #[test_id(tk3f57l)]

@@ -1,5 +1,4 @@
-//! A call whose retry budget ran out leaves its process as one OTLP point, which watchtower's
-//! `--slow-query-check` reads back and raises as the slow-store alarm.
+//! A call whose retry budget ran out leaves its process as one OTLP point.
 
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};

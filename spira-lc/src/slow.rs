@@ -1,6 +1,5 @@
 //! Wall time of every Dolt query and of every served request. One over the threshold appends a
-//! line to the slow-query log; watchtower's `--slow-query-check` turns the log into one
-//! incident per shape. Line: `<epoch>\t<verb>\t<caller>\t<millis>\t<shape>`; a whole request is
+//! line to the slow-query log. Line: `<epoch>\t<verb>\t<caller>\t<millis>\t<shape>`; a whole request is
 //! the shape `REQUEST`, or `REQUEST-CUT` if abandoned at its deadline. Either goes on with
 //! `waited_ms=`, how much of its time passed before its work began, unless it was a re-send answered by an earlier send's work. A `work` request's lines
 //! carry its lane verb, `work:<verb>`, though it is counted under `work`. Its `content` or
@@ -9,7 +8,7 @@
 //! `held_by=`, the job holding it (`-` for none), and a hold of the writer past the threshold is
 //! its own line, shape `WRITER-HOLD`, naming the holder. The caller is the peer's `/proc/<pid>/comm`, never its cmdline.
 //! A line for work begun while the service was starting or draining ends `restart=1`, and one for work
-//! run while the content store could not be reached carries `content_store_unreachable=1`; neither raises an alarm.
+//! run while the content store could not be reached carries `content_store_unreachable=1`.
 //! `stats_json` is the per-verb and per-caller counter of what this process has served.
 
 use std::cell::RefCell;

@@ -85,7 +85,7 @@ detector acts and what every other observer does. Four words mark an observer th
 | Condition | Acts | Other observers |
 |---|---|---|
 | A declared unit is down or disabled | `reconciler` `units`: enable or restart; a gap its step does not close becomes an incident. `watchtower` sweep: alarm `incident:failed-unit-<unit>` once per failure. `watchtower` conditions `failing-units`, `oom-restarts`: alarms | `watchd` unit health: unfed (the shipped manifest has no unit rows). `incident systemd`: a manual door |
-| Disk below its floor | `reconciler` `disk`: reap and prune. `watchtower` condition `disk-room`: alarm. `reclaim`: frees space on a timer whatever the level | `watchtower` sweep: reports |
+| Disk below its floor | `reconciler` `disk`: reap and prune. alert rules `spira-root-disk-filling`, `spira-build-pool-disk-filling`. `reclaim`: frees space on a timer whatever the level | `watchtower` sweep: reports |
 | Ready work with too few dwarves | `reconciler` `fleet`: asks the call pass to run. `strand` `starved`: operator mail after its grace. `watchtower` sweep: alarm `incident:idle-while-ready:<rune>` | `strand` `fleet-saturated`: reports |
 | Landing loop stalled or deadlocked | `watchtower` `throttle`: stamps the throttle and raises a stall alarm; its sweep raises alarms for batches stranded or open too long. | none |
 | Queue lock held too long | `reconciler` `queue-lock-age`: incident after grace. `watchtower` `lock-holders`: alarm naming each held lock from its locker's record | none |
@@ -95,7 +95,7 @@ detector acts and what every other observer does. Four words mark an observer th
 | Gates building cold | `heimdall` `gate-cold-streak/<repo>`: condition and alarm | none |
 | Sentinel not running | `heimdall` `sentinel-stale`: condition and alarm. `strand` `<task>-silent`: operator mail | none |
 | Work held by a dead dwarf | `reconciler` `lc-orphans`: requeue | `watchtower` `lapsed`: reports in the sweep. `strand`: reports the partition |
-| Slow store reads | `watchtower` `slow-query`: alarm from the server's slow log | none |
+| Slow store reads | alert rules `spira-lc-slow-statement`, `spira-lc-connect-slow`, `spira-lc-requests-over-limit` | none |
 | Release not current | `watchtower` `release-skew` and condition `release-currency`: alarms. `reconciler` `release`: incident when the production checkout is off the activated release | none |
 | A container, volume or user unit left by an ended session | `watchtower` `session-leftover`: alarm per object, naming its bead and session; removes nothing | none |
 | Czar outcome not holding | `watchtower` `czar-outcome`: alarm | none |
