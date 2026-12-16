@@ -776,28 +776,45 @@ impl Registry {
 // `gh pr create --base` all at once.
 // ========================================================================================
 
-/// `git -C <repo> remote` — every configured remote, one per line. A command failure reads
-/// as "no remotes," exactly as bash's own `$(git remote 2>/dev/null)` does (a failed
-/// substitution is just an empty string, and nothing downstream distinguishes the two).
-pub(crate) fn git_remotes(repo: &str) -> Vec<String> {
+/// `git -C <repo> remote` — every configured remote, one per line. A command git itself failed
+/// reads as "no remotes"; one that was killed or did not run is an `Err` saying how.
+pub(crate) fn git_remotes_told(repo: &str) -> Result<Vec<String>, String> {
     if let Some(names) = crate::git_refs::remotes(Path::new(repo)) {
-        return names;
+        return Ok(names);
     }
     // batch-job: git history or network operation, as long as the repository is large
-    match Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .arg("remote")
-        .counted()
-        .output()
-    {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+    remotes_answer(
+        Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .arg("remote")
+            .counted()
+            .output(),
+    )
+}
+
+fn remotes_answer(out: std::io::Result<std::process::Output>) -> Result<Vec<String>, String> {
+    use std::os::unix::process::ExitStatusExt;
+    let out = out.map_err(|e| format!("git remote: {e}"))?;
+    if out.status.success() {
+        return Ok(String::from_utf8_lossy(&out.stdout)
             .lines()
             .map(str::to_string)
             .filter(|l| !l.is_empty())
-            .collect(),
-        _ => Vec::new(),
+            .collect());
     }
+    let code = out.status.code().or(out.status.signal().map(|n| 128 + n));
+    if crate::bounded::answered(code) {
+        return Ok(Vec::new());
+    }
+    Err(format!(
+        "git remote: {}",
+        exit_words(code, &String::from_utf8_lossy(&out.stderr))
+    ))
+}
+
+pub(crate) fn git_remotes(repo: &str) -> Vec<String> {
+    git_remotes_told(repo).unwrap_or_default()
 }
 
 /// Runs `<program> -C <repo> <args>` under the call deadline.
@@ -985,7 +1002,10 @@ pub(crate) fn landref_lookup(
     // refused on any other count. Reaching this rung with any remote at all means rung 4 is
     // never consulted, win or lose — a checkout's HEAD is never trusted while a remote
     // exists.
-    let remotes = git_remotes(&repo);
+    let remotes = git_remotes_told(&repo).map_err(|why| LandrefError {
+        why,
+        unanswered: true,
+    })?;
     if !remotes.is_empty() {
         let remote = if remotes.iter().any(|r| r == "origin") {
             Some("origin".to_string())
@@ -1029,6 +1049,17 @@ pub fn ref_remote(ref_: &str, repo: Option<&str>) -> Option<String> {
         }
     }
     Some(prefix)
+}
+
+/// [`ref_remote`] against `repo`'s remotes, an `Err` when git could not be asked for them.
+pub(crate) fn ref_remote_told(ref_: &str, repo: &str) -> Result<Option<String>, String> {
+    let Some((prefix, _)) = ref_.split_once('/') else {
+        return Ok(None);
+    };
+    Ok(git_remotes_told(repo)?
+        .iter()
+        .any(|r| r == prefix)
+        .then(|| prefix.to_string()))
 }
 
 /// `ref_branch <ref>` -> everything after the first `/`, or `ref` unchanged when it has none.

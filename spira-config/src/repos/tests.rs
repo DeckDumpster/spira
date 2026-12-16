@@ -1034,6 +1034,26 @@ fn a_deadline_a_missing_ref_and_a_lock_read_differently() {
     assert_eq!(exit_words(None, ""), "ended with no exit status");
 }
 
+#[test_id(tuqr0fd)]
+#[test]
+fn a_remote_listing_git_did_not_answer_is_not_no_remotes() {
+    use std::os::unix::process::ExitStatusExt;
+    let listed = |raw: i32| {
+        remotes_answer(Ok(std::process::Output {
+            status: std::process::ExitStatus::from_raw(raw),
+            stdout: b"origin\n".to_vec(),
+            stderr: Vec::new(),
+        }))
+    };
+    assert_eq!(listed(0), Ok(vec!["origin".to_string()]));
+    assert_eq!(listed(128 << 8), Ok(Vec::new()));
+    assert_eq!(listed(9), Err("git remote: was killed by signal 9".into()));
+    assert_eq!(
+        listed(127 << 8),
+        Err("git remote: program not found (exit 127)".into())
+    );
+}
+
 #[test_id(t5rjpco)]
 #[test]
 fn landref_explained_equals_landref_on_a_resolvable_repo() {

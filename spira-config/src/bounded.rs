@@ -10,6 +10,14 @@ pub fn answered(code: Option<i32>) -> bool {
     matches!(code, Some(0..=123 | 128))
 }
 
+/// What a failed call said: its stderr, or how it ended when it wrote none.
+pub fn failure_words(code: Option<i32>, stderr: &[u8], secs: &str) -> String {
+    match String::from_utf8_lossy(stderr).trim() {
+        "" => how_it_ended(code, secs),
+        said => said.to_string(),
+    }
+}
+
 /// How a call run under `secs` ended, for a failure that wrote nothing.
 pub fn how_it_ended(code: Option<i32>, secs: &str) -> String {
     match code {

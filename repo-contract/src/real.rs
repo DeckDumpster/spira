@@ -2,7 +2,7 @@
 
 use crate::ports::{Piece, Ports};
 use crate::shell::{self, ShellEnv};
-use spira_config::bounded::{answered, how_it_ended, CALL_TIMEOUT_SECS};
+use spira_config::bounded::{answered, failure_words, CALL_TIMEOUT_SECS};
 use spira_config::repo_admin::cut_worktree;
 use spira_config::repos::{self, Registry};
 use std::path::{Path, PathBuf};
@@ -10,10 +10,7 @@ use std::path::{Path, PathBuf};
 type Git<'a> = dyn Fn(&[&str]) -> Result<std::process::Output, String> + 'a;
 
 fn failed(args: &[&str], out: &std::process::Output) -> String {
-    let said = match String::from_utf8_lossy(&out.stderr).trim() {
-        "" => how_it_ended(out.status.code(), CALL_TIMEOUT_SECS),
-        said => said.to_string(),
-    };
+    let said = failure_words(out.status.code(), &out.stderr, CALL_TIMEOUT_SECS);
     let args: Vec<&str> = args
         .iter()
         .copied()
@@ -48,6 +45,15 @@ fn listed(spec: &str, git: &Git) -> Result<Vec<String>, String> {
         .lines()
         .map(|l| l.rsplit('/').next().unwrap_or(l).to_string())
         .collect())
+}
+
+fn piece(p: spira_config::repo_admin::Piece) -> Piece {
+    Piece {
+        name: p.name.into(),
+        detail: p.detail,
+        ok: p.ok,
+        untold: p.untold,
+    }
 }
 
 pub struct Real {
@@ -156,12 +162,7 @@ impl Ports for Real {
     fn landing_pieces(&self, repo: &str) -> Vec<Piece> {
         spira_config::repo_admin::check(&self.reg, repo)
             .into_iter()
-            .map(|p| Piece {
-                name: p.name.into(),
-                detail: p.detail,
-                ok: p.ok,
-                untold: p.untold,
-            })
+            .map(piece)
             .collect()
     }
 
@@ -204,6 +205,18 @@ pub(crate) mod tests {
             stdout: Vec::new(),
             stderr: stderr.into(),
         }
+    }
+
+    #[test_id(t4l1ybu)]
+    #[test]
+    fn a_registration_piece_keeps_that_it_could_not_be_told() {
+        let got = piece(spira_config::repo_admin::Piece {
+            name: "gate",
+            detail: "why".into(),
+            ok: false,
+            untold: true,
+        });
+        assert!(got.untold && !got.ok);
     }
 
     #[test_id(torny1e)]

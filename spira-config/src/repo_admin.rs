@@ -159,11 +159,7 @@ fn git_result(
         return Ok(String::from_utf8_lossy(&out.stdout).trim().to_string());
     }
     let code = out.status.code();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let said = match stderr.trim() {
-        "" => crate::bounded::how_it_ended(code, secs),
-        said => said.to_string(),
-    };
+    let said = crate::bounded::failure_words(code, &out.stderr, secs);
     Err(GitError {
         why: format!("git {}: {said}", args.join(" ")),
         unanswered: !crate::bounded::answered(code),
@@ -1256,6 +1252,30 @@ fn check_cutting_in(
     name: &str,
     tree_root: &dyn Fn() -> Result<PathBuf, String>,
 ) -> Vec<Piece> {
+    let probe =
+        |root: &Path, repo: &Path, land: &str| probe_worktree_in(root, repo, land).map(|_| ());
+    let asks = Asks {
+        landref: &repos::run_git,
+        probe: &probe,
+        git: &git,
+    };
+    check_asking(reg, name, tree_root, &asks)
+}
+
+/// The git calls the pieces rest on.
+struct Asks<'a> {
+    landref: &'a repos::GitRun<'a>,
+    probe: &'a dyn Fn(&Path, &Path, &str) -> Result<(), GitError>,
+    git: &'a Git<'a>,
+}
+
+fn check_asking(
+    reg: &Registry,
+    name: &str,
+    tree_root: &dyn Fn() -> Result<PathBuf, String>,
+    asks: &Asks,
+) -> Vec<Piece> {
+    let git = asks.git;
     let mut out: Vec<Piece> = Vec::new();
     macro_rules! piece {
         ($n:expr, $r:expr) => {{
@@ -1293,14 +1313,14 @@ fn check_cutting_in(
             Err(format!("{root:?} is not a git checkout"))
         }
     );
-    let land = repos::landref_lookup(reg, name, &repos::run_git);
+    let land = repos::landref_lookup(reg, name, asks.landref);
     piece!("landref", landref_piece(land.clone()));
     let land = land.expect("checked");
     piece!(
         "worktree",
         tree_root().map_err(Fail::Missing).and_then(|r| {
-            probe_worktree_in(&r, &path, &land)
-                .map(|_| format!("cut from {land}"))
+            (asks.probe)(&r, &path, &land)
+                .map(|()| format!("cut from {land}"))
                 .map_err(Fail::from)
         })
     );
@@ -1317,36 +1337,34 @@ fn check_cutting_in(
             }
         );
     }
-    piece!("gate", gate_detail(&git, reg, name, &path, &land));
-    piece!("test-entry", test_entry_piece(&git, &path, &land));
-    piece!("units", units_piece(&git, &path, &land));
+    piece!("gate", gate_detail(git, reg, name, &path, &land));
+    piece!("test-entry", test_entry_piece(git, &path, &land));
+    piece!("units", units_piece(git, &path, &land));
     let mode = reg.land(name);
-    let remote = repos::ref_remote(&land, Some(&root));
+    let remote = repos::ref_remote_told(&land, &root).map_err(Fail::Untold);
     match mode.as_str() {
         "queue.local" => {
             piece!(
                 "queue-mode",
-                if remote.is_none() {
-                    Ok(format!("{land} is a local branch"))
-                } else {
-                    Err(format!(
+                remote.and_then(|r| match r {
+                    None => Ok(format!("{land} is a local branch")),
+                    Some(_) => Err(Fail::Missing(format!(
                         "queue.local needs a local landing ref, {land} is remote-tracking"
-                    ))
-                }
+                    ))),
+                })
             );
-            piece!("publish", publish_piece(&git, reg, name, &path, &land));
+            piece!("publish", publish_piece(git, reg, name, &path, &land));
         }
         "queue" | "queue.forge" | "pr" => {
             let needs = if mode == "pr" { "pr" } else { "queue.forge" };
             piece!(
                 "queue-mode",
-                if remote.is_some() {
-                    Ok(format!("{land} tracks a remote"))
-                } else {
-                    Err(format!(
+                remote.and_then(|r| match r {
+                    Some(_) => Ok(format!("{land} tracks a remote")),
+                    None => Err(Fail::Missing(format!(
                         "{needs} needs a remote landing ref, {land} is local"
-                    ))
-                }
+                    ))),
+                })
             );
         }
         other => piece!(
@@ -1501,6 +1519,13 @@ pub fn probe_worktree_in(root: &Path, repo: &Path, land: &str) -> Result<Worktre
     add_worktree_in(root, repo, land, &["--no-checkout"], &pid_alive)
 }
 
+fn cut_failed(land: &str, e: GitError) -> GitError {
+    GitError {
+        why: format!("cannot cut a worktree from {land}: {e}"),
+        ..e
+    }
+}
+
 fn add_worktree_in(
     root: &Path,
     repo: &Path,
@@ -1532,10 +1557,7 @@ fn add_worktree_in(
         repo,
         &[&["worktree", "add", "-q", "--detach"], flags, &[&dir, land]].concat(),
     )
-    .map_err(|e| GitError {
-        why: format!("cannot cut a worktree from {land}: {e}"),
-        ..e
-    })?;
+    .map_err(|e| cut_failed(land, e))?;
     Ok(guard)
 }
 
@@ -1706,6 +1728,55 @@ mod tests {
         assert_eq!(
             units_piece(&git, repo, "main"),
             Ok("no units declared".into())
+        );
+    }
+
+    #[test_id(tdfmnvo)]
+    #[test]
+    fn a_killed_call_under_check_marks_its_piece_could_not_tell() {
+        let f = fx();
+        let checkout = f._d.path().join("fx");
+        std::fs::create_dir_all(checkout.join(".git")).unwrap();
+        std::fs::write(
+            &f.map,
+            format!(
+                "fixture | {} | queue.local | local/main | | | plan\n",
+                checkout.display()
+            ),
+        )
+        .unwrap();
+        let _env = testkit::env(&[("SPIRA_TOML", Some(f.toml.to_str().unwrap()))]);
+        let last = |probe: i32, lookup: i32| {
+            let probe = move |_: &Path, _: &Path, land: &str| {
+                let found = git_result(&["worktree", "add"], "5", ended(probe, ""));
+                found.map(|_| ()).map_err(|e| cut_failed(land, e))
+            };
+            let git = lookups(lookup);
+            let asks = Asks {
+                landref: &|_, _, _| ended(0, ""),
+                probe: &probe,
+                git: &git,
+            };
+            let root = || Ok(f._d.path().join("wt"));
+            check_asking(&reg(&f), "fixture", &root, &asks)
+                .pop()
+                .unwrap()
+        };
+        let cut = last(124, 0);
+        assert_eq!(
+            (cut.name, cut.untold, cut.detail.as_str()),
+            (
+                "worktree",
+                true,
+                "cannot cut a worktree from local/main: git worktree add: was killed at its 5s deadline"
+            )
+        );
+        let file = last(0, 137);
+        assert_eq!((file.name, file.ok, file.untold), ("gate", false, true));
+        let refused = last(128, 0);
+        assert_eq!(
+            (refused.name, refused.ok, refused.untold),
+            ("worktree", false, false)
         );
     }
 
