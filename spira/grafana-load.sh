@@ -22,6 +22,9 @@
 # rule's `for` is shortened with the group interval, so it adds nothing to the drill's cutoff.
 # It exits 1 naming a rule that did not fire.
 #
+# `gate run-guard` removes this run's containers when this process ends without removing them
+# itself; what it cannot remove it names in $SPIRA_RUN/run-guard.log (in TMPDIR where that is unwritable).
+#
 # Not covered: a panel's queries, and anything that needs the production credential, the alarm
 # receiver or the network the live unit joins.
 
@@ -51,8 +54,8 @@ if [ ${#GATE[@]} = 0 ]; then
     # outlives the log follower's $LIMIT, so the limit is never reported as the reader failing
     GATE=(timeout "$((LIMIT + 30))" cargo run -q --manifest-path "$TREE/Cargo.toml" -p gate --)
 fi
-INPUTS=(spira/metrics/grafana/ spira/metrics/alert-routes/ spira/metrics/stack.env spira/metrics-stack.sh spira/container-client.sh spira/grafana-load.sh)
-DRILL_INPUTS=(spira/metrics/grafana/provisioning/alerting/ spira/metrics/alert-routes/ spira/metrics/alert-drills/ spira/grafana-load.sh gate/src/alert_drill.rs)
+INPUTS=(spira/metrics/grafana/ spira/metrics/alert-routes/ spira/metrics/stack.env spira/metrics-stack.sh spira/container-client.sh spira/grafana-load.sh gate/src/run_guard.rs)
+DRILL_INPUTS=(spira/metrics/grafana/provisioning/alerting/ spira/metrics/alert-routes/ spira/metrics/alert-drills/ spira/grafana-load.sh gate/src/alert_drill.rs gate/src/run_guard.rs)
 PROV="spira/metrics/grafana/provisioning" DASH="spira/metrics/grafana/dashboards"
 
 n="$(find "$TREE/$PROV" "$TREE/$DASH" -type f 2>/dev/null | wc -l)"
@@ -79,22 +82,24 @@ fi
 : "${GRAFANA_IMAGE:?grafana-load: stack.env gives no GRAFANA_IMAGE}" "${VL_PLUGIN:?grafana-load: stack.env gives no VL_PLUGIN}"
 
 name="spira-grafana-load-$$"
-log="" scratch="" started=0 follow="" reader="" drilling="" drill_started=0
+log="" scratch="" started=0 follow="" reader="" drilling="" drill_started=0 guard=""
 drill_name="spira-alert-drill-$$"
 cleanup() {
-    local rc=$? leftovers="" c kind pids own=""
+    local rc=$? leftovers="" c kind pids p own="" clean=1
     [ -z "$follow$reader" ] || kill $follow $reader 2>/dev/null
     [ "$started" != 1 ] || { ctr_remove "$name" & own=$!; }
     [ -z "$drilling" ] || { kill "$drilling" 2>/dev/null; wait "$drilling"; }
     if [ "$drill_started" = 1 ]; then
-        leftovers="$(ctr_names "^$drill_name-")" || echo "grafana-load: could not list the $drill_name- containers" >&2
+        leftovers="$(ctr_names "^$drill_name-")" || { clean=0; echo "grafana-load: could not list the $drill_name- containers" >&2; }
         for kind in g v; do   # a store goes after the Grafana in its network namespace: podman refuses it before
             pids=""
             for c in $(grep -E -- "-$kind[0-9]+\$" <<<"$leftovers"); do ctr_remove "$c" & pids="$pids $!"; done
-            [ -z "$pids" ] || wait $pids
+            for p in $pids; do wait "$p" || clean=0; done
         done
     fi
-    [ -z "$own" ] || wait "$own"
+    [ -z "$own" ] || wait "$own" || clean=0
+    # A stop of the unit ends the removals above too, so the guard stands down only after all passed.
+    [ -z "$guard" ] || [ "$clean" != 1 ] || kill "$guard" 2>/dev/null
     [ "$rc" = 75 ] && [ "$FORCE" != 1 ] && ctr_report_inputs grafana-load "${INPUTS[@]}" spira/metrics/alert-drills/ gate/src/alert_drill.rs
     rm -rf ${scratch:+"$scratch"} ${log:+"$log"}
 }
@@ -113,6 +118,18 @@ for image in "${images[@]}"; do
 done
 plugins="$(ctr_grafana_plugin_dir grafana-load "$VL_PLUGIN")" || exit 75
 
+guard_log="$SPIRA_RUN/run-guard.log"
+mkdir -p "$SPIRA_RUN" 2>/dev/null && { : >>"$guard_log"; } 2>/dev/null || guard_log="${TMPDIR:-/tmp}/spira-run-guard.log"
+guard_exe="$("${DRILL_GATE[@]}" run-guard exe </dev/null)" && mkdir "$scratch/guard" \
+    || { echo "grafana-load: could not run: the gate binary cannot guard this run's containers" >&2; exit 75; }
+exec {ready_fd}< <(exec "$guard_exe" run-guard watch "$scratch/guard" "$$" "$guard_log" "$name" "$drill_name" "${CTR_RM[*]}" -- "${CTR[@]}" </dev/null)
+guard=$!
+read -r -t 60 -u "$ready_fd" ready && [ "$ready" = ready ] \
+    || { echo "grafana-load: could not run: the guard of this run's containers did not start" >&2; exit 75; }
+exec {ready_fd}<&-
+# the client every container start goes through
+CTR_START=("$guard_exe" run-guard client "$scratch/guard" "${#CTR[@]}" "${CTR[@]}")
+
 drill_rules() {   # exits with the drill's verdict
     local force=() rc
     [ "$FORCE" != 1 ] || force=(--force)
@@ -120,7 +137,7 @@ drill_rules() {   # exits with the drill's verdict
     drill_started=1
     "${DRILL_GATE[@]}" alert-drill --tree "$TREE" --work "$scratch/drill" --base "$BASE" --head "$HEAD_REF" "${force[@]}" \
         --name "$drill_name" --vm-image "$VM_IMAGE" --grafana-image "$GRAFANA_IMAGE" --plugins "$plugins" \
-        --token "$scratch/alarm-token" --remove "${CTR_RM[*]}" --limit "$DRILL_LIMIT" --quiet "$DRILL_QUIET" -- "${CTR[@]}" </dev/null & drilling=$!
+        --token "$scratch/alarm-token" --remove "${CTR_RM[*]}" --limit "$DRILL_LIMIT" --quiet "$DRILL_QUIET" -- "${CTR_START[@]}" </dev/null & drilling=$!
     wait "$drilling"; rc=$?
     drilling=""
     exit "$rc"
@@ -134,7 +151,7 @@ log="$(mktemp)" || exit 2
 "${GATE[@]}" alert-routes --provisioning "$TREE/$PROV" --routes "$TREE/spira/metrics/alert-routes" --out "$scratch/provisioning" </dev/null || { echo "grafana-load: the tree's notification routes do not assemble" >&2; exit 1; }
 prov="$scratch/provisioning" dash="$(cd "$TREE/$DASH" && pwd -P)"
 started=1
-timeout "$LIMIT" "${CTR[@]}" run -d --name "$name" --user 0:0 --network none --pull never --log-driver json-file \
+timeout "$LIMIT" "${CTR_START[@]}" run -d --name "$name" --user 0:0 --network none --pull never --log-driver json-file \
     -e GF_ANALYTICS_REPORTING_ENABLED=false -e GF_ANALYTICS_CHECK_FOR_UPDATES=false -e GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false \
     -e GF_USERS_ALLOW_SIGN_UP=false -e GF_AUTH_ANONYMOUS_ENABLED=false -e GF_DATABASE_WAL=true \
     -e SPIRA_ALARM_URL=http://192.0.2.1:9/grafana \

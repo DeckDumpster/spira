@@ -90,6 +90,9 @@ fn main() {
     if argv.first().map(String::as_str) == Some("alert-drill") {
         std::process::exit(gate::alert_drill::main(&argv[1..]));
     }
+    if argv.first().map(String::as_str) == Some("run-guard") {
+        std::process::exit(gate::run_guard::main(&argv[1..]));
+    }
     if argv.first().map(String::as_str) == Some("alert-routes") {
         std::process::exit(gate::alert_drill::routes_main(&argv[1..]));
     }

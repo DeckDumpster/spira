@@ -12,7 +12,7 @@ fn sys_path() -> String {
     format!("{}:{}", system_paths::USR_BIN, system_paths::BIN)
 }
 
-fn spira() -> PathBuf {
+pub(crate) fn spira() -> PathBuf {
     testkit::manifest_dir()
         .join("../spira")
         .canonicalize()
@@ -26,6 +26,7 @@ const TRIPWIRE: &str =
     "#!/bin/bash\necho \"$(basename \"$0\") $*\" >> \"$STUB_TRIPWIRE\"\nexit 1\n";
 const GATE: &str = r#"#!/bin/bash
 [ "$1" != alert-drill ] || exec "$STUB_REAL_GATE" "$@"
+[ "$1" != run-guard ] || exec "$STUB_REAL_GATE" "$@"
 if [ "$1" = alert-routes ]; then
     while [ $# -gt 0 ]; do case "$1" in --provisioning) from="$2" ;; --out) out="$2" ;; esac; shift; done
     cp -r "$from" "$out"
@@ -233,16 +234,16 @@ esac
 "#;
 
 #[derive(Clone, Copy, PartialEq)]
-enum Backend {
+pub(crate) enum Backend {
     Docker,
     Podman,
 }
 
-struct Rig {
-    dir: TempDir,
+pub(crate) struct Rig {
+    pub(crate) dir: TempDir,
     toml: PathBuf,
     backend: Backend,
-    tree: PathBuf,
+    pub(crate) tree: PathBuf,
     endpoint: String,
     env: Vec<(String, String)>,
     system_path: String,
@@ -265,13 +266,13 @@ impl Drop for Rig {
     }
 }
 
-fn write(path: impl AsRef<Path>, text: &str) {
+pub(crate) fn write(path: impl AsRef<Path>, text: &str) {
     let p = path.as_ref();
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
     std::fs::write(p, text).unwrap();
 }
 
-const COMMIT: [&str; 4] = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+pub(crate) const COMMIT: [&str; 4] = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
 
 impl Rig {
     fn new(backend: Backend) -> Rig {
@@ -282,7 +283,25 @@ impl Rig {
         Rig::with_config(backend, set, &[])
     }
 
-    fn with_config(backend: Backend, set: bool, extra: &[(&str, &str)]) -> Rig {
+    /// The rig with the host's own backend client on its PATH in place of the scripted one.
+    pub(crate) fn real(backend: Backend, extra: &[(&str, &str)]) -> Rig {
+        let rig = Rig::with_config(backend, false, extra);
+        std::fs::remove_file(rig.dir.join("bin/podman")).ok();
+        std::fs::remove_file(rig.dir.join("bin/docker")).ok();
+        let bin = rig.system_bin();
+        let name = match backend {
+            Backend::Docker => "docker",
+            Backend::Podman => "podman",
+        };
+        let real = std::env::split_paths(&std::env::var_os("PATH").expect("PATH"))
+            .map(|d| d.join(name))
+            .find(|p| p.is_file())
+            .unwrap_or_else(|| panic!("no {name} on PATH"));
+        std::os::unix::fs::symlink(real, bin.join(name)).unwrap();
+        rig
+    }
+
+    pub(crate) fn with_config(backend: Backend, set: bool, extra: &[(&str, &str)]) -> Rig {
         let dir = TempDir::new("container-fences");
         let endpoint = format!("unix://{}/rootless.sock", dir.display());
         let (name, host) = match backend {
@@ -295,7 +314,9 @@ impl Rig {
             String::new()
         };
         let cache_root = dir.join("cache-root").display().to_string();
+        let run_dir = dir.join("run").display().to_string();
         let mut keys = vec![
+            ("SPIRA_RUN", run_dir.as_str()),
             ("SPIRA_CONTAINER_BACKEND", name),
             ("SPIRA_DOCKER_HOST", host),
             ("SPIRA_METRICS_DATA", metrics_data.as_str()),
@@ -377,12 +398,13 @@ impl Rig {
             dir.join("plan"),
             "plan=setup\nnpaths=3\ntouched=flake.nix\n",
         );
+        let gate = testkit::bin_exe("gate").display().to_string();
         Rig {
             toml,
             backend,
             tree,
             endpoint,
-            env: vec![],
+            env: vec![("STUB_REAL_GATE".into(), gate)],
             system_path: sys_path(),
             dir,
         }
@@ -452,7 +474,7 @@ impl Rig {
         std::fs::read_to_string(self.dir.join("tripwire")).unwrap_or_default()
     }
 
-    fn commit(&self, file: &str) {
+    pub(crate) fn commit(&self, file: &str) {
         let path = self.tree.join(file);
         let before = std::fs::read_to_string(&path).unwrap_or_default();
         write(path, &format!("{before}# changed\n"));
@@ -462,7 +484,7 @@ impl Rig {
         git(&self.tree, &c);
     }
 
-    fn set(&mut self, k: &str, v: &str) {
+    pub(crate) fn set(&mut self, k: &str, v: &str) {
         self.env.push((k.into(), v.into()));
     }
 
@@ -504,7 +526,7 @@ impl Rig {
         bin
     }
 
-    fn command(&self, script: &str, args: &[&str]) -> Command {
+    pub(crate) fn command(&self, script: &str, args: &[&str]) -> Command {
         let mut c = Command::new("bash");
         c.arg(spira().join(script))
             .args(args)
@@ -1759,7 +1781,7 @@ const STORE_DRILL: &str = "spira/metrics/alert-drills/spira-metrics-store-unreac
 
 /// A rig whose tree carries the shipped alert rules and drills, drilled by the built gate.
 fn drill_rig(b: Backend) -> Rig {
-    let mut rig = Rig::new(b);
+    let rig = Rig::new(b);
     for dir in [ALERTING, "spira/metrics/alert-drills", ROUTES] {
         std::fs::create_dir_all(rig.tree.join(dir)).unwrap();
         let from = spira().join("..").join(dir);
@@ -1773,8 +1795,6 @@ fn drill_rig(b: Backend) -> Rig {
     c.extend(["commit", "-qm", "rules"]);
     git(&rig.tree, &c);
     write(rig.dir.join("logs"), PROVISIONED);
-    let gate = testkit::bin_exe("gate").display().to_string();
-    rig.set("STUB_REAL_GATE", &gate);
     rig
 }
 

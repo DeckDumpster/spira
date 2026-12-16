@@ -48,13 +48,13 @@ ctr_names() {   # ctr_names <name-regex>: prints the containers whose name match
 }
 
 ctr_remove() {   # ctr_remove <name>...: removes each container, asking again after a refusal, and confirms it is gone; 1 naming any still there
-    local c try gone left=0
+    local c try gone err left=0
     for c in "$@"; do
         for try in 1 2 3; do
-            timeout 90 "${CTR[@]}" "${CTR_RM[@]}" "$c" >/dev/null 2>&1
+            err="$(timeout 90 "${CTR[@]}" "${CTR_RM[@]}" "$c" 2>&1 >/dev/null)"
             gone="$(ctr_names "^$c\$")" && [ -z "$gone" ] && continue 2
         done
-        echo "could not remove $c: ${CTR_BACKEND:-the backend} still lists it" >&2
+        echo "could not remove $c: ${CTR_BACKEND:-the backend} still lists it: ${err##*$'\n'}" >&2
         left=1
     done
     return "$left"

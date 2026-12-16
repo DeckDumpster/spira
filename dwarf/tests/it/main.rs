@@ -3,6 +3,7 @@ extern crate spira_test_id;
 
 mod capacity_topics;
 mod container_fences;
+mod container_outlive;
 mod executor;
 mod fences;
 mod rune_seam;

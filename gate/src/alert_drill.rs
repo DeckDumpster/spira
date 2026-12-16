@@ -17,7 +17,11 @@ pub const DRILLS: &str = "spira/metrics/alert-drills";
 const ROUTES: &str = alert_routes::ROUTES;
 const ALERTING: &str = "spira/metrics/grafana/provisioning/alerting";
 /// A change to one of these can move how any rule is drilled.
-const EVERY_RULE: [&str; 2] = ["spira/grafana-load.sh", "gate/src/alert_drill.rs"];
+const EVERY_RULE: [&str; 3] = [
+    "spira/grafana-load.sh",
+    "gate/src/alert_drill.rs",
+    "gate/src/run_guard.rs",
+];
 const EVALUATION_SECS: u64 = 10;
 const RECEIVER_PORT: u16 = 9999;
 const AT_ONCE: usize = 6;
@@ -647,8 +651,8 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(parsed)
 }
 
-struct Client<'a> {
-    argv: &'a [String],
+pub(crate) struct Client<'a> {
+    pub(crate) argv: &'a [String],
 }
 
 impl Client<'_> {
@@ -659,7 +663,7 @@ impl Client<'_> {
     }
 
     /// True only when the backend lists no container of that name; a listing that fails is not "gone".
-    fn is_gone(&self, name: &str) -> bool {
+    pub(crate) fn is_gone(&self, name: &str) -> bool {
         let filter = format!("name=^{name}$");
         self.call(
             LIST_SECS,
@@ -670,7 +674,7 @@ impl Client<'_> {
     }
 
     /// Stdout on success; the last line of stderr otherwise.
-    fn call(&self, secs: u64, args: &[&str], stdin: &str) -> Result<String, String> {
+    pub(crate) fn call(&self, secs: u64, args: &[&str], stdin: &str) -> Result<String, String> {
         let mut c = self.command(secs, args);
         c.stdin(Stdio::piped())
             .stdout(Stdio::piped())
