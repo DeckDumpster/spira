@@ -1125,7 +1125,7 @@ fn a_change_of_saga_version_drains_the_world_before_the_switch_and_resumes_after
 fn sessions_that_do_not_finish_leave_the_running_release_current() {
     let w = world_changing_the_saga_version();
     let (out, asked) = activate_over_a_saga_change(&w, Err("one dwarf still live".into()));
-    let why = out.err().expect("activation must refuse");
+    let why = out.expect_err("activation must refuse");
     assert!(why.contains("one dwarf still live"), "{why}");
     assert_eq!(current_of(&w), A);
     assert_eq!(asked, [asked_when("drain", A), asked_when("resume", A)]);
