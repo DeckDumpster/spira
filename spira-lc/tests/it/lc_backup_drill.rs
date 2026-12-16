@@ -91,22 +91,34 @@ impl Backup {
         b
     }
 
-    /// As dolt's detached telemetry sender does, with every descriptor it was handed; it ends
-    /// with this test process.
-    fn leave_a_child_behind_every_dolt(&self) {
+    /// Every program the script runs under a lock leaves a child behind, as dolt's detached
+    /// telemetry sender does, holding every descriptor it was handed. It ends with this test
+    /// process, and its pid is recorded.
+    fn leave_a_child_behind_every(&self, programs: &[&str]) {
         let path = std::env::var_os("PATH").unwrap();
-        let real = std::env::split_paths(&path)
-            .map(|d| d.join("dolt"))
-            .find(|p| p.is_file())
-            .expect("dolt is on PATH");
-        testkit::write_exe(
-            self.w.dir.join("release/bin/dolt"),
-            &format!(
-                "#!/bin/sh\ntail --pid={} -f /dev/null </dev/null >/dev/null 2>&1 &\nexec '{}' \"$@\"\n",
-                std::process::id(),
-                real.display()
-            ),
-        );
+        let bin = self.w.dir.join("release/bin");
+        for name in programs {
+            let shim = bin.join(name);
+            let real = self.w.dir.join(format!("real-{name}"));
+            if shim.symlink_metadata().is_ok() {
+                std::fs::rename(&shim, &real).unwrap();
+            } else {
+                let found = std::env::split_paths(&path)
+                    .map(|d| d.join(name))
+                    .find(|p| p.is_file())
+                    .unwrap_or_else(|| panic!("{name} is on PATH"));
+                std::os::unix::fs::symlink(found, &real).unwrap();
+            }
+            testkit::write_exe(
+                shim,
+                &format!(
+                    "#!/bin/sh\ntail --pid={} -f /dev/null </dev/null >/dev/null 2>&1 &\necho \"{name} $!\" >> '{}'\nexec '{}' \"$@\"\n",
+                    std::process::id(),
+                    self.w.dir.join("left-behind").display(),
+                    real.display()
+                ),
+            );
+        }
     }
 
     /// Returns once the server says it accepts connections; it is killed, as a failed one is, on drop.
@@ -517,13 +529,22 @@ fn a_refused_push_changes_no_exit_and_the_next_run_tells_both_series() {
     assert_eq!(told(&said, DRILL_AT)[DB], stamp_of(&b.drill_ok(DB)));
 }
 
-#[test_id(tkipf7a)]
+#[test_id(t161n0s)]
 #[test]
-fn a_child_dolt_leaves_behind_holds_neither_lock_against_the_next_run() {
+fn a_child_left_behind_by_any_program_holds_neither_lock_against_the_next_run() {
     let b = Backup::new();
-    b.leave_a_child_behind_every_dolt();
+    let programs = ["dolt", "test-registry", "spira-lc"];
+    b.leave_a_child_behind_every(&programs);
     for args in [&["run"][..], &["run"], &["drill", "--db", DB], &["run"]] {
         let (ok, said) = b.lc_backup_said(args, &[("SPIRA_LC_BACKUP_LOCK_WAIT_SECS", "0")]);
         assert!(ok, "lc-backup.sh {args:?}: {said}");
+    }
+    let left = std::fs::read_to_string(b.w.dir.join("left-behind")).unwrap();
+    for program in programs {
+        let alive = left.lines().any(|l| {
+            l.split_once(' ')
+                .is_some_and(|(name, pid)| name == program && Path::new("/proc").join(pid).exists())
+        });
+        assert!(alive, "no child of {program} is still running: {left}");
     }
 }
