@@ -130,6 +130,14 @@ pub fn bead_of_state(topic: &str) -> Option<&str> {
         .filter(|id| !id.is_empty() && !id.contains('/'))
 }
 
+/// Each bead the content store files, as it is committed (chatter, not retained):
+/// `{id, title, issue_type, created_at, labels, metadata}`, the row a listing would show.
+pub const BEAD_FILINGS: &str = "bead/+/filed";
+
+pub fn bead_filed(id: &str) -> String {
+    format!("bead/{id}/filed")
+}
+
 pub enum Segment<'a> {
     Literal(&'a str),
     Any,

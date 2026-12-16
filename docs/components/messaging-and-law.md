@@ -97,6 +97,7 @@ value; such topics are cleared when the thing they describe ends. Every payload 
 | `subscriber/<name>/reading` | `spira-sub run` | yes | `state` (`reading`, `unconfirmed`, `gone`), `since_ms`, `last_ack_ms`, `unacked` |
 | `bead/<id>/state` | store bridge in `spira-lc` | yes | `state`, `from`, `actor`, `at` |
 | `bead/<id>/sessions` | store bridge | yes | `sessions`, `holder`, `at` |
+| `bead/<id>/filed` | `spira-lc` content writer, as each create commits | no | `id`, `title`, `issue_type`, `created_at`, `labels`, `metadata`; `bead file` waits on it for a create whose answer was lost |
 | `rework/<repo>/<item>` | store bridge | no | `from`, `event`, `reason`, `actor`, `tip`, `at` |
 | `release-run/<repo>/<workflow>` | `forge.changed` | yes | `repository`, `workflow`, `run`, `url`, `conclusion`, `version` (null before a candidate number was chosen; the number a failed cut was trying), `outcome` (`passed`, `did-nothing`, `failed`), `kind`, `done`, `idle`, `job`, `step`, `error`, `unread`, `summary`, `at` |
 | `incident/<ref>` | store bridge | yes | `reference`, `title`, `repo`, `state`, `reason`, `events`, `first_at`, `last_at`, `bead` |

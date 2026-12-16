@@ -31,7 +31,7 @@ path = "tests/door_contract.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["drafts/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "strand/integration", "testkit/integration", "system-paths/integration", "spira-test-id/integration"]
+integration = ["drafts/integration", "spira-config/integration", "spira-store/integration", "spira-pub/integration", "spira-otel/integration", "strand/integration", "testkit/integration", "system-paths/integration", "spira-test-id/integration"]
 [dependencies]
 drafts = { path = "../drafts" }
 system-paths = { path = "../system-paths" }
@@ -40,6 +40,7 @@ regex = "1"
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = { version = "0.10", features = ["compress"] }
 spira-config = { path = "../spira-config" }
+spira-pub = { path = "../spira-pub" }
 spira-store = { path = "../spira-store" }
 strand = { path = "../strand" }
 

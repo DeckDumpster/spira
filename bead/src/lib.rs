@@ -1406,6 +1406,33 @@ pub fn readback(
     }
 }
 
+/// [`readback`] over the rows of the filings heard (each payload one listing row), which the
+/// store published as it committed them; a payload that is not JSON is passed over.
+#[allow(clippy::too_many_arguments)]
+pub fn readback_of_filings<'a>(
+    filed: impl Iterator<Item = &'a [u8]>,
+    title: &str,
+    since: &str,
+    drafted_by: Option<&str>,
+    labels: &[&str],
+    issue_type: Option<&str>,
+    newer_than: Option<&str>,
+) -> Readback {
+    let rows: Vec<serde_json::Value> = filed
+        .filter_map(|payload| serde_json::from_slice(payload).ok())
+        .collect();
+    readback(
+        0,
+        &serde_json::Value::Array(rows).to_string(),
+        title,
+        since,
+        drafted_by,
+        labels,
+        issue_type,
+        newer_than,
+    )
+}
+
 /// The beads of the title that [`readback`] passes over: each id with
 /// what tells it apart. An unreadable listing names none.
 #[allow(clippy::too_many_arguments)]
@@ -3932,5 +3959,35 @@ mod tests {
         assert!(looks_like_bead_id("ZZ", "zz-a1.2"));
         assert!(!looks_like_bead_id("zz", "zz-a1.") && !looks_like_bead_id("zz", "zz-"));
         assert!(!looks_like_bead_id("zz", "sp-a1") && !looks_like_bead_id("zz", "zzz-a1"));
+    }
+
+    #[test_id(tr8olo8)]
+    #[test]
+    fn a_filing_heard_is_this_ones_only_by_the_rules_a_listing_is_read_by() {
+        let row = |id: &str, drafter: &str| {
+            serde_json::json!({"id": id, "title": "t", "issue_type": "task", "created_at": "2026-11-13T10:00:05Z", "labels": ["l"], "metadata": {"drafted_by": drafter}})
+                .to_string()
+        };
+        let read = |heard: &[String]| {
+            readback_of_filings(
+                heard.iter().map(|h| h.as_bytes()),
+                "t",
+                "2026-11-13T10:00:00",
+                Some("sp-req"),
+                &["l"],
+                Some("task"),
+                None,
+            )
+        };
+        assert_eq!(read(&[row("sp-other", "sp-else")]), Readback::Absent);
+        assert_eq!(
+            read(&[row("sp-other", "sp-else"), row("sp-own", "sp-req")]),
+            Readback::Found("sp-own".into())
+        );
+        assert_eq!(
+            read(&[row("sp-a", "sp-req"), row("sp-b", "sp-req")]),
+            Readback::Ambiguous
+        );
+        assert_eq!(read(&["not json".to_string()]), Readback::Absent);
     }
 }

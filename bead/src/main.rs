@@ -407,6 +407,18 @@ fn door_create(
     rc
 }
 
+/// The store's filings from now on, once the subscription is in place; an `Err` says why they cannot be heard.
+fn listen_for_filings() -> Result<spira_pub::Retained, String> {
+    let cfg = &spira_config::process::cfg;
+    let socket = spira_pub::configured_socket(cfg).map_err(|e| e.to_string())?;
+    if !std::path::Path::new(&socket).exists() {
+        return Err(format!("no broker at {socket}"));
+    }
+    let ears = spira_pub::Retained::configured(spira_pub::topics::BEAD_FILINGS, "bead-file", cfg)?;
+    ears.values(spira_pub::CONNECT_DEADLINE)?;
+    Ok(ears)
+}
+
 /// Every write of the filing; the id text goes to `id_text` for the caller to print once they are all sent.
 #[allow(clippy::too_many_arguments)]
 fn door_create_writes(
@@ -449,8 +461,10 @@ fn door_create_writes(
         body,
     );
     let mut create_sent = false;
+    let ears = std::cell::RefCell::new(None::<Result<spira_pub::Retained, String>>);
     let mut create = || {
         create_sent = true;
+        ears.replace(Some(listen_for_filings()));
         let sent = put_capture_under(&argv, body, Some(&request));
         created_at.set(std::time::Instant::now());
         sent
@@ -490,12 +504,32 @@ fn door_create_writes(
             newer_than,
         )
     };
-    let mut wait = || {
-        if created_at.get().elapsed() >= spira_store::lc_call::DEADLINE {
-            return false;
+    let mut seen = std::collections::BTreeSet::<String>::new();
+    let mut hear = || {
+        let Some(left) = spira_store::lc_call::DEADLINE.checked_sub(created_at.get().elapsed())
+        else {
+            return bead::filing::Heard::Deadline;
+        };
+        let ears = ears.borrow();
+        let Some(Ok(ears)) = ears.as_ref() else {
+            return bead::filing::Heard::Deaf;
+        };
+        match ears.wait_for(left, |filed| filed.keys().any(|t| !seen.contains(t))) {
+            Ok(filed) => {
+                seen.extend(filed.keys().cloned());
+                bead::filing::Heard::Filing(bead::readback_of_filings(
+                    filed.values().map(Vec::as_slice),
+                    lookup_title.unwrap_or_default(),
+                    &since[..19],
+                    drafted_by,
+                    &labels,
+                    issue_type,
+                    newer_than,
+                ))
+            }
+            Err(_) if ears.values(std::time::Duration::ZERO).is_err() => bead::filing::Heard::Deaf,
+            Err(_) => bead::filing::Heard::Deadline,
         }
-        std::thread::sleep(std::time::Duration::from_millis(500)); // waits-on: the store's listing; cap lc_call::DEADLINE
-        true
     };
     let utc = || bead::bdq::utc_stamp_nanos(std::time::SystemTime::now())[..19].to_string() + "Z";
     let mut say = |t: &str| eprintln!("{t}");
@@ -504,7 +538,7 @@ fn door_create_writes(
         &mut bead::filing::CreateDoor {
             create: &mut create,
             read: &mut read,
-            wait: &mut wait,
+            hear: &mut hear,
             utc: &utc,
             say: &mut say,
             json: argv.contains(&"--json"),
