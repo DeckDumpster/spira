@@ -226,7 +226,12 @@ rm) for last; do :; done; [ -f "$state/$last" ] || exit 1
         done
     fi
     unlink "$state/$last"; echo "$last" ;;
-ps) f=""; for a; do case "$a" in name=*) f="${a#name=}" ;; esac; done; [ ! -p "${STUB_LISTED:-}" ] || echo "$f" > "$STUB_LISTED"; for n in "$state"/*; do [ -e "$n" ] || continue; basename "$n" | grep -E -- "$f" || true; done ;;
+ps)
+    if [ -n "${STUB_PS_REFUSES:-}" ]; then
+        seen="$(cat "$state/../ps-refused" 2>/dev/null || echo 0)"
+        if [ "$seen" -lt "$STUB_PS_REFUSES" ]; then echo $((seen + 1)) > "$state/../ps-refused"; echo "Error: the listing is busy" >&2; exit 125; fi
+    fi
+    f=""; for a; do case "$a" in name=*) f="${a#name=}" ;; esac; done; [ ! -p "${STUB_LISTED:-}" ] || echo "$f" > "$STUB_LISTED"; for n in "$state"/*; do [ -e "$n" ] || continue; basename "$n" | grep -E -- "$f" || true; done ;;
 image) [ -z "${STUB_IMAGE_ABSENT:-}" ] || case "$*" in *"$STUB_IMAGE_ABSENT"*) exit 1 ;; esac
     case "$*" in *Entrypoint*) for last; do :; done; echo "entrypoint-of-$last" ;; esac ;;
 exec) [ -z "${STUB_HEALTH_DOWN:-}" ] || exit 1; drill-exec "$@" ;;
@@ -2590,6 +2595,64 @@ fn next(rx: &std::sync::mpsc::Receiver<String>) -> String {
         .expect("the scripted client said nothing")
 }
 
+fn readable(fd: std::os::fd::RawFd) -> bool {
+    let mut p = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one pollfd, owned by this frame.
+    unsafe { libc::poll(&mut p, 1, 30_000) == 1 }
+}
+
+/// The child's exit, or a failure once it has had 30 s.
+fn exited(child: &mut std::process::Child) -> std::process::ExitStatus {
+    // SAFETY: pidfd_open takes no pointer; the descriptor is owned here.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, child.id() as libc::pid_t, 0) };
+    assert!(fd >= 0, "pidfd_open: {}", std::io::Error::last_os_error());
+    // SAFETY: a new descriptor nothing else owns.
+    let fd = unsafe { <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(fd as i32) };
+    assert!(
+        readable(std::os::fd::AsRawFd::as_raw_fd(&fd)),
+        "still running after 30s"
+    );
+    child.wait().unwrap()
+}
+
+/// Runs `command` so that the end of every process it leaves, its guard among them, is an event:
+/// each inherits the write end of one pipe.
+fn holding_a_pipe(command: &mut Command) -> (std::process::Child, std::sync::mpsc::Receiver<()>) {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::process::CommandExt;
+    let mut fds = [0i32; 2];
+    // SAFETY: pipe2 fills the two descriptors this frame then owns.
+    assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
+    // SAFETY: both are new descriptors nothing else owns.
+    let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+    let raw = write.as_raw_fd();
+    // SAFETY: dup2 is async-signal-safe.
+    unsafe {
+        command.pre_exec(move || {
+            libc::dup2(raw, 9);
+            Ok(())
+        })
+    };
+    let child = command.spawn().unwrap();
+    drop(write);
+    let (tx, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = std::io::Read::read_to_end(&mut std::fs::File::from(read), &mut Vec::new());
+        let _ = tx.send(());
+    });
+    (child, ended)
+}
+
+fn every_process_ended(ended: &std::sync::mpsc::Receiver<()>) {
+    ended
+        .recv_timeout(std::time::Duration::from_secs(90)) // clock-safe: caps the wait for the pipe to close
+        .expect("a process of the run is still there");
+}
+
 /// A guard over the run whose process is `pid`, on the rig's scripted backend.
 struct Guard<'a> {
     rig: &'a Rig,
@@ -2648,12 +2711,13 @@ impl<'a> Guard<'a> {
     /// The guard, watching: its directory is ready for starts.
     fn watching(&self, pid: u32) -> std::process::Child {
         let mut watch = self.watch(pid).stdout(Stdio::piped()).spawn().unwrap();
+        let out = watch.stdout.take().unwrap();
+        assert!(
+            readable(std::os::fd::AsRawFd::as_raw_fd(&out)),
+            "the guard never said it was ready"
+        );
         let mut ready = String::new();
-        std::io::BufRead::read_line(
-            &mut std::io::BufReader::new(watch.stdout.take().unwrap()),
-            &mut ready,
-        )
-        .unwrap();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(out), &mut ready).unwrap();
         assert_eq!(ready, "ready\n");
         watch
     }
@@ -2703,8 +2767,8 @@ fn a_start_in_flight_when_the_run_dies_is_removed_and_a_later_one_is_refused() {
             "the watch did not wait for the start: {early:?}"
         );
         std::fs::write(rig.dir.join("held.release"), "go\n").unwrap();
-        assert!(starting.wait().unwrap().success());
-        assert!(watch.wait().unwrap().success());
+        assert!(exited(&mut starting).success());
+        assert!(exited(&mut watch).success());
         assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
 
         assert_eq!(guard.start().status().unwrap().code(), Some(125));
@@ -2737,13 +2801,13 @@ fn a_callers_kill_of_a_start_takes_the_backend_client_with_it() {
         let _ = tx.send(());
     });
     starting.kill().unwrap();
-    starting.wait().unwrap();
+    exited(&mut starting);
     ended
         .recv_timeout(std::time::Duration::from_secs(30)) // clock-safe: caps the wait for the client's pipe to close
         .expect("the backend client outlived the start");
     run.kill().unwrap();
     run.wait().unwrap();
-    assert!(watch.wait().unwrap().success());
+    assert!(exited(&mut watch).success());
 }
 
 // covers: UC-safety-fences-36
@@ -2776,4 +2840,92 @@ fn a_container_that_cannot_be_removed_is_named_with_the_backends_error() {
             "{out}"
         );
     }
+}
+
+// covers: UC-safety-fences-36
+#[test_id(t4m5tok)]
+#[test]
+fn what_the_trap_could_not_remove_the_guard_removes_after_the_run() {
+    for b in BOTH {
+        let mut rig = Rig::new(b);
+        rig.set("STUB_RM_REFUSES", "3");
+        write(rig.dir.join("logs"), PROVISIONED);
+        let (gate, tree) = (rig.gate_bin(), rig.tree.display().to_string());
+        let mut command = rig.command(
+            "grafana-load.sh",
+            &["--tree", &tree, "--gate-bin", &gate, "--force"],
+        );
+        command.stdout(Stdio::null()).stderr(Stdio::piped());
+        let (child, ended) = holding_a_pipe(&mut command);
+        let out = child.wait_with_output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            said.contains("could not remove spira-grafana-load-"),
+            "{said}"
+        );
+        every_process_ended(&ended);
+        assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
+    }
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tdg76wa)]
+#[test]
+fn a_refused_listing_does_not_end_the_guard_with_the_containers_up() {
+    let mut rig = Rig::new(Backend::Podman);
+    rig.set("STUB_PS_REFUSES", "2");
+    write(rig.dir.join("state").join(GUARDED_LOAD), "running\n");
+    let mut run = Command::new("true").spawn().unwrap();
+    let pid = run.id();
+    run.wait().unwrap();
+    let guard = Guard::new(&rig);
+    assert!(guard.watch(pid).output().unwrap().status.success());
+    assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tt5oso7)]
+#[test]
+fn a_host_with_no_user_manager_drills_the_same_and_a_killed_run_is_still_cleaned() {
+    let rig = drill_rig(Backend::Podman);
+    testkit::write_exe(
+        rig.dir.join("bin/systemd-run"),
+        "#!/bin/bash\necho 'Failed to connect to bus' >&2\nexit 1\n",
+    );
+    drill_and_load_inputs_changed(&rig);
+    let (rc, out) = rig.grafana(&["--base", "HEAD~1", "--drill-timeout", "60"]);
+    assert_eq!(rc, 0, "{out}");
+    assert!(out.contains("fence: grafana-load checked"), "{out}");
+    drilled(&out);
+    assert!(out.contains("no systemd user manager"), "{out}");
+
+    write(rig.dir.join("rules"), "");
+    let drilling = follower_at(&rig, "drilling");
+    let (gate, tree) = (rig.gate_bin(), rig.tree.display().to_string());
+    let mut command = rig.command(
+        "grafana-load.sh",
+        &[
+            "--tree",
+            &tree,
+            "--gate-bin",
+            &gate,
+            "--base",
+            "HEAD~1",
+            "--drill-timeout",
+            "10",
+        ],
+    );
+    command.stdout(Stdio::null()).stderr(Stdio::null());
+    let (mut child, ended) = holding_a_pipe(&mut command);
+    assert!(heard(&drilling).is_some());
+    child.kill().unwrap();
+    child.wait().unwrap();
+    every_process_ended(&ended);
+    assert_no_drill_or_load_container_left(&rig);
+}
+
+/// As `assert_no_drill_or_load_container`, for a run killed with its scratch still there.
+fn assert_no_drill_or_load_container_left(rig: &Rig) {
+    let left = drill_and_load_containers(rig);
+    assert!(left.is_empty(), "container left: {left:?}");
 }

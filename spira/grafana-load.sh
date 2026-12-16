@@ -22,8 +22,10 @@
 # rule's `for` is shortened with the group interval, so it adds nothing to the drill's cutoff.
 # It exits 1 naming a rule that did not fire.
 #
-# `gate run-guard` removes this run's containers when this process ends without removing them
-# itself; what it cannot remove it names in $SPIRA_RUN/run-guard.log (in TMPDIR where that is unwritable).
+# `gate run-guard` removes whatever this run's containers are left once this process has ended,
+# and is never stood down: a stop can end the trap's removals, and a start in flight can finish
+# after them. What it cannot remove it names in $SPIRA_RUN/run-guard.log (in TMPDIR where that is
+# unwritable).
 #
 # Not covered: a panel's queries, and anything that needs the production credential, the alarm
 # receiver or the network the live unit joins.
@@ -82,24 +84,22 @@ fi
 : "${GRAFANA_IMAGE:?grafana-load: stack.env gives no GRAFANA_IMAGE}" "${VL_PLUGIN:?grafana-load: stack.env gives no VL_PLUGIN}"
 
 name="spira-grafana-load-$$"
-log="" scratch="" started=0 follow="" reader="" drilling="" drill_started=0 guard=""
+log="" scratch="" started=0 follow="" reader="" drilling="" drill_started=0
 drill_name="spira-alert-drill-$$"
 cleanup() {
-    local rc=$? leftovers="" c kind pids p own="" clean=1
+    local rc=$? leftovers="" c kind pids own=""
     [ -z "$follow$reader" ] || kill $follow $reader 2>/dev/null
     [ "$started" != 1 ] || { ctr_remove "$name" & own=$!; }
     [ -z "$drilling" ] || { kill "$drilling" 2>/dev/null; wait "$drilling"; }
     if [ "$drill_started" = 1 ]; then
-        leftovers="$(ctr_names "^$drill_name-")" || { clean=0; echo "grafana-load: could not list the $drill_name- containers" >&2; }
+        leftovers="$(ctr_names "^$drill_name-")" || echo "grafana-load: could not list the $drill_name- containers" >&2
         for kind in g v; do   # a store goes after the Grafana in its network namespace: podman refuses it before
             pids=""
             for c in $(grep -E -- "-$kind[0-9]+\$" <<<"$leftovers"); do ctr_remove "$c" & pids="$pids $!"; done
-            for p in $pids; do wait "$p" || clean=0; done
+            [ -z "$pids" ] || wait $pids
         done
     fi
-    [ -z "$own" ] || wait "$own" || clean=0
-    # A stop of the unit ends the removals above too, so the guard stands down only after all passed.
-    [ -z "$guard" ] || [ "$clean" != 1 ] || kill "$guard" 2>/dev/null
+    [ -z "$own" ] || wait "$own"
     [ "$rc" = 75 ] && [ "$FORCE" != 1 ] && ctr_report_inputs grafana-load "${INPUTS[@]}" spira/metrics/alert-drills/ gate/src/alert_drill.rs
     rm -rf ${scratch:+"$scratch"} ${log:+"$log"}
 }
@@ -123,7 +123,6 @@ mkdir -p "$SPIRA_RUN" 2>/dev/null && { : >>"$guard_log"; } 2>/dev/null || guard_
 guard_exe="$("${DRILL_GATE[@]}" run-guard exe </dev/null)" && mkdir "$scratch/guard" \
     || { echo "grafana-load: could not run: the gate binary cannot guard this run's containers" >&2; exit 75; }
 exec {ready_fd}< <(exec "$guard_exe" run-guard watch "$scratch/guard" "$$" "$guard_log" "$name" "$drill_name" "${CTR_RM[*]}" "$LIMIT" -- "${CTR[@]}" </dev/null)
-guard=$!
 read -r -t 60 -u "$ready_fd" ready && [ "$ready" = ready ] \
     || { echo "grafana-load: could not run: the guard of this run's containers did not start" >&2; exit 75; }
 exec {ready_fd}<&-

@@ -673,6 +673,28 @@ impl Client<'_> {
         .is_ok_and(|listed| listed.trim().is_empty())
     }
 
+    /// Asks again after a refusal and confirms it is gone; `Err` names a container still there
+    /// and what the backend said. `secs` bounds each attempt.
+    pub(crate) fn remove(&self, remove: &[&str], name: &str, secs: u64) -> Result<(), String> {
+        let mut args = remove.to_vec();
+        args.push(name);
+        let mut said = String::new();
+        let until = Instant::now() + Duration::from_secs(2 * secs);
+        let gone = (0..REMOVE_ATTEMPTS).any(|attempt| {
+            if attempt > 0 && Instant::now() >= until {
+                return false;
+            }
+            if let Err(e) = self.call(secs, &args, "") {
+                said = e;
+            }
+            self.is_gone(name)
+        });
+        match gone {
+            true => Ok(()),
+            false => Err(format!("could not remove {name}: {said}")),
+        }
+    }
+
     /// Stdout on success; the last line of stderr otherwise.
     pub(crate) fn call(&self, secs: u64, args: &[&str], stdin: &str) -> Result<String, String> {
         let mut c = self.command(secs, args);
@@ -707,22 +729,10 @@ struct Containers<'a> {
 
 impl Drop for Containers<'_> {
     fn drop(&mut self) {
+        let remove: Vec<&str> = self.remove.iter().map(String::as_str).collect();
         for name in self.names.iter().rev() {
-            let mut args: Vec<&str> = self.remove.iter().map(String::as_str).collect();
-            args.push(name);
-            let mut said = String::new();
-            let until = Instant::now() + Duration::from_secs(2 * REMOVE_SECS);
-            let gone = (0..REMOVE_ATTEMPTS).any(|attempt| {
-                if attempt > 0 && Instant::now() >= until {
-                    return false;
-                }
-                if let Err(e) = self.client.call(REMOVE_SECS, &args, "") {
-                    said = e;
-                }
-                self.client.is_gone(name)
-            });
-            if !gone {
-                eprintln!("alert-drill: could not remove {name}: {said}");
+            if let Err(why) = self.client.remove(&remove, name, REMOVE_SECS) {
+                eprintln!("alert-drill: {why}");
             }
         }
     }

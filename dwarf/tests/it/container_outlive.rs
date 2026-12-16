@@ -572,3 +572,10 @@ fn a_stopped_session_unit_leaves_no_container() {
 fn a_session_unit_killed_while_a_container_is_starting_leaves_none() {
     unit_ended("starting", KILL, At::LoadStarting);
 }
+
+// covers: UC-safety-fences-36
+#[test_id(towmhoq)]
+#[test]
+fn a_session_unit_stopped_while_a_container_is_starting_leaves_none() {
+    unit_ended("stop-starting", &["stop"], At::LoadStarting);
+}

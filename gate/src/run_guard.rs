@@ -23,7 +23,7 @@ const RUN_SECS: u64 = 6 * 3600;
 /// How much longer than a start's own limit the watch waits for it.
 const START_SPARE_SECS: u64 = 30;
 const CALL_SECS: u64 = 30;
-const REMOVE_ATTEMPTS: u32 = 3;
+const LIST_ATTEMPTS: u32 = 3;
 /// What `docker run` itself exits with when it starts nothing.
 const REFUSED: i32 = 125;
 
@@ -141,7 +141,19 @@ struct Run<'a> {
 }
 
 impl Run<'_> {
+    /// Asks again after a refusal: with no listing nothing is removed.
     fn listed(&self) -> Result<Vec<String>, String> {
+        let mut listed = self.list();
+        for _ in 1..LIST_ATTEMPTS {
+            if listed.is_ok() {
+                break;
+            }
+            listed = self.list();
+        }
+        listed
+    }
+
+    fn list(&self) -> Result<Vec<String>, String> {
         let mut found = Vec::new();
         for filter in [
             format!("name=^{}$", self.load),
@@ -179,7 +191,9 @@ impl Run<'_> {
             let kept: Vec<String> = std::thread::scope(|s| {
                 let removing: Vec<_> = wave
                     .iter()
-                    .map(|name| s.spawn(move || self.remove_one(name).err()))
+                    .map(|name| {
+                        s.spawn(move || self.client.remove(&self.remove, name, CALL_SECS).err())
+                    })
                     .collect();
                 removing
                     .into_iter()
@@ -190,21 +204,6 @@ impl Run<'_> {
                 let _ = writeln!(log, "run-guard: {why}");
             }
         }
-    }
-
-    fn remove_one(&self, name: &str) -> Result<(), String> {
-        let mut args = self.remove.clone();
-        args.push(name);
-        let mut said = String::new();
-        for _ in 0..REMOVE_ATTEMPTS {
-            if let Err(e) = self.client.call(CALL_SECS, &args, "") {
-                said = e;
-            }
-            if self.client.is_gone(name) {
-                return Ok(());
-            }
-        }
-        Err(format!("could not remove {name}: {said}"))
     }
 }
 
