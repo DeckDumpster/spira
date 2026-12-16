@@ -3772,9 +3772,15 @@ struct DraftAsk {
     session: bead::Session,
 }
 
-/// Parses `--request --title --reason` and reads the request; `Err` is the exit code to return.
-fn draft_ask(verb: &str, why_reason: &str, args: &[String]) -> Result<DraftAsk, i32> {
-    let usage = format!("usage: bead.sh {verb} --request <id> --title \"<draft title>\" --reason \"<why>\"   (exit 0 recorded, 2 refused)");
+/// Parses `--request --title` and the verb's `value` flag, and reads the request; `Err` is the
+/// exit code to return. The value comes back as `reason`.
+fn draft_ask(
+    verb: &str,
+    (value, holds): (&str, &str),
+    why_value: &str,
+    args: &[String],
+) -> Result<DraftAsk, i32> {
+    let usage = format!("usage: bead.sh {verb} --request <id> --title \"<draft title>\" {value} \"{holds}\"   (exit 0 recorded, 2 refused)");
     let refuse = |why: String| {
         complain(&format!("bead: {verb}: {why}"));
         Err(2)
@@ -3789,14 +3795,14 @@ fn draft_ask(verb: &str, why_reason: &str, args: &[String]) -> Result<DraftAsk, 
             }
             "--request" => request = it.next().cloned(),
             "--title" => title = it.next().cloned(),
-            "--reason" => reason = it.next().cloned(),
+            x if x == value => reason = it.next().cloned(),
             x if !x.starts_with('-') => {
                 let flag = if request.is_none() {
                     "--request"
                 } else if title.is_none() {
                     "--title"
                 } else {
-                    "--reason"
+                    value
                 };
                 return refuse(format!("bare word {x:?}; name it with {flag}\n{usage}"));
             }
@@ -3811,7 +3817,7 @@ fn draft_ask(verb: &str, why_reason: &str, args: &[String]) -> Result<DraftAsk, 
         .filter(|r| !r.is_empty())
     else {
         return refuse(format!(
-            "--reason is required and may not be blank: {why_reason}\n{usage}"
+            "{value} is required and may not be blank: {why_value}\n{usage}"
         ));
     };
     let Some(row) = shown_row(&request) else {
@@ -3822,19 +3828,6 @@ fn draft_ask(verb: &str, why_reason: &str, args: &[String]) -> Result<DraftAsk, 
         Ok(s) => s,
         Err(e) => return refuse(e.why(&request)),
     };
-    let drafted = bead::draft_dispositions(&session, &row.metadata);
-    let marked = drafts::held_marked(&session, &row.metadata);
-    let counted = drafted
-        .iter()
-        .map(|(t, _)| t)
-        .chain(marked.iter().map(|(t, _)| t));
-    if !counted.into_iter().any(|t| t == &title) {
-        return refuse(format!(
-            "{request}: \"{title}\" cannot be declined: {}; what can be declined: {}",
-            why_uncounted(&session, &title),
-            declinable_titles(&drafted, &marked)
-        ));
-    }
     Ok(DraftAsk {
         request,
         title,
@@ -3842,6 +3835,33 @@ fn draft_ask(verb: &str, why_reason: &str, args: &[String]) -> Result<DraftAsk, 
         row,
         session,
     })
+}
+
+/// [`draft_ask`] for a title that can be declined.
+fn decline_ask(verb: &str, why_value: &str, args: &[String]) -> Result<DraftAsk, i32> {
+    let ask = draft_ask(verb, ("--reason", "<why>"), why_value, args)?;
+    let DraftAsk {
+        request,
+        title,
+        row,
+        session,
+        ..
+    } = &ask;
+    let drafted = bead::draft_dispositions(session, &row.metadata);
+    let marked = drafts::held_marked(session, &row.metadata);
+    let mut counted = drafted
+        .iter()
+        .map(|(t, _)| t)
+        .chain(marked.iter().map(|(t, _)| t));
+    if !counted.any(|t| t == title) {
+        complain(&format!(
+            "bead: {verb}: {request}: \"{title}\" cannot be declined: {}; what can be declined: {}",
+            why_uncounted(session, title),
+            declinable_titles(&drafted, &marked)
+        ));
+        return Err(2);
+    }
+    Ok(ask)
 }
 
 /// Why neither the drafts nor the held reviews of a request count `title`.
@@ -3907,43 +3927,27 @@ fn record_decline(verb: &str, request: &str, title: &str, value: &str) -> Result
 
 /// Records that the steps draft `--title` on `--request` owes before filing are done.
 fn cmd_owed_done(args: &[String]) -> i32 {
-    let usage = "usage: bead.sh owed-done --request <id> --title \"<draft title>\" --did \"<what was done>\"   (exit 0 recorded, 2 refused)";
+    let DraftAsk {
+        request,
+        title,
+        reason: did,
+        session,
+        ..
+    } = match draft_ask(
+        "owed-done",
+        ("--did", "<what was done>"),
+        "say what was done",
+        args,
+    ) {
+        Ok(a) => a,
+        Err(rc) => return rc,
+    };
+    // One line, so nothing in it reads as a heading of the request's notes.
+    let did = did.split_whitespace().collect::<Vec<_>>().join(" ");
+    let title = title.as_str();
     let refuse = |why: String| {
         complain(&format!("bead: owed-done: {why}"));
         2
-    };
-    let (mut request, mut title, mut did) = (None, None, None);
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "-h" | "--help" => {
-                println!("{usage}");
-                return 0;
-            }
-            "--request" => request = it.next().cloned(),
-            "--title" => title = it.next().cloned(),
-            "--did" => did = it.next().cloned(),
-            x => return refuse(format!("unknown argument {x:?}\n{usage}")),
-        }
-    }
-    let (Some(request), Some(title)) = (request, title) else {
-        return refuse(format!("--request and --title are required\n{usage}"));
-    };
-    // One line, so nothing in it reads as a heading of the request's notes.
-    let did = did.unwrap_or_default();
-    let did = did.split_whitespace().collect::<Vec<_>>().join(" ");
-    if did.is_empty() {
-        return refuse(format!(
-            "--did is required and may not be blank: say what was done\n{usage}"
-        ));
-    }
-    let Some(row) = shown_row(&request) else {
-        return refuse(format!("{request}: no such bead"));
-    };
-    let title = title.trim();
-    let session = match bead::Session::read(&row.notes, &row.metadata) {
-        Ok(s) => s,
-        Err(e) => return refuse(e.why(&request)),
     };
     if bead::proposed_body(&session, title).is_none() {
         return refuse(format!(
@@ -3988,7 +3992,7 @@ fn cmd_decline_draft(args: &[String]) -> i32 {
         reason,
         row,
         session,
-    } = match draft_ask("decline-draft", "say why the draft is not filed", args) {
+    } = match decline_ask("decline-draft", "say why the draft is not filed", args) {
         Ok(ask) => ask,
         Err(rc) => return rc,
     };
@@ -4120,7 +4124,7 @@ fn cmd_withdraw_decline(args: &[String]) -> i32 {
         reason,
         row,
         ..
-    } = match draft_ask("withdraw-decline", "say why the decline is withdrawn", args) {
+    } = match decline_ask("withdraw-decline", "say why the decline is withdrawn", args) {
         Ok(ask) => ask,
         Err(rc) => return rc,
     };

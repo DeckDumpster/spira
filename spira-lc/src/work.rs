@@ -2769,9 +2769,6 @@ impl Review {
             || ::bead::source_check::overruled(&self.metadata, &j.title, &j.digest)
     }
 
-    /// What is held and what lets it apply; the ids whose hold this run lifted, none while any
-    /// is not allowed. The judgment comes before anything is applied, so a refusal changes
-    /// nothing, and a repeat of an application that was cut short finishes it.
     fn pass_over_unchecked(
         &self,
         unchecked: &[(String, String)],
@@ -2798,11 +2795,16 @@ impl Review {
         Ok(())
     }
 
+    /// What is held and what lets it apply; the ids whose hold this run lifted. While any is not
+    /// allowed, only those that owed a step are applied, so none waits on a sibling's match. The
+    /// judgment comes before anything is applied, so a refusal changes nothing, and a repeat of an
+    /// application that was cut short finishes it.
     fn on_allowed(&self, w: &dyn Applying) -> Result<Vec<String>, (i32, String)> {
         let mut held = ::bead::held(&self.notes, &self.metadata);
         held.retain(|(title, _)| self.owed(title).is_empty());
         // Applied with no verdict over them, so a pass still reads each once it lands.
         let mut unchecked = Vec::new();
+        let mut waiting = std::collections::BTreeSet::new();
         for (title, id) in &held {
             if self.allowed(title) {
                 continue;
@@ -2810,10 +2812,19 @@ impl Review {
             let needs_none = self
                 .unchecked_after_its_step(w, title, id)
                 .map_err(|e| (CANNOT_TELL, format!("cannot tell: reading {id}: {e}")))?;
-            if !needs_none {
+            if needs_none {
+                unchecked.push((title.clone(), id.clone()));
+            } else {
+                waiting.insert(title.clone());
+            }
+        }
+        if !waiting.is_empty() {
+            held.retain(|(title, _)| {
+                !waiting.contains(title) && !drafts::owed::current(&self.notes, title).is_empty()
+            });
+            if held.is_empty() {
                 return Ok(Vec::new());
             }
-            unchecked.push((title.clone(), id.clone()));
         }
         let unfinished = |e: String| {
             (
@@ -7663,6 +7674,8 @@ mod tests {
         reasons: std::cell::RefCell<std::collections::BTreeMap<String, String>>,
         noted: std::cell::RefCell<Vec<(String, String)>>,
         passes: std::cell::RefCell<Vec<(String, String)>>,
+        /// Items that are not express where `express` is set.
+        not_express: std::cell::RefCell<std::collections::BTreeSet<String>>,
         metadata: std::cell::RefCell<serde_json::Map<String, serde_json::Value>>,
         recorded: std::cell::RefCell<Vec<String>>,
         release_fails: std::cell::Cell<bool>,
@@ -7822,8 +7835,8 @@ mod tests {
         fn rostered(&self) -> Result<bool, String> {
             Ok(true)
         }
-        fn express(&self, _: &str) -> Result<bool, String> {
-            Ok(self.express)
+        fn express(&self, dep: &str) -> Result<bool, String> {
+            Ok(self.express && !self.not_express.borrow().contains(dep))
         }
         fn pass_waits(&self, request: &str, dep: &str) -> Result<bool, String> {
             Ok(self.passes.borrow().contains(&(request.into(), dep.into())))
@@ -8193,6 +8206,34 @@ mod tests {
         assert_eq!(applied, Ok(vec!["sp-f1".to_string(), "sp-f2".to_string()]));
         assert!(held_now(&world).is_empty());
         assert_eq!(declined_note(&world, "sp-f2").len(), 1);
+    }
+
+    #[test_id(txa00m6)]
+    #[test]
+    fn a_review_whose_step_is_recorded_is_applied_and_read_beside_one_still_awaiting_its_match() {
+        const NOTES: &str = "### Draft: Fix it\n\nthe new body\nBefore filing: write sop-x; by the Concierge\n\n### Draft: Fix more\n\nmore\n";
+        let world = Held {
+            express: true,
+            ..Held::default()
+        };
+        for (id, title) in TWO_FOLLOWUPS {
+            hold(&world, id, ::bead::source_check::hold_why("sp-r1"));
+            mark(&world, ::bead::DraftMark::Held, title, id);
+        }
+        let line = "Before filing: write sop-x; by the Concierge".to_string();
+        let done = drafts::owed::record(&[line], "concierge", "wrote it");
+        mark(&world, ::bead::DraftMark::Owed, "Fix it", &done);
+        // The second follow-up is not express, so it still awaits its match.
+        world.not_express.borrow_mut().insert("sp-f2".into());
+
+        let applied = reviewing("sp-r1", NOTES, &world, &TWO_FOLLOWUPS).on_allowed(&world);
+        assert_eq!(applied, Ok(vec!["sp-f1".to_string()]));
+        assert!(!world.bodies.borrow().contains_key("sp-f2"));
+        assert_eq!(held_now(&world), ["sp-f2"]);
+        assert_eq!(
+            *world.passes.borrow(),
+            [("sp-r1".to_string(), "sp-f1".to_string())]
+        );
     }
 
     /// A redraft whose notes draft `sp-f1` only, both follow-ups' holds naming it.
