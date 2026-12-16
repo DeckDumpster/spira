@@ -373,6 +373,14 @@ fn a_drill_with_the_server_killed_defers_and_leaves_the_database_free_for_one() 
     b.a_server_starts_and_answers();
 }
 
+fn running(pid: &str) -> bool {
+    Command::new("sh")
+        .args(["-c", "kill -0 \"$1\"", "sh", pid])
+        .status()
+        .expect("sh runs")
+        .success()
+}
+
 /// The stamp's time as the file says it.
 fn stamp_of(path: &Path) -> f64 {
     let text = std::fs::read_to_string(path).unwrap();
@@ -543,7 +551,7 @@ fn a_child_left_behind_by_any_program_holds_neither_lock_against_the_next_run() 
     for program in programs {
         let alive = left.lines().any(|l| {
             l.split_once(' ')
-                .is_some_and(|(name, pid)| name == program && Path::new("/proc").join(pid).exists())
+                .is_some_and(|(name, pid)| name == program && running(pid))
         });
         assert!(alive, "no child of {program} is still running: {left}");
     }
