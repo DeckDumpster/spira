@@ -163,7 +163,7 @@ fn a_delivery_cut_by_a_restart(kind: ForgeKind) {
     // A reopen answers hung effects again, so the hang follows the seeding one.
     let mut rig = rig.hanging(OBSERVE);
     rig.declare(NAME, stream, tick.clone());
-    deliver_forge(&mut rig, kind);
+    deliver_forge(&mut rig, "org/app", kind, 6);
     rig.advance(1_000).unwrap();
     assert_eq!((times_asked(&rig, OBSERVE), observed.lock().unwrap().len()), (1, 0), "the read is unanswered");
 

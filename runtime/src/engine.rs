@@ -2086,12 +2086,11 @@ impl Engine {
         let Some(tick) = self.forge_run_of.get(ev) else {
             return;
         };
-        if self.forge_runs.get(tick).is_none_or(|(t, _)| t != task) {
-            return;
-        }
-        let Some((_, carried)) = self.forge_runs.remove(tick) else {
+        // The entry stays, emptied: it still says whose run this is.
+        let Some((_, carried)) = self.forge_runs.get_mut(tick).filter(|(t, _)| t == task) else {
             return;
         };
+        let carried = std::mem::take(carried);
         let now = self.clock.now_ms();
         for (kind, run) in carried {
             let (journaled, started) = (run.heard.journaled, run.started.min(now));
@@ -2410,7 +2409,7 @@ impl Engine {
                     self.memory_only.insert(req.id.0.clone());
                     self.owners.insert(req.id.0.clone(), handler.into());
                     self.requesters.insert(req.id.0.clone(), handler.into());
-                    if self.forge_run_of.contains_key(&ev.id) {
+                    if self.in_forge_run(handler, &ev.id) {
                         if let Some(t) = self.ticking.get_mut(handler) {
                             t.owed.asked(&req.id.0);
                         }
@@ -3135,6 +3134,7 @@ impl Engine {
     fn park(&mut self, ev: &Event) {
         // An outcome that is never offered still ends its request.
         self.requester(ev);
+        self.end_owed_request(ev);
         if let Some(mut row) = self.tick_of.remove(&ev.id) {
             row.at = self.clock.now_ms() + POISON_RECHECK_MS;
             self.timers.entry(row.id.clone()).or_insert(row);
@@ -3185,11 +3185,7 @@ impl Engine {
 
     fn offer_to(&mut self, regs: &[Registration], ev: &Event) -> Result<()> {
         let requester = self.requester(ev);
-        if let Some(request) = ev.cause.as_ref().filter(|_| is_outcome(&ev.kind.tag)) {
-            for t in self.ticking.values_mut() {
-                t.owed.answered(&request.0);
-            }
-        }
+        self.end_owed_request(ev);
         for reg in regs {
             let (name, mode, handler) = (reg.name.as_str(), reg.mode, &reg.handler);
             if !handler.interests().contains(&ev.kind.tag.as_str()) {
@@ -3362,9 +3358,26 @@ impl Engine {
         Ok(())
     }
 
+    /// Whether `ev` descends from a run of `task` that took forge deliveries.
+    fn in_forge_run(&self, task: &str, ev: &EventId) -> bool {
+        self.forge_run_of
+            .get(ev)
+            .and_then(|tick| self.forge_runs.get(tick))
+            .is_some_and(|(t, _)| t == task)
+    }
+
+    /// `ev` is the last there will be of the request it answers.
+    fn end_owed_request(&mut self, ev: &Event) {
+        if let Some(request) = ev.cause.as_ref().filter(|_| is_outcome(&ev.kind.tag)) {
+            for t in self.ticking.values_mut() {
+                t.owed.answered(&request.0);
+            }
+        }
+    }
+
     /// The run being handled has had its say: with nothing of it unanswered, what it carried is owed no longer.
     fn settle_owed(&mut self, name: &str, ev: &EventId) {
-        if self.forge_run_of.contains_key(ev)
+        if self.in_forge_run(name, ev)
             && self.ticking.get_mut(name).is_some_and(|t| t.owed.settle())
         {
             self.dirty_wake.insert(name.into());
@@ -6012,15 +6025,27 @@ mod tests {
         seen: Seen,
         boot_effect: bool,
         act: bool,
+        /// Asks a second look on the first answer to one.
+        again: std::sync::atomic::AtomicBool,
+        deaf: bool,
     }
 
     impl Handler for Owing {
         fn interests(&self) -> &[EventKindTag] {
-            &["s", EFFECT_SUCCEEDED, EFFECT_TIMED_OUT]
+            if self.deaf {
+                &["s"]
+            } else {
+                &["s", EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT]
+            }
         }
         fn handle(&self, ctx: &Ctx, _: &Projection, ev: &Event) -> Vec<Command> {
             if ev.kind.tag != "s" {
-                return vec![];
+                let again = ev.kind.tag == EFFECT_SUCCEEDED
+                    && self.again.swap(false, std::sync::atomic::Ordering::SeqCst);
+                return again
+                    .then(|| Command::Probe(EffectSpec::probe("look2", "", 600_000)))
+                    .into_iter()
+                    .collect();
             }
             self.seen.lock().unwrap().push(ctx.delivered().to_vec());
             let write = || Command::Effect(EffectSpec::keyed("write", "w", "", 600_000));
@@ -6039,6 +6064,8 @@ mod tests {
         window_ms: u64,
         boot_effect: bool,
         act: bool,
+        again: bool,
+        deaf: bool,
     }
 
     struct Life {
@@ -6084,10 +6111,20 @@ mod tests {
                 window_ms: 0,
                 boot_effect: false,
                 act: false,
+                again: false,
+                deaf: false,
             }
         }
 
         fn engine(&self, changes: Arc<crate::changes::ScriptedChanges>) -> Life {
+            self.engine_on(self.journal.clone(), changes)
+        }
+
+        fn engine_on(
+            &self,
+            journal: Arc<dyn Journal>,
+            changes: Arc<crate::changes::ScriptedChanges>,
+        ) -> Life {
             let (sink, seen) = (crate::wide::MemSink::new(), Seen::default());
             let wake = crate::event::Wake {
                 forge: vec![ForgeKind::Issue],
@@ -6106,9 +6143,11 @@ mod tests {
                 seen: seen.clone(),
                 boot_effect: self.boot_effect,
                 act: self.act,
+                again: self.again.into(),
+                deaf: self.deaf,
             };
             let regs = vec![Registration::new("s", handler).with_wake(wake)];
-            let e = Engine::open(self.journal.clone(), Arc::new(self.clock.clone()), regs, 1)
+            let e = Engine::open(journal, Arc::new(self.clock.clone()), regs, 1)
                 .unwrap()
                 .with_sweep(3_600_000, changes)
                 .with_sink(sink.clone())
@@ -6259,6 +6298,163 @@ mod tests {
             acts_of(&life.sink),
             [("s".to_string(), "issue".to_string(), 10_000)]
         );
+    }
+
+    #[test_id(tk5z5o7)]
+    #[test]
+    fn a_look_asked_from_an_earlier_answer_keeps_the_delivery_owed() {
+        let owed = Owed {
+            again: true,
+            ..Owed::new()
+        };
+        let mut life = owed.first_life();
+        life.deliver("d1");
+        life.answer();
+        drop(life);
+        owed.restart().carried_once();
+    }
+
+    fn brings_no_run_after_the_look_ends(deaf: bool, outcome: Outcome) {
+        let owed = Owed {
+            deaf,
+            ..Owed::new()
+        };
+        let mut life = owed.first_life();
+        life.deliver("d1");
+        let look = life.e.pending_effects().remove(0).key;
+        life.e.complete(&look, outcome).unwrap();
+        life.e.run_until_idle().unwrap();
+        drop(life);
+        assert_eq!(owed.restart().causes(), Vec::<Value>::new());
+    }
+
+    #[test_id(t5wv8cd)]
+    #[test]
+    fn a_failed_or_timed_out_look_is_an_answer_whether_or_not_the_task_hears_it() {
+        for deaf in [false, true] {
+            brings_no_run_after_the_look_ends(deaf, Outcome::Failed("no".into()));
+            brings_no_run_after_the_look_ends(deaf, Outcome::TimedOut);
+        }
+    }
+
+    #[test_id(tj2gkw6)]
+    #[test]
+    fn a_journaled_effect_still_in_flight_keeps_no_delivery_owed() {
+        let owed = Owed {
+            act: true,
+            ..Owed::new()
+        };
+        let mut life = owed.first_life();
+        life.deliver("d1");
+        life.answer();
+        assert!(life
+            .e
+            .pending_effects()
+            .iter()
+            .any(|p| p.spec.name == "write"));
+        drop(life);
+        assert_eq!(owed.restart().causes(), Vec::<Value>::new());
+    }
+
+    #[test_id(tr3trww)]
+    #[test]
+    fn a_look_answered_on_a_quarantined_stream_does_not_hold_back_a_later_runs_settling() {
+        let owed = Owed::new();
+        let rows = Rows::standing(&["elsewhere"]);
+        let mut life = owed.engine_on(rows.clone(), quiet().1);
+        life.e.start("s", EventKind::new("s", ""));
+        life.e.run_until_idle().unwrap();
+        life.deliver("d1");
+        rows.inner
+            .poison(&Poison {
+                stream: StreamKey("s".into()),
+                event: EventId("x".into()),
+                handler: "s".into(),
+                message: "held".into(),
+            })
+            .unwrap();
+        owed.clock.advance(POISON_RECHECK_MS);
+        life.e.run_until_idle().unwrap();
+        life.answer();
+        rows.cleared
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        owed.clock.advance(POISON_RECHECK_MS);
+        life.e.run_until_idle().unwrap();
+        life.deliver("d2");
+        life.answer();
+        drop(life);
+        let after = Owed {
+            journal: rows.inner.clone(),
+            ..owed.clone()
+        };
+        assert_eq!(owed_by(&after.journal, "s"), 0);
+    }
+
+    /// Panics on a run with a delivery, and hears nothing else.
+    struct Broken;
+
+    impl Handler for Broken {
+        fn interests(&self) -> &[EventKindTag] {
+            &["s"]
+        }
+        fn handle(&self, ctx: &Ctx, _: &Projection, _: &Event) -> Vec<Command> {
+            assert!(ctx.delivered().is_empty(), "the delivery's run breaks");
+            vec![]
+        }
+    }
+
+    #[test_id(t8gxpsl)]
+    #[test]
+    fn another_tasks_run_does_not_clear_what_a_task_whose_run_broke_is_owed() {
+        let (clock, changes) = quiet();
+        let journal = MemJournal::new();
+        let wake = |kind| crate::event::Wake {
+            forge: vec![kind],
+            keys: true,
+            ..Default::default()
+        };
+        let other = Owing {
+            seen: Seen::default(),
+            boot_effect: false,
+            act: false,
+            again: false.into(),
+            deaf: false,
+        };
+        let regs = vec![
+            Registration::new("s", Broken).with_wake(wake(ForgeKind::Issue)),
+            Registration::new("t", ForgeLooker("t")).with_wake(wake(ForgeKind::PullRequest)),
+            Registration::new("u", other).with_wake(wake(ForgeKind::Check)),
+        ];
+        let mut e = Engine::open(journal.clone(), Arc::new(clock), regs, 1)
+            .unwrap()
+            .with_sweep(3_600_000, changes);
+        e.start("s", EventKind::new("s", ""));
+        e.start("t", EventKind::new("t", ""));
+        settle(&mut e);
+        forge_changed(&mut e, "d1", "acme/widgets", ForgeKind::Issue, Some(1));
+        e.run_until_idle().unwrap();
+        forge_changed(
+            &mut e,
+            "d2",
+            "acme/widgets",
+            ForgeKind::PullRequest,
+            Some(2),
+        );
+        settle(&mut e);
+        assert_eq!(owed_by(&journal, "s"), 1);
+        assert_eq!(owed_by(&journal, "t"), 0);
+    }
+
+    fn owed_by(journal: &MemJournal, task: &str) -> usize {
+        let key = (
+            SCHEDULER_TASK.to_string(),
+            format!("{WAKE_KEY_PREFIX}{task}"),
+        );
+        let row = journal.state_row(&key).expect("the task has a wake row");
+        serde_json::from_str::<WakeRow>(&row.value)
+            .unwrap()
+            .owed
+            .len()
     }
 
     /// Answers every effect in flight, so no task is held back by one.

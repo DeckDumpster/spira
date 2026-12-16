@@ -196,7 +196,7 @@ fn a_push_delivery_whose_read_a_restart_cut_is_read_again_with_no_store_reload()
         .hanging(p::OBSERVE);
     let (stream, tick) = boot(&declared);
     rig.declare(&declared.name, &stream, tick.clone());
-    deliver_forge(&mut rig, runtime::ForgeKind::Push);
+    deliver_forge(&mut rig, "org/app", runtime::ForgeKind::Push, 6);
     rig.advance(1_000).unwrap();
     assert_eq!(times_asked(&rig, p::OBSERVE), 1, "{:?}", rig.requested());
 

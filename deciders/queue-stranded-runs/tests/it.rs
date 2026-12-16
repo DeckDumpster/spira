@@ -4,7 +4,6 @@
 
 use std::collections::BTreeMap;
 
-use runtime::event::{ForgeChanged, FORGE_STREAM};
 use runtime::taskrig::TaskRig;
 use runtime::ForgeKind;
 
@@ -38,14 +37,7 @@ fn rig() -> TaskRig {
 }
 
 fn job(rig: &mut TaskRig, kind: ForgeKind, number: u64) {
-    let change = ForgeChanged {
-        repository: "o/r".into(),
-        kind,
-        number: Some(number),
-        made_ms: None,
-    };
-    rig.deliver(FORGE_STREAM, change.kind())
-        .expect("the delivery runs");
+    super::deliver_forge(rig, "o/r", kind, number);
     rig.advance(0).expect("the turn runs");
 }
 

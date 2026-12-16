@@ -179,7 +179,7 @@ fn an_issue_delivery_whose_read_a_restart_cut_is_read_again_in_full() {
         .with_sweep()
         .hanging(gh::OBSERVE);
     rig.declare(&declared.name, &stream, tick.clone());
-    deliver_forge(&mut rig, runtime::ForgeKind::Issue);
+    deliver_forge(&mut rig, "org/app", runtime::ForgeKind::Issue, 6);
     rig.advance(1_000).unwrap();
     assert_eq!(times_asked(&rig, gh::OBSERVE), 1, "{:?}", names(&rig));
 

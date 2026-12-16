@@ -24,11 +24,16 @@ pub fn woken_by_forge<D: decider::Decider>(
 }
 
 /// A delivery of `kind` as the forge hook submits it.
-pub fn deliver_forge(rig: &mut runtime::taskrig::TaskRig, kind: runtime::ForgeKind) {
+pub fn deliver_forge(
+    rig: &mut runtime::taskrig::TaskRig,
+    repository: &str,
+    kind: runtime::ForgeKind,
+    number: u64,
+) {
     let change = runtime::ForgeChanged {
-        repository: "org/app".into(),
+        repository: repository.into(),
         kind,
-        number: Some(6),
+        number: Some(number),
         made_ms: None,
     };
     rig.deliver(runtime::FORGE_STREAM, change.kind())
