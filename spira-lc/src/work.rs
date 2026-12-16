@@ -2040,7 +2040,8 @@ fn cmd_done(bead_id: &str, args: &[String]) -> (i32, String) {
                 ),
             );
         }
-        if let Some(refusal) = steward_done_refusal(bead_id) {
+        if let Some(refusal) = steward_done_refusal(bead_id, flag(args, "--no-verdict").as_deref())
+        {
             return refusal;
         }
     }
@@ -2103,7 +2104,7 @@ fn owes_a_source_check_pass(bead_id: &str) -> Result<bool, String> {
 }
 
 /// What a Done owes: a source-check or steward pass ends only with its verdicts recorded.
-fn steward_done_refusal(bead_id: &str) -> Option<(i32, String)> {
+fn steward_done_refusal(bead_id: &str, no_verdict: Option<&str>) -> Option<(i32, String)> {
     let read = crate::bd::labels(bead_id).and_then(|l| {
         Ok((
             l,
@@ -2126,7 +2127,11 @@ fn steward_done_refusal(bead_id: &str) -> Option<(i32, String)> {
         return crate::source_check::unjudged(bead_id, &crate::source_check::Live);
     }
     if labels.contains(&steward) {
-        return crate::steward_pass::unjudged(bead_id, &crate::steward_pass::Live);
+        return crate::steward_pass::done_refusal(
+            bead_id,
+            no_verdict,
+            &mut crate::steward_pass::Live,
+        );
     }
     None
 }

@@ -281,7 +281,7 @@ pub static ENTRIES: &[Entry] = &[
     Entry {
         verb: "verdict",
         group: Group::Ask,
-        does: "The steward's: on a built change, `show` prints the item, the brief and the diff, the verdict is fits or departs and binds the tip, departs is noted and recorded on the item, and neither moves its state. `show` on an upkeep pass prints what the landing left to judge, which takes no verdict. No Skuld draft takes a verdict.",
+        does: "The steward's: on a built change, `show` prints the item, the brief and the diff, the verdict is fits or departs and binds the tip, departs is noted and recorded on the item, and neither moves its state. `show` prints the item whole and fits one recorded answer: a long diff is shortened, then a long brief, each saying where to read the rest. `show` on an upkeep pass prints what the landing left to judge, which takes no verdict. No Skuld draft takes a verdict.",
         when: "Steward persona only, once for each submitted tip.",
         args: &["show", "\"<item title>\" fits|departs [-]   (departs reads its text on stdin, or from --body-file)", "[--quote \"<the diff's words>\"]   (departs)", "[--adds-mechanism yes|no] [--existing <name|nothing>] [--unused-because \"<why>\"]   (the home repository)"],
         checks: &[
@@ -511,10 +511,11 @@ pub static ENTRIES: &[Entry] = &[
         group: Group::Submit,
         does: "Closes a bead whose deliverable is not code on this branch (child beads, a document, mail).",
         when: "You produced something other than a commit.",
-        args: &["--delivers \"<what you produced, or where it lives>\"", "verdict flags as for submit"],
+        args: &["--delivers \"<what you produced, or where it lives>\"", "verdict flags as for submit", "[--no-verdict \"<why>\"]   (a steward pass that can give no verdict; the why is noted on the item)"],
         checks: &[
             "the bead is the bound one",
             "a bead with a `Target:` line carries a verdict",
+            "a steward pass on a built change has its verdict, or --no-verdict says why it can give none",
             "your rune's `RUNE_WORKING_EXITS` names DONE; a rune without it is refused and asks with `work blocked` that the bead be closed",
         ],
         refusals: &[],

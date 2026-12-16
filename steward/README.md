@@ -91,6 +91,9 @@ steward fact, and a tip is admitted, rebased and landed the same with or without
 A submitted tip is read when its diff touches a file the brief at that tip lists under Surfaces or Conventions
 (`spira_config::change_pass`). The runtime's `steward-change` task files one pass per such tip at submit, with
 the item's request, brief, diff and branch and no note of the builder's, and records each such landing.
+`work verdict show` fits one recorded answer: the item and the capture command are whole, a diff that
+does not fit is shortened, then the brief, each with the `git` command that reads the rest. A pass that
+can give no verdict ends with `work done --no-verdict "<why>"`, which notes the why on the item.
 `work verdict` takes `fits` or `departs`, on an item SUBMITTED, in a round or already LANDED. `departs` quotes
 the diff and cites the brief line; it is noted on the item and recorded as a `steward-departure` fact, which
 `steward depart` enters. `return` is refused, and no verdict moves the item's state. A pass that fails, stalls
