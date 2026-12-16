@@ -6,6 +6,7 @@ use std::time::SystemTime;
 use spira_otel::metrics::Series;
 
 use crate::classify::{classify, fold_program, UNRESOLVED};
+use crate::work::KINDS;
 
 pub const STARTS: &str = "spira_proc_starts_total";
 pub const THREAD_STARTS: &str = "spira_proc_thread_starts_total";
@@ -15,6 +16,8 @@ pub const DROPPED: &str = "spira_proc_starts_dropped_total";
 pub const BPF_NS: &str = "spira_proc_starts_bpf_ns_total";
 pub const BPF_RUNS: &str = "spira_proc_starts_bpf_runs_total";
 pub const SELF_CPU: &str = "spira_proc_starts_self_cpu_seconds";
+/// The processes running each kind of work now; the io pressure page is quiet while any is.
+pub const WORK_RUNNING: &str = "spira_work_running";
 
 pub const DROP_REASONS: [&str; 2] = ["pending_full", "counts_full"];
 pub const PROGS: [&str; 4] = ["fork", "exec", "exit", "mkdir"];
@@ -57,6 +60,20 @@ fn class_of(cgroup: u64, resolve: &mut dyn FnMut(u64) -> Option<String>) -> (Str
         Some(path) => classify(&path),
         None => (UNRESOLVED.to_string(), UNRESOLVED.to_string()),
     }
+}
+
+/// One gauge for each kind, zeros included, so "nothing running" is said and not left unsaid.
+pub fn work_series(running: [u64; 4], at: SystemTime) -> Vec<Series> {
+    KINDS
+        .iter()
+        .zip(running)
+        .map(|(&(_, kind), n)| Series {
+            name: WORK_RUNNING.to_string(),
+            value: n as f64,
+            labels: vec![("kind".to_string(), kind.to_string())],
+            at,
+        })
+        .collect()
 }
 
 impl Totals {

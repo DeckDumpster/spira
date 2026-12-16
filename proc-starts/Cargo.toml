@@ -11,6 +11,11 @@ name = "proc-starts"
 path = "src/main.rs"
 test = true
 
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+required-features = ["integration"]
+
 [features]
 integration = ["spira-config/integration", "spira-otel/integration", "system-paths/integration", "testkit/integration", "spira-test-id/integration", "ports/integration", "runtime/integration"]
 
