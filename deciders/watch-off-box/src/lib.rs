@@ -17,6 +17,7 @@ use decider::{
 };
 use serde::{Deserialize, Serialize};
 use watcher_pure::iso8601::stamp;
+pub use watcher_pure::off_box::{cycle_s, PUT_DEADLINE_S};
 
 pub const NAME: &str = "watch.off_box";
 pub const STREAM: &str = "watch.off_box";
@@ -44,8 +45,6 @@ pub const SHIP_STATUS: &str = "ship-status";
 /// The shortest time between two looks.
 pub const CADENCE_MS: u64 = 15_000;
 pub const OBSERVE_DEADLINE_MS: u64 = 10_000;
-/// The longest one upload may take: the shipper's put deadline.
-pub const PUT_DEADLINE_S: u64 = 300;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
@@ -54,16 +53,6 @@ pub struct Config {
     /// The longest a revision may wait through a healthy cycle: one upload, one staging period and two
     /// shipper ticks.
     pub cycle_s: u64,
-}
-
-/// The shipper's worst healthy cycle, in seconds, for the configured freshness bound and ship
-/// tick: a run is staged at most once per quarter of the bound, never more often than a tick,
-/// counted in milliseconds as the shipper counts it.
-pub fn cycle_s(max_age_s: u64, ship_s: u64) -> u64 {
-    let stage_s = ship_s.max(max_age_s / 4).saturating_mul(1_000) / 1_000;
-    PUT_DEADLINE_S
-        .saturating_add(stage_s)
-        .saturating_add(ship_s.saturating_mul(2))
 }
 
 /// The oldest revision not yet off-box, and when lc-serve's shipper first saw it waiting.
