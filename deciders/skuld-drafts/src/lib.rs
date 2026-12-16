@@ -550,12 +550,9 @@ fn line(r: &Req, now_ms: u64, cx: &Context<'_>) -> String {
                 let ledger = ledger_command(id);
                 if let Some(p) = cx.position.filter(|p| p.round >= LAST_ROUND) {
                     let chain = p.members.join(", ");
-                    let (who, then) = match r.issue_ref.is_empty() {
-                        true => ("operator", "the operator decides whether to cut it differently or overrule"),
-                        false => ("Concierge", "the Concierge corrects it against the issue and files it this turn"),
-                    };
-                    let ask = cx.ask.map_or_else(|| format!("the {who} ask is being raised"), |a| format!("{who} ask: {a}"));
-                    return format!("{head} source check: gaps {gaps} in round {} of a chain of redrafts ({chain}); do not redraft again, {then} ({ask}); failing: {failing} (whole ledger: {ledger}); nothing of this request is filed{}", p.round, holding(r));
+                    let corrects = if r.issue_ref.is_empty() { " (cut it differently)" } else { " against the issue and files it this turn" };
+                    let ask = cx.ask.map_or_else(|| "the Concierge ask is being raised".to_string(), |a| format!("Concierge ask: {a}"));
+                    return format!("{head} source check: gaps {gaps} in round {} of a chain of redrafts ({chain}); do not redraft again, the Concierge corrects it{corrects} ({ask}); failing: {failing} (whole ledger: {ledger}); nothing of this request is filed{}", p.round, holding(r));
                 }
                 let redraft = match refusal(cx.refused, r, REDRAFT) {
                     Some(x) => {
@@ -801,8 +798,8 @@ fn file(r: &Req, now_ms: u64) -> (Effect, Filing) {
     )
 }
 
-/// The ask for the round of a chain that still has gaps: its subject, and the call. An operator's
-/// issue is never put back to the operator, so its chain asks the Concierge to correct it.
+/// The ask for the round of a chain that still has gaps: its subject, and the call. The Concierge
+/// corrects the request; the operator is never asked.
 fn last_round_ask(r: &Req, p: &Position, n: u32, rows: &[String]) -> (String, Effect) {
     let id = &r.id;
     let chain = p.members.join(", ");
@@ -812,9 +809,9 @@ fn last_round_ask(r: &Req, p: &Position, n: u32, rows: &[String]) -> (String, Ef
     let came_back = format!("The chain of Skuld redrafts {chain} has come back from the source check with gaps {n} on {id}");
     let (subject, default, body) = if issue.is_empty() {
         (
-            format!("Cut Skuld request {id} differently, or overrule its source check? Round {} of its redrafts still has gaps", p.round),
+            format!("Correct Skuld request {id} this turn: round {} of its redrafts still has gaps", p.round),
             "Cut it differently",
-            format!("## Question\n{came_back}, its round {}. Cut it differently, or overrule the check?\n\n{failing}\n## Default\nCut it differently: file a new Skuld request that divides the brief another way. No fourth redraft of this chain is filed.\n\n## Blocks\nThe drafts of {id} stay unfileable, and so does everything that waits on them.\n\n## Reversing\nOverruling is `steward overrule {id} \"<why>\"` and files the drafts as they stand; cutting differently files a new request and costs one more check. Nothing is filed meanwhile, so nothing is undone.\n\n## Class basis\nWhether the brief is cut again or the check is set aside is the operator's policy.\n\n## What was read\nlaw-an-item-on-its-third-session-is-stopped-for stops a third round; it does not say which way this one goes.\n", p.round),
+            format!("## Question\n{came_back}, its round {}. Correct it: cut it differently.\n\n{failing}\n## Default\nCut it differently: file a new Skuld request that divides the brief another way. No fourth redraft of this chain is filed.\n\n## Blocks\nThe drafts of {id} stay unfileable, and so does everything that waits on them.\n", p.round),
         )
     } else {
         (
@@ -826,8 +823,7 @@ fn last_round_ask(r: &Req, p: &Position, n: u32, rows: &[String]) -> (String, Ef
     let mut asking = vec![
         "work", "-", "ask", "--subject", &subject, "--kind", "question", "--default", default,
     ];
-    asking.extend(if issue.is_empty() { ["--class", "policy"] } else { ["--to", "concierge"] });
-    asking.extend(["--bead", id, "--body-file", "-", "--stdin", &body, "--actor", source_check::DISPATCHER]);
+    asking.extend(["--to", "concierge", "--bead", id, "--body-file", "-", "--stdin", &body, "--actor", source_check::DISPATCHER]);
     let call = Request::store_call(&format!("{NAME}:ask:{id}"), &asking, FILE_DEADLINE_MS);
     (subject, Effect::Request(call))
 }
@@ -2910,7 +2906,7 @@ mod tests {
 
     #[test_id(tmm15l5)]
     #[test]
-    fn the_third_gaps_request_in_a_chain_raises_one_operator_ask_with_the_ledger_and_a_second_look_raises_none() {
+    fn the_third_gaps_request_in_a_chain_raises_one_concierge_ask_with_the_ledger_and_a_second_look_raises_none() {
         for upto in [1, 2] {
             let d = look(&at(40), 60, &["sp-r1", "sp-r2"][..upto], &chain_world(upto), NOW);
             assert!(asks(&d).is_empty(), "round {upto} raises none");
@@ -2927,15 +2923,16 @@ mod tests {
                 && body.contains("sp-r1, sp-r2, sp-r3")
                 && body.contains("the line the draft drops")
                 && body.contains("Cut it differently")
-                && body.contains("steward overrule sp-r3")
+                && !body.contains("overrule")
+                && ask.windows(2).any(|w| w == ["--to", "concierge"])
+                && !ask.iter().any(|a| a == "--class" || a.contains("overrule"))
                 && body.contains("work source-verdict show sp-r3")
                 && body.contains("## Default")
-                && body.contains("## Blocks")
-                && body.contains("## Reversing"),
+                && body.contains("## Blocks"),
             "{body}"
         );
         let line = line_of(&first, "sp-r3");
-        assert!(line.contains("do not redraft again") && line.contains("operator ask: Cut Skuld request sp-r3"), "{line}");
+        assert!(line.contains("do not redraft again") && line.contains("Concierge ask:") && !line.contains("operator"), "{line}");
         assert!(first.carry.redrafting.is_empty(), "round 3 files no redraft");
         assert!(first.carry.declining.is_empty(), "round 3 declines nothing");
         let again = look(&first.carry, 70, &["sp-r3"], &world, NOW + 1);
@@ -3095,7 +3092,7 @@ mod tests {
     #[test]
     fn a_redraft_with_no_ref_of_its_own_takes_the_origins() {
         let shown = from_issue("", "Redraft of: sp-o\n", drafted(&["A"], &[gaps_over(&["A"], 2)]));
-        for (origin_ref, class) in [("github:o/r#7", "--to"), ("github-untrusted:o/r#7", "--class")] {
+        for origin_ref in ["github:o/r#7", "github-untrusted:o/r#7"] {
             let origin = from_issue(origin_ref, "the request", drafted(&[], &[]));
             let mut world = filing_world(shown.clone()).with("sp-o", "DONE", Ok(origin));
             let mut rows: Vec<Value> = serde_json::from_str(&link_rows(&[
@@ -3108,7 +3105,7 @@ mod tests {
             rows[2]["description"] = third.into();
             world.listing = Value::from(rows).to_string();
             let d = look(&at(40), 60, &["sp-r"], &world, NOW);
-            assert!(asks(&d)[0].iter().any(|a| a == class), "{origin_ref}: {:?}", asks(&d));
+            assert!(asks(&d)[0].windows(2).any(|w| w == ["--to", "concierge"]), "{origin_ref}: {:?}", asks(&d));
         }
     }
 
