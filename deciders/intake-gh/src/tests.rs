@@ -294,7 +294,8 @@ fn a_read_the_observe_owes_is_asked_once_by_its_own_due_and_not_again_while_that
     let said = Outcome::Succeeded(serde_json::to_string(&owes).unwrap());
     let event = answer(OBSERVE, &offline.input, said);
     let still_owed = turn_with(event, &between.carry, due + 1, Ok(&Facts::default()), &[]);
-    assert_eq!((still_owed.carry.owed_at, still_owed.next_wake_ms), (None, None));
+    let deadline = due + OBSERVE_DEADLINE_MS;
+    assert_eq!((still_owed.carry.owed_at, still_owed.next_wake_ms), (Some(deadline), Some(deadline)));
 }
 
 fn woke_at(carry: &Carry, now_ms: u64) -> Decision<Carry> {
@@ -1303,4 +1304,54 @@ fn the_carry_keeps_the_rows_it_was_stored_as_and_the_decider_declares_the_effect
     }
     let refused = Decide::configure(&Values::of([("SPIRA_SCOPE_LABEL", "x")]));
     assert!(refused.unwrap_err().contains("SPIRA_"));
+}
+
+#[test_id(tkl4ffx)]
+#[test]
+fn a_read_never_answered_does_not_hold_back_an_owed_read_past_its_deadline() {
+    let mut owes = snap(Some(ExistingIssues::File), vec![]);
+    (owes.offline, owes.owes) = (true, true);
+    let stale = Carry { reading: Some(NOW_MS - OBSERVE_DEADLINE_MS), ..seen(&[]) };
+    let offline = serde_json::to_string(&ObserveIn { offline: true, ..ObserveIn::default() }).unwrap();
+    let said = Outcome::Succeeded(serde_json::to_string(&owes).unwrap());
+    let d = turn_with(answer(OBSERVE, &offline, said), &stale, NOW_MS, Ok(&Facts::default()), &[]);
+    assert_eq!((d.carry.owed_at, d.next_wake_ms), (Some(NOW_MS + 1), Some(NOW_MS + 1)));
+}
+
+#[test_id(t7ioubb)]
+#[test]
+fn an_owed_due_held_by_a_read_is_dropped_when_that_read_answers() {
+    let mut owes = snap(Some(ExistingIssues::File), vec![]);
+    (owes.offline, owes.owes) = (true, true);
+    let catch_up = woke_at(&observed(&seen(&[]), &owes).carry, NOW_MS + 1);
+    let between = woke_at(&catch_up.carry, NOW_MS + 2);
+    let said = |s: &Snapshot| Outcome::Succeeded(serde_json::to_string(s).unwrap());
+    let event = answer(OBSERVE, &asked_by(&between).1, said(&owes));
+    let held = turn_with(event, &between.carry, NOW_MS + 3, Ok(&Facts::default()), &[]);
+    assert_eq!(held.carry.owed_at, Some(NOW_MS + 1 + OBSERVE_DEADLINE_MS));
+    owes.owes = false;
+    owes.read = [SLUG.to_string()].into();
+    let event = answer(OBSERVE, &asked_by(&catch_up).1, said(&owes));
+    let done = turn_with(event, &held.carry, NOW_MS + 4, Ok(&Facts::default()), &[]);
+    assert_eq!((done.carry.owed_at, done.next_wake_ms), (None, None));
+}
+
+#[test_id(tpk87ep)]
+#[test]
+fn a_passed_retry_held_by_a_read_is_kept_when_an_offline_answer_moves_the_failing_reads() {
+    let retry = Failing { count: 1, since: 1, why: "boom".into(), due: Some(NOW_MS - 1), ..Failing::default() };
+    let carry = Carry {
+        failing: BTreeMap::from([(SLUG.to_string(), retry.clone()), (LIFECYCLE.to_string(), Failing::default())]),
+        look_at: retry.due,
+        reading: Some(NOW_MS - 5),
+        ..seen(&[])
+    };
+    let mut offline = snap(Some(ExistingIssues::File), vec![]);
+    offline.offline = true;
+    let asked = serde_json::to_string(&ObserveIn { offline: true, ..ObserveIn::default() }).unwrap();
+    let event = answer(OBSERVE, &asked, Outcome::Succeeded(serde_json::to_string(&offline).unwrap()));
+    let rows = Facts { reads: [(LIFECYCLE.to_string(), "[]".to_string())].into(), ..Facts::default() };
+    let d = turn_with(event, &carry, NOW_MS, Ok(&rows), &[]);
+    assert!(!d.carry.failing.contains_key(LIFECYCLE), "the answer moved the failing reads");
+    assert_eq!((d.carry.look_at, d.next_wake_ms), (retry.due, Some(NOW_MS - 5 + OBSERVE_DEADLINE_MS)));
 }

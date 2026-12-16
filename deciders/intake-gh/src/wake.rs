@@ -105,12 +105,20 @@ fn settled(refs: &[Ref], rows: &[BeadFact]) -> Vec<Settled> {
         .collect()
 }
 
-/// The earliest due armed that is still ahead.
+/// The deadline of the read still out: past it, an unanswered ask holds nothing back.
+fn read_out(carry: &Carry, now_ms: u64) -> Option<u64> {
+    let deadline = carry.reading?.saturating_add(OBSERVE_DEADLINE_MS);
+    (now_ms < deadline).then_some(deadline)
+}
+
+/// The earliest due to arm: one still ahead, or, for one reached that a read still out holds
+/// back, that read's deadline.
 fn armed(carry: &Carry, now_ms: u64) -> Option<u64> {
+    let out = read_out(carry, now_ms);
     [carry.look_at, carry.owed_at]
         .into_iter()
         .flatten()
-        .filter(|due| *due > now_ms)
+        .filter_map(|due| if due > now_ms { Some(due) } else { out })
         .min()
 }
 
@@ -174,9 +182,7 @@ fn failed(input: &In, mut carry: Carry, key: &str, why: &str, tried: bool) -> De
 pub fn woke(input: &In) -> Decision<Carry> {
     let mut carry = input.carried.clone();
     // A due is taken once: the wakes heard while its read is out ask offline.
-    let reading = carry
-        .reading
-        .is_some_and(|at| input.now_ms < at.saturating_add(OBSERVE_DEADLINE_MS));
+    let reading = read_out(&carry, input.now_ms).is_some();
     let reached = |due: Option<u64>| !reading && due.is_some_and(|due| due <= input.now_ms);
     let whole = reached(carry.look_at)
         || input.delivered.iter().any(|k| k.starts_with(FORGE_KEY_PREFIX));
@@ -211,11 +217,13 @@ pub fn woke(input: &In) -> Decision<Carry> {
         NAME,
         &carry.watch.published,
     );
+    // Armed before this ask is marked: the due it takes is not one it holds back.
+    let next_wake_ms = armed(&carry, input.now_ms);
     if cause {
         carry.reading = Some(input.now_ms);
     }
     Decision {
-        next_wake_ms: armed(&carry, input.now_ms),
+        next_wake_ms,
         effects: vec![Effect::Probe(Request {
             name: OBSERVE.into(),
             key: OBSERVE.into(),
@@ -236,6 +244,8 @@ pub fn answered(input: &In, asked: &Asked, outcome: &Outcome) -> Decision<Carry>
     let mut carry = input.carried.clone();
     if read_ended {
         carry.reading = None;
+        // An owed due standing now waited on this read; its answer says afresh what is owed.
+        carry.owed_at = None;
     }
     let input = &Input {
         carried: &carry,
@@ -362,6 +372,7 @@ fn judged(input: &In, snap: &Snapshot) -> Decision<Carry> {
     }
     let (asking, uncovered) = asking_of(snap, &carry.asking);
     next.asking = asking;
+    let out = read_out(&next, input.now_ms);
     let mut moved = asked_github;
     if rows.is_some() || next.asking == NO_IDS {
         moved |= next.failing.remove(LIFECYCLE).is_some();
@@ -374,13 +385,13 @@ fn judged(input: &In, snap: &Snapshot) -> Decision<Carry> {
         next.look_at = due_of(&next, input.now_ms);
         // A retry that fell due while a catch-up was out has not been tried.
         let passed = carry.look_at.is_some_and(|due| due <= input.now_ms);
-        if snap.offline && next.reading.is_none() && passed {
-            next.look_at = Some(input.now_ms + 1);
+        if snap.offline && passed {
+            next.look_at = if out.is_some() { carry.look_at } else { Some(input.now_ms + 1) };
         }
     }
     // The read the observe owes is made by the run of its own due, never by the run that asked.
-    if snap.owes && next.reading.is_none() && next.owed_at.is_none() {
-        next.owed_at = Some(input.now_ms + 1);
+    if snap.owes && next.owed_at.is_none() {
+        next.owed_at = Some(out.unwrap_or(input.now_ms + 1));
     }
     let scope = input
         .config
@@ -451,10 +462,12 @@ fn judged(input: &In, snap: &Snapshot) -> Decision<Carry> {
         next_wake_ms: if uncovered {
             Some(input.now_ms)
         } else {
-            // A due passed while its read is out waits for that read's answer.
-            let look = next
-                .look_at
-                .filter(|at| *at > input.now_ms || (!idle && next.reading.is_none()));
+            // A due passed while a read is out waits for its answer, or else its deadline.
+            let look = next.look_at.and_then(|at| match out {
+                _ if at > input.now_ms => Some(at),
+                Some(deadline) => Some(deadline),
+                None => (!idle).then_some(at),
+            });
             [look, next.owed_at].into_iter().flatten().min()
         },
         carry: next,
