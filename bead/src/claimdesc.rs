@@ -310,21 +310,88 @@ pub enum Notified {
     Undelivered { mailbox: String },
 }
 
+/// A rune whose partition would claim the item.
+#[derive(Debug, PartialEq)]
+pub struct Claimant {
+    pub rune: String,
+    /// Woken by a pass, not by queued work.
+    pub pass: bool,
+    /// What reaches its session in place of the notes; empty when it is shown them.
+    pub instead: String,
+}
+
+/// The runes that would claim an item, or why that cannot be told.
+pub type Claimants = Result<Vec<Claimant>, String>;
+
+/// Which of `roster`'s runes under `home` claim an item carrying `labels`. An item that only
+/// waits (on a queue, on a child) keeps its rune, so no waiting label is passed.
+pub fn claimants(home: &Path, roster: &str, labels: &[String]) -> Claimants {
+    use spira_config::runes;
+    let parts = runes::partitions(home, Some(roster), "", "")?;
+    Ok(runes::taking(labels, &parts, "")
+        .into_iter()
+        .map(|rune| Claimant {
+            pass: runes::rune_get(home, &rune, "RUNE_REACTIVE", "") == "1",
+            instead: runes::rune_get(home, &rune, runes::NOTES_WITHHELD_KEY, ""),
+            rune,
+        })
+        .collect())
+}
+
+fn unheld_line(id: &str, claimants: &Claimants) -> String {
+    let lead = format!("no live holder on {id}; the amendment is on the bead");
+    let unshown = "so no session is known to be shown it";
+    let claimants = match claimants {
+        Err(why) => {
+            return format!(
+                "{lead}, but the rune that would claim it cannot be resolved ({why}), {unshown}"
+            )
+        }
+        Ok(c) if c.is_empty() => {
+            return format!("{lead}, but no rune's partition takes {id}, {unshown}")
+        }
+        Ok(c) => c,
+    };
+    let each: Vec<String> = claimants
+        .iter()
+        .map(|c| {
+            let rune = &c.rune;
+            match (c.instead.as_str(), c.pass) {
+                ("", true) => format!("and reaches the next {rune} pass"),
+                ("", false) => format!("and reaches the next {rune} that claims it"),
+                (instead, _) => {
+                    format!("but the note does not reach the {rune} session: {instead}")
+                }
+            }
+        })
+        .collect();
+    format!("{lead} {}", each.join("; "))
+}
+
 impl Notified {
-    pub fn report(&self, id: &str) -> Option<String> {
+    pub fn report(&self, id: &str, claimants: &Claimants) -> Option<String> {
         match self {
             Notified::NothingToSay => None,
-            Notified::NoLiveHolder => Some(format!("no live holder on {id}; the amendment is on the bead and reaches the next builder that claims it")),
-            Notified::Mailed { mailbox, msg_id } => Some(format!("mailed the live holder ({mailbox}): message {msg_id}")),
-            Notified::Undelivered { mailbox } => Some(format!("live holder {mailbox} found but no message arrived in its mailbox")),
+            Notified::NoLiveHolder => Some(unheld_line(id, claimants)),
+            Notified::Mailed { mailbox, msg_id } => Some(format!(
+                "mailed the live holder ({mailbox}): message {msg_id}"
+            )),
+            Notified::Undelivered { mailbox } => Some(format!(
+                "live holder {mailbox} found but no message arrived in its mailbox"
+            )),
         }
     }
 }
 
 /// What `bead.sh amend` prints: one line per change applied, then the holder line.
-pub fn amend_report(id: &str, applied: &[String], notified: &Notified) -> Vec<String> {
+pub fn amend_report(
+    id: &str,
+    applied: &[String],
+    notified: &Notified,
+    claimants: &Claimants,
+) -> Vec<String> {
     let mut lines: Vec<String> = applied.iter().map(|c| format!("{id}: {c}")).collect();
-    lines.extend(notified.report(id));
+    lines.extend(notified.report(id, claimants));
     lines
 }
 
@@ -486,6 +553,46 @@ mod tests {
         assert_eq!(m, "Marked express.\n\nScope expanded: add acceptance tests");
     }
 
+    fn claimant(rune: &str, pass: bool, instead: &str) -> Claimant {
+        Claimant {
+            rune: rune.into(),
+            pass,
+            instead: instead.into(),
+        }
+    }
+
+    fn builder() -> Claimants {
+        Ok(vec![claimant("builder", false, "")])
+    }
+
+    fn unheld(claimants: Claimants) -> String {
+        Notified::NoLiveHolder.report("sp-x", &claimants).unwrap()
+    }
+
+    #[test_id(txlnvt9)]
+    #[test]
+    fn the_unheld_line_names_the_session_the_note_reaches() {
+        assert!(unheld(builder()).ends_with("and reaches the next builder that claims it"));
+        let pass = unheld(Ok(vec![claimant("issue-match", true, "")]));
+        assert!(
+            pass.ends_with("and reaches the next issue-match pass"),
+            "{pass}"
+        );
+    }
+
+    #[test_id(tgolnzv)]
+    #[test]
+    fn an_unresolved_or_unclaimed_item_is_not_reported_as_delivered() {
+        for claimants in [Err("boom".to_string()), Ok(vec![])] {
+            let line = unheld(claimants);
+            assert!(
+                line.contains("no session is known to be shown it"),
+                "{line}"
+            );
+            assert!(!line.contains("reaches"), "{line}");
+        }
+    }
+
     #[test_id(tncu9q7)]
     #[test]
     fn amending_an_unheld_bead_says_no_live_holder() {
@@ -493,7 +600,7 @@ mod tests {
         let n = notify_live_dwarf("sp-amend2", "Description appended.", &run, &mail);
         assert_eq!(n, Notified::NoLiveHolder);
         assert!(n
-            .report("sp-amend2")
+            .report("sp-amend2", &builder())
             .unwrap()
             .contains("no live holder on sp-amend2"));
     }
@@ -502,7 +609,7 @@ mod tests {
     #[test]
     fn amend_report_names_each_change_and_the_holder_line() {
         let applied = vec!["priority P1 → P0".to_string(), "marked express".to_string()];
-        let lines = amend_report("sp-x", &applied, &Notified::NoLiveHolder);
+        let lines = amend_report("sp-x", &applied, &Notified::NoLiveHolder, &builder());
         assert_eq!(lines[0], "sp-x: priority P1 → P0");
         assert_eq!(lines[1], "sp-x: marked express");
         assert!(lines[2].contains("no live holder on sp-x"), "{lines:?}");
@@ -514,7 +621,7 @@ mod tests {
             mailbox: "dwarf-sp-x".into(),
         };
         for n in [&mailed, &undelivered, &Notified::NothingToSay] {
-            let l = amend_report("sp-x", &applied, n);
+            let l = amend_report("sp-x", &applied, n, &builder());
             assert_eq!(l[1], "sp-x: marked express");
             assert_eq!(l.len(), if *n == Notified::NothingToSay { 2 } else { 3 });
         }
@@ -527,7 +634,7 @@ mod tests {
             mailbox: "dwarf-sp-amend2".into(),
             msg_id: "<42@spira>".into(),
         };
-        let line = n.report("sp-amend2").unwrap();
+        let line = n.report("sp-amend2", &builder()).unwrap();
         assert!(
             line.contains("dwarf-sp-amend2") && line.contains("<42@spira>"),
             "{line}"
@@ -539,7 +646,7 @@ mod tests {
     fn an_amend_with_nothing_to_say_prints_nothing() {
         let (_t, run, mail) = fixture(true, true);
         assert_eq!(
-            notify_live_dwarf("sp-amend2", "", &run, &mail).report("sp-amend2"),
+            notify_live_dwarf("sp-amend2", "", &run, &mail).report("sp-amend2", &builder()),
             None
         );
     }

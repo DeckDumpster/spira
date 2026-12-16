@@ -149,6 +149,7 @@ pub const SNAPSHOT_VARS: &[&str] = &[
     "RUNE_REQUIRES_SKULD",
     "RUNE_HABITS",
     "RUNE_STATIC_PROMPT",
+    "RUNE_NOTES_WITHHELD",
 ];
 
 /// conf.sh's resolution, captured once (DESIGN.md §3).
