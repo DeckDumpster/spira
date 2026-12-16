@@ -260,3 +260,29 @@ fn the_release_current_names_resolving_without_a_key_it_declares_is_counted() {
     let text = sink.expect(&[POINT], Duration::from_secs(30));
     assert_eq!(text.matches(POINT).count(), 1);
 }
+
+#[test_id(t7k5j05)]
+#[test]
+fn a_superseded_release_whose_delta_is_already_written_resolves_the_production_config_as_it_stands()
+{
+    let w = World::new("staged-superseded");
+    with_older_current(&w);
+    let old = w.tree("old", &format!("[spira]\nstaged_probe_sec = {VALUE}\n"));
+    std::fs::create_dir_all(old.join("bin")).unwrap();
+    std::os::unix::fs::symlink(testkit::bin_exe("release"), old.join("bin/release")).unwrap();
+    let text = std::fs::read_to_string(&w.production).unwrap();
+    std::fs::write(
+        &w.production,
+        text.replacen(
+            "[spira]\n",
+            &format!("[spira]\nstaged_probe_sec = {VALUE}\n"),
+            1,
+        ),
+    )
+    .unwrap();
+    let sink = Sink::start();
+    let (code, stdout, stderr) = w.resolve(&sink, &old, &old);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.contains(VALUE), "{stdout}");
+    assert!(!pushed(&sink).contains(POINT));
+}
