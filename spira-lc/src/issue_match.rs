@@ -481,13 +481,24 @@ fn keep(
     Ok(kept)
 }
 
-/// The source render `path` names, taken against image `k` of a page `show` listed, kept beside
-/// the built page's render.
+/// The store key a render is kept under.
+fn key_of(render: &Path) -> Option<&str> {
+    render.parent()?.parent()?.file_name()?.to_str()
+}
+
+/// The viewport and image size a render's store key ends in.
+fn taken_at(key: &str) -> Option<&str> {
+    Some(key.rsplit_once('-')?.1)
+}
+
+/// The source render `path` names, taken against image `k` of a page `show` listed at the shape of
+/// the tip's render `built`, kept with its record beside that render.
 fn kept_source(
     world: &dyn World,
     t: &Target,
     listed: &Listed,
     (n, k): (usize, usize),
+    built: &Path,
     path: &str,
 ) -> Result<SourceRender, (i32, String)> {
     let not = |why: &str| {
@@ -519,9 +530,23 @@ fn kept_source(
     if taken.and_then(|s| s.to_str()) != Some(format!("image-{k}").as_str()) {
         return Err(not("it was taken against another image"));
     }
+    let shape = key_of(given)
+        .and_then(|key| key.strip_suffix(&format!(".image-{k}")))
+        .and_then(taken_at);
+    if shape.is_none() || shape != key_of(built).and_then(taken_at) {
+        return Err(not(
+            "it was not taken at the viewport and size of the tip's render on this row",
+        ));
+    }
+    let prefix = format!("source-{n}");
+    let file = keep(world, t, given, &prefix)?;
+    let kept_record = format!("{}.{}", file.display(), source::RECORD_EXTENSION);
+    std::fs::write(&kept_record, record.text())
+        .map_err(|e| cannot(format!("keeping {kept_record}: {e}")))?;
     Ok(SourceRender {
         url: record.url,
-        file: keep(world, t, given, &format!("source-{n}"))?,
+        commit: record.commit,
+        file,
     })
 }
 
@@ -573,6 +598,7 @@ enum Found {
 
 struct SourceRender {
     url: String,
+    commit: String,
     file: PathBuf,
 }
 
@@ -631,12 +657,6 @@ fn covered(images: &[Image], listed: &Listed, rows: &[Judged]) -> Result<(), (i3
                 "{url} names neither its source render (`{SOURCE_MARK} <path>`) nor why no linked page shows it (`{NO_SOURCE_MARK}: <why>`)"
             )));
         }
-        if none && !listed.failed.is_empty() {
-            return Err(refused(format!(
-                "`{NO_SOURCE_MARK}` cannot be said of {url} while {} cannot be fetched; record `cannot-check`",
-                listed.failed.join(", ")
-            )));
-        }
     }
     Ok(())
 }
@@ -674,10 +694,11 @@ fn found(
     t: &Target,
     listed: &Listed,
     at: (usize, usize),
+    built: &Path,
     third: &str,
 ) -> Result<Found, (i32, String)> {
     if let Some(path) = third.strip_prefix(SOURCE_MARK) {
-        return kept_source(world, t, listed, at, path.trim()).map(Found::Compared);
+        return kept_source(world, t, listed, at, built, path.trim()).map(Found::Compared);
     }
     if let Some(why) = third.strip_prefix(NO_SOURCE_MARK) {
         return match why.trim_start_matches(':').trim() {
@@ -687,7 +708,7 @@ fn found(
     }
     if let Some(marked) = third.strip_prefix(HOST_MARK) {
         let (path, what) = marked.split_once(": ").unwrap_or((marked, ""));
-        let source = kept_source(world, t, listed, at, path.trim())?;
+        let source = kept_source(world, t, listed, at, built, path.trim())?;
         return match what.trim() {
             "" => Err(refused("a row says what differs")),
             what => Ok(Found::Host {
@@ -741,9 +762,10 @@ fn judged(
     };
     let (k, url) = image_of(images, image)?;
     let url = url.to_string();
+    let built = Path::new(render);
     let render = kept_render(world, t, n, render)?;
     let found = third.map_or(Ok(Found::Nothing), |third| {
-        found(world, t, listed, (n, k), third)
+        found(world, t, listed, (n, k), built, third)
     })?;
     Ok(Judged { url, render, found })
 }
@@ -767,12 +789,24 @@ fn looked(r: &Judged) -> Option<String> {
     match &r.found {
         Found::Nothing => Some(format!("{url} | {render}")),
         Found::Compared(s) => Some(format!(
-            "{url} | {render} | {SOURCE_MARK} {} of {}",
+            "{url} | {render} | {SOURCE_MARK} {} of {} at {}",
             s.file.display(),
-            s.url
+            s.url,
+            s.commit
         )),
         Found::NoSource(why) => Some(format!("{url} | {render} | no linked page shows it: {why}")),
         _ => None,
+    }
+}
+
+/// The linked pages no render could be taken of, so the item's reader sees what was not compared.
+fn unread(listed: &Listed) -> String {
+    match listed.failed.is_empty() {
+        true => String::new(),
+        false => format!(
+            "\n\nLinked pages that could not be fetched: {}",
+            listed.failed.join(", ")
+        ),
     }
 }
 
@@ -780,11 +814,12 @@ fn looked(r: &Judged) -> Option<String> {
 fn set_aside(rows: &[Judged]) -> String {
     let host = section(HOST_HEADING, rows, |r| match &r.found {
         Found::Host { source, what } => Some(format!(
-            "{} | {} | {SOURCE_MARK} {} of {} | {what}",
+            "{} | {} | {SOURCE_MARK} {} of {} at {} | {what}",
             r.url,
             r.render.display(),
             source.file.display(),
-            source.url
+            source.url,
+            source.commit
         )),
         _ => None,
     });
@@ -837,9 +872,10 @@ fn none(
         .note(
             &t.item,
             &format!(
-                "Issue match at {}: no difference.{renders}{}",
+                "Issue match at {}: no difference.{renders}{}{}",
                 t.tip,
-                set_aside(&judgements)
+                set_aside(&judgements),
+                unread(&listed)
             ),
         )
         .map_err(cannot)?;
@@ -899,13 +935,14 @@ fn differences(
         .note(
             &t.item,
             &format!(
-                "Issue match at {}: {n} difference(s) from the issue's images. Each is fixed before the item lands.{differing}{}{}",
+                "Issue match at {}: {n} difference(s) from the issue's images. Each is fixed before the item lands.{differing}{}{}{}",
                 t.tip,
                 section("Compared with:", &judgements, |r| match r.found {
                     Found::Nothing => None,
                     _ => looked(r),
                 }),
-                set_aside(&judgements)
+                set_aside(&judgements),
+                unread(&listed)
             ),
         )
         .map_err(cannot)?;
@@ -1085,8 +1122,8 @@ impl World for Live {
 
     fn git(&mut self, repo: &str, args: &[&str]) -> Result<String, String> {
         let dir = crate::repo_config::registered_root(repo)?;
-        let mut git = crate::proc::bounded("git")?;
-        git.arg("-C").arg(dir).args(args);
+        let mut git = crate::git_evidence::git_in(&dir).map_err(|e| format!("git: {e}"))?;
+        git.args(args);
         for var in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
             git.env_remove(var);
         }

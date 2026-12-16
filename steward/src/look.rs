@@ -311,11 +311,14 @@ fn render_source(
         std::hash::Hasher::finish(&hasher)
     ));
     let viewport = fit.viewport();
+    // One place per image: two images of one size must not overwrite each other's record.
+    let against = Path::new(image).file_stem().unwrap_or_default();
     let key = format!(
-        "{}{item}.{name}-{viewport}.{}x{}",
+        "{}{item}.{name}-{viewport}.{}x{}.{}",
         linked::KEY_PREFIX,
         fit.width,
-        fit.height
+        fit.height,
+        shots::slug(&against.to_string_lossy())
     );
     let scratch = run
         .join("shots-tree")
@@ -369,7 +372,7 @@ fn render_source(
     let unserved: String = std::fs::read_to_string(dir.join("unserved"))
         .unwrap_or_default()
         .lines()
-        .map(|path| format!("\nnot served by the source's tree: {path}"))
+        .map(|path| format!("\nnot held at its path by the source's tree: {path}"))
         .collect();
     done(0, format!("{}{unserved}", held.text))
 }

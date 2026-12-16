@@ -552,6 +552,7 @@ fn a_pass_whose_row_cannot_be_read_may_not_finish() {
     assert_eq!(done_refusal(&f, PASS).unwrap().0, CANNOT_TELL);
 }
 
+const BUILT: &str = "a-390x325.780x650";
 const SHA: &str = "c0ffee0000000000000000000000000000000000";
 const PAGE: &str = "https://github.com/o/r/blob/design/system/docs/design/system/components.html";
 
@@ -589,9 +590,13 @@ impl Fake {
 
     /// A source render of `url` against image `k`, as `steward render --source` keeps it.
     fn source_render(&self, url: &str, k: usize) -> String {
+        self.source_render_at(url, k, "390x325.780x650")
+    }
+
+    fn source_render_at(&self, url: &str, k: usize, shape: &str) -> String {
         let dir = self
             .run
-            .join(format!("shots/source.{ITEM}.p-390.780x650/{TIP}"));
+            .join(format!("shots/source.{ITEM}.p-{shape}.image-{k}/{TIP}"));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join(format!("p-{k}.png"));
         std::fs::write(&file, b"png").unwrap();
@@ -680,15 +685,17 @@ fn a_source_page_that_cannot_be_fetched_is_named_with_its_error_as_cannot_check(
         out.contains(gone) && out.contains("holds no branch") && out.contains("`cannot-check`"),
         "{out}"
     );
-    let a = f.render(TIP, "a-390");
-    let (code, why) = f
-        .say(
-            &["none"],
-            &format!("image 1 | {a} | no-source: another screen"),
-        )
-        .unwrap_err();
-    assert!(code == REFUSED && why.contains(gone), "{why}");
-    assert!(f.held());
+    let a = f.render(TIP, BUILT);
+    f.say(
+        &["none"],
+        &format!("image 1 | {a} | no-source: another screen"),
+    )
+    .unwrap();
+    let note = &f.notes.last().unwrap().1;
+    assert!(
+        note.contains("could not be fetched") && note.contains(gone),
+        "{note}"
+    );
 }
 
 #[test_id(tgece7k)]
@@ -719,7 +726,7 @@ fn the_shipped_rune_admits_the_source_render_command_show_prints() {
 #[test]
 fn what_both_renders_share_against_the_image_is_listed_as_the_hosts_and_the_tip_lands() {
     let mut f = Fake::shown();
-    let (a, s) = (f.render(TIP, "a-390"), f.source_render(PAGE, 1));
+    let (a, s) = (f.render(TIP, BUILT), f.source_render(PAGE, 1));
     f.say(
         &["none"],
         &format!(
@@ -741,7 +748,7 @@ fn what_both_renders_share_against_the_image_is_listed_as_the_hosts_and_the_tip_
 #[test]
 fn a_counted_row_returns_the_item_and_is_listed_apart_from_the_hosts() {
     let mut f = Fake::shown();
-    let (a, s) = (f.render(TIP, "a-390"), f.source_render(PAGE, 1));
+    let (a, s) = (f.render(TIP, BUILT), f.source_render(PAGE, 1));
     f.say(
         &["differences", "1"],
         &format!(
@@ -767,7 +774,7 @@ fn a_counted_row_returns_the_item_and_is_listed_apart_from_the_hosts() {
 #[test]
 fn nothing_is_set_aside_without_a_source_render_of_that_image() {
     let mut f = Fake::shown();
-    let a = f.render(TIP, "a-390");
+    let a = f.render(TIP, BUILT);
     let other_image = f.source_render(PAGE, 2);
     let unlinked = f.source_render("https://github.com/o/r/blob/main/x.html", 1);
     for given in ["", a.as_str(), other_image.as_str(), unlinked.as_str()] {
@@ -798,7 +805,7 @@ fn a_source_render_is_never_a_render_of_the_tip() {
 #[test]
 fn a_linked_source_takes_each_images_source_render_or_why_no_page_shows_it() {
     let mut f = Fake::shown();
-    let a = f.render(TIP, "a-390");
+    let a = f.render(TIP, BUILT);
     for (verdict, row) in [
         (&["none"][..], format!("image 1 | {a}")),
         (&["differences", "1"][..], format!("image 1 | {a} | blue")),
@@ -820,9 +827,42 @@ fn a_linked_source_takes_each_images_source_render_or_why_no_page_shows_it() {
 #[test]
 fn a_verdict_on_linked_source_waits_for_show() {
     let mut f = Fake::linking(PAGE);
-    let a = f.render(TIP, "a-390");
+    let a = f.render(TIP, BUILT);
     let (code, why) = f
         .say(&["none"], &format!("image 1 | {a} | no-source: none"))
         .unwrap_err();
     assert!(code == REFUSED && why.contains("show"), "{why}");
+}
+
+#[test_id(tau5rhn)]
+#[test]
+fn a_source_render_of_another_viewport_than_the_tips_sets_nothing_aside() {
+    let mut f = Fake::shown();
+    let a = f.render(TIP, BUILT);
+    for shape in ["780x650.780x650", "390x325.1170x975"] {
+        let s = f.source_render_at(PAGE, 1, shape);
+        let (code, why) = f
+            .say(
+                &["none"],
+                &format!("image 1 | {a} | host-drawn {s}: an arrow"),
+            )
+            .unwrap_err();
+        assert!(code == REFUSED && why.contains("viewport"), "{why}");
+    }
+    assert!(f.held());
+}
+
+#[test_id(tz0bwvd)]
+#[test]
+fn the_source_renders_record_is_kept_beside_the_tips_render_and_its_commit_noted() {
+    let mut f = Fake::shown();
+    let (a, s) = (f.render(TIP, BUILT), f.source_render(PAGE, 1));
+    f.say(&["none"], &format!("image 1 | {a} | source-render {s}"))
+        .unwrap();
+    let kept = f
+        .run
+        .join(format!("issue-match/{ITEM}/{TIP}/source-1-p-1.png.source"));
+    let record = std::fs::read_to_string(kept).unwrap();
+    assert!(record.contains(PAGE) && record.contains(SHA), "{record}");
+    assert!(f.notes.last().unwrap().1.contains(SHA));
 }

@@ -244,3 +244,41 @@ fn a_tip_taken_by_a_served_verb_is_held_for_its_images() {
         assert_eq!(passes(&store).len(), 1);
     }
 }
+
+/// `show` through the served verb, the registry and a real checkout: the branch holds a slash and
+/// the folder link lists its pages. The forge is the checkout itself, under the forge's push URL.
+#[test_id(trxs0zq)]
+#[test]
+fn show_lists_the_pages_of_a_linked_folder_from_the_repositorys_own_checkout() {
+    let store = demo("issue-match-sources");
+    let repo = store.dir().join("repo");
+    git(&repo, &["checkout", "-q", "-b", "design/system"]);
+    std::fs::create_dir_all(repo.join("docs/system/data")).unwrap();
+    for file in ["cube.html", "card.html", "parts.js", "data/x.html"] {
+        std::fs::write(repo.join("docs/system").join(file), file).unwrap();
+    }
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "design"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    let here = repo.display().to_string();
+    let forge = "https://github.com/o/r.git";
+    git(&repo, &["remote", "add", "origin", &here]);
+    git(&repo, &["remote", "set-url", "--push", "origin", forge]);
+    let body = "![view](https://images.invalid/view.png)\n\n\
+                [source](https://github.com/o/r/tree/design/system/docs/system)";
+    submitted(&store, "shown page", body);
+    let pass = passes(&store)[0]["id"].as_str().unwrap().to_string();
+
+    let args = ["issue-match", "show", "--actor", "issue-match"];
+    let out = work(&store, &pass, &args);
+    assert!(out.status.success(), "{}", said(&out));
+    let shown = said(&out);
+    let base = "https://github.com/o/r/blob/design/system/docs/system";
+    for page in ["card.html", "cube.html"] {
+        assert!(shown.contains(&format!("### {base}/{page}")), "{shown}");
+    }
+    assert!(
+        !shown.contains("parts.js") && !shown.contains("x.html"),
+        "{shown}"
+    );
+}

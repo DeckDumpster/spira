@@ -2,11 +2,11 @@
 // SHOTS_WIDTHS (W, 900 high, or WxH), written to SHOTS_OUT as <slug>-<entry>.png at SHOTS_SCALE
 // device pixels per CSS pixel. A page that fails to capture exits non-zero naming it.
 // With SHOTS_SOURCE_PAGE, that one page of the tree at SHOTS_SOURCE_DIR is served and captured
-// instead, and every request the tree could not answer is listed in SHOTS_OUT/unserved.
+// instead. SHOTS_OUT/unserved lists each request the tree did not answer at its own path.
 import { readdirSync } from 'node:fs';
 import { readFile, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { extname, join, sep } from 'node:path';
+import { dirname, extname, join, relative, sep } from 'node:path';
 import { chromium } from 'playwright';
 
 const source = process.env.SHOTS_SOURCE_PAGE;
@@ -22,22 +22,26 @@ const TYPES = {
 const isFile = (path) => stat(path).then((s) => s.isFile(), () => false);
 
 // A source page names the app's own assets from the server root ("/static/…"), which the tree
-// holds further down: the one file of the tree whose path ends with the request is served.
-async function find(root, files, path) {
+// holds further down. Such a request, outside the page's own folder, takes the one file whose path
+// ends with it, and is listed. A missing file beside the page is never replaced by another.
+async function find(root, files, path, folder) {
   const direct = join(root, path);
-  if (!direct.startsWith(root + sep)) return null;
-  if (await isFile(direct)) return direct;
+  if (!direct.startsWith(root + sep)) return {};
+  if (await isFile(direct)) return { file: direct };
+  if (direct.startsWith(folder + sep)) return {};
   const under = files.filter((f) => f.endsWith(join(sep, path)));
-  return under.length === 1 ? under[0] : null;
+  return under.length === 1 ? { file: under[0], elsewhere: true } : {};
 }
 
-async function serveSource(root) {
+async function serveSource(root, page) {
+  const folder = dirname(join(root, decodeURIComponent(page)));
   const files = readdirSync(root, { recursive: true, withFileTypes: true })
     .filter((e) => e.isFile())
     .map((e) => join(e.parentPath, e.name));
   const server = createServer(async (request, response) => {
     const path = decodeURIComponent(new URL(request.url, 'http://x').pathname);
-    const file = await find(root, files, path);
+    const { file, elsewhere } = await find(root, files, path, folder);
+    if (elsewhere) unserved.add(`${path} (served from ${relative(root, file)})`);
     if (!file) {
       unserved.add(path);
       response.writeHead(404).end();
@@ -51,7 +55,9 @@ async function serveSource(root) {
   return `http://127.0.0.1:${server.address().port}`;
 }
 
-const base = source ? await serveSource(process.env.SHOTS_SOURCE_DIR) : process.env.SHOTS_BASE_URL;
+const base = source
+  ? await serveSource(process.env.SHOTS_SOURCE_DIR, source.slice(source.indexOf('=') + 1))
+  : process.env.SHOTS_BASE_URL;
 const out = process.env.SHOTS_OUT;
 const viewports = (process.env.SHOTS_WIDTHS || '').split(',').filter(Boolean);
 const scale = Number(process.env.SHOTS_SCALE || 1);

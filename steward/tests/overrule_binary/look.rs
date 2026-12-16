@@ -573,3 +573,113 @@ fn a_source_page_the_checkout_does_not_hold_is_not_captured() {
     }
     assert!(p.camera.runs.lock().unwrap().is_empty());
 }
+
+#[test_id(tubrax2)]
+#[test]
+fn one_page_against_two_images_of_one_size_keeps_a_render_and_record_of_each() {
+    let p = designed();
+    let first = image_of(&p, (1152, 650));
+    let second = p.run.path().join("issue-match/sp-x/image-2.png");
+    std::fs::copy(&first, &second).unwrap();
+    let second = second.display().to_string();
+    let kept: Vec<String> = [&first, &second]
+        .iter()
+        .map(|image| {
+            let args = ["--source", SOURCE, "--width", "1440", "--image", image];
+            render_args(&p, &args).text
+        })
+        .collect();
+    for (file, image) in kept.iter().zip([&first, &second]) {
+        let record = std::fs::read_to_string(format!("{file}.source")).unwrap();
+        assert!(record.contains(image.as_str()), "{record}");
+    }
+}
+
+/// A `playwright` whose page fetches what it is sent to and every `src` it names.
+const BROWSER: &str = r#"
+import { appendFile } from 'node:fs/promises';
+const log = async (url) => {
+  const got = await fetch(url);
+  await appendFile(process.env.SEEN, `${new URL(url).pathname} ${got.status} ${got.ok ? await got.text() : ''}\n`);
+  return { ok: () => got.ok, status: () => got.status };
+};
+export const chromium = {
+  launch: async () => ({
+    close: async () => {},
+    newPage: async () => ({
+      close: async () => {},
+      screenshot: async () => Buffer.from('png'),
+      goto: async (url) => {
+        const answer = await log(url);
+        if (answer.ok()) {
+          const page = await (await fetch(url)).text();
+          for (const [, asset] of page.matchAll(/src="([^"]*)"/g)) await log(new URL(asset, url).href);
+        }
+        return answer;
+      },
+    }),
+  }),
+};
+"#;
+
+/// The capture script's run over `tree` for `page`: whether it passed, what the browser fetched
+/// and what it listed as unserved.
+fn served(tree: &Path, page: &str) -> (bool, String, String) {
+    let work = TempDir::new("source-server");
+    let module = work.path().join("node_modules/playwright");
+    std::fs::create_dir_all(&module).unwrap();
+    let package = r#"{"type":"module","exports":"./index.js"}"#;
+    std::fs::write(module.join("package.json"), package).unwrap();
+    std::fs::write(module.join("index.js"), BROWSER).unwrap();
+    let script = work.path().join("shots-capture.mjs");
+    let shipped = testkit::manifest_dir().join("../spira/testenv/shots-capture.mjs");
+    std::fs::copy(shipped, &script).unwrap();
+    let seen = work.path().join("seen");
+    let passed = std::process::Command::new("node")
+        .arg(&script)
+        .env("SHOTS_SOURCE_DIR", tree)
+        .env("SHOTS_SOURCE_PAGE", format!("p={page}"))
+        .env("SHOTS_OUT", work.path())
+        .env("SHOTS_WIDTHS", "390x300")
+        .env("SEEN", &seen)
+        .status()
+        .unwrap()
+        .success();
+    let read = |file: &Path| std::fs::read_to_string(file).unwrap_or_default();
+    (passed, read(&seen), read(&work.path().join("unserved")))
+}
+
+#[test_id(trbbtib)]
+#[test]
+fn the_capture_script_serves_the_pages_own_tree_and_names_what_it_did_not_hold() {
+    let dir = TempDir::new("source-tree");
+    let tree = dir.path().join("tree");
+    let page = r#"<img src="beside.js"><img src="/static/app.css"><img src="gone.js"><img src="/..%2Fsecret">"#;
+    for (file, text) in [
+        ("docs/page.html", page),
+        ("docs/beside.js", "beside"),
+        ("app/static/app.css", "rooted"),
+        ("other/gone.js", "another file"),
+        ("../secret", "secret"),
+    ] {
+        let file = tree.join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+    let (passed, seen, unserved) = served(&tree, "/docs/page.html");
+    assert!(passed, "{seen}");
+    let answered = [
+        "/docs/beside.js 200 beside",
+        "/static/app.css 200 rooted",
+        "/docs/gone.js 404",
+    ];
+    for said in answered {
+        assert!(seen.contains(said), "{said}: {seen}");
+    }
+    assert!(!seen.contains("200 secret"), "{seen}");
+    let elsewhere = "/static/app.css (served from app/static/app.css)";
+    for said in ["/docs/gone.js", elsewhere] {
+        assert!(unserved.contains(said), "{said}: {unserved}");
+    }
+    assert!(!served(&tree, "/docs/absent.html").0);
+}

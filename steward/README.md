@@ -83,8 +83,8 @@ the capture fails, naming both sizes.
 of the tip against that image: the tip's `[shots]` runs, and the capture script serves the source's tree in place of
 the product. `<page-url>` is a file of a repository (`.../blob/<branch>/<path>.html`; the branch may hold a slash),
 read from the checkout's remote-tracking ref as `work issue-match show` last fetched it, with every file of that
-commit beside it; a request the tree cannot answer by path is served the one file whose path ends with it, and any
-left unanswered is printed after the render. An attached page takes `--file`, the download `show` kept, and is
+commit beside it. A request outside the page's folder that the tree does not hold at its path (a root-absolute
+asset) is served the one file whose path ends with it; that and every unanswered request are printed after the render. An attached page takes `--file`, the download `show` kept, and is
 rendered alone. It is kept under `<run>/shots/source.<item>.…/<tip>/` with a `.source` file naming the URL, the
 commit and the image, so it is never a render of the tip. The checkout or copy it renders from is removed when it
 ends. Exit 1: the capture failed; 2: the page could not be read; 3: refused.

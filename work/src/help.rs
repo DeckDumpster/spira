@@ -325,7 +325,7 @@ pub static ENTRIES: &[Entry] = &[
             "a render is a `steward render` of this item at this tip",
             "a `none` renders every image; `differences <n>` has exactly n unmarked rows",
             "a marked row names an Apple system face the match rule lists; a verdict with no unmarked row lets the tip land",
-            "where the issue links source, a verdict follows `show`; a `source-render` or `host-drawn` row cites a source render of a listed page taken against that image, and every image has one or says `no-source`; `no-source` is refused while a linked page cannot be fetched",
+            "where the issue links source, a verdict follows `show`; a `source-render` or `host-drawn` row cites a source render of a listed page taken against that image at the viewport of the tip render on that row, and every image has one or says `no-source`",
             "the item still waits at the tip the pass names",
         ],
         refusals: &[],
