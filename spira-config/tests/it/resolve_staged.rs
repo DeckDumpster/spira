@@ -179,3 +179,84 @@ fn a_registry_override_that_is_not_a_trees_conf_d_resolves_unstaged_and_is_count
     let text = sink.expect(&[POINT], Duration::from_secs(30));
     assert_eq!(text.matches(POINT).count(), 1);
 }
+
+/// Production's `current` names `older`; the tree under test is `SPIRA_RELEASE`, as it is
+/// while a release is verified and activated.
+fn with_older_current(w: &World) -> PathBuf {
+    let releases = w.dir.path().join("releases");
+    let older = releases.join("older");
+    std::fs::create_dir_all(older.join("bin")).unwrap();
+    std::os::unix::fs::symlink(testkit::bin_exe("release"), older.join("bin/release")).unwrap();
+    std::os::unix::fs::symlink(&older, releases.join("current")).unwrap();
+    let text = std::fs::read_to_string(&w.production).unwrap();
+    let text = text
+        .lines()
+        .map(|l| {
+            if l.starts_with("releases = ") {
+                format!("releases = {:?}", releases.display().to_string())
+            } else {
+                l.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(&w.production, text + "\n").unwrap();
+    older
+}
+
+#[test_id(t7k5j01)]
+#[test]
+fn the_new_release_resolving_before_its_delta_is_written_reads_the_staged_config_and_counts_nothing(
+) {
+    let w = World::new("staged-new-release");
+    let older = with_older_current(&w);
+    let new = w.tree("new", &format!("[spira]\nstaged_probe_sec = {VALUE}\n"));
+    std::fs::create_dir_all(new.join("bin")).unwrap();
+    std::os::unix::fs::symlink(testkit::bin_exe("release"), new.join("bin/release")).unwrap();
+    assert_ne!(older, new);
+    let sink = Sink::start();
+    let (code, stdout, stderr) = w.resolve(&sink, &new, &new);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(
+        stdout.contains(&format!("{KEY}={VALUE}")) || stdout.contains(&format!("{KEY}='{VALUE}'")),
+        "{stdout}"
+    );
+    assert!(!pushed(&sink).contains(POINT));
+}
+
+#[test_id(t7k5j02)]
+#[test]
+fn the_new_release_whose_delta_does_not_apply_fails_with_the_stage_error_not_the_unstaged_config() {
+    let w = World::new("staged-new-refuses");
+    with_older_current(&w);
+    let new = w.tree("new", "[spira\nstaged_probe_sec = 1\n");
+    std::fs::create_dir_all(new.join("bin")).unwrap();
+    std::os::unix::fs::symlink(testkit::bin_exe("release"), new.join("bin/release")).unwrap();
+    let sink = Sink::start();
+    let (code, stdout, stderr) = w.resolve(&sink, &new, &new);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(stderr.contains("config-delta"), "{stderr}");
+    assert!(!stderr.contains("is not declared"), "{stderr}");
+}
+
+#[test_id(t7k5j03)]
+#[test]
+fn the_release_current_names_resolving_without_a_key_it_declares_is_counted() {
+    let w = World::new("staged-current-counted");
+    let older = with_older_current(&w);
+    for dir in ["conf.d", "conf.toml.d"] {
+        copy_dir(&home().join(dir), &older.join("spira").join(dir));
+    }
+    std::fs::write(
+        older.join("spira/conf.d").join(KEY),
+        std::fs::read_to_string(w.tree("scratch", "").join("spira/conf.d").join(KEY)).unwrap(),
+    )
+    .unwrap();
+    let sink = Sink::start();
+    let (code, _, stderr) = w.resolve(&sink, &older, &older);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("is not declared"), "{stderr}");
+    let text = sink.expect(&[POINT], Duration::from_secs(30));
+    assert_eq!(text.matches(POINT).count(), 1);
+}
