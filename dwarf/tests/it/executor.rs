@@ -1254,6 +1254,8 @@ fn a_session_on_the_built_executor_runs_to_its_end_with_its_commit_on_the_item_b
         .on_adapter(built_executor(&scratch));
     let (rc, log) = rig.run(Where::Registered, "work", &Stop::default());
     assert_eq!(rc, 7, "{log}");
+    let saga = std::fs::read(rig.run.join(format!("{ITEM}.saga"))).unwrap();
+    saga::check_output(&saga, "").expect("the built executor's run prints a saga");
     let tip = rig.seen.lock().unwrap().tip_at_submit.clone();
     let tip = tip.unwrap_or_else(|| panic!("no submit reached the service: {log}"));
     assert_ne!(tip, rig.base);
@@ -1306,4 +1308,73 @@ fn a_stop_ends_the_built_executors_agent_and_its_child_and_its_attempt_is_ended(
         .write_attempt_request(&rig.run, "at-1")
         .unwrap();
     assert_eq!(rig.registered().status(&request), Invocation::Ended);
+}
+
+/// The session is the recorded one, replayed by a stand-in for Claude Code.
+fn replaying(rig: &Rig) -> SessionSpec {
+    let recording =
+        testkit::manifest_dir().join("../saga-claude/tests/fixtures/claude/done.stream");
+    let mut spec = rig.spec("replay", None);
+    spec.prog = "cat".into();
+    let copy = rig.root.join("recording.stream");
+    std::fs::copy(recording, &copy).unwrap();
+    spec.args = vec![copy.display().to_string()];
+    spec
+}
+
+/// What the readers answer of the attempt in `saga`.
+fn judged(saga: &Path) -> (String, String, &'static str, Option<i64>) {
+    let mark = dwarf::conf::DEFAULT_TRACE_MARK;
+    let session = dwarf::ledger::session(Some(saga), mark).unwrap();
+    (
+        dwarf::trace::trace_tail(saga, mark, 20),
+        dwarf::ledger::session_result_fields(Some(saga), mark)
+            .unwrap()
+            .render(),
+        dwarf::decide::session_outcome(session.as_deref()),
+        dwarf::capacity::reset_at(saga, mark).unwrap(),
+    )
+}
+
+#[test_id(tok7u2d)]
+#[test]
+fn a_session_run_through_the_shipped_adapter_is_judged_as_a_local_one() {
+    let [local, far] = [Where::Local, Where::Registered].map(|at| {
+        // A rig per side: the local side is translated as dwarf translates it.
+        let rig = Rig::new();
+        let spec = replaying(&rig);
+        let saga = saga::saga_path(&spec.log);
+        let mut pump = saga_claude::Pump::new(spec.log.clone(), saga.clone());
+        let door = rig.door(at);
+        let stop = Stop::default();
+        let rc = rig
+            .launcher(at, &door)
+            .on(&spec, &stop, &WallClock::default());
+        drop(door);
+        assert_eq!((rc, stop.executor_failure()), (0, None), "{at:?}");
+        if at == Where::Local {
+            pump.step(0, true).unwrap();
+        }
+        judged(&saga)
+    });
+    assert_eq!(far, local);
+    assert_eq!(local.2, "unlanded");
+}
+
+#[test_id(thm8u96)]
+#[test]
+fn a_run_that_prints_the_tools_own_stream_is_the_executors_failure_not_an_attempt() {
+    let rig = Rig::new();
+    rig.flag("without-adapter");
+    let spec = replaying(&rig);
+    let door = rig.door(Where::Registered);
+    let stop = Stop::default();
+    let rc = rig
+        .launcher(Where::Registered, &door)
+        .on(&spec, &stop, &WallClock::default());
+    drop(door);
+    assert_ne!(rc, 0);
+    let why = stop.executor_failure().expect("the executor failed");
+    assert!(why.contains("printed no saga"), "{why}");
+    assert!(rig.verbs().contains(&"stop".to_string()));
 }

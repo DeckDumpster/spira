@@ -36,7 +36,9 @@ prepare)
     ;;
 run)
     # the shipped adapter program runs the tool; its stdout is the saga, its stderr the raw output
-    eval set -- "$(jq -r --arg adapter "$(cat "$here/program")" '["env","-i"] + (.env|to_entries|map("\(.key)=\(.value)")) + [$adapter, "claude", .prog] + .args | @sh' "$req")"
+    # a file `without-adapter` runs the tool bare, so that stdout is its own output
+    [ -e "$here/without-adapter" ] && : > "$here/program"
+    eval set -- "$(jq -r --arg adapter "$(cat "$here/program")" '["env","-i"] + (.env|to_entries|map("\(.key)=\(.value)")) + (if $adapter == "" then [] else [$adapter, "claude"] end) + [.prog] + .args | @sh' "$req")"
     if ! bwrap --bind / / true 2>/dev/null; then
         echo shared >> "$here/verbs"
         set -- sh -c 'cd "$0" && exec "$@"' "$wt" "$@"
