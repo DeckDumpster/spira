@@ -8,6 +8,7 @@ const TIP: &str = "aaaa111122223333444455556666777788889999";
 const NEXT: &str = "bbbb111122223333444455556666777788889999";
 const ONE: &str = "https://github.com/user-attachments/assets/1";
 const TWO: &str = "https://github.com/user-attachments/assets/2";
+const NO_ROUTE: &str = "image 1 | the render fails | grant: a browser that starts";
 
 struct Fake {
     bodies: BTreeMap<String, String>,
@@ -15,7 +16,7 @@ struct Fake {
     meta: BTreeMap<(String, String), String>,
     notes: Vec<(String, String)>,
     filed: Vec<String>,
-    asks: Vec<(String, String)>,
+    asks: Vec<(String, String, String)>,
     run: testkit::TempDir,
     unreadable: bool,
     rows_unreadable: bool,
@@ -136,8 +137,8 @@ impl World for Fake {
         self.filed.push(body.into());
         Ok(format!("sp-pass{}", self.filed.len()))
     }
-    fn ask_concierge(&mut self, item: &str, subject: &str, _: &str) -> Result<(), String> {
-        self.asks.push((item.into(), subject.into()));
+    fn ask_concierge(&mut self, item: &str, subject: &str, body: &str) -> Result<(), String> {
+        self.asks.push((item.into(), subject.into(), body.into()));
         Ok(())
     }
     fn fetch(&mut self, _: &str, to: &Path) -> Result<(), String> {
@@ -385,7 +386,7 @@ fn cannot_check_keeps_the_tip_and_asks_the_concierge_once_naming_the_item() {
     let mut f = Fake::submitted(&[ONE]);
     f.say(
         &["cannot-check"],
-        "image 1: no path reaches the empty state",
+        "image 1 | the empty state is reached by a drag | grant: a drag render step",
     )
     .unwrap();
     assert!(f.held() && f.rows[ITEM].state == BeadState::Submitted);
@@ -403,7 +404,7 @@ fn cannot_check_keeps_the_tip_and_asks_the_concierge_once_naming_the_item() {
 fn a_pass_finishes_only_once_its_tip_has_a_verdict_or_is_moot() {
     let mut f = Fake::submitted(&[ONE]);
     assert!(done_refusal(&f, PASS).unwrap().1.contains("no verdict"));
-    f.say(&["cannot-check"], "no route").unwrap();
+    f.say(&["cannot-check"], NO_ROUTE).unwrap();
     assert_eq!(done_refusal(&f, PASS), None);
     let mut moved = Fake::submitted(&[ONE]);
     moved.submit(NEXT);
@@ -451,7 +452,7 @@ fn show_gives_each_image_its_render_command_and_the_order_for_the_width() {
         "A state reached by clicking, hovering, scrolling or typing on the page is rendered with steps.",
         "`--click '<locator>'`, `--hover '<locator>'`, `--scroll '<locator>'` and `--type '<locator>' '<text>'`",
         "A step that fails is tried again with another locator for the same element before anything else is recorded.",
-        "A state the page reaches only by some other gesture (a drag, a file chosen, a timed change) is `cannot-check`, naming the gesture.",
+        "a state reached only by a gesture the render steps cannot perform (a drag, a file chosen, a timed change)",
     ] {
         at(said);
     }
@@ -511,7 +512,7 @@ fn a_pass_run_by_hand_on_a_landed_item_records_its_differences_and_moves_nothing
 fn a_tip_that_could_not_be_checked_says_so_on_the_item_and_can_be_passed_again() {
     let mut f = Fake::submitted(&[ONE]);
     file_owed(&mut f, ITEM).unwrap();
-    f.say(&["cannot-check"], "no route").unwrap();
+    f.say(&["cannot-check"], NO_ROUTE).unwrap();
     assert_eq!(
         f.metadata(ITEM, VERDICT_KEY).unwrap(),
         Some(format!("cannot-check {TIP}"))
@@ -524,6 +525,8 @@ fn a_tip_that_could_not_be_checked_says_so_on_the_item_and_can_be_passed_again()
     assert_eq!(f.filed.len(), 2);
     assert_eq!(f.metadata(ITEM, VERDICT_KEY).unwrap(), Some(String::new()));
 }
+
+const RASTER: &str = "grant: the image in a raster format whose size can be read";
 
 /// A WebP header of the extended form, `width` pixels wide.
 fn webp_of(width: u32) -> Vec<u8> {
@@ -545,7 +548,11 @@ fn a_webp_is_named_by_its_format_and_an_svg_is_said_to_be_unviewable() {
         "{said}"
     );
     std::fs::write(&file, b"<?xml version=\"1.0\"?><svg width=\"9\"/>").unwrap();
-    assert!(describe(&file, "steward render").0.contains("cannot-check"));
+    let said = describe(&file, "steward render").0;
+    assert!(
+        said.contains("cannot-check") && said.contains(RASTER),
+        "{said}"
+    );
 }
 
 #[test_id(t3lhrcj)]
@@ -556,6 +563,7 @@ fn an_image_of_no_readable_size_is_cannot_check_and_gets_no_render_command() {
     std::fs::write(&file, b"\xFF\xD8torn").unwrap();
     let said = describe(&file, "steward render").0;
     assert!(said.contains("record `cannot-check`"), "{said}");
+    assert!(said.contains(RASTER), "{said}");
     assert!(!said.contains("Render:"), "{said}");
 }
 
@@ -710,6 +718,14 @@ fn a_source_page_that_cannot_be_fetched_is_named_with_its_error_as_cannot_check(
     assert!(
         out.contains(gone) && out.contains("holds no branch") && out.contains("`cannot-check`"),
         "{out}"
+    );
+    let grant = out
+        .lines()
+        .find(|l| l.contains("grant: access to "))
+        .expect(&out);
+    assert!(
+        grant.contains(&format!("grant: access to {gone}")) && grant.contains("holds no branch"),
+        "{grant}"
     );
     let a = f.render(TIP, BUILT);
     f.say(
@@ -1116,4 +1132,172 @@ fn a_folder_that_cannot_be_listed_is_named_and_its_linked_page_still_listed() {
         out.contains("could not be listed: the tree is unreadable"),
         "{out}"
     );
+}
+
+/// Image 1's state has no way in.
+const NO_PATH: &str = "image 1 | the empty basket | no-path: a URL or control that empties it";
+
+#[test_id(to3lcgp)]
+#[test]
+fn a_state_the_built_page_cannot_reach_returns_the_item_naming_it_and_asks_nobody() {
+    let mut f = Fake::submitted(&[ONE]);
+    f.say(&["unreachable"], NO_PATH).unwrap();
+    let row = &f.rows[ITEM];
+    assert_eq!(row.state, BeadState::Rework);
+    assert_eq!(row.reason.as_deref(), Some("issue-match-unreachable"));
+    assert_eq!(row.ejected_red_tip.as_deref(), Some(TIP));
+    let note = &f.notes.last().unwrap().1;
+    assert!(
+        note.starts_with(&format!(
+            "Issue match at {TIP}: 1 image(s) the built page gives no way to check."
+        )),
+        "{note}"
+    );
+    assert!(
+        note.contains(&format!(
+            "{ONE} | the empty basket | no-path: a URL or control that empties it"
+        )),
+        "{note}"
+    );
+    assert!(f.asks.is_empty(), "{:?}", f.asks);
+    assert_eq!(
+        f.metadata(ITEM, VERDICT_KEY).unwrap(),
+        Some(format!("unreachable {TIP}"))
+    );
+    assert_eq!(done_refusal(&f, PASS), None);
+}
+
+#[test_id(ts1tgle)]
+#[test]
+fn a_state_without_its_content_returns_the_item_from_each_state_and_moves_no_landed_one() {
+    let rows = format!("{TWO} | the filled basket | no-content: the basket's lines");
+    for (state, after) in [
+        (BeadState::Certified, BeadState::Rework),
+        (BeadState::InDelivery, BeadState::Rework),
+        (BeadState::Landed, BeadState::Landed),
+    ] {
+        let mut f = Fake::submitted(&[ONE, TWO]);
+        f.rows.get_mut(ITEM).unwrap().state = state;
+        f.say(&["unreachable"], &rows).unwrap();
+        assert_eq!(f.rows[ITEM].state, after, "{state:?}");
+        let note = &f.notes.last().unwrap().1;
+        assert!(note.contains(&rows), "{note}");
+        assert!(f.asks.is_empty(), "{:?}", f.asks);
+        assert_eq!(done_refusal(&f, PASS), None, "{state:?}");
+    }
+}
+
+#[test_id(tw9h4fq)]
+#[test]
+fn an_unreachable_row_that_does_not_say_which_image_state_and_gap_records_nothing() {
+    let mut f = Fake::submitted(&[ONE]);
+    for (row, said) in [
+        (
+            "image 2 | a state | no-path: x",
+            "not one of the item's images",
+        ),
+        ("image 1 | | no-path: x", "lacks the state"),
+        ("image 1 | no-content: x", "lacks the state"),
+        (
+            "image 1 | a state",
+            "lacks a `no-path:` or `no-content:` cell",
+        ),
+        (
+            "image 1 | a state | it is gone",
+            "lacks a `no-path:` or `no-content:` cell",
+        ),
+        (
+            "image 1 | a state | no-path: ",
+            "lacks a `no-path:` or `no-content:` cell",
+        ),
+        ("", "no rows"),
+    ] {
+        // A good row beside a bad one is not recorded either.
+        let rows = match row {
+            "" => String::new(),
+            row => format!("{NO_PATH}\n{row}"),
+        };
+        let (code, why) = f.say(&["unreachable"], &rows).unwrap_err();
+        assert!(code == REFUSED && why.contains(said), "{row}: {why}");
+    }
+    assert_eq!(f.rows[ITEM].state, BeadState::Submitted);
+    assert!(f.notes.is_empty() && f.asks.is_empty());
+    assert_eq!(f.metadata(ITEM, VERDICT_KEY).unwrap(), None);
+}
+
+#[test_id(t15oeth)]
+#[test]
+fn every_cannot_check_row_and_its_grant_reach_the_item_and_the_concierge() {
+    let rows = [
+        format!("{ONE} | could not be fetched: 404 | grant: access to {ONE}"),
+        "image 2 | an SVG | grant: the image as a PNG".into(),
+        format!("{PAGE} | the page could not be fetched | grant: access to {PAGE}"),
+        "image 1 | the render failed: a | b | grant: a browser that starts".into(),
+        "image 2 | reached only by a drag | grant: a drag render step".into(),
+    ];
+    let mut f = Fake::submitted(&[ONE, TWO]);
+    f.say(&["cannot-check"], &rows.join("\n")).unwrap();
+    let note = &f.notes.last().unwrap().1;
+    let [(_, _, ask)] = f.asks.as_slice() else {
+        panic!("{:?}", f.asks)
+    };
+    for row in &rows {
+        assert!(note.contains(&format!("\n- {row}")), "{note}");
+        assert!(ask.contains(&format!("\n- {row}")), "{ask}");
+    }
+    assert!(ask.contains("file --again --actor concierge"), "{ask}");
+    assert!(f.held() && f.rows[ITEM].state == BeadState::Submitted);
+}
+
+#[test_id(t5ou64s)]
+#[test]
+fn a_cannot_check_row_that_names_nothing_to_grant_records_nothing() {
+    let mut f = Fake::submitted(&[ONE]);
+    for bad in [
+        "image 1: no path reaches the empty state",
+        "image 1 | the render failed",
+        "image 1 | the render failed | a browser",
+        "image 1 | the render failed | grant:",
+        "image 1 | the render failed | grant:   ",
+    ] {
+        let rows = format!("{NO_ROUTE}\n{bad}");
+        let (code, why) = f.say(&["cannot-check"], &rows).unwrap_err();
+        assert!(
+            code == REFUSED && why.contains("every row names what to grant"),
+            "{bad}: {why}"
+        );
+    }
+    for (bad, said) in [
+        ("", "no rows"),
+        (" | why | grant: x", "lacks the image or source page"),
+        ("image 1 | | grant: x", "lacks why"),
+    ] {
+        let (code, why) = f.say(&["cannot-check"], bad).unwrap_err();
+        assert!(code == REFUSED && why.contains(said), "{bad}: {why}");
+    }
+    assert!(f.notes.is_empty() && f.asks.is_empty());
+    assert_eq!(f.metadata(ITEM, VERDICT_KEY).unwrap(), None);
+}
+
+#[test_id(t2b63ii)]
+#[test]
+fn the_rune_and_show_say_when_a_state_is_unreachable_and_when_it_cannot_be_checked() {
+    let mut f = Fake::submitted(&[ONE]);
+    let shown = f.say(&["show"], "").unwrap();
+    let rune =
+        std::fs::read_to_string(testkit::manifest_dir().join("../spira/runes/issue-match.md"))
+            .unwrap();
+    for text in [&shown, &rune] {
+        let text = words(text);
+        for said in [
+            "`unreachable`: only when you have read the tip's repository and its rendered page",
+            "no URL and no element that any render step reaches the state through",
+            "renders without the content the state needs",
+            "`cannot-check`: an image that cannot be read, a linked source page that cannot be fetched or rendered, a render that fails after other locators were tried",
+            "a state reached only by a gesture the render steps cannot perform",
+        ] {
+            assert!(text.contains(said), "{said}: {text}");
+        }
+    }
+    assert!(rune.contains("work issue-match unreachable"), "{rune}");
 }

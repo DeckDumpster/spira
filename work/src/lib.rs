@@ -1115,7 +1115,7 @@ pub fn gather_body(
         "source-verdict" | "issue-match"
             if matches!(
                 args.first().map(String::as_str),
-                Some("match" | "gaps" | "none" | "differences" | "cannot-check")
+                Some("match" | "gaps" | "none" | "differences" | "unreachable" | "cannot-check")
             ) =>
         {
             let mut args = args.to_vec();
@@ -1479,6 +1479,12 @@ mod tests {
                 &["gaps", "2", "--body-file", "f"][..],
                 &["gaps", "2"][..],
             ),
+            (
+                "issue-match",
+                &["unreachable", "--body-file", "f"][..],
+                &["unreachable"][..],
+            ),
+            ("issue-match", &["unreachable"][..], &["unreachable"][..]),
         ] {
             let (args, body) =
                 gather_body(verb, &argv(args), |_| Ok("B\n".into()), || Ok("B\n".into())).unwrap();
