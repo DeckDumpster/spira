@@ -2,9 +2,53 @@
 
 use crate::ports::{Piece, Ports};
 use crate::shell::{self, ShellEnv};
+use spira_config::bounded::{answered, how_it_ended, CALL_TIMEOUT_SECS};
 use spira_config::repo_admin::cut_worktree;
 use spira_config::repos::{self, Registry};
 use std::path::{Path, PathBuf};
+
+type Git<'a> = dyn Fn(&[&str]) -> Result<std::process::Output, String> + 'a;
+
+fn failed(args: &[&str], out: &std::process::Output) -> String {
+    let said = match String::from_utf8_lossy(&out.stderr).trim() {
+        "" => how_it_ended(out.status.code(), CALL_TIMEOUT_SECS),
+        said => said.to_string(),
+    };
+    let args: Vec<&str> = args
+        .iter()
+        .copied()
+        .filter(|a| *a != "--name-only")
+        .collect();
+    format!("git {}: {said}", args.join(" "))
+}
+
+fn said(git: &Git, args: &[&str]) -> Result<String, String> {
+    let out = git(args)?;
+    if !out.status.success() {
+        return Err(failed(args, &out));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// The committed file `spec` names; `None` only when git itself answered that it has none.
+pub(crate) fn read_committed(spec: &str, git: &Git) -> Result<Option<String>, String> {
+    let probe = ["cat-file", "-e", spec];
+    let out = git(&probe)?;
+    if !out.status.success() {
+        if answered(out.status.code()) {
+            return Ok(None);
+        }
+        return Err(failed(&probe, &out));
+    }
+    said(git, &["show", spec]).map(Some)
+}
+
+fn listed(spec: &str, git: &Git) -> Result<Vec<String>, String> {
+    Ok(said(git, &["ls-tree", "--name-only", spec])?
+        .lines()
+        .map(|l| l.rsplit('/').next().unwrap_or(l).to_string())
+        .collect())
+}
 
 pub struct Real {
     reg: Registry,
@@ -37,8 +81,8 @@ impl Real {
     }
 
     pub fn land(&self, repo: &str) -> Result<String, String> {
-        repos::landref(&self.reg, repo)
-            .ok_or_else(|| format!("{repo}'s landing ref does not resolve"))
+        repos::landref_explained(&self.reg, repo)
+            .map_err(|why| format!("{repo}'s landing ref does not resolve: {why}"))
     }
 
     fn git(&self, repo: &str, args: &[&str]) -> Result<std::process::Output, String> {
@@ -75,17 +119,7 @@ impl Ports for Real {
             };
         }
         let spec = format!("{}:{rel}", self.land(repo)?);
-        if !self.git(repo, &["cat-file", "-e", &spec])?.status.success() {
-            return Ok(None);
-        }
-        let out = self.git(repo, &["show", &spec])?;
-        if !out.status.success() {
-            return Err(format!(
-                "git show {spec}: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ));
-        }
-        Ok(Some(String::from_utf8_lossy(&out.stdout).into_owned()))
+        read_committed(&spec, &|args| self.git(repo, args))
     }
 
     fn shell_env(&self, repo: &str, tree: Option<&Path>) -> Result<shell::DevShell, String> {
@@ -126,6 +160,7 @@ impl Ports for Real {
                 name: p.name.into(),
                 detail: p.detail,
                 ok: p.ok,
+                untold: p.untold,
             })
             .collect()
     }
@@ -146,17 +181,7 @@ impl Ports for Real {
 
     fn workflow_files(&self, repo: &str) -> Result<Vec<String>, String> {
         let spec = format!("{}:{}/", self.land(repo)?, crate::clause::WORKFLOWS);
-        let out = self.git(repo, &["ls-tree", "--name-only", &spec])?;
-        if !out.status.success() {
-            return Err(format!(
-                "git ls-tree {spec}: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ));
-        }
-        Ok(String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .map(|l| l.rsplit('/').next().unwrap_or(l).to_string())
-            .collect())
+        listed(&spec, &|args| self.git(repo, args))
     }
 
     fn product_repos(&self) -> Vec<String> {
@@ -165,5 +190,37 @@ impl Ports for Real {
 
     fn registered(&self, repo: &str) -> bool {
         self.reg.names().iter().any(|n| n == repo)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use std::os::unix::process::ExitStatusExt;
+
+    pub(crate) fn ended(code: i32, stderr: &str) -> std::process::Output {
+        std::process::Output {
+            status: std::process::ExitStatus::from_raw(code << 8),
+            stdout: Vec::new(),
+            stderr: stderr.into(),
+        }
+    }
+
+    #[test_id(torny1e)]
+    #[test]
+    fn a_silent_show_or_ls_tree_says_how_it_ended() {
+        let killed_show = |args: &[&str]| Ok(ended(if args[0] == "show" { 124 } else { 0 }, ""));
+        assert_eq!(
+            read_committed("main:f", &killed_show).unwrap_err(),
+            "git show main:f: was killed at its 5s deadline"
+        );
+        assert_eq!(
+            listed("main:d/", &|_| Ok(ended(124, ""))).unwrap_err(),
+            "git ls-tree main:d/: was killed at its 5s deadline"
+        );
+        assert_eq!(
+            listed("main:d/", &|_| Ok(ended(128, "fatal: x\n"))).unwrap_err(),
+            "git ls-tree main:d/: fatal: x"
+        );
     }
 }

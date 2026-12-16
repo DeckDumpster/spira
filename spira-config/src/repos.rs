@@ -776,30 +776,6 @@ impl Registry {
 // `gh pr create --base` all at once.
 // ========================================================================================
 
-fn git_status_ok(repo: &str, args: &[&str]) -> bool {
-    crate::bounded::bounded("git")
-        .arg("-C")
-        .arg(repo)
-        .args(args)
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
-}
-
-fn git_stdout(repo: &str, args: &[&str]) -> Option<String> {
-    let out = crate::bounded::bounded("git")
-        .arg("-C")
-        .arg(repo)
-        .args(args)
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (!s.is_empty()).then_some(s)
-}
-
 /// `git -C <repo> remote` — every configured remote, one per line. A command failure reads
 /// as "no remotes," exactly as bash's own `$(git remote 2>/dev/null)` does (a failed
 /// substitution is just an empty string, and nothing downstream distinguishes the two).
@@ -824,51 +800,81 @@ pub(crate) fn git_remotes(repo: &str) -> Vec<String> {
     }
 }
 
+/// Runs `<program> -C <repo> <args>` under the call deadline.
+pub(crate) type GitRun<'a> =
+    dyn Fn(&Path, &str, &[&str]) -> std::io::Result<std::process::Output> + 'a;
+
+pub(crate) fn run_git(
+    program: &Path,
+    repo: &str,
+    args: &[&str],
+) -> std::io::Result<std::process::Output> {
+    crate::bounded::bounded(program)
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .output()
+}
+
+/// Why a landing ref did not resolve; `unanswered` when it rests on a git call that was killed
+/// or did not run, so the ref may well exist.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LandrefError {
+    pub why: String,
+    pub unanswered: bool,
+}
+
+impl LandrefError {
+    fn answered(why: String) -> Self {
+        LandrefError {
+            why,
+            unanswered: false,
+        }
+    }
+}
+
 /// `git rev-parse --verify -q <r>` — whether `r` resolves to an object in `repo`; the `Err` is
-/// git's own words: its stderr (empty under `-q`, so its exit status too), or the deadline (124).
-fn verify_ref_explained(git: &Path, repo: &str, r: &str) -> Result<(), String> {
+/// git's own words: its stderr, or how the call ended.
+fn verify_ref_explained(run: &GitRun, git: &Path, repo: &str, r: &str) -> Result<(), LandrefError> {
     if matches!(
         crate::git_refs::read_ref_in(Path::new(repo), r),
         crate::git_refs::Ref::Sha(_)
     ) {
         return Ok(());
     }
-    let out = crate::bounded::bounded(git)
-        .arg("-C")
-        .arg(repo)
-        .args(["rev-parse", "--verify", "-q", r])
-        .output()
-        .map_err(|e| format!("git did not run: {e}"))?;
+    let out = run(git, repo, &["rev-parse", "--verify", "-q", r]).map_err(|e| LandrefError {
+        why: format!("git did not run: {e}"),
+        unanswered: true,
+    })?;
     if out.status.success() {
         return Ok(());
     }
-    Err(exit_words(
-        out.status.code(),
-        &String::from_utf8_lossy(&out.stderr),
-    ))
+    Err(LandrefError {
+        why: exit_words(out.status.code(), &String::from_utf8_lossy(&out.stderr)),
+        unanswered: !crate::bounded::answered(out.status.code()),
+    })
 }
 
-/// A failed git call in its own words; `bounded` reports its deadline as exit 124.
+/// A failed git call in its own words, or how it ended when it had none.
 fn exit_words(code: Option<i32>, stderr: &str) -> String {
-    let code = match code {
-        Some(124) => "exit 124 (deadline)".to_string(),
-        Some(c) => format!("exit {c}"),
-        None => "killed by a signal".to_string(),
-    };
     let err = stderr.trim();
     if err.is_empty() {
-        code
-    } else {
-        format!("{code}: {err}")
+        return crate::bounded::how_it_ended(code, crate::bounded::CALL_TIMEOUT_SECS);
+    }
+    match code {
+        Some(124) => format!("exit 124 (deadline): {err}"),
+        Some(c) => format!("exit {c}: {err}"),
+        None => format!("killed by a signal: {err}"),
     }
 }
 
-fn verify_ref(repo: &str, r: &str) -> bool {
-    verify_ref_explained(Path::new("git"), repo, r).is_ok()
+/// What [`landref_explained`] says when git answered that the declared ref `r` is not there.
+pub fn missing_ref_reason(r: &str) -> String {
+    format!("tried {r}: {}", exit_words(Some(1), ""))
 }
 
-fn symbolic_ref_short(repo: &str, r: &str) -> Option<String> {
-    git_stdout(repo, &["symbolic-ref", "-q", "--short", r])
+fn verify_ref(repo: &str, r: &str) -> bool {
+    verify_ref_explained(&run_git, Path::new("git"), repo, r).is_ok()
 }
 
 /// `spira_landref [repo-path-or-name]` -> the base ref, or `None` if unresolvable.
@@ -880,6 +886,14 @@ pub fn landref(reg: &Registry, arg: &str) -> Option<String> {
 /// stderr, so a lock, a missing ref and a deadline read differently. `arg` containing a `/` is a
 /// repository PATH; otherwise it is a NAME (empty meaning the home repo), resolved through `reg.root`.
 pub fn landref_explained(reg: &Registry, arg: &str) -> Result<String, String> {
+    landref_lookup(reg, arg, &run_git).map_err(|e| e.why)
+}
+
+pub(crate) fn landref_lookup(
+    reg: &Registry,
+    arg: &str,
+    run: &GitRun,
+) -> Result<String, LandrefError> {
     let mut name = String::new();
     let repo = if arg.contains('/') {
         arg.to_string()
@@ -890,32 +904,61 @@ pub fn landref_explained(reg: &Registry, arg: &str) -> Result<String, String> {
             arg.to_string()
         };
         reg.root(&name)
-            .ok_or_else(|| format!("no repository named {name:?}"))?
+            .ok_or_else(|| LandrefError::answered(format!("no repository named {name:?}")))?
     };
     if name.is_empty() {
         name = reg.name_at(&repo).unwrap_or_default();
     }
     // `[ -e "$repo/.git" ]` — exists, not is-dir: a worktree's `.git` is a file.
     if !Path::new(&repo).join(".git").exists() {
-        return Err(format!("{repo} is not a git checkout"));
+        return Err(LandrefError::answered(format!(
+            "{repo} is not a git checkout"
+        )));
     }
     let mut tried: Vec<String> = Vec::new();
+    let unanswered = std::cell::Cell::new(false);
+    // A read that was killed is named among what was tried: it may have held the answer.
+    let lost: std::cell::RefCell<Vec<String>> = Default::default();
+    let ask = |args: &[&str]| -> Option<std::process::Output> {
+        let why = match run(Path::new("git"), &repo, args) {
+            Ok(out) if crate::bounded::answered(out.status.code()) => {
+                return out.status.success().then_some(out)
+            }
+            Ok(out) => exit_words(out.status.code(), &String::from_utf8_lossy(&out.stderr)),
+            Err(e) => format!("git did not run: {e}"),
+        };
+        unanswered.set(true);
+        lost.borrow_mut()
+            .push(format!("git {}: {why}", args.join(" ")));
+        None
+    };
+    let symbolic_ref = |r: &str| {
+        let out = ask(&["symbolic-ref", "-q", "--short", r])?;
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        (!s.is_empty()).then_some(s)
+    };
     let mut try_ref = |r: &str| match verify_ref_explained(
+        run,
         reg.git.as_deref().unwrap_or(Path::new("git")),
         &repo,
         r,
     ) {
         Ok(()) => true,
-        Err(why) => {
-            tried.push(format!("{r}: {why}"));
+        Err(e) => {
+            unanswered.set(unanswered.get() || e.unanswered);
+            tried.push(format!("{r}: {}", e.why));
             false
         }
     };
-    let none = |tried: Vec<String>| {
-        Err(if tried.is_empty() {
-            "no ref to try".to_string()
-        } else {
-            format!("tried {}", tried.join("; "))
+    let none = |mut tried: Vec<String>| {
+        tried.extend(lost.borrow().iter().cloned());
+        Err(LandrefError {
+            why: if tried.is_empty() {
+                "no ref to try".to_string()
+            } else {
+                format!("tried {}", tried.join("; "))
+            },
+            unanswered: unanswered.get(),
         })
     };
 
@@ -932,7 +975,7 @@ pub fn landref_explained(reg: &Registry, arg: &str) -> Result<String, String> {
     }
 
     // 2 — the remote's own declared default, as cached locally.
-    if let Some(r) = symbolic_ref_short(&repo, "refs/remotes/origin/HEAD") {
+    if let Some(r) = symbolic_ref("refs/remotes/origin/HEAD") {
         if try_ref(&r) {
             return Ok(r);
         }
@@ -952,8 +995,8 @@ pub fn landref_explained(reg: &Registry, arg: &str) -> Result<String, String> {
             None
         };
         if let Some(remote) = remote {
-            if git_status_ok(&repo, &["remote", "set-head", &remote, "--auto"]) {
-                if let Some(r) = symbolic_ref_short(&repo, &format!("refs/remotes/{remote}/HEAD")) {
+            if ask(&["remote", "set-head", &remote, "--auto"]).is_some() {
+                if let Some(r) = symbolic_ref(&format!("refs/remotes/{remote}/HEAD")) {
                     if try_ref(&r) {
                         return Ok(r);
                     }
@@ -965,7 +1008,7 @@ pub fn landref_explained(reg: &Registry, arg: &str) -> Result<String, String> {
 
     // 4 — no remote at all: the repository's own current branch, the only rung that reads
     // a checkout's HEAD at all.
-    if let Some(r) = symbolic_ref_short(&repo, "HEAD") {
+    if let Some(r) = symbolic_ref("HEAD") {
         if try_ref(&r) {
             return Ok(r);
         }

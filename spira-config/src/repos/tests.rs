@@ -973,7 +973,7 @@ fn landref_explained_names_the_ref_tried_when_it_is_absent() {
     );
     let why = landref_explained(&reg, "r").unwrap_err();
     assert!(
-        why.contains("local/main") && why.contains("exit 1"),
+        why.contains("local/main") && why.contains("exited 1 with no message"),
         "{why}"
     );
     assert_eq!(landref(&reg, "r"), None);
@@ -1025,13 +1025,13 @@ fn a_declared_base_is_resolved_from_the_ref_files_when_git_would_refuse_the_dire
 #[test_id(tl8nuxk)]
 #[test]
 fn a_deadline_a_missing_ref_and_a_lock_read_differently() {
-    assert_eq!(exit_words(Some(124), ""), "exit 124 (deadline)");
-    assert_eq!(exit_words(Some(1), ""), "exit 1");
+    assert_eq!(exit_words(Some(124), ""), "was killed at its 5s deadline");
+    assert_eq!(exit_words(Some(1), ""), "exited 1 with no message");
     assert_eq!(
         exit_words(Some(128), " fatal: Unable to create '.git/index.lock' \n"),
         "exit 128: fatal: Unable to create '.git/index.lock'"
     );
-    assert_eq!(exit_words(None, ""), "killed by a signal");
+    assert_eq!(exit_words(None, ""), "ended with no exit status");
 }
 
 #[test_id(t5rjpco)]
