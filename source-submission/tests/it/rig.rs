@@ -224,6 +224,19 @@ impl Rig {
         write_config(self.root.path(), &self.address, port);
     }
 
+    pub fn configure_address(&self, address: &str) {
+        write_config(self.root.path(), address, self.port);
+    }
+
+    pub fn wait_for_said(&self, what: &str) {
+        self.said.wait(CAP, |said| {
+            said.iter()
+                .any(|l| l.contains(what))
+                .then_some(())
+                .ok_or_else(|| format!("the program never said {what}: {said:?}"))
+        });
+    }
+
     pub fn wait_for_program_up(&self) {
         self.started.wait(CAP, |n| {
             (*n > 0)

@@ -1,13 +1,17 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::io;
+use std::net::{IpAddr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use runtime::programs::{Journaled, Request, Response};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::UnixStream;
-use tokio::sync::mpsc;
+use tokio::net::{TcpListener, UnixStream};
+use tokio::sync::{broadcast, mpsc};
 
 use super::*;
+use crate::wake::{Kernel, Pending, Report};
 
 fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0")
@@ -37,9 +41,6 @@ fn config(port: u16) -> spira_submission::Config {
 }
 
 const FAST: Timing = Timing {
-    dormant_recheck: Duration::from_millis(20),
-    bind_first: Duration::from_millis(10),
-    bind_cap: Duration::from_millis(40),
     io: Duration::from_secs(5),
 };
 
@@ -72,11 +73,24 @@ impl Scheduler {
     }
 }
 
-fn serving(
+type Program = tokio::task::JoinHandle<std::io::Result<()>>;
+
+fn serving(read: impl Fn() -> Round + Send + Sync + 'static) -> (Scheduler, Program) {
+    served(read, vec![], Arc::new(Kernel))
+}
+
+fn served(
     read: impl Fn() -> Round + Send + Sync + 'static,
-) -> (Scheduler, tokio::task::JoinHandle<std::io::Result<()>>) {
+    config_files: Vec<PathBuf>,
+    host: Arc<dyn Host>,
+) -> (Scheduler, Program) {
     let (ours, theirs) = UnixStream::pair().unwrap();
-    let program = tokio::spawn(serve(theirs, Arc::new(read), FAST));
+    let ports = Ports {
+        read: Arc::new(read),
+        config_files,
+        host,
+    };
+    let program = tokio::spawn(serve(theirs, ports, FAST));
     let (from, to) = ours.into_split();
     (
         Scheduler {
@@ -104,6 +118,143 @@ fn held(port: u16) -> bool {
     std::net::TcpListener::bind(("127.0.0.1", port)).is_err()
 }
 
+fn answers(port: u16) -> bool {
+    std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
+}
+
+/// Runs out every timer the program could hold, for a day of them.
+async fn a_day_passes() {
+    tokio::time::pause();
+    tokio::time::sleep(Duration::from_secs(86_400)).await; // clock-safe: virtual, the runtime is paused
+    tokio::time::resume();
+}
+
+/// A reader of one config, counting its reads; `enabled` decides whether it is there yet.
+fn counted(
+    port: u16,
+    cert: PathBuf,
+    key: PathBuf,
+    enabled: impl Fn() -> bool + Send + Sync + 'static,
+) -> (Arc<AtomicUsize>, impl Fn() -> Round + Send + Sync + 'static) {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let count = reads.clone();
+    let read = move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        let mut c = config(port);
+        (c.cert, c.key) = (cert.clone(), key.clone());
+        Round {
+            config: Ok(enabled().then_some(c)),
+            delivery: None,
+        }
+    };
+    (reads, read)
+}
+
+/// The kernel as the program meets it, watched: binds are counted, and each report the program
+/// has finished with is handed on. `absent` stands for the address not being on the host, with
+/// address reports sent by the test.
+struct Watched {
+    binds: Arc<AtomicUsize>,
+    handled: mpsc::UnboundedSender<Report>,
+    absent: Arc<AtomicBool>,
+    added: broadcast::Sender<Report>,
+    refuses_sockets: bool,
+}
+
+struct Seen {
+    inner: Box<dyn Reports>,
+    last: Option<Report>,
+    handled: mpsc::UnboundedSender<Report>,
+}
+
+impl Reports for Seen {
+    fn next(&mut self) -> Pending<'_, Result<Report, String>> {
+        Box::pin(async move {
+            if let Some(report) = self.last.take() {
+                let _ = self.handled.send(report);
+            }
+            let report = self.inner.next().await?;
+            self.last = Some(report.clone());
+            Ok(report)
+        })
+    }
+}
+
+struct Sent(broadcast::Receiver<Report>);
+
+impl Reports for Sent {
+    fn next(&mut self) -> Pending<'_, Result<Report, String>> {
+        Box::pin(async move { self.0.recv().await.map_err(|e| e.to_string()) })
+    }
+}
+
+impl Watched {
+    fn new() -> (Watched, mpsc::UnboundedReceiver<Report>) {
+        let (handled, heard) = mpsc::unbounded_channel();
+        let watched = Watched {
+            binds: Arc::default(),
+            handled,
+            absent: Arc::default(),
+            added: broadcast::channel(16).0,
+            refuses_sockets: false,
+        };
+        (watched, heard)
+    }
+
+    fn seen(&self, inner: Box<dyn Reports>) -> Box<dyn Reports> {
+        Box::new(Seen {
+            inner,
+            last: None,
+            handled: self.handled.clone(),
+        })
+    }
+}
+
+impl Host for Watched {
+    fn destroyed_sockets(&self) -> Result<Box<dyn Reports>, String> {
+        if self.refuses_sockets {
+            return Err("no netlink here".into());
+        }
+        Kernel.destroyed_sockets().map(|r| self.seen(r))
+    }
+
+    fn added_addresses(&self) -> Result<Box<dyn Reports>, String> {
+        Ok(self.seen(Box::new(Sent(self.added.subscribe()))))
+    }
+
+    fn bind(&self, addr: SocketAddr) -> Pending<'_, io::Result<TcpListener>> {
+        self.binds.fetch_add(1, Ordering::SeqCst);
+        if self.absent.load(Ordering::SeqCst) {
+            return Box::pin(async { Err(io::ErrorKind::AddrNotAvailable.into()) });
+        }
+        Kernel.bind(addr)
+    }
+}
+
+/// A listener asked to listen on a port `blocker` holds, then left a day; the blocker is
+/// dropped with nothing sent, and the program takes the port on its second bind.
+async fn takes_the_port_once_freed(blocker: std::net::TcpListener) {
+    let port = blocker.local_addr().unwrap().port();
+    assert!(held(port), "the blocker holds the IPv4 port");
+    let (host, _heard) = Watched::new();
+    let binds = host.binds.clone();
+    let read = move || Round {
+        config: Ok(Some(config(port))),
+        delivery: None,
+    };
+    let (mut scheduler, _program) = served(read, vec![], Arc::new(host));
+    let why = scheduler.ask(LISTEN, "").await.unwrap_err();
+    assert!(
+        why.contains("bind") && why.contains(&port.to_string()),
+        "{why}"
+    );
+    a_day_passes().await;
+    assert_eq!(binds.load(Ordering::SeqCst), 1);
+    drop(blocker);
+    eventually("the listener took the freed address", || answers(port)).await;
+    assert_eq!(binds.load(Ordering::SeqCst), 2);
+}
+
 #[test_id(taz5vj8)]
 #[tokio::test]
 async fn a_program_takes_no_address_until_it_is_told_to_listen_and_a_probe_is_only_refused() {
@@ -124,17 +275,81 @@ async fn a_program_takes_no_address_until_it_is_told_to_listen_and_a_probe_is_on
 #[tokio::test]
 async fn an_unconfigured_program_is_dormant_and_listens_once_a_config_is_written_with_no_reload() {
     let port = free_port();
-    let written = Arc::new(AtomicBool::new(false));
-    let seen = written.clone();
-    let (mut scheduler, _) = serving(move || Round {
-        config: Ok(seen.load(Ordering::SeqCst).then(|| config(port))),
-        delivery: None,
-    });
+    let dir = testkit::TempDir::new("submission-config");
+    let written = dir.path().join("settings");
+    let file = written.clone();
+    let (reads, read) = counted(
+        port,
+        fixture("test-cert.pem"),
+        fixture("test-key.pem"),
+        move || file.exists(),
+    );
+    let (mut scheduler, _program) = served(read, vec![written.clone()], Arc::new(Kernel));
     let said = scheduler.ask(LISTEN, "").await.unwrap();
     assert!(said.contains("dormant"), "{said}");
     assert!(!held(port));
-    written.store(true, Ordering::SeqCst);
-    eventually("the listener took the address", || held(port)).await;
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    std::fs::write(&written, "").unwrap();
+    eventually("the listener took the address", || answers(port)).await;
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+}
+
+/// A program dormant because `key` is not a file, with the certificate in place.
+async fn dormant_for_want_of(key: &Path, port: u16) -> (Scheduler, Program, Arc<AtomicUsize>) {
+    let (reads, read) = counted(port, fixture("test-cert.pem"), key.into(), || true);
+    let (mut scheduler, program) = served(read, vec![], Arc::new(Kernel));
+    let said = scheduler.ask(LISTEN, "").await.unwrap();
+    assert!(said.contains("certificate or key is not a file"), "{said}");
+    assert!(!held(port));
+    (scheduler, program, reads)
+}
+
+#[test_id(tpm3lmn)]
+#[tokio::test]
+async fn a_program_dormant_for_want_of_its_key_listens_once_the_key_is_written() {
+    let port = free_port();
+    let dir = testkit::TempDir::new("submission-key");
+    let key = dir.path().join("key.pem");
+    let (_scheduler, _program, reads) = dormant_for_want_of(&key, port).await;
+    std::fs::write(&key, std::fs::read(fixture("test-key.pem")).unwrap()).unwrap();
+    eventually("the listener took the address", || answers(port)).await;
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+}
+
+#[test_id(tf2k82j)]
+#[tokio::test]
+async fn a_key_in_a_directory_that_did_not_exist_is_seen_when_it_arrives() {
+    let port = free_port();
+    let dir = testkit::TempDir::new("submission-tls");
+    let key = dir.path().join("tls/live/key.pem");
+    let (_scheduler, _program, _) = dormant_for_want_of(&key, port).await;
+    std::fs::create_dir_all(key.parent().unwrap()).unwrap();
+    std::fs::write(&key, "key").unwrap();
+    eventually("the listener took the address", || answers(port)).await;
+}
+
+#[test_id(tg8sgbt)]
+#[tokio::test]
+async fn a_key_that_is_a_link_is_seen_when_what_it_points_at_is_written() {
+    let port = free_port();
+    let dir = testkit::TempDir::new("submission-link");
+    std::fs::create_dir(dir.path().join("archive")).unwrap();
+    let key = dir.path().join("key.pem");
+    std::os::unix::fs::symlink("archive/key1.pem", &key).unwrap();
+    let (_scheduler, _program, _) = dormant_for_want_of(&key, port).await;
+    std::fs::write(dir.path().join("archive/key1.pem"), "key").unwrap();
+    eventually("the listener took the address", || answers(port)).await;
+}
+
+#[test_id(tnwkuem)]
+#[tokio::test]
+async fn a_dormant_program_given_no_write_reads_its_config_no_second_time() {
+    let port = free_port();
+    let dir = testkit::TempDir::new("submission-quiet");
+    let (_scheduler, _program, reads) =
+        dormant_for_want_of(&dir.path().join("key.pem"), port).await;
+    a_day_passes().await;
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
 }
 
 #[test_id(t4lzf0i)]
@@ -156,6 +371,105 @@ async fn a_bind_that_fails_is_answered_with_its_error_and_tried_again_until_the_
         std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
     })
     .await;
+}
+
+#[test_id(to3l8dn)]
+#[tokio::test]
+async fn a_held_port_is_bound_again_when_its_holder_is_destroyed_and_not_before() {
+    takes_the_port_once_freed(std::net::TcpListener::bind("127.0.0.1:0").unwrap()).await;
+}
+
+#[test_id(totf1kn)]
+#[tokio::test]
+async fn an_ipv4_port_held_by_a_dual_stack_listener_is_bound_again_when_that_is_destroyed() {
+    takes_the_port_once_freed(std::net::TcpListener::bind("[::]:0").unwrap()).await;
+}
+
+#[test_id(tzf2pdu)]
+#[tokio::test]
+async fn a_socket_destroyed_on_another_port_leaves_the_program_waiting() {
+    let blocker = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = blocker.local_addr().unwrap().port();
+    let (host, mut heard) = Watched::new();
+    let binds = host.binds.clone();
+    let read = move || Round {
+        config: Ok(Some(config(port))),
+        delivery: None,
+    };
+    let (mut scheduler, _program) = served(read, vec![], Arc::new(host));
+    scheduler.ask(LISTEN, "").await.unwrap_err();
+    let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let gone = other.local_addr().unwrap();
+    drop(other);
+    while heard.recv().await.expect("a report") != Report::Destroyed(gone) {}
+    assert_eq!(binds.load(Ordering::SeqCst), 1);
+}
+
+#[test_id(tnqljje)]
+#[tokio::test]
+async fn an_absent_address_is_bound_again_when_that_address_is_added_and_for_no_other() {
+    let port = free_port();
+    let (host, mut heard) = Watched::new();
+    let (binds, absent, added) = (host.binds.clone(), host.absent.clone(), host.added.clone());
+    absent.store(true, Ordering::SeqCst);
+    let read = move || Round {
+        config: Ok(Some(config(port))),
+        delivery: None,
+    };
+    let (mut scheduler, _program) = served(read, vec![], Arc::new(host));
+    let why = scheduler.ask(LISTEN, "").await.unwrap_err();
+    assert!(why.contains("bind"), "{why}");
+    let other: IpAddr = "192.0.2.9".parse().unwrap();
+    added.send(Report::Added(other)).unwrap();
+    assert_eq!(heard.recv().await, Some(Report::Added(other)));
+    a_day_passes().await;
+    assert_eq!(binds.load(Ordering::SeqCst), 1);
+    absent.store(false, Ordering::SeqCst);
+    added.send(Report::Added(config(port).addr)).unwrap();
+    eventually("the listener took the added address", || answers(port)).await;
+    assert_eq!(binds.load(Ordering::SeqCst), 2);
+}
+
+#[test_id(t5ua4fw)]
+#[tokio::test]
+async fn a_kernel_report_that_cannot_be_subscribed_to_is_named_in_the_answer() {
+    let blocker = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = blocker.local_addr().unwrap().port();
+    let (mut host, _heard) = Watched::new();
+    host.refuses_sockets = true;
+    let read = move || Round {
+        config: Ok(Some(config(port))),
+        delivery: None,
+    };
+    let (mut scheduler, _program) = served(read, vec![], Arc::new(host));
+    let why = scheduler.ask(LISTEN, "").await.unwrap_err();
+    assert!(
+        why.contains("cannot watch destroyed sockets: no netlink here"),
+        "{why}"
+    );
+}
+
+#[test_id(tsmg31h)]
+#[tokio::test]
+async fn a_file_that_cannot_be_watched_is_named_in_the_answer() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = testkit::TempDir::new("submission-locked");
+    let locked = dir.path().join("locked");
+    std::fs::create_dir(&locked).unwrap();
+    let mode = |m| std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o000);
+    let read = || Round {
+        config: Ok(None),
+        delivery: None,
+    };
+    let file = locked.join("settings");
+    let (mut scheduler, _program) = served(read, vec![file.clone()], Arc::new(Kernel));
+    let said = scheduler.ask(LISTEN, "").await.unwrap();
+    mode(0o700);
+    assert!(
+        said.contains(&format!("cannot watch {}", file.display())),
+        "{said}"
+    );
 }
 
 #[test_id(toi5n2z)]

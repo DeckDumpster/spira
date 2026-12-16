@@ -1,8 +1,6 @@
 //! The event shapes of the `submission` source: the operator's mail client submitted a message
 //! over SMTP. The listener is the `source-submission` program's.
 
-use std::time::Duration;
-
 use runtime::event::{EventKind, EventKindTag};
 use serde::{Deserialize, Serialize};
 
@@ -66,7 +64,3 @@ impl Refused {
         EventKind::new(REFUSED, &serde_json::to_string(self).unwrap_or_default())
     }
 }
-
-/// How often a dormant source reads its config anew on its own, so a first configuration
-/// written from outside the scheduler is picked up too.
-pub const DORMANT_RECHECK: Duration = Duration::from_secs(60);

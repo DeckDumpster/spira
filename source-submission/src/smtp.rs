@@ -164,24 +164,22 @@ impl Serving {
     }
 }
 
-/// Binds `cfg`'s address and serves it on its own task; the sessions are tasks of that one.
-pub async fn listen(
+/// Serves the bound `listener` on its own task; the sessions are tasks of that one.
+pub fn accept_on(
+    listener: TcpListener,
     cfg: spira_submission::Config,
     delivery: Option<Delivery>,
     link: Arc<Link>,
     io: Duration,
     reply: Duration,
-) -> Result<Serving, String> {
-    let listener = TcpListener::bind(cfg.socket())
-        .await
-        .map_err(|e| format!("bind {}: {e}", cfg.socket()))?;
+) -> Serving {
     let addr = listener.local_addr().unwrap_or_else(|_| cfg.socket());
     let (release, released) = oneshot::channel();
     tokio::spawn(serve(listener, cfg, delivery, link, released, io, reply));
-    Ok(Serving {
+    Serving {
         addr,
         release: Some(release),
-    })
+    }
 }
 
 async fn serve(
