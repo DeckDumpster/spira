@@ -336,10 +336,13 @@ _lcb_drill_db() {
 
 _lcb_verdict() { printf '%s/lc-backup/%s/drill.verdict' "$SPIRA_RUN" "$1"; }
 
+# What a verdict adds once dolt's restore has run; before that, the phase seconds alone.
+_lcb_verdict_note() { printf '%s%s' "${_LCB_RESTORED:+; restore set ${_LCB_BYTES:-?} bytes}" "$(_lcb_phases_note)"; }
+
 _lcb_drill_fail() {
     local db="$1"; shift
     echo "lc-backup: drill: $*" >&2
-    printf 'lc-backup: drill: %s%s%s\n' "$*" "${_LCB_RESTORED:+; restore set ${_LCB_BYTES:-?} bytes}" "$(_lcb_phases_note)" >> "$(_lcb_verdict "$db")"
+    printf 'lc-backup: drill: %s%s\n' "$*" "$(_lcb_verdict_note)" >> "$(_lcb_verdict "$db")"
     return 1
 }
 
@@ -392,6 +395,7 @@ _lcb_restore() {
     _lcb_lap restore
     _LCB_PHASES="$_LCB_PHASES (${io:-read ? B, wrote ? B})"
     _LCB_RESTORED=1
+    _lcb_drill_mark "$db" "head check" "$work"
     [ "$rc" = 0 ] || { _LCB_WHY="restore of $_LCB_MANIFEST failed: $(_lcb_text "$work/restore.log" "(no output)")"; return 1; }
     _LCB_LIVE_HEAD="$(_lcb_restored_sql "$work" "$data" "$db" head "SELECT commit_hash FROM dolt_log LIMIT 1")"
     held="$(_lcb_restored_sql "$work" "$data" "$db" contains "SELECT COUNT(*) FROM dolt_log WHERE commit_hash = '$_LCB_HEAD'")"
@@ -592,14 +596,19 @@ cmd_drill() {
 }
 
 # A stop is handled by the supervisor, not the drill: only it outlives the drill's children and subshells.
-_lcb_drill_mark() { [ -z "${_LCB_DRILL_MARKS:-}" ] || printf '%s\t%s\t%s\n' "$1" "$2" "${3:-}" >> "$_LCB_DRILL_MARKS"; }
+_lcb_drill_mark() {
+    [ -z "${_LCB_DRILL_MARKS:-}" ] \
+        || printf '%s\t%s\t%s\t%s\n' "$1" "$2" "${3:-}" "${_LCB_RESTORED:+$(_lcb_verdict_note)}" >> "$_LCB_DRILL_MARKS"
+}
 
 _lcb_drill_stopped() {
-    local db phase scratch last msg
+    local db phase scratch note last msg
     last="$(tail -n1 "$_LCB_DRILL_MARKS" 2>/dev/null)"
-    IFS=$'\t' read -r db phase _ <<<"$last"
-    while IFS=$'\t' read -r _ _ scratch; do [ -z "$scratch" ] || rm -rf "$scratch"; done < "$_LCB_DRILL_MARKS" 2>/dev/null
-    msg="lc-backup: drill: stopped by the operator during ${phase:-start-up}"
+    # Not `IFS=tab read`: it drops an empty first field, and the phase would be taken for a database.
+    db="${last%%$'\t'*}"; last="${last#*$'\t'}"
+    phase="${last%%$'\t'*}"; note="${last##*$'\t'}"
+    while IFS=$'\t' read -r _ _ scratch _; do [ -z "$scratch" ] || rm -rf "$scratch"; done < "$_LCB_DRILL_MARKS" 2>/dev/null
+    msg="lc-backup: drill: stopped by the operator during ${phase:-start-up}$note"
     for db in $db; do mkdir -p "$(dirname "$(_lcb_verdict "$db")")" && printf '%s\n' "$msg" > "$(_lcb_verdict "$db")"; done
     printf '%s\n' "$msg" >&2
     command -v systemd-cat >/dev/null 2>&1 && printf '%s\n' "$msg" | systemd-cat -t lc-backup-drill -p notice
