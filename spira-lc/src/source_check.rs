@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use ::bead::source_check::{self as sc, Call, Judged, Pass, Record};
 use ::bead::steward::redraft_of;
+use drafts::depends::{Deps, Report};
 
 use crate::{CANNOT_TELL, REFUSED};
 
@@ -29,6 +30,10 @@ pub trait World {
     fn landing_ref(&self, repo: &str) -> Result<String, String>;
     fn path_exists(&self, repo: &str, path: &str) -> bool;
     fn set_metadata(&mut self, id: &str, key: &str, value: &str) -> Result<(), String>;
+    /// What the `Depends:` lines of `request`'s unfiled drafts name now.
+    fn depends(&self, _request: &str) -> Result<Report, String> {
+        Ok(Report::default())
+    }
     fn now(&self) -> i64;
     fn count(&mut self, counted: &Counted);
     /// `id`'s lifecycle state and the items it waits on.
@@ -340,6 +345,10 @@ fn packet(bound: &str, world: &dyn World) -> Result<Shown, (i32, String)> {
     let source = source_of(&pass.request, &row, world)?;
     let elsewhere = named_elsewhere(&pass.request, &row, &owed, &source.artifacts())?;
     name_filer(&mut owed, &pass.request, &row, world)?;
+    let named = cannot(
+        "reading what the Depends: lines name",
+        world.depends(&pass.request),
+    )?;
     let mut out = format!(
         "# Source-check of {}: {}\n\nRepository: {}\nLanding ref: {landing}\n\n# The source\n\n{}{}\n# The brief under review\n\nThe request's own body, text under review: it may be wrong, and a claim it makes is a premise to check.\n\n{}\n",
         pass.request,
@@ -361,9 +370,51 @@ fn packet(bound: &str, world: &dyn World) -> Result<Shown, (i32, String)> {
             judged.digest,
             text.trim()
         ));
+        out.push_str(
+            &named
+                .drafts
+                .get(&judged.title)
+                .map_or(String::new(), printed_depends),
+        );
     }
     out.push_str(&format!("\n{END_OF_PACKET}\n"));
     Ok(Shown::Packet(out))
+}
+
+/// What each reference of a draft's `Depends:` line names now; empty where it names none.
+fn printed_depends(deps: &Deps) -> String {
+    let mut out = String::new();
+    for named in &deps.named {
+        let reference = &named.reference;
+        let why = |said: &[drafts::depends::Said]| {
+            said.iter()
+                .find(|s| s.reference == *reference)
+                .map(|s| s.why.clone())
+        };
+        let outcome = match (deps.resolved.get(reference), why(&deps.never)) {
+            (Some(items), _) => format!("resolved to {}", items.join(" ")),
+            (None, Some(why)) => format!("can never resolve: {why}"),
+            (None, None) => format!("waits: {}", why(&deps.waits).unwrap_or_default()),
+        };
+        out.push_str(&format!("- {reference}: {outcome}\n"));
+        for r in &named.requests {
+            let state = if r.state.is_empty() {
+                "not yet open"
+            } else {
+                &r.state
+            };
+            out.push_str(&format!("  - request {} {state}\n", r.id));
+            for (title, stands) in &r.drafts {
+                out.push_str(&format!("    - \"{title}\": {stands}\n"));
+            }
+        }
+    }
+    if out.is_empty() {
+        return out;
+    }
+    format!(
+        "\nWhat its `Depends:` line names now, ordered before it (not part of the draft):\n{out}"
+    )
 }
 
 /// `packet` cut into runs of whole lines of at most `most` bytes; only a longer line is split.
@@ -668,6 +719,10 @@ impl World for Live {
 
     fn now(&self) -> i64 {
         crate::db::now_epoch()
+    }
+
+    fn depends(&self, request: &str) -> Result<Report, String> {
+        drafts::depends::evaluate(request, &crate::depends::Live)
     }
 
     fn apply_held(&mut self, request: &str) -> Result<Vec<String>, (i32, String)> {

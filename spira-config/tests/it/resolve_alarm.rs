@@ -57,6 +57,7 @@ impl Fixture {
             .env("SPIRA_HOME", root)
             .env("SPIRA_REPO", root)
             .env("SPIRA_METRICS_ENDPOINT", &sink.addr)
+            .env(spira_otel::metrics::process::DEADLINE_ENV, "30000")
             .output()
             .unwrap();
         (

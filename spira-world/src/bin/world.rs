@@ -937,7 +937,7 @@ fn push_draining(value: f64) {
     use spira_otel::metrics::{process, MetricsSink, Series};
     let endpoint = spira_config::process::metrics_endpoint();
     // Fire and forget, as the run's own metrics are.
-    let _ = MetricsSink::new(endpoint.as_deref(), "spira-world", process::DEADLINE)
+    let _ = MetricsSink::new(endpoint.as_deref(), "spira-world", process::deadline())
         .try_push_series(&[Series {
             name: DRAINING_SINCE.into(),
             value,

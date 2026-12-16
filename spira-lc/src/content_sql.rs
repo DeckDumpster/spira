@@ -74,6 +74,16 @@ pub struct Edge {
     pub kind: String,
 }
 
+/// How much of each bead a read fetches.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Shape {
+    Full,
+    /// No text columns and no metadata.
+    Brief,
+    /// No text columns, no comment count, and no edge but parent-child.
+    Lineage,
+}
+
 /// The row a content read returns for one bead.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Bead {
@@ -93,13 +103,14 @@ pub struct Bead {
     pub close_reason: Option<String>,
     pub await_type: Option<String>,
     pub await_id: Option<String>,
-    /// description, design, acceptance_criteria, notes; empty under `--brief`.
+    /// description, design, acceptance_criteria, notes; empty under `--brief` and `--lineage`.
     pub text: BTreeMap<&'static str, String>,
     pub metadata: Option<Value>,
     pub labels: Vec<String>,
     pub parent: Option<String>,
     pub dependencies: Vec<Edge>,
-    pub comment_count: u64,
+    /// `None` where the comments were not read.
+    pub comment_count: Option<u64>,
 }
 
 impl Bead {
@@ -146,7 +157,9 @@ impl Bead {
         }
         put("labels", json!(self.labels));
         put("parent", json!(self.parent));
-        put("comment_count", json!(self.comment_count));
+        if let Some(n) = self.comment_count {
+            put("comment_count", json!(n));
+        }
         put("dependencies", Value::Array(self.dependencies.iter().map(|e| json!({ "issue_id": e.issue_id, "depends_on_id": e.depends_on_id, "type": e.kind })).collect()));
         Value::Object(m)
     }
@@ -159,6 +172,8 @@ pub struct List {
     pub brief: bool,
     /// Rows of `id`, `description` and `created_at` alone, with no labels, edges or comments.
     pub descriptions: bool,
+    /// `--brief` rows that keep `metadata`, with no comment count and the parent edge alone.
+    pub lineage: bool,
     /// `None` is unlimited (`--limit 0`).
     pub limit: Option<u64>,
     pub ids: Vec<String>,
@@ -177,6 +192,7 @@ pub struct List {
     /// `(key, value)` rows the metadata must hold.
     pub metadata: Vec<(String, String)>,
     pub title_contains: Option<String>,
+    pub description_contains: Option<String>,
     pub priority: Option<i64>,
     pub times: Vec<(&'static str, &'static str, String)>,
     /// The row was rewritten, or an event or comment filed, after this: a label change moves only
@@ -326,6 +342,7 @@ fn parse_list(a: &[String]) -> Result<List, String> {
             "--all" => l.all = true,
             "--brief" => l.brief = true,
             "--descriptions" => l.descriptions = true,
+            "--lineage" => l.lineage = true,
             "--json" | "--long" | "--flat" | "--no-pager" | "--tree" | "-q" | "--quiet" => {}
             "--no-parent" => l.no_parent = true,
             _ => {
@@ -347,6 +364,7 @@ fn parse_list(a: &[String]) -> Result<List, String> {
                     "--metadata-field" => l.metadata.push(metadata_field(&v)?),
                     "--external-contains" => l.external_contains = Some(v),
                     "--title" | "--title-contains" => l.title_contains = Some(v),
+                    "--desc-contains" => l.description_contains = Some(v),
                     "--priority" | "-p" => l.priority = Some(v.trim_start_matches(['P', 'p']).parse().map_err(|_| format!("--priority takes 0-4 or P0-P4, not {v:?}"))?),
                     "--closed-after" => l.times.push(("closed_at", ">", instant(f, &v)?)),
                     "--closed-before" => l.times.push(("closed_at", "<", instant(f, &v)?)),
@@ -364,6 +382,11 @@ fn parse_list(a: &[String]) -> Result<List, String> {
     }
     if l.brief && l.descriptions {
         return Err("--brief leaves out the description --descriptions reads: give one".into());
+    }
+    if l.lineage && (l.brief || l.descriptions) {
+        return Err(
+            "--lineage is its own set of columns: give it without --brief or --descriptions".into(),
+        );
     }
     if l.changed_before.is_some() && l.changed_after.is_none() {
         return Err(
@@ -547,13 +570,17 @@ fn quoted(items: &[String]) -> String {
         .join(",")
 }
 
-fn issue_columns(brief: bool) -> String {
-    let free_text = if brief {
+fn issue_columns(shape: Shape) -> String {
+    let free_text = if shape == Shape::Full {
+        "description, design, acceptance_criteria, notes, "
+    } else {
+        ""
+    };
+    let metadata = if shape == Shape::Brief {
         ""
     } else {
-        "description, design, acceptance_criteria, notes, "
+        "metadata, "
     };
-    let metadata = if brief { "" } else { "metadata, " };
     format!(
         "id, title, {free_text}status, priority, issue_type, assignee, owner, created_by, external_ref, close_reason, await_type, await_id, {metadata}\
          DATE_FORMAT(created_at, '{RFC3339}') AS created_at, DATE_FORMAT(updated_at, '{RFC3339}') AS updated_at, DATE_FORMAT(closed_at, '{RFC3339}') AS closed_at, DATE_FORMAT(defer_until, '{RFC3339}') AS defer_until"
@@ -561,6 +588,14 @@ fn issue_columns(brief: bool) -> String {
 }
 
 impl List {
+    fn shape(&self) -> Shape {
+        match (self.brief, self.lineage) {
+            (true, _) => Shape::Brief,
+            (_, true) => Shape::Lineage,
+            _ => Shape::Full,
+        }
+    }
+
     pub fn where_clause(&self, db: &str) -> String {
         let mut w: Vec<String> = Vec::new();
         if !self.ids.is_empty() {
@@ -631,6 +666,12 @@ impl List {
         if let Some(x) = &self.title_contains {
             w.push(format!("LOCATE(LOWER('{}'), LOWER(title)) > 0", escape(x)));
         }
+        if let Some(x) = &self.description_contains {
+            w.push(format!(
+                "LOCATE(LOWER('{}'), LOWER(description)) > 0",
+                escape(x)
+            ));
+        }
         if let Some(p) = self.priority {
             w.push(format!("priority = {p}"));
         }
@@ -650,7 +691,7 @@ impl List {
             // `priority` for the chunk merge's order.
             format!("id, priority, description, DATE_FORMAT(created_at, '{RFC3339}') AS created_at")
         } else {
-            issue_columns(self.brief)
+            issue_columns(self.shape())
         };
         format!(
             "SELECT {columns} FROM {db}.issues WHERE {}{}",
@@ -681,10 +722,10 @@ fn priority_of(row: &Value) -> i64 {
         .unwrap_or(2)
 }
 
-fn bead_of(row: &Value, brief: bool) -> Option<Bead> {
+fn bead_of(row: &Value, shape: Shape) -> Option<Bead> {
     let id = present(row, "id")?;
     let mut text = BTreeMap::new();
-    if !brief {
+    if shape == Shape::Full {
         for col in TEXT {
             text.insert(*col, cell(row, col).unwrap_or("").to_string());
         }
@@ -707,7 +748,7 @@ fn bead_of(row: &Value, brief: bool) -> Option<Bead> {
         await_type: present(row, "await_type"),
         await_id: present(row, "await_id"),
         text,
-        metadata: if brief {
+        metadata: if shape == Shape::Brief {
             None
         } else {
             cell(row, "metadata")
@@ -816,17 +857,25 @@ fn list_rows(sql: &dyn Sql, db: &str, mut l: List) -> Res<Vec<Value>> {
 }
 
 /// The beads of `issues` rows with their labels and edges, in the rows' order.
-fn fill(sql: &dyn Sql, db: &str, issues: &[Value], brief: bool) -> Res<Vec<Bead>> {
-    let mut beads: Vec<Bead> = issues.iter().filter_map(|r| bead_of(r, brief)).collect();
+fn fill(sql: &dyn Sql, db: &str, issues: &[Value], shape: Shape) -> Res<Vec<Bead>> {
+    let mut beads: Vec<Bead> = issues.iter().filter_map(|r| bead_of(r, shape)).collect();
+    let lineage = shape == Shape::Lineage;
+    let parents_only = if lineage {
+        " AND `type` = 'parent-child'"
+    } else {
+        ""
+    };
     let ids: Vec<String> = beads.iter().map(|b| b.id.clone()).collect();
     let mut labels: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut edges: BTreeMap<String, Vec<Edge>> = BTreeMap::new();
     let mut comments: BTreeMap<String, u64> = BTreeMap::new();
     for chunk in ids.chunks(ID_CHUNK) {
         let list = quoted(chunk);
-        for r in sql.rows(&format!("SELECT issue_id, COUNT(*) AS n FROM {db}.comments WHERE issue_id IN ({list}) GROUP BY issue_id"))? {
-            if let (Some(id), Some(n)) = (present(&r, "issue_id"), cell(&r, "n").and_then(|n| n.parse().ok())) {
-                comments.insert(id, n);
+        if !lineage {
+            for r in sql.rows(&format!("SELECT issue_id, COUNT(*) AS n FROM {db}.comments WHERE issue_id IN ({list}) GROUP BY issue_id"))? {
+                if let (Some(id), Some(n)) = (present(&r, "issue_id"), cell(&r, "n").and_then(|n| n.parse().ok())) {
+                    comments.insert(id, n);
+                }
             }
         }
         for r in sql.rows(&format!("SELECT issue_id, label FROM {db}.labels WHERE issue_id IN ({list}) ORDER BY issue_id, label"))? {
@@ -834,14 +883,14 @@ fn fill(sql: &dyn Sql, db: &str, issues: &[Value], brief: bool) -> Res<Vec<Bead>
                 labels.entry(id).or_default().push(l);
             }
         }
-        for r in sql.rows(&format!("SELECT issue_id, depends_on_issue_id, `type` FROM {db}.dependencies WHERE issue_id IN ({list}) AND depends_on_issue_id IS NOT NULL ORDER BY issue_id, depends_on_issue_id"))? {
+        for r in sql.rows(&format!("SELECT issue_id, depends_on_issue_id, `type` FROM {db}.dependencies WHERE issue_id IN ({list}) AND depends_on_issue_id IS NOT NULL{parents_only} ORDER BY issue_id, depends_on_issue_id"))? {
             if let (Some(id), Some(on)) = (present(&r, "issue_id"), present(&r, "depends_on_issue_id")) {
                 edges.entry(id.clone()).or_default().push(Edge { issue_id: id, depends_on_id: on, kind: present(&r, "type").unwrap_or_else(|| "blocks".into()) });
             }
         }
     }
     for b in &mut beads {
-        b.comment_count = comments.remove(&b.id).unwrap_or(0);
+        b.comment_count = (!lineage).then(|| comments.remove(&b.id).unwrap_or(0));
         b.labels = labels.remove(&b.id).unwrap_or_default();
         b.dependencies = edges.remove(&b.id).unwrap_or_default();
         b.parent = b
@@ -898,17 +947,17 @@ pub fn answer(sql: &dyn Sql, db: &str, args: &[String]) -> Res<String> {
                 l.labels_any.clear();
                 l.read_ids = Some(ids);
             }
-            let (brief, descriptions) = (l.brief, l.descriptions);
+            let (shape, descriptions) = (l.shape(), l.descriptions);
             let issues = list_rows(sql, db, *l)?;
             if descriptions {
                 return Ok(Value::Array(issues.iter().filter_map(described).collect()).to_string());
             }
-            Ok(array(fill(sql, db, &issues, brief)?))
+            Ok(array(fill(sql, db, &issues, shape)?))
         }
         Read::Show(ids) => {
             let issues = sql.rows(&format!(
                 "SELECT {} FROM {db}.issues WHERE id IN ({}) ORDER BY id",
-                issue_columns(false),
+                issue_columns(Shape::Full),
                 quoted(&ids)
             ))?;
             if issues.is_empty() {
@@ -920,7 +969,7 @@ pub fn answer(sql: &dyn Sql, db: &str, args: &[String]) -> Res<String> {
                         .join(", ")
                 )));
             }
-            Ok(array(fill(sql, db, &issues, false)?))
+            Ok(array(fill(sql, db, &issues, Shape::Full)?))
         }
         Read::Ref(x) => {
             let issues = sql.rows(&format!("SELECT id, status, external_ref FROM {db}.issues WHERE external_ref = '{}' ORDER BY id", escape(&x)))?;
@@ -960,7 +1009,7 @@ pub fn answer(sql: &dyn Sql, db: &str, args: &[String]) -> Res<String> {
                 ..List::default()
             };
             let issues = sql.rows(&l.issues_sql(db))?;
-            Ok(array(fill(sql, db, &issues, false)?))
+            Ok(array(fill(sql, db, &issues, Shape::Full)?))
         }
         Read::Memories => {
             let rows = sql.rows(&format!("SELECT `key`, value FROM {db}.config WHERE LEFT(`key`, {}) = '{MEMORY_PREFIX}' ORDER BY `key`", MEMORY_PREFIX.len()))?;
@@ -1003,11 +1052,11 @@ pub fn answer(sql: &dyn Sql, db: &str, args: &[String]) -> Res<String> {
                 .join(" AND ");
             let issues = sql.rows(&format!(
                 "SELECT {} FROM {db}.issues WHERE {} AND ({hit}){}",
-                issue_columns(true),
+                issue_columns(Shape::Brief),
                 l.where_clause(db),
                 List::order(limit)
             ))?;
-            Ok(array(fill(sql, db, &issues, true)?))
+            Ok(array(fill(sql, db, &issues, Shape::Brief)?))
         }
         Read::DepList { id, up, kind } => {
             let (near, far) = if up {
@@ -1095,10 +1144,10 @@ pub(crate) const KV_PREFIX: &str = "kv.";
 pub fn bead(sql: &dyn Sql, db: &str, id: &str) -> Res<Option<Bead>> {
     let issues = sql.rows(&format!(
         "SELECT {} FROM {db}.issues WHERE id = '{}'",
-        issue_columns(false),
+        issue_columns(Shape::Full),
         escape(id)
     ))?;
-    Ok(fill(sql, db, &issues, false)?.into_iter().next())
+    Ok(fill(sql, db, &issues, Shape::Full)?.into_iter().next())
 }
 
 /// The rows of `ids` the store holds, any status, without labels or edges.
@@ -1115,7 +1164,7 @@ pub fn statuses(sql: &dyn Sql, db: &str, ids: &[String]) -> Res<Vec<Bead>> {
         found.extend(
             sql.rows(&l.issues_sql(db))?
                 .iter()
-                .filter_map(|r| bead_of(r, true)),
+                .filter_map(|r| bead_of(r, Shape::Brief)),
         );
     }
     Ok(found)

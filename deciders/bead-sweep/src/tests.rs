@@ -1165,7 +1165,7 @@ fn the_declared_content_read_is_every_live_status_with_no_limit() {
         .collect();
     assert_eq!(
         words,
-        ["content", "list", "--status", "open,in_progress,blocked,deferred", "--json", "--limit", "0"]
+        ["content", "list", "--status", "open,in_progress,blocked,deferred", "--lineage", "--json", "--limit", "0"]
     );
 }
 

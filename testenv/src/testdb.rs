@@ -795,11 +795,12 @@ fn build_schema_template(tmp: &Path, dolt: &Path, schema: &Path) -> Result<(), S
     }
     let log = tmp.join("server.log");
     let (pid, port) = start_server_any(dolt, &data, None, &log)?;
+    // A repeated CREATE is tolerated; the schema's unguarded CREATE TABLEs refuse a filled database.
     let loaded = dolt_sql(
         dolt,
         port,
         None,
-        ["-q", &format!("CREATE DATABASE {DATABASE}")],
+        ["-q", &format!("CREATE DATABASE IF NOT EXISTS {DATABASE}")],
     )
     .and_then(|()| {
         dolt_sql(
@@ -819,6 +820,10 @@ fn build_schema_template(tmp: &Path, dolt: &Path, schema: &Path) -> Result<(), S
     });
     stop_server(pid, &data.join("config.yaml"));
     loaded.map_err(|e| format!("loading {}: {e}", schema.display()))?;
+    // IF NOT EXISTS also accepts another server's database, which would leave this one empty.
+    if !data.join(DATABASE).is_dir() {
+        return Err(format!("{} holds no database {DATABASE}", data.display()));
+    }
     fs::write(beads.join("metadata.json"), SCHEMA_METADATA).map_err(|e| e.to_string())?;
     let _ = fs::remove_file(&log);
     fs::write(tmp.join("READY"), "").map_err(|e| e.to_string())
