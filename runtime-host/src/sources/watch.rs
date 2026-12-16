@@ -134,9 +134,9 @@ fn look(seen: &Seen) -> (Changes, Seen) {
 #[cfg(any(test, not(target_os = "linux")))]
 impl<N: Notices> Watch for ListingWatch<N> {
     fn add(&mut self, dir: &Path) -> Result<(), String> {
-        let now = names(dir)?;
+        names(dir)?;
         self.notices.add(dir)?;
-        self.dirs.insert(dir.to_path_buf(), now);
+        self.dirs.insert(dir.to_path_buf(), names(dir)?);
         Ok(())
     }
 
@@ -176,6 +176,21 @@ impl<N: Notices> Watch for ListingWatch<N> {
     }
 }
 
+/// The notices for kevents given as (ident, errored): an error is lost notices, an ident that is
+/// no watched directory is nothing.
+#[cfg(any(test, not(target_os = "linux")))]
+fn notices_of(heard: &[(usize, bool)], dirs: &BTreeMap<usize, PathBuf>) -> Vec<Notice> {
+    heard
+        .iter()
+        .filter_map(|(ident, errored)| {
+            if *errored {
+                return Some(Notice::Lost);
+            }
+            dirs.get(ident).cloned().map(Notice::Dir)
+        })
+        .collect()
+}
+
 /// kqueue: one vnode filter on each watched directory, on a descriptor the runtime's reactor
 /// watches.
 #[cfg(not(target_os = "linux"))]
@@ -208,6 +223,9 @@ impl Kqueue {
 impl Notices for Kqueue {
     fn add(&mut self, dir: &Path) -> Result<(), String> {
         use std::os::fd::AsRawFd;
+        if self.dirs.values().any(|(_, known)| known == dir) {
+            return Ok(());
+        }
         let file = std::fs::File::open(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         // SAFETY: an all-zero kevent is valid; the fields kqueue reads are set below.
         let mut change: libc::kevent = unsafe { std::mem::zeroed() };
@@ -276,17 +294,16 @@ impl Notices for Kqueue {
                 } else {
                     ready.clear_ready();
                 }
-                let out: Vec<Notice> = events[..n as usize]
+                let heard: Vec<(usize, bool)> = events[..n as usize]
                     .iter()
-                    .filter_map(|ev| {
-                        if ev.flags & (libc::EV_ERROR as _) != 0 {
-                            return Some(Notice::Lost);
-                        }
-                        self.dirs
-                            .get(&(ev.ident as usize))
-                            .map(|(_, dir)| Notice::Dir(dir.clone()))
-                    })
+                    .map(|ev| (ev.ident as usize, ev.flags & (libc::EV_ERROR as _) != 0))
                     .collect();
+                let by_ident: BTreeMap<usize, PathBuf> = self
+                    .dirs
+                    .iter()
+                    .map(|(id, (_, dir))| (*id, dir.clone()))
+                    .collect();
+                let out = notices_of(&heard, &by_ident);
                 if !out.is_empty() {
                     return Ok(out);
                 }
@@ -505,5 +522,43 @@ mod tests {
         tx.send(Notice::Lost).unwrap();
         let heard = watch.changed().await.unwrap();
         assert_eq!(heard, vec![(dir.path().to_path_buf(), vec![])]);
+    }
+
+    #[test_id(tcrcybi)]
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_dropped_while_listing_loses_the_notice() {
+        let dir = testkit::TempDir::new("watch-dropped");
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut watch = ListingWatch::new(Given(rx));
+        watch.add(dir.path()).unwrap();
+        std::fs::write(dir.path().join("m1"), b"x").unwrap();
+        tx.send(Notice::Dir(dir.path().to_path_buf())).unwrap();
+        {
+            let mut wait = watch.changed();
+            assert!(futures_poll_once(&mut wait).is_none());
+        }
+        let heard = watch.changed().await.unwrap();
+        assert_eq!(
+            heard,
+            vec![(dir.path().to_path_buf(), vec![Heard::file("m1")])]
+        );
+    }
+
+    fn futures_poll_once<F: Future + Unpin>(f: &mut F) -> Option<F::Output> {
+        let waker = std::task::Waker::noop();
+        match Pin::new(f).poll(&mut std::task::Context::from_waker(waker)) {
+            std::task::Poll::Ready(v) => Some(v),
+            std::task::Poll::Pending => None,
+        }
+    }
+
+    #[test_id(t00cqnd)]
+    #[tokio::test]
+    async fn an_error_event_is_lost_notices_and_an_unknown_ident_is_nothing() {
+        let dirs = BTreeMap::from([(7, PathBuf::from("d"))]);
+        assert_eq!(
+            notices_of(&[(7, false), (9, false), (3, true)], &dirs),
+            vec![Notice::Dir("d".into()), Notice::Lost]
+        );
     }
 }
