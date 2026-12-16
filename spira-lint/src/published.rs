@@ -1,6 +1,6 @@
 //! The commands named in the texts components publish: a Rust string literal outside test code,
 //! and an argument word of a shell script that runs `spira-pub`. `published-command-refs` asks a
-//! tree about them, `rule audit` a release.
+//! tree about them.
 
 use std::collections::BTreeSet;
 
