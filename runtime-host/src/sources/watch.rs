@@ -1,15 +1,12 @@
 //! A portable directory watch for the `mail.arrived` source: which watched directories gained a
 //! file since the last wait. One trait, two backends: inotify on Linux (close-write and
-//! moved-to), and a listing comparison
-//! everywhere else. The listing backend is correct anywhere a directory can be read; kqueue can
-//! replace it on the BSDs and macOS behind the same trait without the source changing.
+//! moved-to), and elsewhere a listing comparison made only when kqueue says a directory changed.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
 
 use runtime::sources::on_pool;
 
@@ -61,17 +58,50 @@ pub trait Watch: Send {
     fn changed(&mut self) -> Changed<'_>;
 }
 
-/// How long the listing backend waits between looks at the directories.
-const STEP: Duration = Duration::from_millis(250);
-
-type Seen = BTreeMap<PathBuf, BTreeSet<String>>;
-
-/// The listing backend: each look compares the directories' file names with the last look.
-#[derive(Debug, Default)]
-pub struct ListingWatch {
-    dirs: Seen,
+/// What the kernel's change notice says: a watched directory changed, or notices were lost.
+#[cfg(any(test, not(target_os = "linux")))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Notice {
+    Dir(PathBuf),
+    Lost,
 }
 
+/// Where [`ListingWatch`] hears that a watched directory changed.
+#[cfg(any(test, not(target_os = "linux")))]
+pub trait Notices: Send {
+    /// Starts noticing `dir`.
+    fn add(&mut self, dir: &Path) -> Result<(), String>;
+    /// Resolves with the notices that arrived, at least one. A call dropped before it resolves
+    /// loses nothing.
+    fn next(&mut self) -> Pin<Box<dyn Future<Output = Result<Vec<Notice>, String>> + Send + '_>>;
+}
+
+#[cfg(any(test, not(target_os = "linux")))]
+type Seen = BTreeMap<PathBuf, BTreeSet<String>>;
+
+/// The listing backend: a directory's file names are compared with the last listing only when its
+/// notice has fired.
+#[cfg(any(test, not(target_os = "linux")))]
+pub struct ListingWatch<N> {
+    notices: N,
+    dirs: Seen,
+    noticed: BTreeSet<PathBuf>,
+    lost: bool,
+}
+
+#[cfg(any(test, not(target_os = "linux")))]
+impl<N: Notices> ListingWatch<N> {
+    pub fn new(notices: N) -> Self {
+        ListingWatch {
+            notices,
+            dirs: Seen::new(),
+            noticed: BTreeSet::new(),
+            lost: false,
+        }
+    }
+}
+
+#[cfg(any(test, not(target_os = "linux")))]
 fn names(dir: &Path) -> Result<BTreeSet<String>, String> {
     let rd = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     Ok(rd
@@ -83,6 +113,7 @@ fn names(dir: &Path) -> Result<BTreeSet<String>, String> {
 
 /// Reads only: the pool runs a look to the end even when its wait was dropped. Returns the
 /// files new since `seen` and the listing of each directory it could read.
+#[cfg(any(test, not(target_os = "linux")))]
 fn look(seen: &Seen) -> (Changes, Seen) {
     let (mut fresh, mut listed) = (vec![], Seen::new());
     for (dir, seen) in seen {
@@ -96,9 +127,11 @@ fn look(seen: &Seen) -> (Changes, Seen) {
     (fresh, listed)
 }
 
-impl Watch for ListingWatch {
+#[cfg(any(test, not(target_os = "linux")))]
+impl<N: Notices> Watch for ListingWatch<N> {
     fn add(&mut self, dir: &Path) -> Result<(), String> {
         let now = names(dir)?;
+        self.notices.add(dir)?;
         self.dirs.insert(dir.to_path_buf(), now);
         Ok(())
     }
@@ -106,16 +139,153 @@ impl Watch for ListingWatch {
     fn changed(&mut self) -> Changed<'_> {
         Box::pin(async move {
             loop {
-                let seen = self.dirs.clone();
-                let (out, listed) = on_pool("mail.listing", Arc::new(move || look(&seen)))
+                if self.noticed.is_empty() && !self.lost {
+                    for notice in self.notices.next().await? {
+                        match notice {
+                            Notice::Dir(dir) => {
+                                self.noticed.insert(dir);
+                            }
+                            Notice::Lost => self.lost = true,
+                        }
+                    }
+                }
+                let due: Seen = self
+                    .dirs
+                    .iter()
+                    .filter(|(dir, _)| self.noticed.contains(*dir))
+                    .map(|(dir, names)| (dir.clone(), names.clone()))
+                    .collect();
+                let (out, listed) = on_pool("mail.listing", Arc::new(move || look(&due)))
                     .await
                     .map_err(|e| e.to_string())?;
                 // No await from here to the return: a dropped wait records nothing it did not deliver.
                 self.dirs.extend(listed);
+                self.noticed.clear();
+                if std::mem::take(&mut self.lost) {
+                    return Ok(self.dirs.keys().map(|d| (d.clone(), vec![])).collect());
+                }
                 if !out.is_empty() {
                     return Ok(out);
                 }
-                tokio::time::sleep(STEP).await; // clock-safe: paces the listing backend's looks on the source's own task
+            }
+        })
+    }
+}
+
+/// kqueue: one vnode filter on each watched directory, on a descriptor the runtime's reactor
+/// watches.
+#[cfg(not(target_os = "linux"))]
+pub struct Kqueue {
+    fd: tokio::io::unix::AsyncFd<std::os::fd::OwnedFd>,
+    dirs: BTreeMap<usize, (std::fs::File, PathBuf)>,
+}
+
+#[cfg(not(target_os = "linux"))]
+impl Kqueue {
+    /// Must be called on the runtime that will await [`Notices::next`].
+    pub fn new() -> Result<Self, String> {
+        use std::os::fd::{FromRawFd, OwnedFd};
+        // SAFETY: kqueue() returns a new descriptor that nothing else owns, or -1.
+        let raw = unsafe { libc::kqueue() };
+        if raw < 0 {
+            return Err(format!("kqueue: {}", std::io::Error::last_os_error()));
+        }
+        // SAFETY: `raw` is open and owned only here.
+        let owned = unsafe { OwnedFd::from_raw_fd(raw) };
+        let fd = tokio::io::unix::AsyncFd::new(owned).map_err(|e| format!("kqueue: {e}"))?;
+        Ok(Kqueue {
+            fd,
+            dirs: BTreeMap::new(),
+        })
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+impl Notices for Kqueue {
+    fn add(&mut self, dir: &Path) -> Result<(), String> {
+        use std::os::fd::AsRawFd;
+        let file = std::fs::File::open(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        // SAFETY: an all-zero kevent is valid; the fields kqueue reads are set below.
+        let mut change: libc::kevent = unsafe { std::mem::zeroed() };
+        change.ident = file.as_raw_fd() as _;
+        change.filter = libc::EVFILT_VNODE as _;
+        change.flags = (libc::EV_ADD | libc::EV_CLEAR) as _;
+        change.fflags = (libc::NOTE_WRITE
+            | libc::NOTE_EXTEND
+            | libc::NOTE_LINK
+            | libc::NOTE_RENAME
+            | libc::NOTE_DELETE) as _;
+        // SAFETY: one valid change, no event list.
+        let n = unsafe {
+            libc::kevent(
+                self.fd.get_ref().as_raw_fd(),
+                &change,
+                1,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null(),
+            )
+        };
+        if n < 0 {
+            return Err(format!(
+                "kqueue watch {}: {}",
+                dir.display(),
+                std::io::Error::last_os_error()
+            ));
+        }
+        self.dirs
+            .insert(file.as_raw_fd() as usize, (file, dir.to_path_buf()));
+        Ok(())
+    }
+
+    fn next(&mut self) -> Pin<Box<dyn Future<Output = Result<Vec<Notice>, String>> + Send + '_>> {
+        use std::os::fd::AsRawFd;
+        Box::pin(async move {
+            loop {
+                let mut ready = self
+                    .fd
+                    .readable()
+                    .await
+                    .map_err(|e| format!("kqueue: {e}"))?;
+                // SAFETY: an all-zero kevent is valid; kqueue overwrites the ones it returns.
+                let mut events: [libc::kevent; 64] = unsafe { std::mem::zeroed() };
+                let none = libc::timespec {
+                    tv_sec: 0,
+                    tv_nsec: 0,
+                };
+                // SAFETY: the list holds 64 events and the zero timeout never blocks.
+                let n = unsafe {
+                    libc::kevent(
+                        self.fd.get_ref().as_raw_fd(),
+                        std::ptr::null(),
+                        0,
+                        events.as_mut_ptr(),
+                        events.len() as _,
+                        &none,
+                    )
+                };
+                if n < 0 {
+                    return Err(format!("kqueue: {}", std::io::Error::last_os_error()));
+                }
+                if n as usize == events.len() {
+                    ready.retain_ready();
+                } else {
+                    ready.clear_ready();
+                }
+                let out: Vec<Notice> = events[..n as usize]
+                    .iter()
+                    .filter_map(|ev| {
+                        if ev.flags & (libc::EV_ERROR as _) != 0 {
+                            return Some(Notice::Lost);
+                        }
+                        self.dirs
+                            .get(&(ev.ident as usize))
+                            .map(|(_, dir)| Notice::Dir(dir.clone()))
+                    })
+                    .collect();
+                if !out.is_empty() {
+                    return Ok(out);
+                }
             }
         })
     }
@@ -251,7 +421,7 @@ impl Watch for InotifyWatch {
     }
 }
 
-/// The platform's best watch: inotify on Linux, the listing backend elsewhere. Called on the
+/// The platform's best watch: inotify on Linux, kqueue's notices over the listing comparison elsewhere. Called on the
 /// runtime that will await it.
 pub fn platform() -> Result<Box<dyn Watch>, String> {
     #[cfg(target_os = "linux")]
@@ -260,7 +430,7 @@ pub fn platform() -> Result<Box<dyn Watch>, String> {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        Ok(Box::new(ListingWatch::default()))
+        Ok(Box::new(ListingWatch::new(Kqueue::new()?)))
     }
 }
 
@@ -279,5 +449,57 @@ mod tests {
                 gone: false
             }
         );
+    }
+
+    struct Given(tokio::sync::mpsc::UnboundedReceiver<Notice>);
+
+    impl Notices for Given {
+        fn add(&mut self, _: &Path) -> Result<(), String> {
+            Ok(())
+        }
+        fn next(
+            &mut self,
+        ) -> Pin<Box<dyn Future<Output = Result<Vec<Notice>, String>> + Send + '_>> {
+            Box::pin(async move {
+                let first = self.0.recv().await.ok_or("notices closed")?;
+                let mut all = vec![first];
+                while let Ok(more) = self.0.try_recv() {
+                    all.push(more);
+                }
+                Ok(all)
+            })
+        }
+    }
+
+    #[test_id(t8zc5ge)]
+    #[tokio::test(start_paused = true)]
+    async fn a_directory_is_listed_only_when_its_notice_fires() {
+        let dir = testkit::TempDir::new("watch-notice");
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut watch = ListingWatch::new(Given(rx));
+        watch.add(dir.path()).unwrap();
+        std::fs::write(dir.path().join("m1"), b"x").unwrap();
+        tokio::select! {
+            heard = watch.changed() => panic!("looked without a notice: {heard:?}"),
+            () = tokio::time::sleep(std::time::Duration::from_secs(2)) => {}
+        }
+        tx.send(Notice::Dir(dir.path().to_path_buf())).unwrap();
+        let heard = watch.changed().await.unwrap();
+        assert_eq!(
+            heard,
+            vec![(dir.path().to_path_buf(), vec![Heard::file("m1")])]
+        );
+    }
+
+    #[test_id(twwkpk8)]
+    #[tokio::test(start_paused = true)]
+    async fn lost_notices_report_each_directory_with_no_names() {
+        let dir = testkit::TempDir::new("watch-lost");
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut watch = ListingWatch::new(Given(rx));
+        watch.add(dir.path()).unwrap();
+        tx.send(Notice::Lost).unwrap();
+        let heard = watch.changed().await.unwrap();
+        assert_eq!(heard, vec![(dir.path().to_path_buf(), vec![])]);
     }
 }
