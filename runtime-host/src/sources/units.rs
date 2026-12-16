@@ -7,26 +7,22 @@
 //! on `unit/<name>/ran`, which is said whether or not the scheduler is running.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use runtime::ports::Clock;
 use runtime::sources::UnitRanSource;
-use runtime::units::{RanOutput, UnitCompletions, UnitRan, Wake};
-
-/// How often the source drains a backend that has no bus wake, and retries a failed drain.
-pub const DRAIN_EVERY: Duration = Duration::from_millis(500);
+use runtime::units::{Drained, UnitCompletions, UnitRan, Wake};
 
 /// The source over `completions`: the instance the host's `unit.*` effects run on, so a
 /// transient unit's captured output and every signal its connection subscribed to are drained
-/// by the one reader. This is the form `main.rs` registers.
+/// by the one reader. This is the form `main.rs` registers. Refused for a backend with no wake.
 pub fn over(
     name: &'static str,
     completions: Arc<dyn UnitCompletions>,
     clock: Arc<dyn Clock>,
     stream_of: StreamOf,
-) -> UnitRanSource {
-    UnitRanSource::polled(name, Arc::new(Counted(completions)), clock, DRAIN_EVERY)
-        .routed(move |task| stream_of(task))
+) -> runtime::Result<UnitRanSource> {
+    let source = UnitRanSource::polled(name, Arc::new(Counted(completions)), clock)?;
+    Ok(source.routed(move |task| stream_of(task)))
 }
 
 /// The stream of the booted task named `task`, where its `unit.ran` lands so the commands its
@@ -37,6 +33,10 @@ pub type StreamOf = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 struct Counted(Arc<dyn UnitCompletions>);
 
 impl UnitCompletions for Counted {
+    fn kind(&self) -> &'static str {
+        self.0.kind()
+    }
+
     fn wake(&self) -> runtime::Result<Option<Wake>> {
         self.0.wake()
     }
@@ -57,13 +57,24 @@ impl UnitCompletions for Counted {
         self.0.following()
     }
 
-    fn ended(&self) -> runtime::Result<Vec<(UnitRan, RanOutput)>> {
-        let ended = self.0.ended()?;
-        if !ended.is_empty() {
-            held_inputs::units_moved();
-        }
-        Ok(ended)
+    fn ended(&self) -> Drained {
+        told(self.0.ended())
     }
+
+    fn held(&self) -> Drained {
+        told(self.0.held())
+    }
+}
+
+fn told(drained: Drained) -> Drained {
+    let ends = match &drained {
+        Ok(ends) => ends,
+        Err(failed) => &failed.ends,
+    };
+    if !ends.is_empty() {
+        held_inputs::units_moved();
+    }
+    drained
 }
 
 /// The same source over the simulator's units, for a virtual-time driver: routed alike.

@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use crate::units::{
     state_of_word, Exit, UnitCompletions, UnitDetail, UnitFacts, UnitHandle, UnitRan, UnitState,
-    Units,
+    Units, Wake,
 };
 use crate::{Result, RuntimeError};
 
@@ -236,12 +236,23 @@ impl Units for SystemctlUnits {
     }
 }
 
+impl SystemctlUnits {
+    fn no_ends(&self) -> RuntimeError {
+        RuntimeError::refused(format!("{} cannot report which runs ended", self.program))
+    }
+}
+
 impl UnitCompletions for SystemctlUnits {
+    fn kind(&self) -> &'static str {
+        "cli"
+    }
+
+    fn wake(&self) -> Result<Option<Wake>> {
+        Err(self.no_ends())
+    }
+
     fn ran(&self) -> Result<Vec<UnitRan>> {
-        Err(RuntimeError::refused(format!(
-            "{} cannot report which runs ended",
-            self.program
-        )))
+        Err(self.no_ends())
     }
 }
 

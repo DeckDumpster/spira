@@ -58,6 +58,8 @@ pub struct Submit {
     pub stream: String,
     pub kind: EventKind,
     pub reply: Option<oneshot::Sender<std::result::Result<(), String>>>,
+    /// Set only by [`Submit::fault`].
+    pub fault: Option<String>,
 }
 
 impl Submit {
@@ -67,6 +69,16 @@ impl Submit {
             stream: stream.into(),
             kind,
             reply: None,
+            fault: None,
+        }
+    }
+
+    /// A source that can go no further. It is no event: the host takes nothing more, commits
+    /// what it received before this and ends with `line`.
+    pub fn fault(line: &str) -> Self {
+        Submit {
+            fault: Some(line.into()),
+            ..Submit::new("", "", EventKind::new("", ""))
         }
     }
 
@@ -100,6 +112,9 @@ impl std::fmt::Debug for Submit {
 
 /// Queues `s`; its reply is answered when the turn handling it has committed, or at once if the store refuses it. A refusal is absorbed; a fault is returned, since it may clear on restart.
 fn accept(engine: &mut Engine, s: Submit) -> Result<()> {
+    if let Some(line) = s.fault {
+        return Err(RuntimeError::new(line));
+    }
     // loop-safe: accept runs on the offload pool (Host) or under virtual time (VirtualDriver), never on the loop thread
     let r = engine.submit(&s.id, &s.stream, s.kind);
     if let Some(reply) = s.reply {
@@ -241,7 +256,7 @@ fn run_turn(mut t: Turn) -> TurnOut {
     }
 }
 
-/// Runs until `submissions` closes and no effect is in flight.
+/// Runs until `submissions` closes and no effect is in flight, or until a [`Submit::fault`].
 pub async fn serve(
     engine: Engine,
     clock: Arc<dyn Clock>,
@@ -358,6 +373,9 @@ pub async fn serve_with(
     let mut running: Option<Running> = None;
     let (mut subs, mut done): (Vec<Submit>, Vec<Done>) = (vec![], vec![]);
     let mut open = true;
+    let mut fault: Option<String> = None;
+    // The last turn committed and left no event queued.
+    let mut settled = false;
     let mut dirty = true;
     let mut next_timer: Option<u64> = None;
     let (mut backoff, mut retry_at) = (BACKOFF_FIRST, Instant::now());
@@ -490,7 +508,13 @@ pub async fn serve_with(
                 }
             }
         }
+        if running.is_none() && subs.is_empty() && settled {
+            if let Some(line) = fault.take() {
+                return Err(RuntimeError::new(line));
+            }
+        }
         if !open
+            && fault.is_none()
             && in_flight.is_empty()
             && running.is_none()
             && subs.is_empty()
@@ -524,6 +548,10 @@ pub async fn serve_with(
                 settle(res.ok().flatten(), &mut last_sample, &mut running);
             }
             s = submissions.recv(), if open => match s {
+                Some(Submit { fault: Some(line), .. }) => {
+                    fault = Some(line);
+                    open = false;
+                }
                 Some(s) => subs.push(s),
                 None => open = false,
             },
@@ -591,6 +619,7 @@ pub async fn serve_with(
                         }
                     }
                 }
+                settled = retry.is_none() && !out.more;
                 dirty |= out.more;
                 next_timer = out.next_timer_at;
                 engine = Some(out.engine);

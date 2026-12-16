@@ -1,6 +1,6 @@
 //! Sources: what submits events to the host from outside it (a file watch, a bus listener, a
 //! mail listener). Each is a future on the scheduler's runtime and owns no thread: what waits is
-//! an fd or a timer on the loop, what blocks goes through [`on_pool`]. It submits through the
+//! an fd, a wake or a timer on the loop, what blocks goes through [`on_pool`]. It submits through the
 //! host's bounded channel, so a full channel slows the source, not the loop. Under virtual time a source runs only if it is scripted: the driver asks it when it
 //! next has something and takes what is due, so one seed gives one order.
 
@@ -8,18 +8,19 @@ use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
 
 use tokio::io::unix::AsyncFd;
 use tokio::io::Interest;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
 
 use crate::changes::ScriptedChanges;
 use crate::event::{FileChanged, StoreChanged, FILE_STREAM};
 use crate::host::Submit;
 use crate::offload::{self, OffloadError};
 use crate::ports::{AlarmClock, Clock};
-use crate::units::{BusWake, RanOutput, ScriptedUnits, UnitCompletions, UnitRan, Wake, UNIT_RAN};
+use crate::units::{
+    BusWake, NextEnd, RanOutput, ScriptedUnits, UnitCompletions, UnitRan, Wake, UNIT_RAN,
+};
 use crate::{Result, RuntimeError};
 
 /// What a source is while it runs: a future on the scheduler's runtime.
@@ -163,8 +164,6 @@ impl ScriptedSource {
     }
 }
 
-const WAIT_STEP_MS: u64 = 20;
-
 impl Source for ScriptedSource {
     fn name(&self) -> &str {
         &self.name
@@ -211,11 +210,46 @@ pub const UNITS_STREAM: &str = "units";
 pub type StreamOf = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 enum Face {
-    /// A backend that reads the world: drained on a wake that leaves something to
-    /// drain, or every `every` when it has no bus wake.
-    Polled { every: Duration },
+    /// A backend that reads the world: drained on a wake that leaves something to drain.
+    Woken(Waiter),
     /// The simulator's units: drained when the virtual clock reaches the next end.
     Scripted(Arc<ScriptedUnits>),
+}
+
+/// A backend's [`Wake`], registered on the loop.
+enum Waiter {
+    Bus {
+        fd: AsyncFd<std::os::fd::OwnedFd>,
+        pending: Arc<Notify>,
+    },
+    Owed(NextEnd),
+}
+
+impl Waiter {
+    async fn woken(&self) -> std::io::Result<()> {
+        match self {
+            Waiter::Owed(next) => next().await,
+            Waiter::Bus { fd, pending } => tokio::select! {
+                ready = fd.readable() => ready?.clear_ready(),
+                _ = pending.notified() => {}
+            },
+        }
+        Ok(())
+    }
+}
+
+/// False once the host has closed `tx`.
+async fn send_all(tx: &mpsc::Sender<Submit>, all: Vec<Submit>) -> bool {
+    for s in all {
+        if tx.send(s).await.is_err() {
+            return false;
+        }
+    }
+    true
+}
+
+async fn say(line: String) {
+    let _ = on_pool("source", Arc::new(move || eprintln!("{line}"))).await;
 }
 
 /// Completions as events (S6, S9): every run a [`UnitCompletions`] backend reports is submitted
@@ -230,20 +264,36 @@ pub struct UnitRanSource {
 }
 
 impl UnitRanSource {
-    /// A real backend (systemd, child processes), drained every `every`.
+    /// A real backend (systemd, child processes), drained at start and then on its wake.
+    /// Refused when the backend has no wake or the loop cannot wait on it; a bus wake needs
+    /// a tokio runtime to register on.
     pub fn polled(
         name: &str,
         completions: Arc<dyn UnitCompletions>,
         clock: Arc<dyn Clock>,
-        every: Duration,
-    ) -> Self {
-        UnitRanSource {
+    ) -> Result<Self> {
+        let refused = |why: String| {
+            RuntimeError::refused(format!(
+                "source {name}: cannot wake on the {} unit backend: {why}",
+                completions.kind()
+            ))
+        };
+        let waiter = match completions.wake().map_err(|e| refused(e.to_string()))? {
+            Some(Wake::Owed(next)) => Waiter::Owed(next),
+            Some(Wake::Bus(BusWake { fd, pending })) => Waiter::Bus {
+                fd: AsyncFd::with_interest(fd, Interest::READABLE)
+                    .map_err(|e| refused(format!("cannot wait on the bus: {e}")))?,
+                pending,
+            },
+            None => return Err(refused("it gives none".into())),
+        };
+        Ok(UnitRanSource {
             name: name.into(),
             completions,
             clock,
-            face: Face::Polled { every },
+            face: Face::Woken(waiter),
             stream_of: None,
-        }
+        })
     }
 
     /// The simulator's backend: runs under a virtual-time driver, delivering each end when due.
@@ -275,66 +325,75 @@ impl UnitRanSource {
             .unwrap_or_else(|| UNITS_STREAM.to_string())
     }
 
-    /// The real face: a drain at start, then one per wake (or per `every` for a backend with
-    /// no bus wake), each submission awaited so a full channel holds the rest in the
-    /// socket and the backend's pending signals.
-    async fn run_polled(self, every: Duration, tx: mpsc::Sender<Submit>) {
-        let wake = match self.completions.wake() {
-            Ok(w) => w,
-            Err(e) => {
-                let line = format!(
-                    "runtime: source {}: no wake, draining every {every:?}: {e}",
-                    self.name
-                );
-                let _ = on_pool("source", Arc::new(move || eprintln!("{line}"))).await;
-                None
-            }
-        };
-        let (afd, pending) = match wake {
-            Some(Wake::Bus(BusWake { fd, pending })) => {
-                match AsyncFd::with_interest(fd, Interest::READABLE) {
-                    Ok(afd) => (Some(afd), Some(pending)),
-                    Err(e) => {
-                        let line = format!("runtime: source {}: cannot wait on the bus, draining every {every:?}: {e}", self.name);
-                        let _ = on_pool("source", Arc::new(move || eprintln!("{line}"))).await;
-                        (None, None)
-                    }
-                }
-            }
-            Some(Wake::Owed(_)) | None => (None, None),
-        };
-        // The first drain, and each after a failed one, is made whatever the connection holds.
-        let mut healthy = false;
+    /// The real face: a drain at start, then one per wake, each submission awaited so a full
+    /// channel holds the rest in the socket and the backend's pending signals.
+    async fn run_woken(&self, waiter: &Waiter, tx: mpsc::Sender<Submit>) {
+        // The first drain is made whatever the connection holds.
+        let mut drain = true;
         loop {
-            if !(healthy && self.completions.settled()) {
+            if drain {
                 let done = self.completions.clone();
-                let drained = on_pool("unit.ran", Arc::new(move || done.ended())).await;
-                let now = self.clock.now_ms();
-                healthy = matches!(drained, Ok(Ok(_)));
-                let ends = drained.ok().and_then(|d| d.ok()).unwrap_or_default();
-                for (r, out) in ends {
-                    if tx.send(self.submit_of(&r, &out, now)).await.is_err() {
-                        return;
+                match on_pool("unit.ran", Arc::new(move || done.ended())).await {
+                    Ok(Ok(ends)) => {
+                        if !send_all(&tx, self.submits(&ends)).await {
+                            return;
+                        }
                     }
+                    Ok(Err(failed)) => {
+                        if !send_all(&tx, self.submits(&failed.ends)).await {
+                            return;
+                        }
+                        return self.fail(failed.error.to_string(), tx).await;
+                    }
+                    Err(e) => return self.fail(e.to_string(), tx).await,
                 }
             }
-            let retry = tokio::time::sleep(every); // clock-safe: paces the retry and the poll of a backend with no bus wake on the source's own task
-            tokio::pin!(retry);
-            match (&afd, &pending) {
-                (Some(afd), Some(pending)) if healthy => tokio::select! {
-                    ready = afd.readable() => match ready {
-                        Ok(mut g) => g.clear_ready(),
-                        Err(_) => retry.as_mut().await,
-                    },
-                    _ = pending.notified() => {}
-                    _ = tx.closed() => return,
+            tokio::select! {
+                woken = waiter.woken() => if let Err(e) = woken {
+                    return self.fail(format!("waiting on the bus descriptor: {e}"), tx).await;
                 },
-                _ => tokio::select! {
-                    _ = &mut retry => {}
-                    _ = tx.closed() => return,
-                },
+                _ = tx.closed() => return,
+            }
+            drain = !self.completions.settled();
+        }
+    }
+
+    /// The scripted face on the runtime: a drain at start, then one per wake.
+    async fn run_scripted(&self, next: NextEnd, tx: mpsc::Sender<Submit>) {
+        while send_all(&tx, self.drain()).await {
+            tokio::select! {
+                _ = next() => {}
+                _ = tx.closed() => return,
             }
         }
+    }
+
+    /// Ends the host: the backend is not drained or asked anything again, so what it still
+    /// holds goes first and the fault after it.
+    async fn fail(&self, why: String, tx: mpsc::Sender<Submit>) {
+        let line = format!("source {}: {why}", self.name);
+        say(format!("runtime: {line}")).await;
+        let done = self.completions.clone();
+        let mut last = match on_pool("unit.ran", Arc::new(move || done.held())).await {
+            Ok(Ok(ends)) => self.submits(&ends),
+            Ok(Err(failed)) => {
+                say(format!("runtime: source {}: {failed}", self.name)).await;
+                self.submits(&failed.ends)
+            }
+            Err(e) => {
+                say(format!("runtime: source {}: {e}", self.name)).await;
+                Vec::new()
+            }
+        };
+        last.push(Submit::fault(&line));
+        send_all(&tx, last).await;
+    }
+
+    fn submits(&self, ends: &[(UnitRan, RanOutput)]) -> Vec<Submit> {
+        let now = self.clock.now_ms();
+        ends.iter()
+            .map(|(r, out)| self.submit_of(r, out, now))
+            .collect()
     }
 
     fn submit_of(&self, r: &UnitRan, out: &RanOutput, now_ms: u64) -> Submit {
@@ -345,14 +404,13 @@ impl UnitRanSource {
         )
     }
 
-    /// Every run ended since the last drain, as submissions; a backend fault drains nothing and
-    /// is retried on the next drain.
+    /// Every run the simulator's units ended since the last drain, as submissions.
     fn drain(&self) -> Vec<Submit> {
-        let now = self.clock.now_ms();
-        let ends = self.completions.ended().unwrap_or_default();
-        ends.iter()
-            .map(|(r, out)| self.submit_of(r, out, now))
-            .collect()
+        let ends = self
+            .completions
+            .ended()
+            .unwrap_or_else(|failed| failed.ends);
+        self.submits(&ends)
     }
 }
 
@@ -362,26 +420,18 @@ impl Source for UnitRanSource {
     }
 
     fn run(self: Box<Self>, tx: mpsc::Sender<Submit>) -> Running {
-        match self.face {
-            Face::Polled { every } => Box::pin(self.run_polled(every, tx)),
-            Face::Scripted(_) => Box::pin(async move {
-                while !tx.is_closed() {
-                    for s in self.drain() {
-                        if tx.send(s).await.is_err() {
-                            return;
-                        }
-                    }
-                    tokio::time::sleep(Duration::from_millis(WAIT_STEP_MS)).await;
-                    // clock-safe: paces the drain on the source's own task; the backend stamps each run
-                }
-            }),
-        }
+        Box::pin(async move {
+            match &self.face {
+                Face::Woken(waiter) => self.run_woken(waiter, tx).await,
+                Face::Scripted(units) => self.run_scripted(units.next_end(), tx).await,
+            }
+        })
     }
 
     fn scripted(&mut self) -> Option<&mut dyn Scripted> {
         match self.face {
             Face::Scripted(_) => Some(self),
-            Face::Polled { .. } => None,
+            Face::Woken(_) => None,
         }
     }
 }
@@ -390,7 +440,7 @@ impl Scripted for UnitRanSource {
     fn next_at(&self) -> Option<u64> {
         match &self.face {
             Face::Scripted(u) => u.next_end_at(),
-            Face::Polled { .. } => None,
+            Face::Woken(_) => None,
         }
     }
 
@@ -497,8 +547,10 @@ pub fn scripted_file_changes(
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
 
     use super::*;
+    use crate::units::{Exit, Units as _};
 
     #[test_id(tmtca9q)]
     #[test]
@@ -696,5 +748,221 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.what, "room.dead");
+    }
+
+    /// A backend that counts its drains and says when each is made.
+    struct Drains {
+        of: Arc<dyn UnitCompletions>,
+        made: AtomicU64,
+        each: Notify,
+    }
+
+    impl Drains {
+        fn over(of: Arc<dyn UnitCompletions>) -> Arc<Self> {
+            Arc::new(Drains {
+                of,
+                made: AtomicU64::new(0),
+                each: Notify::new(),
+            })
+        }
+
+        fn made(&self) -> u64 {
+            self.made.load(Ordering::SeqCst)
+        }
+    }
+
+    impl UnitCompletions for Drains {
+        fn kind(&self) -> &'static str {
+            self.of.kind()
+        }
+
+        fn wake(&self) -> Result<Option<Wake>> {
+            self.of.wake()
+        }
+
+        fn ran(&self) -> Result<Vec<UnitRan>> {
+            self.of.ran()
+        }
+
+        fn ended(&self) -> crate::units::Drained {
+            let ended = self.of.ended();
+            self.made.fetch_add(1, Ordering::SeqCst);
+            self.each.notify_one();
+            ended
+        }
+    }
+
+    /// A backend with whatever wake it is given.
+    struct Woke(fn() -> Result<Option<Wake>>);
+
+    impl UnitCompletions for Woke {
+        fn kind(&self) -> &'static str {
+            "process"
+        }
+
+        fn wake(&self) -> Result<Option<Wake>> {
+            (self.0)()
+        }
+
+        fn ran(&self) -> Result<Vec<UnitRan>> {
+            Ok(Vec::new())
+        }
+    }
+
+    fn real_face(completions: Arc<dyn UnitCompletions>) -> UnitRanSource {
+        let clock = Arc::new(crate::ports::VirtualClock::new(0));
+        UnitRanSource::polled("unit.ran", completions, clock).unwrap()
+    }
+
+    /// Ten seconds of tokio time in which the source drains nothing and submits nothing.
+    async fn stays_still(drains: &Drains, rx: &mut mpsc::Receiver<Submit>) {
+        let made = drains.made();
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert_eq!(drains.made(), made, "a drain with no wake");
+        assert!(rx.try_recv().is_err(), "submitted with no end");
+    }
+
+    fn ran(s: &Submit) -> UnitRan {
+        UnitRan::from_event_kind(&s.kind).expect("a unit.ran")
+    }
+
+    fn one_run(units: &ScriptedUnits, duration_ms: u64) -> crate::units::UnitHandle {
+        units.script("sweep", duration_ms, Exit::Code(0));
+        let spec = crate::units::UnitSpec {
+            task: "sweep".into(),
+            key: "k".into(),
+            argv: vec!["x".into()],
+            env: vec![],
+            cwd: None,
+        };
+        units.start(&spec).unwrap()
+    }
+
+    #[test_id(tu7oku1)]
+    #[tokio::test(start_paused = true)]
+    async fn the_real_face_drains_at_start_and_then_only_on_its_backends_wake() {
+        let clock = crate::ports::VirtualClock::new(0);
+        let units = Arc::new(ScriptedUnits::new(Arc::new(clock.clone())));
+        let drains = Drains::over(units.clone());
+        let (tx, mut rx) = mpsc::channel(4);
+        let running = tokio::spawn(Box::new(real_face(drains.clone())).run(tx));
+        drains.each.notified().await;
+        let h = one_run(&units, 500);
+        stays_still(&drains, &mut rx).await;
+        assert_eq!(drains.made(), 1, "the drain at start");
+        clock.advance_to(500);
+        units.detail(&h).unwrap();
+        let got = rx.recv().await.expect("the run's end");
+        assert_eq!(ran(&got).handle, h);
+        stays_still(&drains, &mut rx).await;
+        assert_eq!(drains.made(), 2);
+        drop(rx);
+        running.await.unwrap();
+    }
+
+    /// A real child, so `law-a-unit-test-calls-no-binary` does not hold here: the wake is the
+    /// process backend's own.
+    #[cfg(unix)]
+    #[test_id(taiga01)]
+    #[tokio::test(start_paused = true)]
+    async fn a_process_units_end_is_submitted_on_its_wake_and_nothing_is_drained_before_it() {
+        let units = Arc::new(crate::units::ProcessUnits::new(Arc::new(
+            crate::ports::VirtualClock::new(0),
+        )));
+        let drains = Drains::over(units.clone());
+        let (tx, mut rx) = mpsc::channel(4);
+        let running = tokio::spawn(Box::new(real_face(drains.clone())).run(tx));
+        drains.each.notified().await;
+        let h = units
+            .start(&crate::units::UnitSpec {
+                task: "sweep".into(),
+                key: "k".into(),
+                argv: vec!["sleep".into(), "30".into()],
+                env: vec![],
+                cwd: None,
+            })
+            .unwrap();
+        stays_still(&drains, &mut rx).await;
+        units.stop(&h).unwrap();
+        let got = rx.recv().await.expect("the run's end");
+        assert_eq!(ran(&got).handle, h);
+        drop(rx);
+        running.await.unwrap();
+    }
+
+    /// The scripted face, run as a task over a clock at 0, once it is waiting.
+    async fn waiting_scripted_face() -> (
+        crate::ports::VirtualClock,
+        Arc<ScriptedUnits>,
+        Arc<Drains>,
+        mpsc::Receiver<Submit>,
+    ) {
+        let clock = crate::ports::VirtualClock::new(0);
+        let units = Arc::new(ScriptedUnits::new(Arc::new(clock.clone())));
+        let drains = Drains::over(units.clone());
+        let mut source =
+            UnitRanSource::scripted("unit.ran", units.clone(), Arc::new(clock.clone()));
+        source.completions = drains.clone();
+        let (tx, rx) = mpsc::channel(4);
+        tokio::spawn(Box::new(source).run(tx));
+        drains.each.notified().await;
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        (clock, units, drains, rx)
+    }
+
+    #[test_id(tcvfquv)]
+    #[tokio::test(start_paused = true)]
+    async fn the_scripted_face_hears_a_run_started_after_it_began_waiting() {
+        let (clock, units, drains, mut rx) = waiting_scripted_face().await;
+        let h = one_run(&units, 500);
+        stays_still(&drains, &mut rx).await;
+        clock.advance_to(500);
+        let got = rx.recv().await.expect("the run's end");
+        assert_eq!(ran(&got).handle, h);
+        stays_still(&drains, &mut rx).await;
+    }
+
+    #[test_id(thtx8ip)]
+    #[tokio::test(start_paused = true)]
+    async fn the_scripted_face_submits_a_stopped_run_with_no_time_advanced() {
+        let (clock, units, _drains, mut rx) = waiting_scripted_face().await;
+        let h = one_run(&units, 10_000);
+        clock.advance_to(100);
+        let at = tokio::time::Instant::now();
+        units.stop(&h).unwrap();
+        let got = ran(&rx.recv().await.expect("the run's end"));
+        assert_eq!(at.elapsed(), Duration::ZERO, "heard on a timer");
+        assert_eq!((got.exit, got.duration_ms), (Exit::Signal(15), 100));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(rx.try_recv().is_err(), "submitted once");
+    }
+
+    #[test_id(t886oj6)]
+    #[tokio::test]
+    async fn a_backend_whose_wake_cannot_be_had_or_waited_on_refuses_the_source() {
+        let failing: fn() -> Result<Option<Wake>> = || Err(RuntimeError::new("no descriptor left"));
+        let unregistrable: fn() -> Result<Option<Wake>> = || {
+            // epoll refuses a regular file.
+            let file = std::fs::File::open(std::env::current_exe().unwrap()).unwrap();
+            Ok(Some(Wake::Bus(BusWake {
+                fd: file.into(),
+                pending: Arc::default(),
+            })))
+        };
+        for (wake, why) in [
+            (failing, "no descriptor left"),
+            (|| Ok(None), "it gives none"),
+            (unregistrable, "cannot wait on the bus"),
+        ] {
+            let clock = Arc::new(crate::ports::VirtualClock::new(0));
+            let refused = UnitRanSource::polled("unit.ran", Arc::new(Woke(wake)), clock);
+            let line = refused.err().expect("refused").to_string();
+            assert!(
+                line.contains("source unit.ran")
+                    && line.contains("process unit backend")
+                    && line.contains(why),
+                "{line}"
+            );
+        }
     }
 }

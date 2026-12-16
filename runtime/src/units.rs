@@ -396,9 +396,42 @@ pub struct BusWake {
     pub pending: Arc<tokio::sync::Notify>,
 }
 
+/// A drain that failed part way. `ends` were already taken, so no later drain reports them.
+#[derive(Debug)]
+pub struct DrainFailed {
+    pub ends: Vec<(UnitRan, RanOutput)>,
+    pub error: RuntimeError,
+}
+
+impl std::fmt::Display for DrainFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl From<RuntimeError> for DrainFailed {
+    fn from(error: RuntimeError) -> Self {
+        DrainFailed {
+            ends: Vec::new(),
+            error,
+        }
+    }
+}
+
+impl From<DrainFailed> for RuntimeError {
+    fn from(failed: DrainFailed) -> Self {
+        failed.error
+    }
+}
+
+pub type Drained = std::result::Result<Vec<(UnitRan, RanOutput)>, DrainFailed>;
+
 /// The completion source: every run that ended since the last call, once each.
 pub trait UnitCompletions: Send + Sync {
-    /// How to wait for the next end instead of polling; `None` for a backend with nothing to wait on.
+    /// The backend's name in [`UNITS_KEY`].
+    fn kind(&self) -> &'static str;
+
+    /// How to wait for the next end; `None` for a backend with nothing to wait on.
     fn wake(&self) -> Result<Option<Wake>> {
         Ok(None)
     }
@@ -423,12 +456,18 @@ pub trait UnitCompletions: Send + Sync {
     }
 
     /// `ran` with each run's captured output; a backend that captures nothing reports none.
-    fn ended(&self) -> Result<Vec<(UnitRan, RanOutput)>> {
+    fn ended(&self) -> Drained {
         Ok(self
             .ran()?
             .into_iter()
             .map(|r| (r, RanOutput::default()))
             .collect())
+    }
+
+    /// The last drain of a backend whose [`ended`](Self::ended) failed: what it still holds,
+    /// asking nothing more of its manager than reading those ends.
+    fn held(&self) -> Drained {
+        self.ended()
     }
 }
 
@@ -1039,9 +1078,9 @@ fn owed_wake(
     clock: Arc<dyn AlarmClock>,
     changed: watch::Sender<()>,
     due: impl Fn() -> Due + Send + Sync + 'static,
-) -> Wake {
+) -> NextEnd {
     let due = Arc::new(due);
-    Wake::Owed(Box::new(move || {
+    Box::new(move || {
         let (clock, changed, due) = (clock.clone(), changed.clone(), due.clone());
         Box::pin(async move {
             let mut seen = changed.subscribe();
@@ -1058,7 +1097,7 @@ fn owed_wake(
                 }
             }
         })
-    }))
+    })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1533,20 +1572,24 @@ impl Units for ProcessUnits {
 }
 
 impl UnitCompletions for ProcessUnits {
+    fn kind(&self) -> &'static str {
+        "process"
+    }
+
     fn wake(&self) -> Result<Option<Wake>> {
         let exits = self.exits.clone();
-        Ok(Some(owed_wake(
+        Ok(Some(Wake::Owed(owed_wake(
             self.clock.clone(),
             self.exits.changed.clone(),
             move || exits.due(),
-        )))
+        ))))
     }
 
     fn ran(&self) -> Result<Vec<UnitRan>> {
         Ok(self.ended()?.into_iter().map(|(r, _)| r).collect())
     }
 
-    fn ended(&self) -> Result<Vec<(UnitRan, RanOutput)>> {
+    fn ended(&self) -> Drained {
         self.reap();
         Ok(lock(&self.exits.ended).drain(..).collect())
     }
@@ -1695,6 +1738,14 @@ impl ScriptedUnits {
     /// source next has something to deliver.
     pub fn next_end_at(&self) -> Option<u64> {
         lock(&self.s).next_end_at()
+    }
+
+    /// Waits for the next end this backend owes; see [`Wake::Owed`].
+    pub fn next_end(&self) -> NextEnd {
+        let s = self.s.clone();
+        owed_wake(self.clock.clone(), self.changed.clone(), move || {
+            lock(&s).due()
+        })
     }
 
     fn settle(&self, s: &mut Script) {
@@ -1975,13 +2026,12 @@ impl Units for ScriptedUnits {
 }
 
 impl UnitCompletions for ScriptedUnits {
+    fn kind(&self) -> &'static str {
+        "scripted"
+    }
+
     fn wake(&self) -> Result<Option<Wake>> {
-        let s = self.s.clone();
-        Ok(Some(owed_wake(
-            self.clock.clone(),
-            self.changed.clone(),
-            move || lock(&s).due(),
-        )))
+        Ok(Some(Wake::Owed(self.next_end())))
     }
 
     fn follow(&self, names: &[String]) -> Result<()> {
@@ -2006,7 +2056,7 @@ impl UnitCompletions for ScriptedUnits {
         Ok(self.ended()?.into_iter().map(|(r, _)| r).collect())
     }
 
-    fn ended(&self) -> Result<Vec<(UnitRan, RanOutput)>> {
+    fn ended(&self) -> Drained {
         let mut s = lock(&self.s);
         self.settle(&mut s);
         Ok(s.ended.drain(..).collect())
@@ -3151,6 +3201,14 @@ mod systemd {
         ))
     }
 
+    /// Whether a `NameOwnerChanged` names a manager to subscribe to, not one that went away.
+    fn has_new_owner(m: &Msg) -> bool {
+        m.body
+            .get(2)
+            .and_then(Val::as_str)
+            .is_some_and(|new| !new.is_empty())
+    }
+
     impl<B: Bus> UnitChanges for SystemdUnits<B> {
         fn follow_changes(&self) -> Result<BusWake> {
             for rule in FILE_RULES {
@@ -3177,11 +3235,7 @@ mod systemd {
             while let Some(m) = bus.next_signal(Duration::ZERO).map_err(fault)? {
                 changed |= match m.member.as_deref() {
                     Some("NameOwnerChanged") => {
-                        if m.body
-                            .get(2)
-                            .and_then(Val::as_str)
-                            .is_some_and(|new| !new.is_empty())
-                        {
+                        if has_new_owner(&m) {
                             bus.call(MANAGER, ROOT, MANAGER_IFACE, "Subscribe", &[])
                                 .map_err(fault)?;
                         }
@@ -3203,6 +3257,10 @@ mod systemd {
     }
 
     impl<B: Bus> UnitCompletions for SystemdUnits<B> {
+        fn kind(&self) -> &'static str {
+            "systemd"
+        }
+
         fn wake(&self) -> Result<Option<Wake>> {
             let mut bus = lock(&self.bus);
             let fd = bus.try_clone_fd().map_err(fault)?;
@@ -3239,7 +3297,8 @@ mod systemd {
         }
 
         fn ran(&self) -> Result<Vec<UnitRan>> {
-            Ok(self.drain(false)?.into_iter().map(|(r, _)| r).collect())
+            let ends = self.drain(false, true)?;
+            Ok(ends.into_iter().map(|(r, _)| r).collect())
         }
 
         /// A held lock, a failed read, or a signal that ends a run, starts one not yet read, or
@@ -3279,24 +3338,48 @@ mod systemd {
 
         /// Every unit's end, a task's or an installed one's: a run closed by its properties, or a
         /// start job that ended without one.
-        fn ended(&self) -> Result<Vec<(UnitRan, RanOutput)>> {
-            self.drain(true)
+        fn ended(&self) -> Drained {
+            self.drain(true, true)
+        }
+
+        fn held(&self) -> Drained {
+            self.drain(true, false)
         }
     }
 
     impl<B: Bus> SystemdUnits<B> {
         /// The ends the bus has said. Only a drain that `take`s their output reads and removes the
         /// capture files, so a reader that discards output leaves them to the one that routes it.
-        fn drain(&self, take: bool) -> Result<Vec<(UnitRan, RanOutput)>> {
+        fn drain(&self, take: bool, subscribe: bool) -> Drained {
+            let mut out = Vec::new();
+            match self.drain_into(&mut out, take, subscribe) {
+                Ok(()) => Ok(out),
+                Err(error) => Err(DrainFailed { ends: out, error }),
+            }
+        }
+
+        fn drain_into(
+            &self,
+            out: &mut Vec<(UnitRan, RanOutput)>,
+            take: bool,
+            subscribe: bool,
+        ) -> Result<()> {
             let mut bus = lock(&self.bus);
             let mut t = lock(&self.tracker);
             let mut said = lock(&self.said);
-            let mut out = Vec::new();
-            while let Some(m) = bus.next_signal(Duration::ZERO).map_err(fault)? {
+            while let Some(m) = bus
+                .next_signal(Duration::ZERO)
+                .map_err(|e| fault(format!("reading a signal: {e}")))?
+            {
                 match m.member.as_deref() {
                     Some("NameOwnerChanged") => {
-                        bus.call(MANAGER, ROOT, MANAGER_IFACE, "Subscribe", &[])
-                            .map_err(fault)?;
+                        if subscribe && has_new_owner(&m) {
+                            bus.call(MANAGER, ROOT, MANAGER_IFACE, "Subscribe", &[])
+                                .map_err(|e| {
+                                    let why = e.strip_prefix("Subscribe: ").unwrap_or(&e);
+                                    fault(format!("Subscribe: {why}"))
+                                })?;
+                        }
                         continue;
                     }
                     Some("JobRemoved") => {
@@ -3357,7 +3440,7 @@ mod systemd {
                     o,
                 ));
             }
-            Ok(out)
+            Ok(())
         }
     }
 }
@@ -6264,6 +6347,17 @@ mod tests {
             }
         }
 
+        fn owner_changed(new: &str) -> Msg {
+            Msg {
+                body: vec![
+                    Val::S("org.freedesktop.systemd1".into()),
+                    Val::S(":1.1".into()),
+                    Val::S(new.into()),
+                ],
+                ..manager_signal("NameOwnerChanged")
+            }
+        }
+
         #[test_id(tmdw3wm)]
         #[test]
         fn a_change_is_a_service_or_timer_saying_something_new_and_no_unit_is_read() {
@@ -6307,17 +6401,9 @@ mod tests {
             assert!(drain(manager_signal("Reloading")));
             assert_eq!(f.calls().len(), calls, "draining reads no unit");
 
-            let owner = |new: &str| Msg {
-                body: vec![
-                    Val::S("org.freedesktop.systemd1".into()),
-                    Val::S(":1.1".into()),
-                    Val::S(new.into()),
-                ],
-                ..manager_signal("NameOwnerChanged")
-            };
-            assert!(drain(owner("")), "a manager going away is a change");
+            assert!(drain(owner_changed("")), "a manager going away is a change");
             assert_eq!(f.calls().len(), calls, "nobody to subscribe to");
-            assert!(drain(owner(":1.2")));
+            assert!(drain(owner_changed(":1.2")));
             assert!(
                 f.calls()[calls..]
                     .iter()
@@ -6585,8 +6671,8 @@ mod tests {
                 "unit.ran",
                 u,
                 Arc::new(crate::ports::VirtualClock::new(0)),
-                Duration::from_secs(3600),
-            );
+            )
+            .unwrap();
             let running = tokio::spawn(Box::new(source).run(tx));
             f.emptied.notified().await;
             let wake = f
@@ -6636,7 +6722,7 @@ mod tests {
                     .count()
             };
             let subscribed = subscribes();
-            deliver(manager_signal("NameOwnerChanged"));
+            deliver(owner_changed(":1.2"));
             f.emptied.notified().await;
             deliver(manager_signal("UnitNew"));
             f.emptied.notified().await;
@@ -6704,6 +6790,130 @@ mod tests {
             ));
             assert!(!u.settled());
             assert_eq!(u.ended().unwrap()[0].0.handle.name, unit);
+        }
+
+        #[test_id(ts6i8ga)]
+        #[test]
+        fn a_manager_that_went_away_is_owed_no_subscribe_and_the_last_drain_makes_none() {
+            let f = Fake::default();
+            let u = f.units();
+            let calls = f.calls().len();
+            f.signal(owner_changed(""));
+            f.signal(job_removed("spira-a.service", "dependency"));
+            assert_eq!(u.ended().unwrap()[0].0.handle.name, "spira-a.service");
+            f.signal(owner_changed(":1.2"));
+            f.signal(job_removed("spira-b.service", "dependency"));
+            assert_eq!(u.held().unwrap()[0].0.handle.name, "spira-b.service");
+            assert_eq!(f.calls().len(), calls, "no call at all");
+        }
+
+        /// A bus holding run A's end, a new manager and run B's end, on which `Subscribe` fails.
+        fn unsubscribable() -> (Fake, Arc<SystemdUnits<FakeBus>>) {
+            let f = Fake::default();
+            let u = Arc::new(f.units());
+            f.errors.lock().unwrap().insert(
+                "Subscribe /org/freedesktop/systemd1 ".into(),
+                "the bus said no".into(),
+            );
+            f.signal(job_removed("spira-a.service", "dependency"));
+            f.signal(owner_changed(":1.2"));
+            f.signal(job_removed("spira-b.service", "dependency"));
+            (f, u)
+        }
+
+        fn bus_source(u: Arc<SystemdUnits<FakeBus>>) -> crate::sources::UnitRanSource {
+            let clock = Arc::new(crate::ports::VirtualClock::new(0));
+            crate::sources::UnitRanSource::polled("unit.ran", u, clock).unwrap()
+        }
+
+        fn ran_name(s: &crate::host::Submit) -> String {
+            UnitRan::from_event_kind(&s.kind)
+                .expect("a unit.ran")
+                .handle
+                .name
+        }
+
+        #[test_id(tauo8b7)]
+        #[tokio::test(start_paused = true)]
+        async fn a_failed_subscribe_submits_every_end_once_then_faults_and_drains_no_more() {
+            use crate::sources::Source;
+            let (f, u) = unsubscribable();
+            let subscribes = || {
+                f.calls()
+                    .iter()
+                    .filter(|c| c.starts_with("Subscribe "))
+                    .count()
+            };
+            let subscribed = subscribes();
+            let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+            let running = tokio::spawn(Box::new(bus_source(u)).run(tx));
+            let mut names = vec![];
+            let line = loop {
+                let s = rx.recv().await.expect("a fault before the source ends");
+                match &s.fault {
+                    Some(line) => break line.clone(),
+                    None => names.push(ran_name(&s)),
+                }
+            };
+            assert_eq!(names, ["spira-a.service", "spira-b.service"]);
+            assert_eq!(line, "source unit.ran: systemd: Subscribe: the bus said no");
+            f.signal(job_removed("spira-c.service", "dependency"));
+            (f.on_pending.lock().unwrap().clone().unwrap())();
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            assert_eq!(f.signals.lock().unwrap().len(), 1, "drained again");
+            assert_eq!(subscribes(), subscribed + 1);
+            assert!(rx.recv().await.is_none());
+            running.await.unwrap();
+        }
+
+        struct NoEffects;
+        impl crate::host::EffectRunner for NoEffects {
+            fn run(&self, _: &str, _: &crate::EffectSpec) -> std::result::Result<String, String> {
+                Ok(String::new())
+            }
+        }
+
+        #[test_id(tnu3hx3)]
+        #[tokio::test]
+        async fn serve_ends_with_the_sources_fault_only_after_its_ends_are_journaled() {
+            use crate::sources::Source;
+            let (_f, u) = unsubscribable();
+            let journal = crate::MemJournal::new();
+            let clock = Arc::new(crate::ports::VirtualClock::new(0));
+            let engine = crate::engine::Engine::open(
+                journal.clone(),
+                clock.clone(),
+                Vec::<crate::Registration>::new(),
+                1,
+            )
+            .unwrap();
+            let (tx, rx) = tokio::sync::mpsc::channel(1);
+            let _source = tokio::spawn(Box::new(bus_source(u)).run(tx.clone()));
+            let served = crate::host::serve_with(
+                engine,
+                clock,
+                Arc::new(NoEffects),
+                crate::pools::PoolCaps::default(),
+                rx,
+                Default::default(),
+            );
+            // Only a host that never ends reaches this.
+            let e = tokio::time::timeout(Duration::from_secs(20), served)
+                .await
+                .expect("serve ends on the source's fault")
+                .unwrap_err()
+                .to_string();
+            assert!(
+                e.contains("source unit.ran") && e.contains("Subscribe"),
+                "{e}"
+            );
+            let journaled: Vec<String> = journal
+                .log()
+                .iter()
+                .filter(|ev| ev.kind.tag == UNIT_RAN)
+                .map(|ev| UnitRan::from_event_kind(&ev.kind).unwrap().handle.name)
+                .collect();
+            assert_eq!(journaled, ["spira-a.service", "spira-b.service"]);
         }
 
         #[test_id(tdza18l)]

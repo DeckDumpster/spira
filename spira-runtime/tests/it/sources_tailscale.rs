@@ -4,7 +4,8 @@
 use std::sync::Arc;
 
 use runtime::ports::VirtualClock;
-use runtime::units::ScriptedUnits;
+use runtime::systemctl::SystemctlUnits;
+use runtime::units::{ScriptedUnits, UnitCompletions, UnitRan, Wake};
 use runtime_host::sources::forge_hook::Admit;
 
 fn register(tailscale: &str, socket: &str) -> Result<(), String> {
@@ -14,6 +15,16 @@ fn register(tailscale: &str, socket: &str) -> Result<(), String> {
 /// The names of the sources registered, with the submission address set to `submission`
 /// (empty leaves the fixture's).
 fn registered(tailscale: &str, socket: &str, submission: &str) -> Result<Vec<String>, String> {
+    let units = ScriptedUnits::new(Arc::new(VirtualClock::default()));
+    registered_over(Arc::new(units), tailscale, socket, submission)
+}
+
+fn registered_over(
+    completions: Arc<dyn UnitCompletions>,
+    tailscale: &str,
+    socket: &str,
+    submission: &str,
+) -> Result<Vec<String>, String> {
     let fixture: toml::Table = spira_config::process::complete_fixture_text()
         .parse()
         .expect("complete.toml parses");
@@ -34,7 +45,7 @@ fn registered(tailscale: &str, socket: &str, submission: &str) -> Result<Vec<Str
     let clock = Arc::new(VirtualClock::default());
     runtime_host::sources::real(
         &cfg,
-        Arc::new(ScriptedUnits::new(clock.clone())),
+        completions,
         clock,
         None,
         (vec![], vec![]),
@@ -62,4 +73,42 @@ fn with_tailscale_on_the_listener_still_needs_the_socket() {
 fn a_wildcard_submission_address_does_not_stop_the_sources_registering() {
     let names = registered("false", "", "0.0.0.0").expect("the sources register");
     assert!(!names.is_empty());
+}
+
+struct Broken;
+
+impl UnitCompletions for Broken {
+    fn kind(&self) -> &'static str {
+        "process"
+    }
+
+    fn wake(&self) -> runtime::Result<Option<Wake>> {
+        Err(runtime::RuntimeError::new("no descriptor left"))
+    }
+
+    fn ran(&self) -> runtime::Result<Vec<UnitRan>> {
+        Ok(Vec::new())
+    }
+}
+
+#[test_id(tthqagj)]
+#[test]
+fn a_unit_backend_with_no_wake_stops_the_sources_registering() {
+    let cases: [(Arc<dyn UnitCompletions>, &str, &str); 2] = [
+        (Arc::new(Broken), "process", "no descriptor left"),
+        (
+            Arc::new(SystemctlUnits::new("systemctl")),
+            "cli",
+            "cannot report which runs ended",
+        ),
+    ];
+    for (completions, backend, why) in cases {
+        let line = registered_over(completions, "false", "", "").unwrap_err();
+        assert!(
+            line.contains("source unit.ran")
+                && line.contains(&format!("{backend} unit backend"))
+                && line.contains(why),
+            "{line}"
+        );
+    }
 }
