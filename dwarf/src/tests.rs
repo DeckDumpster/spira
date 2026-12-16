@@ -6709,6 +6709,328 @@ pub(crate) mod verdict_run {
         );
     }
 
+    /// The content store and wiki behind an item's plan.
+    struct Planned {
+        rows: Vec<serde_json::Value>,
+        /// The read that fails: `show <id>`, `--parent` or `--metadata-field`.
+        down: &'static str,
+    }
+    impl Planned {
+        fn listed(&self, keep: impl Fn(&serde_json::Value) -> bool) -> Out {
+            let rows: Vec<&serde_json::Value> = self.rows.iter().filter(|r| keep(r)).collect();
+            Out::ok(serde_json::json!(rows).to_string())
+        }
+    }
+    impl Bd for Planned {
+        fn bd(&self, a: &[String]) -> Out {
+            let value_of = |flag: &str| {
+                let at = a.iter().position(|x| x == flag)?;
+                a.get(at + 1).map(String::as_str)
+            };
+            let failed = || Out {
+                code: 2,
+                stdout: String::new(),
+                stderr: "store down".into(),
+            };
+            // As the door does: a listing leaves out closed rows and stops early unless told.
+            let all = a.iter().any(|x| x == "--all");
+            let cap = match value_of("--limit") {
+                Some("0") => usize::MAX,
+                _ => 1,
+            };
+            let list = |keep: &dyn Fn(&serde_json::Value) -> bool| {
+                let rows: Vec<&serde_json::Value> = self
+                    .rows
+                    .iter()
+                    .filter(|r| keep(r) && (all || r["status"] != "closed"))
+                    .take(cap)
+                    .collect();
+                Out::ok(serde_json::json!(rows).to_string())
+            };
+            match a.first().map(String::as_str) {
+                Some("show") if self.down == format!("show {}", a[1]) => failed(),
+                Some("show") => self.listed(|r| r["id"] == a[1].as_str()),
+                Some("list") if value_of(self.down).is_some() => failed(),
+                Some("list") => match (value_of("--parent"), value_of("--metadata-field")) {
+                    (Some(epic), _) => list(&|r| r["parent"] == epic),
+                    (_, Some(field)) => list(&|r| {
+                        let (key, value) = field.split_once('=').unwrap_or_default();
+                        r["metadata"][key] == value
+                    }),
+                    _ => Out::ok("[]"),
+                },
+                _ => Out::ok("[]"),
+            }
+        }
+    }
+
+    struct PlanStates;
+    impl Exec for PlanStates {
+        fn exec(&self, prog: &str, args: &[String], _: Option<Vec<u8>>, _: Option<&Path>) -> Out {
+            if prog != "spira-lc" || args.first().map(String::as_str) != Some("show") {
+                return Out::ok("");
+            }
+            let state = match args[1].as_str() {
+                "sp-ready" => "READY",
+                "sp-landed" => "LANDED",
+                "sp-unstated" => {
+                    return Out {
+                        code: 2,
+                        stdout: String::new(),
+                        stderr: "lifecycle down".into(),
+                    }
+                }
+                "sp-rowless" => {
+                    return Out {
+                        code: 1,
+                        stdout: String::new(),
+                        stderr: String::new(),
+                    }
+                }
+                _ => "WORKING",
+            };
+            Out::ok(format!(
+                r#"{{"bead":{{"bead_id":"{}","state":"{state}"}}}}"#,
+                args[1]
+            ))
+        }
+    }
+
+    fn drafted(id: &str, request: &str, outcome: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": id,
+            "title": format!("title of {id}"),
+            "description": format!("Drafted by Skuld: {request}\n\n## Outcome\n\n{outcome}\n\n## Build\nnot the outcome"),
+            "metadata": {::bead::DRAFTED_BY_KEY: request},
+        })
+    }
+
+    fn closed(mut row: serde_json::Value) -> serde_json::Value {
+        row["status"] = "closed".into();
+        row
+    }
+
+    fn request(source: &str) -> serde_json::Value {
+        serde_json::json!({"id": "sp-req", "description": format!("{source}\n\nthe ask")})
+    }
+
+    /// The builder's task for `sp-x` over `rows`, with `designs` in its wiki checkout.
+    fn planned_task(rows: Vec<serde_json::Value>, designs: &[(&str, &str)]) -> String {
+        planned_task_over(Planned { rows, down: "" }, designs)
+    }
+
+    fn planned_task_over(store: Planned, designs: &[(&str, &str)]) -> String {
+        let wiki = testkit::TempDir::new("dwarf-plan-wiki");
+        for (path, text) in designs {
+            let at = wiki.path().join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+        let builder = Rune::from_vars("builder", &Default::default());
+        rendered_task(&PlanStates, "other", builder, |r| {
+            r.conf
+                .v
+                .insert("SPIRA_WIKI".into(), wiki.path().display().to_string());
+            // The store outlives the render, which is all `Deps` needs of it.
+            let store: &'static Planned = Box::leak(Box::new(store));
+            r.d.bd = store;
+            r.write_static_prompt(Path::new("w"), "", "", "")
+        })
+    }
+
+    fn plan_of(task: &str) -> &str {
+        task.split_once("\n## The plan\n")
+            .unwrap_or_else(|| panic!("no plan section: {task}"))
+            .1
+    }
+
+    #[test_id(tbdvh23)]
+    #[test]
+    fn a_builder_is_handed_its_requests_design_whole_and_every_sibling_drafted_with_it() {
+        let design = "# The design\n\n## Behaviour\nThe deck remembers its place.\n";
+        let task = planned_task(
+            vec![
+                drafted("sp-x", "sp-req", "mine"),
+                request("Source: design wiki/projects/x/designs/d.md"),
+                drafted("sp-ready", "sp-req", "the first neighbour"),
+                closed(drafted("sp-landed", "sp-req", "the second neighbour")),
+            ],
+            &[("wiki/projects/x/designs/d.md", design)],
+        );
+        let plan = plan_of(&task);
+        assert!(plan.contains(design.trim_end()), "{plan}");
+        for said in [
+            "#### sp-ready · READY · title of sp-ready\n\nthe first neighbour\n",
+            "#### sp-landed · LANDED · title of sp-landed\n\nthe second neighbour\n",
+        ] {
+            assert!(plan.contains(said), "{said}: {plan}");
+        }
+        assert!(
+            !plan.contains("#### sp-x") && !plan.contains("not the outcome"),
+            "{plan}"
+        );
+    }
+
+    #[test_id(te1d37g)]
+    #[test]
+    fn a_builder_of_an_epics_child_is_handed_the_epics_above_it_and_its_other_children() {
+        let epic = |id: &str, parent: Option<&str>| {
+            serde_json::json!({"id": id, "title": format!("title of {id}"), "issue_type": "epic",
+                "parent": parent, "description": format!("the text of {id}")})
+        };
+        let child = |id: &str| {
+            serde_json::json!({"id": id, "title": format!("title of {id}"), "parent": "sp-e",
+                "description": format!("## Outcome\nwhat {id} delivers")})
+        };
+        let task = planned_task(
+            vec![
+                child("sp-x"),
+                epic("sp-e", Some("sp-top")),
+                epic("sp-top", None),
+                child("sp-ready"),
+                child("sp-landed"),
+            ],
+            &[],
+        );
+        let plan = plan_of(&task);
+        for said in [
+            "the text of sp-e\n",
+            "the text of sp-top\n",
+            "#### sp-ready · READY · title of sp-ready\n\nwhat sp-ready delivers\n",
+            "#### sp-landed · LANDED · title of sp-landed\n\nwhat sp-landed delivers\n",
+        ] {
+            assert!(plan.contains(said), "{said}: {plan}");
+        }
+        assert!(!plan.contains("#### sp-x"), "{plan}");
+    }
+
+    #[test_id(tg5eq6h)]
+    #[test]
+    fn a_design_the_wiki_does_not_hold_is_named_in_the_plan_and_the_siblings_still_listed() {
+        let task = planned_task(
+            vec![
+                drafted("sp-x", "sp-req", "mine"),
+                request("Source: design wiki/projects/x/designs/gone.md"),
+                drafted("sp-ready", "sp-req", "the neighbour"),
+            ],
+            &[],
+        );
+        let plan = plan_of(&task);
+        assert!(
+            plan.contains("### Design wiki/projects/x/designs/gone.md\n\nCannot be read: the wiki checkout holds no such file\n"),
+            "{plan}"
+        );
+        assert!(plan.contains("#### sp-ready · READY"), "{plan}");
+    }
+
+    #[test_id(tjufxsl)]
+    #[test]
+    fn a_design_an_item_or_its_request_cites_is_part_of_the_plan_of_a_words_request() {
+        let mut item = drafted("sp-x", "sp-req", "serves `wiki/projects/x/designs/a.md`.");
+        item["parent"] = serde_json::Value::Null;
+        let task = planned_task(
+            vec![
+                item,
+                request("Source: words\n\nsee wiki/projects/x/designs/b.md, under wiki/projects/x/designs/"),
+            ],
+            &[
+                ("wiki/projects/x/designs/a.md", "text of a"),
+                ("wiki/projects/x/designs/b.md", "text of b"),
+            ],
+        );
+        let plan = plan_of(&task);
+        assert!(
+            plan.contains("text of a") && plan.contains("text of b"),
+            "{plan}"
+        );
+        assert!(!plan.contains("Cannot be read"), "{plan}");
+    }
+
+    #[test_id(t0bedwf)]
+    #[test]
+    fn a_request_the_store_cannot_read_is_named_in_the_plan_not_dropped() {
+        let task = planned_task(vec![drafted("sp-x", "sp-req", "mine")], &[]);
+        let plan = plan_of(&task);
+        assert!(plan.contains("the request sp-req cannot be read"), "{plan}");
+    }
+
+    #[test_id(tum0qpf)]
+    #[test]
+    fn every_read_of_the_plan_that_fails_is_named_in_it() {
+        let rows = || {
+            let mut item = drafted("sp-x", "sp-req", "mine");
+            item["parent"] = "sp-e".into();
+            vec![
+                item,
+                request("Source: words"),
+                serde_json::json!({"id": "sp-e", "issue_type": "epic", "description": "e"}),
+                drafted("sp-unstated", "sp-req", "a neighbour"),
+                drafted("sp-rowless", "sp-req", "another"),
+            ]
+        };
+        for (down, said) in [
+            (
+                "--metadata-field",
+                "the items drafted by sp-req cannot be listed: rc=2: store down",
+            ),
+            (
+                "--parent",
+                "the children of sp-e cannot be listed: rc=2: store down",
+            ),
+            (
+                "show sp-e",
+                "the parent sp-e cannot be read: rc=2: store down",
+            ),
+            (
+                "show sp-x",
+                "sp-x cannot be read, so its plan is unknown: rc=2: store down",
+            ),
+            (
+                "",
+                "#### sp-unstated · state cannot be read (rc=2: lifecycle down) ·",
+            ),
+            ("", "#### sp-rowless · no lifecycle row ·"),
+        ] {
+            let task = planned_task_over(Planned { rows: rows(), down }, &[]);
+            let plan = plan_of(&task);
+            assert!(plan.contains(said), "{said}: {plan}");
+        }
+    }
+
+    #[test_id(tc1h3q0)]
+    #[test]
+    fn an_item_that_is_part_of_nothing_larger_has_the_task_it_had_without_a_plan() {
+        let alone = serde_json::json!({"id": "sp-x", "title": "t", "description": "d"});
+        // A request with no design and no other draft is nothing larger either.
+        let only = drafted("sp-x", "sp-req", "mine");
+        for rows in [vec![alone], vec![only, request("Source: words")]] {
+            let task = planned_task(rows, &[]);
+            let deadline = crate::brief::deadline_brief(None, 0, None);
+            assert_eq!(
+                task,
+                format!("# sp-x: t\n\nRepository other, worktree w, branch b, landing ref .\nDeadline {deadline}\n\nd\n\n## Notes\nwaits on sp-dep\n"),
+            );
+        }
+    }
+
+    #[test_id(t94cwmq)]
+    #[test]
+    fn the_builder_is_told_to_read_the_plan_before_it_starts() {
+        let system = crate::brief::static_system(
+            include_str!("../../spira/runes/builder.md"),
+            "sp-x",
+            "w",
+            "repo",
+        );
+        let told = system.split_whitespace().collect::<Vec<_>>().join(" ");
+        for said in [
+            "Where your task has a `## The plan` section, read it before you start",
+            "What binds you is your own item",
+        ] {
+            assert!(told.contains(said), "{said}: {told}");
+        }
+    }
+
     static OTEL: Mutex<()> = Mutex::new(());
 
     struct NoCommits;

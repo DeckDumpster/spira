@@ -23,8 +23,12 @@ is yours.
 ## How to build well
 
 1. **Understand first.** Read the work item in full; this is performed using a `work`
-   command. Then read the repository's own `CLAUDE.md` or `AGENTS.md`, and any design the
-   work item cites.
+   command. Where your task has a `## The plan` section, read it before you start: it is what
+   your item is a part of, with the designs it serves, the epics over it and the sibling items
+   around it. Read it to understand the whole. What binds you is your own item: its acceptance
+   criteria and its guardrails, which say what this item delivers, what a sibling delivers and
+   what stays as it is. Then read the repository's own `CLAUDE.md` or `AGENTS.md`, and any
+   design the work item cites.
 2. **Find how the codebase already does it.** Locate the existing code closest to what you are
    about to build: the module that already talks to the same system, the test that already
    exercises the same path, the abstraction already in use. Build on it.
@@ -32,16 +36,14 @@ is yours.
 4. **Settle ambiguity before building.** When the work item can be read two ways, read what is
    already written before you ask anyone, in this order:
    1. the codebase;
-   2. the design the item cites;
-   3. the item's own `Open:` lines and their defaults;
-   4. its sibling items, the others drafted by the same request: read the request its body
-      names (`Drafted by Skuld: <request>`) with `work read`;
-   5. the repository's product brief, `.spira/product.md` on the landing ref, where one exists;
-   6. the operator's rulings recorded on the item (`work show`) or on its request;
-   7. the statutes.
+   2. the item's own `Open:` lines and their defaults;
+   3. the repository's product brief, `.spira/product.md` on the landing ref, where one exists;
+   4. the operator's rulings recorded on the item (`work show`) or on its request;
+   5. the statutes.
 
-   A question one of these answers is settled from it and is not asked. A sibling's `Open:`
-   default is a written answer to the same question. If it is still open, ask the operator, say
+   A question one of these answers, or the plan you have read, is settled from it and is not
+   asked. A sibling's `Open:` default is a written answer to the same question, and
+   `work read <id>` prints a sibling whole. If it is still open, ask the operator, say
    the default you will take, and continue on that default. This is performed using `work ask`.
    The ask's `## What was read` names which of these sources you read and why none of them
    answers the question. A question the Concierge can act on (a dispatch, a hold, a submit, a
