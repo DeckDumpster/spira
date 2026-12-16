@@ -196,15 +196,11 @@ fn a_tree_with_a_directory_the_stage_cannot_enter_resolves_because_the_stage_doe
     let tree = w.tree("tree", &format!("[spira]\nstaged_probe_sec = {VALUE}\n"));
     let sealed = tree.join("sealed");
     std::fs::create_dir_all(&sealed).unwrap();
+    let open = std::fs::metadata(&sealed).unwrap().permissions();
     std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(0o000)).unwrap();
     let sink = Sink::start();
     let (code, stdout, stderr) = w.resolve(&sink, &w.active_release(), &tree);
-    assert!(Command::new("chmod")
-        .arg("755")
-        .arg(&sealed)
-        .status()
-        .unwrap()
-        .success());
+    std::fs::set_permissions(&sealed, open).unwrap();
     assert_eq!(code, Some(0), "{stderr}");
     assert!(
         stdout.contains(&format!("{KEY}={VALUE}")) || stdout.contains(&format!("{KEY}='{VALUE}'")),
