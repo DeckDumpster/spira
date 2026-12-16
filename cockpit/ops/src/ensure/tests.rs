@@ -84,6 +84,9 @@ impl Sysd for Shared {
         }
         Ok(s.rotation_ends)
     }
+    fn main_process(&self, _unit: &str) -> Result<MainProcess, String> {
+        Ok(MainProcess::Unnamed)
+    }
     fn start_detached(&self, unit: &str, spec: &Detached) -> Result<(), String> {
         let mut s = self.0.borrow_mut();
         s.log.push(format!("start-unit {unit}"));
@@ -122,6 +125,19 @@ impl Panes for Shared {
 impl Events for Shared {
     fn wait_until(&self, _dirs: &[PathBuf], _max: Duration, ready: &dyn Fn() -> bool) -> bool {
         ready()
+    }
+    fn wait_until_or_exit(
+        &self,
+        _dirs: &[PathBuf],
+        _process: &dyn Fn() -> MainProcess,
+        _max: Duration,
+        ready: &dyn Fn() -> bool,
+    ) -> Waited {
+        if ready() {
+            Waited::Ready
+        } else {
+            Waited::TimedOut
+        }
     }
     fn pid_gone(&self, pid: u32, _max: Duration) -> bool {
         let mut s = self.0.borrow_mut();

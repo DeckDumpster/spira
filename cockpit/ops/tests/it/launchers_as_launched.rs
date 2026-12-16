@@ -737,6 +737,43 @@ fn cockpit_remote_rotate_past_its_deadline_exits_nonzero_naming_what_it_waited_f
 }
 
 // covers: UC-operator-launchers-14
+#[test_id(t1u3zqm)]
+#[test]
+fn cockpit_remote_rotate_whose_unit_dies_without_an_outcome_says_so_without_waiting_out_the_deadline(
+) {
+    let r = RotateRig::new("600");
+    r.unit_that("exit 3");
+    let run = r.rotate("process", &[]);
+    let out = text(&run);
+    assert_eq!(run.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("ended without writing its outcome") && out.contains("rotate: starting"),
+        "{out}"
+    );
+    assert!(!r.attached(), "{out}");
+}
+
+// covers: UC-operator-launchers-14
+#[test_id(tplurva)]
+#[test]
+fn cockpit_remote_rotate_with_no_usable_wait_is_refused_before_any_rotation_starts() {
+    let r = RotateRig::new("0");
+    r.unit_that("exit 0");
+    let run = r.rotate("process", &[]);
+    let out = text(&run);
+    assert_eq!(run.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("COCKPIT_ROTATE_WAIT_SECS")
+            && out.contains(&r.rig.dir.join(".config/spira").display().to_string()),
+        "{out}"
+    );
+    assert!(
+        !r.rig.dir.join("unit.pid").exists() && !r.attached(),
+        "{out}"
+    );
+}
+
+// covers: UC-operator-launchers-14
 #[test_id(td9cnrr)]
 #[test]
 fn cockpit_remote_rotate_dry_run_says_what_it_would_do_and_does_not_attach() {

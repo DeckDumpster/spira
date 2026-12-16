@@ -6,8 +6,8 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::time::Duration;
 
-use super::ports::Ctx;
-use super::record::{Event, Outcome, Record};
+use super::ports::{Ctx, MainProcess, Waited};
+use super::record::{self, Outcome};
 use super::rotate::{rotate, RotateArgs};
 use super::status::outcome_word;
 use super::up::{self, rotation_unit, UpArgs};
@@ -35,14 +35,6 @@ fn lines_since(path: &Path, at: &Cell<u64>) -> Vec<String> {
         .collect()
 }
 
-/// The end of the first rotation that started among `rows`.
-fn end_of(rows: &[Record]) -> Option<(&str, Outcome, &str)> {
-    let id = &rows.iter().find(|r| r.event == Event::Start)?.id;
-    rows.iter()
-        .filter(|r| r.event == Event::End && &r.id == id)
-        .find_map(|r| Some((r.id.as_str(), r.outcome?, r.detail.as_str())))
-}
-
 pub fn rotate_and_follow(x: &mut Ctx, a: &RotateArgs, caller_tmux: Option<&str>) -> i32 {
     let wait = match x.conf.rotate_wait.parse::<u64>() {
         Ok(s) if s > 0 => Duration::from_secs(s),
@@ -55,7 +47,8 @@ pub fn rotate_and_follow(x: &mut Ctx, a: &RotateArgs, caller_tmux: Option<&str>)
         }
     };
     let (log, records) = (x.conf.rotation_log(), x.conf.rotation_records());
-    let (log_at, records_at) = (Cell::new(length(&log)), Cell::new(length(&records)));
+    let log_at = Cell::new(length(&log));
+    let earlier = record::last(x.conf).map(|l| l.id);
     let code = rotate(x, a);
     if code != 0 || a.dry_run {
         return code;
@@ -65,30 +58,45 @@ pub fn rotate_and_follow(x: &mut Ctx, a: &RotateArgs, caller_tmux: Option<&str>)
         .iter()
         .filter_map(|p| p.parent().map(Path::to_path_buf))
         .collect();
-    let rows = RefCell::new(Vec::<Record>::new());
-    let ended = {
+    let unit = rotation_unit();
+    let ended = RefCell::new(None);
+    let waited = {
         let term = RefCell::new(&mut *x.term);
+        let (conf, sysd) = (x.conf, &x.host.sysd);
         // The record is read before the log: every line written ahead of the end is then shown.
-        x.host.events.wait_until(&dirs, wait, &|| {
-            rows.borrow_mut().extend(
-                lines_since(&records, &records_at)
-                    .iter()
-                    .filter_map(|l| serde_json::from_str(l).ok()),
-            );
-            let done = end_of(&rows.borrow()).is_some();
-            for line in lines_since(&log, &log_at) {
-                term.borrow_mut().out(&line);
-            }
-            done
-        })
+        x.host.events.wait_until_or_exit(
+            &dirs,
+            // A unit that cannot be read is waited on by its files and the deadline alone.
+            &|| sysd.main_process(&unit).unwrap_or(MainProcess::Unnamed),
+            wait,
+            &|| {
+                let found = record::last(conf)
+                    .filter(|l| Some(&l.id) != earlier.as_ref())
+                    .and_then(|l| Some((l.id, l.ended?)));
+                for line in lines_since(&log, &log_at) {
+                    term.borrow_mut().out(&line);
+                }
+                let done = found.is_some();
+                *ended.borrow_mut() = found;
+                done
+            },
+        )
     };
-    let rows = rows.into_inner();
-    let Some((id, outcome, detail)) = end_of(&rows).filter(|_| ended) else {
+    let Some((id, (_, outcome, detail))) = ended.into_inner() else {
+        let what = if waited == Waited::Exited {
+            format!(
+                "the rotation unit {unit} ended without writing its outcome to {}",
+                records.display()
+            )
+        } else {
+            format!(
+                "waited {} s for the rotation in {unit} to write its end to {}, and it has not",
+                wait.as_secs(),
+                records.display()
+            )
+        };
         x.term.err(&format!(
-            "cockpit-remote rotate: waited {} s for the rotation in {} to write its end to {}, and it has not; its progress is in {}. `cockpit-remote status` says where it stands, and `cockpit-remote` attaches once it has ended",
-            wait.as_secs(),
-            rotation_unit(),
-            records.display(),
+            "cockpit-remote rotate: {what}; its progress is in {}. `cockpit-remote status` says where it stands, and `cockpit-remote` attaches to what is there",
             log.display()
         ));
         return 1;
