@@ -12,3 +12,5 @@ incident:idle-while-ready:*
 incident:pressure-disk-free-*
 incident:slow-query
 incident:lifecycle-rowless-beads
+incident:deploy-fault:*
+incident:queue-throttle-stall

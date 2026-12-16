@@ -1,5 +1,5 @@
 //! THROTTLE CHECK: the queue's admission gate. Depth at the threshold with landings draining sets the
-//! stamp; depth at the threshold with none is a queue fault, filed and not throttled; depth below the
+//! stamp; depth at the threshold with none is a queue fault and is not throttled; depth below the
 //! release line takes the stamp off. The rows and the last landing are the store's facts; the branches
 //! and the stamp arrive as the source's reading of the rows it is asked about.
 
@@ -78,12 +78,6 @@ pub enum Primary {
     },
 }
 
-/// When the drain since the last landing turns into a stall.
-fn stall_ends_ms(landed: Option<i64>, stall_mins: i64, now_ms: u64) -> Option<u64> {
-    let at = u64::try_from((landed? + stall_mins * 60).saturating_mul(1000)).ok()?;
-    (at > now_ms).then_some(at)
-}
-
 /// The verdict over the gathered numbers.
 pub fn judge(depth: i64, since_land: Option<i64>, throttled: bool, cfg: &Config) -> Primary {
     let drain_ok = since_land.is_some_and(|m| m < cfg.stall_mins);
@@ -100,10 +94,6 @@ pub fn judge(depth: i64, since_land: Option<i64>, throttled: bool, cfg: &Config)
     } else {
         Primary::NoAction { throttled }
     }
-}
-
-fn disp(v: Option<i64>) -> String {
-    v.map_or_else(|| "?".into(), |n| n.to_string())
 }
 
 /// The alarms this check holds among `noted` whose name is one of `names`.
@@ -138,25 +128,6 @@ fn engaged(depth: i64, since_land_m: i64, cfg: &Config) -> Alarm {
     )
 }
 
-fn stalled(depth: i64, since_land: Option<i64>, cfg: &Config) -> Alarm {
-    let body = format!(
-        "Queue depth {depth} above throttle threshold ({}) but drain has been zero for {}m (stall threshold: {}m).\n\nThis is a QUEUE FAULT, not a capacity condition. Throttling builders delays repairs.\nInvestigate: landing loop, batch CI, gate status.\n",
-        cfg.depth_at,
-        disp(since_land),
-        cfg.stall_mins
-    );
-    Alarm::raise(
-        &format!(
-            "QUEUE: deep+stalled (depth {depth}, no landings for {}m)",
-            disp(since_land)
-        ),
-        &body,
-        1,
-        "incident:queue-throttle-stall",
-        "throttle-stall",
-    )
-}
-
 fn lifted(depth: i64, cfg: &Config) -> Alarm {
     let body = format!(
         "Queue throttle lifted: CERTIFIED depth now {depth} (below release threshold {}).\n\nBuilder admission is no longer throttled.\n",
@@ -184,18 +155,17 @@ fn acts(
         if seen.stamped {
             out.push(Act::Throttle(Throttle::Lift));
         }
-        out.extend(ended(&seen.noted, &["engaged", "stall", "lifted"]).map(Act::Alarm));
+        out.extend(ended(&seen.noted, &["engaged", "lifted"]).map(Act::Alarm));
         return out;
     }
     let depth = depth(rows, &seen.rows);
     let since_land = landed.map(|at| (now_s - at) / 60);
     let verdict = judge(depth, since_land, seen.stamped, cfg);
     let names: &[&str] = match verdict {
-        Primary::HighDepthDrainOk { .. } => &["stall", "lifted"],
-        Primary::HighDepthDrainZero => &[],
-        Primary::Lift => &["engaged", "stall"],
-        Primary::NoAction { throttled: true } => &["stall"],
-        Primary::NoAction { throttled: false } => &["engaged", "stall", "lifted"],
+        Primary::HighDepthDrainOk { .. } => &["lifted"],
+        Primary::Lift => &["engaged"],
+        Primary::HighDepthDrainZero | Primary::NoAction { throttled: true } => &[],
+        Primary::NoAction { throttled: false } => &["engaged", "lifted"],
     };
     let mut out: Vec<Act> = ended(&seen.noted, names)
         .map(Act::Alarm)
@@ -212,9 +182,6 @@ fn acts(
                 since_land_m,
             }));
             out.push(Act::Alarm(engaged(depth, since_land_m, cfg)));
-        }
-        Primary::HighDepthDrainZero if !seen.stamped => {
-            out.push(Act::Alarm(stalled(depth, since_land, cfg)));
         }
         Primary::Lift => {
             out.push(Act::Throttle(Throttle::Lift));
@@ -283,8 +250,6 @@ impl Decider for Decide {
                 };
                 let rows = rows_of(facts).unwrap_or_default();
                 let landed = facts.read(LANDED).ok().and_then(last_landed);
-                decision.next_wake_ms =
-                    stall_ends_ms(landed, input.config.stall_mins, input.now_ms);
                 if rows_of(facts).is_err() && !input.config.override_off {
                     return decision;
                 }
@@ -459,36 +424,18 @@ mod tests {
 
     #[test_id(tc2oaim)]
     #[test]
-    fn a_throttle_already_set_is_not_set_again_and_an_old_stall_incident_is_cleared() {
-        let noted = seen(
-            16,
-            true,
-            &["incident:queue-throttle-stall", "incident:other"],
-        );
+    fn a_throttle_already_set_is_not_set_again() {
+        let noted = seen(16, true, &["incident:other"]);
         let d = turn(&cfg(), &facts(16, Some(10)), &answered(&noted));
         assert!(throttles(&d).is_empty());
-        let clears: Vec<_> = requests(&d)
-            .into_iter()
-            .map(|(_, v)| v["clear"]["references"].clone())
-            .collect();
-        assert_eq!(
-            clears,
-            [serde_json::json!(["incident:queue-throttle-stall"])]
-        );
     }
 
     #[test_id(tvb8sjj)]
     #[test]
-    fn depth_at_the_threshold_with_no_landing_for_the_stall_window_is_a_fault_filed_and_not_throttled(
-    ) {
+    fn depth_at_the_threshold_with_no_landing_for_the_stall_window_is_not_throttled() {
         for landed in [Some(50), None] {
             let d = turn(&cfg(), &facts(16, landed), &answered(&seen(16, false, &[])));
-            assert_eq!(
-                references(&d),
-                ["incident:queue-throttle-stall"],
-                "{landed:?}"
-            );
-            assert!(throttles(&d).is_empty());
+            assert!(throttles(&d).is_empty(), "{landed:?}");
         }
         let d = turn(
             &cfg(),
