@@ -20,6 +20,7 @@ use crate::journal::{
 };
 use crate::marker::{Mark, Marker, NullMarker};
 use crate::offload::{Busy, Steps};
+use crate::owed::{Owed, OwedDelivery};
 use crate::ports::Clock;
 use crate::scheduler::Scheduler;
 use crate::wide::{Fields, NullSink, TurnRss, Value, Wide, WideSink};
@@ -383,6 +384,7 @@ struct Ticking {
     /// The delivery not yet run: whichever run takes its keys is its run.
     forge_cause: Option<RunCause>,
     forge_run: BTreeMap<ForgeKind, ForgeRun>,
+    owed: Owed,
     /// Ids of the timers this task armed, whose rows are kept with its wake row.
     armed: BTreeSet<String>,
     /// Why the saved wake row could not be trusted: the task is not woken until its tick has run.
@@ -404,6 +406,8 @@ struct WakeRow {
     timers: Vec<ScheduleRow>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ran_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    owed: Vec<OwedDelivery>,
 }
 
 impl WakeRow {
@@ -426,6 +430,7 @@ impl WakeRow {
             (saved, new) => saved == new,
         };
         (&self.stream, &self.tag) == (&other.stream, &other.tag)
+            && self.owed == other.owed
             && due
             && theirs.iter().all(|(id, new)| {
                 mine.get(id).is_some_and(|at| {
@@ -594,6 +599,8 @@ pub struct Engine {
     /// The timer behind each queued local tick.
     tick_of: BTreeMap<EventId, ScheduleRow>,
     resolves: BTreeMap<EventId, String>,
+    /// Whether the handler being called is acting for a run that carries owed deliveries.
+    of_run: bool,
     /// The wake of each recent event, and whether the event began a run (`true`) or derives from one.
     wakes: BTreeMap<EventId, (Wake, bool)>,
     wake_order: VecDeque<EventId>,
@@ -657,6 +664,34 @@ impl Ticking {
         }
         self.signal_cause = Some(cause);
         self.signal_at = Some(at);
+    }
+
+    /// Arms one run, at once, for the deliveries a restart found owed: their keys and times are what hearing them left.
+    fn owe_again(&mut self, owed: Vec<OwedDelivery>, now: u64) {
+        for delivery in owed {
+            let kind = delivery.kind;
+            if !self.wake.forge.contains(&kind) || self.wake.delivery.delay_ms().is_none() {
+                continue;
+            }
+            let heard = ForgeHeard {
+                journaled: delivery.journaled,
+                dispatched: now,
+                before: delivery.before,
+            };
+            let first = self.forge_heard.entry(kind).or_insert(heard);
+            if heard.journaled < first.journaled {
+                *first = heard;
+            }
+            if self.wake.keys {
+                self.pending_keys
+                    .insert(forge_delivery(kind, &delivery.repository));
+            }
+            let cause = RunCause::new(CauseKind::Forge, &delivery.repository);
+            self.forge_cause = Some(cause.clone());
+            self.signal_cause = Some(cause);
+            self.signal_at = Some(now);
+            self.owed.hear(delivery);
+        }
     }
 
     /// Whether the sweep may run this task for a store move: not when it reads no store key, and not when everything it heard under its reads was heard on demand.
@@ -871,6 +906,7 @@ impl Engine {
                             forge_heard: BTreeMap::new(),
                             forge_cause: None,
                             forge_run: BTreeMap::new(),
+                            owed: Owed::default(),
                             armed: BTreeSet::new(),
                             stalled: None,
                         },
@@ -971,6 +1007,7 @@ impl Engine {
             routine_units: Vec::new(),
             forge_repos: None,
             booted_ms: 0,
+            of_run: false,
             sweep_run: BTreeMap::new(),
             heard_rev: None,
             lost_rev: None,
@@ -1240,7 +1277,7 @@ impl Engine {
     }
 
     /// Gives each task its saved wake row back; a task whose saved revision is absent, unreadable or past the store's is named and left unwoken.
-    /// Its deadlines are times, which no revision decides, so a row that parses keeps them.
+    /// Its deadlines are times, and its owed deliveries are GitHub's, which no revision decides, so a row that parses keeps both.
     fn restore_wakes(&mut self, store_rev: Option<u64>) {
         let (mut stalled, now) = (BTreeMap::new(), self.clock.now_ms());
         for name in self.ticking.keys().cloned().collect::<Vec<_>>() {
@@ -1287,6 +1324,7 @@ impl Engine {
                 t.armed.insert(timer.id.clone());
                 self.timers.insert(timer.id.clone(), timer);
             }
+            t.owe_again(row.owed, now);
         }
         self.restore_stalled = stalled;
     }
@@ -1306,6 +1344,7 @@ impl Engine {
             due_at: t.due_at,
             timers,
             ran_at: t.ran_at(),
+            owed: t.owed.saved(),
         })
     }
 
@@ -2328,6 +2367,11 @@ impl Engine {
                     self.memory_only.insert(req.id.0.clone());
                     self.owners.insert(req.id.0.clone(), handler.into());
                     self.requesters.insert(req.id.0.clone(), handler.into());
+                    if self.of_run {
+                        if let Some(t) = self.ticking.get_mut(handler) {
+                            t.owed.asked(&req.id.0);
+                        }
+                    }
                     self.track_effect(&req)?;
                 }
                 Command::Timer { at, kind } => {
@@ -2462,6 +2506,10 @@ impl Engine {
             (t.last_tick_at, t.last_rev, t.signal_at, t.due_at) = (now, rev, None, None);
             t.ran = true;
             t.stalled = None;
+            // A delivery still held behind an effect is its own later run's.
+            if t.forge_deferred.is_none() && t.owed.take() {
+                self.of_run = true;
+            }
             t.heard.clear();
             if t.ran_at().is_some() {
                 self.dirty_ran.insert(name.to_string());
@@ -2716,6 +2764,13 @@ impl Engine {
                     t.pending_keys
                         .insert(forge_delivery(change.kind, &change.repository));
                 }
+                t.owed.hear(OwedDelivery {
+                    kind: change.kind,
+                    repository: change.repository.clone(),
+                    journaled: heard.journaled,
+                    before: heard.before,
+                });
+                self.dirty_wake.insert(name.clone());
                 let cause = RunCause::new(CauseKind::Forge, &change.repository);
                 t.forge_cause = Some(cause.clone());
                 if flying.contains(name) {
@@ -3092,9 +3147,21 @@ impl Engine {
 
     fn offer_to(&mut self, regs: &[Registration], ev: &Event) -> Result<()> {
         let requester = self.requester(ev);
+        let answered = ev
+            .cause
+            .as_ref()
+            .filter(|_| is_outcome(&ev.kind.tag))
+            .and_then(|request| {
+                self.ticking
+                    .iter_mut()
+                    .find_map(|(name, t)| t.owed.answered(&request.0).then(|| name.clone()))
+            });
         for reg in regs {
             let (name, mode, handler) = (reg.name.as_str(), reg.mode, &reg.handler);
+            self.of_run = answered.as_deref() == Some(name);
             if !handler.interests().contains(&ev.kind.tag.as_str()) {
+                // An answer the task does not hear still ends its request.
+                self.settle_owed(name);
                 continue;
             }
             if requester.as_deref().is_some_and(|r| r != name)
@@ -3206,6 +3273,7 @@ impl Engine {
                         admitted: 0,
                     });
                 }
+                self.settle_owed(name);
                 continue;
             }
             let wide = self.dispatch_unit(ev, name, mode, stalls);
@@ -3243,6 +3311,7 @@ impl Engine {
                     wide.set("outcome", if done.is_ok() { "ok" } else { "error" });
                     self.finish(&wide);
                     done?;
+                    self.settle_owed(name);
                     if stalls > 0 {
                         self.suspects.remove(&(ev.id.clone(), name.to_string()));
                     }
@@ -3258,6 +3327,13 @@ impl Engine {
             }
         }
         Ok(())
+    }
+
+    /// The run being handled has had its say: with nothing of it unanswered, what it carried is owed no longer.
+    fn settle_owed(&mut self, name: &str) {
+        if self.of_run && self.ticking.get_mut(name).is_some_and(|t| t.owed.settle()) {
+            self.dirty_wake.insert(name.into());
+        }
     }
 
     fn fetch_facts(
@@ -5893,6 +5969,260 @@ mod tests {
             acts_of(&sink).len(),
             2,
             "a later run for no delivery adds none"
+        );
+    }
+
+    /// Records what each run is delivered; a run with a delivery looks, and acts too when asked.
+    struct Owing {
+        seen: Seen,
+        boot_effect: bool,
+        act: bool,
+    }
+
+    impl Handler for Owing {
+        fn interests(&self) -> &[EventKindTag] {
+            &["s", EFFECT_SUCCEEDED, EFFECT_TIMED_OUT]
+        }
+        fn handle(&self, ctx: &Ctx, _: &Projection, ev: &Event) -> Vec<Command> {
+            if ev.kind.tag != "s" {
+                return vec![];
+            }
+            self.seen.lock().unwrap().push(ctx.delivered().to_vec());
+            let write = || Command::Effect(EffectSpec::keyed("write", "w", "", 600_000));
+            if ctx.delivered().is_empty() {
+                return self.boot_effect.then(write).into_iter().collect();
+            }
+            let look = Command::Probe(EffectSpec::probe("look", "", 600_000));
+            std::iter::once(look).chain(self.act.then(write)).collect()
+        }
+    }
+
+    #[derive(Clone)]
+    struct Owed {
+        journal: Arc<MemJournal>,
+        clock: VirtualClock,
+        window_ms: u64,
+        boot_effect: bool,
+        act: bool,
+    }
+
+    struct Life {
+        e: Engine,
+        sink: Arc<crate::wide::MemSink>,
+        seen: Seen,
+    }
+
+    impl Life {
+        fn causes(&self) -> Vec<Value> {
+            self.sink
+                .records()
+                .iter()
+                .filter(|r| r.get("unit") == Some(&RUN_UNIT.into()))
+                .map(|r| r["cause"].clone())
+                .collect()
+        }
+
+        fn deliver(&mut self, id: &str) {
+            forge_changed(&mut self.e, id, "acme/widgets", ForgeKind::Issue, Some(1));
+            self.e.run_until_idle().unwrap();
+        }
+
+        fn answer(&mut self) {
+            answer_look(&mut self.e);
+            self.e.run_until_idle().unwrap();
+        }
+
+        fn carried_once(&self) {
+            assert_eq!(self.causes(), vec![Value::from("forge")]);
+            assert_eq!(
+                *self.seen.lock().unwrap(),
+                vec![vec![forge_delivery(ForgeKind::Issue, "acme/widgets")]]
+            );
+        }
+    }
+
+    impl Owed {
+        fn new() -> Self {
+            Owed {
+                journal: MemJournal::new(),
+                clock: quiet().0,
+                window_ms: 0,
+                boot_effect: false,
+                act: false,
+            }
+        }
+
+        fn engine(&self, changes: Arc<crate::changes::ScriptedChanges>) -> Life {
+            let (sink, seen) = (crate::wide::MemSink::new(), Seen::default());
+            let wake = crate::event::Wake {
+                forge: vec![ForgeKind::Issue],
+                delivery: if self.window_ms == 0 {
+                    Delivery::AtOnce
+                } else {
+                    Delivery::Batch {
+                        window_ms: self.window_ms,
+                    }
+                },
+                keys: true,
+                min_gap_ms: 3_600_000,
+                ..Default::default()
+            };
+            let handler = Owing {
+                seen: seen.clone(),
+                boot_effect: self.boot_effect,
+                act: self.act,
+            };
+            let regs = vec![Registration::new("s", handler).with_wake(wake)];
+            let e = Engine::open(self.journal.clone(), Arc::new(self.clock.clone()), regs, 1)
+                .unwrap()
+                .with_sweep(3_600_000, changes)
+                .with_sink(sink.clone())
+                .with_forge_repos(["acme/widgets".to_string()].into());
+            Life { e, sink, seen }
+        }
+
+        fn first_life(&self) -> Life {
+            let mut life = self.engine(quiet().1);
+            life.e.start("s", EventKind::new("s", ""));
+            life.e.run_until_idle().unwrap();
+            life.seen.lock().unwrap().clear();
+            life
+        }
+
+        fn restart_reading(&self, changes: Arc<crate::changes::ScriptedChanges>) -> Life {
+            let mut life = self.engine(changes);
+            life.e.declare("s", "s", EventKind::new("s", ""));
+            life.e.run_until_idle().unwrap();
+            life
+        }
+
+        fn restart(&self) -> Life {
+            self.restart_reading(quiet().1)
+        }
+    }
+
+    #[test_id(tcitvy0)]
+    #[test]
+    fn a_delivery_whose_look_is_unanswered_at_a_restart_is_carried_by_one_forge_run() {
+        let owed = Owed::new();
+        let mut life = owed.first_life();
+        life.deliver("d1");
+        drop(life);
+        let mut life = owed.restart();
+        life.carried_once();
+        owed.clock.advance(3_600_000);
+        life.e.run_until_idle().unwrap();
+        life.carried_once();
+    }
+
+    #[test_id(tadkt9u)]
+    #[test]
+    fn a_delivery_still_waiting_for_its_window_is_carried_across_a_restart() {
+        let owed = Owed {
+            window_ms: 4_000,
+            ..Owed::new()
+        };
+        let mut life = owed.first_life();
+        life.deliver("d1");
+        assert_eq!(life.causes(), vec![Value::from("boot")]);
+        drop(life);
+        owed.restart().carried_once();
+    }
+
+    #[test_id(tz6ud3h)]
+    #[test]
+    fn a_delivery_held_behind_the_tasks_own_effect_is_carried_across_a_restart() {
+        let owed = Owed {
+            boot_effect: true,
+            ..Owed::new()
+        };
+        let mut life = owed.first_life();
+        life.deliver("d1");
+        assert_eq!(life.causes(), vec![Value::from("boot")]);
+        drop(life);
+        owed.restart().carried_once();
+    }
+
+    #[test_id(tdodxwf)]
+    #[test]
+    fn a_delivery_is_carried_though_the_stores_revision_cannot_be_read_at_the_restart() {
+        let owed = Owed::new();
+        let mut life = owed.first_life();
+        life.deliver("d1");
+        drop(life);
+        owed.restart_reading(Default::default()).carried_once();
+    }
+
+    #[test_id(tk5hlbr)]
+    #[test]
+    fn a_delivery_is_still_carried_after_two_restarts_before_its_look_is_answered() {
+        let owed = Owed::new();
+        let mut life = owed.first_life();
+        life.deliver("d1");
+        drop(life);
+        owed.restart().carried_once();
+        owed.restart().carried_once();
+    }
+
+    #[test_id(t98izdp)]
+    #[test]
+    fn a_delivery_whose_look_was_answered_with_nothing_to_write_brings_no_run_after_a_restart() {
+        let owed = Owed::new();
+        let mut life = owed.first_life();
+        life.deliver("d1");
+        life.answer();
+        drop(life);
+        assert_eq!(owed.restart().causes(), Vec::<Value>::new());
+    }
+
+    #[test_id(tz3sf2z)]
+    #[test]
+    fn a_delivery_that_arrived_while_the_look_was_out_is_carried_after_the_first_was_answered() {
+        let owed = Owed::new();
+        let mut life = owed.first_life();
+        life.deliver("d1");
+        life.deliver("d2");
+        life.e.run_until_idle().unwrap();
+        let look = life.e.pending_effects().remove(0).key;
+        life.e
+            .complete(&look, Outcome::Succeeded(String::new()))
+            .unwrap();
+        // The answer's turn commits; the second delivery's run is not yet begun.
+        life.e.pump().unwrap();
+        drop(life);
+        owed.restart().carried_once();
+    }
+
+    #[test_id(t2tra8l)]
+    #[test]
+    fn a_carried_delivery_that_has_been_answered_brings_no_run_after_a_further_restart() {
+        let owed = Owed::new();
+        let mut life = owed.first_life();
+        life.deliver("d1");
+        drop(life);
+        let mut life = owed.restart();
+        life.carried_once();
+        life.answer();
+        drop(life);
+        assert_eq!(owed.restart().causes(), Vec::<Value>::new());
+    }
+
+    #[test_id(ty1xi2e)]
+    #[test]
+    fn a_carried_deliverys_act_record_counts_from_its_first_journaling() {
+        let owed = Owed {
+            window_ms: 4_000,
+            act: true,
+            ..Owed::new()
+        };
+        let mut life = owed.first_life();
+        life.deliver("d1");
+        drop(life);
+        owed.clock.advance(10_000);
+        let life = owed.restart();
+        assert_eq!(
+            acts_of(&life.sink),
+            [("s".to_string(), "issue".to_string(), 10_000)]
         );
     }
 

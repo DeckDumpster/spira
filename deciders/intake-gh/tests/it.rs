@@ -10,7 +10,7 @@ use runtime::taskrig::TaskRig;
 use runtime_host::facts::{store_call, FETCH_BOUND};
 use testkit::lc_store::LcStore;
 
-use super::{names, registered, rig_of, Given};
+use super::{deliver_forge, names, registered, rig_of, times_asked, woken_by_forge, Given};
 
 const DECLARATION: &str = include_str!("../task.toml");
 const ROW: &str = include_str!("../row.toml");
@@ -160,4 +160,34 @@ fn an_issue_already_seen_in_the_journal_is_not_filed_again_on_the_first_turn() {
     rig.advance(0).expect("the turn runs");
     assert_eq!(names(&rig).first().map(String::as_str), Some(gh::OBSERVE));
     assert!(!names(&rig).contains(&gh::FILE_UNTRUSTED.to_string()), "{:?}", names(&rig));
+}
+
+fn woken() -> runtime::event::Registration {
+    let (declared, reg) = registered::<gh::Decide>(DECLARATION, ROW, &[]);
+    woken_by_forge::<gh::Decide>(&declared, reg, task_kernel::forge_of!(gh::Decide))
+}
+
+#[test_id(twzbh5n)]
+#[test]
+fn an_issue_delivery_whose_read_a_restart_cut_is_read_again_in_full() {
+    let given = Arc::new(Given::of(&[(gh::REFS, r#"{"items":[]}"#)]));
+    let (declared, _) = registered::<gh::Decide>(DECLARATION, ROW, &[]);
+    let (rig, stream, tick) = rig_of(&declared, woken(), given);
+    let said = snapshot(vec![], vec![]);
+    let mut rig = rig
+        .double(gh::OBSERVE, move |_| Ok(said.clone()))
+        .with_sweep()
+        .hanging(gh::OBSERVE);
+    rig.declare(&declared.name, &stream, tick.clone());
+    deliver_forge(&mut rig, runtime::ForgeKind::Issue);
+    rig.advance(60_000).unwrap();
+    assert_eq!(times_asked(&rig, gh::OBSERVE), 1, "{:?}", names(&rig));
+
+    rig.reopen(woken()).expect("the runtime restarts");
+    rig.declare(&declared.name, &stream, tick);
+    rig.advance(60_000).unwrap();
+    assert_eq!(times_asked(&rig, gh::OBSERVE), 2, "{:?}", names(&rig));
+    let again = rig.requested().iter().filter(|q| q.name == gh::OBSERVE).nth(1).unwrap();
+    let said: gh::ObserveIn = serde_json::from_str(&again.input).unwrap();
+    assert!(!said.offline, "a whole read: {said:?}");
 }

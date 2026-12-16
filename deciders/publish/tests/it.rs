@@ -12,7 +12,7 @@ use runtime::journal::{Journal, StateRow, Turn};
 use runtime_host::facts::{StoreFacts, FETCH_BOUND};
 use testkit::lc_store::LcStore;
 
-use super::{declared_wake, registered, Pins};
+use super::{declared_wake, deliver_forge, registered, times_asked, woken_by_forge, Pins};
 
 const DECLARATION: &str = include_str!("../task.toml");
 const ROW: &str = include_str!("../row.toml");
@@ -178,4 +178,30 @@ fn the_first_turn_after_activation_hands_the_observe_the_topics_the_earlier_rele
     let observe = rig.requested().iter().find(|q| q.name == p::OBSERVE).expect("the observe is asked");
     let said: p::ObserveIn = serde_json::from_str(&observe.input).unwrap();
     assert_eq!(said.tracked["pr/spira/9"]["state"], "GREEN", "the told state is resumed: {said:?}");
+}
+
+fn woken() -> Registration {
+    let (declared, reg) = registration();
+    woken_by_forge::<p::Decide>(&declared, reg, task_kernel::forge_of!(p::Decide))
+}
+
+#[test_id(ttkn7x0)]
+#[test]
+fn a_push_delivery_whose_read_a_restart_cut_is_read_again_with_no_store_reload() {
+    let store = LcStore::serving("publish-restart");
+    let (declared, _) = registration();
+    let mut rig = rig(&store, woken())
+        .double(p::OBSERVE, repo_at("h2"))
+        .with_sweep()
+        .hanging(p::OBSERVE);
+    let (stream, tick) = boot(&declared);
+    rig.declare(&declared.name, &stream, tick.clone());
+    deliver_forge(&mut rig, runtime::ForgeKind::Push);
+    rig.advance(60_000).unwrap();
+    assert_eq!(times_asked(&rig, p::OBSERVE), 1, "{:?}", rig.requested());
+
+    rig.reopen(woken()).expect("the runtime restarts");
+    rig.declare(&declared.name, &stream, tick);
+    rig.advance(60_000).unwrap();
+    assert_eq!(times_asked(&rig, p::OBSERVE), 2, "{:?}", rig.requested());
 }
