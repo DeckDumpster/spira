@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use spira_otel::metrics::process::DEADLINE_ENV;
 use testkit::otlp::Sink;
 use testkit::TempDir;
 
@@ -133,7 +134,12 @@ impl Rig {
         );
     }
 
+    /// The push is waited for, so the program may not drop it for being slow on a loaded host.
     fn world(&self, args: &[&str]) -> Ran {
+        self.world_pushing_within(args, FAILSAFE)
+    }
+
+    fn world_pushing_within(&self, args: &[&str], push: Duration) -> Ran {
         let d = self.d.path();
         let out = Command::new(testkit::bin_exe("world"))
             .args(args)
@@ -147,6 +153,7 @@ impl Rig {
             )
             .env("SPIRA_SYSTEMCTL", d.join("systemctl"))
             .env("HOME", d.join("home"))
+            .env(DEADLINE_ENV, push.as_millis().to_string())
             .output()
             .unwrap();
         Ran {
@@ -252,6 +259,24 @@ fn a_well_formed_drain_stamps_contacts_the_socket_and_counts_the_change() {
     assert!(rig.run_dir().join("world.draining").exists());
     assert!(rig.connections.load(Ordering::SeqCst) > 0);
     rig.sink.expect(&[STATE_CHANGES], FAILSAFE);
+}
+
+#[test_id(twbc40c)]
+#[test]
+fn a_run_pushes_nothing_when_it_is_given_no_time_to_push() {
+    let rig = Rig::new("push-no-time");
+    std::fs::write(
+        rig.run_dir().join("world.draining"),
+        "stamp\nsince-epoch 1700000000\n",
+    )
+    .unwrap();
+    let ran = rig.world_pushing_within(&["drain-check"], Duration::ZERO);
+    assert_eq!(ran.code, 0, "{}{}", ran.stdout, ran.stderr);
+    assert_eq!(rig.sink.received(), "");
+
+    let ran = rig.world(&["drain-check"]);
+    assert_eq!(ran.code, 0, "{}{}", ran.stdout, ran.stderr);
+    rig.pushed();
 }
 
 const VERBS: [&str; 17] = [
