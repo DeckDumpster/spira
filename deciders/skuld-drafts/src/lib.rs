@@ -31,7 +31,7 @@ use serde_json::Value;
 pub const NAME: &str = "skuld-drafts";
 const LABEL_KEY: &str = "SPIRA_SKULD_LABEL";
 const CHECK_DEADLINE_KEY: &str = "SPIRA_SOURCE_CHECK_DEADLINE_SECS";
-/// The round of a chain of redrafts at which nothing is redrafted and the operator is asked.
+/// The round of a chain of redrafts at which nothing is redrafted and the Concierge is asked.
 const LAST_ROUND: usize = 3;
 /// The characters of failing rows a line carries.
 const ROWS_FIT: usize = 600;
@@ -116,8 +116,8 @@ pub struct Req {
     /// A digest of the owed fingerprint and labels, which a refused pass is remembered against.
     #[serde(default)]
     pub pass_inputs: String,
-    /// The trusted GitHub issue that is the request's source; empty for any other. Its chain asks
-    /// the Concierge where another would ask the operator.
+    /// The trusted GitHub issue that is the request's source; empty for any other. The Concierge
+    /// corrects its chain against the issue.
     #[serde(default)]
     pub issue_ref: String,
 }
@@ -1699,7 +1699,7 @@ impl Decide {
         Self::kept(carry, next, effects, wake)
     }
 
-    /// The step after the operator ask was answered: a refused or lost one is raised again.
+    /// The step after the Concierge ask was answered: a refused or lost one is raised again.
     fn ask_answered(input: &Input<'_, Carry, Config>, id: &str, outcome: &Outcome) -> Decision<Carry> {
         let carry = input.carried;
         let mut next = carry.clone();
