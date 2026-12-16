@@ -510,22 +510,32 @@ enum Found {
     },
 }
 
-/// Whether `face` names one of the faces `MATCH_RULE` excuses.
+/// Whether `face` names one of the faces `MATCH_RULE` excuses, however a font stack spells it.
 fn is_apple_face(face: &str) -> bool {
-    let face = face.to_ascii_lowercase();
-    let face = face.strip_prefix('.').unwrap_or(&face);
-    matches!(face, "-apple-system" | "blinkmacsystemfont" | "system-ui")
-        || [
-            "san francisco",
-            "sf pro",
-            "sf compact",
-            "sf mono",
-            "sf ui",
-            "sf ns",
-        ]
-        .iter()
-        .filter_map(|family| face.strip_prefix(family))
-        .any(|rest| rest.is_empty() || rest.starts_with([' ', '-']))
+    let name: String = face
+        .chars()
+        .filter(|c| !matches!(c, '.' | ' ' | '-' | '_'))
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if ["applesystem", "blinkmacsystemfont", "systemui"].contains(&name.as_str()) {
+        return true;
+    }
+    // A cut or weight must follow the family, so a face that only starts alike is not one.
+    const CUTS: [&str; 11] = [
+        "text", "display", "rounded", "mono", "regular", "medium", "semibold", "bold", "light",
+        "italic", "compact",
+    ];
+    [
+        "sanfrancisco",
+        "sfpro",
+        "sfcompact",
+        "sfmono",
+        "sfui",
+        "sfns",
+    ]
+    .iter()
+    .filter_map(|family| name.strip_prefix(family))
+    .any(|rest| rest.is_empty() || CUTS.iter().any(|cut| rest.starts_with(cut)))
 }
 
 fn found(third: &str) -> Result<Found, (i32, String)> {

@@ -315,6 +315,40 @@ fn a_marked_row_does_not_stand_in_for_another_images_render() {
     assert!(f.held());
 }
 
+#[test_id(t0vcqvz)]
+#[test]
+fn an_apple_face_is_known_however_a_font_stack_spells_it() {
+    for face in [
+        "SFMono-Regular",
+        "SFProText-Regular",
+        "SFProDisplay-Regular",
+        "SF-Pro",
+        ".SFNSText",
+        "SF Pro Rounded",
+        "system-ui",
+    ] {
+        assert!(is_apple_face(face), "{face}");
+    }
+    for face in ["SF Fedora", "SF Prototype", "Inter", "ui-sans-serif"] {
+        assert!(!is_apple_face(face), "{face}");
+    }
+}
+
+#[test_id(tvu865a)]
+#[test]
+fn a_none_refuses_an_unmarked_difference_and_keeps_the_hold() {
+    let mut f = Fake::submitted(&[ONE]);
+    let a = f.render(TIP, "a-390");
+    let (code, why) = f
+        .say(&["none"], &format!("image 1 | {a} | the button is blue"))
+        .unwrap_err();
+    assert!(
+        code == REFUSED && why.contains("each row of a `none`"),
+        "{why}"
+    );
+    assert!(f.held() && f.notes.is_empty());
+}
+
 #[test_id(ti00o79)]
 #[test]
 fn only_a_listed_apple_face_can_be_marked() {
