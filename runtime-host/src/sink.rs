@@ -27,9 +27,8 @@ const SWEEP_FOUND_UNIT: &str = "wake.sweep_found";
 const TASK_RUN_UNIT: &str = runtime::engine::RUN_UNIT;
 const FORGE_ACT_UNIT: &str = runtime::engine::FORGE_ACT_UNIT;
 pub const FORGE_DELIVERY_TO_ACT_SECONDS: &str = "spira_runtime_forge_delivery_to_act_seconds";
-/// The same total as [`FORGE_DELIVERY_TO_ACT_SECONDS`], with the delivery's non-zero parts as the `parts` label: the label is what ties the parts to the delivery whose total this is.
+/// The delivery's total again, with its non-zero parts as the `parts` label.
 pub const FORGE_DELIVERY_PARTS_SECONDS: &str = "spira_runtime_forge_delivery_parts_seconds";
-/// The parts of a forge delivery's wait, in the order they happened: the wide record's `forge.<part>_ms` fields.
 const FORGE_PARTS: [&str; 7] = [
     "restart",
     "before",

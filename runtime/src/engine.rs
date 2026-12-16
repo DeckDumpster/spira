@@ -4597,17 +4597,7 @@ mod tests {
         );
     }
 
-    /// Answers every effect in flight, so no task is held back by one.
-    fn settle(e: &mut Engine) {
-        e.run_until_idle().unwrap();
-        for p in e.pending_effects() {
-            e.complete(&p.key, Outcome::Succeeded(String::new()))
-                .unwrap();
-        }
-        e.run_until_idle().unwrap();
-    }
-
-    #[test_id(tlr7jdz)]
+    #[test_id(tf3lykx)]
     #[test]
     fn every_dispatch_names_what_woke_it_and_the_status_counts_runs_by_wake() {
         let clock = VirtualClock::new(0);
@@ -5899,6 +5889,16 @@ mod tests {
         );
     }
 
+    /// Answers every effect in flight, so no task is held back by one.
+    fn settle(e: &mut Engine) {
+        e.run_until_idle().unwrap();
+        for p in e.pending_effects() {
+            e.complete(&p.key, Outcome::Succeeded(String::new()))
+                .unwrap();
+        }
+        e.run_until_idle().unwrap();
+    }
+
     /// Every `forge.act` record's `forge.*_ms` fields by name, in the order written.
     fn act_parts(sink: &crate::wide::MemSink) -> Vec<BTreeMap<String, i64>> {
         sink.records()
@@ -6094,6 +6094,30 @@ mod tests {
         );
     }
 
+    #[test_id(t5wkgtt)]
+    #[test]
+    fn a_forge_change_journaled_before_it_was_stamped_still_parses_and_records_no_time_before_the_journal(
+    ) {
+        let old = r#"{"repository":"acme/widgets","kind":"issue","number":1}"#;
+        assert_eq!(ForgeChanged::parse(old).map(|c| c.made_ms), Some(None));
+        let (clock, changes) = quiet();
+        let sink = crate::wide::MemSink::new();
+        let mut e = staged_engine(&clock, changes, &sink, 4_000, false);
+        settle(&mut e);
+        e.submit(
+            &ForgeChanged::submit_id("d1"),
+            FORGE_STREAM,
+            EventKind::new(FORGE_CHANGED, old),
+        )
+        .unwrap();
+        e.run_until_idle().unwrap();
+        clock.advance(4_000);
+        e.run_until_idle().unwrap();
+        let acts = act_parts(&sink);
+        assert_eq!(acts.len(), 1, "{acts:?}");
+        assert!(!acts[0].contains_key("restart_ms") && !acts[0].contains_key("before_ms"));
+    }
+
     #[test_id(tqz2acr)]
     #[test]
     fn a_run_whose_look_is_answered_after_it_began_counts_the_wait_as_the_runs_own() {
@@ -6121,7 +6145,7 @@ mod tests {
 
     #[test_id(twbzbb1)]
     #[test]
-    fn a_delivery_made_before_the_engine_started_counts_the_time_before_it_as_restart_and_pushes_only_the_wait_after_the_journal(
+    fn a_delivery_made_before_the_engine_started_counts_the_time_before_it_as_restart_and_keeps_the_wait_after_the_journal_as_its_total(
     ) {
         let (clock, changes) = quiet();
         clock.advance(100_000);

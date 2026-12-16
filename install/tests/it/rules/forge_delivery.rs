@@ -47,6 +47,21 @@ fn forge_delivery(d: &Drill) {
     }
     assert!(!said[0].contains("in_flight"), "{}", said[0]);
 
+    let mixed = d.set();
+    delivery(&mixed, 300, 3.0, "run 3s");
+    mixed.sample(
+        60,
+        "spira_runtime_forge_delivery_to_act_seconds",
+        12.0,
+        &key,
+    );
+    mixed.fires(UID, &key, RUNBOOK);
+    let said = mixed.detailed_summaries(UID);
+    assert!(
+        said.len() == 1 && said[0].contains("12.0s") && said[0].contains("no parts recorded"),
+        "the page does not name another delivery's parts: {said:?}"
+    );
+
     let bare = d.set();
     bare.sample(
         60,
