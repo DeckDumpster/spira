@@ -169,6 +169,42 @@ fn act_with(env: &Env, steward: &str, input: &str) -> Result<String, String> {
     Err(format!("steward depart exited {:?}: {said}", ran.code))
 }
 
+/// `steward surfaces`, the corrected brief on stdin; the carrier item it prints last.
+pub fn surfaces(
+    env: &Env,
+    steward: &str,
+    s: &crate::steward_upkeep::Surfaces,
+) -> Result<String, String> {
+    let ran = env.proc.run(&runtime::ports::ProcSpec {
+        prog: steward.to_string(),
+        args: [
+            "surfaces",
+            s.repo,
+            "--head",
+            s.head,
+            "--items",
+            &s.items.join(","),
+            "--brief-file",
+            "-",
+        ]
+        .map(String::from)
+        .to_vec(),
+        stdin: s.brief.as_bytes().to_vec(),
+        deadline: ACT_BOUND,
+    })?;
+    if ran.code != Some(0) {
+        let said = String::from_utf8_lossy(&ran.stderr).trim().to_string();
+        return Err(format!("steward surfaces exited {:?}: {said}", ran.code));
+    }
+    String::from_utf8_lossy(&ran.stdout)
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| "steward surfaces named no carrier".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;

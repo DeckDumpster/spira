@@ -330,10 +330,35 @@ pub fn upkeep_body(repo: &str, head: &str, ready: i64, judge: &[String]) -> Stri
         change: None,
     };
     let listed: String = judge.iter().map(|j| format!("- {j}\n")).collect();
+    let judged = if judge.is_empty() {
+        String::new()
+    } else {
+        format!("\n## To judge\n{listed}\nFor each, decide whether the brief needs amending and, if so, note the whole proposed brief text and a default on this pass (`work note`); then `work done`.\n")
+    };
     format!(
-        "{}\n## To judge\n{listed}\nFor each, decide whether the brief needs amending and, if so, note the whole proposed brief text and a default on this pass (`work note`); then `work done`.\n",
-        pass.body().lines().take(3).collect::<Vec<_>>().join("\n")
+        "{}{judged}",
+        pass.body().lines().take(3).collect::<Vec<_>>().join("\n") + "\n"
     )
+}
+
+/// The part of an upkeep pass's body that names the Surfaces paths a landing made untrue, which
+/// the steward corrects itself.
+pub fn surfaces_section(base: &str, head: &str, landed: &[String], untrue: &[String]) -> String {
+    let listed: String = untrue.iter().map(|u| format!("- {u}\n")).collect();
+    format!(
+        "\n## Surfaces to correct\nLanded: {}\n{listed}\nRead `git diff {base} {head}` and the tree at {head}. Rewrite each entry to the path or paths that now serve its surface, or strike it when the landing removed the surface. Write the whole brief, changing only those entries, to a new file and run `work verdict surfaces --body-file <file>`; it lands the brief and asks nobody. Then `work done`.\n",
+        landed.join(" ")
+    )
+}
+
+/// The landed items a [`surfaces_section`] names.
+pub fn landed_of(description: &str) -> Vec<String> {
+    description
+        .lines()
+        .find_map(|l| l.strip_prefix("Landed: "))
+        .map_or_else(Vec::new, |l| {
+            l.split_whitespace().map(str::to_string).collect()
+        })
 }
 
 #[cfg(test)]

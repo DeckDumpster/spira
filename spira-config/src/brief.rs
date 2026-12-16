@@ -540,6 +540,71 @@ pub fn rulings(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// The fault of a pointer at `path` that does not resolve.
+pub fn not_in_tree(path: &str) -> String {
+    format!("points at {path}, which is not in the tree")
+}
+
+/// The Surfaces pointers of `text` that do not resolve.
+pub fn untrue_surfaces(text: &str, exists: &dyn Fn(&str) -> bool) -> Vec<String> {
+    pointers(text)
+        .into_iter()
+        .filter(|(section, path)| section == "Surfaces" && !exists(path))
+        .map(|(_, path)| path)
+        .collect()
+}
+
+/// `text` without the body of its Surfaces section.
+fn outside_surfaces(text: &str) -> Vec<&str> {
+    let mut lines: Vec<&str> = text.lines().collect();
+    if let Some((start, end)) = body_of(&lines, "Surfaces") {
+        lines.drain(start..end);
+    }
+    lines
+}
+
+fn surface_entries(text: &str) -> Vec<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    body_of(&lines, "Surfaces").map_or_else(Vec::new, |(start, end)| {
+        written(&lines[start..end])
+            .iter()
+            .map(Written::words)
+            .collect()
+    })
+}
+
+/// The Surfaces entries of `old` that `new` rewrites or strikes, and what stands in their place.
+pub fn surfaces_changed(old: &str, new: &str) -> (Vec<String>, Vec<String>) {
+    let (before, after) = (surface_entries(old), surface_entries(new));
+    let gone = |a: &[String], b: &[String]| -> Vec<String> {
+        a.iter().filter(|e| !b.contains(e)).cloned().collect()
+    };
+    (gone(&before, &after), gone(&after, &before))
+}
+
+/// Why `new` is more than a correction of the `untrue` Surfaces pointers of `old`.
+pub fn beyond_correction(old: &str, new: &str, untrue: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    if outside_surfaces(old) != outside_surfaces(new) {
+        out.push("it changes the brief outside Surfaces".to_string());
+    }
+    let (removed, added) = surfaces_changed(old, new);
+    for entry in &removed {
+        if !untrue
+            .iter()
+            .any(|p| paths(entry).iter().any(|q| q.trim_start_matches("./") == p))
+        {
+            out.push(format!(
+                "it changes an entry that names no untrue path: {entry}"
+            ));
+        }
+    }
+    if added.len() > removed.len() {
+        out.push("it adds a Surfaces entry".to_string());
+    }
+    out
+}
+
 /// Every fault of `text`, in section order; `exists` says whether a pointed-at path is in the tree.
 pub fn check(text: &str, exists: &dyn Fn(&str) -> bool) -> Vec<Fault> {
     let sections = parse(text);
@@ -559,7 +624,7 @@ pub fn check(text: &str, exists: &dyn Fn(&str) -> bool) -> Vec<Fault> {
             faults.push(Fault {
                 section,
                 entry: None,
-                what: format!("points at {rel}, which is not in the tree"),
+                what: not_in_tree(&rel),
             });
         }
     }
@@ -617,6 +682,29 @@ mod tests {
             format!("{last}- {entry}\n")
         );
         assert_eq!(with_ruling("## Purpose\nx\n", entry), None);
+    }
+
+    #[test_id(t7ne2bj)]
+    #[test]
+    fn a_correction_touches_only_the_surfaces_entries_that_name_an_untrue_path() {
+        let untrue = ["web/cards.rs".to_string()];
+        let fine = GOOD.replace("served by `web/cards.rs`", "served by `web/new.rs`");
+        assert_eq!(
+            beyond_correction(GOOD, &fine, &untrue),
+            Vec::<String>::new()
+        );
+        for (more, why) in [
+            (fine.replace("A deck tool.", "Another."), "outside Surfaces"),
+            (
+                fine.replace("## Conventions", "- more: `lib/id.rs`\n\n## Conventions"),
+                "adds a Surfaces entry",
+            ),
+        ] {
+            let got = beyond_correction(GOOD, &more, &untrue);
+            assert!(got.len() == 1 && got[0].contains(why), "{got:?}");
+        }
+        let got = beyond_correction(GOOD, &fine, &[]);
+        assert!(got[0].contains("names no untrue path"), "{got:?}");
     }
 
     #[test_id(t1tks14)]

@@ -53,6 +53,14 @@ pub trait World {
     fn note(&mut self, id: &str, text: &str) -> Result<(), String>;
     fn now(&self) -> i64;
     fn count(&mut self, verdict: &Counted);
+    /// `steward surfaces`: the corrected brief, committed and landed; what it said.
+    fn correct_surfaces(
+        &mut self,
+        repo: &str,
+        head: &str,
+        items: &[String],
+        brief: &str,
+    ) -> Result<String, (i32, String)>;
 }
 
 pub(crate) const CHANGE_PASS: &str = "change";
@@ -183,6 +191,31 @@ pub fn show(bound: &str, world: &dyn World) -> Result<String, (i32, String)> {
     ))
 }
 
+/// `work verdict surfaces`: an upkeep pass's corrected brief, the text on stdin.
+fn surfaces(
+    bound: &str,
+    stdin: Option<&str>,
+    world: &mut dyn World,
+) -> Result<String, (i32, String)> {
+    let pass = pass_of(bound, world)?;
+    let Target::Upkeep(head) = &pass.target else {
+        return Err(refused(format!(
+            "{bound} is not an upkeep pass, and only one corrects Surfaces; judge the change with `work verdict`"
+        )));
+    };
+    let brief = stdin.filter(|t| !t.trim().is_empty()).ok_or_else(|| {
+        refused("usage: work verdict surfaces --body-file <the whole corrected brief>")
+    })?;
+    let row = cannot(&format!("reading {bound}"), world.row(bound))?;
+    let items = steward::landed_of(&row.description);
+    if items.is_empty() {
+        return Err(refused(format!(
+            "{bound} names no Surfaces to correct; note any brief amendment you propose with `work note`, then `work done`"
+        )));
+    }
+    world.correct_surfaces(&pass.repo, head, &items, brief)
+}
+
 fn parse(args: &[String], stdin: Option<&str>) -> Result<(String, Said), (i32, String)> {
     const USAGE: &str = "work verdict show | work verdict \"<item title>\" fits|departs [--quote <text>] [--adds-mechanism yes|no] [--existing <name|nothing>] [--unused-because <why>] [-]";
     let (Some(title), Some(call)) = (args.first(), args.get(1)) else {
@@ -237,6 +270,11 @@ pub fn verdict(
 ) -> Result<String, (i32, String)> {
     if args == ["show"] {
         return show(bound, world);
+    }
+    if args.first().is_some_and(|a| a == "surfaces")
+        && !args.get(1).is_some_and(|a| a == "fits" || a == "departs")
+    {
+        return surfaces(bound, stdin, world);
     }
     let (title, said) = parse(args, stdin)?;
     let pass = pass_of(bound, world)?;
@@ -413,6 +451,30 @@ impl World for Live {
         }
     }
 
+    fn correct_surfaces(
+        &mut self,
+        repo: &str,
+        head: &str,
+        items: &[String],
+        brief: &str,
+    ) -> Result<String, (i32, String)> {
+        let args = [
+            "surfaces",
+            repo,
+            "--head",
+            head,
+            "--items",
+            &items.join(","),
+            "--brief-file",
+            "-",
+        ]
+        .map(String::from);
+        match crate::bd::tool("steward", &args, Some(brief), steward::RUNE, 240) {
+            (0, out) => Ok(out),
+            (code, out) => Err((code, out)),
+        }
+    }
+
     fn set_metadata(&mut self, id: &str, key: &str, value: &str) -> Result<(), String> {
         crate::bd::request_metadata(id, key, value)
     }
@@ -481,6 +543,7 @@ mod tests {
     struct Fake {
         rows: BTreeMap<String, Row>,
         notes: BTreeMap<String, String>,
+        corrected: Vec<String>,
         metadata: serde_json::Map<String, serde_json::Value>,
         counted: Vec<Counted>,
         changed: Vec<String>,
@@ -493,6 +556,18 @@ mod tests {
     }
 
     impl World for Fake {
+        fn correct_surfaces(
+            &mut self,
+            repo: &str,
+            head: &str,
+            items: &[String],
+            brief: &str,
+        ) -> Result<String, (i32, String)> {
+            self.corrected
+                .push(format!("{repo} {head} {}: {brief}", items.join(",")));
+            Ok("corrected".into())
+        }
+
         fn row(&self, id: &str) -> Result<Row, String> {
             let r = self.rows.get(id).ok_or("no such row")?;
             Ok(Row {
@@ -570,6 +645,33 @@ mod tests {
             stdin,
             w,
         )
+    }
+
+    #[test_id(t3kd9wm)]
+    #[test]
+    fn an_upkeep_pass_hands_its_corrected_surfaces_to_be_landed_and_a_change_pass_cannot() {
+        let mut w = Fake::default();
+        let body = format!(
+            "{}{}",
+            steward::upkeep_body("deck", "abc123", 1, &[]),
+            steward::surfaces_section("base1", "abc123", &["sp-a".into()], &["web/a.rs".into()])
+        );
+        w.rows.insert("sp-up".into(), row("Upkeep", &body));
+        let args = ["surfaces", "--body-file", "-"].map(String::from);
+        let said = verdict("sp-up", &args, Some("the brief\n"), &mut w);
+        assert_eq!(said, Ok("corrected".into()));
+        assert_eq!(w.corrected, ["deck abc123 sp-a: the brief\n"]);
+        assert!(verdict("sp-up", &args, None, &mut w).is_err());
+        let change = steward::Pass {
+            target: Target::Item("sp-x".into()),
+            repo: "deck".into(),
+            ready: 1,
+            change: None,
+        };
+        w.rows.insert("sp-ch".into(), row("Change", &change.body()));
+        let (code, why) = verdict("sp-ch", &args, Some("the brief\n"), &mut w).unwrap_err();
+        assert_eq!(code, REFUSED, "{why}");
+        assert_eq!(w.corrected.len(), 1);
     }
 
     #[test_id(tq87p8j)]

@@ -67,6 +67,16 @@ it does, note each amendment on your pass, one note each, written first with the
     work note --body-file {{SCRATCH}}/amend-1.md
 
 where the file holds the whole proposed brief text and the default you would take. Then `work done`.
+
+A `## Surfaces to correct` section names paths Surfaces points at that the landing took away. Those you
+correct yourself, and ask nobody: read the diff and the tree it names, write the whole brief with only those
+entries rewritten to what now serves each surface, or struck when the surface is gone, to a new file under
+`{{SCRATCH}}`, and run
+
+    work verdict surfaces --body-file {{SCRATCH}}/brief.md
+
+If it is refused, mend what it names; if the fault is outside Surfaces, note the amendment as above.
+
 You edit nothing.
 
 ## Exiting

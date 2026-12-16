@@ -1,8 +1,8 @@
 //! `steward brief-check <checkout>` | `steward depart <item>` | `steward look <repo> <ref> <screen>... [--widths <w>,<w>...]` | `steward rule <repo> --ask <ask-id> --brief-file <path>` | `steward overrule <item> "<why>"`.
 
-use steward::{brief, cli, departure, overrule, rule};
+use steward::{brief, cli, departure, overrule, rule, surfaces};
 
-const USAGE: &str = "usage: steward brief-check <checkout> | steward look <repo> <ref> <screen>... [--widths <w>,<w>...] | steward rule <repo> --ask <ask-id> --brief-file <path> | steward depart <item> | steward overrule <item> \"<why>\" [--ask <ask-id>] | steward machinery <tables|topics|tasks|verbs|keys> [--checkout <dir>]";
+const USAGE: &str = "usage: steward brief-check <checkout> | steward look <repo> <ref> <screen>... [--widths <w>,<w>...] | steward rule <repo> --ask <ask-id> --brief-file <path> | steward depart <item> | steward surfaces <repo> --head <sha> --items <id>,<id> --brief-file <path|-> | steward overrule <item> \"<why>\" [--ask <ask-id>] | steward machinery <tables|topics|tasks|verbs|keys> [--checkout <dir>]";
 
 fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     args.iter()
@@ -101,6 +101,69 @@ fn depart_verb(args: &[String]) -> i32 {
         }
         Err(f) => {
             eprintln!("steward depart: {f}");
+            f.exit()
+        }
+    }
+}
+
+fn surfaces_verb(args: &[String]) -> i32 {
+    let usage = || {
+        eprintln!("{USAGE}");
+        rule::CANNOT_TELL
+    };
+    let [repo, rest @ ..] = args else {
+        return usage();
+    };
+    let (Some(head), Some(items), Some(file)) = (
+        flag(rest, "--head"),
+        flag(rest, "--items"),
+        flag(rest, "--brief-file"),
+    ) else {
+        return usage();
+    };
+    let text = if file == "-" {
+        std::io::read_to_string(std::io::stdin())
+    } else {
+        std::fs::read_to_string(file)
+    };
+    let text = match text {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("steward surfaces: cannot read {file}: {e}");
+            return rule::CANNOT_TELL;
+        }
+    };
+    let real = match steward::real::Real::for_repo(repo) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("steward surfaces: cannot tell: {e}");
+            return rule::CANNOT_TELL;
+        }
+    };
+    let items: Vec<String> = items
+        .split(',')
+        .filter(|i| !i.is_empty())
+        .map(str::to_string)
+        .collect();
+    let request = surfaces::Request {
+        repo,
+        head,
+        items: &items,
+        brief: &text,
+    };
+    match surfaces::run(&real, &request) {
+        Ok(outcome) => {
+            match &outcome {
+                surfaces::Outcome::Submitted { branch, .. } => {
+                    println!("corrected: submitted on {branch} to the queue of {repo}")
+                }
+                surfaces::Outcome::Already { .. } => println!("already on its way"),
+            }
+            println!("{}", outcome.item());
+            0
+        }
+        Err(f) => {
+            eprintln!("steward surfaces: {f}");
             f.exit()
         }
     }
@@ -239,6 +302,7 @@ const VERBS: &[(&str, Verb)] = &[
     ("render", render_verb),
     ("rule", rule_verb),
     ("overrule", overrule_verb),
+    ("surfaces", surfaces_verb),
     ("machinery", cli::run),
 ];
 

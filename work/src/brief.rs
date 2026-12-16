@@ -1,4 +1,5 @@
-//! The submit fence on a repository's product brief: it changes by a ruling, never by a builder's branch.
+//! The submit fence on a repository's product brief: a builder's branch never changes it. The steward
+//! corrects Surfaces after a change lands; every other section changes by a ruling.
 
 pub use steward::BRIEF_PATH;
 
@@ -25,7 +26,7 @@ pub fn refusal(changed: Option<String>) -> Result<(), String> {
         return Err("cannot read the branch's diff against its landing ref to look for a change to the product brief".into());
     };
     if changed.lines().any(|p| p == BRIEF_PATH) {
-        return Err(format!("the branch changes {BRIEF_PATH}, and the product brief changes only by a commit that cites a ruling of the operator's"));
+        return Err(format!("the branch changes {BRIEF_PATH}, and a builder's branch never changes the product brief"));
     }
     Ok(())
 }
