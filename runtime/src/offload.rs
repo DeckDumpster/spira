@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
-use tokio::sync::{oneshot, OwnedSemaphorePermit};
+use tokio::sync::{oneshot, Notify, OwnedSemaphorePermit};
 
 pub const WORKERS: usize = 8;
 pub const QUEUE_DEPTH: usize = 32;
@@ -100,12 +100,30 @@ pub trait Jobs: Send + Sync {
     /// `Err(depth)` where the work was refused: the queue was full, or nothing is left to run it.
     fn submit(&self, what: &'static str, run: Run) -> std::result::Result<(), usize>;
     fn cap(&self) -> usize;
+    /// Woken when a queued job is taken, and when the last thing that could take one is gone.
+    fn room(&self) -> &Notify;
+    /// Nothing is left to run a job, so a refusal will not be followed by room.
+    fn closed(&self) -> bool {
+        false
+    }
+}
+
+/// Counts a worker as alive until it exits, by return or by panic.
+struct Alive(Arc<AtomicUsize>, Arc<Notify>);
+
+impl Drop for Alive {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+        self.1.notify_waiters();
+    }
 }
 
 /// Worker threads behind a fixed-depth queue.
 pub struct ThreadJobs {
     tx: SyncSender<Run>,
     queued: Arc<AtomicUsize>,
+    alive: Arc<AtomicUsize>,
+    room: Arc<Notify>,
     cap: usize,
     /// Each worker's kernel thread id, by worker index.
     #[cfg(test)]
@@ -124,14 +142,18 @@ impl ThreadJobs {
         let (tx, rx) = sync_channel::<Run>(cap);
         let rx: Arc<Mutex<Receiver<Run>>> = Arc::new(Mutex::new(rx));
         let queued = Arc::new(AtomicUsize::new(0));
+        let room = Arc::new(Notify::new());
         // std names a thread from inside it, so a spawned worker is not yet a named one.
         let (started, running) = channel::<(usize, Option<u32>)>();
         let workers = workers.max(1);
+        let alive = Arc::new(AtomicUsize::new(workers));
         for i in 0..workers {
             let (rx, queued, started) = (rx.clone(), queued.clone(), started.clone());
+            let (alive, room) = (alive.clone(), room.clone());
             std::thread::Builder::new()
                 .name(format!("offload-{i}"))
                 .spawn(move || {
+                    let _alive = Alive(alive, room.clone());
                     let _ = started.send((i, own_tid()));
                     // A kept sender would make `new` wait for ever on a sibling that died unsent.
                     drop(started);
@@ -139,6 +161,7 @@ impl ThreadJobs {
                         let job = rx.lock().unwrap_or_else(|e| e.into_inner()).recv();
                         let Ok(job) = job else { return };
                         queued.fetch_sub(1, Ordering::SeqCst);
+                        room.notify_waiters();
                         job()();
                     }
                 })
@@ -153,6 +176,8 @@ impl ThreadJobs {
         ThreadJobs {
             tx,
             queued,
+            alive,
+            room,
             cap,
             #[cfg(test)]
             tids,
@@ -179,6 +204,14 @@ impl Jobs for ThreadJobs {
     fn cap(&self) -> usize {
         self.cap
     }
+
+    fn room(&self) -> &Notify {
+        &self.room
+    }
+
+    fn closed(&self) -> bool {
+        self.alive.load(Ordering::SeqCst) == 0
+    }
 }
 
 struct Due {
@@ -197,6 +230,7 @@ pub struct SimJobs {
     cap: usize,
     due: Mutex<Vec<Due>>,
     seq: AtomicU64,
+    room: Notify,
 }
 
 impl SimJobs {
@@ -207,6 +241,7 @@ impl SimJobs {
             cap,
             due: Mutex::new(Vec::new()),
             seq: AtomicU64::new(0),
+            room: Notify::new(),
         })
     }
 
@@ -223,6 +258,7 @@ impl SimJobs {
         };
         self.clock.advance_to(next.at);
         (next.complete)();
+        self.room.notify_waiters();
         Some((next.what, next.at))
     }
 
@@ -255,6 +291,10 @@ impl Jobs for SimJobs {
 
     fn cap(&self) -> usize {
         self.cap
+    }
+
+    fn room(&self) -> &Notify {
+        &self.room
     }
 }
 
@@ -343,6 +383,16 @@ impl Pool {
         GLOBAL
             .get_or_init(|| Pool::new(WORKERS, QUEUE_DEPTH))
             .clone()
+    }
+
+    /// Woken when the pool takes a queued job, or when nothing is left to run one.
+    pub fn room(&self) -> &Notify {
+        self.jobs.room()
+    }
+
+    /// Nothing is left to run a job, so a refusal will not be followed by room.
+    pub fn closed(&self) -> bool {
+        self.jobs.closed()
     }
 
     /// `permit` is released when `f` returns, not when the caller stops waiting.
@@ -688,6 +738,23 @@ mod tests {
         reader("effect");
         assert_eq!(pool_spent("effect"), (0, 0));
         assert!(!pool_spent_names().contains(&"effect"));
+    }
+
+    #[test_id(tc0j1mz)]
+    #[tokio::test]
+    async fn a_thread_pool_whose_workers_are_gone_wakes_a_waiter_and_reports_closed() {
+        let jobs = ThreadJobs::new(1, 1);
+        assert!(!jobs.closed());
+        let die: Run = Box::new(|| Box::new(|| panic!("a worker dies")));
+        jobs.submit("t.die", die).unwrap();
+        while !jobs.closed() {
+            let woken = jobs.room().notified();
+            tokio::pin!(woken);
+            woken.as_mut().enable();
+            if !jobs.closed() {
+                woken.await;
+            }
+        }
     }
 
     fn block_on<T>(h: Offloaded<T>) -> std::result::Result<T, OffloadError> {

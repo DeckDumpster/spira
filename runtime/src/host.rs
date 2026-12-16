@@ -1312,8 +1312,12 @@ mod fault_wait_tests {
         }
     }
 
-    struct Inline;
+    #[derive(Default)]
+    struct Inline(tokio::sync::Notify);
     impl Jobs for Inline {
+        fn room(&self) -> &tokio::sync::Notify {
+            &self.0
+        }
         fn submit(&self, _: &'static str, run: Run) -> std::result::Result<(), usize> {
             run()();
             Ok(())
@@ -1421,7 +1425,7 @@ mod fault_wait_tests {
             turn_budget: Some(Duration::from_millis(2_000)),
             sampler: Some(Sampler {
                 probe: Arc::new(probe),
-                pool: Pool::over(Arc::new(Inline)),
+                pool: Pool::over(Arc::new(Inline::default())),
             }),
             watchdog_period_ms: Some(PERIOD_MS),
             ..ServeOpts::default()

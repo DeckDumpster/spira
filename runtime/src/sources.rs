@@ -25,20 +25,34 @@ use crate::{Result, RuntimeError};
 /// What a source is while it runs: a future on the scheduler's runtime.
 pub type Running = Pin<Box<dyn Future<Output = ()> + Send>>;
 
-/// How long a refused pool submission waits before it is offered again.
-const SPILL_RETRY: Duration = Duration::from_millis(50);
-
-/// `f` on the offload pool, offered again after each refusal; a source never blocks the loop and
-/// never drops work because the queue was full.
+/// `f` on the global offload pool; see [`on_pool_over`].
 pub async fn on_pool<T: Send + 'static>(
     what: &'static str,
     f: Arc<dyn Fn() -> T + Send + Sync>,
 ) -> std::result::Result<T, OffloadError> {
+    on_pool_over(&offload::Pool::global(), what, f).await
+}
+
+/// `f` on `pool`. A refused submission waits for the pool to take a queued job and is offered
+/// again then; a source never blocks the loop and never drops work because the queue was full.
+pub async fn on_pool_over<T: Send + 'static>(
+    pool: &offload::Pool,
+    what: &'static str,
+    f: Arc<dyn Fn() -> T + Send + Sync>,
+) -> std::result::Result<T, OffloadError> {
     loop {
+        let mut room = std::pin::pin!(pool.room().notified());
+        room.as_mut().enable();
         let job = f.clone();
-        match offload::offload(what, None, move || job()) {
+        match pool.offload(what, None, move || job()) {
             Ok(done) => return done.await,
-            Err(_) => tokio::time::sleep(SPILL_RETRY).await, // clock-safe: paces a retry of the pool on the source's own task
+            Err(_) if pool.closed() => {
+                return Err(OffloadError {
+                    what,
+                    why: "no worker is left to run it".into(),
+                })
+            }
+            Err(_) => room.await,
         }
     }
 }
@@ -525,5 +539,59 @@ mod tests {
     async fn on_pool_returns_what_its_work_returned() {
         let got = on_pool("probe", Arc::new(|| 7)).await.unwrap();
         assert_eq!(got, 7);
+    }
+
+    #[test_id(tc0j1mx)]
+    #[tokio::test(start_paused = true)]
+    async fn a_source_refused_by_a_full_pool_is_offered_once_and_submits_when_a_job_is_taken() {
+        use crate::offload::{Pool, SimJobs};
+        let clock = crate::ports::VirtualClock::new(0);
+        let fs = ports::SimFs::new(1, Default::default(), clock.clone());
+        let jobs = SimJobs::new(clock, fs, 2);
+        let pool = Pool::over(jobs.clone());
+        let held: Vec<_> = (0..2)
+            .map(|_| pool.offload("room.held", None, || ()).unwrap())
+            .collect();
+        let before = offload::spilled_total("room.waits");
+        let waiting = tokio::spawn({
+            let pool = pool.clone();
+            async move { on_pool_over(&pool, "room.waits", Arc::new(|| 9)).await }
+        });
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(offload::spilled_total("room.waits") - before, 1);
+        assert_eq!(jobs.pending(), 2);
+        jobs.run_next().unwrap();
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert_eq!(jobs.pending(), 2, "the waiting job was submitted");
+        jobs.run_all();
+        assert_eq!(waiting.await.unwrap(), Ok(9));
+        drop(held);
+    }
+
+    struct Gone(tokio::sync::Notify);
+    impl offload::Jobs for Gone {
+        fn submit(&self, _: &'static str, _: offload::Run) -> std::result::Result<(), usize> {
+            Err(1)
+        }
+        fn cap(&self) -> usize {
+            1
+        }
+        fn room(&self) -> &tokio::sync::Notify {
+            &self.0
+        }
+        fn closed(&self) -> bool {
+            true
+        }
+    }
+
+    #[test_id(tc0j1my)]
+    #[tokio::test]
+    async fn a_source_refused_because_no_worker_is_left_gets_the_error_at_once() {
+        let pool = offload::Pool::over(Arc::new(Gone(Default::default())));
+        let err = on_pool_over(&pool, "room.gone", Arc::new(|| 1))
+            .await
+            .unwrap_err();
+        assert_eq!(err.what, "room.gone");
+        assert!(err.why.contains("no worker is left"), "{err}");
     }
 }
