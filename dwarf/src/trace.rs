@@ -870,9 +870,9 @@ mod tests {
             [
                 opened,
                 request("m1", 15),
-                file("Edit", "/a"),
+                file("Edit", "a"),
                 request("m1", 20),
-                file("Write", "/b"),
+                file("Write", "b"),
                 make::said("said this"),
             ]
             .concat(),
@@ -894,7 +894,7 @@ mod tests {
     fn trace_tail_renders_result_as_a_turn_index_not_session_ended() {
         let d = tmp("tail");
         let p = d.join("sp-turn.saga");
-        write(&p, &[run("ls"), turn_end(), file("Read", "/x"), turn_end()]);
+        write(&p, &[run("ls"), turn_end(), file("Read", "x"), turn_end()]);
         let out = trace_tail(&p, MARK, 10);
         assert!(!out.contains("session ended"), "{out}");
         assert!(out.contains("turn 1"), "{out}");

@@ -23,6 +23,12 @@ pub fn fixtures() -> PathBuf {
     testkit::manifest_dir().join("../saga-claude/tests/fixtures/claude")
 }
 
+/// The wiki directory the recorded sessions wrote under.
+fn wiki_dir() -> PathBuf {
+    let text = std::fs::read_to_string(fixtures().join("wiki-dir")).unwrap();
+    PathBuf::from(text.trim())
+}
+
 /// The saga the adapter writes from the recorded session `name`, in `dir`.
 fn translated(dir: &Path, name: &str) -> PathBuf {
     let entries = saga_claude::translate_file(&fixtures().join(format!("{name}.stream"))).unwrap();
@@ -44,7 +50,7 @@ fn answers(saga: &Path) -> Value {
         "stats": trace::trace_stats(saga, MARK, written),
         "tail": trace::trace_tail(saga, MARK, 20),
         "transcript_all": String::from_utf8(transcript).unwrap(),
-        "wiki_writes": trace::wiki_write_paths(saga, Path::new("/work"), MARK).unwrap(),
+        "wiki_writes": trace::wiki_write_paths(saga, &wiki_dir(), MARK).unwrap(),
         "at_boundary": checkpoint::at_boundary(saga).unwrap(),
         "session_fields": ledger::session_result_fields(Some(saga), MARK).unwrap().render(),
         "outcome": decide::session_outcome(session),
@@ -113,7 +119,7 @@ fn a_saga_of_another_version_or_with_a_broken_line_is_refused_by_name_by_every_d
                 .unwrap_err()
                 .to_string(),
             capacity::reset_at(&saga, MARK).unwrap_err().to_string(),
-            trace::wiki_write_paths(&saga, Path::new("/work"), MARK)
+            trace::wiki_write_paths(&saga, &wiki_dir(), MARK)
                 .unwrap_err()
                 .to_string(),
             trace::transcript(&saga, MARK, Reach::All, &mut Vec::new())

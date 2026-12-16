@@ -75,20 +75,26 @@ fn claude(prog: &str, args: &[String]) -> std::io::Result<u8> {
 }
 
 fn main() -> ExitCode {
+    spira_otel::metrics::process::begin_with(
+        "saga-adapter",
+        spira_config::process::metrics_endpoint,
+    );
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.split_first() {
+    let code = match args.split_first() {
         Some((tool, rest)) if tool == "claude" && !rest.is_empty() => {
             match claude(&rest[0], &rest[1..]) {
-                Ok(code) => ExitCode::from(code),
+                Ok(code) => code,
                 Err(e) => {
                     eprintln!("saga-adapter: {e}");
-                    ExitCode::from(1)
+                    1
                 }
             }
         }
         _ => {
             eprintln!("{USAGE}");
-            ExitCode::from(2)
+            2
         }
-    }
+    };
+    spira_otel::metrics::process::finish(i32::from(code));
+    ExitCode::from(code)
 }

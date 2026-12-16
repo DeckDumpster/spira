@@ -2366,6 +2366,8 @@ dependencies = [
  "libc",
  "saga",
  "saga-claude",
+ "spira-config",
+ "spira-otel",
 ]
 
 [[package]]

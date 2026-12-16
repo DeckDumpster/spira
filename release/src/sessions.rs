@@ -1,7 +1,7 @@
 //! A change of saga version lets running sessions finish before it takes effect: the dwarf
 //! that judges a session must read the version its adapter wrote.
 
-use crate::activate::{current, Ctx};
+use crate::activate::{current, in_release, Ctx};
 use crate::config::Config;
 use crate::verify;
 use spira_config::bounded::Counted as _;
@@ -16,10 +16,8 @@ pub fn run_world(cfg: &Config, rel: &Path, args: &[&str]) -> Result<(), String> 
     let bin = rel.join("bin").join("world");
     // batch-job: the drain waits for running sessions and bounds itself by its own timeout
     let mut cmd = Command::new(&bin);
-    cmd.args(args).env_remove("SPIRA_REPO");
-    for (k, v) in verify::pre_activate_env(cfg, rel)? {
-        cmd.env(k, v);
-    }
+    cmd.args(args);
+    in_release(&mut cmd, cfg, rel)?;
     let status = cmd
         .counted()
         .status()

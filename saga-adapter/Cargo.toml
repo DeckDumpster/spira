@@ -10,6 +10,8 @@ description = "saga-adapter — the program a release ships to run a session's t
 libc = "0.2"
 saga = { path = "../saga" }
 saga-claude = { path = "../saga-claude" }
+spira-config = { path = "../spira-config" }
+spira-otel = { path = "../spira-otel" }
 
 [features]
-integration = ["saga/integration", "saga-claude/integration"]
+integration = ["saga/integration", "saga-claude/integration", "spira-config/integration", "spira-otel/integration"]

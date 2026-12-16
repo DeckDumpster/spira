@@ -1074,7 +1074,7 @@ fn no_world(_: &Config, _: &Path, args: &[&str]) -> Result<(), String> {
 
 /// The broker world, with `B` shipping a saga version `A` does not.
 fn world_changing_the_saga_version() -> World {
-    let w = world_with_a_broker_on_a("/run/spira-test/broker.sock");
+    let w = world_with_a_broker_on_a("broker.sock");
     let rel = w.cfg.releases.join(B);
     file(&rel.join(crate::sessions::VERSION_FILE), "2\n");
     let m = Manifest {
@@ -1293,7 +1293,7 @@ fn activate_sha_in_world(
     w: &World,
     sc: &FakeSystemctl,
     sha: &str,
-    world: &dyn Fn(&Config, &Path, &[&str]) -> Result<(), String>,
+    world: &activate::World<'_>,
 ) -> Result<activate::Switched, String> {
     let reads = FakeReads::serving();
     let nix = FakeNix::default();
