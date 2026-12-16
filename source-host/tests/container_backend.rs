@@ -816,3 +816,10 @@ esac
         "{why}"
     );
 }
+
+#[test_id(tgj0u4v)]
+#[test]
+fn the_program_is_in_the_life_its_scheduler_named() {
+    let _env = testkit::env(&[(runtime::programs::LIFE_ENV, Some("scheduler-9"))]);
+    assert_eq!(source_host::Host::life(&Real::default()), "scheduler-9");
+}

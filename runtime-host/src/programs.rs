@@ -9,7 +9,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use ports::Counted as _;
@@ -72,6 +72,12 @@ impl Child for Process {
     }
 }
 
+/// This process's life, as [`runtime::programs::LIFE_ENV`] says it.
+fn life() -> &'static str {
+    static LIFE: OnceLock<String> = OnceLock::new();
+    LIFE.get_or_init(|| format!("{}-{}", std::process::id(), now_ms()))
+}
+
 impl Spawn for Binaries {
     fn start(&self, program: &str) -> Result<Started, String> {
         let (ours, theirs) = UnixStream::pair().map_err(|e| e.to_string())?;
@@ -82,6 +88,7 @@ impl Spawn for Binaries {
                 theirs,
             )))
             .stdout(std::process::Stdio::null())
+            .env(runtime::programs::LIFE_ENV, life())
             .counted()
             .spawn()
             .map_err(|e| format!("{}: {e}", self.0.join(program).display()))?;

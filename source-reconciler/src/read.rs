@@ -11,7 +11,8 @@ use deciders::reconciler_wire::{
     AncestryAsk, AncestrySeen, BatchSeen, BranchSeen, Fence, HealthSeen, MergesAsk, MergesSeen,
     RepoRuns, Run, Said, StatesSeen, StrandedAsk, StrandedSeen, Verdict,
 };
-use reconciler::Seams;
+use reconciler::asked::Asked;
+use reconciler::{Seams, MAIN_HEALTH_ROWS};
 use reconciler_engine::core::RawStatus;
 use spira_config::git_refs::Ref;
 use spira_otel::metrics::{self, MetricsSink, Point};
@@ -38,6 +39,10 @@ pub trait Host: Sync {
     fn stranded_runners(&self, repo: &Path) -> Result<String, String>;
     /// The landing ref's fences, as the reconciler judges them.
     fn fences(&self) -> Result<Fences, String>;
+    /// Where this program keeps what must outlive its process.
+    fn run_dir(&self) -> Result<PathBuf, String>;
+    /// The life of the scheduler that started this program.
+    fn life(&self) -> String;
     /// Where this program's own readings of itself are pushed.
     fn metrics(&self) -> MetricsSink;
     /// The retained value of each `bead/<id>/state` topic, by topic.
@@ -57,6 +62,11 @@ pub struct Fences {
 
 /// The unix time a row last gave a judged answer, labelled by `row`.
 pub const ANSWERED_AT: &str = "spira_main_health_answered_at";
+/// The unix time a row was first asked and owed a judged answer since the scheduler started, kept
+/// until one comes; labelled by `row`.
+pub const ASKED_SINCE: &str = "spira_main_health_asked_since";
+/// The unix time a row was last found to owe no answer, labelled by `row`.
+pub const WAIVED_AT: &str = "spira_main_health_waived_at";
 /// The unix time the landing ref has been ahead of the active release since, 0 when it is not.
 pub const AHEAD_SINCE: &str = "spira_main_ahead_of_release_since";
 
@@ -261,29 +271,83 @@ pub fn stranded(host: &dyn Host, ask: &StrandedAsk) -> StrandedSeen {
     seen
 }
 
-/// The landing ref's fences, pushing when each row last answered and since when the ref has led the release.
+fn push_row(sink: &MetricsSink, name: &str, row: &str, at: u64) {
+    sink.push(
+        &[Point::Gauge {
+            name,
+            value: at as f64,
+        }],
+        &[("row", row)],
+    );
+}
+
+fn asked(host: &dyn Host) -> Option<Asked> {
+    match host.run_dir() {
+        Ok(run) => Asked::under(run, "main-health", host.life()),
+        Err(e) => {
+            eprintln!("source-reconciler: first asks are not kept: {e}"); // loop-safe: no event loop here
+            None
+        }
+    }
+}
+
+/// A new scheduler life has asked nothing yet, so until it does no row owes an answer. A program
+/// started again within a life says nothing.
+pub(crate) fn announce(host: &dyn Host, now_secs: u64) {
+    let Some(asked) = asked(host) else {
+        return;
+    };
+    let sink = host.metrics();
+    for row in MAIN_HEALTH_ROWS {
+        if asked.begin(row, true) {
+            push_row(&sink, WAIVED_AT, row, now_secs);
+        }
+    }
+}
+
+/// The landing ref's fences, pushing since when each row has owed an answer or that it owes none,
+/// when each last answered, and since when the ref has led the release.
 pub fn health(host: &dyn Host, now_secs: u64) -> Result<HealthSeen, String> {
+    let sink = host.metrics();
+    let asked = asked(host);
     if let Some(held) = host.held() {
+        for row in MAIN_HEALTH_ROWS {
+            if let Some(asked) = &asked {
+                asked.settle(row);
+            }
+            push_row(&sink, WAIVED_AT, row, now_secs);
+        }
         return Ok(HealthSeen {
             held: Some(held),
             fences: vec![],
         });
     }
+    // Before the fences: a run killed at its deadline has still asked.
+    if let Some(asked) = &asked {
+        for row in MAIN_HEALTH_ROWS {
+            if let Some(since) = asked.ask(row, now_secs) {
+                push_row(&sink, ASKED_SINCE, row, since);
+            }
+        }
+    }
     let observed = host.fences()?;
-    let sink = host.metrics();
     for (key, raw) in &observed.checks {
         if let Some(row) = key
             .strip_prefix("main-health:")
             .filter(|row| judged(row, raw, observed.ahead_since))
         {
-            sink.push(
-                &[Point::Gauge {
-                    name: ANSWERED_AT,
-                    value: now_secs as f64,
-                }],
-                &[("row", row)],
-            );
+            push_row(&sink, ANSWERED_AT, row, now_secs);
+            if let Some(asked) = &asked {
+                asked.settle(row);
+            }
         }
+    }
+    // The activation alert owns this wait.
+    if observed.ahead_since.is_some_and(|since| since > 0) {
+        if let Some(asked) = &asked {
+            asked.settle("lint");
+        }
+        push_row(&sink, WAIVED_AT, "lint", now_secs);
     }
     if let Some(since) = observed.ahead_since {
         sink.push(
@@ -432,6 +496,14 @@ impl Host for Real {
             checks: seen.checks.into_iter().map(|c| (c.key, c.raw)).collect(),
             ahead_since: seen.ahead_since,
         })
+    }
+
+    fn run_dir(&self) -> Result<PathBuf, String> {
+        spira_config::resolve::run_dir_for_process()
+    }
+
+    fn life(&self) -> String {
+        runtime::programs::host_life()
     }
 
     fn metrics(&self) -> MetricsSink {

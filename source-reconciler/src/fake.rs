@@ -26,6 +26,11 @@ pub struct Fake {
     pub stranded: Mutex<BTreeMap<String, Result<String, String>>>,
     pub fences: Mutex<Vec<(String, RawStatus)>>,
     pub ahead_since: Mutex<Option<u64>>,
+    /// The run directory; with none nothing is kept between messages.
+    pub run_dir: Option<PathBuf>,
+    pub life: String,
+    /// Called as the fences start, before they answer.
+    pub on_fences: Option<Box<dyn Fn() + Send + Sync>>,
     /// Where the metrics go; none is a disabled sink.
     pub metrics_endpoint: Option<String>,
     pub retained: Mutex<BTreeMap<String, Vec<u8>>>,
@@ -129,10 +134,21 @@ impl Host for Fake {
     }
 
     fn fences(&self) -> Result<Fences, String> {
+        if let Some(hook) = &self.on_fences {
+            hook();
+        }
         Ok(Fences {
             checks: self.fences.lock().unwrap().clone(),
             ahead_since: *self.ahead_since.lock().unwrap(),
         })
+    }
+
+    fn run_dir(&self) -> Result<PathBuf, String> {
+        self.run_dir.clone().ok_or_else(|| "no run dir".to_string())
+    }
+
+    fn life(&self) -> String {
+        self.life.clone()
     }
 
     fn metrics(&self) -> MetricsSink {

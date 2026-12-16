@@ -22,7 +22,7 @@ fn main() {
             std::process::exit(run.finish(1)); // loop-safe: same
         }
     };
-    let served = source_host::serve(
+    let served = source_host::run(
         BufReader::new(socket),
         to,
         &source_host::ProgramClock,

@@ -14,6 +14,7 @@ use crate::read::{Failed, Host, Later, Listing, Memo};
 pub struct Fake {
     pub config: BTreeMap<String, String>,
     pub run: PathBuf,
+    pub life: String,
     pub home: PathBuf,
     /// Read the halt from `run` as the real host does; otherwise nothing is held.
     pub held_from_run: bool,
@@ -56,6 +57,7 @@ impl Default for Fake {
         Fake {
             config: BTreeMap::new(),
             run: PathBuf::new(),
+            life: String::new(),
             home: PathBuf::new(),
             held_from_run: false,
             enabled: vec![],
@@ -197,6 +199,10 @@ impl Host for Fake {
 
     fn run_dir(&self) -> Result<PathBuf, String> {
         Ok(self.run.clone())
+    }
+
+    fn life(&self) -> String {
+        self.life.clone()
     }
 
     fn home(&self) -> Result<PathBuf, String> {

@@ -4,6 +4,7 @@
 use reconciler_engine::core::RawStatus;
 use reconciler_engine::{clock, mail, paths};
 use spira_config::git_refs::{first_arrival, ARRIVAL_REFLOG};
+pub mod asked;
 pub mod hold_sweep;
 use serde::{Deserialize, Serialize};
 use spira_store::lc_call::LcClient;
@@ -870,6 +871,9 @@ pub fn is_state_word(word: &str) -> bool {
 // that is red turns every bead's gate red, so a red fence escalates at once.
 // ──────────────────────────────────────────────────────────────────────────────
 
+/// The rows the landing ref's fences answer as `main-health:<row>`, named before any is run.
+pub const MAIN_HEALTH_ROWS: [&str; 2] = ["lint", "lifecycle-guard"];
+
 struct Fence {
     class: &'static str,
     program: String,
@@ -882,7 +886,7 @@ fn base_fences(cfg: &Config, tree: &str, sha: &str) -> Vec<Fence> {
         .into_owned();
     vec![
         Fence {
-            class: "lint",
+            class: MAIN_HEALTH_ROWS[0],
             program: cfg.seams.lint.clone(),
             args: vec![
                 "--root".into(),
@@ -894,7 +898,7 @@ fn base_fences(cfg: &Config, tree: &str, sha: &str) -> Vec<Fence> {
             ],
         },
         Fence {
-            class: "lifecycle-guard",
+            class: MAIN_HEALTH_ROWS[1],
             program: cfg.seams.guard.clone(),
             args: vec!["--gate".into(), tree.into()],
         },

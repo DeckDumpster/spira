@@ -18,6 +18,8 @@ use runtime::programs::{Request, Response};
 
 pub use read::{Host, Real};
 
+use read::announce;
+
 pub const NAME: &str = "source-reconciler";
 
 /// The wall clock, or `SPIRA_NOW` (epoch seconds) when it is set.
@@ -61,6 +63,18 @@ fn answer(clock: &dyn Clock, host: &dyn Host, request: &Request) -> Result<Strin
         wire::QUEUE_EJECT | wire::FORGE_RERUN => steps::run(host, fact, text),
         other => Err(format!("{NAME} publishes no fact {other:?}")),
     }
+}
+
+/// The program as the scheduler starts it: it says what a new scheduler life has not yet asked,
+/// then serves.
+pub fn run(
+    from: impl BufRead,
+    to: impl Write,
+    clock: &dyn Clock,
+    host: &dyn Host,
+) -> std::io::Result<()> {
+    announce(host, clock.now_ms() / 1000);
+    serve(from, to, clock, host)
 }
 
 /// Answers each line of `from` on `to` until `from` ends.
@@ -108,6 +122,7 @@ pub(crate) mod fake;
 mod tests {
     use super::*;
     use crate::fake::Fake;
+    use decider::{Decider, Effect, Event, Facts, Input};
     use reconciler_engine::core::RawStatus;
     use std::collections::BTreeMap;
     use std::sync::Mutex;
@@ -354,5 +369,209 @@ mod tests {
             ..Fake::default()
         });
         assert_eq!(rows, Vec::<String>::new());
+    }
+
+    /// The `main-health` task's carry, which a scheduler restart hands back to it.
+    type TaskCarry = deciders::host_wire::Carry;
+
+    struct Asks {
+        sink: std::sync::Arc<spira_otel::metrics::fixture::Capture>,
+        run: testkit::TempDir,
+    }
+
+    impl Asks {
+        fn new() -> Asks {
+            Asks {
+                sink: std::sync::Arc::new(spira_otel::metrics::fixture::Capture::start()),
+                run: testkit::TempDir::new("main-health-asks"),
+            }
+        }
+
+        /// A program instance that holds nothing but what the run directory holds.
+        fn instance(&self, life: &str) -> Fake {
+            Fake {
+                metrics_endpoint: Some(self.sink.addr.clone()),
+                run_dir: Some(self.run.path().to_path_buf()),
+                life: life.into(),
+                ..Fake::default()
+            }
+        }
+
+        /// One wake of the `main-health` task at `secs`, its ask served by `host`.
+        fn wake(&self, carry: &mut TaskCarry, host: &Fake, secs: u64) {
+            let limits = deciders::row_hysteresis::Limits {
+                backstop_ms: 300_000,
+                handoff: 3,
+                grace_ms: 600_000,
+                priority: "2".into(),
+                labels: "spira".into(),
+            };
+            let turn = deciders::main_health::Decide.decide(&Input {
+                event: &Event::Woke,
+                now_ms: secs * 1000,
+                facts: Ok(&Facts::default()),
+                delivered: &[],
+                carried: carry,
+                config: &limits,
+            });
+            let [Effect::Probe(probe)] = &turn.effects[..] else {
+                panic!("{:?}", turn.effects)
+            };
+            let request = Request {
+                id: 1,
+                fact: probe.name.clone(),
+                input: probe.input.clone(),
+                now_ms: secs * 1000,
+                deadline_ms: probe.deadline_ms,
+            };
+            *carry = turn.carry;
+            let line = format!("{}\n", serde_json::to_string(&request).unwrap());
+            let mut out = vec![];
+            serve(line.as_bytes(), &mut out, &At(secs * 1000), host).unwrap();
+            let r: Response = serde_json::from_slice(&out).unwrap();
+            assert_eq!(r.err, None);
+        }
+
+        /// Every `(row, value)` of `series` pushed so far, in order.
+        fn pushed(&self, series: &str) -> Vec<(String, u64)> {
+            pushed(&self.sink, series)
+        }
+    }
+
+    fn pushed(sink: &spira_otel::metrics::fixture::Capture, series: &str) -> Vec<(String, u64)> {
+        sink.samples(0)
+            .iter()
+            .filter(|s| s.name == series)
+            .map(|s| (s.label("row").unwrap().to_string(), s.value as u64))
+            .collect()
+    }
+
+    fn both(secs: u64) -> Vec<(String, u64)> {
+        vec![("lint".into(), secs), ("lifecycle-guard".into(), secs)]
+    }
+
+    #[test_id(tu3y2k6)]
+    #[test]
+    fn a_first_ask_pushes_when_each_row_was_asked_before_the_fences_run() {
+        let asks = Asks::new();
+        let at_fences = std::sync::Arc::new(Mutex::new(vec![]));
+        let (sink, seen) = (asks.sink.clone(), at_fences.clone());
+        let mut host = asks.instance("a");
+        host.on_fences = Some(Box::new(move || {
+            *seen.lock().unwrap() = pushed(&sink, read::ASKED_SINCE);
+        }));
+        asks.wake(&mut TaskCarry::default(), &host, 1_000);
+        assert_eq!(*at_fences.lock().unwrap(), both(1_000));
+    }
+
+    #[test_id(tgbo3tu)]
+    #[test]
+    fn asking_again_without_a_judged_answer_keeps_the_first_asks_time() {
+        let asks = Asks::new();
+        let host = asks.instance("a");
+        let mut carry = TaskCarry::default();
+        asks.wake(&mut carry, &host, 1_000);
+        asks.wake(&mut carry, &host, 1_300);
+        assert_eq!(
+            asks.pushed(read::ASKED_SINCE),
+            [both(1_000), both(1_000)].concat()
+        );
+    }
+
+    #[test_id(tdwrxg7)]
+    #[test]
+    fn a_program_started_again_while_the_scheduler_stays_up_keeps_the_first_asks_time() {
+        let asks = Asks::new();
+        let mut carry = TaskCarry::default();
+        asks.wake(&mut carry, &asks.instance("a"), 1_000);
+        asks.wake(&mut carry, &asks.instance("a"), 1_300);
+        assert_eq!(
+            asks.pushed(read::ASKED_SINCE),
+            [both(1_000), both(1_000)].concat()
+        );
+    }
+
+    #[test_id(tuvn28x)]
+    #[test]
+    fn a_scheduler_restart_starts_the_count_again_whatever_the_task_carried() {
+        let asks = Asks::new();
+        let mut carry = TaskCarry::default();
+        asks.wake(&mut carry, &asks.instance("a"), 1_000);
+        let mut handed_back = carry.clone();
+        asks.wake(&mut handed_back, &asks.instance("b"), 1_300);
+        assert_eq!(
+            asks.pushed(read::ASKED_SINCE),
+            [both(1_000), both(1_300)].concat()
+        );
+    }
+
+    #[test_id(tbuy3kd)]
+    #[test]
+    fn a_judged_answer_is_pushed_and_the_next_unanswered_ask_is_a_first_one() {
+        let asks = Asks::new();
+        let host = asks.instance("a");
+        let mut carry = TaskCarry::default();
+        asks.wake(&mut carry, &host, 1_000);
+        *host.fences.lock().unwrap() = vec![("main-health:lint".into(), RawStatus::Satisfied)];
+        asks.wake(&mut carry, &host, 1_300);
+        host.fences.lock().unwrap().clear();
+        asks.wake(&mut carry, &host, 1_600);
+        assert_eq!(asks.pushed(read::ANSWERED_AT), [("lint".into(), 1_300)]);
+        assert_eq!(
+            asks.pushed(read::ASKED_SINCE)[4..],
+            [("lint".into(), 1_600), ("lifecycle-guard".into(), 1_000)]
+        );
+    }
+
+    #[test_id(tlkkr5w)]
+    #[test]
+    fn a_held_world_pushes_that_no_row_owes_an_answer_and_runs_no_fence() {
+        let asks = Asks::new();
+        let mut carry = TaskCarry::default();
+        asks.wake(&mut carry, &asks.instance("a"), 1_000);
+        let mut host = asks.instance("a");
+        host.held = Some("halted".into());
+        host.on_fences = Some(Box::new(|| panic!("a fence ran while held")));
+        asks.wake(&mut carry, &host, 1_300);
+        assert_eq!(
+            asks.pushed(read::WAIVED_AT),
+            [("lint".into(), 1_300), ("lifecycle-guard".into(), 1_300)]
+        );
+        asks.wake(&mut carry, &asks.instance("a"), 1_600);
+        assert_eq!(asks.pushed(read::ASKED_SINCE)[2..], both(1_600));
+    }
+
+    #[test_id(t1ddyuo)]
+    #[test]
+    fn lint_owes_no_answer_while_main_leads_the_release() {
+        let asks = Asks::new();
+        let host = asks.instance("a");
+        *host.fences.lock().unwrap() = vec![(
+            "main-health:lint".into(),
+            RawStatus::Deliberate {
+                reason: "pending activation".into(),
+            },
+        )];
+        *host.ahead_since.lock().unwrap() = Some(900);
+        asks.wake(&mut TaskCarry::default(), &host, 1_000);
+        assert_eq!(asks.pushed(read::WAIVED_AT), [("lint".into(), 1_000)]);
+    }
+
+    #[test_id(tzwpm64)]
+    #[test]
+    fn a_new_scheduler_life_says_once_that_no_row_has_been_asked_yet() {
+        let asks = Asks::new();
+        let start = |life: &str, secs: u64| {
+            let host = asks.instance(life);
+            run(&b""[..], &mut vec![], &At(secs * 1000), &host).unwrap();
+        };
+        start("a", 1_000);
+        start("a", 1_100);
+        start("b", 1_200);
+        let waived = |secs| [("lint".into(), secs), ("lifecycle-guard".into(), secs)];
+        assert_eq!(
+            asks.pushed(read::WAIVED_AT),
+            [waived(1_000), waived(1_200)].concat()
+        );
     }
 }
