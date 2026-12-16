@@ -838,6 +838,10 @@ pub struct Tokens {
     pub chain: String,
 }
 
+/// What a session on an allow-list is told of its shell before its first command.
+const SHELL_RULE: &str = "Run each command as its own call, with no loop, variable or redirect. \
+    A refusal covers that command only, so retry it as single plain commands before asking.";
+
 /// The substitution, in dwarf.sh's order: the single-line tokens everywhere, then each
 /// multi-line block into its FIRST occurrence, in the order BEAD, PARK, FIXTURE, DEADLINE;
 /// then the thrash banner just after the first `<!-- task -->` (or at the top).
@@ -854,6 +858,7 @@ pub fn render_prompt(runes: &str, t: &Tokens, banner: Option<&str>) -> String {
         )
         .replace("{{OBSERVATION_RULE}}", source_check::OBSERVATION_RULE)
         .replace("{{ISSUE_RULE}}", issue::RULE)
+        .replace("{{SHELL_RULE}}", SHELL_RULE)
         .replace("{{ISSUE_MATCH_RULE}}", issue::MATCH_RULE);
     for (k, v) in [
         // Ahead of the bead, whose body may quote the placeholder.
@@ -914,6 +919,7 @@ pub fn chain_brief(
          verdicts of its chain recorded, so read them before you write. Here is every earlier \
          request, origin first: `work read` prints it with its notes (its drafts), and \
          `work source-verdict show` prints each verdict recorded on it, with its ledger.\n\n\
+         {SHELL_RULE}\n\n\
          {commands}\n"
     )
 }
