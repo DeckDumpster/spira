@@ -33,6 +33,8 @@ pub struct FactsRun {
     pub task: String,
     /// When the run's first turn happened, epoch seconds.
     pub since: i64,
+    /// When its latest turn happened, epoch seconds; none when the status row does not say.
+    pub at: Option<i64>,
     pub turns: u64,
     /// The latest turn's reason: the read or carried pointer.
     pub why: String,
@@ -51,6 +53,7 @@ pub fn facts_runs(status: Option<&serde_json::Value>) -> Option<Vec<FactsRun>> {
                 Some(FactsRun {
                     task: t["name"].as_str()?.to_string(),
                     since: (run["since"].as_u64()? / 1000) as i64,
+                    at: run["at"].as_u64().map(|ms| (ms / 1000) as i64),
                     turns: run["turns"].as_u64().unwrap_or(0),
                     why: run["why"].as_str().unwrap_or_default().to_string(),
                 })
@@ -130,16 +133,19 @@ pub fn classify(r: &Readings, th: &Thresholds) -> Vec<Firing> {
         for FactsRun {
             task,
             since,
+            at,
             turns,
             why,
         } in &r.facts_runs
         {
             if r.now - since > th.facts_secs {
                 let silent = age(r.now - since);
+                let plural = if *turns == 1 { "" } else { "s" };
+                let last = at.map_or("unknown".into(), |at| format!("{} ago", age(r.now - at)));
                 out.push(Firing {
                     key: format!("{FACTS_PREFIX}{task}"),
-                    title: format!("{task}: stopped — its facts have been unavailable on every turn for {silent}"),
-                    evidence: format!("TASK      {task}\nNO FACTS  {silent}\nTURNS     {turns}\nREASON    {why}\nTHRESHOLD {}s\n\nThe task decides nothing while its facts are unavailable. It resumes on the first turn that gets them.", th.facts_secs),
+                    title: format!("{task}: stopped — {turns} turn{plural} without facts, no good turn for {silent}"),
+                    evidence: format!("TASK      {task}\nNO FACTS  {silent}\nTURNS     {turns}\nLAST FAIL {last}\nREASON    {why}\nTHRESHOLD {}s\n\nThe task decides nothing while its facts are unavailable. It resumes on the first turn that gets them.", th.facts_secs),
                 });
             }
         }
@@ -507,6 +513,7 @@ mod tests {
         FactsRun {
             task: task.into(),
             since,
+            at: Some(since),
             turns,
             why: why.into(),
         }
@@ -585,7 +592,10 @@ mod tests {
         ]});
         assert_eq!(
             facts_runs(Some(&doc)),
-            Some(vec![run("batcher.local", 8_000, 7, "seq: gone")])
+            Some(vec![FactsRun {
+                at: Some(9_000),
+                ..run("batcher.local", 8_000, 7, "seq: gone")
+            }])
         );
         assert_eq!(
             facts_runs(Some(&serde_json::json!({"tasks":[]}))),
@@ -593,6 +603,43 @@ mod tests {
         );
         assert_eq!(facts_runs(None), None);
         assert_eq!(facts_runs(Some(&serde_json::json!({"x":1}))), None);
+    }
+
+    fn status_firing(since: i64, at: i64, turns: u64) -> Firing {
+        let doc = serde_json::json!({"tasks":[{"name":"bead-sweep","facts_unavailable":
+            {"since": since * 1000, "at": at * 1000, "turns": turns, "why": "seq: gone"}}]});
+        let mut f = facts_firings(facts_runs(Some(&doc)).unwrap());
+        assert_eq!(f.len(), 1, "{f:?}");
+        let f = f.remove(0);
+        assert!(!f.title.contains("every turn"), "{}", f.title);
+        assert!(!f.evidence.contains("every turn"), "{}", f.evidence);
+        f
+    }
+
+    #[test_id(t9i3du3)]
+    #[test]
+    fn one_failed_turn_then_quiet_past_the_bound_says_one_turn_and_how_long_ago_it_failed() {
+        let f = status_firing(10_000 - 960, 10_000 - 960, 1);
+        assert_eq!(
+            f.title,
+            "bead-sweep: stopped — 1 turn without facts, no good turn for 16m"
+        );
+        for line in ["NO FACTS  16m", "TURNS     1", "LAST FAIL 16m ago"] {
+            assert!(f.evidence.lines().any(|l| l == line), "{line}: {f:?}");
+        }
+    }
+
+    #[test_id(tpfgmxx)]
+    #[test]
+    fn many_failed_turns_say_the_count_and_show_the_recent_one_beside_the_longer_silence() {
+        let f = status_firing(10_000 - 1_260, 10_000 - 30, 42);
+        assert_eq!(
+            f.title,
+            "bead-sweep: stopped — 42 turns without facts, no good turn for 21m"
+        );
+        for line in ["NO FACTS  21m", "TURNS     42", "LAST FAIL 30s ago"] {
+            assert!(f.evidence.lines().any(|l| l == line), "{line}: {f:?}");
+        }
     }
 
     #[test_id(tnk5fnw)]
