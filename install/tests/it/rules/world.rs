@@ -15,14 +15,18 @@ const DRAIN_STALL: &str = "spira-world-drain-stall";
 
 fn world(d: &Drill) {
     const SERIES: &str = "spira_world_draining_since";
-    // `since` is seconds before the evaluation the drain began; None pushes 0, a resume.
-    let pushed = |since: Option<u64>| {
+    // `world drain` pushes the start time once, when the drain starts; `ago` is that long before
+    // the evaluation.
+    let started = |ago: u64| {
         let set = d.set();
-        let value = since.map_or(0, |s| set.at - s);
-        set.sample(10, SERIES, value as f64, &[]);
+        set.sample(ago, SERIES, (set.at - ago) as f64, &[]);
         set
     };
-    pushed(Some(960)).fires(DRAIN_STALL, &[], "sop-world-drain-stall");
-    pushed(Some(840)).quiet(DRAIN_STALL, "a drain of fourteen minutes");
-    pushed(None).quiet(DRAIN_STALL, "a resumed world");
+    for ago in [960, 75 * 60, 26 * 3600] {
+        started(ago).fires(DRAIN_STALL, &[], "sop-world-drain-stall");
+    }
+    started(840).quiet(DRAIN_STALL, "a drain of fourteen minutes");
+    let resumed = started(75 * 60);
+    resumed.sample(10, SERIES, 0.0, &[]);
+    resumed.quiet(DRAIN_STALL, "a resumed world");
 }

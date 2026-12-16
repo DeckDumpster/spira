@@ -1,4 +1,4 @@
-# The value is the start time: any time long past is a long drain.
+# The one push of a drain's start, long ago. The value is the start time: any time long past.
 samples = [
-    { series = 'spira_world_draining_since', value = 1, age = 40 },
+    { series = 'spira_world_draining_since', value = 1, age = 4500 },
 ]

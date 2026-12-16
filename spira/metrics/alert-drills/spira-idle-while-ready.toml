@@ -1,3 +1,4 @@
+# The one push of a sweep hours old: nothing repeats it until the next sweep.
 samples = [
-    { series = 'spira_rune_idle_ready{rune="drill"}', value = 1, age = 60 },
+    { series = 'spira_rune_idle_ready{rune="drill"}', value = 1, age = 10800 },
 ]
