@@ -823,6 +823,56 @@ fn a_replacement_is_applied_while_its_item_waits_and_named_while_a_builder_holds
     assert_eq!(f.line(&request), None);
 }
 
+/// A follow-up held by `request`'s review of "Gone", which was then declined.
+fn declined_follow_up(filer: &Filer, request: &str) -> String {
+    let id = filer.create("Follow up", "repo:demo,plan,spira", "2");
+    filer.ok(&["create-bead", &id, "--repo", "demo", "--ready"]);
+    let why = drafts::source_check::hold_why(request);
+    filer.ok(&["hold", &id, "manual", &why, "t", "--purpose", "sequence"]);
+    for (mark, value) in [(DraftMark::Held, id.as_str()), (DraftMark::Declined, "dup")] {
+        let pair = format!("{}={value}", draft_key(mark, "Gone"));
+        filer.ok(&["content", "update", request, "--set-metadata", &pair]);
+    }
+    id
+}
+
+fn assert_released_as_declined(filer: &Filer, follow_up: &str) {
+    let row = filer.row(follow_up);
+    assert!(!row["holds"].to_string().contains("manual"), "{row}");
+    let issue = filer.issue(follow_up);
+    let notes = issue["notes"].as_str().unwrap_or("");
+    assert_eq!(notes.matches("was declined: it stands as filed").count(), 1, "{notes}");
+}
+
+const GONE: &str = "### Draft: Gone\n\n## Build\nthe dropped thing\nDepends: none";
+
+#[test_id(twirz9u)]
+#[test]
+fn spiras_filing_of_the_last_draft_releases_the_follow_up_whose_review_was_declined() {
+    let filer = Filer::new("skuld-drafts-release-file");
+    let (request, carried) = filer.request(&[GONE, ONE], false);
+    let follow_up = declined_follow_up(&filer, &request);
+    let mut f = filing_world(&filer, carried);
+    f.w.woken();
+    filer.filed_as(&request, "One");
+    assert_released_as_declined(&filer, &follow_up);
+}
+
+#[test_id(tg0p4t1)]
+#[test]
+fn spiras_last_replacement_releases_the_follow_up_whose_review_was_declined() {
+    let filer = Filer::new("skuld-drafts-release-replace");
+    let ready = filer.create("Ready one", "repo:demo,plan,spira", "2");
+    filer.ok(&["create-bead", &ready, "--repo", "demo", "--ready"]);
+    let replace = format!("### Replace {ready}: Ready one\n\n## Build\nthe new ready body");
+    let (request, carried) = filer.request(&[GONE, &replace], false);
+    let follow_up = declined_follow_up(&filer, &request);
+    let mut f = filing_world(&filer, carried);
+    f.w.woken();
+    assert_eq!(filer.filed_as(&request, "Ready one"), ready);
+    assert_released_as_declined(&filer, &follow_up);
+}
+
 #[test_id(tj1oufm)]
 #[test]
 fn a_refused_draft_is_named_holds_back_what_waits_on_it_and_is_not_tried_again() {

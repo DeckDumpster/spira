@@ -2387,10 +2387,16 @@ fn skuld_review_apply(bead_id: &str) -> Option<(i32, String)> {
 }
 
 /// What applying a request's notes does to the world.
-trait Applying {
+trait Applying: ::bead::settle::Releasing {
+    /// The request's metadata as it stands now.
+    fn metadata_now(
+        &self,
+        request: &str,
+    ) -> Result<serde_json::Map<String, serde_json::Value>, String>;
+    /// Whether `id`'s body already is `body`.
+    fn has_body(&self, id: &str, body: &str) -> Result<bool, String>;
     fn item(&self, id: &str) -> Result<Item, String>;
     fn replace(&self, id: &str, body: &str) -> Result<(), String>;
-    fn note(&self, id: &str, text: &str) -> Result<(), String>;
     fn supersede(&self, dep: &str, survivor: &str) -> Result<(), String>;
     /// Sets `key=value` on the request.
     fn record(&self, request: &str, key_value: &str) -> Result<(), String>;
@@ -2399,8 +2405,6 @@ trait Applying {
     fn set_manual_hold(&self, dep: &str, why: String) -> Result<(), String>;
     /// Lifts the source check's hold on `dep`; false where it holds none.
     fn release(&self, dep: &str) -> Result<bool, String>;
-    /// Whether `id`'s notes already hold `text`.
-    fn noted(&self, id: &str, text: &str) -> Result<bool, String>;
     fn express(&self, dep: &str) -> Result<bool, String>;
     /// Whether a source-check pass of `request` already waits on `dep`.
     fn pass_waits(&self, request: &str, dep: &str) -> Result<bool, String>;
@@ -2457,8 +2461,22 @@ impl Review {
         )
     }
 
-    /// `work done`: judges everything, and then holds or applies it.
+    /// `work done`: judges everything, holds or applies it, and releases what a settled request
+    /// still holds.
     fn on_done(&self, rostered: bool, w: &dyn Applying) -> Option<(i32, String)> {
+        if let Some(refusal) = self.hold_or_apply(rostered, w) {
+            return Some(refusal);
+        }
+        self.release_settled(w).err().map(|e| {
+            (CANNOT_TELL, format!("cannot tell: {0} was left WORKING; a follow-up it holds was not released (run work done again, or spira-lc skuld-apply {0}): {e}", self.request))
+        })
+    }
+
+    fn release_settled(&self, w: &dyn Applying) -> Result<Vec<String>, String> {
+        release_settled(&self.request, w, || Ok(self.notes.clone()))
+    }
+
+    fn hold_or_apply(&self, rostered: bool, w: &dyn Applying) -> Option<(i32, String)> {
         let item = |id: &str| w.item(id);
         if let Some(refusal) = judge_replacements(&self.request, &self.notes, &item) {
             return Some(refusal);
@@ -2640,7 +2658,13 @@ impl Review {
             &self.request,
             self.filed.as_ref(),
             verdicts,
-            |id, b| w.replace(id, b),
+            |id, b| {
+                if w.has_body(id, b)? {
+                    Ok(())
+                } else {
+                    w.replace(id, b)
+                }
+            },
             |id, t| w.note(id, t),
             |d, s| w.supersede(d, s),
             |id, kv| w.record(id, kv),
@@ -2663,8 +2687,20 @@ impl Review {
     /// nothing, and a repeat of an application that was cut short finishes it.
     fn on_allowed(&self, w: &dyn Applying) -> Result<Vec<String>, (i32, String)> {
         let held = ::bead::held(&self.notes, &self.metadata);
-        if held.is_empty() || !held.iter().all(|(title, _)| self.allowed(title)) {
+        if !held.iter().all(|(title, _)| self.allowed(title)) {
             return Ok(Vec::new());
+        }
+        let unfinished = |e: String| {
+            (
+                CANNOT_TELL,
+                format!(
+                    "cannot tell: {0} was applied but a follow-up it holds was not released (apply again: spira-lc skuld-apply {0}): {e}",
+                    self.request
+                ),
+            )
+        };
+        if held.is_empty() {
+            return self.release_settled(w).map_err(unfinished);
         }
         let amends = ::bead::amend_notes(&self.notes);
         let amend_of = |title: &str| amends.iter().find(|a| a.title == title);
@@ -2737,7 +2773,41 @@ impl Review {
                 })
                 .map_err(|e| unreleased(id, e))?;
         }
+        released.extend(self.release_settled(w).map_err(unfinished)?);
         Ok(released)
+    }
+}
+
+/// [`::bead::settle::release_settled`] over the request's metadata as it stands.
+fn release_settled(
+    request: &str,
+    w: &dyn Applying,
+    notes: impl FnOnce() -> Result<::bead::Session, String>,
+) -> Result<Vec<String>, String> {
+    ::bead::settle::release_settled(request, w, || Ok((notes()?, w.metadata_now(request)?)))
+}
+
+/// `answer`, once what a filing or replacement it reports done settled is released.
+fn released_after(
+    request: &str,
+    answer: (i32, String),
+    notes: impl FnOnce() -> Result<::bead::Session, String>,
+    w: &dyn Applying,
+) -> (i32, String) {
+    let done = answer.0 == 0
+        && matches!(
+            drafts::Filing::decode(&answer.1),
+            Some(drafts::Filing::Done(_))
+        );
+    if !done {
+        return answer;
+    }
+    match release_settled(request, w, notes) {
+        Ok(_) => answer,
+        Err(e) => cannot_tell(
+            request,
+            &format!("a follow-up it holds was not released (spira-lc skuld-apply {request} finishes it): {e}"),
+        ),
     }
 }
 
@@ -2765,15 +2835,52 @@ impl Reading for LiveHeld {
     }
 }
 
+impl ::bead::settle::Releasing for LiveHeld {
+    fn live(&self) -> Result<String, String> {
+        match crate::plane::read(&[s("list"), s("--live")]) {
+            (0, out) => Ok(out),
+            (code, said) => Err(format!("listing the live rows: rc={code}: {said}")),
+        }
+    }
+    fn successors(&self, request: &str) -> Result<Vec<String>, String> {
+        ::bead::source_check::listed_successors(&skuld_requests()?, request)
+    }
+    fn noted(&self, id: &str, text: &str) -> Result<bool, String> {
+        crate::bd::noted(id, text)
+    }
+    fn note(&self, id: &str, text: &str) -> Result<(), String> {
+        crate::bd::amend_note(id, text)
+    }
+    fn rehold(&self, id: &str, why: String) -> Result<(), String> {
+        self.set_manual_hold(id, why)
+    }
+    fn unhold(&self, id: &str) -> Result<(), String> {
+        let lift = BeadEventKind::Unhold {
+            kind: HoldKind::Manual,
+            break_glass: Default::default(),
+        };
+        match crate::plane::apply(id, SKULD_PERSONA, lift) {
+            (0, _) => Ok(()),
+            (code, said) => Err(format!("rc={code}: {said}")),
+        }
+    }
+}
+
 impl Applying for LiveHeld {
+    fn metadata_now(
+        &self,
+        request: &str,
+    ) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+        crate::bd::metadata(request)
+    }
+    fn has_body(&self, id: &str, body: &str) -> Result<bool, String> {
+        Ok(crate::bd::description(id)?.trim_end() == body.trim_end())
+    }
     fn item(&self, id: &str) -> Result<Item, String> {
         filed_item(id)
     }
     fn replace(&self, id: &str, body: &str) -> Result<(), String> {
         crate::bd::amend_replace(id, body)
-    }
-    fn note(&self, id: &str, text: &str) -> Result<(), String> {
-        crate::bd::amend_note(id, text)
     }
     fn supersede(&self, dep: &str, survivor: &str) -> Result<(), String> {
         supersede_into(dep, survivor)
@@ -2806,9 +2913,6 @@ impl Applying for LiveHeld {
             (code, said) => Err(format!("rc={code}: {said}")),
         }
     }
-    fn noted(&self, id: &str, text: &str) -> Result<bool, String> {
-        crate::bd::noted(id, text)
-    }
     fn release(&self, dep: &str) -> Result<bool, String> {
         let row = crate::plane::bead(dep).map_err(|e| format!("{e:?}"))?;
         let ours = |r: &lifecycle::bead::LifecycleRow| {
@@ -2821,17 +2925,7 @@ impl Applying for LiveHeld {
         if row.is_none_or(|r| r.state.is_terminal() || !ours(&r)) {
             return Ok(false);
         }
-        match crate::plane::apply(
-            dep,
-            SKULD_PERSONA,
-            BeadEventKind::Unhold {
-                kind: HoldKind::Manual,
-                break_glass: Default::default(),
-            },
-        ) {
-            (0, _) => Ok(true),
-            (code, said) => Err(format!("rc={code}: {said}")),
-        }
+        ::bead::settle::Releasing::unhold(self, dep).map(|()| true)
     }
     fn express(&self, dep: &str) -> Result<bool, String> {
         Ok(crate::plane::bead(dep)
@@ -3058,8 +3152,9 @@ fn cmd_skuld_file(rest: &[String]) -> (i32, String) {
             "refused: usage: work skuld-file <request> <title> [--depends-on <id>]...".to_string(),
         );
     };
+    let filed = |answer| released_after(request, answer, || session_of(request), &LiveHeld);
     match filed_mark(request, title) {
-        Ok(Some(id)) => return stands_filed(request, &id),
+        Ok(Some(id)) => return filed(stands_filed(request, &id)),
         Ok(None) => {}
         Err(e) => return cannot_tell(request, &e),
     }
@@ -3097,7 +3192,12 @@ fn cmd_skuld_file(rest: &[String]) -> (i32, String) {
     argv.extend(express.then(|| s("--express")));
     argv.extend(contract_fix.then(|| s("--contract-fix")));
     argv.extend(depends.iter().cloned());
-    filing_outcome(request, title, None, as_the_concierge(&argv))
+    filed(filing_outcome(
+        request,
+        title,
+        None,
+        as_the_concierge(&argv),
+    ))
 }
 
 /// `work - skuld-amend <request> <item> <title>`: applies the request's replacement of `item` as
@@ -3110,8 +3210,9 @@ fn cmd_skuld_amend(rest: &[String]) -> (i32, String) {
             "refused: usage: work skuld-amend <request> <item> <title>".to_string(),
         );
     };
+    let applied = |answer| released_after(request, answer, || session_of(request), &LiveHeld);
     match filed_mark(request, title) {
-        Ok(Some(id)) => return answer(drafts::Filing::Done(id)),
+        Ok(Some(id)) => return applied(answer(drafts::Filing::Done(id))),
         Ok(None) => {}
         Err(e) => return cannot_tell(request, &e),
     }
@@ -3131,7 +3232,7 @@ fn cmd_skuld_amend(rest: &[String]) -> (i32, String) {
     if ran.0 == 2 && matches!(waiting(), Ok(false)) {
         return answer(drafts::Filing::Waiting);
     }
-    filing_outcome(request, title, Some(item), ran)
+    applied(filing_outcome(request, title, Some(item), ran))
 }
 
 /// What `request` still owes a redraft: its unfiled drafts no redraft made from it names, or
@@ -3141,7 +3242,8 @@ enum Owing {
     Unnamed(Vec<String>),
 }
 
-fn redraft_owing(request: &str) -> Result<Owing, String> {
+/// Every Skuld request, as `content list --descriptions --json` prints them.
+fn skuld_requests() -> Result<String, String> {
     let label = spira_config::process::cfg("SPIRA_SKULD_LABEL")?;
     let list = [
         "list",
@@ -3154,8 +3256,11 @@ fn redraft_owing(request: &str) -> Result<Owing, String> {
         "--json",
     ]
     .map(str::to_string);
-    let printed = crate::bd::store(|sql, db| crate::content_sql::answer(sql, db, &list))?;
-    let made = ::bead::source_check::listed_redrafts(&printed, request)?;
+    crate::bd::store(|sql, db| crate::content_sql::answer(sql, db, &list))
+}
+
+fn redraft_owing(request: &str) -> Result<Owing, String> {
+    let made = ::bead::source_check::listed_redrafts(&skuld_requests()?, request)?;
     let metadata = crate::bd::metadata(request)?;
     let session = ::bead::Session::read(&crate::bd::notes(request)?, &metadata)
         .map_err(|e| e.why(request))?;
@@ -7390,6 +7495,46 @@ mod tests {
         filer_waits_on: Vec<String>,
         /// The edges as (id, target, kind).
         edges: std::cell::RefCell<Vec<(String, String, String)>>,
+        /// The unhold a settled request makes fails once.
+        unhold_fails: std::cell::Cell<bool>,
+        replaced: std::cell::Cell<usize>,
+    }
+
+    impl ::bead::settle::Releasing for Held {
+        fn live(&self) -> Result<String, String> {
+            let reasons = self.reasons.borrow();
+            let rows: Vec<serde_json::Value> = self
+                .held
+                .borrow()
+                .iter()
+                .filter_map(|id| Some((id, reasons.get(id)?)))
+                .map(|(id, why)| serde_json::json!({"bead_id": id, "manual_hold": {"detail": why}}))
+                .collect();
+            Ok(serde_json::Value::from(rows).to_string())
+        }
+        fn successors(&self, _: &str) -> Result<Vec<String>, String> {
+            Ok(Vec::new())
+        }
+        fn noted(&self, id: &str, text: &str) -> Result<bool, String> {
+            Ok(self.noted.borrow().contains(&(id.into(), text.into())))
+        }
+        fn note(&self, id: &str, text: &str) -> Result<(), String> {
+            let line = (id.to_string(), text.to_string());
+            if !self.noted.borrow().contains(&line) {
+                self.noted.borrow_mut().push(line);
+            }
+            Ok(())
+        }
+        fn rehold(&self, id: &str, why: String) -> Result<(), String> {
+            super::Applying::set_manual_hold(self, id, why)
+        }
+        fn unhold(&self, id: &str) -> Result<(), String> {
+            if self.unhold_fails.replace(false) {
+                return Err("the store is away".into());
+            }
+            self.held.borrow_mut().remove(id);
+            Ok(())
+        }
     }
 
     impl super::Applying for Held {
@@ -7434,15 +7579,18 @@ mod tests {
             Ok(())
         }
         fn replace(&self, id: &str, body: &str) -> Result<(), String> {
+            self.replaced.set(self.replaced.get() + 1);
             self.bodies.borrow_mut().insert(id.into(), body.into());
             Ok(())
         }
-        fn note(&self, id: &str, text: &str) -> Result<(), String> {
-            let line = (id.to_string(), text.to_string());
-            if !self.noted.borrow().contains(&line) {
-                self.noted.borrow_mut().push(line);
-            }
-            Ok(())
+        fn metadata_now(
+            &self,
+            _: &str,
+        ) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+            Ok(self.metadata.borrow().clone())
+        }
+        fn has_body(&self, id: &str, body: &str) -> Result<bool, String> {
+            Ok(self.bodies.borrow().get(id).is_some_and(|b| b == body))
         }
         fn supersede(&self, dep: &str, _: &str) -> Result<(), String> {
             // A superseded item is terminal, so it has no hold left to lift.
@@ -7475,10 +7623,12 @@ mod tests {
             if self.release_fails.replace(false) {
                 return Err("the store is away".into());
             }
-            Ok(self.held.borrow_mut().remove(dep))
-        }
-        fn noted(&self, id: &str, text: &str) -> Result<bool, String> {
-            Ok(self.noted.borrow().contains(&(id.into(), text.into())))
+            let ours = self
+                .reasons
+                .borrow()
+                .get(dep)
+                .is_none_or(|why| why.starts_with(::bead::source_check::HOLD_WHY));
+            Ok(ours && self.held.borrow_mut().remove(dep))
         }
         fn express(&self, _: &str) -> Result<bool, String> {
             Ok(self.express)
@@ -7751,6 +7901,226 @@ mod tests {
             (::bead::DraftMark::Declined, "no"),
         ]);
         assert_eq!(recorded_on_origin(&store), Vec::<String>::new());
+    }
+
+    const TWO_REVIEWS: &str = "### Draft: Fix it\n\nthe new body\n\n### Draft: Fix more\n\nmore\n";
+    const TWO_FOLLOWUPS: [(&str, &str); 2] = [("sp-f1", "Fix it"), ("sp-f2", "Fix more")];
+
+    fn mark(world: &Held, kind: ::bead::DraftMark, title: &str, value: &str) {
+        world
+            .metadata
+            .borrow_mut()
+            .insert(::bead::draft_key(kind, title), value.into());
+    }
+
+    fn hold(world: &Held, id: &str, why: String) {
+        world.held.borrow_mut().insert(id.into());
+        world.reasons.borrow_mut().insert(id.into(), why);
+    }
+
+    /// A hand's hold and a later review's, neither of which a settling request lifts.
+    fn hold_bystanders(world: &Held) {
+        hold(world, "sp-parked", "parked by hand".into());
+        hold(world, "sp-later", ::bead::source_check::hold_why("sp-r9"));
+    }
+
+    fn held_now(world: &Held) -> Vec<String> {
+        world.held.borrow().iter().cloned().collect()
+    }
+
+    fn declined_note(world: &Held, id: &str) -> Vec<String> {
+        world
+            .noted
+            .borrow()
+            .iter()
+            .filter(|(on, text)| on == id && text.contains("declined"))
+            .map(|(_, text)| text.clone())
+            .collect()
+    }
+
+    /// Two reviews held by `sp-r1`, "Fix more" declined and the rest matched.
+    fn one_declined_and_the_other_matched(world: &Held) {
+        reviewing("sp-r1", TWO_REVIEWS, world, &TWO_FOLLOWUPS).on_done(true, world);
+        mark(world, ::bead::DraftMark::Declined, "Fix more", "dup");
+        let held = held_now(world);
+        assert!(
+            held.contains(&"sp-f1".into()) && held.contains(&"sp-f2".into()),
+            "one title is outstanding: {held:?}"
+        );
+        matching(world, TWO_REVIEWS, ::bead::source_check::Call::Match);
+    }
+
+    #[test_id(tl2tbjn)]
+    #[test]
+    fn applying_the_last_review_releases_the_follow_up_whose_review_was_declined() {
+        let world = Held::default();
+        hold_bystanders(&world);
+        one_declined_and_the_other_matched(&world);
+        let applied = reviewing("sp-r1", TWO_REVIEWS, &world, &TWO_FOLLOWUPS).on_allowed(&world);
+        assert_eq!(applied, Ok(vec!["sp-f1".to_string(), "sp-f2".to_string()]));
+        assert_eq!(held_now(&world), ["sp-later", "sp-parked"]);
+        assert!(!world.bodies.borrow().contains_key("sp-f2"));
+        assert_eq!(
+            declined_note(&world, "sp-f2"),
+            ["This item's review in the Skuld request sp-r1 was declined: it stands as filed."]
+        );
+        assert!(declined_note(&world, "sp-f1").is_empty());
+    }
+
+    #[test_id(t2vpine)]
+    #[test]
+    fn a_release_cut_short_after_applying_is_named_and_finished_by_applying_again() {
+        let world = Held::default();
+        one_declined_and_the_other_matched(&world);
+        world.unhold_fails.set(true);
+        let review = || reviewing("sp-r1", TWO_REVIEWS, &world, &TWO_FOLLOWUPS);
+        let (code, said) = review().on_allowed(&world).unwrap_err();
+        assert_eq!(code, super::CANNOT_TELL, "{said}");
+        assert!(
+            said.contains("sp-f2: the store is away")
+                && said.contains("spira-lc skuld-apply sp-r1"),
+            "{said}"
+        );
+        assert_eq!(review().on_allowed(&world), Ok(vec!["sp-f2".to_string()]));
+        assert!(held_now(&world).is_empty());
+        assert_eq!(declined_note(&world, "sp-f2").len(), 1);
+        assert_eq!(world.replaced.get(), 1);
+    }
+
+    #[test_id(t7w2h1m)]
+    #[test]
+    fn applying_a_redraft_releases_the_follow_up_only_its_origin_reviewed() {
+        let world = Held::default();
+        for id in ["sp-f1", "sp-f2"] {
+            hold(&world, id, ::bead::source_check::hold_why("sp-r2"));
+        }
+        let review = || reviewing("sp-r2", DRAFT, &world, &FOLLOWUP);
+        assert_eq!(review().on_done(true, &world), None);
+        matching(&world, DRAFT, ::bead::source_check::Call::Match);
+        let applied = review().on_allowed(&world);
+        assert_eq!(applied, Ok(vec!["sp-f1".to_string(), "sp-f2".to_string()]));
+        assert!(held_now(&world).is_empty());
+        assert_eq!(declined_note(&world, "sp-f2").len(), 1);
+    }
+
+    /// A redraft whose notes draft `sp-f1` only, both follow-ups' holds naming it.
+    fn moved_to_a_redraft(express: bool) -> Held {
+        let world = Held {
+            express,
+            ..Held::default()
+        };
+        for id in ["sp-f1", "sp-f2"] {
+            hold(&world, id, ::bead::source_check::hold_why("sp-r2"));
+        }
+        hold_bystanders(&world);
+        world
+    }
+
+    #[test_id(tendoxn)]
+    #[test]
+    fn work_done_that_applies_at_once_releases_every_follow_up_the_request_holds() {
+        for (rostered, express) in [(true, true), (false, false)] {
+            let world = moved_to_a_redraft(express);
+            let done = reviewing("sp-r2", DRAFT, &world, &FOLLOWUP).on_done(rostered, &world);
+            assert_eq!(done, None, "rostered {rostered}");
+            assert_eq!(held_now(&world), ["sp-later", "sp-parked"]);
+            assert_eq!(
+                world.bodies.borrow()["sp-f1"],
+                "Drafted by Skuld: sp-r2\n\nthe new body\n"
+            );
+            assert!(declined_note(&world, "sp-f1").is_empty());
+            assert!(!world.bodies.borrow().contains_key("sp-f2"));
+            assert_eq!(declined_note(&world, "sp-f2").len(), 1);
+        }
+    }
+
+    #[test_id(tollfve)]
+    #[test]
+    fn a_release_cut_short_at_done_leaves_the_request_working_until_done_again() {
+        let world = moved_to_a_redraft(true);
+        world.unhold_fails.set(true);
+        let review = || reviewing("sp-r2", DRAFT, &world, &FOLLOWUP);
+        let (code, said) = review().on_done(true, &world).expect("not done");
+        assert_eq!(code, super::CANNOT_TELL, "{said}");
+        assert!(
+            said.contains("left WORKING") && said.contains("sp-f1: the store is away"),
+            "{said}"
+        );
+        assert_eq!(review().on_done(true, &world), None);
+        assert_eq!(held_now(&world), ["sp-later", "sp-parked"]);
+        assert_eq!(world.replaced.get(), 1, "the body is applied once");
+        assert_eq!(declined_note(&world, "sp-f2").len(), 1);
+    }
+
+    /// `sp-r1` holds a review of `sp-f1`, declined, and `title` is what Spira filed or applied.
+    fn declined_beside(world: &Held, title: &str, filed_as: &str) {
+        hold(world, "sp-f1", ::bead::source_check::hold_why("sp-r1"));
+        hold_bystanders(world);
+        mark(world, ::bead::DraftMark::Held, "Fix it", "sp-f1");
+        mark(world, ::bead::DraftMark::Declined, "Fix it", "dup");
+        mark(world, ::bead::DraftMark::Filed, title, filed_as);
+    }
+
+    fn filed_answer(world: &Held, notes: &str, id: &str) -> (i32, String) {
+        let answer = super::answer(drafts::Filing::Done(id.to_string()));
+        super::released_after("sp-r1", answer, || Ok(of(notes)), world)
+    }
+
+    const NEW_ITEM: &str = "### Draft: Fix it\n\nbody\n\n### Draft: New\n\nnew\n";
+    const REPLACEMENT: &str = "### Draft: Fix it\n\nbody\n\n### Replace sp-item: New\n\nnew\n";
+
+    #[test_id(t4a09u9)]
+    #[test]
+    fn spiras_filing_or_replacement_of_the_last_title_releases_a_declined_review() {
+        for (notes, id) in [(NEW_ITEM, "sp-new"), (REPLACEMENT, "sp-item")] {
+            let world = Held::default();
+            declined_beside(&world, "New", id);
+            let (code, said) = filed_answer(&world, notes, id);
+            assert_eq!(code, 0, "{said}");
+            assert_eq!(
+                drafts::Filing::decode(&said),
+                Some(drafts::Filing::Done(id.into()))
+            );
+            assert_eq!(held_now(&world), ["sp-later", "sp-parked"]);
+            assert_eq!(declined_note(&world, "sp-f1").len(), 1);
+        }
+    }
+
+    #[test_id(tu9b7ah)]
+    #[test]
+    fn a_release_cut_short_after_spiras_filing_is_named_and_finished_by_the_retry() {
+        let world = Held::default();
+        declined_beside(&world, "New", "sp-new");
+        world.unhold_fails.set(true);
+        let (code, said) = filed_answer(&world, NEW_ITEM, "sp-new");
+        assert_eq!(code, super::CANNOT_TELL, "{said}");
+        assert!(
+            said.contains("sp-f1") && said.contains("skuld-apply sp-r1"),
+            "{said}"
+        );
+        assert_eq!(filed_answer(&world, NEW_ITEM, "sp-new").0, 0);
+        assert_eq!(held_now(&world), ["sp-later", "sp-parked"]);
+        assert_eq!(declined_note(&world, "sp-f1").len(), 1);
+    }
+
+    #[test_id(tkeeakc)]
+    #[test]
+    fn a_filing_that_leaves_a_title_outstanding_releases_nothing() {
+        let world = Held::default();
+        declined_beside(&world, "New", "sp-new");
+        let notes = format!("{NEW_ITEM}\n### Draft: Later\n\nlater\n");
+        assert_eq!(filed_answer(&world, &notes, "sp-new").0, 0);
+        assert_eq!(held_now(&world), ["sp-f1", "sp-later", "sp-parked"]);
+    }
+
+    #[test_id(tm0y6ym)]
+    #[test]
+    fn applying_a_settled_request_finishes_the_release_a_filing_by_hand_left() {
+        let world = Held::default();
+        declined_beside(&world, "New", "sp-new");
+        let applied = reviewing("sp-r1", NEW_ITEM, &world, &FOLLOWUP).on_allowed(&world);
+        assert_eq!(applied, Ok(vec!["sp-f1".to_string()]));
+        assert_eq!(held_now(&world), ["sp-later", "sp-parked"]);
     }
 
     #[test_id(tnwvq6c)]
@@ -8631,7 +9001,37 @@ mod tests {
         }
     }
 
+    impl ::bead::settle::Releasing for Writes {
+        fn live(&self) -> Result<String, String> {
+            Ok("[]".into())
+        }
+        fn successors(&self, _: &str) -> Result<Vec<String>, String> {
+            Ok(Vec::new())
+        }
+        fn noted(&self, _: &str, _: &str) -> Result<bool, String> {
+            Ok(false)
+        }
+        fn note(&self, id: &str, _: &str) -> Result<(), String> {
+            self.made("note", id)
+        }
+        fn rehold(&self, id: &str, _: String) -> Result<(), String> {
+            self.made("hold", id)
+        }
+        fn unhold(&self, id: &str) -> Result<(), String> {
+            self.made("release", id)
+        }
+    }
+
     impl super::Applying for Writes {
+        fn metadata_now(
+            &self,
+            _: &str,
+        ) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+            Ok(Default::default())
+        }
+        fn has_body(&self, _: &str, _: &str) -> Result<bool, String> {
+            Ok(false)
+        }
         fn edges(&self, _: &str) -> Result<Vec<(String, String)>, String> {
             Ok(Vec::new())
         }
@@ -8658,9 +9058,6 @@ mod tests {
         fn replace(&self, id: &str, _: &str) -> Result<(), String> {
             self.made("replace", id)
         }
-        fn note(&self, id: &str, _: &str) -> Result<(), String> {
-            self.made("note", id)
-        }
         fn supersede(&self, dep: &str, _: &str) -> Result<(), String> {
             self.made("supersede", dep)
         }
@@ -8675,9 +9072,6 @@ mod tests {
         }
         fn release(&self, dep: &str) -> Result<bool, String> {
             self.made("release", dep).map(|()| true)
-        }
-        fn noted(&self, _: &str, _: &str) -> Result<bool, String> {
-            Ok(false)
         }
         fn express(&self, _: &str) -> Result<bool, String> {
             Ok(false)
