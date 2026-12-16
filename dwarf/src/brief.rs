@@ -477,6 +477,8 @@ pub struct TaskFacts<'a> {
     pub branch: &'a str,
     pub landing_ref: &'a str,
     pub deadline: &'a str,
+    /// The cover sheet, as written; empty when the item has none.
+    pub sheet: &'a str,
     pub description: &'a str,
     /// [`match_brief`]'s answer.
     pub images: &'a str,
@@ -498,7 +500,14 @@ pub fn static_task(f: &TaskFacts) -> String {
             "" => String::new(),
             at => format!("Deadline {at}\n"),
         },
-        f.description.trim_end_matches('\n')
+        match f.sheet {
+            "" => f.description.trim_end_matches('\n').to_string(),
+            sheet => format!(
+                "{}\n{}",
+                bead::sheet::section(sheet),
+                f.description.trim_end_matches('\n')
+            ),
+        }
     );
     if !f.images.is_empty() {
         s.push_str(&format!("\n{}\n", f.images.trim_end_matches('\n')));
@@ -1110,6 +1119,7 @@ mod tests {
             branch: "spira/sp-a",
             landing_ref: "local/main",
             deadline: "",
+            sheet: "",
             description: "## Outcome\n\nIt works.\n",
             images: "",
             notes,
@@ -2173,8 +2183,7 @@ mod tests {
         );
         assert!(dl.ends_with("    echo $(( 1000600 + $(cat \"$WORK_COMPILE_MARKS/compiled_secs\" 2>/dev/null || echo 0) - $(date +%s) ))"));
         assert!(deadline_brief(Some(5), 0, None).contains("killed at epoch 5 —"));
-        assert!(deadline_brief(None, 0, None)
-            .starts_with("**This session has no wall-clock deadline.**"));
+        assert_eq!(deadline_brief(None, 0, None), "");
     }
 
     // covers: UC-dwarf-execution-07

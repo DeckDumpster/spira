@@ -253,6 +253,18 @@ pub(crate) fn github_ref(bead_id: &str) -> Result<Option<String>, String> {
     Ok(external_ref_of(bead_id)?.filter(|r| r.starts_with("github:")))
 }
 
+/// Every item that carries the GitHub issue `reference`.
+pub(crate) fn of_issue(reference: &str) -> Result<Vec<String>, String> {
+    let argv = ["list", "--all", "--limit", "0", "--external-ref", reference, "--json"].map(String::from);
+    let printed = store(|sql, db| content_sql::answer(sql, db, &argv))?;
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_str(&printed).map_err(|e| format!("the items of {reference}: {e}"))?;
+    Ok(rows
+        .iter()
+        .filter_map(|r| r["id"].as_str().map(str::to_string))
+        .collect())
+}
+
 /// The bound bead's own `repo:<name>` label, so `file-followup`/`split` never ask the
 /// dwarf for a repo it could get wrong.
 pub fn repo_label(bead_id: &str) -> Result<Option<String>, String> {
@@ -565,7 +577,7 @@ pub fn add_blocker(id: &str, depends_on: &str) -> Result<(), String> {
 }
 
 /// One `content` write answered in this process, through the guards the served door applies.
-fn content_write(argv: &[&str], body: &str) -> Result<(), String> {
+pub(crate) fn content_write(argv: &[&str], body: &str) -> Result<(), String> {
     let argv: Vec<String> = std::iter::once("content")
         .chain(argv.iter().copied())
         .map(str::to_string)

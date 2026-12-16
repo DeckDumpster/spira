@@ -111,6 +111,7 @@ fn run(
         "submit" => cmd_submit(bead_id, rest),
         "done" => cmd_done(bead_id, rest),
         "blocked" => cmd_blocked(bead_id, rest),
+        "sheet" => cmd_sheet(bead_id, rest),
         "file-followup" => cmd_file(bead_id, rest, "file-followup"),
         "split" => cmd_file(bead_id, rest, "split"),
         "verdict" => cmd_verdict(bead_id, rest),
@@ -168,6 +169,13 @@ fn require_actor(args: &[String]) -> Result<String, (i32, String)> {
 fn cmd_show(bead_id: &str) -> (i32, String) {
     let text = match crate::bd::show(bead_id) {
         Ok(text) => text,
+        Err(e) => return (CANNOT_TELL, format!("cannot tell: {e}")),
+    };
+    let text = match crate::bd::metadata(bead_id) {
+        Ok(held) => match held.get(::bead::sheet::KEY).and_then(|v| v.as_str()) {
+            Some(sheet) => format!("{}\n{text}", ::bead::sheet::section(sheet)),
+            None => text,
+        },
         Err(e) => return (CANNOT_TELL, format!("cannot tell: {e}")),
     };
     match crate::plane::read(&[s("show"), bead_id.to_string()]) {
@@ -4291,6 +4299,153 @@ fn cmd_blocked(bead_id: &str, args: &[String]) -> (i32, String) {
     }
 }
 
+/// `work sheet -`: Skuld's one answer. Ready hands this same item to the builders, with the
+/// sheet kept on it; a question holds it for whoever filed it; no ends it.
+fn cmd_sheet(bead_id: &str, args: &[String]) -> (i32, String) {
+    let cannot = |e: String| (CANNOT_TELL, format!("cannot tell: work sheet: {e}"));
+    let refused = |e: String| (REFUSED, format!("refused: work sheet: {e}"));
+    let actor = match require_actor(args) {
+        Ok(a) => a,
+        Err(e) => return e,
+    };
+    let Some(text) = split_reserved(args).stdin else {
+        return cannot("usage: work sheet - (the sheet on stdin)".into());
+    };
+    let sheet = match ::bead::sheet::parse(&text) {
+        Ok(s) => s,
+        Err(e) => return refused(format!("{e}\n\n{}", ::bead::sheet::FORM)),
+    };
+    let issue = match crate::bd::github_ref(bead_id) {
+        Ok(i) => i,
+        Err(e) => return cannot(e),
+    };
+    let set = format!("{}={}", ::bead::sheet::KEY, sheet.text);
+    match sheet.verdict {
+        ::bead::sheet::Verdict::Ready => {
+            let waits = match waits_on(bead_id, issue.as_deref(), &sheet.waits_for) {
+                Ok(w) => w,
+                Err(e) => return refused(e),
+            };
+            for on in &waits {
+                if let Err(e) = crate::bd::add_blocker(bead_id, on) {
+                    return cannot(e);
+                }
+            }
+            let (from, to) = match (
+                spira_config::process::cfg("SPIRA_SKULD_LABEL"),
+                spira_config::process::cfg("SPIRA_PLAN_LABEL"),
+            ) {
+                (Ok(f), Ok(t)) => (f, t),
+                (Err(e), _) | (_, Err(e)) => return cannot(e),
+            };
+            let priority = sheet.priority.to_string();
+            let handed = crate::bd::content_write(
+                &[
+                    "update",
+                    bead_id,
+                    "--set-metadata",
+                    &set,
+                    "--priority",
+                    &priority,
+                    "--remove-label",
+                    &from,
+                    "--add-label",
+                    &to,
+                ],
+                "",
+            );
+            if let Err(e) = handed {
+                return cannot(e);
+            }
+            match crate::plane::apply(bead_id, &actor, BeadEventKind::Release) {
+                (0, _) => (0, format!("{bead_id} is with the builders")),
+                failed => failed,
+            }
+        }
+        ::bead::sheet::Verdict::Question => {
+            let home = spira_config::process::cfg("SPIRA_REPO_HOME_NAME").unwrap_or_default();
+            let repo = match crate::bd::repo_label(bead_id) {
+                Ok(r) => r.unwrap_or_default(),
+                Err(e) => return cannot(e),
+            };
+            if let Err(e) = crate::bd::content_write(&["update", bead_id, "--set-metadata", &set], "") {
+                return cannot(e);
+            }
+            let subject = match crate::bd::title(bead_id) {
+                Ok(t) => t.unwrap_or_else(|| bead_id.to_string()),
+                Err(e) => return cannot(e),
+            };
+            let from = format!("{actor} <{actor}@spira>");
+            let default = "the answer picked in the question";
+            // Whoever filed it answers: the operator for an issue, and for anything in Spira itself.
+            let sent = if issue.is_some() || repo == home {
+                crate::bd::ask_operator_classed(
+                    &from,
+                    &subject,
+                    default,
+                    Some("design"),
+                    bead_id,
+                    &blocked_ask_body(
+                        &sheet.said,
+                        default,
+                        "two builders would build different things from the request as written",
+                        "the request and everything it links to",
+                    ),
+                )
+            } else {
+                crate::bd::ask_concierge(&from, &subject, default, bead_id, &question_body(&sheet.said, default))
+            };
+            if let Err(e) = sent {
+                return refused(format!("the question could not be delivered, so no hold was applied: {e}"));
+            }
+            let hold = BeadEventKind::Hold {
+                kind: HoldKind::Ask,
+                cause: HoldCause::OperatorQuestion,
+                detail: Some(sheet.said.clone()),
+            };
+            match apply_ask_hold(bead_id, &actor, hold) {
+                (0, _) => (0, format!("asked; {bead_id} waits for the answer")),
+                (code, e) => (code, format!("the question WAS delivered (do not ask again), but the hold on {bead_id} was not applied: {e}")),
+            }
+        }
+        ::bead::sheet::Verdict::No => {
+            if issue.is_some() {
+                return refused("this request is the operator's own issue; ask a question instead".into());
+            }
+            if let Err(e) = crate::bd::content_write(&["update", bead_id, "--set-metadata", &set], "") {
+                return cannot(e);
+            }
+            match crate::plane::apply(bead_id, &actor, BeadEventKind::Retire { why: sheet.said.clone() }) {
+                (0, _) => (0, format!("{bead_id} is closed: {}", sheet.said)),
+                failed => failed,
+            }
+        }
+    }
+}
+
+/// The items `named` stands for: an id as it is, and `#n` as every item of that issue in the
+/// repository of `issue`.
+fn waits_on(bead_id: &str, issue: Option<&str>, named: &[String]) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for n in named {
+        let found = match n.strip_prefix('#') {
+            None => vec![n.clone()],
+            Some(number) => {
+                let slug = issue
+                    .and_then(|i| i.rsplit_once('#'))
+                    .map(|(slug, _)| slug)
+                    .ok_or_else(|| format!("{n}: this request is not an issue, so name the item by its id"))?;
+                crate::bd::of_issue(&format!("{slug}#{number}"))?
+            }
+        };
+        if found.is_empty() {
+            return Err(format!("{n}: no item carries that issue yet, so nothing can wait for it"));
+        }
+        out.extend(found.into_iter().filter(|id| id != bead_id));
+    }
+    Ok(out)
+}
+
 /// The sections mail's "question" kind requires filled.
 fn question_body(question: &str, default: &str) -> String {
     format!("## Question\n{question}\n\n## Default\n{default}\n")
@@ -5241,6 +5396,7 @@ pub fn brokers_tool(verb: &str) -> bool {
             "file-followup"
                 | "split"
                 | "submit"
+                | "sheet"
                 | "ack"
                 | "verdict"
                 | "source-verdict"
@@ -5501,6 +5657,7 @@ pub const ALLOW: &[(&str, &[&str])] = &[
     ("submit", ANY),
     ("done", ANY),
     ("blocked", ANY),
+    ("sheet", &["skuld"]),
     ("file-followup", ANY),
     ("split", ANY),
     ("superseded-by", ANY),
