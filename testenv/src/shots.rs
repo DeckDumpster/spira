@@ -1,4 +1,4 @@
-//! `testenv shots <repo> <path>... [--widths 390,1280]` captures viewport PNGs of a tree's pages;
+//! `testenv shots <repo> <path>... [--widths 390,1440x813] [--themes light,dark]` captures viewport PNGs of a tree's pages;
 //! `testenv shots --batch <repo> <base> <head>` captures the pages a batch changed, before and after.
 //!
 //! The images are evidence for a reviewer, never a gate: nothing here opens or compares one.
@@ -13,11 +13,17 @@ use crate::foreign::{self, read_declaration, Decl, Declaration, Shots};
 use crate::runtime::{ContainerRuntime, RunRequest};
 use crate::util::git_bounded;
 
-pub const USAGE: &str = "usage: testenv shots <repo> <path>... [--widths 390,1280]\n       testenv shots --batch <repo> <base> <head>";
+pub const USAGE: &str =
+    "usage: testenv shots <repo> <path>... [--widths 390,1440x813] [--themes light,dark]
+       testenv shots --batch <repo> <base> <head>
+  --widths  viewports, each W (900 high, <slug>-W.png) or WxH (<slug>-WxH.png)
+  --themes  capture every page and viewport once per theme (<name>-<theme>.png); needs theme_key
+            under [shots], the localStorage key the repository's pages keep their theme in";
 pub const BEFORE: &str = "batch-before";
 pub const AFTER: &str = "batch-after";
 const RC_RED: i32 = 1;
 const RC_FAULT: i32 = 2;
+const DEFAULT_HEIGHT: u32 = 900;
 const FRONTEND: &str = "frontend/";
 const SHOTS_MOUNT: &str = system_paths::guest::SHOTS;
 const SCRIPTS_MOUNT: &str = system_paths::guest::SPIRA_SHOTS;
@@ -95,14 +101,27 @@ impl Fit {
     }
 }
 
-/// Clears the tip's directory, runs `capture` into it, and requires one non-empty file per page
-/// and width. A failure leaves no directory behind, so a partial capture can never satisfy the guard.
+/// [`capture_themed`] with no theme.
 pub fn capture<W: std::fmt::Display>(
     run: &Path,
     bead: &str,
     tip: &str,
     pages: &[String],
     widths: &[W],
+    capture: &dyn Fn(&Path) -> (i32, String),
+) -> (i32, String) {
+    capture_themed(run, bead, tip, pages, widths, &[], capture)
+}
+
+/// Clears the tip's directory, runs `capture` into it, and requires one non-empty file per page,
+/// viewport and theme. A failure leaves no directory behind, so a partial capture can never satisfy the guard.
+pub fn capture_themed<W: std::fmt::Display>(
+    run: &Path,
+    bead: &str,
+    tip: &str,
+    pages: &[String],
+    viewports: &[W],
+    themes: &[String],
     capture: &dyn Fn(&Path) -> (i32, String),
 ) -> (i32, String) {
     let dir = shot_dir(run, bead, tip);
@@ -114,15 +133,26 @@ pub fn capture<W: std::fmt::Display>(
         );
     }
     let (rc, out) = capture(&dir);
+    let themes: Vec<Option<&str>> = match themes {
+        [] => vec![None],
+        named => named.iter().map(|t| Some(t.as_str())).collect(),
+    };
     let mut failed: Vec<String> = Vec::new();
     for p in pages {
-        for w in widths {
-            let f = dir.join(format!("{}-{w}.png", slug(p)));
-            if !std::fs::metadata(&f)
-                .map(|m| m.is_file() && m.len() > 0)
-                .unwrap_or(false)
-            {
-                failed.push(format!("{p} at {w}px"));
+        for v in viewports {
+            let v = v.to_string();
+            let px = if v.contains('x') { "" } else { "px" };
+            for theme in &themes {
+                let (file, within) = match theme {
+                    Some(t) => (format!("{}-{v}-{t}.png", slug(p)), format!(" in {t}")),
+                    None => (format!("{}-{v}.png", slug(p)), String::new()),
+                };
+                if !std::fs::metadata(dir.join(file))
+                    .map(|m| m.is_file() && m.len() > 0)
+                    .unwrap_or(false)
+                {
+                    failed.push(format!("{p} at {v}{px}{within}"));
+                }
             }
         }
     }
@@ -139,7 +169,7 @@ pub fn capture<W: std::fmt::Display>(
         0,
         format!(
             "shots: {} images in {}",
-            pages.len() * widths.len(),
+            pages.len() * viewports.len() * themes.len(),
             dir.display()
         ),
     )
@@ -166,12 +196,164 @@ pub(crate) fn changed_paths(repo: &Path, tip: &str, bases: &[&str]) -> Option<St
     git(repo, &["diff", "--name-only", &format!("{base}...{tip}")])
 }
 
+/// [`parse_viewports`] for a caller that takes widths alone: an entry naming a height is refused.
 pub fn parse_widths(v: &str) -> Option<Vec<u32>> {
-    let w: Option<Vec<u32>> = v
-        .split(',')
-        .map(|x| x.parse::<u32>().ok().filter(|n| *n > 0))
-        .collect();
-    w.filter(|w| !w.is_empty())
+    parse_viewports(v)?
+        .into_iter()
+        .map(|v| v.named_height.is_none().then_some(v.width))
+        .collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Viewport {
+    pub width: u32,
+    named_height: Option<u32>,
+}
+
+impl Viewport {
+    pub fn height(&self) -> u32 {
+        self.named_height.unwrap_or(DEFAULT_HEIGHT)
+    }
+}
+
+/// The capture script's viewport entry and the image's filename part: `W` or `WxH`, as named.
+impl std::fmt::Display for Viewport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.named_height {
+            Some(h) => write!(f, "{}x{h}", self.width),
+            None => write!(f, "{}", self.width),
+        }
+    }
+}
+
+pub fn parse_viewports(v: &str) -> Option<Vec<Viewport>> {
+    let positive = |x: &str| x.parse::<u32>().ok().filter(|n| *n > 0);
+    v.split(',')
+        .map(|x| {
+            let (width, named_height) = match x.split_once('x') {
+                Some((w, h)) => (w, Some(positive(h)?)),
+                None => (x, None),
+            };
+            Some(Viewport {
+                width: positive(width)?,
+                named_height,
+            })
+        })
+        .collect()
+}
+
+fn parse_themes(v: &str) -> Result<Vec<String>, String> {
+    if v.is_empty() || v.starts_with("--") {
+        return Err("shots: --themes needs at least one theme name".into());
+    }
+    let mut themes: Vec<String> = Vec::new();
+    for name in v.split(',') {
+        let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+        if name.is_empty() || !name.chars().all(plain) {
+            return Err(format!(
+                "shots: theme name {name:?} must be lowercase ASCII letters, digits and -"
+            ));
+        }
+        if !themes.iter().any(|t| t == name) {
+            themes.push(name.to_string());
+        }
+    }
+    Ok(themes)
+}
+
+/// A `testenv shots <repo> <path>...` call.
+#[derive(Debug)]
+pub struct Call {
+    repo: String,
+    pages: Vec<String>,
+    viewports: Option<Vec<Viewport>>,
+    themes: Vec<String>,
+}
+
+pub fn parse_call(args: &[String]) -> Result<Call, String> {
+    let mut viewports = None;
+    let mut themes = Vec::new();
+    let mut pos: Vec<String> = Vec::new();
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let mut value = || args.next().map_or("", String::as_str);
+        match arg.as_str() {
+            "--widths" => viewports = Some(parse_viewports(value()).ok_or(
+                "shots: --widths needs a comma list of viewports, each W or WxH in positive pixels",
+            )?),
+            "--themes" => themes = parse_themes(value())?,
+            _ => pos.push(arg.clone()),
+        }
+    }
+    if pos.len() < 2 {
+        return Err(USAGE.into());
+    }
+    let repo = pos.remove(0);
+    if let Some(p) = pos
+        .iter()
+        .find(|p| !p.starts_with('/') || p.chars().any(char::is_whitespace))
+    {
+        return Err(format!(
+            "shots: page {p:?} must be a path starting with / and holding no whitespace"
+        ));
+    }
+    Ok(Call {
+        repo,
+        pages: pos,
+        viewports,
+        themes,
+    })
+}
+
+/// Captures what `call` asks of `tree` at `tip`, as `decl` declares.
+#[allow(clippy::too_many_arguments)]
+pub fn shoot(
+    call: &Call,
+    decl: &Decl,
+    tree: &Path,
+    run: &Path,
+    bead: &str,
+    tip: &str,
+    rt: Option<&dyn ContainerRuntime>,
+    harness: Option<&Path>,
+) -> (i32, String) {
+    let Some(shots) = decl.shots.as_ref() else {
+        return (
+            RC_FAULT,
+            format!("shots: {} declares no [shots]", foreign::DECL),
+        );
+    };
+    let mut env = Vec::new();
+    if !call.themes.is_empty() {
+        let Some(key) = &shots.theme_key else {
+            return (
+                RC_FAULT,
+                format!(
+                    "shots: --themes needs theme_key under [shots] in {}",
+                    foreign::DECL
+                ),
+            );
+        };
+        env.push(("SHOTS_THEME_KEY".to_string(), key.clone()));
+        env.push(("SHOTS_THEMES".to_string(), call.themes.join(",")));
+    }
+    let (Some(rt), Some(harness)) = (rt, harness) else {
+        return (
+            RC_FAULT,
+            "shots: cannot find the harness (SPIRA_TESTENV_HARNESS)".into(),
+        );
+    };
+    let viewports: Vec<String> = match &call.viewports {
+        Some(v) => v.iter().map(Viewport::to_string).collect(),
+        None => as_viewports(&shots.widths),
+    };
+    let log = run.join("shots").join(bead).join(format!("{tip}.log"));
+    let pages = &call.pages;
+    capture_themed(run, bead, tip, pages, &viewports, &call.themes, &|out| {
+        run_container(
+            rt, decl, shots, tree, out, harness, pages, &viewports, &env, &log,
+        )
+    })
 }
 
 /// `resolve` maps a repository name to its checkout and landing base.
@@ -203,42 +385,19 @@ pub fn main(
         return rc;
     }
 
-    let mut widths: Option<Vec<u32>> = None;
-    let mut pos: Vec<String> = Vec::new();
-    let mut i = 0;
-    while i < args.len() {
-        if args[i] == "--widths" {
-            match args.get(i + 1).and_then(|v| parse_widths(v)) {
-                Some(w) => widths = Some(w),
-                None => {
-                    return fault(
-                        "shots: --widths needs a comma list of positive pixel widths".into(),
-                    )
-                }
-            }
-            i += 2;
-        } else {
-            pos.push(args[i].clone());
-            i += 1;
-        }
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        println!("{USAGE}");
+        return 0;
     }
-    if pos.len() < 2 {
-        return fault(USAGE.into());
-    }
-    let (repo_arg, pages) = (&pos[0], &pos[1..]);
-    if let Some(p) = pages
-        .iter()
-        .find(|p| !p.starts_with('/') || p.chars().any(char::is_whitespace))
-    {
-        return fault(format!(
-            "shots: page {p:?} must be a path starting with / and holding no whitespace"
-        ));
-    }
+    let call = match parse_call(args) {
+        Ok(c) => c,
+        Err(e) => return fault(e),
+    };
     let Ok(bead) = std::env::var("SPIRA_WORK_BEAD_ID") else {
         return fault("shots: SPIRA_WORK_BEAD_ID is not set; run from the bead's worktree".into());
     };
-    let Some(_) = resolve(repo_arg) else {
-        return fault(format!("shots: unknown repository {repo_arg}"));
+    let Some(_) = resolve(&call.repo) else {
+        return fault(format!("shots: unknown repository {}", call.repo));
     };
     let tree = PathBuf::from(
         git(Path::new("."), &["rev-parse", "--show-toplevel"])
@@ -262,29 +421,7 @@ pub fn main(
         Ok(d) => d,
         Err(e) => return fault(format!("shots: {e}")),
     };
-    let Some(shots) = decl.shots.as_ref() else {
-        return fault(format!("shots: {} declares no [shots]", foreign::DECL));
-    };
-    let (Some(rt), Some(harness)) = (rt, harness) else {
-        return fault("shots: cannot find the harness (SPIRA_TESTENV_HARNESS)".into());
-    };
-    let widths = as_viewports(&widths.unwrap_or_else(|| shots.widths.clone()));
-    let run_dir = run.to_path_buf();
-    let log = run_dir.join("shots").join(&bead).join(format!("{tip}.log"));
-    let (rc, msg) = capture(run, &bead, &tip, pages, &widths, &|out| {
-        run_container(
-            rt,
-            &decl,
-            shots,
-            &tree,
-            out,
-            harness,
-            pages,
-            &widths,
-            &[],
-            &log,
-        )
-    });
+    let (rc, msg) = shoot(&call, &decl, &tree, run, &bead, &tip, rt, harness);
     if rc == 0 {
         println!("{msg}");
     } else {
@@ -514,6 +651,7 @@ fn run_container(
             ("SHOTS_OUT".into(), SHOTS_MOUNT.into()),
             ("SHOTS_PAGES".into(), pairs.join(" ")),
             ("SHOTS_WIDTHS".into(), viewports.join(",")),
+            ("SHOTS_HEIGHT".into(), DEFAULT_HEIGHT.to_string()),
             (
                 "SHOTS_CAPTURE".into(),
                 format!("{SCRIPTS_MOUNT}/shots-capture.mjs"),
