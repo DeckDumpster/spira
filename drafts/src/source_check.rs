@@ -759,6 +759,25 @@ mod tests {
         );
     }
 
+    #[test_id(t551hc1)]
+    #[test]
+    fn a_redraft_the_concierge_files_starts_a_count_at_round_one_whatever_it_was_made_from() {
+        use super::Filer::{Concierge, Spira};
+        let requests = [
+            ("sp-o", None, None, "1", None),
+            ("sp-b", Some("sp-o"), Some("sp-o"), "2", Some(Spira)),
+            ("sp-c", Some("sp-o"), Some("sp-b"), "3", Some(Spira)),
+            ("sp-fix", Some("sp-o"), Some("sp-c"), "4", Some(Concierge)),
+            ("sp-fix2", Some("sp-o"), Some("sp-c"), "5", Some(Concierge)),
+            ("sp-d", Some("sp-o"), Some("sp-fix"), "6", Some(Spira)),
+        ];
+        let at = |id| super::redraft_count(&requests, id);
+        assert_eq!(at("sp-c"), Some((3, "sp-o")));
+        assert_eq!(at("sp-fix"), Some((1, "sp-fix")));
+        assert_eq!(at("sp-fix2"), Some((1, "sp-fix2")));
+        assert_eq!(at("sp-d"), Some((2, "sp-fix")));
+    }
+
     #[test_id(tkri3jv)]
     #[test]
     fn a_redraft_recording_no_parent_is_one_round_past_the_member_before_it() {
