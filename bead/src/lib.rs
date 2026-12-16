@@ -972,6 +972,15 @@ pub const USER_PATH_HEADING: &str = "## User path";
 pub const WALK_AS_HEADING: &str = "## Walk as";
 const WALK_AS_TEXT: &str = "1. Walk every step as your own account, signed in through the real sign-in, on your own tenant.\n2. A person a step names (the operator, a customer) is the customer you stand in for. Their data is your tenant's seeded copy of it.\n3. A step that only another tenant's data or account can satisfy is not walkable. Name it in `work done` and file nothing for it.";
 
+/// The text of the design at `path` under the wiki checkout; `None` when it holds no such file.
+pub fn read_design(wiki: &str, path: &str) -> Result<Option<String>, String> {
+    match std::fs::read_to_string(std::path::Path::new(wiki).join(path)) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{path}: {e}")),
+    }
+}
+
 /// The non-blank text under `heading` up to the next heading of any level, or `None` when the
 /// heading is absent or has nothing under it.
 pub fn section(text: &str, heading: &str) -> Option<String> {

@@ -680,11 +680,7 @@ impl World for Live {
 
     fn design(&self, path: &str) -> Result<Option<String>, String> {
         let wiki = spira_config::process::cfg("SPIRA_WIKI")?;
-        match std::fs::read_to_string(std::path::Path::new(&wiki).join(path)) {
-            Ok(text) => Ok(Some(text)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(format!("{path}: {e}")),
-        }
+        ::bead::read_design(&wiki, path)
     }
 
     fn landing_ref(&self, repo: &str) -> Result<String, String> {

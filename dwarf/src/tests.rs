@@ -6660,6 +6660,8 @@ pub(crate) mod verdict_run {
     /// The content store and wiki behind an item's plan.
     struct Planned {
         rows: Vec<serde_json::Value>,
+        /// The read that fails: `show <id>`, `--parent` or `--metadata-field`.
+        down: &'static str,
     }
     impl Planned {
         fn listed(&self, keep: impl Fn(&serde_json::Value) -> bool) -> Out {
@@ -6673,11 +6675,33 @@ pub(crate) mod verdict_run {
                 let at = a.iter().position(|x| x == flag)?;
                 a.get(at + 1).map(String::as_str)
             };
+            let failed = || Out {
+                code: 2,
+                stdout: String::new(),
+                stderr: "store down".into(),
+            };
+            // As the door does: a listing leaves out closed rows and stops early unless told.
+            let all = a.iter().any(|x| x == "--all");
+            let cap = match value_of("--limit") {
+                Some("0") => usize::MAX,
+                _ => 1,
+            };
+            let list = |keep: &dyn Fn(&serde_json::Value) -> bool| {
+                let rows: Vec<&serde_json::Value> = self
+                    .rows
+                    .iter()
+                    .filter(|r| keep(r) && (all || r["status"] != "closed"))
+                    .take(cap)
+                    .collect();
+                Out::ok(serde_json::json!(rows).to_string())
+            };
             match a.first().map(String::as_str) {
+                Some("show") if self.down == format!("show {}", a[1]) => failed(),
                 Some("show") => self.listed(|r| r["id"] == a[1].as_str()),
+                Some("list") if value_of(self.down).is_some() => failed(),
                 Some("list") => match (value_of("--parent"), value_of("--metadata-field")) {
-                    (Some(epic), _) => self.listed(|r| r["parent"] == epic),
-                    (_, Some(field)) => self.listed(|r| {
+                    (Some(epic), _) => list(&|r| r["parent"] == epic),
+                    (_, Some(field)) => list(&|r| {
                         let (key, value) = field.split_once('=').unwrap_or_default();
                         r["metadata"][key] == value
                     }),
@@ -6697,6 +6721,20 @@ pub(crate) mod verdict_run {
             let state = match args[1].as_str() {
                 "sp-ready" => "READY",
                 "sp-landed" => "LANDED",
+                "sp-unstated" => {
+                    return Out {
+                        code: 2,
+                        stdout: String::new(),
+                        stderr: "lifecycle down".into(),
+                    }
+                }
+                "sp-rowless" => {
+                    return Out {
+                        code: 1,
+                        stdout: String::new(),
+                        stderr: String::new(),
+                    }
+                }
                 _ => "WORKING",
             };
             Out::ok(format!(
@@ -6715,19 +6753,27 @@ pub(crate) mod verdict_run {
         })
     }
 
+    fn closed(mut row: serde_json::Value) -> serde_json::Value {
+        row["status"] = "closed".into();
+        row
+    }
+
     fn request(source: &str) -> serde_json::Value {
         serde_json::json!({"id": "sp-req", "description": format!("{source}\n\nthe ask")})
     }
 
     /// The builder's task for `sp-x` over `rows`, with `designs` in its wiki checkout.
     fn planned_task(rows: Vec<serde_json::Value>, designs: &[(&str, &str)]) -> String {
+        planned_task_over(Planned { rows, down: "" }, designs)
+    }
+
+    fn planned_task_over(store: Planned, designs: &[(&str, &str)]) -> String {
         let wiki = testkit::TempDir::new("dwarf-plan-wiki");
         for (path, text) in designs {
             let at = wiki.path().join(path);
             std::fs::create_dir_all(at.parent().unwrap()).unwrap();
             std::fs::write(at, text).unwrap();
         }
-        let store = Planned { rows };
         let builder = Rune::from_vars("builder", &Default::default());
         rendered_task(&PlanStates, "other", builder, |r| {
             r.conf
@@ -6755,7 +6801,7 @@ pub(crate) mod verdict_run {
                 drafted("sp-x", "sp-req", "mine"),
                 request("Source: design wiki/projects/x/designs/d.md"),
                 drafted("sp-ready", "sp-req", "the first neighbour"),
-                drafted("sp-landed", "sp-req", "the second neighbour"),
+                closed(drafted("sp-landed", "sp-req", "the second neighbour")),
             ],
             &[("wiki/projects/x/designs/d.md", design)],
         );
@@ -6854,6 +6900,49 @@ pub(crate) mod verdict_run {
         let task = planned_task(vec![drafted("sp-x", "sp-req", "mine")], &[]);
         let plan = plan_of(&task);
         assert!(plan.contains("the request sp-req cannot be read"), "{plan}");
+    }
+
+    #[test_id(tum0qpf)]
+    #[test]
+    fn every_read_of_the_plan_that_fails_is_named_in_it() {
+        let rows = || {
+            let mut item = drafted("sp-x", "sp-req", "mine");
+            item["parent"] = "sp-e".into();
+            vec![
+                item,
+                request("Source: words"),
+                serde_json::json!({"id": "sp-e", "issue_type": "epic", "description": "e"}),
+                drafted("sp-unstated", "sp-req", "a neighbour"),
+                drafted("sp-rowless", "sp-req", "another"),
+            ]
+        };
+        for (down, said) in [
+            (
+                "--metadata-field",
+                "the items drafted by sp-req cannot be listed: rc=2: store down",
+            ),
+            (
+                "--parent",
+                "the children of sp-e cannot be listed: rc=2: store down",
+            ),
+            (
+                "show sp-e",
+                "the parent sp-e cannot be read: rc=2: store down",
+            ),
+            (
+                "show sp-x",
+                "sp-x cannot be read, so its plan is unknown: rc=2: store down",
+            ),
+            (
+                "",
+                "#### sp-unstated · state cannot be read (rc=2: lifecycle down) ·",
+            ),
+            ("", "#### sp-rowless · no lifecycle row ·"),
+        ] {
+            let task = planned_task_over(Planned { rows: rows(), down }, &[]);
+            let plan = plan_of(&task);
+            assert!(plan.contains(said), "{said}: {plan}");
+        }
     }
 
     #[test_id(tc1h3q0)]

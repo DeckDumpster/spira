@@ -233,7 +233,7 @@ pub fn resolve(id: &str, reads: &dyn Reads) -> Plan {
 }
 
 /// The text under `## Outcome`, subsections included.
-fn outcome(body: &str) -> Option<String> {
+pub fn outcome(body: &str) -> Option<String> {
     let mut lines = body.lines();
     lines.find(|l| l.trim_end().eq_ignore_ascii_case("## Outcome"))?;
     let text: Vec<&str> = lines

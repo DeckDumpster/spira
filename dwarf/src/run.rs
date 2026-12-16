@@ -245,18 +245,13 @@ impl bead::plan::Reads for Run<'_> {
 
     fn state(&self, id: &str) -> Result<String, String> {
         let o = self.d.exec.exec("spira-lc", &s(&["show", id]), None, None); // BDQ_READ_CONSIDERED="the spira-lc lifecycle door, not a bd read"
-        if o.code == 1 {
-            return Ok("no lifecycle row".to_string());
+        match o.code {
+            0 => spira_store::lc_state::parse_show(&o.stdout)?
+                .map(|r| r.state)
+                .ok_or_else(|| "the answer carries no state".to_string()),
+            1 => Ok("no lifecycle row".to_string()),
+            code => Err(format!("rc={code}: {}", o.stderr.trim())),
         }
-        if !o.success() {
-            return Err(format!("rc={}: {}", o.code, o.stderr.trim()));
-        }
-        let v: serde_json::Value =
-            serde_json::from_str(o.stdout.trim()).map_err(|e| format!("not JSON: {e}"))?;
-        v["bead"]["state"]
-            .as_str()
-            .map(str::to_string)
-            .ok_or_else(|| "no state in the answer".to_string())
     }
 
     fn design(&self, path: &str) -> Result<Option<String>, String> {
@@ -264,11 +259,7 @@ impl bead::plan::Reads for Run<'_> {
         if wiki.is_empty() {
             return Err("SPIRA_WIKI is not set".to_string());
         }
-        match std::fs::read_to_string(Path::new(&wiki).join(path)) {
-            Ok(text) => Ok(Some(text)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.to_string()),
-        }
+        bead::read_design(&wiki, path)
     }
 }
 
