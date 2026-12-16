@@ -3,13 +3,14 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
-use std::process::Command;
+use std::process::{Command, Output};
 
 const ITEM: &str = "the item as show prints it\n";
 const PLAN: &str = "## The plan\n\n<design path=\"wiki/designs/deck.md\">\nthe design\n</design>\n\n### Sibling items\n\n#### sp-y\n\n## The item's notes\n\nthe builder's note\n";
 
-/// The reviewer's stdin when the service answers `show --plan` with `plan`.
-fn reviewed_stdin(tag: &str, plan: &'static str) -> String {
+/// `work review`'s output, and the reviewer's stdin if it ran, when the service answers
+/// `show --plan` with the exit code and text of `plan`.
+fn reviewed(tag: &str, plan: (i32, &'static str)) -> (Output, Option<String>) {
     let d = testkit::TempDir::new(tag);
     let repo = d.path().join("spira");
     std::fs::create_dir(&repo).unwrap();
@@ -22,8 +23,12 @@ fn reviewed_stdin(tag: &str, plan: &'static str) -> String {
         for stream in listener.incoming().flatten() {
             let mut line = String::new();
             BufReader::new(&stream).read_line(&mut line).unwrap();
-            let out = if line.contains("--plan") { plan } else { ITEM };
-            let head = serde_json::json!({"exit_code": 0, "len": out.len(), "err_len": 0, "read_ended": true});
+            let (code, out) = if line.contains("--plan") {
+                plan
+            } else {
+                (0, ITEM)
+            };
+            let head = serde_json::json!({"exit_code": code, "len": out.len(), "err_len": 0, "read_ended": true});
             let _ = (&stream).write_all(format!("{head}\n{out}").as_bytes());
         }
     });
@@ -55,8 +60,13 @@ fn reviewed_stdin(tag: &str, plan: &'static str) -> String {
         .env("SPIRA_WORK_BEAD_ID", "sp-x")
         .output()
         .unwrap();
-    std::fs::read_to_string(&handed)
-        .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&o.stderr)))
+    let handed = std::fs::read_to_string(&handed).ok();
+    (o, handed)
+}
+
+fn reviewed_stdin(tag: &str, plan: &'static str) -> String {
+    let (o, handed) = reviewed(tag, (0, plan));
+    handed.unwrap_or_else(|| panic!("{}", String::from_utf8_lossy(&o.stderr)))
 }
 
 #[test_id(tr2tqf9)]
@@ -85,4 +95,14 @@ fn an_unplanned_items_reviewer_reads_the_item_and_the_diff_alone() {
         reviewed_stdin("work-review-alone", ""),
         "## Work item\n\nthe item as show prints it\n\n## Diff\n\n(the branch has no diff against the base)\n"
     );
+}
+
+#[test_id(t88nz5d)]
+#[test]
+fn a_plan_that_cannot_be_read_refuses_the_review_and_no_reviewer_runs() {
+    let (o, handed) = reviewed("work-review-unread", (2, "cannot tell: the store"));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(2), "{err}");
+    assert!(err.contains("cannot tell: the store"), "{err}");
+    assert_eq!(handed, None);
 }
