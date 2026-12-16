@@ -121,6 +121,22 @@ impl Backup {
         }
     }
 
+    /// Every row count asked of the server answers 1; everything else reaches the real dolt.
+    fn miscount_the_live_store(&self) {
+        let path = std::env::var_os("PATH").unwrap();
+        let real = std::env::split_paths(&path)
+            .map(|d| d.join("dolt"))
+            .find(|p| p.is_file())
+            .expect("dolt is on PATH");
+        testkit::write_exe(
+            self.w.dir.join("release/bin/dolt"),
+            &format!(
+                "#!/bin/sh\ncase \"$*\" in *--host*'SELECT COUNT(*) FROM `t`'*) printf 'COUNT(*)\\n1\\n'; exit 0 ;; esac\nexec '{}' \"$@\"\n",
+                real.display()
+            ),
+        );
+    }
+
     /// Returns once the server says it accepts connections; it is killed, as a failed one is, on drop.
     fn start_server(&mut self) {
         let mut cmd = Command::new("sh");
@@ -555,4 +571,67 @@ fn a_child_left_behind_by_any_program_holds_neither_lock_against_the_next_run() 
         });
         assert!(alive, "no child of {program} is still running: {left}");
     }
+}
+
+/// The bytes a verdict line says the restore step read and wrote, each required to be positive.
+fn restore_step_io(line: &str) -> (u64, u64) {
+    let io = line
+        .split_once(", restore ")
+        .and_then(|(_, step)| step.split_once("s (read "))
+        .and_then(|(_, rest)| rest.split_once(" B)"))
+        .unwrap_or_else(|| panic!("no restore step figures: {line}"))
+        .0;
+    let (read, wrote) = io
+        .split_once(" B, wrote ")
+        .unwrap_or_else(|| panic!("{line}"));
+    let figure = |n: &str| n.parse::<u64>().unwrap_or_else(|_| panic!("{line}"));
+    let (read, wrote) = (figure(read), figure(wrote));
+    assert!(read > 0 && wrote > 0, "{line}");
+    (read, wrote)
+}
+
+fn line_with<'a>(said: &'a str, mark: &str) -> &'a str {
+    said.lines()
+        .find(|l| l.contains(mark))
+        .unwrap_or_else(|| panic!("no {mark:?} line: {said}"))
+}
+
+#[test_id(thjxqf0)]
+#[test]
+fn a_passing_drills_verdict_names_the_bytes_its_restore_step_read_and_wrote() {
+    let b = Backup::new();
+    b.lc_backup(&["run"]);
+    let said = b.lc_backup(&["drill", "--db", DB]);
+    restore_step_io(line_with(&said, "drill ok"));
+}
+
+#[test_id(tv2drgu)]
+#[test]
+fn a_restore_names_the_bytes_its_restore_step_read_and_wrote() {
+    let b = Backup::new();
+    b.lc_backup(&["run"]);
+    let path = |p: &str| b.w.dir.join(p).display().to_string();
+    let (from, into) = (path("bucket"), path("restored"));
+    let said = b.lc_backup(&["restore", "--from", &from, "--db", DB, "--into", &into]);
+    restore_step_io(line_with(&said, "restore ok"));
+}
+
+#[test_id(ty3ov7w)]
+#[test]
+fn a_drill_failing_after_its_restore_names_the_restore_set_and_the_restore_steps_bytes() {
+    let b = Backup::new();
+    b.lc_backup(&["run"]);
+    b.miscount_the_live_store();
+    let (ok, said) = b.lc_backup_said(&["drill", "--db", DB], &[]);
+    assert!(!ok, "{said}");
+    let verdict =
+        std::fs::read_to_string(b.run_file(&format!("lc-backup/{DB}/drill.verdict"))).unwrap();
+    let line = line_with(&verdict, "count t: live 1 != restored 5000");
+    let set = line
+        .split_once("; restore set ")
+        .and_then(|(_, rest)| rest.split_once(" bytes"))
+        .unwrap_or_else(|| panic!("no restore set bytes: {line}"))
+        .0;
+    assert!(set.parse::<u64>().unwrap() > 0, "{line}");
+    restore_step_io(line);
 }

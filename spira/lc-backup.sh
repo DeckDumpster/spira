@@ -339,7 +339,7 @@ _lcb_verdict() { printf '%s/lc-backup/%s/drill.verdict' "$SPIRA_RUN" "$1"; }
 _lcb_drill_fail() {
     local db="$1"; shift
     echo "lc-backup: drill: $*" >&2
-    printf 'lc-backup: drill: %s%s\n' "$*" "$(_lcb_phases_note)" >> "$(_lcb_verdict "$db")"
+    printf 'lc-backup: drill: %s%s%s\n' "$*" "${_LCB_RESTORED:+; restore set ${_LCB_BYTES:-?} bytes}" "$(_lcb_phases_note)" >> "$(_lcb_verdict "$db")"
     return 1
 }
 
@@ -365,14 +365,22 @@ _lcb_query_report() {
     done
 }
 
+# The kernel's read and write character counts of this shell and every child it has waited for.
+_lcb_io_counts() {
+    local k v rd="?" wr="?"
+    { while read -r k v; do case "$k" in rchar:) rd="$v" ;; wchar:) wr="$v" ;; esac; done < "/proc/$BASHPID/io"; } 2>/dev/null
+    printf 'read %s B, wrote %s B' "$rd" "$wr"
+}
+
 # The restore an operator runs and the drill proves: assemble a fresh source under $work from what
 # the assemble arguments name, restore it as $data/$db, and require the manifest's head in the
 # restored history. $admit (a function) may refuse the assembled set before anything is restored.
-# Leaves _LCB_HEAD, _LCB_MANIFEST, _LCB_BYTES and _LCB_LIVE_HEAD; a failure is told in _LCB_WHY.
+# Leaves _LCB_HEAD, _LCB_MANIFEST, _LCB_BYTES and _LCB_LIVE_HEAD, and _LCB_RESTORED once dolt's
+# restore has run; a failure is told in _LCB_WHY.
 _lcb_restore() {
-    local work="$1" data="$2" db="$3" admit="$4" set rc held
+    local work="$1" data="$2" db="$3" admit="$4" set rc held io
     shift 4
-    _LCB_WHY=""
+    _LCB_WHY=""; _LCB_RESTORED=""
     set="$(spira-lc admin-dolt-assemble "$@" --out "$work/snap" 2>&1)"; rc=$?
     _lcb_lap assemble
     [ "$rc" = 0 ] || { _LCB_WHY="$db: cannot lay down the manifest's file set: ${set:-(no output)}"; return 1; }
@@ -380,8 +388,10 @@ _lcb_restore() {
     _LCB_MANIFEST="$(basename "${_LCB_MANIFEST:-?}")"
     "$admit" "$work" || return 1
     # batch-job: restoring the manifest's file set
-    ( cd "$data" && dolt backup restore "file://$work/snap" "$db" ) >"$work/restore.log" 2>&1; rc=$?
+    io="$( { cd "$data" && dolt backup restore "file://$work/snap" "$db"; } >"$work/restore.log" 2>&1; rc=$?; _lcb_io_counts; exit "$rc" )"; rc=$?
     _lcb_lap restore
+    _LCB_PHASES="$_LCB_PHASES (${io:-read ? B, wrote ? B})"
+    _LCB_RESTORED=1
     [ "$rc" = 0 ] || { _LCB_WHY="restore of $_LCB_MANIFEST failed: $(_lcb_text "$work/restore.log" "(no output)")"; return 1; }
     _LCB_LIVE_HEAD="$(_lcb_restored_sql "$work" "$data" "$db" head "SELECT commit_hash FROM dolt_log LIMIT 1")"
     held="$(_lcb_restored_sql "$work" "$data" "$db" contains "SELECT COUNT(*) FROM dolt_log WHERE commit_hash = '$_LCB_HEAD'")"
@@ -438,6 +448,7 @@ _lcb_drill_db_locked() {
     stamp="$(_lcb_stamp "$db")"
     _lcb_require_db "$db" || return 1
     verdict="$(_lcb_verdict "$db")"
+    _LCB_RESTORED=""
     mkdir -p "$(dirname "$verdict")" && : > "$verdict" || return 1
     [ -n "$SPIRA_LC_BACKUP_SYNC_DIR" ] || { _lcb_drill_fail "$db" "SPIRA_LC_BACKUP_SYNC_DIR is empty — no local backup dir to restore from"; return 1; }
     if [ -n "$named" ]; then
