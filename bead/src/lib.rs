@@ -20,6 +20,7 @@ pub mod lc;
 pub mod retires;
 pub mod statute;
 pub mod steward;
+pub use drafts::depends;
 pub use drafts::draft_blocks;
 pub use drafts::issue;
 pub use drafts::review::review_filed_from;
@@ -248,7 +249,7 @@ pub fn replace_depends_refusal(item: &str, body: &str, blocks: &[String]) -> Opt
 
 fn prose_refusal(token: &str) -> String {
     format!(
-        "the body's `Depends:` line carries `{token}`. {} Move the prose into Context",
+        "the body's `Depends:` line carries `{token}`. {} So move the prose into Context",
         drafts::depends::FORM_RULE
     )
 }

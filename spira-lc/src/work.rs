@@ -11483,6 +11483,45 @@ mod tests {
         .is_none());
     }
 
+    #[test_id(tgqxx3b)]
+    #[test]
+    fn a_skuld_draft_referencing_other_work_is_accepted_at_done_in_each_form() {
+        for line in [
+            "github:o/r#7",
+            "sp-req",
+            r#"github:o/r#7 "Add \"x\", and y""#,
+            r#"sp-req "T", sp-a, draft 1"#,
+        ] {
+            let notes = of(&format!("### Draft: Fix it\n\nDepends: {line}\n"));
+            assert_eq!(skuld_draft_notes_refusal("sp-r", &notes), None, "{line}");
+        }
+    }
+
+    #[test_id(tvgke5b)]
+    #[test]
+    fn a_reference_on_a_draft_that_becomes_a_follow_ups_body_is_refused_at_done() {
+        struct Empty;
+        impl drafts::depends::Store for Empty {
+            fn links(&self) -> Result<Vec<drafts::depends::Link>, String> {
+                Ok(vec![])
+            }
+            fn carrying(&self, _: &str) -> Result<Vec<String>, String> {
+                Ok(vec![])
+            }
+            fn row(&self, _: &str) -> Result<Option<drafts::depends::Row>, String> {
+                Ok(None)
+            }
+        }
+        let notes = of("### Draft: Fix x\n\nDepends: github:o/r#7\n");
+        assert_eq!(skuld_depends_refusal("sp-r", &notes, &[], &Empty), None);
+        let (code, msg) = skuld_depends_refusal("sp-r", &notes, &deps(), &Empty).expect("refused");
+        assert_eq!(code, REFUSED);
+        assert!(
+            msg.contains("github:o/r#7") && msg.contains("not filed as a new item"),
+            "{msg}"
+        );
+    }
+
     #[test_id(tag9ozr)]
     #[test]
     fn a_skuld_draft_that_deletes_an_alarm_without_a_retires_line_is_refused_at_done() {
