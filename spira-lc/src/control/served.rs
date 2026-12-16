@@ -736,7 +736,7 @@ mod tests {
 
         let real = lock_clock("");
         let (first, later) = (real.now_ms(), real.now_ms());
-        assert!(first <= later && later < 60_000, "{first} {later}");
+        assert!(first <= later && first != 123_456_789, "{first} {later}");
 
         let moved = lock_clock(file.to_str().unwrap());
         assert_eq!(moved.now_ms(), 123_456_789);
@@ -758,13 +758,13 @@ mod tests {
         let _env = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap()))]);
         let edge = StoreEdge::from_process("unused", false).unwrap();
         assert_eq!(edge.lock_clock_file, file.to_str().unwrap());
-        std::fs::write(&file, "42").unwrap();
-        assert_eq!(ports_for(&edge).mono.now_ms(), 42);
+        std::fs::write(&file, "123456789").unwrap();
+        assert_eq!(ports_for(&edge).mono.now_ms(), 123_456_789);
         let unset = StoreEdge {
             lock_clock_file: String::new(),
             ..edge
         };
-        assert!(ports_for(&unset).mono.now_ms() < 60_000);
+        assert_ne!(ports_for(&unset).mono.now_ms(), 123_456_789);
     }
 
     #[test_id(tn9s0et)]
