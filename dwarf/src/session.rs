@@ -312,9 +312,7 @@ pub fn supervise(
             let halted = spec.halted.as_ref().is_some_and(|h| h.exists());
             let waiting = halted
                 && at.elapsed() < Duration::from_secs(crate::checkpoint::BOUNDARY_WAIT_SECS)
-                && !crate::checkpoint::at_boundary(&crate::checkpoint::trace_tail(
-                    &saga::saga_path(&spec.log),
-                ));
+                && !at_boundary(&spec.log);
             if !waiting {
                 forwarded = true;
                 stop.kill_session();
@@ -331,6 +329,15 @@ pub fn supervise(
     } else {
         code
     }
+}
+
+/// [`crate::checkpoint::at_boundary`] of the saga beside `log`; a refused saga has no boundary to
+/// wait for, and says so in the log.
+fn at_boundary(log: &Path) -> bool {
+    crate::checkpoint::at_boundary(&saga::saga_path(log)).unwrap_or_else(|refusal| {
+        note(log, &refusal.to_string());
+        true
+    })
 }
 
 /// Watch TERM and INT on the dwarf itself: record the signal and pass TERM to the session.

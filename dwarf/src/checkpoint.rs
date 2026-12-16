@@ -202,21 +202,21 @@ pub fn config_dir(
 }
 
 /// True unless a call is in flight: the last thing the session did is not starting one.
-pub fn at_boundary(saga_tail: &str) -> bool {
-    for line in saga_tail.lines().rev() {
-        match Entry::parse(line).map(|e| e.body) {
-            Ok(Body::StillWorking { .. } | Body::FromSpira { .. }) | Err(_) => continue,
-            Ok(Body::CallStarted { .. }) => return false,
-            Ok(_) => return true,
-        }
-    }
-    true
+pub fn at_boundary(saga: &Path) -> Result<bool, saga::Refusal> {
+    let tail = saga::read_tail(saga, crate::conf::DEFAULT_TRACE_MARK, TAIL_BYTES)?;
+    let last = tail
+        .unwrap_or_default()
+        .into_iter()
+        .rev()
+        .find_map(|e| match e.body {
+            Body::StillWorking { .. } | Body::FromSpira { .. } => None,
+            Body::CallStarted { .. } => Some(false),
+            _ => Some(true),
+        });
+    Ok(last.unwrap_or(true))
 }
 
-/// The last 64 KiB of the saga, cut to whole lines.
-pub fn trace_tail(saga: &Path) -> String {
-    String::from_utf8_lossy(&tail_bytes(saga).1).into_owned()
-}
+const TAIL_BYTES: u64 = 64 * 1024;
 
 /// The byte offset where the saga's last whole line that says the session moved ends; the
 /// tail's own start when none does, 0 for an unreadable saga.
@@ -247,7 +247,7 @@ fn tail_bytes(log: &Path) -> (u64, Vec<u8>) {
         return (0, Vec::new());
     };
     let len = f.metadata().map(|m| m.len()).unwrap_or(0);
-    let from = len.saturating_sub(64 * 1024);
+    let from = len.saturating_sub(TAIL_BYTES);
     let mut buf = Vec::new();
     if f.seek(SeekFrom::Start(from)).is_err() || f.read_to_end(&mut buf).is_err() {
         return (0, Vec::new());
@@ -328,7 +328,7 @@ mod tests {
         // A tail of nothing but heartbeats answers where that tail starts.
         let beats = beat.repeat(1000);
         std::fs::write(&log, &beats).unwrap();
-        let from = beats.len() - 64 * 1024;
+        let from = beats.len() - TAIL_BYTES as usize;
         assert_eq!(
             trace_progress(&log),
             (from + beats[from..].find('\n').unwrap() + 1) as u64
@@ -498,13 +498,16 @@ mod tests {
         let result = make::ended("t", "");
         let text = make::said("done");
         let busy = make::busy();
-        assert!(
-            !at_boundary(&format!("{tool}{busy}")),
-            "a call with no end is in flight"
-        );
-        assert!(at_boundary(&format!("{tool}{result}")));
-        assert!(at_boundary(&format!("{tool}{result}{text}{busy}")));
-        assert!(at_boundary(""));
+        let d = testkit::TempDir::new("ckpt-boundary");
+        let p = d.join("a.saga");
+        let of = |lines: &[&str]| {
+            std::fs::write(&p, make::opened() + &lines.concat()).unwrap();
+            at_boundary(&p).unwrap()
+        };
+        assert!(!of(&[&tool, &busy]), "a call with no end is in flight");
+        assert!(of(&[&tool, &result]));
+        assert!(of(&[&tool, &result, &text, &busy]));
+        assert!(of(&[]));
     }
 
     #[test_id(t48jmbh)]
