@@ -1,0 +1,13 @@
+{
+  "last": "The rm a.txt was refused by a PreToolUse hook ( rm is not allowed in this session ), so a.txt st",
+  "stats": "QUIET=0\nMODEL=claude-haiku-5-5\nTURNS=3\nCTX=18170\nTOOLS=3\nFILES=0\nACT=The rm a.txt was refused by a PreToolUse hook ( rm is not allowed in this session ), so a.txt st\nSAID=The rm a.txt was refused by a PreToolUse hook ( rm is not allowed in this session ), so a.txt st\n",
+  "tail": "  $ Bash echo hello > a.txt\n  $ Bash rm a.txt\n    -> (Bash completed with no output)\n    -> PreToolUse:Bash hook error: rm is not allowed in this session\n  The `rm` was refused by a hook. Following the harness message, I'll write `done.txt`.\n  $ Bash echo done > done.txt\n    -> (Bash completed with no output)\n  The `rm a.txt` was refused by a PreToolUse hook (\"rm is not allowed in this session\"), so `a.txt` still exists with \"hello\" in it. A harness message then asked me to write `done` to `done.txt`, and I \n  [turn 1: success]",
+  "transcript_all": "  $ Bash echo hello > a.txt\n  $ Bash rm a.txt\n    -> (Bash completed with no output)\n    -> PreToolUse:Bash hook error: rm is not allowed in this session\n  The `rm` was refused by a hook. Following the harness message, I'll write `done.txt`.\n  $ Bash echo done > done.txt\n    -> (Bash completed with no output)\n  The `rm a.txt` was refused by a PreToolUse hook (\"rm is not allowed in this session\"), so `a.txt` still exists with \"hello\" in it. A harness message then asked me to write `done` to `done.txt`, and I \n  [turn 1: success]\n",
+  "wiki_writes": [],
+  "at_boundary": true,
+  "session_fields": "wall_s=5 api_s=4 turns=4 in_tok=6 cache_read_tok=35128 out_tok=650 think_tok=294 cost_usd=0.0043",
+  "outcome": "unlanded",
+  "yield_headless": false,
+  "last_text": "The `rm a.txt` was refused by a PreToolUse hook (\"rm is not allowed in this session\"), so `a.txt` still exists with \"hello\" in it. A harness message then asked me to write `done` to `done.txt`, and I did that.",
+  "capacity_reset_at": null
+}

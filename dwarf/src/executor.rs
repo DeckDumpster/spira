@@ -909,20 +909,22 @@ impl AdapterLauncher {
             }
             Ok(None) => {}
         }
-        let (Ok(stdin), Ok(out)) = (
-            std::fs::File::open(&spec.stdin_file),
+        let saga = saga::saga_path(&spec.log);
+        let append = |p: &Path| {
             std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
-                .open(&spec.log),
+                .open(p)
+        };
+        let (Ok(stdin), Ok(out), Ok(err)) = (
+            std::fs::File::open(&spec.stdin_file),
+            append(&saga),
+            append(&spec.log),
         ) else {
-            stop.fail_executor("cannot open the session's task or trace");
+            stop.fail_executor("cannot open the session's task, saga or log");
             return 1;
         };
-        let Ok(err) = out.try_clone() else {
-            stop.fail_executor("cannot open the session's trace");
-            return 1;
-        };
+        let before = out.metadata().map_or(0, |m| m.len());
         let (prog, rest) = self
             .exec
             .argv
@@ -958,6 +960,15 @@ impl AdapterLauncher {
                 stop,
                 &request,
                 &format!("executor {} adapter could not be started", self.exec.name),
+            );
+        }
+        let printed = std::fs::read(&saga).unwrap_or_default();
+        let printed = printed.get(before as usize..).unwrap_or_default();
+        if let Err(why) = saga::check_output(printed, "") {
+            return self.lost(
+                stop,
+                &request,
+                &format!("executor {} printed no saga: {why}", self.exec.name),
             );
         }
         let owed = self

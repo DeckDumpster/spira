@@ -1,0 +1,8 @@
+{
+  "verdict": null,
+  "tool_calls": {
+    "Bash": 2
+  },
+  "law_calls": [],
+  "findings": 0
+}

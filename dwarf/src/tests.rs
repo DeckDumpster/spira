@@ -1117,6 +1117,13 @@ pub(crate) mod verdict_run {
         assert_released_unjudged(&store, "escalation-hold");
     }
 
+    /// The saga of a session that made a call and ran to its own end.
+    fn ran_to_its_end() -> String {
+        saga::make::opened()
+            + &saga::make::call("t", "Bash", serde_json::json!({}))
+            + &saga::make::turn_end(saga::Outcome::Done, saga::Why::Finished, "")
+    }
+
     #[test_id(tj7jc2h)]
     #[test]
     fn the_no_progress_streak_hold_is_placed_as_a_sequencing_hold() {
@@ -1127,7 +1134,7 @@ pub(crate) mod verdict_run {
         };
         let dir = testkit::TempDir::new("dwarf-no-progress");
         let trace = dir.path().join("log");
-        std::fs::write(&trace, "=== spira attempt 1 dwarf=eitri\n{\"type\":\"tool_use\"}\n{\"type\":\"result\",\"api_error_status\":null}\n").unwrap();
+        std::fs::write(saga::saga_path(&trace), ran_to_its_end()).unwrap();
         directed_claim_then(&store, |r| {
             r.s.logf = Some(trace.clone());
             r.s.session_started = true;
@@ -1166,7 +1173,7 @@ pub(crate) mod verdict_run {
     ) -> Vec<String> {
         let dir = testkit::TempDir::new("dwarf-own-work-streak");
         let trace = dir.path().join("log");
-        std::fs::write(&trace, "=== spira attempt 1 dwarf=eitri\n{\"type\":\"tool_use\"}\n{\"type\":\"result\",\"api_error_status\":null}\n").unwrap();
+        std::fs::write(saga::saga_path(&trace), ran_to_its_end()).unwrap();
         let mode = Mode::Directed(crate::direct::Direct {
             bead: "sp-x".into(),
             by: "concierge".into(),
@@ -5148,7 +5155,11 @@ pub(crate) mod verdict_run {
             dir.path().join("capacity-pause").display().to_string(),
         );
         let log = dir.path().join("sp-a.log");
-        std::fs::write(&log, "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"rejected\",\"resetsAt\":4102444800}}\n").unwrap();
+        std::fs::write(
+            saga::saga_path(&log),
+            saga::make::opened() + &saga::make::account_refused(Some(4_102_444_800)),
+        )
+        .unwrap();
         let (seam, exec) = (Seams(Default::default()), Calls(Default::default()));
         let notes = Notes(Default::default());
         with_run_over(vars, &notes, Dirty(vec![]), &exec, &|| 0, &seam, "", |r| {

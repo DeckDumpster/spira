@@ -8,6 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
+use saga::{Body, Entry};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use spira_config::fact_kind::{self, FactKind};
@@ -200,50 +201,43 @@ pub fn config_dir(
     }
 }
 
-/// True unless a tool call is in flight: the last whole message in the stream-json trace is
-/// an assistant turn that asked for a tool and has had no result yet.
-pub fn at_boundary(trace_tail: &str) -> bool {
-    for line in trace_tail.lines().rev() {
-        let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
-            continue;
-        };
-        match v.get("type").and_then(Value::as_str) {
-            Some("stream_event") | None => continue,
-            Some("assistant") => {
-                let blocks = v.pointer("/message/content").and_then(Value::as_array);
-                return !blocks.is_some_and(|b| {
-                    b.iter()
-                        .any(|c| c.get("type").and_then(Value::as_str) == Some("tool_use"))
-                });
-            }
-            Some(_) => return true,
+/// True unless a call is in flight: the last thing the session did is not starting one.
+pub fn at_boundary(saga_tail: &str) -> bool {
+    for line in saga_tail.lines().rev() {
+        match Entry::parse(line).map(|e| e.body) {
+            Ok(Body::StillWorking { .. } | Body::FromSpira { .. }) | Err(_) => continue,
+            Ok(Body::CallStarted { .. }) => return false,
+            Ok(_) => return true,
         }
     }
     true
 }
 
-/// The last 64 KiB of the trace, cut to whole lines.
-pub fn trace_tail(log: &Path) -> String {
-    String::from_utf8_lossy(&tail_bytes(log).1).into_owned()
+/// The last 64 KiB of the saga, cut to whole lines.
+pub fn trace_tail(saga: &Path) -> String {
+    String::from_utf8_lossy(&tail_bytes(saga).1).into_owned()
 }
 
-/// The byte offset where the trace's last whole line that is not a client heartbeat ends; the
-/// tail's own start when it holds only heartbeats, 0 for an unreadable trace.
-pub fn trace_progress(log: &Path) -> u64 {
-    let (start, tail) = tail_bytes(log);
+/// The byte offset where the saga's last whole line that says the session moved ends; the
+/// tail's own start when none does, 0 for an unreadable saga.
+pub fn trace_progress(saga: &Path) -> u64 {
+    let (start, tail) = tail_bytes(saga);
     let (mut end, mut offset) = (start, start);
     for line in tail.split_inclusive(|&c| c == b'\n') {
         offset += line.len() as u64;
-        if line.ends_with(b"\n") && !is_client_heartbeat(line) {
+        if line.ends_with(b"\n") && !is_still(line) {
             end = offset;
         }
     }
     end
 }
 
-fn is_client_heartbeat(line: &[u8]) -> bool {
-    serde_json::from_slice::<Value>(line)
-        .is_ok_and(|v| v["type"] == "tool_progress" && v["heartbeat"] == true)
+/// A tool saying only that it is alive.
+fn is_still(line: &[u8]) -> bool {
+    std::str::from_utf8(line)
+        .ok()
+        .and_then(|l| Entry::parse(l.trim_end()).ok())
+        .is_some_and(|e| matches!(e.body, Body::StillWorking { moved: false, .. }))
 }
 
 /// `(offset, bytes)` of the trace's last 64 KiB, cut to start on a line.
@@ -293,24 +287,36 @@ fn duration(secs: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use saga::make;
 
     #[test_id(tqx6q7k)]
     #[test]
     fn client_heartbeats_do_not_move_the_trace_progress() {
         use std::io::Write;
         let d = testkit::TempDir::new("dwarf-progress");
-        let log = d.join("trace.log");
-        let call = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\"}]}}\n";
-        let beat = "{\"type\":\"tool_progress\",\"tool_name\":\"Bash\",\"elapsed_time_seconds\":30,\"heartbeat\":true}\n";
+        let log = d.join("a.saga");
+        let working = |moved| {
+            Entry::new(
+                0,
+                Body::StillWorking {
+                    busy: saga::Busy::Command,
+                    moved,
+                    request: saga::Told::Not,
+                    context_tokens: saga::Told::Not,
+                },
+            )
+            .line()
+        };
+        let call = make::call("t", "Bash", serde_json::json!({}));
+        let beat = working(false);
         std::fs::write(&log, format!("{call}{beat}{beat}{beat}")).unwrap();
         assert_eq!(trace_progress(&log), call.len() as u64);
 
-        let result = "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\"}]}}\n";
         std::fs::OpenOptions::new()
             .append(true)
             .open(&log)
             .unwrap()
-            .write_all(result.as_bytes())
+            .write_all(working(true).as_bytes())
             .unwrap();
         assert_eq!(trace_progress(&log), std::fs::metadata(&log).unwrap().len());
 
@@ -488,19 +494,16 @@ mod tests {
     #[test_id(t1lqlzd)]
     #[test]
     fn a_stop_waits_only_while_a_tool_is_in_flight() {
-        let tool = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"x"},{"type":"tool_use","id":"t","name":"Bash","input":{}}]}}"#;
-        let result =
-            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t"}]}}"#;
-        let text = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}"#;
-        let partial = r#"{"type":"stream_event","event":{}}"#;
+        let tool = make::call("t", "Bash", serde_json::json!({}));
+        let result = make::ended("t", "");
+        let text = make::said("done");
+        let busy = make::busy();
         assert!(
-            !at_boundary(&format!("{tool}\n{partial}\n")),
-            "tool_use with no result is mid-tool"
+            !at_boundary(&format!("{tool}{busy}")),
+            "a call with no end is in flight"
         );
-        assert!(at_boundary(&format!("{tool}\n{result}\n")));
-        assert!(at_boundary(&format!(
-            "{tool}\n{result}\n{text}\n{partial}\n"
-        )));
+        assert!(at_boundary(&format!("{tool}{result}")));
+        assert!(at_boundary(&format!("{tool}{result}{text}{busy}")));
         assert!(at_boundary(""));
     }
 

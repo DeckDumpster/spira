@@ -1,0 +1,94 @@
+//! `saga-adapter claude <prog> [args…]`: runs the tool with this process's environment and the
+//! task on stdin, and prints the session's saga. The tool's own output goes to stderr, where it
+//! is kept as evidence.
+
+use saga_claude::Translator;
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Command, ExitCode, Stdio};
+use std::sync::atomic::{AtomicI32, Ordering};
+
+const USAGE: &str = "usage: saga-adapter claude <program> [args...]";
+
+static CHILD: AtomicI32 = AtomicI32::new(0);
+
+extern "C" fn forward(signal: libc::c_int) {
+    let pid = CHILD.load(Ordering::SeqCst);
+    if pid > 0 {
+        // SAFETY: kill is async-signal-safe.
+        unsafe { libc::kill(pid, signal) };
+    }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+fn emit(out: &mut impl Write, entries: Vec<saga::Entry>) -> std::io::Result<()> {
+    for e in entries {
+        out.write_all(e.line().as_bytes())?;
+    }
+    out.flush()
+}
+
+fn claude(prog: &str, args: &[String]) -> std::io::Result<u8> {
+    let mut out = std::io::stdout().lock();
+    let mut translator = Translator::default();
+    emit(&mut out, translator.open(now_ms()))?;
+    let mut child = match Command::new(prog).args(args).stdout(Stdio::piped()).spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("saga-adapter: cannot start {prog}: {e}");
+            return Ok(127);
+        }
+    };
+    CHILD.store(child.id() as i32, Ordering::SeqCst);
+    let handler = forward as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    // SAFETY: the handler only calls kill.
+    unsafe {
+        libc::signal(libc::SIGTERM, handler);
+        libc::signal(libc::SIGINT, handler);
+    }
+    let mut lines = BufReader::new(child.stdout.take().expect("piped"));
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match lines.read_until(b'\n', &mut line) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+        let _ = std::io::stderr().write_all(&line);
+        emit(
+            &mut out,
+            translator.line(&String::from_utf8_lossy(&line), now_ms()),
+        )?;
+    }
+    let status = child.wait()?;
+    let code = status.code().unwrap_or_else(|| {
+        use std::os::unix::process::ExitStatusExt;
+        128 + status.signal().unwrap_or(0)
+    });
+    Ok(u8::try_from(code).unwrap_or(1))
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.split_first() {
+        Some((tool, rest)) if tool == "claude" && !rest.is_empty() => {
+            match claude(&rest[0], &rest[1..]) {
+                Ok(code) => ExitCode::from(code),
+                Err(e) => {
+                    eprintln!("saga-adapter: {e}");
+                    ExitCode::from(1)
+                }
+            }
+        }
+        _ => {
+            eprintln!("{USAGE}");
+            ExitCode::from(2)
+        }
+    }
+}

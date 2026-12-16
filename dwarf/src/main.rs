@@ -641,7 +641,7 @@ mod tests {
         let (code, out, err) = transcript(d.path(), &["--bead", "sp-x"]);
         assert_eq!((code, out.as_str()), (1, ""), "{err}");
         assert!(
-            err.contains(&d.join("sp-x.log").display().to_string()),
+            err.contains(&d.join("sp-x.saga").display().to_string()),
             "{err}"
         );
     }
@@ -651,8 +651,8 @@ mod tests {
     fn transcript_reads_the_beads_log_and_documents_itself() {
         let d = testkit::TempDir::new("dwarf-transcript-read");
         std::fs::write(
-            d.join("sp-x.log"),
-            "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"hello\"}]}}\n",
+            d.join("sp-x.saga"),
+            saga::make::opened() + &saga::make::said("hello"),
         )
         .unwrap();
         let (code, out, err) = transcript(d.path(), &["--bead", "sp-x"]);
