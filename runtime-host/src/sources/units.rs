@@ -86,3 +86,102 @@ pub fn scripted(
 ) -> UnitRanSource {
     UnitRanSource::scripted(name, units, clock).routed(move |task| stream_of(task))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use runtime::ports::VirtualClock;
+    use runtime::sources::Source;
+    use runtime::units::{
+        DrainFailed, Exit, NextEnd, RanOutput, ScriptedUnits, UnitSpec, Units as _,
+    };
+
+    use super::*;
+
+    /// A backend whose drain fails holding one end, with another still in its connection.
+    struct Failing {
+        ends: Vec<UnitRan>,
+        drains: AtomicU64,
+    }
+
+    fn with_output(r: &UnitRan) -> (UnitRan, RanOutput) {
+        (r.clone(), RanOutput::default())
+    }
+
+    impl UnitCompletions for Failing {
+        fn kind(&self) -> &'static str {
+            "systemd"
+        }
+
+        fn wake(&self) -> runtime::Result<Option<Wake>> {
+            let never: NextEnd = Box::new(|| Box::pin(std::future::pending()));
+            Ok(Some(Wake::Owed(never)))
+        }
+
+        fn ran(&self) -> runtime::Result<Vec<UnitRan>> {
+            Ok(Vec::new())
+        }
+
+        fn ended(&self) -> Drained {
+            self.drains.fetch_add(1, Ordering::SeqCst);
+            Err(DrainFailed {
+                ends: vec![with_output(&self.ends[0])],
+                error: runtime::RuntimeError::new("Subscribe: refused"),
+            })
+        }
+
+        fn held(&self) -> Drained {
+            Ok(vec![with_output(&self.ends[1])])
+        }
+    }
+
+    fn two_ends() -> Vec<UnitRan> {
+        let units = ScriptedUnits::new(Arc::new(VirtualClock::new(0)));
+        for task in ["first", "second"] {
+            units.script(task, 1_000, Exit::Code(0));
+            let spec = UnitSpec {
+                task: task.into(),
+                key: "k".into(),
+                argv: vec!["x".into()],
+                env: vec![],
+                cwd: None,
+            };
+            let h = units.start(&spec).unwrap();
+            units.stop(&h).unwrap();
+        }
+        units.ran().unwrap()
+    }
+
+    #[test_id(trszbcw)]
+    #[tokio::test]
+    async fn a_failed_drain_through_the_hosts_wiring_submits_held_ends_without_draining_again() {
+        let ends = two_ends();
+        let backend = Arc::new(Failing {
+            ends: ends.clone(),
+            drains: AtomicU64::new(0),
+        });
+        let source = over(
+            "unit.ran",
+            backend.clone(),
+            Arc::new(VirtualClock::new(0)),
+            Arc::new(|_| None),
+        )
+        .unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        Box::new(source).run(tx).await;
+        for end in &ends {
+            let s = rx.try_recv().expect("an end");
+            assert_eq!(
+                UnitRan::from_event_kind(&s.kind).unwrap().handle,
+                end.handle
+            );
+        }
+        let last = rx.try_recv().expect("the fault");
+        assert_eq!(
+            last.fault.as_deref(),
+            Some("source unit.ran: Subscribe: refused")
+        );
+        assert_eq!(backend.drains.load(Ordering::SeqCst), 1);
+    }
+}
