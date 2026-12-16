@@ -25,8 +25,8 @@ use std::io::{ErrorKind, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::pin::Pin;
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
 use std::thread::{JoinHandle, Thread};
 use std::time::{Duration, Instant};
@@ -43,8 +43,62 @@ pub enum Keep {
 pub struct Drain {
     /// `None` once taken.
     captured: Arc<Mutex<Option<Vec<u8>>>>,
-    closed: Arc<AtomicBool>,
+    closed: Arc<Closed>,
     reader: JoinHandle<()>,
+}
+
+/// Set, and its waiters woken, when the reader stops, however it stops.
+struct Closed {
+    flag: Mutex<bool>,
+    woken: Condvar,
+}
+
+impl Closed {
+    fn is_set(&self) -> bool {
+        *self.flag.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn set(&self) {
+        *self.flag.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        self.woken.notify_all();
+    }
+
+    /// Blocks until set or `until`; counts the wakes that were neither.
+    fn wait_until(&self, until: Instant, early_wakes: &mut u32) -> bool {
+        let mut flag = self.flag.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if *flag {
+                return true;
+            }
+            let Some(left) = until
+                .checked_duration_since(Instant::now())
+                .filter(|d| !d.is_zero())
+            else {
+                return false;
+            };
+            let (next, timeout) = self
+                .woken
+                .wait_timeout(flag, left)
+                .unwrap_or_else(|e| e.into_inner());
+            flag = next;
+            if !*flag && !timeout.timed_out() {
+                *early_wakes += 1;
+            }
+        }
+    }
+}
+
+struct SetOnDrop(Arc<Closed>);
+
+impl Drop for SetOnDrop {
+    fn drop(&mut self) {
+        self.0.set();
+    }
+}
+
+/// Waits for every drain to close, or `until`, and says whether all did.
+fn wait_all_closed(drains: &[&Drain], until: Instant) -> bool {
+    drains.iter().all(|d| d.wait_closed(until))
 }
 
 /// Starts reading `pipe` on a thread called `name`.
@@ -54,8 +108,11 @@ pub fn drain(
     keep: Keep,
 ) -> std::io::Result<Drain> {
     let captured = Arc::new(Mutex::new(Some(Vec::new())));
-    let closed = Arc::new(AtomicBool::new(false));
-    let (into, at_eof) = (captured.clone(), closed.clone());
+    let closed = Arc::new(Closed {
+        flag: Mutex::new(false),
+        woken: Condvar::new(),
+    });
+    let (into, at_eof) = (captured.clone(), SetOnDrop(closed.clone()));
     let reader = std::thread::Builder::new()
         .name(name.into())
         .spawn(move || {
@@ -75,7 +132,7 @@ pub fn drain(
                     Err(_) => break,
                 }
             }
-            at_eof.store(true, Ordering::SeqCst);
+            drop(at_eof);
         })?;
     Ok(Drain {
         captured,
@@ -87,8 +144,7 @@ pub fn drain(
 impl Drain {
     /// Whether the reader has stopped, at EOF or on a read error.
     pub fn is_closed(&self) -> bool {
-        // A reader that panicked never sets the flag.
-        self.closed.load(Ordering::SeqCst) || self.reader.is_finished()
+        self.closed.is_set()
     }
 
     /// What has arrived so far. Anything read after this call is discarded.
@@ -112,13 +168,11 @@ impl Drain {
 
     /// Waits for [`Drain::is_closed`] until `until`, and says whether it came.
     pub fn wait_closed(&self, until: Instant) -> bool {
-        while !self.is_closed() {
-            if Instant::now() >= until {
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(2)); // clock-safe: waits on the reader's close, capped at the caller's `until`
-        }
-        true
+        self.wait_closed_counting(until, &mut 0)
+    }
+
+    fn wait_closed_counting(&self, until: Instant, early_wakes: &mut u32) -> bool {
+        self.closed.wait_until(until, early_wakes)
     }
 }
 
@@ -525,11 +579,10 @@ impl Proc for SysProc {
         let status =
             kill_group_and_reap(&mut child).map_err(|e| format!("wait for {}: {e}", spec.prog))?;
         let reaped = Instant::now();
-        while !(out.is_closed() && err.is_closed())
-            && (started.elapsed() < spec.deadline || reaped.elapsed() < DRAIN_GRACE)
-        {
-            std::thread::sleep(Duration::from_millis(2));
-        }
+        wait_all_closed(
+            &[&out, &err],
+            (started + spec.deadline).max(reaped + DRAIN_GRACE),
+        );
         Ok(ProcOutput {
             code: status.code(),
             stdout: out.take(),
@@ -665,6 +718,162 @@ mod tests {
         SysProc.run(&spec).unwrap();
         assert_eq!(started() - before, 2);
         assert_eq!(spira_provider_sdk::tally::started(), started());
+    }
+
+    struct PanicsOnSignal(std::sync::mpsc::Receiver<()>);
+
+    impl Read for PanicsOnSignal {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            self.0.recv().unwrap();
+            panic!("the reader dies");
+        }
+    }
+
+    #[test_id(t6e8i6r)]
+    #[test]
+    fn a_wait_for_a_close_is_woken_by_the_close_with_no_wake_before_it() {
+        let (r, w) = std::io::pipe().unwrap();
+        let d = Arc::new(drain("t-wake", r, Keep::All).unwrap());
+        let waiter = {
+            let d = d.clone();
+            let (began, began_rx) = std::sync::mpsc::channel();
+            let h = std::thread::spawn(move || {
+                let mut early = 0;
+                began.send(()).unwrap();
+                (d.wait_closed_counting(soon(), &mut early), early)
+            });
+            began_rx.recv().unwrap();
+            h
+        };
+        drop(w);
+        assert_eq!(waiter.join().unwrap(), (true, 0));
+    }
+
+    #[test_id(t6libz9)]
+    #[test]
+    fn a_wait_for_a_drain_whose_reader_panics_is_woken_by_the_panic() {
+        let (go, signal) = std::sync::mpsc::channel();
+        let d = Arc::new(drain("t-panic", PanicsOnSignal(signal), Keep::All).unwrap());
+        let waiter = {
+            let d = d.clone();
+            let (began, began_rx) = std::sync::mpsc::channel();
+            let h = std::thread::spawn(move || {
+                let mut early = 0;
+                began.send(()).unwrap();
+                (d.wait_closed_counting(soon(), &mut early), early)
+            });
+            began_rx.recv().unwrap();
+            h
+        };
+        go.send(()).unwrap();
+        assert_eq!(waiter.join().unwrap(), (true, 0));
+    }
+
+    #[test_id(tj7idb8)]
+    #[test]
+    fn a_pipe_never_closed_leaves_the_wait_to_return_false_at_its_cap_with_no_wake_before() {
+        let (r, _w) = std::io::pipe().unwrap();
+        let d = drain("t-held", r, Keep::All).unwrap();
+        let mut early = 0;
+        assert!(!d.wait_closed_counting(Instant::now() + Duration::from_millis(50), &mut early));
+        assert_eq!(early, 0);
+    }
+
+    #[test_id(ticowr6)]
+    #[test]
+    fn a_drain_already_closed_is_waited_on_without_a_wake() {
+        let (r, w) = std::io::pipe().unwrap();
+        let d = drain("t-done", r, Keep::All).unwrap();
+        drop(w);
+        assert!(d.wait_closed(soon()));
+        let mut early = 0;
+        assert!(d.wait_closed_counting(soon(), &mut early));
+        assert_eq!(early, 0);
+    }
+
+    #[test_id(tkwmcxe)]
+    #[test]
+    fn waiting_for_two_drains_returns_true_once_the_second_closes() {
+        let (r1, w1) = std::io::pipe().unwrap();
+        let (r2, w2) = std::io::pipe().unwrap();
+        let (a, b) = (
+            drain("t-a", r1, Keep::All).unwrap(),
+            drain("t-b", r2, Keep::All).unwrap(),
+        );
+        drop(w1);
+        let h = std::thread::spawn(move || wait_all_closed(&[&a, &b], soon()));
+        drop(w2);
+        assert!(h.join().unwrap());
+    }
+
+    /// A program that exits once a program outside its group, which it waits to see start, holds its
+    /// stdout and stderr until `gate` is written to, then prints a second line and closes them.
+    fn holder_spec(gate: &std::path::Path, deadline: Duration) -> ProcSpec {
+        let script = format!(
+            "setsid sh -c 'echo > {r}; read _ < {g}; echo second; exec 1>&- 2>&-' & read _ < {r}; echo first",
+            g = gate.display(),
+            r = gate.with_extension("ready").display()
+        );
+        ProcSpec {
+            prog: "sh".into(),
+            args: vec!["-c".into(), script],
+            stdin: vec![],
+            deadline,
+        }
+    }
+
+    fn fifo(dir: &testkit::TempDir) -> std::path::PathBuf {
+        let path = dir.path().join("gate");
+        let c = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        // SAFETY: `c` is a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let ready = std::ffi::CString::new(path.with_extension("ready").to_str().unwrap()).unwrap();
+        // SAFETY: `ready` is a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(ready.as_ptr(), 0o600) }, 0);
+        path
+    }
+
+    fn release(gate: &std::path::Path) {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(gate)
+            .unwrap()
+            .write_all(b"go\n")
+            .unwrap();
+    }
+
+    // Exception to law-a-unit-test-calls-no-binary: the subject is the wait on a real child's pipes.
+    #[test_id(tt6htwy)]
+    #[test]
+    fn a_run_returns_the_full_output_once_a_child_that_outlived_the_program_closes_its_pipes() {
+        let _spawns = SPAWNS.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = testkit::TempDir::new("holder");
+        let gate = fifo(&dir);
+        let spec = holder_spec(&gate, Duration::from_secs(60));
+        let (done, finished) = std::sync::mpsc::channel();
+        let run = std::thread::spawn(move || {
+            let out = SysProc.run(&spec);
+            done.send(()).unwrap();
+            out
+        });
+        assert!(finished.recv_timeout(Duration::from_millis(300)).is_err());
+        release(&gate);
+        let out = run.join().unwrap().unwrap();
+        assert_eq!(out.stdout, b"first\nsecond\n");
+    }
+
+    // Exception to law-a-unit-test-calls-no-binary: the subject is the wait on a real child's pipes.
+    #[test_id(t9evxpu)]
+    #[test]
+    fn a_run_whose_holder_never_closes_returns_at_its_cap_with_what_was_captured() {
+        let _spawns = SPAWNS.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = testkit::TempDir::new("holder-open");
+        let gate = fifo(&dir);
+        let out = SysProc
+            .run(&holder_spec(&gate, Duration::from_millis(100)))
+            .unwrap();
+        assert_eq!(out.stdout, b"first\n");
+        release(&gate);
     }
 
     // Exception to law-a-unit-test-calls-no-binary: the subject is signal delivery to a real child.
