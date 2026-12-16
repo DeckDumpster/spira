@@ -253,11 +253,18 @@ pub(crate) fn served(
     body: Option<&str>,
 ) -> (i32, String, String) {
     let (code, out, err) = forward_with(socket_path, argv, body);
-    if let Some(token) = spira_store::lc_call::parked_token(&out).filter(|_| code == 2) {
-        let held = spira_store::lc_call::LcClient::socket(socket_path);
-        return match held.await_parked(token) {
+    if spira_store::lc_call::parked_token(&out).is_some() {
+        let reply = spira_store::lc_call::Reply {
+            code,
+            out,
+            err,
+            read_ended: false,
+        };
+        return match spira_store::lc_call::LcClient::socket(socket_path)
+            .finish_parked(reply, argv, body)
+        {
             Ok(r) => (r.code, r.out, r.err),
-            Err(e) => (2, String::new(), format!("cannot tell: {token}: {e}\n")),
+            Err(e) => (2, String::new(), format!("cannot tell: {e}\n")),
         };
     }
     match spira_store::lc_call::queued_id(&out) {

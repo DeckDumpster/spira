@@ -624,6 +624,75 @@ fn a_recorded_filing_whose_check_ends_in_a_fault_is_refused_with_the_failing_com
     );
 }
 
+#[test_id(t2d417v)]
+#[test]
+fn a_refused_recorded_filing_sent_again_under_its_request_id_is_judged_again() {
+    let seed = World::new();
+    let j = Judged::new(&seed).waiting(std::time::Duration::ZERO);
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = std::sync::Mutex::new(held);
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    j.checking(move |_| {
+        held.lock().unwrap().recv().ok();
+        match calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+            0 => Err("boom".into()),
+            _ => Ok(met()),
+        }
+    });
+    let world = std::sync::Arc::new(std::sync::Mutex::new(World::new()));
+    let door = parking_door(&world, &j);
+    let ans = door(request(&CREATE, SPEC, Some("r-2")));
+    release.send(()).unwrap();
+    assert_eq!(awaited(&door, &ans).code, bead::guard::REFUSED);
+    release.send(()).unwrap();
+    let again = door(request(&CREATE, SPEC, Some("r-2")));
+    let filed = awaited(&door, &again);
+    assert_eq!(
+        (filed.code, filed.stdout.as_str()),
+        (0, "sp-new\n"),
+        "{filed:?}"
+    );
+}
+
+#[test_id(thps0u3)]
+#[test]
+fn a_recorded_filing_whose_landing_ref_moved_waits_for_the_new_commits_check() {
+    let seed = World::new();
+    let j = Judged::new(&seed).waiting(std::time::Duration::ZERO);
+    let (release, calls) = held_check(&j, met());
+    let world = std::sync::Arc::new(std::sync::Mutex::new(World::new()));
+    let door = parking_door(&world, &j);
+    let ans = door(request(&CREATE, SPEC, None));
+    *j.commit.lock().unwrap() = "deadbeef00000000".into();
+    release.send(()).unwrap();
+    release.send(()).unwrap();
+    let filed = awaited(&door, &ans);
+    assert_eq!(
+        (filed.code, filed.stdout.as_str()),
+        (0, "sp-new\n"),
+        "{filed:?}"
+    );
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+#[test_id(tsvrhiv)]
+#[test]
+fn with_no_service_to_hold_it_a_filing_waits_out_its_check_and_is_filed_once() {
+    let w = World::new();
+    let j = Judged::new(&w).waiting(std::time::Duration::ZERO);
+    let (release, calls) = held_check(&j, met());
+    let mut runs = 0;
+    let ans = crate::serve::parked::settle_here(&mut || {
+        runs += 1;
+        let ans = served_with(&w, &j, &CREATE, SPEC);
+        release.send(()).ok();
+        ans
+    });
+    assert_eq!((ans.code, ans.stdout.as_str()), (0, "sp-new\n"), "{ans:?}");
+    assert_eq!(runs, 2, "refused while unsettled, then filed");
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
 #[test_id(tbq5m1h)]
 #[test]
 fn a_met_verdict_is_not_used_once_the_landing_ref_moves() {

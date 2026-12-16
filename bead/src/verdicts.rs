@@ -15,6 +15,13 @@ pub struct ContractState {
     pub registration: String,
 }
 
+impl ContractState {
+    /// ` at <commit>`, as a message names the state.
+    pub fn at(&self) -> String {
+        format!(" at {}", self.commit.chars().take(12).collect::<String>())
+    }
+}
+
 pub type Settled = Result<CheckRun, String>;
 
 /// A verdict is a check that judged: met, or not met naming a clause. Anything else is the

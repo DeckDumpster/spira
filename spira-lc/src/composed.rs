@@ -338,7 +338,11 @@ pub(crate) fn contract_verdict(content: &dyn Content, repo: &str) -> Answer {
             }
         }
     };
-    match policy.contract.judge(repo) {
+    // No wait: this request is answered at once and its caller waits on `filing-await`.
+    match policy
+        .contract
+        .judge_within(repo, std::time::Duration::ZERO)
+    {
         Some(settled) => Answer::out(0, bead::door::verdict_text(&settled)),
         None => Answer {
             code: callers::CANNOT_TELL,

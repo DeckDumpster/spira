@@ -5,7 +5,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use bead::verdicts::{take_unsettled, Pending};
-use spira_store::lc_call::{parked_token, FILING_AWAIT_VERB, RESTART_CUT_MESSAGE, WATCH_HOLD_MS};
+use spira_store::lc_call::{parked_token, FILING_AWAIT_VERB, LOST_FILING_MESSAGE, WATCH_HOLD_MS};
 
 use super::{Request, Work};
 use crate::callers::Answer;
@@ -20,11 +20,23 @@ struct Filing {
     answer: Option<Answer>,
 }
 
-#[derive(Default)]
 struct State {
     filings: std::collections::VecDeque<Filing>,
-    recorded: u64,
+    /// The last token's number, begun from the clock so no restart hands out one again.
+    recorded: u128,
     stopping: bool,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        State {
+            filings: Default::default(),
+            recorded: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos()),
+            stopping: false,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -55,12 +67,18 @@ fn recorded(token: &str, pending_on: &str) -> Answer {
     )
 }
 
+/// The answer for a filing this process does not, or will no longer, hold.
+fn lost(token: &str) -> Answer {
+    Answer {
+        code: CANNOT_TELL,
+        stderr: format!("cannot tell: {FILING_AWAIT_VERB}: {LOST_FILING_MESSAGE} as {token}, so nothing says it was made; look it up by title, then file it again\n"),
+        rejudge: true,
+        ..Default::default()
+    }
+}
+
 fn check_of(p: &Pending) -> String {
-    let at = p
-        .state
-        .as_ref()
-        .map(|s| format!(" at {}", s.commit.chars().take(12).collect::<String>()))
-        .unwrap_or_default();
+    let at = p.state.as_ref().map(|s| s.at()).unwrap_or_default();
     format!("the contract check for {}{at}", p.repo)
 }
 
@@ -69,13 +87,16 @@ impl Parked {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The answer to a send of a request already recorded here: the one its filing got, or
-    /// that it is still recorded.
+    /// The answer to a send of a request already recorded here: that it is still recorded, or,
+    /// for a resend of one that was filed, the bead's. A refused one is judged again.
     fn replayed(&self, req: &Request) -> Option<Answer> {
         let state = self.lock();
         let found = state.filings.iter().find(|f| {
             let resent = req.request_id.is_some() && f.request.request_id == req.request_id;
-            resent || (f.answer.is_none() && same(&f.request, req))
+            match &f.answer {
+                Some(ans) => resent && ans.code == 0,
+                None => resent || same(&f.request, req),
+            }
         })?;
         Some(
             found
@@ -177,16 +198,8 @@ impl Parked {
             Some(Filing {
                 answer: Some(ans), ..
             }) => ans.clone(),
-            Some(_) if state.stopping => held(
-                &format!("parked {token}"),
-                format!("cannot tell: {RESTART_CUT_MESSAGE}\n"),
-            ),
-            Some(_) => recorded(token, "its contract check"),
-            None => Answer {
-                code: CANNOT_TELL,
-                stderr: format!("cannot tell: {FILING_AWAIT_VERB}: no filing {token} is recorded here, so nothing says it was made; look it up by title, then file it again\n"),
-                ..Default::default()
-            },
+            Some(_) if !state.stopping => recorded(token, "its contract check"),
+            _ => lost(token),
         }
     }
 

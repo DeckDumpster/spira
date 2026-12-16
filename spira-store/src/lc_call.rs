@@ -49,10 +49,20 @@ pub const STILL_REFUSING_MESSAGE: &str = "the content store still refuses connec
 /// answers with the filing's own answer, or with the same [`parked_token`] line once its hold passes.
 pub const FILING_AWAIT_VERB: &str = "filing-await";
 
-/// The holds a client spends on one recorded filing: past the 300 s the contract check behind it
-/// is bounded at.
-// batch-job: waits out a full contract check; each hold is woken by the filing being made.
+/// What [`FILING_AWAIT_VERB`] says of a filing the service does not hold: it restarted, and the
+/// client sends the filing again.
+pub const LOST_FILING_MESSAGE: &str = "the service holds no such recorded filing";
+
+/// How often a filing lost to a restart is sent again.
+const PARKED_RESENDS: usize = 2;
+
+/// The holds a client spends on one recorded filing.
 const PARKED_HOLDS: usize = 12;
+
+/// How long those holds wait in all: past the 300 s the contract check behind a filing is bounded
+/// at. A caller with a deadline of its own around a filing gives it at least this.
+// batch-job: waits out a full contract check; each hold is woken by the filing being made.
+pub const PARKED_WAIT: Duration = Duration::from_millis(PARKED_HOLDS as u64 * WATCH_HOLD_MS);
 
 /// The token in `out` when the service recorded the filing to make later (`parked wf-<n>`).
 pub fn parked_token(out: &str) -> Option<&str> {
@@ -1199,19 +1209,39 @@ impl LcClient {
             self.transport
                 .exchange_kind(&argv, stdin, self.deadline, self.not_running_wait)
         })?;
-        if reply.code == CANNOT_TELL {
-            if let Some(token) = parked_token(&reply.out) {
-                return self.await_parked(token);
-            }
-        }
+        let reply = self.finish_parked(reply, &argv, stdin)?;
         match queued_id(&reply.out) {
             Some(id) if reply.code == 0 => self.await_record(id),
             _ => Ok(reply),
         }
     }
 
+    /// `reply` to `argv`, or, where it says the filing was recorded, the answer the filing got.
+    /// A service that restarted and lost it is sent it again.
+    pub fn finish_parked(
+        &self,
+        mut reply: Reply,
+        argv: &[String],
+        stdin: Option<&str>,
+    ) -> Result<Reply, LcError> {
+        for _ in 0..=PARKED_RESENDS {
+            let Some(token) = parked_token(&reply.out).filter(|_| reply.code == CANNOT_TELL) else {
+                break;
+            };
+            let held = self.await_parked(token)?;
+            if held.code != CANNOT_TELL || !held.err.contains(LOST_FILING_MESSAGE) {
+                return Ok(held);
+            }
+            reply = under_ceiling(self.ceiling, || {
+                self.transport
+                    .exchange_kind(argv, stdin, self.deadline, self.not_running_wait)
+            })?;
+        }
+        Ok(reply)
+    }
+
     /// The answer of the recorded filing `token`, held for on the service until it is made.
-    pub fn await_parked(&self, token: &str) -> Result<Reply, LcError> {
+    fn await_parked(&self, token: &str) -> Result<Reply, LcError> {
         let hold = [
             FILING_AWAIT_VERB.to_string(),
             token.to_string(),
@@ -3165,6 +3195,49 @@ mod tests {
                 "{name} launches a process instead of calling LcClient"
             );
         }
+    }
+
+    /// A service that records a filing and restarts before making it: the first hold finds
+    /// nothing, and the filing sent again is made.
+    #[derive(Default)]
+    struct Restarted(std::sync::Mutex<Vec<String>>);
+
+    impl Transport for Restarted {
+        fn exchange(&self, argv: &[String], _: Option<&str>, _: Duration) -> Result<Reply, String> {
+            let mut sent = self.0.lock().unwrap();
+            sent.push(argv[..2].join(" "));
+            let (code, out, err) = match sent.len() {
+                1 => (CANNOT_TELL, "parked wf-1\n", ""),
+                2 => (CANNOT_TELL, "", LOST_FILING_MESSAGE),
+                3 => (CANNOT_TELL, "parked wf-2\n", ""),
+                _ => (0, "sp-new\n", ""),
+            };
+            Ok(Reply {
+                code,
+                out: out.into(),
+                err: err.into(),
+                read_ended: false,
+            })
+        }
+    }
+
+    #[test_id(te73ces)]
+    #[test]
+    fn a_recorded_filing_lost_to_a_restart_is_sent_again_and_waited_for() {
+        let service = Arc::new(Restarted::default());
+        let reply = LcClient::over(service.clone(), true)
+            .call_stdin(&["content", "create"], "body")
+            .unwrap();
+        assert_eq!((reply.code, reply.out.as_str()), (0, "sp-new\n"));
+        assert_eq!(
+            *service.0.lock().unwrap(),
+            [
+                "content create",
+                "filing-await wf-1",
+                "content create",
+                "filing-await wf-2"
+            ]
+        );
     }
 }
 

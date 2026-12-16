@@ -710,3 +710,68 @@ fn a_new_instance_owes_the_read_only_once_none_is_left_or_the_scheduler_changed(
     assert!(owes(), "another scheduler's record is not this one's");
     drop(restarted);
 }
+
+/// A content door whose contract check is unsettled: the create is recorded, and the hold on it
+/// answers with the bead.
+fn unsettled_door(socket: &std::path::Path) -> std::sync::mpsc::Receiver<String> {
+    let listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
+    let (heard, calls) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut from = BufReader::new(&stream);
+            let mut line = String::new();
+            if from.read_line(&mut line).is_err() {
+                continue;
+            }
+            let head: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+            let argv = head.get("argv").unwrap_or(&head).as_array().unwrap();
+            let mut body = vec![0; head["len"].as_u64().unwrap_or(0) as usize];
+            std::io::Read::read_exact(&mut from, &mut body).unwrap();
+            let (verb, sub) = (argv[0].as_str().unwrap(), argv[1].as_str().unwrap());
+            let (code, out) = match (verb, sub) {
+                ("content", "ref") => (0, "[]"),
+                ("content", "create") => (2, "parked wf-1\n"),
+                ("filing-await", "wf-1") => (0, "sp-new\n"),
+                _ => (2, "unexpected"),
+            };
+            let _ = heard.send(format!("{verb} {sub}"));
+            let _ = write!(
+                &stream,
+                "{{\"exit_code\":{code},\"len\":{}}}\n{out}",
+                out.len()
+            );
+        }
+    });
+    calls
+}
+
+#[test_id(to5qye0)]
+#[test]
+fn a_work_filing_that_meets_an_unsettled_verdict_is_filed_within_its_acts_deadline() {
+    let dir = testkit::TempDir::new("intake-unsettled");
+    let socket = dir.path().join("lc.sock");
+    let calls = unsettled_door(&socket);
+    let act = intake::Filing {
+        title: "t".into(),
+        ext_ref: "github:o/r#1".into(),
+        bead_repo: "r".into(),
+        author: "alice".into(),
+        text: "b".into(),
+        reopen_of: vec![],
+        reopen: None,
+    };
+    let input = serde_json::to_string(&intake::Pinned {
+        cfg: Default::default(),
+        act,
+    })
+    .unwrap();
+    assert_eq!(
+        worker_github::intake_gh::run_file_work(&socket, &input),
+        Ok("filed github:o/r#1".into())
+    );
+    assert_eq!(
+        calls.try_iter().collect::<Vec<_>>(),
+        ["content ref", "content create", "filing-await wf-1"]
+    );
+    assert!(u128::from(intake::FILE_DEADLINE_MS) >= spira_store::lc_call::PARKED_WAIT.as_millis());
+}

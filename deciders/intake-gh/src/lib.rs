@@ -61,6 +61,8 @@ pub const CLOSED_LOOKUPS: usize = 30;
 pub const CLOSED_LOOKUP_SECS: u64 = 45;
 pub const OBSERVE_DEADLINE_MS: u64 = 120_000;
 const STORE_DEADLINE_MS: u64 = 120_000;
+// batch-job: a filing the content door records waits out its 300 s contract check.
+pub const FILE_DEADLINE_MS: u64 = 390_000;
 const NOTE_DEADLINE_MS: u64 = 30_000;
 const HOUR_S: u64 = 3_600;
 

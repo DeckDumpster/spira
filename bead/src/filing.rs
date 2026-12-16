@@ -439,6 +439,11 @@ impl Contract {
     /// The verdict on `repo`; `None` while its remembered check is unsettled after this
     /// contract's wait (`crate::verdicts::take_unsettled` then holds it).
     pub fn judge(&self, repo: &str) -> Option<Settled> {
+        self.judge_within(repo, self.remembers_for().unwrap_or_default())
+    }
+
+    /// [`judge`](Self::judge) waiting `wait` rather than this contract's own.
+    pub fn judge_within(&self, repo: &str, wait: Duration) -> Option<Settled> {
         let Some(m) = &self.memory else {
             return Some((self.check)(repo));
         };
@@ -446,7 +451,7 @@ impl Contract {
         let (check, name) = (self.check.clone(), repo.to_string());
         match m
             .verdicts
-            .ask(repo, state.as_ref(), m.wait, move || check(&name))
+            .ask(repo, state.as_ref(), wait, move || check(&name))
         {
             Asked::Settled(settled) => Some(settled),
             Asked::StillRunning => None,
@@ -458,7 +463,7 @@ impl Contract {
         self.memory
             .as_ref()
             .and_then(|m| (m.state)(repo))
-            .map(|s| format!(" at {}", s.commit.chars().take(12).collect::<String>()))
+            .map(|s| s.at())
             .unwrap_or_default()
     }
 
