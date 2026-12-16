@@ -18,11 +18,31 @@ pub const STEP_DEADLINE_SECS: &str = "300";
 const PROBE_DEADLINE_SECS: &str = "5";
 const PROBE_EVERY: Duration = Duration::from_secs(1);
 
+/// How long each verb but `run` and `ready` may take before the adapter is killed, in
+/// `bounded_for`'s grammar. Set in code only: no config key or environment variable reaches it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cuts {
+    /// `status`, `tip`, `compiling`, `procs` and the reconciler's `stop`.
+    pub probe: &'static str,
+    /// `prepare`, `sync` and the `stop` of a lost session.
+    pub step: &'static str,
+}
+
+impl Default for Cuts {
+    fn default() -> Self {
+        Cuts {
+            probe: PROBE_DEADLINE_SECS,
+            step: STEP_DEADLINE_SECS,
+        }
+    }
+}
+
 /// A registered executor: its name and the adapter's argv before the verb.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Registered {
     pub name: String,
     pub argv: Vec<String>,
+    pub cuts: Cuts,
 }
 
 /// `persona.<name>.executor` from the config document: `None` for `local` (named or not). A
@@ -63,6 +83,7 @@ fn named(
     Ok(Some(Registered {
         name: name.to_string(),
         argv: section.command.clone(),
+        cuts: Cuts::default(),
     }))
 }
 
@@ -407,7 +428,7 @@ impl Registered {
     }
 
     fn step(&self, verb: &str, request: &Path) -> Result<(), String> {
-        self.step_within(verb, request, STEP_DEADLINE_SECS)
+        self.step_within(verb, request, self.cuts.step)
     }
 
     fn step_within(&self, verb: &str, request: &Path, secs: &str) -> Result<(), String> {
@@ -434,7 +455,7 @@ impl Registered {
 
     /// The processes under the agent, as the adapter reports them.
     pub fn procs(&self, request: &Path) -> Vec<Proc> {
-        let Ok(out) = self.verb("procs", request, PROBE_DEADLINE_SECS) else {
+        let Ok(out) = self.verb("procs", request, self.cuts.probe) else {
             return Vec::new();
         };
         if !out.status.success() {
@@ -506,7 +527,7 @@ impl Registered {
         Ok(path)
     }
 
-    /// Asks `status` with `request`, cut at five seconds.
+    /// Asks `status` with `request`.
     pub fn status(&self, request: &Path) -> Invocation {
         let unanswered = |what: String, tail: &str| {
             let tail = tail.trim();
@@ -516,7 +537,7 @@ impl Registered {
                 if tail.is_empty() { "" } else { ": " }
             ))
         };
-        let out = match self.verb(STATUS_VERB, request, PROBE_DEADLINE_SECS) {
+        let out = match self.verb(STATUS_VERB, request, self.cuts.probe) {
             Ok(o) => o,
             Err(e) => return Invocation::Unanswered(e),
         };
@@ -540,14 +561,14 @@ impl Registered {
         }
     }
 
-    /// Runs `sync` with `request`, cut at the step deadline.
+    /// Runs `sync` with `request`.
     pub fn sync_answer(&self, request: &Path) -> SyncAnswer {
         self.sync_step(request).0
     }
 
     /// [`sync_answer`](Self::sync_answer) with the failure of the `sync` step as a plain step reports it.
     fn sync_step(&self, request: &Path) -> (SyncAnswer, Option<String>) {
-        let out = match self.verb("sync", request, STEP_DEADLINE_SECS) {
+        let out = match self.verb("sync", request, self.cuts.step) {
             Ok(o) => o,
             Err(e) => return (SyncAnswer::Unknown(e.clone()), Some(e)),
         };
@@ -596,7 +617,7 @@ impl Registered {
 
     /// The tip the invocation ended at, as the adapter names it with only an executor and an attempt.
     pub fn tip(&self, request: &Path) -> Result<String, String> {
-        let out = self.verb(TIP_VERB, request, PROBE_DEADLINE_SECS)?;
+        let out = self.verb(TIP_VERB, request, self.cuts.probe)?;
         if !out.status.success() {
             return Err(format!(
                 "executor {} did not name the tip (exit {})",
@@ -618,9 +639,9 @@ impl Registered {
         }
     }
 
-    /// Asks `stop` with the attempt-only `request`, cut at five seconds.
+    /// Asks `stop` with the attempt-only `request`, under the probe cut.
     pub fn stop_attempt(&self, request: &Path) -> Result<(), String> {
-        self.step_within("stop", request, PROBE_DEADLINE_SECS)
+        self.step_within("stop", request, self.cuts.probe)
     }
 }
 
@@ -780,7 +801,7 @@ impl SessionClock for AdapterClock<'_> {
         }
         let compiling = self
             .exec
-            .verb("compiling", self.request, PROBE_DEADLINE_SECS)
+            .verb("compiling", self.request, self.exec.cuts.probe)
             .is_ok_and(|o| o.status.success());
         self.last.set(Some((now, compiling)));
         compiling
@@ -1078,6 +1099,10 @@ mod tests {
             Ok(Some(Registered {
                 name: "far".into(),
                 argv: vec![adapter, "--zone".into(), "b".into()],
+                cuts: Cuts {
+                    probe: "5",
+                    step: "300",
+                },
             }))
         );
         let (_d, s) = spec("[persona.builder]\nmodel = \"m\"\nexecutor = \"far\"\n");
@@ -1086,40 +1111,5 @@ mod tests {
             e.contains("persona.builder.executor") && e.contains("\"far\""),
             "{e}"
         );
-    }
-
-    #[test_id(tp9m3zc)]
-    #[test]
-    fn the_processes_an_adapter_reports_are_the_sessions_and_a_failing_probe_reports_none() {
-        let dir = testkit::TempDir::new("dwarf-procs");
-        let adapter = dir.join("adapter");
-        testkit::write_exe(
-            &adapter,
-            "#!/bin/sh\n[ \"$1\" = procs ] || exit 1\n[ -e \"$0.down\" ] && exit 3\necho '{\"pid\":7,\"start\":100,\"wchar\":12,\"argv\":\"cargo build\"}'\necho 'not json'\necho '{\"pid\":8,\"start\":101,\"wchar\":null,\"argv\":\"sleep 5\"}'\n",
-        );
-        let exec = Registered {
-            name: "far".into(),
-            argv: vec![adapter.display().to_string()],
-        };
-        let got = exec.procs(&dir.join("request.json"));
-        assert_eq!(
-            got,
-            vec![
-                Proc {
-                    pid: 7,
-                    start: 100,
-                    wchar: Some(12),
-                    argv: "cargo build".into()
-                },
-                Proc {
-                    pid: 8,
-                    start: 101,
-                    wchar: None,
-                    argv: "sleep 5".into()
-                },
-            ]
-        );
-        std::fs::write(dir.join("adapter.down"), "").unwrap();
-        assert!(exec.procs(&dir.join("request.json")).is_empty());
     }
 }

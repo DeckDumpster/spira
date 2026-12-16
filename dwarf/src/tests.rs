@@ -1919,6 +1919,7 @@ pub(crate) mod verdict_run {
                 let remote = settings(Some(crate::executor::Registered {
                     name: "r".into(),
                     argv: vec!["adapter".into()],
+                    cuts: Default::default(),
                 }));
                 (local, remote)
             },

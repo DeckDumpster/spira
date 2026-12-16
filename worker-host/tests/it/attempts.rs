@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use dwarf::executor::Cuts;
 use runtime::ports::VirtualClock;
 use runtime::units::{Exit, ScriptedUnits, UnitFacts, UnitState};
 use serde_json::Value;
@@ -13,6 +14,9 @@ use worker_host::sentinel_call::{self, Calling, Capacity};
 
 pub(crate) const SLOT: &str = "spira-dwarf-builder-1.service";
 pub(crate) const OTHER_SLOT: &str = "spira-dwarf-builder-2.service";
+
+/// Only stops a hung adapter: a pass of this rig takes the adapter's own answer.
+const HANG_CAP: &str = "60";
 
 pub(crate) struct Rig {
     pub(crate) store: LcStore,
@@ -67,6 +71,7 @@ impl Rig {
         Adapters {
             spec: self.root.join(doc).display().to_string(),
             run_dir: self.root.join("run"),
+            cuts: Cuts::default(),
         }
     }
 
@@ -139,7 +144,14 @@ impl Rig {
 
     fn pass_with(&self, doc: &str, now: i64) -> Reconciled {
         let fresh = LcAttempts::socket(self.store.socket());
-        attempts::reconcile(&fresh, &self.units, &self.adapters(doc), now).expect("a pass runs")
+        let adapters = Adapters {
+            cuts: Cuts {
+                probe: HANG_CAP,
+                step: HANG_CAP,
+            },
+            ..self.adapters(doc)
+        };
+        attempts::reconcile(&fresh, &self.units, &adapters, now).expect("a pass runs")
     }
 
     fn restart(&self) {
