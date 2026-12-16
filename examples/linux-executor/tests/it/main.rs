@@ -192,7 +192,12 @@ fn an_attempt_that_has_not_ended_is_running_and_one_never_started_here_is_ended(
 #[test]
 fn stop_ends_the_agent_and_the_process_it_started() {
     let rig = Rig::new();
-    let req = rig.request("r", &["sleep 300 & wait"]);
+    let child_file = rig.root.path().join("run/child");
+    let script = format!(
+        "sleep 300 & echo $! > {0}.tmp && mv {0}.tmp {0}; wait",
+        child_file.display()
+    );
+    let req = rig.request("r", &[&script]);
     let mut run = Command::new(executor())
         .arg("--state")
         .arg(rig.state())
@@ -205,27 +210,21 @@ fn stop_ends_the_agent_and_the_process_it_started() {
         .unwrap();
     let session_file = rig.state().join("attempts/attempt-at-1/session");
     std::fs::create_dir_all(session_file.parent().unwrap()).unwrap();
-    await_file(&session_file, WITHIN, |p| p.is_file().then_some(()));
-    let session: u32 = std::fs::read_to_string(&session_file)
-        .unwrap()
-        .split(' ')
-        .next()
-        .unwrap()
-        .parse()
-        .unwrap();
-    let listed = loop {
-        let out = rig.says("procs", &req);
-        if out.lines().count() >= 2 {
-            break out;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    let child = listed
+    let session: u32 = await_file(&session_file, WITHIN, |p| {
+        let text = std::fs::read_to_string(p).ok()?;
+        let (pid, start) = text.trim().split_once(' ')?;
+        start.parse::<u64>().ok()?;
+        pid.parse().ok()
+    });
+    let child_pid: u32 = await_file(&child_file, WITHIN, |p| {
+        std::fs::read_to_string(p).ok()?.trim().parse().ok()
+    });
+    let child = rig
+        .says("procs", &req)
         .lines()
         .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
-        .find(|p| p["argv"][0] == "sleep")
+        .find(|p| p["pid"] == child_pid)
         .expect("the session's child is listed");
-    let child_pid = child["pid"].as_u64().unwrap() as u32;
     assert!(child["start"].as_u64().unwrap() > 0);
     assert!(alive(session) && alive(child_pid));
     assert!(rig.verb("stop", &req).status.success());
