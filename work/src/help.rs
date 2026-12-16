@@ -468,10 +468,10 @@ pub static ENTRIES: &[Entry] = &[
     Entry {
         verb: "review",
         group: Group::Review,
-        does: "Launches one read-only reviewer session over your bead's text and your branch's diff, and prints its findings, one `- file:line — what to change` per line. It changes nothing.",
+        does: "Launches one read-only reviewer session over your bead's text, the plan it is part of with your notes, and your branch's diff, and prints its findings, one `- file:line — what to change` per line. It changes nothing.",
         when: "Before you submit. Answer each finding in your submission.",
         args: &["[--timeout SECONDS]   (default 600)", "[--base REF]   (default local/main)"],
-        checks: &["the bead's text is read through `work show`", "the reviewer runs with your persona's configured model", "a reviewer that outlives the timeout is stopped; exit 124", "a review that cannot run exits 3"],
+        checks: &["the bead's text is read through `work show`", "an item that is part of a plan is reviewed with that plan and the item's notes", "the reviewer runs with your persona's configured model", "a reviewer that outlives the timeout is stopped; exit 124", "a review that cannot run exits 3"],
         refusals: &[
             Refusal { id: R::ReviewArgs, text: "{err}", fix: "`work review [--timeout SECONDS] [--base REF]`; the timeout is a whole number of seconds, at least 1" },
             Refusal { id: R::ReviewShow, text: "work show refused (exit {code}): {err}", fix: "run it from your bead's own session; `work show` must answer first" },

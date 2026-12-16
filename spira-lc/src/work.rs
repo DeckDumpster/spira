@@ -106,6 +106,10 @@ fn run(
     checked: &mut dyn crate::source_check::World,
 ) -> (i32, String) {
     match verb {
+        "show" if rest == [PLAN_FLAG] => match crate::plan_reads::for_review(bead_id) {
+            Ok(plan) => (0, plan),
+            Err(e) => (CANNOT_TELL, format!("cannot tell: {e}")),
+        },
         "show" => cmd_show(bead_id),
         "note" => cmd_note(bead_id, rest),
         "submit" => cmd_submit(bead_id, rest),
@@ -164,6 +168,9 @@ fn cmd_cite_check(
 fn require_actor(args: &[String]) -> Result<String, (i32, String)> {
     flag(args, "--actor").ok_or((CANNOT_TELL, "work: --actor is required".to_string()))
 }
+
+/// `show --plan`: what `work review` reads beside the item.
+const PLAN_FLAG: &str = "--plan";
 
 fn cmd_show(bead_id: &str) -> (i32, String) {
     let text = match crate::bd::show(bead_id) {
