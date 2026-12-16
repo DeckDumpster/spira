@@ -20,6 +20,7 @@ struct Fake {
     run: testkit::TempDir,
     unreadable: bool,
     rows_unreadable: bool,
+    gone: Option<&'static str>,
     forge: fn(&[&str]) -> Result<String, String>,
 }
 
@@ -37,6 +38,7 @@ impl Fake {
             run: testkit::TempDir::new("issue-match"),
             unreadable: false,
             rows_unreadable: false,
+            gone: None,
             forge,
         };
         f.bodies.insert(ITEM.into(), format!("The page.\n{body}"));
@@ -141,7 +143,10 @@ impl World for Fake {
         self.asks.push((item.into(), subject.into(), body.into()));
         Ok(())
     }
-    fn fetch(&mut self, _: &str, to: &Path) -> Result<(), String> {
+    fn fetch(&mut self, url: &str, to: &Path) -> Result<(), String> {
+        if self.gone == Some(url) {
+            return Err("curl: (22) error: 404\nNot Found".into());
+        }
         std::fs::write(to, png(780, Some(5669))).map_err(|e| e.to_string())
     }
     fn run_dir(&self) -> Result<PathBuf, String> {
@@ -1271,6 +1276,7 @@ fn a_cannot_check_row_that_names_nothing_to_grant_records_nothing() {
         ("", "no rows"),
         (" | why | grant: x", "lacks the image or source page"),
         ("image 1 | | grant: x", "lacks why"),
+        ("image 1 | grant: x", "lacks why"),
     ] {
         let (code, why) = f.say(&["cannot-check"], bad).unwrap_err();
         assert!(code == REFUSED && why.contains(said), "{bad}: {why}");
@@ -1290,6 +1296,7 @@ fn the_rune_and_show_say_when_a_state_is_unreachable_and_when_it_cannot_be_check
     for text in [&shown, &rune] {
         let text = words(text);
         for said in [
+            "Where both apply, record `unreachable`",
             "`unreachable`: only when you have read the tip's repository and its rendered page",
             "no URL and no element that any render step reaches the state through",
             "renders without the content the state needs",
@@ -1300,4 +1307,16 @@ fn the_rune_and_show_say_when_a_state_is_unreachable_and_when_it_cannot_be_check
         }
     }
     assert!(rune.contains("work issue-match unreachable"), "{rune}");
+}
+
+#[test_id(t71lxl7)]
+#[test]
+fn an_image_that_cannot_be_fetched_is_shown_as_a_row_granting_access_to_it() {
+    let mut f = Fake::submitted(&[ONE]);
+    f.gone = Some(ONE);
+    let out = f.say(&["show"], "").unwrap();
+    let row = format!(
+        "`image 1 | could not be fetched | grant: access to {ONE}; the fetch said: curl: (22) error: 404 Not Found`"
+    );
+    assert!(out.contains(&row), "{out}");
 }

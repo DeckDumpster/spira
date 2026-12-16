@@ -361,7 +361,8 @@ fn show(world: &mut dyn World, pass: &str, t: &Target) -> Result<String, (i32, S
          `cannot-check`: an image that cannot be read, a linked source page that cannot be \
          fetched or rendered, a render that fails after other locators were tried, or a state \
          reached only by a gesture the render steps cannot perform (a drag, a file chosen, a \
-         timed change). Each row is `<image or source page> | <why> | grant: <what to grant>`.\n",
+         timed change). Each row is `<image or source page> | <why> | grant: <what to grant>`.\n\
+         Where both apply, record `unreachable`: the builder's next tip gets a pass of its own.\n",
     );
     Ok(out)
 }
@@ -1238,16 +1239,14 @@ fn grantable(row: &str) -> Result<(), (i32, String)> {
             "{row:?} {lacks}; a row is {CANNOT_CHECK_ROW}, and every row names what to grant"
         ))
     };
-    let (what, rest) = row
-        .split_once('|')
-        .ok_or_else(|| not("has no `grant:` cell"))?;
-    let (why, grant) = rest
+    let (before, grant) = row
         .match_indices('|')
         .find_map(|(at, _)| {
-            let grant = rest[at + 1..].trim_start().strip_prefix("grant:")?;
-            Some((&rest[..at], grant))
+            let grant = row[at + 1..].trim_start().strip_prefix("grant:")?;
+            Some((&row[..at], grant))
         })
         .ok_or_else(|| not("has no `grant:` cell"))?;
+    let (what, why) = before.split_once('|').unwrap_or((before, ""));
     for (cell, lacks) in [
         (what, "lacks the image or source page"),
         (why, "lacks why"),
