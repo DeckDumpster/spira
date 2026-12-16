@@ -594,4 +594,48 @@ mod tests {
         assert_eq!(err.what, "room.gone");
         assert!(err.why.contains("no worker is left"), "{err}");
     }
+
+    #[test_id(tc0j1n0)]
+    #[tokio::test]
+    async fn a_source_waiting_on_a_thread_pool_submits_when_a_worker_takes_a_queued_job() {
+        use std::sync::mpsc::channel;
+        let pool = offload::Pool::new(1, 1);
+        let (started, running) = channel();
+        let (release, held) = channel::<()>();
+        let _busy = pool
+            .offload("room.thread", None, move || {
+                started.send(()).unwrap();
+                held.recv().unwrap();
+            })
+            .unwrap();
+        running.recv().unwrap();
+        let _queued = pool.offload("room.thread", None, || ()).unwrap();
+        let waiting = tokio::spawn({
+            let pool = pool.clone();
+            async move { on_pool_over(&pool, "room.thread", Arc::new(|| 5)).await }
+        });
+        release.send(()).unwrap();
+        assert_eq!(waiting.await.unwrap(), Ok(5));
+    }
+
+    #[test_id(tc0j1n1)]
+    #[tokio::test]
+    async fn a_source_over_a_thread_pool_whose_workers_died_gets_an_error_not_a_wait() {
+        let jobs = Arc::new(offload::ThreadJobs::new(1, 1));
+        let pool = offload::Pool::over(jobs.clone());
+        let die: offload::Run = Box::new(|| Box::new(|| panic!("a worker dies")));
+        offload::Jobs::submit(&*jobs, "room.dead", die).unwrap();
+        while !pool.closed() {
+            let woken = pool.room().notified();
+            tokio::pin!(woken);
+            woken.as_mut().enable();
+            if !pool.closed() {
+                woken.await;
+            }
+        }
+        let err = on_pool_over(&pool, "room.dead", Arc::new(|| 1))
+            .await
+            .unwrap_err();
+        assert_eq!(err.what, "room.dead");
+    }
 }
