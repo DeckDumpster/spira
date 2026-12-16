@@ -1000,14 +1000,15 @@ fn claim_why(view: &Value) -> Option<String> {
     )
 }
 
-/// The arguments of the live content beads read: every live status, no limit.
+/// The arguments of the live content beads read: every live status, no limit, and only what
+/// [`live_beads`] takes from a row.
 pub fn content_argv() -> Vec<String> {
     let [flag, filter] = status_args(Kind::Ask, Which::Live);
     ["content", "list"]
         .map(String::from)
         .into_iter()
         .chain([flag, filter])
-        .chain(["--json", "--limit", "0"].map(String::from))
+        .chain(["--lineage", "--json", "--limit", "0"].map(String::from))
         .collect()
 }
 
