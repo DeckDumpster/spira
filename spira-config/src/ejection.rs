@@ -236,6 +236,28 @@ pub fn red_steps(output: &str) -> Vec<(String, String)> {
     steps
 }
 
+/// The record's `why` lines and steps for a red whose base is red too: the steps the branch is
+/// charged with, and one line naming the units inherited from the base. A red with nothing left
+/// to charge keeps every step.
+pub fn charged_steps(output: &str, inherited: &[String]) -> (Vec<String>, Vec<(String, String)>) {
+    let steps = red_steps(output);
+    let (kept, dropped): (Vec<_>, Vec<_>) = steps
+        .iter()
+        .cloned()
+        .partition(|(u, _)| !inherited.contains(u));
+    if dropped.is_empty() || kept.is_empty() {
+        return (Vec::new(), steps);
+    }
+    let names: Vec<&str> = dropped.iter().map(|(u, _)| u.as_str()).collect();
+    (
+        vec![format!(
+            "inherited from the base, not charged to this branch: {}",
+            names.join(" ")
+        )],
+        kept,
+    )
+}
+
 fn is_positive_control(l: &str) -> bool {
     (l.starts_with("fence:") && l.contains(" checked ")) || l.starts_with("spira-lint: clean")
 }
@@ -1344,6 +1366,30 @@ mod tests {
             d.contains("error: something the rule quotes") && d.contains(FINDING),
             "{d}"
         );
+    }
+
+    const TWO_RED: &str = "x\ngate-step RED rc=1 :: a\ny\ngate-step RED rc=1 :: b\n";
+
+    #[test_id(tbw9bup)]
+    #[test]
+    fn charged_steps_drops_the_inherited_unit_and_names_it_in_one_line() {
+        let (why, steps) = charged_steps(TWO_RED, &["a".to_string()]);
+        assert_eq!(steps, vec![("b".to_string(), "y".to_string())]);
+        assert_eq!(
+            why,
+            vec!["inherited from the base, not charged to this branch: a".to_string()]
+        );
+    }
+
+    #[test_id(tdv928w)]
+    #[test]
+    fn charged_steps_with_nothing_inherited_or_nothing_left_keeps_every_step() {
+        let all = red_steps(TWO_RED);
+        assert_eq!(charged_steps(TWO_RED, &[]), (Vec::new(), all.clone()));
+        let every = ["a".to_string(), "b".to_string()];
+        assert_eq!(charged_steps(TWO_RED, &every), (Vec::new(), all.clone()));
+        let unmarked = ["zzz".to_string()];
+        assert_eq!(charged_steps(TWO_RED, &unmarked), (Vec::new(), all));
     }
 
     #[test_id(tpel3j6)]

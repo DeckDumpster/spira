@@ -370,7 +370,15 @@ pub trait World {
     /// `spira-lc show <bead>`: its exit code and stdout, or why it returned none.
     fn lc_row(&self, bead: &str) -> crate::recording::Called;
     /// Records the red's failing tests and output tail as the bead's `eject-failure` fact, before its certify.
-    fn lc_failure(&self, _bead: &str, _tip: &str, _files: &[String], _output: &str) {}
+    fn lc_failure(
+        &self,
+        _bead: &str,
+        _tip: &str,
+        _files: &[String],
+        _output: &str,
+        _inherited: &[String],
+    ) {
+    }
     /// Keeps `files` as one send-back log entry and references it from each bead's facts.
     fn keep_logs(&self, _beads: &[&str], _files: &[(String, Vec<u8>)]) {}
     /// The `eject-failure` digests recorded since `since` (unix seconds), as (bead, digest).

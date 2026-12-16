@@ -44,6 +44,8 @@ pub struct Verdict {
     pub status: i32,
     pub reason: String,
     pub msg: String,
+    /// The red units the base is red on too: judged, but not charged to the branch.
+    pub inherited: Vec<String>,
 }
 
 /// A build directory is sound to reuse when the gate judged the tree, was cut at a cap, or built
@@ -59,6 +61,7 @@ fn v(status: i32, reason: &str, msg: impl Into<String>) -> Verdict {
         status,
         reason: reason.into(),
         msg: msg.into(),
+        inherited: Vec::new(),
     }
 }
 
@@ -2811,9 +2814,11 @@ impl<'w, W: World> Trial<'w, W> {
                             spaced(&rerun.charged)
                         ));
                     }
-                    return v(FAIL, "branch-red", format!(
+                    let mut verdict = v(FAIL, "branch-red", format!(
                         "gate: {name}'s own gate failed: {cmd}\n{out}{said}\ngate: inherited, not judged (red on {base} too): {}\ngate: {base} is red on: {}{}{judged_note}",
                         spaced(&inherited), spaced(&base_reds), rerun.text));
+                    verdict.inherited = inherited;
+                    return verdict;
                 }
                 let closing = if !base_ran && !rerun.charged.is_empty() {
                     let said = if base_out.trim().is_empty() {
@@ -3430,7 +3435,13 @@ impl<'w, W: World> Trial<'w, W> {
                 &[("trial.out".to_string(), vd.msg.clone().into_bytes())],
             );
             if o == "red" {
-                w.lc_failure(&self.s.bead, &tip, &self.changed_paths(), &vd.msg);
+                w.lc_failure(
+                    &self.s.bead,
+                    &tip,
+                    &self.changed_paths(),
+                    &vd.msg,
+                    &vd.inherited,
+                );
             }
             let (step, message) = if o == "red" {
                 spira_config::red_at::red_at(&self.s.suite, &vd.msg)
