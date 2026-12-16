@@ -58,7 +58,8 @@ struct Camera {
     asked: Mutex<Vec<(Vec<String>, String)>>,
     /// The size of the PNGs it writes; a pixel where no test says.
     size: Mutex<Option<(u32, u32)>>,
-    scales: Mutex<Vec<String>>,
+    /// The `SHOTS_SCALE` and `SHOTS_SIZE` of each capture that names them.
+    fitted: Mutex<Vec<(String, String)>>,
 }
 
 impl ContainerRuntime for Camera {
@@ -69,11 +70,13 @@ impl ContainerRuntime for Camera {
             .collect();
         let widths = var(req, "SHOTS_WIDTHS");
         let (width, height) = self.size.lock().unwrap().unwrap_or((1, 1));
-        let scale = req.env.iter().find(|(k, _)| k == "SHOTS_SCALE");
-        self.scales
-            .lock()
-            .unwrap()
-            .extend(scale.map(|(_, v)| v.clone()));
+        if req.env.iter().any(|(k, _)| k == "SHOTS_SCALE") {
+            let fitted = (var(req, "SHOTS_SCALE"), var(req, "SHOTS_SIZE"));
+            self.fitted
+                .lock()
+                .unwrap()
+                .push((fitted.0.into(), fitted.1.into()));
+        }
         for (slug, _) in &pairs {
             for w in widths.split(',') {
                 let file = req.mounts[0].0.join(format!("{slug}-{w}.png"));
@@ -306,7 +309,8 @@ fn a_render_against_an_image_is_taken_at_its_shape_and_kept_at_its_size() {
     );
     assert_eq!(std::fs::read(&file).unwrap(), png(1152, 650));
     assert_eq!(p.asked()[0].1, "1440x813");
-    assert_eq!(*p.camera.scales.lock().unwrap(), ["0.8"]);
+    let fitted = [("0.8".to_string(), "1152x650".to_string())];
+    assert_eq!(*p.camera.fitted.lock().unwrap(), fitted);
 
     let tall = render_to_image(&p, (1152, 2400), (1152, 2400));
     assert_eq!(tall.code, 0, "{}", tall.text);
@@ -343,4 +347,28 @@ fn a_render_that_is_not_the_images_size_is_refused_naming_both_and_keeps_no_file
         .filter(|f| f.extension().is_some_and(|x| x == "png"))
         .collect();
     assert!(left.is_empty(), "{left:?}");
+}
+
+#[test_id(tdlc2db)]
+#[test]
+fn an_image_whose_size_cannot_be_read_is_refused_naming_it_and_captures_nothing() {
+    let p = Product::new();
+    let torn = p.run.path().join("torn.png");
+    std::fs::write(&torn, "png").unwrap();
+    for file in [torn, p.run.path().join("gone.png")] {
+        let file = file.display().to_string();
+        let page = "/cubes/1"; // not a path: a URL path
+        let args = [page, "--width", "1440", "--image", &file].map(String::from);
+        let out = steward::look::render(
+            p.repo.path(),
+            p.run.path(),
+            &format!("spira/sp-x@{}", p.sha),
+            &args,
+            &p.camera,
+            p.run.path(),
+        );
+        assert_eq!(out.code, 3, "{}", out.text);
+        assert!(out.text.contains(&file), "{}", out.text);
+    }
+    assert!(p.asked().is_empty());
 }

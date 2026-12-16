@@ -115,3 +115,36 @@ fn jpeg(b: &[u8]) -> Option<Shape> {
     }
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use super::shape;
+
+    fn size(bytes: &[u8]) -> Option<(u32, u32)> {
+        shape(bytes).map(|s| (s.width, s.height))
+    }
+
+    /// A WebP of chunk `kind` whose bytes from offset 20 are `data`.
+    fn webp(kind: &[u8], data: &[u8]) -> Vec<u8> {
+        [b"RIFF\0\0\0\0WEBP".as_slice(), kind, &[0; 4], data].concat()
+    }
+
+    #[test_id(t2wy663)]
+    #[test]
+    fn each_format_gives_its_width_and_its_height() {
+        let png = [
+            b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".as_slice(),
+            &[0, 0, 3, 12, 0, 0, 6, 153, 8, 2, 0, 0, 0],
+        ]
+        .concat();
+        let jpeg = [0xFF, 0xD8, 0xFF, 0xC0, 0, 17, 8, 6, 153, 3, 12];
+        let gif = *b"GIF89a\x0c\x03\x99\x06";
+        let lossy = webp(b"VP8 ", &[0, 0, 0, 0x9D, 1, 0x2A, 12, 3, 153, 6]);
+        let bits: u32 = 779 | (1688 << 14);
+        let lossless = webp(b"VP8L", &[&[0x2F][..], &bits.to_le_bytes()].concat());
+        let extended = webp(b"VP8X", &[0, 0, 0, 0, 11, 3, 0, 152, 6, 0]);
+        for bytes in [&png[..], &jpeg, &gif, &lossy, &lossless, &extended] {
+            assert_eq!(size(bytes), Some((780, 1689)), "{bytes:?}");
+        }
+    }
+}

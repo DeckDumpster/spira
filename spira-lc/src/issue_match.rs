@@ -298,7 +298,7 @@ fn describe(file: &Path, render: &str) -> String {
     }
     let Some(shape) = shape(&bytes) else {
         return format!(
-            "File: {}\nIts size could not be read here; if you cannot read it either, it is `cannot-check`.\n",
+            "File: {}\nIts size could not be read, so no render can be compared with it: record `cannot-check`.\n",
             file.display()
         );
     };
