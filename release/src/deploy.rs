@@ -585,7 +585,7 @@ fn judge_dropin(e: &Entry, plan: &Plan, rules: &Rules, problems: &mut Vec<String
         ));
     }
     if !is_unit_file(&e.content) {
-        problems.push(format!("the content of {at} is not a unit file"));
+        problems.push(format!("the content of drop-in {at} is not a unit file"));
     }
     match fs::symlink_metadata(dir) {
         Ok(m) if m.file_type().is_symlink() => {

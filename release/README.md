@@ -284,7 +284,8 @@ the release is active. The adapter exits 0 and answers on stdout:
 ```json
 {"files": [
   {"path": "<abs>", "kind": "unit", "content": "<text>", "mode": "0644", "enabled": true},
-  {"path": "<abs>", "kind": "environment", "content": "<text>", "mode": "0600"}
+  {"path": "<abs>", "kind": "environment", "content": "<text>", "mode": "0600"},
+  {"path": "<unit_dir>/<unit>.d/<fragment>.conf", "kind": "drop-in", "content": "<text>", "mode": "0644"}
 ]}
 ```
 
@@ -296,19 +297,35 @@ file; an environment file in the unit, releases or run directory, or a file of t
 target that is a symlink, not a regular file, or in a directory that cannot be written; an installed unit
 the built-in renderer would manage here that the plan omits.
 
+A `drop-in` owns one systemd drop-in at exactly `<unit_dir>/<unit>.d/<fragment>.conf`; `enabled` is not read.
+It is a problem when the path is at any other depth or outside the unit directory; the directory is not
+`<valid unit name>.d`; the fragment is empty before `.conf`, starts with a dot, does not end in `.conf` or
+has a character a unit name does not; `<unit>.d` is a symlink or not a directory; the fragment is a symlink
+or not a regular file; the content is not a unit file; or the path has another owner: the local-units
+manifest (`SPIRA_LOCAL_UNITS`) declares it exactly in a `[[unit]]` table (remove the declaration or the plan
+entry; a manifest that exists and cannot be read refuses any plan with a drop-in), the fragment is
+`50-spira-intake.conf` or `cadence.conf`, another entry names the same file, or `<unit>` is not a `unit`
+entry of the same plan. A `<unit>.d` that does not exist yet is made by the activation, and an undeclared
+fragment already at the path is taken over and put back by an undo.
+
 While the key names an adapter, the record an activation keeps of its plan (`deployed`, below) is the one answer to "which units should this host have":
 `units-install --drift`, `--diff`, `--list-enable`, `--list-manifest` and `--list-manifest-union`, the
 uninstall list and the landing pass's test of whether an activation restarts its own unit read it, and none
 runs the adapter. Drift is a planned file that is missing or was changed (content or mode) since the
-activation placed it, and a unit nobody planned. `--list-manifest` also prints `environment <path>` for each
-planned environment file, which uninstall removes. A host that names an adapter and has no readable record
+activation placed it, and a unit nobody planned. A recorded drop-in is clean while its digest and mode match and is never `UNSHIPPED`; missing it is
+`MISSING <path> (planned drop-in, not on the host)`, edited it is `DIFFERS <path> (planned drop-in, changed
+since the activation placed it)`. `--list-manifest` also prints `environment <path>` for each planned
+environment file and `drop-in <path>` for each planned drop-in, which uninstall removes (that exact file, never
+its directory or another fragment, followed by a `daemon-reload`). A host that names an adapter and has no readable record
 answers that it cannot tell, and the listings fail naming the record; the built-in manifest never stands in.
 
 An accepted plan is switched in the same transaction as the config and the tool environment: its files are
 written (an environment file is created with its mode, never wider), `current` moves, and `unit-ensure` is
 not run. Plan services that are up and not one-shots are restarted in the usual order; each new unit the plan
-marks enabled is enabled and started. Files the last activation's plan placed and this plan omits are removed,
-their units first stopped and disabled. The activation records, in `<run>/release/deployed`, each file it placed with its kind, mode, a sha-256
+marks enabled is enabled and started. A drop-in that is new or changed in content or mode counts its parent
+as changed (restarted when up and not a one-shot, else deferred); a drop-in is never enabled, started or told to
+the readiness probe as a unit. Files the last activation's plan placed and this plan omits are removed,
+their units first stopped and disabled; an omitted drop-in is only its file, removed (already gone is nothing to remove). The activation records, in `<run>/release/deployed`, each file it placed with its kind, mode, a sha-256
 digest of its content and, for a unit, whether it is enabled; never the content. A failure's undo and a
 rollback leave the record describing the files then in place. A failure after the first write puts every planned path back to its
 earlier content and mode, or absent; units that were removed return with their earlier enabled and running

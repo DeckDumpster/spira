@@ -82,6 +82,19 @@ mod tests {
 
     impl Host {
         fn activated() -> Host {
+            Host::build(false)
+        }
+
+        /// [`Host::activated`] with the plan also holding a drop-in of `shop-web.service`.
+        fn with_drop_in() -> Host {
+            Host::build(true)
+        }
+
+        fn drop_in(&self) -> PathBuf {
+            self.units.join("shop-web.service.d/20-site.conf")
+        }
+
+        fn build(drop_in: bool) -> Host {
             let dir = testkit::TempDir::new("planned-units");
             let (units, state) = (dir.join("units"), dir.join("run/release"));
             std::fs::create_dir_all(&units).unwrap();
@@ -95,7 +108,7 @@ mod tests {
                 mode,
                 enabled,
             };
-            let plan = Plan {
+            let mut plan = Plan {
                 entries: vec![
                     entry(
                         units.join("shop-web.service"),
@@ -120,6 +133,16 @@ mod tests {
                     ),
                 ],
             };
+            if drop_in {
+                plan.entries.push(entry(
+                    units.join("shop-web.service.d/20-site.conf"),
+                    deploy::Kind::DropIn,
+                    "[Service]\nNice=5\n",
+                    0o640,
+                    false,
+                ));
+                std::fs::create_dir_all(units.join("shop-web.service.d")).unwrap();
+            }
             std::fs::create_dir_all(dir.join("etc")).unwrap();
             for e in &plan.entries {
                 deploy::write_file(&e.path, e.content.as_bytes(), e.mode).unwrap();
@@ -362,5 +385,64 @@ mod tests {
         };
         assert!(text.contains("shop-web.service"), "{text}");
         assert_eq!(why, None);
+    }
+
+    #[test_id(tx5r0jd)]
+    #[test]
+    fn a_recorded_drop_in_is_clean_until_it_is_deleted_or_edited_and_an_unplanned_one_is_unshipped_until_declared(
+    ) {
+        let h = Host::with_drop_in();
+        let at = h.drop_in();
+        let other = h.units.join("shop-web.service.d/30-unplanned.conf");
+        let missing = format!(
+            "MISSING {} (planned drop-in, not on the host)",
+            at.display()
+        );
+        let differs = format!(
+            "DIFFERS {} (planned drop-in, changed since the activation placed it)",
+            at.display()
+        );
+        let said = |h: &Host| match h.drift() {
+            UnitDrift::Drift(t) => t,
+            other => format!("{other:?}"),
+        };
+        assert_eq!(h.drift(), UnitDrift::Clean, "clean while it matches");
+
+        std::fs::write(&other, "[Service]\nNice=7\n").unwrap();
+        let unplanned = said(&h);
+        assert!(
+            unplanned.contains(&format!("UNSHIPPED {}", other.display())),
+            "{unplanned}"
+        );
+        assert!(!unplanned.contains(&*at.to_string_lossy()), "{unplanned}");
+        let declared =
+            "[[unit]]\npath = \"shop-web.service.d/30-unplanned.conf\"\npermanent = true\n";
+        assert_eq!(
+            plan_drift_with(&h.units, &h.record(), declared, "", &|_| false),
+            UnitDrift::Clean
+        );
+        std::fs::remove_file(&other).unwrap();
+
+        std::fs::write(&at, "[Service]\nNice=9\n").unwrap();
+        assert!(said(&h).contains(&differs), "edited");
+        std::fs::write(&at, "[Service]\nNice=5\n").unwrap();
+        std::fs::set_permissions(&at, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
+        assert!(said(&h).contains(&differs), "mode");
+        std::fs::remove_file(&at).unwrap();
+        assert!(said(&h).contains(&missing), "deleted");
+    }
+
+    #[test_id(tf2k8ze)]
+    #[test]
+    fn the_listings_print_a_drop_in_and_the_enable_list_does_not_name_it() {
+        let h = Host::with_drop_in();
+        let line = format!("drop-in {}", h.drop_in().display());
+
+        for mode in [Mode::ListManifest, Mode::ListManifestUnion] {
+            let said = h.answer(mode).unwrap().unwrap();
+            assert!(said.lines.contains(&line), "{mode:?}: {:?}", said.lines);
+        }
+        let enabled = h.answer(Mode::ListEnable).unwrap().unwrap();
+        assert_eq!(enabled.lines, ["shop-web.service"]);
     }
 }
