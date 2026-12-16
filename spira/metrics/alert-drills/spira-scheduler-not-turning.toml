@@ -1,0 +1,4 @@
+# The value is the time of the last turn: any time long past is a scheduler that stopped turning.
+samples = [
+    { series = 'spira_scheduler_turn_at', value = 1, age = 40 },
+]

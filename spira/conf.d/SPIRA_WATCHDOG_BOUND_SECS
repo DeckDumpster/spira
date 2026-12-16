@@ -1,7 +1,7 @@
 TYPE=u64
 GROUP=watchdog
-DOC=Seconds since the scheduler's last committed turn after which spira-watchdog calls it wedged, restarts it and pages; three of the 60 s runtime sweeps.
+DOC=Seconds since the scheduler's last committed turn after which the spira-scheduler-not-turning alarm pages, and spira-watchdog calls it wedged and restarts it; three of the 60 s runtime sweeps.
 DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
-    # Seconds since the scheduler's last committed turn after which spira-watchdog calls it wedged, restarts it and pages; three of the 60 s runtime sweeps.
+    # Seconds since the scheduler's last committed turn after which the spira-scheduler-not-turning alarm pages, and spira-watchdog calls it wedged and restarts it; three of the 60 s runtime sweeps.
     : "${SPIRA_WATCHDOG_BOUND_SECS:=180}"
 SPIRA_CONF_DEFAULT_EOF

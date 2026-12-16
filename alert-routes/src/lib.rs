@@ -12,10 +12,25 @@ use std::path::Path;
 pub const ROUTES: &str = "spira/metrics/alert-routes";
 pub const POLICIES: &str = "policies.yaml";
 pub const STALL_KEY: &str = "SPIRA_THROUGHPUT_STALL_SECS";
+pub const WATCHDOG_KEY: &str = "SPIRA_WATCHDOG_BOUND_SECS";
 
-/// `text` with each `${SPIRA_THROUGHPUT_STALL_SECS}` placeholder replaced by `secs`.
-pub fn with_stall_secs(text: &str, secs: u64) -> String {
-    text.replace(&format!("${{{STALL_KEY}}}"), &secs.to_string())
+/// The configured seconds a rule file may name by `${KEY}` placeholder.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bounds {
+    pub stall_secs: u64,
+    pub watchdog_secs: u64,
+}
+
+/// `text` with each `${KEY}` placeholder of `bounds` replaced by its seconds.
+pub fn with_bounds(text: &str, bounds: Bounds) -> String {
+    [
+        (STALL_KEY, bounds.stall_secs),
+        (WATCHDOG_KEY, bounds.watchdog_secs),
+    ]
+    .iter()
+    .fold(text.to_string(), |text, (key, secs)| {
+        text.replace(&format!("${{{key}}}"), &secs.to_string())
+    })
 }
 
 /// The tree: `policies` (the root policy) with the routes of each `(file name, text)` placed ahead of
@@ -107,9 +122,13 @@ mod tests {
     const ROOT: &str = "policies:\n  - receiver: bus\n    routes:\n      - receiver: escalate\n        object_matchers: [[spira_escalate_after, \"=\", 1h]]\n";
     #[test_id(tkkygeb)]
     #[test]
-    fn every_stall_placeholder_takes_the_seconds_and_other_text_is_left_alone() {
-        let text = "[${SPIRA_THROUGHPUT_STALL_SECS}s] from: ${SPIRA_THROUGHPUT_STALL_SECS} [5m]";
-        assert_eq!(with_stall_secs(text, 7200), "[7200s] from: 7200 [5m]");
+    fn every_placeholder_takes_its_own_seconds_and_other_text_is_left_alone() {
+        let text = "[${SPIRA_THROUGHPUT_STALL_SECS}s] from: ${SPIRA_THROUGHPUT_STALL_SECS} [5m] > ${SPIRA_WATCHDOG_BOUND_SECS}";
+        let bounds = Bounds {
+            stall_secs: 7200,
+            watchdog_secs: 240,
+        };
+        assert_eq!(with_bounds(text, bounds), "[7200s] from: 7200 [5m] > 240");
     }
 
     fn route(rule: &str) -> String {

@@ -14,6 +14,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const DRILLS: &str = "spira/metrics/alert-drills";
+use alert_routes::Bounds;
 const ROUTES: &str = alert_routes::ROUTES;
 const ALERTING: &str = "spira/metrics/grafana/provisioning/alerting";
 /// A change to one of these can move how any rule is drilled.
@@ -1158,7 +1159,7 @@ fn alerting_at(
     tree: &Path,
     base: &str,
     head: &str,
-    stall_secs: u64,
+    bounds: Bounds,
 ) -> Result<Vec<(String, String)>, String> {
     let git = Git::new(tree);
     let fork = git.merge_base(base, head)?;
@@ -1170,7 +1171,7 @@ fn alerting_at(
                     .show(&fork, &path)
                     .ok_or(format!("git show {fork}:{path} failed"))?;
                 let name = path.rsplit('/').next().unwrap_or(&path).to_string();
-                Ok((name, alert_routes::with_stall_secs(&content, stall_secs)))
+                Ok((name, alert_routes::with_bounds(&content, bounds)))
             })
             .collect()
     };
@@ -1194,9 +1195,9 @@ fn assembled(
 /// The tree's alerting files, and a copy of its provisioning with the hastened intervals.
 type Staged = (Provisioning, Vec<(String, String)>, Stage);
 
-/// The install's own `SPIRA_THROUGHPUT_STALL_SECS`; refused, named, when it does not resolve.
-fn stall_secs() -> Result<u64, String> {
-    stall_secs_from(
+/// The install's own bounds; refused, named, when one does not resolve.
+fn bounds() -> Result<Bounds, String> {
+    bounds_from(
         |key| match spira_config::resolve::locate_home_for_process() {
             Ok(_) => spira_config::process::cfg(key),
             Err(_) => spira_config::process::cfg_declared(key),
@@ -1204,8 +1205,14 @@ fn stall_secs() -> Result<u64, String> {
     )
 }
 
-fn stall_secs_from(cfg: impl Fn(&str) -> Result<String, String>) -> Result<u64, String> {
-    let key = alert_routes::STALL_KEY;
+fn bounds_from(cfg: impl Fn(&str) -> Result<String, String>) -> Result<Bounds, String> {
+    Ok(Bounds {
+        stall_secs: seconds_of(&cfg, alert_routes::STALL_KEY)?,
+        watchdog_secs: seconds_of(&cfg, alert_routes::WATCHDOG_KEY)?,
+    })
+}
+
+fn seconds_of(cfg: &impl Fn(&str) -> Result<String, String>, key: &str) -> Result<u64, String> {
     let value = cfg(key).map_err(|e| format!("{key}: {e}"))?;
     value
         .trim()
@@ -1213,7 +1220,7 @@ fn stall_secs_from(cfg: impl Fn(&str) -> Result<String, String>) -> Result<u64, 
         .map_err(|_| format!("{key}: {value:?} is not a number of seconds"))
 }
 
-fn stage(args: &Args, stall_secs: u64) -> Result<Staged, String> {
+fn stage(args: &Args, bounds: Bounds) -> Result<Staged, String> {
     let provisioning = args.tree.join("spira/metrics/grafana/provisioning");
     let staged = args.work.join("provisioning");
     let assembled_policies = alert_routes::assemble_tree(&args.tree)?;
@@ -1233,7 +1240,7 @@ fn stage(args: &Args, stall_secs: u64) -> Result<Staged, String> {
                 content = assembled_policies.clone();
             }
             if dir == "alerting" {
-                content = alert_routes::with_stall_secs(&content, stall_secs);
+                content = alert_routes::with_bounds(&content, bounds);
                 alerting.push((name.clone(), content.clone()));
                 content = hasten(&content).map_err(|e| format!("{name}: {e}"))?;
             }
@@ -1331,13 +1338,13 @@ fn drill_all(args: &Args, stage: &Stage, stacks: &[Stack]) -> Vec<(String, Outco
 }
 
 fn run(args: &Args) -> Result<i32, String> {
-    let stall_secs = stall_secs()?;
-    let (read, alerting, stage) = stage(args, stall_secs)?;
+    let bounds = bounds()?;
+    let (read, alerting, stage) = stage(args, bounds)?;
     let selected: Vec<&Rule> = match &args.base {
         Some(base) => select(
             &read.rules,
             &changed_paths(&args.tree, base, &args.head)?,
-            &alerting_at(&args.tree, base, &args.head, stall_secs)?,
+            &alerting_at(&args.tree, base, &args.head, bounds)?,
             &alerting,
         ),
         None => read.rules.iter().collect(),
@@ -1376,12 +1383,12 @@ pub fn routes_main(argv: &[String]) -> i32 {
         eprintln!("{usage}");
         return 2;
     }
-    let provisioned = stall_secs().and_then(|secs| {
+    let provisioned = bounds().and_then(|bounds| {
         provision_into(
             Path::new(provisioning),
             Path::new(routes),
             Path::new(out),
-            secs,
+            bounds,
         )
     });
     match provisioned {
@@ -1393,7 +1400,7 @@ pub fn routes_main(argv: &[String]) -> i32 {
     }
 }
 
-fn provision_into(from: &Path, routes: &Path, out: &Path, stall_secs: u64) -> Result<(), String> {
+fn provision_into(from: &Path, routes: &Path, out: &Path, bounds: Bounds) -> Result<(), String> {
     let policies = alert_routes::assemble_dirs(from, routes)?;
     for dir in ["alerting", "dashboards", "datasources"] {
         std::fs::create_dir_all(out.join(dir)).map_err(|e| e.to_string())?;
@@ -1409,7 +1416,7 @@ fn provision_into(from: &Path, routes: &Path, out: &Path, stall_secs: u64) -> Re
             } else if dir == "alerting" {
                 let text = std::fs::read_to_string(entry.path())
                     .map_err(|e| format!("{}: {e}", entry.path().display()))?;
-                std::fs::write(&to, alert_routes::with_stall_secs(&text, stall_secs))
+                std::fs::write(&to, alert_routes::with_bounds(&text, bounds))
                     .map_err(|e| e.to_string())?;
             } else {
                 std::fs::copy(entry.path(), &to)
@@ -1462,13 +1469,17 @@ mod tests {
     }
 
     fn provisioned_at(stall_secs: u64) -> String {
+        let bounds = Bounds {
+            stall_secs,
+            watchdog_secs: 180,
+        };
         let tree = testkit::manifest_dir().join("..");
         let out = testkit::TempDir::new("alert-routes-stall");
         provision_into(
             &tree.join("spira/metrics/grafana/provisioning"),
             &tree.join(alert_routes::ROUTES),
             out.path(),
-            stall_secs,
+            bounds,
         )
         .unwrap();
         landing_stalled_in(out.path())
@@ -1492,11 +1503,23 @@ mod tests {
     #[test_id(tsq31se)]
     #[test]
     fn an_unresolvable_stall_key_is_refused_by_name_with_no_number_filled_in() {
-        let missing = stall_secs_from(|_| Err("no config".into())).unwrap_err();
+        let missing = bounds_from(|_| Err("no config".into())).unwrap_err();
         assert!(missing.contains("SPIRA_THROUGHPUT_STALL_SECS"), "{missing}");
-        let odd = stall_secs_from(|_| Ok("soon".into())).unwrap_err();
+        let odd = bounds_from(|_| Ok("soon".into())).unwrap_err();
         assert!(odd.contains("SPIRA_THROUGHPUT_STALL_SECS"), "{odd}");
-        assert_eq!(stall_secs_from(|_| Ok("7200".into())), Ok(7200));
+        let watchdog = bounds_from(|k| match k {
+            alert_routes::WATCHDOG_KEY => Err("no config".into()),
+            _ => Ok("7200".into()),
+        })
+        .unwrap_err();
+        assert!(watchdog.contains("SPIRA_WATCHDOG_BOUND_SECS"), "{watchdog}");
+        assert_eq!(
+            bounds_from(|_| Ok("7200".into())),
+            Ok(Bounds {
+                stall_secs: 7200,
+                watchdog_secs: 7200
+            })
+        );
     }
 
     fn rule(uid: &str, file: &str) -> Rule {

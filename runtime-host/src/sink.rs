@@ -24,6 +24,9 @@ const EFFECT_UNIT: &str = "effect";
 const SPENT_UNIT: &str = "offload.spent";
 const SPILL_UNIT: &str = "offload.spill";
 const SWEEP_FOUND_UNIT: &str = "wake.sweep_found";
+/// A gauge of the time of the scheduler's last committed turn, in epoch seconds from its own clock.
+pub const SCHEDULER_TURN_AT: &str = "spira_scheduler_turn_at";
+const TURN_UNIT: &str = runtime::engine::TURN_UNIT;
 const TASK_RUN_UNIT: &str = runtime::engine::RUN_UNIT;
 const FORGE_ACT_UNIT: &str = runtime::engine::FORGE_ACT_UNIT;
 pub const FORGE_DELIVERY_TO_ACT_SECONDS: &str = "spira_runtime_forge_delivery_to_act_seconds";
@@ -201,6 +204,18 @@ fn push_metrics(metrics: &MetricsSink, body: &str, attrs: &[(String, Attr)]) {
         }
         return;
     }
+    if body == TURN_UNIT {
+        if let Some(Attr::Int(ms)) = find("turn.at_ms") {
+            metrics.push(
+                &[Point::Gauge {
+                    name: SCHEDULER_TURN_AT,
+                    value: *ms as f64 / 1e3,
+                }],
+                &[],
+            );
+        }
+        return;
+    }
     if body == FORGE_ACT_UNIT {
         if let (Some(Attr::Str(task)), Some(Attr::Str(kind)), Some(Attr::Int(ms))) = (
             find("task"),
@@ -279,7 +294,7 @@ fn attr(v: &Value) -> Attr {
 impl WideSink for OtlpSink {
     fn emit(&self, fields: &Fields) {
         self.drain_untallied();
-        let metric_only = matches!(fields.get("unit"), Some(Value::Str(u)) if u == TASK_RUN_UNIT);
+        let metric_only = matches!(fields.get("unit"), Some(Value::Str(u)) if u == TASK_RUN_UNIT || u == TURN_UNIT);
         let unwritten = metric_only || (!self.debug && is_routine(fields));
         // An idle task's cost is mostly in routine effects: they are measured, never logged.
         if unwritten
