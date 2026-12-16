@@ -342,6 +342,13 @@ Other tiers. `testenv ui` runs a repository's browser specs in the Playwright im
 version, and `testenv shots` captures screenshots, for repositories that declare them. Screenshots are
 evidence for review and gate nothing.
 
+`testenv shots <repo> <path>... [--widths 390,1440x813] [--themes light,dark]` captures every page at
+every viewport, once per theme, in one run. A `--widths` entry `W` is 900 high and writes
+`<slug>-W.png`; `WxH` writes `<slug>-WxH.png`. With `--themes` each name gains `-<theme>`, and the
+theme (lowercase letters, digits, `-`) is stored before the page loads under the `localStorage` key
+`[shots] theme_key` names; a repository that declares none is refused. Each run replaces the tip's
+images.
+
 ### Repositories that declare their own tiers
 
 A registered repository whose tree has no `spira/` directory is tested through the file
@@ -356,7 +363,7 @@ A registered repository whose tree has no `spira/` directory is tested through t
 | `lint` | The tiers that are the fast compile-and-lint check `testenv lint` runs. |
 | `ci_entry`, `runtime`, `build_tools` | Read by other programs: the full check a round runs, and the declared language runtime. |
 | `[tier.<name>]` | `argv`, `env`, an optional `timeout`, an optional `image` for that tier only, `paths`, the paths whose change obliges a passing run of the tier (`testenv owed`), and `needs`, what the tier needs that its image lacks (`podman`, `systemd`, `git`, `docker-rootless`). |
-| `[ui]`, `[shots]` | How to run browser specs and capture screenshots. |
+| `[ui]`, `[shots]` | How to run browser specs and capture screenshots. `[shots]`: `argv`, `image`, `timeout`, `widths`, and `theme_key`, the `localStorage` key the pages keep their theme in. |
 
 A tier with `needs` is run on a round VM (`round-vm run --ci-entry`), never in a container on the spira host. Before it starts, each need is checked against the host: one it cannot give ends the run `VERDICT FAULT rc=2 reason=tier-needs`, with a line naming the need and how to get past it; a tier that ran and failed is still red. The VM's own failure is `reason=tier-host`. A tier needing `docker-rootless` is given `SPIRA_CONTAINER_BACKEND=docker` and `SPIRA_DOCKER_HOST` naming the round image's own rootless daemon.
 

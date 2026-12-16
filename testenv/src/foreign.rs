@@ -118,6 +118,9 @@ pub struct Shots {
     /// The viewport widths a submission must hold an image for.
     #[serde(default = "default_widths")]
     pub widths: Vec<u32>,
+    /// The `localStorage` key the pages keep their theme in; `--themes` needs it.
+    #[serde(default)]
+    pub theme_key: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -297,9 +300,10 @@ impl Decl {
                 || sh.widths.is_empty()
                 || sh.widths.contains(&0)
                 || sh.image.as_deref().is_some_and(|i| i.trim().is_empty())
+                || sh.theme_key.as_deref().is_some_and(|k| k.trim().is_empty())
             {
                 return Err(format!(
-                    "{DECL}: shots needs an argv, an image that is not empty, and non-zero widths"
+                    "{DECL}: shots needs an argv, an image and theme_key that are not empty, and non-zero widths"
                 ));
             }
         }
