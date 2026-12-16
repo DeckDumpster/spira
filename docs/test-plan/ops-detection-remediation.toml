@@ -34,7 +34,7 @@ statement = "Recurrence notes grow by no more than ~120 B per unchanged payload,
 [[use_case]]
 id = "UC-ops-detection-remediation-07"
 tier = "T1"
-statement = "At `SPIRA_FENRIR_AT` recurrences exactly one Fenrir ask is mailed and the `fenrir` label is added; an exempt ref (`SPIRA_FENRIR_EXEMPT=1`) still advances its counter but never gets the label or the page; watchtower's DRAINING escalation files as exempt."
+statement = "At `SPIRA_FENRIR_AT` recurrences exactly one Fenrir ask is mailed and the `fenrir` label is added; an exempt ref (`SPIRA_FENRIR_EXEMPT=1`) still advances its counter but never gets the label or the page."
 
 [[use_case]]
 id = "UC-ops-detection-remediation-08"
@@ -155,7 +155,7 @@ bead = "sp-rtoatn"
 [[use_case]]
 id = "UC-ops-detection-remediation-27"
 tier = "T1"
-statement = "The watchtower sweep files each Hel, DEDUP, drain and PR-stall escalation above its threshold (never on `0` or `?`) with a stable ref, writes `SWEEP:NOMINAL` only when all green, does nothing when halted (draining still writes the prompt), advances the lapse marker only on a real write, and runs no suites."
+statement = "The watchtower sweep files each PR-stall escalation above its threshold (never on `0` or `?`) with a stable ref, writes `SWEEP:NOMINAL` only when all green, does nothing when halted, advances the lapse marker only on a real write, and runs no suites."
 
 [use_case.uncovered]
 reason = "its suites were deleted with watchtower's tests and are to be rewritten under the new test rules"

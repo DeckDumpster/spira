@@ -2,3 +2,10 @@
 # One exact reference a line, or a prefix ended by `*`.
 # Add an entry only in the change that stops its raise: listed earlier, it is cleared while its
 # detector still remembers raising it, and is not raised again until that detector's reminder.
+incident:hel-oldest-unsent
+incident:hel-unadopted-refs
+incident:hel-batched-stranded
+incident:hel-closed-stranded
+incident:dedup-meter-nonzero
+incident:DRAINING: world.sh calls gated
+incident:idle-while-ready:*

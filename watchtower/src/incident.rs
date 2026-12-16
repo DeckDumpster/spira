@@ -145,9 +145,6 @@ fn set_finding(env: &mut Env, f: &Finding) {
     env.repo = given(&f.repo);
     env.reference = f.reference.as_deref().and_then(given);
     env.cause = ::incident::decide::sanitize_cause(f.cause.as_deref().unwrap_or_default());
-    if f.delivers_action {
-        env.delivers_pref = Some("action".to_string());
-    }
 }
 
 /// One serialised finding as `incident alarm`: a deduplicated `alarm/<reference>` condition.

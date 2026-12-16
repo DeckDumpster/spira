@@ -24,7 +24,6 @@ pub mod fact {
     pub const FAILED_UNITS: &str = "sweep.failed-units";
     pub const DRAIN: &str = "sweep.drain";
     pub const COUNTERS: &str = "sweep.counters";
-    pub const STRANDED: &str = "sweep.stranded";
     pub const RELEASE: &str = "sweep.release";
     pub const GATE: &str = "sweep.gate";
     pub const IDLE: &str = "sweep.idle";

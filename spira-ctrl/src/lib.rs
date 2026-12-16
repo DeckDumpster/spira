@@ -198,20 +198,15 @@ pub fn unit_forms(subject: &str, inst: &str) -> [String; 4] {
 /// The standing-condition names watchtower consults [`is_suspended`] for before it files:
 /// each is the `cause` its findings carry (the probe name for the conditions framework).
 pub const WATCHTOWER_CONDITIONS: &[&str] = &[
-    "batched-stranded",
     "batched-too-long",
-    "closed-stranded",
     "czar-not-cleared",
     "czar-unclaimed",
-    "dedup-meter",
     "deploy-fault",
     "disabled-timer",
     "failed-unit",
     "failing-units",
     "gate-silent",
     "hotfix-standing",
-    "idle-while-ready",
-    "oldest-unsent",
     "pressure",
     "queue-lock-holders",
     "release-currency",
@@ -223,7 +218,6 @@ pub const WATCHTOWER_CONDITIONS: &[&str] = &[
     "throttle-engaged",
     "throttle-lifted",
     "throttle-stall",
-    "unadopted-refs",
 ];
 
 /// A subject is consultable when something reads it: a watchtower condition, or a subject

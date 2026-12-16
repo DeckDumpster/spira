@@ -807,6 +807,11 @@ struct Activated<'a> {
 
 impl<'a> Activated<'a> {
     fn on(broker: &Broker, d: &'a testkit::TempDir) -> Self {
+        let made_up = "# made up\nincident:retired-example\nincident:retired-family:*\n";
+        Self::listing(broker, d, made_up)
+    }
+
+    fn listing(broker: &Broker, d: &'a testkit::TempDir, list: &str) -> Self {
         let env = spira_config::process::fixture_metrics_env(
             d,
             "",
@@ -817,7 +822,7 @@ impl<'a> Activated<'a> {
             ],
         );
         std::fs::create_dir_all(d.join("release/bin")).unwrap();
-        // The release's own harness home, as activation runs it, shipping a made-up list.
+        // The release's own harness home, as activation runs it, shipping `list`.
         let home = d.join("release/spira");
         std::fs::create_dir_all(&home).unwrap();
         let mut env: Vec<_> = env.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
@@ -829,11 +834,7 @@ impl<'a> Activated<'a> {
             }
             *v = home.display().to_string();
         }
-        std::fs::write(
-            home.join(incident::alarm::RETIRED_FILE),
-            "# made up\nincident:retired-example\nincident:retired-family:*\n",
-        )
-        .unwrap();
+        std::fs::write(home.join(incident::alarm::RETIRED_FILE), list).unwrap();
         Activated { d, env }
     }
 
@@ -918,4 +919,28 @@ fn a_retired_alarm_whose_clear_the_broker_refuses_is_cleared_at_the_next_activat
 
     assert!(next.status.success(), "{next:?}");
     assert_eq!(activated.held(), ["incident:kept-example"]);
+}
+
+#[test_id(tm1ac7c)]
+#[test]
+fn activation_on_the_shipped_list_clears_what_the_sweep_left_held_and_keeps_gate_silent() {
+    let (broker, d) = (
+        Broker::up(),
+        testkit::TempDir::new("incident-retired-shipped"),
+    );
+    let shipped = testkit::manifest_dir().join("../spira/retired-alarms");
+    let activated = Activated::listing(&broker, &d, &std::fs::read_to_string(shipped).unwrap());
+    for reference in [
+        "incident:hel-oldest-unsent",
+        "incident:idle-while-ready:builder",
+        "incident:gate-silent",
+    ] {
+        activated.raise(reference);
+    }
+    assert_eq!(activated.held().len(), 3);
+
+    let out = activated.clear_retired();
+
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(activated.held(), ["incident:gate-silent"]);
 }

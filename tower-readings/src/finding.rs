@@ -10,7 +10,6 @@ pub struct Finding {
     pub repo: String,
     pub reference: Option<String>,
     pub cause: Option<String>,
-    pub delivers_action: bool,
     pub title: String,
     pub body: String,
 }
@@ -26,7 +25,6 @@ impl Finding {
             repo: repo.to_string(),
             reference: None,
             cause: None,
-            delivers_action: false,
             title: title.to_string(),
             body: body.to_string(),
         }
@@ -44,11 +42,6 @@ impl Finding {
 
     pub fn cause(mut self, c: impl Into<String>) -> Self {
         self.cause = Some(c.into());
-        self
-    }
-
-    pub fn delivers_action(mut self) -> Self {
-        self.delivers_action = true;
         self
     }
 

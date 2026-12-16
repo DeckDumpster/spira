@@ -24,13 +24,10 @@ pub fn readings(now_ms: u64) -> SweepData {
     SweepData {
         now: (now_ms / 1000) as i64,
         limits: Limits {
-            unsent_warn_h: 24,
-            closed_stranded_warn_h: 48,
             drain_warn_mins: 15,
             gate_silence_window_s: 3600,
             idle_while_ready_n: 5,
             failed_units_warn_mins: 15,
-            spira_run: "run-under-test".into(),
         },
         failed_units_warn_mins: 15,
         ..SweepData::default()

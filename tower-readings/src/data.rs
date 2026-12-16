@@ -102,14 +102,10 @@ pub struct Lapsed {
 /// The thresholds the source read, which the escalations judge the readings against.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Limits {
-    pub unsent_warn_h: i64,
-    pub closed_stranded_warn_h: i64,
     pub drain_warn_mins: i64,
     pub gate_silence_window_s: i64,
     pub idle_while_ready_n: usize,
     pub failed_units_warn_mins: i64,
-    /// The checkout whose unadopted branches the alarm names.
-    pub spira_run: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -170,8 +166,6 @@ pub struct SweepData {
     /// interval, a failed unit's whose later run succeeded.
     pub ended: Vec<String>,
     pub limits: Limits,
-    /// The beads the lifecycle record has IN_DELIVERY; `None` when it did not answer.
-    pub in_delivery: Option<Vec<String>>,
 }
 
 impl SweepData {

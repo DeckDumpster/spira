@@ -1,109 +1,140 @@
-//! DRAIN: a drain that has stood at least `drain_warn_mins` minutes. Raises an alarm while the world has been draining for the warning time, clears it once the drain is lifted, and runs the drain check each sweep that finds it draining.
+//! DRAIN: takes the drain reading on each wake and, while the world is draining, runs the drain
+//! check, which pushes the drain's start time again for the rule that reads it.
 
-use tower_readings::request;
-use decider::Effect;
-use decider::Ask;
-use tower_readings::alarm::{self, Escalates};
-use tower_readings::escalate::{self, Who};
-use tower_readings::{fact, Finding, SweepData};
+use decider::{Ask, Decider, Decision, Effect, Event, Input, Values, Watch};
+use tower_readings::alarm::{self, Carry, CADENCE_MS, WORLD};
+use tower_readings::{fact, request};
 
 pub const NAME: &str = "drain";
+/// A standing drain is read again this soon with no write, so its series does not age out.
+const REREAD_MS: u64 = 86_400_000;
 
-pub struct Rule;
+#[derive(Default)]
+pub struct Decide;
 
-impl alarm::Rule for Rule {
-    const NAME: &'static str = NAME;
-    const FACT: &'static str = fact::DRAIN;
-    const ASKS: &'static [Ask] = &[Ask::Published {
-        fact: fact::DRAIN,
-    }];
+impl Decider for Decide {
+    type State = ();
+    type Config = ();
+    const WATCHES: &'static [Watch] = &WORLD;
 
-    fn findings(d: &SweepData, who: &Who) -> Vec<Finding> {
-        escalate::drain(d, who)
+    fn min_gap_ms(_: &()) -> u64 {
+        CADENCE_MS
     }
 
-    fn ended(d: &SweepData, reference: &str) -> bool {
-        escalate::drain_ended(d, reference)
+    fn configure(_: &Values) -> Result<(), String> {
+        Ok(())
     }
 
-    fn also(d: &SweepData, owner: &str, now_ms: u64) -> Vec<Effect> {
-        if !d.draining() {
-            return vec![];
+    fn declares(&self) -> &[Ask] {
+        &[Ask::Published { fact: fact::DRAIN }]
+    }
+
+    fn decide(&self, input: &Input<'_, (), ()>) -> Decision<()> {
+        let read = match input.event {
+            Event::Woke => alarm::read_fact(&input.facts, fact::DRAIN).filter(|d| !d.halted()),
+            Event::Answered { .. } | Event::Heard { .. } => None,
+        };
+        let Some(d) = read else {
+            return Decision {
+                effects: vec![],
+                carry: (),
+                next_wake_ms: None,
+            };
+        };
+        let check = d.draining().then(|| {
+            alarm::request(
+                request::DRAIN_CHECK,
+                format!("{NAME}:drain-check:{}", input.now_ms),
+                String::new(),
+            )
+        });
+        Decision {
+            effects: check.into_iter().collect::<Vec<Effect>>(),
+            carry: (),
+            next_wake_ms: [
+                alarm::next_wake_ms(&Carry::default(), &d, input.now_ms, &[]),
+                d.draining().then(|| input.now_ms + REREAD_MS),
+            ]
+            .into_iter()
+            .flatten()
+            .min(),
         }
-        vec![alarm::request(
-            request::DRAIN_CHECK,
-            format!("{owner}:drain-check:{now_ms}"),
-            String::new(),
-        )]
     }
 }
-
-pub type Decide = Escalates<Rule>;
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use tower_readings::testing::*;
-    use tower_readings::alarm::{Carry, REMIND_S};
-    use tower_readings::Drain;
+    use tower_readings::{Drain, Halt, SweepData};
 
-    fn wake_at(d: &SweepData, carried: &Carry, now_ms: u64) -> decider::Decision<Carry> {
-        turn(&Decide::default(), fact::DRAIN, d, carried, now_ms)
+    fn draining(mins: i64) -> SweepData {
+        SweepData {
+            drain: Drain::Draining {
+                since: "since".into(),
+                mins: Some(mins),
+            },
+            ..readings(NOW_MS)
+        }
     }
 
-    #[test_id(t1cgx4y)]
-    #[test]
-    fn it_raises_one_alarm_at_its_threshold_and_none_one_step_below() {
-        let at = wake_at(&SweepData { drain: Drain::Draining { since: "since".into(), mins: Some(15) }, ..readings(NOW_MS) }, &Carry::default(), NOW_MS);
-        assert_eq!(alarms(&at).len(), 1, "{:?}", at.effects);
-        let below = wake_at(&SweepData { drain: Drain::Draining { since: "since".into(), mins: Some(14) }, ..readings(NOW_MS) }, &Carry::default(), NOW_MS);
-        assert!(alarms(&below).is_empty(), "{:?}", below.effects);
+    /// The drain checks one wake asks for, and when it asks to be woken again.
+    fn woken<D: Decider + Default>(facts: Result<&SweepData, &str>) -> (usize, Option<u64>) {
+        let config = D::configure(&values()).expect("the test values are complete");
+        let published = facts.map(|d| facts_of(fact::DRAIN, d));
+        let got = wake(
+            &D::default(),
+            published.as_ref().map_err(|e| *e),
+            &D::State::default(),
+            NOW_MS,
+            &config,
+        );
+        let checks = got
+            .effects
+            .iter()
+            .filter(|e| matches!(e, Effect::Request(r) if r.name == request::DRAIN_CHECK))
+            .count();
+        (checks, got.next_wake_ms)
     }
 
-    #[test_id(t6j111l)]
-    #[test]
-    fn it_files_the_alarm_under_the_configured_database_and_repository() {
-        let at = wake_at(&SweepData { drain: Drain::Draining { since: "since".into(), mins: Some(15) }, ..readings(NOW_MS) }, &Carry::default(), NOW_MS);
-        let f = &alarms(&at)[0];
-        assert_eq!((f.db.as_str(), f.repo.as_str()), ("db-under-test", "repo-under-test"));
+    fn asks<D: Decider + Default>() -> Vec<Ask> {
+        D::default().declares().to_vec()
     }
 
-    #[test_id(tdm0p4c)]
+    #[test_id(tl413ry)]
     #[test]
-    fn it_clears_the_held_alarm_once_the_reading_returns_below_its_threshold() {
-        let raised = wake_at(&SweepData { drain: Drain::Draining { since: "since".into(), mins: Some(15) }, ..readings(NOW_MS) }, &Carry::default(), NOW_MS);
-        let mut over = readings(NOW_MS);
-        over.held = vec![format!("incident:{}", escalate::DRAINING)];
-        let later = wake_at(&over, &raised.carry, NOW_MS + 60_000);
-        assert_eq!(clears(&later), over.held, "{:?}", later.effects);
-        assert!(alarms(&later).is_empty());
+    fn a_wake_that_finds_the_world_draining_asks_for_the_drain_reading_and_the_drain_check() {
+        assert_eq!(asks::<Decide>(), [Ask::Published { fact: fact::DRAIN }]);
+        assert_eq!(woken::<Decide>(Ok(&draining(1))).0, 1);
     }
 
-    #[test_id(tbvn2mt)]
+    #[test_id(tc4qg2h)]
     #[test]
-    fn it_does_not_clear_while_the_reading_is_still_over() {
-        let mut still = SweepData { drain: Drain::Draining { since: "since".into(), mins: Some(15) }, ..readings(NOW_MS) };
-        still.held = vec![format!("incident:{}", escalate::DRAINING)];
-        let got = wake_at(&still, &Carry::default(), NOW_MS);
-        assert!(clears(&got).is_empty(), "{:?}", got.effects);
+    fn a_wake_that_finds_the_world_not_draining_asks_for_the_drain_reading_and_no_drain_check() {
+        assert_eq!(asks::<Decide>(), [Ask::Published { fact: fact::DRAIN }]);
+        assert_eq!(woken::<Decide>(Ok(&readings(NOW_MS))).0, 0);
     }
 
-    #[test_id(tkpfr3t)]
+    #[test_id(ti6v4o6)]
     #[test]
-    fn it_reminds_once_in_twenty_four_hours() {
-        let first = wake_at(&SweepData { drain: Drain::Draining { since: "since".into(), mins: Some(15) }, ..readings(NOW_MS) }, &Carry::default(), NOW_MS);
-        let held = wake_at(&SweepData { drain: Drain::Draining { since: "since".into(), mins: Some(15) }, ..readings(NOW_MS) }, &first.carry, NOW_MS + (REMIND_S - 1) * 1000);
-        assert!(alarms(&held).is_empty(), "{:?}", held.effects);
-        let remind = wake_at(&SweepData { drain: Drain::Draining { since: "since".into(), mins: Some(15) }, ..readings(NOW_MS) }, &first.carry, NOW_MS + REMIND_S * 1000);
-        assert_eq!(alarms(&remind).len(), 1);
+    fn a_standing_drain_is_read_again_within_a_day_with_no_write() {
+        let at = woken::<Decide>(Ok(&draining(20))).1;
+        assert_eq!(at, Some(NOW_MS + 86_400_000));
     }
 
-    #[test_id(tp2o79l)]
+    #[test_id(tt5ok64)]
     #[test]
-    fn a_source_reported_down_raises_nothing_and_leaves_what_is_carried() {
-        let first = wake_at(&SweepData { drain: Drain::Draining { since: "since".into(), mins: Some(15) }, ..readings(NOW_MS) }, &Carry::default(), NOW_MS);
-        let down = wake(&Decide::default(), Err("source-tower exited"), &first.carry, NOW_MS + 1_000, &config());
-        assert!(down.effects.is_empty(), "{:?}", down.effects);
-        assert_eq!(down.carry, first.carry);
+    fn a_halted_world_asks_for_no_drain_check() {
+        let d = SweepData {
+            halt: Some(Halt::default()),
+            ..draining(1)
+        };
+        assert_eq!(woken::<Decide>(Ok(&d)).0, 0);
+    }
+
+    #[test_id(t4z9zp0)]
+    #[test]
+    fn a_source_reported_down_asks_for_no_drain_check() {
+        assert_eq!(woken::<Decide>(Err("source-tower exited")), (0, None));
     }
 }

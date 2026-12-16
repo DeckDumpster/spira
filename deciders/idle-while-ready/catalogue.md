@@ -1,11 +1,11 @@
 #### `idle-while-ready` (CORE)
 
-**Trigger:** No period. A change under `lifecycle/`, `planning/` or `readiness/`; the moment the program says a reading crosses its threshold; a change to the run directory's `dwarf-ledger.log` or to the world's halt or drain files
+**Trigger:** No period. A change under `lifecycle/`, `planning/` or `readiness/`; a change to the run directory's `dwarf-ledger.log` or to the world's halt or drain files; while a rune is found idle, 24 hours after the last wake
 
-**Reads:** The `idle` reading of `source-tower`, with the references the intake holds an alarm for
+**Reads:** The `idle` reading of `source-tower`
 
-**Writes or publishes:** An alarm on `alarm/<reference>` for a rune with ready work whose last calls all came back idle, cleared when the reading positively ends
+**Writes or publishes:** Nothing; taking the reading pushes `spira_rune_idle_ready`
 
-**Library:** `deciders` (the decision); `tower-readings` (the readings and the finding); `source-tower` (the read and the alarm)
+**Library:** `deciders` (the decision); `tower-readings` (the fact); `source-tower` (the read)
 
-**On failure:** A halted world raises and clears nothing. A source that did not answer leaves what is held and the next wake reads again.
+**On failure:** A source that did not answer leaves the next wake to read again.

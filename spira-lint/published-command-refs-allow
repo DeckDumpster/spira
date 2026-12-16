@@ -32,11 +32,9 @@
 5 forge catch-up
 1 gate back-off
 3 gate placement
-1 incident.sh dedup
 6 incident.sh file
 1 incident.sh systemd
 2 landing.sh
-1 lib.sh can
 1 lib.sh context
 1 lib.sh could
 1 lib.sh did

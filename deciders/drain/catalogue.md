@@ -1,11 +1,11 @@
 #### `drain` (CORE)
 
-**Trigger:** Cadence 30 minutes; a change under `lifecycle/`, `planning/` or `readiness/`; the moment the program says a reading crosses its threshold
+**Trigger:** Cadence 30 minutes; a change under `lifecycle/`, `planning/` or `readiness/`; the moment the program says a reading crosses its threshold; while the world is draining, 24 hours after the last wake
 
-**Reads:** The `drain` reading of `source-tower`, with the references the intake holds an alarm for
+**Reads:** The `drain` reading of `source-tower`
 
-**Writes or publishes:** An alarm on `alarm/<reference>` for a drain that has stood at least `drain_warn_mins` minutes, cleared when the reading positively ends
+**Writes or publishes:** The `drain-check` request, while the world is draining
 
-**Library:** `deciders` (the decision); `tower-readings` (the readings and the finding); `source-tower` (the read and the alarm)
+**Library:** `deciders` (the decision); `tower-readings` (the readings); `source-tower` (the read and the drain check)
 
-**On failure:** A halted world raises and clears nothing. A source that did not answer leaves what is held and the next wake reads again.
+**On failure:** A halted world asks for no drain check. A source that did not answer leaves the next wake to read again.
