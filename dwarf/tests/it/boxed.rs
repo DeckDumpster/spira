@@ -15,7 +15,7 @@ use dwarf::boxed::{Address, BoxSpec, Declares, COMMAND_UID, NOT_SET_UP};
 use dwarf::session::{Launcher, RealLauncher, SessionSpec, Stop};
 use spira_store::session_door::{Binding, SessionDoor};
 use spira_test_id::test_id;
-use system_paths::boxed::{SIGNIN, SIGNIN_DIR, STATUS, WORK};
+use system_paths::boxed::{MARKER, SIGNIN, SIGNIN_DIR, STATUS, WORK};
 use testkit::{git, TempDir};
 
 const ITEM: &str = "sp-x";
@@ -432,7 +432,8 @@ fn no_container_of_a_session_remains_however_it_ends() {
         return;
     }
     let rig = Rig::new();
-    rig.run_in_box("echo done");
+    let log = rig.run_in_box(&format!("test -e {MARKER} && echo in-a-box"));
+    assert!(log.contains("in-a-box"), "{log}");
     rig.assert_no_box();
     assert!(!rig.state().exists());
 
