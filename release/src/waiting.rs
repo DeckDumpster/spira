@@ -80,7 +80,7 @@ pub(crate) struct Wait<'a> {
 }
 
 impl Wait<'_> {
-    const CAP: Duration = Duration::from_secs(5);
+    const CAP: Duration = Duration::from_secs(2);
 
     #[cfg(test)]
     pub(crate) fn on_waiting<'b>(self, waiting: &'b dyn Fn()) -> Wait<'b> {
@@ -180,7 +180,7 @@ impl Timer {
             tv_nsec: d.subsec_nanos() as _,
         };
         let spec = libc::itimerspec {
-            it_interval: at(Duration::from_millis(10)),
+            it_interval: at(left),
             it_value: at(left),
         };
         unsafe { libc::timer_settime(self.0, 0, &spec, std::ptr::null_mut()) };

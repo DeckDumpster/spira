@@ -11063,6 +11063,32 @@ fn a_reader_looking_at_the_run_record_never_gets_a_run_refused() {
 
 #[test_id(t33vpj6)]
 #[test]
+fn a_reader_that_never_lets_go_gets_claim_and_begin_a_deadline_error_naming_what_they_waited_for() {
+    let d = TempDir::new("waiting-reader-stays");
+    let within = crate::waiting::Wait::within(Duration::from_millis(20));
+    let reader = fs::File::create(d.path().join("activation-run")).unwrap();
+    reader.lock_shared().unwrap();
+    let Err(crate::waiting::NotClaimed::Unusable(e)) = crate::waiting::claim_in(d.path(), &within)
+    else {
+        panic!("a reader that stays must not be a run")
+    };
+    assert!(
+        e.contains("activation-run") && e.contains("a reader's share lock"),
+        "{e}"
+    );
+    let reader = fs::File::create(d.path().join("activating")).unwrap();
+    reader.lock_shared().unwrap();
+    let e = crate::waiting::begin_in(d.path(), A, &[], Box::new(|| 0), &within)
+        .err()
+        .unwrap();
+    assert!(
+        e.contains("activating") && e.contains("a share lock"),
+        "{e}"
+    );
+}
+
+#[test_id(tkp5dw7)]
+#[test]
 fn a_begin_waits_for_a_reader_to_let_go_of_the_activating_record() {
     let d = TempDir::new("waiting-begin-reader");
     let reader = fs::File::create(d.path().join("activating")).unwrap();
