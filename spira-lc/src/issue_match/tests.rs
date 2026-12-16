@@ -561,6 +561,8 @@ fn a_pass_whose_row_cannot_be_read_may_not_finish() {
 
 const BUILT: &str = "a-390x325.780x650";
 const SHA: &str = "c0ffee0000000000000000000000000000000000";
+const GAPS: &str = "# Gaps\n\n| 9 | the badge | the mock invents a count, the product has none |\n";
+const SAID: &str = "The mock shows a stand-in image for the crop";
 const PAGE: &str = "https://github.com/o/r/blob/design/system/docs/design/system/components.html";
 
 /// The checkout of `o/r`, whose forge holds the branch `design/system`.
@@ -577,8 +579,11 @@ fn forge(args: &[&str]) -> Result<String, String> {
         {
             Ok(String::new())
         }
-        ["ls-tree", SHA, "--", _] => Ok(format!(
-            "100644 blob 1\t{dir}/components.html\n100644 blob 2\t{dir}/components.js\n040000 tree 3\t{dir}/data"
+        ["cat-file", "blob", object] if *object == format!("{SHA}:{dir}/gaps.md") => {
+            Ok(GAPS.into())
+        }
+        ["ls-tree", "-z", SHA, "--", _] => Ok(format!(
+            "100644 blob 1\t{dir}/components.html\0100644 blob 2\t{dir}/components.js\0040000 tree 3\t{dir}/data\0100644 blob 4\t{dir}/gaps.md\0100644 blob 5\t{dir}/lost.md\0"
         )),
         _ => Err(format!("git {args:?} failed")),
     }
@@ -670,7 +675,8 @@ fn an_issue_that_links_no_html_page_is_shown_as_an_image_alone_is() {
     let said = |more: &str| {
         let mut f = Fake::linking(more);
         let run = f.run.path().display().to_string();
-        f.say(&["show"], "").unwrap().replace(&run, "RUN")
+        let out = f.say(&["show"], "").unwrap();
+        out.replace(&run, "RUN").replace(more, "MORE")
     };
     let plain = said("Words.");
     assert!(!plain.contains("Linked source") && !plain.contains("--source"));
@@ -872,4 +878,131 @@ fn the_source_renders_record_is_kept_beside_the_tips_render_and_its_commit_noted
     let record = std::fs::read_to_string(kept).unwrap();
     assert!(record.contains(PAGE) && record.contains(SHA), "{record}");
     assert!(f.notes.last().unwrap().1.contains(SHA));
+}
+
+/// What the issue says away from every image.
+const AWAY: &str = "The mock shows a stand-in image for the crop until the URL exists.";
+
+impl Fake {
+    /// A linking item whose issue says [`AWAY`], after its pass has read `show`.
+    fn shown_saying() -> Fake {
+        let mut f = Fake::linking(&format!("{AWAY}\n\n[source]({PAGE})"));
+        f.say(&["show"], "").unwrap();
+        f
+    }
+}
+
+#[test_id(tl0cwfs)]
+#[test]
+fn show_prints_the_whole_text_of_the_issue_and_the_files_beside_its_linked_source() {
+    let mut f = Fake::linking(&format!("{AWAY}\n\n[source]({PAGE})"));
+    let out = f.say(&["show"], "").unwrap();
+    assert!(out.contains("## The issue's text\n"), "{out}");
+    assert!(out.contains(AWAY), "{out}");
+    let base = "https://github.com/o/r/blob/design/system/docs/design/system";
+    assert!(
+        out.contains(&format!("### {base}/gaps.md\n{GAPS}")),
+        "{out}"
+    );
+    let lost = format!("### {base}/lost.md\nCould not be read: ");
+    assert!(out.contains(&lost), "{out}");
+}
+
+#[test_id(tqtwqoq)]
+#[test]
+fn what_the_issue_or_a_stand_in_file_says_is_only_in_the_mock_is_listed_apart_and_not_counted() {
+    for quote in [SAID, "the mock invents a count, the product has none"] {
+        for verdict in [&["none"][..], &["differences", "0"][..]] {
+            let mut f = Fake::shown_saying();
+            let (a, s) = (f.render(TIP, BUILT), f.source_render(PAGE, 1));
+            let rows = format!(
+                "image 1 | {a} | source-render {s}\n\
+                 image 1 | {a} | mock-only \"{quote}\": at 390x325: the badge is absent"
+            );
+            f.say(verdict, &rows).unwrap();
+            assert!(!f.held(), "{verdict:?}");
+            let note = &f.notes.last().unwrap().1;
+            let (_, listed) = note.split_once(MOCK_HEADING).expect(note);
+            assert!(
+                listed.contains(&format!("\"{quote}\": at 390x325: the badge is absent")),
+                "{note}"
+            );
+        }
+    }
+}
+
+#[test_id(tvt9km2)]
+#[test]
+fn a_counted_row_returns_the_item_beside_a_mock_only_row_it_does_not_count() {
+    let mut f = Fake::submitted(&[ONE]);
+    f.bodies
+        .insert(ITEM.into(), format!("![shot]({ONE})\n\n{AWAY}\n"));
+    let a = f.render(TIP, BUILT);
+    f.say(
+        &["differences", "1"],
+        &format!(
+            "image 1 | {a} | the button is blue\n\
+             image 1 | {a} | mock-only \"{SAID}\": at 390x325: the badge is absent"
+        ),
+    )
+    .unwrap();
+    assert_eq!(f.rows[ITEM].state, BeadState::Rework);
+    let note = &f.notes.last().unwrap().1;
+    let (counted, listed) = note.split_once(MOCK_HEADING).expect(note);
+    assert!(
+        counted.contains(": 1 difference(s)") && counted.contains("is blue"),
+        "{note}"
+    );
+    assert!(
+        listed.contains("badge is absent") && !listed.contains("is blue"),
+        "{note}"
+    );
+}
+
+#[test_id(tcsvb32)]
+#[test]
+fn a_mock_only_row_is_refused_unless_it_quotes_printed_words_and_says_what_differs() {
+    let mut f = Fake::shown_saying();
+    let (a, s) = (f.render(TIP, BUILT), f.source_render(PAGE, 1));
+    for (mark, said) in [
+        (
+            "mock-only \"the crop is never built\": at 390x325: x",
+            "word for word",
+        ),
+        ("mock-only \"\": at 390x325: x", "quotes no words"),
+        ("mock-only \"  \": at 390x325: x", "quotes no words"),
+        (
+            &*format!("mock-only \"{SAID}\": at 390x325: "),
+            "a `mock-only` row is",
+        ),
+        (
+            &*format!("mock-only {SAID}: at 390x325: x"),
+            "a `mock-only` row is",
+        ),
+    ] {
+        let rows = format!("image 1 | {a} | source-render {s}\nimage 1 | {a} | {mark}");
+        let (code, why) = f.say(&["none"], &rows).unwrap_err();
+        assert!(code == REFUSED && why.contains(said), "{mark}: {why}");
+    }
+    assert!(f.held() && f.notes.is_empty());
+}
+
+#[test_id(tts03fi)]
+#[test]
+fn a_mock_only_row_stands_in_for_neither_a_render_row_nor_a_source_row() {
+    let mark = format!("mock-only \"{SAID}\": at 390x325: x");
+    let mut f = Fake::shown_saying();
+    let a = f.render(TIP, BUILT);
+    let (code, why) = f
+        .say(&["none"], &format!("image 1 | {a} | {mark}"))
+        .unwrap_err();
+    assert!(
+        code == REFUSED && why.contains("no render is given"),
+        "{why}"
+    );
+    let (_, why) = f
+        .say(&["none"], &format!("image 1 | {a}\nimage 1 | {a} | {mark}"))
+        .unwrap_err();
+    assert!(why.contains("no-source"), "{why}");
+    assert!(f.held());
 }

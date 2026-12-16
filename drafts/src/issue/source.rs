@@ -148,38 +148,88 @@ pub fn divide(git: &mut Git, remote: &str, tail: &str) -> Result<At, String> {
     ))
 }
 
-/// The URLs of the source pages `link` names, each fetched from the forge first. An attached file
-/// is its own.
-pub fn pages(git: &mut Git, link: &Link) -> Result<Vec<String>, String> {
+/// What one link names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listing {
+    /// The URLs of the source pages.
+    pub pages: Vec<String>,
+    /// The Markdown files held directly beside them, or why they could not be listed.
+    pub stand_ins: Result<Vec<StandIn>, String>,
+}
+
+/// A Markdown file beside linked source: where its mock says what it stands in for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StandIn {
+    pub url: String,
+    pub text: Result<String, String>,
+}
+
+/// What `link` names, fetched from the forge first. An attached file is its own page, with nothing
+/// beside it.
+pub fn listing(git: &mut Git, link: &Link) -> Result<Listing, String> {
     let (owner, repo, tail, folder) = match link {
-        Link::Attached { url } => return Ok(vec![url.clone()]),
+        Link::Attached { url } => {
+            return Ok(Listing {
+                pages: vec![url.clone()],
+                stand_ins: Ok(Vec::new()),
+            })
+        }
         Link::File { owner, repo, tail } => (owner, repo, tail, false),
         Link::Folder { owner, repo, tail } => (owner, repo, tail, true),
     };
     let remote = remote_of(git, owner, repo)?;
     git(&["fetch", "--quiet", &remote])?;
     let at = divide(git, &remote, tail)?;
-    if !folder {
-        let object = format!("{}:{}", at.commit, at.path);
-        git(&["cat-file", "-e", &object])
-            .map_err(|_| format!("{} holds no {}", at.commit, at.path))?;
-        return Ok(vec![blob_url(owner, repo, tail)]);
-    }
-    let dir = match at.path.as_str() {
+    let (path, folder_tail) = match folder {
+        true => (at.path.as_str(), tail.as_str()),
+        false => {
+            let object = format!("{}:{}", at.commit, at.path);
+            git(&["cat-file", "-e", &object])
+                .map_err(|_| format!("{} holds no {}", at.commit, at.path))?;
+            let parent = at.path.rsplit_once('/').map_or("", |(dir, _)| dir);
+            (parent, tail.rsplit_once('/').map_or("", |(dir, _)| dir))
+        }
+    };
+    let dir = match path {
         "" => String::new(),
         path => format!("{path}/"),
     };
-    let mut args = vec!["ls-tree", &at.commit];
+    let url_of = |name: &str| blob_url(owner, repo, &format!("{folder_tail}/{}", encoded(name)));
+    let held = files_in(git, &at.commit, &dir);
+    let pages = match folder {
+        true => held
+            .clone()?
+            .iter()
+            .filter(|name| is_html(name))
+            .map(|name| url_of(name))
+            .collect(),
+        false => vec![blob_url(owner, repo, tail)],
+    };
+    let stand_ins = held.map(|names| {
+        names
+            .iter()
+            .filter(|name| name.to_ascii_lowercase().ends_with(".md"))
+            .map(|name| StandIn {
+                url: url_of(name),
+                text: git(&["cat-file", "blob", &format!("{}:{dir}{name}", at.commit)]),
+            })
+            .collect()
+    });
+    Ok(Listing { pages, stand_ins })
+}
+
+/// The names of the files `commit` holds directly in `dir`, which is empty or ends in `/`.
+fn files_in(git: &mut Git, commit: &str, dir: &str) -> Result<Vec<String>, String> {
+    let mut args = vec!["ls-tree", "-z", commit];
     if !dir.is_empty() {
-        args.extend(["--", &dir]);
+        args.extend(["--", dir]);
     }
     Ok(git(&args)?
-        .lines()
-        .filter_map(|line| {
-            let (meta, path) = line.split_once('\t')?;
-            let name = path.strip_prefix(&dir)?;
-            (meta.split(' ').nth(1) == Some("blob") && is_html(name))
-                .then(|| blob_url(owner, repo, &format!("{tail}/{}", encoded(name))))
+        .split('\0')
+        .filter_map(|entry| {
+            let (meta, path) = entry.split_once('\t')?;
+            let name = path.strip_prefix(dir)?;
+            (meta.split(' ').nth(1) == Some("blob")).then(|| name.to_string())
         })
         .collect())
 }

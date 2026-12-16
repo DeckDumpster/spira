@@ -323,3 +323,53 @@ fn show_lists_the_pages_of_a_linked_folder_from_the_repositorys_own_checkout() {
         "{shown}"
     );
 }
+
+/// The Markdown beside linked source is what says where the mock stands in for the product, so
+/// `show` prints it whether the issue links the folder or a page in it.
+#[test_id(t47wkow)]
+#[test]
+fn show_prints_the_markdown_held_beside_a_linked_folder_or_page() {
+    let store = demo("issue-match-stand-ins");
+    let repo = store.dir().join("repo");
+    git(&repo, &["checkout", "-q", "-b", "design/system"]);
+    std::fs::create_dir_all(repo.join("docs/system/data")).unwrap();
+    for (file, text) in [
+        ("index.html", "<p>page</p>"),
+        ("api-gaps.md", "# Gaps\n\n9. The count is invented.\n"),
+        ("data/deeper.md", "held deeper\n"),
+    ] {
+        std::fs::write(repo.join("docs/system").join(file), text).unwrap();
+    }
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "design"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    let here = repo.display().to_string();
+    let forge = "https://github.com/o/r.git";
+    git(&repo, &["remote", "add", "origin", &here]);
+    git(&repo, &["remote", "set-url", "--push", "origin", forge]);
+
+    for (title, link) in [
+        ("folder page", "tree/design/system/docs/system"),
+        (
+            "file shown page",
+            "blob/design/system/docs/system/index.html",
+        ),
+    ] {
+        let body = format!(
+            "![view](https://images.invalid/view.png)\n\n[source](https://github.com/o/r/{link})"
+        );
+        let (item, _) = submitted(&store, title, &body);
+        let pass = passes(&store)
+            .into_iter()
+            .find(|p| p["description"].as_str().unwrap().contains(&item))
+            .expect("a pass");
+        let args = ["issue-match", "show", "--actor", "issue-match"];
+        let out = work(&store, pass["id"].as_str().unwrap(), &args);
+        assert!(out.status.success(), "{}", said(&out));
+        let shown = said(&out);
+        let gaps = "### https://github.com/o/r/blob/design/system/docs/system/api-gaps.md\n\
+                    # Gaps\n\n9. The count is invented.";
+        assert!(shown.contains(gaps), "{link}: {shown}");
+        assert!(!shown.contains("held deeper"), "{link}: {shown}");
+    }
+}
