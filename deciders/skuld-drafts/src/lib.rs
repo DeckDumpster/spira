@@ -2646,7 +2646,7 @@ mod tests {
         let notes: [String; 2] = ["### Draft: A\n\nthe text of A\n".into(), "### Amend sp-item: B\n\nevidence\n".into()];
         let judged = judgeable(&read_texts(&notes), &serde_json::Map::new());
         let verdict = |call| source_check::Record { call, judged: judged.clone(), ledger: serde_json::json!({"findings": ["wrong"]}) };
-        let line_over = |call, extra: Value| {
+        let world = |call, extra: Value| {
             let record = verdict(call);
             let mut metadata = serde_json::json!({
                 draft_key(DraftMark::Filed, "A"): "sp-new",
@@ -2655,16 +2655,19 @@ mod tests {
             });
             metadata.as_object_mut().unwrap().extend(extra.as_object().cloned().unwrap_or_default());
             let shown = content(&["skuld", "repo:spira"], &notes, metadata);
-            look(&at(40), 60, &["sp-r"], &rostered_world().with("sp-r", "DONE", Ok(shown)), NOW)
+            rostered_world().with("sp-r", "DONE", Ok(shown))
         };
         for call in [source_check::Call::Gaps(1), source_check::Call::Match] {
-            let d = line_over(call, serde_json::json!({}));
+            let d = look(&at(40), 60, &["sp-r"], &world(call, serde_json::json!({})), NOW);
             assert_eq!(held(&d), ["sp-r"]);
             let line = line_of(&d, "sp-r");
             assert!(line.contains("bead.sh decline-draft --request sp-r --title \"<title>\" --reason \"<why>\""), "{line}");
         }
+        let carry = holding(&["sp-r"], &world(source_check::Call::Gaps(1), serde_json::json!({})));
         let declined = serde_json::json!({ draft_key(DraftMark::Declined, "B"): "the item no longer waits" });
-        assert!(held(&line_over(source_check::Call::Gaps(1), declined)).is_empty());
+        let d = look(&carry, 70, &["sp-r"], &world(source_check::Call::Gaps(1), declined), NOW + 1);
+        assert!(held(&d).is_empty());
+        assert_eq!(published(&d)[0].clear, ["sp-r"]);
     }
 
     #[test_id(tmlklah)]
