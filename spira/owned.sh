@@ -50,7 +50,7 @@ _owned_user="${USER:-$(id -un 2>/dev/null || true)}"
 # manifest.rs now). `--list-manifest` prints the installed names already resolved for
 # $SPIRA_INSTANCE, so this reads them directly rather than re-deriving inst_name/
 # it in bash a second time (law-prefer-the-real-dependency).
-declare -a _OWNED_UNIT_NAMES=() _OWNED_UNBUILT_NAMES=() _OWNED_ENV_FILES=()
+declare -a _OWNED_UNIT_NAMES=() _OWNED_UNBUILT_NAMES=() _OWNED_ENV_FILES=() _OWNED_PLAN_DROPINS=()
 # Captured first: a failure inside <(...) is invisible, and reads as a box that owns no units.
 _owned_manifest="$(units-install --list-manifest)" || {
     printf 'owned.sh: units-install --list-manifest failed\n' >&2; exit 1; }
@@ -59,6 +59,7 @@ while IFS=' ' read -r _kind _name; do
         unit)    _OWNED_UNIT_NAMES+=("$_name") ;;
         unbuilt) _OWNED_UNBUILT_NAMES+=("$_name") ;;
         environment) _OWNED_ENV_FILES+=("$_name") ;;
+        drop-in) _OWNED_PLAN_DROPINS+=("$_name") ;;
     esac
 done <<< "$_owned_manifest"
 
@@ -120,6 +121,16 @@ _owned_environment_files() {
     done
 }
 
+# Drop-ins a deployment adapter's plan placed: the id is `<unit>.d/<fragment>.conf`.
+_owned_plan_dropin_id() { printf '%s/%s' "$(basename "$(dirname "$1")")" "$(basename "$1")"; }
+
+_owned_plan_dropins() {
+    local f
+    for f in "${_OWNED_PLAN_DROPINS[@]+"${_OWNED_PLAN_DROPINS[@]}"}"; do
+        _row drop-in "$(_owned_plan_dropin_id "$f")" "$f" install optional
+    done
+}
+
 _owned_linger() {
     _row linger "$_owned_user" "loginctl:linger:$_owned_user" install keep
 }
@@ -166,6 +177,7 @@ _owned_cockpit_panes() {
 _owned_all() {
     _owned_units
     _owned_environment_files
+    _owned_plan_dropins
     _owned_linger
     _owned_runtime
     _owned_database
@@ -267,6 +279,13 @@ _check_environment_files() {
     done
 }
 
+_check_plan_dropins() {
+    local f
+    for f in "${_OWNED_PLAN_DROPINS[@]+"${_OWNED_PLAN_DROPINS[@]}"}"; do
+        printf '%s|%s|%s|%s\n' drop-in "$(_owned_plan_dropin_id "$f")" "$f" "$(_file_status "$f")"
+    done
+}
+
 _check_linger() {
     printf '%s|%s|%s|%s\n' \
         linger "$_owned_user" "loginctl:linger:$_owned_user" "$(_linger_status)"
@@ -328,6 +347,7 @@ _check_unit_diff
 
 _check_units
 _check_environment_files
+_check_plan_dropins
 _check_linger
 _check_runtime
 _check_database

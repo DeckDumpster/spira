@@ -1,7 +1,7 @@
 //! Installed unit files and drop-ins this install's manifest does not ship, answered in-process so the sentinel pass and the cockpit probe fork nothing.
 
-use runtime::units::glob_match;
-use std::collections::{BTreeMap, BTreeSet};
+use release::local_units::local_units;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -10,8 +10,6 @@ pub enum UnitDrift {
     Drift(String),
     Unreadable,
 }
-
-const KNOWN_DROPINS: [&str; 2] = ["50-spira-intake.conf", "cadence.conf"];
 
 /// Every installed name this box ships or could ship: what `owned.sh list` prints as `unit`.
 pub fn shipped_names(instance: &str) -> Result<BTreeSet<String>, String> {
@@ -29,86 +27,6 @@ pub fn shipped_names(instance: &str) -> Result<BTreeSet<String>, String> {
     );
     names.extend(crate::manifest::union_installed_names(instance));
     Ok(names)
-}
-
-/// The declarations of the local-units manifest, each with its bead: `-` is permanent, `?` names no bead.
-#[derive(Debug, Default)]
-pub struct LocalUnits {
-    paths: BTreeMap<String, String>,
-    patterns: Vec<(String, String)>,
-}
-
-impl LocalUnits {
-    /// An exact path, else the first pattern. A pattern names a file in the unit directory itself, never a drop-in.
-    fn bead(&self, rel: &str) -> Option<&str> {
-        let pattern = || {
-            self.patterns
-                .iter()
-                .find(|(p, _)| !rel.contains('/') && glob_match(p, rel))
-                .map(|(_, b)| b)
-        };
-        self.paths.get(rel).or_else(pattern).map(String::as_str)
-    }
-}
-
-/// Each `[[unit]]` table that has a `path` or a `pattern`. One with both declares nothing, as does
-/// a pattern using any wildcard but `*`.
-pub fn local_units(manifest: &str) -> LocalUnits {
-    #[derive(Default)]
-    struct Table {
-        path: String,
-        pattern: String,
-        bead: String,
-        permanent: bool,
-    }
-    fn flush(t: Table, out: &mut LocalUnits) {
-        let bead = match (t.permanent, t.bead.is_empty()) {
-            (true, _) => "-".to_string(),
-            (false, true) => "?".to_string(),
-            (false, false) => t.bead,
-        };
-        match (t.path.is_empty(), t.pattern.is_empty()) {
-            (false, true) => {
-                out.paths.insert(t.path, bead);
-            }
-            (true, false) if !t.pattern.contains(['?', '[']) => {
-                out.patterns.push((t.pattern, bead))
-            }
-            _ => {}
-        }
-    }
-    let mut out = LocalUnits::default();
-    let mut table = Table::default();
-    for line in manifest.lines() {
-        let t = line.trim_start();
-        if t.starts_with("[[unit]]") {
-            flush(std::mem::take(&mut table), &mut out);
-        } else if let Some(v) = quoted_value(t, "path") {
-            table.path = v;
-        } else if let Some(v) = quoted_value(t, "pattern") {
-            table.pattern = v;
-        } else if let Some(v) = quoted_value(t, "bead") {
-            table.bead = v;
-        } else if t.strip_prefix("permanent").is_some_and(|r| {
-            r.trim_start()
-                .strip_prefix('=')
-                .is_some_and(|r| r.trim_start().starts_with("true"))
-        }) {
-            table.permanent = true;
-        }
-    }
-    flush(table, &mut out);
-    out
-}
-
-fn quoted_value(line: &str, key: &str) -> Option<String> {
-    let rest = line
-        .strip_prefix(key)?
-        .trim_start()
-        .strip_prefix('=')?
-        .trim_start()
-        .strip_prefix('"')?;
-    Some(rest[..rest.find('"')?].to_string())
 }
 
 /// Symlinks are skipped: only regular files and real directories are installed units.
@@ -134,6 +52,18 @@ fn files_in(dir: &Path, want: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
 pub fn units_drift_with(
     unitdir: &Path,
     shipped: Result<BTreeSet<String>, String>,
+    local_manifest: &str,
+    local_path: &str,
+    is_done: &dyn Fn(&str) -> bool,
+) -> UnitDrift {
+    drift_except(unitdir, shipped, &[], local_manifest, local_path, is_done)
+}
+
+/// [`units_drift_with`] for a host whose record already accounts for the files in `recorded`.
+fn drift_except(
+    unitdir: &Path,
+    shipped: Result<BTreeSet<String>, String>,
+    recorded: &[PathBuf],
     local_manifest: &str,
     local_path: &str,
     is_done: &dyn Fn(&str) -> bool,
@@ -185,7 +115,9 @@ pub fn units_drift_with(
     dirs.retain(|p| p.extension().is_some_and(|e| e == "d"));
     for d in dirs {
         for f in files_in(&d, |p| p.extension().is_some_and(|e| e == "conf")) {
-            if !KNOWN_DROPINS.contains(&name(&f).as_str()) {
+            if !release::deploy::SPIRA_DROPINS.contains(&name(&f).as_str())
+                && !recorded.contains(&f)
+            {
                 verdict(&f, "drop-in no repo mechanism installs");
             }
         }
@@ -223,7 +155,15 @@ pub fn plan_drift_with(
         .into_iter()
         .map(|(verb, path, why)| format!("{verb} {} ({why})", path.display()))
         .collect();
-    match units_drift_with(unitdir, Ok(planned), local_manifest, local_path, is_done) {
+    let recorded: Vec<PathBuf> = record.drop_ins().map(|d| d.path.clone()).collect();
+    match drift_except(
+        unitdir,
+        Ok(planned),
+        &recorded,
+        local_manifest,
+        local_path,
+        is_done,
+    ) {
         UnitDrift::Unreadable => UnitDrift::Unreadable,
         UnitDrift::Clean if lines.is_empty() => UnitDrift::Clean,
         UnitDrift::Clean => UnitDrift::Drift(lines.join("\n") + "\n"),

@@ -48,7 +48,7 @@ pub fn answer(
     }))
 }
 
-/// `unit <installed-name>` per planned unit, and `environment <path>` per planned environment file.
+/// `unit <installed-name>` per planned unit, `environment <path>` per planned environment file and `drop-in <path>` per planned drop-in.
 pub fn manifest_lines(record: &Record) -> Vec<String> {
     record
         .files
@@ -56,6 +56,7 @@ pub fn manifest_lines(record: &Record) -> Vec<String> {
         .map(|f| match f.kind {
             Kind::Unit => format!("unit {}", f.name()),
             Kind::Environment => format!("environment {}", f.path.display()),
+            Kind::DropIn => format!("drop-in {}", f.path.display()),
         })
         .collect()
 }

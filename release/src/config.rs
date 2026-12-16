@@ -74,6 +74,9 @@ pub struct Registered {
     pub deploy_ready_secs: String,
     /// Why `deploy_ready_secs` could not be read, when it could not.
     pub deploy_ready_secs_refusal: String,
+    pub local_units: String,
+    /// Why `local_units` could not be read, when it could not.
+    pub local_units_refusal: String,
     /// Why `broker_socket` could not be read, when it could not.
     pub broker_socket_refusal: String,
     pub tailscale: String,
@@ -115,6 +118,9 @@ pub struct Config {
     /// `SPIRA_DEPLOY_READY_SECS` as read, and why it could not be: an activation under an adapter then refuses.
     pub deploy_ready_secs: String,
     pub deploy_ready_secs_refusal: String,
+    pub local_units: String,
+    /// Why `local_units` could not be read, when it could not.
+    pub local_units_refusal: String,
     /// `spira.hotfix_alert_hours` from the host config document — `SPIRA_HOTFIX_ALERT_HOURS`
     /// is not a registered key, so this one field is still read from the typed document
     /// rather than `cfg_parse` (see [`Config::hotfix_alert_hours`]).
@@ -171,6 +177,7 @@ impl Config {
         // An active registry older than the key refuses it; only a switch needs the answer.
         let deploy_adapter = cfg(crate::deploy::KEY);
         let deploy_ready_secs = cfg(crate::deploy::READY_KEY);
+        let local_units = cfg("SPIRA_LOCAL_UNITS");
         let tailscale = cfg("SPIRA_TAILSCALE");
         let reg = Registered {
             tailscale_refusal: tailscale.as_ref().err().cloned().unwrap_or_default(),
@@ -203,6 +210,8 @@ impl Config {
                 .cloned()
                 .unwrap_or_default(),
             deploy_ready_secs: deploy_ready_secs.unwrap_or_default(),
+            local_units_refusal: local_units.as_ref().err().cloned().unwrap_or_default(),
+            local_units: local_units.unwrap_or_default(),
             // An active registry older than the key refuses it. That must not refuse every
             // release command: only placing the broker's config needs it, and says why.
             broker_socket_refusal: broker_socket.as_ref().err().cloned().unwrap_or_default(),
@@ -283,6 +292,8 @@ impl Config {
             deploy_adapter_refusal: reg.deploy_adapter_refusal.clone(),
             deploy_ready_secs: reg.deploy_ready_secs.clone(),
             deploy_ready_secs_refusal: reg.deploy_ready_secs_refusal.clone(),
+            local_units: reg.local_units.clone(),
+            local_units_refusal: reg.local_units_refusal.clone(),
             hotfix_alert_hours_toml,
             lc_system_mode: false,
         })

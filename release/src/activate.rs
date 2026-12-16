@@ -1911,10 +1911,25 @@ fn planned_units(plan: &deploy::Plan) -> Vec<(String, String, String, bool)> {
         .filter(|e| e.path.exists())
         .map(|e| {
             let old = fs::read_to_string(&e.path).unwrap_or_default();
-            let changed = old != e.content;
+            let changed = old != e.content || dropin_changed(plan, &e.name());
             (e.name(), old, e.content.clone(), changed)
         })
         .collect()
+}
+
+/// Whether a drop-in of `parent` is new on the host, or differs from it in content or mode.
+fn dropin_changed(plan: &deploy::Plan, parent: &str) -> bool {
+    plan.entries
+        .iter()
+        .filter(|e| e.kind == deploy::Kind::DropIn)
+        .filter(|e| deploy::dropin_parent(&e.path).as_deref() == Some(parent))
+        .any(|e| {
+            let on_host = fs::read(&e.path).ok().zip(fs::metadata(&e.path).ok());
+            on_host.is_none_or(|(bytes, m)| {
+                bytes != e.content.as_bytes()
+                    || std::os::unix::fs::MetadataExt::mode(&m) & 0o7777 != e.mode
+            })
+        })
 }
 
 /// Judges what `sha` is to be switched onto before anything changes: the adapter's plan, or
@@ -1968,6 +1983,7 @@ fn intend(ctx: &Ctx, sha: &str, rel: &Path, txn: Option<&Txn>) -> Result<Intent,
             .flat_map(|s| s.split(':').map(PathBuf::from))
             .collect(),
         managed,
+        local_units: deploy::LocalManifest::of(&cfg.local_units, &cfg.local_units_refusal),
     };
     let scratch = txn.map(|_| config_delta::scratch_dir()).transpose()?;
     let config = match (txn, &scratch) {
