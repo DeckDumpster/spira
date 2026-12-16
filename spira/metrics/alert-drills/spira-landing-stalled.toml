@@ -1,3 +1,4 @@
 samples = [
     { series = 'spira_landing_waiting{repo="spira"}', value = 2, age = 60 },
+    { series = 'spira_landing_waiting_since{repo="spira"}', value = 1, age = 60 },
 ]

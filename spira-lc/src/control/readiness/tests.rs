@@ -1314,3 +1314,19 @@ fn claimable_that_cannot_read_its_config_answers_cannot_tell_with_no_list() {
         "{out}"
     );
 }
+
+#[test_id(tt64euf)]
+#[test]
+fn the_listed_row_says_when_its_wait_for_landing_began_after_it_moves_on() {
+    let r = Rig::new();
+    r.ok(&["create-bead", "sp-a", "--submitted-tip", TIP]);
+    let entered = r.now();
+    r.clock.advance(5_000);
+    r.applied(
+        "sp-a",
+        json!({ "GatePass": { "tip": TIP, "gate_key": "k" } }),
+    );
+    let listed: Value = serde_json::from_str(&r.ok(&["list", "--state", "CERTIFIED"])).unwrap();
+    assert_eq!(listed[0]["waiting_since"], json!(entered.to_string()));
+    assert_ne!(listed[0]["since"], listed[0]["waiting_since"]);
+}

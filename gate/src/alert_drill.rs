@@ -1509,6 +1509,7 @@ mod tests {
                 "{rule}"
             );
             assert!(rule.contains(&format!("from: {secs}\n")), "{rule}");
+            assert!(rule.contains(&format!("> {secs})")), "{rule}");
             assert!(rule.contains(&format!("in {secs}s")), "{rule}");
             assert!(!rule.contains("${") && !rule.contains("[10m]"), "{rule}");
         }
