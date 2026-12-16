@@ -19,11 +19,15 @@ pub use tally::{
     thread_read_calls, Counted, Counting, Tally, Untallied,
 };
 
+use std::collections::BTreeMap;
+use std::future::Future;
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::process::CommandExt;
+use std::pin::Pin;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::task::{Context, Poll, Waker};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -177,6 +181,14 @@ pub trait Clock: Send + Sync {
     fn now_ms(&self) -> u64;
 }
 
+/// Ready once its clock reads the time it was asked for.
+pub type Reached = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// A clock that also says when it reaches a time, so a waiter need not read it until then.
+pub trait AlarmClock: Clock {
+    fn reached(&self, at_ms: u64) -> Reached;
+}
+
 pub struct WallClock;
 
 impl Clock for WallClock {
@@ -184,6 +196,92 @@ impl Clock for WallClock {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64)
+    }
+}
+
+impl AlarmClock for WallClock {
+    fn reached(&self, at_ms: u64) -> Reached {
+        Box::pin(WallReached {
+            at_ms,
+            alarm: Arc::default(),
+            timer: None,
+        })
+    }
+}
+
+#[derive(Default)]
+struct Alarm {
+    waker: Option<Waker>,
+    running: bool,
+    cancelled: bool,
+}
+
+fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+struct WallReached {
+    at_ms: u64,
+    alarm: Arc<Mutex<Alarm>>,
+    timer: Option<JoinHandle<()>>,
+}
+
+impl Future for WallReached {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let at_ms = self.at_ms;
+        let alarm = self.alarm.clone();
+        let mut state = held(&alarm);
+        if WallClock.now_ms() >= at_ms {
+            return Poll::Ready(());
+        }
+        state.waker = Some(cx.waker().clone());
+        if !state.running {
+            state.running = true;
+            let alarm = alarm.clone();
+            self.timer = Some(std::thread::spawn(move || ring(at_ms, &alarm)));
+        }
+        Poll::Pending
+    }
+}
+
+/// Parks until the wall clock reads `at_ms`, then wakes the waiter. The park is monotonic, so a
+/// clock stepped forward (or a suspend) makes this late by the step, as a `RuntimeMaxSec` is.
+fn ring(at_ms: u64, alarm: &Mutex<Alarm>) {
+    loop {
+        let mut state = held(alarm);
+        let left = at_ms.saturating_sub(WallClock.now_ms());
+        if state.cancelled || left == 0 {
+            state.running = false;
+            let waker = state.waker.take();
+            drop(state);
+            if let Some(waker) = waker {
+                waker.wake();
+            }
+            return;
+        }
+        drop(state);
+        std::thread::park_timeout(Duration::from_millis(left));
+    }
+}
+
+impl WallReached {
+    /// Ends the timer thread, handing it back to whoever wants to see it go.
+    fn cancel(&mut self) -> Option<JoinHandle<()>> {
+        let mut state = held(&self.alarm);
+        state.cancelled = true;
+        state.waker = None;
+        drop(state);
+        let timer = self.timer.take()?;
+        timer.thread().unpark();
+        Some(timer)
+    }
+}
+
+impl Drop for WallReached {
+    fn drop(&mut self) {
+        self.cancel();
     }
 }
 
@@ -217,25 +315,102 @@ pub fn declared_seed(declared: &str, os: &dyn Fn() -> Result<u64, String>) -> Re
 }
 
 #[derive(Clone, Default)]
-pub struct VirtualClock(Arc<AtomicU64>);
+pub struct VirtualClock(Arc<Virtual>);
+
+#[derive(Default)]
+struct Virtual {
+    now: AtomicU64,
+    waiting: Mutex<Waiting>,
+}
+
+/// Who waits for which time, keyed by (time, waiter).
+#[derive(Default)]
+struct Waiting {
+    last: u64,
+    wakers: BTreeMap<(u64, u64), Waker>,
+}
 
 impl VirtualClock {
     pub fn new(start_ms: u64) -> Self {
-        VirtualClock(Arc::new(AtomicU64::new(start_ms)))
+        let clock = VirtualClock::default();
+        clock.advance_to(start_ms);
+        clock
     }
 
     pub fn advance_to(&self, ms: u64) {
-        self.0.fetch_max(ms, Ordering::SeqCst);
+        self.moved(|now| {
+            now.fetch_max(ms, Ordering::SeqCst);
+        });
     }
 
     pub fn advance(&self, by_ms: u64) {
-        self.0.fetch_add(by_ms, Ordering::SeqCst);
+        self.moved(|now| {
+            now.fetch_add(by_ms, Ordering::SeqCst);
+        });
+    }
+
+    /// The time moves under the waiters' lock, so none registers against a time already past.
+    fn moved(&self, step: impl FnOnce(&AtomicU64)) {
+        let due = {
+            let mut waiting = held(&self.0.waiting);
+            step(&self.0.now);
+            let after = self.now_ms().saturating_add(1);
+            let later = waiting.wakers.split_off(&(after, 0));
+            std::mem::replace(&mut waiting.wakers, later)
+        };
+        due.into_values().for_each(Waker::wake);
     }
 }
 
 impl Clock for VirtualClock {
     fn now_ms(&self) -> u64 {
-        self.0.load(Ordering::SeqCst)
+        self.0.now.load(Ordering::SeqCst)
+    }
+}
+
+impl AlarmClock for VirtualClock {
+    fn reached(&self, at_ms: u64) -> Reached {
+        Box::pin(VirtualReached {
+            clock: self.clone(),
+            at_ms,
+            waiter: None,
+        })
+    }
+}
+
+struct VirtualReached {
+    clock: VirtualClock,
+    at_ms: u64,
+    waiter: Option<u64>,
+}
+
+impl Future for VirtualReached {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let clock = self.clock.clone();
+        let mut waiting = held(&clock.0.waiting);
+        if clock.now_ms() >= self.at_ms {
+            return Poll::Ready(());
+        }
+        let waiter = *self.waiter.get_or_insert_with(|| {
+            waiting.last += 1;
+            waiting.last
+        });
+        waiting
+            .wakers
+            .insert((self.at_ms, waiter), cx.waker().clone());
+        Poll::Pending
+    }
+}
+
+impl Drop for VirtualReached {
+    fn drop(&mut self) {
+        if let Some(waiter) = self.waiter {
+            held(&self.clock.0.waiting)
+                .wakers
+                .remove(&(self.at_ms, waiter));
+        }
     }
 }
 
@@ -773,6 +948,110 @@ mod tests {
         assert_eq!(c.now_ms(), 10);
         c.advance(7);
         assert_eq!(c.now_ms(), 17);
+    }
+
+    /// Counts the wakes of a future polled by hand.
+    #[derive(Default)]
+    struct Woken(AtomicU64);
+
+    impl std::task::Wake for Woken {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    fn poll(reached: &mut Reached, woken: &Arc<Woken>) -> std::task::Poll<()> {
+        let waker = std::task::Waker::from(woken.clone());
+        reached
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(&waker))
+    }
+
+    #[test_id(t8b1y9o)]
+    #[test]
+    fn a_virtual_clock_wakes_its_waiter_when_advanced_to_the_time_and_not_before() {
+        let clock = VirtualClock::new(0);
+        let woken = Arc::new(Woken::default());
+        let mut reached = clock.reached(500);
+        assert!(poll(&mut reached, &woken).is_pending());
+        clock.advance_to(499);
+        assert_eq!(woken.0.load(Ordering::SeqCst), 0, "woken early");
+        assert!(poll(&mut reached, &woken).is_pending());
+        clock.advance_to(500);
+        assert_eq!(woken.0.load(Ordering::SeqCst), 1);
+        assert!(poll(&mut reached, &woken).is_ready());
+        assert!(poll(&mut clock.reached(500), &woken).is_ready());
+    }
+
+    #[test_id(tlhz61s)]
+    #[test]
+    fn a_virtual_clock_moved_by_a_step_wakes_every_waiter_that_is_due_and_keeps_the_rest() {
+        let clock = VirtualClock::new(10);
+        let (early, late) = (Arc::new(Woken::default()), Arc::new(Woken::default()));
+        let mut due = [clock.reached(12), clock.reached(15)];
+        let mut later = clock.reached(16);
+        for r in &mut due {
+            assert!(poll(r, &early).is_pending());
+        }
+        assert!(poll(&mut later, &late).is_pending());
+        clock.advance(5);
+        assert_eq!(early.0.load(Ordering::SeqCst), 2);
+        assert_eq!(late.0.load(Ordering::SeqCst), 0);
+        clock.advance(1);
+        assert_eq!(late.0.load(Ordering::SeqCst), 1);
+    }
+
+    #[test_id(tjpf4ei)]
+    #[test]
+    fn the_wall_clock_wakes_its_waiter_when_the_time_comes() {
+        struct Sends(std::sync::mpsc::Sender<()>);
+        impl std::task::Wake for Sends {
+            fn wake(self: Arc<Self>) {
+                let _ = self.0.send(());
+            }
+        }
+        let (tx, woken) = std::sync::mpsc::channel();
+        let waker = std::task::Waker::from(Arc::new(Sends(tx)));
+        let mut cx = std::task::Context::from_waker(&waker);
+        let at = WallClock.now_ms() + 20;
+        let mut reached = WallClock.reached(at);
+        assert!(reached.as_mut().poll(&mut cx).is_pending());
+        woken
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the time came and nothing said so");
+        assert!(WallClock.now_ms() >= at);
+        assert!(reached.as_mut().poll(&mut cx).is_ready());
+    }
+
+    #[test_id(t6likx7)]
+    #[test]
+    fn a_waiter_dropped_before_its_time_is_forgotten_by_its_virtual_clock() {
+        let clock = VirtualClock::new(0);
+        let woken = Arc::new(Woken::default());
+        let mut reached = clock.reached(500);
+        assert!(poll(&mut reached, &woken).is_pending());
+        drop(reached);
+        assert!(held(&clock.0.waiting).wakers.is_empty());
+        clock.advance_to(500);
+        assert_eq!(woken.0.load(Ordering::SeqCst), 0);
+    }
+
+    #[test_id(t1sqhhi)]
+    #[test]
+    fn cancelling_a_wall_clock_waiter_ends_its_timer_thread_long_before_its_time() {
+        let woken = Arc::new(Woken::default());
+        let waker = std::task::Waker::from(woken.clone());
+        let mut reached = WallReached {
+            at_ms: WallClock.now_ms() + 3_600_000,
+            alarm: Arc::default(),
+            timer: None,
+        };
+        assert!(Pin::new(&mut reached)
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending());
+        let timer = reached.cancel().expect("a pending waiter has a timer");
+        timer.join().unwrap();
+        assert_eq!(woken.0.load(Ordering::SeqCst), 0);
     }
 
     #[test_id(t1ykcwv)]

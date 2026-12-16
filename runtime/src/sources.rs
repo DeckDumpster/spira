@@ -18,7 +18,7 @@ use crate::changes::ScriptedChanges;
 use crate::event::{FileChanged, StoreChanged, FILE_STREAM};
 use crate::host::Submit;
 use crate::offload::{self, OffloadError};
-use crate::ports::Clock;
+use crate::ports::{AlarmClock, Clock};
 use crate::units::{RanOutput, ScriptedUnits, UnitCompletions, UnitRan, Wake, UNIT_RAN};
 use crate::{Result, RuntimeError};
 
@@ -145,13 +145,13 @@ pub fn next_at(sources: &mut [Box<dyn Source>]) -> Option<u64> {
 /// on the runtime they are sent when the clock reaches them.
 pub struct ScriptedSource {
     name: String,
-    clock: Arc<dyn Clock>,
+    clock: Arc<dyn AlarmClock>,
     script: Vec<(u64, Submit)>,
 }
 
 impl ScriptedSource {
     /// Equal times keep the order given.
-    pub fn new(name: &str, clock: Arc<dyn Clock>, mut script: Vec<(u64, Submit)>) -> Self {
+    pub fn new(name: &str, clock: Arc<dyn AlarmClock>, mut script: Vec<(u64, Submit)>) -> Self {
         script.sort_by_key(|(at, _)| *at);
         let mut seen = BTreeSet::new();
         script.retain(|(_, s)| seen.insert(s.id.clone()));
@@ -173,14 +173,7 @@ impl Source for ScriptedSource {
     fn run(self: Box<Self>, tx: mpsc::Sender<Submit>) -> Running {
         Box::pin(async move {
             for (at, s) in self.script {
-                loop {
-                    let now = self.clock.now_ms();
-                    if now >= at {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis((at - now).min(WAIT_STEP_MS))).await;
-                    // clock-safe: waits on the source's own task, rechecking its Clock port
-                }
+                self.clock.reached(at).await;
                 if tx.send(s).await.is_err() {
                     return;
                 }
@@ -411,7 +404,7 @@ impl Scripted for UnitRanSource {
 /// to the entry's revision and submits the event, except the swallowed entry, which only advances
 /// `changes`.
 pub struct ScriptedStoreChanges {
-    clock: Arc<dyn Clock>,
+    clock: Arc<dyn AlarmClock>,
     changes: Arc<ScriptedChanges>,
     script: Vec<(u64, StoreChanged, bool)>,
 }
@@ -421,7 +414,7 @@ impl ScriptedStoreChanges {
 
     /// Equal times keep the order given.
     pub fn new(
-        clock: Arc<dyn Clock>,
+        clock: Arc<dyn AlarmClock>,
         changes: Arc<ScriptedChanges>,
         mut script: Vec<(u64, StoreChanged)>,
     ) -> Self {
@@ -455,14 +448,7 @@ impl Source for ScriptedStoreChanges {
     fn run(self: Box<Self>, tx: mpsc::Sender<Submit>) -> Running {
         Box::pin(async move {
             for (at, c, swallowed) in &self.script {
-                loop {
-                    let now = self.clock.now_ms();
-                    if now >= *at {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis((*at - now).min(WAIT_STEP_MS))).await;
-                    // clock-safe: waits on the source's own task, rechecking its Clock port
-                }
+                self.clock.reached(*at).await;
                 if let Some(s) = self.deliver(c, *swallowed) {
                     if tx.send(s).await.is_err() {
                         return;
@@ -498,7 +484,7 @@ impl Scripted for ScriptedStoreChanges {
 /// The `file.changed` source's virtual-time stand-in: each entry is submitted at its time, so `sim`
 /// and the task rig deliver the files a real watch would name.
 pub fn scripted_file_changes(
-    clock: Arc<dyn Clock>,
+    clock: Arc<dyn AlarmClock>,
     script: Vec<(u64, FileChanged)>,
 ) -> ScriptedSource {
     ScriptedSource::new(
@@ -510,6 +496,8 @@ pub fn scripted_file_changes(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
     use super::*;
 
     #[test_id(tmtca9q)]
@@ -532,6 +520,77 @@ mod tests {
         assert!(scripted.take_due(4).is_empty());
         let due = scripted.take_due(5);
         assert_eq!((due.len(), due[0].stream.as_str()), (1, "file.changed"));
+    }
+
+    /// A virtual clock that counts how often it is read.
+    #[derive(Default)]
+    struct Counting {
+        clock: crate::ports::VirtualClock,
+        reads: AtomicU64,
+    }
+
+    impl Clock for Counting {
+        fn now_ms(&self) -> u64 {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            self.clock.now_ms()
+        }
+    }
+
+    impl AlarmClock for Counting {
+        fn reached(&self, at_ms: u64) -> crate::ports::Reached {
+            self.clock.reached(at_ms)
+        }
+    }
+
+    /// Runs `source`, whose one entry is at 1000 ms, on a clock left at 0 for a second of tokio
+    /// time, then moves the clock there.
+    async fn woken_by_its_clock(
+        clock: Arc<Counting>,
+        source: impl Source + 'static,
+        reads_while_still: u64,
+    ) {
+        let (tx, mut rx) = mpsc::channel(1);
+        let running = tokio::spawn(Box::new(source).run(tx));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let reads = clock.reads.load(Ordering::SeqCst);
+        assert!(
+            reads <= reads_while_still,
+            "{reads} reads of a clock standing still"
+        );
+        assert!(rx.try_recv().is_err(), "submitted before its time");
+        clock.clock.advance_to(1_000);
+        let got = tokio::time::timeout(Duration::from_secs(1), rx.recv()).await;
+        assert!(matches!(got, Ok(Some(_))), "not submitted at its time");
+        running.await.unwrap();
+    }
+
+    #[test_id(tmf7h5z)]
+    #[tokio::test(start_paused = true)]
+    async fn a_scripted_source_is_woken_by_its_clock_reaching_the_entry() {
+        let clock = Arc::new(Counting::default());
+        let change = FileChanged {
+            seq: 1,
+            paths: vec!["d/x".into()],
+            ..Default::default()
+        };
+        let source = scripted_file_changes(clock.clone(), vec![(1_000, change)]);
+        woken_by_its_clock(clock, source, 2).await;
+    }
+
+    #[test_id(tod2xvp)]
+    #[tokio::test(start_paused = true)]
+    async fn scripted_store_changes_are_woken_by_their_clock_reaching_the_entry() {
+        let clock = Arc::new(Counting::default());
+        let change = StoreChanged {
+            rev: 1,
+            ..Default::default()
+        };
+        let source = ScriptedStoreChanges::new(
+            clock.clone(),
+            Arc::new(ScriptedChanges::default()),
+            vec![(1_000, change)],
+        );
+        woken_by_its_clock(clock, source, 0).await;
     }
 
     #[test_id(tv6hrjv)]

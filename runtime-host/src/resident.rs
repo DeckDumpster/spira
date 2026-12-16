@@ -16,7 +16,7 @@ use runtime::sources::{on_pool, Running, Source};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::unix::OwnedWriteHalf;
 use tokio::net::UnixStream;
-use tokio::sync::{mpsc, Mutex as AsyncMutex};
+use tokio::sync::{mpsc, Mutex as AsyncMutex, Notify};
 use tokio::task::JoinSet;
 use tokio::time::{timeout, Instant};
 
@@ -47,6 +47,8 @@ struct Call {
 pub struct Handle {
     program: String,
     live: Mutex<Live>,
+    /// Told each time the program is found to have ended.
+    stopped: Notify,
     busy: Mutex<usize>,
     calls: mpsc::UnboundedSender<Call>,
     ids: AtomicU64,
@@ -119,6 +121,7 @@ impl Handle {
             how: how.into(),
             at_ms: crate::programs::now_ms(),
         });
+        self.stopped.notify_waiters();
     }
 }
 
@@ -142,6 +145,7 @@ pub fn resident(
     let handle = Arc::new(Handle {
         program: program.into(),
         live: Mutex::new(Live::Up),
+        stopped: Notify::new(),
         busy: Mutex::new(0),
         calls: calls_tx,
         ids: AtomicU64::new(1),
@@ -376,6 +380,7 @@ async fn say(line: String) {
 #[cfg(test)]
 mod tests {
 
+    use runtime::ports::{AlarmClock as _, Clock as _, WallClock};
     use runtime::programs::Message;
 
     use super::*;
@@ -463,9 +468,14 @@ mod tests {
             (BACKOFF_FIRST, BACKOFF_CAP),
         );
         let (tx, _rx) = mpsc::channel(1);
+        let stopped = handle.stopped.notified();
         let _running = tokio::spawn(Box::new(source).run(tx));
-        while !matches!(handle.state(), crate::programs::State::Stopped(_)) {
-            tokio::time::sleep(Duration::from_millis(10)).await; // clock-safe: paused time, waiting on the supervisor to see the end
+        // Real time: the program is stopped on a pool thread, which paused time would run past.
+        tokio::select! {
+            () = stopped => {}
+            () = WallClock.reached(WallClock.now_ms() + 30_000) => {
+                panic!("the supervisor never said the program ended")
+            }
         }
         let asked = handle.clone();
         let reply = tokio::task::spawn_blocking(move || asked.ask(&message(), &Wait::begin(None)))
