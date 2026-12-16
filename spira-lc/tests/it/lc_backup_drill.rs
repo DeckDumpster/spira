@@ -76,6 +76,7 @@ impl Backup {
             "user.email",
             "fixture@example.invalid",
         ]);
+        b.dolt(&["config", "--global", "--add", "metrics.disabled", "true"]);
         b.dolt(&["init"]);
         b.sql("CREATE TABLE t (id INT PRIMARY KEY, v VARCHAR(200))");
         b.sql(
@@ -88,6 +89,24 @@ impl Backup {
         b.dolt(&["add", "-A"]);
         b.dolt(&["commit", "-m", "base"]);
         b
+    }
+
+    /// As dolt's detached telemetry sender does, with every descriptor it was handed; it ends
+    /// with this test process.
+    fn leave_a_child_behind_every_dolt(&self) {
+        let path = std::env::var_os("PATH").unwrap();
+        let real = std::env::split_paths(&path)
+            .map(|d| d.join("dolt"))
+            .find(|p| p.is_file())
+            .expect("dolt is on PATH");
+        testkit::write_exe(
+            self.w.dir.join("release/bin/dolt"),
+            &format!(
+                "#!/bin/sh\ntail --pid={} -f /dev/null </dev/null >/dev/null 2>&1 &\nexec '{}' \"$@\"\n",
+                std::process::id(),
+                real.display()
+            ),
+        );
     }
 
     /// Returns once the server says it accepts connections; it is killed, as a failed one is, on drop.
@@ -496,4 +515,15 @@ fn a_refused_push_changes_no_exit_and_the_next_run_tells_both_series() {
     let said = sink.samples(0);
     assert!(told(&said, OK_AT)[DB] > 0.0);
     assert_eq!(told(&said, DRILL_AT)[DB], stamp_of(&b.drill_ok(DB)));
+}
+
+#[test_id(tkipf7a)]
+#[test]
+fn a_child_dolt_leaves_behind_holds_neither_lock_against_the_next_run() {
+    let b = Backup::new();
+    b.leave_a_child_behind_every_dolt();
+    for args in [&["run"][..], &["run"], &["drill", "--db", DB], &["run"]] {
+        let (ok, said) = b.lc_backup_said(args, &[("SPIRA_LC_BACKUP_LOCK_WAIT_SECS", "0")]);
+        assert!(ok, "lc-backup.sh {args:?}: {said}");
+    }
 }
