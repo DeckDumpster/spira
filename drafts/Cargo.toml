@@ -17,6 +17,7 @@ path = "src/lib.rs"
 integration = ["spira-test-id/integration"]
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = { version = "0.10", features = ["compress"] }
 

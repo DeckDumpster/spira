@@ -88,7 +88,7 @@ fn main() {
         Some(run) => run(&home, &rest),
         None => {
             eprintln!(
-                "usage: bead.sh file \"<title>\" --for <persona> --repo <name> [--priority N] [--body-file F] [--express] [--submitted --tip <sha>] [--contract-fix] [--depends-on <id>]... [--drafted-by <request>] [--issue github:<owner>/<repo>#<n> | --no-issue] [--redraft-of <request>] [--json]\n       a --for skuld filing states its issue: --issue, --redraft-of naming a request that resolves to one, or --no-issue\n       a builder body that deletes a detector, alarm, alert or sender carries a line for each: Retires: <name>; replaced by <item id> (the item waits on it until it has landed), or Retires: none\n       bead.sh file \"<title>\" --kind <kind> [--repo <name>] [--part N (proposal)] [--priority N] [--body-file F] [--express] [--submitted --tip <sha>] [--json]\n       --submitted --tip <sha> files the item SUBMITTED at <sha> and creates refs/heads/spira/<id> there in the repo checkout\n       bead.sh pilgrimage <design-file> --repo <name> --after <build-id>... [--priority N]\n       bead.sh amend <id> [--note \"<text>\"] [--priority N] [--body-file F --replace | --append-body F] [--express]\n       bead.sh amend <id> --replace --drafted-by <request> [--body-file F]   (applies the request's `### Replace <id>:` note while the item is READY or REWORK; exit 2 refused)\n       bead.sh amend <id> --live --note \"<text>\" | --append-body F [--ack-within <dur>]\n       bead.sh amend <id> --ack <amend-id> --accept | --decline \"<why>\"\n       bead.sh amend --enforce <amend-id>\n       bead.sh label add|remove <id> <label>\n       bead.sh external-ref <id> --set github:<owner>/<repo>#<n> --why \"<why>\"\n       bead.sh external-ref <id> --clear --why \"<why>\"   (exit 0 changed or nothing to change, 2 refused)\n       bead.sh drop <id> --reason <text>\n       bead.sh decline-draft --request <id> --title \"<draft title>\" --reason \"<why>\"   (exit 0 recorded, 2 refused)\n       bead.sh withdraw-decline --request <id> --title \"<draft title>\" --reason \"<why>\"   (exit 0 recorded, 2 refused)\n       bead.sh dep add <id> <depends-on-id> [--type <type>]\n       bead.sh dep remove <id> <depends-on-id>\n       bead.sh lint [--all|<id>...]\n       bead.sh contract\n       bead event <kind> <target|-> <title> [detail]"
+                "usage: bead.sh file \"<title>\" --for <persona> --repo <name> [--priority N] [--body-file F] [--express] [--submitted --tip <sha>] [--contract-fix] [--depends-on <id>]... [--drafted-by <request>] [--issue github:<owner>/<repo>#<n> | --no-issue] [--redraft-of <request> [--automatic-redraft]] [--json]\n       a --for skuld filing states its issue: --issue, --redraft-of naming a request that resolves to one, or --no-issue\n       a builder body that deletes a detector, alarm, alert or sender carries a line for each: Retires: <name>; replaced by <item id> (the item waits on it until it has landed), or Retires: none\n       bead.sh file \"<title>\" --kind <kind> [--repo <name>] [--part N (proposal)] [--priority N] [--body-file F] [--express] [--submitted --tip <sha>] [--json]\n       --submitted --tip <sha> files the item SUBMITTED at <sha> and creates refs/heads/spira/<id> there in the repo checkout\n       bead.sh pilgrimage <design-file> --repo <name> --after <build-id>... [--priority N]\n       bead.sh amend <id> [--note \"<text>\"] [--priority N] [--body-file F --replace | --append-body F] [--express]\n       bead.sh amend <id> --replace --drafted-by <request> [--body-file F]   (applies the request's `### Replace <id>:` note while the item is READY or REWORK; exit 2 refused)\n       bead.sh amend <id> --live --note \"<text>\" | --append-body F [--ack-within <dur>]\n       bead.sh amend <id> --ack <amend-id> --accept | --decline \"<why>\"\n       bead.sh amend --enforce <amend-id>\n       bead.sh label add|remove <id> <label>\n       bead.sh external-ref <id> --set github:<owner>/<repo>#<n> --why \"<why>\"\n       bead.sh external-ref <id> --clear --why \"<why>\"   (exit 0 changed or nothing to change, 2 refused)\n       bead.sh drop <id> --reason <text>\n       bead.sh decline-draft --request <id> --title \"<draft title>\" --reason \"<why>\"   (exit 0 recorded, 2 refused)\n       bead.sh withdraw-decline --request <id> --title \"<draft title>\" --reason \"<why>\"   (exit 0 recorded, 2 refused)\n       bead.sh dep add <id> <depends-on-id> [--type <type>]\n       bead.sh dep remove <id> <depends-on-id>\n       bead.sh lint [--all|<id>...]\n       bead.sh contract\n       bead event <kind> <target|-> <title> [detail]"
             );
             2
         }
@@ -1418,6 +1418,7 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
     let mut came_from: Option<String> = None;
     let mut flip_test: Option<String> = None;
     let mut redraft_of: Option<String> = None;
+    let mut automatic_redraft = false;
     let mut issue: Option<String> = None;
     let mut no_issue = false;
     let mut depends_on: Vec<String> = Vec::new();
@@ -1445,6 +1446,7 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
                 i += 1;
                 redraft_of = args.get(i).cloned();
             }
+            "--automatic-redraft" => automatic_redraft = true,
             "--issue" => {
                 i += 1;
                 issue = args.get(i).cloned();
@@ -1551,6 +1553,10 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
     let is_skuld_request = for_rune.as_deref() == Some(SKULD_RUNE);
     let mut resolved_redraft: Option<String> = None;
     let mut redrafted_at: Option<String> = None;
+    if automatic_redraft && redraft_of.is_none() {
+        complain("bead: --automatic-redraft applies only with --redraft-of");
+        return 2;
+    }
     if let Some(named) = &redraft_of {
         if !is_skuld_request {
             complain(&format!(
@@ -1597,9 +1603,14 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
         if let Err(e) = std::fs::write(
             &path,
             format!(
-                "{}\n{}\n\n{body}",
+                "{}\n{}\n{}\n\n{body}",
                 bead::steward::redraft_line(origin),
                 bead::steward::from_line(named),
+                bead::steward::by_line(if automatic_redraft {
+                    bead::steward::Filer::Spira
+                } else {
+                    bead::steward::Filer::Concierge
+                }),
             ),
         ) {
             eprintln!("bead: writing {}: {e}", path.display());
