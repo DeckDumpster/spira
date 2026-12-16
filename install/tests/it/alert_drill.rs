@@ -468,7 +468,7 @@ impl Set<'_> {
     }
 
     /// The summary of each firing label set, rendered the way Grafana does: `$labels` from the
-    /// alert's own, `$values.A.Value` from query A, `$values.B.Labels` from the newest series of
+    /// alert's own, `$values.A.Value` from query A (as `toTime` or `printf "%.1f"`), `$values.B.Labels` from the newest series of
     /// query B that carries the alert's labels, and `toTime` as a UTC time.
     fn detailed_summaries(&self, uid: &str) -> Vec<String> {
         let rule = &self.drill.rules[uid];
@@ -490,9 +490,12 @@ impl Set<'_> {
                     .expect("query A answers the firing label set");
                 text = text.replace("{{ $values.A.Value | toTime }}", &utc(&value));
                 text = text.replace(
-                    "{{ $labels.opened_at | toTime }}",
-                    &utc(&labels["opened_at"]),
+                    "{{ printf \"%.1f\" $values.A.Value }}",
+                    &format!("{:.1}", value.parse::<f64>().unwrap()),
                 );
+                if let Some(opened) = labels.get("opened_at") {
+                    text = text.replace("{{ $labels.opened_at | toTime }}", &utc(opened));
+                }
                 let matching: Vec<&Labels> = details
                     .iter()
                     .map(|(l, _)| l)

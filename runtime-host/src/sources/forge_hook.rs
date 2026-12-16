@@ -1055,3 +1055,134 @@ impl Source for ForgeHook {
         Box::pin((*self).run(tx))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sources::forge_catchup::{DeliveryLog, Entry, Page};
+    use ports::VirtualClock;
+
+    const BODY: &[u8] = br#"{"repository":{"full_name":"acme/widgets"}}"#;
+
+    struct Log(Vec<Entry>);
+
+    impl DeliveryLog for Log {
+        fn page(&self, _: Option<&str>) -> Result<Page, String> {
+            Ok((self.0.clone(), None))
+        }
+        fn payload(&self, _: u64) -> Result<Vec<u8>, String> {
+            Ok(BODY.to_vec())
+        }
+    }
+
+    struct Rig {
+        ctx: Arc<Ctx>,
+        submitted: Arc<Mutex<Vec<ForgeChanged>>>,
+        _dir: testkit::TempDir,
+    }
+
+    fn entry(id: u64, at: u64) -> Entry {
+        Entry {
+            id,
+            guid: format!("g{id}"),
+            at,
+            event: "push".into(),
+        }
+    }
+
+    /// A source whose clock reads `now` seconds and whose delivery log holds `log`, with every submission kept.
+    fn rig(now: u64, log: Vec<Entry>) -> Rig {
+        let dir = testkit::TempDir::new("forge-hook");
+        let run_dir = dir.path().to_path_buf();
+        let clock = Arc::new(VirtualClock::new(now * 1000));
+        let catchup = Arc::new(CatchUp::new(
+            Arc::new(Log(log)),
+            clock,
+            run_dir.clone(),
+            Handles::default(),
+            Duration::from_secs(5),
+        ));
+        let (tx, mut rx) = mpsc::channel::<Submit>(8);
+        let submitted = Arc::new(Mutex::new(Vec::new()));
+        let kept = submitted.clone();
+        tokio::spawn(async move {
+            while let Some(s) = rx.recv().await {
+                kept.lock()
+                    .unwrap()
+                    .push(ForgeChanged::parse(&s.kind.body).unwrap());
+                if let Some(reply) = s.reply {
+                    let _ = reply.send(Ok(()));
+                }
+            }
+        });
+        let runs = Arc::new(Runs::new(
+            Arc::new(GithubRuns { api: String::new() }),
+            None,
+            BTreeMap::new(),
+            run_dir.clone(),
+        ));
+        let ctx = Arc::new(Ctx {
+            tx,
+            secret_file: run_dir.join("secret"),
+            run_dir,
+            repos: ["acme/widgets".to_string()].into(),
+            kinds: [ForgeKind::Push].into(),
+            max_bytes: 1 << 20,
+            io: Duration::from_secs(5),
+            counts: Default::default(),
+            dedupe: Mutex::default(),
+            catchup,
+            runs,
+            reading: Default::default(),
+        });
+        Rig {
+            ctx,
+            submitted,
+            _dir: dir,
+        }
+    }
+
+    #[test_id(t9kxkch)]
+    #[tokio::test]
+    async fn a_live_delivery_is_made_at_the_time_the_source_received_it() {
+        let rig = rig(5_000, vec![]);
+        std::fs::write(&rig.ctx.secret_file, "s3cret\n").unwrap();
+        let signed = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, b"s3cret"), BODY);
+        let hex: String = signed.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+        let header = |k: &str, v: &str| (k.to_string(), v.to_string());
+        let req = Request {
+            headers: vec![
+                header("x-hub-signature-256", &format!("sha256={hex}")),
+                header("x-github-delivery", "g1"),
+                header("x-github-event", "push"),
+            ],
+            body: BODY.to_vec(),
+        };
+        rig.ctx.answer(req).await.unwrap();
+        let made: Vec<_> = rig
+            .submitted
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|c| c.made_ms)
+            .collect();
+        assert_eq!(made, [Some(5_000_000)]);
+    }
+
+    #[test_id(ti01jph)]
+    #[tokio::test]
+    async fn a_delivery_taken_at_catch_up_is_made_at_its_log_entrys_delivered_at() {
+        let rig = rig(5_000, vec![entry(2, 4_200), entry(1, 4_000)]);
+        rig.ctx.deliver("g1", "push", BODY, 4_000).await.unwrap();
+        rig.submitted.lock().unwrap().clear();
+        catch_up(rig.ctx.clone()).await;
+        let made: Vec<_> = rig
+            .submitted
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|c| c.made_ms)
+            .collect();
+        assert_eq!(made, [Some(4_200_000)]);
+    }
+}

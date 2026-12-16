@@ -48,6 +48,13 @@ groups:
               refId: A
               instant: true
               expr: max by (task, kind) (max_over_time(spira_runtime_forge_delivery_to_act_seconds[15m]))
+          - refId: B
+            relativeTimeRange: { from: 900, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: B
+              instant: true
+              expr: topk by (task, kind) (1, max_over_time(spira_runtime_forge_delivery_parts_seconds[15m]))
           - refId: C
             datasourceUid: __expr__
             model:
@@ -61,5 +68,5 @@ groups:
           spira_rule: spira-forge-delivery-over-bound
           spira_escalate_after: 1h
         annotations:
-          summary: 'a {{ $labels.kind }} delivery took {{ printf "%.1f" $values.A.Value }}s to reach {{ $labels.task }}''s act (harness cost dashboard)'
+          summary: 'a {{ $labels.kind }} delivery took {{ printf "%.1f" $values.A.Value }}s to reach {{ $labels.task }}''s act: {{ $values.B.Labels.parts }} (harness cost dashboard)'
           runbook: alarm-forge-delivery-over-bound
