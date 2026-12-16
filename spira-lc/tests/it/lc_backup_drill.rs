@@ -207,12 +207,22 @@ impl Backup {
             .status()
             .expect("mkdir runs");
         assert!(made.success());
-        let listed = std::fs::read_dir(&self.run)
-            .unwrap()
-            .any(|e| e.unwrap().file_name() == name.as_str());
-        assert!(listed, "the entry is listed");
-        let stat = std::fs::symlink_metadata(self.run.join(&name)).unwrap_err();
-        assert_eq!(stat.kind(), std::io::ErrorKind::InvalidFilename, "{stat}");
+        // Or the tests beside it would pass whatever directory the script queried from.
+        let port = self.port.to_string();
+        let out = Command::new("dolt")
+            .args(["--host", "127.0.0.1", "--port", &port, "--no-tls"])
+            .args([
+                "-u", "root", "-p", "", "--use-db", DB, "sql", "-q", "SELECT 1",
+            ])
+            .current_dir(&self.run)
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("HOME", self.w.dir.join("home"))
+            .output()
+            .expect("dolt runs");
+        let said = text(&out.stderr);
+        assert!(!out.status.success(), "{said}");
+        assert!(said.contains("failed to load database names"), "{said}");
     }
 
     /// A server starting on the data directory answers only if nothing left its lock held.
