@@ -25,10 +25,11 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "ports/integration", "spira-otel/integration", "spira-pub/integration", "gh-intake/integration", "spira-store/integration", "task-kernel/integration", "deciders/integration", "decider/integration", "spira-runtime/integration", "runtime-host/integration", "runtime-watchers/integration"]
+integration = ["spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "ports/integration", "spira-otel/integration", "spira-pub/integration", "gh-intake/integration", "spira-store/integration", "task-kernel/integration", "deciders/integration", "drafts/integration", "decider/integration", "spira-runtime/integration", "runtime-host/integration", "runtime-watchers/integration"]
 
 [dependencies]
 deciders = { path = "../deciders" }
+drafts = { path = "../drafts" }
 gh-intake = { path = "../gh-intake" }
 ports = { path = "../ports" }
 runtime = { path = "../runtime" }

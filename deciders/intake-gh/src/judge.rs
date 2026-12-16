@@ -240,7 +240,22 @@ pub fn judge(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>, Option<String>
                     issue.author.clone(),
                 ),
             };
+            let epic = match &refile {
+                Some((r, _)) => Ok(r.epic.clone()),
+                None => accept.map_or(Ok(None), |a| a.epic.clone()),
+            };
             if becomes_work {
+                let Ok(epic) = epic else {
+                    // Never filed without its epic: the carry stands until a read answers.
+                    if retry {
+                        filing.push(issue.number);
+                    }
+                    if told.contains(&issue.number) {
+                        digested.push(issue.number);
+                    }
+                    unfiled.push(uref);
+                    continue;
+                };
                 if let Some(u) = find(&untrusted, &uref) {
                     let reason = if refile.is_some() {
                         text::reopened_reason(&actor)
@@ -281,6 +296,7 @@ pub fn judge(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>, Option<String>
                         text: issue.body.clone(),
                         reopen_of,
                         reopen,
+                        epic,
                     },
                     FILE_DEADLINE_MS,
                 ));
@@ -343,6 +359,7 @@ pub fn judge(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>, Option<String>
                     text: issue.body.clone(),
                     reopen_of: vec![],
                     reopen: None,
+                    epic: None,
                 },
                 FILE_DEADLINE_MS,
             ));

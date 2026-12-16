@@ -762,6 +762,7 @@ fn a_work_filing_that_meets_an_unsettled_verdict_is_filed_within_its_acts_deadli
         text: "b".into(),
         reopen_of: vec![],
         reopen: None,
+        epic: None,
     };
     let input = serde_json::to_string(&intake::Pinned {
         cfg: Default::default(),

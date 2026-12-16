@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use conditions::Watching;
+use drafts::issue::epic::Epic;
 use decider::{Ask, Decider, Decision, Event, ForgeKind, Input, Row, Values};
 use serde::{Deserialize, Serialize};
 
@@ -129,6 +130,9 @@ pub struct Reopened {
     pub hidden: bool,
     /// (login, time, text)
     pub comments: Vec<(String, String, String)>,
+    /// The epic above the issue, read again for this reopen.
+    #[serde(default)]
+    pub epic: Option<Epic>,
 }
 
 /// One slug's issue pages as the probe read them.
@@ -148,6 +152,13 @@ pub struct Accept {
     pub actor: Option<String>,
     pub has_access: bool,
     pub hidden: bool,
+    /// The epic above an issue with access, or why it could not be read: that issue waits.
+    #[serde(default = "no_epic")]
+    pub epic: Result<Option<Epic>, String>,
+}
+
+fn no_epic() -> Result<Option<Epic>, String> {
+    Ok(None)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -298,6 +309,9 @@ pub struct Filing {
     /// What the reopen says, for a reopened issue's work filing.
     #[serde(default)]
     pub reopen: Option<ReopenNote>,
+    /// The epic above the issue, carried into a work filing's body.
+    #[serde(default)]
+    pub epic: Option<Epic>,
 }
 
 /// What a reopened issue's work filing says of the reopen.

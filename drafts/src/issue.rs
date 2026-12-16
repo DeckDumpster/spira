@@ -1,6 +1,7 @@
 //! Whether a Skuld request's source is a GitHub issue the intake trusted, and what of that issue
 //! is built: its text and its artifacts. The source check is run over its drafts like any other's.
 
+pub mod epic;
 pub mod source;
 
 use crate::review::review_filed_from;
@@ -164,6 +165,7 @@ pub fn named_images<E>(
 
 /// The images `body` embeds and the files it links, in the order they first appear.
 pub fn artifacts(body: &str) -> Vec<String> {
+    let body = epic::own_text(body);
     let lower = body.to_ascii_lowercase();
     let mut found: Vec<(usize, &str)> = Vec::new();
     for (at, _) in body.match_indices("![") {
