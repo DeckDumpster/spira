@@ -56,9 +56,14 @@ fn piece(p: spira_config::repo_admin::Piece) -> Piece {
     }
 }
 
+// batch-job: a full checkout grows with the tree and with concurrent checks; it stays inside the
+// 300 s a whole check is given.
+pub const CUT_TIMEOUT_SECS: &str = "120";
+
 pub struct Real {
     reg: Registry,
     cached_shell: bool,
+    cut_secs: &'static str,
 }
 
 impl Real {
@@ -67,6 +72,7 @@ impl Real {
         Ok(Real {
             reg: Registry::from_env_checkout(std::env::vars().collect(), &home),
             cached_shell: false,
+            cut_secs: CUT_TIMEOUT_SECS,
         })
     }
 
@@ -77,6 +83,15 @@ impl Real {
             cached_shell,
             ..self
         }
+    }
+
+    /// The deadline of the worktree checkout a dev shell is realised in.
+    pub fn cut_deadline(self, cut_secs: &'static str) -> Real {
+        Real { cut_secs, ..self }
+    }
+
+    pub fn cut_secs(&self) -> &str {
+        self.cut_secs
     }
 
     pub fn root(&self, repo: &str) -> Result<PathBuf, String> {
@@ -108,7 +123,7 @@ impl Real {
         match tree {
             Some(t) => f(t),
             None => {
-                let wt = cut_worktree(&self.root(repo)?, &self.land(repo)?)?;
+                let wt = cut_worktree(&self.root(repo)?, &self.land(repo)?, self.cut_secs)?;
                 f(&wt.path())
             }
         }
