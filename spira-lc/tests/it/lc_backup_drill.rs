@@ -76,6 +76,7 @@ impl Backup {
             "user.email",
             "fixture@example.invalid",
         ]);
+        b.dolt(&["config", "--global", "--add", "metrics.disabled", "true"]);
         b.dolt(&["init"]);
         b.sql("CREATE TABLE t (id INT PRIMARY KEY, v VARCHAR(200))");
         b.sql(
@@ -88,6 +89,36 @@ impl Backup {
         b.dolt(&["add", "-A"]);
         b.dolt(&["commit", "-m", "base"]);
         b
+    }
+
+    /// Every program the script runs under a lock leaves a child behind, as dolt's detached
+    /// telemetry sender does, holding every descriptor it was handed. It ends with this test
+    /// process, and its pid is recorded.
+    fn leave_a_child_behind_every(&self, programs: &[&str]) {
+        let path = std::env::var_os("PATH").unwrap();
+        let bin = self.w.dir.join("release/bin");
+        for name in programs {
+            let shim = bin.join(name);
+            let real = self.w.dir.join(format!("real-{name}"));
+            if shim.symlink_metadata().is_ok() {
+                std::fs::rename(&shim, &real).unwrap();
+            } else {
+                let found = std::env::split_paths(&path)
+                    .map(|d| d.join(name))
+                    .find(|p| p.is_file())
+                    .unwrap_or_else(|| panic!("{name} is on PATH"));
+                std::os::unix::fs::symlink(found, &real).unwrap();
+            }
+            testkit::write_exe(
+                shim,
+                &format!(
+                    "#!/bin/sh\ntail --pid={} -f /dev/null </dev/null >/dev/null 2>&1 &\necho \"{name} $!\" >> '{}'\nexec '{}' \"$@\"\n",
+                    std::process::id(),
+                    self.w.dir.join("left-behind").display(),
+                    real.display()
+                ),
+            );
+        }
     }
 
     /// Returns once the server says it accepts connections; it is killed, as a failed one is, on drop.
@@ -342,6 +373,14 @@ fn a_drill_with_the_server_killed_defers_and_leaves_the_database_free_for_one() 
     b.a_server_starts_and_answers();
 }
 
+fn running(pid: &str) -> bool {
+    Command::new("sh")
+        .args(["-c", "kill -0 \"$1\"", "sh", pid])
+        .status()
+        .expect("sh runs")
+        .success()
+}
+
 /// The stamp's time as the file says it.
 fn stamp_of(path: &Path) -> f64 {
     let text = std::fs::read_to_string(path).unwrap();
@@ -496,4 +535,24 @@ fn a_refused_push_changes_no_exit_and_the_next_run_tells_both_series() {
     let said = sink.samples(0);
     assert!(told(&said, OK_AT)[DB] > 0.0);
     assert_eq!(told(&said, DRILL_AT)[DB], stamp_of(&b.drill_ok(DB)));
+}
+
+#[test_id(t161n0s)]
+#[test]
+fn a_child_left_behind_by_any_program_holds_neither_lock_against_the_next_run() {
+    let b = Backup::new();
+    let programs = ["dolt", "test-registry", "spira-lc"];
+    b.leave_a_child_behind_every(&programs);
+    for args in [&["run"][..], &["run"], &["drill", "--db", DB], &["run"]] {
+        let (ok, said) = b.lc_backup_said(args, &[("SPIRA_LC_BACKUP_LOCK_WAIT_SECS", "0")]);
+        assert!(ok, "lc-backup.sh {args:?}: {said}");
+    }
+    let left = std::fs::read_to_string(b.w.dir.join("left-behind")).unwrap();
+    for program in programs {
+        let alive = left.lines().any(|l| {
+            l.split_once(' ')
+                .is_some_and(|(name, pid)| name == program && running(pid))
+        });
+        assert!(alive, "no child of {program} is still running: {left}");
+    }
 }

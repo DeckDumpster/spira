@@ -106,6 +106,8 @@ _lcb_plan_watermark() {
     printf '%s' "${out:--}"
 }
 
+# A child that outlives the script (dolt detaches a telemetry sender) keeps any lock descriptor it
+# inherits, so what runs under a lock runs with that descriptor closed.
 _lcb_lock() { mkdir -p "$SPIRA_RUN/lc-backup/$1" && printf '%s/lc-backup/%s/.lock' "$SPIRA_RUN" "$1"; }
 _lcb_work() { printf '%s/lc-backup/%s' "$SPIRA_RUN" "$1"; }
 # The local backup dir dolt syncs into; it persists between runs so each sync writes only new table files.
@@ -129,7 +131,7 @@ _lcb_run_db() {
     local db="$1" lock
     lock="$(_lcb_lock "$db")" || return 1
     ( flock -w "${SPIRA_LC_BACKUP_LOCK_WAIT_SECS:-3600}" 9 || { echo "lc-backup: $db: another run or drill holds the lock" >&2; exit 1; }
-      _lcb_run_db_locked "$db" ) 9>"$lock"
+      _lcb_run_db_locked "$db" 9>&- ) 9>"$lock"
 }
 
 _lcb_run_db_locked() {
@@ -216,7 +218,7 @@ _LCB_RUN_MARK="lc-backup: run started"
 cmd_run() {
     local rc
     _lcb_run_stores; rc=$?
-    _lcb_tell_times run
+    _lcb_tell_times run 8>&-
     return "$rc"
 }
 
@@ -228,8 +230,8 @@ _lcb_run_stores() {
     mkdir -p "$SPIRA_RUN/maintenance" || return 1
     exec 8>"$mlock" && flock -n 8 || { echo "lc-backup: another run holds $mlock" >&2; return 1; }
     _lcb_import_drill_stamps
-    for db in $(_lcb_dbs); do _lcb_run_db "$db" || rc=1; done
-    _lcb_run_registry || rc=1
+    for db in $(_lcb_dbs); do _lcb_run_db "$db" 8>&- || rc=1; done
+    _lcb_run_registry 8>&- || rc=1
     return "$rc"
 }
 
@@ -329,7 +331,7 @@ _lcb_drill_db() {
     _LCB_PHASES="${_LCB_QUIET:-}"; _LCB_LAP="$(_lcb_now_ns)"
     ( flock -w "$left" 9 || { _lcb_lap "lock wait"; echo "lc-backup: drill: DEFERRED past ${SPIRA_LC_BACKUP_DRILL_WAIT_SECS}s, never ran — $db: a run holds the lock$(_lcb_phases_note)" | _lcb_record_deferral "$db" >&2; exit 1; }
       _lcb_lap "lock wait"
-      _lcb_drill_db_locked "$db" "$manifest" ) 9>"$lock"
+      _lcb_drill_db_locked "$db" "$manifest" 9>&- ) 9>"$lock"
 }
 
 _lcb_verdict() { printf '%s/lc-backup/%s/drill.verdict' "$SPIRA_RUN" "$1"; }
