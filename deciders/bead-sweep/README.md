@@ -17,6 +17,9 @@ item's SUSPECT lines are held on `watch/bead-sweep/<id>`, a scoped stop's on `al
 text they were first said with while their keys stand. It wakes on a change to what it reads, and at
 the next threshold the world crosses by time alone.
 
+A turn that hears the observe and has no facts decides nothing and takes the pass again on the
+shared retry schedule (`decider::retry_at_ms`); a judged pass ends the run of failures.
+
 An `ask` hold is SUSPECT only when no question was delivered for it, as `hold-sweep`'s `delivered`
 judges it from the open asks and the Concierge's mail; how long a delivered one has waited is the
 hold sweep's to say. When that cannot be read, one line on `all` says so and no hold is judged.
