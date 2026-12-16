@@ -598,7 +598,11 @@ impl Fake {
         let record = Record {
             url: url.into(),
             commit: SHA.into(),
-            image: format!("/run/issue-match/{ITEM}/image-{k}.png"),
+            image: self
+                .run
+                .join(format!("issue-match/{ITEM}/image-{k}.png"))
+                .display()
+                .to_string(),
         };
         std::fs::write(format!("{}.source", file.display()), record.text()).unwrap();
         file.display().to_string()

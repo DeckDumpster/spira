@@ -52,6 +52,9 @@ fn png(width: u32, height: u32) -> Vec<u8> {
     out
 }
 
+/// A capture's image, viewports, scale and size, and what its source mount held.
+type Run = (String, String, String, String, Vec<String>);
+
 /// Writes a PNG for every page and width it is asked for, and keeps what it was asked.
 #[derive(Default)]
 struct Camera {
@@ -60,8 +63,7 @@ struct Camera {
     size: Mutex<Option<(u32, u32)>>,
     /// The `SHOTS_SCALE` and `SHOTS_SIZE` of each capture that names them.
     fitted: Mutex<Vec<(String, String)>>,
-    /// Each capture: its image, viewports, scale and size, and what its source mount held.
-    runs: Mutex<Vec<(String, String, String, String, Vec<String>)>>,
+    runs: Mutex<Vec<Run>>,
     /// Set, a capture writes nothing and fails.
     broken: Mutex<bool>,
 }
@@ -483,9 +485,7 @@ fn a_source_page_is_rendered_as_the_tip_is_with_its_sibling_files_and_recorded()
     assert_eq!(out.code, 0, "{}", out.text);
 
     let runs = std::mem::take(&mut *p.camera.runs.lock().unwrap());
-    let shape = |r: &(String, String, String, String, Vec<String>)| {
-        (r.0.clone(), r.1.clone(), r.2.clone(), r.3.clone())
-    };
+    let shape = |r: &Run| (r.0.clone(), r.1.clone(), r.2.clone(), r.3.clone());
     assert_eq!(shape(&runs[1]), shape(&runs[0]));
     assert_eq!(
         runs[1].4,

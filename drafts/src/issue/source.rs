@@ -279,7 +279,7 @@ mod tests {
     #[test_id(tpu7fvh)]
     #[test]
     fn a_remote_is_the_forges_owner_and_repository_in_either_url_form() {
-        let listed = "up\tgit@github.com:O/R.git (fetch)\nx\thttps://github.com/o/r2 (fetch)";
+        let listed = "up\tgithub.com:O/R.git (fetch)\nx\thttps://github.com/o/r2 (fetch)";
         let mut git = |_: &[&str]| Ok(listed.to_string());
         assert_eq!(remote_of(&mut git, "o", "r").as_deref(), Ok("up"));
         assert!(remote_of(&mut git, "o", "other").is_err());
