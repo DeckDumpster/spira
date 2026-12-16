@@ -13,6 +13,7 @@ mod landing;
 mod leg_end;
 mod next_look;
 mod selection;
+mod solo;
 mod table;
 mod undriven;
 

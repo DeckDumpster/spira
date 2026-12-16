@@ -11,6 +11,8 @@ use task_names::{Act, EventKindTag, Shape};
 use unit_model::{Exit, RanOutput, UnitHandle, UnitRan};
 
 mod decide;
+mod solo;
+pub use solo::{Choice, Owing};
 pub use decide::*;
 
 pub const NAME: &str = "batcher.local";
@@ -477,6 +479,10 @@ pub struct Repo {
     /// The overrides a person gave (`batcher recut`) for the repo.
     #[serde(default)]
     pub recuts: Vec<pace::Recut>,
+    /// Each member owing a solo trial the observe was asked about: its branch tip now, `None`
+    /// when the branch is gone. Absent when it was not asked or the refs could not be read.
+    #[serde(default)]
+    pub marked_tips: BTreeMap<String, Option<String>>,
 }
 
 impl Repo {
@@ -923,6 +929,12 @@ pub struct RepoCarry {
     /// Round identities that ended unjudged since the repo's last landing: none is cut again.
     #[serde(default)]
     pub unjudged: Vec<Unjudged>,
+    /// Members that owe a solo trial, the earliest marked first. A landing does not clear it.
+    #[serde(default)]
+    pub owing: Vec<Owing>,
+    /// The next cut belongs to an owing member: a free cut was the last one asked for.
+    #[serde(default)]
+    pub owing_turn: bool,
     /// The identity a cut was last refused for, until a round is cut or the repo lands.
     #[serde(default)]
     pub unjudged_refused: Option<String>,
@@ -2057,6 +2069,16 @@ impl Machine<'_> {
         match step(self.rc.state, on) {
             Ok(to) => {
                 self.rc.state = to;
+                if matches!(
+                    on,
+                    Trigger::CertifyGreen
+                        | Trigger::CertifyHeld
+                        | Trigger::HeadGreen
+                        | Trigger::HeadGreenHeld
+                        | Trigger::OpenRoundGreen
+                ) {
+                    self.lift_green();
+                }
                 true
             }
             Err(_) => false,
@@ -2341,11 +2363,13 @@ impl Machine<'_> {
         self.forget_round();
     }
 
-    /// Keeps the identity of the round now ending unjudged, so it is not cut again.
-    pub fn record_unjudged(&mut self, why: &str) {
+    /// Keeps the identity of the round now ending unjudged, so it is not cut again, and returns
+    /// `why` with the solo trial each of its members now owes.
+    pub fn record_unjudged(&mut self, why: &str) -> String {
         let Some(batch) = self.rc.batch.clone() else {
-            return;
+            return why.to_string();
         };
+        let told = format!("{why}; {}", self.owe_solo());
         let why = match self.rc.pass_red.as_str() {
             "" => why.to_string(),
             red => format!("certify red in {red}; {why}"),
@@ -2365,6 +2389,7 @@ impl Machine<'_> {
                 ..Unjudged::default()
             }),
         }
+        told
     }
 
     /// Whether the round of `members` on `base` is one that ended unjudged and no override
@@ -2543,6 +2568,8 @@ impl Machine<'_> {
             unjudged: rc.unjudged,
             unjudged_refused: rc.unjudged_refused,
             unjudged_alarm: rc.unjudged_alarm,
+            owing: rc.owing,
+            owing_turn: rc.owing_turn,
             ..RepoCarry::default()
         };
     }
@@ -3253,18 +3280,18 @@ impl Machine<'_> {
         };
         let repo = &repo;
         self.rc.recut = None;
-        let (selected, selection_out) = select_split(repo, policy.max_members);
         let base = if onto.is_empty() {
             repo.base_sha.clone()
         } else {
             onto.clone()
         };
+        let choice = self.choose_cut(policy.max_members, repo, &base, refused);
         let observed = repo
             .left_out
             .iter()
             .filter(|l| !held.contains(&l.id.as_str()))
             .cloned();
-        let left: Vec<cut::LeftOut> = observed.chain(refused_out).chain(selection_out).collect();
+        let left: Vec<cut::LeftOut> = observed.chain(refused_out).chain(choice.left).collect();
         self.acts.extend(
             left_out_note(
                 self.repo,
@@ -3274,26 +3301,11 @@ impl Machine<'_> {
             )
             .map(|leg| leg.act(NOTE_LEFT_OUT)),
         );
-        match selected {
-            Ok((_, key)) if self.rc.held_keys.contains(&key) => {
-                self.rc.skip_why = Some(held_key_why(&key));
+        match choice.picked {
+            None => {
                 self.go(Trigger::NoTrigger);
             }
-            Err(mut why) => {
-                why.splice(0..0, refused);
-                self.rc.skip_why = (!why.is_empty()).then(|| {
-                    format!(
-                        "{} member(s) wait, none admissible: {}",
-                        why.len(),
-                        why.join("; ")
-                    )
-                });
-                self.go(Trigger::NoTrigger);
-            }
-            Ok((_, key)) if self.refuses_unjudged(&base, &key, None, &repo.recuts) => {
-                self.go(Trigger::NoTrigger);
-            }
-            Ok((pool, key)) => {
+            Some((pool, key)) => {
                 self.go(Trigger::Cut);
                 self.rc.round_key = Some(key.clone());
                 self.rc.stacked = !live.is_empty();
@@ -3589,8 +3601,8 @@ impl Machine<'_> {
             "local corpus red — the attribution leg ended with no outcome; {cleared}; no member is charged"
         );
         self.go(Trigger::RerunBlocked);
-        self.record_unjudged(&why);
-        self.abandon_uncharged(ROUND_UNJUDGED, &why);
+        let told = self.record_unjudged(&why);
+        self.abandon_uncharged(ROUND_UNJUDGED, &told);
         self.finish(pace::Outcome::AttributionFaulted, &why);
         true
     }
@@ -4219,8 +4231,8 @@ impl Machine<'_> {
                 }
                 Some(Attribution::Faulted(why)) => {
                     self.go(Trigger::RerunBlocked);
-                    self.record_unjudged(&why);
-                    self.abandon_uncharged(ROUND_UNJUDGED, &why);
+                    let told = self.record_unjudged(&why);
+                    self.abandon_uncharged(ROUND_UNJUDGED, &told);
                     self.finish(pace::Outcome::AttributionFaulted, &why);
                 }
                 Some(Attribution::Blocked(why)) if cut::HeldEject::parse(&why).is_some() => {
@@ -5027,6 +5039,7 @@ pub fn decide_repo(
         now_ms,
         below: !live.is_empty(),
     };
+    m.lift_moved(repo);
     m.retry_abandons(repo);
     // Before the expiry, which cleans its own and leaves the want looking swept.
     m.sweep_image_trees(repo);

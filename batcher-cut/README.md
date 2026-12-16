@@ -160,6 +160,8 @@ out is removed.
 | `gate-unjudged` | it is `SUBMITTED` and changes a path its gate owns (a path registered with `spira-config repo own`, or an `own` line of the landing ref's `gate.steps`), or what the gate owns or the diff could not be read | its gate passing at the tip; the landing pass queues that gate |
 | `blocked-not-in-force`, `in-force-unread` | the round-machinery rule above | a release carrying the blocker (or containing the commit the line names); for a blocker whose row names no commit, a claim on `queue round open` / `stage` (see [queue](../queue/README.md)) |
 | `uncertified` | `SUBMITTED` in a forge pool | its gate passing, or certifying nothing |
+| `unjudged-solo` | it was in a local round that ended `round-unjudged`, and waits for a round of its own | a green round at this tip, or a new commit |
+| `solo-round` | the local round being cut tries one such member alone | the next cut |
 | `round-held` | the round it would join merged nothing new last time | a new tip or a change of members |
 | `conflict-partner` | it conflicts with, or contains, a waiting bead that is out for a self-clearing cause | the partner joining a cut |
 
@@ -187,6 +189,16 @@ stay open: it is abandoned under the cause `round-unjudged`, which charges no me
 branch moved past the round's tip is resubmitted at its head. No hold blocks the next cut of the same
 members, so a real red goes to a mender again; the `unattributed` incident names the state reached and each
 moved head.
+
+A local round abandoned `round-unjudged` changes what is cut next. Each member it still held owes a solo trial
+at the tip it was cut at: no local cut puts it in a round with other members until a round holding it at that
+tip ends green, or its branch tip moves or the branch is gone. Nothing else lifts the mark, a landing included.
+The free members (those that owe nothing) are cut without the owing ones, then one owing member alone (the
+earliest marked that has a sift pass and no unlanded prerequisite), and so in turn; the free members go first
+after every unjudged abandon. A side with no cut that can be made gives its tick to the other, a free base fix
+goes ahead of any solo cut, and a cut counts for the turn once it is asked for. A solo cut whose identity
+already ended unjudged on this base is not made: the next owing member is taken. The abandon text names each
+member, its tip and what readmits it.
 
 Every owner ejection first records the member's tip under `<run>/batcher-red-tips/`, whether or not the
 eject is then accepted. A later cut leaves out a member whose tip equals the recorded one; a new commit
@@ -270,7 +282,7 @@ batch pull request is the gate. `rounds` runs both passes in order.
 | a harness fault from `round-vm`, with the last 40 lines of its stderr | the machine was lost, gave no output, went over its wall clock, or exited outside its contract | the next pass cuts again; the second fault in a row stops the repository's rounds |
 | `suite list mismatch, not a harness fault` | `round-vm` exited 2 naming a suite it does not know | make the suite list and the tree agree |
 | the repository is paused | a red, or a person | `batcher pause-lift --repo R --by ... --reason ...`; a `red:` pause also lifts itself once after `SPIRA_BATCHER_PAUSE_LIFT_SECS` |
-| `ROUND UNJUDGED <repo>: ...` on `alarm/round-unjudged:<repo>`, and no cut | the round it would cut (same base, members and tips) already ended `round-unjudged` | a member's tip, the base or the member set changes, or `batcher recut`, which the condition names |
+| `ROUND UNJUDGED <repo>: ...` on `alarm/round-unjudged:<repo>`, and no cut | the only cut that could be made (same base, members and tips) already ended `round-unjudged`; raised on a tick that cuts nothing | a member's tip, the base or the member set changes, or `batcher recut`, which the condition names and which lifts no solo mark |
 | `ROUNDS STOPPED <repo>: ...` | two faults in a row, or the same refusal twice | fix the fault, then lift the scoped stop on the `rounds` lane |
 | `queue round ...` exits 79 | a pass is already running on the batch | wait for it |
 | the round is abandoned as refused | `queue round land` or `certify` refused twice for the same reason | read the refusal in the round's result file |

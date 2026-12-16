@@ -57,6 +57,14 @@ pub enum Cause {
         also: Vec<String>,
     },
     Uncertified,
+    /// It was in `round`, which ended unjudged, and is cut only alone.
+    UnjudgedSolo {
+        round: String,
+    },
+    /// The round being cut tries `member` alone.
+    SoloRound {
+        member: String,
+    },
     RoundHeld {
         key: String,
     },
@@ -104,6 +112,8 @@ impl LeftOut {
             Cause::NotInForce { .. } | Cause::NotInForceAt { .. } => "blocked-not-in-force".into(),
             Cause::InForceUnread { .. } | Cause::BlockerUnjudged { .. } => "in-force-unread".into(),
             Cause::Uncertified => "uncertified".into(),
+            Cause::UnjudgedSolo { .. } => "unjudged-solo".into(),
+            Cause::SoloRound { .. } => "solo-round".into(),
             Cause::RoundHeld { .. } => "round-held".into(),
             Cause::Partner { .. } => "conflict-partner".into(),
             Cause::KeptSuspect { .. } => "kept-suspect".into(),
@@ -217,6 +227,14 @@ impl LeftOut {
             Cause::Uncertified => (
                 format!("it is SUBMITTED and not certified at {tip}, which a forge batch needs"),
                 format!("a PASS from its gate at {tip}, or a gate verdict there that certifies nothing, readmits it"),
+            ),
+            Cause::UnjudgedSolo { round } => (
+                format!("{round} ended unjudged with it, so it waits for a round of its own"),
+                "a green round at this tip, or a new commit".into(),
+            ),
+            Cause::SoloRound { member } => (
+                format!("this round tries {member} alone"),
+                "the next cut takes it".into(),
             ),
             Cause::RoundHeld { key } => (
                 format!("the round it would be cut in ({key}) is held: its last assemble merged nothing new"),
