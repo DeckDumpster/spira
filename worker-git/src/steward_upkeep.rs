@@ -88,6 +88,18 @@ fn renames_of(changed: &[Changed]) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The items that made the brief untrue: these landings', unless every fault predates them.
+fn took(landed: Vec<String>, earlier: Vec<String>, fresh: bool) -> Vec<String> {
+    if earlier.is_empty() {
+        return landed;
+    }
+    let mut out = if fresh { landed } else { Vec::new() };
+    out.extend(earlier);
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// Every file of a tree and every directory that holds one.
 struct Tree {
     entries: BTreeSet<String>,
@@ -363,7 +375,7 @@ impl Looking<'_> {
             base,
             correction: correction.filter(|_| !corrected.is_empty()),
             corrected,
-            items: if earlier.is_empty() { ids } else { earlier },
+            items: took(ids, earlier, fresh),
             amendments,
             open,
             broken,
