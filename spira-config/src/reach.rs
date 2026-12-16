@@ -400,7 +400,8 @@ mod tests {
     }
 
     /// Every directory under `root` holding a `Cargo.toml` that the root manifest does not make
-    /// a member; dot directories and `target` are not walked.
+    /// a member; dot directories and `target` are not walked. A crate under `examples/` is
+    /// deliberately standalone: it builds from packages alone, outside the workspace.
     fn crates_outside_the_workspace(root: &Path) -> Vec<String> {
         let manifest: toml::Table = std::fs::read_to_string(root.join("Cargo.toml"))
             .unwrap()
@@ -419,7 +420,10 @@ mod tests {
                     true => name,
                     false => format!("{dir}/{name}"),
                 };
-                if e.path().join("Cargo.toml").is_file() && !members.contains(&rel) {
+                if e.path().join("Cargo.toml").is_file()
+                    && !members.contains(&rel)
+                    && !rel.starts_with("examples/")
+                {
                     outside.push(rel.clone());
                 }
                 todo.push(rel);
