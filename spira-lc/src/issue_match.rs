@@ -1,6 +1,7 @@
 //! An item whose body names images of its operator-filed issue: the hold its submitted tip takes,
 //! the pass filed for each such tip, and `work issue-match`, the pass's one verdict.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use ::bead::issue::source::{self, Link, Record, StandIn};
@@ -34,6 +35,10 @@ const MOCK_HEADING: &str = "Each row below is a difference the issue's text, or 
 const SOURCE_MARK: &str = "source-render";
 /// Opens the third cell of a row saying no linked page shows its image.
 const NO_SOURCE_MARK: &str = "no-source";
+/// Either opens the third cell of an `unreachable` row.
+const GAP_MARKS: [&str; 2] = ["no-path:", "no-content:"];
+const UNREACHABLE_ROW: &str = "`<image> | <the state it shows> | no-path: <what is missing>` or `<image> | <the state it shows> | no-content: <what is missing>`";
+const CANNOT_CHECK_ROW: &str = "`<image or source page> | <why> | grant: <what to grant>`";
 /// On the pass: the source pages `show` listed, `page <url>` or `failed <url>` a line.
 const SOURCES_KEY: &str = "issue_match_sources";
 
@@ -211,7 +216,7 @@ pub(crate) fn done_refusal(world: &dyn World, pass: &str) -> Option<(i32, String
         Ok(_) => match waiting(world, &t) {
             Ok(_) => Some((
                 REFUSED,
-                format!("refused: work done: no verdict is recorded for {} at {}; record one with `work issue-match none|differences <n>|cannot-check`", t.item, t.tip),
+                format!("refused: work done: no verdict is recorded for {} at {}; record one with `work issue-match none|differences <n>|unreachable|cannot-check`", t.item, t.tip),
             )),
             // A moot pass owes nothing; a row that cannot be read is not known to be moot.
             Err((REFUSED, _)) => None,
@@ -238,7 +243,7 @@ pub(crate) fn file(
     })
 }
 
-/// `work issue-match show|none|differences <n>|cannot-check`, for the bound pass, and
+/// `work issue-match show|none|differences <n>|unreachable|cannot-check`, for the bound pass, and
 /// `file [--again]`, bound to the item itself.
 pub(crate) fn verb(
     world: &mut dyn World,
@@ -261,10 +266,11 @@ pub(crate) fn verb(
         ["show"] => show(world, pass, &t),
         ["none"] => none(world, pass, &t, stdin),
         ["differences", n] => differences(world, pass, &t, n, stdin),
+        ["unreachable"] => unreachable(world, pass, &t, stdin),
         ["cannot-check"] => cannot_check(world, pass, &t, stdin),
         _ => Err((
             CANNOT_TELL,
-            "work issue-match: usage: work issue-match show | none | differences <n> | cannot-check (rows on stdin; a third cell of `source-render <path>`, `no-source: <why>`, `host-drawn <path>: <what differs>`, `apple-face <face>: <what differs>` or `mock-only \"<quoted words>\": at <css-width>x<css-height>: <what differs>` is not counted)".into(),
+            "work issue-match: usage: work issue-match show | none | differences <n> | unreachable | cannot-check (rows on stdin; a third cell of `source-render <path>`, `no-source: <why>`, `host-drawn <path>: <what differs>`, `apple-face <face>: <what differs>` or `mock-only \"<quoted words>\": at <css-width>x<css-height>: <what differs>` is not counted)".into(),
         )),
     }
 }
@@ -304,7 +310,11 @@ fn show(world: &mut dyn World, pass: &str, t: &Target) -> Result<String, (i32, S
                 files.extend(sized.map(|file| (i + 1, file)));
             }
             Err(e) => out.push_str(&format!(
-                "Could not be fetched: {e}\nAn image you cannot read is `cannot-check`.\n"
+                "Could not be fetched: {e}\nAn image you cannot read is `cannot-check`: \
+                 `image {} | could not be fetched | grant: access to {}; the fetch said: {}`\n",
+                i + 1,
+                image.url,
+                words(&e)
             )),
         }
         out.push_str(&format!("What the issue says of it:\n{}\n", image.text));
@@ -341,8 +351,18 @@ fn show(world: &mut dyn World, pass: &str, t: &Target) -> Result<String, (i32, S
          Playwright's: CSS, `role=<role>[name=\"<accessible name>\"]` or `text=<text>`, chained \
          with `>>`, and `>> nth=<k>` picks one of several.\n\
          A step that fails is tried again with another locator for the same element before \
-         anything else is recorded. A state the page reaches only by some other gesture (a drag, \
-         a file chosen, a timed change) is `cannot-check`, naming the gesture.\n",
+         anything else is recorded.\n\
+         A state you cannot compare takes one of two verdicts.\n\
+         `unreachable`: only when you have read the tip's repository and its rendered page and \
+         found no URL and no element that any render step reaches the state through, or the page \
+         renders without the content the state needs. Each row is \
+         `<image> | <the state it shows> | no-path: <what you looked for and did not find>` or \
+         `| no-content: <what the page lacks>`.\n\
+         `cannot-check`: an image that cannot be read, a linked source page that cannot be \
+         fetched or rendered, a render that fails after other locators were tried, or a state \
+         reached only by a gesture the render steps cannot perform (a drag, a file chosen, a \
+         timed change). Each row is `<image or source page> | <why> | grant: <what to grant>`.\n\
+         Where both apply, record `unreachable`: the builder's next tip gets a pass of its own.\n",
     );
     Ok(out)
 }
@@ -454,29 +474,39 @@ fn sources(
         listed.push_str(&format!("failed {url}\n"));
         out.push_str(&format!(
             "\n### {url}\nCould not be fetched: {e}\nAn image this page shows is `cannot-check`: \
-             name the page and this error.\n"
+             `{url} | could not be fetched | grant: access to {url}; the fetch said: {}`\n",
+            words(e)
         ));
     }
     (out, listed, stand_ins)
 }
+
+/// What to grant for an image no render can be compared with.
+const RASTER: &str = "the image in a raster format whose size can be read";
 
 /// The fetched file named by its format, with the width a render of it takes by default and the
 /// command, begun by `render`, that makes one; and that file, where a render can be taken of it.
 fn describe(file: &Path, render: &str) -> (String, Option<PathBuf>) {
     let bytes = match std::fs::read(file) {
         Ok(b) => b,
-        Err(e) => return (format!("Could not be read: {e}\n"), None),
+        Err(e) => {
+            let said = format!(
+                "Could not be read: {e}\nRecord `cannot-check`, grant: read access to {}.\n",
+                file.display()
+            );
+            return (said, None);
+        }
     };
     if bytes.windows(4).any(|w| w == b"<svg") {
         let said = format!(
-            "File: {}\nAn SVG cannot be viewed as an image here: record `cannot-check`.\n",
+            "File: {}\nAn SVG cannot be viewed as an image here: record `cannot-check`, grant: {RASTER}.\n",
             file.display()
         );
         return (said, None);
     }
     let Some(shape) = shape(&bytes) else {
         let said = format!(
-            "File: {}\nIts size could not be read, so no render can be compared with it: record `cannot-check`.\n",
+            "File: {}\nIts size could not be read, so no render can be compared with it: record `cannot-check`, grant: {RASTER}.\n",
             file.display()
         );
         return (said, None);
@@ -498,13 +528,18 @@ fn describe(file: &Path, render: &str) -> (String, Option<PathBuf>) {
     (said, Some(file))
 }
 
-/// The non-empty lines of the verdict's body, each cut at `|`.
-fn rows(stdin: Option<&str>) -> Vec<Vec<String>> {
+/// The non-empty lines of the verdict's body.
+fn lines(stdin: Option<&str>) -> impl Iterator<Item = &str> {
     stdin
         .unwrap_or_default()
         .lines()
         .map(|l| l.trim().trim_start_matches("- "))
         .filter(|l| !l.is_empty())
+}
+
+/// [`lines`], each cut at `|`.
+fn rows(stdin: Option<&str>) -> Vec<Vec<String>> {
+    lines(stdin)
         .map(|l| l.splitn(3, '|').map(|c| c.trim().to_string()).collect())
         .collect()
 }
@@ -1079,7 +1114,8 @@ fn differences(
         covered(&images, &listed, &judgements)?;
     }
     if moves {
-        world.event(&row, sent_back(&row, &t.tip)).map_err(cannot)?;
+        let back = sent_back(&row, &t.tip, "issue-match-differences");
+        world.event(&row, back).map_err(cannot)?;
     }
     let differing: String = judgements
         .iter()
@@ -1113,7 +1149,7 @@ fn differences(
 }
 
 /// The move to REWORK the row's state allows.
-fn sent_back(row: &LifecycleRow, tip: &str) -> BeadEventKind {
+fn sent_back(row: &LifecycleRow, tip: &str, cause: &str) -> BeadEventKind {
     if row.state == BeadState::InDelivery {
         return BeadEventKind::Returned {
             reason: ReturnedReason::PrChangesRequested,
@@ -1121,9 +1157,106 @@ fn sent_back(row: &LifecycleRow, tip: &str) -> BeadEventKind {
     }
     BeadEventKind::Reopened {
         tip: tip.into(),
-        cause: "issue-match-differences".into(),
+        cause: cause.into(),
         bars_tip: true,
     }
+}
+
+/// One `unreachable` row as the item's note carries it, with the image it names.
+fn gap<'a>(images: &'a [Image], cells: &[String]) -> Result<(&'a str, String), (i32, String)> {
+    let image = cells.first().map_or("", String::as_str);
+    let (_, url) = image_of(images, image)?;
+    fn marked(cell: &str) -> Option<&str> {
+        GAP_MARKS.iter().find_map(|m| cell.strip_prefix(m))
+    }
+    let lacks = |what: &str| {
+        refused(format!(
+            "the row for {image} lacks {what}; a row is {UNREACHABLE_ROW}"
+        ))
+    };
+    let state = cells
+        .get(1)
+        .filter(|state| !state.is_empty() && marked(state).is_none())
+        .ok_or_else(|| lacks("the state it shows"))?;
+    let missing = cells
+        .get(2)
+        .filter(|cell| marked(cell).is_some_and(|what| !what.trim().is_empty()))
+        .ok_or_else(|| lacks("a `no-path:` or `no-content:` cell naming what is missing"))?;
+    Ok((url, format!("{url} | {state} | {missing}")))
+}
+
+fn unreachable(
+    world: &mut dyn World,
+    pass: &str,
+    t: &Target,
+    stdin: Option<&str>,
+) -> Result<String, (i32, String)> {
+    let (row, moves) = waiting(world, t)?;
+    let images = named(world, &t.item).map_err(cannot)?;
+    let gaps = rows(stdin)
+        .iter()
+        .map(|cells| gap(&images, cells))
+        .collect::<Result<Vec<_>, _>>()?;
+    if gaps.is_empty() {
+        return Err(refused(format!(
+            "unreachable has no rows; a row is {UNREACHABLE_ROW}"
+        )));
+    }
+    let n = gaps
+        .iter()
+        .map(|(url, _)| url)
+        .collect::<BTreeSet<_>>()
+        .len();
+    let listed: String = gaps.iter().map(|(_, line)| format!("\n- {line}")).collect();
+    if moves {
+        let back = sent_back(&row, &t.tip, "issue-match-unreachable");
+        world.event(&row, back).map_err(cannot)?;
+    }
+    world
+        .note(
+            &t.item,
+            &format!(
+                "Issue match at {}: {n} image(s) the built page gives no way to check.{listed}",
+                t.tip
+            ),
+        )
+        .map_err(cannot)?;
+    world
+        .set_metadata(&t.item, VERDICT_KEY, &format!("unreachable {}", t.tip))
+        .map_err(cannot)?;
+    settle(world, pass, "unreachable", t)?;
+    Ok(match moves {
+        true => format!("recorded: {} returns to REWORK", t.item),
+        false => format!("recorded on {}, which has landed", t.item),
+    })
+}
+
+/// Refused unless the row says what could not be checked, why, and what to grant. The why may
+/// itself hold a `|`.
+fn grantable(row: &str) -> Result<(), (i32, String)> {
+    let not = |lacks: &str| {
+        refused(format!(
+            "{row:?} {lacks}; a row is {CANNOT_CHECK_ROW}, and every row names what to grant"
+        ))
+    };
+    let (before, grant) = row
+        .match_indices('|')
+        .find_map(|(at, _)| {
+            let grant = row[at + 1..].trim_start().strip_prefix("grant:")?;
+            Some((&row[..at], grant))
+        })
+        .ok_or_else(|| not("has no `grant:` cell"))?;
+    let (what, why) = before.split_once('|').unwrap_or((before, ""));
+    for (cell, lacks) in [
+        (what, "lacks the image or source page"),
+        (why, "lacks why"),
+        (grant, "has an empty `grant:` cell"),
+    ] {
+        if cell.trim().is_empty() {
+            return Err(not(lacks));
+        }
+    }
+    Ok(())
 }
 
 fn cannot_check(
@@ -1133,16 +1266,20 @@ fn cannot_check(
     stdin: Option<&str>,
 ) -> Result<String, (i32, String)> {
     waiting(world, t)?;
-    let why = stdin.unwrap_or_default().trim();
+    let mut why = String::new();
+    for row in lines(stdin) {
+        grantable(row)?;
+        why.push_str(&format!("\n- {row}"));
+    }
     if why.is_empty() {
-        return Err(refused(
-            "cannot-check names the image or state and why, on stdin",
-        ));
+        return Err(refused(format!(
+            "cannot-check has no rows; a row is {CANNOT_CHECK_ROW}, and every row names what to grant"
+        )));
     }
     world
         .note(
             &t.item,
-            &format!("Issue match at {}: cannot check.\n{why}", t.tip),
+            &format!("Issue match at {}: cannot check.{why}", t.tip),
         )
         .map_err(cannot)?;
     world
@@ -1153,7 +1290,7 @@ fn cannot_check(
             &t.item,
             &format!("{} cannot be checked against its issue's images", t.item),
             &format!(
-                "The issue-match pass could not check {item} at {}, so it does not land.\n\n{why}\n\nOnce what stopped it is put right, run the pass again: `spira-lc work {item} issue-match file --again --actor concierge`.",
+                "The issue-match pass could not check {item} at {}, so it does not land.\n{why}\n\nOnce what stopped it is put right, run the pass again: `spira-lc work {item} issue-match file --again --actor concierge`.",
                 t.tip,
                 item = t.item
             ),
