@@ -8,8 +8,6 @@
 # metrics-stack.sh stop <part> <grace-secs> — stop that container on the same backend.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-. "$HERE/conf.sh"
-. "$HERE/container-client.sh"
 
 metrics_select_backend() {
     case "${XDG_RUNTIME_DIR:-}" in /*) ;; *) printf 'metrics-stack: XDG_RUNTIME_DIR=%q must be an absolute path\n' "${XDG_RUNTIME_DIR:-}" >&2; exit 2 ;; esac
@@ -27,7 +25,20 @@ docker_stop() {
         return 2
     fi
     [ "$out" = "$SPIRA_METRICS_DATA" ] || { printf 'metrics-stack: container %s on this daemon is not labelled for %s — leaving it alone\n' "$1" "$SPIRA_METRICS_DATA" >&2; return 2; }
-    out="$("${CTR[@]}" stop -t "$2" "$1" 2>&1)" && return 0  # batch-job: stop waits out the grace
+    # One deadline for the whole stop, inside the unit's TimeoutStopSec.
+    local grace="$2" end=$((SECONDS + $2 + 5)) signalled="" wait_for rc
+    # `stop` can stall before it signals, so the signal is sent on its own first.
+    if timeout -k 1 2 "${CTR[@]}" kill --signal TERM "$1" >/dev/null 2>&1; then
+        signalled=1
+        wait_for=$((end - SECONDS - 3))
+        timeout -k 1 "$((wait_for > 1 ? wait_for : 1))" "${CTR[@]}" wait "$1" >/dev/null 2>&1  # batch-job: waits out the grace
+        [ $? != 124 ] || grace=0
+    fi
+    wait_for=$((end - SECONDS))
+    [ -z "$signalled" ] || [ "$wait_for" -lt 5 ] || wait_for=5
+    out="$(timeout -k 1 "$((wait_for > 1 ? wait_for : 1))" "${CTR[@]}" stop -t "$grace" "$1" 2>&1)"; rc=$?  # batch-job: stop waits out the grace
+    [ "$rc" != 0 ] || return 0
+    [ "$rc" != 124 ] || [ -z "$signalled" ] || [ "$grace" = 0 ] || return 0
     case "$out" in *"No such container"*) return 0 ;; esac
     printf '%s\n' "$out" >&2
     return 2
@@ -81,13 +92,39 @@ case "$part" in
 esac
 shift
 
+# The engine client takes the engine's lock and store before it signals, and can stall on them past
+# the unit's deadline: under the unit's conmon the container is signalled here, needing neither.
+signalled="" outlived=""
 if [ "$verb" = stop ]; then
     grace="${1:-}"
     case "$grace" in ''|*[!0-9]*) usage ;; esac
+    if [ "$(cat "/proc/${MAINPID:-0}/comm" 2>/dev/null)" = conmon ]; then
+        read -r -a payload < "/proc/$MAINPID/task/$MAINPID/children"
+        for pid in "${payload[@]}"; do
+            kill -TERM "$pid" || continue
+            signalled=1
+            timeout "$grace" tail --pid="$pid" -s 0.1 -f /dev/null
+            [ $? != 124 ] || outlived=1
+        done
+    fi
+fi
+. "$HERE/conf.sh"
+. "$HERE/container-client.sh"
+
+if [ "$verb" = stop ]; then
     [ -n "${SPIRA_METRICS_DATA:-}" ] || { printf 'metrics-stack: no metrics store is configured — nothing to stop\n' >&2; exit 0; }
     metrics_select_backend
     [ "$CTR_BACKEND" = podman ] || { docker_stop "$name" "$grace"; exit; }
-    exec "${CTR[@]}" stop --ignore -t "$grace" "$name"  # batch-job: stop waits out the unit grace period
+    # A signalled container needs the client only for bookkeeping; cut, systemd ends what is left.
+    bound=$((grace + 5))
+    [ -z "$signalled" ] || bound=5
+    # The grace is spent: the client only has to kill what is left.
+    [ -z "$outlived" ] || grace=0
+    timeout -k 1 "$bound" "${CTR[@]}" stop --ignore -t "$grace" "$name"  # batch-job: stop waits out the unit grace period
+    rc=$?
+    [ "$rc" = 124 ] && [ -n "$signalled" ] || exit "$rc"
+    printf 'metrics-stack: the %s stop client did not return in %ss; %s was already signalled\n' "$CTR_BACKEND" "$bound" "$name" >&2
+    exit 0
 fi
 if [ -z "${SPIRA_METRICS_DATA:-}" ]; then
     printf 'metrics-stack: SPIRA_METRICS_DATA is empty — %s stays idle\n' "$part" >&2
