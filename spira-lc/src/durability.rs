@@ -12,16 +12,20 @@ use state_store_sqlite::durability::dolt;
 use state_store_sqlite::durability::put::{Dest, PutNew, S3Creds, Uploader, MAX_PUT_BYTES};
 use state_store_sqlite::durability::ship::{self, ShipConfig, Shipper, Snapshotter};
 use state_store_sqlite::SqliteBackend;
+use watcher_pure::off_box::cycle_s;
 
 use crate::{CANNOT_TELL, REFUSED};
 
 pub const GAUGE: &str = "spira_lc_ship_oldest_unshipped_seconds";
+const SINCE_GAUGE: &str = "spira_lc_unshipped_since";
+const BOUND_GAUGE: &str = "spira_lc_unshipped_bound_seconds";
 const MAX_MAINS: usize = 10_000;
 
 pub struct Shipping {
     pub shipper: Shipper,
     pub snapshotter: Snapshotter,
     pub every: Duration,
+    bound_s: u64,
     published: Arc<Published>,
 }
 
@@ -72,7 +76,9 @@ impl Published {
         }
     }
 
-    fn publish(&self, mut waiting: Result<Waiting, String>) {
+    /// The oldest unshipped revision as published, which is what `oldest_at` answers; `None`
+    /// for a publication that cannot say.
+    fn publish(&self, mut waiting: Result<Waiting, String>) -> Option<Option<(u64, u64)>> {
         let mut seen = self.seen.lock().unwrap_or_else(|p| p.into_inner());
         if let (
             Ok(new),
@@ -90,10 +96,12 @@ impl Published {
                 new.oldest = Some(*said);
             }
         }
+        let published = waiting.as_ref().ok().map(|w| w.oldest);
         *seen = Seen {
             waiting,
             at_ms: self.clock.now_ms(),
         };
+        published
     }
 
     /// The oldest unshipped revision with the store at `head`. A revision committed since the
@@ -228,6 +236,7 @@ fn staging(
         snapshotter: shipper.snapshotter(),
         shipper,
         every: Duration::from_secs(every),
+        bound_s: cycle_s(max_age_secs, every),
     })
 }
 
@@ -243,8 +252,8 @@ pub fn status_json(head: u64, waiting: Option<Option<(u64, u64)>>) -> serde_json
     said
 }
 
-/// One shipper tick as lc-serve runs it: the age gauge, which the `watch.off_box` task does not
-/// read; it measures what was uploaded.
+/// One shipper tick as lc-serve runs it. It pushes when the oldest unshipped revision began
+/// waiting (0: none) and the bound on that wait, both or, unable to say, neither.
 pub fn tick(s: &mut Shipping, metrics: &MetricsSink) {
     let oldest = match s.shipper.tick() {
         Ok(t) => {
@@ -261,15 +270,15 @@ pub fn tick(s: &mut Shipping, metrics: &MetricsSink) {
             })
         }
     };
-    s.published.publish(Waiting::of(&mut s.shipper));
-    let age = oldest.unwrap_or(0) as f64 / 1_000.0;
-    metrics.push(
-        &[Point::Gauge {
-            name: GAUGE,
-            value: age,
-        }],
-        &[],
-    );
+    let published = s.published.publish(Waiting::of(&mut s.shipper));
+    let gauge = |name, value| Point::Gauge { name, value };
+    let mut points = vec![gauge(GAUGE, oldest.unwrap_or(0) as f64 / 1_000.0)];
+    if let Some(waiting) = published {
+        let since_ms = waiting.map_or(0, |(_, since)| since);
+        points.push(gauge(SINCE_GAUGE, since_ms as f64 / 1_000.0));
+        points.push(gauge(BOUND_GAUGE, s.bound_s as f64));
+    }
+    metrics.push(&points, &[]);
 }
 
 pub(crate) fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
@@ -764,6 +773,98 @@ pub(crate) mod tests {
         );
         assert!(
             matches!(staging(SqliteBackend::open(&dir.path().join("x.db"), Options::default()).unwrap(), dir.path().join("s2"), &url, (9, 1, 60), Arc::new(WallClock)), Err(e) if e.contains("1 to 5"))
+        );
+    }
+
+    fn pushed(s: &mut Shipping) -> std::collections::BTreeMap<String, f64> {
+        let ((), got) = spira_otel::metrics::fixture::capture(|sink| tick(s, sink));
+        got.into_iter().map(|p| (p.name, p.value)).collect()
+    }
+
+    #[test_id(tni32sc)]
+    #[test]
+    fn a_tick_pushes_when_the_oldest_unshipped_revision_began_waiting_and_its_bound() {
+        let dir = TempDir::new("lc-ship-since");
+        let clock = VirtualClock::new(1_000);
+        let b = SqliteBackend::open(
+            &dir.path().join("live.db"),
+            Options {
+                max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        let c = suite::open(b.clone(), &clock);
+        let off = dir.path().join("off");
+        let mut s = staging(
+            b,
+            dir.path().join("lc-ship"),
+            &format!("file://{}", off.display()),
+            (2, 3_600, 60),
+            Arc::new(clock.clone()),
+        )
+        .unwrap();
+        let commit = |key: &str| {
+            let t = Txn::new().put(&format!("lifecycle/{key}"), Object::new(json!(1)));
+            assert!(
+                c.txn(&t, &Request::new(key, "t", "t.write"))
+                    .unwrap()
+                    .succeeded
+            );
+        };
+        let drain = |s: &Shipping| {
+            let put = Uploader {
+                dest: Dest::File(off.clone()),
+                creds: None,
+                deadline: PUT_DEADLINE,
+            };
+            let drained = ship::drain(&runtime::ports::RealFs, s.shipper.dir(), &put).unwrap();
+            assert!(drained.failed.is_none(), "{drained:?}");
+        };
+        let said = |s: &Shipping| {
+            let head = c.head().unwrap();
+            status_json(head, Some(s.published.oldest_at(head).unwrap()))["oldest_unshipped"]
+                ["since_ms"]
+                .as_u64()
+                .map(|ms| ms as f64 / 1_000.0)
+        };
+
+        s.snapshotter.step().unwrap();
+        commit("sp-1");
+        clock.advance_to(5_500);
+        let first = pushed(&mut s);
+        clock.advance_to(9_000);
+        let second = pushed(&mut s);
+        for got in [&first, &second] {
+            assert_eq!(got.get("spira_lc_unshipped_since"), Some(&5.5), "{got:?}");
+            assert_eq!(
+                got.get("spira_lc_unshipped_bound_seconds"),
+                Some(&319.0),
+                "{got:?}"
+            );
+        }
+        assert_eq!(said(&s), Some(5.5));
+
+        drain(&s);
+        clock.advance_to(11_000);
+        let got = pushed(&mut s);
+        assert_eq!(got.get("spira_lc_unshipped_since"), Some(&0.0), "{got:?}");
+
+        commit("sp-2");
+        clock.advance_to(12_000);
+        assert_eq!(said(&s), Some(12.0), "ship-status sees it first");
+        clock.advance_to(14_000);
+        let got = pushed(&mut s);
+        assert_eq!(got.get("spira_lc_unshipped_since"), Some(&12.0), "{got:?}");
+        assert_eq!(said(&s), Some(12.0));
+
+        std::fs::write(s.shipper.dir().join("shipped"), "garbage").unwrap();
+        clock.advance_to(16_000);
+        let got = pushed(&mut s);
+        assert_eq!(
+            got.keys().collect::<Vec<_>>(),
+            [GAUGE],
+            "a tick that cannot say pushes neither new series"
         );
     }
 
