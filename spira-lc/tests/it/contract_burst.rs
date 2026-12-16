@@ -124,6 +124,8 @@ fn a_burst_of_door_filings_and_a_bead_file_share_one_check_and_are_all_filed() {
             .collect();
         filed.push(s.spawn(|| {
             let mut c = store.command(&testkit::bin_exe("bead"));
+            // As installed: the door is the socket, not a stand-in program with a call deadline.
+            c.env_remove("SPIRA_LC_BIN");
             c.arg("--home")
                 .arg(testkit::manifest_dir().join("../spira"))
                 .args(["file", "by hand", "--for", "builder", "--repo", "demo"])
