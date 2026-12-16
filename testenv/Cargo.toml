@@ -47,7 +47,7 @@ required-features = ["integration"]
 test-bins = ["spira-config"]
 
 [features]
-integration = ["dwarf/integration", "ports/integration", "spira-pub/integration", "gate/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "system-paths/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration", "hel/integration"]
+integration = ["dwarf/integration", "ports/integration", "spira-pub/integration", "gate/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "system-paths/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration", "hel/integration", "strand/integration", "unit-model/integration"]
 [dependencies]
 ports = { path = "../ports" }
 spira-pub = { path = "../spira-pub" }
@@ -64,6 +64,8 @@ runtime = { path = "../runtime" }
 tsd = { path = "../tsd" }
 system-paths = { path = "../system-paths" }
 hel = { path = "../hel" }
+strand = { path = "../strand" }
+unit-model = { path = "../unit-model" }
 
 [dev-dependencies]
 dwarf = { path = "../dwarf" }

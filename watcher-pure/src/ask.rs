@@ -79,6 +79,7 @@ pub fn ask_for(kind: AskKind, stamp: Option<&str>, offer: &Offer, tried: &[Tried
             text::BACKLOG_WHY,
         ),
         AskKind::Health => (text::HEALTH_SUBJECT, text::HEALTH_DEFAULT, text::HEALTH_WHY),
+        AskKind::Leftover => return None,
     };
     Some(Ask {
         kind,

@@ -51,4 +51,5 @@ pub mod util;
 pub mod verdict;
 pub mod wait;
 pub mod warm;
+pub mod whose;
 pub mod worktree;

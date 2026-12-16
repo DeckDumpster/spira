@@ -528,6 +528,7 @@ dependencies = [
  "testkit",
  "tower-readings",
  "unit-model",
+ "watchd",
  "watcher-pure",
 ]
 
@@ -1020,6 +1021,7 @@ dependencies = [
  "cockpit-collect",
  "deciders",
  "forge",
+ "libc",
  "runtime",
  "serde_json",
  "spira-config",
@@ -3414,10 +3416,12 @@ dependencies = [
  "spira-pub",
  "spira-store",
  "spira-test-id",
+ "strand",
  "system-paths",
  "testkit",
  "toml",
  "tsd",
+ "unit-model",
 ]
 
 [[package]]

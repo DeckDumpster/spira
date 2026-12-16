@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 pub mod fork_scan;
 pub mod git;
+pub mod lock_holders;
 pub mod ports;
 pub mod real;
 pub mod reap;

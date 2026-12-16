@@ -238,8 +238,9 @@ pub trait Dwarf {
 
 /// The containers `testenv` started for the bead's session.
 pub trait Containers {
-    /// Removes each and says which went and which could not; `Err` when the removal could not be run at all.
-    fn reap(&self, bead: &str) -> Result<Vec<Reaped>, String>;
+    /// Removes each and says which went and which could not; `holder` is the session the slay
+    /// stopped. `Err` when the removal could not be run at all.
+    fn reap(&self, bead: &str, holder: &str) -> Result<Vec<Reaped>, String>;
 }
 
 pub struct Ports<'a> {
@@ -355,7 +356,8 @@ pub fn slay(ctx: &Ctx, p: &Ports, a: &Args) -> Report {
     }
     let stopped = p.dwarf.stop(id, holder.as_deref(), &mut r.out);
     let mut fail = stopped.fail;
-    fail |= reap_containers(p, id, stopped.fail, &mut r.out);
+    let held = holder.as_deref().unwrap_or_default();
+    fail |= reap_containers(p, id, held, stopped.fail, &mut r.out);
     fail |= finish(ctx, p, a, &stopped, holder.as_deref(), &mut r.out);
 
     if !stopped.pid.is_empty() && p.dwarf.alive(&stopped.pid) {
@@ -377,12 +379,18 @@ pub fn slay(ctx: &Ctx, p: &Ports, a: &Args) -> Report {
 
 /// The containers go before the work does: a container left running holds the worktree's files and
 /// recreates what its removal took.
-fn reap_containers(p: &Ports, id: &str, dwarf_survived: bool, out: &mut Vec<String>) -> bool {
+fn reap_containers(
+    p: &Ports,
+    id: &str,
+    holder: &str,
+    dwarf_survived: bool,
+    out: &mut Vec<String>,
+) -> bool {
     if dwarf_survived {
         out.push("containers: left in place — the dwarf is still running".into());
         return false;
     }
-    match p.containers.reap(id) {
+    match p.containers.reap(id, holder) {
         Ok(reaped) => {
             let (lines, failed) = session_containers::say(&reaped);
             out.extend(lines);
