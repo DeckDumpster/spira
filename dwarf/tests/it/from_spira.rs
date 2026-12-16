@@ -55,6 +55,7 @@ fn mail_an_amendment_and_a_fence_refusal_are_from_spira_entries_between_their_ca
         env,
         timeout: None,
         halted: None,
+        boxed: None,
     };
     let saga_path = saga::saga_path(&spec.log);
     let mut pump = saga_claude::Pump::new(spec.log.clone(), saga_path.clone());
