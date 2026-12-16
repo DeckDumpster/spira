@@ -40,7 +40,7 @@ fn mail_an_amendment_and_a_fence_refusal_are_from_spira_entries_between_their_ca
         ]
         .map(|(k, v)| (k.to_string(), v)),
     );
-    let stand_in = testkit::manifest_dir().join("tests/fixtures/stand-in-claude.py");
+    let stand_in = testkit::manifest_dir().join("../saga-claude/tests/fixtures/stand-in-claude.py");
     let spec = SessionSpec {
         prog: "python3".into(),
         args: vec![
