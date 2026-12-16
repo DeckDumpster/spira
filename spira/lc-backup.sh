@@ -89,12 +89,15 @@ _lcb_refuse_same_disk() {
 _lcb_server() { printf '%s:%s' "$SPIRA_BEADS_SQL_HOST" "$SPIRA_BEADS_SQL_PORT"; }
 
 # Run in the database directory without --host, the client opens the files when no server answers.
+# The client also stats every entry of its working directory before a query, so it runs in one
+# that nothing writes into: an entry vanishing beside a query fails it.
 # batch-job: a sync and a restore run for as long as what changed, or the store, is large
 _lcb_sql() {
-    local db="$1" info="$SPIRA_DOLT_DATA/.dolt/sql-server.info" secret; shift
+    local db="$1" info="$SPIRA_DOLT_DATA/.dolt/sql-server.info" cwd="$SPIRA_RUN/lc-backup/.client-cwd" secret; shift
     secret="$(cut -d: -f3 "$info" 2>/dev/null)"
     [ -n "$secret" ] || { echo "no server is running: $info holds no secret" >&2; return 1; }
-    ( cd "$SPIRA_RUN" && DOLT_CLI_PASSWORD="$secret" dolt --host "$SPIRA_BEADS_SQL_HOST" --port "$SPIRA_BEADS_SQL_PORT" \
+    mkdir -p "$cwd" || return 1
+    ( cd "$cwd" && DOLT_CLI_PASSWORD="$secret" dolt --host "$SPIRA_BEADS_SQL_HOST" --port "$SPIRA_BEADS_SQL_PORT" \
         --no-tls -u __dolt_local_user__ --use-db "$db" sql "$@" )
 }
 
