@@ -334,7 +334,15 @@ fn show(world: &mut dyn World, pass: &str, t: &Target) -> Result<String, (i32, S
          2. failing that, the width at which the scaled render's columns, margins and panel widths \
          line up with the image's;\n\
          3. failing that, the image's default render width.\n\
-         A state no URL path reaches is `cannot-check`.\n",
+         A state reached by clicking, hovering, scrolling or typing on the page is rendered with \
+         steps. In place of `[<step>]...`, give in the order they happen any of \
+         `--click '<locator>'`, `--hover '<locator>'`, `--scroll '<locator>'` and \
+         `--type '<locator>' '<text>'`; a state a URL alone reaches takes none. A locator is \
+         Playwright's: CSS, `role=<role>[name=\"<accessible name>\"]` or `text=<text>`, chained \
+         with `>>`, and `>> nth=<k>` picks one of several.\n\
+         A step that fails is tried again with another locator for the same element before \
+         anything else is recorded. A state the page reaches only by some other gesture (a drag, \
+         a file chosen, a timed change) is `cannot-check`, naming the gesture.\n",
     );
     Ok(out)
 }
@@ -425,7 +433,8 @@ fn sources(
     let mut out = String::from(
         "\n## Linked source pages\nThe issue links the working source of its pages. For each image, \
          render the page that shows its state at the width you render the tip, and compare render \
-         with render. A command prints the source render's path.\n",
+         with render. A command prints the source render's path. A state a page's URL query selects is \
+         rendered by adding the query to its `--source` URL.\n",
     );
     let mut listed = String::new();
     for (url, held) in &pages {
@@ -436,7 +445,7 @@ fn sources(
             .map_or(String::new(), |f| format!(" --file {}", f.display()));
         for (k, file) in files {
             out.push_str(&format!(
-                "Against image {k}: {render} --source {url}{held} --width <css-px> --image {}\n",
+                "Against image {k}: {render} --source {url}{held} --width <css-px> --image {} [<step>]...\n",
                 file.display()
             ));
         }
@@ -479,7 +488,7 @@ fn describe(file: &Path, render: &str) -> (String, Option<PathBuf>) {
     };
     let said = format!(
         "File: {path}\nPixel width: {}, declared density: {}, default render width: {}\n\
-         Pixel height: {}\nRender: {render} <url-path> --width <css-px> --image {path}\n",
+         Pixel height: {}\nRender: {render} <url-path> --width <css-px> --image {path} [<step>]...\n",
         shape.width,
         shape.density,
         (shape.width / shape.density).max(1),
@@ -588,7 +597,9 @@ fn kept_source(
         .ok()
         .and_then(|text| Record::parse(&text))
         .ok_or_else(|| not("it records no source"))?;
-    if !listed.pages.contains(&record.url) {
+    // `show` lists a page without the query or fragment a pass adds to reach a state.
+    let page = record.url.split(['?', '#']).next().unwrap_or_default();
+    if !listed.pages.iter().any(|listed| listed == page) {
         return Err(not("the issue links no such page"));
     }
     let taken = Path::new(&record.image).file_stem();

@@ -566,9 +566,65 @@ pub fn capture_commit(
     )
 }
 
-/// [`capture_commit`] of one page at `fit`, kept as `<slug>-<viewport>.png`.
+/// One action on the one element a Playwright locator names, taken before a capture.
+pub struct Step {
+    pub action: Action,
+    pub locator: String,
+}
+
+pub enum Action {
+    Click,
+    Hover,
+    Scroll,
+    Type(String),
+}
+
+impl Step {
+    fn name(&self) -> &'static str {
+        match self.action {
+            Action::Click => "click",
+            Action::Hover => "hover",
+            Action::Scroll => "scroll",
+            Action::Type(_) => "type",
+        }
+    }
+
+    fn typed(&self) -> Option<&str> {
+        match &self.action {
+            Action::Type(text) => Some(text),
+            _ => None,
+        }
+    }
+}
+
+/// The step on one line, as a render's record names it.
+impl std::fmt::Display for Step {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let locator = self.locator.replace(['\r', '\n'], " ");
+        match self.typed() {
+            Some(text) => write!(f, "{} {locator} {text:?}", self.name()),
+            None => write!(f, "{} {locator}", self.name()),
+        }
+    }
+}
+
+fn step_env(steps: &[Step]) -> Option<(String, String)> {
+    let listed: Vec<_> = steps
+        .iter()
+        .map(|s| serde_json::json!({"action": s.name(), "locator": s.locator, "text": s.typed()}))
+        .collect();
+    (!steps.is_empty()).then(|| {
+        (
+            "SHOTS_STEPS".into(),
+            serde_json::Value::Array(listed).to_string(),
+        )
+    })
+}
+
+/// [`capture_commit`] of one page after `steps`, at `width` or, against an image, at `fit`; kept as
+/// `<slug>-<viewport>.png`.
 #[allow(clippy::too_many_arguments)]
-pub fn capture_fitted(
+pub fn capture_page(
     repo: &Path,
     run: &Path,
     bead: &str,
@@ -576,10 +632,15 @@ pub fn capture_fitted(
     decl: &Decl,
     shots: &Shots,
     page: &str,
-    fit: &Fit,
+    width: u32,
+    fit: Option<&Fit>,
+    steps: &[Step],
     rt: &dyn ContainerRuntime,
     harness: &Path,
 ) -> (i32, String) {
+    let viewport = fit.map_or_else(|| width.to_string(), Fit::viewport);
+    let mut env = fit.map_or_else(Vec::new, Fit::env);
+    env.extend(step_env(steps));
     capture_tree(
         repo,
         run,
@@ -588,8 +649,8 @@ pub fn capture_fitted(
         decl,
         shots,
         &[page.to_string()],
-        &[fit.viewport()],
-        &fit.env(),
+        &[viewport],
+        &env,
         None,
         rt,
         harness,
@@ -602,7 +663,7 @@ pub struct SourcePage<'a> {
     pub path: &'a str,
 }
 
-/// [`capture_fitted`] of a page of another tree, served by the capture script itself: the
+/// [`capture_page`] at `fit` of a page of another tree, served by the capture script itself: the
 /// repository's `[shots]` run over its tip supplies the same image, interpreter and browser.
 /// Kept as `<name>-<viewport>.png`, where `name` is a slug.
 #[allow(clippy::too_many_arguments)]
@@ -616,10 +677,12 @@ pub fn capture_source(
     name: &str,
     source: &SourcePage,
     fit: &Fit,
+    steps: &[Step],
     rt: &dyn ContainerRuntime,
     harness: &Path,
 ) -> (i32, String) {
     let mut env = fit.env();
+    env.extend(step_env(steps));
     env.push(("SHOTS_SOURCE_DIR".into(), SOURCE_MOUNT.into()));
     env.push((
         "SHOTS_SOURCE_PAGE".into(),

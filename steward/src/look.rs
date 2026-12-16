@@ -9,7 +9,7 @@ use bead::shape::shape;
 use std::path::{Path, PathBuf};
 use testenv::foreign::{Decl, Shots};
 use testenv::runtime::ContainerRuntime;
-use testenv::shots;
+use testenv::shots::{self, Action, Step};
 
 pub const CAPTURE_FAILED: i32 = 1;
 
@@ -86,9 +86,41 @@ fn capture_path(
 }
 
 pub const RENDER_USAGE: &str =
-    "usage: steward render <repo> spira/<item>@<tip> <url-path> --width <css-px> [--image <file>]";
+    "usage: steward render <repo> spira/<item>@<tip> <url-path> --width <css-px> [--image <file>] [<step>]...\n<step>: --click <locator> | --hover <locator> | --scroll <locator> | --type <locator> <text>";
 
-pub const SOURCE_USAGE: &str = "usage: steward render <repo> spira/<item>@<tip> --source <page-url> [--file <attached-html>] --width <css-px> --image <file>";
+pub const SOURCE_USAGE: &str = "usage: steward render <repo> spira/<item>@<tip> --source <page-url> [--file <attached-html>] --width <css-px> --image <file> [<step>]...";
+
+/// `args` without its step flags, and the steps they name in order; `None` when one lacks a value.
+fn take_steps(args: &[String]) -> Option<(Vec<String>, Vec<Step>)> {
+    let (mut rest, mut steps) = (Vec::new(), Vec::new());
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let mut value = || args.next().filter(|v| !v.is_empty()).cloned();
+        let (locator, action) = match arg.as_str() {
+            "--click" => (value()?, Action::Click),
+            "--hover" => (value()?, Action::Hover),
+            "--scroll" => (value()?, Action::Scroll),
+            "--type" => (value()?, Action::Type(value()?)),
+            _ => {
+                rest.push(arg.clone());
+                continue;
+            }
+        };
+        steps.push(Step { action, locator });
+    }
+    Some((rest, steps))
+}
+
+/// `name`, told apart from the same page's render after other steps or none.
+fn stepped(name: String, steps: &[Step]) -> String {
+    if steps.is_empty() {
+        return name;
+    }
+    let listed: Vec<String> = steps.iter().map(Step::to_string).collect();
+    let mut hasher = std::hash::DefaultHasher::new();
+    std::hash::Hash::hash(&listed, &mut hasher);
+    format!("{name}-s{:x}", std::hash::Hasher::finish(&hasher))
+}
 
 /// The capture that reproduces the image at `file` from a viewport `css_width` wide.
 fn fit_of(file: &str, css_width: u32) -> Result<shots::Fit, Outcome> {
@@ -138,10 +170,13 @@ pub fn render(
     rt: &dyn ContainerRuntime,
     harness: &Path,
 ) -> Outcome {
+    let Some((args, steps)) = take_steps(args) else {
+        return done(REFUSED, RENDER_USAGE.to_string());
+    };
     if args.first().is_some_and(|a| a == "--source") {
-        return render_source(repo, run, reference, &args[1..], rt, harness);
+        return render_source(repo, run, reference, &args[1..], &steps, rt, harness);
     }
-    let (page, width, image) = match args {
+    let (page, width, image) = match &args[..] {
         [page, flag, width, rest @ ..] if flag == "--width" && page.starts_with('/') => {
             let image = match rest {
                 [] => None,
@@ -171,31 +206,39 @@ pub fn render(
         Err(out) => return out,
     };
     let slug = shots::slug(page);
+    let name = stepped(slug.clone(), &steps);
     let viewport = fit
         .as_ref()
         .map_or_else(|| width.to_string(), shots::Fit::viewport);
     let key = match &fit {
-        Some(f) => format!("match.{item}.{slug}-{viewport}.{}x{}", f.width, f.height),
-        None => format!("match.{item}.{slug}-{viewport}"),
+        Some(f) => format!("match.{item}.{name}-{viewport}.{}x{}", f.width, f.height),
+        None => format!("match.{item}.{name}-{viewport}"),
     };
-    let (rc, msg) = match &fit {
-        Some(fit) => shots::capture_fitted(
-            repo, run, &key, &tip, &decl, &declared, page, fit, rt, harness,
-        ),
-        None => shots::capture_commit(
-            repo,
-            run,
-            &key,
-            &tip,
-            &decl,
-            &declared,
-            std::slice::from_ref(page),
-            &[width],
-            rt,
-            harness,
-        ),
-    };
-    let file = shots::shot_dir(run, &key, &tip).join(format!("{slug}-{viewport}.png"));
+    let (rc, msg) = shots::capture_page(
+        repo,
+        run,
+        &key,
+        &tip,
+        &decl,
+        &declared,
+        page,
+        width,
+        fit.as_ref(),
+        &steps,
+        rt,
+        harness,
+    );
+    let dir = shots::shot_dir(run, &key, &tip);
+    let file = dir.join(format!("{name}-{viewport}.png"));
+    if rc == 0 && name != slug {
+        let taken = dir.join(format!("{slug}-{viewport}.png"));
+        if let Err(e) = std::fs::rename(&taken, &file) {
+            return done(
+                CANNOT_TELL,
+                format!("steward render: {} was not kept: {e}", taken.display()),
+            );
+        }
+    }
     match (rc, fit) {
         (0, Some(fit)) => held_to_size(&file, &fit),
         (0, None) => done(0, file.display().to_string()),
@@ -240,6 +283,7 @@ fn render_source(
     run: &Path,
     reference: &str,
     args: &[String],
+    steps: &[Step],
     rt: &dyn ContainerRuntime,
     harness: &Path,
 ) -> Outcome {
@@ -273,6 +317,10 @@ fn render_source(
         Ok(f) => f,
         Err(out) => return out,
     };
+    if url.contains(char::is_whitespace) {
+        return usage();
+    }
+    let query = url.find(['?', '#']).map_or("", |at| &url[at..]);
     let from = match (linked::link_of(url), file) {
         (Some(Link::Attached { .. }), Some(file)) => {
             // Only what `work issue-match show` downloaded: the pass must not write its own source.
@@ -310,6 +358,7 @@ fn render_source(
         stem.chars().take(80).collect::<String>(),
         std::hash::Hasher::finish(&hasher)
     ));
+    let name = stepped(name, steps);
     let viewport = fit.viewport();
     // One place per image: two images of one size must not overwrite each other's record.
     let against = Path::new(image).file_stem().unwrap_or_default();
@@ -326,10 +375,10 @@ fn render_source(
     let capture = |tree: &Path, path: &str| {
         let source = shots::SourcePage {
             tree,
-            path: &linked::encoded(path),
+            path: &format!("{}{query}", linked::encoded(path)),
         };
         shots::capture_source(
-            repo, run, &key, &tip, &decl, &declared, &name, &source, &fit, rt, harness,
+            repo, run, &key, &tip, &decl, &declared, &name, &source, &fit, steps, rt, harness,
         )
     };
     let (rc, msg, commit) = match &from {
@@ -365,6 +414,7 @@ fn render_source(
         url: url.clone(),
         commit,
         image: image.clone(),
+        steps: steps.iter().map(Step::to_string).collect(),
     };
     if let Err(e) = std::fs::write(record_of(&shot), record.text()) {
         return cannot(format!("the render's source was not recorded: {e}"));

@@ -277,12 +277,15 @@ pub struct Record {
     pub commit: String,
     /// The image file the render was taken against.
     pub image: String,
+    /// The actions taken on the page before the capture, in order.
+    pub steps: Vec<String>,
 }
 
 impl Record {
     pub fn text(&self) -> String {
+        let steps: String = self.steps.iter().map(|s| format!("step: {s}\n")).collect();
         format!(
-            "url: {}\ncommit: {}\nimage: {}\n",
+            "url: {}\ncommit: {}\nimage: {}\n{steps}",
             self.url, self.commit, self.image
         )
     }
@@ -297,6 +300,11 @@ impl Record {
             url: field("url")?,
             commit: field("commit")?,
             image: field("image")?,
+            steps: text
+                .lines()
+                .filter_map(|l| l.strip_prefix("step: "))
+                .map(str::to_string)
+                .collect(),
         })
     }
 }

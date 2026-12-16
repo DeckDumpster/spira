@@ -685,3 +685,374 @@ fn the_capture_script_serves_the_pages_own_tree_and_names_what_it_did_not_hold()
     }
     assert!(!served(&tree, "/docs/absent.html").0); // not a path: URL paths
 }
+
+/// A `playwright` over pages written as JSON: what each element is named by, which action on it
+/// changes what the page says, and what a query makes it say. A screenshot is a PNG header of the
+/// asked size followed by what the page says.
+const ACTING_BROWSER: &str = r#"
+import { readFile } from 'node:fs/promises';
+const png = (w, h, said) => {
+  const head = Buffer.alloc(33);
+  head.write('\x89PNG\r\n\x1a\n', 0, 'latin1');
+  head.writeUInt32BE(13, 8);
+  head.write('IHDR', 12);
+  head.writeUInt32BE(w, 16);
+  head.writeUInt32BE(h, 20);
+  head[24] = 8;
+  return Buffer.concat([head, Buffer.from(`says:${said};`)]);
+};
+export const chromium = {
+  launch: async () => ({
+    close: async () => {},
+    newPage: async ({ viewport }) => {
+      let doc;
+      let said;
+      const heard = {};
+      const emit = (event, request) => heard[event]?.(request);
+      let loading;
+      const locator = (selector) => {
+        const [, base, nth] = selector.match(/^(.*?)(?: >> nth=(\d+))?$/);
+        const all = (doc.elements || []).filter((e) => e.names.includes(base));
+        const found = nth === undefined ? all : all.slice(Number(nth), Number(nth) + 1);
+        const act = (action, text) => async () => {
+          for (const e of found) {
+            if (e.fails) throw new Error(`${e.fails}\nCall log:\n  - waiting`);
+            if (e.on !== action || (e.typed !== undefined && e.typed !== text)) continue;
+            if (e.after) {
+              loading = { ticks: e.after, says: e.says };
+              emit('request', loading);
+            } else {
+              said = e.says;
+            }
+          }
+        };
+        const self = {
+          count: async () => found.length,
+          first: () => self,
+          waitFor: async () => { if (!found.length) throw new Error('timeout'); },
+          focus: async () => {},
+          evaluate: async () => found.every((e) => !e.untypable),
+          click: act('click'),
+          hover: act('hover'),
+          scrollIntoViewIfNeeded: act('scroll'),
+          pressSequentially: (text) => act('type', text)(),
+        };
+        return self;
+      };
+      return {
+        close: async () => {},
+        on: (event, heed) => { heard[event] = heed; },
+        waitForTimeout: async () => {
+          if (loading && --loading.ticks === 0) {
+            said = loading.says;
+            emit('requestfinished', loading);
+            loading = undefined;
+          }
+        },
+        waitForLoadState: async () => {},
+        locator,
+        goto: async (href) => {
+          const url = new URL(href);
+          let text;
+          if (url.hostname === 'product.test') {
+            text = await readFile(`${process.env.PRODUCT_DIR}${url.pathname}`, 'utf8');
+          } else {
+            text = await (await fetch(url)).text();
+          }
+          doc = JSON.parse(text);
+          said = (doc.query || {})[url.search.slice(1)] ?? doc.says;
+          return { ok: () => true, status: () => 200 };
+        },
+        screenshot: async () => {
+          const [w, h] = process.env.SHOTS_SIZE?.split('x').map(Number) ?? [viewport.width, viewport.height];
+          return png(w, h, said);
+        },
+      };
+    },
+  }),
+};
+"#;
+
+/// Runs the shipped capture script, over [`ACTING_BROWSER`], as the declared container would.
+struct Acting {
+    product: PathBuf,
+}
+
+impl ContainerRuntime for Acting {
+    fn run_once(&self, req: &RunRequest) -> ExecOutcome {
+        let work = TempDir::new("acting");
+        let module = work.path().join("node_modules/playwright");
+        std::fs::create_dir_all(&module).unwrap();
+        let package = r#"{"type":"module","exports":"./index.js"}"#;
+        std::fs::write(module.join("package.json"), package).unwrap();
+        std::fs::write(module.join("index.js"), ACTING_BROWSER).unwrap();
+        let script = work.path().join("shots-capture.mjs");
+        let shipped = testkit::manifest_dir().join("../spira/testenv/shots-capture.mjs");
+        std::fs::copy(shipped, &script).unwrap();
+        let host = |guest: &str| {
+            let found = req.mounts.iter().find(|(_, g)| g == guest);
+            found.map(|(host, _)| host.clone())
+        };
+        let mut node = std::process::Command::new("node");
+        node.arg(&script)
+            .envs(req.env.iter().map(|(k, v)| (k, v)))
+            .env("SHOTS_OUT", &req.mounts[0].0)
+            .env("SHOTS_BASE_URL", "http://product.test")
+            .env("PRODUCT_DIR", &self.product);
+        if let Some(tree) = host(system_paths::guest::SOURCE_PAGE) {
+            node.env("SHOTS_SOURCE_DIR", tree);
+        }
+        let ran = node.output().unwrap();
+        std::fs::write(&req.output, [ran.stdout, ran.stderr].concat()).unwrap();
+        ExecOutcome {
+            rc: ran.status.code().unwrap_or(1),
+            ..ExecOutcome::default()
+        }
+    }
+    fn exec(&self, _: &ExecRequest) -> ExecOutcome {
+        unreachable!()
+    }
+    fn inspect(&self, _: &str, _: &str) -> Option<String> {
+        unreachable!()
+    }
+    fn exists(&self, _: &str) -> bool {
+        unreachable!()
+    }
+    fn names_with_prefix(&self, _: &str) -> Vec<String> {
+        unreachable!()
+    }
+    fn purge(&self, _: &str) {}
+    fn rename(&self, _: &str, _: &str) -> bool {
+        unreachable!()
+    }
+    fn testenv_detached(&self, _: &[String]) {
+        unreachable!()
+    }
+    fn testenv(&self, _: &[String], _: Option<Instant>) -> ExecOutcome {
+        unreachable!()
+    }
+    fn copy_out(&self, _: &str, _: &str, _: &Path, _: Option<Instant>) -> Result<(), String> {
+        unreachable!()
+    }
+}
+
+/// A product serving `page` at `/p`, whose forge remote also holds it as [`SOURCE`].
+fn acting(page: &str) -> (Product, Acting) {
+    let p = Product::new();
+    let repo = p.repo.path();
+    git(
+        repo,
+        &["remote", "add", "origin", "https://github.com/o/r.git"],
+    );
+    git(repo, &["checkout", "-q", "-b", "drawn"]);
+    std::fs::create_dir_all(repo.join("docs/system")).unwrap();
+    std::fs::write(repo.join("docs/system/page.html"), page).unwrap();
+    git(repo, &["add", "-A"]);
+    git(repo, &["commit", "-q", "-m", "design"]);
+    git(
+        repo,
+        &["update-ref", "refs/remotes/origin/design/system", "HEAD"],
+    );
+    git(repo, &["checkout", "-q", "main"]);
+    let product = p.run.path().join("product");
+    std::fs::create_dir_all(&product).unwrap();
+    std::fs::write(product.join("p"), page).unwrap();
+    (p, Acting { product })
+}
+
+fn act(p: &Product, rt: &Acting, args: &[&str]) -> Outcome {
+    let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+    steward::look::render(
+        p.repo.path(),
+        p.run.path(),
+        &format!("spira/sp-x@{}", p.sha),
+        &args,
+        rt,
+        p.run.path(),
+    )
+}
+
+fn shows(out: &Outcome, said: &str) {
+    assert_eq!(out.code, 0, "{}", out.text);
+    let file = out.text.lines().next().unwrap();
+    let kept = String::from_utf8_lossy(&std::fs::read(file).unwrap()).into_owned();
+    assert!(kept.contains(&format!("says:{said};")), "{said}: {kept:?}");
+}
+
+const TIP_PAGE: &str = "/p"; // not a path: a URL path
+
+const CREATE: &str =
+    r#"{"says":"list","elements":[{"names":["text=See Create"],"on":"click","says":"create"}]}"#;
+
+#[test_id(tzfzx2n)]
+#[test]
+fn a_tip_render_after_a_click_step_shows_the_clicked_state_and_is_kept_apart() {
+    let (p, rt) = acting(CREATE);
+    let plain = act(&p, &rt, &[TIP_PAGE, "--width", "390"]);
+    shows(&plain, "list");
+    let clicked = act(
+        &p,
+        &rt,
+        &[TIP_PAGE, "--width", "390", "--click", "text=See Create"],
+    );
+    shows(&clicked, "create");
+    assert_ne!(clicked.text, plain.text);
+    shows(&plain, "list");
+}
+
+#[test_id(t0w99u0)]
+#[test]
+fn a_source_render_after_a_click_step_shows_it_and_records_the_step() {
+    let (p, rt) = acting(CREATE);
+    let image = image_of(&p, (1152, 650));
+    let from = ["--source", SOURCE, "--width", "1440", "--image", &image];
+    let plain = act(&p, &rt, &from);
+    shows(&plain, "list");
+    let clicked = act(
+        &p,
+        &rt,
+        &[&from[..], &["--click", "text=See Create"]].concat(),
+    );
+    shows(&clicked, "create");
+    assert_ne!(clicked.text, plain.text);
+    let record = std::fs::read_to_string(format!("{}.source", clicked.text)).unwrap();
+    assert!(
+        record.contains("step: click text=See Create") && record.contains(SOURCE),
+        "{record}"
+    );
+}
+
+#[test_id(tkb0wye)]
+#[test]
+fn a_control_with_no_text_and_one_of_two_alike_are_each_named_by_locator() {
+    let (p, rt) = acting(
+        r#"{"says":"wide","elements":[{"names":["button[aria-label=\"Phone frame\"]"],"on":"click","says":"phone"}]}"#,
+    );
+    let toggle = r#"button[aria-label="Phone frame"]"#;
+    shows(
+        &act(&p, &rt, &[TIP_PAGE, "--width", "390", "--click", toggle]),
+        "phone",
+    );
+
+    let (p, rt) = acting(
+        r#"{"says":"list","elements":[{"names":["text=See Create"]},{"names":["text=See Create"],"on":"click","says":"second"}]}"#,
+    );
+    let second = "text=See Create >> nth=1";
+    shows(
+        &act(&p, &rt, &[TIP_PAGE, "--width", "390", "--click", second]),
+        "second",
+    );
+}
+
+#[test_id(t9rzce7)]
+#[test]
+fn hover_scroll_and_typing_each_reach_their_state() {
+    for (page, step, said) in [
+        (
+            r##"{"says":"idle","elements":[{"names":["#tip"],"on":"hover","says":"tooltip"}]}"##,
+            &["--hover", "#tip"][..],
+            "tooltip",
+        ),
+        (
+            r##"{"says":"top","elements":[{"names":["#more"],"on":"scroll","says":"loaded"}]}"##,
+            &["--scroll", "#more"][..],
+            "loaded",
+        ),
+        (
+            r##"{"says":"empty","elements":[{"names":["input"],"on":"type","typed":"bolt","says":"found"}]}"##,
+            &["--type", "input", "bolt"][..],
+            "found",
+        ),
+    ] {
+        let (p, rt) = acting(page);
+        let args = [&[TIP_PAGE, "--width", "390"][..], step].concat();
+        shows(&act(&p, &rt, &args), said);
+    }
+}
+
+#[test_id(te8kn62)]
+#[test]
+fn steps_run_in_the_order_given() {
+    let (p, rt) = acting(
+        r##"{"says":"0","elements":[{"names":["#a"],"on":"click","says":"a"},{"names":["#b"],"on":"click","says":"b"}]}"##,
+    );
+    let args = [TIP_PAGE, "--width", "390", "--click", "#b", "--click", "#a"];
+    shows(&act(&p, &rt, &args), "a");
+}
+
+#[test_id(thrxdhx)]
+#[test]
+fn a_capture_waits_for_the_requests_a_step_started() {
+    let (p, rt) = acting(
+        r##"{"says":"spinner","elements":[{"names":["#go"],"on":"click","after":40,"says":"loaded"}]}"##,
+    );
+    let args = [TIP_PAGE, "--width", "390", "--click", "#go"];
+    shows(&act(&p, &rt, &args), "loaded");
+}
+
+#[test_id(tfbfzcz)]
+#[test]
+fn a_step_that_cannot_be_taken_fails_naming_it_and_keeps_nothing() {
+    let (p, rt) = acting(
+        r##"{"says":"list","elements":[{"names":["text=Two"]},{"names":["text=Two"]},{"names":["#hidden"],"fails":"element is not visible"},{"names":["#wrapper"],"untypable":true}]}"##,
+    );
+    let image = image_of(&p, (1152, 650));
+    for (locator, said) in [
+        ("text=Nope", &["matched 0 elements"][..]),
+        ("text=Two", &["matched 2 elements", ">> nth=<k>"][..]),
+        ("#hidden", &["element is not visible"][..]),
+    ] {
+        refused(&p, &rt, &image, &["--click", locator], locator, said);
+    }
+    let said = &["the element takes no typed text"][..];
+    refused(
+        &p,
+        &rt,
+        &image,
+        &["--type", "#wrapper", "bolt"],
+        "#wrapper",
+        said,
+    );
+}
+
+/// `step` fails both forms of render, naming itself and `said`, and leaves no image.
+fn refused(p: &Product, rt: &Acting, image: &str, step: &[&str], locator: &str, said: &[&str]) {
+    for from in [
+        &[TIP_PAGE, "--width", "390"][..],
+        &["--source", SOURCE, "--width", "1440", "--image", image],
+    ] {
+        let out = act(p, rt, &[from, step].concat());
+        assert_eq!(out.code, steward::look::CAPTURE_FAILED, "{}", out.text);
+        let action = &step[0][2..];
+        for want in [&["step 1", action, locator][..], said].concat() {
+            assert!(out.text.contains(want), "{want}: {}", out.text);
+        }
+        let kept = files_under(p.run.path(), &p.run.path().join("shots"));
+        assert!(!kept.iter().any(|f| f.ends_with(".png")), "{kept:?}");
+    }
+}
+
+#[test_id(tswpt2m)]
+#[test]
+fn a_source_page_url_with_a_query_is_loaded_with_it() {
+    let (p, rt) = acting(r#"{"says":"page","query":{"embed":"embedded"}}"#);
+    let image = image_of(&p, (1152, 650));
+    let url = format!("{SOURCE}?embed");
+    let args = ["--source", &url, "--width", "1440", "--image", &image];
+    let out = act(&p, &rt, &args);
+    shows(&out, "embedded");
+    let record = std::fs::read_to_string(format!("{}.source", out.text)).unwrap();
+    assert!(record.contains(&url), "{record}");
+}
+
+#[test_id(tkexcji)]
+#[test]
+fn a_step_missing_its_locator_or_text_is_a_usage_error() {
+    let p = Product::new();
+    for step in [&["--click"][..], &["--type", "input"]] {
+        let args = [&[TIP_PAGE, "--width", "390"][..], step].concat();
+        let out = render_args(&p, &args);
+        assert_eq!(out.code, 3, "{step:?}: {}", out.text);
+    }
+    assert!(p.asked().is_empty());
+}

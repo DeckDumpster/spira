@@ -3,6 +3,8 @@
 // device pixels per CSS pixel. With SHOTS_THEMES, once per theme as <slug>-<entry>-<theme>.png,
 // the theme stored under localStorage[SHOTS_THEME_KEY] before the page loads. A page that fails
 // to capture exits non-zero naming it.
+// With SHOTS_STEPS, a JSON list of {action, locator, text}, each step acts on the one element its
+// locator matches, in order, before the capture; a step that cannot is a failed capture.
 // With SHOTS_SOURCE_PAGE, that one page of the tree at SHOTS_SOURCE_DIR is served and captured
 // instead. SHOTS_OUT/unserved lists each request the tree did not answer at its own path.
 import { readdirSync } from 'node:fs';
@@ -36,7 +38,7 @@ async function find(root, files, path, folder) {
 }
 
 async function serveSource(root, page) {
-  const folder = dirname(join(root, decodeURIComponent(page)));
+  const folder = dirname(join(root, decodeURIComponent(page.split(/[?#]/)[0])));
   const files = readdirSync(root, { recursive: true, withFileTypes: true })
     .filter((e) => e.isFile())
     .map((e) => join(e.parentPath, e.name));
@@ -67,6 +69,7 @@ const scale = Number(process.env.SHOTS_SCALE || 1);
 const size = process.env.SHOTS_SIZE?.split('x').map(Number);
 const themeKey = process.env.SHOTS_THEME_KEY;
 const themes = (process.env.SHOTS_THEMES || '').split(',').filter(Boolean);
+const steps = JSON.parse(process.env.SHOTS_STEPS || '[]');
 const pages = (source || process.env.SHOTS_PAGES || '').split(/\s+/).filter(Boolean).map((p) => p.split(/=(.*)/s));
 if (!base || !out || !viewports.length || !defaultHeight || !pages.length) {
   console.error('shots-capture: SHOTS_BASE_URL, SHOTS_OUT, SHOTS_WIDTHS, SHOTS_HEIGHT and SHOTS_PAGES are required');
@@ -100,6 +103,53 @@ async function cropped(png) {
   return Buffer.from(url.split(',')[1], 'base64');
 }
 
+const ACTIONS = {
+  click: (element) => element.click({ timeout: 10000 }),
+  hover: (element) => element.hover({ timeout: 10000 }),
+  scroll: (element) => element.scrollIntoViewIfNeeded({ timeout: 10000 }),
+  // Keys sent to an element that cannot hold focus go nowhere and throw nothing.
+  type: async (element, text) => {
+    await element.focus({ timeout: 10000 });
+    if (!(await element.evaluate((e) => e.matches(':focus') && !e.readOnly))) {
+      throw new Error('the element takes no typed text');
+    }
+    await element.pressSequentially(text, { timeout: 10000 });
+  },
+};
+
+// waitForLoadState alone returns at once for a navigation that already went idle, so the requests a
+// step starts are counted here: idle is 500 ms in a row with none outstanding.
+async function settle(page, outstanding) {
+  for (let tick = 0, quiet = 0; quiet < 5; tick++) {
+    if (tick === 300) throw new Error('the page did not settle within 30 s');
+    await page.waitForTimeout(100);
+    quiet = outstanding.size ? 0 : quiet + 1;
+  }
+  await page.waitForLoadState('networkidle');
+}
+
+async function act(page, outstanding) {
+  for (const [n, { action, locator, text }] of steps.entries()) {
+    const step = `step ${n + 1}, ${action}: locator ${locator}`;
+    try {
+      const element = page.locator(locator);
+      // A page may draw the element after it went idle; absence is settled by the count.
+      await element.first().waitFor({ state: 'attached', timeout: 5000 }).catch(() => {});
+      const found = await element.count();
+      if (found !== 1) {
+        const pick = found > 1 ? '; add ">> nth=<k>" to pick one' : '';
+        throw new Error(`matched ${found} elements${pick}`);
+      }
+      await ACTIONS[action](element, text);
+      await settle(page, outstanding);
+    } catch (e) {
+      // One line, so the step survives the tail of the log that reports it.
+      const why = e.message.replace(/\x1b\[[0-9;]*m/g, '').trim().replace(/\s*\n\s*/g, ' ');
+      throw new Error(`${step}: ${why.slice(0, 600)}`);
+    }
+  }
+}
+
 let failed = 0;
 for (const [slug, path] of pages) {
   for (const viewport of viewports) {
@@ -113,9 +163,18 @@ for (const [slug, path] of pages) {
           ? { cookies: [], origins: [{ origin: url.origin, localStorage: [{ name: themeKey, value: theme }] }] }
           : undefined;
         const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: scale, storageState });
+        const outstanding = new Set();
+        if (steps.length) {
+          page.on('request', (r) => outstanding.add(r));
+          page.on('requestfinished', (r) => outstanding.delete(r));
+          page.on('requestfailed', (r) => outstanding.delete(r));
+        }
         const answer = await page.goto(url.href, { waitUntil: 'networkidle' });
         if (source && !answer.ok()) throw new Error(`the source page answered ${answer.status()}`);
-        const png = await page.screenshot({ fullPage: false });
+        await act(page, outstanding);
+        // A transition a step started is finished, not caught halfway.
+        const animations = steps.length ? 'disabled' : 'allow';
+        const png = await page.screenshot({ fullPage: false, animations });
         await page.close();
         await writeFile(`${out}/${name}.png`, size ? await cropped(png) : png);
       } catch (e) {
