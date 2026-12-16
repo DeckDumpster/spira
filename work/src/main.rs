@@ -966,7 +966,7 @@ fn check_of(args: &[String], members: &[gate::compose::Member]) -> Option<CheckO
     })
 }
 
-/// `work review`: the bound bead's text and the branch diff, read by one reviewer session.
+/// `work review`: the bound bead's text, its plan and the branch diff, read by one reviewer session.
 fn review(args: &[String]) -> i32 {
     let opts = match work::review::parse_args(args) {
         Ok(o) => o,
@@ -995,8 +995,8 @@ fn review(args: &[String]) -> i32 {
             return REFUSED;
         }
     };
-    let item = match send(&req, REPLY_WAIT) {
-        Ok((0, o)) => o,
+    let shown = |req: &[String]| match send(req, REPLY_WAIT) {
+        Ok((0, o)) => Ok(o),
         Ok((code, o)) => {
             eprintln!(
                 "{}",
@@ -1006,9 +1006,19 @@ fn review(args: &[String]) -> i32 {
                     &[("code", &code.to_string()), ("err", o.trim())]
                 )
             );
-            return code;
+            Err(code)
         }
-        Err(e) => return report_unsent(e),
+        Err(e) => Err(report_unsent(e)),
+    };
+    let item = match shown(&req) {
+        Ok(o) => o,
+        Err(code) => return code,
+    };
+    let mut plan_req = req;
+    plan_req.push("--plan".to_string());
+    let plan = match shown(&plan_req) {
+        Ok(o) => o,
+        Err(code) => return code,
     };
     let diff = match spira_config::bounded::bounded("git")
         .args(["diff", &format!("{}...HEAD", opts.base)])
@@ -1054,7 +1064,7 @@ fn review(args: &[String]) -> i32 {
     match work::review::run(
         &agent,
         &work::review::agent_argv(&model),
-        &work::review::input(&item, &diff),
+        &work::review::input(&item, &plan, &diff),
         &cwd,
         opts.timeout,
     ) {

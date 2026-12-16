@@ -41,9 +41,14 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(out)
 }
 
-pub fn input(item: &str, diff: &str) -> String {
+/// `plan` is the service's `show --plan` answer: empty for an item that is part of nothing larger.
+pub fn input(item: &str, plan: &str, diff: &str) -> String {
+    let plan = match plan.trim() {
+        "" => String::new(),
+        plan => format!("{plan}\n\n"),
+    };
     format!(
-        "## Work item\n\n{}\n\n## Diff\n\n{}\n",
+        "## Work item\n\n{}\n\n{plan}## Diff\n\n{}\n",
         item.trim(),
         if diff.trim().is_empty() {
             "(the branch has no diff against the base)"
@@ -258,6 +263,51 @@ pub fn run(
                 )),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod rune_tests {
+    use super::*;
+
+    fn says(rune: &str, passages: &[&str]) {
+        let rune = rune.split_whitespace().collect::<Vec<_>>().join(" ");
+        for passage in passages {
+            assert!(rune.contains(passage), "{passage:?} is not said");
+        }
+    }
+
+    const BOTH_DIRECTIONS: &str =
+        "What the plan specifies is there, and what nothing asked for is not.";
+
+    #[test_id(ta10ybz)]
+    #[test]
+    fn the_reviewer_is_told_to_report_what_nothing_asked_for_and_what_the_plan_wants_unbuilt() {
+        says(
+            REVIEWER_PROMPT,
+            &[
+                BOTH_DIRECTIONS,
+                "each thing the diff builds that neither the plan, the item nor the operator's issue asks for",
+                "whether the item's notes name it with a reason",
+                "each thing the plan specifies for this item that the diff does not build",
+                "that no item of the plan carries",
+            ],
+        );
+    }
+
+    #[test_id(tgzn1ft)]
+    #[test]
+    fn the_builder_is_told_to_name_its_additions_and_to_raise_a_conflict_or_an_uncarried_thing() {
+        says(
+            include_str!("../../spira/runes/builder.md"),
+            &[
+                BOTH_DIRECTIONS,
+                "Before you submit, leave one note on your item that names each thing your change adds that neither the plan, the item nor the operator's issue asks for, each with its reason, or says there is none.",
+                "the plan and your item in conflict, or something the plan specifies that no sibling item carries, say it at once",
+                "`work ask`",
+                "naming the plan's line and the item's",
+            ],
+        );
     }
 }
 
