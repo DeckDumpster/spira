@@ -3,7 +3,6 @@
 
 use crate::activate::{current, in_release, Ctx};
 use crate::config::Config;
-use crate::verify;
 use spira_config::bounded::Counted as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
