@@ -471,7 +471,7 @@ fn age_from(uptime: &str, start: u64, hz: u64) -> Option<i64> {
 }
 
 /// Whether the reading shows a new process, or output from one that was there before.
-fn tree_moved(before: &[Proc], now: &[Proc]) -> bool {
+pub(crate) fn tree_moved(before: &[Proc], now: &[Proc]) -> bool {
     let (mut was, mut is) = (0u64, 0u64);
     for p in now {
         let Some(old) = before.iter().find(|o| (o.pid, o.start) == (p.pid, p.start)) else {
@@ -486,7 +486,7 @@ fn tree_moved(before: &[Proc], now: &[Proc]) -> bool {
 }
 
 /// `sleep <N>`, whole seconds.
-fn declared_sleep(argv: &str) -> Option<i64> {
+pub(crate) fn declared_sleep(argv: &str) -> Option<i64> {
     let (prog, secs) = argv.split_once(' ')?;
     (Path::new(prog).file_name()? == "sleep").then(|| secs.parse().ok())?
 }

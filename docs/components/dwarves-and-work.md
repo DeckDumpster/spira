@@ -121,6 +121,7 @@ One template has no key file and is therefore never started by `dwarf`: `reviewe
 | `spira/script-running-guard.sh` | before every tool call | Refuses an in-place write to a script that is running. |
 | `dwarf search-fence` | before every tool call | Refuses a recursive search of the run directory. |
 | `dwarf bash-stdin` | before shell calls | Wraps a heredoc-bearing command in a brace group reading `/dev/null`, so a stray read gets end of file and no builtin is added for the client to refuse. A `dontAsk` session is left alone: its allow list would refuse the wrapped command. |
+| `dwarf --bound-run` | around shell calls | The session's shell prefix: ends a command, with every process it started, at its time limit or once it has been still for the silence bound. See dwarf/README.md. |
 | `spira/hooks/dwarf-mail-deliver.sh` | after every tool call | Moves new mail for the dwarf into the session as added context. |
 | `habits` | after edits; at stop | Reports findings on changed lines (runes with `RUNE_HABITS=1`). |
 | `spira/hooks/commit-msg` | git commit | Refuses a message citing a bead id the store does not hold. |

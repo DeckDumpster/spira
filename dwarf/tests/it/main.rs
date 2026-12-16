@@ -2,6 +2,7 @@
 extern crate spira_test_id;
 
 mod capacity_topics;
+mod command_bounds;
 mod container_fences;
 mod executor;
 mod fences;

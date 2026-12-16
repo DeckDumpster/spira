@@ -2832,6 +2832,9 @@ impl<'a> Run<'a> {
                     .map(Path::new),
                 self.rune.habits,
                 self.s.work.as_deref().map(|w| (self.run_dir(), w)),
+                self.s.executor.is_none().then(|| {
+                    crate::bound::silence_bound(&self.conf.s("SPIRA_HEIMDALL_STILL_SECS"))
+                }),
             ),
         ]));
         Ok(a)
@@ -3868,6 +3871,7 @@ pub fn dwarf_settings(
     prod: Option<&Path>,
     habits: bool,
     search: Option<(&Path, &Path)>,
+    silence: Option<std::time::Duration>,
 ) -> String {
     let q = |p: &Path| serde_json::to_string(&p.display().to_string()).unwrap();
     let hook = |p: &Path| {
@@ -3936,8 +3940,25 @@ pub fn dwarf_settings(
         groups.extend(bash_group);
         hooks.push_str(&format!(", \"PreToolUse\": [{}]", groups.join(", ")));
     }
+    // The prefix leaves the call's command text alone, so allow lists still match it. The client
+    // splits it at the last " -" and quotes the program.
+    let prefix = silence
+        .filter(|_| is_executable(&dwarf_bin))
+        .map(|s| {
+            let line = format!(
+                "{} {} {}",
+                dwarf_bin.display(),
+                crate::bound::FLAG,
+                s.as_millis()
+            );
+            format!(
+                ", \"CLAUDE_CODE_SHELL_PREFIX\": {}",
+                serde_json::to_string(&line).unwrap()
+            )
+        })
+        .unwrap_or_default();
     format!(
-        "{{\"hooks\": {{{hooks}}}, \"env\": {{\"BASH_DEFAULT_TIMEOUT_MS\": \"1800000\", \"BASH_MAX_TIMEOUT_MS\": \"3600000\", \"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS\": \"1\"}}}}"
+        "{{\"hooks\": {{{hooks}}}, \"env\": {{\"BASH_DEFAULT_TIMEOUT_MS\": \"1800000\", \"BASH_MAX_TIMEOUT_MS\": \"3600000\", \"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS\": \"1\"{prefix}}}}}"
     )
 }
 
@@ -3954,7 +3975,7 @@ mod tests {
         for n in ["bd-close-unacked-guard.sh", "bd-unacked-comment-deliver.sh"] {
             testkit::write_exe(home.join(n), "#!/bin/sh\n");
         }
-        let json = dwarf_settings(&home, Path::new("r/run"), None, false, None);
+        let json = dwarf_settings(&home, Path::new("r/run"), None, false, None, None);
         assert!(!json.contains("bd-close-unacked-guard.sh"), "{json}");
         assert!(!json.contains("bd-unacked-comment-deliver.sh"), "{json}");
     }
@@ -3974,13 +3995,20 @@ mod tests {
             None,
             false,
             None,
+            None,
         ))
         .unwrap();
         assert_eq!(off["hooks"]["PostToolUse"].as_array().unwrap().len(), 1);
         assert!(off["hooks"]["Stop"].is_null());
-        let on: serde_json::Value =
-            serde_json::from_str(&dwarf_settings(&home, Path::new("r/run"), None, true, None))
-                .unwrap();
+        let on: serde_json::Value = serde_json::from_str(&dwarf_settings(
+            &home,
+            Path::new("r/run"),
+            None,
+            true,
+            None,
+            None,
+        ))
+        .unwrap();
         let post = on["hooks"]["PostToolUse"].as_array().unwrap();
         assert_eq!(post.len(), 2);
         assert_eq!(post[1]["matcher"], "Edit|Write|MultiEdit");
@@ -3996,9 +4024,15 @@ mod tests {
             "the existing group is untouched"
         );
         std::fs::remove_file(&hb).unwrap();
-        let gone: serde_json::Value =
-            serde_json::from_str(&dwarf_settings(&home, Path::new("r/run"), None, true, None))
-                .unwrap();
+        let gone: serde_json::Value = serde_json::from_str(&dwarf_settings(
+            &home,
+            Path::new("r/run"),
+            None,
+            true,
+            None,
+            None,
+        ))
+        .unwrap();
         assert!(
             gone["hooks"]["Stop"].is_null(),
             "no habits binary, no habits hooks"
@@ -4010,9 +4044,15 @@ mod tests {
     fn the_statute_hook_is_a_pre_tool_use_hook_once_the_release_ships_it() {
         let d = testkit::TempDir::new("dwarf-settings-statute");
         let pre = |d: &Path| -> Vec<String> {
-            let v: serde_json::Value =
-                serde_json::from_str(&dwarf_settings(d, Path::new("r/run"), None, false, None))
-                    .unwrap();
+            let v: serde_json::Value = serde_json::from_str(&dwarf_settings(
+                d,
+                Path::new("r/run"),
+                None,
+                false,
+                None,
+                None,
+            ))
+            .unwrap();
             v["hooks"]["PreToolUse"].as_array().map_or(vec![], |g| {
                 g[0]["hooks"]
                     .as_array()
@@ -4037,9 +4077,15 @@ mod tests {
         let fence = d.join("hooks").join("dwarf-fence.sh");
         testkit::write_exe(&fence, "#!/bin/sh\n");
         let cmd = |prod: Option<&Path>| -> String {
-            let v: serde_json::Value =
-                serde_json::from_str(&dwarf_settings(&d, Path::new("r/run"), prod, false, None))
-                    .unwrap();
+            let v: serde_json::Value = serde_json::from_str(&dwarf_settings(
+                &d,
+                Path::new("r/run"),
+                prod,
+                false,
+                None,
+                None,
+            ))
+            .unwrap();
             v["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
                 .as_str()
                 .unwrap()
@@ -4071,9 +4117,15 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         let (run, wt) = (Path::new("r/run"), Path::new("r/run/worktree/sp-a"));
         let cmds = |s: Option<(&Path, &Path)>| -> Vec<String> {
-            let v: serde_json::Value =
-                serde_json::from_str(&dwarf_settings(&home, Path::new("r/run"), None, false, s))
-                    .unwrap();
+            let v: serde_json::Value = serde_json::from_str(&dwarf_settings(
+                &home,
+                Path::new("r/run"),
+                None,
+                false,
+                s,
+                None,
+            ))
+            .unwrap();
             v["hooks"]["PreToolUse"].as_array().map_or(vec![], |g| {
                 g[0]["hooks"]
                     .as_array()
@@ -4118,6 +4170,7 @@ mod tests {
             Path::new("r/run"),
             None,
             false,
+            None,
             None,
         ))
         .unwrap();

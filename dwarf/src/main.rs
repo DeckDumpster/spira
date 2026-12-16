@@ -292,7 +292,22 @@ fn run_bash_stdin() -> i32 {
     0
 }
 
+/// `dwarf --bound-run <ms> <command>`: the session's shell prefix.
+fn run_bound(args: &[String]) -> i32 {
+    let [ms, command] = args else {
+        fatal("usage: dwarf --bound-run <silence-ms> <command>");
+    };
+    let Ok(ms) = ms.parse() else {
+        fatal("dwarf --bound-run: the silence bound is not a number of milliseconds");
+    };
+    dwarf::bound::run(std::time::Duration::from_millis(ms), command)
+}
+
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some(dwarf::bound::FLAG) {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        std::process::exit(run_bound(&args));
+    }
     if spira_config::verbs::answered(verbs()) {
         return;
     }
