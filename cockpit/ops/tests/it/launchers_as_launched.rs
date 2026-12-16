@@ -1306,6 +1306,21 @@ fn the_documented_install_step_installs_the_workers_laptop_half_and_records_the_
         );
     }
 
+    let overridden = Command::new(on_test_path("dash"))
+        .env_clear()
+        .env("HOME", rig.home())
+        .env("PATH", &path)
+        .env("COCKPIT_HOST", "env-worker")
+        .args(["-c", &documented_install("second-worker")])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&overridden.stdout).into_owned();
+    assert!(
+        said.contains("COCKPIT_HOST") && said.contains("opens the cockpit on env-worker"),
+        "{said}"
+    );
+
     std::fs::remove_file(rig.release.join(LAPTOP_HALF)).unwrap();
     let before = std::fs::read(&installed).unwrap();
     let failed = install("third-worker");

@@ -22,7 +22,11 @@ main() {
     chmod 755 "$new"
     mv -f "$new" "$bin/cockpit-spira"
     printf '%s\n' "$worker" > "$conf/worker"
-    echo "installed $bin/cockpit-spira; it opens the cockpit on $worker"
+    opens=${COCKPIT_HOST:-$worker}
+    echo "installed $bin/cockpit-spira; it opens the cockpit on $opens"
+    if [ "$opens" != "$worker" ]; then
+        echo "COCKPIT_HOST is set and wins over the recorded worker, $worker, until you unset it"
+    fi
 }
 
 main "$@"
