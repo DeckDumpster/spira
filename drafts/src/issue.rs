@@ -50,7 +50,7 @@ pub const RULE: &str = "For a request from a GitHub issue the operator filed, th
 
 /// What a builder builds an issue's images to, and what `issue-match` judges the build by, in one
 /// text.
-pub const MATCH_RULE: &str = "An item that names an image of its operator's issue lands only when the built page shows no difference from that image. Match each image: render every state it shows, at its viewport, and compare the render with the image before you submit. Any visible difference in layout, content, order, colour, size or wording is a difference; a product brief, a convention or a smaller build is no reason to differ. A state that cannot be rendered, or an image that cannot be read, is said, never passed over.";
+pub const MATCH_RULE: &str = "An item that names an image of its operator's issue lands only when the built page shows no difference from that image, save the one excepted below. Match each image: render every state it shows, at its viewport, and compare the render with the image before you submit. Any visible difference in layout, content, order, colour, size or wording is a difference; a product brief, a convention or a smaller build is no reason to differ. One thing is not the item's difference: an image set in an Apple system face that the page's own font stack names, with the wrapping that follows from its substitute. The Apple system faces are `-apple-system`, `BlinkMacSystemFont` and San Francisco under any name (\"SF Pro\", \"SF Pro Text\", \"SF Pro Display\", `system-ui` where it means SF). Any other face the page's stack names that the render lacks is the item's difference: the item supplies that face in its shots capture image or ships it with the page. Every other visible difference is still a difference. A state that cannot be rendered, or an image that cannot be read, is said, never passed over.";
 
 const IMAGE_EXTENSIONS: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "svg"];
 
@@ -303,6 +303,22 @@ fn links_a_file(url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_id(tdo83mo)]
+    #[test]
+    fn the_match_rule_excuses_only_the_listed_apple_faces_and_says_where_others_are_supplied() {
+        for said in [
+            "`-apple-system`",
+            "`BlinkMacSystemFont`",
+            "San Francisco under any name",
+            "SF Pro Text",
+            "SF Pro Display",
+            "`system-ui` where it means SF",
+            "shots capture image or ships it with the page",
+        ] {
+            assert!(MATCH_RULE.contains(said), "{said}: {MATCH_RULE}");
+        }
+    }
 
     #[test_id(tqd8e4c)]
     #[test]
