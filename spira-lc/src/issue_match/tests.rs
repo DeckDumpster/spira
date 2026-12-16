@@ -528,6 +528,17 @@ fn a_webp_is_named_by_its_format_and_an_svg_is_said_to_be_unviewable() {
     assert!(describe(&file, "steward render").contains("cannot-check"));
 }
 
+#[test_id(t3lhrcj)]
+#[test]
+fn an_image_of_no_readable_size_is_cannot_check_and_gets_no_render_command() {
+    let dir = testkit::TempDir::new("issue-match-unsized");
+    let file = dir.join("image-1");
+    std::fs::write(&file, b"\xFF\xD8torn").unwrap();
+    let said = describe(&file, "steward render");
+    assert!(said.contains("record `cannot-check`"), "{said}");
+    assert!(!said.contains("Render:"), "{said}");
+}
+
 #[test_id(t8t52wm)]
 #[test]
 fn a_pass_whose_row_cannot_be_read_may_not_finish() {
