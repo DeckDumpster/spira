@@ -23,7 +23,12 @@ const FAILSAFE: Duration = Duration::from_secs(30);
 /// About what production holds: gone records of names resident of no family, sorting before the retired ones.
 const GONE_NAMES: usize = 320;
 /// The components whose edge is the beads database, which no throwaway instance stands in for yet.
-const UNASSERTED: [&str; 3] = ["settler", "plan mirror", "content committer"];
+const UNASSERTED: [&str; 4] = [
+    "settler",
+    "plan mirror",
+    "content committer",
+    "filing publisher",
+];
 
 /// For each pass: the waits it has entered and the waits released.
 type Counts = std::collections::BTreeMap<&'static str, (u64, u64)>;

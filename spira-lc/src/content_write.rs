@@ -1600,7 +1600,17 @@ fn create(w: &Writer, c: &Create) -> Result<Option<String>, Failure> {
         };
         let script = create_script(db, &env, c, &id, &labels, child.as_ref(), &reach);
         match verbs::transact("create", w, &script) {
-            Ok(()) => return Ok(Some(c.stdout(&id, &labels, made.as_secs()))),
+            Ok(()) => {
+                crate::filings::filed(crate::filings::row(
+                    &id,
+                    &c.title,
+                    &c.issue_type,
+                    &spira_desired_state::store::format_rfc3339(made.as_secs()),
+                    &labels,
+                    &c.metadata,
+                ));
+                return Ok(Some(c.stdout(&id, &labels, made.as_secs())));
+            }
             Err(e)
                 if c.id.is_none()
                     && (e.text().to_lowercase().contains("duplicate")

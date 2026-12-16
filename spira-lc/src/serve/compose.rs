@@ -61,6 +61,10 @@ pub(crate) const COMPONENTS: &[Component] = &[
         effects: &[PUBLISHES_STATE, PUBLISHES_SESSIONS],
     },
     Component {
+        name: "filing publisher",
+        effects: &["publishes bead/<id>/filed as a create commits"],
+    },
+    Component {
         name: "topic tap",
         effects: &[
             "clears retained publisher/<name> of a gone non-resident name",
@@ -336,6 +340,7 @@ pub(crate) fn compose(
         );
     }
 
+    crate::filings::serve(edges.publisher(crate::filings::PUBLISHER));
     crate::settle::install();
     mark("plan");
     match crate::plan::read_watermark() {

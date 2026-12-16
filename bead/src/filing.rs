@@ -160,12 +160,35 @@ pub const CANNOT_TELL: i32 = 2;
 pub struct CreateDoor<'a> {
     pub create: &'a mut dyn FnMut() -> (i32, String),
     pub read: &'a mut dyn FnMut() -> crate::Readback,
-    /// Waits before the next read; false once the door's write deadline has passed again.
-    pub wait: &'a mut dyn FnMut() -> bool,
+    /// Blocks until the store files a bead, the door's write deadline passes, or filings cannot be heard.
+    pub hear: &'a mut dyn FnMut() -> Heard,
     pub utc: &'a dyn Fn() -> String,
     pub say: &'a mut dyn FnMut(&str),
     /// The filing was asked for `--json`: a found id prints as the object a fresh create prints.
     pub json: bool,
+}
+
+/// What waiting for the store's next filing came to.
+#[derive(Debug, PartialEq)]
+pub enum Heard {
+    /// A bead was filed: what every filing heard so far says of this filing's bead.
+    Filing(crate::Readback),
+    Deadline,
+    /// Filings are not heard (no broker), so waiting on one would never end.
+    Deaf,
+}
+
+/// What a read after a filing was heard says, given what the filings heard say: a listing that
+/// answers with the bead or with several settles it, and one that does not leaves the filings heard.
+fn settled(read: crate::Readback, heard: crate::Readback) -> crate::Readback {
+    use crate::Readback::{Absent, Unreadable};
+    match read {
+        Absent | Unreadable => match heard {
+            crate::Readback::Found(_) | crate::Readback::Ambiguous => heard,
+            _ => read,
+        },
+        settled => settled,
+    }
 }
 
 fn found_output(id: &str, json: bool) -> String {
@@ -192,24 +215,37 @@ pub fn create_or_find(title: Option<&str>, d: &mut CreateDoor) -> (i32, String) 
         return (code, out);
     }
     let mut last = (d.read)();
-    while code == CANNOT_TELL && !matches!(last, crate::Readback::Found(_)) && (d.wait)() {
-        last = (d.read)();
+    let mut deaf = false;
+    while code == CANNOT_TELL && !matches!(last, crate::Readback::Found(_)) {
+        match (d.hear)() {
+            Heard::Filing(heard) => last = settled((d.read)(), heard),
+            Heard::Deadline => break,
+            Heard::Deaf => {
+                deaf = true;
+                break;
+            }
+        }
     }
+    let deaf = if deaf {
+        "; filings of the store could not be heard, so it was read once and not waited on"
+    } else {
+        ""
+    };
     match last {
         crate::Readback::Found(found) => {
             (d.say)(&format!("bead: file: bd create exited {code} without an id; read back from the store: {found} exists, reporting it as filed"));
             (0, found_output(&found, d.json))
         }
         crate::Readback::Absent if code == CANNOT_TELL => {
-            (d.say)(&format!("bead: file: bd create exited {CANNOT_TELL}; no bead titled {title:?} found by {}; it may still be written — bead-sweep gives it its row and edges if it is; look it up by title before filing again", (d.utc)()));
+            (d.say)(&format!("bead: file: bd create exited {CANNOT_TELL}; no bead titled {title:?} found by {}; it may still be written — bead-sweep gives it its row and edges if it is; look it up by title before filing again{deaf}", (d.utc)()));
             (code, out)
         }
         crate::Readback::Ambiguous if code == CANNOT_TELL => {
-            (d.say)(&format!("bead: file: bd create exited {CANNOT_TELL}; the store holds several beads titled {title:?}, so whether this one was written is unknown; look them up before filing again"));
+            (d.say)(&format!("bead: file: bd create exited {CANNOT_TELL}; the store holds several beads titled {title:?}, so whether this one was written is unknown; look them up before filing again{deaf}"));
             (code, out)
         }
         _ if code == CANNOT_TELL => {
-            (d.say)(&format!("bead: file: bd create exited {CANNOT_TELL} and the store could not be read back; the bead may exist, so look it up by title {title:?} before filing again"));
+            (d.say)(&format!("bead: file: bd create exited {CANNOT_TELL} and the store could not be read back; the bead may exist, so look it up by title {title:?} before filing again{deaf}"));
             (code, out)
         }
         _ => (code, out),
@@ -1734,24 +1770,33 @@ mod tests {
 
     use crate::Readback;
 
-    /// Runs `create_or_find` over scripted listings; returns (exit, stdout, said, creates sent).
-    fn run(
-        creates: Vec<(i32, &str)>,
-        listings: Vec<Readback>,
-        waits: usize,
-    ) -> (i32, String, Vec<String>, usize) {
-        run_as(creates, listings, waits, false)
+    /// What `create_or_find` did over a scripted store: exit, stdout, what it said, creates sent,
+    /// reads made, and the filings it was left waiting on.
+    struct Ran {
+        code: i32,
+        out: String,
+        said: Vec<String>,
+        sent: usize,
+        reads: usize,
+        unheard: usize,
+    }
+
+    /// Runs `create_or_find` over scripted listings; each wait for a filing is answered by the next of `heard`,
+    /// and the deadline once they are spent.
+    fn run(creates: Vec<(i32, &str)>, listings: Vec<Readback>, heard: Vec<Heard>) -> Ran {
+        run_as(creates, listings, heard, false)
     }
 
     fn run_as(
         creates: Vec<(i32, &str)>,
         mut listings: Vec<Readback>,
-        waits: usize,
+        heard: Vec<Heard>,
         json: bool,
-    ) -> (i32, String, Vec<String>, usize) {
-        let mut sent = 0;
-        let (mut said, mut left) = (Vec::<String>::new(), waits);
+    ) -> Ran {
+        let (mut sent, mut reads) = (0, 0);
+        let mut said = Vec::<String>::new();
         let mut creates = creates.into_iter();
+        let mut heard = heard.into_iter();
         let (code, out) = {
             let mut create = || {
                 sent += 1;
@@ -1759,82 +1804,139 @@ mod tests {
                 (c, o.to_string())
             };
             let mut read = || {
+                reads += 1;
                 if listings.len() > 1 {
                     listings.remove(0)
                 } else {
                     std::mem::replace(&mut listings[0], Readback::Absent)
                 }
             };
-            let mut wait = || {
-                let more = left > 0;
-                left = left.saturating_sub(1);
-                more
-            };
+            let mut hear = || heard.next().unwrap_or(Heard::Deadline);
             let mut say = |t: &str| said.push(t.to_string());
             create_or_find(
                 Some("T"),
                 &mut CreateDoor {
                     create: &mut create,
                     read: &mut read,
-                    wait: &mut wait,
+                    hear: &mut hear,
                     utc: &|| "2026-11-19T20:12:30Z".into(),
                     say: &mut say,
                     json,
                 },
             )
         };
-        (code, out, said, sent)
+        Ran {
+            code,
+            out,
+            said,
+            sent,
+            reads,
+            unheard: heard.len(),
+        }
     }
 
-    #[test_id(tpvabbr)]
+    fn filed(id: &str) -> Heard {
+        Heard::Filing(Readback::Found(id.into()))
+    }
+
+    #[test_id(ton57xl)]
     #[test]
-    fn a_create_that_commits_after_the_deadline_is_found_by_the_second_listing_and_reported_filed()
-    {
-        let (code, out, said, _) = run(
+    fn a_create_that_commits_after_the_first_read_is_found_when_the_store_files_it_and_read_once_more(
+    ) {
+        let r = run(
             vec![(CANNOT_TELL, "")],
             vec![
                 Readback::Absent,
                 Readback::Absent,
                 Readback::Found("sp-late".into()),
             ],
-            3,
+            vec![Heard::Filing(Readback::Absent), Heard::Deadline],
         );
-        assert_eq!((code, out.as_str()), (0, "sp-late\n"));
+        assert_eq!((r.code, r.out.as_str(), r.reads), (0, "sp-late\n", 3));
         assert!(
-            said.iter().all(|t| !t.contains("nothing was recorded")),
-            "{said:?}"
+            r.said.iter().all(|t| !t.contains("nothing was recorded")),
+            "{:?}",
+            r.said
         );
     }
 
-    #[test_id(tk5xraq)]
+    #[test_id(tb1jztu)]
     #[test]
-    fn found_paths_print_an_object_with_the_id_when_json_was_asked_for() {
-        for (creates, listings, want) in [
-            (vec![], vec![Readback::Found("sp-old".into())], "sp-old"),
-            (
-                vec![(CANNOT_TELL, "")],
-                vec![Readback::Absent, Readback::Found("sp-late".into())],
-                "sp-late",
-            ),
-        ] {
-            let (code, out, _, _) = run_as(creates, listings, 3, true);
-            assert_eq!(code, 0);
-            assert_eq!(
-                crate::parse_created_id(&out).as_deref(),
-                Some(want),
-                "{out}"
-            );
-            let v: serde_json::Value = serde_json::from_str(&out).expect("json");
-            assert_eq!(v["id"], want);
-        }
+    fn a_filing_heard_after_an_unreadable_read_ends_the_search_with_its_bead() {
+        let r = run(
+            vec![(CANNOT_TELL, "")],
+            vec![Readback::Absent, Readback::Unreadable],
+            vec![filed("sp-late"), Heard::Deadline],
+        );
+        assert_eq!((r.code, r.out.as_str(), r.reads), (0, "sp-late\n", 3));
+        assert_eq!(r.unheard, 1);
+    }
+
+    #[test_id(tqk92e7)]
+    #[test]
+    fn a_filing_made_while_the_create_was_in_flight_is_found_though_every_read_fails() {
+        let r = run(
+            vec![(CANNOT_TELL, "")],
+            vec![Readback::Absent, Readback::Unreadable],
+            vec![filed("sp-inflight")],
+        );
+        assert_eq!((r.code, r.out.as_str()), (0, "sp-inflight\n"));
+    }
+
+    #[test_id(tt19cqi)]
+    #[test]
+    fn a_create_that_never_lands_is_read_once_and_ends_at_the_deadline_with_its_line() {
+        let r = run(
+            vec![(CANNOT_TELL, "")],
+            vec![Readback::Absent],
+            vec![Heard::Deadline],
+        );
+        assert_eq!((r.code, r.reads, r.sent), (CANNOT_TELL, 2, 1));
+        assert!(
+            r.said[0].contains("no bead titled \"T\" found by 2026-11-19T20:12:30Z"),
+            "{:?}",
+            r.said
+        );
+    }
+
+    #[test_id(t5wz0va)]
+    #[test]
+    fn a_filing_that_is_not_this_ones_wakes_the_search_and_does_not_end_it() {
+        let r = run(
+            vec![(CANNOT_TELL, "")],
+            vec![Readback::Absent],
+            vec![
+                Heard::Filing(Readback::Absent),
+                Heard::Filing(Readback::Absent),
+                Heard::Deadline,
+            ],
+        );
+        assert_eq!((r.code, r.reads, r.unheard), (CANNOT_TELL, 4, 0));
+        assert_eq!(r.out, "");
+    }
+
+    #[test_id(tw5medx)]
+    #[test]
+    fn filings_that_cannot_be_heard_end_the_search_after_its_one_read_and_say_so() {
+        let r = run(
+            vec![(CANNOT_TELL, "")],
+            vec![Readback::Absent],
+            vec![Heard::Deaf, filed("sp-never")],
+        );
+        assert_eq!((r.code, r.reads, r.unheard), (CANNOT_TELL, 2, 1));
+        assert!(
+            r.said[0].contains("no bead titled") && r.said[0].contains("could not be heard"),
+            "{:?}",
+            r.said
+        );
     }
 
     #[test_id(tb3p8gp)]
     #[test]
     fn a_create_never_found_says_it_may_still_be_written_and_exits_non_zero() {
-        let (code, _, said, _) = run(vec![(CANNOT_TELL, "")], vec![Readback::Absent], 2);
-        assert_eq!(code, CANNOT_TELL);
-        let text = said.join("\n");
+        let r = run(vec![(CANNOT_TELL, "")], vec![Readback::Absent], vec![]);
+        assert_eq!(r.code, CANNOT_TELL);
+        let text = r.said.join("\n");
         assert!(
             text.contains("may still be written")
                 && text.contains("2026-11-19T20:12:30Z")
@@ -1843,19 +1945,49 @@ mod tests {
         );
     }
 
+    #[test_id(tk5xraq)]
+    #[test]
+    fn found_paths_print_an_object_with_the_id_when_json_was_asked_for() {
+        for (creates, listings, heard, want) in [
+            (
+                vec![],
+                vec![Readback::Found("sp-old".into())],
+                vec![],
+                "sp-old",
+            ),
+            (
+                vec![(CANNOT_TELL, "")],
+                vec![Readback::Absent],
+                vec![filed("sp-late")],
+                "sp-late",
+            ),
+        ] {
+            let r = run_as(creates, listings, heard, true);
+            assert_eq!(r.code, 0);
+            assert_eq!(
+                crate::parse_created_id(&r.out).as_deref(),
+                Some(want),
+                "{}",
+                r.out
+            );
+            let v: serde_json::Value = serde_json::from_str(&r.out).expect("json");
+            assert_eq!(v["id"], want);
+        }
+    }
+
     #[test_id(ttpe8iy)]
     #[test]
     fn a_retry_of_a_title_the_store_holds_sends_no_second_create_and_prints_the_existing_id() {
-        let (code, out, _, sent) = run(vec![], vec![Readback::Found("sp-old".into())], 0);
-        assert_eq!((code, out.as_str(), sent), (0, "sp-old\n", 0));
+        let r = run(vec![], vec![Readback::Found("sp-old".into())], vec![]);
+        assert_eq!((r.code, r.out.as_str(), r.sent), (0, "sp-old\n", 0));
     }
 
     #[test_id(tnc3krc)]
     #[test]
     fn a_create_that_answers_normally_is_not_read_back() {
-        let (code, out, said, sent) = run(vec![(0, "sp-new\n")], vec![Readback::Absent], 0);
-        assert_eq!((code, out.as_str(), sent), (0, "sp-new\n", 1));
-        assert!(said.is_empty());
+        let r = run(vec![(0, "sp-new\n")], vec![Readback::Absent], vec![]);
+        assert_eq!((r.code, r.out.as_str(), r.sent), (0, "sp-new\n", 1));
+        assert!(r.said.is_empty());
     }
 
     #[test_id(t4snjvy)]
