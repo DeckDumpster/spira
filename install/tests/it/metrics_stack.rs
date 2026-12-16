@@ -558,7 +558,7 @@ esac
         let base = u.command(&["stop", "grafana", &grace]);
 
         let mut step = Command::new("timeout");
-        step.args(["15", "/bin/sh", "-c", &exec_stop("grafana", &spira)])
+        step.args(["15", "sh", "-c", &exec_stop("grafana", &spira)])
             .env_clear()
             .envs(base.get_envs().filter_map(|(k, v)| Some((k, v?))))
             .env("MAINPID", main.id().to_string())
