@@ -581,7 +581,7 @@ fn release_status() -> Option<String> {
 }
 
 /// Whether the sweep could be read, and its idle-while-ready hits; a sweep that was read
-/// pushes each ready rune's idle count.
+/// pushes each rune's idle count.
 fn idle_reading(
     ledger_path: &std::path::Path,
     probe: &Option<seams::PipelineProbe>,
@@ -599,7 +599,8 @@ fn idle_reading(
     (read, hits)
 }
 
-/// `spira_rune_idle_ready` for each rune with ready work: its hit's count, else 0.
+/// `spira_rune_idle_ready` for each rune whose ready count was read: its hit's count, else 0.
+/// The zero is what ends the alarm, whose rule reads the last value pushed.
 fn push_idle_ready(
     sink: &spira_otel::metrics::MetricsSink,
     ready_by_rune: &[(String, u32)],
@@ -608,7 +609,6 @@ fn push_idle_ready(
     let at = std::time::SystemTime::now();
     let series: Vec<_> = ready_by_rune
         .iter()
-        .filter(|(_, ready)| *ready > 0)
         .map(|(rune, _)| spira_otel::metrics::Series {
             name: "spira_rune_idle_ready".into(),
             value: hits
@@ -906,10 +906,17 @@ mod idle_reading_tests {
 
     /// `rune` to value of every idle sample one sweep over `ledger` pushed.
     fn pushed(ledger: &str) -> std::collections::BTreeMap<String, f64> {
+        pushed_over(&probe(), ledger)
+    }
+
+    fn pushed_over(
+        probe: &Option<seams::PipelineProbe>,
+        ledger: &str,
+    ) -> std::collections::BTreeMap<String, f64> {
         let dir = testkit::TempDir::new("idle-reading");
         let path = dir.path().join("dwarf-ledger.log");
         std::fs::write(&path, ledger).unwrap();
-        let (_, samples) = capture(|sink| idle_reading(&path, &probe(), 3, &entered(), sink));
+        let (_, samples) = capture(|sink| idle_reading(&path, probe, 3, &entered(), sink));
         samples
             .iter()
             .filter(|s| s.name == "spira_rune_idle_ready")
@@ -929,6 +936,23 @@ mod idle_reading_tests {
         assert_eq!(
             pushed(&calls),
             [("rune-a".to_string(), 2.0), ("rune-b".to_string(), 0.0)].into()
+        );
+    }
+
+    #[test_id(tw1eflb)]
+    #[test]
+    fn a_rune_with_no_ready_work_is_pushed_as_zero() {
+        let probe = Some(seams::probe_from(
+            "rune-a rune-c",
+            &|_| 0,
+            Some("rune-a 2\nrune-c 0"),
+        ));
+        let calls: String = (0..3)
+            .map(|m| format!("2026-01-01T00:0{m}:00Z awake rune-a idle\n"))
+            .collect();
+        assert_eq!(
+            pushed_over(&probe, &calls),
+            [("rune-a".to_string(), 2.0), ("rune-c".to_string(), 0.0)].into()
         );
     }
 
