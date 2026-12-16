@@ -1,6 +1,6 @@
 # The series hold observed times, never ages. Each unanswered rule has a series-missing companion
 # that reads an absent series as firing: silence is not health. Their lookback is the bound plus one evaluation.
-# A main-health row's silence runs from the latest of its last answer, its first unanswered ask and the last time it owed none.
+# A row's or read's silence runs from the latest of its last answer, its first unanswered ask and the last time it owed none.
 apiVersion: 1
 groups:
   - orgId: 1
@@ -110,7 +110,7 @@ groups:
             model:
               refId: A
               instant: true
-              expr: time() - max by (read) (last_over_time(spira_source_host_answered_at[15m]))
+              expr: time() - max by (read) (union(last_over_time(spira_source_host_answered_at[15m]), last_over_time(spira_source_host_asked_since[15m]), last_over_time(spira_source_host_waived_at[15m])))
           - refId: C
             datasourceUid: __expr__
             model:

@@ -262,6 +262,8 @@ pub fn client(host: &dyn Host) -> Result<Client, String> {
 pub trait Host: Sync {
     fn cfg(&self, key: &str) -> Result<String, String>;
     fn run_dir(&self) -> Result<PathBuf, String>;
+    /// The life of the scheduler that started this program.
+    fn life(&self) -> String;
     fn home(&self) -> Result<PathBuf, String>;
     /// Why no step may be taken now, if one may not.
     fn held(&self) -> Option<String> {
@@ -875,6 +877,12 @@ impl Host for Real {
 
     fn run_dir(&self) -> Result<PathBuf, String> {
         spira_config::resolve::run_dir_for_process()
+    }
+
+    fn life(&self) -> String {
+        // Run by hand, with no scheduler to name one, a process is its own life.
+        std::env::var(runtime::programs::LIFE_ENV)
+            .unwrap_or_else(|_| format!("hand-{}", std::process::id()))
     }
 
     fn home(&self) -> Result<PathBuf, String> {

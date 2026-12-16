@@ -11,12 +11,11 @@ use deciders::reconciler_wire::{
     AncestryAsk, AncestrySeen, BatchSeen, BranchSeen, Fence, HealthSeen, MergesAsk, MergesSeen,
     RepoRuns, Run, Said, StatesSeen, StrandedAsk, StrandedSeen, Verdict,
 };
+use reconciler::asked::Asked;
 use reconciler::{Seams, MAIN_HEALTH_ROWS};
 use reconciler_engine::core::RawStatus;
 use spira_config::git_refs::Ref;
 use spira_otel::metrics::{self, MetricsSink, Point};
-
-use crate::asked::Asked;
 
 /// Everything outside the program a reading or a step goes through.
 pub trait Host: Sync {
@@ -282,15 +281,25 @@ fn push_row(sink: &MetricsSink, name: &str, row: &str, at: u64) {
     );
 }
 
+fn asked(host: &dyn Host) -> Option<Asked> {
+    match host.run_dir() {
+        Ok(run) => Asked::under(run, "main-health", host.life()),
+        Err(e) => {
+            eprintln!("source-reconciler: first asks are not kept: {e}"); // loop-safe: no event loop here
+            None
+        }
+    }
+}
+
 /// A new scheduler life has asked nothing yet, so until it does no row owes an answer. A program
 /// started again within a life says nothing.
 pub fn announce(host: &dyn Host, now_secs: u64) {
-    let Some(asked) = Asked::of(host) else {
+    let Some(asked) = asked(host) else {
         return;
     };
-    if asked.begin() {
-        let sink = host.metrics();
-        for row in MAIN_HEALTH_ROWS {
+    let sink = host.metrics();
+    for row in MAIN_HEALTH_ROWS {
+        if asked.begin(row, true) {
             push_row(&sink, WAIVED_AT, row, now_secs);
         }
     }
@@ -300,7 +309,7 @@ pub fn announce(host: &dyn Host, now_secs: u64) {
 /// when each last answered, and since when the ref has led the release.
 pub fn health(host: &dyn Host, now_secs: u64) -> Result<HealthSeen, String> {
     let sink = host.metrics();
-    let asked = Asked::of(host);
+    let asked = asked(host);
     if let Some(held) = host.held() {
         for row in MAIN_HEALTH_ROWS {
             if let Some(asked) = &asked {
@@ -315,8 +324,10 @@ pub fn health(host: &dyn Host, now_secs: u64) -> Result<HealthSeen, String> {
     }
     // Before the fences: a run killed at its deadline has still asked.
     if let Some(asked) = &asked {
-        for (row, since) in asked.ask(&MAIN_HEALTH_ROWS, now_secs) {
-            push_row(&sink, ASKED_SINCE, &row, since);
+        for row in MAIN_HEALTH_ROWS {
+            if let Some(since) = asked.ask(row, now_secs) {
+                push_row(&sink, ASKED_SINCE, row, since);
+            }
         }
     }
     let observed = host.fences()?;

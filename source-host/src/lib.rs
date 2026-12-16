@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use deciders::host_wire as wire;
 use ports::{Clock, WallClock};
+use reconciler::asked::Asked;
 use runtime::programs::{Request, Response};
 use spira_otel::metrics::Point;
 
@@ -56,6 +57,10 @@ fn said(seen: &impl serde::Serialize) -> Result<String, String> {
     serde_json::to_string(seen).map_err(|e| format!("{NAME}: {e}"))
 }
 
+/// The unix time a read was first asked and has gone unanswered since, labelled by `read`.
+pub const ASKED_SINCE: &str = "spira_source_host_asked_since";
+/// The unix time a new scheduler life had not yet asked a read, labelled by `read`.
+pub const WAIVED_AT: &str = "spira_source_host_waived_at";
 /// The unix time a read last answered within its deadline, labelled by `read`.
 pub const ANSWERED_AT: &str = "spira_source_host_answered_at";
 
@@ -68,18 +73,60 @@ const READS: [&str; 6] = [
     "queue-locks.read",
 ];
 
+fn push_read(host: &dyn Host, name: &str, read: &str, at: u64) {
+    host.metrics().push(
+        &[Point::Gauge {
+            name,
+            value: at as f64,
+        }],
+        &[("read", read)],
+    );
+}
+
+fn asked(host: &dyn Host) -> Option<Asked> {
+    match host.run_dir() {
+        Ok(run) => Asked::under(run, NAME, host.life()),
+        Err(e) => {
+            host.say(format!("{NAME}: first asks are not kept: {e}"));
+            None
+        }
+    }
+}
+
+/// A new scheduler life has not yet asked any read an earlier one did, so until it does none of
+/// them owes an answer. A read no life has asked is left unsaid: nothing may ever ask it.
+pub fn announce(host: &dyn Host, now_secs: u64) {
+    let Some(asked) = asked(host) else {
+        return;
+    };
+    for read in READS {
+        if asked.begin(read, false) {
+            push_read(host, WAIVED_AT, read, now_secs);
+        }
+    }
+}
+
 /// The fact a message asks for under the name the scheduler sent: a fact without the program's
-/// prefix, a step by its own name. A read that answers is pushed with the time it did.
+/// prefix, a step by its own name. A read pushes since when it has been owed an answer before it
+/// is taken, and when it answered.
 fn answer(clock: &dyn Clock, host: &dyn Host, request: &Request) -> Result<String, String> {
+    let fact = request.fact.as_str();
+    if !READS.contains(&fact) {
+        return answer_fact(clock, host, request);
+    }
+    let asked = asked(host);
+    if let Some(since) = asked
+        .as_ref()
+        .and_then(|a| a.ask(fact, clock.now_ms() / 1000))
+    {
+        push_read(host, ASKED_SINCE, fact, since);
+    }
     let answered = answer_fact(clock, host, request);
-    if answered.is_ok() && READS.contains(&request.fact.as_str()) {
-        host.metrics().push(
-            &[Point::Gauge {
-                name: ANSWERED_AT,
-                value: (clock.now_ms() / 1000) as f64,
-            }],
-            &[("read", &request.fact)],
-        );
+    if answered.is_ok() {
+        push_read(host, ANSWERED_AT, fact, clock.now_ms() / 1000);
+        if let Some(asked) = &asked {
+            asked.settle(fact);
+        }
     }
     answered
 }
@@ -192,6 +239,7 @@ mod tests {
 
     use super::*;
     use crate::fake::Fake;
+    use spira_otel::metrics::fixture::Capture;
 
     struct At(u64);
 
@@ -466,5 +514,81 @@ mod tests {
         let mut pushed = READS.to_vec();
         pushed.sort();
         assert_eq!(declared, pushed);
+    }
+
+    /// `units.read` pushes under `life`, over a run directory the instances share.
+    fn units_pushes(run: &testkit::TempDir, life: &str) -> (Fake, Capture) {
+        let sink = Capture::start();
+        let mut host = podman_with_one_dangling_image();
+        host.metrics_endpoint = Some(sink.addr.clone());
+        host.run = run.path().to_path_buf();
+        host.life = life.into();
+        (host, sink)
+    }
+
+    /// One message served when the program's clock reads `secs`.
+    fn ask_at(host: &Fake, fact: &str, secs: u64) -> Response {
+        let now_ms = secs * 1000;
+        let request = Request {
+            id: 1,
+            fact: fact.into(),
+            input: String::new(),
+            now_ms,
+            deadline_ms: 5_000,
+        };
+        let mut out = vec![];
+        let line = format!("{}\n", serde_json::to_string(&request).unwrap());
+        serve(line.as_bytes(), &mut out, &At(now_ms), host).unwrap();
+        serde_json::from_slice(&out).unwrap()
+    }
+
+    fn pushed(sink: &Capture, series: &str) -> Vec<(String, u64)> {
+        sink.samples(0)
+            .iter()
+            .filter(|s| s.name == series)
+            .map(|s| (s.label("read").unwrap().to_string(), s.value as u64))
+            .collect()
+    }
+
+    #[test_id(twoeamc)]
+    #[test]
+    fn an_unanswered_read_keeps_its_first_asks_time_until_the_scheduler_restarts() {
+        let run = testkit::TempDir::new("source-host-asks");
+        let asked_at = |life: &str, secs: u64| {
+            let (mut host, sink) = units_pushes(&run, life);
+            host.images_hang = true;
+            assert!(ask_at(&host, "images.read", secs).err.is_some());
+            pushed(&sink, ASKED_SINCE)
+        };
+        let at = |secs| vec![("images.read".to_string(), secs)];
+        assert_eq!(asked_at("a", 1), at(1));
+        assert_eq!(asked_at("a", 2), at(1));
+        assert_eq!(asked_at("b", 3), at(3));
+    }
+
+    #[test_id(tuk9o50)]
+    #[test]
+    fn an_answered_reads_next_ask_is_a_first_one() {
+        let run = testkit::TempDir::new("source-host-answers");
+        let (host, sink) = units_pushes(&run, "a");
+        ask_at(&host, "units.read", 1);
+        ask_at(&host, "units.read", 2);
+        let both = vec![("units.read".to_string(), 1), ("units.read".to_string(), 2)];
+        assert_eq!(pushed(&sink, ASKED_SINCE), both);
+    }
+
+    #[test_id(tmozmn0)]
+    #[test]
+    fn a_new_scheduler_life_waives_the_reads_an_earlier_one_asked_and_no_other() {
+        let run = testkit::TempDir::new("source-host-announce");
+        let (host, sink) = units_pushes(&run, "a");
+        announce(&host, 1);
+        ask_at(&host, "units.read", 1);
+        announce(&host, 2);
+        assert_eq!(pushed(&sink, WAIVED_AT), []);
+        let (host, sink) = units_pushes(&run, "b");
+        announce(&host, 3);
+        announce(&host, 4);
+        assert_eq!(pushed(&sink, WAIVED_AT), [("units.read".to_string(), 3)]);
     }
 }

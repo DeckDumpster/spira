@@ -15,11 +15,6 @@ pub fn main_health_deny_list(run: &Path) -> PathBuf {
     run.join("main-health-deny-list")
 }
 
-/// When each main-health row was first asked and owed an answer, in one runtime life.
-pub fn main_health_asked(run: &Path) -> PathBuf {
-    run.join("main-health-asked.json")
-}
-
 pub fn main_health_cache(run: &Path) -> PathBuf {
     run.join("main-health-verdicts.json")
 }

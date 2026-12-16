@@ -52,6 +52,8 @@ const ROW_ANSWERED: &str = "spira_main_health_answered_at";
 const READ_ANSWERED: &str = "spira_source_host_answered_at";
 const ROW_ASKED: &str = "spira_main_health_asked_since";
 const ROW_WAIVED: &str = "spira_main_health_waived_at";
+const READ_ASKED: &str = "spira_source_host_asked_since";
+const READ_WAIVED: &str = "spira_source_host_waived_at";
 
 /// The labels a series-missing rule fires with.
 fn on_no_data(uid: &str) -> [(&str, &str); 4] {
@@ -66,6 +68,7 @@ fn on_no_data(uid: &str) -> [(&str, &str); 4] {
 fn reconciler(d: &Drill) {
     activation_lagging(d);
     row_silence(d);
+    read_silence(d);
     unanswered(
         d,
         (MAIN_HEALTH, MAIN_HEALTH_MISSING, "the reconciler"),
@@ -175,6 +178,36 @@ fn each_reconciler_rule_fires_on_its_condition_and_not_otherwise() {
         return;
     };
     reconciler(&d);
+}
+
+/// A source-host read's silence runs only since the running scheduler asked for it.
+fn read_silence(d: &Drill) {
+    const RUNBOOK: &str = "sop-reconciler-source-host-read-unanswered";
+    const UNITS: &[(&str, &str)] = &[("read", "units.read")];
+    let answered = |set: &Set, ago: u64| {
+        set.sample(ago, READ_ANSWERED, (set.at - ago) as f64, UNITS);
+    };
+    let asked = |set: &Set, ago: u64, first: u64| {
+        set.sample(ago, READ_ASKED, (set.at - first) as f64, UNITS);
+    };
+
+    let set = d.set();
+    answered(&set, 680);
+    asked(&set, 300, 300);
+    asked(&set, 10, 300);
+    set.quiet(SOURCE_HOST, "silence from before a restart is not counted");
+
+    let set = d.set();
+    answered(&set, 680);
+    set.sample(320, READ_WAIVED, (set.at - 320) as f64, UNITS);
+    set.quiet(SOURCE_HOST, "not yet asked since the restart");
+
+    let set = d.set();
+    asked(&set, 610, 610);
+    asked(&set, 10, 610);
+    set.fires(SOURCE_HOST, UNITS, RUNBOOK);
+    let page = set.aged_page(SOURCE_HOST);
+    assert!(page.contains("has answered nothing for 610s"), "{page}");
 }
 
 /// A row or read of `series` fires `uid` past ten minutes without an answer; `missing` pages once

@@ -7,7 +7,6 @@
 #[macro_use]
 extern crate spira_test_id;
 
-mod asked;
 mod read;
 mod steps;
 
@@ -434,7 +433,7 @@ mod tests {
     }
 
     fn both(secs: u64) -> Vec<(String, u64)> {
-        vec![("lifecycle-guard".into(), secs), ("lint".into(), secs)]
+        vec![("lint".into(), secs), ("lifecycle-guard".into(), secs)]
     }
 
     #[test_id(tu3y2k6)]
@@ -506,7 +505,7 @@ mod tests {
         assert_eq!(asks.pushed(read::ANSWERED_AT), [("lint".into(), 1_300)]);
         assert_eq!(
             asks.pushed(read::ASKED_SINCE)[4..],
-            [("lifecycle-guard".into(), 1_000), ("lint".into(), 1_600)]
+            [("lint".into(), 1_600), ("lifecycle-guard".into(), 1_000)]
         );
     }
 
