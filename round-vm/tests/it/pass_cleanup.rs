@@ -1,20 +1,14 @@
 //! The support a stopped-pass test stands on, run with a stand-in pass and client: what it
 //! spawns and makes goes with the test process, however that ends.
 
-use crate::rootless_docker::pass_support::Cleanup;
+use crate::rootless_docker::pass_support::{fifo, line_or_exit, Cleanup};
 use spira_config::container_backend::Backend;
-use std::io::{BufRead, Read};
+use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
 /// Set for the re-run of this program that is killed.
 const SPAWNER: &str = "ROUND_VM_PASS_SPAWNER";
-
-fn mkfifo(path: &Path) {
-    let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
-    // SAFETY: a NUL-terminated path owned by this frame.
-    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
-}
 
 /// A client that records the calls made of it in `calls`, beside itself.
 fn client(work: &Path) -> Command {
@@ -44,8 +38,7 @@ fn pass(work: &Path, body: &str) -> String {
     let mut shell = Cleanup::shell("exec \"$0\" \"$1\"");
     shell.arg(work.join("pass")).arg(work.join("members"));
     let mut group = cleanup.spawn(shell);
-    let up = home.join("held");
-    mkfifo(&up);
+    let up = fifo(home.join("held"));
     cleanup.held(&mut group, &up)
 }
 
@@ -68,8 +61,7 @@ fn the_spawner_a_kill_test_runs() {
 fn a_killed_test_process_takes_the_passs_group_and_what_the_run_made_with_it() {
     let _env = testkit::env_read();
     let work = testkit::TempDir::new("pass-cleanup");
-    let members = work.join("members");
-    mkfifo(&members);
+    let members = fifo(work.join("members"));
     let mut c = Command::new(std::env::current_exe().unwrap());
     c.arg("pass_cleanup::the_spawner_a_kill_test_runs::")
         .arg("--nocapture")
@@ -78,16 +70,17 @@ fn a_killed_test_process_takes_the_passs_group_and_what_the_run_made_with_it() {
         .stderr(Stdio::piped());
     let mut spawner = testkit::ChildGuard::spawn(&mut c);
     // Every member of the pass's group holds the write end, so its end of file is theirs.
-    let mut members = std::io::BufReader::new(std::fs::File::open(members).unwrap());
-    let mut leader = String::new();
-    members.read_line(&mut leader).unwrap();
-    let leader: i32 = leader.trim().parse().unwrap();
+    let up = line_or_exit(spawner.id(), &members);
 
     spawner.kill();
     // The removal holds the spawner's stderr until it is over.
     let mut said = String::new();
     let mut errors = spawner.pipes().1.unwrap();
     errors.read_to_string(&mut said).unwrap();
+    let Some((leader, mut members)) = up else {
+        panic!("the spawner exited before its pass was up: {said}");
+    };
+    let leader: i32 = leader.parse().unwrap();
 
     let calls = std::fs::read_to_string(work.join("calls")).unwrap_or_default();
     let mut open = libc::pollfd {

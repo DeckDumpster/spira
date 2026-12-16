@@ -1125,7 +1125,8 @@ mod check_containers {
 
 /// What a pass test spawns and makes, ended and removed however the test process ends.
 pub mod pass_support {
-    use std::io::{BufRead, PipeWriter, Write};
+    use std::fs::File;
+    use std::io::{BufRead, BufReader, PipeWriter, Write};
     use std::os::unix::process::CommandExt;
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
@@ -1225,7 +1226,7 @@ rm -rf "$dir"
         /// Spawns a [`Cleanup::shell`], its output in the home's `testenv.log`. Its stdin holds
         /// the lifeline until the group is announced, so no kill can fall between the two.
         pub fn spawn(&mut self, mut shell: Command) -> Group {
-            let log = std::fs::File::create(self.home.join("testenv.log")).unwrap();
+            let log = File::create(self.home.join("testenv.log")).unwrap();
             let lifeline = self.lifeline.as_ref().expect("armed");
             shell
                 .stdin(lifeline.try_clone().unwrap())
@@ -1238,29 +1239,9 @@ rm -rf "$dir"
         /// The name the pass writes to the fifo `up` once it holds its fixture. A pass that
         /// exits first fails the test; one that does neither is left to the test's deadline.
         pub fn held(&self, group: &mut Group, up: &Path) -> String {
-            let (tx, said) = std::sync::mpsc::channel();
-            let read = tx.clone();
-            let up = up.to_path_buf();
-            std::thread::spawn(move || {
-                let mut name = String::new();
-                let opened = std::fs::File::open(up).unwrap();
-                std::io::BufReader::new(opened)
-                    .read_line(&mut name)
-                    .unwrap();
-                let _ = read.send(Some(name.trim().to_string()));
-            });
-            let pid = group.0.id();
-            std::thread::spawn(move || {
-                // SAFETY: waitid with WNOWAIT leaves the child for `Group` to reap.
-                unsafe {
-                    let mut info: libc::siginfo_t = std::mem::zeroed();
-                    libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOWAIT);
-                }
-                let _ = tx.send(None);
-            });
-            match said.recv() {
-                Ok(Some(name)) => name,
-                _ => {
+            match line_or_exit(group.0.id(), up) {
+                Some((name, _)) => name,
+                None => {
                     group.kill();
                     panic!(
                         "the pass never held its fixture\n{}",
@@ -1269,6 +1250,37 @@ rm -rf "$dir"
                 }
             }
         }
+    }
+
+    pub fn fifo(path: PathBuf) -> PathBuf {
+        let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: a NUL-terminated path, read only during the call.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        path
+    }
+
+    /// Waits for whichever comes first: a line in the fifo at `path`, returned with its reader,
+    /// or the exit of the child `pid`, which is left to be reaped.
+    pub fn line_or_exit(pid: u32, path: &Path) -> Option<(String, BufReader<File>)> {
+        let (tx, said) = std::sync::mpsc::channel();
+        let read = tx.clone();
+        let path = path.to_path_buf();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(File::open(path).unwrap());
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap() > 0 {
+                let _ = read.send(Some((line.trim().to_string(), reader)));
+            }
+        });
+        std::thread::spawn(move || {
+            // SAFETY: waitid with WNOWAIT leaves the child for its owner to reap.
+            unsafe {
+                let mut info: libc::siginfo_t = std::mem::zeroed();
+                libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOWAIT);
+            }
+            let _ = tx.send(None);
+        });
+        said.recv().unwrap()
     }
 
     /// A test that returns or unwinds waits for the removal.
@@ -1305,7 +1317,7 @@ rm -rf "$dir"
 mod pass_fixture {
     use super::check_containers::{done, held, image, on_path, run_name, running, Shared};
     use super::fixture_up::{checkout, import};
-    use super::pass_support::{Cleanup, Group};
+    use super::pass_support::{fifo, Cleanup, Group};
     use super::{need, Daemon};
     use round_vm::host::{LocalRemote, PASS_GROUP_FILE};
     use round_vm::run::PASS_HOME_EXPORT;
@@ -1344,10 +1356,7 @@ mod pass_fixture {
             testkit::write_exe(bins.join(name), "#!/bin/sh\nexit 0\n");
         }
 
-        let up = home.join("held");
-        let pipe = std::ffi::CString::new(up.as_os_str().as_encoded_bytes()).unwrap();
-        // SAFETY: a NUL-terminated path owned by this frame.
-        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        let up = fifo(home.join("held"));
         let shim = home.join("shim");
         std::fs::create_dir_all(&shim).unwrap();
         testkit::write_exe(
