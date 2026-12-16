@@ -47,6 +47,20 @@ fn forge_delivery(d: &Drill) {
     }
     assert!(!said[0].contains("in_flight"), "{}", said[0]);
 
+    let bare = d.set();
+    bare.sample(
+        60,
+        "spira_runtime_forge_delivery_to_act_seconds",
+        12.0,
+        &key,
+    );
+    bare.fires(UID, &key, RUNBOOK);
+    let said = bare.detailed_summaries(UID);
+    assert!(
+        said.len() == 1 && said[0].contains("12.0s") && said[0].contains("no parts recorded"),
+        "a total pushed with no parts still pages: {said:?}"
+    );
+
     let bound = d.set();
     delivery(&bound, 60, 10.0, "window 4s, run 6s");
     bound.quiet(UID, "a delivery at the bound is not over it");

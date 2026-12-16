@@ -54,7 +54,12 @@ groups:
             model:
               refId: B
               instant: true
-              expr: topk by (task, kind) (1, max_over_time(spira_runtime_forge_delivery_parts_seconds[15m]))
+              expr: |-
+                topk by (task, kind) (1, max_over_time(spira_runtime_forge_delivery_parts_seconds[15m]))
+                  or
+                label_replace(max by (task, kind) (max_over_time(spira_runtime_forge_delivery_to_act_seconds[15m])), "parts", "no parts recorded", "", "")
+                  unless on (task, kind)
+                max by (task, kind) (max_over_time(spira_runtime_forge_delivery_parts_seconds[15m]))
           - refId: C
             datasourceUid: __expr__
             model:
