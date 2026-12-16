@@ -106,7 +106,7 @@ fn run(
     checked: &mut dyn crate::source_check::World,
 ) -> (i32, String) {
     match verb {
-        "show" if rest == [PLAN_FLAG] => match crate::plan_reads::for_review(bead_id) {
+        "show" if rest == [PLAN_FLAG] => match plan_for_review(bead_id) {
             Ok(plan) => (0, plan),
             Err(e) => (CANNOT_TELL, format!("cannot tell: {e}")),
         },
@@ -171,6 +171,20 @@ fn require_actor(args: &[String]) -> Result<String, (i32, String)> {
 
 /// `show --plan`: what `work review` reads beside the item.
 const PLAN_FLAG: &str = "--plan";
+
+/// The item's plan followed by its notes; empty for an item that is part of nothing larger.
+fn plan_for_review(bead_id: &str) -> Result<String, String> {
+    let plan = ::bead::plan::resolve(bead_id, &crate::source_check::Live).section();
+    if plan.is_empty() {
+        return Ok(plan);
+    }
+    let notes = crate::bd::notes(bead_id)?;
+    let notes = match notes.trim() {
+        "" => "(none)",
+        notes => notes,
+    };
+    Ok(format!("{plan}\n## The item's notes\n\n{notes}\n"))
+}
 
 fn cmd_show(bead_id: &str) -> (i32, String) {
     let text = match crate::bd::show(bead_id) {

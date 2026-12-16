@@ -241,7 +241,6 @@ mod passes;
 #[cfg(test)]
 mod peak_alloc;
 mod plan;
-mod plan_reads;
 mod plane;
 mod proc;
 mod reach;
