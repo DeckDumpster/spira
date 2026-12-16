@@ -863,7 +863,7 @@ mod tests {
     /// A real child, so `law-a-unit-test-calls-no-binary` does not hold here: the wake is the
     /// process backend's own.
     #[cfg(unix)]
-    #[test_id(taiga01)]
+    #[test_id(t4pbc78)]
     #[tokio::test(start_paused = true)]
     async fn a_process_units_end_is_submitted_on_its_wake_and_nothing_is_drained_before_it() {
         let units = Arc::new(crate::units::ProcessUnits::new(Arc::new(
