@@ -2,12 +2,16 @@
 //! file since the last wait. One trait, two backends: inotify on Linux (close-write and
 //! moved-to), and elsewhere a listing comparison made only when kqueue says a directory changed.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+#[cfg(any(test, not(target_os = "linux")))]
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+#[cfg(any(test, not(target_os = "linux")))]
 use std::sync::Arc;
 
+#[cfg(any(test, not(target_os = "linux")))]
 use runtime::sources::on_pool;
 
 /// Each watched directory that gained files, with their names, in directory order. A directory
