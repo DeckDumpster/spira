@@ -1,6 +1,6 @@
 //! The builder's manual. Every verb `work` serves has one [`Entry`]; every refusal `work` can
 //! give is an [`R`], and its text lives only in an entry. Code refuses by naming an `R`, so a
-//! refusal with no entry does not compile, and `work prime` prints what the code says.
+//! refusal with no entry does not compile, and `work help` prints what the code says.
 
 use std::fmt::Write;
 
@@ -119,55 +119,8 @@ pub struct Refusal {
     pub fix: &'static str,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Group {
-    Read,
-    Ask,
-    Followups,
-    Law,
-    Verify,
-    Review,
-    Submit,
-    Lane,
-}
-
-impl Group {
-    pub const FLOW: &'static [Group] = &[
-        Group::Read,
-        Group::Ask,
-        Group::Followups,
-        Group::Law,
-        Group::Verify,
-        Group::Review,
-        Group::Submit,
-        Group::Lane,
-    ];
-
-    fn title(self) -> &'static str {
-        match self {
-            Group::Read => "1. Reading the work item",
-            Group::Ask => "2. Asking, noting, and being blocked",
-            Group::Followups => "3. Follow-ups and splits",
-            Group::Law => "4. The law",
-            Group::Verify => "5. Verifying",
-            Group::Review => "6. Review",
-            Group::Submit => "7. Submitting",
-            Group::Lane => "8. Other verbs (reach depends on your persona)",
-        }
-    }
-
-    fn note(self) -> &'static str {
-        match self {
-            Group::Verify => "Run suites only through testenv; `testenv --help` is its manual.",
-            Group::Lane => "The broker refuses a verb your persona's allow row does not name; that refusal is its own text.",
-            _ => "",
-        }
-    }
-}
-
 pub struct Entry {
     pub verb: &'static str,
-    pub group: Group,
     pub does: &'static str,
     pub when: &'static str,
     pub args: &'static [&'static str],
@@ -183,7 +136,6 @@ const fn lane(
 ) -> Entry {
     Entry {
         verb,
-        group: Group::Lane,
         does,
         when,
         args,
@@ -212,7 +164,6 @@ const CARGO_NOT_RUN: Refusal = Refusal {
 
 pub const GENERAL: Entry = Entry {
     verb: "(any verb)",
-    group: Group::Read,
     does: "Rules every verb shares.",
     when: "Always.",
     args: &[],
@@ -241,8 +192,7 @@ pub const GENERAL: Entry = Entry {
 pub static ENTRIES: &[Entry] = &[
     Entry {
         verb: "show",
-        group: Group::Read,
-        does: "Prints your bead: description, labels, notes, children, and the last round or gate red it was ejected for.",
+        does: "The request and its cover sheet.",
         when: "First, and again after any amendment or reopen.",
         args: &[],
         checks: &["the bead is the bound one"],
@@ -250,8 +200,7 @@ pub static ENTRIES: &[Entry] = &[
     },
     Entry {
         verb: "logs",
-        group: Group::Read,
-        does: "Lists the kept full output of every step that judged your bead after a submit, or prints one file of it.",
+        does: "Why it came back, if it did.",
         when: "Your bead was sent back and the brief's digest is not enough: the gate, a round or sift kept the whole output.",
         args: &["[<entry> <file>]   (no argument lists the entries and their files)"],
         checks: &["the entry is one your own bead's `send-back-logs` facts name", "an entry is kept SPIRA_SENDBACK_KEEP_DAYS days"],
@@ -262,8 +211,7 @@ pub static ENTRIES: &[Entry] = &[
     lane("search", "Searches beads by text.", "You are looking for a bead whose id you do not have.", &["<text>"]),
     Entry {
         verb: "note",
-        group: Group::Ask,
-        does: "Leaves a plain note on your bead. No lifecycle effect.",
+        does: "Leave something for the next reader.",
         when: "You want evidence or a decision recorded where the next reader will see it.",
         args: &["<text> | -   (text on stdin)"],
         checks: &["the bead is the bound one"],
@@ -271,7 +219,6 @@ pub static ENTRIES: &[Entry] = &[
     },
     Entry {
         verb: "cite-check",
-        group: Group::Ask,
         does: "Judges a commit message on stdin: refuses one citing a bead id the store does not hold.",
         when: "The commit-msg hook runs it; run it by hand to try a message before you commit.",
         args: &["-   (the message on stdin)"],
@@ -280,7 +227,6 @@ pub static ENTRIES: &[Entry] = &[
     },
     Entry {
         verb: "verdict",
-        group: Group::Ask,
         does: "The steward's: on a built change, `show` prints the item, the brief and the diff, the verdict is fits or departs and binds the tip, departs is noted and recorded on the item, and neither moves its state. `show` prints the item whole and fits one recorded answer: a long diff is shortened, then a long brief, each saying where to read the rest. `show` on an upkeep pass prints what the landing left to judge, which takes no verdict; where it names Surfaces to correct, `surfaces` lands the corrected brief with no ask. No Skuld draft takes a verdict.",
         when: "Steward persona only, once for each submitted tip.",
         args: &["show", "surfaces --body-file <file>   (an upkeep pass's corrected brief)", "\"<item title>\" fits|departs [-]   (departs reads its text on stdin, or from --body-file)", "[--quote \"<the diff's words>\"]   (departs)", "[--adds-mechanism yes|no] [--existing <name|nothing>] [--unused-because \"<why>\"]   (the home repository)"],
@@ -294,7 +240,6 @@ pub static ENTRIES: &[Entry] = &[
     },
     Entry {
         verb: "source-verdict",
-        group: Group::Ask,
         does: "`show <request>`, for anyone, with or without a bound bead: every verdict recorded on the request, with the drafts it judged and each row of its ledger. The rest is the source-check persona's: `show` prints the request's source resolved, its own body as the brief under review, each draft and amendment to judge with its digest, and the repository and its landing ref, in numbered parts that each name the next when it is too large for one answer, the last ending `# End of packet`; otherwise records one verdict, `match` or `gaps <n>`, on the request with the ledger on stdin.",
         when: "`show <request>` to read what the check recorded; otherwise source-check persona only, once for the pass's request.",
         args: &["show <request>", "show", "show --part <k> --packet <name>   (the call an earlier part named)", "match | gaps <n>   (the ledger on stdin or from --body-file <file>: requirement:, adds:, identity:, premise:, observation:, acceptance:, default:, artifact:, start: and finding: rows, one a line)"],
@@ -310,7 +255,6 @@ pub static ENTRIES: &[Entry] = &[
     },
     Entry {
         verb: "issue-match",
-        group: Group::Ask,
         does: "`show` fetches the images the item is to match, with what the issue says of each, and prints the rule, the render command and each linked source page with its own; otherwise records the pass's one verdict for the tip it was filed for. `none` lets that tip land, `differences <n>` returns the item to REWORK with the list, `unreachable` returns it naming the states the built page gives no way to check, `cannot-check` keeps it unlanded and tells the Concierge.",
         when: "Issue-match persona only, for the item its pass names.",
         args: &[
@@ -331,10 +275,9 @@ pub static ENTRIES: &[Entry] = &[
         ],
         refusals: &[],
     },
-    lane("ask", "Posts a question to the operator's mailbox, or the Concierge's.", "A question outside your bead needs an answer; always give a default. One the Concierge can act on goes `--to concierge`; a class is for a decision that is the operator's.", &["--subject <q>", "--kind question", "--default <what you would do>", "[--to operator|concierge]   (default operator; a source-check pass defaults to concierge and is refused operator)", "--class <permissions|policy|destructive|design>   (operator only; refused with --to concierge)", "--body-file -   (the body on stdin; an operator question or decision needs filled ## Question, ## Default, ## Class basis and ## What was read, the last naming the approved designs, operator rulings and statutes you read and why none answers it)"]),
+    lane("ask", "Ask a question, with the answer you'd pick.", "A question outside your bead needs an answer; always give a default. One the Concierge can act on goes `--to concierge`; a class is for a decision that is the operator's.", &["--subject <q>", "--kind question", "--default <what you would do>", "[--to operator|concierge]   (default operator; a source-check pass defaults to concierge and is refused operator)", "--class <permissions|policy|destructive|design>   (operator only; refused with --to concierge)", "--body-file -   (the body on stdin; an operator question or decision needs filled ## Question, ## Default, ## Class basis and ## What was read, the last naming the approved designs, operator rulings and statutes you read and why none answers it)"]),
     Entry {
         verb: "blocked",
-        group: Group::Ask,
         does: "Holds your bead and files the ask in one step.",
         when: "You cannot finish without an answer. A question the Concierge can act on (a dispatch, a hold, a submit, a credential it holds) goes `--to concierge`; otherwise only the operator can answer.",
         args: &["\"<the question>\"   (the human topic; never start it with a bead id: the bound bead is attached automatically)", "--default \"<what you would do by default>\"", "--class <permissions|policy|destructive|design>   (operator only)", "--class-basis \"<why it is that class>\"   (operator only)", "--read \"<what was read and why it does not answer>\"   (operator only: the approved designs, operator rulings and statutes you read)", "[--to concierge]   (takes no --class, --class-basis or --read; a source-check pass must give it)"],
@@ -343,7 +286,6 @@ pub static ENTRIES: &[Entry] = &[
     },
     Entry {
         verb: "ack",
-        group: Group::Ask,
         does: "Records your answer to a live amendment of the bead.",
         when: "`work show` lists an amendment awaiting your answer.",
         args: &["<amendment-id>", "--accept | --decline (with a reason)"],
@@ -352,7 +294,6 @@ pub static ENTRIES: &[Entry] = &[
     },
     Entry {
         verb: "file-followup",
-        group: Group::Followups,
         does: "Files a bead for work that cannot ride your branch, parented to your bead, at P3.",
         when: "The work is in another subsystem, needs its own round or design, or is a defect whose fix is not small. A small fix-up (in the crates or files your bead already touches, or their tests and fixtures; no round or design of its own; your acceptance unchanged) is not filed: do it now, in its own commit that says what it is, and name it in your note before submit (a mender: in its outcome diagnosis). A second, unrelated defect still gets its own bead (`law-a-second-defect-gets-its-own-bead`); a small fix-up in the same area does not. A builder child needs a body with a `## Build` section naming the artifact and where.",
         args: &["\"<title>\"", "--repo <name>   (required: where the child's work lives)", "--body-file -   (body on stdin)", "--priority <0..4>   (default P3)", "--blocks \"<the work it blocks, naming its bead id>\"", "--defect \"<what is broken for a user now>\"", "[--issue github:<owner>/<repo>#<n>]   (the GitHub issue the follow-up is for; without it a follow-up carries none)", "[--no-issue]"],
@@ -361,7 +302,6 @@ pub static ENTRIES: &[Entry] = &[
     },
     Entry {
         verb: "open-items",
-        group: Group::Followups,
         does: "Lists one repository's READY and REWORK items, or with `--in-flight` also its WORKING, SUBMITTED and CERTIFIED ones: id, state, priority, title, the text under each `## Outcome` heading (null with none); an in-flight item also carries the paths its branch has changed against the landing ref (capped, with a total), or why they could not be read (changed is null with no branch label).",
         when: "Before you draft or file work, to see what is already waiting.",
         args: &["--repo <name>   (required)", "[--exclude <id,…>]", "[--in-flight]", "[--json]"],
@@ -370,7 +310,6 @@ pub static ENTRIES: &[Entry] = &[
     },
     Entry {
         verb: "split",
-        group: Group::Followups,
         does: "Files a bead for a piece of your own bead's scope: a child of it, or with `--prerequisite` a bead beside it that yours waits on.",
         when: "Part of this bead's scope is better landed on its own. Use `--prerequisite` when the piece must land before your bead can.",
         args: &["\"<title>\"", "--repo <name>   (required)", "--body-file -", "--prerequisite   (this piece lands first; your bead waits on it)", "[--issue github:<owner>/<repo>#<n>]   (the piece carries its split bead's GitHub issue; a different one is refused)", "[--no-issue]   (refused when your bead carries a GitHub issue)"],
@@ -379,7 +318,6 @@ pub static ENTRIES: &[Entry] = &[
     },
     Entry {
         verb: "statute-check",
-        group: Group::Law,
         does: "Checks a plan against the statutes before a governed decision and records the plan and the slugs on the bead.",
         when: "Before you add a program, service, daemon or unit; a language or file type; a dependency; or a protocol. A plan that adds none records nothing.",
         args: &["\"<one-paragraph plan>\" | -   (plan on stdin)"],
@@ -396,7 +334,6 @@ pub static ENTRIES: &[Entry] = &[
     },
     Entry {
         verb: "law",
-        group: Group::Law,
         does: "Prints the statute code from the book in the brain checkout (`SPIRA_LAW_BOOK` within `SPIRA_WIKI`): the table of contents, one part, one numbered section, or one statute by slug. A superseded number, or a merged or retired slug, follows its pointers one printed line per hop to the statute in force.",
         when: "Before a choice the statutes govern, to read the rule itself rather than a summary of it.",
         args: &["[<part> | <part>.<n> | §<part>.<n> | <slug>]   (default: the table of contents; <n> may be a superseded number)"],
@@ -408,7 +345,6 @@ pub static ENTRIES: &[Entry] = &[
     },
     Entry {
         verb: "crates",
-        group: Group::Verify,
         does: "Prints the `-p` words for your diff: touched crates plus their direct dependents.",
         when: "Before `cargo build`/`check`, or to see what `work test` selects when you name no `-p`. Run tests with `work test`. Empty output means nothing buildable changed. Never use `--workspace`.",
         args: &["[<base>]   (default local/main)"],
@@ -423,8 +359,7 @@ pub static ENTRIES: &[Entry] = &[
     },
     Entry {
         verb: "test",
-        group: Group::Verify,
-        does: "Runs Rust tests under the test sandbox (`tools/test-sandbox/runner --around cargo nextest run`), printing each command before it runs. It compiles as the gate does, with `--features integration`, and first builds every binary the selected crates declare in `[package.metadata.spira] test-bins`, into the same `debug` directory the tests read. With no `-p`, it tests the crates `work crates` prints.",
+        does: "Run tests; plain test commands are refused.",
         when: "To run Rust tests; bare `cargo test` is refused. With no target flag it runs `--lib --bins`, the gate's unit tier; to run the `tests/` targets pass `--features integration` or a target flag such as `--test <name>`.",
         args: &["[-p <crate>]… [cargo test args] [-- <libtest args>]   (every argument reaches `cargo nextest run` unchanged, except `-h`/`--help`, which anywhere prints this entry; for libtest's own help run the test binary cargo names)"],
         checks: &[
@@ -453,8 +388,7 @@ pub static ENTRIES: &[Entry] = &[
     },
     Entry {
         verb: "checks",
-        group: Group::Verify,
-        does: "Runs each `[[check]]` row the repository declares in `.spira/checks.toml`, each bounded by its budget, and prints `-- <name>: ok` or `FAIL` per row. A row with `build = \"<package>\"` runs the binary built from this worktree; every other program resolves from the release `bin/`, except in a tree whose flake names `devShells`: there every row runs with that dev shell's environment, its PATH alone, and a tool the shell lacks fails the row. A program that resolves in no release dir fails the row and names the program, before anything runs. `{affected}` in a row becomes `-p` for each crate the diff against `local/main` touches plus its dependents (the round's unit-tier selection), or `--workspace` when a workspace-wide input changed; a row naming it is skipped when the diff affects no crate. `{branch}` becomes the current branch. A row whose `run` has the word `--fix` applies changes: such rows run first, and what each changed is committed to the bound item's own branch, those paths alone, under a subject naming the item, whether the row then passed or failed; every later row, and the recorded pass, is for that tip. Such a row fails without running while a tracked file holds uncommitted changes, and fails if its changes cannot be committed (outside the item's branch, or a hook refused); a row cut at its budget commits nothing. A row that declares `deferred_to = \"<stage>\"` and is cut at its budget prints `deferred to the <stage>` instead of failing, and no pass is recorded; a `gate` row's FAIL line names `work submit --unit-red-on-base <bead-id>`. Every `fence-<name>` row is deferred to the `round`, which runs each fence again under the fence's own limit. A non-cargo row cut at its budget has its whole process tree killed at that moment, descendants in their own process group included. A pass is recorded for the tip, so `work submit` on that clean tip does not run the checks again. It also runs one `fence-<name>` row per fence of the tree's `gate.steps`, the list the round runs before its suites, so a fence added there is checked here with no edit.",
+        does: "The checks your work must pass before it's submitted.",
         when: "Before you submit, to run the checks the repository itself asks of a finished change. `--list` prints the rows without running them.",
         args: &["[--list]"],
         checks: &["run it inside your worktree", "exits non-zero when any row fails, naming each failed row"],
@@ -467,7 +401,6 @@ pub static ENTRIES: &[Entry] = &[
     },
     Entry {
         verb: "review",
-        group: Group::Review,
         does: "Launches one read-only reviewer session over your bead's text and your branch's diff, and prints its findings, one `- file:line — what to change` per line. It changes nothing.",
         when: "Before you submit. Answer each finding in your submission.",
         args: &["[--timeout SECONDS]   (default 600)", "[--base REF]   (default local/main)"],
@@ -484,8 +417,7 @@ pub static ENTRIES: &[Entry] = &[
     },
     Entry {
         verb: "submit",
-        group: Group::Submit,
-        does: "Moves your bead to SUBMITTED; the landing pass certifies and lands it.",
+        does: "Hand it in.",
         when: "The work is committed on your branch, its commit subject names your bead. A branch that conflicts with the landing ref is refused at submit: rebase or merge onto it, resolve, re-run your tests, and submit again. Do not run the full gate first.",
         args: &["--met \"<measured value and where>\" | --contradicted \"<evidence>\" | --short \"<value>\" with --follow-on <id> or --escalation <id>   (only when the description carries a `Target:` line)", "[--unit-red-on-base <bead-id>]   (a filed bead recording that the failing unit-tests row is red on the base too)", "[--refutes <test-id>:<question> -]   (your refutation of a test code reviewer's send-back, its text on stdin; at the tip you were returned at, after the gate passed it, the gate judge rules on it and no gate or review runs again; at a new tip the judge rules beside the gate run)"],
         checks: &[
@@ -511,7 +443,6 @@ pub static ENTRIES: &[Entry] = &[
     },
     Entry {
         verb: "done",
-        group: Group::Submit,
         does: "Closes a bead whose deliverable is not code on this branch (child beads, a document, mail).",
         when: "You produced something other than a commit.",
         args: &["--delivers \"<what you produced, or where it lives>\"", "verdict flags as for submit", "[--no-verdict \"<why>\"]   (a steward pass that can give no verdict; the why is noted on the item)"],
@@ -525,7 +456,6 @@ pub static ENTRIES: &[Entry] = &[
     },
     Entry {
         verb: "superseded-by",
-        group: Group::Submit,
         does: "Requests that your bead be retired because another bead already landed its work. Holds it; does not close it.",
         when: "You verified the successor's commit is on local/main (`git log local/main | grep <id>`).",
         args: &["<successor-id>"],
@@ -534,7 +464,6 @@ pub static ENTRIES: &[Entry] = &[
     },
     Entry {
         verb: "stack-on",
-        group: Group::Submit,
         does: "Continues your work on top of another unlanded item of the same repository whose tip is fixed: merges its current tip into your own branch and records the stack on your row, so the two land together in one round or the sibling first. If the sibling is later sent back, your item follows it: a submit whose branch still holds the withdrawn tip is refused naming `base_withdrawn` (one rebased off it submits without that prerequisite), and a submitted one goes to REWORK.",
         when: "The overlap notice named a sibling that has submitted and your change builds on it, or a sibling you stacked on resubmitted at a new tip (run it again to follow the new tip). Never for an item still being built.",
         args: &["<sibling-id>"],
@@ -568,8 +497,7 @@ pub static ENTRIES: &[Entry] = &[
     lane("mender", "Runs the mender tool.", "Mender persona only.", &["move <spec> <bead> <commit>", "diagnose|outcome <path> ... (text on stdin)", "death <log|pressure|gates|sccache|verdict> <case> ... (verdict: diagnosis on stdin)", "hold <read|verdict> <case> ... (verdict: diagnosis on stdin)"]),
     Entry {
         verb: "prime",
-        group: Group::Read,
-        does: "Prints this whole manual, generated from the code.",
+        does: "Lists the commands a builder uses.",
         when: "Before you begin.",
         args: &[],
         checks: &[],
@@ -577,14 +505,13 @@ pub static ENTRIES: &[Entry] = &[
     },
     Entry {
         verb: "help",
-        group: Group::Read,
         does: "Prints one verb's entry: what it does, its arguments, what it checks, and each refusal with its fix.",
         when: "A verb refused you, or you are about to use one for the first time.",
         args: &["<verb>"],
         checks: &["the verb is one `work` serves"],
         refusals: &[
-            Refusal { id: R::HelpUsage, text: "usage: work help <verb>", fix: "name one verb; `work prime` lists them all" },
-            Refusal { id: R::HelpUnknown, text: "no verb {verb:?}", fix: "run `work prime` for the verbs" },
+            Refusal { id: R::HelpUsage, text: "usage: work help <verb>", fix: "name one verb; `work --help` lists them all" },
+            Refusal { id: R::HelpUnknown, text: "no verb {verb:?}", fix: "run `work --help` for the verbs" },
         ],
     },
 ];
@@ -672,24 +599,18 @@ pub fn help_requested(verb: &str, args: &[String]) -> Option<String> {
     entry(verb).map(render_entry)
 }
 
+/// The commands a builder uses, in the order it meets them.
+const BUILDER: &[&str] = &["show", "test", "checks", "submit", "logs", "ask", "note"];
+
 pub fn prime() -> String {
-    let mut s = String::from("# work — the builder's manual\n\nEvery verb below is run as `work <verb>`. Generated from the verb definitions; it cannot drift from them.\n\n");
-    for g in Group::FLOW {
-        let _ = writeln!(s, "## {}", g.title());
-        if !g.note().is_empty() {
-            let _ = writeln!(s, "{}\n", g.note());
-        }
-        let mut any = false;
-        for e in ENTRIES.iter().filter(|e| e.group == *g) {
-            any = true;
-            s.push_str(&render_entry(e));
-            s.push('\n');
-        }
-        if !any {
-            s.push_str("(no verbs yet)\n\n");
-        }
+    let mut s = String::from("Your tools (`work help <command>` explains any of them):\n\n");
+    for e in BUILDER.iter().filter_map(|v| entry(v)) {
+        let _ = writeln!(s, "  work {:<9} {}", e.verb, e.does);
     }
-    let _ = writeln!(s, "## Rules every verb shares");
-    s.push_str(&render_entry(&GENERAL));
+    s.push_str(
+        "\nStatutes are the rules this system runs by. The ones a machine can check are in `work checks`. \
+         When you're making a choice the request doesn't settle and that will outlast this change, look for \
+         one: `work law`.\n",
+    );
     s
 }

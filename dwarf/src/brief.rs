@@ -198,11 +198,7 @@ later. Do not estimate what is left — read it, as often as you need to:
                 compiled = spira_config::compile_clock::COMPILED_SECS_FILE,
             )
         }
-        None => "**This session has no wall-clock deadline.** It runs until its work is
-done. What ends a session that is not moving is the heartbeat: it stops when nothing has
-observably changed for several checks, the lease then expires, and the bead returns to the
-queue. So a long session is fine and a silent one is not."
-            .to_string(),
+        None => String::new(),
     }
 }
 
@@ -432,19 +428,6 @@ The machine-readable path:
     )
 }
 
-/// The craft of a fast test, carried in the builder's prompt.
-pub const TEST_SPEED: &str = include_str!("../../spira/runes/test-speed.md");
-
-/// The builder's whole system prompt: its rune with the three session substitutions and the
-/// craft of a fast test.
-pub fn static_system(template: &str, id: &str, worktree: &str, repo_dir: &str) -> String {
-    template
-        .replace("{{TEST_SPEED}}", TEST_SPEED.trim_end())
-        .replace("{{ID}}", id)
-        .replace("{{WORKTREE}}", worktree)
-        .replace("{{REPO_DIR}}", repo_dir)
-}
-
 /// The rule `issue-match` judges by, and the images it will compare with the source pages the
 /// issue links, for an item that names images of its issue; empty for any other. `row` is the item and `show` the content door's
 /// answer for another one.
@@ -500,19 +483,21 @@ pub struct TaskFacts<'a> {
     pub notes: &'a str,
     pub history: &'a str,
     pub prior: &'a str,
-    pub lint_rules: &'a str,
 }
 
 pub fn static_task(f: &TaskFacts) -> String {
     let mut s = format!(
-        "# {}: {}\n\nRepository {}, worktree {}, branch {}, landing ref {}.\nDeadline {}\n\n{}\n",
+        "# {}: {}\n\nRepository {}, worktree {}, branch {}, landing ref {}.\n{}\n{}\n",
         f.id,
         f.title,
         f.repo,
         f.worktree,
         f.branch,
         f.landing_ref,
-        f.deadline,
+        match f.deadline {
+            "" => String::new(),
+            at => format!("Deadline {at}\n"),
+        },
         f.description.trim_end_matches('\n')
     );
     if !f.images.is_empty() {
@@ -530,41 +515,7 @@ pub fn static_task(f: &TaskFacts) -> String {
             f.prior.trim_end_matches('\n')
         ));
     }
-    if !f.lint_rules.trim().is_empty() {
-        s.push_str(&format!("\n{}\n", f.lint_rules.trim_end_matches('\n')));
-    }
     s
-}
-
-pub const LINT_RULES_MAX_BYTES: usize = 25_000;
-
-/// Every spira-lint rule of this release, by name, each followed by the text lint prints with its findings.
-pub fn lint_rules_brief() -> Result<String, String> {
-    lint_rules_section(&spira_lint::all_rules())
-}
-
-fn lint_rules_section(rules: &[Box<dyn spira_lint::Rule>]) -> Result<String, String> {
-    let blank = spira_lint::rules_without_text(rules);
-    if !blank.is_empty() {
-        return Err(format!(
-            "spira-lint rules with no text: {}",
-            blank.join(", ")
-        ));
-    }
-    let mut s = String::from(
-        "## The craft spira-lint holds this repository to\n\nEach rule below can refuse your work; write to it from the first line.\n",
-    );
-    for r in rules {
-        s.push_str(&format!("\n### {}\n{}\n", r.name(), r.hint()));
-    }
-    s.push_str(&format!(
-        "\n### {}\n{}: {}. {}\n",
-        gate::spawn_tally::FENCE,
-        gate::spawn_tally::JUDGED_BY,
-        gate::spawn_tally::RULE,
-        gate::spawn_tally::EXITS
-    ));
-    Ok(s)
 }
 
 /// The builder's task prompt: the send-back sections, then the task.
@@ -1108,46 +1059,6 @@ pub fn render_memories(
 
 #[cfg(test)]
 mod tests {
-    struct NoText;
-    impl spira_lint::Rule for NoText {
-        fn name(&self) -> &'static str {
-            "no-text"
-        }
-        fn hint(&self) -> &'static str {
-            ""
-        }
-        fn applies_to(&self, _: &spira_lint::Entry) -> bool {
-            true
-        }
-        fn check(
-            &self,
-            _: &spira_lint::Tree,
-        ) -> Result<Vec<spira_lint::Finding>, spira_lint::LintError> {
-            Ok(Vec::new())
-        }
-    }
-
-    #[test_id(t0r29vl)]
-    #[test]
-    fn a_rule_with_no_text_refuses_the_brief_and_is_named() {
-        let e = lint_rules_section(&[Box::new(NoText)]).unwrap_err();
-        assert!(e.contains("no-text"), "{e}");
-        assert!(lint_rules_section(&spira_lint::all_rules()).is_ok());
-    }
-
-    #[test_id(tnoclp4)]
-    #[test]
-    fn the_lint_brief_holds_the_text_the_spawn_tally_fence_prints_with_a_finding() {
-        let brief = lint_rules_brief().unwrap();
-        for text in [
-            gate::spawn_tally::EXITS,
-            gate::spawn_tally::RULE,
-            gate::spawn_tally::JUDGED_BY,
-        ] {
-            assert!(brief.contains(text), "{text}");
-        }
-    }
-
     use super::*;
 
     fn tmpdir(n: &str) -> testkit::TempDir {
@@ -1198,35 +1109,12 @@ mod tests {
             worktree: "w/sp-a",
             branch: "spira/sp-a",
             landing_ref: "local/main",
-            deadline: "**This session has no wall-clock deadline.**",
+            deadline: "",
             description: "## Outcome\n\nIt works.\n",
             images: "",
             notes,
             prior,
-            lint_rules: "",
         }
-    }
-
-    #[test_id(ta5uzmd)]
-    #[test]
-    fn the_builder_system_prompt_is_its_rune_with_three_substitutions() {
-        let rune = include_str!("../../spira/runes/builder.md");
-        let sys = static_system(rune, "sp-a", "w/sp-a", "r");
-        assert_eq!(
-            sys,
-            rune.replace("{{TEST_SPEED}}", TEST_SPEED.trim_end())
-                .replace("{{ID}}", "sp-a")
-                .replace("{{WORKTREE}}", "w/sp-a")
-        );
-        assert!(sys.contains(TEST_SPEED.trim_end()));
-        assert!(
-            !sys.contains("{{") && sys.contains("`w/sp-a`") && sys.contains("work item `sp-a`")
-        );
-        assert!(sys.starts_with("You are a builder:") && !sys.contains("Warden"));
-        assert!(
-            rune.contains("{{ID}}"),
-            "positive control: the template carries its tokens"
-        );
     }
 
     #[test_id(tb5idjr)]
