@@ -2,6 +2,7 @@
 //! and `skuld-depends <request>`, which prints that for the programs that cannot read the store.
 
 use drafts::depends::{self, Link, Row, Store};
+use drafts::source_check::redraft_line;
 
 use crate::content_sql;
 use crate::{CANNOT_TELL, REFUSED};
@@ -25,12 +26,13 @@ fn text(row: &serde_json::Value, key: &str) -> String {
 }
 
 impl Store for Live {
-    fn links(&self) -> Result<Vec<Link>, String> {
-        let label = spira_config::process::cfg("SPIRA_SKULD_LABEL")?;
-        let rows = listed(&["--label", &label, "--descriptions", "--json"])?;
+    fn redrafts(&self, origin: &str) -> Result<Vec<Link>, String> {
+        let line = redraft_line(origin);
+        let rows = listed(&["--desc-contains", &line, "--descriptions", "--json"])?;
         Ok(rows
             .iter()
             .map(|r| Link::of(&text(r, "id"), &text(r, "description")))
+            .filter(|l| l.origin.as_deref() == Some(origin))
             .collect())
     }
 
@@ -45,6 +47,7 @@ impl Store for Live {
         };
         let row = crate::plane::bead(id).map_err(|e| format!("{e:?}"))?;
         let held = |k: &str| found.text.get(k).cloned().unwrap_or_default();
+        let label = spira_config::process::cfg("SPIRA_SKULD_LABEL")?;
         Ok(Some(Row {
             repo: found
                 .labels
@@ -60,6 +63,7 @@ impl Store for Live {
                 .and_then(|m| m.as_object().cloned())
                 .unwrap_or_default(),
             state: row.map_or(String::new(), |r| r.state.as_str().to_string()),
+            request: found.labels.contains(&label),
         }))
     }
 }

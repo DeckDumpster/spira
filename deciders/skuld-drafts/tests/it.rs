@@ -1782,4 +1782,70 @@ fn a_hand_filing_takes_exactly_the_ids_the_line_resolves_to() {
         &a, "--depends-on", &item,
     ]);
     assert_eq!(filer.edges_of(&a, "After"), set(&[&item]));
+
+    let mixed = format!(
+        "### Draft: First\n\n## Build\nx\nDepends: none\n\n### Draft: Second\n\n## Build\ny\nDepends: {b} \"Theirs\", draft 1"
+    );
+    let (c, _) = filer.matched(None, &[&mixed]);
+    let second = |ids: &[&str]| {
+        let script = filer.dir().join("release/spira/bead.sh");
+        filer.run(|| {
+            let mut cmd = filer.command(&script);
+            cmd.env("SPIRA_CONCIERGE", "1").args([
+                "file", "Second", "--for", "builder", "--repo", "demo", "--priority", "1",
+                "--drafted-by", &c,
+            ]);
+            for on in ids {
+                cmd.args(["--depends-on", on]);
+            }
+            cmd
+        })
+    };
+    let unfiled = second(&[&item, &other]);
+    let why = String::from_utf8_lossy(&unfiled.stderr).into_owned();
+    assert_eq!(unfiled.status.code(), Some(2), "{why}");
+    assert!(why.contains("draft 1, which has not been filed"), "{why}");
+}
+
+#[test_id(t4tsyak)]
+#[test]
+fn work_done_refuses_a_reference_it_can_never_follow() {
+    let filer = Filer::new("skuld-drafts-done-refs");
+    let done = |line: &str| {
+        let id = filer.opened(Some("github:o/r#7"), BRIEF, &[&waiting("After", line)]);
+        filer.run(|| {
+            let mut c = filer.command(&testkit::bin_exe("spira-lc"));
+            c.args(["work", &id, "done", "--delivers", "the drafts", "--actor", "skuld"]);
+            c
+        })
+    };
+    for (line, why) in [("github:o/r#7", "own issue"), ("sp-absent \"T\"", "no such Skuld request")] {
+        let out = done(line);
+        let said = [out.stdout, out.stderr].concat();
+        let said = String::from_utf8_lossy(&said);
+        assert!(!out.status.success() && said.contains(why), "{line}: {said}");
+    }
+    let out = done("github:o/r#99");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test_id(ta82emo)]
+#[test]
+fn a_filing_whose_reference_moved_under_it_waits_rather_than_being_refused() {
+    let filer = Filer::new("skuld-drafts-moved");
+    let (b, _) = filer.matched(None, &[&drafted("Theirs")]);
+    let (a, _) = filer.matched(None, &[&waiting("After", &b)]);
+    let other = filer.create("Unrelated", "repo:demo,plan,spira", "2");
+    filer.ok(&["create-bead", &other, "--repo", "demo", "--ready"]);
+    let file = || {
+        filer.ok(&[
+            "work", "-", "skuld-file", &a, "After", "--depends-on", &other, "--actor",
+            drafts::FILER,
+        ])
+    };
+    let waits = drafts::Filing::Waiting.encode();
+    assert!(file().contains(&waits), "unresolved");
+    filer.filed_by_hand(&b, "Theirs");
+    assert!(file().contains(&waits), "resolved to another id");
+    assert!(filer.unfiled(&a, "After"));
 }

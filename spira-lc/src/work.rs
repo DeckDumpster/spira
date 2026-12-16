@@ -11502,7 +11502,7 @@ mod tests {
     fn a_reference_on_a_draft_that_becomes_a_follow_ups_body_is_refused_at_done() {
         struct Empty;
         impl drafts::depends::Store for Empty {
-            fn links(&self) -> Result<Vec<drafts::depends::Link>, String> {
+            fn redrafts(&self, _: &str) -> Result<Vec<drafts::depends::Link>, String> {
                 Ok(vec![])
             }
             fn carrying(&self, _: &str) -> Result<Vec<String>, String> {

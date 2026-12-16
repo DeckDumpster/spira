@@ -269,12 +269,24 @@ pub fn depends_references(body: &str) -> Vec<String> {
         .collect()
 }
 
-/// [`depends_refusal`] for a line that names a reference: `--depends-on` is exactly what `deps`
-/// says the line resolves to, and one id more for each `draft N`.
+/// Whether the line names `draft N` or a reference: what only the request's record turns into ids.
+pub fn depends_needs_record(body: &str) -> bool {
+    let tokens = depends_line(body).unwrap_or_default();
+    tokens.iter().any(|t| {
+        matches!(
+            drafts::depends::token(t),
+            Some(drafts::depends::Token::Draft(_) | drafts::depends::Token::Work(_))
+        )
+    })
+}
+
+/// [`depends_refusal`] for such a line: `--depends-on` is exactly the ids `deps` says its
+/// references resolve to, the ids it names bare, and the id `filed` gives each `draft N`.
 pub fn depends_refusal_over(
     body: &str,
     depends_on: &[String],
     deps: &drafts::depends::Deps,
+    filed: &dyn Fn(u32) -> Option<String>,
 ) -> Option<String> {
     if let Some(t) = depends_prose(body) {
         return Some(prose_refusal(&t));
@@ -282,39 +294,39 @@ pub fn depends_refusal_over(
     if let Some(why) = deps.unresolved() {
         return Some(format!("the body's `Depends:` line names {why}. Spira files a matched draft itself once every reference resolves"));
     }
-    let named = depends_line(body).unwrap_or_default();
-    let draft_count = named
-        .iter()
-        .filter(|t| {
-            matches!(
-                drafts::depends::token(t),
-                Some(drafts::depends::Token::Draft(_))
-            )
-        })
-        .count();
-    let expected: std::collections::BTreeSet<&String> = named
-        .iter()
-        .filter_map(|t| deps.resolved.get(t))
-        .flatten()
-        .collect();
+    let mut expected = std::collections::BTreeSet::new();
+    for t in depends_line(body).unwrap_or_default() {
+        match (deps.resolved.get(&t), drafts::depends::token(&t)) {
+            (Some(ids), _) => expected.extend(ids.iter().cloned()),
+            (None, Some(drafts::depends::Token::Id(id))) => {
+                expected.insert(id);
+            }
+            (None, Some(drafts::depends::Token::Draft(n))) => match u32::try_from(n).ok().and_then(filed) {
+                Some(id) => {
+                    expected.insert(id);
+                }
+                None => return Some(format!("the body's `Depends:` line names draft {n}, which has not been filed: file draft {n} first")),
+            },
+            (None, Some(drafts::depends::Token::Work(_)) | None) => {}
+        }
+    }
     let missing: Vec<&str> = expected
         .iter()
         .filter(|i| !depends_on.contains(i))
-        .map(|i| i.as_str())
+        .map(String::as_str)
         .collect();
     let extra: Vec<&str> = depends_on
         .iter()
-        .filter(|d| !expected.contains(d))
+        .filter(|d| !expected.contains(*d))
         .map(String::as_str)
         .collect();
-    if missing.is_empty() && extra.len() == draft_count {
+    if missing.is_empty() && extra.is_empty() {
         return None;
     }
-    let expected: Vec<&str> = expected.iter().map(|i| i.as_str()).collect();
+    let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
     Some(format!(
-        "the body's `Depends:` line resolves to [{}]{}, but --depends-on is [{}]: missing [{}], not named by the line [{}]. Pass --depends-on <id> for each",
+        "the body's `Depends:` line resolves to [{}], but --depends-on is [{}]: missing [{}], not named by the line [{}]. Pass --depends-on <id> for each",
         expected.join(", "),
-        if draft_count > 0 { format!(" plus the id of each of its {draft_count} `draft N`") } else { String::new() },
         depends_on.join(", "),
         missing.join(", "),
         extra.join(", ")

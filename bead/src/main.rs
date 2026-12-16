@@ -924,18 +924,20 @@ fn replacement_of(item: &str, title: &str, request: &str) -> Result<bool, i32> {
     Ok(true)
 }
 
+/// The id draft `n` of `request` was filed as; `titles` are its drafts in order.
+fn filed_draft(request: &bead::ShowRow, titles: &[String], n: u32) -> Option<String> {
+    let title = titles.get((n as usize).checked_sub(1)?)?;
+    let key = bead::draft_key(bead::DraftMark::Filed, title);
+    request.metadata.get(&key)?.as_str().map(str::to_string)
+}
+
 /// `body` with each `draft N` its `Retires:` lines name replaced by the id that draft of `request`
 /// was filed as; a draft not filed yet is refused.
 fn retires_filed(request: &bead::ShowRow, body: &str) -> Result<String, String> {
     let session = bead::Session::read(&request.notes, &request.metadata)
         .map_err(|e| e.why("the Skuld request"))?;
     let titles = bead::draft_blocks(&session);
-    let filed = |n: u32| {
-        let title = titles.get((n as usize).checked_sub(1)?)?;
-        let key = bead::draft_key(bead::DraftMark::Filed, title);
-        request.metadata.get(&key)?.as_str().map(str::to_string)
-    };
-    bead::retires::with_filed(body, &filed).map_err(|n| {
+    bead::retires::with_filed(body, &|n| filed_draft(request, &titles, n)).map_err(|n| {
         format!("a `Retires:` line names draft {n}, which has not been filed: file draft {n} first, then this one, so the line holds the id it was filed as")
     })
 }
@@ -1805,10 +1807,25 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
             }
         }
         github_ref = issue.clone().or(resolved);
-        let refused = match line_deps(&id, &title, &body) {
-            Ok(Some(deps)) => bead::depends_refusal_over(&body, &depends_on, &deps),
-            Ok(None) => bead::depends_refusal(&body, &depends_on),
+        let deps = match line_deps(&id, &title, &body) {
+            Ok(d) => d,
             Err(rc) => return rc,
+        };
+        let refused = if deps.is_some() || bead::depends_needs_record(&body) {
+            match bead::Session::read(&request.notes, &request.metadata) {
+                Ok(session) => {
+                    let titles = bead::draft_blocks(&session);
+                    bead::depends_refusal_over(
+                        &body,
+                        &depends_on,
+                        &deps.unwrap_or_default(),
+                        &|n| filed_draft(&request, &titles, n),
+                    )
+                }
+                Err(e) => Some(e.why("the Skuld request")),
+            }
+        } else {
+            bead::depends_refusal(&body, &depends_on)
         };
         if let Some(why) = refused {
             complain(&format!("bead: refusing: {why}"));

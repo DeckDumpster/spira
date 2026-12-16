@@ -61,10 +61,11 @@ impl Fake {
 }
 
 impl drafts::depends::Store for Fake {
-    fn links(&self) -> Result<Vec<drafts::depends::Link>, String> {
-        let requests = self.rows.iter().filter(|(id, _)| *id != "sp-pass");
-        Ok(requests
+    fn redrafts(&self, origin: &str) -> Result<Vec<drafts::depends::Link>, String> {
+        let links = self.rows.iter();
+        Ok(links
             .map(|(id, r)| drafts::depends::Link::of(id, &r.description))
+            .filter(|l| l.origin.as_deref() == Some(origin))
             .collect())
     }
     fn carrying(&self, issue: &str) -> Result<Vec<String>, String> {
@@ -82,6 +83,7 @@ impl drafts::depends::Store for Fake {
                 .states
                 .get(id)
                 .map_or(String::new(), |s| s.as_str().to_string()),
+            request: id != "sp-pass",
         }))
     }
 }

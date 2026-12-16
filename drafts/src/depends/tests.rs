@@ -1,4 +1,5 @@
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
 use crate::notes::Notebook;
@@ -8,6 +9,7 @@ use crate::notes::Notebook;
 struct Fake {
     rows: BTreeMap<String, Row>,
     requests: Vec<String>,
+    read: RefCell<BTreeSet<String>>,
 }
 
 impl Fake {
@@ -35,6 +37,7 @@ impl Fake {
                 notes: book.notes,
                 metadata: book.metadata,
                 state: state.into(),
+                request: true,
             },
         );
     }
@@ -56,11 +59,12 @@ impl Fake {
 }
 
 impl Store for Fake {
-    fn links(&self) -> Result<Vec<Link>, String> {
+    fn redrafts(&self, origin: &str) -> Result<Vec<Link>, String> {
         Ok(self
             .requests
             .iter()
             .map(|id| Link::of(id, &self.rows[id].description))
+            .filter(|l| l.origin.as_deref() == Some(origin))
             .collect())
     }
     fn carrying(&self, issue: &str) -> Result<Vec<String>, String> {
@@ -68,6 +72,7 @@ impl Store for Fake {
         Ok(carrying.map(|(id, _)| id.clone()).collect())
     }
     fn row(&self, id: &str) -> Result<Option<Row>, String> {
+        self.read.borrow_mut().insert(id.to_string());
         Ok(self.rows.get(id).cloned())
     }
 }
@@ -314,4 +319,27 @@ fn done_refuses_what_no_filing_could_follow_and_accepts_the_rest() {
             "{line}: {said:?}"
         );
     }
+}
+
+#[test_id(tyqrrgi)]
+#[test]
+fn resolving_a_line_reads_only_what_it_reaches() {
+    let mut f = waiting_on("sp-named");
+    f.request("sp-named", "DONE", "brief", "", &[("B", "none")]);
+    f.mark("sp-named", DraftMark::Filed, "B", "sp-item");
+    f.request("sp-redo", "DONE", "Redraft of: sp-named\n", "", &[]);
+    f.request(
+        "sp-other",
+        "DONE",
+        "brief",
+        "github:o/r#2",
+        &[("C", "none")],
+    );
+    f.request("sp-again", "DONE", "Redraft of: sp-other\n", "", &[]);
+
+    assert_eq!(deps(&f).resolved["sp-named"], ["sp-item"]);
+    assert_eq!(
+        *f.read.borrow(),
+        BTreeSet::from(["sp-a", "sp-named", "sp-redo"].map(String::from))
+    );
 }

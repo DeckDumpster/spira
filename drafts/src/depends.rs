@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use serde::{Deserialize, Serialize};
 
 use crate::issue::sourced_ref;
-use crate::source_check::{redraft_of, redrafted_from};
+use crate::source_check::{redraft_chain, redraft_of, redrafted_from};
 use crate::{
     declined_reason, draft_blocks, draft_key, is_bead_token, last_headed, DraftMark, Kind, Session,
 };
@@ -148,12 +148,14 @@ pub struct Row {
     pub metadata: serde_json::Map<String, serde_json::Value>,
     /// The lifecycle state, empty while it has no row.
     pub state: String,
+    /// Whether it is a Skuld request.
+    pub request: bool,
 }
 
 /// The reads a resolution makes; each is made only for what the line reaches.
 pub trait Store {
-    /// Every Skuld request.
-    fn links(&self) -> Result<Vec<Link>, String>;
+    /// The Skuld requests redrafted from the origin `origin`, at any round.
+    fn redrafts(&self, origin: &str) -> Result<Vec<Link>, String>;
     /// The ids carrying the external ref `issue`.
     fn carrying(&self, issue: &str) -> Result<Vec<String>, String>;
     fn row(&self, id: &str) -> Result<Option<Row>, String>;
@@ -234,6 +236,8 @@ struct Loaded {
     entries: Vec<Entry>,
     blocks: Vec<String>,
     unreadable: Option<String>,
+    request: bool,
+    origin: Option<String>,
 }
 
 impl Loaded {
@@ -306,7 +310,7 @@ fn unsettled(id: &str, l: &Loaded) -> Option<String> {
 
 struct World<'a> {
     store: &'a dyn Store,
-    links: Vec<Link>,
+    redrafts: BTreeMap<String, Vec<Link>>,
     loaded: BTreeMap<String, Option<Loaded>>,
     repo: Option<String>,
     issue: Option<String>,
@@ -323,25 +327,55 @@ fn quoted(titles: &[&str]) -> String {
 
 impl<'a> World<'a> {
     fn open(store: &'a dyn Store, request: &str) -> Result<Self, String> {
-        let links = store.links()?;
-        let chain = chain_of(&links, request);
         let mut world = World {
             store,
-            links,
+            redrafts: BTreeMap::new(),
             loaded: BTreeMap::new(),
             repo: None,
             issue: None,
-            chain,
+            chain: BTreeSet::from([request.to_string()]),
         };
         if let Some(own) = world.load(request)? {
             world.repo = own.repo.clone();
             world.issue = own.issue.clone();
+            world.chain = world.chain_of(request, own.origin.as_deref())?;
         }
         Ok(world)
     }
 
-    fn is_request(&self, id: &str) -> bool {
-        self.links.iter().any(|l| l.id == id)
+    fn redrafts(&mut self, origin: &str) -> Result<Vec<Link>, String> {
+        if let Some(held) = self.redrafts.get(origin) {
+            return Ok(held.clone());
+        }
+        let found = self.store.redrafts(origin)?;
+        self.redrafts.insert(origin.to_string(), found.clone());
+        Ok(found)
+    }
+
+    /// The requests of `request`'s redraft chain, as the decider counts its rounds.
+    fn chain_of(
+        &mut self,
+        request: &str,
+        origin: Option<&str>,
+    ) -> Result<BTreeSet<String>, String> {
+        let root = origin.unwrap_or(request).to_string();
+        let redrafts = self.redrafts(&root)?;
+        let mut chain = vec![(root.as_str(), None, "")];
+        chain.extend(
+            redrafts
+                .iter()
+                .map(|l| (l.id.as_str(), Some(root.as_str()), "")),
+        );
+        let members = redraft_chain(&chain, request).map(|(members, _)| members);
+        Ok(members
+            .unwrap_or_else(|| vec![request])
+            .into_iter()
+            .map(str::to_string)
+            .collect())
+    }
+
+    fn is_request(&mut self, id: &str) -> Result<bool, String> {
+        Ok(self.load(id)?.is_some_and(|l| l.request))
     }
 
     fn load(&mut self, id: &str) -> Result<Option<Loaded>, String> {
@@ -368,6 +402,8 @@ impl<'a> World<'a> {
                     entries,
                     blocks,
                     unreadable,
+                    request: row.request,
+                    origin: redraft_of(&row.description).map(str::to_string),
                 })
             }
         };
@@ -376,11 +412,12 @@ impl<'a> World<'a> {
     }
 
     /// `from` and every redraft made from one of them.
-    fn with_redrafts(&self, from: Vec<String>) -> BTreeSet<String> {
+    fn with_redrafts(&mut self, from: Vec<String>) -> Result<BTreeSet<String>, String> {
         let mut found: BTreeSet<String> = from.iter().cloned().collect();
         let mut next = from;
         while let Some(at) = next.pop() {
-            for l in &self.links {
+            let origin = self.load(&at)?.and_then(|l| l.origin);
+            for l in self.redrafts(origin.as_deref().unwrap_or(&at))? {
                 if l.parent.as_ref().or(l.origin.as_ref()) == Some(&at)
                     && found.insert(l.id.clone())
                 {
@@ -388,7 +425,7 @@ impl<'a> World<'a> {
                 }
             }
         }
-        found
+        Ok(found)
     }
 
     /// The requests of this repository a target covers.
@@ -396,15 +433,17 @@ impl<'a> World<'a> {
         let from = match target {
             Target::Id(id) => vec![id.clone()],
             Target::Issue(issue) => {
-                let carrying = self.store.carrying(issue)?;
-                carrying
-                    .into_iter()
-                    .filter(|id| self.is_request(id))
-                    .collect()
+                let mut requests = Vec::new();
+                for id in self.store.carrying(issue)? {
+                    if self.is_request(&id)? {
+                        requests.push(id);
+                    }
+                }
+                requests
             }
         };
         let mut found = Vec::new();
-        for id in self.with_redrafts(from) {
+        for id in self.with_redrafts(from)? {
             let Some(l) = self.load(&id)? else { continue };
             let sourced = match target {
                 Target::Id(_) => true,
@@ -421,9 +460,7 @@ impl<'a> World<'a> {
     fn id_fault(&mut self, id: &str) -> Result<Option<&'static str>, String> {
         let own = self.repo.clone();
         Ok(match self.load(id)? {
-            Some(l) if self.is_request(id) => {
-                (l.repo != own).then_some("it belongs to another repository")
-            }
+            Some(l) if l.request => (l.repo != own).then_some("it belongs to another repository"),
             _ => Some("there is no such Skuld request"),
         })
     }
@@ -502,15 +539,15 @@ impl<'a> World<'a> {
     }
 
     /// The reference a token is, if it names a request's or an issue's work.
-    fn reference(&self, t: &str) -> Option<Reference> {
-        match token(t)? {
-            Token::Work(r) => Some(r),
-            Token::Id(id) if self.is_request(&id) => Some(Reference {
+    fn reference(&mut self, t: &str) -> Result<Option<Reference>, String> {
+        Ok(match token(t) {
+            Some(Token::Work(r)) => Some(r),
+            Some(Token::Id(id)) if self.is_request(&id)? => Some(Reference {
                 target: Target::Id(id),
                 title: None,
             }),
-            Token::Id(_) | Token::Draft(_) => None,
-        }
+            Some(Token::Id(_) | Token::Draft(_)) | None => None,
+        })
     }
 
     fn unfiled(&mut self, node: &Node) -> Result<Option<(Entry, Vec<String>)>, String> {
@@ -536,7 +573,7 @@ impl<'a> World<'a> {
                 }
                 continue;
             }
-            let Some(r) = self.reference(&t) else {
+            let Some(r) = self.reference(&t)? else {
                 continue;
             };
             for (id, l) in self.covered(&r.target)? {
@@ -619,7 +656,7 @@ impl<'a> World<'a> {
         let mut deps = Deps::default();
         let mut any = false;
         for t in Loaded::tokens(body) {
-            let Some(r) = self.reference(&t) else {
+            let Some(r) = self.reference(&t)? else {
                 if let Some(Token::Id(id)) = token(&t) {
                     deps.resolved.insert(t, vec![id]);
                     any = true;
@@ -668,24 +705,6 @@ fn shown(id: &str, l: &Loaded) -> Covered {
     }
 }
 
-/// The requests joined to `request` by the redrafts made from one another.
-fn chain_of(links: &[Link], request: &str) -> BTreeSet<String> {
-    let mut chain = BTreeSet::from([request.to_string()]);
-    let mut next = vec![request.to_string()];
-    while let Some(at) = next.pop() {
-        for l in links {
-            for up in [&l.parent, &l.origin].into_iter().flatten() {
-                for (from, to) in [(&l.id, up), (up, &l.id)] {
-                    if *from == at && chain.insert(to.clone()) {
-                        next.push(to.clone());
-                    }
-                }
-            }
-        }
-    }
-    chain
-}
-
 /// Whether a line of `bodies` names anything a store read is needed for.
 pub fn reads_needed<'a>(bodies: impl IntoIterator<Item = &'a str>) -> bool {
     bodies.into_iter().any(|body| {
@@ -723,7 +742,7 @@ const OWN_CHAIN: &str = "; name a draft of this request as `draft N`";
 impl World<'_> {
     /// Why `work done` refuses the token `t`; `new_item` when its draft is filed as a new item.
     fn refusal(&mut self, t: &str, new_item: bool) -> Result<Option<String>, String> {
-        let Some(r) = self.reference(t) else {
+        let Some(r) = self.reference(t)? else {
             return Ok(match token(t) {
                 Some(Token::Id(id)) if self.store.row(&id)?.is_none() => {
                     Some("there is no such item or Skuld request".to_string())
