@@ -6320,13 +6320,14 @@ pub(crate) mod verdict_run {
         let shipped = |file: String| {
             std::fs::read_to_string(testkit::manifest_dir().join("../spira/runes").join(file))
         };
-        let vars = shipped(format!("{name}.rune"))
-            .unwrap()
-            .lines()
-            .filter_map(|l| l.split_once('='))
-            .filter(|(k, _)| k.starts_with("RUNE_") && *k != "RUNE_STATUTE_CORE")
-            .map(|(k, v)| (k.to_string(), v.trim_matches('"').to_string()))
-            .collect();
+        let text = shipped(format!("{name}.rune")).unwrap();
+        let mut vars: std::collections::BTreeMap<String, String> =
+            spira_config::rune_file::parse(name, &text, &|_| None)
+                .unwrap()
+                .into_iter()
+                .collect();
+        // The fixture renders no memories, so a core statute would be missing.
+        vars.remove("RUNE_STATUTE_CORE");
         let template = shipped(format!("{name}.md")).unwrap();
         let row = serde_json::json!({"id": "sp-x", "title": "t", "description": "the-description-text", "notes": "the-note-text"});
         rendered_task(
@@ -6377,6 +6378,28 @@ pub(crate) mod verdict_run {
     }
 
     #[test_id(t07ty4g)]
+    #[test]
+    fn a_withholding_rune_is_shown_no_note_whichever_way_its_brief_is_written() {
+        static BD: NotedBd = NotedBd;
+        for (static_prompt, template) in [(false, "{{BEAD}}"), (true, "builder")] {
+            let mut vars = vec![("RUNE_NOTES_WITHHELD".to_string(), "why".to_string())];
+            if static_prompt {
+                vars.push(("RUNE_STATIC_PROMPT".to_string(), "1".to_string()));
+            }
+            let rune = Rune::from_vars("builder", &vars.into_iter().collect());
+            let row =
+                serde_json::json!({"id": "sp-x", "description": "d", "notes": "the-note-text"});
+            let task = rendered_task(&BlockedLc("sp-dep"), "other", rune, |r| {
+                std::fs::write(r.home().join("runes/builder.md"), template).unwrap();
+                r.d.bd = &BD;
+                r.s.claimed_raw = row.to_string();
+                r.write_brief(Path::new("w"), 0, ("", ""), "", "", "", &[])
+            });
+            assert!(!task.contains("the-note-text"), "{static_prompt}: {task}");
+        }
+    }
+
+    #[test_id(tdtibrw)]
     #[test]
     fn the_steward_session_is_not_shown_the_note_on_its_item() {
         let task = noted_task("steward");

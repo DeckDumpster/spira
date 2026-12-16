@@ -28,7 +28,7 @@ RUNE_HEARTBEAT_SECONDS=30
 # and change, diff with the space so `git difftool` is not; the --out, -O and --op denials keep them
 # from writing a file. No `work ask`: the steward notes and never asks the operator.
 # Declares that the item's notes are left out of the brief; the value is what `bead.sh amend` names.
-RUNE_NOTES_WITHHELD="it reads the judged item's description (an upkeep pass: its own) through work verdict show, so add the text there with bead.sh amend <that item> --append <file>"
+RUNE_NOTES_WITHHELD="it reads the judged item's description (an upkeep pass: its own) through work verdict show, so add the text there with bead.sh amend <that item> --append-body <file>"
 RUNE_PERMISSIONS=enforced
 RUNE_TOOLS="Bash(work ack *),Bash(work logs*),Bash(work show*),Bash(work verdict*),Bash(work note*),Bash(work blocked*),Bash(work done*),Bash(work law*),Bash(work * --help),Bash(steward machinery *),Bash(steward look *),Bash(git show*),Bash(git log*),Bash(git diff *),Bash(git grep*),Bash(git status*),Bash(git ls-tree*),Bash(git for-each-ref*),Bash(git rev-parse*),Bash(cat *),Bash(head *),Bash(tail *),Bash(ls *),Bash(grep *),Bash(wc *),Read,Glob,Grep,TodoWrite,Edit(/{{SCRATCH}}/**)"
 RUNE_DENIED_TOOLS="Bash(git* -O*),Bash(git*--op*),Bash(git*--out*),Bash(git blame*)"

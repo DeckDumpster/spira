@@ -237,6 +237,12 @@ fn complain(line: &str) {
     eprintln!("{line}");
 }
 
+fn say(line: &str) {
+    #[cfg(test)]
+    TEST_SAID.with(|s| s.borrow_mut().push(line.to_string()));
+    println!("{line}");
+}
+
 /// A read through the content door.
 fn door(args: &[String]) -> (i32, String) {
     match lc() {
@@ -2987,13 +2993,13 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
         _ => Ok(Vec::new()),
     };
     for line in bead::claimdesc::amend_report(&id, &applied, &notified, &claimants) {
-        println!("bead: amend: {line}");
+        say(&format!("bead: amend: {line}"));
     }
     rc
 }
 
 fn claimants_of(home: &str, id: &str) -> bead::claimdesc::Claimants {
-    let (_, shown) = door(&s(&["show", id, "--json"]));
+    let (_, shown) = door(&s(&["show", id, "--json"])); // BDQ_READ_CONSIDERED="through the content door, as every read here"
     let row =
         bead::parse_show_row(&shown).ok_or_else(|| format!("{id}'s labels cannot be read"))?;
     let roster = spira_config::process::cfg("SPIRA_RUNES")?;
@@ -4503,6 +4509,42 @@ mod tests {
             .expect("the fixture resolves");
         assert_eq!(rc, 1, "{}", said());
         assert_eq!(said(), "bead: amend: SPIRA_MAIL is not configured");
+    }
+
+    fn amend_unheld(tag: &str, answers: Vec<(&'static str, i32, &'static str)>) -> String {
+        let dir = testkit::TempDir::new(tag);
+        let home = testkit::manifest_dir().join("../spira");
+        let toml = spira_config::process::fixture_toml(dir.path(), &[]);
+        let _env = testkit::env(&[
+            ("SPIRA_TOML", Some(&toml.to_string_lossy())),
+            ("SPIRA_HOME", Some(&home.to_string_lossy())),
+            (
+                "SPIRA_RUNES_DIR",
+                Some(&home.join("runes").to_string_lossy()),
+            ),
+        ]);
+        TEST_SAID.with(|s| s.borrow_mut().clear());
+        install(answers);
+        let args = argv(&["sp-a", "--note", "n"]);
+        let rc = spira_config::process::with_fresh(|| cmd_amend(&home.to_string_lossy(), &args))
+            .expect("the fixture resolves");
+        assert_eq!(rc, 0, "{}", said());
+        said()
+    }
+
+    #[test_id(tf07u6x)]
+    #[test]
+    fn amending_an_unheld_issue_match_item_says_the_next_pass_reads_it() {
+        let row = r#"[{"id":"sp-a","labels":["spira","issue-match","repo:r"]}]"#;
+        let said = amend_unheld("bead-amend-unheld", vec![("content show", 0, row)]);
+        assert!(said.contains("reaches the next issue-match pass"), "{said}");
+    }
+
+    #[test_id(t576peg)]
+    #[test]
+    fn amending_an_item_whose_labels_cannot_be_read_reports_no_delivery() {
+        let said = amend_unheld("bead-amend-unread", vec![("content show", 1, "down")]);
+        assert!(said.contains("sp-a's labels cannot be read"), "{said}");
     }
 
     #[test_id(t5abe2z)]

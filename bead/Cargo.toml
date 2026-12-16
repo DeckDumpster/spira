@@ -24,13 +24,13 @@ name = "it"
 path = "tests/it/main.rs"
 required-features = ["integration"]
 
-# one-test-program: edits the process environment through testkit::env, which env-edit-shared-binary refuses in a module of a multi-file target
 # one-test-program: it edits the environment the shipped runes read
 [[test]]
 name = "amend_line"
 path = "tests/amend_line.rs"
 required-features = ["integration"]
 
+# one-test-program: edits the process environment through testkit::env, which env-edit-shared-binary refuses in a module of a multi-file target
 [[test]]
 name = "door_contract"
 path = "tests/door_contract.rs"

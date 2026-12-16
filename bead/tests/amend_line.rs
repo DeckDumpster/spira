@@ -37,4 +37,8 @@ fn an_unheld_steward_item_is_said_not_to_reach_its_session_and_what_does() {
         "{line}"
     );
     assert!(line.contains("work verdict show"), "{line}");
+    assert!(
+        line.contains("bead.sh amend <that item> --append-body"),
+        "{line}"
+    );
 }
