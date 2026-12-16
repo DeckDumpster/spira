@@ -124,6 +124,27 @@ impl Backup {
         }
     }
 
+    /// Puts a `dolt` on the script's PATH that runs `body` when its arguments match `pattern`,
+    /// then, as for every other call, hands over to the real one unless `body` exited.
+    fn dolt_does(&self, pattern: &str, body: &str) {
+        let path = std::env::var_os("PATH").unwrap();
+        let real = std::env::split_paths(&path)
+            .map(|d| d.join("dolt"))
+            .find(|p| p.is_file())
+            .expect("dolt is on PATH");
+        testkit::write_exe(
+            self.w.dir.join("release/bin/dolt"),
+            &format!(
+                "#!/bin/sh\ncase \"$*\" in {pattern}) {body} ;; esac\nexec '{}' \"$@\"\n",
+                real.display()
+            ),
+        );
+    }
+
+    fn drill_verdict(&self) -> String {
+        std::fs::read_to_string(self.run_file(&format!("lc-backup/{DB}/drill.verdict"))).unwrap()
+    }
+
     /// Returns once the server says it accepts connections; it is killed, as a failed one is, on drop.
     fn start_server(&mut self) {
         let mut cmd = Command::new("sh");
@@ -408,6 +429,116 @@ fn a_drill_with_the_server_killed_defers_and_leaves_the_database_free_for_one() 
     assert!(said.contains("DEFERRED"), "{said}");
     assert!(said.contains("live store did not answer a probe"), "{said}");
     b.a_server_starts_and_answers();
+}
+
+/// The bytes a verdict line says the restore step read and wrote, each required to be positive.
+fn restore_step_io(line: &str) -> (u64, u64) {
+    let io = line
+        .split_once(", restore ")
+        .and_then(|(_, step)| step.split_once("s (read "))
+        .and_then(|(_, rest)| rest.split_once(" B)"))
+        .unwrap_or_else(|| panic!("no restore step figures: {line}"))
+        .0;
+    let (read, wrote) = io
+        .split_once(" B, wrote ")
+        .unwrap_or_else(|| panic!("{line}"));
+    let figure = |n: &str| n.parse::<u64>().unwrap_or_else(|_| panic!("{line}"));
+    let (read, wrote) = (figure(read), figure(wrote));
+    assert!(read > 0 && wrote > 0, "{line}");
+    (read, wrote)
+}
+
+fn names_the_restore_set(line: &str) {
+    let set = line
+        .split_once("; restore set ")
+        .and_then(|(_, rest)| rest.split_once(" bytes"))
+        .unwrap_or_else(|| panic!("no restore set bytes: {line}"))
+        .0;
+    assert!(set.parse::<u64>().unwrap() > 0, "{line}");
+}
+
+fn line_with<'a>(said: &'a str, mark: &str) -> &'a str {
+    said.lines()
+        .find(|l| l.contains(mark))
+        .unwrap_or_else(|| panic!("no {mark:?} line: {said}"))
+}
+
+#[test_id(thjxqf0)]
+#[test]
+fn a_passing_drills_verdict_names_the_bytes_its_restore_step_read_and_wrote() {
+    const MOVED: u64 = 50_000_000;
+    let b = Backup::new();
+    b.lc_backup(&["run"]);
+    b.dolt_does(
+        "'backup restore '*",
+        &format!("head -c {MOVED} /dev/zero >/dev/null"),
+    );
+    let said = b.lc_backup(&["drill", "--db", DB]);
+    let (read, wrote) = restore_step_io(line_with(&said, "drill ok"));
+    assert!(read >= MOVED && wrote >= MOVED, "a child's bytes: {said}");
+}
+
+#[test_id(tv2drgu)]
+#[test]
+fn a_restore_names_the_bytes_its_restore_step_read_and_wrote() {
+    let b = Backup::new();
+    b.lc_backup(&["run"]);
+    let path = |p: &str| b.w.dir.join(p).display().to_string();
+    let (from, into) = (path("bucket"), path("restored"));
+    let said = b.lc_backup(&["restore", "--from", &from, "--db", DB, "--into", &into]);
+    restore_step_io(line_with(&said, "restore ok"));
+}
+
+#[test_id(ty3ov7w)]
+#[test]
+fn a_drill_failing_after_its_restore_names_the_restore_set_and_the_restore_steps_bytes() {
+    let b = Backup::new();
+    b.lc_backup(&["run"]);
+    b.dolt_does(
+        "*--host*'SELECT COUNT(*) FROM `t`'*",
+        "printf 'COUNT(*)\\n1\\n'; exit 0",
+    );
+    let (ok, said) = b.lc_backup_said(&["drill", "--db", DB], &[]);
+    assert!(!ok, "{said}");
+    let verdict = b.drill_verdict();
+    let line = line_with(&verdict, "count t: live 1 != restored 5000");
+    names_the_restore_set(line);
+    restore_step_io(line);
+}
+
+#[test_id(t3qcaqs)]
+#[test]
+fn a_drill_stopped_after_its_restore_names_the_restore_set_and_the_restore_steps_bytes() {
+    let b = Backup::new();
+    b.lc_backup(&["run"]);
+    // The supervisor's pid is its marks file's suffix; its stop ends this shim with the drill.
+    b.dolt_does(
+        "*--host*'SHOW FULL TABLES'*",
+        &format!(
+            "for m in '{}'/.drill-marks.*; do kill -TERM \"${{m##*.}}\"; done; exec tail -f /dev/null",
+            b.run_file("lc-backup").display()
+        ),
+    );
+    b.lc_backup(&["drill", "--db", DB]);
+    let verdict = b.drill_verdict();
+    let line = line_with(&verdict, "stopped by the operator during head check");
+    names_the_restore_set(line);
+    restore_step_io(line);
+}
+
+#[test_id(t3w8lf5)]
+#[test]
+fn restore_step_bytes_that_cannot_be_read_are_printed_as_unknown() {
+    let b = Backup::new();
+    b.lc_backup(&["run"]);
+    // Ends the shell that reads the counts, before it can.
+    b.dolt_does("'backup restore '*", "kill -KILL $PPID; exit 1");
+    let (ok, said) = b.lc_backup_said(&["drill", "--db", DB], &[]);
+    assert!(!ok, "{said}");
+    let verdict = b.drill_verdict();
+    let line = line_with(&verdict, "restore of ");
+    names_the_restore_set(line);
+    assert!(line.contains("s (read ? B, wrote ? B)"), "{line}");
 }
 
 fn running(pid: &str) -> bool {
