@@ -317,14 +317,27 @@ mod saga_tests {
     #[test_id(t665hli)]
     #[test]
     fn another_tools_saga_is_summarized_and_its_untold_verdict_is_none() {
-        let saga = saga::entries(
-            include_bytes!("../../saga/tests/fixtures/acp/agy-refused-then-told-why.saga"),
-            "",
-        )
-        .unwrap();
-        assert_eq!(verdict_text(&saga), None);
-        let calls: u64 = summarize(&saga, "").tool_calls.values().sum();
-        assert_eq!(calls, 6);
+        macro_rules! acp {
+            ($($name:literal),*) => {[$((
+                $name,
+                include_str!(concat!("../../saga/tests/fixtures/acp/", $name, ".saga")),
+            )),*]};
+        }
+        for (name, text) in acp!(
+            "agy-never-answered",
+            "agy-refused-then-told-why",
+            "codex-refused-then-told-why"
+        ) {
+            let saga = saga::entries(text.as_bytes(), "").unwrap();
+            assert_eq!(verdict_text(&saga), None, "{name}");
+            let calls: u64 = summarize(&saga, "").tool_calls.values().sum();
+            let started = saga
+                .iter()
+                .filter(|e| matches!(e.body, Body::CallStarted { .. }))
+                .count();
+            assert_eq!(calls, started as u64, "{name}");
+            assert!(calls > 0, "{name}");
+        }
     }
 
     #[test_id(t5knz0x)]

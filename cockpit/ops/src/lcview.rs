@@ -5001,13 +5001,24 @@ mod tests {
     #[test_id(t437fl7)]
     #[test]
     fn another_tools_saga_shows_its_last_lines() {
-        let saga = saga::entries(
-            include_bytes!("../../../saga/tests/fixtures/acp/agy-never-answered.saga"),
-            "",
-        )
-        .unwrap();
-        let shown = tail_lines(&saga, 2);
-        assert_eq!(shown.last().unwrap(), "▸ run_command ls -la /work");
+        macro_rules! acp {
+            ($($name:literal),*) => {[$((
+                $name,
+                include_str!(concat!("../../../saga/tests/fixtures/acp/", $name, ".saga")),
+            )),*]};
+        }
+        for (name, text) in acp!(
+            "agy-never-answered",
+            "agy-refused-then-told-why",
+            "codex-refused-then-told-why"
+        ) {
+            let saga = saga::entries(text.as_bytes(), "").unwrap();
+            let shown = tail_lines(&saga, 2);
+            assert!(!shown.is_empty(), "{name}");
+            if name == "agy-never-answered" {
+                assert_eq!(shown.last().unwrap(), "▸ run_command ls -la /work");
+            }
+        }
     }
 
     #[test_id(tnmmagv)]

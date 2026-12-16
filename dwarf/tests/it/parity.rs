@@ -147,53 +147,160 @@ fn a_saga_of_another_version_or_with_a_broken_line_is_refused_by_name_by_every_d
     }
 }
 
-/// The session arrives one entry at a time, at the times it recorded: the silence watch sees each
-/// write, the heartbeat each move, and the cockpit's fold each thing done.
+/// The heartbeat's view of a session whose saga grows by one entry a beat, on a clock that
+/// reads what the entry recorded. After the last entry the clock runs on in silence.
+struct Arriving {
+    saga: PathBuf,
+    state: PathBuf,
+    entries: Vec<saga::Entry>,
+    lease_s: i64,
+    seen: std::sync::Mutex<Seen>,
+}
+
+#[derive(Default)]
+struct Seen {
+    next: usize,
+    clock: i64,
+    lapsed: Option<String>,
+}
+
+impl Arriving {
+    fn write_next(&self, seen: &mut Seen) {
+        use std::io::Write;
+        let entry = &self.entries[seen.next];
+        seen.next += 1;
+        seen.clock = seen.clock.max(entry.at / 1000);
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.saga)
+            .unwrap();
+        file.write_all(entry.line().as_bytes()).unwrap();
+        file.set_modified(
+            std::time::UNIX_EPOCH + std::time::Duration::from_secs(seen.clock as u64),
+        )
+        .unwrap();
+        if let saga::Body::CallStarted { name, .. } = &entry.body {
+            let act = trace::trace_last(&self.saga, MARK);
+            assert!(act.starts_with(name.as_str()), "{act}");
+        }
+    }
+
+    fn written(&self, path: &str) -> Option<String> {
+        std::fs::read_to_string(self.state.join("dwarf").join(path)).ok()
+    }
+}
+
+impl session::Beat for Arriving {
+    fn now(&self) -> i64 {
+        self.seen.lock().unwrap().clock
+    }
+    fn trace_mtime(&self) -> i64 {
+        session::mtime(&self.saga)
+    }
+    fn trace_progress(&self) -> u64 {
+        checkpoint::trace_progress(&self.saga)
+    }
+    fn trace_last(&self, _: usize) -> String {
+        trace::trace_last(&self.saga, MARK)
+    }
+    fn fuse(&self) -> String {
+        "0".into()
+    }
+    /// One command that writes nothing, so that only the saga says whether the session moves.
+    fn descendants(&self, _: i32) -> Vec<session::Proc> {
+        vec![session::Proc {
+            pid: 7,
+            start: 7,
+            wchar: Some(0),
+            argv: "agent-command".into(),
+        }]
+    }
+    fn age_secs(&self, _: &session::Proc, _: i64) -> Option<i64> {
+        Some(1)
+    }
+    /// Called at the end of each beat: judges what the beat did with the entry before it, then
+    /// lets the next one arrive.
+    fn renew(&self, _: i64) -> bool {
+        let mut seen = self.seen.lock().unwrap();
+        let n = seen.next;
+        let still = self.written("sp-x.still").is_some();
+        let lease: i64 = self.written("sp-x.lease").unwrap().parse().unwrap();
+        // The first entry is there before the watch starts, so its beat has nothing to judge.
+        if n > 1 && n <= self.entries.len() {
+            let entry = &self.entries[n - 1];
+            let beat_only = matches!(entry.body, saga::Body::StillWorking { moved: false, .. });
+            if !beat_only {
+                assert!(
+                    !still,
+                    "entry {n} is a move, and the silence watch saw none"
+                );
+            }
+            if entry.at / 1000 > self.entries[n - 2].at / 1000 {
+                assert_eq!(lease, seen.clock + self.lease_s, "entry {n}: lease renewed");
+            }
+        }
+        if n < self.entries.len() {
+            self.write_next(&mut seen);
+        } else {
+            if n == self.entries.len() {
+                seen.next += 1;
+            } else {
+                assert!(still, "a silent session is seen still");
+            }
+            seen.clock += self.lease_s / 4;
+        }
+        true
+    }
+    fn sent_back(&self) -> Option<String> {
+        None
+    }
+    fn disposition(&self, status: &str, note: &str) {
+        let mut seen = self.seen.lock().unwrap();
+        assert!(
+            seen.next > self.entries.len(),
+            "lapsed while entries arrived"
+        );
+        seen.lapsed = Some(format!("{status} {note}"));
+    }
+    fn log(&self, _: &str) {}
+}
+
 #[test_id(tqstn76)]
 #[test]
 fn a_recorded_session_is_read_entry_by_entry_as_it_arrives() {
-    use std::io::Write;
     let dir = TempDir::new("dwarf-live");
     let entries = saga_claude::translate_file(&fixtures().join("done.stream")).unwrap();
-    let saga = dir.path().join("live.saga");
-    let mut file = std::fs::File::create(&saga).unwrap();
-    let mut fold = trace::Scan::new(&saga, 0, 20);
-    let (mut progress, mut calls) = (0, 0);
-    // The recording's clock starts where its lines first carry a time of their own.
-    let start = 1_700_000_000;
-    for (n, entry) in entries.iter().enumerate() {
-        let at = start + n as u64;
-        let line = entry.line();
-        file.write_all(line.as_bytes()).unwrap();
-        file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(at))
-            .unwrap();
-        fold.feed_bytes(line.as_bytes(), MARK);
-
-        assert_eq!(session::mtime(&saga), at as i64, "entry {n}: silence watch");
-        let moved = checkpoint::trace_progress(&saga);
-        let still = matches!(entry.body, saga::Body::StillWorking { moved: false, .. });
-        assert_eq!(moved > progress, !still, "entry {n}: heartbeat");
-        progress = moved;
-        if let saga::Body::CallStarted { name, .. } = &entry.body {
-            calls += 1;
-            let act = trace::trace_last(&saga, MARK);
-            assert!(act.starts_with(name.as_str()), "entry {n}: {act}");
-            assert!(
-                fold.render_tail()
-                    .lines()
-                    .last()
-                    .unwrap()
-                    .contains(name.as_str()),
-                "entry {n}: {}",
-                fold.render_tail()
-            );
-            assert!(!checkpoint::at_boundary(&saga).unwrap());
-        }
-        assert!(fold
-            .render_stats(at as i64, at as i64)
-            .starts_with("QUIET=0\n"));
-    }
-    assert_eq!(calls, 4);
+    let gap = entries
+        .windows(2)
+        .map(|w| (w[1].at - w[0].at) / 1000)
+        .max()
+        .unwrap();
+    let lease_s = 4 * gap.max(1) + 4;
+    let beat = Arriving {
+        saga: dir.path().join("live.saga"),
+        state: dir.path().to_path_buf(),
+        entries,
+        lease_s,
+        seen: Default::default(),
+    };
+    beat.write_next(&mut beat.seen.lock().unwrap());
+    let stop = session::Stop::default();
+    // A group no process can be in: the lapse's signal reaches nothing.
+    stop.pgid
+        .store(i32::MAX - 1, std::sync::atomic::Ordering::SeqCst);
+    let heartbeat = session::Heartbeat {
+        bead: "sp-x".into(),
+        rune: "builder".into(),
+        run: dir.path().to_path_buf(),
+        lease_s,
+        every: std::time::Duration::from_millis(1),
+        wall_min: 1_000_000,
+    };
+    let ended = heartbeat.run(&beat, &stop, &Default::default());
+    assert_eq!(ended, Some(dwarf::decide::HbTick::Lapse));
+    let seen = beat.seen.lock().unwrap();
+    assert!(seen.lapsed.as_deref().unwrap().starts_with("lapsed "));
 }
 
 /// Sessions of two other tools, written from their recordings: every reader takes them.

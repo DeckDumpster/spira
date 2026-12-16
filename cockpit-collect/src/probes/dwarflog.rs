@@ -172,6 +172,44 @@ mod tests {
         }
     }
 
+    #[test_id(t2jye4k)]
+    #[test]
+    fn a_recorded_session_of_each_tool_reaches_the_pane_entry_by_entry() {
+        let sessions = [
+            (
+                "claude",
+                include_str!("../../../saga-claude/tests/fixtures/claude/done.saga"),
+            ),
+            (
+                "agy-never-answered",
+                include_str!("../../../saga/tests/fixtures/acp/agy-never-answered.saga"),
+            ),
+            (
+                "agy-refused",
+                include_str!("../../../saga/tests/fixtures/acp/agy-refused-then-told-why.saga"),
+            ),
+            (
+                "codex-refused",
+                include_str!("../../../saga/tests/fixtures/acp/codex-refused-then-told-why.saga"),
+            ),
+        ];
+        let dir = testkit::TempDir::new("dwarflog-recorded");
+        for (name, text) in sessions {
+            let log = dir.join(format!("{name}.saga"));
+            let mut logs = DwarfLogs::default();
+            for line in text.split_inclusive('\n') {
+                append(&log, line);
+                let tail = followed(&mut logs, &log);
+                assert!(!tail.contains("refused saga"), "{name}: {tail}");
+                let entry = saga::Entry::parse(line.trim_end()).unwrap();
+                if let saga::Body::CallStarted { name: call, .. } = entry.body {
+                    let last = tail.lines().last().unwrap_or_default();
+                    assert!(last.contains(&call), "{name}: {call}: {tail}");
+                }
+            }
+        }
+    }
+
     #[test_id(t1m91mh)]
     #[test]
     fn a_new_attempt_mark_starts_the_fold_again() {

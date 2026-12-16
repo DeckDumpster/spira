@@ -2171,6 +2171,29 @@ mod tests {
         }
     }
 
+    #[test_id(trxubxe)]
+    #[test]
+    fn another_tools_saga_is_read_from_its_tail() {
+        macro_rules! acp {
+            ($($name:literal),*) => {[$((
+                $name,
+                include_str!(concat!("../../../saga/tests/fixtures/acp/", $name, ".saga")),
+            )),*]};
+        }
+        let dir = testkit::TempDir::new("lcgather-acp");
+        for (name, text) in acp!(
+            "agy-never-answered",
+            "agy-refused-then-told-why",
+            "codex-refused-then-told-why"
+        ) {
+            let log = dir.path().join(name);
+            std::fs::write(&log, text).unwrap();
+            let tail = read_tail(&log, "=== spira attempt").unwrap();
+            assert!(!tail.lines.is_empty(), "{name}");
+            assert!(!tail.lines[0].contains("refused saga"), "{:?}", tail.lines);
+        }
+    }
+
     #[test_id(tab8p5s)]
     #[test]
     fn a_working_beads_growing_log_reaches_the_pane_without_rewriting_the_document() {
