@@ -15,6 +15,10 @@ pub(crate) const PERSONA: &str = "issue-match";
 pub(crate) const FILED_KEY: &str = "issue_match_pass";
 /// On the pass: the verdict it recorded and the tip.
 pub(crate) const VERDICT_KEY: &str = "issue_match_verdict";
+/// On the item's note, above the rows that are recorded and not counted.
+const APPLE_HEADING: &str = "Each row below comes from an Apple system face no Linux capture can carry, and is not the item's to fix.";
+/// Opens the third cell of such a row.
+const APPLE_MARK: &str = "apple-face";
 
 pub(crate) trait World {
     fn filed(&self, id: &str) -> Result<Filed, String>;
@@ -230,7 +234,7 @@ pub(crate) fn verb(
         ["cannot-check"] => cannot_check(world, pass, &t, stdin),
         _ => Err((
             CANNOT_TELL,
-            "work issue-match: usage: work issue-match show | none | differences <n> | cannot-check (rows on stdin)".into(),
+            "work issue-match: usage: work issue-match show | none | differences <n> | cannot-check (rows on stdin; a row of an Apple system face is `<image> | <render path> | apple-face <face>: <what differs>`)".into(),
         )),
     }
 }
@@ -489,25 +493,135 @@ fn settle(
         .map_err(cannot)
 }
 
+/// A verdict row whose image and render are good.
+struct Judged {
+    url: String,
+    render: PathBuf,
+    found: Found,
+}
+
+enum Found {
+    /// The render alone: nothing differs.
+    Nothing,
+    Difference(String),
+    AppleFace {
+        face: String,
+        what: String,
+    },
+}
+
+/// Whether `face` names one of the faces `MATCH_RULE` excuses, however a font stack spells it.
+fn is_apple_face(face: &str) -> bool {
+    let name: String = face
+        .chars()
+        .filter(|c| !matches!(c, '.' | ' ' | '-' | '_'))
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if ["applesystem", "blinkmacsystemfont", "systemui"].contains(&name.as_str()) {
+        return true;
+    }
+    // A cut or weight must follow the family, so a face that only starts alike is not one.
+    const CUTS: [&str; 11] = [
+        "text", "display", "rounded", "mono", "regular", "medium", "semibold", "bold", "light",
+        "italic", "compact",
+    ];
+    [
+        "sanfrancisco",
+        "sfpro",
+        "sfcompact",
+        "sfmono",
+        "sfui",
+        "sfns",
+    ]
+    .iter()
+    .filter_map(|family| name.strip_prefix(family))
+    .any(|rest| rest.is_empty() || CUTS.iter().any(|cut| rest.starts_with(cut)))
+}
+
+fn found(third: &str) -> Result<Found, (i32, String)> {
+    let Some(marked) = third.strip_prefix(APPLE_MARK) else {
+        return match third {
+            "" => Err(refused("a row says what differs")),
+            what => Ok(Found::Difference(what.into())),
+        };
+    };
+    let (face, what) = marked.split_once(':').unwrap_or((marked, ""));
+    let face = face.trim().trim_matches(['"', '\'', '`']);
+    if !is_apple_face(face) {
+        return Err(refused(format!(
+            "`{APPLE_MARK} {face}` names no Apple system face; a difference of any other face is counted, unmarked"
+        )));
+    }
+    match what.trim() {
+        "" => Err(refused("a row says what differs")),
+        what => Ok(Found::AppleFace {
+            face: face.into(),
+            what: what.into(),
+        }),
+    }
+}
+
+fn is_marked(cells: &[String]) -> bool {
+    matches!(cells, [_, _, third] if third.starts_with(APPLE_MARK))
+}
+
+fn judged(
+    world: &dyn World,
+    t: &Target,
+    images: &[Image],
+    n: usize,
+    cells: &[String],
+    shape: &str,
+) -> Result<Judged, (i32, String)> {
+    let (image, render, third) = match cells {
+        [image, render] => (image, render, None),
+        [image, render, third] => (image, render, Some(third)),
+        _ => return Err(refused(shape)),
+    };
+    let url = image_of(images, image)?.to_string();
+    let render = kept_render(world, t, n, render)?;
+    let found = third.map_or(Ok(Found::Nothing), |third| found(third))?;
+    Ok(Judged { url, render, found })
+}
+
+/// The marked rows as the item's note lists them, under their heading; empty when there are none.
+fn apple_section(rows: &[Judged]) -> String {
+    let listed: String = rows
+        .iter()
+        .filter_map(|r| match &r.found {
+            Found::AppleFace { face, what } => Some(format!(
+                "\n- {} | {} | {face}: {what}",
+                r.url,
+                r.render.display()
+            )),
+            _ => None,
+        })
+        .collect();
+    match listed.is_empty() {
+        true => listed,
+        false => format!("\n\n{APPLE_HEADING}{listed}"),
+    }
+}
+
 fn none(
     world: &mut dyn World,
     pass: &str,
     t: &Target,
     stdin: Option<&str>,
 ) -> Result<String, (i32, String)> {
+    const SHAPE: &str = "each row of a `none` is `<image> | <render path>`, or that and `| apple-face <face>: <what differs>`";
     let (row, moves) = waiting(world, t)?;
     let images = named(world, &t.item).map_err(cannot)?;
-    let mut renders: Vec<(&str, PathBuf)> = Vec::new();
+    let mut judgements = Vec::new();
     for (n, cells) in rows(stdin).iter().enumerate() {
-        let [image, render] = cells.as_slice() else {
-            return Err(refused("each row of a `none` is `<image> | <render path>`"));
-        };
-        let url = image_of(&images, image)?;
-        renders.push((url, kept_render(world, t, n + 1, render)?));
+        if cells.len() == 3 && !is_marked(cells) {
+            return Err(refused(SHAPE));
+        }
+        judgements.push(judged(world, t, &images, n + 1, cells, SHAPE)?);
     }
     if let Some(missing) = images
         .iter()
-        .find(|i| !renders.iter().any(|r| r.0 == i.url))
+        .find(|i| !judgements.iter().any(|j| j.url == i.url))
     {
         return Err(refused(format!("no render is given for {}", missing.url)));
     }
@@ -516,17 +630,18 @@ fn none(
             .event(&row, BeadEventKind::Matched { tip: t.tip.clone() })
             .map_err(cannot)?;
     }
-    let listed: Vec<String> = renders
+    let renders: String = judgements
         .iter()
-        .map(|(url, render)| format!("- {url} | {}", render.display()))
+        .filter(|j| matches!(j.found, Found::Nothing))
+        .map(|j| format!("\n- {} | {}", j.url, j.render.display()))
         .collect();
     world
         .note(
             &t.item,
             &format!(
-                "Issue match at {}: no difference.\n{}",
+                "Issue match at {}: no difference.{renders}{}",
                 t.tip,
-                listed.join("\n")
+                apple_section(&judgements)
             ),
         )
         .map_err(cannot)?;
@@ -541,44 +656,50 @@ fn differences(
     n: &str,
     stdin: Option<&str>,
 ) -> Result<String, (i32, String)> {
+    const SHAPE: &str = "each row of a `differences` is `<image> | <render path> | <what differs>`";
     let (row, moves) = waiting(world, t)?;
     let images = named(world, &t.item).map_err(cannot)?;
     let listed = rows(stdin);
-    let n: usize = n
-        .parse()
-        .ok()
-        .filter(|n| *n > 0)
-        .ok_or_else(|| refused(format!("{n:?} is not a count of differences")))?;
-    if listed.len() != n {
+    let counted = listed.iter().filter(|cells| !is_marked(cells)).count();
+    let not_a_count = || refused(format!("{n:?} is not a count of differences"));
+    let n: usize = n.parse().map_err(|_| not_a_count())?;
+    if counted != n {
         return Err(refused(format!(
-            "differences {n} over a list of {}: the count is the rows'",
-            listed.len()
+            "differences {n} over a list of {counted}: the count is the unmarked rows'"
         )));
     }
-    let mut lines = Vec::new();
-    for (i, cells) in listed.iter().enumerate() {
-        let [image, render, what] = cells.as_slice() else {
-            return Err(refused(
-                "each row of a `differences` is `<image> | <render path> | <what differs>`",
-            ));
+    if n == 0 {
+        return match listed.is_empty() {
+            true => Err(not_a_count()),
+            false => none(world, pass, t, stdin),
         };
-        let url = image_of(&images, image)?;
-        let kept = kept_render(world, t, i + 1, render)?;
-        if what.is_empty() {
-            return Err(refused("a row says what differs"));
+    }
+    let mut judgements = Vec::new();
+    for (i, cells) in listed.iter().enumerate() {
+        if cells.len() != 3 {
+            return Err(refused(SHAPE));
         }
-        lines.push(format!("- {url} | {} | {what}", kept.display()));
+        judgements.push(judged(world, t, &images, i + 1, cells, SHAPE)?);
     }
     if moves {
         world.event(&row, sent_back(&row, &t.tip)).map_err(cannot)?;
     }
+    let differing: String = judgements
+        .iter()
+        .filter_map(|j| match &j.found {
+            Found::Difference(what) => {
+                Some(format!("\n- {} | {} | {what}", j.url, j.render.display()))
+            }
+            _ => None,
+        })
+        .collect();
     world
         .note(
             &t.item,
             &format!(
-                "Issue match at {}: {n} difference(s) from the issue's images. Each is fixed before the item lands.\n{}",
+                "Issue match at {}: {n} difference(s) from the issue's images. Each is fixed before the item lands.{differing}{}",
                 t.tip,
-                lines.join("\n")
+                apple_section(&judgements)
             ),
         )
         .map_err(cannot)?;

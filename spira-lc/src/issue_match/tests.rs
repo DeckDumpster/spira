@@ -251,6 +251,121 @@ fn differences_are_counted_by_their_rows_and_return_the_item() {
     );
 }
 
+#[test_id(toykuij)]
+#[test]
+fn marked_apple_face_rows_are_listed_apart_and_not_counted() {
+    let mut f = Fake::submitted(&[ONE]);
+    let a = f.render(TIP, "a-390");
+    let rows = format!(
+        "image 1 | {a} | the button is blue\n\
+         image 1 | {a} | apple-face SF Pro Text: the body is set wider\n\
+         image 1 | {a} | apple-face -apple-system: the title wraps"
+    );
+    f.say(&["differences", "1"], &rows).unwrap();
+    assert_eq!(f.rows[ITEM].state, BeadState::Rework);
+    let note = &f.notes.last().unwrap().1;
+    assert!(note.contains(": 1 difference(s)"), "{note}");
+    let (counted, excused) = note.split_once(APPLE_HEADING).expect(note);
+    assert!(
+        counted.contains("is blue") && !counted.contains("wraps"),
+        "{note}"
+    );
+    assert!(
+        excused.contains("SF Pro Text: the body is set wider")
+            && excused.contains("-apple-system: the title wraps"),
+        "{note}"
+    );
+}
+
+#[test_id(txprljn)]
+#[test]
+fn a_verdict_of_marked_rows_alone_lets_the_tip_land_and_lists_them() {
+    for verdict in [&["none"][..], &["differences", "0"][..]] {
+        let mut f = Fake::submitted(&[ONE, TWO]);
+        let (a, b) = (f.render(TIP, "a-390"), f.render(TIP, "b-390"));
+        let rows = format!(
+            "image 1 | {a} | apple-face BlinkMacSystemFont: wider\n\
+             image 2 | {b} | apple-face \"San Francisco\": wraps"
+        );
+        f.say(verdict, &rows).unwrap();
+        assert!(!f.held(), "{verdict:?}");
+        assert_eq!(done_refusal(&f, PASS), None);
+        let note = &f.notes.last().unwrap().1;
+        assert!(
+            note.contains(APPLE_HEADING)
+                && note.contains("BlinkMacSystemFont: wider")
+                && note.contains("San Francisco: wraps"),
+            "{note}"
+        );
+    }
+}
+
+#[test_id(tnmjwr0)]
+#[test]
+fn a_marked_row_does_not_stand_in_for_another_images_render() {
+    let mut f = Fake::submitted(&[ONE, TWO]);
+    let a = f.render(TIP, "a-390");
+    let (code, why) = f
+        .say(
+            &["none"],
+            &format!("image 1 | {a} | apple-face SF Pro: wider"),
+        )
+        .unwrap_err();
+    assert!(code == REFUSED && why.contains(TWO), "{why}");
+    assert!(f.held());
+}
+
+#[test_id(t0vcqvz)]
+#[test]
+fn an_apple_face_is_known_however_a_font_stack_spells_it() {
+    for face in [
+        "SFMono-Regular",
+        "SFProText-Regular",
+        "SFProDisplay-Regular",
+        "SF-Pro",
+        ".SFNSText",
+        "SF Pro Rounded",
+        "system-ui",
+    ] {
+        assert!(is_apple_face(face), "{face}");
+    }
+    for face in ["SF Fedora", "SF Prototype", "Inter", "ui-sans-serif"] {
+        assert!(!is_apple_face(face), "{face}");
+    }
+}
+
+#[test_id(tvu865a)]
+#[test]
+fn a_none_refuses_an_unmarked_difference_and_keeps_the_hold() {
+    let mut f = Fake::submitted(&[ONE]);
+    let a = f.render(TIP, "a-390");
+    let (code, why) = f
+        .say(&["none"], &format!("image 1 | {a} | the button is blue"))
+        .unwrap_err();
+    assert!(
+        code == REFUSED && why.contains("each row of a `none`"),
+        "{why}"
+    );
+    assert!(f.held() && f.notes.is_empty());
+}
+
+#[test_id(ti00o79)]
+#[test]
+fn only_a_listed_apple_face_can_be_marked() {
+    let mut f = Fake::submitted(&[ONE]);
+    let a = f.render(TIP, "a-390");
+    for face in ["Inter", "Segoe UI", "SF Fedora", ""] {
+        let (code, why) = f
+            .say(
+                &["none"],
+                &format!("image 1 | {a} | apple-face {face}: wider"),
+            )
+            .unwrap_err();
+        assert!(code == REFUSED && why.contains("apple-face"), "{why}");
+    }
+    assert!(f.held());
+}
+
 #[test_id(tdobc75)]
 #[test]
 fn cannot_check_keeps_the_tip_and_asks_the_concierge_once_naming_the_item() {
