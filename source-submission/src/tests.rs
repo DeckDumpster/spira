@@ -11,7 +11,7 @@ use tokio::net::{TcpListener, UnixStream};
 use tokio::sync::{broadcast, mpsc};
 
 use super::*;
-use crate::wake::{Kernel, Pending, Report};
+use crate::wake::{Held, Holder, Kernel, Pending, Report, LAPSE_SLACK};
 
 fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0")
@@ -159,6 +159,10 @@ struct Watched {
     absent: Arc<AtomicBool>,
     added: broadcast::Sender<Report>,
     refuses_sockets: bool,
+    /// Stands for the port being taken while set.
+    taken: Arc<AtomicBool>,
+    /// What the sockets are listed as, in place of the kernel's own list.
+    listed: Option<Vec<Holder>>,
 }
 
 struct Seen {
@@ -197,6 +201,8 @@ impl Watched {
             absent: Arc::default(),
             added: broadcast::channel(16).0,
             refuses_sockets: false,
+            taken: Arc::default(),
+            listed: None,
         };
         (watched, heard)
     }
@@ -222,8 +228,18 @@ impl Host for Watched {
         Ok(self.seen(Box::new(Sent(self.added.subscribe()))))
     }
 
+    fn holders(&self) -> Result<Vec<Holder>, String> {
+        if self.refuses_sockets {
+            return Err("no netlink here".into());
+        }
+        self.listed.clone().map_or_else(|| Kernel.holders(), Ok)
+    }
+
     fn bind(&self, addr: SocketAddr) -> Pending<'_, io::Result<TcpListener>> {
         self.binds.fetch_add(1, Ordering::SeqCst);
+        if self.taken.load(Ordering::SeqCst) {
+            return Box::pin(async { Err(io::ErrorKind::AddrInUse.into()) });
+        }
         if self.absent.load(Ordering::SeqCst) {
             return Box::pin(async { Err(io::ErrorKind::AddrNotAvailable.into()) });
         }
@@ -430,6 +446,88 @@ async fn an_absent_address_is_bound_again_when_that_address_is_added_and_for_no_
     assert_eq!(binds.load(Ordering::SeqCst), 2);
 }
 
+/// A program told to listen on a port that is taken, its sockets listed as `held`.
+async fn deaf_to_a_port_listed_as(
+    held: &[Held],
+) -> (Scheduler, Program, Arc<AtomicUsize>, Arc<AtomicBool>, u16) {
+    let port = free_port();
+    let (mut host, _heard) = Watched::new();
+    let at = SocketAddr::new(config(port).addr, port);
+    host.listed = Some(held.iter().map(|&held| Holder { at, held }).collect());
+    let (binds, taken) = (host.binds.clone(), host.taken.clone());
+    taken.store(true, Ordering::SeqCst);
+    let read = move || Round {
+        config: Ok(Some(config(port))),
+        delivery: None,
+    };
+    let (mut scheduler, program) = served(read, vec![], Arc::new(host));
+    scheduler.ask(LISTEN, "").await.unwrap_err();
+    (scheduler, program, binds, taken, port)
+}
+
+#[test_id(t1tm4cl)]
+#[tokio::test]
+async fn a_port_held_only_by_expiring_sockets_is_bound_when_they_expire_and_not_before() {
+    let left = Duration::from_secs(30);
+    let (_scheduler, _program, binds, taken, port) =
+        deaf_to_a_port_listed_as(&[Held::Expiring(left)]).await;
+    tokio::time::pause();
+    tokio::time::sleep(left).await; // clock-safe: virtual, the runtime is paused
+    assert_eq!(binds.load(Ordering::SeqCst), 1);
+    taken.store(false, Ordering::SeqCst);
+    tokio::time::sleep(LAPSE_SLACK + Duration::from_secs(1)).await; // clock-safe: virtual, the runtime is paused
+    tokio::time::resume();
+    eventually("the listener took the expired address", || answers(port)).await;
+    assert_eq!(binds.load(Ordering::SeqCst), 2);
+}
+
+#[test_id(t21g9fz)]
+#[tokio::test]
+async fn expiring_sockets_beside_a_live_listener_leave_the_program_waiting_for_its_destruction() {
+    let (_scheduler, _program, binds, _, _) =
+        deaf_to_a_port_listed_as(&[Held::Listening, Held::Expiring(Duration::from_secs(30))]).await;
+    a_day_passes().await;
+    assert_eq!(binds.load(Ordering::SeqCst), 1);
+}
+
+/// The listing against the kernel's own bytes: a port whose holder closed first and is gone.
+#[test_id(t7w8pan)]
+#[tokio::test]
+async fn the_kernel_lists_the_expiring_socket_that_still_holds_a_port() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = listener.local_addr().unwrap();
+    assert!(Kernel.holders().unwrap().contains(&Holder {
+        at,
+        held: Held::Listening
+    }));
+    // std sets SO_REUSEADDR on a listener, which lets the next bind pass an expiring socket.
+    let off: libc::c_int = 0;
+    // SAFETY: the option value is one c_int and its length says so.
+    let set = unsafe {
+        libc::setsockopt(
+            std::os::fd::AsRawFd::as_raw_fd(&listener),
+            libc::SOL_SOCKET,
+            libc::SO_REUSEADDR,
+            (&off as *const libc::c_int).cast(),
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        )
+    };
+    assert_eq!(set, 0);
+    let mut client = std::net::TcpStream::connect(at).unwrap();
+    drop(listener.accept().unwrap());
+    assert_eq!(std::io::Read::read(&mut client, &mut [0]).unwrap(), 0);
+    drop(client);
+    drop(listener);
+    assert!(held(at.port()), "the closed connection holds the port");
+    let listed = Kernel.holders().unwrap();
+    let ours: Vec<_> = listed.iter().filter(|h| h.at == at).collect();
+    assert!(
+        matches!(ours[..], [Holder { held: Held::Expiring(left), .. }]
+            if !left.is_zero() && *left <= Duration::from_secs(60)),
+        "{ours:?}"
+    );
+}
+
 #[test_id(t7da303)]
 #[tokio::test]
 async fn a_deaf_program_listens_when_a_write_moves_it_off_the_held_port() {
@@ -463,6 +561,10 @@ async fn a_kernel_report_that_cannot_be_subscribed_to_is_named_in_the_answer() {
     let why = scheduler.ask(LISTEN, "").await.unwrap_err();
     assert!(
         why.contains("cannot watch destroyed sockets: no netlink here"),
+        "{why}"
+    );
+    assert!(
+        why.contains("cannot list the sockets on the address: no netlink here"),
         "{why}"
     );
 }

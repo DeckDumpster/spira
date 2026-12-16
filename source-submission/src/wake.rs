@@ -1,5 +1,6 @@
-//! What wakes a program that is not listening: writes to the files it needs, and the kernel's
-//! reports that a TCP socket was destroyed or an address added. Nothing here is on a timer.
+//! What wakes a program that is not listening: writes to the files it needs, the kernel's reports
+//! that a TCP socket was destroyed or an address added, and the expiry of the `TIME_WAIT` sockets
+//! that hold its port, which the kernel reports to nobody and so is a deadline.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsString;
@@ -10,6 +11,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::time::Duration;
 
 use inotify::{EventMask, Inotify, WatchMask};
 use tokio::io::unix::AsyncFd;
@@ -26,15 +28,17 @@ pub enum Report {
     Lost,
 }
 
-/// Whether `report` says a socket that could have held `addr` is gone: same port, on the same
-/// address or a wildcard of either family (a `[::]` listener holds the IPv4 port too).
+/// Whether a socket on `held` can keep `addr` from being bound: same port, on the same address
+/// or a wildcard of either family (a `[::]` listener holds the IPv4 port too).
+fn overlaps(held: SocketAddr, addr: SocketAddr) -> bool {
+    held.port() == addr.port()
+        && (held.ip().is_unspecified() || held.ip().to_canonical() == addr.ip().to_canonical())
+}
+
+/// Whether `report` says a socket that could have held `addr` is gone.
 pub fn frees(report: &Report, addr: SocketAddr) -> bool {
     match report {
-        Report::Destroyed(gone) => {
-            gone.port() == addr.port()
-                && (gone.ip().is_unspecified()
-                    || gone.ip().to_canonical() == addr.ip().to_canonical())
-        }
+        Report::Destroyed(gone) => overlaps(*gone, addr),
         Report::Lost => true,
         Report::Added(_) => false,
     }
@@ -48,6 +52,38 @@ pub fn brings(report: &Report, addr: IpAddr) -> bool {
     }
 }
 
+/// A socket the kernel lists on a local address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Holder {
+    pub at: SocketAddr,
+    pub held: Held,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Held {
+    Listening,
+    /// In `TIME_WAIT` or `FIN_WAIT2`, with what is left on its timer.
+    Expiring(Duration),
+}
+
+/// A `TIME_WAIT` timer is armed for a minute, and the kernel's timer wheel may run one that long
+/// an eighth late, listing it with nothing left until it does.
+pub const LAPSE_SLACK: Duration = Duration::from_secs(8);
+
+/// How long until the expiring sockets on `addr` are gone. `None` when there are none, or when a
+/// listener holds it too: its destruction is reported, and a deadline beside it would come round
+/// for as long as it closed connections.
+pub fn lapses(holders: &[Holder], addr: SocketAddr) -> Option<Duration> {
+    let mut longest = None;
+    for holder in holders.iter().filter(|h| overlaps(h.at, addr)) {
+        match holder.held {
+            Held::Listening => return None,
+            Held::Expiring(left) => longest = longest.max(Some(left)),
+        }
+    }
+    longest.map(|left| left + LAPSE_SLACK)
+}
+
 pub type Pending<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// A subscription to the kernel's reports. A `next` dropped before it resolves loses nothing.
@@ -59,6 +95,8 @@ pub trait Reports: Send {
 pub trait Host: Send + Sync {
     fn destroyed_sockets(&self) -> Result<Box<dyn Reports>, String>;
     fn added_addresses(&self) -> Result<Box<dyn Reports>, String>;
+    /// The listening and expiring TCP sockets. Does not block.
+    fn holders(&self) -> Result<Vec<Holder>, String>;
     fn bind(&self, addr: SocketAddr) -> Pending<'_, io::Result<TcpListener>>;
 }
 
@@ -82,10 +120,16 @@ impl Host for Kernel {
             .map(|n| Box::new(n) as Box<dyn Reports>)
     }
 
+    fn holders(&self) -> Result<Vec<Holder>, String> {
+        dump_holders()
+    }
+
     fn bind(&self, addr: SocketAddr) -> Pending<'_, io::Result<TcpListener>> {
         Box::pin(TcpListener::bind(addr))
     }
 }
+
+const SOCK_DIAG_BY_FAMILY: u16 = 20;
 
 /// The body of each message of `kind` in one datagram.
 fn messages(mut data: &[u8], kind: u16) -> Vec<&[u8]> {
@@ -119,7 +163,6 @@ fn ip_of(family: u8, bytes: &[u8]) -> Option<IpAddr> {
 /// `inet_diag_msg`: family, state, timer, retrans, then the source and destination ports and the
 /// source address.
 fn parse_destroyed(data: &[u8]) -> Vec<Report> {
-    const SOCK_DIAG_BY_FAMILY: u16 = 20;
     messages(data, SOCK_DIAG_BY_FAMILY)
         .into_iter()
         .filter_map(|m| {
@@ -128,6 +171,78 @@ fn parse_destroyed(data: &[u8]) -> Vec<Report> {
             Some(Report::Destroyed(SocketAddr::new(ip, port)))
         })
         .collect()
+}
+
+/// `inet_diag_msg` as a dump answers it: the state and running timer beside the source, and what
+/// is left on the timer, in milliseconds, after the addresses.
+fn parse_holders(data: &[u8]) -> Vec<Holder> {
+    const LISTEN: u8 = 10;
+    const TIME_WAIT_TIMER: u8 = 3;
+    messages(data, SOCK_DIAG_BY_FAMILY)
+        .into_iter()
+        .filter_map(|m| {
+            let port = u16::from_be_bytes([*m.get(4)?, *m.get(5)?]);
+            let at = SocketAddr::new(ip_of(*m.first()?, m.get(8..)?)?, port);
+            let left = u32::from_ne_bytes(m.get(52..56)?.try_into().ok()?);
+            let held = match (*m.get(1)?, *m.get(2)?) {
+                (LISTEN, _) => Held::Listening,
+                (_, TIME_WAIT_TIMER) => Held::Expiring(Duration::from_millis(left.into())),
+                _ => return None,
+            };
+            Some(Holder { at, held })
+        })
+        .collect()
+}
+
+/// An `inet_diag_req_v2` dump of each family. The kernel queues a dump's answer before the call
+/// that asks for it returns, so nothing here waits.
+fn dump_holders() -> Result<Vec<Holder>, String> {
+    const STATES: u32 = 1 << 5 | 1 << 6 | 1 << 10; // FIN_WAIT2, TIME_WAIT, LISTEN
+    let socket = netlink_socket(libc::NETLINK_SOCK_DIAG)?;
+    let mut buf = vec![0u8; 32 * 1024];
+    let mut out = vec![];
+    for family in [libc::AF_INET, libc::AF_INET6] {
+        let mut request = [0u8; 72];
+        request[..4].copy_from_slice(&72u32.to_ne_bytes());
+        request[4..6].copy_from_slice(&SOCK_DIAG_BY_FAMILY.to_ne_bytes());
+        let flags = (libc::NLM_F_REQUEST | libc::NLM_F_DUMP) as u16;
+        request[6..8].copy_from_slice(&flags.to_ne_bytes());
+        request[16] = family as u8;
+        request[17] = libc::IPPROTO_TCP as u8;
+        request[20..24].copy_from_slice(&STATES.to_ne_bytes());
+        // SAFETY: the buffer is readable for the length given.
+        let sent = unsafe {
+            libc::send(
+                socket.as_raw_fd(),
+                request.as_ptr().cast(),
+                request.len(),
+                0,
+            )
+        };
+        if sent < 0 {
+            return Err(io::Error::last_os_error().to_string());
+        }
+        loop {
+            let data = receive(socket.as_raw_fd(), &mut buf).map_err(|e| e.to_string())?;
+            if let Some(error) = messages(data, libc::NLMSG_ERROR as u16).first() {
+                let code = error.get(..4).and_then(|b| b.try_into().ok());
+                let code = code.map_or(0, i32::from_ne_bytes);
+                return Err(io::Error::from_raw_os_error(-code).to_string());
+            }
+            out.extend(parse_holders(data));
+            if !messages(data, libc::NLMSG_DONE as u16).is_empty() {
+                break;
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn receive(fd: libc::c_int, buf: &mut [u8]) -> io::Result<&[u8]> {
+    // SAFETY: `buf` is writable for the length given.
+    let n = unsafe { libc::recv(fd, buf.as_mut_ptr().cast(), buf.len(), 0) };
+    let n = usize::try_from(n).map_err(|_| io::Error::last_os_error())?;
+    Ok(&buf[..n])
 }
 
 /// `ifaddrmsg` and its attributes. `IFA_LOCAL` is the address on this host; `IFA_ADDRESS` is the
@@ -170,22 +285,27 @@ fn check(returned: libc::c_int) -> Result<libc::c_int, String> {
     Ok(returned)
 }
 
+/// A netlink socket that does not block.
+fn netlink_socket(protocol: libc::c_int) -> Result<OwnedFd, String> {
+    // SAFETY: socket() returns a new descriptor that nothing else owns, or -1.
+    let raw = check(unsafe {
+        libc::socket(
+            libc::AF_NETLINK,
+            libc::SOCK_RAW | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC,
+            protocol,
+        )
+    })?;
+    // SAFETY: `raw` is open and owned only here.
+    Ok(unsafe { OwnedFd::from_raw_fd(raw) })
+}
+
 impl Netlink {
     fn open(
         protocol: libc::c_int,
         groups: &[u32],
         parse: fn(&[u8]) -> Vec<Report>,
     ) -> Result<Netlink, String> {
-        // SAFETY: socket() returns a new descriptor that nothing else owns, or -1.
-        let raw = check(unsafe {
-            libc::socket(
-                libc::AF_NETLINK,
-                libc::SOCK_RAW | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC,
-                protocol,
-            )
-        })?;
-        // SAFETY: `raw` is open and owned only here.
-        let socket = unsafe { OwnedFd::from_raw_fd(raw) };
+        let socket = netlink_socket(protocol)?;
         // SAFETY: an all-zero sockaddr_nl is valid; port id 0 asks the kernel to assign one.
         let mut own: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
         own.nl_family = libc::AF_NETLINK as libc::sa_family_t;
@@ -224,12 +344,7 @@ impl Netlink {
                 return Ok(report);
             }
             let mut ready = self.fd.readable().await.map_err(|e| e.to_string())?;
-            let got = ready.try_io(|fd| {
-                // SAFETY: `buf` is writable for the length given.
-                let n =
-                    unsafe { libc::recv(fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len(), 0) };
-                usize::try_from(n).map_err(|_| io::Error::last_os_error())
-            });
+            let got = ready.try_io(|fd| receive(fd.as_raw_fd(), &mut buf).map(<[u8]>::len));
             match got {
                 Ok(Ok(n)) => self.queued.extend((self.parse)(&buf[..n])),
                 Ok(Err(e)) if e.raw_os_error() == Some(libc::ENOBUFS) => return Ok(Report::Lost),
@@ -402,6 +517,30 @@ mod tests {
             assert!(!frees(&destroyed(other), ours), "{other}");
         }
         assert!(frees(&Report::Lost, ours));
+    }
+
+    #[test_id(t2sf2qs)]
+    #[test]
+    fn a_port_lapses_with_the_last_of_its_expiring_sockets_unless_a_listener_holds_it() {
+        let ours: SocketAddr = "127.0.0.1:2525".parse().unwrap();
+        let holder = |at: &str, held| Holder {
+            at: at.parse().unwrap(),
+            held,
+        };
+        let expiring = |at, secs| holder(at, Held::Expiring(Duration::from_secs(secs)));
+        let mut holders = vec![
+            expiring("127.0.0.1:2525", 10),
+            expiring("[::ffff:127.0.0.1]:2525", 40),
+            expiring("127.0.0.1:2526", 50),
+            holder("127.0.0.1:2526", Held::Listening),
+        ];
+        assert_eq!(
+            lapses(&holders, ours),
+            Some(Duration::from_secs(40) + LAPSE_SLACK)
+        );
+        assert_eq!(lapses(&holders[2..], ours), None);
+        holders.push(holder("0.0.0.0:2525", Held::Listening));
+        assert_eq!(lapses(&holders, ours), None);
     }
 
     /// The parser against the kernel's own bytes: a dump answers in the form an addition is
