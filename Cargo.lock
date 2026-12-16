@@ -2683,6 +2683,7 @@ dependencies = [
  "spira-ctrl",
  "spira-otel",
  "spira-test-id",
+ "system-paths",
  "testkit",
  "unit-run",
 ]

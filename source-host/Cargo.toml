@@ -22,7 +22,7 @@ path = "tests/container_backend.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["deciders/integration", "install/integration", "ports/integration", "reconciler/integration", "release/integration", "runtime/integration", "spira-config/integration", "spira-ctrl/integration", "spira-otel/integration", "spira-test-id/integration", "testkit/integration", "unit-run/integration"]
+integration = ["deciders/integration", "install/integration", "system-paths/integration", "ports/integration", "reconciler/integration", "release/integration", "runtime/integration", "spira-config/integration", "spira-ctrl/integration", "spira-otel/integration", "spira-test-id/integration", "testkit/integration", "unit-run/integration"]
 
 [dependencies]
 deciders = { path = "../deciders" }
@@ -40,5 +40,6 @@ spira-otel = { path = "../spira-otel" }
 unit-run = { path = "../unit-run" }
 
 [dev-dependencies]
+system-paths = { path = "../system-paths" }
 spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }

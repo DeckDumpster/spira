@@ -648,8 +648,10 @@ fn awaited(cap: Duration, done: impl Fn() -> bool) -> bool {
 }
 
 fn threads_and_pipes() -> (usize, usize) {
-    let threads = fs::read_dir("/proc/self/task").unwrap().count();
-    let pipes = fs::read_dir("/proc/self/fd")
+    let threads = fs::read_dir(Path::new(system_paths::PROC_SELF).join("task"))
+        .unwrap()
+        .count();
+    let pipes = fs::read_dir(Path::new(system_paths::PROC_SELF).join("fd"))
         .unwrap()
         .flatten()
         .filter_map(|f| fs::read_link(f.path()).ok())
@@ -660,8 +662,8 @@ fn threads_and_pipes() -> (usize, usize) {
 
 fn gone(pid_file: &Path) -> bool {
     let pid = fs::read_to_string(pid_file).unwrap();
-    fs::read_to_string(format!("/proc/{}/stat", pid.trim()))
-        .map_or(true, |stat| stat.contains(") Z "))
+    let stat = Path::new(system_paths::PROC).join(pid.trim()).join("stat");
+    fs::read_to_string(stat).map_or(true, |stat| stat.contains(") Z "))
 }
 
 /// The first three counts are, in turn: one that exits leaving a detached process on its output,
