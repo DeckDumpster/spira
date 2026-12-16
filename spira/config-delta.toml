@@ -413,6 +413,8 @@ metrics_alert_path_ping_url = ""
 metrics_concierge_reading_ping_url = ""
 preflight_timeout = 1500
 queue_wait_act_sec = 120
+home_repo_ships_release = true
+lc_lock_clock_file = ""
 
 [renamed]
 "persona.maechen" = "persona.mimir" # ffx-ok
