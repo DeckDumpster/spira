@@ -7,5 +7,6 @@ mod daemon_lock;
 mod daemon_ready;
 mod executor;
 mod isolation;
+mod pass_cleanup;
 mod rootless_docker;
 mod timed_check;

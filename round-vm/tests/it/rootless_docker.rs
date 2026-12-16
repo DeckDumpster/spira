@@ -554,9 +554,13 @@ mod check_containers {
     pub(super) struct Shared(pub(super) PathBuf);
 
     impl Shared {
-        pub(super) fn new(run: &str) -> Shared {
+        pub(super) fn path(run: &str) -> PathBuf {
             let target = std::env::current_exe().unwrap();
-            let dir = target.ancestors().nth(3).unwrap().join(run);
+            target.ancestors().nth(3).unwrap().join(run)
+        }
+
+        pub(super) fn new(run: &str) -> Shared {
+            let dir = Shared::path(run);
             std::fs::create_dir(&dir).unwrap();
             Shared(dir)
         }
@@ -1119,28 +1123,170 @@ mod check_containers {
     }
 }
 
-/// An ordinary pass stopped while its testenv fixture is up.
-#[cfg(feature = "docker-rootless")]
-mod pass_fixture {
-    use super::check_containers::{
-        done, held, image, on_path, run_name, running, Shared, Tag, Unrelated,
-    };
-    use super::fixture_up::{checkout, import};
-    use super::{need, Daemon};
-    use round_vm::host::{LocalRemote, PASS_GROUP_FILE};
-    use round_vm::run::PASS_HOME_EXPORT;
-    use spira_config::admission::{Procs, RealProcs};
-    use std::io::BufRead;
+/// What a pass test spawns and makes, ended and removed however the test process ends.
+pub mod pass_support {
+    use std::io::{BufRead, PipeWriter, Write};
     use std::os::unix::process::CommandExt;
     use std::path::{Path, PathBuf};
-    use std::process::Command;
+    use std::process::{Child, Command, Stdio};
+
+    /// Its stdin closes when the test process is gone and the pass it spawned has said which
+    /// group it leads. It names only what it was told of, and what testenv recorded under the
+    /// run's own home before starting it.
+    const REMOVE: &str = r#"
+dir=$1 records=$2 log=$3
+shift 3
+group= returned= containers=() images=()
+while read -r what name; do
+  case $what in
+    group) group=$name ;;
+    container) containers+=("$name") ;;
+    image) images+=("$name") ;;
+    returned) returned=1 ;;
+  esac
+done
+[ -z "$group" ] || kill -KILL -- "-$group" 2>/dev/null
+[ -n "$returned" ] || { [ ! -e "$log" ] || { echo "the pass's testenv.log:"; cat "$log"; } >&2; }
+for record in "$records"/*; do
+  [ -e "$record" ] && [ "${record%.cid}" = "$record" ] || continue
+  record=${record##*/}
+  containers+=("${record%.*}")
+done
+for c in "${containers[@]}"; do "$@" rm --force --volumes "$c" >/dev/null; done
+for i in "${images[@]}"; do "$@" rmi "$i" >/dev/null; done
+rm -rf "$dir"
+"#;
+
+    /// Armed before a run makes anything, in a process group of its own, so that the SIGKILL
+    /// of the test's group leaves it to do the removing.
+    pub struct Cleanup {
+        remover: Child,
+        lifeline: Option<PipeWriter>,
+        home: PathBuf,
+    }
+
+    impl Cleanup {
+        /// `client` is the daemon's client; `dir` is the run's directory, not yet made.
+        pub fn arm(client: &Command, dir: &Path) -> Cleanup {
+            let home = dir.join("home");
+            let (reads, lifeline) = std::io::pipe().unwrap();
+            let mut c = Command::new("bash");
+            c.args(["-c", REMOVE, "pass-cleanup"])
+                .arg(dir)
+                .arg(spira_config::pass_fixtures::dir(&home))
+                .arg(home.join("testenv.log"))
+                .arg(client.get_program())
+                .args(client.get_args())
+                .stdin(reads)
+                .stdout(Stdio::null())
+                .process_group(0);
+            for (key, value) in client.get_envs() {
+                if value.is_none() {
+                    c.env_remove(key);
+                }
+            }
+            Cleanup {
+                remover: c.spawn().unwrap(),
+                lifeline: Some(lifeline),
+                home,
+            }
+        }
+
+        /// The pass's `HOME`, under the run's directory.
+        pub fn home(&self) -> &Path {
+            &self.home
+        }
+
+        fn tell(&mut self, line: &str) {
+            let lifeline = self.lifeline.as_mut().expect("armed");
+            writeln!(lifeline, "{line}").unwrap();
+        }
+
+        /// Named before it is asked for.
+        pub fn container(&mut self, name: &str) {
+            self.tell(&format!("container {name}"));
+        }
+
+        /// Named before it is made.
+        pub fn image(&mut self, name: &str) {
+            self.tell(&format!("image {name}"));
+        }
+
+        /// A shell that leads the pass's group, announces it and then runs `then`.
+        pub fn shell(then: &str) -> Command {
+            let mut c = Command::new("bash");
+            c.args([
+                "-c",
+                &format!("echo \"group $$\" >&0; exec </dev/null; {then}"),
+            ]);
+            c
+        }
+
+        /// Spawns a [`Cleanup::shell`], its output in the home's `testenv.log`. Its stdin holds
+        /// the lifeline until the group is announced, so no kill can fall between the two.
+        pub fn spawn(&mut self, mut shell: Command) -> Group {
+            let log = std::fs::File::create(self.home.join("testenv.log")).unwrap();
+            let lifeline = self.lifeline.as_ref().expect("armed");
+            shell
+                .stdin(lifeline.try_clone().unwrap())
+                .stdout(log.try_clone().unwrap())
+                .stderr(log)
+                .process_group(0);
+            Group(shell.spawn().unwrap())
+        }
+
+        /// The name the pass writes to the fifo `up` once it holds its fixture. A pass that
+        /// exits first fails the test; one that does neither is left to the test's deadline.
+        pub fn held(&self, group: &mut Group, up: &Path) -> String {
+            let (tx, said) = std::sync::mpsc::channel();
+            let read = tx.clone();
+            let up = up.to_path_buf();
+            std::thread::spawn(move || {
+                let mut name = String::new();
+                let opened = std::fs::File::open(up).unwrap();
+                std::io::BufReader::new(opened)
+                    .read_line(&mut name)
+                    .unwrap();
+                let _ = read.send(Some(name.trim().to_string()));
+            });
+            let pid = group.0.id();
+            std::thread::spawn(move || {
+                // SAFETY: waitid with WNOWAIT leaves the child for `Group` to reap.
+                unsafe {
+                    let mut info: libc::siginfo_t = std::mem::zeroed();
+                    libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOWAIT);
+                }
+                let _ = tx.send(None);
+            });
+            match said.recv() {
+                Ok(Some(name)) => name,
+                _ => {
+                    group.kill();
+                    panic!(
+                        "the pass never held its fixture\n{}",
+                        std::fs::read_to_string(self.home.join("testenv.log")).unwrap_or_default()
+                    )
+                }
+            }
+        }
+    }
+
+    /// A test that returns or unwinds waits for the removal.
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            if let Some(mut lifeline) = self.lifeline.take() {
+                let _ = writeln!(lifeline, "returned");
+            }
+            let _ = self.remover.wait();
+        }
+    }
 
     /// The pass's process group, killed with the test.
-    struct Group(std::process::Child);
+    pub struct Group(pub Child);
 
     impl Group {
         /// SIGKILL to the whole group, as an executor's `stop` ends a pass.
-        fn kill(&mut self) {
+        pub fn kill(&mut self) {
             // SAFETY: a plain signal(2) to the group this test's child leads.
             unsafe { libc::kill(-(self.0.id() as i32), libc::SIGKILL) };
             let _ = self.0.wait();
@@ -1152,16 +1298,27 @@ mod pass_fixture {
             self.kill();
         }
     }
+}
+
+/// An ordinary pass stopped while its testenv fixture is up.
+#[cfg(feature = "docker-rootless")]
+mod pass_fixture {
+    use super::check_containers::{done, held, image, on_path, run_name, running, Shared};
+    use super::fixture_up::{checkout, import};
+    use super::pass_support::{Cleanup, Group};
+    use super::{need, Daemon};
+    use round_vm::host::{LocalRemote, PASS_GROUP_FILE};
+    use round_vm::run::PASS_HOME_EXPORT;
+    use spira_config::admission::{Procs, RealProcs};
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
 
     /// `testenv` as the ordinary round script runs it, under `home`, held inside its setup exec
-    /// with the fixture up: the client on its `PATH` never answers that exec. The group, the
-    /// fixture's name, and the image it was started from.
-    fn pass<'a>(
-        daemon: &'a Daemon,
-        shared: &Path,
-        run: &str,
-        home: &Path,
-    ) -> (Group, String, Tag<'a>) {
+    /// with the fixture up: the client on its `PATH` never answers that exec. The group and the
+    /// fixture's name.
+    fn pass(daemon: &Daemon, cleanup: &mut Cleanup, shared: &Path, run: &str) -> (Group, String) {
+        let home = cleanup.home().to_path_buf();
+        let home = home.as_path();
         let tree = home.join("round-work");
         checkout(&tree, run);
         std::fs::create_dir_all(tree.join("spira")).unwrap();
@@ -1222,21 +1379,17 @@ mod pass_fixture {
             .unwrap();
         assert!(tagged.status.success(), "{tagged:?}");
         let tag = String::from_utf8_lossy(&tagged.stdout).trim().to_string();
-        let image = Tag(daemon, format!("localhost/spira-testenv:{tag}"));
-        import(daemon, shared, &image.1);
+        let image = format!("localhost/spira-testenv:{tag}");
+        cleanup.image(&image);
+        import(daemon, shared, &image);
 
         let mut path = shim.into_os_string();
         path.push(":");
         path.push(std::env::var_os("PATH").unwrap());
-        let log = std::fs::File::create(home.join("testenv.log")).unwrap();
-        let mut script = Command::new("bash");
+        let mut script = Cleanup::shell(&format!(
+            "{PASS_HOME_EXPORT}exec \"$0\" --mode parallel --artifacts \"$1\" --suites test-hold.sh round"
+        ));
         script
-            .args([
-                "-c",
-                &format!(
-                    "{PASS_HOME_EXPORT}exec \"$0\" --mode parallel --artifacts \"$1\" --suites test-hold.sh round"
-                ),
-            ])
             .arg(testkit::bin_exe("testenv"))
             .arg(&bins)
             .current_dir(&tree)
@@ -1248,86 +1401,51 @@ mod pass_fixture {
             .env("SPIRA_TOML", &config)
             .env("SPIRA_TESTENV_WARM_SLOTS", "0")
             .env("SPIRA_TESTENV_SCRATCH_MIN_FREE_MIB", "0")
-            .env("SPIRA_TESTENV_SCRATCH_MIN_MEM_MIB", "0")
-            .stdout(log.try_clone().unwrap())
-            .stderr(log)
-            .process_group(0);
-        let mut group = Group(script.spawn().unwrap());
-
-        let (tx, said) = std::sync::mpsc::channel();
-        let read = tx.clone();
-        std::thread::spawn(move || {
-            let mut name = String::new();
-            let opened = std::fs::File::open(up).unwrap();
-            std::io::BufReader::new(opened)
-                .read_line(&mut name)
-                .unwrap();
-            let _ = read.send(Ok(name.trim().to_string()));
-        });
-        let log = home.join("testenv.log");
-        let pid = group.0.id() as i32;
-        std::thread::spawn(move || {
-            // SAFETY: waitid with WNOWAIT leaves the child for `Group` to reap.
-            unsafe {
-                let mut info: libc::siginfo_t = std::mem::zeroed();
-                libc::waitid(
-                    libc::P_PID,
-                    pid as u32,
-                    &mut info,
-                    libc::WEXITED | libc::WNOWAIT,
-                );
-            }
-            let _ = tx.send(Err(std::fs::read_to_string(log).unwrap_or_default()));
-        });
-        match said.recv_timeout(std::time::Duration::from_secs(50)) {
-            Ok(Ok(name)) => (group, name, image),
-            other => {
-                group.kill();
-                panic!(
-                    "the pass never held its fixture: {other:?}\n{}",
-                    std::fs::read_to_string(home.join("testenv.log")).unwrap_or_default()
-                )
-            }
-        }
+            .env("SPIRA_TESTENV_SCRATCH_MIN_MEM_MIB", "0");
+        let mut group = cleanup.spawn(script);
+        let name = cleanup.held(&mut group, &up);
+        (group, name)
     }
 
     /// One stopped pass beside an unrelated container: `stop` must remove the fixture alone.
     fn stopped_pass(stop: impl FnOnce(&Path, &mut Group, &dyn Fn() -> bool)) {
         let daemon = need();
         let run = run_name();
-        let shared = Shared::new(&run);
-        let tag = Tag(&daemon, format!("localhost/{run}"));
-        let other = image(&daemon, &shared.0.join("other"), &tag.1);
-        let unrelated = Unrelated(
+        let shared = Shared::path(&run);
+        let mut cleanup = Cleanup::arm(&daemon.command(), &shared);
+        let home: PathBuf = cleanup.home().to_path_buf();
+        std::fs::create_dir(&shared).unwrap();
+        std::fs::create_dir(&home).unwrap();
+        let tag = format!("localhost/{run}");
+        cleanup.image(&tag);
+        let other = image(&daemon, &shared.join("other"), &tag);
+        let beside = format!("{run}-unrelated");
+        cleanup.container(&beside);
+        let unrelated = done(
             &daemon,
-            done(
-                &daemon,
-                &[
-                    "run",
-                    "--detach",
-                    "--network",
-                    "none",
-                    &other,
-                    "sleep",
-                    "600",
-                ],
-            ),
+            &[
+                "run",
+                "--detach",
+                "--name",
+                &beside,
+                "--network",
+                "none",
+                &other,
+                "sleep",
+                "600",
+            ],
         );
-        let home: PathBuf = shared.0.join("home");
-        std::fs::create_dir_all(&home).unwrap();
-        let (mut group, name, _image) = pass(&daemon, &shared.0, &run, &home);
-        let fixture = Unrelated(
-            &daemon,
-            done(&daemon, &["inspect", "--format", "{{.Id}}", &name]),
-        );
+        let (mut group, name) = pass(&daemon, &mut cleanup, &shared, &run);
+        cleanup.container(&name);
+        let fixture = done(&daemon, &["inspect", "--format", "{{.Id}}", &name]);
 
-        stop(&home, &mut group, &|| running(&daemon, &fixture.1));
+        stop(&home, &mut group, &|| running(&daemon, &fixture));
 
         assert!(
-            !held(&daemon, &fixture.1),
+            !held(&daemon, &fixture),
             "the stopped pass's fixture {name} is left"
         );
-        assert!(running(&daemon, &unrelated.1));
+        assert!(running(&daemon, &unrelated));
     }
 
     #[test_id(tu1vss0)]
