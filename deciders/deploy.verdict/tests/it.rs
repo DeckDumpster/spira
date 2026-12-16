@@ -10,10 +10,13 @@ use deciders::deploy_verdict::{
     OPERATOR_NOTE, STATE, STREAM,
 };
 use runtime::event::Registration;
+use runtime::journal::{Journal, StateRow, Turn};
 use runtime::taskrig::TaskRig;
 use runtime::EventKind;
 
-use super::registration_with_row;
+use runtime::ForgeKind;
+
+use super::{deliver_forge, registration_with_row, times_asked, woken_by_forge};
 
 const DECLARATION: &str = include_str!("../task.toml");
 const ROW: &str = include_str!("../row.toml");
@@ -122,4 +125,63 @@ fn a_green_deploy_is_told_nowhere_and_a_read_that_failed_or_timed_out_judges_not
     late.deliver(stream, EventKind::new(STATE, &serde_json::to_string(&queued()).unwrap())).unwrap();
     late.tick(stream, tick).unwrap();
     assert_eq!(asked(&late, OPERATOR_NOTE), 0);
+}
+
+fn woken() -> Registration {
+    let (declared, reg) = registered();
+    woken_by_forge::<Decide>(&declared, reg, task_kernel::forge_of!(Decide))
+}
+
+fn a_delivery_cut_by_a_restart(kind: ForgeKind) {
+    let (stream, tick) = boot();
+    let observed = Arc::new(Mutex::new(vec![]));
+    let said = answer("failure");
+    let seen = observed.clone();
+    let mut rig = TaskRig::new(1, woken())
+        .expect("the row boots")
+        .double(OBSERVE, move |input| {
+            seen.lock().unwrap().push(input.to_string());
+            Ok(said.clone())
+        })
+        .double(OPERATOR_NOTE, |_| Ok("sent".into()))
+        .double("watch.publish", |_| Ok(String::new()))
+        .with_sweep();
+    let repo = serde_json::json!({ "key": "app", "value": queued().repos["app"] });
+    rig.journal
+        .commit(&Turn {
+            state: vec![StateRow {
+                task: NAME.into(),
+                skey: runtime::rows::entry_key("repos", "app"),
+                value: repo.to_string(),
+                at: 0,
+            }],
+            tasks: [NAME.to_string()].into(),
+            ..Turn::default()
+        })
+        .expect("the earlier release's state is stored");
+    rig.reopen(woken()).expect("the runtime starts on it");
+    // A reopen answers hung effects again, so the hang follows the seeding one.
+    let mut rig = rig.hanging(OBSERVE);
+    rig.declare(NAME, stream, tick.clone());
+    deliver_forge(&mut rig, "org/app", kind, 6);
+    rig.advance(1_000).unwrap();
+    assert_eq!((times_asked(&rig, OBSERVE), observed.lock().unwrap().len()), (1, 0), "the read is unanswered");
+
+    rig.reopen(woken()).expect("the runtime restarts");
+    rig.declare(NAME, stream, tick);
+    rig.advance(1_000).unwrap();
+    assert_eq!(times_asked(&rig, OBSERVE), 2, "{:?}", rig.requested());
+    assert_eq!(times_asked(&rig, OPERATOR_NOTE), 1, "{:?}", rig.requested());
+}
+
+#[test_id(t20hvtd)]
+#[test]
+fn a_push_delivery_whose_read_a_restart_cut_is_read_again_and_the_failed_deploy_told_once() {
+    a_delivery_cut_by_a_restart(ForgeKind::Push);
+}
+
+#[test_id(t9839vu)]
+#[test]
+fn a_check_delivery_whose_read_a_restart_cut_is_read_again_and_the_failed_deploy_told_once() {
+    a_delivery_cut_by_a_restart(ForgeKind::Check);
 }
