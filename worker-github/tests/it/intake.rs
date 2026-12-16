@@ -564,6 +564,7 @@ impl Scheduler {
             repository: "org/app".into(),
             kind: ForgeKind::Issue,
             number: Some(self.rev),
+            made_ms: None,
         };
         self.rig
             .deliver(FORGE_STREAM, change.kind())

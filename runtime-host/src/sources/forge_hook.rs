@@ -301,6 +301,7 @@ pub fn reduce(event: &str, body: &[u8]) -> Result<Reduced, Reason> {
         repository: repository()?,
         kind,
         number,
+        made_ms: None,
     }))
 }
 
@@ -614,11 +615,12 @@ impl Ctx {
     }
 
     async fn journal(&self, id: &str, event: &str, body: &[u8], at: u64) -> Result<(), Reason> {
-        let change = match reduce(event, body)? {
+        let mut change = match reduce(event, body)? {
             Reduced::Dropped(r) => return Err(r),
             Reduced::Run { repository, run } => return self.owe(id, repository, run, at).await,
             Reduced::Change(c) => c,
         };
+        change.made_ms = Some(at.saturating_mul(1000));
         if !self.repos.contains(&change.repository) {
             return Err(Reason::Repository);
         }

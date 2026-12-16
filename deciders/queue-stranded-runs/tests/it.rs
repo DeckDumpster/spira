@@ -42,6 +42,7 @@ fn job(rig: &mut TaskRig, kind: ForgeKind, number: u64) {
         repository: "o/r".into(),
         kind,
         number: Some(number),
+        made_ms: None,
     };
     rig.deliver(FORGE_STREAM, change.kind())
         .expect("the delivery runs");
