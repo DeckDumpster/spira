@@ -166,7 +166,7 @@ whose verification command passes. An ask that stops applying for any other reas
 |---|---|---|
 | Stop everything now | `world stop --why "<text>"` | Writes `<run>/world.halted`, halts the scheduler, stops the work units and slays each live dwarf. The scheduler keeps running, halted, so it can report. `--round-drain` lets a round in flight finish. |
 | Start again | `world start` | Removes the stamp and resumes the scheduler; effects held by the halt run in the order they were requested. |
-| Let running work finish | `world drain [--until T] [--owner O] [--timeout SECS]` | Stops new work and waits for live dwarves. On timeout it prints `NOT DRAINED`, pages, exits 1 and leaves the stamp. `--reboot` marks the drain as preceding a reboot. |
+| Let running work finish | `world drain [--until T] [--owner O] [--timeout SECS]` | Stops new work and waits for live dwarves. On timeout it prints `NOT DRAINED`, exits 1 and leaves the stamp. `--reboot` marks the drain as preceding a reboot. |
 | End a drain | `world resume` | Lifts the drain. `cockpit.sh resume` does this after a planned reboot. |
 | Stop some lanes of one repository | `world pause --repo R [--lanes L] --reason T --until T` | Undo with `world unpause`. |
 | Keep named beads from being claimed | `world pause --reserve <beads>` | Undo with `world unpause`. |
@@ -385,7 +385,7 @@ What the common findings mean:
 | `builder-still:<bead>` | heimdall | A live builder has written nothing for too long. | `<run>/<bead>.log` |
 | `incident:failed-unit-<unit>` | watchtower | A unit is in the failed state. | The unit's log under `<run>` |
 | `incident:release-skew` | watchtower | Running programs come from a release other than the active one. | `release status`, `units-install --diff` |
-| `disk-room`, `pressure`, `oom-restarts` | watchtower | A standing host condition. | `<run>/watchtower.log` |
+| `pressure`, `oom-restarts` | watchtower | A standing host condition. | `<run>/watchtower.log` |
 | `STRANDED <kind> <id>` (mail) | strand | Ready work has not moved past its grace period. | `strand report` |
 | An incident filed by a reconciler row | reconciler | A row's step did not close its gap, or it declares none and the gap stood past grace. | `<run>/reconciler.log` |
 
@@ -467,6 +467,9 @@ backup is within `spira.lc_backup_max_age`. `lc-backup.sh drill` runs once a wee
 copies laid out as the destination is, then compares each database's row counts with the live store's.
 Both reach a live database only through its running server: with the server down a run fails and a drill
 defers.
+
+`run` and `drill` end by pushing each store's last good backup and last passed drill (`0` for none) to
+the metrics store, where Grafana pages when either is stale or has never been told.
 
 The upload credential can only add objects. Nothing in the harness reads, lists or deletes the
 destination, so you download a backup under your own identity, then restore the local copy. A `file://`

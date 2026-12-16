@@ -468,6 +468,21 @@ fn resume_pushes_zero_and_drain_check_without_a_stamp_pushes_nothing() {
     assert_eq!(rig.draining_since(), Vec::<f64>::new());
 }
 
+#[test_id(t3ip21n)]
+#[test]
+fn drain_check_fails_on_a_stamp_it_cannot_read_and_pushes_nothing() {
+    let rig = Rig::new("drain-since-unreadable");
+    std::fs::create_dir(rig.run_dir().join("world.draining")).unwrap();
+    let ran = rig.world(&["drain-check"]);
+    assert_eq!(ran.code, 1, "{}{}", ran.stdout, ran.stderr);
+    assert!(
+        ran.stderr.contains("could not read the drain stamp"),
+        "{}",
+        ran.stderr
+    );
+    assert_eq!(rig.draining_since(), Vec::<f64>::new());
+}
+
 #[test_id(t7yq8kw)]
 #[test]
 fn a_resume_that_lifts_the_drain_pushes_zero_even_when_the_scheduler_resume_fails() {

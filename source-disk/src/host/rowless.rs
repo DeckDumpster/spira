@@ -122,11 +122,6 @@ pub fn read(env: &Env, input: &str) -> Result<String, String> {
 
 fn read_with(env: &Env, input: &str, store: &dyn Store) -> Result<String, String> {
     let plan: Plan = serde_json::from_str(input).map_err(|e| format!("{FACT}: {e}"))?;
-    let number = |key: &str, default: i64| {
-        (env.getenv)(key)
-            .and_then(|v| v.trim().parse::<i64>().ok())
-            .unwrap_or(default)
-    };
     let (watermark, unmoved, missing) = sweep(&plan, store);
     if let Ok(ids) = &missing {
         spira_otel::metrics::sink_for(
@@ -149,9 +144,13 @@ fn read_with(env: &Env, input: &str, store: &dyn Store) -> Result<String, String
             unmoved,
             missing,
             limits: Limits {
-                cap: number("SPIRA_ROWLESS_CAP", 20).max(1) as usize,
-                sustain_secs: number("SPIRA_ROWLESS_SUSTAIN_SECS", 300),
-                full_secs: number("SPIRA_ROWLESS_FULL_SWEEP_SECS", 3600).max(1),
+                sustain_secs: (env.getenv)("SPIRA_ROWLESS_SUSTAIN_SECS")
+                    .and_then(|v| v.trim().parse::<i64>().ok())
+                    .unwrap_or(300),
+                full_secs: (env.getenv)("SPIRA_ROWLESS_FULL_SWEEP_SECS")
+                    .and_then(|v| v.trim().parse::<i64>().ok())
+                    .unwrap_or(3600)
+                    .max(1),
             },
         },
     )

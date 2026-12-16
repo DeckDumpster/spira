@@ -1919,6 +1919,7 @@ pub(crate) mod verdict_run {
                 let remote = settings(Some(crate::executor::Registered {
                     name: "r".into(),
                     argv: vec!["adapter".into()],
+                    cuts: Default::default(),
                 }));
                 (local, remote)
             },
@@ -6346,6 +6347,11 @@ pub(crate) mod verdict_run {
         }
     }
 
+    /// What a session is told of its shell, written out so a reworded rule has to be meant.
+    const SHELL_SENTENCE: &str =
+        "Run each command as its own call, with no loop, variable or redirect. \
+        A refusal covers that command only, so retry it as single plain commands before asking.";
+
     fn skuld_task(bd: &'static Requests, id: &str, description: &str) -> String {
         let row = serde_json::json!({"id": id, "description": description});
         skuld_task_of(bd, id, row.to_string())
@@ -6390,6 +6396,36 @@ pub(crate) mod verdict_run {
             "{task}"
         );
         assert!(task.contains("fixes the gaps"), "{task}");
+        let redraft = task
+            .split_once("This request is a redraft.")
+            .and_then(|(_, after)| after.split_once("\n## How you work"))
+            .map(|(redraft, _)| redraft);
+        assert!(
+            redraft.is_some_and(|r| r.contains(SHELL_SENTENCE)),
+            "the redraft brief does not say it: {task}"
+        );
+    }
+
+    #[test_id(tres1x9)]
+    #[test]
+    fn a_first_draft_is_told_its_shell_runs_one_plain_command_and_to_say_when_it_cannot() {
+        static BD: Requests = Requests(Ok(CHAIN));
+        let task = skuld_task(&BD, "sp-first", "the request");
+        let told = task.find(SHELL_SENTENCE);
+        assert!(
+            told.is_some() && told < task.find("\n## How you work"),
+            "not told before its first command: {task}"
+        );
+        let exiting = task
+            .split_once("\n## Exiting\n")
+            .map(|(_, e)| e.split_whitespace().collect::<Vec<_>>().join(" "))
+            .unwrap_or_default();
+        assert!(
+            exiting
+                .contains("a command still refused after you retried it as a single plain command")
+                && exiting.contains("say so with `work blocked` before you exit"),
+            "{exiting}"
+        );
     }
 
     #[test_id(tq5mhgi)]

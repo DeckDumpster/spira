@@ -19,7 +19,7 @@ use ports::{Dial, Stream};
 mod message;
 pub use message::{Exchange, UnixDial, UnixPort};
 mod spent;
-pub use spent::{name_caller_with, SERIES as BUDGET_SPENT_SERIES};
+pub use spent::name_caller_with;
 
 pub const LC_TIMEOUT: Duration = Duration::from_secs(15); // batch-job: spira-lc requests queue behind a loaded Dolt in the round VM
 
@@ -49,11 +49,10 @@ pub const STILL_REFUSING_MESSAGE: &str = "the content store still refuses connec
 pub const DEADLINE_MESSAGE: &str = "deadline";
 pub const DEADLINE_ANSWER: &str = "cannot tell: deadline";
 
-/// The marks a slow-query line ends with when it raises no alarm: work of the service's own
-/// restart, and work run while the service could not reach the content store.
+/// The marks a slow-query line ends with for work of the service's own restart, and for work run
+/// while the service could not reach the content store.
 pub const RESTART_MARK: &str = "restart=1";
 pub const CONTENT_UNREACHABLE_MARK: &str = "content_store_unreachable=1";
-pub const UNALARMED_MARKS: [&str; 2] = [RESTART_MARK, CONTENT_UNREACHABLE_MARK];
 
 /// The repair sweeps over every row, which the service bounds at its query deadline.
 const SWEEPS: &[&str] = &[

@@ -582,9 +582,11 @@ fn door_create_writes(
         eprintln!("bead: file: created, but could not read its id to create its lifecycle row or mark it express; `spira-lc create-bead <id> --ready` creates the row, `bead.sh amend <id> --express` marks it");
         return 0;
     };
+    let mut unreleased = 0;
     if let (Some(request), Some(title)) = (drafted_by, title) {
-        if let Err(why) = record_filed(request, title, &new_id) {
-            say_unrecorded(&new_id, title, request, &why);
+        match record_filed(request, title, &new_id) {
+            Ok(()) => unreleased = release_after_filing(request, title, &new_id),
+            Err(why) => say_unrecorded(&new_id, title, request, &why),
         }
     }
     if through_bead {
@@ -593,7 +595,7 @@ fn door_create_writes(
             return 1;
         }
     }
-    let mut rc = 0;
+    let mut rc = unreleased;
     if title.is_some() {
         match submitted {
             Some((tip, root)) => {
@@ -2834,8 +2836,9 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
         }
         rc |= replaced;
         if let (0, Some((request, title))) = (replaced, &drafted) {
-            if let Err(why) = record_filed(request, title, &id) {
-                say_unrecorded(&id, title, request, &why);
+            match record_filed(request, title, &id) {
+                Ok(()) => rc |= release_after_filing(request, title, &id),
+                Err(why) => say_unrecorded(&id, title, request, &why),
             }
             if replaced_from_issue {
                 mark_replaced_from_issue(&id, request);
@@ -3835,62 +3838,70 @@ fn cmd_decline_draft(args: &[String]) -> i32 {
         bead::draft_key(bead::DraftMark::Declined, &title),
         reason.into(),
     );
-    if bead::source_check::outstanding(&session, &metadata) {
-        return 0;
-    }
-    match lift_review_holds(&request) {
+    match release_settled(&request, || Ok((session, metadata))) {
         Ok(()) => 0,
         Err(why) => {
-            complain(&format!("bead: decline-draft: recorded on {request}, but a follow-up it holds was not released (decline again): {why}"));
+            complain(&format!("bead: decline-draft: recorded on {request}, but a follow-up it holds was not released (decline again, or spira-lc skuld-apply {request}): {why}"));
             1
         }
     }
 }
 
-/// Unholds each follow-up whose review hold names `request`, now that nothing of it is left to
-/// apply. While a redraft carrying on from it is live the chain has not ended: the hold moves to
-/// the newest of them.
-fn lift_review_holds(request: &str) -> Result<(), String> {
-    let client = lc()?;
-    let listed = client.answer(&["list", "--live"]).map_err(String::from)?;
-    let held: Vec<String> = bead::hold_review::manual_raises(&listed)
-        .into_iter()
-        .filter(|(_, why)| bead::source_check::held_for(why) == Some(request))
-        .map(|(id, _)| id)
-        .collect();
-    if held.is_empty() {
-        return Ok(());
+struct Holds(spira_store::lc_call::LcClient);
+
+impl bead::settle::Releasing for Holds {
+    fn live(&self) -> Result<String, String> {
+        self.0.answer(&["list", "--live"]).map_err(String::from)
     }
-    let successors = skuld_successors(request)?;
-    let live: Vec<serde_json::Value> = serde_json::from_str(listed.trim()).unwrap_or_default();
-    let redraft = successors.iter().rev().find(|id| {
-        live.iter()
-            .any(|r| r["bead_id"].as_str() == Some(id.as_str()))
-    });
-    let note = format!("The Skuld review {request} was declined whole: this item stands as filed.");
-    for id in held {
-        let moved = match redraft {
-            Some(next) => client.answer(&[
-                "hold",
-                &id,
-                "manual",
-                &bead::source_check::hold_why(next),
-                &amender(),
-                "--purpose",
-                "sequence",
-            ]),
-            None => {
-                // Noted before the unhold, so a run cut between them is finished by declining again.
-                let row = shown_row(&id).ok_or_else(|| format!("{id} could not be read"))?;
-                if !row.notes.contains(&note) && put_note(&id, &note) != 0 {
-                    return Err(format!("{id} was not noted"));
-                }
-                client.answer(&["unhold", &id, "manual", &amender()])
-            }
-        };
-        moved.map_err(|e| format!("{id}: {e}"))?;
+    fn successors(&self, request: &str) -> Result<Vec<String>, String> {
+        skuld_successors(request)
     }
-    Ok(())
+    fn noted(&self, id: &str, text: &str) -> Result<bool, String> {
+        let row = shown_row(id).ok_or_else(|| format!("{id} could not be read"))?;
+        Ok(row.notes.contains(text))
+    }
+    fn note(&self, id: &str, text: &str) -> Result<(), String> {
+        match put_note(id, text) {
+            0 => Ok(()),
+            _ => Err(format!("{id} was not noted")),
+        }
+    }
+    fn rehold(&self, id: &str, why: String) -> Result<(), String> {
+        let actor = amender();
+        let argv = ["hold", id, "manual", &why, &actor, "--purpose", "sequence"];
+        self.0.answer(&argv).map(drop).map_err(String::from)
+    }
+    fn unhold(&self, id: &str) -> Result<(), String> {
+        let argv = ["unhold", id, "manual", &amender()];
+        self.0.answer(&argv).map(drop).map_err(String::from)
+    }
+}
+
+type Request = (bead::Session, serde_json::Map<String, serde_json::Value>);
+
+fn release_settled(
+    request: &str,
+    read: impl FnOnce() -> Result<Request, String>,
+) -> Result<(), String> {
+    bead::settle::release_settled(request, &Holds(lc()?), read).map(drop)
+}
+
+/// Releases what `request` still holds, after its draft `title` was recorded as `item`.
+fn release_after_filing(request: &str, title: &str, item: &str) -> i32 {
+    let read = || {
+        let row = shown_row(request).ok_or_else(|| format!("{request} could not be read"))?;
+        let session = bead::Session::read(&row.notes, &row.metadata).map_err(|e| e.why(request))?;
+        let mut metadata = row.metadata;
+        metadata.insert(bead::draft_key(bead::DraftMark::Filed, title), item.into());
+        Ok((session, metadata))
+    };
+    match release_settled(request, read) {
+        Ok(()) => 0,
+        Err(why) => {
+            complain(&format!("bead: {item} is recorded on {request}, but a follow-up it holds was not released; finish it with: spira-lc skuld-apply {request} ({why})"));
+            1
+        }
+    }
 }
 
 fn skuld_successors(request: &str) -> Result<Vec<String>, String> {
@@ -8387,6 +8398,110 @@ mod tests {
         let (rc, d) = decline(row, "B", under_review(), REQUESTS, FOLLOW_UP);
         assert_eq!(rc, 0, "{}", said());
         assert_eq!(lifted(&d), (vec![], vec![]), "{:?}", sent(&d));
+    }
+
+    /// A request whose review of "Gone" is held and declined, `last` being what is left to file.
+    fn declined_beside(last: &str) -> &'static str {
+        let notes = format!("### Draft: Gone\n\nold\n\n{last}");
+        with_metadata(
+            with_metadata(
+                request_noting(&notes, None),
+                &bead::draft_key(bead::DraftMark::Held, "Gone"),
+                "sp-f",
+            ),
+            &bead::draft_key(bead::DraftMark::Declined, "Gone"),
+            "dup",
+        )
+    }
+
+    fn file_the_last_draft(unhold: i32) -> (i32, Arc<Door>) {
+        let dir = testkit::TempDir::new("bead-file-releases");
+        TEST_SAID.with(|s| s.borrow_mut().clear());
+        let d = install(vec![
+            (
+                "content show sp-req",
+                0,
+                declined_beside("### Draft: T\n\n## Build\nthe thing"),
+            ),
+            ("content show sp-f", 0, FOLLOW_UP),
+            ("content create", 0, "sp-new\n"),
+            ("content list", 0, REQUESTS),
+            ("list --live", 0, under_review()),
+            ("unhold", unhold, "the store is away"),
+        ]);
+        let rc = file_as(dir.path(), Some("1"), &["--drafted-by", "sp-req"]);
+        (rc, d)
+    }
+
+    #[test_id(tgqszo1)]
+    #[test]
+    fn filing_the_last_draft_by_hand_releases_the_follow_up_whose_review_was_declined() {
+        let (rc, d) = file_the_last_draft(0);
+        assert_eq!(rc, 0, "{}", said());
+        let (unheld, noted) = lifted(&d);
+        assert_eq!(unheld, ["sp-f manual"], "{}", said());
+        let note =
+            "This item's review in the Skuld request sp-req was declined: it stands as filed.";
+        assert!(
+            noted.contains(&("sp-f".to_string(), note.to_string())),
+            "{noted:?}"
+        );
+    }
+
+    #[test_id(tfjiwgg)]
+    #[test]
+    fn a_filing_by_hand_whose_release_fails_names_the_command_that_finishes_it() {
+        let (rc, _) = file_the_last_draft(1);
+        assert_eq!(rc, 1, "{}", said());
+        assert!(
+            said().contains("sp-f: ") && said().contains("spira-lc skuld-apply sp-req"),
+            "{}",
+            said()
+        );
+    }
+
+    #[test_id(tg6io3u)]
+    #[test]
+    fn applying_the_last_replacement_by_hand_releases_the_follow_up_whose_review_was_declined() {
+        let dir = testkit::TempDir::new("bead-replace-releases");
+        let spira_home = testkit::manifest_dir()
+            .join("../spira")
+            .to_string_lossy()
+            .into_owned();
+        let toml = spira_config::process::fixture_toml(dir.path(), &[]);
+        let _env = testkit::env(&[
+            ("SPIRA_TOML", Some(&toml.to_string_lossy())),
+            ("SPIRA_HOME", Some(&spira_home)),
+            ("SPIRA_CONCIERGE", Some("1")),
+            ("SPIRA_RUNES_DIR", Some(&format!("{spira_home}/runes"))),
+        ]);
+        let item = r#"[{"id":"sp-item","title":"T","issue_type":"task","description":"old","labels":["spira","plan","repo:r"]}]"#;
+        let d = install(vec![
+            (
+                "content show sp-req",
+                0,
+                declined_beside("### Replace sp-item: T\n\n## Build\nthe thing"),
+            ),
+            ("content show sp-item", 0, item),
+            ("content show sp-f", 0, FOLLOW_UP),
+            ("content list", 0, REQUESTS),
+            ("list --live", 0, under_review()),
+            (
+                "show sp-item",
+                0,
+                r#"{"bead":{"bead_id":"sp-item","state":"READY"}}"#,
+            ),
+        ]);
+        TEST_SAID.with(|s| s.borrow_mut().clear());
+        let rc = spira_config::process::with_fresh(|| {
+            cmd_amend(
+                &spira_home,
+                &argv(&["sp-item", "--replace", "--drafted-by", "sp-req"]),
+            )
+        })
+        .expect("the fixture resolves");
+        assert_eq!(rc, 0, "{} {:?}", said(), sent(&d));
+        assert_eq!(lifted(&d).0, ["sp-f manual"], "{}", said());
     }
 
     #[test_id(tqs7kr0)]

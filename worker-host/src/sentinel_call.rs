@@ -576,6 +576,7 @@ pub fn observe(e: &Env, input: &str) -> Result<String, String> {
         let adapters = crate::attempts::Adapters {
             spec: spira_config::process::spec().unwrap_or_default(),
             run_dir: e.run_dir.clone(),
+            cuts: Default::default(),
         };
         let now_s = (now_ms() / 1000) as i64;
         crate::attempts::say(crate::attempts::reconcile_local(

@@ -1,8 +1,6 @@
-//! The drain stamp: who drained, until what, and the checks that page about it.
+//! The drain stamp: who drained and until what.
 //!
-//! A drain lifts only on `resume`. A cap and a dead owner are reported, never acted on.
-
-use std::path::{Path, PathBuf};
+//! A drain lifts only on `resume`; no cap or dead owner lifts it.
 
 /// What a drain does and does not stop, as the stamp, `drain` and `status` say it.
 pub const REFUSES: &str = "new dwarves are refused; the scheduler runs";
@@ -14,9 +12,6 @@ pub fn stamp_text(when: &str, exe: &str, holds: &str, d: &Drain) -> String {
         d.render()
     )
 }
-
-pub const PAGED_CAP: &str = "cap";
-pub const PAGED_ORPHAN: &str = "orphan";
 
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Drain {
@@ -96,88 +91,6 @@ impl Drain {
     }
 }
 
-pub fn paged_marker(stamp: &Path) -> PathBuf {
-    let mut p = stamp.as_os_str().to_owned();
-    p.push(".paged");
-    PathBuf::from(p)
-}
-
-fn already_paged(stamp: &Path, kind: &str) -> bool {
-    std::fs::read_to_string(paged_marker(stamp))
-        .map(|t| t.lines().any(|l| l == kind))
-        .unwrap_or(false)
-}
-
-fn record_paged(stamp: &Path, kind: &str) {
-    use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(paged_marker(stamp))
-    {
-        let _ = writeln!(f, "{kind}");
-    }
-}
-
-#[derive(Debug, PartialEq)]
-pub enum Outcome {
-    NotDraining,
-    Quiet,
-    PagedCap,
-    PagedOrphan,
-    PageFailed,
-}
-
-/// Pages once per condition and never touches the stamp. `owner_alive` is `None` when the
-/// stamp names no owner pid or unit.
-pub fn check(
-    stamp: &Path,
-    now: u64,
-    owner_alive: impl Fn(&Drain) -> Option<bool>,
-    stragglers: &[String],
-    mut page: impl FnMut(&str, &str) -> bool,
-) -> Outcome {
-    let Ok(text) = std::fs::read_to_string(stamp) else {
-        return Outcome::NotDraining;
-    };
-    let d = Drain::parse(&text);
-    let held = format!("{}\nStill live: {}", d.describe(now), list(stragglers));
-
-    if owner_alive(&d) == Some(false) && !already_paged(stamp, PAGED_ORPHAN) {
-        let body = format!(
-            "The drain's owner is gone and nothing has lifted it.\n\n{held}\n\nThe drain stays in force: new dwarves are refused. Decide, then lift with: world.sh resume\n"
-        );
-        return if page("ORPHANED DRAIN: owner is dead, drain still in force", &body) {
-            record_paged(stamp, PAGED_ORPHAN);
-            Outcome::PagedOrphan
-        } else {
-            Outcome::PageFailed
-        };
-    }
-
-    let over = matches!((d.cap_secs, d.age_secs(now)), (Some(c), Some(a)) if a >= c);
-    if over && !already_paged(stamp, PAGED_CAP) {
-        let body = format!(
-            "A drain has been in force past its cap. The cap pages; it does not lift.\n\n{held}\n\nThe drain stays in force: new dwarves are refused. Lift with: world.sh resume\n"
-        );
-        return if page("DRAIN past its cap — still in force", &body) {
-            record_paged(stamp, PAGED_CAP);
-            Outcome::PagedCap
-        } else {
-            Outcome::PageFailed
-        };
-    }
-    Outcome::Quiet
-}
-
-fn list(v: &[String]) -> String {
-    if v.is_empty() {
-        "none".into()
-    } else {
-        v.join(" ")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -207,20 +120,5 @@ mod tests {
         assert!(text.contains("the scheduler runs"), "{text}");
         assert!(!text.contains("holds its effects"), "{text}");
         assert_eq!(Drain::parse(&text), drain());
-    }
-
-    #[test_id(t7ulopb)]
-    #[test]
-    fn no_stamp_is_not_draining() {
-        assert_eq!(
-            check(
-                Path::new("nonexistent/world.draining"),
-                5,
-                |_| None,
-                &[],
-                |_, _| true
-            ),
-            Outcome::NotDraining
-        );
     }
 }

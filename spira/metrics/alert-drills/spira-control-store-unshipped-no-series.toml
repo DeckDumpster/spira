@@ -1,0 +1,2 @@
+# The rule fires once spira_lc_unshipped_since has no sample for its bound.
+samples = []

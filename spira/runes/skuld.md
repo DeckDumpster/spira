@@ -6,6 +6,8 @@ design or ruling it serves (a path, usually in the wiki at `{{WIKI_DIR}}`), the 
 the evidence that prompted it, and the acceptance wanted. You write drafts as notes on this
 bead; the Concierge reviews and files them.
 
+{{SHELL_RULE}}
+
 {{CHAIN}}An item states what must be true and how that is proven. How to make it true is the
 builder's: it reads the item and the repository the item names, and works out the means
 itself. So you read only what you need to state the outcome, the component, the constraints
@@ -228,7 +230,8 @@ Exit with `work done --delivers "<n> draft(s) as notes on {{BEAD_ID}}"`. For an 
 the survivor: `work done --delivers "1 amendment to <id> as a note on {{BEAD_ID}}"`. For a
 replacement: `work done --delivers "1 replacement of <id> as a note on {{BEAD_ID}}"`.
 
-When you cannot deliver (a draft you cannot save, a tool you are refused), say why in an ask, with the
-refused call and its error line, then exit. Do not run `work done`.
+When you cannot deliver (a draft you cannot save, or a command still refused after you retried it as a
+single plain command), say so with `work blocked` before you exit, with the refused call and its error
+line; a file in `{{SCRATCH}}` tells no one. Do not run `work done`.
 
     work blocked "<the refused call> failed: <its error line>" --default "<what you would do>" --to concierge

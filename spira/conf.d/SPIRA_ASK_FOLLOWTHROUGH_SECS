@@ -1,7 +1,7 @@
 TYPE=u32
 GROUP=sessions
 DOC=SPIRA_ASK_FOLLOWTHROUGH_SECS — seconds after an ask is answered that the Concierge's duty to check its follow-through is due.
-SCHEMA=Seconds after an ask is answered that the duty to check its follow-through (the filing, redraft or overrule) is due; past it the duty is OVERDUE and mailed to the operator (default 3600).
+SCHEMA=Seconds after an ask is answered that the duty to check its follow-through (the filing, redraft or overrule) is due; past it the duty is OVERDUE and told on duty/concierge/<id> (default 3600).
 DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
     : "${SPIRA_ASK_FOLLOWTHROUGH_SECS:=3600}"
 SPIRA_CONF_DEFAULT_EOF
