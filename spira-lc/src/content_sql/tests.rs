@@ -1697,3 +1697,12 @@ fn the_sweep_reads_the_same_beads_from_its_read_as_from_the_full_list() {
     assert_eq!(by("sp-ref").external_ref.as_deref(), Some("gh-7"));
     assert_eq!(beads(sweep_answer(&swept())), full);
 }
+
+#[test_id(tuvm495)]
+#[test]
+fn a_lineage_list_cannot_also_be_brief_or_descriptions() {
+    for other in ["--brief", "--descriptions"] {
+        let e = parse(&v(&["list", "--lineage", other])).unwrap_err();
+        assert!(e.contains("--lineage") && e.contains(other), "{e}");
+    }
+}
