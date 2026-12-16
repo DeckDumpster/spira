@@ -152,6 +152,7 @@ fn a_full_check_of_an_unrealised_shell_still_realises_it_through_nix() {
 #[test]
 fn a_full_checks_worktree_checkout_runs_under_the_deadline_the_check_gives_it() {
     use repo_contract::ports::Ports;
+    use repo_contract::real::{Real, CUT_TIMEOUT_SECS};
     let f = fixture();
     let root = f.dir.path().join("run/worktree");
     std::fs::remove_dir(&root).unwrap();
@@ -161,18 +162,24 @@ fn a_full_checks_worktree_checkout_runs_under_the_deadline_the_check_gives_it() 
     std::fs::write(repo.join("slow"), "body\n").unwrap();
     testkit::git(&repo, &["add", "-A"]);
     testkit::git(&repo, &["commit", "-q", "-m", "slow"]);
-    testkit::git(&repo, &["config", "filter.slow.smudge", "sleep 2; cat"]);
+    testkit::git(&repo, &["config", "filter.slow.smudge", "sleep 0.3; cat"]);
     let home = spira_config::resolve::locate_home_for_process().unwrap();
     let _env = testkit::env(&[
         ("SPIRA_TOML", Some(f.toml.to_str().unwrap())),
         ("SPIRA_HOME", Some(home.to_str().unwrap())),
     ]);
 
-    let ports = repo_contract::real::Real::from_env()
-        .unwrap()
-        .cut_deadline("0.5");
-    let why = ports.shell_env("fixture", None).unwrap_err();
+    let as_installed = Real::from_env().unwrap();
+    let secs: u64 = as_installed.cut_secs().parse().unwrap();
+    let call: u64 = spira_config::bounded::CALL_TIMEOUT_SECS.parse().unwrap();
+    assert_eq!(as_installed.cut_secs(), CUT_TIMEOUT_SECS);
+    assert!(call < secs && secs < 300, "{secs}");
+    // The same checkout, given time, gets past the cut and on to nix.
+    let past = as_installed.shell_env("fixture", None).unwrap_err();
+    assert!(past.contains("no-nix/nix"), "{past}");
 
+    let hurried = Real::from_env().unwrap().cut_deadline("0.05");
+    let why = hurried.shell_env("fixture", None).unwrap_err();
     assert!(
         why.contains("cannot cut a worktree from local/main"),
         "{why}"

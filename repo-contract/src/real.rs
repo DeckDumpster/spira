@@ -40,6 +40,10 @@ impl Real {
         Real { cut_secs, ..self }
     }
 
+    pub fn cut_secs(&self) -> &str {
+        self.cut_secs
+    }
+
     pub fn root(&self, repo: &str) -> Result<PathBuf, String> {
         self.reg
             .root(repo)
