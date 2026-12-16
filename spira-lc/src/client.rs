@@ -86,11 +86,8 @@ fn route_call(args: &[String], routed: Result<Route, String>) -> Option<(i32, St
 
 /// One request to the service on `socket_path`.
 pub(crate) fn forward(socket_path: &str, args: &[String]) -> (i32, String) {
-    let (code, out, err) = forward_with(socket_path, args, None);
-    match spira_store::lc_call::queued_id(&out) {
-        Some(id) if code == 0 => await_request(socket_path, id),
-        _ => (code, format!("{out}{err}")),
-    }
+    let (code, out, err) = served(socket_path, args, None);
+    (code, format!("{out}{err}"))
 }
 
 /// One request with `stdin` as its body; the answer's stdout and stderr apart.
@@ -256,6 +253,13 @@ pub(crate) fn served(
     body: Option<&str>,
 ) -> (i32, String, String) {
     let (code, out, err) = forward_with(socket_path, argv, body);
+    if let Some(token) = spira_store::lc_call::parked_token(&out).filter(|_| code == 2) {
+        let held = spira_store::lc_call::LcClient::socket(socket_path);
+        return match held.await_parked(token) {
+            Ok(r) => (r.code, r.out, r.err),
+            Err(e) => (2, String::new(), format!("cannot tell: {token}: {e}\n")),
+        };
+    }
     match spira_store::lc_call::queued_id(&out) {
         Some(id) if code == 0 => match await_request(socket_path, id) {
             (code, why) if spira_store::lc_call::cannot_tell(code) => (code, String::new(), why),

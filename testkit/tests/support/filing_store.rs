@@ -203,6 +203,16 @@ impl FilingStore {
         });
     }
 
+    /// Blocks until the server has given `verb` the `kind` answer `count` times.
+    pub fn await_clock_cut_count(&self, verb: &str, kind: Clock, count: usize) {
+        self.cuts.wait(clock_relay::CAP, |seen| {
+            let given = seen.iter().filter(|(v, k)| v == verb && *k == kind).count();
+            (given >= count)
+                .then_some(())
+                .ok_or_else(|| format!("`{verb}` was given {kind:?} {given} of {count} times"))
+        });
+    }
+
     /// Stops the content store's server until the answer drops.
     pub fn pause_content(&self) -> Stalled {
         Stalled::stop(self.dolt_pid)

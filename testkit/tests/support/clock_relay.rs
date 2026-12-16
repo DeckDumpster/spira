@@ -41,7 +41,7 @@ pub enum Clock {
     DeadlineRefused,
     /// The content store ended a read at its read limit.
     ReadEnded,
-    /// A filing stopped waiting on a landing-contract check that is still running.
+    /// A filing was recorded to be made once its landing-contract check settles.
     ContractRunning,
 }
 
@@ -200,9 +200,8 @@ fn clock(argv: &[String], reply: &Reply) -> Option<Clock> {
         Some(Clock::DeadlineRefused)
     } else if content && guard_cut(&said).is_some() {
         guard_cut(&said)
-    } else if content
-        && said.contains("the contract check for ")
-        && said.contains("is still running; file again once it finishes")
+    } else if (content || argv.first().is_some_and(|v| v == "contract-verdict"))
+        && reply.out.starts_with("parked wf-")
     {
         Some(Clock::ContractRunning)
     } else {
@@ -493,6 +492,10 @@ fn answer(
         cut |= kind == Clock::DeadlineCut;
         last = reply.text();
         cuts.tell(|seen| seen.push((verb.clone(), kind)));
+        // A recorded filing is the client's to wait for, with `filing-await`.
+        if kind == Clock::ContractRunning {
+            return Some(reply);
+        }
         // A guard refusal and a cut are re-run or awaited under the same id; a refused commit is
         // the recorded answer of its id.
         if kind == Clock::DeadlineRefused {

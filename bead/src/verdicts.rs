@@ -1,5 +1,6 @@
 //! The landing-contract verdicts a process remembers, and the one check per state that makes them.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -28,10 +29,13 @@ pub fn is_verdict(run: &Settled) -> bool {
     }
 }
 
+type Waiter = Box<dyn FnOnce(Settled) + Send>;
+
 #[derive(Default)]
 struct Slot {
     done: Mutex<Option<Settled>>,
     finished: Condvar,
+    waiting: Mutex<Vec<Waiter>>,
 }
 
 type Key = (String, Option<ContractState>);
@@ -39,6 +43,58 @@ type Key = (String, Option<ContractState>);
 #[derive(Default)]
 pub struct Verdicts {
     slots: Mutex<HashMap<Key, Arc<Slot>>>,
+}
+
+/// A check an ask stopped waiting on.
+#[derive(Clone)]
+pub struct Pending {
+    pub repo: String,
+    pub state: Option<ContractState>,
+    slot: Arc<Slot>,
+}
+
+thread_local! {
+    static UNSETTLED: RefCell<Option<Pending>> = const { RefCell::new(None) };
+    static REPLAY: RefCell<Option<(Key, Settled)>> = const { RefCell::new(None) };
+}
+
+/// The check this thread's last unsettled ask left running, if it has not been taken.
+pub fn take_unsettled() -> Option<Pending> {
+    UNSETTLED.with(|u| u.borrow_mut().take())
+}
+
+impl Pending {
+    /// Calls `then` with the verdict once, when the check settles: on the check's own thread, or
+    /// here if it already has.
+    pub fn on_settle(&self, then: impl FnOnce(Settled) + Send + 'static) {
+        let done = self.slot.done.lock().unwrap_or_else(|e| e.into_inner());
+        match done.clone() {
+            Some(settled) => {
+                drop(done);
+                then(settled)
+            }
+            None => self
+                .slot
+                .waiting
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(Box::new(then)),
+        }
+    }
+
+    /// Runs `f` with this thread's asks for this check answered `settled`, so work held for a
+    /// verdict is judged on it even when it is one that is not remembered.
+    pub fn replaying<T>(&self, settled: Settled, f: impl FnOnce() -> T) -> T {
+        struct Restore(Option<(Key, Settled)>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                REPLAY.with(|r| *r.borrow_mut() = self.0.take());
+            }
+        }
+        let key = (self.repo.clone(), self.state.clone());
+        let _restore = Restore(REPLAY.with(|r| r.borrow_mut().replace((key, settled))));
+        f()
+    }
 }
 
 /// What asking for a verdict came to.
@@ -50,7 +106,7 @@ pub enum Asked {
 impl Verdicts {
     /// The verdict for `repo` at `state`, running `check` on a thread of its own when none is
     /// recorded or running. Waits at most `wait`: a check that outlasts it is left running to its
-    /// own bound and records its verdict for the next ask.
+    /// own bound, and [`take_unsettled`] gives this thread the handle to wait on it.
     pub fn ask(
         self: &Arc<Self>,
         repo: &str,
@@ -59,6 +115,15 @@ impl Verdicts {
         check: impl FnOnce() -> Settled + Send + 'static,
     ) -> Asked {
         let key = (repo.to_string(), state.cloned());
+        let replayed = REPLAY.with(|r| {
+            let r = r.borrow();
+            r.as_ref()
+                .filter(|(k, _)| *k == key)
+                .map(|(_, settled)| settled.clone())
+        });
+        if let Some(settled) = replayed {
+            return Asked::Settled(settled);
+        }
         let (slot, starts) = self.slot_for(&key);
         if starts {
             let (slot, verdicts, key) = (slot.clone(), self.clone(), key.clone());
@@ -72,8 +137,20 @@ impl Verdicts {
                         slots.remove(&key);
                     }
                 }
-                *slot.done.lock().unwrap_or_else(|e| e.into_inner()) = Some(settled);
+                let waiting = {
+                    let mut done = slot.done.lock().unwrap_or_else(|e| e.into_inner());
+                    *done = Some(settled.clone());
+                    std::mem::take(&mut *slot.waiting.lock().unwrap_or_else(|e| e.into_inner()))
+                };
                 slot.finished.notify_all();
+                for then in waiting {
+                    let settled = settled.clone();
+                    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| then(settled)))
+                        .is_err()
+                    {
+                        eprintln!("bead: work waiting on a contract check panicked");
+                    }
+                }
             });
         }
         let guard = slot.done.lock().unwrap_or_else(|e| e.into_inner());
@@ -83,7 +160,16 @@ impl Verdicts {
             .unwrap_or_else(|e| e.into_inner());
         match guard.as_ref() {
             Some(settled) => Asked::Settled(settled.clone()),
-            None => Asked::StillRunning,
+            None => {
+                drop(guard);
+                let pending = Pending {
+                    repo: key.0,
+                    state: key.1,
+                    slot: slot.clone(),
+                };
+                UNSETTLED.with(|u| *u.borrow_mut() = Some(pending));
+                Asked::StillRunning
+            }
         }
     }
 

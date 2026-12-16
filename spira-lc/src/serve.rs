@@ -462,7 +462,16 @@ fn retire_ops_items() {
     eprintln!("{}{}", answer.stderr, answer.stdout.trim_end());
 }
 
+fn parked_filings() -> Arc<parked::Parked> {
+    static PARKED: std::sync::OnceLock<Arc<parked::Parked>> = std::sync::OnceLock::new();
+    PARKED.get_or_init(Default::default).clone()
+}
+
 fn live_work() -> Work {
+    parked::parking(direct_work(), parked_filings())
+}
+
+fn direct_work() -> Work {
     Arc::new(|req| {
         let mut local = Local;
         answer(
@@ -606,6 +615,7 @@ pub fn run(args: &[String]) -> i32 {
         seen = Some(Instant::now());
         end_watches(crate::control::served::configured());
         crate::store_await::end_all();
+        parked_filings().end_all();
     });
     let took = seen.map_or(Duration::ZERO, |at| at.elapsed());
     if let Some(spans) = SPANS.get() {
@@ -2087,6 +2097,11 @@ pub(crate) fn answer(
         caller,
         ..
     } = req;
+    if let [verb, repo] = argv.as_slice() {
+        if verb == bead::door::CONTRACT_VERDICT_VERB {
+            return crate::composed::contract_verdict(content, repo);
+        }
+    }
     if !argv.first().is_some_and(|v| crate::composed::is_served(v)) {
         let argv = match stdin {
             Some(body) if argv.first().is_some_and(|v| v == "work") => {
@@ -2231,8 +2246,9 @@ pub(crate) fn request_deadline(argv: &[String], deadlines: &Deadlines) -> Durati
         Some(v) if crate::composed::SWEEPS.contains(&v) => crate::db::QUERY_DEADLINE,
         // batch-job: a duty request posted to, or a reply read from, the Margin reader.
         Some(v) if spira_store::lc_call::READER_VERBS.contains(&v) => crate::db::QUERY_DEADLINE,
-        // batch-job: a hold on the content store coming back, as long as the caller asked.
-        Some(spira_store::lc_call::STORE_AWAIT_VERB) => {
+        // batch-job: a hold on the content store coming back, or on a recorded filing being
+        // made, as long as the caller asked.
+        Some(spira_store::lc_call::STORE_AWAIT_VERB | spira_store::lc_call::FILING_AWAIT_VERB) => {
             let hold = spira_store::lc_call::wait_ms(argv)
                 .map_or(spira_store::lc_call::WATCH_HOLD_MS, |ms| {
                     ms.min(spira_store::lc_call::WATCH_HOLD_MS)
@@ -2435,6 +2451,7 @@ pub fn notify_ready(socket: Option<&str>) -> Result<(), String> {
 }
 
 pub(crate) mod compose;
+pub(crate) mod parked;
 mod previous;
 pub(crate) mod record;
 

@@ -305,20 +305,47 @@ impl Content for LiveContent {
     }
 }
 
-/// A door check that outlasts its request runs this many request deadlines before it is killed.
-const DOOR_CHECK_BOUND_DEADLINES: u32 = 12;
+// batch-job: the whole contract check, a dev shell realised included, on its own thread; no
+// request is held open for it.
+const DOOR_CHECK_BOUND: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// The landing-contract check a filing through the door is judged by: the last verdict at the
-/// repo's current state, else a check that a request waits on for half a guard step.
+/// repo's current state, else the one check for it, waited on for half a guard step before the
+/// filing is recorded to be made when it settles.
 fn door_contract(home_repo: String, deadlines: &crate::serve::Deadlines) -> bead::filing::Contract {
     static VERDICTS: std::sync::OnceLock<std::sync::Arc<bead::verdicts::Verdicts>> =
         std::sync::OnceLock::new();
-    bead::filing::Contract::door(home_repo, deadlines.default * DOOR_CHECK_BOUND_DEADLINES)
-        .remembering(
-            VERDICTS.get_or_init(Default::default).clone(),
-            step_deadline(deadlines.default) / 2,
-            bead::filing::door_state,
-        )
+    bead::filing::Contract::door(home_repo, DOOR_CHECK_BOUND).remembering(
+        VERDICTS.get_or_init(Default::default).clone(),
+        step_deadline(deadlines.default) / 2,
+        bead::filing::door_state,
+    )
+}
+
+/// `contract-verdict <repo>`: the verdict filings for `repo` are judged on. While its check is
+/// unsettled the answer is no verdict, and the caller of this waits for it as a filing does.
+pub(crate) fn contract_verdict(content: &dyn Content, repo: &str) -> Answer {
+    let policy = match content.policy() {
+        Ok(p) => p,
+        Err(e) => {
+            return Answer {
+                code: callers::CANNOT_TELL,
+                stderr: format!(
+                    "spira-lc: the filing policy cannot be read: {}\n",
+                    e.trim_end()
+                ),
+                ..Default::default()
+            }
+        }
+    };
+    match policy.contract.judge(repo) {
+        Some(settled) => Answer::out(0, bead::door::verdict_text(&settled)),
+        None => Answer {
+            code: callers::CANNOT_TELL,
+            stderr: format!("spira-lc: the contract check for {repo} is still running\n"),
+            ..Default::default()
+        },
+    }
 }
 
 /// Everything a composed verb reaches: the primitives, bd's bead half, the content store, the
@@ -803,18 +830,17 @@ pub fn client_request(
 mod tests {
     use std::time::Duration;
 
-    #[test_id(tg8cinw)]
+    #[test_id(thop7gm)]
     #[test]
-    fn the_doors_contract_check_realises_nothing_runs_past_its_request_and_is_waited_on_for_half_a_step(
-    ) {
+    fn the_doors_contract_check_is_the_full_one_on_a_batch_bound_and_is_waited_on_for_half_a_step()
+    {
         let pinned = crate::serve::Deadlines::of(std::time::Duration::from_millis(750));
         let contract = super::door_contract("home".into(), &pinned);
         assert_eq!(contract.home_repo, "home");
         assert_eq!(
             contract.invocation,
             Some(bead::filing::Invocation {
-                cached_shell: true,
-                bound: pinned.default * DOOR_CHECK_BOUND_DEADLINES
+                bound: DOOR_CHECK_BOUND
             })
         );
         assert_eq!(

@@ -497,11 +497,55 @@ fn a_filing_is_admitted_on_the_last_met_verdict_without_running_the_checker() {
     );
 }
 
-#[test_id(tzp8t0k)]
-#[test]
-fn a_check_that_outlasts_the_request_answers_cannot_tell_and_its_verdict_admits_the_next_filing() {
-    let w = World::new();
-    let j = Judged::new(&w).waiting(std::time::Duration::ZERO);
+/// The door as it is served over `world`: [`Judged`] behind the layer that records a filing
+/// whose check is unsettled.
+fn parking_door(world: &std::sync::Arc<std::sync::Mutex<World>>, j: &Judged) -> crate::serve::Work {
+    let world = world.clone();
+    let check = j.check.lock().unwrap().clone();
+    let (verdicts, commit, wait) = (j.verdicts.clone(), j.commit.clone(), j.wait);
+    let work: crate::serve::Work = std::sync::Arc::new(move |req| {
+        let w = world.lock().unwrap();
+        let j = Judged {
+            filing: Filing(&w, "sp-new"),
+            verdicts: verdicts.clone(),
+            check: std::sync::Mutex::new(check.clone()),
+            commit: commit.clone(),
+            wait,
+        };
+        let (mut m, mut b) = (&*w, &*w);
+        crate::serve::answer(req, &mut m, &mut b, &j, &|| {
+            Err("no run dir here".to_string())
+        })
+    });
+    crate::serve::parked::parking(work, Default::default())
+}
+
+fn request(argv: &[&str], stdin: &str, request_id: Option<&str>) -> crate::serve::Request {
+    crate::serve::Request {
+        argv: argv.iter().map(|a| a.to_string()).collect(),
+        stdin: Some(stdin.to_string()),
+        caller: Default::default(),
+        task: None,
+        request_id: request_id.map(str::to_string),
+    }
+}
+
+/// What `filing-await` answers once the filing `parked` is made: no filing is sent again.
+fn awaited(door: &crate::serve::Work, parked: &crate::callers::Answer) -> crate::callers::Answer {
+    assert_eq!(parked.code, spira_store::lc_call::CANNOT_TELL, "{parked:?}");
+    let token = spira_store::lc_call::parked_token(&parked.stdout)
+        .unwrap_or_else(|| panic!("not recorded: {parked:?}"));
+    door(request(&["filing-await", token], "", None))
+}
+
+/// A check that answers `run` once the returned sender says so, and how often it started.
+fn held_check(
+    j: &Judged,
+    run: bead::filing::CheckRun,
+) -> (
+    std::sync::mpsc::Sender<()>,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) {
     let (release, held) = std::sync::mpsc::channel::<()>();
     let held = std::sync::Mutex::new(held);
     let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -509,37 +553,74 @@ fn a_check_that_outlasts_the_request_answers_cannot_tell_and_its_verdict_admits_
     j.checking(move |_| {
         counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         held.lock().unwrap().recv().ok();
-        Ok(met())
+        Ok(run.clone())
     });
-    let ans = served_with(&w, &j, &CREATE, SPEC);
-    assert_eq!(ans.code, spira_store::lc_call::CANNOT_TELL, "{ans:?}");
+    (release, calls)
+}
+
+#[test_id(tavx3cf)]
+#[test]
+fn a_filing_that_meets_a_held_check_is_recorded_and_filed_when_the_verdict_settles_met() {
+    let seed = World::new();
+    let j = Judged::new(&seed).waiting(std::time::Duration::ZERO);
+    let (release, calls) = held_check(&j, met());
+    let world = std::sync::Arc::new(std::sync::Mutex::new(World::new()));
+    let door = parking_door(&world, &j);
+    let ans = door(request(&CREATE, SPEC, Some("r-1")));
+    assert!(
+        state(&world.lock().unwrap(), "sp-new").is_none(),
+        "nothing is filed before the verdict: {ans:?}"
+    );
     assert!(
         ans.stderr
             .contains("the contract check for spira at c0ffee000000 is still running"),
         "{ans:?}"
     );
-    assert!(state(&w, "sp-new").is_none(), "nothing was filed");
     release.send(()).unwrap();
-    let at = bead::verdicts::ContractState {
-        commit: "c0ffee0000000000".into(),
-        registration: "r".into(),
-    };
-    let recorded = j.verdicts.ask(
-        "spira",
-        Some(&at),
-        std::time::Duration::from_secs(60),
-        || unreachable!("the held check is still the one for this state"),
+    let filed = awaited(&door, &ans);
+    assert_eq!(
+        (filed.code, filed.stdout.as_str()),
+        (0, "sp-new\n"),
+        "{filed:?}"
     );
+    assert_eq!(
+        state(&world.lock().unwrap(), "sp-new").map(|r| r.state),
+        Some("READY".to_string())
+    );
+    let resent = door(request(&CREATE, SPEC, Some("r-1")));
+    assert_eq!(resent.stdout, "sp-new\n", "a resend is not a second bead");
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[test_id(tzzk1e6)]
+#[test]
+fn a_recorded_filing_whose_check_ends_in_a_fault_is_refused_with_the_failing_commands_text() {
+    let seed = World::new();
+    let j = Judged::new(&seed).waiting(std::time::Duration::ZERO);
+    let (release, calls) = held_check(
+        &j,
+        bead::filing::CheckRun {
+            code: Some(2),
+            stdout: "cannot tell environment: git worktree add: fatal: boom\n".into(),
+            stderr: String::new(),
+        },
+    );
+    let world = std::sync::Arc::new(std::sync::Mutex::new(World::new()));
+    let door = parking_door(&world, &j);
+    let ans = door(request(&CREATE, SPEC, None));
+    release.send(()).unwrap();
+    let refused = awaited(&door, &ans);
+    assert_eq!(refused.code, bead::guard::REFUSED, "{refused:?}");
     assert!(
-        matches!(recorded, bead::verdicts::Asked::Settled(Ok(ref r)) if r.code == Some(0)),
-        "the released check recorded its verdict"
+        refused.stderr.contains("git worktree add: fatal: boom")
+            && refused.stderr.contains("--contract-fix"),
+        "{refused:?}"
     );
-    let ans = served_with(&w, &j, &CREATE, SPEC);
-    assert_eq!((ans.code, ans.stdout.as_str()), (0, "sp-new\n"), "{ans:?}");
+    assert!(state(&world.lock().unwrap(), "sp-new").is_none());
     assert_eq!(
         calls.load(std::sync::atomic::Ordering::SeqCst),
         1,
-        "the check ran once for the state"
+        "the fault is not checked again for the filing that waited on it"
     );
 }
 

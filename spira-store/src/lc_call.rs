@@ -45,6 +45,22 @@ pub const STORE_AWAIT_VERB: &str = "store-await";
 /// What [`STORE_AWAIT_VERB`] says when its hold passed with the store still refusing.
 pub const STILL_REFUSING_MESSAGE: &str = "the content store still refuses connections";
 
+/// The verb a client holds on for a filing the content door recorded and has yet to make: it
+/// answers with the filing's own answer, or with the same [`parked_token`] line once its hold passes.
+pub const FILING_AWAIT_VERB: &str = "filing-await";
+
+/// The holds a client spends on one recorded filing: past the 300 s the contract check behind it
+/// is bounded at.
+// batch-job: waits out a full contract check; each hold is woken by the filing being made.
+const PARKED_HOLDS: usize = 12;
+
+/// The token in `out` when the service recorded the filing to make later (`parked wf-<n>`).
+pub fn parked_token(out: &str) -> Option<&str> {
+    let id = out.trim().strip_prefix("parked ")?;
+    let n = id.strip_prefix("wf-")?;
+    (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then_some(id)
+}
+
 /// What the service says of a call it cut at its own deadline, and the text it is built on.
 pub const DEADLINE_MESSAGE: &str = "deadline";
 pub const DEADLINE_ANSWER: &str = "cannot tell: deadline";
@@ -73,7 +89,7 @@ pub const READER_VERBS: &[&str] = &["change-duty", "close-duty", "grant-duty"];
 /// [`READER_VERBS`] call the service's query deadline, every other verb [`DEADLINE`].
 pub fn call_wait(argv: &[String]) -> Duration {
     match argv.first().map(String::as_str) {
-        Some("watch" | STORE_AWAIT_VERB) => {
+        Some("watch" | STORE_AWAIT_VERB | FILING_AWAIT_VERB) => {
             Duration::from_millis(wait_ms(argv).unwrap_or(WATCH_HOLD_MS))
                 + WATCH_MARGIN
                 + WATCH_ANSWER
@@ -299,6 +315,7 @@ pub fn is_read(argv: &[String]) -> bool {
             | ["journal", "has-done", ..]
             | ["task-reads"]
             | ["list-duty-requests"]
+            | ["contract-verdict" | FILING_AWAIT_VERB, ..]
     )
 }
 
@@ -1182,9 +1199,38 @@ impl LcClient {
             self.transport
                 .exchange_kind(&argv, stdin, self.deadline, self.not_running_wait)
         })?;
+        if reply.code == CANNOT_TELL {
+            if let Some(token) = parked_token(&reply.out) {
+                return self.await_parked(token);
+            }
+        }
         match queued_id(&reply.out) {
             Some(id) if reply.code == 0 => self.await_record(id),
             _ => Ok(reply),
+        }
+    }
+
+    /// The answer of the recorded filing `token`, held for on the service until it is made.
+    pub fn await_parked(&self, token: &str) -> Result<Reply, LcError> {
+        let hold = [
+            FILING_AWAIT_VERB.to_string(),
+            token.to_string(),
+            "--wait-ms".to_string(),
+            WATCH_HOLD_MS.to_string(),
+        ];
+        let mut left = PARKED_HOLDS;
+        loop {
+            // A hold is its own request, never the filing's under its id.
+            let reply = as_request("", || {
+                under_ceiling(self.ceiling, || {
+                    self.transport
+                        .exchange_kind(&hold, None, self.deadline, self.not_running_wait)
+                })
+            })?;
+            left -= 1;
+            if left == 0 || parked_token(&reply.out) != Some(token) {
+                return Ok(reply);
+            }
         }
     }
 
