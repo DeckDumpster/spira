@@ -2180,6 +2180,7 @@ name = "runtime"
 version = "0.1.0"
 dependencies = [
  "decider",
+ "libc",
  "lifecycle",
  "ports",
  "serde",

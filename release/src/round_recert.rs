@@ -411,9 +411,7 @@ impl Sys for Real {
     }
 
     fn unit_state(&self, unit: &str) -> Result<UnitState, String> {
-        let clock: std::sync::Arc<dyn runtime::ports::Clock> =
-            std::sync::Arc::new(runtime::ports::WallClock);
-        let units = runtime::units::from_env(clock)
+        let units = runtime::units::from_env(std::sync::Arc::new(runtime::ports::WallClock))
             .map_err(|e| format!("the user manager: {e}"))?
             .units();
         state_in(&*units, unit)

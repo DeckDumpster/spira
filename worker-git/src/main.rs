@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 fn serve() -> Result<(), String> {
     spira_config::process::config()?;
-    let clock: Arc<dyn runtime::ports::Clock> = Arc::new(worker_git::ProgramClock);
+    let clock: Arc<dyn runtime::ports::AlarmClock> = Arc::new(worker_git::ProgramClock);
     let units = spira_config::process::cfg(runtime::units::UNITS_KEY)
         .and_then(|v| {
             runtime::units::from_value_for_start(clock.clone(), Some(&v)).map_err(|e| e.to_string())

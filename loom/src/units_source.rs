@@ -1,7 +1,7 @@
 //! Where loom's units reading comes from, and how loom learns that the one it holds is out of date.
 
 use crate::{units, Config};
-use runtime::units::{UnitChanges, Wake};
+use runtime::units::{BusWake, UnitChanges};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -51,7 +51,7 @@ impl Follower {
     pub fn start(manager: Result<Arc<dyn UnitChanges>, String>) -> Follower {
         let heard = Arc::new(Heard::default());
         let waiting = manager.and_then(|m| {
-            let Wake { fd, pending } = m.follow_changes().map_err(|e| e.to_string())?;
+            let BusWake { fd, pending } = m.follow_changes().map_err(|e| e.to_string())?;
             let fd = AsyncFd::with_interest(fd, Interest::READABLE)
                 .map_err(|e| format!("cannot wait on the bus: {e}"))?;
             Ok((m, fd, pending))

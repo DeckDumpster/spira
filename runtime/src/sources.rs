@@ -19,7 +19,7 @@ use crate::event::{FileChanged, StoreChanged, FILE_STREAM};
 use crate::host::Submit;
 use crate::offload::{self, OffloadError};
 use crate::ports::{AlarmClock, Clock};
-use crate::units::{RanOutput, ScriptedUnits, UnitCompletions, UnitRan, Wake, UNIT_RAN};
+use crate::units::{BusWake, RanOutput, ScriptedUnits, UnitCompletions, UnitRan, Wake, UNIT_RAN};
 use crate::{Result, RuntimeError};
 
 /// What a source is while it runs: a future on the scheduler's runtime.
@@ -291,7 +291,7 @@ impl UnitRanSource {
             }
         };
         let (afd, pending) = match wake {
-            Some(Wake { fd, pending }) => {
+            Some(Wake::Bus(BusWake { fd, pending })) => {
                 match AsyncFd::with_interest(fd, Interest::READABLE) {
                     Ok(afd) => (Some(afd), Some(pending)),
                     Err(e) => {
@@ -301,7 +301,7 @@ impl UnitRanSource {
                     }
                 }
             }
-            None => (None, None),
+            Some(Wake::Owed(_)) | None => (None, None),
         };
         // The first drain, and each after a failed one, is made whatever the connection holds.
         let mut healthy = false;
@@ -318,7 +318,7 @@ impl UnitRanSource {
                     }
                 }
             }
-            let retry = tokio::time::sleep(every); // clock-safe: paces the retry and the poll of a backend with no wake on the source's own task
+            let retry = tokio::time::sleep(every); // clock-safe: paces the retry and the poll of a backend with no bus wake on the source's own task
             tokio::pin!(retry);
             match (&afd, &pending) {
                 (Some(afd), Some(pending)) if healthy => tokio::select! {

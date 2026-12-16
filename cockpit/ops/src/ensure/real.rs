@@ -8,7 +8,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use runtime::units::{UnitCompletions, UnitHandle, UnitProps, UnitSpec, Units};
+use runtime::units::{UnitCompletions, UnitHandle, UnitProps, UnitSpec, Units, Wake};
 use spira_config::bounded::bounded_for;
 
 use super::conf::Conf;
@@ -136,10 +136,9 @@ impl Sysd for RealSysd {
         completions
             .follow(&[unit.to_string()])
             .map_err(|e| e.to_string())?;
-        let wake = completions
-            .wake()
-            .map_err(|e| e.to_string())?
-            .ok_or("the unit manager gives no event to wait on")?;
+        let Some(Wake::Bus(wake)) = completions.wake().map_err(|e| e.to_string())? else {
+            return Err("the unit manager gives no event to wait on".into());
+        };
         loop {
             let ended = completions.ran().map_err(|e| e.to_string())?;
             if ended.iter().any(|r| r.handle.name == unit)

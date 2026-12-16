@@ -23,7 +23,7 @@ pub mod throughput;
 
 use std::io::{BufRead, Write};
 
-use ports::{Clock, WallClock};
+use ports::{AlarmClock, Clock, Reached, WallClock};
 use runtime::programs::{Request, Response};
 
 pub use env::Env;
@@ -36,6 +36,17 @@ pub struct ProgramClock;
 impl Clock for ProgramClock {
     fn now_ms(&self) -> u64 {
         spira_config::vtime::override_epoch().map_or_else(|| WallClock.now_ms(), |s| s * 1000)
+    }
+}
+
+impl AlarmClock for ProgramClock {
+    /// Under an override the time stands still, so a later one is never reached.
+    fn reached(&self, at_ms: u64) -> Reached {
+        match spira_config::vtime::override_epoch() {
+            None => WallClock.reached(at_ms),
+            Some(_) if self.now_ms() >= at_ms => Box::pin(std::future::ready(())),
+            Some(_) => Box::pin(std::future::pending()),
+        }
     }
 }
 
