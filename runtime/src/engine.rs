@@ -132,6 +132,9 @@ pub const RUN_UNIT: &str = "task.run";
 /// The wide unit of a woken task's first act for a forge delivery, with the time since the delivery was journaled: counted by the metrics sink, never written to the log.
 pub const FORGE_ACT_UNIT: &str = "forge.act";
 
+/// The wide unit of a committed turn, with the turn's clock time in `turn.at_ms`: pushed by the metrics sink, never written to the log.
+pub const TURN_UNIT: &str = "scheduler.turn";
+
 /// The ids of submitted events remembered, so the same id submitted twice dispatches once.
 const SUBMITTED_KEEP: usize = 10_000;
 
@@ -3301,7 +3304,11 @@ impl Engine {
         let end = self.clock.now_ms().saturating_add(budget_ms);
         let run = self.tick().and_then(|_| self.pump_until(Some(end)));
         if run.is_ok() && !self.commit_refused {
-            self.passed_at = Some(self.clock.now_ms());
+            let now = self.clock.now_ms();
+            self.passed_at = Some(now);
+            let wide = self.unit(TURN_UNIT, None);
+            wide.set("turn.at_ms", now);
+            self.finish(&wide);
         }
         self.publish();
         run?;
