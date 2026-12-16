@@ -505,16 +505,15 @@ fn a_docker_container_of_the_same_name_that_is_not_this_installs_is_never_touche
     }
 }
 
-/// A process named `comm`, holding a child that stands for the container: it records the TERM it
-/// gets in `delivered` and ends. Both end when the returned process's stdin closes.
-fn main_process(comm: &str, delivered: &std::path::Path) -> std::process::Child {
+/// A process named `comm`, holding a child that stands for the container and runs `on_term` when
+/// signalled. Both end when the returned process's stdin closes.
+fn main_process(comm: &str, on_term: &str) -> std::process::Child {
     let script = format!(
         r#"printf {comm} > /proc/$$/comm
 exec 3<&0
-bash -c 'trap "echo TERM >> {delivered}; exit 0" TERM; echo up; read -r _ <&3' &
+bash -c 'trap "{on_term}" TERM; echo up; read -r _ <&3' &
 wait
-read -r _"#,
-        delivered = delivered.display()
+read -r _"#
     );
     let mut main = Command::new("bash")
         .args(["-c", &script])
@@ -530,62 +529,150 @@ read -r _"#,
     main
 }
 
+/// A client of `backend` that records each call in `client.log` and runs `arms` as its `case` on
+/// the arguments; `inspect` answers this install's own label.
+fn stalling_client(u: &Unit, arms: &str) {
+    let out_dir = u.dir.display().to_string();
+    testkit::write_exe(
+        u.dir.join("bin").join(u.backend),
+        &format!(
+            r#"#!/bin/sh
+echo "$*" >> "{out_dir}/client.log"
+case " $* " in
+*' info '*) echo name=rootless ;;
+*' inspect '*) echo "{out_dir}/data" ;;
+{arms}
+esac
+"#
+        ),
+    );
+}
+
+/// Runs `shell` with the unit's environment and `main` as its main process, then ends `main`.
+fn run_step(u: &Unit, mut main: std::process::Child, shell: &str) -> Output {
+    let base = u.command(&["stop", "grafana", "20"]);
+    let out = Command::new("timeout")
+        .args(["15", "sh", "-c", shell])
+        .env_clear()
+        .envs(base.get_envs().filter_map(|(k, v)| Some((k, v?))))
+        .env("MAINPID", main.id().to_string())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    drop(main.stdin.take());
+    main.wait().unwrap();
+    out
+}
+
 #[test_id(tshlj00)]
 #[test]
 fn a_stop_client_that_stalls_before_it_signals_does_not_keep_the_container_waiting() {
     for (backend, comm) in [("podman", "conmon"), ("docker", "spira-dockerrun")] {
         let u = Unit::new(backend, "exit 0");
-        let delivered = u.dir.join("delivered");
-        let out_dir = u.dir.display().to_string();
-        // `stop` never reaches the container; only docker's `kill` does, on the daemon's side.
-        testkit::write_exe(
-            u.dir.join("bin").join(backend),
+        let log = u.dir.join("client.log").display().to_string();
+        // `stop` never reaches the container; docker's `kill` does, on the daemon's side.
+        stalling_client(
+            &u,
             &format!(
-                r#"#!/bin/sh
-echo "$*" >> "{out_dir}/client.log"
-case " $* " in
-*' info '*) echo name=rootless ;;
-*' inspect '*) echo "{out_dir}/data" ;;
-*' kill --signal TERM grafana '*) echo TERM >> "{out_dir}/delivered" ;;
-*' stop '*) exec sleep 1000 ;;
-esac
-"#
+                "*' kill --signal TERM grafana '*) echo TERM >> \"{log}\" ;;\n\
+                 *' stop '*) exec sleep 1000 ;;"
             ),
         );
-        let main = main_process(comm, &delivered);
+        let main = main_process(comm, &format!("echo TERM >> {log}; exit 0"));
         let grace = unit_grace("grafana");
         let spira = testkit::manifest_dir().join("../spira");
-        let base = u.command(&["stop", "grafana", &grace]);
 
-        let mut step = Command::new("timeout");
-        step.args(["15", "sh", "-c", &exec_stop("grafana", &spira)])
-            .env_clear()
-            .envs(base.get_envs().filter_map(|(k, v)| Some((k, v?))))
-            .env("MAINPID", main.id().to_string())
-            .stdin(Stdio::null());
-        let out = step.output().unwrap();
-        let mut main = main;
-        drop(main.stdin.take());
-        main.wait().unwrap();
+        let out = run_step(&u, main, &exec_stop("grafana", &spira));
 
-        assert_eq!(
-            std::fs::read_to_string(&delivered).unwrap_or_default(),
-            "TERM\n",
-            "{backend}: the stop must reach the container: {}",
+        let calls = u.log("client.log");
+        let at = |what: &str| calls.iter().position(|c| c.ends_with(what));
+        let stop = match backend {
+            "podman" => format!("stop --ignore -t {grace} grafana"),
+            _ => format!("stop -t {grace} grafana"),
+        };
+        let (term, stop) = (at("TERM"), at(&stop));
+        assert!(
+            term.is_some() && stop.is_some() && term < stop,
+            "{backend}: the signal must reach the container ahead of the stalling stop: {calls:?} {}",
             stderr(&out)
         );
-        let stop = format!("stop --ignore -t {grace} grafana");
-        let stop = if backend == "docker" {
-            format!("stop -t {grace} grafana")
-        } else {
-            stop
-        };
+        if backend == "podman" {
+            assert_eq!(term, Some(0), "no engine call may stand before the signal");
+        }
+        assert_eq!(out.status.code(), Some(0), "{backend}: {}", stderr(&out));
+    }
+}
+
+#[test_id(ts5k9nm)]
+#[test]
+fn a_container_that_outlives_its_grace_is_killed_by_the_stop_client() {
+    for (backend, comm) in [("podman", "conmon"), ("docker", "spira-dockerrun")] {
+        let u = Unit::new(backend, "exit 0");
+        stalling_client(&u, "*' wait '*) exec sleep 1000 ;;");
+        let main = main_process(comm, "");
+        let stack = testkit::manifest_dir().join("../spira/metrics-stack.sh");
+
+        let out = run_step(
+            &u,
+            main,
+            &format!("exec {} stop grafana 1", stack.display()),
+        );
+
+        let calls = u.log("client.log");
         assert!(
-            u.log("client.log").iter().any(|c| c.ends_with(&stop)),
-            "{backend}: {:?}",
-            u.log("client.log")
+            calls
+                .iter()
+                .any(|c| c.contains("stop ") && c.ends_with("-t 0 grafana")),
+            "{backend}: {calls:?} {}",
+            stderr(&out)
         );
         assert_eq!(out.status.code(), Some(0), "{backend}: {}", stderr(&out));
+    }
+}
+
+#[test_id(t7wkokp)]
+#[test]
+fn on_docker_a_stalled_kill_still_leaves_time_for_the_stop_to_signal() {
+    let u = Unit::new("docker", "exit 0");
+    stalling_client(&u, "*' kill '*) exec sleep 1000 ;;");
+    let spira = testkit::manifest_dir().join("../spira");
+    let main = main_process("spira-dockerrun", "");
+
+    let out = run_step(&u, main, &exec_stop("grafana", &spira));
+
+    assert_eq!(
+        u.docker_calls().last().unwrap(),
+        "stop -t 20 grafana",
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+}
+
+#[test_id(tnvhg4v)]
+#[test]
+fn a_docker_container_that_is_not_this_installs_is_never_signalled() {
+    for owner in ["", "another-install"] {
+        let u = Unit::new("docker", "exit 0");
+        testkit::write_exe(
+            u.dir.join("bin/docker"),
+            &format!(
+                "#!/bin/sh\nshift 2\necho \"$*\" >> \"{}/client.log\"\n\
+                 case \"$1\" in\ninfo) echo name=rootless ;;\ncontainer) echo '{owner}' ;;\nesac\n",
+                u.dir.display()
+            ),
+        );
+        for args in [&["grafana"][..], &["stop", "grafana", "20"][..]] {
+            u.run(args);
+        }
+        let calls = u.log("client.log");
+        assert!(
+            calls.iter().any(|c| c.starts_with("container inspect ")),
+            "positive control: {calls:?}"
+        );
+        for verb in ["kill ", "wait "] {
+            assert!(!calls.iter().any(|c| c.starts_with(verb)), "{calls:?}");
+        }
     }
 }
 
