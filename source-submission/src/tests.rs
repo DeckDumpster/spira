@@ -484,8 +484,11 @@ async fn a_port_held_only_by_expiring_sockets_is_bound_when_they_expire_and_not_
 #[test_id(t21g9fz)]
 #[tokio::test]
 async fn expiring_sockets_beside_a_live_listener_leave_the_program_waiting_for_its_destruction() {
-    let (_scheduler, _program, binds, _, _) =
-        deaf_to_a_port_listed_as(&[Held::Listening, Held::Expiring(Duration::from_secs(30))]).await;
+    let (_scheduler, _program, binds, _, _) = deaf_to_a_port_listed_as(&[
+        Held::Listening { v6only: false },
+        Held::Expiring(Duration::from_secs(30)),
+    ])
+    .await;
     a_day_passes().await;
     assert_eq!(binds.load(Ordering::SeqCst), 1);
 }
@@ -498,7 +501,7 @@ async fn the_kernel_lists_the_expiring_socket_that_still_holds_a_port() {
     let at = listener.local_addr().unwrap();
     assert!(Kernel.holders().unwrap().contains(&Holder {
         at,
-        held: Held::Listening
+        held: Held::Listening { v6only: false }
     }));
     // std sets SO_REUSEADDR on a listener, which lets the next bind pass an expiring socket.
     let off: libc::c_int = 0;
@@ -513,19 +516,58 @@ async fn the_kernel_lists_the_expiring_socket_that_still_holds_a_port() {
         )
     };
     assert_eq!(set, 0);
+    let expiring = || {
+        let listed = Kernel.holders().unwrap();
+        let ours: Vec<_> = listed.into_iter().filter(|h| h.at == at).collect();
+        ours.iter()
+            .filter(|h| !matches!(h.held, Held::Listening { .. }))
+            .map(|h| h.held)
+            .collect::<Vec<_>>()
+    };
+    let mut gone = Kernel.destroyed_sockets().unwrap();
     let mut client = std::net::TcpStream::connect(at).unwrap();
     drop(listener.accept().unwrap());
     assert_eq!(std::io::Read::read(&mut client, &mut [0]).unwrap(), 0);
+    // Reported once the closed end is left as only its timer, the peer still open.
+    while gone.next().await.unwrap() != Report::Destroyed(at) {}
+    let waiting = expiring();
+    assert!(matches!(waiting[..], [Held::Expiring(_)]), "{waiting:?}");
     drop(client);
     drop(listener);
     assert!(held(at.port()), "the closed connection holds the port");
-    let listed = Kernel.holders().unwrap();
-    let ours: Vec<_> = listed.iter().filter(|h| h.at == at).collect();
+    let ours = expiring();
     assert!(
-        matches!(ours[..], [Holder { held: Held::Expiring(left), .. }]
-            if !left.is_zero() && *left <= Duration::from_secs(60)),
+        matches!(ours[..], [Held::Expiring(left)]
+            if !left.is_zero() && left <= Duration::from_secs(60)),
         "{ours:?}"
     );
+}
+
+#[test_id(tvy9sly)]
+#[tokio::test]
+async fn the_kernel_says_which_listeners_leave_ipv4_alone() {
+    let on: libc::c_int = 1;
+    // SAFETY: socket() returns a new descriptor that nothing else owns; the option value is one
+    // c_int and its length says so.
+    let socket = unsafe {
+        let raw = libc::socket(libc::AF_INET6, libc::SOCK_STREAM, 0);
+        assert!(raw >= 0);
+        let socket = <std::net::TcpListener as std::os::fd::FromRawFd>::from_raw_fd(raw);
+        let set = libc::setsockopt(
+            raw,
+            libc::IPPROTO_IPV6,
+            libc::IPV6_V6ONLY,
+            (&on as *const libc::c_int).cast(),
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        );
+        assert_eq!((set, libc::listen(raw, 1)), (0, 0));
+        socket
+    };
+    let at = socket.local_addr().unwrap();
+    assert!(Kernel.holders().unwrap().contains(&Holder {
+        at,
+        held: Held::Listening { v6only: true }
+    }));
 }
 
 #[test_id(t7da303)]

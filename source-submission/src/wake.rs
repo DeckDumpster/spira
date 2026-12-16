@@ -63,7 +63,9 @@ pub struct Holder {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Held {
-    Listening,
+    Listening {
+        v6only: bool,
+    },
     /// In `TIME_WAIT` or `FIN_WAIT2`, with what is left on its timer.
     Expiring(Duration),
 }
@@ -72,14 +74,30 @@ pub enum Held {
 /// an eighth late, listing it with nothing left until it does.
 pub const LAPSE_SLACK: Duration = Duration::from_secs(8);
 
+/// Whether `holder`, on this port, certainly refuses a bind of `addr`. Stricter than
+/// [`overlaps`]: a wrong wake costs one bind, a listener wrongly believed costs the deadline.
+fn blocks(holder: &Holder, addr: SocketAddr) -> bool {
+    let covers = |wildcard: IpAddr, v6only: bool, other: IpAddr| {
+        wildcard.is_unspecified()
+            && match wildcard {
+                IpAddr::V4(_) => other.is_ipv4(),
+                IpAddr::V6(_) => !v6only || other.is_ipv6(),
+            }
+    };
+    let (held, ip) = (holder.at.ip().to_canonical(), addr.ip().to_canonical());
+    let v6only = matches!(holder.held, Held::Listening { v6only: true });
+    holder.at.port() == addr.port()
+        && (held == ip || covers(held, v6only, ip) || covers(ip, false, held))
+}
+
 /// How long until the expiring sockets on `addr` are gone. `None` when there are none, or when a
 /// listener holds it too: its destruction is reported, and a deadline beside it would come round
 /// for as long as it closed connections.
 pub fn lapses(holders: &[Holder], addr: SocketAddr) -> Option<Duration> {
     let mut longest = None;
-    for holder in holders.iter().filter(|h| overlaps(h.at, addr)) {
+    for holder in holders.iter().filter(|h| blocks(h, addr)) {
         match holder.held {
-            Held::Listening => return None,
+            Held::Listening { .. } => return None,
             Held::Expiring(left) => longest = longest.max(Some(left)),
         }
     }
@@ -162,6 +180,17 @@ fn ip_of(family: u8, bytes: &[u8]) -> Option<IpAddr> {
     }
 }
 
+/// The type and value of each netlink attribute in `data`.
+fn attributes(mut data: &[u8]) -> impl Iterator<Item = (u16, &[u8])> {
+    std::iter::from_fn(move || {
+        let len = u16::from_ne_bytes(data.get(..2)?.try_into().ok()?) as usize;
+        let kind = u16::from_ne_bytes(data.get(2..4)?.try_into().ok()?);
+        let value = data.get(4..len)?;
+        data = &data[((len + 3) & !3).min(data.len())..];
+        Some((kind, value))
+    })
+}
+
 /// `inet_diag_msg`: family, state, timer, retrans, then the source and destination ports and the
 /// source address.
 fn parse_destroyed(data: &[u8]) -> Vec<Report> {
@@ -176,10 +205,11 @@ fn parse_destroyed(data: &[u8]) -> Vec<Report> {
 }
 
 /// `inet_diag_msg` as a dump answers it: the state and running timer beside the source, and what
-/// is left on the timer, in milliseconds, after the addresses.
+/// is left on the timer, in milliseconds, after the addresses; attributes follow the message.
 fn parse_holders(data: &[u8]) -> Vec<Holder> {
     const LISTEN: u8 = 10;
     const TIME_WAIT_TIMER: u8 = 3;
+    const SKV6ONLY: u16 = 11;
     messages(data, SOCK_DIAG_BY_FAMILY)
         .into_iter()
         .filter_map(|m| {
@@ -187,7 +217,11 @@ fn parse_holders(data: &[u8]) -> Vec<Holder> {
             let at = SocketAddr::new(ip_of(*m.first()?, m.get(8..)?)?, port);
             let left = u32::from_ne_bytes(m.get(52..56)?.try_into().ok()?);
             let held = match (*m.get(1)?, *m.get(2)?) {
-                (LISTEN, _) => Held::Listening,
+                (LISTEN, _) => Held::Listening {
+                    v6only: m
+                        .get(72..)
+                        .is_some_and(|a| attributes(a).any(|a| a == (SKV6ONLY, &[1][..]))),
+                },
                 (_, TIME_WAIT_TIMER) => Held::Expiring(Duration::from_millis(left.into())),
                 _ => return None,
             };
@@ -254,19 +288,13 @@ fn parse_added(data: &[u8]) -> Vec<Report> {
         .into_iter()
         .filter_map(|m| {
             let family = *m.first()?;
-            let mut attrs = m.get(8..)?;
             let (mut address, mut local) = (None, None);
-            while attrs.len() >= 4 {
-                let len = u16::from_ne_bytes([attrs[0], attrs[1]]) as usize;
-                if len < 4 || len > attrs.len() {
-                    break;
-                }
-                match u16::from_ne_bytes([attrs[2], attrs[3]]) {
-                    libc::IFA_ADDRESS => address = ip_of(family, &attrs[4..len]),
-                    libc::IFA_LOCAL => local = ip_of(family, &attrs[4..len]),
+            for (kind, value) in attributes(m.get(8..)?) {
+                match kind {
+                    libc::IFA_ADDRESS => address = ip_of(family, value),
+                    libc::IFA_LOCAL => local = ip_of(family, value),
                     _ => {}
                 }
-                attrs = &attrs[((len + 3) & !3).min(attrs.len())..];
             }
             local.or(address).map(Report::Added)
         })
@@ -538,14 +566,43 @@ mod tests {
             expiring("127.0.0.1:2525", 10),
             expiring("[::ffff:127.0.0.1]:2525", 40),
             expiring("127.0.0.1:2526", 50),
-            holder("127.0.0.1:2526", Held::Listening),
+            holder("127.0.0.1:2526", Held::Listening { v6only: false }),
         ];
         assert_eq!(
             lapses(&holders, ours),
             Some(Duration::from_secs(40) + LAPSE_SLACK)
         );
         assert_eq!(lapses(&holders[2..], ours), None);
-        holders.push(holder("0.0.0.0:2525", Held::Listening));
+        let listening = |at, v6only| holder(at, Held::Listening { v6only });
+        let beside = |listener: Holder, addr: &'static str| {
+            let waiting = expiring(addr, 10);
+            lapses(&[listener, waiting], addr.parse().unwrap()).is_some()
+        };
+        for (listener, v6only, addr) in [
+            ("127.0.0.1:2525", false, "127.0.0.1:2525"),
+            ("0.0.0.0:2525", false, "127.0.0.1:2525"),
+            ("[::]:2525", false, "127.0.0.1:2525"),
+            ("[::]:2525", true, "[::1]:2525"),
+            ("127.0.0.1:2525", false, "0.0.0.0:2525"),
+            ("0.0.0.0:2525", false, "[::]:2525"),
+        ] {
+            assert!(
+                !beside(listening(listener, v6only), addr),
+                "{listener} {addr}"
+            );
+        }
+        for (listener, v6only, addr) in [
+            ("[::1]:2525", false, "0.0.0.0:2525"),
+            ("0.0.0.0:2525", false, "[::1]:2525"),
+            ("[::]:2525", true, "127.0.0.1:2525"),
+            ("[::]:2525", true, "0.0.0.0:2525"),
+        ] {
+            assert!(
+                beside(listening(listener, v6only), addr),
+                "{listener} {addr}"
+            );
+        }
+        holders.push(listening("0.0.0.0:2525", false));
         assert_eq!(lapses(&holders, ours), None);
     }
 
