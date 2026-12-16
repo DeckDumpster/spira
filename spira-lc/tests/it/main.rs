@@ -19,7 +19,6 @@ mod lc_backup_drill;
 mod long_body;
 mod refiling;
 mod retire_ops;
-mod review_plan;
 mod seed;
 mod serve;
 mod served_clock;

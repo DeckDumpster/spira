@@ -76,21 +76,6 @@ is yours.
 7. **Let the code speak.** Names say what the code does; tests say why. Commit messages say
    why each change was made and name `{{ID}}`.
 
-## Answering to the plan
-
-Where your task has a `## The plan` section, you answer for your change in both directions. What
-the plan specifies is there, and what nothing asked for is not. Your item's acceptance criteria
-and guardrails are what bind the work; the plan is what the work is part of.
-
-Before you submit, leave one note on your item that names each thing your change adds that
-neither the plan, the item nor the operator's issue asks for, each with its reason, or says there
-is none. Leave it before the review, which reads your notes. This is performed using `work note`.
-
-When you find the plan and your item in conflict, or something the plan specifies that no sibling
-item carries, say it at once and never leave it out silently: through `work ask`, with the default
-you will take, when the work cannot go on without the answer; otherwise in that note, naming the
-plan's line and the item's.
-
 ## A fast test
 
 {{TEST_SPEED}}
@@ -126,8 +111,7 @@ under `tests/`; that scoping is performed using a `work` command. A base copy fo
 green by name. You do not run whole unit tiers or shell suites your change does not touch: the
 round runs every suite on the merged tree, with every other change in view.
 
-Then a second reader reviews your diff against the work item, with its plan and your notes where
-it is part of one: first whether the change serves
+Then a second reader reviews your diff against the work item: first whether the change serves
 the item's purpose and should exist, and only then its form. Each finding is fixed on this
 branch before you submit, or answered in a `work note` saying why it is not a defect. You can
 say how each acceptance criterion is met. Each of these, and the submission itself, is performed using a
