@@ -666,20 +666,21 @@ fn the_capture_script_serves_the_pages_own_tree_and_names_what_it_did_not_hold()
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, text).unwrap();
     }
-    let (passed, seen, unserved) = served(&tree, "/docs/page.html");
+    let (passed, seen, unserved) = served(&tree, "/docs/page.html"); // not a path: URL paths
     assert!(passed, "{seen}");
     let answered = [
-        "/docs/beside.js 200 beside",
-        "/static/app.css 200 rooted",
-        "/docs/gone.js 404",
+        "/docs/beside.js 200 beside", // not a path: URL paths
+        "/static/app.css 200 rooted", // not a path: URL paths
+        "/docs/gone.js 404",          // not a path: URL paths
     ];
     for said in answered {
         assert!(seen.contains(said), "{said}: {seen}");
     }
     assert!(!seen.contains("200 secret"), "{seen}");
-    let elsewhere = "/static/app.css (served from app/static/app.css)";
+    let elsewhere = "/static/app.css (served from app/static/app.css)"; // not a path: URL paths
     for said in ["/docs/gone.js", elsewhere] {
+        // not a path: URL paths
         assert!(unserved.contains(said), "{said}: {unserved}");
     }
-    assert!(!served(&tree, "/docs/absent.html").0);
+    assert!(!served(&tree, "/docs/absent.html").0); // not a path: URL paths
 }
