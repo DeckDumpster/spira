@@ -1970,6 +1970,64 @@ pub(crate) mod verdict_run {
         )
     }
 
+    struct SeededStore(String);
+    impl Bd for SeededStore {
+        fn bd(&self, _: &[String]) -> Out {
+            Out::ok(&self.0)
+        }
+    }
+
+    #[test_id(tsrcchk)]
+    #[test]
+    fn the_source_check_worker_renders_its_whole_core_from_the_seeded_catalog_alone() {
+        let shipped = testkit::manifest_dir().join("../spira");
+        let rune = std::fs::read_to_string(shipped.join("runes/source-check.rune")).unwrap();
+        let core = rune
+            .lines()
+            .find_map(|l| l.strip_prefix("RUNE_STATUTE_CORE=\""))
+            .and_then(|l| l.strip_suffix('"'))
+            .expect("the rune declares a core")
+            .to_string();
+        let slugs: Vec<&str> = core.split(',').collect();
+        assert_eq!(slugs.len(), 3, "{core}");
+        let mut store = serde_json::Map::new();
+        for e in std::fs::read_dir(shipped.join("statutes")).unwrap() {
+            let p = e.unwrap().path();
+            let key = p.file_stem().unwrap().to_string_lossy().into_owned();
+            store.insert(key, std::fs::read_to_string(&p).unwrap().into());
+        }
+        let json = serde_json::Value::Object(store).to_string();
+
+        let mut vars = crate::tests::complete_vars();
+        vars.insert("SPIRA_REPO".into(), "r/0123abc".into());
+        vars.insert(spira_config::RELEASE_ENV.into(), "r/current".into());
+        for k in ["SPIRA_MEMORIES_CACHE", "SPIRA_STATUTE_CORE_LOCAL"] {
+            vars.insert(k.into(), String::new());
+        }
+        let brief = with_run_over(
+            vars,
+            &SeededStore(json),
+            Dirty(vec![]),
+            &Lc,
+            &|| 0,
+            &Seams(Default::default()),
+            "",
+            |r| {
+                r.rune.statute_core = core.clone();
+                r.statutes()
+            },
+        )
+        .unwrap();
+        for slug in slugs {
+            let text =
+                std::fs::read_to_string(shipped.join(format!("statutes/{slug}.txt"))).unwrap();
+            assert!(
+                brief.contains(text.trim()),
+                "{slug} is not in full: {brief}"
+            );
+        }
+    }
+
     #[test_id(thv5txh)]
     #[test]
     fn an_enforced_runes_statute_index_names_a_command_its_list_admits() {

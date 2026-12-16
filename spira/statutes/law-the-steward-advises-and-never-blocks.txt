@@ -1,0 +1,1 @@
+The steward advises and never blocks. No draft and no submitted change waits on a steward verdict, in any repository and whatever the work's source; a steward pass that fails, stalls or is never claimed costs only its note. Where a change departs from the product brief, the steward records the departure on the item and in the brief, and it never returns work or asks the operator.
