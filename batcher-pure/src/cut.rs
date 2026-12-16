@@ -1,6 +1,6 @@
 //! What a cut says about a member it left out, a member that conflicted and an eject that was held.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::core::Member;
 
@@ -57,6 +57,14 @@ pub enum Cause {
         also: Vec<String>,
     },
     Uncertified,
+    /// It was in `round`, which ended unjudged, and is cut only alone.
+    UnjudgedSolo {
+        round: String,
+    },
+    /// The round being cut tries `member` alone.
+    SoloRound {
+        member: String,
+    },
     RoundHeld {
         key: String,
     },
@@ -104,6 +112,8 @@ impl LeftOut {
             Cause::NotInForce { .. } | Cause::NotInForceAt { .. } => "blocked-not-in-force".into(),
             Cause::InForceUnread { .. } | Cause::BlockerUnjudged { .. } => "in-force-unread".into(),
             Cause::Uncertified => "uncertified".into(),
+            Cause::UnjudgedSolo { .. } => "unjudged-solo".into(),
+            Cause::SoloRound { .. } => "solo-round".into(),
             Cause::RoundHeld { .. } => "round-held".into(),
             Cause::Partner { .. } => "conflict-partner".into(),
             Cause::KeptSuspect { .. } => "kept-suspect".into(),
@@ -217,6 +227,14 @@ impl LeftOut {
             Cause::Uncertified => (
                 format!("it is SUBMITTED and not certified at {tip}, which a forge batch needs"),
                 format!("a PASS from its gate at {tip}, or a gate verdict there that certifies nothing, readmits it"),
+            ),
+            Cause::UnjudgedSolo { round } => (
+                format!("{round} ended unjudged with it, so it waits for a round of its own"),
+                "a green round at this tip, or a new commit".into(),
+            ),
+            Cause::SoloRound { member } => (
+                format!("this round tries {member} alone"),
+                "the next cut takes it".into(),
             ),
             Cause::RoundHeld { key } => (
                 format!("the round it would be cut in ({key}) is held: its last assemble merged nothing new"),
@@ -389,6 +407,32 @@ impl HeldEject {
 
 /// The actor the batcher passes as `--by` to the queue verbs it acts with.
 pub const BATCHER_ACTOR: &str = "batcher";
+
+/// Drops every member whose recorded stack names a barred bead, or a member dropped for that
+/// reason, and returns each drop with the prerequisite it stacks on.
+pub fn drop_stacked_on_barred(
+    members: Vec<Member>,
+    mut barred: BTreeSet<String>,
+) -> (Vec<Member>, Vec<LeftOut>) {
+    let mut kept = members;
+    let mut dropped = Vec::new();
+    loop {
+        let found = kept.iter().enumerate().find_map(|(i, m)| {
+            let prereq = m.stack.keys().find(|p| barred.contains(*p))?;
+            Some((i, prereq.clone()))
+        });
+        let Some((i, prereq)) = found else {
+            return (kept, dropped);
+        };
+        let m = kept.remove(i);
+        barred.insert(m.id.clone());
+        dropped.push(LeftOut {
+            id: m.id,
+            tip: m.tip,
+            cause: Cause::StackedOn { prereq },
+        });
+    }
+}
 
 /// The members whose current tip carries a pass. A bead with none is not yet screened and waits
 /// for the next cut.

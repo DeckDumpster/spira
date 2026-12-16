@@ -21,6 +21,7 @@ use std::time::Duration;
 use crate::pace::{CutError, CutKind};
 use batcher::core::{Member, MergeResult};
 use batcher::pathattr::{Fault, ResolutionPaths};
+use batcher_pure::cut::drop_stacked_on_barred;
 pub use batcher_pure::cut::{
     mark_bars_tip, Cause, HeldEject, LeftOut, MergeConflict, BATCHER_ACTOR, EJECT_HELD,
 };
@@ -938,38 +939,6 @@ fn barred_by_left(left: &[LeftOut]) -> std::collections::BTreeSet<String> {
         .collect()
 }
 
-/// Drops every member whose recorded stack names a barred bead, or a member dropped for that
-/// reason, and returns each drop with the prerequisite it stacks on.
-fn drop_stacked_on_barred(
-    members: Vec<Member>,
-    mut barred: std::collections::BTreeSet<String>,
-) -> (Vec<Member>, Vec<LeftOut>) {
-    let mut kept = members;
-    let mut dropped = Vec::new();
-    loop {
-        let Some(i) = kept
-            .iter()
-            .position(|m| m.stack.keys().any(|p| barred.contains(p)))
-        else {
-            return (kept, dropped);
-        };
-        let m = kept.remove(i);
-        let p = m
-            .stack
-            .keys()
-            .find(|p| barred.contains(*p))
-            .cloned()
-            .unwrap_or_default();
-        eprintln!("batcher: skipped {}: stacked on held {p}", m.id);
-        dropped.push(LeftOut {
-            id: m.id.clone(),
-            tip: m.tip.clone(),
-            cause: Cause::StackedOn { prereq: p },
-        });
-        barred.insert(m.id);
-    }
-}
-
 /// The description and notes of `id`, where a target and its verdict live — read through
 /// lc-serve, never by spawning bd.
 pub fn bd_show_text(env: &Env, id: &str) -> Result<String, String> {
@@ -1177,6 +1146,11 @@ pub fn certified_pool_left_out(
     barred.extend(waiting.iter().map(|l| l.id.clone()));
     left.extend(waiting);
     let (kept, stacked) = drop_stacked_on_barred(out, barred);
+    for l in &stacked {
+        if let Cause::StackedOn { prereq } = &l.cause {
+            eprintln!("batcher: skipped {}: stacked on held {prereq}", l.id);
+        }
+    }
     left.extend(stacked);
     Ok((kept, left))
 }

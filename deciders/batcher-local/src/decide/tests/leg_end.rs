@@ -314,6 +314,11 @@ fn an_attribution_that_could_not_judge_the_red_abandons_uncharged_and_remembers_
     assert!(names(&d).contains(&ABANDON.to_string()));
     assert!(!names(&d).contains(&PAUSE.to_string()));
     assert_eq!(rc(&d.carry).unjudged.len(), 1);
+    let pair = leg_ran(&round_attributing(&["b1", "b2"]), Exit::Code(0), &said);
+    let why = leg_asked(&pair, ABANDON).why;
+    for named in ["b1 at tip-b1", "b2 at tip-b2", "solo trial", "a green round at this tip, or a new commit"] {
+        assert!(why.contains(named), "{why}");
+    }
 }
 
 #[test_id(tdbf9zt)]

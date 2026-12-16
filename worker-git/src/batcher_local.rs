@@ -327,6 +327,15 @@ pub fn observe(p: &Ports, input: &str) -> Result<String, String> {
             Err(why) => return Err(why),
         };
         seen.live_legs = live_legs(units);
+        seen.marked_tips = carried
+            .repos
+            .get(&name)
+            .filter(|rc| !rc.owing.is_empty())
+            .and_then(|rc| {
+                let tips = io::repo_branch_tips(&repo).ok()?;
+                Some(marked_tips(&rc.owing, &tips))
+            })
+            .unwrap_or_default();
         seen.scoped_batches = units.and_then(|u| scoped_batches_in(u, &name, &carried));
         let backend_fault = std::cell::RefCell::new(None);
         seen.images_present = carried
@@ -877,6 +886,17 @@ pub fn red_record_of(
         build,
         reruns,
     })
+}
+
+/// Each owing member's branch tip as `tips` has it, `None` for a branch that is gone.
+fn marked_tips(
+    owing: &[bl::Owing],
+    tips: &BTreeMap<String, String>,
+) -> BTreeMap<String, Option<String>> {
+    owing
+        .iter()
+        .map(|o| (o.id.clone(), tips.get(&o.id).cloned()))
+        .collect()
 }
 
 fn observe_repo(
@@ -1718,7 +1738,7 @@ fn apply_pause(run: &Path, leg: &Leg, now: u64) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{undriven_since, RoundDrive};
+    use super::{bl, marked_tips, undriven_since, RoundDrive};
     use spira_test_id::test_id;
 
     #[test_id(tna4n1f)]
@@ -1774,5 +1794,26 @@ mod tests {
             .unwrap()
             .iter()
             .all(|a| a[..3] == ["docker", "-H", endpoint]));
+    }
+
+    #[test_id(t1hmqnn)]
+    #[test]
+    fn a_marked_member_reads_its_branch_tip_and_a_gone_branch_reads_as_none() {
+        let owing = ["moved", "gone"].map(|id| bl::Owing {
+            id: id.into(),
+            tip: "tip-1".into(),
+            round: "B1".into(),
+        });
+        let tips = [("moved", "tip-2"), ("other", "tip-3")]
+            .map(|(id, tip)| (id.to_string(), tip.to_string()))
+            .into();
+        assert_eq!(
+            marked_tips(&owing, &tips),
+            [
+                ("gone".to_string(), None),
+                ("moved".to_string(), Some("tip-2".to_string()))
+            ]
+            .into()
+        );
     }
 }
