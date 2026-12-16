@@ -406,12 +406,17 @@ fn bare_world_still_runs_status() {
 const DRAINING_SINCE: &str = "spira_world_draining_since";
 
 impl Rig {
-    /// The value of each `spira_world_draining_since` sample pushed so far.
+    /// The value of each `spira_world_draining_since` sample pushed so far. Each must be on the
+    /// one unlabelled series, or a resume's 0 never supersedes the drain's start.
     fn draining_since(&self) -> Vec<f64> {
         self.sink.expect(&["spira_component_invocations"], FAILSAFE);
         spira_otel::fixture::points_in(&self.sink.raw())
             .into_iter()
             .filter(|p| p.name == DRAINING_SINCE)
+            .inspect(|p| {
+                assert_eq!(p.service, "spira-world");
+                assert_eq!(p.labels, []);
+            })
             .map(|p| p.value)
             .collect()
     }

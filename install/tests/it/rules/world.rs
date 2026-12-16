@@ -29,4 +29,8 @@ fn world(d: &Drill) {
     let resumed = started(75 * 60);
     resumed.sample(10, SERIES, 0.0, &[]);
     resumed.quiet(DRAIN_STALL, "a resumed world");
+    let labelled = d.set();
+    let start = (labelled.at - 75 * 60) as f64;
+    labelled.sample(75 * 60, SERIES, start, &[("operation", "drain")]);
+    labelled.quiet(DRAIN_STALL, "a series labelled by its command, never cleared");
 }

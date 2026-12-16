@@ -949,8 +949,23 @@ const DRAINING_SINCE: &str = "spira_world_draining_since";
 
 fn push_draining_since(since: Option<u64>) {
     if let Some(since) = since {
-        spira_otel::metrics::process::gauge(DRAINING_SINCE, since as f64, &[]);
+        push_draining(since as f64);
     }
+}
+
+/// One unlabelled series: the run's own gauge is labelled by subcommand, so a resume's 0 would
+/// never supersede the drain's start.
+fn push_draining(value: f64) {
+    use spira_otel::metrics::{process, MetricsSink, Series};
+    let endpoint = spira_config::process::metrics_endpoint();
+    // Fire and forget, as the run's own metrics are.
+    let _ = MetricsSink::new(endpoint.as_deref(), "spira-world", process::DEADLINE)
+        .try_push_series(&[Series {
+            name: DRAINING_SINCE.into(),
+            value,
+            labels: vec![],
+            at: std::time::SystemTime::now(),
+        }]);
 }
 
 fn cmd_drain_check() -> i32 {
@@ -1769,7 +1784,7 @@ fn main() {
         spira_otel::metrics::process::count("spira_world_state_changes", 1, &[("to", &cmd)]);
     }
     if rc == 0 && !helped && cmd == "resume" {
-        spira_otel::metrics::process::gauge(DRAINING_SINCE, 0.0, &[]);
+        push_draining(0.0);
     }
     spira_otel::metrics::process::finish_and_exit(rc);
 }
