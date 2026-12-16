@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use spira_otel::metrics::{MetricsSink, Point};
+use spira_store::history::epoch;
 use spira_store::lc_call::LcClient;
 
 use super::pressure::wall_now;
@@ -19,14 +20,10 @@ struct Waiting {
     oldest: Option<u64>,
 }
 
-fn secs(v: &serde_json::Value) -> Option<u64> {
-    v.as_u64().or_else(|| v.as_str()?.parse().ok())
-}
-
 /// A row with no time of entry reads as waiting since the epoch, so it can only page sooner.
 fn began(row: &serde_json::Value) -> u64 {
-    let entered = secs(&row["waiting_since"]).or_else(|| secs(&row["since"]));
-    entered.max(secs(&row["unheld_at"])).unwrap_or(0)
+    let entered = epoch(row, "waiting_since").or_else(|| epoch(row, "since"));
+    entered.max(epoch(row, "unheld_at")).unwrap_or(0)
 }
 
 /// Each of `repos` with the unheld items `listed` holds waiting on it; none when the rows do not read.
