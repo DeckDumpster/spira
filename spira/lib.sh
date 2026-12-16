@@ -626,22 +626,9 @@ runes_for_labels() {    # runes_for_labels <labels> -> personas whose partition 
 # leave circulation permanently for a fault that heals itself in minutes. A transient
 # condition must not be able to write permanent state.
 #
-# THE DISCRIMINATING FIELD IS `status`, AND IT IS NOT `overageStatus`. Every session on this
-# account emits `"overageStatus":"rejected","overageDisabledReason":"org_level_disabled"` on
-# EVERY rate_limit_event, including at 7% utilization, because overage is disabled at the
-# organisation level as a standing configuration. Keying on it — which the shape of the
-# payload invites — would pause the harness permanently and for ever, at full health. Of 460
-# rate_limit_events captured across 40 session logs here, 443 read `status: allowed`, 16
-# `allowed_warning`, and exactly ONE `status: rejected` — at `utilization: 1`, ending in a
-# synthetic assistant turn reading "You've hit your session limit · resets 12pm (UTC)".
-# That one event is the positive
-# control this detector is tested against (law-absence-needs-a-positive-control).
-#
-# AND `429`/`503` ARE NOT IN THESE LOGS AT ALL. A bare grep for them matches four and five
-# digit token counts — `"cache_read_input_tokens":142902` contains `429` — which is how one
-# log was read as holding "24x 429 and 12x 503" when it holds neither. The stream-json trace
-# never carries a bare HTTP status; the refusal arrives as the rate_limit_event above and as
-# `is_error` on the terminal `result` record. Match the structure, never the substring.
+# AND A BARE `429`/`503` IS NEVER THE TEST. It matches four and five digit token counts. The
+# refusal is a fact the session's adapter records in the saga. Match the structure, never the
+# substring.
 # ======================================================================================
 SPIRA_CAPACITY_PAUSE="${SPIRA_CAPACITY_PAUSE:-$SPIRA_RUN/capacity-pause}"
 # Used only when the account refused us without saying when it would stop. resetsAt has been
@@ -661,9 +648,9 @@ SPIRA_CAPACITY_BACKOFF="${SPIRA_CAPACITY_BACKOFF:-900}"
 # captures only the number, never the chatter.
 # --------------------------------------------------------------------------------------
 
-# capacity_reset_at <session-log> -> prints the epoch the window reopens; rc 0 if the
+# capacity_reset_at <saga> -> prints the epoch the window reopens; rc 0 if the
 # session was ended by the account running out of capacity, rc 1 for anything else (the
-# log does not exist, is unparseable, or the session failed for its own reasons — reading
+# saga does not exist, is refused, or the session failed for its own reasons — reading
 # a genuine failure as an outage would stop a bead ever being poisoned).
 capacity_reset_at() {
     dwarf capacity reset-at "${1:-}"
@@ -1114,21 +1101,11 @@ dwarf_named() {           # dwarf_named <pidfile> -> the name held by that dwarf
 # so every reader that asks "what is happening" must read the LAST segment and not the whole
 # file: a `result` record from attempt 1 taken for attempt 3's would pause the harness for a
 # capacity outage that ended hours ago, or report a finished session's last tool call as a
-# live one's. `attempt_trace` was that boundary; it is `dwarf::ledger::attempt_trace` now
-# (Rust, wave 4.26 — its last bash caller, `capacity_reset_at`, is a shim onto the binary),
-# and it is the only place the mark is parsed.
+# live one's. The mark is that boundary, in the raw log and in the saga beside it.
 #
 # The mark is a constant rather than a configuration key because it is a FORMAT, not a path:
-# an operator who changed it would make every log already on disk unreadable by the code that
-# writes the next line of it. It is defined once here (still a plain shell variable — the
-# bash seam reads it off the sourced lib.sh for every Rust caller that has not yet moved to
-# `spira-config`) and written by dwarf.sh through spira_trace_mark, so the writer and the
-# readers cannot drift.
-#
-# It is not JSON and does not start with `{`, which is what makes it inert: every consumer of
-# this trace already skips any line that is not a JSON object, so the mark passes through
-# `dwarf::capacity::reset_at` without special handling here, and through dwarf::trace
-# (trace_last, trace_stats, trace_tail, wiki_write_paths — wave 4.34) the same way.
+# changing it would make every file already on disk unreadable by the code that writes the
+# next line of it.
 # --------------------------------------------------------------------------------------
 SPIRA_TRACE_MARK='=== spira attempt'
 

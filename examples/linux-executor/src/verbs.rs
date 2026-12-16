@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
 use spira_provider_sdk::bounded::{self, children};
-use spira_provider_sdk::{compile_clock, paths, tally, toolkit};
+use spira_provider_sdk::{adapter, compile_clock, paths, tally, toolkit};
 
 use crate::request::Request;
 use crate::state::{Attempt, Proc, State};
@@ -18,11 +18,11 @@ static ENDED_BY_SIGNAL: AtomicI32 = AtomicI32::new(0);
 const STOP_GRACE: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(50);
 
-pub fn answer(verb: &str, r: &Request, s: &State) -> Option<Result<u8, String>> {
+pub fn answer(verb: &str, r: &Request, s: &State, adapter: &str) -> Option<Result<u8, String>> {
     Some(match verb {
         "ready" => ready(),
         "prepare" => prepare(r, s),
-        "run" => run(r, s),
+        "run" => run(r, s, adapter),
         "sync" => sync(r),
         "tip" => tip(r, s),
         "procs" => procs(r, s),
@@ -116,21 +116,23 @@ fn model_of(args: &[String]) -> String {
         .unwrap_or_else(|| "unspecified".to_string())
 }
 
-/// Runs the session to its end and answers its exit code. TERM to this process ends the whole
-/// session tree.
-fn run(r: &Request, s: &State) -> Result<u8, String> {
+/// Runs the session to its end through the adapter program, so that stdout is its saga, and
+/// answers its exit code. TERM to this process ends the whole session tree.
+fn run(r: &Request, s: &State, program: &str) -> Result<u8, String> {
+    let program = adapter::resolve(program)
+        .ok_or_else(|| format!("{program} is not on this executor's PATH"))?;
     let attempt = s.attempt(&r.attempt_key()?);
     attempt.make()?;
     let me = Proc::this().ok_or("this process has no readable start time")?;
     attempt.set_runner(&me)?;
-    let mut cmd = bounded::bounded_for(r.text("prog")?, "0");
-    cmd.args(r.args())
+    let mut cmd = bounded::bounded_for(&program.display().to_string(), "0");
+    cmd.args(adapter::claude_args(r.text("prog")?, &r.args()))
         .env_clear()
         .envs(r.env())
         .current_dir(r.path("worktree")?);
     let mut child = cmd
         .spawn()
-        .map_err(|e| format!("{}: {e}", r.text("prog").unwrap_or("prog")))?;
+        .map_err(|e| format!("{}: {e}", program.display()))?;
     let session = Proc {
         pid: child.id(),
         start: compile_clock::process_start(child.id())
@@ -245,6 +247,10 @@ fn procs(r: &Request, s: &State) -> Result<u8, String> {
         else {
             continue;
         };
+        // The group's leader is the adapter program; what is under the agent is the rest.
+        if pid == session {
+            continue;
+        }
         let Some(fields) = compile_clock::process_stat_fields(pid) else {
             continue;
         };

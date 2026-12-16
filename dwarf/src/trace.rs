@@ -14,8 +14,9 @@
 
 use std::collections::{BTreeSet, VecDeque};
 use std::io::{self, BufRead, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use saga::{Body, Entry, Kind, Refusal, Sort, Speaker};
 use spira_config::redact::redact_line;
 
 use crate::ledger::{self, SessionFields};
@@ -41,27 +42,35 @@ fn clean(s: &str, n: usize) -> String {
     collapsed.chars().take(n).collect()
 }
 
-const EDITS: [&str; 3] = ["Edit", "Write", "NotebookEdit"];
-
-fn obj_str<'a>(v: &'a serde_json::Value, k: &str) -> Option<&'a str> {
-    v.get(k).and_then(|x| x.as_str())
+/// The first of `keys` a call's input carries as text: tools name the same thing differently.
+pub(crate) fn input_text<'a>(input: &'a serde_json::Value, keys: &[&str]) -> Option<&'a str> {
+    keys.iter()
+        .find_map(|k| input.get(k).and_then(|v| v.as_str()))
 }
+
+const COMMAND_OR_PATH: [&str; 4] = ["command", "CommandLine", "file_path", "Path"];
+const PATH_KEYS: [&str; 3] = ["file_path", "notebook_path", "Path"];
 
 /// `trace_tail` renders from at most this many trailing bytes of a segment.
 const TAIL_WINDOW: u64 = 200_000;
 
 enum Moment {
     Line(String),
-    /// A `result` event, by its index among all the segment's; rendered relative to the window.
+    /// A turn's end, by its index among all the segment's; rendered relative to the window.
     TurnEnd(u64, String),
 }
 
-/// A trace segment folded a line at a time: everything trace_last, trace_stats and trace_tail
-/// render. Fed a segment whole or as it grows, it renders the same.
+/// A saga attempt folded a line at a time: everything trace_last, trace_stats and trace_tail
+/// render. Fed an attempt whole or as it grows, it renders the same.
 #[derive(Default)]
 pub struct Scan {
+    path: PathBuf,
+    /// Where in `path` the first byte fed lies.
+    base: u64,
+    opened: bool,
+    refused: Option<Refusal>,
     model: Option<String>,
-    seen_assistant: bool,
+    seen_agent: bool,
     turn_ids: BTreeSet<String>,
     ctx: Option<i64>,
     tools: i64,
@@ -69,7 +78,7 @@ pub struct Scan {
     /// The last thing the session did: a tool call (name + arg) or a non-empty text block,
     /// whichever came later in the stream — trace_last's own "last" variable.
     act: String,
-    /// The last non-empty assistant TEXT block specifically (trace_stats' SAID).
+    /// The last non-empty text the agent said (trace_stats' SAID).
     said: String,
     /// Bytes of the segment fed so far.
     bytes: u64,
@@ -77,7 +86,7 @@ pub struct Scan {
     tail: VecDeque<(u64, Moment)>,
     tail_len: usize,
     last_moment_at: Option<u64>,
-    /// Offsets of the `result` events still inside the tail window, and how many have left it.
+    /// Offsets of the turn ends still inside the tail window, and how many have left it.
     results: VecDeque<u64>,
     results_before_window: u64,
     /// Blank credentials in every tail moment, before it is clipped.
@@ -87,20 +96,23 @@ pub struct Scan {
 }
 
 impl Scan {
-    /// An empty fold whose [`Scan::render_tail`] shows the last `tail_len` moments.
-    pub fn new(tail_len: usize) -> Scan {
+    /// An empty fold of the attempt of `path` that starts at byte `base`, whose
+    /// [`Scan::render_tail`] shows the last `tail_len` moments.
+    pub fn new(path: &Path, base: u64, tail_len: usize) -> Scan {
         Scan {
+            path: path.to_path_buf(),
+            base,
             tail_len,
             ..Scan::default()
         }
     }
 
     /// A fold for `dwarf transcript`: redacted, and reaching as far back as it is fed.
-    fn for_transcript(tail_len: usize) -> Scan {
+    fn for_transcript(path: &Path, base: u64, tail_len: usize) -> Scan {
         Scan {
             redact: true,
             unwindowed: true,
-            ..Scan::new(tail_len)
+            ..Scan::new(path, base, tail_len)
         }
     }
 
@@ -114,136 +126,138 @@ impl Scan {
         }
     }
 
-    fn of_segment(seg: &[u8], tail_len: usize) -> Scan {
-        let mut s = Scan::new(tail_len);
-        for line in seg.split_inclusive(|&b| b == b'\n') {
-            s.feed_bytes(line);
+    /// The current attempt of the saga at `path`; `None` when it cannot be opened.
+    fn of_attempt(path: &Path, mark: &str, tail_len: usize) -> Option<Scan> {
+        let (from, segment) = saga::attempt_bytes(path, 0, mark)?;
+        let mut s = Scan::new(path, from, tail_len);
+        for line in segment.split_inclusive(|&b| b == b'\n') {
+            s.feed_bytes(line, mark);
         }
-        s
+        Some(s)
     }
 
-    /// Takes in the segment's next line, newline included.
-    pub fn feed(&mut self, line: &str) {
-        self.take(line, line.len());
-    }
-
-    /// [`Scan::feed`] for a line as it lies in the file, which need not be UTF-8.
-    pub fn feed_bytes(&mut self, line: &[u8]) {
-        self.take(&String::from_utf8_lossy(line), line.len());
-    }
-
-    fn take(&mut self, line: &str, len: usize) {
+    /// Takes in the attempt's next line, newline included; a line not yet ended is not taken.
+    pub fn feed_bytes(&mut self, line: &[u8], mark: &str) {
         let at = self.bytes;
-        self.bytes += len as u64;
+        self.bytes += line.len() as u64;
         let window = self.window_start();
         while self.results.front().is_some_and(|&r| r < window) {
             self.results.pop_front();
             self.results_before_window += 1;
         }
-        let line = line.trim();
-        if !line.starts_with('{') {
+        let Some(line) = line.strip_suffix(b"\n") else {
+            return;
+        };
+        if self.refused.is_some()
+            || line.is_empty()
+            || (!mark.is_empty() && line.starts_with(mark.as_bytes()))
+        {
             return;
         }
-        let Ok(e) = serde_json::from_str::<serde_json::Value>(line) else {
-            return;
-        };
-        let content = || {
-            e.get("message")
-                .and_then(|m| m.get("content"))
-                .and_then(|c| c.as_array())
-                .map(Vec::as_slice)
-                .unwrap_or_default()
-        };
-        match e.get("type").and_then(|t| t.as_str()) {
-            // The init event carries the model once, at the top of the attempt.
-            Some("system") if obj_str(&e, "subtype") == Some("init") => {
-                let m = obj_str(&e, "model")
-                    .or_else(|| e.get("message").and_then(|m| obj_str(m, "model")));
-                if let Some(m) = m {
-                    self.model = Some(m.to_string());
+        let read = std::str::from_utf8(line)
+            .map_err(|e| format!("not UTF-8: {e}"))
+            .and_then(Entry::parse)
+            .and_then(|e| match (&e.body, self.opened) {
+                (Body::SessionOpened { .. }, _) | (_, true) => Ok(e),
+                _ => Err("the saga does not open with a session-opened entry".to_string()),
+            });
+        match read {
+            Ok(e) => self.take(at, e),
+            Err(why) => self.refused = Some(Refusal::at(&self.path, self.base + at, why)),
+        }
+    }
+
+    /// The line this fold could not read, after which it takes nothing.
+    pub fn refusal(&self) -> Option<&Refusal> {
+        self.refused.as_ref()
+    }
+
+    fn take(&mut self, at: u64, e: Entry) {
+        match e.body {
+            Body::SessionOpened { model, .. } => {
+                self.opened = true;
+                if let Some(m) = model.value() {
+                    self.model = Some(m.clone());
                 }
             }
-            Some("assistant") => {
-                self.seen_assistant = true;
-                let msg = e.get("message");
-                if let Some(id) = msg.and_then(|m| obj_str(m, "id")) {
-                    if !id.is_empty() {
-                        self.turn_ids.insert(id.to_string());
-                    }
+            Body::StillWorking {
+                request,
+                context_tokens,
+                ..
+            } => {
+                if let Some(id) = request.value() {
+                    self.seen_agent = true;
+                    self.turn_ids.insert(id.clone());
                 }
-                if let Some(u) = msg.and_then(|m| m.get("usage")).filter(|u| u.is_object()) {
-                    let n = |k: &str| u.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
-                    self.ctx = Some(
-                        (n("input_tokens")
-                            + n("cache_creation_input_tokens")
-                            + n("cache_read_input_tokens")) as i64,
-                    );
-                }
-                for c in content() {
-                    match obj_str(c, "type") {
-                        Some("tool_use") => self.tool_use(at, c),
-                        Some("text") => self.text(at, c),
-                        _ => {}
-                    }
+                if let Some(&c) = context_tokens.value() {
+                    self.seen_agent = true;
+                    self.ctx = Some(c);
                 }
             }
-            Some("user") => {
-                for c in content() {
-                    if obj_str(c, "type") == Some("tool_result") {
-                        self.tool_result(at, c);
-                    }
+            Body::Message {
+                speaker,
+                sort,
+                text,
+            } if speaker != Speaker::Spira && sort == Sort::Said => {
+                self.seen_agent = true;
+                self.text(at, &text);
+            }
+            Body::CallStarted {
+                kind, name, input, ..
+            } => {
+                self.seen_agent = true;
+                self.call(at, kind, &name, &input);
+            }
+            Body::CallEnded { output, .. } => {
+                if let Some(body) = output.value() {
+                    self.result(at, body);
                 }
             }
-            Some("result") => {
+            Body::TurnEnded {
+                label,
+                spent: Some(_),
+                ..
+            } => {
                 self.results.push_back(at);
                 let index = self.results_before_window + self.results.len() as u64;
-                let subtype = self.shown(obj_str(&e, "subtype").unwrap_or("?"), usize::MAX);
-                self.moment(at, Moment::TurnEnd(index, subtype));
+                let label = self.shown(label.value().map_or("?", String::as_str), usize::MAX);
+                self.moment(at, Moment::TurnEnd(index, label));
             }
             _ => {}
         }
     }
 
-    fn tool_use(&mut self, at: u64, c: &serde_json::Value) {
+    fn call(&mut self, at: u64, kind: Kind, name: &str, input: &serde_json::Value) {
         self.tools += 1;
-        let input = c.get("input").unwrap_or(&serde_json::Value::Null);
-        let name = obj_str(c, "name").unwrap_or("?");
-        if EDITS.contains(&name) {
-            if let Some(fp) =
-                obj_str(input, "file_path").or_else(|| obj_str(input, "notebook_path"))
-            {
+        if kind == Kind::Edit {
+            if let Some(fp) = input_text(input, &PATH_KEYS) {
                 self.files.insert(fp.to_string());
             }
         }
-        let arg = obj_str(input, "command").or_else(|| obj_str(input, "file_path"));
+        let arg = input_text(input, &COMMAND_OR_PATH);
         let short: String = arg.unwrap_or("").chars().take(200).collect();
         self.act = format!("{name} {short}");
-        let shown = self.shown(arg.or_else(|| obj_str(input, "pattern")).unwrap_or(""), 150);
+        let shown = self.shown(
+            arg.or_else(|| input_text(input, &["pattern"]))
+                .unwrap_or(""),
+            150,
+        );
         let name = self.shown(name, usize::MAX);
         self.moment(at, Moment::Line(format!("  $ {name} {shown}")));
     }
 
-    fn text(&mut self, at: u64, c: &serde_json::Value) {
-        let Some(t) = obj_str(c, "text").map(str::trim).filter(|t| !t.is_empty()) else {
+    fn text(&mut self, at: u64, text: &str) {
+        let t = text.trim();
+        if t.is_empty() {
             return;
-        };
+        }
         let t = self.shown(&t.replace('\n', " "), 200);
         self.said = t.clone();
         self.moment(at, Moment::Line(format!("  {t}")));
         self.act = t;
     }
 
-    fn tool_result(&mut self, at: u64, c: &serde_json::Value) {
-        let body = match c.get("content") {
-            Some(serde_json::Value::String(s)) => s.clone(),
-            Some(serde_json::Value::Array(a)) => a
-                .iter()
-                .filter_map(|x| obj_str(x, "text"))
-                .collect::<Vec<_>>()
-                .join(" "),
-            Some(v) => v.to_string(),
-            None => String::new(),
-        };
+    fn result(&mut self, at: u64, body: &str) {
         let body = body.trim().replace('\n', " ");
         if !body.is_empty() {
             let body = self.shown(&body, 160);
@@ -266,8 +280,19 @@ impl Scan {
         self.bytes.saturating_sub(TAIL_WINDOW)
     }
 
-    /// [`trace_stats`]' text for a readable log last written at `mtime`.
+    /// [`trace_last`]'s text.
+    fn last(&self) -> String {
+        match &self.refused {
+            Some(r) => clean(&r.to_string(), 96),
+            None => clean(&self.act, 96),
+        }
+    }
+
+    /// [`trace_stats`]' text for a readable saga last written at `mtime`.
     pub fn render_stats(&self, mtime: i64, now: i64) -> String {
+        if self.refused.is_some() {
+            return unreadable_stats();
+        }
         let mut out = String::new();
         out.push_str(&format!("QUIET={}\n", now - mtime));
         out.push_str(&format!(
@@ -278,7 +303,7 @@ impl Scan {
                 .filter(|m| !m.is_empty())
                 .unwrap_or_else(|| "-".to_string())
         ));
-        if !self.seen_assistant {
+        if !self.seen_agent {
             for k in ["TURNS", "CTX", "TOOLS", "FILES", "ACT", "SAID"] {
                 out.push_str(&format!("{k}=-\n"));
             }
@@ -310,8 +335,11 @@ impl Scan {
         out
     }
 
-    /// [`trace_tail`]'s text for a readable log.
+    /// [`trace_tail`]'s text for a readable saga.
     pub fn render_tail(&self) -> String {
+        if let Some(r) = &self.refused {
+            return format!("({r})");
+        }
         let window = self.window_start();
         if self.last_moment_at.is_none_or(|at| at < window) {
             return "(trace had no readable events)".to_string();
@@ -328,57 +356,48 @@ impl Scan {
     fn render(&self, m: &Moment) -> String {
         match m {
             Moment::Line(l) => l.clone(),
-            Moment::TurnEnd(index, subtype) => {
-                format!("  [turn {}: {subtype}]", index - self.results_before_window)
+            Moment::TurnEnd(index, label) => {
+                format!("  [turn {}: {label}]", index - self.results_before_window)
             }
         }
     }
 }
 
-/// `trace_last <logfile>` -> the last tool call or text the session produced, sanitized
+/// `trace_last <saga>` -> the last tool call or text the session produced, sanitized
 /// and clamped to 96 chars, the same allowlist/length `trace_stats`' ACT applies.
 pub fn trace_last(path: &Path, mark: &str) -> String {
-    clean(
-        &Scan::of_segment(&ledger::attempt_trace(path, 100_000, mark), 0).act,
-        96,
-    )
+    Scan::of_attempt(path, mark, 0).map_or_else(String::new, |s| s.last())
 }
 
-/// `trace_stats <logfile>` -> `KEY=value` lines describing the session writing it (TURNS,
+/// `trace_stats <saga>` -> `KEY=value` lines describing the session writing it (TURNS,
 /// CTX, TOOLS, FILES, QUIET, ACT, SAID, MODEL). An unreadable file renders every field `?`;
-/// a readable file with no assistant event yet renders the event fields `-`; a real reading
+/// a readable file with no agent entry yet renders the event fields `-`; a real reading
 /// renders a number or string (law-absence-needs-a-positive-control: `?` and `-` must never
 /// collapse into each other or into 0).
 pub fn trace_stats(path: &Path, mark: &str, now: i64) -> String {
     let Ok(meta) = std::fs::metadata(path) else {
         return unreadable_stats();
     };
-    if std::fs::File::open(path).is_err() {
-        return unreadable_stats();
-    }
     let mtime = {
         use std::os::unix::fs::MetadataExt;
         meta.mtime()
     };
-    Scan::of_segment(&ledger::attempt_trace(path, 0, mark), 0).render_stats(mtime, now)
+    Scan::of_attempt(path, mark, 0).map_or_else(unreadable_stats, |s| s.render_stats(mtime, now))
 }
 
-/// [`trace_stats`]' text for a log that cannot be read.
+/// [`trace_stats`]' text for a saga that cannot be read.
 pub fn unreadable_stats() -> String {
     "TURNS=?\nCTX=?\nTOOLS=?\nFILES=?\nQUIET=?\nACT=?\nSAID=?\nMODEL=?\n".to_string()
 }
 
-/// [`trace_tail`]'s text for a log that cannot be opened.
+/// [`trace_tail`]'s text for a saga that cannot be opened.
 pub const NO_SESSION_LOG: &str = "(no session log)";
 
-/// `trace_tail <logfile> [n]` -> the last `n` human-readable moments of a session: what
-/// the agent said, ran, and got back, plus a turn boundary on every `result` event (never
-/// rendered as "session ended" — the session continues on the same session_id).
+/// `trace_tail <saga> [n]` -> the last `n` human-readable moments of a session: what
+/// the agent said, ran, and got back, plus a boundary at every turn's end (never
+/// rendered as "session ended" — the session continues on the same session id).
 pub fn trace_tail(path: &Path, mark: &str, n: usize) -> String {
-    if std::fs::File::open(path).is_err() {
-        return NO_SESSION_LOG.to_string();
-    }
-    Scan::of_segment(&ledger::attempt_trace(path, TAIL_WINDOW, mark), n).render_tail()
+    Scan::of_attempt(path, mark, n).map_or_else(|| NO_SESSION_LOG.to_string(), |s| s.render_tail())
 }
 
 /// How far back [`transcript`] reads.
@@ -390,32 +409,50 @@ pub enum Reach {
     All,
 }
 
-/// Writes the session in `path` to `out`, moments as [`trace_tail`] renders them, redacted.
+fn refused(r: &Refusal) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, r.clone())
+}
+
+/// Writes the session in the saga at `path` to `out`, moments as [`trace_tail`] renders them,
+/// redacted.
 pub fn transcript(path: &Path, mark: &str, reach: Reach, out: &mut dyn Write) -> io::Result<()> {
     let file = std::fs::File::open(path)?;
     match reach {
         Reach::Last(n) => {
-            let mut scan = Scan::for_transcript(n);
-            for line in ledger::attempt_trace(path, 0, mark).split_inclusive(|&b| b == b'\n') {
-                scan.feed_bytes(line);
+            let (from, segment) = saga::attempt_bytes(path, 0, mark).unwrap_or_default();
+            let mut scan = Scan::for_transcript(path, from, n);
+            for line in segment.split_inclusive(|&b| b == b'\n') {
+                scan.feed_bytes(line, mark);
+            }
+            if let Some(r) = scan.refusal() {
+                return Err(refused(r));
             }
             writeln!(out, "{}", scan.render_tail())
         }
-        Reach::All => whole_transcript(io::BufReader::new(file), mark, out),
+        Reach::All => whole_transcript(io::BufReader::new(file), path, mark, out),
     }
 }
 
-fn whole_transcript(mut log: impl BufRead, mark: &str, out: &mut dyn Write) -> io::Result<()> {
-    let mut scan = Scan::for_transcript(usize::MAX);
-    let (mut line, mut wrote) = (Vec::new(), false);
+fn whole_transcript(
+    mut log: impl BufRead,
+    path: &Path,
+    mark: &str,
+    out: &mut dyn Write,
+) -> io::Result<()> {
+    let mut scan = Scan::for_transcript(path, 0, usize::MAX);
+    let (mut line, mut wrote, mut offset) = (Vec::new(), false, 0u64);
     while log.read_until(b'\n', &mut line)? > 0 {
+        offset += line.len() as u64;
         if line.starts_with(mark.as_bytes()) {
-            scan = Scan::for_transcript(usize::MAX);
+            scan = Scan::for_transcript(path, offset, usize::MAX);
             let head = String::from_utf8_lossy(&line);
             writeln!(out, "{}", redact_line(head.trim_end()))?;
             wrote = true;
         } else {
-            scan.feed_bytes(&line);
+            scan.feed_bytes(&line, mark);
+            if let Some(r) = scan.refusal() {
+                return Err(refused(r));
+            }
             while let Some((_, m)) = scan.tail.pop_front() {
                 writeln!(out, "{}", scan.render(&m))?;
                 wrote = true;
@@ -429,63 +466,39 @@ fn whole_transcript(mut log: impl BufRead, mark: &str, out: &mut dyn Write) -> i
     Ok(())
 }
 
-/// `wiki_write_paths <logfile> <wiki-dir>` -> paths under `wiki` (one per line in the
-/// caller's output, here a sorted, deduplicated list), named by Edit/Write/NotebookEdit
-/// tool calls in the CURRENT attempt of `logfile`. THE TRANSCRIPT, NOT A DIRTY SNAPSHOT: a
-/// snapshot taken at session start cannot tell this session's own write from a concurrent
-/// actor's — both are just "dirty now, clean at the watermark" (sp-4fl2e).
-pub fn wiki_write_paths(path: &Path, wiki: &Path, mark: &str) -> Vec<String> {
+/// `wiki_write_paths <saga> <wiki-dir>` -> paths under `wiki` (one per line in the
+/// caller's output, here a sorted, deduplicated list), named by the edit calls in the CURRENT
+/// attempt of the saga. THE TRANSCRIPT, NOT A DIRTY SNAPSHOT: a snapshot taken at session
+/// start cannot tell this session's own write from a concurrent actor's — both are just
+/// "dirty now, clean at the watermark" (sp-4fl2e).
+pub fn wiki_write_paths(path: &Path, wiki: &Path, mark: &str) -> Result<Vec<String>, Refusal> {
     if wiki.as_os_str().is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    let seg = ledger::attempt_trace(path, 0, mark);
-    let seg = String::from_utf8_lossy(&seg);
+    let saga = ledger::session(Some(path), mark)?.unwrap_or_default();
     let wiki_real = realish(wiki);
     let mut seen: BTreeSet<String> = BTreeSet::new();
-    for line in seg.lines() {
-        let line = line.trim();
-        if !line.starts_with('{') {
-            continue;
-        }
-        let Ok(e) = serde_json::from_str::<serde_json::Value>(line) else {
+    for e in &saga {
+        let Body::CallStarted {
+            kind: Kind::Edit,
+            input,
+            ..
+        } = &e.body
+        else {
             continue;
         };
-        if e.get("type").and_then(|t| t.as_str()) != Some("assistant") {
+        let Some(fp) = input_text(input, &PATH_KEYS).filter(|fp| !fp.is_empty()) else {
+            continue;
+        };
+        let rp = realish(Path::new(fp));
+        if rp == wiki_real {
             continue;
         }
-        let content: Vec<serde_json::Value> = e
-            .get("message")
-            .and_then(|m| m.get("content"))
-            .and_then(|c| c.as_array())
-            .cloned()
-            .unwrap_or_default();
-        for c in &content {
-            if c.get("type").and_then(|t| t.as_str()) != Some("tool_use") {
-                continue;
-            }
-            let name = c.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            if !EDITS.contains(&name) {
-                continue;
-            }
-            let input = c.get("input").cloned().unwrap_or_default();
-            let Some(fp) =
-                obj_str(&input, "file_path").or_else(|| obj_str(&input, "notebook_path"))
-            else {
-                continue;
-            };
-            if fp.is_empty() {
-                continue;
-            }
-            let rp = realish(Path::new(fp));
-            if rp == wiki_real {
-                continue;
-            }
-            if let Ok(rel) = rp.strip_prefix(&wiki_real) {
-                seen.insert(rel.to_string_lossy().into_owned());
-            }
+        if let Ok(rel) = rp.strip_prefix(&wiki_real) {
+            seen.insert(rel.to_string_lossy().into_owned());
         }
     }
-    seen.into_iter().collect()
+    Ok(seen.into_iter().collect())
 }
 
 fn realish(p: &Path) -> std::path::PathBuf {
@@ -506,45 +519,10 @@ pub fn wiki_commit_paths(writes: &[String], dirty: &[String]) -> Vec<String> {
 
 // ---- groom claims (family Q) -------------------------------------------------------------
 
-fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y.rem_euclid(400);
-    let mp = (if m > 2 { m - 3 } else { m + 9 }) as i64;
-    let doy = (153 * mp + 2) / 5 + d as i64 - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
 /// A minimal ISO-8601 timestamp parser — `YYYY-MM-DDTHH:MM:SS[.ffffff](Z|+HH:MM|-HH:MM)` —
 /// matching what `datetime.fromisoformat(ts.replace("Z", "+00:00"))` accepted in bash.
 pub(crate) fn parse_iso(s: &str) -> Option<i64> {
-    let b = s.trim().as_bytes();
-    if b.len() < 19 {
-        return None;
-    }
-    let y: i64 = s.get(0..4)?.parse().ok()?;
-    let mo: u32 = s.get(5..7)?.parse().ok()?;
-    let d: u32 = s.get(8..10)?.parse().ok()?;
-    let h: i64 = s.get(11..13)?.parse().ok()?;
-    let mi: i64 = s.get(14..16)?.parse().ok()?;
-    let se: i64 = s.get(17..19)?.parse().ok()?;
-    let mut epoch = days_from_civil(y, mo, d) * 86_400 + h * 3600 + mi * 60 + se;
-    let mut rest = s[19..].trim();
-    if let Some(r) = rest.strip_prefix('.') {
-        rest = r.trim_start_matches(|c: char| c.is_ascii_digit());
-    }
-    if rest == "Z" || rest.is_empty() {
-        return Some(epoch);
-    }
-    if let Some(off) = rest.strip_prefix('+').or_else(|| rest.strip_prefix('-')) {
-        let sign = if rest.starts_with('-') { -1 } else { 1 };
-        let oh: i64 = off.get(0..2)?.parse().ok()?;
-        let om: i64 = off.get(3..5)?.parse().ok()?;
-        epoch -= sign * (oh * 3600 + om * 60);
-        return Some(epoch);
-    }
-    Some(epoch)
+    saga::time::parse_ms(s).map(|ms| ms.div_euclid(1000))
 }
 
 /// `groom_claims_verified <new-log-lines> <ask-json> <epoch>` -> "" (nothing claimed, or
@@ -745,20 +723,48 @@ mod tests {
 
     const MARK: &str = "=== spira attempt";
 
-    // ---- trace_last / trace_stats (test-cockpit-*.sh had no dedicated bash suite for
-    // these two; this is their first direct test) ----
+    use saga::{make, Outcome, Why};
+
+    /// A saga of one attempt: opened, then `entries`.
+    fn saga_of(entries: &[String]) -> String {
+        make::opened() + &entries.concat()
+    }
+
+    fn write(path: &Path, entries: &[String]) {
+        std::fs::write(path, saga_of(entries)).unwrap();
+    }
+
+    fn turn_end() -> String {
+        make::turn_end(Outcome::Done, Why::Finished, "")
+    }
+
+    fn request(id: &str, context: i64) -> String {
+        Entry::new(
+            0,
+            Body::StillWorking {
+                busy: saga::Busy::Model,
+                moved: true,
+                request: saga::Told::Full(id.into()),
+                context_tokens: saga::Told::Full(context),
+            },
+        )
+        .line()
+    }
+
+    fn run(command: &str) -> String {
+        make::call("c", "Bash", serde_json::json!({ "command": command }))
+    }
+
+    fn file(name: &str, path: &str) -> String {
+        make::call("c", name, serde_json::json!({ "file_path": path }))
+    }
 
     #[test_id(tlmolzr)]
     #[test]
     fn trace_last_reports_the_last_tool_call_or_text() {
         let d = tmp("last");
-        let p = d.join("sp-a.log");
-        std::fs::write(
-            &p,
-            "{\"type\":\"assistant\",\"message\":{\"id\":\"m1\",\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"ls -la\"}}]}}\n\
-             {\"type\":\"assistant\",\"message\":{\"id\":\"m2\",\"content\":[{\"type\":\"text\",\"text\":\"done\\nwith it\"}]}}\n",
-        )
-        .unwrap();
+        let p = d.join("sp-a.saga");
+        write(&p, &[run("ls -la"), make::said("done\nwith it")]);
         assert_eq!(trace_last(&p, MARK), "done with it");
         assert_eq!(trace_last(&d.join("missing"), MARK), "");
     }
@@ -767,8 +773,8 @@ mod tests {
     #[test]
     fn trace_last_strips_unsafe_characters() {
         let d = tmp("last-clean");
-        let p = d.join("sp-a.log");
-        std::fs::write(&p, "{\"type\":\"assistant\",\"message\":{\"id\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"a=b\\nKEY=inject\"}]}}\n").unwrap();
+        let p = d.join("sp-a.saga");
+        write(&p, &[make::said("a=b\nKEY=inject")]);
         let last = trace_last(&p, MARK);
         assert!(!last.contains('='), "got [{last}]");
     }
@@ -777,7 +783,7 @@ mod tests {
     #[test]
     fn trace_stats_unreadable_file_is_all_question_marks() {
         let d = tmp("stats-missing");
-        let out = trace_stats(&d.join("missing.log"), MARK, 1000);
+        let out = trace_stats(&d.join("missing.saga"), MARK, 1000);
         assert_eq!(
             out,
             "TURNS=?\nCTX=?\nTOOLS=?\nFILES=?\nQUIET=?\nACT=?\nSAID=?\nMODEL=?\n"
@@ -788,8 +794,8 @@ mod tests {
     #[test]
     fn trace_stats_readable_with_no_assistant_event_is_dashes_not_zero() {
         let d = tmp("stats-empty");
-        let p = d.join("sp-a.log");
-        std::fs::write(&p, "not json at all\n").unwrap();
+        let p = d.join("sp-a.saga");
+        write(&p, &[]);
         let out = trace_stats(&p, MARK, 1000);
         assert!(out.contains("TURNS=-\n"), "{out}");
         assert!(out.contains("CTX=-\n"), "{out}");
@@ -801,20 +807,44 @@ mod tests {
         );
     }
 
+    #[test_id(tflq7nm)]
+    #[test]
+    fn a_saga_that_cannot_be_read_is_refused_by_name_and_line_in_every_rendering() {
+        let d = tmp("refused");
+        let p = d.join("sp-a.saga");
+        std::fs::write(&p, saga_of(&[run("ls")]) + "not an entry\n").unwrap();
+        let line = format!("{}:3", p.display());
+        assert!(trace_tail(&p, MARK, 10).contains(&line));
+        assert_eq!(trace_stats(&p, MARK, 1000), unreadable_stats());
+        assert!(trace_last(&p, MARK).starts_with("refused saga"));
+        for reach in [Reach::Last(20), Reach::All] {
+            let err = transcript(&p, MARK, reach, &mut Vec::new()).unwrap_err();
+            assert!(err.to_string().contains(&line), "{err}");
+        }
+    }
+
     #[test_id(ts6f3pq)]
     #[test]
     fn trace_stats_counts_turns_tools_files_and_last_usage_wins() {
         let d = tmp("stats-full");
-        let p = d.join("sp-a.log");
+        let p = d.join("sp-a.saga");
+        let opened =
+            make::opened().replace(r#"{"told":"not"}"#, r#"{"told":"full","value":"claude-x"}"#);
         std::fs::write(
             &p,
-            "{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"claude-x\"}\n\
-             {\"type\":\"assistant\",\"message\":{\"id\":\"m1\",\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":5},\"content\":[{\"type\":\"tool_use\",\"name\":\"Edit\",\"input\":{\"file_path\":\"/a\"}}]}}\n\
-             {\"type\":\"assistant\",\"message\":{\"id\":\"m1\",\"usage\":{\"input_tokens\":20},\"content\":[{\"type\":\"tool_use\",\"name\":\"Write\",\"input\":{\"file_path\":\"/b\"}},{\"type\":\"text\",\"text\":\"said this\"}]}}\n",
+            [
+                opened,
+                request("m1", 15),
+                file("Edit", "a"),
+                request("m1", 20),
+                file("Write", "b"),
+                make::said("said this"),
+            ]
+            .concat(),
         )
         .unwrap();
         let out = trace_stats(&p, MARK, 1000);
-        assert!(out.contains("TURNS=1\n"), "dedup by message id: {out}");
+        assert!(out.contains("TURNS=1\n"), "dedup by request: {out}");
         assert!(out.contains("CTX=20\n"), "last usage wins: {out}");
         assert!(out.contains("TOOLS=2\n"), "{out}");
         assert!(out.contains("FILES=2\n"), "{out}");
@@ -828,15 +858,8 @@ mod tests {
     #[test]
     fn trace_tail_renders_result_as_a_turn_index_not_session_ended() {
         let d = tmp("tail");
-        let p = d.join("sp-turn.log");
-        std::fs::write(
-            &p,
-            "{\"type\":\"assistant\",\"message\":{\"id\":\"m1\",\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}]}}\n\
-             {\"type\":\"result\",\"subtype\":\"success\",\"session_id\":\"s1\",\"is_error\":false}\n\
-             {\"type\":\"assistant\",\"message\":{\"id\":\"m2\",\"content\":[{\"type\":\"tool_use\",\"name\":\"Read\",\"input\":{\"file_path\":\"/tmp/x\"}}]}}\n\
-             {\"type\":\"result\",\"subtype\":\"success\",\"session_id\":\"s1\",\"is_error\":false}\n",
-        )
-        .unwrap();
+        let p = d.join("sp-turn.saga");
+        write(&p, &[run("ls"), turn_end(), file("Read", "x"), turn_end()]);
         let out = trace_tail(&p, MARK, 10);
         assert!(!out.contains("session ended"), "{out}");
         assert!(out.contains("turn 1"), "{out}");
@@ -854,37 +877,33 @@ mod tests {
     #[test]
     fn a_fold_fed_chunk_by_chunk_renders_what_a_whole_read_of_the_log_renders() {
         let d = tmp("fold");
-        let p = d.join("sp-a.log");
-        let said = |id: &str, text: &str, input: i64| {
-            format!("{{\"type\":\"assistant\",\"message\":{{\"id\":\"{id}\",\"usage\":{{\"input_tokens\":{input}}},\"content\":[{{\"type\":\"text\",\"text\":\"{text}\"}}]}}}}\n")
-        };
-        let ran = |id: &str, name: &str, path: &str| {
-            format!("{{\"type\":\"assistant\",\"message\":{{\"id\":\"{id}\",\"content\":[{{\"type\":\"tool_use\",\"name\":\"{name}\",\"input\":{{\"file_path\":\"{path}\"}}}}]}}}}\n")
-        };
-        let got = |body: &str| {
-            format!("{{\"type\":\"user\",\"message\":{{\"content\":[{{\"type\":\"tool_result\",\"content\":\"{body}\"}}]}}}}\n")
-        };
-        let turn_end = "{\"type\":\"result\",\"subtype\":\"success\"}\n";
+        let p = d.join("sp-a.saga");
         // Wider than trace_tail's window, so what precedes it no longer counts toward a turn index.
-        let wide = got(&"w".repeat(150)).repeat(1500);
+        let wide = make::ended("c", &"w".repeat(150)).repeat(1500);
+        let lines = |ls: &[String]| ls.concat();
         let chunks = [
-            format!("{MARK} 1\n{{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"claude-one\"}}\n{}", said("a1", "first attempt", 5)),
-            format!("{}{turn_end}", ran("a2", "Edit", "old.rs")),
+            format!("{MARK} 1\n{}", saga_of(&[make::said("first attempt")])),
+            lines(&[file("Edit", "old.rs"), turn_end()]),
             format!("{MARK} 2\n"),
-            format!("{}{}{}{turn_end}", said("b1", "second attempt", 7), ran("b2", "Write", "new.rs"), got("ok")),
-            format!("{wide}{turn_end}{}{turn_end}", said("b3", "after the wide part", 9)),
+            saga_of(&[
+                make::said("second attempt"),
+                file("Write", "new.rs"),
+                make::ended("c", "ok"),
+                turn_end(),
+            ]),
+            wide + &lines(&[turn_end(), make::said("after the wide part"), turn_end()]),
         ];
         let (n, now) = (6, 5_000);
-        let mut fold = Scan::new(n);
+        let mut fold = Scan::new(&p, 0, n);
         let mut log = String::new();
         for (i, chunk) in chunks.iter().enumerate() {
             log.push_str(chunk);
             std::fs::write(&p, &log).unwrap();
             for line in chunk.split_inclusive('\n') {
                 if line.starts_with(MARK) {
-                    fold = Scan::new(n);
+                    fold = Scan::new(&p, 0, n);
                 }
-                fold.feed(line);
+                fold.feed_bytes(line.as_bytes(), MARK);
             }
             use std::os::unix::fs::MetadataExt;
             let mtime = std::fs::metadata(&p).unwrap().mtime();
@@ -910,18 +929,16 @@ mod tests {
     #[test]
     fn trace_tail_renders_tool_results_and_a_pattern_argument() {
         let d = tmp("tail-results");
-        let p = d.join("sp-a.log");
-        let long = "r".repeat(200);
-        std::fs::write(
+        let p = d.join("sp-a.saga");
+        write(
             &p,
-            format!(
-                "{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"tool_use\",\"name\":\"Grep\",\"input\":{{\"pattern\":\"needle\"}}}}]}}}}\n\
-                 {{\"type\":\"user\",\"message\":{{\"content\":[{{\"type\":\"tool_result\",\"content\":\" two\\nlines \"}}]}}}}\n\
-                 {{\"type\":\"user\",\"message\":{{\"content\":[{{\"type\":\"tool_result\",\"content\":[{{\"text\":\"a\"}},{{\"text\":\"b\"}}]}}]}}}}\n\
-                 {{\"type\":\"user\",\"message\":{{\"content\":[{{\"type\":\"tool_result\",\"content\":\"{long}\"}}]}}}}\n"
-            ),
-        )
-        .unwrap();
+            &[
+                make::call("c", "Grep", serde_json::json!({ "pattern": "needle" })),
+                make::ended("c", " two\nlines "),
+                make::ended("c", "a b"),
+                make::ended("c", &"r".repeat(200)),
+            ],
+        );
         let want = format!(
             "  $ Grep needle\n    -> two lines\n    -> a b\n    -> {}",
             "r".repeat(160)
@@ -930,26 +947,6 @@ mod tests {
     }
 
     // ---- transcript (`dwarf transcript`) ----
-
-    fn said(text: &str) -> String {
-        serde_json::json!({"type":"assistant","message":{"content":[{"type":"text","text":text}]}})
-            .to_string()
-            + "\n"
-    }
-
-    fn ran(command: &str) -> String {
-        serde_json::json!({"type":"assistant","message":{"content":[
-            {"type":"tool_use","name":"Bash","input":{"command":command}}]}})
-        .to_string()
-            + "\n"
-    }
-
-    fn got(body: &str) -> String {
-        serde_json::json!({"type":"user","message":{"content":[
-            {"type":"tool_result","content":body}]}})
-        .to_string()
-            + "\n"
-    }
 
     fn read_back(path: &Path, reach: Reach) -> String {
         let mut out = Vec::new();
@@ -962,18 +959,18 @@ mod tests {
     #[test]
     fn a_transcript_blanks_every_credential_in_both_reaches() {
         let d = tmp("tr-redact");
-        let p = d.join("sp-a.log");
+        let p = d.join("sp-a.saga");
         let gh = format!("ghp_{}", "g".repeat(36));
         let bearer = "b".repeat(40);
         let sk = format!("sk-ant-{}", "s".repeat(40));
         std::fs::write(
             &p,
-            format!(
-                "{MARK} 1 token={gh}\n{}{}{}",
-                ran(&format!("GH_TOKEN={gh} gh pr list")),
-                got(&format!("Authorization: Bearer {bearer}")),
-                said(&format!("the key is {sk} then")),
-            ),
+            format!("{MARK} 1 token={gh}\n")
+                + &saga_of(&[
+                    run(&format!("GH_TOKEN={gh} gh pr list")),
+                    make::ended("c", &format!("Authorization: Bearer {bearer}")),
+                    make::said(&format!("the key is {sk} then")),
+                ]),
         )
         .unwrap();
         let body = "  $ Bash GH_TOKEN=*** gh pr list\n    -> Authorization: Bearer ***\n  the key is *** then\n";
@@ -988,10 +985,10 @@ mod tests {
     #[test]
     fn a_credential_crossing_the_clip_leaves_no_fragment() {
         let d = tmp("tr-clip");
-        let p = d.join("sp-a.log");
+        let p = d.join("sp-a.saga");
         let command = format!("{} ghp_{}", "x".repeat(139), "g".repeat(36));
         assert_eq!(command.find("ghp_"), Some(140));
-        std::fs::write(&p, ran(&command)).unwrap();
+        write(&p, &[run(&command)]);
         for reach in [Reach::Last(20), Reach::All] {
             let out = read_back(&p, reach);
             assert!(!out.contains("ghp_"), "{out}");
@@ -1003,17 +1000,20 @@ mod tests {
     #[test]
     fn a_transcript_reaches_the_last_moments_of_the_attempt_or_the_whole_log() {
         let d = tmp("tr-reach");
-        let p = d.join("sp-a.log");
-        let turn_end = "{\"type\":\"result\",\"subtype\":\"success\"}\n";
-        let first = format!("{MARK} 1\n{}{turn_end}", said("first one"));
+        let p = d.join("sp-a.saga");
+        let first = format!(
+            "{MARK} 1\n{}",
+            saga_of(&[make::said("first one"), turn_end()])
+        );
         // More than the tail window after the earliest moments of the second attempt.
-        let wide = got(&"w".repeat(1_000));
-        let second: String = (0..25)
-            .map(|i| said(&format!("s{i}")))
+        let wide = make::ended("c", &"w".repeat(1_000));
+        let second: Vec<String> = (0..25)
+            .map(|i| make::said(&format!("s{i}")))
             .chain(std::iter::repeat_n(wide, 250))
-            .chain((25..50).map(|i| said(&format!("s{i}"))))
+            .chain((25..50).map(|i| make::said(&format!("s{i}"))))
+            .chain([turn_end()])
             .collect();
-        std::fs::write(&p, format!("{first}{MARK} 2\n{second}{turn_end}")).unwrap();
+        std::fs::write(&p, format!("{first}{MARK} 2\n{}", saga_of(&second))).unwrap();
 
         let want = |from: usize| -> String {
             (from..50).map(|i| format!("  s{i}\n")).collect::<String>() + "  [turn 1: success]\n"
@@ -1035,16 +1035,13 @@ mod tests {
     #[test]
     fn a_transcript_of_a_log_with_no_moments_says_so() {
         let d = tmp("tr-empty");
-        let p = d.join("sp-a.log");
-        std::fs::write(&p, "not json\n").unwrap();
+        let p = d.join("sp-a.saga");
+        write(&p, &[]);
         for reach in [Reach::Last(20), Reach::All] {
             assert_eq!(read_back(&p, reach), "(trace had no readable events)\n");
         }
     }
 
-    // ---- wiki_write_paths / wiki_commit_paths ----
-
-    // covers: UC-dwarf-execution-17
     #[test_id(to9lycl)]
     #[test]
     fn wiki_commit_paths_selects_own_dirty_writes_never_tasks_md() {
@@ -1123,17 +1120,16 @@ mod tests {
         std::fs::write(&target, "x").unwrap();
         let outside = d.join("elsewhere.md");
         std::fs::write(&outside, "x").unwrap();
-        let log = d.join("sp-a.log");
-        std::fs::write(
+        let log = d.join("sp-a.saga");
+        write(
             &log,
-            format!(
-                "{{\"type\":\"assistant\",\"message\":{{\"id\":\"m1\",\"content\":[{{\"type\":\"tool_use\",\"name\":\"Write\",\"input\":{{\"file_path\":\"{}\"}}}},{{\"type\":\"tool_use\",\"name\":\"Edit\",\"input\":{{\"file_path\":\"{}\"}}}},{{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{{\"command\":\"ls\"}}}}]}}}}\n",
-                target.display(),
-                outside.display()
-            ),
-        )
-        .unwrap();
-        let got = wiki_write_paths(&log, &wiki, MARK);
+            &[
+                file("Write", &target.display().to_string()),
+                file("Edit", &outside.display().to_string()),
+                run("ls"),
+            ],
+        );
+        let got = wiki_write_paths(&log, &wiki, MARK).unwrap();
         assert_eq!(got, vec!["notes/sop.md".to_string()]);
     }
 

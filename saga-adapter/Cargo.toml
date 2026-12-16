@@ -1,0 +1,17 @@
+[package]
+name = "saga-adapter"
+license.workspace = true
+version = "1.0.0"
+edition = "2021"
+publish = false
+description = "saga-adapter — the program a release ships to run a session's tool and print its saga."
+
+[dependencies]
+libc = "0.2"
+saga = { path = "../saga" }
+saga-claude = { path = "../saga-claude" }
+spira-config = { path = "../spira-config" }
+spira-otel = { path = "../spira-otel" }
+
+[features]
+integration = ["saga/integration", "saga-claude/integration", "spira-config/integration", "spira-otel/integration"]

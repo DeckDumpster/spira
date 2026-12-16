@@ -1,10 +1,11 @@
-//! The ledger (`$SPIRA_RUN/dwarf-ledger.log`, DESIGN.md §2.4) and the trace readers it needs:
-//! `attempt_trace` (the last attempt's segment), `spira_trace_mark` (the segment's head) and
-//! `session_result_fields` (what the session spent).
+//! The ledger (`$SPIRA_RUN/dwarf-ledger.log`, DESIGN.md §2.4), `spira_trace_mark` (an attempt's
+//! head) and `session_result_fields` (what the session spent).
 
 use std::fs::OpenOptions;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+
+use saga::{Body, Entry, Refusal, Spent, Told};
 
 use crate::util::{iso_utc, round_half_even};
 
@@ -77,7 +78,7 @@ pub fn done_rest(rune: &str, bead: &str, rc: i32, status: &str, fields: &Session
     )
 }
 
-/// What a session spent, parsed from its trace's `result` records. `None` renders `?`.
+/// What a session spent, from its saga's turn-ended entries. `None` renders `?`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SessionFields {
     pub wall_s: Option<i64>,
@@ -124,137 +125,52 @@ impl SessionFields {
     }
 }
 
-/// A JSON number that is a real number (a JSON `true` is not a count).
-fn numeric(v: Option<&serde_json::Value>) -> Option<f64> {
-    match v? {
-        serde_json::Value::Number(n) => n.as_f64(),
-        _ => None,
-    }
-}
-
-fn obj<'a>(v: &'a serde_json::Value, k: &str) -> Option<&'a serde_json::Value> {
-    v.get(k).filter(|x| x.is_object())
-}
-
-/// `session_result_fields` over an already-extracted trace segment.
-pub fn session_fields(segment: &str) -> SessionFields {
-    let recs: Vec<serde_json::Value> = segment
-        .lines()
-        .filter(|l| l.contains("\"type\":\"result\""))
-        .map(|l| l.trim())
-        .filter(|l| l.starts_with('{'))
-        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-        .filter(|d| d.is_object() && d.get("type").and_then(|t| t.as_str()) == Some("result"))
+/// What the session's turns spent: per-turn figures summed, running totals taken from the last.
+/// A figure no turn told stays `None`.
+pub fn session_fields(saga: &[Entry]) -> SessionFields {
+    let turns: Vec<&Spent> = saga
+        .iter()
+        .filter_map(|e| match &e.body {
+            Body::TurnEnded { spent, .. } => spent.as_ref(),
+            _ => None,
+        })
         .collect();
-    let sum = |f: &dyn Fn(&serde_json::Value) -> Option<f64>| -> Option<f64> {
-        let mut t: Option<f64> = None;
-        for d in &recs {
-            if let Some(v) = f(d) {
-                t = Some(t.unwrap_or(0.0) + v);
-            }
-        }
-        t
+    let sum = |f: &dyn Fn(&Spent) -> &Told<f64>| -> Option<f64> {
+        turns
+            .iter()
+            .filter_map(|s| f(s).value())
+            .fold(None, |t, v| Some(t.unwrap_or(0.0) + v))
     };
-    let last = |f: &dyn Fn(&serde_json::Value) -> Option<f64>| -> Option<f64> {
-        recs.iter().filter_map(f).last()
+    let last = |f: &dyn Fn(&Spent) -> &Told<f64>| -> Option<f64> {
+        turns.iter().filter_map(|s| f(s).value().copied()).last()
     };
-    let usage = |d: &serde_json::Value, k: &str| obj(d, "usage").and_then(|u| numeric(u.get(k)));
     let r = |v: Option<f64>, div: f64| v.map(|x| round_half_even(x / div));
     SessionFields {
-        wall_s: r(sum(&|d| numeric(d.get("duration_ms"))), 1000.0),
-        api_s: r(last(&|d| numeric(d.get("duration_api_ms"))), 1000.0),
-        turns: r(sum(&|d| numeric(d.get("num_turns"))), 1.0),
-        in_tok: r(sum(&|d| usage(d, "input_tokens")), 1.0),
-        cache_read_tok: r(sum(&|d| usage(d, "cache_read_input_tokens")), 1.0),
-        out_tok: r(sum(&|d| usage(d, "output_tokens")), 1.0),
-        think_tok: r(
-            sum(&|d| {
-                obj(d, "usage")
-                    .and_then(|u| obj(u, "output_tokens_details"))
-                    .and_then(|o| numeric(o.get("thinking_tokens")))
-            }),
-            1.0,
-        ),
-        cost_usd: last(&|d| numeric(d.get("total_cost_usd"))),
+        wall_s: r(sum(&|s| &s.duration_ms), 1000.0),
+        api_s: r(last(&|s| &s.api_ms_total), 1000.0),
+        turns: r(sum(&|s| &s.model_turns), 1.0),
+        in_tok: r(sum(&|s| &s.input_tokens), 1.0),
+        cache_read_tok: r(sum(&|s| &s.cache_read_tokens), 1.0),
+        out_tok: r(sum(&|s| &s.output_tokens), 1.0),
+        think_tok: r(sum(&|s| &s.thinking_tokens), 1.0),
+        cost_usd: last(&|s| &s.cost_usd_total),
         launch: None,
     }
 }
 
-/// `attempt_trace <file> [cap]`: the bytes from the last `\n<mark>` (or a leading mark) to
-/// the end; the whole file when it holds no mark; at most `cap` trailing bytes when cap > 0.
-/// Read backwards in 64 KiB chunks so the cost does not grow with the bead's history.
-pub fn attempt_trace(path: &Path, cap: u64, mark: &str) -> Vec<u8> {
-    attempt_trace_at(path, cap, mark)
-        .map(|(_, bytes)| bytes)
-        .unwrap_or_default()
+/// [`session_fields`] of the current attempt of `saga`: every field `?` for no saga at all.
+pub fn session_result_fields(saga: Option<&Path>, mark: &str) -> Result<SessionFields, Refusal> {
+    Ok(session(saga, mark)?.map_or_else(SessionFields::default, |e| session_fields(&e)))
 }
 
-/// [`attempt_trace`] and the offset in the file its bytes start at; `None` when it cannot be opened.
-pub fn attempt_trace_at(path: &Path, cap: u64, mark: &str) -> Option<(u64, Vec<u8>)> {
-    let mut fh = std::fs::File::open(path).ok()?;
-    let size = fh.metadata().map(|m| m.len()).unwrap_or(0);
-    let mark = mark.as_bytes();
-    const CH: u64 = 1 << 16;
-    let keep = mark.len() + 1;
-    let (mut start, mut pos, mut carry) = (0u64, size, Vec::<u8>::new());
-    let mut nl_mark = vec![b'\n'];
-    nl_mark.extend_from_slice(mark);
-    while pos > 0 {
-        let step = CH.min(pos);
-        pos -= step;
-        let mut buf = vec![0u8; step as usize];
-        if fh.seek(SeekFrom::Start(pos)).is_err() || fh.read_exact(&mut buf).is_err() {
-            break;
-        }
-        buf.extend_from_slice(&carry);
-        if let Some(i) = rfind(&buf, &nl_mark) {
-            start = pos + i as u64 + 1;
-            break;
-        }
-        if pos == 0 && buf.starts_with(mark) {
-            start = 0;
-            break;
-        }
-        carry = buf[..keep.min(buf.len())].to_vec();
+/// The current attempt's saga. `None` when the path is absent, missing, or not a file —
+/// `session_outcome`/`session_yield_headless` read that as "we cannot tell", never as an empty
+/// session (law-absence-needs-a-positive-control).
+pub fn session(path: Option<&Path>, mark: &str) -> Result<Option<Vec<Entry>>, Refusal> {
+    match path.filter(|p| p.is_file()) {
+        Some(p) => saga::read_attempt(p, mark),
+        None => Ok(None),
     }
-    let from = if cap > 0 {
-        start.max(size.saturating_sub(cap))
-    } else {
-        start
-    };
-    let mut out = Vec::new();
-    if fh.seek(SeekFrom::Start(from)).is_ok() {
-        let _ = fh.read_to_end(&mut out);
-    }
-    Some((from, out))
-}
-
-fn rfind(hay: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.len() > hay.len() {
-        return None;
-    }
-    (0..=hay.len() - needle.len())
-        .rev()
-        .find(|&i| &hay[i..i + needle.len()] == needle)
-}
-
-/// `session_result_fields <file>`: every field `?` for an absent or unreadable file.
-pub fn session_result_fields(path: Option<&Path>, mark: &str) -> SessionFields {
-    match path {
-        Some(p) if p.is_file() => {
-            session_fields(&String::from_utf8_lossy(&attempt_trace(p, 0, mark)))
-        }
-        _ => SessionFields::default(),
-    }
-}
-
-/// The current attempt's trace segment, decoded as UTF-8 (lossy). `None` when the path is
-/// absent, missing, or not a file — `session_outcome`/`session_yield_headless` read that as
-/// "we cannot tell", never as an empty session (law-absence-needs-a-positive-control).
-/// `cap` bounds the trailing bytes read (0 = unbounded), matching `attempt_trace`.
-pub fn trace_segment(path: Option<&Path>, cap: u64, mark: &str) -> Option<String> {
-    let p = path.filter(|p| p.is_file())?;
-    Some(String::from_utf8_lossy(&attempt_trace(p, cap, mark)).into_owned())
 }
 
 /// `spira_trace_mark <file> <who>`: `<mark> <n+1> dwarf=<who> at=<ts> kept=<bytes>`.
@@ -361,81 +277,65 @@ mod tests {
     }
 
     // test-session-result-fields.sh: per-turn fields sum, cumulative ones take the last,
-    // a JSON true is not a number, a partial last line is ignored.
+    // an untold figure is never counted as 0.
     #[test_id(ts28w8z)]
     #[test]
     fn session_fields_sum_and_last() {
-        let seg = concat!(
-            "{\"type\":\"assistant\"}\n",
-            "{\"type\":\"result\",\"duration_ms\":1500,\"duration_api_ms\":1000,\"num_turns\":2,\"total_cost_usd\":0.1,\"usage\":{\"input_tokens\":5,\"output_tokens\":true,\"output_tokens_details\":{\"thinking_tokens\":7}}}\n",
-            "{\"type\":\"result\",\"duration_ms\":1000,\"duration_api_ms\":2500,\"num_turns\":1,\"total_cost_usd\":0.25,\"usage\":{\"input_tokens\":5,\"cache_read_input_tokens\":null}}\n",
-            "{\"type\":\"result\",\"duration_ms\":99"
-        );
-        let f = session_fields(seg);
+        let turn = |spent: Spent| {
+            Entry::new(
+                0,
+                Body::TurnEnded {
+                    outcome: saga::Outcome::Done,
+                    why: saga::Why::Finished,
+                    label: Told::Not,
+                    detail: Told::Not,
+                    spent: Some(spent),
+                },
+            )
+        };
+        let f = session_fields(&[
+            turn(Spent {
+                duration_ms: Told::Full(1500.0),
+                api_ms_total: Told::Full(1000.0),
+                model_turns: Told::Full(2.0),
+                input_tokens: Told::Full(5.0),
+                thinking_tokens: Told::Full(7.0),
+                cost_usd_total: Told::Full(0.1),
+                ..Default::default()
+            }),
+            turn(Spent {
+                duration_ms: Told::Full(1000.0),
+                api_ms_total: Told::Full(2500.0),
+                model_turns: Told::Full(1.0),
+                input_tokens: Told::Full(5.0),
+                cost_usd_total: Told::Full(0.25),
+                ..Default::default()
+            }),
+        ]);
         assert_eq!(f.wall_s, Some(2), "2.5 s rounds half-to-even");
         assert_eq!(f.api_s, Some(2), "last cumulative value, 2.5 → 2");
         assert_eq!(f.turns, Some(3));
         assert_eq!(f.in_tok, Some(10));
-        assert_eq!(f.out_tok, None, "a JSON true is never a count");
-        assert_eq!(f.cache_read_tok, None, "null is unknown, not 0");
+        assert_eq!(f.out_tok, None, "untold is unknown, not 0");
+        assert_eq!(f.cache_read_tok, None, "untold is unknown, not 0");
         assert_eq!(f.think_tok, Some(7));
         assert_eq!(f.cost_usd, Some(0.25));
         assert_eq!(
-            session_fields("").render(),
+            session_fields(&[]).render(),
             SessionFields::default().render()
         );
     }
 
-    #[test_id(t0suzgn)]
-    #[test]
-    fn attempt_trace_returns_the_last_segment() {
-        let d = tmp("seg");
-        let p = d.join("sp-a.log");
-        let mark = "=== spira attempt";
-        std::fs::write(
-            &p,
-            "old\n=== spira attempt 1 dwarf=x\nfirst\n=== spira attempt 2 dwarf=y\nsecond\n",
-        )
-        .unwrap();
-        assert_eq!(
-            attempt_trace(&p, 0, mark),
-            b"=== spira attempt 2 dwarf=y\nsecond\n"
-        );
-        std::fs::write(&p, "=== spira attempt 1 dwarf=x\nonly\n").unwrap();
-        assert_eq!(
-            attempt_trace(&p, 0, mark),
-            b"=== spira attempt 1 dwarf=x\nonly\n"
-        );
-        std::fs::write(&p, "no marks at all\n").unwrap();
-        assert_eq!(attempt_trace(&p, 0, mark), b"no marks at all\n");
-        assert_eq!(attempt_trace(&p, 6, mark), b"t all\n");
-        // A mark far behind a large tail, across the 64 KiB chunk boundary.
-        let mut big = String::from("=== spira attempt 1 dwarf=a\n");
-        big.push_str(&"x".repeat(70_000));
-        big.push_str("\n=== spira attempt 2 dwarf=b\ntail\n");
-        std::fs::write(&p, &big).unwrap();
-        assert_eq!(
-            attempt_trace(&p, 0, mark),
-            b"=== spira attempt 2 dwarf=b\ntail\n"
-        );
-        assert!(attempt_trace(&d.join("missing"), 0, mark).is_empty());
-    }
-
     #[test_id(ttekxpk)]
     #[test]
-    fn trace_segment_is_none_for_a_missing_or_absent_path() {
+    fn a_missing_or_absent_saga_is_no_session_and_a_foreign_one_is_refused() {
         let d = tmp("seg2");
-        assert_eq!(trace_segment(None, 0, "=== spira attempt"), None);
-        assert_eq!(
-            trace_segment(Some(&d.join("missing")), 0, "=== spira attempt"),
-            None
-        );
-        let p = d.join("a.log");
+        let mark = "=== spira attempt";
+        assert_eq!(session(None, mark), Ok(None));
+        assert_eq!(session(Some(&d.join("missing")), mark), Ok(None));
+        let p = d.join("a.saga");
         std::fs::write(&p, "hi\n").unwrap();
-        assert_eq!(
-            trace_segment(Some(&p), 0, "=== spira attempt"),
-            Some("hi\n".to_string())
-        );
+        assert!(session(Some(&p), mark).is_err());
     }
 
     #[test_id(tohpgm0)]

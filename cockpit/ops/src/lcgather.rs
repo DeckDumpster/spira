@@ -13,7 +13,6 @@ use crate::lcview::{
 use spira_config::repos::Registry;
 use spira_store::lc_call::LcError;
 use std::collections::HashMap;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -61,6 +60,7 @@ struct ConfigRead {
     digest: u64,
     release: String,
     ask_label: String,
+    trace_mark: String,
     forge_base: String,
     loom_base: Option<String>,
     ceiling: usize,
@@ -376,23 +376,19 @@ fn world_plane(run_dir: &Path) -> String {
     crate::lcview::world_line(text.as_deref())
 }
 
-fn read_tail(path: &Path) -> Option<Tail> {
-    let mut f = std::fs::File::open(path).ok()?;
-    let meta = f.metadata().ok()?;
+fn read_tail(path: &Path, mark: &str) -> Option<Tail> {
+    let meta = std::fs::metadata(path).ok()?;
     let mtime = meta
         .modified()
         .ok()?
         .duration_since(UNIX_EPOCH)
         .ok()?
         .as_secs() as i64;
-    let start = meta.len().saturating_sub(TAIL_BYTES);
-    f.seek(SeekFrom::Start(start)).ok()?;
-    let mut buf = Vec::new();
-    f.take(TAIL_BYTES).read_to_end(&mut buf).ok()?;
-    Some(Tail {
-        lines: tail_lines(&buf, start > 0, 2),
-        mtime,
-    })
+    let lines = match saga::read_tail(path, mark, TAIL_BYTES) {
+        Ok(entries) => tail_lines(&entries?, 2),
+        Err(refusal) => vec![refusal.to_string()],
+    };
+    Some(Tail { lines, mtime })
 }
 
 fn home_root_and_base(reg: &Registry) -> Result<(String, String), String> {
@@ -916,6 +912,10 @@ fn read_config(env: &Env) -> ConfigRead {
         digest: env.config_digest.unwrap_or_default(),
         release,
         ask_label: cfg("SPIRA_ASK_LABEL").unwrap_or_default(),
+        trace_mark: cfg("SPIRA_TRACE_MARK")
+            .ok()
+            .filter(|m| !m.is_empty())
+            .unwrap_or_else(|| "=== spira attempt".to_string()),
         forge_base: cfg("SPIRA_FORGE_REPO")
             .ok()
             .and_then(|r| {
@@ -1016,6 +1016,10 @@ pub fn gather_fast(env: &Env, now: i64, held: &mut Held) {
         .as_ref()
         .map(|l| l.iter().map(|a| a.pid).collect())
         .unwrap_or_default();
+    let mark = held
+        .config
+        .as_ref()
+        .map_or_else(String::new, |c| c.trace_mark.clone());
     for r in s.rows.iter().filter(|r| {
         (r.state == "WORKING" && r.holder.is_some())
             || r.holder
@@ -1023,7 +1027,7 @@ pub fn gather_fast(env: &Env, now: i64, held: &mut Held) {
                 .and_then(holder_pid)
                 .is_some_and(|p| live_pids.contains(&p))
     }) {
-        if let Some(t) = read_tail(&env.run_dir.join(format!("{}.log", r.id))) {
+        if let Some(t) = read_tail(&env.run_dir.join(format!("{}.saga", r.id)), &mark) {
             s.tails.insert(r.id.clone(), t);
         }
     }
@@ -2150,15 +2154,59 @@ mod tests {
         assert!(path.is_file(), "a document that is gone is written again");
     }
 
+    #[test_id(tbow9ih)]
+    #[test]
+    fn a_saga_of_another_version_or_with_a_broken_line_is_shown_refused_by_name() {
+        let dir = testkit::TempDir::new("lcgather-refused-saga");
+        let version = saga::make::opened().replace("\"version\":1", "\"version\":2");
+        for (name, text, line) in [
+            ("version.saga", version, 1),
+            ("broken.saga", saga::make::opened() + "{not an entry\n", 2),
+        ] {
+            let log = dir.path().join(name);
+            std::fs::write(&log, text).unwrap();
+            let tail = read_tail(&log, "=== spira attempt").unwrap();
+            let named = format!("refused saga {}:{line}:", log.display());
+            assert!(tail.lines[0].contains(&named), "{:?}", tail.lines);
+        }
+    }
+
+    #[test_id(trxubxe)]
+    #[test]
+    fn another_tools_saga_is_read_from_its_tail() {
+        macro_rules! acp {
+            ($($name:literal),*) => {[$((
+                $name,
+                include_str!(concat!("../../../saga/tests/fixtures/acp/", $name, ".saga")),
+            )),*]};
+        }
+        let dir = testkit::TempDir::new("lcgather-acp");
+        for (name, text) in acp!(
+            "agy-never-answered",
+            "agy-refused-then-told-why",
+            "codex-refused-then-told-why"
+        ) {
+            let log = dir.path().join(name);
+            std::fs::write(&log, text).unwrap();
+            let tail = read_tail(&log, "=== spira attempt").unwrap();
+            assert!(!tail.lines.is_empty(), "{name}");
+            assert!(!tail.lines[0].contains("refused saga"), "{:?}", tail.lines);
+        }
+    }
+
     #[test_id(tab8p5s)]
     #[test]
     fn a_working_beads_growing_log_reaches_the_pane_without_rewriting_the_document() {
         let dir = testkit::TempDir::new("lcgather-tails");
         let view = dir.path().join("spira-cockpit");
         let path = crate::lcview::document_path(&view);
-        let log = dir.path().join("sp-w.log");
+        let log = dir.path().join("sp-w.saga");
         let said = |lines: &[&str], mtime: u64| {
-            let body: String = lines.iter().map(|l| format!("{}\n", serde_json::json!({"type": "assistant", "message": {"content": [{"type": "text", "text": l}]}}))).collect();
+            let body = saga::make::opened()
+                + &lines
+                    .iter()
+                    .map(|l| saga::make::said(l))
+                    .collect::<String>();
             std::fs::write(&log, body).unwrap();
             std::fs::File::open(&log)
                 .unwrap()

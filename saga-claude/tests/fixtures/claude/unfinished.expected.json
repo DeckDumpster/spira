@@ -1,0 +1,13 @@
+{
+  "last": "",
+  "stats": "QUIET=0\nMODEL=claude-haiku-5-5\nTURNS=2\nCTX=17969\nTOOLS=1\nFILES=0\nACT=Bash echo begin\nSAID=-\n",
+  "tail": "  $ Bash echo begin\n    -> begin",
+  "transcript_all": "  $ Bash echo begin\n    -> begin\n",
+  "wiki_writes": [],
+  "at_boundary": true,
+  "session_fields": "wall_s=? api_s=? turns=? in_tok=? cache_read_tok=? out_tok=? think_tok=? cost_usd=?",
+  "outcome": "killed",
+  "yield_headless": false,
+  "last_text": null,
+  "capacity_reset_at": null
+}

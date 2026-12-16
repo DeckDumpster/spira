@@ -1,0 +1,23 @@
+[package]
+name = "saga"
+license.workspace = true
+version = "1.0.0"
+edition = "2021"
+autotests = false
+description = "saga — the record of one session: its entries, the one version of them, and the strict reading of them."
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[dev-dependencies]
+spira-test-id = { path = "../spira-test-id" }
+testkit = { path = "../testkit" }
+
+[features]
+integration = ["spira-test-id/integration", "testkit/integration"]
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+required-features = ["integration"]

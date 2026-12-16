@@ -317,7 +317,7 @@ pub fn supervise(
             let halted = spec.halted.as_ref().is_some_and(|h| h.exists());
             let waiting = halted
                 && at.elapsed() < Duration::from_secs(crate::checkpoint::BOUNDARY_WAIT_SECS)
-                && !crate::checkpoint::at_boundary(&crate::checkpoint::trace_tail(&spec.log));
+                && !at_boundary(&spec.log);
             if !waiting {
                 forwarded = true;
                 stop.kill_session();
@@ -334,6 +334,15 @@ pub fn supervise(
     } else {
         code
     }
+}
+
+/// [`crate::checkpoint::at_boundary`] of the saga beside `log`; a refused saga has no boundary to
+/// wait for, and says so in the log.
+fn at_boundary(log: &Path) -> bool {
+    crate::checkpoint::at_boundary(&saga::saga_path(log)).unwrap_or_else(|refusal| {
+        note(log, &refusal.to_string());
+        true
+    })
 }
 
 /// Watch TERM and INT on the dwarf itself: record the signal and pass TERM to the session.
@@ -764,7 +773,7 @@ mod tests {
         feed: Option<Arc<SessionFeed>>,
         /// The beat (1-based) from which the renewal is refused (0: never).
         refused_at: usize,
-        usage_tail: Mutex<Option<crate::usage_tail::UsageTail>>,
+        usage_tail: Mutex<Option<saga_claude::UsageTail>>,
     }
     impl Beat for FakeBeat {
         fn usage(&self, now: i64, last: bool) {
@@ -824,7 +833,7 @@ mod tests {
             self.fuse.clone()
         }
         fn trace_last(&self, _n: usize) -> String {
-            "{\"type\":\"assistant\"}".into()
+            "the last entry".into()
         }
         fn renew(&self, lease_until: i64) -> bool {
             *self.beats.lock().unwrap() += 1;
@@ -879,7 +888,7 @@ mod tests {
         let recorded = b.dispositions.lock().unwrap().clone();
         assert_eq!(recorded.len(), 1);
         assert_eq!(recorded[0].0, "lapsed");
-        assert!(recorded[0].1.contains("\t{\"type\":\"assistant\"}"));
+        assert!(recorded[0].1.contains("\tthe last entry"));
         assert!(
             !d.join("sp-a.lapsed").exists(),
             "no marker file: the row carries the outcome"
@@ -971,7 +980,7 @@ mod tests {
         let recorded = b.dispositions.lock().unwrap().clone();
         assert_eq!(recorded.len(), 1);
         assert_eq!(recorded[0].0, "thrash");
-        assert!(recorded[0].1.starts_with("{\"type\""));
+        assert!(recorded[0].1.starts_with("the last entry"));
         assert!(
             !d.join("sp-a.thrash").exists(),
             "no marker file: the row carries the outcome"
@@ -1804,15 +1813,11 @@ mod tests {
         assert_eq!(sent(), [(-PLACEHOLDER_PGID, libc::SIGTERM)]);
     }
 
-    const EVENT: &str = concat!(
-        r#"{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":0.25,"resetsAt":9999999999},"#,
-        r#""seven_day":{"utilization":0.5,"resetsAt":9999999999}}}}"#,
-        "\n"
-    );
-
     fn usage_beat(d: &testkit::TempDir, account: Option<&str>) -> FakeBeat {
-        std::fs::write(d.join("trace.log"), EVENT).unwrap();
-        let tail = account.map(|a| crate::usage_tail::UsageTail {
+        let event =
+            saga_claude::lines::rate_limit(Some((0.25, 9_999_999_999)), (0.5, 9_999_999_999));
+        std::fs::write(d.join("trace.log"), event).unwrap();
+        let tail = account.map(|a| saga_claude::UsageTail {
             trace: d.join("trace.log"),
             run: d.to_path_buf(),
             dir: PathBuf::from(a),

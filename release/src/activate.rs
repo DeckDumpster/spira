@@ -9,6 +9,7 @@ use crate::downtime::Timings;
 use crate::fsutil;
 use crate::git::Git;
 use crate::machine::{self, Cause, Detail, Previous, Ready, ReleaseState};
+use crate::sessions;
 use crate::spira_env;
 use crate::systemctl::{Loaded, ReloadFailure, Settled, Systemctl, Watch};
 use crate::units;
@@ -200,6 +201,9 @@ fn warmed(ctx: &Ctx, rel: &Path, spent: Duration) -> Result<(), String> {
     Ok(())
 }
 
+/// Runs the `world` of the release at a path, with these arguments.
+pub type World<'a> = dyn Fn(&Config, &Path, &[&str]) -> Result<(), String> + 'a;
+
 pub struct Ctx<'a> {
     pub cfg: &'a Config,
     pub reads: &'a dyn Reads,
@@ -228,6 +232,8 @@ pub struct Ctx<'a> {
     pub unit_ensure: &'a dyn Fn(&Config, &str) -> Result<(), String>,
     /// Gives the client the channel plugin the new release ships: [`install_channel_plugin`].
     pub channel_plugin: &'a dyn Fn(&Config, &str) -> Result<(), String>,
+    /// Runs a release's `world` with these arguments: [`crate::sessions::run_world`].
+    pub world: &'a World<'a>,
     /// Collects the envs a switch supersedes; `None` collects nothing.
     pub gc: Option<spira_env::Collector<'a>>,
     /// The publisher `release/active` goes out on, built only once an activation stands.
@@ -2050,6 +2056,7 @@ fn switch_with_config(
         ));
     }
     let intent = intend(ctx, sha, &rel, txn)?;
+    let _sessions = sessions::finish_first(ctx, &rel)?;
     if let Some(t) = txn {
         t.apply_pre()?;
     }
@@ -2098,6 +2105,15 @@ pub fn install_channel_plugin(cfg: &Config, sha: &str) -> Result<(), String> {
     ))
 }
 
+/// Points `cmd` at the release at `rel`: its pre-activate environment, and no inherited repo.
+pub(crate) fn in_release(cmd: &mut Command, cfg: &Config, rel: &Path) -> Result<(), String> {
+    cmd.env_remove("SPIRA_REPO");
+    for (k, v) in verify::pre_activate_env(cfg, rel)? {
+        cmd.env(k, v);
+    }
+    Ok(())
+}
+
 /// Runs the release's own `bin/<tool> <arg>` under its pre-activate environment, printing
 /// what it says.
 fn run_new_release(
@@ -2109,10 +2125,8 @@ fn run_new_release(
     let bin = rel.join("bin").join(tool);
     // batch-job: one step of the new release's own, bounded at 120 s by timeout(1)
     let mut cmd = Command::new("timeout");
-    cmd.arg("120").arg(&bin).arg(arg).env_remove("SPIRA_REPO");
-    for (k, v) in verify::pre_activate_env(cfg, rel)? {
-        cmd.env(k, v);
-    }
+    cmd.arg("120").arg(&bin).arg(arg);
+    in_release(&mut cmd, cfg, rel)?;
     let out = cmd
         .counted()
         .output()

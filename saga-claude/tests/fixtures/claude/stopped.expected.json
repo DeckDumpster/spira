@@ -1,0 +1,13 @@
+{
+  "last": "Bash sleep 60",
+  "stats": "QUIET=0\nMODEL=claude-haiku-5-5\nTURNS=1\nCTX=17858\nTOOLS=1\nFILES=0\nACT=Bash sleep 60\nSAID=-\n",
+  "tail": "  $ Bash sleep 60\n    -> Exit code 137   This command was cut off: it was killed while Claude Code was shutting down, so any exit code comes from the kill, not from the command. It will",
+  "transcript_all": "  $ Bash sleep 60\n    -> Exit code 137   This command was cut off: it was killed while Claude Code was shutting down, so any exit code comes from the kill, not from the command. It will\n",
+  "wiki_writes": [],
+  "at_boundary": true,
+  "session_fields": "wall_s=? api_s=? turns=? in_tok=? cache_read_tok=? out_tok=? think_tok=? cost_usd=?",
+  "outcome": "killed",
+  "yield_headless": false,
+  "last_text": null,
+  "capacity_reset_at": null
+}

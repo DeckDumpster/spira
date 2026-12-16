@@ -184,15 +184,19 @@ pub fn run(conf: &Conf, exec: &dyn Exec, now: i64, args: &[String]) -> i32 {
         }
         "reset-at" => {
             let Some(logf) = args.get(1) else {
-                eprintln!("usage: dwarf capacity reset-at <logfile>");
+                eprintln!("usage: dwarf capacity reset-at <saga>");
                 return 2;
             };
             match capacity::reset_at(std::path::Path::new(logf), &conf.trace_mark()) {
-                Some(at) => {
+                Ok(Some(at)) => {
                     print!("{at}");
                     0
                 }
-                None => 1,
+                Ok(None) => 1,
+                Err(refusal) => {
+                    eprintln!("dwarf capacity reset-at: {refusal}");
+                    2
+                }
             }
         }
         "log-fingerprint" => {
