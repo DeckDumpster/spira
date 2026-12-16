@@ -7,6 +7,7 @@
 #[macro_use]
 extern crate spira_test_id;
 
+mod client_run;
 mod keep;
 mod read;
 mod steps;
@@ -21,7 +22,7 @@ use ports::{Clock, WallClock};
 use runtime::programs::{Request, Response};
 use spira_otel::metrics::Point;
 
-pub use read::{Host, Real};
+pub use read::{Failed, Host, Real};
 
 /// A request or a client command that takes longer than this is said on stderr.
 const SLOW: Duration = Duration::from_secs(1);
@@ -410,6 +411,49 @@ mod tests {
             .map(|s| (s.label("read").unwrap().to_string(), s.value))
             .collect();
         assert_eq!(pushed, [("units.read".to_string(), 1.0)]);
+    }
+
+    #[test_id(tqgmaqq)]
+    #[test]
+    fn a_command_cut_off_at_its_bound_is_answered_as_slow_and_pushes_when_it_did() {
+        for (hung, command) in [("images", "podman images"), ("info", "podman info")] {
+            let sink = spira_otel::metrics::fixture::Capture::start();
+            let mut host = podman_with_one_dangling_image();
+            host.metrics_endpoint = Some(sink.addr.clone());
+            host.images_hang = hung == "images";
+            host.info_hangs = hung == "info";
+            assert!(ask(&host, "images.read", "", 1_000).err.is_some());
+            host.cut_images(5_003);
+            host.cut_info(5_003);
+            let r = ask(&host, "images.read", "", 1_000);
+            let seen: wire::ImagesSeen =
+                serde_json::from_str(&r.ok.unwrap_or_else(|| panic!("{:?}", r.err))).unwrap();
+            assert_eq!(seen.dangling, None);
+            assert_eq!(seen.root.is_some(), hung == "images");
+            let slow = seen.slow.expect("a reason");
+            assert_eq!(slow, format!("{command} was cut off after 5003 ms"));
+            assert_eq!(sink.samples(1)[0].name, ANSWERED_AT);
+        }
+    }
+
+    #[test_id(t7e23vu)]
+    #[test]
+    fn a_count_that_failed_of_itself_is_an_error_and_pushes_nothing() {
+        let sink = spira_otel::metrics::fixture::Capture::start();
+        let mut host = podman_with_one_dangling_image();
+        host.metrics_endpoint = Some(sink.addr.clone());
+        host.images_hang = true;
+        assert!(ask(&host, "images.read", "", 1_000).err.is_some());
+        host.finish_images(None);
+        let why = ask(&host, "images.read", "", 1_000).err.unwrap();
+        assert!(why.contains("the last one failed: exit 1"), "{why}");
+        ask(&host, "units.read", "", 1_000);
+        let pushed: Vec<_> = sink
+            .samples(1)
+            .iter()
+            .map(|s| s.label("read").unwrap().to_string())
+            .collect();
+        assert_eq!(pushed, ["units.read"]);
     }
 
     #[test_id(tm3vz6a)]

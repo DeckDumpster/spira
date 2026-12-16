@@ -9,7 +9,7 @@ use deciders::host_wire::Activation;
 use ports::{Clock, VirtualClock};
 use spira_otel::metrics::MetricsSink;
 
-use crate::read::{Host, Later, Listing, Memo};
+use crate::read::{Failed, Host, Later, Listing, Memo};
 
 pub struct Fake {
     pub config: BTreeMap<String, String>,
@@ -123,14 +123,35 @@ impl Fake {
     /// Ends every `info` left hanging.
     pub fn finish_info(&self, root: Option<&str>) {
         for waiting in self.info_waiting.lock().unwrap().drain(..) {
-            waiting.say(root.map(String::from).ok_or_else(|| "exit 1".into()));
+            waiting.say(
+                root.map(String::from)
+                    .ok_or_else(|| Failed::Said("exit 1".into())),
+            );
+        }
+    }
+
+    /// Ends every `info` left hanging as cut off at its bound.
+    pub fn cut_info(&self, ms: u64) {
+        for waiting in self.info_waiting.lock().unwrap().drain(..) {
+            waiting.say(Err(Failed::Cut { ms }));
+        }
+    }
+
+    /// Ends every `images` left hanging as cut off at its bound.
+    pub fn cut_images(&self, ms: u64) {
+        for waiting in self.images_waiting.lock().unwrap().drain(..) {
+            waiting.say(Err(Failed::Cut { ms }));
         }
     }
 
     /// Ends every `images` left hanging.
     pub fn finish_images(&self, listed: Option<&str>) {
         for waiting in self.images_waiting.lock().unwrap().drain(..) {
-            waiting.say(listed.map(String::from).ok_or_else(|| "exit 1".into()));
+            waiting.say(
+                listed
+                    .map(String::from)
+                    .ok_or_else(|| Failed::Said("exit 1".into())),
+            );
         }
     }
 
@@ -229,7 +250,11 @@ impl Host for Fake {
         match verb {
             "info" if self.info_hangs => self.info_waiting.lock().unwrap().push(later.clone()),
             "images" if self.images_hang => self.images_waiting.lock().unwrap().push(later.clone()),
-            _ => later.say(out.get(verb).cloned().ok_or_else(|| "exit 1".to_string())),
+            _ => later.say(
+                out.get(verb)
+                    .cloned()
+                    .ok_or_else(|| Failed::Said("exit 1".into())),
+            ),
         }
         later
     }

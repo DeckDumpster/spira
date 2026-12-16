@@ -161,6 +161,9 @@ pub struct ImagesSeen {
     pub dangling: Option<u64>,
     /// The name of the backend that was asked; absent in the default answer.
     pub backend: Option<String>,
+    /// The command cut off at its bound and how long it ran, when that is why there is no count;
+    /// with no root too when the command was `info`.
+    pub slow: Option<String>,
 }
 
 /// A queue lock someone else holds.
