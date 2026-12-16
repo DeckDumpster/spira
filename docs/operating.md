@@ -166,7 +166,7 @@ whose verification command passes. An ask that stops applying for any other reas
 |---|---|---|
 | Stop everything now | `world stop --why "<text>"` | Writes `<run>/world.halted`, halts the scheduler, stops the work units and slays each live dwarf. The scheduler keeps running, halted, so it can report. `--round-drain` lets a round in flight finish. |
 | Start again | `world start` | Removes the stamp and resumes the scheduler; effects held by the halt run in the order they were requested. |
-| Let running work finish | `world drain [--until T] [--owner O] [--timeout SECS]` | Stops new work and waits for live dwarves. On timeout it prints `NOT DRAINED`, pages, exits 1 and leaves the stamp. `--reboot` marks the drain as preceding a reboot. |
+| Let running work finish | `world drain [--until T] [--owner O] [--timeout SECS]` | Stops new work and waits for live dwarves. On timeout it prints `NOT DRAINED`, exits 1 and leaves the stamp. `--reboot` marks the drain as preceding a reboot. |
 | End a drain | `world resume` | Lifts the drain. `cockpit.sh resume` does this after a planned reboot. |
 | Stop some lanes of one repository | `world pause --repo R [--lanes L] --reason T --until T` | Undo with `world unpause`. |
 | Keep named beads from being claimed | `world pause --reserve <beads>` | Undo with `world unpause`. |

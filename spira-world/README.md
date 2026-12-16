@@ -157,7 +157,7 @@ rune. The list of reactive runes is read by running one fixed `lib.sh` function 
 |---|---|---|
 | Scheduler does not answer halt or resume | `stop INCOMPLETE` or running degraded, exit 1 | the scheduler runs; repeat the verb |
 | A unit will not stop | named in the output, exit 1 | stopped by hand; repeat |
-| Drain times out | `NOT DRAINED`, a page, exit 1; the stamp stays | `world resume`, or a deadline drain |
+| Drain times out | `NOT DRAINED`, exit 1; the stamp stays | `world resume`, or a deadline drain |
 | `start` in cutover mode, or `cutover-mode` with a live dwarf | refused | `world stop` first |
 | `store-maintenance` command cannot run | exit 127; the store is restarted | a valid command |
 | `slay` cannot save the worktree | the worktree is left in place, exit 1 | fixed by hand |

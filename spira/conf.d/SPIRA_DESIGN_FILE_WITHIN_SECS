@@ -1,7 +1,7 @@
 TYPE=u32
 GROUP=sessions
 DOC=SPIRA_DESIGN_FILE_WITHIN_SECS — seconds after a design is approved that the Concierge's duty to have every item of it filed is due.
-SCHEMA=Seconds after a design's approval that the duty owed to the operator to file every item of it is due; past it the duty is OVERDUE and mailed to him (default 86400).
+SCHEMA=Seconds after a design's approval that the duty owed to the operator to file every item of it is due; past it the duty is OVERDUE and the spira-owed-duty-overdue alert reports it (default 86400).
 DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
     : "${SPIRA_DESIGN_FILE_WITHIN_SECS:=86400}"
 SPIRA_CONF_DEFAULT_EOF
