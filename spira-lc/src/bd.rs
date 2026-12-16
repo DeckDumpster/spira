@@ -423,6 +423,37 @@ pub fn file_child(
 ) -> Result<String, String> {
     file_child_via(
         ("bead.sh", FILING_SECS),
+        &[],
+        title,
+        persona,
+        repo,
+        parent,
+        body,
+        contract_considered,
+        priority,
+        issue,
+        came_from,
+        contract_fix,
+    )
+}
+
+/// [`file_child`] of an item of its own, whatever already holds its title.
+#[allow(clippy::too_many_arguments)]
+pub fn file_anew(
+    title: &str,
+    persona: &str,
+    repo: &str,
+    parent: Option<&str>,
+    body: Option<&str>,
+    contract_considered: Option<&str>,
+    priority: Option<&str>,
+    issue: Issue,
+    came_from: Option<&str>,
+    contract_fix: bool,
+) -> Result<String, String> {
+    file_child_via(
+        ("bead.sh", FILING_SECS),
+        &["--anew"],
         title,
         persona,
         repo,
@@ -456,6 +487,7 @@ fn failed(program: &str, secs: &str, args: &[&str], out: &std::process::Output) 
 #[allow(clippy::too_many_arguments)]
 fn file_child_via(
     (program, secs): (&str, &str),
+    flags: &[&str],
     title: &str,
     persona: &str,
     repo: &str,
@@ -468,6 +500,7 @@ fn file_child_via(
     contract_fix: bool,
 ) -> Result<String, String> {
     let mut args = vec!["file", title, "--for", persona, "--repo", repo];
+    args.extend(flags);
     args.extend(issue.flags());
     args.extend(contract_fix.then_some("--contract-fix"));
     if let Some(origin) = came_from {
@@ -1047,6 +1080,7 @@ mod filing_tests {
         let prog = slow_bead_sh(dir.path());
         let err = file_child_via(
             (&prog, "0.2"),
+            &[],
             "t",
             "builder",
             "r",
@@ -1078,6 +1112,7 @@ mod filing_tests {
         let prog = p.to_string_lossy().into_owned();
         let said = file_child_via(
             (&prog, "5"),
+            &[],
             "t",
             "builder",
             "r",
@@ -1094,6 +1129,7 @@ mod filing_tests {
         assert_eq!(
             file_child_via(
                 (&prog, "5"),
+                &[],
                 "t",
                 "builder",
                 "r",
@@ -1119,6 +1155,7 @@ mod filing_tests {
         let prog = p.to_string_lossy().into_owned();
         let said = file_child_via(
             (&prog, "5"),
+            &[],
             "t",
             "builder",
             "r",
@@ -1134,6 +1171,7 @@ mod filing_tests {
         assert!(said.contains("--came-from sp-b0"), "{said}");
         let said = file_child_via(
             (&prog, "5"),
+            &[],
             "t",
             "builder",
             "r",

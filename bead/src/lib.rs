@@ -1435,6 +1435,55 @@ pub fn readback_of_filings<'a>(
     )
 }
 
+/// Metadata naming the one filing that asked for an item of its own whatever else holds its title.
+pub const FILED_ANEW_KEY: &str = "filed_anew";
+
+/// `listing` cut to the rows that record `nonce`: all a `--anew` filing may be answered with.
+pub fn only_anew(listing: &str, nonce: &str) -> String {
+    let Ok(serde_json::Value::Array(mut rows)) = serde_json::from_str(listing) else {
+        return listing.to_string();
+    };
+    rows.retain(|r| r["metadata"][FILED_ANEW_KEY] == nonce);
+    serde_json::Value::Array(rows).to_string()
+}
+
+/// An item of the title that can be this filing's own.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Earlier {
+    pub id: String,
+    pub body: String,
+    created_at: String,
+}
+
+/// The rows [`readback`] would take for this filing's, newest first, whatever their state; `None`
+/// when the listing cannot be read.
+#[allow(clippy::too_many_arguments)]
+pub fn earlier(
+    list_code: i32,
+    listing: &str,
+    title: &str,
+    since: &str,
+    drafted_by: Option<&str>,
+    labels: &[&str],
+    issue_type: Option<&str>,
+    newer_than: Option<&str>,
+) -> Option<Vec<Earlier>> {
+    let rows = listed_rows(list_code, listing)?;
+    let mut found: Vec<Earlier> = titled_since(&rows, title, since, drafted_by)
+        .filter(|d| own(d, labels, issue_type, drafted_by, newer_than))
+        .map(|d| {
+            let text = |k: &str| d.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            Some(Earlier {
+                id: d.get("id")?.as_str()?.to_string(),
+                body: text("description"),
+                created_at: text("created_at"),
+            })
+        })
+        .collect::<Option<_>>()?;
+    found.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    Some(found)
+}
+
 /// The beads of the title that [`readback`] passes over: each id with
 /// what tells it apart. An unreadable listing names none.
 #[allow(clippy::too_many_arguments)]

@@ -123,7 +123,14 @@ impl World for Fake {
         self.notes.push((id.into(), text.into()));
         Ok(())
     }
-    fn file_pass(&mut self, _: &str, _: &str, _: &str, body: &str) -> Result<String, String> {
+    fn file_pass(
+        &mut self,
+        _: &str,
+        _: &str,
+        _: &str,
+        body: &str,
+        _: bool,
+    ) -> Result<String, String> {
         self.filed.push(body.into());
         Ok(format!("sp-pass{}", self.filed.len()))
     }

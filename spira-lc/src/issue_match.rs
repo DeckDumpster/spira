@@ -35,6 +35,7 @@ pub(crate) trait World {
         repo: &str,
         item: &str,
         body: &str,
+        anew: bool,
     ) -> Result<String, String>;
     fn ask_concierge(&mut self, item: &str, subject: &str, body: &str) -> Result<(), String>;
     /// Writes what `url` serves to `to`.
@@ -92,6 +93,11 @@ pub(crate) fn before_move(argv: &[String]) -> Option<crate::callers::Answer> {
 
 /// Files the pass for `item`'s tip, once. `None` when the tip owes no match or has its pass.
 pub(crate) fn file_owed(world: &mut dyn World, item: &str) -> Result<Option<String>, String> {
+    owed(world, item, false)
+}
+
+/// [`file_owed`]; `anew` files a pass of its own whatever was filed for the tip before.
+fn owed(world: &mut dyn World, item: &str, anew: bool) -> Result<Option<String>, String> {
     bind(world, item)?;
     let row = world.row(item)?;
     let Some(tip) = row.tip.as_deref().filter(|t| row.match_owed(t)) else {
@@ -107,7 +113,7 @@ pub(crate) fn file_owed(world: &mut dyn World, item: &str) -> Result<Option<Stri
     let repo = world.repo(item)?;
     let title = format!("Issue match: {item} at {}", short(tip));
     let body = format!("Item: {item}\nRepo: {repo}\nTip: {tip}\n");
-    let pass = world.file_pass(&title, &repo, item, &body)?;
+    let pass = world.file_pass(&title, &repo, item, &body, anew)?;
     world.set_metadata(item, FILED_KEY, tip)?;
     Ok(Some(pass))
 }
@@ -203,7 +209,7 @@ pub(crate) fn file(
             world.set_metadata(item, key, "").map_err(cannot)?;
         }
     }
-    Ok(match file_owed(world, item).map_err(cannot)? {
+    Ok(match owed(world, item, again).map_err(cannot)? {
         Some(pass) => format!("filed {pass} for {item}"),
         None => format!("{item} owes no pass that is not already filed"),
     })
@@ -733,9 +739,14 @@ impl World for Live {
         repo: &str,
         item: &str,
         body: &str,
+        anew: bool,
     ) -> Result<String, String> {
         let priority = crate::bd::priority(item)?.to_string();
-        crate::bd::file_child(
+        let file = match anew {
+            true => crate::bd::file_anew,
+            false => crate::bd::file_child,
+        };
+        file(
             title,
             PERSONA,
             repo,

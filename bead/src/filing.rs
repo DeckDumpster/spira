@@ -156,8 +156,116 @@ pub fn digest(parts: &[&str]) -> String {
 /// The exit a store answers when it cannot tell whether a write committed.
 pub const CANNOT_TELL: i32 = 2;
 
+/// The exit of [`create_or_find`] for a filing refused because the item holding its title is not
+/// it. A caller prints no id and exits 2; it is apart from 2 itself, which says the store could not
+/// tell.
+pub const NOT_THIS_FILING: i32 = -1;
+
+/// The exit of a filing that could not read what it needs: a retry may pass.
+const UNREAD: i32 = 75;
+
+/// What the store already holds for a filing, read before it creates.
+#[derive(Debug, PartialEq)]
+pub enum Prior {
+    Absent,
+    /// An earlier send of this filing made `id`.
+    Retry {
+        id: String,
+        state: String,
+    },
+    /// The lines saying why nothing is filed, and the way on.
+    Refused(String),
+    /// The line saying what could not be read.
+    Unread(String),
+}
+
+/// What a filing says of itself, for [`judge_prior`].
+pub struct Filing<'a> {
+    pub title: &'a str,
+    /// The body the create would send.
+    pub body: Option<&'a str>,
+    /// The filing is an issue-match pass, whose way on is the item's own verb.
+    pub issue_match_pass: bool,
+}
+
+/// Whether an item holding `held` was created with the body `sent`. The content door's create
+/// guard records the same lines as the filing did, so the stored text may repeat `sent`'s head.
+fn holds_body(held: &str, sent: &str) -> bool {
+    held.trim_end()
+        .strip_suffix(sent.trim_end())
+        .is_some_and(|head| sent.starts_with(head))
+}
+
+/// Judges the items that hold `f`'s title, newest first. A live one holding its body is the retried
+/// filing; a finished one, or one holding another body, refuses it. An item with no lifecycle row
+/// has no state and counts as live.
+pub fn judge_prior(
+    f: &Filing,
+    found: &[crate::Earlier],
+    state_of: &mut dyn FnMut(&str) -> Result<Option<spira_store::lc_state::Row>, String>,
+) -> Prior {
+    let title = f.title;
+    let mut holder = None;
+    for item in found {
+        let row = match state_of(&item.id) {
+            Ok(row) => row,
+            Err(why) => {
+                return Prior::Unread(format!(
+                    "bead: file: cannot tell what state {} is in, which already holds the title {title:?}: {why}; nothing was created; retry",
+                    item.id
+                ))
+            }
+        };
+        let finished = row.as_ref().is_some_and(|r| r.terminal());
+        if !finished && f.body.is_none_or(|b| holds_body(&item.body, b)) {
+            return Prior::Retry {
+                id: item.id.clone(),
+                state: row.map_or("no lifecycle state".into(), |r| {
+                    format!("state {}", r.state)
+                }),
+            };
+        }
+        holder.get_or_insert((item, row));
+    }
+    let Some((item, row)) = holder else {
+        return Prior::Absent;
+    };
+    let id = &item.id;
+    let finished = row.as_ref().is_some_and(|r| r.terminal());
+    let working = row.as_ref().is_some_and(|r| r.working());
+    let state = row.map_or("with no lifecycle state".into(), |r| {
+        format!("in state {}", r.state)
+    });
+    let why = if finished {
+        "is finished"
+    } else {
+        "holds another body"
+    };
+    let way = if f.issue_match_pass {
+        let item = item
+            .body
+            .lines()
+            .find_map(|l| l.strip_prefix("Item:"))
+            .map_or("<item>", str::trim);
+        format!("for a new pass: spira-lc work {item} issue-match file --again --actor <who>")
+    } else if finished {
+        "to file new work, file again under a title that says what is new".to_string()
+    } else {
+        let live = if working { " --live" } else { "" };
+        format!("to add this text to it: bead.sh amend {id}{live} --append-body <file>")
+    };
+    let lost = match f.body {
+        Some(_) => " and the body given was not recorded anywhere",
+        None => "",
+    };
+    Prior::Refused(format!(
+        "bead: file: refusing: {id}, {state}, already holds the title {title:?} and {why}; nothing was created{lost}\nbead: file: {way}"
+    ))
+}
+
 /// What [`create_or_find`] asks of the store and the clock.
 pub struct CreateDoor<'a> {
+    pub prior: &'a mut dyn FnMut() -> Prior,
     pub create: &'a mut dyn FnMut() -> (i32, String),
     pub read: &'a mut dyn FnMut() -> crate::Readback,
     /// Blocks until the store files a bead, the door's write deadline passes, or filings cannot be heard.
@@ -199,16 +307,27 @@ fn found_output(id: &str, json: bool) -> String {
     }
 }
 
-/// A create whose reply may be lost. A bead `read` finds to be this filing's own is reported, not
+/// A create whose reply may be lost. A bead `prior` finds to be this filing's own is reported, not
 /// created again; a create the store could not answer is read back until it is found or the
 /// deadline passes, because a write can commit after the client gave up. Returns exit and stdout.
 pub fn create_or_find(title: Option<&str>, d: &mut CreateDoor) -> (i32, String) {
     let Some(title) = title else {
         return (d.create)();
     };
-    if let crate::Readback::Found(id) = (d.read)() {
-        (d.say)(&format!("bead: file: {id} already holds the title {title:?}, reporting it as filed and not creating it again"));
-        return (0, found_output(&id, d.json));
+    match (d.prior)() {
+        Prior::Absent => {}
+        Prior::Retry { id, state } => {
+            (d.say)(&format!("bead: file: nothing new was created: {id}, {state}, is an earlier send of this filing of {title:?}, reporting it as filed"));
+            return (0, found_output(&id, d.json));
+        }
+        Prior::Refused(why) => {
+            (d.say)(&why);
+            return (NOT_THIS_FILING, String::new());
+        }
+        Prior::Unread(why) => {
+            (d.say)(&why);
+            return (UNREAD, String::new());
+        }
     }
     let (code, out) = (d.create)();
     if crate::parse_created_id(&out).is_some() || !(code == 0 || code == CANNOT_TELL) {
@@ -1793,7 +1912,8 @@ mod tests {
         heard: Vec<Heard>,
         json: bool,
     ) -> Ran {
-        let (mut sent, mut reads) = (0, 0);
+        let (mut sent, reads) = (0, std::cell::Cell::new(0));
+        let listings = std::cell::RefCell::new(std::mem::take(&mut listings));
         let mut said = Vec::<String>::new();
         let mut creates = creates.into_iter();
         let mut heard = heard.into_iter();
@@ -1803,19 +1923,34 @@ mod tests {
                 let (c, o) = creates.next().expect("a create was scripted");
                 (c, o.to_string())
             };
-            let mut read = || {
-                reads += 1;
+            let next = || {
+                let mut listings = listings.borrow_mut();
                 if listings.len() > 1 {
                     listings.remove(0)
                 } else {
                     std::mem::replace(&mut listings[0], Readback::Absent)
                 }
             };
+            let mut prior = || {
+                reads.set(reads.get() + 1);
+                match next() {
+                    Readback::Found(id) => Prior::Retry {
+                        id,
+                        state: "state READY".into(),
+                    },
+                    _ => Prior::Absent,
+                }
+            };
+            let mut read = || {
+                reads.set(reads.get() + 1);
+                next()
+            };
             let mut hear = || heard.next().unwrap_or(Heard::Deadline);
             let mut say = |t: &str| said.push(t.to_string());
             create_or_find(
                 Some("T"),
                 &mut CreateDoor {
+                    prior: &mut prior,
                     create: &mut create,
                     read: &mut read,
                     hear: &mut hear,
@@ -1830,7 +1965,7 @@ mod tests {
             out,
             said,
             sent,
-            reads,
+            reads: reads.get(),
             unheard: heard.len(),
         }
     }
@@ -1929,6 +2064,22 @@ mod tests {
             "{:?}",
             r.said
         );
+    }
+
+    #[test_id(tqs8rm2)]
+    #[test]
+    fn a_stored_body_is_the_sent_one_alone_or_under_its_own_recorded_lines_again() {
+        let sent = "Override: why\nsaid\n\nthe body\n";
+        assert!(holds_body(sent, sent));
+        assert!(holds_body(&format!("Override: why\nsaid\n\n{sent}"), sent));
+        for other in [
+            "the body\n",
+            "Override: why\nsaid\n\nanother body\n",
+            "a new line\n\nOverride: why\nsaid\n\nthe body\n",
+            "Override: why\nsaid\n\nthe body\n\nmore\n",
+        ] {
+            assert!(!holds_body(other, sent), "{other:?}");
+        }
     }
 
     #[test_id(tb3p8gp)]
