@@ -13,17 +13,17 @@ use serde_json::{json, Value};
 const RECORDED: [(&str, &str, &str); 3] = [
     (
         "agy-refused-then-told-why",
-        include_str!("../fixtures/acp/agy-refused-then-told-why.jsonl"),
+        include_str!("../fixtures/acp/agy-refused-then-told-why.acp"),
         include_str!("../fixtures/acp/agy-refused-then-told-why.saga"),
     ),
     (
         "agy-never-answered",
-        include_str!("../fixtures/acp/agy-never-answered.jsonl"),
+        include_str!("../fixtures/acp/agy-never-answered.acp"),
         include_str!("../fixtures/acp/agy-never-answered.saga"),
     ),
     (
         "codex-refused-then-told-why",
-        include_str!("../fixtures/acp/codex-refused-then-told-why.jsonl"),
+        include_str!("../fixtures/acp/codex-refused-then-told-why.acp"),
         include_str!("../fixtures/acp/codex-refused-then-told-why.saga"),
     ),
 ];
