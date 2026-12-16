@@ -281,9 +281,9 @@ pub static ENTRIES: &[Entry] = &[
     Entry {
         verb: "verdict",
         group: Group::Ask,
-        does: "The steward's: on a built change, `show` prints the item, the brief and the diff, the verdict is fits or departs and binds the tip, departs is noted and recorded on the item, and neither moves its state. `show` prints the item whole and fits one recorded answer: a long diff is shortened, then a long brief, each saying where to read the rest. `show` on an upkeep pass prints what the landing left to judge, which takes no verdict. No Skuld draft takes a verdict.",
+        does: "The steward's: on a built change, `show` prints the item, the brief and the diff, the verdict is fits or departs and binds the tip, departs is noted and recorded on the item, and neither moves its state. `show` prints the item whole and fits one recorded answer: a long diff is shortened, then a long brief, each saying where to read the rest. `show` on an upkeep pass prints what the landing left to judge, which takes no verdict; where it names Surfaces to correct, `surfaces` lands the corrected brief with no ask. No Skuld draft takes a verdict.",
         when: "Steward persona only, once for each submitted tip.",
-        args: &["show", "\"<item title>\" fits|departs [-]   (departs reads its text on stdin, or from --body-file)", "[--quote \"<the diff's words>\"]   (departs)", "[--adds-mechanism yes|no] [--existing <name|nothing>] [--unused-because \"<why>\"]   (the home repository)"],
+        args: &["show", "surfaces --body-file <file>   (an upkeep pass's corrected brief)", "\"<item title>\" fits|departs [-]   (departs reads its text on stdin, or from --body-file)", "[--quote \"<the diff's words>\"]   (departs)", "[--adds-mechanism yes|no] [--existing <name|nothing>] [--unused-because \"<why>\"]   (the home repository)"],
         checks: &[
             "each citation resolves: brief: \"<a whole line of the brief>\" (one to a line), path: `<path at the landing ref>`, mechanism: `<a name steward machinery prints>`",
             "departs cites a brief line and quotes the diff's words",
@@ -495,7 +495,7 @@ pub static ENTRIES: &[Entry] = &[
             "a submitted tip is compared with every other waiting item of its repository; the answer names those it conflicts with or contains, as advice — this never refuses",
             "in a repository other than the home repo, a branch whose diff against its landing ref changes flake.nix, flake.lock, .spira/checks.toml, .spira/testenv.toml or .spira/deploy.toml, and leaves the environment, submit-checks, test-tiers or deploy clause of `repo-contract check` not met on its tip, is refused, naming the clause line",
             "a branch whose diff against its landing ref adds a path under `.runtime/session-tmp-*` is refused, naming the paths",
-            "a branch whose diff against its landing ref changes `.spira/product.md`, creating or deleting it included, is refused: the product brief changes only by `steward rule`, on a recorded answer of the operator's",
+            "a branch whose diff against its landing ref changes `.spira/product.md`, creating or deleting it included, is refused: the steward updates Surfaces after the change lands, and every other section changes only by `steward rule`, on a recorded answer of the operator's",
             "in the home repo, a branch that deletes a round-image recipe or tag input file, or a fixture key the active release's config registry still requires, is refused, naming it",
             "a bead with a `Target:` line is submitted with a verdict; a submission without one is refused by the broker",
             "a --short verdict names a follow-on or escalation you filed",
@@ -504,7 +504,7 @@ pub static ENTRIES: &[Entry] = &[
         refusals: &[
             Refusal { id: R::SubmitNoTip, text: "no tip could be read from the worktree", fix: "run it from your worktree after committing; your branch is spira/<bead>" },
             Refusal { id: R::SubmitScratch, text: "{err}", fix: "`git rm -r --cached .runtime`, commit, and run `work submit` again" },
-            Refusal { id: R::SubmitBrief, text: "refused: {err}", fix: "drop the change to `.spira/product.md` from the branch; the brief changes by a ruling: put the change to the operator in an ask, and once he has answered it (in the pane, by mail, or in chat and recorded with `resolve --ask <ask-id> --chat-answer`) `steward rule <repo> --ask <ask-id> --brief-file <path>` files an item of its own and lands it" },
+            Refusal { id: R::SubmitBrief, text: "refused: {err}", fix: "drop the change to `.spira/product.md` from the branch and submit: the steward updates Surfaces after the change lands. A change to any other section is put to the operator as a ruling, which `steward rule <repo> --ask <ask-id> --brief-file <path>` lands" },
             Refusal { id: R::SubmitReads, text: "refused: {err}", fix: "land the change that stops the active release reading it first; submit the removal once a release carrying that change is in effect (`rule.sh show a-removal-the-round-machinery-reads-lands-in-two-steps`)" },
             Refusal { id: R::SubmitTipArg, text: "{flag} is read from the worktree, never taken from the caller", fix: "drop {flag}; commit and run `work submit` bare" },
         ],

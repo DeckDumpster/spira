@@ -1,5 +1,6 @@
 //! Keeping a product brief current: what a landing leaves wrong in it, judged from the brief's
-//! text and two trees. It proposes brief text and edits nothing; the operator's answer commits it.
+//! text and two trees. It proposes brief text and edits nothing. A Surfaces path the landing made
+//! untrue is corrected by the steward with no ask; every other change commits on the operator's answer.
 
 use serde::{Deserialize, Serialize};
 
@@ -10,6 +11,8 @@ use crate::change_pass::under;
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Pointer,
+    /// A pointer only Surfaces names, which the steward corrects itself.
+    Surfaces,
     Surface,
     Departure,
     Ruling,
@@ -19,6 +22,7 @@ impl Kind {
     pub fn word(self) -> &'static str {
         match self {
             Kind::Pointer => "pointer",
+            Kind::Surfaces => "surfaces",
             Kind::Surface => "surface",
             Kind::Departure => "departure",
             Kind::Ruling => "ruling",
@@ -48,22 +52,26 @@ pub fn broken_pointers(
     renames: &[(String, String)],
 ) -> Vec<Amendment> {
     let mut out: Vec<Amendment> = Vec::new();
-    for (section, path) in brief::pointers(text) {
-        if exists(&path) || out.iter().any(|a| a.subject == path) {
+    let pointers = brief::pointers(text);
+    for (section, path) in &pointers {
+        if exists(path) || out.iter().any(|a| a.subject == *path) {
             continue;
         }
         let moved = renames
             .iter()
-            .find(|(old, _)| *old == path)
+            .find(|(old, _)| old == path)
             .map(|(_, new)| new);
         let corrected = moved.and_then(|new| {
-            let fixed = text
-                .replace(&format!("`./{path}`"), &format!("`{new}`"))
-                .replace(&format!("`{path}`"), &format!("`{new}`"));
+            let fixed = renamed(text, path, new);
             (fixed != text).then_some(fixed)
         });
+        let surfaces_only = pointers.iter().all(|(s, p)| p != path || s == "Surfaces");
         out.push(Amendment {
-            kind: Kind::Pointer,
+            kind: if surfaces_only {
+                Kind::Surfaces
+            } else {
+                Kind::Pointer
+            },
             key: format!("pointer:{path}"),
             why: match moved {
                 Some(new) => format!("{section} points at {path}, which was renamed to {new}"),
@@ -71,10 +79,61 @@ pub fn broken_pointers(
             },
             subject: path.clone(),
             text: corrected,
-            covers: vec![path],
+            covers: vec![path.clone()],
         });
     }
     out
+}
+
+fn renamed(text: &str, old: &str, new: &str) -> String {
+    text.replace(&format!("`./{old}`"), &format!("`{new}`"))
+        .replace(&format!("`{old}`"), &format!("`{new}`"))
+}
+
+/// What becomes of the [`Kind::Surfaces`] faults of one pass.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Correction {
+    /// Every one follows a rename, and this brief passes the check.
+    Renamed(String),
+    /// What some surface is served by now is the steward's to judge, and nothing else stands in
+    /// the way of a brief that passes.
+    Judged,
+    /// No corrected brief would pass, or there is nothing to correct: the faults stay amendments.
+    Left,
+}
+
+pub fn surfaces_correction(
+    text: &str,
+    found: &[Amendment],
+    exists: &dyn Fn(&str) -> bool,
+    renames: &[(String, String)],
+) -> Correction {
+    let mut fixed = text.to_string();
+    let mut unrenamed: Vec<&str> = Vec::new();
+    let mut any = false;
+    for a in found.iter().filter(|a| a.kind == Kind::Surfaces) {
+        any = true;
+        match renames.iter().find(|(old, _)| *old == a.subject) {
+            Some((old, new)) => fixed = renamed(&fixed, old, new),
+            None => unrenamed.push(&a.subject),
+        }
+    }
+    if !any {
+        return Correction::Left;
+    }
+    let faults = brief::check(&fixed, exists);
+    if faults.is_empty() {
+        return Correction::Renamed(fixed);
+    }
+    let judged = !unrenamed.is_empty()
+        && faults.iter().all(|f| {
+            f.section == "Surfaces" && unrenamed.iter().any(|p| f.what == brief::not_in_tree(p))
+        });
+    if judged {
+        Correction::Judged
+    } else {
+        Correction::Left
+    }
 }
 
 /// Whether Surfaces or Conventions already list `path` or something above it.

@@ -15,6 +15,7 @@ pub mod overrule;
 pub mod real;
 pub mod rule;
 pub mod scan;
+pub mod surfaces;
 #[cfg(test)]
 mod tests;
 pub mod upkeep;

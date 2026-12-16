@@ -153,6 +153,19 @@ impl Sysd for RealSysd {
         }
     }
 
+    fn main_process(&self, unit: &str) -> Result<MainProcess, String> {
+        let d = self
+            .bus()?
+            .0
+            .detail(&UnitHandle::named(unit))
+            .map_err(|e| e.to_string())?;
+        Ok(match d.main_pid {
+            _ if !running(d.state) => MainProcess::Gone,
+            Some(pid) => MainProcess::Running(pid),
+            None => MainProcess::Unnamed,
+        })
+    }
+
     fn start_detached(&self, unit: &str, spec: &Detached) -> Result<(), String> {
         let (task, key) = runtime::units::parse_unit_name(unit)
             .ok_or_else(|| format!("{unit} is not a unit this program names"))?;
@@ -181,12 +194,29 @@ impl Sysd for RealSysd {
 
 pub struct RealEvents;
 
+/// A pidfd, readable once the process has exited; `None` when there is no such process.
+fn pidfd(pid: u32) -> Option<OwnedFd> {
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::c_int, 0) } as i32;
+    (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
 impl Events for RealEvents {
     fn wait_until(&self, dirs: &[PathBuf], max: Duration, ready: &dyn Fn() -> bool) -> bool {
+        self.wait_until_or_exit(dirs, &|| MainProcess::Unnamed, max, ready) == Waited::Ready
+    }
+
+    fn wait_until_or_exit(
+        &self,
+        dirs: &[PathBuf],
+        process: &dyn Fn() -> MainProcess,
+        max: Duration,
+        ready: &dyn Fn() -> bool,
+    ) -> Waited {
         let until = Instant::now() + max;
+        let last = |other| if ready() { Waited::Ready } else { other };
         let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
         if fd < 0 {
-            return ready();
+            return last(Waited::TimedOut);
         }
         let owned = unsafe { OwnedFd::from_raw_fd(fd) };
         let mask = libc::IN_CREATE | libc::IN_MODIFY | libc::IN_MOVED_TO | libc::IN_CLOSE_WRITE;
@@ -195,26 +225,49 @@ impl Events for RealEvents {
                 unsafe { libc::inotify_add_watch(fd, c.as_ptr(), mask) };
             }
         }
+        let mut exit: Option<OwnedFd> = None;
         let mut buf = [0u8; 4096];
         loop {
             if ready() {
-                return true;
+                return Waited::Ready;
+            }
+            if exit.is_none() {
+                match process() {
+                    MainProcess::Running(pid) => match pidfd(pid) {
+                        Some(f) => exit = Some(f),
+                        None => return last(Waited::Exited),
+                    },
+                    MainProcess::Unnamed => {}
+                    MainProcess::Gone => return last(Waited::Exited),
+                }
             }
             let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() || !poll_one(owned.as_raw_fd(), left) {
-                return ready();
+            if left.is_zero() {
+                return last(Waited::TimedOut);
+            }
+            // poll ignores a negative descriptor.
+            let mut p = [
+                owned.as_raw_fd(),
+                exit.as_ref().map_or(-1, |f| f.as_raw_fd()),
+            ]
+            .map(|fd| libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            });
+            let ms = left.as_millis().min(i32::MAX as u128) as i32;
+            if unsafe { libc::poll(p.as_mut_ptr(), 2, ms) } <= 0 {
+                return last(Waited::TimedOut);
+            }
+            if p[1].revents != 0 {
+                return last(Waited::Exited);
             }
             while unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) } > 0 {}
         }
     }
 
     fn pid_gone(&self, pid: u32, max: Duration) -> bool {
-        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::c_int, 0) } as i32;
-        if fd < 0 {
-            return true;
-        }
-        let owned = unsafe { OwnedFd::from_raw_fd(fd) };
-        poll_one(owned.as_raw_fd(), max)
+        pidfd(pid).is_none_or(|fd| poll_one(fd.as_raw_fd(), max))
     }
 }
 

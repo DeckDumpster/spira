@@ -170,6 +170,45 @@ pub fn unentered(
     )
 }
 
+/// Why a carrier holds no commit on its way.
+pub enum Uncarried {
+    CannotTell(String),
+    Commit(RuleFailure),
+}
+
+/// Commits `brief_text` on `carrier` and lands it, from the landing ref whatever an earlier try
+/// left. A failure withdraws the commit and holds the carrier with `why_held`, so no builder claims
+/// it until the next try releases it.
+pub fn land_on_carrier(
+    p: &dyn Ports,
+    repo: &str,
+    carrier: &str,
+    brief_text: &str,
+    message: &str,
+    why_held: &str,
+) -> Result<String, Uncarried> {
+    let tell = Uncarried::CannotTell;
+    if p.item(carrier)
+        .map_err(tell)?
+        .is_some_and(|r| r.holds.iter().any(|h| h == "manual"))
+    {
+        p.release(carrier).map_err(tell)?;
+    }
+    p.withdraw(carrier).map_err(tell)?;
+    rule::commit(p, repo, carrier, brief_text, message).or_else(|e| {
+        // A queue that took the branch and then failed has moved the item: leave it.
+        let untaken = p
+            .item(carrier)
+            .map_err(tell)?
+            .is_some_and(|r| lc_state::is_claimable(&r.state));
+        if untaken {
+            p.withdraw(carrier).map_err(tell)?;
+            p.hold(carrier, why_held).map_err(tell)?;
+        }
+        Err(Uncarried::Commit(e))
+    })
+}
+
 /// Ended with nothing landed: it can carry nothing more.
 pub fn is_dead(state: &str) -> bool {
     lc_state::is_terminal(state) && state != "LANDED"
@@ -273,12 +312,6 @@ pub fn run(p: &dyn Ports, repo: &str, item: &str) -> Result<Outcome, Failure> {
             carrier
         }
     };
-    if p.item(&carrier)
-        .map_err(tell)?
-        .is_some_and(|r| r.holds.iter().any(|h| h == "manual"))
-    {
-        p.release(&carrier).map_err(tell)?;
-    }
     let authority = issue.map_or(ADVISES.to_string(), |i| {
         format!("{i}, the operator's own issue")
     });
@@ -286,23 +319,14 @@ pub fn run(p: &dyn Ports, repo: &str, item: &str) -> Result<Outcome, Failure> {
         "steward: enter the departure of {item} under Known departures\n\nAuthority: {authority}\nDeparture:\n{}\n",
         verdict.text.trim()
     );
-    p.withdraw(&carrier).map_err(tell)?;
-    let branch = match rule::commit(p, repo, &carrier, &next, &message) {
-        Ok(branch) => branch,
-        Err(e) => {
-            // A queue that took the branch and then failed has moved the item: leave it.
-            let untaken = p
-                .item(&carrier)
-                .map_err(tell)?
-                .is_some_and(|r| lc_state::is_claimable(&r.state));
-            if untaken {
-                p.withdraw(&carrier).map_err(tell)?;
-                let why = format!("the departure entry of {item} is not committed; `steward depart {item}` releases this");
-                p.hold(&carrier, &why).map_err(tell)?;
-            }
-            return Err(Failure::Commit(e));
-        }
-    };
+    let why = format!(
+        "the departure entry of {item} is not committed; `steward depart {item}` releases this"
+    );
+    let branch =
+        land_on_carrier(p, repo, &carrier, &next, &message, &why).map_err(|e| match e {
+            Uncarried::CannotTell(e) => Failure::CannotTell(e),
+            Uncarried::Commit(e) => Failure::Commit(e),
+        })?;
     p.record(
         item,
         STEWARD_DEPARTURE_ENTRY,

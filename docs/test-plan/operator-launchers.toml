@@ -74,7 +74,7 @@ statement = "`spira-install` links `~/.local/bin/ensure-cockpit` through `<relea
 [[use_case]]
 id = "UC-operator-launchers-14"
 tier = "T1"
-statement = "`cockpit-remote` ships in every release's `bin/`, is linked at `~/.local/bin/cockpit-remote` through `<releases>/current`, and from a bare ssh environment takes `attach` (also no argument, `brain`, `hunk`) to the cockpit build-repair-attach and `status` to the read-only report, refusing any other argument."
+statement = "`cockpit-remote` ships in every release's `bin/`, is linked at `~/.local/bin/cockpit-remote` through `<releases>/current`, and from a bare ssh environment takes `attach` (also no argument, `brain`, `hunk`) to the cockpit build-repair-attach `status` to the read-only report and `rotate [--force] [--dry-run]` to the rotation, followed to its recorded end and then attached when confirmed, refusing any other argument."
 
 [[use_case]]
 id = "UC-operator-launchers-15"

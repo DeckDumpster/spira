@@ -1,12 +1,13 @@
 //! STEWARD UPKEEP: after an item lands in a repository with a brief, the brief is checked against
-//! the landing ref's new head, and each drift reaches the operator as an amendment ask. It is a
+//! the landing ref's new head. A Surfaces path a landing made untrue is corrected with no ask; every
+//! other drift reaches the operator as an amendment ask. It is a
 //! consequence of the `LANDED` transition, never a step of it: no landing path asks it, and
 //! nothing it does holds an item.
 //!
 //! A woken turn is given what moved in the store and the states of the ids carried from its last
 //! turn. The landed rows go to the observe (`steward-upkeep.observe`); landings that arrive while
 //! one is out wait in the carry and go out as one observe over the newest head. The answer decides
-//! the asks, the steward session and the settle (`steward-upkeep.act`).
+//! the Surfaces correction, the asks, the steward session and the settle (`steward-upkeep.act`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -73,7 +74,7 @@ impl Carry {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Amendment {
-    /// `pointer`, `surface` or `departure`.
+    /// `pointer`, `surfaces`, `surface`, `departure` or `ruling`.
     pub kind: String,
     pub key: String,
     pub subject: String,
@@ -114,6 +115,12 @@ pub struct Open {
 pub struct Pass {
     pub repo: String,
     pub head: String,
+    /// The revision the landings are read from.
+    pub base: String,
+    /// The brief with its renamed Surfaces paths followed, when that is all they need.
+    pub correction: Option<String>,
+    /// The faults `correction` mends.
+    pub corrected: Vec<Amendment>,
     /// The landed items this pass covers; the first carries the amendments' facts.
     pub items: Vec<String>,
     /// The faults not yet handed over: each amendment whose key is not known. Those with no text
@@ -145,6 +152,14 @@ pub enum Action {
         item: String,
         amendment: Amendment,
     },
+    /// The corrected Surfaces, committed and landed with no ask.
+    Correct {
+        repo: String,
+        head: String,
+        items: Vec<String>,
+        brief: String,
+        faults: Vec<Amendment>,
+    },
     /// One steward session for what the deterministic pass could not decide.
     Session(Pass),
     /// The pass's cover and gauges.
@@ -157,6 +172,7 @@ impl Action {
             Action::Amend {
                 repo, amendment, ..
             } => format!("{NAME}:amend:{repo}:{}", amendment.key),
+            Action::Correct { repo, head, .. } => format!("{NAME}:correct:{repo}:{head}"),
             Action::Session(p) => format!("{NAME}:session:{}:{}", p.repo, p.head),
             Action::Settle(p) => format!("{NAME}:settle:{}:{}", p.repo, p.head),
         };
@@ -183,6 +199,15 @@ pub fn actions(pass: &Pass) -> Vec<Action> {
             amendment: a.clone(),
         })
         .collect();
+    if let Some(brief) = &pass.correction {
+        out.push(Action::Correct {
+            repo: pass.repo.clone(),
+            head: pass.head.clone(),
+            items: pass.items.clone(),
+            brief: brief.clone(),
+            faults: pass.corrected.clone(),
+        });
+    }
     if pass.amendments.iter().any(|a| a.text.is_none()) {
         out.push(Action::Session(pass.clone()));
     }

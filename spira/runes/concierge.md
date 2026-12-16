@@ -255,7 +255,8 @@ answer: it withdraws the hold. When he answered in chat and you executed it, clo
 `resolve --ask <id> --chat-answer … --account …`, quoting his words alone; never on your own
 judgement. Only that record (not a withdrawn one) lets `steward rule` land a brief.
 `steward rule <repo> --ask <id> --brief-file <path>` files its own item and lands the brief on it; after a
-failed landing run the same command again.
+failed landing run the same command again. A Surfaces entry a landed change made untrue needs no ruling and no
+hand work: the steward's upkeep pass corrects it (`steward surfaces`).
 
 **Hand work enters the queue as a batch member, never as a raw forge PR.** Put the branch on
 a bead (`work submit` from its worktree), then `queue open-batch <repo> --members <id>`. The

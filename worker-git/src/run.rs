@@ -338,6 +338,9 @@ fn upkeeping<T>(
         .map(std::time::Duration::from_secs)
         .map_err(|e| format!("CALL_TIMEOUT_SECS: {e}"))?;
     let git = |dir: &std::path::Path, args: &[&str]| env.git(dir, args, bound);
+    let correct = |s: &steward_upkeep::Surfaces| {
+        crate::steward_departure::surfaces(env, &spira_config::release_env::tool("steward")?, s)
+    };
     with(&steward_upkeep::Looking {
         lc: &env.lc,
         run: &env.run_dir,
@@ -345,6 +348,7 @@ fn upkeeping<T>(
         repo_of: &*env.checkout_of,
         git: &git,
         send: &*env.send_amendment,
+        correct: &correct,
         now_secs: (env.clock.now_ms() / 1000) as i64,
     })
 }

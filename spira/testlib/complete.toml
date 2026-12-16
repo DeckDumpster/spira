@@ -21,6 +21,7 @@ cockpit_db = "/fixture/userhome/spira/db"
 cockpit_mail = "aerc"
 cockpit_mouse = "on"
 cockpit_right_pct = 45
+cockpit_rotate_wait_secs = 77
 cockpit_sessions = "brain chat"
 actionable = "ANSWERED|COMMENTED|ESCALAT|STRANDED|POISON|DEGRADED|BLOCKED|UNREACHABLE|FAIL|ERROR|LANDED|⚠ BRANCH"
 agent = "claude"

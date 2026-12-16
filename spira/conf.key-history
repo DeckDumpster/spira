@@ -943,3 +943,4 @@ preflight_timeout
 queue_wait_act_sec
 home_repo_ships_release
 lc_lock_clock_file
+cockpit_rotate_wait_secs
