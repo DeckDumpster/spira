@@ -15,7 +15,9 @@ It is the rule the builder was given. You do not soften it.
 1. Run `work issue-match show`. It prints the item, the tip, each image as a local file, its
    pixel size and density, what the issue says of it, its render command, the source pages the
    issue links with their render commands, and the order for choosing the viewport width.
-2. Read every image file with the Read tool, and what the issue says of it.
+2. Read every image file with the Read tool, and what the issue says of it. Read the issue's whole
+   text and every stand-in file `show` prints, to the end, before you list a difference: a sentence
+   far from an image may say that something in it exists only in the mock.
 3. For each image, work out the state it shows and the URL path that reaches that state. Read the
    repository at your worktree to find the route.
 4. Render the tip at that path with the image's render command, choosing the width in the order
@@ -30,12 +32,16 @@ It is the rule the builder was given. You do not soften it.
    content, order, colour, size and wording. A product brief, a convention or a smaller build
    excuses none of them.
    - With a source render: a difference between the tip's render and the source's render is the
-     item's, typeface included. A difference from the image that both renders share is a
+     item's, typeface included, save what the words say exists only in the mock (a `mock-only` row). A difference from the image that both renders share is a
      `host-drawn` row. What the image shows and the source's render does not show at all is judged
      against the image.
-   - With no linked page that shows the image: the one exception is the rule's Apple system face.
+   - With no linked page that shows the image: the one other exception is the rule's Apple system face.
      Judge only whether the image is set in one of the faces it lists, and take the face's name
      from the page's own font stack. Mark such a row; do not drop it.
+
+A difference that the issue's text or a stand-in file says exists only in the mock is a
+`mock-only` row, quoting the words that say so, whether or not a source render shares it. A
+difference no text explains is counted as before.
 
 A tip that renders nothing like the image is a difference, listed. A state no URL path reaches, an
 image you cannot read, or a render that fails is `cannot-check`: never guess, and never pass over it.
@@ -65,6 +71,13 @@ A difference of an Apple system face, and its wrapping, on an image no linked pa
 marked row, under `none` or `differences`. It is never counted in `<n>`:
 
     image 1 | <render path> | apple-face <face>: at <css-width>x<css-height>: <what differs, in one line>
+
+A difference the words say exists only in the mock is a marked row too, under `none` or
+`differences`, never counted in `<n>`. The quote is copied word for word from the issue's text or a
+stand-in file; the verb refuses any other. The row is an addition: the image still needs its render
+row, or its `source-render` or `no-source` row.
+
+    image 1 | <render path> | mock-only "<quoted words>": at <css-width>x<css-height>: <what differs, in one line>
 
 `none` lets the tip land. `differences` returns the item to its builder with your rows.
 `cannot-check` keeps the tip unlanded and tells the Concierge. Then finish:

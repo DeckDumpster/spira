@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use ::bead::issue::source::{self, Link, Record};
+use ::bead::issue::source::{self, Link, Record, StandIn};
 use ::bead::issue::{self, Filed, Image};
 use ::bead::shape::shape;
 use lifecycle::bead::{BeadEventKind, BeadState, LifecycleRow};
@@ -24,6 +24,12 @@ const APPLE_MARK: &str = "apple-face";
 /// On the item's note, above the differences the host makes.
 const HOST_HEADING: &str = "Each row below differs from the image in the built page's render and in the linked source's render on this host alike: it is the host's, and not the item's to fix.";
 const HOST_MARK: &str = "host-drawn";
+/// Opens the third cell of a row quoting the words that say its difference is only in the mock.
+const MOCK_MARK: &str = "mock-only";
+/// Under the pass's directory, the stand-in files its last `show` printed.
+const STAND_INS_DIR: &str = "stand-ins";
+/// On the item's note, above the differences its issue says are only in the mock.
+const MOCK_HEADING: &str = "Each row below is a difference the issue's text, or a stand-in list beside its linked source, says exists only in the mock, in the words quoted: it is not the item's to fix.";
 /// Opens the third cell of a row naming the source render an image was compared with.
 const SOURCE_MARK: &str = "source-render";
 /// Opens the third cell of a row saying no linked page shows its image.
@@ -59,14 +65,13 @@ pub(crate) trait World {
 
 /// The images `item` is to match, each with what the issue says of it.
 pub(crate) fn named(world: &dyn World, item: &str) -> Result<Vec<Image>, String> {
-    named_with_sources(world, item).map(|(images, _)| images)
+    named_with_issue(world, item).map(|(images, _)| images)
 }
 
-/// The images `item` is to match and the source pages the same issue links.
-fn named_with_sources(world: &dyn World, item: &str) -> Result<(Vec<Image>, Vec<Link>), String> {
+/// The images `item` is to match and the text of the issue that shows them.
+fn named_with_issue(world: &dyn World, item: &str) -> Result<(Vec<Image>, String), String> {
     let filed = world.filed(item)?;
     issue::named_images(&filed, |id| world.filed(id))
-        .map(|(images, issue)| (images, source::links(&issue)))
 }
 
 /// Records on `item`'s row whether its tips are held for a match, as its body now reads.
@@ -259,7 +264,7 @@ pub(crate) fn verb(
         ["cannot-check"] => cannot_check(world, pass, &t, stdin),
         _ => Err((
             CANNOT_TELL,
-            "work issue-match: usage: work issue-match show | none | differences <n> | cannot-check (rows on stdin; a third cell of `source-render <path>`, `no-source: <why>`, `host-drawn <path>: <what differs>` or `apple-face <face>: <what differs>` is not counted)".into(),
+            "work issue-match: usage: work issue-match show | none | differences <n> | cannot-check (rows on stdin; a third cell of `source-render <path>`, `no-source: <why>`, `host-drawn <path>: <what differs>`, `apple-face <face>: <what differs>` or `mock-only \"<quoted words>\": at <css-width>x<css-height>: <what differs>` is not counted)".into(),
         )),
     }
 }
@@ -269,7 +274,8 @@ fn image_dir(world: &dyn World, item: &str) -> Result<PathBuf, (i32, String)> {
 }
 
 fn show(world: &mut dyn World, pass: &str, t: &Target) -> Result<String, (i32, String)> {
-    let (images, links) = named_with_sources(world, &t.item).map_err(cannot)?;
+    let (images, issue) = named_with_issue(world, &t.item).map_err(cannot)?;
+    let links = source::links(&issue);
     if images.is_empty() {
         bind(world, &t.item).map_err(cannot)?;
         return Ok(format!(
@@ -282,7 +288,7 @@ fn show(world: &mut dyn World, pass: &str, t: &Target) -> Result<String, (i32, S
     std::fs::create_dir_all(&dir).map_err(|e| cannot(format!("{}: {e}", dir.display())))?;
     let render = format!("steward render {repo} spira/{}@{}", t.item, t.tip);
     let mut out = format!(
-        "Item: {}\nRepo: {repo}\nTip: {}\n\n{}\n",
+        "Item: {}\nRepo: {repo}\nTip: {}\n\n{}\n\n## The issue's text\n{issue}\n",
         t.item,
         t.tip,
         issue::MATCH_RULE
@@ -303,9 +309,19 @@ fn show(world: &mut dyn World, pass: &str, t: &Target) -> Result<String, (i32, S
         }
         out.push_str(&format!("What the issue says of it:\n{}\n", image.text));
     }
+    // Cleared whole: an earlier print's files, and an earlier pass's, are quotable by nobody.
+    let every = dir.join(STAND_INS_DIR);
+    match std::fs::remove_dir_all(&every) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(cannot(format!("{}: {e}", every.display())))
+        }
+        _ => {}
+    }
+    let kept = stand_ins_dir(&dir, pass);
     if !links.is_empty() {
-        let (section, listed) = sources(world, &repo, &dir, &links, &render, &files);
+        let (section, listed, stand_ins) = sources(world, &repo, &dir, &links, &render, &files);
         out.push_str(&section);
+        out.push_str(&stand_in_section(&kept, &stand_ins)?);
         world
             .set_metadata(pass, SOURCES_KEY, &listed)
             .map_err(cannot)?;
@@ -323,8 +339,37 @@ fn show(world: &mut dyn World, pass: &str, t: &Target) -> Result<String, (i32, S
     Ok(out)
 }
 
+fn stand_ins_dir(dir: &Path, pass: &str) -> PathBuf {
+    dir.join(STAND_INS_DIR).join(pass)
+}
+
+/// The stand-in files as `show` prints them, each one it read kept under `kept` for the verdict to
+/// quote from.
+fn stand_in_section(kept: &Path, stand_ins: &[StandIn]) -> Result<String, (i32, String)> {
+    if stand_ins.is_empty() {
+        return Ok(String::new());
+    }
+    let unkept = |e: std::io::Error| cannot(format!("{}: {e}", kept.display()));
+    std::fs::create_dir_all(kept).map_err(unkept)?;
+    let mut out = String::from(
+        "\n## Stand-in files\nMarkdown held beside the linked source. Read each whole before you list a difference.\n",
+    );
+    for (n, file) in stand_ins.iter().enumerate() {
+        out.push_str(&format!("\n### {}\n", file.url));
+        match &file.text {
+            Ok(text) => {
+                std::fs::write(kept.join(n.to_string()), text).map_err(unkept)?;
+                out.push_str(text);
+                out.push('\n');
+            }
+            Err(e) => out.push_str(&format!("Could not be read: {e}\n")),
+        }
+    }
+    Ok(out)
+}
+
 /// The linked source pages as `show` lists them, each with its render command for every image,
-/// and the record of what was listed.
+/// the record of what was listed, and the stand-in files beside them.
 fn sources(
     world: &mut dyn World,
     repo: &str,
@@ -332,12 +377,26 @@ fn sources(
     links: &[Link],
     render: &str,
     files: &[(usize, PathBuf)],
-) -> (String, String) {
+) -> (String, String, Vec<StandIn>) {
+    let mut stand_ins: Vec<StandIn> = Vec::new();
     let mut pages: Vec<(String, Option<PathBuf>)> = Vec::new();
     let mut failed: Vec<(String, String)> = Vec::new();
     for link in links {
-        let found = source::pages(&mut |args| world.git(repo, args), link).and_then(|found| {
-            found
+        let listing = source::listing(&mut |args| world.git(repo, args), link);
+        let found = listing.and_then(|listing| {
+            let beside = listing.stand_ins.unwrap_or_else(|e| {
+                vec![StandIn {
+                    url: link.url(),
+                    text: Err(format!("the files beside it could not be listed: {e}")),
+                }]
+            });
+            for file in beside {
+                if !stand_ins.iter().any(|held| held.url == file.url) {
+                    stand_ins.push(file);
+                }
+            }
+            listing
+                .pages
                 .into_iter()
                 .map(|url| {
                     let attached = matches!(link, Link::Attached { .. });
@@ -361,7 +420,7 @@ fn sources(
         }
     }
     if pages.is_empty() && failed.is_empty() {
-        return (String::new(), String::new());
+        return (String::new(), String::new(), stand_ins);
     }
     let mut out = String::from(
         "\n## Linked source pages\nThe issue links the working source of its pages. For each image, \
@@ -389,7 +448,7 @@ fn sources(
              name the page and this error.\n"
         ));
     }
-    (out, listed)
+    (out, listed, stand_ins)
 }
 
 /// The fetched file named by its format, with the width a render of it takes by default and the
@@ -600,6 +659,10 @@ enum Found {
         source: SourceRender,
         what: String,
     },
+    MockOnly {
+        quote: String,
+        what: String,
+    },
 }
 
 struct SourceRender {
@@ -613,6 +676,13 @@ struct SourceRender {
 struct Listed {
     pages: Vec<String>,
     failed: Vec<String>,
+    /// The issue's text and each stand-in file `show` printed, as [`words`].
+    said: Vec<String>,
+}
+
+/// `text` as its words alone, so a quote matches however its lines wrap.
+fn words(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 impl Listed {
@@ -622,9 +692,25 @@ impl Listed {
 }
 
 /// Refused where the issue links source that `show` never listed, so no verdict passes it over.
-fn listed(world: &dyn World, pass: &str, links: &[Link]) -> Result<Listed, (i32, String)> {
-    if links.is_empty() {
-        return Ok(Listed::default());
+fn listed(world: &dyn World, pass: &str, t: &Target, issue: &str) -> Result<Listed, (i32, String)> {
+    let mut said = vec![words(issue)];
+    let kept = stand_ins_dir(&image_dir(world, &t.item)?, pass);
+    let unread = |e: std::io::Error| cannot(format!("{}: {e}", kept.display()));
+    match std::fs::read_dir(&kept) {
+        Ok(files) => {
+            for file in files {
+                let text = std::fs::read_to_string(file.map_err(unread)?.path()).map_err(unread)?;
+                said.push(words(&text));
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(unread(e)),
+    }
+    if source::links(issue).is_empty() {
+        return Ok(Listed {
+            said,
+            ..Listed::default()
+        });
     }
     let text = world
         .metadata(pass, SOURCES_KEY)
@@ -641,6 +727,7 @@ fn listed(world: &dyn World, pass: &str, links: &[Link]) -> Result<Listed, (i32,
     Ok(Listed {
         pages: of("page"),
         failed: of("failed"),
+        said,
     })
 }
 
@@ -712,6 +799,9 @@ fn found(
             why => Ok(Found::NoSource(why.into())),
         };
     }
+    if let Some(marked) = third.strip_prefix(MOCK_MARK) {
+        return mock_only(listed, marked.trim());
+    }
     if let Some(marked) = third.strip_prefix(HOST_MARK) {
         let (path, what) = marked.split_once(": ").unwrap_or((marked, ""));
         let source = kept_source(world, t, listed, at, built, path.trim())?;
@@ -745,9 +835,51 @@ fn found(
     }
 }
 
+/// The rest of a [`MOCK_MARK`] cell: a quote `show` printed, the viewport, and what differs.
+fn mock_only(listed: &Listed, cell: &str) -> Result<Found, (i32, String)> {
+    let shape = || {
+        refused(format!(
+            "a `{MOCK_MARK}` row is `{MOCK_MARK} \"<quoted words>\": at <css-width>x<css-height>: <what differs>`"
+        ))
+    };
+    let (quote, at) = cell
+        .strip_prefix('"')
+        .and_then(|rest| rest.split_once("\": at "))
+        .ok_or_else(shape)?;
+    at.split_once(": ")
+        .filter(|(_, what)| !what.trim().is_empty())
+        .ok_or_else(shape)?;
+    let wanted = words(quote);
+    if wanted.is_empty() {
+        return Err(refused(format!("`{MOCK_MARK}` quotes no words")));
+    }
+    if !listed.said.iter().any(|text| quoted_in(text, &wanted)) {
+        return Err(refused(format!(
+            "\"{quote}\" does not appear word for word in the issue's text or in a stand-in file `show` printed; a difference no text explains is counted, unmarked"
+        )));
+    }
+    Ok(Found::MockOnly {
+        quote: quote.into(),
+        what: format!("at {at}"),
+    })
+}
+
+/// Whether `text` holds `quote` as whole words: neither end of it falls inside a word.
+fn quoted_in(text: &str, quote: &str) -> bool {
+    let inside = |a: Option<char>, b: Option<char>| {
+        a.is_some_and(char::is_alphanumeric) && b.is_some_and(char::is_alphanumeric)
+    };
+    text.char_indices().any(|(at, _)| {
+        text[at..].strip_prefix(quote).is_some_and(|after| {
+            !inside(text[..at].chars().next_back(), quote.chars().next())
+                && !inside(quote.chars().next_back(), after.chars().next())
+        })
+    })
+}
+
 /// Whether the row is one that no count of differences takes.
 fn is_marked(cells: &[String]) -> bool {
-    matches!(cells, [_, _, third] if [APPLE_MARK, HOST_MARK, SOURCE_MARK, NO_SOURCE_MARK]
+    matches!(cells, [_, _, third] if [APPLE_MARK, HOST_MARK, MOCK_MARK, SOURCE_MARK, NO_SOURCE_MARK]
         .iter()
         .any(|mark| third.starts_with(mark)))
 }
@@ -816,7 +948,7 @@ fn unread(listed: &Listed) -> String {
     }
 }
 
-/// The rows recorded and not counted: the host's, and the Apple system faces'.
+/// The rows recorded and not counted: the host's, the Apple system faces' and the mock's.
 fn set_aside(rows: &[Judged]) -> String {
     let host = section(HOST_HEADING, rows, |r| match &r.found {
         Found::Host { source, what } => Some(format!(
@@ -837,7 +969,15 @@ fn set_aside(rows: &[Judged]) -> String {
         )),
         _ => None,
     });
-    host + &apple
+    let mock = section(MOCK_HEADING, rows, |r| match &r.found {
+        Found::MockOnly { quote, what } => Some(format!(
+            "{} | {} | \"{quote}\": {what}",
+            r.url,
+            r.render.display()
+        )),
+        _ => None,
+    });
+    host + &apple + &mock
 }
 
 fn none(
@@ -846,10 +986,10 @@ fn none(
     t: &Target,
     stdin: Option<&str>,
 ) -> Result<String, (i32, String)> {
-    const SHAPE: &str = "each row of a `none` is `<image> | <render path>`, or that and `| source-render <path>`, `| no-source: <why>`, `| host-drawn <source render path>: <what differs>` or `| apple-face <face>: <what differs>`";
+    const SHAPE: &str = "each row of a `none` is `<image> | <render path>`, or that and `| source-render <path>`, `| no-source: <why>`, `| host-drawn <source render path>: <what differs>`, `| apple-face <face>: <what differs>` or `| mock-only \"<quoted words>\": at <css-width>x<css-height>: <what differs>`";
     let (row, moves) = waiting(world, t)?;
-    let (images, links) = named_with_sources(world, &t.item).map_err(cannot)?;
-    let listed = listed(world, pass, &links)?;
+    let (images, issue) = named_with_issue(world, &t.item).map_err(cannot)?;
+    let listed = listed(world, pass, t, &issue)?;
     let mut judgements = Vec::new();
     for (n, cells) in rows(stdin).iter().enumerate() {
         if cells.len() == 3 && !is_marked(cells) {
@@ -857,10 +997,12 @@ fn none(
         }
         judgements.push(judged(world, t, &images, &listed, n + 1, cells, SHAPE)?);
     }
-    if let Some(missing) = images
-        .iter()
-        .find(|i| !judgements.iter().any(|j| j.url == i.url))
-    {
+    let rendered = |url: &str| {
+        judgements
+            .iter()
+            .any(|j| j.url == url && !matches!(j.found, Found::MockOnly { .. }))
+    };
+    if let Some(missing) = images.iter().find(|i| !rendered(&i.url)) {
         return Err(refused(format!("no render is given for {}", missing.url)));
     }
     covered(&images, &listed, &judgements)?;
@@ -898,7 +1040,7 @@ fn differences(
 ) -> Result<String, (i32, String)> {
     const SHAPE: &str = "each row of a `differences` is `<image> | <render path> | <what differs>`";
     let (row, moves) = waiting(world, t)?;
-    let (images, links) = named_with_sources(world, &t.item).map_err(cannot)?;
+    let (images, issue) = named_with_issue(world, &t.item).map_err(cannot)?;
     let given = rows(stdin);
     let counted = given.iter().filter(|cells| !is_marked(cells)).count();
     let not_a_count = || refused(format!("{n:?} is not a count of differences"));
@@ -914,7 +1056,7 @@ fn differences(
             false => none(world, pass, t, stdin),
         };
     }
-    let listed = listed(world, pass, &links)?;
+    let listed = listed(world, pass, t, &issue)?;
     let mut judgements = Vec::new();
     for (i, cells) in given.iter().enumerate() {
         if cells.len() != 3 {
