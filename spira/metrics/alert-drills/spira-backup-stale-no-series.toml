@@ -1,0 +1,2 @@
+# The rule fires once neither series has a sample for its bound.
+samples = []

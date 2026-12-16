@@ -1,0 +1,4 @@
+# The reading is a time: 0 is a store whose drill never passed.
+samples = [
+    { series = 'spira_restore_drill_ok_at{store="drill"}', value = 0, age = 60 },
+]

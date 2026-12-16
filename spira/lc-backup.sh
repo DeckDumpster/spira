@@ -6,6 +6,7 @@
 #   lc-backup.sh age [--now EPOCH]   exit 0 when every database's newest good backup is younger than SPIRA_LC_BACKUP_MAX_AGE
 #   lc-backup.sh drill [--db NAME [--manifest FILE]]   per database: restore the newest uploaded manifest's file set into a scratch dir, as `restore` does from a tree laid out like the bucket; row counts must equal live; exit 1 with a recorded DEFERRED verdict when the store stays busy past the wait cap (once a week, no second slot). With SPIRA_LC_STORE_PATH set, the control store (--db control) first: spira-lc admin-drill
 #   lc-backup.sh restore --from DIR --db DB --into DATA_DIR   restore one database from a downloaded copy of the bucket (DIR/DB/{manifests,files}) as DATA_DIR/DB, and require the newest manifest's head in its history
+# `run` and `drill` end by pushing each store's stamp times to SPIRA_METRICS_ENDPOINT.
 #   lc-backup.sh watch [--interval S] [--ticks N]   watchd daemon: mails the crossing into and out of stale
 #   lc-backup.sh health              exit non-zero when the watch loop has stopped polling
 #   lc-backup.sh explain             after a failed run: put the log's last error line on stderr and in the journal
@@ -198,10 +199,28 @@ _lcb_import_drill_stamps() {
     done
 }
 
+# Tells the metrics store what the stamps say; never changes the caller's exit. A drill tells drills only.
+_lcb_tell_times() {
+    local args=() db
+    if [ "$1" = run ]; then
+        for db in $(_lcb_dbs) "$_LCB_REGISTRY"; do args+=(--backup "$db" "$(_lcb_stamp "$db")"); done
+        args+=(--max-age "$SPIRA_LC_BACKUP_MAX_AGE")
+    fi
+    for db in $(_lcb_dbs) ${SPIRA_LC_STORE_PATH:+control}; do args+=(--drill "$db" "$(_lcb_work "$db")/drill.ok"); done
+    timeout 10 spira-lc admin-backup-times "${args[@]}" || :
+}
+
 # `explain` reads only what follows the last of these: the log is appended across runs.
 _LCB_RUN_MARK="lc-backup: run started"
 
 cmd_run() {
+    local rc
+    _lcb_run_stores; rc=$?
+    _lcb_tell_times run
+    return "$rc"
+}
+
+_lcb_run_stores() {
     echo "$_LCB_RUN_MARK $(date -u +%Y-%m-%dT%H:%M:%SZ)"
     _lcb_refuse_unconfigured || return 1
     _lcb_refuse_same_disk || return 1
@@ -587,6 +606,7 @@ cmd_drill_supervised() {
     trap - TERM
     [ "$stopped" = 0 ] || { _lcb_drill_stopped; rc=0; }
     rm -f "$_LCB_DRILL_MARKS"
+    _lcb_tell_times drill
     return "$rc"
 }
 

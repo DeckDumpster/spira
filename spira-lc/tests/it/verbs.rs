@@ -1,5 +1,5 @@
 const DISPATCHED: &str = "\
-    abandon-batch absolve admin-archive-put admin-close-root admin-create-beads \
+    abandon-batch absolve admin-archive-put admin-backup-times admin-close-root admin-create-beads \
     admin-create-store admin-dolt-assemble admin-dolt-ship admin-drill admin-ensure-indexes \
     admin-provision-reader admin-provision-writer admin-restore admin-store \
     admin-store-compact admin-store-gc ask-attempt attempt-audit attempt-output audits await-attempt \
