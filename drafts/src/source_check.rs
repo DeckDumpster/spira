@@ -40,6 +40,8 @@ pub const LEDGER_FORMS: &[&str] = &[
     "artifact: <url> | unnamed",
     "start: \"<a draft line naming a starting point other than a file the issue links>\"",
     "finding: <text>",
+    "uncarried: \"<the plan's words no draft carries>\"",
+    "withholds: \"<a draft line that withholds the plan>\"",
 ];
 
 /// Which row a draft's line about another item takes; the reviewer decides, never the check.
@@ -397,7 +399,7 @@ pub fn row_fails(key: &str, row: &serde_json::Value) -> bool {
         "premises" => mark == "false",
         "acceptance" => row["passes"] == serde_json::Value::Bool(false),
         "artifacts" => mark == "unnamed",
-        "starts" | "findings" => true,
+        "starts" | "findings" | "uncarried" | "withholds" => true,
         _ => false,
     }
 }
@@ -436,6 +438,19 @@ pub fn failing_rows(ledger: &serde_json::Value) -> Vec<String> {
             .filter_map(|f| f.as_str())
             .map(|f| format!("another starting point: {f}")),
     );
+    for (key, said) in [
+        ("uncarried", "specification no draft carries"),
+        ("withholds", "draft line withholding the plan"),
+    ] {
+        rows.extend(
+            ledger[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|f| f.as_str())
+                .map(|f| format!("{said}: {f}")),
+        );
+    }
     rows.extend(
         ledger["findings"]
             .as_array()
