@@ -9,5 +9,6 @@ mod rune_seam;
 mod session_clock;
 mod session_descendants;
 mod session_tmp_ignored;
+mod shipped_core;
 mod transcript;
 mod verbs;
