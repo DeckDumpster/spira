@@ -3503,10 +3503,7 @@ fn decline_as_standing(
 fn cmd_skuld_held(rest: &[String]) -> (i32, String) {
     let args = split_reserved(rest).args;
     let [request] = args.as_slice() else {
-        return (
-            REFUSED,
-            "refused: usage: work skuld-held <request>".to_string(),
-        );
+        return (REFUSED, "refused: usage: skuld-held <request>".to_string());
     };
     let before = match held_by(request) {
         Ok(h) => h,
