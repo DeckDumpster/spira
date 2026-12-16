@@ -261,6 +261,7 @@ fn a_well_formed_drain_stamps_contacts_the_socket_and_counts_the_change() {
     rig.sink.expect(&[STATE_CHANGES], FAILSAFE);
 }
 
+#[test_id(twbc40c)]
 #[test]
 fn a_run_pushes_nothing_when_it_is_given_no_time_to_push() {
     let rig = Rig::new("push-no-time");
