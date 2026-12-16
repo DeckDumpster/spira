@@ -409,11 +409,12 @@ fn door_create(
 
 /// The store's filings from now on, once the subscription is in place; an `Err` says why they cannot be heard.
 fn listen_for_filings() -> Result<spira_pub::Retained, String> {
-    let ears = spira_pub::Retained::configured(
-        spira_pub::topics::BEAD_FILINGS,
-        "bead-file",
-        &spira_config::process::cfg,
-    )?;
+    let cfg = &spira_config::process::cfg;
+    let socket = spira_pub::configured_socket(cfg).map_err(|e| e.to_string())?;
+    if !std::path::Path::new(&socket).exists() {
+        return Err(format!("no broker at {socket}"));
+    }
+    let ears = spira_pub::Retained::configured(spira_pub::topics::BEAD_FILINGS, "bead-file", cfg)?;
     ears.values(spira_pub::CONNECT_DEADLINE)?;
     Ok(ears)
 }
@@ -503,7 +504,7 @@ fn door_create_writes(
             newer_than,
         )
     };
-    let mut seen = 0;
+    let mut seen = std::collections::BTreeSet::<String>::new();
     let mut hear = || {
         let Some(left) = spira_store::lc_call::DEADLINE.checked_sub(created_at.get().elapsed())
         else {
@@ -513,16 +514,11 @@ fn door_create_writes(
         let Some(Ok(ears)) = ears.as_ref() else {
             return bead::filing::Heard::Deaf;
         };
-        match ears.wait_for(left, |filed| filed.len() > seen) {
+        match ears.wait_for(left, |filed| filed.keys().any(|t| !seen.contains(t))) {
             Ok(filed) => {
-                seen = filed.len();
-                let rows: Vec<serde_json::Value> = filed
-                    .values()
-                    .filter_map(|p| serde_json::from_slice(p).ok())
-                    .collect();
-                bead::filing::Heard::Filing(bead::readback(
-                    0,
-                    &serde_json::Value::Array(rows).to_string(),
+                seen.extend(filed.keys().cloned());
+                bead::filing::Heard::Filing(bead::readback_of_filings(
+                    filed.values().map(Vec::as_slice),
                     lookup_title.unwrap_or_default(),
                     &since[..19],
                     drafted_by,

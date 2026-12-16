@@ -2027,4 +2027,23 @@ mod tests {
             )
         );
     }
+
+    #[test_id(t3bzhca)]
+    #[test]
+    fn a_read_that_answers_settles_the_search_and_one_that_does_not_leaves_the_filings_heard() {
+        use Readback::{Absent, Ambiguous, Found, Unreadable};
+        let id = || Found("sp-a".into());
+        for (read, heard, want) in [
+            (id(), Absent, id()),
+            (Ambiguous, id(), Ambiguous),
+            (Absent, Ambiguous, Ambiguous),
+            (Unreadable, Ambiguous, Ambiguous),
+            (Absent, id(), id()),
+            (Unreadable, id(), id()),
+            (Unreadable, Absent, Unreadable),
+            (Absent, Unreadable, Absent),
+        ] {
+            assert_eq!(settled(read, heard), want);
+        }
+    }
 }
