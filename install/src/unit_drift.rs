@@ -226,7 +226,17 @@ pub fn plan_drift_here(unitdir: &Path, record: &release::deploy::Record) -> Unit
 /// Hands `judge` this box's local-units manifest and its answer to whether a retiring bead landed.
 fn declared_with(judge: impl FnOnce(&str, &str, &dyn Fn(&str) -> bool) -> UnitDrift) -> UnitDrift {
     let local_path = spira_config::process::cfg("SPIRA_LOCAL_UNITS").unwrap_or_default();
-    let local = std::fs::read_to_string(&local_path).unwrap_or_default();
+    declared_at(&local_path, judge)
+}
+
+/// [`declared_with`] for the manifest at `local_path`: absent declares nothing, unreadable is `Unreadable`.
+pub(crate) fn declared_at(
+    local_path: &str,
+    judge: impl FnOnce(&str, &str, &dyn Fn(&str) -> bool) -> UnitDrift,
+) -> UnitDrift {
+    let Ok(local) = release::local_units::read(local_path) else {
+        return UnitDrift::Unreadable;
+    };
     let is_done = |bead: &str| {
         let Ok(c) = spira_store::lc_call::LcClient::configured() else {
             return false;
@@ -238,7 +248,7 @@ fn declared_with(judge: impl FnOnce(&str, &str, &dyn Fn(&str) -> bool) -> UnitDr
                     .any(|r| r.bead_id == bead && r.state == "LANDED")
             })
     };
-    judge(&local, &local_path, &is_done)
+    judge(&local, local_path, &is_done)
 }
 
 #[cfg(test)]

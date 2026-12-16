@@ -8789,6 +8789,9 @@ fn planned_problems(p: &Planned) -> Vec<(&'static str, String, &'static str)> {
     p.release(A, &[]);
     let real_dir = p.w._sb.p().join("real.d");
     fs::create_dir_all(&real_dir).unwrap();
+    fs::create_dir_all(p.unit("web.service.d")).unwrap();
+    let alias = p.w._sb.p().join("alias.d");
+    std::os::unix::fs::symlink(p.unit("web.service.d"), &alias).unwrap();
     let sym_dir = p.unit("sym.service.d");
     std::os::unix::fs::symlink(&real_dir, &sym_dir).unwrap();
     file(&p.unit("reg.service.d"), "");
@@ -9003,6 +9006,23 @@ fn planned_problems(p: &Planned) -> Vec<(&'static str, String, &'static str)> {
                 good("web.service"),
                 dropin_entry(&p.unit("web.service.d/20-site.conf"), &frag("x"), "0644"),
                 dropin_entry(&p.unit("web.service.d/20-site.conf"), &frag("y"), "0644"),
+            ]),
+            "named twice",
+        ),
+        (
+            "a drop-in reached twice, once through a symlinked directory",
+            plan(vec![
+                good("web.service"),
+                dropin_entry(&p.unit("web.service.d/20-site.conf"), &frag("x"), "0644"),
+                dropin_entry(&alias.join("20-site.conf"), &frag("y"), "0644"),
+            ]),
+            "named twice",
+        ),
+        (
+            "a unit and a drop-in naming the same file",
+            plan(vec![
+                good("web.service"),
+                dropin_entry(&p.unit("web.service"), &frag("x"), "0644"),
             ]),
             "named twice",
         ),

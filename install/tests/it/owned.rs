@@ -240,3 +240,25 @@ fn uninstall_removes_exactly_a_planned_drop_in_and_dry_run_removes_nothing() {
     );
     assert!(h.systemctl_calls().contains("daemon-reload"));
 }
+
+#[test_id(ts4ggdo)]
+#[test]
+fn uninstall_asks_for_the_reload_after_a_drop_in_removal_only_when_one_was_removed() {
+    let reloads = |placed: bool| {
+        let h = Planned::new();
+        if placed {
+            std::fs::write(&h.dropin, "[Service]\nNice=5\n").unwrap();
+        }
+        let out = h.run("uninstall.sh", &["--yes"]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        h.systemctl_calls().matches("daemon-reload").count()
+    };
+
+    let (without, with) = (reloads(false), reloads(true));
+
+    assert_eq!(with, without + 1);
+}

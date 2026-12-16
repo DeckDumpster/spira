@@ -433,12 +433,12 @@ fn valid_unit_name(name: &str) -> bool {
     let Some((stem, ty)) = name.rsplit_once('.') else {
         return false;
     };
-    UNIT_TYPES.contains(&ty)
-        && !stem.is_empty()
-        && !stem.starts_with('.')
-        && stem
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '.' | '\\' | '@' | '-'))
+    UNIT_TYPES.contains(&ty) && !stem.is_empty() && !stem.starts_with('.') && unit_name_chars(stem)
+}
+
+fn unit_name_chars(s: &str) -> bool {
+    s.chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '.' | '\\' | '@' | '-'))
 }
 
 fn is_unit_file(content: &str) -> bool {
@@ -525,13 +525,8 @@ fn judge_environment(e: &Entry, rules: &Rules, problems: &mut Vec<String>) {
 }
 
 fn valid_fragment_name(name: &str) -> bool {
-    name.strip_suffix(".conf").is_some_and(|stem| {
-        !stem.is_empty()
-            && !stem.starts_with('.')
-            && stem.chars().all(|c| {
-                c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '.' | '\\' | '@' | '-')
-            })
-    })
+    name.strip_suffix(".conf")
+        .is_some_and(|stem| !stem.is_empty() && !stem.starts_with('.') && unit_name_chars(stem))
 }
 
 /// The `<unit_dir>/<unit>.d/<fragment>.conf` shape of a drop-in's path: the directory and the parent unit's name.
@@ -628,9 +623,9 @@ fn judge(plan: &Plan, rules: &Rules) -> Vec<String> {
     let mut seen = BTreeSet::new();
     for (i, e) in plan.entries.iter().enumerate() {
         if !seen.insert(e.path.clone())
-            || plan.entries[..i].iter().any(|o| {
-                o.kind == Kind::DropIn && e.kind == Kind::DropIn && same_file(&o.path, &e.path)
-            })
+            || plan.entries[..i]
+                .iter()
+                .any(|o| same_file(&o.path, &e.path))
         {
             problems.push(format!("{} is named twice", e.path.display()));
         } else if !normal(&e.path) {

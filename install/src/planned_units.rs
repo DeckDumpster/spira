@@ -445,4 +445,25 @@ mod tests {
         let enabled = h.answer(Mode::ListEnable).unwrap().unwrap();
         assert_eq!(enabled.lines, ["shop-web.service"]);
     }
+
+    #[test_id(tl7i0cm)]
+    #[test]
+    fn a_local_units_manifest_that_exists_and_cannot_be_read_is_not_a_clean_host() {
+        let h = Host::with_drop_in();
+        let manifest = h.dir.join("local-units");
+        let at = |h: &Host| {
+            crate::unit_drift::declared_at(&manifest.to_string_lossy(), |l, lp, done| {
+                plan_drift_with(&h.units, &h.record(), l, lp, done)
+            })
+        };
+
+        std::fs::write(&manifest, "").unwrap();
+        let readable = at(&h);
+        std::fs::remove_file(&manifest).unwrap();
+        std::fs::create_dir(&manifest).unwrap();
+        let unreadable = at(&h);
+
+        assert_eq!(readable, UnitDrift::Clean, "positive control");
+        assert_eq!(unreadable, UnitDrift::Unreadable);
+    }
 }
