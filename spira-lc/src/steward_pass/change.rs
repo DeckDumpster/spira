@@ -9,15 +9,6 @@ use spira_config::fact_kind::{STEWARD_DEPARTURE, STEWARD_VERDICT};
 use super::{cannot, refused, Counted, World, CHANGE_PASS};
 use crate::control::work_requests::OUTPUT_MAX;
 
-/// The longest start of `text` that is at most `room` bytes and ends on a character.
-fn start_of(text: &str, room: usize) -> &str {
-    let mut end = room.min(text.len());
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
-}
-
 /// `lead`, the brief, the diff and `look`, within what a recorded answer keeps: its cut would fall
 /// on the item at the head. The diff is shortened first, then the brief; `lead` and `look` never.
 fn fitted(lead: &str, brief: &str, diff: &str, look: &str, change: &Change) -> String {
@@ -34,14 +25,14 @@ fn fitted(lead: &str, brief: &str, diff: &str, look: &str, change: &Change) -> S
     if let Some(left) = room.checked_sub(brief.len()) {
         return format!(
             "{lead}{brief}{heading}{}{cut}\n{look}",
-            start_of(diff, left)
+            &diff[..diff.floor_char_boundary(left)]
         );
     }
     let cut_brief = format!(
         "\n[the brief is cut here; read all of it with `git show {tip}:{}`]",
         spira_config::BRIEF_PATH
     );
-    let brief = start_of(brief, room.saturating_sub(cut_brief.len()));
+    let brief = &brief[..brief.floor_char_boundary(room.saturating_sub(cut_brief.len()))];
     format!("{lead}{brief}{cut_brief}{heading}{cut}\n{look}")
 }
 
