@@ -11,17 +11,14 @@ pub const VERB: &str = "skuld-depends";
 
 pub struct Live;
 
-/// One content read, as the content door answers it.
-pub(crate) fn answered(args: &[&str]) -> Result<serde_json::Value, String> {
-    let argv: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+fn listed(args: &[&str]) -> Result<Vec<serde_json::Value>, String> {
+    let argv: Vec<String> = ["list", "--all", "--limit", "0"]
+        .iter()
+        .chain(args)
+        .map(|a| a.to_string())
+        .collect();
     let printed = crate::bd::store(|sql, db| content_sql::answer(sql, db, &argv))?;
-    serde_json::from_str(&printed).map_err(|e| format!("the content read: {e}"))
-}
-
-/// Every row the filters in `args` select, closed ones included.
-pub(crate) fn listed(args: &[&str]) -> Result<Vec<serde_json::Value>, String> {
-    let argv = [&["list", "--all", "--limit", "0"], args].concat();
-    serde_json::from_value(answered(&argv)?).map_err(|e| format!("the content listing: {e}"))
+    serde_json::from_str(&printed).map_err(|e| format!("the content listing: {e}"))
 }
 
 fn text(row: &serde_json::Value, key: &str) -> String {

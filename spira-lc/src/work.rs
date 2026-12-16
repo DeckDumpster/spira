@@ -8883,9 +8883,6 @@ mod tests {
         fn waiting(&self, _: &str) -> Result<(Option<bead::BeadState>, Vec<String>), String> {
             Ok((self.world.filer_state, Vec::new()))
         }
-        fn plan(&self, _: &str) -> drafts::plan::Plan {
-            Default::default()
-        }
         fn apply_held(&mut self, _: &str) -> Result<Vec<String>, (i32, String)> {
             followup_review(self.world, "file-followup").on_allowed(self.world)
         }

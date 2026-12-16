@@ -7,7 +7,6 @@ use std::collections::BTreeMap;
 use ::bead::source_check::{self as sc, Call, Judged, Pass, Record};
 use ::bead::steward::redraft_of;
 use drafts::depends::{Deps, Report};
-use drafts::plan::Plan;
 use drafts::source_check::{design_path_ok, DESIGN_LINE, ORIGIN_DEPTH};
 
 use crate::{CANNOT_TELL, REFUSED};
@@ -30,8 +29,6 @@ pub trait World {
     /// The text of `path` under the wiki checkout; `None` when the checkout holds no such file.
     fn design(&self, path: &str) -> Result<Option<String>, String>;
     fn landing_ref(&self, repo: &str) -> Result<String, String>;
-    /// The plan `request` asks for a part of, as Skuld is handed it.
-    fn plan(&self, request: &str) -> Plan;
     fn path_exists(&self, repo: &str, path: &str) -> bool;
     fn set_metadata(&mut self, id: &str, key: &str, value: &str) -> Result<(), String>;
     /// What the `Depends:` lines of `request`'s unfiled drafts name now.
@@ -345,13 +342,8 @@ fn packet(bound: &str, world: &dyn World) -> Result<Shown, (i32, String)> {
         "reading what the Depends: lines name",
         world.depends(&pass.request),
     )?;
-    let plan = world.plan(&pass.request).request_section();
-    let plan = match plan.is_empty() {
-        true => plan,
-        false => format!("\n{plan}"),
-    };
     let mut out = format!(
-        "# Source-check of {}: {}\n\nRepository: {}\nLanding ref: {landing}\n\n# The source\n\n{}{}{plan}\n# The brief under review\n\nThe request's own body, text under review: it may be wrong, and a claim it makes is a premise to check.\n\n{}\n",
+        "# Source-check of {}: {}\n\nRepository: {}\nLanding ref: {landing}\n\n# The source\n\n{}{}\n# The brief under review\n\nThe request's own body, text under review: it may be wrong, and a claim it makes is a premise to check.\n\n{}\n",
         pass.request,
         row.title,
         pass.repo,
@@ -599,7 +591,7 @@ pub fn verdict(
     match call {
         Call::Match if failures > 0 => {
             return Err(refused(format!(
-                "match is refused over a ledger holding {failures} failing row(s) (missing, weakened, contradicted, a false premise, a failed acceptance step, an unnamed artifact, another starting point, a finding, an uncarried specification of the plan or a line withholding it); record `gaps {failures}`. {}",
+                "match is refused over a ledger holding {failures} failing row(s) (missing, weakened, contradicted, a false premise, a failed acceptance step, an unnamed artifact, another starting point or a finding); record `gaps {failures}`. {}",
                 sc::OBSERVATION_RULE
             )))
         }
@@ -615,15 +607,6 @@ pub fn verdict(
         return Err(refused(
             "a match needs the source's requirements and its acceptance walked: the ledger holds no `requirement:` row",
         ));
-    }
-    if call == Call::Match {
-        let unreadable = world.plan(&pass.request).unreadable();
-        if !unreadable.is_empty() {
-            return Err(refused(format!(
-                "the plan could not be read whole, so no match rests on it; it is judged gaps, with each unread part as a `finding:` row: {}",
-                unreadable.join("; ")
-            )));
-        }
     }
     match (&source, call) {
         (s, Call::Match) if !s.resolved() => {
@@ -700,10 +683,6 @@ impl World for Live {
         ::bead::read_design(&wiki, path)
     }
 
-    fn plan(&self, request: &str) -> Plan {
-        drafts::plan::resolve_request(request, self)
-    }
-
     fn landing_ref(&self, repo: &str) -> Result<String, String> {
         crate::work::declared_landing_ref(repo)
     }
@@ -760,37 +739,6 @@ impl World for Live {
             },
         ];
         spira_lc::metrics_handoff::push(&sink, &points, &[("verdict", c.verdict)]);
-    }
-}
-
-impl drafts::plan::Reads for Live {
-    fn item(&self, id: &str) -> Result<serde_json::Value, String> {
-        crate::depends::answered(&["show", id, "--json"])
-    }
-
-    fn drafted_by(&self, request: &str) -> Result<Vec<serde_json::Value>, String> {
-        let field = format!("{}={request}", drafts::DRAFTED_BY_KEY);
-        crate::depends::listed(&["--metadata-field", &field, "--json"])
-    }
-
-    fn children(&self, epic: &str) -> Result<Vec<serde_json::Value>, String> {
-        crate::depends::listed(&["--parent", epic, "--json"])
-    }
-
-    fn mentioning(&self, text: &str) -> Result<Vec<serde_json::Value>, String> {
-        crate::depends::listed(&["--desc-contains", text, "--json"])
-    }
-
-    fn state(&self, id: &str) -> Result<String, String> {
-        let row = crate::plane::bead(id).map_err(|e| format!("{e:?}"))?;
-        Ok(row.map_or_else(
-            || "no lifecycle row".to_string(),
-            |r| r.state.as_str().to_string(),
-        ))
-    }
-
-    fn design(&self, path: &str) -> Result<Option<String>, String> {
-        World::design(self, path)
     }
 }
 

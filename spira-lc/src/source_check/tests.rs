@@ -88,47 +88,7 @@ impl drafts::depends::Store for Fake {
     }
 }
 
-impl Fake {
-    fn content(&self, id: &str, r: &Row) -> serde_json::Value {
-        serde_json::json!({"id": id, "title": r.title, "description": r.description})
-    }
-
-    fn matching(&self, keep: impl Fn(&Row) -> bool) -> Vec<serde_json::Value> {
-        let rows = self.rows.iter().filter(|(_, r)| keep(r));
-        rows.map(|(id, r)| self.content(id, r)).collect()
-    }
-}
-
-impl drafts::plan::Reads for Fake {
-    fn item(&self, id: &str) -> Result<serde_json::Value, String> {
-        let r = self.rows.get(id).ok_or("no such row")?;
-        Ok(self.content(id, r))
-    }
-    fn drafted_by(&self, request: &str) -> Result<Vec<serde_json::Value>, String> {
-        let line = format!("Drafted by Skuld: {request}\n");
-        Ok(self.matching(|r| r.description.starts_with(&line)))
-    }
-    fn children(&self, _: &str) -> Result<Vec<serde_json::Value>, String> {
-        Ok(Vec::new())
-    }
-    fn mentioning(&self, text: &str) -> Result<Vec<serde_json::Value>, String> {
-        Ok(self.matching(|r| r.description.contains(text)))
-    }
-    fn state(&self, id: &str) -> Result<String, String> {
-        Ok(self
-            .states
-            .get(id)
-            .map_or("no lifecycle row".to_string(), |s| s.as_str().to_string()))
-    }
-    fn design(&self, path: &str) -> Result<Option<String>, String> {
-        World::design(self, path)
-    }
-}
-
 impl World for Fake {
-    fn plan(&self, request: &str) -> Plan {
-        drafts::plan::resolve_request(request, self)
-    }
     fn depends(&self, request: &str) -> Result<Report, String> {
         drafts::depends::evaluate(request, self)
     }
@@ -219,87 +179,6 @@ fn show_prints_the_operators_words_as_the_requests_intent_quotes_them() {
         out.contains("Source: words\n\n\"Move the check into spira.\""),
         "{out}"
     );
-}
-
-#[test_id(te62yj3)]
-#[test]
-fn show_prints_the_plan_of_a_words_request_beside_its_words() {
-    let path = "wiki/projects/x/designs/d.md";
-    let words = format!("Source: words\n\n## Intent\n\"Build {path}.\"");
-    let mut fake = Fake::pass(&words)
-        .with(
-            "sp-old",
-            row("Earlier", &format!("Source: design {path}"), ""),
-        )
-        .with(
-            "sp-item",
-            row(
-                "The neighbour",
-                "Drafted by Skuld: sp-old\n\n## Outcome\nThe neighbour's part.",
-                "",
-            ),
-        );
-    fake.designs.insert(path.into(), "DESIGN TEXT".into());
-    fake.states
-        .insert("sp-item".into(), lifecycle::bead::BeadState::Ready);
-    let out = shown(&fake);
-    for said in [
-        "Source: words\n\n\"Build wiki/projects/x/designs/d.md.\"",
-        "## The plan\n\nWhat this request is a part of.\n",
-        "DESIGN TEXT",
-        "#### sp-item · READY · The neighbour\n\nThe neighbour's part.\n",
-    ] {
-        assert!(out.contains(said), "{said}: {out}");
-    }
-}
-
-#[test_id(tz0nu67)]
-#[test]
-fn an_uncarried_specification_or_a_withholding_line_is_counted_and_refuses_a_match() {
-    for (row, printed) in [
-        (
-            "uncarried: \"the deck remembers its place\"",
-            "FAIL uncarried | \"the deck remembers its place\"",
-        ),
-        (
-            "withholds: \"first draft line\"",
-            "FAIL withholds | \"first draft line\"",
-        ),
-    ] {
-        let mut fake = designed();
-        let rows = ledger(&[
-            "requirement: \"do it\" | delivered | \"first draft line\"",
-            row,
-        ]);
-        let (code, why) = say(&mut fake, &["match"], &rows).unwrap_err();
-        assert_eq!(code, REFUSED, "{why}");
-        assert!(why.contains("record `gaps 1`"), "{why}");
-        say(&mut fake, &["gaps", "1"], &rows).unwrap();
-        assert_eq!(sc::failing_rows(&recorded(&fake)[0].ledger).len(), 1);
-        let read = recorded_on("sp-req", &fake).unwrap();
-        assert!(read.contains(printed), "{read}");
-    }
-    let mut fake = designed();
-    let (_, why) = say(
-        &mut fake,
-        &["gaps", "1"],
-        "withholds: \"words no draft holds\"",
-    )
-    .unwrap_err();
-    assert!(why.contains("in none of the drafts judged"), "{why}");
-}
-
-#[test_id(tul0vwb)]
-#[test]
-fn a_match_over_a_plan_that_cannot_be_read_whole_is_refused() {
-    let mut fake = Fake::pass("Source: words\n\n## Intent\nSee wiki/projects/x/designs/gone.md");
-    let rows = "requirement: \"see\" | delivered | \"first draft line\"";
-    let (code, why) = say(&mut fake, &["match"], rows).unwrap_err();
-    assert_eq!(code, REFUSED);
-    assert!(why.contains("gone.md cannot be read"), "{why}");
-    assert!(recorded(&fake).is_empty());
-    let found = ledger(&[rows, "finding: the design gone.md cannot be read"]);
-    say(&mut fake, &["gaps", "1"], &found).unwrap();
 }
 
 #[test_id(tsay2pb)]
@@ -669,11 +548,6 @@ fn every_ledger_row_form_the_prompt_lists_is_one_the_verdict_accepts() {
         ("<step>", "s"),
         ("passes|fails", "passes"),
         ("<text>", "x"),
-        ("<the plan's words no draft carries>", "u"),
-        (
-            "<a draft line that withholds the plan>",
-            "second draft line",
-        ),
         ("<url>", "first"),
         ("<the draft line naming it>", "first draft line"),
         (
@@ -686,7 +560,7 @@ fn every_ledger_row_form_the_prompt_lists_is_one_the_verdict_accepts() {
         rows.replace(slot, filled)
     });
     assert!(!rows.contains('<'), "an unfilled slot: {rows}");
-    say(&mut fake, &["gaps", "9"], &rows).unwrap();
+    say(&mut fake, &["gaps", "7"], &rows).unwrap();
 }
 
 /// A pass over an issue embedding one image and linking one file, draft A naming the file.

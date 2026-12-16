@@ -243,10 +243,6 @@ impl bead::plan::Reads for Run<'_> {
         self.listed("--parent", epic)
     }
 
-    fn mentioning(&self, text: &str) -> Result<Vec<serde_json::Value>, String> {
-        self.listed("--desc-contains", text)
-    }
-
     fn state(&self, id: &str) -> Result<String, String> {
         let o = self.d.exec.exec("spira-lc", &s(&["show", id]), None, None); // BDQ_READ_CONSIDERED="the spira-lc lifecycle door, not a bd read"
         match o.code {
@@ -2790,12 +2786,6 @@ impl<'a> Run<'a> {
         let statutes = self.statutes().map_err(Abort::Die)?;
         let (sys, mut task) = brief::split(&statutes, &prompt);
         task.push_str(&unshown);
-        if self.f() == "skuld" {
-            let plan = bead::plan::resolve_request(&bead, &*self).request_section();
-            if !plan.is_empty() {
-                task.push_str(&format!("\n{plan}"));
-            }
-        }
         task.push_str(&self.s.rejection_brief);
         task.push_str(&brief::dirty_brief(dirty));
         // These are about commits, and name commands an enforced session is refused.

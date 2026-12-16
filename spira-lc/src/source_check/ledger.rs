@@ -84,12 +84,6 @@ pub fn printed(ledger: &Value) -> Vec<String> {
     for s in each("starts") {
         out.push(line("starts", s, vec!["start".into(), quoted(s)]));
     }
-    for u in each("uncarried") {
-        out.push(line("uncarried", u, vec!["uncarried".into(), quoted(u)]));
-    }
-    for w in each("withholds") {
-        out.push(line("withholds", w, vec!["withholds".into(), quoted(w)]));
-    }
     for f in each("findings") {
         out.push(line("findings", f, vec!["finding".into(), text(f)]));
     }
@@ -152,10 +146,6 @@ pub struct Ledger {
     artifacts: Vec<(String, Option<String>)>,
     starts: Vec<String>,
     findings: Vec<String>,
-    /// The plan's specifications no draft carries.
-    uncarried: Vec<String>,
-    /// The draft lines that withhold the plan from a builder.
-    withholds: Vec<String>,
 }
 
 fn unquoted(s: &str) -> String {
@@ -318,20 +308,6 @@ impl Ledger {
                     ledger.starts.push(said);
                 }
                 "finding" => ledger.findings.push(rest.trim().to_string()),
-                "uncarried" => {
-                    let said = unquoted(rest);
-                    if said.is_empty() {
-                        return Err(bad("an empty quote of the plan"));
-                    }
-                    ledger.uncarried.push(said);
-                }
-                "withholds" => {
-                    let said = unquoted(rest);
-                    if said.is_empty() || !drafted(&said) {
-                        return Err(bad("the draft line quoted is in none of the drafts judged"));
-                    }
-                    ledger.withholds.push(said);
-                }
                 other => return Err(bad(&format!("an unknown row kind {other:?}"))),
             }
         }
@@ -349,7 +325,7 @@ impl Ledger {
 
     /// The rows that make a verdict gaps: a requirement missing, weakened or contradicted, a
     /// premise that is false, an acceptance step that fails, an artifact unnamed, another starting
-    /// point, a finding, a specification of the plan no draft carries and a line withholding it.
+    /// point and a finding.
     pub fn failures(&self) -> usize {
         self.requirements
             .iter()
@@ -368,8 +344,6 @@ impl Ledger {
                 .count()
             + self.starts.len()
             + self.findings.len()
-            + self.uncarried.len()
-            + self.withholds.len()
     }
 
     pub fn walks_the_source(&self) -> bool {
@@ -392,8 +366,6 @@ impl Ledger {
             "artifacts": self.artifacts.iter().map(|(u, l)| json!({"url": u, "mark": if l.is_some() { "named" } else { "unnamed" }, "draft_line": l})).collect::<Vec<_>>(),
             "starts": self.starts,
             "findings": self.findings,
-            "uncarried": self.uncarried,
-            "withholds": self.withholds,
         })
     }
 }

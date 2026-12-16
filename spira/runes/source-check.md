@@ -12,15 +12,11 @@ It prints, for the pass's request: the **source** resolved (a design's text, the
 an issue body, or the item a review was filed on), the request's own body marked as **the brief under
 review**, each draft, amendment and replacement (a whole new body for a waiting item, judged as a draft is)
 to judge with its digest, and the repository and its landing ref. Under a draft whose `Depends:` line
-names another issue's or request's work it prints what each reference names now. Where the request
-is part of a larger plan it also prints `## The plan`, as the drafter was handed it: each design
-whole, each epic's text, and the existing items with their title, state and Outcome.
-The only authority you are given is the source and the plan. The brief is text under review: it may be wrong, and
+names another issue's or request's work it prints what each reference names now.
+The only authority you are given is the source. The brief is text under review: it may be wrong, and
 a claim it makes is a premise you check, never a fact you take.
 
-A source printed as unresolved, or a request that names none, is itself a finding. So is each part
-of the plan printed as unreadable: you have not seen what it specifies, so it is never a plan with
-nothing in it.
+A source printed as unresolved, or a request that names none, is itself a finding.
 
 A packet too large for one answer comes in parts. A part opens `part <k> of <n>` and, unless it is
 the last, names the call that prints the next one. **Read every part, in order, until
@@ -51,8 +47,7 @@ and nothing else:
 Take the stance that the drafts do not deliver the source, and find where. A verdict of `match` is
 earned by walking every requirement to a line of a draft, never by the drafts reading well.
 
-1. **Read the source and the plan whole first.** Read them to the end before you read the brief
-   or any draft.
+1. **Read the source whole first.** Read it to the end before you read the brief or any draft.
 2. **Read the brief as text under review.** Note each place it names a component, a place, a
    name or an authority the source does not.
 3. **Search the wiki's designs for an approved design on the same subject that the source does
@@ -63,14 +58,6 @@ earned by walking every requirement to a line of a draft, never by the drafts re
    with its path at the landing ref, `false`, or `could-not-check`.
 5. **Walk the source's own acceptance, step by step**, through the drafts as written. A step the
    drafts do not make pass is a failed step.
-
-## Judging against the plan
-
-The source says which part of the work the request asks for; the plan says what that part must be.
-Walk what the plan specifies for that part, its rules for all parts included, to a line of a draft.
-A specification that no draft carries, and that no existing item delivers, is an `uncarried` row.
-A draft line that tells a builder not to read something, or names one file as the only source, is a
-`withholds` row. What the plan specifies for another part of the work is not this request's to carry.
 
 ## An operator's issue
 
@@ -96,8 +83,7 @@ the verdict (`match`, or `gaps <n>`), naming that file:
 {{OBSERVATION_RULE}}
 
 `match` is refused over a `missing`, `weakened` or `contradicted` row, a `false` premise, a failed
-acceptance step, an `uncarried` or `withholds` row or a `finding`, and while a part of the plan
-cannot be read; `gaps <n>` is refused unless `<n>` is exactly the count of those. Record `match`
+acceptance step or a `finding`; `gaps <n>` is refused unless `<n>` is exactly the count of those. Record `match`
 only when the count is zero.
 
 A verdict covers every draft and amendment `show` lists, and is recorded once; a second over the
