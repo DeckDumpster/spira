@@ -23,7 +23,7 @@ use drafts::depends::{self, Report};
 use drafts::issue::{self, Named};
 use drafts::source_check::{self, failing_rows, fingerprint, judgeable, ledger_command, open_gaps, pass_title, drafts_named, redraft_chain, redraft_count, redraft_of, redrafted_by, redrafted_from, Filer, uncovered, Pass};
 use drafts::{
-    depends_line, draft_blocks, draft_dispositions, draft_key, is_bead_token, last_headed,
+    depends_line, draft_blocks, draft_dispositions, draft_key, last_headed,
     DraftMark, Disposition, Filing as Answer, Kind, Session,
 };
 use serde::{Deserialize, Serialize};
