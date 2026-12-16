@@ -4,8 +4,9 @@
 use crate::brief;
 use crate::rule::{CANNOT_TELL, REFUSED};
 use crate::{BRANCH_PREFIX, BRIEF_PATH};
+use bead::issue::source::{self as linked, Link, Record};
 use bead::shape::shape;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use testenv::foreign::{Decl, Shots};
 use testenv::runtime::ContainerRuntime;
 use testenv::shots;
@@ -87,6 +88,8 @@ fn capture_path(
 pub const RENDER_USAGE: &str =
     "usage: steward render <repo> spira/<item>@<tip> <url-path> --width <css-px> [--image <file>]";
 
+pub const SOURCE_USAGE: &str = "usage: steward render <repo> spira/<item>@<tip> --source <page-url> [--file <attached-html>] --width <css-px> --image <file>";
+
 /// The capture that reproduces the image at `file` from a viewport `css_width` wide.
 fn fit_of(file: &str, css_width: u32) -> Result<shots::Fit, Outcome> {
     let refuse = |why: String| done(REFUSED, format!("steward render: --image {file}: {why}"));
@@ -135,6 +138,9 @@ pub fn render(
     rt: &dyn ContainerRuntime,
     harness: &Path,
 ) -> Outcome {
+    if args.first().is_some_and(|a| a == "--source") {
+        return render_source(repo, run, reference, &args[1..], rt, harness);
+    }
     let (page, width, image) = match args {
         [page, flag, width, rest @ ..] if flag == "--width" && page.starts_with('/') => {
             let image = match rest {
@@ -196,6 +202,184 @@ pub fn render(
         (2, _) => done(CANNOT_TELL, msg),
         _ => done(CAPTURE_FAILED, msg),
     }
+}
+
+/// Where the source page is read from.
+enum Taken<'a> {
+    Commit { commit: String, path: String },
+    Attached(&'a Path),
+}
+
+/// The commit and path of a linked page, from what the forge was last fetched to.
+fn source_commit(repo: &Path, url: &str) -> Result<Taken<'static>, String> {
+    let Some(Link::File {
+        owner,
+        repo: name,
+        tail,
+    }) = linked::link_of(url)
+    else {
+        return Err(format!(
+            "{url} is no HTML page of a repository; an attached page takes --file"
+        ));
+    };
+    let mut git = |args: &[&str]| testenv::util::git_bounded(repo, args);
+    let remote = linked::remote_of(&mut git, &owner, &name)?;
+    let at = linked::divide(&mut git, &remote, &tail)?;
+    git(&["cat-file", "-e", &format!("{}:{}", at.commit, at.path)])
+        .map_err(|_| format!("{} holds no {}", at.commit, at.path))?;
+    Ok(Taken::Commit {
+        commit: at.commit,
+        path: at.path,
+    })
+}
+
+/// A linked source page at the shape of an image, on the same capture as the tip's render, kept
+/// under `source.<item>.…` with a record of what it is of.
+fn render_source(
+    repo: &Path,
+    run: &Path,
+    reference: &str,
+    args: &[String],
+    rt: &dyn ContainerRuntime,
+    harness: &Path,
+) -> Outcome {
+    let usage = || done(REFUSED, SOURCE_USAGE.to_string());
+    let (url, file, width, image) = match args {
+        [url, rest @ ..] => {
+            let (file, rest) = match rest {
+                [flag, file, rest @ ..] if flag == "--file" => (Some(file), rest),
+                _ => (None, rest),
+            };
+            match rest {
+                [w, width, i, image] if w == "--width" && i == "--image" => (
+                    url,
+                    file,
+                    width.parse::<u32>().ok().filter(|w| *w > 0),
+                    image,
+                ),
+                _ => return usage(),
+            }
+        }
+        _ => return usage(),
+    };
+    let target = reference
+        .split_once('@')
+        .and_then(|(branch, at)| Some((branch.strip_prefix(BRANCH_PREFIX)?, branch, at)));
+    let (Some((item, branch, at)), Some(width)) = (target, width) else {
+        return usage();
+    };
+    let cannot = |why: String| done(CANNOT_TELL, format!("steward render: {url}: {why}"));
+    let fit = match fit_of(image, width) {
+        Ok(f) => f,
+        Err(out) => return out,
+    };
+    let from = match (linked::link_of(url), file) {
+        (Some(Link::Attached { .. }), Some(file)) => {
+            // Only what `work issue-match show` downloaded: the pass must not write its own source.
+            let downloads = run.join("issue-match").canonicalize();
+            let held = Path::new(file).canonicalize();
+            match (downloads, held) {
+                (Ok(dir), Ok(held)) if held.starts_with(&dir) => Taken::Attached(Path::new(file)),
+                _ => {
+                    return done(
+                        REFUSED,
+                        format!("steward render: --file {file} is not a download of `work issue-match show`"),
+                    )
+                }
+            }
+        }
+        (Some(Link::File { .. }), None) => match source_commit(repo, url) {
+            Ok(from) => from,
+            Err(e) => return cannot(e),
+        },
+        _ => return usage(),
+    };
+    let tip = match tip_of(repo, at, "render") {
+        Ok(t) => t,
+        Err(out) => return out,
+    };
+    let (decl, declared) = match capture_path(repo, &tip, branch, "render") {
+        Ok(d) => d,
+        Err(out) => return out,
+    };
+    let mut hasher = std::hash::DefaultHasher::new();
+    std::hash::Hash::hash(url, &mut hasher);
+    let stem = url.rsplit('/').next().unwrap_or_default();
+    let name = shots::slug(&format!(
+        "{}-{:x}",
+        stem.chars().take(80).collect::<String>(),
+        std::hash::Hasher::finish(&hasher)
+    ));
+    let viewport = fit.viewport();
+    let key = format!(
+        "{}{item}.{name}-{viewport}.{}x{}",
+        linked::KEY_PREFIX,
+        fit.width,
+        fit.height
+    );
+    let scratch = run
+        .join("shots-tree")
+        .join(format!("{key}-page-{}", std::process::id()));
+    let capture = |tree: &Path, path: &str| {
+        let source = shots::SourcePage {
+            tree,
+            path: &linked::encoded(path),
+        };
+        shots::capture_source(
+            repo, run, &key, &tip, &decl, &declared, &name, &source, &fit, rt, harness,
+        )
+    };
+    let (rc, msg, commit) = match &from {
+        Taken::Commit { commit, path } => {
+            match shots::with_worktree(repo, &scratch, commit, |tree| capture(tree, path)) {
+                Ok((rc, msg)) => (rc, msg, commit.clone()),
+                Err(e) => return cannot(e),
+            }
+        }
+        Taken::Attached(file) => {
+            let alone = std::fs::create_dir_all(&scratch)
+                .and_then(|()| std::fs::copy(file, scratch.join("page.html")));
+            let out = alone.map(|_| capture(&scratch, "page.html"));
+            let _ = std::fs::remove_dir_all(&scratch);
+            match out {
+                Ok((rc, msg)) => (rc, msg, "attached".to_string()),
+                Err(e) => return cannot(e.to_string()),
+            }
+        }
+    };
+    match rc {
+        0 => {}
+        2 => return cannot(msg),
+        _ => return done(CAPTURE_FAILED, format!("steward render: {url}: {msg}")),
+    }
+    let dir = shots::shot_dir(run, &key, &tip);
+    let shot = dir.join(format!("{name}-{viewport}.png"));
+    let held = held_to_size(&shot, &fit);
+    if held.code != 0 {
+        return held;
+    }
+    let record = Record {
+        url: url.clone(),
+        commit,
+        image: image.clone(),
+    };
+    if let Err(e) = std::fs::write(record_of(&shot), record.text()) {
+        return cannot(format!("the render's source was not recorded: {e}"));
+    }
+    let unserved: String = std::fs::read_to_string(dir.join("unserved"))
+        .unwrap_or_default()
+        .lines()
+        .map(|path| format!("\nnot served by the source's tree: {path}"))
+        .collect();
+    done(0, format!("{}{unserved}", held.text))
+}
+
+/// The file beside a source render that says what it is of.
+fn record_of(shot: &Path) -> PathBuf {
+    let mut name = shot.as_os_str().to_owned();
+    name.push(".");
+    name.push(linked::RECORD_EXTENSION);
+    name.into()
 }
 
 /// `reference` is an item's `spira/<id>[@<commit>]`, filed under the item, or any other ref or

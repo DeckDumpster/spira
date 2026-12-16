@@ -13,19 +13,29 @@ It is the rule the builder was given. You do not soften it.
 ## Steps
 
 1. Run `work issue-match show`. It prints the item, the tip, each image as a local file, its
-   pixel size and density, what the issue says of it, its render command, and the order for choosing
-   the viewport width.
+   pixel size and density, what the issue says of it, its render command, the source pages the
+   issue links with their render commands, and the order for choosing the viewport width.
 2. Read every image file with the Read tool, and what the issue says of it.
 3. For each image, work out the state it shows and the URL path that reaches that state. Read the
    repository at your worktree to find the route.
 4. Render the tip at that path with the image's render command, choosing the width in the order
    `show` gives. You compare at that one viewport only: what differs only at another is no
    difference. The render's file name ends in its viewport, `<css-width>x<css-height>`.
-5. Read the render with the Read tool, beside its image. List every visible difference in layout,
+5. Where `show` lists linked source pages, choose the one that shows the image's state and render
+   it with its command for that image, at the same `--width`. A page it lists that shows the image
+   and cannot be fetched or rendered is `cannot-check`, naming the page and the error; do not go on
+   with the image alone. A path a render says the source's tree did not serve may explain what is
+   missing there.
+6. Read each render with the Read tool, beside its image. List every visible difference in layout,
    content, order, colour, size and wording. A product brief, a convention or a smaller build
-   excuses none of them. The one exception is the rule's Apple system face: judge only whether
-   the image is set in one of the faces it lists, and take the face's name from the page's own
-   font stack. Mark such a row; do not drop it.
+   excuses none of them.
+   - With a source render: a difference between the tip's render and the source's render is the
+     item's, typeface included. A difference from the image that both renders share is a
+     `host-drawn` row. What the image shows and the source's render does not show at all is judged
+     against the image.
+   - With no linked page that shows the image: the one exception is the rule's Apple system face.
+     Judge only whether the image is set in one of the faces it lists, and take the face's name
+     from the page's own font stack. Mark such a row; do not drop it.
 
 A tip that renders nothing like the image is a difference, listed. A state no URL path reaches, an
 image you cannot read, or a render that fails is `cannot-check`: never guess, and never pass over it.
@@ -33,7 +43,7 @@ image you cannot read, or a render that fails is `cannot-check`: never guess, an
 ## The verdict
 
 Record exactly one. Write the rows with the Write tool to `{{SCRATCH}}/rows.md`, the one place you
-can write. An image is named by its URL or as `image <k>`.
+can write. An image is named by its URL or as `image <k>`; a render path is the tip's render.
 
     work issue-match none --body-file {{SCRATCH}}/rows.md
         one row for every image: image 1 | <render path>
@@ -42,8 +52,17 @@ can write. An image is named by its URL or as `image <k>`.
     work issue-match cannot-check --body-file {{SCRATCH}}/rows.md
         which image or state, and why
 
-A difference of an Apple system face, and its wrapping, is a marked row, under `none` or
-`differences`. It is never counted in `<n>`:
+Where `show` lists linked source pages, every image also has one of these rows, under `none` and
+`differences` alike, none counted in `<n>`:
+
+    image 1 | <render path> | source-render <source render path>
+    image 1 | <render path> | no-source: <why no linked page shows it>
+    image 1 | <render path> | host-drawn <source render path>: at <css-width>x<css-height>: <what differs, in one line>
+
+A `host-drawn` row names the source render too, so an image with one needs no `source-render` row.
+
+A difference of an Apple system face, and its wrapping, on an image no linked page shows, is a
+marked row, under `none` or `differences`. It is never counted in `<n>`:
 
     image 1 | <render path> | apple-face <face>: at <css-width>x<css-height>: <what differs, in one line>
 

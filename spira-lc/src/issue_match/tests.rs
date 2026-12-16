@@ -19,6 +19,7 @@ struct Fake {
     run: testkit::TempDir,
     unreadable: bool,
     rows_unreadable: bool,
+    forge: fn(&[&str]) -> Result<String, String>,
 }
 
 impl Fake {
@@ -35,6 +36,7 @@ impl Fake {
             run: testkit::TempDir::new("issue-match"),
             unreadable: false,
             rows_unreadable: false,
+            forge,
         };
         f.bodies.insert(ITEM.into(), format!("The page.\n{body}"));
         let mut row = LifecycleRow::filed(ITEM);
@@ -139,6 +141,9 @@ impl World for Fake {
     }
     fn body(&self, id: &str) -> Result<String, String> {
         Ok(self.bodies[id].clone())
+    }
+    fn git(&mut self, _: &str, args: &[&str]) -> Result<String, String> {
+        (self.forge)(args)
     }
 }
 
@@ -519,13 +524,13 @@ fn a_webp_is_named_by_its_format_and_an_svg_is_said_to_be_unviewable() {
     let dir = testkit::TempDir::new("issue-match-shapes");
     let file = dir.join("image-1");
     std::fs::write(&file, webp_of(780)).unwrap();
-    let said = describe(&file, "steward render");
+    let said = describe(&file, "steward render").0;
     assert!(
         said.contains("image-1.webp") && said.contains("Pixel width: 780"),
         "{said}"
     );
     std::fs::write(&file, b"<?xml version=\"1.0\"?><svg width=\"9\"/>").unwrap();
-    assert!(describe(&file, "steward render").contains("cannot-check"));
+    assert!(describe(&file, "steward render").0.contains("cannot-check"));
 }
 
 #[test_id(t3lhrcj)]
@@ -534,7 +539,7 @@ fn an_image_of_no_readable_size_is_cannot_check_and_gets_no_render_command() {
     let dir = testkit::TempDir::new("issue-match-unsized");
     let file = dir.join("image-1");
     std::fs::write(&file, b"\xFF\xD8torn").unwrap();
-    let said = describe(&file, "steward render");
+    let said = describe(&file, "steward render").0;
     assert!(said.contains("record `cannot-check`"), "{said}");
     assert!(!said.contains("Render:"), "{said}");
 }
@@ -545,4 +550,275 @@ fn a_pass_whose_row_cannot_be_read_may_not_finish() {
     let mut f = Fake::submitted(&[ONE]);
     f.rows_unreadable = true;
     assert_eq!(done_refusal(&f, PASS).unwrap().0, CANNOT_TELL);
+}
+
+const SHA: &str = "c0ffee0000000000000000000000000000000000";
+const PAGE: &str = "https://github.com/o/r/blob/design/system/docs/design/system/components.html";
+
+/// The checkout of `o/r`, whose forge holds the branch `design/system`.
+fn forge(args: &[&str]) -> Result<String, String> {
+    let dir = "docs/design/system";
+    match args {
+        ["remote", "-v"] => Ok("origin\thttps://github.com/o/r.git (fetch)".into()),
+        ["fetch", "--quiet", "origin"] => Ok(String::new()),
+        ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/design/system^{commit}"] => {
+            Ok(SHA.into())
+        }
+        ["cat-file", "-e", object]
+            if *object == format!("{SHA}:{dir}/components.html") =>
+        {
+            Ok(String::new())
+        }
+        ["ls-tree", SHA, "--", _] => Ok(format!(
+            "100644 blob 1\t{dir}/components.html\n100644 blob 2\t{dir}/components.js\n040000 tree 3\t{dir}/data"
+        )),
+        _ => Err(format!("git {args:?} failed")),
+    }
+}
+
+impl Fake {
+    /// An item of one image, whose issue also says `more`.
+    fn linking(more: &str) -> Fake {
+        let mut f = Fake::submitted(&[ONE]);
+        f.bodies.insert(
+            ITEM.into(),
+            format!("The page.\n![shot]({ONE})\n\n{more}\n"),
+        );
+        f
+    }
+
+    /// A source render of `url` against image `k`, as `steward render --source` keeps it.
+    fn source_render(&self, url: &str, k: usize) -> String {
+        let dir = self
+            .run
+            .join(format!("shots/source.{ITEM}.p-390.780x650/{TIP}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(format!("p-{k}.png"));
+        std::fs::write(&file, b"png").unwrap();
+        let record = Record {
+            url: url.into(),
+            commit: SHA.into(),
+            image: format!("/run/issue-match/{ITEM}/image-{k}.png"),
+        };
+        std::fs::write(format!("{}.source", file.display()), record.text()).unwrap();
+        file.display().to_string()
+    }
+
+    /// A linking item after its pass has read `show`.
+    fn shown() -> Fake {
+        let mut f = Fake::linking(&format!("[source]({PAGE})"));
+        f.say(&["show"], "").unwrap();
+        f
+    }
+}
+
+#[test_id(t7q9csx)]
+#[test]
+fn show_lists_each_linked_source_page_with_the_command_that_renders_it() {
+    let folder = "https://github.com/o/r/tree/design/system/docs/design/system";
+    for link in [PAGE, folder] {
+        let mut f = Fake::linking(&format!("[source]({link})"));
+        let out = f.say(&["show"], "").unwrap();
+        let image = f.run.join(format!("issue-match/{ITEM}/image-1.png"));
+        let command = format!(
+            "steward render demo spira/{ITEM}@{TIP} --source {PAGE} --width <css-px> --image {}",
+            image.display()
+        );
+        assert!(out.contains("## Linked source pages"), "{out}");
+        assert!(out.contains(&format!("### {PAGE}\n")), "{out}");
+        assert!(out.contains(&command), "{out}");
+        assert!(!out.contains("components.js"), "{out}");
+    }
+}
+
+#[test_id(tjcejt1)]
+#[test]
+fn an_attached_page_is_downloaded_and_rendered_from_the_download() {
+    let attached = "https://github.com/user-attachments/files/9/mock.html";
+    let mut f = Fake::linking(attached);
+    let out = f.say(&["show"], "").unwrap();
+    let held = f.run.join(format!("issue-match/{ITEM}/source-1.html"));
+    assert!(held.is_file(), "{out}");
+    assert!(
+        out.contains(&format!(
+            "--source {attached} --file {} --width",
+            held.display()
+        )),
+        "{out}"
+    );
+}
+
+#[test_id(tx3iszq)]
+#[test]
+fn an_issue_that_links_no_html_page_is_shown_as_an_image_alone_is() {
+    let said = |more: &str| {
+        let mut f = Fake::linking(more);
+        let run = f.run.path().display().to_string();
+        f.say(&["show"], "").unwrap().replace(&run, "RUN")
+    };
+    let plain = said("Words.");
+    assert!(!plain.contains("Linked source") && !plain.contains("--source"));
+    for more in [
+        "[jsx](https://github.com/o/r/blob/main/cube.jsx)",
+        "[data](https://github.com/o/r/blob/main/cube.json)",
+    ] {
+        assert_eq!(said(more), plain, "{more}");
+    }
+}
+
+#[test_id(t31ilr1)]
+#[test]
+fn a_source_page_that_cannot_be_fetched_is_named_with_its_error_as_cannot_check() {
+    let gone = "https://github.com/o/r/blob/gone/page.html";
+    let mut f = Fake::linking(gone);
+    let out = f.say(&["show"], "").unwrap();
+    assert!(
+        out.contains(gone) && out.contains("holds no branch") && out.contains("`cannot-check`"),
+        "{out}"
+    );
+    let a = f.render(TIP, "a-390");
+    let (code, why) = f
+        .say(
+            &["none"],
+            &format!("image 1 | {a} | no-source: another screen"),
+        )
+        .unwrap_err();
+    assert!(code == REFUSED && why.contains(gone), "{why}");
+    assert!(f.held());
+}
+
+#[test_id(tgece7k)]
+#[test]
+fn the_shipped_rune_admits_the_source_render_command_show_prints() {
+    let mut f = Fake::linking(PAGE);
+    let out = f.say(&["show"], "").unwrap();
+    let command = out
+        .lines()
+        .find_map(|l| l.strip_prefix("Against image 1: "))
+        .expect(&out)
+        .replace("<css-px>", "390");
+    let rune =
+        std::fs::read_to_string(testkit::manifest_dir().join("../spira/runes/issue-match.rune"))
+            .unwrap();
+    let tools: Vec<String> = rune
+        .lines()
+        .find_map(|l| l.strip_prefix("RUNE_TOOLS=\""))
+        .unwrap()
+        .trim_end_matches('"')
+        .split(',')
+        .map(str::to_string)
+        .collect();
+    assert!(testkit::bash_allows(&tools, &command), "{command}");
+}
+
+#[test_id(t1idznd)]
+#[test]
+fn what_both_renders_share_against_the_image_is_listed_as_the_hosts_and_the_tip_lands() {
+    let mut f = Fake::shown();
+    let (a, s) = (f.render(TIP, "a-390"), f.source_render(PAGE, 1));
+    f.say(
+        &["none"],
+        &format!(
+            "image 1 | {a} | host-drawn {s}: the view-switch icons are another symbol face\n\
+             image 1 | {a} | host-drawn {s}: the select's arrow is another browser's"
+        ),
+    )
+    .unwrap();
+    assert!(!f.held());
+    let note = &f.notes.last().unwrap().1;
+    let (_, host) = note.split_once(HOST_HEADING).expect(note);
+    assert!(
+        host.contains("view-switch icons") && host.contains("select's arrow"),
+        "{note}"
+    );
+}
+
+#[test_id(t3xodog)]
+#[test]
+fn a_counted_row_returns_the_item_and_is_listed_apart_from_the_hosts() {
+    let mut f = Fake::shown();
+    let (a, s) = (f.render(TIP, "a-390"), f.source_render(PAGE, 1));
+    f.say(
+        &["differences", "1"],
+        &format!(
+            "image 1 | {a} | the button is blue\n\
+             image 1 | {a} | host-drawn {s}: another arrow"
+        ),
+    )
+    .unwrap();
+    assert_eq!(f.rows[ITEM].state, BeadState::Rework);
+    let note = &f.notes.last().unwrap().1;
+    let (counted, host) = note.split_once(HOST_HEADING).expect(note);
+    assert!(
+        counted.contains(": 1 difference(s)") && counted.contains("is blue"),
+        "{note}"
+    );
+    assert!(
+        host.contains("another arrow") && !host.contains("is blue"),
+        "{note}"
+    );
+}
+
+#[test_id(tf19np4)]
+#[test]
+fn nothing_is_set_aside_without_a_source_render_of_that_image() {
+    let mut f = Fake::shown();
+    let a = f.render(TIP, "a-390");
+    let other_image = f.source_render(PAGE, 2);
+    let unlinked = f.source_render("https://github.com/o/r/blob/main/x.html", 1);
+    for given in ["", a.as_str(), other_image.as_str(), unlinked.as_str()] {
+        let (code, why) = f
+            .say(
+                &["none"],
+                &format!("image 1 | {a} | host-drawn {given}: an arrow"),
+            )
+            .unwrap_err();
+        assert!(code == REFUSED && why.contains("source render"), "{why}");
+    }
+    assert!(f.held() && f.notes.is_empty());
+}
+
+#[test_id(try8srf)]
+#[test]
+fn a_source_render_is_never_a_render_of_the_tip() {
+    let mut f = Fake::shown();
+    let s = f.source_render(PAGE, 1);
+    let (code, why) = f
+        .say(&["none"], &format!("image 1 | {s} | source-render {s}"))
+        .unwrap_err();
+    assert!(code == REFUSED && why.contains("is not a render"), "{why}");
+    assert!(f.held());
+}
+
+#[test_id(t9tc3oe)]
+#[test]
+fn a_linked_source_takes_each_images_source_render_or_why_no_page_shows_it() {
+    let mut f = Fake::shown();
+    let a = f.render(TIP, "a-390");
+    for (verdict, row) in [
+        (&["none"][..], format!("image 1 | {a}")),
+        (&["differences", "1"][..], format!("image 1 | {a} | blue")),
+    ] {
+        let (code, why) = f.say(verdict, &row).unwrap_err();
+        assert!(code == REFUSED && why.contains("no-source"), "{why}");
+    }
+    assert!(f.held() && f.rows[ITEM].state == BeadState::Submitted);
+    f.say(
+        &["none"],
+        &format!("image 1 | {a} | no-source: it is a print sheet"),
+    )
+    .unwrap();
+    assert!(!f.held());
+    assert!(f.notes.last().unwrap().1.contains("print sheet"));
+}
+
+#[test_id(tzfbcm8)]
+#[test]
+fn a_verdict_on_linked_source_waits_for_show() {
+    let mut f = Fake::linking(PAGE);
+    let a = f.render(TIP, "a-390");
+    let (code, why) = f
+        .say(&["none"], &format!("image 1 | {a} | no-source: none"))
+        .unwrap_err();
+    assert!(code == REFUSED && why.contains("show"), "{why}");
 }

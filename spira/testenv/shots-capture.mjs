@@ -1,15 +1,62 @@
 // Viewport captures of the pages named in SHOTS_PAGES ("slug=/path" words) at each of
 // SHOTS_WIDTHS (W, 900 high, or WxH), written to SHOTS_OUT as <slug>-<entry>.png at SHOTS_SCALE
 // device pixels per CSS pixel. A page that fails to capture exits non-zero naming it.
-import { writeFile } from 'node:fs/promises';
+// With SHOTS_SOURCE_PAGE, that one page of the tree at SHOTS_SOURCE_DIR is served and captured
+// instead, and every request the tree could not answer is listed in SHOTS_OUT/unserved.
+import { readdirSync } from 'node:fs';
+import { readFile, stat, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { extname, join, sep } from 'node:path';
 import { chromium } from 'playwright';
 
-const base = process.env.SHOTS_BASE_URL;
+const source = process.env.SHOTS_SOURCE_PAGE;
+const unserved = new Set();
+const TYPES = {
+  '.html': 'text/html; charset=utf-8', '.htm': 'text/html; charset=utf-8',
+  '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript',
+  '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png',
+  '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp',
+  '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.otf': 'font/otf',
+};
+
+const isFile = (path) => stat(path).then((s) => s.isFile(), () => false);
+
+// A source page names the app's own assets from the server root ("/static/…"), which the tree
+// holds further down: the one file of the tree whose path ends with the request is served.
+async function find(root, files, path) {
+  const direct = join(root, path);
+  if (!direct.startsWith(root + sep)) return null;
+  if (await isFile(direct)) return direct;
+  const under = files.filter((f) => f.endsWith(join(sep, path)));
+  return under.length === 1 ? under[0] : null;
+}
+
+async function serveSource(root) {
+  const files = readdirSync(root, { recursive: true, withFileTypes: true })
+    .filter((e) => e.isFile())
+    .map((e) => join(e.parentPath, e.name));
+  const server = createServer(async (request, response) => {
+    const path = decodeURIComponent(new URL(request.url, 'http://x').pathname);
+    const file = await find(root, files, path);
+    if (!file) {
+      unserved.add(path);
+      response.writeHead(404).end();
+      return;
+    }
+    response.writeHead(200, { 'content-type': TYPES[extname(file).toLowerCase()] || 'application/octet-stream' });
+    response.end(await readFile(file));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  server.unref();
+  return `http://127.0.0.1:${server.address().port}`;
+}
+
+const base = source ? await serveSource(process.env.SHOTS_SOURCE_DIR) : process.env.SHOTS_BASE_URL;
 const out = process.env.SHOTS_OUT;
 const viewports = (process.env.SHOTS_WIDTHS || '').split(',').filter(Boolean);
 const scale = Number(process.env.SHOTS_SCALE || 1);
 const size = process.env.SHOTS_SIZE?.split('x').map(Number);
-const pages = (process.env.SHOTS_PAGES || '').split(/\s+/).filter(Boolean).map((p) => p.split(/=(.*)/s));
+const pages = (source || process.env.SHOTS_PAGES || '').split(/\s+/).filter(Boolean).map((p) => p.split(/=(.*)/s));
 if (!base || !out || !viewports.length || !pages.length) {
   console.error('shots-capture: SHOTS_BASE_URL, SHOTS_OUT, SHOTS_WIDTHS and SHOTS_PAGES are required');
   process.exit(2);
@@ -43,7 +90,8 @@ for (const [slug, path] of pages) {
     try {
       const [width, height = 900] = viewport.split('x').map(Number);
       const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: scale });
-      await page.goto(new URL(path, base).href, { waitUntil: 'networkidle' });
+      const answer = await page.goto(new URL(path, base).href, { waitUntil: 'networkidle' });
+      if (source && !answer.ok()) throw new Error(`the source page answered ${answer.status()}`);
       const png = await page.screenshot({ fullPage: false });
       await page.close();
       await writeFile(`${out}/${slug}-${viewport}.png`, size ? await cropped(png) : png);
@@ -54,4 +102,5 @@ for (const [slug, path] of pages) {
   }
 }
 await browser.close();
+if (source) await writeFile(`${out}/unserved`, [...unserved].sort().map((p) => `${p}\n`).join(''));
 process.exit(failed ? 1 : 0);
