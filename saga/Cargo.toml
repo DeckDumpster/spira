@@ -16,3 +16,8 @@ testkit = { path = "../testkit" }
 
 [features]
 integration = ["spira-test-id/integration", "testkit/integration"]
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+required-features = ["integration"]

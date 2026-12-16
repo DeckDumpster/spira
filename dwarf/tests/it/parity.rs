@@ -189,3 +189,40 @@ fn a_recorded_session_is_read_entry_by_entry_as_it_arrives() {
     }
     assert_eq!(calls, 4);
 }
+
+/// Sessions of two other tools, written from their recordings: every reader takes them.
+#[test_id(tsjrypv)]
+#[test]
+fn every_dwarf_reader_takes_the_sagas_of_other_tools_and_judges_nothing_untold() {
+    let dir = TempDir::new("dwarf-acp");
+    let cases = [
+        ("agy-refused-then-told-why", "unlanded"),
+        ("agy-never-answered", "killed"),
+        ("codex-refused-then-told-why", "unlanded"),
+    ];
+    for (name, outcome) in cases {
+        let from = testkit::manifest_dir().join(format!("../saga/tests/fixtures/acp/{name}.saga"));
+        let saga = dir.path().join(format!("{name}.saga"));
+        std::fs::copy(from, &saga).unwrap();
+        let got = answers(&saga);
+        assert_eq!(got["outcome"], outcome, "{name}");
+        assert_eq!(got["capacity_reset_at"], Value::Null, "{name}");
+        assert_eq!(got["yield_headless"], false, "{name}");
+        assert_eq!(got["at_boundary"], outcome != "killed", "{name}");
+        let tail = got["tail"].as_str().unwrap();
+        assert!(
+            tail.contains("$ run_command") || tail.contains("$ exec_command"),
+            "{name}: {tail}"
+        );
+        let fields = got["session_fields"].as_str().unwrap();
+        assert!(
+            fields.contains("turns=?") && fields.contains("cost_usd=?"),
+            "{name}: {fields}"
+        );
+        let stats = got["stats"].as_str().unwrap();
+        assert!(
+            stats.contains("MODEL=") && !stats.contains("=?"),
+            "{name}: {stats}"
+        );
+    }
+}

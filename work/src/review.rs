@@ -314,6 +314,19 @@ mod agent_tests {
 mod saga_tests {
     use super::*;
 
+    #[test_id(t665hli)]
+    #[test]
+    fn another_tools_saga_is_summarized_and_its_untold_verdict_is_none() {
+        let saga = saga::entries(
+            include_bytes!("../../saga/tests/fixtures/acp/agy-refused-then-told-why.saga"),
+            "",
+        )
+        .unwrap();
+        assert_eq!(verdict_text(&saga), None);
+        let calls: u64 = summarize(&saga, "").tool_calls.values().sum();
+        assert_eq!(calls, 6);
+    }
+
     #[test_id(t5knz0x)]
     #[test]
     fn a_recorded_sessions_saga_gives_the_verdict_and_calls_its_stream_gave() {

@@ -4998,6 +4998,18 @@ mod tests {
         }
     }
 
+    #[test_id(t437fl7)]
+    #[test]
+    fn another_tools_saga_shows_its_last_lines() {
+        let saga = saga::entries(
+            include_bytes!("../../../saga/tests/fixtures/acp/agy-never-answered.saga"),
+            "",
+        )
+        .unwrap();
+        let shown = tail_lines(&saga, 2);
+        assert_eq!(shown.last().unwrap(), "▸ run_command ls -la /work");
+    }
+
     #[test_id(tnmmagv)]
     #[test]
     fn a_fresh_tail_shows_its_lines_and_age_in_pane_and_page() {
