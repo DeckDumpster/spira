@@ -554,7 +554,7 @@ mod tests {
     fn verdict(kind: Kind, name: &str, input: Value) -> Verdict {
         let call = Call {
             at: 0,
-            work_tree: Some("w".into()),
+            work_tree: Some(format!("{}w", system_paths::ROOT)),
             session: None,
             id: "c".into(),
             kind,
