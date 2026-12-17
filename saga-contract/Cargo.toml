@@ -1,0 +1,21 @@
+[package]
+name = "saga-contract"
+license.workspace = true
+version = "1.0.0"
+edition = "2021"
+publish = false
+description = "saga-contract — what a session and Spira may say to each other, and the checker that judges a saga against it."
+
+[dependencies]
+saga = { path = "../saga" }
+serde_json = { version = "1", features = ["preserve_order"] }
+tree-sitter = "=0.22.6"
+tree-sitter-bash = "=0.21.0"
+
+[dev-dependencies]
+spira-test-id = { path = "../spira-test-id" }
+spira-test-support = { path = "../spira-test-support" }
+testkit = { path = "../testkit" }
+
+[features]
+integration = ["saga/integration", "spira-test-id/integration", "spira-test-support/integration", "testkit/integration"]
