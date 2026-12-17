@@ -128,7 +128,7 @@ Work enters through the filing contract, applied by `bead` (reached as `bead.sh`
 
 ```
 bead.sh file "<title>" --for <persona> --repo <name> [--priority N] [--body-file F] \
-    [--depends-on <id>]... [--drafted-by <request>] [--redraft-of <request>] \
+    [--depends-on <id>]... \
     [--issue github:<owner>/<repo>#<n> | --no-issue] [--express]
 ```
 
@@ -136,17 +136,14 @@ bead.sh file "<title>" --for <persona> --repo <name> [--priority N] [--body-file
 The command writes the content and a lifecycle row, which is born `OPEN` and promoted to `READY` once the
 bead's dependency edges are written, and prints the id. Refusals name their fix:
 `bead: repo:<r> is not in the repo map`, `bead: repo:<r> does not admit lane <l>`, an identity guard when
-the text names another repository, and, for a builder bead filed by the Concierge, a missing
-`--drafted-by`. If the content was written and the row was not, the message ends with the repair,
+the text names another repository. If the content was written and the row was not, the message ends with the repair,
 `spira-lc create-bead <id> --ready`.
 
 `--issue` files the bead with that GitHub reference, for any persona. A `--for skuld` filing states its issue:
-`--issue`, or `--redraft-of` naming a request that resolves to one, or `--no-issue`; otherwise it is refused
+`--issue` or `--no-issue`; otherwise it is refused
 (exit 2) and nothing is created. A request filed this way never comments on or closes its issue when it settles.
 
-A Concierge builder filing with `--drafted-by` and no `--body-file` takes its body from the request: the last
-draft of the title, through its `Open:` line, so the Concierge need not work out where a draft ends. A title
-whose last note is an amendment, or that the request does not hold, files nothing.
+A filing `--for builder` enters through Skuld's queue and gets its cover sheet first.
 
 Three more flags shape a work bead. `--parent <id>` files it under a parent bead. `--stack-after <id>` says it
 builds on another bead's unlanded work. `--target "<metric> <op> <value>"` writes a `Target:` line into the

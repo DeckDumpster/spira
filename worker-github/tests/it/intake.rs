@@ -748,38 +748,6 @@ fn unsettled_door(socket: &std::path::Path) -> std::sync::mpsc::Receiver<String>
     calls
 }
 
-#[test_id(to5qye0)]
-#[test]
-fn a_work_filing_that_meets_an_unsettled_verdict_is_filed_within_its_acts_deadline() {
-    let dir = testkit::TempDir::new("intake-unsettled");
-    let socket = dir.path().join("lc.sock");
-    let calls = unsettled_door(&socket);
-    let act = intake::Filing {
-        title: "t".into(),
-        ext_ref: "github:o/r#1".into(),
-        bead_repo: "r".into(),
-        author: "alice".into(),
-        text: "b".into(),
-        reopen_of: vec![],
-        reopen: None,
-        epic: None,
-    };
-    let input = serde_json::to_string(&intake::Pinned {
-        cfg: Default::default(),
-        act,
-    })
-    .unwrap();
-    assert_eq!(
-        worker_github::intake_gh::run_file_work(&socket, &input),
-        Ok("filed github:o/r#1".into())
-    );
-    assert_eq!(
-        calls.try_iter().collect::<Vec<_>>(),
-        ["content ref", "content create", "filing-await wf-1"]
-    );
-    assert!(u128::from(intake::FILE_DEADLINE_MS) >= spira_store::lc_call::PARKED_WAIT.as_millis());
-}
-
 /// Lets the start of `intake.gh` and the `settle` ms after it run, leaves unanswered the read the
 /// due `after` ms later asks, restarts the runtime and its programs at once, and returns what the
 /// observe is asked by that read's deadline. GitHub fails until that due when `failing`.
@@ -841,4 +809,35 @@ fn an_owed_first_read_a_restart_cut_is_made_again_by_its_deadline() {
     let asked = asked_after_a_cut(false, 0, 1, |ask| ask.catch_up);
     let catch_ups = asked.iter().filter(|a| a.catch_up).count();
     assert_eq!(catch_ups, 1, "one more catch-up: {asked:?}");
+}
+
+#[test_id(to5qye0)]
+#[test]
+fn a_work_filing_that_meets_an_unsettled_verdict_is_filed_within_its_acts_deadline() {
+    let dir = testkit::TempDir::new("intake-unsettled");
+    let socket = dir.path().join("lc.sock");
+    let calls = unsettled_door(&socket);
+    let act = intake::Filing {
+        title: "t".into(),
+        ext_ref: "github:o/r#1".into(),
+        bead_repo: "r".into(),
+        author: "alice".into(),
+        text: "b".into(),
+        reopen_of: vec![],
+        reopen: None,
+    };
+    let input = serde_json::to_string(&intake::Pinned {
+        cfg: Default::default(),
+        act,
+    })
+    .unwrap();
+    assert_eq!(
+        worker_github::intake_gh::run_file_work(&socket, &input),
+        Ok("filed github:o/r#1".into())
+    );
+    assert_eq!(
+        calls.try_iter().collect::<Vec<_>>(),
+        ["content ref", "content create", "filing-await wf-1"]
+    );
+    assert!(u128::from(intake::FILE_DEADLINE_MS) >= spira_store::lc_call::PARKED_WAIT.as_millis());
 }

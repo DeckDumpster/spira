@@ -246,11 +246,9 @@ from the snapshot and its saved state and requests `watch.publish`.
 | `wake-audit` | cadence | folds the engine's missed wake-ups: one report per cause | `watch/wake-audit/event` |
 | `duties` | `lifecycle/`, `duties/`, `batches/`, `asks/` | marks a WAITING duty DUE when the row its condition waits on says so, and any open duty overdue at its deadline | `duty/<owner>/<id>` |
 | `supersede-duty` | `lifecycle/`, `readiness/` | adjudicates each supersede request: supersedes the bead when its successor landed, else lifts the hold | `watch/supersede-duty/<id>` |
-| `skuld-drafts` | `lifecycle/`, `planning/` | holds a DONE Skuld request with unfiled drafts until each is filed or declined; once the source check has no objection it files the drafts and applies the replacements (`work skuld-file`, `work skuld-amend`), and on `gaps` before a chain's third round files the redraft and declines the drafts (`work skuld-redraft`, `work skuld-decline`) | `watch/skuld-drafts/<request>`, `watch/skuld-drafts/event` |
 | `forge-hook` | `funnel.state` | holds `watch/forge-hook/funnel` while Funnel is not forwarding `/github` to the listener, and gives `forge.changed` its Funnel-returned cause | `watch/forge-hook/funnel` |
 | `topic-feed` | `topic.feed` | holds `watch/topic-feed/broker` while the runtime is not subscribed to the broker | `watch/topic-feed/broker` |
 | `claim-count` | `lifecycle/`, `readiness/` | a live bead at or past its fourth builder claim | `watch/claim-count/<id>` |
-| `steward-upkeep` | `lifecycle/` | checks a product's brief against the landing ref after an item lands, corrects its Surfaces, and asks the operator for each other amendment | none |
 | `bead-sweep` | `lifecycle/`, `readiness/`, `planning/`, cadence | classifies every live bead (OK, BLOCKED, HELD, ASK, SUSPECT); repairs an open bead with no lifecycle row | `watch/bead-sweep/<id>` |
 | `overrides` | boot, end of a landing, cadence | runs `overrides.sh apply`; the cadence pass is a probe | `watch/overrides/all` while the pass fails |
 | `readiness-dependents` | `lifecycle/` | has the dependents of each changed record judged again | none |

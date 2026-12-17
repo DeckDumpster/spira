@@ -19,7 +19,7 @@ sending it here.
 
 It also runs the watchers' git and release reads: `watch.skew`'s observe and its refresh (fetch,
 fast-forward, release build, verify and activate, then the overrides), `watch.ci_spill`'s observe,
-`steward-change`'s observe, `watch.throughput`'s observe and its round-record clear, and
+`watch.throughput`'s observe and its round-record clear, and
 `watch.transitions`' observe with its phase gauges. A refresh whose activation restarts the
 scheduler stops this program with it, and the open request comes back lost at the restart.
 

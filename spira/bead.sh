@@ -2,7 +2,7 @@
 #
 # bead.sh — file a bead through the contract; never call bd create directly.
 #
-#   bead.sh file "<title>" --for <persona> --repo <name> [--priority N] [--body-file F] [--submitted --tip <sha>] [--json] [--parent <id>] [--drafted-by <request>] [--depends-on <id>]... [--target "<metric> <op> <value>"]
+#   bead.sh file "<title>" --for <persona> --repo <name> [--priority N] [--body-file F] [--submitted --tip <sha>] [--json] [--parent <id>] [--depends-on <id>]... [--target "<metric> <op> <value>"]
 #   bead.sh file "<title>" --kind <kind> [--repo <name>] [--priority N] [--body-file F] [--submitted --tip <sha>] [--json] [--parent <id>] [--target "<metric> <op> <value>"]
 #                                     --submitted --tip <sha> files the item SUBMITTED at <sha> and
 #                                     creates refs/heads/spira/<id> there in the repo's checkout;
@@ -16,18 +16,9 @@
 #                                     (`repo-contract check`); without it that filing is refused
 #   bead.sh file ... --flip-test <test>
 #                                     record the flipped test the item fixes on it, in the create
-#   bead.sh owed-done --request <id> --title "<title>" --did "<what was done>"
-#                                     record that the steps a Skuld draft owes before filing are done
-#   bead.sh decline-draft --request <id> --title "<title>" --reason "<why>"
-#   bead.sh withdraw-decline --request <id> --title "<title>" --reason "<why>"
-#                                     record that a Skuld draft is not filed (no filing files it),
-#                                     or withdraw that record
 #   bead.sh lint [--all|<id>...]     check that beads in the store satisfy the contract
 #   bead.sh contract                 legal personas, repos and kinds, read from source
 #   bead.sh amend <id> [--note "<text>"] [--body-file F --replace | --append-body F] [--express] [--priority N]
-#   bead.sh amend <id> --replace --drafted-by <request> [--body-file F]
-#                                     apply the request's `### Replace <id>:` note while the item
-#                                     is READY or REWORK
 #   bead.sh amend <id> --live --note "<text>" | --append-body F [--ack-within <dur>]
 #                                     block the live dwarf until `work ack <amend-id>`; default 10m
 #   bead.sh amend <id> --ack <amend-id> --accept | --decline "<why>"

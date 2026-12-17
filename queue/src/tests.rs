@@ -3078,7 +3078,6 @@ impl T {
             blocked_by: Vec::new(),
             reason: None,
             holds: Vec::new(),
-            issue_match: None,
             stack: Default::default(),
             ejected_red_tip: None,
             round_red_tip: None,

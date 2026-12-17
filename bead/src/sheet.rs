@@ -60,7 +60,9 @@ pub fn parse(text: &str) -> Result<Sheet, String> {
                 value.push_str(line.trim_end());
             }
             (None, None) if line.trim().is_empty() => {}
-            (None, None) => return Err(format!("the sheet starts with none of its fields: {line}")),
+            (None, None) => {
+                return Err(format!("the sheet starts with none of its fields: {line}"))
+            }
         }
     }
     let get = |name: &str| {
@@ -79,12 +81,20 @@ pub fn parse(text: &str) -> Result<Sheet, String> {
         "ready" => Verdict::Ready,
         "question" => Verdict::Question,
         "no" => Verdict::No,
-        other => return Err(format!("`Verdict:` is ready, question or no, not `{other}`")),
+        other => {
+            return Err(format!(
+                "`Verdict:` is ready, question or no, not `{other}`"
+            ))
+        }
     };
     Ok(Sheet {
         priority: match priority.as_bytes() {
             [b'P', n @ b'0'..=b'3', ..] => n - b'0',
-            _ => return Err(format!("`Priority:` starts with P0, P1, P2 or P3, not `{priority}`")),
+            _ => {
+                return Err(format!(
+                    "`Priority:` starts with P0, P1, P2 or P3, not `{priority}`"
+                ))
+            }
         },
         waits_for: waits
             .split(|c: char| c.is_whitespace() || matches!(c, ',' | ':' | ';' | '(' | ')' | '.'))
@@ -103,7 +113,10 @@ pub fn parse(text: &str) -> Result<Sheet, String> {
 
 /// What a reader sees above the request.
 pub fn section(sheet: &str) -> String {
-    format!("## Cover sheet (added by Skuld; the request below wins)\n\n{}\n", sheet.trim())
+    format!(
+        "## Cover sheet (added by Skuld; the request below wins)\n\n{}\n",
+        sheet.trim()
+    )
 }
 
 #[cfg(test)]

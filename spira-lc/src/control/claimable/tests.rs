@@ -32,7 +32,6 @@ fn ctx() -> Ctx {
         incident_label: "incident".into(),
         pilgrim_label: "pilgrimage".into(),
         skuld_label: "draft".into(),
-        steward_label: "steward".into(),
         ..Ctx::default()
     }
 }

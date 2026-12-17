@@ -59,7 +59,6 @@ const CONFIG: &[(&str, &str)] = &[
     ("SPIRA_HOME_REPO_SHIPS_RELEASE", "true"),
     ("SPIRA_SCOPE_LABEL", "scope"),
     (hs::HOME_REPO_KEY, "home-repo"),
-    (hs::MATCH_DEADLINE_KEY, "3600"),
 ];
 
 fn argv(input: &str) -> Vec<String> {

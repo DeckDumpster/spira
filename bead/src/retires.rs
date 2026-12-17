@@ -446,17 +446,4 @@ mod tests {
             .unwrap()
             .contains("draft 1"));
     }
-
-    #[test_id(tjy3fsd)]
-    #[test]
-    fn a_draft_the_line_names_is_replaced_by_the_id_it_was_filed_as_and_waits_until_it_is() {
-        let text =
-            "x\nRetires: the alarm; replaced by draft 2\nRetires: the sender; replaced by sp-z\n";
-        let filed = |n: u32| (n == 2).then(|| "sp-two".to_string());
-        assert_eq!(
-            with_filed(text, &filed).unwrap(),
-            "x\nRetires: the alarm; replaced by sp-two\nRetires: the sender; replaced by sp-z\n"
-        );
-        assert_eq!(with_filed(text, &|_| None), Err(2));
-    }
 }

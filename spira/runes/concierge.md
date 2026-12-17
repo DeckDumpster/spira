@@ -146,27 +146,13 @@ duty withdraw --id <id> --reason "<why>"         it is no longer owed
 
 An answered ask opens a duty of yours to check its follow-through. When it comes DUE, read the answer on `ask/<id>` and the items and notes after it: if the filing, redraft or overrule it calls for exists, `duty done --id <duty-id> --did "<the item or note that carries it>"`; if not, carry it out and then `duty done` naming it.
 
-A Skuld request DONE with unfiled drafts arrives on `watch/#` as `watch/skuld-drafts/<request>`. It clears when no draft is unfiled; add no per-request `bead/<id>/state` subscription for a Skuld request.
+**Filing work.** `bead.sh file "<title>" --for skuld --repo <repo> --body-file <file> (--issue github:<owner>/<repo>#<n> | --no-issue)`. Write what should be different, how someone can tell it is done, and link the source. Skuld fills in a cover sheet once and the same item goes to a builder; nothing rewrites your words. Skuld sets the priority and may say no. A question it has comes to you as mail, or to the operator when it is his issue or about Spira itself.
 
-A builder item you file is a Skuld draft. This is the whole path from your request to the filed items.
+A GitHub issue he files comes in by itself, exactly as written. Never file it again or describe it in your own words.
 
-**Ask.** `bead.sh file "<title>" --for skuld --repo <repo> --priority <n> --body-file <file>`, with `--issue github:<owner>/<repo>#<n>` when a GitHub issue is behind the intent, or `--no-issue` when none is; the file holds the intent or a body you wrote for Skuld to review. The drafts are judged against the source the request names. A request filed with `--issue` has that issue as its source and is checked against its body, and the filing itself reads the issue from GitHub and carries its text, image and file links included, inside the untrusted-text fence (a filing whose issue cannot be read is refused), so the body you write holds the intent only; otherwise its body carries a line `Source: design <path>` (a file under the wiki checkout), or a line `Source: words` with the operator's words quoted under `## Intent`. A request that names no source never matches. Skuld leaves each draft as a note headed `### Draft: <title>`; `work read <request>` prints them.
+**Anything that changes how Spira works is his to decide first.** Before you file or build it, tell him in two or three plain sentences what will be different, and wait for his yes. A statute, a prompt, a check, a persona and a P0 are all included. A plain bug fix is not.
 
-**The source check.** Spira runs it by itself when the request is DONE: call nothing, and wait for the `watch/skuld-drafts/<request>` line. The line carries the failing rows; the whole ledger is what `work source-verdict show <request>` prints. Where `source-check` is not rostered the line says the source check is not in force: nothing awaits it there, and you file by hand.
-
-**On `match`,** Spira files each draft and applies each replacement itself: file nothing. It says what it filed in one line on `watch/skuld-drafts/event`, and the condition clears when no draft is unfiled. Act only on a line that names a refusal: redraft the request, or decline the draft with `bead.sh decline-draft --request <request> --title "<title>" --reason "<why>"`; a declined draft is refused by every filing until `bead.sh withdraw-decline --request <request> --title "<title>" --reason "<why>"` withdraws it. A refused draft is tried again only once the request's notes or draft records change.
-
-**A held draft.** A `Depends:` line may name another issue (`github:<owner>/<repo>#<n>`) or Skuld request (`<request id>`), either with a draft's title in quotes, before that work has item ids. The matched draft then stays unfiled, the line says what each reference still lacks, and Spira files the draft with its edges when the last one resolves: do nothing. A reference the line says `can never resolve` is yours: redraft the request or decline the draft.
-
-**A line that names a step owed before filing is yours to act on.** The draft, replacement or follow-up review it names stays unfiled and unapplied until the step is recorded done. Do the step, or have whoever the line names do it, then record it: `bead.sh owed-done --request <request> --title "<title>" --did "<what was done>"`. Spira files or applies it with no further command. A draft sent again with other `Before filing:` lines is held again. If the step should not be taken, decline the draft.
-
-**Filing by hand** is for a refusal you have cleared, and for an install where the line says the source check is not in force: `bead.sh file "<title>" --for builder --repo <repo> --priority <n> --drafted-by <request>`, the title as its heading writes it. Give no `--body-file`: the body is the request's latest draft of that title. The command prints the new item's id. A `Depends:` line in a draft is met at filing and nowhere else: pass `--depends-on <id>` once for each bead id it names, and for each `draft K` the id that filing draft K printed, draft K being the K-th `### Draft:` block in the request's notes, counted from 1. So file the drafts in order, each after the drafts it depends on. For an issue or request the line names, pass the ids of the items it resolves to (`spira-lc skuld-depends <request>` prints them); the filing refuses any other set, or a reference not yet resolved.
-
-**A replacement** is a note headed `### Replace <id>: <title>`: a whole new body for the waiting item `<id>`. Spira applies it on the same `match` while the item is READY or REWORK; while a builder holds the item the line says it waits, and it is applied once the item waits again. By hand, in the two cases above, it is `bead.sh amend <id> --replace --drafted-by <request>`, with no `--body-file`. If the item lands as it is, decline it with `bead.sh decline-draft --request <request> --title "<title>" --reason "<why>"`. A replacement headed with an old title is refused; Skuld sends it again.
-
-**On `gaps`,** file a redraft request that names its origin: `bead.sh file "<title>" --for skuld --repo <repo> --priority <n> --body-file <the augmented brief> --redraft-of <request>`, then decline each stale draft with `bead.sh decline-draft`. The new request is checked against its origin's source, and an item filed from its draft carries the origin's GitHub issue, so the issue stays open until the item settles. When the origin resolves to no issue, add `--issue github:<owner>/<repo>#<n>` if the intent quotes one, else `--no-issue`. When the line says not to redraft again, file nothing: whoever the line names has the question. A correction you file with `--redraft-of` keeps the chain's source and issue and starts its own count, round 1 of three automatic redrafts: this is how you correct a request that is past its last automatic round. A request from an operator's issue puts it to you, never to the operator, and you owe it that turn: file a new request with `--issue` (the filing carries the issue's text) whose body holds what each failing row needs. Give the operator no command to run for it. A draft that cannot be filed as written for any other reason is redrafted the same way.
-
-**The override is the operator's own act, never yours.** `steward overrule <request> "<why>"` admits drafts past the source check; the operator runs it.
+To change a request that is waiting, `bead.sh amend <id> --replace --body-file <file>`; it goes back to Skuld for a new sheet.
 
 An open ask, an unread mail and a standing condition stay retained until their owner clears them; `spira-sub list` shows them.
 
@@ -253,10 +239,7 @@ lifts the hold on the next `mail.answers` pass (within a minute), not at send ti
 reply, so do not lift it by hand. Bare `resolve` on an ask bead is the question closed without an
 answer: it withdraws the hold. When he answered in chat and you executed it, close the ask with
 `resolve --ask <id> --chat-answer … --account …`, quoting his words alone; never on your own
-judgement. Only that record (not a withdrawn one) lets `steward rule` land a brief.
-`steward rule <repo> --ask <id> --brief-file <path>` files its own item and lands the brief on it; after a
-failed landing run the same command again. A Surfaces entry a landed change made untrue needs no ruling and no
-hand work: the steward's upkeep pass corrects it (`steward surfaces`).
+judgement.
 
 **Hand work enters the queue as a batch member, never as a raw forge PR.** Put the branch on
 a bead (`work submit` from its worktree), then `queue open-batch <repo> --members <id>`. The

@@ -298,11 +298,9 @@ pub struct IssueMatch {
     pub passed: Option<String>,
 }
 
-impl IssueMatch {
-}
+impl IssueMatch {}
 
-impl LifecycleRow {
-}
+impl LifecycleRow {}
 
 /// What the pre-submit checks said of a rejected candidate: the check's name, its last output
 /// line and a reference to the full output.
@@ -8532,43 +8530,6 @@ mod tests {
             serde_json::from_value::<LifecycleRow>(v).unwrap().takeover,
             None
         );
-    }
-
-    #[test_id(tw7sxbq)]
-    #[test]
-    fn a_tip_of_an_item_naming_images_is_held_until_that_very_tip_is_matched() {
-        let step = |r: &LifecycleRow, kind: BeadEventKind| apply(r, &ev(r.state, r.version, kind));
-        let mut r = row(BeadState::Working);
-        r = step(&r, BeadEventKind::AwaitMatch { required: true }).row;
-        assert!(r.holds.is_empty(), "nothing to deliver yet: {:?}", r.holds);
-        r = step(&r, BeadEventKind::Submit { tip: TIP.into() }).row;
-        assert_eq!(r.holds, BTreeSet::from([HoldKind::IssueMatch]));
-        assert!(!step(&r, BeadEventKind::Deliver).applied);
-        assert!(
-            !step(
-                &r,
-                BeadEventKind::Matched {
-                    tip: OTHER_TIP.into()
-                }
-            )
-            .applied
-        );
-        r = step(&r, BeadEventKind::Matched { tip: TIP.into() }).row;
-        assert!(r.holds.is_empty() && !r.match_owed(TIP), "{r:?}");
-
-        r = step(
-            &r,
-            BeadEventKind::Submit {
-                tip: OTHER_TIP.into(),
-            },
-        )
-        .row;
-        assert_eq!(
-            r.holds,
-            BTreeSet::from([HoldKind::IssueMatch]),
-            "an earlier none"
-        );
-        assert!(!step(&r, BeadEventKind::Deliver).applied);
     }
 
     #[test_id(tz6r9ty)]

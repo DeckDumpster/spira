@@ -46,7 +46,7 @@ Config keys read through `spira_config::process::cfg`:
 | `SPIRA_GH_INTAKE_PRIORITY` | Priority of a work bead, `0` to `4`. |
 | `SPIRA_GH_INTAKE_API` | API base URL; empty means `https://api.github.com`. |
 | `SPIRA_SCOPE_LABEL` | The label a dwarf's claim predicate needs; every work bead must carry it. |
-| `SPIRA_SKULD_LABEL` | The drafting partition label: a work bead is filed as a request to draft builder items, not as a builder item. |
+| `SPIRA_SKULD_LABEL` | Skuld's partition label: a work bead gets its cover sheet there before a builder takes it. |
 | `SPIRA_MAIL_BIN` | A stand-in mail program for fixtures; empty sends in-process. |
 | `SPIRA_GH` | The `gh`-like program the closeout runs; empty means `gh`. The environment variable `GH_TIMEOUT` (default 120 s) bounds each call. |
 | `SPIRA_METRICS_ENDPOINT` | Where the program's run metric is pushed. |

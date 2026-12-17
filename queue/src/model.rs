@@ -208,8 +208,7 @@ pub struct LcBeadRow {
     pub repo: Option<String>,
 }
 
-impl LcBeadRow {
-}
+impl LcBeadRow {}
 
 fn stack_tips_any<'de, D: serde::Deserializer<'de>>(
     d: D,

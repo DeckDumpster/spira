@@ -233,11 +233,7 @@ fn main() {
     let runs_tool = work::LANE_VERBS.contains(&verb.as_str())
         || matches!(
             verb.as_str(),
-            "file-followup"
-                | "split"
-                | "submit"
-                | "ack"
-                | "sheet"
+            "file-followup" | "split" | "submit" | "ack" | "sheet"
         );
     let wait = if runs_tool { TOOL_TIMEOUT } else { REPLY_WAIT };
     let answer = answered(&send, &req, wait);
@@ -258,7 +254,13 @@ fn main() {
 }
 
 fn prime() -> i32 {
-    print!("{}", work::help::prime(&session_persona()));
+    print!(
+        "{}",
+        work::help::prime(
+            &session_persona(),
+            std::path::Path::new("spira/runes").is_dir(),
+        )
+    );
     for w in unresolved_programs() {
         println!("\nwork prime: warning: {w}");
     }

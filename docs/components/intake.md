@@ -83,8 +83,8 @@ probe finds its reference in the store. Until then the filing is asked for again
 digest.
 
 **Filed bead.** A work bead carries the scope label, the drafting label (`SPIRA_SKULD_LABEL`) and
-`repo:<bead repo>`, at priority `SPIRA_GH_INTAKE_PRIORITY`. It is a request: a drafting dwarf reads the issue
-text, which is fenced as untrusted data, and drafts the builder items. An untrusted record carries only
+`repo:<bead repo>`, at priority `SPIRA_GH_INTAKE_PRIORITY`. Its body is the issue as its author
+wrote it. Skuld adds a cover sheet and the same bead goes to a builder; when it lands the issue closes. An untrusted record carries only
 `gh-untrusted` at priority 4, so no dwarf claims it.
 
 **Conditions.** A refusal that stays true is retained as a condition rather than repeated: an unresolvable

@@ -359,7 +359,7 @@ pub static ENTRIES: &[Entry] = &[
     },
     Entry {
         verb: "review",
-        does: "Launches one read-only reviewer session over your bead's text and your branch's diff, and prints its findings, one `- file:line — what to change` per line. It changes nothing.",
+        does: "Have a second reader check your change before you hand it in.",
         when: "Before you submit. Answer each finding in your submission.",
         args: &["[--timeout SECONDS]   (default 600)", "[--base REF]   (default local/main)"],
         checks: &["the bead's text is read through `work show`", "the reviewer runs with your persona's configured model", "a reviewer that outlives the timeout is stopped; exit 124", "a review that cannot run exits 3"],
@@ -562,11 +562,14 @@ const BUILDER: &[&str] = &["show", "test", "checks", "submit", "logs", "ask", "n
 const SKULD: &[&str] = &["show", "read", "search", "sheet"];
 
 /// What `persona` is told of its tools: each command's own description, and nothing written twice.
-pub fn prime(persona: &str) -> String {
+///
+/// `own` is whether this is Spira's own repository, the one whose changes a second reader checks.
+pub fn prime(persona: &str, own: bool) -> String {
     let skuld = persona == "skuld";
     let mut s = String::from("Your tools (`work help <command>` explains any of them):\n\n");
     let verbs = if skuld { SKULD } else { BUILDER };
-    for e in verbs.iter().filter_map(|v| entry(v)) {
+    let review = (own && !skuld).then_some(&"review");
+    for e in verbs.iter().chain(review).filter_map(|v| entry(v)) {
         let _ = writeln!(s, "  work {:<9} {}", e.verb, e.does);
     }
     if skuld {

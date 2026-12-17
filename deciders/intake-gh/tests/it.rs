@@ -57,10 +57,6 @@ fn untrusted() -> gh::KnownRef {
     }
 }
 
-fn accepted() -> gh::Accept {
-    gh::Accept { slug: SLUG.into(), number: 6, actor: Some("maint".into()), has_access: true, hidden: false, epic: Ok(None) }
-}
-
 type Told = Arc<std::sync::Mutex<Vec<Result<String, String>>>>;
 
 fn rig(
@@ -126,26 +122,6 @@ fn the_task_registers_from_its_directory_alone_and_a_wake_observes_the_forge_and
     rig.advance(0).expect("the turn runs");
     let asked = names(&rig);
     assert_eq!(&asked[..3], [gh::OBSERVE, gh::FILE_UNTRUSTED, gh::DIGEST], "{asked:?}");
-}
-
-#[test_id(tk4w9ep)]
-#[test]
-fn a_promoted_untrusted_record_the_handler_journaled_is_closed_by_a_store_call_the_served_store_runs_and_the_issue_filed_as_work() {
-    let store = LcStore::serving("gh-promoted");
-    let told = Told::default();
-    let (mut rig, stream, tick, declared) = rig(&store, snapshot(vec![untrusted()], vec![accepted()]), Some(told.clone()));
-    journaled(&mut rig, &declared, &[("seen", "[6]"), ("untrusted", "[6]")]);
-    let (_, reg) = registered::<gh::Decide>(DECLARATION, ROW, &[]);
-    rig.reopen(reg).expect("the runtime restarts");
-    rig.tick(&stream, tick).expect("the wake runs");
-    rig.advance(0).expect("the turn runs");
-    let asked = names(&rig);
-    assert_eq!(&asked[..3], [gh::OBSERVE, "store.call", gh::FILE_WORK], "{asked:?}");
-    let argv = decider::store_argv(&rig.requested()[1].input).unwrap();
-    assert_eq!(argv, ["close", "sp-untrusted", "--reason-file", "-", "--actor", "gh-intake"]);
-    let said = told.lock().unwrap().clone();
-    let refused = said[0].clone().unwrap_err();
-    assert!(refused.contains("spira-lc close: sp-untrusted"), "the served store ran the close: {refused}");
 }
 
 #[test_id(tu8h2cn)]

@@ -260,7 +260,6 @@ that instead. It issues `close-ask --exit answered --channel chat` with his word
 as the closer, which lifts the hold and closes the bead with `ask answered: <words>` followed by the account. Only
 then does it close the bead's lifecycle: closing the bead of an open ask withdraws it, and a withdrawn ask takes
 no answer. It is for executing an answer he gave, never a session's own judgement (`law-only-the-operator-closes-his-ask`);
-`steward rule` accepts the record it leaves.
 
 ## How it fails
 

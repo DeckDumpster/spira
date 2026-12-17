@@ -386,8 +386,7 @@ fn report_outcome(
             ..
         } => (outcome.closes_issue() || *sibling_closes, *shared, pairing),
     };
-    if let (true, Siblings::Settled { items, .. }) = (closes, &siblings) {
-    }
+    if let (true, Siblings::Settled { items, .. }) = (closes, &siblings) {}
     let partner_posted = pairing
         .group
         .iter()
@@ -700,13 +699,7 @@ pub fn gh_issue_closeout(
     closeout_step(d, ctx, id, sha, repo_path)
 }
 
-fn closeout_step(
-    d: &Deps,
-    ctx: &Ctx,
-    id: &str,
-    sha: &str,
-    repo_path: &Path,
-) -> Vec<String> {
+fn closeout_step(d: &Deps, ctx: &Ctx, id: &str, sha: &str, repo_path: &Path) -> Vec<String> {
     let mut log = Vec::new();
     // A left-open bead has said its part: closing from here would skip the comment that names
     // every commit, which belongs to the landing that settles the last item.
@@ -741,8 +734,7 @@ fn closeout_step(
             return log;
         }
     };
-    if let Siblings::Settled { items, .. } = &siblings {
-    }
+    if let Siblings::Settled { items, .. } = &siblings {}
     let (sha_short, own) = landed_comment(d, repo_path, &gh_repo, sha);
     if !run_state::reported_exists(&ctx.run, id) {
         let body = match &siblings {
@@ -2130,165 +2122,5 @@ mod tests {
         }
     }
 
-    const PICTURED: &str = "github:o/r#9";
-    const SHOT_A: &str = "https://example.test/a.png";
-    const SHOT_B: &str = "https://example.test/b.png";
-
-    /// An issue embedding `shots`, its Skuld request, and one landed item per entry of `items`,
-    /// each naming the shots it lists; no verdict is recorded on any.
-    fn pictured_world(shots: &[&str], items: &[(&str, &[&str])]) -> World {
-        let w = World::default();
-        w.bead("sp-req", PICTURED, "OPEN", "", "", "");
-        let issue: String = shots.iter().map(|s| format!("![shot]({s})\n")).collect();
-        w.describe("sp-req", &issue, None, &["scribe"]);
-        for (id, named) in items {
-            w.bead(id, PICTURED, "LANDED", "", &format!("{id}-merge"), "");
-            let desc: String = named.iter().map(|s| format!("match {s}\n")).collect();
-            w.describe(id, &desc, Some("sp-req"), &[]);
-            w.beads.borrow_mut().get_mut(*id).unwrap().tip = format!("{id}-tip");
-        }
-        w
-    }
-
-    impl World {
-        fn describe(&self, id: &str, desc: &str, drafted_by: Option<&str>, labels: &[&str]) {
-            let mut show = self.show.borrow_mut();
-            let row = show.get_mut(id).unwrap();
-            row["description"] = desc.into();
-            if let Some(r) = drafted_by {
-                row["metadata"] = serde_json::json!({ bead::DRAFTED_BY_KEY: r });
-            }
-            if !labels.is_empty() {
-                row["labels"] = serde_json::json!(labels);
-            }
-        }
-        fn record(&self, id: &str, matched: Matched) {
-            self.beads.borrow_mut().get_mut(id).unwrap().matched = matched;
-        }
-        fn passed(&self, id: &str) {
-            self.record(id, Matched::Passed(format!("{id}-tip")));
-        }
-    }
-
-    #[test_id(t5ja8ng)]
-    #[test]
-    fn an_issue_whose_image_has_no_match_stays_open_with_one_comment_and_one_ask() {
-        let tmp = testkit::TempDir::new("gh-intake-unmatched");
-        let w = pictured_world(&[SHOT_A], &[("sp-i", &[SHOT_A])]);
-        let (gh, mail) = (FakeGh::default(), FakeMail::default());
-        drain_over(&w, &gh, &mail, tmp.path());
-        assert!(gh.closes.borrow().is_empty());
-        {
-            let comments = gh.comments.borrow();
-            assert_eq!(comments.len(), 1, "{comments:?}");
-            assert!(comments[0].2.contains(SHOT_A), "{comments:?}");
-        }
-        {
-            let asks = mail.concierge.borrow();
-            assert_eq!(asks.len(), 1);
-            assert!(
-                asks[0].0.contains(PICTURED) && asks[0].1.contains("sp-i"),
-                "{asks:?}"
-            );
-        }
-        assert!(
-            w.rows.borrow().contains_key("sp-i"),
-            "the row stays pending"
-        );
-        drain_over(&w, &gh, &mail, tmp.path());
-        assert_eq!(gh.comments.borrow().len(), 1, "no second comment");
-        assert_eq!(mail.concierge.borrow().len(), 1, "no second ask");
-        assert!(gh.closes.borrow().is_empty());
-        assert_eq!(w.rows.borrow()["sp-i"].attempts, 0);
-        w.passed("sp-i");
-        drain_over(&w, &gh, &mail, tmp.path());
-        assert_eq!(gh.closes.borrow().len(), 1, "a later match closes it");
-        assert!(w.rows.borrow().is_empty());
-    }
-
-    #[test_id(tevj3il)]
-    #[test]
-    fn an_issue_whose_only_image_is_matched_closes_with_the_one_commit_comment() {
-        let tmp = testkit::TempDir::new("gh-intake-matched");
-        let w = pictured_world(&[SHOT_A], &[("sp-i", &[SHOT_A])]);
-        w.passed("sp-i");
-        let (gh, mail) = (FakeGh::default(), FakeMail::default());
-        drain_over(&w, &gh, &mail, tmp.path());
-        assert_eq!(gh.closes.borrow().len(), 1);
-        let comments = gh.comments.borrow();
-        assert_eq!(comments.len(), 1);
-        assert!(
-            comments[0].2.starts_with("Fixed in sp-i-me"),
-            "{comments:?}"
-        );
-        assert!(mail.concierge.borrow().is_empty());
-    }
-
-    #[test_id(teniucb)]
-    #[test]
-    fn two_items_each_naming_one_image_close_the_issue_once_both_are_matched() {
-        let tmp = testkit::TempDir::new("gh-intake-two-images");
-        let w = pictured_world(
-            &[SHOT_A, SHOT_B],
-            &[("sp-i", &[SHOT_A]), ("sp-j", &[SHOT_B])],
-        );
-        let (gh, mail) = (FakeGh::default(), FakeMail::default());
-        w.passed("sp-i");
-        drain_over(&w, &gh, &mail, tmp.path());
-        assert!(
-            gh.closes.borrow().is_empty(),
-            "the second image has no match"
-        );
-        assert!(gh
-            .comments
-            .borrow()
-            .iter()
-            .all(|c| c.2.contains(SHOT_B) && !c.2.contains(SHOT_A)));
-        w.passed("sp-j");
-        drain_over(&w, &gh, &mail, tmp.path());
-        assert_eq!(gh.closes.borrow().len(), 1);
-        assert!(w.rows.borrow().is_empty());
-    }
-
-    #[test_id(tud0tj8)]
-    #[test]
-    fn an_image_no_item_names_holds_the_issue_open_and_says_so() {
-        let tmp = testkit::TempDir::new("gh-intake-unnamed-image");
-        let w = pictured_world(&[SHOT_A, SHOT_B], &[("sp-i", &[SHOT_A])]);
-        w.passed("sp-i");
-        let (gh, mail) = (FakeGh::default(), FakeMail::default());
-        drain_over(&w, &gh, &mail, tmp.path());
-        assert!(gh.closes.borrow().is_empty());
-        let comments = gh.comments.borrow();
-        assert!(
-            comments[0]
-                .2
-                .contains(&format!("{SHOT_B}: no item names it")),
-            "{comments:?}"
-        );
-    }
-
-    #[test_id(t56qha4)]
-    #[test]
-    fn a_verdict_that_cannot_be_read_closes_nothing() {
-        let tmp = testkit::TempDir::new("gh-intake-verdict-unreadable");
-        let w = pictured_world(&[SHOT_A], &[("sp-i", &[SHOT_A])]);
-        w.record("sp-i", Matched::Unreadable("not a tip".into()));
-        let (gh, mail) = (FakeGh::default(), FakeMail::default());
-        drain_over(&w, &gh, &mail, tmp.path());
-        assert!(gh.closes.borrow().is_empty() && gh.comments.borrow().is_empty());
-        assert!(mail.concierge.borrow().is_empty());
-        assert_eq!(w.rows.borrow()["sp-i"].attempts, 1);
-    }
-
-    #[test_id(t3unecf)]
-    #[test]
-    fn a_verdict_recorded_for_another_tip_does_not_count() {
-        let tmp = testkit::TempDir::new("gh-intake-verdict-stale");
-        let w = pictured_world(&[SHOT_A], &[("sp-i", &[SHOT_A])]);
-        w.record("sp-i", Matched::Passed("an-older-tip".into()));
-        let (gh, mail) = (FakeGh::default(), FakeMail::default());
-        drain_over(&w, &gh, &mail, tmp.path());
-        assert!(gh.closes.borrow().is_empty());
-    }
+    impl World {}
 }

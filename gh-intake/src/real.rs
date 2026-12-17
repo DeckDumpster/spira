@@ -807,33 +807,6 @@ mod lifecycle_tests {
         assert_eq!(stamped(r#","updated_at":"soon""#), u64::MAX);
     }
 
-    #[test_id(trcerxl)]
-    #[test]
-    fn show_reads_the_verdict_recorded_for_a_tip_and_refuses_a_record_that_is_none() {
-        let read = |record: &str| {
-            parse_show(
-                Some(0),
-                format!(r#"{{"bead":{{"state":"LANDED","tip":"tt"{record}}}}}"#).as_bytes(),
-            )
-            .unwrap()
-            .unwrap()
-            .matched
-        };
-        assert_eq!(read(""), Matched::Unrecorded);
-        assert_eq!(
-            read(r#","issue_match":{"passed":null}"#),
-            Matched::Unrecorded
-        );
-        assert_eq!(
-            read(r#","issue_match":{"passed":"tt"}"#),
-            Matched::Passed("tt".into())
-        );
-        assert!(matches!(
-            read(r#","issue_match":{"passed":7}"#),
-            Matched::Unreadable(_)
-        ));
-    }
-
     #[test_id(tnfcfdj)]
     #[test]
     fn pending_rows_read_with_their_ask_and_attempts() {

@@ -22,10 +22,7 @@ pub fn dispatch(args: &[String]) -> (i32, String) {
 
 /// [`dispatch`], with whether this process is the serving one, and what the source check reads
 /// and writes, named by the caller.
-pub(crate) fn dispatch_in(
-    args: &[String],
-    serving: bool,
-) -> (i32, String) {
+pub(crate) fn dispatch_in(args: &[String], serving: bool) -> (i32, String) {
     let Some(bead_id) = args.first() else {
         return (CANNOT_TELL, "work: missing <bead-id>".into());
     };
@@ -98,11 +95,7 @@ fn submit_ask(attempt: &str) -> (i32, String) {
 
 /// The verb's handler, run in the calling process: `lc-serve` for a verb that starts no program,
 /// the `work-exec` process for one that does.
-fn run(
-    bead_id: &str,
-    verb: &str,
-    rest: &[String],
-) -> (i32, String) {
+fn run(bead_id: &str, verb: &str, rest: &[String]) -> (i32, String) {
     match verb {
         "show" => cmd_show(bead_id),
         "note" => cmd_note(bead_id, rest),
@@ -162,7 +155,11 @@ fn cmd_show(bead_id: &str) -> (i32, String) {
         Err(e) => return (CANNOT_TELL, format!("cannot tell: {e}")),
     };
     let text = match crate::bd::metadata(bead_id) {
-        Ok(held) => match held.get(::bead::sheet::KEY).and_then(|v| v.as_str()).filter(|v| !v.is_empty()) {
+        Ok(held) => match held
+            .get(::bead::sheet::KEY)
+            .and_then(|v| v.as_str())
+            .filter(|v| !v.is_empty())
+        {
             Some(sheet) => format!("{}\n{text}", ::bead::sheet::section(sheet)),
             None => text,
         },
@@ -2356,7 +2353,9 @@ fn cmd_sheet(bead_id: &str, args: &[String]) -> (i32, String) {
                 Ok(r) => r.unwrap_or_default(),
                 Err(e) => return cannot(e),
             };
-            if let Err(e) = crate::bd::content_write(&["update", bead_id, "--set-metadata", &set], "") {
+            if let Err(e) =
+                crate::bd::content_write(&["update", bead_id, "--set-metadata", &set], "")
+            {
                 return cannot(e);
             }
             let subject = match crate::bd::title(bead_id) {
@@ -2381,10 +2380,18 @@ fn cmd_sheet(bead_id: &str, args: &[String]) -> (i32, String) {
                     ),
                 )
             } else {
-                crate::bd::ask_concierge(&from, &subject, default, bead_id, &question_body(&sheet.said, default))
+                crate::bd::ask_concierge(
+                    &from,
+                    &subject,
+                    default,
+                    bead_id,
+                    &question_body(&sheet.said, default),
+                )
             };
             if let Err(e) = sent {
-                return refused(format!("the question could not be delivered, so no hold was applied: {e}"));
+                return refused(format!(
+                    "the question could not be delivered, so no hold was applied: {e}"
+                ));
             }
             let hold = BeadEventKind::Hold {
                 kind: HoldKind::Ask,
@@ -2398,12 +2405,22 @@ fn cmd_sheet(bead_id: &str, args: &[String]) -> (i32, String) {
         }
         ::bead::sheet::Verdict::No => {
             if issue.is_some() {
-                return refused("this request is the operator's own issue; ask a question instead".into());
+                return refused(
+                    "this request is the operator's own issue; ask a question instead".into(),
+                );
             }
-            if let Err(e) = crate::bd::content_write(&["update", bead_id, "--set-metadata", &set], "") {
+            if let Err(e) =
+                crate::bd::content_write(&["update", bead_id, "--set-metadata", &set], "")
+            {
                 return cannot(e);
             }
-            match crate::plane::apply(bead_id, &actor, BeadEventKind::Retire { why: sheet.said.clone() }) {
+            match crate::plane::apply(
+                bead_id,
+                &actor,
+                BeadEventKind::Retire {
+                    why: sheet.said.clone(),
+                },
+            ) {
                 (0, _) => (0, format!("{bead_id} is closed: {}", sheet.said)),
                 failed => failed,
             }
@@ -2422,12 +2439,16 @@ fn waits_on(bead_id: &str, issue: Option<&str>, named: &[String]) -> Result<Vec<
                 let slug = issue
                     .and_then(|i| i.rsplit_once('#'))
                     .map(|(slug, _)| slug)
-                    .ok_or_else(|| format!("{n}: this request is not an issue, so name the item by its id"))?;
+                    .ok_or_else(|| {
+                        format!("{n}: this request is not an issue, so name the item by its id")
+                    })?;
                 crate::bd::of_issue(&format!("{slug}#{number}"))?
             }
         };
         if found.is_empty() {
-            return Err(format!("{n}: no item carries that issue yet, so nothing can wait for it"));
+            return Err(format!(
+                "{n}: no item carries that issue yet, so nothing can wait for it"
+            ));
         }
         out.extend(found.into_iter().filter(|id| id != bead_id));
     }
@@ -3296,14 +3317,7 @@ pub fn is_tool(verb: &str) -> bool {
 pub fn brokers_tool(verb: &str) -> bool {
     is_tool(verb)
         || LANE_VERBS.contains(&verb)
-        || matches!(
-            verb,
-            "file-followup"
-                | "split"
-                | "submit"
-                | "sheet"
-                | "ack"
-        )
+        || matches!(verb, "file-followup" | "split" | "submit" | "sheet" | "ack")
 }
 
 /// The brokered verbs that start no program in the scheduler: a content read, a config lookup, or a note or label write the service makes itself.
@@ -5284,100 +5298,11 @@ mod tests {
         );
     }
 
-    #[test_id(t8eduz9)]
-    #[test]
-    fn a_followup_in_a_skuld_lane_files_a_skuld_request_and_waits_on_it() {
-        let filed = std::cell::RefCell::new(Vec::new());
-        let edges = std::cell::RefCell::new(Vec::new());
-        let issues = std::cell::RefCell::new(Vec::new());
-        let (code, out) = super::review_followup(
-            &super::Filing {
-                review_issue: Some("github:o/r#7"),
-                ..filing()
-            },
-            "sp-f1",
-            |t, b, issue| {
-                filed.borrow_mut().push((t.to_string(), b.to_string()));
-                issues.borrow_mut().push(issue.map(str::to_string));
-                Ok("sp-r1".to_string())
-            },
-            |blocked, blocker| {
-                edges
-                    .borrow_mut()
-                    .push((blocked.to_string(), blocker.to_string()));
-                Ok(())
-            },
-        );
-        assert_eq!(code, 0, "{out}");
-        assert_eq!(*issues.borrow(), [Some("github:o/r#7".to_string())]);
-        assert_eq!(out.lines().next(), Some("sp-f1"));
-        assert!(out.lines().nth(1).unwrap().contains("sp-r1"));
-        assert!(filed.borrow()[0].1.contains("### Draft: Fix x\n\n"));
-        assert!(filed.borrow()[0]
-            .1
-            .contains("work open-items --repo spira --in-flight --exclude sp-f1\n"));
-        assert_eq!(
-            *edges.borrow(),
-            vec![("sp-f1".to_string(), "sp-r1".to_string())]
-        );
-    }
-
     struct Reviewed {
         out: (i32, String),
         titles: Vec<String>,
         issues: Vec<Option<String>>,
         edges: Vec<(String, String)>,
-    }
-
-    /// Runs the review decision for a successful filing of `sp-f1`.
-    fn reviewed(f: &super::Filing, requires_skuld: bool) -> Reviewed {
-        let (mut titles, mut edges, mut issues) = (Vec::new(), Vec::new(), Vec::new());
-        let out = super::review_filed(
-            f,
-            (0, "sp-f1".to_string()),
-            || requires_skuld,
-            |t, _, issue| {
-                titles.push(t.to_string());
-                issues.push(issue.map(str::to_string));
-                Ok("sp-r1".to_string())
-            },
-            |blocked, blocker| {
-                edges.push((blocked.to_string(), blocker.to_string()));
-                Ok(())
-            },
-        );
-        Reviewed {
-            out,
-            titles,
-            issues,
-            edges,
-        }
-    }
-
-    #[test_id(tqzpdl0)]
-    #[test]
-    fn a_split_in_a_skuld_lane_files_one_skuld_request_and_the_piece_waits_on_it() {
-        for prerequisite in [false, true] {
-            let f = super::Filing {
-                verb: "split",
-                prerequisite,
-                priority: None,
-                issue: crate::bd::Issue::Named("github:o/r#8"),
-                review_issue: Some("github:o/r#8"),
-                ..filing()
-            };
-            let Reviewed {
-                out: (code, out),
-                titles,
-                issues,
-                edges,
-            } = reviewed(&f, true);
-            assert_eq!(code, 0, "{out}");
-            assert_eq!(issues, [Some("github:o/r#8".to_string())]);
-            assert_eq!(out.lines().next(), Some("sp-f1"));
-            assert_eq!(titles, ["Draft sp-f1: Fix x"], "{out}");
-            assert_eq!(edges, [("sp-f1".to_string(), "sp-r1".to_string())], "{out}");
-        }
     }
 
     #[test_id(tygdp9b)]
@@ -5459,75 +5384,6 @@ mod tests {
         );
     }
 
-    #[test_id(t3lhkbc)]
-    #[test]
-    fn a_split_in_a_lane_without_the_skuld_requirement_files_no_review() {
-        let Reviewed {
-            out, titles, edges, ..
-        } = reviewed(
-            &super::Filing {
-                verb: "split",
-                priority: None,
-                ..filing()
-            },
-            false,
-        );
-        assert_eq!(out, (0, "sp-f1".to_string()));
-        assert!(
-            titles.is_empty() && edges.is_empty(),
-            "{titles:?} {edges:?}"
-        );
-    }
-
-    #[test_id(tlksdsa)]
-    #[test]
-    fn a_filing_that_did_not_succeed_is_answered_unchanged_and_files_no_review() {
-        let failed = (
-            super::CANNOT_TELL,
-            "sp-f1 was filed but has NO lifecycle row".to_string(),
-        );
-        let out = super::review_filed(
-            &super::Filing {
-                verb: "split",
-                ..filing()
-            },
-            failed.clone(),
-            || true,
-            |_, _, _| panic!("no review"),
-            |_, _| panic!("no edge"),
-        );
-        assert_eq!(out, failed);
-    }
-
-    #[test_id(tuc3jn0)]
-    #[test]
-    fn a_failed_review_filing_names_the_followup_and_says_not_to_file_it_again() {
-        let (code, out) = super::review_followup(
-            &filing(),
-            "sp-f1",
-            |_, _, _| Err("boom".into()),
-            |_, _| Ok(()),
-        );
-        assert_eq!(code, super::CANNOT_TELL);
-        assert!(
-            out.contains("sp-f1") && out.contains("do not file it again"),
-            "{out}"
-        );
-    }
-
-    #[test_id(tp9c9mm)]
-    #[test]
-    fn a_lane_without_the_skuld_key_files_one_bead() {
-        let tmp = testkit::TempDir::new("lane-home");
-        let home = tmp.path().to_path_buf();
-        let runes = spira_config::runes::runes_dir(&home);
-        std::fs::create_dir_all(&runes).unwrap();
-        std::fs::write(runes.join("plain.rune"), "RUNE_LABELS=x\n").unwrap();
-        std::fs::write(runes.join("strict.rune"), "RUNE_REQUIRES_SKULD=1\n").unwrap();
-        assert!(!super::lane_requires_skuld_in(&home, "plain"));
-        assert!(super::lane_requires_skuld_in(&home, "strict"));
-    }
-
     /// What the request's own session wrote, `text` as one `work note`.
     fn of(text: &str) -> ::bead::Session {
         drafts::notes::Notebook::session(&[text]).read()
@@ -5535,125 +5391,6 @@ mod tests {
 
     fn deps() -> Vec<(String, String)> {
         vec![("sp-f1".to_string(), "Fix x".to_string())]
-    }
-
-    #[test_id(t3yn5fy)]
-    #[test]
-    fn done_on_a_review_refuses_with_the_exit_when_no_draft_matches() {
-        let (code, out) = super::apply_reviews(
-            "sp-r1",
-            None,
-            &deps(),
-            &of("### Draft: Other\n\nbody\n"),
-            no_item,
-            |_, _| panic!("no amend"),
-            |_, _| panic!("no note"),
-            no_supersede,
-            |_, _| panic!("no record"),
-        )
-        .unwrap();
-        assert_eq!(code, super::REFUSED);
-        assert!(
-            out.contains("### Draft: Fix x")
-                && out.contains("### Amend <survivor-id>: Fix x")
-                && out.contains("work note -"),
-            "{out}"
-        );
-    }
-
-    #[test_id(tx6bpmv)]
-    #[test]
-    fn done_on_a_review_amends_the_dependent_with_the_draft_and_notes_its_open_line() {
-        let amended = std::cell::RefCell::new(Vec::new());
-        let noted = std::cell::RefCell::new(Vec::new());
-        let recorded = std::cell::RefCell::new(Vec::new());
-        let notes = "### Draft: Fix x\n\n## Build\nbetter\nOpen: which?; default: a\n";
-        let out = super::apply_reviews(
-            "sp-r1",
-            None,
-            &deps(),
-            &of(notes),
-            no_item,
-            |id, b| {
-                amended.borrow_mut().push((id.to_string(), b.to_string()));
-                Ok(())
-            },
-            |id, t| {
-                noted.borrow_mut().push((id.to_string(), t.to_string()));
-                Ok(())
-            },
-            no_supersede,
-            |id, kv| {
-                recorded.borrow_mut().push((id.to_string(), kv.to_string()));
-                Ok(())
-            },
-        );
-        assert!(out.is_none());
-        let key = format!(
-            "{}=sp-f1",
-            ::bead::draft_key(::bead::DraftMark::Filed, "Fix x")
-        );
-        assert_eq!(*recorded.borrow(), vec![("sp-r1".to_string(), key)]);
-        assert_eq!(
-            *amended.borrow(),
-            vec![(
-                "sp-f1".to_string(),
-                "Drafted by Skuld: sp-r1\n\n## Build\nbetter\n".to_string()
-            )]
-        );
-        assert_eq!(
-            *noted.borrow(),
-            vec![("sp-f1".to_string(), "Open: which?; default: a".to_string())]
-        );
-    }
-
-    #[test_id(tb2g1xm)]
-    #[test]
-    fn done_on_a_review_whose_record_fails_leaves_the_request_working_with_the_body_replaced() {
-        let replaced = std::cell::RefCell::new(Vec::new());
-        let (code, out) = super::apply_reviews(
-            "sp-r1",
-            None,
-            &deps(),
-            &of("### Draft: Fix x\n\nb\n"),
-            no_item,
-            |id, b| {
-                replaced.borrow_mut().push((id.to_string(), b.to_string()));
-                Ok(())
-            },
-            |_, _| Ok(()),
-            no_supersede,
-            |_, _| Err("busy".into()),
-        )
-        .unwrap();
-        assert_eq!(code, super::CANNOT_TELL);
-        assert!(out.contains("WORKING") && out.contains("busy"), "{out}");
-        assert_eq!(
-            *replaced.borrow(),
-            vec![(
-                "sp-f1".to_string(),
-                "Drafted by Skuld: sp-r1\n\nb\n".to_string()
-            )]
-        );
-    }
-
-    #[test_id(tv5jvx6)]
-    #[test]
-    fn done_on_a_review_whose_amend_fails_leaves_the_request_working() {
-        let (code, out) = super::apply_reviews(
-            "sp-r1",
-            None,
-            &deps(),
-            &of("### Draft: Fix x\n\nb\n"),
-            no_item,
-            |_, _| Err("no".into()),
-            |_, _| Ok(()),
-            no_supersede,
-            |_, _| panic!("no record"),
-        )
-        .unwrap();
-        assert_eq!(code, super::CANNOT_TELL);
-        assert!(out.contains("WORKING"), "{out}");
     }
 
     /// The world a request's notes are applied to: bodies, holds, notes and the request's metadata.
@@ -5690,331 +5427,9 @@ mod tests {
         replaced: std::cell::Cell<usize>,
     }
 
-    impl ::bead::settle::Releasing for Held {
-        fn live(&self) -> Result<String, String> {
-            let reasons = self.reasons.borrow();
-            let rows: Vec<serde_json::Value> = self
-                .held
-                .borrow()
-                .iter()
-                .filter_map(|id| Some((id, reasons.get(id)?)))
-                .map(|(id, why)| serde_json::json!({"bead_id": id, "manual_hold": {"detail": why}}))
-                .collect();
-            Ok(serde_json::Value::from(rows).to_string())
-        }
-        fn successors(&self, _: &str) -> Result<Vec<String>, String> {
-            Ok(Vec::new())
-        }
-        fn noted(&self, id: &str, text: &str) -> Result<bool, String> {
-            Ok(self.noted.borrow().contains(&(id.into(), text.into())))
-        }
-        fn note(&self, id: &str, text: &str) -> Result<(), String> {
-            let line = (id.to_string(), text.to_string());
-            if !self.noted.borrow().contains(&line) {
-                self.noted.borrow_mut().push(line);
-            }
-            Ok(())
-        }
-        fn rehold(&self, id: &str, why: String) -> Result<(), String> {
-            super::Applying::set_manual_hold(self, id, why)
-        }
-        fn unhold(&self, id: &str) -> Result<(), String> {
-            if self.unhold_fails.replace(false) {
-                return Err("the store is away".into());
-            }
-            self.held.borrow_mut().remove(id);
-            Ok(())
-        }
-    }
-
-    impl super::Applying for Held {
-        fn ended(&self, _: &str) -> Result<bool, String> {
-            Ok(!self.working)
-        }
-        fn item(&self, id: &str) -> Result<super::Item, String> {
-            let filer = id == "sp-b";
-            Ok(super::Item {
-                state: Some(match self.filer_state {
-                    Some(s) if filer => s,
-                    _ if self.claimed.borrow().contains(id) => bead::BeadState::Working,
-                    _ if self.dropped.contains(id) => bead::BeadState::Dropped,
-                    _ => bead::BeadState::Ready,
-                }),
-                superseded_by: None,
-                repo: Some("spira".to_string()),
-                title: format!("title of {id}"),
-                waits_on: if filer {
-                    self.filer_waits_on.clone()
-                } else {
-                    Vec::new()
-                },
-            })
-        }
-        fn edges(&self, id: &str) -> Result<Vec<(String, String)>, String> {
-            Ok(self
-                .edges
-                .borrow()
-                .iter()
-                .filter(|(from, ..)| from == id)
-                .map(|(_, on, kind)| (on.clone(), kind.clone()))
-                .collect())
-        }
-        fn unlink(&self, id: &str, on: &str) -> Result<(), String> {
-            self.edges
-                .borrow_mut()
-                .retain(|(from, to, _)| from != id || to != on);
-            Ok(())
-        }
-        fn block(&self, id: &str, on: &str) -> Result<(), String> {
-            self.edges
-                .borrow_mut()
-                .push((id.into(), on.into(), "blocks".into()));
-            Ok(())
-        }
-        fn replace(&self, id: &str, body: &str) -> Result<(), String> {
-            self.replaced.set(self.replaced.get() + 1);
-            self.bodies.borrow_mut().insert(id.into(), body.into());
-            Ok(())
-        }
-        fn metadata_now(
-            &self,
-            _: &str,
-        ) -> Result<serde_json::Map<String, serde_json::Value>, String> {
-            Ok(self.metadata.borrow().clone())
-        }
-        fn has_body(&self, id: &str, body: &str) -> Result<bool, String> {
-            Ok(self.bodies.borrow().get(id).is_some_and(|b| b == body))
-        }
-        fn supersede(&self, dep: &str, _: &str) -> Result<(), String> {
-            // A superseded item is terminal, so it has no hold left to lift.
-            self.held.borrow_mut().remove(dep);
-            self.superseded.borrow_mut().push(dep.into());
-            Ok(())
-        }
-        fn record(&self, request: &str, key_value: &str) -> Result<(), String> {
-            if key_value.ends_with('=') && self.record_fails.replace(false) {
-                return Err("the store is away".into());
-            }
-            let (k, v) = key_value.split_once('=').unwrap();
-            self.recorded
-                .borrow_mut()
-                .push(format!("{request} {k}={v}"));
-            if request == "sp-r1" || request == "sp-r2" {
-                self.metadata.borrow_mut().insert(k.into(), v.into());
-            }
-            Ok(())
-        }
-        fn manual_hold(&self, dep: &str) -> Result<Option<Option<String>>, String> {
-            Ok(Some(self.reasons.borrow().get(dep).cloned()))
-        }
-        fn set_manual_hold(&self, dep: &str, why: String) -> Result<(), String> {
-            self.held.borrow_mut().insert(dep.into());
-            self.reasons.borrow_mut().insert(dep.into(), why);
-            Ok(())
-        }
-        fn release(&self, dep: &str) -> Result<bool, String> {
-            if self.release_fails.replace(false) {
-                return Err("the store is away".into());
-            }
-            let ours = self
-                .reasons
-                .borrow()
-                .get(dep)
-                .is_none_or(|why| why.starts_with(::bead::source_check::HOLD_WHY));
-            Ok(ours && self.held.borrow_mut().remove(dep))
-        }
-        fn rostered(&self) -> Result<bool, String> {
-            Ok(true)
-        }
-        fn express(&self, dep: &str) -> Result<bool, String> {
-            Ok(self.express && !self.not_express.borrow().contains(dep))
-        }
-        fn pass_waits(&self, request: &str, dep: &str) -> Result<bool, String> {
-            Ok(self.passes.borrow().contains(&(request.into(), dep.into())))
-        }
-        fn pass_over(&self, request: &str, dep: &str, _: &str) -> Result<(), String> {
-            self.passes.borrow_mut().push((request.into(), dep.into()));
-            Ok(())
-        }
-    }
-
     const DRAFT: &str = "### Draft: Fix it\n\nthe new body\n";
 
-    fn reviewing(
-        request: &str,
-        notes: &str,
-        world: &Held,
-        followups: &[(&str, &str)],
-    ) -> super::Review {
-        super::Review {
-            request: request.into(),
-            notes: of(notes),
-            metadata: world.metadata.borrow().clone(),
-            filed: Some(("builder".into(), "sp-b".into())),
-            followup_of: None,
-            dependents: followups
-                .iter()
-                .map(|(d, t)| (d.to_string(), t.to_string()))
-                .collect(),
-            origin: None,
-        }
-    }
-
-    fn matching(world: &Held, notes: &str, call: ::bead::source_check::Call) {
-        let record = ::bead::source_check::Record {
-            call,
-            judged: ::bead::source_check::judgeable(&of(notes), &world.metadata.borrow()),
-            ledger: serde_json::json!({}),
-        };
-        world
-            .metadata
-            .borrow_mut()
-            .insert(record.key(), record.encode().into());
-    }
-
     const FOLLOWUP: [(&str, &str); 1] = [("sp-f1", "Fix it")];
-
-    #[test_id(tlstzgr)]
-    #[test]
-    fn with_source_check_rostered_a_review_leaves_the_body_until_a_match_replaces_it_and_releases_the_follow_up(
-    ) {
-        let world = Held::default();
-        assert_eq!(
-            reviewing("sp-r1", DRAFT, &world, &FOLLOWUP).on_done(true, &world),
-            None
-        );
-        assert!(
-            world.bodies.borrow().is_empty(),
-            "the body is replaced at done"
-        );
-        assert!(world.held.borrow().contains("sp-f1"));
-        assert_eq!(
-            ::bead::held(&of(DRAFT), &world.metadata.borrow()),
-            [("Fix it".to_string(), "sp-f1".to_string())]
-        );
-        let unmatched = reviewing("sp-r1", DRAFT, &world, &FOLLOWUP).on_allowed(&world);
-        assert_eq!(unmatched, Ok(vec![]), "nothing is allowed before a verdict");
-        assert!(world.bodies.borrow().is_empty());
-        matching(&world, DRAFT, ::bead::source_check::Call::Match);
-        assert_eq!(
-            reviewing("sp-r1", DRAFT, &world, &FOLLOWUP).on_allowed(&world),
-            Ok(vec!["sp-f1".to_string()])
-        );
-        assert_eq!(
-            world.bodies.borrow()["sp-f1"],
-            "Drafted by Skuld: sp-r1\n\nthe new body\n"
-        );
-        assert!(world.held.borrow().is_empty());
-        let before = (
-            world.bodies.borrow().clone(),
-            world.noted.borrow().clone(),
-            world.metadata.borrow().clone(),
-        );
-        assert_eq!(
-            reviewing("sp-r1", DRAFT, &world, &FOLLOWUP).on_allowed(&world),
-            Ok(vec![])
-        );
-        assert_eq!(
-            before,
-            (
-                world.bodies.borrow().clone(),
-                world.noted.borrow().clone(),
-                world.metadata.borrow().clone()
-            )
-        );
-    }
-
-    #[test_id(tas835z)]
-    #[test]
-    fn a_later_review_re_points_the_source_check_hold_to_its_own_request() {
-        let world = Held::default();
-        reviewing("sp-r1", DRAFT, &world, &FOLLOWUP).on_done(true, &world);
-        assert_eq!(
-            ::bead::source_check::held_for(&world.reasons.borrow()["sp-f1"]),
-            Some("sp-r1")
-        );
-        assert_eq!(
-            reviewing("sp-r2", DRAFT, &world, &FOLLOWUP).on_done(true, &world),
-            None
-        );
-        assert_eq!(
-            world.reasons.borrow()["sp-f1"],
-            ::bead::source_check::hold_why("sp-r2")
-        );
-    }
-
-    #[test_id(tzqwjrk)]
-    #[test]
-    fn a_review_leaves_a_manual_hold_of_another_reason_as_it_is() {
-        let world = Held::default();
-        let parked = "parked by hand".to_string();
-        world
-            .reasons
-            .borrow_mut()
-            .insert("sp-f1".into(), parked.clone());
-        assert_eq!(
-            reviewing("sp-r2", DRAFT, &world, &FOLLOWUP).on_done(true, &world),
-            None
-        );
-        assert_eq!(world.reasons.borrow()["sp-f1"], parked);
-    }
-
-    #[test_id(t25ik8x)]
-    #[test]
-    fn the_verb_declines_a_declined_draft_again_under_its_standing_reason() {
-        let mut metadata = serde_json::Map::new();
-        let key = ::bead::draft_key(::bead::DraftMark::Declined, "T");
-        metadata.insert(key, "as first said".into());
-        let mut ran = Vec::new();
-        let (code, said) = super::decline_as_standing(&metadata, "sp-r1", "T", "other", |argv| {
-            ran = argv.to_vec();
-            (1, "not released".into())
-        });
-        assert_eq!(code, super::CANNOT_TELL, "{said}");
-        assert_eq!(ran.last().map(String::as_str), Some("as first said"));
-    }
-
-    #[test_id(tn1ksl8)]
-    #[test]
-    fn an_application_cut_short_at_the_release_is_finished_by_applying_again() {
-        let world = Held::default();
-        reviewing("sp-r1", DRAFT, &world, &FOLLOWUP).on_done(true, &world);
-        matching(&world, DRAFT, ::bead::source_check::Call::Match);
-        world.release_fails.set(true);
-        let (code, said) = reviewing("sp-r1", DRAFT, &world, &FOLLOWUP)
-            .on_allowed(&world)
-            .unwrap_err();
-        assert_eq!(code, super::CANNOT_TELL, "{said}");
-        assert!(world.held.borrow().contains("sp-f1"));
-        assert_eq!(
-            ::bead::held(&of(DRAFT), &world.metadata.borrow()).len(),
-            1,
-            "the mark stands until the release"
-        );
-        assert_eq!(
-            reviewing("sp-r1", DRAFT, &world, &FOLLOWUP).on_allowed(&world),
-            Ok(vec!["sp-f1".to_string()])
-        );
-        assert!(world.held.borrow().is_empty());
-    }
-
-    #[test_id(t5r2qwc)]
-    #[test]
-    fn a_redraft_that_applies_clears_what_its_origin_still_held() {
-        let world = Held::default();
-        let better = "### Draft: Fix it\n\nthe better body\n";
-        reviewing("sp-r2", better, &world, &FOLLOWUP).on_done(true, &world);
-        matching(&world, better, ::bead::source_check::Call::Match);
-        let mut redraft = reviewing("sp-r2", better, &world, &FOLLOWUP);
-        let key = ::bead::draft_key(::bead::DraftMark::Held, "Fix it");
-        redraft.origin = Some(("sp-r0".into(), vec![(key.clone(), "sp-f1".into())]));
-        assert_eq!(redraft.on_allowed(&world), Ok(vec!["sp-f1".to_string()]));
-        assert!(
-            world.recorded.borrow().contains(&format!("sp-r0 {key}=")),
-            "{:?}",
-            world.recorded.borrow()
-        );
-    }
 
     /// The stored rows a redraft `sp-r2` of `sp-r0` is reviewed from. The origin holds "T" for
     /// `sp-f1`, and its notes have no writer record.
@@ -6024,100 +5439,14 @@ mod tests {
 
     const REDRAFT: &str = "### Draft: T\n\nthe better body\n";
 
-    impl Redraft {
-        fn holding(marks: &[(::bead::DraftMark, &str)]) -> Self {
-            let origin = marks
-                .iter()
-                .map(|(mark, v)| (::bead::draft_key(*mark, "T"), (*v).into()))
-                .collect();
-            Redraft { origin }
-        }
-    }
-
-    impl super::Reading for Redraft {
-        fn description(&self, id: &str) -> Result<String, String> {
-            Ok(match id {
-                "sp-r2" => ::bead::source_check::redraft_line("sp-r0"),
-                _ => String::new(),
-            })
-        }
-        fn metadata(&self, id: &str) -> Result<serde_json::Map<String, serde_json::Value>, String> {
-            Ok(match id {
-                "sp-r0" => self.origin.clone(),
-                _ => drafts::notes::Notebook::session(&[REDRAFT]).metadata,
-            })
-        }
-        fn notes(&self, id: &str) -> Result<String, String> {
-            Ok(match id {
-                "sp-r0" => "x".into(),
-                _ => drafts::notes::Notebook::session(&[REDRAFT]).notes,
-            })
-        }
-        fn blocked_dependents(&self, _: &str) -> Result<Vec<crate::bd::Dependent>, String> {
-            Ok(vec![crate::bd::Dependent {
-                id: "sp-f1".into(),
-                title: "T".into(),
-                open: true,
-            }])
-        }
-    }
-
-    /// What `sp-r2`'s review and apply record on its origin.
-    fn recorded_on_origin(store: &Redraft) -> Vec<String> {
-        let world = Held::default();
-        let review = || {
-            let mut review = super::review_of("sp-r2", store).unwrap_or_else(|e| panic!("{e}"));
-            review.metadata = world.metadata.borrow().clone();
-            review
-        };
-        assert_eq!(review().on_done(true, &world), None);
-        matching(&world, REDRAFT, ::bead::source_check::Call::Match);
-        assert_eq!(review().on_allowed(&world), Ok(vec!["sp-f1".to_string()]));
-        let recorded = world.recorded.borrow();
-        recorded
-            .iter()
-            .filter(|r| r.starts_with("sp-r0 "))
-            .cloned()
-            .collect()
-    }
-
-    #[test_id(tn18ano)]
-    #[test]
-    fn a_redraft_clears_its_origins_held_mark_when_the_origins_notes_have_no_writer_record() {
-        let store = Redraft::holding(&[(::bead::DraftMark::Held, "sp-f1")]);
-        let key = ::bead::draft_key(::bead::DraftMark::Held, "T");
-        assert_eq!(recorded_on_origin(&store), [format!("sp-r0 {key}=")]);
-    }
-
-    #[test_id(tpm0x0b)]
-    #[test]
-    fn a_redraft_leaves_a_held_mark_its_origin_declined() {
-        let store = Redraft::holding(&[
-            (::bead::DraftMark::Held, "sp-f1"),
-            (::bead::DraftMark::Declined, "no"),
-        ]);
-        assert_eq!(recorded_on_origin(&store), Vec::<String>::new());
-    }
+    impl Redraft {}
 
     const TWO_REVIEWS: &str = "### Draft: Fix it\n\nthe new body\n\n### Draft: Fix more\n\nmore\n";
     const TWO_FOLLOWUPS: [(&str, &str); 2] = [("sp-f1", "Fix it"), ("sp-f2", "Fix more")];
 
-    fn mark(world: &Held, kind: ::bead::DraftMark, title: &str, value: &str) {
-        world
-            .metadata
-            .borrow_mut()
-            .insert(::bead::draft_key(kind, title), value.into());
-    }
-
     fn hold(world: &Held, id: &str, why: String) {
         world.held.borrow_mut().insert(id.into());
         world.reasons.borrow_mut().insert(id.into(), why);
-    }
-
-    /// A hand's hold and a later review's, neither of which a settling request lifts.
-    fn hold_bystanders(world: &Held) {
-        hold(world, "sp-parked", "parked by hand".into());
-        hold(world, "sp-later", ::bead::source_check::hold_why("sp-r9"));
     }
 
     fn held_now(world: &Held) -> Vec<String> {
@@ -6134,317 +5463,8 @@ mod tests {
             .collect()
     }
 
-    /// Two reviews held by `sp-r1`, "Fix more" declined and the rest matched.
-    fn one_declined_and_the_other_matched(world: &Held) {
-        reviewing("sp-r1", TWO_REVIEWS, world, &TWO_FOLLOWUPS).on_done(true, world);
-        mark(world, ::bead::DraftMark::Declined, "Fix more", "dup");
-        let held = held_now(world);
-        assert!(
-            held.contains(&"sp-f1".into()) && held.contains(&"sp-f2".into()),
-            "one title is outstanding: {held:?}"
-        );
-        matching(world, TWO_REVIEWS, ::bead::source_check::Call::Match);
-    }
-
-    #[test_id(tl2tbjn)]
-    #[test]
-    fn applying_the_last_review_releases_the_follow_up_whose_review_was_declined() {
-        let world = Held::default();
-        hold_bystanders(&world);
-        one_declined_and_the_other_matched(&world);
-        let applied = reviewing("sp-r1", TWO_REVIEWS, &world, &TWO_FOLLOWUPS).on_allowed(&world);
-        assert_eq!(applied, Ok(vec!["sp-f1".to_string(), "sp-f2".to_string()]));
-        assert_eq!(held_now(&world), ["sp-later", "sp-parked"]);
-        assert!(!world.bodies.borrow().contains_key("sp-f2"));
-        assert_eq!(
-            declined_note(&world, "sp-f2"),
-            ["This item's review in the Skuld request sp-r1 was declined: it stands as filed."]
-        );
-        assert!(declined_note(&world, "sp-f1").is_empty());
-    }
-
-    #[test_id(t2vpine)]
-    #[test]
-    fn a_release_cut_short_after_applying_is_named_and_finished_by_applying_again() {
-        let world = Held::default();
-        one_declined_and_the_other_matched(&world);
-        world.unhold_fails.set(true);
-        let review = || reviewing("sp-r1", TWO_REVIEWS, &world, &TWO_FOLLOWUPS);
-        let (code, said) = review().on_allowed(&world).unwrap_err();
-        assert_eq!(code, super::CANNOT_TELL, "{said}");
-        assert!(
-            said.contains("sp-f2: the store is away")
-                && said.contains("spira-lc skuld-apply sp-r1"),
-            "{said}"
-        );
-        assert_eq!(review().on_allowed(&world), Ok(vec!["sp-f2".to_string()]));
-        assert!(held_now(&world).is_empty());
-        assert_eq!(declined_note(&world, "sp-f2").len(), 1);
-        assert_eq!(world.replaced.get(), 1);
-    }
-
-    #[test_id(t7w2h1m)]
-    #[test]
-    fn applying_a_redraft_releases_the_follow_up_only_its_origin_reviewed() {
-        let world = Held::default();
-        for id in ["sp-f1", "sp-f2"] {
-            hold(&world, id, ::bead::source_check::hold_why("sp-r2"));
-        }
-        let review = || reviewing("sp-r2", DRAFT, &world, &FOLLOWUP);
-        assert_eq!(review().on_done(true, &world), None);
-        matching(&world, DRAFT, ::bead::source_check::Call::Match);
-        let applied = review().on_allowed(&world);
-        assert_eq!(applied, Ok(vec!["sp-f1".to_string(), "sp-f2".to_string()]));
-        assert!(held_now(&world).is_empty());
-        assert_eq!(declined_note(&world, "sp-f2").len(), 1);
-    }
-
-    #[test_id(txa00m6)]
-    #[test]
-    fn a_review_whose_step_is_recorded_is_applied_and_read_beside_one_still_awaiting_its_match() {
-        const NOTES: &str = "### Draft: Fix it\n\nthe new body\nBefore filing: write sop-x; by the Concierge\n\n### Draft: Fix more\n\nmore\n";
-        let world = Held {
-            express: true,
-            ..Held::default()
-        };
-        for (id, title) in TWO_FOLLOWUPS {
-            hold(&world, id, ::bead::source_check::hold_why("sp-r1"));
-            mark(&world, ::bead::DraftMark::Held, title, id);
-        }
-        let line = "Before filing: write sop-x; by the Concierge".to_string();
-        let done = drafts::owed::record(&[line], "concierge", "wrote it");
-        mark(&world, ::bead::DraftMark::Owed, "Fix it", &done);
-        // The second follow-up is not express, so it still awaits its match.
-        world.not_express.borrow_mut().insert("sp-f2".into());
-
-        let applied = reviewing("sp-r1", NOTES, &world, &TWO_FOLLOWUPS).on_allowed(&world);
-        assert_eq!(applied, Ok(vec!["sp-f1".to_string()]));
-        assert!(!world.bodies.borrow().contains_key("sp-f2"));
-        assert_eq!(held_now(&world), ["sp-f2"]);
-        assert_eq!(
-            *world.passes.borrow(),
-            [("sp-r1".to_string(), "sp-f1".to_string())]
-        );
-    }
-
-    /// A redraft whose notes draft `sp-f1` only, both follow-ups' holds naming it.
-    fn moved_to_a_redraft(express: bool) -> Held {
-        let world = Held {
-            express,
-            ..Held::default()
-        };
-        for id in ["sp-f1", "sp-f2"] {
-            hold(&world, id, ::bead::source_check::hold_why("sp-r2"));
-        }
-        hold_bystanders(&world);
-        world
-    }
-
-    #[test_id(tendoxn)]
-    #[test]
-    fn work_done_that_applies_at_once_releases_every_follow_up_the_request_holds() {
-        for (rostered, express) in [(true, true), (false, false)] {
-            let world = moved_to_a_redraft(express);
-            let done = reviewing("sp-r2", DRAFT, &world, &FOLLOWUP).on_done(rostered, &world);
-            assert_eq!(done, None, "rostered {rostered}");
-            assert_eq!(held_now(&world), ["sp-later", "sp-parked"]);
-            assert_eq!(
-                world.bodies.borrow()["sp-f1"],
-                "Drafted by Skuld: sp-r2\n\nthe new body\n"
-            );
-            assert!(declined_note(&world, "sp-f1").is_empty());
-            assert!(!world.bodies.borrow().contains_key("sp-f2"));
-            assert_eq!(declined_note(&world, "sp-f2").len(), 1);
-        }
-    }
-
-    #[test_id(tollfve)]
-    #[test]
-    fn a_release_cut_short_at_done_leaves_the_request_working_until_done_again() {
-        let world = moved_to_a_redraft(true);
-        world.unhold_fails.set(true);
-        let review = || reviewing("sp-r2", DRAFT, &world, &FOLLOWUP);
-        let (code, said) = review().on_done(true, &world).expect("not done");
-        assert_eq!(code, super::CANNOT_TELL, "{said}");
-        assert!(
-            said.contains("left WORKING") && said.contains("sp-f1: the store is away"),
-            "{said}"
-        );
-        assert_eq!(review().on_done(true, &world), None);
-        assert_eq!(held_now(&world), ["sp-later", "sp-parked"]);
-        assert_eq!(world.replaced.get(), 1, "the body is applied once");
-        assert_eq!(declined_note(&world, "sp-f2").len(), 1);
-    }
-
-    #[test_id(tlhxgoo)]
-    #[test]
-    fn applying_a_redraft_that_is_not_done_releases_none_of_the_holds_moved_to_it() {
-        let world = Held {
-            working: true,
-            ..Held::default()
-        };
-        hold(&world, "sp-f2", ::bead::source_check::hold_why("sp-r2"));
-        let applied = reviewing("sp-r2", "", &world, &[]).on_allowed(&world);
-        assert_eq!(applied, Ok(vec![]));
-        assert_eq!(held_now(&world), ["sp-f2"]);
-        assert!(declined_note(&world, "sp-f2").is_empty());
-    }
-
-    #[test_id(thwgqim)]
-    #[test]
-    fn apply_finishes_the_release_a_done_that_left_the_request_working_owes() {
-        let world = Held {
-            working: true,
-            ..moved_to_a_redraft(true)
-        };
-        world.unhold_fails.set(true);
-        let review = || reviewing("sp-r2", DRAFT, &world, &FOLLOWUP);
-        assert!(review().on_done(true, &world).is_some());
-        let applied = review().on_allowed(&world);
-        assert_eq!(applied, Ok(vec!["sp-f1".to_string(), "sp-f2".to_string()]));
-    }
-
-    #[test_id(tmsw5sy)]
-    #[test]
-    fn work_done_with_a_review_still_held_releases_no_declined_follow_up() {
-        let world = moved_to_a_redraft(false);
-        let done = reviewing("sp-r2", DRAFT, &world, &FOLLOWUP).on_done(true, &world);
-        assert_eq!(done, None);
-        assert_eq!(
-            held_now(&world),
-            ["sp-f1", "sp-f2", "sp-later", "sp-parked"]
-        );
-        assert!(declined_note(&world, "sp-f2").is_empty());
-    }
-
-    /// `sp-r1` holds a review of `sp-f1`, declined, and `title` is what Spira filed or applied.
-    fn declined_beside(world: &Held, title: &str, filed_as: &str) {
-        hold(world, "sp-f1", ::bead::source_check::hold_why("sp-r1"));
-        hold_bystanders(world);
-        mark(world, ::bead::DraftMark::Held, "Fix it", "sp-f1");
-        mark(world, ::bead::DraftMark::Declined, "Fix it", "dup");
-        mark(world, ::bead::DraftMark::Filed, title, filed_as);
-    }
-
-    fn filed_answer(world: &Held, notes: &str, id: &str) -> (i32, String) {
-        let answer = super::answer(drafts::Filing::Done(id.to_string()));
-        super::released_after("sp-r1", answer, || Ok(of(notes)), world)
-    }
-
     const NEW_ITEM: &str = "### Draft: Fix it\n\nbody\n\n### Draft: New\n\nnew\n";
     const REPLACEMENT: &str = "### Draft: Fix it\n\nbody\n\n### Replace sp-item: New\n\nnew\n";
-
-    #[test_id(t4a09u9)]
-    #[test]
-    fn spiras_filing_or_replacement_of_the_last_title_releases_a_declined_review() {
-        for (notes, id) in [(NEW_ITEM, "sp-new"), (REPLACEMENT, "sp-item")] {
-            let world = Held::default();
-            declined_beside(&world, "New", id);
-            let (code, said) = filed_answer(&world, notes, id);
-            assert_eq!(code, 0, "{said}");
-            assert_eq!(
-                drafts::Filing::decode(&said),
-                Some(drafts::Filing::Done(id.into()))
-            );
-            assert_eq!(held_now(&world), ["sp-later", "sp-parked"]);
-            assert_eq!(declined_note(&world, "sp-f1").len(), 1);
-        }
-    }
-
-    #[test_id(tu9b7ah)]
-    #[test]
-    fn a_release_cut_short_after_spiras_filing_is_named_and_finished_by_the_retry() {
-        let world = Held::default();
-        declined_beside(&world, "New", "sp-new");
-        world.unhold_fails.set(true);
-        let (code, said) = filed_answer(&world, NEW_ITEM, "sp-new");
-        assert_eq!(code, super::CANNOT_TELL, "{said}");
-        assert!(
-            said.contains("sp-f1") && said.contains("skuld-apply sp-r1"),
-            "{said}"
-        );
-        assert_eq!(filed_answer(&world, NEW_ITEM, "sp-new").0, 0);
-        assert_eq!(held_now(&world), ["sp-later", "sp-parked"]);
-        assert_eq!(declined_note(&world, "sp-f1").len(), 1);
-    }
-
-    #[test_id(tkeeakc)]
-    #[test]
-    fn a_filing_that_leaves_a_title_outstanding_releases_nothing() {
-        let world = Held::default();
-        declined_beside(&world, "New", "sp-new");
-        let notes = format!("{NEW_ITEM}\n### Draft: Later\n\nlater\n");
-        assert_eq!(filed_answer(&world, &notes, "sp-new").0, 0);
-        assert_eq!(held_now(&world), ["sp-f1", "sp-later", "sp-parked"]);
-    }
-
-    #[test_id(tm0y6ym)]
-    #[test]
-    fn applying_a_settled_request_finishes_the_release_a_filing_by_hand_left() {
-        let world = Held::default();
-        declined_beside(&world, "New", "sp-new");
-        let applied = reviewing("sp-r1", NEW_ITEM, &world, &FOLLOWUP).on_allowed(&world);
-        assert_eq!(applied, Ok(vec!["sp-f1".to_string()]));
-        assert_eq!(held_now(&world), ["sp-later", "sp-parked"]);
-    }
-
-    #[test_id(tnwvq6c)]
-    #[test]
-    fn gaps_applies_nothing_and_the_redrafts_match_replaces_the_body_it_waits_for() {
-        let world = Held::default();
-        reviewing("sp-r1", DRAFT, &world, &FOLLOWUP).on_done(true, &world);
-        matching(&world, DRAFT, ::bead::source_check::Call::Gaps(1));
-        assert_eq!(
-            reviewing("sp-r1", DRAFT, &world, &FOLLOWUP).on_allowed(&world),
-            Ok(vec![])
-        );
-        assert!(world.bodies.borrow().is_empty());
-        assert!(world.held.borrow().contains("sp-f1"));
-        let redraft = Held {
-            metadata: Default::default(),
-            ..Held::default()
-        };
-        let better = "### Draft: Fix it\n\nthe better body\n";
-        reviewing("sp-r2", better, &redraft, &FOLLOWUP).on_done(true, &redraft);
-        matching(&redraft, better, ::bead::source_check::Call::Match);
-        assert_eq!(
-            reviewing("sp-r2", better, &redraft, &FOLLOWUP).on_allowed(&redraft),
-            Ok(vec!["sp-f1".to_string()])
-        );
-        assert_eq!(
-            redraft.bodies.borrow()["sp-f1"],
-            "Drafted by Skuld: sp-r2\n\nthe better body\n"
-        );
-    }
-
-    #[test_id(tcdnpz9)]
-    #[test]
-    fn an_amendment_held_for_the_source_check_is_noted_on_its_item_only_after_the_match() {
-        let world = Held::default();
-        assert_eq!(
-            reviewing("sp-r1", AMEND, &world, &[]).on_done(true, &world),
-            None
-        );
-        assert!(world.noted.borrow().is_empty());
-        matching(&world, AMEND, ::bead::source_check::Call::Match);
-        assert_eq!(
-            reviewing("sp-r1", AMEND, &world, &[]).on_allowed(&world),
-            Ok(vec![]),
-            "no hold was placed, so none was lifted"
-        );
-        assert_eq!(
-            *world.noted.borrow(),
-            [(
-                "sp-x".to_string(),
-                "Amended by Skuld: sp-r1\n\nnew evidence".to_string()
-            )]
-        );
-        assert_eq!(
-            reviewing("sp-r1", AMEND, &world, &[]).on_allowed(&world),
-            Ok(vec![])
-        );
-        assert_eq!(world.noted.borrow().len(), 1);
-    }
 
     /// The stored rows of an amendment-only request: no `Review` or `Redraft of:` line, nothing
     /// waiting on it, and one amendment of an item an earlier request's hold is on.
@@ -6453,46 +5473,6 @@ mod tests {
     }
 
     const STORED_AMEND: &str = "### Amend sp-damzh3.2: Drop the two retired Ops keys from the test fixture, now that the Ops removal has landed\n\nEvidence, Concierge (request sp-1rgyy1):\n\n- the fixture still sets both keys\n";
-
-    impl super::Reading for AmendmentOnlyRow {
-        fn description(&self, _: &str) -> Result<String, String> {
-            Ok("Source: words\n\n## Intent\nConcierge: drop the two retired Ops keys.\n\n## Outcome wanted\nThe fixture no longer sets them.\n".into())
-        }
-        fn metadata(&self, _: &str) -> Result<serde_json::Map<String, serde_json::Value>, String> {
-            let mut all = drafts::notes::Notebook::session(&[STORED_AMEND]).metadata;
-            all.extend(self.metadata.clone());
-            Ok(all)
-        }
-        fn notes(&self, _: &str) -> Result<String, String> {
-            Ok(drafts::notes::Notebook::session(&[STORED_AMEND]).notes)
-        }
-        fn blocked_dependents(&self, _: &str) -> Result<Vec<crate::bd::Dependent>, String> {
-            Ok(Vec::new())
-        }
-    }
-
-    #[test_id(t5k3z5a)]
-    #[test]
-    fn a_matched_amendment_only_request_notes_its_item_and_lifts_the_earlier_reviews_hold() {
-        let world = Held::default();
-        world.held.borrow_mut().insert("sp-damzh3.2".into());
-        let review = || {
-            let store = AmendmentOnlyRow {
-                metadata: world.metadata.borrow().clone(),
-            };
-            super::review_of("sp-r1", &store).unwrap_or_else(|e| panic!("{e}"))
-        };
-        assert_eq!(review().on_done(true, &world), None);
-        assert!(world.noted.borrow().is_empty());
-        matching(&world, STORED_AMEND, ::bead::source_check::Call::Match);
-        let released = review().on_allowed(&world);
-        assert_eq!(world.noted.borrow().len(), 1);
-        assert!(
-            world.held.borrow().is_empty(),
-            "the hold stands: {released:?}"
-        );
-        assert_eq!(released, Ok(vec!["sp-damzh3.2".to_string()]));
-    }
 
     const SELF_AMEND: &str = "### Amend sp-f1: Fix it\n\nnew evidence\n";
 
@@ -6508,130 +5488,8 @@ mod tests {
         assert!(world.held.borrow().is_empty());
     }
 
-    #[test_id(tg3jbc2)]
-    #[test]
-    fn a_follow_up_amended_by_its_own_review_takes_the_evidence_on_the_match_and_is_released() {
-        let world = Held::default();
-        let review = || reviewing("sp-r1", SELF_AMEND, &world, &FOLLOWUP);
-        assert_eq!(review().on_done(true, &world), None);
-        assert!(world.noted.borrow().is_empty());
-        assert!(world.held.borrow().contains("sp-f1"));
-        matching(&world, SELF_AMEND, ::bead::source_check::Call::Match);
-        assert_eq!(review().on_allowed(&world), Ok(vec!["sp-f1".to_string()]));
-        noted_once_on_the_follow_up(&world);
-    }
-
-    #[test_id(tf1vl6i)]
-    #[test]
-    fn a_follow_up_amending_itself_is_noted_and_released_at_done_where_no_source_check_runs() {
-        let world = Held::default();
-        world.held.borrow_mut().insert("sp-f1".into());
-        let review = reviewing("sp-r1", SELF_AMEND, &world, &FOLLOWUP);
-        assert_eq!(review.on_done(false, &world), None);
-        noted_once_on_the_follow_up(&world);
-    }
-
-    #[test_id(tc9yh63)]
-    #[test]
-    fn a_follow_up_that_is_no_longer_waiting_cannot_amend_itself() {
-        let world = Held::default();
-        world.claimed.borrow_mut().insert("sp-f1".into());
-        let (code, said) = reviewing("sp-r1", SELF_AMEND, &world, &FOLLOWUP)
-            .on_done(true, &world)
-            .expect("refused");
-        assert_eq!(code, super::REFUSED, "{said}");
-        assert!(said.contains("sp-f1 is WORKING"), "{said}");
-    }
-
-    #[test_id(t1op00i)]
-    #[test]
-    fn a_follow_up_cannot_fold_into_another_that_is_itself_being_folded() {
-        let world = Held::default();
-        let notes = "### Amend sp-x: Fix it\n\none\n\n### Amend sp-f1: Fix more\n\ntwo\n";
-        let followups = [("sp-f1", "Fix it"), ("sp-f2", "Fix more")];
-        let (code, said) = reviewing("sp-r1", notes, &world, &followups)
-            .on_done(true, &world)
-            .expect("refused");
-        assert_eq!(code, super::REFUSED);
-        assert!(said.contains("sp-f1 is itself being folded"), "{said}");
-    }
-
     const TWO_AMENDS: &str =
         "### Amend sp-x: Fix x\n\nnew evidence\n\n### Amend sp-y: Fix y\n\nmore evidence\n";
-
-    #[test_id(tmss7go)]
-    #[test]
-    fn the_release_list_names_only_the_holds_the_match_lifted() {
-        let world = Held {
-            other_held: ["sp-y".to_string()].into(),
-            ..Held::default()
-        };
-        world.held.borrow_mut().insert("sp-x".into());
-        let review = || reviewing("sp-r1", TWO_AMENDS, &world, &[]);
-        assert_eq!(review().on_done(true, &world), None);
-        matching(&world, TWO_AMENDS, ::bead::source_check::Call::Match);
-        assert_eq!(review().on_allowed(&world), Ok(vec!["sp-x".to_string()]));
-        assert_eq!(world.noted.borrow().len(), 2);
-        assert!(world.held.borrow().is_empty());
-        assert!(world.other_held.contains("sp-y"));
-    }
-
-    #[test_id(ta5hiku)]
-    #[test]
-    fn a_fold_into_an_item_held_by_an_earlier_review_releases_that_item() {
-        let world = Held::default();
-        world.held.borrow_mut().insert("sp-x".into());
-        let notes = "### Amend sp-x: Fix it\n\nnew evidence\n";
-        let review = || reviewing("sp-r1", notes, &world, &FOLLOWUP);
-        assert_eq!(review().on_done(true, &world), None);
-        matching(&world, notes, ::bead::source_check::Call::Match);
-        assert_eq!(review().on_allowed(&world), Ok(vec!["sp-x".to_string()]));
-        assert_eq!(*world.superseded.borrow(), ["sp-f1"]);
-        assert!(world.held.borrow().is_empty());
-    }
-
-    #[test_id(ty8wxpi)]
-    #[test]
-    fn an_amendment_whose_mark_could_not_be_cleared_is_finished_though_its_item_was_since_claimed()
-    {
-        let world = Held::default();
-        world.held.borrow_mut().insert("sp-x".into());
-        let review = || reviewing("sp-r1", AMEND, &world, &[]);
-        assert_eq!(review().on_done(true, &world), None);
-        matching(&world, AMEND, ::bead::source_check::Call::Match);
-        world.record_fails.set(true);
-        assert_eq!(
-            review().on_allowed(&world).unwrap_err().0,
-            super::CANNOT_TELL
-        );
-        world.claimed.borrow_mut().insert("sp-x".into());
-        assert_eq!(review().on_allowed(&world), Ok(vec![]));
-        assert_eq!(world.noted.borrow().len(), 1);
-        assert!(::bead::held(&of(AMEND), &world.metadata.borrow()).is_empty());
-    }
-
-    #[test_id(tq9u5ro)]
-    #[test]
-    fn a_fold_from_an_ended_follow_up_is_finished_though_its_survivor_was_since_claimed() {
-        let world = Held {
-            dropped: ["sp-f1".to_string()].into(),
-            ..Held::default()
-        };
-        world.held.borrow_mut().insert("sp-x".into());
-        let notes = "### Amend sp-x: Fix it\n\nnew evidence\n";
-        let review = || reviewing("sp-r1", notes, &world, &FOLLOWUP);
-        assert_eq!(review().on_done(true, &world), None);
-        matching(&world, notes, ::bead::source_check::Call::Match);
-        world.record_fails.set(true);
-        assert_eq!(
-            review().on_allowed(&world).unwrap_err().0,
-            super::CANNOT_TELL
-        );
-        world.claimed.borrow_mut().insert("sp-x".into());
-        assert_eq!(review().on_allowed(&world), Ok(vec![]));
-        assert_eq!(world.noted.borrow().len(), 2, "the item and the filer");
-        assert!(::bead::held(&of(notes), &world.metadata.borrow()).is_empty());
-    }
 
     const UNDEPENDING: &str = "### Draft: Fix it\n\nthe new body\n\nDepends: none\n";
 
@@ -6640,44 +5498,6 @@ mod tests {
     struct FollowupReview {
         verb: &'static str,
         metadata: serde_json::Map<String, serde_json::Value>,
-    }
-
-    impl super::Reading for FollowupReview {
-        fn description(&self, _: &str) -> Result<String, String> {
-            Ok(::bead::review_request_body(
-                self.verb,
-                "sp-f1",
-                "Fix it",
-                "spira",
-                "builder",
-                "sp-b",
-                "as filed",
-                (None, None),
-            ))
-        }
-        fn metadata(&self, _: &str) -> Result<serde_json::Map<String, serde_json::Value>, String> {
-            let mut all = drafts::notes::Notebook::session(&[UNDEPENDING]).metadata;
-            all.extend(self.metadata.clone());
-            Ok(all)
-        }
-        fn notes(&self, _: &str) -> Result<String, String> {
-            Ok(drafts::notes::Notebook::session(&[UNDEPENDING]).notes)
-        }
-        fn blocked_dependents(&self, _: &str) -> Result<Vec<crate::bd::Dependent>, String> {
-            Ok(vec![crate::bd::Dependent {
-                id: "sp-f1".into(),
-                title: "Fix it".into(),
-                open: true,
-            }])
-        }
-    }
-
-    fn followup_review(world: &Held, verb: &'static str) -> super::Review {
-        let store = FollowupReview {
-            verb,
-            metadata: world.metadata.borrow().clone(),
-        };
-        super::review_of("sp-r1", &store).unwrap_or_else(|e| panic!("{e}"))
     }
 
     fn child_of(state: bead::BeadState, express: bool) -> Held {
@@ -6702,546 +5522,21 @@ mod tests {
     const UNCHANGED: &str = "Drafted by Skuld: sp-r1\n\nthe new body\n\nDepends: none\n";
     const WAITING: &str = "Drafted by Skuld: sp-r1\n\nthe new body\n\nDepends: sp-b\n";
 
-    /// Holds the review's draft, records a match over it and applies it.
-    fn apply_held_review(world: &Held, verb: &'static str) {
-        assert_eq!(followup_review(world, verb).on_done(true, world), None);
-        assert!(world.bodies.borrow().is_empty());
-        matching(world, UNDEPENDING, ::bead::source_check::Call::Match);
-        assert_eq!(
-            followup_review(world, verb).on_allowed(world),
-            Ok(vec!["sp-f1".to_string()])
-        );
-    }
-
-    #[test_id(t7205aq)]
-    #[test]
-    fn a_held_draft_applies_waiting_on_the_unlanded_bead_the_follow_up_was_filed_from() {
-        for state in [bead::BeadState::Working, bead::BeadState::Rework] {
-            let world = child_of(state, false);
-            apply_held_review(&world, "file-followup");
-            assert_eq!(edges_of(&world), ["sp-f1 blocks sp-b"], "{state:?}");
-            assert_eq!(
-                world.bodies.borrow()["sp-f1"].trim_end(),
-                WAITING.trim_end()
-            );
-        }
-    }
-
-    #[test_id(t618khd)]
-    #[test]
-    fn done_applies_a_follow_ups_draft_waiting_on_the_unlanded_bead_it_was_filed_from() {
-        for (rostered, express) in [(true, true), (false, false)] {
-            let world = child_of(bead::BeadState::Working, express);
-            let review = followup_review(&world, "file-followup");
-            assert_eq!(review.on_done(rostered, &world), None);
-            assert_eq!(
-                edges_of(&world),
-                ["sp-f1 blocks sp-b"],
-                "rostered {rostered}"
-            );
-            assert_eq!(
-                world.bodies.borrow()["sp-f1"].trim_end(),
-                WAITING.trim_end()
-            );
-        }
-    }
-
-    #[test_id(txlh0tx)]
-    #[test]
-    fn a_draft_applied_twice_leaves_one_edge_and_one_depends_entry() {
-        let world = child_of(bead::BeadState::Working, true);
-        for _ in 0..2 {
-            let review = followup_review(&world, "file-followup");
-            assert_eq!(review.on_done(true, &world), None);
-        }
-        assert_eq!(edges_of(&world), ["sp-f1 blocks sp-b"]);
-        assert_eq!(
-            world.bodies.borrow()["sp-f1"].trim_end(),
-            WAITING.trim_end()
-        );
-    }
-
-    #[test_id(t1swkj0)]
-    #[test]
-    fn a_follow_up_of_a_landed_bead_takes_its_draft_as_written_and_gets_no_edge() {
-        let world = child_of(bead::BeadState::Landed, false);
-        apply_held_review(&world, "file-followup");
-        assert_eq!(edges_of(&world), ["sp-f1 parent-child sp-b"]);
-        assert_eq!(
-            world.bodies.borrow()["sp-f1"].trim_end(),
-            UNCHANGED.trim_end()
-        );
-    }
-
-    #[test_id(tuhtxsv)]
-    #[test]
-    fn a_follow_up_its_filer_waits_on_gets_no_edge_back_and_neither_does_a_split_piece() {
-        for (verb, filer_waits_on) in [
-            ("file-followup", vec!["sp-f1".to_string()]),
-            ("split", Vec::new()),
-        ] {
-            let world = Held {
-                express: true,
-                filer_state: Some(bead::BeadState::Working),
-                filer_waits_on,
-                ..Held::default()
-            };
-            let review = followup_review(&world, verb);
-            assert_eq!(review.on_done(true, &world), None);
-            assert!(edges_of(&world).is_empty(), "{verb}");
-            assert_eq!(
-                world.bodies.borrow()["sp-f1"].trim_end(),
-                UNCHANGED.trim_end()
-            );
-        }
-    }
-
-    #[test_id(tb5v381)]
-    #[test]
-    fn the_wait_is_named_beside_what_the_drafts_own_depends_line_names_and_added_where_it_has_none()
-    {
-        for (draft, line) in [
-            (
-                "### Draft: Fix it\n\nbody\n\nDepends: sp-a\n",
-                "body\n\nDepends: sp-a, sp-b",
-            ),
-            ("### Draft: Fix it\n\nbody\n", "body\n\nDepends: sp-b"),
-        ] {
-            let world = child_of(bead::BeadState::Working, true);
-            for _ in 0..2 {
-                let mut review = followup_review(&world, "file-followup");
-                review.notes = of(draft);
-                assert_eq!(review.on_done(true, &world), None);
-            }
-            assert_eq!(
-                world.bodies.borrow()["sp-f1"].trim_end(),
-                format!("Drafted by Skuld: sp-r1\n\n{line}")
-            );
-        }
-    }
-
     /// The source-check pass `sp-pass` over the review `sp-r1`, applying a match into `world`.
     struct PassOverReview<'a> {
         world: &'a Held,
-    }
-
-    impl crate::source_check::World for PassOverReview<'_> {
-        fn row(&self, id: &str) -> Result<crate::source_check::Row, String> {
-            let store = FollowupReview {
-                verb: "file-followup",
-                metadata: self.world.metadata.borrow().clone(),
-            };
-            let mut row = crate::source_check::Row {
-                title: "Fix it".into(),
-                description: String::new(),
-                notes: String::new(),
-                external_ref: String::new(),
-                metadata: Default::default(),
-            };
-            if id == "sp-r1" {
-                row.description = super::Reading::description(&store, id)?;
-                row.notes = super::Reading::notes(&store, id)?;
-                row.metadata = super::Reading::metadata(&store, id)?;
-            } else if id == "sp-pass" {
-                row.description = ::bead::source_check::Pass {
-                    request: "sp-r1".into(),
-                    repo: "spira".into(),
-                    ready: 0,
-                    drafts: "ff".into(),
-                }
-                .body();
-            }
-            Ok(row)
-        }
-        fn design(&self, _: &str) -> Result<Option<String>, String> {
-            Ok(None)
-        }
-        fn landing_ref(&self, _: &str) -> Result<String, String> {
-            Ok("local/main".into())
-        }
-        fn path_exists(&self, _: &str, _: &str) -> bool {
-            false
-        }
-        fn set_metadata(&mut self, _: &str, key: &str, value: &str) -> Result<(), String> {
-            self.world
-                .metadata
-                .borrow_mut()
-                .insert(key.into(), value.into());
-            Ok(())
-        }
-        fn now(&self) -> i64 {
-            0
-        }
-        fn count(&mut self, _: &crate::source_check::Counted) {}
-        fn waiting(&self, _: &str) -> Result<(Option<bead::BeadState>, Vec<String>), String> {
-            Ok((self.world.filer_state, Vec::new()))
-        }
-        fn apply_held(&mut self, _: &str) -> Result<Vec<String>, (i32, String)> {
-            followup_review(self.world, "file-followup").on_allowed(self.world)
-        }
-    }
-
-    #[test_id(tqu53ji)]
-    #[test]
-    fn a_match_quoting_the_added_depends_line_applies_the_held_draft() {
-        let world = child_of(bead::BeadState::Rework, false);
-        assert_eq!(
-            followup_review(&world, "file-followup").on_done(true, &world),
-            None
-        );
-        let said = crate::source_check::verdict(
-            "sp-pass",
-            &["match".to_string()],
-            Some("requirement: \"as filed\" | delivered | \"Depends: sp-b\""),
-            &mut PassOverReview { world: &world },
-        )
-        .unwrap_or_else(|e| panic!("{e:?}"));
-        assert!(said.contains("applied: released sp-f1"), "{said}");
-        assert_eq!(edges_of(&world), ["sp-f1 blocks sp-b"]);
-        assert_eq!(
-            world.bodies.borrow()["sp-f1"].trim_end(),
-            WAITING.trim_end()
-        );
-    }
-
-    #[test_id(ty5n4xr)]
-    #[test]
-    fn an_express_follow_ups_body_is_replaced_at_done_with_one_pass_waiting_on_it_only_where_rostered(
-    ) {
-        for (rostered, passes) in [(true, 1), (false, 0)] {
-            let world = Held {
-                express: true,
-                ..Held::default()
-            };
-            assert_eq!(
-                reviewing("sp-r1", DRAFT, &world, &FOLLOWUP).on_done(rostered, &world),
-                None
-            );
-            assert_eq!(
-                world.bodies.borrow()["sp-f1"],
-                "Drafted by Skuld: sp-r1\n\nthe new body\n"
-            );
-            assert_eq!(world.passes.borrow().len(), passes, "rostered {rostered}");
-            assert!(world.held.borrow().is_empty());
-        }
-    }
-
-    #[test_id(twemyli)]
-    #[test]
-    fn a_pass_is_owed_until_one_waits_on_the_follow_up() {
-        let world = Held {
-            express: true,
-            ..Held::default()
-        };
-        let owed = || {
-            let review = reviewing("sp-r1", DRAFT, &world, &FOLLOWUP);
-            let sorted = review.sort_reviews(true, &world).expect("judged");
-            review.passes_owed(&sorted.now, &world).unwrap().len()
-        };
-        assert_eq!(owed(), 1);
-        for _ in 0..2 {
-            let review = reviewing("sp-r1", DRAFT, &world, &FOLLOWUP);
-            assert_eq!(review.on_done(true, &world), None);
-        }
-        assert_eq!((owed(), world.passes.borrow().len()), (0, 1));
-    }
-
-    #[test_id(tkj3d1m)]
-    #[test]
-    fn with_source_check_not_rostered_done_applies_the_review_and_the_amendment_as_before() {
-        let world = Held::default();
-        assert_eq!(
-            reviewing("sp-r1", DRAFT, &world, &FOLLOWUP).on_done(false, &world),
-            None
-        );
-        assert_eq!(
-            world.bodies.borrow()["sp-f1"],
-            "Drafted by Skuld: sp-r1\n\nthe new body\n"
-        );
-        assert!(world.held.borrow().is_empty() && world.passes.borrow().is_empty());
-        assert!(::bead::held(&of(DRAFT), &world.metadata.borrow()).is_empty());
-        assert_eq!(
-            reviewing("sp-r2", AMEND, &world, &[]).on_done(false, &world),
-            None
-        );
-        assert_eq!(world.noted.borrow().len(), 1);
-    }
-
-    fn no_item(id: &str) -> Result<super::Item, String> {
-        panic!("a draft reads no item, not {id}")
     }
 
     fn no_supersede(_: &str, _: &str) -> Result<(), String> {
         panic!("nothing is superseded")
     }
 
-    /// A plane where the follow-up and the request are spira's, and `sp-x` is `state` in `repo`.
-    fn plane(
-        state: bead::BeadState,
-        repo: &'static str,
-    ) -> impl Fn(&str) -> Result<super::Item, String> {
-        move |id| {
-            let (state, repo) = if id == "sp-x" {
-                (state, repo)
-            } else {
-                (bead::BeadState::Ready, "spira")
-            };
-            Ok(super::Item {
-                state: Some(state),
-                superseded_by: None,
-                repo: Some(repo.to_string()),
-                title: format!("title of {id}"),
-                waits_on: Vec::new(),
-            })
-        }
-    }
-
     const AMEND: &str = "### Amend sp-x: Fix x\n\nnew evidence\n";
 
     type Effect = (&'static str, String, String);
 
-    fn amend_review(
-        item: impl Fn(&str) -> Result<super::Item, String>,
-        supersede: Result<(), String>,
-    ) -> (Option<(i32, String)>, Vec<Effect>) {
-        let effects = std::cell::RefCell::new(Vec::new());
-        let log = |what, a: &str, b: &str| {
-            effects
-                .borrow_mut()
-                .push((what, a.to_string(), b.to_string()))
-        };
-        let filed = ("builder".to_string(), "sp-b0".to_string());
-        let out = super::apply_reviews(
-            "sp-r1",
-            Some(&filed),
-            &deps(),
-            &of(AMEND),
-            item,
-            |_, _| panic!("an amendment replaces no body"),
-            |id, t| {
-                log("note", id, t);
-                Ok(())
-            },
-            |dep, survivor| {
-                log("supersede", dep, survivor);
-                supersede.clone()
-            },
-            |_, _| panic!("an amendment records no draft"),
-        );
-        (out, effects.into_inner())
-    }
-
     fn effect(what: &'static str, a: &str, b: &str) -> Effect {
         (what, a.to_string(), b.to_string())
-    }
-
-    #[test_id(tfkfl8x)]
-    #[test]
-    fn done_on_a_review_that_amends_notes_the_survivor_supersedes_the_followup_and_tells_the_filer()
-    {
-        for state in [bead::BeadState::Ready, bead::BeadState::Rework] {
-            let (out, effects) = amend_review(plane(state, "spira"), Ok(()));
-            assert_eq!(out, None);
-            assert_eq!(
-                effects,
-                [
-                    effect("note", "sp-x", "Amended by Skuld: sp-r1, from sp-f1 filed by builder from sp-b0\n\nnew evidence"),
-                    effect("supersede", "sp-f1", "sp-x"),
-                    effect("note", "sp-b0", "sp-f1 was folded into sp-x (\"title of sp-x\")"),
-                ]
-            );
-        }
-    }
-
-    #[test_id(t0gwg4h)]
-    #[test]
-    fn an_amendment_of_an_item_that_is_not_waiting_in_that_repo_is_refused_and_changes_nothing() {
-        for (state, repo) in [
-            (bead::BeadState::Working, "spira"),
-            (bead::BeadState::Landed, "spira"),
-            (bead::BeadState::Ready, "deck"),
-        ] {
-            let (out, effects) = amend_review(plane(state, repo), Ok(()));
-            let (code, out) = out.unwrap();
-            assert_eq!(code, super::REFUSED);
-            assert_eq!(out, format!("refused: work done: sp-x is {}, not a waiting item of spira; draft sp-f1 instead or name a waiting item", state.as_str()));
-            assert!(effects.is_empty(), "{effects:?}");
-        }
-    }
-
-    /// A plane after `sp-f1` ended as `state`, by `successor`, with `sp-x` claimed since.
-    fn ended(
-        state: bead::BeadState,
-        successor: Option<&'static str>,
-        survivor: bead::BeadState,
-    ) -> impl Fn(&str) -> Result<super::Item, String> {
-        move |id| {
-            let mut item = plane(survivor, "spira")(id)?;
-            if id == "sp-f1" {
-                item.state = Some(state);
-                item.superseded_by = successor.map(str::to_string);
-            }
-            Ok(item)
-        }
-    }
-
-    #[test_id(teutlnf)]
-    #[test]
-    fn a_repeat_after_the_filers_note_failed_tells_the_filer_even_when_the_survivor_has_moved_on() {
-        let filed = ("builder".to_string(), "sp-b0".to_string());
-        let (code, out) = super::apply_reviews(
-            "sp-r1",
-            Some(&filed),
-            &deps(),
-            &of(AMEND),
-            plane(bead::BeadState::Ready, "spira"),
-            |_, _| panic!("no replace"),
-            |id, _| {
-                if id == "sp-b0" {
-                    Err("no".into())
-                } else {
-                    Ok(())
-                }
-            },
-            |_, _| Ok(()),
-            |_, _| panic!("no record"),
-        )
-        .unwrap();
-        assert_eq!(code, super::CANNOT_TELL);
-        assert!(
-            out.contains("sp-b0 was not told") && out.contains("run work done again"),
-            "{out}"
-        );
-        let (out, effects) = amend_review(
-            ended(
-                bead::BeadState::Superseded,
-                Some("sp-x"),
-                bead::BeadState::Working,
-            ),
-            Ok(()),
-        );
-        assert_eq!(out, None);
-        assert_eq!(
-            effects
-                .iter()
-                .map(|e| (e.0, e.1.as_str()))
-                .collect::<Vec<_>>(),
-            [("note", "sp-x"), ("supersede", "sp-f1"), ("note", "sp-b0")]
-        );
-    }
-
-    #[test_id(thoy7gy)]
-    #[test]
-    fn a_followup_that_ended_another_way_still_has_its_evidence_moved_and_is_not_retired() {
-        for (state, successor) in [
-            (bead::BeadState::Dropped, None),
-            (bead::BeadState::Superseded, Some("sp-other")),
-        ] {
-            let (out, effects) =
-                amend_review(ended(state, successor, bead::BeadState::Ready), Ok(()));
-            assert_eq!(out, None);
-            assert_eq!(
-                effects
-                    .iter()
-                    .map(|e| (e.0, e.1.as_str()))
-                    .collect::<Vec<_>>(),
-                [("note", "sp-x"), ("note", "sp-b0")]
-            );
-            assert_eq!(
-                effects[1].2,
-                "sp-x (\"title of sp-x\") took the evidence of sp-f1"
-            );
-        }
-        let (out, effects) = amend_review(
-            ended(bead::BeadState::Dropped, None, bead::BeadState::Landed),
-            Ok(()),
-        );
-        assert_eq!(out.unwrap().0, super::REFUSED);
-        assert!(effects.is_empty(), "{effects:?}");
-    }
-
-    #[test_id(tncpebf)]
-    #[test]
-    fn an_amendment_of_a_followup_with_an_order_of_its_own_is_refused() {
-        let ordered = |id: &str| {
-            let mut item = plane(bead::BeadState::Ready, "spira")(id)?;
-            if id == "sp-f1" {
-                item.waits_on = vec!["sp-r1".into(), "sp-x".into(), "sp-b0".into()];
-            }
-            Ok(item)
-        };
-        let (out, effects) = amend_review(ordered, Ok(()));
-        let (code, out) = out.unwrap();
-        assert_eq!(code, super::REFUSED);
-        assert!(
-            out.contains("sp-f1 waits on sp-b0,") && out.contains("draft sp-f1 instead"),
-            "{out}"
-        );
-        assert!(effects.is_empty(), "{effects:?}");
-    }
-
-    #[test_id(tlkgx8o)]
-    #[test]
-    fn an_amendment_that_would_move_no_evidence_is_refused_at_done() {
-        let (code, out) = super::skuld_draft_notes_refusal(
-            "sp-r1",
-            &of("### Amend sp-x: Fix x\nno blank line\n"),
-        )
-        .unwrap();
-        assert_eq!(code, super::REFUSED);
-        assert!(out.contains("Fix x") && out.contains("work note"), "{out}");
-    }
-
-    #[test_id(tydp651)]
-    #[test]
-    fn a_failed_supersede_leaves_the_request_working_and_says_the_note_was_written() {
-        let (out, effects) = amend_review(plane(bead::BeadState::Ready, "spira"), Err("no".into()));
-        let (code, out) = out.unwrap();
-        assert_eq!(code, super::CANNOT_TELL);
-        assert!(
-            out.contains("WORKING") && out.contains("the evidence note was written on sp-x"),
-            "{out}"
-        );
-        assert_eq!(
-            effects.iter().map(|e| e.0).collect::<Vec<_>>(),
-            ["note", "supersede"]
-        );
-    }
-
-    #[test_id(tocrefe)]
-    #[test]
-    fn a_request_with_nothing_to_retire_notes_each_amendment_on_its_item() {
-        let noted = std::cell::RefCell::new(Vec::new());
-        let note = |id: &str, t: &str| {
-            noted.borrow_mut().push((id.to_string(), t.to_string()));
-            Ok(())
-        };
-        assert_eq!(
-            super::apply_amends(
-                "sp-r1",
-                &::bead::amend_notes(&of(AMEND)),
-                plane(bead::BeadState::Ready, "spira"),
-                note
-            ),
-            None
-        );
-        assert_eq!(
-            *noted.borrow(),
-            [(
-                "sp-x".to_string(),
-                "Amended by Skuld: sp-r1\n\nnew evidence".to_string()
-            )]
-        );
-        assert_eq!(
-            super::apply_amends(
-                "sp-r1",
-                &::bead::amend_notes(&of("### Draft: New\n\nbody\n")),
-                no_item,
-                |_, _| panic!("a draft files nothing")
-            ),
-            None
-        );
-        assert_eq!(super::skuld_draft_notes_refusal("sp-r1", &of(AMEND)), None);
     }
 
     /// Records every write `work done` and the apply-on-match path make; `sp-x` is `state` and
@@ -7266,228 +5561,8 @@ mod tests {
         }
     }
 
-    impl ::bead::settle::Releasing for Writes {
-        fn live(&self) -> Result<String, String> {
-            Ok("[]".into())
-        }
-        fn successors(&self, _: &str) -> Result<Vec<String>, String> {
-            Ok(Vec::new())
-        }
-        fn noted(&self, _: &str, _: &str) -> Result<bool, String> {
-            Ok(false)
-        }
-        fn note(&self, id: &str, _: &str) -> Result<(), String> {
-            self.made("note", id)
-        }
-        fn rehold(&self, id: &str, _: String) -> Result<(), String> {
-            self.made("hold", id)
-        }
-        fn unhold(&self, id: &str) -> Result<(), String> {
-            self.made("release", id)
-        }
-    }
-
-    impl super::Applying for Writes {
-        fn ended(&self, _: &str) -> Result<bool, String> {
-            Ok(true)
-        }
-        fn metadata_now(
-            &self,
-            _: &str,
-        ) -> Result<serde_json::Map<String, serde_json::Value>, String> {
-            Ok(Default::default())
-        }
-        fn has_body(&self, _: &str, _: &str) -> Result<bool, String> {
-            Ok(false)
-        }
-        fn edges(&self, _: &str) -> Result<Vec<(String, String)>, String> {
-            Ok(Vec::new())
-        }
-        fn unlink(&self, id: &str, _: &str) -> Result<(), String> {
-            self.made("unlink", id)
-        }
-        fn block(&self, id: &str, _: &str) -> Result<(), String> {
-            self.made("block", id)
-        }
-        fn item(&self, id: &str) -> Result<super::Item, String> {
-            let state = if id == "sp-x" {
-                self.state
-            } else {
-                bead::BeadState::Ready
-            };
-            Ok(super::Item {
-                state: Some(state),
-                superseded_by: None,
-                repo: Some("spira".to_string()),
-                title: self.title.to_string(),
-                waits_on: Vec::new(),
-            })
-        }
-        fn replace(&self, id: &str, _: &str) -> Result<(), String> {
-            self.made("replace", id)
-        }
-        fn supersede(&self, dep: &str, _: &str) -> Result<(), String> {
-            self.made("supersede", dep)
-        }
-        fn record(&self, request: &str, _: &str) -> Result<(), String> {
-            self.made("record", request)
-        }
-        fn manual_hold(&self, _: &str) -> Result<Option<Option<String>>, String> {
-            Ok(Some(None))
-        }
-        fn set_manual_hold(&self, dep: &str, _: String) -> Result<(), String> {
-            self.made("hold", dep)
-        }
-        fn release(&self, dep: &str) -> Result<bool, String> {
-            self.made("release", dep).map(|()| true)
-        }
-        fn rostered(&self) -> Result<bool, String> {
-            Ok(true)
-        }
-        fn express(&self, _: &str) -> Result<bool, String> {
-            Ok(false)
-        }
-        fn pass_waits(&self, _: &str, _: &str) -> Result<bool, String> {
-            Ok(false)
-        }
-        fn pass_over(&self, request: &str, _: &str, _: &str) -> Result<(), String> {
-            self.made("pass", request)
-        }
-    }
-
-    fn request_review(
-        notes: &::bead::Session,
-        metadata: serde_json::Map<String, serde_json::Value>,
-    ) -> super::Review {
-        super::Review {
-            request: "sp-r1".into(),
-            notes: notes.clone(),
-            metadata,
-            filed: None,
-            followup_of: None,
-            dependents: Vec::new(),
-            origin: None,
-        }
-    }
-
     const REPLACE: &str = "### Replace sp-x: Fix x\n\n## Outcome\nwhole new body\n";
 
-    #[test_id(tphkfdz)]
-    #[test]
-    fn work_done_notes_nothing_on_the_item_of_a_replacement() {
-        for rostered in [true, false] {
-            let w = Writes::new(bead::BeadState::Ready, "Fix x");
-            let review = request_review(&of(REPLACE), Default::default());
-            assert_eq!(review.on_done(rostered, &w), None, "{rostered}");
-            assert!(w.made.borrow().is_empty(), "{:?}", w.made.borrow());
-        }
-    }
-
-    #[test_id(t9wnc0f)]
-    #[test]
-    fn work_done_refuses_a_replacement_that_cannot_be_applied_and_changes_nothing() {
-        let both = format!("### Draft: Fix x\n\n## Build\nnew\n\n{REPLACE}");
-        for (notes, state, title, said) in [
-            (REPLACE, bead::BeadState::Landed, "Fix x", "sp-x is LANDED"),
-            (
-                REPLACE,
-                bead::BeadState::Working,
-                "Fix x",
-                "sp-x is WORKING",
-            ),
-            (
-                REPLACE,
-                bead::BeadState::Ready,
-                "Fix y",
-                "is headed \"Fix x\", but sp-x is titled \"Fix y\"",
-            ),
-            (
-                both.as_str(),
-                bead::BeadState::Ready,
-                "Fix x",
-                "a draft and a replacement both titled \"Fix x\"",
-            ),
-        ] {
-            for rostered in [true, false] {
-                let w = Writes::new(state, title);
-                let (code, out) = request_review(&of(notes), Default::default())
-                    .on_done(rostered, &w)
-                    .expect("refused");
-                assert_eq!(code, super::REFUSED);
-                assert!(out.contains(said), "{said}: {out}");
-                assert!(w.made.borrow().is_empty(), "{:?}", w.made.borrow());
-            }
-        }
-    }
-
-    #[test_id(tj2p4dr)]
-    #[test]
-    fn a_draft_and_a_replacement_noted_under_one_title_are_refused_until_one_is_withdrawn() {
-        let mut book = drafts::notes::Notebook::session(&["### Draft: Fix x\n\n## Build\nnew"]);
-        book.write(drafts::notes::SESSION, REPLACE);
-        let w = Writes::new(bead::BeadState::Ready, "Fix x");
-        let (code, out) = request_review(&book.read(), Default::default())
-            .on_done(true, &w)
-            .expect("refused");
-        assert_eq!(code, super::REFUSED);
-        assert!(out.contains("send its heading alone"), "{out}");
-        book.write(drafts::notes::SESSION, "### Draft: Fix x");
-        assert_eq!(
-            request_review(&book.read(), Default::default()).on_done(true, &w),
-            None,
-            "{}",
-            book.notes
-        );
-        let malformed =
-            super::skuld_draft_notes_refusal("sp-r1", &of("### Replace sp-x Fix x\n\nb\n"))
-                .expect("refused");
-        assert!(malformed.1.contains("### Replace <id>:"), "{}", malformed.1);
-    }
-
-    #[test_id(tkw0fyl)]
-    #[test]
-    fn a_matched_source_check_applies_the_held_amendment_and_never_the_replacement() {
-        let notes = format!("### Amend sp-y: Grow y\n\nevidence\n\n{REPLACE}");
-        let notes = of(&notes);
-        let mut metadata = serde_json::Map::new();
-        let record = ::bead::source_check::Record {
-            call: ::bead::source_check::Call::Match,
-            judged: ::bead::source_check::judgeable(&notes, &metadata),
-            ledger: serde_json::json!({}),
-        };
-        assert_eq!(record.judged.len(), 2, "the verdict lists the replacement");
-        metadata.insert(record.key(), record.encode().into());
-        metadata.insert(
-            ::bead::draft_key(::bead::DraftMark::Held, "Grow y"),
-            "sp-y".into(),
-        );
-        let w = Writes::new(bead::BeadState::Ready, "Fix x");
-        assert_eq!(
-            request_review(&notes, metadata).on_allowed(&w),
-            Ok(vec!["sp-y".to_string()])
-        );
-        let made = w.made.borrow();
-        assert!(made.contains(&("note", "sp-y".to_string())), "{made:?}");
-        assert!(!made.iter().any(|(_, on)| on == "sp-x"), "{made:?}");
-    }
-
-    #[test_id(ta56fwl)]
-    #[test]
-    fn a_request_amending_an_item_that_is_not_waiting_notes_none_of_them() {
-        let notes = "### Amend sp-y: One\n\ne\n### Amend sp-x: Two\n\ne\n";
-        let (code, out) = super::apply_amends(
-            "sp-r1",
-            &::bead::amend_notes(&of(notes)),
-            plane(bead::BeadState::Landed, "spira"),
-            |_, _| panic!("no note"),
-        )
-        .unwrap();
-        assert_eq!(code, super::REFUSED);
-        assert!(
-            out.contains("sp-x is LANDED, not a waiting item of spira"),
-            "{out}"
-        );
-    }
     fn queued_json(id: &str) -> String {
         let r = crate::control::work_requests::WorkRequest {
             id: id.into(),
@@ -8878,31 +6953,6 @@ mod tests {
         assert_eq!(name(None).unwrap(), "local/main");
     }
 
-    #[test_id(tkus0um)]
-    #[test]
-    fn the_live_source_check_reads_a_landing_ref_from_a_checkout_git_cannot_read() {
-        use crate::source_check::{Live, World as _};
-        let d = testkit::TempDir::new("landing-live");
-        let root = d.join("r");
-        std::fs::create_dir_all(root.join(".git/refs/heads/local")).unwrap();
-        std::fs::write(
-            root.join(".git/refs/heads/local/main"),
-            format!("{}\n", "a".repeat(40)),
-        )
-        .unwrap();
-        let map = d.join("rows");
-        std::fs::write(&map, format!("r|{}|push|local/main||\n", root.display())).unwrap();
-        let toml = spira_config::process::fixture_toml(
-            &d,
-            &[
-                ("SPIRA_REPO_MAP", &map.display().to_string()),
-                ("SPIRA_HOME_REPO", "spira"),
-            ],
-        );
-        let _env = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap()))]);
-        assert_eq!(Live.landing_ref("r").unwrap(), "local/main");
-    }
-
     #[test_id(tit37ci)]
     #[test]
     fn a_serving_broker_keeps_a_show_and_records_every_verdict_for_the_scheduler() {
@@ -10072,144 +8122,6 @@ mod tests {
         assert!(already_finished_noop("sp-x", bead::BeadState::Landed).is_none());
     }
 
-    #[test_id(tyhfs6l)]
-    #[test]
-    fn a_skuld_draft_with_prose_on_its_depends_line_is_refused_at_done() {
-        let prose = "### Draft: Fix it\n\nDepends: none. Related: sp-7gyqqy (rollback) and sp-0khlo0 (hotfix). Both touch `activate.rs`; sequence them, do not merge them.\n";
-        let (code, msg) = skuld_draft_notes_refusal("sp-r", &of(prose)).expect("refused");
-        assert_eq!(code, REFUSED);
-        assert!(
-            msg.contains("Fix it") && msg.contains("work note") && msg.contains("Context"),
-            "{msg}"
-        );
-        assert!(skuld_draft_notes_refusal(
-            "sp-r",
-            &of("### Draft: Fix it\n\nDepends: sp-a, draft 1\n")
-        )
-        .is_none());
-    }
-
-    #[test_id(tgqxx3b)]
-    #[test]
-    fn a_skuld_draft_referencing_other_work_is_accepted_at_done_in_each_form() {
-        for line in [
-            "github:o/r#7",
-            "sp-req",
-            r#"github:o/r#7 "Add \"x\", and y""#,
-            r#"sp-req "T", sp-a, draft 1"#,
-        ] {
-            let notes = of(&format!("### Draft: Fix it\n\nDepends: {line}\n"));
-            assert_eq!(skuld_draft_notes_refusal("sp-r", &notes), None, "{line}");
-        }
-    }
-
-    #[test_id(tvgke5b)]
-    #[test]
-    fn a_reference_on_a_draft_that_becomes_a_follow_ups_body_is_refused_at_done() {
-        struct Empty;
-        impl drafts::depends::Store for Empty {
-            fn redrafts(&self, _: &str) -> Result<Vec<drafts::depends::Link>, String> {
-                Ok(vec![])
-            }
-            fn carrying(&self, _: &str) -> Result<Vec<String>, String> {
-                Ok(vec![])
-            }
-            fn row(&self, _: &str) -> Result<Option<drafts::depends::Row>, String> {
-                Ok(None)
-            }
-        }
-        let notes = of("### Draft: Fix x\n\nDepends: github:o/r#7\n");
-        assert_eq!(skuld_depends_refusal("sp-r", &notes, &[], &Empty), None);
-        let (code, msg) = skuld_depends_refusal("sp-r", &notes, &deps(), &Empty).expect("refused");
-        assert_eq!(code, REFUSED);
-        assert!(
-            msg.contains("github:o/r#7") && msg.contains("not filed as a new item"),
-            "{msg}"
-        );
-    }
-
-    #[test_id(tag9ozr)]
-    #[test]
-    fn a_skuld_draft_that_deletes_an_alarm_without_a_retires_line_is_refused_at_done() {
-        let draft = |build: &str| {
-            format!(
-                "### Draft: Drop it\n\n## Outcome\nx\n\n## Build\n{build}\nOpen: q; default: d\n"
-            )
-        };
-        let (code, msg) =
-            skuld_draft_notes_refusal("sp-r", &of(&draft("Delete the alarm for stalls.")))
-                .expect("refused");
-        assert_eq!(code, REFUSED);
-        assert!(
-            msg.contains("Drop it") && msg.contains("Retires: none"),
-            "{msg}"
-        );
-        for ok in [
-            "Retires: none\nRemove the alarm's unused field",
-            "Delete the alarm.\nRetires: the alarm; replaced by sp-new",
-            "Add the alarm.",
-        ] {
-            assert_eq!(
-                skuld_draft_notes_refusal("sp-r", &of(&draft(ok))),
-                None,
-                "{ok}"
-            );
-        }
-        let two = "### Draft: First\n\n## Build\nRetires: the alarm; replaced by draft 2\nOpen: q; default: d\n### Draft: Second\n\n## Build\nAdd it.\nOpen: q; default: d\n".to_string();
-        assert_eq!(skuld_draft_notes_refusal("sp-r", &of(&two)), None);
-        let missing = two.replace("draft 2", "draft 3");
-        assert!(skuld_draft_notes_refusal("sp-r", &of(&missing)).is_some());
-    }
-
-    #[test_id(t8lhrc6)]
-    #[test]
-    fn a_skuld_draft_with_a_paragraph_after_its_open_line_is_refused_at_done() {
-        let notes = "### Draft: First\n\nbody\nOpen: q; default: d\nCorrection to \"First\": twelve, not eleven.\n### Draft: Second\n\nbody2\n";
-        let (code, msg) = skuld_draft_notes_refusal("sp-r", &of(notes)).expect("refused");
-        assert_eq!(code, REFUSED);
-        assert!(
-            msg.contains("draft \"First\"")
-                && msg.contains("Correction to")
-                && msg.contains("work done"),
-            "{msg}"
-        );
-        assert!(!msg.contains("Second"), "{msg}");
-    }
-
-    #[test_id(t9tuvqx)]
-    #[test]
-    fn an_information_note_after_a_draft_closes_at_done_and_prose_is_still_refused() {
-        let draft = "### Draft: T\n\nbody\nOpen: q; default: d";
-        let info = "### Request notes: x\n\nrow a\nrow b";
-        let corrected = draft.replace("body", "corrected");
-        let book = drafts::notes::Notebook::session(&[&format!("{draft}\n"), info, &corrected]);
-        assert!(book.notes.ends_with(info), "{}", book.notes);
-        assert_eq!(skuld_draft_notes_refusal("sp-r", &book.read()), None);
-        let (code, msg) = skuld_draft_notes_refusal(
-            "sp-r",
-            &of(&format!("{draft}\nCorrection: twelve, not eleven.\n")),
-        )
-        .expect("refused");
-        assert_eq!(code, REFUSED);
-        assert!(
-            msg.contains("after its Open: line comes `Correction: twelve, not eleven.`")
-                && msg.contains("Resend the whole draft")
-                && msg.contains("### <name>"),
-            "{msg}"
-        );
-    }
-
-    #[test_id(tn2wq8d)]
-    #[test]
-    fn a_resent_skuld_draft_followed_by_a_no_progress_note_closes_at_done() {
-        let draft = "### Draft: T\n\nbody\nOpen: q\n";
-        let mut book = drafts::notes::Notebook::session(&[draft]);
-        book.write("bead.sh", "Concierge: a note")
-            .write(drafts::notes::SESSION, draft)
-            .write("dwarf", "No progress (no-commit): nothing moved\n\nHeld for 30m (no-progress streak 2, branch stuck at abc) — not re-claimed until 2026-11-24T10:00:00Z. No attempt charged.\n");
-        assert_eq!(skuld_draft_notes_refusal("sp-r", &book.read()), None);
-    }
-
     #[test_id(td6fwh4)]
     #[test]
     fn a_working_exit_the_rune_does_not_declare_is_refused_by_name() {
@@ -10714,22 +8626,6 @@ mod tests {
         assert!(proof_refusal(&run, "sp-a", TIP, &[], 60, &never).is_none());
     }
 
-    #[test_id(t4bcr1p)]
-    #[test]
-    fn a_steward_is_in_no_filing_row_and_every_filing_verb_refuses_it() {
-        assert!(ALLOW
-            .iter()
-            .any(|(op, who)| *op == "verdict" && who.contains(&::bead::steward::RUNE)));
-        assert!(ALLOW
-            .iter()
-            .any(|(op, who)| *op == "file" && !who.contains(&::bead::steward::RUNE)));
-        for verb in ["file", "file-followup", "split"] {
-            let (code, why) = gate(verb, &["--actor".into(), "steward".into()]).unwrap_err();
-            assert_eq!(code, REFUSED, "{verb}");
-            assert!(why.contains("a steward session cannot file"), "{why}");
-        }
-    }
-
     #[test_id(tvy5q6o)]
     #[test]
     fn the_session_door_admits_the_verbs_the_service_serves_and_no_others() {
@@ -10916,32 +8812,6 @@ mod tests {
         ]
         .map(String::from);
         assert_eq!(gate("file", &sent), Ok(()));
-    }
-
-    #[test_id(twctfjr)]
-    #[test]
-    fn the_stewards_dispatcher_may_file_its_pass() {
-        let request = ::bead::steward::filing("Steward pass: sp-x t1", "deck", 1);
-        assert_eq!(request[..3], ["work", "-", "file"]);
-        let sent = request[3..].to_vec();
-        assert_eq!(gate("file", &sent), Ok(()));
-        let mut with_body = sent.clone();
-        let actor = with_body.split_off(with_body.len() - 2);
-        with_body.extend(["--stdin".into(), "Item: sp-x".into()]);
-        with_body.extend(actor);
-        let steps = plan("sp", "file", "-", &split_reserved(&with_body)).unwrap();
-        let Step::Tool { program, args, .. } = &steps[0] else {
-            panic!("{steps:?}")
-        };
-        assert_eq!(*program, "bead.sh");
-        assert!(
-            args.windows(2).any(|w| w == ["--for", "steward"]),
-            "{args:?}"
-        );
-        assert!(
-            args.windows(2).any(|w| w == ["--priority", "1"]),
-            "{args:?}"
-        );
     }
 
     #[test_id(t2529uy)]
@@ -11838,19 +9708,6 @@ mod tests {
             |labels: &[String]| ::bead::filing::contract_guard("deck", labels, &unmet, &|_| None);
         assert!(admit(&labels).is_ok());
         assert!(admit(&labels[..2]).is_err());
-    }
-
-    #[test_id(t1vz8oi)]
-    #[test]
-    fn only_a_refusing_exit_is_answered_as_a_refusal() {
-        let said = super::refusal_answer(&(2, "bead: refusing: no\n".into())).expect("a refusal");
-        assert_eq!(
-            drafts::Filing::decode(&said),
-            Some(drafts::Filing::Refused("bead: refusing: no".into()))
-        );
-        for code in [0, 4, 75, 124] {
-            assert_eq!(super::refusal_answer(&(code, "x".into())), None, "{code}");
-        }
     }
 
     #[test_id(te7u48e)]

@@ -129,8 +129,7 @@ pub struct LcBead {
     pub tip: String,
 }
 
-impl LcBead {
-}
+impl LcBead {}
 
 /// The lifecycle machine (`spira-lc show`), the one source of bead state.
 pub trait Lifecycle {

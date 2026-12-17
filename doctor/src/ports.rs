@@ -196,7 +196,6 @@ pub trait World {
     /// `tailscale status --json` and `tailscale serve status --json`; `None` when `tailscale` is absent or failed.
     fn funnel_documents(&self) -> Option<(String, String)>;
 
-
     fn out(&self, s: &str);
 }
 

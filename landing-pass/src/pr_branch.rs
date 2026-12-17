@@ -118,8 +118,8 @@ pub fn run(
 
     // ── rebase ──────────────────────────────────────────────────────────────────────────
     let rb = crate::ref_moves::rewriting(c.git, c.refs, name, repo, br, || {
-            c.lib.rebase(br, base_fq, repo, name)
-        });
+        c.lib.rebase(br, base_fq, repo, name)
+    });
     if !rb.ok {
         if rb.failure != "conflict" {
             (c.log)(&format!(

@@ -210,6 +210,46 @@ impl Session {
     }
 }
 
+/// A bead's notes as the store holds them, the record in the metadata: each write is the store's.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Notebook {
+    pub notes: String,
+    pub metadata: Map<String, Value>,
+}
+
+impl Notebook {
+    /// The notes the bead's session leaves writing each of `texts` with `work note`.
+    pub fn session(texts: &[&str]) -> Notebook {
+        let mut book = Notebook::default();
+        for text in texts {
+            book.write(SESSION, text);
+        }
+        book
+    }
+
+    pub fn write(&mut self, writer: &str, text: &str) -> &mut Notebook {
+        let (notes, record) = write(&self.notes, record_of(&self.metadata), writer, text);
+        self.notes = notes;
+        self.metadata
+            .insert(RECORD_KEY.to_string(), Value::String(record));
+        self
+    }
+
+    /// The write a `content note …` or `note …` call with `body` on its stdin asks for.
+    pub fn call<S: AsRef<str>>(&mut self, argv: &[S], body: Option<&str>) -> &mut Notebook {
+        let words: Vec<&str> = argv.iter().map(AsRef::as_ref).collect();
+        let words = words.strip_prefix(&["content"]).unwrap_or(&words);
+        let (_, writer, text) =
+            note_args(words, body).unwrap_or_else(|| panic!("not a note write: {words:?}"));
+        self.write(writer, text)
+    }
+
+    /// The session's notes, as a drafts reader takes them.
+    pub fn read(&self) -> Session {
+        Session::read(&self.notes, &self.metadata).expect("every note is recorded")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -308,26 +348,6 @@ mod tests {
         let mut metadata = Map::new();
         metadata.insert(RECORD_KEY.into(), record.into());
         Session::read(notes, &metadata).map(|s| s.notes().map(str::to_string).collect())
-    }
-
-    #[test_id(tncymbc)]
-    #[test]
-    fn notes_older_than_the_record_are_read_as_the_sessions() {
-        let old = "### Draft: A\n\nold body\nOpen: q";
-        let mut book = Notebook {
-            notes: old.to_string(),
-            metadata: Map::new(),
-        };
-        assert_eq!(read(&book.notes, "").unwrap(), [old]);
-        book.write("dwarf", "Released by dwarf: x")
-            .write(SESSION, "### Draft: B\n\nb");
-        assert_eq!(
-            book.read().notes().collect::<Vec<_>>(),
-            [old, "### Draft: B\n\nb"]
-        );
-
-        let (notes, record) = written(&[(IMPORTED, "one"), (IMPORTED, "two")]);
-        assert_eq!(read(&notes, &record).unwrap(), ["one", "two"]);
     }
 
     #[test_id(t2hvt4n)]

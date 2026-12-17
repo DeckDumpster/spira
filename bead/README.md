@@ -18,9 +18,6 @@ Programs: `bead`, and `bdsim`, a test stand-in that answers bead-store subcomman
 |---|---|
 | `file "<title>" --for <persona> --repo <name> [--priority N] [--body-file F] [--express] [--anew] [--depends-on <id>]… [--stack-after <id>] [--parent <id>] [--drafted-by <request>] [--target …] [--json]` | Files a work bead for a persona. With `--drafted-by` and no `--body-file`, the body is the request's last draft of the title, through its `Open:` line. |
 | `file "<title>" --kind <kind> [--repo <name>] [--part N]` | Files a non-work bead (a question, an incident, a proposal). |
-| `decline-draft --request <id> --title "<t>" --reason "<why>"`, `withdraw-decline …` (same flags) | Records that a request's draft is not filed, or withdraws that record, each noted on the request. A declined draft is refused by `file` and `amend --replace`. Once a request has no title left to apply, file or decline, whichever step settled it releases every item its review still holds (`bead::settle`); `spira-lc skuld-apply <request>` finishes a release that failed. |
-| `owed-done --request <id> --title "<t>" --did "<what was done>"` | Records on the request that the steps a draft or replacement owes before filing (its `Before filing: <what>; by <who>` lines) are done, and by whom, and notes it. Until then `file` and `amend --replace` refuse the draft (exit 2, naming the steps and this command), and Spira neither files nor applies it. The record covers the lines as they read; other lines hold the draft again. A blank `--did`, a title the request does not hold, or a draft with no such line is refused and nothing is written. |
-| `backfill-drafted-by --filed-before <ISO>` | Sets the drafting-request field (`drafted_by`, which `file --drafted-by` writes) on every open item filed before that time, from the `filed` entry its request holds; an item that has it is left alone. Run once, at the release's activation time, before the first `bias set` that names a `request:` rule. |
 | `file … --submitted --tip <sha>` | Files a work bead already SUBMITTED, creating its branch at the tip. |
 | `pilgrimage <design-file> --repo <name> --after <build-id>… [--priority N]` | Files a design's pilgrimage bead, blocked by the build beads. |
 | `amend <id> [--note …] [--priority N] [--body-file F --replace \| --append-body F] [--express]` | Changes a bead that is not being worked. |
@@ -59,14 +56,8 @@ one lane plus `repo:<name>`. It then runs the guards in order and stops at the f
    another.
 3. The statute guard: each registry row is a slug, an action (`refuse`, `show` or `plan`) and a pattern; a
    `refuse` match stops the write, and an unreadable registry refuses everything.
-4. A persona whose rune sets `RUNE_REQUIRES_BUILD_SPEC` needs a `## Build` heading with content.
-5. A persona whose rune sets `RUNE_REQUIRES_SKULD` needs `--drafted-by <request>`, and the body must match
-   the text under `### Draft: <title>` in that request's notes exactly; with no `--body-file` the body is
-   taken from the request: the last draft of that title, through its `Open:` line. The fence binds a filing made by
-   the Concierge session (`SPIRA_CONCIERGE=1`), except one whose parent process is `rule`. No steward
-   verdict is asked of a draft. A steward session (`SPIRA_RUNE=steward`)
-   files nothing.
-6. A `Depends:` line in the body must agree with the `--depends-on` flags, and each named bead must exist. A reference to an issue or request (`drafts::depends`) stands for the items `spira-lc skuld-depends` resolves it to; one not yet resolved is refused.
+4. A filing `--for builder` enters through Skuld's queue, where it gets its cover sheet; one filed
+   `--submitted` has nothing left to build and does not.
 
 The repository map is read through `spira-config`'s parser, so the lane vocabulary has one spelling. A map
 that parser cannot read in full (for example one row naming an unknown lane) is treated as an empty map,
@@ -92,7 +83,7 @@ and says on stderr that nothing new was created. An insight holding the body is 
 match refuses the filing: a finished item whatever its body, or a live one holding another body. A refusal
 writes nothing to the item or its drafting request. If the items, or the state of one, cannot be read,
 nothing is created and `file` exits 75. `--anew` skips the lookup and files an item of its own, which only
-that filing's own resends can answer; `issue-match file --again` uses it.
+that filing's own resends can answer.
 
 **Amending.** A bead no dwarf holds is edited in place. A bead under a live session cannot be: `--live`
 writes an amendment file into the dwarf's mailbox, and the session's `dwarf-amend-block.sh` hook blocks
@@ -150,11 +141,7 @@ timestamp is always the wall clock. Key files older than twice the window are pr
 | Identity guard | `bead: refusing: this bead is for repo:<r> but carries another repo's identity terms:` and the terms | 2 | Remove the terms or change the repository. |
 | `schema.sh name <key>` or `schema.sh kinds` cannot run (spawn error, non-zero exit, deadline kill, signal) | `bead: cannot read schema name <key>: <schema.sh> name <key>: <observation>: <stderr>; retry`, `bead: cannot list kinds: …; retry` | 75 | Retry once schema.sh runs. |
 | Statute registry unreadable | `bead: refusing: cannot read the statute registry <path>: <error>` | 2 | Restore the registry. |
-| No draft | `a builder bead the Concierge files needs --drafted-by <request-id>: …` | 2 | Get a Skuld draft and file its text. |
-| Filing by a steward | `bead: refusing: a steward session cannot file work; …` | 2 | `work verdict`, or `work note`. |
-| Declined draft | `bead: refusing: <request> records draft "<title>" declined: <why>; …` | 2 | A new Skuld request, or `withdraw-decline`. |
 | Step owed before filing | `bead: refusing: draft "<title>" on <request> is held before filing: <what>, by <who>; once it is done, record it: bead.sh owed-done …` | 2 | Do the step, then run the command named. |
-| Draft request missing | `--drafted-by <id>: no such bead; get a draft or review: …` | 2 | Name the request. |
 | `Depends:` line disagrees with flags | `bead: refusing: <why>` | 2 | Make the two agree. |
 | `--depends-on` names nothing | `bead: --depends-on <id>: no such bead` | 2 | Name an existing bead. |
 | `--submitted` without a tip | `bead: --submitted requires --tip <sha>: the lifecycle row is created SUBMITTED at that tip, so no claimable READY window exists` | 2 | Pass `--tip`. |

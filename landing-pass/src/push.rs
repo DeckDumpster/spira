@@ -12,8 +12,8 @@ pub(crate) fn push_or_hold(p: &Pass, w: &Walk, br: &str, id: &str, bead: &BeadRo
     let name = &repo.name;
     let path = &repo.path;
     let rb = rewriting(p.git, p.refs, name, path, br, || {
-            p.lib.rebase(br, &w.base_fq, path, name)
-        });
+        p.lib.rebase(br, &w.base_fq, path, name)
+    });
     if !rb.ok {
         // ONLY A CONFLICT MAY REOPEN: the other failures are the pass failing to ask.
         if rb.failure != "conflict" {

@@ -166,13 +166,9 @@ pub fn judge(
         j.verdict = Verdict::OutOfScope;
         return j;
     }
-    let never_stacks = [
-        &ctx.incident_label,
-        &ctx.pilgrim_label,
-        &ctx.skuld_label,
-    ]
-    .into_iter()
-    .any(|l| !l.is_empty() && claim.labels.contains(l));
+    let never_stacks = [&ctx.incident_label, &ctx.pilgrim_label, &ctx.skuld_label]
+        .into_iter()
+        .any(|l| !l.is_empty() && claim.labels.contains(l));
     let stack_max = if never_stacks { 0 } else { ctx.stack_max };
     let split = claim.labels.iter().any(|l| l == SPLIT_LABEL);
     let mut stacked_max: Option<u32> = None;

@@ -1309,103 +1309,6 @@ mod tests {
         );
     }
 
-    #[test_id(thq8cgw)]
-    #[test]
-    fn an_incident_never_stacks_on_a_certified_fix_but_claims_once_it_lands() {
-        let bd: HashMap<_, _> = [bdrec("A", "open", "task", "spira")].into();
-        let mut inc = blocked_on("B", "A");
-        inc.labels.push("incident".into());
-        let certified: HashMap<_, _> = [
-            lcrow("B", BeadState::Ready, &[HoldKind::Wait], 0),
-            lcrow("A", BeadState::Certified, &[], 0),
-        ]
-        .into();
-        let cap = stack_cap(&inc, "incident", "pilgrimage", "draft", "steward", 4);
-        assert_eq!(
-            claimable(&inc, &certified, &bd, cap),
-            Verdict::Blocked("A".into())
-        );
-        assert_eq!(
-            claimable(
-                &blocked_on("B", "A"),
-                &certified,
-                &bd,
-                stack_cap(
-                    &blocked_on("B", "A"),
-                    "incident",
-                    "pilgrimage",
-                    "draft",
-                    "steward",
-                    4
-                )
-            ),
-            Verdict::Claimable { depth: 1 },
-            "a non-incident still stacks"
-        );
-        let landed: HashMap<_, _> = [
-            lcrow("B", BeadState::Ready, &[HoldKind::Wait], 0),
-            lcrow("A", BeadState::Landed, &[], 0),
-        ]
-        .into();
-        assert_eq!(
-            claimable(&inc, &landed, &bd, cap),
-            Verdict::Claimable { depth: 0 }
-        );
-    }
-
-    #[test_id(t09deqo)]
-    #[test]
-    fn a_pilgrimage_never_stacks_on_a_certified_feature_but_claims_once_it_lands() {
-        let bd: HashMap<_, _> = [bdrec("A", "open", "task", "spira")].into();
-        let mut pil = blocked_on("B", "A");
-        pil.labels.push("walker".into());
-        let certified: HashMap<_, _> = [
-            lcrow("B", BeadState::Ready, &[HoldKind::Wait], 0),
-            lcrow("A", BeadState::Certified, &[], 0),
-        ]
-        .into();
-        let cap = stack_cap(&pil, "incident", "walker", "draft", "steward", 4);
-        assert_eq!(cap, 0);
-        assert_eq!(
-            stack_cap(&pil, "incident", "pilgrimage", "draft", "steward", 4),
-            4,
-            "only the configured label never stacks"
-        );
-        assert_eq!(
-            stack_cap(&pil, "incident", "", "", "", 4),
-            4,
-            "an unset label matches nothing"
-        );
-        assert_eq!(
-            claimable(&pil, &certified, &bd, cap),
-            Verdict::Blocked("A".into())
-        );
-        assert_eq!(
-            stack_plan(&pil, &certified, &bd, cap),
-            Err(Verdict::Blocked("A".into()))
-        );
-        let landed: HashMap<_, _> = [
-            lcrow("B", BeadState::Ready, &[HoldKind::Wait], 0),
-            lcrow("A", BeadState::Landed, &[], 0),
-        ]
-        .into();
-        assert_eq!(
-            claimable(&pil, &landed, &bd, cap),
-            Verdict::Claimable { depth: 0 }
-        );
-    }
-
-    #[test_id(tmuxn9u)]
-    #[test]
-    fn a_steward_pass_waits_for_its_express_item_to_land() {
-        let mut pass = blocked_on("B", "A");
-        pass.labels.push("steward".into());
-        assert_eq!(
-            stack_cap(&pass, "incident", "pilgrimage", "draft", "steward", 4),
-            0
-        );
-    }
-
     #[test_id(tcy2yfe)]
     #[test]
     fn stacked_blocker_certified_is_claimable() {
@@ -2457,6 +2360,85 @@ mod tests {
         assert_eq!(
             top_tier(&marked, &lookup, &none, None),
             top_tier(&plain, &lookup, &none, None)
+        );
+    }
+
+    #[test_id(thq8cgw)]
+    #[test]
+    fn an_incident_never_stacks_on_a_certified_fix_but_claims_once_it_lands() {
+        let bd: HashMap<_, _> = [bdrec("A", "open", "task", "spira")].into();
+        let mut inc = blocked_on("B", "A");
+        inc.labels.push("incident".into());
+        let certified: HashMap<_, _> = [
+            lcrow("B", BeadState::Ready, &[HoldKind::Wait], 0),
+            lcrow("A", BeadState::Certified, &[], 0),
+        ]
+        .into();
+        let cap = stack_cap(&inc, "incident", "pilgrimage", "draft", 4);
+        assert_eq!(
+            claimable(&inc, &certified, &bd, cap),
+            Verdict::Blocked("A".into())
+        );
+        assert_eq!(
+            claimable(
+                &blocked_on("B", "A"),
+                &certified,
+                &bd,
+                stack_cap(&blocked_on("B", "A"), "incident", "pilgrimage", "draft", 4)
+            ),
+            Verdict::Claimable { depth: 1 },
+            "a non-incident still stacks"
+        );
+        let landed: HashMap<_, _> = [
+            lcrow("B", BeadState::Ready, &[HoldKind::Wait], 0),
+            lcrow("A", BeadState::Landed, &[], 0),
+        ]
+        .into();
+        assert_eq!(
+            claimable(&inc, &landed, &bd, cap),
+            Verdict::Claimable { depth: 0 }
+        );
+    }
+
+    #[test_id(t09deqo)]
+    #[test]
+    fn a_pilgrimage_never_stacks_on_a_certified_feature_but_claims_once_it_lands() {
+        let bd: HashMap<_, _> = [bdrec("A", "open", "task", "spira")].into();
+        let mut pil = blocked_on("B", "A");
+        pil.labels.push("walker".into());
+        let certified: HashMap<_, _> = [
+            lcrow("B", BeadState::Ready, &[HoldKind::Wait], 0),
+            lcrow("A", BeadState::Certified, &[], 0),
+        ]
+        .into();
+        let cap = stack_cap(&pil, "incident", "walker", "draft", 4);
+        assert_eq!(cap, 0);
+        assert_eq!(
+            stack_cap(&pil, "incident", "pilgrimage", "draft", 4),
+            4,
+            "only the configured label never stacks"
+        );
+        assert_eq!(
+            stack_cap(&pil, "incident", "", "", 4),
+            4,
+            "an unset label matches nothing"
+        );
+        assert_eq!(
+            claimable(&pil, &certified, &bd, cap),
+            Verdict::Blocked("A".into())
+        );
+        assert_eq!(
+            stack_plan(&pil, &certified, &bd, cap),
+            Err(Verdict::Blocked("A".into()))
+        );
+        let landed: HashMap<_, _> = [
+            lcrow("B", BeadState::Ready, &[HoldKind::Wait], 0),
+            lcrow("A", BeadState::Landed, &[], 0),
+        ]
+        .into();
+        assert_eq!(
+            claimable(&pil, &landed, &bd, cap),
+            Verdict::Claimable { depth: 0 }
         );
     }
 }

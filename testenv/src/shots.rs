@@ -29,7 +29,10 @@ const SHOTS_MOUNT: &str = system_paths::guest::SHOTS;
 const SCRIPTS_MOUNT: &str = system_paths::guest::SPIRA_SHOTS;
 const SOURCE_MOUNT: &str = system_paths::guest::SOURCE_PAGE;
 
-pub use spira_config::change_pass::shot_dir;
+/// Where the captures of `item` at `tip` are kept.
+pub fn shot_dir(run: &Path, item: &str, tip: &str) -> PathBuf {
+    run.join("shots").join(item).join(tip)
+}
 
 /// A page's filename stem: `/` is `index`, `/a/b?x=1` is `a_b_x_1`.
 pub fn slug(path: &str) -> String {

@@ -986,7 +986,6 @@ impl crate::control::claimable::Inputs for Fixed {
             incident_label: "incident".into(),
             pilgrim_label: "pilgrimage".into(),
             skuld_label: "draft".into(),
-            steward_label: "steward".into(),
             scope_label: String::new(),
             no_loop_label: String::new(),
         })

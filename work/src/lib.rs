@@ -491,10 +491,7 @@ pub fn foreign_bead_reference<'a>(
             continue;
         }
         // A verdict's title, quote and reasons are a draft's words, which may name any item.
-        if verb != "sheet"
-            && looks_like_bead_id(prefix, a)
-            && !a.eq_ignore_ascii_case(bound)
-        {
+        if verb != "sheet" && looks_like_bead_id(prefix, a) && !a.eq_ignore_ascii_case(bound) {
             return Some(a);
         }
     }

@@ -100,10 +100,8 @@ Only a rune marked **enforced** has a call outside its list that writes or acts 
 | `mimir` | `SPIRA_MIMIR_LABEL` | reactive, single-flight | 70 min, 3600 s cap | replace | Reads the failure distribution and cuts work from it. |
 | `pilgrim` | `SPIRA_PILGRIM_LABEL` | reactive, single-flight | 70 min, 4200 s cap | replace; walks the real system; follow-ups filed for `builder` | Walks a shipped feature as a customer and files defects. |
 | `root-cause` | `SPIRA_ROOT_CAUSE_LABEL` | reactive | 35 min, 3600 s cap | replace; enforced read-only tool list; `spira-lc`, `queue`, `batcher` and `release` on its PATH | Finds one production fault's cause and leaves it as a note. |
-| `skuld` | `SPIRA_SKULD_LABEL` | reactive | 45 min, 2400 s cap | replace; enforced tool list | Drafts work items; never files them. |
-| `steward` | `SPIRA_STEWARD_LABEL` | reactive | 35 min, 1800 s cap | replace; enforced tool list | Judges a submitted change against its product brief and keeps the brief current; never files or edits. |
+| `skuld` | `SPIRA_SKULD_LABEL` | reactive | 45 min, 2400 s cap | replace; enforced tool list | Fills in a request's cover sheet once; the same item then goes to a builder. |
 | `warden` | `SPIRA_WARDEN_LABEL` | reactive, single-flight | 35 min, 1800 s cap | replace | Judges whether landed work is in force. |
-| `source-check` | `SPIRA_SOURCE_CHECK_LABEL` | reactive | 35 min, 1800 s cap | replace; enforced tool list | Judges a request's drafts against its source; never files or edits. |
 | `concierge` | none | not called (`RUNE_CALL=operator`) | none | the operator's own session | Claims nothing. |
 
 One template has no key file and is therefore never started by `dwarf`: `reviewer.md`, compiled into `work` for `work review`.

@@ -60,9 +60,12 @@ pub fn agent_argv(model: &str) -> Vec<String> {
     a.extend(s(&["--model", model, "--system-prompt", REVIEWER_PROMPT]));
     a.extend(s(&[
         "--tools",
-        "Read,Grep,Glob,Bash",
+        "Read,Grep,Glob",
         "--allowedTools",
-        "Read,Grep,Glob,Bash(work law:*)",
+        "Read,Grep,Glob",
+        // The request and the diff are what it reads; no project file is loaded ahead of them.
+        "--setting-sources",
+        "user",
     ]));
     a
 }

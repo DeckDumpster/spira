@@ -356,9 +356,6 @@ impl World for Fake {
     fn funnel_documents(&self) -> Option<(String, String)> {
         self.funnel.borrow().clone()
     }
-    fn declared_roster(&self) -> Option<(Vec<String>, String)> {
-        self.roster.borrow().clone()
-    }
     fn out(&self, s: &str) {
         self.stdout.borrow_mut().push(s.to_string());
     }
@@ -369,23 +366,6 @@ fn roster_of(f: &Fake, runes: &[&str]) {
         runes.iter().map(|r| r.to_string()).collect(),
         "ops.toml".into(),
     ));
-}
-
-#[test_id(t05ka9m)]
-#[test]
-fn a_roster_that_lacks_source_check_warns_with_the_command_that_turns_it_on_and_one_that_holds_it_is_ok(
-) {
-    let f = Fake::default();
-    roster_of(&f, &["builder", "skuld"]);
-    assert_eq!(levels(&out), vec![Level::Warn]);
-    let text = format!("{:?}", out);
-    assert!(
-        text.contains("spira-config set spira.runes '[\\\"builder\\\",\\\"skuld\\\",\\\"source-check\\\"]' ops.toml"),
-        "{text}"
-    );
-    roster_of(&f, &["builder", "source-check"]);
-    *f.roster.borrow_mut() = None;
-    roster_of(&f, &[]);
 }
 
 fn levels(lines: &[Line]) -> Vec<Level> {

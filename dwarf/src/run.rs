@@ -2607,7 +2607,6 @@ impl<'a> Run<'a> {
             }
         }
 
-
         let scope = self.conf.s("SPIRA_SCOPE_LABEL");
         let home = self.home().display().to_string();
         let home_repo = self.conf.repos.home_repo().to_string();

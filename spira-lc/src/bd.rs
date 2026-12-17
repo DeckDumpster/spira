@@ -236,7 +236,16 @@ pub(crate) fn github_ref(bead_id: &str) -> Result<Option<String>, String> {
 
 /// Every item that carries the GitHub issue `reference`.
 pub(crate) fn of_issue(reference: &str) -> Result<Vec<String>, String> {
-    let argv = ["list", "--all", "--limit", "0", "--external-ref", reference, "--json"].map(String::from);
+    let argv = [
+        "list",
+        "--all",
+        "--limit",
+        "0",
+        "--external-ref",
+        reference,
+        "--json",
+    ]
+    .map(String::from);
     let printed = store(|sql, db| content_sql::answer(sql, db, &argv))?;
     let rows: Vec<serde_json::Value> =
         serde_json::from_str(&printed).map_err(|e| format!("the items of {reference}: {e}"))?;
@@ -862,27 +871,6 @@ mod settled_tests {
     #[test]
     fn a_successful_close_is_never_reread() {
         assert!(settled(Ok(()), "sp-a", || panic!("must not read")).is_ok());
-    }
-}
-
-#[cfg(test)]
-mod noted_tests {
-    use super::already_noted;
-
-    #[test_id(t0ukt6y)]
-    #[test]
-    fn evidence_of_several_lines_is_noted_once() {
-        let held = "○ sp-x\n\nNOTES\nAmended by Skuld: sp-r1\n\nnew evidence\nlater note\n";
-        assert!(already_noted(
-            held,
-            "Amended by Skuld: sp-r1\n\nnew evidence\n"
-        ));
-        assert!(!already_noted(
-            held,
-            "Amended by Skuld: sp-r1\n\nother evidence"
-        ));
-        assert!(already_noted(held, "later note"));
-        assert!(!already_noted(held, "later"));
     }
 }
 
