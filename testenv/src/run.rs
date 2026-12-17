@@ -236,7 +236,7 @@ fn first_red_case(results: &Path, reds: &[String]) -> Option<String> {
     reds.iter().find_map(|suite| {
         let text = fs::read_to_string(results.join(format!("{suite}.tap.json"))).ok()?;
         let tap: crate::tap::TapSummary = serde_json::from_str(&text).ok()?;
-        Some(format!("{suite}: {}", tap.first_failure()?).into())
+        Some(format!("{suite}: {}", tap.first_failure()?))
     })
 }
 
