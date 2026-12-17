@@ -224,7 +224,9 @@ const GRAPH: u16 = 1 << 10;
 /// An incident raised, claimed or filed.
 const INCIDENTS: u16 = 1 << 11;
 const DELIVERIES: u16 = 1 << 12;
-const CLASSES: usize = 13;
+/// Ends no held answer: it moves [`Projection::changes`], which probe answers are keyed on.
+const DUTIES: u16 = 1 << 13;
+const CLASSES: usize = 14;
 const ALL: u16 = (1 << CLASSES) - 1;
 /// The watch prefix of the unfiled incidents (`spira_lc::keys::INCIDENTS`). Their list is
 /// held only by a view that watches it, which [`Projection::with_prefixes`] asks for.
@@ -250,6 +252,7 @@ const ENDED_BY: &[(u16, &str)] = &[
     (EDGE_TALLY, "edges/"),
     (STAY_TALLY, "stays/"),
     (SECTIONS, "telemetry/sections/"),
+    (DUTIES, "duties/"),
 ];
 
 /// The reads [`Projection::answer`] holds, with the changes that end each; `None` for any other.
@@ -1705,6 +1708,17 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test_id(tdutyc2)]
+    #[test]
+    fn a_duty_write_moves_the_change_count_a_probe_answer_is_keyed_on() {
+        let h = held_on(&["duties/"]);
+        let before = h.p.changes();
+        h.changed("unrelated/x");
+        assert_eq!(h.p.changes(), before);
+        h.changed("duties/d-1");
+        assert_ne!(h.p.changes(), before);
     }
 
     #[test_id(ttqql0r)]
