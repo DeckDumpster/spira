@@ -1,5 +1,5 @@
 //! MARGIN COMMENTS: each comment of the operator's in the Margin reader is delivered on
-//! `review/<id>`, and a publish there unseals the review or says the design page's pass is done.
+//! `review/<id>`, and a publish there unseals the code review.
 //! It hears `margin.changed` and `margin.unreachable` from the Margin source; its own wake sweeps
 //! failed acts for another try and pages a feed unreachable past its grace on
 //! `watch/margin-comments/all`. An act dropped past its attempts is an event on `/event`.

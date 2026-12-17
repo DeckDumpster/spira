@@ -4,7 +4,7 @@ license.workspace = true
 version = "0.1.0"
 edition = "2021"
 autotests = false
-description = "design-review — posts a brain design page to the Margin reader for review, one version per revision, and answers his threads."
+description = "design-review — opens a brain design page for review in a claude.ai doc and records what became of it."
 
 [lib]
 name = "design_review"
@@ -16,10 +16,9 @@ path = "src/main.rs"
 test = false
 
 [features]
-integration = ["spira-config/integration", "runtime/integration", "spira-otel/integration", "margin-client/integration", "spira-pub/integration", "spira-store/integration", "testkit/integration", "spira-test-id/integration"]
+integration = ["spira-config/integration", "runtime/integration", "spira-otel/integration", "spira-pub/integration", "spira-store/integration", "testkit/integration", "spira-test-id/integration"]
 
 [dependencies]
-margin-client = { path = "../margin-client" }
 runtime = { path = "../runtime" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

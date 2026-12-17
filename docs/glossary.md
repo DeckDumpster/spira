@@ -361,8 +361,8 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
   `lost at restart`. [runtime](../runtime/README.md)
 - **Mailbox**: a maildir directory (`tmp`, `new`, `cur`) under the mail root. [mail](../mail/README.md)
 - **`MANIFEST`**: a release's record of its commit and a checksum per file. [release](../release/README.md)
-- **Margin reader**: the external web application in which the operator reads documents and comments on
-  line ranges. [margin-client](../margin-client/README.md)
+- **Margin reader**: the external web application in which the operator reviews whole code and comments on
+  line ranges; nothing else is posted there. [margin-client](../margin-client/README.md)
 - **Mechanical conflict**: a rebase conflict a fixed rule resolves. [rebase-stale](../rebase-stale/README.md)
 - **Member**: one bead, with its tip, in a round; a provisional member was cut straight from `SUBMITTED`.
   [queue](../queue/README.md)

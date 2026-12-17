@@ -1,9 +1,9 @@
 # margin-client
 
 `margin-client` is the client library for the Margin reader, an external web application in which the
-operator reads documents and comments on line ranges. It is the only code in the harness that knows the
-reader's HTTP routes, so a route change is made in one place. It builds no program. `cr` and `design-review`
-call it; it calls the reader over HTTP with the `ureq` crate.
+operator comments on line ranges. It is used for whole-code reviews and nothing else. It is the only code in
+the harness that knows the reader's HTTP routes, so a route change is made in one place. It builds no program.
+`cr` and the program that delivers their comments call it; it calls the reader over HTTP with the `ureq` crate.
 
 ## Interface
 
@@ -69,12 +69,12 @@ Every method returns `Err(String)`; nothing panics and nothing is retried.
 | The reply is not the expected JSON | `the reader at <base> answered <METHOD> <route> with a reply that is not the expected JSON: <error>` |
 | A thread stands on a version the collection does not hold | `the reader holds no document version <id> in this collection` |
 
-The caller decides what a failure means; `cr` and `design-review` print the message and exit 1.
+The caller decides what a failure means; `cr` prints the message and exit 1.
 
 ## How it is tested
 
 Unit tests in `src/http/tests.rs` replay a recorded session. `scenario::run` is one fixed sequence of calls
-(create a collection, hold a comment, reply, post a version, list threads, read texts, publish, read
+(create a collection, hold a comment, reply, post a version with a request of its own, list threads, read texts, publish, read
 changes, close). The `record_margin` example runs that sequence through a local recording proxy against a
 real reader and writes each request, status and reply to `fixtures/scenario.json`, never the bearer. The
 tests serve that fixture back and assert what each step returned, so the client is checked against the

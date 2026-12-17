@@ -164,16 +164,16 @@ Whatever he is asked to read travels on `review/<id>`, retained: the latest even
 the review itself for the whole of it.
 
 ```
-design-review post --page <wiki path>                  a Margin review; cover note on stdin
-design-review post --page <wiki path> --doc <link>     a claude.ai doc review; the ask on stdin
+design-review post --page <wiki path> --doc <link>     a design, in a claude.ai doc; the ask on stdin
 design-review comment --page <p> --id <comment> --author <who> --anchor <text>   a comment read off it, on stdin
 design-review seen --page <p>                          the last comment recorded, or none
 design-review verdict --page <p> --approved|--closed [--last-comment <id>|--no-comments]
-cr close --review <NNN>                                the end of a code review
+cr close --review <NNN>                                the end of a code review (Margin)
 ```
 
-His comments in Margin arrive on their own. His comments in a claude.ai doc reach nothing on
-their own, so **before executing any verdict on a `doc` review, read the doc as it stands and
+Margin is for whole-code reviews (`cr`) and nothing else; a design goes to him as a claude.ai
+doc. His comments in Margin arrive on their own. His comments in a claude.ai doc reach nothing on
+their own, so **before executing any verdict on a design review, read the doc as it stands and
 every comment on it**, publish each new one with `design-review comment`, in order, and give the
 verdict with `--last-comment` naming the last one. An approval is of the doc as commented, never
 of the doc as published. **A conditional approval ("I approve given my comments are addressed")

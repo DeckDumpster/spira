@@ -687,7 +687,6 @@ dependencies = [
 name = "design-review"
 version = "0.1.0"
 dependencies = [
- "margin-client",
  "runtime",
  "serde",
  "serde_json",
@@ -4751,7 +4750,6 @@ dependencies = [
  "cockpit-ops",
  "cr",
  "deciders",
- "design-review",
  "duty",
  "incident",
  "jiff",
