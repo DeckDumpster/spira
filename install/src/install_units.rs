@@ -1094,6 +1094,8 @@ mod tests {
             lc_password_file: "h/lc.credential".into(),
             lc_store_path: String::new(),
             watchdog_every_s: "60".into(),
+            dolt_mem_limit_mib: "40000".into(),
+            dolt_mem_max_mib: "50000".into(),
             unit_user: String::new(),
             broker_socket: "run/broker.sock".into(),
         }
@@ -2019,6 +2021,8 @@ mod tests {
         HostValues {
             prod: prod.into(),
             watchdog_every_s: "60".into(),
+            dolt_mem_limit_mib: "40000".into(),
+            dolt_mem_max_mib: "50000".into(),
             ..host()
         }
     }

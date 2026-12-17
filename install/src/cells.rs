@@ -36,6 +36,8 @@ fn host(instance: &str) -> HostValues {
         lc_password_file: "h/lc.credential".into(),
         lc_store_path: String::new(),
         watchdog_every_s: "60".into(),
+        dolt_mem_limit_mib: "40000".into(),
+        dolt_mem_max_mib: "50000".into(),
         unit_user: String::new(),
         broker_socket: "run/broker.sock".into(),
     }
@@ -289,6 +291,15 @@ fn a_dolt_template_is_refused_without_dolt_and_an_empty_prod_falls_back_to_home(
             .any(|l| l.starts_with("ExecStart=opt/dolt/bin/dolt")),
         "no empty ExecStart:\n{ok}"
     );
+
+    for line in [
+        "Environment=GOMEMLIMIT=40000MiB",
+        "MemoryMax=50000M",
+        "ExecStopPost=-/x/bin/store-persist note-stop",
+    ] {
+        let line = line.replace("/x", &h.to_map()["SPIRA_PROD_ROOT"]);
+        assert!(ok.lines().any(|l| l == line), "no {line}:\n{ok}");
+    }
 
     let plain = std::fs::read_to_string(templates().join("spira-runtime.service")).unwrap();
     h.dolt = String::new();

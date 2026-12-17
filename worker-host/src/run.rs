@@ -143,6 +143,7 @@ pub const TABLE: &[(&str, Runner)] = &[
             &env.usage_roots,
             env.metrics_endpoint.as_deref(),
             &env.unit_usage,
+            &env.store,
         )
     }),
     (deciders::watch_backup_age::OBSERVE, |_env, _input| {
@@ -437,6 +438,10 @@ mod tests {
                 tmp: root.join("tmp"),
             },
             unit_usage: Default::default(),
+            store: crate::unit_usage::Store {
+                unit: "dolt-beads.service".into(),
+                target_mib: 1,
+            },
             filings: Box::new(Outboxes::default()),
             repo_map: root.join("registry"),
             home_repo: "home".into(),

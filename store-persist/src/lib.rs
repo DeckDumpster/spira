@@ -749,6 +749,19 @@ pub fn push_lag(metrics: &dyn Metrics, lag_ms: u64) {
     );
 }
 
+/// The unit's `ExecStopPost=`: `result` is systemd's `$SERVICE_RESULT`, which the restart erases.
+pub fn push_oom_stop(metrics: &dyn Metrics, result: &str) {
+    if result == "oom-kill" {
+        metrics.push(
+            &[Point::Gauge {
+                name: "spira_store_oom_kill",
+                value: 1.0,
+            }],
+            &[("component", "store-persist")],
+        );
+    }
+}
+
 fn exchange(a: &Path, b: &Path) -> Result<(), String> {
     let ca = std::ffi::CString::new(a.as_os_str().as_encoded_bytes()).map_err(|e| e.to_string())?;
     let cb = std::ffi::CString::new(b.as_os_str().as_encoded_bytes()).map_err(|e| e.to_string())?;
