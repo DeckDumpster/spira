@@ -919,8 +919,9 @@ impl Smoke<'_> {
         let host_bin = self.o.tmp.join("executor-host");
         // The executor's host holds the program that prints a saga and nothing else of the release.
         let path = format!("PATH={}:{}", Self::s(&host_bin), system_paths::SYSTEM_PATH);
+        let env = format!("{}/env", system_paths::USR_BIN);
         let command =
-            serde_json::json!(["env", path, Self::s(exe), "--state", Self::s(&state)]).to_string();
+            serde_json::json!([env, path, Self::s(exe), "--state", Self::s(&state)]).to_string();
         let toml = Self::s(&self.o.toml());
         let sets = [
             self.tool("spira-config").args([

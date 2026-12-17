@@ -1267,7 +1267,8 @@ fn a_second_item_lands_through_the_registered_executor_and_both_items_pass() {
     assert!(register.line().contains("--state"), "{}", register.line());
     let host = root.join("tmp/executor-host");
     let path = format!("PATH={}:{}", host.display(), system_paths::SYSTEM_PATH);
-    assert!(register.line().contains(&path), "{}", register.line());
+    let command = format!("[\"{}/env\",\"{path}\"", system_paths::USR_BIN);
+    assert!(register.line().contains(&command), "{}", register.line());
     let held: Vec<_> = std::fs::read_dir(&host)
         .unwrap()
         .map(|e| e.unwrap().file_name())
