@@ -3240,28 +3240,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "steward"
-version = "1.0.0"
-dependencies = [
- "bead",
- "decider",
- "deciders",
- "drafts",
- "hel",
- "regex",
- "runtime",
- "serde_json",
- "spira-config",
- "spira-otel",
- "spira-pub",
- "spira-store",
- "spira-test-id",
- "system-paths",
- "testenv",
- "testkit",
-]
-
-[[package]]
 name = "store-persist"
 version = "0.1.0"
 dependencies = [
@@ -4195,7 +4173,6 @@ dependencies = [
  "spira-otel",
  "spira-store",
  "spira-test-id",
- "steward",
  "system-paths",
  "testkit",
  "tsd",
@@ -4239,7 +4216,6 @@ dependencies = [
  "spira-store",
  "spira-test-id",
  "spira-world",
- "steward",
  "store-view",
  "task-kernel",
  "testenv",

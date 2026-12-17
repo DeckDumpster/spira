@@ -214,31 +214,12 @@ fn bead(bead_id: &str) -> Result<Option<Bead>, String> {
     store(|sql, db| content_sql::bead(sql, db, bead_id))
 }
 
-fn text_of(bead_id: &str, column: &str) -> Result<String, String> {
-    let found = bead(bead_id)?.ok_or_else(|| format!("{NO_SUCH} {bead_id:?}"))?;
-    Ok(found.text.get(column).cloned().unwrap_or_default())
-}
-
-/// `bead_id`'s notes alone.
-pub fn notes(bead_id: &str) -> Result<String, String> {
-    text_of(bead_id, "notes")
-}
-
 pub fn metadata(bead_id: &str) -> Result<serde_json::Map<String, serde_json::Value>, String> {
     let found = bead(bead_id)?.ok_or_else(|| format!("{NO_SUCH} {bead_id:?}"))?;
     Ok(found
         .metadata
         .and_then(|m| m.as_object().cloned())
         .unwrap_or_default())
-}
-
-pub fn priority(bead_id: &str) -> Result<i64, String> {
-    let found = bead(bead_id)?.ok_or_else(|| format!("{NO_SUCH} {bead_id:?}"))?;
-    Ok(found.priority)
-}
-
-pub fn description(bead_id: &str) -> Result<String, String> {
-    text_of(bead_id, "description")
 }
 
 /// `bead_id`'s external reference; `Ok(None)` when it has none or the store holds no such bead.
@@ -449,36 +430,6 @@ pub fn file_child(
     )
 }
 
-/// [`file_child`] of an item of its own, whatever already holds its title.
-#[allow(clippy::too_many_arguments)]
-pub fn file_anew(
-    title: &str,
-    persona: &str,
-    repo: &str,
-    parent: Option<&str>,
-    body: Option<&str>,
-    contract_considered: Option<&str>,
-    priority: Option<&str>,
-    issue: Issue,
-    came_from: Option<&str>,
-    contract_fix: bool,
-) -> Result<String, String> {
-    file_child_via(
-        ("bead.sh", FILING_SECS),
-        &["--anew"],
-        title,
-        persona,
-        repo,
-        parent,
-        body,
-        contract_considered,
-        priority,
-        issue,
-        came_from,
-        contract_fix,
-    )
-}
-
 /// A filing is a store write that queues behind a loaded host's other writes; five seconds
 /// turned load into an answer with no reason.
 const FILING_SECS: &str = "60";
@@ -606,76 +557,6 @@ pub(crate) fn content_write(argv: &[&str], body: &str) -> Result<(), String> {
         eprintln!("{}", ans.stderr.trim_end());
     }
     Ok(())
-}
-
-/// The body of `id` becomes `body`; a claimed bead's description is not replaced.
-pub fn amend_replace(id: &str, body: &str) -> Result<(), String> {
-    content_write(&["update", id, "--body-file", "-"], body)
-}
-
-/// Whether `held` already carries `text`: as a whole line, or, for several lines, as a block.
-fn already_noted(held: &str, text: &str) -> bool {
-    let text = text.trim();
-    if text.contains('\n') {
-        format!("\n{held}\n").contains(&format!("\n{text}\n"))
-    } else {
-        held.lines().any(|l| l.trim() == text)
-    }
-}
-
-pub fn noted(id: &str, text: &str) -> Result<bool, String> {
-    Ok(already_noted(&show(id)?, text))
-}
-
-/// Notes `text` on `id` unless it is already there.
-pub fn amend_note(id: &str, text: &str) -> Result<(), String> {
-    if noted(id, text)? {
-        return Ok(());
-    }
-    content_write(&["note", id, "--stdin", "--writer", WRITER], text)
-}
-
-/// Sets one metadata key on `id` through the content door.
-pub fn request_metadata(id: &str, key: &str, value: &str) -> Result<(), String> {
-    content_write(
-        &["update", id, "--set-metadata", &format!("{key}={value}")],
-        "",
-    )
-}
-
-/// A bead behind another's `blocks` edge, and whether it is still open.
-pub struct Dependent {
-    pub id: String,
-    pub title: String,
-    pub open: bool,
-}
-
-/// Every bead behind a `blocks` edge on `id`, the closed ones included.
-pub fn blocked_dependents(id: &str) -> Result<Vec<Dependent>, String> {
-    let ids = store(|sql, db| content_sql::blocked_by(sql, db, id))?;
-    if ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    let open = <LiveBd as crate::callers::Bd>::open_among(&mut LiveBd, &ids)?;
-    ids.into_iter()
-        .map(|d| {
-            Ok(Dependent {
-                title: title(&d)?.unwrap_or_default(),
-                open: open.contains(&d),
-                id: d,
-            })
-        })
-        .collect()
-}
-
-/// The (target, kind) of each edge `id` has onto another bead.
-pub fn edges(id: &str) -> Result<Vec<(String, String)>, String> {
-    Ok(bead(id)?
-        .map(|b| b.dependencies)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|e| (e.depends_on_id, e.kind))
-        .collect())
 }
 
 /// Pushes a count of `name`, labelled by `op`; a failed push is dropped.

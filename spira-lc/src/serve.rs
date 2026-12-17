@@ -2113,9 +2113,6 @@ pub(crate) fn answer(
         let (code, out) = m.call(&argv);
         return Answer::out(code, out);
     }
-    if let Some(refusal) = crate::issue_match::before_move(&argv) {
-        return refusal;
-    }
     let mut body = stdin;
     let mut read_stdin = move || body.take().ok_or_else(|| "nothing was sent".to_string());
     let now = crate::db::now_epoch();

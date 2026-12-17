@@ -19,7 +19,7 @@ const DISPATCHED: &str = "\
     republish-dependents republish-state requeue-orphans reserve-attempt resubmit \
     resubmit-submitted retip rostered run-attempt section send-ask serve set-carrier set-claim-inputs \
     set-repo settle-attempt ship-status show show-ask show-attempt show-batch show-duty \
-    skew-check skuld-apply stage start-attempt state stats store-usage submit-apply \
+    skew-check stage start-attempt state stats store-usage submit-apply \
     submit-attempt submit-observe submit-prepare submit-prepared supersede supersede-attempt sync-claim-inputs synced-attempt \
     takeover takeover-end task-reads tip-attempt topics unclaim unhold unland watch withdraw-ask work \
     work-exec work-request work-run writer-grants";

@@ -1,6 +1,0 @@
-name = "steward-change"
-mode = "act"
-wakes = ["lifecycle/", "planning/", "facts/"]
-reads = ["locks/lifecycle/", "readiness/"]
-effects = ["steward-change.observe", "steward-change.act"]
-keys = ["SPIRA_RECONCILER_GRACE_SECS"]

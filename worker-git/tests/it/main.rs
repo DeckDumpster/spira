@@ -20,7 +20,6 @@ mod publish_push;
 mod queue_publish;
 mod sift_fetch;
 mod sift_pass;
-mod steward_change;
 mod watch_skew;
 
 use std::sync::atomic::{AtomicBool, Ordering};

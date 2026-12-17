@@ -4,16 +4,11 @@
 #[macro_use]
 extern crate spira_test_id;
 
-mod change_verdict;
 mod cli;
 mod contract_burst;
-mod contract_fix;
 mod door;
 mod events;
-mod follow_up_pass;
 mod hold;
-mod issue_match;
-mod issue_sourced;
 mod lapsed_claim;
 mod lc_backup_drill;
 mod long_body;

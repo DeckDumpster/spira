@@ -1,3 +1,0 @@
-[pools]
-"steward-change.observe" = "store"
-"steward-change.act" = "store"

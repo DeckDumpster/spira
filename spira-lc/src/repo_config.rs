@@ -28,6 +28,14 @@ pub fn registered_root(name: &str) -> Result<std::path::PathBuf, String> {
     ))
 }
 
+/// The name of Spira's own repository.
+pub fn home_repo() -> Result<String, String> {
+    let home = spira_config::resolve::locate_home_for_process()?;
+    Ok(spira_config::repos::Registry::from_env(std::env::vars().collect(), Path::new(&home))
+        .home_repo()
+        .to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

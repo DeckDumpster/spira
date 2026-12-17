@@ -18,14 +18,12 @@ use crate::testutil::tmpdir;
 mod forge_store;
 mod hand_land;
 mod home_apart;
-mod issue_match;
 mod rebase;
 mod revert;
 mod round;
 mod round_exec;
 mod round_policy;
 mod round_store;
-mod steward;
 mod transport;
 mod verdict;
 
