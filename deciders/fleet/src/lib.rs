@@ -55,7 +55,7 @@ pub struct Carry {
     pub keep: Keep,
 }
 
-/// The beads the claim view judged claimable and that hold nothing.
+/// The beads the claim view judged claimable, that hold nothing and that some rune takes.
 fn judged_claimable(printed: &str) -> Result<i64, String> {
     let view: Value = serde_json::from_str(printed.trim())
         .map_err(|e| format!("spira-lc claimable: not JSON: {e}"))?;
@@ -63,9 +63,10 @@ fn judged_claimable(printed: &str) -> Result<i64, String> {
         .as_array()
         .ok_or("spira-lc claimable: no beads list")?;
     let held = |b: &Value| b["row"]["holds"].as_array().is_some_and(|h| !h.is_empty());
+    let taken = |b: &Value| b["runes"].as_array().is_some_and(|r| !r.is_empty());
     Ok(beads
         .iter()
-        .filter(|b| b["verdict"].as_str() == Some("claimable") && !held(b))
+        .filter(|b| b["verdict"].as_str() == Some("claimable") && !held(b) && taken(b))
         .count() as i64)
 }
 
@@ -223,10 +224,10 @@ mod tests {
 
     fn view(judged: usize, held: usize) -> String {
         let mut beads: Vec<Value> = (0..judged)
-            .map(|i| serde_json::json!({"bead_id": format!("sp-{i}"), "verdict": "claimable", "row": {"holds": []}}))
+            .map(|i| serde_json::json!({"bead_id": format!("sp-{i}"), "verdict": "claimable", "runes": ["builder"], "row": {"holds": []}}))
             .collect();
         beads.extend((0..held).map(|i| {
-            serde_json::json!({"bead_id": format!("sp-h{i}"), "verdict": "claimable", "row": {"holds": ["wait"]}})
+            serde_json::json!({"bead_id": format!("sp-h{i}"), "verdict": "claimable", "runes": ["builder"], "row": {"holds": ["wait"]}})
         }));
         beads.push(
             serde_json::json!({"bead_id": "sp-b", "verdict": "blocked", "row": {"holds": []}}),
@@ -348,6 +349,36 @@ mod tests {
         })
         .unwrap_err();
         assert!(unread.contains("worker-host"), "{unread}");
+    }
+
+    #[test_id(ta67m6g)]
+    #[test]
+    fn a_claimable_row_that_no_rune_takes_is_no_gap() {
+        let decide = |runes: Option<&[&str]>| {
+            let mut row = serde_json::json!({"verdict": "claimable", "row": {"holds": []}});
+            if let Some(runes) = runes {
+                row["runes"] = serde_json::json!(runes);
+            }
+            let mut facts = facts(0);
+            facts
+                .reads
+                .insert(CLAIMABLE.into(), serde_json::json!({"beads": [row]}).to_string());
+            counted(1_000, &Carry::default(), Ok(&facts), live(0), &config("6"))
+        };
+        for none in [Some(&[][..]), None] {
+            let d = decide(none);
+            assert!(emitted(&d).is_empty(), "{:?}", d.effects);
+            assert_eq!(d.carry.keep, Keep::default(), "a measured gap of 0");
+        }
+        let taken = decide(Some(&["builder"]));
+        assert_eq!(
+            emitted(&taken),
+            [(
+                "task.sentinel-call".into(),
+                "call.wanted".into(),
+                r#"{"rune":"reconciler"}"#.into()
+            )]
+        );
     }
 
     #[test_id(td56ie1)]

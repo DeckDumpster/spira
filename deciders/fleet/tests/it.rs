@@ -23,7 +23,7 @@ impl runtime::facts::FactSource for Claims {
 
 fn claims(judged: usize) -> String {
     let beads: Vec<_> = (0..judged)
-        .map(|i| serde_json::json!({"bead_id": format!("sp-{i}"), "verdict": "claimable", "row": {"holds": []}}))
+        .map(|i| serde_json::json!({"bead_id": format!("sp-{i}"), "verdict": "claimable", "runes": ["builder"], "row": {"holds": []}}))
         .collect();
     serde_json::json!({"beads": beads}).to_string()
 }
@@ -38,6 +38,14 @@ fn rig(
 fn rig_with_room(
     live: Result<&'static str, &'static str>,
     room: i64,
+) -> (TaskRig, &'static str, runtime::event::EventKind) {
+    rig_seeing(live, room, claims(3))
+}
+
+fn rig_seeing(
+    live: Result<&'static str, &'static str>,
+    room: i64,
+    view: String,
 ) -> (TaskRig, &'static str, runtime::event::EventKind) {
     let (declared, reg) = registration::<deciders::fleet::Decide>(
         DECLARATION,
@@ -62,7 +70,7 @@ fn rig_with_room(
     let held = 5 - room;
     let mut rig = TaskRig::among(1, vec![reg, scheduler])
         .expect("the rows boot")
-        .with_facts(Arc::new(Claims(claims(3))))
+        .with_facts(Arc::new(Claims(view)))
         .double(deciders::sentinel_call::OBSERVE, move |_| {
             let snap = deciders::sentinel_call::Snapshot {
                 roster: vec!["builder".into()],
@@ -136,4 +144,21 @@ fn a_scheduler_with_no_room_over_a_full_class_is_no_gap_and_asks_for_no_call() {
     rig.tick(stream, tick).expect("the tick runs");
     rig.advance(0).expect("the turn runs");
     assert!(calls(&rig).is_empty());
+}
+
+#[test_id(t9dralg)]
+#[test]
+fn a_claimable_row_that_no_rune_takes_asks_for_no_call() {
+    for (runes, asked) in [
+        (r#"[]"#, &[][..]),
+        (r#"["builder"]"#, &[r#"{"rune":"reconciler"}"#][..]),
+    ] {
+        let view = format!(
+            r#"{{"beads":[{{"verdict":"claimable","runes":{runes},"row":{{"holds":[]}}}}]}}"#
+        );
+        let (mut rig, stream, tick) = rig_seeing(Ok(r#"{"live":0}"#), 5, view);
+        rig.tick(stream, tick).expect("the tick runs");
+        rig.advance(0).expect("the turn runs");
+        assert_eq!(calls(&rig), asked, "runes {runes}");
+    }
 }
