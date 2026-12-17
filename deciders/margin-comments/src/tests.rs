@@ -14,7 +14,7 @@ fn turn_on(
     carry: &Carry,
     now_ms: u64,
 ) -> Decision<Carry> {
-    Decide::default().decide(&Input {
+    Decide.decide(&Input {
         event: &event,
         now_ms,
         facts,
