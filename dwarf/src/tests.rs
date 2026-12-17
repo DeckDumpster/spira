@@ -2960,7 +2960,10 @@ pub(crate) mod verdict_run {
         let root = testkit::TempDir::new("dwarf-tool-failed");
         let (res, _) = tool_session(root.path(), i32::from(saga_acp::HARNESS_EXIT));
         let said = res.unwrap_err();
-        assert!(said.starts_with("Harness"), "{said}");
+        assert!(
+            said.starts_with("Harness") && said.contains("stopped answering"),
+            "{said}"
+        );
     }
 
     struct Launched(Mutex<Vec<(String, Vec<String>)>>);

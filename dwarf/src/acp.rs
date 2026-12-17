@@ -40,8 +40,8 @@ impl Launch {
     pub fn new(ask: Ask) -> Result<Launch, String> {
         // The fences are named by the release as it is now, so that an activation during the
         // session changes nothing in how it is judged.
-        let home =
-            std::fs::canonicalize(ask.home).map_err(|e| format!("{}: {e}", ask.home.display()))?;
+        // A home that cannot be resolved registers no fence, and the adapter refuses every call.
+        let home = std::fs::canonicalize(ask.home).unwrap_or_else(|_| ask.home.to_path_buf());
         let fences = crate::run::fence_commands(
             &home,
             ask.run,
