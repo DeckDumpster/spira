@@ -2308,7 +2308,6 @@ pub fn activate(ctx: &Ctx, sha: &str, hotfix_reason: Option<&str>) -> Result<Swi
     let after = hotfix_rule(ctx, standing.clone(), sha, hotfix_reason)?;
     let history = read_history(&state)?;
     let (delta, kept) = config_delta::complete_for(ctx.cfg, &rel, config_delta::load(&rel)?)?;
-    let notice = config_delta::source_check_notice(ctx.cfg, &rel, delta.as_ref());
     let delta = delta.or_else(|| {
         (!config_delta::load_retired(&state).is_empty()
             || config_delta::must_resolve(ctx.cfg, &rel))
@@ -2397,7 +2396,6 @@ pub fn activate(ctx: &Ctx, sha: &str, hotfix_reason: Option<&str>) -> Result<Swi
     }
     announce(ctx, sha, &out.restarted);
     out.notices.extend(kept);
-    out.notices.extend(notice);
     Ok(out)
 }
 

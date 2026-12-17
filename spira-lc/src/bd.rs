@@ -577,20 +577,6 @@ pub fn label_add(id: &str, label: &str) -> Result<(), String> {
     bead_sh(&["label", "add", id, label])
 }
 
-/// `mail send operator` — an ask carrying the channel back (design §3.5's `work
-/// blocked`, and the supersede-by confirmation request). `--bead` ties the tracking
-/// decision bead mail files to the one this layer is bound to.
-#[allow(dead_code)]
-pub fn ask_operator(
-    from: &str,
-    subject: &str,
-    default: &str,
-    bead_id: &str,
-    body: &str,
-) -> Result<String, String> {
-    ask_operator_classed(from, subject, default, None, bead_id, body)
-}
-
 /// [`ask_operator`] with an escalation `--class`: without one mail refuses a question to
 /// the operator.
 pub fn ask_operator_classed(

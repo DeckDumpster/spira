@@ -343,4 +343,9 @@ pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[
     RetiredKey { key: "runtime_heartbeat_secs", bead: "sp-hc6agt" },
     RetiredKey { key: "steward_deadline_secs", bead: "sp-glcx10" },
     RetiredKey { key: "disk_watch_paths", bead: "sp-svh651" },
+    RetiredKey { key: "issue_match_deadline_secs", bead: "sp-v1s22l" },
+    RetiredKey { key: "issue_match_label", bead: "sp-v1s22l" },
+    RetiredKey { key: "source_check_deadline_secs", bead: "sp-v1s22l" },
+    RetiredKey { key: "source_check_label", bead: "sp-v1s22l" },
+    RetiredKey { key: "steward_label", bead: "sp-v1s22l" },
 ];

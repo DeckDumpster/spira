@@ -354,55 +354,7 @@ fn judge(section: &Section, faults: &mut Vec<Fault>) {
     }
 }
 
-/// The half-open range of `section`'s lines, its heading excluded.
-fn body_of(lines: &[&str], section: &str) -> Option<(usize, usize)> {
-    let head = lines.iter().position(|l| {
-        l.strip_prefix("## ")
-            .is_some_and(|t| t.trim().eq_ignore_ascii_case(section))
-    })?;
-    let end = lines[head + 1..]
-        .iter()
-        .position(|l| l.starts_with("## "))
-        .map_or(lines.len(), |i| head + 1 + i);
-    Some((head + 1, end))
-}
-
-/// An entry as written: its number, its text and the indented lines that continue it.
-struct Written<'a> {
-    number: Option<u64>,
-    lines: Vec<&'a str>,
-}
-
 impl Written<'_> {
-    /// What tells one entry from another: its words, whatever its number and wrapping.
-    fn words(&self) -> String {
-        self.lines
-            .iter()
-            .flat_map(|l| l.split_whitespace())
-            .collect::<Vec<_>>()
-            .join(" ")
-    }
-}
-
-fn written<'a>(section: &[&'a str]) -> Vec<Written<'a>> {
-    let mut out: Vec<Written> = Vec::new();
-    for &line in section {
-        if let Some(item) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
-            let numbered = item
-                .split_once(". ")
-                .and_then(|(n, rest)| Some((n.parse().ok()?, rest)));
-            let (number, text) = numbered.map_or((None, item), |(n, rest)| (Some(n), rest));
-            out.push(Written {
-                number,
-                lines: vec![text],
-            });
-        } else if line.starts_with([' ', '\t']) && !line.trim().is_empty() {
-            if let Some(e) = out.last_mut() {
-                e.lines.push(line);
-            }
-        }
-    }
-    out
 }
 
 /// A new brief under the landing ref's Known departures.
@@ -411,78 +363,6 @@ pub struct Merged {
     pub text: String,
     /// The entries of the landing ref that the new brief did not list.
     pub kept: Vec<String>,
-}
-
-/// `file` with the landing brief's Known departures kept, and each entry of the file that they
-/// lack appended in file order, numbered from one past the highest number there.
-pub fn keeping_departures(file: &str, landing: Option<&str>) -> Merged {
-    let section = "Known departures";
-    let lines: Vec<&str> = file.lines().collect();
-    let landed: Vec<&str> = landing.map(|l| l.lines().collect()).unwrap_or_default();
-    let (Some((from, to)), Some((kept_from, kept_to))) =
-        (body_of(&lines, section), body_of(&landed, section))
-    else {
-        return Merged {
-            text: file.to_string(),
-            kept: Vec::new(),
-        };
-    };
-    let held = written(&landed[kept_from..kept_to]);
-    let offered = written(&lines[from..to]);
-    let known: Vec<String> = held.iter().map(Written::words).collect();
-    let listed: Vec<String> = offered.iter().map(Written::words).collect();
-    let numbered = held.iter().any(|e| e.number.is_some());
-    let mut next = held.iter().filter_map(|e| e.number).max().unwrap_or(0);
-
-    let mut body: Vec<&str> = landed[kept_from..kept_to].to_vec();
-    while body.last().is_some_and(|l| l.trim().is_empty()) {
-        body.pop();
-    }
-    if to < lines.len() {
-        body.push("");
-    }
-    let mut out = lines.clone();
-    out.splice(from..to, body);
-    let mut text = format!("{}\n", out.join("\n"));
-    for entry in offered.iter().filter(|e| !known.contains(&e.words())) {
-        let mut item = entry.lines.join("\n");
-        if numbered || entry.number.is_some() {
-            next += 1;
-            item = format!("{next}. {item}");
-        }
-        text = with_entry(&text, section, &item).unwrap_or(text);
-    }
-    Merged {
-        text,
-        kept: known.into_iter().filter(|k| !listed.contains(k)).collect(),
-    }
-}
-
-/// `text` with `entry` as the last item under Rulings; `None` with no such section.
-pub fn with_ruling(text: &str, entry: &str) -> Option<String> {
-    with_entry(text, "Rulings", entry)
-}
-
-/// `text` with `entry` as the last item under `section`, a lone `none` there struck; `None` with
-/// no such section.
-pub fn with_entry(text: &str, section: &str, entry: &str) -> Option<String> {
-    let mut lines: Vec<&str> = text.lines().collect();
-    let (start, end) = body_of(&lines, section)?;
-    let mut body: Vec<&str> = lines[start..end]
-        .iter()
-        .copied()
-        .filter(|l| !l.trim().eq_ignore_ascii_case("none"))
-        .collect();
-    while body.last().is_some_and(|l| l.trim().is_empty()) {
-        body.pop();
-    }
-    let item = format!("- {entry}");
-    body.push(&item);
-    if end < lines.len() {
-        body.push("");
-    }
-    lines.splice(start..end, body);
-    Some(format!("{}\n", lines.join("\n")))
 }
 
 /// Every path the brief points at, once for each section naming it, as `(section, path)`.
@@ -531,86 +411,9 @@ pub fn departures(text: &str) -> Vec<Departure> {
         .collect()
 }
 
-/// The entries of Rulings.
-pub fn rulings(text: &str) -> Vec<String> {
-    parse(text)
-        .iter()
-        .filter(|s| s.title == "Rulings")
-        .flat_map(|s| s.entries.iter().map(|e| e.text.clone()))
-        .collect()
-}
-
 /// The fault of a pointer at `path` that does not resolve.
 pub fn not_in_tree(path: &str) -> String {
     format!("points at {path}, which is not in the tree")
-}
-
-/// The item ids `text` names.
-pub fn item_ids(text: &str) -> Vec<String> {
-    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
-        .filter(|t| is_item_id(t))
-        .map(str::to_string)
-        .collect()
-}
-
-/// The Surfaces pointers of `text` that do not resolve.
-pub fn untrue_surfaces(text: &str, exists: &dyn Fn(&str) -> bool) -> Vec<String> {
-    pointers(text)
-        .into_iter()
-        .filter(|(section, path)| section == "Surfaces" && !exists(path))
-        .map(|(_, path)| path)
-        .collect()
-}
-
-/// `text` without the body of its Surfaces section.
-fn outside_surfaces(text: &str) -> Vec<&str> {
-    let mut lines: Vec<&str> = text.lines().collect();
-    if let Some((start, end)) = body_of(&lines, "Surfaces") {
-        lines.drain(start..end);
-    }
-    lines
-}
-
-fn surface_entries(text: &str) -> Vec<String> {
-    let lines: Vec<&str> = text.lines().collect();
-    body_of(&lines, "Surfaces").map_or_else(Vec::new, |(start, end)| {
-        written(&lines[start..end])
-            .iter()
-            .map(Written::words)
-            .collect()
-    })
-}
-
-/// The Surfaces entries of `old` that `new` rewrites or strikes, and what stands in their place.
-pub fn surfaces_changed(old: &str, new: &str) -> (Vec<String>, Vec<String>) {
-    let (before, after) = (surface_entries(old), surface_entries(new));
-    let gone = |a: &[String], b: &[String]| -> Vec<String> {
-        a.iter().filter(|e| !b.contains(e)).cloned().collect()
-    };
-    (gone(&before, &after), gone(&after, &before))
-}
-
-/// Why `new` is more than a correction of the `untrue` Surfaces pointers of `old`.
-pub fn beyond_correction(old: &str, new: &str, untrue: &[String]) -> Vec<String> {
-    let mut out = Vec::new();
-    if outside_surfaces(old) != outside_surfaces(new) {
-        out.push("it changes the brief outside Surfaces".to_string());
-    }
-    let (removed, added) = surfaces_changed(old, new);
-    for entry in &removed {
-        if !untrue
-            .iter()
-            .any(|p| paths(entry).iter().any(|q| q.trim_start_matches("./") == p))
-        {
-            out.push(format!(
-                "it changes an entry that names no untrue path: {entry}"
-            ));
-        }
-    }
-    if added.len() > removed.len() {
-        out.push("it adds a Surfaces entry".to_string());
-    }
-    out
 }
 
 /// Every fault of `text`, in section order; `exists` says whether a pointed-at path is in the tree.
@@ -637,19 +440,6 @@ pub fn check(text: &str, exists: &dyn Fn(&str) -> bool) -> Vec<Fault> {
         }
     }
     faults
-}
-
-/// [`check`] on the brief in the checkout at `root`, pointers resolved in that tree.
-pub fn check_tree(root: &Path) -> Vec<Fault> {
-    let file = root.join(crate::BRIEF_PATH);
-    match std::fs::read_to_string(&file) {
-        Ok(text) => check(&text, &|p| root.join(p).exists()),
-        Err(e) => vec![Fault {
-            section: "brief".into(),
-            entry: None,
-            what: format!("cannot read {}: {e}", crate::BRIEF_PATH),
-        }],
-    }
 }
 
 #[cfg(test)]

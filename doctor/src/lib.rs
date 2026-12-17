@@ -112,10 +112,6 @@ pub fn run(w: &dyn World) -> i32 {
             lines: check_config_files(w),
         },
         Section {
-            title: "source check",
-            lines: check_source_check(w),
-        },
-        Section {
             title: "runes overlays",
             lines: check_runes_overlays(w),
         },
@@ -462,21 +458,6 @@ pub fn check_config_files(_w: &dyn World) -> Vec<Line> {
 }
 
 // ============================================================================ source check
-
-pub fn check_source_check(w: &dyn World) -> Vec<Line> {
-    use spira_config::roster::{enabling_command, SOURCE_CHECK};
-    match w.declared_roster() {
-        Some((roster, file)) if !roster.is_empty() && !roster.iter().any(|r| r == SOURCE_CHECK) => {
-            vec![warn(
-                format!("{SOURCE_CHECK} is not on the declared roster: requests' drafts are not checked against their source"),
-                format!("turn it on with: {}", enabling_command(&roster, SOURCE_CHECK, &file)),
-            )]
-        }
-        _ => vec![ok(format!(
-            "{SOURCE_CHECK} is on the roster, or the roster is every shipped persona"
-        ))],
-    }
-}
 
 // ============================================================================ runes overlays
 

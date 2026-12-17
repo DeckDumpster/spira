@@ -120,7 +120,6 @@ pub mod restart_bound;
 pub mod results_retention;
 pub mod retire;
 pub mod room;
-pub mod roster;
 pub mod round_ended;
 pub mod round_executor;
 pub mod round_reads;

@@ -241,7 +241,6 @@ desired_fragments_dir = "/fixture/userhome/.config/spira/desired.d"
 disk_floor_pct = "15"
 tmpfs_held_max_pct = 20
 host_worktree_subdir = "worktree"
-disk_watch_paths = "/nix/store"
 scratch_max_age_hours = 24
 dolt_data = "/fixture/userhome/spira/dolt"
 dolt_unit = "dolt-beads.service"
@@ -272,9 +271,6 @@ runes = [
     "mender",
     "pilgrim",
     "skuld",
-    "steward",
-    "source-check",
-    "issue-match",
     "root-cause",
 ]
 flow_baseline_hours = "24"
@@ -861,53 +857,6 @@ system_prompt = "replace"
 
 [persona.skuld.lease]
 minutes = 45
-heartbeat_seconds = 30
-
-[persona.steward]
-model = "claude-opus-5-5"
-tools = [
-    "Bash(work verdict*)",
-    "Bash(steward machinery *)",
-    "Read",
-    "Glob",
-    "Grep",
-]
-labels = ["steward"]
-system_prompt = "replace"
-
-[persona.steward.lease]
-minutes = 35
-heartbeat_seconds = 30
-
-[persona.source-check]
-model = "claude-opus-5-5"
-tools = [
-    "Bash(work source-verdict*)",
-    "Read",
-    "Glob",
-    "Grep",
-]
-labels = ["source-check"]
-system_prompt = "replace"
-
-[persona.source-check.lease]
-minutes = 35
-heartbeat_seconds = 30
-
-[persona.issue-match]
-model = "claude-opus-5-5"
-tools = [
-    "Bash(work issue-match*)",
-    "Bash(steward render *)",
-    "Read",
-    "Glob",
-    "Grep",
-]
-labels = ["issue-match"]
-system_prompt = "replace"
-
-[persona.issue-match.lease]
-minutes = 35
 heartbeat_seconds = 30
 
 [persona.root-cause]

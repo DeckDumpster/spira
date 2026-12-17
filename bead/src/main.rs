@@ -502,12 +502,10 @@ fn door_create_writes(
             ));
         };
         let compared = body.filter(|_| !argv.contains(&BODY_VARIES));
-        let pass_label = cfg_label("SPIRA_ISSUE_MATCH_LABEL");
         bead::filing::judge_prior(
             &bead::filing::Filing {
                 title: title_read,
                 body: compared,
-                issue_match_pass: labels.contains(&pass_label.as_str()),
             },
             &found,
             &mut row_of_item,

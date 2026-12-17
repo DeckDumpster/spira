@@ -626,7 +626,6 @@ fn machine_filter(
                     &env.config.incident_label,
                     &env.config.pilgrim_label,
                     &env.config.skuld_label,
-                    &env.config.steward_label,
                     stack_max
                 )
             ),
@@ -731,7 +730,6 @@ fn stack_over(a: &Args, env: &mut Env, st: &Store, bead: String, stack_max: u32)
             &env.config.incident_label,
             &env.config.pilgrim_label,
             &env.config.skuld_label,
-            &env.config.steward_label,
             stack_max,
         ),
     ) {
@@ -1397,7 +1395,6 @@ fn judge_rows(
                 &env.config.incident_label,
                 &env.config.pilgrim_label,
                 &env.config.skuld_label,
-                &env.config.steward_label,
                 stack_max,
             ),
         ) {

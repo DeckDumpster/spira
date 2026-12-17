@@ -155,7 +155,7 @@ call_jitter = 20
 call_lock_wait = 30
 max_dwarves = 4
 max_live_dwarves = 2
-runes = ["spike", "builder", "groomer", "mimir", "czar", "warden", "mender", "skuld", "source-check", "issue-match", "root-cause"]
+runes = ["spike", "builder", "groomer", "mimir", "czar", "warden", "mender", "skuld", "root-cause"]
 runtime_stall_limit = 2
 runtime_log_debug = 0
 round_vm_resume_url = ""
@@ -442,14 +442,6 @@ runtime_intake_gh_secs = 60
 
 [persona]
 
-[persona.steward]
-model = "claude-opus-5-5"
-
-[persona.source-check]
-model = "claude-opus-5-5"
-
 [persona.root-cause]
 model = "claude-opus-5-5"
 
-[persona.issue-match]
-model = "claude-opus-5-5"

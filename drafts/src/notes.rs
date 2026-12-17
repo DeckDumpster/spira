@@ -4,7 +4,6 @@
 
 use serde_json::{Map, Value};
 
-
 /// The bead-metadata key holding the record: `<start>:<bytes>:<writer>;` for each note.
 pub const RECORD_KEY: &str = "note_writers";
 /// The writer of a note the session bound to the bead wrote through `work note`.
@@ -164,46 +163,6 @@ pub fn note_args<'a>(
         }
         ["note", id, text, WRITER_FLAG, writer] if body.is_none() => Some((id, writer, text)),
         _ => None,
-    }
-}
-
-/// A bead's notes as the store holds them, the record in the metadata: each write is the store's.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Notebook {
-    pub notes: String,
-    pub metadata: Map<String, Value>,
-}
-
-impl Notebook {
-    /// The notes the bead's session leaves writing each of `texts` with `work note`.
-    pub fn session(texts: &[&str]) -> Notebook {
-        let mut book = Notebook::default();
-        for text in texts {
-            book.write(SESSION, text);
-        }
-        book
-    }
-
-    pub fn write(&mut self, writer: &str, text: &str) -> &mut Notebook {
-        let (notes, record) = write(&self.notes, record_of(&self.metadata), writer, text);
-        self.notes = notes;
-        self.metadata
-            .insert(RECORD_KEY.to_string(), Value::String(record));
-        self
-    }
-
-    /// The write a `content note …` or `note …` call with `body` on its stdin asks for.
-    pub fn call<S: AsRef<str>>(&mut self, argv: &[S], body: Option<&str>) -> &mut Notebook {
-        let words: Vec<&str> = argv.iter().map(AsRef::as_ref).collect();
-        let words = words.strip_prefix(&["content"]).unwrap_or(&words);
-        let (_, writer, text) =
-            note_args(words, body).unwrap_or_else(|| panic!("not a note write: {words:?}"));
-        self.write(writer, text)
-    }
-
-    /// The session's notes, as a drafts reader takes them.
-    pub fn read(&self) -> Session {
-        Session::read(&self.notes, &self.metadata).expect("every note is recorded")
     }
 }
 

@@ -610,18 +610,16 @@ pub enum Verdict {
 }
 
 /// An incident waits for its fix to land, a pilgrimage walks the deployed feature, a Skuld
-/// session delivers the release and a steward reads an express item once it lands: none of them
-/// stacks on a blocker that has not landed.
+/// session delivers the release: none of them stacks on a blocker that has not landed.
 pub fn stack_cap(
     cand: &ReadyRow,
     incident_label: &str,
     pilgrim_label: &str,
     skuld_label: &str,
-    steward_label: &str,
     stack_max_depth: u32,
 ) -> u32 {
     let never_stacks = |label: &str| !label.is_empty() && cand.labels.iter().any(|l| l == label);
-    if [incident_label, pilgrim_label, skuld_label, steward_label]
+    if [incident_label, pilgrim_label, skuld_label]
         .into_iter()
         .any(never_stacks)
     {

@@ -184,8 +184,6 @@ pub struct Filing<'a> {
     pub title: &'a str,
     /// The body the create would send.
     pub body: Option<&'a str>,
-    /// The filing is an issue-match pass, whose way on is the item's own verb.
-    pub issue_match_pass: bool,
 }
 
 /// Whether an item holding `held` was created with the body `sent`. The content door's create
@@ -241,14 +239,7 @@ pub fn judge_prior(
     } else {
         "holds another body"
     };
-    let way = if f.issue_match_pass {
-        let item = item
-            .body
-            .lines()
-            .find_map(|l| l.strip_prefix("Item:"))
-            .map_or("<item>", str::trim);
-        format!("for a new pass: spira-lc work {item} issue-match file --again --actor <who>")
-    } else if finished {
+    let way = if finished {
         "to file new work, file again under a title that says what is new".to_string()
     } else {
         let live = if working { " --live" } else { "" };

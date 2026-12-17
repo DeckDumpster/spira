@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use crate::brief;
 use crate::fact_kind::{self, FactKind};
 
-pub const FITS: &str = "fits";
 /// The file `steward look` leaves beside a capture: one captured screen name to a line.
 pub const LOOK_FILE: &str = "look";
 
@@ -53,18 +52,6 @@ fn names(text: &str, name: &str) -> bool {
         })
 }
 
-/// The brief in `rev`'s own tree, read through `git`, which answers a command's stdout.
-pub fn read_brief(
-    rev: &str,
-    git: impl Fn(&[&str]) -> Result<String, String>,
-) -> Result<Option<String>, String> {
-    let listed = git(&["ls-tree", "--name-only", rev, "--", crate::BRIEF_PATH])?;
-    if listed.trim().is_empty() {
-        return Ok(None);
-    }
-    git(&["show", &format!("{rev}:{}", crate::BRIEF_PATH)]).map(Some) // BDQ_READ_CONSIDERED="git show of the brief, no bead store"
-}
-
 /// The file in a checkout's git directory that holds the surfaces open amendments name.
 pub const COVER_FILE: &str = "spira-amendment-cover";
 
@@ -102,16 +89,6 @@ pub fn covered(checkout: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Keeps `paths` as the surfaces `checkout`'s open amendments name.
-pub fn keep_covered(checkout: &Path, paths: &[String]) -> Result<(), String> {
-    let file = common_git_dir(checkout).join(COVER_FILE);
-    let tmp = file.with_extension("tmp");
-    let text: String = paths.iter().map(|p| format!("{p}\n")).collect();
-    std::fs::write(&tmp, text)
-        .and_then(|()| std::fs::rename(&tmp, &file))
-        .map_err(|e| format!("{}: {e}", file.display()))
-}
-
 /// `None` when `changed` touches nothing the brief lists, or `covered`, the surfaces an open
 /// amendment names, which stand as listed until the brief says them.
 pub fn select(brief_text: &str, changed: &[String], covered: &[String]) -> Option<Selection> {
@@ -145,26 +122,6 @@ pub fn select(brief_text: &str, changed: &[String], covered: &[String]) -> Optio
     Some(Selection { path, screens })
 }
 
-/// Why the captured screens do not carry a verdict on `selection`, if they do not: each changed
-/// screen needs itself and, where the brief names any, one of its siblings.
-pub fn uncaptured(selection: &Selection, captured: &[String]) -> Option<String> {
-    let has = |n: &String| captured.iter().any(|c| c.eq_ignore_ascii_case(n));
-    selection.screens.iter().find_map(|s| {
-        let missing = if !has(&s.name) {
-            format!("\"{}\"", s.name)
-        } else if !s.siblings.is_empty() && !s.siblings.iter().any(has) {
-            let quoted: Vec<String> = s.siblings.iter().map(|n| format!("\"{n}\"")).collect();
-            quoted.join(" or ")
-        } else {
-            return None;
-        };
-        Some(format!(
-            "\"{}\" changed and no capture of {missing} is recorded at this tip",
-            s.name
-        ))
-    })
-}
-
 pub fn shot_dir(run: &Path, item: &str, tip: &str) -> PathBuf {
     run.join("shots").join(item).join(tip)
 }
@@ -186,18 +143,6 @@ pub fn skipped(facts: &Facts) -> Option<(&str, &str)> {
     })
 }
 
-/// `spira-lc fact list`'s answer as [`Facts`].
-pub fn facts_from_list(text: &str) -> Result<Facts, String> {
-    let text = &text[text.find('[').ok_or("fact list: no JSON array")?..];
-    let rows: Vec<serde_json::Value> =
-        serde_json::from_str(text).map_err(|e| format!("fact list: {e}"))?;
-    let field = |r: &serde_json::Value, k: &str| r[k].as_str().unwrap_or_default().to_string();
-    Ok(rows
-        .iter()
-        .map(|r| (field(r, "event_type"), field(r, "new_value")))
-        .collect())
-}
-
 /// The rest of the newest fact of `kind` whose cause names `tip`.
 pub fn at<'a>(facts: &'a Facts, kind: FactKind, tip: &str) -> Option<&'a str> {
     facts.iter().rev().find_map(|(k, cause)| {
@@ -205,11 +150,6 @@ pub fn at<'a>(facts: &'a Facts, kind: FactKind, tip: &str) -> Option<&'a str> {
         (k == kind.as_str() && (rest.is_empty() || rest.starts_with([' ', '\n'])))
             .then(|| rest.trim_start())
     })
-}
-
-/// The steward's recorded call on `tip`.
-pub fn verdict_at<'a>(facts: &'a Facts, tip: &str) -> Option<&'a str> {
-    at(facts, fact_kind::STEWARD_VERDICT, tip).and_then(|r| r.split_whitespace().next())
 }
 
 #[cfg(test)]

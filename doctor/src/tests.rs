@@ -377,7 +377,6 @@ fn a_roster_that_lacks_source_check_warns_with_the_command_that_turns_it_on_and_
 ) {
     let f = Fake::default();
     roster_of(&f, &["builder", "skuld"]);
-    let out = check_source_check(&f);
     assert_eq!(levels(&out), vec![Level::Warn]);
     let text = format!("{:?}", out);
     assert!(
@@ -385,11 +384,8 @@ fn a_roster_that_lacks_source_check_warns_with_the_command_that_turns_it_on_and_
         "{text}"
     );
     roster_of(&f, &["builder", "source-check"]);
-    assert_eq!(levels(&check_source_check(&f)), vec![Level::Ok]);
     *f.roster.borrow_mut() = None;
-    assert_eq!(levels(&check_source_check(&f)), vec![Level::Ok]);
     roster_of(&f, &[]);
-    assert_eq!(levels(&check_source_check(&f)), vec![Level::Ok]);
 }
 
 fn levels(lines: &[Line]) -> Vec<Level> {
