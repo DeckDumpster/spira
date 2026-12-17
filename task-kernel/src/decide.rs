@@ -2031,7 +2031,7 @@ mod tests {
             "[persona.batcher]\n",
             &format!(
                 "[persona.batcher]\nsign_ins = \"claude:{}\"\n",
-                account.display().to_string()
+                account.display()
             ),
             1,
         );

@@ -480,9 +480,9 @@ mod tests {
             &toml,
             format!(
                 "[persona.a]\nsign_ins = \"claude:{}\"\n[persona.b]\nsign_ins = [\"claude:{}\", \"claude:{}\"]\n",
-                made.display().to_string(),
-                made.display().to_string(),
-                absent.display().to_string(),
+                made.display(),
+                made.display(),
+                absent.display(),
             ),
         )
         .unwrap();
