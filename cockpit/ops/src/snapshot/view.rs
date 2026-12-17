@@ -9,6 +9,8 @@ pub const FAST: &str = "view";
 /// [`FAST`] as a tier names it among its probes.
 pub const FAST_PROBE: &str = "cockpit.view";
 pub const SLOW: &str = "view_slow";
+/// [`SLOW`] as a tier names it among its probes.
+pub const SLOW_PROBE: &str = "cockpit.view_slow";
 pub const NO_RUNTIME_DIR: &str =
     "XDG_RUNTIME_DIR is unset: the cockpit document has no runtime directory to be written to";
 
@@ -114,9 +116,9 @@ fn retained_snapshot() -> Option<String> {
 
 /// The probe function of the two view groups; any other name is the probe library's.
 pub fn probe(name: &str) -> Option<cockpit_collect::probes::Kv> {
-    let (slot, fast) = match name {
-        FAST => (&FAST_HELD, true),
-        SLOW => (&SLOW_HELD, false),
+    let fast = match name {
+        FAST => true,
+        SLOW => false,
         _ => {
             return cockpit_collect::probes::run(name, cockpit_collect::probes::Cfg::pinned().ok()?)
         }
@@ -164,20 +166,24 @@ pub fn probe(name: &str) -> Option<cockpit_collect::probes::Kv> {
         logs: &logs,
         snapshot: &retained_snapshot,
     };
+    Some(gather(fast, &env, now()))
+}
+
+/// Reads the group `fast` picks through `env`, holds its answer, and answers the time it names.
+pub(super) fn gather(fast: bool, env: &lcgather::Env, at: i64) -> cockpit_collect::probes::Kv {
+    let slot = if fast { &FAST_HELD } else { &SLOW_HELD };
     let mut next = held(slot).clone().unwrap_or_default();
     if fast {
-        lcgather::gather_fast(&env, now(), &mut next);
-        next.set_collect_cpu_ms_s(cockpit_collect::tiers::collect_cpu_ms_per_s(now()));
+        lcgather::gather_fast(env, at, &mut next);
+        next.set_collect_cpu_ms_s(cockpit_collect::tiers::collect_cpu_ms_per_s(at));
     } else {
-        lcgather::gather_slow(&env, now(), &mut next);
+        lcgather::gather_slow(env, at, &mut next);
     }
     let due = (!fast).then(|| next.window_due()).flatten();
     *held(slot) = Some(next);
-    Some(
-        due.map(|at| (inputs::DUE.to_string(), at.to_string()))
-            .into_iter()
-            .collect(),
-    )
+    due.map(|at| (inputs::DUE.to_string(), at.to_string()))
+        .into_iter()
+        .collect()
 }
 
 /// The key of the probe `name`: [`inputs::key_of`] for the library's, and for the two
