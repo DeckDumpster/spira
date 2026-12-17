@@ -43,6 +43,15 @@ the next version, one above the newest published tag. It adds that heading if it
   - Check: after the next activation,
     `grep -E 'issue_match_|source_check_|steward' <spira.toml>` prints nothing.
   - If not done: this release ignores each key and warns that it is retired.
+- **A persona's sign-ins are one list, `persona.<rune>.sign_ins`.** Each entry is `"<tool>:<path>"`: the tool
+  is `claude` or a `[tool.<name>]`, and the path is the Claude Code configuration directory, or the podman
+  volume or host directory that is the other tool's home. It replaces `persona.<rune>.claude_config_dir`,
+  `persona.<rune>.tool` and `tool.<name>.signin`.
+  - Who: nobody, because activation carries each old value over into `sign_ins`.
+  - Check: `spira-config get persona.<rune>.sign_ins <spira.toml>` prints the list, each entry starting
+    with its tool, and `spira-config get persona.<rune>.claude_config_dir <spira.toml>` prints nothing.
+  - If not done: a `spira.toml` written by hand after the upgrade with one of the three old keys is refused
+    as an undeclared key.
 - **`cockpit-spira`, the laptop's command for the cockpit, ships for the first time.** Its install step,
   `cockpit-spira-install`, is under "On the laptop" in [operating](operating.md).
   - Who: the installation's operator, on each laptop, once the worker runs this release. Only where the
