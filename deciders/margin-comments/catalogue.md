@@ -4,7 +4,7 @@
 
 **Reads:** The review reader's change feed
 
-**Writes or publishes:** Publishes each operator comment on the retained topic `review/<id>`; on a publish, runs the review unseal or says a design page published on `review/<id>`; condition on `watch/margin-comments/all` while an overdue feed is unreachable; an event on `/event` for a dropped act
+**Writes or publishes:** Publishes each operator comment on the retained topic `review/<id>`; on a publish, runs the review unseal; condition on `watch/margin-comments/all` while an overdue feed is unreachable; an event on `/event` for a dropped act
 
 **Library:** `deciders::margin_comments` (the decider); `margin-client` for the runners
 

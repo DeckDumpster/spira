@@ -1,5 +1,5 @@
 const DISPATCHED: &str = "\
-    close comment post reply seen status verdict";
+    comment post seen status verdict";
 
 #[test_id(tr9n3ra)]
 #[test]

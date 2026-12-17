@@ -4,14 +4,15 @@ The cockpit is everything the operator looks at and types into. The harness runs
 its state has to be put somewhere a person can read at a glance, and the questions it raises have to wait
 somewhere that does not scroll away. This group holds those surfaces: a tmux layout with a session pane and
 an ops pane; the collector and the ops document that feed the panes; the tools that answer or close a
-question; and two review flows (code review draws and design review) that go through an external web
-reader.
+question; and two review flows: code review draws, which go through an external web reader, and design
+review, in a claude.ai doc.
 
 Three terms are used throughout. The Concierge is the operator's long-lived agent session: a client
 started with a composed brief, the one session the operator talks to. An ask is a question or decision the
 harness is waiting on the operator for; it is a bead, it is mailed to the operator, and it places an ask hold
 on the work bead it concerns so that work does not proceed until it is answered. The Margin reader is an
-external web application in which the operator reads documents and comments on line ranges.
+external web application in which the operator reviews whole code and comments on line ranges; nothing else is
+posted there.
 
 ## The layout
 
@@ -132,12 +133,13 @@ With no one acting, an open ask is withdrawn once its work item is landed, super
 
 ## Reviews
 
-Two programs put text in front of the operator and track what comes back, in the Margin reader or in a
-claude.ai doc. Both reach the reader through `margin-client`, the only code that knows its routes. Each
+Two programs put text in front of the operator and track what comes back: `cr` for code, in the Margin
+reader, and `design-review` for designs, in a claude.ai doc. The Margin reader is for whole-code reviews and
+nothing else; `cr` reaches it through `margin-client`, the only code that knows its routes. Each
 review's life is said on the retained topic `review/<id>` (`<id>` is `cr`'s review number or
 `design-review`'s page key): opened, each comment, the end of the operator's pass, and the verdict. The
 Margin source publishes the operator's Margin comments. A doc's comments reach nothing on their own, so the
-Concierge reads them at the verdict, and `design-review verdict` refuses a doc review whose last comment read
+Concierge reads them at the verdict, and `design-review verdict` refuses a review whose last comment read
 is not the one the store records.
 
 `cr` reviews standing code. It draws a unit (a module, a trait with its implementors, a boundary between
@@ -146,8 +148,7 @@ recently changed code and rotated across kinds. The Concierge writes its own rea
 unit's files with that reading held back, the operator comments and publishes, and `cr` records the
 findings and a coverage ledger.
 
-`design-review` posts one wiki page as a document and posts each later revision as a new version of it, so
-comment threads survive edits, or opens it for review in a claude.ai doc.
+`design-review` opens one wiki page for review in a claude.ai doc.
 
 ## Members
 
@@ -158,7 +159,7 @@ comment threads survive edits, or opens it for review in a claude.ai doc.
 | `ctx-meter` | Duration and clock-time formats, write-by-rename and the client's project-directory name | [ctx-meter/README.md](../../ctx-meter/README.md) |
 | `cr` | Code review draws, from pick to findings | [cr/README.md](../../cr/README.md) |
 | `margin-client` | The client library for the Margin reader | [margin-client/README.md](../../margin-client/README.md) |
-| `design-review` | Posting a design page to the reader and versioning it | [design-review/README.md](../../design-review/README.md) |
+| `design-review` | Opening a design page for review in a claude.ai doc | [design-review/README.md](../../design-review/README.md) |
 | `worker-surfaces` | Runs the scheduler's effects for the operator's surfaces: reviews, mail wakes, cockpit and Concierge reads. | [README](../../worker-surfaces/README.md) |
 
 Units: `systemd/cockpit-ensure.service` (oneshot, `layout ensure`) and `systemd/concierge.service` (oneshot,

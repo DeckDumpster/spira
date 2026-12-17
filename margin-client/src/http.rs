@@ -318,15 +318,6 @@ impl Margin for HttpMargin {
         })
     }
 
-    fn post_version(&self, document: &str, text: &str) -> Result<u64, String> {
-        let v: WireVersion = self.quick(
-            "POST",
-            &format!("{API}/documents/{document}/versions"),
-            Some(&json!({"text": text})),
-        )?;
-        Ok(v.number)
-    }
-
     fn collection(&self, id: &str) -> Result<CollectionInfo, String> {
         let c: WireCollection = self.quick("GET", &format!("{API}/collections/{id}"), None)?;
         let published_at_ms = (c.state == "published").then_some(c.updated_at * 1000);

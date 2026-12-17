@@ -31,7 +31,7 @@ path = "tests/held_lane.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["spira-submission/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "mail/integration", "cockpit-ops/integration", "release/integration", "spira-sub/integration", "ports/integration", "reconciler/integration", "reconciler-engine/integration", "runtime-host/integration", "spira-store/integration", "system-paths/integration", "task-kernel/integration", "incident/integration", "duty/integration", "spira-runtime/integration", "cr/integration", "design-review/integration", "margin-client/integration", "spira-pub/integration", "runtime-watchers/integration"]
+integration = ["spira-submission/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "mail/integration", "cockpit-ops/integration", "release/integration", "spira-sub/integration", "ports/integration", "reconciler/integration", "reconciler-engine/integration", "runtime-host/integration", "spira-store/integration", "system-paths/integration", "task-kernel/integration", "incident/integration", "duty/integration", "spira-runtime/integration", "cr/integration", "margin-client/integration", "spira-pub/integration", "runtime-watchers/integration"]
 
 [dependencies]
 cockpit-ops = { path = "../cockpit/ops" }
@@ -55,7 +55,6 @@ jiff = { version = "0.2.38", default-features = false, features = ["std", "tz-sy
 duty = { path = "../duty" }
 spira-submission = { path = "../spira-submission" }
 cr = { path = "../cr" }
-design-review = { path = "../design-review" }
 margin-client = { path = "../margin-client" }
 serde = { version = "1", features = ["derive"] }
 spira-pub = { path = "../spira-pub" }

@@ -1,9 +1,9 @@
 # margin-client
 
 `margin-client` is the client library for the Margin reader, an external web application in which the
-operator reads documents and comments on line ranges. It is the only code in the harness that knows the
-reader's HTTP routes, so a route change is made in one place. It builds no program. `cr` and `design-review`
-call it; it calls the reader over HTTP with the `ureq` crate.
+operator comments on line ranges. It is used for whole-code reviews and nothing else. It is the only code in
+the harness that knows the reader's HTTP routes, so a route change is made in one place. It builds no program.
+`cr` and the program that delivers their comments call it; it calls the reader over HTTP with the `ureq` crate.
 
 ## Interface
 
@@ -13,7 +13,6 @@ The `Margin` trait is what callers hold:
 |---|---|---|
 | `post_collection(title, cover, docs, source)` | `POST /api/collections` | Create a collection of documents with a cover note; returns its id and URL |
 | `post_comment(collection, anchor, body, held, in_reply_to)` | `POST /api/collections/<id>/threads` or `POST /api/threads/<id>/comments` | Start a thread on a line range, or reply in one. `held` hides it until the operator publishes |
-| `post_version(document, text)` | `POST /api/documents/<id>/versions` | Add a new version of a document; returns its number |
 | `collection(id)` | `GET /api/collections/<id>` | State (`open`, `published`, `closed`), title, documents |
 | `thread(collection, id)` | `GET /api/threads/<id>` | One thread with its comments |
 | `threads(collection)` | `GET /api/collections/<id>/threads` | Every thread, held ones included, following pagination |
@@ -69,12 +68,12 @@ Every method returns `Err(String)`; nothing panics and nothing is retried.
 | The reply is not the expected JSON | `the reader at <base> answered <METHOD> <route> with a reply that is not the expected JSON: <error>` |
 | A thread stands on a version the collection does not hold | `the reader holds no document version <id> in this collection` |
 
-The caller decides what a failure means; `cr` and `design-review` print the message and exit 1.
+The caller decides what a failure means; `cr` prints the message and exit 1.
 
 ## How it is tested
 
 Unit tests in `src/http/tests.rs` replay a recorded session. `scenario::run` is one fixed sequence of calls
-(create a collection, hold a comment, reply, post a version, list threads, read texts, publish, read
+(create a collection, hold a comment, reply, post a version with a request of its own, list threads, read texts, publish, read
 changes, close). The `record_margin` example runs that sequence through a local recording proxy against a
 real reader and writes each request, status and reply to `fixtures/scenario.json`, never the bearer. The
 tests serve that fixture back and assert what each step returned, so the client is checked against the
