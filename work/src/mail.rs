@@ -29,6 +29,7 @@ pub fn print(dir: &Path, out: &mut impl Write) {
 
 #[cfg(test)]
 mod tests {
+    use super::print;
     use spira_test_id::test_id;
 
     // covers: UC-operator-channel-12
@@ -38,8 +39,8 @@ mod tests {
         let d = testkit::TempDir::new("work-mail");
         std::fs::write(d.join("000001.msg"), "Also the empty case.").unwrap();
         let mut out = Vec::new();
-        super::print(d.path(), &mut out);
-        super::print(d.path(), &mut out);
+        print(d.path(), &mut out);
+        print(d.path(), &mut out);
         let said = String::from_utf8(out).unwrap();
         assert_eq!(said.matches("Also the empty case.").count(), 1);
         assert!(d.join("000001.read").is_file());

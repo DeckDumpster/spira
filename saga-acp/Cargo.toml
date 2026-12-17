@@ -6,6 +6,10 @@ edition = "2021"
 autotests = false
 description = "saga-acp — the Agent Client Protocol adapter: Spira as the ACP client, writing the saga and answering permission requests by the fences' verdict."
 
+# The integration tests run the shipped program, and the `work` its agent runs.
+[package.metadata.spira]
+test-bins = ["saga-adapter", "work"]
+
 [dependencies]
 agent-client-protocol-schema = { version = "1", default-features = false }
 libc = "0.2"
