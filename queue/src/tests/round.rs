@@ -1877,14 +1877,19 @@ fn ending_a_round_retires_the_mender_beads_filed_for_it() {
         t.err()
     );
     fs::write(marker(&t, "hand-2", "mender-1-gate-x"), "sp-m9\n").unwrap();
+    fs::write(marker(&t, "hand-2", "mender-0-merge:sp-b"), "sp-m8\n").unwrap();
     assert_eq!(
         t.run(&["round", "eject", "hand-2", "sp-b", "--reason", "red"]),
         0,
         "{}",
         t.err()
     );
-    assert!(t.lib.has("bead_close sp-m9"), "{:?}", t.lib.calls.borrow());
-    assert!(marker(&t, "hand-2", "mender-1-gate-x.retired").exists());
+    assert!(t.lib.has("bead_close sp-m8"), "{:?}", t.lib.calls.borrow());
+    assert!(
+        !t.lib.has("bead_close sp-m9"),
+        "the round goes on, and its other failure's mender with it: {:?}",
+        t.lib.calls.borrow()
+    );
     fs::write(marker(&t, "hand-2", "mender-2-gate-y"), "sp-m10\n").unwrap();
     assert_eq!(
         t.run(&["round", "abandon", "hand-2", "--reason", "base moved"]),
@@ -1892,6 +1897,7 @@ fn ending_a_round_retires_the_mender_beads_filed_for_it() {
         "{}",
         t.err()
     );
+    assert!(t.lib.has("bead_close sp-m9"), "{:?}", t.lib.calls.borrow());
     assert!(t.lib.has("bead_close sp-m10"), "{:?}", t.lib.calls.borrow());
 }
 

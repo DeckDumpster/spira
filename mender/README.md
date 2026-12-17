@@ -50,6 +50,10 @@ on a committed tree) holds the deadline off from its first compile to its last t
 `outcome mended` is refused for a crate the mend changes unless the row holds such a run whose commit
 contains every mended tip; the refusal names the crate and the command.
 
+A session that ends with its failure still open, however it ends, is replaced once: when its item leaves
+WORKING the row goes back to WAITING. A second such ending, or an item dropped under its session, settles the row
+`unsure` and ends the item. A replacement nobody starts is bounded by `SPIRA_MENDER_PICKUP_SECS` from the failure.
+
 `pack` assembles evidence without judgement. It tails the suite output, lists which files each member
 changed, and scans the output for three fixed signatures of an environment fault:
 resource exhaustion (`EAGAIN`), a fixture server that never started, and a full disk. It carries the

@@ -1233,7 +1233,22 @@ impl<B: Backend> Store<B> {
             return self.write_promoted(id, ev, &cur, &item, out.row, req);
         }
         let leaves = out.row.state != BeadState::Working;
+        let to = out.row.state;
         let outcome = self.write(id, ev, &cur, &item, out.row, fence, renew_ttl_ms, req)?;
+        let gone = matches!(
+            to,
+            BeadState::Ready | BeadState::Rework | BeadState::Dropped
+        );
+        if matches!(outcome, Outcome::Applied { .. })
+            && cur.value.row.state == BeadState::Working
+            && gone
+        {
+            let at = ev.at.unwrap_or(cur.value.updated_at);
+            // The bead's event stands either way; the pickup bound still ends the wait.
+            if let Err(e) = self.mender_gone(id, to != BeadState::Dropped, at, req) {
+                eprintln!("spira-lc: {id}: its failure was not told the mender is gone: {e}");
+            }
+        }
         // Whoever moved the record out of WORKING, the claim's lock goes with it. A lock
         // already gone needs no release, and one left behind expires on its TTL.
         if let (Outcome::Applied { .. }, true, Some(held)) = (&outcome, leaves, held) {
@@ -1466,6 +1481,7 @@ pub use duties::{described, DutyFilter, DutyMove, DutyRecord, Grant, NewDuty};
 pub(crate) use incoming::MARKED_PAGE;
 #[cfg(test)]
 pub use mending::MendRecord;
+pub(crate) use mending::ENDED;
 pub use mending::{MendingRecord, Move, Stepped};
 pub use readiness::{Judged, Pass};
 pub use rounds::{Cut, Ran, Turned, Withdrawn};

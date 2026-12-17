@@ -6665,8 +6665,17 @@ fn eject(
             round_exec::acknowledged(&mut kv);
         }
     }
-    retire_menders(w, &c, batch, &format!("{id} ejected"));
+    if !survivors.is_empty() {
+        // The round goes on, so every other failure still waits on its own mender.
+        for gone in std::iter::once(id).chain(stacked.iter().map(|m| m.id.as_str())) {
+            let suite = lifecycle::mending::merge_suite(gone);
+            let why = format!("{gone} was ejected from {batch}; its conflict left with it.");
+            retire_failure_mender(w, &c, batch, 0, &suite, &why);
+        }
+        sweep_menders(w, &c);
+    }
     if survivors.is_empty() {
+        retire_menders(w, &c, batch, &format!("{id} ejected"));
         let emptied = bounded_text(&format!("round emptied: {id} ejected — {reason}"));
         match lc_abandon(w, batch, LC_ACTOR, &emptied) {
             Ok(()) => {

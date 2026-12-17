@@ -90,7 +90,14 @@ pub struct MendingRow {
     /// whether it passed the test code reviewer.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub test_outside: Vec<TestOutside>,
+    /// How many menders of this failure ended without a verdict.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub lost: u32,
     pub version: Version,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// Whether a test passed the test code reviewer: the newest review naming it decides.
@@ -378,6 +385,7 @@ impl MendingRow {
             compile: None,
             checked: Vec::new(),
             test_outside: Vec::new(),
+            lost: 0,
             version: 0,
         }
     }
@@ -411,6 +419,9 @@ impl MendingRow {
                 "" => what,
                 said => format!("{what}: {said}"),
             });
+        }
+        if self.state == MendingState::Unsure && said.ends_with(MENDER_LOST) {
+            return Some(said.to_string());
         }
         if self.state != MendingState::Returned {
             return None;
@@ -528,6 +539,12 @@ pub enum MendingEventKind {
         #[serde(default)]
         green: bool,
     },
+    /// The mender's item was let go while the failure was still open. The first time, with an
+    /// item that can be claimed again, -> WAITING for one replacement; otherwise -> UNSURE.
+    MenderLost {
+        at: i64,
+        replaceable: bool,
+    },
     /// MENDING -> RETURNED once `at` has reached the deadline, with the diagnosis so far.
     Expire {
         at: i64,
@@ -544,6 +561,9 @@ pub struct MendingEvent {
 
 /// The last line `close-ended` writes on a failure whose batch ended under it.
 pub const BATCH_CLOSED: &str = "the batch closed; the failure ended with it";
+
+/// The last line of the diagnosis of a failure settled because no mender answered it.
+pub const MENDER_LOST: &str = "its mender ended without a verdict, and no other can be had";
 
 /// Actors that may record an outcome for a failure no mender picked.
 pub fn may_settle_unpicked(actor: &str) -> bool {
@@ -591,6 +611,7 @@ pub fn apply(row: &MendingRow, ev: &MendingEvent) -> Outcome<MendingRow> {
         new.compile = None;
         new.checked.clear();
         new.test_outside.clear();
+        new.lost = 0;
         return Outcome::applied(new);
     }
     if row.state.is_terminal() {
@@ -768,6 +789,28 @@ pub fn apply(row: &MendingRow, ev: &MendingEvent) -> Outcome<MendingRow> {
             new.returned = members.clone();
             settle(new, MendingState::Returned, *at)
         }
+        (
+            MendingState::Waiting | MendingState::Mending,
+            MendingEventKind::MenderLost { at, replaceable },
+        ) if !row.overdue(*at) => {
+            new.lost += 1;
+            if *replaceable && row.lost == 0 {
+                new.state = MendingState::Waiting;
+                new.picked_at = None;
+                new.deadline = None;
+                new.triage_ended_at = None;
+                new.compile = None;
+            } else {
+                new.state = MendingState::Unsure;
+                new.diagnosis = Some(match &row.diagnosis {
+                    Some(d) => format!("{d}\n{MENDER_LOST}"),
+                    None => MENDER_LOST.to_string(),
+                });
+                new.deadline = row.deadline_at(*at);
+                new.compile = None;
+            }
+            Outcome::applied(new)
+        }
         (MendingState::Mending, MendingEventKind::Expire { at }) if row.overdue(*at) => {
             new.state = new
                 .provisional
@@ -823,6 +866,7 @@ fn kind_name(kind: &MendingEventKind) -> &'static str {
         MendingEventKind::Resume { .. } => "Resume",
         MendingEventKind::CompileStarted { .. } => "CompileStarted",
         MendingEventKind::CompileEnded { .. } => "CompileEnded",
+        MendingEventKind::MenderLost { .. } => "MenderLost",
         MendingEventKind::Expire { .. } => "Expire",
     }
 }
@@ -887,6 +931,10 @@ fn event_probes() -> Vec<MendingEventKind> {
             at: 50,
             by: vec![Reporter { pid: 1, start: 1 }],
             green: false,
+        },
+        MendingEventKind::MenderLost {
+            at: 50,
+            replaceable: true,
         },
         MendingEventKind::Expire {
             at: PROBE_DEADLINE * 2,

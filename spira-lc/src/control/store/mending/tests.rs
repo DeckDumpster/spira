@@ -1236,3 +1236,58 @@ fn a_still_mending_failure_keeps_its_ready_item_and_a_second_session_reaches_it(
         "mender",
     ]);
 }
+
+/// A session claims the mender item `sp-m` and ends before any verdict, as one that dies in
+/// set-up does.
+fn claimed_and_lost(r: &Rig) {
+    let claim = r#"{"Claim":{"holder":"dwarf-m","lease_until":1767229200}}"#;
+    let row = bead_row(r, "sp-m");
+    r.event("bead", "sp-m", "READY", row.version, claim);
+    let row = bead_row(r, "sp-m");
+    r.event("bead", "sp-m", "WORKING", row.version, r#""Release""#);
+}
+
+#[test_id(tgqqiuk)]
+#[test]
+fn a_mender_that_dies_in_set_up_is_replaced_once_and_the_second_death_settles_unsure() {
+    let r = bound();
+    claimed_and_lost(&r);
+    assert_eq!(r.row_state("test-a.sh"), MendingState::Waiting);
+    assert!(offered(&r, "sp-m"), "one replacement can claim it at once");
+    claimed_and_lost(&r);
+    assert_eq!(r.row_state("test-a.sh"), MendingState::Unsure);
+    assert_eq!(
+        bead_row(&r, "sp-m").state,
+        lifecycle::bead::BeadState::Dropped
+    );
+    assert!(!offered(&r, "sp-m"), "no third session");
+}
+
+#[test_id(t4aofis)]
+#[test]
+fn a_mender_that_dies_after_its_pickup_leaves_a_row_its_replacement_can_pick_up() {
+    let r = bound();
+    let claim = r#"{"Claim":{"holder":"dwarf-m","lease_until":1767229200}}"#;
+    r.event("bead", "sp-m", "READY", 0, claim);
+    r.pickup("test-a.sh", "600");
+    r.event("bead", "sp-m", "WORKING", 1, r#""HolderDead""#);
+    assert_eq!(r.row_state("test-a.sh"), MendingState::Waiting);
+    r.pickup("test-a.sh", "600");
+    assert_eq!(r.row_state("test-a.sh"), MendingState::Mending);
+}
+
+#[test_id(t85t3d9)]
+#[test]
+fn a_mender_item_dropped_under_its_session_settles_the_open_failure_unsure() {
+    let r = bound();
+    let claim = r#"{"Claim":{"holder":"dwarf-m","lease_until":1767229200}}"#;
+    r.event("bead", "sp-m", "READY", 0, claim);
+    r.event(
+        "bead",
+        "sp-m",
+        "WORKING",
+        1,
+        r#"{"Drop":{"reason":"closed-no-branch"}}"#,
+    );
+    assert_eq!(r.row_state("test-a.sh"), MendingState::Unsure);
+}
