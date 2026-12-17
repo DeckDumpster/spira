@@ -121,11 +121,12 @@ The rules the verbs hold:
   | `pr-state` | `unknown` |
   | `branch-protection-status` | `unprotected`, since an unreadable branch is not provably protected |
   | `runs-active` | `?`, never `0` |
-  | `pr-number`, `run-id`, `pr-create` | an empty line |
+  | `pr-number`, `run-id` | an empty line |
   | `pr-red` | nothing |
 
   `pr-list-mine`, `pr-merge-commit` and `batch-ci-status` exit 1 instead, because their callers must tell an
-  unreadable answer from an empty one.
+  unreadable answer from an empty one. So does `pr-create` when the create or the read of the new number
+  fails, saying on stderr what `gh` printed, on one line with credentials blanked.
 - One open pull request per repository from this installation. `pr-preflight` refuses when one exists, and
   also refuses when the listing cannot be read, since an unreadable listing is not an empty one. `pr-create`
   runs the same check first. The environment variable `QUEUE_SECOND_PR_CONSIDERED`, set to a reason, lets a
