@@ -265,12 +265,7 @@ pub(crate) fn row_json(w: &World, lc: &Lc, r: &LifecycleRow, full: bool) -> Valu
         }
         _ => Value::Null,
     };
-    let filed = lc
-        .history
-        .iter()
-        .find(|(_, id, from, _)| *id == r.bead_id && from == "-")
-        .map(|(at_ms, ..)| (at_ms / 1000) as i64);
-    let since = r.since.or(filed);
+    let since = r.since.or(lc.filed_at(&r.bead_id));
     json!({
         "bead_id": r.bead_id,
         "state": r.state.as_str(),

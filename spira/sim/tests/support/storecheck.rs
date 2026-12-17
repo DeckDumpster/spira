@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -465,11 +466,11 @@ fn model_files() -> Vec<String> {
     names
 }
 
-pub fn every_store_read_model_answers_as_the_control_store_does() -> Result<(), String> {
-    let began = Instant::now();
-    let (world, journal) = world();
-    let world_ms = began.elapsed().as_millis();
+/// The argument under which the test program is the comparison itself, on the door's socket.
+pub const CHILD: &str = "--store-check";
 
+/// Spawns [`compare`] in an environment holding only what the store and the world read.
+pub fn every_store_read_model_answers_as_the_control_store_does() -> Result<(), String> {
     let dir = testkit::TempDir::new("storecheck");
     let sock = dir.path().join("lc.sock");
     let toml = fixture_toml(
@@ -484,16 +485,33 @@ pub fn every_store_read_model_answers_as_the_control_store_does() -> Result<(), 
     let runes = dir.path().join("runes");
     std::fs::create_dir_all(&runes).expect("the runes");
     std::fs::write(runes.join(format!("{RUNE}.rune")), "RUNE_LABELS=spira\n").expect("a rune");
-    let now = NOW.to_string();
-    let _env = testkit::env(&[
-        ("SPIRA_TOML", toml.to_str()),
-        ("SPIRA_NOW", Some(&now)),
-        ("SPIRA_HOME", dir.path().to_str()),
-        ("SPIRA_RUNES_DIR", runes.to_str()),
-    ]);
+    let out = Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
+        .env_clear()
+        .env("CARGO_MANIFEST_DIR", testkit::manifest_dir())
+        .env("TMPDIR", dir.path())
+        .env("SPIRA_TOML", &toml)
+        .env("SPIRA_NOW", NOW.to_string())
+        .env("SPIRA_HOME", testkit::manifest_dir().join(".."))
+        .env("SPIRA_RUNES_DIR", &runes)
+        .arg(CHILD)
+        .arg(&sock)
+        .output()
+        .map_err(|e| e.to_string())?;
+    print!("{}", String::from_utf8_lossy(&out.stdout));
+    out.status
+        .success()
+        .then_some(())
+        .ok_or_else(|| String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+pub fn compare(sock: &Path) -> Result<(), String> {
     let began = Instant::now();
-    let _door = spira_lc::door::MemoryDoor::serve(&sock).expect("the door");
-    load(&sock, &world);
+    let (world, journal) = world();
+    let world_ms = began.elapsed().as_millis();
+
+    let began = Instant::now();
+    let _door = spira_lc::door::MemoryDoor::serve(sock).expect("the door");
+    load(sock, &world);
     let store_ms = began.elapsed().as_millis();
     println!("stand-up: world {world_ms} ms, store {store_ms} ms");
 
@@ -511,7 +529,7 @@ pub fn every_store_read_model_answers_as_the_control_store_does() -> Result<(), 
             let model = facts
                 .fetch("storecheck", &[ask])
                 .map(|f| f.read("answer").expect("a fetched fact").to_string());
-            let (model, store) = match (model, call(&sock, argv)) {
+            let (model, store) = match (model, call(sock, argv)) {
                 (Ok(m), Ok(s)) => (m, s),
                 (m, s) => {
                     failures.push(format!("{name} {argv:?}: model {m:?}, store {s:?}"));

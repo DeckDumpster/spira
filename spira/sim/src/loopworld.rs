@@ -420,6 +420,9 @@ pub struct Outside {
     pub state_before: BeadState,
     pub applied: bool,
 }
+/// The state a history entry moves from when it is a filing.
+const UNFILED: &str = "-";
+
 #[derive(Default)]
 pub struct Lc {
     pub rows: BTreeMap<String, LifecycleRow>,
@@ -556,8 +559,12 @@ impl Lc {
         self.rows.insert(id.into(), LifecycleRow::filed(id));
         self.items
             .insert(id.into(), format!("{id}: the scenario's work\n"));
-        self.history
-            .push((now, id.into(), "-".into(), BeadState::Ready.as_str().into()));
+        self.history.push((
+            now,
+            id.into(),
+            UNFILED.into(),
+            BeadState::Ready.as_str().into(),
+        ));
         self.events.push(None);
     }
 
@@ -739,6 +746,14 @@ impl Lc {
         self.rows.values().filter(|r| {
             r.holds.is_empty() && matches!(r.state, BeadState::Ready | BeadState::Rework)
         })
+    }
+
+    /// When `id` was filed, in epoch seconds.
+    pub(crate) fn filed_at(&self, id: &str) -> Option<i64> {
+        self.history
+            .iter()
+            .find(|(_, bead, from, _)| bead == id && from == UNFILED)
+            .map(|(at_ms, ..)| (at_ms / 1000) as i64)
     }
 
     /// The stack a claim of `id` would carry, or `None` while a blocker is neither finished nor

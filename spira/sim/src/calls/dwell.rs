@@ -72,16 +72,11 @@ fn dwell(at: &Asked, args: &[&str]) -> Result<String, String> {
         .values()
         .filter(|r| waiting(r.state))
         .map(|r| {
-            let filed = lc
-                .history
-                .iter()
-                .find(|(_, id, from, _)| *id == r.bead_id && from == "-")
-                .map(|(at_ms, ..)| (at_ms / 1000) as i64);
             let mut waiting = json!({
                 "id": r.bead_id,
                 "repo": lc.repo_of(&r.bead_id),
                 "state": r.state.as_str(),
-                "since": r.since.or(filed).unwrap_or(0),
+                "since": r.since.or(lc.filed_at(&r.bead_id)).unwrap_or(0),
                 "ask_held": false,
                 "held": !r.holds.is_empty(),
             });
