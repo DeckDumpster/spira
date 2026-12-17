@@ -1,9 +1,9 @@
 //! The request door over a store of the caller's own: the production door's request path
 //! (`serve::serve_one`, which records each task's reads) on a unix socket, answering from an
-//! in-memory control store on a clock that `clock <ms>` advances. It serves the verbs the control store serves, with no bd half where
-//! a composed verb has one, `task-reads`, and the reads answered from that store outside those
-//! verbs; a composed verb the store does not serve, which needs the content store, answers
-//! cannot-tell. No answer joins the content store's planning fields.
+//! in-memory control store on a clock that `clock <ms>` advances. It serves the verbs the control
+//! store serves, with no bd half where a composed verb has one, `task-reads`, and the reads answered
+//! from that store outside those verbs; a composed verb the store does not serve, which needs the
+//! content store, answers cannot-tell. No answer joins the content store's planning fields.
 
 use std::collections::BTreeMap;
 use std::os::unix::net::UnixListener;
