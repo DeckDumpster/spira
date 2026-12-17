@@ -1,0 +1,562 @@
+//! Each store read model against a real control store holding the same rows, served in process.
+//! A model is asked as a task asks it, through [`WorldFacts`].
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use decider::{Arg, Ask};
+use lifecycle::bead::{BeadEventKind as Ev, HoldKind};
+use lifecycle::reason::{GateRedReason, HoldCause};
+use runtime::facts::FactSource;
+use runtime::journal::{EffectRow, Journal, MemJournal, Turn};
+use runtime::ports::{CountingProc, VirtualClock};
+use runtime::units::ScriptedUnits;
+use serde_json::{json, Value};
+use spira_config::process::fixture_toml;
+
+use spira_sim::loopworld::{parse, tip_of, Lc, Round, World, BASE, REPO, RUNE};
+use spira_sim::storefacts::WorldFacts;
+
+const ROUND: &str = "round-1";
+
+/// The instant the door's own clock stands at, so a lease it stamps is the world's.
+const NOW: u64 = 1;
+
+const COMPARED: &[(&str, &[&[&str]])] = &[
+    (
+        "audits_newest_landed",
+        &[&[
+            "audits",
+            "--newest",
+            "--to-state",
+            "LANDED",
+            "--window",
+            "315360000",
+        ]],
+    ),
+    ("bias_show", &[&["bias", "show"]]),
+    ("claimable", &[&["claimable"]]),
+    (
+        "dwell",
+        &[
+            &["dwell"],
+            &["dwell", "--window", "86400", "--landed-after", "0"],
+        ],
+    ),
+    (
+        "event_seq",
+        &[&["event-seq", "--head"], &["event-seq", "--since", "0"]],
+    ),
+    (
+        "fact_list_kinds",
+        &[&[
+            "fact",
+            "list",
+            "--raw",
+            "--kinds",
+            "steward-verdict",
+            "--since",
+            "0",
+        ]],
+    ),
+    ("gh_closeout_pending", &[&["gh-closeout", "pending"]]),
+    (
+        "history",
+        &[&["history", "sp-unfiled", "--machine", "bead"]],
+    ),
+    ("incidents_list", &[&["incidents", "list"]]),
+    ("journal_open_effects", &[&["journal", "open-effects"]]),
+    ("list_ask_duties_owed", &[&["list-ask-duties-owed"]]),
+    ("list_ask_notes_owed", &[&["list-ask-notes-owed"]]),
+    (
+        "list_asks_ids",
+        &[&["list-asks", "--bare", "--ids", "none"]],
+    ),
+    ("list_asks_open", &[&["list-asks", "--state", "OPEN"]]),
+    (
+        "list_duties",
+        &[&["list-duties", "--limit", "500", "--after", "."]],
+    ),
+    ("list_duty_requests", &[&["list-duty-requests"]]),
+    (
+        "list",
+        &[
+            &["list", "--live"],
+            &["list", "--live", "--bare"],
+            &["list", "--state", "READY,REWORK"],
+            &["list", "--ids", "sp-landed,sp-working"],
+            &["list", "--live", "--repo", "spira", "--limit", "3"],
+            &["list", "--live", "--hold", "poison"],
+            &["list", "--live", "--express"],
+            &["list", "--batches"],
+            &["list", "--batches", "--batch", "none"],
+        ],
+    ),
+    ("mend_watch_times", &[&["mend-watch", "--times"]]),
+    // No longer than the world is old, or the tally is still filling.
+    ("ops_refusals", &[&["ops-refusals", "1"]]),
+    (
+        "rc_list",
+        &[&[
+            "rc",
+            "list",
+            "--json",
+            r#"{"prefixes":["batches/"],"selector":"everything"}"#,
+        ]],
+    ),
+    (
+        "requeue_orphans",
+        &[&["requeue-orphans", "--actor", "reconciler"]],
+    ),
+    ("rostered", &[&["rostered", RUNE], &["rostered", "nobody"]]),
+    ("section_snapshot", &[&["section", "snapshot"]]),
+    ("ship_status", &[&["ship-status"]]),
+    (
+        "work_request_list",
+        &[
+            &["work-request", "list", "--state", "queued"],
+            &["work-request", "list", "--state", "running"],
+        ],
+    ),
+    ("writer_grants", &[&["writer-grants"]]),
+];
+
+const CONTENT: &str = "content read: its source is Dolt";
+const PLAN: &str = "plan read: production answers it from the content store (spira-lc/src/plan.rs)";
+
+const LEFT_OUT: &[(&str, &str)] = &[
+    ("content_list", CONTENT),
+    ("content_list_every_bead", CONTENT),
+    ("content_list_label", CONTENT),
+    ("content_list_one", CONTENT),
+    ("content_list_parent", CONTENT),
+    ("content_list_status", CONTENT),
+    ("plan_edges", PLAN),
+    ("plan_items", PLAN),
+    ("plan_items_asks_open", PLAN),
+    ("plan_items_epic_open", PLAN),
+    ("plan_items_github_full", PLAN),
+];
+
+/// Fields whose values are not the rows', each with why: they are not compared.
+const NOT_COMPARED: &[(&str, &str, &str)] = &[
+    (
+        "claimable",
+        ".content_error",
+        "filled from the content store",
+    ),
+    ("claimable", ".rev", REVISION),
+    ("dwell", ".rev", REVISION),
+    ("event_seq", ".seq", REVISION),
+    ("rc_list", ".ok.list_rev", REVISION),
+    ("rc_list", ".create_rev.main", REVISION),
+    ("rc_list", ".create_rev.sub", REVISION),
+    ("rc_list", ".mod_rev.main", REVISION),
+    ("rc_list", ".mod_rev.sub", REVISION),
+    ("section_snapshot", ".list_rev", REVISION),
+    ("ship_status", ".head", REVISION),
+];
+
+const REVISION: &str = "the store's count of its own writes";
+
+const SCENARIO: &str = r#"driver = "loop"
+until = 1000
+[[bias]]
+at = 1000
+rules = ["label:spira"]
+[[bead]]
+id = "sp-ready"
+labels = ["spira"]
+[[bead]]
+id = "sp-rework"
+labels = ["spira"]
+[[bead]]
+id = "sp-working"
+labels = ["spira"]
+[[bead]]
+id = "sp-submitted"
+labels = ["spira"]
+[[bead]]
+id = "sp-certified"
+labels = ["spira"]
+[[bead]]
+id = "sp-landed"
+labels = ["spira"]
+[[bead]]
+id = "sp-delivering"
+labels = ["spira"]
+[[bead]]
+id = "sp-blocked"
+labels = ["spira"]
+blocks = ["sp-ready"]
+[[bead]]
+id = "sp-stacked"
+labels = ["spira"]
+blocks = ["sp-certified"]
+"#;
+
+fn claim(holder: &str) -> Ev {
+    Ev::Claim {
+        holder: holder.into(),
+        lease_until: NOW as i64 + 600,
+        stack: Default::default(),
+        stack_depth: 0,
+        stack_max_depth: 0,
+        persona: None,
+        directed: None,
+        account: None,
+        launch: None,
+    }
+}
+
+/// The moves that take each filed bead to its state, the same for the world and the store.
+fn moves() -> Vec<(&'static str, Ev)> {
+    let submit = |id: &str| Ev::Submit { tip: tip_of(id, 0) };
+    let pass = |id: &str| Ev::GatePass {
+        tip: tip_of(id, 0),
+        gate_key: format!("gate:{id}"),
+    };
+    let mut all = vec![("sp-working", claim("w"))];
+    for id in [
+        "sp-rework",
+        "sp-submitted",
+        "sp-certified",
+        "sp-landed",
+        "sp-delivering",
+    ] {
+        all.extend([(id, claim("d")), (id, submit(id))]);
+    }
+    all.push((
+        "sp-rework",
+        Ev::GateRed {
+            tip: tip_of("sp-rework", 0),
+            reason: GateRedReason::SuitesFailed,
+            step: None,
+            message: None,
+            deny: None,
+        },
+    ));
+    all.extend([
+        ("sp-certified", pass("sp-certified")),
+        ("sp-delivering", pass("sp-delivering")),
+        ("sp-landed", pass("sp-landed")),
+        ("sp-landed", Ev::Deliver),
+        (
+            "sp-landed",
+            Ev::Delivered {
+                merge_sha: tip_of("main", 1),
+                proof: "landed".into(),
+            },
+        ),
+    ]);
+    all.extend([
+        (
+            "sp-ready",
+            Ev::Hold {
+                kind: HoldKind::Poison,
+                cause: HoldCause::AttemptsExhausted,
+                detail: None,
+            },
+        ),
+        ("sp-stacked", Ev::Express),
+    ]);
+    all
+}
+
+fn effect() -> EffectRow {
+    serde_json::from_value(json!({
+        "task": "sentinel", "ekey": "start:sp-ready", "request_id": "r1", "stream": "s",
+        "spec": { "name": "unit.start", "input": "{}", "deadline_ms": 1000, "key": "start:sp-ready" },
+        "requested_at": NOW * 1000, "deadline_at": NOW * 1000 + 1000,
+    }))
+    .expect("an effect row")
+}
+
+fn world() -> (Arc<World>, Arc<dyn Journal>) {
+    let script = parse(SCENARIO).expect("a scenario");
+    let clock = VirtualClock::new(NOW * 1000);
+    let mut lc = Lc::default();
+    for b in &script.beads {
+        lc.file(NOW * 1000, &b.id);
+    }
+    for (id, kind) in moves() {
+        lc.apply(NOW * 1000, id, "sim", kind).expect("a move");
+    }
+    // The round the batcher cut: the store's `cut` makes the delivery move itself.
+    lc.apply(NOW * 1000, "sp-delivering", "batcher", Ev::Deliver)
+        .expect("a cut");
+    lc.rounds_log.push(Round {
+        id: ROUND.into(),
+        repo: REPO.into(),
+        members: vec![("sp-delivering".into(), tip_of("sp-delivering", 0))],
+        opened_ms: NOW * 1000,
+        state: "OPEN",
+        head: BASE.into(),
+        forge: false,
+        pr: None,
+    });
+    lc.bias = Some(vec!["label:spira".into()]);
+    let journal: Arc<dyn Journal> = MemJournal::new();
+    journal
+        .commit(&Turn {
+            effects: vec![effect()],
+            ..Default::default()
+        })
+        .expect("a turn");
+    let world = World {
+        units: Arc::new(ScriptedUnits::new(Arc::new(clock.clone()))),
+        clock,
+        lc: Mutex::new(lc),
+        script,
+        proc: CountingProc::refusing(),
+        pass_scopes: Mutex::default(),
+    };
+    (Arc::new(world), journal)
+}
+
+fn call(sock: &Path, argv: &[&str]) -> Result<String, String> {
+    runtime::socket::lc_call(sock, argv).map_err(|e| e.to_string())
+}
+
+fn load(sock: &Path, world: &World) {
+    let said = |argv: &[&str]| call(sock, argv).unwrap_or_else(|e| panic!("{argv:?}: {e}"));
+    for b in &world.script.beads {
+        said(&["create-bead", &b.id, "--repo", REPO, "--ready"]);
+        let mut argv = vec!["set-claim-inputs", b.id.as_str(), "--label", "spira"];
+        argv.extend(b.blocks.iter().flat_map(|x| ["--block", x.as_str()]));
+        said(&argv);
+    }
+    for (id, kind) in moves() {
+        let shown: Value = serde_json::from_str(&said(&["show", id])).expect("a row");
+        let (state, version) = (&shown["bead"]["state"], &shown["bead"]["version"]);
+        said(&[
+            "event",
+            "bead",
+            id,
+            "--expect",
+            state.as_str().expect("a state"),
+            "--version",
+            version.as_str().expect("a version"),
+            "--actor",
+            "sim",
+            "--kind",
+            &serde_json::to_string(&kind).expect("an event"),
+        ]);
+    }
+    let member = format!("sp-delivering:{}", tip_of("sp-delivering", 0));
+    let round = json!({
+        "version": "1", "owner": "batcher", "opened": NOW.to_string(), "head": BASE,
+        "members": member.clone(),
+    })
+    .to_string();
+    said(&[
+        "cut",
+        ROUND,
+        "--repo",
+        REPO,
+        "--head",
+        BASE,
+        "--base",
+        BASE,
+        "--members",
+        &member,
+        "--actor",
+        "batcher",
+        "--round",
+        &round,
+    ]);
+    said(&["bias", "set", "label:spira", "--actor", "operator"]);
+    // What the dispatcher publishes of each bead's blockers; the store lists those still unfinished.
+    let entries: Vec<Value> = world
+        .script
+        .beads
+        .iter()
+        .filter(|b| !b.blocks.is_empty())
+        .map(|b| json!({ "id": b.id, "blocked_by": b.blocks }))
+        .collect();
+    let pass = json!({ "computed_at": NOW.to_string(), "entries": entries }).to_string();
+    said(&["publish-readiness", "--json", &pass]);
+    // A kind the compared read does not name: the store holds it and must not answer it.
+    said(&[
+        "fact",
+        "add",
+        "sp-ready",
+        "--kind",
+        "reclaimed",
+        "--actor",
+        "sim",
+    ]);
+    let turn = serde_json::to_string(&Turn {
+        effects: vec![effect()],
+        ..Default::default()
+    })
+    .expect("a turn");
+    said(&["journal", "turn", &turn]);
+}
+
+const IDS: &[&str] = &["bead_id", "id", "ekey", "batch_id", "ask_id", "key"];
+
+fn name_of(v: &Value) -> Option<&str> {
+    IDS.iter().find_map(|k| v.get(k)?.as_str())
+}
+
+/// A path, and what each side holds there.
+type Difference = (String, Option<Value>, Option<Value>);
+
+/// One entry per place `model` and `store` differ, `path` naming the row or the JSON path.
+fn differences(path: &str, model: &Value, store: &Value, out: &mut Vec<Difference>) {
+    if model == store {
+        return;
+    }
+    let mut both = |path: String, m: Option<&Value>, s: Option<&Value>| match (m, s) {
+        (Some(m), Some(s)) => differences(&path, m, s, out),
+        _ => out.push((path, m.cloned(), s.cloned())),
+    };
+    match (model, store) {
+        (Value::Object(m), Value::Object(s)) => {
+            let keys: std::collections::BTreeSet<&String> = m.keys().chain(s.keys()).collect();
+            for k in keys {
+                both(format!("{path}.{k}"), m.get(k), s.get(k));
+            }
+        }
+        (Value::Array(m), Value::Array(s)) => {
+            let by_name = |a: &[Value]| -> Option<BTreeMap<String, Value>> {
+                let named: BTreeMap<String, Value> = a
+                    .iter()
+                    .map(|v| Some((name_of(v)?.to_string(), v.clone())))
+                    .collect::<Option<_>>()?;
+                (named.len() == a.len()).then_some(named)
+            };
+            match (by_name(m), by_name(s)) {
+                (Some(m_of), Some(s_of)) => {
+                    let names: std::collections::BTreeSet<&String> =
+                        m_of.keys().chain(s_of.keys()).collect();
+                    for n in names {
+                        both(format!("{path}[{n}]"), m_of.get(n), s_of.get(n));
+                    }
+                    if m.iter().map(name_of).ne(s.iter().map(name_of)) && m.len() == s.len() {
+                        let order = |a: &[Value]| json!(a.iter().map(name_of).collect::<Vec<_>>());
+                        out.push((format!("{path} (order)"), Some(order(m)), Some(order(s))));
+                    }
+                }
+                _ => {
+                    for i in 0..m.len().max(s.len()) {
+                        both(format!("{path}[{i}]"), m.get(i), s.get(i));
+                    }
+                }
+            }
+        }
+        _ => out.push((path.to_string(), Some(model.clone()), Some(store.clone()))),
+    }
+}
+
+/// Every model file under `src/calls/`, by stem.
+fn model_files() -> Vec<String> {
+    let dir = testkit::manifest_dir().join("src/calls");
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+        .map(|e| e.expect("a model file").path())
+        .filter(|p| p.extension().is_some_and(|x| x == "rs"))
+        .filter_map(|p| Some(p.file_stem()?.to_str()?.to_string()))
+        .collect();
+    names.sort();
+    names
+}
+
+pub fn every_store_read_model_answers_as_the_control_store_does() -> Result<(), String> {
+    let began = Instant::now();
+    let (world, journal) = world();
+    let world_ms = began.elapsed().as_millis();
+
+    let dir = testkit::TempDir::new("storecheck");
+    let sock = dir.path().join("lc.sock");
+    let toml = fixture_toml(
+        &dir,
+        &[
+            ("SPIRA_LC_SOCKET", sock.to_str().expect("a path")),
+            ("SPIRA_RUNES", r#"["builder"]"#),
+            ("SPIRA_SCOPE_LABEL", ""),
+        ],
+    );
+    // The world's roster is its one rune, which takes what the scenario labels.
+    let runes = dir.path().join("runes");
+    std::fs::create_dir_all(&runes).expect("the runes");
+    std::fs::write(runes.join(format!("{RUNE}.rune")), "RUNE_LABELS=spira\n").expect("a rune");
+    let now = NOW.to_string();
+    let _env = testkit::env(&[
+        ("SPIRA_TOML", toml.to_str()),
+        ("SPIRA_NOW", Some(&now)),
+        ("SPIRA_HOME", dir.path().to_str()),
+        ("SPIRA_RUNES_DIR", runes.to_str()),
+    ]);
+    let began = Instant::now();
+    let _door = spira_lc::door::MemoryDoor::serve(&sock).expect("the door");
+    load(&sock, &world);
+    let store_ms = began.elapsed().as_millis();
+    println!("stand-up: world {world_ms} ms, store {store_ms} ms");
+
+    let facts = WorldFacts::new(world.clone(), journal);
+    let files = model_files();
+    let mut failures = vec![];
+    for (name, shapes) in COMPARED {
+        println!("compared: {name}");
+        if !files.iter().any(|f| f == name) {
+            failures.push(format!("{name}: no such model file"));
+            continue;
+        }
+        for argv in *shapes {
+            let ask = Ask::read("answer", argv.iter().map(|a| Arg::text(a)).collect());
+            let model = facts
+                .fetch("storecheck", &[ask])
+                .map(|f| f.read("answer").expect("a fetched fact").to_string());
+            let (model, store) = match (model, call(&sock, argv)) {
+                (Ok(m), Ok(s)) => (m, s),
+                (m, s) => {
+                    failures.push(format!("{name} {argv:?}: model {m:?}, store {s:?}"));
+                    continue;
+                }
+            };
+            let read = |t: &str| {
+                serde_json::from_str::<Value>(t).unwrap_or_else(|_| Value::String(t.into()))
+            };
+            let mut found = vec![];
+            differences("", &read(&model), &read(&store), &mut found);
+            for (path, m, s) in found {
+                let excused = m.is_some()
+                    && s.is_some()
+                    && NOT_COMPARED
+                        .iter()
+                        .any(|(n, field, _)| n == name && path.ends_with(field));
+                if !excused {
+                    let shown = |v: Option<Value>| v.map_or("nothing".into(), |v| v.to_string());
+                    let (m, s) = (shown(m), shown(s));
+                    failures.push(format!(
+                        "{name}.rs {argv:?} at {path}: model {m}, store {s}"
+                    ));
+                }
+            }
+        }
+    }
+    for (name, path, why) in NOT_COMPARED {
+        println!("field not compared: {name} {path}: {why}");
+    }
+    for (name, why) in LEFT_OUT {
+        println!("left out: {name}: {why}");
+    }
+    for file in &files {
+        let compared = COMPARED.iter().filter(|(n, _)| n == file).count();
+        let left = LEFT_OUT.iter().filter(|(n, _)| n == file).count();
+        if compared + left != 1 {
+            failures.push(format!(
+                "{file}.rs is neither compared nor left out, or is both"
+            ));
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
+}

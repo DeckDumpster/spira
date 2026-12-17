@@ -1,8 +1,9 @@
 //! The request door over a store of the caller's own: the production door's request path
 //! (`serve::serve_one`, which records each task's reads) on a unix socket, answering from an
 //! in-memory control store. It serves the verbs the control store serves, with no bd half where
-//! a composed verb has one, and `task-reads`; a composed verb the store does not serve, which
-//! needs the content store, answers cannot-tell.
+//! a composed verb has one, `task-reads`, and the reads answered from that store outside those
+//! verbs; a composed verb the store does not serve, which needs the content store, answers
+//! cannot-tell. No answer joins the content store's planning fields.
 
 use std::collections::BTreeMap;
 use std::os::unix::net::UnixListener;
@@ -134,11 +135,40 @@ fn work<B: Backend>(
         Some(body) => crate::cutover::inline_payload_from(argv, &mut body.as_bytes()),
         None => argv,
     };
+    if argv[0] == "dwell" {
+        if let Err(e) = warm_dwell(store, &argv) {
+            return Answer::out(crate::CANNOT_TELL, format!("cannot tell: dwell: {e}"));
+        }
+    }
     let no_run_dir = || Err("the memory door has no run directory".to_string());
     let (code, out) = match crate::control::served::dispatch_on(store, &argv, &no_run_dir) {
         Some(answer) => answer,
         None if argv[0] == "fact" => crate::facts::cmd_on(store, &argv[1..]),
         None if argv[0] == "task-reads" => crate::task_reads::answer(store),
+        None if argv[0] == "journal" => {
+            crate::journal::answer(crate::journal::run(&argv[1..], store))
+        }
+        None if argv[0] == "ops-refusals" => {
+            // The served process folds the tally on its sweep thread, which the door has none of.
+            match store.fold_refusals(crate::db::now_epoch(), usize::MAX) {
+                Ok(_) => crate::ops::refusals_on(store, &argv[1..]),
+                Err(e) => (
+                    crate::CANNOT_TELL,
+                    format!("cannot tell: ops-refusals: {e}"),
+                ),
+            }
+        }
+        None if argv[0] == "mend-watch" => {
+            crate::mend_watch::answer(store, &argv[1..], crate::db::now_epoch())
+        }
+        // Nothing ships from the door's store, so nothing waits to.
+        None if argv[0] == "ship-status" => {
+            crate::ship_status_on(store.contract(), |_| Some(Ok(None)))
+        }
+        None if argv[0] == "writer-grants" => (0, crate::admin_writer::grants_json()),
+        None if argv[0] == crate::control::served::ROSTERED_VERB => {
+            crate::control::served::rostered(&argv)
+        }
         None if matches!(argv[0].as_str(), "supersede" | "unhold") => {
             let answer = crate::callers::run(&argv[0], &argv[1..], &mut OnStore(store));
             (
@@ -186,6 +216,21 @@ fn work<B: Backend>(
         ),
     };
     Answer::out(code, out)
+}
+
+/// The audit index `dwell` reads, filled here as the served process's sweep thread fills it.
+fn warm_dwell<B: Backend>(store: &Store<B>, argv: &[String]) -> Result<(), String> {
+    let window = crate::flag(argv, "--window")
+        .and_then(|w| w.parse().ok())
+        .unwrap_or(21_600);
+    store
+        .prime_dwell(
+            crate::db::now_epoch,
+            window,
+            crate::control::dwell::WARM_SCANNED,
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -317,5 +362,17 @@ mod tests {
             listed.contains("reclaimed") && listed.contains("stale-lease"),
             "{listed}"
         );
+    }
+
+    #[test_id(tq7v3nd)]
+    #[test]
+    fn effects_loaded_by_a_journal_turn_are_the_open_effects_the_door_answers() {
+        let dir = testkit::TempDir::new("memory-door-journal");
+        let sock = dir.path().join("lc.sock");
+        let _door = MemoryDoor::serve(&sock).unwrap();
+        let turn = r#"{"effects":[{"task":"t","ekey":"k","request_id":"r1","stream":"s","spec":{"name":"unit.start","input":"{}","deadline_ms":5,"key":"k"},"requested_at":1,"deadline_at":6}]}"#;
+        call(&sock, &["journal", "turn", turn], None).unwrap();
+        let open = call(&sock, &["journal", "open-effects"], None).unwrap();
+        assert!(open.contains(r#""request_id":"r1""#), "{open}");
     }
 }

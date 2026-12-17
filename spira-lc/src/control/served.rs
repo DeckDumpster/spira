@@ -472,7 +472,7 @@ pub const ROSTERED_VERB: &str = "rostered";
 
 /// `rostered <rune>`: `{"rune", "rostered"}` from the declared roster at this call, null with `why`
 /// when it cannot be read, so a reader's other facts are not lost with it.
-fn rostered(args: &[String]) -> (i32, String) {
+pub(crate) fn rostered(args: &[String]) -> (i32, String) {
     let [_, rune] = args else {
         return (
             CANNOT_TELL,

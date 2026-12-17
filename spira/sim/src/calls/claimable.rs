@@ -2,9 +2,9 @@
 
 use serde_json::{json, Value};
 
-use crate::loopworld::RUNE;
-use crate::storefacts::{row_json, Asked};
-use lifecycle::bead::BeadState;
+use super::bias_show;
+use crate::storefacts::{judged, row_json, Asked};
+use lifecycle::bead::{known_red, BeadState};
 
 pub(crate) fn answer(at: &Asked, argv: &[&str]) -> Option<Result<String, String>> {
     let ["claimable"] = argv else {
@@ -16,26 +16,40 @@ pub(crate) fn answer(at: &Asked, argv: &[&str]) -> Option<Result<String, String>
         .values()
         .filter(|r| matches!(r.state, BeadState::Ready | BeadState::Rework))
         .map(|r| {
-            let stack = lc.stack_for(&at.world.script, &r.bead_id);
-            let claimable = stack.is_some();
+            let j = judged(at.world, &lc, r);
+            let blocks = at.world.bead(&r.bead_id).map(|b| b.blocks.clone()).unwrap_or_default();
+            let gates: serde_json::Map<String, Value> = blocks
+                .into_iter()
+                .map(|b| {
+                    let gate = lc.rows.get(&b).map(|x| {
+                        spira_config::edges::gate(x.state, x.tip.as_deref(), known_red(x))
+                    });
+                    (b, json!(gate))
+                })
+                .collect();
             json!({
                 "bead_id": r.bead_id,
-                "verdict": if claimable { "claimable" } else { "blocked" },
-                "blocker": null,
-                "runes": if claimable { vec![RUNE] } else { vec![] },
+                "verdict": j.verdict,
+                "blocker": j.blocker,
+                "runes": j.runes(),
                 "missing": [],
-                "depth": stack.as_ref().map_or(0, |s| u32::from(!s.is_empty())),
-                "stack": stack.unwrap_or_default(),
-                "gates": {},
+                "ready_but_for_scope": false,
+                "depth": u32::from(!j.stack.is_empty()),
+                "stack": j.stack,
+                "gates": gates,
                 "row": row_json(at.world, &lc, r, false),
                 "content": null,
             })
         })
         .collect();
-    Some(Ok(json!({
+    let mut answer = json!({
         "rev": lc.history.len(), "cannot_tell": 0, "content_error": null, "beads": beads
-    })
-    .to_string()))
+    });
+    if let Some(bias) = bias_show::current(at, &lc) {
+        answer["bias"] = bias;
+        answer["parents"] = json!([]);
+    }
+    Some(Ok(answer.to_string()))
 }
 
 #[cfg(test)]

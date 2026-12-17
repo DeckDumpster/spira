@@ -3074,6 +3074,7 @@ dependencies = [
  "sim",
  "spira-claim",
  "spira-config",
+ "spira-lc",
  "spira-otel",
  "spira-pub",
  "spira-runtime",

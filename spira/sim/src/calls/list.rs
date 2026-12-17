@@ -2,6 +2,7 @@
 
 use serde_json::{json, Value};
 
+use super::rc_list;
 use crate::loopworld::BASE;
 use crate::storefacts::{flag, has, row_json, Asked};
 use lifecycle::bead::BeadState;
@@ -103,7 +104,7 @@ fn batches(at: &Asked, args: &[&str]) -> Result<String, String> {
                     "parent": null,
                     "pr": r.pr,
                     "reason": null,
-                    "pass": "1",
+                    "pass": "0",
                     "phase": null,
                     "progress": null,
                     "opened_at": (r.opened_ms / 1000).to_string(),
@@ -118,7 +119,8 @@ fn batches(at: &Asked, args: &[&str]) -> Result<String, String> {
                     "phase_since": null,
                     "last_pass": null,
                     "passes": [],
-                    "last_at": null,
+                    "last_at": (r.opened_ms / 1000).to_string(),
+                    "round": rc_list::round_fields(r),
                 })
             })
             .collect(),

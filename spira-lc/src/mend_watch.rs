@@ -149,7 +149,7 @@ pub fn run(args: &[String]) -> (i32, String) {
     answer(&store, args, now_epoch())
 }
 
-fn answer<B: state_store::Backend>(
+pub(crate) fn answer<B: state_store::Backend>(
     store: &crate::control::store::Store<B>,
     args: &[String],
     now: i64,

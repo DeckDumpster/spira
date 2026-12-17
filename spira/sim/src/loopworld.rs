@@ -425,6 +425,10 @@ pub struct Lc {
     pub rows: BTreeMap<String, LifecycleRow>,
     pub due: Vec<(u64, Due)>,
     pub history: Vec<(u64, String, String, String)>,
+    /// One entry per write to the rows: the bead an applied event named, `None` for a filing.
+    pub events: Vec<Option<String>>,
+    /// The commit each delivered bead's event recorded.
+    pub merged: BTreeMap<String, String>,
     pub refused: Vec<String>,
     pub outside: Vec<Outside>,
     pub round: Option<(String, Vec<(String, String)>)>,
@@ -554,6 +558,7 @@ impl Lc {
             .insert(id.into(), format!("{id}: the scenario's work\n"));
         self.history
             .push((now, id.into(), "-".into(), BeadState::Ready.as_str().into()));
+        self.events.push(None);
     }
 
     pub fn event(
@@ -590,7 +595,11 @@ impl Lc {
                 out.row.state.as_str().into(),
             ));
         }
+        if let BeadEventKind::Delivered { merge_sha, .. } = ev.kind {
+            self.merged.insert(id.into(), merge_sha);
+        }
         self.rows.insert(id.into(), out.row);
+        self.events.push(Some(id.into()));
         Ok(())
     }
 
@@ -735,6 +744,15 @@ impl Lc {
     /// The stack a claim of `id` would carry, or `None` while a blocker is neither finished nor
     /// stackable (certified or in a round, and not known red).
     pub(crate) fn stack_for(&self, script: &Script, id: &str) -> Option<lifecycle::bead::Stack> {
+        self.stack_or_blocker(script, id).ok()
+    }
+
+    /// [`Self::stack_for`], naming the blocker that refuses it.
+    pub(crate) fn stack_or_blocker(
+        &self,
+        script: &Script,
+        id: &str,
+    ) -> Result<lifecycle::bead::Stack, String> {
         let mut stack = lifecycle::bead::Stack::new();
         for blocker in script
             .beads
@@ -743,7 +761,9 @@ impl Lc {
             .map(|b| b.blocks.as_slice())
             .unwrap_or_default()
         {
-            let row = self.rows.get(blocker)?;
+            let Some(row) = self.rows.get(blocker) else {
+                return Err(blocker.clone());
+            };
             let gate = spira_config::edges::gate(
                 row.state,
                 row.tip.as_deref(),
@@ -754,12 +774,13 @@ impl Lc {
                 spira_config::edges::GateClass::Stackable
                     if !lifecycle::bead::provisional(row.state, row.reason.as_deref()) =>
                 {
-                    stack.insert(blocker.clone(), gate.tip?);
+                    let tip = gate.tip.ok_or_else(|| blocker.clone())?;
+                    stack.insert(blocker.clone(), tip);
                 }
-                _ => return None,
+                _ => return Err(blocker.clone()),
             }
         }
-        Some(stack)
+        Ok(stack)
     }
 
     /// The bead a dwarf claims and the stack it builds on: the first of `spira-claim`'s own sort

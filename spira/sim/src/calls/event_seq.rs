@@ -1,4 +1,4 @@
-//! `event-seq`: the head of the world's history, or the keys moved in a range of it.
+//! `event-seq`: the head of the world's writes, or the beads an event named in a range of them.
 
 use serde_json::json;
 
@@ -13,7 +13,7 @@ pub(crate) fn answer(at: &Asked, argv: &[&str]) -> Option<Result<String, String>
 
 fn event_seq(at: &Asked, args: &[&str]) -> Result<String, String> {
     let lc = at.world.lc();
-    let head = lc.history.len();
+    let head = lc.events.len();
     if args == ["--head"] {
         return Ok(json!({ "seq": head, "keys": [] }).to_string());
     }
@@ -25,12 +25,10 @@ fn event_seq(at: &Asked, args: &[&str]) -> Result<String, String> {
     };
     let since = number("--since", 0)?;
     let through = number("--through", head)?.min(head);
-    let keys: std::collections::BTreeSet<&str> = lc
-        .history
+    let keys: std::collections::BTreeSet<&str> = lc.events[since.min(through)..through]
         .iter()
-        .enumerate()
-        .filter(|(i, _)| *i >= since && *i < through)
-        .map(|(_, (_, id, _, _))| id.as_str())
+        .flatten()
+        .map(String::as_str)
         .collect();
     Ok(json!({ "seq": through, "keys": keys }).to_string())
 }
