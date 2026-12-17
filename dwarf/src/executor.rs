@@ -99,6 +99,10 @@ pub struct Placement {
     pub run_dir: PathBuf,
     pub system_prompt: String,
     pub task: String,
+    /// What the shipped adapter program takes ahead of the session's program.
+    pub adapter: Vec<String>,
+    /// The box a tool that needs one is to run in.
+    pub boxed: Option<ExecutorBox>,
     /// The attempt this session runs under, and the control store that records its executor.
     pub attempt: Option<AttemptLink>,
 }
@@ -387,6 +391,20 @@ fn reported_placement(file: &Path) -> Result<Option<[String; 3]>, String> {
     ]))
 }
 
+/// What a registered executor's box holds for a tool: its sign-in as `HOME`, the only addresses
+/// open, its install directories and its environment.
+#[derive(Debug, Clone, Serialize)]
+pub struct ExecutorBox {
+    pub signin: String,
+    pub addresses: Vec<String>,
+    pub dirs: Vec<String>,
+    pub env: std::collections::BTreeMap<String, String>,
+}
+
+pub fn claude_adapter() -> Vec<String> {
+    vec!["claude".to_string()]
+}
+
 #[derive(Serialize)]
 struct Request<'a> {
     executor: &'a str,
@@ -405,8 +423,11 @@ struct Request<'a> {
     compile_marks: Option<PathBuf>,
     system_prompt: &'a str,
     task: &'a str,
+    adapter: &'a [String],
     prog: &'a str,
     args: &'a [String],
+    #[serde(rename = "box", skip_serializing_if = "Option::is_none")]
+    boxed: Option<&'a ExecutorBox>,
     env: &'a BTreeMap<String, String>,
 }
 
@@ -844,8 +865,10 @@ impl AdapterLauncher {
             compile_marks: marks,
             system_prompt: &self.place.system_prompt,
             task: &self.place.task,
+            adapter: &self.place.adapter,
             prog: &spec.prog,
             args: &spec.args,
+            boxed: self.place.boxed.as_ref(),
             env: &env,
         };
         let body = serde_json::to_vec_pretty(&request).map_err(|e| e.to_string())?;

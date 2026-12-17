@@ -1,0 +1,33 @@
+[package]
+name = "saga-acp"
+license.workspace = true
+version = "1.0.0"
+edition = "2021"
+autotests = false
+description = "saga-acp — the Agent Client Protocol adapter: Spira as the ACP client, writing the saga and answering permission requests by the fences' verdict."
+
+# The integration tests run the shipped program, and the `work` its agent runs.
+[package.metadata.spira]
+test-bins = ["saga-adapter", "work"]
+
+[dependencies]
+# Its serde_with locks newer base64 and schemars releases beside the workspace's.
+agent-client-protocol-schema = { version = "1", default-features = false }
+libc = "0.2"
+saga = { path = "../saga" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+spira-config = { path = "../spira-config" }
+
+[dev-dependencies]
+spira-test-id = { path = "../spira-test-id" }
+system-paths = { path = "../system-paths" }
+testkit = { path = "../testkit" }
+
+[features]
+integration = ["saga/integration", "spira-config/integration", "system-paths/integration", "spira-test-id/integration", "testkit/integration"]
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+required-features = ["integration"]

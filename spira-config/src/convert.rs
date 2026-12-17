@@ -468,6 +468,7 @@ pub fn persona_section(
             executor: None,
             launch_policy: Default::default(),
             agent: None,
+            tool: None,
         },
     )
 }

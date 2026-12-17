@@ -997,6 +997,7 @@ mod tests {
                 executor: None,
                 launch_policy: Default::default(),
                 agent: None,
+                tool: None,
             },
         );
         assert_eq!(
@@ -1029,6 +1030,7 @@ mod tests {
                 executor: None,
                 launch_policy: Default::default(),
                 agent: None,
+                tool: None,
             },
         );
         assert_eq!(

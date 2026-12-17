@@ -77,6 +77,7 @@ beads through [`groomer`](../../groomer/README.md). A mender session judges a re
 | `saga` | The record of one session: its entries, their version and the strict reading of them. | — |
 | `saga-claude` | The Claude Code adapter's reader: turns that agent's output into the saga. | — |
 | `saga-adapter` | The program a release ships to run a session's agent and print its saga. | — |
+| `saga-acp` | Spira's Agent Client Protocol client: permission requests judged by the fences, mail, the saga. | [dwarf](../../dwarf/README.md) |
 | `duty` | What an agent owes: the duty rows and their verbs. | — |
 | `bias-pure` | Which group of the operator's bias an item falls in, for the claim order. | — |
 | `examples` | A registered executor built only from the release packages. | [README](../../examples/linux-executor/README.md) |

@@ -1,0 +1,86 @@
+"""A stand-in for an agent that speaks the Agent Client Protocol.
+
+    stand-in-acp.py <behaviour> [command]
+
+It offers one mode, and on its first prompt acts as `behaviour` says: `asks` asks before running
+`command` and runs it only when allowed; `works` runs `command` without asking; `exits`, `silent`
+and `nonsense` fail mid-turn. Every prompt it hears is printed back as its own words.
+"""
+
+import json
+import subprocess
+import sys
+import time
+
+behaviour = sys.argv[1]
+command = sys.argv[2] if len(sys.argv) > 2 else ""
+
+
+def send(message):
+    print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
+
+
+def read():
+    line = sys.stdin.readline()
+    if not line:
+        sys.exit(0)
+    return json.loads(line)
+
+
+def update(body):
+    send({"method": "session/update", "params": {"sessionId": "s1", "update": body}})
+
+
+def run(call):
+    done = subprocess.run(["bash", "-c", command], capture_output=True, text=True)
+    update(
+        {
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": call,
+            "status": "completed" if done.returncode == 0 else "failed",
+            "rawOutput": done.stdout,
+        }
+    )
+
+
+prompts = 0
+while True:
+    m = read()
+    if m.get("method") == "initialize":
+        send({"id": m["id"], "result": {"protocolVersion": 1, "agentInfo": {"name": "stand-in", "version": "1"}}})
+    elif m.get("method") == "session/new":
+        modes = {"currentModeId": "ask", "availableModes": [{"id": "ask", "name": "Ask"}]}
+        send({"id": m["id"], "result": {"sessionId": "s1", "modes": modes}})
+    elif m.get("method") == "session/prompt":
+        prompts += 1
+        heard = m["params"]["prompt"][0]["text"]
+        update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "heard: " + heard}})
+        if prompts == 1:
+            call = {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "c1",
+                "name": "run_command",
+                "kind": "execute",
+                "status": "pending",
+                "rawInput": {"CommandLine": command},
+            }
+            if behaviour == "exits":
+                sys.exit(3)
+            if behaviour == "silent":
+                time.sleep(600)
+            if behaviour == "nonsense":
+                print("panic: not a message", flush=True)
+                time.sleep(600)
+            update(call)
+            if behaviour == "asks":
+                options = [{"optionId": "yes", "name": "Allow", "kind": "allow_once"},
+                           {"optionId": "no", "name": "Deny", "kind": "reject_once"}]
+                send({"id": "p1", "method": "session/request_permission",
+                      "params": {"sessionId": "s1", "toolCall": call, "options": options}})
+                if read()["result"]["outcome"].get("optionId") == "yes":
+                    run("c1")
+                else:
+                    update({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "failed"})
+            else:
+                run("c1")
+        send({"id": m["id"], "result": {"stopReason": "end_turn"}})

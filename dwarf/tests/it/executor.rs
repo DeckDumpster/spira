@@ -273,6 +273,8 @@ impl Rig {
             Where::Registered => Box::new(AdapterLauncher {
                 exec: self.registered(),
                 place: Placement {
+                    adapter: dwarf::executor::claude_adapter(),
+                    boxed: None,
                     bead: ITEM.into(),
                     persona: "builder".into(),
                     repo: self.repo.clone(),
@@ -1401,4 +1403,114 @@ fn a_session_whose_saga_is_cut_mid_line_is_an_attempt_and_the_cut_line_is_droppe
     assert_eq!(rc, 0, "{:?}", stop.executor_failure());
     let kept = std::fs::read_to_string(saga::saga_path(&spec.log)).unwrap();
     assert!(kept.ends_with(&whole), "{kept}");
+}
+
+/// The saga with its times dropped.
+fn story(rig: &Rig) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(rig.run.join(format!("{ITEM}.saga")))
+        .unwrap()
+        .lines()
+        .map(|l| {
+            let mut v: serde_json::Value = serde_json::from_str(l).unwrap();
+            v["at"].take();
+            v
+        })
+        .collect()
+}
+
+// covers: UC-safety-fences-39
+#[test_id(tacpd04)]
+#[test]
+fn an_acp_agent_writes_the_same_saga_on_a_registered_executor_as_on_local() {
+    let stand_in = testkit::manifest_dir().join("../saga-acp/tests/fixtures/stand-in-acp.py");
+    let ran = |at: Where| {
+        let rig = Rig::new();
+        let mut spec = rig.spec("unused", None);
+        // A release holding one shipped fence, which refuses a search of the run directory.
+        let release = rig.root.join("release");
+        std::fs::create_dir_all(release.join("spira")).unwrap();
+        std::fs::create_dir_all(release.join("bin")).unwrap();
+        std::os::unix::fs::symlink(testkit::bin_exe("dwarf"), release.join("bin/dwarf")).unwrap();
+        let saga = rig.run.join(format!("{ITEM}.saga"));
+        let tool = spira_config::ToolSection {
+            command: vec![
+                "python3".into(),
+                "-I".into(),
+                stand_in.display().to_string(),
+                "asks".into(),
+                format!("grep -r TASK {}", rig.run.display()),
+            ],
+            ask_mode: Some("ask".into()),
+            signin: "s".into(),
+            ..Default::default()
+        };
+        let launch = dwarf::acp::Launch::new(dwarf::acp::Ask {
+            tool: &tool,
+            bead: ITEM,
+            id_prefix: "sp",
+            run: &rig.run,
+            home: &release.join("spira"),
+            prod: None,
+            work: &rig.worktree,
+            rules: None,
+            system_bytes: 0,
+            silence_secs: 600,
+            saga: matches!(at, Where::Local).then_some(saga.as_path()),
+            adapter: testkit::bin_exe("saga-adapter").display().to_string(),
+            init: "unused".into(),
+        })
+        .unwrap();
+        let (prog, args) = launch.command();
+        match at {
+            Where::Local => {
+                spec.prog = testkit::bin_exe("saga-adapter").display().to_string();
+                spec.args = launch.adapter.clone();
+                spec.args.push(prog);
+                spec.args.extend(args);
+            }
+            Where::Registered => (spec.prog, spec.args) = (prog, args),
+        }
+        let door = rig.door(at);
+        let launcher: Box<dyn LaunchOn> = match at {
+            Where::Local => Box::new(RealLauncher),
+            Where::Registered => Box::new(AdapterLauncher {
+                exec: rig.registered(),
+                place: Placement {
+                    adapter: launch.adapter.clone(),
+                    boxed: Some(launch.executor_box()),
+                    bead: ITEM.into(),
+                    persona: "builder".into(),
+                    repo: rig.repo.clone(),
+                    branch: BRANCH.into(),
+                    commit: rig.base.clone(),
+                    store_address: door.path().to_path_buf(),
+                    run_dir: rig.run.clone(),
+                    system_prompt: SYSTEM.into(),
+                    task: TASK.into(),
+                    attempt: None,
+                },
+            }),
+        };
+        let rc = launcher.on(&spec, &Stop::default(), &WallClock::default());
+        drop(door);
+        let log = std::fs::read_to_string(rig.run.join(format!("{ITEM}.log"))).unwrap_or_default();
+        assert_eq!(rc, 0, "{at:?}: {log}");
+        let root = rig.root.display().to_string();
+        story(&rig)
+            .iter()
+            .map(|e| e.to_string().replace(&root, "ROOT"))
+            .collect::<Vec<_>>()
+    };
+    let local = ran(Where::Local);
+    assert!(
+        local
+            .iter()
+            .any(|e| e.contains(r#""outcome":"refused""#) && e.contains("call_ended")),
+        "{local:?}"
+    );
+    assert!(
+        local.iter().any(|e| e.contains("dwarf search-fence")),
+        "{local:?}"
+    );
+    assert_eq!(ran(Where::Registered), local);
 }

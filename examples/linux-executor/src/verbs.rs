@@ -74,7 +74,11 @@ fn prepare(r: &Request, s: &State) -> Result<u8, String> {
     let attempt = s.attempt(&r.attempt_key()?);
     attempt.make()?;
     let worktree = r.path("worktree")?;
-    let refusal = r.item_prefix().err().or_else(|| {
+    // The tool is judged on the premise that it is boxed.
+    let unboxed = r
+        .wants_box()
+        .then(|| "the session needs a box, and this executor makes none".to_string());
+    let refusal = unboxed.or_else(|| r.item_prefix().err()).or_else(|| {
         let at = git(&worktree, &["rev-parse", "HEAD"]).err().or_else(|| {
             let head = git(&worktree, &["rev-parse", "HEAD"]).ok()?;
             let want = r.text("commit").ok()?;
@@ -126,7 +130,15 @@ fn run(r: &Request, s: &State, program: &str) -> Result<u8, String> {
     let me = Proc::this().ok_or("this process has no readable start time")?;
     attempt.set_runner(&me)?;
     let mut cmd = bounded::bounded_for(&program.display().to_string(), "0");
-    cmd.args(adapter::claude_args(r.text("prog")?, &r.args()))
+    let args = match r.adapter() {
+        lead if lead.is_empty() => adapter::claude_args(r.text("prog")?, &r.args()),
+        mut lead => {
+            lead.push(r.text("prog")?.to_string());
+            lead.extend(r.args());
+            lead
+        }
+    };
+    cmd.args(args)
         .env_clear()
         .envs(r.env())
         .current_dir(r.path("worktree")?);
