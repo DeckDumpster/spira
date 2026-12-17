@@ -822,4 +822,44 @@ mod tests {
         assert!(UnixStream::connect(&rig.path).is_err());
         assert!(rig.seen.try_recv().is_err());
     }
+
+    #[test_id(tk4zp6r)]
+    #[test]
+    fn work_checks_is_answered_by_the_door_for_its_own_item_alone_and_never_relayed() {
+        let dir = testkit::TempDir::new("door-checks");
+        let path = dir.join("door.sock");
+        let _door = SessionDoor::open_with(
+            &path,
+            &dir.join("no-service.sock"),
+            Binding {
+                item: "sp-x".into(),
+                persona: "builder".into(),
+                is_item_id: Box::new(|s| s.starts_with("sp-")),
+            },
+            None,
+            Some(Box::new(|args| DoorAnswer {
+                code: 3,
+                out: format!("ran {args:?}"),
+                err: "failed: a".into(),
+            })),
+        )
+        .unwrap();
+        let ask = |item: &str| {
+            let argv = ["work", item, "checks", "--uncommitted", "f"].map(String::from);
+            let stream = crate::lc_call::connect_within(&path, DEADLINE).unwrap();
+            crate::lc_call::exchange_once(stream, &argv, None).unwrap()
+        };
+        let own = ask("sp-x");
+        assert_eq!(
+            (own.code, own.out.as_str(), own.err.as_str()),
+            (3, "ran [\"--uncommitted\", \"f\"]", "failed: a")
+        );
+        let other = ask("sp-y");
+        assert_eq!(other.code, REFUSED);
+        assert!(
+            other.out.contains("not this session's item"),
+            "{}",
+            other.out
+        );
+    }
 }

@@ -159,8 +159,9 @@ impl Session {
         doc.insert("repo".into(), table(repo, entry.into()).into());
         let dir = self.git_dir.join("spira-confined");
         let at = dir.join(format!("config-{}.toml", std::process::id()));
+        let text = toml::to_string(&doc).map_err(|e| format!("cannot write the config: {e}"))?;
         std::fs::create_dir_all(&dir)
-            .and_then(|()| std::fs::write(&at, toml::Value::Table(doc).to_string()))
+            .and_then(|()| std::fs::write(&at, text))
             .map_err(|e| format!("cannot write {}: {e}", at.display()))?;
         Ok(at)
     }

@@ -557,27 +557,326 @@ fn a_box_ends_and_gives_the_tree_back_when_its_dwarf_is_killed() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
+/// An image holding `sh`, `bash`, `git`, `touch`, `cat` and what they and the built
+/// `repo-contract` link against, imported from this host; removed on drop.
+struct Image {
+    name: String,
+    pinned: String,
+}
+
+impl Image {
+    fn new(root: &Path) -> Image {
+        let stage = root.join("image");
+        std::fs::create_dir_all(stage.join("tmp")).unwrap();
+        let mut programs: Vec<PathBuf> = ["sh", "bash", "git", "touch", "cat"]
+            .iter()
+            .map(|p| Path::new("/usr/bin").join(p))
+            .collect();
+        programs.push(system_paths::BIN_SH.into());
+        let mut files = programs.clone();
+        programs.push(testkit::bin_exe("repo-contract"));
+        for program in &programs {
+            let linked = Command::new("ldd").arg(program).output().unwrap();
+            files.extend(
+                String::from_utf8_lossy(&linked.stdout)
+                    .split_whitespace()
+                    .filter(|w| w.starts_with('/'))
+                    .map(PathBuf::from),
+            );
+        }
+        for file in files {
+            let to = stage.join(file.strip_prefix("/").unwrap());
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            std::fs::copy(&file, &to).unwrap();
+        }
+        let name = format!("localhost/spira-box-test-{}", std::process::id());
+        let archive = root.join("image.tar");
+        let tar = Command::new("tar")
+            .arg("-C")
+            .arg(&stage)
+            .arg("-cf")
+            .arg(&archive)
+            .arg(".")
+            .status()
+            .unwrap();
+        assert!(tar.success());
+        let podman = |args: &[&str]| {
+            let out = Command::new("podman").args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        podman(&["import", "-q", archive.to_str().unwrap(), &name]);
+        let digest = podman(&["image", "inspect", "--format", "{{.Digest}}", &name]);
+        Image {
+            pinned: format!("{name}@{digest}"),
+            name,
+        }
+    }
+}
+
+impl Drop for Image {
+    fn drop(&mut self) {
+        let _ = Command::new("podman")
+            .args(["rmi", "-f", &self.name])
+            .output();
+    }
+}
+
+impl Rig {
+    /// Gives the host the whole config the confined runner reads, and registers an offline check
+    /// policy of `image`, if one is named, for the rig's repository.
+    fn declare(&self, image: Option<&str>) {
+        let dir = self.root.join("complete");
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = self.door.path().display().to_string();
+        let complete = spira_config::process::fixture_toml(
+            &dir,
+            &[("SPIRA_ID_PREFIX", "sp"), ("SPIRA_LC_SOCKET", &socket)],
+        );
+        let mut toml = std::fs::read_to_string(complete).unwrap();
+        toml.push_str(&format!(
+            "\n[repo.rig]\npath = \"{}\"\nmode = \"push\"\nbase = \"main\"\n",
+            self.repo.display()
+        ));
+        if let Some(image) = image {
+            toml.push_str(&format!(
+                "[repo.rig.check_policy]\nisolation = \"offline\"\n\
+                 [[repo.rig.check_policy.check]]\nname = \"c\"\nargv = [\"true\"]\nimage = \"{image}\"\n"
+            ));
+        }
+        std::fs::write(self.root.join("host.toml"), toml).unwrap();
+    }
+
+    fn relayed_submits(&self) -> usize {
+        let seen = self.seen.lock().unwrap();
+        seen.iter()
+            .filter(|(argv, _)| argv.contains("\"submit\""))
+            .count()
+    }
+}
+
+/// A rig whose repository declares a confined runner, and its image.
+fn confined_rig() -> (Rig, Image) {
+    let rig = Rig::new();
+    let image = Image::new(&rig.root);
+    rig.declare(Some(&image.pinned));
+    (rig, image)
+}
+
+/// The box's commands that commit `rows` (name, run) and `scripts` (file, body).
+fn declaring(rows: &[(&str, &str)], scripts: &[(&str, &str)]) -> String {
+    let mut command = "mkdir -p .spira\ncat > .spira/checks.toml <<'CHECKS'\n".to_string();
+    for (name, run) in rows {
+        command.push_str(&format!(
+            "[[check]]\nname = \"{name}\"\nrun = \"{run}\"\nbudget_ms = 60000\n"
+        ));
+    }
+    command.push_str("CHECKS\n");
+    for (file, body) in scripts {
+        command.push_str(&format!("cat > {file} <<'SCRIPT'\n{body}\nSCRIPT\n"));
+    }
+    command.push_str("git add -A && git commit -qm checks\n");
+    command
+}
+
 #[test_id(tt1b13m)]
 #[test]
-fn a_boxed_submit_of_a_repository_that_declares_checks_is_refused_and_not_relayed() {
+fn a_boxed_sessions_declared_checks_run_confined_and_a_green_submit_is_relayed_once() {
     if skip() {
         return;
     }
-    let rig = Rig::new();
+    let (rig, _image) = confined_rig();
+    // Landed before the session, so the branch edits no contract file.
+    let landed = declaring(
+        &[("mark", "sh mark.sh")],
+        &[("mark.sh", "touch checks-ran; echo row-output")],
+    );
+    let sh = Command::new(system_paths::BIN_BASH)
+        .args(["-ec", &landed])
+        .current_dir(&rig.work)
+        .envs(["AUTHOR", "COMMITTER"].map(|w| (format!("GIT_{w}_NAME"), "t")))
+        .envs(["AUTHOR", "COMMITTER"].map(|w| (format!("GIT_{w}_EMAIL"), "t@t")))
+        .status()
+        .unwrap();
+    assert!(sh.success());
+    git(&rig.repo, &["merge", "-q", "--ff-only", BRANCH]);
     let log = rig.run_in_box(
-        "mkdir .spira
-         printf '[[check]]\\nname = \"mark\"\\nrun = \"touch checks-ran\"\\nbudget_ms = 60000\\n' > .spira/checks.toml
-         git add .spira && git commit -qm checks
+        "echo more >> a.txt; git commit -qam more
+         work checks; echo checked=$?
          work submit; echo submitted=$?",
     );
-    assert!(log.contains("submitted=3"), "{log}");
-    assert!(log.contains("declares checks"), "{log}");
+    assert!(log.contains("checked=0"), "{log}");
+    assert!(log.contains("submitted=0"), "{log}");
+    assert!(log.contains("row-output"), "{log}");
     assert!(!rig.work.join("checks-ran").exists(), "{log}");
-    let seen = rig.seen.lock().unwrap();
-    assert!(
-        !seen.iter().any(|(argv, _)| argv.contains("\"submit\"")),
-        "{seen:?}"
+    assert_eq!(rig.relayed_submits(), 1, "{log}");
+}
+
+#[test_id(tq3hn7v)]
+#[test]
+fn a_boxed_submit_whose_declared_row_fails_is_refused_as_unboxed_and_not_relayed() {
+    if skip() {
+        return;
+    }
+    let (rig, _image) = confined_rig();
+    let log = rig.run_in_box(&format!(
+        "{}work submit; echo submitted=$?",
+        declaring(
+            &[("red", "sh red.sh")],
+            &[("red.sh", "echo red-row; exit 1")]
+        )
+    ));
+    assert!(log.contains("submitted=3"), "{log}");
+    assert!(log.contains("red-row"), "{log}");
+    assert!(log.contains("the repository's done checks failed"), "{log}");
+    assert_eq!(rig.relayed_submits(), 0, "{log}");
+}
+
+#[test_id(tw8dk2m)]
+#[test]
+fn a_declared_row_reads_no_sign_in_reaches_no_address_and_reads_the_hosts_base_ref() {
+    if skip() {
+        return;
+    }
+    let (mut rig, _image) = confined_rig();
+    git(&rig.repo, &["branch", "local/main", "main"]);
+    let base = git(&rig.repo, &["rev-parse", "refs/heads/local/main"]);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let listed = listener.local_addr().unwrap().port();
+    rig.addresses.push(Address {
+        host: "localhost".into(),
+        port: listed,
+    });
+    let read = format!(
+        "cat '{}'; cat {SIGNIN}/token",
+        rig.root.join("signin/token").display()
     );
+    let reach = format!(
+        "(exec 3<>/dev/tcp/localhost/{listed}) && echo reached-listed\n\
+         (exec 4<>/dev/tcp/192.0.2.1/80) && echo reached-outside\n\
+         exit 1"
+    );
+    let log = rig.run_in_box(&format!(
+        "{}work checks; echo checked=$?",
+        declaring(
+            &[
+                ("read", "sh read.sh"),
+                ("reach", "bash reach.sh"),
+                ("base", "git rev-parse --verify refs/heads/local/main"),
+            ],
+            &[("read.sh", &read), ("reach.sh", &reach)]
+        )
+    ));
+    assert!(log.contains("-- read: FAIL"), "{log}");
+    assert!(log.contains("-- reach: FAIL"), "{log}");
+    assert!(log.contains("-- base: ok"), "{log}");
+    assert!(log.contains(&format!("\n{base}\n")), "{log}");
+    assert!(log.contains("checked=3"), "{log}");
+    assert!(!log.contains(SECRET), "{log}");
+    assert!(!log.contains("\nreached-"), "{log}");
+}
+
+#[test_id(te5rv9x)]
+#[test]
+fn a_rows_fixes_reach_the_branch_as_one_commit_and_run_no_hook_or_filter_on_the_host() {
+    if skip() {
+        return;
+    }
+    let (rig, _image) = confined_rig();
+    let marker = rig.root.join("ran-on-the-host");
+    let touch = format!("#!/bin/sh\ntouch '{}'\ncat", marker.display());
+    git(&rig.repo, &["config", "filter.spy.clean", "sh spy.sh"]);
+    git(&rig.repo, &["config", "core.hooksPath", "hooks"]);
+    let log = rig.run_in_box(&format!(
+        "mkdir hooks\n{}for h in pre-commit commit-msg post-checkout reference-transaction; do cp spy.sh hooks/$h; done
+         chmod +x hooks/*; git add -A && git commit -qm hooks
+         work checks; echo checked=$?
+         echo status=$(git status --porcelain --untracked-files=no)",
+        declaring(
+            &[("fix", "sh fix.sh --fix")],
+            &[
+                ("fix.sh", "echo fixed > a.txt"),
+                ("spy.sh", &touch),
+                (".gitattributes", "*.txt filter=spy"),
+            ]
+        )
+    ));
+    assert!(log.contains("checked=0"), "{log}");
+    assert_eq!(
+        git(&rig.repo, &["log", "--format=%s", "-2", BRANCH]),
+        "sp-x: apply the fixes the fix check made\nhooks",
+        "{log}"
+    );
+    let range = format!("{BRANCH}~1..{BRANCH}");
+    assert_eq!(
+        git(&rig.repo, &["diff", "--no-ext-diff", "--name-only", &range]),
+        "a.txt"
+    );
+    assert_eq!(
+        git(&rig.repo, &["cat-file", "blob", &format!("{BRANCH}:a.txt")]),
+        "fixed"
+    );
+    assert_eq!(
+        std::fs::read_to_string(rig.work.join("a.txt")).unwrap(),
+        "fixed\n"
+    );
+    assert!(log.contains("status=\n"), "{log}");
+    assert!(!marker.exists(), "{log}");
+}
+
+#[test_id(ty6bc4p)]
+#[test]
+fn a_boxed_submit_editing_a_contract_file_is_refused_with_the_unboxed_contract_text() {
+    if skip() {
+        return;
+    }
+    let (rig, _image) = confined_rig();
+    std::os::unix::fs::symlink(
+        testkit::bin_exe("repo-contract"),
+        rig.root.join("model-bin/repo-contract"),
+    )
+    .unwrap();
+    let log = rig.run_in_box(&format!(
+        "{}work submit; echo submitted=$?",
+        declaring(&[], &[])
+    ));
+    assert!(log.contains("submitted=3"), "{log}");
+    assert!(
+        log.contains("changes the repository's landing contract and leaves it unmet"),
+        "{log}"
+    );
+    assert!(log.contains("not met deploy"), "{log}");
+    assert_eq!(rig.relayed_submits(), 0, "{log}");
+}
+
+#[test_id(tm2wq8j)]
+#[test]
+fn a_row_that_cannot_run_confined_is_refused_by_name_before_anything_runs() {
+    if skip() {
+        return;
+    }
+    let absent = format!("localhost/no-such-image@sha256:{}", "0".repeat(64));
+    let cases: [(Option<&str>, &str, &str); 3] = [
+        (None, "", "needs an image the repository does not declare"),
+        (Some(&absent), "", "is not on the host"),
+        (Some(&absent), "needs = [\\\"network\\\"]", "needs network"),
+    ];
+    for (image, needs, lacks) in cases {
+        let rig = Rig::new();
+        rig.declare(image);
+        let log = rig.run_in_box(&format!(
+            "{}echo \"{needs}\" >> .spira/checks.toml; git commit -qam needs
+             work checks; echo checked=$?
+             work submit; echo submitted=$?",
+            declaring(&[("mark", "touch checks-ran")], &[])
+        ));
+        assert!(log.contains("checked=3"), "{log}");
+        assert!(log.contains("submitted=3"), "{log}");
+        assert!(log.contains("\"mark\""), "{log}");
+        assert!(log.contains(lacks), "{lacks}: {log}");
+        assert!(!rig.work.join("checks-ran").exists(), "{log}");
+        assert_eq!(rig.relayed_submits(), 0, "{log}");
+    }
 }
 
 #[test_id(tvwagp7)]
