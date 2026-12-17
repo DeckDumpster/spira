@@ -153,7 +153,9 @@ pub const TABLE: &[(&str, Runner)] = &[
     (bf::BATCH_OPEN, |env, input| {
         forge::batch_open(&env.batcher(), input)
     }),
-    (bf::FILE, |env, input| forge::file(&env.batcher(), input)),
+    (bf::TELL, |env, input| {
+        forge::tell(&(env.concierge_mail)()?, input)
+    }),
     (bf::VERDICT_WRITE, |env, input| {
         forge::verdict_write(&env.batcher(), input)
     }),

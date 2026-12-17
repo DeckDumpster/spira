@@ -25,6 +25,7 @@ pub mod tree_reads;
 pub mod vm;
 pub mod watchdog;
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use io::{Env, Land, Repo};
@@ -175,21 +176,58 @@ pub use cut_limits::MAX_CUT_MEMBERS;
 /// Whether a round tree declares its own testenv (`gate::own`), which certifies it with no suites.
 pub use gate::own::declares_own_testenv;
 
+/// Why a forge round's PR was not opened.
+#[derive(Debug, Default)]
+pub struct OpenError {
+    pub why: String,
+    /// The same batch would meet it again; otherwise it can pass by itself.
+    pub recurs: bool,
+    /// Each member whose branch brings non-members' commits, with those beads.
+    pub carriers: BTreeMap<String, Vec<String>>,
+}
+
+impl From<String> for OpenError {
+    fn from(why: String) -> Self {
+        OpenError {
+            why,
+            ..OpenError::default()
+        }
+    }
+}
+
+impl From<OpenError> for String {
+    fn from(e: OpenError) -> Self {
+        e.why
+    }
+}
+
 /// The base a forge round's PR opens on: re-confirmed, and refused when the head carries a
 /// non-member's commits.
 pub fn round_pr_base(
     repo: &Repo,
     merged: &[batcher::core::Member],
     batch_head: &str,
-) -> Result<String, String> {
+) -> Result<String, OpenError> {
     let base_sha = io::confirm_base(repo, batch_head)?;
     let ids: Vec<String> = merged.iter().map(|m| m.id.clone()).collect();
     let foreign = io::foreign_beads(repo, &base_sha, batch_head, &ids)?;
     if !foreign.is_empty() {
-        return Err(format!(
-            "round head carries commits of non-member bead(s) {} — refusing to open",
-            foreign.join(", ")
-        ));
+        let mut carriers = BTreeMap::new();
+        for m in merged {
+            let mut brought = io::foreign_beads(repo, &base_sha, &m.tip, &ids)?;
+            brought.retain(|id| foreign.contains(id));
+            if !brought.is_empty() {
+                carriers.insert(m.id.clone(), brought);
+            }
+        }
+        return Err(OpenError {
+            why: format!(
+                "round head carries commits of non-member bead(s) {} — refusing to open",
+                foreign.join(", ")
+            ),
+            recurs: true,
+            carriers,
+        });
     }
     Ok(base_sha)
 }
@@ -206,7 +244,7 @@ pub fn open_round_pr(
     attribution_seconds: Option<u64>,
     regreen_seconds: Option<u64>,
     deny: Option<&vm::DenySnapshot>,
-) -> Result<(String, Result<(), String>), String> {
+) -> Result<(String, Result<(), String>), OpenError> {
     let base_sha = round_pr_base(repo, merged, batch_head)?;
     open_round_pr_on(
         env_,
@@ -237,7 +275,7 @@ pub fn open_round_pr_on(
     attribution_seconds: Option<u64>,
     regreen_seconds: Option<u64>,
     deny: Option<&vm::DenySnapshot>,
-) -> Result<(String, Result<(), String>), String> {
+) -> Result<(String, Result<(), String>), OpenError> {
     let prr = batcher::core::pr_record(merged);
     let base_branch = repo
         .base

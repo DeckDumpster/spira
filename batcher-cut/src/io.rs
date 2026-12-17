@@ -1667,7 +1667,7 @@ pub fn batch_open(
     members: &[(String, String)],
     head: &str,
     body: &str,
-) -> Result<(String, Result<(), String>), String> {
+) -> Result<(String, Result<(), String>), crate::OpenError> {
     let named = members
         .iter()
         .map(|(id, tip)| format!("{id}@{tip}"))
@@ -1691,7 +1691,10 @@ pub fn batch_open(
     let run = queue_verb(env, &args, body, &[])?;
     print!("{}", run.out);
     eprint!("{}", run.err);
-    opened_pr(&run)
+    opened_pr(&run).map_err(|why| crate::OpenError {
+        recurs: run.code == Some(OPEN_REFUSED_EXIT),
+        ..why.into()
+    })
 }
 
 /// `queue batch open`'s answer: the PR it opened, and Err when the open also failed after it (auto-merge
@@ -2372,13 +2375,34 @@ pub fn lc_land_on_base(env: &Env, repo: &Repo, id: &str, tip: &str, base_sha: &s
 /// submit starts a fresh trial. A member not CERTIFIED there (resubmitted since, already
 /// returned) is left alone; a refusal is said on stderr and never blocks the round.
 pub fn lc_withdraw(env: &Env, id: &str) {
+    said(
+        id,
+        withdraw_row(
+            env,
+            id,
+            ReturnedReason::BatchEjected,
+            GateRedReason::SuitesFailed,
+            None,
+        ),
+    )
+}
+
+/// [`lc_withdraw`] of a member whose branch at `tip` got the batch refused, with `text` recorded
+/// as the reason. Err when it may still be in the pool.
+pub fn lc_withdraw_carrier(env: &Env, id: &str, tip: &str, text: &str) -> Result<(), String> {
     withdraw_row(
         env,
         id,
         ReturnedReason::BatchEjected,
-        GateRedReason::SuitesFailed,
-        None,
+        GateRedReason::PolicyViolation,
+        Some((tip, text)),
     )
+}
+
+fn said(id: &str, withdrawn: Result<(), String>) {
+    if let Err(why) = withdrawn {
+        eprintln!("batcher: LIFECYCLE: {id} not returned to REWORK on spira-lc: {why}")
+    }
 }
 
 /// [`lc_withdraw`] of a member that does not merge: the reason is recorded at the conflicting tip
@@ -2386,12 +2410,15 @@ pub fn lc_withdraw(env: &Env, id: &str) {
 /// tip is left alone, and one whose reason cannot be recorded stays in the pool.
 pub fn lc_withdraw_conflict(env: &Env, id: &str, conflict: &MergeConflict, why: &str) {
     let text = conflict.reason(why);
-    withdraw_row(
-        env,
+    said(
         id,
-        ReturnedReason::BatchConflict,
-        GateRedReason::NoRebase,
-        Some((&conflict.tip, &text)),
+        withdraw_row(
+            env,
+            id,
+            ReturnedReason::BatchConflict,
+            GateRedReason::NoRebase,
+            Some((&conflict.tip, &text)),
+        ),
     )
 }
 
@@ -2401,14 +2428,11 @@ fn withdraw_row(
     returned: ReturnedReason,
     gate_red: GateRedReason,
     record: Option<(&str, &str)>,
-) {
-    let fail = |why: String| {
-        eprintln!("batcher: LIFECYCLE: {id} not returned to REWORK on spira-lc: {why}")
-    };
+) -> Result<(), String> {
     let row = match lcq(env, &["show", id]).map(|o| serde_json::from_str::<serde_json::Value>(&o)) {
         Ok(Ok(v)) => v,
-        Ok(Err(e)) => return fail(format!("show: unparsed reply: {e}")),
-        Err(e) => return fail(format!("show: {e}")),
+        Ok(Err(e)) => return Err(format!("show: unparsed reply: {e}")),
+        Err(e) => return Err(format!("show: {e}")),
     };
     let bead = row.get("bead").cloned().unwrap_or_default();
     let mut state = bead
@@ -2420,16 +2444,16 @@ fn withdraw_row(
         v.as_u64()
             .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
     }) else {
-        return fail("show: no version".into());
+        return Err("show: no version".into());
     };
     let tip = bead.get("tip").and_then(|t| t.as_str()).unwrap_or("");
     if let Some((conflicted, text)) = record {
         if tip != conflicted {
-            return;
+            return Ok(());
         }
         if matches!(state.as_str(), "SUBMITTED" | "CERTIFIED") {
             if let Err(e) = lc_send_back(env, id, tip, text, "batcher") {
-                return fail(format!("send-back: {e}"));
+                return Err(format!("send-back: {e}"));
             }
             if let Err(e) = bead_note(env, id, text) {
                 eprintln!("batcher: {id} not noted: {e}");
@@ -2455,9 +2479,9 @@ fn withdraw_row(
                 &kind,
             ],
         ) {
-            fail(format!("GateRed: {e}"));
+            return Err(format!("GateRed: {e}"));
         }
-        return;
+        return Ok(());
     }
     if state == "CERTIFIED" {
         let v = version.to_string();
@@ -2477,17 +2501,15 @@ fn withdraw_row(
                 "\"Deliver\"",
             ],
         ) {
-            return fail(format!("Deliver: {e}"));
+            return Err(format!("Deliver: {e}"));
         }
         state = "IN_DELIVERY".into();
         version += 1;
     }
     if state != "IN_DELIVERY" {
-        return;
+        return Ok(());
     }
-    if let Err(e) = lc_returned(env, id, &version.to_string(), returned) {
-        fail(format!("Returned: {e}"));
-    }
+    lc_returned(env, id, &version.to_string(), returned).map_err(|e| format!("Returned: {e}"))
 }
 
 /// `Returned{reason}` on an IN_DELIVERY row at `version`: it goes back to REWORK.
@@ -5494,6 +5516,9 @@ pub const LAND_RELEASE_UNANSWERED_EXIT: i32 = 10;
 pub fn land_release_unanswered(code: Option<i32>) -> bool {
     code == Some(LAND_RELEASE_UNANSWERED_EXIT)
 }
+
+/// Must equal queue::ops::OPEN_REFUSED: the forge answered and refused the batch.
+pub const OPEN_REFUSED_EXIT: i32 = 11;
 
 /// `queue round eject` of a member whose files the release refusal names.
 pub fn round_eject_release_refused(

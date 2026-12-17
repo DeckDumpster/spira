@@ -723,6 +723,8 @@ fn a_refused_open_writes_a_red_verdict_and_forgets_the_round() {
     assert_eq!(request(&failed, VERDICT_WRITE).key, format!("{R}:{NOW}"));
     assert_eq!(state_of(&failed.carry), State::Idle);
     assert!(failed.carry.carry.repos[R].members.is_empty());
+    let retried = turn(observed(pooled(&["b1"])), &failed.carry, &none());
+    assert_eq!(names(&retried), [FETCH, ASSEMBLE], "it can pass by itself");
     let moved = refused(Outcome::Succeeded(r#"{"moved":["b1"]}"#.into()));
     assert_eq!(
         leg_asked(&moved, VERDICT_WRITE).why,
@@ -737,6 +739,87 @@ fn a_refused_open_writes_a_red_verdict_and_forgets_the_round() {
     let no_pr = refused(Outcome::Succeeded("{}".into()));
     assert_eq!(names(&no_pr), [VERDICT_WRITE]);
     assert_eq!(state_of(&no_pr.carry), State::Idle);
+}
+
+/// The turn that heard the open of `ids` refused as one that would recur.
+fn refused(ids: &[&str], carriers: &[(&str, &str)]) -> (Decision<Kept>, Decision<Kept>) {
+    let open = opening(ids);
+    let body = serde_json::to_string(&Opened {
+        refused: Some(Refused {
+            why: "no".into(),
+            carriers: carriers
+                .iter()
+                .map(|(id, why)| (id.to_string(), why.to_string()))
+                .collect(),
+        }),
+        ..Opened::default()
+    })
+    .unwrap();
+    let d = turn(
+        answer(&open, BATCH_OPEN, Outcome::Succeeded(body)),
+        &open.carry,
+        &none(),
+    );
+    (open, d)
+}
+
+fn look(carried: &Kept, repo: Repo) -> Decision<Kept> {
+    turn(observed(repo), carried, &none())
+}
+
+#[test_id(t7kqm2a)]
+#[test]
+fn a_refusal_for_one_member_sends_it_back_and_the_batch_is_cut_without_it() {
+    let (_, d) = refused(&["b1", "b2", "b3"], &[("b3", "brings x")]);
+    assert_eq!(names(&d), [VERDICT_WRITE, WITHDRAW]);
+    let back = leg_asked(&d, WITHDRAW);
+    assert_eq!((back.bead.as_str(), back.why.as_str()), ("b3", "brings x"));
+    assert_eq!(back.members, merged(&["b3"]));
+    let still = look(&d.carry, pooled(&["b1", "b2", "b3"]));
+    assert!(names(&still).is_empty(), "{:?}", names(&still));
+    let without = look(&d.carry, pooled(&["b1", "b2"]));
+    assert_eq!(leg_asked(&without, ASSEMBLE).members, merged(&["b1", "b2"]));
+}
+
+#[test_id(tp4wd9x)]
+#[test]
+fn a_refusal_naming_no_member_is_told_once_and_not_cut_again_until_the_round_would_differ() {
+    let (_, d) = refused(&["b1", "b2"], &[]);
+    assert_eq!(names(&d), [VERDICT_WRITE, TELL]);
+    let told = leg_asked(&d, TELL);
+    assert_eq!((told.why.as_str(), told.members), ("no", merged(&["b1", "b2"])));
+    let same = look(&d.carry, pooled(&["b1", "b2"]));
+    assert!(names(&same).is_empty(), "{:?}", names(&same));
+    let mut tipped = pooled(&["b1", "b2"]);
+    tipped.pool[1].tip = "tip-new".into();
+    tipped.pool[1].sifted_tip = Some("tip-new".into());
+    let mut rebased = pooled(&["b1", "b2"]);
+    rebased.base_sha = "base1".into();
+    for changed in [tipped, rebased, pooled(&["b1", "b2", "b3"])] {
+        assert_eq!(names(&look(&d.carry, changed)), [FETCH, ASSEMBLE]);
+    }
+}
+
+#[test_id(tb2rn6c)]
+#[test]
+fn a_refusal_that_could_not_be_acted_on_is_not_left_silent() {
+    let (_, d) = refused(&["b1", "b2"], &[("b2", "brings x")]);
+    let failed = turn(
+        answer(&d, WITHDRAW, Outcome::Failed("store down".into())),
+        &d.carry,
+        &none(),
+    );
+    assert_eq!(names(&failed), [TELL]);
+    assert!(leg_asked(&failed, TELL).why.contains("b2 could not be sent back"));
+    let again = turn(answer(&d, WITHDRAW, lost()), &d.carry, &none());
+    assert_eq!(names(&again), [WITHDRAW]);
+    let (_, d) = refused(&["b1"], &[]);
+    let untold = turn(
+        answer(&d, TELL, Outcome::Failed("no mail".into())),
+        &d.carry,
+        &none(),
+    );
+    assert_eq!(names(&look(&untold.carry, pooled(&["b1"]))), [FETCH, ASSEMBLE]);
 }
 
 #[test_id(tomyonh)]

@@ -1264,7 +1264,7 @@ fn publish(
             "queue open-batch: forge refuses {batch_br}: {e} — nothing pushed"
         ));
         drop_wt();
-        return FAIL;
+        return forge_failed(w, c, path);
     }
     super::saying(w, name, path, &format!("refs/heads/{batch_br}"), || {
         w.git.branch_set(path, &batch_br, head, true)
@@ -1332,7 +1332,7 @@ fn publish(
     if let Err(e) = write_deny_list_variable(w, c, path, head) {
         w.err(format!("queue open-batch: {e} — nothing pushed"));
         super::deleting(w, name, &batch_br, || w.git.branch_delete(path, &batch_br));
-        return FAIL;
+        return forge_failed(w, c, path);
     }
     let lc_id = a
         .name
@@ -1375,8 +1375,9 @@ fn publish(
     } else {
         open_with_file(w, c, &pr_req, &lc_id, &csv, base_sha, rec)
     };
-    let Ok((pr, arm)) = opened_pr else {
-        return FAIL;
+    let (pr, arm) = match opened_pr {
+        Ok(opened) => opened,
+        Err(rc) => return rc,
     };
     for r in resolutions {
         match super::round::settle_resolution(w, c, path, r) {
@@ -1432,6 +1433,14 @@ pub(super) fn write_deny_list_variable(
         head,
     )
     .map(|_| ())
+}
+
+/// A forge that does not answer may yet; one that answers has refused this batch.
+fn forge_failed(w: &World, c: &super::Ctx, path: &std::path::Path) -> i32 {
+    match w.forge.queue_prs(&c.s.forge, path) {
+        Some(_) => super::OPEN_REFUSED,
+        None => FAIL,
+    }
 }
 
 /// The batch PR `batch open` asks the forge for.
@@ -1520,14 +1529,14 @@ fn open_on_store(
     csv: &str,
     base_sha: &str,
     mut rec: Kv,
-) -> Result<(String, Arm), ()> {
+) -> Result<(String, Arm), i32> {
     use super::forge_batch::{ARMED, OPEN, OPENING, PHASE};
     let name = c.r.name.as_str();
     rec.push(PHASE, OPENING);
     if let Err((rc, out)) = cut_settled(w, lc_id, name, p.head, base_sha, csv, "queue", Some(&rec))
     {
         cut_failed(w, &c.r.name, p, lc_id, rc, &out);
-        return Err(());
+        return Err(FAIL);
     }
     w.out(format!(
         "queue open-batch: {lc_id} recorded on the control store (forge.phase=opening)"
@@ -1539,7 +1548,7 @@ fn open_on_store(
         Ok(pr) => pr,
         Err(e) => {
             left_opening(&e);
-            return Err(());
+            return Err(forge_failed(w, c, p.path));
         }
     };
     let mut kv = rec;
@@ -1556,7 +1565,7 @@ fn open_on_store(
     };
     if let Err(e) = step(OPENING, OPEN) {
         left_opening(&format!("PR {pr} is open but {e}"));
-        return Err(());
+        return Err(FAIL);
     }
     let arm = p.arm(w, c, &pr);
     if arm == Arm::Armed {
@@ -1577,13 +1586,13 @@ fn open_with_file(
     csv: &str,
     base_sha: &str,
     rec: Kv,
-) -> Result<(String, Arm), ()> {
+) -> Result<(String, Arm), i32> {
     let open = c.queue_file("open");
     let version = match cut_settled(w, lc_id, &c.r.name, p.head, base_sha, csv, "queue", None) {
         Ok(v) => v,
         Err((rc, out)) => {
             cut_failed(w, &c.r.name, p, lc_id, rc, &out);
-            return Err(());
+            return Err(FAIL);
         }
     };
     let undo = |why: &str| {
@@ -1597,7 +1606,7 @@ fn open_with_file(
         Err(e) => {
             w.err(format!("queue open-batch: {e}"));
             undo("open-batch could not open the batch PR");
-            return Err(());
+            return Err(forge_failed(w, c, p.path));
         }
     };
     let arm = p.arm(w, c, &pr);
@@ -1606,7 +1615,7 @@ fn open_with_file(
     if let Err(e) = write_atomic(&open, &rec.render()) {
         w.err(format!("queue open-batch: {e}"));
         undo("open-batch could not write the open record");
-        return Err(());
+        return Err(FAIL);
     }
     // The cut took, so the record names the batch; its version is read back when the machine
     // answers show-batch, and every later CAS re-reads it anyway.
@@ -1617,7 +1626,7 @@ fn open_with_file(
     if let Err(e) = write_atomic(&open, &rec.render()) {
         w.err(format!("queue open-batch: {e}"));
         undo("open-batch could not record the batch it cut");
-        return Err(());
+        return Err(FAIL);
     }
     w.out(format!(
         "queue open-batch: {lc_id} cut on spira-lc (version={version})"
