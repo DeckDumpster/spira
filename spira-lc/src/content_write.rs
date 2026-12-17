@@ -67,14 +67,6 @@ enum Op {
         writer: String,
         text: String,
     },
-    /// A session's draft sent again: `merged` and its `record` replace the notes and the record if
-    /// both are still as read, else `text` is appended.
-    DraftNote {
-        read: (String, String),
-        merged: (String, String),
-        writer: String,
-        text: String,
-    },
     Comment(String),
     Metadata(String, String),
     Priority(u8),
@@ -152,7 +144,6 @@ impl Op {
         matches!(
             self,
             Op::Note { .. }
-                | Op::DraftNote { .. }
                 | Op::Metadata(..)
                 | Op::Priority(_)
                 | Op::ExternalRef(_)
@@ -428,26 +419,6 @@ impl Mutation {
                         record_set(&appended(writer, text))
                     ));
                     s.push(format!("UPDATE {db}.issues SET notes = CASE WHEN notes IS NULL OR notes = '' THEN {t} ELSE CONCAT(notes, CHAR(10), {t}) END WHERE id = '{id}'", t = lit(text)));
-                    s.push(settled("notes"));
-                }
-                Op::DraftNote {
-                    read,
-                    merged,
-                    writer,
-                    text,
-                } => {
-                    s.push(format!("SET @event{n} = UUID()"));
-                    s.push(filed(&before));
-                    s.push(format!("SET @merge{n} = (SELECT COALESCE(notes, '') = {} AND {RECORD} = {} FROM {db}.issues WHERE id = '{id}')", lit(&read.0), lit(&read.1)));
-                    s.push(format!(
-                        "UPDATE {db}.issues SET metadata = {} WHERE id = '{id}'",
-                        record_set(&format!(
-                            "CASE WHEN @merge{n} THEN {} ELSE {} END",
-                            lit(&merged.1),
-                            appended(writer, text)
-                        ))
-                    ));
-                    s.push(format!("UPDATE {db}.issues SET notes = CASE WHEN @merge{n} THEN {} WHEN notes IS NULL OR notes = '' THEN {t} ELSE CONCAT(notes, CHAR(10), {t}) END WHERE id = '{id}'", lit(&merged.0), t = lit(text)));
                     s.push(settled("notes"));
                 }
                 Op::Comment(t) => {
@@ -2909,35 +2880,6 @@ mod tests {
         assert!(a[2].starts_with(
             "DELETE FROM `beads`.labels WHERE issue_id = 'sp-a' AND label = 'branch:spira/sp-a'"
         ));
-    }
-
-    #[test_id(tx55xyp)]
-    #[test]
-    fn a_draft_note_merges_only_over_the_notes_it_read_and_appends_otherwise() {
-        let m = Mutation {
-            argv: vec![],
-            body: None,
-            id: "sp-a".into(),
-            ops: vec![Op::DraftNote {
-                read: ("r'1".into(), "0:3:session;".into()),
-                merged: ("m".into(), "0:1:session;".into()),
-                writer: "session".into(),
-                text: "t".into(),
-            }],
-            forced: false,
-        };
-        let q = m
-            .script_in(
-                "`beads`",
-                &Env {
-                    leases: false,
-                    local_metadata: false,
-                },
-                &[],
-            )
-            .join("\n");
-        assert!(q.contains("SET @merge0 = (SELECT COALESCE(notes, '') = 'r\\'1' AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(metadata, '$.note_writers')), '') = '0:3:session;' FROM `beads`.issues WHERE id = 'sp-a')"), "{q}");
-        assert!(q.contains("CASE WHEN @merge0 THEN 'm' WHEN notes IS NULL OR notes = '' THEN 't' ELSE CONCAT(notes, CHAR(10), 't') END"), "{q}");
     }
 
     #[test_id(tr3f0ex)]

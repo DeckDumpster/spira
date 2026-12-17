@@ -1366,31 +1366,6 @@ mod tests {
         words.iter().map(|w| w.to_string()).collect()
     }
 
-    fn wire(verb: &str, args: &[&str], stdin: Option<&str>) -> (Vec<String>, bool) {
-        let read = std::cell::Cell::new(false);
-        let (args, body) = gather_body(
-            verb,
-            &argv(args),
-            |_| Err("no files".into()),
-            || {
-                read.set(true);
-                stdin.map(str::to_string).ok_or_else(|| "no stdin".into())
-            },
-        )
-        .unwrap();
-        let req = build_request_with_body(
-            "sp",
-            "sp-3m1p9",
-            verb,
-            &args,
-            None,
-            "persona",
-            body.as_deref(),
-        )
-        .unwrap();
-        (req, read.get())
-    }
-
     #[test_id(tco9iw5)]
     #[test]
     fn a_rows_variables_never_enforce_purity_without_a_build_top() {
@@ -1413,93 +1388,6 @@ mod tests {
             assert_ne!(get("NIX_ENFORCE_PURITY"), Some("1"));
             assert_eq!(get("NIX_STORE"), Some("store"));
         }
-    }
-
-    #[test_id(t0ledg1)]
-    #[test]
-    fn a_source_verdict_ledger_on_stdin_is_the_request_body_with_or_without_a_dash() {
-        let want = argv(&[
-            "work",
-            "sp-3m1p9",
-            "source-verdict",
-            "gaps",
-            "10",
-            "--stdin",
-            "L\n",
-            "--actor",
-            "persona",
-        ]);
-        assert_eq!(wire("source-verdict", &["gaps", "10"], Some("L\n")).0, want);
-        assert_eq!(
-            wire("source-verdict", &["gaps", "10", "-"], Some("L\n")).0,
-            want
-        );
-        let m = wire("source-verdict", &["match", "-"], Some("L\n")).0;
-        assert_eq!(
-            m[3..],
-            argv(&["match", "--stdin", "L\n", "--actor", "persona"])[..]
-        );
-    }
-
-    #[test_id(t0ledg2)]
-    #[test]
-    fn source_verdict_show_reads_no_stdin() {
-        let (req, read) = wire("source-verdict", &["show"], None);
-        assert!(!read);
-        assert!(!req.iter().any(|a| a == "--stdin"), "{req:?}");
-    }
-
-    #[test_id(tu4k1xg)]
-    #[test]
-    fn a_body_file_reaches_the_store_as_the_argv_stdin_does() {
-        for (verb, args, want) in [
-            ("note", &["--body-file", "f"][..], &["-"][..]),
-            ("note", &["--body-file", "-"][..], &["-"][..]),
-            (
-                "verdict",
-                &["T", "return", "--quote", "q", "--body-file", "f"][..],
-                &["T", "return", "--quote", "q", "--body-file", "-"][..],
-            ),
-            (
-                "source-verdict",
-                &["gaps", "2", "--body-file", "f"][..],
-                &["gaps", "2"][..],
-            ),
-            (
-                "issue-match",
-                &["unreachable", "--body-file", "f"][..],
-                &["unreachable"][..],
-            ),
-            ("issue-match", &["unreachable"][..], &["unreachable"][..]),
-        ] {
-            let (args, body) =
-                gather_body(verb, &argv(args), |_| Ok("B\n".into()), || Ok("B\n".into())).unwrap();
-            assert_eq!((args, body.as_deref()), (argv(want), Some("B\n")), "{verb}");
-        }
-    }
-
-    #[test_id(t0ledg3)]
-    #[test]
-    fn note_and_verdict_bodies_keep_their_exact_argv() {
-        let (req, _) = wire("note", &["-"], Some("B"));
-        assert_eq!(
-            req,
-            argv(&["work", "sp-3m1p9", "note", "-", "--writer", "session", "--stdin", "B"])
-        );
-        let (req, _) = wire("verdict", &["T", "return", "--quote", "q", "-"], Some("B"));
-        assert_eq!(
-            req,
-            argv(&[
-                "work", "sp-3m1p9", "verdict", "T", "return", "--quote", "q", "-", "--stdin", "B",
-                "--actor", "persona"
-            ])
-        );
-        let (req, read) = wire("note", &["text"], None);
-        assert!(!read);
-        assert_eq!(
-            req,
-            argv(&["work", "sp-3m1p9", "note", "text", "--writer", "session"])
-        );
     }
 
     #[test_id(tsfkk6j)]

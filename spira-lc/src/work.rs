@@ -2428,6 +2428,27 @@ fn cmd_sheet(bead_id: &str, args: &[String]) -> (i32, String) {
     }
 }
 
+/// Every item that carries the GitHub issue `reference`.
+fn of_issue(reference: &str) -> Result<Vec<String>, String> {
+    let argv = [
+        "list",
+        "--all",
+        "--limit",
+        "0",
+        "--external-ref",
+        reference,
+        "--json",
+    ]
+    .map(String::from);
+    let printed = crate::bd::store(|sql, db| crate::content_sql::answer(sql, db, &argv))?;
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_str(&printed).map_err(|e| format!("the items of {reference}: {e}"))?;
+    Ok(rows
+        .iter()
+        .filter_map(|r| r["id"].as_str().map(str::to_string))
+        .collect())
+}
+
 /// The items `named` stands for: an id as it is, and `#n` as every item of that issue in the
 /// repository of `issue`.
 fn waits_on(bead_id: &str, issue: Option<&str>, named: &[String]) -> Result<Vec<String>, String> {
@@ -2442,7 +2463,7 @@ fn waits_on(bead_id: &str, issue: Option<&str>, named: &[String]) -> Result<Vec<
                     .ok_or_else(|| {
                         format!("{n}: this request is not an issue, so name the item by its id")
                     })?;
-                crate::bd::of_issue(&format!("{slug}#{number}"))?
+                of_issue(&format!("{slug}#{number}"))?
             }
         };
         if found.is_empty() {
@@ -5298,13 +5319,6 @@ mod tests {
         );
     }
 
-    struct Reviewed {
-        out: (i32, String),
-        titles: Vec<String>,
-        issues: Vec<Option<String>>,
-        edges: Vec<(String, String)>,
-    }
-
     #[test_id(tygdp9b)]
     #[test]
     fn a_followup_with_no_issue_is_reviewed_under_its_filers_issue_or_none() {
@@ -5383,185 +5397,6 @@ mod tests {
             })
         );
     }
-
-    /// What the request's own session wrote, `text` as one `work note`.
-    fn of(text: &str) -> ::bead::Session {
-        drafts::notes::Notebook::session(&[text]).read()
-    }
-
-    fn deps() -> Vec<(String, String)> {
-        vec![("sp-f1".to_string(), "Fix x".to_string())]
-    }
-
-    /// The world a request's notes are applied to: bodies, holds, notes and the request's metadata.
-    #[derive(Default)]
-    struct Held {
-        bodies: std::cell::RefCell<std::collections::BTreeMap<String, String>>,
-        held: std::cell::RefCell<std::collections::BTreeSet<String>>,
-        /// The reason of each item's manual hold.
-        reasons: std::cell::RefCell<std::collections::BTreeMap<String, String>>,
-        noted: std::cell::RefCell<Vec<(String, String)>>,
-        passes: std::cell::RefCell<Vec<(String, String)>>,
-        /// Items that are not express where `express` is set.
-        not_express: std::cell::RefCell<std::collections::BTreeSet<String>>,
-        metadata: std::cell::RefCell<serde_json::Map<String, serde_json::Value>>,
-        recorded: std::cell::RefCell<Vec<String>>,
-        release_fails: std::cell::Cell<bool>,
-        /// Held under a manual hold that is not the source check's, which no release lifts.
-        other_held: std::collections::BTreeSet<String>,
-        superseded: std::cell::RefCell<Vec<String>>,
-        record_fails: std::cell::Cell<bool>,
-        claimed: std::cell::RefCell<std::collections::BTreeSet<String>>,
-        dropped: std::collections::BTreeSet<String>,
-        express: bool,
-        /// The bead `sp-f1` was filed from, `sp-b`: its state, Ready unless given, and what it
-        /// waits on.
-        filer_state: Option<bead::BeadState>,
-        filer_waits_on: Vec<String>,
-        /// The edges as (id, target, kind).
-        edges: std::cell::RefCell<Vec<(String, String, String)>>,
-        /// The unhold a settled request makes fails once.
-        unhold_fails: std::cell::Cell<bool>,
-        /// The request is not done yet.
-        working: bool,
-        replaced: std::cell::Cell<usize>,
-    }
-
-    const DRAFT: &str = "### Draft: Fix it\n\nthe new body\n";
-
-    const FOLLOWUP: [(&str, &str); 1] = [("sp-f1", "Fix it")];
-
-    /// The stored rows a redraft `sp-r2` of `sp-r0` is reviewed from. The origin holds "T" for
-    /// `sp-f1`, and its notes have no writer record.
-    struct Redraft {
-        origin: serde_json::Map<String, serde_json::Value>,
-    }
-
-    const REDRAFT: &str = "### Draft: T\n\nthe better body\n";
-
-    impl Redraft {}
-
-    const TWO_REVIEWS: &str = "### Draft: Fix it\n\nthe new body\n\n### Draft: Fix more\n\nmore\n";
-    const TWO_FOLLOWUPS: [(&str, &str); 2] = [("sp-f1", "Fix it"), ("sp-f2", "Fix more")];
-
-    fn hold(world: &Held, id: &str, why: String) {
-        world.held.borrow_mut().insert(id.into());
-        world.reasons.borrow_mut().insert(id.into(), why);
-    }
-
-    fn held_now(world: &Held) -> Vec<String> {
-        world.held.borrow().iter().cloned().collect()
-    }
-
-    fn declined_note(world: &Held, id: &str) -> Vec<String> {
-        world
-            .noted
-            .borrow()
-            .iter()
-            .filter(|(on, text)| on == id && text.contains("declined"))
-            .map(|(_, text)| text.clone())
-            .collect()
-    }
-
-    const NEW_ITEM: &str = "### Draft: Fix it\n\nbody\n\n### Draft: New\n\nnew\n";
-    const REPLACEMENT: &str = "### Draft: Fix it\n\nbody\n\n### Replace sp-item: New\n\nnew\n";
-
-    /// The stored rows of an amendment-only request: no `Review` or `Redraft of:` line, nothing
-    /// waiting on it, and one amendment of an item an earlier request's hold is on.
-    struct AmendmentOnlyRow {
-        metadata: serde_json::Map<String, serde_json::Value>,
-    }
-
-    const STORED_AMEND: &str = "### Amend sp-damzh3.2: Drop the two retired Ops keys from the test fixture, now that the Ops removal has landed\n\nEvidence, Concierge (request sp-1rgyy1):\n\n- the fixture still sets both keys\n";
-
-    const SELF_AMEND: &str = "### Amend sp-f1: Fix it\n\nnew evidence\n";
-
-    fn noted_once_on_the_follow_up(world: &Held) {
-        assert_eq!(
-            *world.noted.borrow(),
-            [(
-                "sp-f1".to_string(),
-                "Amended by Skuld: sp-r1\n\nnew evidence".to_string()
-            )]
-        );
-        assert!(world.superseded.borrow().is_empty());
-        assert!(world.held.borrow().is_empty());
-    }
-
-    const TWO_AMENDS: &str =
-        "### Amend sp-x: Fix x\n\nnew evidence\n\n### Amend sp-y: Fix y\n\nmore evidence\n";
-
-    const UNDEPENDING: &str = "### Draft: Fix it\n\nthe new body\n\nDepends: none\n";
-
-    /// The stored rows the review `sp-r1` of the follow-up `sp-f1`, filed from `sp-b`, is read
-    /// from: a split piece's where `verb` is `split`.
-    struct FollowupReview {
-        verb: &'static str,
-        metadata: serde_json::Map<String, serde_json::Value>,
-    }
-
-    fn child_of(state: bead::BeadState, express: bool) -> Held {
-        let world = Held {
-            express,
-            filer_state: Some(state),
-            ..Held::default()
-        };
-        let parent = ("sp-f1".into(), "sp-b".into(), "parent-child".into());
-        world.edges.borrow_mut().push(parent);
-        world
-    }
-
-    fn edges_of(world: &Held) -> Vec<String> {
-        let edges = world.edges.borrow();
-        edges
-            .iter()
-            .map(|(id, on, kind)| format!("{id} {kind} {on}"))
-            .collect()
-    }
-
-    const UNCHANGED: &str = "Drafted by Skuld: sp-r1\n\nthe new body\n\nDepends: none\n";
-    const WAITING: &str = "Drafted by Skuld: sp-r1\n\nthe new body\n\nDepends: sp-b\n";
-
-    /// The source-check pass `sp-pass` over the review `sp-r1`, applying a match into `world`.
-    struct PassOverReview<'a> {
-        world: &'a Held,
-    }
-
-    fn no_supersede(_: &str, _: &str) -> Result<(), String> {
-        panic!("nothing is superseded")
-    }
-
-    const AMEND: &str = "### Amend sp-x: Fix x\n\nnew evidence\n";
-
-    type Effect = (&'static str, String, String);
-
-    fn effect(what: &'static str, a: &str, b: &str) -> Effect {
-        (what, a.to_string(), b.to_string())
-    }
-
-    /// Records every write `work done` and the apply-on-match path make; `sp-x` is `state` and
-    /// titled `title`, everything else waits.
-    struct Writes {
-        state: bead::BeadState,
-        title: &'static str,
-        made: std::cell::RefCell<Vec<(&'static str, String)>>,
-    }
-
-    impl Writes {
-        fn new(state: bead::BeadState, title: &'static str) -> Writes {
-            Writes {
-                state,
-                title,
-                made: Default::default(),
-            }
-        }
-        fn made(&self, what: &'static str, on: &str) -> Result<(), String> {
-            self.made.borrow_mut().push((what, on.to_string()));
-            Ok(())
-        }
-    }
-
-    const REPLACE: &str = "### Replace sp-x: Fix x\n\n## Outcome\nwhole new body\n";
 
     fn queued_json(id: &str) -> String {
         let r = crate::control::work_requests::WorkRequest {
@@ -6951,43 +6786,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(name(None).unwrap(), "local/main");
-    }
-
-    #[test_id(tit37ci)]
-    #[test]
-    fn a_serving_broker_keeps_a_show_and_records_every_verdict_for_the_scheduler() {
-        let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let recorded = |w: &[&str]| super::recorded_for_scheduler("source-verdict", &words(w));
-        assert!(!recorded(&["show", "--actor", "source-check"]));
-        assert!(!recorded(&[
-            "show",
-            "--part",
-            "2",
-            "--packet",
-            "ab",
-            "--actor",
-            "source-check"
-        ]));
-        assert!(!recorded(&["show", "sp-x", "--actor", "dwarf"]));
-        for verdict in [&["match"][..], &["gaps", "1"]] {
-            let mut call = verdict.to_vec();
-            call.extend(["--stdin", "ledger", "--actor", "source-check"]);
-            assert!(recorded(&call), "{verdict:?}");
-        }
-    }
-
-    #[test_id(t3p81zl)]
-    #[test]
-    fn a_pass_show_named_in_prose_is_still_checked_as_the_pass_show() {
-        for line in [
-            "`work source-verdict show` prints the packet",
-            "run work source-verdict show then judge",
-            "`work source-verdict show` <request> is yours",
-        ] {
-            assert_eq!(refused_ops("builder", line), ["source-verdict"], "{line}");
-        }
-        let read = "what `work source-verdict show <request>` prints.";
-        assert!(refused_ops("builder", read).is_empty());
     }
 
     #[test_id(tiifcmo)]
@@ -8784,36 +8582,6 @@ mod tests {
         );
     }
 
-    #[test_id(trs342w)]
-    #[test]
-    fn the_departure_may_file_the_item_its_entry_lands_on() {
-        let sent = [
-            "Steward departure: sp-x",
-            "--for",
-            "builder",
-            "--repo",
-            "deck",
-            "--actor",
-        ]
-        .map(String::from);
-        assert_eq!(gate("file", &sent), Ok(()));
-    }
-
-    #[test_id(tj4zvm2)]
-    #[test]
-    fn a_ruling_may_file_the_item_it_lands_on() {
-        let sent = [
-            "Steward ruling: product brief of deck on ask sp-a",
-            "--for",
-            "builder",
-            "--repo",
-            "deck",
-            "--actor",
-        ]
-        .map(String::from);
-        assert_eq!(gate("file", &sent), Ok(()));
-    }
-
     #[test_id(t2529uy)]
     #[test]
     fn the_hold_diagnosis_verbs_are_the_wardens_and_the_sweep_may_file_and_note_but_not_run_them() {
@@ -9670,46 +9438,6 @@ mod tests {
         assert_eq!(rec.len(), 1, "a record is no work: no lifecycle row");
     }
 
-    #[test_id(t0e3s2s)]
-    #[test]
-    fn a_contract_fix_filing_reaches_bead_sh_and_its_guard_admits_it() {
-        let given = [
-            "T",
-            "--for",
-            "source-check",
-            "--repo",
-            "deck",
-            "--contract-fix",
-            "--answer-refusal",
-        ];
-        let steps = plan("sp", "file", "-", &call(&given, "source-check-dispatch")).unwrap();
-        let Step::Tool { args, .. } = &steps[0] else {
-            panic!("{steps:?}")
-        };
-        assert!(
-            !args.iter().any(|a| a == "--answer-refusal"),
-            "bead.sh knows no such flag: {args:?}"
-        );
-        let fix = args.iter().any(|a| a == "--contract-fix");
-        let labels = ::bead::with_contract_fix("source-check,repo:deck".into(), fix);
-        let labels: Vec<String> = labels.split(',').map(str::to_string).collect();
-        assert!(
-            labels.iter().any(|l| l == "repo-contract-fix"),
-            "{labels:?}"
-        );
-        let unmet = ::bead::filing::Contract::new("spira", |_| {
-            Ok(::bead::filing::CheckRun {
-                code: Some(1),
-                stdout: "not met checks\n".into(),
-                ..Default::default()
-            })
-        });
-        let admit =
-            |labels: &[String]| ::bead::filing::contract_guard("deck", labels, &unmet, &|_| None);
-        assert!(admit(&labels).is_ok());
-        assert!(admit(&labels[..2]).is_err());
-    }
-
     #[test_id(te7u48e)]
     #[test]
     fn file_passes_the_issue_statement_on_to_bead_sh() {
@@ -9907,80 +9635,6 @@ mod tests {
             elsewhere.contains("elsewhere") && elsewhere.contains("usage: work ask --subject"),
             "{elsewhere}"
         );
-    }
-
-    #[test_id(todolot)]
-    #[test]
-    fn a_source_check_ask_goes_to_the_concierge_and_never_the_operator() {
-        let ask = |actor: &str, extra: &[&str]| {
-            let base = [
-                "--subject",
-                "May I?",
-                "--kind",
-                "question",
-                "--default",
-                "d",
-            ];
-            plan(
-                "sp",
-                "ask",
-                "sp-me1",
-                &call(&[&base[..], extra].concat(), actor),
-            )
-        };
-        for (actor, mailbox) in [("source-check", "concierge"), ("builder", "operator")] {
-            let p = ask(actor, &[]).unwrap();
-            let Step::Ask { args, .. } = &p[0] else {
-                panic!("{p:?}")
-            };
-            assert_eq!(args[..2], v(&["send", mailbox])[..], "{actor}: {args:?}");
-        }
-        let (code, why) = ask("source-check", &["--to", "operator"]).unwrap_err();
-        assert_eq!(code, REFUSED, "{why}");
-        assert!(why.contains("--to concierge"), "{why}");
-        ask("builder", &["--to", "operator"]).unwrap();
-    }
-
-    #[test_id(tj1t4ed)]
-    #[test]
-    fn a_source_check_blocked_call_to_the_operator_is_refused_and_sends_nothing() {
-        let dir = testkit::TempDir::new("blocked-source-check");
-        let sent = dir.path().join("sent");
-        let mail = dir.path().join("mail");
-        testkit::write_exe(
-            &mail,
-            &format!("#!/bin/sh\necho \"$@\" > '{}'\n", sent.display()),
-        );
-        let _env = testkit::env(&[("SPIRA_MAIL_SH", Some(&mail.to_string_lossy()))]);
-        let blocked = |actor: &str, extra: &[&str]| {
-            let args: Vec<String> = ["Has the run passed?", "--default", "wait"]
-                .iter()
-                .chain(extra)
-                .chain(&["--actor", actor])
-                .map(|a| a.to_string())
-                .collect();
-            super::cmd_blocked("sp-x", &args)
-        };
-        let classed = ["--class", "design", "--class-basis", "b", "--read", "r"];
-        let named = [&["--to", "operator"][..], &classed].concat();
-        for extra in [&classed[..], &named] {
-            let (code, out) = blocked("source-check", extra);
-            assert_eq!(code, REFUSED, "{extra:?}: {out}");
-            assert!(out.contains("--to concierge"), "{extra:?}: {out}");
-            assert!(!sent.exists(), "{extra:?}");
-        }
-        for (actor, extra, mailbox) in [
-            ("source-check", &["--to", "concierge"][..], "concierge"),
-            ("builder", &classed[..], "operator"),
-        ] {
-            let (_, out) = blocked(actor, extra);
-            let argv = std::fs::read_to_string(&sent).unwrap();
-            assert!(
-                argv.starts_with(&format!("send {mailbox}")),
-                "{argv}\n{out}"
-            );
-            std::fs::remove_file(&sent).unwrap();
-        }
     }
 
     #[test_id(tbrg284)]

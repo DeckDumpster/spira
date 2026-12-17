@@ -2960,78 +2960,6 @@ fn activation_holds_a_retired_key_the_release_being_replaced_still_declares() {
     assert!(txn.deferred.is_empty());
 }
 
-#[test_id(tkwmzx5)]
-#[test]
-fn a_box_holding_the_reviewer_persona_keeps_it_through_the_retiring_activation_and_loses_it_at_the_next(
-) {
-    let w = World::with_git(delta_git(""));
-    let spec = w.cfg.toml_spec().unwrap();
-    file(
-        Path::new(&spec),
-        "[spira]\nid_prefix = \"sp\"\n[persona.reviewer]\nmodel = \"claude-opus-5-5\"\n[persona.steward]\nmodel = \"claude-opus-5-5\"\n",
-    );
-    let root = spira_config::resolve::checkout_root_for_process().unwrap();
-    let text = spira_config::delta::delta_text(&root.join("spira"))
-        .unwrap()
-        .unwrap();
-    let shipped = config_delta::Delta::parse(&text).unwrap();
-    let state = w.cfg.state_dir().unwrap();
-    fs::create_dir_all(&state).unwrap();
-    let live = || {
-        fs::read_to_string(&spec)
-            .unwrap()
-            .parse::<toml::Table>()
-            .unwrap()
-    };
-    let activate = |rel: &Path, delta: &config_delta::Delta| {
-        let txn = config_delta::prepare(&w.cfg, rel, delta, true).unwrap();
-        txn.apply_pre().unwrap();
-        config_delta::save_retired(&state, &txn.deferred).unwrap();
-        txn.apply_post().unwrap();
-        txn
-    };
-    fs::create_dir_all(&w.cfg.releases).unwrap();
-    let switch = |to: &Path| {
-        let _ = fs::remove_file(w.cfg.releases.join("current"));
-        std::os::unix::fs::symlink(to, w.cfg.releases.join("current")).unwrap();
-    };
-    let previous = tree_declaring(&w.cfg.releases.join("previous"), &[]);
-    switch(&previous);
-
-    let release = |name: &str| {
-        let rel = tree_declaring(&w.cfg.releases.join(name), &[]);
-        fs::create_dir_all(rel.join("bin")).unwrap();
-        testkit::write_exe(rel.join("bin/spira-config"), "#!/bin/sh\nexit 0\n");
-        rel
-    };
-    let first = release("first");
-    let txn = activate(&first, &shipped);
-    assert!(
-        live()["persona"]
-            .as_table()
-            .unwrap()
-            .contains_key("reviewer"),
-        "the previous release's gate still reads it: {:?}",
-        live()
-    );
-    assert!(
-        txn.deferred.contains(&"persona.reviewer".to_string()),
-        "{:?}",
-        txn.deferred
-    );
-
-    switch(&first);
-    let second = release("second");
-    activate(&second, &config_delta::Delta::default());
-    let after = live();
-    let personas = after["persona"].as_table().unwrap();
-    assert!(!personas.contains_key("reviewer"), "{after:?}");
-    assert_eq!(
-        personas["steward"]["model"].as_str(),
-        Some("claude-opus-5-5")
-    );
-}
-
 #[test_id(t9wvj3w)]
 #[test]
 fn activation_keeps_a_retired_key_the_release_being_activated_declares_again() {
@@ -3443,52 +3371,6 @@ fn completion_takes_a_retired_persona_off_an_explicit_roster() {
         Some(toml::Value::String("builder".into()))
     );
     assert_eq!(roster("[spira]\nrunes = [\"builder\"]\n"), None);
-}
-
-#[test_id(tcbo04k)]
-#[test]
-fn a_release_shipping_source_check_over_one_that_does_not_rosters_it_and_gives_it_a_model() {
-    let root = spira_config::resolve::checkout_root_for_process().unwrap();
-    let tmp = TempDir::new("complete-source-check");
-    let active = tree_declaring(&tmp.path().join("old"), &[]);
-    fs::create_dir_all(active.join("spira/runes")).unwrap();
-    file(&active.join("spira/runes/builder.rune"), "");
-    let shipped = config_delta::load(&root).unwrap();
-    let cfg: toml::Table = "[spira]\nrunes = [\"builder\"]\n".parse().unwrap();
-    let d = config_delta::complete(&[cfg], &root, Some(&active), shipped)
-        .unwrap()
-        .expect("a delta");
-    let roster = d.replaced.get("spira.runes").expect("a roster").to_string();
-    assert!(
-        roster.contains("source-check") && roster.contains("builder"),
-        "{roster}"
-    );
-    assert!(
-        d.added.contains_key("persona.source-check.model")
-            || d.replaced.contains_key("persona.source-check.model"),
-        "{d:?}"
-    );
-    let text = fs::read_to_string(root.join("spira/testlib/complete.toml")).unwrap();
-    let mut doc: toml::Table = text.parse().unwrap();
-    doc["persona"]
-        .as_table_mut()
-        .unwrap()
-        .remove("source-check");
-    for (key, value) in d.added.iter().chain(d.replaced.iter()) {
-        let mut at = &mut doc;
-        let parts: Vec<&str> = key.split('.').collect();
-        for part in &parts[..parts.len() - 1] {
-            at = at
-                .entry(part.to_string())
-                .or_insert_with(|| toml::Value::Table(Default::default()))
-                .as_table_mut()
-                .unwrap();
-        }
-        at.insert(parts[parts.len() - 1].to_string(), value.clone());
-    }
-    let out = tmp.path().join("activated.toml");
-    fs::write(&out, doc.to_string()).unwrap();
-    spira_config::load(&out).expect("the strict load of the activated config passes");
 }
 
 #[test_id(t3g74g0)]

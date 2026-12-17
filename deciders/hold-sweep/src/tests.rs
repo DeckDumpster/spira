@@ -939,7 +939,7 @@ fn the_decider_declares_the_holds_of_each_kind_the_open_asks_and_one_beads_histo
     assert_eq!(named(ROW)[2], cursor);
     assert_eq!(named(ISSUE)[6], cursor);
     assert!(!named(ISSUE).contains(&Arg::text("show")), "an unknown bead is an error from content show, and the cursor is none between beads");
-    assert_eq!(asks.len(), 9);
+    assert_eq!(asks.len(), 8);
 }
 
 #[test_id(tfzb4qc)]
@@ -1072,11 +1072,5 @@ fn a_hold_placed_as_the_pass_began_is_judged_by_the_next_pass_not_this_one() {
     assert!(got.mails().is_empty(), "{:?}", got.mails());
     assert_eq!(got.wake, Some((NOW + 1) * 1000));
     assert_eq!(run.pass(NOW + 1, ok).mails().len(), 1);
-}
-
-fn filing() -> Vec<String> {
-    ["work", "sp-a", "issue-match", "file", "--actor", "reconciler"]
-        .map(String::from)
-        .to_vec()
 }
 

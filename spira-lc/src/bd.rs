@@ -234,27 +234,6 @@ pub(crate) fn github_ref(bead_id: &str) -> Result<Option<String>, String> {
     Ok(external_ref_of(bead_id)?.filter(|r| r.starts_with("github:")))
 }
 
-/// Every item that carries the GitHub issue `reference`.
-pub(crate) fn of_issue(reference: &str) -> Result<Vec<String>, String> {
-    let argv = [
-        "list",
-        "--all",
-        "--limit",
-        "0",
-        "--external-ref",
-        reference,
-        "--json",
-    ]
-    .map(String::from);
-    let printed = store(|sql, db| content_sql::answer(sql, db, &argv))?;
-    let rows: Vec<serde_json::Value> =
-        serde_json::from_str(&printed).map_err(|e| format!("the items of {reference}: {e}"))?;
-    Ok(rows
-        .iter()
-        .filter_map(|r| r["id"].as_str().map(str::to_string))
-        .collect())
-}
-
 /// The bound bead's own `repo:<name>` label, so `file-followup`/`split` never ask the
 /// dwarf for a repo it could get wrong.
 pub fn repo_label(bead_id: &str) -> Result<Option<String>, String> {
@@ -381,11 +360,6 @@ pub enum Issue<'a> {
     Unstated,
     Named(&'a str),
     Absent,
-    /// A redraft of `request`; `resolves` is whether that request resolves to an issue.
-    Redraft {
-        request: &'a str,
-        resolves: bool,
-    },
 }
 
 impl Issue<'_> {
@@ -394,14 +368,6 @@ impl Issue<'_> {
             Issue::Unstated => vec![],
             Issue::Named(r) => vec!["--issue", r],
             Issue::Absent => vec!["--no-issue"],
-            Issue::Redraft {
-                request,
-                resolves: true,
-            } => vec!["--redraft-of", request],
-            Issue::Redraft {
-                request,
-                resolves: false,
-            } => vec!["--redraft-of", request, "--no-issue"],
         }
     }
 }

@@ -47,16 +47,6 @@ fn snapshot(store: Vec<gh::KnownRef>, accept: Vec<gh::Accept>) -> String {
     .unwrap()
 }
 
-fn untrusted() -> gh::KnownRef {
-    gh::KnownRef {
-        id: "sp-untrusted".into(),
-        ext_ref: format!("github-untrusted:{SLUG}#6"),
-        labels: vec![],
-        state: "READY".into(),
-        updated_at: 0,
-    }
-}
-
 type Told = Arc<std::sync::Mutex<Vec<Result<String, String>>>>;
 
 fn rig(

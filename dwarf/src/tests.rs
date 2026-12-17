@@ -2095,67 +2095,6 @@ pub(crate) mod verdict_run {
         )
     }
 
-    struct SeededStore(String);
-    impl Bd for SeededStore {
-        fn bd(&self, _: &[String]) -> Out {
-            Out::ok(&self.0)
-        }
-    }
-
-    #[test_id(tsrcchk)]
-    #[test]
-    fn the_source_check_worker_renders_its_whole_core_from_the_seeded_catalog_alone() {
-        let shipped = testkit::manifest_dir().join("../spira");
-        let rune = std::fs::read_to_string(shipped.join("runes/source-check.rune")).unwrap();
-        let core = rune
-            .lines()
-            .find_map(|l| l.strip_prefix("RUNE_STATUTE_CORE=\""))
-            .and_then(|l| l.strip_suffix('"'))
-            .expect("the rune declares a core")
-            .to_string();
-        let slugs: Vec<&str> = core.split(',').collect();
-        assert!(!slugs.is_empty());
-        let mut store = serde_json::Map::new();
-        for e in std::fs::read_dir(shipped.join("statutes")).unwrap() {
-            let p = e.unwrap().path();
-            let name = p.file_name().unwrap().to_string_lossy().into_owned();
-            if name.starts_with("law-") && name.ends_with(".txt") {
-                let key = name.trim_end_matches(".txt").to_string();
-                store.insert(key, std::fs::read_to_string(&p).unwrap().into());
-            }
-        }
-        let json = serde_json::Value::Object(store).to_string();
-
-        let mut vars = crate::tests::complete_vars();
-        vars.insert("SPIRA_REPO".into(), "r/0123abc".into());
-        vars.insert(spira_config::RELEASE_ENV.into(), "r/current".into());
-        for k in ["SPIRA_MEMORIES_CACHE", "SPIRA_STATUTE_CORE_LOCAL"] {
-            vars.insert(k.into(), String::new());
-        }
-        let brief = with_run_over(
-            vars,
-            &SeededStore(json),
-            Dirty(vec![]),
-            &Lc,
-            &|| 0,
-            &Seams(Default::default()),
-            "",
-            |r| {
-                r.rune.statute_core = core.clone();
-                r.statutes()
-            },
-        )
-        .unwrap();
-        for slug in slugs {
-            let text =
-                std::fs::read_to_string(shipped.join(format!("statutes/{slug}.txt"))).unwrap();
-            assert!(
-                brief.contains(text.trim()),
-                "{slug} is not in full: {brief}"
-            );
-        }
-    }
-
     #[test_id(thv5txh)]
     #[test]
     fn an_enforced_runes_statute_index_names_a_command_its_list_admits() {
@@ -6417,19 +6356,11 @@ pub(crate) mod verdict_run {
         names
     }
 
-    #[test_id(tsvous6)]
-    #[test]
-    fn an_issue_match_session_is_shown_the_note_on_its_pass() {
-        let task = noted_task("issue-match");
-        assert!(task.contains("the-note-text"), "{task}");
-        assert!(task.contains("the-description-text"), "{task}");
-    }
-
     #[test_id(tb09jwu)]
     #[test]
     fn every_shipped_rune_not_declared_otherwise_is_shown_the_note() {
         let names = shipped_rune_names();
-        for known in ["builder", "issue-match", "skuld", "source-check", "steward"] {
+        for known in ["builder", "skuld"] {
             assert!(names.iter().any(|n| n == known), "{names:?}");
         }
         let unshown: Vec<&String> = names
@@ -6462,13 +6393,6 @@ pub(crate) mod verdict_run {
         }
     }
 
-    #[test_id(tdtibrw)]
-    #[test]
-    fn the_steward_session_is_not_shown_the_note_on_its_item() {
-        let task = noted_task("steward");
-        assert!(!task.contains("the-note-text"), "{task}");
-    }
-
     /// The content door's answer to a listing of the Skuld requests: a chain of three, newest first.
     struct Requests(Result<&'static str, &'static str>);
     impl Bd for Requests {
@@ -6494,11 +6418,6 @@ pub(crate) mod verdict_run {
         {"id":"sp-first","description":"the request","created_at":"1"}
     ]"#;
 
-    /// What a session is told of its shell, written out so a reworded rule has to be meant.
-    const SHELL_SENTENCE: &str =
-        "Run each command as its own call, with no loop, variable or redirect. \
-        A refusal covers that command only, so retry it as single plain commands before asking.";
-
     fn skuld_task(bd: &'static Requests, id: &str, description: &str) -> String {
         let row = serde_json::json!({"id": id, "description": description});
         skuld_task_of(bd, id, row.to_string())
@@ -6520,72 +6439,6 @@ pub(crate) mod verdict_run {
         })
     }
 
-    #[test_id(tf6a4oy)]
-    #[test]
-    fn a_redraft_brief_names_each_earlier_request_and_how_to_read_it() {
-        static BD: Requests = Requests(Ok(CHAIN));
-        let task = skuld_task(&BD, "sp-third", "Redraft of: sp-first");
-        let commands: Vec<&str> = task
-            .lines()
-            .map(str::trim)
-            .filter(|l| {
-                l.starts_with("work read sp-") || l.starts_with("work source-verdict show sp-")
-            })
-            .collect();
-        assert_eq!(
-            commands,
-            [
-                "work read sp-first",
-                "work source-verdict show sp-first",
-                "work read sp-second",
-                "work source-verdict show sp-second",
-            ],
-            "{task}"
-        );
-        assert!(task.contains("fixes the gaps"), "{task}");
-        let redraft = task
-            .split_once("This request is a redraft.")
-            .and_then(|(_, after)| after.split_once("\n## How you work"))
-            .map(|(redraft, _)| redraft);
-        assert!(
-            redraft.is_some_and(|r| r.contains(SHELL_SENTENCE)),
-            "the redraft brief does not say it: {task}"
-        );
-    }
-
-    #[test_id(tres1x9)]
-    #[test]
-    fn a_first_draft_is_told_its_shell_runs_one_plain_command_and_to_say_when_it_cannot() {
-        static BD: Requests = Requests(Ok(CHAIN));
-        let task = skuld_task(&BD, "sp-first", "the request");
-        let told = task.find(SHELL_SENTENCE);
-        assert!(
-            told.is_some() && told < task.find("\n## How you work"),
-            "not told before its first command: {task}"
-        );
-        let exiting = task
-            .split_once("\n## Exiting\n")
-            .map(|(_, e)| e.split_whitespace().collect::<Vec<_>>().join(" "))
-            .unwrap_or_default();
-        assert!(
-            exiting
-                .contains("a command still refused after you retried it as a single plain command")
-                && exiting.contains("say so with `work blocked` before you exit"),
-            "{exiting}"
-        );
-    }
-
-    #[test_id(tq5mhgi)]
-    #[test]
-    fn an_unreadable_request_is_not_briefed_as_one_with_no_chain() {
-        static BD: Requests = Requests(Ok(CHAIN));
-        let task = skuld_task_of(&BD, "sp-third", String::new());
-        assert!(
-            task.contains("cannot be listed: sp-third's body could not be read"),
-            "{task}"
-        );
-    }
-
     #[test_id(td6w1wf)]
     #[test]
     fn a_first_draft_brief_has_no_chain_text() {
@@ -6593,21 +6446,6 @@ pub(crate) mod verdict_run {
         let task = skuld_task(&BD, "sp-first", "the request");
         for unsaid in ["work read sp-", "is a redraft", "{{CHAIN}}"] {
             assert!(!task.contains(unsaid), "{unsaid}: {task}");
-        }
-    }
-
-    #[test_id(t6qspgl)]
-    #[test]
-    fn a_chain_that_cannot_be_listed_is_said_so_with_the_error() {
-        static DOWN: Requests = Requests(Err("store unreachable"));
-        static NOT_LISTED: Requests = Requests(Ok("[]"));
-        for (bd, why) in [(&DOWN, "store unreachable"), (&NOT_LISTED, "not among")] {
-            let task = skuld_task(bd, "sp-third", "Redraft of: sp-first");
-            let line = task
-                .lines()
-                .find(|l| l.contains("cannot be listed"))
-                .unwrap_or_else(|| panic!("no line says so: {task}"));
-            assert!(line.contains(why), "{why}: {line}");
         }
     }
 

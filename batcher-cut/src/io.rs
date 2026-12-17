@@ -7069,41 +7069,6 @@ mod steward_pool_tests {
         assert_eq!(kept, ["sp-a"], "{left:?}");
         assert!(wrote.is_empty(), "{wrote:?}");
     }
-
-    /// The holds the bead machine leaves on a submitted tip of an item naming images, once
-    /// its pass has recorded `none` for it, when `matched`.
-    fn match_holds(matched: bool) -> Vec<&'static str> {
-        use lifecycle::bead::{apply, BeadEvent, BeadEventKind, BeadState, LifecycleRow};
-        let tip = "a".repeat(40);
-        let mut row = LifecycleRow::filed("sp-a");
-        row.state = BeadState::Submitted;
-        row.tip = Some(tip.clone());
-        let mut kinds = vec![BeadEventKind::AwaitMatch { required: true }];
-        kinds.extend(matched.then_some(BeadEventKind::Matched { tip }));
-        for kind in kinds {
-            let ev = BeadEvent {
-                expect: row.state,
-                version: row.version,
-                kind,
-                actor: "t".into(),
-                at: None,
-            };
-            let out = apply(&row, &ev);
-            assert!(out.applied, "{:?}", out.refusal);
-            row = out.row;
-        }
-        row.holds.iter().map(|h| h.as_str()).collect()
-    }
-
-    #[test_id(tecsmta)]
-    #[test]
-    fn a_member_held_for_its_issues_images_is_cut_only_once_matched() {
-        let (kept, left, _) = pool("", &match_holds(false));
-        assert!(kept.is_empty(), "{kept:?}");
-        assert_eq!(left, ["held-issue-match"]);
-        let (kept, left, _) = pool("", &match_holds(true));
-        assert_eq!(kept, ["sp-a"], "{left:?}");
-    }
 }
 
 #[cfg(test)]

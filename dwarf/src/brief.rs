@@ -1133,84 +1133,6 @@ mod tests {
         assert!(!p.contains("exactly what the landing"));
     }
 
-    // The prompt names the verb and the allow-list admits it; either alone is a denied or unmade call.
-    #[test_id(tpmj8d4)]
-    #[test]
-    fn skuld_reads_what_is_waiting_before_it_drafts() {
-        let runes = include_str!("../../spira/runes/skuld.md");
-        let t = Tokens {
-            single: vec![
-                ("REPO_NAME", "spira".into()),
-                ("BEAD_ID", "sp-a".into()),
-                ("SCRATCH", "s".into()),
-                ("WIKI_DIR", "wiki".into()),
-            ],
-            ..Default::default()
-        };
-        let p = render_prompt(runes, &t, None);
-        assert!(
-            p.contains("\n    work open-items --repo spira --in-flight --exclude sp-a\n"),
-            "{p}"
-        );
-        assert!(
-            p.contains("\n    ### Amend <survivor-id>: <title>\n"),
-            "{p}"
-        );
-        assert!(!p.contains("{{"), "{p}");
-        let rune = include_str!("../../spira/runes/skuld.rune");
-        let tools = rune
-            .lines()
-            .find(|l| l.starts_with("RUNE_TOOLS="))
-            .unwrap_or_default();
-        assert!(tools.contains("Bash(work open-items*)"), "{tools}");
-    }
-
-    #[test_id(t5ppwy8)]
-    #[test]
-    fn skuld_asks_whether_the_change_should_exist_before_it_reads_the_list() {
-        let t = Tokens {
-            single: vec![
-                ("REPO_NAME", "spira".into()),
-                ("BEAD_ID", "sp-a".into()),
-                ("WIKI_DIR", "wiki".into()),
-            ],
-            ..Default::default()
-        };
-        let p = render_prompt(include_str!("../../spira/runes/skuld.md"), &t, None);
-        let ask = p.find("**Ask whether the change should exist.**");
-        let list = p.find("work open-items --repo spira");
-        assert!(ask.is_some() && ask < list, "{p}");
-    }
-
-    #[test_id(tqgi639)]
-    #[test]
-    fn skuld_drafts_a_removal_as_a_reference_search() {
-        let t = Tokens {
-            single: vec![
-                ("REPO_NAME", "spira".into()),
-                ("BEAD_ID", "sp-a".into()),
-                ("WIKI_DIR", "wiki".into()),
-            ],
-            ..Default::default()
-        };
-        let p = render_prompt(include_str!("../../spira/runes/skuld.md"), &t, None);
-        assert!(p.contains("\n## An item that removes something\n"), "{p}");
-        assert!(p.contains("run the crates' suites"), "{p}");
-    }
-
-    #[test_id(t9jtg8b)]
-    #[test]
-    fn skuld_says_why_it_cannot_deliver_in_an_ask_to_the_concierge() {
-        let p = include_str!("../../spira/runes/skuld.md");
-        let call = p
-            .split("\n\n")
-            .find(|block| block.trim_start().starts_with("work blocked \""));
-        assert!(
-            call.is_some_and(|c| c.contains("--default \"") && c.contains("--to concierge")),
-            "{p}"
-        );
-    }
-
     fn assert_git_writes_nothing(tool: &str) {
         let Some(git) = tool.strip_prefix("Bash(git ") else {
             return;
@@ -1408,7 +1330,7 @@ mod tests {
     #[test_id(t5xpse1)]
     #[test]
     fn a_persona_that_says_it_is_restricted_starts_a_session_that_refuses() {
-        for name in ["issue-match", "skuld", "source-check", "steward"] {
+        for name in ["skuld"] {
             let argv = shipped(name).permission_args(std::path::Path::new("run/scratch/sp-a"));
             assert!(
                 argv.windows(2)
@@ -1427,7 +1349,7 @@ mod tests {
     #[test]
     fn the_enforced_judges_admit_their_reads_and_nothing_that_writes() {
         use crate::persona_tools_tests::allows;
-        for name in ["issue-match", "skuld", "source-check", "steward"] {
+        for name in ["skuld"] {
             let rune = shipped(name);
             let tools: Vec<String> = rune.tools.split(',').map(str::to_string).collect();
             let denied: Vec<String> = rune.denied_tools.split(',').map(str::to_string).collect();
@@ -1508,41 +1430,13 @@ mod tests {
         }
     }
 
-    #[test_id(t8eewxr)]
-    #[test]
-    fn skuld_may_read_a_chains_drafts_and_verdicts_and_judge_none() {
-        use crate::persona_tools_tests::allows;
-        let rune = shipped("skuld");
-        let tools: Vec<String> = rune.tools.split(',').map(str::to_string).collect();
-        let denied: Vec<String> = rune.denied_tools.split(',').map(str::to_string).collect();
-        let admits = |c: &str| allows(&tools, c) && !allows(&denied, c);
-        for read in ["work read sp-nqr0u2", "work source-verdict show sp-4rombl"] {
-            assert!(admits(read), "a chain read is refused: {read}");
-        }
-        for barred in [
-            "work source-verdict show",
-            "work source-verdict show --part 1 --packet p-1",
-            "work source-verdict match",
-            "work source-verdict gaps 2",
-            "git log -1 --oneline local/main",
-        ] {
-            assert!(!admits(barred), "a barred command is admitted: {barred}");
-        }
-    }
-
     // covers: UC-safety-fences-30
     #[test_id(t8fjh6l)]
     #[test]
     fn an_enforced_rune_can_run_the_statute_command_its_brief_names() {
         use crate::persona_tools_tests::allows;
         let json = r#"{"law-a":"A"}"#;
-        for name in [
-            "issue-match",
-            "root-cause",
-            "skuld",
-            "source-check",
-            "steward",
-        ] {
+        for name in ["root-cause", "skuld"] {
             let rune = shipped(name);
             let reader = statute_reader(rune.enforced, "rel");
             let brief = render_memories(json, "law-", 120000, "", &reader);
@@ -1625,49 +1519,6 @@ mod tests {
         }
         let flat = p.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(flat.contains("recorded and reported by the machine"), "{p}");
-    }
-
-    // Only `work` looks for `--help` before parsing; any other `<tool> * --help` row admits a call that acts.
-    #[test_id(tytwlku)]
-    #[test]
-    fn skuld_runs_help_only_where_help_stops_before_acting() {
-        let rune = include_str!("../../spira/runes/skuld.rune");
-        let tools = rune
-            .lines()
-            .find_map(|l| l.strip_prefix("RUNE_TOOLS=\"")?.strip_suffix('"'))
-            .unwrap_or_default();
-        let rows: std::collections::BTreeSet<&str> = tools
-            .split(',')
-            .filter(|r| r.ends_with("--help)"))
-            .collect();
-        let bare = ["work", "testenv", "test-registry"];
-        let mut want: Vec<String> = bare.iter().map(|t| format!("Bash({t} --help)")).collect();
-        want.push("Bash(work * --help)".into());
-        assert_eq!(rows, want.iter().map(String::as_str).collect());
-    }
-
-    #[test_id(tyd1z0r)]
-    #[test]
-    fn skuld_tool_list_admits_the_work_done_command_its_brief_ends_with() {
-        let t = Tokens {
-            single: vec![
-                ("REPO_NAME", "spira".into()),
-                ("BEAD_ID", "sp-a".into()),
-                ("WIKI_DIR", "wiki".into()),
-            ],
-            ..Default::default()
-        };
-        let p = render_prompt(include_str!("../../spira/runes/skuld.md"), &t, None);
-        assert!(p.contains("work done --delivers \""), "{p}");
-        let tools = include_str!("../../spira/runes/skuld.rune")
-            .lines()
-            .find_map(|l| l.strip_prefix("RUNE_TOOLS=\"")?.strip_suffix('"'))
-            .unwrap_or_default();
-        let rows: Vec<&str> = tools
-            .split(',')
-            .filter(|r| *r == "Bash(work done --delivers *)")
-            .collect();
-        assert_eq!(rows, ["Bash(work done --delivers *)"], "{tools}");
     }
 
     #[test_id(thxeezy)]

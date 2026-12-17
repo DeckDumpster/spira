@@ -1155,51 +1155,6 @@ mod tests {
     use super::Session;
     use drafts::notes::{join, Note, Notebook, SESSION};
 
-    fn by(writes: &[(&str, &str)]) -> Notebook {
-        let mut book = Notebook::default();
-        for (writer, text) in writes {
-            book.write(writer, text);
-        }
-        book
-    }
-
-    #[test_id(tmuoozk)]
-    #[test]
-    fn a_second_write_of_one_title_replaces_the_first_in_place() {
-        let first = "### Draft: A\n\nold a\n\nOpen: x\n### Draft: B\n\nb text\nOpen: y";
-        let merged = by(&[
-            (SESSION, first),
-            (SESSION, "### Draft: A\n\nnew a\n\nOpen: z"),
-        ])
-        .notes;
-        assert_eq!(
-            merged,
-            "### Draft: A\n\nnew a\n\nOpen: z\n### Draft: B\n\nb text\nOpen: y"
-        );
-        assert!(!merged.contains("old a"));
-    }
-
-    #[test_id(t6isv9q)]
-    #[test]
-    fn a_draft_ends_before_a_harness_note_and_a_plain_note_is_not_merged() {
-        let held = [
-            (SESSION, "### Draft: A\n\na1"),
-            ("dwarf", "Submitted: work committed on branch x"),
-        ];
-        let mut book = by(&held);
-        let merged = by(&held).write(SESSION, "### Draft: A\n\na2").notes.clone();
-        assert_eq!(
-            merged,
-            "### Draft: A\n\na2\nSubmitted: work committed on branch x"
-        );
-        let plain = "just a note\n## Draft: not a heading";
-        let before = book.notes.clone();
-        assert_eq!(
-            book.write(SESSION, plain).notes,
-            format!("{before}\n{plain}")
-        );
-    }
-
     const DESIGN: &str = "# Agent tools\n\n## Intent\n\nLet an agent save a card.\n\n## User path\n\n1. Sign in.\n2. Save a card.\n\n## Test strategy\n\nfoo\n";
 
     fn sv(a: &[&str]) -> Vec<String> {

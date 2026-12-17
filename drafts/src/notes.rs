@@ -302,29 +302,6 @@ mod tests {
         assert_eq!(cut("", ""), Ok(vec![]));
     }
 
-    #[test_id(t1gsvp3)]
-    #[test]
-    fn a_resend_replaces_its_draft_and_leaves_every_other_note() {
-        let (notes, record) = written(&[
-            (SESSION, "### Draft: A\n\nold\nOpen: q"),
-            ("dwarf", "Returned unchanged by dwarf: x"),
-            (SESSION, "### Draft: B\n\nb"),
-            (SESSION, "### Draft: A\n\nnew\nOpen: q"),
-        ]);
-        assert_eq!(
-            cut(&notes, &record)
-                .unwrap()
-                .iter()
-                .map(|n| n.text.as_str())
-                .collect::<Vec<_>>(),
-            [
-                "### Draft: A\n\nnew\nOpen: q",
-                "Returned unchanged by dwarf: x",
-                "### Draft: B\n\nb"
-            ]
-        );
-    }
-
     #[test_id(tp5tadt)]
     #[test]
     fn only_the_session_resends_a_draft() {

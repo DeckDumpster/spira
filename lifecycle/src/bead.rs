@@ -8531,34 +8531,4 @@ mod tests {
             None
         );
     }
-
-    #[test_id(tz6r9ty)]
-    #[test]
-    fn only_issue_match_lifts_its_hold_and_a_rework_row_carries_none() {
-        let step = |r: &LifecycleRow, kind: BeadEventKind| apply(r, &ev(r.state, r.version, kind));
-        let mut r = row(BeadState::Working);
-        r = step(&r, BeadEventKind::AwaitMatch { required: true }).row;
-        r = step(&r, BeadEventKind::Submit { tip: TIP.into() }).row;
-        let unhold = BeadEventKind::Unhold {
-            kind: HoldKind::IssueMatch,
-            break_glass: BreakGlass::default(),
-        };
-        assert!(!step(&r, unhold).applied);
-        let back = step(
-            &r,
-            BeadEventKind::Reopened {
-                tip: TIP.into(),
-                cause: "issue-match".into(),
-                bars_tip: true,
-            },
-        );
-        assert!(back.applied && back.row.state == BeadState::Rework);
-        assert!(
-            back.row.holds.is_empty(),
-            "a builder claims it: {:?}",
-            back.row.holds
-        );
-        let cleared = step(&r, BeadEventKind::AwaitMatch { required: false }).row;
-        assert!(cleared.holds.is_empty() && cleared.issue_match.is_none());
-    }
 }

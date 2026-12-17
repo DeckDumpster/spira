@@ -1216,12 +1216,12 @@ mod tests {
         let ws = testkit::TempDir::new("spira-config-runes-exclusive");
         write_rune(&ws, "worker", "RUNE_LABELS=a,b\n");
         write_rune(&ws, "warden", "RUNE_LABELS=a,c\nRUNE_REACTIVE=1\n");
-        write_rune(&ws, "steward", "RUNE_CALL=operator\nRUNE_LABELS=\"\"\n");
+        write_rune(&ws, "lookout", "RUNE_CALL=operator\nRUNE_LABELS=\"\"\n");
         assert_eq!(
             spira_runes(&ws, None)
                 .split_whitespace()
                 .collect::<std::collections::BTreeSet<_>>(),
-            ["steward", "warden", "worker"].into()
+            ["lookout", "warden", "worker"].into()
         );
         assert_eq!(spira_task_runes(&ws, None), "worker");
         assert_eq!(spira_reactive_runes(&ws, None), "warden");
@@ -1425,14 +1425,11 @@ mod tests {
             [
                 "czar",
                 "groomer",
-                "issue-match",
                 "mender",
                 "mimir",
                 "pilgrim",
                 "root-cause",
                 "skuld",
-                "source-check",
-                "steward",
                 "warden"
             ]
         );

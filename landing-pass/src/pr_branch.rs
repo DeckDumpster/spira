@@ -826,30 +826,6 @@ mod tests {
             .any(|l| l.contains("opened a pull request")));
     }
 
-    #[test_id(tk8l44h)]
-    #[test]
-    fn a_pull_request_is_opened_only_for_a_matched_tip() {
-        for (passed, holds) in [
-            (None, vec!["issue-match".to_string()]),
-            (Some("an-earlier-tip"), Vec::new()),
-            (Some("t1"), Vec::new()),
-        ] {
-            let f = Fixture::new();
-            f.tools.pr_create_n.set(Some(9));
-            f.git
-                .tips
-                .borrow_mut()
-                .insert("spira/sp-a".into(), "t1".into());
-            *f.beads.holds.borrow_mut() = holds;
-            *f.beads.issue_match.borrow_mut() = Some(lifecycle::bead::IssueMatch {
-                passed: passed.map(str::to_string),
-            });
-            let rc = f.run("spira/sp-a", "sp-a", "t1");
-            let pushed = f.lib.has("force_push origin spira/sp-a");
-            assert_eq!(pushed, passed == Some("t1"), "{passed:?}: rc={rc}");
-        }
-    }
-
     #[cfg(feature = "integration")]
     #[test_id(t29u3i7)]
     #[test]
