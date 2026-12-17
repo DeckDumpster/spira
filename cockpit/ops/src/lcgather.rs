@@ -109,9 +109,9 @@ impl Held {
         }
     }
 
-    /// When the slow group's windowed counts are next read again though nothing moves: when the
-    /// oldest entry of one leaves its window, or the logs' hold ends after a pass that answered
-    /// from it.
+    /// When the slow group is next read again though nothing moves: when the oldest entry of a
+    /// windowed count leaves its window, the logs' hold ends after a pass that answered from it,
+    /// or a failed logs read is due again.
     pub fn window_due(&self) -> Option<i64> {
         self.window_due
     }
@@ -1041,6 +1041,13 @@ pub fn gather_fast(env: &Env, now: i64, held: &mut Held) {
     held.fast = Some(s);
 }
 
+/// How long after a failed logs read it is made again: one cadence of the tier that makes it.
+fn retry_secs(env: &Env) -> Result<i64, String> {
+    let key = crate::snapshot::serve::MINUTE.cadence_key;
+    let v = (env.cfg)(key)?;
+    v.trim().parse().map_err(|e| format!("{key}={v}: {e}"))
+}
+
 /// Reads the slow group at `now` into `held`.
 pub fn gather_slow(env: &Env, now: i64, held: &mut Held) {
     let started = std::time::Instant::now();
@@ -1131,6 +1138,11 @@ pub fn gather_slow(env: &Env, now: i64, held: &mut Held) {
             Err(e) => {
                 s.errors.push(e);
                 s.closed = last.as_ref().and_then(|l| l.closed.clone());
+                // A poll of a service that cannot push here, armed by the failed read.
+                match retry_secs(env) {
+                    Ok(wait) => held.window_due = Some(now + wait),
+                    Err(e) => s.errors.push(e),
+                }
             }
         }
     }
@@ -1381,6 +1393,46 @@ mod tests {
             queries.get(),
             2,
             "a pass a hair before the hold ends reads again, as one on the hold does"
+        );
+    }
+
+    #[test_id(tn1zlra)]
+    #[test]
+    fn a_failed_logs_read_names_a_time_one_minute_tier_cadence_on_and_is_made_again_then() {
+        let dir = testkit::TempDir::new("lcgather-logs-retry");
+        let up = std::cell::Cell::new(false);
+        let logs = || match up.get() {
+            true => Ok((
+                Closed24h {
+                    landed: 3,
+                    ..Default::default()
+                },
+                vec![],
+            )),
+            false => Err("victorialogs: connection refused".to_string()),
+        };
+        let cfg = |key: &str| match key {
+            "SPIRA_RUNTIME_COCKPIT_TIER_60S_SECS" => Ok("47".to_string()),
+            _ => undeclared(key),
+        };
+        let lc = answered;
+        let e = Env {
+            logs: &logs,
+            cfg: &cfg,
+            ..env(dir.path(), &lc)
+        };
+        let mut held = Held::default();
+        gather_slow(&e, 10_000, &mut held);
+        assert_eq!(held.window_due(), Some(10_047));
+        up.set(true);
+        gather_slow(&e, 10_047, &mut held);
+        let slow = held.slow.as_ref().unwrap();
+        assert_eq!(slow.closed.as_ref().map(|c| c.landed), Some(3));
+        assert!(slow.errors.is_empty(), "{:?}", slow.errors);
+        assert_eq!(
+            held.window_due(),
+            None,
+            "a read that answered ends the retries"
         );
     }
 

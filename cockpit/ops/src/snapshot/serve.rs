@@ -236,19 +236,21 @@ impl Tier {
     }
 }
 
-/// What every pass does whether or not it publishes: the ops document, written only when it shows
-/// something new, and the `slots` row. A document that must be written again though nothing moves
-/// shortens the wait to then.
+/// What every pass does whether or not it publishes: the ops document, after a read of either of
+/// its groups and only when it shows something new, and the `slots` row. A document the fast tier
+/// must write again though nothing moves shortens that tier's wait to then.
 fn every_pass(
     env: &Env,
     fragments: &BTreeMap<String, Fragment>,
     mut read_again_ms: Option<u64>,
 ) -> Option<u64> {
-    if fragments.contains_key(view::FAST_PROBE) && !env.view_dir.as_os_str().is_empty() {
+    let fast = fragments.contains_key(view::FAST_PROBE);
+    if (fast || fragments.contains_key(view::SLOW_PROBE)) && !env.view_dir.as_os_str().is_empty() {
         match view::publish(env.view_dir) {
-            Ok(due) => {
+            Ok(due) if fast => {
                 read_again_ms = no_later_than(read_again_ms, due, cockpit_collect::io::now())
             }
+            Ok(_) => {}
             Err(why) => eprintln!("cockpit-snapshot: the ops document was not written: {why}"),
         }
     }
@@ -896,6 +898,113 @@ mod tests {
             dwarf_stamp(run.path(), &MINUTE),
             0,
             "a tier that shows no dwarf is not woken by one"
+        );
+    }
+
+    static NOW: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(2_000_000_000);
+    static LOGS_UP: AtomicBool = AtomicBool::new(false);
+
+    /// The view groups over an empty store and a logs read that fails until [`LOGS_UP`].
+    fn view_read(name: &str) -> Option<Kv> {
+        let fast = match name {
+            "view" => true,
+            "view_slow" => false,
+            "now" | "slots" => return None,
+            _ => return Some(vec![]),
+        };
+        let lc = |_: &[&str]| -> Result<String, spira_store::lc_call::LcError> { Ok("[]".into()) };
+        let cfg = |key: &str| match key {
+            "SPIRA_RUNTIME_COCKPIT_TIER_60S_SECS" => Ok("47".to_string()),
+            _ => Err(format!("{key} is not declared")),
+        };
+        let logs = || match LOGS_UP.load(Ordering::SeqCst) {
+            true => Ok((
+                crate::lcview::Closed24h {
+                    landed: 3,
+                    ..Default::default()
+                },
+                vec![],
+            )),
+            false => Err("victorialogs: connection refused".to_string()),
+        };
+        let repos = spira_config::repos::Registry::new(None, &Default::default(), Path::new(""));
+        let env = crate::lcgather::Env {
+            run_dir: Path::new("no-run"),
+            lc: &lc,
+            units: None,
+            vm_status: None,
+            cfg: &cfg,
+            release: None,
+            repos: &repos,
+            config_digest: None,
+            logs: &logs,
+            snapshot: &|| None,
+        };
+        Some(view::gather(fast, &env, NOW.load(Ordering::SeqCst)))
+    }
+
+    fn unmoved_key(_: &str) -> Option<Key> {
+        Some(inputs::Inputs::bare().key())
+    }
+
+    #[test_id(tfkulsk)]
+    #[test]
+    fn a_minute_pass_reads_the_recovered_logs_when_due_and_writes_the_document_only_when_it_moved()
+    {
+        let run = testkit::TempDir::new("snapshot-logs-recovered");
+        let view_dir = run.path().join("spira-cockpit");
+        let path = crate::lcview::document_path(&view_dir);
+        let edges = view::Edges {
+            run_dir: run.path().to_path_buf(),
+            broker: None,
+            lc_socket: PathBuf::new(),
+            units: None,
+            vm_pool: None,
+        };
+        let send = |_: &str, _: &Value| Ok(());
+        let env = Env {
+            run_dir: run.path(),
+            view_dir: &view_dir,
+            edges: &edges,
+            supervised: true,
+            probe: view_read,
+            key_of: unmoved_key,
+            send: &send,
+            log: &|_| {},
+        };
+        let (mut fast, mut minute) = (Tier::new(&FAST), Tier::new(&MINUTE));
+        let pass = |tier: &mut Tier, at: i64| {
+            NOW.store(at, Ordering::SeqCst);
+            spira_config::vtime::with_now_for_test(at as u64, || tier.pass(&env))
+        };
+        let shown = || {
+            let at = NOW.load(Ordering::SeqCst);
+            let doc = crate::lcview::read_document(&view_dir, at).unwrap().0;
+            let landed = doc.closed.map(|c| c.landed);
+            (
+                landed,
+                doc.errors.iter().any(|e| e.contains("victorialogs")),
+            )
+        };
+        let t0 = 2_000_000_000;
+        pass(&mut minute, t0);
+        pass(&mut fast, t0);
+        assert_eq!(shown(), (None, true));
+
+        LOGS_UP.store(true, Ordering::SeqCst);
+        pass(&mut minute, t0 + 47);
+        assert_eq!(shown(), (Some(3), false));
+
+        let long_ago = std::time::UNIX_EPOCH + Duration::from_secs(1_000);
+        std::fs::File::open(&path)
+            .unwrap()
+            .set_modified(long_ago)
+            .unwrap();
+        pass(&mut minute, t0 + 94);
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().modified().unwrap(),
+            long_ago,
+            "nothing moved, so nothing is rewritten"
         );
     }
 
