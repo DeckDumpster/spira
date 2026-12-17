@@ -49,9 +49,11 @@ impl Held {
     }
 }
 
-/// The `written_at` and the `(five_hour, seven_day)` windows of one trace line that is a
-/// `rate_limit_event`.
-pub fn event_windows(line: &[u8]) -> Option<(Option<String>, (Option<Value>, Option<Value>))> {
+/// An event's `(five_hour, seven_day)` windows.
+pub type Windows = (Option<Value>, Option<Value>);
+
+/// The `written_at` and the windows of one trace line that is a `rate_limit_event`.
+pub fn event_windows(line: &[u8]) -> Option<(Option<String>, Windows)> {
     const MARK: &[u8] = b"\"rate_limit_event\"";
     if !line.windows(MARK.len()).any(|w| w == MARK) {
         return None;
@@ -163,13 +165,7 @@ fn offer(held: &mut Option<Held>, raw: &Value, at: i64, now: i64) -> bool {
 /// Merges the windows of one event written at `at` into `dir`'s reading and writes it
 /// atomically. A window the event lacks keeps its stored value unless its reset has passed at
 /// `now`. Nothing is written when the event changes no window.
-pub fn record(
-    run: &Path,
-    dir: &Path,
-    windows: &(Option<Value>, Option<Value>),
-    at: i64,
-    now: i64,
-) -> std::io::Result<()> {
+pub fn record(run: &Path, dir: &Path, windows: &Windows, at: i64, now: i64) -> std::io::Result<()> {
     let mut cur = read(run, dir).unwrap_or_default();
     let mut found = false;
     for (held, raw) in [
