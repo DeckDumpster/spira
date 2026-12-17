@@ -1,5 +1,5 @@
 //! A `grafana-load.sh` run's containers do not outlive it, on the real backend and the real unit
-//! manager. Skips unless `SPIRA_VM_CONTAINER_TEST` is set; `SPIRA_CONTAINER_BACKEND` (podman when
+//! manager. Ignored outside a `testenv --tests` run naming them; `SPIRA_CONTAINER_BACKEND` (podman when
 //! unset) and `SPIRA_DOCKER_HOST` pick the backend.
 
 use crate::container_fences::{spira, write, Backend, Rig, COMMIT};
@@ -25,11 +25,11 @@ struct Host {
     argv: Vec<String>,
 }
 
-fn host() -> Option<Host> {
-    if std::env::var_os("SPIRA_VM_CONTAINER_TEST").is_none() {
-        eprintln!("skipped: set SPIRA_VM_CONTAINER_TEST to run against a container backend");
-        return None;
-    }
+fn host() -> Host {
+    assert!(
+        std::env::var_os("SPIRA_VM_CONTAINER_TEST").is_some(),
+        "needs a container backend: run it through `testenv --tests <name>`"
+    );
     let (backend, argv) = match std::env::var("SPIRA_CONTAINER_BACKEND").as_deref() {
         Ok("docker") => {
             let endpoint = std::env::var("SPIRA_DOCKER_HOST").expect("SPIRA_DOCKER_HOST");
@@ -41,7 +41,7 @@ fn host() -> Option<Host> {
         Ok("podman") | Ok("") | Err(_) => (Backend::Podman, vec!["podman".to_string()]),
         Ok(other) => panic!("SPIRA_CONTAINER_BACKEND={other} is neither podman nor docker"),
     };
-    Some(Host { backend, argv })
+    Host { backend, argv }
 }
 
 impl Host {
@@ -390,7 +390,7 @@ fn refuses_a_start(host: &Host, rig: &Rig, pid: u32) {
 /// Starts the run directly, sees its containers up, SIGKILLs `grafana-load.sh` alone and requires
 /// them gone, and nothing further brought up.
 fn killed_alone(load: bool, another_run: bool) {
-    let Some(host) = host() else { return };
+    let host = host();
     let (rig, base) = rig(&host, load);
     let events = events(&host);
     let other = format!("spira-alert-drill-{}-v0", std::process::id());
@@ -461,6 +461,7 @@ fn killed_alone(load: bool, another_run: bool) {
 // covers: UC-safety-fences-36
 #[test_id(tthi87c)]
 #[test]
+#[ignore = "needs nested containers"]
 fn a_killed_load_and_drill_leaves_no_container_and_another_runs_stays() {
     killed_alone(true, true);
 }
@@ -468,6 +469,7 @@ fn a_killed_load_and_drill_leaves_no_container_and_another_runs_stays() {
 // covers: UC-safety-fences-36
 #[test_id(tht8l5d)]
 #[test]
+#[ignore = "needs nested containers"]
 fn a_killed_run_that_only_drills_leaves_no_container() {
     killed_alone(false, false);
 }
@@ -482,7 +484,7 @@ enum At {
 /// Starts the run inside a transient user service, as a session runs, with a gate step's lack of
 /// a user bus address, ends the unit with `end` once it is `at` and requires its containers gone.
 fn unit_ended(tag: &str, end: &[&str], at: At) {
-    let Some(host) = host() else { return };
+    let host = host();
     let (rig, base) = rig(&host, true);
     let events = events(&host);
     let unit = format!("spira-test-outlive-{tag}-{}.service", std::process::id());
@@ -555,6 +557,7 @@ fn unit_ended(tag: &str, end: &[&str], at: At) {
 // covers: UC-safety-fences-36
 #[test_id(tx295tk)]
 #[test]
+#[ignore = "needs nested containers"]
 fn a_killed_session_unit_leaves_no_container() {
     unit_ended("kill", KILL, At::AllUp);
 }
@@ -562,6 +565,7 @@ fn a_killed_session_unit_leaves_no_container() {
 // covers: UC-safety-fences-36
 #[test_id(thvy407)]
 #[test]
+#[ignore = "needs nested containers"]
 fn a_stopped_session_unit_leaves_no_container() {
     unit_ended("stop", &["stop"], At::AllUp);
 }
@@ -569,6 +573,7 @@ fn a_stopped_session_unit_leaves_no_container() {
 // covers: UC-safety-fences-36
 #[test_id(tdz99om)]
 #[test]
+#[ignore = "needs nested containers"]
 fn a_session_unit_killed_while_a_container_is_starting_leaves_none() {
     unit_ended("starting", KILL, At::LoadStarting);
 }
@@ -576,6 +581,7 @@ fn a_session_unit_killed_while_a_container_is_starting_leaves_none() {
 // covers: UC-safety-fences-36
 #[test_id(towmhoq)]
 #[test]
+#[ignore = "needs nested containers"]
 fn a_session_unit_stopped_while_a_container_is_starting_leaves_none() {
     unit_ended("stop-starting", &["stop"], At::LoadStarting);
 }

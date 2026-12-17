@@ -387,7 +387,7 @@ pub fn unit_target(owned: Option<PathBuf>, root: &str, volume: &str) -> Option<P
     owned.or_else(|| (!root.is_empty()).then(|| target_dir(Path::new(root), volume)))
 }
 
-/// The tests that need a running system and so stay in the container (sp-7p5la8), read from
+/// The tests that need a container backend or a running system (sp-7p5la8), read from
 /// the tree's `testenv/container-tests.txt`: one name per line, `#` comments. A missing file
 /// lists none.
 pub fn container_tests(tree: &Path) -> Vec<String> {
@@ -420,32 +420,25 @@ pub fn needing_container<'a>(filters: &'a [String], listed: &[String]) -> Vec<&'
 /// container; it is empty when the run is simply not a sandbox run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Route {
-    Sandbox { skip: Vec<String> },
+    Sandbox,
     Container { because: String },
 }
 
-/// An unfiltered sandbox run skips every listed test; a filtered one that names a listed test
-/// goes to the container, since skipping would run nothing it asked for.
+/// A filtered run that names a listed test goes to a container that can run containers of its
+/// own, whatever the runner setting.
 pub fn route(
     tests: Option<&[String]>,
     unit_only: bool,
     runner: Runner,
     listed: &[String],
 ) -> Route {
-    if !unit_only || runner != Runner::Sandbox {
-        return Route::Container {
-            because: String::new(),
-        };
+    let because = tests
+        .map(|t| needing_container(t, listed).join(","))
+        .unwrap_or_default();
+    if !because.is_empty() || !unit_only || runner != Runner::Sandbox {
+        return Route::Container { because };
     }
-    match tests {
-        None => Route::Sandbox {
-            skip: listed.to_vec(),
-        },
-        Some(t) => match needing_container(t, listed).join(",") {
-            b if b.is_empty() => Route::Sandbox { skip: Vec::new() },
-            because => Route::Container { because },
-        },
-    }
+    Route::Sandbox
 }
 
 /// A run's hold on its target: a shared lock on the directory, freed by drop or by the holder
@@ -869,14 +862,9 @@ mod tests {
 
     #[test_id(tmrt8av)]
     #[test]
-    fn an_unfiltered_unit_only_sandbox_run_is_sandboxed_with_the_listed_names_as_its_skip_list() {
+    fn an_unfiltered_unit_only_sandbox_run_is_sandboxed() {
         let listed = names(&["a_run_pushes"]);
-        assert_eq!(
-            route(None, true, Runner::Sandbox, &listed),
-            Route::Sandbox {
-                skip: listed.clone()
-            }
-        );
+        assert_eq!(route(None, true, Runner::Sandbox, &listed), Route::Sandbox);
     }
 
     #[test_id(tnuw5b6)]
@@ -893,11 +881,11 @@ mod tests {
 
     #[test_id(tjv88qk)]
     #[test]
-    fn a_filtered_run_naming_no_listed_test_is_sandboxed_with_nothing_skipped() {
+    fn a_filtered_run_naming_no_listed_test_is_sandboxed() {
         let t = names(&["other"]);
         assert_eq!(
             route(Some(&t), true, Runner::Sandbox, &names(&["a_run_pushes"])),
-            Route::Sandbox { skip: vec![] }
+            Route::Sandbox
         );
     }
 
@@ -1526,5 +1514,47 @@ mod tests {
             .line()
             .contains("pid=? (outside the sandbox's namespace)"));
         assert_eq!(Stopped::parse(&unresolved.line()), Some(unresolved));
+    }
+
+    /// The names of the tests under `dir` marked as needing nested containers.
+    fn marked(dir: &Path, names: &mut Vec<String>) {
+        for entry in fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            if path.is_dir() && name != "target" && name != ".git" {
+                marked(&path, names);
+            } else if path.extension().is_some_and(|x| x == "rs") {
+                let text = fs::read_to_string(&path).unwrap_or_default();
+                let mut lines = text.lines();
+                while let Some(line) = lines.next() {
+                    if line.trim() == "#[ignore = \"needs nested containers\"]" {
+                        let decl = lines.next().unwrap_or_default();
+                        let fn_name = decl.trim().strip_prefix("fn ").unwrap_or(decl);
+                        names.push(fn_name.split('(').next().unwrap_or_default().into());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test_id(t1ns4qx)]
+    #[test]
+    fn every_test_marked_as_needing_nested_containers_is_listed() {
+        let tree = testkit::manifest_dir().parent().unwrap().to_path_buf();
+        let mut names = Vec::new();
+        marked(&tree, &mut names);
+        assert!(!names.is_empty(), "the scan found no marked test at all");
+        let listed = container_tests(&tree);
+        let unlisted: Vec<&String> = names.iter().filter(|n| !listed.contains(n)).collect();
+        assert!(
+            unlisted.is_empty(),
+            "ignored everywhere and run by nothing: add to {CONTAINER_TESTS_REL}: {unlisted:?}"
+        );
+        // A round runs every listed name, and a name that matches no test ends it unjudged.
+        let stale: Vec<&String> = listed.iter().filter(|l| !names.contains(l)).collect();
+        assert!(
+            stale.is_empty(),
+            "listed and not marked, or gone: {stale:?}"
+        );
     }
 }

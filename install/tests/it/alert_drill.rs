@@ -1,6 +1,7 @@
 //! The runbook alert rules' queries and thresholds, read from the provisioned files and run by a
 //! real VictoriaMetrics over samples pushed in the shape each emitter pushes them.
-//! Skips unless `SPIRA_VM_CONTAINER_TEST` is set (`SPIRA_VM_IMAGE` overrides the image).
+//! The store-backed drills are ignored outside a `testenv --tests` run naming them
+//! (`SPIRA_VM_IMAGE` overrides the image).
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -52,8 +53,11 @@ fn get(addr: &str, path: &str) -> Option<String> {
     )
 }
 
-fn start() -> Option<(Vm, String)> {
-    std::env::var_os("SPIRA_VM_CONTAINER_TEST")?;
+fn start() -> (Vm, String) {
+    assert!(
+        std::env::var_os("SPIRA_VM_CONTAINER_TEST").is_some(),
+        "needs a container backend: run it through `testenv --tests <name>`"
+    );
     let image = std::env::var("SPIRA_VM_IMAGE").unwrap_or_else(|_| IMAGE.into());
     static STARTED: AtomicU32 = AtomicU32::new(0);
     let nth = STARTED.fetch_add(1, Ordering::Relaxed);
@@ -73,33 +77,36 @@ fn start() -> Option<(Vm, String)> {
             "-search.disableCache=true",
         ])
         .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let vm = Vm(name.clone());
     let port = Command::new("podman")
         .args(["port", &name, "8428"])
         .output()
-        .ok()?;
+        .unwrap();
     let addr = format!(
         "127.0.0.1:{}",
         String::from_utf8_lossy(&port.stdout)
             .trim()
             .rsplit(':')
-            .next()?
+            .next()
+            .unwrap()
     );
     let end = Instant::now() + Duration::from_secs(30);
     // clock-safe: cap on a poll for GET /health to answer OK
     while Instant::now() < end {
         if get(&addr, "/health").is_some_and(|a| a.contains("OK")) {
             // not a path: the store's health URL
-            return Some((vm, addr));
+            return (vm, addr);
         }
         // clock-safe: cap on a poll for GET /health to answer OK
         std::thread::sleep(Duration::from_millis(200));
     }
-    None
+    panic!("the store at {addr} never answered /health");
 }
 
 type Labels = BTreeMap<String, String>;
@@ -600,12 +607,9 @@ struct Transition {
     key: &'static str,
 }
 
-/// A drill over `rules` on a store of its own, or `None` where no container test was asked for.
-fn drill(rules: BTreeMap<String, Rule>) -> Option<(Vm, Drill)> {
-    let Some((vm, addr)) = start() else {
-        eprintln!("skipped: set SPIRA_VM_CONTAINER_TEST to run against a container ({IMAGE})");
-        return None;
-    };
+/// A drill over `rules` on a store of its own.
+fn drill(rules: BTreeMap<String, Rule>) -> (Vm, Drill) {
+    let (vm, addr) = start();
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -617,7 +621,7 @@ fn drill(rules: BTreeMap<String, Rule>) -> Option<(Vm, Drill)> {
         slots: Cell::new(0),
         seq: Cell::new(0),
     };
-    Some((vm, drill))
+    (vm, drill)
 }
 
 const PLANTED: &str = "spira_drill_planted";
@@ -718,15 +722,14 @@ fn the_drill_reads_a_rules_for_and_states_and_judges_its_series_without_a_store(
 
 #[test_id(tbbisg0)]
 #[test]
+#[ignore = "needs nested containers"]
 fn the_drill_holds_a_condition_over_every_evaluation_in_any_for() {
     let cases = [("10m", 3), ("30m", 7), ("1h", 13)];
     let rules = cases
         .iter()
         .map(|(f, _)| (f.to_string(), planted(f, f, "OK", "OK", "{}")))
         .collect();
-    let Some((_vm, drill)) = drill(rules) else {
-        return;
-    };
+    let (_vm, drill) = drill(rules);
     for (held, evaluations) in cases {
         let set = drill.set();
         hold(&set, evaluations - 1);
@@ -746,6 +749,7 @@ fn the_drill_refuses_a_for_that_is_not_a_whole_number_of_evaluations() {
 
 #[test_id(tyahcat)]
 #[test]
+#[ignore = "needs nested containers"]
 fn the_drill_fires_a_liveness_rule_whose_query_has_no_series() {
     let rules = [
         ("live", planted("live", "0s", "Alerting", "OK", LIVENESS)),
@@ -753,9 +757,7 @@ fn the_drill_fires_a_liveness_rule_whose_query_has_no_series() {
         ("plain", planted("plain", "0s", "OK", "OK", "{}")),
     ];
     let rules = rules.map(|(uid, r)| (uid.to_string(), r)).into();
-    let Some((_vm, drill)) = drill(rules) else {
-        return;
-    };
+    let (_vm, drill) = drill(rules);
     let set = drill.set();
     set.fires("live", &[("spira_liveness", "true")], "sop-planted");
     set.fires("held", &[("spira_liveness", "true")], "sop-planted");
@@ -771,6 +773,7 @@ fn the_drill_fires_a_liveness_rule_whose_query_has_no_series() {
 
 #[test_id(t1lea6f)]
 #[test]
+#[ignore = "needs nested containers"]
 fn the_drill_judges_a_stopped_store_by_exec_err_state() {
     let rules = [
         ("ok", planted("ok", "0s", "OK", "OK", "{}")),
@@ -782,9 +785,7 @@ fn the_drill_judges_a_stopped_store_by_exec_err_state() {
         ("live", planted("live", "0s", "Alerting", "OK", LIVENESS)),
     ];
     let rules = rules.map(|(uid, r)| (uid.to_string(), r)).into();
-    let Some((vm, drill)) = drill(rules) else {
-        return;
-    };
+    let (vm, drill) = drill(rules);
     let answered = std::panic::catch_unwind(AssertUnwindSafe(|| drill.fires_store_down("error")));
     assert!(
         answered.is_err(),
@@ -803,6 +804,7 @@ fn the_drill_judges_a_stopped_store_by_exec_err_state() {
 
 #[test_id(tefoybh)]
 #[test]
+#[ignore = "needs nested containers"]
 fn each_runbook_rule_fires_on_its_condition_with_its_runbook_and_not_otherwise() {
     let provisioned = provisioned_rules();
     let at = |rule: &serde_yaml::Value, secs: u64| -> serde_yaml::Value {
@@ -830,9 +832,7 @@ fn each_runbook_rule_fires_on_its_condition_with_its_runbook_and_not_otherwise()
             read
         })
         .collect();
-    let Some((vm, drill)) = drill(rules) else {
-        return;
-    };
+    let (vm, drill) = drill(rules);
     for run in rules::ALL.iter().filter_map(|c| c.drill) {
         run(&drill);
     }

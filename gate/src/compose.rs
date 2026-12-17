@@ -969,7 +969,7 @@ pub const DENY_LIST: &str = "target/gate-deny-list";
 
 /// Prefixes every test command: one sandbox for the whole run, so each test's own runner finds
 /// itself held instead of building a bubblewrap of its own.
-const AROUND: &str = "tools/test-sandbox/runner --around";
+pub const AROUND: &str = "tools/test-sandbox/runner --around";
 
 /// The test phase's commands in the order they run, each over `crates`: the unit tier, the
 /// integration targets ([`spira_config::unit_tier`]). A tier none of the selected

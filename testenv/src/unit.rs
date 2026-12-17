@@ -23,7 +23,6 @@ pub const HANG_KEY: &str = spira_config::unit_tier::COMPILE_HANG_KEY;
 pub const BINS_REL: &str = "target/unit-tests.bins";
 pub const BUILD_REL: &str = "target/unit-tests.build";
 pub const FILTER_REL: &str = "target/unit-tests.filter";
-pub const SKIP_REL: &str = "target/unit-tests.skip";
 pub const DENY_REL: &str = "target/unit-tests.deny";
 /// The round's test step; when present the script `exec`s it in place of `cargo test`.
 pub const RUN_REL: &str = "target/unit-tests.run";
@@ -262,12 +261,6 @@ pub fn write_filter(tree: &Path, tests: Option<&[String]>) -> Result<(), String>
     .map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
-/// Leaves the names the script must skip, one per line, or removes the file when there are
-/// none, so a later run of this tree skips nothing it was not told to.
-pub fn write_skip(tree: &Path, names: &[String]) -> Result<(), String> {
-    write_names(&tree.join(SKIP_REL), tree, names)
-}
-
 /// `::<id>` for each `test:` row of the deny list, the substring `unit-tests.sh` skips; the file
 /// is removed when there are none. Returns the names written.
 pub fn write_deny(
@@ -412,6 +405,39 @@ pub fn tests_ran(output: &str) -> Vec<String> {
         .collect()
 }
 
+/// The names of the tests the run's output reports as skipped.
+fn skipped(output: &str) -> Vec<String> {
+    let lines: Vec<&str> = output.lines().collect();
+    lines
+        .split(|l| l.starts_with(gate::compose::SUBSTEP_MARK))
+        .flat_map(|tier| spira_config::unit_tier::results(&tier.join("\n")))
+        .filter(|t| t.outcome == spira_otel::testresult::Outcome::Skipped)
+        .map(|t| t.name)
+        .collect()
+}
+
+/// Whether the deny list (its `::<id>` words) left out a test `filter` names, so that the
+/// filter matching no run test is the list's doing.
+pub fn denied(output: &str, filter: &str, deny: &[String]) -> bool {
+    skipped(output)
+        .iter()
+        .any(|n| n.contains(filter) && deny.iter().any(|d| n.ends_with(d.as_str())))
+}
+
+/// The `listed` tests the run's output reports as skipped: left out, so neither run nor passed.
+/// `filters` is `--tests`: a skip no filter selected was not asked for.
+pub fn left_out(output: &str, listed: &[String], filters: Option<&[String]>) -> Vec<String> {
+    let mut skipped = skipped(output);
+    if let Some(f) = filters {
+        skipped.retain(|n| f.iter().any(|f| n.contains(f.as_str())));
+    }
+    listed
+        .iter()
+        .filter(|l| skipped.iter().any(|n| n.split("::").any(|s| s == *l)))
+        .cloned()
+        .collect()
+}
+
 /// Workspace crates whose binaries the selected crates' tests launch, declared as
 /// `[package.metadata.spira] test-bins = [..]`; sorted, each once.
 pub fn test_bins(metadata_json: &str, crates: &[String]) -> Result<Vec<String>, String> {
@@ -505,6 +531,19 @@ pub fn write_crates(
     write_picked(tree, &meta, picked)
 }
 
+/// The setup's exit when the inner podman cannot start: no test was judged.
+pub const NESTED_SETUP_RC: i32 = 69;
+
+/// What the tests of a container that runs containers need, ahead of them: the variable they
+/// require, no target runner, an inner podman that stores without overlayfs, and the images the
+/// drills start without pulling.
+const NESTED_SETUP: &str = r#"export SPIRA_VM_CONTAINER_TEST=1 CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=env CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER=env
+mkdir -p "$HOME/.config/containers" && printf '[storage]\ndriver = "vfs"\n' > "$HOME/.config/containers/storage.conf" || exit 69
+for image in $(sed -n 's/^VM_IMAGE=//p;s/^GRAFANA_IMAGE=//p' spira/metrics/stack.env); do
+    podman pull -q "$image" >/dev/null || { echo "unit-tests: the inner podman cannot pull $image" >&2; exit 69; }
+done
+"#;
+
 /// Makes the script's test step the round's unit run ([`gate::compose::unit_test_phase`]): one
 /// process per test under nextest and its per-test deadlines. The script's filters and skips
 /// arrive as its arguments. It replaces the script's process, so no test has a script for an
@@ -515,6 +554,7 @@ pub fn write_test_step(
     unit_deadline: (u64, u64),
     integration_deadline: (u64, u64),
     threads: u64,
+    nested: bool,
 ) -> Result<(), String> {
     let read = |rel: &str| {
         std::fs::read_to_string(tree.join(rel)).map_err(|e| format!("cannot read {rel}: {e}"))
@@ -522,12 +562,24 @@ pub fn write_test_step(
     let crates: Vec<String> = read(CRATES_REL)?.lines().map(str::to_string).collect();
     let members = gate::compose::parse_metadata(metadata_json)?;
     let deny = spira_config::unit_tier::DenyList::default();
-    let phase = gate::compose::unit_test_phase(
+    // Serial when nested: every test drives the one inner podman, and removes by shared labels.
+    let (ignored, threads) = match nested {
+        true => (" --run-ignored all", 1),
+        false => ("", threads),
+    };
+    let mut phase = gate::compose::unit_test_phase(
         &crates,
         gate::compose::targets_of(&crates, &members),
         &deny,
-        &format!(r#" --no-tests=pass --test-threads={threads} -- "$@""#),
+        &format!(r#"{ignored} --no-tests=pass --test-threads={threads} -- "$@""#),
     );
+    let mut setup = "";
+    if nested {
+        // The container is the isolation: the test sandbox has no network and one uid, and a
+        // container needs both.
+        phase = phase.replace(&format!("{} ", gate::compose::AROUND), "");
+        setup = NESTED_SETUP;
+    }
     let config = spira_config::unit_tier::nextest_config(
         unit_deadline,
         integration_deadline,
@@ -543,7 +595,7 @@ pub fn write_test_step(
         .map(|w| format!("{w}\n"))
         .collect();
     let run = format!(
-        "({phase}); _rc=$?; bash spira/target-clean.sh --stamp \"$PWD\" || exit 2; exit $_rc\n"
+        "{setup}({phase}); _rc=$?; bash spira/target-clean.sh --stamp \"$PWD\" || exit 2; exit $_rc\n"
     );
     for (rel, body) in [
         (gate::compose::NEXTEST_CONFIG, config),
@@ -808,7 +860,7 @@ fn duration_secs(text: &str) -> Option<f64> {
     any.then_some(total)
 }
 
-/// The record fields a run's `.out` text states: what was compiled, built, skipped and failed.
+/// The record fields a run's `.out` text states: what was compiled, built and failed.
 pub fn read_back(output: &str, rec: &mut gate::unitrecord::UnitRecord) {
     let count = |p: &str| {
         output
@@ -819,15 +871,6 @@ pub fn read_back(output: &str, rec: &mut gate::unitrecord::UnitRecord) {
     rec.compiled = Some(count("Compiling "));
     rec.fresh = Some(count("Fresh ")).filter(|n| *n > 0);
     rec.build_s = build_seconds(output);
-    rec.skipped = output.lines().find_map(|l| {
-        Some(
-            l.strip_prefix("unit-tests: skipped ")?
-                .split_once(": ")?
-                .1
-                .split_whitespace()
-                .count() as u64,
-        )
-    });
     rec.failing = failing(output).into_iter().map(|(n, _)| n).collect();
 }
 
@@ -838,6 +881,16 @@ mod tests {
     const RED: &str = "running 2 tests\ntest a::ok ... ok\ntest a::bad ... FAILED\n\nfailures:\n\n---- a::bad stdout ----\nthread 'a::bad' panicked at src/a.rs:9:5:\nassertion `left == right` failed\n  left: 1\n right: 2\n\nfailures:\n    a::bad\n\nVERDICT RED ran=1 red=unit-tests.sh\n";
 
     const NEXTEST_RED: &str = "    Starting 2 tests across 1 binary\n        PASS [   0.010s] (1/2) a m::ok::taaaaaa\n        FAIL [   0.020s] (2/2) a m::bad::tbbbbbb\n  stdout ───\n    running 1 test\n    test m::bad::tbbbbbb ... FAILED\n  stderr ───\n    thread 'm::bad::tbbbbbb' panicked at src/a.rs:9:5:\n    no broker\n────────────\n     Summary [   0.030s] 2 tests run: 1 passed, 1 failed, 0 skipped\n        FAIL [   0.020s] (2/2) a m::bad::tbbbbbb\ngate-substep unit secs=1\n        SKIP [         ] (───) a::it s::left_out::tcccccc\n        PASS [   0.010s] (1/1) a::it s::fine::tdddddd\n     Summary [   0.010s] 1 test run: 1 passed, 1 skipped\ngate-substep integration secs=1\n";
+
+    #[test_id(tgm5d1a)]
+    #[test]
+    fn a_filtered_run_left_out_only_the_listed_tests_its_filters_select() {
+        let out = "  SKIP [         ] (───) c::it m::boxed_one::t000000\n";
+        let listed = ["boxed_one".to_string()];
+        let f = |w: &str| left_out(out, &listed, Some(&[w.to_string()]));
+        assert_eq!(f("m::"), listed);
+        assert!(f("other").is_empty());
+    }
 
     #[test_id(t67ut3s)]
     #[test]
@@ -963,7 +1016,7 @@ mod tests {
         }
         write_named(tree, &["a".to_string()], None).unwrap();
         let meta = workspace_metadata(tree).unwrap();
-        write_test_step(tree, &meta, (1, 1), (1, 1), 1).unwrap();
+        write_test_step(tree, &meta, (1, 1), (1, 1), 1, false).unwrap();
         let read = |p: PathBuf| std::fs::read_to_string(p).unwrap();
         assert_eq!(read(crates_path(tree)), format!("a\n{u}\n"));
         assert_eq!(read(bins_path(tree)), format!("b\n{u}\n"));
@@ -1094,18 +1147,6 @@ mod tests {
     fn a_green_output_names_no_failing_test() {
         assert!(failing("test a::ok ... ok\ntest result: ok.\n").is_empty());
         assert!(failing_report("test a::ok ... ok\n").is_empty());
-    }
-
-    #[test_id(tsxmy5x)]
-    #[test]
-    fn write_skip_writes_the_names_and_removes_the_file_when_none_remain() {
-        let dir = testkit::TempDir::new("skip");
-        let path = dir.path().join(SKIP_REL);
-        write_skip(dir.path(), &["a".into(), "b".into()]).unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "a\nb\n");
-        write_skip(dir.path(), &[]).unwrap();
-        assert!(!path.exists());
-        write_skip(dir.path(), &[]).unwrap();
     }
 
     #[test_id(tapvgok)]
@@ -1285,13 +1326,10 @@ mod tests {
     #[test_id(t0l3asb)]
     #[test]
     fn read_back_counts_compiled_units_and_names_the_failing_tests() {
-        let out = "   Compiling a v1\n   Compiling b v1\n    Finished x in 2.0s\nunit-tests: skipped (needs a running system): t1 t2\ntest m::bad ... FAILED\n";
+        let out = "   Compiling a v1\n   Compiling b v1\n    Finished x in 2.0s\ntest m::bad ... FAILED\n";
         let mut r = gate::unitrecord::UnitRecord::default();
         read_back(out, &mut r);
-        assert_eq!(
-            (r.compiled, r.fresh, r.build_s, r.skipped),
-            (Some(2), None, Some(2.0), Some(2))
-        );
+        assert_eq!((r.compiled, r.fresh, r.build_s), (Some(2), None, Some(2.0)));
         assert_eq!(r.failing, vec!["m::bad".to_string()]);
     }
 

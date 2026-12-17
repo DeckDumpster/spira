@@ -744,6 +744,28 @@ macro_rules! unit_env_fn {
 pub(crate) use unit_env_fn;
 pub(crate) use unit_env_words;
 
+/// The listed tests, run by testenv where they can run containers; spliced into the round and
+/// the attribution probes.
+macro_rules! container_fn {
+    () => {
+        r#"# The tests the tree $1 lists as ignored everywhere but a fixture that can run containers.
+listed_names() { sed 's/#.*//' "$1/testenv/container-tests.txt" 2>/dev/null | awk 'NF { print $1 }'; }
+# Runs the tests named ($1, comma-separated) there, by the testenv $2 at the revision [repo] that
+# follows, and prints what it ran. 1: one failed. 3: they were not judged.
+container_run() {
+    local names="$1" tenv="$2" rc=0 res="$HOME/round-container-results"
+    shift 2
+    rm -rf "$res"
+    # No cached verdict: a rerun of this tree runs them again.
+    SPIRA_ROUND_BATCH_ID="${round_batch:-}" SPIRA_BATCH_RESULTS="$res" SPIRA_VERDICTS="$res/verdicts" "$tenv" --runner container --suites unit-tests --tests "$names" "$@" || rc=$?
+    cat "$res"/*/unit-tests.sh.out 2>/dev/null
+    case "$rc" in 0 | 1) return "$rc" ;; *) return 3 ;; esac
+}
+"#
+    };
+}
+pub(crate) use container_fn;
+
 /// `test_docker_ready` returns 3 (not judged) when a tree declaring the need has no rootless
 /// daemon. `daemon_tests` runs the declaring tests, and only their process is handed it; it
 /// returns 75 (not judged) when another client keeps the daemon past the wait.
@@ -1782,6 +1804,34 @@ write_integration_timings() {
 # unit.json records it and no suite is run. THEN THE INTEGRATION TESTS (every crate's tests/) run beside the suites, and a red there makes the round red: integration.json.
 # No suite has run when either record is written, so both go at the top of the results, where
 # the host pulls them by name (TEST_PHASE_FILES).
+"#,
+    container_fn!(),
+    r#"# Runs the listed tests under the phase bound; $1 is 0 while nothing else is red. Returns 1 when one
+# failed; ends the pass when they were not judged and nothing is red.
+container_step() {
+    local names t0 pid crc
+    ct_secs=0
+    names="$(listed_names "$HOME/round-work" | paste -sd, -)"
+    [ -n "$names" ] || return 0
+    t0=$(date +%s)
+    container_run "$names" testenv round >> ~/round-integration-tests.log 2>&1 &
+    pid=$!
+    test_phase_bound "$pid" "$cap" ~/round-integration-tests.log "$integ_hung" CONTAINER-TESTS container-tests-cap
+    wait "$pid"; crc=$?
+    ct_secs=$(( $(date +%s) - t0 ))
+    echo "round-vm: CONTAINER-TESTS took ${ct_secs}s (rc=$crc)" >&2
+    case "$crc" in
+    0) return 0 ;;
+    3)
+        echo "round-vm: FAULT: the tests needing a container backend were not judged: $names" >&2
+        [ "$1" -eq 0 ] || return 0
+        phase_failed integration-tests 3
+        tail -n 40 ~/round-integration-tests.log >&2
+        kill "$sampler_pid" 2>/dev/null
+        exit 3 ;;
+    *) return 1 ;;
+    esac
+}
 if [ -n "$only" ]; then
     phase "only-$only"
     rdir="$HOME/round-work/.runtime/spira/batch-results"
@@ -1799,6 +1849,7 @@ if [ -n "$only" ]; then
     r#" > ~/round-integration-tests.log 2>&1 || rc=$?
         daemon_scope=--workspace daemon_tests >> ~/round-integration-tests.log 2>&1 || rc=$(daemon_rc "$rc" $?)
         [ "$rc" -ne 75 ] || { phase_failed integration-tests 75; test_daemon_record_held; kill "$sampler_pid" 2>/dev/null; exit 3; }
+        container_step $(( rc != 0 )) || { [ "$rc" -ne 0 ] || rc=1; }
         write_integration_timings "$(( $(date +%s) - only_t0 ))" "$(cut -d' ' -f1 /proc/loadavg)"
         if [ "$rc" -ne 0 ]; then
             phase_failed integration-tests "$rc"
@@ -1973,6 +2024,8 @@ wait "$integ_stream_pid"
 echo "round-vm: INTEGRATION-TESTS took ${integ_secs}s (tests/, ${integ_total} test binaries, beside the suites)" >&2
 write_integration_timings "$integ_secs" "$(cat "$integ_load")"
 unit_registry_skips ~/round-deny-list ~/round-integration-tests.log INTEGRATION-TESTS
+container_step $(( rc != 0 || integ_rc != 0 )) || { [ "$integ_rc" -ne 0 ] && [ "$integ_rc" -ne 75 ] || integ_rc=1; }
+integ_secs=$(( integ_secs + ct_secs ))
 if [ "$integ_rc" -eq 0 ]; then
     echo "round-vm: INTEGRATION-TESTS: PASS ($(awk '/^ *Summary \[/ { print $4 }' ~/round-integration-tests.log | paste -sd+) tests)" >&2
 elif [ "$integ_rc" -eq 75 ]; then
@@ -6736,6 +6789,8 @@ mod tests {
                         "test_daemon_unready",
                         "test_docker_ready",
                         "daemon_tests",
+                        "listed_names",
+                        "container_step",
                     ]
                     .map(script_fn)
                     .concat(),
@@ -6794,6 +6849,85 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// The round's step after its integration tests (`only`: the `--only` rerun's), over a tree
+    /// listing two names, with `testenv` answering `testenv_rc` and leaving a red test.
+    fn container_step(
+        only: bool,
+        testenv_rc: i32,
+        suites_rc: i32,
+    ) -> (Option<i32>, String, String) {
+        let (from, to) = if only {
+            (
+                "\n        container_step $((",
+                "\n        write_integration_timings",
+            )
+        } else {
+            (
+                "\nunit_registry_skips ~/round-deny-list ~/round-integration-tests.log",
+                "\nphase post\n",
+            )
+        };
+        let a = REMOTE_SCRIPT.find(from).unwrap();
+        let b = a + REMOTE_SCRIPT[a..].find(to).unwrap();
+        let d = TempDir::new();
+        let work = d.path().join("round-work/testenv");
+        fs::create_dir_all(&work).unwrap();
+        fs::write(
+            work.join("container-tests.txt"),
+            "# c\nfirst_one\n\nsecond_one\n",
+        )
+        .unwrap();
+        testkit::write_exe(
+            d.path().join("testenv"),
+            &format!("#!/bin/bash\necho \"$*\" > \"$HOME/asked\"; mkdir -p \"$SPIRA_BATCH_RESULTS/k\"; echo 'FAIL first_one' > \"$SPIRA_BATCH_RESULTS/k/unit-tests.sh.out\"; exit {testenv_rc}\n"),
+        );
+        let fns: String = ["listed_names", "container_run", "container_step"]
+            .map(script_fn)
+            .concat();
+        let script = format!(
+            "set -uo pipefail\nphase() {{ :; }}\nphase_failed() {{ echo \"FAILED $*\"; }}\nunit_registry_skips() {{ :; }}\nwrite_integration_timings() {{ :; }}\ntest_daemon_record_held() {{ :; }}\ntest_phase_bound() {{ :; }}\ntest_phase_red() {{ echo \"RED-RECORD $1\"; cat \"$2\"; }}\nkill() {{ :; }}\nrc={suites_rc} integ_rc=0 integ_secs=0 integ_total=0 cap=60 sampler_pid= integ_stream_pid= integ_hung=\"$HOME/hung\" rdir=\"$HOME\" integ_load=\"$HOME/load\"\n: > \"$HOME/load\"\n: > \"$HOME/round-integration-tests.log\"\n{fns}\n{}\ncat \"$HOME/round-integration-tests.log\"\necho \"rc=$rc\"",
+            &REMOTE_SCRIPT[a..b]
+        );
+        let out = std::process::Command::new("bash")
+            .args(["-c", &script])
+            .env_clear()
+            .env("HOME", d.path())
+            .env("PATH", format!("{}:/usr/bin:/bin", d.path().display()))
+            .output()
+            .unwrap();
+        let mut said = String::from_utf8_lossy(&out.stdout).into_owned();
+        said += &String::from_utf8_lossy(&out.stderr);
+        let asked = fs::read_to_string(d.path().join("asked")).unwrap_or_default();
+        (out.status.code(), said, asked)
+    }
+
+    #[test_id(twxgbiv)]
+    #[test]
+    fn a_round_runs_every_listed_test_through_testenv_and_one_failing_makes_it_red() {
+        for only in [false, true] {
+            let (code, said, asked) = container_step(only, 0, 0);
+            assert_eq!(code, Some(0), "{said}");
+            assert_eq!(
+                asked.trim(),
+                "--runner container --suites unit-tests --tests first_one,second_one round"
+            );
+            assert!(said.contains("rc=0") && !said.contains("RED"), "{said}");
+            let (_, said, _) = container_step(only, 1, 0);
+            assert!(
+                said.contains("FAIL first_one")
+                    && (said.contains("rc=1") || said.contains("RED-RECORD integration-tests")),
+                "{only}: {said}"
+            );
+            let (code, said, _) = container_step(only, 2, 0);
+            assert_eq!(code, Some(3), "tests nothing judged are not a pass: {said}");
+            let (_, said, _) = container_step(only, 2, 1);
+            assert!(
+                said.contains("were not judged: first_one,second_one") && said.contains("rc=1"),
+                "an earlier red stands and the unjudged tests are named: {said}"
+            );
         }
     }
 
