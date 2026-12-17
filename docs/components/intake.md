@@ -20,6 +20,10 @@ stream. The runtime machinery behind this is described in [runtime.md](runtime.m
 |---|---|---|
 | `gh-intake` | Author triage for GitHub issues, the bead text, and the write-back that comments on and closes an issue when its work settles. | [README](../../gh-intake/README.md) |
 | `filings-collect` | Reading product hosts' filing outboxes over ssh, one bead per host and class, acknowledgement after apply. | [README](../../filings-collect/README.md) |
+| `drafts` | An item's notes with their writers, and what intake trusts of an issue. | — |
+| `worker-github` | Makes the scheduler's GitHub and web reads and closes out issues. | [README](../../worker-github/README.md) |
+
+## Tasks
 
 The tasks that drive them:
 

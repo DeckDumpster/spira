@@ -74,6 +74,12 @@ beads through [`groomer`](../../groomer/README.md). A mender session judges a re
 | `mender` | Evidence and outcomes for judging one failing suite of a round. | [README](../../mender/README.md) |
 | `pilgrimage` | The state machine of a feature walk. | [README](../../pilgrimage/README.md) |
 | `pilgrim-login` | Headless sign-in of a pilgrim session to an MCP server. | [README](../../pilgrim-login/README.md) |
+| `saga` | The record of one session: its entries, their version and the strict reading of them. | — |
+| `saga-claude` | The Claude Code adapter's reader: turns that agent's output into the saga. | — |
+| `saga-adapter` | The program a release ships to run a session's agent and print its saga. | — |
+| `duty` | What an agent owes: the duty rows and their verbs. | — |
+| `bias-pure` | Which group of the operator's bias an item falls in, for the claim order. | — |
+| `examples` | A registered executor built only from the release packages. | [README](../../examples/linux-executor/README.md) |
 
 ## Runes
 

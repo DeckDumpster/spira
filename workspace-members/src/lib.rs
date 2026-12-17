@@ -151,3 +151,10 @@ pub fn members_in_paths(
     };
     Some(resolve_members(&members, &exclude, &subdirs, &has_manifest))
 }
+
+#[cfg(test)]
+#[macro_use]
+extern crate spira_test_id;
+
+#[cfg(test)]
+mod group_documents;

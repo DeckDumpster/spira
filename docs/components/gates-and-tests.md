@@ -66,6 +66,8 @@ whenever its inputs change, so runs find it ready.
 | `test-registry` | Records which tests are disabled or quarantined, why and until when, and issues test ids. | [test-registry](../../test-registry/README.md) |
 | `test-plan` | Defines and validates the catalogue of use cases and derives the coverage matrix. | [test-plan](../../test-plan/README.md) |
 | `spira-lint` | Runs every static fence over one walk of the tree. | [spira-lint](../../spira-lint/README.md) |
+| `source-reads` | Which tree paths each crate's sources read; the gate's crate selection uses it. | — |
+| `workspace-members` | A workspace's member directories as cargo resolves them. | — |
 
 ## Shared vocabulary
 

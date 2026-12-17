@@ -26,6 +26,7 @@ under a slug `law-<name>`. A *runbook* is a structured procedure for a known fai
 | `rule` | enact, retire, list and show statutes; keeps store, mirror, wiki page and numbered book in step | [README](../../rule/README.md) |
 | `statute-check` | ranks the statutes that govern a text; the hook that shows them before a decision command | [README](../../statute-check/README.md) |
 | `sop` | the shelf of runbooks: validate, match to an incident, record each use | [README](../../sop/README.md) |
+| `source-submission` | Holds the SMTP submission listener and delivers what it accepts into mailboxes. | — |
 
 Three things outside the crates belong here too: the broker unit `systemd/spira-broker.service`; the
 session channel plugin under `spira/claude-plugins`, which is configuration that starts `spira-sub channel`;
