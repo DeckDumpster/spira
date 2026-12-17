@@ -469,7 +469,13 @@ pub fn request_done(
             None => "\theld_by=-".to_string(),
         };
         // The threshold does not apply: the time starts after the deadline's own clock does, so a cut can read under it.
-        let cut = line(crate::db::now_epoch(), &logged, &caller, took, REQUEST_CUT);
+        let cut = line(
+            crate::control::served::epoch(&crate::control::served::Wall),
+            &logged,
+            &caller,
+            took,
+            REQUEST_CUT,
+        );
         write_stamped(
             &format!("{}{held_by}{waited}", cut.trim_end_matches('\n')),
             ending.restart,
@@ -483,7 +489,7 @@ pub fn request_done(
 pub fn drain_cut(logged: &str, caller: &str, took: Duration) {
     write_stamped(
         &line(
-            crate::db::now_epoch(),
+            crate::control::served::epoch(&crate::control::served::Wall),
             logged,
             &clean(caller),
             took,
@@ -639,7 +645,13 @@ pub fn latency_transitions(now: std::time::Instant) -> Vec<String> {
     };
     LATENCY
         .lock()
-        .map(|mut l| l.transitions(&limits, now, crate::db::now_epoch()))
+        .map(|mut l| {
+            l.transitions(
+                &limits,
+                now,
+                crate::control::served::epoch(&crate::control::served::Wall),
+            )
+        })
         .unwrap_or_default()
 }
 
@@ -1232,7 +1244,13 @@ fn append_with(took: Duration, verb: &str, caller: &str, sql: &str, fields: &str
     if took < limit {
         return;
     }
-    let l = line(crate::db::now_epoch(), verb, caller, took, sql);
+    let l = line(
+        crate::control::served::epoch(&crate::control::served::Wall),
+        verb,
+        caller,
+        took,
+        sql,
+    );
     write_stamped(&format!("{}{fields}", l.trim_end_matches('\n')), restart);
 }
 
@@ -1259,7 +1277,7 @@ pub const WAL_OVER_LINE: &str = "WAL-OVER-LINE";
 pub fn writer_hold(hold: &WriterHold) {
     write_stamped(
         &line(
-            crate::db::now_epoch(),
+            crate::control::served::epoch(&crate::control::served::Wall),
             &clean(&hold.verb),
             &clean(&hold.caller),
             hold.held,
@@ -1282,7 +1300,7 @@ pub fn wal_pages(verb: &str, caller: &str, took: Duration, reset_ended: u64, ove
     if reset_ended > 0 {
         write_stamped(
             &line(
-                crate::db::now_epoch(),
+                crate::control::served::epoch(&crate::control::served::Wall),
                 &verb,
                 &caller,
                 took,
@@ -1291,7 +1309,7 @@ pub fn wal_pages(verb: &str, caller: &str, took: Duration, reset_ended: u64, ove
             restart,
         );
     }
-    let now = crate::db::now_epoch();
+    let now = crate::control::served::epoch(&crate::control::served::Wall);
     if over_line
         && now.saturating_sub(WAL_OVER_LINE_LAST.load(std::sync::atomic::Ordering::SeqCst))
             >= WAL_OVER_LINE_EVERY_S

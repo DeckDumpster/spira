@@ -7,8 +7,13 @@ use lifecycle::mending::MendingRow;
 
 use crate::CANNOT_TELL;
 
-pub fn fetch(batch: &str, pass: u32, suite: &str) -> Result<Option<MendingRow>, String> {
-    let store = crate::control::served::store()?;
+pub(crate) fn fetch(
+    host: &crate::control::served::Host,
+    batch: &str,
+    pass: u32,
+    suite: &str,
+) -> Result<Option<MendingRow>, String> {
+    let store = host.store()?;
     Ok(store
         .mending(batch, pass, suite)
         .map_err(|e| e.to_string())?

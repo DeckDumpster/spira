@@ -24,6 +24,7 @@ fn the_first_start_honours_the_previous_versions_files_once_and_removes_their_di
         work: Arc::clone(&r.door.work),
         deadlines: three_seconds(),
         task_reads: None,
+        host: crate::control::served::process(),
     });
     let argv = ["content", "note", "sp-a", "x", "--writer", "bead.sh"];
     assert_eq!(send(&door, &argv, Some("req-1")).1, "old-answer");

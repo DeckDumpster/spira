@@ -5,7 +5,6 @@ use serde_json::Value;
 use spira_config::fact_kind::{self, FactKind};
 
 use crate::control::facts::Fact;
-use crate::db;
 
 const CANNOT_TELL: i32 = 2;
 const REFUSED: i32 = 3;
@@ -13,6 +12,8 @@ const REFUSED: i32 = 3;
 pub const CAUSE_MAX: usize = 200;
 pub const READ_MAX: usize = 120;
 pub const LONG_MAX: usize = 6000;
+
+use crate::control::served::Host;
 
 fn flag(args: &[String], name: &str) -> Option<String> {
     args.iter()
@@ -52,32 +53,30 @@ pub fn fact_of(key: &str, kind: FactKind, cause: &str, actor: &str, at: i64) -> 
     }
 }
 
-fn store(
-) -> Result<std::sync::Arc<crate::control::store::Store<crate::control::served::Served>>, String> {
-    crate::control::served::store()
-}
-
 /// Appends `facts` in one txn.
-pub fn append(facts: &[Fact]) -> Result<(), String> {
+pub(crate) fn append(host: &Host, facts: &[Fact]) -> Result<(), String> {
     if crate::plane::remote() {
         return facts.iter().try_for_each(|f| {
-            match crate::plane::call(&[
-                "fact".into(),
-                "add".into(),
-                f.bead.clone(),
-                "--kind".into(),
-                f.kind.clone(),
-                "--actor".into(),
-                f.actor.clone(),
-                "--cause".into(),
-                f.cause.clone(),
-            ]) {
+            match crate::plane::call(
+                host,
+                &[
+                    "fact".into(),
+                    "add".into(),
+                    f.bead.clone(),
+                    "--kind".into(),
+                    f.kind.clone(),
+                    "--actor".into(),
+                    f.actor.clone(),
+                    "--cause".into(),
+                    f.cause.clone(),
+                ],
+            ) {
                 (0, _) => Ok(()),
                 (_, out) => Err(out),
             }
         });
     }
-    append_on(&*store()?, facts)
+    append_on(&*host.store()?, facts)
 }
 
 pub(crate) fn append_on<B: state_store::Backend>(
@@ -91,8 +90,13 @@ pub(crate) fn append_on<B: state_store::Backend>(
 const USAGE: &str = "usage: spira-lc fact add <bead-id> --kind K --actor A [--cause C] | list [--ids a,b] [--kinds x,y] [--since EPOCH]";
 
 /// `fact add …` appends a fact; `fact list …` reads them.
-pub fn cmd(args: &[String]) -> (i32, String) {
-    cmd_with(args, &append, &read)
+pub(crate) fn cmd(host: &Host, args: &[String]) -> (i32, String) {
+    cmd_with(
+        args,
+        host.now(),
+        &|facts| append(host, facts),
+        &|ids, kinds, since| read(host, ids, kinds, since),
+    )
 }
 
 type Put<'a> = &'a dyn Fn(&[Fact]) -> Result<(), String>;
@@ -102,24 +106,26 @@ type Get<'a> = &'a dyn Fn(&[String], &[String], Option<i64>) -> Result<Vec<Value
 pub(crate) fn cmd_on<B: state_store::Backend>(
     store: &crate::control::store::Store<B>,
     args: &[String],
+    now: i64,
 ) -> (i32, String) {
     cmd_with(
         args,
+        now,
         &|facts| append_on(store, facts),
         &|ids, kinds, since| read_on(store, ids, kinds, since),
     )
 }
 
-fn cmd_with(args: &[String], put: Put, get: Get) -> (i32, String) {
+fn cmd_with(args: &[String], now: i64, put: Put, get: Get) -> (i32, String) {
     match args.first().map(String::as_str) {
-        Some("add") => cmd_fact(&args[1..], put),
+        Some("add") => cmd_fact(&args[1..], now, put),
         Some("list") => cmd_facts(&args[1..], get),
         _ => (CANNOT_TELL, USAGE.into()),
     }
 }
 
 /// `fact add <bead-id> --kind K --actor A [--cause C]`.
-fn cmd_fact(args: &[String], put: Put) -> (i32, String) {
+fn cmd_fact(args: &[String], now: i64, put: Put) -> (i32, String) {
     let Some(key) = args.first().filter(|a| !a.starts_with("--")) else {
         return (CANNOT_TELL, "fact add: missing <bead-id>".into());
     };
@@ -147,13 +153,7 @@ fn cmd_fact(args: &[String], put: Put) -> (i32, String) {
         fact_kind::BUILD_DIR => bounded_tabbed(&raw),
         _ => bounded(&raw),
     };
-    match put(&[fact_of(
-        key,
-        kind,
-        &cause,
-        &bounded(&actor),
-        db::now_epoch(),
-    )]) {
+    match put(&[fact_of(key, kind, &cause, &bounded(&actor), now)]) {
         Ok(()) => (0, String::new()),
         Err(e) => (CANNOT_TELL, format!("cannot tell: {e}")),
     }
@@ -172,7 +172,12 @@ pub fn build_dir(bead: &str, tip: &str, dir: &str, actor: &str, at: i64) -> Fact
 
 /// The facts of `ids` of `kinds` after `since`, each bead's oldest first, as rows of
 /// `issue_id`, `event_type`, `new_value` (clipped as a read clips), `actor` and `at`.
-pub fn read(ids: &[String], kinds: &[String], since: Option<i64>) -> Result<Vec<Value>, String> {
+pub(crate) fn read(
+    host: &Host,
+    ids: &[String],
+    kinds: &[String],
+    since: Option<i64>,
+) -> Result<Vec<Value>, String> {
     if crate::plane::remote() {
         let mut argv = vec![
             "fact".to_string(),
@@ -188,12 +193,12 @@ pub fn read(ids: &[String], kinds: &[String], since: Option<i64>) -> Result<Vec<
                 .into_iter()
                 .flat_map(|t| ["--since".to_string(), t.to_string()]),
         );
-        return match crate::plane::call(&argv) {
+        return match crate::plane::call(host, &argv) {
             (0, out) => serde_json::from_str(&out).map_err(|e| format!("fact list: {e}")),
             (_, out) => Err(out),
         };
     }
-    read_on(&*store()?, ids, kinds, since)
+    read_on(&*host.store()?, ids, kinds, since)
 }
 
 pub(crate) fn read_on<B: state_store::Backend>(
@@ -332,12 +337,18 @@ mod tests {
                 &argv(&[
                     "add", "sp-a", "--kind", "claimed", "--actor", "dwarf-1", "--cause", "first"
                 ]),
+                crate::control::served::process().now(),
                 put,
-                get
+                get,
             ),
             (0, String::new())
         );
-        let (rc, out) = cmd_with(&argv(&["list", "--ids", "sp-a"]), put, get);
+        let (rc, out) = cmd_with(
+            &argv(&["list", "--ids", "sp-a"]),
+            crate::control::served::process().now(),
+            put,
+            get,
+        );
         assert_eq!(rc, 0, "{out}");
         let rows: Vec<Value> = serde_json::from_str(&out).unwrap();
         assert_eq!(rows.len(), 1);
@@ -363,6 +374,7 @@ mod tests {
         let add = |kind: &str| {
             cmd_with(
                 &argv(&["add", "sp-a", "--kind", kind, "--actor", "dwarf-1"]),
+                crate::control::served::process().now(),
                 put,
                 get,
             )
@@ -399,6 +411,7 @@ mod tests {
         let get: Get = &|i, k, t| read_on(&s, i, k, t);
         let (rc, out) = cmd_with(
             &argv(&["list", "--ids", "sp-a", "--raw"]),
+            crate::control::served::process().now(),
             &|f| append_on(&s, f),
             get,
         );
@@ -418,7 +431,7 @@ mod tests {
     #[test]
     fn fact_without_a_known_sub_verb_answers_the_usage() {
         for a in [&["frobnicate"][..], &[]] {
-            let (rc, out) = cmd(&argv(a));
+            let (rc, out) = cmd(&crate::control::served::process(), &argv(a));
             assert_eq!(rc, CANNOT_TELL);
             assert!(out.starts_with("usage: spira-lc fact add"), "{out}");
         }

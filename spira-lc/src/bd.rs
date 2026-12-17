@@ -5,6 +5,7 @@
 //! never this process's own environment. The content door's reads are not here: they are SQL
 //! (`content_sql`).
 
+use crate::control::served::Host;
 use crate::proc::Command;
 
 use crate::content_sql::Bead;
@@ -46,13 +47,20 @@ pub(crate) fn record_call(args: &[&str], started: std::time::Instant, ok: bool) 
 }
 
 /// Every planning write this process makes moves the planning watermark once it has landed.
-pub(crate) fn stamped<S: AsRef<str>, E>(args: &[S], res: Result<String, E>) -> Result<String, E> {
+pub(crate) fn stamped<S: AsRef<str>, E>(
+    host: &Host,
+    args: &[S],
+    res: Result<String, E>,
+) -> Result<String, E> {
     if let (Ok(stdout), true) = (&res, spira_store::planning::is_planning_write(args)) {
         if let Some((bead, blocked_by)) = spira_store::planning::claim_input_change(args) {
-            mark_rejudge(&bead, &blocked_by);
+            mark_rejudge(host, &bead, &blocked_by);
         }
-        sync_claim_inputs(&spira_store::planning::claim_inputs_changed(args, stdout));
-        crate::plan::stamp_after_write();
+        sync_claim_inputs(
+            host,
+            &spira_store::planning::claim_inputs_changed(args, stdout),
+        );
+        crate::plan::stamp_after_write(host);
     }
     res
 }
@@ -60,8 +68,8 @@ pub(crate) fn stamped<S: AsRef<str>, E>(args: &[S], res: Result<String, E>) -> R
 /// Marks the bead's readiness record for re-judgement before the write is reported done, so a
 /// claim cannot act on a judgement the write has outdated. A failed mark is reported, never
 /// raised: the write it follows has already landed.
-fn mark_rejudge(bead: &str, blocked_by: &[String]) {
-    if !crate::control::served::store_configured() {
+fn mark_rejudge(host: &Host, bead: &str, blocked_by: &[String]) {
+    if !host.declared() {
         return;
     }
     let mut argv = vec!["mark-rejudge".to_string(), bead.to_string()];
@@ -69,10 +77,11 @@ fn mark_rejudge(bead: &str, blocked_by: &[String]) {
         argv.extend(["--blocked-by".to_string(), blocked_by.join(",")]);
     }
     let (code, out) = if crate::plan::serving() {
-        crate::control::served::dispatch(&argv).unwrap_or((2, "not a control-store verb".into()))
+        crate::control::served::dispatch(host, &argv)
+            .unwrap_or((2, "not a control-store verb".into()))
     } else {
         crate::client::try_socket(&argv)
-            .or_else(|| crate::control::served::dispatch(&argv))
+            .or_else(|| crate::control::served::dispatch(host, &argv))
             .unwrap_or((2, "not a control-store verb".into()))
     };
     if code != 0 {
@@ -81,28 +90,38 @@ fn mark_rejudge(bead: &str, blocked_by: &[String]) {
 }
 
 /// The control store as a machine, for a write made inside the process that holds it.
-pub struct StoreMachine;
+pub(crate) struct StoreMachine(pub Host);
 
 impl crate::callers::Machine for StoreMachine {
     fn call(&mut self, args: &[String]) -> (i32, String) {
-        crate::control::served::dispatch(args).unwrap_or((2, "not a control-store verb".into()))
+        crate::control::served::dispatch(&self.0, args)
+            .unwrap_or((2, "not a control-store verb".into()))
     }
 }
 
 /// Writes the claim inputs of `ids` onto their records once the write that changed them has
 /// landed. A failure is reported with its repair, never raised.
-fn sync_claim_inputs(ids: &[String]) {
-    if ids.is_empty() || !crate::control::served::store_configured() {
+fn sync_claim_inputs(host: &Host, ids: &[String]) {
+    if ids.is_empty() || !host.declared() {
         return;
     }
     if crate::settle::has_settler() {
-        crate::settle::sync_claims(ids, false, &mut StoreMachine, &mut LiveBd);
+        crate::settle::sync_claims(
+            ids,
+            false,
+            &mut StoreMachine(host.clone()),
+            &mut LiveBd(host.clone()),
+        );
         return;
     }
     let mut argv = vec![crate::claim_sync::VERB.to_string()];
     argv.extend(ids.iter().cloned());
     let direct = |argv: &[String]| {
-        let ans = crate::claim_sync::run(&argv[1..], &mut StoreMachine, &mut LiveBd);
+        let ans = crate::claim_sync::run(
+            &argv[1..],
+            &mut StoreMachine(host.clone()),
+            &mut LiveBd(host.clone()),
+        );
         (ans.code, ans.stderr)
     };
     let (code, out) = if crate::plan::serving() {
@@ -115,9 +134,9 @@ fn sync_claim_inputs(ids: &[String]) {
     }
 }
 
-fn run_write(args: &[&str]) -> Result<String, String> {
+fn run_write(host: &Host, args: &[&str]) -> Result<String, String> {
     let owned: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-    stamped(args, sql_only(&owned, None)).map_err(text_of_failure)
+    stamped(host, args, sql_only(&owned, None)).map_err(text_of_failure)
 }
 
 /// The one way a content write is made: the SQL writer. A store with no writer provisioned
@@ -163,14 +182,14 @@ pub fn write_unstamped(args: &[&str]) -> Result<String, String> {
     sql_only(&owned, None).map_err(text_of_failure)
 }
 
-pub fn write(args: &[&str]) -> Result<String, String> {
-    run_write(args)
+pub fn write(host: &Host, args: &[&str]) -> Result<String, String> {
+    run_write(host, args)
 }
 
 /// A write with the request body (`note --stdin`, `create --body-file -`), stamped like every
 /// planning write.
-pub fn write_stdin(args: &[String], stdin: Option<&str>) -> Result<String, Failure> {
-    stamped(args, sql_only(args, stdin))
+pub fn write_stdin(host: &Host, args: &[String], stdin: Option<&str>) -> Result<String, Failure> {
+    stamped(host, args, sql_only(args, stdin))
 }
 
 /// A close whose bd call failed is still done when the bead reads closed afterwards: bd can
@@ -275,7 +294,7 @@ fn is_external(b: &Bead) -> bool {
 }
 
 /// The live [`crate::callers::Bd`]: reads from the content store, writes through the SQL writer.
-pub struct LiveBd;
+pub(crate) struct LiveBd(pub Host);
 
 impl crate::callers::Bd for LiveBd {
     fn planning_watermark(&mut self) -> Result<Option<u64>, String> {
@@ -290,7 +309,7 @@ impl crate::callers::Bd for LiveBd {
     fn close(&mut self, id: &str, reason: &str) -> Result<(), String> {
         // --force: the lifecycle row is already terminal when `close` gets here, so the store
         // must follow it; a refused store close would leave the two disagreeing again.
-        let res = run_write(&["close", id, "--force", "--reason", reason]).map(|_| ());
+        let res = run_write(&self.0, &["close", id, "--force", "--reason", reason]).map(|_| ());
         settled(res, id, || self.open_among(&[id.to_string()]))
     }
     fn closed(&mut self, ids: &[String]) -> Result<Vec<(String, String)>, String> {
@@ -335,12 +354,16 @@ impl crate::callers::Bd for LiveBd {
     fn reopen(&mut self, id: &str) -> Result<(), String> {
         // The store follows the row the door just moved: open, unassigned, and no longer wearing
         // the submitted label (a legacy state label; best effort, it may not be there).
-        run_write(&["update", id, "--status", "open", "--assignee", ""]).map(|_| ())?;
+        run_write(
+            &self.0,
+            &["update", id, "--status", "open", "--assignee", ""],
+        )
+        .map(|_| ())?;
         if let Some(label) = spira_config::process::cfg("SPIRA_SUBMITTED_LABEL")
             .ok()
             .filter(|l| !l.is_empty())
         {
-            let _ = run_write(&["label", "remove", id, &label]);
+            let _ = run_write(&self.0, &["label", "remove", id, &label]);
         }
         Ok(())
     }
@@ -349,8 +372,8 @@ impl crate::callers::Bd for LiveBd {
 /// The writer this service records on the notes it writes itself.
 pub const WRITER: &str = "spira-lc";
 
-pub fn note(bead_id: &str, text: &str) -> Result<String, String> {
-    run_write(&["note", bead_id, text, "--writer", WRITER])
+pub fn note(host: &Host, bead_id: &str, text: &str) -> Result<String, String> {
+    run_write(host, &["note", bead_id, text, "--writer", WRITER])
 }
 
 /// What a filing says of its GitHub issue, as `bead.sh file`'s flags.
@@ -503,7 +526,7 @@ pub fn add_blocker(id: &str, depends_on: &str) -> Result<(), String> {
 }
 
 /// One `content` write answered in this process, through the guards the served door applies.
-pub(crate) fn content_write(argv: &[&str], body: &str) -> Result<(), String> {
+pub(crate) fn content_write(host: &Host, argv: &[&str], body: &str) -> Result<(), String> {
     let argv: Vec<String> = std::iter::once("content")
         .chain(argv.iter().copied())
         .map(str::to_string)
@@ -511,12 +534,12 @@ pub(crate) fn content_write(argv: &[&str], body: &str) -> Result<(), String> {
     let mut stdin = || Ok(body.to_string());
     let run_dir = || Err("a content write has no run directory".to_string());
     let ports = crate::composed::Ports {
-        m: &mut StoreMachine,
-        bd: &mut LiveBd,
-        content: &crate::composed::LiveContent::NESTED,
+        m: &mut StoreMachine(host.clone()),
+        bd: &mut LiveBd(host.clone()),
+        content: &crate::composed::LiveContent::nested(host.clone()),
         stdin: &mut stdin,
         run_dir: &run_dir,
-        now: crate::db::now_epoch(),
+        now: host.now(),
         caller: &std::collections::BTreeMap::new(),
     };
     let ans = crate::composed::run(&argv, ports);
@@ -657,8 +680,8 @@ fn ask_via((mail_sh, secs): (&str, &str), argv: &[String], body: &str) -> Result
 }
 
 /// A content write in bd's argv with `stdin` piped in when given: the lane verbs' one door.
-pub fn run_stdin(args: &[String], stdin: Option<&str>) -> Result<String, String> {
-    write_stdin(args, stdin).map_err(text_of_failure)
+pub fn run_stdin(host: &Host, args: &[String], stdin: Option<&str>) -> Result<String, String> {
+    write_stdin(host, args, stdin).map_err(text_of_failure)
 }
 
 /// A harness tool by bare name on the launcher's PATH (sp-gypjk), run under `timeout` with

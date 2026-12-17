@@ -6,7 +6,6 @@
 
 use std::collections::BTreeSet;
 
-use crate::db::now_epoch;
 use crate::{flag, CANNOT_TELL};
 
 pub const MAX_MENDS_PER_DAY: i64 = 2;
@@ -141,12 +140,12 @@ pub(crate) fn collect(
     breaches
 }
 
-pub fn run(args: &[String]) -> (i32, String) {
-    let store = match crate::control::served::store() {
+pub(crate) fn run(host: &crate::control::served::Host, args: &[String]) -> (i32, String) {
+    let store = match host.store() {
         Ok(s) => s,
         Err(e) => return (CANNOT_TELL, format!("cannot tell: {e}")),
     };
-    answer(&store, args, now_epoch())
+    answer(&store, args, host.now())
 }
 
 pub(crate) fn answer<B: state_store::Backend>(

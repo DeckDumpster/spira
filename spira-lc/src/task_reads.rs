@@ -173,8 +173,8 @@ pub(crate) fn answer<B: Backend>(store: &Store<B>) -> (i32, String) {
     }
 }
 
-pub(crate) fn run() -> (i32, String) {
-    match crate::control::served::store() {
+pub(crate) fn run(host: &crate::control::served::Host) -> (i32, String) {
+    match host.store() {
         Ok(store) => answer(&store),
         Err(e) => (2, format!("task-reads: cannot tell: {e}")),
     }

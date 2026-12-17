@@ -53,9 +53,10 @@ fn ask(sink: Option<&spira_otel::Sink>, request: &str) -> (String, i32) {
     (&client).write_all(request.as_bytes()).unwrap();
     let door = super::Door {
         ledger: super::Ledger::new(std::time::Duration::from_secs(60)),
-        work: super::live_work(),
+        work: super::live_work(crate::control::served::process()),
         deadlines: test_deadlines(),
         task_reads: None,
+        host: crate::control::served::process(),
     };
     super::serve_one(server, sink, std::time::Instant::now(), &door);
     let mut got = String::new();
@@ -131,9 +132,14 @@ fn over(
     let mut reader = std::io::BufReader::new(server.try_clone().unwrap());
     let (req, _) = super::read_request(&mut reader).unwrap().unwrap();
     let (mut m, mut b) = (w, w);
-    let ans = super::answer(req, &mut m, &mut b, content, &|| {
-        Err("no run dir here".to_string())
-    });
+    let ans = super::answer(
+        req,
+        &mut m,
+        &mut b,
+        content,
+        &|| Err("no run dir here".to_string()),
+        crate::control::served::process().now(),
+    );
     super::reply_then_settle(&server, &ans, false, || {}, &mut |id, reason| {
         crate::reconcile_content::settle_owed(&mut b, id, reason)
     });
@@ -253,15 +259,21 @@ fn rig(held: bool, deadlines: super::Deadlines) -> Rig {
     let work: super::Work = Arc::new(move |req| {
         let world = w.lock().unwrap_or_else(|e| e.into_inner());
         let (mut m, mut b) = (&*world, &*world);
-        super::answer(req, &mut m, &mut b, &*n, &|| {
-            Err("no run dir here".to_string())
-        })
+        super::answer(
+            req,
+            &mut m,
+            &mut b,
+            &*n,
+            &|| Err("no run dir here".to_string()),
+            crate::control::served::process().now(),
+        )
     });
     let door = Arc::new(super::Door {
         ledger: super::Ledger::new(Duration::from_secs(60)),
         work,
         deadlines,
         task_reads: None,
+        host: crate::control::served::process(),
     });
     Rig { world, notes, door }
 }
@@ -496,9 +508,14 @@ fn served_with(
         request_id: None,
     };
     let (mut m, mut b) = (w, w);
-    super::answer(req, &mut m, &mut b, c, &|| {
-        Err("no run dir here".to_string())
-    })
+    super::answer(
+        req,
+        &mut m,
+        &mut b,
+        c,
+        &|| Err("no run dir here".to_string()),
+        crate::control::served::process().now(),
+    )
 }
 
 fn served(
@@ -521,9 +538,14 @@ fn served(
         request_id: None,
     };
     let (mut m, mut b) = (w, w);
-    super::answer(req, &mut m, &mut b, c, &|| {
-        Err("no run dir here".to_string())
-    })
+    super::answer(
+        req,
+        &mut m,
+        &mut b,
+        c,
+        &|| Err("no run dir here".to_string()),
+        crate::control::served::process().now(),
+    )
 }
 
 fn state(w: &World, id: &str) -> Option<spira_store::lc_state::Row> {

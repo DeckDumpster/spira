@@ -263,6 +263,7 @@ mod wire;
 mod work;
 mod work_hold;
 
+use control::served::Host;
 use serde_json::Value;
 
 fn run_deadline(verb: &str, args: &[String]) -> (i32, String) {
@@ -280,7 +281,7 @@ fn run_deadline(verb: &str, args: &[String]) -> (i32, String) {
 type Cli = fn(&[String]) -> i32;
 /// A verb of the command line's own; `None` leaves a line it cannot take to the usage refusal.
 type Local = fn(&[String]) -> Option<i32>;
-type Served = fn(&[String]) -> (i32, String);
+type Served = fn(&Host, &[String]) -> (i32, String);
 
 /// Answered before the call is named or refused.
 const BEFORE_REFUSAL: &[(&str, Cli)] = &[
@@ -359,14 +360,14 @@ const CLI: &[(&str, Local)] = &[
         Some(said(run_deadline("deadline", &args[1..])))
     }),
     ("work-run", |args| {
-        (args.len() == 1).then(|| work::run_queue().0)
+        (args.len() == 1).then(|| work::run_queue(&control::served::process()).0)
     }),
     ("work-exec", |args| {
         if args.len() != 2 {
             eprintln!("spira-lc work-exec: usage: work-exec <request-id>");
             return Some(2);
         }
-        let (code, out) = work::exec(&args[1]);
+        let (code, out) = work::exec(&control::served::process(), &args[1]);
         if !out.is_empty() {
             eprintln!("{out}");
         }
@@ -384,7 +385,7 @@ const CLI: &[(&str, Local)] = &[
     }),
     // cite-check reads the bead store itself (bd::LiveBd), never the service socket or `Conn`.
     ("cite-check", |args| {
-        let (code, out) = cite_check::run(&args[1..]);
+        let (code, out) = cite_check::run(&control::served::process(), &args[1..]);
         if !out.is_empty() {
             println!("{out}");
         }
@@ -407,7 +408,7 @@ fn close_on_land_verb(args: &[String]) -> i32 {
     // switch and the machine are read exactly as that verb reads them.
     let mut record = |id: &str, proof: &str| {
         let a = vec![id.to_string(), proof.to_string(), "hel".to_string()];
-        let ans = callers::run("content-on-base", &a, &mut Live);
+        let ans = callers::run("content-on-base", &a, &mut Live(control::served::process()));
         if !ans.stderr.is_empty() {
             eprint!("{}", ans.stderr);
         }
@@ -415,7 +416,7 @@ fn close_on_land_verb(args: &[String]) -> i32 {
     };
     // Whether to close is the machine's state (sp-mve9i), read through the primitive
     // `show`, whatever the switch says — never bd's status.
-    let mut lc = Live;
+    let mut lc = Live(control::served::process());
     let mut state = |id: &str| {
         let (rc, out) = callers::Machine::call(&mut lc, &["show".to_string(), id.to_string()]);
         if rc != 0 {
@@ -435,46 +436,52 @@ fn close_on_land_verb(args: &[String]) -> i32 {
 
 /// The verbs [`dispatch`] answers itself, past the control store's.
 const SERVED: &[(&str, Served)] = &[
-    ("stats", |_| (0, slow::stats_json())),
-    ("writer-grants", |_| (0, admin_writer::grants_json())),
-    ("ship-status", |_| ship_status()),
-    (spira_store::lc_call::STORE_AWAIT_VERB, |args| {
+    ("stats", |_, _| (0, slow::stats_json())),
+    ("writer-grants", |_, _| (0, admin_writer::grants_json())),
+    ("ship-status", |host, _| ship_status(host)),
+    (spira_store::lc_call::STORE_AWAIT_VERB, |_, args| {
         store_await::run(&args[1..])
     }),
-    ("mend-watch", |args| mend_watch::run(&args[1..])),
-    ("task-reads", |_| task_reads::run()),
-    (republish::VERB, |args| republish::run(&args[1..])),
+    ("mend-watch", |host, args| mend_watch::run(host, &args[1..])),
+    ("task-reads", |host, _| task_reads::run(host)),
+    (republish::VERB, |host, args| {
+        republish::run(host, &args[1..])
+    }),
     // The attempt and poison history (facts.rs): appended facts, never a transition.
-    ("journal", |args| journal::dispatch(&args[1..])),
-    ("fact", |args| facts::cmd(&args[1..])),
-    ("plan", |args| plan::cmd_plan(&args[1..])),
+    ("journal", |host, args| journal::dispatch(host, &args[1..])),
+    ("fact", |host, args| facts::cmd(host, &args[1..])),
+    ("plan", |host, args| plan::cmd_plan(host, &args[1..])),
     // The dwarf semantic layer (design §3.5): a `work` client binds one bead id and
     // forwards here over this same socket — see work.rs's module doc.
-    ("work", |args| work::dispatch(&args[1..])),
-    ("submit-prepare", |args| {
-        work::submit_prepare_verb(&args[1..])
+    ("work", |host, args| work::dispatch(host, &args[1..])),
+    ("submit-prepare", |host, args| {
+        work::submit_prepare_verb(host, &args[1..])
     }),
-    ("submit-apply", |args| work::submit_apply_verb(&args[1..])),
-    ("admin-create-store", |_| control::served::create_store()),
-    ("admin-close-root", |args| admin_root::run(&args[1..])),
-    ("admin-provision-reader", |args| {
+    ("submit-apply", |host, args| {
+        work::submit_apply_verb(host, &args[1..])
+    }),
+    ("admin-create-store", |_, _| control::served::create_store()),
+    ("admin-close-root", |_, args| admin_root::run(&args[1..])),
+    ("admin-provision-reader", |_, args| {
         admin_reader::run(&args[1..])
     }),
-    ("admin-provision-writer", |args| {
+    ("admin-provision-writer", |_, args| {
         admin_writer::run(&args[1..])
     }),
-    ("admin-ensure-indexes", |args| {
+    ("admin-ensure-indexes", |_, args| {
         admin_indexes::run(&args[1..])
     }),
     // The ops read model: a view as JSON.
-    ("ops-view", |args| ops::cmd_ops_view(&args[1..])),
-    ("ops-refusals", |args| ops::cmd_ops_refusals(&args[1..])),
-    // The where-stuck read model: the machine's legal edges, from its transition table.
-    ("ops-transitions", |args| {
-        ops::cmd_ops_transitions(&args[1..])
+    ("ops-view", |host, args| ops::cmd_ops_view(host, &args[1..])),
+    ("ops-refusals", |host, args| {
+        ops::cmd_ops_refusals(host, &args[1..])
     }),
-    ("ops-bead", |args| ops::cmd_ops_bead(&args[1..])),
-    ("ops-graph", |args| ops::cmd_ops_graph(&args[1..])),
+    // The where-stuck read model: the machine's legal edges, from its transition table.
+    ("ops-transitions", |host, args| {
+        ops::cmd_ops_transitions(host, &args[1..])
+    }),
+    ("ops-bead", |host, args| ops::cmd_ops_bead(host, &args[1..])),
+    ("ops-graph", |_, args| ops::cmd_ops_graph(&args[1..])),
 ];
 
 /// Every top-level verb `spira-lc` dispatches, gathered from the tables that do the dispatching.
@@ -504,6 +511,7 @@ pub fn run_cli() -> i32 {
     }
 
     name_cli_call(&args);
+    let host = control::served::process();
     // Here and not in `dispatch`, which serves the content door's mirror.
     if let Some((code, why)) = spira_lc::cli_refusal(&args) {
         eprintln!("{why}");
@@ -532,6 +540,7 @@ pub fn run_cli() -> i32 {
                 let (argv, body) = composed::client_request(&args, &mut stdin);
                 let (code, out, err) = client::served(&socket, &argv, body.as_deref());
                 return emit(
+                    &host,
                     &[],
                     callers::Answer {
                         code,
@@ -547,17 +556,17 @@ pub fn run_cli() -> i32 {
                 let ans = serve::parked::settle_here(&mut || {
                     let mut read = || body.get_or_insert_with(&mut stdin).clone();
                     let ports = composed::Ports {
-                        m: &mut Live,
-                        bd: &mut bd::LiveBd,
-                        content: &composed::LiveContent::REQUEST,
+                        m: &mut Live(host.clone()),
+                        bd: &mut bd::LiveBd(host.clone()),
+                        content: &composed::LiveContent::request(host.clone()),
                         stdin: &mut read,
                         run_dir: &lifecycle_run_dir,
-                        now: db::now_epoch(),
+                        now: host.now(),
                         caller: &spira_store::lc_call::guard_vars(std::env::vars()),
                     };
                     composed::run(&args, ports)
                 });
-                return emit(&args[1..], ans);
+                return emit(&host, &args[1..], ans);
             }
             Err(e) => {
                 eprintln!("{e}");
@@ -570,17 +579,17 @@ pub fn run_cli() -> i32 {
         if verb == bead::door::CONTRACT_VERDICT_VERB {
             if let Ok(client::Route::Direct) = client::route() {
                 let ans = serve::parked::settle_here(&mut || {
-                    composed::contract_verdict(&composed::LiveContent::REQUEST, repo)
+                    composed::contract_verdict(&composed::LiveContent::request(host.clone()), repo)
                 });
-                return emit(&[], ans);
+                return emit(&host, &[], ans);
             }
         }
     }
 
     // The caller verbs proved from the caller's own git checkout (callers.rs; DESIGN.md §2).
     if let Some(verb) = args.first().filter(|v| callers::is_verb(v)) {
-        let ans = callers::run(verb, &args[1..], &mut Live);
-        return emit(&args[1..], ans);
+        let ans = callers::run(verb, &args[1..], &mut Live(host.clone()));
+        return emit(&host, &args[1..], ans);
     }
 
     // Every store call goes through the service that owns the store's connections; when it is
@@ -590,7 +599,7 @@ pub fn run_cli() -> i32 {
     if let Some(parsed) = journal::parse_sweep_args(&args) {
         let (code, out) = match parsed {
             Ok((dry_run, from)) => journal::sweep_until_done(
-                &mut |a| client::try_socket(a).unwrap_or_else(|| dispatch(a)),
+                &mut |a| client::try_socket(a).unwrap_or_else(|| dispatch_with(&host, a)),
                 dry_run,
                 from,
             ),
@@ -613,11 +622,11 @@ pub fn run_cli() -> i32 {
 
 /// The primitives as a caller verb reaches them: the service socket, or — only in declared
 /// direct mode — this process.
-struct Live;
+struct Live(Host);
 
 impl callers::Machine for Live {
     fn call(&mut self, args: &[String]) -> (i32, String) {
-        client::try_socket(args).unwrap_or_else(|| dispatch(args))
+        client::try_socket(args).unwrap_or_else(|| dispatch_with(&self.0, args))
     }
 }
 
@@ -631,17 +640,17 @@ fn ended(text: &str) -> String {
 }
 
 /// Print a caller verb's answer and write its certification log line; returns the exit code.
-fn emit(args: &[String], ans: callers::Answer) -> i32 {
+fn emit(host: &Host, args: &[String], ans: callers::Answer) -> i32 {
     print!("{}", ended(&ans.stdout));
     eprint!("{}", ended(&ans.stderr));
     let id = args.first().map(String::as_str).unwrap_or("");
-    if let Some(e) = composed::write_cert_log(id, &ans, lifecycle_run_dir(), db::now_epoch()) {
+    if let Some(e) = composed::write_cert_log(id, &ans, lifecycle_run_dir(), host.now()) {
         eprintln!("{e}");
     }
     if !ans.owed.is_empty() {
         let _ = std::io::Write::flush(&mut std::io::stdout());
         callers::settle_owed_with(&ans.owed, &mut |id, reason| {
-            reconcile_content::settle_owed(&mut bd::LiveBd, id, reason)
+            reconcile_content::settle_owed(&mut bd::LiveBd(host.clone()), id, reason)
         });
     }
     ans.code
@@ -667,8 +676,8 @@ pub(crate) fn lifecycle_run_dir() -> Result<std::path::PathBuf, String> {
 /// The served store's newest revision, as `{"head": N}`, read from the store, so it is right
 /// while nothing ships; no control store is a refusal to answer. A process with a shipper adds
 /// `oldest_unshipped`: `{"rev": R, "since_ms": T}`, or null with nothing waiting.
-fn ship_status() -> (i32, String) {
-    match control::served::store() {
+fn ship_status(host: &Host) -> (i32, String) {
+    match host.store() {
         Ok(store) => ship_status_on(store.contract(), durability::served_oldest_unshipped),
         Err(e) => (CANNOT_TELL, format!("cannot tell: ship-status: {e}")),
     }
@@ -703,6 +712,11 @@ fn name_cli_call(args: &[String]) {
 /// Every verb but `serve` (which never reaches here — see `main`, and `serve::run`'s own
 /// direct dispatch to this same function per request).
 pub fn dispatch(args: &[String]) -> (i32, String) {
+    dispatch_with(&control::served::process(), args)
+}
+
+/// [`dispatch`] on the caller's store and clock.
+pub(crate) fn dispatch_with(host: &Host, args: &[String]) -> (i32, String) {
     slow::set_verb(args.first().map(|s| s.as_str()).unwrap_or("-"));
     if args.first().map(String::as_str) == Some("create-bead") {
         let prefix = match cutover::row_prefix() {
@@ -715,14 +729,14 @@ pub fn dispatch(args: &[String]) -> (i32, String) {
             return refused;
         }
     }
-    if let Some(answer) = control::served::dispatch(args) {
-        return plan::with_planning_fields(args, answer);
+    if let Some(answer) = control::served::dispatch(host, args) {
+        return plan::with_planning_fields(host, args, answer);
     }
     match args
         .first()
         .and_then(|v| spira_config::verbs::find(SERVED, v))
     {
-        Some(serve) => serve(args),
+        Some(serve) => serve(host, args),
         None => (
             CANNOT_TELL,
             format!("usage: spira-lc show <bead-id> | show-batch <batch-id> | batch-progress <batch-id> (JSON on stdin) | list (--live | --state S[,S...] of live states [--bare: lifecycle rows only] | --ids a,b | --after ID --limit N; a bare list is refused) [--delivery] [--state S[,S...]] [--repo NAME] [--ids a,b] [--hold poison|ask|wait|manual] | history <key> [--machine bead|delivery|batch] | event <machine> <key> --expect S --version N --actor A --kind <json> | submit-prepared <bead-id> --attempt A --tip T --observed <json> --actor A | submit-observe <bead-id> | submit-attempt <attempt> | submit-attempt <bead-id> <attempt> (the attempt's answer as applied, rejected, invalidated or unavailable) | submit-prepare <bead-id> --tip T --actor A | submit-apply <bead-id> --attempt ID --actor A [--end-on-reject] (the preparation and its evidence as JSON on stdin) | reject-attempt <bead-id> --attempt A --fence MAIN.SUB --tip T --check C [--message M] [--output-ref R] --actor A | journal <turn|state|open-effects|due|done|has-done|poison|poisoned> ... | journal sweep [--dry-run] [--from <cursor>] (runs every step to the end, from the start or from --from) | fact add <bead-id> --kind K --actor A [--cause C] | fact list [--ids a,b] [--kinds x,y] [--since EPOCH] | create-bead <id> [--repo NAME] [--ready] | promote-filed <id> | plan inflow --window-secs N | plan repo-labels --valid a,b | set-repo <id> <repo>|--clear [--only-if R] | create-ask <id> [--work-bead W] [--subject S] | show-ask <id> | list-asks [--bare] [--ids a,b] [--state S] | close-ask <id> --exit answered|default|withdrawn --quote Q --actor A [--channel C] | list-ask-duties-owed | open-ask-duty <ask-id> | list-ask-notes-owed | settle-ask-note <ask-id> | note-ask-answer <ask-id> | reconcile-asks [--apply] [id...] | ops-view <ops_live|ops_round|ops_recent|ops_edges|ops_dwell|ops_dwell_p95> | ops-refusals <window-secs> | ops-transitions [--machine bead|batch] | ops-bead <bead-id> | ops-graph [--machine bead|batch|ask|mending] | cut <batch-id> --repo R --head H --base B --members id:tip,... --actor A [--parent P] | stage <batch-id> --repo R --head H --base B --members id:tip,... --actor A --parent P | promote <batch-id> --head H --base B --actor A | land <batch-id> --expect S --version N --actor A --sha SHA | abandon-batch <batch-id> --expect S --version N --actor A --reason R | eject-member <batch-id> --bead-id ID --expect S --version N --actor A --reason R | batches-of <bead-id> | drop-bead <bead-id> --reason R [--actor A] | drop-row <bead-id> | unland <bead-id> <actor> <why> <evidence> <landing-ref commit> | mend-watch [--seen FILE] | mending pickup|event|sweep|list ... | requeue-orphans --actor A [--apply] [--stale-secs N] | git-fact put range --json (body on stdin) | git-fact get range <repo> <base> <tip> | reconcile-epics [--apply] [id...] | reconcile-content [--apply | --dry-run] [--since-seq N] [id...] | backfill-repo [--apply | --dry-run] [id...] | backfill-claim-inputs [--apply | --dry-run] [id...] | backfill-history-audits [--apply | --dry-run] [id...] | admin-restore (--from D | --snapshot F --revlog D) --out P | admin-drill --scratch D [--ship-dir D] | admin-store-compact --store F | admin-store-gc [--db NAME]... | admin-dolt-ship --url U --db D --sync D --state D --stamp S --head H | admin-dolt-assemble (--from D --db D | (--state D | --manifest F) --files D) --out D | admin-archive-put --file F --key K | admin-backup-times [--backup S F]... [--drill S F]... [--max-age S] | republish-state <bead-id> (its state topic said again) | planning-watermark | republish-dependents --changed a,b (judge again, and publish, the records that wait on or descend from them) | skew-check | event-seq [--since N [--through M] | --head] | watch <prefix> --from-rev N [--wait-ms M] | admin-create-store (an empty control store at SPIRA_LC_STORE_PATH) | admin-create-beads --prefix P --host H --port N --database D (the beads store, from spira-lc/beads-schema.sql) | admin-close-root (root onto the admin credential file's password) | admin-provision-reader (the content reader user, its credential file and SELECT grants) | admin-provision-writer (the content writer user, its credential file and write grants) | admin-ensure-indexes (the window-column indexes on the beads issues table) | {} | work <bead-id> <verb> ... | stats | writer-grants (the startup grant check's verdict, JSON) | ship-status (the served store's head, JSON) | store-await [--wait-ms N] (holds until the content store accepts a connection) | events --stream S --since ISO --limit N [--until ISO] (one event stream's records; -h) | serve | unclaim <bead-id> <actor> | close <bead-id> (--reason R | --reason-file F|-) [--superseded-by ID] [--actor A] | close-epic <bead-id> <reason> | content <list|show|comments|gate list|memories|state|update --add-label/--remove-label|comments add> … | bd-supersede <bead-id> <successor-id> | bd-note <bead-id> <text> | drop-orphans [--apply | --dry-run] [id...] | caller verbs: hold|unhold|reply|withdraw-ask|release|holder-dead|drop|content-on-base|state|holds|held|list-held|list-state|deliver|certify|resubmit|retip|absolve|renew", spira_lc::rc::USAGE),

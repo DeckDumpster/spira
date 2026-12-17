@@ -1713,7 +1713,12 @@ fn a_reference_update_through_the_door_changes_the_stores_closeout_row() {
     struct OnStore<'a>(&'a Store<MemBackend>);
     impl crate::callers::Machine for OnStore<'_> {
         fn call(&mut self, args: &[String]) -> (i32, String) {
-            crate::control::gh_closeout::run(self.0, args, "door-req")
+            crate::control::gh_closeout::run(
+                self.0,
+                args,
+                "door-req",
+                crate::control::served::process().now(),
+            )
         }
     }
     let (s, _, _) = fresh();
@@ -1819,8 +1824,12 @@ fn the_pending_verb_names_every_column_the_drain_reads() {
     created(&s, "sp-gh");
     dropped(&s, "sp-gh", "drop-1");
     let args = |v: &[&str]| v.iter().map(|a| a.to_string()).collect::<Vec<_>>();
-    let (code, out) =
-        crate::control::gh_closeout::run(&s, &args(&["gh-closeout", "pending"]), "req-1");
+    let (code, out) = crate::control::gh_closeout::run(
+        &s,
+        &args(&["gh-closeout", "pending"]),
+        "req-1",
+        crate::control::served::process().now(),
+    );
     assert_eq!(code, 0, "{out}");
     let rows: serde_json::Value = serde_json::from_str(&out).unwrap();
     let row = &rows[0];
@@ -1835,11 +1844,21 @@ fn the_pending_verb_names_every_column_the_drain_reads() {
     ] {
         assert!(row.get(k).is_some(), "{k} missing from {row}");
     }
-    let (code, _) =
-        crate::control::gh_closeout::run(&s, &args(&["gh-closeout", "done", "sp-gh"]), "req-2");
+    let (code, _) = crate::control::gh_closeout::run(
+        &s,
+        &args(&["gh-closeout", "done", "sp-gh"]),
+        "req-2",
+        crate::control::served::process().now(),
+    );
     assert_eq!(code, 0);
     assert_eq!(
-        crate::control::gh_closeout::run(&s, &args(&["gh-closeout", "pending"]), "req-3").1,
+        crate::control::gh_closeout::run(
+            &s,
+            &args(&["gh-closeout", "pending"]),
+            "req-3",
+            crate::control::served::process().now()
+        )
+        .1,
         "[]"
     );
 }
@@ -2142,7 +2161,8 @@ fn plane_gate_red_answers_a_reopen_that_barred_the_tip_and_not_one_that_did_not(
             assert!(matches!(out, Outcome::Applied { .. }), "{id}: {out:?}");
         }
         let args = ["plane-gate-red", id, TIP].map(String::from);
-        let (code, out) = crate::control::verbs::run(&s, &args);
+        let (code, out) =
+            crate::control::verbs::run(&s, &args, crate::control::served::process().now());
         assert_eq!(code, 0, "{out}");
         let answer: serde_json::Value = serde_json::from_str(&out).unwrap();
         assert_eq!(answer["red"].is_object(), bars_tip, "{id}: {out}");

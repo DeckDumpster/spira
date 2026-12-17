@@ -16,7 +16,6 @@ use runtime::ports::{CountingProc, VirtualClock};
 use runtime::units::ScriptedUnits;
 use serde_json::{json, Value};
 use spira_config::process::fixture_toml;
-use spira_config::vtime::with_now_for_test;
 
 use spira_sim::loopworld::{parse, tip_of, Lc, Round, World, BASE, REPO, RUNE};
 use spira_sim::storefacts::WorldFacts;
@@ -29,9 +28,11 @@ const FILED: u64 = 1_000_000;
 // A round left longer unbegun is one the store names abandoned; the world records no round's pass,
 // phase or lease, so its `requeue-orphans` names none.
 const LATE: u64 = NOW - 100;
+/// When the round is cut: after every move, since the door's clock never goes back.
+const CUT: u64 = NOW - 50;
 const NOW: u64 = FILED + 100_000;
 /// When the operator set the bias.
-const BIASED: u64 = FILED + 500;
+const BIASED: u64 = FILED + 50;
 
 const COMPARED: &[(&str, &[&[&str]])] = &[
     (
@@ -171,7 +172,6 @@ const LEFT_OUT: &[(&str, &str)] = &[
 
 /// Fields whose values are not the rows', each with why: they are not compared.
 const NOT_COMPARED: &[(&str, &str, &str)] = &[
-    ("list", ".lease_until", "stamped from the door's own clock"),
     (
         "claimable",
         ".content_error",
@@ -332,13 +332,13 @@ fn world() -> (Arc<World>, Arc<dyn Journal>) {
             .expect("a move");
     }
     // The round the batcher cut: the store's `cut` makes the delivery move itself.
-    lc.apply(LATE * 1000, "sp-delivering", "batcher", Ev::Deliver)
+    lc.apply(CUT * 1000, "sp-delivering", "batcher", Ev::Deliver)
         .expect("a cut");
     lc.rounds_log.push(Round {
         id: ROUND.into(),
         repo: REPO.into(),
         members: vec![("sp-delivering".into(), tip_of("sp-delivering", 0))],
-        opened_ms: LATE * 1000,
+        opened_ms: CUT * 1000,
         state: "OPEN",
         head: BASE.into(),
         forge: false,
@@ -367,9 +367,14 @@ fn call(sock: &Path, argv: &[&str]) -> Result<String, String> {
     runtime::socket::lc_call(sock, argv).map_err(|e| e.to_string())
 }
 
+fn set_clock(sock: &Path, secs: u64) {
+    call(sock, &["clock", &(secs * 1000).to_string()]).expect("the door's clock");
+}
+
 fn load(sock: &Path, world: &World) {
     let at = |now: u64, argv: &[&str]| {
-        with_now_for_test(now, || call(sock, argv)).unwrap_or_else(|e| panic!("{argv:?}: {e}"))
+        set_clock(sock, now);
+        call(sock, argv).unwrap_or_else(|e| panic!("{argv:?}: {e}"))
     };
     for (n, b) in world.script.beads.iter().enumerate() {
         at(
@@ -380,6 +385,10 @@ fn load(sock: &Path, world: &World) {
         argv.extend(b.blocks.iter().flat_map(|x| ["--block", x.as_str()]));
         at(filed_at(n), &argv);
     }
+    at(
+        BIASED,
+        &["bias", "set", "label:spira", "--actor", "operator"],
+    );
     let count = moves().len();
     for (n, (id, kind)) in moves().into_iter().enumerate() {
         let now = moved_at(n, count);
@@ -404,12 +413,12 @@ fn load(sock: &Path, world: &World) {
     }
     let member = format!("sp-delivering:{}", tip_of("sp-delivering", 0));
     let round = json!({
-        "version": "1", "owner": "batcher", "opened": LATE.to_string(), "head": BASE,
+        "version": "1", "owner": "batcher", "opened": CUT.to_string(), "head": BASE,
         "members": member.clone(),
     })
     .to_string();
     at(
-        LATE,
+        CUT,
         &[
             "cut",
             ROUND,
@@ -427,10 +436,6 @@ fn load(sock: &Path, world: &World) {
             &round,
         ],
     );
-    at(
-        BIASED,
-        &["bias", "set", "label:spira", "--actor", "operator"],
-    );
     // What the dispatcher publishes of each bead's blockers; the store lists those still unfinished.
     let entries: Vec<Value> = world
         .script
@@ -440,10 +445,10 @@ fn load(sock: &Path, world: &World) {
         .map(|b| json!({ "id": b.id, "blocked_by": b.blocks }))
         .collect();
     let pass = json!({ "computed_at": NOW.to_string(), "entries": entries }).to_string();
-    at(LATE, &["publish-readiness", "--json", &pass]);
+    at(CUT, &["publish-readiness", "--json", &pass]);
     // A kind the compared read does not name: the store holds it and must not answer it.
     at(
-        LATE,
+        CUT,
         &[
             "fact",
             "add",
@@ -459,7 +464,7 @@ fn load(sock: &Path, world: &World) {
         ..Default::default()
     })
     .expect("a turn");
-    at(LATE, &["journal", "turn", &turn]);
+    at(CUT, &["journal", "turn", &turn]);
 }
 
 const IDS: &[&str] = &["bead_id", "id", "ekey", "batch_id", "ask_id", "key"];
@@ -576,6 +581,7 @@ pub fn compare(sock: &Path) -> Result<(), String> {
     let began = Instant::now();
     let _door = spira_lc::door::MemoryDoor::serve(sock).expect("the door");
     load(sock, &world);
+    set_clock(sock, NOW);
     let store_ms = began.elapsed().as_millis();
     println!("stand-up: world {world_ms} ms, store {store_ms} ms");
 
@@ -596,7 +602,7 @@ pub fn compare(sock: &Path) -> Result<(), String> {
             let model = facts
                 .fetch("storecheck", &[ask])
                 .map(|f| f.read("answer").expect("a fetched fact").to_string());
-            let (model, store) = match (model, with_now_for_test(NOW, || call(sock, argv))) {
+            let (model, store) = match (model, call(sock, argv)) {
                 (Ok(m), Ok(s)) => (m, s),
                 (m, s) => {
                     failures.push(format!("{name} {argv:?}: model {m:?}, store {s:?}"));
@@ -628,7 +634,7 @@ pub fn compare(sock: &Path) -> Result<(), String> {
         let ask = Ask::read("answer", argv.iter().map(|a| Arg::text(a)).collect());
         let model = facts.fetch("storecheck", &[ask])?;
         let model = model.read("answer").expect("a fetched fact").to_string();
-        let store = with_now_for_test(NOW, || call(sock, argv))?;
+        let store = call(sock, argv)?;
         let of = |t: &str| {
             let v: Value = serde_json::from_str(t).map_err(|e| format!("{t}: {e}"))?;
             Ok::<_, String>(v["seq"].clone())

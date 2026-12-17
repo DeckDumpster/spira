@@ -9,6 +9,7 @@
 //! them like any verb it does not serve.
 
 use crate::callers::{self, Answer, Bd, Machine};
+use crate::control::served::Host;
 use spira_config::git_refs::Stamp;
 use spira_config::repos::Registry;
 use state_store::phases::{self, Phase};
@@ -211,20 +212,27 @@ impl HeldRegistry {
 }
 
 /// The bead store, as this process's configuration declares it.
-pub struct LiveContent {
+pub(crate) struct LiveContent {
     guard_steps_bounded: bool,
+    host: Host,
 }
 
 impl LiveContent {
     /// Answering a caller's content request, whose deadline its guard steps share.
-    pub const REQUEST: LiveContent = LiveContent {
-        guard_steps_bounded: true,
-    };
+    pub fn request(host: Host) -> LiveContent {
+        LiveContent {
+            guard_steps_bounded: true,
+            host,
+        }
+    }
     /// A write another verb makes on its own way, under that verb's deadline and not a content
     /// request's.
-    pub const NESTED: LiveContent = LiveContent {
-        guard_steps_bounded: false,
-    };
+    pub fn nested(host: Host) -> LiveContent {
+        LiveContent {
+            guard_steps_bounded: false,
+            host,
+        }
+    }
 
     pub(crate) fn held_registry() -> &'static HeldRegistry {
         static HELD: std::sync::OnceLock<HeldRegistry> = std::sync::OnceLock::new();
@@ -240,20 +248,20 @@ impl Content for LiveContent {
             .map_err(ReadError::from)
     }
     fn write(&self, args: &[&str]) -> Result<String, String> {
-        crate::bd::write(args)
+        crate::bd::write(&self.host, args)
     }
     fn write_stdin(
         &self,
         args: &[String],
         stdin: Option<&str>,
     ) -> Result<String, crate::content_sql::Failure> {
-        crate::bd::write_stdin(args, stdin)
+        crate::bd::write_stdin(&self.host, args, stdin)
     }
     fn mutate(
         &self,
         m: &crate::content_write::Mutation,
     ) -> Result<String, crate::content_sql::Failure> {
-        crate::bd::write_stdin(&m.argv, m.body.as_deref())
+        crate::bd::write_stdin(&self.host, &m.argv, m.body.as_deref())
     }
     fn delete(&self, ids: &[String]) -> Result<(), String> {
         crate::content_write::delete(ids).unwrap_or_else(|| Err(crate::bd::no_writer("delete")))

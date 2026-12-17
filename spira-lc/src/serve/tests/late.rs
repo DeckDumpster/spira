@@ -89,6 +89,7 @@ fn held_past_the_deadline(
             &mut bd,
             &HeldContent(Arc::clone(&gate), super::Content::default()),
             &|| Err("no run dir here".to_string()),
+            crate::control::served::process().now(),
         )
     });
     let deadlines = super::super::Deadlines::of(Duration::from_millis(20));
@@ -97,6 +98,7 @@ fn held_past_the_deadline(
         work,
         deadlines,
         task_reads: None,
+        host: crate::control::served::process(),
     };
     let req = super::super::Request {
         argv: argv.iter().map(|s| s.to_string()).collect(),

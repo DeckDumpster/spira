@@ -3,6 +3,7 @@
 //! passed, and a store write begun past it is refused unstarted. A settler thread writes them
 //! each under a deadline of its own and keeps a refused one owed until it is written.
 
+use crate::control::served::Host;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -349,16 +350,16 @@ impl Settler {
 }
 
 /// The settler thread lc-serve runs.
-pub fn run() {
+pub(crate) fn run(host: Host) {
     let Some(s) = SETTLER.get().cloned() else {
         return;
     };
     loop {
         s.wait_owed();
         s.pass(
-            &mut crate::bd::StoreMachine,
-            &mut crate::bd::LiveBd,
-            &mut crate::plan::stamp_served,
+            &mut crate::bd::StoreMachine(host.clone()),
+            &mut crate::bd::LiveBd(host.clone()),
+            &mut || crate::plan::stamp_served(&host),
         );
         if s.owes() {
             std::thread::sleep(RETRY_AFTER);
@@ -444,9 +445,14 @@ mod tests {
             request_id: None,
         };
         let (mut m, mut b) = (Expires(&w, Vec::new()), &w);
-        let ans = crate::serve::answer(req, &mut m, &mut b, &NoContent, &|| {
-            Err("no run dir here".to_string())
-        });
+        let ans = crate::serve::answer(
+            req,
+            &mut m,
+            &mut b,
+            &NoContent,
+            &|| Err("no run dir here".to_string()),
+            crate::control::served::process().now(),
+        );
         assert_eq!((ans.code, ans.stderr.as_str()), (0, ""), "{ans:?}");
         assert_eq!(
             claim_of(&w, "sp-new"),
@@ -519,9 +525,14 @@ mod tests {
             task: None,
             request_id: None,
         };
-        let ans = crate::serve::answer(req, &mut &w, &mut &w, &NoContent, &|| {
-            Err("no run dir here".to_string())
-        });
+        let ans = crate::serve::answer(
+            req,
+            &mut &w,
+            &mut &w,
+            &NoContent,
+            &|| Err("no run dir here".to_string()),
+            crate::control::served::process().now(),
+        );
         assert_eq!((ans.code, ans.stderr.as_str()), (0, ""), "{ans:?}");
         assert_eq!(claim_of(&w, "sp-new")["parent"], "sp-e");
         assert!(!settler.owes());
@@ -738,7 +749,7 @@ mod tests {
         };
         let settler = installed();
         let expired = state_store::phases::deadline_scoped(Instant::now());
-        crate::plan::stamp_after_write();
+        crate::plan::stamp_after_write(&crate::control::served::process());
         assert!(
             crate::plan::stamp_control(&store).is_err(),
             "inline, the stamp is refused past the deadline"

@@ -128,10 +128,6 @@ impl DbError {
     }
 }
 
-pub fn now_epoch() -> i64 {
-    spira_config::vtime::now_epoch() as i64
-}
-
 pub struct Conn {
     pub host: String,
     pub port: u16,

@@ -45,6 +45,7 @@ impl Service {
             work: Arc::clone(&r.door.work),
             deadlines,
             task_reads: None,
+            host: crate::control::served::process(),
         });
         (door, start)
     }

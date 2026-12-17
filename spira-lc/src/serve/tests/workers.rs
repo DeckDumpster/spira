@@ -204,6 +204,7 @@ fn request_work_reuses_runner_threads_beside_parked_watches() {
         work,
         deadlines: super::Deadlines::of(Duration::from_secs(60)),
         task_reads: None,
+        host: crate::control::served::process(),
     });
     std::thread::scope(|scope| {
         let (stop, path) = (&stop, &path);

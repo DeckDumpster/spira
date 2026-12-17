@@ -95,11 +95,19 @@ impl Inputs for Mailed {
     fn statuses(&self, ids: &[String]) -> Result<BTreeMap<String, (String, String)>, String> {
         FIXED.statuses(ids)
     }
-    fn items(&self, ids: &[String]) -> Result<Vec<serde_json::Value>, String> {
-        FIXED.items(ids)
+    fn items(
+        &self,
+        _watermark: Option<u64>,
+        ids: &[String],
+    ) -> Result<Vec<serde_json::Value>, String> {
+        FIXED.items(None, ids)
     }
-    fn claim_items(&self, ids: &[String]) -> Result<Vec<serde_json::Value>, String> {
-        FIXED.claim_items(ids)
+    fn claim_items(
+        &self,
+        _watermark: Option<u64>,
+        ids: &[String],
+    ) -> Result<Vec<serde_json::Value>, String> {
+        FIXED.claim_items(None, ids)
     }
     fn run_dir(&self) -> Result<PathBuf, String> {
         FIXED.run_dir()

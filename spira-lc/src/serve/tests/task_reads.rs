@@ -45,6 +45,7 @@ impl Rig {
             work,
             deadlines: test_deadlines(),
             task_reads: Some(sink),
+            host: crate::control::served::process(),
         };
         Rig { store, door }
     }

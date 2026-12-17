@@ -29,6 +29,7 @@ fn a_store_txn_retried_under_the_clients_id_after_a_restart_applies_once() {
         work: Arc::clone(&r.door.work),
         deadlines: three_seconds(),
         task_reads: None,
+        host: crate::control::served::process(),
     });
     let again = send(&restarted, &argv, Some("req-1"));
     assert_eq!(first.0, 0);
@@ -208,15 +209,21 @@ fn a_refused_filing_sent_again_under_one_request_id_is_judged_again() {
             repaired: r.load(std::sync::atomic::Ordering::SeqCst),
         };
         let (mut m, mut b) = (&*world, &*world);
-        super::answer(req, &mut m, &mut b, &c, &|| {
-            Err("no run dir here".to_string())
-        })
+        super::answer(
+            req,
+            &mut m,
+            &mut b,
+            &c,
+            &|| Err("no run dir here".to_string()),
+            crate::control::served::process().now(),
+        )
     });
     let door = Arc::new(super::Door {
         ledger,
         work,
         deadlines: three_seconds(),
         task_reads: None,
+        host: crate::control::served::process(),
     });
     let argv = [
         "content",

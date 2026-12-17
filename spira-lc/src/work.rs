@@ -8,6 +8,7 @@
 //!
 //! Deploys inert: nothing calls `work` over the socket yet.
 
+use crate::control::served::Host;
 use lifecycle::bead::{self, BeadEventKind, HoldKind};
 use lifecycle::reason::HoldCause;
 
@@ -16,13 +17,13 @@ use crate::{flag, CANNOT_TELL, REFUSED};
 
 pub mod submit_steps;
 
-pub fn dispatch(args: &[String]) -> (i32, String) {
-    dispatch_in(args, crate::plan::serving())
+pub fn dispatch(host: &Host, args: &[String]) -> (i32, String) {
+    dispatch_in(host, args, crate::plan::serving())
 }
 
 /// [`dispatch`], with whether this process is the serving one, and what the source check reads
 /// and writes, named by the caller.
-pub(crate) fn dispatch_in(args: &[String], serving: bool) -> (i32, String) {
+pub(crate) fn dispatch_in(host: &Host, args: &[String], serving: bool) -> (i32, String) {
     let Some(bead_id) = args.first() else {
         return (CANNOT_TELL, "work: missing <bead-id>".into());
     };
@@ -36,12 +37,12 @@ pub(crate) fn dispatch_in(args: &[String], serving: bool) -> (i32, String) {
         return refusal;
     }
     if let (true, Some((attempt, _))) = (serving, asked) {
-        return submit_ask(&attempt);
+        return submit_ask(host, &attempt);
     }
     if serving && recorded_for_scheduler(verb, rest) {
-        return record(bead_id, args);
+        return record(host, bead_id, args);
     }
-    run(bead_id, verb, rest)
+    run(host, bead_id, verb, rest)
 }
 
 const ASK_ATTEMPT_FLAG: &str = "--ask-attempt";
@@ -69,16 +70,16 @@ fn take_ask(verb: &str, rest: &[String]) -> (Vec<String>, Option<(String, String
 
 /// Sends the submit ask `attempt` holds, answering as a recorded request would: its id, or why
 /// it was not recorded or what it settled.
-fn submit_ask(attempt: &str) -> (i32, String) {
+fn submit_ask(host: &Host, attempt: &str) -> (i32, String) {
     use crate::control::state::submit_asks::send;
     use lifecycle::attempt::AskState;
-    let store = match crate::control::served::store() {
+    let store = match host.store() {
         Ok(s) => s,
         Err(e) => return (CANNOT_TELL, format!("cannot tell: {e}")),
     };
     let request = crate::control::served::call_request_id();
     let call = crate::control::state::Call {
-        now: crate::db::now_epoch(),
+        now: host.now(),
         request: &request,
         inputs: &*crate::control::claimable::LIVE,
     };
@@ -95,31 +96,31 @@ fn submit_ask(attempt: &str) -> (i32, String) {
 
 /// The verb's handler, run in the calling process: `lc-serve` for a verb that starts no program,
 /// the `work-exec` process for one that does.
-fn run(bead_id: &str, verb: &str, rest: &[String]) -> (i32, String) {
+fn run(host: &Host, bead_id: &str, verb: &str, rest: &[String]) -> (i32, String) {
     match verb {
-        "show" => cmd_show(bead_id),
-        "note" => cmd_note(bead_id, rest),
-        "submit" => cmd_submit(bead_id, rest),
-        "done" => cmd_done(bead_id, rest),
-        "blocked" => cmd_blocked(bead_id, rest),
-        "sheet" => cmd_sheet(bead_id, rest),
+        "show" => cmd_show(host, bead_id),
+        "note" => cmd_note(host, bead_id, rest),
+        "submit" => cmd_submit(host, bead_id, rest),
+        "done" => cmd_done(host, bead_id, rest),
+        "blocked" => cmd_blocked(host, bead_id, rest),
+        "sheet" => cmd_sheet(host, bead_id, rest),
         "issue" => cmd_issue(bead_id, rest),
-        "file-followup" => cmd_file(bead_id, rest, "file-followup"),
-        "split" => cmd_file(bead_id, rest, "split"),
+        "file-followup" => cmd_file(host, bead_id, rest, "file-followup"),
+        "split" => cmd_file(host, bead_id, rest, "split"),
         "superseded-by" => match crate::cutover::row_prefix() {
-            Ok(prefix) => cmd_superseded_by(&prefix, bead_id, rest),
+            Ok(prefix) => cmd_superseded_by(host, &prefix, bead_id, rest),
             Err(e) => (CANNOT_TELL, format!("cannot tell: work {verb}: {e}")),
         },
         "stack-on" => match crate::cutover::row_prefix() {
-            Ok(prefix) => cmd_stack_on(&prefix, bead_id, rest),
+            Ok(prefix) => cmd_stack_on(host, &prefix, bead_id, rest),
             Err(e) => (CANNOT_TELL, format!("cannot tell: work {verb}: {e}")),
         },
         "ack" => cmd_ack(bead_id, rest),
-        "logs" => cmd_logs(bead_id, rest),
-        "cite-check" => cmd_cite_check(bead_id, rest, &mut |ids| crate::callers::Bd::known(&mut crate::bd::LiveBd, ids)),
+        "logs" => cmd_logs(host, bead_id, rest),
+        "cite-check" => cmd_cite_check(bead_id, rest, &mut |ids| crate::callers::Bd::known(&mut crate::bd::LiveBd(host.clone()), ids)),
         "fence" => cmd_fence(rest),
-        COMPILE_VERB => cmd_compile(bead_id, rest),
-        other if LANE_VERBS.contains(&other) => cmd_lane(bead_id, other, rest),
+        COMPILE_VERB => cmd_compile(host, bead_id, rest),
+        other if LANE_VERBS.contains(&other) => cmd_lane(host, bead_id, other, rest),
         other => (
             CANNOT_TELL,
             format!("work: unknown verb {other:?} (want show, note, submit, done, blocked, file-followup, split, superseded-by, stack-on, ack, logs, cite-check, issue-match, {})", LANE_VERBS.join(", ")),
@@ -150,7 +151,7 @@ fn require_actor(args: &[String]) -> Result<String, (i32, String)> {
     flag(args, "--actor").ok_or((CANNOT_TELL, "work: --actor is required".to_string()))
 }
 
-fn cmd_show(bead_id: &str) -> (i32, String) {
+fn cmd_show(host: &Host, bead_id: &str) -> (i32, String) {
     let text = match crate::bd::show(bead_id) {
         Ok(text) => text,
         Err(e) => return (CANNOT_TELL, format!("cannot tell: {e}")),
@@ -166,9 +167,10 @@ fn cmd_show(bead_id: &str) -> (i32, String) {
         },
         Err(e) => return (CANNOT_TELL, format!("cannot tell: {e}")),
     };
-    match crate::plane::read(&[s("show"), bead_id.to_string()]) {
+    match crate::plane::read(host, &[s("show"), bead_id.to_string()]) {
         (0, row) => {
             let facts = crate::facts::read(
+                host,
                 &[bead_id.to_string()],
                 &[spira_config::fact_kind::EJECT_FAILURE.to_string()],
                 None,
@@ -176,7 +178,10 @@ fn cmd_show(bead_id: &str) -> (i32, String) {
             .map(crate::facts::shape);
             (
                 0,
-                with_logs(show_text(&text, &row, facts), kept_entries(bead_id).len()),
+                with_logs(
+                    show_text(&text, &row, facts),
+                    kept_entries(host, bead_id).len(),
+                ),
             )
         }
         (1, _) => (0, format!("{text}\nLIFECYCLE: no row\n")),
@@ -195,8 +200,8 @@ fn with_logs(text: String, kept: usize) -> String {
 }
 
 /// The bead's `send-back-logs` facts, newest first: (epoch, actor, entry id).
-fn kept_entries(bead_id: &str) -> Vec<(i64, String, String)> {
-    let rows = crate::facts::read(&[bead_id.to_string()], &[LOGS_KIND.to_string()], None)
+fn kept_entries(host: &Host, bead_id: &str) -> Vec<(i64, String, String)> {
+    let rows = crate::facts::read(host, &[bead_id.to_string()], &[LOGS_KIND.to_string()], None)
         .unwrap_or_default();
     entries_of(&rows)
 }
@@ -221,15 +226,16 @@ fn entries_of(rows: &[serde_json::Value]) -> Vec<(i64, String, String)> {
 }
 
 /// `work logs [<entry> <file>]`: the entries this bead's own facts name, or one file of one.
-fn cmd_logs(bead_id: &str, args: &[String]) -> (i32, String) {
+fn cmd_logs(host: &Host, bead_id: &str, args: &[String]) -> (i32, String) {
     let run = match spira_config::process::cfg("SPIRA_RUN") {
         Ok(r) => r,
         Err(e) => return (CANNOT_TELL, format!("cannot tell: {e}")),
     };
-    let rows = match crate::facts::read(&[bead_id.to_string()], &[LOGS_KIND.to_string()], None) {
-        Ok(r) => r,
-        Err(e) => return (CANNOT_TELL, format!("cannot tell: {e}")),
-    };
+    let rows =
+        match crate::facts::read(host, &[bead_id.to_string()], &[LOGS_KIND.to_string()], None) {
+            Ok(r) => r,
+            Err(e) => return (CANNOT_TELL, format!("cannot tell: {e}")),
+        };
     logs_out(
         &rows,
         std::path::Path::new(&run),
@@ -376,7 +382,7 @@ fn note_request(args: &[String]) -> Result<(String, String), (i32, String)> {
     Ok((text, writer.clone()))
 }
 
-fn cmd_note(bead_id: &str, args: &[String]) -> (i32, String) {
+fn cmd_note(host: &Host, bead_id: &str, args: &[String]) -> (i32, String) {
     let (text, writer) = match note_request(args) {
         Ok(n) => n,
         Err(refusal) => return refusal,
@@ -388,7 +394,7 @@ fn cmd_note(bead_id: &str, args: &[String]) -> (i32, String) {
         s(drafts::notes::WRITER_FLAG),
         writer,
     ];
-    match crate::bd::run_stdin(&argv, Some(&text)) {
+    match crate::bd::run_stdin(host, &argv, Some(&text)) {
         Ok(out) => (0, out),
         Err(e) => (CANNOT_TELL, format!("cannot tell: {e}")),
     }
@@ -454,6 +460,7 @@ fn cmd_ack(bead_id: &str, args: &[String]) -> (i32, String) {
 /// session at its own worktree its rune's exits and an unanswered amendment, then a tip the
 /// rounds already ejected.
 fn submit_preflight(
+    host: &Host,
     bead_id: &str,
     row: &bead::LifecycleRow,
     tip: &str,
@@ -472,9 +479,9 @@ fn submit_preflight(
         }
     }
     if row.ejected_red_tip.as_deref() == Some(tip) {
-        let round = ejected_reasons(bead_id, tip);
+        let round = ejected_reasons(host, bead_id, tip);
         let gate = if round.is_none() {
-            gate_red_at(bead_id, tip)
+            gate_red_at(host, bead_id, tip)
         } else {
             None
         };
@@ -490,6 +497,7 @@ fn submit_preflight(
 /// with its text as `--stdin`. It is kept for the landing pass beside the item's note and counted
 /// once; a submit with none clears one left by an earlier submit.
 fn record_refutation(
+    host: &Host,
     run: Option<&std::path::Path>,
     bead_id: &str,
     tip: &str,
@@ -531,7 +539,7 @@ fn record_refutation(
             question,
             text: text.clone(),
             tip: tip.to_string(),
-            at: crate::db::now_epoch() as u64,
+            at: host.now() as u64,
         },
     )
     .map_err(|e| (CANNOT_TELL, format!("cannot tell: {e}")))?;
@@ -543,7 +551,7 @@ fn record_refutation(
     Ok(())
 }
 
-fn cmd_submit(bead_id: &str, args: &[String]) -> (i32, String) {
+fn cmd_submit(host: &Host, bead_id: &str, args: &[String]) -> (i32, String) {
     let actor = match require_actor(args) {
         Ok(a) => a,
         Err(e) => return e,
@@ -551,7 +559,7 @@ fn cmd_submit(bead_id: &str, args: &[String]) -> (i32, String) {
     let Some(tip) = flag(args, "--tip") else {
         return (CANNOT_TELL, "work submit: --tip is required (the client reads it from the worktree; the verb itself never takes one)".into());
     };
-    let row = match crate::plane::bead(bead_id) {
+    let row = match crate::plane::bead(host, bead_id) {
         Ok(Some(r)) => r,
         Ok(None) => {
             return (
@@ -561,10 +569,12 @@ fn cmd_submit(bead_id: &str, args: &[String]) -> (i32, String) {
         }
         Err(e) => return (CANNOT_TELL, format!("cannot tell: {e:?}")),
     };
-    if let Some(done) = submit_steps::already_submitted(&crate::plane::call, &row, &tip) {
+    if let Some(done) =
+        submit_steps::already_submitted(&|a| crate::plane::call(host, a), &row, &tip)
+    {
         return done.work_answer();
     }
-    if let Some(refusal) = submit_preflight(bead_id, &row, &tip, &actor, true) {
+    if let Some(refusal) = submit_preflight(host, bead_id, &row, &tip, &actor, true) {
         return refusal;
     }
     let run = spira_config::process::cfg("SPIRA_RUN")
@@ -572,11 +582,12 @@ fn cmd_submit(bead_id: &str, args: &[String]) -> (i32, String) {
         .filter(|r| !r.is_empty())
         .map(std::path::PathBuf::from);
     if let Err(refusal) = record_refutation(
+        host,
         run.as_deref(),
         bead_id,
         &tip,
         args,
-        &|text| crate::bd::note(bead_id, text).map(|_| ()),
+        &|text| crate::bd::note(host, bead_id, text).map(|_| ()),
         &|| crate::bd::record_event("test_review_refutations", "submit"),
     ) {
         return refusal;
@@ -593,22 +604,25 @@ fn cmd_submit(bead_id: &str, args: &[String]) -> (i32, String) {
                     output_ref,
                 })
             };
-            if let Some(refusal) = lint_refusal(bead_id, &tip, &actor) {
+            if let Some(refusal) = lint_refusal(host, bead_id, &tip, &actor) {
                 return Err(refusal);
             }
             passed("lint", "compile-and-lint passed".into(), None);
             if let Some(run) = &run {
-                let repo = submit_repo(bead_id)?;
+                let repo = submit_repo(host, bead_id)?;
                 let checkout = repo_checkout(&repo);
                 if let Some((root, landref)) = &checkout {
                     let record = |cause: &str| {
-                        crate::facts::append(&[crate::facts::fact_of(
-                            bead_id,
-                            spira_config::fact_kind::SUITE_DROPPED,
-                            cause,
-                            &actor,
-                            crate::db::now_epoch(),
-                        )])
+                        crate::facts::append(
+                            host,
+                            &[crate::facts::fact_of(
+                                bead_id,
+                                spira_config::fact_kind::SUITE_DROPPED,
+                                cause,
+                                &actor,
+                                host.now(),
+                            )],
+                        )
                     };
                     if let Err(e) = spira_config::proof::drop_deleted_suites(
                         run, bead_id, root, landref, &record,
@@ -647,20 +661,23 @@ fn cmd_submit(bead_id: &str, args: &[String]) -> (i32, String) {
                     passed(check, summary, output);
                 }
             }
-            record_target_verdict(bead_id, "submit", args)?;
-            record_unit_red_on_base(bead_id, args)?;
+            record_target_verdict(host, bead_id, "submit", args)?;
+            record_unit_red_on_base(host, bead_id, args)?;
             Ok(evidence)
         };
     let build_dir = flag(args, "--build-dir").filter(|d| !d.is_empty());
-    let repo = submit_repo(bead_id).ok();
+    let repo = submit_repo(host, bead_id).ok();
     let checkout = repo.as_deref().and_then(live_checkout);
     let (done, stack) = submit_tip(
         SubmitPorts {
             checkout,
-            read: &|id| crate::plane::bead(id).map_err(|e| format!("{e:?}")),
-            in_flight: &|id| repo.as_deref().is_some_and(|r| sibling_in_flight(id, r)),
-            known: &mut |ids| crate::callers::Bd::known(&mut crate::bd::LiveBd, ids),
-            call: &crate::plane::call,
+            read: &|id| crate::plane::bead(host, id).map_err(|e| format!("{e:?}")),
+            in_flight: &|id| {
+                repo.as_deref()
+                    .is_some_and(|r| sibling_in_flight(host, id, r))
+            },
+            known: &mut |ids| crate::callers::Bd::known(&mut crate::bd::LiveBd(host.clone()), ids),
+            call: &|a| crate::plane::call(host, a),
         },
         bead_id,
         &tip,
@@ -673,11 +690,16 @@ fn cmd_submit(bead_id: &str, args: &[String]) -> (i32, String) {
         }
     }
     let done = with_pair_advice(done, || {
-        submit_pair_advice(bead_id, &tip, &stack.keys().cloned().collect::<Vec<_>>())
+        submit_pair_advice(
+            host,
+            bead_id,
+            &tip,
+            &stack.keys().cloned().collect::<Vec<_>>(),
+        )
     });
     if let (0, Some(dir)) = (done.0, build_dir) {
-        let fact = crate::facts::build_dir(bead_id, &tip, &dir, &actor, crate::db::now_epoch());
-        if let Err(e) = crate::facts::append(&[fact]) {
+        let fact = crate::facts::build_dir(bead_id, &tip, &dir, &actor, host.now());
+        if let Err(e) = crate::facts::append(host, &[fact]) {
             return (done.0, format!("{}\nwork submit: the build directory was not recorded ({e}); the gate builds cold", done.1));
         }
     }
@@ -694,14 +716,15 @@ fn cmd_submit(bead_id: &str, args: &[String]) -> (i32, String) {
 
 /// The checkout, ports and answer a submit step of the verbs runs against: the live ones.
 fn live_ports(
+    host: &Host,
     bead_id: &str,
 ) -> Result<(Option<SubmitCheckout>, Option<String>), submit_steps::Outcome> {
-    let repo = submit_repo(bead_id).map_err(submit_steps::Outcome::of_refusal)?;
+    let repo = submit_repo(host, bead_id).map_err(submit_steps::Outcome::of_refusal)?;
     Ok((live_checkout(&repo), Some(repo)))
 }
 
 /// `submit-prepare <id> --tip T --actor A`: the preparation, or the outcome that ends the submit.
-pub(crate) fn submit_prepare_verb(args: &[String]) -> (i32, String) {
+pub(crate) fn submit_prepare_verb(host: &Host, args: &[String]) -> (i32, String) {
     let (Some(id), Some(tip), Some(actor)) =
         (args.first(), flag(args, "--tip"), flag(args, "--actor"))
     else {
@@ -710,16 +733,16 @@ pub(crate) fn submit_prepare_verb(args: &[String]) -> (i32, String) {
             "submit-prepare: <id>, --tip and --actor are required".into(),
         );
     };
-    match crate::plane::bead(id) {
+    match crate::plane::bead(host, id) {
         Ok(Some(row)) => {
-            if let Some(refusal) = submit_preflight(id, &row, &tip, &actor, false) {
+            if let Some(refusal) = submit_preflight(host, id, &row, &tip, &actor, false) {
                 return submit_steps::Outcome::of_refusal(refusal).verb_answer();
             }
         }
         Ok(None) => return (CANNOT_TELL, format!("submit-prepare: no bead row for {id}")),
         Err(e) => return (CANNOT_TELL, format!("cannot tell: {e:?}")),
     }
-    let (checkout, repo) = match live_ports(id) {
+    let (checkout, repo) = match live_ports(host, id) {
         Ok(p) => p,
         Err(out) => return out.verb_answer(),
     };
@@ -731,10 +754,13 @@ pub(crate) fn submit_prepare_verb(args: &[String]) -> (i32, String) {
     }
     let mut ports = SubmitPorts {
         checkout,
-        read: &|id| crate::plane::bead(id).map_err(|e| format!("{e:?}")),
-        in_flight: &|b| repo.as_deref().is_some_and(|r| sibling_in_flight(b, r)),
-        known: &mut |ids| crate::callers::Bd::known(&mut crate::bd::LiveBd, ids),
-        call: &crate::plane::call,
+        read: &|id| crate::plane::bead(host, id).map_err(|e| format!("{e:?}")),
+        in_flight: &|b| {
+            repo.as_deref()
+                .is_some_and(|r| sibling_in_flight(host, b, r))
+        },
+        known: &mut |ids| crate::callers::Bd::known(&mut crate::bd::LiveBd(host.clone()), ids),
+        call: &|a| crate::plane::call(host, a),
     };
     match submit_steps::prepare(&mut ports, id, &tip) {
         Ok(p) => (
@@ -754,7 +780,7 @@ struct ApplyInput {
 }
 
 /// `submit-apply <id> --attempt ID --actor A [--end-on-reject] --json <input>`.
-pub(crate) fn submit_apply_verb(args: &[String]) -> (i32, String) {
+pub(crate) fn submit_apply_verb(host: &Host, args: &[String]) -> (i32, String) {
     let (Some(id), Some(attempt), Some(actor), Some(body)) = (
         args.first(),
         flag(args, "--attempt"),
@@ -784,7 +810,7 @@ pub(crate) fn submit_apply_verb(args: &[String]) -> (i32, String) {
             ),
         );
     }
-    let (checkout, _) = match live_ports(id) {
+    let (checkout, _) = match live_ports(host, id) {
         Ok(p) => p,
         Err(out) => return out.verb_answer(),
     };
@@ -795,7 +821,7 @@ pub(crate) fn submit_apply_verb(args: &[String]) -> (i32, String) {
     };
     submit_steps::apply(
         checkout.as_ref(),
-        &crate::plane::call,
+        &|a| crate::plane::call(host, a),
         &input.preparation,
         &input.evidence,
         &ask,
@@ -815,8 +841,8 @@ const WAITING_STATES: &str = "SUBMITTED,CERTIFIED,IN_DELIVERY";
 
 /// The pair advice for a submitted tip against the repository's other waiting rows; a report that
 /// cannot be computed says so.
-fn submit_pair_advice(bead_id: &str, tip: &str, stack: &[String]) -> String {
-    let repo = match submit_repo(bead_id) {
+fn submit_pair_advice(host: &Host, bead_id: &str, tip: &str, stack: &[String]) -> String {
+    let repo = match submit_repo(host, bead_id) {
         Ok(r) => r,
         Err((_, e)) => return format!("pair advice unavailable: {e}"),
     };
@@ -828,7 +854,7 @@ fn submit_pair_advice(bead_id: &str, tip: &str, stack: &[String]) -> String {
         .unwrap_or(landref);
     let git = |a: &[&str]| crate::git_evidence::git_code_output(std::path::Path::new(&root), a);
     waiting_pair_advice(
-        &crate::plane::read,
+        &|a| crate::plane::read(host, a),
         &git,
         &repo,
         &base_fq,
@@ -1069,8 +1095,8 @@ fn owed_tiers(tip: &str, repo: &str, actor: &str) -> Result<Vec<String>, (i32, S
     }
 }
 
-fn submit_repo(bead_id: &str) -> Result<String, (i32, String)> {
-    match crate::plane::repo(bead_id) {
+fn submit_repo(host: &Host, bead_id: &str) -> Result<String, (i32, String)> {
+    match crate::plane::repo(host, bead_id) {
         Ok(Some(r)) => Ok(r),
         Ok(None) => match crate::bd::repo_label(bead_id) {
             Ok(Some(r)) => Ok(r),
@@ -1486,10 +1512,10 @@ pub(crate) fn phantom_refusal(
 
 /// A sibling's commits may ride under this bead's (law-a-rebase-loop-is-sequenced-not-split): the
 /// sibling is in flight — submitted, certified, in a round, or landed — in the same repository.
-fn sibling_in_flight(id: &str, repo: &str) -> bool {
+fn sibling_in_flight(host: &Host, id: &str, repo: &str) -> bool {
     row_in_flight(
-        crate::plane::repo(id).ok().flatten().as_deref(),
-        crate::plane::bead(id).ok().flatten().as_ref(),
+        crate::plane::repo(host, id).ok().flatten().as_deref(),
+        crate::plane::bead(host, id).ok().flatten().as_ref(),
         repo,
     )
 }
@@ -1604,8 +1630,8 @@ fn named_beads(message: &str, bead_id: &str) -> Vec<String> {
 /// The repository comes from the bead's lifecycle row: a world or a fixture holds lifecycle rows
 /// with no content behind them. Only a row that names none (one created at the claim, before the repo was recorded
 /// at filing) falls back to the content store's repo: label.
-fn lint_refusal(bead_id: &str, tip: &str, actor: &str) -> Option<(i32, String)> {
-    let repo = match submit_repo(bead_id) {
+fn lint_refusal(host: &Host, bead_id: &str, tip: &str, actor: &str) -> Option<(i32, String)> {
+    let repo = match submit_repo(host, bead_id) {
         Ok(r) => r,
         Err(refusal) => return Some(refusal),
     };
@@ -1672,7 +1698,11 @@ fn unit_red_line(
     )))
 }
 
-fn record_unit_red_on_base(bead_id: &str, args: &[String]) -> Result<(), (i32, String)> {
+fn record_unit_red_on_base(
+    host: &Host,
+    bead_id: &str,
+    args: &[String],
+) -> Result<(), (i32, String)> {
     let exists = |id: &str| match crate::bd::show(id) {
         Ok(_) => Ok(true),
         Err(e) if e.contains("no issue found matching") => Ok(false),
@@ -1682,7 +1712,7 @@ fn record_unit_red_on_base(bead_id: &str, args: &[String]) -> Result<(), (i32, S
         Err(UnitRedError::CannotTell(e)) => Err((CANNOT_TELL, format!("cannot tell: {e}"))),
         Err(UnitRedError::Refused(e)) => Err((REFUSED, format!("work submit: {e}"))),
         Ok(None) => Ok(()),
-        Ok(Some(line)) => crate::bd::note(bead_id, &line)
+        Ok(Some(line)) => crate::bd::note(host, bead_id, &line)
             .map(|_| ())
             .map_err(|e| (CANNOT_TELL, format!("cannot tell: {e}"))),
     }
@@ -1690,7 +1720,12 @@ fn record_unit_red_on_base(bead_id: &str, args: &[String]) -> Result<(), (i32, S
 
 /// A bead that declares a target closes only with a verdict (MET, CONTRADICTED, or SHORT with a
 /// follow-on or escalation). The verdict is written to the bead as a note, where Sift reads it.
-fn record_target_verdict(bead_id: &str, verb: &str, args: &[String]) -> Result<(), (i32, String)> {
+fn record_target_verdict(
+    host: &Host,
+    bead_id: &str,
+    verb: &str,
+    args: &[String],
+) -> Result<(), (i32, String)> {
     let text = match crate::bd::show(bead_id) {
         Ok(t) => t,
         Err(e) if e.contains("no issue found matching") => return Ok(()),
@@ -1716,7 +1751,7 @@ fn record_target_verdict(bead_id: &str, verb: &str, args: &[String]) -> Result<(
     ) {
         Err(e) => Err((REFUSED, format!("work {verb}: {e}"))),
         Ok(None) => Ok(()),
-        Ok(Some(line)) => crate::bd::note(bead_id, &line)
+        Ok(Some(line)) => crate::bd::note(host, bead_id, &line)
             .map(|_| ())
             .map_err(|e| (CANNOT_TELL, format!("cannot tell: {e}"))),
     }
@@ -1756,9 +1791,11 @@ fn red_tip_refusal(
     format!("refused: {tip} is the tip a round ejected {bead_id} for as red{why} — {next}")
 }
 
-fn gate_red_at(bead_id: &str, tip: &str) -> Option<GateRedAt> {
-    let (0, out) = crate::plane::call(&[s("plane-gate-red"), bead_id.to_string(), tip.to_string()])
-    else {
+fn gate_red_at(host: &Host, bead_id: &str, tip: &str) -> Option<GateRedAt> {
+    let (0, out) = crate::plane::call(
+        host,
+        &[s("plane-gate-red"), bead_id.to_string(), tip.to_string()],
+    ) else {
         return None;
     };
     let answer: serde_json::Value = serde_json::from_str(&out).ok()?;
@@ -1783,9 +1820,11 @@ fn gate_red_from(red: &serde_json::Value) -> Option<GateRedAt> {
 }
 
 /// The reason the newest round that ejected `bead_id` at `tip` gave.
-fn ejected_reasons(bead_id: &str, tip: &str) -> Option<String> {
-    let (0, out) = crate::plane::call(&[s("plane-ejected"), bead_id.to_string(), tip.to_string()])
-    else {
+fn ejected_reasons(host: &Host, bead_id: &str, tip: &str) -> Option<String> {
+    let (0, out) = crate::plane::call(
+        host,
+        &[s("plane-ejected"), bead_id.to_string(), tip.to_string()],
+    ) else {
         return None;
     };
     serde_json::from_str::<serde_json::Value>(&out).ok()?["reason"]
@@ -1794,11 +1833,11 @@ fn ejected_reasons(bead_id: &str, tip: &str) -> Option<String> {
 }
 
 /// A mender's calls the queue already dropped ends without an event the machine would refuse.
-fn mender_calls_closed(bead_id: &str, actor: &str) -> Option<(i32, String)> {
+fn mender_calls_closed(host: &Host, bead_id: &str, actor: &str) -> Option<(i32, String)> {
     if actor != "mender" {
         return None;
     }
-    match crate::plane::bead(bead_id) {
+    match crate::plane::bead(host, bead_id) {
         Ok(Some(row)) if row.state.is_terminal() => Some((
             0,
             format!(
@@ -1853,25 +1892,30 @@ pub(crate) fn compile_argv(calls: &str, rest: &[String]) -> Result<Vec<String>, 
     Ok(argv)
 }
 
-fn cmd_compile(bead_id: &str, rest: &[String]) -> (i32, String) {
+fn cmd_compile(host: &Host, bead_id: &str, rest: &[String]) -> (i32, String) {
     let text = match crate::bd::show(bead_id) {
         Ok(t) => t,
         Err(e) => return (CANNOT_TELL, format!("cannot tell: {e}")),
     };
     match compile_argv(&text, rest) {
-        Ok(argv) => crate::plane::call(&argv),
+        Ok(argv) => crate::plane::call(host, &argv),
         Err(e) => e,
     }
 }
 
 /// A mender's calls does not close DONE while the failure it was filed for is still unsettled:
 /// the round would sit in attributing with nothing to move it.
-fn unrecorded_outcome_refusal(bead_id: &str, actor: &str, verb: &str) -> Option<(i32, String)> {
+fn unrecorded_outcome_refusal(
+    host: &Host,
+    bead_id: &str,
+    actor: &str,
+    verb: &str,
+) -> Option<(i32, String)> {
     if actor != "mender" {
         return None;
     }
     let (batch, pass, suite) = calls_failure(&crate::bd::show(bead_id).ok()?)?;
-    let row = crate::mending::fetch(&batch, pass, &suite).ok()??;
+    let row = crate::mending::fetch(host, &batch, pass, &suite).ok()??;
     if row.state.is_terminal() {
         return None;
     }
@@ -1894,7 +1938,7 @@ fn already_finished_noop(bead_id: &str, state: bead::BeadState) -> Option<(i32, 
     }
 }
 
-fn cmd_done(bead_id: &str, args: &[String]) -> (i32, String) {
+fn cmd_done(host: &Host, bead_id: &str, args: &[String]) -> (i32, String) {
     if let Some(refusal) = unanswered_amendment_refusal(bead_id) {
         return refusal;
     }
@@ -1902,10 +1946,10 @@ fn cmd_done(bead_id: &str, args: &[String]) -> (i32, String) {
         Ok(a) => a,
         Err(e) => return e,
     };
-    if let Some(quiet) = mender_calls_closed(bead_id, &actor) {
+    if let Some(quiet) = mender_calls_closed(host, bead_id, &actor) {
         return quiet;
     }
-    if let Some(refusal) = unrecorded_outcome_refusal(bead_id, &actor, "done") {
+    if let Some(refusal) = unrecorded_outcome_refusal(host, bead_id, &actor, "done") {
         return refusal;
     }
     let Some(delivers) = flag(args, "--delivers") else {
@@ -1914,7 +1958,7 @@ fn cmd_done(bead_id: &str, args: &[String]) -> (i32, String) {
             "work done: --delivers <path> is required".into(),
         );
     };
-    match crate::plane::bead(bead_id) {
+    match crate::plane::bead(host, bead_id) {
         Ok(Some(row)) => {
             if let Some(noop) = already_finished_noop(bead_id, row.state) {
                 return noop;
@@ -1931,6 +1975,7 @@ fn cmd_done(bead_id: &str, args: &[String]) -> (i32, String) {
                 let mut argv = vec!["work".to_string(), bead_id.to_string(), "done".to_string()];
                 argv.extend(call.args);
                 return record_argv(
+                    host,
                     bead_id,
                     &actor,
                     &argv,
@@ -1938,11 +1983,11 @@ fn cmd_done(bead_id: &str, args: &[String]) -> (i32, String) {
                     exec_bound_ms("done"),
                 );
             }
-            Ok(_) => return release_untriggered_groom(bead_id, &actor),
+            Ok(_) => return release_untriggered_groom(host, bead_id, &actor),
             Err(e) => return (CANNOT_TELL, format!("cannot tell: {e}")),
         }
     }
-    match crate::plane::bead(bead_id) {
+    match crate::plane::bead(host, bead_id) {
         Ok(Some(row)) => {
             if let Some(refusal) = working_exit_refusal("done", "DONE", &row, &actor) {
                 return refusal;
@@ -1952,13 +1997,13 @@ fn cmd_done(bead_id: &str, args: &[String]) -> (i32, String) {
         Err(e) => return (CANNOT_TELL, format!("cannot tell: {e:?}")),
     }
     if actor != "groomer" {
-        if let Err(refusal) = record_target_verdict(bead_id, "done", args) {
+        if let Err(refusal) = record_target_verdict(host, bead_id, "done", args) {
             return refusal;
         }
         if let Some(refusal) = red_tracker_done_refusal(bead_id) {
             return refusal;
         }
-        if flag(args, "--after-ask").is_none() && released_on_ask_history(bead_id) {
+        if flag(args, "--after-ask").is_none() && released_on_ask_history(host, bead_id) {
             return (
                 REFUSED,
                 format!(
@@ -1972,7 +2017,7 @@ fn cmd_done(bead_id: &str, args: &[String]) -> (i32, String) {
         Some(settled) => format!("{delivers} (after ask: {settled})"),
         None => delivers,
     };
-    crate::plane::apply(bead_id, &actor, BeadEventKind::Done { delivers })
+    crate::plane::apply(host, bead_id, &actor, BeadEventKind::Done { delivers })
 }
 
 /// A bead leaves WORKING only by an exit its claiming rune declares (`RUNE_WORKING_EXITS`);
@@ -2084,9 +2129,9 @@ fn red_tracker_done_refusal(bead_id: &str) -> Option<(i32, String)> {
     }
 }
 
-fn released_on_ask_history(bead_id: &str) -> bool {
+fn released_on_ask_history(host: &Host, bead_id: &str) -> bool {
     let argv = ["history", bead_id, "--machine", "bead"].map(String::from);
-    let (0, out) = crate::plane::call(&argv) else {
+    let (0, out) = crate::plane::call(host, &argv) else {
         return true;
     };
     let Ok(serde_json::Value::Array(found)) = serde_json::from_str::<serde_json::Value>(&out)
@@ -2139,13 +2184,13 @@ fn untriggered_groom_ask(bead_id: &str) -> (String, String, String) {
     )
 }
 
-fn release_untriggered_groom(bead_id: &str, actor: &str) -> (i32, String) {
-    let (code, out) = crate::plane::apply(bead_id, actor, BeadEventKind::Release);
+fn release_untriggered_groom(host: &Host, bead_id: &str, actor: &str) -> (i32, String) {
+    let (code, out) = crate::plane::apply(host, bead_id, actor, BeadEventKind::Release);
     if code != 0 {
         return (code, out);
     }
     let why = "claimed by the groom predicate but is not a groom trigger; relabel for its builder";
-    let _ = crate::bd::note(bead_id, why);
+    let _ = crate::bd::note(host, bead_id, why);
     let (subject, default, body) = untriggered_groom_ask(bead_id);
     match crate::bd::ask_concierge(
         &format!("{actor} <{actor}@spira>"),
@@ -2196,7 +2241,7 @@ impl AskTo {
     }
 }
 
-fn cmd_blocked(bead_id: &str, args: &[String]) -> (i32, String) {
+fn cmd_blocked(host: &Host, bead_id: &str, args: &[String]) -> (i32, String) {
     let actor = match require_actor(args) {
         Ok(a) => a,
         Err(e) => return e,
@@ -2276,7 +2321,7 @@ fn cmd_blocked(bead_id: &str, args: &[String]) -> (i32, String) {
         cause: HoldCause::OperatorQuestion,
         detail: Some(question.clone()),
     };
-    match apply_ask_hold(bead_id, &actor, hold) {
+    match apply_ask_hold(host, bead_id, &actor, hold) {
         (0, _) => (0, format!("ask filed; hold applied for {bead_id}")),
         (code, e) => (code, format!("the question WAS delivered (do not ask again), but the ask hold on {bead_id} was not applied: {e}")),
     }
@@ -2284,7 +2329,7 @@ fn cmd_blocked(bead_id: &str, args: &[String]) -> (i32, String) {
 
 /// `work sheet -`: Skuld's one answer. Ready hands this same item to the builders, with the
 /// sheet kept on it; a question holds it for whoever filed it; no ends it.
-fn cmd_sheet(bead_id: &str, args: &[String]) -> (i32, String) {
+fn cmd_sheet(host: &Host, bead_id: &str, args: &[String]) -> (i32, String) {
     let cannot = |e: String| (CANNOT_TELL, format!("cannot tell: work sheet: {e}"));
     let refused = |e: String| (REFUSED, format!("refused: work sheet: {e}"));
     let actor = match require_actor(args) {
@@ -2305,7 +2350,7 @@ fn cmd_sheet(bead_id: &str, args: &[String]) -> (i32, String) {
     let set = format!("{}={}", ::bead::sheet::KEY, sheet.text);
     match sheet.verdict {
         ::bead::sheet::Verdict::Ready => {
-            let waits = match waits_on(bead_id, issue.as_deref(), &sheet.waits_for) {
+            let waits = match waits_on(host, bead_id, issue.as_deref(), &sheet.waits_for) {
                 Ok(w) => w,
                 Err(e) => return refused(e),
             };
@@ -2323,6 +2368,7 @@ fn cmd_sheet(bead_id: &str, args: &[String]) -> (i32, String) {
             };
             let priority = sheet.priority.to_string();
             let handed = crate::bd::content_write(
+                host,
                 &[
                     "update",
                     bead_id,
@@ -2356,7 +2402,7 @@ fn cmd_sheet(bead_id: &str, args: &[String]) -> (i32, String) {
                 Err(e) => return cannot(e),
             };
             if let Err(e) =
-                crate::bd::content_write(&["update", bead_id, "--set-metadata", &set], "")
+                crate::bd::content_write(host, &["update", bead_id, "--set-metadata", &set], "")
             {
                 return cannot(e);
             }
@@ -2400,7 +2446,7 @@ fn cmd_sheet(bead_id: &str, args: &[String]) -> (i32, String) {
                 cause: HoldCause::OperatorQuestion,
                 detail: Some(sheet.said.clone()),
             };
-            match apply_ask_hold(bead_id, &actor, hold) {
+            match apply_ask_hold(host, bead_id, &actor, hold) {
                 (0, _) => (0, format!("asked; {bead_id} waits for the answer")),
                 (code, e) => (code, format!("the question WAS delivered (do not ask again), but the hold on {bead_id} was not applied: {e}")),
             }
@@ -2412,11 +2458,12 @@ fn cmd_sheet(bead_id: &str, args: &[String]) -> (i32, String) {
                 );
             }
             if let Err(e) =
-                crate::bd::content_write(&["update", bead_id, "--set-metadata", &set], "")
+                crate::bd::content_write(host, &["update", bead_id, "--set-metadata", &set], "")
             {
                 return cannot(e);
             }
             match crate::plane::apply(
+                host,
                 bead_id,
                 &actor,
                 BeadEventKind::Retire {
@@ -2567,7 +2614,12 @@ mod issue_tests {
 
 /// The items `named` stands for: an id as it is, and `#n` as every item of that issue in the
 /// repository of `issue`.
-fn waits_on(bead_id: &str, issue: Option<&str>, named: &[String]) -> Result<Vec<String>, String> {
+fn waits_on(
+    host: &Host,
+    bead_id: &str,
+    issue: Option<&str>,
+    named: &[String],
+) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     for n in named {
         let found = match n.strip_prefix('#') {
@@ -2585,7 +2637,7 @@ fn waits_on(bead_id: &str, issue: Option<&str>, named: &[String]) -> Result<Vec<
         let mut live = Vec::new();
         for id in found {
             // An item that ended with nothing landed does not stand for an issue still open.
-            let ended = crate::plane::bead(&id)
+            let ended = crate::plane::bead(host, &id)
                 .map_err(|e| format!("{id}: {e:?}"))?
                 .is_some_and(|r| {
                     matches!(
@@ -2624,10 +2676,10 @@ fn blocked_ask_body(question: &str, default: &str, class_basis: &str, read: &str
 
 /// A hold write whose reply was lost may still have applied: read the row back before
 /// reporting it failed, so a timed-out write never reads as an absent hold.
-fn apply_ask_hold(bead_id: &str, actor: &str, hold: BeadEventKind) -> (i32, String) {
-    let out = crate::plane::apply(bead_id, actor, hold);
+fn apply_ask_hold(host: &Host, bead_id: &str, actor: &str, hold: BeadEventKind) -> (i32, String) {
+    let out = crate::plane::apply(host, bead_id, actor, hold);
     if out.0 != 0
-        && matches!(crate::plane::bead(bead_id), Ok(Some(r)) if r.holds.contains(&HoldKind::Ask))
+        && matches!(crate::plane::bead(host, bead_id), Ok(Some(r)) if r.holds.contains(&HoldKind::Ask))
     {
         return (0, String::new());
     }
@@ -2643,7 +2695,7 @@ fn child_repo(args: &[String]) -> Result<String, String> {
     }
 }
 
-fn cmd_file(bead_id: &str, args: &[String], verb: &str) -> (i32, String) {
+fn cmd_file(host: &Host, bead_id: &str, args: &[String], verb: &str) -> (i32, String) {
     let Some(title) = args.first() else {
         return (CANNOT_TELL, format!("work {verb}: missing <title>"));
     };
@@ -2712,13 +2764,16 @@ fn cmd_file(bead_id: &str, args: &[String], verb: &str) -> (i32, String) {
         Err(why) => return (REFUSED, why),
     };
     let register = |new_id: &str| {
-        crate::plane::call(&[
-            s("create-bead"),
-            new_id.to_string(),
-            s("--ready"),
-            s("--repo"),
-            repo.clone(),
-        ])
+        crate::plane::call(
+            host,
+            &[
+                s("create-bead"),
+                new_id.to_string(),
+                s("--ready"),
+                s("--repo"),
+                repo.clone(),
+            ],
+        )
     };
     let filing = Filing {
         verb,
@@ -2749,7 +2804,7 @@ fn cmd_file(bead_id: &str, args: &[String], verb: &str) -> (i32, String) {
                 false,
             )
         };
-    let note = |id: &str, text: &str| crate::bd::note(id, text).map(|_| ());
+    let note = |id: &str, text: &str| crate::bd::note(host, id, text).map(|_| ());
     file_and_bind(
         &filing,
         file,
@@ -3138,7 +3193,7 @@ fn stack_after_adopting(
 /// `work stack-on <sibling-id>`: continue on top of a sibling that has submitted. Without `--tip`
 /// it judges the sibling and answers `stack-on-tip <sha>` for the client to merge into the
 /// branch; with `--tip <sha>` (the tip the client merged) it records the stack on the row.
-fn cmd_stack_on(prefix: &str, bead_id: &str, args: &[String]) -> (i32, String) {
+fn cmd_stack_on(host: &Host, prefix: &str, bead_id: &str, args: &[String]) -> (i32, String) {
     const USAGE: &str = "usage: work stack-on <sibling-id>";
     let sibling = match args.first() {
         Some(id) if is_bead_id(prefix, id) && id != bead_id => id.clone(),
@@ -3159,8 +3214,8 @@ fn cmd_stack_on(prefix: &str, bead_id: &str, args: &[String]) -> (i32, String) {
         Ok(a) => a,
         Err(e) => return e,
     };
-    let read = |id: &str| match crate::plane::bead(id) {
-        Ok(Some(r)) => Ok((r, crate::plane::repo(id).ok().flatten())),
+    let read = |id: &str| match crate::plane::bead(host, id) {
+        Ok(Some(r)) => Ok((r, crate::plane::repo(host, id).ok().flatten())),
         Ok(None) => Err((
             REFUSED,
             format!("refused: work stack-on: {id} has no lifecycle row"),
@@ -3184,7 +3239,12 @@ fn cmd_stack_on(prefix: &str, bead_id: &str, args: &[String]) -> (i32, String) {
         Ok(c) => c.stack_max,
         Err(e) => return (CANNOT_TELL, format!("cannot tell: work stack-on: {e}")),
     };
-    let depth_of = |id: &str| crate::plane::bead(id).ok().flatten().map(|r| r.stack_depth);
+    let depth_of = |id: &str| {
+        crate::plane::bead(host, id)
+            .ok()
+            .flatten()
+            .map(|r| r.stack_depth)
+    };
     let (stack, depth) = match stack_after_adopting(
         &row,
         own_repo.as_deref(),
@@ -3203,7 +3263,7 @@ fn cmd_stack_on(prefix: &str, bead_id: &str, args: &[String]) -> (i32, String) {
     if merged != sibling_tip {
         return (REFUSED, format!("refused: work stack-on: {sibling} is at {sibling_tip}, not {merged}; its tip moved while you merged — run `work stack-on {sibling}` again"));
     }
-    if let Some(refusal) = unmerged_refusal(bead_id, &sibling, &sibling_tip) {
+    if let Some(refusal) = unmerged_refusal(host, bead_id, &sibling, &sibling_tip) {
         return refusal;
     }
     let event = BeadEventKind::StackOn {
@@ -3211,7 +3271,7 @@ fn cmd_stack_on(prefix: &str, bead_id: &str, args: &[String]) -> (i32, String) {
         stack_depth: depth,
         stack_max_depth: max,
     };
-    let (code, out) = crate::plane::apply(bead_id, &actor, event);
+    let (code, out) = crate::plane::apply(host, bead_id, &actor, event);
     if code != 0 {
         return (code, format!("refused: work stack-on: {}", out.trim()));
     }
@@ -3222,8 +3282,8 @@ fn cmd_stack_on(prefix: &str, bead_id: &str, args: &[String]) -> (i32, String) {
 }
 
 /// The refusal for a branch that does not hold the sibling's tip, or `None` when it does.
-fn unmerged_refusal(bead_id: &str, sibling: &str, tip: &str) -> Option<(i32, String)> {
-    let repo = match submit_repo(bead_id) {
+fn unmerged_refusal(host: &Host, bead_id: &str, sibling: &str, tip: &str) -> Option<(i32, String)> {
+    let repo = match submit_repo(host, bead_id) {
         Ok(r) => r,
         Err(refusal) => return Some(refusal),
     };
@@ -3236,7 +3296,7 @@ fn unmerged_refusal(bead_id: &str, sibling: &str, tip: &str) -> Option<(i32, Str
     }
 }
 
-fn cmd_superseded_by(prefix: &str, bead_id: &str, args: &[String]) -> (i32, String) {
+fn cmd_superseded_by(host: &Host, prefix: &str, bead_id: &str, args: &[String]) -> (i32, String) {
     let actor = match require_actor(args) {
         Ok(a) => a,
         Err(e) => return e,
@@ -3252,15 +3312,15 @@ fn cmd_superseded_by(prefix: &str, bead_id: &str, args: &[String]) -> (i32, Stri
         Err(e) => return (CANNOT_TELL, format!("cannot tell: {e}")),
     };
     // No fallback to asking: a LANDED successor's ask is one nobody may close but the operator.
-    let successor_row = match crate::plane::bead(&successor) {
+    let successor_row = match crate::plane::bead(host, &successor) {
         Ok(r) => r,
         Err(e) => return (CANNOT_TELL, format!("cannot tell: work superseded-by: the successor's lifecycle row is unreadable; nothing was held or asked: {e:?}")),
     };
     if !supersede_needs_ask(successor_row.as_ref()) {
-        return hold_for_the_supersede_duty(bead_id, &actor, &successor);
+        return hold_for_the_supersede_duty(host, bead_id, &actor, &successor);
     }
     let own_title = crate::bd::title(bead_id).ok().flatten().unwrap_or_default();
-    let landing = landing_commit(&successor);
+    let landing = landing_commit(host, &successor);
     let subject = format!("Retire as superseded by {successor}?");
     let default = format!("supersede {bead_id} by {successor}");
     let body = supersede_ask_body(
@@ -3287,8 +3347,8 @@ fn cmd_superseded_by(prefix: &str, bead_id: &str, args: &[String]) -> (i32, Stri
         cause: HoldCause::SupersedeRequest,
         detail: Some(successor.clone()),
     };
-    let (code, out) = crate::plane::apply(bead_id, &actor, hold);
-    let recorded = matches!(crate::plane::bead(bead_id), Ok(Some(r)) if r.holds.contains(&HoldKind::Manual) && r.reason.as_deref() == Some(successor.as_str()));
+    let (code, out) = crate::plane::apply(host, bead_id, &actor, hold);
+    let recorded = matches!(crate::plane::bead(host, bead_id), Ok(Some(r)) if r.holds.contains(&HoldKind::Manual) && r.reason.as_deref() == Some(successor.as_str()));
     match (code, recorded) {
         (0, true) => (0, format!("supersede ask filed; hold applied for {bead_id}")),
         (0, false) => (CANNOT_TELL, format!("the supersede ask WAS delivered (do not ask again), but no hold was applied to {bead_id}: the store does not list it")),
@@ -3303,14 +3363,19 @@ fn supersede_needs_ask(successor: Option<&bead::LifecycleRow>) -> bool {
     !successor.is_some_and(|r| r.state == bead::BeadState::Landed)
 }
 
-fn hold_for_the_supersede_duty(bead_id: &str, actor: &str, successor: &str) -> (i32, String) {
+fn hold_for_the_supersede_duty(
+    host: &Host,
+    bead_id: &str,
+    actor: &str,
+    successor: &str,
+) -> (i32, String) {
     let hold = BeadEventKind::Hold {
         kind: HoldKind::Manual,
         cause: HoldCause::SupersedeRequest,
         detail: Some(successor.to_string()),
     };
-    let (code, out) = crate::plane::apply(bead_id, actor, hold);
-    let recorded = matches!(crate::plane::bead(bead_id), Ok(Some(r)) if r.holds.contains(&HoldKind::Manual) && r.reason.as_deref() == Some(successor));
+    let (code, out) = crate::plane::apply(host, bead_id, actor, hold);
+    let recorded = matches!(crate::plane::bead(host, bead_id), Ok(Some(r)) if r.holds.contains(&HoldKind::Manual) && r.reason.as_deref() == Some(successor));
     match (code, recorded) {
         (0, true) => (0, format!("successor {successor} is LANDED: hold applied for {bead_id}; the supersede duty confirms it, no ask raised")),
         (0, false) => (CANNOT_TELL, format!("no ask was raised, and no hold was applied to {bead_id}: the store does not list it")),
@@ -3347,8 +3412,8 @@ fn supersede_ask_body(
 }
 
 /// `<short sha> <subject>` of the newest commit on the successor's landing ref naming it.
-fn landing_commit(id: &str) -> Option<String> {
-    let repo = submit_repo(id).ok()?;
+fn landing_commit(host: &Host, id: &str) -> Option<String> {
+    let repo = submit_repo(host, id).ok()?;
     let home = spira_config::resolve::locate_home_for_process().ok()?;
     let env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
     let reg = spira_config::repos::Registry::from_env(env, std::path::Path::new(&home));
@@ -3543,7 +3608,7 @@ pub(crate) fn unrunnable(verb: &str) -> Option<String> {
 }
 
 /// Records `args` (`<bead> <verb> ...`) as a request for the scheduler and answers with its id.
-fn record(bead_id: &str, args: &[String]) -> (i32, String) {
+fn record(host: &Host, bead_id: &str, args: &[String]) -> (i32, String) {
     if let Some(refused) = unrunnable(&args[1]) {
         return (REFUSED, refused);
     }
@@ -3551,6 +3616,7 @@ fn record(bead_id: &str, args: &[String]) -> (i32, String) {
     let mut argv = vec!["work".to_string(), bead_id.to_string(), args[1].clone()];
     argv.extend(call.args.iter().cloned());
     record_argv(
+        host,
         bead_id,
         call.actor.as_deref().unwrap_or(""),
         &argv,
@@ -3561,13 +3627,14 @@ fn record(bead_id: &str, args: &[String]) -> (i32, String) {
 
 /// Records an `argv` for the scheduler's `work-exec` and answers with the id the store allocated.
 pub fn record_argv(
+    host: &Host,
     bead: &str,
     actor: &str,
     argv: &[String],
     stdin: Option<&str>,
     bound_ms: u64,
 ) -> (i32, String) {
-    let store = match crate::control::served::store() {
+    let store = match host.store() {
         Ok(s) => s,
         Err(e) => return (CANNOT_TELL, format!("cannot tell: {e}")),
     };
@@ -3581,7 +3648,7 @@ pub fn record_argv(
             wait_ms: spira_store::lc_call::start_wait().as_millis() as u64,
             ask: None,
         },
-        crate::db::now_epoch(),
+        host.now(),
         &crate::control::served::call_request_id(),
     ) {
         Ok(id) => (0, queued_answer(&id)),
@@ -3594,13 +3661,18 @@ pub fn record_argv(
 
 /// A world's stand-in for the scheduler's `broker.exec`: takes each queued request and runs it
 /// in a thread of this process, until the service stops answering.
-pub fn run_queue() -> (i32, String) {
-    let call =
-        |args: &[&str]| crate::plane::call(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+pub fn run_queue(host: &Host) -> (i32, String) {
+    let call = |args: &[&str]| {
+        crate::plane::call(
+            host,
+            &args.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
+        )
+    };
     let mut last_failure: Option<String> = None;
     loop {
         let polled = poll_once(&call, |id| {
-            std::thread::spawn(move || exec(&id));
+            let host = host.clone();
+            std::thread::spawn(move || exec(&host, &id));
         });
         if let Some(line) = poll_report(&mut last_failure, &polled) {
             eprintln!("work-run: {line}");
@@ -3652,9 +3724,13 @@ fn poll_once(
 
 /// Runs the recorded request `id` in this process and records its exit code and output. This is
 /// `spira-lc work-exec`, started by the scheduler; every store call it makes goes to lc-serve.
-pub fn exec(id: &str) -> (i32, String) {
-    let call =
-        |args: &[&str]| crate::plane::call(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+pub fn exec(host: &Host, id: &str) -> (i32, String) {
+    let call = |args: &[&str]| {
+        crate::plane::call(
+            host,
+            &args.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
+        )
+    };
     let (code, shown) = call(&["work-request", "show", id]);
     if code != 0 {
         return (code, shown);
@@ -3669,7 +3745,7 @@ pub fn exec(id: &str) -> (i32, String) {
             return (held, said);
         }
     }
-    let (code, out) = run_recorded(&request);
+    let (code, out) = run_recorded(host, &request);
     let answer = request.ask.as_ref().map(|_| match code {
         0 => "applied",
         REFUSED => "refused",
@@ -3686,7 +3762,7 @@ pub fn exec(id: &str) -> (i32, String) {
         finish.extend(["--answer".to_string(), answer.into()]);
     }
     finish.extend(["--stdin".to_string(), out]);
-    let (done, said) = crate::plane::call(&finish);
+    let (done, said) = crate::plane::call(host, &finish);
     if done == 0 {
         (0, String::new())
     } else {
@@ -3694,7 +3770,10 @@ pub fn exec(id: &str) -> (i32, String) {
     }
 }
 
-fn run_recorded(request: &crate::control::work_requests::WorkRequest) -> (i32, String) {
+fn run_recorded(
+    host: &Host,
+    request: &crate::control::work_requests::WorkRequest,
+) -> (i32, String) {
     let mut argv = request.argv.clone();
     if let Some(body) = &request.stdin {
         argv.extend(["--stdin".to_string(), body.clone()]);
@@ -3711,7 +3790,7 @@ fn run_recorded(request: &crate::control::work_requests::WorkRequest) -> (i32, S
             ),
         );
     };
-    run(&bead, &verb, &argv[3..])
+    run(host, &bead, &verb, &argv[3..])
 }
 
 const ANY: &[&str] = &["*"];
@@ -4619,7 +4698,7 @@ fn lifecycle_list_args(states: &[String], all: bool) -> Vec<String> {
 /// `work list`: lifecycle state decides which beads, the SQL reader supplies what they say. A state
 /// filter is the machine's; `--label`/`--title-contains` narrow by content in the reader, and the
 /// two are intersected here so neither side's idea of "open" is consulted.
-fn list_with_content(reader: &ReadFn, ask: ListAsk) -> (i32, String) {
+fn list_with_content(host: &Host, reader: &ReadFn, ask: ListAsk) -> (i32, String) {
     let ListAsk {
         states,
         all,
@@ -4629,7 +4708,7 @@ fn list_with_content(reader: &ReadFn, ask: ListAsk) -> (i32, String) {
         limit,
     } = ask;
     let narrowing = lifecycle_list_args(states, all);
-    let (rc, rows) = crate::plane::read(&narrowing);
+    let (rc, rows) = crate::plane::read(host, &narrowing);
     if rc != 0 {
         return (rc, rows);
     }
@@ -4998,10 +5077,10 @@ fn served_read(args: &[String]) -> Result<String, content_sql::Failure> {
 }
 
 /// The steps that read bead content, answered by `reader`; no `bd` process, no fallback to one.
-fn run_read(step: Step, reader: &ReadFn) -> (i32, String) {
+fn run_read(host: &Host, step: Step, reader: &ReadFn) -> (i32, String) {
     let cannot = |e: content_sql::Failure| (CANNOT_TELL, format!("cannot tell: {}", e.text()));
     match step {
-        Step::Read { id, json: false } => cmd_show(&id),
+        Step::Read { id, json: false } => cmd_show(host, &id),
         Step::Read { id, json: true } => reader(&[s("show"), id]).map_or_else(cannot, |t| (0, t)),
         Step::Search { query, limit, json } => {
             let mut args = vec![s("search"), query];
@@ -5052,7 +5131,7 @@ fn run_read(step: Step, reader: &ReadFn) -> (i32, String) {
                     .map_or(ChangedPaths::NoRef, |c| changed_in(c, branch))
             };
             open_items(
-                &crate::plane::read,
+                &|a| crate::plane::read(host, a),
                 &crate::plan::fetch_described,
                 &changed,
                 &repo,
@@ -5069,6 +5148,7 @@ fn run_read(step: Step, reader: &ReadFn) -> (i32, String) {
             full,
             limit,
         } => list_with_content(
+            host,
             reader,
             ListAsk {
                 states: &states,
@@ -5112,13 +5192,13 @@ const LIST_ID_CHUNK: usize = 400;
 const MAIL_KINDS: &[&str] = &["alert", "decision", "event", "note", "question", "suit"];
 
 /// An ask citing a bead no lifecycle row names is refused by name, never delivered.
-fn uncited_bead(args: &[String]) -> Option<(i32, String)> {
+fn uncited_bead(host: &Host, args: &[String]) -> Option<(i32, String)> {
     if args.iter().any(|a| a == "--dry-run") {
         return None;
     }
     let at = args.iter().position(|a| a == "--bead")?;
     let bead = args.get(at + 1)?;
-    match crate::plane::bead(bead) {
+    match crate::plane::bead(host, bead) {
         Ok(Some(_)) => None,
         Ok(None) => Some((
             REFUSED,
@@ -5131,9 +5211,9 @@ fn uncited_bead(args: &[String]) -> Option<(i32, String)> {
     }
 }
 
-fn say_pass(rune: &str, session: String) -> (i32, String) {
+fn say_pass(host: &Host, rune: &str, session: String) -> (i32, String) {
     let pass = spira_pub::persona::Pass::Finished {
-        at: spira_config::vtime::now_epoch(),
+        at: host.now() as u64,
         session,
     };
     let said = spira_pub::Publisher::new("work-pass")
@@ -5148,7 +5228,7 @@ fn say_pass(rune: &str, session: String) -> (i32, String) {
     }
 }
 
-fn cmd_lane(bound: &str, verb: &str, rest: &[String]) -> (i32, String) {
+fn cmd_lane(host: &Host, bound: &str, verb: &str, rest: &[String]) -> (i32, String) {
     let call = split_reserved(rest);
     let prefix = match crate::cutover::row_prefix() {
         Ok(p) => p,
@@ -5162,14 +5242,14 @@ fn cmd_lane(bound: &str, verb: &str, rest: &[String]) -> (i32, String) {
     let mut out = String::new();
     for step in steps {
         let (code, text) = match step {
-            Step::Bd { args, stdin } => match crate::bd::run_stdin(&args, stdin.as_deref()) {
+            Step::Bd { args, stdin } => match crate::bd::run_stdin(host, &args, stdin.as_deref()) {
                 Ok(t) => (0, t),
                 Err(e) => (CANNOT_TELL, format!("cannot tell: {e}")),
             },
             read @ (Step::Read { .. }
             | Step::Search { .. }
             | Step::LcList { .. }
-            | Step::OpenItems { .. }) => run_read(read, &served_read),
+            | Step::OpenItems { .. }) => run_read(host, read, &served_read),
             Step::Tool {
                 program,
                 args,
@@ -5188,7 +5268,7 @@ fn cmd_lane(bound: &str, verb: &str, rest: &[String]) -> (i32, String) {
                 stdin,
                 classify_as,
             } => {
-                if let Some(refusal) = uncited_bead(&args) {
+                if let Some(refusal) = uncited_bead(host, &args) {
                     return (refusal.0, out + &refusal.1);
                 }
                 let prog = std::env::var("SPIRA_MAIL_SH").unwrap_or_else(|_| s("mail"));
@@ -5207,7 +5287,7 @@ fn cmd_lane(bound: &str, verb: &str, rest: &[String]) -> (i32, String) {
                     cause: HoldCause::OperatorQuestion,
                     detail: Some(question),
                 };
-                match apply_ask_hold(&bead, actor, hold) {
+                match apply_ask_hold(host, &bead, actor, hold) {
                     (0, _) => (0, format!("question delivered; {bead} is held (ask) until it is answered\n")),
                     (code, e) => (
                         code,
@@ -5215,10 +5295,10 @@ fn cmd_lane(bound: &str, verb: &str, rest: &[String]) -> (i32, String) {
                     ),
                 }
             }
-            Step::PassDone { rune, session } => say_pass(rune, session),
+            Step::PassDone { rune, session } => say_pass(host, rune, session),
             Step::CreateRow { repo } => {
                 let new_id = out.trim().to_string();
-                match crate::plane::call(&[s("create-bead"), new_id.clone(), s("--ready"), s("--repo"), repo]) {
+                match crate::plane::call(host, &[s("create-bead"), new_id.clone(), s("--ready"), s("--repo"), repo]) {
                     (0, _) => (0, String::new()),
                     (_, e) => (
                         CANNOT_TELL,
@@ -5330,6 +5410,7 @@ mod tests {
             );
         }
         let (code, out) = super::cmd_file(
+            &crate::control::served::process(),
             "sp-b0",
             &["t".to_string(), "--priority".into(), "1".into()],
             "file-followup",
@@ -5702,7 +5783,7 @@ mod tests {
         assert!(super::permitted(&super::op_key("forge", &args[..3]), Some("builder")).is_err());
         let mut argv = vec!["sp-me1".to_string(), "forge".to_string()];
         argv.extend(args);
-        let (code, out) = super::dispatch(&argv);
+        let (code, out) = super::dispatch(&crate::control::served::process(), &argv);
         assert_eq!(code, super::CANNOT_TELL, "{out}");
         assert!(out.contains("unknown verb \"forge\""), "{out}");
     }
@@ -6032,7 +6113,7 @@ mod tests {
                     id,
                     BeadEventKind::Claim {
                         holder: "dwarf-1".into(),
-                        lease_until: crate::db::now_epoch() + 3_600,
+                        lease_until: crate::control::served::process().now() + 3_600,
                         stack: bead::Stack::new(),
                         stack_depth: 0,
                         stack_max_depth: 4,
@@ -6119,12 +6200,17 @@ mod tests {
         }
 
         fn apply(&self, id: &str, kind: BeadEventKind) {
-            let (code, out) = crate::plane::Plane(&self.store).apply(id, "dwarf-1", &kind);
+            let (code, out) =
+                crate::plane::Plane(&self.store, crate::control::served::process().now())
+                    .apply(id, "dwarf-1", &kind);
             assert_eq!(code, 0, "{id}: {out}");
         }
 
         fn row(&self, id: &str) -> bead::LifecycleRow {
-            crate::plane::Plane(&self.store).bead(id).unwrap().unwrap()
+            crate::plane::Plane(&self.store, crate::control::served::process().now())
+                .bead(id)
+                .unwrap()
+                .unwrap()
         }
 
         fn submit(&self, held: &[char], ancestry_exit: Option<i32>) -> (i32, String) {
@@ -6169,7 +6255,7 @@ mod tests {
                     _ => (0, format!("{TREE}\n")),
                 }
             };
-            let plane = crate::plane::Plane(&self.store);
+            let plane = crate::plane::Plane(&self.store, crate::control::served::process().now());
             let checkout = SubmitCheckout {
                 landref: "local/main".into(),
                 base_fq: "local/main".into(),
@@ -6197,8 +6283,13 @@ mod tests {
 
         fn call(&self, a: &[String]) -> (i32, String) {
             match a.first().map(String::as_str) {
-                Some("history") => crate::control::verbs::run(&self.store, a),
-                _ => crate::plane::Plane(&self.store).read(a),
+                Some("history") => crate::control::verbs::run(
+                    &self.store,
+                    a,
+                    crate::control::served::process().now(),
+                ),
+                _ => crate::plane::Plane(&self.store, crate::control::served::process().now())
+                    .read(a),
             }
         }
 
@@ -6553,7 +6644,7 @@ mod tests {
                 _ => (0, format!("{TREE}\n")),
             }
         };
-        let plane = crate::plane::Plane(&w.store);
+        let plane = crate::plane::Plane(&w.store, crate::control::served::process().now());
         let ports = SubmitPorts {
             checkout: Some(SubmitCheckout {
                 landref: "local/main".into(),
@@ -6826,6 +6917,7 @@ mod tests {
     fn contradictory_or_misplaced_prerequisite_flags_are_refused_before_anything_is_filed() {
         let v = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         let (code, out) = super::cmd_file(
+            &crate::control::served::process(),
             "sp-b0",
             &v(&["t", "--prerequisite", "--after-landing"]),
             "split",
@@ -6835,7 +6927,12 @@ mod tests {
             out.contains("--prerequisite") && out.contains("--after-landing"),
             "{out}"
         );
-        let (code, out) = super::cmd_file("sp-b0", &v(&["t", "--prerequisite"]), "file-followup");
+        let (code, out) = super::cmd_file(
+            &crate::control::served::process(),
+            "sp-b0",
+            &v(&["t", "--prerequisite"]),
+            "file-followup",
+        );
         assert_eq!(code, super::REFUSED, "{out}");
         assert!(out.contains("work split --prerequisite"), "{out}");
     }
@@ -7268,7 +7365,7 @@ mod tests {
                 .chain(&["--actor", "builder"])
                 .map(|a| a.to_string())
                 .collect();
-            let (code, out) = super::cmd_blocked("sp-x", &args);
+            let (code, out) = super::cmd_blocked(&crate::control::served::process(), "sp-x", &args);
             assert_eq!(code, super::CANNOT_TELL, "{call:?}: {out}");
             assert!(out.ends_with(super::BLOCKED_USAGE), "{call:?}: {out}");
         }
@@ -7332,7 +7429,7 @@ mod tests {
                 .chain(&["--actor", "builder"])
                 .map(|a| a.to_string())
                 .collect();
-            let (code, out) = super::cmd_blocked("sp-x", &args);
+            let (code, out) = super::cmd_blocked(&crate::control::served::process(), "sp-x", &args);
             assert_eq!(code, super::CANNOT_TELL, "{extra:?}: {out}");
             assert!(
                 out.contains(&format!("{missing} is required;"))
@@ -7365,7 +7462,7 @@ mod tests {
             .chain(&["--actor", "builder"])
             .map(|a| a.to_string())
             .collect();
-            super::cmd_blocked("sp-x", &args)
+            super::cmd_blocked(&crate::control::served::process(), "sp-x", &args)
         };
         for extra in [&[][..], &["--read", " "], &["--read"]] {
             let (code, out) = blocked(extra);
@@ -7418,7 +7515,7 @@ mod tests {
                 .chain(&["--actor", "builder"])
                 .map(|a| a.to_string())
                 .collect();
-            let (code, out) = super::cmd_blocked("sp-x", &args);
+            let (code, out) = super::cmd_blocked(&crate::control::served::process(), "sp-x", &args);
             assert_eq!(code, super::CANNOT_TELL, "{extra:?}: {out}");
             assert!(out.ends_with(super::BLOCKED_USAGE), "{extra:?}: {out}");
             assert!(!sent.exists(), "{extra:?}");
@@ -7459,7 +7556,7 @@ mod tests {
             ask: None,
             answer: None,
         };
-        let (code, out) = super::run_recorded(&row);
+        let (code, out) = super::run_recorded(&crate::control::served::process(), &row);
         assert_eq!(code, crate::CANNOT_TELL, "{out}");
         assert!(out.contains("unknown verb \"gate\""), "{out}");
     }
@@ -7955,7 +8052,7 @@ mod tests {
             .unwrap(),
             1_000,
         );
-        let plane = crate::plane::Plane(&store);
+        let plane = crate::plane::Plane(&store, crate::control::served::process().now());
         let (own, other, own_tip, other_tip) = (
             "sp-own111",
             "sp-other22",
@@ -7974,7 +8071,7 @@ mod tests {
                 .unwrap());
             let claim = BeadEventKind::Claim {
                 holder: "dwarf-1".into(),
-                lease_until: crate::db::now_epoch() + 3_600,
+                lease_until: crate::control::served::process().now() + 3_600,
                 stack: Stack::new(),
                 stack_depth: 0,
                 stack_max_depth: 4,
@@ -8158,16 +8255,38 @@ mod tests {
         let tip = "abc";
         let mut row = working_row("builder");
         assert_eq!(
-            super::submit_preflight("sp-x", &row, tip, "builder", false),
+            super::submit_preflight(
+                &crate::control::served::process(),
+                "sp-x",
+                &row,
+                tip,
+                "builder",
+                false
+            ),
             None,
             "no red recorded at the tip: the send-back was the only cause"
         );
         row.ejected_red_tip = Some(tip.to_string());
-        let (code, _) = super::submit_preflight("sp-x", &row, tip, "builder", false).unwrap();
+        let (code, _) = super::submit_preflight(
+            &crate::control::served::process(),
+            "sp-x",
+            &row,
+            tip,
+            "builder",
+            false,
+        )
+        .unwrap();
         assert_eq!(code, REFUSED);
         row.ejected_red_tip = Some("another".to_string());
         assert_eq!(
-            super::submit_preflight("sp-x", &row, tip, "builder", false),
+            super::submit_preflight(
+                &crate::control::served::process(),
+                "sp-x",
+                &row,
+                tip,
+                "builder",
+                false
+            ),
             None,
             "a red at an older tip does not stop a resubmit of this one"
         );
@@ -8229,6 +8348,7 @@ mod tests {
         let notes = std::cell::RefCell::new(Vec::new());
         let counted = std::cell::Cell::new(0);
         super::record_refutation(
+            &crate::control::served::process(),
             Some(run.path()),
             "sp-a",
             "abc",
@@ -8255,6 +8375,7 @@ mod tests {
     fn a_submit_with_no_refutation_clears_one_an_earlier_submit_left() {
         let run = testkit::TempDir::new("submit-refutation-clear");
         super::record_refutation(
+            &crate::control::served::process(),
             Some(run.path()),
             "sp-a",
             "abc",
@@ -8263,9 +8384,15 @@ mod tests {
             &|| {},
         )
         .unwrap();
-        super::record_refutation(Some(run.path()), "sp-a", "def", &[], &|_| Ok(()), &|| {
-            panic!("nothing to count")
-        })
+        super::record_refutation(
+            &crate::control::served::process(),
+            Some(run.path()),
+            "sp-a",
+            "def",
+            &[],
+            &|_| Ok(()),
+            &|| panic!("nothing to count"),
+        )
         .unwrap();
         assert_eq!(
             spira_config::test_review_ledger::refutation(run.path(), "sp-a"),
@@ -8284,6 +8411,7 @@ mod tests {
             v(&["--refutes", "tnew0001:3", "--stdin", "  "]),
         ] {
             let got = super::record_refutation(
+                &crate::control::served::process(),
                 Some(run.path()),
                 "sp-a",
                 "abc",
@@ -8653,7 +8781,7 @@ mod tests {
                 .chain(&["--actor", "mender"])
                 .map(|a| a.to_string())
                 .collect();
-            let (code, out) = super::dispatch(&args);
+            let (code, out) = super::dispatch(&crate::control::served::process(), &args);
             assert_eq!(code, REFUSED, "{call:?} {to:?}: {out}");
             assert!(
                 out.contains("work mender outcome <spec>") && out.contains("unsure"),
@@ -9160,7 +9288,7 @@ mod tests {
             limit: Some(s("7")),
             json: false,
         };
-        let (code, out) = run_read(step, &reader);
+        let (code, out) = run_read(&crate::control::served::process(), step, &reader);
         assert_eq!(
             (code, out.as_str()),
             (0, "sp-a1 P1 merge queue stalls\nsp-b2 P3 queue docs")
@@ -9177,6 +9305,7 @@ mod tests {
         let seen = std::cell::RefCell::new(Vec::new());
         let reader = scripted(r#"[{"id":"sp-a1"}]"#, &seen);
         let (_, out) = run_read(
+            &crate::control::served::process(),
             Step::Search {
                 query: s("q"),
                 limit: None,
@@ -9186,6 +9315,7 @@ mod tests {
         );
         assert_eq!(out, r#"[{"id":"sp-a1"}]"#);
         let (_, out) = run_read(
+            &crate::control::served::process(),
             Step::Read {
                 id: s("sp-a1"),
                 json: true,
@@ -9218,7 +9348,7 @@ mod tests {
                 json: true,
             },
         ] {
-            let (code, out) = run_read(step, &reader);
+            let (code, out) = run_read(&crate::control::served::process(), step, &reader);
             assert_eq!(code, CANNOT_TELL);
             assert!(out.contains("the held connection is gone"), "{out}");
         }
@@ -9233,9 +9363,17 @@ mod tests {
             limit: None,
             json: false,
         };
-        let (code, _) = run_read(step(), &scripted("not json", &seen));
+        let (code, _) = run_read(
+            &crate::control::served::process(),
+            step(),
+            &scripted("not json", &seen),
+        );
         assert_eq!(code, CANNOT_TELL);
-        let (code, out) = run_read(step(), &scripted(r#"[{"id":"sp-a1","title":"t"}]"#, &seen));
+        let (code, out) = run_read(
+            &crate::control::served::process(),
+            step(),
+            &scripted(r#"[{"id":"sp-a1","title":"t"}]"#, &seen),
+        );
         assert_eq!((code, out.as_str()), (0, "sp-a1 P? t"));
     }
 

@@ -32,7 +32,7 @@ pub fn message_verdict(
     .unwrap_or((0, String::new()))
 }
 
-pub fn run(args: &[String]) -> (i32, String) {
+pub(crate) fn run(host: &crate::control::served::Host, args: &[String]) -> (i32, String) {
     if flag(args, "--message").as_deref() == Some("-") {
         let mut message = String::new();
         if let Err(e) = std::io::Read::read_to_string(&mut std::io::stdin(), &mut message) {
@@ -46,7 +46,7 @@ pub fn run(args: &[String]) -> (i32, String) {
             Err(e) => return (CANNOT_TELL, format!("cannot tell: {e}")),
         };
         return message_verdict(&message, &prefix, &mut |ids| {
-            crate::callers::Bd::known(&mut crate::bd::LiveBd, ids)
+            crate::callers::Bd::known(&mut crate::bd::LiveBd(host.clone()), ids)
         });
     }
     let (Some(repo), Some(base), Some(branch)) = (
@@ -82,7 +82,7 @@ pub fn run(args: &[String]) -> (i32, String) {
         Err(e) => return (CANNOT_TELL, format!("cannot tell: git: {e}")),
     };
     crate::work::phantom_refusal(&commits, &prefix, &mut |ids| {
-        crate::callers::Bd::known(&mut crate::bd::LiveBd, ids)
+        crate::callers::Bd::known(&mut crate::bd::LiveBd(host.clone()), ids)
     })
     .unwrap_or((0, String::new()))
 }
