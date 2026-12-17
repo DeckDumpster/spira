@@ -1455,7 +1455,7 @@ mod pass_fixture {
     use super::check_containers::{done, held, image, on_path, run_name, running, Shared};
     use super::fixture_up::{checkout, import};
     use super::pass_support::{fifo, Cleanup, Group};
-    use super::{need, Daemon};
+    use super::{need, Daemon, CALL_SECS};
     use round_vm::host::{LocalRemote, PASS_GROUP_FILE};
     use round_vm::run::PASS_HOME_EXPORT;
     use spira_config::admission::{Procs, RealProcs};
@@ -1684,7 +1684,7 @@ fn pack_rootfs(source: &Path, list: &Path, overlay: &Path, archive: &Path) {
 mod fixture_network {
     use super::check_containers::{docker, done, on_path, run_name, Shared, Tag};
     use super::pack_rootfs;
-    use super::{need, Daemon, CALL_SECS};
+    use super::{need, Daemon};
     use round_vm::run::{remote_command, BatchJob, REMOTE_SCRIPT};
     use spira_config::container_backend::Backend;
     use spira_config::testenv_network::Network;
