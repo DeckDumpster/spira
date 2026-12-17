@@ -3,11 +3,14 @@
     stand-in-acp.py <behaviour> [command]
 
 It offers one mode, and on its first prompt acts as `behaviour` says: `asks` asks before running
-`command` and runs it only when allowed; `works` runs `command` without asking; `exits`, `silent`
+`command` and runs it only when allowed; `works` runs `command` without asking; `hooked` puts a read
+of the work tree, one of its own home and then `command` to its pre-tool hook, as `agy` does, and
+leaves the hook's answers in `answers.txt`; `exits`, `silent`
 and `nonsense` fail mid-turn. Every prompt it hears is printed back as its own words.
 """
 
 import json
+import os
 import subprocess
 import sys
 import time
@@ -43,6 +46,15 @@ def run(call):
     )
 
 
+def hook(call, name, args):
+    payload = json.dumps({"toolCall": {"id": call, "name": name, "args": args}})
+    with open(os.path.expanduser("~/.gemini/config/hooks.json")) as f:
+        asked = json.load(f)["spira"]["PreToolUse"][0]["hooks"][0]["command"]
+    done = subprocess.run(["sh", "-c", asked], input=payload, capture_output=True, text=True)
+    with open("answers.txt", "a") as f:
+        f.write(call + " " + done.stdout)
+
+
 prompts = 0
 while True:
     m = read()
@@ -72,7 +84,12 @@ while True:
                 print("panic: not a message", flush=True)
                 time.sleep(600)
             update(call)
-            if behaviour == "asks":
+            if behaviour == "hooked":
+                hook("c2", "read_file", {"Path": os.getcwd() + "/a.txt"})
+                hook("c3", "read_file", {"Path": os.path.expanduser("~/token")})
+                hook("c1", "run_command", {"CommandLine": command})
+                run("c1")
+            elif behaviour == "asks":
                 options = [{"optionId": "yes", "name": "Allow", "kind": "allow_once"},
                            {"optionId": "no", "name": "Deny", "kind": "reject_once"}]
                 send({"id": "p1", "method": "session/request_permission",

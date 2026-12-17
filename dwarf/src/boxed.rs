@@ -83,6 +83,8 @@ pub struct Inside {
     pub tool_env: BTreeMap<String, String>,
     pub command_env: BTreeMap<String, String>,
     pub uid: u32,
+    /// What under the work tree is mounted read-only, so is nobody's to be handed.
+    pub read_only: Vec<PathBuf>,
     /// Loopback listeners: address, port, and the socket each is forwarded to.
     pub listen: Vec<(String, u16, String)>,
 }
@@ -1060,6 +1062,14 @@ fn inside(spec: &SessionSpec, bx: &BoxSpec, host: &HostTools, listen: Listen) ->
         tool_env,
         command_env: common,
         uid: bx.command_uid,
+        read_only: std::iter::once(PathBuf::from(WORK_DOTGIT))
+            .chain(
+                AGY_WORK_CONFIG
+                    .iter()
+                    .filter(|_| bx.tool.hook)
+                    .map(|c| Path::new(WORK).join(c)),
+            )
+            .collect(),
         listen,
     }
 }

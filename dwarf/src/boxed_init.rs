@@ -18,7 +18,6 @@ use spira_config::bounded::Counted as _;
 
 use system_paths::boxed::{
     GIT, HOOK_COMMAND, HOOK_SOCKET, INIT, REAL_SHELLS, RUN, SIGNIN, SOCKETS, STATUS, WORK,
-    WORK_DOTGIT,
 };
 
 use crate::boxed::{forward_tcp, forward_unix, Inside, NOT_SET_UP};
@@ -181,17 +180,17 @@ fn probe() -> i32 {
     0
 }
 
-/// Gives everything under `dir` to `uid`, following no link.
-fn own(dir: &Path, uid: u32, skip: &Path) -> std::io::Result<()> {
+/// Gives everything under `dir` to `uid`, following no link. `keep` are read-only mounts.
+fn own(dir: &Path, uid: u32, keep: &[PathBuf]) -> std::io::Result<()> {
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
-        if path == skip {
+        if keep.contains(&path) {
             continue;
         }
         lchown(&path, Some(uid), Some(uid))?;
         if entry.file_type()?.is_dir() {
-            own(&path, uid, skip)?;
+            own(&path, uid, keep)?;
         }
     }
     Ok(())
@@ -199,10 +198,9 @@ fn own(dir: &Path, uid: u32, skip: &Path) -> std::io::Result<()> {
 
 /// The work tree and the box's git directory, handed to `uid`. The tree's own top stays the
 /// tool user's, shared by group, so both users write it.
-fn hand_over(uid: u32) -> std::io::Result<()> {
-    let dotgit = PathBuf::from(WORK_DOTGIT);
-    own(Path::new(WORK), uid, &dotgit)?;
-    own(Path::new(GIT), uid, &dotgit)?;
+fn hand_over(uid: u32, keep: &[PathBuf]) -> std::io::Result<()> {
+    own(Path::new(WORK), uid, keep)?;
+    own(Path::new(GIT), uid, keep)?;
     lchown(GIT, Some(uid), Some(uid))?;
     lchown(WORK, None, Some(uid))?;
     let mode = std::fs::metadata(WORK)?.permissions().mode();
@@ -210,10 +208,9 @@ fn hand_over(uid: u32) -> std::io::Result<()> {
 }
 
 /// Undoes [`hand_over`]: everything is the tool user's, so the host user's, again.
-fn give_back() -> std::io::Result<()> {
-    let dotgit = PathBuf::from(WORK_DOTGIT);
-    own(Path::new(WORK), 0, &dotgit)?;
-    own(Path::new(GIT), 0, &dotgit)?;
+fn give_back(keep: &[PathBuf]) -> std::io::Result<()> {
+    own(Path::new(WORK), 0, keep)?;
+    own(Path::new(GIT), 0, keep)?;
     lchown(GIT, Some(0), Some(0))?;
     lchown(WORK, None, Some(0))
 }
@@ -260,7 +257,8 @@ fn set_up(inside: &Inside) -> Result<(), String> {
     if uid == 0 {
         return Err(second("is the tool's own user".to_string()));
     }
-    hand_over(uid).map_err(|e| second(format!("cannot be given the work tree: {e}")))?;
+    hand_over(uid, &inside.read_only)
+        .map_err(|e| second(format!("cannot be given the work tree: {e}")))?;
     let proof = Command::new(INIT)
         .arg("box-probe")
         .uid(uid)
@@ -313,7 +311,7 @@ fn init() -> i32 {
     // SAFETY: from PID 1, -1 is every other process in the box and no other.
     unsafe { libc::kill(-1, libc::SIGKILL) };
     // Here as well as on the host: a box whose dwarf is gone has nobody else to do it.
-    if let Err(e) = give_back() {
+    if let Err(e) = give_back(&inside.read_only) {
         eprintln!("box: cannot give the work tree back: {e}");
     }
     code
