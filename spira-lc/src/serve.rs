@@ -90,6 +90,7 @@ fn metrics_pass(
     crate::slow::push_slow_statements(metrics, &mut pushed.slow);
     crate::slow::push_connect_seconds(metrics);
     crate::slow::push_gate_waits(metrics);
+    crate::slow::push_calls(metrics);
     crate::slow::push_children_started(metrics, &mut pushed.children);
     crate::slow::push_spans_dropped(metrics);
     crate::disk::push_overflow(metrics, &mut pushed.overflow);
@@ -1816,6 +1817,7 @@ pub(crate) fn record_served(
     let waited = began
         .unwrap_or_else(Instant::now)
         .saturating_duration_since(called.accepted);
+    crate::slow::call_served(measured, caller, answered, waited);
     let store = called.recorder.snapshot();
     crate::slow::reads_done(
         measured,
