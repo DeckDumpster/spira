@@ -607,6 +607,11 @@ fn a_failed_push_or_create_leaves_the_record_opening_and_a_create_the_forge_misr
     *t.forge.pr.borrow_mut() = None;
     assert_eq!(t.run(&open_args()), crate::ops::OPEN_REFUSED);
     assert!(t.err().contains("forge pr-create failed"), "{}", t.err());
+    let creates = forge_calls(&t)
+        .iter()
+        .filter(|c| c.starts_with("pr-create"))
+        .count();
+    assert_eq!(creates, 2, "tried again before it is called a refusal");
     assert_eq!(record(&t, id).1.get("forge.phase"), Some("opening"));
 
     let t = forge_world();
