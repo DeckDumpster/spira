@@ -32,6 +32,9 @@ pub struct Check {
     /// names one may be deferred when it is cut at its budget; every other row fails.
     #[serde(default)]
     pub deferred_to: Option<String>,
+    /// What the row needs that a confined runner does not give it (`"network"`).
+    #[serde(default)]
+    pub needs: Vec<String>,
 }
 
 #[derive(Deserialize, Clone)]

@@ -4176,10 +4176,13 @@ dependencies = [
  "serde_json",
  "spira-config",
  "spira-otel",
+ "spira-provider-sdk",
  "spira-store",
  "spira-test-id",
  "system-paths",
+ "testenv",
  "testkit",
+ "toml",
  "tsd",
 ]
 

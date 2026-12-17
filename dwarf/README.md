@@ -362,9 +362,10 @@ starts every session on the host.
 - **`work`.** Forwarded to a session door of the box's own, then the session's door, so the same requests
   are refused as on the host. Before a `work submit` is relayed, the box's commits are copied to the
   host branch and the submit fences that only read git run there.
-- **Checks.** The repository's declared checks and the landing contract check evaluate the branch's
-  tree, so running them unconfined on the host would run what the box wrote as the host user, beside
-  the sign-in. Nothing runs them for a box yet: a boxed `work submit` that needs either is refused.
+- **Checks.** The repository's declared checks and the landing contract check run what the box wrote,
+  so for a box they run in testenv's confined runner, on the session's commit, never as the host user.
+  The door answers `work checks` itself and judges a `work submit` before relaying it (`work/README.md`,
+  "A boxed session's checks").
 - **Git.** The box commits into its own git directory, with the host's objects read-only. Only the
   session's branch comes back, as copied objects: nothing in the box's git directory is run or read as
   config, and no hook runs in the box. A box holding commits that do not come back (a detached HEAD,
@@ -406,8 +407,8 @@ model. `mimir_brief_tests.rs` and `persona_tools_tests.rs` pin properties of the
 
 Integration tests under `tests/` need the `integration` feature: `fences.rs` exercises the worktree hooks
 and session fences against real git repositories, `session_descendants.rs` and `session_tmp_ignored.rs` the process and scratch-directory handling.
-`boxed.rs` holds the escape tests of a boxed session. They need rootless podman, so they skip unless
-`SPIRA_VM_CONTAINER_TEST` is set, and are run in a `testenv container up --nested-containers` container. Not covered here: a real model
+`boxed.rs` holds the escape tests of a boxed session. They need rootless podman, so they are ignored except in a
+`testenv --tests` run that names them, and in a round (`testenv/container-tests.txt`). Not covered here: a real model
 session, and the fast tier against a real toolchain (`dwarf fast-tier` exists so acceptance can run it).
 
 See also [the group document](../docs/components/dwarves-and-work.md).

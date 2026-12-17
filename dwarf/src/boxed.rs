@@ -18,7 +18,9 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 use spira_config::bounded::bounded_for;
 use spira_provider_sdk::env_names;
-use spira_store::session_door::{BeforeSubmit, Binding, SessionDoor, SubmitStep};
+use spira_store::session_door::{
+    AnswerChecks, BeforeSubmit, Binding, DoorAnswer, SessionDoor, SubmitStep,
+};
 
 use crate::session::{self, SessionClock, SessionSpec, Stop};
 
@@ -33,6 +35,9 @@ pub const NOT_SET_UP: i32 = 125;
 
 /// Only stops a hung engine or git; none of these calls waits on the session.
 const STEP_SECS: &str = "300";
+// batch-job: a host run of the session's checks; each row and the contract check carry their own
+// bound inside it.
+const CHECKS_SECS: &str = "14400";
 
 /// An address the tool may reach: a host name, never a literal address, and one port.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -203,7 +208,22 @@ impl Tree {
         if tip == now {
             return put(&brought, &tip);
         }
-        if matched != now {
+        // A commit of fixes the host made and the box took up leaves the box ahead of the host
+        // tip, not of the tip it last matched.
+        let ahead_of_host = || {
+            bounded_for("git", STEP_SECS)
+                .args([
+                    &format!("--git-dir={}", self.common.display()),
+                    "merge-base",
+                    "--is-ancestor",
+                    &now,
+                    &tip,
+                ])
+                .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", private.join("objects"))
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        if matched != now && !ahead_of_host() {
             return Err(format!(
                 "the host branch moved to {now} since the box last matched it"
             ));
@@ -826,7 +846,7 @@ fn check_address(a: &Address) -> Result<(), String> {
 
 /// The box's own session door, in front of the session's: the same requests are admitted, and
 /// before a submit is relayed the box's commits are brought to the host and the submit fences run
-/// there.
+/// there. `work checks` is answered here: the host runs the rows, each in its confined runner.
 fn door(
     spec: &SessionSpec,
     bx: &BoxSpec,
@@ -843,21 +863,55 @@ fn door(
     let (upstream, persona) = (need(env_names::LC_SOCKET)?, need(env_names::RUNE)?);
     let prefix = bx.id_prefix.clone();
     let state = bx.state.clone();
-    let env = spec.env.clone();
-    let fences: BeforeSubmit = Box::new(move |_| {
-        if let Err(why) = tree.sync(&state) {
-            return SubmitStep::Refused(why);
+    let mut env = spec.env.clone();
+    // The container engine of the confined runner is the host user's own, not the session's.
+    for key in ["HOME", "XDG_RUNTIME_DIR"] {
+        if let Ok(v) = std::env::var(key) {
+            env.insert(key.to_string(), v);
         }
-        let judged = bounded_for(&work, STEP_SECS)
-            .args(["submit", "--fences-only"])
+    }
+    let on_host = Arc::new(move |args: &[&str]| {
+        tree.sync(&state)?;
+        bounded_for(&work, CHECKS_SECS)
+            .args(args)
             .env_clear()
             .envs(&env)
             .current_dir(&tree.work)
-            .output();
-        match judged {
+            .output()
+            .map_err(|e| format!("`work {}` could not be run on the host: {e}", args[0]))
+    });
+    let judge = Arc::clone(&on_host);
+    let fences: BeforeSubmit = Box::new(move |argv| {
+        let mut args = vec!["submit", "--fences-only"];
+        args.extend(argv.iter().skip(3).map(String::as_str));
+        match judge(&args) {
             Ok(o) if o.status.success() => SubmitStep::Relay(None),
-            Ok(o) => SubmitStep::Refused(String::from_utf8_lossy(&o.stderr).trim().to_string()),
-            Err(e) => SubmitStep::Refused(format!("the submit fences could not be run: {e}")),
+            Ok(o) => SubmitStep::Refused(
+                format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&o.stdout),
+                    String::from_utf8_lossy(&o.stderr)
+                )
+                .trim()
+                .to_string(),
+            ),
+            Err(e) => SubmitStep::Refused(e),
+        }
+    });
+    let checks: AnswerChecks = Box::new(move |asked| {
+        let mut args = vec!["checks", "--confined"];
+        args.extend(asked.iter().map(String::as_str));
+        match on_host(&args) {
+            Ok(o) => DoorAnswer {
+                code: o.status.code().unwrap_or(2),
+                out: String::from_utf8_lossy(&o.stdout).into_owned(),
+                err: String::from_utf8_lossy(&o.stderr).into_owned(),
+            },
+            Err(why) => DoorAnswer {
+                code: 2,
+                out: String::new(),
+                err: format!("work checks: {why}\n"),
+            },
         }
     });
     SessionDoor::open_with(
@@ -869,6 +923,7 @@ fn door(
             is_item_id: Box::new(move |s| bead::looks_like_bead_id(&prefix, s)),
         },
         Some(fences),
+        Some(checks),
     )
 }
 
