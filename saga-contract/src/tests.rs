@@ -82,6 +82,8 @@ fn an_entry_timed_after_the_end_the_caller_gives_breaks_the_contract() {
         (2, Rule::EntryAfterSessionEnd)
     );
     assert!(judged(&lines, &ended(11)).0.keeps());
+    let resumed = [lines.concat(), "=== attempt 2\n".into(), make::opened()];
+    assert!(judged(&resumed, &ended(10)).0.keeps());
 }
 
 #[test_id(tsc4k4d)]
@@ -91,6 +93,7 @@ fn a_submit_for_another_item_than_the_one_given_breaks_the_contract() {
         "work submit sp-other",
         "git status && work submit 'sp-other.1' 2>&1 | tail -5",
         "SPIRA_WORK_BEAD_ID=sp-other work submit",
+        "export SPIRA_WORK_BEAD_ID=sp-other; git status; work submit",
         "cd w; timeout 60 /r/model-bin/work submit sp-other",
     ] {
         let (got, _) = judged(&[make::opened(), run(command)], &holding("sp-held"));
@@ -107,6 +110,9 @@ fn a_submit_for_another_item_than_the_one_given_breaks_the_contract() {
         "work submit --unit-red-on-base sp-other; work show sp-other",
         "work note - <<'EOF'\nwork submit sp-other\nEOF\nwork submit",
         "echo \"work submit sp-other\"",
+        "echo work submit sp-other",
+        "SPIRA_WORK_BEAD_ID=$SPIRA_WORK_BEAD_ID work submit",
+        "SPIRA_WORK_BEAD_ID=sp-other work show; work submit",
     ] {
         let (got, _) = judged(&[make::opened(), run(command)], &holding("sp-held"));
         assert_eq!(got.breaches, [], "{command}");
@@ -127,6 +133,15 @@ fn a_rule_whose_fact_is_not_given_is_not_judged() {
         got.not_judged,
         [Rule::EntryAfterSessionEnd, Rule::SubmitForAnotherItem]
     );
+}
+
+#[test_id(tsc4k7g)]
+#[test]
+fn a_command_that_cannot_be_read_leaves_the_submit_rule_unjudged() {
+    let unread = make::call("c1", "Bash", json!({ "argv": ["work", "submit"] }));
+    let (got, _) = judged(&[make::opened(), unread], &holding("sp-held"));
+    assert_eq!(got.breaches, []);
+    assert!(got.not_judged.contains(&Rule::SubmitForAnotherItem));
 }
 
 #[test_id(tsc4k6f)]

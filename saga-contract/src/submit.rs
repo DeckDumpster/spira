@@ -15,34 +15,70 @@ pub fn names_another(command: &str, held: &str) -> bool {
     let Some(tree) = parser.parse(command, None) else {
         return false;
     };
+    // In the order written, so a rebinding is known to the submits after it.
     let mut nodes = vec![tree.root_node()];
+    let mut rebound = false;
     while let Some(node) = nodes.pop() {
-        if node.kind() == "command" && submits_another(node, command, held) {
-            return true;
+        match node.kind() {
+            "command" => {
+                if submits_another(node, command, held, rebound) {
+                    return true;
+                }
+            }
+            // A command's own prefix binds only that command.
+            "variable_assignment" if node.parent().is_some_and(|p| p.kind() != "command") => {
+                rebound |= command
+                    .get(node.byte_range())
+                    .is_some_and(|w| rebinds(w, held));
+            }
+            _ => {}
         }
         let mut cursor = node.walk();
-        nodes.extend(node.named_children(&mut cursor));
+        let children: Vec<Node> = node.named_children(&mut cursor).collect();
+        nodes.extend(children.into_iter().rev());
     }
     false
 }
 
-fn submits_another(node: Node, source: &str, held: &str) -> bool {
+/// Programs that run the command named after them.
+const WRAPPERS: [&str; 7] = ["command", "env", "exec", "nice", "nohup", "time", "timeout"];
+
+fn unquoted(word: &str) -> &str {
+    word.trim_matches(['"', '\''])
+}
+
+/// An assignment that binds `work` to another item; an unexpanded value names none.
+fn rebinds(word: &str, held: &str) -> bool {
+    word.strip_prefix(BINDING)
+        .map(unquoted)
+        .is_some_and(|v| !v.contains('$') && !v.eq_ignore_ascii_case(held))
+}
+
+fn program(word: &str) -> &str {
+    word.rsplit('/').next().unwrap_or(word)
+}
+
+fn submits_another(node: Node, source: &str, held: &str, rebound: bool) -> bool {
     let mut cursor = node.walk();
     let words: Vec<&str> = node
         .named_children(&mut cursor)
         .filter_map(|c| source.get(c.byte_range()))
-        .map(|w| w.trim_matches(['"', '\'']))
+        .map(unquoted)
         .collect();
     let Some(at) = words
         .windows(2)
-        .position(|w| w[0].rsplit('/').next() == Some("work") && w[1] == "submit")
+        .position(|w| program(w[0]) == "work" && w[1] == "submit")
     else {
         return false;
     };
-    let rebound = words[..at]
+    let run = words[..at]
         .iter()
-        .filter_map(|w| w.strip_prefix(BINDING))
-        .any(|v| !v.trim_matches(['"', '\'']).eq_ignore_ascii_case(held));
+        .find(|w| !w.contains('='))
+        .is_none_or(|w| WRAPPERS.contains(&program(w)));
+    if !run {
+        return false;
+    }
+    let rebound = rebound || words[..at].iter().any(|w| rebinds(w, held));
     let args = &words[at + 2..];
     rebound
         || args.iter().enumerate().any(|(i, a)| {
@@ -51,14 +87,18 @@ fn submits_another(node: Node, source: &str, held: &str) -> bool {
         })
 }
 
-/// Shaped like an item of the same installation as `held`.
+/// Shaped like an item of the same installation as `held`: `<prefix>-<alnum>[.<digits>]...`.
 fn is_item(word: &str, held: &str) -> bool {
     let Some((prefix, _)) = held.split_once('-') else {
         return false;
     };
-    word.split_once('-').is_some_and(|(p, rest)| {
-        p.eq_ignore_ascii_case(prefix)
-            && !rest.is_empty()
-            && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '.')
-    })
+    let Some((head, tail)) = word.split_once('-') else {
+        return false;
+    };
+    let mut parts = tail.split('.');
+    let first = parts.next().unwrap_or("");
+    head.eq_ignore_ascii_case(prefix)
+        && !first.is_empty()
+        && first.chars().all(|c| c.is_ascii_alphanumeric())
+        && parts.all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
 }

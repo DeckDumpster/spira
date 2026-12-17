@@ -1,4 +1,5 @@
 //! What a session and Spira may say to each other, and a checker that judges a saga against it.
+//! The moves are listed for whoever plays a side; the checker enforces only [`Rule`].
 
 mod submit;
 
@@ -73,7 +74,8 @@ impl fmt::Display for Rule {
 pub struct Given {
     /// The item the session holds.
     pub item: Option<String>,
-    /// When Spira stopped the session or released its item, in milliseconds since the epoch.
+    /// When Spira stopped the session or released its item, in milliseconds since the epoch. It
+    /// ends the file's last attempt; earlier attempts are sessions of their own.
     pub ended: Option<i64>,
 }
 
@@ -131,6 +133,7 @@ pub fn check(path: &Path, mark: &str, given: &Given) -> Result<Verdict, Refusal>
         verdict.not_judged.push(Rule::SubmitForAnotherItem);
     }
     let mut started = BTreeSet::new();
+    let mut unread = false;
     for (n, line) in bytes.split_inclusive(|&b| b == b'\n').enumerate() {
         let number = n + 1;
         // A line not yet ended is still being written.
@@ -139,6 +142,9 @@ pub fn check(path: &Path, mark: &str, given: &Given) -> Result<Verdict, Refusal>
         };
         if !mark.is_empty() && line.starts_with(mark.as_bytes()) {
             started.clear();
+            verdict
+                .breaches
+                .retain(|b| b.rule != Rule::EntryAfterSessionEnd);
             continue;
         }
         if line.is_empty() {
@@ -166,8 +172,9 @@ pub fn check(path: &Path, mark: &str, given: &Given) -> Result<Verdict, Refusal>
                 speaker,
             } => {
                 started.insert(id.clone());
-                if let (Some(item), serde_json::Value::Object(input)) = (&given.item, input) {
-                    let call = saga::Call {
+                let Some(item) = &given.item else { continue };
+                let command = match input {
+                    serde_json::Value::Object(input) => saga::Call {
                         at: entry.at,
                         work_tree: None,
                         session: None,
@@ -177,18 +184,26 @@ pub fn check(path: &Path, mark: &str, given: &Given) -> Result<Verdict, Refusal>
                         input,
                         background,
                         speaker,
-                    };
-                    // A call that tells no command submits nothing.
-                    if let Ok(Some(command)) = call.command() {
-                        if submit::names_another(&command, item) {
-                            breaks(Rule::SubmitForAnotherItem);
-                        }
                     }
+                    .command(),
+                    _ => Err("a call with no input".to_string()),
+                };
+                match command {
+                    Ok(Some(command)) if submit::names_another(&command, item) => {
+                        breaks(Rule::SubmitForAnotherItem)
+                    }
+                    Ok(_) => {}
+                    // What it ran is not told, so neither is what it submitted.
+                    Err(_) => unread = true,
                 }
             }
             Body::CallEnded { id, .. } if !started.contains(&id) => breaks(Rule::EndWithoutStart),
             _ => {}
         }
+    }
+    let broken = |b: &Breach| b.rule == Rule::SubmitForAnotherItem;
+    if unread && !verdict.breaches.iter().any(broken) {
+        verdict.not_judged.push(Rule::SubmitForAnotherItem);
     }
     Ok(verdict)
 }
