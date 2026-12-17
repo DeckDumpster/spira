@@ -22,6 +22,8 @@ pub struct Config {
     pub git_name: String,
     pub git_email: String,
     pub lock_wait: Duration,
+    /// Each git call's deadline, as `bounded_for` reads it.
+    pub git_deadline: &'static str,
 }
 
 /// What the binary prints and returns.
@@ -149,7 +151,7 @@ pub fn run(
     };
     let br = format!("spira/{id}");
     let bref = format!("refs/heads/{br}");
-    let repo = Git::new(&info.path, &cfg.git_name, &cfg.git_email);
+    let repo = Git::new(&info.path, &cfg.git_name, &cfg.git_email).bounded_to(cfg.git_deadline);
     let log = |o: Outcome, reason: &str| LogRecord::now(id, &name, o, reason).append(&cfg.log);
 
     if !repo.ok(["show-ref", "--verify", "-q", &bref]) {
@@ -288,8 +290,7 @@ pub fn run(
         if let Holder::Leftover { path } = h {
             // The leftover is on this very branch and was verified clean: its HEAD now names
             // the moved ref, so bring its index and files along.
-            let _ = Git::new(path, &cfg.git_name, &cfg.git_email)
-                .run(["reset", "-q", "--hard", "HEAD"]);
+            let _ = repo.at(path).run(["reset", "-q", "--hard", "HEAD"]);
         }
     };
     sync(&holder);
@@ -409,7 +410,8 @@ mod tests {
     fn behind(tmp: &testkit::TempDir) -> (Git, Config, PathBuf) {
         let dir = tmp.path().join("repo");
         std::fs::create_dir_all(&dir).unwrap();
-        let g = Git::new(&dir, "t", "t@example.invalid");
+        // No wall-clock deadline: a loaded gate would kill git before it says anything.
+        let g = Git::new(&dir, "t", "t@example.invalid").bounded_to("0");
         let commit = |file: &str| {
             std::fs::write(dir.join(file), file).unwrap();
             assert!(g.run(["add", file]).ok);
@@ -428,6 +430,7 @@ mod tests {
             git_name: "t".into(),
             git_email: "t@example.invalid".into(),
             lock_wait: Duration::ZERO,
+            git_deadline: "0",
         };
         let scratch = run_dir.join("worktree/.rebase-stale.repo");
         std::fs::create_dir_all(run_dir.join("worktree")).unwrap();
