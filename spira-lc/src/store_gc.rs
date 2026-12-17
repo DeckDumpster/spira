@@ -1,4 +1,4 @@
-//! `spira-lc admin-store-gc [--db NAME]...`: an online `DOLT_GC()` of each live database, as the
+//! `spira-lc admin-store-gc [--db NAME]...`: an online `DOLT_GC` of each live database, as the
 //! administrator, with the store's size and the mount's free space before and after.
 
 use std::path::{Path, PathBuf};
@@ -8,7 +8,7 @@ use crate::CANNOT_TELL;
 
 pub const USAGE: &str = "usage: spira-lc admin-store-gc [--db NAME]...
 
-Runs CALL DOLT_GC() on each live database and prints, per database, the .dolt/noms bytes and
+Runs CALL DOLT_GC('--archive-level=0') on each live database and prints, per database, the .dolt/noms bytes and
 the free bytes on the store mount before and after.
 
   --db NAME   collect only NAME (repeatable); default every database the server lists
@@ -153,7 +153,10 @@ impl StoreGc for Live {
             return Err(format!("{db:?} is not a plain database name"));
         }
         self.admin
-            .execute(&format!("USE `{db}`; CALL DOLT_GC()"))
+            .execute(&format!(
+                "USE `{db}`; {}",
+                store_persist::gc_sql(false).trim_end()
+            ))
             .map_err(|e| format!("{e:?}"))
     }
 }

@@ -215,12 +215,51 @@ pub fn served_config(yaml: &str, unit_socket: &Path) -> Result<(String, PathBuf)
     Ok((text, unit_socket.to_path_buf()))
 }
 
+/// `yaml` with automatic collection at archive level 0, `None` when it already says so. Level 1 on
+/// dolt 2.4.2 needs tens of GB, and the installed config is never re-rendered.
+fn at_archive_level_0(yaml: &str) -> Option<String> {
+    let mut changed = false;
+    let text = yaml
+        .split_inclusive('\n')
+        .map(|line| {
+            let body = line.trim_start();
+            match body.strip_prefix("archive_level:") {
+                Some(v) if v.split('#').next().map(str::trim) != Some("0") => {
+                    changed = true;
+                    let indent = &line[..line.len() - body.len()];
+                    format!("{indent}archive_level: 0\n")
+                }
+                _ => line.to_string(),
+            }
+        })
+        .collect();
+    changed.then_some(text)
+}
+
+/// Replaced by rename: a torn server config stops the store from starting.
+fn rewrite(path: &Path, text: &str) -> Result<(), String> {
+    let cannot = |e: std::io::Error| format!("cannot rewrite {}: {e}", path.display());
+    let path = std::fs::canonicalize(path).map_err(cannot)?;
+    let tmp = path.with_extension("yaml.tmp");
+    std::fs::write(&tmp, text).map_err(cannot)?;
+    let mode = std::fs::metadata(&path).map_err(cannot)?.permissions();
+    std::fs::set_permissions(&tmp, mode).map_err(cannot)?;
+    std::fs::rename(&tmp, &path).map_err(cannot)
+}
+
 /// What the unit's start does before Dolt runs: derive the served config from the operator's, and
 /// clear a stale socket at the path it names (Dolt would carry on without its unix listener, and
-/// readiness would never be seen). The operator's file is only read.
+/// readiness would never be seen). Only `archive_level` is ever changed in the operator's file.
 pub fn prepare(from: &Path, to: &Path, unit_socket: &Path) -> Result<PathBuf, String> {
-    let yaml = std::fs::read_to_string(from)
+    let mut yaml = std::fs::read_to_string(from)
         .map_err(|e| format!("cannot read {}: {e}", from.display()))?;
+    if let Some(level_0) = at_archive_level_0(&yaml) {
+        // What is served carries the level either way, so a read-only file does not stop the store.
+        if let Err(e) = rewrite(from, &level_0) {
+            eprintln!("store-persist: {e}");
+        }
+        yaml = level_0;
+    }
     let (text, socket) = served_config(&yaml, unit_socket)?;
     match std::fs::symlink_metadata(&socket) {
         Ok(m) if m.file_type().is_socket() => std::fs::remove_file(&socket)

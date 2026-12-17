@@ -1,4 +1,4 @@
-//! store-persist restore | pass [--offline] | run | seed --from DIR | age
+//! store-persist restore | pass [--offline] | run | gc --full | seed --from DIR | age
 //!
 //! Exit 0 done; 1 the operation failed (or `age` is past the bound); 2 usage or config.
 
@@ -10,7 +10,7 @@ use store_persist::history;
 use store_persist::ports::{Clock, Conn, Dolt};
 use store_persist::{Config, Mode};
 
-const USAGE: &str = "usage: store-persist restore | pass [--offline] | run | seed --from DIR | age | note-stop | serve-prepare FROM TO UNIT_SOCKET | await-socket SERVED";
+const USAGE: &str = "usage: store-persist restore | pass [--offline] | run | gc --full | seed --from DIR | age | note-stop | serve-prepare FROM TO UNIT_SOCKET | await-socket SERVED";
 
 struct RealClock;
 
@@ -116,7 +116,7 @@ impl Dolt for RealDolt {
         if full {
             // batch-job: a full gc rewrites the whole live store
             return self
-                .sql(Self::command(conn, data, db), "CALL DOLT_GC('--full');\n")
+                .sql(Self::command(conn, data, db), store_persist::gc_sql(true))
                 .map(|_| ());
         }
         let lc = spira_config::release_env::tool("spira-lc")?;
@@ -310,6 +310,8 @@ fn run(argv: &[String], sink: &spira_otel::metrics::MetricsSink) -> u8 {
         }
         ["seed", "--from", dir] => store_persist::seed(&cfg, &PathBuf::from(dir), &dolt, &clock)
             .map(|st| vec![format!("store-persist: seeded {} from {dir}", st.dbs.join(","))]),
+        ["gc", "--full"] => store_persist::gc(&cfg, &dolt, true)
+            .map(|lines| lines.into_iter().map(|l| format!("store-persist: {l}")).collect()),
         ["age"] => store_persist::age(&cfg, clock.now_ms()).and_then(|(lag, stale)| {
             store_persist::push_lag(sink, lag);
             if stale {

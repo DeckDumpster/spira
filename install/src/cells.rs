@@ -998,6 +998,7 @@ fn the_store_unit_is_held_activating_by_the_step_that_watches_the_socket_dolt_is
         v[0].to_string()
     };
     assert_eq!(one("Type"), "exec");
+    assert!(unit_lines(&rendered, "Environment").contains(&"GOGC=10"));
 
     let served = one("ExecStartPost")
         .split_once("store-persist await-socket ")
