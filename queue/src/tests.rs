@@ -6049,7 +6049,7 @@ fn a_detached_activation_runs_activate_landed_as_it_ends_unless_it_was_busy() {
             .unwrap();
         assert_eq!(ran.code(), Some(rc));
         let expected =
-            (rc != i32::from(release::activate::BUSY_STATUS)).then(|| "activate-landed spira\n");
+            (rc != i32::from(release::activate::BUSY_STATUS)).then_some("activate-landed spira\n");
         assert_eq!(
             fs::read_to_string(&said).ok().as_deref(),
             expected,
