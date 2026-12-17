@@ -232,17 +232,55 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 "ExecStart=rel/current/spira/docker-test-daemon.sh --root run/test-docker-store \
-              --runroot %t/spira-test-docker system service --time=0 \
+              --runroot %t/spira-test-docker --transient-store=true system service --time=0 \
               unix://run/test-docker/spira-test-docker.sock"
             ],
+            "{unit}"
+        );
+        assert!(
+            directives(&unit).contains(&"RuntimeDirectoryPreserve=yes"),
             "{unit}"
         );
         // The launcher becomes the host's podman with those words, so systemd's main process is podman.
         let launcher = include_str!("../../spira/docker-test-daemon.sh");
         assert_eq!(
-            directives(launcher),
-            [r#"exec /usr/bin/podman "$@""#],
+            directives(launcher).last(),
+            Some(&r#"exec /usr/bin/podman "$@""#),
             "{launcher}"
+        );
+    }
+
+    #[test_id(tvy26i5)]
+    #[test]
+    fn the_test_daemon_removes_only_the_storage_its_database_lost_before_it_serves() {
+        let dir = testkit::TempDir::new("daemon-launcher");
+        let calls = dir.path().join("calls");
+        let podman = dir.path().join("podman");
+        testkit::write_exe(
+            &podman,
+            &format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$*\" in *' ps '*) printf 'lost Storage\\nlive Up 2 hours\\nmade Created\\n' ;; esac\n",
+                calls.display()
+            ),
+        );
+        let launcher = include_str!("../../spira/docker-test-daemon.sh")
+            .replace("/usr/bin/podman", podman.to_str().unwrap());
+        let ran = std::process::Command::new("bash")
+            .args(["-c", &launcher, "launcher"])
+            .args(["--root", "r", "system", "service"])
+            .status()
+            .unwrap();
+        assert!(ran.success());
+        assert_eq!(
+            std::fs::read_to_string(calls)
+                .unwrap()
+                .lines()
+                .collect::<Vec<_>>(),
+            [
+                "--root r ps --all --external --format {{.ID}} {{.Status}}",
+                "--root r rm --force lost",
+                "--root r system service",
+            ]
         );
     }
 
