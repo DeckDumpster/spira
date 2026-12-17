@@ -14,7 +14,7 @@ use super::{
     decide_with, on_outcome, Act, Batch, Carry, Leg, Policy, Snapshot, ACTS, CADENCE_MS,
     EFFECTS, EMITS, KEYS, NAME, OBSERVE, OBSERVE_DEADLINE_MS, STREAM,
 };
-pub use crate::batcher_local::{Flight, OPEN_EFFECTS, POOL};
+pub use crate::batcher_local::{work_waits, Flight, OPEN_EFFECTS, POOL};
 
 /// The fact name of every repository's open rounds, read as `queue.step` reads them.
 pub const BATCHES: &str = crate::queue_step::BATCHES;
@@ -146,10 +146,10 @@ impl Decide {
         }
     }
 
-    /// A look that saw nothing is owed another: what it was asked about may wake nothing again.
+    /// A look that saw nothing is owed another while work waits on it: the work has had its wake.
     fn look_again(&self, input: &Input<'_, Kept, Config>) -> Decision<Kept> {
         Decision {
-            next_wake_ms: Some(input.now_ms + CADENCE_MS),
+            next_wake_ms: work_waits(input.facts).then_some(input.now_ms + CADENCE_MS),
             ..self.unchanged(input)
         }
     }
