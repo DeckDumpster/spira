@@ -6852,7 +6852,7 @@ mod tests {
                     let removed: Vec<_> = calls
                         .lines()
                         .filter_map(|l| l.split_once(' ')?.1.split_once(' ').map(|w| w.1))
-                        .filter(|c| c.contains("rm"))
+                        .filter(|c| c.contains("rm") && c.contains("--force"))
                         .collect();
                     assert_eq!(
                         removed,
