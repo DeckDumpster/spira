@@ -98,6 +98,21 @@ refused for everyone.
 | Brokered tools, named personas only | `groom`, `incident`, `sop`, `census`, `queue`, `landing-pass`, `strand`, `fence`, `hel`, `mender`, each with a fixed list of subcommands |
 | A persona's finished pass, `groomer`, `mimir` and `ops` | `pass-done`, retained on `persona/<rune>/pass` |
 
+### What an edit records, and the history that left the store
+
+An edit's event holds the columns it changed, before and after, and nothing else of the item. A long text is
+held as its change: `notes_added` for a note (the notes before are the notes after less that text), and for a
+description the replaced span, as `description_at` (in characters) with `description_cut` in `old_value` and
+`description_added` in `new_value`.
+
+`admin-history move` writes every event value over 200 characters to `$SPIRA_ARCHIVE/bead-history` (`--dir`
+overrides), reads each file back, uploads it under `archive/` when `SPIRA_LC_BACKUP_URL` names a destination
+(an S3 one needs the backup's credentials in the environment), and only then cuts it from the store. What
+stays is all a reader of the live table takes: the causes the census reads whole, and the first 200 characters
+of any other new value. It can be run again at any time. `admin-history show <bead-id>` prints a bead's events
+with their full values. The store gives back the space at its next full collection, which needs memory of
+its own: run it where a kill costs nothing, or with the server freshly started.
+
 ### Configuration
 
 Keys are read through `spira-config`. The ones that shape behaviour:

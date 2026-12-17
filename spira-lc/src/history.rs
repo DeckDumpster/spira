@@ -184,12 +184,6 @@ fn move_out(
         run.bead(text(&row, "id"))?;
     }
     run.flush()?;
-    if run.rows > 0 {
-        let schema = db.trim_matches('`');
-        store.execute(&format!(
-            "USE `{schema}`; CALL DOLT_COMMIT('-Am', 'spira-lc: history moved out')"
-        ))?;
-    }
     Ok((run.rows, run.files))
 }
 

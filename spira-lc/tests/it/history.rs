@@ -77,7 +77,6 @@ fn applied(old: &str, at: usize, cut: &str, added: &str) -> String {
     format!("{head}{added}{tail}")
 }
 
-// covers: UC-test-infrastructure-42
 #[test_id(tm4h2rd)]
 #[test]
 fn an_edit_of_a_long_text_records_about_the_size_of_the_change() {
