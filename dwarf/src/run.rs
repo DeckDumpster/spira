@@ -849,6 +849,13 @@ impl<'a> Run<'a> {
         self.s.tool_sign_in = signed.filter(|s| s.tool.is_some());
     }
 
+    /// The store's record of `id`, raw and as its row.
+    fn shown(&self, id: &str) -> (String, Option<bd::Row>) {
+        let raw = bd::json(self.d.bd, &["show", id]);
+        let row = bd::first_row(&raw).filter(|r| r.id == id);
+        (raw, row)
+    }
+
     /// The sign-in a claim of `id` takes instead of the rune's pick, when the item may not run on
     /// every listed one: sent back twice, it runs on Claude Code; in a repository a tool leaves
     /// out, never on that tool. `Ok(None)` leaves the pick standing; `Err` passes the item over.
@@ -869,7 +876,7 @@ impl<'a> Run<'a> {
         let claude_only = self
             .standing(id)
             .is_none_or(|st| escalation::tier(&st) != Tier::Normal);
-        let row = bd::first_row(&bd::json(self.d.bd, &["show", id])).filter(|r| r.id == id);
+        let (_, row) = self.shown(id);
         let Some(row) = row else {
             return Err(format!(
                 "{id}: its repository cannot be read, so no sign-in can be chosen for it"
@@ -1499,8 +1506,7 @@ impl<'a> Run<'a> {
         let mut raw = String::new();
         let mut row = None;
         for i in 1..=tries {
-            raw = bd::json(self.d.bd, &["show", &id]);
-            row = bd::first_row(&raw).filter(|r| r.id == id);
+            (raw, row) = self.shown(&id);
             if row.is_some() {
                 break;
             }

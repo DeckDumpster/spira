@@ -1249,13 +1249,13 @@ fn strict_file(dir: &std::path::Path, name: &str, text: &str) -> Result<(), Stri
 fn a_persona_runs_only_on_a_declared_tool_that_can_be_boxed() {
     let tool = "[tool.a]\ncommand = [\"a\", \"acp\"]\naddresses = [\"h.example:443\"]\n";
     let doc = validate(&format!(
-        "{tool}[persona.builder]\nsign_ins = [\"claude:/c\", \"a:a-home\"]\n"
+        "{tool}[persona.builder]\nsign_ins = [\"claude:c\", \"a:a-home\"]\n"
     ))
     .unwrap();
     let builder = &doc.persona["builder"];
     assert_eq!(
         builder.claude_config_dirs(),
-        [std::path::PathBuf::from("/c")]
+        [std::path::PathBuf::from("c")]
     );
     assert_eq!(builder.sign_in_entries()[1].to_string(), "a:a-home");
     for (text, why) in [
