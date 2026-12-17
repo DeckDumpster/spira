@@ -283,7 +283,9 @@ fn ending_one_command_leaves_the_sessions_other_commands_and_outsiders_running()
     let s = Session::new("bounds-others", "2");
     let mut outsider = Command::new("sleep").arg("60").spawn().unwrap();
     let go = s.dir.join("go");
-    assert!(Command::new("mkfifo").arg(&go).status().unwrap().success());
+    let c = std::ffi::CString::new(go.as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: mkfifo reads a NUL-terminated path this test owns.
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
     // The declared sleep keeps the silence bound off `b` however the box schedules it.
     let mut other = s.start("b", "sleep 60 & read _ < go; kill $!; echo released");
     let back = s.start("a", DETACHED).back(GIVE_UP);
