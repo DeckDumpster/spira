@@ -22,7 +22,7 @@ flowchart TD
   submit --> gate["Gate"]
   gate -.->|"gate red"| claim
   gate --> round["Round"]
-  round -.->|"eject"| claim
+  round -.->|"screen, eject"| claim
   round --> land["Landing"]
   gate -->|"no round"| land
   land --> release["Release built"]
@@ -33,8 +33,8 @@ flowchart TD
   held -.-> claim
 ```
 
-A dotted line is a way back to be claimed again. A screen or a rebase before the round can also send a branch
-back. `push` and `hold` repositories have no round, and only the harness's own repository under `queue.local`
+A dotted line leaves the forward path. The screen is the check of a certified branch, rebasing it if it must,
+before a round takes it. `push` and `hold` repositories have no round, and only the harness's own repository under `queue.local`
 goes on to a release; elsewhere the path ends at landing. A failed activation sends no item back: the landing
 stays recorded and the previous release stays or is restored.
 
@@ -99,13 +99,15 @@ flowchart TD
   work -->|"submit needing checks"| checks["boxed checks: not yet"]
 ```
 
-On a registered executor:
+On a registered executor. In force there: the tool list and the mail and amendment hooks. The other hooks are
+not: the adapter contract promises no others on the worker.
 
 ```mermaid
 flowchart TD
   dwarf["dwarf: in force"] -->|"verbs"| adapter["adapter: in force"]
   adapter -->|"run"| agent["agent: in force"]
-  fences["fences: in force"] -.->|"refuse"| agent
+  fences["some fences: in force"] -.->|"refuse"| agent
+  other["other fences: not yet"] ~~~ fences
   agent -->|"calls"| work["work: in force"]
   agent -->|"output"| shim["saga-adapter: in force"]
   shim --> saga["saga: in force"]
@@ -120,26 +122,29 @@ has stated are kept as [statutes](docs/glossary.md) and shown to every session w
 ```mermaid
 %%{init: {"flowchart": {"nodeSpacing": 10, "rankSpacing": 30}}}%%
 flowchart TD
-  cockpit["Cockpit"] <--> broker["Message broker"]
-  loom["loom"] --> scheduler["Scheduler"]
-  scheduler --> server["Store server"]
+  units["Transient units"] --> broker["Message broker"]
+  scheduler["Scheduler"] --> mail["Mail"]
   watchdog["Watchdog"] -->|"restart"| scheduler
-  mail["Mail"] --> server
-  scheduler -->|"starts"| units["Transient units"]
+  scheduler -->|"starts"| units
+  scheduler --> server["Store server"]
+  loom["loom"] --> server
+  cockpit["Cockpit"] -->|"attach"| concierge["Concierge"]
+  cockpit --> server
+  concierge --> mail
+  loom --> scheduler
+  watchdog --> broker
+  mail --> server
+  concierge --> server
   server --> broker
-  scheduler --> mail
+  cockpit <--> broker
   units --> server
-  loom --> server
-  server --> planning[("Planning store")]
+  cockpit --> mail
   server --> control[("Control store")]
-  concierge["Concierge"] --> server
+  server --> planning[("Planning store")]
   broker --> loom
   broker --> concierge
-  cockpit --> server
-  cockpit -->|"attach"| concierge
   scheduler <--> broker
-  units --> broker
-  watchdog --> broker
+  scheduler -->|"ops document"| cockpit
 ```
 
 - **The scheduler**, `spira-runtime serve`: one long-running process that hosts every periodic and
@@ -254,8 +259,8 @@ after.
 ## Repository layout
 
 The repository is one cargo workspace. Most top-level directories are crates, and not every one has a
-`README.md`. Each is a member of one group document, and a test fails when a top-level directory is in no
-group document's member list, so a new crate is added to its group's list in the same change.
+`README.md`. Apart from `docs` and the dot-directories, each is a member of one group document, and a test
+fails when such a top-level directory is in no group document's member list, so a new crate is added to its group's list in the same change.
 
 | Group | Directories |
 |---|---|
@@ -273,7 +278,7 @@ group document's member list, so a new crate is added to its group's list in the
 | [Cockpit](docs/components/cockpit.md) | `cockpit`, `cockpit-collect`, `ctx-meter`, `cr`, `margin-client`, `design-review`, `worker-surfaces` |
 | [Intake](docs/components/intake.md) | `gh-intake`, `filings-collect`, `drafts`, `worker-github` |
 | [Simulator](docs/components/simulator.md) | `sim/`, `spira/sim/` |
-| [Scripts, units and workflows](docs/components/scripts-units-and-workflows.md) | `spira/`, `systemd/`, `.github/workflows/`, `tools/` |
+| [Scripts, units and workflows](docs/components/scripts-units-and-workflows.md) | `spira/`, `systemd/`, `.github/workflows/`, `tools/`, `.spira/`, `.config/` |
 | [Forge reads](docs/components/forge-wakes.md) | No member list: an audit of the forge reads and what announces each |
 
 At the root, `Cargo.toml` defines the workspace, `flake.nix` pins the external tools, `rust-toolchain.toml`

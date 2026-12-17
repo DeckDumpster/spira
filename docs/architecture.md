@@ -13,26 +13,29 @@ Placeholders used below: `<run>` is the harness's run directory, `<releases>` th
 ```mermaid
 %%{init: {"flowchart": {"nodeSpacing": 10, "rankSpacing": 30}}}%%
 flowchart TD
-  cockpit["Cockpit"] <--> broker["Message broker"]
-  loom["loom"] --> scheduler["Scheduler"]
-  scheduler --> server["Store server"]
+  units["Transient units"] --> broker["Message broker"]
+  scheduler["Scheduler"] --> mail["Mail"]
   watchdog["Watchdog"] -->|"restart"| scheduler
-  mail["Mail"] --> server
-  scheduler -->|"starts"| units["Transient units"]
+  scheduler -->|"starts"| units
+  scheduler --> server["Store server"]
+  loom["loom"] --> server
+  cockpit["Cockpit"] -->|"attach"| concierge["Concierge"]
+  cockpit --> server
+  concierge --> mail
+  loom --> scheduler
+  watchdog --> broker
+  mail --> server
+  concierge --> server
   server --> broker
-  scheduler --> mail
+  cockpit <--> broker
   units --> server
-  loom --> server
-  server --> planning[("Planning store")]
+  cockpit --> mail
   server --> control[("Control store")]
-  concierge["Concierge"] --> server
+  server --> planning[("Planning store")]
   broker --> loom
   broker --> concierge
-  cockpit --> server
-  cockpit -->|"attach"| concierge
   scheduler <--> broker
-  units --> broker
-  watchdog --> broker
+  scheduler -->|"ops document"| cockpit
 ```
 
 One process, the scheduler, decides when anything happens. One process, `spira-lc serve`, decides what
