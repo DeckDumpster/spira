@@ -66,7 +66,7 @@ write the answer beside it; the batcher answers while it waits on its menders, t
 The call and its answer are an event on the mending row, and an identical rerun later in the pass is answered from it.
 
 `outcome` is the only write that ends the row. It validates the answer, stamps the end of triage if
-`triaged` has not, records the diagnosis, and then sends the verdict. `environment`, `flaky`, `unsure` and `unreached` are terminal events
+`triaged` has not (a stamp the machine already holds stands), records the diagnosis, and then sends the verdict. `environment`, `flaky`, `unsure` and `unreached` are terminal events
 carrying the diagnosis. `return` names the members at fault and requires the diagnosis to cite at least
 one `<file>:<line>`; the named ids must be members of the round. `mended` means the session committed a
 repair on a member's branch: it requires `--checks` naming what was re-run, each member's branch head must

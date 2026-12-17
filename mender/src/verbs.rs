@@ -678,7 +678,8 @@ pub fn finish_caused(
         _ => Vec::new(),
     };
     if !row.is_some_and(|r| !r["triage_ended_at"].is_null()) {
-        event(w, &spec, serde_json::json!({"TriageEnded": {"at": 0}}))?;
+        // The machine keeps the first stamp; refusing a second must not lose the verdict.
+        let _ = event(w, &spec, serde_json::json!({"TriageEnded": {"at": 0}}));
     }
     event(w, &spec, serde_json::json!({"Diagnosis": {"text": text}}))?;
     if !causes.is_empty() {
@@ -2421,6 +2422,40 @@ mod tests {
             !events.iter().any(|c| c.contains("TriageEnded")),
             "{events:?}"
         );
+    }
+
+    #[test_id(t377rom)]
+    #[test]
+    fn every_outcome_is_recorded_when_the_machine_already_holds_the_end_of_triage() {
+        for (kind, text, checks, members) in [
+            ("mended", "fixed", Some("crate:mender"), &[][..]),
+            ("environment", "EAGAIN at output line 2", None, &[]),
+            ("flaky", "passes on its own rerun in the history", None, &[]),
+            (
+                "return",
+                "wrong approach at spira/lib.sh:12",
+                None,
+                &["sp-b"],
+            ),
+            ("unsure", "ruled out the diffs", None, &[]),
+            ("unreached", "sp-a and sp-b reach none of it", None, &[]),
+        ] {
+            let mut w = with_runs(mend_world(), whole_run("h1"));
+            w.git_out
+                .insert("merge-base --is-ancestor a2 h1".into(), String::new());
+            w.lc_answers.insert(
+                r#"mending event r-9 --pass 3 --suite test-x.sh --kind {"TriageEnded":{"at":0}} --actor mender"#.into(),
+                (1, r#"refused: IllegalTransition { state: "MENDING", event: "TriageEnded" }"#.into()),
+            );
+            finish(&w, "spec", kind, text, checks, members)
+                .unwrap_or_else(|e| panic!("{kind}: {e}"));
+            let last = w.lc_calls().pop().unwrap();
+            let sent = match kind {
+                "mended" => "lc mending mend r-9 --pass 3 --suite test-x.sh --members sp-a:aaa:a2 ",
+                _ => "lc mending event ",
+            };
+            assert!(last.starts_with(sent), "{kind}: {last}");
+        }
     }
 
     #[test_id(teoup3e)]
