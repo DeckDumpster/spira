@@ -139,11 +139,16 @@ bead's dependency edges are written, and prints the id. Refusals name their fix:
 the text names another repository. If the content was written and the row was not, the message ends with the repair,
 `spira-lc create-bead <id> --ready`.
 
-`--issue` files the bead with that GitHub reference, for any persona. A `--for skuld` filing states its issue:
+`--issue` files the bead with that GitHub reference, for any persona. A `--for skuld` filing also carries the
+issue's text into the body (fenced when its author is not trusted), and states its issue:
 `--issue` or `--no-issue`; otherwise it is refused
-(exit 2) and nothing is created. A request filed this way never comments on or closes its issue when it settles.
+(exit 2) and nothing is created. While a request filed this way is still Skuld's, its settling says nothing on
+the issue; once it has its cover sheet it is an ordinary item, and landing it comments on the issue and closes it.
 
-A filing `--for builder` enters through Skuld's queue and gets its cover sheet first.
+A filing `--for builder` enters through Skuld's queue and gets its cover sheet first: what was expected, what
+"done" means, limits, what it waits for and a priority, added to the same item above the request, which is never
+rewritten. Skuld can instead ask a question or retire the request. Replacing or appending to the body of a
+builder item that is still waiting sends it back to Skuld.
 
 Three more flags shape a work bead. `--parent <id>` files it under a parent bead. `--stack-after <id>` says it
 builds on another bead's unlanded work. `--target "<metric> <op> <value>"` writes a `Target:` line into the
@@ -365,7 +370,8 @@ A Home repository whose runtime is managed apart (its provider code has its own 
 
 **To activate:** `release build <commit>`, `release verify <sha>`, `release activate <sha>`. A failed
 activation undoes itself and prints `activating <sha> failed, rolled back to <prev>`; anything it could not
-restore is listed under `UNDO INCOMPLETE`.
+restore is listed under `UNDO INCOMPLETE`. An activation or rollback that changes the saga version first
+drains the world, and refuses when running sessions do not finish.
 
 **To roll back:** `release rollback`. Units that did not come up afterwards are each named with the
 `systemctl --user start <unit>` that starts them.
@@ -615,7 +621,8 @@ No destination, an unreadable stamp and an age past the limit are all reported a
 | `world.halted`, `world.draining` | `world` | Nothing is being claimed; the text says when and why. |
 | `watchdog-incident.json` | `spira-watchdog` | The scheduler was restarted from outside. |
 | `dwarf-ledger.log` | `dwarf` | You need what each session did and how it ended. |
-| `<bead>.log` | `dwarf` | One bead's sessions misbehave. |
+| `<bead>.saga` | `dwarf` | One bead's sessions misbehave: what each did. `dwarf transcript --bead <id>` prints it. |
+| `<bead>.log` | `dwarf` | You need the tool's own raw output. |
 | `landing.log` | `queue`, `landing-pass` | A branch was gated, cut, ejected or landed and you need the order of events. |
 | `rounds/<batch>.results/`, `rounds/<batch>.result` | `queue` | A round is red or ended oddly. |
 | `reconciler.log` | reconciler tasks | A remedy ran, or should have. |

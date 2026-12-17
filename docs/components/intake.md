@@ -82,7 +82,7 @@ does not name. An effect's success settles nothing: a number moves from `filing`
 probe finds its reference in the store. Until then the filing is asked for again each tick, with no second
 digest.
 
-**Filed bead.** A work bead carries the scope label, the drafting label (`SPIRA_SKULD_LABEL`) and
+**Filed bead.** A work bead carries the scope label, Skuld's label (`SPIRA_SKULD_LABEL`) and
 `repo:<bead repo>`, at priority `SPIRA_GH_INTAKE_PRIORITY`. Its body is the issue as its author
 wrote it. Skuld adds a cover sheet and the same bead goes to a builder; when it lands the issue closes. An untrusted record carries only
 `gh-untrusted` at priority 4, so no dwarf claims it.
@@ -169,7 +169,7 @@ What intake offers:
 
 | To | What |
 |---|---|
-| Dwarves | Work beads: drafting requests from issues, builder beads from filings, bump beads labelled `runtime-bump`. Each carries a `## Build` section or is a request to draft one. |
+| Dwarves | Work beads: requests from issues, to which Skuld adds a cover sheet, builder beads from filings, and bump beads labelled `runtime-bump`. |
 | The operator | A digest note per repository of new untrusted issues, a note per unverifiable login, and a question when an issue's work ended with nothing public to say. |
 | Subscribers | Retained topics `issue/<bead repo>/<number>` for issue transitions, and conditions under `watch/intake.gh/` and `watch/intake.filings/`. |
 | The public tracker | One comment per settled item and a close when the last item resolves the issue. No bead text is sent. |

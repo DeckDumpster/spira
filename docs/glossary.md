@@ -71,7 +71,9 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
   program `broker`, which holds forge credentials and answers only specific, logged requests; (3) the part
   of `spira-lc` that decides which `work` verbs a persona may run.
   [messaging and law](components/messaging-and-law.md), [broker](../broker/README.md)
-- **Build spec**: the `## Build` section a builder bead must carry. [bead](../bead/README.md)
+- **Box**: a rootless podman container that `dwarf` can run a session in. No shipped tool asks for one, so
+  every session starts on a host. [dwarf](../dwarf/README.md)
+- **Build spec**: the `## Build` section required of a bead whose persona's rune declares it. [bead](../bead/README.md)
 - **Bump bead**: the single open bead per repository and runtime (`runtime-bump`)
   that carries a version move. [intake](components/intake.md)
 - **Bus**: the message broker and the topics on it. [messaging and law](components/messaging-and-law.md)
@@ -150,6 +152,9 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
   `spira-lc serve` alone. [stores](components/stores.md)
 - **Core statute**: a statute printed in full in every session prompt; the rest appear as slugs.
   [rule](../rule/README.md)
+- **Cover sheet**: what `skuld` adds to a request before a builder gets it: expected, done when, limits,
+  what it waits for, priority and a verdict. It sits above the request, which is not rewritten.
+  [bead](../bead/README.md)
 - **Coverage ledger**: the open and close rows of every code review draw. [cr](../cr/README.md)
 - **Coverage matrix**: the join of the use-case catalogue and the coverage tests declare.
   [test-plan](../test-plan/README.md)
@@ -233,7 +238,7 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
 - **Filing**: (1) creating a bead under the filing contract; (2) one JSON finding in a product host's
   outbox. [bead](../bead/README.md), [filings-collect](../filings-collect/README.md)
 - **Filing contract**: the rules a bead must meet to enter the graph: persona, repository, lane admission,
-  guards, build spec, reviewed draft. [bead](../bead/README.md)
+  guards, and a build spec where the persona requires one. [bead](../bead/README.md)
 - **Finalizer / owner reference**: store marks that delay a key's deletion until cleared, and that let a
   key whose owners are gone be collected. [state-store](../state-store/README.md)
 - **Finding**: one result of a check: a `spira-lint` line, a skew finding, a code review verdict.
@@ -591,7 +596,8 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
   `flake.nix`. [configuration and releases](components/configuration-and-releases.md)
 - **Topic / topic family**: a slash-separated name a value is published on; a family is the shape with
   variable levels written `+`. [messaging and law](components/messaging-and-law.md)
-- **Trace**: `<run>/<bead>.log`, a session's stream output. [dwarf](../dwarf/README.md)
+- **Trace**: `<run>/<bead>.log`, the raw output of a session's agent. The session's record is its saga.
+  [dwarf](../dwarf/README.md)
 - **Transaction**: compares plus a then-branch and an else-branch, evaluated and applied at one head.
   [stores](components/stores.md)
 - **Trigger bead**: a bead a scheduler task files on a schedule so that a tending rune has something to

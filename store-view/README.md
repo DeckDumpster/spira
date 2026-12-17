@@ -115,6 +115,7 @@ change, and each class maps to key prefixes:
 | Landings | `landed/` |
 | Edge tally, stay tally | `edges/`, `stays/` |
 | Sections | `telemetry/sections/` |
+| Duties | `duties/`: ends no held answer; it moves `changes()`, which probe answers are keyed on |
 | Graph | No key: a failed poll or a reload |
 
 An answer is held only while a watch is running and that watch names every prefix that could end it; this is

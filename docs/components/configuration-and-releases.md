@@ -72,7 +72,8 @@ Where `spira.home_repo_ships_release` is `false`, a landing in the Home reposito
 3. **Activate.** `release activate <sha>` hands over to the new release's own `release` program. Before
    `current` moves it applies the hotfix rule, writes added keys into `spira.toml`, checks the tree against
    its `MANIFEST`, renders every installed unit against the new release, builds the tool environment and
-   writes the changed unit files. It then swaps `current`, reloads systemd, and runs the new release's
+   writes the changed unit files. When the saga version changes it drains the world first, and refuses if
+   running sessions do not finish. It then swaps `current`, reloads systemd, and runs the new release's
    `unit-ensure` to install units that are new. It restarts the services whose inputs changed (the store
    server first), waits for them, and checks the store answers reads. Any failure after the swap restores
    the tool environment, unit files, `current`, the configuration and the restarted units. Success records

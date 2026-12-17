@@ -175,6 +175,12 @@ Before the `current` link moves, in this order:
 6. Changed unit files are written, each atomically. A failed write restores the files already written and
    the environment link.
 
+When the new release's `spira/saga-version` differs from the running release's, the world is then drained
+(`world drain --owner release-activate`), because the dwarf that judges a session must read the version its
+adapter wrote. Sessions that do not finish refuse the switch:
+`running sessions have not finished, and the saga version changes`. A drain this started is resumed after the
+switch. `rollback` does the same.
+
 The switch itself is one atomic replacement of the `current` symlink. After it:
 
 7. Units gated off are disabled, stopped and their files removed.

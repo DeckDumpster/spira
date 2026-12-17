@@ -25,11 +25,13 @@ Three properties shape everything else:
 
 ### Bead
 
-A bead is a work item: a title, a body that states what to build and how to accept it, labels, a priority
+A bead is a work item: a title, a body that states what is wanted, labels, a priority
 and dependencies on other beads. Beads exist because an agent session knows only what it has been told; the
 bead is the whole of what one session is asked to do. Bead content is kept in the planning store. Beads are
-filed under a filing contract (a named persona, a repository, a build section, guards) by the `bead`
-program, by intake from outside sources, by scheduler tasks, and by detectors that file incidents.
+filed under a filing contract (a named persona, a repository, guards) by the `bead`
+program, by intake from outside sources, by scheduler tasks, and by detectors that file incidents. A request
+for a builder first gets a cover sheet from the `skuld` persona: what was expected, what "done" means, the
+limits, what it waits for and a priority, added to the same bead above the request.
 
 Read more: [dwarves and work](components/dwarves-and-work.md), [intake](components/intake.md).
 
@@ -101,6 +103,12 @@ configured and how long its lease is, plus a prompt template. A dwarf is one wor
 rune: a process that claims a bead, runs an agent against it in a private git worktree, and accounts for
 the result. The split exists so that the kinds of work are declared in files while each piece of work gets
 a fresh, isolated session.
+
+A session is run by an [agent](glossary.md): the program that drives the model, Claude Code unless a persona
+names another. An [adapter](glossary.md) turns what that program writes into the session's
+[saga](glossary.md): one record, an entry per line, that everything reading a session reads. An
+[executor](glossary.md) decides where the session runs: `local`, on the dwarf's own host, or one a
+deployment registers.
 
 The `builder` rune implements beads. Other runes tend the system, for example `groomer` (edits the bead
 graph), `ops` (works incidents) and `mender` (judges one failing suite of a round).
