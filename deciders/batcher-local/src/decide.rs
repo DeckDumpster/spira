@@ -121,6 +121,15 @@ impl Want {
     }
 }
 
+/// Whether finished work waits for a cut, as the turn's read of the pool lists it.
+pub fn work_waits(facts: Result<&Facts, &str>) -> bool {
+    facts
+        .ok()
+        .and_then(|f| f.read(POOL).ok())
+        .and_then(|rows| serde_json::from_str::<Vec<serde::de::IgnoredAny>>(rows).ok())
+        .is_some_and(|rows| !rows.is_empty())
+}
+
 /// The carry, and the requests asked for and not yet answered: a request a halt holds is in none
 /// of the store's open effects, and is asked for again if only they are read.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -460,6 +469,14 @@ impl Decide {
         }))
     }
 
+    /// A look that saw nothing is owed another while work waits on it: the work has had its wake.
+    fn look_again(&self, input: &Input<'_, Kept, Config>) -> Decision<Kept> {
+        let mut decision = self.unchanged(input);
+        let again = work_waits(input.facts).then_some(input.now_ms + CADENCE_MS);
+        decision.next_wake_ms = decision.next_wake_ms.into_iter().chain(again).min();
+        decision
+    }
+
     /// `unchanged`, and the observe when the turn's facts were fetched.
     fn observing(&self, input: &Input<'_, Kept, Config>) -> Decision<Kept> {
         let mut decision = self.unchanged(input);
@@ -597,7 +614,7 @@ impl Decide {
             (OBSERVE, Outcome::Succeeded(body)) => self.observed(input, body),
             (OBSERVE, _) => {
                 eprintln!("{NAME}: observe did not succeed: {outcome:?}");
-                self.unchanged(input)
+                self.look_again(input)
             }
             (effect, _) if EFFECTS.contains(&effect) => {
                 match serde_json::from_str::<Leg>(&asked.input) {

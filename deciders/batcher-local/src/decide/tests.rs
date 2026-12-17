@@ -237,6 +237,31 @@ fn the_round_now_is_the_open_one_the_store_lists_with_who_ejected_each_member() 
     assert!(round_now(Ok(&facts), "other", "B1").is_none());
 }
 
+#[test_id(tlkag1n)]
+#[test]
+fn an_observe_that_fails_or_times_out_is_looked_at_again_a_cadence_later_while_work_waits() {
+    let mut waiting = quiet();
+    waiting
+        .reads
+        .insert(POOL.into(), r#"[{"bead_id":"b1"}]"#.into());
+    for outcome in [
+        Outcome::Failed("no".into()),
+        Outcome::TimedOut {
+            lost_at_restart: false,
+        },
+    ] {
+        for (facts, wake) in [(&waiting, Some(NOW + CADENCE_MS)), (&quiet(), None)] {
+            let d = turn(
+                answered(OBSERVE, "", outcome.clone()),
+                &Kept::default(),
+                facts,
+            );
+            assert!(d.effects.is_empty());
+            assert_eq!(d.next_wake_ms, wake);
+        }
+    }
+}
+
 #[test_id(turayb1)]
 #[test]
 fn a_leg_that_timed_out_is_looked_at_again_a_cadence_later() {

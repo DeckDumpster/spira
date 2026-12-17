@@ -47,6 +47,13 @@ fn none() -> Facts {
     facts(&[], "[]")
 }
 
+/// `none`, with one finished item waiting for a cut.
+fn waiting() -> Facts {
+    let mut facts = none();
+    facts.reads.insert(POOL.into(), r#"[{"bead_id":"b1"}]"#.into());
+    facts
+}
+
 fn turn_as(enabled: bool, event: Event, carried: &Kept, facts: &Facts) -> Decision<Kept> {
     Decide::default().decide(&Input {
         event: &event,
@@ -427,17 +434,27 @@ fn a_failed_assemble_returns_to_idle_without_holding_the_key_and_looks_again_a_c
 
 #[test_id(twi0fsd)]
 #[test]
-fn an_observe_that_fails_or_times_out_is_looked_at_again_a_cadence_later() {
+fn an_observe_that_fails_or_times_out_is_looked_at_again_a_cadence_later_while_work_waits() {
     for outcome in [
         Outcome::Failed("no".into()),
         Outcome::TimedOut {
             lost_at_restart: false,
         },
     ] {
-        let d = turn(answered(OBSERVE, "", outcome), &Kept::default(), &none());
-        assert!(d.effects.is_empty());
-        assert_eq!(d.next_wake_ms, None);
+        for (facts, wake) in [(waiting(), Some(NOW + CADENCE_MS)), (none(), None)] {
+            let d = turn(
+                answered(OBSERVE, "", outcome.clone()),
+                &Kept::default(),
+                &facts,
+            );
+            assert!(d.effects.is_empty());
+            assert_eq!(d.next_wake_ms, wake);
+        }
     }
+    assert_eq!(
+        names(&turn(Event::Woke, &Kept::default(), &none())),
+        [OBSERVE]
+    );
 }
 
 #[test_id(thnltv6)]
@@ -812,12 +829,12 @@ fn a_waiting_state_is_left_alone_while_its_effect_is_in_flight_asked_or_unknown_
 #[test]
 fn an_observe_whose_open_batches_the_store_could_not_list_decides_nothing_and_looks_again() {
     let open = opening(&["b1"]);
-    let mut silent = none();
+    let mut silent = waiting();
     silent.reads.remove(BATCHES);
     let d = turn(observed(pooled(&["b1"])), &open.carry, &silent);
     assert!(d.effects.is_empty());
     assert_eq!(d.carry, open.carry);
-    assert_eq!(d.next_wake_ms, None);
+    assert_eq!(d.next_wake_ms, Some(NOW + CADENCE_MS));
 }
 
 #[test_id(tqu76z8)]

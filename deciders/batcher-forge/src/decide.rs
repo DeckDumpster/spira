@@ -14,7 +14,7 @@ use super::{
     decide_with, on_outcome, Act, Batch, Carry, Leg, Policy, Snapshot, ACTS, CADENCE_MS,
     EFFECTS, EMITS, KEYS, NAME, OBSERVE, OBSERVE_DEADLINE_MS, STREAM,
 };
-pub use crate::batcher_local::{Flight, OPEN_EFFECTS, POOL};
+pub use crate::batcher_local::{work_waits, Flight, OPEN_EFFECTS, POOL};
 
 /// The fact name of every repository's open rounds, read as `queue.step` reads them.
 pub const BATCHES: &str = crate::queue_step::BATCHES;
@@ -146,6 +146,14 @@ impl Decide {
         }
     }
 
+    /// A look that saw nothing is owed another while work waits on it: the work has had its wake.
+    fn look_again(&self, input: &Input<'_, Kept, Config>) -> Decision<Kept> {
+        Decision {
+            next_wake_ms: work_waits(input.facts).then_some(input.now_ms + CADENCE_MS),
+            ..self.unchanged(input)
+        }
+    }
+
     fn observe(&self, input: &Input<'_, Kept, Config>) -> Decision<Kept> {
         let ask = ObserveIn {
             now_ms: input.now_ms,
@@ -192,13 +200,13 @@ impl Decide {
     fn observed(&self, input: &Input<'_, Kept, Config>, body: &str) -> Decision<Kept> {
         let Ok(mut snap) = serde_json::from_str::<Snapshot>(body) else {
             eprintln!("{NAME}: observe answered something that is not a snapshot");
-            return self.unchanged(input);
+            return self.look_again(input);
         };
         let mut open = match open_batches(input.facts) {
             Ok(open) => open,
             Err(why) => {
                 eprintln!("{NAME}: the open batches are unknown: {why}");
-                return self.unchanged(input);
+                return self.look_again(input);
             }
         };
         let mut flying = match input.facts.map_err(str::to_string).and_then(flying) {
@@ -235,7 +243,7 @@ impl Decide {
             (OBSERVE, Outcome::Succeeded(body)) => self.observed(input, body),
             (OBSERVE, _) => {
                 eprintln!("{NAME}: observe did not succeed: {outcome:?}");
-                self.unchanged(input)
+                self.look_again(input)
             }
             (effect, _) if EFFECTS.contains(&effect) => {
                 match serde_json::from_str::<Leg>(&asked.input) {

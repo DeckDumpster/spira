@@ -135,7 +135,10 @@ mod tests {
         assert_eq!((s.priority, s.verdict), (2, Verdict::Ready));
         assert_eq!(s.waits_for, ["#836"]);
         assert_eq!(s.text, READY.trim());
-        let none = READY.replace("#836 (open): its prices", "none. sp-dkxud3 is held, #835 landed");
+        let none = READY.replace(
+            "#836 (open): its prices",
+            "none. sp-dkxud3 is held, #835 landed",
+        );
         assert!(parse(&none).unwrap().waits_for.is_empty());
     }
 
