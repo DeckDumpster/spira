@@ -10,7 +10,7 @@ use store_persist::history;
 use store_persist::ports::{Clock, Conn, Dolt};
 use store_persist::{Config, Mode};
 
-const USAGE: &str = "usage: store-persist restore | pass [--offline] | run | seed --from DIR | age | serve-prepare FROM TO UNIT_SOCKET | await-socket SERVED";
+const USAGE: &str = "usage: store-persist restore | pass [--offline] | run | seed --from DIR | age | note-stop | serve-prepare FROM TO UNIT_SOCKET | await-socket SERVED";
 
 struct RealClock;
 
@@ -275,6 +275,11 @@ fn run(argv: &[String], sink: &spira_otel::metrics::MetricsSink) -> u8 {
             eprintln!("store-persist: {e}");
             return 1;
         }
+    }
+    if argv == ["note-stop"] {
+        let result = std::env::var("SERVICE_RESULT").unwrap_or_default();
+        store_persist::push_oom_stop(sink, &result);
+        return 0;
     }
     if let Some(code) = serve_step(argv) {
         return code;

@@ -1,0 +1,3 @@
+samples = [
+    { series = 'spira_store_oom_kill', value = 1, age = 40 },
+]

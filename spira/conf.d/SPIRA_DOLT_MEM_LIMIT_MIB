@@ -1,0 +1,6 @@
+TYPE=u64
+GROUP=dolt
+DOC=SPIRA_DOLT_MEM_LIMIT_MIB — MiB the bead store server's own memory is told to stay under (GOMEMLIMIT of the dolt-beads unit). Keep it above what an online collection holds, or the collection thrashes.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_DOLT_MEM_LIMIT_MIB:=49152}"
+SPIRA_CONF_DEFAULT_EOF
