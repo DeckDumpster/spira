@@ -1169,7 +1169,8 @@ pub fn reopened_reason(actor: &str) -> String {
 /// Where an issue is read on the web.
 fn web_address(ext_ref: &str) -> String {
     let at = ext_ref.strip_prefix("github:").unwrap_or(ext_ref);
-    format!("https://github.com/{}", at.replacen('#', "/issues/", 1))
+    let (repo, number) = at.split_once('#').unwrap_or((at, ""));
+    format!("https://github.com/{repo}/issues/{number}")
 }
 
 /// A work filing's body: the issue as its author wrote it, under where it came from.
