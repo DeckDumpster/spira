@@ -765,7 +765,7 @@ mod tests {
                 background: Told::Not,
                 speaker: Speaker::Agent,
             };
-            match judge(&call, allow, deny, None, "h") {
+            match judge(&call, allow, deny, None, &format!("{root}h")) {
                 Verdict::Block(why) => why,
                 v => panic!("{allow} {deny}: {v:?}"),
             }
@@ -776,7 +776,7 @@ mod tests {
             (
                 "Edit(//s/**),Edit(./out/**),Edit(~/n.md)",
                 "",
-                format!("this session may write to: {root}s, {root}w/out, {root}w/h/n.md"),
+                format!("this session may write to: {root}s, {root}w/out, {root}h/n.md"),
             ),
             (
                 "Edit(//s/**),Edit(./out/**)",
