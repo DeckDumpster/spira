@@ -1,13 +1,17 @@
 //! `saga-adapter claude <prog> [args…]`: runs the tool with this process's environment and the
 //! task on stdin, and prints the session's saga. The tool's own output goes to stderr, where it
 //! is kept as evidence.
+//!
+//! `saga-adapter call [--claude]`: the call on stdin (with `--claude`, a PreToolUse payload) as
+//! shell assignments for a fence written in shell. Exit 3 names what of it cannot be read.
 
+use saga::{Call, Told};
 use saga_claude::Translator;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
 
-const USAGE: &str = "usage: saga-adapter claude <program> [args...]";
+const USAGE: &str = "usage: saga-adapter claude <program> [args...] | saga-adapter call [--claude]";
 
 static CHILD: AtomicI32 = AtomicI32::new(0);
 
@@ -73,12 +77,78 @@ fn claude(prog: &str, args: &[String]) -> std::io::Result<u8> {
     Ok(u8::try_from(code).unwrap_or(1))
 }
 
+fn quote(s: &str) -> String {
+    format!("'{}'", s.replace('\0', "").replace('\'', "'\\''"))
+}
+
+fn assignments(call: &Call) -> Result<String, String> {
+    let command = call.command()?;
+    let paths = call.paths()?;
+    let isolation = call
+        .input
+        .get("isolation")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    let vars = [
+        ("CALL_KIND", format!("{:?}", call.kind).to_lowercase()),
+        ("CALL_NAME", call.name.clone()),
+        ("CALL_COMMAND", command.unwrap_or_default()),
+        ("CALL_PATHS", paths.join("\n")),
+        (
+            "CALL_BACKGROUND",
+            if call.background == Told::Full(true) {
+                "1".into()
+            } else {
+                String::new()
+            },
+        ),
+        ("CALL_CWD", call.cwd().unwrap_or_default().to_string()),
+        ("CALL_ISOLATION", isolation.to_string()),
+        (
+            "CALL_INPUT",
+            serde_json::Value::Object(call.input.clone()).to_string(),
+        ),
+    ];
+    Ok(vars
+        .iter()
+        .map(|(k, v)| format!("{k}={}\n", quote(v)))
+        .collect())
+}
+
+fn call(claude: bool) -> u8 {
+    let mut raw = String::new();
+    let read = std::io::Read::read_to_string(&mut std::io::stdin(), &mut raw)
+        .map_err(|e| format!("an input that cannot be read: {e}"));
+    let out = read
+        .and_then(|_| {
+            if claude {
+                saga_claude::hook_call(&raw)
+            } else {
+                Call::read(&raw)
+            }
+        })
+        .and_then(|c| assignments(&c));
+    match out {
+        Ok(vars) if std::io::stdout().write_all(vars.as_bytes()).is_ok() => 0,
+        Ok(_) => 1,
+        Err(why) => {
+            eprintln!("{why}");
+            3
+        }
+    }
+}
+
 fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["call"] => return ExitCode::from(call(false)),
+        ["call", "--claude"] => return ExitCode::from(call(true)),
+        _ => {}
+    }
     spira_otel::metrics::process::begin_with(
         "saga-adapter",
         spira_config::process::metrics_endpoint,
     );
-    let args: Vec<String> = std::env::args().skip(1).collect();
     let code = match args.split_first() {
         Some((tool, rest)) if tool == "claude" && !rest.is_empty() => {
             match claude(&rest[0], &rest[1..]) {

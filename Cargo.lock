@@ -962,6 +962,8 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "ports",
+ "saga",
+ "saga-claude",
  "serde",
  "serde_json",
  "spira-config",
@@ -2366,6 +2368,7 @@ dependencies = [
  "libc",
  "saga",
  "saga-claude",
+ "serde_json",
  "spira-config",
  "spira-otel",
 ]
@@ -3230,6 +3233,8 @@ dependencies = [
 name = "statute-check"
 version = "0.1.0"
 dependencies = [
+ "saga",
+ "saga-claude",
  "serde",
  "serde_json",
  "spira-config",

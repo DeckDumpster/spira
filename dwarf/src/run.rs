@@ -2796,10 +2796,9 @@ impl<'a> Run<'a> {
             &sys_file.display().to_string(),
         ]));
         a.extend(s(&["--model", &model]));
-        a.extend(
-            self.rune
-                .permission_args(&Self::session_scratch(self.run_dir(), &self.s.bead)),
-        );
+        let scratch = Self::session_scratch(self.run_dir(), &self.s.bead);
+        a.extend(self.rune.permission_args(&scratch));
+        let rules = self.rune.fenced_rules(&scratch);
         if self.rune.project_instructions == "none" {
             a.extend(s(&["--setting-sources", "user"]));
         }
@@ -2817,6 +2816,7 @@ impl<'a> Run<'a> {
                 self.s.executor.is_none().then(|| {
                     crate::bound::silence_bound(&self.conf.s("SPIRA_HEIMDALL_STILL_SECS"))
                 }),
+                rules.as_ref().map(|(a, d)| (a.as_str(), d.as_str())),
             ),
         ]));
         Ok(a)
@@ -3843,6 +3843,7 @@ pub fn append(p: &Path, text: &str) {
 
 /// The `habits` dispatcher, a release binary on the launcher's PATH like `work`.
 const HABITS_STOP_TIMEOUT_S: u32 = 600;
+const FENCE_TIMEOUT_S: u32 = 30;
 
 fn habit_hook(habits: &Path, timeout_s: u32) -> String {
     let cmd = serde_json::to_string(&habits.display().to_string()).unwrap();
@@ -3874,26 +3875,19 @@ pub fn dwarf_settings(
     habits: bool,
     search: Option<(&Path, &Path)>,
     silence: Option<std::time::Duration>,
+    rules: Option<(&str, &str)>,
 ) -> String {
-    let q = |p: &Path| serde_json::to_string(&p.display().to_string()).unwrap();
-    let hook = |p: &Path| {
+    let command_hook = |command: &str, timeout_s: u32| {
         format!(
-            "{{\"type\": \"command\", \"command\": {}, \"timeout\": 5}}",
-            q(p)
+            "{{\"type\": \"command\", \"command\": {}, \"timeout\": {timeout_s}}}",
+            serde_json::to_string(command).unwrap()
         )
     };
+    let hook = |p: &Path| command_hook(&p.display().to_string(), 5);
     let fence = home.join("hooks").join("dwarf-fence.sh");
     let fence_cmd = fence_command(&fence, run, prod);
-    let hook = |p: &Path| {
-        if *p == fence {
-            format!(
-                "{{\"type\": \"command\", \"command\": {}, \"timeout\": 5}}",
-                serde_json::to_string(&fence_cmd).unwrap()
-            )
-        } else {
-            hook(p)
-        }
-    };
+    // Each fence refuses on its own deadline, which must end before the hook's.
+    let fence_hook = |command: &str| command_hook(command, FENCE_TIMEOUT_S);
     let mail = home.join("hooks").join("dwarf-mail-deliver.sh");
     let post = [hook(&mail)];
     let habits_bin = home.parent().unwrap_or(home).join("bin").join("habits");
@@ -3914,28 +3908,42 @@ pub fn dwarf_settings(
     }
     let mut pre = Vec::new();
     for p in [
-        home.join("hooks").join("dwarf-fence.sh"),
+        fence.clone(),
         home.join("hooks").join("dwarf-amend-block.sh"),
         home.join("hooks").join("statute-check-hook.sh"),
         home.join("script-running-guard.sh"),
     ] {
-        if is_executable(&p) {
-            pre.push(hook(&p));
+        if !is_executable(&p) {
+            continue;
         }
+        pre.push(fence_hook(&if p == fence {
+            fence_cmd.clone()
+        } else {
+            p.display().to_string()
+        }));
     }
     let dwarf_bin = home.parent().unwrap_or(home).join("bin").join("dwarf");
     let mut bash_group = None;
     if is_executable(&dwarf_bin) {
+        let dwarf = sh_quote(&dwarf_bin);
         let scope = search
             .map(|(run, work)| format!(" --run {} --worktree {}", sh_quote(run), sh_quote(work)))
             .unwrap_or_default();
-        let cmd = format!("{} search-fence{scope}", sh_quote(&dwarf_bin));
-        pre.push(format!(
-            "{{\"type\": \"command\", \"command\": {}, \"timeout\": 5}}",
-            serde_json::to_string(&cmd).unwrap()
+        pre.push(fence_hook(&format!("{dwarf} search-fence{scope}")));
+        if let Some((allow, deny)) = rules {
+            let tree = search
+                .map(|(_, work)| format!(" --worktree {}", sh_quote(work)))
+                .unwrap_or_default();
+            pre.push(fence_hook(&format!(
+                "{dwarf} tools-fence --allow {} --deny {}{tree}",
+                sh_quote(Path::new(allow)),
+                sh_quote(Path::new(deny)),
+            )));
+        }
+        bash_group = Some(format!(
+            "{{\"matcher\": \"Bash\", \"hooks\": [{}]}}",
+            command_hook(&format!("{dwarf} bash-stdin"), 5)
         ));
-        let cmd = format!("{} bash-stdin", sh_quote(&dwarf_bin));
-        bash_group = Some(format!("{{\"matcher\": \"Bash\", \"hooks\": [{{\"type\": \"command\", \"command\": {}, \"timeout\": 5}}]}}", serde_json::to_string(&cmd).unwrap()));
     }
     if !pre.is_empty() {
         let mut groups = vec![format!("{{\"hooks\": [{}]}}", pre.join(", "))];
@@ -3977,7 +3985,7 @@ mod tests {
         for n in ["bd-close-unacked-guard.sh", "bd-unacked-comment-deliver.sh"] {
             testkit::write_exe(home.join(n), "#!/bin/sh\n");
         }
-        let json = dwarf_settings(&home, Path::new("r/run"), None, false, None, None);
+        let json = dwarf_settings(&home, Path::new("r/run"), None, false, None, None, None);
         assert!(!json.contains("bd-close-unacked-guard.sh"), "{json}");
         assert!(!json.contains("bd-unacked-comment-deliver.sh"), "{json}");
     }
@@ -3998,6 +4006,7 @@ mod tests {
             false,
             None,
             None,
+            None,
         ))
         .unwrap();
         assert_eq!(off["hooks"]["PostToolUse"].as_array().unwrap().len(), 1);
@@ -4007,6 +4016,7 @@ mod tests {
             Path::new("r/run"),
             None,
             true,
+            None,
             None,
             None,
         ))
@@ -4033,6 +4043,7 @@ mod tests {
             true,
             None,
             None,
+            None,
         ))
         .unwrap();
         assert!(
@@ -4051,6 +4062,7 @@ mod tests {
                 Path::new("r/run"),
                 None,
                 false,
+                None,
                 None,
                 None,
             ))
@@ -4084,6 +4096,7 @@ mod tests {
                 Path::new("r/run"),
                 prod,
                 false,
+                None,
                 None,
                 None,
             ))
@@ -4126,6 +4139,7 @@ mod tests {
                 false,
                 s,
                 None,
+                None,
             ))
             .unwrap();
             v["hooks"]["PreToolUse"].as_array().map_or(vec![], |g| {
@@ -4158,6 +4172,46 @@ mod tests {
         assert!(on[0].starts_with(&format!("'{}'", bin.display())));
     }
 
+    #[test_id(t1fc005)]
+    #[test]
+    fn each_fence_is_its_own_hook_command_with_a_timeout_past_its_deadline() {
+        let d = testkit::TempDir::new("dwarf-settings-each");
+        let home = d.path().join("spira");
+        let fences = [
+            "hooks/dwarf-fence.sh",
+            "hooks/dwarf-amend-block.sh",
+            "hooks/statute-check-hook.sh",
+            "script-running-guard.sh",
+        ];
+        std::fs::create_dir_all(home.join("hooks")).unwrap();
+        std::fs::create_dir_all(d.path().join("bin")).unwrap();
+        for f in fences {
+            testkit::write_exe(home.join(f), "#!/bin/sh\n");
+        }
+        testkit::write_exe(d.path().join("bin").join("dwarf"), "#!/bin/sh\n");
+        let v: serde_json::Value = serde_json::from_str(&dwarf_settings(
+            &home,
+            Path::new("r/run"),
+            None,
+            false,
+            None,
+            None,
+            Some(("Read", "")),
+        ))
+        .unwrap();
+        let hooks = v["hooks"]["PreToolUse"][0]["hooks"].as_array().unwrap();
+        let names = fences.into_iter().chain(["search-fence", "tools-fence"]);
+        assert_eq!(hooks.len(), 6);
+        for name in names {
+            let of: Vec<_> = hooks
+                .iter()
+                .filter(|h| h["command"].as_str().unwrap().contains(name))
+                .collect();
+            assert_eq!(of.len(), 1, "{name}: {hooks:?}");
+            assert_eq!(of[0]["timeout"], FENCE_TIMEOUT_S, "{name}");
+        }
+    }
+
     #[test_id(tsw9q7s)]
     #[test]
     fn a_bash_matched_group_runs_the_bash_stdin_hook_once_the_dwarf_binary_is_executable() {
@@ -4172,6 +4226,7 @@ mod tests {
             Path::new("r/run"),
             None,
             false,
+            None,
             None,
             None,
         ))

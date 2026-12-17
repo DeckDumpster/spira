@@ -26,11 +26,17 @@ fn mail_an_amendment_and_a_fence_refusal_are_from_spira_entries_between_their_ca
     )
     .unwrap();
     std::fs::write(d.join("task"), "work").unwrap();
+    // The fences read their call through the release's adapter.
+    let adapter = testkit::bin_exe("saga-adapter");
+    let bin = adapter.parent().unwrap();
     let home = testkit::manifest_dir().join("../spira");
-    let settings = dwarf::run::dwarf_settings(&home, d.path(), None, false, None, None);
+    let settings = dwarf::run::dwarf_settings(&home, d.path(), None, false, None, None, None);
     let env = BTreeMap::from(
         [
-            ("PATH", std::env::var("PATH").unwrap()),
+            (
+                "PATH",
+                format!("{}:{}", std::env::var("PATH").unwrap(), bin.display()),
+            ),
             ("HOME", d.path().display().to_string()),
             ("SPIRA_MAIL", d.join("mail").display().to_string()),
             ("BEAD_ID", "sp-x".to_string()),

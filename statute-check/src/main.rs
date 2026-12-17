@@ -4,7 +4,7 @@ use statute_check::{load_shelf, rank, render, Vocab};
 use std::io::Read;
 use std::path::PathBuf;
 
-const USAGE: &str = "usage: statute-check [opts] <description...>\n       statute-check [opts] --command <cmdline> [--context <text>]\n       statute-check hook [opts]    (PreToolUse payload on stdin)\n\nopts: --dir <shelf>  --vocab <file>  --max <n>  --state <dir>  --log <file>  --doors <file>  --doors-log <file>\nPrints the statutes in force that govern the text, best first, each in full. Exit 1 when none\ngovern it; exit 2 when the shelf cannot be read.";
+const USAGE: &str = "usage: statute-check [opts] <description...>\n       statute-check [opts] --command <cmdline> [--context <text>]\n       statute-check hook [--call] [opts]    (PreToolUse payload, or call-started line, on stdin)\n\nopts: --dir <shelf>  --vocab <file>  --max <n>  --state <dir>  --log <file>  --doors <file>  --doors-log <file>\nPrints the statutes in force that govern the text, best first, each in full. Exit 1 when none\ngovern it; exit 2 when the shelf cannot be read.";
 
 struct Opts {
     dir: Option<PathBuf>,
@@ -15,6 +15,8 @@ struct Opts {
     doors_log: Option<PathBuf>,
     max: usize,
     command: Option<String>,
+    /// `--call`: the hook's stdin is a call-started line, not a PreToolUse payload.
+    call: bool,
     context: String,
     words: Vec<String>,
 }
@@ -29,6 +31,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         doors_log: None,
         max: 5,
         command: None,
+        call: false,
         context: String::new(),
         words: Vec::new(),
     };
@@ -51,6 +54,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
                     .parse()
                     .map_err(|_| "--max needs a number".to_string())?
             }
+            "--call" => o.call = true,
             "--command" => o.command = Some(val("--command")?),
             "--context" => o.context = val("--context")?,
             "-h" | "--help" => return Err(String::new()),
@@ -103,18 +107,34 @@ fn doors_of(o: &Opts) -> Option<Registry> {
         .ok()
 }
 
+/// Exit 2 refuses a call that cannot be judged.
+fn unread(why: &str) -> i32 {
+    eprintln!("statute-check: refused: {why}");
+    2
+}
+
 fn run_hook(o: &Opts) -> i32 {
     let mut raw = String::new();
-    let _ = std::io::stdin().read_to_string(&mut raw);
-    let Ok(payload) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return 0;
-    };
-    if payload["tool_name"] != "Bash" {
-        return 0;
+    if let Err(e) = std::io::stdin().read_to_string(&mut raw) {
+        return unread(&format!("an input that cannot be read: {e}"));
     }
-    let command = payload["tool_input"]["command"].as_str().unwrap_or("");
+    let read = if o.call {
+        saga::Call::read(&raw)
+    } else {
+        saga_claude::hook_call(&raw)
+    };
+    let call = match read {
+        Ok(c) => c,
+        Err(why) => return unread(&why),
+    };
+    let command = match call.command() {
+        Ok(Some(c)) => c,
+        Ok(None) => return 0,
+        Err(why) => return unread(&why),
+    };
+    let command = command.as_str();
     let doors = doors_of(o);
-    let cwd = payload["cwd"].as_str().unwrap_or("");
+    let cwd = call.cwd().unwrap_or("");
     let found = hook::find(command, doors.as_ref());
     let persona = std::env::var("SPIRA_RUNE").ok().filter(|r| !r.is_empty());
     let own_bead = std::env::var("SPIRA_WORK_BEAD_ID")
@@ -142,15 +162,19 @@ fn run_hook(o: &Opts) -> i32 {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     let env_override = std::env::var(hook::OVERRIDE).ok();
-    let session = payload["session_id"]
-        .as_str()
+    let session = call
+        .session
+        .clone()
         .filter(|s| !s.is_empty())
-        .map(str::to_string)
         .unwrap_or_else(|| "session".into());
     let outcome = hook::decide(
         &Inputs {
             command,
-            description: payload["tool_input"]["description"].as_str().unwrap_or(""),
+            description: call
+                .input
+                .get("description")
+                .and_then(|v| v.as_str())
+                .unwrap_or(""),
             session: &session,
             persona: persona.as_deref().unwrap_or("unknown"),
             own_bead: own_bead.as_deref(),

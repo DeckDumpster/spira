@@ -1,4 +1,4 @@
-//! The habit hooks' dispatcher. Reads one Claude Code hook JSON, runs the repo's
+//! The habit hooks' dispatcher. Reads one Claude Code hook JSON or call-started line, runs the repo's
 //! `.spira/habits.toml` checks and answers with the findings on the lines the edit touched.
 //! Feedback only: every failure path returns `None` and the binary exits 0.
 
@@ -27,17 +27,42 @@ use parse::Finding;
 
 const MAX_LINES_PER_HABIT: usize = 3;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 struct Input {
     session_id: Option<String>,
     cwd: Option<String>,
     hook_event_name: Option<String>,
-    tool_input: Option<ToolInput>,
 }
 
-#[derive(Deserialize)]
-struct ToolInput {
-    file_path: Option<String>,
+/// What a hook asked about: its event, and the files its call changed. `Err` names what of the
+/// call could not be read.
+fn asked(raw: &str) -> Result<(Input, Vec<String>), String> {
+    let value: serde_json::Value =
+        serde_json::from_str(raw).map_err(|e| format!("an input that is not JSON: {e}"))?;
+    if value.get("entry").is_some() {
+        let call = saga::Call::read(raw)?;
+        let files = changed_by(&call)?;
+        let input = Input {
+            session_id: call.session,
+            cwd: call.work_tree,
+            hook_event_name: None,
+        };
+        return Ok((input, files));
+    }
+    let input: Input =
+        serde_json::from_value(value).map_err(|e| format!("an unreadable payload: {e}"))?;
+    if input.hook_event_name.as_deref() == Some("Stop") {
+        return Ok((input, Vec::new()));
+    }
+    let files = changed_by(&saga_claude::hook_call(raw)?)?;
+    Ok((input, files))
+}
+
+fn changed_by(call: &saga::Call) -> Result<Vec<String>, String> {
+    match call.kind {
+        saga::Kind::Edit | saga::Kind::Move => call.paths(),
+        _ => Ok(Vec::new()),
+    }
 }
 
 enum Outcome {
@@ -46,7 +71,13 @@ enum Outcome {
 }
 
 pub fn dispatch(raw: &str, state_dir: &Path, sink: &MetricsSink) -> Option<String> {
-    let input: Input = serde_json::from_str(raw).ok()?;
+    let (input, files) = match asked(raw) {
+        Ok(read) => read,
+        Err(why) => {
+            let msg = format!("habits: the call cannot be read ({why}); no habits ran");
+            return Some(answer(None, &msg));
+        }
+    };
     let cwd = PathBuf::from(input.cwd.as_deref()?);
     let root = repo_root(&cwd);
     let session = input
@@ -71,8 +102,11 @@ pub fn dispatch(raw: &str, state_dir: &Path, sink: &MetricsSink) -> Option<Strin
     let text = if input.hook_event_name.as_deref() == Some("Stop") {
         stop(&cfg, &root, &repo, &mut st, sink)
     } else {
-        let file = input.tool_input.and_then(|t| t.file_path)?;
-        edited(&cfg, &root, &cwd, &file, &repo, state_dir, &mut st, sink)
+        let found: Vec<String> = files
+            .iter()
+            .filter_map(|f| edited(&cfg, &root, &cwd, f, &repo, state_dir, &mut st, sink))
+            .collect();
+        (!found.is_empty()).then(|| found.join("\n"))
     };
     state::save(state_dir, &session, &st);
     text.map(|t| answer(input.hook_event_name.as_deref(), &t))
@@ -432,4 +466,37 @@ fn crate_of(root: &Path, rel: &str) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod asked_tests {
+    use super::*;
+
+    #[test_id(t1fc006)]
+    #[test]
+    fn every_tools_edit_names_the_file_it_changed() {
+        let line = |name: &str, kind: &str, input: &str| {
+            format!(
+                r#"{{"version":1,"at":0,"entry":"call_started","id":"c","kind":"{kind}","name":"{name}","input":{input},"background":{{"told":"not"}},"speaker":"agent","work_tree":"w"}}"#
+            )
+        };
+        let claude = r#"{"tool_name":"Edit","cwd":"w","tool_input":{"file_path":"a.rs"}}"#;
+        let agy = line("edit_file", "edit", r#"{"Path":"a.rs"}"#);
+        let codex = line("apply_patch", "edit", r#"{"changes":{"a.rs":{}}}"#);
+        for raw in [claude, &agy, &codex] {
+            assert_eq!(asked(raw).unwrap().1, ["w/a.rs"], "{raw}");
+        }
+        let read = line("read_file", "read", r#"{"Path":"a.rs"}"#);
+        assert!(asked(&read).unwrap().1.is_empty());
+        let unnamed = line("write_file", "edit", r#"{"Content":"x"}"#);
+        let other = agy.replace("\"version\":1", "\"version\":2");
+        for (raw, why) in [
+            (unnamed.as_str(), "no file path"),
+            (other.as_str(), "saga version 2"),
+            ("nonsense", "not JSON"),
+        ] {
+            let e = asked(raw).err().unwrap();
+            assert!(e.contains(why), "{raw}: {e}");
+        }
+    }
 }

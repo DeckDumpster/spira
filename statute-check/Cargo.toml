@@ -16,8 +16,10 @@ path = "src/main.rs"
 test = false
 
 [features]
-integration = ["spira-config/integration", "spira-otel/integration", "testkit/integration", "spira-test-id/integration"]
+integration = ["saga/integration", "saga-claude/integration", "spira-config/integration", "spira-otel/integration", "testkit/integration", "spira-test-id/integration"]
 [dependencies]
+saga = { path = "../saga" }
+saga-claude = { path = "../saga-claude" }
 spira-config = { path = "../spira-config" }
 spira-otel = { path = "../spira-otel" }
 serde = { version = "1", features = ["derive"] }

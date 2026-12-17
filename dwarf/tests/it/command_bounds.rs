@@ -64,6 +64,7 @@ impl Session {
             false,
             None,
             Some(dwarf::bound::silence_bound(still_secs)),
+            None,
         );
         Session {
             settings: serde_json::from_str(&settings).unwrap(),

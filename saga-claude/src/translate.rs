@@ -48,7 +48,7 @@ fn number(v: Option<&Value>) -> Told<f64> {
 }
 
 /// Python truthiness, which is how `run_in_background` has always been read.
-fn truthy(v: Option<&Value>) -> bool {
+pub(crate) fn truthy(v: Option<&Value>) -> bool {
     match v {
         None | Some(Value::Null) => false,
         Some(Value::Bool(b)) => *b,
@@ -59,7 +59,7 @@ fn truthy(v: Option<&Value>) -> bool {
     }
 }
 
-fn kind_of(name: &str) -> Kind {
+pub(crate) fn kind_of(name: &str) -> Kind {
     match name {
         "Read" => Kind::Read,
         "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => Kind::Edit,

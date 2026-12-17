@@ -1,11 +1,13 @@
 //! The Claude Code adapter: the one place Claude Code's own output is read. It turns that output
 //! into a saga as the session runs, and hands the sign-in's usage lines on.
 
+mod hook;
 mod translate;
 mod usage;
 
 pub mod lines;
 
+pub use hook::hook_call;
 pub use translate::{translate, translate_file, Translator, TOOL};
 pub use usage::{Pump, UsageTail};
 

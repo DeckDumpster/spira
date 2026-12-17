@@ -23,7 +23,7 @@
 2 confine.sh could
 1 credential.helper=!git-credential-app.sh
 1 dwarf-amend-block.sh
-2 dwarf-fence.sh
+1 dwarf-fence.sh
 1 dwarf-mail-deliver.sh
 1 dwarves heading
 1 dwarves.sh what

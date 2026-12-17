@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use dwarf::bd::BdCli;
 use dwarf::conf::{self, Conf, Rune};
+use dwarf::fence::{self, Verdict};
 use dwarf::ledger::Ledger;
 use dwarf::ports::{Env, RealExec, RealGit};
 use dwarf::run::{Deps, Mode, Run, State};
@@ -39,6 +40,7 @@ const SUBCOMMANDS: &[(&str, Subcommand)] = &[
     ("dwarf-named", run_dwarf_named),
     ("fast-tier", run_fast_tier),
     ("search-fence", run_search_fence),
+    ("tools-fence", run_tools_fence),
     ("bash-stdin", |_| run_bash_stdin()),
     ("stop", run_stop),
     ("capacity", run_capacity),
@@ -256,29 +258,50 @@ fn run_fast_tier(args: &[String]) -> i32 {
     }
 }
 
-/// `dwarf search-fence [--run <dir> --worktree <dir>]`: the PreToolUse hook reading the payload on
-/// stdin; a refusal is the block JSON on stdout, anything else prints nothing. Always exit 0.
+/// The value of `--name` among a fence's arguments.
+fn flag(args: &[String], name: &str) -> Option<String> {
+    args.iter()
+        .position(|a| a == name)
+        .and_then(|i| args.get(i + 1))
+        .cloned()
+}
+
+/// `dwarf search-fence [--run <dir> --worktree <dir>]`: a PreToolUse hook (fence.rs).
 fn run_search_fence(args: &[String]) -> i32 {
-    let flag = |name: &str| {
-        args.iter()
-            .position(|a| a == name)
-            .and_then(|i| args.get(i + 1))
-            .cloned()
-    };
-    let search = flag("--run").zip(flag("--worktree"));
-    let overridden = std::env::var_os(dwarf::restrict::FENCE_OVERRIDE).is_some();
-    let mut raw = String::new();
-    let _ = std::io::stdin().read_to_string(&mut raw);
-    let home = std::env::var("HOME").unwrap_or_default();
-    if let Some(out) = dwarf::search_fence::hook_output(
-        &raw,
-        search.as_ref().map(|(r, w)| (Path::new(r), Path::new(w))),
-        &home,
-        overridden,
-    ) {
-        println!("{out}");
-    }
-    0
+    fence::run("search-fence", args, |read| {
+        let call = match read {
+            Ok(c) => c,
+            Err(why) => return Verdict::Unread(why),
+        };
+        let search = flag(args, "--run").zip(flag(args, "--worktree"));
+        let search = search.as_ref().map(|(r, w)| (Path::new(r), Path::new(w)));
+        let overridden = std::env::var_os(dwarf::restrict::FENCE_OVERRIDE).is_some();
+        let home = std::env::var("HOME").unwrap_or_default();
+        dwarf::search_fence::judge(&call, search, &home, overridden)
+    })
+}
+
+/// `dwarf tools-fence --allow <rules> --deny <rules> [--worktree <dir>]`: a PreToolUse hook
+/// (fence.rs).
+fn run_tools_fence(args: &[String]) -> i32 {
+    fence::run("tools-fence", args, |read| {
+        let call = match read {
+            Ok(c) => c,
+            Err(why) => return Verdict::Unread(why),
+        };
+        let (Some(allow), Some(deny)) = (flag(args, "--allow"), flag(args, "--deny")) else {
+            return Verdict::Unread("a tools fence with no rules to judge by".into());
+        };
+        let worktree = flag(args, "--worktree");
+        let home = std::env::var("HOME").unwrap_or_default();
+        dwarf::tools_fence::judge(
+            &call,
+            &allow,
+            &deny,
+            worktree.as_deref().map(Path::new),
+            &home,
+        )
+    })
 }
 
 /// `dwarf bash-stdin`: the PreToolUse hook reading the payload on stdin; a rewrite is the JSON on

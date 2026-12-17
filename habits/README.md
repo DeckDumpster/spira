@@ -10,8 +10,9 @@ listed there. The `work` client also links the crate to read check rows.
 ## Interface
 
 One program, `habits`, started by the agent as a hook. It takes no arguments; the hook payload arrives as
-JSON on stdin (`session_id`, `cwd`, `hook_event_name`, `tool_input.file_path`). It answers on stdout with
-hook JSON and always exits 0.
+JSON on stdin (`session_id`, `cwd`, `hook_event_name` and the call, or a saga `call_started` entry with
+`version` and `work_tree`); the files are those the call changes. It answers on stdout with hook JSON and
+always exits 0.
 
 Config file `<repo>/.spira/habits.toml`:
 

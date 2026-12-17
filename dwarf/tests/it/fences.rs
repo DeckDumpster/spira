@@ -195,9 +195,15 @@ struct Fence {
 impl Fence {
     fn new() -> Fence {
         let dir = TempDir::new("dwarf-fence");
-        for d in ["run", "prod", ".config/spira"] {
+        for d in ["run", "prod", ".config/spira", "bin"] {
             std::fs::create_dir_all(dir.join(d)).unwrap();
         }
+        // The fence reads its call through the release's adapter.
+        std::os::unix::fs::symlink(
+            testkit::bin_exe("saga-adapter"),
+            dir.join("bin/saga-adapter"),
+        )
+        .unwrap();
         Fence { dir }
     }
     fn prod(&self) -> String {
@@ -215,7 +221,10 @@ impl Fence {
         let mut c = Command::new("bash");
         c.arg(spira().join("hooks/dwarf-fence.sh"))
             .env_clear()
-            .env("PATH", sys_path())
+            .env(
+                "PATH",
+                format!("{}:{}", self.dir.join("bin").display(), sys_path()),
+            )
             .env("HOME", &*self.dir)
             .env("SPIRA_RUN", self.run_dir())
             .env("SPIRA_PROD", self.prod())
@@ -576,8 +585,8 @@ fn the_fence_blocks_on_stdout_with_exit_zero_and_is_inert_outside_its_scope() {
     for raw in ["not json at all", ""] {
         let (rc, out) = f.feed(raw, &[DWARF]);
         assert!(
-            rc == 0 && !blocked(&out),
-            "a malformed payload fails open: {raw:?} rc={rc} {out}"
+            rc == 2 && !blocked(&out),
+            "a payload that cannot be read is refused: {raw:?} rc={rc} {out}"
         );
     }
 }
