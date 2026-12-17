@@ -1,10 +1,10 @@
-//! CHECK 7's call planner, pure: the reactive-then-planned loop of `_ck7_call_body` and the refusal
-//! ladder of `call_rune` (`call.rs`) over one [`CallWorld`] read up front, so the scheduler's
-//! `sentinel-call` task decides with no IO. The binary's `Sentinel::ck7_call_body` asks the
-//! same questions of the live host one at a time; this asks them of the snapshot, counting
-//! each call it plans as live so a later rune in the same pass sees the slot taken.
+//! CHECK 7's call planner, pure: slots handed out by rank across every rune, and the refusal
+//! ladder of `call_rune`, over one [`CallWorld`] read up front, so the scheduler's
+//! `sentinel-call` task decides with no IO. Each call it plans counts as live, so the next
+//! sees the slot taken.
 
 use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 pub fn parse_cache(text: &str) -> Vec<(String, usize)> {
@@ -16,40 +16,69 @@ pub fn parse_cache(text: &str) -> Vec<(String, usize)> {
         .collect()
 }
 
-/// A ready bead's claim rank (`law-a-beads-priority-is-a-floor`): express, then REWORK, then priority. Repairs
-/// sit above the operator's groups, and the groups between REWORK and priority belong to claim ranking alone.
+/// A ready bead's claim rank (`law-a-beads-priority-is-a-floor`): express, then REWORK, then a repair, then
+/// priority. The operator's groups belong to claim ranking alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rank {
     pub express: bool,
     pub rework: bool,
+    pub repair: bool,
     pub priority: i64,
 }
 
 impl Rank {
-    fn key(self) -> (bool, bool, std::cmp::Reverse<i64>) {
-        (self.express, self.rework, std::cmp::Reverse(self.priority))
+    fn key(self) -> (bool, bool, bool, std::cmp::Reverse<i64>) {
+        let priority = std::cmp::Reverse(self.priority);
+        (self.express, self.rework, self.repair, priority)
     }
 
     pub fn at_least(self, other: Rank) -> bool {
         self.key() >= other.key()
     }
+
+    fn word(self) -> String {
+        let p = format!("P{}", self.priority);
+        match (self.express, self.rework, self.repair) {
+            (true, ..) => format!("express {p}"),
+            (_, true, _) => format!("REWORK {p}"),
+            (_, _, true) => format!("repair {p}"),
+            _ => p,
+        }
+    }
+
+    /// `<express><rework><repair>:<priority>`.
+    fn parse(token: &str) -> Option<Rank> {
+        let (flags, priority) = token.split_once(':')?;
+        let flag = |i: usize| flags.get(i..=i).map(|f| f == "1");
+        Some(Rank {
+            express: flag(0)?,
+            rework: flag(1)?,
+            repair: flag(2)?,
+            priority: priority.parse().ok()?,
+        })
+    }
 }
 
-/// The best ready rank of each rune from `<rune> <n> <express> <rework> <priority>` lines; a rune
-/// whose line carries no rank is absent.
-pub fn parse_ranks(text: &str) -> BTreeMap<String, Rank> {
+/// What `bulk-ready-by-rune`'s `<rune> <n> <since> <rank>...` lines say of one rune's waiting work.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Waiting {
+    /// Since when its oldest ready bead has waited, in epoch seconds; `None` when unread.
+    pub since: Option<i64>,
+    /// Each ready bead's rank, best first; empty when unread.
+    pub ranks: Vec<Rank>,
+}
+
+/// The waiting work of each rune; a rune whose line carries none is absent.
+pub fn parse_waiting(text: &str) -> BTreeMap<String, Waiting> {
     text.lines()
         .filter_map(|l| {
-            let f: Vec<&str> = l.split_whitespace().collect();
-            let [name, _, express, rework, priority] = f[..] else {
-                return None;
+            let mut f = l.split_whitespace();
+            let (name, _, since) = (f.next()?, f.next()?, f.next()?);
+            let waiting = Waiting {
+                since: since.parse().ok(),
+                ranks: f.map(Rank::parse).collect::<Option<_>>().unwrap_or_default(),
             };
-            let rank = Rank {
-                express: express == "1",
-                rework: rework == "1",
-                priority: priority.parse().ok()?,
-            };
-            Some((name.to_string(), rank))
+            Some((name.to_string(), waiting))
         })
         .collect()
 }
@@ -129,8 +158,7 @@ pub struct Rune {
     pub elastic: bool,
     pub live: i64,
     pub ready: Option<i64>,
-    /// The rank of its best ready bead; `None` when it could not be read.
-    pub rank: Option<Rank>,
+    pub waiting: Waiting,
     /// The scarce resource classes this rune uses heavily (`RUNE_USES`).
     pub uses: Vec<String>,
     /// May start over a class limit (`RUNE_REACTIVE=1`, an explicit designation).
@@ -265,16 +293,59 @@ pub struct CallPlan {
     pub log: Vec<String>,
 }
 
-/// The reactive rune whose answer ends a round: the fleet ceiling and a waiting P0 never hold it.
+/// The reactive rune whose answer ends a round: the fleet ceiling never holds it.
 const MENDER: &str = "mender";
 
-#[derive(Clone)]
 struct Planner<'a> {
     w: &'a CallWorld,
     live: BTreeMap<String, i64>,
     ready: BTreeMap<String, Option<i64>>,
     plan: CallPlan,
     want_slot: BTreeMap<String, String>,
+    /// Who took the newest slot this pass, as a refusal says it.
+    winner: Option<Winner>,
+}
+
+struct Winner {
+    rune: String,
+    said: String,
+    ready: i64,
+    planned_non_elastic: bool,
+    rank_read: bool,
+}
+
+/// A rune's claim on the next slot: its next bead's rank and how long its oldest has waited.
+#[derive(Clone, Copy)]
+struct Bid<'a> {
+    rune: &'a Rune,
+    rank: Option<Rank>,
+}
+
+impl Bid<'_> {
+    /// `Less` takes the slot first: the mender, then the higher rank, then the longer wait. An
+    /// unread rank or wait is never taken for the lowest or newest; against it, and in a tie,
+    /// an elastic rune yields.
+    fn order(&self, other: &Bid) -> Ordering {
+        let yields = self.rune.elastic.cmp(&other.rune.elastic);
+        let mender = (other.rune.name == MENDER).cmp(&(self.rune.name == MENDER));
+        let rank = match (self.rank, other.rank) {
+            (Some(a), Some(b)) => b.key().cmp(&a.key()),
+            (a, b) => yields.then(a.is_some().cmp(&b.is_some())),
+        };
+        let wait = match (self.rune.waiting.since, other.rune.waiting.since) {
+            (Some(a), Some(b)) => a.cmp(&b),
+            (a, b) => yields.then(a.is_some().cmp(&b.is_some())),
+        };
+        mender.then(rank).then(wait).then(yields)
+    }
+
+    fn said(&self) -> String {
+        let rank = self.rank.map_or("rank unread".to_string(), Rank::word);
+        match self.rune.waiting.since {
+            Some(t) => format!("{rank}, waiting since {t}"),
+            None => format!("{rank}, wait unread"),
+        }
+    }
 }
 
 impl Planner<'_> {
@@ -535,15 +606,9 @@ impl Planner<'_> {
                 if live_all - self.calls_of(|_| true) >= max_live {
                     self.refuse_for_slot(&rune, why);
                 } else {
-                    self.refuse(f, why);
+                    self.refuse_outranked(&rune, why);
                 }
                 return false;
-            }
-            if rune.elastic && max_live - live_all == 1 {
-                if let Some(why) = self.slot_kept_for_other(&rune, pool) {
-                    self.refuse_for_slot(&rune, why);
-                    return false;
-                }
             }
         }
         let ready = match self.ready.get(f).copied().flatten() {
@@ -579,7 +644,8 @@ impl Planner<'_> {
                 if held - own >= bound {
                     self.refuse_for_slot(&rune, why);
                 } else {
-                    self.refuse(f, why);
+                    let won = self.winner.as_ref().map(|w| format!("; {}", w.said));
+                    self.refuse(f, why + &won.unwrap_or_default());
                 }
                 return false;
             }
@@ -602,9 +668,17 @@ impl Planner<'_> {
         } else {
             ""
         };
+        let said = self.bid(&rune).said();
         self.log(format!(
-            "CHECK7 {f}: {ready} ready, {free} free — calling{restricted}"
+            "CHECK7 {f}: {ready} ready, {free} free — calling{restricted} ({said})"
         ));
+        self.winner = Some(Winner {
+            rune: f.to_string(),
+            said: format!("{f} won the slot ({said})"),
+            ready,
+            planned_non_elastic: !rune.reactive && !rune.elastic,
+            rank_read: self.bid(&rune).rank.is_some(),
+        });
         if let Some(raw_max) = self.w.max_live_dwarves.filter(|_| rune.name == MENDER) {
             let live_all = self.live_total();
             if live_all >= raw_max {
@@ -622,26 +696,33 @@ impl Planner<'_> {
         true
     }
 
-    /// Why the last fleet slot stays from `elastic`: a non-elastic task rune that can be called
-    /// this pass has ready work ranking at least as high, or a rank that could not be read.
-    fn slot_kept_for_other(&self, elastic: &Rune, pool: Option<i64>) -> Option<String> {
-        let mine = elastic.rank;
-        self.w
-            .task
-            .iter()
-            .filter(|t| !t.elastic && self.w.call_refusal(&t.name).is_none())
-            .filter(|t| self.free(&t.name, pool) > 0)
-            .find_map(|t| {
-                let n = self.ready_of(&t.name).filter(|n| *n > 0)?;
-                let line = format!(
-                    "1 fleet slot remaining, held back — {} has {n} ready bead(s)",
-                    t.name
-                );
-                match (t.rank, mine) {
-                    (Some(theirs), Some(mine)) => theirs.at_least(mine).then_some(line),
-                    _ => Some(format!("{line}; a ready bead's rank could not be read")),
-                }
-            })
+    /// The next bead `rune` would be called for.
+    fn bid<'r>(&self, rune: &'r Rune) -> Bid<'r> {
+        let made = usize::try_from(self.calls_of(|r| r.name == rune.name)).unwrap_or(0);
+        let ranks = &rune.waiting.ranks;
+        let rank = ranks.get(made).or(ranks.first()).copied();
+        Bid { rune, rank }
+    }
+
+    /// A refusal for a slot this pass's own calls filled: it names who won it.
+    fn refuse_outranked(&mut self, rune: &Rune, full: String) {
+        let Some(w) = &self.winner else {
+            return self.refuse(&rune.name, full);
+        };
+        if !(rune.elastic && w.planned_non_elastic) {
+            let why = format!("{full}; {}", w.said);
+            return self.refuse(&rune.name, why);
+        }
+        let mut why = format!(
+            "1 fleet slot remaining, held back — {} has {} ready bead(s)",
+            w.rune, w.ready
+        );
+        if !w.rank_read || self.bid(rune).rank.is_none() {
+            why.push_str("; a ready bead's rank could not be read");
+        }
+        let line = format!("CHECK7 {}: {}", rune.name, w.said);
+        self.refuse(&rune.name, why);
+        self.log(line);
     }
 
     /// `preempt_for`: the fleet is full and a P0 express bead waits.
@@ -719,31 +800,28 @@ fn task_pool(w: &CallWorld, pool: Option<i64>) -> (bool, Option<i64>) {
     }
 }
 
-/// Calls every planned rune that may be called; returns how many calls it made.
-fn call_planned(
-    p: &mut Planner,
-    refusals: &BTreeMap<&str, String>,
-    mut pool: Option<i64>,
-    require_express: bool,
-) -> i64 {
+/// Hands the slots out one at a time to the highest bid: a reactive rune bids once a pass, a
+/// planned rune until it is refused or reaches the per-pass fill cap.
+fn call_in_order(p: &mut Planner, mut bidding: Vec<&Rune>, require_express: bool, pool: Option<i64>) {
     let w = p.w;
-    let mut made = 0;
-    for t in w
-        .task
-        .iter()
-        .filter(|t| !refusals.contains_key(t.name.as_str()))
+    let mut pool = pool;
+    while let Some(i) = (0..bidding.len()).min_by(|&a, &b| p.bid(bidding[a]).order(&p.bid(bidding[b])))
     {
-        let mut fill = 0;
-        while p.call(&t.name, pool, require_express) {
-            made += 1;
+        let r = bidding[i];
+        let called = if r.reactive {
+            p.call(&r.name, None, false)
+        } else {
+            p.call(&r.name, pool, require_express)
+        };
+        if called && !r.reactive {
             pool = pool.map(|n| (n - 1).max(0));
-            fill += 1;
-            if ck7_fill_cap(fill, pool, w.max_live_dwarves.unwrap_or(4)) {
-                break;
+            let fill = p.calls_of(|x| x.name == r.name);
+            if !ck7_fill_cap(fill, pool, w.max_live_dwarves.unwrap_or(4)) {
+                continue;
             }
         }
+        bidding.remove(i);
     }
-    made
 }
 
 /// The calls one CHECK 7 pass makes over `w`, and at most one preemption.
@@ -754,6 +832,7 @@ pub fn plan(w: &CallWorld) -> CallPlan {
         ready: BTreeMap::new(),
         plan: CallPlan::default(),
         want_slot: BTreeMap::new(),
+        winner: None,
     };
     for r in w.task.iter().chain(&w.reactive) {
         p.live.insert(r.name.clone(), r.live);
@@ -812,11 +891,9 @@ pub fn plan(w: &CallWorld) -> CallPlan {
             }
         }
     }
-    let pool: Option<i64> = None;
     let limit = p.tightest_task_limit();
     p.set_task_limit(limit);
     let mut hold: Option<String> = None;
-    let mut reserve: Option<(i64, String)> = None;
     if !w.reactive.is_empty() {
         match &w.urgent {
             Some(u) if u.iter().any(|b| b.p0 || b.express) => {
@@ -829,46 +906,31 @@ pub fn plan(w: &CallWorld) -> CallPlan {
                     .map(|b| b.id.as_str())
                     .collect();
                 hold = Some(format!("urgent bead(s) unclaimed: {}", ids.join(" ")));
-                let p0s: Vec<&str> = u.iter().filter(|b| b.p0).map(|b| b.id.as_str()).collect();
-                if !p0s.is_empty() && w.max_live_dwarves.is_some() {
-                    let mut dry = p.clone();
-                    let (require_express, dry_pool) = task_pool(w, pool);
-                    let takeable = call_planned(&mut dry, &refusals, dry_pool, require_express);
-                    let held = takeable.min(i64::try_from(p0s.len()).unwrap_or(i64::MAX));
-                    if held > 0 {
-                        reserve = Some((held, p0s.join(" ")));
-                    }
-                }
             }
             Some(_) => {}
             None => hold = Some("the urgent read did not answer".into()),
         }
     }
+    let mut bidding = vec![];
     for r in w
         .reactive
         .iter()
+        .chain(&w.task)
         .filter(|r| !refusals.contains_key(r.name.as_str()))
     {
         match &hold {
-            Some(why) if r.name != MENDER && r.uses.iter().any(|c| w.limits.contains_key(c)) => {
+            Some(why)
+                if r.reactive
+                    && r.name != MENDER
+                    && r.uses.iter().any(|c| w.limits.contains_key(c)) =>
+            {
                 p.refuse(&r.name, format!("yielding — {why}"));
             }
-            _ => {
-                if let (Some((held, ids)), Some(max)) = (&reserve, w.max_live_dwarves) {
-                    if r.name != MENDER && max - p.live_total() <= *held {
-                        p.refuse(
-                            &r.name,
-                            format!("fleet slot held for waiting P0 bead(s): {ids}"),
-                        );
-                        continue;
-                    }
-                }
-                p.call(&r.name, None, false);
-            }
+            _ => bidding.push(r),
         }
     }
-    let (require_express, pool) = task_pool(w, pool);
-    call_planned(&mut p, &refusals, pool, require_express);
+    let (require_express, pool) = task_pool(w, None);
+    call_in_order(&mut p, bidding, require_express, pool);
     p.plan.bound = p.bound();
     let called: Vec<&str> = p.plan.calls.iter().map(|c| c.rune.as_str()).collect();
     p.plan.uncalled.retain(|r, _| !called.contains(&r.as_str()));

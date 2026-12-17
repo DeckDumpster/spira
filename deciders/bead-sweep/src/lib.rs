@@ -723,6 +723,7 @@ fn holders_outrank(
     let item = Rank {
         express: r.express,
         rework: r.state == "REWORK",
+        repair: false,
         priority: item.priority,
     };
     limit.holders.iter().all(|h| {
@@ -739,6 +740,7 @@ fn holders_outrank(
             || Rank {
                 express: row.express,
                 rework: false,
+                repair: false,
                 priority: bead.priority,
             }
             .at_least(item)

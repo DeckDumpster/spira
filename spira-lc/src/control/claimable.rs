@@ -545,10 +545,14 @@ fn answer<B: Backend>(
         .into_iter()
         .filter_map(|r| Some((r.get("id")?.as_str()?.to_string(), r)))
         .collect();
+    let published = store
+        .readiness_of(&views.keys().map(String::as_str).collect::<Vec<_>>(), rev)
+        .map_err(|e| e.to_string())?;
     let beads: Vec<_> = views
         .iter()
         .map(|(id, v)| {
             json!({
+                "claimable_since": published.get(id).and_then(|r| r.claimable_since.as_deref()),
                 "bead_id": id, "verdict": v.verdict, "blocker": v.blocker, "runes": v.runes, "missing": v.missing,
                 "ready_but_for_scope": v.ready_but_for_scope,
                 "depth": v.depth, "stack": v.stack, "gates": v.gates, "row": state::listed(&rows[id], None),

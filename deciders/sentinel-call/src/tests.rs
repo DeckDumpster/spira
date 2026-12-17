@@ -688,9 +688,9 @@ fn slot_world(
         },
     );
     s.live_by_rune = [("builder".into(), builder.0), ("batcher".into(), batcher.0)].into();
-    s.rank_by_rune = [("builder", builder.1), ("batcher", batcher.2)]
+    s.waiting_by_rune = [("builder", builder.1), ("batcher", batcher.2)]
         .into_iter()
-        .filter_map(|(r, rank)| Some((r.to_string(), rank?)))
+        .filter_map(|(r, rank)| Some((r.to_string(), waiting(None, &[rank?]))))
         .collect();
     s.max_live = Some(6);
     s.max_dwarves = Some(6);
@@ -701,8 +701,16 @@ fn rank(express: bool, priority: i64) -> Option<plan::Rank> {
     Some(plan::Rank {
         express,
         rework: false,
+        repair: false,
         priority,
     })
+}
+
+fn waiting(since: Option<i64>, ranks: &[plan::Rank]) -> plan::Waiting {
+    plan::Waiting {
+        since,
+        ranks: ranks.to_vec(),
+    }
 }
 
 #[test_id(tdkwc18)]
@@ -778,6 +786,114 @@ fn the_mender_is_called_with_a_p0_express_builder_item_waiting() {
     assert_eq!(called(&observed(&s, &observing(), NOW)), ["mender"]);
 }
 
+/// A full fleet but one slot, with one ready bead for each `(rune, reactive, since, rank)`.
+fn one_slot(runes: &[(&str, bool, i64, plan::Rank)]) -> Snapshot {
+    let mut s = snap(&runes.iter().map(|r| (r.0, 1)).collect::<Vec<_>>());
+    for (name, reactive, since, rank) in runes {
+        s.runes.insert(
+            name.to_string(),
+            RuneCfg {
+                reactive: *reactive,
+                ..RuneCfg::default()
+            },
+        );
+        s.waiting_by_rune
+            .insert(name.to_string(), waiting(Some(*since), &[*rank]));
+    }
+    s.other_live = 5;
+    s.max_live = Some(6);
+    s
+}
+
+fn p(priority: i64) -> plan::Rank {
+    rank(false, priority).unwrap()
+}
+
+fn urgent_p0(id: &str) -> Option<Vec<UrgentBead>> {
+    Some(vec![UrgentBead {
+        id: id.into(),
+        p0: true,
+        express: false,
+    }])
+}
+
+#[test_id(tmrmipk)]
+#[test]
+fn the_one_free_slot_goes_to_the_highest_ranked_reactive_rune_whatever_the_roster_order() {
+    let s = one_slot(&[
+        ("skuld", true, 1, p(2)),
+        ("source-check", true, 3, p(0)),
+        ("root-cause", true, 2, p(1)),
+    ]);
+    let d = observed(&s, &observing(), NOW);
+    assert_eq!(called(&d), ["source-check"]);
+    let why = &d.carry.uncalled.unwrap()["skuld"];
+    assert!(why.contains("source-check won the slot (P0, waiting since 3)"), "{why}");
+}
+
+#[test_id(tmnhl7c)]
+#[test]
+fn a_planned_p1_takes_the_slot_ahead_of_a_reactive_p2() {
+    let s = one_slot(&[("skuld", true, 1, p(2)), ("builder", false, 2, p(1))]);
+    assert_eq!(called(&observed(&s, &observing(), NOW)), ["builder"]);
+}
+
+#[test_id(tauckw2)]
+#[test]
+fn between_p0s_the_longer_wait_wins_over_the_planned_rune() {
+    let mut s = one_slot(&[("builder", false, 9, p(0)), ("skuld", true, 1, p(0))]);
+    s.urgent = urgent_p0("sp-x");
+    assert_eq!(called(&observed(&s, &observing(), NOW)), ["skuld"]);
+}
+
+#[test_id(tz67uwy)]
+#[test]
+fn a_planned_p0_takes_the_slot_ahead_of_a_reactive_p2_that_waited_longer() {
+    let mut s = one_slot(&[("skuld", true, 1, p(2)), ("builder", false, 9, p(0))]);
+    s.urgent = urgent_p0("sp-x");
+    assert_eq!(called(&observed(&s, &observing(), NOW)), ["builder"]);
+}
+
+#[test_id(t4gsaz9)]
+#[test]
+fn equal_ranks_go_to_the_longer_wait_whichever_comes_first_in_the_roster() {
+    for (first, second) in [(9, 1), (1, 9)] {
+        let s = one_slot(&[("skuld", true, first, p(1)), ("root-cause", true, second, p(1))]);
+        let longer = if first < second { "skuld" } else { "root-cause" };
+        assert_eq!(called(&observed(&s, &observing(), NOW)), [longer]);
+    }
+}
+
+#[test_id(tu4yj06)]
+#[test]
+fn a_single_flight_rune_with_a_live_dwarf_leaves_the_slot_to_the_next_rank() {
+    let mut s = one_slot(&[("skuld", true, 1, p(0)), ("root-cause", true, 2, p(2))]);
+    s.runes.get_mut("skuld").unwrap().single_flight = true;
+    s.live_by_rune.insert("skuld".into(), 1);
+    s.other_live = 4;
+    assert_eq!(called(&observed(&s, &observing(), NOW)), ["root-cause"]);
+}
+
+#[test_id(td6sqqc)]
+#[test]
+fn a_planned_runes_lower_ranked_beads_do_not_ride_in_on_its_best() {
+    let mut s = one_slot(&[("builder", false, 1, p(0)), ("skuld", true, 2, p(1))]);
+    s.ready_by_rune.insert("builder".into(), Some(3));
+    s.waiting_by_rune
+        .insert("builder".into(), waiting(Some(1), &[p(0), p(2), p(2)]));
+    s.other_live = 4;
+    let d = observed(&s, &observing(), NOW);
+    assert_eq!(called(&d), ["builder", "skuld"]);
+}
+
+#[test_id(tv2oqqz)]
+#[test]
+fn a_repair_outranks_a_fresh_bead_of_higher_priority() {
+    let repair = plan::Rank { repair: true, ..p(2) };
+    let s = one_slot(&[("skuld", true, 1, p(0)), ("root-cause", true, 2, repair)]);
+    assert_eq!(called(&observed(&s, &observing(), NOW)), ["root-cause"]);
+}
+
 #[test_id(trnefov)]
 #[test]
 fn the_next_wake_is_the_soonest_of_a_snooze_a_capacity_pause_and_a_marker_still_to_come() {
@@ -803,10 +919,11 @@ fn the_next_wake_is_the_soonest_of_a_snooze_a_capacity_pause_and_a_marker_still_
 #[test_id(twcqai2)]
 #[test]
 fn the_bulk_ready_lines_carry_each_runes_best_rank() {
-    let r = plan::parse_ranks("builder 3 1 0 0\nbatcher 1 0 0 2\nspike 0\n");
-    assert_eq!(r["builder"], rank(true, 0).unwrap());
-    assert_eq!(r["batcher"], rank(false, 2).unwrap());
+    let r = plan::parse_waiting("builder 3 50 100:0 000:2\nbatcher 1 - 000:2\nspike 0\n");
+    assert_eq!(r["builder"].ranks[0], rank(true, 0).unwrap());
+    assert_eq!(r["batcher"].ranks[0], rank(false, 2).unwrap());
     assert!(!r.contains_key("spike"));
+    assert_eq!((r["builder"].since, r["batcher"].since), (Some(50), None));
 }
 
 #[test_id(t0w0bgq)]

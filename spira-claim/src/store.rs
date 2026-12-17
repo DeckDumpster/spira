@@ -96,7 +96,7 @@ pub struct Config {
     pub runes: String,
     /// `SPIRA_INCIDENT_LABEL` — an incident never stacks on a fix that has not landed.
     pub incident_label: String,
-    /// The labels that mark an item a repair; read only under a bias.
+    /// The labels that mark an item a repair; read under a bias and to rank a rune's waiting work.
     pub repair_labels: RepairLabels,
     /// `SPIRA_PILGRIM_LABEL` — a pilgrimage never stacks on a fix that has not landed.
     pub pilgrim_label: String,
@@ -408,7 +408,12 @@ impl Store {
                 };
                 let express = rank::express_ids(&serde_json::Value::Array(vec![b["row"].clone()]).to_string())?.contains(&id);
                 let ready_but_for_scope = b["ready_but_for_scope"].as_bool().unwrap_or(false);
-                Ok(ViewRow { id, verdict, runes, ready_but_for_scope, lifecycle, content, express })
+                let ready_since = [b["row"]["since"].clone(), b["row"]["unheld_at"].clone()]
+                    .iter()
+                    .filter_map(|v| v.as_i64().or_else(|| v.as_str()?.parse().ok()))
+                    .chain(b["claimable_since"].as_str().and_then(crate::ready::rfc3339_epoch))
+                    .max();
+                Ok(ViewRow { id, verdict, runes, ready_but_for_scope, lifecycle, content, express, ready_since })
             })
             .collect::<Result<Vec<_>, String>>()?;
         let bias = match v.get("bias").filter(|b| !b.is_null()) {
@@ -717,6 +722,8 @@ pub struct ViewRow {
     /// The plan row `claimable` carried: what ranking and scope read. `None` is a bead the content store holds no plan row for; an `Err` is a content store that could not be read.
     pub content: Result<Option<ReadyRow>, String>,
     pub express: bool,
+    /// The latest of the row's state entry, its last blocker landing and its last hold lifting.
+    pub ready_since: Option<i64>,
 }
 
 /// The condition key a refused readiness publish raises.

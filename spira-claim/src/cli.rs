@@ -1100,6 +1100,7 @@ struct Viewed {
     runes: HashMap<String, Vec<String>>,
     lifecycle: HashMap<String, LifecycleRow>,
     express: BTreeSet<String>,
+    ready_since: HashMap<String, i64>,
     /// The REWORK beads the claim path left out, with the rule that did it.
     dropped: Vec<Dropped>,
     /// The rows [`withhold_full`] took a rune off.
@@ -1241,6 +1242,10 @@ fn viewed(a: &Args, env: &Env, st: &Store) -> Result<Viewed, String> {
         .iter()
         .map(|v| (v.id.clone(), v.runes.clone()))
         .collect();
+    let ready_since = view
+        .iter()
+        .filter_map(|v| Some((v.id.clone(), v.ready_since?)))
+        .collect();
     let lifecycle = view.into_iter().map(|v| (v.id, v.lifecycle)).collect();
     let groups = match bias {
         Some(b) => Some(Groups {
@@ -1258,6 +1263,7 @@ fn viewed(a: &Args, env: &Env, st: &Store) -> Result<Viewed, String> {
         runes,
         lifecycle,
         express,
+        ready_since,
         dropped,
         leased_out: BTreeSet::new(),
         groups,
@@ -1725,7 +1731,9 @@ pub const NOT_PUBLISHED: &str = "readiness not published";
 /// `bulk-ready-by-rune`'s answer.
 #[derive(Debug, Default)]
 pub struct ReadyByRune {
-    /// `<rune> <n>` lines, empty when no rune has a claim partition.
+    /// `<rune> <n>` lines, a rune with ready work followed by since when its oldest has waited
+    /// (`-`: unread) and each ready bead's rank, best first, as `<express><rework><repair>:<priority>`
+    /// (none when the ranks are unread); empty when no rune has a claim partition.
     pub lines: String,
     pub warnings: Vec<String>,
 }
@@ -1819,25 +1827,37 @@ fn ready_by_rune_over(
     if let Err(e) = machine_judged(a, env, &st, true) {
         warnings.push(format!("{NOT_PUBLISHED}: {}", first_line(&e)));
     }
+    let repair_labels = env.config.repair_labels.get();
+    if let Err(why) = &repair_labels {
+        warnings.push(format!(
+            "no rune's rank is read: the repair labels cannot be read: {why}"
+        ));
+    }
+    let labels = repair_labels.as_deref().unwrap_or_default();
+    let lineage = bias_pure::Bias::new(&[], labels, |id| view.rows.iter().find(|x| x.id == id));
     let rank_of = |r: &rank::ReadyRow| {
         let rework = view
             .lifecycle
             .get(&r.id)
             .is_some_and(|l| l.state == lifecycle::bead::BeadState::Rework);
-        (view.express.contains(&r.id), rework, r.prio())
+        let repair = lineage.place(r).repair;
+        (view.express.contains(&r.id), rework, repair, r.prio())
     };
-    let counts = ready::bucket_ranked(&view.rows, &view.runes, &parts, &rank_of);
+    let since_of = |r: &rank::ReadyRow| view.ready_since.get(&r.id).copied();
+    let counts = ready::bucket_ranked(&view.rows, &view.runes, &parts, &rank_of, &since_of);
     let lines = counts
         .into_iter()
-        .fold(String::new(), |mut s, (name, n, best)| {
-            match best {
-                Some((x, rw, prio)) => s.push_str(&format!(
-                    "{name} {n} {} {} {prio}\n",
-                    u8::from(x),
-                    u8::from(rw)
-                )),
-                None => s.push_str(&format!("{name} {n}\n")),
+        .fold(String::new(), |mut s, (name, n, ranks, since)| {
+            s.push_str(&format!("{name} {n}"));
+            if n > 0 {
+                let since = since.map_or_else(|| "-".to_string(), |t| t.to_string());
+                s.push_str(&format!(" {since}"));
+                for (x, rw, repair, prio) in ranks.into_iter().filter(|_| repair_labels.is_ok()) {
+                    let (x, rw, repair) = (u8::from(x), u8::from(rw), u8::from(repair));
+                    s.push_str(&format!(" {x}{rw}{repair}:{prio}"));
+                }
             }
+            s.push('\n');
             s
         });
     Ok(ReadyByRune { lines, warnings })

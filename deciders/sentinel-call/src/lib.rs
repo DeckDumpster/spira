@@ -159,8 +159,8 @@ pub struct Snapshot {
     pub capacity_by_rune: BTreeMap<String, Capacity>,
     pub live_by_rune: BTreeMap<String, u32>,
     pub ready_by_rune: BTreeMap<String, Option<u32>>,
-    /// The rank of each rune's best ready bead; a rune absent here has none read.
-    pub rank_by_rune: BTreeMap<String, plan::Rank>,
+    /// The ranks and longest wait of each rune's ready beads; a rune absent here has none read.
+    pub waiting_by_rune: BTreeMap<String, plan::Waiting>,
     /// `None` when the machine could not answer: the reactive runes yield.
     pub urgent: Option<Vec<UrgentBead>>,
     pub express_ready: Option<u32>,
@@ -229,7 +229,7 @@ impl ReadAt {
 pub struct Reading {
     pub at: ReadAt,
     pub ready_by_rune: BTreeMap<String, Option<u32>>,
-    pub rank_by_rune: BTreeMap<String, plan::Rank>,
+    pub waiting_by_rune: BTreeMap<String, plan::Waiting>,
     pub urgent: Option<Vec<UrgentBead>>,
     pub express_ready: Option<u32>,
 }
@@ -482,7 +482,7 @@ pub fn call_world(snap: &Snapshot) -> plan::CallWorld {
                 .copied()
                 .flatten()
                 .map(i64::from),
-            rank: snap.rank_by_rune.get(&name).copied(),
+            waiting: snap.waiting_by_rune.get(&name).cloned().unwrap_or_default(),
             single_flight: cfg.single_flight,
             elastic: cfg.elastic,
             uses: cfg.uses,
@@ -914,7 +914,7 @@ impl Decide {
         next.reading = snap.read_at.clone().map(|at| Reading {
             at,
             ready_by_rune: snap.ready_by_rune.clone(),
-            rank_by_rune: snap.rank_by_rune.clone(),
+            waiting_by_rune: snap.waiting_by_rune.clone(),
             urgent: snap.urgent.clone(),
             express_ready: snap.express_ready,
         });
