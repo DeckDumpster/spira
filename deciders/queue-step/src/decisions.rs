@@ -772,28 +772,118 @@ fn a_forge_repo_hands_off_its_cut_without_a_publish() {
     assert_eq!(tags, [CUT_WANTED, CUT_WANTED]);
 }
 
+fn settling_worlds() -> [(World, &'static str); 2] {
+    [
+        (World::new("queue.local").said("MERGED", None), RECONCILE),
+        (green().base_moved(), SWEEP),
+    ]
+}
+
+#[test_id(tg7w2hq)]
+#[test]
+fn a_settling_leg_whose_end_is_never_heard_is_found_over_at_its_cap() {
+    for (w, effect) in settling_worlds() {
+        let d = w.look(&Carry::default(), NOW);
+        let cap = NOW + JUDGEMENT_CAP_MS;
+        assert_eq!(d.next_wake_ms, Some(cap + 1), "{effect}");
+        let woke = w.turn(Event::Woke, &d.carry, NOW);
+        assert_eq!(names(&woke), [OBSERVE, UNIT_FACTS], "{effect}");
+        let lost = w.answer(only(&d, effect), lost(), &d.carry, NOW);
+        assert_eq!(state_of(&lost.carry), State::Settling, "{effect}");
+        assert_eq!(state_of(&w.look(&lost.carry, cap).carry), State::Settling);
+
+        let open = w.look(&lost.carry, cap + 1);
+        assert_eq!(rc(&open.carry).leg, None, "{effect}");
+        assert_eq!(
+            open.next_wake_ms,
+            decider::retry_at_ms(1, cap + 1),
+            "{effect}"
+        );
+        let closed = w.clone().no_round().look(&lost.carry, cap + 1);
+        assert!(
+            emitted(&closed).contains(&(BATCHER_LOCAL_STREAM, CUT_WANTED)),
+            "{effect}: {:?}",
+            closed.effects
+        );
+    }
+}
+
+#[test_id(tk3v9ne)]
+#[test]
+fn a_settling_leg_that_will_not_start_or_keeps_failing_backs_off_and_then_arms_no_wake() {
+    for (w, effect) in settling_worlds() {
+        let d = w.look(&Carry::default(), NOW);
+        let refused = w.answer(
+            only(&d, effect),
+            Answer::Failed("no unit".into()),
+            &d.carry,
+            NOW,
+        );
+        assert_eq!(rc(&refused.carry).leg, None, "{effect}");
+        assert_eq!(
+            rc(&refused.carry).leg_retry.as_ref().map(|r| r.failures),
+            Some(1),
+            "{effect}"
+        );
+
+        let (mut carry, mut at) = (Carry::default(), NOW);
+        for failures in 1..=decider::RETRIES + 1 {
+            let d = w.look(&carry, at);
+            let unit = step_in(only(&d, effect)).unit;
+            let failed = w.ran(NAME, &unit, Exit::Code(1), &d.carry, at);
+            let due = decider::retry_at_ms(failures, at);
+            assert_eq!(failed.next_wake_ms, due, "{effect} failure {failures}");
+            carry = failed.carry;
+            at = due.unwrap_or(at + CADENCE_MS);
+        }
+    }
+}
+
 #[test_id(tofwfpd)]
 #[test]
 fn a_settling_batch_cuts_once_its_reconcile_sweep_or_notify_answers_and_a_rerun_just_releases() {
-    let settling = [
-        (World::new("queue.local").said("MERGED", None), RECONCILE),
-        (green().base_moved(), SWEEP),
-        (fault().retries("0"), NOTIFY),
-    ];
-    for (w, effect) in settling {
+    let told = fault().retries("0");
+    let d = told.look(&Carry::default(), NOW);
+    assert_eq!(state_of(&d.carry), State::Settling);
+    let answered = told.answer(only(&d, NOTIFY), ok(), &d.carry, NOW);
+    assert!(emitted(&answered).contains(&(BATCHER_LOCAL_STREAM, CUT_WANTED)));
+    assert_eq!(rc(&answered.carry).settled.as_deref(), Some("b1:3"));
+    for (w, effect) in settling_worlds() {
         let d = w.look(&Carry::default(), NOW);
         assert_eq!(state_of(&d.carry), State::Settling, "{effect}");
-        let answered = w.answer(only(&d, effect), ok(), &d.carry, NOW);
-        assert!(
-            emitted(&answered).contains(&(BATCHER_LOCAL_STREAM, CUT_WANTED)),
-            "{effect}: {:?}",
-            answered.effects
-        );
+        let started = w.answer(only(&d, effect), ok(), &d.carry, NOW);
+        assert!(started.effects.is_empty(), "{effect}: {:?}", started.effects);
+        assert_eq!(rc(&started.carry).settled, None, "{effect}");
+
+        let unit = step_in(only(&d, effect)).unit;
+        let failed = w.ran(NAME, &unit, Exit::Code(1), &started.carry, NOW + 1);
+        assert!(emitted(&failed).is_empty(), "{effect}: {:?}", failed.effects);
+        assert_eq!(rc(&failed.carry).settled, None, "{effect}");
+        let due = decider::retry_at_ms(1, NOW + 1).unwrap();
+        let early = w.look(&failed.carry, due - 1);
+        assert!(names(&early).is_empty(), "{effect}: {:?}", early.effects);
+        assert_eq!(early.next_wake_ms, Some(due), "{effect}");
+        let again = w.look(&early.carry, due);
+        let unit = step_in(only(&again, effect)).unit;
+
+        let second = w.ran(NAME, &unit, Exit::Code(1), &again.carry, due);
         assert_eq!(
-            rc(&answered.carry).settled.as_deref(),
-            Some("b1:3"),
+            rc(&second.carry).leg_retry.as_ref().and_then(|r| r.at_ms),
+            decider::retry_at_ms(2, due),
             "{effect}"
         );
+        let gone = w.clone().no_round().look(&second.carry, due + 1);
+        assert_eq!(gone.next_wake_ms, None, "{effect}");
+        assert!(names(&gone).is_empty(), "{effect}: {:?}", gone.effects);
+
+        let well = w.ran(NAME, &unit, Exit::Code(0), &again.carry, due);
+        assert!(
+            emitted(&well).contains(&(BATCHER_LOCAL_STREAM, CUT_WANTED)),
+            "{effect}: {:?}",
+            well.effects
+        );
+        assert_eq!(rc(&well.carry).settled.as_deref(), Some("b1:3"), "{effect}");
+        assert_eq!(rc(&well.carry).leg_retry, None, "{effect}");
     }
     let d = fault().look(&Carry::default(), NOW);
     let answered = fault().answer(only(&d, RERUN), ok(), &d.carry, NOW);
@@ -1058,8 +1148,14 @@ fn every_row_of_the_state_table_is_reached_by_a_decision_and_a_move_off_the_tabl
         (
             "reconciled",
             reconciling.carry.clone(),
-            merged.answer(only(&reconciling, RECONCILE), ok(), &reconciling.carry, NOW),
+            merged.ran(NAME, "reconcile.b1", Exit::Code(0), &reconciling.carry, NOW),
             &[Outcome, EmittedLocal, Emitted],
+        ),
+        (
+            "reconcile failed",
+            reconciling.carry.clone(),
+            merged.ran(NAME, "reconcile.b1", Exit::Code(1), &reconciling.carry, NOW),
+            &[EffectFailed],
         ),
         (
             "rerun answered",

@@ -1,6 +1,6 @@
 ### `queue.step` (a)
 
-**Trigger:** 120 s; early wake on `batches/`, `lifecycle/`; `batch.settle_wanted`; `unit.ran` of its judgement leg
+**Trigger:** 120 s; early wake on `batches/`, `lifecycle/`; `batch.settle_wanted`; `unit.ran` of its judgement or settling leg
 
 **Reads:** Per `queue` and `queue.local` repository: the open batch, its pull request and check status from the forge, the standing publish record
 
@@ -8,4 +8,4 @@
 
 **Library:** `queue`, `forge`
 
-**On failure:** A wait that outlasts its bound (`SPIRA_QUEUE_WAIT_ACT_SEC`, or the stuck-run rule for a run in progress) is acted on once; an action that fails sends no mail, and the rule `spira-forge-batch-wait-stuck` pages. A busy repository is skipped, not failed. The land is compare-and-set on the batch state. A run is rerun at most once. A batch the Concierge claimed is left alone.
+**On failure:** A wait that outlasts its bound (`SPIRA_QUEUE_WAIT_ACT_SEC`, or the stuck-run rule for a run in progress) is acted on once; an action that fails sends no mail, and the rule `spira-forge-batch-wait-stuck` pages. A busy repository is skipped, not failed. The land is compare-and-set on the batch state. A merged batch is settled when the leg that reconciles or sweeps it exits 0; a failed one is run again with the failed-read backoff while the batch is open. A run is rerun at most once. A batch the Concierge claimed is left alone.

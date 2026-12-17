@@ -62,7 +62,7 @@ pub const CADENCE_MS: u64 = 120_000;
 pub const OBSERVE_DEADLINE_MS: u64 = 30_000;
 /// The actor `queue verdict` takes when the leg names none.
 const VERDICT_LEG_ACTOR: &str = "verdict";
-/// The judgement leg's cap (the contract's unverified 600 s): a leg with no `unit.ran` by then is failed.
+/// A judgement or settling leg's cap (the contract's unverified 600 s): none has a `unit.ran` by then, it is over.
 pub const JUDGEMENT_CAP_MS: u64 = 600_000;
 
 pub const ACTS: &[(&str, u64)] = &[
@@ -410,6 +410,8 @@ pub static TABLE: &[(State, Trigger, State)] = &[
     (State::Judging, Trigger::JudgementRanFailed, State::Idle),
     (State::Settling, Trigger::Outcome, State::Cutting),
     (State::Settling, Trigger::RerunAnswered, State::Idle),
+    // The settling leg failed: the batch is not settled.
+    (State::Settling, Trigger::EffectFailed, State::Idle),
     (State::Cutting, Trigger::EmittedLocal, State::Publishing),
     (State::Cutting, Trigger::EmittedForge, State::Idle),
     (State::Publishing, Trigger::Emitted, State::Idle),
@@ -443,7 +445,7 @@ pub struct RepoCarry {
     pub ended: Option<String>,
     #[serde(default)]
     pub ended_state: PrState,
-    /// The judgement leg's unit key and when it started.
+    /// The judgement or settling leg's unit key and when it started.
     #[serde(default)]
     pub leg: Option<String>,
     #[serde(default)]
@@ -456,10 +458,13 @@ pub struct RepoCarry {
     pub fault_batch: Option<String>,
     #[serde(default)]
     pub fault_at_ms: u64,
-    /// The base the judged batch was read on, for the cut its green judgement wants.
+    /// The settling legs of one batch that failed in a row.
+    #[serde(default)]
+    pub leg_retry: Option<LegRetry>,
+    /// The base the judged or settling batch was read on, for the cut its green leg wants.
     #[serde(default)]
     pub base: String,
-    /// The repo's mode when the judgement started (`queue.local` cuts and publishes, a forge repo cuts).
+    /// The repo's mode when the leg started (`queue.local` cuts and publishes, a forge repo cuts).
     #[serde(default)]
     pub mode: String,
     /// The `pr/<repo>/<n>` states this task has published for the repo's batch PRs.
@@ -480,6 +485,15 @@ pub struct RepoCarry {
     /// The actions taken on the batch's waits, so one is not repeated on unchanged inputs.
     #[serde(default)]
     pub acted: Vec<Acted>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LegRetry {
+    /// The batch, as `id:version`.
+    pub batch: String,
+    pub failures: u32,
+    /// When the next leg is due; none once the retries are spent, and the next wake runs it.
+    pub at_ms: Option<u64>,
 }
 
 /// An action the queue took on a wait of a batch, and when.
@@ -598,6 +612,14 @@ impl Step {
         Act::new(effect, self.key.clone())
             .with_input(serde_json::to_string(self).unwrap_or_default())
     }
+}
+
+fn reconcile_unit(batch: &str) -> String {
+    format!("reconcile.{batch}")
+}
+
+fn sweep_unit(repo: &str, at_ms: u64) -> String {
+    format!("sweep.{repo}.{at_ms}")
 }
 
 /// The judgement leg: the queue's verdict pass owns every kind of red.
@@ -810,6 +832,48 @@ impl Machine<'_> {
         self.rc.mode.clear();
     }
 
+    /// Starts the leg that settles the batch: it is settled only once that unit ends well.
+    fn settle_by(&mut self, effect: &str, unit: String, key: String, at: Step) {
+        self.rc.leg = Some(unit.clone());
+        self.rc.leg_at_ms = self.now_ms;
+        self.rc.leg_batch = self.rc.batch.clone();
+        self.rc.base = at.head.clone();
+        self.rc.mode = self.mode.clone();
+        self.acts.push(Step { key, unit, ..at }.act(effect));
+    }
+
+    fn settling_done(&mut self) {
+        self.go(Trigger::Outcome);
+        let base = std::mem::take(&mut self.rc.base);
+        self.rc.mode.clear();
+        self.rc.leg_retry = None;
+        self.cut(&base);
+        self.settle();
+    }
+
+    fn settling_failed(&mut self) {
+        self.go(Trigger::EffectFailed);
+        let batch = self.rc.batch.clone().unwrap_or_default();
+        let before = self.rc.leg_retry.as_ref().filter(|r| r.batch == batch);
+        let failures = before.map_or(0, |r| r.failures).saturating_add(1);
+        self.rc.leg_retry = Some(LegRetry {
+            batch,
+            failures,
+            at_ms: decider::retry_at_ms(failures, self.now_ms),
+        });
+        self.release();
+        self.rc.base.clear();
+        self.rc.mode.clear();
+    }
+
+    /// A failed settling leg of this batch is not yet due again.
+    fn backing_off(&self, batch: &str) -> bool {
+        self.rc
+            .leg_retry
+            .as_ref()
+            .is_some_and(|r| r.batch == batch && r.at_ms.is_some_and(|at| self.now_ms < at))
+    }
+
     /// The judgement leg ended with `exit` (its `unit.ran`, on this task's stream): a green
     /// judgement is recorded and the cut wanted on the base the batch was judged on.
     fn judged(&mut self, exit: Exit) {
@@ -907,6 +971,17 @@ impl Machine<'_> {
             }
             return;
         }
+        if self.rc.state == State::Settling && self.rc.leg.is_some() {
+            if self.now_ms.saturating_sub(self.rc.leg_at_ms) > JUDGEMENT_CAP_MS {
+                // Its end was never heard: the store says whether it settled the batch.
+                if repo.open_batch.as_ref().map(id_of) == self.rc.batch {
+                    self.settling_failed();
+                } else {
+                    self.settling_done();
+                }
+            }
+            return;
+        }
         if !matches!(self.rc.state, State::Idle | State::Waiting) {
             return;
         }
@@ -923,6 +998,7 @@ impl Machine<'_> {
             }
             self.rc.last_check = Check::None;
             self.rc.acted.clear();
+            self.rc.leg_retry = None;
             return;
         };
         let id = id_of(b);
@@ -966,6 +1042,7 @@ impl Machine<'_> {
             self.acts.push(
                 Step {
                     key: format!("{}/flip/{}", b.id, self.now_ms),
+                    unit: reconcile_unit(&b.id),
                     ..at
                 }
                 .act(RECONCILE),
@@ -990,16 +1067,15 @@ impl Machine<'_> {
             return;
         }
         if ended {
-            self.rc.ended = Some(id);
+            self.rc.ended = Some(id.clone());
             self.rc.ended_state = repo.pr_state;
-            self.go(Trigger::PrClosedOrMerged);
-            self.acts.push(
-                Step {
-                    key: b.id.clone(),
-                    ..at
-                }
-                .act(RECONCILE),
-            );
+            if self.backing_off(&id) {
+                self.rc.batch = None;
+                self.go(Trigger::Nothing);
+            } else {
+                self.go(Trigger::PrClosedOrMerged);
+                self.settle_by(RECONCILE, reconcile_unit(&b.id), b.id.clone(), at);
+            }
             return;
         }
         if b.batcher_owned && b.pr.is_none() && batches_on_store {
@@ -1007,6 +1083,7 @@ impl Machine<'_> {
             self.acts.push(
                 Step {
                     key: format!("{}/opening/{}", self.repo, self.now_ms),
+                    unit: sweep_unit(self.repo, self.now_ms),
                     ..at
                 }
                 .act(SWEEP),
@@ -1051,17 +1128,16 @@ impl Machine<'_> {
                     .act(PUSH),
                 );
             }
+            Check::Green if self.backing_off(&id) => {
+                self.rc.batch = None;
+                self.go(Trigger::Nothing);
+            }
             Check::Green => {
                 // The base moved under a green batch: the queue's own pass rebuilds it on the new
                 // base (`base_moved`, `ops/verdict.rs:1692`); its sweep is that leg.
                 self.go(Trigger::CheckGreenBaseMoved);
-                self.acts.push(
-                    Step {
-                        key: format!("{}/{}", self.repo, self.now_ms),
-                        ..at
-                    }
-                    .act(SWEEP),
-                );
+                let key = format!("{}/{}", self.repo, self.now_ms);
+                self.settle_by(SWEEP, sweep_unit(self.repo, self.now_ms), key, at);
             }
             Check::Red if self.too_soon(&self.rc.leg_batch, self.rc.leg_at_ms) => {
                 self.rc.batch = None;
@@ -1356,7 +1432,10 @@ impl Machine<'_> {
                 self.go(Trigger::RerunAnswered);
                 self.release();
             }
-            (State::Settling, RECONCILE | SWEEP | NOTIFY) => {
+            // Started, or unknown: the unit's end says the rest.
+            (State::Settling, RECONCILE | SWEEP) if ok || lost => {}
+            (State::Settling, RECONCILE | SWEEP) => self.settling_failed(),
+            (State::Settling, NOTIFY) => {
                 self.go(Trigger::Outcome);
                 self.cut(&s.head);
                 self.settle();
@@ -1478,33 +1557,41 @@ fn held_line(repo: &str, b: &OpenBatch, check: Check) -> String {
     format!("batch {} PR #{} CI {answer}: held for {} — settle with queue verdict {repo} as {}{release}", b.id, b.pr.unwrap_or_default(), b.owner, b.owner)
 }
 
-/// When a clock the carry holds next runs out: the judgement cap past its leg's start, and the spacing after the
-/// last harness fault of the batch still waiting. A leg's spacing arms no look: a delivery wakes the batch.
+/// When a clock the carry holds next runs out: the cap past a running leg's start, a failed settling leg's retry,
+/// and the spacing after the last harness fault of the batch still waiting. A leg's spacing arms no look: a delivery wakes the batch.
 pub fn next_due(carry: &Carry, now_ms: u64) -> Option<u64> {
     carry
         .repos
         .values()
         .flat_map(|rc| {
-            let judging =
-                (rc.state == State::Judging).then_some(rc.leg_at_ms + JUDGEMENT_CAP_MS + 1);
+            let running = leg_running(rc).map(|_| rc.leg_at_ms + JUDGEMENT_CAP_MS + 1);
+            let retry = rc.leg_retry.as_ref().and_then(|r| r.at_ms);
             let spaced = |last: &Option<String>, at: u64| {
                 (*last == rc.batch && rc.batch.is_some()).then_some(at + CADENCE_MS)
             };
             let waiting = rc.waiting.as_ref().and_then(|w| w.look_ms);
-            [judging, spaced(&rc.fault_batch, rc.fault_at_ms), waiting]
+            let fault = spaced(&rc.fault_batch, rc.fault_at_ms);
+            [running, retry, fault, waiting]
         })
         .flatten()
         .filter(|at| *at > now_ms)
         .min()
 }
 
-/// The judgement leg's end, delivered on this task's stream: the repo judging it moves at once.
+/// The unit key of the judgement or settling leg in flight.
+fn leg_running(rc: &RepoCarry) -> Option<&str> {
+    rc.leg
+        .as_deref()
+        .filter(|_| matches!(rc.state, State::Judging | State::Settling))
+}
+
+/// A leg's end, delivered on this task's stream: the repo it runs for moves at once.
 pub fn on_ran(carry: &Carry, ran: &UnitRan, now_ms: u64) -> Option<(Carry, Vec<Act>)> {
     let key = ran.key_for(NAME)?;
     let (repo, rc) = carry
         .repos
         .iter()
-        .find(|(_, rc)| rc.state == State::Judging && rc.leg.as_deref() == Some(key.as_str()))?;
+        .find(|(_, rc)| leg_running(rc) == Some(key.as_str()))?;
     let mut next = carry.clone();
     let mut m = Machine {
         repo,
@@ -1514,7 +1601,11 @@ pub fn on_ran(carry: &Carry, ran: &UnitRan, now_ms: u64) -> Option<(Carry, Vec<A
         now_ms,
         wait: None,
     };
-    m.judged(ran.exit);
+    match rc.state {
+        State::Judging => m.judged(ran.exit),
+        _ if green(ran.exit) => m.settling_done(),
+        _ => m.settling_failed(),
+    }
     let acts = m.acts;
     store(&mut next, repo, m.rc);
     Some((next, acts))
@@ -1925,7 +2016,7 @@ impl Decide {
         }
     }
 
-    /// The observe, and a `unit.facts` read for each judgement leg in flight, so a leg whose
+    /// The observe, and a `unit.facts` read for each leg in flight, so a leg whose
     /// `unit.ran` was lost still ends.
     fn observe(&self, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
         let judged: BTreeMap<String, OpenBatch> = input
@@ -1968,8 +2059,7 @@ impl Decide {
                 .carried
                 .repos
                 .values()
-                .filter(|rc| rc.state == State::Judging)
-                .filter_map(|rc| rc.leg.as_deref())
+                .filter_map(leg_running)
                 .filter_map(|key| UnitHandle::of(NAME, key).ok())
                 .map(|handle| {
                     Effect::Probe(Request {
@@ -2084,15 +2174,25 @@ impl Decide {
         }
     }
 
-    /// A leg ended: the repo judging it moves at once and the next look is now.
+    /// A leg ended: the repo it runs for moves at once and the next look is now.
     fn ran(&self, input: &Input<'_, Carry, Config>, ran: &UnitRan) -> Decision<Carry> {
         let Some((next, acts)) = on_ran(input.carried, ran, input.now_ms) else {
             return self.unchanged(input, None);
         };
+        // A failed settling leg waits out its backoff: an immediate look would run it unspaced once that is spent.
+        let failed = next.repos.iter().any(|(repo, rc)| {
+            let before = input.carried.repos.get(repo).and_then(|r| r.leg_retry.as_ref());
+            rc.leg_retry.is_some() && rc.leg_retry.as_ref() != before
+        });
+        let next_wake_ms = if failed {
+            next_due(&next, input.now_ms)
+        } else {
+            Some(input.now_ms)
+        };
         Decision {
             effects: effects_of(acts),
             carry: next,
-            next_wake_ms: Some(input.now_ms),
+            next_wake_ms,
         }
     }
 

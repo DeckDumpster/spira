@@ -514,7 +514,7 @@ pub fn eject(e: &Env, _: &str, spec: &EffectSpec) -> Result<String, String> {
 /// A closed or merged batch PR: the queue's verdict pass reconciles it (`ops/reconcile.rs`).
 pub fn reconcile(e: &Env, _: &str, spec: &EffectSpec) -> Result<String, String> {
     let s = step(spec)?;
-    let started = queue_leg(e, &format!("reconcile.{}", s.batch), &["verdict", &s.repo])?;
+    let started = queue_leg(e, &s.unit, &["verdict", &s.repo])?;
     if let Err(why) = queue::ops::forge_batch::clear_pending(&e.queue_dir, &s.repo) {
         eprintln!("queue.step.reconcile: {} left in place: {why}", s.repo);
     }
@@ -523,15 +523,7 @@ pub fn reconcile(e: &Env, _: &str, spec: &EffectSpec) -> Result<String, String> 
 
 pub fn sweep(e: &Env, _: &str, spec: &EffectSpec) -> Result<String, String> {
     let s = step(spec)?;
-    queue_leg(
-        e,
-        &format!(
-            "sweep.{}.{}",
-            s.repo,
-            s.key.rsplit('/').next().unwrap_or("0")
-        ),
-        &["batch", "sweep", "--repo", &s.repo],
-    )
+    queue_leg(e, &s.unit, &["batch", "sweep", "--repo", &s.repo])
 }
 
 /// `queue/<repo>/<subject>`, written whole.
