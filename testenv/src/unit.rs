@@ -552,7 +552,11 @@ pub fn write_test_step(
     let crates: Vec<String> = read(CRATES_REL)?.lines().map(str::to_string).collect();
     let members = gate::compose::parse_metadata(metadata_json)?;
     let deny = spira_config::unit_tier::DenyList::default();
-    let ignored = if nested { " --run-ignored all" } else { "" };
+    // Serial when nested: every test drives the one inner podman, and removes by shared labels.
+    let (ignored, threads) = match nested {
+        true => (" --run-ignored all", 1),
+        false => ("", threads),
+    };
     let mut phase = gate::compose::unit_test_phase(
         &crates,
         gate::compose::targets_of(&crates, &members),

@@ -508,7 +508,11 @@ fn a_box_ends_and_gives_the_tree_back_when_its_dwarf_is_killed() {
         return;
     }
     let mut dwarf = Command::new(std::env::current_exe().unwrap())
-        .args(["--nocapture", "a_box_ends_and_gives_the_tree_back"])
+        .args([
+            "--ignored",
+            "--nocapture",
+            "a_box_ends_and_gives_the_tree_back",
+        ])
         .env(AS_DWARF, "1")
         .stdout(std::process::Stdio::piped())
         .spawn()

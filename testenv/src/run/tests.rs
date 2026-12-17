@@ -4028,10 +4028,10 @@ fn a_named_test_that_needs_a_running_system_runs_under_nextest_in_the_container(
             .any(|l| l.contains("runner=container with nested containers for this run")),
         "{lines:#?}"
     );
-    assert_the_rounds_test_step(kept.path(), &lines);
     let up = fixture_start(kept.path());
     assert!(up.contains("--nested-containers"), "{up}");
     let run = fs::read_to_string(kept.path().join("unit-tests.run")).unwrap();
+    assert!(run.contains("--test-threads=1 -- \"$@\""), "{run}");
     assert!(
         run.starts_with("export SPIRA_VM_CONTAINER_TEST=1 ")
             && run.contains("--run-ignored all")

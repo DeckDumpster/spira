@@ -1556,5 +1556,11 @@ mod tests {
             unlisted.is_empty(),
             "ignored everywhere and run by nothing: add to {CONTAINER_TESTS_REL}: {unlisted:?}"
         );
+        // A round runs every listed name, and a name that matches no test ends it unjudged.
+        let stale: Vec<&String> = listed.iter().filter(|l| !names.contains(l)).collect();
+        assert!(
+            stale.is_empty(),
+            "listed and not marked, or gone: {stale:?}"
+        );
     }
 }

@@ -3,10 +3,6 @@
 # containers of its own, outside the test sandbox, with SPIRA_VM_CONTAINER_TEST set. A test here
 # that needs that fixture carries #[ignore = "needs nested containers"], so no other run passes it.
 
-# Pushes its invocation metrics to an OTLP endpoint, which the sandbox's empty network has no
-# route to (reconciler/tests/otel.rs). Not ignored: a sandboxed run skips it by this list.
-a_run_pushes_its_invocation_duration_and_outcome
-
 # dwarf/tests/it/boxed.rs, dwarf/tests/it/container_outlive.rs, install/tests/it/alert_drill.rs, install/tests/it/rules/,
 # tsd/tests/victoria.rs
 a_command_in_the_box_cannot_read_list_or_copy_out_the_sign_in

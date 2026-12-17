@@ -3227,6 +3227,7 @@ fn run_recorded(
     }
     let not_run = report_left_out(
         deps,
+        args,
         &wt.path,
         &fs::read_to_string(results.join(format!("{}.out", crate::unit::SCRIPT)))
             .unwrap_or_default(),
@@ -3718,7 +3719,7 @@ fn run_sandboxed(
     if let Some(l) = text.lines().find(|l| l.starts_with("unit-tests: skipped ")) {
         deps.log(l);
     }
-    let not_run = report_left_out(deps, tree, &text);
+    let not_run = report_left_out(deps, args, tree, &text);
     let status = match (ran.timed_out, ran.rc) {
         (true, _) => Status::Timeout,
         (false, Some(0)) => Status::Ok,
@@ -3773,7 +3774,11 @@ fn run_sandboxed(
 }
 
 /// Names, in the log and for the verdict line, the listed tests `output` reports as left out.
-fn report_left_out(deps: &Deps, tree: &Path, output: &str) -> Option<Box<str>> {
+/// A filtered run asks for no others, and one naming a listed test ran it in its own fixture.
+fn report_left_out(deps: &Deps, args: &RunArgs, tree: &Path, output: &str) -> Option<Box<str>> {
+    if args.tests.is_some() {
+        return None;
+    }
     let names = crate::unit::left_out(output, &crate::sandbox::container_tests(tree));
     if names.is_empty() {
         return None;
