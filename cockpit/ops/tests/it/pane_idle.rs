@@ -259,6 +259,7 @@ fn an_idle_pane_starts_no_thread_and_writes_nothing_while_its_ages_follow_the_cl
             let said = std::collections::HashMap::from([(
                 "sp-new".to_string(),
                 Tail {
+                    ran: None,
                     lines: vec!["just said".into()],
                     mtime: START,
                 },

@@ -49,7 +49,12 @@ fn answers(saga: &Path) -> Value {
         "last": trace::trace_last(saga, MARK),
         "stats": trace::trace_stats(saga, MARK, written),
         "tail": trace::trace_tail(saga, MARK, 20),
-        "transcript_all": String::from_utf8(transcript).unwrap(),
+        // The stream named no tool in a transcript; the line that does is left out of the parity.
+        "transcript_all": String::from_utf8(transcript)
+            .unwrap()
+            .split_inclusive('\n')
+            .filter(|l| !l.starts_with("tool: "))
+            .collect::<String>(),
         "wiki_writes": trace::wiki_write_paths(saga, &wiki_dir(), MARK).unwrap(),
         "at_boundary": checkpoint::at_boundary(saga).unwrap(),
         "session_fields": ledger::session_result_fields(Some(saga), MARK).unwrap().render(),
