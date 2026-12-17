@@ -2298,6 +2298,13 @@ mod tests {
             row.ran, "stand-in untold",
             "the row names the tool and model"
         );
+        let v = crate::lcpane::read_view(&view, 1_010).unwrap();
+        let text = crate::lcview::render(&v, 120).join("\n");
+        let head = crate::lctui::tree(&v);
+        assert!(
+            text.contains("stand-in untold") && format!("{head:?}").contains("stand-in untold"),
+            "{text}\n{head:?}"
+        );
         assert_eq!(
             drawn(1_010),
             (
