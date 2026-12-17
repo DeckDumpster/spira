@@ -130,7 +130,7 @@ fn batch_open_records_the_batch_then_opens_and_arms_its_pr_with_no_open_file() {
 fn a_batch_open_whose_record_cannot_be_written_pushes_nothing_and_opens_no_pr() {
     let t = forge_world();
     t.lc.cut_refused.set(Some("refused: IllegalTransition"));
-    assert_eq!(t.run(&open_args()), 1);
+    assert_eq!(t.run(&open_args()), crate::ops::OPEN_REFUSED);
     assert!(
         !forge_calls(&t).iter().any(|c| c.starts_with("pr-create")),
         "{:?}",
