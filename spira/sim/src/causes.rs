@@ -1,11 +1,14 @@
-//! The causes a run delivers: each task's own declared wake, delivered at the message boundary,
-//! and the account of which tasks a declared cause began a turn for.
+//! The causes a run delivers: each task's declared units and forge kinds, delivered at the message
+//! boundary, the topics nothing in the world publishes, and the account of which tasks a declared
+//! cause began a turn for.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use runtime::firings::CauseKind;
 use runtime::wide::{MemSink, Value};
-use runtime::{EventKind, ForgeChanged, TopicChanged, Wake};
+use runtime::{EventKind, ForgeChanged, Wake};
+
+use crate::messages;
 
 /// A task as the engine was given it: its name and the wake it declares.
 #[derive(Clone, Debug)]
@@ -65,8 +68,8 @@ fn topic_of(filter: &str) -> String {
         .join("/")
 }
 
-/// Every message the tasks' topics, units and forge kinds declare, once each: a unit's end, a
-/// message on a topic, a forge delivery of a repository.
+/// Every message the tasks' units and forge kinds declare, once each: a unit's end, a forge
+/// delivery of a repository.
 pub fn deliveries(tasks: &[Declared], repository: &str) -> Vec<Delivery> {
     let mut bodies: BTreeSet<(&'static str, String)> = BTreeSet::new();
     let mut put = |stream: &'static str, kind: EventKind| {
@@ -79,19 +82,6 @@ pub fn deliveries(tasks: &[Declared], repository: &str) -> Vec<Delivery> {
                 runtime::TOPIC_STREAM,
                 runtime::units::scripted_end(&unit, "failed"),
             );
-        }
-        for filter in &t.wake.topics {
-            let topic = topic_of(filter);
-            if spira_pub::units::unit_of(&topic).is_none() {
-                put(
-                    runtime::TOPIC_STREAM,
-                    TopicChanged {
-                        topic,
-                        payload: "{}".into(),
-                    }
-                    .kind(),
-                );
-            }
         }
         for kind in &t.wake.forge {
             put(
@@ -117,6 +107,20 @@ pub fn deliveries(tasks: &[Declared], repository: &str) -> Vec<Delivery> {
             };
             (format!("declared/{i}"), stream.to_string(), kind)
         })
+        .collect()
+}
+
+/// A topic for each declared filter the world publishes nothing under, once each. A unit's end is
+/// the unit's to say.
+pub fn unpublished(tasks: &[Declared]) -> Vec<String> {
+    tasks
+        .iter()
+        .flat_map(|t| &t.wake.topics)
+        .filter(|f| !messages::publishes(f))
+        .map(|f| topic_of(f))
+        .filter(|topic| spira_pub::units::unit_of(topic).is_none())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
         .collect()
 }
 
@@ -288,25 +292,26 @@ mod tests {
 
     #[test_id(t9r1mpp)]
     #[test]
-    fn each_declared_topic_unit_and_forge_kind_is_delivered_once_whichever_tasks_declare_it() {
+    fn each_declared_unit_and_forge_kind_is_delivered_once_and_no_topic_message_is_made_up() {
         let both = declared(
             "both",
             Wake {
-                topics: vec!["a/+/b".into(), "unit/+/ran".into()],
+                topics: vec!["a/+/b".into(), "unit/+/ran".into(), "bead/+/state".into()],
                 units: vec!["spira-*.service".into()],
                 forge: vec![runtime::ForgeKind::Push],
                 ..Wake::default()
             },
         );
-        let sent = deliveries(&[topic_task(), both.clone(), both], "repo");
+        let tasks = [topic_task(), both.clone(), both];
+        let sent = deliveries(&tasks, "repo");
         let bodies: Vec<&str> = sent.iter().map(|(_, _, k)| k.body.as_str()).collect();
-        assert_eq!(bodies.len(), 3, "{bodies:?}");
-        assert!(bodies.iter().any(|b| b.contains("a/any/b")), "{bodies:?}");
+        assert_eq!(bodies.len(), 2, "{bodies:?}");
         assert!(
             bodies.iter().any(|b| b.contains("spira-any.service")),
             "{bodies:?}"
         );
         assert!(bodies.iter().any(|b| b.contains("\"push\"")), "{bodies:?}");
+        assert_eq!(unpublished(&tasks), ["a/any/b"]);
     }
 
     #[test_id(tkviym9)]
