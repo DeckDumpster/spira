@@ -10,20 +10,29 @@ Placeholders used below: `<run>` is the harness's run directory, `<releases>` th
 
 ## The shape in one picture
 
-```
- operator ── cockpit panes, mail client, web view (loom)
-    │                                   ▲ snapshot files, maildirs, HTTP
-    ▼                                   │
- Concierge session ◄── spira-sub ◄── message broker (topics) ◄── publishers
-                                        ▲
- ┌──────────────────────────────────────┴───────────────────────────────────┐
- │ scheduler (spira-runtime serve): tasks, effects, sources, control socket │
- └───┬───────────────────────┬───────────────────────────┬──────────────────┘
-     │ journal, reads, writes│ starts transient units    │ git, forge, mail, metrics
-     ▼                       ▼                           ▼
- spira-lc serve          dwarves, gates, round passes,   repositories, the forge,
-   ├─ control store      landing pass, persona sessions  maildirs, metrics and log stores
-   └─ planning store (Dolt SQL server)
+```mermaid
+%%{init: {"flowchart": {"nodeSpacing": 10, "rankSpacing": 30}}}%%
+flowchart TD
+  cockpit["Cockpit"] <--> broker["Message broker"]
+  loom["loom"] --> scheduler["Scheduler"]
+  scheduler --> server["Store server"]
+  watchdog["Watchdog"] -->|"restart"| scheduler
+  mail["Mail"] --> server
+  scheduler -->|"starts"| units["Transient units"]
+  server --> broker
+  scheduler --> mail
+  units --> server
+  loom --> server
+  server --> planning[("Planning store")]
+  server --> control[("Control store")]
+  concierge["Concierge"] --> server
+  broker --> loom
+  broker --> concierge
+  cockpit --> server
+  cockpit -->|"attach"| concierge
+  scheduler <--> broker
+  units --> broker
+  watchdog --> broker
 ```
 
 One process, the scheduler, decides when anything happens. One process, `spira-lc serve`, decides what

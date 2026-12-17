@@ -12,29 +12,104 @@ change judged before it lands.
 The walk below follows one work item. Each term links to its entry in the [glossary](docs/glossary.md);
 [concepts](docs/concepts.md) introduces the same terms in reading order.
 
+```mermaid
+%%{init: {"flowchart": {"nodeSpacing": 15, "rankSpacing": 25}}}%%
+flowchart TD
+  filed["Item filed"] -->|"cover sheet"| claim["Claim"]
+  claim --> session["Session"]
+  session --> submit["Submit"]
+  submit -.->|"fast-tier red"| claim
+  submit --> gate["Gate"]
+  gate -.->|"gate red"| claim
+  gate --> round["Round"]
+  round -.->|"eject"| claim
+  round --> land["Landing"]
+  gate -->|"no round"| land
+  land --> release["Release built"]
+  release --> activate["Activation"]
+  activate --> force["In force"]
+  activate -.->|"fails"| previous["Old release kept"]
+  session -.->|"ask"| held["Held"]
+  held -.-> claim
+```
+
+A dotted line is a way back to be claimed again. A screen or a rebase before the round can also send a branch
+back. `push` and `hold` repositories have no round, and only the harness's own repository under `queue.local`
+goes on to a release; elsewhere the path ends at landing. A failed activation sends no item back: the landing
+stays recorded and the previous release stays or is restored.
+
 1. **A work item is filed.** A work item is a [bead](docs/glossary.md): a title, a body that says what to
    build and how to accept it, labels, a priority and dependencies. A person files it, or the harness does,
-   from a forge issue or from one of its own detectors.
+   from a forge issue or from one of its own detectors. Work for a builder stays as written: first Skuld, a
+   persona of its own, adds a cover sheet to the same item (or asks a question, or says why not), and then
+   one builder gets both. An item filed from an issue closes that issue when its work settles.
 2. **A worker claims it.** A [rune](docs/glossary.md) is a persona declared in files; a
    [dwarf](docs/glossary.md) is one worker session started from a rune. The dwarf
    [claims](docs/glossary.md) the bead under a [lease](docs/glossary.md), so a session that dies cannot
    keep it.
-3. **The dwarf works.** It runs an agent in a private git worktree on a branch of its own, runs the
-   repository's checks, and submits the branch at a named commit.
-4. **The branch is judged alone.** A [gate](docs/glossary.md) merges the branch onto the repository's
+3. **The dwarf works.** It starts an [agent](docs/glossary.md), a coding agent the rune names, as a program
+   in a private git worktree on a branch of its own. Between Spira and that program is an
+   [adapter](docs/glossary.md), which turns the agent's output into a [saga](docs/glossary.md): the session's
+   record, which every reader of a session reads. The one adapter shipped reads Claude Code, so the agent is
+   Claude Code or a program that takes its flags and writes its output. A rune may place its sessions on a
+   registered [executor](docs/glossary.md), whose adapter program also answers the executor verbs. The agent
+   runs the repository's checks and submits the branch at a named commit; the dwarf then rebases, lints and
+   builds it.
+4. **The branch is judged alone.** Except in `pr` mode, where the pull request's CI judges it, a
+   [gate](docs/glossary.md) merges the branch onto the repository's
    [landing ref](docs/glossary.md), runs static checks, builds, runs the tests the change needs, and prints
    one verdict. A check that could not run is reported as "could not tell", never as a pass.
 5. **Branches are judged together.** Where the repository's [land mode](docs/glossary.md) asks for it,
    branches that passed alone are merged into one tree and tested as a [round](docs/glossary.md). A red
    round is not sent back whole: the member that owns each failure is ejected and returned to a dwarf with
    the evidence, and the rest are judged again.
-6. **The tree lands.** Landing requires a [certificate](docs/glossary.md) for exactly the tree that is about
-   to become the landing ref. Depending on the land mode the harness pushes, opens a pull request, or
+6. **The tree lands.** A round lands only with a [certificate](docs/glossary.md) for exactly the tree that is
+   about to become the landing ref. Depending on the land mode the harness pushes, opens a pull request, or
    records the branch as held for a person.
-7. **A release is activated.** When the repository is the harness itself, the binaries the round tested are
-   built into a [release](docs/glossary.md), an immutable directory of one commit's programs, and
-   [activation](docs/glossary.md) makes it the running one. A failed activation restores the previous
-   release.
+7. **A release is activated.** When the repository is the harness itself and lands by `queue.local`, the
+   binaries the round tested are built into a [release](docs/glossary.md), an immutable directory of one
+   commit's programs, and [activation](docs/glossary.md) makes it the running one. An activation that fails
+   after the switch restores the previous release.
+
+### A session
+
+The agent's calls pass the fences (the rune's tool list and the hooks, which refuse) and reach the stores
+only through `work`. Each part says whether it is in force: whether `dwarf` does it today.
+
+On this host (`local`, the default):
+
+```mermaid
+flowchart TD
+  dwarf["dwarf: in force"] -->|"starts"| agent["agent: in force"]
+  fences["fences: in force"] -.->|"refuse"| agent
+  agent -->|"calls"| work["work: in force"]
+  agent -->|"output"| adapter["adapter: in force"]
+  adapter --> saga["saga: in force"]
+```
+
+In a container (the code is there, and no tool declares a container, so every session starts on the host):
+
+```mermaid
+flowchart TD
+  dwarf["dwarf: in force"] -->|"starts"| agent["boxed agent: not yet"]
+  fences["boxed fences: not yet"] -.->|"refuse"| agent
+  agent -->|"calls"| work["boxed work: not yet"]
+  agent -->|"output"| adapter["adapter: not yet"]
+  adapter --> saga["saga: not yet"]
+  work -->|"submit needing checks"| checks["boxed checks: not yet"]
+```
+
+On a registered executor:
+
+```mermaid
+flowchart TD
+  dwarf["dwarf: in force"] -->|"verbs"| adapter["adapter: in force"]
+  adapter -->|"run"| agent["agent: in force"]
+  fences["fences: in force"] -.->|"refuse"| agent
+  agent -->|"calls"| work["work: in force"]
+  agent -->|"output"| shim["saga-adapter: in force"]
+  shim --> saga["saga: in force"]
+```
 
 Along the way a question only the operator can answer becomes an [ask](docs/glossary.md): it is mailed
 with a stated default and pauses the bead it concerns until it is answered. Standing rules the operator
@@ -42,8 +117,34 @@ has stated are kept as [statutes](docs/glossary.md) and shown to every session w
 
 ## What it is made of
 
+```mermaid
+%%{init: {"flowchart": {"nodeSpacing": 10, "rankSpacing": 30}}}%%
+flowchart TD
+  cockpit["Cockpit"] <--> broker["Message broker"]
+  loom["loom"] --> scheduler["Scheduler"]
+  scheduler --> server["Store server"]
+  watchdog["Watchdog"] -->|"restart"| scheduler
+  mail["Mail"] --> server
+  scheduler -->|"starts"| units["Transient units"]
+  server --> broker
+  scheduler --> mail
+  units --> server
+  loom --> server
+  server --> planning[("Planning store")]
+  server --> control[("Control store")]
+  concierge["Concierge"] --> server
+  broker --> loom
+  broker --> concierge
+  cockpit --> server
+  cockpit -->|"attach"| concierge
+  scheduler <--> broker
+  units --> broker
+  watchdog --> broker
+```
+
 - **The scheduler**, `spira-runtime serve`: one long-running process that hosts every periodic and
   event-driven job of the loop and starts the heavy work (dwarves, gates, round passes) as transient units.
+  Its reads and effects run in source and worker programs, its children, over local sockets.
 - **The store server**, `spira-lc serve`: the only writer of work state. It applies fixed state machines to
   the [control store](docs/glossary.md), a revisioned key-value store in one SQLite file.
 - **The [planning store](docs/glossary.md)**: a Dolt SQL server that holds bead content, reached only
@@ -61,7 +162,8 @@ has stated are kept as [statutes](docs/glossary.md) and shown to every session w
 ## What it needs
 
 - Linux with a systemd user manager for the account that owns the installation. The harness is a set of
-  user-level units; nothing is installed into system directories.
+  user-level units, apart from two optional system units that a separate root run of the installer adds: the
+  process-start counter, and the store server under a user of its own.
 - `nix`, which supplies the next group. The installer builds `spira-env` with it.
 
 Who supplies a program and how much the harness needs it are separate questions. Every program has one
@@ -71,7 +173,8 @@ supplier:
   unit and dwarf session puts it on `PATH`: `git`, `python3`, `tmux`, `flock` and `ionice` (util-linux),
   `tar`, `gunzip`, `timeout`, `nice` and `stty` (coreutils), `hostname`, `dolt`, `duckdb`, `mosquitto`,
   `gh`, `jq`, `zstd`, `sccache`, `cargo-nextest`, `aws`, `inotifywait`,
-  `node`, `openssl`, `rust-code-analysis-cli`, `shellcheck`, `mold`, `eu-stack`, `clang` and `terraform`.
+  `node`, `openssl`, `rust-code-analysis-cli`, `shellcheck`, `dash`, `actionlint`, `mold`, `eu-stack`, `clang`,
+  `readelf`, `terraform` and the `docker` client.
   Tailscale is opt-in: where `spira.tailscale` is true, install links `spira-env-tailscale`, which adds the
   pinned `tailscale`.
 - **The host** supplies only what `nix` cannot, besides Linux, its systemd user manager and `nix` above.
@@ -79,7 +182,7 @@ supplier:
   - `/bin/bash` and `/usr/bin/env`: shebangs and the harness reach them by absolute path.
   - `claude`, the agent client that dwarves and the Concierge run: its vendor installs and updates it.
   - systemd's `journalctl` and `systemd-analyze`: they must match the running systemd.
-  - The Rust toolchain (`rustup`, `cargo`, `rustc`), to build or test the harness: `rustup` installs the
+  - The Rust toolchain (`rustup`, `cargo`, `rustc`, `rustfmt`), to build or test the harness: `rustup` installs the
     toolchain `rust-toolchain.toml` pins.
   - `podman`, where the metrics stack is configured (`spira.metrics_data` is set) and the container backend is
     `podman`: the stack's units run it, and `doctor` fails without it. With `docker` they run the Docker client.
@@ -98,7 +201,7 @@ feature when missing.
 
 ## Getting started
 
-The tree ships no prebuilt programs and nothing that downloads them. A first install starts from a checkout
+The repository holds no prebuilt programs. A first install starts from a checkout
 with the Rust toolchain, or from a release tarball built from one. The first two commands below compile the
 workspace and package it as `./spira-<UTC timestamp>.tar.gz`; the `release` program they have just built is
 `target/release/release`. With `<releases>` the directory that will hold releases:
@@ -109,6 +212,7 @@ spira/build-tarball.sh build --workspace .
 target/release/release install-tarball spira-<timestamp>.tar.gz --answers <answers file>
 export SPIRA_TOML=<the path that command printed>
 export SPIRA_RELEASE=<releases>/current
+export PATH=<releases>/current/bin:<releases>/current/spira:$PATH
 <releases>/current/bin/spira-install --dry-run   # prints what it would do
 <releases>/current/bin/spira-install
 ready.sh                                         # every row should pass
@@ -116,7 +220,8 @@ ready.sh                                         # every row should pass
 
 `install-tarball` needs neither an installed harness nor a configuration: it reads the key registry out of
 the tarball, writes `spira.toml` from the answers file (the installation's name, the bead id prefix, the
-home repository and four directories) and makes the unpacked release `current`. On a machine with no
+home repository, its directories, and the metrics, alerting, review and container settings; the
+[install guide](docs/install.md) lists all of them) and makes the unpacked release `current`. On a machine with no
 checkout the same program is inside the tarball, at `spira-<timestamp>/bin/release`; unpack a copy into
 scratch space and run it from there.
 
@@ -126,8 +231,9 @@ A machine that keeps building its own releases from a checkout uses the commit-n
 `target/release/release` and `target/release/spira-config` from `make build`, run with `SPIRA_HOME` set to
 the checkout's `spira` directory so that they find the key registry.
 
-After that, register a repository (`spira-config repo add`), open the cockpit (`cockpit.sh`) and file a
-first bead (`bead.sh file "<title>" --for builder --repo <name>`). The [install guide](docs/install.md)
+After that, register a repository (`spira-config repo add`), open the cockpit
+(`<releases>/current/cockpit.sh`) and file a first bead (`bead.sh file "<title>" --for builder --repo <name>`,
+which Skuld picks up first). The [install guide](docs/install.md)
 covers each step, its flags, its refusals and upgrades; [operating](docs/operating.md) covers the days
 after.
 
@@ -143,30 +249,32 @@ after.
 | [Operating](docs/operating.md) | You run an installed harness: seeing state, filing work, answering asks, stopping, rounds, alarms, backups. |
 | [Development](docs/development.md) | You are changing the harness: building, tests, static fences, and recipes for common additions. |
 | [Glossary](docs/glossary.md) | You met a term you do not know. |
-| [Components](docs/README.md) | You need the mechanism of one area. Fifteen group documents under `docs/components/`, each linking to a `README.md` in every crate it covers. |
+| [Components](docs/README.md) | You need the mechanism of one area. Sixteen documents under `docs/components/`: fourteen group documents, each listing its members and linking their `README.md` where there is one, the task catalogue and the audit of forge reads. |
 
 ## Repository layout
 
-The repository is one cargo workspace. Each top-level directory below is a crate unless noted, and each
-holds its own `README.md`. The grouping is that of the group documents.
+The repository is one cargo workspace. Most top-level directories are crates, and not every one has a
+`README.md`. Each is a member of one group document, and a test fails when a top-level directory is in no
+group document's member list, so a new crate is added to its group's list in the same change.
 
 | Group | Directories |
 |---|---|
-| [Foundations](docs/components/foundations.md) | `ports`, `system-paths`, `testkit`, `spira-test-id`, `spira-otel`, `tsd`, `tsd-lifecycle-export`, `unit-run`, `proc-starts` |
+| [Foundations](docs/components/foundations.md) | `ports`, `system-paths`, `spira-provider-sdk`, `spira-test-support`, `testkit`, `spira-test-id`, `spira-otel`, `tsd`, `tsd-lifecycle-export`, `unit-run`, `proc-starts`, `unify` |
 | [Configuration and releases](docs/components/configuration-and-releases.md) | `spira-config`, `install`, `release`, `skew`, `doctor`, `repo-contract` |
 | [Stores](docs/components/stores.md) | `state-store`, `state-store-sqlite`, `spira-store`, `store-view`, `store-persist`, `loom` |
-| [Lifecycle](docs/components/lifecycle.md) | `lifecycle`, `spira-lc`, `lifecycle-guard` |
-| [Runtime](docs/components/runtime.md) | `runtime`, `spira-runtime`, `watchdog`, `spira-ctrl`, `spira-world` |
-| [Runtime tasks](docs/components/runtime-tasks.md) | No directory of its own: the catalogue of the tasks `spira-runtime` hosts |
-| [Dwarves and work](docs/components/dwarves-and-work.md) | `dwarf`, `work`, `spira-claim`, `sentinel`, `bead`, `habits`, `groomer`, `mender`, `pilgrimage`, `pilgrim-login` |
-| [Gates and tests](docs/components/gates-and-tests.md) | `gate`, `gate-worker`, `gate-diag`, `testenv`, `test-registry`, `test-plan`, `spira-lint` |
-| [Rounds and landing](docs/components/rounds-and-landing.md) | `queue`, `batcher`, `batcher-cut`, `landing-pass`, `sift`, `rebase-stale`, `round-vm`, `sccache-dav`, `hel`, `forge`, `broker` |
-| [Detection and repair](docs/components/detection-and-repair.md) | `reconciler-engine`, `reconciler`, `reconciler-flow`, `desired-state`, `heimdall`, `czar-pass`, `strand`, `watchtower`, `watchd`, `incident`, `census`, `mimir-trigger`, `reclaim` |
-| [Messaging and law](docs/components/messaging-and-law.md) | `spira-pub`, `spira-sub`, `mail`, `spira-submission`, `rule`, `statute-check`, `sop` |
-| [Cockpit](docs/components/cockpit.md) | `cockpit` (crate `cockpit/ops`, plus scripts), `cockpit-collect`, `ctx-meter`, `cr`, `margin-client`, `design-review` |
-| [Intake](docs/components/intake.md) | `gh-intake`, `filings-collect`, `runtime-watch` |
-| [Simulator](docs/components/simulator.md) | `sim`, and the crate at `spira/sim` |
-| [Scripts, units and workflows](docs/components/scripts-units-and-workflows.md) | Not crates: `spira` (shell scripts, hooks, the configuration key registry, data files), `systemd` (unit templates), `.github/workflows` (CI), `tools` (the test sandbox and recorded fixtures), `.spira` and `.config` |
+| [Lifecycle](docs/components/lifecycle.md) | `lifecycle`, `spira-lc`, `lifecycle-guard`, `nonwork-pure` |
+| [Runtime](docs/components/runtime.md) | `runtime`, `spira-runtime`, `watchdog`, `spira-ctrl`, `spira-world`, `decider`, `deciders`, `task-declaration`, `task-kernel`, `task-names`, `runtime-host`, `runtime-watchers`, `conditions`, `held-inputs`, `unit-model`, `pressure-topic`, `worker-host`, `worker-housekeeping`, `source-disk` |
+| [Runtime tasks](docs/components/runtime-tasks.md) | No member list: the catalogue of the tasks `spira-runtime` hosts |
+| [Dwarves and work](docs/components/dwarves-and-work.md) | `dwarf`, `work`, `spira-claim`, `sentinel`, `bead`, `habits`, `groomer`, `mender`, `pilgrimage`, `pilgrim-login`, `saga`, `saga-claude`, `saga-adapter`, `duty`, `bias-pure`, `examples` |
+| [Gates and tests](docs/components/gates-and-tests.md) | `gate`, `gate-worker`, `gate-diag`, `testenv`, `test-registry`, `test-plan`, `spira-lint`, `source-reads`, `workspace-members` |
+| [Rounds and landing](docs/components/rounds-and-landing.md) | `queue`, `batcher`, `batcher-cut`, `landing-pass`, `sift`, `rebase-stale`, `round-vm`, `sccache-dav`, `hel`, `forge`, `broker`, `batcher-pure`, `cut-limits`, `round-codes`, `worker-git` |
+| [Detection and repair](docs/components/detection-and-repair.md) | `reconciler-engine`, `reconciler`, `reconciler-flow`, `desired-state`, `heimdall`, `czar-pass`, `strand`, `watchtower`, `watchd`, `incident`, `census`, `mimir-trigger`, `reclaim`, `alert-routes`, `desired-state-pure`, `incident-pure`, `reconciler-pure`, `source-host`, `source-reconciler`, `source-strand`, `source-tower`, `source-watchers`, `tower-readings`, `watcher-pure`, `watchtower-dues` |
+| [Messaging and law](docs/components/messaging-and-law.md) | `spira-pub`, `spira-sub`, `mail`, `spira-submission`, `rule`, `statute-check`, `sop`, `source-submission` |
+| [Cockpit](docs/components/cockpit.md) | `cockpit`, `cockpit-collect`, `ctx-meter`, `cr`, `margin-client`, `design-review`, `worker-surfaces` |
+| [Intake](docs/components/intake.md) | `gh-intake`, `filings-collect`, `drafts`, `worker-github` |
+| [Simulator](docs/components/simulator.md) | `sim/`, `spira/sim/` |
+| [Scripts, units and workflows](docs/components/scripts-units-and-workflows.md) | `spira/`, `systemd/`, `.github/workflows/`, `tools/` |
+| [Forge reads](docs/components/forge-wakes.md) | No member list: an audit of the forge reads and what announces each |
 
 At the root, `Cargo.toml` defines the workspace, `flake.nix` pins the external tools, `rust-toolchain.toml`
 pins the compiler, `gate.steps` defines this repository's gate, `Makefile` holds the `build`
