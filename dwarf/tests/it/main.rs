@@ -7,6 +7,7 @@ mod command_bounds;
 mod container_fences;
 mod container_outlive;
 mod executor;
+mod fence_calls;
 mod fences;
 mod from_spira;
 mod parity;

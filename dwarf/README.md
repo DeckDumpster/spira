@@ -26,7 +26,8 @@ directory; without it the directory is `SPIRA_HOME`, else `<release>/spira`.
 | `dwarf transcript --bead <id> [--last <n> \| --all]` | Print the item's session, read from its saga: the last 20 moments of the current attempt, the last `n`, or every attempt. Credentials print as `***`; nothing is changed. Exit 0 printed, 1 unreadable, 2 usage. |
 | `dwarf capacity <verb>` | Read or write the account capacity pause: `paused`, `pause-set`, `pause-until`, `pause-why`, `reset-at`, `log-fingerprint`, `withdrawn-fp`, `withdrawn-mark`. |
 | `dwarf fast-tier <repo> <work> <branch> <base>` | Run the pre-handoff checks on a checkout; a `spira/<id>` branch names the item. Exit 0 green, 1 red, 2 usage, 3 a tool failure that judges nothing. |
-| `dwarf search-fence [--run <dir> --worktree <dir>]` | PreToolUse hook: reads the hook payload on stdin, prints a block decision or nothing. Always exits 0. |
+| `dwarf search-fence [--run <dir> --worktree <dir>] [--call]` | A fence (below): recursive searches of the run directory, and the store binaries. |
+| `dwarf tools-fence --allow <rules> --deny <rules> [--worktree <dir>] [--call]` | A fence (below): an enforced rune's `RUNE_TOOLS` and `RUNE_DENIED_TOOLS`. A command runs when every part of it is allowed, or writes nothing, and none is denied; a change to a file needs an `Edit(..)` rule. |
 | `dwarf bash-stdin` | PreToolUse hook for shell calls: prints the command of a heredoc-bearing call wrapped in `{ …; } </dev/null` (inherited stdin at end of file, no `exec`), or nothing; nothing in a `dontAsk` session, whose allow list would refuse the wrapped command. Always exits 0. |
 | `dwarf dwarf-named <pidfile>` | Print the name of the dwarf that owns an identity file, or `?`. |
 
@@ -188,6 +189,13 @@ shell calls, `dwarf bash-stdin`. A local session's shell prefix is `dwarf --boun
 `CARGO_TARGET_DIR` at it. Dwarves started together sleep a random jitter first. A pilgrim rune walks the real
 system: when the repository names an MCP server, `pilgrim-login` signs it in to the site before the session
 and the server is released after it (`pilgrim_site.rs`); with no site, nothing runs first.
+
+**Fences.** Each PreToolUse fence is its own hook command and judges a saga `call_started` entry
+(`saga::Call`): under Claude Code it makes the entry from the hook payload itself; with `--call`, stdin
+is the entry, with `version` and `work_tree`. A fence exits 0 to allow, prints a block decision, or
+exits 2 on a call it cannot read. The hook command is a parent that judges in a child and refuses
+unless the child gives a verdict, because Claude Code runs a call whose hook dies or times out. A KILL
+of the hook command itself is the one end no fence can answer. `bash-stdin` is not a fence.
 
 **Command bounds.** A local session's `--settings` sets `CLAUDE_CODE_SHELL_PREFIX` to
 `dwarf --bound-run <ms>`, which leaves the call's command text alone, so allow lists match it as written.

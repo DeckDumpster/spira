@@ -453,3 +453,26 @@ fn crate_of(root: &Path, rel: &str) -> Option<String> {
     }
     None
 }
+
+#[cfg(test)]
+mod asked_tests {
+    use super::*;
+
+    #[test_id(t1fc006)]
+    #[test]
+    fn every_tools_edit_names_the_file_it_changed() {
+        let line = |name: &str, kind: &str, input: &str| {
+            format!(
+                r#"{{"version":1,"at":0,"entry":"call_started","id":"c","kind":"{kind}","name":"{name}","input":{input},"background":{{"told":"not"}},"speaker":"agent","work_tree":"w"}}"#
+            )
+        };
+        let claude = r#"{"tool_name":"Edit","cwd":"w","tool_input":{"file_path":"a.rs"}}"#;
+        let agy = line("edit_file", "edit", r#"{"Path":"a.rs"}"#);
+        let codex = line("apply_patch", "edit", r#"{"changes":{"a.rs":{}}}"#);
+        for raw in [claude, &agy, &codex] {
+            assert_eq!(asked(raw).unwrap().1, ["w/a.rs"], "{raw}");
+        }
+        let read = line("read_file", "read", r#"{"Path":"a.rs"}"#);
+        assert!(asked(&read).unwrap().1.is_empty());
+    }
+}

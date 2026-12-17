@@ -4172,6 +4172,46 @@ mod tests {
         assert!(on[0].starts_with(&format!("'{}'", bin.display())));
     }
 
+    #[test_id(t1fc005)]
+    #[test]
+    fn each_fence_is_its_own_hook_command_with_a_timeout_past_its_deadline() {
+        let d = testkit::TempDir::new("dwarf-settings-each");
+        let home = d.path().join("spira");
+        let fences = [
+            "hooks/dwarf-fence.sh",
+            "hooks/dwarf-amend-block.sh",
+            "hooks/statute-check-hook.sh",
+            "script-running-guard.sh",
+        ];
+        std::fs::create_dir_all(home.join("hooks")).unwrap();
+        std::fs::create_dir_all(d.path().join("bin")).unwrap();
+        for f in fences {
+            testkit::write_exe(home.join(f), "#!/bin/sh\n");
+        }
+        testkit::write_exe(d.path().join("bin").join("dwarf"), "#!/bin/sh\n");
+        let v: serde_json::Value = serde_json::from_str(&dwarf_settings(
+            &home,
+            Path::new("r/run"),
+            None,
+            false,
+            None,
+            None,
+            Some(("Read", "")),
+        ))
+        .unwrap();
+        let hooks = v["hooks"]["PreToolUse"][0]["hooks"].as_array().unwrap();
+        let names = fences.into_iter().chain(["search-fence", "tools-fence"]);
+        assert_eq!(hooks.len(), 6);
+        for name in names {
+            let of: Vec<_> = hooks
+                .iter()
+                .filter(|h| h["command"].as_str().unwrap().contains(name))
+                .collect();
+            assert_eq!(of.len(), 1, "{name}: {hooks:?}");
+            assert_eq!(of[0]["timeout"], FENCE_TIMEOUT_S, "{name}");
+        }
+    }
+
     #[test_id(tsw9q7s)]
     #[test]
     fn a_bash_matched_group_runs_the_bash_stdin_hook_once_the_dwarf_binary_is_executable() {

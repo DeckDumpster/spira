@@ -30,7 +30,7 @@ fence_refuse() { # <why>
 fence_block() { # <reason>
     printf '%s' "$1" | python3 -I -c '
 import json, sys
-print(json.dumps({"decision": "block", "reason": sys.stdin.read()}))' ||
+print(json.dumps({"decision": "block", "reason": sys.stdin.read()}, separators=(",", ":")))' ||
         fence_refuse "$1"
     exit 11
 }
