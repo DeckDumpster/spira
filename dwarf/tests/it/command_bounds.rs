@@ -282,10 +282,10 @@ fn a_command_that_moves_sleeps_as_declared_or_compiles_outlives_the_silence_boun
 fn ending_one_command_leaves_the_sessions_other_commands_and_outsiders_running() {
     let s = Session::new("bounds-others", "2");
     let mut outsider = Command::new("sleep").arg("60").spawn().unwrap();
-    let mut other = s.start(
-        "b",
-        "mkfifo go; until read -t 0.3 <> go; do echo tick; done; echo released",
-    );
+    let go = s.dir.join("go");
+    assert!(Command::new("mkfifo").arg(&go).status().unwrap().success());
+    // The declared sleep keeps the silence bound off `b` however the box schedules it.
+    let mut other = s.start("b", "sleep 60 & read _ < go; kill $!; echo released");
     let back = s.start("a", DETACHED).back(GIVE_UP);
     assert_eq!(back.code, 124, "{back:?}");
     assert!(
@@ -296,7 +296,7 @@ fn ending_one_command_leaves_the_sessions_other_commands_and_outsiders_running()
     outsider.kill().unwrap();
     outsider.wait().unwrap();
     assert!(outsider_ran_on, "the outside process");
-    std::fs::write(s.dir.join("go"), "go\n").unwrap();
+    std::fs::write(go, "go\n").unwrap();
     let other = other.back(GIVE_UP);
     assert_eq!(other.code, 0, "{other:?}");
     assert!(other.output.ends_with("released\n"), "{other:?}");
