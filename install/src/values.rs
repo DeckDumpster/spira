@@ -263,8 +263,12 @@ mod tests {
                 calls.display()
             ),
         );
-        let launcher = include_str!("../../spira/docker-test-daemon.sh")
-            .replace("/usr/bin/podman", podman.to_str().unwrap());
+        let launcher = include_str!("../../spira/docker-test-daemon.sh");
+        let host_podman = directives(launcher)
+            .last()
+            .and_then(|l| l.split(' ').nth(1))
+            .unwrap();
+        let launcher = launcher.replace(host_podman, podman.to_str().unwrap());
         let ran = std::process::Command::new("bash")
             .args(["-c", &launcher, "launcher"])
             .args(["--root", "r", "system", "service"])
