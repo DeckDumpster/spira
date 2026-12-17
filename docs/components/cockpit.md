@@ -11,7 +11,8 @@ Three terms are used throughout. The Concierge is the operator's long-lived agen
 started with a composed brief, the one session the operator talks to. An ask is a question or decision the
 harness is waiting on the operator for; it is a bead, it is mailed to the operator, and it places an ask hold
 on the work bead it concerns so that work does not proceed until it is answered. The Margin reader is an
-external web application in which the operator reads documents and comments on line ranges.
+external web application in which the operator reviews whole code and comments on line ranges; nothing else is
+posted there.
 
 ## The layout
 
