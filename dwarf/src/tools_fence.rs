@@ -30,6 +30,8 @@ const UNASKED_TOOLS: &[&str] = &[
     "ReadMcpResourceTool",
     "BashOutput",
     "KillShell",
+    // `agy`'s TaskOutput and TaskStop. What it types into a command, its hook refuses first.
+    "manage_task",
 ];
 const KEYWORDS: &[&str] = &[
     "do", "then", "else", "elif", "if", "while", "until", "!", "{",
