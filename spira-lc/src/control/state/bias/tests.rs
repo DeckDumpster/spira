@@ -168,14 +168,22 @@ impl claimable::Inputs for Reads {
     ) -> Result<std::collections::BTreeMap<String, (String, String)>, String> {
         claimable::FIXED.statuses(ids)
     }
-    fn items(&self, ids: &[String]) -> Result<Vec<serde_json::Value>, String> {
+    fn items(
+        &self,
+        _watermark: Option<u64>,
+        ids: &[String],
+    ) -> Result<Vec<serde_json::Value>, String> {
         self.0.lock().unwrap().push(("items", ids.to_vec()));
-        claimable::FIXED.items(ids)
+        claimable::FIXED.items(None, ids)
     }
-    fn claim_items(&self, ids: &[String]) -> Result<Vec<serde_json::Value>, String> {
+    fn claim_items(
+        &self,
+        _watermark: Option<u64>,
+        ids: &[String],
+    ) -> Result<Vec<serde_json::Value>, String> {
         self.0.lock().unwrap().push(("claim_items", ids.to_vec()));
         Ok(claimable::FIXED
-            .items(ids)?
+            .items(None, ids)?
             .into_iter()
             .map(|mut row| {
                 let id = row["id"].as_str().unwrap().to_string();
@@ -299,16 +307,24 @@ impl claimable::Inputs for Origins {
     ) -> Result<std::collections::BTreeMap<String, (String, String)>, String> {
         claimable::FIXED.statuses(ids)
     }
-    fn items(&self, ids: &[String]) -> Result<Vec<serde_json::Value>, String> {
-        claimable::FIXED.items(ids)
+    fn items(
+        &self,
+        _watermark: Option<u64>,
+        ids: &[String],
+    ) -> Result<Vec<serde_json::Value>, String> {
+        claimable::FIXED.items(None, ids)
     }
-    fn claim_items(&self, ids: &[String]) -> Result<Vec<serde_json::Value>, String> {
+    fn claim_items(
+        &self,
+        _watermark: Option<u64>,
+        ids: &[String],
+    ) -> Result<Vec<serde_json::Value>, String> {
         *self.0.lock().unwrap() += 1;
         let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
         crate::plan::with_origins(&ids, &|ids| {
             let ids: Vec<String> = ids.iter().map(|i| i.to_string()).collect();
             Ok(claimable::FIXED
-                .items(&ids)?
+                .items(None, &ids)?
                 .into_iter()
                 .map(|mut row| {
                     row["came_from"] = match row["id"].as_str() {

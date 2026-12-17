@@ -898,7 +898,7 @@ mod tests {
                 .chain(flags)
                 .map(|s| s.to_string())
                 .collect();
-            crate::control::verbs::run(&store, &argv)
+            crate::control::verbs::run(&store, &argv, crate::control::served::process().now())
         };
         let read =
             |flags: &[&str]| -> serde_json::Value { serde_json::from_str(&ask(flags).1).unwrap() };

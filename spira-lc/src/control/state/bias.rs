@@ -110,9 +110,10 @@ fn groups<B: Backend>(store: &Store<B>, call: &Call) -> Result<Option<Standing>,
     let (_, views) = claimable::view(store, rev, queued, call.inputs, call.now)?;
     let ids: Vec<String> = live.iter().map(|r| r.row.bead_id.clone()).collect();
     let live_ids: BTreeSet<&String> = ids.iter().collect();
-    let (mut rows, mut origins): (BTreeMap<_, _>, BTreeMap<_, _>) = read_items(call, &ids)?
-        .into_iter()
-        .partition(|(id, _)| live_ids.contains(id));
+    let (mut rows, mut origins): (BTreeMap<_, _>, BTreeMap<_, _>) =
+        read_items(call, crate::plan::current_watermark(store), &ids)?
+            .into_iter()
+            .partition(|(id, _)| live_ids.contains(id));
     let parent_ids: Vec<String> = rows
         .values()
         .filter_map(|r| r.parent.clone())
@@ -120,7 +121,11 @@ fn groups<B: Backend>(store: &Store<B>, call: &Call) -> Result<Option<Standing>,
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    origins.extend(read_items(call, &parent_ids)?);
+    origins.extend(read_items(
+        call,
+        crate::plan::current_watermark(store),
+        &parent_ids,
+    )?);
     let parents = origins;
     let repair_labels = spira_claim::store::RepairLabels::default().get()?;
     let items: Vec<Matchable> = live
@@ -149,11 +154,15 @@ fn groups<B: Backend>(store: &Store<B>, call: &Call) -> Result<Option<Standing>,
     )))
 }
 
-fn read_items(call: &Call, ids: &[String]) -> Result<BTreeMap<String, ReadyRow>, String> {
+fn read_items(
+    call: &Call,
+    watermark: Option<u64>,
+    ids: &[String],
+) -> Result<BTreeMap<String, ReadyRow>, String> {
     if ids.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let items = call.inputs.claim_items(ids)?;
+    let items = call.inputs.claim_items(watermark, ids)?;
     let rows = spira_claim::rank::parse_ready(&serde_json::Value::Array(items).to_string())?;
     Ok(rows.into_iter().map(|r| (r.id.clone(), r)).collect())
 }

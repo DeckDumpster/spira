@@ -62,7 +62,7 @@ fn ask<B: Backend>(r: &Rig<B>, args: &[&str]) -> (i32, String) {
     else {
         panic!("not open-items")
     };
-    let store = Plane(&r.s);
+    let store = Plane(&r.s, crate::control::served::process().now());
     open_items(
         &|a| store.read(a),
         &content,
@@ -109,7 +109,7 @@ fn open_items_answers_one_repositorys_ready_and_rework_items_with_title_and_outc
 fn open_items_reads_the_content_once_and_never_for_an_excluded_item() {
     let r = Rig::new();
     open_fixture(&r);
-    let store = Plane(&r.s);
+    let store = Plane(&r.s, crate::control::served::process().now());
     let asked = std::cell::RefCell::new(Vec::new());
     let seen = |ids: &[&str]| {
         asked.borrow_mut().push(ids.join(","));
@@ -224,7 +224,7 @@ fn open_items_in_flight_adds_working_submitted_and_certified_items_with_what_the
 ) {
     let r = Rig::new();
     open_fixture(&r);
-    let store = Plane(&r.s);
+    let store = Plane(&r.s, crate::control::served::process().now());
     let asked = std::cell::RefCell::new(Vec::new());
     let changed = |branch: &str| {
         asked.borrow_mut().push(branch.to_string());
@@ -286,7 +286,7 @@ fn open_items_in_flight_adds_working_submitted_and_certified_items_with_what_the
 fn open_items_in_flight_names_why_a_branch_read_failed_instead_of_listing_nothing() {
     let r = Rig::new();
     open_fixture(&r);
-    let store = Plane(&r.s);
+    let store = Plane(&r.s, crate::control::served::process().now());
     let changed = |branch: &str| {
         if branch == "spira/sp-a4" {
             ChangedPaths::NoRef

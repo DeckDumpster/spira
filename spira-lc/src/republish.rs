@@ -20,7 +20,7 @@ pub const MOST_CHANGED: usize = 100;
 const READ_BOUND: Duration = Duration::from_secs(3);
 
 /// Every request answered by this process's own dispatch, as the service answers it.
-struct Within;
+struct Within(crate::control::served::Host);
 
 impl Transport for Within {
     fn exchange(&self, argv: &[String], stdin: Option<&str>, _: Duration) -> Result<Reply, String> {
@@ -28,7 +28,7 @@ impl Transport for Within {
             Some(body) => crate::cutover::inline_payload_from(argv.to_vec(), &mut body.as_bytes()),
             None => argv.to_vec(),
         };
-        let (code, out) = crate::dispatch(&argv);
+        let (code, out) = crate::dispatch_with(&self.0, &argv);
         Ok(Reply {
             code,
             out,
@@ -38,8 +38,8 @@ impl Transport for Within {
     }
 }
 
-pub fn run(args: &[String]) -> (i32, String) {
-    let answered = answer(args, Arc::new(Within));
+pub(crate) fn run(host: &crate::control::served::Host, args: &[String]) -> (i32, String) {
+    let answered = answer(args, Arc::new(Within(host.clone())));
     crate::slow::set_verb(VERB);
     answered
 }

@@ -9,14 +9,24 @@ use crate::CANNOT_TELL;
 
 pub const VERB: &str = "gh-closeout";
 
-pub fn run<B: Backend>(store: &Store<B>, args: &[String], request: &str) -> (i32, String) {
-    match answer(store, args, request) {
+pub fn run<B: Backend>(
+    store: &Store<B>,
+    args: &[String],
+    request: &str,
+    now: i64,
+) -> (i32, String) {
+    match answer(store, args, request, now) {
         Ok(out) => (0, out),
         Err(e) => (CANNOT_TELL, format!("cannot tell: {e}")),
     }
 }
 
-fn answer<B: Backend>(store: &Store<B>, args: &[String], request: &str) -> Result<String, String> {
+fn answer<B: Backend>(
+    store: &Store<B>,
+    args: &[String],
+    request: &str,
+    now: i64,
+) -> Result<String, String> {
     let req = Request::new(request, "gh-closeout", "gh-closeout");
     let fail = |e: state_store::Error| format!("gh-closeout: {e}");
     let bead = || {
@@ -63,9 +73,7 @@ fn answer<B: Backend>(store: &Store<B>, args: &[String], request: &str) -> Resul
             Ok(json!({ "asked": bead()?, "pending": found }).to_string())
         }
         Some("relink") => {
-            store
-                .relink_closeout(bead()?, crate::db::now_epoch(), &req)
-                .map_err(fail)?;
+            store.relink_closeout(bead()?, now, &req).map_err(fail)?;
             Ok(json!({ "relinked": bead()? }).to_string())
         }
         Some("failed") => {

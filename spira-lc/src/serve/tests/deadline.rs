@@ -136,6 +136,7 @@ fn door_of(work: super::Work) -> Arc<super::Door> {
         work,
         deadlines,
         task_reads: None,
+        host: crate::control::served::process(),
     })
 }
 
@@ -318,6 +319,7 @@ fn a_zero_wait_watch_is_cut_at_the_margin() {
         work,
         deadlines,
         task_reads: None,
+        host: crate::control::served::process(),
     });
     let got = send(
         &door,
@@ -493,6 +495,7 @@ fn a_content_call_cut_at_its_deadline_is_logged_with_its_subcommand_and_the_cut_
         work,
         deadlines: fifty_ms(),
         task_reads: None,
+        host: crate::control::served::process(),
     });
     let got = send(&door, &["content", "list", "--limit", "0"], None);
     assert_eq!(got, (2, "cannot tell: deadline".to_string()));
@@ -526,6 +529,7 @@ fn a_journal_call_cut_at_its_deadline_is_logged_with_its_subcommand_and_the_phas
         work,
         deadlines: fifty_ms(),
         task_reads: None,
+        host: crate::control::served::process(),
     });
     let got = send_cut_after(&door, &["journal", "turn", "{}"], None, move || {
         phase_open
@@ -556,6 +560,7 @@ fn a_slow_content_call_that_answered_is_logged_as_a_request_naming_both_words_of
         work,
         deadlines: test_deadlines(),
         task_reads: None,
+        host: crate::control::served::process(),
     };
     for argv in [
         &["content", "dep", "list", "sp-a"][..],
@@ -609,6 +614,7 @@ fn a_slow_request_line_says_how_long_it_waited_before_its_work_began() {
         work,
         deadlines: test_deadlines(),
         task_reads: None,
+        host: crate::control::served::process(),
     };
     let req = super::Request {
         argv: vec!["list-duties".into()],
@@ -674,6 +680,7 @@ fn a_resend_waiting_on_its_in_flight_original_records_no_wait_before_work() {
         work: Arc::clone(&work),
         deadlines: three_seconds(),
         task_reads: None,
+        host: crate::control::served::process(),
     };
     let first = std::thread::spawn(move || {
         let now = std::time::Instant::now();
@@ -688,6 +695,7 @@ fn a_resend_waiting_on_its_in_flight_original_records_no_wait_before_work() {
             ..three_seconds()
         },
         task_reads: None,
+        host: crate::control::served::process(),
     };
     let now = std::time::Instant::now();
     let called = super::call_request(a_note("r1"), peer(), &resend, now, now);
@@ -722,6 +730,7 @@ fn a_cut_whose_work_never_began_records_its_whole_time_as_waiting() {
         work,
         deadlines,
         task_reads: None,
+        host: crate::control::served::process(),
     };
     let req = super::Request {
         argv: vec!["list-duties".into()],
@@ -764,6 +773,7 @@ fn work_that_panics_is_not_logged_as_cut_at_its_deadline() {
         work,
         deadlines: super::super::Deadlines::of(Duration::from_secs(3600)),
         task_reads: None,
+        host: crate::control::served::process(),
     });
     for request_id in [None, Some("req-panic")] {
         send_cut_after(
@@ -863,6 +873,7 @@ fn door_cut_at(work: super::Work, default: Duration) -> Arc<super::Door> {
         work,
         deadlines: super::Deadlines::of(default),
         task_reads: None,
+        host: crate::control::served::process(),
     })
 }
 
@@ -943,6 +954,7 @@ fn a_cut_plan_read_sent_again_under_its_request_id_runs_again() {
         work,
         deadlines: super::Deadlines::of(Duration::from_secs(600)),
         task_reads: None,
+        host: crate::control::served::process(),
     });
     let (code, _) = send_cut_after(&cut, PLAN_EDGES, Some("req-1"), move || {
         let _ = entered_rx.recv_timeout(Duration::from_secs(5)); // clock-safe: caps the wait for the work
@@ -1154,8 +1166,13 @@ fn store_work_on(store: Arc<MemStore>, history: &[Vec<String>]) -> super::Work {
     }
     Arc::new(move |req| {
         let no_run_dir = || Err("no run dir here".to_string());
-        let (code, out) = crate::control::served::dispatch_on(&store, &req.argv, &no_run_dir)
-            .expect("a store verb");
+        let (code, out) = crate::control::served::dispatch_on(
+            &store,
+            &req.argv,
+            &no_run_dir,
+            &crate::control::served::Wall,
+        )
+        .expect("a store verb");
         crate::callers::Answer::out(code, out)
     })
 }
@@ -1190,7 +1207,9 @@ fn a_cut_before_the_verb_reaches_the_store_says_it_was_dispatching() {
 #[test]
 fn a_cut_while_the_store_path_is_resolved_and_the_store_opened_says_open_store() {
     let work: super::Work = Arc::new(|req| {
-        let (code, out) = crate::control::served::dispatch(&req.argv).expect("a store verb");
+        let (code, out) =
+            crate::control::served::dispatch(&crate::control::served::process(), &req.argv)
+                .expect("a store verb");
         crate::callers::Answer::out(code, out)
     });
     let got = verb_cut_in("open_store", &event_argv("READY", 0, CLAIM), work);
@@ -1399,6 +1418,7 @@ fn resent_line(parks: impl Fn(&str) -> bool + Send + Sync + 'static, work: super
             ..three_seconds()
         },
         task_reads: None,
+        host: crate::control::served::process(),
     };
     let write = || super::Request {
         argv: event_argv("READY", 0, CLAIM),

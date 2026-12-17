@@ -29,15 +29,15 @@ pub const VERBS: &[&str] = &[
     "republish-state",
 ];
 
-pub fn run<B: Backend>(store: &Store<B>, args: &[String]) -> (i32, String) {
+pub fn run<B: Backend>(store: &Store<B>, args: &[String], now: i64) -> (i32, String) {
     let rest = &args[1..];
     let answer = match args.first().map(String::as_str) {
         Some("watch") => watch(store, rest),
         Some("history") => history(store, rest),
         Some("backfill-history-audits") => backfill_history_audits(store, rest),
         Some("event-seq") => event_seq(store, rest),
-        Some("audits") => audits(store, rest),
-        Some("dwell") => dwell(store, rest),
+        Some("audits") => audits(store, rest, now),
+        Some("dwell") => dwell(store, rest, now),
         Some("store-usage") => store_usage(store, rest),
         Some("plane-bead") => plane_bead(store, rest),
         Some("plane-ejected") => plane_ejected(store, rest),
@@ -62,7 +62,7 @@ fn republish_state<B: Backend>(store: &Store<B>, args: &[String]) -> Result<Stri
 /// `run`, and for `watch ... --rows` the composed lifecycle rows (as `list --ids` answers them) of the
 /// beads the events name under `rows`, so a watcher applies a wake without a second round trip.
 pub fn run_with_rows<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, String) {
-    let (code, out) = run(store, args);
+    let (code, out) = run(store, args, call.now);
     if code != 0 || args.first().map(String::as_str) != Some("watch") {
         return (code, out);
     }
@@ -380,7 +380,7 @@ const NEWEST_WINDOW_SECS: i64 = 86_400;
 /// `audits --newest [--window S] [--to-state STATE]`: the `at` of the newest audit within the
 /// window (default a day), or null when there is none. `--to-state` narrows it to applied bead
 /// audits moving into STATE and adds that bead's `lc_key`.
-fn audits<B: Backend>(store: &Store<B>, args: &[String]) -> Result<String, String> {
+fn audits<B: Backend>(store: &Store<B>, args: &[String], now: i64) -> Result<String, String> {
     let newest = args.iter().any(|a| a == "--newest");
     if !newest && (flag(args, "--to-state").is_some() || flag(args, "--window").is_some()) {
         return Err("audits: --to-state and --window are valid only with --newest".into());
@@ -388,7 +388,7 @@ fn audits<B: Backend>(store: &Store<B>, args: &[String]) -> Result<String, Strin
     if newest {
         let window = number(args, "--window", NEWEST_WINDOW_SECS as u64)
             .map_err(|e| format!("audits: {e}"))?;
-        let floor = crate::db::now_epoch().saturating_sub(window.min(i64::MAX as u64) as i64);
+        let floor = now.saturating_sub(window.min(i64::MAX as u64) as i64);
         let to_state = flag(args, "--to-state");
         let found = match to_state {
             Some(ref state) => store.newest_audit_into(floor, state),
@@ -429,10 +429,10 @@ fn audits<B: Backend>(store: &Store<B>, args: &[String]) -> Result<String, Strin
 /// `dwell [--window S] [--landed-after T] [--now T]`: every waiting record's state, repo and
 /// entry time, and per repo the newest Claim, Submit, Deliver and Delivered back `S` seconds
 /// (default 21600). Read-only; see [`super::dwell`].
-fn dwell<B: Backend>(store: &Store<B>, args: &[String]) -> Result<String, String> {
+fn dwell<B: Backend>(store: &Store<B>, args: &[String], now: i64) -> Result<String, String> {
     let window = number(args, "--window", 21_600).map_err(|e| format!("dwell: {e}"))?;
     let now = match flag(args, "--now") {
-        None => crate::db::now_epoch(),
+        None => now,
         Some(_) => number(args, "--now", 0).map_err(|e| format!("dwell: {e}"))? as i64,
     };
     let landed_after = match flag(args, "--landed-after") {

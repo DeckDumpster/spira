@@ -2,6 +2,7 @@
 //! store, through its own `show`, `list` and `event` verbs. A store that is not configured or
 //! cannot be opened is "cannot tell", never a fall-back to anything else.
 
+use crate::control::served::Host;
 use lifecycle::bead::{BeadEventKind, LifecycleRow};
 use state_store::Backend;
 
@@ -32,7 +33,7 @@ fn event_argv(id: &str, actor: &str, kind: &BeadEventKind, row: &LifecycleRow) -
 }
 
 /// The control store the bead-state verbs answer from.
-pub(crate) struct Plane<'a, B: Backend>(pub(crate) &'a Store<B>);
+pub(crate) struct Plane<'a, B: Backend>(pub(crate) &'a Store<B>, pub(crate) i64);
 
 impl<B: Backend> Plane<'_, B> {
     /// The bead's lifecycle row.
@@ -58,7 +59,7 @@ impl<B: Backend> Plane<'_, B> {
             self.0,
             args,
             &state::Call {
-                now: crate::db::now_epoch(),
+                now: self.1,
                 request: &request,
                 inputs: &*crate::control::claimable::LIVE,
             },
@@ -85,15 +86,15 @@ pub(crate) fn remote() -> bool {
 
 /// A control-store verb as the caller reaches it: in-process inside lc-serve and in direct mode,
 /// through the service from any other process.
-pub(crate) fn call(argv: &[String]) -> (i32, String) {
+pub(crate) fn call(host: &Host, argv: &[String]) -> (i32, String) {
     if crate::plan::serving() {
-        return crate::dispatch(argv);
+        return crate::dispatch_with(host, argv);
     }
-    crate::client::try_socket(argv).unwrap_or_else(|| crate::dispatch(argv))
+    crate::client::try_socket(argv).unwrap_or_else(|| crate::dispatch_with(host, argv))
 }
 
-fn plane_bead_of(id: &str) -> Result<serde_json::Value, DbError> {
-    let (code, out) = call(&["plane-bead".to_string(), id.to_string()]);
+fn plane_bead_of(host: &Host, id: &str) -> Result<serde_json::Value, DbError> {
+    let (code, out) = call(host, &["plane-bead".to_string(), id.to_string()]);
     if code != 0 {
         return Err(DbError::CannotTell(out));
     }
@@ -102,11 +103,12 @@ fn plane_bead_of(id: &str) -> Result<serde_json::Value, DbError> {
 
 /// Run `f` on the configured store; one that is unset or cannot be opened is cannot tell.
 fn with<T>(
+    host: &Host,
     f: impl FnOnce(&Plane<'_, crate::control::served::Served>) -> T,
     cannot: impl FnOnce(String) -> T,
 ) -> T {
-    match crate::control::served::configured() {
-        Some(Ok(store)) => f(&Plane(&store)),
+    match host.configured() {
+        Some(Ok(store)) => f(&Plane(&store, host.now())),
         Some(Err(e)) => cannot(format!("the control store: {e}")),
         None => cannot(
             "SPIRA_LC_STORE_PATH is unset: lifecycle is served by the control store alone".into(),
@@ -115,9 +117,9 @@ fn with<T>(
 }
 
 /// The bead's lifecycle row.
-pub(crate) fn bead(id: &str) -> Result<Option<LifecycleRow>, DbError> {
+pub(crate) fn bead(host: &Host, id: &str) -> Result<Option<LifecycleRow>, DbError> {
     if remote() {
-        let answer = plane_bead_of(id)?;
+        let answer = plane_bead_of(host, id)?;
         return match &answer["row"] {
             serde_json::Value::Null => Ok(None),
             row => serde_json::from_value(row.clone())
@@ -125,39 +127,43 @@ pub(crate) fn bead(id: &str) -> Result<Option<LifecycleRow>, DbError> {
                 .map_err(|e| DbError::CannotTell(format!("plane-bead {id}: {e}"))),
         };
     }
-    with(|p| p.bead(id), |e| Err(DbError::CannotTell(e)))
+    with(host, |p| p.bead(id), |e| Err(DbError::CannotTell(e)))
 }
 
 /// The repository the bead's row names.
-pub(crate) fn repo(id: &str) -> Result<Option<String>, DbError> {
+pub(crate) fn repo(host: &Host, id: &str) -> Result<Option<String>, DbError> {
     if remote() {
-        return Ok(plane_bead_of(id)?["repo"].as_str().map(str::to_string));
+        return Ok(plane_bead_of(host, id)?["repo"]
+            .as_str()
+            .map(str::to_string));
     }
-    with(|p| p.repo(id), |e| Err(DbError::CannotTell(e)))
+    with(host, |p| p.repo(id), |e| Err(DbError::CannotTell(e)))
 }
 
 /// `show <id>` or `list …`.
-pub(crate) fn read(args: &[String]) -> (i32, String) {
+pub(crate) fn read(host: &Host, args: &[String]) -> (i32, String) {
     if remote() {
-        return call(args);
+        return call(host, args);
     }
     with(
+        host,
         |p| p.read(args),
         |e| (CANNOT_TELL, format!("cannot tell: {e}")),
     )
 }
 
 /// One bead event.
-pub(crate) fn apply(id: &str, actor: &str, kind: BeadEventKind) -> (i32, String) {
+pub(crate) fn apply(host: &Host, id: &str, actor: &str, kind: BeadEventKind) -> (i32, String) {
     if remote() {
-        let row = match bead(id) {
+        let row = match bead(host, id) {
             Ok(Some(r)) => r,
             Ok(None) => return (CANNOT_TELL, format!("work: no bead row for {id}")),
             Err(e) => return (CANNOT_TELL, format!("cannot tell: {e:?}")),
         };
-        return call(&event_argv(id, actor, &kind, &row));
+        return call(host, &event_argv(id, actor, &kind, &row));
     }
     with(
+        host,
         |p| p.apply(id, actor, &kind),
         |e| (CANNOT_TELL, format!("cannot tell: {e}")),
     )
@@ -197,7 +203,7 @@ mod tests {
                 &Request::new("c1", "test", "t")
             )
             .unwrap());
-        let p: Plane<'_, MemBackend> = Plane(&s);
+        let p: Plane<'_, MemBackend> = Plane(&s, 100);
         let row = p
             .bead("sp-a453hs")
             .unwrap()
@@ -206,7 +212,7 @@ mod tests {
         assert_eq!(p.repo("sp-a453hs").unwrap().as_deref(), Some("harness"));
         let claim = BeadEventKind::Claim {
             holder: "dwarf-1".into(),
-            lease_until: crate::db::now_epoch() + 3_600,
+            lease_until: 100 + 3_600,
             stack: Stack::new(),
             stack_depth: 0,
             stack_max_depth: 4,
@@ -252,7 +258,7 @@ mod tests {
     #[test]
     fn no_record_on_the_store_is_no_row_and_an_event_on_it_is_not_applied() {
         let s = store();
-        let p: Plane<'_, MemBackend> = Plane(&s);
+        let p: Plane<'_, MemBackend> = Plane(&s, 100);
         assert!(p.bead("sp-none").unwrap().is_none());
         assert_eq!(
             p.apply("sp-none", "a", &BeadEventKind::Release).0,
@@ -267,11 +273,24 @@ mod tests {
         let toml = spira_config::process::fixture_toml(&dir, &[("SPIRA_LC_STORE_PATH", "")]);
         let _env = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap()))]);
         assert!(
-            matches!(bead("sp-a"), Err(DbError::CannotTell(m)) if m.contains("SPIRA_LC_STORE_PATH"))
+            matches!(bead(&crate::control::served::process(), "sp-a"), Err(DbError::CannotTell(m)) if m.contains("SPIRA_LC_STORE_PATH"))
         );
-        assert_eq!(apply("sp-a", "a", BeadEventKind::Release).0, CANNOT_TELL);
         assert_eq!(
-            read(&["show".to_string(), "sp-a".to_string()]).0,
+            apply(
+                &crate::control::served::process(),
+                "sp-a",
+                "a",
+                BeadEventKind::Release
+            )
+            .0,
+            CANNOT_TELL
+        );
+        assert_eq!(
+            read(
+                &crate::control::served::process(),
+                &["show".to_string(), "sp-a".to_string()]
+            )
+            .0,
             CANNOT_TELL
         );
     }

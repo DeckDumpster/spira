@@ -4,6 +4,7 @@
 //! write. `plan stamp` advances the watermark after a planning write and mirrors it into bd's
 //! own kv. Read-only on bd: spira_lc holds SELECT on bd's issues, labels and dependencies.
 
+use crate::control::served::Host;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -169,13 +170,13 @@ pub(crate) fn is_read(args: &[String]) -> bool {
 }
 
 /// `plan items|edges|children|inflow|repo-labels|watermark|stamp|schema …`: JSON with the watermark on every read.
-pub fn cmd_plan(args: &[String]) -> (i32, String) {
+pub fn cmd_plan(host: &Host, args: &[String]) -> (i32, String) {
     static HELD: HeldAnswers = Mutex::new((None, BTreeMap::new()));
     let answer = match args.first().map(String::as_str) {
-        Some("watermark") => read_watermark().map(|w| json!({ "watermark": w })),
-        Some("stamp") => stamp().map(|w| json!({ "watermark": w })),
+        Some("watermark") => read_watermark(host).map(|w| json!({ "watermark": w })),
+        Some("stamp") => stamp(host).map(|w| json!({ "watermark": w })),
         Some("schema") => return schema(),
-        Some("items" | "edges" | "children") => read_watermark()
+        Some("items" | "edges" | "children") => read_watermark(host)
             .and_then(|w| answer_with(args, bd()?, content_db()?, Some(w), Instant::now(), &HELD)),
         Some("inflow") if inflow_args(&args[1..]).is_err() => {
             inflow_args(&args[1..]).map(|_| Value::Null)
@@ -185,7 +186,7 @@ pub fn cmd_plan(args: &[String]) -> (i32, String) {
                 args,
                 c,
                 content_db()?,
-                read_watermark().ok(),
+                read_watermark(host).ok(),
                 Instant::now(),
                 &HELD,
             )
@@ -235,7 +236,7 @@ pub(crate) fn answer_with(
     let w = json!(watermark);
     let answer = match args.first().map(String::as_str) {
         Some("items") => {
-            items_answer(rest, conn, cdb).map(|v| json!({ "watermark": w, "items": v }))
+            items_answer(rest, conn, cdb, watermark).map(|v| json!({ "watermark": w, "items": v }))
         }
         Some("edges") => edges(rest, conn, cdb).map(|v| json!({ "watermark": w, "edges": v })),
         Some("children") => {
@@ -257,7 +258,12 @@ pub(crate) fn answer_with(
     Ok(answer)
 }
 
-fn items_answer(args: &[String], conn: &dyn Sql, cdb: &str) -> Result<Vec<Value>, String> {
+fn items_answer(
+    args: &[String],
+    conn: &dyn Sql,
+    cdb: &str,
+    watermark: Option<u64>,
+) -> Result<Vec<Value>, String> {
     let plain = !args.iter().any(|a| a == "--full" || a == "--open");
     if plain
         && flag(args, "--ids").is_some()
@@ -265,7 +271,9 @@ fn items_answer(args: &[String], conn: &dyn Sql, cdb: &str) -> Result<Vec<Value>
         && flag(args, "--label").is_none()
         && flag(args, "--type").is_none()
     {
-        let mut rows = items_held(&ids_of(args)?, &|missing| fetch_items(conn, cdb, missing))?;
+        let mut rows = items_held(watermark, &ids_of(args)?, &|missing| {
+            fetch_items(conn, cdb, missing)
+        })?;
         rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
         return Ok(rows);
     }
@@ -423,29 +431,35 @@ pub fn joins_planning(args: &[String]) -> bool {
 }
 
 /// A control-plane answer to `args` with the planning fields its verb's rows lack.
-pub fn join_answer(args: &[String], answer: (i32, String), lookup: &TitleLookup) -> (i32, String) {
+pub fn join_answer(
+    args: &[String],
+    answer: (i32, String),
+    watermark: &dyn Fn() -> Option<u64>,
+    lookup: &TitleLookup,
+) -> (i32, String) {
     match args.first().map(String::as_str) {
         Some("list") if joins_planning(args) => join_planning(answer, lookup),
-        Some("list-asks") if !args.iter().any(|a| a == "--bare") => with_ask_titles(answer),
+        Some("list-asks") if !args.iter().any(|a| a == "--bare") => {
+            with_ask_titles(watermark(), answer)
+        }
         Some("watch") if args.iter().any(|a| a == "--rows") => join_watch_rows(answer, lookup),
         _ => answer,
     }
 }
 
 /// [`join_answer`] over bd, through the planning cache.
-pub fn with_planning_fields(args: &[String], answer: (i32, String)) -> (i32, String) {
-    join_answer(args, answer, &|ids| {
-        titled(ids).map(|t| t.into_iter().collect())
+pub fn with_planning_fields(host: &Host, args: &[String], answer: (i32, String)) -> (i32, String) {
+    let watermark = || host.watermark();
+    join_answer(args, answer, &watermark, &|ids| {
+        titled(watermark(), ids).map(|t| t.into_iter().collect())
     })
 }
 
 /// The titles and priorities of `ids` bd has, held under the planning watermark.
-pub fn titled(ids: &[&str]) -> Result<BTreeMap<String, Titled>, String> {
+pub fn titled(watermark: Option<u64>, ids: &[&str]) -> Result<BTreeMap<String, Titled>, String> {
     let mut out = BTreeMap::new();
     for chunk in ids.chunks(500) {
-        out.extend(TITLES.titles(chunk, current_watermark(), &|missing| {
-            titles(bd()?, missing)
-        })?);
+        out.extend(TITLES.titles(chunk, watermark, &|missing| titles(bd()?, missing))?);
     }
     Ok(out)
 }
@@ -453,21 +467,29 @@ pub fn titled(ids: &[&str]) -> Result<BTreeMap<String, Titled>, String> {
 /// The plan rows of `ids` as `plan items --ids` prints them, held under the planning watermark
 /// they were read at: a row moves only by a planning write, and every one moves the watermark.
 /// `fetch` reads the rows not held, so a held answer never opens the content store.
-pub fn items_held(ids: &[&str], fetch: &ItemLookup) -> Result<Vec<Value>, String> {
+pub fn items_held(
+    watermark: Option<u64>,
+    ids: &[&str],
+    fetch: &ItemLookup,
+) -> Result<Vec<Value>, String> {
     static ITEMS: HeldItems = Mutex::new((None, BTreeMap::new()));
     if ids.is_empty() {
         return Ok(Vec::new());
     }
-    items_under(&ITEMS, current_watermark(), ids, fetch)
+    items_under(&ITEMS, watermark, ids, fetch)
 }
 
 /// [`items_held`] of the rows [`fetch_claim_items`] reads, held apart from the plain ones.
-pub fn claim_items_held(ids: &[&str], fetch: &ItemLookup) -> Result<Vec<Value>, String> {
+pub fn claim_items_held(
+    watermark: Option<u64>,
+    ids: &[&str],
+    fetch: &ItemLookup,
+) -> Result<Vec<Value>, String> {
     static ITEMS: HeldItems = Mutex::new((None, BTreeMap::new()));
     if ids.is_empty() {
         return Ok(Vec::new());
     }
-    items_under(&ITEMS, current_watermark(), ids, fetch)
+    items_under(&ITEMS, watermark, ids, fetch)
 }
 
 /// The plan rows of `ids` read from the content store, as [`items_held`] holds them.
@@ -555,8 +577,9 @@ fn items_under(
 }
 
 /// The planning watermark as the control store's read model holds it, or `None` without one.
-pub(crate) fn current_watermark() -> Option<u64> {
-    let store = crate::control::served::configured()?.ok()?;
+pub(crate) fn current_watermark<B: state_store::Backend>(
+    store: &crate::control::store::Store<B>,
+) -> Option<u64> {
     let item = store
         .contract()
         .get(crate::control::keys::PLANNING_WATERMARK)
@@ -713,7 +736,7 @@ fn join_rows(rows: &mut [Value], lookup: &TitleLookup) {
 
 /// A `list-asks` answer with each ask's title read from its decision bead, where it lives. A bd
 /// that cannot be read leaves the titles as they were.
-pub fn with_ask_titles(answer: (i32, String)) -> (i32, String) {
+pub fn with_ask_titles(watermark: Option<u64>, answer: (i32, String)) -> (i32, String) {
     let (0, text) = &answer else { return answer };
     let Ok(Value::Array(mut rows)) = serde_json::from_str::<Value>(text) else {
         return answer;
@@ -721,9 +744,7 @@ pub fn with_ask_titles(answer: (i32, String)) -> (i32, String) {
     let ids: Vec<&str> = rows.iter().filter_map(|r| s(r, "ask_id")).collect();
     let mut planned: BTreeMap<String, Titled> = BTreeMap::new();
     for chunk in ids.chunks(500) {
-        match TITLES.titles(chunk, current_watermark(), &|missing| {
-            titles(bd()?, missing)
-        }) {
+        match TITLES.titles(chunk, watermark, &|missing| titles(bd()?, missing)) {
             Ok(t) => planned.extend(t),
             Err(e) => {
                 eprintln!("spira-lc list-asks: titles unread from bd: {e}");
@@ -816,8 +837,8 @@ pub fn serve_here() {
 
 /// The control plane's watermark, the state store's `planning/watermark`. Never bd's kv, which
 /// is the planning plane's copy for a restore.
-pub fn read_watermark() -> Result<u64, String> {
-    let store = crate::control::served::store().map_err(|e| format!("cannot tell: {e}"))?;
+pub fn read_watermark(host: &Host) -> Result<u64, String> {
+    let store = host.store().map_err(|e| format!("cannot tell: {e}"))?;
     control_seq(&store).map(|(seq, _)| seq)
 }
 
@@ -842,8 +863,8 @@ fn control_seq<B: state_store::Backend>(
 const STAMP_ATTEMPTS: usize = 16;
 
 /// Advances the watermark by one, in one transaction, and returns the value it now holds.
-pub fn stamp() -> Result<u64, String> {
-    let store = crate::control::served::store().map_err(|e| format!("cannot tell: {e}"))?;
+pub fn stamp(host: &Host) -> Result<u64, String> {
+    let store = host.store().map_err(|e| format!("cannot tell: {e}"))?;
     let seq = stamp_control(&store)?;
     mirror(seq);
     Ok(seq)
@@ -881,17 +902,17 @@ pub(crate) fn stamp_control<B: state_store::Backend>(
 /// Stamps after a planning write this process made itself: in-process inside lc-serve, else
 /// through the service, else against the store directly. A failed stamp is reported and never
 /// fails the write, which has already happened.
-pub fn stamp_after_write() {
+pub fn stamp_after_write(host: &Host) {
     if crate::settle::owe_stamp() {
         return;
     }
     let done = if serving() {
-        stamp().map(|_| ())
+        stamp(host).map(|_| ())
     } else {
         match crate::client::try_socket(&["plan".to_string(), "stamp".to_string()]) {
             Some((0, _)) => Ok(()),
             Some((code, out)) => Err(format!("exit {code}: {out}")),
-            None => stamp().map(|_| ()),
+            None => stamp(host).map(|_| ()),
         }
     };
     if let Err(e) = done {
@@ -900,8 +921,8 @@ pub fn stamp_after_write() {
 }
 
 /// The stamp lc-serve's settler thread makes.
-pub fn stamp_served() -> Result<u64, String> {
-    stamp()
+pub fn stamp_served(host: &Host) -> Result<u64, String> {
+    stamp(host)
 }
 
 /// The value bd's kv must come to hold, and the last one written there.
@@ -1259,7 +1280,7 @@ mod tests {
     #[test_id(t3n6om3)]
     #[test]
     fn an_empty_id_list_is_answered_empty_with_no_lookup() {
-        let rows = items_held(&[], &|ids| panic!("looked up {ids:?}")).unwrap();
+        let rows = items_held(None, &[], &|ids| panic!("looked up {ids:?}")).unwrap();
         assert!(rows.is_empty());
     }
 
@@ -1655,7 +1676,7 @@ mod tests {
     #[test_id(t6asjoa)]
     #[test]
     fn plan_inflow_without_a_window_is_cannot_tell_naming_the_flag() {
-        let (code, text) = cmd_plan(&a(&["inflow"]));
+        let (code, text) = cmd_plan(&crate::control::served::process(), &a(&["inflow"]));
         assert_eq!(code, CANNOT_TELL);
         assert!(text.contains("plan inflow: --window-secs"), "{text}");
     }
@@ -1663,7 +1684,7 @@ mod tests {
     #[test_id(tkfvsmf)]
     #[test]
     fn the_usage_names_both_aggregate_sub_verbs() {
-        let (_, text) = cmd_plan(&a(&["nonsense"]));
+        let (_, text) = cmd_plan(&crate::control::served::process(), &a(&["nonsense"]));
         assert!(
             text.contains("plan inflow --window-secs N")
                 && text.contains("plan repo-labels --valid a,b"),
@@ -1680,7 +1701,10 @@ mod tests {
         assert_eq!(edges(&a(&["--ids", ""]), &c, DB), Ok(vec![]));
         assert!(items(&[], &c, DB).is_err());
         assert!(edges(&[], &c, DB).unwrap_err().contains("--ids"));
-        assert_eq!(cmd_plan(&a(&["nope"])).0, CANNOT_TELL);
+        assert_eq!(
+            cmd_plan(&crate::control::served::process(), &a(&["nope"])).0,
+            CANNOT_TELL
+        );
     }
 
     #[test_id(tdged6f)]
@@ -1750,7 +1774,12 @@ mod merge_tests {
         let rows = json!([{"bead_id": "sp-a", "state": "READY"}, {"bead_id": "sp-gone", "state": "READY"}]);
         let watch = json!({"events": [{"rev": 3}], "through": 3, "progress_rev": 3, "rows": rows})
             .to_string();
-        let (code, out) = join_answer(&args(&["watch", "lifecycle", "--rows"]), (0, watch), lookup);
+        let (code, out) = join_answer(
+            &args(&["watch", "lifecycle", "--rows"]),
+            (0, watch),
+            &|| None,
+            lookup,
+        );
         assert_eq!(code, 0);
         let out: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(
@@ -1776,6 +1805,7 @@ mod merge_tests {
         let (_, listed) = join_answer(
             &args(&["list", "--ids", "sp-a,sp-gone"]),
             (0, rows.to_string()),
+            &|| None,
             lookup,
         );
         assert_eq!(
@@ -1792,13 +1822,19 @@ mod merge_tests {
         let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let plain = r#"{"events":[],"through":3,"progress_rev":3}"#.to_string();
         assert_eq!(
-            join_answer(&args(&["watch", "lifecycle"]), (0, plain.clone()), lookup),
+            join_answer(
+                &args(&["watch", "lifecycle"]),
+                (0, plain.clone()),
+                &|| None,
+                lookup
+            ),
             (0, plain.clone())
         );
         assert_eq!(
             join_answer(
                 &args(&["watch", "lifecycle", "--rows"]),
                 (0, plain.clone()),
+                &|| None,
                 lookup
             ),
             (0, plain)
@@ -1808,13 +1844,19 @@ mod merge_tests {
             join_answer(
                 &args(&["watch", "lifecycle", "--rows"]),
                 failed.clone(),
+                &|| None,
                 lookup
             ),
             failed
         );
         let delivery = (0, r#"[{"bead_id":"sp-a"}]"#.to_string());
         assert_eq!(
-            join_answer(&args(&["list", "--delivery"]), delivery.clone(), lookup),
+            join_answer(
+                &args(&["list", "--delivery"]),
+                delivery.clone(),
+                &|| None,
+                lookup
+            ),
             delivery
         );
         let garbled = (0, "not json".to_string());
@@ -1822,6 +1864,7 @@ mod merge_tests {
             join_answer(
                 &args(&["watch", "lifecycle", "--rows"]),
                 garbled.clone(),
+                &|| None,
                 lookup
             ),
             garbled

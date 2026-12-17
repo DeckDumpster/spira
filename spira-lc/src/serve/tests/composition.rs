@@ -285,9 +285,11 @@ fn every_effect_a_hosted_component_declares_reaches_its_edge_through_the_composi
     };
     let mut phases = Vec::new();
     let mut publishers = Subscriber::to(broker.socket(), &["publisher/+"]);
-    let store = compose(edges, &mut |phase| phases.push(phase))
-        .expect("the composition builds")
-        .expect("the control store is configured");
+    let store = compose(edges, &crate::control::served::process(), &mut |phase| {
+        phases.push(phase)
+    })
+    .expect("the composition builds")
+    .expect("the control store is configured");
     let code = super::super::CODE
         .get()
         .expect("the start recorded the code hold");
@@ -320,7 +322,11 @@ fn every_effect_a_hosted_component_declares_reaches_its_edge_through_the_composi
         use std::io::{Read, Write};
         let (client, server) = std::os::unix::net::UnixStream::pair().unwrap();
         (&client).write_all(b"[\"no-such-verb\"]\n").unwrap();
-        super::super::handle(server, std::time::Instant::now());
+        super::super::handle(
+            &crate::control::served::process(),
+            server,
+            std::time::Instant::now(),
+        );
         let mut got = String::new();
         (&client).read_to_string(&mut got).unwrap();
         got

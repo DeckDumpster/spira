@@ -195,7 +195,7 @@ fn req(id: &str) -> Request {
 
 fn call<B: Backend>(s: &Store<B>, argv: &[&str]) -> Value {
     let args: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
-    let (code, out) = verbs::run(s, &args);
+    let (code, out) = verbs::run(s, &args, crate::control::served::process().now());
     assert_eq!(code, 0, "{argv:?}: {out}");
     serde_json::from_str(&out).unwrap_or_else(|e| panic!("{argv:?}: {e}: {out}"))
 }
@@ -292,7 +292,11 @@ fn a_watch_resumed_from_a_revision_sees_every_later_change_exactly_once<B: Backe
     );
     let head = s.contract().head().unwrap();
     assert_eq!(watch(s, keys::LIFECYCLE, head)["progress_rev"], head);
-    let (code, out) = verbs::run(s, &["watch".to_string(), keys::LIFECYCLE.to_string()]);
+    let (code, out) = verbs::run(
+        s,
+        &["watch".to_string(), keys::LIFECYCLE.to_string()],
+        crate::control::served::process().now(),
+    );
     assert_eq!(code, crate::CANNOT_TELL, "{out}");
 }
 
@@ -316,6 +320,7 @@ fn a_watch_above_the_head_answers_future_rev<B: Backend>(s: &Store<B>) {
             "--wait-ms".into(),
             "0".into(),
         ],
+        crate::control::served::process().now(),
     );
     assert_eq!(code, 0, "{out}");
 }
@@ -404,7 +409,7 @@ fn history_lists_a_beads_changes_in_order_with_its_refusals_and_lost_races<B: Ba
         .map(|a| a.to_string())
         .collect();
     assert_eq!(
-        verbs::run(s, &batch).0,
+        verbs::run(s, &batch, crate::control::served::process().now()).0,
         crate::CANNOT_TELL,
         "a machine the store does not keep answered as if it had no history"
     );
@@ -587,7 +592,11 @@ fn legacy_backlog<B: Backend>(s: &Store<B>, id: &str, rev: u64, n: usize) {
 }
 
 fn backfill<B: Backend>(s: &Store<B>, flag: &str) -> String {
-    let (code, out) = verbs::run(s, &["backfill-history-audits", flag].map(String::from));
+    let (code, out) = verbs::run(
+        s,
+        &["backfill-history-audits", flag].map(String::from),
+        crate::control::served::process().now(),
+    );
     assert_eq!(code, 0, "{out}");
     out
 }
@@ -798,7 +807,11 @@ fn history_naming_a_rev_with_no_events_key_is_refused_naming_the_rev() {
             }],
         )
         .unwrap();
-    let (code, out) = verbs::run(&s, &["history", "sp-a"].map(String::from));
+    let (code, out) = verbs::run(
+        &s,
+        &["history", "sp-a"].map(String::from),
+        crate::control::served::process().now(),
+    );
     assert_ne!(code, 0, "{out}");
     assert!(
         out.contains(&format!("names rev {}, which has no events key", head + 1)),
@@ -814,12 +827,20 @@ fn store_usage_answers_one_bounded_page_with_a_cursor_and_refuses_a_page_above_t
     for id in ["sp-a", "sp-b", "sp-c"] {
         create(s, id);
     }
-    let (code, out) = verbs::run(s, &["store-usage", "--limit", "2"].map(String::from));
+    let (code, out) = verbs::run(
+        s,
+        &["store-usage", "--limit", "2"].map(String::from),
+        crate::control::served::process().now(),
+    );
     assert_eq!(code, 0, "{out}");
     let v: Value = serde_json::from_str(&out).unwrap();
     assert!(v["next"].is_string(), "{out}");
     assert_eq!(v["examined"], 2);
-    let (code, out) = verbs::run(s, &["store-usage", "--limit", "10001"].map(String::from));
+    let (code, out) = verbs::run(
+        s,
+        &["store-usage", "--limit", "10001"].map(String::from),
+        crate::control::served::process().now(),
+    );
     assert_eq!(code, 2);
     assert!(out.contains("10000"), "{out}");
 }
@@ -853,7 +874,10 @@ fn audits_answers_the_applied_and_refused_events_after_a_revision_in_pages<B: Ba
         "audits stamped long ago are outside the window"
     );
     let zero: Vec<String> = ["audits", "--limit", "0"].map(String::from).to_vec();
-    assert_ne!(verbs::run(s, &zero).0, 0);
+    assert_ne!(
+        verbs::run(s, &zero, crate::control::served::process().now()).0,
+        0
+    );
 }
 
 #[test_id(tb1ekj9)]
@@ -897,7 +921,7 @@ fn audits_newest_reads_only_the_newest_chunk_of_a_long_log() {
         Counting::new(MemBackend::new(), counter.clone()),
         &VirtualClock::new(0),
     );
-    let now = crate::db::now_epoch();
+    let now = crate::control::served::process().now();
     let ev = |expect, version, kind, at| BeadEvent {
         expect,
         version,
@@ -969,7 +993,11 @@ fn audits_newest_reads_only_the_newest_chunk_of_a_long_log() {
         &["audits", "--newest", "--window", "x"],
     ] {
         let args: Vec<String> = bad.iter().map(|a| a.to_string()).collect();
-        assert_ne!(verbs::run(&s, &args).0, 0, "{bad:?}");
+        assert_ne!(
+            verbs::run(&s, &args, crate::control::served::process().now()).0,
+            0,
+            "{bad:?}"
+        );
     }
     assert_eq!(
         call(&s, &["audits", "--newest", "--to-state", "LANDED"]),
@@ -1013,7 +1041,7 @@ fn unindex<B: Backend>(s: &Store<B>) {
 #[test]
 fn audits_newest_landed_in_one_second_names_the_largest_bead_with_or_without_the_index() {
     let s = store(MemBackend::new(), &VirtualClock::new(0));
-    let at = crate::db::now_epoch() - 100;
+    let at = crate::control::served::process().now() - 100;
     for id in ["sp-b", "sp-bb", "sp-a"] {
         create(&s, id);
         let ev = BeadEvent {
@@ -1053,7 +1081,7 @@ const BURIED: u32 = 10 * crate::control::audits::CHUNK_REVS as u32;
 fn audits_newest_landed_reads_no_more_keys_however_long_since_the_landing() {
     use crate::control::audits::CHUNK_REVS;
     const TIP: &str = "0123456789abcdef0123456789abcdef01234567";
-    let now = crate::db::now_epoch();
+    let now = crate::control::served::process().now();
     let (s, counter) = counted_store();
     s.create("sp-l", Some("harness"), Some(TIP), now - 5_000, &req("c-l"))
         .unwrap();
@@ -1108,7 +1136,7 @@ fn audits_newest_landed_reads_no_more_keys_however_long_since_the_landing() {
 #[test]
 fn audits_newest_landed_with_no_landing_reads_no_more_keys_however_long_the_log() {
     use crate::control::audits::CHUNK_REVS;
-    let now = crate::db::now_epoch();
+    let now = crate::control::served::process().now();
     let nothing = serde_json::json!({ "newest_at": null });
     let (s, counter) = counted_store();
     create(&s, "sp-a");
@@ -1167,7 +1195,7 @@ fn watch_holds_one_page_of_the_log_however_long_it_is() {
     )
     .unwrap();
     let s = Store::new(c, FLOOR_MS);
-    let at = crate::db::now_epoch() - 2_000;
+    let at = crate::control::served::process().now() - 2_000;
     let argv = [
         "watch",
         keys::LIFECYCLE,
@@ -1198,7 +1226,7 @@ fn watch_holds_one_page_of_the_log_however_long_it_is() {
 #[test]
 fn audits_newest_walking_the_whole_window_holds_one_chunk() {
     let s = store(MemBackend::new(), &VirtualClock::new(0));
-    let at = crate::db::now_epoch() - 2_000;
+    let at = crate::control::served::process().now() - 2_000;
     let argv = ["audits", "--newest", "--to-state", "DROPPED"];
     let mut peaks = Vec::new();
     for (from, to) in [(0, 200), (200, 800)] {
@@ -1253,7 +1281,7 @@ fn event_seq_names_only_the_beads_with_an_applied_event_after_the_revision<B: Ba
         .map(String::from)
         .to_vec();
     assert_ne!(
-        verbs::run(s, &both).0,
+        verbs::run(s, &both, crate::control::served::process().now()).0,
         0,
         "--head and --since together are refused"
     );
@@ -1457,7 +1485,11 @@ fn a_journal_turn_does_not_answer_the_schedulers_watch_on_either_backend() {
 
 fn store_usage_of_a_backend_that_keeps_no_history_still_pages_by_prefix<B: Backend>(s: &Store<B>) {
     create(s, "sp-a");
-    let (code, out) = verbs::run(s, &["store-usage".to_string()]);
+    let (code, out) = verbs::run(
+        s,
+        &["store-usage".to_string()],
+        crate::control::served::process().now(),
+    );
     assert_eq!(code, 0, "{out}");
     let v: Value = serde_json::from_str(&out).unwrap();
     assert!(v["next"].is_null(), "{out}");
@@ -1470,14 +1502,27 @@ fn store_usage_of_a_backend_that_keeps_no_history_still_pages_by_prefix<B: Backe
 #[test_id(tyne5wz)]
 #[test]
 fn store_usage_hot_and_file_are_served_on_sqlite_and_refused_elsewhere() {
-    let hot =
-        |s: &Store<MemBackend>| verbs::run(s, &["store-usage", "--hot", "1"].map(String::from));
+    let hot = |s: &Store<MemBackend>| {
+        verbs::run(
+            s,
+            &["store-usage", "--hot", "1"].map(String::from),
+            crate::control::served::process().now(),
+        )
+    };
     let mem = store(MemBackend::new(), &VirtualClock::new(0));
     let (code, out) = hot(&mem);
     assert_eq!((code, out.starts_with("cannot tell: ")), (2, true), "{out}");
-    let (code, out) = verbs::run(&mem, &["store-usage", "--versions"].map(String::from));
+    let (code, out) = verbs::run(
+        &mem,
+        &["store-usage", "--versions"].map(String::from),
+        crate::control::served::process().now(),
+    );
     assert_eq!((code, out.starts_with("cannot tell: ")), (2, true), "{out}");
-    let (code, _) = verbs::run(&mem, &["store-usage", "--file"].map(String::from));
+    let (code, _) = verbs::run(
+        &mem,
+        &["store-usage", "--file"].map(String::from),
+        crate::control::served::process().now(),
+    );
     assert_eq!(code, 2);
     on_sqlite(|s| {
         create(s, "sp-a");
@@ -1485,6 +1530,7 @@ fn store_usage_hot_and_file_are_served_on_sqlite_and_refused_elsewhere() {
         let (code, out) = verbs::run(
             s,
             &["store-usage", "--hot", "1", "--revs", "50"].map(String::from),
+            crate::control::served::process().now(),
         );
         assert_eq!(code, 0, "{out}");
         let v: Value = serde_json::from_str(&out).unwrap();
@@ -1492,6 +1538,7 @@ fn store_usage_hot_and_file_are_served_on_sqlite_and_refused_elsewhere() {
         let (code, out) = verbs::run(
             s,
             &["store-usage", "--hot", "1", "--revs", "999999"].map(String::from),
+            crate::control::served::process().now(),
         );
         assert_eq!(
             code, 0,
@@ -1500,21 +1547,28 @@ fn store_usage_hot_and_file_are_served_on_sqlite_and_refused_elsewhere() {
         let (code, out) = verbs::run(
             s,
             &["store-usage", "--versions", "--limit", "1"].map(String::from),
+            crate::control::served::process().now(),
         );
         assert_eq!(code, 0, "{out}");
         let (code, out) = verbs::run(
             s,
             &["store-usage", "--versions", "--after-key", "zzz"].map(String::from),
+            crate::control::served::process().now(),
         );
         assert_eq!(code, 2, "{out}");
         assert!(out.contains("--after-main"), "{out}");
         let (code, out) = verbs::run(
             s,
             &["store-usage", "--versions", "--after-main", "1"].map(String::from),
+            crate::control::served::process().now(),
         );
         assert_eq!(code, 2, "{out}");
         assert!(out.contains("--after-key"), "{out}");
-        let (code, out) = verbs::run(s, &["store-usage", "--file"].map(String::from));
+        let (code, out) = verbs::run(
+            s,
+            &["store-usage", "--file"].map(String::from),
+            crate::control::served::process().now(),
+        );
         assert_eq!(code, 0, "{out}");
         let v: Value = serde_json::from_str(&out).unwrap();
         assert!(v["bytes"].as_u64().unwrap() > 0, "{out}");
@@ -1551,6 +1605,7 @@ fn store_usage_families_names_each_family_file_size_and_mark_and_flags_the_file_
     let (code, out) = verbs::run(
         &store(b, &clock),
         &["store-usage", "--families"].map(String::from),
+        crate::control::served::process().now(),
     );
     assert_eq!(code, 0, "{out}");
     let v: Value = serde_json::from_str(&out).unwrap();

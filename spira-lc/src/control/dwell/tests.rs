@@ -118,7 +118,7 @@ fn dwell(s: &Store<MemBackend>, argv: &[&str]) -> Value {
     );
     let mut args = vec!["dwell".to_string()];
     args.extend(argv.iter().map(|a| a.to_string()));
-    let (code, out) = verbs::run(s, &args);
+    let (code, out) = verbs::run(s, &args, crate::control::served::process().now());
     assert_eq!(code, 0, "{out}");
     serde_json::from_str(&out).unwrap()
 }
@@ -259,7 +259,11 @@ fn landed_after_is_every_delivery_newer_than_the_mark_oldest_first() {
 #[test]
 fn a_bad_flag_cannot_tell() {
     let s = fresh();
-    let (code, out) = verbs::run(&s, &["dwell".into(), "--window".into(), "soon".into()]);
+    let (code, out) = verbs::run(
+        &s,
+        &["dwell".into(), "--window".into(), "soon".into()],
+        crate::control::served::process().now(),
+    );
     assert_eq!(code, crate::CANNOT_TELL, "{out}");
 }
 
@@ -616,6 +620,7 @@ fn second_dwell_reads(s: &Store<Counting<MemBackend>>) -> (Value, usize, usize, 
             "--window".into(),
             "3600".into(),
         ],
+        crate::control::served::process().now(),
     );
     assert_eq!(code, 0);
     let counting = s.contract().backend();
@@ -633,6 +638,7 @@ fn second_dwell_reads(s: &Store<Counting<MemBackend>>) -> (Value, usize, usize, 
             "--window".into(),
             "3600".into(),
         ],
+        crate::control::served::process().now(),
     );
     assert_eq!(code, 0, "{out}");
     let counting = s.contract().backend();
@@ -706,7 +712,11 @@ fn an_ask_held_record_with_no_ask_since_cannot_tell_while_a_dated_ask_answers() 
         .unwrap(),
         FLOOR_MS,
     );
-    let (code, out) = verbs::run(&s, &["dwell".into(), "--now".into(), "100".into()]);
+    let (code, out) = verbs::run(
+        &s,
+        &["dwell".into(), "--now".into(), "100".into()],
+        crate::control::served::process().now(),
+    );
     assert_eq!(code, 0, "{out}");
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     let row = |id: &str| {
@@ -1171,6 +1181,7 @@ fn the_first_dwell_on_a_store_many_chunks_deep_reads_no_more_than_a_chunk_and_sa
             "--now".into(),
             now.to_string(),
         ],
+        crate::control::served::process().now(),
     );
     assert_eq!(code, 0, "{out}");
     let d: Value = serde_json::from_str(&out).unwrap();
@@ -1418,7 +1429,12 @@ fn start_up_read(s: &Store<Counting<MemBackend>>) {
 fn dwell_answers_short_without_waiting_while_the_start_up_read_is_held() {
     let s = chunked_log();
     let argv = ["dwell", "--window", "100000", "--now", "4000"].map(String::from);
-    let ((code, out), by_call) = while_held(&s, 4, || start_up_read(&s), || verbs::run(&s, &argv));
+    let ((code, out), by_call) = while_held(
+        &s,
+        4,
+        || start_up_read(&s),
+        || verbs::run(&s, &argv, crate::control::served::process().now()),
+    );
     assert_eq!(code, 0, "{out}");
     let d: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(d["complete"], false, "{d}");

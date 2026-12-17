@@ -44,6 +44,7 @@ fn a_certify_is_answered_while_its_log_is_a_fifo_nobody_reads() {
                 &mut b,
                 &Content::default(),
                 &|| Ok(run.clone()),
+                crate::control::served::process().now(),
             )
         });
         let _ = answered.send(ans.cert_log.is_some());

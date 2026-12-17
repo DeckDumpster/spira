@@ -127,9 +127,14 @@ fn stopped_during(w: &World, argv: &[&str], stop: &super::Stop) -> (i32, String,
                 let (req, _) = super::read_request(&mut reader).unwrap().unwrap();
                 stop.signal();
                 let (mut m, mut b) = (w, w);
-                let ans = super::answer(req, &mut m, &mut b, &content, &|| {
-                    Err("no run dir here".to_string())
-                });
+                let ans = super::answer(
+                    req,
+                    &mut m,
+                    &mut b,
+                    &content,
+                    &|| Err("no run dir here".to_string()),
+                    crate::control::served::process().now(),
+                );
                 flights.serve(stream.try_clone().unwrap(), |_| {
                     super::reply_then_settle(&stream, &ans, false, || {}, &mut |id, reason| {
                         crate::reconcile_content::settle_owed(&mut b, id, reason)
@@ -483,7 +488,11 @@ fn a_held_watch_is_answered_when_the_server_is_told_to_stop() {
         move |stream| {
             let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
             let (req, _) = super::read_request(&mut reader).unwrap().unwrap();
-            let (code, out) = crate::control::verbs::run(&served, &req.argv);
+            let (code, out) = crate::control::verbs::run(
+                &served,
+                &req.argv,
+                crate::control::served::process().now(),
+            );
             super::write_raw(&stream, code, &out, "", false).unwrap();
         },
     );
@@ -538,6 +547,7 @@ fn door_of(work: super::Work, deadline: std::time::Duration) -> super::Door {
             ..three_seconds()
         },
         task_reads: None,
+        host: crate::control::served::process(),
     }
 }
 

@@ -330,8 +330,8 @@ pub(crate) fn run<B: state_store::Backend>(
     }
 }
 
-pub fn dispatch(args: &[String]) -> (i32, String) {
-    let store = match crate::control::served::store() {
+pub(crate) fn dispatch(host: &crate::control::served::Host, args: &[String]) -> (i32, String) {
+    let store = match host.store() {
         Ok(s) => s,
         Err(e) => return (CANNOT_TELL, format!("cannot tell: {e}")),
     };

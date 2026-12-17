@@ -73,9 +73,14 @@ fn a_czar_content_write_is_judged_on_the_callers_variables_on_the_server() {
     assert_eq!(req.caller, caller, "the variables survive the wire");
     assert_eq!(req.stdin, None, "no len, no body");
     let (mut m, mut b) = (&w, &w);
-    let ans = super::answer(req, &mut m, &mut b, &c, &|| {
-        Err("no run dir here".to_string())
-    });
+    let ans = super::answer(
+        req,
+        &mut m,
+        &mut b,
+        &c,
+        &|| Err("no run dir here".to_string()),
+        crate::control::served::process().now(),
+    );
     assert_eq!((ans.code, ans.stderr.as_str()), (1, "czar-fence: deadlock is shadow — mutation refused (SPIRA_CZAR_STAGE_DEADLOCK=act to enable)\n"));
     assert!(c.0.borrow().is_empty(), "nothing was written");
 
@@ -88,9 +93,14 @@ fn a_czar_content_write_is_judged_on_the_callers_variables_on_the_server() {
         task: None,
         request_id: None,
     };
-    let ans = super::answer(req, &mut m, &mut b, &c, &|| {
-        Err("no run dir here".to_string())
-    });
+    let ans = super::answer(
+        req,
+        &mut m,
+        &mut b,
+        &c,
+        &|| Err("no run dir here".to_string()),
+        crate::control::served::process().now(),
+    );
     assert_eq!(ans.code, 0, "{ans:?}");
     assert_eq!(*c.0.borrow(), ["update sp-a --add-label x"]);
 
@@ -127,9 +137,14 @@ fn a_tasked_request_is_counted_under_its_task() {
         assert_eq!(req.stdin, None, "a task needs no len");
         let task_seen = req.task.clone();
         let (mut m, mut b) = (&w, &w);
-        let _ = super::answer(req, &mut m, &mut b, &c, &|| {
-            Err("no run dir here".to_string())
-        });
+        let _ = super::answer(
+            req,
+            &mut m,
+            &mut b,
+            &c,
+            &|| Err("no run dir here".to_string()),
+            crate::control::served::process().now(),
+        );
         crate::slow::request_done(
             "tasked-probe",
             "tasked-probe",

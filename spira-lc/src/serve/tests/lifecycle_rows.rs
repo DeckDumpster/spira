@@ -345,9 +345,14 @@ fn create_bead_served(w: &World) -> super::Answer {
         request_id: None,
     };
     let (mut m, mut b) = (w, w);
-    super::answer(req, &mut m, &mut b, &Content::default(), &|| {
-        Err("no run dir here".to_string())
-    })
+    super::answer(
+        req,
+        &mut m,
+        &mut b,
+        &Content::default(),
+        &|| Err("no run dir here".to_string()),
+        crate::control::served::process().now(),
+    )
 }
 
 #[test_id(tefq3n8)]
@@ -472,6 +477,7 @@ fn a_served_backfill_sets_a_null_claim_and_keeps_a_written_one() {
         &mut &w,
         &Content::default(),
         &|| Err("no run dir here".to_string()),
+        crate::control::served::process().now(),
     );
     assert_eq!(ans.code, 0, "{}{}", ans.stdout, ans.stderr);
     assert!(
