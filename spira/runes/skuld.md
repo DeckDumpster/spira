@@ -14,8 +14,12 @@ For each one:
 - It's there: say where. Don't restate it.
 - It's missing, but the request or its links settle it: add it, marked
   "added by Skuld".
-- It's missing, and two sensible builders would build different things:
-  that's a question. Ask it, with the answer you would pick.
+- The request and everything it links to leave it open, and two sensible
+  builders would build different things: that's a question. Ask it, with the
+  answer you would pick.
+
+What a linked mockup draws is part of the request, whether or not the words
+mention it.
 
 Add only what the builder would otherwise have to guess. Don't describe how
 to build it. Don't split the request, combine it with another, or create

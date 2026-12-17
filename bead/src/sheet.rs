@@ -96,7 +96,10 @@ pub fn parse(text: &str) -> Result<Sheet, String> {
                 ))
             }
         },
-        waits_for: waits
+        // "none" ends the answer: what follows says why, and may name an item.
+        waits_for: Some(waits.as_str())
+            .filter(|w| !w.to_lowercase().starts_with("none"))
+            .unwrap_or_default()
             .split(|c: char| c.is_whitespace() || matches!(c, ',' | ':' | ';' | '(' | ')' | '.'))
             .filter(|w| w.starts_with('#') || (w.contains('-') && w.starts_with("sp-")))
             .map(str::to_string)
@@ -132,6 +135,8 @@ mod tests {
         assert_eq!((s.priority, s.verdict), (2, Verdict::Ready));
         assert_eq!(s.waits_for, ["#836"]);
         assert_eq!(s.text, READY.trim());
+        let none = READY.replace("#836 (open): its prices", "none. sp-dkxud3 is held, #835 landed");
+        assert!(parse(&none).unwrap().waits_for.is_empty());
     }
 
     #[test_id(t0csh02)]
