@@ -2,7 +2,7 @@
 //! then either land in a private worktree and push (push) or note the bead and leave the
 //! base alone (hold).
 
-use crate::model::{BeadRow, GateOutcome, LandMode, Rebase};
+use crate::model::{BeadRow, GateOutcome, LandMode};
 use crate::pass::{first_nonempty, head1, or, Flow, Pass, Walk};
 use crate::ref_moves::rewriting;
 use crate::util::tail_lines;

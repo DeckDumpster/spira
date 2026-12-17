@@ -1,7 +1,6 @@
 //! The epic above an operator's issue (its GitHub sub-issue parent): how it is read, whose text is
 //! trusted, and how a request's body carries it.
 
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 /// The line ahead of quoted text nobody vouches for as instructions.
@@ -60,6 +59,4 @@ pub fn fenced(what: &str, text: &str) -> Result<String, String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-}
+mod tests {}

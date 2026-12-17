@@ -7,7 +7,7 @@
 //! the public tracker (law-beads-is-never-public): every string sent to GitHub below is built
 //! from a commit sha/subject (already public) or a fixed sentence.
 
-use crate::ports::{Bd, Closeouts, Gh, Git, LcBead, Lifecycle, Mail, Pending, Repo};
+use crate::ports::{Bd, Closeouts, Gh, Git, Lifecycle, Mail, Pending, Repo};
 use lifecycle::provenance::{self, ExternalOutcome, Trail, TrailRow};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -386,7 +386,7 @@ fn report_outcome(
             ..
         } => (outcome.closes_issue() || *sibling_closes, *shared, pairing),
     };
-    if let (true, Siblings::Settled { items, .. }) = (closes, &siblings) {}
+    if let (true, Siblings::Settled { .. }) = (closes, &siblings) {}
     let partner_posted = pairing
         .group
         .iter()
@@ -446,7 +446,7 @@ fn settle_broken(
     let Some((gh_repo, issue_n)) = parse_gh_ref(ext) else {
         return (Verdict::Done, Vec::new());
     };
-    let (commits, sibling_closes, shared, items) = match siblings_of(d, ctx, id, ext, None) {
+    let (commits, sibling_closes, shared, _items) = match siblings_of(d, ctx, id, ext, None) {
         Err(why) => return (Verdict::Failed, vec![unreadable(id, ext, &why)]),
         Ok(Siblings::InFlight { settled, items, .. }) => {
             run_state::left_open_write(&ctx.run, id);
@@ -734,7 +734,7 @@ fn closeout_step(d: &Deps, ctx: &Ctx, id: &str, sha: &str, repo_path: &Path) -> 
             return log;
         }
     };
-    if let Siblings::Settled { items, .. } = &siblings {}
+    if let Siblings::Settled { .. } = &siblings {}
     let (sha_short, own) = landed_comment(d, repo_path, &gh_repo, sha);
     if !run_state::reported_exists(&ctx.run, id) {
         let body = match &siblings {

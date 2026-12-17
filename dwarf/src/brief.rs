@@ -1330,7 +1330,8 @@ mod tests {
     #[test_id(t5xpse1)]
     #[test]
     fn a_persona_that_says_it_is_restricted_starts_a_session_that_refuses() {
-        for name in ["skuld"] {
+        {
+            let name = "skuld";
             let argv = shipped(name).permission_args(std::path::Path::new("run/scratch/sp-a"));
             assert!(
                 argv.windows(2)
@@ -1416,7 +1417,8 @@ mod tests {
     fn an_enforced_rune_can_run_the_statute_command_its_brief_names() {
         use crate::persona_tools_tests::allows;
         let json = r#"{"law-a":"A"}"#;
-        for name in ["root-cause"] {
+        {
+            let name = "root-cause";
             let rune = shipped(name);
             let reader = statute_reader(rune.enforced, "rel");
             let brief = render_memories(json, "law-", 120000, "", &reader);

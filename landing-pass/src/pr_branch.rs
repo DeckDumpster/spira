@@ -49,7 +49,7 @@ pub fn run(
         .unwrap_or_else(|| "origin".to_string());
     let base_branch = repo_row.base_branch.clone();
 
-    let bead = match c.beads.show(&[id.to_string()]) {
+    let _bead = match c.beads.show(&[id.to_string()]) {
         Ok(rows) => rows.into_iter().find(|b| b.id == id),
         Err(why) => {
             (c.log)(&format!(

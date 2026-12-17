@@ -5,13 +5,11 @@
 #[cfg(test)]
 #[macro_use]
 extern crate spira_test_id;
-use std::collections::BTreeMap;
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use bead::claimdesc::{notify_live_dwarf, Notified};
-use bead::issue::epic;
 use bead::{
     epic_blocks_refusal, incident_blocks_refusal, is_blocks_type, non_work_labels,
     parse_blocks_targets, parse_created_id, parse_list_ids, parse_show_row, persona_line,
@@ -407,7 +405,7 @@ fn door_create_writes(
     repo: Option<&str>,
 ) -> i32 {
     let submitted_tip = submitted.map(|(tip, _)| tip);
-    let mut argv_owned = args.to_vec();
+    let argv_owned = args.to_vec();
     let argv: Vec<&str> = argv_owned.iter().map(String::as_str).collect();
     let window = match spira_config::process::cfg_parse::<u64>(FILE_WINDOW_KEY) {
         Ok(w) => w,
@@ -1097,7 +1095,7 @@ fn parent_cmdline() -> Vec<u8> {
     .unwrap_or_default()
 }
 
-fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
+fn cmd_file(home: &str, args: &[String], _parent_cmdline: &[u8]) -> i32 {
     if args.is_empty() {
         eprintln!("bead: title required");
         return 2;
@@ -3151,7 +3149,7 @@ fn cmd_dep_remove(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use drafts::notes::Notebook;
+
     use spira_store::lc_call::{LcClient, Reply, Transport};
     use std::sync::{Arc, Mutex};
 

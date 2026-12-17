@@ -1014,7 +1014,7 @@ pub const RESERVED: &[&str] = &["--actor", "--stdin", "--writer", UNIT_RED_TESTS
 /// A bound verb needs `SPIRA_WORK_BEAD_ID`, except `source-verdict show <request>`, which names
 /// what it reads; a lane verb runs unbound too (a lane persona
 /// has no bead of its own), and sends `-` in the bound slot.
-pub fn needs_binding(verb: &str, args: &[String]) -> bool {
+pub fn needs_binding(verb: &str, _args: &[String]) -> bool {
     BOUND_VERBS.contains(&verb)
 }
 
