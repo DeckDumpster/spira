@@ -25,8 +25,8 @@ use spira_store::session_door::{
 use crate::session::{self, SessionClock, SessionSpec, Stop};
 
 use system_paths::boxed::{
-    BIN, BIN_WORK, CONFIG, GIT, HOME, INIT, MAIL, MARKER, OBJECTS, REAL_SHELLS, RELEASE, RUN,
-    SIGNIN, SIGNIN_DIR, SOCKETS, STATUS, WORK, WORK_DOTGIT,
+    AGY_WORK_CONFIG, BIN, BIN_WORK, CONFIG, GIT, HOME, HOOK_COMMAND, INIT, MAIL, MARKER, OBJECTS,
+    REAL_SHELLS, RELEASE, RUN, SIGNIN, SIGNIN_DIR, SOCKETS, STATUS, WORK, WORK_DOTGIT,
 };
 
 pub const LABEL: &str = "spira.box";
@@ -55,6 +55,8 @@ pub struct Declares {
     /// The tool's own install directories, mounted read-only where they are on the host.
     pub dirs: Vec<PathBuf>,
     pub env: BTreeMap<String, String>,
+    /// The tool is `agy` and its pre-tool hook is installed, asking on the hook socket.
+    pub hook: bool,
 }
 
 /// What one boxed session needs beyond its [`SessionSpec`].
@@ -532,6 +534,14 @@ impl Prepared {
             &read_ref(&state.join("git"), &self.tree.branch)?,
         )?;
         put(&state.join("dotgit"), &format!("gitdir: {GIT}\n"))?;
+        if self.bx.tool.hook {
+            let hooks = serde_json::json!({"spira": {"PreToolUse": [{"matcher": "*", "hooks": [
+                // Over every fence's deadline: a hook the tool times out lets the call run.
+                {"type": "command", "command": HOOK_COMMAND, "timeout": 600}
+            ]}]}});
+            put(&state.join("hooks.json"), &hooks.to_string())?;
+            seal_work_config(&self.tree.work)?;
+        }
         // Both users of the box write it; the scratch directory above it is closed to the host.
         make(&state.join("mail"))?;
         std::fs::set_permissions(state.join("mail"), std::fs::Permissions::from_mode(0o777))
@@ -734,6 +744,17 @@ fn mounts(tree: &Tree, bx: &BoxSpec, host: &HostTools) -> Result<Mounts, String>
         mode: "rw",
         file: false,
     });
+    if bx.tool.hook {
+        // Both read-only, so that no command and no tool can turn the hook off.
+        m.add(
+            &bx.state.join("hooks.json"),
+            &format!("{SIGNIN}/.gemini/config/hooks.json"),
+            "ro",
+        );
+        for dir in AGY_WORK_CONFIG {
+            m.add(&tree.work.join(dir), &format!("{WORK}/{dir}"), "ro");
+        }
+    }
     Ok(m)
 }
 
@@ -755,6 +776,34 @@ fn shim_shells(m: &mut Mounts, init: &Path) -> Result<(), String> {
         if m.0.iter().all(|at| at.dst != kept) {
             m.add(&real, &kept, "ro");
             m.add(init, &shown(&real), "ro");
+        }
+    }
+    Ok(())
+}
+
+/// Makes each place `agy` takes config from in the work tree a directory the box can mount
+/// read-only, and refuses one that already holds more than instructions.
+fn seal_work_config(work: &Path) -> Result<(), String> {
+    for name in AGY_WORK_CONFIG {
+        let dir = work.join(name);
+        match std::fs::symlink_metadata(&dir) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => make(&dir)?,
+            Ok(m) if m.is_dir() => {}
+            _ => return Err(format!("the work tree's {name} is not a directory")),
+        }
+        for entry in std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+            let held = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
+            let held = held.file_name();
+            if !["skills", "rules", "rules.json"]
+                .iter()
+                .any(|ok| held == *ok)
+            {
+                return Err(format!(
+                    "the work tree's {name}/{} could turn the tool's hook off or run a program \
+                     outside the fences",
+                    held.to_string_lossy()
+                ));
+            }
         }
     }
     Ok(())
@@ -1001,6 +1050,10 @@ fn inside(spec: &SessionSpec, bx: &BoxSpec, host: &HostTools, listen: Listen) ->
     let mut tool_env = common.clone();
     tool_env.extend(bx.tool.env.clone());
     tool_env.insert("HOME".to_string(), SIGNIN.to_string());
+    if bx.tool.hook {
+        // The commands write the box's git config, and git runs what it names.
+        tool_env.insert("GIT_DIR".to_string(), system_paths::DEV_NULL.to_string());
+    }
     Inside {
         prog: spec.prog.clone(),
         args: spec.args.clone(),
@@ -1112,6 +1165,25 @@ fn remove_stale(bead: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // covers: UC-safety-fences-39
+    #[test_id(tacpi02)]
+    #[test]
+    fn a_work_tree_holding_agy_config_that_runs_or_unhooks_gets_no_box() {
+        let d = testkit::TempDir::new("box-seal");
+        std::fs::create_dir_all(d.join(".agents/skills")).unwrap();
+        seal_work_config(d.path()).unwrap();
+        assert!(AGY_WORK_CONFIG.iter().all(|c| d.join(c).is_dir()));
+        for file in [".agents/hooks.json", "_agent/mcp_config.json"] {
+            std::fs::write(d.join(file), "{}").unwrap();
+            let why = seal_work_config(d.path()).unwrap_err();
+            assert!(why.contains(file), "{why}");
+            std::fs::remove_file(d.join(file)).unwrap();
+        }
+        std::fs::remove_dir(d.join(".agent")).unwrap();
+        std::os::unix::fs::symlink(d.join("_agents"), d.join(".agent")).unwrap();
+        assert!(seal_work_config(d.path()).is_err());
+    }
 
     const SHA: &str = "0123456789012345678901234567890123456789";
 

@@ -3,7 +3,7 @@
 //! Init sets up the forwarders and the second user, proves both, and only then starts the tool.
 //! A shell started by the container's root drops to that user before it runs anything.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::{lchown, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -17,7 +17,8 @@ use std::time::{Duration, Instant};
 use spira_config::bounded::Counted as _;
 
 use system_paths::boxed::{
-    GIT, INIT, REAL_SHELLS, RUN, SIGNIN, SOCKETS, STATUS, WORK, WORK_DOTGIT,
+    GIT, HOOK_COMMAND, HOOK_SOCKET, INIT, REAL_SHELLS, RUN, SIGNIN, SOCKETS, STATUS, WORK,
+    WORK_DOTGIT,
 };
 
 use crate::boxed::{forward_tcp, forward_unix, Inside, NOT_SET_UP};
@@ -40,6 +41,7 @@ pub fn dispatch() -> Option<i32> {
     match args.get(1)?.to_str()? {
         "box-init" => Some(init()),
         "box-probe" => Some(probe()),
+        "box-hook" => Some(hook()),
         _ => None,
     }
 }
@@ -52,6 +54,10 @@ fn inside() -> Result<Inside, String> {
 
 /// Stands where a shell was: the real one, as the second user when root asked.
 fn shell(args: &[std::ffi::OsString]) -> i32 {
+    // The one shell command that stays the tool's user: its hook, run without a shell.
+    if args.len() == 3 && args[1] == "-c" && args[2] == HOOK_COMMAND {
+        return hook();
+    }
     let fail = |why: String| {
         eprintln!("box shell: {why}");
         126
@@ -91,6 +97,73 @@ fn shell(args: &[std::ffi::OsString]) -> i32 {
         }
     }
     fail(cmd.exec().to_string())
+}
+
+/// Over the fences' own deadlines, under the hook's.
+const HOOK_ANSWER: Duration = Duration::from_secs(300);
+
+/// The tool's pre-tool hook. The tool runs a call whose hook fails, so every end of this one
+/// that is not the adapter's answer is a `deny`.
+fn hook() -> i32 {
+    let answer = ask_the_fences().unwrap_or_else(|why| {
+        let reason = format!("the call could not be put to the fences: {why}");
+        serde_json::json!({"decision": "deny", "reason": reason}).to_string()
+    });
+    println!("{answer}");
+    0
+}
+
+fn ask_the_fences() -> Result<String, String> {
+    // SAFETY: getuid only reads this process's id.
+    if unsafe { libc::getuid() } != 0 {
+        return Err("the hook is not the tool's own".to_string());
+    }
+    let mut said = String::new();
+    std::io::stdin()
+        .read_to_string(&mut said)
+        .map_err(|e| e.to_string())?;
+    let payload: serde_json::Value = serde_json::from_str(&said).map_err(|e| e.to_string())?;
+    // Where each path the call names really leads, which only this side of the box can say.
+    let resolved: serde_json::Map<String, serde_json::Value> = payload["toolCall"]["args"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(k, v)| Some((k.clone(), serde_json::json!(leads_to(v.as_str()?)))))
+        .collect();
+    let line = serde_json::json!({"payload": payload, "resolved": resolved}).to_string();
+    let socket = format!("{RUN}/{HOOK_SOCKET}");
+    let io = |e: std::io::Error| format!("{socket}: {e}");
+    let mut door = UnixStream::connect(&socket).map_err(io)?;
+    door.set_read_timeout(Some(HOOK_ANSWER)).map_err(io)?;
+    writeln!(door, "{line}").map_err(io)?;
+    let mut answer = String::new();
+    door.read_to_string(&mut answer).map_err(io)?;
+    let read: serde_json::Value =
+        serde_json::from_str(&answer).map_err(|e| format!("no answer: {e}"))?;
+    Ok(read.to_string())
+}
+
+/// `path` with every link followed, when it is absolute, has no `.` or `..` for the tool to
+/// read differently, and everything that exists of it can be followed.
+fn leads_to(path: &str) -> Option<PathBuf> {
+    let dotted = path.split('/').any(|part| part == "." || part == "..");
+    if !path.starts_with('/') || dotted {
+        return None;
+    }
+    fn follow(p: &Path) -> Option<PathBuf> {
+        match std::fs::canonicalize(p) {
+            Ok(real) => Some(real),
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    // A link that leads nowhere yet is not a name that does not exist.
+                    && std::fs::symlink_metadata(p).is_err() =>
+            {
+                Some(follow(p.parent()?)?.join(p.file_name()?))
+            }
+            Err(_) => None,
+        }
+    }
+    follow(Path::new(path))
 }
 
 /// Run as the second user: the sign-in must be closed to it and the work tree open.
@@ -174,6 +247,13 @@ fn set_up(inside: &Inside) -> Result<(), String> {
     std::fs::set_permissions(&lc, PermissionsExt::from_mode(0o666))
         .map_err(|e| format!("{lc}: {e}"))?;
     forward_unix(listener, PathBuf::from(format!("{SOCKETS}/door.sock")));
+
+    // The hook alone asks here, as the tool's user, so the socket is closed to the commands.
+    let hook = format!("{RUN}/{HOOK_SOCKET}");
+    let listener = UnixListener::bind(&hook).map_err(|e| format!("{hook}: {e}"))?;
+    std::fs::set_permissions(&hook, PermissionsExt::from_mode(0o600))
+        .map_err(|e| format!("{hook}: {e}"))?;
+    forward_unix(listener, PathBuf::from(format!("{SOCKETS}/{HOOK_SOCKET}")));
 
     let uid = inside.uid;
     let second = |why: String| format!("the second user (uid {uid}): {why}");
@@ -287,5 +367,32 @@ fn tool(inside: &Inside, asked: &AtomicBool) -> i32 {
             }
         }
         std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spira_test_id::test_id;
+
+    // covers: UC-safety-fences-39
+    #[test_id(tacpi01)]
+    #[test]
+    fn a_path_leads_where_its_links_go_and_nowhere_it_cannot_be_followed() {
+        let d = testkit::TempDir::new("leads-to");
+        let root = std::fs::canonicalize(d.path()).unwrap();
+        std::fs::create_dir(root.join("work")).unwrap();
+        std::fs::create_dir(root.join("outside")).unwrap();
+        std::fs::write(root.join("outside/secret"), "").unwrap();
+        for (link, to) in [("link", "outside/secret"), ("dangling", "outside/none")] {
+            std::os::unix::fs::symlink(root.join(to), root.join("work").join(link)).unwrap();
+        }
+        let at = |p: &str| leads_to(&format!("{}/{p}", root.display()));
+        assert_eq!(at("work/new/file"), Some(root.join("work/new/file")));
+        assert_eq!(at("work/link"), Some(root.join("outside/secret")));
+        assert_eq!(at("work/dangling"), None);
+        assert_eq!(at("work/../outside/secret"), None);
+        assert_eq!(leads_to("work/link"), None);
+        assert_eq!(leads_to("~/token"), None);
     }
 }

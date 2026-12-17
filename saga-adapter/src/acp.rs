@@ -7,7 +7,9 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use saga::Outcome;
-use saga_acp::{End, HookFences, Inbox, NoInbox, ProcessWire, Setup, SpiraInbox, HARNESS_EXIT};
+use saga_acp::{
+    End, HookFences, HookSocket, Inbox, NoInbox, ProcessWire, Setup, SpiraInbox, HARNESS_EXIT,
+};
 use spira_provider_sdk::env_names;
 
 /// How long the tool has to end once its input is closed.
@@ -24,6 +26,7 @@ struct Args {
     work_mail: Option<PathBuf>,
     silence_secs: Option<u64>,
     fences: Vec<String>,
+    hook: Option<PathBuf>,
     tool: Vec<String>,
 }
 
@@ -49,6 +52,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
                 a.silence_secs = Some(value.parse().map_err(|e| format!("{flag}: {e}"))?)
             }
             "--fence" => a.fences.push(value),
+            "--hook" => a.hook = Some(value.into()),
             _ => return Err(format!("unknown option {flag}")),
         }
     }
@@ -153,9 +157,15 @@ pub fn run(args: &[String]) -> std::io::Result<u8> {
             Err(e) => eprintln!("saga-adapter: no mail reaches this session: {e}"),
         }
     }
+    // Listening before the tool starts: a hook that finds nobody refuses its call.
+    let hook = match &a.hook {
+        Some(socket) => Some(HookSocket::bind(socket)?),
+        None => None,
+    };
     let mut saga = Ran {
         saga,
         dir: work_dir,
+    };
     };
     let mut child = match command.spawn() {
         Ok(c) => c,
@@ -179,7 +189,14 @@ pub fn run(args: &[String]) -> std::io::Result<u8> {
         cwd: here,
     };
     let mut wire = ProcessWire::new(&mut child, std::io::stderr());
-    let ended = saga_acp::run(&setup, &mut wire, &fences, inbox.as_mut(), &mut saga);
+    let ended = saga_acp::run(
+        &setup,
+        &mut wire,
+        &fences,
+        inbox.as_mut(),
+        hook,
+        &mut saga,
+    );
     wire.close();
     end(&mut child);
     Ok(match ended {

@@ -19,6 +19,13 @@ pub const PROC_NET_DEV: &str = "/proc/net/dev";
 pub mod boxed {
     /// The work tree.
     pub const WORK: &str = "/work";
+    /// The command a tool's pre-tool hook runs; the box's shell runs it as the tool's user, so
+    /// that no command of the agent's can kill it.
+    pub const HOOK_COMMAND: &str = "/spira/init box-hook";
+    /// The socket that hook asks on, in the box's socket directories.
+    pub const HOOK_SOCKET: &str = "hook.sock";
+    /// Where `agy` takes config that runs programs or turns hooks off, under the work tree.
+    pub const AGY_WORK_CONFIG: [&str; 4] = [".agents", "_agents", ".agent", "_agent"];
     /// The work tree's git pointer.
     pub const WORK_DOTGIT: &str = "/work/.git";
     /// `dwarf`, as the box's init and shell shim.

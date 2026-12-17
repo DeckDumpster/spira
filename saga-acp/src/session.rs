@@ -1,5 +1,6 @@
 //! One session, from the handshake to the last turn.
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::time::Duration;
 
@@ -15,6 +16,7 @@ use serde::Serialize;
 use serde_json::{json, Map, Value};
 
 use crate::fences::{Fences, Verdict};
+use crate::hook::{recognised, HookSocket};
 use crate::inbox::{Inbox, Message};
 use crate::translate::{described, Translator};
 use crate::wire::{Recv, Wire};
@@ -51,6 +53,7 @@ pub fn run(
     wire: &mut dyn Wire,
     fences: &dyn Fences,
     inbox: &mut dyn Inbox,
+    hook: Option<HookSocket>,
     saga: &mut dyn Write,
 ) -> End {
     let mut s = Session {
@@ -58,6 +61,8 @@ pub fn run(
         wire,
         fences,
         inbox,
+        hook,
+        hooked: BTreeMap::new(),
         saga,
         t: Translator::default(),
         sent: 0,
@@ -82,6 +87,10 @@ struct Session<'a> {
     wire: &'a mut dyn Wire,
     fences: &'a dyn Fences,
     inbox: &'a mut dyn Inbox,
+    /// The tool's own hook, where it has one.
+    hook: Option<HookSocket>,
+    /// Each call the hook asked about, by id: its arguments and the verdict.
+    hooked: BTreeMap<String, (Map<String, Value>, Verdict)>,
     saga: &'a mut dyn Write,
     t: Translator,
     sent: u64,
@@ -291,6 +300,7 @@ impl Session<'_> {
     fn answer(&mut self, method: &str, id: u64) -> Result<Value, String> {
         loop {
             self.carry()?;
+            self.hooked()?;
             let line = match self.wire.recv(TICK) {
                 Recv::Line(l) => l,
                 Recv::Closed => return Err(format!("the tool exited before answering {method}")),
@@ -332,6 +342,7 @@ impl Session<'_> {
                         return Err(not_acp());
                     }
                     self.t.update(update);
+                    self.judged_by_hook(update)?;
                 }
                 (Some("session/request_permission"), Some(asking)) => {
                     let answer = self.permission(&m["params"])?;
@@ -381,20 +392,13 @@ impl Session<'_> {
         let id = asked["toolCallId"].as_str().unwrap_or("").to_string();
         self.t.started(asked);
         let call = described(asked, self.t.announced(&id));
-        let verdict = if asked["kind"].as_str() == Some("switch_mode") {
-            Verdict::Refuse("the session's mode is Spira's to choose.".into())
-        } else {
-            self.fences.judge(&Call {
-                at: self.t.at,
-                work_tree: Some(self.setup.work_tree.clone()),
-                session: Some(self.session.clone()),
-                id: id.clone(),
-                kind: call.kind,
-                name: call.name,
-                input: self.on_the_host(call.input),
-                background: Told::Not,
-                speaker: Speaker::Agent,
-            })
+        let verdict = match self.hooked.get(&id) {
+            _ if asked["kind"].as_str() == Some("switch_mode") => {
+                Verdict::Refuse("the session's mode is Spira's to choose.".into())
+            }
+            // The hook's verdict on these very arguments stands: one call is judged once.
+            Some((input, verdict)) if *input == call.input => verdict.clone(),
+            _ => self.judge(id.clone(), call.kind, call.name, call.input),
         };
         let option = |kinds: &[&str]| {
             let options = params["options"].as_array()?;
@@ -420,6 +424,76 @@ impl Session<'_> {
             Some(o) => json!({"outcome": "selected", "optionId": o}),
             None => json!({"outcome": "cancelled"}),
         })
+    }
+
+    fn judge(&self, id: String, kind: Kind, name: String, input: Map<String, Value>) -> Verdict {
+        self.fences.judge(&Call {
+            at: self.t.at,
+            work_tree: Some(self.setup.work_tree.clone()),
+            session: Some(self.session.clone()),
+            id,
+            kind,
+            name,
+            input: self.on_the_host(input),
+            background: Told::Not,
+            speaker: Speaker::Agent,
+        })
+    }
+
+    /// Answers each call the tool's hook is waiting on.
+    fn hooked(&mut self) -> Result<(), String> {
+        // A saga begins with its session.
+        if !self.opened {
+            return Ok(());
+        }
+        let asks: Vec<_> = self.hook.iter().flat_map(|h| h.asks.try_iter()).collect();
+        for ask in asks {
+            self.t.at = self.wire.now();
+            let said: Value = serde_json::from_str(&ask.line).unwrap_or_default();
+            let call = &said["payload"]["toolCall"];
+            let id = call["id"].as_str().unwrap_or_default().to_string();
+            let name = call["name"].as_str().unwrap_or_default().to_string();
+            let args = call["args"].as_object().cloned().unwrap_or_default();
+            let read = if id.is_empty() {
+                Err("unrecognised call: it has no id".to_string())
+            } else {
+                recognised(&name, &args, &said["resolved"], &self.setup.cwd)
+            };
+            let kind = *read.as_ref().unwrap_or(&Kind::Other);
+            self.t
+                .started(&json!({"toolCallId": id, "name": name, "kind": kind,
+                "rawInput": args}));
+            // On disk before the fences are asked, as for any call.
+            self.write()?;
+            let verdict = match read {
+                Ok(kind) => self.judge(id.clone(), kind, name, args.clone()),
+                Err(why) => Verdict::Refuse(why),
+            };
+            let answer = match &verdict {
+                Verdict::Allow => json!({"decision": "allow"}),
+                Verdict::Refuse(why) => {
+                    self.t.refused.insert(id.clone());
+                    json!({"decision": "deny", "reason": why})
+                }
+            };
+            self.hooked.insert(id, (args, verdict));
+            // A hook that has gone refused the call itself.
+            let _ = ask.reply.send(answer.to_string());
+        }
+        Ok(())
+    }
+
+    /// A tool with a hook ran nothing the hook did not ask about: a hook that is off or was
+    /// skipped leaves the session unfenced, so it ends.
+    fn judged_by_hook(&mut self, update: &Value) -> Result<(), String> {
+        let id = update["toolCallId"].as_str().unwrap_or_default();
+        if self.hook.is_none() || update["status"] != "completed" || self.hooked.contains_key(id) {
+            return Ok(());
+        }
+        self.write()?;
+        Err(format!(
+            "the tool ran call {id} without its hook asking the fences"
+        ))
     }
 
     /// The call's input with the tool's view of the work tree turned into the fences'.

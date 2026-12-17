@@ -637,6 +637,10 @@ pub struct ToolSection {
     /// Repositories whose items never run on this tool: their text and code would reach its maker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left_out_repos: Option<StringList>,
+    /// The dialect of the tool's own pre-tool hook, for a tool that does not ask before every
+    /// call: `agy`. The box installs it and the fences judge each call it reports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hook: Option<String>,
     /// The only addresses the box opens, each `host:port`.
     #[serde(default)]
     pub addresses: Vec<String>,
@@ -1375,6 +1379,17 @@ fn require_tools_resolve(root: &toml::Value) -> Result<(), String> {
             .and_then(|x| x.as_str());
         if first.is_none_or(str::is_empty) {
             return Err(format!("tool.{name}.command must name the program"));
+        }
+        let hook = t.get("hook").and_then(|v| v.as_str());
+        if hook.is_some_and(|h| h != "agy") {
+            return Err(format!("tool.{name}.hook knows only \"agy\""));
+        }
+        // It does not ask before it reads, so without its hook no fence sees a read.
+        let program = first.map(std::path::Path::new);
+        if program.and_then(|p| p.file_name()) == Some("agy".as_ref()) && hook.is_none() {
+            return Err(format!(
+                "tool.{name}.hook must be \"agy\" for a tool that is agy"
+            ));
         }
         let addresses = t.get("addresses").and_then(|v| v.as_array());
         for a in addresses.into_iter().flatten() {
