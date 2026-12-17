@@ -2869,6 +2869,12 @@ impl<'a> Run<'a> {
         let scratch = Self::session_scratch(self.run_dir(), &self.s.bead);
         let rules = self.rune.fenced_rules(&scratch);
         let prod = self.conf.s("SPIRA_PROD");
+        let shipped = |name: &str| {
+            spira_config::release_env::resolve_tool(
+                name,
+                self.d.env.seam_var(spira_config::RELEASE_ENV).as_deref(),
+            )
+        };
         acp::Launch::new(acp::Ask {
             tool,
             bead: &self.s.bead,
@@ -2881,8 +2887,8 @@ impl<'a> Run<'a> {
             system_bytes: system.len(),
             silence_secs: self.rune.lease_seconds(),
             saga: self.s.executor.is_none().then_some(saga),
-            adapter: spira_config::release_env::tool("saga-adapter")?,
-            init: spira_config::release_env::tool("dwarf")?,
+            adapter: shipped("saga-adapter")?,
+            init: shipped("dwarf")?,
         })
     }
 

@@ -131,3 +131,51 @@ impl Launch {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // covers: UC-safety-fences-39
+    #[test_id(tacpd03)]
+    #[test]
+    fn a_release_activated_mid_session_does_not_change_the_fences_it_is_judged_by() {
+        let d = testkit::TempDir::new("acp-activation");
+        for release in ["a", "b"] {
+            let hooks = d.join(release).join("spira/hooks");
+            std::fs::create_dir_all(&hooks).unwrap();
+            testkit::write_exe(hooks.join("dwarf-fence.sh"), "#!/bin/sh\n");
+        }
+        let current = d.join("current");
+        std::os::unix::fs::symlink(d.join("a"), &current).unwrap();
+        let launch = Launch::new(Ask {
+            tool: &ToolSection {
+                command: vec!["a".into()],
+                signin: "s".into(),
+                ..ToolSection::default()
+            },
+            bead: "sp-x",
+            id_prefix: "sp",
+            run: &d.join("run"),
+            home: &current.join("spira"),
+            prod: None,
+            work: &d.join("tree"),
+            rules: None,
+            system_bytes: 0,
+            silence_secs: 600,
+            saga: None,
+            adapter: "adapter".into(),
+            init: "init".into(),
+        })
+        .unwrap();
+        std::fs::remove_file(&current).unwrap();
+        std::os::unix::fs::symlink(d.join("b"), &current).unwrap();
+        let at = launch.adapter.iter().position(|a| a == "--fence").unwrap();
+        let fence = &launch.adapter[at + 1];
+        let started_under = std::fs::canonicalize(d.join("a")).unwrap();
+        assert!(
+            fence.contains(&started_under.display().to_string()) && !fence.contains("current"),
+            "{fence}"
+        );
+    }
+}

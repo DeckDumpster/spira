@@ -1404,3 +1404,73 @@ fn a_session_whose_saga_is_cut_mid_line_is_an_attempt_and_the_cut_line_is_droppe
     let kept = std::fs::read_to_string(saga::saga_path(&spec.log)).unwrap();
     assert!(kept.ends_with(&whole), "{kept}");
 }
+
+/// The saga with its times dropped.
+fn story(rig: &Rig) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(rig.run.join(format!("{ITEM}.saga")))
+        .unwrap()
+        .lines()
+        .map(|l| {
+            let mut v: serde_json::Value = serde_json::from_str(l).unwrap();
+            v["at"].take();
+            v
+        })
+        .collect()
+}
+
+// covers: UC-safety-fences-39
+#[test_id(tacpd04)]
+#[test]
+fn an_acp_agent_writes_the_same_saga_on_a_registered_executor_as_on_local() {
+    let stand_in = testkit::manifest_dir().join("../saga-acp/tests/fixtures/stand-in-acp.py");
+    let agent = ["-I", &stand_in.display().to_string(), "asks", "echo ran"].map(String::from);
+    let lead = ["acp", "--ask-mode", "ask", "--fence", "true"].map(String::from);
+    let ran = |at: Where| {
+        let rig = Rig::new();
+        let mut spec = rig.spec("unused", None);
+        let adapter: Vec<String> = lead.iter().cloned().chain(["--".into()]).collect();
+        match at {
+            Where::Local => {
+                let saga = rig.run.join(format!("{ITEM}.saga")).display().to_string();
+                spec.args = lead.to_vec();
+                spec.args
+                    .extend(["--saga".into(), saga, "--".into(), "python3".into()]);
+                spec.args.extend(agent.clone());
+                spec.prog = testkit::bin_exe("saga-adapter").display().to_string();
+            }
+            Where::Registered => spec.args = agent.to_vec(),
+        }
+        let door = rig.door(at);
+        let launcher: Box<dyn LaunchOn> = match at {
+            Where::Local => Box::new(RealLauncher),
+            Where::Registered => Box::new(AdapterLauncher {
+                exec: rig.registered(),
+                place: Placement {
+                    adapter,
+                    boxed: None,
+                    bead: ITEM.into(),
+                    persona: "builder".into(),
+                    repo: rig.repo.clone(),
+                    branch: BRANCH.into(),
+                    commit: rig.base.clone(),
+                    store_address: door.path().to_path_buf(),
+                    run_dir: rig.run.clone(),
+                    system_prompt: SYSTEM.into(),
+                    task: TASK.into(),
+                    attempt: None,
+                },
+            }),
+        };
+        let rc = launcher.on(&spec, &Stop::default(), &WallClock::default());
+        drop(door);
+        let log = std::fs::read_to_string(rig.run.join(format!("{ITEM}.log"))).unwrap_or_default();
+        assert_eq!(rc, 0, "{at:?}: {log}");
+        story(&rig)
+    };
+    let local = ran(Where::Local);
+    assert!(
+        local.iter().any(|e| e["entry"] == "call_ended"),
+        "{local:?}"
+    );
+    assert_eq!(ran(Where::Registered), local);
+}

@@ -2871,6 +2871,98 @@ pub(crate) mod verdict_run {
         assert!(!czar.contains_key("CLAUDE_CONFIG_DIR"), "{czar:?}");
     }
 
+    struct Specs(Mutex<Vec<SessionSpec>>, i32);
+    impl Launcher for Specs {
+        fn run(&self, spec: &SessionSpec, _: &Stop) -> i32 {
+            self.0.lock().unwrap().push(spec.clone());
+            self.1
+        }
+    }
+
+    /// `Run::session` for a builder whose persona names a tool, whose launch exits `rc`.
+    fn tool_session(root: &Path, rc: i32) -> (Result<(), String>, Vec<SessionSpec>) {
+        let _otel = OTEL.lock().unwrap_or_else(|e| e.into_inner());
+        let launched = Specs(Default::default(), rc);
+        let release = root.join("release");
+        std::fs::create_dir_all(release.join("bin")).unwrap();
+        for name in ["saga-adapter", "dwarf"] {
+            testkit::write_exe(release.join("bin").join(name), "#!/bin/sh\n");
+        }
+        let mut vars = crate::tests::complete_vars();
+        vars.insert("SPIRA_REPO".into(), "shared".into());
+        let over = "[tool.a]\ncommand = [\"~/a\", \"acp\"]\nask_mode = \"ask\"\nsignin = \"a-home\"\n\
+                    addresses = [\"h.example:443\"]\n[persona.builder]\nmodel = \"m\"\ntool = \"a\"\n";
+        vars.insert("SPIRA_TOML".into(), spec_over(root, over));
+        let cwd = std::env::current_dir().unwrap();
+        let res = with_run_launching(
+            vars,
+            &NoBd,
+            Dirty(vec![]),
+            &Lc,
+            &|| 0,
+            &Seams(Default::default()),
+            &Mute::default(),
+            &launched,
+            "",
+            |r| {
+                r.s.logf = Some(root.join("log"));
+                r.rune = Rune::from_vars("builder", &Default::default());
+                let bin = root.join("model-bin");
+                std::fs::create_dir_all(&bin).unwrap();
+                testkit::write_exe(bin.join("work"), "#!/bin/sh\n");
+                r.d.env.set(
+                    spira_config::release_env::MODEL_BIN_OVERRIDE_ENV,
+                    &bin.display().to_string(),
+                );
+                r.d.env
+                    .set(spira_config::RELEASE_ENV, &release.display().to_string());
+                r.conf.run = root.join("run");
+                std::fs::create_dir_all(&r.conf.run).unwrap();
+                for (file, text) in [("system", "Be a builder.\n"), ("task", "Do it.\n")] {
+                    let name = format!("{}.{file}.md", r.s.bead);
+                    std::fs::write(r.conf.run.join(name), text).unwrap();
+                }
+                r.session(root).map_err(|a| format!("{a:?}"))
+            },
+        );
+        std::env::set_current_dir(cwd).unwrap();
+        let seen = launched.0.lock().unwrap().clone();
+        (res, seen)
+    }
+
+    // covers: UC-safety-fences-39
+    #[test_id(tacpd01)]
+    #[test]
+    fn a_persona_on_a_tool_runs_it_in_the_box_behind_the_shipped_adapter() {
+        let root = testkit::TempDir::new("dwarf-tool");
+        let (res, seen) = tool_session(root.path(), 0);
+        res.unwrap();
+        let spec = &seen[0];
+        assert_eq!(spec.prog, "/spira/signin/home/a");
+        assert_eq!(spec.args, ["acp"]);
+        let task = std::fs::read_to_string(&spec.stdin_file).unwrap();
+        assert_eq!(task, "Be a builder.\nDo it.\n");
+        let bx = spec.boxed.as_ref().expect("a box");
+        assert_eq!(bx.tool.signin, "a-home");
+        assert!(
+            bx.outer[0].ends_with("release/bin/saga-adapter"),
+            "{:?}",
+            bx.outer
+        );
+        assert_eq!(&bx.outer[1..3], ["acp", "--cwd"]);
+        assert!(bx.outer.iter().any(|a| a == "--saga"));
+    }
+
+    // covers: UC-safety-fences-39
+    #[test_id(tacpd02)]
+    #[test]
+    fn a_tool_that_failed_ends_the_session_as_a_harness_failure_which_charges_no_attempt() {
+        let root = testkit::TempDir::new("dwarf-tool-failed");
+        let (res, _) = tool_session(root.path(), i32::from(saga_acp::HARNESS_EXIT));
+        let said = res.unwrap_err();
+        assert!(said.starts_with("Harness"), "{said}");
+    }
+
     struct Launched(Mutex<Vec<(String, Vec<String>)>>);
     impl Launcher for Launched {
         fn run(&self, spec: &SessionSpec, _: &Stop) -> i32 {
