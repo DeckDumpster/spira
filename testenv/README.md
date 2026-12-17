@@ -160,9 +160,11 @@ labels, command or entrypoint; the leftover check reads the same fields through 
   round's own: it is left while one of that bead is live.
 - A container that also names another bead is left while that bead has a live session, gate run or round.
 - A live session's containers are left. `--unit`, and `--bead` with `--ending <holder>`, are a session's own end:
-  that session is not live, and when a later one of the bead is, a container created before it began is still
+  that session is not live, a manual hold on its bead keeps nothing, and when a later one of the bead is, a container created before it began is still
   taken. Without them, a live session keeps everything.
 - The harness's fixture and warm containers are left.
+- A dwarf records its unit's bead in `<run>/session-units/<unit>`, which outlives its pidfile; `--unit` reads it
+  and then removes it.
 
 Each is printed as `removed <name>`, `failed <name>` or `left <name>: <reason>`; a listing that fails is printed
 as `unlisted <error>`. Exit 1 for a container that would not go, one whose owner cannot be told, or a failed

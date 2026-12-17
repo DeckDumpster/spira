@@ -108,7 +108,7 @@ pub struct Naming {
 /// What ends a path segment in a mount, a command line or a unit property. Anything else
 /// continues the name, so the segment is not the bead's.
 fn ends_segment(c: char) -> bool {
-    c.is_whitespace() || "/:\"',;=)]}".contains(c)
+    !(c.is_alphanumeric() || "._-~".contains(c))
 }
 
 /// The beads `text` names after one of `markers` by a whole path segment: the bead's worktree or
@@ -259,7 +259,8 @@ pub fn live_of(
     pidfile: &dyn Fn() -> bool,
 ) -> Option<Live> {
     match row {
-        Some(r) if r.manually_held() => Some(Live {
+        // A manual hold is not the session that is ending.
+        Some(r) if ending.is_none() && r.manually_held() => Some(Live {
             since: None,
             manual: true,
         }),
@@ -363,6 +364,8 @@ mod tests {
         };
         let one = |b: &str, g: bool| vec![(b.to_string(), g)];
         assert_eq!(named("r/worktree/sp-a:/src"), one("sp-a", false));
+        assert_eq!(named("cd r/worktree/sp-a&&make"), one("sp-a", false));
+        assert_eq!(named("tee<r/worktree/sp-a|wc"), one("sp-a", false));
         assert_eq!(named("x r/worktree/concierge-sp-a/t"), one("sp-a", false));
         assert_eq!(named("r/worktree/sp-a.1"), one("sp-a.1", false));
         assert_eq!(
@@ -416,8 +419,23 @@ mod tests {
         assert_eq!(live(&submitted, Some("me"), true), None);
         assert!(live(&submitted, None, true).is_some());
         assert_eq!(live(&submitted, None, false), None);
-        assert!(
-            live(&row("WORKING", "me", &["manual"]), Some("me"), false).is_some_and(|l| l.manual)
-        );
+        let held = row("WORKING", "me", &["manual"]);
+        assert!(live(&held, None, false).is_some_and(|l| l.manual));
+        assert_eq!(live(&held, Some("me"), false), None);
+    }
+
+    #[test_id(td6jfk6)]
+    #[test]
+    fn the_labels_testenv_starts_a_container_with_mark_it_as_testenvs() {
+        let args = crate::runtime::podman_run_args(&crate::runtime::RunRequest::default());
+        let owner = args.iter().skip_while(|a| *a != "--label").nth(1).unwrap();
+        for label in [owner.as_str(), TESTENV_LABEL] {
+            let (key, value) = label.split_once('=').unwrap();
+            let inspect = serde_json::json!([{"Config": {"Labels": {key: value}}}]);
+            assert!(
+                containers_of(&inspect.to_string()).unwrap()[0].testenv_made,
+                "{label}"
+            );
+        }
     }
 }

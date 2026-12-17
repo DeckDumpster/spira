@@ -25,21 +25,6 @@ struct Session<'a> {
     ending: Option<&'a str>,
 }
 
-/// The beads the dwarf unit `unit` was started on, by the start records its pidfiles left.
-fn started_on(run: &Path, unit: &str) -> BTreeSet<String> {
-    let Ok(rd) = std::fs::read_dir(run) else {
-        return BTreeSet::new();
-    };
-    rd.flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "start"))
-        .filter_map(|p| std::fs::read(p).ok())
-        .filter_map(|b| serde_json::from_slice::<unit_model::fleet::StartRecord>(&b).ok())
-        .filter(|r| !unit.is_empty() && r.unit == unit)
-        .filter_map(|r| r.bead)
-        .collect()
-}
-
 enum Judged {
     Remove,
     Left(String),
@@ -190,7 +175,8 @@ impl Reap<'_> {
         let (beads, ending) = match who {
             Who::Bead(b) => (BTreeSet::from([b.to_string()]), ending),
             Who::Unit(u) => {
-                let mut beads = started_on(self.run, u);
+                let mut beads: BTreeSet<String> =
+                    record::unit_beads(self.run, u).into_iter().collect();
                 beads.extend(
                     recorded
                         .iter()
@@ -213,6 +199,10 @@ impl Reap<'_> {
                 .iter()
                 .filter_map(|n| self.one(&session, n, &records, &markers)),
         );
+        // A unit ends once, so nothing asks for this record again.
+        if let Who::Unit(u) = who {
+            record::forget_unit(self.run, u);
+        }
         out
     }
 }
@@ -366,6 +356,12 @@ mod tests {
             }
             fn names_with_prefix(&self, p: &str) -> Vec<String> {
                 self.0.names_with_prefix(p)
+            }
+            fn list_containers(&self) -> Result<Vec<String>, String> {
+                self.0.list_containers()
+            }
+            fn inspect_container(&self, n: &str) -> Result<Option<Container>, String> {
+                self.0.inspect_container(n)
             }
             fn purge(&self, _: &str) {}
             fn rename(&self, a: &str, b: &str) -> bool {
@@ -551,12 +547,7 @@ mod tests {
             assert!(stand.names().is_empty());
 
             hand(stand, run, "by-hand", &["sp-a"]);
-            std::fs::write(
-                run.join("dwarf-builder-sp-a.start"),
-                serde_json::json!({"rune": "builder", "unit": "u-a", "bead": "sp-a", "direction": null})
-                    .to_string(),
-            )
-            .unwrap();
+            record::note_unit(run, "u-a", "sp-a").unwrap();
             let out = reaped(stand, run, &Host::default(), Who::Unit("u-a"), None);
             assert_eq!(out, [removed("by-hand")]);
             assert!(stand.names().is_empty());

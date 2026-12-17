@@ -60,6 +60,30 @@ pub fn all(run: &Path) -> std::collections::BTreeMap<String, Owner> {
         .collect()
 }
 
+fn unit_dir(run: &Path, unit: &str) -> PathBuf {
+    run.join("session-units").join(unit)
+}
+
+/// Kept apart from the dwarf's identity files, which its teardown deletes before the unit ends.
+pub fn note_unit(run: &Path, unit: &str, bead: &str) -> io::Result<()> {
+    std::fs::create_dir_all(unit_dir(run, unit))?;
+    std::fs::write(unit_dir(run, unit).join(bead), "")
+}
+
+/// The beads the dwarf unit `unit` was started on.
+pub fn unit_beads(run: &Path, unit: &str) -> Vec<String> {
+    let Ok(rd) = std::fs::read_dir(unit_dir(run, unit)) else {
+        return Vec::new();
+    };
+    rd.flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+pub fn forget_unit(run: &Path, unit: &str) {
+    let _ = std::fs::remove_dir_all(unit_dir(run, unit));
+}
+
 /// The containers recorded for `who`, by name.
 pub fn owned(run: &Path, who: Who) -> Vec<String> {
     all(run)

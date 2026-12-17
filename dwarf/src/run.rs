@@ -1918,6 +1918,16 @@ impl<'a> Run<'a> {
             bead: bead.map(str::to_string),
             direction,
         };
+        if let Some(bead) = bead.filter(|_| !self.own_unit.is_empty()) {
+            let noted =
+                spira_config::session_containers::note_unit(self.run_dir(), &self.own_unit, bead);
+            if let Err(e) = noted {
+                self.log(&format!(
+                    "{}: {bead}: unit not recorded, so its end cannot find its containers: {e}",
+                    self.f()
+                ));
+            }
+        }
         let path = unit_model::fleet::start_record(pidfile);
         let written = serde_json::to_vec(&record)
             .map_err(std::io::Error::from)

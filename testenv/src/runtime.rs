@@ -347,16 +347,9 @@ pub trait ContainerRuntime: Send + Sync {
     /// Every container (running or not) whose name starts with `prefix`.
     fn names_with_prefix(&self, prefix: &str) -> Vec<String>;
     /// Every container, running or not, by name; `Err` when the backend cannot list them.
-    fn list_containers(&self) -> Result<Vec<String>, String> {
-        Ok(self.names_with_prefix(""))
-    }
+    fn list_containers(&self) -> Result<Vec<String>, String>;
     /// What `name` is made of; `None` when no such container is left.
-    fn inspect_container(&self, name: &str) -> Result<Option<crate::whose::Container>, String> {
-        Ok(self.exists(name).then(|| crate::whose::Container {
-            name: name.into(),
-            ..Default::default()
-        }))
-    }
+    fn inspect_container(&self, name: &str) -> Result<Option<crate::whose::Container>, String>;
     /// Force-remove with no stop grace (`rm -f -t 0`), then both cargo volumes — the orphan
     /// sweep's teardown.
     fn purge(&self, name: &str);

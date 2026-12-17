@@ -3421,7 +3421,6 @@ dependencies = [
  "testkit",
  "toml",
  "tsd",
- "unit-model",
 ]
 
 [[package]]

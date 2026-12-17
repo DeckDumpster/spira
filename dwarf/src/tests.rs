@@ -1412,6 +1412,7 @@ pub(crate) mod verdict_run {
             "",
             |r| {
                 r.s.session_started = true;
+                r.s.holder = "dwarf-x@7.9".into();
                 r.hb_done.store(true, std::sync::atomic::Ordering::SeqCst);
                 r.stop.record(libc::SIGTERM);
                 r.teardown(0);
@@ -1439,7 +1440,11 @@ pub(crate) mod verdict_run {
             .find(|c| c.get(1).map(String::as_str) == Some("session-reap"))
             .unwrap_or_else(|| panic!("no reap: {calls:?}"));
         assert_eq!(reap[2..4], ["--bead", "sp-x"]);
-        assert_eq!(reap[4], "--ending", "the teardown is the session's own end");
+        assert_eq!(
+            reap[4..6],
+            ["--ending", "dwarf-x@7.9"],
+            "the teardown is the session's own end"
+        );
         assert!(Path::new(&reap[0]).ends_with("bin/testenv"), "{reap:?}");
     }
 
@@ -1590,6 +1595,13 @@ pub(crate) mod verdict_run {
             assert!(
                 pidfile.is_file(),
                 "positive control: the pidfile is written"
+            );
+            assert_eq!(
+                spira_config::session_containers::unit_beads(
+                    dir.path(),
+                    "spira-dwarf-builder-1.service"
+                ),
+                ["sp-x"]
             );
             let written =
                 std::fs::read_to_string(unit_model::fleet::start_record(&pidfile)).unwrap();
