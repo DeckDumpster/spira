@@ -237,6 +237,21 @@ fn the_round_now_is_the_open_one_the_store_lists_with_who_ejected_each_member() 
     assert!(round_now(Ok(&facts), "other", "B1").is_none());
 }
 
+#[test_id(tlkag1n)]
+#[test]
+fn an_observe_that_fails_or_times_out_is_looked_at_again_a_cadence_later() {
+    for outcome in [
+        Outcome::Failed("no".into()),
+        Outcome::TimedOut {
+            lost_at_restart: false,
+        },
+    ] {
+        let d = turn(answered(OBSERVE, "", outcome), &Kept::default(), &quiet());
+        assert!(d.effects.is_empty());
+        assert_eq!(d.next_wake_ms, Some(NOW + CADENCE_MS));
+    }
+}
+
 #[test_id(turayb1)]
 #[test]
 fn a_leg_that_timed_out_is_looked_at_again_a_cadence_later() {

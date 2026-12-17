@@ -460,6 +460,14 @@ impl Decide {
         }))
     }
 
+    /// A look that saw nothing is owed another: what it was asked about may wake nothing again.
+    fn look_again(&self, input: &Input<'_, Kept, Config>) -> Decision<Kept> {
+        let mut decision = self.unchanged(input);
+        let again = input.now_ms + CADENCE_MS;
+        decision.next_wake_ms = Some(decision.next_wake_ms.map_or(again, |at| at.min(again)));
+        decision
+    }
+
     /// `unchanged`, and the observe when the turn's facts were fetched.
     fn observing(&self, input: &Input<'_, Kept, Config>) -> Decision<Kept> {
         let mut decision = self.unchanged(input);
@@ -597,7 +605,7 @@ impl Decide {
             (OBSERVE, Outcome::Succeeded(body)) => self.observed(input, body),
             (OBSERVE, _) => {
                 eprintln!("{NAME}: observe did not succeed: {outcome:?}");
-                self.unchanged(input)
+                self.look_again(input)
             }
             (effect, _) if EFFECTS.contains(&effect) => {
                 match serde_json::from_str::<Leg>(&asked.input) {

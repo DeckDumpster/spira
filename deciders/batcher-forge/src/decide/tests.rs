@@ -436,8 +436,12 @@ fn an_observe_that_fails_or_times_out_is_looked_at_again_a_cadence_later() {
     ] {
         let d = turn(answered(OBSERVE, "", outcome), &Kept::default(), &none());
         assert!(d.effects.is_empty());
-        assert_eq!(d.next_wake_ms, None);
+        assert_eq!(d.next_wake_ms, Some(NOW + CADENCE_MS));
     }
+    assert_eq!(
+        names(&turn(Event::Woke, &Kept::default(), &none())),
+        [OBSERVE]
+    );
 }
 
 #[test_id(thnltv6)]
@@ -817,7 +821,7 @@ fn an_observe_whose_open_batches_the_store_could_not_list_decides_nothing_and_lo
     let d = turn(observed(pooled(&["b1"])), &open.carry, &silent);
     assert!(d.effects.is_empty());
     assert_eq!(d.carry, open.carry);
-    assert_eq!(d.next_wake_ms, None);
+    assert_eq!(d.next_wake_ms, Some(NOW + CADENCE_MS));
 }
 
 #[test_id(tqu76z8)]

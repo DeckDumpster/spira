@@ -146,6 +146,14 @@ impl Decide {
         }
     }
 
+    /// A look that saw nothing is owed another: what it was asked about may wake nothing again.
+    fn look_again(&self, input: &Input<'_, Kept, Config>) -> Decision<Kept> {
+        Decision {
+            next_wake_ms: Some(input.now_ms + CADENCE_MS),
+            ..self.unchanged(input)
+        }
+    }
+
     fn observe(&self, input: &Input<'_, Kept, Config>) -> Decision<Kept> {
         let ask = ObserveIn {
             now_ms: input.now_ms,
@@ -192,13 +200,13 @@ impl Decide {
     fn observed(&self, input: &Input<'_, Kept, Config>, body: &str) -> Decision<Kept> {
         let Ok(mut snap) = serde_json::from_str::<Snapshot>(body) else {
             eprintln!("{NAME}: observe answered something that is not a snapshot");
-            return self.unchanged(input);
+            return self.look_again(input);
         };
         let mut open = match open_batches(input.facts) {
             Ok(open) => open,
             Err(why) => {
                 eprintln!("{NAME}: the open batches are unknown: {why}");
-                return self.unchanged(input);
+                return self.look_again(input);
             }
         };
         let mut flying = match input.facts.map_err(str::to_string).and_then(flying) {
@@ -235,7 +243,7 @@ impl Decide {
             (OBSERVE, Outcome::Succeeded(body)) => self.observed(input, body),
             (OBSERVE, _) => {
                 eprintln!("{NAME}: observe did not succeed: {outcome:?}");
-                self.unchanged(input)
+                self.look_again(input)
             }
             (effect, _) if EFFECTS.contains(&effect) => {
                 match serde_json::from_str::<Leg>(&asked.input) {
