@@ -144,6 +144,10 @@ fn a_post_records_the_doc_and_says_opened_and_a_repost_keeps_the_ask() {
         ("doc", LINK, "open")
     );
     assert_eq!((r.version, r.posted_at_ms), (1, 7_000));
+    assert_eq!(
+        go(&f, &["status"], "").stdout,
+        format!("{PAGE} open version 1 {LINK} at 7000\n")
+    );
     assert_eq!(go(&f, &POST, "").code, 0);
     let said = f.said.borrow();
     assert_eq!(said.len(), 2);

@@ -4,8 +4,8 @@ The cockpit is everything the operator looks at and types into. The harness runs
 its state has to be put somewhere a person can read at a glance, and the questions it raises have to wait
 somewhere that does not scroll away. This group holds those surfaces: a tmux layout with a session pane and
 an ops pane; the collector and the ops document that feed the panes; the tools that answer or close a
-question; and two review flows (code review draws and design review) that go through an external web
-reader.
+question; and two review flows: code review draws, which go through an external web reader, and design
+review, in a claude.ai doc.
 
 Three terms are used throughout. The Concierge is the operator's long-lived agent session: a client
 started with a composed brief, the one session the operator talks to. An ask is a question or decision the

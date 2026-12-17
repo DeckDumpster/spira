@@ -167,7 +167,7 @@ the review itself for the whole of it.
 design-review post --page <wiki path> --doc <link>     a design, in a claude.ai doc; the ask on stdin
 design-review comment --page <p> --id <comment> --author <who> --anchor <text>   a comment read off it, on stdin
 design-review seen --page <p>                          the last comment recorded, or none
-design-review verdict --page <p> --approved|--closed [--last-comment <id>|--no-comments]
+design-review verdict --page <p> --approved|--closed --last-comment <id>|--no-comments
 cr close --review <NNN>                                the end of a code review (Margin)
 ```
 

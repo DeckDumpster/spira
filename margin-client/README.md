@@ -13,7 +13,6 @@ The `Margin` trait is what callers hold:
 |---|---|---|
 | `post_collection(title, cover, docs, source)` | `POST /api/collections` | Create a collection of documents with a cover note; returns its id and URL |
 | `post_comment(collection, anchor, body, held, in_reply_to)` | `POST /api/collections/<id>/threads` or `POST /api/threads/<id>/comments` | Start a thread on a line range, or reply in one. `held` hides it until the operator publishes |
-| `post_version(document, text)` | `POST /api/documents/<id>/versions` | Add a new version of a document; returns its number |
 | `collection(id)` | `GET /api/collections/<id>` | State (`open`, `published`, `closed`), title, documents |
 | `thread(collection, id)` | `GET /api/threads/<id>` | One thread with its comments |
 | `threads(collection)` | `GET /api/collections/<id>/threads` | Every thread, held ones included, following pagination |
