@@ -371,11 +371,17 @@ impl FilingStore {
 
     /// Closes `id`'s content row in the content store, leaving its lifecycle row as it is.
     pub fn close_content_row(&self, id: &str) {
+        self.content_sql(&format!(
+            "UPDATE issues SET status = 'closed' WHERE id = '{id}'"
+        ));
+    }
+
+    /// Runs `statement` on the content store, past everything that serves it.
+    pub fn content_sql(&self, statement: &str) {
         let metadata = std::fs::read(Path::new(&self.database).join(".beads/metadata.json"))
             .expect("the workspace names its database");
         let metadata: serde_json::Value = serde_json::from_slice(&metadata).expect("json");
         let name = metadata["dolt_database"].as_str().expect("a database name");
-        let closed = format!("UPDATE issues SET status = 'closed' WHERE id = '{id}'");
         let out = output(Command::new(dolt().expect("no dolt")).args([
             "--host",
             "127.0.0.1",
@@ -390,9 +396,9 @@ impl FilingStore {
             name,
             "sql",
             "-q",
-            &closed,
+            statement,
         ]));
-        assert!(out.status.success(), "{closed}: {}", text(&out.stderr));
+        assert!(out.status.success(), "{statement}: {}", text(&out.stderr));
     }
 
     /// The socket the store is served on.

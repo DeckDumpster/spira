@@ -136,7 +136,7 @@ What each probe reads:
 | `pressure` | The temp filesystem has less free than the floor, or is a tmpfs holding more than a share of memory. A temp filesystem smaller than the floor is not reported: no pass could clear it. | `SPIRA_TMPFS_SHED_FREE_MIB`, `SPIRA_TMPFS_HELD_MAX_PCT` |
 | `cold-overlap` | Two or more cold builds hold the cold-build pool while io pressure is at the line. | `SPIRA_PSI_FULL_AVG60`, `SPIRA_PSI_SUSTAIN_SECS` |
 | `release-store` | The release store holds more trees than pruning keeps plus a slack. | `SPIRA_RELEASES_KEEP`, `SPIRA_RELEASE_STORE_SLACK` |
-| `content-drift` | More beads than a slack are open in content while their lifecycle says they should be closed. Only beads with a lifecycle event since the last pass, and those still drifted, are read. | `SPIRA_CONTENT_DRIFT_SUSTAIN_SECS`, `SPIRA_CONTENT_DRIFT_SLACK` |
+| `content-drift` | More beads than a slack are open in content while their lifecycle says they should be closed. A pass runs when a bead's terminal state, content open/closed status or ask state changes, and reads only the beads and asks changed since the last pass, and those still drifted. | `SPIRA_CONTENT_DRIFT_SUSTAIN_SECS`, `SPIRA_CONTENT_DRIFT_SLACK` |
 
 `host/pressure` is a separate reading (`pressure_topic`): the cpu `some avg300` and io `full avg300`
 pressure values against `SPIRA_PRESSURE_CPU_AVG300` and `SPIRA_PRESSURE_IO_AVG300`. A value is published

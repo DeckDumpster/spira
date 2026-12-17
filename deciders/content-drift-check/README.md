@@ -5,9 +5,11 @@ the sustain window, more beads than the slack allows whose lifecycle row is term
 of content status sees a backlog that is not there. The condition clears, closing the beads it
 filed, once the count is back within the slack.
 
-`source-disk` runs the `reconcile-content` dry run (`content-drift.read`) over the beads with a
-lifecycle event since the seq the last read went through, plus those drifted then, and answers the
-seq it read through and the beads it would close. A store that did not answer, or an answer that
+A pass is woken by a bead entering or leaving a terminal state (`bead/+/state`), a content bead
+closing or reopening (`bead/+/content`), an ask's state (`ask/#`), or the end of a sustain window it
+armed. `source-disk` runs the `reconcile-content` dry run (`content-drift.read`) over the beads with
+a lifecycle event since the seq the last read went through, plus those closed or reopened and those
+drifted then, and answers the seq it read through and the beads it would close. A store that did not answer, or an answer that
 does not read, raises and clears nothing. It reads `SPIRA_CONTENT_DRIFT_SLACK` (10) and
 `SPIRA_CONTENT_DRIFT_SUSTAIN_SECS` (1800) from its environment and passes them back in the reading.
 

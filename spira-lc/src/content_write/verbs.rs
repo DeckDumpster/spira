@@ -277,6 +277,9 @@ fn gate_check(w: &Writer, kind: &str) -> Result<Option<String>, Failure> {
             .flat_map(|(id, reason)| close_sql(db, id, reason, &env, &reach))
             .collect();
         transact("gate check", w, &begin(script))?;
+        for (id, _) in &closing {
+            crate::filings::status(id, true);
+        }
     }
     Ok(Some(format!(
         "{lines}\nChecked {judged} gates: {} resolved, 0 escalated, 0 errors\n",

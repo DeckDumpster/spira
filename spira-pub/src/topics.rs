@@ -141,6 +141,13 @@ pub fn bead_of_state(topic: &str) -> Option<&str> {
         .filter(|id| !id.is_empty() && !id.contains('/'))
 }
 
+/// Each content bead closed or reopened, as it is committed (chatter, not retained): `{status}`.
+pub const BEAD_CONTENTS: &str = "bead/+/content";
+
+pub fn bead_content(id: &str) -> String {
+    format!("bead/{id}/content")
+}
+
 /// Each bead the content store files, as it is committed (chatter, not retained):
 /// `{id, title, issue_type, created_at, labels, metadata}`, the row a listing would show.
 pub const BEAD_FILINGS: &str = "bead/+/filed";
