@@ -11,10 +11,10 @@ mod attempt;
 mod call;
 pub mod make;
 pub mod time;
-pub use call::Call;
 pub use attempt::{
     attempt_bytes, check_output, drop_unterminated, entries, read_attempt, read_tail, Refusal,
 };
+pub use call::Call;
 
 /// The one version. `spira/saga-version` carries it in a release, so an activation can tell.
 pub const VERSION: u32 = 1;

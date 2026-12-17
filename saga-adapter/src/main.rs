@@ -11,8 +11,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
 
-const USAGE: &str =
-    "usage: saga-adapter claude <program> [args...] | saga-adapter call [--claude]";
+const USAGE: &str = "usage: saga-adapter claude <program> [args...] | saga-adapter call [--claude]";
 
 static CHILD: AtomicI32 = AtomicI32::new(0);
 

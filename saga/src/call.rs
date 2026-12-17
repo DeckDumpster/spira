@@ -169,7 +169,11 @@ impl Call {
     fn absolute(&self, p: &str) -> String {
         match self.cwd() {
             Some(cwd) if !p.starts_with('/') && !p.starts_with('~') && !p.starts_with('$') => {
-                format!("{}/{}", cwd.trim_end_matches('/'), p.trim_start_matches("./"))
+                format!(
+                    "{}/{}",
+                    cwd.trim_end_matches('/'),
+                    p.trim_start_matches("./")
+                )
             }
             _ => p.to_string(),
         }
@@ -243,7 +247,6 @@ fn one_word(text: &str) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
-    
 
     fn call(kind: Kind, name: &str, input: Value) -> Call {
         Call {
