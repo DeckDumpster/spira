@@ -2,7 +2,8 @@
 //! `work` command, which prints what waits in the hand-over directory and marks it read, or else
 //! with the next message.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -23,7 +24,8 @@ pub trait Inbox {
     /// Puts what has arrived where the next `work` command finds it; what `work` has printed
     /// since the last call.
     fn carry(&mut self) -> Vec<Message>;
-    /// Takes back what no `work` command printed, to go with the next message.
+    /// Takes back what no `work` command printed, to go with the next message; what was
+    /// printed is left for `carry`.
     fn waiting(&mut self) -> Vec<Message>;
     /// The agent has heard this some other way.
     fn heard(&mut self, _text: &str) {}
@@ -45,6 +47,8 @@ pub struct SpiraInbox {
     mailbox: PathBuf,
     hand_over: PathBuf,
     told: BTreeSet<String>,
+    /// Handed to `work` and not yet seen printed, by file name.
+    sent: BTreeMap<String, Message>,
     next: usize,
 }
 
@@ -54,6 +58,7 @@ impl SpiraInbox {
             mailbox: mail.join(format!("dwarf-{item}")),
             hand_over: hand_over.to_path_buf(),
             told: BTreeSet::new(),
+            sent: BTreeMap::new(),
             next: 0,
         }
     }
@@ -97,49 +102,71 @@ impl SpiraInbox {
         out
     }
 
-    fn taken(&self, extension: &str) -> Vec<Message> {
-        let mut out = Vec::new();
-        for file in files(&self.hand_over) {
-            if file.extension().is_none_or(|e| e != extension) {
-                continue;
-            }
-            let Ok(text) = std::fs::read_to_string(&file) else {
-                continue;
-            };
-            if std::fs::remove_file(&file).is_ok() {
-                let kind = if text.starts_with("Amendment ") {
-                    Told2Agent::Amendment
-                } else {
-                    Told2Agent::Mail
-                };
-                out.push(Message { kind, text });
-            }
+    /// The box writes `hand_over`, so nothing in it is opened or followed: what was said is
+    /// remembered here, and only whether a name exists is asked of the directory.
+    fn hand(&mut self, message: Message) {
+        self.next += 1;
+        let name = format!("{:06}", self.next);
+        let file = self.hand_over.join(&name);
+        let tmp = file.with_extension("tmp");
+        let _ = std::fs::remove_file(&tmp);
+        let written = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .and_then(|mut f| {
+                // `work` may run as another user than this one.
+                f.set_permissions(std::fs::Permissions::from_mode(0o644))?;
+                f.write_all(message.text.as_bytes())
+            });
+        // Renamed into place so `work` never reads half a message. One that cannot be handed
+        // over stays unread, and goes with the next message.
+        if written.is_ok() {
+            let _ = std::fs::rename(&tmp, file.with_extension(WAITING));
         }
-        out
+        self.sent.insert(name, message);
+    }
+
+    fn printed(&self, name: &str) -> bool {
+        let file = self.hand_over.join(name).with_extension(READ);
+        std::fs::symlink_metadata(file).is_ok()
     }
 }
 
 impl Inbox for SpiraInbox {
     fn carry(&mut self) -> Vec<Message> {
-        let read = self.taken(READ);
-        for m in self.arrived() {
-            self.next += 1;
-            let file = self.hand_over.join(format!("{:06}", self.next));
-            // Renamed into place so `work` never reads half a message.
-            if std::fs::write(file.with_extension("tmp"), &m.text).is_ok() {
-                // `work` may run as another user than this one.
-                let mode = std::fs::Permissions::from_mode(0o644);
-                let _ = std::fs::set_permissions(file.with_extension("tmp"), mode);
-                let _ = std::fs::rename(file.with_extension("tmp"), file.with_extension(WAITING));
-            }
+        let read: Vec<String> = self
+            .sent
+            .keys()
+            .filter(|n| self.printed(n))
+            .cloned()
+            .collect();
+        for message in self.arrived() {
+            self.hand(message);
         }
-        read
+        read.iter()
+            .filter_map(|name| {
+                let _ = std::fs::remove_file(self.hand_over.join(name).with_extension(READ));
+                self.sent.remove(name)
+            })
+            .collect()
     }
 
     fn waiting(&mut self) -> Vec<Message> {
-        let mut out = self.carry();
-        out.extend(self.taken(WAITING));
-        out
+        for message in self.arrived() {
+            self.hand(message);
+        }
+        let unread: Vec<String> = self
+            .sent
+            .keys()
+            .filter(|name| {
+                let file = self.hand_over.join(name).with_extension(WAITING);
+                // Gone because `work` took it in the meantime is not unread.
+                std::fs::remove_file(file).is_ok() || !self.printed(name)
+            })
+            .cloned()
+            .collect();
+        unread.iter().filter_map(|n| self.sent.remove(n)).collect()
     }
 
     fn heard(&mut self, text: &str) {
@@ -213,6 +240,41 @@ mod tests {
         assert_eq!(read.len(), 1);
         assert_eq!(read[0].kind, Told2Agent::Mail);
         assert_eq!(inbox.waiting(), []);
+    }
+
+    // covers: UC-operator-channel-12
+    #[test_id(tacpi04)]
+    #[test]
+    fn what_work_printed_is_not_sent_again_as_a_message() {
+        let (_d, mut inbox, hand) = world();
+        inbox.carry();
+        let file = hand.join("000001.msg");
+        std::fs::rename(&file, file.with_extension(READ)).unwrap();
+        assert_eq!(inbox.waiting(), []);
+        assert_eq!(inbox.carry().len(), 1);
+    }
+
+    // covers: UC-operator-channel-12
+    #[test_id(tacpi03)]
+    #[test]
+    fn what_is_planted_in_the_hand_over_directory_is_neither_followed_nor_believed() {
+        let (d, mut inbox, hand) = world();
+        let secret = d.join("secret");
+        std::fs::write(&secret, "not for the tool").unwrap();
+        for name in ["000001.tmp", "000007.msg", "000007.read"] {
+            std::os::unix::fs::symlink(&secret, hand.join(name)).unwrap();
+        }
+        assert_eq!(inbox.carry(), []);
+        std::fs::remove_file(hand.join("000001.msg")).unwrap();
+        std::os::unix::fs::symlink(&secret, hand.join("000001.read")).unwrap();
+        let read = inbox.carry();
+        assert_eq!(read.len(), 1);
+        assert!(read[0].text.contains("Also the empty case."), "{read:?}");
+        assert_eq!(inbox.waiting(), []);
+        assert_eq!(
+            std::fs::read_to_string(&secret).unwrap(),
+            "not for the tool"
+        );
     }
 
     // covers: UC-operator-channel-12

@@ -9,7 +9,7 @@ use agent_client_protocol_schema::v1::{
     SetSessionModeRequest, SystemPrompt, TextContent,
 };
 use agent_client_protocol_schema::ProtocolVersion;
-use saga::{Body, Call, Declares, Kind, Outcome, Speaker, Told, Told2Agent, Why, VERSION};
+use saga::{Body, Busy, Call, Declares, Kind, Outcome, Speaker, Told, Told2Agent, Why, VERSION};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -59,6 +59,7 @@ pub fn run(
         saga,
         t: Translator::default(),
         sent: 0,
+        wrote_at: 0,
         opened: false,
         session: String::new(),
         tool: String::new(),
@@ -82,6 +83,8 @@ struct Session<'a> {
     saga: &'a mut dyn Write,
     t: Translator,
     sent: u64,
+    /// The time on the newest entry written.
+    wrote_at: i64,
     opened: bool,
     session: String,
     tool: String,
@@ -145,6 +148,9 @@ impl Session<'_> {
     /// The message a finished turn leaves owing: the refusals' reasons, else what waits in the
     /// inbox.
     fn due(&mut self) -> Option<(Told2Agent, String)> {
+        // What `work` printed during the turn is recorded, not said again. A saga that cannot
+        // be written fails the next write.
+        let _ = self.carry();
         let mut kind = None;
         let mut parts = Vec::new();
         for reason in std::mem::take(&mut self.refusals) {
@@ -247,6 +253,7 @@ impl Session<'_> {
 
     fn write(&mut self) -> Result<(), String> {
         for e in self.t.drain() {
+            self.wrote_at = e.at;
             self.saga
                 .write_all(e.line().as_bytes())
                 .map_err(|e| format!("the saga cannot be written: {e}"))?;
@@ -302,6 +309,17 @@ impl Session<'_> {
                 return Err(not_acp());
             }
             self.t.at = self.wire.now();
+            // Text that is still streaming writes nothing by itself, and a saga that stands
+            // still reads as a silent session.
+            if self.opened && self.t.at - self.wrote_at >= self.setup.silence.as_millis() as i64 / 6
+            {
+                self.t.put(Body::StillWorking {
+                    busy: Busy::Model,
+                    moved: true,
+                    request: Told::Not,
+                    context_tokens: Told::Not,
+                });
+            }
             match (m["method"].as_str(), m.get("id")) {
                 (Some("session/update"), None) => {
                     let update = &m["params"]["update"];

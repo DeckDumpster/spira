@@ -62,7 +62,11 @@ impl Launch {
             flag("--ask-mode", mode.clone());
         }
         flag("--system-bytes", ask.system_bytes.to_string());
-        flag("--silence-secs", ask.silence_secs.to_string());
+        // Under the lease, so that the adapter says the tool stopped before the lease lapses.
+        flag(
+            "--silence-secs",
+            (ask.silence_secs * 3 / 4).max(1).to_string(),
+        );
         flag("--work-mail", work_mail.display().to_string());
         if let Some(saga) = ask.saga {
             flag("--saga", saga.display().to_string());
@@ -128,6 +132,14 @@ impl Launch {
                 .iter()
                 .map(|a| format!("{}:{}", a.host, a.port))
                 .collect(),
+            dirs: self
+                .boxed
+                .tool
+                .dirs
+                .iter()
+                .map(|d| d.display().to_string())
+                .collect(),
+            env: self.boxed.tool.env.clone(),
         }
     }
 }

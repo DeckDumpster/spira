@@ -52,7 +52,7 @@ heartbeat_seconds = 30
 # in its [persona.<rune>] table. `ask_mode` is the session mode in which the tool asks before acting;
 # `addresses` is every host:port the box opens.
 # [tool.agy]
-# command = ["agy", "--acp"]
+# command = ["agy", "acp"]
 # ask_mode = "default"
 # signin = "agy-home"
 # addresses = ["agy.example.com:443"]

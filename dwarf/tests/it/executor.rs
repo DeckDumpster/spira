@@ -1423,22 +1423,52 @@ fn story(rig: &Rig) -> Vec<serde_json::Value> {
 #[test]
 fn an_acp_agent_writes_the_same_saga_on_a_registered_executor_as_on_local() {
     let stand_in = testkit::manifest_dir().join("../saga-acp/tests/fixtures/stand-in-acp.py");
-    let agent = ["-I", &stand_in.display().to_string(), "asks", "echo ran"].map(String::from);
-    let lead = ["acp", "--ask-mode", "ask", "--fence", "true"].map(String::from);
     let ran = |at: Where| {
         let rig = Rig::new();
         let mut spec = rig.spec("unused", None);
-        let adapter: Vec<String> = lead.iter().cloned().chain(["--".into()]).collect();
+        // A release holding one shipped fence, which refuses a search of the run directory.
+        let release = rig.root.join("release");
+        std::fs::create_dir_all(release.join("spira")).unwrap();
+        std::fs::create_dir_all(release.join("bin")).unwrap();
+        std::os::unix::fs::symlink(testkit::bin_exe("dwarf"), release.join("bin/dwarf")).unwrap();
+        let saga = rig.run.join(format!("{ITEM}.saga"));
+        let tool = spira_config::ToolSection {
+            command: vec![
+                "python3".into(),
+                "-I".into(),
+                stand_in.display().to_string(),
+                "asks".into(),
+                format!("grep -r TASK {}", rig.run.display()),
+            ],
+            ask_mode: Some("ask".into()),
+            signin: "s".into(),
+            ..Default::default()
+        };
+        let launch = dwarf::acp::Launch::new(dwarf::acp::Ask {
+            tool: &tool,
+            bead: ITEM,
+            id_prefix: "sp",
+            run: &rig.run,
+            home: &release.join("spira"),
+            prod: None,
+            work: &rig.worktree,
+            rules: None,
+            system_bytes: 0,
+            silence_secs: 600,
+            saga: matches!(at, Where::Local).then_some(saga.as_path()),
+            adapter: testkit::bin_exe("saga-adapter").display().to_string(),
+            init: "unused".into(),
+        })
+        .unwrap();
+        let (prog, args) = launch.command();
         match at {
             Where::Local => {
-                let saga = rig.run.join(format!("{ITEM}.saga")).display().to_string();
-                spec.args = lead.to_vec();
-                spec.args
-                    .extend(["--saga".into(), saga, "--".into(), "python3".into()]);
-                spec.args.extend(agent.clone());
                 spec.prog = testkit::bin_exe("saga-adapter").display().to_string();
+                spec.args = launch.adapter.clone();
+                spec.args.push(prog);
+                spec.args.extend(args);
             }
-            Where::Registered => spec.args = agent.to_vec(),
+            Where::Registered => (spec.prog, spec.args) = (prog, args),
         }
         let door = rig.door(at);
         let launcher: Box<dyn LaunchOn> = match at {
@@ -1446,8 +1476,8 @@ fn an_acp_agent_writes_the_same_saga_on_a_registered_executor_as_on_local() {
             Where::Registered => Box::new(AdapterLauncher {
                 exec: rig.registered(),
                 place: Placement {
-                    adapter,
-                    boxed: None,
+                    adapter: launch.adapter.clone(),
+                    boxed: Some(launch.executor_box()),
                     bead: ITEM.into(),
                     persona: "builder".into(),
                     repo: rig.repo.clone(),
@@ -1465,11 +1495,21 @@ fn an_acp_agent_writes_the_same_saga_on_a_registered_executor_as_on_local() {
         drop(door);
         let log = std::fs::read_to_string(rig.run.join(format!("{ITEM}.log"))).unwrap_or_default();
         assert_eq!(rc, 0, "{at:?}: {log}");
+        let root = rig.root.display().to_string();
         story(&rig)
+            .iter()
+            .map(|e| e.to_string().replace(&root, "ROOT"))
+            .collect::<Vec<_>>()
     };
     let local = ran(Where::Local);
     assert!(
-        local.iter().any(|e| e["entry"] == "call_ended"),
+        local
+            .iter()
+            .any(|e| e.contains(r#""outcome":"refused""#) && e.contains("call_ended")),
+        "{local:?}"
+    );
+    assert!(
+        local.iter().any(|e| e.contains("dwarf search-fence")),
         "{local:?}"
     );
     assert_eq!(ran(Where::Registered), local);

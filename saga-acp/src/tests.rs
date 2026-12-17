@@ -465,3 +465,28 @@ fn a_fence_judges_the_call_on_the_host_tree_and_instructions_lead_the_first_mess
     );
     assert!(agent.prompts()[0].starts_with("Be brief.\n\nFix the bug"));
 }
+
+// covers: UC-safety-fences-39
+#[test_id(tacps10)]
+#[test]
+fn text_still_streaming_moves_the_saga_before_the_message_is_whole() {
+    let chunk = |at: i64| {
+        let (_, _, line) = update(json!({"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "x"}}));
+        (at, false, line)
+    };
+    let mut script = opening(&["ask"]);
+    script.extend([
+        chunk(200_000),
+        chunk(400_000),
+        (400_000, false, stopped(3).2),
+    ]);
+    let mut agent = Agent::new(script, Then::Exits);
+    let (_, saga, _) = play(&setup("ask"), &mut agent, &mut NoInbox);
+    let moved: Vec<i64> = saga
+        .iter()
+        .filter(|e| matches!(e.body, Body::StillWorking { .. }))
+        .map(|e| e.at)
+        .collect();
+    assert_eq!(moved, [200_000, 400_000]);
+}

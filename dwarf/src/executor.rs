@@ -391,12 +391,14 @@ fn reported_placement(file: &Path) -> Result<Option<[String; 3]>, String> {
     ]))
 }
 
-/// What a registered executor's box holds for a tool: its sign-in as `HOME`, and the only
-/// addresses open.
+/// What a registered executor's box holds for a tool: its sign-in as `HOME`, the only addresses
+/// open, its install directories and its environment.
 #[derive(Debug, Clone, Serialize)]
 pub struct ExecutorBox {
     pub signin: String,
     pub addresses: Vec<String>,
+    pub dirs: Vec<String>,
+    pub env: std::collections::BTreeMap<String, String>,
 }
 
 pub fn claude_adapter() -> Vec<String> {
