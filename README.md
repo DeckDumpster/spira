@@ -50,8 +50,9 @@ stays recorded and the previous release stays or is restored.
 3. **The dwarf works.** It starts an [agent](docs/glossary.md), a coding agent the rune names, as a program
    in a private git worktree on a branch of its own. Between Spira and that program is an
    [adapter](docs/glossary.md), which turns the agent's output into a [saga](docs/glossary.md): the session's
-   record, which every reader of a session reads. The one adapter shipped reads Claude Code, so the agent is
-   Claude Code or a program that takes its flags and writes its output. A rune may place its sessions on a
+   record, which every reader of a session reads. One adapter reads Claude Code, and is what
+   every session uses as shipped. A second speaks the Agent Client Protocol (ACP) to a tool the
+   configuration names; none is named until the operator adds one ([dwarf](dwarf/README.md)). A rune may place its sessions on a
    registered [executor](docs/glossary.md), whose adapter program also answers the executor verbs. The agent
    runs the repository's checks and submits the branch at a named commit; the dwarf then rebases, lints and
    builds it.
@@ -87,16 +88,17 @@ flowchart TD
   adapter --> saga["saga: in force"]
 ```
 
-In a container (the code is there, and no tool declares a container, so every session starts on the host):
+In a container, for a tool that speaks ACP. As shipped no such tool is configured, so every session starts on
+the host. The fences judge each call the tool asks permission for; reads a tool does not ask about pass no fence yet.
 
 ```mermaid
 flowchart TD
-  dwarf["dwarf: in force"] -->|"starts"| agent["boxed agent: not yet"]
-  fences["boxed fences: not yet"] -.->|"refuse"| agent
-  agent -->|"calls"| work["boxed work: not yet"]
-  agent -->|"output"| adapter["adapter: not yet"]
-  adapter --> saga["saga: not yet"]
-  work -->|"submit needing checks"| checks["boxed checks: not yet"]
+  dwarf["dwarf: in force"] -->|"starts"| agent["boxed agent: with an ACP tool"]
+  fences["boxed fences: calls asked about"] -.->|"refuse"| agent
+  agent -->|"calls"| work["boxed work: with an ACP tool"]
+  agent -->|"output"| adapter["adapter: with an ACP tool"]
+  adapter --> saga["saga: with an ACP tool"]
+  work -->|"submit needing checks"| checks["boxed checks: with an ACP tool"]
 ```
 
 On a registered executor. In force there: the tool list and the mail and amendment hooks. The other hooks are

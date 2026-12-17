@@ -50,19 +50,20 @@ These are the contracts to expect to change next. None has a date, and nothing h
 
 **More coding agents, through the Agent Client Protocol (ACP).**
 
-- Settled: Spira is the ACP client; `agy` is the first tool and Codex follows through its ACP bridge; such
-  a session writes the same saga as Claude Code; a tool that dies or stops answering releases its item
-  with no attempt charged; the adapter ships in the same program as the Claude Code adapter; and any
-  persona's sign-in list may name a sign-in on any tool that has an adapter.
-- Not settled: none of it has shipped, and how an executor or a config document names it is not stated.
+- Shipped in 0.1.38, and off: Spira is the ACP client, in the same program as the Claude Code adapter. A
+  `[tool.<name>]` table names a tool and `persona.<rune>.tool` puts a rune on it. Such a session runs in a
+  container and writes the same saga; a tool that dies or stops answering releases its item with no attempt
+  charged. With neither key set, nothing changes.
+- Settled and to come: any persona's sign-in list may name a sign-in on any tool; a tool's own program is
+  pinned to a version Spira names; and reads a tool does not ask about pass the fences too. Until the last
+  one ships, do not put a tool on a rune whose sessions may reach anything private.
 
 **The container sessions run in.**
 
 - Settled: nothing a boxed session wrote runs as the host user or where the tool's sign-in can be read;
   the repository's declared checks run in the confined test runner, with the same results as for any
   session; a container a builder session started is removed when the session ends.
-- Not settled: no tool declares that it needs a box, so every session starts on the host, and which
-  sessions will run boxed is not stated.
+- A tool that speaks ACP runs boxed. Not settled: whether sessions on Claude Code will.
 
 **The history of what happened across Spira.**
 
