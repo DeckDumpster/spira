@@ -98,7 +98,7 @@ Topics published (retained, through the broker): `session/<bead>/state` and
 | `<run>/worktree/<bead>/` | The bead's git worktree on branch `spira/<bead>`. |
 | `<run>/dwarf/<bead>.stop` | A stop request: one line of reason. |
 | `<run>/capacity-pause`, `capacity-probe-last`, `capacity-withdrawn` | The account capacity pause, the last probe time, and the ledger of refusals already repaid. |
-| `<run>/capacity-pause.d/<rune>@<key>`, `capacity-probe-last.d/<rune>@<key>` | The same for a rune that signs in from its own `claude_config_dir`, one file per (rune, directory); `<key>` is the directory path with `/` as `%`. The pause's second line names that directory, and a pause naming another is ignored and removed. A rune is paused only when every directory it lists is. A rune that names its own `agent` and no directory keeps `<rune>@agent:<program>` instead, so one program's limit pauses only the runes that run it. |
+| `<run>/capacity-pause.d/<rune>@<key>`, `capacity-probe-last.d/<rune>@<key>` | The same for a rune that lists its own Claude Code sign-ins (`sign_ins`), one file per (rune, directory); `<key>` is the directory path with `/` as `%`. The pause's second line names that directory, and a pause naming another is ignored and removed. A rune is paused only when every directory it lists is. A rune that names its own `agent` and no directory keeps `<rune>@agent:<program>` instead, so one program's limit pauses only the runes that run it. |
 | `<run>/box/<bead>/` | A boxed session's scratch: its root filesystem, sockets and private git directory. Removed when the session ends; kept, with a line in the trace, only if its commits could not be brought over, until the item's next box empties it. |
 | Containers labelled `spira.box=<bead>` | A boxed session's container: removed when the session ends, and any left over is removed before the item's next box starts. |
 | `<mail>/dwarf-<bead>/{new,cur,tmp}` | The dwarf's mailbox, open while its session runs. |
@@ -377,16 +377,24 @@ it may reach, its install directories). Claude Code runs on the host; an ACP too
 
 ## A tool that speaks ACP
 
-`persona.<rune>.tool` names a `[tool.<name>]`, and the rune's sessions run that tool with Spira as its Agent
-Client Protocol client:
+`persona.<rune>.sign_ins` lists what the rune runs on, each entry `<tool>:<path>`: `claude` with a Claude
+Code config directory, or a `[tool.<name>]` with the podman volume or host directory that is the tool's
+`HOME`. A session on a `[tool.<name>]` entry runs that tool with Spira as its Agent Client Protocol client:
 
 | Key | Meaning |
 |---|---|
 | `command` | The program and its arguments as the box sees them; a leading `~/` is the sign-in. |
 | `ask_mode` | The id of the session mode in which the tool asks before it edits or runs a command (Codex: `read-only`). Unset, or not offered by the tool, the session is declared as not asking. |
-| `signin` | The podman volume or host directory holding the tool's sign-in; it is the tool's `HOME`. |
+| `signed_in` | The file under a sign-in that the tool's own login writes. Unset, a sign-in holding nothing is the missing one. |
+| `left_out_repos` | Repositories whose items never run on this tool. An unregistered name here keeps the tool off every item. |
 | `addresses` | Every `host:port` the box opens. |
 | `dirs`, `env` | Install directories mounted read-only, and the tool's environment. |
+
+The choice between entries is the one between Claude accounts, with two limits: an item sent back twice
+runs only on a `claude` entry, and `left_out_repos` removes a tool from that repository's items. A missing
+sign-in is refused naming the entry, the tool and how to sign in. The session's tool and model are written
+on the item (lifecycle fact `ran`), on each commit as `Spira-Tool: <tool> <model>`, and on the cockpit's
+session row.
 
 The client is `saga-adapter acp` (crate `saga-acp`). It runs on the host and reaches the tool in the box.
 
