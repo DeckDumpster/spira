@@ -24,12 +24,16 @@ Verbs handled locally, with no socket:
 | `crates [<base>]` | Prints `-p <crate>` words for the crates the diff touches plus their direct dependents. |
 | `checks [--list]` | (In a box, see [A boxed session's checks](#a-boxed-sessions-checks).) Runs the repository's `[[check]]` rows from `.spira/checks.toml`, plus one `fence-<name>` row per fence in `gate.steps`. |
 | `review [--timeout S] [--base REF]` | Runs one read-only reviewer session over the bead text and the branch diff; prints findings. |
+| `test [-p <crate>]… [args]` | Runs tests with `cargo nextest` under the test sandbox; with no target flag, the unit tier. |
 
 Verbs bound to the session's own bead (refused without `SPIRA_WORK_BEAD_ID`):
 
 | Verb | What it does |
 |---|---|
-| `show` | Prints the bead: description, labels, notes, children, last red. |
+| `show` | Prints the bead: cover sheet, description, labels, notes, children, last red. |
+| `issue #n \| <owner>/<repo>#n \| <address>` | Prints a GitHub issue and its comments, for a repository of the same owner as the item's. |
+| `sheet - \| --body-file <file>` | Hands in the cover sheet (Skuld). |
+| `stack-on <sibling-id>` | Merges an unlanded sibling's tip into the branch and records the stack. |
 | `logs [<entry> <file>]` | Lists or prints the kept output of the steps that sent the bead back. |
 | `note <text> \| -` | Adds a note. |
 | `cite-check -` | Judges a commit message on stdin: refuses one citing a bead id the store does not hold. |
@@ -50,7 +54,7 @@ Exit codes: 0 answered; 2 "cannot tell" (nothing was sent or no answer came; a r
 `review` uses 124 for a timeout and 3 when it cannot run. Any other code is the broker's own.
 
 Environment and config: `SPIRA_WORK_BEAD_ID` (the binding), `SPIRA_RUNE` or `SPIRA_WORK_ACTOR` (the actor,
-default `dwarf`), `SPIRA_LC_SOCKET`, `SPIRA_ID_PREFIX`, `SPIRA_AGENT` (for `review`), `SPIRA_WIKI` and
+default `dwarf`), `SPIRA_LC_SOCKET`, `SPIRA_ID_PREFIX`, `SPIRA_AGENT` and `SPIRA_RUN` (for `review`), `SPIRA_WIKI` and
 `SPIRA_LAW_BOOK` (for `law`), `SPIRA_STATUTE_GUARDS` and `SPIRA_STATUTE_DIR` (for `statute-check`),
 `CARGO_TARGET_DIR`, `SPIRA_METRICS_ENDPOINT`. Callers: the model session, and the `commit-msg` hook, which
 runs `work cite-check -` inside a dwarf session.
@@ -75,6 +79,8 @@ policy, an image not on the host, or a row declaring `needs = ["network"]` (or a
 | `<gitdir>/spira-checks.pass` | A key (tip, base, and the checks file) recorded when `work checks` passes on a clean tree. |
 | `<gitdir>/spira-check-record.json` | The unit-test record of a check row, read back for red test names. |
 | `<run>/checks.log` | One line per check row run: what it cost, what it decided and what it compiled. |
+| `<run>/<bead>.review-<n>.jsonl`, `.saga` | A review's raw output, and the saga read from it. |
+| `<run>/review-summary.jsonl` | One line per review: tool calls, statute lookups and findings. |
 | `<CARGO_TARGET_DIR>/spira-linted-<row>` | The crates the last run of a `--fix` clippy row selected. |
 | `<CARGO_TARGET_DIR>/fence-tree/` | The kept fence checkouts. |
 | `<CARGO_TARGET_DIR>/spira-row-units` | The running row's cargo artifact lines. |
@@ -147,9 +153,11 @@ under `CARGO_TARGET_DIR`. For each row `work` makes `spira-row-units` in the bui
 step appends cargo's artifact lines to it, and `checks.log` names the workspace crates from it as `compiled=`
 and `fresh=`.
 
-**Review.** `review.rs` reads the bead through `work show` and the diff from git, and launches the agent
-with the reviewer prompt compiled into the binary and the session persona's configured model. It parses the
-stream-JSON transcript for the final result and prints it.
+**Review.** `review.rs` reads the bead through `work show` and the diff from git, and launches the agent (the
+persona's `agent`, else `SPIRA_AGENT`) with the reviewer prompt compiled into the binary and the persona's
+configured model. When the session ends it reads the agent's output through
+[`saga-claude`](../saga-claude/README.md) into a saga and prints the last `turn_ended` entry's final words.
+It has findings only when the agent exited 0 and those words are not empty.
 
 With `spira.home_repo_ships_release` `false`, a submit to the Home repository is not judged against the active release's commit, so a release that is not a commit of the repository does not refuse it; the submit's other checks are unchanged.
 

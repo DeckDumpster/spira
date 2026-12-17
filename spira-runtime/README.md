@@ -210,7 +210,7 @@ All are refused under virtual time, where scripted sources stand in.
 | Source | Listens to | Submits |
 |---|---|---|
 | `mail.arrived` | `new/` and `cur/` of each mailbox in `SPIRA_MAIL_READERS` (inotify on Linux, a listing every 250 ms elsewhere) | `mail.arrived` with the mailbox and whether a machine event mail is among the unread; once at start per mailbox holding unread mail |
-| `unit.ran` | the unit backend's completions, drained every 500 ms | `unit.ran` on the stream of the task whose name the unit carries, else on `units`; rows that declare a unit hear `unit/<name>/ran` instead |
+| `unit.ran` | the unit backend's completions, drained at start and then when the backend wakes, never on a timer | `unit.ran` on the stream of the task whose name the unit carries, else on `units`; rows that declare a unit hear `unit/<name>/ran` instead |
 | `store.changed` | the store's `watch` request, held open on the store socket | memory-only `store.changed` with the revision and the keys that changed, or a reload flag |
 | `file.changed` | inotify on every file and directory a row declares | `file.changed` with the paths that changed; every declared path once at start |
 | `topic.changed` | the broker, subscribed to every filter a row declares; dormant while none does | memory-only `topic.changed` per message, what is retained again at each subscribe; `topic.feed` when the subscription is made or lost |

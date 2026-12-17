@@ -3,7 +3,7 @@
 `bead` is the filing tool: the program that creates and amends beads (work items) under the filing
 contract. The contract is the set of rules a bead must meet to enter the graph: it names a persona and a
 repository, it carries that persona's lane labels and no hand-set ones, it does not break a statute, and
-for a builder it has a build spec and came from a reviewed draft. The crate exists so those rules live in
+for a persona whose rune declares `RUNE_REQUIRES_BUILD_SPEC` it has a build spec. The crate exists so those rules live in
 one place and apply to every writer. The operator's session and the scheduler call the `bead` program
 (through the `spira/bead.sh` wrapper); `spira-lc`, `work`'s broker, `mail`, `rule`, intake and landing link
 the library. It writes content through the content door of `spira-lc` and creates the lifecycle row beside
@@ -16,7 +16,7 @@ Programs: `bead`, and `bdsim`, a test stand-in that answers bead-store subcomman
 
 | Verb | What it does |
 |---|---|
-| `file "<title>" --for <persona> --repo <name> [--priority N] [--body-file F] [--express] [--anew] [--depends-on <id>]… [--stack-after <id>] [--parent <id>] [--drafted-by <request>] [--target …] [--json]` | Files a work bead for a persona. With `--drafted-by` and no `--body-file`, the body is the request's last draft of the title, through its `Open:` line. |
+| `file "<title>" --for <persona> --repo <name> [--priority N] [--body-file F] [--express] [--anew] [--depends-on <id>]… [--stack-after <id>] [--parent <id>] [--issue <ref> \| --no-issue] [--came-from <id>] [--flip-test <test>] [--contract-fix] [--target …] [--json]` | Files a work bead for a persona. With `--for skuld --issue`, the body carries the issue as its author wrote it, fenced when the author is not trusted. |
 | `file "<title>" --kind <kind> [--repo <name>] [--part N]` | Files a non-work bead (a question, an incident, a proposal). |
 | `file … --submitted --tip <sha>` | Files a work bead already SUBMITTED, creating its branch at the tip. |
 | `pilgrimage <design-file> --repo <name> --after <build-id>… [--priority N]` | Files a design's pilgrimage bead, blocked by the build beads. |
@@ -24,6 +24,7 @@ Programs: `bead`, and `bdsim`, a test stand-in that answers bead-store subcomman
 | `amend <id> --live --note … \| --append-body F [--ack-within <dur>]` | Sends an amendment to the dwarf working the bead. |
 | `amend <id> --ack <amend-id> --accept \| --decline "<why>"`, `amend --enforce <amend-id>` | Records the dwarf's answer; enforces an unanswered amendment. |
 | `label add\|remove <id> <label>` | Changes a label, refusing lane labels. |
+| `external-ref <id> --set <ref> \| --clear --why <text>` | Gives, corrects or removes the GitHub issue a bead is built for. |
 | `drop <id> --reason <text>` | Retires a bead. |
 | `dep add\|remove <id> <dep> [--type …]`, `dep epic-edges`, `dep convert` | Dependency edges. |
 | `lint [--all \| <id>…]`, `contract` | Checks beads against the contract; prints the contract. |
@@ -59,6 +60,10 @@ one lane plus `repo:<name>`. It then runs the guards in order and stops at the f
 4. A filing `--for builder` enters through Skuld's queue, where it gets its cover sheet; one filed
    `--submitted` has nothing left to build and does not.
 
+The cover sheet (`sheet.rs`) is Skuld's addition to the same item: expected, done when, limits, what it waits
+for, priority and a verdict of ready, question or no. It is kept as metadata, shown above the request, which
+is never rewritten. A ready item goes to the builders.
+
 The repository map is read through `spira-config`'s parser, so the lane vocabulary has one spelling. A map
 that parser cannot read in full (for example one row naming an unknown lane) is treated as an empty map,
 and every `--repo` is then refused as not in the map. A bead filed with `--parent` does not inherit the
@@ -75,20 +80,21 @@ its own row write failed. The content write and the row write are keyed by a req
 lost reply does not file twice. Express is a lifecycle property, not a label.
 
 **Retries.** Before it creates, `file` reads the items that could be this filing's own: the same title,
-labels and type, the same drafting request for a drafted filing, created within
+labels and type, created within
 `SPIRA_BEAD_FILE_RETRY_WINDOW_SECS`, whether their content row is open or closed, insights included. State
 is the lifecycle row's; an item with no row has no state and counts as live. A live item holding the body
 this filing sends (or any body, when the filing gives none) is a retry: `file` completes it, prints its id
 and says on stderr that nothing new was created. An insight holding the body is a retry too. Any other
 match refuses the filing: a finished item whatever its body, or a live one holding another body. A refusal
-writes nothing to the item or its drafting request. If the items, or the state of one, cannot be read,
+writes nothing to the item. If the items, or the state of one, cannot be read,
 nothing is created and `file` exits 75. `--anew` skips the lookup and files an item of its own, which only
 that filing's own resends can answer.
 
 **Amending.** A bead no dwarf holds is edited in place. A bead under a live session cannot be: `--live`
 writes an amendment file into the dwarf's mailbox, and the session's `dwarf-amend-block.sh` hook blocks
 every tool call until it answers with `work ack`. `--enforce` handles an amendment whose acknowledgement
-window passed.
+window passed. Replacing or appending to the body of a builder item that is still `READY` or `REWORK` sends it back to Skuld
+for a new cover sheet.
 
 **Write guards.** `guard` is what the content door runs before any content write, whoever the caller is.
 `guard::write` applies them in a fixed order and stops at the first refusal, each with exit 1:
@@ -141,12 +147,10 @@ timestamp is always the wall clock. Key files older than twice the window are pr
 | Identity guard | `bead: refusing: this bead is for repo:<r> but carries another repo's identity terms:` and the terms | 2 | Remove the terms or change the repository. |
 | `schema.sh name <key>` or `schema.sh kinds` cannot run (spawn error, non-zero exit, deadline kill, signal) | `bead: cannot read schema name <key>: <schema.sh> name <key>: <observation>: <stderr>; retry`, `bead: cannot list kinds: …; retry` | 75 | Retry once schema.sh runs. |
 | Statute registry unreadable | `bead: refusing: cannot read the statute registry <path>: <error>` | 2 | Restore the registry. |
-| Step owed before filing | `bead: refusing: draft "<title>" on <request> is held before filing: <what>, by <who>; once it is done, record it: bead.sh owed-done …` | 2 | Do the step, then run the command named. |
-| `Depends:` line disagrees with flags | `bead: refusing: <why>` | 2 | Make the two agree. |
 | `--depends-on` names nothing | `bead: --depends-on <id>: no such bead` | 2 | Name an existing bead. |
 | `--submitted` without a tip | `bead: --submitted requires --tip <sha>: the lifecycle row is created SUBMITTED at that tip, so no claimable READY window exists` | 2 | Pass `--tip`. |
 | Proposal without a part | `bead: refusing: a law proposal is filed into a Part of the code. Pass --part <n>; the Parts are:` and the list | 2 | Pass `--part`. |
-| The item holding the title is finished, or holds another body | `bead: file: refusing: <id>, in state <S>, already holds the title "<t>" and is finished` (or `holds another body`); `nothing was created and the body given was not recorded anywhere`, then the way on: `issue-match file --again`, `bead.sh amend <id> [--live] --append-body <file>`, or a new title. Nothing on stdout | 2 | Run the command named. |
+| The item holding the title is finished, or holds another body | `bead: file: refusing: <id>, in state <S>, already holds the title "<t>" and is finished` (or `holds another body`); `nothing was created and the body given was not recorded anywhere`, then the way on: for a finished item, a new title that says what is new; for a live one, `bead.sh amend <id> [--live] --append-body <file>`. Nothing on stdout | 2 | Run the command named. |
 | The items holding the title, or the state of one, cannot be read | `bead: file: cannot read …` or `cannot tell what state <id> is in …; nothing was created; retry` | 75 | Retry. |
 | Content written, lifecycle row not | `bead: file: <id> filed but its lifecycle row was not created: <error>; … Repair: spira-lc create-bead <id> --ready` | 1 | Run the named repair. |
 | Hand-set lane label | `bead: label <verb>: refusing — <label> is a partition label; …` | 1 | Let `--for` choose labels. |

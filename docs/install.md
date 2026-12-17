@@ -212,9 +212,11 @@ address. A container cannot reach loopback, so Grafana does not start on a loopb
 A persona's table, `[persona.<name>]`, carries `model` (required: a persona with no model is refused),
 `tools`, `labels`, `reactive`, `uses`, `single_flight`, `system_prompt`, `escalation_model`, `agent` and a `lease`
 sub-table. The model a running dwarf uses is the one in this table, not the one in the rune file. `agent` names the
-program that persona's sessions run (an absolute path, or a bare name found on `PATH`), called with the arguments
-and stream-JSON output `SPIRA_AGENT` is; unset, the persona runs `SPIRA_AGENT`. A persona's agent that does not
-exist is refused by name and never replaced by `SPIRA_AGENT`; `concierge` takes none. A
+program that persona's sessions run (an absolute path, or a bare name found on `PATH`); unset, the persona runs
+`SPIRA_AGENT`. It is called with Claude Code's arguments, and writes either Claude Code's JSON event lines, which
+the [adapter](../saga-claude/README.md) reads into the session's saga, or a [saga](../saga/README.md) of this
+release's version itself. A persona's agent that does not exist is refused by name and never replaced by
+`SPIRA_AGENT`; `concierge` takes none. A
 `[publish.<name>]` table carries
 `remote` (`none` publishes nowhere), `branch` and `mode` (`pr` opens a pull request, `push` fast-forwards
 the green head and calls no forge API).
@@ -224,7 +226,9 @@ the dwarf's own host. A deployment registers another under `[executor.<name>]` w
 an adapter program it supplies (the first element an absolute path), and names it for a persona with
 `persona.<name>.executor`. A persona naming an executor that is not registered is refused, naming both, and
 a named executor that fails is never replaced by `local`. Sweeps hold no item and stay on `local`. The
-adapter's contract is in `dwarf/README.md`; Spira ships no adapter.
+executor adapter's contract, verb by verb, is "Executors" in [`dwarf/README.md`](../dwarf/README.md). A release
+ships [`saga-adapter`](../saga-adapter/README.md), which the adapter's `run` verb starts on the worker, and no
+executor adapter; [`examples/linux-executor`](../examples/linux-executor/README.md) in the tree is a complete one.
 
 Every writer takes a lock beside the document, validates the new text before renaming it into place, and
 keeps a backup of the old file. `set` exits non-zero when the scheduler kept the old value; restart the
@@ -413,7 +417,9 @@ release activate <sha>
 
 Before `current` moves, `activate` writes any keys the release adds into `spira.toml`, checks the tree
 against `MANIFEST`, renders every installed unit against the new release, and builds the tool environment.
-It then swaps `current`, reloads systemd, installs units that are new, restarts the services whose inputs
+When the new release's saga version
+differs from the running one's, it then drains the world until running sessions finish, and refuses the switch
+if they do not. It then swaps `current`, reloads systemd, installs units that are new, restarts the services whose inputs
 changed (the control store's server first), and checks that the store answers reads. Any failure after the
 swap puts the previous state back and prints `activating <sha> failed, rolled back to <prev>`.
 

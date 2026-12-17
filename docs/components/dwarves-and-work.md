@@ -13,7 +13,7 @@ session feedback, and supply the specialised personas that tend the graph itself
 1. **Filing.** Someone (the operator's session, a scheduler trigger, intake, or a dwarf through
    `work file-followup`) asks [`bead`](../../bead/README.md) to file a bead. `bead file --for <persona>`
    reads the persona's rune for its lane labels, applies the filing contract (repository, lane admission,
-   identity and statute guards, build spec, reviewed draft), and then writes in this order: the content row
+   identity and statute guards, and a build spec where the persona requires one), and then writes in this order: the content row
    in the planning store; a lifecycle row in the control store (`spira-lc create-bead`), which is born
    `OPEN` and cannot be claimed; the bead's `blocks` edges; and `spira-lc promote-filed`, which moves the
    row to `READY`. A row left `OPEN` by a failed edge or promote is promoted later by the scheduler's
@@ -21,6 +21,10 @@ session feedback, and supply the specialised personas that tend the graph itself
    The other path is `spira-lc create-bead --ready`, which creates the row in `READY` directly; it is used by callers
    whose bead is already filed whole (`queue`, a directly started dwarf, the store's own settler) and as
    the repair when `bead file` could not create the row.
+
+   A request for a builder is filed for Skuld first. Skuld adds a cover sheet to the same item (expected,
+   done when, limits, what it waits for, priority) without rewriting the request, and the item then goes to
+   the builders. Skuld can instead ask a question or retire it.
 
 2. **Deciding to call.** On each pass the scheduler's call task takes a snapshot of the world and hands it
    to the planner in [`sentinel`](../../sentinel/README.md). The planner refuses the whole pass when the
@@ -41,7 +45,8 @@ session feedback, and supply the specialised personas that tend the graph itself
 
 5. **The session.** The dwarf starts the agent with an allow-listed environment. The session's `PATH`
    reaches the stores through exactly one program, [`work`](../../work/README.md), bound to the bead by
-   `SPIRA_WORK_BEAD_ID`. Each `work` verb is one request over the `spira-lc` socket; the broker there
+   `SPIRA_WORK_BEAD_ID`. What the agent writes is read through an adapter into a
+   [saga](../../saga/README.md), the record that everything about the session is read from. Each `work` verb is one request over the `spira-lc` socket; the broker there
    decides whether this persona may run it. Hooks run around every tool call (see below), and for runes
    that ask for it [`habits`](../../habits/README.md) reports findings on the lines just edited.
 
@@ -97,7 +102,7 @@ Only a rune marked **enforced** has a call outside its list that writes or acts 
 
 | Rune | Lane label key | Scheduling | Lease | Session | Role, as its key file describes it |
 |---|---|---|---|---|---|
-| `builder` | `SPIRA_PLAN_LABEL` | task pool, elastic | 90 min | append; static prompt; builds; habits; needs build spec and draft | Claims ready plan beads and implements them. |
+| `builder` | `SPIRA_PLAN_LABEL` | task pool, elastic | 90 min | append; static prompt; builds; habits | Claims ready plan beads and implements them. |
 | `batcher` | `SPIRA_BATCH_JUDGEMENT_LABEL` | task pool, single-flight | 90 min | append | Settles a round red that needs judgement. |
 | `spike` | `SPIRA_SPIKE_LABEL` | task pool | 60 min | append; web tools | Researches one question. |
 | `groomer` | `SPIRA_GROOMER_LABEL` | reactive, single-flight | 10 min | replace | Splits, merges, closes and relabels beads. |
@@ -107,7 +112,7 @@ Only a rune marked **enforced** has a call outside its list that writes or acts 
 | `mimir` | `SPIRA_MIMIR_LABEL` | reactive, single-flight | 70 min, 3600 s cap | replace | Reads the failure distribution and cuts work from it. |
 | `pilgrim` | `SPIRA_PILGRIM_LABEL` | reactive, single-flight | 70 min, 4200 s cap | replace; walks the real system; follow-ups filed for `builder` | Walks a shipped feature as a customer and files defects. |
 | `root-cause` | `SPIRA_ROOT_CAUSE_LABEL` | reactive | 35 min, 3600 s cap | replace; enforced read-only tool list; `spira-lc`, `queue`, `batcher` and `release` on its PATH | Finds one production fault's cause and leaves it as a note. |
-| `skuld` | `SPIRA_SKULD_LABEL` | reactive | 45 min, 2400 s cap | replace; enforced tool list | Fills in a request's cover sheet once; the same item then goes to a builder. |
+| `skuld` | `SPIRA_SKULD_LABEL` | reactive | 45 min | replace; enforced tool list | Fills in a request's cover sheet once; the same item then goes to a builder. |
 | `warden` | `SPIRA_WARDEN_LABEL` | reactive, single-flight | 35 min, 1800 s cap | replace | Judges whether landed work is in force. |
 | `concierge` | none | not called (`RUNE_CALL=operator`) | none | the operator's own session | Claims nothing. |
 
@@ -164,7 +169,7 @@ In return, a red round or gate sends the bead back with a cause, which `spira-cl
 or not, and which the next brief shows the dwarf first.
 
 **Offers to [detection and repair](detection-and-repair.md).** The ledger `<run>/dwarf-ledger.log`, the
-trace `<run>/<bead>.log`, the identity files and the retained `session/<bead>/…` topics are what the
+saga `<run>/<bead>.saga` and the raw log `<run>/<bead>.log`, the identity files and the retained `session/<bead>/…` topics are what the
 detectors and reapers read to tell a live dwarf from a dead one. `dwarf stop` and `dwarf direct` are the
 verbs they and the operator call.
 
@@ -172,6 +177,6 @@ verbs they and the operator call.
 session; questions leave through `work blocked` and `work ask`; statutes arrive in the brief and are
 checked by hook and by `work statute-check`.
 
-**Offers to the [cockpit](cockpit.md) and the [simulator](simulator.md).** The capacity pause, the trace
+**Offers to the [cockpit](cockpit.md) and the [simulator](simulator.md).** The capacity pause and the saga
 readers are read by the status displays. The simulator runs the same
 planner.

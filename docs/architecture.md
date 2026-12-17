@@ -125,7 +125,7 @@ lands its own code. Scheduler tasks are named as in [runtime tasks](components/r
 | 2 | Judge readiness | `spira-lc` publishes a readiness record per bead (may it be claimed now); `spira-claim` ranks the ready set of each rune | `readiness-dependents` has dependents judged again when a bead changes | `READY` |
 | 3 | Call a dwarf | the planner in `sentinel` decides which runes to start | `sentinel-call` starts a transient unit `dwarf builder` | `READY` |
 | 4 | Claim | `dwarf` takes the ready set and a stack proposal from `spira-claim` and sends a `Claim` event through `spira-lc` | none | `WORKING`, with holder and lease |
-| 5 | Work | `dwarf` prepares `<run>/worktree/<bead>` on branch `spira/<bead>`, renders the brief and runs the agent; the session uses `work` | none; the dwarf's heartbeat renews the lease | `WORKING` |
+| 5 | Work | `dwarf` prepares `<run>/worktree/<bead>` on branch `spira/<bead>`, renders the brief and runs the agent, whose output is read through an adapter into `<run>/<bead>.saga`; the session uses `work` | none; the dwarf's heartbeat renews the lease | `WORKING` |
 | 6 | Submit | `work submit` runs the repository's checks and records a work request | `broker.exec` runs it with `spira-lc work-exec` | `SUBMITTED` at the tip |
 | 7 | Tear down | `dwarf` verifies the outcome from facts and runs the fast tier on the branch | none | `SUBMITTED`, or `REWORK` on a red |
 | 8 | Queue a gate | `landing-pass land` screens the branch and writes a job into the gate queue | `landing-start` starts the unit | `SUBMITTED` |
@@ -141,6 +141,10 @@ lands its own code. Scheduler tasks are named as in [runtime tasks](components/r
 
 Notes on the path:
 
+- A request for a builder is filed for Skuld first. A `skuld` session adds a cover sheet to the same bead,
+  and the bead then enters step 1's `READY` as a builder's.
+- A session runs on the host, or on a registered executor. A box, a rootless container for a session, is
+  built into `dwarf`, but no shipped tool asks for one, so every session starts on a host.
 - Steps 4 to 7 happen inside the dwarf's own unit. The scheduler only learns the unit ended.
 - At any step the bead may carry a hold. An ask hold stops it until the operator's reply is applied.
 - A dwarf that dies leaves a lease that lapses; the `dead-holder-reclaim` decider sends `HolderDead` and the row returns to
@@ -152,7 +156,7 @@ Notes on the path:
 - Activation (step 15) publishes `release/active` and restarts only the services whose inputs changed, the
   store server first. It follows the fast-forward and never undoes it: when the build, verification or
   activation fails, `current` stays where it was, the failure is reported as `LAND DEPLOY FAILED`, and the
-  landing stays recorded.
+  landing stays recorded. An activation that changes the saga version first lets running sessions finish.
 - Landing a round archives its head under `refs/archive/rounds/<n>` in the repository, which is what
   `queue rollback-local` returns to.
 - Every request to the store server carries a deadline, `spira.lc_request_deadline_ms`. A request that
@@ -230,7 +234,8 @@ Read more: [messaging and law](components/messaging-and-law.md), [foundations](c
 <run>/
   worktree/<bead>/     a dwarf's git worktree, on branch spira/<bead>
   worktree/.gate.*     gate worktrees; the round worktree also lives under worktree/
-  <bead>.log           a session's trace; <bead>.system.md and <bead>.task.md are its brief
+  <bead>.saga          the record of a session, one entry per line
+  <bead>.log           the agent's raw output; <bead>.system.md and <bead>.task.md are its brief
   dwarf-ledger.log     one line per dwarf born, awake and done
   gate-worker/         the gate queue: inbox/, claimed/<slot>/, done/
   verdicts/            cached gate verdicts and tree certificates (trees/<repo>/<tree>)

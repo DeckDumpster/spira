@@ -8,7 +8,7 @@ whether the attempt counts against the bead) is decided by a program and never b
 scheduler's call task starts it as a transient systemd unit; it calls `spira-claim` for ranking, `spira-lc`
 for the lifecycle row and the bead's content, git for the worktree, and the agent program named by
 `SPIRA_AGENT` for the session. The crate is also a library that `sentinel`, `census`,
-`cockpit-collect` and `spira-runtime` link for the capacity pause, the saga readers.
+`cockpit-collect` and `spira-runtime` link for the capacity pause and the saga readers.
 
 ## Interface
 
@@ -173,7 +173,7 @@ block such as `{{BEAD}}` only at its first occurrence), and splits the result at
 prompt is prefixed with the statutes in force for the rune; a declared core statute that cannot be found
 refuses the start. The static form (`RUNE_STATIC_PROMPT=1`) substitutes only `{{ID}}`, `{{WORKTREE}}` and
 `{{REPO_DIR}}` in the rune and writes a task made of named facts: title, repository, branch, landing ref,
-deadline, description, the tail of the notes, amendment history, and prior commits. Both forms lead with
+deadline, the cover sheet above the description, the tail of the notes, amendment history, and prior commits. Both forms lead with
 send-back sections (the last fast-tier red, round or gate reds, unanswered amendments). Tokens that would
 name the bead database or the harness home are withheld.
 
