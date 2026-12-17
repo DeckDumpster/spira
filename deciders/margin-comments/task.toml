@@ -1,5 +1,5 @@
 name = "margin-comments"
 mode = "act"
-reads = ["duties/", "duty-asked/"]
-effects = ["margin.deliver", "margin.publish", "store.call"]
+reads = []
+effects = ["margin.deliver", "margin.publish"]
 keys = ["SPIRA_RUNTIME_SWEEP_SECS"]

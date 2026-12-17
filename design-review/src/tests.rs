@@ -376,7 +376,7 @@ fn texts(f: &Fx) -> Vec<String> {
 
 #[test_id(tdr0008)]
 #[test]
-fn approving_a_design_opens_one_file_duty_and_one_land_duty_owed_and_done_on_grant() {
+fn approving_a_design_opens_one_file_duty_and_one_land_duty_owed_to_the_operator() {
     let f = fx();
     let o = approved(&f);
     assert_eq!(o.code, 0, "{}", o.stderr);
@@ -392,7 +392,6 @@ fn approving_a_design_opens_one_file_duty_and_one_land_duty_owed_and_done_on_gra
     for (argv, within) in made.iter().zip([FILE_WITHIN, LAND_WITHIN]) {
         assert_eq!(flag(argv, "--owner"), "concierge");
         assert_eq!(flag(argv, "--owed-to"), "operator");
-        assert!(argv.contains(&"--done-on-grant".to_string()), "{argv:?}");
         assert_eq!(flag(argv, "--deadline"), (NOW_S + within).to_string());
     }
 }

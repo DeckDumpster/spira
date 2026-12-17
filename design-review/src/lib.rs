@@ -655,8 +655,7 @@ fn already_owed(lead: &str, since: u64, ports: &Ports) -> Result<bool, String> {
 
 const OWNER: &str = "concierge";
 
-/// Opens the file duty and the land duty of an approval, each owed to the operator and closed
-/// only on his grant, skipping one this approval already opened. Answers the ids it opened.
+/// Opens the file duty and the land duty of an approval, each owed to the operator, skipping one this approval already opened. Answers the ids it opened.
 fn owe_pair(r: &Record, ports: &Ports) -> Result<Vec<String>, String> {
     let windows = ports.windows.as_ref().map_err(Clone::clone)?;
     let now = ports.clock.now_ms() / 1000;
@@ -682,7 +681,6 @@ fn owe_pair(r: &Record, ports: &Ports) -> Result<Vec<String>, String> {
                 &text,
                 "--owed-to",
                 "operator",
-                "--done-on-grant",
             ],
         )?;
         let id = serde_json::from_str::<serde_json::Value>(&made)

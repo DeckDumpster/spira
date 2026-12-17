@@ -1,18 +1,12 @@
 //! The duty machine on the control store. `duties/<id>` holds a duty; one empty row per open
 //! duty under `duty-open/`, `duty-by-item/`, `duty-by-owner/` and `duty-by-deadline/` lets the
 //! open set be read by item, by owner and by deadline without reading every duty ever recorded.
-//! A row and its index rows move in one txn. A change an owed duty takes only on the operator's
-//! grant is put to him and his reply read through the Margin reader handed in here: no caller
-//! supplies his words.
+//! A row and its index rows move in one txn.
 
 use std::collections::BTreeSet;
 
-use lifecycle::duty::{
-    self, Asked, Asking, Comment, Condition, DutyEvent, DutyEventKind, DutyRow, DutyState,
-    GrantRequest, MarginThread,
-};
+use lifecycle::duty::{self, ChatAnswer, Condition, DutyEvent, DutyEventKind, DutyRow, DutyState};
 use lifecycle::Refusal;
-use margin_client::{Anchor, Doc, Margin};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use state_store::{Backend, Compare, Error, Item, Object, Request, Result, Txn};
@@ -47,25 +41,6 @@ pub struct NewDuty<'a> {
     pub deadline: i64,
     pub text: &'a str,
     pub owed_to_operator: bool,
-    pub done_on_grant: bool,
-}
-
-/// What a grant call did with the comment it named.
-#[derive(Debug)]
-pub enum Grant {
-    NoRequest,
-    /// The comment does not answer the request; nothing changed.
-    Nothing(String),
-    Answered(Box<DutyRecord>),
-}
-
-/// An open request and the thread his reply arrives on.
-#[derive(Debug, Serialize)]
-pub struct PendingRequest {
-    pub request: String,
-    pub duty_id: String,
-    pub collection: String,
-    pub thread: String,
 }
 
 /// What an event on a duty did.
@@ -74,8 +49,6 @@ pub enum DutyMove {
     NoDuty,
     Refused(Refusal),
     Moved(Box<DutyRecord>),
-    /// The duty stands as it was and now holds a request for the operator.
-    Asked(Box<DutyRecord>),
 }
 
 /// Which duties `duties_page` answers; every field given narrows it.
@@ -121,9 +94,6 @@ fn index_keys(row: &DutyRow) -> BTreeSet<String> {
     }
     if let Some(item) = &row.item {
         keys.insert(format!("{}{id}", keys::duty_item(item)));
-    }
-    if row.pending().is_some() {
-        keys.insert(format!("{}{id}", keys::DUTY_ASKED));
     }
     keys
 }
@@ -201,7 +171,6 @@ impl<B: Backend> Store<B> {
                          overrule its answer calls for exists."
                     ),
                     owed_to_operator: true,
-                    done_on_grant: false,
                 },
                 at,
             )?;
@@ -236,8 +205,7 @@ impl<B: Backend> Store<B> {
             new.deadline,
             new.text,
         );
-        row.done_on_grant = new.done_on_grant;
-        row.owed_to_operator = new.owed_to_operator || new.done_on_grant;
+        row.owed_to_operator = new.owed_to_operator;
         let rec = DutyRecord {
             row,
             opened_at: at,
@@ -263,183 +231,23 @@ impl<B: Backend> Store<B> {
     }
 
     /// Applies `kind` to duty `id` through the machine; a refusal leaves the row as it was.
+    /// `answer` is what the operator said in chat, which an owed duty's change or close takes.
     pub fn duty_event(
         &self,
         id: &str,
         kind: DutyEventKind,
+        answer: Option<ChatAnswer>,
         at: i64,
         req: &Request,
     ) -> Result<DutyMove> {
-        self.apply_duty(id, kind, None, at, req)
-    }
-
-    /// A change the duty's owner asks for. One an owed duty takes only on the operator's grant
-    /// is first posted to him as a thread, and the duty keeps the request instead of the change;
-    /// a reader that cannot be reached records nothing.
-    pub fn duty_change(
-        &self,
-        id: &str,
-        kind: DutyEventKind,
-        why: Option<&str>,
-        reader: &dyn Fn() -> Box<dyn Margin>,
-        at: i64,
-        req: &Request,
-    ) -> Result<DutyMove> {
-        let Some(rec) = self.duty(id)? else {
-            return Ok(DutyMove::NoDuty);
-        };
-        let why = why.map(str::trim).filter(|w| !w.is_empty());
-        // The machine judges the words first, so nothing it would refuse is put to him.
-        let ev = DutyEvent {
-            expect: rec.row.state,
-            version: rec.row.version,
-            kind: kind.clone(),
-            asking: None,
-        };
-        let refusal = duty::apply(&rec.row, &ev).refusal;
-        let (Some(why), Some(asked)) = (why, duty::needs_grant(&rec.row, &kind)) else {
-            return self.apply_duty(id, kind, None, at, req);
-        };
-        match refusal {
-            Some(Refusal::GrantNeeded) => {}
-            // A call sent again is answered with the request it already recorded, not a new post.
-            Some(Refusal::RequestPending { .. })
-                if rec
-                    .row
-                    .pending()
-                    .is_some_and(|p| p.asked == asked && p.why == why) =>
-            {
-                return Ok(DutyMove::Asked(Box::new(rec)));
-            }
-            _ => return self.apply_duty(id, kind, None, at, req),
-        }
-        let margin = reader();
-        let thread = post_request(margin.as_ref(), &rec.row, &asked, why)
-            .map_err(|e| Error::Backend(format!("the request was not put to the operator: {e}")))?;
-        let collection = thread.collection.clone();
-        let asking = Asking {
-            why: why.to_string(),
-            by: rec.row.owner.clone(),
-            at,
-            thread,
-        };
-        let out = self.apply_duty(id, kind, Some(asking), at, req)?;
-        if !matches!(out, DutyMove::Asked(_)) {
-            // Best effort: the refusal is the answer either way.
-            let _ = margin.close(&collection);
-        }
-        Ok(out)
-    }
-
-    /// Answers request `request` with the comment `comment_id` as the reader holds it on that
-    /// request's own thread; author, words and time are the reader's.
-    pub fn grant_duty(
-        &self,
-        request: &str,
-        comment_id: &str,
-        reader: &dyn Fn() -> Box<dyn Margin>,
-        at: i64,
-        req: &Request,
-    ) -> Result<Grant> {
-        let Some(id) = GrantRequest::duty_of(request) else {
-            return Ok(Grant::NoRequest);
-        };
-        let Some(rec) = self.duty(id)? else {
-            return Ok(Grant::NoRequest);
-        };
-        let Some(asked) = rec.row.requests.iter().find(|r| r.id == request) else {
-            return Ok(Grant::NoRequest);
-        };
-        if asked.answer != duty::Answer::Pending || rec.row.state.is_terminal() {
-            return Ok(Grant::Nothing(format!("{request} is no longer pending")));
-        }
-        let thread = reader()
-            .thread(&asked.thread.collection, &asked.thread.thread)
-            .map_err(|e| Error::Backend(format!("the reply could not be read: {e}")))?;
-        let comments: Vec<Comment> = thread
-            .comments
-            .into_iter()
-            .map(|c| Comment {
-                id: c.id,
-                author: c.author,
-                body: c.body,
-                created_at_ms: c.created_at_ms,
-            })
-            .collect();
-        // His first reply decides, whichever of his replies is named: the call that carried the
-        // first may have been lost, and a later word does not revise it.
-        let first = comments
-            .iter()
-            .any(|c| c.id == comment_id && asked.answerable_by(c))
-            .then(|| {
-                comments
-                    .iter()
-                    .filter(|c| asked.answerable_by(c))
-                    .min_by_key(|c| c.created_at_ms)
-            })
-            .flatten();
-        let Some(first) = first else {
-            return Ok(Grant::Nothing(format!(
-                "the thread of {request} holds no reply of the operator's {comment_id}"
-            )));
-        };
-        let kind = DutyEventKind::Answer {
-            request: request.to_string(),
-            comment: first.clone(),
-        };
-        Ok(match self.apply_duty(id, kind, None, at, req)? {
-            DutyMove::Moved(d) | DutyMove::Asked(d) => Grant::Answered(d),
-            DutyMove::NoDuty => Grant::NoRequest,
-            DutyMove::Refused(r) => Grant::Nothing(format!("{request} was not answered: {r:?}")),
-        })
-    }
-
-    /// Every request waiting for the operator, in duty id order.
-    pub fn pending_requests(&self) -> Result<Vec<PendingRequest>> {
-        let rev = self.contract().head()?;
-        let mut out = Vec::new();
-        let mut cursor: Option<String> = None;
-        loop {
-            let ids: Vec<String> = self
-                .contract()
-                .range_at(keys::DUTY_ASKED, cursor.as_deref(), CHUNK, rev)?
-                .into_iter()
-                .map(|i| i.key)
-                .collect();
-            let owned: Vec<String> = ids
-                .iter()
-                .filter_map(|k| k.strip_prefix(keys::DUTY_ASKED))
-                .map(keys::duty)
-                .collect();
-            let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
-            for i in self
-                .contract()
-                .get_many_at(&refs, rev)?
-                .into_iter()
-                .flatten()
-            {
-                let r: DutyRecord = decode(&i.key, &i.value)?;
-                if let Some(p) = r.row.pending() {
-                    out.push(PendingRequest {
-                        request: p.id.clone(),
-                        duty_id: r.row.duty_id.clone(),
-                        collection: p.thread.collection.clone(),
-                        thread: p.thread.thread.clone(),
-                    });
-                }
-            }
-            if ids.len() < CHUNK {
-                return Ok(out);
-            }
-            cursor = ids.last().cloned();
-        }
+        self.apply_duty(id, kind, answer, at, req)
     }
 
     fn apply_duty(
         &self,
         id: &str,
         kind: DutyEventKind,
-        asking: Option<Asking>,
+        answer: Option<ChatAnswer>,
         at: i64,
         req: &Request,
     ) -> Result<DutyMove> {
@@ -453,7 +261,7 @@ impl<B: Backend> Store<B> {
                 expect: rec.row.state,
                 version: rec.row.version,
                 kind: kind.clone(),
-                asking: asking.clone(),
+                answer: answer.clone(),
             };
             let out = duty::apply(&rec.row, &ev);
             if !out.applied {
@@ -464,7 +272,6 @@ impl<B: Backend> Store<B> {
                 )));
             }
             let before = index_keys(&rec.row);
-            let asked = out.row.requests.len() > rec.row.requests.len();
             rec.row = out.row;
             if rec.row.state.is_terminal() {
                 rec.closed_at = Some(at);
@@ -484,12 +291,7 @@ impl<B: Backend> Store<B> {
                 .txn(&t, &request(req, "event", attempt))?
                 .succeeded
             {
-                let rec = Box::new(rec);
-                return Ok(if asked {
-                    DutyMove::Asked(rec)
-                } else {
-                    DutyMove::Moved(rec)
-                });
+                return Ok(DutyMove::Moved(Box::new(rec)));
             }
         }
         Err(lost_races(&key))
@@ -617,74 +419,6 @@ impl<B: Backend> Store<B> {
             }
         }
         Ok(out)
-    }
-}
-
-/// Posts the request where he reads it, and answers the thread his reply is to arrive on.
-fn post_request(
-    margin: &dyn Margin,
-    row: &DutyRow,
-    asked: &Asked,
-    why: &str,
-) -> std::result::Result<MarginThread, String> {
-    let id = &row.duty_id;
-    let title = format!("Duty {id} owed to you: a change needs your yes");
-    let body = format!(
-        "The session that owes you this duty asks to change it. Nothing has changed.\n\n\
-         Duty: {id}\nOwner: {owner}\nText: {text}\nDeadline: {deadline}\n\n\
-         Change asked: {change}\nReason: {why}\n\n\
-         Reply on this thread. A reply whose first word is \"yes\" or \"ok\" applies the change; \
-         any other reply declines it.",
-        owner = row.owner,
-        text = row.text,
-        deadline = bead::claimdesc::iso_of(row.deadline),
-        change = described(asked),
-    );
-    let path = format!("duty-{id}.md");
-    let doc = Doc {
-        path: path.clone(),
-        kind: "prose".into(),
-        text: body.clone(),
-    };
-    let collection = margin.post_collection(&title, &body, &[doc], None)?;
-    let anchor = Anchor {
-        path,
-        first: 1,
-        last: 1,
-    };
-    let comment = margin
-        .post_comment(&collection.id, &anchor, &body, false, None)
-        .inspect_err(|_| {
-            // Best effort: the post's own failure is what is reported.
-            let _ = margin.close(&collection.id);
-        })?;
-    Ok(MarginThread {
-        collection: collection.id,
-        thread: comment.thread,
-        url: comment.url,
-    })
-}
-
-/// A request's change in words.
-pub fn described(asked: &Asked) -> String {
-    match asked {
-        Asked::Change {
-            deadline,
-            condition,
-            text,
-        } => [
-            deadline.map(|d| format!("deadline to {}", bead::claimdesc::iso_of(d))),
-            condition
-                .as_ref()
-                .map(|c| format!("condition to {}", c.spec())),
-            text.as_ref().map(|t| format!("text to {t:?}")),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join("; "),
-        Asked::Done { did } => format!("mark it done: {did}"),
-        Asked::Withdraw { reason } => format!("withdraw it: {reason}"),
     }
 }
 
