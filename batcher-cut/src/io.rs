@@ -1746,7 +1746,23 @@ pub fn foreign_in(subjects: &[String], members: &[String]) -> Vec<String> {
     out
 }
 
-/// Beads other than `members` that have commits in `base..head`.
+/// Whether `base` holds a commit of `id`. A bead lands whole, so one commit says it landed.
+fn landed_on(repo: &Repo, base: &str, id: &str) -> Result<bool, String> {
+    let out = run(
+        Command::new("git").arg("-C").arg(&repo.path).args([
+            "log",
+            "--format=%s",
+            "--fixed-strings",
+            &format!("--grep={id}"),
+            base,
+        ]),
+        "git log of a landed bead",
+    )?;
+    Ok(out.lines().any(|s| subject_bead(s) == Some(id)))
+}
+
+/// Beads other than `members` that have commits in `base..head` and none on `base`. A branch
+/// stacked on a bead that has since landed may carry copies of its commits.
 pub fn foreign_beads(
     repo: &Repo,
     base: &str,
@@ -1762,7 +1778,13 @@ pub fn foreign_beads(
         "git log base..head",
     )?;
     let subjects: Vec<String> = out.lines().map(str::to_string).collect();
-    Ok(foreign_in(&subjects, members))
+    let mut foreign = Vec::new();
+    for id in foreign_in(&subjects, members) {
+        if !landed_on(repo, base, &id)? {
+            foreign.push(id);
+        }
+    }
+    Ok(foreign)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -6616,6 +6638,33 @@ mod red_record_reads {
             String::from_utf8_lossy(&o.stderr)
         );
         String::from_utf8_lossy(&o.stdout).trim().to_string()
+    }
+
+    #[test_id(tfgn1nd)]
+    #[test]
+    fn a_stacked_branchs_copies_of_a_landed_bead_are_not_foreign_and_an_unlanded_beads_are() {
+        let dir = testkit::TempDir::new("foreign-landed");
+        let path = dir.path().to_path_buf();
+        git(&path, &["init", "-q", "-b", "main"]);
+        let commit = |s: &str| git(&path, &["commit", "-q", "--allow-empty", "-m", s]);
+        commit("base");
+        git(&path, &["checkout", "-qb", "head"]);
+        commit("sp-aaaaaa: the decks work, copied here by a rebase");
+        commit("sp-bbbbbb: the page stacked on it");
+        git(&path, &["checkout", "-q", "main"]);
+        let repo = Repo {
+            name: "r".into(),
+            path: path.clone(),
+            base: "main".into(),
+            forge: PathBuf::from("forge"),
+            land: Land::Local,
+        };
+        let foreign = || foreign_beads(&repo, "main", "head", &["sp-bbbbbb".into()]).unwrap();
+        assert_eq!(foreign(), ["sp-aaaaaa"]);
+        commit("sp-cccccc: follows sp-aaaaaa, which is not landed by being named");
+        assert_eq!(foreign(), ["sp-aaaaaa"]);
+        commit("spira: land sp-aaaaaa \u{2014} the decks work");
+        assert!(foreign().is_empty());
     }
 
     #[test_id(tr0wk9a)]
