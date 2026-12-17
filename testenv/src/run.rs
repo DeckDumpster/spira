@@ -1871,7 +1871,13 @@ fn run_recorded(
                         h.crates.join(" ")
                     ));
                 }
-                held
+                // The diff's own account stands where it touched anything.
+                held.map(|mut h| {
+                    if !p.affected.is_empty() {
+                        h.affected = p.affected.clone();
+                    }
+                    h
+                })
             }
             _ => picked,
         };

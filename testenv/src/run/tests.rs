@@ -47,6 +47,7 @@ fn verdict_lines() {
             session: None,
             first_red: None,
             timing: None,
+            not_run: None,
         }
         .verdict_line(),
         "VERDICT RED ran=5 red=2"
@@ -64,6 +65,7 @@ fn verdict_lines() {
             session: None,
             first_red: Some("test-x.sh: case 3 b at spira/test-x.sh:9".into()),
             timing: None,
+            not_run: None,
         }
         .verdict_line(),
         "VERDICT RED ran=5 red=1 first=test-x.sh: case 3 b at spira/test-x.sh:9"
@@ -89,6 +91,7 @@ fn verdict_lines() {
             session: None,
             first_red: None,
             timing: None,
+            not_run: None,
         }
         .verdict_line(),
         "VERDICT RED ran=2 red=1 deferred=3 (deadline 60s)"
@@ -114,6 +117,7 @@ fn verdict_lines() {
             session: None,
             first_red: None,
             timing: None,
+            not_run: None,
         }
         .verdict_line(),
         "VERDICT RED ran=5 red=2 skipped=3"
@@ -3853,6 +3857,15 @@ fn container_unit_run(
     let (kept, output) = (kept.to_path_buf(), output.to_string());
     let setup = move |rt: &crate::fixture::fake::FakeRuntime, root: &Path| {
         prepare(root);
+        let calls = kept.join("testenv-calls");
+        *rt.on_testenv.lock().unwrap() = Some(Box::new(move |args: &[String]| {
+            let mut f = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&calls)
+                .unwrap();
+            writeln!(f, "{}", args.join(" ")).unwrap();
+        }));
         rt.suite("test-a.sh", 0, "TAP version 14\n1..1\nok 1 - one\n");
         let (root, kept, output) = (root.to_path_buf(), kept.clone(), output.clone());
         rt.on(
@@ -3910,18 +3923,89 @@ fn a_container_run_leaves_the_script_the_nextest_tiers_under_the_configured_dead
         kept.path(),
     );
     assert_the_rounds_test_step(kept.path(), &lines);
+    let up = fixture_start(kept.path());
+    assert!(!up.contains("--nested-containers"), "{up}");
+    let run = fs::read_to_string(kept.path().join("unit-tests.run")).unwrap();
+    assert!(
+        !run.contains("SPIRA_VM_CONTAINER_TEST") && run.contains(gate::compose::AROUND),
+        "{run}"
+    );
+}
+
+/// The arguments the run started its fixture container with.
+fn fixture_start(kept: &Path) -> String {
+    fs::read_to_string(kept.join("testenv-calls"))
+        .unwrap()
+        .lines()
+        .find(|l| l.starts_with("up "))
+        .unwrap()
+        .to_string()
+}
+
+/// Commits a container-tests list naming `name` on the branch `topic`.
+fn list_on(branch: &str, root: &Path, name: &str) {
+    admission_wait::git(
+        &root.join("repo"),
+        &format!("git checkout -q {branch} && mkdir testenv && echo {name} > {} && git add testenv && git commit -qm listed && git checkout -q main", crate::sandbox::CONTAINER_TESTS_REL),
+    )
+}
+
+#[test_id(tt1f4yc)]
+#[test]
+fn a_sandboxed_run_names_a_listed_test_it_left_out_and_does_not_count_it_as_run() {
+    let name = "needs_a_backend";
+    let stub = format!(
+        "echo '        SKIP [         ] (───) a::it m::{name}::t000000'; echo '        PASS [   0.010s] (1/1) a::it m::other::t000001'"
+    );
+    let (lines, _) = sandboxed_unit_run_seeded(
+        &[],
+        &[],
+        &stub,
+        &|_, root| list_on("topic", root, name),
+        &|_| {},
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("NOT RUN, 1 test(s)") && l.ends_with(name)),
+        "{lines:#?}"
+    );
+    let last = lines.last().unwrap();
+    assert!(
+        last.starts_with("VERDICT GREEN ran=1") && last.ends_with(&format!(" not_run={name}")),
+        "{lines:#?}"
+    );
+}
+
+#[test_id(t0xerb6)]
+#[test]
+fn a_fixture_whose_inner_podman_cannot_start_is_a_fault_and_no_red_branch() {
+    let kept = testkit::TempDir::new("testenv-container-no-inner");
+    let name = "needs_a_backend";
+    let lines = container_unit_run(
+        "unit-tests.sh",
+        &["--tests", name],
+        &[],
+        None,
+        name,
+        &|root| list_on("shell", root, name),
+        (crate::unit::NESTED_SETUP_RC, ""),
+        kept.path(),
+    );
+    assert!(
+        lines
+            .last()
+            .unwrap()
+            .starts_with("VERDICT FAULT rc=2 ran=1 reason=nested-containers"),
+        "{lines:#?}"
+    );
 }
 
 #[test_id(tb3c6yo)]
 #[test]
 fn a_named_test_that_needs_a_running_system_runs_under_nextest_in_the_container() {
     let name = "a_run_pushes_its_invocation_duration_and_outcome";
-    let listed = |root: &Path| {
-        admission_wait::git(
-            &root.join("repo"),
-            &format!("git checkout -q shell && mkdir testenv && echo {name} > {} && git add testenv && git commit -qm listed && git checkout -q main", crate::sandbox::CONTAINER_TESTS_REL),
-        )
-    };
+    let listed = |root: &Path| list_on("shell", root, name);
     let kept = testkit::TempDir::new("testenv-container-named");
     let mut keys = ROUND_STEP_KEYS.to_vec();
     keys.push(("SPIRA_TESTENV_UNIT_RUNNER", "sandbox"));
@@ -3941,10 +4025,20 @@ fn a_named_test_that_needs_a_running_system_runs_under_nextest_in_the_container(
     assert!(
         lines
             .iter()
-            .any(|l| l.contains("runner=container for this run")),
+            .any(|l| l.contains("runner=container with nested containers for this run")),
         "{lines:#?}"
     );
     assert_the_rounds_test_step(kept.path(), &lines);
+    let up = fixture_start(kept.path());
+    assert!(up.contains("--nested-containers"), "{up}");
+    let run = fs::read_to_string(kept.path().join("unit-tests.run")).unwrap();
+    assert!(
+        run.starts_with("export SPIRA_VM_CONTAINER_TEST=1 ")
+            && run.contains("--run-ignored all")
+            && run.contains("driver = \"vfs\"")
+            && !run.contains(gate::compose::AROUND),
+        "{run}"
+    );
     assert!(
         lines
             .iter()

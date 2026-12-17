@@ -1521,4 +1521,40 @@ mod tests {
             .contains("pid=? (outside the sandbox's namespace)"));
         assert_eq!(Stopped::parse(&unresolved.line()), Some(unresolved));
     }
+
+    /// The names of the tests under `dir` marked as needing nested containers.
+    fn marked(dir: &Path, names: &mut Vec<String>) {
+        for entry in fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            if path.is_dir() && name != "target" && name != ".git" {
+                marked(&path, names);
+            } else if path.extension().is_some_and(|x| x == "rs") {
+                let text = fs::read_to_string(&path).unwrap_or_default();
+                let mut lines = text.lines();
+                while let Some(line) = lines.next() {
+                    if line.trim() == "#[ignore = \"needs nested containers\"]" {
+                        let decl = lines.next().unwrap_or_default();
+                        let fn_name = decl.trim().strip_prefix("fn ").unwrap_or(decl);
+                        names.push(fn_name.split('(').next().unwrap_or_default().into());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test_id(t1ns4qx)]
+    #[test]
+    fn every_test_marked_as_needing_nested_containers_is_listed() {
+        let tree = testkit::manifest_dir().parent().unwrap().to_path_buf();
+        let mut names = Vec::new();
+        marked(&tree, &mut names);
+        assert!(!names.is_empty(), "the scan found no marked test at all");
+        let listed = container_tests(&tree);
+        let unlisted: Vec<&String> = names.iter().filter(|n| !listed.contains(n)).collect();
+        assert!(
+            unlisted.is_empty(),
+            "ignored everywhere and run by nothing: add to {CONTAINER_TESTS_REL}: {unlisted:?}"
+        );
+    }
 }

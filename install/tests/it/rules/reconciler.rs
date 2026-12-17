@@ -167,6 +167,7 @@ fn row_silence(d: &Drill) {
 
 #[test_id(tyx5qnz)]
 #[test]
+#[ignore = "needs nested containers"]
 fn each_reconciler_rule_fires_on_its_condition_and_not_otherwise() {
     let provisioned = crate::metrics_stack::provisioned_rules();
     let rules = CASE
@@ -174,9 +175,7 @@ fn each_reconciler_rule_fires_on_its_condition_and_not_otherwise() {
         .iter()
         .map(|r| (r.uid.to_string(), read_rule(r.uid, &provisioned[r.uid])))
         .collect();
-    let Some((_vm, d)) = drill(rules) else {
-        return;
-    };
+    let (_vm, d) = drill(rules);
     reconciler(&d);
 }
 
