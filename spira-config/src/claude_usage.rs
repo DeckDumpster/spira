@@ -49,8 +49,9 @@ impl Held {
     }
 }
 
-/// The `(five_hour, seven_day)` windows of one trace line that is a `rate_limit_event`.
-pub fn event_windows(line: &[u8]) -> Option<(Option<Value>, Option<Value>)> {
+/// The `written_at` and the `(five_hour, seven_day)` windows of one trace line that is a
+/// `rate_limit_event`.
+pub fn event_windows(line: &[u8]) -> Option<(Option<String>, (Option<Value>, Option<Value>))> {
     const MARK: &[u8] = b"\"rate_limit_event\"";
     if !line.windows(MARK.len()).any(|w| w == MARK) {
         return None;
@@ -60,7 +61,14 @@ pub fn event_windows(line: &[u8]) -> Option<(Option<Value>, Option<Value>)> {
         return None;
     }
     let uw = d.get("rate_limit_info")?.get("unifiedWindows")?;
-    Some((uw.get("five_hour").cloned(), uw.get("seven_day").cloned()))
+    let at = d
+        .get("written_at")
+        .and_then(Value::as_str)
+        .map(String::from);
+    Some((
+        at,
+        (uw.get("five_hour").cloned(), uw.get("seven_day").cloned()),
+    ))
 }
 
 /// One file-name-safe key per config directory.
@@ -132,9 +140,8 @@ pub fn parse(bytes: &[u8]) -> Option<Reading> {
     })
 }
 
-/// Merge for one session's trace read in order: the newest event is the newest reading, so a
-/// different reset replaces the stored window and the same reset keeps the higher util.
-fn offer_in_order(held: &mut Option<Held>, raw: &Value, now: i64) -> bool {
+/// Events from several sessions arrive out of order: the newest by `at` wins, up or down.
+fn offer(held: &mut Option<Held>, raw: &Value, at: i64, now: i64) -> bool {
     let Window {
         util: Some(util),
         reset: Some(reset),
@@ -142,28 +149,25 @@ fn offer_in_order(held: &mut Option<Held>, raw: &Value, now: i64) -> bool {
     else {
         return false;
     };
-    *held = Some(match held {
-        Some(h) if h.reset == reset => Held {
-            util: h.util.max(util),
-            reset,
-            observed_at: now,
-        },
-        _ => Held {
-            util,
-            reset,
-            observed_at: now,
-        },
+    if held.is_some_and(|h| at < h.observed_at) {
+        return false;
+    }
+    *held = Some(Held {
+        util,
+        reset,
+        observed_at: at,
     });
     true
 }
 
-/// Merges one in-order event's windows into `dir`'s reading and writes it atomically. A window
-/// the event lacks keeps its stored value unless its reset has passed. Nothing is written when
-/// the event holds no reading.
+/// Merges the windows of one event written at `at` into `dir`'s reading and writes it
+/// atomically. A window the event lacks keeps its stored value unless its reset has passed at
+/// `now`. Nothing is written when the event changes no window.
 pub fn record(
     run: &Path,
     dir: &Path,
     windows: &(Option<Value>, Option<Value>),
+    at: i64,
     now: i64,
 ) -> std::io::Result<()> {
     let mut cur = read(run, dir).unwrap_or_default();
@@ -174,7 +178,7 @@ pub fn record(
     ] {
         held.take_if(|h| h.reset <= now);
         if let Some(raw) = raw {
-            found |= offer_in_order(held, raw, now);
+            found |= offer(held, raw, at, now);
         }
     }
     if !found {
@@ -253,6 +257,7 @@ mod tests {
             a,
             &event(Some((0.34, FAR)), Some((0.61, FAR))),
             NOW,
+            NOW,
         )
         .unwrap();
         let r = read(run.path(), a).unwrap();
@@ -285,9 +290,17 @@ mod tests {
             a,
             &event(Some((0.34, FAR)), Some((0.61, FAR))),
             NOW,
+            NOW,
         )
         .unwrap();
-        record(run.path(), a, &event(None, Some((0.70, FAR))), NOW + 5).unwrap();
+        record(
+            run.path(),
+            a,
+            &event(None, Some((0.70, FAR))),
+            NOW + 5,
+            NOW + 5,
+        )
+        .unwrap();
         let r = read(run.path(), a).unwrap();
         assert_eq!(r.five_hour.unwrap().util, 0.34);
         assert_eq!(
@@ -300,15 +313,20 @@ mod tests {
         );
     }
 
-    #[test_id(tc1wooc)]
+    #[test_id(tvl5d3x)]
     #[test]
-    fn a_lower_reading_in_the_same_window_loses_and_a_later_window_wins() {
+    fn an_event_under_a_new_reset_replaces_the_stored_window() {
         let run = testkit::TempDir::new("usage");
         let a = Path::new("acc/a");
-        record(run.path(), a, &event(Some((0.50, FAR)), None), NOW).unwrap();
-        record(run.path(), a, &event(Some((0.20, FAR)), None), NOW + 1).unwrap();
-        assert_eq!(read(run.path(), a).unwrap().five_hour.unwrap().util, 0.50);
-        record(run.path(), a, &event(Some((0.05, FAR + 1)), None), NOW + 2).unwrap();
+        record(run.path(), a, &event(Some((0.50, FAR)), None), NOW, NOW).unwrap();
+        record(
+            run.path(),
+            a,
+            &event(Some((0.05, FAR + 1)), None),
+            NOW + 2,
+            NOW + 2,
+        )
+        .unwrap();
         let h = read(run.path(), a).unwrap().five_hour.unwrap();
         assert_eq!((h.util, h.reset), (0.05, FAR + 1));
     }
@@ -318,29 +336,19 @@ mod tests {
     fn a_later_event_with_an_earlier_reset_replaces_the_stored_window() {
         let run = testkit::TempDir::new("usage");
         let a = Path::new("acc/a");
-        record(run.path(), a, &event(None, Some((0.17, FAR + 1))), NOW).unwrap();
-        record(run.path(), a, &event(None, Some((0.02, FAR))), NOW + 5).unwrap();
+        record(run.path(), a, &event(None, Some((0.17, FAR + 1))), NOW, NOW).unwrap();
+        record(
+            run.path(),
+            a,
+            &event(None, Some((0.02, FAR))),
+            NOW + 5,
+            NOW + 5,
+        )
+        .unwrap();
         assert_eq!(
             read(run.path(), a).unwrap().seven_day,
             Some(Held {
                 util: 0.02,
-                reset: FAR,
-                observed_at: NOW + 5
-            })
-        );
-    }
-
-    #[test_id(tuj9d9c)]
-    #[test]
-    fn a_lower_event_in_the_same_window_keeps_the_util_and_refreshes_observed_at() {
-        let run = testkit::TempDir::new("usage");
-        let a = Path::new("acc/a");
-        record(run.path(), a, &event(None, Some((0.50, FAR))), NOW).unwrap();
-        record(run.path(), a, &event(None, Some((0.40, FAR))), NOW + 5).unwrap();
-        assert_eq!(
-            read(run.path(), a).unwrap().seven_day,
-            Some(Held {
-                util: 0.50,
                 reset: FAR,
                 observed_at: NOW + 5
             })
@@ -357,9 +365,17 @@ mod tests {
             a,
             &event(Some((0.30, NOW + 10)), Some((0.20, FAR))),
             NOW,
+            NOW,
         )
         .unwrap();
-        record(run.path(), a, &event(None, Some((0.25, FAR))), NOW + 10).unwrap();
+        record(
+            run.path(),
+            a,
+            &event(None, Some((0.25, FAR))),
+            NOW + 10,
+            NOW + 10,
+        )
+        .unwrap();
         let r = read(run.path(), a).unwrap();
         assert_eq!(r.five_hour, None);
         assert_eq!(r.seven_day.unwrap().util, 0.25);
@@ -383,7 +399,7 @@ mod tests {
         let dir = Path::new("acc/a");
         hold(d.path(), dir, 500).unwrap();
         assert!(!reading_path(d.path(), dir).exists());
-        record(d.path(), dir, &event(None, Some((0.2, FAR))), NOW).unwrap();
+        record(d.path(), dir, &event(None, Some((0.2, FAR))), NOW, NOW).unwrap();
         assert_eq!(read(d.path(), dir).unwrap().held_at, None);
         hold(d.path(), dir, 1_500).unwrap();
         let held = read(d.path(), dir).unwrap();
@@ -391,7 +407,7 @@ mod tests {
             (held.held_at, held.seven_day.unwrap().observed_at),
             (Some(1_500), NOW)
         );
-        record(d.path(), dir, &event(None, Some((0.3, FAR))), 1_600).unwrap();
+        record(d.path(), dir, &event(None, Some((0.3, FAR))), 1_600, 1_600).unwrap();
         assert_eq!(read(d.path(), dir).unwrap().held_at, Some(1_500));
     }
 }

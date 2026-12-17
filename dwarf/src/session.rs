@@ -1814,8 +1814,11 @@ mod tests {
     }
 
     fn usage_beat(d: &testkit::TempDir, account: Option<&str>) -> FakeBeat {
-        let event =
-            saga_claude::lines::rate_limit(Some((0.25, 9_999_999_999)), (0.5, 9_999_999_999));
+        let event = saga_claude::lines::rate_limit(
+            "1970-01-01T00:01:30.000Z",
+            Some((0.25, 9_999_999_999)),
+            (0.5, 9_999_999_999),
+        );
         std::fs::write(d.join("trace.log"), event).unwrap();
         let tail = account.map(|a| saga_claude::UsageTail {
             trace: d.join("trace.log"),
@@ -1836,7 +1839,7 @@ mod tests {
 
     #[test_id(tv4ksd1)]
     #[test]
-    fn each_beat_records_the_trace_reading_with_the_beats_own_clock() {
+    fn each_beat_records_the_trace_reading_at_the_events_own_time() {
         let d = tmp("usage-beat");
         let b = usage_beat(&d, Some("acc/builder"));
         still_hb(&d).run(
@@ -1846,7 +1849,7 @@ mod tests {
         );
         let r = spira_config::claude_usage::read(&d, Path::new("acc/builder")).unwrap();
         assert_eq!(r.five_hour.unwrap().util, 0.25);
-        assert_eq!(r.five_hour.unwrap().observed_at, 120);
+        assert_eq!(r.five_hour.unwrap().observed_at, 90);
     }
 
     #[test_id(tk69evb)]

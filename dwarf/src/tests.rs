@@ -4012,8 +4012,10 @@ pub(crate) mod verdict_run {
                     )
                 };
                 std::fs::create_dir_all(r.run_dir()).unwrap();
-                spira_config::claude_usage::record(r.run_dir(), &a, &reading(0.97), now).unwrap();
-                spira_config::claude_usage::record(r.run_dir(), &b, &reading(0.40), now).unwrap();
+                spira_config::claude_usage::record(r.run_dir(), &a, &reading(0.97), now, now)
+                    .unwrap();
+                spira_config::claude_usage::record(r.run_dir(), &b, &reading(0.40), now, now)
+                    .unwrap();
                 r.resolve_sign_in().unwrap();
                 r.s.claude_config_dir.clone()
             },

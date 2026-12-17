@@ -284,8 +284,8 @@ mod tests {
             x.map(|(u, r)| serde_json::json!({"utilization": u, "resetsAt": r}))
         };
         let line = serde_json::json!({"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": {"five_hour": w(five), "seven_day": w(seven)}}});
-        let windows = event_windows(line.to_string().as_bytes()).unwrap();
-        record(run, dir, &windows, at).unwrap();
+        let (_, windows) = event_windows(line.to_string().as_bytes()).unwrap();
+        record(run, dir, &windows, at, at).unwrap();
     }
 
     fn pass(held: &Mutex<Option<Accounts>>, run: &Path, dirs: &[&Path], now: i64) -> Kv {
@@ -476,6 +476,21 @@ mod tests {
             age(),
             (NOW - 3000).to_string(),
             "a hold older than the last event dates nothing"
+        );
+    }
+
+    #[test_id(tewh2vu)]
+    #[test]
+    fn a_fall_under_one_reset_is_published_and_aged_from_its_own_event() {
+        let run = testkit::TempDir::new("ratelim-fall");
+        let a = Path::new("acc/builder");
+        let reset = NOW + DAY;
+        put(run.path(), a, None, Some((0.62, reset)), NOW - 7200);
+        put(run.path(), a, None, Some((0.0, reset)), NOW - 100);
+        let k = pass(&Mutex::new(None), run.path(), &[a], NOW);
+        assert_eq!(
+            (get(&k, "SP_RATELIM0_7D_PCT"), get(&k, "SP_RATELIM0_AGE")),
+            ("0", (NOW - 100).to_string().as_str())
         );
     }
 

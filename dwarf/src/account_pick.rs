@@ -331,6 +331,8 @@ mod usage_tests {
     use std::path::{Path, PathBuf};
 
     const FAR: i64 = 9_999_999_999;
+    /// 1970-01-01T00:16:40Z is epoch second 1_000.
+    const AT_1000: &str = "1970-01-01T00:16:40.000Z";
 
     fn tail(d: &testkit::TempDir) -> (saga_claude::UsageTail, PathBuf) {
         let trace = d.path().join("trace.log");
@@ -366,8 +368,26 @@ mod usage_tests {
                 Some(serde_json::json!({"utilization": u, "resetsAt": FAR})),
             )
         };
-        claude_usage::record(d.path(), Path::new("acc/other"), &w(0.30), 2_100).unwrap();
+        claude_usage::record(d.path(), Path::new("acc/other"), &w(0.30), 2_100, 2_100).unwrap();
         (dirs, move |p: &Path| claude_usage::read(d.path(), p))
+    }
+
+    #[test_id(tl8cyok)]
+    #[test]
+    fn an_account_whose_usage_fell_within_the_week_is_chosen_on_the_lower_figure() {
+        let d = testkit::TempDir::new("usage-fall");
+        let (dirs, rd) = builder_and_other(&d);
+        let w = |u: f64| {
+            (
+                None,
+                Some(serde_json::json!({"utilization": u, "resetsAt": FAR})),
+            )
+        };
+        for (u, at) in [(0.62, 2_000), (0.0, 2_200)] {
+            claude_usage::record(d.path(), &dirs[0], &w(u), at, at).unwrap();
+        }
+        let p = crate::account_pick::pick(&dirs, &rd, &|_| true, 2_200);
+        assert_eq!(p.index, 0);
     }
 
     #[test_id(tsk4m2a)]
@@ -377,7 +397,7 @@ mod usage_tests {
         let (mut t, trace) = tail(&d);
         std::fs::write(
             &trace,
-            saga_claude::lines::rate_limit(Some((0.5, FAR)), (0.5, FAR)),
+            saga_claude::lines::rate_limit(AT_1000, Some((0.5, FAR)), (0.5, FAR)),
         )
         .unwrap();
         t.step(1_000, false);
@@ -404,7 +424,7 @@ mod usage_tests {
         let (mut t, trace) = tail(&d);
         std::fs::write(
             &trace,
-            saga_claude::lines::rate_limit(Some((0.5, FAR)), (0.5, FAR)),
+            saga_claude::lines::rate_limit(AT_1000, Some((0.5, FAR)), (0.5, FAR)),
         )
         .unwrap();
         t.step(1_000, false);

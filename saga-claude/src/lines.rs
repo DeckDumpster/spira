@@ -38,13 +38,18 @@ pub fn turn_end() -> String {
     )
 }
 
-/// A usage report: `(utilization, resets_at)` of each window.
-pub fn rate_limit(five_hour: Option<(f64, i64)>, seven_day: (f64, i64)) -> String {
+/// A usage report written at `written_at`: `(utilization, resets_at)` of each window.
+pub fn rate_limit(
+    written_at: &str,
+    five_hour: Option<(f64, i64)>,
+    seven_day: (f64, i64),
+) -> String {
     let window = |(u, r): (f64, i64)| json!({"utilization": u, "resetsAt": r});
     let mut windows = serde_json::Map::new();
     if let Some(f) = five_hour {
         windows.insert("five_hour".into(), window(f));
     }
     windows.insert("seven_day".into(), window(seven_day));
-    line(json!({"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": windows}}))
+    line(json!({"type": "rate_limit_event", "written_at": written_at,
+        "rate_limit_info": {"unifiedWindows": windows}}))
 }
