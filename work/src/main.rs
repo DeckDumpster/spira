@@ -12,6 +12,7 @@
 //! sp-xethq, and the restricted unit environment this bead only provides — see
 //! dwarf/src/restrict.rs, formerly spira/work-env.sh, retired sp-zpaq0).
 
+use spira_provider_sdk::env_names;
 use std::io::Read;
 use std::os::unix::process::ExitStatusExt;
 use std::process::Command;
@@ -1440,7 +1441,7 @@ fn host_checks(args: &[String]) -> i32 {
             }
         }
     }
-    let bead = std::env::var("SPIRA_WORK_BEAD_ID").unwrap_or_default();
+    let bead = std::env::var(env_names::WORK_BEAD_ID).unwrap_or_default();
     let mut session = match confined_session(&bead) {
         Ok(s) => s,
         Err(e) => {
@@ -1470,7 +1471,7 @@ fn checks(args: &[String], via: &str) -> i32 {
     match args {
         [confined, rest @ ..] if confined == "--confined" => host_checks(rest),
         [] if in_a_box() => {
-            let bead = std::env::var("SPIRA_WORK_BEAD_ID").unwrap_or_default();
+            let bead = std::env::var(env_names::WORK_BEAD_ID).unwrap_or_default();
             relayed_checks(&bead, None).0
         }
         _ => run_checks(args, false, via, None).0,
@@ -1564,7 +1565,12 @@ fn run_checks(
         let _ = std::fs::remove_file(&record_file);
         log.open_ledger();
         let placed = confined.as_ref().map(|h| h.session.record_path());
-        let argv = work::check_argv(&row.run, scope, &branch, placed.unwrap_or(&record_file));
+        let argv = work::check_argv(
+            &row.run,
+            scope,
+            &branch,
+            placed.as_deref().unwrap_or(&record_file),
+        );
         let Some(argv) = argv else {
             println!(
                 "-- {}: ok (the diff affects no crate; nothing to check)",

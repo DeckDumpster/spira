@@ -43,6 +43,7 @@ pub const SYSTEM_ALLOW: &[&str] = &[
     "rm",
     "mv",
     "cp",
+    "ldd",
     "ln",
     "df",
     "stat",

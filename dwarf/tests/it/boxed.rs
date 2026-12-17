@@ -570,7 +570,7 @@ impl Image {
         std::fs::create_dir_all(stage.join("tmp")).unwrap();
         let mut programs: Vec<PathBuf> = ["sh", "bash", "git", "touch", "cat"]
             .iter()
-            .map(|p| Path::new("/usr/bin").join(p))
+            .map(|p| Path::new(system_paths::USR).join("bin").join(p))
             .collect();
         programs.push(system_paths::BIN_SH.into());
         let mut files = programs.clone();

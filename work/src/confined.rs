@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use spira_provider_sdk::env_names;
 use testenv::confined::{git, Confined, Job, Ran, Source};
 
 /// The rows' PATH: the release before the image's own, as it is before the host's.
@@ -12,8 +13,8 @@ const WITH_RELEASE: &str =
     r#"PATH="$SPIRA_RELEASE/bin:$SPIRA_RELEASE/spira:$PATH"; export PATH; exec "$@""#;
 /// A row that declares `build`: `$1` is its package and its program.
 const BUILD_THEN_RUN: &str = r#"PATH="$SPIRA_RELEASE/bin:$SPIRA_RELEASE/spira:$PATH"; export PATH; cargo build -p "$1" --bin "$1" && exec "${CARGO_TARGET_DIR:-target}/debug/$@""#;
-/// Where `{record}` points: inside the container, discarded with it.
-const RECORD: &str = "/tmp/spira-check-record.json";
+/// Where `{record}` points, below the container's own temporary directory.
+const RECORD: &str = "spira-check-record.json";
 const METADATA_TIMEOUT: Duration = Duration::from_secs(60);
 pub const CONTRACT_TIMEOUT: Duration = Duration::from_secs(3600);
 /// In the worktree's git directory, which no box sees: the checks this side judged green.
@@ -177,7 +178,7 @@ impl Session {
         mounts.push((config, system_paths::boxed::CONFIG.to_string()));
         let env = [
             (spira_config::RELEASE_ENV, system_paths::boxed::RELEASE),
-            ("SPIRA_TOML", system_paths::boxed::CONFIG),
+            (env_names::TOML, system_paths::boxed::CONFIG),
             (gate::engine::BEAD_ENV, self.bead.as_str()),
             ("CARGO_NET_OFFLINE", "true"),
             // The image's user need not be the one the checkout belongs to.
@@ -225,8 +226,8 @@ impl Session {
         )
     }
 
-    pub fn record_path(&self) -> &'static Path {
-        Path::new(RECORD)
+    pub fn record_path(&self) -> PathBuf {
+        Path::new(system_paths::TMP).join(RECORD)
     }
 
     /// `cargo metadata` of the commit under test, its paths rewritten to `onto`, where the same
