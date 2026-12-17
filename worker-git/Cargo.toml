@@ -26,6 +26,12 @@ required-features = ["integration"]
 
 # one-test-program: it edits the process environment, which env-edit-shared-binary refuses in a shared one
 [[test]]
+name = "batcher_refused_open"
+path = "tests/batcher_refused_open.rs"
+required-features = ["integration"]
+
+# one-test-program: it edits the process environment, which env-edit-shared-binary refuses in a shared one
+[[test]]
 name = "judged_batch"
 path = "tests/judged_batch.rs"
 required-features = ["integration"]

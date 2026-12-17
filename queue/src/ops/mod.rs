@@ -49,6 +49,8 @@ pub const LAND_BASE_MOVED: i32 = 8;
 pub const LAND_RELEASE_REFUSED: i32 = 9;
 /// `land-local`'s and `round land`'s exit when `release verify` failed for a cause outside the head: nothing landed, and the same head is worth landing again.
 pub const LAND_RELEASE_UNANSWERED: i32 = 10;
+/// `batch open` failed at a forge that answers, so the same batch would meet it again.
+pub const OPEN_REFUSED: i32 = 11;
 
 /// Resolved settings plus the named (or home) repository.
 pub struct Ctx {

@@ -31,7 +31,7 @@ pub const ASSEMBLE: &str = "batcher.forge.assemble";
 pub const WITHDRAW: &str = "batcher.forge.withdraw";
 pub const SHOTS: &str = "batcher.forge.shots";
 pub const BATCH_OPEN: &str = "batcher.forge.batch_open";
-pub const FILE: &str = "batcher.forge.file";
+pub const TELL: &str = "batcher.forge.tell";
 pub const VERDICT_WRITE: &str = "batcher.forge.verdict_write";
 pub const NOTE_LEFT_OUT: &str = "batcher.forge.note_left_out";
 
@@ -45,7 +45,7 @@ pub const ACTS: &[(&str, u64)] = &[
     (WITHDRAW, 30_000),
     (SHOTS, 1_500_000),
     (BATCH_OPEN, 120_000),
-    (FILE, 30_000),
+    (TELL, 30_000),
     (VERDICT_WRITE, 5_000),
     (NOTE_LEFT_OUT, 60_000),
 ];
@@ -59,7 +59,7 @@ pub const EFFECTS: &[&str] = &[
     WITHDRAW,
     SHOTS,
     BATCH_OPEN,
-    FILE,
+    TELL,
     VERDICT_WRITE,
     NOTE_LEFT_OUT,
 ];
@@ -251,6 +251,15 @@ pub struct RepoCarry {
     /// The (id, cause tag, tip) of each bead the last note effect named as left out of the cut.
     #[serde(default)]
     pub left_noted: Vec<(String, String, String)>,
+    /// The selection key of the round in hand.
+    #[serde(default)]
+    pub selected: String,
+    /// The selection key and base of a round whose open was refused: not cut again while both hold.
+    #[serde(default)]
+    pub refused: Option<(String, String)>,
+    /// Per member a refusal is for: how often running it has not been sent back.
+    #[serde(default)]
+    pub unsent_back: BTreeMap<String, u32>,
 }
 
 /// A carry may hold a bare count, whose tip is unknown: it matches none, so the next conflict
@@ -279,8 +288,8 @@ pub struct Carry {
     pub repos: BTreeMap<String, RepoCarry>,
 }
 
-/// What `batch_open` answers: the PR it opened and the round head it opened it at, or the members
-/// that moved since the round was built, for which it opened nothing.
+/// What `batch_open` answers: the PR it opened and the round head it opened it at, or why it
+/// opened nothing: members that moved since the round was built, or a refusal that would recur.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Opened {
     #[serde(default)]
@@ -289,6 +298,16 @@ pub struct Opened {
     pub head: String,
     #[serde(default)]
     pub moved: Vec<String>,
+    #[serde(default)]
+    pub refused: Option<Refused>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Refused {
+    pub why: String,
+    /// Each member the refusal is for, with the reason it is sent back with.
+    #[serde(default)]
+    pub carriers: BTreeMap<String, String>,
 }
 
 /// A repository's open batch as the store records it, or why the store could not say.
@@ -388,6 +407,8 @@ impl Machine<'_> {
             conflict_noted: kept.conflict_noted,
             held_keys: kept.held_keys,
             left_noted: kept.left_noted,
+            refused: kept.refused,
+            unsent_back: kept.unsent_back,
             ..RepoCarry::default()
         };
     }
@@ -487,8 +508,16 @@ impl Machine<'_> {
             .map(|leg| leg.act(NOTE_LEFT_OUT)),
         );
         match selected {
-            Ok((pool, key)) if !self.rc.held_keys.contains(&key) => {
+            Ok((pool, key))
+                if !self.rc.held_keys.contains(&key)
+                    && !self
+                        .rc
+                        .refused
+                        .as_ref()
+                        .is_some_and(|(k, b)| *k == key && *b == repo.base_sha) =>
+            {
                 self.go(Trigger::Cut);
+                self.rc.selected = key.clone();
                 self.rc.round_key = Some(key.clone());
                 let members: Vec<(String, String)> =
                     pool.iter().map(|m| (m.id.clone(), m.tip.clone())).collect();
@@ -529,6 +558,22 @@ impl Machine<'_> {
         match (self.rc.state, effect) {
             (State::Assembling, ASSEMBLE) if lost => self.acts.push(leg.act(effect)),
             (State::Opening, BATCH_OPEN) if lost => self.open(open),
+            (_, WITHDRAW) if lost && !leg.members.is_empty() => self.acts.push(leg.act(effect)),
+            // The refusal is met and the send-back asked again; one that keeps failing is told.
+            (_, WITHDRAW) if !ok && !leg.members.is_empty() => {
+                self.rc.refused = None;
+                let failed = self.rc.unsent_back.entry(leg.bead.clone()).or_default();
+                *failed += 1;
+                if *failed == 2 {
+                    let why = format!("{} could not be sent back: {}", leg.bead, body.trim());
+                    self.tell(leg.members.clone(), &why);
+                }
+            }
+            (_, WITHDRAW) if !leg.members.is_empty() => {
+                self.rc.unsent_back.remove(&leg.bead);
+            }
+            // Untold, the refusal is met and told again.
+            (_, TELL) if !ok => self.rc.refused = None,
             // Whether it ran is unknown, so it is no refusal: a leg's end is read through `unit.facts`.
             _ if lost => {}
             (State::Assembling, ASSEMBLE) => {
@@ -545,7 +590,10 @@ impl Machine<'_> {
                 } else {
                     Opened::default()
                 };
-                if !o.moved.is_empty() {
+                if let Some(refused) = o.refused {
+                    self.go(Trigger::MovedOrForeign);
+                    self.refused(refused);
+                } else if !o.moved.is_empty() {
                     self.go(Trigger::MovedOrForeign);
                     self.verdict("red", &refused_moved(&o.moved));
                     self.reset();
@@ -567,6 +615,47 @@ impl Machine<'_> {
             }
             _ => {}
         }
+    }
+
+    /// The members a refusal is for go back; one that names none is told to the Concierge. Either
+    /// way this round is not cut again until it would differ.
+    fn refused(&mut self, refused: Refused) {
+        self.verdict("red", &refused.why);
+        self.rc.refused = Some((self.rc.selected.clone(), self.rc.base.clone()));
+        let members = std::mem::take(&mut self.rc.members);
+        let mut named = false;
+        for (id, tip) in &members {
+            let Some(why) = refused.carriers.get(id) else {
+                continue;
+            };
+            named = true;
+            self.acts.push(
+                Leg {
+                    bead: id.clone(),
+                    key: format!("{id}:{tip}"),
+                    why: why.clone(),
+                    members: vec![(id.clone(), tip.clone())],
+                    ..Leg::on(self.repo)
+                }
+                .act(WITHDRAW),
+            );
+        }
+        if !named {
+            self.tell(members, &refused.why);
+        }
+        self.reset();
+    }
+
+    fn tell(&mut self, members: Vec<(String, String)>, why: &str) {
+        self.acts.push(
+            Leg {
+                key: format!("{}:{}", self.repo, self.now_ms),
+                members,
+                why: why.into(),
+                ..Leg::on(self.repo)
+            }
+            .act(TELL),
+        );
     }
 
     fn assembled(&mut self, a: Assembled, leg: &Leg, ok: bool, open: Recorded) {

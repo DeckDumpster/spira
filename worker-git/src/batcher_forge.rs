@@ -3,7 +3,7 @@
 
 use batcher_cut::io;
 
-use bf::{ObserveIn, Opened, Repo, Snapshot};
+use bf::{ObserveIn, Opened, Refused, Repo, Snapshot};
 use deciders::batcher_forge as bf;
 use deciders::batcher_local::Leg;
 
@@ -66,8 +66,15 @@ pub fn assemble(p: &Ports, input: &str) -> Result<String, String> {
     crate::batcher_local::assemble(p, input)
 }
 
+/// A member that conflicts is withdrawn as `batcher.local` does it; one whose branch got the open
+/// refused names no conflict.
 pub fn withdraw(p: &Ports, input: &str) -> Result<String, String> {
-    crate::batcher_local::withdraw(p, input)
+    let asked = leg(bf::WITHDRAW, input)?;
+    let Some((id, tip)) = asked.members.first() else {
+        return crate::batcher_local::withdraw(p, input);
+    };
+    io::lc_withdraw_carrier(&(p.env)()?, id, tip, &asked.why)?;
+    Ok("{}".into())
 }
 
 /// `testenv shots` for the opened PR's head, posted on the PR as a comment; best effort.
@@ -99,7 +106,8 @@ pub fn post_shots(
 }
 
 /// The batch PR (`open_round_pr`) for the round the decider asks to open; nothing is opened
-/// while a member moved since the round was built, and the answer names them.
+/// while a member moved since the round was built, and the answer names them. A refusal the same
+/// batch would meet again is an answer too; an `Err` can pass by itself.
 pub fn batch_open(p: &Ports, input: &str) -> Result<String, String> {
     let (env, leg) = ((p.env)()?, leg(bf::BATCH_OPEN, input)?);
     let repo = (p.repo)(&env, &leg.repo)?;
@@ -134,7 +142,7 @@ pub fn open_pr(env: &io::Env, repo: &io::Repo, leg: &Leg) -> Result<Opened, Stri
     }
     let head = io::head_of(std::path::Path::new(&leg.wt))?;
     // No shots here: a capture outlives this effect's deadline; `shots` comments them later.
-    let (pr, armed) = batcher_cut::open_round_pr(
+    let (pr, armed) = match batcher_cut::open_round_pr(
         env,
         repo,
         &members,
@@ -144,7 +152,31 @@ pub fn open_pr(env: &io::Env, repo: &io::Repo, leg: &Leg) -> Result<Opened, Stri
         None,
         None,
         None,
-    )?;
+    ) {
+        Ok(opened) => opened,
+        Err(e) if e.recurs => {
+            let carriers = e
+                .carriers
+                .into_iter()
+                .map(|(id, brought)| {
+                    let why = format!(
+                        "the batch could not be opened with it: its branch carries commits of \
+                         non-member bead(s) {}",
+                        brought.join(", ")
+                    );
+                    (id, why)
+                })
+                .collect();
+            return Ok(Opened {
+                refused: Some(Refused {
+                    why: e.why,
+                    carriers,
+                }),
+                ..Opened::default()
+            });
+        }
+        Err(e) => return Err(e.why),
+    };
     if let Err(e) = armed {
         eprintln!(
             "batcher.forge {}: PR {pr} opened, auto-merge not armed ({e}) — the reconciler arms it",
@@ -158,16 +190,37 @@ pub fn open_pr(env: &io::Env, repo: &io::Repo, leg: &Leg) -> Result<Opened, Stri
     })
 }
 
-/// The judgement a twice-red round files against its members.
-pub fn file(p: &Ports, input: &str) -> Result<String, String> {
-    let (env, leg) = ((p.env)()?, leg(bf::FILE, input)?);
-    let repo = (p.repo)(&env, &leg.repo)?;
-    let j = batcher::core::Judgement {
-        source: batcher::core::RedSource::Local,
-        suites: vec![],
+/// Mails the Concierge the refusal that holds a batch of these members.
+pub fn tell(env: &mail::env::Env, input: &str) -> Result<String, String> {
+    let leg = leg(bf::TELL, input)?;
+    let members: Vec<String> = leg
+        .members
+        .iter()
+        .map(|(id, tip)| format!("- {id} at {tip}"))
+        .collect();
+    let subject = format!("BATCHER: {} cannot open its batch", leg.repo);
+    let body = format!(
+        "## Note\nThe batch of {} is refused: {}\n\nMembers:\n{}\n\nIt is tried again when \
+         its members, their tips or the base change.\n",
+        leg.repo,
+        leg.why,
+        members.join("\n")
+    );
+    let args = mail::cmds::SendArgs {
+        mailbox: "concierge",
+        from: Some("batcher <batcher@spira>"),
+        subject: &subject,
+        kind: "note",
+        default: "",
+        class: "",
+        bead: "",
+        urgent: false,
+        digest: false,
+        dry_run: false,
+        requested_by: "",
     };
-    let ids: Vec<String> = leg.members.iter().map(|(id, _)| id.clone()).collect();
-    io::file_judgement(&env, &repo, &j, &ids, &leg.why, None)
+    let bd = mail::bead::BdCli { conn_retries: 1 };
+    mail::cmds::send(&bd, env, &args, body).map(|o| o.delivered_path.display().to_string())
 }
 
 pub fn verdict_write(p: &Ports, input: &str) -> Result<String, String> {

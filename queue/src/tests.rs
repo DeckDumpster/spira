@@ -4933,7 +4933,7 @@ fn open_batch_writes_the_deny_list_variable_for_a_repo_whose_workflows_read_it()
 fn open_batch_pushes_nothing_and_names_the_variable_when_it_cannot_be_written() {
     let t = deny_list_reader_world();
     *t.forge.variable_err.borrow_mut() = Some("rc=1: HTTP 403".into());
-    assert_eq!(open_sp_c(&t), 1, "{}", t.out());
+    assert_eq!(open_sp_c(&t), crate::ops::OPEN_REFUSED, "{}", t.out());
     let err = t.err();
     assert!(
         err.contains("SPIRA_TEST_DENY_LIST")
@@ -4949,7 +4949,7 @@ fn open_batch_pushes_nothing_and_names_the_variable_when_it_cannot_be_written() 
 fn open_batch_pushes_nothing_when_the_deny_list_cannot_be_read() {
     let t = deny_list_reader_world();
     *t.scripts.deny_list.borrow_mut() = Some(Err("registry busy".into()));
-    assert_eq!(open_sp_c(&t), 1, "{}", t.out());
+    assert_eq!(open_sp_c(&t), crate::ops::OPEN_REFUSED, "{}", t.out());
     let err = t.err();
     assert!(
         err.contains("SPIRA_TEST_DENY_LIST") && err.contains("registry busy"),
@@ -4964,7 +4964,7 @@ fn open_batch_pushes_nothing_when_the_deny_list_cannot_be_read() {
 fn open_batch_pushes_nothing_when_git_cannot_say_whether_the_workflows_read_the_list() {
     let t = deny_list_reader_world();
     t.git.cannot_say.borrow_mut().insert("grep");
-    assert_eq!(open_sp_c(&t), 1, "{}", t.out());
+    assert_eq!(open_sp_c(&t), crate::ops::OPEN_REFUSED, "{}", t.out());
     let err = t.err();
     assert!(
         err.contains("SPIRA_TEST_DENY_LIST") && err.contains("git cannot grep"),

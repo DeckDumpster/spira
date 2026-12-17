@@ -130,7 +130,7 @@ fn batch_open_records_the_batch_then_opens_and_arms_its_pr_with_no_open_file() {
 fn a_batch_open_whose_record_cannot_be_written_pushes_nothing_and_opens_no_pr() {
     let t = forge_world();
     t.lc.cut_refused.set(Some("refused: IllegalTransition"));
-    assert_eq!(t.run(&open_args()), 1);
+    assert_eq!(t.run(&open_args()), crate::ops::OPEN_REFUSED);
     assert!(
         !forge_calls(&t).iter().any(|c| c.starts_with("pr-create")),
         "{:?}",
@@ -593,7 +593,7 @@ fn a_failed_push_or_create_leaves_the_record_opening_and_a_create_the_forge_misr
     let id = "spira-20260929T010203Z";
     let t = forge_world();
     t.lib.push_ok.set(false);
-    assert_eq!(t.run(&open_args()), 1);
+    assert_eq!(t.run(&open_args()), crate::ops::OPEN_REFUSED);
     assert!(
         t.err().contains(&format!(
             "could not push {BRANCH} — batch {id} stays forge.phase=opening"
@@ -605,9 +605,23 @@ fn a_failed_push_or_create_leaves_the_record_opening_and_a_create_the_forge_misr
 
     let t = forge_world();
     *t.forge.pr.borrow_mut() = None;
-    assert_eq!(t.run(&open_args()), 1);
+    assert_eq!(t.run(&open_args()), crate::ops::OPEN_REFUSED);
     assert!(t.err().contains("forge pr-create failed"), "{}", t.err());
+    let creates = forge_calls(&t)
+        .iter()
+        .filter(|c| c.starts_with("pr-create"))
+        .count();
+    assert_eq!(creates, 2, "tried again before it is called a refusal");
     assert_eq!(record(&t, id).1.get("forge.phase"), Some("opening"));
+
+    let t = forge_world();
+    *t.forge.pr.borrow_mut() = None;
+    t.forge.queue_prs_unreadable.set(true);
+    assert_eq!(
+        t.run(&open_args()),
+        1,
+        "a forge that does not answer refuses nothing"
+    );
 
     let t = forge_world();
     *t.forge.create_then_err.borrow_mut() = Some(("81".into(), "rc=1: timed out".into()));
