@@ -8,14 +8,16 @@ use testkit::filing_store::FilingStore;
 const ISSUE: &str = "https://github.com/o/r/issues/7 by alice\n\nMake the page match `card.html`.";
 
 fn world() -> FilingStore {
-    FilingStore::serving(
-        "sheet",
-        &[
-            ("SPIRA_RUNES", r#"["builder","skuld"]"#),
-            ("SPIRA_SKULD_LABEL", "draft"),
-            ("SPIRA_PLAN_LABEL", "plan"),
-        ],
-    )
+    world_with(&[])
+}
+
+fn world_with(extra: &[(&str, &str)]) -> FilingStore {
+    let base = [
+        ("SPIRA_RUNES", r#"["builder","skuld"]"#),
+        ("SPIRA_SKULD_LABEL", "draft"),
+        ("SPIRA_PLAN_LABEL", "plan"),
+    ];
+    FilingStore::serving("sheet", &[&base[..], extra].concat())
 }
 
 fn row(store: &FilingStore, args: &[&str]) -> Value {
@@ -144,4 +146,41 @@ fn an_operators_issue_is_never_refused_and_a_half_filled_sheet_changes_nothing()
     let item = row(&store, &["content", "show", &id, "--json"]);
     assert!(item["labels"].to_string().contains("draft"), "{item}");
     assert_eq!(row(&store, &["show", &id])["bead"]["state"], "WORKING");
+}
+
+#[test_id(tsh33t3)]
+#[test]
+fn two_different_questions_on_one_item_both_go_out_and_a_repeat_does_not() {
+    let maildirs = testkit::TempDir::new("sheet-mail");
+    let store = world_with(&[
+        (
+            "SPIRA_MAIL_KINDS",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../spira/mail/kinds"),
+        ),
+        ("SPIRA_MAIL", &maildirs.path().display().to_string()),
+    ]);
+    let mail = store.dir().join("release/bin/mail");
+    std::os::unix::fs::symlink(testkit::bin_exe("mail"), mail).unwrap();
+    let id = claimed(&store, 7);
+    let ask = |question: &str| {
+        let sheet = READY.replace("#8", "none").replace(
+            "Verdict: ready",
+            &format!("Verdict: question\nQuestion: {question}"),
+        );
+        hand_in(&store, &id, &sheet)
+    };
+    let questions = [
+        "Should the card be blue? I would pick blue.",
+        "Should the card have a border? I would pick none.",
+    ];
+    for question in questions {
+        let (taken, said) = ask(question);
+        assert!(taken, "{said}");
+    }
+    let waiting = store.ok(&["list-asks"]);
+    for question in questions {
+        assert!(waiting.contains(question), "{waiting}");
+    }
+    let (taken, said) = ask(questions[0]);
+    assert!(!taken && said.contains("do not send it again"), "{said}");
 }

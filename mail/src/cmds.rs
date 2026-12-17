@@ -412,21 +412,24 @@ pub fn send_with(
     }
 
     let is_operator = mailbox == "operator";
+    // A question about a bead is guarded by (bead, exact question) alone: the mailbox's
+    // normalised-subject guard would refuse a second, different question.
+    let keyed = !args.bead.is_empty() && (args.kind == "question" || args.kind == "decision");
     if is_operator && !args.dry_run && !env.db.is_empty() && !env.ask_label.is_empty() {
         match bead::open_duplicate_ask(bd, &env.ask_label, args.subject, args.bead) {
             Ok(Some(open)) => {
-                return Err(format!(
-                "duplicate ask refused — {open} is already open for it; answer or amend that one"
-            ))
+                let about = if args.bead.is_empty() {
+                    format!(" ({open})")
+                } else {
+                    format!(" on {} ({open})", args.bead)
+                };
+                return Err(repeat::same_question_refusal(&about));
             }
             Ok(None) => {}
             Err(e) => eprintln!("mail: duplicate check skipped: {e}"),
         }
     }
-    let mut ask_guard = if !args.dry_run
-        && !args.bead.is_empty()
-        && (args.kind == "question" || args.kind == "decision")
-    {
+    let mut ask_guard = if !args.dry_run && keyed {
         Some(repeat::ask_key_check(
             &env.run_dir,
             args.bead,
@@ -438,7 +441,7 @@ pub fn send_with(
     } else {
         None
     };
-    let mut repeat_guard = if is_operator {
+    let mut repeat_guard = if is_operator && !keyed {
         Some(repeat::repeat_check(
             &env.run_dir,
             &mailbox,
@@ -462,8 +465,8 @@ pub fn send_with(
             digest: args.digest,
         };
         if let Err(e) = lint::lint_check(&input, &env.kinds_dir, env.id_prefix_for_regex()) {
-            if is_operator {
-                repeat::repeat_release(repeat_guard.take().unwrap());
+            if let Some(g) = repeat_guard.take() {
+                repeat::repeat_release(g);
             }
             return Err(e);
         }
@@ -508,8 +511,8 @@ pub fn send_with(
             maildir::mail_dir(env, &mailbox).display()
         ));
         steps.push("dry run: no bead filed, no mail delivered".to_string());
-        if is_operator {
-            repeat::repeat_release(repeat_guard.take().unwrap());
+        if let Some(g) = repeat_guard.take() {
+            repeat::repeat_release(g);
         }
         return Ok(SendOutcome {
             delivered_path: PathBuf::new(),
@@ -527,8 +530,8 @@ pub fn send_with(
         && mailbox != "concierge"
     {
         if env.ask_label.is_empty() {
-            if is_operator {
-                repeat::repeat_release(repeat_guard.take().unwrap());
+            if let Some(g) = repeat_guard.take() {
+                repeat::repeat_release(g);
             }
             return Err(
                 "ask label does not resolve — refusing to file an ask under a guessed one"
@@ -560,8 +563,8 @@ pub fn send_with(
         ) {
             Ok(c) => c,
             Err(e) => {
-                if is_operator {
-                    repeat::repeat_release(repeat_guard.take().unwrap());
+                if let Some(g) = repeat_guard.take() {
+                    repeat::repeat_release(g);
                 }
                 return Err(format!("ask not sent — {e}"));
             }
@@ -658,8 +661,8 @@ pub fn send_with(
                     bead::abandon_bead(bd, &x_bead, &format!("mail not delivered: {e}"))
                 )
             };
-            if is_operator {
-                repeat::repeat_release(repeat_guard.take().unwrap());
+            if let Some(g) = repeat_guard.take() {
+                repeat::repeat_release(g);
             }
             let created = if tracked.is_empty() {
                 String::new()
@@ -680,9 +683,10 @@ pub fn send_with(
     if let Some(g) = ask_guard.take() {
         repeat::repeat_stamp(g);
     }
+    if let Some(g) = repeat_guard.take() {
+        repeat::repeat_stamp(g);
+    }
     if is_operator {
-        repeat::repeat_stamp(repeat_guard.take().unwrap());
-
         if (args.kind == "question" || args.kind == "decision") && !x_bead.is_empty() {
             let _ = index_record(
                 &env.index_file,
@@ -1799,17 +1803,33 @@ mod probe_tests {
         assert!(same_subject.unwrap_err().contains("sp-open1"));
         let same_bead = SendArgs {
             bead: "sp-w1",
-            ..args("Entirely different words", false)
+            ..args("Rotate the key 12?", false)
         };
-        assert!(send(
+        let refused = send(
             &FakeBd::new(vec![BdOut::ok(open)]),
             &e,
             &same_bead,
-            body.into()
+            body.into(),
         )
-        .unwrap_err()
-        .contains("sp-open1"));
+        .unwrap_err();
+        assert!(
+            refused.contains("sp-open1") && refused.contains("do not send it again"),
+            "{refused}"
+        );
         assert_eq!(root_mailbox_entries(t.path(), "operator"), 0);
+        e.repeat_considered = None;
+        for (nth, question) in ["Rotate the key 13?", "Rotate the key 14?"]
+            .into_iter()
+            .enumerate()
+        {
+            let another = SendArgs {
+                bead: "sp-w1",
+                ..args(question, false)
+            };
+            let bd = FakeBd::new(vec![BdOut::ok(open), BdOut::ok("sp-new2"), BdOut::ok("")]);
+            send(&bd, &e, &another, body.into()).unwrap();
+            assert_eq!(root_mailbox_entries(t.path(), "operator"), nth + 1);
+        }
         let other = FakeBd::new(vec![BdOut::ok(open), BdOut::ok("sp-new1"), BdOut::ok("")]);
         assert!(send(&other, &e, &args("Wholly unrelated?", false), body.into()).is_ok());
     }
