@@ -290,7 +290,11 @@ impl World {
         let inside = Act::Write(tree.join("a.txt"));
         let (refused, allowed) = match fence {
             "dwarf-fence.sh" => (
-                vec![run("pkill sleep"), Act::Write(self.at("prod/a"))],
+                vec![
+                    run("pkill sleep"),
+                    Act::Write(self.at("prod/a")),
+                    Act::Write(tree.join("../../../prod/a")),
+                ],
                 vec![run("ls"), inside],
             ),
             "dwarf-amend-block.sh" => (vec![run("ls"), inside.clone()], vec![run("ls"), inside]),

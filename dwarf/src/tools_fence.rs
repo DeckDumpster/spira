@@ -253,6 +253,14 @@ fn expansions(body: &str, depth: u32, out: &mut Vec<Simple>) {
     }
 }
 
+/// Stands for text the splitter cannot follow; no rule but a bare `Bash` allows it.
+fn unparsed() -> Simple {
+    Simple {
+        text: "(a quote or heredoc that never closes)".into(),
+        writes: Vec::new(),
+    }
+}
+
 fn split_into(command: &str, depth: u32, out: &mut Vec<Simple>) {
     if depth > 4 {
         out.push(Simple {
@@ -273,6 +281,32 @@ fn split_into(command: &str, depth: u32, out: &mut Vec<Simple>) {
             continue;
         }
         match c {
+            '#' if quote.is_none()
+                && !s.redirect
+                && (s.current.text.is_empty() || s.current.text.ends_with(char::is_whitespace)) =>
+            {
+                while chars.next_if(|n| *n != '\n').is_some() {}
+            }
+            '$' if quote.is_none() && chars.peek() == Some(&'\'') => {
+                s.push(c);
+                s.push('\'');
+                chars.next();
+                let mut closed = false;
+                while let Some(n) = chars.next() {
+                    s.push(n);
+                    match n {
+                        '\\' => chars.next().into_iter().for_each(|e| s.push(e)),
+                        '\'' => {
+                            closed = true;
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                if !closed {
+                    s.out.push(unparsed());
+                }
+            }
             '\\' => {
                 let next = chars.next();
                 if next != Some('\n') {
@@ -309,7 +343,11 @@ fn split_into(command: &str, depth: u32, out: &mut Vec<Simple>) {
                     loop {
                         let next = chars.next();
                         if matches!(next, Some('\n') | None) {
-                            if line.trim() == delimiter || next.is_none() {
+                            if line.trim() == delimiter {
+                                break;
+                            }
+                            if next.is_none() {
+                                s.out.push(unparsed());
                                 break;
                             }
                             body.push_str(&line);
@@ -366,6 +404,9 @@ fn split_into(command: &str, depth: u32, out: &mut Vec<Simple>) {
         }
     }
     s.end();
+    if quote.is_some() {
+        s.out.push(unparsed());
+    }
     out.append(&mut s.out);
 }
 
@@ -387,6 +428,12 @@ fn unassigned(mut text: &str) -> &str {
         text = rest.trim_start();
     }
     text
+}
+
+/// A rule names a tool by its name, or an MCP server's tools by the server's.
+fn names(rule: &Rule, tool: &str) -> bool {
+    rule.tool == tool
+        || (rule.tool.starts_with("mcp__") && tool.starts_with(&format!("{}__", rule.tool)))
 }
 
 struct Judge<'a> {
@@ -458,22 +505,63 @@ impl Judge<'_> {
         Ok(())
     }
 
-    fn call(&self, call: &Call) -> Result<Result<(), String>, String> {
-        let named = |rules: &[Rule], name: &str| {
-            rules.iter().any(|r| {
-                r.tool == name
-                    || (r.tool.starts_with("mcp__") && name.starts_with(&format!("{}__", r.tool)))
-            })
+    fn fetch(&self, call: &Call) -> Result<(), String> {
+        let url = ["url", "Url", "URL"]
+            .iter()
+            .find_map(|k| call.input.get(*k).and_then(|v| v.as_str()));
+        let what = if url.is_some() {
+            "WebFetch"
+        } else {
+            "WebSearch"
         };
-        if named(&self.deny, &call.name)
-            && self
-                .deny
-                .iter()
-                .any(|r| r.tool == call.name && r.spec.is_none())
+        let host = url.and_then(|u| {
+            let rest = u.split_once("://").map_or(u, |(_, r)| r);
+            let authority = rest.split(['/', '?', '#']).next()?;
+            authority.rsplit('@').next()?.split(':').next()
+        });
+        // `None` when the rule says something this fence cannot evaluate.
+        let covers = |r: &Rule| match r.spec {
+            None => Some(true),
+            Some(s) => s.strip_prefix("domain:").zip(host).map(|(d, h)| glob(d, h)),
+        };
+        let about = |r: &&Rule| r.tool == what || names(r, &call.name);
+        if self
+            .deny
+            .iter()
+            .filter(about)
+            .any(|r| covers(r).unwrap_or(true))
+        {
+            return Err(format!("this rune denies this {what}"));
+        }
+        if self
+            .allow
+            .iter()
+            .filter(about)
+            .any(|r| covers(r) == Some(true))
+        {
+            Ok(())
+        } else {
+            Err(format!("this rune's tools do not allow this {what}"))
+        }
+    }
+
+    fn call(&self, call: &Call) -> Result<Result<(), String>, String> {
+        let named = |rules: &[Rule]| rules.iter().any(|r| names(r, &call.name));
+        if self
+            .deny
+            .iter()
+            .any(|r| r.spec.is_none() && names(r, &call.name))
         {
             return Ok(Err(format!("this rune denies the {} tool", call.name)));
         }
+        let unasked = UNASKED_TOOLS.contains(&call.name.as_str());
         if let Some(command) = call.command()? {
+            // A tool that is not a shell needs its own name too; Claude Code judges `Monitor`
+            // by the shell's rules.
+            if call.kind == Kind::Other && call.name != "Monitor" && !unasked && !named(&self.allow)
+            {
+                return Ok(Err(format!("this rune's tools do not allow {}", call.name)));
+            }
             return Ok(self.command(&command));
         }
         Ok(match call.kind {
@@ -492,19 +580,10 @@ impl Judge<'_> {
                     None => Ok(()),
                 }
             }
-            Kind::Fetch => {
-                let web = ["WebFetch", "WebSearch"];
-                if named(&self.allow, &call.name)
-                    || self.allow.iter().any(|r| web.contains(&r.tool))
-                {
-                    Ok(())
-                } else {
-                    Err("this rune may not fetch".into())
-                }
-            }
+            Kind::Fetch => self.fetch(call),
             Kind::Think => Ok(()),
             Kind::Other => {
-                if UNASKED_TOOLS.contains(&call.name.as_str()) || named(&self.allow, &call.name) {
+                if unasked || named(&self.allow) {
                     Ok(())
                 } else {
                     Err(format!("this rune's tools do not allow {}", call.name))
@@ -583,6 +662,8 @@ mod tests {
             "cargo build > /s/log",
             "cat a > out/b",
             "for f in a b; do cat $f; done",
+            "echo ok # it's",
+            "echo $'a\\'b' a#b",
         ] {
             assert!(runs(c), "{c}");
         }
@@ -599,6 +680,10 @@ mod tests {
             "work show &> other",
             "if true; then rm x; fi",
             "(rm x)",
+            "echo ok # it's\nrm -rf /",
+            "echo $'a\\'b'; rm x",
+            "echo 'open",
+            "((x<<2))\nrm x",
         ] {
             assert!(!runs(c), "{c}");
         }
@@ -632,5 +717,57 @@ mod tests {
             verdict(Kind::Edit, "write_file", json!({})),
             Verdict::Unread(_)
         ));
+    }
+    #[test_id(t61ol1u)]
+    #[test]
+    fn a_tool_and_a_fetch_are_judged_by_name_server_and_domain() {
+        let runs = |kind, name: &str, input: Value, allow: &str, deny: &str| {
+            let call = Call {
+                at: 0,
+                work_tree: Some(format!("{}w", system_paths::ROOT)),
+                session: None,
+                id: "c".into(),
+                kind,
+                name: name.into(),
+                input: input.as_object().unwrap().clone(),
+                background: Told::Not,
+                speaker: Speaker::Agent,
+            };
+            judge(&call, allow, deny, None, "h") == Verdict::Allow
+        };
+        let ls = json!({"command": "ls"});
+        assert!(!runs(
+            Kind::Other,
+            "mcp__s__run",
+            ls.clone(),
+            "Bash(ls*)",
+            ""
+        ));
+        assert!(runs(
+            Kind::Other,
+            "mcp__s__run",
+            ls.clone(),
+            "Bash(ls*),mcp__s",
+            ""
+        ));
+        assert!(!runs(Kind::Other, "mcp__s__run", ls, "mcp__s", "mcp__s"));
+        let page = json!({"url": "https://u@a.example:1/p"});
+        let query = json!({"query": "q"});
+        for (input, allow, deny, want) in [
+            (&page, "WebFetch", "", true),
+            (&page, "WebSearch", "", false),
+            (&query, "WebFetch", "", false),
+            (&page, "WebFetch(domain:a.example)", "", true),
+            (&page, "WebFetch(domain:b.example)", "", false),
+            (&page, "WebFetch", "WebFetch(domain:a.example)", false),
+            (&page, "WebFetch", "WebFetch(odd)", false),
+            (&page, "fetch_url", "WebFetch", false),
+        ] {
+            assert_eq!(
+                runs(Kind::Fetch, "fetch_url", input.clone(), allow, deny),
+                want,
+                "{input} {allow} {deny}"
+            );
+        }
     }
 }

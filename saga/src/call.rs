@@ -4,6 +4,7 @@
 
 use crate::{Body, Entry, Kind, Speaker, Told, VERSION};
 use serde_json::{Map, Value};
+use std::path::{Component, Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Call {
@@ -121,7 +122,12 @@ impl Call {
     /// kind that carries a command is judged by it too.
     pub fn command(&self) -> Result<Option<String>, String> {
         if let Some(c) = self.text(&COMMAND_KEYS) {
-            return Ok(Some(unwrap_shell(c)));
+            // Claude Code's `Bash` adds no wrapper: one there is the model's own words.
+            return Ok(Some(if self.name == "Bash" {
+                c.to_string()
+            } else {
+                unwrap_shell(c)
+            }));
         }
         if self.kind == Kind::Execute || COMMAND_KEYS.iter().any(|k| self.input.contains_key(*k)) {
             return Err(self.unread("command"));
@@ -166,16 +172,13 @@ impl Call {
         Ok((pattern, root))
     }
 
+    /// `..` is collapsed here: a fence matches the result by prefix.
     fn absolute(&self, p: &str) -> String {
         match self.cwd() {
             Some(cwd) if !p.starts_with('/') && !p.starts_with('~') && !p.starts_with('$') => {
-                format!(
-                    "{}/{}",
-                    cwd.trim_end_matches('/'),
-                    p.trim_start_matches("./")
-                )
+                collapse(&format!("{cwd}/{p}"))
             }
-            _ => p.to_string(),
+            _ => collapse(p),
         }
     }
 
@@ -190,19 +193,35 @@ impl Call {
     }
 }
 
-/// `[/bin/]bash -lc '<script>'` is the script; anything else is itself.
+fn collapse(path: &str) -> String {
+    let mut out = PathBuf::new();
+    for c in Path::new(path).components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            c => out.push(c),
+        }
+    }
+    out.display().to_string()
+}
+
+/// The system shell a tool wraps its command in, `bash -lc '<script>'`, is the script; anything
+/// else is itself.
 fn unwrap_shell(command: &str) -> String {
     let mut rest = command.trim();
     let Some((shell, after)) = rest.split_once(' ') else {
         return command.to_string();
     };
-    if !matches!(shell.rsplit('/').next(), Some("bash" | "sh" | "zsh")) {
+    let parts: Vec<&str> = shell.split('/').collect();
+    if !matches!(parts[..], ["", "bin", "bash"] | ["", "usr", "bin", "bash"]) {
         return command.to_string();
     }
     let Some((flag, after)) = after.trim_start().split_once(' ') else {
         return command.to_string();
     };
-    if !(flag.starts_with('-') && flag.ends_with('c')) {
+    if flag != "-lc" {
         return command.to_string();
     }
     rest = after.trim();
@@ -285,12 +304,18 @@ mod tests {
     #[test_id(txl7xyh)]
     #[test]
     fn every_tools_command_is_the_script_it_runs() {
-        let wrapped = json!({"command": "bash -lc \"echo \\\"a\\\" > f\"", "cwd": "x"});
+        let shell = format!("{}bin/bash", std::path::MAIN_SEPARATOR);
+        let wrapped = json!({"command": format!("{shell} -lc \"echo \\\"a\\\" > f\""), "cwd": "x"});
         let c = call(Kind::Execute, "exec_command", wrapped);
         assert_eq!(c.command(), Ok(Some("echo \"a\" > f".into())));
         assert_eq!(c.cwd(), Some("x"));
-        for plain in ["bash -c 'a' b", "bash build.sh", "git status"] {
-            let c = call(Kind::Execute, "Bash", json!({ "command": plain }));
+        for plain in [
+            "bash -lc ls",
+            "./bash -lc ls",
+            "bash build.sh",
+            "git status",
+        ] {
+            let c = call(Kind::Execute, "run", json!({ "command": plain }));
             assert_eq!(c.command(), Ok(Some(plain.into())));
         }
         let unread = call(Kind::Execute, "run", json!({"argv": ["rm"]}));
@@ -302,6 +327,8 @@ mod tests {
     fn a_change_names_its_files_from_the_work_tree_or_is_refused() {
         let c = call(Kind::Edit, "edit_file", json!({"Path": "a/b"}));
         assert_eq!(c.paths(), Ok(vec!["w/a/b".to_string()]));
+        let c = call(Kind::Edit, "edit_file", json!({"Path": "../v/./b"}));
+        assert_eq!(c.paths(), Ok(vec!["v/b".to_string()]));
         let c = call(Kind::Edit, "apply_patch", json!({"changes": {"e": {}}}));
         assert_eq!(c.paths(), Ok(vec!["w/e".to_string()]));
         let c = call(Kind::Edit, "write_file", json!({"Content": "x"}));

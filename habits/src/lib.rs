@@ -34,26 +34,34 @@ struct Input {
     hook_event_name: Option<String>,
 }
 
-/// What a hook asked about: its event, and the files its call changed.
-fn asked(raw: &str) -> Option<(Input, Vec<String>)> {
-    if let Ok(call) = saga::Call::read(raw) {
-        let files = changed_by(&call);
+/// What a hook asked about: its event, and the files its call changed. `Err` names what of the
+/// call could not be read.
+fn asked(raw: &str) -> Result<(Input, Vec<String>), String> {
+    let value: serde_json::Value =
+        serde_json::from_str(raw).map_err(|e| format!("an input that is not JSON: {e}"))?;
+    if value.get("entry").is_some() {
+        let call = saga::Call::read(raw)?;
+        let files = changed_by(&call)?;
         let input = Input {
             session_id: call.session,
             cwd: call.work_tree,
             hook_event_name: None,
         };
-        return Some((input, files));
+        return Ok((input, files));
     }
-    let input: Input = serde_json::from_str(raw).ok()?;
-    let files = saga_claude::hook_call(raw).map_or_else(|_| Vec::new(), |c| changed_by(&c));
-    Some((input, files))
+    let input: Input =
+        serde_json::from_value(value).map_err(|e| format!("an unreadable payload: {e}"))?;
+    if input.hook_event_name.as_deref() == Some("Stop") {
+        return Ok((input, Vec::new()));
+    }
+    let files = changed_by(&saga_claude::hook_call(raw)?)?;
+    Ok((input, files))
 }
 
-fn changed_by(call: &saga::Call) -> Vec<String> {
+fn changed_by(call: &saga::Call) -> Result<Vec<String>, String> {
     match call.kind {
-        saga::Kind::Edit | saga::Kind::Move => call.paths().unwrap_or_default(),
-        _ => Vec::new(),
+        saga::Kind::Edit | saga::Kind::Move => call.paths(),
+        _ => Ok(Vec::new()),
     }
 }
 
@@ -63,7 +71,13 @@ enum Outcome {
 }
 
 pub fn dispatch(raw: &str, state_dir: &Path, sink: &MetricsSink) -> Option<String> {
-    let (input, files) = asked(raw)?;
+    let (input, files) = match asked(raw) {
+        Ok(read) => read,
+        Err(why) => {
+            let msg = format!("habits: the call cannot be read ({why}); no habits ran");
+            return Some(answer(None, &msg));
+        }
+    };
     let cwd = PathBuf::from(input.cwd.as_deref()?);
     let root = repo_root(&cwd);
     let session = input
@@ -474,5 +488,15 @@ mod asked_tests {
         }
         let read = line("read_file", "read", r#"{"Path":"a.rs"}"#);
         assert!(asked(&read).unwrap().1.is_empty());
+        let unnamed = line("write_file", "edit", r#"{"Content":"x"}"#);
+        let other = agy.replace("\"version\":1", "\"version\":2");
+        for (raw, why) in [
+            (unnamed.as_str(), "no file path"),
+            (other.as_str(), "saga version 2"),
+            ("nonsense", "not JSON"),
+        ] {
+            let e = asked(raw).err().unwrap();
+            assert!(e.contains(why), "{raw}: {e}");
+        }
     }
 }
