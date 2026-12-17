@@ -46,6 +46,9 @@ fn bare_git(dir: &Path, args: &[&str]) -> Result<String, String> {
     Err(String::from_utf8_lossy(&o.stderr).trim().to_string())
 }
 
+/// (set by the activation, ref, the sha it moves to)
+type LandsDuring = (std::rc::Rc<Cell<bool>>, String, String);
+
 #[derive(Default)]
 struct FGit {
     refs: RefCell<BTreeMap<String, String>>,
@@ -62,7 +65,7 @@ struct FGit {
     /// Where a ref stands from its second read on: a push that moved it.
     after_read: RefCell<BTreeMap<String, String>>,
     /// Where a ref stands once the flag is set: a landing made during an activation.
-    after_activate: RefCell<Option<(std::rc::Rc<Cell<bool>>, String, String)>>,
+    after_activate: RefCell<Option<LandsDuring>>,
     /// Fetches that succeed before `fetch_err` applies.
     fetch_ok_first: Cell<usize>,
     /// `git branch -f` refuses a branch checked out in a worktree.
