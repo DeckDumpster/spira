@@ -185,7 +185,7 @@ impl Splitter {
         if self.redirect {
             let t = std::mem::take(&mut self.target);
             let t = t.trim_matches(['"', '\'']).to_string();
-            if !t.is_empty() && t != "/dev/null" {
+            if !t.is_empty() && t != system_paths::DEV_NULL {
                 self.current.writes.push(t);
             }
             self.redirect = false;
@@ -554,7 +554,7 @@ mod tests {
     fn verdict(kind: Kind, name: &str, input: Value) -> Verdict {
         let call = Call {
             at: 0,
-            work_tree: Some("/w".into()),
+            work_tree: Some("w".into()),
             session: None,
             id: "c".into(),
             kind,
@@ -563,7 +563,7 @@ mod tests {
             background: Told::Not,
             speaker: Speaker::Agent,
         };
-        judge(&call, ALLOW, DENY, None, "/h")
+        judge(&call, ALLOW, DENY, None, "h")
     }
 
     fn runs(command: &str) -> bool {
@@ -608,14 +608,22 @@ mod tests {
     #[test]
     fn a_change_a_read_and_a_tool_are_judged_by_the_rules_that_name_them() {
         let v = |k, n, i| verdict(k, n, i) == Verdict::Allow;
-        assert!(v(Kind::Edit, "Write", json!({"file_path": "/s/a"})));
+        assert!(v(
+            Kind::Edit,
+            "Write",
+            json!({"file_path": format!("{}s/a", system_paths::ROOT)})
+        ));
         assert!(v(Kind::Edit, "write_file", json!({"Path": "out/a"})));
-        assert!(!v(Kind::Edit, "Write", json!({"file_path": "/w/src/a"})));
-        assert!(v(Kind::Read, "Read", json!({"file_path": "/etc/hosts"})));
+        assert!(!v(Kind::Edit, "Write", json!({"file_path": "src/a"})));
+        assert!(v(
+            Kind::Read,
+            "Read",
+            json!({"file_path": format!("{}/hosts", system_paths::ETC)})
+        ));
         assert!(!v(
             Kind::Read,
             "read_file",
-            json!({"Path": "/proc/1/environ"})
+            json!({"Path": format!("{}/1/environ", system_paths::PROC)})
         ));
         assert!(v(Kind::Other, "TodoWrite", json!({})));
         assert!(!v(Kind::Other, "Skill", json!({})));

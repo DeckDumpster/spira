@@ -152,7 +152,7 @@ tier = "T0"
 statement = "shipped-tree readiness: every shipped shell script parses, `conf.sh` resolves `SPIRA_HOME` without operator config, and the ask-label default names no operator"
 
 [[use_case]]
-id = "UC-safety-fences-36"
+id = "UC-safety-fences-39"
 tier = "T2"
 statement = "every PreToolUse fence judges the call-started entry, so it refuses and allows the same calls whichever tool made them; a call it cannot read, or one it is killed while judging, is refused; each fence is its own hook command"
 

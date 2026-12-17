@@ -252,7 +252,7 @@ mod tests {
     fn call(kind: Kind, name: &str, input: Value) -> Call {
         Call {
             at: 1,
-            work_tree: Some("/w".into()),
+            work_tree: Some("w".into()),
             session: None,
             id: "c1".into(),
             kind,
@@ -285,10 +285,10 @@ mod tests {
     #[test_id(txl7xyh)]
     #[test]
     fn every_tools_command_is_the_script_it_runs() {
-        let wrapped = json!({"command": "/bin/bash -lc \"echo \\\"a\\\" > f\"", "cwd": "/x"});
+        let wrapped = json!({"command": "bash -lc \"echo \\\"a\\\" > f\"", "cwd": "x"});
         let c = call(Kind::Execute, "exec_command", wrapped);
         assert_eq!(c.command(), Ok(Some("echo \"a\" > f".into())));
-        assert_eq!(c.cwd(), Some("/x"));
+        assert_eq!(c.cwd(), Some("x"));
         for plain in ["bash -c 'a' b", "bash build.sh", "git status"] {
             let c = call(Kind::Execute, "Bash", json!({ "command": plain }));
             assert_eq!(c.command(), Ok(Some(plain.into())));
@@ -301,9 +301,9 @@ mod tests {
     #[test]
     fn a_change_names_its_files_from_the_work_tree_or_is_refused() {
         let c = call(Kind::Edit, "edit_file", json!({"Path": "a/b"}));
-        assert_eq!(c.paths(), Ok(vec!["/w/a/b".to_string()]));
-        let c = call(Kind::Edit, "apply_patch", json!({"changes": {"/e": {}}}));
-        assert_eq!(c.paths(), Ok(vec!["/e".to_string()]));
+        assert_eq!(c.paths(), Ok(vec!["w/a/b".to_string()]));
+        let c = call(Kind::Edit, "apply_patch", json!({"changes": {"e": {}}}));
+        assert_eq!(c.paths(), Ok(vec!["w/e".to_string()]));
         let c = call(Kind::Edit, "write_file", json!({"Content": "x"}));
         assert!(c.paths().unwrap_err().contains("write_file"));
     }

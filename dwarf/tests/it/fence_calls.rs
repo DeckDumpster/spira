@@ -208,7 +208,13 @@ impl World {
     fn hook_input(&self, fence: &str, tool: Tool, act: &Act, cwd: &Path) -> (String, String) {
         let cwd = cwd.display().to_string();
         let path = |p: &Path| p.display().to_string();
-        let wrapped = |c: &str| format!("/bin/bash -lc '{}'", c.replace('\'', "'\\''"));
+        let wrapped = |c: &str| {
+            format!(
+                "{}/bash -lc '{}'",
+                system_paths::BIN,
+                c.replace('\'', "'\\''")
+            )
+        };
         if tool == Tool::Claude {
             let (name, input) = match act {
                 Act::Run(c) => ("Bash", json!({ "command": c })),
@@ -338,7 +344,7 @@ fn said(o: &Output) -> String {
     )
 }
 
-// covers: UC-safety-fences-36
+// covers: UC-safety-fences-39
 #[test_id(t1fc001)]
 #[test]
 fn each_fence_refuses_and_allows_the_same_calls_from_every_tool() {
@@ -392,7 +398,7 @@ fn recorded() -> Vec<String> {
     out
 }
 
-// covers: UC-safety-fences-36
+// covers: UC-safety-fences-39
 #[test_id(t1fc002)]
 #[test]
 fn each_fence_judges_and_allows_every_recorded_call() {
@@ -413,7 +419,7 @@ fn each_fence_judges_and_allows_every_recorded_call() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-// covers: UC-safety-fences-36
+// covers: UC-safety-fences-39
 #[test_id(t1fc003)]
 #[test]
 fn each_fence_refuses_what_it_cannot_read_and_says_why() {
@@ -470,7 +476,7 @@ fn descendants(pid: u32, out: &mut Vec<u32>) {
 }
 
 fn is_judge(pid: u32) -> bool {
-    std::fs::read(format!("/proc/{pid}/cmdline"))
+    std::fs::read(format!("{}/{pid}/cmdline", system_paths::PROC))
         .is_ok_and(|c| c.split(|b| *b == 0).any(|a| a == b"--judge"))
 }
 
@@ -507,7 +513,7 @@ fn killed_while_judging(w: &World, fence: &str, sig: i32) -> Output {
     child.wait_with_output().unwrap()
 }
 
-// covers: UC-safety-fences-36
+// covers: UC-safety-fences-39
 #[test_id(t1fc004)]
 #[test]
 fn a_fence_killed_while_it_judges_refuses_the_call_and_the_others_still_judge() {

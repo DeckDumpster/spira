@@ -51,7 +51,7 @@ Every refusal must name the rule, the correct path and the override. Every fence
 | UC-safety-fences-32 | Spike confinement: `confine.sh` refuses a spike branch touching files outside `SPIRA_SPIKE_PATHS`, matching by path prefix against the merge base and binding to the spike persona. An unreadable bead fails open (documented). `landing.sh` reopens an unconfined spike without merging it and keeps the branch. | C, FC, CFG | T2 (confine) + T3 (landing) | batch / main |
 | UC-safety-fences-33 | Runes integrity: every `{{PLACEHOLDER}}` is rendered by its program, every command a brief names exists, every rune parses, spike/ops brief clauses are present, and `bd reopen` is called only through `bead_reopen`. | K | T0 | cert |
 | UC-safety-fences-34 | Shipped-tree readiness: every shipped shell script parses, `conf.sh` resolves `SPIRA_HOME` without operator config, and the ask-label default names no operator. | K, CFG | T0 | cert |
-| UC-safety-fences-36 | Every PreToolUse fence judges the call-started entry, so it refuses and allows the same calls whichever tool made them. A call it cannot read, or one it is killed while judging, is refused. Each fence is its own hook command. | C, FC, K | T2 | batch |
+| UC-safety-fences-39 | Every PreToolUse fence judges the call-started entry, so it refuses and allows the same calls whichever tool made them. A call it cannot read, or one it is killed while judging, is refused. Each fence is its own hook command. | C, FC, K | T2 | batch |
 
 ---
 
