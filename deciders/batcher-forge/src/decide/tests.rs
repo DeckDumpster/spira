@@ -804,13 +804,20 @@ fn a_refusal_naming_no_member_is_told_once_and_not_cut_again_until_the_round_wou
 #[test]
 fn a_refusal_that_could_not_be_acted_on_is_not_left_silent() {
     let (_, d) = refused(&["b1", "b2"], &[("b2", "brings x")]);
-    let failed = turn(
-        answer(&d, WITHDRAW, Outcome::Failed("store down".into())),
-        &d.carry,
-        &none(),
+    let fail = |carried: &Kept| {
+        let down = Outcome::Failed("store down".into());
+        turn(answer(&d, WITHDRAW, down), carried, &none())
+    };
+    let failed = fail(&d.carry);
+    assert!(names(&failed).is_empty(), "it may pass by itself");
+    assert_eq!(
+        names(&look(&failed.carry, pooled(&["b1", "b2"]))),
+        [FETCH, ASSEMBLE]
     );
-    assert_eq!(names(&failed), [TELL]);
-    assert!(leg_asked(&failed, TELL).why.contains("b2 could not be sent back"));
+    let twice = fail(&failed.carry);
+    assert_eq!(names(&twice), [TELL]);
+    assert!(leg_asked(&twice, TELL).why.contains("b2 could not be sent back"));
+    assert!(names(&fail(&twice.carry)).is_empty(), "told once");
     let again = turn(answer(&d, WITHDRAW, lost()), &d.carry, &none());
     assert_eq!(names(&again), [WITHDRAW]);
     let (_, d) = refused(&["b1"], &[]);

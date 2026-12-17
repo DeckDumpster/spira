@@ -257,6 +257,9 @@ pub struct RepoCarry {
     /// The selection key and base of a round whose open was refused: not cut again while both hold.
     #[serde(default)]
     pub refused: Option<(String, String)>,
+    /// Per member a refusal is for: how often running it has not been sent back.
+    #[serde(default)]
+    pub unsent_back: BTreeMap<String, u32>,
 }
 
 /// A carry may hold a bare count, whose tip is unknown: it matches none, so the next conflict
@@ -405,6 +408,7 @@ impl Machine<'_> {
             held_keys: kept.held_keys,
             left_noted: kept.left_noted,
             refused: kept.refused,
+            unsent_back: kept.unsent_back,
             ..RepoCarry::default()
         };
     }
@@ -555,10 +559,18 @@ impl Machine<'_> {
             (State::Assembling, ASSEMBLE) if lost => self.acts.push(leg.act(effect)),
             (State::Opening, BATCH_OPEN) if lost => self.open(open),
             (_, WITHDRAW) if lost && !leg.members.is_empty() => self.acts.push(leg.act(effect)),
-            // The member it could not send back holds the batch as surely as a refusal naming none.
+            // The refusal is met and the send-back asked again; one that keeps failing is told.
             (_, WITHDRAW) if !ok && !leg.members.is_empty() => {
-                let why = format!("{} could not be sent back: {}", leg.bead, body.trim());
-                self.tell(leg.members.clone(), &why);
+                self.rc.refused = None;
+                let failed = self.rc.unsent_back.entry(leg.bead.clone()).or_default();
+                *failed += 1;
+                if *failed == 2 {
+                    let why = format!("{} could not be sent back: {}", leg.bead, body.trim());
+                    self.tell(leg.members.clone(), &why);
+                }
+            }
+            (_, WITHDRAW) if !leg.members.is_empty() => {
+                self.rc.unsent_back.remove(&leg.bead);
             }
             // Untold, the refusal is met and told again.
             (_, TELL) if !ok => self.rc.refused = None,
