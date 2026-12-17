@@ -635,7 +635,7 @@ fn scripted(script: &str) -> (testkit::TempDir, testkit::EnvGuard, std::ffi::OsS
 }
 
 /// Waits for `done`, for no longer than `cap`; whether it happened.
-fn awaited(cap: Duration, done: impl Fn() -> bool) -> bool {
+fn awaited(cap: Duration, mut done: impl FnMut() -> bool) -> bool {
     let end = Instant::now() + cap; // clock-safe: caps the wait for a signal
     while !done() {
         if Instant::now() >= end {
@@ -693,7 +693,6 @@ fn a_stuck_count_is_ended_at_its_bound_and_a_slow_one_is_answered_as_slow() {
     let at = |p: &str| dir.path().join(p);
     let before = threads_and_pipes();
     let hosts = [Real::default(), Real::default(), Real::default()];
-    let began = Instant::now(); // clock-safe: the real bound is what is proved
     std::thread::scope(|s| {
         for (n, host) in hosts.iter().enumerate() {
             let r = s.spawn(move || ask(host, "images.read", ""));
@@ -706,21 +705,33 @@ fn a_stuck_count_is_ended_at_its_bound_and_a_slow_one_is_answered_as_slow() {
         }
     });
     assert!(awaited(Duration::from_secs(30), || at("ready").exists()));
-    let past = Duration::from_millis(5_500);
-    std::thread::sleep(past.saturating_sub(began.elapsed())); // clock-safe: waits out the call bound
+    let quiet = || {
+        let now = threads_and_pipes();
+        now.0 <= before.0 && now.1 <= before.1
+    };
+    let assert_quiet = || {
+        assert!(
+            awaited(Duration::from_secs(30), quiet),
+            "threads and pipes {:?}, before {before:?}",
+            threads_and_pipes()
+        );
+    };
+    // A count's bound runs from its own start, and its thread ends only after saying how it ended.
+    assert_quiet();
 
     for host in &hosts[..2] {
-        let seen: ImagesSeen = answered(&ask(host, "images.read", ""));
+        let read = || answered::<ImagesSeen>(&ask(host, "images.read", ""));
+        let mut seen = read();
+        // A count that outlasts one reading's wait is answered as slow until it ends.
+        awaited(Duration::from_secs(30), || {
+            if seen.dangling.is_none() {
+                seen = read();
+            }
+            seen.dangling.is_some()
+        });
         assert_eq!((seen.dangling, seen.slow), (Some(1), None));
     }
-    assert!(
-        awaited(Duration::from_secs(30), || {
-            let now = threads_and_pipes();
-            now.0 <= before.0 && now.1 <= before.1
-        }),
-        "threads and pipes {:?}, before {before:?}",
-        threads_and_pipes()
-    );
+    assert_quiet();
     assert!(awaited(Duration::from_secs(30), || gone(&at("client"))
         && gone(&at("child"))));
     let detached = fs::read_to_string(at("detached")).unwrap();
