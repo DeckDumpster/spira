@@ -25,7 +25,7 @@ behavior:
   event_scheduler: "OFF"
   auto_gc_behavior:
     enable: true
-    archive_level: 1
+    archive_level: 0
 
 system_variables:
   dolt_stats_enabled: 0
