@@ -162,6 +162,8 @@ pub struct Mutation {
     id: String,
     ops: Vec<Op>,
     forced: bool,
+    /// The description as last read, which an edit's record is cut against.
+    was_described: String,
 }
 
 /// What the store has, as far as the statements need to know it.
@@ -337,6 +339,7 @@ impl Mutation {
             id: id.into(),
             ops,
             forced: a.contains(&"--force"),
+            was_described: String::new(),
         })
     }
 
@@ -410,62 +413,77 @@ impl Mutation {
     pub fn script_in(&self, db: &str, env: &Env, reach: &[String]) -> Vec<String> {
         let id = escape(&self.id);
         let lit = |s: &str| format!("'{}'", escape(s));
-        let before = before_json(db, &id);
         let mut s = vec!["BEGIN".to_string()];
         let mut columns_done = false;
         for (n, op) in self.ops.iter().enumerate() {
-            let settled = |column: &str| {
-                format!("UPDATE {db}.events SET new_value = (SELECT JSON_OBJECT('{column}', {column}) FROM {db}.issues WHERE id = '{id}') WHERE id = @event{n}")
+            let held = |pair: &str| {
+                format!("(SELECT JSON_OBJECT({pair}) FROM {db}.issues WHERE id = '{id}')")
+            };
+            let settled = |pair: &str| {
+                format!(
+                    "UPDATE {db}.events SET new_value = {} WHERE id = @event{n}",
+                    held(pair)
+                )
             };
             let filed = |old: &str| {
                 format!("INSERT INTO {db}.events (id, issue_id, event_type, actor, old_value, new_value, comment, created_at) VALUES (@event{n}, '{id}', 'updated', '{ACTOR}', {old}, NULL, NULL, UTC_TIMESTAMP())")
             };
+            let mut column = |pair: &str, change: String| {
+                s.push(format!("SET @event{n} = UUID()"));
+                s.push(filed(&held(pair)));
+                s.push(change);
+                s.push(settled(pair));
+            };
             match op {
-                Op::LabelAdd(l) => s.extend(label_add_sql(db, &self.id, l)),
-                Op::LabelRemove(l) => s.extend(label_remove_sql(db, &self.id, l)),
-                Op::Note { writer, text } => {
-                    s.push(format!("SET @event{n} = UUID()"));
-                    s.push(filed(&before));
-                    s.push(format!(
-                        "UPDATE {db}.issues SET metadata = {} WHERE id = '{id}'",
-                        record_set(&appended(writer, text))
-                    ));
-                    s.push(format!("UPDATE {db}.issues SET notes = CASE WHEN notes IS NULL OR notes = '' THEN {t} ELSE CONCAT(notes, CHAR(10), {t}) END WHERE id = '{id}'", t = lit(text)));
-                    s.push(settled("notes"));
-                }
-                Op::Comment(t) => {
-                    s.push(format!("INSERT INTO {db}.comments (id, issue_id, author, text, created_at) VALUES (UUID(), '{id}', '{ACTOR}', {}, UTC_TIMESTAMP())", lit(t)));
-                }
                 Op::Metadata(k, v) => {
-                    s.push(format!("SET @event{n} = UUID()"));
-                    s.push(filed(&before));
-                    s.push(format!("UPDATE {db}.issues SET metadata = JSON_SET(COALESCE(metadata, JSON_OBJECT()), '$.\"{}\"', {}) WHERE id = '{id}'", escape(k), metadata_value(v)));
-                    s.push(settled("metadata"));
+                    let k = escape(k);
+                    column(
+                        &format!("'metadata', JSON_OBJECT('{k}', JSON_EXTRACT(metadata, '$.\"{k}\"'))"),
+                        format!("UPDATE {db}.issues SET metadata = JSON_SET(COALESCE(metadata, JSON_OBJECT()), '$.\"{k}\"', {}) WHERE id = '{id}'", metadata_value(v)),
+                    );
                 }
-                Op::Priority(p) => {
-                    s.push(format!("SET @event{n} = UUID()"));
-                    s.push(filed(&before));
-                    s.push(format!(
-                        "UPDATE {db}.issues SET priority = {p} WHERE id = '{id}'"
-                    ));
-                    s.push(settled("priority"));
-                }
-                Op::ExternalRef(r) => {
-                    s.push(format!("SET @event{n} = UUID()"));
-                    s.push(filed(&before));
-                    s.push(format!(
+                Op::Priority(p) => column(
+                    "'priority', priority",
+                    format!("UPDATE {db}.issues SET priority = {p} WHERE id = '{id}'"),
+                ),
+                Op::ExternalRef(r) => column(
+                    "'external_ref', external_ref",
+                    format!(
                         "UPDATE {db}.issues SET external_ref = {} WHERE id = '{id}'",
                         if r.is_empty() {
                             "NULL".to_string()
                         } else {
                             lit(r)
                         }
+                    ),
+                ),
+                Op::LabelAdd(l) => s.extend(label_add_sql(db, &self.id, l)),
+                Op::LabelRemove(l) => s.extend(label_remove_sql(db, &self.id, l)),
+                // The notes before are the notes after less this text, so only the text is kept.
+                Op::Note { writer, text } => {
+                    s.push(format!("SET @event{n} = UUID()"));
+                    s.push(filed("NULL"));
+                    s.push(format!(
+                        "UPDATE {db}.issues SET metadata = {} WHERE id = '{id}'",
+                        record_set(&appended(writer, text))
                     ));
-                    s.push(settled("external_ref"));
+                    s.push(format!("UPDATE {db}.issues SET notes = CASE WHEN notes IS NULL OR notes = '' THEN {t} ELSE CONCAT(notes, CHAR(10), {t}) END WHERE id = '{id}'", t = lit(text)));
+                    s.push(format!("UPDATE {db}.events SET new_value = JSON_OBJECT('notes_added', {}, 'writer', {}) WHERE id = @event{n}", lit(text), lit(writer)));
+                }
+                Op::Comment(t) => {
+                    s.push(format!("INSERT INTO {db}.comments (id, issue_id, author, text, created_at) VALUES (UUID(), '{id}', '{ACTOR}', {}, UTC_TIMESTAMP())", lit(t)));
                 }
                 op if op.is_column() => {
                     if !std::mem::replace(&mut columns_done, true) {
-                        s.extend(columns_sql(db, &self.id, &self.ops, n, env, reach));
+                        s.extend(columns_sql(
+                            db,
+                            &self.id,
+                            &self.ops,
+                            &self.was_described,
+                            n,
+                            env,
+                            reach,
+                        ));
                     }
                 }
                 Op::Close { reason, .. } => s.extend(close_sql(db, &self.id, reason, env, reach)),
@@ -581,14 +599,48 @@ fn event_row(
     format!("INSERT INTO {db}.events (id, issue_id, event_type, actor, old_value, new_value, comment, created_at) SELECT UUID(), '{id}', '{kind}', '{ACTOR}', {old}, {new}, {comment}, UTC_TIMESTAMP() FROM DUAL{guard}")
 }
 
-fn before_json(db: &str, id: &str) -> String {
-    let stamp = |column: &str| format!("DATE_FORMAT({column}, '%Y-%m-%dT%H:%i:%sZ')");
-    format!(
-        "(SELECT JSON_MERGE_PATCH('{{}}', JSON_OBJECT('id', id, 'title', title, 'description', NULLIF(description, ''), 'design', NULLIF(design, ''), 'acceptance_criteria', NULLIF(acceptance_criteria, ''), 'notes', NULLIF(notes, ''), 'spec_id', NULLIF(spec_id, ''), 'status', status, 'priority', priority, 'issue_type', issue_type, 'assignee', NULLIF(assignee, ''), 'estimated_minutes', estimated_minutes, 'owner', NULLIF(owner, ''), 'created_at', {}, 'created_by', NULLIF(created_by, ''), 'updated_at', {}, 'closed_at', {}, 'close_reason', NULLIF(close_reason, ''), 'external_ref', NULLIF(external_ref, ''), 'metadata', NULLIF(metadata, JSON_OBJECT()), 'labels', NULLIF((SELECT JSON_ARRAYAGG(label) FROM (SELECT label FROM {db}.labels WHERE issue_id = '{id}' ORDER BY label) AS l), JSON_ARRAY()))) FROM {db}.issues WHERE id = '{id}')",
-        stamp("created_at"),
-        stamp("updated_at"),
-        stamp("closed_at")
-    )
+/// The characters `old` and `new` share at the start, and at the end of what is left.
+fn shared_ends(old: &str, new: &str) -> (usize, usize) {
+    let start = old
+        .chars()
+        .zip(new.chars())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let room = old.chars().count().min(new.chars().count()) - start;
+    let end = old
+        .chars()
+        .rev()
+        .zip(new.chars().rev())
+        .take(room)
+        .take_while(|(a, b)| a == b)
+        .count();
+    (start, end)
+}
+
+/// A description edit's record: the span it replaced, at character `at`. `@kept{n}` is 0 when
+/// the row no longer matches what was read, and then the span is the whole text.
+struct Span {
+    n: usize,
+    start: usize,
+    end: usize,
+}
+
+impl Span {
+    fn check(&self, db: &str, id: &str, new: &str) -> String {
+        let Span { n, start, end } = *self;
+        let head: String = new.chars().take(start).collect();
+        let tail: String = new.chars().skip(new.chars().count() - end).collect();
+        format!("SET @kept{n} = (SELECT CHAR_LENGTH(description) >= {} AND LEFT(description, {start}) = '{}' AND RIGHT(description, {end}) = '{}' FROM {db}.issues WHERE id = '{id}')", start + end, escape(&head), escape(&tail))
+    }
+
+    fn pairs(&self, key: &str) -> String {
+        let Span { n, start, end } = *self;
+        let (start, end) = (
+            format!("IF(@kept{n}, {start}, 0)"),
+            format!("IF(@kept{n}, {end}, 0)"),
+        );
+        format!("'description_at', {start}, '{key}', SUBSTRING(description, {start} + 1, CHAR_LENGTH(description) - {start} - {end})")
+    }
 }
 
 /// A status, assignee and description edit made by one `update`: one row change, one event.
@@ -596,6 +648,7 @@ fn columns_sql(
     db: &str,
     bead: &str,
     ops: &[Op],
+    was_described: &str,
     n: usize,
     env: &Env,
     reach: &[String],
@@ -624,7 +677,8 @@ fn columns_sql(
         }
         None => "'updated'".to_string(),
     };
-    let (mut sets, mut keys) = (Vec::new(), Vec::new());
+    let (mut sets, mut before, mut after) = (Vec::new(), Vec::new(), Vec::new());
+    let mut span = None;
     if let Some(v) = status {
         let v = lit(v);
         sets.push(format!("status = {v}"));
@@ -641,15 +695,21 @@ fn columns_sql(
         sets.push(format!(
             "pinned = CASE WHEN pinned = 1 AND {v} <> 'pinned' THEN 0 ELSE pinned END"
         ));
-        keys.push("'status', status");
+        before.push("'status', status".to_string());
+        after.push("'status', status".to_string());
     }
     if let Some(v) = assignee {
         sets.push(format!("assignee = {}", lit(v)));
-        keys.push("'assignee', assignee");
+        before.push("'assignee', assignee".to_string());
+        after.push("'assignee', assignee".to_string());
     }
     if let Some(v) = description {
         sets.push(format!("description = {}", lit(v)));
-        keys.push("'description', description");
+        let (start, end) = shared_ends(was_described, v);
+        let cut = Span { n, start, end };
+        before.push(cut.pairs("description_cut"));
+        after.push(cut.pairs("description_added"));
+        span = Some(cut.check(db, id, v));
     }
     sets.push("updated_at = UTC_TIMESTAMP()".to_string());
     sets.push(format!("row_lock = {ROW_LOCK}"));
@@ -657,10 +717,13 @@ fn columns_sql(
         format!("SET @event{n} = UUID()"),
         format!("SET @was{n} = (SELECT status FROM {db}.issues WHERE id = '{id}')"),
         format!("SET @holder{n} = (SELECT COALESCE(assignee, '') FROM {db}.issues WHERE id = '{id}')"),
-        format!("INSERT INTO {db}.events (id, issue_id, event_type, actor, old_value, new_value, comment, created_at) VALUES (@event{n}, '{id}', {kind}, '{ACTOR}', {}, NULL, NULL, UTC_TIMESTAMP())", before_json(db, id)),
+        format!("INSERT INTO {db}.events (id, issue_id, event_type, actor, old_value, new_value, comment, created_at) VALUES (@event{n}, '{id}', {kind}, '{ACTOR}', (SELECT JSON_OBJECT({}) FROM {db}.issues WHERE id = '{id}'), NULL, NULL, UTC_TIMESTAMP())", before.join(", ")),
         format!("UPDATE {db}.issues SET {} WHERE id = '{id}'", sets.join(", ")),
-        format!("UPDATE {db}.events SET new_value = (SELECT JSON_OBJECT({}) FROM {db}.issues WHERE id = '{id}') WHERE id = @event{n}", keys.join(", ")),
+        format!("UPDATE {db}.events SET new_value = (SELECT JSON_OBJECT({}) FROM {db}.issues WHERE id = '{id}') WHERE id = @event{n}", after.join(", ")),
     ];
+    if let Some(check) = span {
+        s.insert(1, check);
+    }
     if env.leases && (status.is_some() || assignee.is_some()) {
         let now_status = status.map_or(format!("@was{n}"), |v| lit(v));
         let now_holder = assignee.map_or(format!("@holder{n}"), |v| lit(v));
@@ -1315,6 +1378,8 @@ fn serve(w: &Writer, m: &Mutation) -> Result<Option<String>, Failure> {
     if let Some(Op::SetState { dimension, value }) = m.ops.first() {
         return verbs::set_state(w, m.bead(), dimension, value);
     }
+    let mut m = m;
+    m.was_described = cell(me, "description");
     let env = env_of(w)?;
     let reach = reach_of(w, &m.seeds())?;
     verbs::transact(&verb_of(&m.argv), w, &m.script_in(db, &env, &reach))?;
@@ -2977,34 +3042,56 @@ mod tests {
 
     #[test_id(t0o2faq)]
     #[test]
-    fn an_update_event_carries_the_issue_as_it_was_and_the_value_it_became() {
-        for s in [
-            script(&["note", "sp-a", "t", "--writer", "bead.sh"], None),
-            script(&["update", "sp-a", "--set-metadata", "k=v"], None),
-            script(&["update", "sp-a", "-p", "1"], None),
+    fn an_update_event_carries_only_the_columns_it_changed_before_and_after() {
+        for (s, column) in [
+            (
+                script(&["update", "sp-a", "--set-metadata", "k=v"], None),
+                "'metadata', JSON_OBJECT('k', ",
+            ),
+            (
+                script(&["update", "sp-a", "-p", "1"], None),
+                "'priority', priority",
+            ),
         ] {
             assert_eq!(s[1], "SET @event0 = UUID()");
-            assert!(s[2].starts_with("INSERT INTO `beads`.events (id, issue_id, event_type, actor, old_value, new_value, comment, created_at) VALUES (@event0, 'sp-a', 'updated', 'spira-lc', (SELECT JSON_MERGE_PATCH("), "{}", s[2]);
             assert!(
-                s[2].contains("'labels', NULLIF((SELECT JSON_ARRAYAGG(label)"),
+                s[2].contains("'updated'") && s[2].contains(column),
                 "{}",
                 s[2]
             );
-            // A note is two row updates: its record, then its text.
-            let after = s.len() - 3;
+            assert!(!s[2].contains("notes"), "{}", s[2]);
             assert!(
-                s[after].starts_with("UPDATE `beads`.events SET new_value = (SELECT JSON_OBJECT(")
-                    && s[after].ends_with("WHERE id = @event0"),
+                s[4].starts_with("UPDATE `beads`.events SET new_value = (SELECT JSON_OBJECT(")
+                    && s[4].contains(column)
+                    && s[4].ends_with("WHERE id = @event0"),
                 "{}",
-                s[after]
+                s[4]
             );
             assert!(
-                s[after + 1].contains("row_lock = CAST(")
-                    && s[after + 1].contains("updated_at = UTC_TIMESTAMP()"),
+                s[5].contains("row_lock = CAST(") && s[5].contains("updated_at = UTC_TIMESTAMP()"),
                 "{}",
-                s[after + 1]
+                s[5]
             );
         }
+        let n = script(&["note", "sp-a", "t", "--writer", "bead.sh"], None);
+        assert!(
+            n[2].contains("'updated', 'spira-lc', NULL, NULL"),
+            "{}",
+            n[2]
+        );
+        assert_eq!(
+            n[5],
+            "UPDATE `beads`.events SET new_value = JSON_OBJECT('notes_added', 't', 'writer', 'bead.sh') WHERE id = @event0"
+        );
+    }
+
+    #[test_id(tq7c1xn)]
+    #[test]
+    fn the_ends_two_texts_share_are_counted_in_characters_and_never_overlap() {
+        assert_eq!(shared_ends("aéx-tail", "aéyy-tail"), (2, 5));
+        assert_eq!(shared_ends("aaaa", "aa"), (2, 0));
+        assert_eq!(shared_ends("", "new"), (0, 0));
+        assert_eq!(shared_ends("same", "same"), (4, 0));
     }
 
     #[test_id(t4stqo9)]
