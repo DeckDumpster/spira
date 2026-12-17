@@ -850,7 +850,7 @@ impl<'a> Run<'a> {
     }
 
     /// The store's record of `id`, raw and as its row.
-    fn shown(&self, id: &str) -> (String, Option<bd::Row>) {
+    fn shown(&self, id: &str) -> (String, Option<bd::BeadRow>) {
         let raw = bd::json(self.d.bd, &["show", id]);
         let row = bd::first_row(&raw).filter(|r| r.id == id);
         (raw, row)
