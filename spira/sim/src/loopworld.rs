@@ -2806,6 +2806,11 @@ mod declared_causes_tests {
             run.history
         );
         assert!(!heard.iter().any(|h| h.ends_with(" {}")), "{heard:?}");
+        assert!(
+            run.turns["fixture-states"].contains(&runtime::firings::CauseKind::Topic),
+            "{:?}",
+            run.turns
+        );
     }
 
     #[derive(Default)]
