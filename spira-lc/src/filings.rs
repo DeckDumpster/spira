@@ -45,16 +45,11 @@ pub(crate) fn filed(row: Value) {
 
 /// Bead `id` was closed (`closed`) or reopened.
 pub(crate) fn status(id: &str, closed: bool) {
-    let (topic, payload) = status_message(id, closed);
-    hand(topic, payload);
-}
-
-fn status_message(id: &str, closed: bool) -> (String, Value) {
     let status = if closed { "closed" } else { "open" };
-    (
+    hand(
         spira_pub::topics::bead_content(id),
         json!({ "status": status }),
-    )
+    );
 }
 
 /// Hands the publishing thread a message; one that cannot be handed is logged and dropped.
@@ -113,15 +108,5 @@ mod tests {
         assert_eq!(row["labels"][0], "repo:spira");
         assert_eq!(row["metadata"]["drafted_by"], "sp-req");
         assert_eq!(row["issue_type"], "task");
-    }
-
-    #[test_id(tlqj4pa)]
-    #[test]
-    fn a_close_and_a_reopen_are_said_on_the_beads_content_topic() {
-        for (closed, status) in [(true, "closed"), (false, "open")] {
-            let (topic, payload) = status_message("sp-a", closed);
-            assert_eq!(topic, spira_pub::topics::bead_content("sp-a"));
-            assert_eq!(payload["status"], status);
-        }
     }
 }

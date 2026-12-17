@@ -2,7 +2,7 @@
 //! terminal is a condition. A pass runs when what it compares changed or a sustain window ends, and
 //! reads only beads and asks with a change since the last pass plus those still drifted then.
 
-use decider::{Ask, Decider, Decision, Event, Input, Outcome, Values};
+use decider::{Ask, Decider, Decision, Event, Input, Values};
 use serde::{Deserialize, Serialize};
 
 use crate::host_checks_wire::{turn, Carry, Cond, Probe, Reading};
@@ -21,7 +21,8 @@ const MAX_FILE: &str = "SPIRA_CONDITIONS_MAX_FILE";
 pub struct DriftRead {
     pub through: u64,
     pub drifted: Vec<String>,
-    /// When the sustain window the decider armed ends, in ms; the source never says it.
+    /// When a pass is next owed with nothing heard, in ms: a sustain window's end, or the retry of
+    /// an unanswered read. The source never says it.
     #[serde(default)]
     pub due_ms: Option<u64>,
 }
@@ -178,6 +179,8 @@ impl Decider for Decide {
                     next_wake_ms: due,
                 };
             }
+            // Owed until a read answers.
+            carried.own.due_ms = Some(input.now_ms + EVERY_MS);
             for id in heard.content {
                 if !carried.own.drifted.contains(&id) {
                     carried.own.drifted.push(id);
@@ -188,12 +191,11 @@ impl Decider for Decide {
             carried: &carried,
             ..*input
         });
-        let read = matches!(
-            input.event,
-            Event::Answered { asked, outcome: Outcome::Succeeded(_) } if asked.name == READ
-        );
-        if let Some(at) = d.next_wake_ms.filter(|_| read) {
-            d.carry.own.due_ms = Some(at);
+        if matches!(input.event, Event::Answered { asked, .. } if asked.name == READ) {
+            match d.next_wake_ms {
+                Some(at) => d.carry.own.due_ms = Some(at),
+                None => d.next_wake_ms = d.carry.own.due_ms,
+            }
         }
         d
     }

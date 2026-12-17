@@ -104,3 +104,34 @@ fn an_armed_sustain_window_starts_one_pass_and_an_unrelated_message_does_not_dis
     rig.advance(24 * 3_600_000).unwrap();
     assert_eq!(times_asked(&rig, cd::READ), 2, "a raised condition arms nothing more");
 }
+
+#[test_id(tw5c8mf)]
+#[test]
+fn a_read_the_store_did_not_answer_is_asked_again_with_nothing_more_heard() {
+    let (declared, reg) = registration::<cd::Decide>(DECLARATION, CONFIG);
+    let wake = declared_wake::<cd::Decide>(&declared, &Pins::of(CONFIG, std::path::Path::new("run")));
+    let reads = Arc::new(Mutex::new(0));
+    let seen = reads.clone();
+    let mut rig = TaskRig::new(1, reg.with_wake(wake))
+        .expect("the row boots")
+        .double(cd::READ, move |_| {
+            let mut n = seen.lock().unwrap();
+            *n += 1;
+            let read = match *n {
+                1 => Err("cannot tell: deadline".to_string()),
+                _ => Ok(cd::DriftRead::default()),
+            };
+            Ok(serde_json::to_string(&cd::Seen {
+                read,
+                slack: 0,
+                sustain_secs: SUSTAIN_SECS,
+            })
+            .unwrap())
+        })
+        .with_sweep();
+    let (_, stream, tick) = task_kernel::decide::boot(cd::NAME);
+    rig.declare(cd::NAME, stream, tick);
+    assert_eq!(said(&mut rig, "ask/sp-q", ""), 2, "the pass and, a gap on, its retry");
+    rig.advance(24 * 3_600_000).unwrap();
+    assert_eq!(times_asked(&rig, cd::READ), 2, "an answered read arms nothing");
+}

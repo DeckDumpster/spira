@@ -62,7 +62,10 @@ pub(crate) const COMPONENTS: &[Component] = &[
     },
     Component {
         name: "filing publisher",
-        effects: &["publishes bead/<id>/filed as a create commits"],
+        effects: &[
+            "publishes bead/<id>/filed as a create commits",
+            "publishes bead/<id>/content as a close or a reopen commits",
+        ],
     },
     Component {
         name: "topic tap",
