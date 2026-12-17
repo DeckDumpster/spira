@@ -338,7 +338,7 @@ pub fn create_tracking_bead(
     let id = if out.code == 0 && !out.stdout.trim().is_empty() {
         out.stdout.trim()
     } else if out.code == CANNOT_TELL_EXIT || out.code == 0 {
-        read_back = match open_duplicate_ask(bd, ask_label, subject, "") {
+        read_back = match open_duplicate_ask(bd, ask_label, subject, work_bead) {
             Ok(Some(id)) => id,
             Ok(None) => return Err(format!("bead create failed {}; read back from the store: nothing was recorded", bd_failure_detail(&out))),
             Err(e) => return Err(format!("bead create failed {}; the read-back also failed ({e}), so the ask may exist — look for it by subject before filing again", bd_failure_detail(&out))),
@@ -562,8 +562,8 @@ pub fn open_ask_ids(bd: &dyn Bd, ask_label: &str) -> Result<Vec<String>, String>
     }
 }
 
-/// The open ask a new operator ask duplicates: one about the same work bead, or carrying
-/// the same normalized subject. `Err` when the store cannot answer.
+/// The open ask a new operator ask duplicates: the same question on the same work bead, or,
+/// with no work bead, one carrying the same normalized subject. `Err` when the store cannot answer.
 pub fn open_duplicate_ask(
     bd: &dyn Bd,
     ask_label: &str,
@@ -598,8 +598,12 @@ pub fn open_duplicate_ask(
             && x.get("labels")
                 .and_then(Value::as_array)
                 .is_some_and(|ls| ls.iter().any(|l| l.as_str() == Some(work_label.as_str())));
-        if same_bead || (!norm.trim().is_empty() && crate::repeat::normalize_subject(title) == norm)
-        {
+        let duplicate = if work_bead.is_empty() {
+            !norm.trim().is_empty() && crate::repeat::normalize_subject(title) == norm
+        } else {
+            same_bead && title.trim() == subject.trim()
+        };
+        if duplicate {
             return Ok(Some(id.to_string()));
         }
     }

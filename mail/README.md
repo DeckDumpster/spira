@@ -88,9 +88,10 @@ before all pass.
    registry refuses.
 5. A recipient `dwarf:<bead>` maps to the mailbox `dwarf-<bead>`, which must already exist.
 6. Headers are validated (no folding tricks, NUL or bare carriage return).
-7. Duplicate guards: an ask already open for the same work bead and subject within a day is refused, and
-   operator mail with the same sender, normalised subject and mailbox inside `SPIRA_MAIL_REPEAT_WINDOW` is
-   refused under a file lock.
+7. Duplicate guards: a question about a work bead is refused when the same question (exact subject) is
+   already open on that bead, or was sent for it within a day. Other operator mail is refused when the same
+   sender, normalised subject and mailbox were used inside `SPIRA_MAIL_REPEAT_WINDOW`. Both work under a
+   file lock.
 8. Lint (`lint.rs`): a real `From`; a subject that does not lead with a bead id; a body that says more than
    a bead id; the kind's required headers and sections; `--urgent` needs `## Why it is urgent`.
 
@@ -143,6 +144,7 @@ Deleting an ask's mail does not close the ask.
 | operator ask missing class, default or sections | `refusing an ask for the operator` and what is missing | supply them; the kind file under `spira/mail/kinds/` shows the shape |
 | lint violation | the rule broken | fix the message, or set `SPIRA_MAIL_LINT_CONSIDERED` with a reason |
 | repeat inside the window | the earlier message is named | wait, or set `SPIRA_MAIL_REPEAT_CONSIDERED` |
+| the same question on a work bead again | it is already waiting for an answer and must not be sent again | wait for the reply |
 | statute refuses the text | the statute's slug and text | change the plan, or set the statute override with a reason |
 | statute registry unreadable | refusal; an unchecked send is not a pass | restore `SPIRA_STATUTE_GUARDS` |
 | `dwarf-<bead>` mailbox absent | refusal | the dwarf is not running; address the Concierge |
