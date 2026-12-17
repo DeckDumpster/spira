@@ -140,64 +140,126 @@ fn a_registry_that_never_answers_fails_the_step_at_the_deadline() {
     assert!(out.is_empty(), "{out}");
 }
 
+/// A repository for `release-notes.sh`: a base commit, then what the caller adds.
+struct Notes {
+    dir: TempDir,
+    base: String,
+}
+
+impl Notes {
+    fn new() -> Notes {
+        let dir = TempDir::new("release-notes");
+        testkit::git(dir.path(), &["init", "-q"]);
+        testkit::git(dir.path(), &["commit", "-q", "--allow-empty", "-m", "base"]);
+        let base = testkit::git(dir.path(), &["rev-parse", "HEAD"])
+            .trim()
+            .to_string();
+        Notes { dir, base }
+    }
+
+    fn land(&self, bead: &str, title: &str) {
+        let subject = format!("spira: land {bead} — {title}");
+        testkit::git(
+            self.dir.path(),
+            &["commit", "-q", "--allow-empty", "-m", &subject],
+        );
+    }
+
+    fn upgrading(&self, page: &str) {
+        let docs = self.dir.mkdir("docs");
+        std::fs::write(docs.join("upgrading.md"), page).unwrap();
+        testkit::git(self.dir.path(), &["add", "docs"]);
+        testkit::git(self.dir.path(), &["commit", "-q", "-m", "page"]);
+    }
+
+    fn render(&self, extra: &[&str]) -> String {
+        let o = Command::new("bash")
+            .arg(repo_root().join("spira/release-notes.sh"))
+            .args(["--prev", &self.base, "--this", "HEAD", "--repo"])
+            .arg(self.dir.path())
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", stderr(&o));
+        String::from_utf8(o.stdout).unwrap()
+    }
+
+    /// The bytes the publish job puts after the notes.
+    fn trailer_len() -> usize {
+        let o = Command::new("bash")
+            .arg(repo_root().join("spira/release-trailer.sh"))
+            .arg("f".repeat(40))
+            .arg("ghcr.io/deckdumpster/spira-testenv:3610a77dbd2e")
+            .arg(DIGEST)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", stderr(&o));
+        o.stdout.len()
+    }
+
+    /// Oldest first, and the oldest are cut first: short lines straddle the cut, so the notes
+    /// fill the room to within a few bytes of it.
+    fn land_past_the_limit(&self) {
+        for i in 0..495 {
+            let width = if i < 200 { 1 } else { 400 };
+            self.land(&format!("sp-b{i:04}"), &"x".repeat(width));
+        }
+    }
+}
+
 #[test_id(tepexk2)]
 #[test]
 fn cut_notes_and_the_trailer_with_both_fixture_lines_fit_the_release_body_limit() {
-    let dir = TempDir::new("release-notes");
-    let p = dir.path();
-    let git = |args: &[&str]| {
-        let o = Command::new("git")
-            .args(args)
-            .current_dir(p)
-            .env("GIT_AUTHOR_NAME", "t")
-            .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
-            .env("GIT_COMMITTER_NAME", "t")
-            .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
-            .output()
-            .unwrap();
-        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-        String::from_utf8(o.stdout).unwrap()
-    };
-    git(&["init", "-q"]);
-    git(&["commit", "-q", "--allow-empty", "-m", "base"]);
-    let base = git(&["rev-parse", "HEAD"]).trim().to_string();
-    // Oldest first, and the oldest are cut first: short lines straddle the cut, so the notes
-    // fill the room to within a few bytes of it.
-    for i in 0..495 {
-        let title = if i < 200 {
-            "x".to_string()
-        } else {
-            "x".repeat(400)
-        };
-        git(&[
-            "commit",
-            "-q",
-            "--allow-empty",
-            "-m",
-            &format!("spira: land sp-b{i:04} — {title}"),
-        ]);
-    }
-    let notes = Command::new("bash")
-        .arg(repo_root().join("spira/release-notes.sh"))
-        .args(["--prev", &base, "--this", "HEAD", "--repo"])
-        .arg(p)
-        .output()
-        .unwrap();
-    assert!(notes.status.success());
-    let trailer = Command::new("bash")
-        .arg(repo_root().join("spira/release-trailer.sh"))
-        .arg("f".repeat(40))
-        .arg("ghcr.io/deckdumpster/spira-testenv:3610a77dbd2e")
-        .arg(DIGEST)
-        .output()
-        .unwrap();
-    assert!(trailer.status.success());
-    let text = String::from_utf8_lossy(&notes.stdout);
+    let notes = Notes::new();
+    notes.land_past_the_limit();
+    let text = notes.render(&[]);
     assert!(
         text.contains("more items left out"),
         "the notes were not cut"
     );
-    let total = notes.stdout.len() + trailer.stdout.len();
+    let total = text.len() + Notes::trailer_len();
+    assert!(total <= 125_000, "{total} bytes");
+}
+
+const PAGE: &str = "# Upgrading\n\n## 0.1.2\n\n- Set the new key.\n- Restart the unit.\n\n## What is coming\n\nLater things.\n";
+const SECTION: &str = "## 0.1.2\n\n- Set the new key.\n- Restart the unit.\n\n";
+
+#[test_id(tdzixjr)]
+#[test]
+fn a_tagged_releases_notes_open_with_its_upgrading_section_or_say_it_asks_nothing() {
+    let notes = Notes::new();
+    notes.upgrading(PAGE);
+    let opening = |tag: &str| {
+        let text = notes.render(&["--tag", tag]);
+        let (head, _) = text.split_once("## What changed").expect("what changed");
+        head.to_string()
+    };
+    let asks = opening("spira-0.1.2");
+    assert!(asks.ends_with(&format!(".\n\n{SECTION}")), "{asks}");
+    assert!(!asks.contains("Later things"), "{asks}");
+    let none = opening("spira-0.1.3");
+    assert!(
+        none.ends_with(".\n\nThis release asks nothing of an installation.\n\n"),
+        "{none}"
+    );
+    let untagged = notes.render(&[]);
+    assert!(!untagged.contains("asks nothing"), "{untagged}");
+    assert!(!untagged.contains("Set the new key"), "{untagged}");
+}
+
+#[test_id(tg6dtrm)]
+#[test]
+fn notes_cut_to_the_body_limit_keep_the_upgrading_section_whole() {
+    let notes = Notes::new();
+    notes.upgrading(PAGE);
+    notes.land_past_the_limit();
+    let text = notes.render(&["--tag", "spira-0.1.2"]);
+    assert!(
+        text.contains("more items left out"),
+        "the notes were not cut"
+    );
+    assert!(text.contains(SECTION), "the opening section was cut");
+    let total = text.len() + Notes::trailer_len();
     assert!(total <= 125_000, "{total} bytes");
 }
 

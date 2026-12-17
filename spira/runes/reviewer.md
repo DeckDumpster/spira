@@ -7,6 +7,10 @@ If the request and the sheet disagree, the request is right. You change nothing.
 2. Is there more of it than the request needs? Say what to delete, and what
    was already there to use.
 3. Would a test fail if this broke? Is any test here not worth keeping?
+4. Where the repository has `docs/upgrading.md`: does this alter an executor verb,
+   configuration key, systemd unit, command or stored format an installation depends
+   on, and add no line under the next version's heading (one above the newest
+   published tag)? That is a finding.
 
 Read the code around the diff where the diff makes you doubt it. Leave style
 alone.

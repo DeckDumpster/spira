@@ -1,0 +1,72 @@
+# Upgrading
+
+What each release asks of an installation that takes published releases, newest first. A release with
+no section here asks nothing. The steps of an upgrade are in [install](install.md#upgrading), and each
+release's notes open with its section from this page.
+
+A change that alters something an installation depends on (an executor verb, a configuration key, a
+systemd unit, a command or a stored format) adds its line here in the same change, under the heading for
+the next version, one above the newest published tag. It adds that heading if it is missing.
+
+## 0.1.38
+
+- **A registered executor's `run` verb prints a saga.** `run` must start the tool through the release's
+  `saga-adapter claude <prog> <args…>`, print the saga on stdout and print the tool's raw output on
+  stderr. The "Executors" section of `dwarf/README.md` is the contract.
+  - Who: the executor's maintainer, together with the activation of this release. Nobody, if no
+    `[executor.<name>]` is registered.
+  - Check: once an item first filed after the upgrade has run on the executor,
+    `grep '"entry":"session_opened","version":1' <spira.run>/<item id>.saga` prints a line.
+  - If not done: each item run there fails with `executor <name> printed no saga: …`, is released, and is
+    charged no attempt.
+- **Three personas are gone: take them off the roster.** `source-check`, `issue-match` and `steward` no
+  longer ship.
+  - Who: the installation's operator, after activating this release and before the next activation:
+    `spira-config set spira.runes '["<persona>", …]' <spira.toml>`, naming every persona you keep.
+  - Check: `spira-config get spira.runes <spira.toml>` prints a list naming none of the three.
+  - If not done: the next activation is refused with
+    `spira.runes rosters "<name>" but persona.<name>.model is not declared`.
+- **Five configuration keys are removed**, none added: `spira.issue_match_deadline_secs`,
+  `spira.issue_match_label`, `spira.source_check_deadline_secs`, `spira.source_check_label` and
+  `spira.steward_label`. The `[persona.source-check]`, `[persona.issue-match]` and `[persona.steward]`
+  tables go with them.
+  - Who: nobody, because activation does it. It leaves them in the config document for this release and
+    drops them at the next activation.
+  - Check: after the next activation,
+    `grep -E 'issue_match_|source_check_|steward' <spira.toml>` prints nothing.
+  - If not done: this release ignores each key and warns that it is retired.
+- **`cockpit-spira`, the laptop's command for the cockpit, ships for the first time.** Its install step,
+  `cockpit-spira-install`, is under "On the laptop" in [operating](operating.md).
+  - Who: the installation's operator, on each laptop, once the worker runs this release. Only where the
+    cockpit is wanted from a laptop.
+  - Check: the install step prints `installed …/.local/bin/cockpit-spira; it opens the cockpit on …`, and
+    `cockpit-spira status` prints the worker's `release: <path>` line followed by `== world`.
+  - If not done: nothing breaks; the laptop has no `cockpit-spira`, and `cockpit-remote` on the worker
+    works as before.
+
+## What is coming
+
+These are the contracts to expect to change next. None has a date, and nothing here is a promise.
+
+**More coding agents, through the Agent Client Protocol (ACP).**
+
+- Settled: Spira is the ACP client; `agy` is the first tool and Codex follows through its ACP bridge; such
+  a session writes the same saga as Claude Code; a tool that dies or stops answering releases its item
+  with no attempt charged; the adapter ships in the same program as the Claude Code adapter; and any
+  persona's sign-in list may name a sign-in on any tool that has an adapter.
+- Not settled: none of it has shipped, and how an executor or a config document names it is not stated.
+
+**The container sessions run in.**
+
+- Settled: nothing a boxed session wrote runs as the host user or where the tool's sign-in can be read;
+  the repository's declared checks run in the confined test runner, with the same results as for any
+  session; a container a builder session started is removed when the session ends.
+- Not settled: no tool declares that it needs a box, so every session starts on the host, and which
+  sessions will run boxed is not stated.
+
+**The history of what happened across Spira.**
+
+- Settled: a command, `edda`, will read what happened between two points in the order it was recorded,
+  with no clock deciding order; how far back it reaches will be a declared configuration key.
+- Not settled: none of it has shipped; the entry format an installation could read and the length of that
+  reach are not stated.
