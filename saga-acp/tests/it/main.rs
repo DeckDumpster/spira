@@ -34,8 +34,11 @@ impl World {
 
     fn spawn(&self, behaviour: &str, command: &str) -> std::process::Child {
         let stand_in: PathBuf = testkit::manifest_dir().join("tests/fixtures/stand-in-acp.py");
+        // The stand-in says nothing while a command runs, so only the case about silence may
+        // hold it to a lease a loaded host can outlast.
+        let silence = if behaviour == "silent" { "2" } else { "60" };
         Command::new(testkit::bin_exe("saga-adapter"))
-            .args(["acp", "--ask-mode", "ask", "--silence-secs", "2"])
+            .args(["acp", "--ask-mode", "ask", "--silence-secs", silence])
             .args([
                 "--work-mail",
                 &self.dir.join("work-mail").display().to_string(),
@@ -158,13 +161,18 @@ fn mail_to_a_live_session_arrives_on_the_agents_next_work_command() {
     .unwrap();
     let work = testkit::bin_exe("work").display().to_string();
     // The agent waits for the hand-over before it runs `work`, as a long turn would.
+    // The wait ends inside the lease, so mail never handed over fails on what was printed.
     let command = format!(
-        "until ls \"$WORK_MAIL_DIR\"/*.msg >/dev/null 2>&1; do sleep 0.05; done; '{work}' help"
+        "until ls \"$WORK_MAIL_DIR\"/*.msg >/dev/null 2>&1 || [ $SECONDS -ge 30 ]; \
+         do sleep 0.05; done; '{work}' help"
     );
     let (out, saga) = w.run("works", &command);
     assert!(out.status.success(), "{out:?}");
     let (_, printed) = ended(&saga).expect("the command ended");
-    assert!(printed.contains("Also the empty case."), "{printed}");
+    assert!(
+        printed.contains("Also the empty case."),
+        "the mail did not reach `work`: {printed}"
+    );
     let mail: Vec<&Entry> = saga
         .iter()
         .filter(|e| {
