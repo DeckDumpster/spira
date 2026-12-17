@@ -37,29 +37,63 @@ pub fn release(run: &Path, container: &str) {
     let _ = std::fs::remove_file(dir(run).join(container));
 }
 
-/// The containers recorded for `who`, by name.
-pub fn owned(run: &Path, who: Who) -> Vec<String> {
+/// Every record under `run`, by container name.
+pub fn all(run: &Path) -> std::collections::BTreeMap<String, Owner> {
     let Ok(rd) = std::fs::read_dir(dir(run)) else {
-        return Vec::new();
+        return Default::default();
     };
-    let mut names: Vec<String> = rd
-        .flatten()
+    rd.flatten()
         .filter_map(|e| {
             let text = std::fs::read_to_string(e.path()).ok()?;
             let field = |k: &str| {
                 text.lines()
                     .find_map(|l| l.strip_prefix(k).and_then(|v| v.strip_prefix('=')))
                     .unwrap_or("")
+                    .to_string()
             };
-            let theirs = match who {
-                Who::Bead(b) => field("bead") == b,
-                Who::Unit(u) => !u.is_empty() && field("unit") == u,
+            let owner = Owner {
+                bead: field("bead"),
+                unit: field("unit"),
             };
-            theirs.then(|| e.file_name().to_string_lossy().into_owned())
+            Some((e.file_name().to_string_lossy().into_owned(), owner))
         })
-        .collect();
-    names.sort();
-    names
+        .collect()
+}
+
+fn unit_dir(run: &Path, unit: &str) -> PathBuf {
+    run.join("session-units").join(unit)
+}
+
+/// Kept apart from the dwarf's identity files, which its teardown deletes before the unit ends.
+pub fn note_unit(run: &Path, unit: &str, bead: &str) -> io::Result<()> {
+    std::fs::create_dir_all(unit_dir(run, unit))?;
+    std::fs::write(unit_dir(run, unit).join(bead), "")
+}
+
+/// The beads the dwarf unit `unit` was started on.
+pub fn unit_beads(run: &Path, unit: &str) -> Vec<String> {
+    let Ok(rd) = std::fs::read_dir(unit_dir(run, unit)) else {
+        return Vec::new();
+    };
+    rd.flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+pub fn forget_unit(run: &Path, unit: &str) {
+    let _ = std::fs::remove_dir_all(unit_dir(run, unit));
+}
+
+/// The containers recorded for `who`, by name.
+pub fn owned(run: &Path, who: Who) -> Vec<String> {
+    all(run)
+        .into_iter()
+        .filter(|(_, o)| match who {
+            Who::Bead(b) => o.bead == b,
+            Who::Unit(u) => !u.is_empty() && o.unit == u,
+        })
+        .map(|(name, _)| name)
+        .collect()
 }
 
 /// One container's end, as `testenv session-reap` prints it and its callers read it.
@@ -67,24 +101,70 @@ pub fn owned(run: &Path, who: Who) -> Vec<String> {
 pub enum Reaped {
     Removed(String),
     Failed(String),
+    /// Names the session's bead and was spared, for a reason that was read.
+    Left {
+        name: String,
+        reason: String,
+    },
+    /// Left because whose it is could not be told.
+    Unknown {
+        name: String,
+        reason: String,
+    },
+    /// The backend's container listing failed, so what was not recorded was not looked for.
+    Unlisted(String),
 }
+
+const UNTOLD: &str = "cannot tell: ";
 
 impl Reaped {
     pub fn render(&self) -> String {
         match self {
             Reaped::Removed(n) => format!("removed {n}"),
             Reaped::Failed(n) => format!("failed {n}"),
+            Reaped::Left { name, reason } => format!("left {name}: {}", one_line(reason)),
+            Reaped::Unknown { name, reason } => {
+                format!("left {name}: {UNTOLD}{}", one_line(reason))
+            }
+            Reaped::Unlisted(e) => format!("unlisted {}", one_line(e)),
         }
     }
 
     pub fn parse(line: &str) -> Option<Reaped> {
-        let (word, name) = line.trim().split_once(' ')?;
+        let (word, rest) = line.trim().split_once(' ')?;
         match word {
-            "removed" => Some(Reaped::Removed(name.to_string())),
-            "failed" => Some(Reaped::Failed(name.to_string())),
+            "removed" => Some(Reaped::Removed(rest.to_string())),
+            "failed" => Some(Reaped::Failed(rest.to_string())),
+            "unlisted" => Some(Reaped::Unlisted(rest.to_string())),
+            "left" => {
+                let (name, reason) = rest.split_once(": ")?;
+                let name = name.to_string();
+                Some(match reason.strip_prefix(UNTOLD) {
+                    Some(why) => Reaped::Unknown {
+                        name,
+                        reason: why.to_string(),
+                    },
+                    None => Reaped::Left {
+                        name,
+                        reason: reason.to_string(),
+                    },
+                })
+            }
             _ => None,
         }
     }
+
+    /// Whether the reap fell short: something of the session's may still stand.
+    pub fn failed(&self) -> bool {
+        matches!(
+            self,
+            Reaped::Failed(_) | Reaped::Unknown { .. } | Reaped::Unlisted(_)
+        )
+    }
+}
+
+fn one_line(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// What `testenv session-reap` printed. A run that printed no container and did not exit cleanly
@@ -97,16 +177,18 @@ pub fn read_output(stdout: &str, exit_ok: bool, stderr: &str) -> Result<Vec<Reap
     Ok(reaped)
 }
 
-/// What a caller says of a reap: one line per container, and whether any could not be removed.
+/// What a caller says of a reap: one line each, and whether the reap fell short.
 pub fn say(reaped: &[Reaped]) -> (Vec<String>, bool) {
     let lines = reaped
         .iter()
         .map(|r| match r {
             Reaped::Removed(n) => format!("containers: removed {n}"),
             Reaped::Failed(n) => format!("containers: could not remove {n} — remove it by hand"),
+            Reaped::Left { .. } | Reaped::Unknown { .. } => format!("containers: {}", r.render()),
+            Reaped::Unlisted(e) => format!("containers: could not be listed: {e}"),
         })
         .collect();
-    (lines, reaped.iter().any(|r| matches!(r, Reaped::Failed(_))))
+    (lines, reaped.iter().any(Reaped::failed))
 }
 
 /// The `ExecStopPost` argv that reaps a session's containers when its unit ends, however it ends.
@@ -190,6 +272,20 @@ mod tests {
             assert_eq!(Reaped::parse(&r.render()), Some(r));
         }
         assert_eq!(Reaped::parse("noise"), None);
+        for r in [
+            Reaped::Left {
+                name: "c".into(),
+                reason: "sp-b has a live session".into(),
+            },
+            Reaped::Unknown {
+                name: "d".into(),
+                reason: "no store".into(),
+            },
+            Reaped::Unlisted("no daemon".into()),
+        ] {
+            assert_eq!(Reaped::parse(&r.render()), Some(r.clone()));
+            assert_eq!(r.failed(), !matches!(r, Reaped::Left { .. }), "{r:?}");
+        }
         let (lines, failed) = say(&[Reaped::Removed("a".into()), Reaped::Failed("b".into())]);
         assert!(
             failed && lines[0].contains("removed a") && lines[1].contains("could not remove b"),

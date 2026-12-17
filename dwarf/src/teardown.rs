@@ -335,10 +335,14 @@ impl Run<'_> {
                 ))
             }
         };
-        let out = self
-            .d
-            .exec
-            .exec(&program, &s(&["session-reap", "--bead", bead]), None, None);
+        let args = [
+            "session-reap",
+            "--bead",
+            bead,
+            "--ending",
+            self.s.holder.as_str(),
+        ];
+        let out = self.d.exec.exec(&program, &s(&args), None, None);
         match spira_config::session_containers::read_output(&out.stdout, out.success(), &out.stderr)
         {
             Ok(reaped) => {

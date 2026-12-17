@@ -203,10 +203,10 @@ impl Git for RealGit {
 struct RealContainers;
 
 impl Containers for RealContainers {
-    fn reap(&self, bead: &str) -> Result<Vec<Reaped>, String> {
+    fn reap(&self, bead: &str, holder: &str) -> Result<Vec<Reaped>, String> {
         let testenv = spira_config::release_env::tool("testenv")?;
         let o = spira_config::bounded::bounded(&testenv)
-            .args(["session-reap", "--bead", bead])
+            .args(["session-reap", "--bead", bead, "--ending", holder])
             .output()
             .map_err(|e| format!("{testenv}: {e}"))?;
         session_containers::read_output(

@@ -1428,6 +1428,7 @@ pub(crate) mod verdict_run {
             "",
             |r| {
                 r.s.session_started = true;
+                r.s.holder = "dwarf-x@7.9".into();
                 r.hb_done.store(true, std::sync::atomic::Ordering::SeqCst);
                 r.stop.record(libc::SIGTERM);
                 r.teardown(0);
@@ -1454,8 +1455,39 @@ pub(crate) mod verdict_run {
             .iter()
             .find(|c| c.get(1).map(String::as_str) == Some("session-reap"))
             .unwrap_or_else(|| panic!("no reap: {calls:?}"));
-        assert_eq!(reap[2..], ["--bead", "sp-x"]);
+        assert_eq!(reap[2..4], ["--bead", "sp-x"]);
+        assert_eq!(
+            reap[4..6],
+            ["--ending", "dwarf-x@7.9"],
+            "the teardown is the session's own end"
+        );
         assert!(Path::new(&reap[0]).ends_with("bin/testenv"), "{reap:?}");
+    }
+
+    #[test_id(tpm9k2d)]
+    #[test]
+    fn a_teardown_says_each_container_left_or_unlisted_and_goes_on() {
+        for (lines, said_as) in [
+            (
+                "removed by-hand\nleft shared: cannot tell: whether sp-b is live: no answer\n",
+                "containers: left shared: cannot tell",
+            ),
+            (
+                "unlisted no daemon answered\n",
+                "containers: could not be listed: no daemon answered",
+            ),
+        ] {
+            let (said, _) = teardown_after_a_stop_request(Out {
+                code: 1,
+                stdout: lines.into(),
+                stderr: String::new(),
+            });
+            assert!(said.contains(said_as), "{said}");
+            assert!(
+                said.contains("REOPENED") || said.contains("fast tier"),
+                "the teardown went on: {said}"
+            );
+        }
     }
 
     #[test_id(t25re3r)]
@@ -1579,6 +1611,13 @@ pub(crate) mod verdict_run {
             assert!(
                 pidfile.is_file(),
                 "positive control: the pidfile is written"
+            );
+            assert_eq!(
+                spira_config::session_containers::unit_beads(
+                    dir.path(),
+                    "spira-dwarf-builder-1.service"
+                ),
+                ["sp-x"]
             );
             let written =
                 std::fs::read_to_string(unit_model::fleet::start_record(&pidfile)).unwrap();

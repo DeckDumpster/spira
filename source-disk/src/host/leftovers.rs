@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use deciders::session_leftover_check::{Backend as SeenBackend, Bead, Kind, Object, Seen};
 use spira_config::container_backend::Backend;
+use testenv::whose;
 
 use crate::sentinel::Env;
 
@@ -43,69 +44,20 @@ fn is_live_dwarf(o: &Found) -> bool {
 }
 
 fn made_by_harness(o: &Found) -> bool {
-    let own: &[&str] = match o.kind {
-        Kind::Unit => &[runtime::units::PREFIX],
-        Kind::Container | Kind::Volume => &[
-            testenv::container::DEFAULT_NAME,
-            testenv::container::UNIT_TARGET_VOLUME,
-            testenv::warm::PREFIX,
-        ],
+    match o.kind {
+        Kind::Unit => o.name.starts_with(runtime::units::PREFIX),
+        Kind::Container | Kind::Volume => whose::made_by_harness(&o.name),
+    }
+}
+
+/// The beads `o` names. A container is read as `session-reap` reads it, under this instance's
+/// worktree root; a volume or unit by any worktree path it carries.
+fn named_by(o: &Found, roots: &[String]) -> Vec<String> {
+    let named = match o.kind {
+        Kind::Container => whose::named_under(&o.text, roots),
+        Kind::Volume | Kind::Unit => whose::named_anywhere(&o.text),
     };
-    own.iter().any(|p| o.name.starts_with(p))
-}
-
-/// The items `text` names by an identifying field: an absolute `<run>/worktree/<bead>` path or `.gate.<repo>.<repo>-<bead>` tree, each a whole path segment. An id elsewhere attributes nothing.
-fn items_of_session(text: &str) -> Vec<String> {
-    let mut found: Vec<String> = Vec::new();
-    let marker = format!(
-        "{}worktree{}",
-        std::path::MAIN_SEPARATOR,
-        std::path::MAIN_SEPARATOR
-    );
-    for (at, _) in text.match_indices(&marker) {
-        let rest = &text[at + marker.len()..];
-        let segment = rest
-            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '-'))
-            .next()
-            .unwrap_or_default();
-        let id = if segment.starts_with(".gate.") {
-            beads_named(segment).pop()
-        } else {
-            testenv::reap::worktree_id(segment).map(str::to_string)
-        };
-        if let Some(id) = id.filter(|i| !found.contains(i)) {
-            found.push(id);
-        }
-    }
-    found
-}
-
-/// Every bead id in `text`, in order of first appearance: `sp-` after a non-alphanumeric, then its base-36 run and `.<n>` children.
-pub fn beads_named(text: &str) -> Vec<String> {
-    let b = text.as_bytes();
-    let mut found: Vec<String> = Vec::new();
-    let mut from = 0;
-    while let Some(i) = text[from..].find("sp-").map(|i| i + from) {
-        from = i + 3;
-        if i > 0 && b[i - 1].is_ascii_alphanumeric() {
-            continue;
-        }
-        let run = |at: usize, ok: fn(&u8) -> bool| {
-            b[at..]
-                .iter()
-                .position(|c| !ok(c))
-                .map_or(b.len(), |n| n + at)
-        };
-        let mut end = run(from, |c| c.is_ascii_lowercase() || c.is_ascii_digit());
-        while b.get(end) == Some(&b'.') && b.get(end + 1).is_some_and(u8::is_ascii_digit) {
-            end = run(end + 1, u8::is_ascii_digit);
-        }
-        let id = &text[i..end];
-        if testenv::reap::is_bead_id(id) && !found.iter().any(|f| f == id) {
-            found.push(id.to_string());
-        }
-    }
-    found
+    named.into_iter().map(|n| n.bead).collect()
 }
 
 /// The objects that name a bead, and what each named bead's session and owners are.
@@ -113,8 +65,10 @@ pub fn seen(
     host: &dyn Host,
     beads: &dyn Beads,
     backend: &Backend,
+    run: &Path,
     noted: Vec<String>,
 ) -> Result<Seen, String> {
+    let roots = whose::worktree_markers(run);
     let on = match backend {
         Backend::Podman => "podman".to_string(),
         Backend::Docker { endpoint } => format!("docker at {endpoint}"),
@@ -132,7 +86,7 @@ pub fn seen(
         .map(|o| Object {
             kind: o.kind,
             name: o.name.clone(),
-            beads: items_of_session(&o.text),
+            beads: named_by(o, &roots),
         })
         .filter(|o| !o.beads.is_empty())
         .collect();
@@ -208,36 +162,15 @@ fn strings(v: &serde_json::Value, out: &mut Vec<String>) {
     }
 }
 
-/// `container inspect` as objects: mounts, working directory, create command, labels.
+/// `container inspect` as objects, with the fields `session-reap` reads.
 pub fn containers_of(inspect: &str) -> Result<Vec<Found>, String> {
-    let rows: Vec<serde_json::Value> =
-        serde_json::from_str(inspect).map_err(|e| format!("unparsed inspect: {e}"))?;
-    Ok(rows
-        .iter()
-        .map(|r| {
-            let name = r["Name"]
-                .as_str()
-                .or_else(|| r["Id"].as_str())
-                .unwrap_or_default()
-                .trim_start_matches('/')
-                .to_string();
-            let mut text = Vec::new();
-            for v in [
-                &r["Mounts"],
-                &r["Config"]["WorkingDir"],
-                &r["Config"]["CreateCommand"],
-                &r["Config"]["Labels"],
-                &r["Config"]["Cmd"],
-                &r["Config"]["Entrypoint"],
-            ] {
-                strings(v, &mut text);
-            }
-            Found {
-                kind: Kind::Container,
-                name,
-                text: text.join("\n"),
-                state: None,
-            }
+    Ok(whose::containers_of(inspect)?
+        .into_iter()
+        .map(|c| Found {
+            kind: Kind::Container,
+            name: c.name,
+            text: c.text,
+            state: None,
         })
         .collect())
 }
@@ -449,44 +382,6 @@ impl Host for RealHost {
     }
 }
 
-/// The beads whose gate tree is locked now: a gate holds `<run>/worktree/.gate.<repo>.<tree key>.lock` for its whole trial.
-fn gating(run: &Path) -> Result<BTreeSet<String>, String> {
-    let dir = run.join("worktree");
-    let files = match std::fs::read_dir(&dir) {
-        Ok(files) => files,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
-        Err(e) => return Err(format!("{}: {e}", dir.display())),
-    };
-    let locks: Vec<PathBuf> = files
-        .flatten()
-        .map(|f| f.path())
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with(".gate.") && n.ends_with(".lock"))
-        })
-        .collect();
-    Ok(watchtower::lock_holders::holders(&locks)
-        .iter()
-        .filter(|h| !h.suspect())
-        .flat_map(|h| {
-            beads_named(
-                &h.lock
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-            )
-        })
-        .collect())
-}
-
-/// Whether `batches-of` answers any unfinished round naming the bead.
-pub fn rounds_named(answer: &str) -> Result<bool, String> {
-    let rows: Vec<serde_json::Value> =
-        serde_json::from_str(answer.trim()).map_err(|e| format!("batches-of: {e}"))?;
-    Ok(!rows.is_empty())
-}
-
 /// The lifecycle machine's answers: session facts and the holder witnesses `hel` reaps by.
 pub struct RealBeads {
     pub lc: spira_store::lc_call::LcClient,
@@ -535,15 +430,7 @@ impl Beads for RealBeads {
     }
 
     fn run_live(&self, bead: &str) -> Result<bool, String> {
-        if gating(&self.run)?.contains(bead) {
-            return Ok(true);
-        }
-        rounds_named(
-            &self
-                .lc
-                .answer(&["batches-of", bead])
-                .map_err(|e| e.to_string())?,
-        )
+        whose::run_live(&self.run, &self.lc, bead)
     }
 }
 
@@ -565,6 +452,7 @@ pub fn read(env: &Env) -> Result<String, String> {
         &host,
         &beads,
         &host.backend,
+        &run,
         watchtower::incident::noted(&run),
     )
     .map_err(|e| format!("{FACT}: unobservable: {e}"))?;
@@ -574,6 +462,10 @@ pub fn read(env: &Env) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn at(run: &str) -> &Path {
+        Path::new(run)
+    }
 
     struct NoUserManager(Vec<Found>);
 
@@ -636,14 +528,21 @@ mod tests {
     fn an_object_is_attributed_to_the_beads_its_worktree_paths_name_and_a_bare_mention_attributes_nothing(
     ) {
         let sep = std::path::MAIN_SEPARATOR;
-        let wt = |id: &str| format!("{sep}run{sep}worktree{sep}{id}{sep}src");
+        let wt = |id: &str| format!("run{sep}worktree{sep}{id}{sep}src");
         let host = Units(vec![
             container("named", &format!("{}\n{}", wt("sp-old1"), wt("sp-held1"))),
             container("bare", "mentions sp-old1 in a label"),
             container(testenv::container::DEFAULT_NAME, &wt("sp-old1")),
             container("fresh", &wt("sp-new1")),
         ]);
-        let seen = seen(&host, &Fixed, &Backend::Podman, vec!["incident:x".into()]).unwrap();
+        let seen = seen(
+            &host,
+            &Fixed,
+            &Backend::Podman,
+            at("run"),
+            vec!["incident:x".into()],
+        )
+        .unwrap();
         assert_eq!(
             seen.objects
                 .iter()
@@ -683,7 +582,14 @@ mod tests {
     #[test_id(t89y3l2)]
     #[test]
     fn a_listing_that_fails_makes_the_whole_reading_an_error() {
-        let err = seen(&NoUserManager(vec![]), &Fixed, &Backend::Podman, vec![]).unwrap_err();
+        let err = seen(
+            &NoUserManager(vec![]),
+            &Fixed,
+            &Backend::Podman,
+            at("r"),
+            vec![],
+        )
+        .unwrap_err();
         assert!(err.starts_with("units: "), "{err}");
     }
 
@@ -708,7 +614,7 @@ mod tests {
             Ok(vec![Found {
                 kind: Kind::Unit,
                 name: "u.service".into(),
-                text: "WorkingDirectory=/r/worktree/sp-old1".into(),
+                text: "WorkingDirectory=r/worktree/sp-old1".into(),
                 state: None,
             }])
         }
@@ -718,10 +624,10 @@ mod tests {
     #[test]
     fn docker_output_yields_the_container_and_volume_of_an_ended_session_and_names_the_create_command_unsupported(
     ) {
-        let inspect = r#"[{"Id":"abc","Name":"/old","Mounts":[{"Source":"/r/worktree/sp-old1/src"}],"Config":{"WorkingDir":"/w","Labels":{},"Cmd":["sh"],"Entrypoint":null}}]"#;
-        let ls = "{\"Name\":\"vol\",\"Labels\":\"a=b,path=/r/worktree/sp-old1\"}\n{\"Name\":\"other\",\"Labels\":\"\"}\n";
+        let inspect = r#"[{"Id":"abc","Name":"/old","Mounts":[{"Source":"r/worktree/sp-old1/src"}],"Config":{"WorkingDir":"/w","Labels":{},"Cmd":["sh"],"Entrypoint":null}}]"#;
+        let ls = "{\"Name\":\"vol\",\"Labels\":\"a=b,path=r/worktree/sp-old1\"}\n{\"Name\":\"other\",\"Labels\":\"\"}\n";
         let host = Listed(containers_of(inspect).unwrap(), volumes_of(ls).unwrap());
-        let seen = seen(&host, &Fixed, &docker(), vec![]).unwrap();
+        let seen = seen(&host, &Fixed, &docker(), at("r"), vec![]).unwrap();
         assert_eq!(
             seen.objects
                 .iter()
@@ -736,7 +642,7 @@ mod tests {
         assert_eq!(seen.backend.name, "docker");
         assert_eq!(seen.backend.endpoint.as_deref(), Some(DOCKER_ENDPOINT));
         assert_eq!(seen.unsupported, ["the container's create command"]);
-        let podman = super::seen(&host, &Fixed, &Backend::Podman, vec![]).unwrap();
+        let podman = super::seen(&host, &Fixed, &Backend::Podman, at("r"), vec![]).unwrap();
         assert!(podman.unsupported.is_empty());
         assert_eq!(podman.backend.endpoint, None);
     }
@@ -766,11 +672,11 @@ mod tests {
     fn the_harness_own_docker_container_stays_excluded_and_a_container_with_no_worktree_field_is_not_attributed(
     ) {
         let inspect = format!(
-            r#"[{{"Id":"abc","Name":"/hidden","Config":{{"Labels":{{}}}}}},{{"Id":"def","Name":"/{}x","Mounts":[{{"Source":"/r/worktree/sp-old1"}}]}}]"#,
+            r#"[{{"Id":"abc","Name":"/hidden","Config":{{"Labels":{{}}}}}},{{"Id":"def","Name":"/{}x","Mounts":[{{"Source":"r/worktree/sp-old1"}}]}}]"#,
             testenv::container::DEFAULT_NAME
         );
         let host = Listed(containers_of(&inspect).unwrap(), vec![]);
-        let seen = seen(&host, &Fixed, &docker(), vec![]).unwrap();
+        let seen = seen(&host, &Fixed, &docker(), at("r"), vec![]).unwrap();
         assert!(
             seen.objects.iter().all(|o| o.kind == Kind::Unit),
             "{:?}",
@@ -796,7 +702,7 @@ mod tests {
     #[test_id(tqpigl3)]
     #[test]
     fn a_daemon_that_does_not_answer_is_an_error_naming_the_backend_and_endpoint() {
-        let err = seen(&DaemonDown, &Fixed, &docker(), vec![]).unwrap_err();
+        let err = seen(&DaemonDown, &Fixed, &docker(), at("r"), vec![]).unwrap_err();
         assert!(
             err.contains("docker") && err.contains(DOCKER_ENDPOINT),
             "{err}"

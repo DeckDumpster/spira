@@ -216,7 +216,8 @@ impl RunRequest {
 }
 
 pub fn podman_run_args(req: &RunRequest) -> Vec<String> {
-    let mut a: Vec<String> = ["run", "--rm", "--name", &req.name, "-v"]
+    let owner = format!("{}={}", crate::docker::OWNER_LABEL, req.name);
+    let mut a: Vec<String> = ["run", "--rm", "--name", &req.name, "--label", &owner, "-v"]
         .iter()
         .map(|s| s.to_string())
         .collect();
@@ -345,6 +346,10 @@ pub trait ContainerRuntime: Send + Sync {
     }
     /// Every container (running or not) whose name starts with `prefix`.
     fn names_with_prefix(&self, prefix: &str) -> Vec<String>;
+    /// Every container, running or not, by name; `Err` when the backend cannot list them.
+    fn list_containers(&self) -> Result<Vec<String>, String>;
+    /// What `name` is made of; `None` when no such container is left.
+    fn inspect_container(&self, name: &str) -> Result<Option<crate::whose::Container>, String>;
     /// Force-remove with no stop grace (`rm -f -t 0`), then both cargo volumes — the orphan
     /// sweep's teardown.
     fn purge(&self, name: &str);
@@ -647,6 +652,25 @@ impl Podman {
 }
 
 /// Whether an `inspect` answer is the daemon saying it holds no such container.
+/// A `ps --format {{.Names}}` answer.
+pub(crate) fn listed(o: &ExecOutcome) -> Result<Vec<String>, String> {
+    if !o.ok() {
+        return Err(o.output.trim().to_string());
+    }
+    Ok(o.output.split_whitespace().map(str::to_string).collect())
+}
+
+/// A `container inspect` answer for one name.
+pub(crate) fn inspected(o: &ExecOutcome) -> Result<Option<crate::whose::Container>, String> {
+    if answers_gone(o) {
+        return Ok(None);
+    }
+    if !o.ok() {
+        return Err(o.output.trim().to_string());
+    }
+    Ok(crate::whose::containers_of(&o.output)?.into_iter().next())
+}
+
 pub(crate) fn answers_gone(o: &ExecOutcome) -> bool {
     !o.ok() && spira_config::pass_fixtures::says_no_such(&o.output)
 }
@@ -770,6 +794,14 @@ impl ContainerRuntime for Podman {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    fn list_containers(&self) -> Result<Vec<String>, String> {
+        listed(&self.podman_ask(&["ps", "-a", "--format", "{{.Names}}"]))
+    }
+
+    fn inspect_container(&self, name: &str) -> Result<Option<crate::whose::Container>, String> {
+        inspected(&self.podman_ask(&["container", "inspect", "--format", "json", name]))
     }
 
     fn purge(&self, name: &str) {

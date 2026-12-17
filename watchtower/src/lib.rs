@@ -22,7 +22,7 @@ pub mod host_section;
 pub mod incident;
 pub mod lapsed;
 pub mod lc;
-pub mod lock_holders;
+pub use hel::lock_holders;
 pub mod log;
 pub mod process;
 pub mod seams;

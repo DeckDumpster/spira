@@ -23,6 +23,7 @@ pub const BACKLOG_DECIDER: &str = "inbox-backlog";
 pub const HEALTH_DECIDER: &str = "inbox-health";
 pub const MAIL_DECIDER: &str = "inbox-mail";
 pub const SOP_DECIDER: &str = "inbox-sop";
+pub const LEFTOVER_DECIDER: &str = "session-leftover-check";
 /// The event a decider hands the SOP match its candidates with.
 pub const OFFER_TAG: &str = "inbox-sop.offer";
 
@@ -81,11 +82,13 @@ pub struct MailCheck {
     pub at: u64,
 }
 
-/// Which of the two asks a candidate belongs to.
+/// Who offered a candidate: one of the two asks, or the leftover check, which asks nothing and
+/// wants to be told what was run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AskKind {
     Backlog,
     Health,
+    Leftover,
 }
 
 impl AskKind {
@@ -93,6 +96,7 @@ impl AskKind {
         match self {
             AskKind::Backlog => BACKLOG_DECIDER,
             AskKind::Health => HEALTH_DECIDER,
+            AskKind::Leftover => LEFTOVER_DECIDER,
         }
     }
 

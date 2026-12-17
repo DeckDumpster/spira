@@ -139,8 +139,8 @@ const VERBS: &[(&str, Verb)] = &[
         });
         ExitCode::from(rc.clamp(0, 255) as u8)
     }),
-    // `testenv session-reap (--bead <id> | --unit <name>)` — remove the containers one builder
-    // session started; run by slay, the dwarf's teardown and the session unit's ExecStopPost.
+    // `testenv session-reap` — remove one builder session's containers; run by slay, the dwarf's
+    // teardown, the session unit's ExecStopPost and the leftover runbook.
     ("session-reap", |args| {
         let run = match spira_config::resolve::declared_run_dir_for_process() {
             Ok(r) => r,
@@ -159,7 +159,11 @@ const VERBS: &[(&str, Verb)] = &[
                 return ExitCode::from(2);
             }
         };
-        let rc = testenv::session_reap::main(&args[1..], &run, rt.as_ref());
+        let live = testenv::whose::HostLiveness {
+            run: run.clone(),
+            lc: spira_store::lc_call::LcClient::configured(),
+        };
+        let rc = testenv::session_reap::main(&args[1..], &run, rt.as_ref(), &live);
         ExitCode::from(rc.clamp(0, 255) as u8)
     }),
     // `testenv owed <tip> <repo>` — the declared tiers a tip's diff obliges it to have passed.

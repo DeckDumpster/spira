@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex};
 
-use watcher_pure::facts::{Ask, Attempt, Offer, Started, Tried};
+use watcher_pure::facts::{Ask, AskKind, Attempt, Offer, Started, Tried};
 
 /// The operator question, in-process through watchd's mail library.
 pub fn ask(input: &str) -> Result<String, String> {
@@ -14,7 +14,8 @@ pub fn ask(input: &str) -> Result<String, String> {
     Ok(format!("asked {}", a.fingerprint))
 }
 
-/// Each candidate offered to a SOP through `sop_run::attempt`: the verdicts in offer order.
+/// Each candidate offered to a SOP through `sop_run`: the verdicts in offer order. The leftover
+/// check's note says what was run and what it answered, or why nothing was.
 pub fn tried(
     ops: &dyn watchd::ops::Ops,
     ctx: &watchd::context::Context,
@@ -23,18 +24,23 @@ pub fn tried(
     offer
         .candidates
         .iter()
-        .map(
-            |c| match watchd::sop_run::attempt(ops, ctx, &c.row, &c.key, &c.payload) {
-                watchd::sop_run::Verdict::Handled => Tried {
-                    handled: true,
-                    note: None,
-                },
-                watchd::sop_run::Verdict::Escalate(note) => Tried {
-                    handled: false,
-                    note,
-                },
-            },
-        )
+        .map(|c| {
+            let (verdict, said) =
+                watchd::sop_run::attempt_saying(ops, ctx, &c.row, &c.key, &c.payload);
+            let (handled, why) = match verdict {
+                watchd::sop_run::Verdict::Handled => (true, None),
+                watchd::sop_run::Verdict::Escalate(note) => (false, note),
+            };
+            let note = match (offer.from, said) {
+                (AskKind::Leftover, Some(said)) => Some(format!("ran {said}")),
+                (AskKind::Leftover, None) => Some(format!(
+                    "nothing was run: {}",
+                    why.as_deref().unwrap_or("no runbook matches this title")
+                )),
+                _ => why,
+            };
+            Tried { handled, note }
+        })
         .collect()
 }
 
