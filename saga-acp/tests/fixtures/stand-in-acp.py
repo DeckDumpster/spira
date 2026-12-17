@@ -101,9 +101,10 @@ while True:
                 hook("c2", "read_file", {"Path": os.getcwd() + "/a.txt"})
                 held = ticks()
                 hooks("PostToolUse", "{}")
-                with open("running.txt", "w") as f:
-                    f.write(held + " " + ticks())
+                resumed = ticks()
                 hook("c3", "read_file", {"Path": os.path.expanduser("~/token")})
+                with open("running.txt", "w") as f:
+                    f.write(held + " " + resumed + " " + ticks())
                 hook("c1", "run_command", {"CommandLine": command})
                 run("c1")
             elif behaviour == "asks":
