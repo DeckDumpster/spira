@@ -155,7 +155,10 @@ fn two_different_questions_on_one_item_both_go_out_and_a_repeat_does_not() {
     let store = world_with(&[
         (
             "SPIRA_MAIL_KINDS",
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../spira/mail/kinds"),
+            &testkit::manifest_dir()
+                .join("../spira/mail/kinds")
+                .display()
+                .to_string(),
         ),
         ("SPIRA_MAIL", &maildirs.path().display().to_string()),
     ]);
