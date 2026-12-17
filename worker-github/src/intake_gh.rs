@@ -6,7 +6,6 @@ use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
 use deciders::intake_gh::*;
-use drafts::issue::epic::Epic;
 use gh_intake::logic as gh;
 use gh_intake::ports::ExistingIssues as Registered;
 use serde::{Deserialize, Serialize};
@@ -833,11 +832,6 @@ pub fn reopen_answers(
                 && !has_access
                 && !event.actor.is_empty()
                 && gh::membership_hidden(http, api, slug, &event.actor);
-            let epic = if has_access {
-                epic_above(http, api, slug, i.number)
-            } else {
-                Ok(None)
-            };
             let comments = if has_access {
                 gh::comments_since(http, api, slug, i.number, event.closed_at.unwrap_or(0))?
             } else {
@@ -852,7 +846,6 @@ pub fn reopen_answers(
                 has_access,
                 hidden,
                 comments,
-                epic,
             }))
         });
         match answer {
@@ -861,17 +854,6 @@ pub fn reopen_answers(
         }
     }
     Ok(out)
-}
-
-/// The epic above an issue about to become work; a failure is said here, and defers the issue.
-fn epic_above(
-    http: &dyn gh_intake::ports::Http,
-    api: &str,
-    slug: &str,
-    number: u64,
-) -> Result<Option<Epic>, String> {
-    gh::epic_of(http, api, slug, number)
-        .inspect_err(|e| eprintln!("{NAME}: {slug}#{number} is left for a later tick: {e}"))
 }
 
 /// Trust answers for the issues not seen before, and those recorded as untrusted and now
@@ -896,7 +878,6 @@ pub fn trust_answers(
                 actor: None,
                 has_access: true,
                 hidden: false,
-                epic: epic_above(http, api, slug, i.number),
             });
             continue;
         }
@@ -911,11 +892,6 @@ pub fn trust_answers(
                     actor: Some(actor),
                     has_access,
                     hidden,
-                    epic: if has_access {
-                        epic_above(http, api, slug, i.number)
-                    } else {
-                        Ok(None)
-                    },
                 });
                 if has_access {
                     continue;
@@ -977,7 +953,7 @@ fn file(
 }
 
 /// A work filing's body: a first filing's, or the request a reopened issue makes.
-fn work_body(f: &Filing) -> Result<String, String> {
+fn work_body(f: &Filing) -> String {
     match &f.reopen {
         Some(r) => gh::reopen_body(
             &f.ext_ref,
@@ -986,9 +962,8 @@ fn work_body(f: &Filing) -> Result<String, String> {
             &r.actor,
             &r.at_text,
             &r.comments,
-            f.epic.as_ref(),
         ),
-        None => gh::work_body(&f.ext_ref, &f.author, &f.text, f.epic.as_ref()),
+        None => gh::work_body(&f.ext_ref, &f.author, &f.text),
     }
 }
 
@@ -1007,7 +982,7 @@ pub fn run_file_work(lc_socket: &Path, input: &str) -> Result<String, String> {
                 get(cfg, "SPIRA_GH_INTAKE_PRIORITY").to_string(),
             )
         },
-        work_body,
+        |f| Ok(work_body(f)),
     )
 }
 

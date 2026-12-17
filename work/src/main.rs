@@ -237,9 +237,7 @@ fn main() {
                 | "split"
                 | "submit"
                 | "ack"
-                | "verdict"
-                | "source-verdict"
-                | "issue-match"
+                | "sheet"
         );
     let wait = if runs_tool { TOOL_TIMEOUT } else { REPLY_WAIT };
     let answer = answered(&send, &req, wait);
@@ -260,7 +258,7 @@ fn main() {
 }
 
 fn prime() -> i32 {
-    print!("{}", work::help::prime());
+    print!("{}", work::help::prime(&session_persona()));
     for w in unresolved_programs() {
         println!("\nwork prime: warning: {w}");
     }

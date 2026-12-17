@@ -1,16 +1,16 @@
-# skuld.rune — Skuld, the scribe: turns an intent and an approved design into bead bodies,
-# written back as notes on its request bead. Woken by a drafting request, never by plan work.
+# skuld.rune — Skuld reads a request once and fills in its cover sheet. The request is never
+# rewritten; the same item then goes to a builder.
 
 RUNE_NAME=skuld
-RUNE_DESC="Skuld — drafts work items from an intent and a design, and never files them"
+RUNE_DESC="Skuld — fills in a request's cover sheet; never rewrites it"
 
 # The partition is the draft label alone: a skuld that matched the plan label would be a
 # second builder.
 RUNE_LABELS="${SPIRA_SCOPE_LABEL:+$SPIRA_SCOPE_LABEL,}$SPIRA_SKULD_LABEL"
 RUNE_EXCLUDE_LABELS="$SPIRA_CI_LABEL"
 
-RUNE_MEMORY_PREFIXES="law-"
-RUNE_STATUTE_CORE="law-escalate-decisions-not-problems,law-absence-needs-a-positive-control,law-a-regression-test-must-be-seen-to-fail"
+# The prompt is runes/skuld.md and nothing else: no statutes, no session blocks.
+RUNE_STATIC_PROMPT=1
 
 # SEED ONLY: the live value is persona.skuld.model, resolved by lib.sh's persona_model.
 RUNE_MODEL=claude-opus-5-5
@@ -21,21 +21,15 @@ RUNE_TIMEOUT_SECONDS=2400
 RUNE_LEASE_MINUTES=45
 RUNE_HEARTBEAT_SECONDS=30
 
-# Reads the repository checkout and the wiki, and writes drafts as notes on its own bead: an
-# unlisted call that writes or acts is refused, so no bead.sh, and no file write but the session
-# scratch the draft is read from (an Edit rule, the only kind the agent matches a write against). No `git -C` and
+# Reads the repository, the wiki and GitHub, and writes nothing but its own answer. No `git -C` and
 # no leading `*`, whose wildcard would admit any command after it. git log and diff run unasked
-# unless denied, and --output writes. --help rows name each tool: `* --help` admits `bash -c <cmd>
-# --help`. `<tool> * --help` is `work` alone: elsewhere a verb, or a flag taking --help as its
-# value, can act. `work read` and `source-verdict show <request>` read a redraft's earlier drafts and
-# verdicts; `*-*` refuses the bare `show` and the `show -*` deny its `--part`/`--packet` flags, both of
-# which print the source-check packet.
+# unless denied, and --output writes.
 RUNE_PERMISSIONS=enforced
-RUNE_TOOLS="Bash(work ack *),Bash(work logs*),Bash(work note*),Bash(work blocked*),Bash(work done --delivers *),Bash(work show*),Bash(work read *),Bash(work source-verdict show *-*),Bash(work open-items*),Bash(work law*),Bash(git show*),Bash(git grep*),Bash(git status*),Bash(git ls-tree*),Bash(git for-each-ref*),Bash(git rev-parse*),Bash(cat *),Bash(head *),Bash(tail *),Bash(ls *),Bash(grep *),Bash(wc *),Read,Glob,Grep,TodoWrite,Edit(/{{SCRATCH}}/**),Bash(work --help),Bash(test-registry --help),Bash(testenv --help),Bash(steward machinery *),Bash(work * --help)"
-RUNE_DENIED_TOOLS="Bash(git* -O*),Bash(git*--op*),Bash(git*--out*),Bash(git log*),Bash(git diff*),Bash(git blame*),Bash(work source-verdict show -*)"
+RUNE_TOOLS="Bash(work prime),Bash(work show*),Bash(work read *),Bash(work search *),Bash(work sheet*),Bash(work blocked*),Bash(work help*),Bash(git show*),Bash(git grep*),Bash(git ls-tree*),Bash(cat *),Bash(head *),Bash(tail *),Bash(ls *),Bash(grep *),Bash(wc *),Read,Glob,Grep,WebFetch,Edit(/{{SCRATCH}}/**)"
+RUNE_DENIED_TOOLS="Bash(git* -O*),Bash(git*--op*),Bash(git*--out*),Bash(git log*),Bash(git diff*),Bash(git blame*)"
 RUNE_PROJECT_INSTRUCTIONS=none
 
 RUNE_SYSTEM_PROMPT=replace
 
 # The states a bead claimed by this rune may leave WORKING for; spira-lc refuses any other.
-RUNE_WORKING_EXITS="DONE ask park hold"
+RUNE_WORKING_EXITS="READY DROPPED ask park hold"

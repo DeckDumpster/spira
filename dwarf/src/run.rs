@@ -2392,47 +2392,6 @@ impl<'a> Run<'a> {
         self.s.claimed_raw.clone()
     }
 
-    fn chain_brief(&mut self, bead: &str) -> String {
-        let shown: serde_json::Value = serde_json::from_str(&self.held_raw()).unwrap_or_default();
-        let row = if shown.is_array() { &shown[0] } else { &shown };
-        brief::chain_brief(row, bead, || {
-            let label = self.conf.s("SPIRA_SKULD_LABEL");
-            if label.is_empty() {
-                return Err("SPIRA_SKULD_LABEL is not set".to_string());
-            }
-            let out = self.d.bd.bd(&s(&[
-                "list",
-                "--label",
-                &label,
-                "--all",
-                "--limit",
-                "0",
-                "--descriptions",
-                "--json",
-            ])); // BDQ_READ_CONSIDERED="through the content door, as every read here"
-            if out.success() {
-                Ok(out.stdout)
-            } else {
-                Err(format!("{} {}", out.stderr, out.stdout))
-            }
-        })
-    }
-
-    fn match_brief(&mut self) -> String {
-        let shown: serde_json::Value = serde_json::from_str(&self.held_raw()).unwrap_or_default();
-        let row = if shown.is_array() { &shown[0] } else { &shown };
-        brief::match_brief(row, |id| {
-            let out = bd::json(self.d.bd, &["show", id]); // BDQ_READ_CONSIDERED="through the content door, as every read here"
-            let found: serde_json::Value =
-                serde_json::from_str(&out).map_err(|e| format!("{id}: {e}"))?;
-            Ok(if found.is_array() {
-                found[0].clone()
-            } else {
-                found
-            })
-        })
-    }
-
     /// The session's system.md and task.md, by the rune's kind of brief.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn write_brief(
@@ -2527,7 +2486,6 @@ impl<'a> Run<'a> {
         let amendments = spira_config::amendment::all(&self.conf.s("SPIRA_MAIL"), &bead);
         let leads = self.lead_briefs(work, &head, &amendments);
         let history = brief::amendment_history_brief(&amendments);
-        let images = self.match_brief();
         let task = brief::static_prompt(
             &leads,
             &brief::TaskFacts {
@@ -2540,7 +2498,6 @@ impl<'a> Run<'a> {
                 deadline: &deadline,
                 sheet: row["metadata"][bead::sheet::KEY].as_str().unwrap_or(""),
                 description: &field("description"),
-                images: &images,
                 notes: &notes,
                 history: &history,
                 prior: &prior,
@@ -2628,10 +2585,6 @@ impl<'a> Run<'a> {
             .to_string();
         let amendments = spira_config::amendment::all(&self.conf.s("SPIRA_MAIL"), &bead);
         body = format!("{}{body}", self.lead_briefs(work, &head, &amendments));
-        let images = self.match_brief();
-        if !images.is_empty() {
-            body = format!("{body}\n\n{}", images.trim_end());
-        }
 
         // A thrashed bead leads with its sticking point, while the tip has not moved.
         let mut banner = None;
@@ -2654,11 +2607,6 @@ impl<'a> Run<'a> {
             }
         }
 
-        let chain = if runes.contains("{{CHAIN}}") {
-            self.chain_brief(&bead)
-        } else {
-            String::new()
-        };
 
         let scope = self.conf.s("SPIRA_SCOPE_LABEL");
         let home = self.home().display().to_string();
@@ -2719,7 +2667,6 @@ impl<'a> Run<'a> {
             park: blocks[0].clone(),
             fixture: blocks[1].clone(),
             deadline: blocks[2].clone(),
-            chain,
         };
         let prompt = brief::render_prompt(&runes, &tokens, banner.as_deref());
         let statutes = self.statutes().map_err(Abort::Die)?;

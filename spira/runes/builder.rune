@@ -29,15 +29,6 @@ RUNE_EXCLUDE_LABELS="$SPIRA_CI_LABEL,qa-proposed"
 # budget.
 RUNE_MEMORY_PREFIXES="law-"
 
-# STATUTES THAT RENDER IN FULL EVERY SESSION. law-tests-run-only-through-testenv-batch
-# was absent from this list, so it rendered only as a bare slug in the index rather than
-# as its full text — and 21 of the last 23 bead sessions contained direct host suite runs.
-# A statute the dwarf cannot read cannot be followed; the full text is what makes the
-# rule legible rather than a slug a reader must separately look up (sp-23ev). The -batch
-# statute was retired for law-tests-run-only-through-testenv; a retired slug here renders
-# nothing at all (sp-4vq2q).
-RUNE_STATUTE_CORE="law-tests-run-only-through-testenv"
-
 # NO RUNE_REPO. The repository comes from the BEAD — a `repo:<name>` label resolved
 # through .claude/spira/repo-map — because a repository pinned per persona is a
 # persona that can only ever work one of them, and every rune here named the same
@@ -96,13 +87,6 @@ RUNE_USES="build-disk"
 # is how often the watchdog checks; heartbeats write no Dolt commit, so a fast cadence is free.
 RUNE_LEASE_MINUTES=90
 RUNE_HEARTBEAT_SECONDS=30
-
-# A builder is handed a bead that names what to build. bead.sh file --for builder refuses a body
-# with no `## Build` section, bead.sh lint reports one already filed, and dwarf holds a claimed
-# bead without one with an ask — design work goes to spike. RUNE_REQUIRES_SKULD makes the
-# Concierge's filing or body replacement carry --drafted-by, a Skuld request holding the text.
-RUNE_REQUIRES_BUILD_SPEC=1
-RUNE_REQUIRES_SKULD=1
 
 RUNE_TOOLS="Bash,Read,Edit,Write,Glob,Grep,TodoWrite"
 RUNE_PROJECT_INSTRUCTIONS=repo

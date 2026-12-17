@@ -491,7 +491,7 @@ pub fn foreign_bead_reference<'a>(
             continue;
         }
         // A verdict's title, quote and reasons are a draft's words, which may name any item.
-        if !matches!(verb, "verdict" | "source-verdict" | "issue-match")
+        if verb != "sheet"
             && looks_like_bead_id(prefix, a)
             && !a.eq_ignore_ascii_case(bound)
         {
@@ -528,9 +528,7 @@ pub const BOUND_VERBS: &[&str] = &[
     "ack",
     "logs",
     "cite-check",
-    "verdict",
-    "source-verdict",
-    "issue-match",
+    "sheet",
 ];
 
 /// The verbs that name their own target (sp-st0mm): reads of other beads, a lane persona's
@@ -577,9 +575,7 @@ pub const VERBS: &[&str] = &[
     "ack",
     "logs",
     "cite-check",
-    "verdict",
-    "source-verdict",
-    "issue-match",
+    "sheet",
     "ask",
     "read",
     "list",
@@ -1023,7 +1019,6 @@ pub const RESERVED: &[&str] = &["--actor", "--stdin", "--writer", UNIT_RED_TESTS
 /// has no bead of its own), and sends `-` in the bound slot.
 pub fn needs_binding(verb: &str, args: &[String]) -> bool {
     BOUND_VERBS.contains(&verb)
-        && !(verb == "source-verdict" && ::bead::source_check::ledger_read(args).is_some())
 }
 
 /// The flags whose value is a file the BROKER cannot read (it is another user, in another
@@ -1102,7 +1097,7 @@ pub fn collect_mender_body(
 }
 
 /// The body and arguments for `verb`: the one entry `main` calls. `mender` always carries stdin
-/// as the body, and so does `source-verdict match|gaps` unless a file flag names it. The store's
+/// as the body, and so does `sheet` unless a file flag names it. The store's
 /// note parser takes a `-` where the body goes and no file flag.
 pub fn gather_body(
     verb: &str,
@@ -1112,20 +1107,14 @@ pub fn gather_body(
 ) -> Result<(Vec<String>, Option<String>), String> {
     match verb {
         "mender" => collect_mender_body(args, read_stdin),
-        "source-verdict" | "issue-match"
-            if matches!(
-                args.first().map(String::as_str),
-                Some("match" | "gaps" | "none" | "differences" | "unreachable" | "cannot-check")
-            ) =>
-        {
+        "sheet" => {
             let mut args = args.to_vec();
             if !args.iter().any(|a| FILE_FLAGS.contains(&a.as_str())) {
                 args.retain(|a| a != "-");
                 args.push("-".into());
             }
-            let (mut args, body) = collect_body(&args, read_file, read_stdin)?;
-            args.retain(|a| a != "-" && !FILE_FLAGS.contains(&a.as_str()));
-            Ok((args, body))
+            let (_, body) = collect_body(&args, read_file, read_stdin)?;
+            Ok((Vec::new(), body))
         }
         _ => {
             let (mut args, body) = collect_body(args, read_file, read_stdin)?;
@@ -1218,7 +1207,7 @@ pub fn build_request_in(
     let mut req = vec!["work".to_string(), bound.to_string(), verb.to_string()];
     match verb {
         "show" => {}
-        "note" | "cite-check" | "verdict" | "source-verdict" | "issue-match" => {
+        "note" | "cite-check" | "sheet" => {
             req.extend(verb_args.iter().cloned());
             if verb == "note" {
                 req.extend(["--writer".to_string(), "session".to_string()]);
@@ -1226,7 +1215,7 @@ pub fn build_request_in(
             if let Some(b) = body {
                 req.extend(["--stdin".to_string(), b.to_string()]);
             }
-            if matches!(verb, "verdict" | "source-verdict" | "issue-match") {
+            if verb == "sheet" {
                 req.extend(["--actor".to_string(), actor.to_string()]);
             }
         }

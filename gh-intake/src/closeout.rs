@@ -55,18 +55,6 @@ mod run_state {
         let _ = fs::write(dir.join(id), b"");
     }
 
-    /// `gh-unmatched/<what>/<issue>`: what was last said of the issue's unmatched images.
-    pub fn said_is(run: &Path, what: &str, issue: &str, said: &str) -> bool {
-        std::fs::read_to_string(run.join("gh-unmatched").join(what).join(issue))
-            .is_ok_and(|s| s == said)
-    }
-
-    pub fn said_write(run: &Path, what: &str, issue: &str, said: &str) {
-        let dir = run.join("gh-unmatched").join(what);
-        let _ = fs::create_dir_all(&dir);
-        let _ = fs::write(dir.join(issue), said);
-    }
-
     pub fn mark_exists(run: &Path, id: &str) -> bool {
         run.join("gh-closed").join(id).exists()
     }
@@ -403,17 +391,6 @@ fn report_outcome(
         } => (outcome.closes_issue() || *sibling_closes, *shared, pairing),
     };
     if let (true, Siblings::Settled { items, .. }) = (closes, &siblings) {
-        match image_gate(d, ctx, id, ext, items) {
-            Gate::Clear => {}
-            Gate::Held(l) => {
-                log.extend(l);
-                return (Verdict::Wait, log);
-            }
-            Gate::Failed(l) => {
-                log.extend(l);
-                return (Verdict::Failed, log);
-            }
-        }
     }
     let partner_posted = pairing
         .group
@@ -514,11 +491,6 @@ fn settle_broken(
             )],
         );
     }
-    match image_gate(d, ctx, id, ext, &items) {
-        Gate::Clear => {}
-        Gate::Held(l) => return (Verdict::Wait, l),
-        Gate::Failed(l) => return (Verdict::Failed, l),
-    }
     if !commits.is_empty() && !run_state::reported_exists(&ctx.run, id) {
         if !d
             .gh
@@ -542,189 +514,6 @@ fn settle_broken(
         Verdict::Done,
         vec![format!("gh-closeout {id}: closed {ext}")],
     )
-}
-
-enum Gate {
-    Clear,
-    /// The issue stays open: its unmatched images are told, once.
-    Held(Vec<String>),
-    Failed(Vec<String>),
-}
-
-/// An image of the issue no landed, matched item stands for, and the items that name it.
-struct Unmatched {
-    url: String,
-    named_by: Vec<String>,
-}
-
-fn filed_of(d: &Deps, id: &str) -> Result<bead::issue::Filed, String> {
-    let shown =
-        d.bd.show_json(id)
-            .ok_or(format!("{id} could not be read"))?;
-    let row = show_row(&shown).ok_or(format!("{id} is no bead row"))?;
-    let text = |k: &str| {
-        row.get(k)
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string()
-    };
-    Ok(bead::issue::Filed {
-        description: text("description"),
-        external_ref: text("external_ref"),
-        drafted_by: row
-            .get("metadata")
-            .and_then(|m| m.get(bead::DRAFTED_BY_KEY))
-            .and_then(|v| v.as_str())
-            .filter(|v| !v.is_empty())
-            .map(str::to_string),
-    })
-}
-
-/// The images `item` names, and the issue text they come from.
-fn named_by(d: &Deps, item: &str) -> Result<(Vec<String>, String), String> {
-    let (images, issue) = bead::issue::named_images(&filed_of(d, item)?, |r| filed_of(d, r))?;
-    Ok((images.into_iter().map(|i| i.url).collect(), issue))
-}
-
-/// The bead `item` comes to: itself, or the end of its supersedes. `None` when that is not landed.
-fn landed_through(d: &Deps, item: &str) -> Result<Option<(String, LcBead)>, String> {
-    let mut seen = BTreeSet::new();
-    let mut at = item.to_string();
-    loop {
-        let Some(b) = d.lc.bead(&at)? else {
-            return Ok(None);
-        };
-        match b.state.as_str() {
-            "LANDED" => return Ok(Some((at, b))),
-            "SUPERSEDED" if seen.insert(at.clone()) => at = b.reason,
-            _ => return Ok(None),
-        }
-    }
-}
-
-/// The issue's images that no item of it stands behind with a landed tip matched to none.
-fn unmatched_images(d: &Deps, items: &[String]) -> Result<Vec<Unmatched>, String> {
-    let mut images: Vec<String> = Vec::new();
-    let mut naming: Vec<(&str, Vec<String>)> = Vec::new();
-    for item in items {
-        let (named, issue) = named_by(d, item)?;
-        for url in bead::issue::images(&issue) {
-            if !images.contains(&url) {
-                images.push(url);
-            }
-        }
-        naming.push((item, named));
-    }
-    let mut left = Vec::new();
-    for url in images {
-        let named_by: Vec<String> = naming
-            .iter()
-            .filter(|(_, n)| n.contains(&url))
-            .map(|(i, _)| i.to_string())
-            .collect();
-        let mut stood_for = false;
-        for item in &named_by {
-            let Some((end, row)) = landed_through(d, item)? else {
-                continue;
-            };
-            if let Matched::Unreadable(why) = &row.matched {
-                return Err(format!("the verdict on {end} is unreadable ({why})"));
-            }
-            if row.tip_matched() && (end == *item || named_by_item(d, &end)?.contains(&url)) {
-                stood_for = true;
-            }
-        }
-        if !stood_for {
-            left.push(Unmatched { url, named_by });
-        }
-    }
-    Ok(left)
-}
-
-fn named_by_item(d: &Deps, item: &str) -> Result<Vec<String>, String> {
-    named_by(d, item).map(|(n, _)| n)
-}
-
-/// Whether the issue may close: it embeds no image its items leave unmatched. Otherwise the
-/// issue is told which, and the Concierge, once for as long as the same images are unmatched.
-fn image_gate(d: &Deps, ctx: &Ctx, id: &str, ext: &str, items: &[String]) -> Gate {
-    let Some((gh_repo, issue_n)) = parse_gh_ref(ext) else {
-        return Gate::Clear;
-    };
-    let left = match unmatched_images(d, items) {
-        Ok(l) => l,
-        Err(why) => return Gate::Failed(vec![unreadable(id, ext, &why)]),
-    };
-    if left.is_empty() {
-        return Gate::Clear;
-    }
-    let key = ext.replace(['/', ':', '#'], "_");
-    let said = left
-        .iter()
-        .map(|u| u.url.as_str())
-        .collect::<Vec<_>>()
-        .join("\n");
-    let mut log = Vec::new();
-    if !run_state::said_is(&ctx.run, "commented", &key, &said) {
-        let lines: Vec<String> = left
-            .iter()
-            .map(|u| {
-                let how = if u.named_by.is_empty() {
-                    "no item names it"
-                } else {
-                    "no landed item that names it has a recorded match with no difference"
-                };
-                format!("- {}: {how}", u.url)
-            })
-            .collect();
-        let body = format!(
-            "This issue stays open: its images are not all matched by what landed.\n\n{}",
-            lines.join("\n")
-        );
-        if !d.gh.issue_comment(&gh_repo, &issue_n, &body) {
-            return Gate::Failed(vec![format!(
-                "gh-closeout {id}: could not comment on {ext}"
-            )]);
-        }
-        run_state::said_write(&ctx.run, "commented", &key, &said);
-    }
-    if !run_state::said_is(&ctx.run, "asked", &key, &said) {
-        let mut named: Vec<&str> = left
-            .iter()
-            .flat_map(|u| u.named_by.iter().map(String::as_str))
-            .collect();
-        named.sort_unstable();
-        named.dedup();
-        let named = if named.is_empty() {
-            items.iter().map(String::as_str).collect()
-        } else {
-            named
-        };
-        let subject = format!("{ext} stays open: images not matched");
-        let default = "leave the issue open until its items land again with no difference";
-        let images: String = left.iter().map(|u| format!("- {}\n", u.url)).collect();
-        let body = format!(
-            "{ext} has settled, but these images have no landed item matched to them with no difference:\n\n{images}\nItems of the issue: {}\n",
-            named.join(", ")
-        );
-        if let Err(e) = d.mail.send_concierge_question(
-            "Landing gate <gate@spira>",
-            &subject,
-            default,
-            id,
-            body.as_bytes(),
-        ) {
-            return Gate::Failed(vec![format!(
-                "gh-closeout {id}: could not tell the Concierge ({e})"
-            )]);
-        }
-        run_state::said_write(&ctx.run, "asked", &key, &said);
-    }
-    log.push(format!(
-        "gh-closeout {id}: left {ext} open, {} image(s) not matched",
-        left.len()
-    ));
-    Gate::Held(log)
 }
 
 /// The other items on a bead's issue, as far as its settlement is concerned.
@@ -964,17 +753,6 @@ fn closeout_step(
         }
     };
     if let Siblings::Settled { items, .. } = &siblings {
-        match image_gate(d, ctx, id, &ext_ref, items) {
-            Gate::Clear => {}
-            Gate::Held(l) => {
-                log.extend(l);
-                return (log, Held::Images);
-            }
-            Gate::Failed(l) => {
-                log.extend(l);
-                return (log, Held::No);
-            }
-        }
     }
     let (sha_short, own) = landed_comment(d, repo_path, &gh_repo, sha);
     if !run_state::reported_exists(&ctx.run, id) {

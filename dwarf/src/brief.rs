@@ -10,7 +10,6 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use bead::{depends, issue, source_check};
 use spira_config::fact_kind::{self, FactKind};
 
 // ---- the blocks computed from repo-map / the fixture / the clock ----------------------
@@ -428,46 +427,6 @@ The machine-readable path:
     )
 }
 
-/// The rule `issue-match` judges by, and the images it will compare with the source pages the
-/// issue links, for an item that names images of its issue; empty for any other. `row` is the item and `show` the content door's
-/// answer for another one.
-pub fn match_brief(
-    row: &serde_json::Value,
-    mut show: impl FnMut(&str) -> Result<serde_json::Value, String>,
-) -> String {
-    let text = |row: &serde_json::Value, key: &str| row[key].as_str().unwrap_or("").to_string();
-    let filed = |row: &serde_json::Value| issue::Filed {
-        description: text(row, "description"),
-        external_ref: text(row, "external_ref"),
-        drafted_by: row["metadata"][bead::DRAFTED_BY_KEY]
-            .as_str()
-            .map(str::to_string),
-    };
-    let images = issue::named_images(&filed(row), |id| {
-        let found = show(id)?;
-        match found["id"].as_str() {
-            Some(_) => Ok(filed(&found)),
-            None => Err(format!("{id}'s body could not be read")),
-        }
-    });
-    let listed = match images {
-        Ok((images, _)) if images.is_empty() => return String::new(),
-        Ok((images, issue)) => {
-            let mut listed: String = images.iter().map(|i| format!("- {}\n", i.url)).collect();
-            let sources = issue::source::links(&issue);
-            if !sources.is_empty() {
-                listed.push_str("\nLinked source pages of the issue:\n");
-                for link in sources {
-                    listed.push_str(&format!("- {}\n", link.url()));
-                }
-            }
-            listed
-        }
-        Err(why) => format!("Which of its issue's images this item names cannot be read: {why}\n"),
-    };
-    format!("## The issue's images\n\n{}\n\n{listed}", issue::MATCH_RULE)
-}
-
 /// The named facts a static-prompt session is told, and only these.
 pub struct TaskFacts<'a> {
     pub id: &'a str,
@@ -480,8 +439,6 @@ pub struct TaskFacts<'a> {
     /// The cover sheet, as written; empty when the item has none.
     pub sheet: &'a str,
     pub description: &'a str,
-    /// [`match_brief`]'s answer.
-    pub images: &'a str,
     pub notes: &'a str,
     pub history: &'a str,
     pub prior: &'a str,
@@ -509,9 +466,6 @@ pub fn static_task(f: &TaskFacts) -> String {
             ),
         }
     );
-    if !f.images.is_empty() {
-        s.push_str(&format!("\n{}\n", f.images.trim_end_matches('\n')));
-    }
     if !f.notes.trim().is_empty() {
         s.push_str(&format!("\n## Notes\n{}\n", f.notes.trim_end_matches('\n')));
     }
@@ -838,12 +792,7 @@ pub struct Tokens {
     pub park: String,
     pub fixture: String,
     pub deadline: String,
-    pub chain: String,
 }
-
-/// What a session on an allow-list is told of its shell before its first command.
-const SHELL_RULE: &str = "Run each command as its own call, with no loop, variable or redirect. \
-    A refusal covers that command only, so retry it as single plain commands before asking.";
 
 /// The substitution, in dwarf.sh's order: the single-line tokens everywhere, then each
 /// multi-line block into its FIRST occurrence, in the order BEAD, PARK, FIXTURE, DEADLINE;
@@ -853,20 +802,7 @@ pub fn render_prompt(runes: &str, t: &Tokens, banner: Option<&str>) -> String {
     for (k, v) in &t.single {
         p = p.replace(&format!("{{{{{k}}}}}"), v);
     }
-    // What a check accepts is said in its own words, to every persona that names it.
-    p = p
-        .replace(
-            "{{LEDGER_FORMS}}",
-            &source_check::LEDGER_FORMS.join("\n    "),
-        )
-        .replace("{{OBSERVATION_RULE}}", source_check::OBSERVATION_RULE)
-        .replace("{{DEPENDS_RULE}}", depends::FORM_RULE)
-        .replace("{{ISSUE_RULE}}", issue::RULE)
-        .replace("{{SHELL_RULE}}", SHELL_RULE)
-        .replace("{{ISSUE_MATCH_RULE}}", issue::MATCH_RULE);
     for (k, v) in [
-        // Ahead of the bead, whose body may quote the placeholder.
-        ("CHAIN", &t.chain),
         ("BEAD", &t.bead),
         ("PARK", &t.park),
         ("FIXTURE", &t.fixture),
@@ -882,50 +818,6 @@ pub fn render_prompt(runes: &str, t: &Tokens, banner: Option<&str>) -> String {
         }
     }
     p
-}
-
-/// The earlier requests of a redraft request's chain and how to read each, origin first; empty
-/// for a request that is not a redraft. `row` is the request as the content door answered it,
-/// `listed` the Skuld requests.
-pub fn chain_brief(
-    row: &serde_json::Value,
-    id: &str,
-    listed: impl FnOnce() -> Result<String, String>,
-) -> String {
-    let unlisted = |why: String| {
-        let why = why.split_whitespace().collect::<Vec<_>>().join(" ");
-        format!("This request's earlier requests cannot be listed: {why}\n\n")
-    };
-    if row["id"].as_str().is_none() {
-        return unlisted(format!("{id}'s body could not be read"));
-    }
-    let Some(origin) = source_check::redraft_of(row["description"].as_str().unwrap_or("")) else {
-        return String::new();
-    };
-    let chain = listed().and_then(|l| source_check::listed_chain(&l, id));
-    let earlier = match chain {
-        Ok(Some((members, round))) if members.first().is_some_and(|m| m == origin) => {
-            members[..round - 1].to_vec()
-        }
-        Ok(_) => {
-            return unlisted(format!(
-                "{id} and {origin} are not among the listed requests"
-            ))
-        }
-        Err(why) => return unlisted(why),
-    };
-    let commands: String = earlier
-        .iter()
-        .map(|m| format!("    work read {m}\n    work source-verdict show {m}\n"))
-        .collect();
-    format!(
-        "This request is a redraft. A redraft fixes the gaps that the earlier drafts and source \
-         verdicts of its chain recorded, so read them before you write. Here is every earlier \
-         request, origin first: `work read` prints it with its notes (its drafts), and \
-         `work source-verdict show` prints each verdict recorded on it, with its ledger.\n\n\
-         {SHELL_RULE}\n\n\
-         {commands}\n"
-    )
 }
 
 /// `system_prompt_split`: (system.md, task.md). Everything before the first
@@ -1121,7 +1013,6 @@ mod tests {
             deadline: "",
             sheet: "",
             description: "## Outcome\n\nIt works.\n",
-            images: "",
             notes,
             prior,
         }
@@ -2191,7 +2082,6 @@ mod tests {
     #[test]
     fn a_prompt_rendered_from_every_brief_leaves_no_placeholder_for_the_model() {
         let t = Tokens {
-            chain: String::new(),
             single: vec![("BEAD_ID", "sp-a".into()), ("BRANCH", "spira/sp-a".into())],
             bead: "the bead".into(),
             park: park_brief("local/main", "spira/sp-a", "spira", "main"),
@@ -2562,7 +2452,6 @@ mod tests {
     #[test]
     fn substitution_is_literal_and_ordered() {
         let t = Tokens {
-            chain: String::new(),
             single: vec![("BEAD_ID", "sp-a".into()), ("DB", "d&b|x\\y".into())],
             bead: "body with {{PARK}} & more".into(),
             park: "PARK!".into(),

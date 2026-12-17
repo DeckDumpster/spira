@@ -1372,18 +1372,6 @@ fn preflight(
                 return Ok(None)
             }
             Op::Description(v) if *v == cell(me, "description") => continue,
-            Op::Note { writer, text } => {
-                let read = (cell(me, "notes"), cell(me, "note_writers"));
-                if let Some(merged) = drafts::notes::resend(&read.0, &read.1, writer, text) {
-                    kept.push(Op::DraftNote {
-                        read,
-                        merged,
-                        writer: writer.clone(),
-                        text: text.clone(),
-                    });
-                    continue;
-                }
-            }
             Op::Close { force: false, .. } if cell(me, "closed") != "1" => {
                 let children = count(w, &format!("SELECT COUNT(DISTINCT d.issue_id) AS n FROM {db}.dependencies d JOIN {db}.issues c ON c.id = d.issue_id WHERE d.depends_on_issue_id = '{id}' AND d.type = 'parent-child' AND c.status <> 'closed'"))?;
                 if children > 0 || cell(me, "is_blocked") == "1" {

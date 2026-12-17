@@ -162,7 +162,7 @@ fn cmd_show(bead_id: &str) -> (i32, String) {
         Err(e) => return (CANNOT_TELL, format!("cannot tell: {e}")),
     };
     let text = match crate::bd::metadata(bead_id) {
-        Ok(held) => match held.get(::bead::sheet::KEY).and_then(|v| v.as_str()) {
+        Ok(held) => match held.get(::bead::sheet::KEY).and_then(|v| v.as_str()).filter(|v| !v.is_empty()) {
             Some(sheet) => format!("{}\n{text}", ::bead::sheet::section(sheet)),
             None => text,
         },
@@ -2174,9 +2174,6 @@ fn not_a_question(text: &str) -> Option<String> {
 
 const BLOCKED_USAGE: &str = "usage: work blocked \"<the question>\" --default \"<what you would do>\" --class <permissions|policy|destructive|design> --class-basis \"<why it is that class>\" --read \"<what was read and why it does not answer>\" | work blocked \"<the question>\" --default \"<what you would do>\" --to concierge";
 
-/// The rule runes/source-check.md states under "A question you cannot settle".
-const SOURCE_CHECK_NOT_THE_OPERATOR: &str = "the operator is not a source-check pass's recipient. When your recommended default keeps what the system does today, do not ask: take the default and record it as a `default` row. Any other question you cannot decide goes to the Concierge: use --to concierge, with no --class";
-
 /// Whose mailbox a dwarf's question goes to: a decision is the operator's, running the loop is the Concierge's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AskTo {
@@ -2191,17 +2188,6 @@ impl AskTo {
             Some("concierge") => Ok(Self::Concierge),
             Some(other) => Err(format!("--to {other:?} (want operator or concierge)")),
         }
-    }
-
-    /// Refused, not re-routed: the caller named (or defaulted to) a mailbox it may not use.
-    fn refused_to(self, verb: &str, actor: &str) -> Result<Self, (i32, String)> {
-        if actor == ::bead::source_check::RUNE && self == Self::Operator {
-            return Err((
-                REFUSED,
-                format!("refused: work {verb}: {SOURCE_CHECK_NOT_THE_OPERATOR}"),
-            ));
-        }
-        Ok(self)
     }
 
     fn mailbox(self) -> &'static str {
@@ -2240,10 +2226,6 @@ fn cmd_blocked(bead_id: &str, args: &[String]) -> (i32, String) {
     let to = match AskTo::parse(to.as_deref()) {
         Ok(to) => to,
         Err(e) => return (CANNOT_TELL, format!("work blocked: {e}; {BLOCKED_USAGE}")),
-    };
-    let to = match to.refused_to("blocked", &actor) {
-        Ok(to) => to,
-        Err(refusal) => return refusal,
     };
     let from = format!("{actor} <{actor}@spira>");
     let sent = match to {
@@ -2534,7 +2516,7 @@ fn cmd_file(bead_id: &str, args: &[String], verb: &str) -> (i32, String) {
     let body = split_reserved(args).stdin;
     let given = flag(args, "--issue");
     let no_issue = args.iter().any(|a| a == "--no-issue");
-    let reads_bound = verb == "split" || (given.is_none() && lane_requires_skuld(&persona));
+    let reads_bound = verb == "split";
     let bound_ref = match reads_bound
         .then(|| crate::bd::external_ref_of(bead_id))
         .transpose()
@@ -2575,7 +2557,6 @@ fn cmd_file(bead_id: &str, args: &[String], verb: &str) -> (i32, String) {
         priority: rank.as_ref().map(|r| r.priority),
         statement: rank.as_ref().and_then(|r| r.statement.as_deref()),
         issue: piece_issue(stated.piece.as_deref(), no_issue),
-        review_issue: stated.review.as_deref(),
     };
     let file =
         |f: &Filing, parent: Option<&str>, considered: Option<&str>, came_from: Option<&str>| {
@@ -2593,49 +2574,14 @@ fn cmd_file(bead_id: &str, args: &[String], verb: &str) -> (i32, String) {
             )
         };
     let note = |id: &str, text: &str| crate::bd::note(id, text).map(|_| ());
-    let filed = file_and_bind(
+    file_and_bind(
         &filing,
         file,
         note,
         register,
         crate::bd::label_add,
         crate::bd::add_blocker,
-    );
-    let priority = filing.priority.map(|p| p.to_string());
-    review_filed(
-        &filing,
-        filed,
-        || lane_requires_skuld(&persona),
-        |t, b, issue| {
-            crate::bd::file_child(
-                t,
-                SKULD_PERSONA,
-                &repo,
-                None,
-                Some(b),
-                None,
-                priority.as_deref(),
-                issue.map_or(crate::bd::Issue::Absent, crate::bd::Issue::Named),
-                None,
-                false,
-            )
-        },
-        crate::bd::add_blocker,
     )
-}
-
-/// Sends a successful filing to Skuld review when its lane requires one.
-fn review_filed(
-    f: &Filing,
-    filed: (i32, String),
-    requires_skuld: impl FnOnce() -> bool,
-    file: impl FnOnce(&str, &str, Option<&str>) -> Result<String, String>,
-    wait: impl FnOnce(&str, &str) -> Result<(), String>,
-) -> (i32, String) {
-    if filed.0 != 0 || !requires_skuld() {
-        return filed;
-    }
-    review_followup(f, &filed.1, file, wait)
 }
 
 /// What a `file-followup` files at, and the filer's reason when it names one.
@@ -2734,49 +2680,6 @@ fn incident_lane_refusal(persona: &str, lane: &str, incident: &str) -> Option<St
     in_lane.then(|| format!("refused: work split: --prerequisite files into the {persona} lane, which carries the {incident} label, and nothing may wait on an incident; nothing was filed. Record the piece with `work note` and hold your bead for it with `work blocked`"))
 }
 
-const SKULD_PERSONA: &str = "skuld";
-
-fn lane_requires_skuld(persona: &str) -> bool {
-    match spira_config::resolve::locate_home_for_process() {
-        Ok(home) => lane_requires_skuld_in(std::path::Path::new(&home), persona),
-        Err(_) => false,
-    }
-}
-
-fn lane_requires_skuld_in(home: &std::path::Path, persona: &str) -> bool {
-    spira_config::runes::rune_get(home, persona, "RUNE_REQUIRES_SKULD", "") == "1"
-}
-
-/// Files the Skuld request that reviews `followup` (a follow-up or a split piece) and makes it
-/// wait on it. The first line of the answer stays its id.
-fn review_followup(
-    f: &Filing,
-    followup: &str,
-    file: impl FnOnce(&str, &str, Option<&str>) -> Result<String, String>,
-    wait: impl FnOnce(&str, &str) -> Result<(), String>,
-) -> (i32, String) {
-    let request_title = format!("Draft {followup}: {}", f.title);
-    let request_body = ::bead::review_request_body(
-        f.verb,
-        followup,
-        f.title,
-        f.repo,
-        f.actor,
-        f.bound,
-        f.body.unwrap_or(""),
-        (f.priority, f.statement),
-    );
-    let request = match file(&request_title, &request_body, f.review_issue) {
-        Ok(r) => r,
-        Err(e) => return (CANNOT_TELL, format!("{followup} was filed but its Skuld review could not be filed (do not file it again; file the review and make {followup} wait on it): {e}")),
-    };
-    if let Err(e) = wait(followup, &request) {
-        return (CANNOT_TELL, format!("{followup} was filed and so was its Skuld review {request}, but {followup} could not be made to wait on it (do not file it again; add the dependency): {e}"));
-    }
-    crate::bd::record_event("spira_skuld_reviews_filed", f.verb);
-    (0, format!("{followup}\n{request} is the Skuld review of {followup}; {followup} waits on it and cannot be claimed until it is done"))
-}
-
 struct Filing<'a> {
     verb: &'a str,
     actor: &'a str,
@@ -2791,8 +2694,6 @@ struct Filing<'a> {
     statement: Option<&'a str>,
     /// What the filed bead says of its GitHub issue.
     issue: crate::bd::Issue<'a>,
-    /// The issue its Skuld review request states; none is `--no-issue`.
-    review_issue: Option<&'a str>,
 }
 
 /// The references a `file-followup` or `split` files with: the bead's own, and its review's.
@@ -3363,9 +3264,7 @@ const BOUND_VERBS: &[&str] = &[
     "ack",
     "logs",
     "cite-check",
-    "verdict",
-    "source-verdict",
-    "issue-match",
+    "sheet",
 ];
 
 /// The tool verbs: `work <verb> <sub> ...` runs `<program> <sub> ...` — a harness tool that
@@ -3698,10 +3597,6 @@ pub const ALLOW: &[(&str, &[&str])] = &[
             "warden",
             "reconciler",
             "strand",
-            ::bead::steward::DISPATCHER,
-            ::bead::steward::OVERRULER,
-            ::bead::steward::RULER,
-            ::bead::source_check::DISPATCHER,
         ],
     ),
     // Tools.
@@ -3832,12 +3727,6 @@ fn gate(verb: &str, rest: &[String]) -> Result<(), (i32, String)> {
     let call = split_reserved(rest);
     if call.actors > 1 {
         return Err((REFUSED, format!("refused: work {verb}: more than one --actor — the persona is the client's to send, never the caller's")));
-    }
-    if call.actor.as_deref() == Some(::bead::steward::RUNE)
-        && matches!(verb, "file" | "file-followup" | "split")
-    {
-        crate::bd::record_event("spira_steward_filing_refusals", "work");
-        return Err((REFUSED, format!("refused: work {verb}: a steward session cannot file work; record a verdict with `work verdict`, or note it with `work note`")));
     }
     if call.actor.as_deref() == Some("mender") && matches!(verb, "ask" | "blocked") {
         return Err((REFUSED, format!("refused: work {verb}: a mender asks nobody (law-a-mender-never-asks-the-operator); record the outcome with `work mender outcome <spec> <kind>`, and put a question you cannot settle in its diagnosis with `unsure`. The machine reports a mend that changed a gate, a fence or a test's expectation")));
@@ -4267,7 +4156,7 @@ pub fn plan(
                     "--body-file",
                     "--issue",
                 ],
-                &["--no-issue", "--contract-fix", ANSWER_REFUSAL],
+                &["--no-issue", "--contract-fix"],
             )?;
             let persona = get(&f, "--for");
             if persona.is_some() == get(&f, "--kind").is_some() {
@@ -4306,7 +4195,6 @@ pub fn plan(
                 args: [vec![s("file"), title.clone()], flatten(&f)]
                     .concat()
                     .into_iter()
-                    .filter(|a| a != ANSWER_REFUSAL)
                     .collect(),
                 stdin: call.stdin.clone(),
             }];
@@ -4366,10 +4254,8 @@ pub fn plan(
                 }
                 (None, _) => question_body(subject, default),
             };
-            let unnamed = (actor == ::bead::source_check::RUNE).then_some("concierge");
-            let to = AskTo::parse(get(&f, "--to").or(unnamed))
-                .map_err(|e| usage(verb, &format!("{e}; usage: work ask --subject \"<the question>\" --kind question --default \"<what you would do>\" [--to operator|concierge]")))?
-                .refused_to(verb, actor)?;
+            let to = AskTo::parse(get(&f, "--to"))
+                .map_err(|e| usage(verb, &format!("{e}; usage: work ask --subject \"<the question>\" --kind question --default \"<what you would do>\" [--to operator|concierge]")))?;
             if to == AskTo::Concierge && get(&f, "--class").is_some() {
                 return Err(usage(
                     verb,
@@ -5088,15 +4974,6 @@ fn say_pass(rune: &str, session: String) -> (i32, String) {
     }
 }
 
-/// `work file`'s switch: a filing `bead.sh` refused is answered as [`drafts::Filing::Refused`],
-/// which a caller can tell from a call that failed.
-const ANSWER_REFUSAL: &str = "--answer-refusal";
-
-/// What a `bead.sh file` run is answered as when its guards refused it (exit 2).
-fn refusal_answer((code, out): &(i32, String)) -> Option<String> {
-    (*code == 2).then(|| drafts::Filing::Refused(out.trim().to_string()).encode())
-}
-
 fn cmd_lane(bound: &str, verb: &str, rest: &[String]) -> (i32, String) {
     let call = split_reserved(rest);
     let prefix = match crate::cutover::row_prefix() {
@@ -5108,7 +4985,6 @@ fn cmd_lane(bound: &str, verb: &str, rest: &[String]) -> (i32, String) {
         Err(e) => return e,
     };
     let actor = call.actor.as_deref().unwrap_or("dwarf");
-    let answers_refusal = verb == "file" && call.args.iter().any(|a| a == ANSWER_REFUSAL);
     let mut out = String::new();
     for step in steps {
         let (code, text) = match step {
@@ -5131,15 +5007,7 @@ fn cmd_lane(bound: &str, verb: &str, rest: &[String]) -> (i32, String) {
                 } else {
                     s(program)
                 };
-                // A `bead.sh` that cannot be found exits 2 as well and is no refusal.
-                let found = !answers_refusal || spira_config::release_env::tool(program).is_ok();
-                let ran = crate::bd::tool(&prog, &args, stdin.as_deref(), actor, TOOL_SECS);
-                if answers_refusal && found {
-                    if let Some(refused) = refusal_answer(&ran) {
-                        return (0, refused);
-                    }
-                }
-                ran
+                crate::bd::tool(&prog, &args, stdin.as_deref(), actor, TOOL_SECS)
             }
             Step::Ask {
                 args,
@@ -5210,7 +5078,6 @@ mod tests {
             priority: Some(3),
             statement: None,
             issue: crate::bd::Issue::Unstated,
-            review_issue: None,
         }
     }
 
@@ -11031,7 +10898,6 @@ mod tests {
             "--repo",
             "deck",
             "--actor",
-            ::bead::steward::OVERRULER,
         ]
         .map(String::from);
         assert_eq!(gate("file", &sent), Ok(()));
@@ -11047,7 +10913,6 @@ mod tests {
             "--repo",
             "deck",
             "--actor",
-            ::bead::steward::RULER,
         ]
         .map(String::from);
         assert_eq!(gate("file", &sent), Ok(()));

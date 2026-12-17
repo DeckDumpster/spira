@@ -17,7 +17,6 @@ type Said = Box<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
 type FindRepo = Box<dyn Fn(&io::Env, &str) -> Result<io::Repo, String> + Send + Sync>;
 type Land = Box<dyn Fn(&io::Env, &io::Repo, &str) -> Result<io::LandRun, String> + Send + Sync>;
 type Rounds = Box<dyn Fn(&str) -> Result<Vec<io::OpenRound>, String> + Send + Sync>;
-type CheckoutOf = Box<dyn Fn(&str) -> Result<Option<(PathBuf, String)>, String> + Send + Sync>;
 type Forge = Box<
     dyn Fn(&Path, &str, &[&str], Option<&[u8]>) -> Result<forge::client::Reply, String>
         + Send
@@ -66,8 +65,6 @@ pub struct Env {
     pub publish_kept: crate::publish::Kept,
     pub repo_map: PathBuf,
     pub home_repo: String,
-    /// A mapped repository's checkout and landing ref, as steward-change reads them.
-    pub checkout_of: CheckoutOf,
     /// The world the throughput and transitions watchers read, with the run-volume reads they
     /// keep between passes, for the life of the program.
     pub alerted: crate::alerted::Alerted,
@@ -154,7 +151,6 @@ impl Env {
             batches_on_store,
             publish_kept: Default::default(),
             alerted: crate::alerted::Alerted::new(world),
-            checkout_of: Box::new(bead::steward::checkout_of),
             repo_map,
             home_repo,
             queue_dir,

@@ -226,53 +226,11 @@ pub static ENTRIES: &[Entry] = &[
         refusals: &[],
     },
     Entry {
-        verb: "verdict",
-        does: "The steward's: on a built change, `show` prints the item, the brief and the diff, the verdict is fits or departs and binds the tip, departs is noted and recorded on the item, and neither moves its state. `show` prints the item whole and fits one recorded answer: a long diff is shortened, then a long brief, each saying where to read the rest. `show` on an upkeep pass prints what the landing left to judge, which takes no verdict; where it names Surfaces to correct, `surfaces` lands the corrected brief with no ask. No Skuld draft takes a verdict.",
-        when: "Steward persona only, once for each submitted tip.",
-        args: &["show", "surfaces --body-file <file>   (an upkeep pass's corrected brief)", "\"<item title>\" fits|departs [-]   (departs reads its text on stdin, or from --body-file)", "[--quote \"<the diff's words>\"]   (departs)", "[--adds-mechanism yes|no] [--existing <name|nothing>] [--unused-because \"<why>\"]   (the home repository)"],
-        checks: &[
-            "each citation resolves: brief: \"<a whole line of the brief>\" (one to a line), path: `<path at the landing ref>`, mechanism: `<a name steward machinery prints>`",
-            "departs cites a brief line and quotes the diff's words",
-            "a built tip takes one verdict",
-            "a change to a screen needs a `steward look` capture of a sibling at the tip",
-        ],
-        refusals: &[],
-    },
-    Entry {
-        verb: "source-verdict",
-        does: "`show <request>`, for anyone, with or without a bound bead: every verdict recorded on the request, with the drafts it judged and each row of its ledger. The rest is the source-check persona's: `show` prints the request's source resolved, its own body as the brief under review, each draft and amendment to judge with its digest, and the repository and its landing ref, in numbered parts that each name the next when it is too large for one answer, the last ending `# End of packet`; otherwise records one verdict, `match` or `gaps <n>`, on the request with the ledger on stdin.",
-        when: "`show <request>` to read what the check recorded; otherwise source-check persona only, once for the pass's request.",
-        args: &["show <request>", "show", "show --part <k> --packet <name>   (the call an earlier part named)", "match | gaps <n>   (the ledger on stdin or from --body-file <file>: requirement:, adds:, identity:, premise:, observation:, acceptance:, default:, artifact:, start: and finding: rows, one a line)"],
-        checks: &[
-            "a match is refused over a missing, weakened or contradicted requirement, a false premise, a failed acceptance step, an unnamed artifact, another starting point or a finding; gaps <n> is refused unless n is the count of those",
-            "a verdict on an issue-sourced request holds an `artifact:` row for each artifact the packet lists and does not say another draft names",
-            "a delivered requirement quotes a line of a draft judged, and a premise marked true names a path at the landing ref",
-            "a request that names no source, or one that does not resolve, is never a match",
-            "a draft or amendment takes one verdict over its title and digest",
-            "a request that owes no verdict is moot: `show` says so in one line, and a verdict is refused; both name the exit",
-        ],
-        refusals: &[],
-    },
-    Entry {
-        verb: "issue-match",
-        does: "`show` fetches the images the item is to match, with what the issue says of each, and prints the rule, the render command and each linked source page with its own; otherwise records the pass's one verdict for the tip it was filed for. `none` lets that tip land, `differences <n>` returns the item to REWORK with the list, `unreachable` returns it naming the states the built page gives no way to check, `cannot-check` keeps it unlanded and tells the Concierge.",
-        when: "Issue-match persona only, for the item its pass names.",
-        args: &[
-            "show",
-            "none   (stdin: `<image> | <render path>`, one line for every image; an image is its URL or `image <k>`)",
-            "differences <n>   (stdin: `<image> | <render path> | <what differs>`, one line each)",
-            "where the issue links source, each image also has, never counted in <n>: `<image> | <render path> | source-render <path>`, `| no-source: <why>` or `| host-drawn <source render path>: <what differs>`",
-            "an Apple system face, under `none` or `differences`: `<image> | <render path> | apple-face <face>: <what differs>`, never counted in <n>",
-            "unreachable   (stdin: `<image> | <the state it shows> | no-path: <what is missing>` or `| no-content: <what is missing>`, one line each)",
-            "cannot-check   (stdin: `<image or source page> | <why> | grant: <what to grant>`, one line each)",
-        ],
-        checks: &[
-            "a render is a `steward render` of this item at this tip",
-            "a `none` renders every image; `differences <n>` has exactly n unmarked rows",
-            "a marked row names an Apple system face the match rule lists; a verdict with no unmarked row lets the tip land",
-            "where the issue links source, a verdict follows `show`; a `source-render` or `host-drawn` row cites a source render of a listed page taken against that image at the viewport of the tip render on that row, and every image has one or says `no-source`",
-            "the item still waits at the tip the pass names",
-        ],
+        verb: "sheet",
+        does: "Hand in the cover sheet. The request then goes to a builder, back with your question, or is closed.",
+        when: "Once, when the sheet is filled in.",
+        args: &["-   (the sheet on stdin)", "--body-file <file>"],
+        checks: &["every field is there", "the verdict is ready, question or no", "no is never given to the operator's own issue"],
         refusals: &[],
     },
     lane("ask", "Ask a question, with the answer you'd pick.", "A question outside your bead needs an answer; always give a default. One the Concierge can act on goes `--to concierge`; a class is for a decision that is the operator's.", &["--subject <q>", "--kind question", "--default <what you would do>", "[--to operator|concierge]   (default operator; a source-check pass defaults to concierge and is refused operator)", "--class <permissions|policy|destructive|design>   (operator only; refused with --to concierge)", "--body-file -   (the body on stdin; an operator question or decision needs filled ## Question, ## Default, ## Class basis and ## What was read, the last naming the approved designs, operator rulings and statutes you read and why none answers it)"]),
@@ -601,16 +559,24 @@ pub fn help_requested(verb: &str, args: &[String]) -> Option<String> {
 
 /// The commands a builder uses, in the order it meets them.
 const BUILDER: &[&str] = &["show", "test", "checks", "submit", "logs", "ask", "note"];
+const SKULD: &[&str] = &["show", "read", "search", "sheet"];
 
-pub fn prime() -> String {
+/// What `persona` is told of its tools: each command's own description, and nothing written twice.
+pub fn prime(persona: &str) -> String {
+    let skuld = persona == "skuld";
     let mut s = String::from("Your tools (`work help <command>` explains any of them):\n\n");
-    for e in BUILDER.iter().filter_map(|v| entry(v)) {
+    let verbs = if skuld { SKULD } else { BUILDER };
+    for e in verbs.iter().filter_map(|v| entry(v)) {
         let _ = writeln!(s, "  work {:<9} {}", e.verb, e.does);
     }
-    s.push_str(
-        "\nStatutes are the rules this system runs by. The ones a machine can check are in `work checks`. \
-         When you're making a choice the request doesn't settle and that will outlast this change, look for \
-         one: `work law`.\n",
-    );
+    if skuld {
+        let _ = write!(s, "\nThe sheet:\n\n{}", bead::sheet::FORM);
+    } else {
+        s.push_str(
+            "\nStatutes are the rules this system runs by. The ones a machine can check are in `work checks`. \
+             When you're making a choice the request doesn't settle and that will outlast this change, look for \
+             one: `work law`.\n",
+        );
+    }
     s
 }

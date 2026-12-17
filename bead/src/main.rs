@@ -28,12 +28,6 @@ const VERBS: &[(&str, Verb)] = &[
     ("label", |home, rest| cmd_label(home, rest)),
     ("external-ref", |_, rest| cmd_external_ref(rest)),
     ("drop", |_, rest| cmd_drop(rest)),
-    ("decline-draft", |_, rest| cmd_decline_draft(rest)),
-    ("owed-done", |_, rest| cmd_owed_done(rest)),
-    ("withdraw-decline", |_, rest| cmd_withdraw_decline(rest)),
-    ("backfill-drafted-by", |_, rest| {
-        cmd_backfill_drafted_by(rest)
-    }),
     ("contract", |home, _| cmd_contract(home)),
     ("lint", |home, rest| cmd_lint(home, rest)),
     ("event", |_, rest| cmd_event(rest)),
@@ -215,49 +209,6 @@ fn run_gh(args: &[&str]) -> Result<(std::process::Output, String), String> {
     Ok((out, secs))
 }
 
-/// One GitHub REST read through `gh api`: the status and body of any answer.
-fn github_get(path: &str) -> Result<(u16, Vec<u8>), String> {
-    #[cfg(test)]
-    return TEST_PARENT.with(|p| match &*p.borrow() {
-        Some(answer) if path.ends_with("/parent") => answer
-            .clone()
-            .map(|(status, body)| (status, body.into_bytes())),
-        _ => Ok((404, Vec::new())),
-    });
-    #[cfg(not(test))]
-    {
-        let (out, secs) = run_gh(&["api", "-i", path])?;
-        api_answer(out.status.code(), &out.stdout, &out.stderr, &secs)
-    }
-}
-
-/// What `gh api -i` answered: the status line's code and what follows the headers. `gh` exits
-/// non-zero for a 404 too, so only the absence of a status line is a failed read.
-fn api_answer(
-    code: Option<i32>,
-    stdout: &[u8],
-    stderr: &[u8],
-    secs: &str,
-) -> Result<(u16, Vec<u8>), String> {
-    let text = String::from_utf8_lossy(stdout);
-    let status = text
-        .strip_prefix("HTTP/")
-        .and_then(|t| t.split_whitespace().nth(1))
-        .and_then(|s| s.parse().ok());
-    match status {
-        Some(status) if code != Some(124) => {
-            let body = ["\r\n\r\n", "\n\n"]
-                .iter()
-                .filter_map(|gap| text.find(gap).map(|at| (at, at + gap.len())))
-                .min()
-                .map_or("", |(_, from)| &text[from..]);
-            Ok((status, body.as_bytes().to_vec()))
-        }
-        _ => issue_body_of(code, stdout, stderr, secs)
-            .and_then(|_| Err("gh api answered with no status line".to_string())),
-    }
-}
-
 /// What `gh issue view --json body -q .body` answered: the body byte for byte (jq's trailing
 /// newline off), or the refusal naming the exit and the first line gh said.
 fn issue_body_of(
@@ -304,40 +255,6 @@ fn door(args: &[String]) -> (i32, String) {
             (DOOR_UNREACHABLE, String::new())
         }
     }
-}
-
-/// The row `id` shows through the door, or `None` when there is no such bead.
-/// The body of a redraft of `named`, titled `title`, carrying the section naming the drafts it
-/// redrafts. A section the body brings is kept, unless it was copied from `named`'s own; without
-/// one, the request's own title redrafts every unfiled draft and `Redraft: <draft>` that draft.
-fn naming_drafts(
-    body: &str,
-    title: &str,
-    id: &str,
-    named: &bead::ShowRow,
-) -> Result<String, String> {
-    let body = bead::steward::without_redraft_line(body);
-    let brought = bead::steward::drafts_named(&body);
-    if !brought.is_empty() && brought != bead::steward::drafts_named(&named.description) {
-        return Ok(body);
-    }
-    let session = bead::Session::read(&named.notes, &named.metadata).map_err(|e| e.why(id))?;
-    let mut titles: Vec<String> = bead::draft_dispositions(&session, &named.metadata)
-        .into_iter()
-        .filter(|(_, d)| *d == bead::Disposition::Unfiled)
-        .map(|(t, _)| t)
-        .collect();
-    if title != named.title {
-        let one = title.strip_prefix("Redraft: ");
-        titles.retain(|t| Some(t.as_str()) == one);
-    }
-    Ok(format!(
-        "{}\n\n{}",
-        bead::steward::without_drafts_section(&body).trim_end(),
-        bead::steward::drafts_section(&titles)
-    )
-    .trim_start()
-    .to_string())
 }
 
 fn shown_row(id: &str) -> Option<bead::ShowRow> {
@@ -436,9 +353,6 @@ fn door_create(
     express: bool,
     submitted: Option<(&str, &str)>,
     repo: Option<&str>,
-    drafted_by: Option<&str>,
-    newer_than: Option<&str>,
-    through_bead: bool,
 ) -> i32 {
     if incident.is_none() && blockers.is_empty() && lookup_title.is_none() && !express {
         return put(&args.iter().map(String::as_str).collect::<Vec<_>>(), body);
@@ -455,9 +369,6 @@ fn door_create(
         express,
         submitted,
         repo,
-        drafted_by,
-        newer_than,
-        through_bead,
     );
     if let Some(text) = id_text {
         let _ = write!(out, "{text}");
@@ -491,17 +402,9 @@ fn door_create_writes(
     express: bool,
     submitted: Option<(&str, &str)>,
     repo: Option<&str>,
-    drafted_by: Option<&str>,
-    newer_than: Option<&str>,
-    through_bead: bool,
 ) -> i32 {
     let submitted_tip = submitted.map(|(tip, _)| tip);
     let mut argv_owned = args.to_vec();
-    if let Some(request) = drafted_by {
-        // In the create itself: a retry knows its own bead by this, even when the reply was lost.
-        argv_owned.push("--metadata-field".into());
-        argv_owned.push(format!("{}={request}", drafts::DRAFTED_BY_KEY));
-    }
     let argv: Vec<&str> = argv_owned.iter().map(String::as_str).collect();
     let window = match spira_config::process::cfg_parse::<u64>(FILE_WINDOW_KEY) {
         Ok(w) => w,
@@ -579,20 +482,20 @@ fn door_create_writes(
             &listing,
             title_read,
             &since[..19],
-            drafted_by,
+            None,
             &labels,
             issue_type,
-            newer_than,
+            None,
         );
         let Some(found) = bead::earlier(
             list_code,
             &listing,
             title_read,
             &since[..19],
-            drafted_by,
+            None,
             &labels,
             issue_type,
-            newer_than,
+            None,
         ) else {
             return bead::filing::Prior::Unread(format!(
                 "bead: file: cannot read the items that hold the title {title_read:?} (the content door exited {list_code}); nothing was created; retry"
@@ -617,10 +520,10 @@ fn door_create_writes(
             &listing,
             title_read,
             &since[..19],
-            drafted_by,
+            None,
             &labels,
             issue_type,
-            newer_than,
+            None,
         )
     };
     let mut seen = std::collections::BTreeSet::<String>::new();
@@ -646,10 +549,10 @@ fn door_create_writes(
                     filed.values().map(Vec::as_slice).filter(ours),
                     lookup_title.unwrap_or_default(),
                     &since[..19],
-                    drafted_by,
+                    None,
                     &labels,
                     issue_type,
-                    newer_than,
+                    None,
                 ))
             }
             Err(_) if ears.values(std::time::Duration::ZERO).is_err() => bead::filing::Heard::Deaf,
@@ -695,10 +598,7 @@ fn door_create_writes(
                 eprintln!("bead: file: bd create exited {code} after creating {id}; repair: spira-lc create-bead {id} --ready{}", unrecovered(Some(&id), express, incident.map(|(i, _)| i)));
             }
         }
-        return match drafted_by {
-            Some(_) if parse_created_id(&stdout).is_none() => drafted_exit(code),
-            _ => code,
-        };
+        return code;
     }
     let Some(new_id) = parse_created_id(&stdout) else {
         if submitted_tip.is_some() {
@@ -712,20 +612,7 @@ fn door_create_writes(
         eprintln!("bead: file: created, but could not read its id to create its lifecycle row or mark it express; `spira-lc create-bead <id> --ready` creates the row, `bead.sh amend <id> --express` marks it");
         return 0;
     };
-    let mut unreleased = 0;
-    if let (Some(request), Some(title)) = (drafted_by, title) {
-        match record_filed(request, title, &new_id) {
-            Ok(()) => unreleased = release_after_filing(request, title, &new_id),
-            Err(why) => say_unrecorded(&new_id, title, request, &why),
-        }
-    }
-    if through_bead {
-        if let Err(why) = set_metadata(&new_id, bead::FILED_THROUGH_BEAD_KEY, "true") {
-            complain(&format!("bead: file: {new_id} filed but not recorded as filed through bead ({why}), so it has no lifecycle row and cannot be claimed. Once the content door answers: spira-lc content update {new_id} --set-metadata {}=true, then spira-lc create-bead {new_id} --ready", bead::FILED_THROUGH_BEAD_KEY));
-            return 1;
-        }
-    }
-    let mut rc = unreleased;
+    let mut rc = 0;
     if title.is_some() {
         match submitted {
             Some((tip, root)) => {
@@ -792,15 +679,6 @@ fn mark_express(id: &str) -> Result<(), String> {
     spira_store::lifecycle_row::set_express(id)
 }
 
-/// Records on `request`'s row that the draft titled `title` became `item`.
-fn record_filed(request: &str, title: &str, item: &str) -> Result<(), String> {
-    set_metadata(
-        request,
-        &bead::draft_key(bead::DraftMark::Filed, title),
-        item,
-    )
-}
-
 fn set_metadata(request: &str, key: &str, value: &str) -> Result<(), String> {
     let (code, _) = put_capture(
         &[
@@ -833,10 +711,6 @@ fn record_origin(printed: &str, origin: &str) -> i32 {
             1
         }
     }
-}
-
-fn say_unrecorded(item: &str, title: &str, request: &str, why: &str) {
-    complain(&format!("bead: {item} filed, but draft \"{title}\" was not recorded on {request}: {why}; record it with: bead.sh amend {item} --replace --drafted-by {request} --body-file <the same body>"));
 }
 
 use bead::filing::CANNOT_TELL;
@@ -909,54 +783,9 @@ fn rune_label(home: &str, rune: &str) -> String {
 }
 
 const REQUIRES_BUILD_SPEC_KEY: &str = "RUNE_REQUIRES_BUILD_SPEC";
-const REQUIRES_SKULD_KEY: &str = "RUNE_REQUIRES_SKULD";
-
-fn requires_skuld(home: &str, rune: &str) -> bool {
-    spira_config::runes::rune_get(Path::new(&runes_home(home)), rune, REQUIRES_SKULD_KEY, "") == "1"
-}
-
-fn is_concierge() -> bool {
-    env::var(bead::CONCIERGE_ENV).as_deref() == Ok("1")
-}
-
-/// A request filed from a GitHub issue: its drafts carry the ref, so landing one closes the issue out.
-const GITHUB_REF_PREFIX: &str = "github:";
 
 const SKULD_RUNE: &str = "skuld";
-
-/// The bead's own `github:` reference, when it has one.
-fn github_ref_of(row: &bead::ShowRow) -> Option<&str> {
-    Some(row.external_ref.as_str()).filter(|r| r.starts_with(GITHUB_REF_PREFIX))
-}
-
-/// Refuses (exit 2) a filing made by a steward session, whatever it would file: the guard reads
-/// the caller's persona, as the czar fence does.
-fn steward_fence() -> Result<(), i32> {
-    if !bead::guard::is_steward(&|k| env::var(k).ok()) {
-        return Ok(());
-    }
-    spira_otel::metrics::process::count("spira_steward_filing_refusals", 1, &[]);
-    complain("bead: refusing: a steward session cannot file work; record a verdict with `work verdict`, or note it with `work note`");
-    Err(2)
-}
-
-/// A draft admitted to be filed: its request, and the body to file.
-struct Drafted {
-    id: String,
-    request: bead::ShowRow,
-    body: String,
-    /// The fingerprint of this draft's title and digest when it was admitted unchecked because a stop is not held.
-    unchecked: Option<String>,
-    /// The request's source is a trusted GitHub issue, so it is never filed unchecked.
-    from_issue: bool,
-}
-
-/// Counts and says a refusal of a Skuld draft or replacement; the exit is always 2.
-fn skuld_refusal(op: &str, why: &str) -> i32 {
-    spira_otel::metrics::process::count("spira_skuld_refusals", 1, &[("op", op)]);
-    complain(&format!("bead: refusing: {why}"));
-    2
-}
+const BUILDER_RUNE: &str = "builder";
 
 /// The exit a Skuld filing answers when it cannot read or write what it needs: a retry may pass,
 /// where a refusal (2) holds until the text or the records change.
@@ -972,15 +801,6 @@ fn door_silent(code: i32) -> bool {
     [CANNOT_TELL, DOOR_UNREACHABLE, 127].contains(&code)
 }
 
-/// The exit of a `--drafted-by` write the door did not accept.
-fn drafted_exit(code: i32) -> i32 {
-    match code {
-        c if door_silent(c) => RETRY_LATER,
-        bead::guard::REFUSED | spira_store::lc_call::REFUSED => 2,
-        other => other,
-    }
-}
-
 /// [`shown_row`], telling a store that did not answer apart from a bead it does not hold.
 fn row_or_retry(id: &str) -> Result<Option<bead::ShowRow>, i32> {
     let (code, out) = door(&s(&["show", id, "--json"]));
@@ -992,353 +812,13 @@ fn row_or_retry(id: &str) -> Result<Option<bead::ShowRow>, i32> {
     Ok(parse_show_row(&out))
 }
 
-/// The ids the shown item is blocked by.
-fn blocks_of(shown: &str) -> Vec<String> {
-    bead::parse_show_row(shown)
-        .map(|r| r.blocks)
-        .unwrap_or_default()
-}
-
 /// The lifecycle row of `item`, `None` when it has none.
 fn row_of_item(item: &str) -> Result<Option<spira_store::lc_state::Row>, String> {
     spira_store::lc_state::row_on(&lc()?, item)
 }
 
-/// The exit refusing a replacement of `item` from `request` now, or `Ok` while it waits. Read from
-/// its lifecycle row: a builder never holds an item whose body changed under it.
-fn waits(item: &str, title: &str, request: &str) -> Result<(), i32> {
-    let row = match row_of_item(item) {
-        Ok(Some(r)) if r.claimable() => return Ok(()),
-        Ok(row) => row,
-        Err(e) => {
-            return Err(cannot_tell(&format!(
-                "cannot tell what state {item} is in, so the replacement waits: {e}; retry"
-            )))
-        }
-    };
-    let (state, holder) = row.map_or(("unknown".to_string(), None), |r| (r.state, r.holder));
-    let holder = holder
-        .filter(|h| !h.is_empty())
-        .unwrap_or("no one".to_string());
-    Err(skuld_refusal("amend", &format!("{item} is {state}, held by {holder}; a replacement is applied only while the item waits: apply it once {item} is READY or REWORK again (bead.sh amend {item} --replace --drafted-by {request}), or, if {item} lands as it is, decline it: bead.sh decline-draft --request {request} --title \"{title}\" --reason \"<why>\"")))
-}
-
-/// What `request` holds to replace `item`, titled `title`: `Ok(true)` when it holds a
-/// replacement of it, `Ok(false)` when the draft of that title is the body to read.
-fn replacement_of(item: &str, title: &str, request: &str) -> Result<bool, i32> {
-    let Some(row) = shown_row(request) else {
-        return Ok(false);
-    };
-    let session = match bead::Session::read(&row.notes, &row.metadata) {
-        Ok(s) => s,
-        Err(e) => return Err(skuld_refusal("amend", &e.why(request))),
-    };
-    let held = bead::replacements(&session);
-    let Some(mine) = held.iter().find(|r| r.id == item) else {
-        if held.is_empty() || bead::draft_body(&session, title).is_some() {
-            return Ok(false);
-        }
-        let named: Vec<String> = held
-            .iter()
-            .map(|r| format!("`{}`", bead::replace_heading(&r.id, &r.title)))
-            .collect();
-        return Err(skuld_refusal(
-            "amend",
-            &format!(
-                "{request} holds no replacement naming {item}; it holds {}",
-                named.join(", ")
-            ),
-        ));
-    };
-    if mine.title != title.trim() {
-        return Err(skuld_refusal("amend", &format!("the replacement of {item} on {request} is headed \"{}\", but {item} is titled \"{}\"; Skuld sends the replacement again under the item's title", mine.title, title.trim())));
-    }
-    Ok(true)
-}
-
-/// The id draft `n` of `request` was filed as; `titles` are its drafts in order.
-fn filed_draft(request: &bead::ShowRow, titles: &[String], n: u32) -> Option<String> {
-    let title = titles.get((n as usize).checked_sub(1)?)?;
-    let key = bead::draft_key(bead::DraftMark::Filed, title);
-    request.metadata.get(&key)?.as_str().map(str::to_string)
-}
-
-/// `body` with each `draft N` its `Retires:` lines name replaced by the id that draft of `request`
-/// was filed as; a draft not filed yet is refused.
-fn retires_filed(request: &bead::ShowRow, body: &str) -> Result<String, String> {
-    let session = bead::Session::read(&request.notes, &request.metadata)
-        .map_err(|e| e.why("the Skuld request"))?;
-    let titles = bead::draft_blocks(&session);
-    bead::retires::with_filed(body, &|n| filed_draft(request, &titles, n)).map_err(|n| {
-        format!("a `Retires:` line names draft {n}, which has not been filed: file draft {n} first, then this one, so the line holds the id it was filed as")
-    })
-}
-
-/// Refuses (exit 2) a Concierge body no Skuld request holds verbatim, and one the source check
-/// has not matched.
-fn skuld_gate(
-    op: &str,
-    (kind, title): (&bead::Kind, &str),
-    body: Option<&str>,
-    drafted_by: Option<&str>,
-    stop: bool,
-) -> Result<Drafted, i32> {
-    let refuse = |why: String| Err(skuld_refusal(op, &why));
-    let Some(id) = drafted_by else {
-        return refuse(bead::SKULD_NEEDS_DRAFT.to_string());
-    };
-    let Some(row) = row_or_retry(id)? else {
-        return refuse(format!("--drafted-by {id}: no such bead; get a draft or review: bead.sh file \"<title>\" --for skuld --repo <r> --body-file <intent or draft> (--issue github:<owner>/<repo>#<n> | --no-issue)"));
-    };
-    let session = match bead::Session::read(&row.notes, &row.metadata) {
-        Ok(s) => s,
-        Err(e) => return refuse(e.why(id)),
-    };
-    if let Some(why) = bead::declined_reason(&row.metadata, title) {
-        return refuse(format!("{id} records draft \"{title}\" declined: {why}; to do that work, file a new Skuld request (bead.sh file \"<title>\" --for skuld --repo <r> --redraft-of {id} --body-file <the redraft>) and file that request's own draft; if the decline was a mistake, withdraw it: bead.sh withdraw-decline --request {id} --title \"{title}\" --reason \"<why>\""));
-    }
-    let owed = drafts::owed::owed(&session, &row.metadata, title);
-    if !owed.is_empty() {
-        let steps: Vec<String> = owed
-            .iter()
-            .map(|s| format!("{}, by {}", s.what, s.who))
-            .collect();
-        return refuse(format!(
-            "draft \"{title}\" on {id} is held before filing: {}; once it is done, record it: {}",
-            steps.join("; "),
-            drafts::owed::done_command(id, title)
-        ));
-    }
-    let taken;
-    let body = match body {
-        Some(b) => b,
-        None => match bead::text_to_file(kind, title, id, &session) {
-            Ok(t) => {
-                taken = t;
-                &taken
-            }
-            Err(why) => return refuse(why),
-        },
-    };
-    let body = body.replace("\r\n", "\n");
-    if let Err(why) = bead::held_verbatim(
-        kind,
-        title,
-        &body,
-        &cfg_label("SPIRA_SKULD_LABEL"),
-        id,
-        &row.labels,
-        &session,
-    ) {
-        return refuse(why);
-    }
-    let from_issue = drafts::issue::sourced_by(&row.description, &row.external_ref, |origin| {
-        row_or_retry(origin)?
-            .map(|r| (r.description, r.external_ref))
-            .ok_or_else(|| {
-                cannot_tell(&format!(
-                    "cannot tell what {origin}, which {id} redrafts, holds, so the filing waits; retry"
-                ))
-            })
-    })?;
-    let mut unchecked = None;
-    match source_check_rostered() {
-        Err(e) => {
-            return Err(cannot_tell(&format!(
-                "cannot tell whether source-check is rostered, so the filing waits: {e}; retry"
-            )))
-        }
-        Ok(false) => {}
-        Ok(true) => {
-            let Some(text) = bead::source_check::body_of(&session, title) else {
-                return Err(cannot_tell(&format!(
-                    "cannot tell what {id} holds for \"{title}\", so the filing waits; retry"
-                )));
-            };
-            let judged = bead::source_check::Judged {
-                title: title.to_string(),
-                digest: drafts::digest(&text),
-            };
-            match bead::source_check::call_over(&row.metadata, &judged.title, &judged.digest) {
-                Some(bead::source_check::Call::Match) => {}
-                _ if bead::source_check::overruled(
-                    &row.metadata,
-                    &judged.title,
-                    &judged.digest,
-                ) => {}
-                // An operator's issue is built only as checked, however urgent.
-                _ if stop && !from_issue => {
-                    unchecked = Some(bead::source_check::fingerprint(&[judged]))
-                }
-                found => {
-                    let seen = match found {
-                        Some(call) => format!("{} over this draft", call.text()),
-                        None if bead::source_check::records(&row.metadata).is_empty() => "no source-check verdict".to_string(),
-                        None => "a source-check verdict over other text, none over this draft as it stands".to_string(),
-                    };
-                    // An operator's issue is never put back to him as a command to run.
-                    let overrule = match from_issue {
-                        true => String::new(),
-                        false => {
-                            format!(", or the operator overrules: steward overrule {id} \"<why>\"")
-                        }
-                    };
-                    return refuse(format!("{id} holds {seen} for \"{title}\"; redraft it and have the redraft checked again (bead.sh file \"<title>\" --for skuld --redraft-of {id} --body-file <the redraft>){overrule}"));
-                }
-            }
-        }
-    }
-    Ok(Drafted {
-        id: id.to_string(),
-        request: row,
-        body,
-        unchecked,
-        from_issue,
-    })
-}
-
-/// What the `Depends:` line of `request`'s draft `title` resolves to, `None` when it names no
-/// reference: items alone are checked as written.
-fn line_deps(request: &str, title: &str, body: &str) -> Result<Option<drafts::depends::Deps>, i32> {
-    let mut needed = !bead::depends_references(body).is_empty();
-    if !needed {
-        let label = cfg_label("SPIRA_SKULD_LABEL");
-        for t in drafts::depends_line(body).unwrap_or_default() {
-            if let Some(drafts::depends::Token::Id(named)) = drafts::depends::token(&t) {
-                needed |= row_or_retry(&named)?.is_some_and(|r| r.labels.contains(&label));
-            }
-        }
-    }
-    if !needed {
-        return Ok(None);
-    }
-    let cannot = |why: String| {
-        cannot_tell(&format!(
-            "cannot tell what the Depends: line of \"{title}\" names, so the filing waits: {why}; retry"
-        ))
-    };
-    let reply = lc()
-        .and_then(|c| {
-            c.call(&["skuld-depends", request])
-                .map_err(|e| e.to_string())
-        })
-        .map_err(cannot)?;
-    if reply.code != 0 {
-        return Err(cannot(reply.err.trim().to_string()));
-    }
-    let report: drafts::depends::Report =
-        serde_json::from_str(reply.out.trim()).map_err(|e| cannot(e.to_string()))?;
-    Ok(report.drafts.get(title.trim()).cloned())
-}
-
-/// Whether `source-check` is in the roster the config declares; a declared empty roster holds every shipped rune.
-fn source_check_rostered() -> Result<bool, String> {
-    let home = spira_config::resolve::locate_home_for_process()?;
-    #[cfg(test)]
-    let roster = TEST_RUNES.with(|r| r.get()).to_string();
-    #[cfg(not(test))]
-    let roster = spira_config::process::cfg("SPIRA_RUNES")?;
-    Ok(
-        spira_config::runes::spira_runes(&home, Some(roster.as_str()))
-            .split_whitespace()
-            .any(|r| r == bead::source_check::RUNE),
-    )
-}
-
-/// Records on a replaced item which request it was drafted from.
-fn mark_replaced_from_issue(item: &str, request: &str) {
-    if let Err(e) = set_metadata(item, drafts::DRAFTED_BY_KEY, request) {
-        complain(&format!(
-            "bead: {item} is replaced, but not marked as drafted from {request}: {e}"
-        ));
-    }
-}
-
-/// Dispatches the source check to read a draft filed unheld once it lands: its pass waits on the item.
-fn file_source_check_pass(
-    home: &str,
-    item: &str,
-    request: &str,
-    repo: &str,
-    drafts: &str,
-    contract_fix: bool,
-) {
-    let pass = bead::source_check::Pass {
-        request: request.to_string(),
-        repo: repo.to_string(),
-        ready: now_secs().unwrap_or_default(),
-        drafts: drafts.to_string(),
-    };
-    let body = format!("{}Item: {item}\n", pass.body());
-    let title = format!("{} ({item})", bead::source_check::pass_title(request));
-    if let Err(e) = file_pass(
-        home,
-        bead::source_check::RUNE,
-        &[item.to_string()],
-        repo,
-        &title,
-        &body,
-        contract_fix,
-    ) {
-        complain(&format!("bead: {item} is filed unchecked, but the source-check pass that reads it once it lands was not: {e}; file it: bead.sh file \"{title}\" --for {} --repo {repo} --depends-on {item} --body-file <Request/Repo/Ready/Drafts lines>", bead::source_check::RUNE));
-    }
-}
-
-fn now_secs() -> Result<i64, String> {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .map_err(|e| e.to_string())
-}
-
 /// Metadata of a filing whose resend is known by its title alone.
 const BODY_VARIES: &str = "body_varies=true";
-
-/// Files `rune`'s pass bead, waiting on `waits_on`.
-#[allow(clippy::too_many_arguments)]
-fn file_pass(
-    home: &str,
-    rune: &str,
-    waits_on: &[String],
-    repo: &str,
-    title: &str,
-    body: &str,
-    contract_fix: bool,
-) -> Result<(), String> {
-    let labels = rune_predicate(home, rune)
-        .map_err(|e| e.to_string())?
-        .labels;
-    let args = s(&[
-        "create",
-        title,
-        "-l",
-        &bead::with_contract_fix(bead::work_labels(&labels, repo), contract_fix),
-        "--body-file",
-        "-",
-        "--silent",
-        // The pass says when it was asked for, so a resend's body differs and is not compared.
-        "--metadata-field",
-        BODY_VARIES,
-    ]);
-    match door_create(
-        &mut std::io::sink(),
-        &args,
-        Some(body),
-        None,
-        waits_on,
-        Some(title),
-        Some(title),
-        false,
-        None,
-        Some(repo),
-        None,
-        None,
-        false,
-    ) {
-        0 => Ok(()),
-        rc => Err(format!("the filing exited {rc}")),
-    }
-}
 
 fn requires_build_spec(home: &str, rune: &str) -> bool {
     spira_config::runes::rune_get(
@@ -1611,9 +1091,6 @@ fn parent_cmdline() -> Vec<u8> {
 }
 
 fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
-    if let Err(rc) = steward_fence() {
-        return rc;
-    }
     if args.is_empty() {
         eprintln!("bead: title required");
         return 2;
@@ -1635,11 +1112,8 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
     let mut target: Option<String> = None;
     let mut stack_after: Option<String> = None;
     let mut part: Option<String> = None;
-    let mut drafted_by: Option<String> = None;
     let mut came_from: Option<String> = None;
     let mut flip_test: Option<String> = None;
-    let mut redraft_of: Option<String> = None;
-    let mut automatic_redraft = false;
     let mut issue: Option<String> = None;
     let mut no_issue = false;
     let mut depends_on: Vec<String> = Vec::new();
@@ -1663,11 +1137,6 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
                     return 2;
                 }
             }
-            "--redraft-of" => {
-                i += 1;
-                redraft_of = args.get(i).cloned();
-            }
-            "--automatic-redraft" => automatic_redraft = true,
             "--issue" => {
                 i += 1;
                 issue = args.get(i).cloned();
@@ -1677,10 +1146,6 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
                 }
             }
             "--no-issue" => no_issue = true,
-            "--drafted-by" => {
-                i += 1;
-                drafted_by = args.get(i).cloned();
-            }
             "--target" => {
                 i += 1;
                 target = args.get(i).cloned();
@@ -1773,89 +1238,7 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
     }
 
     let is_skuld_request = for_rune.as_deref() == Some(SKULD_RUNE);
-    let mut resolved_redraft: Option<String> = None;
-    let mut redrafted_at: Option<String> = None;
-    if automatic_redraft && redraft_of.is_none() {
-        complain("bead: --automatic-redraft applies only with --redraft-of");
-        return 2;
-    }
-    if let Some(named) = &redraft_of {
-        if !is_skuld_request {
-            complain(&format!(
-                "bead: --redraft-of applies only to a Skuld request (--for {SKULD_RUNE})"
-            ));
-            return 2;
-        }
-        let skuld_label = cfg_label("SPIRA_SKULD_LABEL");
-        let Some(row) = shown_row(named).filter(|r| r.labels.contains(&skuld_label)) else {
-            complain(&format!(
-                "bead: --redraft-of {named}: no such Skuld request"
-            ));
-            return 2;
-        };
-        redrafted_at = Some(row.created_at.clone());
-        let origin = bead::steward::redraft_of(&row.description).unwrap_or(named);
-        resolved_redraft = github_ref_of(&row).map(str::to_string).or_else(|| {
-            let first = bead::steward::redraft_of(&row.description)?;
-            shown_row(first).and_then(|o| github_ref_of(&o).map(str::to_string))
-        });
-        let body = match body_file
-            .as_deref()
-            .map(std::fs::read_to_string)
-            .transpose()
-        {
-            Ok(b) => b.unwrap_or_default(),
-            Err(e) => {
-                complain(&format!(
-                    "bead: --redraft-of: cannot read the body file: {e}"
-                ));
-                return 2;
-            }
-        };
-        let body = match naming_drafts(&body, &title, named, &row) {
-            Ok(body) => body,
-            Err(why) => {
-                complain(&format!(
-                    "bead: --redraft-of {named}: cannot read its drafts: {why}"
-                ));
-                return 2;
-            }
-        };
-        let path = env::temp_dir().join(format!("bead-redraft-{}.md", std::process::id()));
-        if let Err(e) = std::fs::write(
-            &path,
-            format!(
-                "{}\n{}\n{}\n\n{body}",
-                bead::steward::redraft_line(origin),
-                bead::steward::from_line(named),
-                bead::steward::by_line(if automatic_redraft {
-                    bead::steward::Filer::Spira
-                } else {
-                    bead::steward::Filer::Concierge
-                }),
-            ),
-        ) {
-            eprintln!("bead: writing {}: {e}", path.display());
-            return 1;
-        }
-        body_file = Some(path.to_string_lossy().into_owned());
-    }
-
-    let mut request_id: Option<String> = None;
-    let mut unchecked: Option<(String, String)> = None;
-    let mut github_ref: Option<String> = issue.clone();
-    if let (Some(text), Some(resolved)) = (&issue, &resolved_redraft) {
-        if text != resolved {
-            complain(&format!(
-                "bead: --issue {text} contradicts --redraft-of {}, which resolves to {resolved}",
-                redraft_of.as_deref().unwrap_or_default()
-            ));
-            return 2;
-        }
-    }
-    if github_ref.is_none() {
-        github_ref = resolved_redraft.clone();
-    }
+    let github_ref: Option<String> = issue.clone();
     if is_skuld_request {
         let fenced = body_file
             .as_deref()
@@ -1864,10 +1247,6 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
         let refusal = match (&github_ref, no_issue) {
             (Some(held), true) => Some(format!(
                 "--no-issue contradicts the issue this filing resolves to ({held}); drop --no-issue"
-            )),
-            (None, false) if redraft_of.is_some() => Some(format!(
-                "--redraft-of {} resolves to no GitHub issue; state --issue github:<owner>/<repo>#<n>, or --no-issue",
-                redraft_of.as_deref().unwrap_or_default()
             )),
             (None, false) => Some(bead::SKULD_STATES_ISSUE.to_string()),
             (None, true) if fenced => Some(
@@ -1881,7 +1260,7 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
         }
     }
 
-    if let (true, Some(reference), None) = (is_skuld_request, &issue, &redraft_of) {
+    if let (true, Some(reference)) = (is_skuld_request, &issue) {
         let issue_body = match read_issue_body(reference) {
             Ok(b) => b,
             Err(e) => {
@@ -1903,23 +1282,9 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
                 return 2;
             }
         };
-        let epic = reference
-            .strip_prefix("github:")
-            .and_then(|r| r.split_once('#'))
-            .and_then(|(slug, n)| Some((slug, n.parse().ok()?)))
-            .ok_or_else(|| format!("{reference}: not a GitHub reference"))
-            .and_then(|(slug, n)| epic::read_epic(&github_get, slug, n))
-            .and_then(|e| e.as_ref().map(epic::section).transpose());
-        let epic = match epic {
-            Ok(section) => section.unwrap_or_default(),
-            Err(why) => {
-                complain(&format!("bead: refusing: {reference}: {why}"));
-                return 2;
-            }
-        };
         let path = env::temp_dir().join(format!("bead-issue-{}.md", std::process::id()));
         let filed = match bead::with_issue_text(&typed, reference, &issue_body) {
-            Ok(b) => b + &epic,
+            Ok(b) => b,
             Err(why) => {
                 complain(&format!(
                     "bead: refusing: cannot carry the issue {reference}: {why}"
@@ -1932,87 +1297,6 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
             return 1;
         }
         body_file = Some(path.to_string_lossy().into_owned());
-    }
-
-    if bead::skuld_fence_binds(
-        is_concierge(),
-        for_rune.as_deref().is_some_and(|r| requires_skuld(home, r)),
-        parent_cmdline,
-    ) {
-        let body = body_file
-            .as_deref()
-            .map(|f| std::fs::read_to_string(f).unwrap_or_default());
-        let Drafted {
-            id,
-            request,
-            body,
-            unchecked: unchecked_fp,
-            ..
-        } = match skuld_gate(
-            "file",
-            (&bead::Kind::Draft, &title),
-            body.as_deref(),
-            drafted_by.as_deref(),
-            express || (submitted && tip.is_some()),
-        ) {
-            Ok(drafted) => drafted,
-            Err(rc) => return rc,
-        };
-        unchecked = unchecked_fp.map(|fp| (id.clone(), fp));
-        request_id = Some(id.clone());
-        let origin = bead::steward::redraft_of(&request.description).and_then(shown_row);
-        let resolved = github_ref_of(&request)
-            .or_else(|| origin.as_ref().and_then(github_ref_of))
-            .map(str::to_string);
-        if let (Some(text), Some(resolved)) = (&issue, &resolved) {
-            if text != resolved {
-                complain(&format!(
-                    "bead: refusing: --issue {text} contradicts --drafted-by {id}, which resolves to {resolved}"
-                ));
-                return 2;
-            }
-        }
-        github_ref = issue.clone().or(resolved);
-        let deps = match line_deps(&id, &title, &body) {
-            Ok(d) => d,
-            Err(rc) => return rc,
-        };
-        let refused = if deps.is_some() || bead::depends_needs_record(&body) {
-            match bead::Session::read(&request.notes, &request.metadata) {
-                Ok(session) => {
-                    let titles = bead::draft_blocks(&session);
-                    bead::depends_refusal_over(
-                        &body,
-                        &depends_on,
-                        &deps.unwrap_or_default(),
-                        &|n| filed_draft(&request, &titles, n),
-                    )
-                }
-                Err(e) => Some(e.why("the Skuld request")),
-            }
-        } else {
-            bead::depends_refusal(&body, &depends_on)
-        };
-        if let Some(why) = refused {
-            complain(&format!("bead: refusing: {why}"));
-            return 2;
-        }
-        let body = match retires_filed(&request, &body) {
-            Ok(b) => b,
-            Err(why) => {
-                complain(&format!("bead: refusing: {why}"));
-                return 2;
-            }
-        };
-        let path = env::temp_dir().join(format!("bead-drafted-{}.md", std::process::id()));
-        if let Err(e) = std::fs::write(&path, format!("Drafted by Skuld: {id}\n\n{body}")) {
-            eprintln!("bead: writing {}: {e}", path.display());
-            return 1;
-        }
-        body_file = Some(path.to_string_lossy().into_owned());
-    } else if drafted_by.is_some() {
-        eprintln!("bead: --drafted-by applies only to the Concierge's builder filings");
-        return 2;
     }
 
     if let Some(t) = &target {
@@ -2212,6 +1496,12 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
             }
             checkout = Some(root);
         }
+        // One way in: work for a builder gets its cover sheet first. Work that already has a tip
+        // has nothing left to build.
+        let for_rune = match for_rune.as_str() {
+            BUILDER_RUNE if !submitted => SKULD_RUNE.to_string(),
+            _ => for_rune,
+        };
         let fpath = format!("{}/{}.rune", runes_dir(home), for_rune);
         if !Path::new(&fpath).is_file() {
             eprintln!("bead: no such persona: {for_rune}");
@@ -2279,7 +1569,6 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
             Ok(None) => {}
             Err(r) => {
                 return match refused(r) {
-                    bead::filing::UNCHECKED if for_rune == bead::source_check::RUNE => RETRY_LATER,
                     bead::filing::UNCHECKED => 2,
                     code => code,
                 }
@@ -2391,29 +1680,16 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
             express,
             tip.as_deref().zip(checkout.as_deref()),
             Some(repo.as_str()),
-            request_id.as_deref(),
-            redrafted_at.as_deref(),
-            is_skuld_request,
         );
         if rc == bead::filing::NOT_THIS_FILING {
             return 2;
         }
         let printed = String::from_utf8_lossy(&printed);
         print!("{printed}");
-        // Its filer remembers a refusal, so a store that did not answer must not look like one.
-        let rc = match for_rune == bead::source_check::RUNE && parse_created_id(&printed).is_none()
-        {
-            true => drafted_exit(rc),
-            false => rc,
-        };
         let rc = match (rc, came_from.as_deref()) {
             (0, Some(origin)) => record_origin(&printed, origin),
             _ => rc,
         };
-        if let (Some((request, fingerprint)), Some(item)) = (&unchecked, parse_created_id(&printed))
-        {
-            file_source_check_pass(home, &item, request, &repo, fingerprint, contract_fix);
-        }
         if rc == 0 {
             spira_otel::metrics::process::count(
                 "spira_beads_filed",
@@ -2507,9 +1783,6 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
             express,
             None,
             None,
-            None,
-            None,
-            false,
         );
         if rc == bead::filing::NOT_THIS_FILING {
             return 2;
@@ -2541,9 +1814,6 @@ fn law_contents() -> String {
 
 /// Files the design's pilgrimage bead for the pilgrim, blocked by every build bead named with `--after`.
 fn cmd_pilgrimage(home: &str, args: &[String]) -> i32 {
-    if let Err(rc) = steward_fence() {
-        return rc;
-    }
     let bead::PilgrimageArgs {
         design,
         repo,
@@ -2639,6 +1909,28 @@ fn cmd_pilgrimage(home: &str, args: &[String]) -> i32 {
 // amend
 // =========================================================================================
 
+/// A waiting builder item whose request has changed goes back for a new cover sheet. Work already
+/// claimed or handed in keeps the one it has.
+fn sheet_owed_again(id: &str) -> i32 {
+    let (builder, skuld) = (cfg_label("SPIRA_PLAN_LABEL"), cfg_label("SPIRA_SKULD_LABEL"));
+    let (_, shown) = door(&s(&["show", id, "--json"]));
+    let labels = parse_show_row(&shown).map(|r| r.labels).unwrap_or_default();
+    let waits = spira_store::lc_state::list_ids(&[id.to_string()]).is_ok_and(|rows| {
+        rows.iter()
+            .any(|r| matches!(r.state.as_str(), "READY" | "REWORK"))
+    });
+    if !waits || !labels.contains(&builder) {
+        return 0;
+    }
+    let cleared = format!("{}=", bead::sheet::KEY);
+    put(
+        &[
+            "update", id, "--remove-label", &builder, "--add-label", &skuld, "--set-metadata", &cleared,
+        ],
+        None,
+    )
+}
+
 fn cmd_amend(home: &str, args: &[String]) -> i32 {
     if args.is_empty() {
         eprintln!("bead: amend: id required");
@@ -2674,15 +1966,10 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
     let mut replace = false;
     let mut express = false;
     let mut priority: Option<i64> = None;
-    let mut drafted_by: Option<String> = None;
 
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
-            "--drafted-by" => {
-                i += 1;
-                drafted_by = args.get(i).cloned();
-            }
             "--note" => {
                 i += 1;
                 note = args.get(i).cloned();
@@ -2756,7 +2043,6 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
         return 2;
     }
     if note.is_none()
-        && !(replace && drafted_by.is_some())
         && body_file.is_none()
         && append_file.is_none()
         && !express
@@ -2775,111 +2061,16 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
         eprintln!("bead: amend: --body-file REPLACES the description of {id}; pass --replace to do that, or --append-body F to keep the old text and add F under a dated separator");
         return 2;
     }
-    // With --drafted-by, the request's note is the body when no file gives it.
-    let from_note = replace && drafted_by.is_some();
-    if replace && body_file.is_none() && !from_note {
+    if replace && body_file.is_none() {
         eprintln!("bead: amend: --replace only qualifies --body-file");
         return 2;
     }
 
-    let mut drafted: Option<(String, String)> = None;
-    let mut replaced_from_issue = false;
-    let mut admitted_body: Option<String> = None;
-    let mut replacing = false;
-    if replace && is_concierge() {
-        let (_, shown) = door(&s(&["show", &id, "--json"]));
-        let labels = parse_show_row(&shown).map(|r| r.labels).unwrap_or_default();
-        let skuld_bound = rune_names(home).into_iter().find(|r| {
-            let own: Vec<String> = rune_label(home, r)
-                .split(',')
-                .map(|l| l.trim().to_string())
-                .filter(|l| !l.is_empty())
-                .collect();
-            requires_skuld(home, r) && bead::is_builder_bead(&labels, &own)
-        });
-        if let Some(rune) = skuld_bound {
-            let body = body_file
-                .as_deref()
-                .map(|f| std::fs::read_to_string(f).unwrap_or_default());
-            let title = bead::parse_title(&shown).unwrap_or_default();
-            if let Some(request) = drafted_by.as_deref() {
-                replacing = match replacement_of(&id, &title, request) {
-                    Ok(r) => r,
-                    Err(rc) => return rc,
-                };
-                if replacing {
-                    if let Err(rc) = waits(&id, &title, request) {
-                        return rc;
-                    }
-                }
-            }
-            let kind = if replacing {
-                bead::Kind::Replace(id.clone())
-            } else {
-                bead::Kind::Draft
-            };
-            // Only a replacement's body is read from its note; a draft is applied from a file.
-            if let (false, None, Some(request)) = (replacing, &body, &drafted_by) {
-                return skuld_refusal(
-                    "amend",
-                    &format!("{request} holds no replacement naming {id}, and a draft of its title is applied only from --body-file"),
-                );
-            }
-            match skuld_gate(
-                "amend",
-                (&kind, &title),
-                body.as_deref(),
-                drafted_by.as_deref(),
-                false,
-            ) {
-                Ok(mut d) => {
-                    if replacing {
-                        match retires_filed(&d.request, &d.body) {
-                            Ok(b) => d.body = b,
-                            Err(why) => return skuld_refusal("amend", &why),
-                        }
-                        if let Some(why) =
-                            bead::replace_depends_refusal(&id, &d.body, &blocks_of(&shown))
-                        {
-                            return skuld_refusal("amend", &why);
-                        }
-                        if requires_build_spec(home, &rune) && !bead::has_build_spec(&d.body) {
-                            return skuld_refusal("amend", &format!("a replacement for a {rune} item must name what to build under a `{}` heading; Skuld sends the replacement again with one", bead::BUILD_HEADING));
-                        }
-                    }
-                    admitted_body =
-                        replacing.then(|| format!("Drafted by Skuld: {}\n\n{}", d.id, d.body));
-                    replaced_from_issue = replacing && d.from_issue;
-                    drafted = Some((d.id, title));
-                }
-                Err(rc) => return rc,
-            }
-        } else if drafted_by.is_some() {
-            complain(&format!(
-                "bead: amend: --drafted-by applies only to a builder item a Skuld-bound persona claims; {id} is not one"
-            ));
-            return 2;
-        }
-    } else if drafted_by.is_some() {
-        eprintln!(
-            "bead: amend: --drafted-by applies only to the Concierge's --replace of a builder bead"
-        );
-        return 2;
-    }
-
-    let writes_text = note.is_some() || body_file.is_some() || append_file.is_some() || replacing;
+    let writes_text = note.is_some() || body_file.is_some() || append_file.is_some();
     let mut written = note.clone().unwrap_or_default();
-    match admitted_body.as_ref().filter(|_| replacing) {
-        Some(body) => {
-            written.push('\n');
-            written.push_str(body);
-        }
-        None => {
-            for f in [&body_file, &append_file].into_iter().flatten() {
-                written.push('\n');
-                written.push_str(&std::fs::read_to_string(f).unwrap_or_default());
-            }
-        }
+    for f in [&body_file, &append_file].into_iter().flatten() {
+        written.push('\n');
+        written.push_str(&std::fs::read_to_string(f).unwrap_or_default());
     }
 
     let mut override_note: Option<String> = None;
@@ -2974,7 +2165,7 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
             applied.push("note added".into());
         }
     }
-    if body_file.is_some() || append_file.is_some() || replacing {
+    if body_file.is_some() || append_file.is_some() {
         let (_, out) = door(&s(&["show", &id, "--json"]));
         let Some(old) = bead::parse_description(&out) else {
             eprintln!("bead: amend: cannot read the current description of {id}; refusing");
@@ -2995,12 +2186,11 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
             )
         } else {
             eprintln!("bead: amend: {id}: {}", bead::replaced_body_summary(&old));
-            match admitted_body.map(|b| Ok(Some(b))).unwrap_or_else(|| {
-                body_file
-                    .as_deref()
-                    .map(std::fs::read_to_string)
-                    .transpose()
-            }) {
+            match body_file
+                .as_deref()
+                .map(std::fs::read_to_string)
+                .transpose()
+            {
                 Ok(b) => b.unwrap_or_default(),
                 Err(e) => {
                     eprintln!("bead: amend: cannot read the body file: {e}");
@@ -3008,35 +2198,18 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
                 }
             }
         };
-        let mut write = vec!["update", id.as_str(), "--body-file", "-"];
-        // A replacement is not forced past a claim: the door refuses one taken since the read above.
-        if !replacing {
-            write.extend([bead::claimdesc::FORCE_FLAG, "bead.sh amend"]);
-        }
-        // The door refuses only a live claim; any other state the item has left for is read here.
-        if replacing {
-            let (request, title) = drafted.as_ref().expect("a replacement has a request");
-            if let Err(rc) = waits(&id, title, request) {
-                return rc;
-            }
-        }
-        let mut replaced = put(&write, Some(&new_body));
-        if replacing && replaced != 0 {
-            let (request, title) = drafted.as_ref().expect("a replacement has a request");
-            if let Err(rc) = waits(&id, title, request) {
-                return rc;
-            }
-            replaced = drafted_exit(replaced);
-        }
+        let write = [
+            "update",
+            id.as_str(),
+            "--body-file",
+            "-",
+            bead::claimdesc::FORCE_FLAG,
+            "bead.sh amend",
+        ];
+        let replaced = put(&write, Some(&new_body));
         rc |= replaced;
-        if let (0, Some((request, title))) = (replaced, &drafted) {
-            match record_filed(request, title, &id) {
-                Ok(()) => rc |= release_after_filing(request, title, &id),
-                Err(why) => say_unrecorded(&id, title, request, &why),
-            }
-            if replaced_from_issue {
-                mark_replaced_from_issue(&id, request);
-            }
+        if replaced == 0 {
+            rc |= sheet_owed_again(&id);
         }
         let (text, plain) = if append_file.is_some() {
             ("Description appended.", "description appended")
@@ -3849,476 +3022,6 @@ fn mirror_repo(verb: &str, id: &str, repo: &str) -> Result<(), i32> {
             Err(1)
         }
     }
-}
-
-/// A draft of a request, named by the flags a decline and its withdrawal share.
-struct DraftAsk {
-    request: String,
-    title: String,
-    reason: String,
-    row: bead::ShowRow,
-    session: bead::Session,
-}
-
-/// Parses `--request --title` and the verb's `value` flag, and reads the request; `Err` is the
-/// exit code to return. The value comes back as `reason`.
-fn draft_ask(
-    verb: &str,
-    (value, holds): (&str, &str),
-    why_value: &str,
-    args: &[String],
-) -> Result<DraftAsk, i32> {
-    let usage = format!("usage: bead.sh {verb} --request <id> --title \"<draft title>\" {value} \"{holds}\"   (exit 0 recorded, 2 refused)");
-    let refuse = |why: String| {
-        complain(&format!("bead: {verb}: {why}"));
-        Err(2)
-    };
-    let (mut request, mut title, mut reason) = (None, None, None);
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "-h" | "--help" => {
-                println!("{usage}");
-                return Err(0);
-            }
-            "--request" => request = it.next().cloned(),
-            "--title" => title = it.next().cloned(),
-            x if x == value => reason = it.next().cloned(),
-            x if !x.starts_with('-') => {
-                let flag = if request.is_none() {
-                    "--request"
-                } else if title.is_none() {
-                    "--title"
-                } else {
-                    value
-                };
-                return refuse(format!("bare word {x:?}; name it with {flag}\n{usage}"));
-            }
-            x => return refuse(format!("unknown flag {x}\n{usage}")),
-        }
-    }
-    let (Some(request), Some(title)) = (request, title) else {
-        return refuse(format!("--request and --title are required\n{usage}"));
-    };
-    let Some(reason) = reason
-        .map(|r| r.trim().to_string())
-        .filter(|r| !r.is_empty())
-    else {
-        return refuse(format!(
-            "{value} is required and may not be blank: {why_value}\n{usage}"
-        ));
-    };
-    let Some(row) = shown_row(&request) else {
-        return refuse(format!("{request}: no such bead"));
-    };
-    let title = title.trim().to_string();
-    let session = match bead::Session::read(&row.notes, &row.metadata) {
-        Ok(s) => s,
-        Err(e) => return refuse(e.why(&request)),
-    };
-    Ok(DraftAsk {
-        request,
-        title,
-        reason,
-        row,
-        session,
-    })
-}
-
-/// [`draft_ask`] for a title that can be declined.
-fn decline_ask(verb: &str, why_value: &str, args: &[String]) -> Result<DraftAsk, i32> {
-    let ask = draft_ask(verb, ("--reason", "<why>"), why_value, args)?;
-    let DraftAsk {
-        request,
-        title,
-        row,
-        session,
-        ..
-    } = &ask;
-    let drafted = bead::draft_dispositions(session, &row.metadata);
-    let marked = drafts::held_marked(session, &row.metadata);
-    let mut counted = drafted
-        .iter()
-        .map(|(t, _)| t)
-        .chain(marked.iter().map(|(t, _)| t));
-    if !counted.any(|t| t == title) {
-        complain(&format!(
-            "bead: {verb}: {request}: \"{title}\" cannot be declined: {}; what can be declined: {}",
-            why_uncounted(session, title),
-            declinable_titles(&drafted, &marked)
-        ));
-        return Err(2);
-    }
-    Ok(ask)
-}
-
-/// Why neither the drafts nor the held reviews of a request count `title`.
-fn why_uncounted(session: &bead::Session, title: &str) -> String {
-    match drafts::headed(session, title).last() {
-        None => "no `### Draft:`, `### Amend` or `### Replace` heading of its notes has that title".to_string(),
-        Some((drafts::Kind::Amend(item), ..)) => format!(
-            "its last heading amends {item}, and no review of it is held (never held, or already applied)"
-        ),
-        Some(_) => "a later replacement of the same item supersedes it".to_string(),
-    }
-}
-
-/// The titles a decline accepts, a filed draft with no held review left out.
-fn declinable_titles(
-    drafted: &[(String, bead::Disposition)],
-    marked: &[(String, String)],
-) -> String {
-    let unfiled: Vec<&String> = drafted
-        .iter()
-        .filter(|(_, d)| !matches!(d, bead::Disposition::Filed(_)))
-        .map(|(t, _)| t)
-        .collect();
-    let held: Vec<&String> = marked
-        .iter()
-        .map(|(t, _)| t)
-        .filter(|t| !unfiled.contains(t))
-        .collect();
-    let named = |titles: &[&String]| {
-        titles
-            .iter()
-            .map(|t| format!("{t:?}"))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    let mut said = vec![];
-    if !unfiled.is_empty() {
-        said.push(format!("the notes carry drafts titled {}", named(&unfiled)));
-    }
-    if !held.is_empty() {
-        said.push(format!(
-            "it holds reviews or amendments titled {}",
-            named(&held)
-        ));
-    }
-    if said.is_empty() {
-        return "nothing".to_string();
-    }
-    said.join(" and ")
-}
-
-fn record_decline(verb: &str, request: &str, title: &str, value: &str) -> Result<(), i32> {
-    set_metadata(
-        request,
-        &bead::draft_key(bead::DraftMark::Declined, title),
-        value,
-    )
-    .map_err(|why| {
-        complain(&format!("bead: {verb}: not recorded on {request}: {why}"));
-        1
-    })
-}
-
-/// Records that the steps draft `--title` on `--request` owes before filing are done.
-fn cmd_owed_done(args: &[String]) -> i32 {
-    let DraftAsk {
-        request,
-        title,
-        reason: did,
-        session,
-        ..
-    } = match draft_ask(
-        "owed-done",
-        ("--did", "<what was done>"),
-        "say what was done",
-        args,
-    ) {
-        Ok(a) => a,
-        Err(rc) => return rc,
-    };
-    // One line, so nothing in it reads as a heading of the request's notes.
-    let did = did.split_whitespace().collect::<Vec<_>>().join(" ");
-    let title = title.as_str();
-    let refuse = |why: String| {
-        complain(&format!("bead: owed-done: {why}"));
-        2
-    };
-    if bead::proposed_body(&session, title).is_none() {
-        return refuse(format!(
-            "{request} holds no draft or replacement titled \"{title}\"; {}",
-            bead::draft_titles_held(&session)
-        ));
-    }
-    let lines = drafts::owed::current(&session, title);
-    if lines.is_empty() {
-        return refuse(format!(
-            "draft \"{title}\" on {request} has no `{}` line, so it owes nothing",
-            drafts::owed::PREFIX
-        ));
-    }
-    let by = amender();
-    let key = bead::draft_key(bead::DraftMark::Owed, title);
-    let record = drafts::owed::record(&lines, &by, &did);
-    if let Err(why) = set_metadata(&request, &key, &record) {
-        complain(&format!(
-            "bead: owed-done: not recorded on {request}: {why}"
-        ));
-        return 1;
-    }
-    let steps = lines.join("; ");
-    let rc = put_note(
-        &request,
-        &format!("Owed step done: \"{title}\" by {by} — {did} ({steps})"),
-    );
-    if rc != 0 {
-        complain(&format!(
-            "bead: owed-done: recorded on {request}, but its note was not written"
-        ));
-    }
-    rc
-}
-
-/// Records that Skuld's draft `--title` on `--request` is declined, with the reason.
-fn cmd_decline_draft(args: &[String]) -> i32 {
-    let DraftAsk {
-        request,
-        title,
-        reason,
-        row,
-        session,
-    } = match decline_ask("decline-draft", "say why the draft is not filed", args) {
-        Ok(ask) => ask,
-        Err(rc) => return rc,
-    };
-    let drafted = bead::draft_dispositions(&session, &row.metadata);
-    let reviewed = drafts::held_marked(&session, &row.metadata)
-        .iter()
-        .any(|(t, _)| t == &title);
-    if let Some((_, bead::Disposition::Filed(item))) =
-        drafted.iter().find(|(t, _)| t == &title && !reviewed)
-    {
-        complain(&format!(
-            "bead: decline-draft: draft \"{title}\" is already filed as {item}"
-        ));
-        return 2;
-    }
-    if let Err(rc) = record_decline("decline-draft", &request, &title, &reason) {
-        return rc;
-    }
-    let note = format!("{}\"{title}\" — {reason}", bead::DECLINE_NOTE_PREFIX);
-    let repeated = bead::declined_reason(&row.metadata, &title).as_deref() == Some(reason.as_str())
-        && row.notes.contains(&note);
-    if !repeated {
-        let rc = put_note(&request, &note);
-        if rc != 0 {
-            complain(&format!(
-                "bead: decline-draft: recorded on {request}, but its note was not written"
-            ));
-            return rc;
-        }
-    }
-    // Read again, so of two declines made at once one sees both.
-    let Some(mut metadata) = shown_row(&request).map(|r| r.metadata) else {
-        complain(&format!("bead: decline-draft: recorded on {request}, which could not be read again to release what it holds (decline again)"));
-        return 1;
-    };
-    metadata.insert(
-        bead::draft_key(bead::DraftMark::Declined, &title),
-        reason.into(),
-    );
-    match release_settled(&request, || Ok((session, metadata))) {
-        Ok(()) => 0,
-        Err(why) => {
-            complain(&format!("bead: decline-draft: recorded on {request}, but a follow-up it holds was not released (decline again, or spira-lc skuld-apply {request}): {why}"));
-            1
-        }
-    }
-}
-
-struct Holds(spira_store::lc_call::LcClient);
-
-impl bead::settle::Releasing for Holds {
-    fn live(&self) -> Result<String, String> {
-        self.0.answer(&["list", "--live"]).map_err(String::from)
-    }
-    fn successors(&self, request: &str) -> Result<Vec<String>, String> {
-        skuld_successors(request)
-    }
-    fn noted(&self, id: &str, text: &str) -> Result<bool, String> {
-        let row = shown_row(id).ok_or_else(|| format!("{id} could not be read"))?;
-        Ok(row.notes.contains(text))
-    }
-    fn note(&self, id: &str, text: &str) -> Result<(), String> {
-        match put_note(id, text) {
-            0 => Ok(()),
-            _ => Err(format!("{id} was not noted")),
-        }
-    }
-    fn rehold(&self, id: &str, why: String) -> Result<(), String> {
-        let actor = amender();
-        let argv = ["hold", id, "manual", &why, &actor, "--purpose", "sequence"];
-        self.0.answer(&argv).map(drop).map_err(String::from)
-    }
-    fn unhold(&self, id: &str) -> Result<(), String> {
-        let argv = ["unhold", id, "manual", &amender()];
-        self.0.answer(&argv).map(drop).map_err(String::from)
-    }
-}
-
-type Request = (bead::Session, serde_json::Map<String, serde_json::Value>);
-
-fn release_settled(
-    request: &str,
-    read: impl FnOnce() -> Result<Request, String>,
-) -> Result<(), String> {
-    bead::settle::release_settled(request, &Holds(lc()?), read).map(drop)
-}
-
-/// Releases what `request` still holds, after its draft `title` was recorded as `item`.
-fn release_after_filing(request: &str, title: &str, item: &str) -> i32 {
-    let read = || {
-        let row = shown_row(request).ok_or_else(|| format!("{request} could not be read"))?;
-        let session = bead::Session::read(&row.notes, &row.metadata).map_err(|e| e.why(request))?;
-        let mut metadata = row.metadata;
-        metadata.insert(bead::draft_key(bead::DraftMark::Filed, title), item.into());
-        Ok((session, metadata))
-    };
-    match release_settled(request, read) {
-        Ok(()) => 0,
-        Err(why) => {
-            complain(&format!("bead: {item} is recorded on {request}, but a follow-up it holds was not released; finish it with: spira-lc skuld-apply {request} ({why})"));
-            1
-        }
-    }
-}
-
-fn skuld_successors(request: &str) -> Result<Vec<String>, String> {
-    let label = cfg_label("SPIRA_SKULD_LABEL");
-    let (code, out) = door(&s(&[
-        "list",
-        "--label",
-        &label,
-        "--all",
-        "--limit",
-        "0",
-        "--descriptions",
-        "--json",
-    ])); // BDQ_READ_CONSIDERED="through the content door, as every read here"
-    if code != 0 {
-        return Err("the Skuld requests could not be listed".to_string());
-    }
-    bead::source_check::listed_successors(&out, request)
-}
-
-/// Withdraws a draft's decline, recording who and why.
-fn cmd_withdraw_decline(args: &[String]) -> i32 {
-    let DraftAsk {
-        request,
-        title,
-        reason,
-        row,
-        ..
-    } = match decline_ask("withdraw-decline", "say why the decline is withdrawn", args) {
-        Ok(ask) => ask,
-        Err(rc) => return rc,
-    };
-    let Some(declined) = bead::declined_reason(&row.metadata, &title) else {
-        complain(&format!(
-            "bead: withdraw-decline: {request} records no decline of \"{title}\"; there is nothing to withdraw, so file it"
-        ));
-        return 2;
-    };
-    // The note is the only record of who and why, so the decline is lifted only once it is written.
-    let rc = put_note(
-        &request,
-        &format!(
-            "{}\"{title}\" by {} — {reason} (declined as: {declined})",
-            bead::DECLINE_WITHDRAWN_NOTE_PREFIX,
-            amender()
-        ),
-    );
-    if rc != 0 {
-        complain(&format!(
-            "bead: withdraw-decline: {request}: the note was not written, so the decline stands; retry"
-        ));
-        return rc;
-    }
-    record_decline("withdraw-decline", &request, &title, "").map_or_else(|rc| rc, |()| 0)
-}
-
-/// `backfill-drafted-by --filed-before <ISO>`: sets the drafting-request field of every open item
-/// filed before that time from the `filed` entry its request holds. An item that holds the field
-/// is left alone, so a second run writes nothing.
-fn cmd_backfill_drafted_by(args: &[String]) -> i32 {
-    let usage = "usage: bead.sh backfill-drafted-by --filed-before <YYYY-MM-DDTHH:MM:SSZ>";
-    let before = match args {
-        [flag, at] if flag == "--filed-before" && bead::claimdesc::parse_iso(at).is_some() => {
-            &at[..19]
-        }
-        _ => {
-            complain(usage);
-            return 2;
-        }
-    };
-    let (code, listing) = door(&s(&["list", "--limit", "0", "--json"])); // BDQ_READ_CONSIDERED="a once-run backfill reads the open items through the content door, as every read here"
-    let Ok(serde_json::Value::Array(listed)) = serde_json::from_str(&listing) else {
-        complain(&format!(
-            "bead: backfill-drafted-by: the listing could not be read (exit {code})"
-        ));
-        return 1;
-    };
-    let text = |row: &serde_json::Value, key: &str| {
-        row.get(key)
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default()
-            .to_string()
-    };
-    let created: BTreeMap<String, String> = listed
-        .iter()
-        .map(|r| (text(r, "id"), text(r, "created_at")))
-        .collect();
-    let skuld = cfg_label("SPIRA_SKULD_LABEL");
-    let filed_prefix = bead::draft_key(bead::DraftMark::Filed, "");
-    let filed_prefix = filed_prefix.split('.').next().unwrap_or_default();
-    let (mut set, mut kept, mut late, mut failed) = (0, 0, 0, 0);
-    for request in listed.iter().filter(|r| {
-        r.get("labels")
-            .and_then(serde_json::Value::as_array)
-            .is_some_and(|l| l.iter().any(|x| x.as_str() == Some(skuld.as_str())))
-    }) {
-        let request = text(request, "id");
-        let Some(held) = shown_row(&request) else {
-            complain(&format!(
-                "bead: backfill-drafted-by: {request} could not be read"
-            ));
-            failed += 1;
-            continue;
-        };
-        for (key, item) in &held.metadata {
-            let item = item.as_str().unwrap_or_default();
-            if !key.starts_with(&format!("{filed_prefix}.")) || item.is_empty() {
-                continue;
-            }
-            match created.get(item) {
-                Some(at) if at.get(..19).is_some_and(|at| at < before) => {}
-                Some(_) => {
-                    late += 1;
-                    continue;
-                }
-                None => continue,
-            }
-            let holds_one = shown_row(item).is_some_and(|r| {
-                r.metadata
-                    .get(drafts::DRAFTED_BY_KEY)
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|v| !v.is_empty())
-            });
-            if holds_one {
-                kept += 1;
-            } else if let Err(why) = set_metadata(item, drafts::DRAFTED_BY_KEY, &request) {
-                complain(&format!("bead: backfill-drafted-by: {item}: {why}"));
-                failed += 1;
-            } else {
-                set += 1;
-            }
-        }
-    }
-    println!("backfill-drafted-by: set {set}, already set {kept}, filed after {before} {late}, failed {failed}");
-    i32::from(failed > 0)
 }
 
 const DROPPED_LABEL: &str = "spira-dropped";

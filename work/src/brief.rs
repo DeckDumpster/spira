@@ -1,7 +1,7 @@
-//! The submit fence on a repository's product brief: a builder's branch never changes it. The steward
-//! corrects Surfaces after a change lands; every other section changes by a ruling.
+//! The submit fence on a repository's product brief: a builder's branch never changes it. It changes
+//! by a ruling.
 
-pub use steward::BRIEF_PATH;
+pub use spira_config::BRIEF_PATH;
 
 /// Judges the branch at `root` against `land`: any change to the brief, creating or deleting it included, refuses.
 pub fn gate(root: &std::path::Path, land: &str) -> Result<(), String> {

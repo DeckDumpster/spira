@@ -309,32 +309,6 @@ pub fn ids(retired: &[Retired]) -> Vec<String> {
     out
 }
 
-/// `body` with each `draft N` its `Retires:` lines name replaced by the id `filed` gives it, or the
-/// first draft that has none yet.
-pub fn with_filed(body: &str, filed: &dyn Fn(u32) -> Option<String>) -> Result<String, u32> {
-    let mut out = Vec::new();
-    for line in body.split('\n') {
-        let Some(rest) = line.strip_prefix(LINE) else {
-            out.push(line.to_string());
-            continue;
-        };
-        let lower = rest.to_ascii_lowercase();
-        let Some(at) = lower.find("; replaced by") else {
-            out.push(line.to_string());
-            continue;
-        };
-        let head = &rest[..at + "; replaced by".len()];
-        match replacement_of(&rest[head.len()..]) {
-            Some(Replacement::Draft(n)) => {
-                let id = filed(n).ok_or(n)?;
-                out.push(format!("{LINE}{head} {id}"));
-            }
-            _ => out.push(line.to_string()),
-        }
-    }
-    Ok(out.join("\n"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
