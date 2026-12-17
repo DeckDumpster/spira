@@ -52,6 +52,7 @@ pub const FAST: TierSpec = TierSpec {
         "mendings/",
         "landed/",
         "deliveries/",
+        "duties/",
     ],
     topics: &["ref/#", "world/state", "stop/#"],
     needs_view_dir: true,
@@ -965,6 +966,15 @@ mod tests {
             woken(&wakes).is_empty(),
             "positive control above: a prefix no tier names wakes none"
         );
+    }
+
+    #[test_id(tdutyw1)]
+    #[test]
+    fn a_duty_write_wakes_the_fast_tier_alone_and_the_projection_watches_for_it() {
+        let wakes = Wakes::default();
+        wake_for_store(&wakes, &applied(&["duties/d-1"]));
+        assert_eq!(woken(&wakes), ["5s"]);
+        assert!(extra_store_prefixes().contains(&"duties/"));
     }
 
     #[test_id(tndcz07)]
