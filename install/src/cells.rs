@@ -292,6 +292,15 @@ fn a_dolt_template_is_refused_without_dolt_and_an_empty_prod_falls_back_to_home(
         "no empty ExecStart:\n{ok}"
     );
 
+    for line in [
+        "Environment=GOMEMLIMIT=40000MiB",
+        "MemoryMax=50000M",
+        "ExecStopPost=-/x/bin/store-persist note-stop",
+    ] {
+        let line = line.replace("/x", &h.to_map()["SPIRA_PROD_ROOT"]);
+        assert!(ok.lines().any(|l| l == line), "no {line}:\n{ok}");
+    }
+
     let plain = std::fs::read_to_string(templates().join("spira-runtime.service")).unwrap();
     h.dolt = String::new();
     render("spira-runtime.service", &plain, &h, None)

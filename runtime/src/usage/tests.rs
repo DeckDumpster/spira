@@ -862,6 +862,12 @@ fn every_unit_is_one_row_and_the_manager_is_the_total() {
     write(&app.join(GATE_UNIT).join("pids.current"), "3\n");
     write(&app.join(GATE_UNIT).join("pids.peak"), "8\n");
     write(
+        &app.join(GATE_UNIT).join("memory.stat"),
+        "anon 700\nfile 500\nfile_mapped 3\nshmem 200\nshmem_thp 9\n",
+    );
+    write(&app.join(GATE_UNIT).join("memory.max"), "9000\n");
+    write(&app.join(BATCHER_UNIT).join("memory.max"), "max\n");
+    write(
         &app.join(BATCHER_UNIT).join("cpu.stat"),
         "usage_usec 1000000\n",
     );
@@ -897,6 +903,18 @@ fn every_unit_is_one_row_and_the_manager_is_the_total() {
     );
 
     let gate = by("gate-worker");
+    assert_eq!(
+        gate.memory,
+        UnitMemory {
+            anon: 700,
+            file: 500,
+            shmem: 200,
+            max: Some(9000)
+        }
+    );
+    assert!(got
+        .iter()
+        .any(|u| u.cgroup.ends_with(BATCHER_UNIT) && u.memory.max.is_none()));
     assert_eq!(
         (
             gate.class.as_str(),

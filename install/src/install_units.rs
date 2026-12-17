@@ -2095,8 +2095,6 @@ mod tests {
         );
         let unset = HostValues {
             watchdog_every_s: String::new(),
-            dolt_mem_limit_mib: "40000".into(),
-            dolt_mem_max_mib: "50000".into(),
             ..h
         };
         assert!(
