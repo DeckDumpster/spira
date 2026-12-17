@@ -290,12 +290,15 @@ fn land_pr(
         let body = "Filed by Spira for bead ".to_string()
             + id
             + ". The bead is closed in the Spira database; this\npull request is how the work lands, so it is not done until this merges.\n\nWhere the base branch requires a status check, auto-merge is armed — a green run merges it without anyone waiting on it.\n";
-        let Some(n) = c
+        let n = match c
             .tools
             .forge_pr_create(repo, br, base_branch, &pr_title, &body)
-        else {
-            (c.log)(&format!("{id}: gh pr create failed for {br}"));
-            return false;
+        {
+            Ok(n) => n,
+            Err(why) => {
+                (c.log)(&format!("{id}: gh pr create failed for {br}: {why}"));
+                return false;
+            }
         };
         num = Some(n);
     }
@@ -660,11 +663,11 @@ mod tests {
             base: &str,
             title: &str,
             _: &str,
-        ) -> Option<u64> {
+        ) -> Result<u64, String> {
             self.forge_calls
                 .borrow_mut()
                 .push(format!("pr-create {head} {base} {title}"));
-            self.pr_create_n.get()
+            self.pr_create_n.get().ok_or_else(String::new)
         }
         fn forge_pr_list_open(&self, _: &Path) -> Vec<(u64, String)> {
             self.forge_calls.borrow_mut().push("pr-list-open".into());

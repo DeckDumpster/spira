@@ -679,11 +679,11 @@ impl Tools for FakeTools {
         base: &str,
         title: &str,
         _: &str,
-    ) -> Option<u64> {
+    ) -> Result<u64, String> {
         self.forge_calls
             .borrow_mut()
             .push(format!("pr-create {head} {base} {title}"));
-        self.forge_pr_create_n.get()
+        self.forge_pr_create_n.get().ok_or_else(String::new)
     }
     fn forge_pr_list_open(&self, _: &Path) -> Vec<(u64, String)> {
         self.forge_calls.borrow_mut().push("pr-list-open".into());
@@ -3779,7 +3779,14 @@ impl Tools for Injecting<'_> {
     fn forge_pr_state(&self, r: &Path, s: &str) -> Option<String> {
         self.t.forge_pr_state(r, s)
     }
-    fn forge_pr_create(&self, r: &Path, h: &str, b: &str, t: &str, body: &str) -> Option<u64> {
+    fn forge_pr_create(
+        &self,
+        r: &Path,
+        h: &str,
+        b: &str,
+        t: &str,
+        body: &str,
+    ) -> Result<u64, String> {
         self.t.forge_pr_create(r, h, b, t, body)
     }
     fn forge_pr_list_open(&self, r: &Path) -> Vec<(u64, String)> {
