@@ -100,8 +100,12 @@ impl UsageTail {
         let before = self.recorded;
         let mut saw = false;
         for line in appended(&self.trace, &mut self.offset, last).split(|&b| b == b'\n') {
-            if let Some(w) = claude_usage::event_windows(line) {
-                let _ = claude_usage::record(&self.run, &self.dir, &w, now);
+            let Some((Some(written_at), w)) = claude_usage::event_windows(line) else {
+                continue;
+            };
+            if let Some(ms) = saga::time::parse_ms(&written_at) {
+                let at = ms.div_euclid(1000);
+                let _ = claude_usage::record(&self.run, &self.dir, &w, at, now);
                 saw = true;
             }
         }
@@ -121,8 +125,11 @@ mod tests {
 
     const FAR: i64 = 9_999_999_999;
 
+    /// 1970-01-01T00:16:40Z is epoch second 1_000.
+    const AT_1000: &str = "1970-01-01T00:16:40.000Z";
+
     fn line(five: f64, seven: f64) -> String {
-        lines::rate_limit(Some((five, FAR)), (seven, FAR))
+        lines::rate_limit(AT_1000, Some((five, FAR)), (seven, FAR))
     }
 
     fn tail(d: &testkit::TempDir, dir: &str) -> (UsageTail, PathBuf) {
@@ -159,7 +166,7 @@ mod tests {
             .unwrap();
         f.write_all((line(0.2, 0.3) + &line(0.4, 0.5) + &lines::assistant_text("hi")).as_bytes())
             .unwrap();
-        t.step(1_000, false);
+        t.step(1_200, false);
         let r = read(&d);
         assert_eq!(
             (r.five_hour.unwrap().util, r.seven_day.unwrap().util),
@@ -179,7 +186,7 @@ mod tests {
         std::fs::write(
             &trace,
             "=== spira attempt 1\n".to_string()
-                + &lines::rate_limit(Some((1.0, FAR)), (0.17, FAR + 400_000)),
+                + &lines::rate_limit(AT_1000, Some((1.0, FAR)), (0.17, FAR + 400_000)),
         )
         .unwrap();
         let mut t = UsageTail::from_end(
@@ -191,9 +198,9 @@ mod tests {
             .append(true)
             .open(&trace)
             .unwrap();
-        f.write_all(lines::rate_limit(None, (0.02, FAR)).as_bytes())
+        f.write_all(lines::rate_limit(AT_1000, None, (0.02, FAR)).as_bytes())
             .unwrap();
-        t.step(1_000, false);
+        t.step(1_200, false);
         let r = read(&d);
         assert_eq!(r.five_hour, None);
         let h = r.seven_day.unwrap();
@@ -207,6 +214,79 @@ mod tests {
         let (mut t, _) = tail(&d, "acc/builder");
         t.step(1_000, false);
         t.step(1_600, false);
+        assert!(!d.path().join("account-reading.d").exists());
+    }
+
+    #[test_id(taaggvx)]
+    #[test]
+    fn a_reading_follows_the_newest_event_down_and_back_up_within_one_window() {
+        const RESET: i64 = 1_797_879_600;
+        let d = testkit::TempDir::new("usage-tail");
+        let (mut t, trace) = tail(&d, "acc/builder");
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&trace)
+            .unwrap();
+        let mut play = |stamp: &str, util: f64| {
+            let line = lines::rate_limit(stamp, None, (util, RESET));
+            f.write_all(line.as_bytes()).unwrap();
+            t.step(RESET - 3600, false);
+            let h = read(&d).seven_day.unwrap();
+            (h.util, h.observed_at)
+        };
+        let at = |s: &str| saga::time::parse_ms(s).unwrap() / 1000;
+        play("2026-12-16T13:36:00.000Z", 0.62);
+        let fell = "2026-12-16T15:36:00.000Z";
+        assert_eq!(play(fell, 0.0), (0.0, at(fell)));
+        play("2026-12-16T17:00:00.000Z", 0.11);
+        play("2026-12-16T20:00:00.000Z", 0.27);
+        let last = "2026-12-16T22:38:00.000Z";
+        assert_eq!(play(last, 0.40), (0.40, at(last)));
+    }
+
+    #[test_id(t12dhd7)]
+    #[test]
+    fn two_sessions_on_one_sign_in_leave_the_newest_events_figure_whatever_order_they_are_read() {
+        let d = testkit::TempDir::new("usage-tail");
+        let session = |name: &str| {
+            let trace = d.path().join(name);
+            std::fs::write(&trace, "").unwrap();
+            let t = UsageTail::from_end(
+                Path::new("acc/builder"),
+                trace.clone(),
+                d.path().to_path_buf(),
+            );
+            (t, trace)
+        };
+        let (mut a, mut b) = (session("a.log"), session("b.log"));
+        let play = |s: &mut (UsageTail, PathBuf), stamp: &str, util: f64| {
+            let mut f = std::fs::OpenOptions::new().append(true).open(&s.1).unwrap();
+            let line = lines::rate_limit(stamp, Some((util, FAR)), (0.5, FAR));
+            f.write_all(line.as_bytes()).unwrap();
+            s.0.step(1_000, false);
+        };
+        let five = || {
+            let h = read(&d).five_hour.unwrap();
+            (h.util, h.observed_at)
+        };
+        let newest = saga::time::parse_ms("2026-12-16T10:56:03Z").unwrap() / 1000;
+        play(&mut a, "2026-12-16T10:56:01.000Z", 0.17);
+        play(&mut b, "2026-12-16T10:56:03.000Z", 0.16);
+        assert_eq!(five(), (0.16, newest));
+        play(&mut a, "2026-12-16T10:56:02.000Z", 0.18);
+        assert_eq!(five(), (0.16, newest));
+    }
+
+    #[test_id(tlhhi0f)]
+    #[test]
+    fn an_event_line_with_no_readable_written_at_records_nothing() {
+        let d = testkit::TempDir::new("usage-tail");
+        let (mut t, trace) = tail(&d, "acc/builder");
+        let bare = lines::rate_limit("not a time", None, (0.3, FAR));
+        let absent = bare.replace("\"written_at\":\"not a time\",", "");
+        assert!(!absent.contains("written_at"));
+        std::fs::write(&trace, bare + &absent).unwrap();
+        t.step(1_000, false);
         assert!(!d.path().join("account-reading.d").exists());
     }
 }
