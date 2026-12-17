@@ -1,0 +1,31 @@
+[package]
+name = "edda"
+license.workspace = true
+version = "1.0.0"
+edition = "2021"
+description = "edda — what happened across Spira between two points, ordered by what the records say. Reads only."
+
+[lib]
+name = "edda"
+path = "src/lib.rs"
+
+[[bin]]
+name = "edda"
+path = "src/main.rs"
+test = false
+
+[features]
+integration = ["runtime/integration", "saga/integration", "spira-config/integration", "spira-otel/integration", "spira-store/integration", "spira-test-id/integration"]
+
+[dependencies]
+runtime = { path = "../runtime" }
+saga = { path = "../saga" }
+spira-config = { path = "../spira-config" }
+spira-otel = { path = "../spira-otel" }
+spira-store = { path = "../spira-store" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+jiff = { version = "0.2.38", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-always"] }
+
+[dev-dependencies]
+spira-test-id = { path = "../spira-test-id" }

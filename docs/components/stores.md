@@ -22,6 +22,7 @@ else uses to talk to it.
 | `store-view` | The projection: an in-memory copy of the hot records, kept current by watch, that refuses to answer when stale. | [store-view](../../store-view/README.md) |
 | `store-persist` | Durability for the planning store when its data directory is in RAM. | [store-persist](../../store-persist/README.md) |
 | `loom` | A read-only HTTP endpoint over the stores and the cockpit's snapshots. | [loom](../../loom/README.md) |
+| `edda` | What happened between two points, read from the store, the scheduler, sagas and git, in the order the records give. | [edda](../../edda/README.md) |
 
 ## Terms
 

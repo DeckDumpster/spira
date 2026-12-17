@@ -278,6 +278,9 @@ pub struct EventRecord {
     pub bead_id: String,
     pub correlation: String,
     pub body: String,
+    pub event_id: String,
+    pub cause: String,
+    pub stream: String,
 }
 
 impl EventRecord {
@@ -289,6 +292,9 @@ impl EventRecord {
             bead_id: text("bead_id"),
             correlation: text("correlation"),
             body: text("body"),
+            event_id: text("event_id"),
+            cause: text("cause"),
+            stream: text("stream"),
         }
     }
 }
@@ -826,6 +832,7 @@ mod tests {
                 bead_id: String::new(),
                 correlation: "c".into(),
                 body: "b".into(),
+                ..EventRecord::default()
             }])
         );
     }
