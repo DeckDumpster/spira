@@ -159,6 +159,7 @@ impl std::io::Write for Saga {
 
 fn setup(ask_mode: &str) -> Setup {
     Setup {
+        tool: None,
         task: TASK.into(),
         system: None,
         ask_mode: Some(ask_mode.into()),

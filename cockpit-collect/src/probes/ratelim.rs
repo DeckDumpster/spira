@@ -506,7 +506,7 @@ mod tests {
             dir.path().join("acc/two"),
             dir.path().join("acc/other"),
         );
-        std::fs::write(&over, format!("[persona.builder]\nclaude_config_dir = [{one:?}, {two:?}]\n[persona.reviewer]\nclaude_config_dir = {other:?}\n")).unwrap();
+        std::fs::write(&over, format!("[persona.builder]\nsign_ins = [\"claude:{}\", \"claude:{}\"]\n[persona.reviewer]\nsign_ins = \"claude:{}\"\n")).unwrap();
         let home = spira_config::resolve::locate_home_for_process().unwrap();
         let _env = testkit::env(&[("SPIRA_HOME", home.to_str())]);
         let spec = |files: &[&Path]| {

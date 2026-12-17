@@ -127,7 +127,7 @@ pub fn run(args: &[String]) -> std::io::Result<u8> {
     let task = task.to_string();
     let here = std::env::current_dir()?;
     let work_tree = here.display().to_string();
-    let mut saga: Box<dyn Write> = match &a.saga {
+    let saga: Box<dyn Write> = match &a.saga {
         Some(path) => Box::new(OpenOptions::new().create(true).append(true).open(path)?),
         None => Box::new(std::io::stdout()),
     };

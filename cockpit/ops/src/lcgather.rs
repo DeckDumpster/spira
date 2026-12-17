@@ -2293,6 +2293,11 @@ mod tests {
 
         said(&["first line"], 1_000);
         pass(1_010);
+        let row = &crate::lcpane::read_view(&view, 1_010).unwrap().now_items[0];
+        assert_eq!(
+            row.ran, "stand-in untold",
+            "the row names the tool and model"
+        );
         assert_eq!(
             drawn(1_010),
             (

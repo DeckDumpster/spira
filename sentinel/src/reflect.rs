@@ -457,7 +457,7 @@ mod tests {
             agent(&installation, &own, &path).unwrap(),
             t.join("own-agent").display().to_string()
         );
-        let none = spec(&t, "[persona.sentinel]\nclaude_config_dir = \"/abs/dir\"\n");
+        let none = spec(&t, "[persona.sentinel]\nsign_ins = \"claude:/abs/dir\"\n");
         assert_eq!(
             agent(&installation, &none, &path).unwrap(),
             "installed-agent"

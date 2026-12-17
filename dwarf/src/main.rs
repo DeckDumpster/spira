@@ -682,7 +682,10 @@ mod tests {
         )
         .unwrap();
         let (code, out, err) = transcript(d.path(), &["--bead", "sp-x"]);
-        assert_eq!((code, out.as_str(), err.as_str()), (0, "  hello\n", ""));
+        assert_eq!(
+            (code, out.as_str(), err.as_str()),
+            (0, "tool: stand-in untold\n  hello\n", "")
+        );
         assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1);
         let (code, out, _) = transcript(d.path(), &["-h"]);
         assert_eq!(code, 0);

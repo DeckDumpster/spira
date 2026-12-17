@@ -2682,7 +2682,7 @@ pub(crate) mod verdict_run {
 
     fn builder_names(dir: Option<&Path>) -> String {
         let key = dir
-            .map(|d| format!("claude_config_dir = \"{}\"\n", d.display()))
+            .map(|d| format!("sign_ins = \"claude:{}\"\n", d.display()))
             .unwrap_or_default();
         format!(
             "[persona.builder]\nmodel = \"claude-x\"\n{key}[persona.czar]\nmodel = \"claude-x\"\n"
@@ -2890,9 +2890,15 @@ pub(crate) mod verdict_run {
         }
         let mut vars = crate::tests::complete_vars();
         vars.insert("SPIRA_REPO".into(), "shared".into());
-        let over = "[tool.a]\ncommand = [\"~/a\", \"acp\"]\nask_mode = \"ask\"\nsignin = \"a-home\"\n\
-                    addresses = [\"h.example:443\"]\n[persona.builder]\nmodel = \"m\"\ntool = \"a\"\n";
-        vars.insert("SPIRA_TOML".into(), spec_over(root, over));
+        let home = root.join("a-home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("auth"), "x").unwrap();
+        let over = format!(
+            "[tool.a]\ncommand = [\"~/a\", \"acp\"]\nask_mode = \"ask\"\naddresses = [\"h.example:443\"]\n\
+             [persona.builder]\nmodel = \"m\"\nsign_ins = \"a:{}\"\n",
+            home.display()
+        );
+        vars.insert("SPIRA_TOML".into(), spec_over(root, &over));
         let cwd = std::env::current_dir().unwrap();
         let res = with_run_launching(
             vars,
@@ -2922,6 +2928,7 @@ pub(crate) mod verdict_run {
                     let name = format!("{}.{file}.md", r.s.bead);
                     std::fs::write(r.conf.run.join(name), text).unwrap();
                 }
+                r.resolve_sign_in()?;
                 r.session(root).map_err(|a| format!("{a:?}"))
             },
         );
@@ -2943,7 +2950,10 @@ pub(crate) mod verdict_run {
         let task = std::fs::read_to_string(&spec.stdin_file).unwrap();
         assert_eq!(task, "Be a builder.\nDo it.\n");
         let bx = spec.boxed.as_ref().expect("a box");
-        assert_eq!(bx.tool.signin, "a-home");
+        assert_eq!(
+            bx.tool.signin,
+            root.path().join("a-home").display().to_string()
+        );
         assert!(
             bx.outer[0].ends_with("release/bin/saga-adapter"),
             "{:?}",
@@ -3678,7 +3688,7 @@ pub(crate) mod verdict_run {
         let none = root.path().join("no-sign-in");
         let over = far_persona_over(
             root.path(),
-            &format!("claude_config_dir = \"{}\"", none.display()),
+            &format!("sign_ins = \"claude:{}\"", none.display()),
         );
         let store = one_ready_bead("sp-far");
         let (lines, claimed, dir) = profiled_pass(root.path(), &store, &over, &[], |r| {
@@ -3732,7 +3742,7 @@ pub(crate) mod verdict_run {
             root.path(),
             "far",
             "{ A = 1, B = 1 }",
-            &format!("claude_config_dir = \"{}\"", dir.display()),
+            &format!("sign_ins = \"claude:{}\"", dir.display()),
         );
         let w = weights(1, 1);
         let (on_a, on_b) = (id_mapping_to("A", &w, 0), id_mapping_to("B", &w, 0));
@@ -4067,6 +4077,324 @@ pub(crate) mod verdict_run {
         assert!(!plain["PATH"].contains("sp-x.bin"), "{}", plain["PATH"]);
     }
 
+    /// The lifecycle and claim tools as the sign-in tests ask them: what was run, and how many
+    /// times the item was sent back.
+    #[derive(Default)]
+    struct Asked {
+        ran: Mutex<Vec<Vec<String>>>,
+        rejections: usize,
+    }
+    impl Exec for Asked {
+        fn exec(&self, prog: &str, args: &[String], i: Option<Vec<u8>>, c: Option<&Path>) -> Out {
+            let mut line = vec![prog.to_string()];
+            line.extend(args.iter().cloned());
+            self.ran.lock().unwrap().push(line);
+            if prog == "spira-claim" {
+                return Out::ok(format!(
+                    r#"{{"rejections":{},"history":[]}}"#,
+                    self.rejections
+                ));
+            }
+            Lc.exec(prog, args, i, c)
+        }
+    }
+
+    /// Writes the saga a session would leave: Claude's own output for `dwarf` to translate, or the
+    /// header the adapter writes under the name it was given.
+    struct SagaWriting(Mutex<Vec<SessionSpec>>);
+    impl Launcher for SagaWriting {
+        fn run(&self, spec: &SessionSpec, _: &Stop) -> i32 {
+            self.0.lock().unwrap().push(spec.clone());
+            match &spec.boxed {
+                None => {
+                    let init =
+                        r#"{"type":"system","subtype":"init","model":"claude-x","session_id":"s"}"#;
+                    std::fs::write(&spec.log, format!("{init}\n")).unwrap();
+                }
+                Some(bx) => {
+                    let after = |flag: &str| {
+                        let at = bx.outer.iter().position(|a| a == flag).unwrap();
+                        bx.outer[at + 1].clone()
+                    };
+                    let opened = saga::make::opened()
+                        .replace("\"stand-in\"", &format!("\"{}\"", after("--tool")));
+                    std::fs::write(after("--saga"), opened).unwrap();
+                }
+            }
+            0
+        }
+    }
+
+    /// One builder session under `over`, the claude account at `claude_used` of its window.
+    fn listed_session(
+        root: &Path,
+        over: &str,
+        claude: &Path,
+        claude_used: Option<f64>,
+        exec: &Asked,
+    ) -> SessionSpec {
+        let _otel = OTEL.lock().unwrap_or_else(|e| e.into_inner());
+        let launched = SagaWriting(Default::default());
+        let release = root.join("release");
+        std::fs::create_dir_all(release.join("bin")).unwrap();
+        for name in ["saga-adapter", "dwarf"] {
+            testkit::write_exe(release.join("bin").join(name), "#!/bin/sh\n");
+        }
+        let mut vars = crate::tests::complete_vars();
+        vars.insert("SPIRA_REPO".into(), "shared".into());
+        vars.insert("SPIRA_TOML".into(), spec_over(root, over));
+        let cwd = std::env::current_dir().unwrap();
+        let res = with_run_launching(
+            vars,
+            &NoBd,
+            Dirty(vec![]),
+            exec,
+            &|| 1_000_000,
+            &Seams(Default::default()),
+            &Mute::default(),
+            &launched,
+            "",
+            |r| {
+                r.s.logf = Some(root.join("log"));
+                let _ = std::fs::remove_file(root.join("log"));
+                let _ = std::fs::remove_file(root.join("log.saga"));
+                r.rune = Rune::from_vars("builder", &Default::default());
+                let bin = root.join("model-bin");
+                std::fs::create_dir_all(&bin).unwrap();
+                testkit::write_exe(bin.join("work"), "#!/bin/sh\n");
+                r.d.env.set(
+                    spira_config::release_env::MODEL_BIN_OVERRIDE_ENV,
+                    &bin.display().to_string(),
+                );
+                r.d.env
+                    .set(spira_config::RELEASE_ENV, &release.display().to_string());
+                r.conf.run = root.join("run");
+                std::fs::create_dir_all(&r.conf.run).unwrap();
+                for (file, text) in [("system", "Be a builder.\n"), ("task", "Do it.\n")] {
+                    let name = format!("{}.{file}.md", r.s.bead);
+                    std::fs::write(r.conf.run.join(name), text).unwrap();
+                }
+                let _ = std::fs::remove_dir_all(r.conf.run.join("account-reading.d"));
+                if let Some(util) = claude_used {
+                    let window =
+                        serde_json::json!({"utilization": util, "resetsAt": r.now() + 3600});
+                    spira_config::claude_usage::record(
+                        r.run_dir(),
+                        claude,
+                        &(None, Some(window)),
+                        r.now(),
+                        r.now(),
+                    )
+                    .unwrap();
+                }
+                r.resolve_sign_in()?;
+                r.session(root).map_err(|a| format!("{a:?}"))
+            },
+        );
+        std::env::set_current_dir(cwd).unwrap();
+        res.unwrap();
+        let spec = launched.0.lock().unwrap().remove(0);
+        spec
+    }
+
+    /// The `[tool.stand]` declaration, its signed-in home, and a builder listing `entries`.
+    fn listing(entries: &[String]) -> String {
+        let listed: Vec<String> = entries.iter().map(|e| format!("\"{e}\"")).collect();
+        format!(
+            "[tool.stand]\ncommand = [\"~/stand\", \"acp\"]\n[persona.builder]\nmodel = \"claude-x\"\nsign_ins = [{}]\n",
+            listed.join(", ")
+        )
+    }
+
+    fn stand_home(root: &Path) -> PathBuf {
+        let home = root.join("stand-home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("auth"), "x").unwrap();
+        home
+    }
+
+    fn ran_facts(exec: &Asked) -> Vec<String> {
+        exec.ran
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|a| a.iter().any(|w| w == "ran") && a[1] == "fact")
+            .map(|a| a.last().unwrap().clone())
+            .collect()
+    }
+
+    #[test_id(tsi0002)]
+    #[test]
+    fn a_session_runs_on_the_tool_of_the_sign_in_picked_and_its_saga_fact_and_commits_name_it() {
+        let root = testkit::TempDir::new("dwarf-signin-tools");
+        let claude = signed_in_dir(root.path());
+        let home = stand_home(root.path());
+        let both = listing(&[
+            format!("claude:{}", claude.display()),
+            format!("stand:{}", home.display()),
+        ]);
+        let exec = Asked::default();
+        let saga = root.path().join("log.saga");
+
+        // Neither account has a reading: the list order decides, as it always has.
+        let spec = listed_session(root.path(), &both, &claude, None, &exec);
+        assert!(spec.boxed.is_none());
+        assert_eq!(
+            spec.env[system_paths::boxed::RAN_ENV],
+            "claude-code claude-x"
+        );
+        assert_eq!(spec.env["CLAUDE_CONFIG_DIR"], claude.display().to_string());
+        assert_eq!(
+            saga::read_ran(&saga, "=== spira attempt").unwrap(),
+            "claude-code claude-x"
+        );
+
+        // A measured Claude account loses to one with no current window.
+        let spec = listed_session(root.path(), &both, &claude, Some(0.5), &exec);
+        let bx = spec.boxed.as_ref().expect("the tool's box");
+        assert_eq!(bx.tool.signin, home.display().to_string());
+        assert!(
+            !spec.env.contains_key("CLAUDE_CONFIG_DIR"),
+            "{:?}",
+            spec.env
+        );
+        assert_eq!(
+            saga::read_ran(&saga, "=== spira attempt").unwrap(),
+            "stand untold"
+        );
+        assert_eq!(ran_facts(&exec), ["claude-code claude-x", "stand untold"]);
+
+        // Taken off the list, it takes no further session.
+        let off = listing(&[format!("claude:{}", claude.display())]);
+        let spec = listed_session(root.path(), &off, &claude, Some(0.5), &exec);
+        assert!(spec.boxed.is_none(), "{spec:?}");
+    }
+
+    #[test_id(tsi0003)]
+    #[test]
+    fn a_missing_sign_in_of_each_tool_is_refused_naming_the_entry_the_tool_and_how_to_sign_in() {
+        /// A podman that holds no volume.
+        struct NoVolume;
+        impl Exec for NoVolume {
+            fn exec(&self, _: &str, _: &[String], _: Option<Vec<u8>>, _: Option<&Path>) -> Out {
+                Out {
+                    code: 1,
+                    ..Out::ok("")
+                }
+            }
+        }
+        let root = testkit::TempDir::new("dwarf-signin-missing");
+        let empty = root.path().join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        let over = "[tool.agy]\ncommand = [\"agy\", \"acp\"]\n\
+                    [tool.codex]\ncommand = [\"~/bin/codex-acp\"]\nsigned_in = \"auth.json\"\n";
+        let spec = spec_over(root.path(), over);
+        let run = root.path().join("run");
+        for (entry, how) in [
+            (
+                format!("claude:{}", empty.display()),
+                format!("CLAUDE_CONFIG_DIR={} claude, then /login", empty.display()),
+            ),
+            (
+                "agy:agy-home".to_string(),
+                "HOME=$(podman volume inspect -f '{{.Mountpoint}}' agy-home) agy".to_string(),
+            ),
+            (
+                format!("codex:{}", empty.display()),
+                format!("HOME={0} {0}/bin/codex-acp", empty.display()),
+            ),
+        ] {
+            let listed = [spira_config::SignInEntry::parse(&entry).unwrap()];
+            let refused = crate::restrict::sign_in_checked(
+                "builder",
+                &spec,
+                &listed,
+                &run,
+                &run.join("capacity-pause"),
+                0,
+                Some(&NoVolume),
+                true,
+            )
+            .unwrap_err()
+            .text;
+            let tool = match listed[0].tool.as_str() {
+                "claude" => "Claude Code",
+                other => other,
+            };
+            assert!(
+                refused.contains(&format!("persona.builder.sign_ins names {entry}"))
+                    && refused.contains(&format!("no {tool} sign-in"))
+                    && refused.contains(&how),
+                "{refused}"
+            );
+        }
+    }
+
+    #[test_id(tsi0004)]
+    #[test]
+    fn an_item_of_a_left_out_repository_or_sent_back_twice_takes_another_listed_sign_in() {
+        let root = testkit::TempDir::new("dwarf-signin-item");
+        let claude = signed_in_dir(root.path());
+        let home = stand_home(root.path());
+        let checkout = root.path().join("out");
+        std::fs::create_dir_all(checkout.join(".git")).unwrap();
+        let stand = format!("stand:{}", home.display());
+        let chosen = |entries: &[String], left_out: &str, repo: &str, rejections: usize| {
+            // The tool is listed first, so the rune's own pick is the tool.
+            let over = format!(
+                "{}[repo.out]\npath = \"{}\"\nmode = \"queue.local\"\nbase = \"local/main\"\n",
+                listing(entries).replace(
+                    "[persona.builder]",
+                    &format!("left_out_repos = \"{left_out}\"\n[persona.builder]")
+                ),
+                checkout.display()
+            );
+            let mut vars = crate::tests::complete_vars();
+            vars.insert("SPIRA_REPO".into(), "shared".into());
+            vars.remove("SPIRA_REPO_MAP");
+            vars.insert("SPIRA_TOML".into(), spec_over(root.path(), &over));
+            let bd = RepoBd(Box::leak(format!("repo:{repo}").into_boxed_str()));
+            let exec = Asked {
+                rejections,
+                ..Default::default()
+            };
+            with_run_launching(
+                vars,
+                &bd,
+                Dirty(vec![]),
+                &exec,
+                &|| 0,
+                &Seams(Default::default()),
+                &Mute::default(),
+                &Capture(Default::default()),
+                "",
+                |r| {
+                    r.resolve_sign_in().unwrap();
+                    assert!(r.s.tool_sign_in.is_some(), "the rune's pick is the tool");
+                    r.sign_in_for("sp-x", false).map(|c| c.map(|c| c.dir))
+                },
+            )
+        };
+        let both = [stand.clone(), format!("claude:{}", claude.display())];
+        let only = [stand.clone()];
+        assert_eq!(chosen(&both, "out", "out", 0), Ok(Some(claude.clone())));
+        assert_eq!(chosen(&both, "out", "elsewhere", 0), Ok(None));
+        assert_eq!(chosen(&both, "out", "elsewhere", 1), Ok(None));
+        assert_eq!(
+            chosen(&both, "out", "elsewhere", 2),
+            Ok(Some(claude.clone()))
+        );
+        // A name that is no repository leaves nothing out, so the tool takes no item at all.
+        assert_eq!(
+            chosen(&both, "misspelt", "elsewhere", 0),
+            Ok(Some(claude.clone()))
+        );
+        let passed = chosen(&only, "out", "out", 0).unwrap_err();
+        assert!(passed.contains("leaves repo:out out"), "{passed}");
+        let passed = chosen(&only, "out", "elsewhere", 2).unwrap_err();
+        assert!(passed.contains("sent back twice"), "{passed}");
+    }
+
     #[test_id(t9kj8q5)]
     #[test]
     fn a_rune_with_two_directories_signs_in_on_the_one_with_the_lower_usage_and_logs_both_scores() {
@@ -4076,7 +4404,7 @@ pub(crate) mod verdict_run {
         std::fs::create_dir_all(&b).unwrap();
         std::fs::copy(a.join(".credentials.json"), b.join(".credentials.json")).unwrap();
         let over = format!(
-            "[persona.builder]\nmodel = \"claude-x\"\nclaude_config_dir = [\"{}\", \"{}\"]\n",
+            "[persona.builder]\nmodel = \"claude-x\"\nsign_ins = [\"claude:{}\", \"claude:{}\"]\n",
             a.display(),
             b.display()
         );
@@ -4199,7 +4527,7 @@ pub(crate) mod verdict_run {
         for want in [
             &empty.display().to_string(),
             login,
-            "spira-config unset persona.builder.claude_config_dir",
+            "spira-config unset persona.builder.sign_ins",
         ] {
             assert!(lines.contains(want), "{want} not in {lines}");
         }

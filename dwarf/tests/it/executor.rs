@@ -1441,10 +1441,11 @@ fn an_acp_agent_writes_the_same_saga_on_a_registered_executor_as_on_local() {
                 format!("grep -r TASK {}", rig.run.display()),
             ],
             ask_mode: Some("ask".into()),
-            signin: "s".into(),
             ..Default::default()
         };
         let launch = dwarf::acp::Launch::new(dwarf::acp::Ask {
+            name: "stand-in",
+            signin: std::path::Path::new("s"),
             tool: &tool,
             bead: ITEM,
             id_prefix: "sp",

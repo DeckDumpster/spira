@@ -2030,7 +2030,7 @@ mod tests {
         let doc = std::fs::read_to_string(complete).unwrap().replacen(
             "[persona.batcher]\n",
             &format!(
-                "[persona.batcher]\nclaude_config_dir = {:?}\n",
+                "[persona.batcher]\nsign_ins = \"claude:{}\"\n",
                 account.display().to_string()
             ),
             1,

@@ -5036,6 +5036,7 @@ mod tests {
     #[test]
     fn a_fresh_tail_shows_its_lines_and_age_in_pane_and_page() {
         let s = working(Some(Tail {
+            ran: None,
             lines: vec!["one".into(), "two".into()],
             mtime: 100_000 - 120,
         }));
@@ -5061,6 +5062,7 @@ mod tests {
             (20 * 60, "bad", RED),
         ] {
             let v = view(&working(Some(Tail {
+                ran: None,
                 lines: vec!["x".into()],
                 mtime: 100_000 - age_s,
             })));
@@ -5091,6 +5093,7 @@ mod tests {
         s.tails.insert(
             "sp-w".into(),
             Tail {
+                ran: None,
                 lines: vec!["x".into()],
                 mtime: 1,
             },

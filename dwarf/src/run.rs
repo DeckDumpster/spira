@@ -852,7 +852,11 @@ impl<'a> Run<'a> {
     /// The sign-in a claim of `id` takes instead of the rune's pick, when the item may not run on
     /// every listed one: sent back twice, it runs on Claude Code; in a repository a tool leaves
     /// out, never on that tool. `Ok(None)` leaves the pick standing; `Err` passes the item over.
-    fn sign_in_for(&self, id: &str, registered: bool) -> Result<Option<restrict::SignIn>, String> {
+    pub(crate) fn sign_in_for(
+        &self,
+        id: &str,
+        registered: bool,
+    ) -> Result<Option<restrict::SignIn>, String> {
         use spira_config::escalation::{self, Tier};
         use spira_config::SignInEntry;
         let listed = &self.s.sign_ins;

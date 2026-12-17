@@ -482,6 +482,9 @@ fn whole_transcript(
         line.clear();
     }
     if !wrote {
+        if let Some(ran) = scan.ran() {
+            writeln!(out, "{}", redact_line(&named(&ran)))?;
+        }
         writeln!(out, "{}", scan.render_tail())?;
     }
     Ok(())
@@ -995,10 +998,11 @@ mod tests {
         )
         .unwrap();
         let body = "  $ Bash GH_TOKEN=*** gh pr list\n    -> Authorization: Bearer ***\n  the key is *** then\n";
-        assert_eq!(read_back(&p, Reach::Last(20)), body);
+        let tool = "tool: stand-in untold\n";
+        assert_eq!(read_back(&p, Reach::Last(20)), format!("{tool}{body}"));
         assert_eq!(
             read_back(&p, Reach::All),
-            format!("{MARK} 1 token=***\n{body}")
+            format!("{MARK} 1 token=***\n{tool}{body}")
         );
     }
 
@@ -1039,12 +1043,16 @@ mod tests {
         let want = |from: usize| -> String {
             (from..50).map(|i| format!("  s{i}\n")).collect::<String>() + "  [turn 1: success]\n"
         };
-        assert_eq!(read_back(&p, Reach::Last(20)), want(31));
-        assert_eq!(read_back(&p, Reach::Last(3)), want(48));
+        let tool = "tool: stand-in untold\n";
+        assert_eq!(
+            read_back(&p, Reach::Last(20)),
+            format!("{tool}{}", want(31))
+        );
+        assert_eq!(read_back(&p, Reach::Last(3)), format!("{tool}{}", want(48)));
 
         let w = format!("    -> {}\n", "w".repeat(160));
         let all = format!(
-            "{MARK} 1\n  first one\n  [turn 1: success]\n{MARK} 2\n{}{}{}",
+            "{MARK} 1\n{tool}  first one\n  [turn 1: success]\n{MARK} 2\n{tool}{}{}{}",
             (0..25).map(|i| format!("  s{i}\n")).collect::<String>(),
             w.repeat(250),
             want(25),
@@ -1059,7 +1067,10 @@ mod tests {
         let p = d.join("sp-a.saga");
         write(&p, &[]);
         for reach in [Reach::Last(20), Reach::All] {
-            assert_eq!(read_back(&p, reach), "(trace had no readable events)\n");
+            assert_eq!(
+                read_back(&p, reach),
+                "tool: stand-in untold\n(trace had no readable events)\n"
+            );
         }
     }
 

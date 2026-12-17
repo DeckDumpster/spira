@@ -118,7 +118,7 @@ pub fn resolve(current: &Path, tail: &str, toml: &str, settings: PathBuf) -> Res
 }
 
 /// The settings files the hook is registered in: the client's own, then `settings.json` of each
-/// `claude_config_dir` a persona signs in from, which the client reads instead of it. A directory
+/// Claude config directory a persona signs in from, which the client reads instead of it. A directory
 /// not yet made is skipped: the sign-in makes it, and a settings file there would pass for one.
 pub fn settings_files(client: PathBuf, spec: &str) -> Result<Vec<PathBuf>, String> {
     let doc = spira_config::load(Path::new(spec))?;
@@ -479,7 +479,7 @@ mod tests {
         std::fs::write(
             &toml,
             format!(
-                "[persona.a]\nclaude_config_dir = {:?}\n[persona.b]\nclaude_config_dir = [{:?}, {:?}]\n",
+                "[persona.a]\nsign_ins = \"claude:{}\"\n[persona.b]\nsign_ins = [\"claude:{}\", \"claude:{}\"]\n",
                 made.display().to_string(),
                 made.display().to_string(),
                 absent.display().to_string(),

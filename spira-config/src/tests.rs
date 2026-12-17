@@ -613,80 +613,71 @@ fn set_path_keeps_a_numeric_looking_string_field_a_string() {
 #[test_id(tj6z1xr)]
 #[test]
 fn a_sentinel_table_naming_only_a_sign_in_validates() {
-    validate("[persona.sentinel]\nclaude_config_dir = \"/abs/dir\"\n").unwrap();
+    validate("[persona.sentinel]\nsign_ins = \"claude:/abs/dir\"\n").unwrap();
 }
 
 #[test_id(teye1nc)]
 #[test]
-fn claude_config_dir_sets_and_unsets_on_a_rune_dwarf_starts() {
+fn a_claude_sign_in_sets_and_unsets_on_a_rune_dwarf_starts() {
     let doc = validate("[persona.builder]\nmodel = \"m\"\n").unwrap();
     let dir = testkit::TempDir::new("claude-config-dir");
     let abs = dir.path().to_str().unwrap();
-    let doc = set_path(&doc, "persona.builder.claude_config_dir", abs).unwrap();
+    let doc = set_path(&doc, "persona.builder.sign_ins", &format!("claude:{abs}")).unwrap();
     assert_eq!(
         doc.persona["builder"].claude_config_dirs(),
         [std::path::PathBuf::from(abs)]
     );
     let out = toml::to_string_pretty(&doc).unwrap();
     assert!(
-        out.contains(&format!("claude_config_dir = \"{abs}\"")),
+        out.contains(&format!("sign_ins = \"claude:{abs}\"")),
         "{out}"
     );
-    let doc = unset_path(&doc, "persona.builder.claude_config_dir").unwrap();
-    assert!(!toml::to_string_pretty(&doc)
-        .unwrap()
-        .contains("claude_config_dir"));
+    let doc = unset_path(&doc, "persona.builder.sign_ins").unwrap();
+    assert!(!toml::to_string_pretty(&doc).unwrap().contains("sign_ins"));
 }
 
 #[test_id(t70bq6y)]
 #[test]
-fn claude_config_dir_takes_a_list_and_writes_a_toml_array() {
+fn a_claude_sign_in_takes_a_list_and_writes_a_toml_array() {
     let doc = validate("[persona.builder]\nmodel = \"m\"\n").unwrap();
     let root = testkit::TempDir::new("claude-config-dirs");
     let (one, two) = (root.path().join("one"), root.path().join("two"));
-    let list = serde_json::json!([one, two]).to_string();
-    let doc = set_path(&doc, "persona.builder.claude_config_dir", &list).unwrap();
+    let entry = |d: &std::path::Path| format!("claude:{}", d.display());
+    let list = serde_json::json!([entry(&one), entry(&two)]).to_string();
+    let doc = set_path(&doc, "persona.builder.sign_ins", &list).unwrap();
     assert_eq!(
         doc.persona["builder"].claude_config_dirs(),
         [one.clone(), two.clone()]
     );
     let out = toml::to_string_pretty(&doc).unwrap();
     assert!(
-        out.contains("claude_config_dir = [") && out.contains(two.to_str().unwrap()),
+        out.contains("sign_ins = [") && out.contains(two.to_str().unwrap()),
         "{out}"
     );
     assert!(validate(&out).is_ok(), "{out}");
-    let single = set_path(
-        &doc,
-        "persona.builder.claude_config_dir",
-        one.to_str().unwrap(),
-    )
-    .unwrap();
+    let single = set_path(&doc, "persona.builder.sign_ins", &entry(&one)).unwrap();
     assert!(toml::to_string_pretty(&single)
         .unwrap()
-        .contains(&format!("claude_config_dir = \"{}\"", one.display())));
+        .contains(&format!("sign_ins = \"claude:{}\"", one.display())));
 }
 
 #[test_id(t2jp6uk)]
 #[test]
-fn claude_config_dir_refuses_an_empty_repeated_relative_or_undispatched_list() {
+fn a_claude_sign_in_refuses_an_empty_repeated_relative_or_undispatched_list() {
     for (text, why) in [
+        ("[persona.builder]\nmodel = \"m\"\nsign_ins = []\n", "empty"),
         (
-            "[persona.builder]\nmodel = \"m\"\nclaude_config_dir = []\n",
-            "empty",
-        ),
-        (
-            "[persona.builder]\nmodel = \"m\"\nclaude_config_dir = [\"/a\", \"/a\"]\n",
+            "[persona.builder]\nmodel = \"m\"\nsign_ins = [\"claude:/a\", \"claude:/a\"]\n",
             "more than once",
         ),
         (
-            "[persona.builder]\nmodel = \"m\"\nclaude_config_dir = [\"/a\", \"b\"]\n",
+            "[persona.builder]\nmodel = \"m\"\nsign_ins = [\"claude:/a\", \"claude:b\"]\n",
             "absolute",
         ),
     ] {
         let err = validate(text).unwrap_err();
         assert!(
-            err.contains("persona.builder.claude_config_dir") && err.contains(why),
+            err.contains("persona.builder.sign_ins") && err.contains(why),
             "{err}"
         );
     }
@@ -694,11 +685,11 @@ fn claude_config_dir_refuses_an_empty_repeated_relative_or_undispatched_list() {
 
 #[test_id(t0tw73v)]
 #[test]
-fn claude_config_dir_refuses_a_relative_path() {
-    let err = validate("[persona.builder]\nmodel = \"m\"\nclaude_config_dir = \"rel/dir\"\n")
-        .unwrap_err();
+fn a_claude_sign_in_refuses_a_relative_path() {
+    let err =
+        validate("[persona.builder]\nmodel = \"m\"\nsign_ins = \"claude:rel/dir\"\n").unwrap_err();
     assert!(
-        err.contains("persona.builder.claude_config_dir") && err.contains("absolute"),
+        err.contains("persona.builder.sign_ins") && err.contains("absolute"),
         "{err}"
     );
     let dir = testkit::TempDir::new("claude-config-dir-rel");
@@ -707,23 +698,22 @@ fn claude_config_dir_refuses_a_relative_path() {
     std::fs::write(&file, text).unwrap();
     let e = set_paths_in_file(
         &file,
-        &[("persona.builder.claude_config_dir", "rel/dir")],
+        &[("persona.builder.sign_ins", "claude:rel/dir")],
         crate::writers::Writer::Program,
     )
     .unwrap_err();
-    assert!(e.contains("persona.builder.claude_config_dir"), "{e}");
+    assert!(e.contains("persona.builder.sign_ins"), "{e}");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
 }
 
 #[test_id(tr5fv2z)]
 #[test]
-fn claude_config_dir_is_refused_on_a_rune_dwarf_does_not_start() {
+fn a_claude_sign_in_is_refused_on_a_rune_dwarf_does_not_start() {
     let rune = "concierge";
-    let text = format!("[persona.{rune}]\nmodel = \"m\"\nclaude_config_dir = \"/abs/dir\"\n");
+    let text = format!("[persona.{rune}]\nmodel = \"m\"\nsign_ins = \"claude:/abs/dir\"\n");
     let err = validate(&text).unwrap_err();
     assert!(
-        err.contains(&format!("persona.{rune}.claude_config_dir"))
-            && err.contains("not started by dwarf"),
+        err.contains(&format!("persona.{rune}.sign_ins")) && err.contains("not started by dwarf"),
         "{err}"
     );
 }
@@ -765,27 +755,27 @@ fn agent_is_refused_on_a_rune_dwarf_does_not_start() {
 
 #[test_id(tfcgsrn)]
 #[test]
-fn claude_config_dir_is_admitted_on_the_pilgrim() {
-    validate("[persona.pilgrim]\nmodel = \"m\"\nclaude_config_dir = \"/abs/dir\"\n").unwrap();
+fn a_claude_sign_in_is_admitted_on_the_pilgrim() {
+    validate("[persona.pilgrim]\nmodel = \"m\"\nsign_ins = \"claude:/abs/dir\"\n").unwrap();
 }
 
 #[test_id(todaobp)]
 #[test]
-fn archivist_claude_config_dir_is_admitted_with_no_model_and_set_writes_it() {
-    validate("[persona.archivist]\nclaude_config_dir = \"/abs/dir\"\n").unwrap();
+fn archivist_claude_sign_in_is_admitted_with_no_model_and_set_writes_it() {
+    validate("[persona.archivist]\nsign_ins = \"claude:/abs/dir\"\n").unwrap();
     let dir = testkit::TempDir::new("archivist-signin");
     let file = dir.join("spira.toml");
     std::fs::write(&file, "[spira]\nid_prefix = \"sp\"\n").unwrap();
     let acct = dir.join("acct").display().to_string();
     set_paths_in_file(
         &file,
-        &[("persona.archivist.claude_config_dir", acct.as_str())],
+        &[("persona.archivist.sign_ins", &format!("claude:{acct}"))],
         crate::writers::Writer::Program,
     )
     .unwrap();
     assert!(std::fs::read_to_string(&file)
         .unwrap()
-        .contains(&format!("claude_config_dir = \"{acct}\"")));
+        .contains(&format!("sign_ins = \"claude:{acct}\"")));
 }
 
 #[test_id(t8tynog)]
@@ -1257,30 +1247,54 @@ fn strict_file(dir: &std::path::Path, name: &str, text: &str) -> Result<(), Stri
 #[test_id(tacpc01)]
 #[test]
 fn a_persona_runs_only_on_a_declared_tool_that_can_be_boxed() {
-    let tool = "[tool.a]\ncommand = [\"a\", \"acp\"]\nsignin = \"a-home\"\naddresses = [\"h.example:443\"]\n";
-    let doc = validate(&format!("{tool}[persona.builder]\ntool = \"a\"\n")).unwrap();
-    assert_eq!(doc.persona["builder"].tool.as_deref(), Some("a"));
+    let tool = "[tool.a]\ncommand = [\"a\", \"acp\"]\naddresses = [\"h.example:443\"]\n";
+    let doc = validate(&format!(
+        "{tool}[persona.builder]\nsign_ins = [\"claude:/c\", \"a:a-home\"]\n"
+    ))
+    .unwrap();
+    let builder = &doc.persona["builder"];
+    assert_eq!(
+        builder.claude_config_dirs(),
+        [std::path::PathBuf::from("/c")]
+    );
+    assert_eq!(builder.sign_in_entries()[1].to_string(), "a:a-home");
     for (text, why) in [
         (
-            "[persona.builder]\ntool = \"b\"\n".to_string(),
+            "[persona.builder]\nsign_ins = \"b:home\"\n".to_string(),
             "not declared",
         ),
         (
-            "[tool.a]\ncommand = []\nsignin = \"s\"\n".to_string(),
-            "tool.a.command",
+            "[persona.builder]\nsign_ins = \"/a\"\n".to_string(),
+            "not <tool>:<sign-in>",
         ),
         (
-            "[tool.a]\ncommand = [\"a\"]\nsignin = \"\"\n".to_string(),
-            "tool.a.signin",
+            format!("{tool}[persona.builder]\nsign_ins = \"a:some/dir\"\n"),
+            "podman volume or an absolute directory",
         ),
+        ("[tool.a]\ncommand = []\n".to_string(), "tool.a.command"),
+        ("[tool.claude]\ncommand = [\"a\"]\n".to_string(), "built in"),
         (tool.replace(":443", ""), "host:port"),
         (
-            format!("{tool}[persona.concierge]\ntool = \"a\"\n"),
+            format!("{tool}[persona.concierge]\nsign_ins = \"a:h\"\n"),
             "not started by dwarf",
         ),
     ] {
         let e = validate(&text).unwrap_err();
         assert!(e.contains(why), "{text}: {e}");
+    }
+}
+
+// The operator leaves a repository out of a tool by naming it.
+#[test_id(tsi0001)]
+#[test]
+fn a_repository_is_left_out_of_a_tool_by_its_name_or_a_list() {
+    let doc = validate("[tool.a]\ncommand = [\"a\"]\n").unwrap();
+    for (value, want) in [
+        ("one", vec!["one"]),
+        ("[\"one\",\"two\"]", vec!["one", "two"]),
+    ] {
+        let set = set_path(&doc, "tool.a.left_out_repos", value).unwrap();
+        assert_eq!(set.tool["a"].left_out_repos.as_ref().unwrap().items(), want);
     }
 }
 

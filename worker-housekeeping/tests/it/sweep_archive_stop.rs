@@ -69,7 +69,7 @@ impl Rig {
         );
         let mut text = std::fs::read_to_string(&toml).unwrap();
         text.push_str(&format!(
-            "\n[persona.{RUNE}]\nclaude_config_dir = {:?}\n",
+            "\n[persona.{RUNE}]\nsign_ins = \"claude:{}\"\n",
             shown(&config)
         ));
         std::fs::write(&toml, text).unwrap();

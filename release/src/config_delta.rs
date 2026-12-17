@@ -179,7 +179,7 @@ impl Delta {
             all
         };
         let held = |key: &str| layers.iter().rev().find_map(|t| get(t, key));
-        let mut drop_key = |key: String, removed: &mut Vec<String>| {
+        let drop_key = |key: String, removed: &mut Vec<String>| {
             if held(&key).is_some() && !removed.contains(&key) {
                 removed.push(key);
             }
@@ -1503,6 +1503,41 @@ mod retire_tests {
 
         assert_eq!(fs::read_to_string(&file).unwrap(), "old = 1\n");
         assert_eq!(testkit::acl::access(&file), Some(acl));
+    }
+
+    #[test_id(tsi0007)]
+    #[test]
+    fn the_old_sign_in_keys_move_to_sign_ins_and_a_rollback_puts_them_back() {
+        let delta = Delta::parse(
+            "removed = [\"persona.*.claude_config_dir\", \"persona.*.tool\", \"tool.*.signin\"]",
+        )
+        .unwrap();
+        let live: Table = "[persona.builder]\nclaude_config_dir = [\"/a\", \"/b\"]\n\
+            [persona.czar]\nclaude_config_dir = \"/c\"\n\
+            [persona.mimir]\ntool = \"agy\"\nclaude_config_dir = \"/d\"\n\
+            [persona.warden]\nmodel = \"m\"\n\
+            [tool.agy]\ncommand = [\"agy\"]\nsignin = \"agy-home\"\n"
+            .parse()
+            .unwrap();
+        let (_, post, undo) = apply(std::slice::from_ref(&live), &delta, &[], false).unwrap();
+        let want: Table = "[persona.builder]\nsign_ins = [\"claude:/a\", \"claude:/b\"]\n\
+            [persona.czar]\nsign_ins = [\"claude:/c\"]\n\
+            [persona.mimir]\nsign_ins = [\"agy:agy-home\"]\n\
+            [persona.warden]\nmodel = \"m\"\n\
+            [tool.agy]\ncommand = [\"agy\"]\n"
+            .parse()
+            .unwrap();
+        assert_eq!(post[0], want);
+        let (_, back, _) = apply(&post, &undo, &[], false).unwrap();
+        assert_eq!(
+            get(&back[0], "tool.agy.signin"),
+            get(&live, "tool.agy.signin")
+        );
+        for key in ["claude_config_dir", "tool"] {
+            let path = format!("persona.mimir.{key}");
+            assert_eq!(get(&back[0], &path), get(&live, &path));
+        }
+        assert_eq!(get(&back[0], "persona.builder.sign_ins"), None);
     }
 
     /// The delta files alone: [`load`] and [`complete`] also read the whole registry and walk the
