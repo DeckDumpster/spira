@@ -23,7 +23,7 @@ harness = false
 required-features = ["integration"]
 
 [features]
-integration = ["lifecycle/integration", "runtime/integration", "sim/integration", "spira-config/integration", "spira-otel/integration", "spira-runtime/integration", "testkit/integration", "batcher-cut/integration", "test-registry/integration", "spira-test-id/integration", "runtime-watchers/integration", "task-kernel/integration", "decider/integration", "deciders/integration", "runtime-host/integration", "spira-pub/integration", "spira-claim/integration", "spira-lc/integration"]
+integration = ["lifecycle/integration", "runtime/integration", "sim/integration", "spira-config/integration", "spira-otel/integration", "spira-runtime/integration", "testkit/integration", "batcher-cut/integration", "test-registry/integration", "spira-test-id/integration", "runtime-watchers/integration", "task-kernel/integration", "decider/integration", "deciders/integration", "runtime-host/integration", "spira-pub/integration", "spira-claim/integration", "spira-lc/integration", "dwarf/integration", "saga/integration"]
 [dependencies]
 spira-otel = { path = "../../spira-otel" }
 serde_json = { version = "1", features = ["preserve_order"] }
@@ -43,6 +43,8 @@ deciders = { path = "../../deciders" }
 runtime-host = { path = "../../runtime-host" }
 spira-pub = { path = "../../spira-pub" }
 spira-claim = { path = "../../spira-claim" }
+dwarf = { path = "../../dwarf" }
+saga = { path = "../../saga" }
 
 [dev-dependencies]
 spira-test-id = { path = "../../spira-test-id" }

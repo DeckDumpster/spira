@@ -20,6 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::causes::{self, Declared};
+use crate::judge;
 use crate::messages::Table;
 use crate::registryworld::{self, Registry};
 use crate::storefacts::{Unanswered, WorldFacts};
@@ -37,6 +38,7 @@ use runtime::units::{
 };
 use runtime::{EffectSpec, Engine, MemJournal};
 use runtime_host::composition::Composition;
+use saga::{Body, Busy, Kind, Speaker, Spent, Told, Why};
 use serde::Deserialize;
 use sim::doubles::Doubles;
 use spira_claim::rank::{self, EpicLookup, Grouping, ReadyRow};
@@ -397,6 +399,10 @@ pub enum Due {
     },
     Look(usize),
     Bias(Vec<String>),
+    /// A beat of the silence watch over the unit's session.
+    Beat(String),
+    /// The unit's session is over, and its ending is judged.
+    End(String),
 }
 
 /// A registry row a round's flip handling wrote.
@@ -485,6 +491,10 @@ pub struct Lc {
     pub forge_asked: Vec<(String, Vec<String>)>,
     /// What the machine and the doubles publish.
     pub messages: Table,
+    /// The sessions under watch, by unit.
+    pub watched: BTreeMap<String, judge::Session>,
+    /// Each ended session's bead and what the judges said of it.
+    pub judged: Vec<(String, judge::Judgement)>,
 }
 
 /// A round or a forge batch as the store records it.
@@ -680,6 +690,31 @@ impl Lc {
                         let landings = self.landings_of(&file);
                         self.built_on.insert(tip.clone(), landings);
                         self.submitted.entry(bead).or_default().push(tip);
+                        if let Some(s) = self.watched.get_mut(&actor) {
+                            s.submitted = true;
+                        }
+                    }
+                    if let Some(s) = self.watched.get(&actor) {
+                        let written = s
+                            .write(at, submit_call(n))
+                            .and_then(|()| s.write(at, submit_ended(n)));
+                        self.wrote(written);
+                    }
+                }
+                Due::Beat(unit) => {
+                    if let Some(mut s) = self.watched.remove(&unit) {
+                        self.wrote(s.write(at, still_working()));
+                        s.beat(at);
+                        self.watched.insert(unit, s);
+                    }
+                }
+                Due::End(unit) => {
+                    if let Some(s) = self.watched.remove(&unit) {
+                        self.wrote(s.write(at, turn_ended()));
+                        match s.judge() {
+                            Ok(j) => self.judged.push((s.bead.clone(), j)),
+                            Err(why) => self.refused.push(why),
+                        }
                     }
                 }
                 Due::Bias(rules) => self.bias = (!rules.is_empty()).then_some(rules),
@@ -747,6 +782,13 @@ impl Lc {
                     });
                 }
             }
+        }
+    }
+
+    /// A saga line that could not be written fails the run as a refusal does.
+    fn wrote(&mut self, written: Result<(), String>) {
+        if let Err(why) = written {
+            self.refused.push(why);
         }
     }
 
@@ -996,6 +1038,12 @@ fn sentinel_unit_start(w: &World, input: &str) -> Result<String, String> {
             },
         ));
     }
+    let session = judge::Session::open(&bead, now, judge::LEASE_S)?;
+    lc.watched.insert(unit.clone(), session);
+    for off in (judge::BEAT_MS..DWARF_MS).step_by(judge::BEAT_MS as usize) {
+        lc.due.push((now + off, Due::Beat(unit.clone())));
+    }
+    lc.due.push((now + DWARF_MS, Due::End(unit.clone())));
     lc.dwarves.insert(unit, now + DWARF_MS);
     drop(lc);
     w.units.script(sc::NAME, DWARF_MS, Exit::Code(0));
@@ -1019,6 +1067,46 @@ fn sentinel_unit_start(w: &World, input: &str) -> Result<String, String> {
             props: units::dwarf_props("3600", 20)?,
         })?,
     )
+}
+
+/// What the scripted builder's saga holds: it stays busy, submits and ends well.
+fn still_working() -> Body {
+    Body::StillWorking {
+        busy: Busy::Model,
+        moved: true,
+        request: Told::Not,
+        context_tokens: Told::Not,
+    }
+}
+
+fn submit_call(n: usize) -> Body {
+    Body::CallStarted {
+        id: format!("submit-{n}"),
+        kind: Kind::Execute,
+        name: "Bash".into(),
+        input: serde_json::json!({"command": "work submit"}),
+        background: Told::Full(false),
+        speaker: Speaker::Agent,
+    }
+}
+
+fn submit_ended(n: usize) -> Body {
+    Body::CallEnded {
+        id: format!("submit-{n}"),
+        outcome: saga::Outcome::Done,
+        exit: Told::Not,
+        output: Told::Not,
+    }
+}
+
+fn turn_ended() -> Body {
+    Body::TurnEnded {
+        outcome: saga::Outcome::Done,
+        why: Why::Finished,
+        label: Told::Not,
+        detail: Told::Not,
+        spent: Some(Spent::default()),
+    }
 }
 
 // --- sift ---------------------------------------------------------------------------------------
@@ -1920,6 +2008,7 @@ pub struct Run {
     pub submitted: BTreeMap<String, Vec<String>>,
     pub claims: Vec<(String, lifecycle::bead::Stack)>,
     pub claimed_at: Vec<u64>,
+    pub judged: Vec<(String, judge::Judgement)>,
     pub opened: Vec<Vec<(String, String)>>,
     pub lands: Vec<Vec<(String, String)>>,
     pub sifted: Vec<(String, String)>,
@@ -2246,6 +2335,7 @@ pub fn run_with_fixtures(
             submitted: lc.submitted.clone(),
             claims: lc.claims.clone(),
             claimed_at: lc.claimed_at.clone(),
+            judged: lc.judged.clone(),
             opened: lc.opened.clone(),
             lands: lc.lands.clone(),
             sifted: lc.sifted.clone(),
@@ -2941,6 +3031,25 @@ mod declared_causes_tests {
         assert!(!once.trace.is_empty());
         assert_eq!(once.trace, again.trace);
         assert_eq!(once.turns, again.turns);
+    }
+
+    #[test_id(tj5r2md)]
+    #[test]
+    fn each_builder_session_of_a_run_is_judged_by_the_live_sessions_judges() {
+        let scenario = parse(
+            "driver = \"loop\"\nuntil = 900000\n[[bead]]\nid = \"sp-a\"\nat = 1000\nsubmits = [1000]\n",
+        )
+        .expect("a scenario");
+        let run = run(11, scenario).expect("the run");
+        let said: Vec<_> = run
+            .judged
+            .iter()
+            .map(|(b, j)| (b.as_str(), j.lapsed, j.disposition.note))
+            .collect();
+        assert_eq!(
+            said,
+            vec![("sp-a", false, dwarf::decide::NoteKey::Submitted)]
+        );
     }
 
     #[test_id(t29ygp2)]

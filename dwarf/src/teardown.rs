@@ -702,7 +702,7 @@ impl Run<'_> {
             }
         };
         let requeue_cause = self.s.requeue_cause.clone();
-        // capacity_reset_at, in-process now (wave 4.26). `Some(0)` ("hit, but no
+        // `Some(0)` ("hit, but no
         // resetsAt") still counts as a capacity return — see capacity.rs's own doc.
         let sent_back_why = self.stop.sent_back_why();
         i.sent_back = sent_back_why.is_some();
@@ -712,11 +712,7 @@ impl Run<'_> {
                 self.log(&format!("{f}: {id}: {refusal}"));
                 None
             });
-        let cr = saga.as_deref().and_then(|p| {
-            crate::capacity::reset_at(p, &self.conf.trace_mark())
-                .ok()
-                .flatten()
-        });
+        let cr = session.as_deref().and_then(crate::capacity::refused_until);
         if i.sent_back {
             // the row is already back in the queue: nothing to gather, nothing to charge
         } else if self.handed_on(&id) {
