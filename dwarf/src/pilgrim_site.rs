@@ -151,13 +151,16 @@ pub fn close(exec: &dyn Exec, signin: Option<&SignIn>) {
     }
 }
 
-/// Adds the server's tools to the `--allowedTools` value of `argv`.
-pub fn allow_server(argv: &mut [String], name: &str) {
+/// Names the server on `argv`, which loads no other, and allows its tools.
+pub fn attach_server(argv: &mut Vec<String>, name: &str, url: &str) {
     if let Some(i) = argv.iter().position(|a| a == "--allowedTools") {
         if let Some(tools) = argv.get_mut(i + 1) {
             tools.push_str(&format!(",mcp__{name}"));
         }
     }
+    // The type and URL `mcp add` registered: the client finds the sign-in's token by them.
+    let servers = serde_json::json!({"mcpServers": {name: {"type": "http", "url": url}}});
+    argv.extend(["--mcp-config".to_string(), servers.to_string()]);
 }
 
 #[cfg(test)]
