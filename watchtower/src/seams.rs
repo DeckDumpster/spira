@@ -52,7 +52,7 @@ pub fn pipeline_probe(_lib_sh_dir: &str, ledger_path: Option<&str>) -> Option<Pi
     Some(probe_from(&roster, &count, ready.as_deref()))
 }
 
-/// `bulk-ready-by-rune`'s `<rune> <n>` lines; `None` when it could not answer.
+/// `bulk-ready-by-rune`'s `<rune> <n> ...` lines; `None` when it could not answer.
 fn bulk_ready_by_rune() -> Option<String> {
     crate::deadline::call("dwarves alive / ready (bd)", || {
         spira_claim::cli::bulk_ready_by_rune().ok().map(|r| r.lines)
@@ -71,16 +71,32 @@ pub fn probe_from(roster: &str, count: &dyn Fn(&str) -> u32, ready: Option<&str>
         .unwrap_or("")
         .lines()
         .filter_map(|l| {
-            let mut it = l.splitn(2, ' ');
-            let f = it.next().filter(|f| !f.is_empty())?;
+            let mut it = l.split_whitespace();
+            let f = it.next()?;
             Some((
                 f.to_string(),
-                it.next().unwrap_or("").trim().parse().unwrap_or(0),
+                it.next().and_then(|n| n.parse().ok()).unwrap_or(0),
             ))
         })
         .collect();
     PipelineProbe {
         rune_counts,
         ready_by_rune,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spira_test_id::test_id;
+
+    #[test_id(tcsx9wx)]
+    #[test]
+    fn a_ready_lines_count_is_its_second_field_whatever_follows() {
+        let p = probe_from("", &|_| 0, Some("builder 3 - 000:2 000:2 000:2\nspike 0\n"));
+        assert_eq!(
+            p.ready_by_rune,
+            [("builder".into(), 3), ("spike".into(), 0)]
+        );
     }
 }

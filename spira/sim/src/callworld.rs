@@ -30,6 +30,9 @@ pub struct Pass {
     pub exits: BTreeMap<String, u32>,
     /// Ready beads by rune; replaces the previous pass's counts when present.
     pub ready: Option<BTreeMap<String, u32>>,
+    /// The priority of each rune's ready beads from this pass on; replaces the previous. A rune
+    /// absent here has no rank read.
+    pub priority: Option<BTreeMap<String, i64>>,
     /// The operator's limits on the other bound classes from this pass on; replaces the previous.
     pub limits: Option<BTreeMap<String, u32>>,
     pub expect_calls: Vec<String>,
@@ -178,6 +181,7 @@ pub fn run(home: &Path, script: &Script) -> Result<Vec<Outcome>, String> {
         BTreeMap::<String, Option<u32>>::new(),
         BTreeMap::<String, u32>::new(),
     );
+    let mut priority = BTreeMap::<String, i64>::new();
     let (mut carry, mut out) = (sc::Carry::default(), vec![]);
     let known = |r: &str| {
         runes
@@ -209,6 +213,10 @@ pub fn run(home: &Path, script: &Script) -> Result<Vec<Outcome>, String> {
                 return Err(format!("call scenario: {bad} is not a callable rune"));
             }
         }
+        if let Some(p) = &pass.priority {
+            p.keys().try_for_each(|r| known(r))?;
+            priority = p.clone();
+        }
         if let Some(l) = &pass.limits {
             limits = l.clone();
         }
@@ -217,6 +225,23 @@ pub fn run(home: &Path, script: &Script) -> Result<Vec<Outcome>, String> {
             ready_by_rune: roster
                 .iter()
                 .map(|f| (f.clone(), ready.get(f).copied().flatten().or(Some(0))))
+                .collect(),
+            waiting_by_rune: priority
+                .iter()
+                .map(|(r, p)| {
+                    let rank = sc::plan::Rank {
+                        express: false,
+                        rework: false,
+                        repair: false,
+                        priority: *p,
+                    };
+                    let ready = ready.get(r).copied().flatten().unwrap_or(0);
+                    let waiting = sc::plan::Waiting {
+                        since: None,
+                        ranks: vec![rank; ready as usize],
+                    };
+                    (r.clone(), waiting)
+                })
                 .collect(),
             urgent: Some(vec![]),
             express_ready: Some(0),

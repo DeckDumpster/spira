@@ -143,21 +143,22 @@ pub fn is_deferred(row: &ReadyRow, now: i64) -> bool {
 
 /// `bulk-ready-by-rune`'s counts, over rows whose taking runes the claim view named: a bead that
 /// carries no `rune:` preference counts for the first rune that takes it only.
-/// A bead's claim rank as `(express, rework, priority)`.
-pub type Rank = (bool, bool, i64);
+/// A bead's claim rank as `(express, rework, repair, priority)`.
+pub type Rank = (bool, bool, bool, i64);
 
-/// The counts, in `parts` order, with the best `rank_of` among each rune's counted beads: express, then REWORK,
-/// then the lower priority number.
+/// The counts, in `parts` order, with each rune's counted beads' `rank_of`, best first (express, then REWORK,
+/// then a repair, then the lower priority number), and the earliest `since_of` among them.
 pub fn bucket_ranked(
     rows: &[ReadyRow],
     taken: &HashMap<String, Vec<String>>,
     parts: &[RunePart],
     rank_of: &dyn Fn(&ReadyRow) -> Rank,
-) -> Vec<(String, u64, Option<Rank>)> {
-    let mut counts: Vec<(String, u64, Option<Rank>)> =
-        parts.iter().map(|p| (p.name.clone(), 0, None)).collect();
-    let better =
-        |a: Rank, b: Rank| (a.0, a.1, std::cmp::Reverse(a.2)) > (b.0, b.1, std::cmp::Reverse(b.2));
+    since_of: &dyn Fn(&ReadyRow) -> Option<i64>,
+) -> Vec<(String, u64, Vec<Rank>, Option<i64>)> {
+    let mut counts: Vec<(String, u64, Vec<Rank>, Option<i64>)> = parts
+        .iter()
+        .map(|p| (p.name.clone(), 0, vec![], None))
+        .collect();
     let now = now_epoch();
     for row in rows.iter().filter(|r| !is_deferred(r, now)) {
         let Some(runes) = taken.get(&row.id) else {
@@ -165,17 +166,20 @@ pub fn bucket_ranked(
         };
         let has_pref = row.labels.iter().any(|l| l.starts_with("rune:"));
         let rank = rank_of(row);
+        let since = since_of(row);
         for (i, p) in parts.iter().enumerate() {
             if runes.contains(&p.name) {
                 counts[i].1 += 1;
-                if counts[i].2.is_none_or(|best| better(rank, best)) {
-                    counts[i].2 = Some(rank);
-                }
+                counts[i].2.push(rank);
+                counts[i].3 = [counts[i].3, since].into_iter().flatten().min();
                 if !has_pref {
                     break;
                 }
             }
         }
+    }
+    for c in &mut counts {
+        c.2.sort_by_key(|r| std::cmp::Reverse((r.0, r.1, r.2, std::cmp::Reverse(r.3))));
     }
     counts
 }
@@ -215,10 +219,12 @@ mod tests {
                 )
             })
             .collect();
-        bucket_ranked(rows, &taken, parts, &|_| (false, false, 0))
-            .into_iter()
-            .map(|(n, c, _)| (n, c))
-            .collect()
+        bucket_ranked(rows, &taken, parts, &|_| (false, false, false, 0), &|_| {
+            None
+        })
+        .into_iter()
+        .map(|(n, c, ..)| (n, c))
+        .collect()
     }
 
     fn lc_row(id: &str, state: BeadState) -> (String, LifecycleRow) {

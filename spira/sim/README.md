@@ -32,8 +32,8 @@ The program refuses to run a loop world while a production locator is set (`SPIR
 | `"loop"` | loop world | the service's task registrations in-process, every effect a double |
 | `"calls"` | call world | the scheduler's decision of which runes to call, pass by pass, in-process |
 
-Shipped scenarios are in `scenarios/`: `happy-path`, `test-registry-flip` (loop worlds) and `bound-classes`
-(a call world).
+Shipped scenarios are in `scenarios/`: `happy-path`, `test-registry-flip` (loop worlds), `bound-classes` and
+`freed-slot-by-rank` (call worlds).
 
 Keys of a loop world (`loopworld::Script`):
 
@@ -56,7 +56,7 @@ Keys of a loop world (`loopworld::Script`):
 | `settings` | Service settings laid over the defaults. |
 
 Keys of a call world (`callworld::Script`): `max_dwarves`, `max_live`, `[rune.<name>]` overrides, and `[[pass]]`
-tables with `starts`, `exits`, `ready`, `limits`, `expect_calls` and `expect_bound`.
+tables with `starts`, `exits`, `ready`, `priority` (a rank per rune; none is unread), `limits`, `expect_calls` and `expect_bound`.
 
 ## State it owns
 

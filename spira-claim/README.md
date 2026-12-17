@@ -17,7 +17,7 @@ One program, `spira-claim <verb>`, and a library with the same dispatch (`cli::d
 |---|---|
 | `rune-ready <rune> [--json [--freshness]] [--express]` | The rune's ready set: ids, or rows with their lifecycle facts. |
 | `ready-count <rune>` | How many beads the rune could claim now. |
-| `bulk-ready-by-rune` | One line per rune with its ready count, from a single read. |
+| `bulk-ready-by-rune` | One line per rune with its ready count, then since when its oldest ready bead has waited and each ready bead's rank, from a single read. |
 | `urgent` | Ready beads that are express or priority 0. |
 | `rune-exclude <rune>`, `shared-exclude` | The label exclusions a ready query uses. |
 | `select --rune <r> --ready <file\|-> --epics <file> [--resumable <file>] [--top-tier\|--count\|--json]` | Ranks a ready set into claim order: express, REWORK, then (under the operator's bias, which the claim view carries) the place of the item's group in it, then priority. A bias that cannot be read refuses the claim. |
