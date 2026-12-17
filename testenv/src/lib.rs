@@ -9,6 +9,7 @@ pub mod bdmeter;
 pub mod build;
 pub mod cap;
 pub mod cli;
+pub mod confined;
 pub mod container;
 pub mod docker;
 pub mod fixture;

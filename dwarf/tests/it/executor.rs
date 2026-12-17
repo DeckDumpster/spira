@@ -262,6 +262,7 @@ impl Rig {
                 is_item_id: Box::new(|s| s.starts_with("sp-")),
             },
             sync,
+            None,
         )
         .unwrap()
     }

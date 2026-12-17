@@ -12,6 +12,7 @@
 //! sp-xethq, and the restricted unit environment this bead only provides — see
 //! dwarf/src/restrict.rs, formerly spira/work-env.sh, retired sp-zpaq0).
 
+use spira_provider_sdk::env_names;
 use std::io::Read;
 use std::os::unix::process::ExitStatusExt;
 use std::process::Command;
@@ -24,6 +25,11 @@ const REFUSED: i32 = work::REFUSED;
 const REPLY_WAIT: Duration = Duration::from_secs(30);
 // batch-job: a lane verb's broker-run tool is bounded at 300 s by the broker; wait just past it.
 const TOOL_TIMEOUT: Duration = Duration::from_secs(310);
+// batch-job: a boxed session's checks run while its request is held; each row and the contract
+// check carry their own bound on the host.
+const RELAYED_CHECKS_WAIT: Duration = Duration::from_secs(4 * 3600);
+/// Heads the last line of a host run's output: the branch's tip and the tests it waived.
+const CONFINED_TRAILER: &str = "spira-confined: ";
 
 fn main() {
     if spira_config::verbs::answered(work::verbs()) {
@@ -89,8 +95,8 @@ fn main() {
             };
         }
     };
-    if verb == "submit" && verb_args == ["--fences-only"] {
-        let code = match submit_fences().and_then(|()| unrunnable_for_a_box()) {
+    if verb == "submit" && verb_args.first().is_some_and(|a| a == "--fences-only") {
+        let code = match boxed_fences(&bound, &verb_args[1..]) {
             Ok(()) => 0,
             Err(refused) => {
                 eprintln!("{refused}");
@@ -120,11 +126,16 @@ fn main() {
     } else {
         false
     };
-    // A boxed session's checks run at the gate, and its fences on the host before the request is
-    // relayed: nothing the box wrote is run for them.
-    let boxed = std::path::Path::new(system_paths::boxed::MARKER).exists();
-    if verb == "submit" && !boxed && !checks_passed_at_tip() && {
-        let (code, waived) = run_checks(&[], base_red, "submit");
+    // A boxed session's checks and contract check run on the host, in testenv's confined runner,
+    // and its fences there too before the request is relayed: nothing the box wrote runs as the
+    // host user.
+    let boxed = in_a_box();
+    if verb == "submit" && (boxed || !checks_passed_at_tip()) && {
+        let (code, waived) = if boxed {
+            relayed_checks(&bound, work::unit_red_on_base(&prefix, &verb_args))
+        } else {
+            run_checks(&[], base_red, "submit", None)
+        };
         red_tests = waived;
         code != 0
     } {
@@ -138,7 +149,7 @@ fn main() {
     if verb == "submit" && !boxed {
         let refused = submit_fences()
             .err()
-            .or_else(|| contract_gate(true).err().map(contract_refusal));
+            .or_else(|| contract_gate(None).err().map(contract_refusal));
         if let Some(refused) = refused {
             eprintln!("{refused}");
             spira_otel::metrics::process::finish(REFUSED);
@@ -235,7 +246,12 @@ fn main() {
             verb.as_str(),
             "file-followup" | "split" | "submit" | "ack" | "sheet" | "issue"
         );
-    let wait = if runs_tool { TOOL_TIMEOUT } else { REPLY_WAIT };
+    let wait = match runs_tool {
+        // The door judges a boxed submit, confined, before it relays it.
+        true if verb == "submit" && boxed => RELAYED_CHECKS_WAIT,
+        true => TOOL_TIMEOUT,
+        false => REPLY_WAIT,
+    };
     let answer = answered(&send, &req, wait);
     match answer {
         Ok((code, out)) => {
@@ -1173,7 +1189,7 @@ fn brief_gate() -> Result<(), String> {
 
 /// Refuses a submit to a non-home repository whose diff against its landing ref edits a contract
 /// file and leaves the environment or deploy clause not met on this worktree.
-fn contract_gate(evaluate: bool) -> Result<(), String> {
+fn contract_gate(confined: Option<&mut work::confined::Session>) -> Result<(), String> {
     let root = git_line(&["rev-parse", "--show-toplevel"]).ok_or("not inside a git worktree")?;
     let common = git_line(&["rev-parse", "--path-format=absolute", "--git-common-dir"])
         .ok_or("cannot read the git dir")?;
@@ -1203,12 +1219,18 @@ fn contract_gate(evaluate: bool) -> Result<(), String> {
     if !work::contract::touches_contract(&changed) {
         return Ok(());
     }
-    if !evaluate {
-        return Err("the branch edits a contract file".to_string());
-    }
     let dirs = work::trusted::process_dirs(false);
     let exe = work::trusted::resolve("repo-contract", &dirs)
         .ok_or("repo-contract is not on the release's bin/; cannot judge the contract")?;
+    if let Some(session) = confined {
+        let (code, out) = session.contract(&exe)?;
+        return match work::contract::refusal(Some(code), &out) {
+            Some(e) => Err(e),
+            None if code == 0 => Ok(()),
+            // Unjudged here is never relayed: the box has no one else to judge it.
+            None => Err(format!("repo-contract could not tell: {}", out.trim())),
+        };
+    }
     let out = spira_config::bounded::bounded_for(exe, "3600")
         .args([
             "check",
@@ -1236,30 +1258,239 @@ fn contract_gate(evaluate: bool) -> Result<(), String> {
     }
 }
 
-/// Judging either would run what a box wrote as the host user, so a boxed submit that needs one is
-/// refused: never relayed unjudged.
-fn unrunnable_for_a_box() -> Result<(), String> {
-    let cannot = |what: &str| {
-        format!("work submit: refused: {what}, and a boxed session has no way yet to run that")
-    };
+fn in_a_box() -> bool {
+    std::path::Path::new(system_paths::boxed::MARKER).exists()
+}
+
+fn confined_session(bead: &str) -> Result<work::confined::Session, String> {
     let root = git_line(&["rev-parse", "--show-toplevel"]).ok_or("not inside a git worktree")?;
-    match work::declared_rows(std::path::Path::new(&root)) {
-        Ok(rows) if rows.is_empty() => {}
-        Ok(_) => return Err(cannot("this repository declares checks")),
-        Err(e) => return Err(cannot(&format!("its checks cannot be read ({e})"))),
+    work::confined::Session::open(std::path::Path::new(&root), bead)
+}
+
+/// The host's side of a boxed submit, before it is relayed: the fences, the declared checks
+/// unless this commit already passed them here, and the contract check.
+fn boxed_fences(bead: &str, submit_args: &[String]) -> Result<(), String> {
+    submit_fences()?;
+    let cannot = |why: String| format!("work submit: refused: {why}");
+    let mut session = confined_session(bead).map_err(cannot)?;
+    let rows = session
+        .rows()
+        .map_err(|e| cannot(format!("its checks cannot be read ({e})")))?;
+    let value = |flag: &str| {
+        let at = submit_args.iter().position(|a| a == flag)?;
+        submit_args.get(at + 1).map(String::as_str)
+    };
+    if !rows.is_empty() {
+        let waived = match session.judged() {
+            Some(waived) => waived,
+            None => {
+                let tip = session.source.commit.clone();
+                let base_red = value(work::UNIT_RED_ON_BASE).is_some();
+                let (code, waived) = run_checks(
+                    &[],
+                    base_red,
+                    "submit",
+                    Some(&mut HostRun {
+                        session: &mut session,
+                        uncommitted: Vec::new(),
+                    }),
+                );
+                if code != 0 {
+                    return Err(cannot(
+                        "the repository's done checks failed (output above) — fix them, commit, and run `work submit` again; `work checks` runs them alone".into(),
+                    ));
+                }
+                if session.source.commit != tip {
+                    return Err(cannot(
+                        "the checks committed fixes to the branch; run `work submit` again".into(),
+                    ));
+                }
+                waived.join(",")
+            }
+        };
+        if value(work::UNIT_RED_TESTS).is_some_and(|claimed| claimed != waived) {
+            return Err(cannot(
+                "it names failing tests the checks did not waive; run `work submit` again".into(),
+            ));
+        }
     }
-    contract_gate(false).map_err(|e| cannot(&e))
+    contract_gate(Some(&mut session)).map_err(contract_refusal)
+}
+
+/// `work checks` in a box: asks the host to run the rows on the branch's commit, prints what it
+/// says, and takes up any commit the rows' fixes made.
+fn relayed_checks(bead: &str, red_on_base: Option<&str>) -> (i32, Vec<String>) {
+    let failed = |why: String| {
+        eprintln!("work checks: {why}");
+        (CANNOT_TELL, Vec::new())
+    };
+    let mut req = ["work", bead, "checks"].map(String::from).to_vec();
+    if let Some(id) = red_on_base {
+        req.extend([work::UNIT_RED_ON_BASE.to_string(), id.to_string()]);
+    }
+    let status = git_output(&[
+        "status",
+        "--porcelain",
+        "-z",
+        "--no-renames",
+        "--untracked-files=no",
+    ]);
+    let dirty: Vec<String> = match status {
+        Ok(s) => s
+            .split('\0')
+            .filter_map(|e| e.get(3..))
+            .map(String::from)
+            .collect(),
+        Err(e) => return failed(e),
+    };
+    if !dirty.is_empty() {
+        req.extend(["--uncommitted".to_string(), dirty.join("\n")]);
+    }
+    use spira_store::lc_call::{connect_within, exchange_once};
+    let reply = spira_config::process::cfg("SPIRA_LC_SOCKET").and_then(|socket| {
+        connect_within(std::path::Path::new(&socket), RELAYED_CHECKS_WAIT)
+            .and_then(|s| exchange_once(s, &req, None))
+            .map_err(|f| f.into_text())
+    });
+    let reply = match reply {
+        Ok(r) => r,
+        Err(e) => return failed(e),
+    };
+    let out = reply.out.trim_end_matches('\n');
+    let (body, last) = match out.rsplit_once('\n') {
+        Some((body, last)) => (body, last),
+        None => ("", out),
+    };
+    let trailer = last
+        .strip_prefix(CONFINED_TRAILER)
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok());
+    let shown = if trailer.is_some() { body } else { out };
+    if !shown.is_empty() {
+        println!("{shown}");
+    }
+    eprint!("{}", reply.err);
+    let Some(trailer) = trailer else {
+        return (reply.code, Vec::new());
+    };
+    if let Some(Err(e)) = trailer["tip"].as_str().map(take_up) {
+        return failed(format!(
+            "the checks committed fixes on the host that this tree could not take up: {e}"
+        ));
+    }
+    let waived = trailer["waived"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t.as_str().map(String::from))
+        .collect();
+    (reply.code, waived)
+}
+
+fn git_output(args: &[&str]) -> Result<String, String> {
+    let o = spira_config::bounded::bounded("git")
+        .args(args)
+        .output()
+        .map_err(|e| format!("git {}: {e}", args[0]))?;
+    if !o.status.success() {
+        return Err(format!(
+            "git {} failed: {}",
+            args[0],
+            String::from_utf8_lossy(&o.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&o.stdout).into_owned())
+}
+
+/// Moves this tree's branch to `tip`, a commit of fixes the host made on top of it.
+fn take_up(tip: &str) -> Result<(), String> {
+    let head = git_output(&["rev-parse", "HEAD"])?;
+    let head = head.trim();
+    if head == tip {
+        return Ok(());
+    }
+    let branch = git_output(&["symbolic-ref", "-q", "HEAD"])?;
+    let changed = git_output(&["diff", "--name-only", "--no-renames", "-z", head, tip])?;
+    let source = format!("--source={tip}");
+    let mut restore = vec![
+        "--literal-pathspecs",
+        "restore",
+        &source,
+        "--staged",
+        "--worktree",
+        "--",
+    ];
+    restore.extend(changed.split('\0').filter(|p| !p.is_empty()));
+    git_output(&restore)?;
+    git_output(&["update-ref", branch.trim(), tip, head]).map(drop)
+}
+
+/// The host's run of a boxed session's rows.
+struct HostRun<'a> {
+    session: &'a mut work::confined::Session,
+    /// The tracked paths the session's tree holds uncommitted.
+    uncommitted: Vec<String>,
+}
+
+/// `work checks --confined`: what the session door runs on the host for a box's `work checks`.
+fn host_checks(args: &[String]) -> i32 {
+    let (mut base_red, mut uncommitted) = (false, Vec::new());
+    for pair in args.chunks(2) {
+        match pair {
+            [flag, _] if flag == work::UNIT_RED_ON_BASE => base_red = true,
+            [flag, paths] if flag == "--uncommitted" => {
+                uncommitted = paths.split('\n').map(String::from).collect()
+            }
+            _ => {
+                eprintln!("{}", refusal(R::ChecksUsage, "checks", &[]));
+                return REFUSED;
+            }
+        }
+    }
+    let bead = std::env::var(env_names::WORK_BEAD_ID).unwrap_or_default();
+    let mut session = match confined_session(&bead) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("work checks: refused: {e}");
+            return REFUSED;
+        }
+    };
+    let (code, waived) = run_checks(
+        &[],
+        base_red,
+        "checks",
+        Some(&mut HostRun {
+            session: &mut session,
+            uncommitted,
+        }),
+    );
+    println!(
+        "{CONFINED_TRAILER}{}",
+        serde_json::json!({"tip": session.source.commit, "waived": waived})
+    );
+    code
 }
 
 /// `work checks [--list]`: the repository's `[[check]]` rows from `.spira/checks.toml`, run in
 /// order from the worktree root. Every row runs; the exit is non-zero if any failed.
 fn checks(args: &[String], via: &str) -> i32 {
-    run_checks(args, false, via).0
+    match args {
+        [confined, rest @ ..] if confined == "--confined" => host_checks(rest),
+        [] if in_a_box() => {
+            let bead = std::env::var(env_names::WORK_BEAD_ID).unwrap_or_default();
+            relayed_checks(&bead, None).0
+        }
+        _ => run_checks(args, false, via, None).0,
+    }
 }
 
 /// [`checks`], with the failing test names of every red row deferred to the `gate` when
 /// `base_red` waives it (a submit naming the bead that records the base red).
-fn run_checks(args: &[String], base_red: bool, via: &str) -> (i32, Vec<String>) {
+fn run_checks(
+    args: &[String],
+    base_red: bool,
+    via: &str,
+    mut confined: Option<&mut HostRun>,
+) -> (i32, Vec<String>) {
     let list_only = match args {
         [] => false,
         [a] if a == "--list" => true,
@@ -1279,7 +1510,11 @@ fn run_checks(args: &[String], base_red: bool, via: &str) -> (i32, Vec<String>) 
         }
     };
     let root = std::path::Path::new(&root);
-    let rows = match work::declared_rows(root) {
+    let declared = match &confined {
+        Some(host) => host.session.rows(),
+        None => work::declared_rows(root),
+    };
+    let rows = match declared {
         Ok(r) => r,
         Err(e) => {
             eprintln!(
@@ -1293,7 +1528,20 @@ fn run_checks(args: &[String], base_red: bool, via: &str) -> (i32, Vec<String>) 
         println!("work checks: this repository declares no [[check]] rows");
         return (0, Vec::new());
     }
-    let shell = if list_only {
+    if let Some(host) = &mut confined {
+        if let Err(why) = host.session.preflight(&rows) {
+            eprintln!("work checks: refused: {why}");
+            return (REFUSED, Vec::new());
+        }
+    }
+    if let Some(host) = confined.as_ref().filter(|h| !h.uncommitted.is_empty()) {
+        println!(
+            "work checks: the checks run on the last commit; not checked, uncommitted: {}",
+            host.uncommitted.join(", ")
+        );
+    }
+    // A dev shell is evaluated from the tree on the host; a confined row has its image instead.
+    let shell = if list_only || confined.is_some() {
         Ok(None)
     } else {
         flake_shell(root)
@@ -1303,7 +1551,11 @@ fn run_checks(args: &[String], base_red: bool, via: &str) -> (i32, Vec<String>) 
     let mut waived_tests = Vec::new();
     let branch = git_line(&["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default();
     let mut selected: Option<work::Affected> = None;
-    let log = RowLog::open(root, via);
+    let mut log = RowLog::open(root, via);
+    if let Some(host) = &confined {
+        // Never the session's tree, where a link could send the ledger anywhere.
+        log.target = host.session.git_dir.join("spira-confined");
+    }
     for row in &rows {
         if list_only {
             println!("{}: {} (budget {} ms)", row.name, row.run, row.budget_ms);
@@ -1313,14 +1565,23 @@ fn run_checks(args: &[String], base_red: bool, via: &str) -> (i32, Vec<String>) 
         let clock = work::RowClock::start(&work::monotonic);
         let none = work::Affected::Crates(Vec::new());
         let scope = if row.run.contains(work::AFFECTED) {
-            &*selected.get_or_insert_with(|| affected_scope(work::CHECKS_BASE))
+            &*selected.get_or_insert_with(|| match &mut confined {
+                Some(host) => confined_scope(host.session, work::CHECKS_BASE),
+                None => affected_scope(work::CHECKS_BASE),
+            })
         } else {
             &none
         };
         let record_file = log.record_file(&row.name);
         let _ = std::fs::remove_file(&record_file);
         log.open_ledger();
-        let argv = work::check_argv(&row.run, scope, &branch, &record_file);
+        let placed = confined.as_ref().map(|h| h.session.record_path());
+        let argv = work::check_argv(
+            &row.run,
+            scope,
+            &branch,
+            placed.as_deref().unwrap_or(&record_file),
+        );
         let Some(argv) = argv else {
             println!(
                 "-- {}: ok (the diff affects no crate; nothing to check)",
@@ -1352,66 +1613,98 @@ fn run_checks(args: &[String], base_red: bool, via: &str) -> (i32, Vec<String>) 
             log.row(row, None, &clock, &record_file);
             continue;
         };
-        let dirs = work::row_dirs(shell, work::trusted::process_dirs(false));
-        let exe = match work::row_exe(
-            row,
-            || work::row_program(root, prog, shell, &dirs),
-            |pkg| build_from_worktree(root, pkg, &dirs, shell, row.budget_ms),
-        ) {
-            Ok((path, true)) => {
-                println!("built from worktree: {}", path.display());
-                path
-            }
-            Ok((path, false)) => {
-                println!("resolved: {}", path.display());
-                path
-            }
-            Err(why) => {
-                println!("-- {}: FAIL ({why})", row.name);
+        let applying = work::apply::applies(&row.run);
+        let mut ran = None;
+        let out = if let Some(host) = &mut confined {
+            if applying && !host.uncommitted.is_empty() {
+                println!("-- {}: FAIL (this row commits what it changes, so it does not start over uncommitted changes to {}; commit them and run the checks again)", row.name, host.uncommitted.join(", "));
                 failed.push(row.name.clone());
                 log.row(row, None, &clock, &record_file);
                 continue;
             }
-        };
-        let applying = work::apply::applies(&row.run);
-        if let Some(e) = applying.then(|| work::apply::ready(root).err()).flatten() {
-            println!("-- {}: FAIL ({e})", row.name);
-            failed.push(row.name.clone());
-            log.row(row, None, &clock, &record_file);
-            continue;
-        }
-        let path_env = work::trusted::join_path(&dirs);
-        let shell_vars = work::row_vars(shell, &log.bead);
-        let out = if prog == "cargo" {
-            let timeout = work::trusted::resolve("timeout", &work::trusted::process_dirs(false))
-                .unwrap_or_else(|| std::path::PathBuf::from("timeout"));
-            let deadline =
-                std::time::Instant::now() + std::time::Duration::from_millis(row.budget_ms);
-            let cargo = |argv: &[String]| {
-                // What is left of the row's budget; `timeout 0` would be no limit at all.
-                let left = deadline.saturating_duration_since(std::time::Instant::now());
-                // batch-job: bounded by the row's budget through `timeout`
-                let out = Command::new(&timeout)
-                    .arg(left.as_secs_f64().ceil().max(1.0).to_string())
-                    .arg(&exe)
-                    .args(argv.iter().skip(1))
-                    .envs(shell_vars.iter().map(|(k, v)| (k, v)))
-                    .env("PATH", &path_env)
-                    .current_dir(root)
-                    .output()?;
-                gate::units::record(&log.target, &String::from_utf8_lossy(&out.stdout));
-                Ok::<_, std::io::Error>(out)
-            };
-            run_cargo_row(root, row, &argv, scope, cargo)
+            match host.session.row(row, &argv) {
+                Ok(r) => {
+                    let out = std::process::Output {
+                        status: std::process::ExitStatus::from_raw(r.rc << 8),
+                        stdout: r.output.clone().into_bytes(),
+                        stderr: Vec::new(),
+                    };
+                    ran = Some(r);
+                    Ok(out)
+                }
+                Err(why) => {
+                    println!(
+                        "-- {}: FAIL ({})",
+                        row.name,
+                        work::confined::cannot_run(&[&row.name], &why)
+                    );
+                    failed.push(row.name.clone());
+                    log.row(row, None, &clock, &record_file);
+                    continue;
+                }
+            }
         } else {
-            work::run_row(
-                &exe,
-                rest,
-                root,
-                std::ffi::OsStr::new(&path_env),
-                &shell_vars,
-                row.budget_ms,
-            )
+            let dirs = work::row_dirs(shell, work::trusted::process_dirs(false));
+            let exe = match work::row_exe(
+                row,
+                || work::row_program(root, prog, shell, &dirs),
+                |pkg| build_from_worktree(root, pkg, &dirs, shell, row.budget_ms),
+            ) {
+                Ok((path, true)) => {
+                    println!("built from worktree: {}", path.display());
+                    path
+                }
+                Ok((path, false)) => {
+                    println!("resolved: {}", path.display());
+                    path
+                }
+                Err(why) => {
+                    println!("-- {}: FAIL ({why})", row.name);
+                    failed.push(row.name.clone());
+                    log.row(row, None, &clock, &record_file);
+                    continue;
+                }
+            };
+            if let Some(e) = applying.then(|| work::apply::ready(root).err()).flatten() {
+                println!("-- {}: FAIL ({e})", row.name);
+                failed.push(row.name.clone());
+                log.row(row, None, &clock, &record_file);
+                continue;
+            }
+            let path_env = work::trusted::join_path(&dirs);
+            let shell_vars = work::row_vars(shell, &log.bead);
+            if prog == "cargo" {
+                let timeout =
+                    work::trusted::resolve("timeout", &work::trusted::process_dirs(false))
+                        .unwrap_or_else(|| std::path::PathBuf::from("timeout"));
+                let deadline =
+                    std::time::Instant::now() + std::time::Duration::from_millis(row.budget_ms);
+                let cargo = |argv: &[String]| {
+                    // What is left of the row's budget; `timeout 0` would be no limit at all.
+                    let left = deadline.saturating_duration_since(std::time::Instant::now());
+                    // batch-job: bounded by the row's budget through `timeout`
+                    let out = Command::new(&timeout)
+                        .arg(left.as_secs_f64().ceil().max(1.0).to_string())
+                        .arg(&exe)
+                        .args(argv.iter().skip(1))
+                        .envs(shell_vars.iter().map(|(k, v)| (k, v)))
+                        .env("PATH", &path_env)
+                        .current_dir(root)
+                        .output()?;
+                    gate::units::record(&log.target, &String::from_utf8_lossy(&out.stdout));
+                    Ok::<_, std::io::Error>(out)
+                };
+                run_cargo_row(root, row, &argv, scope, cargo)
+            } else {
+                work::run_row(
+                    &exe,
+                    rest,
+                    root,
+                    std::ffi::OsStr::new(&path_env),
+                    &shell_vars,
+                    row.budget_ms,
+                )
+            }
         };
         match out {
             Ok(o) => {
@@ -1421,7 +1714,21 @@ fn run_checks(args: &[String], base_red: bool, via: &str) -> (i32, Vec<String>) 
                 log.row(row, o.status.code(), &clock, &record_file);
                 // A run cut at its budget has not verified what it wrote, so none of it is committed.
                 if applying && !work::cut_at_budget(o.status.code()) {
-                    match work::apply::commit(root, &log.bead, &row.name) {
+                    let committed = match (&mut confined, &ran) {
+                        (Some(host), Some(ran)) => {
+                            work::apply::commit_confined(host.session, &ran.tree, &row.name).map(
+                                |made| match made {
+                                    Some((tip, paths)) => {
+                                        host.session.source.commit = tip;
+                                        paths
+                                    }
+                                    None => Vec::new(),
+                                },
+                            )
+                        }
+                        _ => work::apply::commit(root, &log.bead, &row.name),
+                    };
+                    match committed {
                         Ok(paths) if paths.is_empty() => {}
                         Ok(paths) => {
                             println!("committed: the fixes to {}", paths.join(", "));
@@ -1440,7 +1747,16 @@ fn run_checks(args: &[String], base_red: bool, via: &str) -> (i32, Vec<String>) 
                     work::Outcome::Deferred => {
                         let stage = row.deferred_to.as_deref().unwrap_or_default();
                         let crates = if stage == "gate" {
-                            format!(": {}", selected_crates(work::CHECKS_BASE).join(" "))
+                            let crates = match &mut confined {
+                                Some(host) => {
+                                    match confined_scope(host.session, work::CHECKS_BASE) {
+                                        work::Affected::Crates(c)
+                                        | work::Affected::Workspace(c) => c,
+                                    }
+                                }
+                                None => selected_crates(work::CHECKS_BASE),
+                            };
+                            format!(": {}", crates.join(" "))
                         } else {
                             String::new()
                         };
@@ -1479,8 +1795,10 @@ fn run_checks(args: &[String], base_red: bool, via: &str) -> (i32, Vec<String>) 
         }
     }
     if failed.is_empty() {
-        if !list_only && !deferred {
-            record_checks_pass();
+        match &confined {
+            Some(host) => host.session.record(&waived_tests),
+            None if !list_only && !deferred => record_checks_pass(),
+            None => {}
         }
         (0, waived_tests)
     } else {
@@ -1677,6 +1995,33 @@ fn affected_scope(base: &str) -> work::Affected {
         return work::Affected::Workspace(Vec::new());
     };
     work::affected_scope(&diff, &meta).unwrap_or_else(|e| {
+        println!(
+            "work checks: cannot select the affected crates ({e}); checking the whole workspace"
+        );
+        work::Affected::Workspace(Vec::new())
+    })
+}
+
+/// [`affected_scope`] of the commit under test: the diff is read on the host, the workspace from
+/// cargo confined, and the sources from a checkout no container wrote.
+fn confined_scope(session: &mut work::confined::Session, base: &str) -> work::Affected {
+    let scan = session
+        .git_dir
+        .join("spira-confined")
+        .join(format!("scan-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scan);
+    let range = format!("{base}...{}", session.source.commit);
+    let selected = testenv::confined::git(
+        &session.source.repo,
+        &[],
+        &["diff", "--raw", "-z", "--no-renames", &range],
+    )
+    .and_then(|diff| {
+        testenv::confined::checkout(&session.source, &scan)?;
+        work::affected_scope(diff.as_bytes(), &session.metadata(&scan)?)
+    });
+    let _ = std::fs::remove_dir_all(&scan);
+    selected.unwrap_or_else(|e| {
         println!(
             "work checks: cannot select the affected crates ({e}); checking the whole workspace"
         );
