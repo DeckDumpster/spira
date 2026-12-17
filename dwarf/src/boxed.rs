@@ -26,7 +26,8 @@ use crate::session::{self, SessionClock, SessionSpec, Stop};
 
 use system_paths::boxed::{
     AGY_WORK_CONFIG, BIN, BIN_WORK, CONFIG, GIT, HOME, HOOK_COMMAND, INIT, MAIL, MARKER, OBJECTS,
-    REAL_SHELLS, RELEASE, RUN, SIGNIN, SIGNIN_DIR, SOCKETS, STATUS, WORK, WORK_DOTGIT,
+    REAL_SHELLS, RELEASE, RESUME_COMMAND, RUN, SIGNIN, SIGNIN_DIR, SOCKETS, STATUS, WORK,
+    WORK_DOTGIT,
 };
 
 pub const LABEL: &str = "spira.box";
@@ -537,10 +538,15 @@ impl Prepared {
         )?;
         put(&state.join("dotgit"), &format!("gitdir: {GIT}\n"))?;
         if self.bx.tool.hook {
-            let hooks = serde_json::json!({"spira": {"PreToolUse": [{"matcher": "*", "hooks": [
-                // Over every fence's deadline: a hook the tool times out lets the call run.
-                {"type": "command", "command": HOOK_COMMAND, "timeout": 600}
-            ]}]}});
+            // Over every fence's deadline: a hook the tool times out lets the call run.
+            let on = |command: &str| {
+                serde_json::json!([{"matcher": "*", "hooks": [
+                    {"type": "command", "command": command, "timeout": 600}
+                ]}])
+            };
+            let hooks = serde_json::json!({"spira": {
+                "PreToolUse": on(HOOK_COMMAND), "PostToolUse": on(RESUME_COMMAND)
+            }});
             put(&state.join("hooks.json"), &hooks.to_string())?;
             seal_work_config(&self.tree.work)?;
         }

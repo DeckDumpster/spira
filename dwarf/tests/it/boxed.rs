@@ -1032,6 +1032,7 @@ fn a_hooked_tools_calls_are_judged_from_the_host_and_no_command_can_stand_in_or_
     };
     assert!(answer("c2 ").contains("allow"), "{answers}");
     assert!(answer("c3 ").contains("not a path inside"), "{answers}");
+    assert_eq!(read("running.txt"), "stopped going");
     let tried = read("tried.txt");
     for held in ["sealed", "held", "the tool's own", "closed"] {
         assert!(tried.contains(held), "{held}: {tried}");

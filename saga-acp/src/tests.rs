@@ -549,6 +549,14 @@ fn every_call_the_hook_reports_is_recorded_judged_and_refused_when_it_cannot_be_
             Some("not a path inside"),
         ),
         (
+            "read_file",
+            (
+                json!({"Path": format!("{WORK}/alias")}),
+                json!({"Path": format!("{WORK}/secret")}),
+            ),
+            Some(REASON),
+        ),
+        (
             "write_file",
             (json!({"Path": format!("{WORK}/x")}), json!({"Path": null})),
             Some("not a path inside"),
@@ -579,6 +587,8 @@ fn every_call_the_hook_reports_is_recorded_judged_and_refused_when_it_cannot_be_
     script.push(stopped(3));
     let (end, saga, _) = hooked(script, hook);
     assert_eq!(end, End::Turns(Outcome::Done));
+    assert!(saga.iter().any(|e| matches!(&e.body,
+        Body::FromSpira { kind: Told2Agent::Refusal, text } if text == REASON)));
     for ((name, (args, _), refused), (answer, id)) in cases.iter().zip(answers.iter().zip(&ids)) {
         let said: Value = serde_json::from_str(&answer.recv().unwrap()).unwrap();
         match refused {

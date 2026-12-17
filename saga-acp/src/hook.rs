@@ -111,14 +111,21 @@ const TOOLS: [Tool; 7] = [
 /// Arguments every tool of `agy`'s may carry to describe itself.
 const DESCRIBES: [&str; 2] = ["toolSummary", "toolAction"];
 
-/// The kind of a call the fences can read, else why it is refused. `resolved` is where each of
+/// A call the fences can read.
+pub(crate) struct Read {
+    pub kind: Kind,
+    /// Its arguments with the path a link leads to, where the named one is a link's.
+    pub led: Option<Map<String, Value>>,
+}
+
+/// What the fences are to judge of a call, else why it is refused. `resolved` is where each of
 /// its text arguments leads in the box, `work` the work tree there.
 pub(crate) fn recognised(
     name: &str,
     args: &Map<String, Value>,
     resolved: &Value,
     work: &str,
-) -> Result<Kind, String> {
+) -> Result<Read, String> {
     let unread = |why: String| format!("unrecognised call: {why}");
     let tool = TOOLS
         .iter()
@@ -137,19 +144,31 @@ pub(crate) fn recognised(
     if tool.kind != Kind::Think && !judged.is_string() {
         return Err(unread(format!("`{name}`'s `{}` is not text", tool.judged)));
     }
+    let mut led = None;
     if tool.judged == "Path" {
-        let inside = resolved[tool.judged].as_str().is_some_and(|real| {
-            // As the box sees it: the work tree, and its scratch.
+        // As the box sees it: the work tree, and its scratch.
+        let inside = |real: &&str| {
             [work, system_paths::TMP]
                 .iter()
                 .any(|root| Path::new(real).starts_with(root))
-        });
-        if !inside {
-            return Err(format!(
-                "{} is not a path inside the work tree.",
-                judged.as_str().unwrap_or_default()
-            ));
+        };
+        let real = resolved[tool.judged]
+            .as_str()
+            .filter(inside)
+            .ok_or_else(|| {
+                format!(
+                    "{} is not a path inside the work tree.",
+                    judged.as_str().unwrap_or_default()
+                )
+            })?;
+        if judged.as_str() != Some(real) {
+            let mut other = args.clone();
+            other.insert(tool.judged.to_string(), real.into());
+            led = Some(other);
         }
     }
-    Ok(tool.kind)
+    Ok(Read {
+        kind: tool.kind,
+        led,
+    })
 }

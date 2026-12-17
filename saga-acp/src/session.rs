@@ -392,12 +392,16 @@ impl Session<'_> {
         let id = asked["toolCallId"].as_str().unwrap_or("").to_string();
         self.t.started(asked);
         let call = described(asked, self.t.announced(&id));
+        let mut by_hook = false;
         let verdict = match self.hooked.get(&id) {
             _ if asked["kind"].as_str() == Some("switch_mode") => {
                 Verdict::Refuse("the session's mode is Spira's to choose.".into())
             }
             // The hook's verdict on these very arguments stands: one call is judged once.
-            Some((input, verdict)) if *input == call.input => verdict.clone(),
+            Some((input, verdict)) if *input == call.input => {
+                by_hook = true;
+                verdict.clone()
+            }
             _ => self.judge(id.clone(), call.kind, call.name, call.input),
         };
         let option = |kinds: &[&str]| {
@@ -418,7 +422,9 @@ impl Session<'_> {
         };
         if let Some(why) = verdict {
             self.t.refused.insert(id);
-            self.refusals.push(why);
+            if !by_hook {
+                self.refusals.push(why);
+            }
         }
         Ok(match chosen {
             Some(o) => json!({"outcome": "selected", "optionId": o}),
@@ -459,20 +465,46 @@ impl Session<'_> {
             } else {
                 recognised(&name, &args, &said["resolved"], &self.setup.cwd)
             };
-            let kind = *read.as_ref().unwrap_or(&Kind::Other);
+            let kind = read.as_ref().map_or(Kind::Other, |r| r.kind);
+            // Every refused call is recorded, one with no id of its own too.
+            let reused = self.t.announced(&id).is_some_and(|a| a.input != args);
+            let entry = if id.is_empty() || reused {
+                format!("{id}#{}", self.hooked.len())
+            } else {
+                id.clone()
+            };
             self.t
-                .started(&json!({"toolCallId": id, "name": name, "kind": kind,
+                .started(&json!({"toolCallId": entry, "name": name, "kind": kind,
                 "rawInput": args}));
             // On disk before the fences are asked, as for any call.
             self.write()?;
             let verdict = match read {
-                Ok(kind) => self.judge(id.clone(), kind, name, args.clone()),
+                Ok(read) => {
+                    let mut verdict = self.judge(id.clone(), kind, name.clone(), args.clone());
+                    // A link is judged by where it leads as well as by its name.
+                    if let (Verdict::Allow, Some(led)) = (&verdict, read.led) {
+                        verdict = self.judge(id.clone(), kind, name, led);
+                    }
+                    verdict
+                }
                 Err(why) => Verdict::Refuse(why),
             };
             let answer = match &verdict {
                 Verdict::Allow => json!({"decision": "allow"}),
                 Verdict::Refuse(why) => {
                     self.t.refused.insert(id.clone());
+                    // The hook's answer delivers the reason: it is not said again.
+                    self.inbox.heard(why);
+                    let kind = if why.starts_with("Amendment ") {
+                        Told2Agent::Amendment
+                    } else {
+                        Told2Agent::Refusal
+                    };
+                    self.t.put(Body::FromSpira {
+                        kind,
+                        text: why.clone(),
+                    });
+                    self.write()?;
                     json!({"decision": "deny", "reason": why})
                 }
             };
@@ -487,7 +519,10 @@ impl Session<'_> {
     /// skipped leaves the session unfenced, so it ends.
     fn judged_by_hook(&mut self, update: &Value) -> Result<(), String> {
         let id = update["toolCallId"].as_str().unwrap_or_default();
-        if self.hook.is_none() || update["status"] != "completed" || self.hooked.contains_key(id) {
+        // A call that failed with an exit code ran too.
+        let ran = update["status"] == "completed"
+            || update["status"] == "failed" && update["rawOutput"]["exit_code"].is_i64();
+        if self.hook.is_none() || !ran || self.hooked.contains_key(id) {
             return Ok(());
         }
         self.write()?;

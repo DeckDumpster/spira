@@ -46,13 +46,23 @@ def run(call):
     )
 
 
-def hook(call, name, args):
-    payload = json.dumps({"toolCall": {"id": call, "name": name, "args": args}})
+def hooks(event, payload):
     with open(os.path.expanduser("~/.gemini/config/hooks.json")) as f:
-        asked = json.load(f)["spira"]["PreToolUse"][0]["hooks"][0]["command"]
-    done = subprocess.run(["sh", "-c", asked], input=payload, capture_output=True, text=True)
+        asked = json.load(f)["spira"][event][0]["hooks"][0]["command"]
+    return subprocess.run(["sh", "-c", asked], input=payload, capture_output=True, text=True).stdout
+
+
+def hook(call, name, args):
+    answer = hooks("PreToolUse", json.dumps({"toolCall": {"id": call, "name": name, "args": args}}))
     with open("answers.txt", "a") as f:
-        f.write(call + " " + done.stdout)
+        f.write(call + " " + answer)
+
+
+def ticks():
+    time.sleep(0.5)
+    before = os.path.getsize("ticks")
+    time.sleep(0.5)
+    return "going" if os.path.getsize("ticks") > before else "stopped"
 
 
 prompts = 0
@@ -85,7 +95,14 @@ while True:
                 time.sleep(600)
             update(call)
             if behaviour == "hooked":
+                # A command left running, as one the tool moved to the background.
+                loop = "while :; do echo . >>ticks; sleep 0.05; done >/dev/null 2>&1 &"
+                subprocess.run(["bash", "-c", loop])
                 hook("c2", "read_file", {"Path": os.getcwd() + "/a.txt"})
+                held = ticks()
+                hooks("PostToolUse", "{}")
+                with open("running.txt", "w") as f:
+                    f.write(held + " " + ticks())
                 hook("c3", "read_file", {"Path": os.path.expanduser("~/token")})
                 hook("c1", "run_command", {"CommandLine": command})
                 run("c1")

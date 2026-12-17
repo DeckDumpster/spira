@@ -406,11 +406,11 @@ The client is `saga-adapter acp` (crate `saga-acp`). It runs on the host and rea
   Only a single permission is ever granted, never a standing one.
 - **Hook.** With `hook`, the box mounts a hooks file over the tool's own and asks the adapter on a socket only the
   tool's user can open. Each call is judged once, before it runs. A file tool reaches the work tree and `/tmp`,
-  links followed. A tool or argument the adapter does not know (`saga-acp/src/hook.rs`) is recorded and refused,
+  links followed, and the fences judge a link by where it leads too. While it reads or writes, the session's
+  commands are stopped, so none can swap the path under it. A tool or argument the adapter does not know (`saga-acp/src/hook.rs`) is recorded and refused,
   and a call that completes without having been asked about ends the session. The work tree's `.agents`,
   `_agents`, `.agent` and `_agent` are mounted read-only and may hold only `skills` and `rules`, since other
-  config there turns the hook off or runs a program as the tool's user. A file swapped for a link by a command
-  still running, between the verdict and the read, is not caught.
+  config there turns the hook off or runs a program as the tool's user.
 - **Refusal.** The reason is a `from-Spira` entry and reaches the tool as the next message.
 - **Mail.** Mail and amendments arrive on the session's next `work` command, or as the next message when the
   turn ends first.

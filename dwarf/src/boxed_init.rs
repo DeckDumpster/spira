@@ -17,7 +17,8 @@ use std::time::{Duration, Instant};
 use spira_config::bounded::Counted as _;
 
 use system_paths::boxed::{
-    GIT, HOOK_COMMAND, HOOK_SOCKET, INIT, REAL_SHELLS, RUN, SIGNIN, SOCKETS, STATUS, WORK,
+    GIT, HOOK_COMMAND, HOOK_SOCKET, INIT, REAL_SHELLS, RESUME_COMMAND, RUN, SIGNIN, SOCKETS,
+    STATUS, WORK,
 };
 
 use crate::boxed::{forward_tcp, forward_unix, Inside, NOT_SET_UP};
@@ -41,6 +42,8 @@ pub fn dispatch() -> Option<i32> {
         "box-init" => Some(init()),
         "box-probe" => Some(probe()),
         "box-hook" => Some(hook()),
+        "box-resume" => Some(resume()),
+        "box-signal" => Some(signal_all(args.get(2)?.to_str()?)),
         _ => None,
     }
 }
@@ -53,9 +56,14 @@ fn inside() -> Result<Inside, String> {
 
 /// Stands where a shell was: the real one, as the second user when root asked.
 fn shell(args: &[std::ffi::OsString]) -> i32 {
-    // The one shell command that stays the tool's user: its hook, run without a shell.
-    if args.len() == 3 && args[1] == "-c" && args[2] == HOOK_COMMAND {
-        return hook();
+    // The two shell commands that stay the tool's user: its hooks, run without a shell.
+    if args.len() == 3 && args[1] == "-c" {
+        if args[2] == HOOK_COMMAND {
+            return hook();
+        }
+        if args[2] == RESUME_COMMAND {
+            return resume();
+        }
     }
     let fail = |why: String| {
         eprintln!("box shell: {why}");
@@ -112,6 +120,51 @@ fn hook() -> i32 {
     0
 }
 
+/// After a tool: the commands stopped for it go on.
+fn resume() -> i32 {
+    if let Err(why) = commands("CONT") {
+        eprintln!("box hook: {why}");
+    }
+    println!("{{}}");
+    0
+}
+
+/// Stops or continues every process of the commands' user. A command left running could swap a
+/// path for a link between the verdict on it and the tool's use of it.
+fn commands(signal: &str) -> Result<(), String> {
+    // SAFETY: getuid only reads this process's id.
+    if unsafe { libc::getuid() } != 0 {
+        return Err("the hook is not the tool's own".to_string());
+    }
+    let uid = inside()?.uid;
+    let sent = Command::new(INIT)
+        .args(["box-signal", signal])
+        .uid(uid)
+        .gid(uid)
+        .counted()
+        .status()
+        .map_err(|e| format!("cannot signal the commands: {e}"))?;
+    if sent.success() {
+        Ok(())
+    } else {
+        Err(format!("cannot signal the commands: {sent}"))
+    }
+}
+
+/// Run as the commands' user, so that one `kill` reaches all of them and nothing else, with no
+/// fork able to slip past it.
+fn signal_all(signal: &str) -> i32 {
+    let signal = match signal {
+        "STOP" => libc::SIGSTOP,
+        "CONT" => libc::SIGCONT,
+        _ => return 2,
+    };
+    // SAFETY: from a process of that user, -1 is the user's other processes; the root's are not.
+    let sent = unsafe { libc::getuid() != 0 && libc::kill(-1, signal) == 0 };
+    // Nobody to signal is not a failure.
+    i32::from(!sent && std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH))
+}
+
 fn ask_the_fences() -> Result<String, String> {
     // SAFETY: getuid only reads this process's id.
     if unsafe { libc::getuid() } != 0 {
@@ -122,6 +175,11 @@ fn ask_the_fences() -> Result<String, String> {
         .read_to_string(&mut said)
         .map_err(|e| e.to_string())?;
     let payload: serde_json::Value = serde_json::from_str(&said).map_err(|e| e.to_string())?;
+    // Stopped before any path is followed, and left so until the tool has used it.
+    let takes_a_path = payload["toolCall"]["args"].get("Path").is_some();
+    if takes_a_path {
+        commands("STOP")?;
+    }
     // Where each path the call names really leads, which only this side of the box can say.
     let resolved: serde_json::Map<String, serde_json::Value> = payload["toolCall"]["args"]
         .as_object()
@@ -139,6 +197,9 @@ fn ask_the_fences() -> Result<String, String> {
     door.read_to_string(&mut answer).map_err(io)?;
     let read: serde_json::Value =
         serde_json::from_str(&answer).map_err(|e| format!("no answer: {e}"))?;
+    if takes_a_path && read["decision"] != "allow" {
+        commands("CONT")?;
+    }
     Ok(read.to_string())
 }
 
