@@ -10,7 +10,7 @@ use runtime::ports::{Clock, VirtualClock, WallClock};
 use spira_otel::metrics::MetricsSink;
 
 use super::{record, Deadlines, Ledger, CODE, DEADLINES, LEDGER, SPANS, SWEEP_EVERY};
-use crate::control::served::{Served, StoreEdge};
+use crate::control::served::{Host, Served, StoreEdge};
 use crate::control::store::Store;
 use crate::durability::OffBox;
 
@@ -217,6 +217,7 @@ impl Edges {
 /// the control store the request path reads. A failure is the line `serve` stops with.
 pub(crate) fn compose(
     mut edges: Edges,
+    host: &Host,
     mark: &mut dyn FnMut(&'static str),
 ) -> Result<Option<Arc<Store<Served>>>, String> {
     crate::disk::install(crate::disk::LogWriter::new(
@@ -343,7 +344,7 @@ pub(crate) fn compose(
     crate::filings::serve(edges.publisher(crate::filings::PUBLISHER));
     crate::settle::install();
     mark("plan");
-    match crate::plan::read_watermark() {
+    match crate::plan::read_watermark(host) {
         Ok(w) => crate::plan::install_mirror(w),
         Err(e) => {
             eprintln!("spira-lc serve: planning watermark unread, bd kv is mirrored from the next stamp: {e}");
@@ -358,8 +359,9 @@ pub(crate) fn compose(
     crate::admin_writer::record_check();
     mark("writer-grants");
     // A content write's guard gives each load one step of its deadline: a cold one may not fit.
-    crate::composed::Content::registry(&crate::composed::LiveContent::REQUEST);
-    if let Err(e) = crate::composed::Content::policy(&crate::composed::LiveContent::REQUEST) {
+    let content = crate::composed::LiveContent::request(host.clone());
+    crate::composed::Content::registry(&content);
+    if let Err(e) = crate::composed::Content::policy(&content) {
         eprintln!(
             "spira-lc serve: the filing policy is unloaded until a content write loads it: {e}"
         );
@@ -368,12 +370,13 @@ pub(crate) fn compose(
     if control.is_none() {
         eprintln!("spira-lc serve: SPIRA_LC_STORE_PATH is unset: every lifecycle verb answers cannot-tell");
     }
-    start_threads(&edges, &control, shipping);
+    start_threads(&edges, host, &control, shipping);
     Ok(control)
 }
 
 fn start_threads(
     edges: &Edges,
+    host: &Host,
     control: &Option<Arc<Store<Served>>>,
     shipping: Option<crate::durability::Shipping>,
 ) {
@@ -434,13 +437,17 @@ fn start_threads(
         crate::slow::threads::CONTENT_COMMITTER,
         crate::content_write::run_committer,
     );
-    crate::slow::spawn_background(crate::slow::threads::SETTLE, crate::settle::run);
+    let settle_host = host.clone();
+    crate::slow::spawn_background(crate::slow::threads::SETTLE, move || {
+        crate::settle::run(settle_host.clone())
+    });
     let (pace, store, run) = (edges.pace.clone(), control.clone(), edges.run_dir.clone());
+    let sweep_host = host.clone();
     crate::slow::spawn_background(crate::slow::threads::SWEEP, move || loop {
         pace.wait("sweep", SWEEP_EVERY);
         super::alarm_tick(run.as_deref().ok());
         if let Some(store) = &store {
-            let now = crate::db::now_epoch();
+            let now = sweep_host.now();
             super::sweep_tick(
                 store,
                 now,

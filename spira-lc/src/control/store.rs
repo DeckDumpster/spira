@@ -73,6 +73,8 @@ pub struct Store<B: Backend> {
     /// Revisions per chunk of [`Store::warm_dwell`]'s backward scan.
     pub(super) dwell_chunk_revs: u64,
     pub(super) idle: super::idle::Idle,
+    /// The `observedAt` of each section publish that committed nothing.
+    pub(crate) heard: super::sections::Heard,
     /// Where every applied transition is shipped once its txn commits.
     shipper: Option<spira_otel::vlogs::Shipper>,
     /// Where the time of each landing is pushed once its txn commits.
@@ -280,6 +282,7 @@ impl<B: Backend> Store<B> {
             dwell_forward_revs: super::dwell::FORWARD_REVS,
             dwell_chunk_revs: super::dwell::CHUNK_REVS,
             idle: Default::default(),
+            heard: Default::default(),
             shipper: None,
             metrics: None,
             refs: None,

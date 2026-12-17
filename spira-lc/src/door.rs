@@ -10,6 +10,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use runtime::ports::Clock;
 use state_store::{Backend, Config, Contract, MemBackend, Ports};
 
 use crate::callers::Answer;
@@ -76,12 +77,14 @@ impl<B: Backend + Send + Sync + 'static> MemoryDoor<B> {
             })
         };
         let served = store.clone();
-        let work: Work = Arc::new(move |req| work(&served, &reads, req));
+        let ruled: Arc<dyn Clock> = Arc::new(clock.clone());
+        let work: Work = Arc::new(move |req| work(&served, &reads, &*ruled, req));
         let door = Arc::new(Door {
             ledger: Ledger::new(Duration::from_secs(5)),
             work,
             deadlines: crate::serve::Deadlines::of(Duration::from_secs(5)),
             task_reads: Some(sink),
+            host: crate::control::served::Host::unconfigured(Arc::new(clock.clone())),
         });
         let listener =
             UnixListener::bind(socket).map_err(|e| format!("{}: {e}", socket.display()))?;
@@ -107,12 +110,12 @@ impl<B: Backend + Send + Sync + 'static> MemoryDoor<B> {
     }
 }
 
-struct OnStore<'a, B: Backend>(&'a Store<B>);
+struct OnStore<'a, B: Backend>(&'a Store<B>, &'a dyn Clock);
 
 impl<B: Backend> crate::callers::Machine for OnStore<'_, B> {
     fn call(&mut self, args: &[String]) -> (i32, String) {
         let no_run_dir = || Err("the memory door has no run directory".to_string());
-        crate::control::served::dispatch_on(self.0, args, &no_run_dir).unwrap_or((
+        crate::control::served::dispatch_on(self.0, args, &no_run_dir, self.1).unwrap_or((
             crate::CANNOT_TELL,
             format!("cannot tell: {} is not served by the memory door", args[0]),
         ))
@@ -122,6 +125,7 @@ impl<B: Backend> crate::callers::Machine for OnStore<'_, B> {
 fn work<B: Backend>(
     store: &Store<B>,
     reads: &crate::task_reads::TaskReads,
+    clock: &dyn Clock,
     req: crate::serve::Request,
 ) -> Answer {
     let crate::serve::Request {
@@ -135,12 +139,14 @@ fn work<B: Backend>(
         None => argv,
     };
     let no_run_dir = || Err("the memory door has no run directory".to_string());
-    let (code, out) = match crate::control::served::dispatch_on(store, &argv, &no_run_dir) {
+    let (code, out) = match crate::control::served::dispatch_on(store, &argv, &no_run_dir, clock) {
         Some(answer) => answer,
-        None if argv[0] == "fact" => crate::facts::cmd_on(store, &argv[1..]),
+        None if argv[0] == "fact" => {
+            crate::facts::cmd_on(store, &argv[1..], crate::control::served::epoch(clock))
+        }
         None if argv[0] == "task-reads" => crate::task_reads::answer(store),
         None if matches!(argv[0].as_str(), "supersede" | "unhold") => {
-            let answer = crate::callers::run(&argv[0], &argv[1..], &mut OnStore(store));
+            let answer = crate::callers::run(&argv[0], &argv[1..], &mut OnStore(store, clock));
             (
                 answer.code,
                 if answer.code == 0 {

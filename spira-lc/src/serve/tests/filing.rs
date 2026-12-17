@@ -316,7 +316,7 @@ impl crate::composed::Content for Installed<'_> {
         self.filing.ask_label()
     }
     fn registry(&self) -> spira_config::repos::Registry {
-        crate::composed::LiveContent::REQUEST.registry()
+        crate::composed::LiveContent::request(crate::control::served::process()).registry()
     }
     fn policy(&self) -> Result<bead::filing::Policy, String> {
         self.filing.policy()
@@ -513,9 +513,14 @@ fn parking_door(world: &std::sync::Arc<std::sync::Mutex<World>>, j: &Judged) -> 
             wait,
         };
         let (mut m, mut b) = (&*w, &*w);
-        crate::serve::answer(req, &mut m, &mut b, &j, &|| {
-            Err("no run dir here".to_string())
-        })
+        crate::serve::answer(
+            req,
+            &mut m,
+            &mut b,
+            &j,
+            &|| Err("no run dir here".to_string()),
+            crate::control::served::process().now(),
+        )
     });
     crate::serve::parked::parking(work, Default::default())
 }

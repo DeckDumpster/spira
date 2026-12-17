@@ -190,10 +190,10 @@ impl Machine for &World {
         };
         match args.first().map(String::as_str) {
             Some(crate::control::gh_closeout::VERB) => {
-                crate::control::gh_closeout::run(&self.store, args, &request)
+                crate::control::gh_closeout::run(&self.store, args, &request, AT)
             }
             Some(v) if crate::control::verbs::VERBS.contains(&v) => {
-                crate::control::verbs::run(&self.store, args)
+                crate::control::verbs::run(&self.store, args, AT)
             }
             _ => state::run(&self.store, args, &call),
         }

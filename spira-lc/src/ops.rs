@@ -11,6 +11,8 @@ use state_store::Backend;
 
 use crate::control::audits::Move;
 use crate::control::edges::EdgeTally;
+use crate::control::served::Host;
+
 #[cfg(test)]
 use crate::control::edges::HOUR_S;
 use crate::control::landed::Landed as LandedList;
@@ -82,9 +84,9 @@ fn machine_arg(
 
 /// The ids' titles and priorities from the planning plane, as strings; a plane that cannot be
 /// read leaves them null, as a listing does.
-fn planned(ids: &[String]) -> BTreeMap<String, (Value, Value)> {
+fn planned<B: Backend>(store: &Store<B>, ids: &[String]) -> BTreeMap<String, (Value, Value)> {
     let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
-    match crate::plan::titled(&ids) {
+    match crate::plan::titled(crate::plan::current_watermark(store), &ids) {
         Ok(found) => found
             .into_iter()
             .map(|(id, (t, p))| (id, (t, if p.is_null() { p } else { text(p) })))
@@ -127,6 +129,7 @@ fn ops_live<B: Backend>(store: &Store<B>) -> Result<Vec<Value>, String> {
         .map(|r| (r.row.bead_id.as_str(), r.row.state))
         .collect();
     let plan = planned(
+        store,
         &live
             .rows
             .iter()
@@ -176,7 +179,7 @@ fn ops_round<B: Backend>(store: &Store<B>) -> Result<Vec<Value>, String> {
         .iter()
         .flat_map(|(_, r)| r.value.members.iter().map(|m| m.bead_id.clone()))
         .collect();
-    let plan = planned(&members);
+    let plan = planned(store, &members);
     let mut out = Vec::new();
     for (_, round) in &rounds {
         let (row, round) = (&round.value.row, &round.value);
@@ -248,6 +251,7 @@ fn recent_of<B: Backend>(store: &Store<B>, now: i64, ids: &[String]) -> Result<V
         }
     }
     let plan = planned(
+        store,
         &landed
             .iter()
             .map(|r| r.row.bead_id.clone())
@@ -422,6 +426,7 @@ fn ops_dwell<B: Backend>(store: &Store<B>, now: i64) -> Result<Vec<Value>, Strin
         StayTally::Filling { .. } => BTreeMap::new(),
     };
     let plan = planned(
+        store,
         &live
             .rows
             .iter()
@@ -552,9 +557,10 @@ fn cannot(e: impl std::fmt::Display) -> (i32, String) {
 }
 
 fn with_store(
+    host: &Host,
     f: impl FnOnce(&Store<crate::control::served::Served>) -> (i32, String),
 ) -> (i32, String) {
-    match crate::control::served::store() {
+    match host.store() {
         Ok(s) => f(&s),
         Err(e) => cannot(e),
     }
@@ -584,12 +590,12 @@ fn view_arg(args: &[String]) -> Result<&'static str, (i32, String)> {
 }
 
 /// `ops-view <view>`: one view as a JSON array.
-pub fn cmd_ops_view(args: &[String]) -> (i32, String) {
+pub(crate) fn cmd_ops_view(host: &Host, args: &[String]) -> (i32, String) {
     let view = match view_arg(args) {
         Ok(v) => v,
         Err(refusal) => return refusal,
     };
-    with_store(|store| view_rows(store, view, crate::db::now_epoch()))
+    with_store(host, |store| view_rows(store, view, host.now()))
 }
 
 fn view_rows<B: Backend>(store: &Store<B>, view: &str, now: i64) -> (i32, String) {
@@ -608,13 +614,13 @@ fn view_rows<B: Backend>(store: &Store<B>, view: &str, now: i64) -> (i32, String
 }
 
 /// The stuck page's bars: the day's transitions plus the clock they are measured against.
-pub fn cmd_ops_transitions(args: &[String]) -> (i32, String) {
+pub(crate) fn cmd_ops_transitions(host: &Host, args: &[String]) -> (i32, String) {
     let machine = match machine_arg("ops-transitions", args, &TRANSITION_MACHINES) {
         Ok(m) => m,
         Err(refusal) => return refusal,
     };
-    with_store(|store| {
-        let now = crate::db::now_epoch();
+    with_store(host, |store| {
+        let now = host.now();
         match transitions(store, machine, now) {
             Ok(events) => (0, json!({ "now": now, "events": events }).to_string()),
             Err(e) => cannot(e),
@@ -623,7 +629,7 @@ pub fn cmd_ops_transitions(args: &[String]) -> (i32, String) {
 }
 
 /// `ops-refusals <window-secs>`: the refused bead events of the window, grouped by who asked.
-pub fn cmd_ops_refusals(args: &[String]) -> (i32, String) {
+pub(crate) fn cmd_ops_refusals(host: &Host, args: &[String]) -> (i32, String) {
     let Some(window) = args
         .first()
         .and_then(|a| a.parse::<u64>().ok())
@@ -631,7 +637,7 @@ pub fn cmd_ops_refusals(args: &[String]) -> (i32, String) {
     else {
         return (2, "ops-refusals: takes one positive <window-secs>".into());
     };
-    with_store(|store| refusals_answer(store, crate::db::now_epoch(), window))
+    with_store(host, |store| refusals_answer(store, host.now(), window))
 }
 
 fn refusals_answer<B: Backend>(store: &Store<B>, now: i64, window: u64) -> (i32, String) {
@@ -677,14 +683,14 @@ fn refusal_rows(groups: BTreeMap<Class, TallyGroup>) -> Vec<Value> {
 }
 
 /// One bead's whole timeline, refused events included, with the row that says who holds it.
-pub fn cmd_ops_bead(args: &[String]) -> (i32, String) {
+pub(crate) fn cmd_ops_bead(host: &Host, args: &[String]) -> (i32, String) {
     let Some(id) = args.first() else {
         return (2, "ops-bead: missing <bead-id>".into());
     };
-    with_store(|store| bead_timeline(store, id))
+    with_store(host, |store| bead_timeline(store, id, host.now()))
 }
 
-pub(crate) fn bead_timeline<B: Backend>(store: &Store<B>, id: &str) -> (i32, String) {
+pub(crate) fn bead_timeline<B: Backend>(store: &Store<B>, id: &str, now: i64) -> (i32, String) {
     let (record, history) = match (store.record(id), store.history(id, Some("bead"))) {
         (Ok(r), Ok(h)) => (r, h),
         (Err(e), _) | (_, Err(e)) => return cannot(e),
@@ -728,7 +734,7 @@ pub(crate) fn bead_timeline<B: Backend>(store: &Store<B>, id: &str) -> (i32, Str
         .collect();
     (
         0,
-        json!({ "now": crate::db::now_epoch(), "bead": bead, "events": events }).to_string(),
+        json!({ "now": now, "bead": bead, "events": events }).to_string(),
     )
 }
 
@@ -2417,7 +2423,10 @@ mod tests {
     #[test]
     fn a_beads_timeline_carries_its_row_and_the_refused_event_beside_the_applied_one() {
         let s = store();
-        assert_eq!(bead_timeline(&s, "sp-none").0, 1);
+        assert_eq!(
+            bead_timeline(&s, "sp-none", crate::control::served::process().now()).0,
+            1
+        );
         s.create(
             "sp-a",
             Some("harness"),
@@ -2435,7 +2444,7 @@ mod tests {
         };
         s.apply("sp-a", &bad, &Request::new("e1", "t", "t"))
             .unwrap();
-        let (rc, out) = bead_timeline(&s, "sp-a");
+        let (rc, out) = bead_timeline(&s, "sp-a", crate::control::served::process().now());
         assert_eq!(rc, 0, "{out}");
         let v: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v["bead"]["state"], "READY");
@@ -2776,7 +2785,7 @@ mod tests {
                     if argv[0] == "dwell" {
                         argv.extend(["--now".to_string(), now.to_string()]);
                     }
-                    control_verbs::run(s, &argv)
+                    control_verbs::run(s, &argv, crate::control::served::process().now())
                 }),
             ));
         }

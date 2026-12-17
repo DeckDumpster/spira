@@ -16,7 +16,12 @@ fn every_listed_verb_has_a_handler_behind_it() {
     let argv = |v: &str| vec![v.to_string()];
     let stored = |v: &str| {
         let no_run_dir = || Err("no run dir here".to_string());
-        crate::control::served::dispatch_on(&world.store, &argv(v), &no_run_dir)
+        crate::control::served::dispatch_on(
+            &world.store,
+            &argv(v),
+            &no_run_dir,
+            &crate::control::served::Wall,
+        )
     };
     let composed = |v: &str| {
         let (mut m, mut bd) = (&world, &world);

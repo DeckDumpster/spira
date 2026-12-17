@@ -27,10 +27,6 @@ fn store_path() -> Option<Result<String, String>> {
     Some(confined(&path).map(|()| path))
 }
 
-pub fn store_configured() -> bool {
-    store_path().is_some()
-}
-
 fn confined(path: &str) -> Result<(), String> {
     let instance = spira_config::process::cfg("SPIRA_INSTANCE")?;
     let workspaces = spira_config::process::cfg("SPIRA_WORKSPACES")?;
@@ -56,6 +52,96 @@ fn nonzero_read_limit(ms: u64) -> Result<u64, String> {
     match ms {
         0 => Err("SPIRA_LC_MAX_READ_MS must be at least 1".into()),
         n => Ok(n),
+    }
+}
+
+/// Why the configured store did not open.
+pub(crate) enum Unopened {
+    /// The declared path was refused before anything was opened.
+    Path(String),
+    Store(String),
+}
+
+type Open = dyn Fn() -> Option<Result<Arc<Store<Served>>, Unopened>> + Send + Sync;
+
+/// What a verb is handed: the control store and the clock it reads. A verb reaches neither any
+/// other way.
+#[derive(Clone)]
+pub(crate) struct Host {
+    open: Arc<Open>,
+    declared: Arc<dyn Fn() -> bool + Send + Sync>,
+    pub clock: Arc<dyn Clock>,
+}
+
+impl Host {
+    /// A host with no control store: every verb that needs one says it is not configured.
+    pub fn unconfigured(clock: Arc<dyn Clock>) -> Host {
+        Host {
+            open: Arc::new(|| None),
+            declared: Arc::new(|| false),
+            clock,
+        }
+    }
+
+    /// A host on a store the caller has already opened.
+    #[cfg(test)]
+    pub fn on(store: Arc<Store<Served>>, clock: Arc<dyn Clock>) -> Host {
+        Host {
+            open: Arc::new(move || Some(Ok(Arc::clone(&store)))),
+            declared: Arc::new(|| true),
+            clock,
+        }
+    }
+
+    /// Whether there is a store to ask for; nothing is opened to say so.
+    pub fn declared(&self) -> bool {
+        (self.declared)()
+    }
+
+    /// The store, opened on first use; `None` where none is configured.
+    pub fn opened(&self) -> Option<Result<Arc<Store<Served>>, Unopened>> {
+        (self.open)()
+    }
+
+    /// [`opened`](Self::opened) with the reason as text.
+    pub fn configured(&self) -> Option<Result<Arc<Store<Served>>, String>> {
+        self.opened()
+            .map(|r| r.map_err(|(Unopened::Path(e) | Unopened::Store(e))| e))
+    }
+
+    /// The store, or the reason a verb that needs it cannot be answered.
+    pub fn store(&self) -> Result<Arc<Store<Served>>, String> {
+        match self.configured() {
+            Some(r) => r.map_err(|e| format!("the control store: {e}")),
+            None => Err(
+                "the control store is not configured: SPIRA_LC_STORE_PATH is unset or unreadable"
+                    .into(),
+            ),
+        }
+    }
+
+    /// The clock's time in whole epoch seconds.
+    pub fn now(&self) -> i64 {
+        epoch(&*self.clock)
+    }
+
+    /// The planning watermark the store's read model holds, or `None` without one.
+    pub fn watermark(&self) -> Option<u64> {
+        let store = self.configured()?.ok()?;
+        crate::plan::current_watermark(&store)
+    }
+}
+
+pub(crate) fn epoch(clock: &dyn Clock) -> i64 {
+    (clock.now_ms() / 1_000) as i64
+}
+
+/// The production host: this process's one store and its time.
+pub(crate) fn process() -> Host {
+    Host {
+        open: Arc::new(slot),
+        declared: Arc::new(|| store_path().is_some()),
+        clock: Arc::new(Wall),
     }
 }
 
@@ -291,7 +377,7 @@ pub fn warm_window(run: Result<std::path::PathBuf, String>, now: u64) -> Result<
 fn prime_dwell(s: Arc<Store<Served>>, run: Result<std::path::PathBuf, String>) {
     std::thread::spawn(move || {
         let _holder = state_store::phases::holder_scoped("dwell-prime", crate::slow::SERVER_CALLER);
-        let now = || spira_config::vtime::now_epoch() as i64;
+        let now = || epoch(&Wall);
         let window = match warm_window(run, now() as u64) {
             Ok(w) => w,
             Err(e) => return eprintln!("spira-lc serve: dwell prime: {e}"),
@@ -310,22 +396,14 @@ fn prime_dwell(s: Arc<Store<Served>>, run: Result<std::path::PathBuf, String>) {
 }
 
 /// The store the config declares, opened: `None` while the key is unset.
-pub fn configured() -> Option<Result<Arc<Store<Served>>, String>> {
+fn slot() -> Option<Result<Arc<Store<Served>>, Unopened>> {
     if let Some(s) = OPENED.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         return Some(Ok(Arc::clone(s)));
     }
-    Some(store_path()?.and_then(|p| opened(&p)))
-}
-
-/// The store the config declares, or the reason a verb that needs it cannot be answered.
-pub fn store() -> Result<Arc<Store<Served>>, String> {
-    match configured() {
-        Some(r) => r.map_err(|e| format!("the control store: {e}")),
-        None => Err(
-            "the control store is not configured: SPIRA_LC_STORE_PATH is unset or unreadable"
-                .into(),
-        ),
-    }
+    Some(match store_path()? {
+        Ok(p) => opened(&p).map_err(Unopened::Store),
+        Err(e) => Err(Unopened::Path(e)),
+    })
 }
 
 /// `admin-create-store`: a new, empty control store at `SPIRA_LC_STORE_PATH`, which no verb
@@ -426,8 +504,8 @@ pub(crate) fn request_id() -> String {
 
 /// The control plane's planning watermark, `planning/watermark {seq}`: `None` while no control
 /// store is configured, `Ok(None)` while nothing is stamped.
-pub fn planning_watermark() -> Option<Result<Option<u64>, String>> {
-    let store = match configured()? {
+pub(crate) fn planning_watermark(host: &Host) -> Option<Result<Option<u64>, String>> {
+    let store = match host.configured()? {
         Ok(s) => s,
         Err(e) => return Some(Err(e)),
     };
@@ -442,28 +520,34 @@ pub fn planning_watermark() -> Option<Result<Option<u64>, String>> {
     })
 }
 
-pub(crate) type Watermark = fn(&[String]) -> (i32, String);
+pub(crate) type Watermark = fn(&Host, &[String]) -> (i32, String);
 
 /// `planning-watermark`, `plane-watermarks` and `skew-check`, which answer with or without a
 /// control store.
 const WATERMARK: &[(&str, Watermark)] = &[
-    (crate::skew::BOTH_VERB, |args| {
-        let control = match planning_watermark() {
+    (crate::skew::BOTH_VERB, |host, args| {
+        let control = match planning_watermark(host) {
             None => Ok(None),
             Some(r) => r,
         };
-        let planning = crate::callers::Bd::planning_watermark(&mut crate::bd::LiveBd);
+        let planning = crate::callers::Bd::planning_watermark(&mut crate::bd::LiveBd(host.clone()));
         let manifest = args.iter().any(|a| a == "--manifest");
         crate::skew::both(control, planning, manifest)
     }),
-    (crate::skew::VERB, |_| match planning_watermark() {
-        None | Some(Ok(None)) => (0, "null".into()),
-        Some(Ok(Some(seq))) => (0, serde_json::json!({ "seq": seq }).to_string()),
-        Some(Err(e)) => (CANNOT_TELL, format!("cannot tell: the control store: {e}")),
+    (crate::skew::VERB, |host, _| {
+        match planning_watermark(host) {
+            None | Some(Ok(None)) => (0, "null".into()),
+            Some(Ok(Some(seq))) => (0, serde_json::json!({ "seq": seq }).to_string()),
+            Some(Err(e)) => (CANNOT_TELL, format!("cannot tell: the control store: {e}")),
+        }
     }),
-    (crate::skew::CHECK_VERB, |_| {
+    (crate::skew::CHECK_VERB, |host, _| {
         let max = spira_config::process::cfg_parse::<u64>("SPIRA_PLANE_SKEW_MAX");
-        crate::skew::served(planning_watermark(), &mut crate::bd::LiveBd, max)
+        crate::skew::served(
+            planning_watermark(host),
+            &mut crate::bd::LiveBd(host.clone()),
+            max,
+        )
     }),
 ];
 
@@ -577,66 +661,68 @@ pub(crate) fn route(verb: &str) -> Option<Route> {
 }
 
 /// The control store's answer to `args`, or `None` for a verb it does not serve.
-pub fn dispatch(args: &[String]) -> Option<(i32, String)> {
+pub(crate) fn dispatch(host: &Host, args: &[String]) -> Option<(i32, String)> {
     let verb = args.first()?;
     match route(verb)? {
-        Route::Watermark(serve) => return Some(serve(args)),
+        Route::Watermark(serve) => return Some(serve(host, args)),
         Route::Rostered => return Some(rostered(args)),
-        Route::Sections => return Some(dispatch_sections(args)),
+        Route::Sections => return Some(dispatch_sections(host, args)),
         Route::Store => {}
     }
     state_store::phases::step("open_store");
-    let path = match store_path() {
-        Some(Ok(p)) => p,
-        Some(Err(e)) => return Some((CANNOT_TELL, format!("cannot tell: {e}"))),
-        None => {
-            return Some((
-                CANNOT_TELL,
-                format!("cannot tell: {verb} is served by the control store, and SPIRA_LC_STORE_PATH is unset or unreadable"),
-            ))
-        }
-    };
-    Some(match opened(&path) {
-        Ok(store) => serve_on(&store, args).unwrap_or_else(|| {
+    Some(match host.opened() {
+        Some(Ok(store)) => serve_on(&store, args, &*host.clock).unwrap_or_else(|| {
             (
                 CANNOT_TELL,
                 format!("cannot tell: {verb} is not served from a store"),
             )
         }),
-        Err(e) => (CANNOT_TELL, format!("cannot tell: the control store: {e}")),
+        Some(Err(Unopened::Path(e))) => (CANNOT_TELL, format!("cannot tell: {e}")),
+        Some(Err(Unopened::Store(e))) => {
+            (CANNOT_TELL, format!("cannot tell: the control store: {e}"))
+        }
+        None => (
+            CANNOT_TELL,
+            format!("cannot tell: {verb} is served by the control store, and SPIRA_LC_STORE_PATH is unset or unreadable"),
+        ),
     })
 }
 
-/// `args` answered from `store`: the lifecycle, closeout, git-fact, work-request and primitive verbs
-/// of the control store, and its `section`, `lock` and `rc` verbs with `run_dir`
+/// `args` answered from `store` on `clock`: the lifecycle, closeout, git-fact, work-request and
+/// primitive verbs of the control store, and its `section`, `lock` and `rc` verbs with `run_dir`
 /// as the lifecycle publisher's directory. `None` for a verb the store does not serve.
-pub fn dispatch_on<B: state_store::Backend>(
+pub(crate) fn dispatch_on<B: state_store::Backend>(
     store: &Store<B>,
     args: &[String],
     run_dir: &dyn Fn() -> Result<std::path::PathBuf, String>,
+    clock: &dyn Clock,
 ) -> Option<(i32, String)> {
     let verb = args.first()?;
     if is_sections(verb) {
-        return Some(sections_on(store, args, run_dir));
+        return Some(sections_on(store, args, run_dir, clock));
     }
-    serve_on(store, args)
+    serve_on(store, args, clock)
 }
 
-fn lifecycle_call(request: &str) -> state::Call<'_> {
+fn lifecycle_call<'a>(request: &'a str, clock: &dyn Clock) -> state::Call<'a> {
     state::Call {
-        now: crate::db::now_epoch(),
+        now: epoch(clock),
         request,
         inputs: &*crate::control::claimable::LIVE,
     }
 }
 
-fn serve_on<B: state_store::Backend>(store: &Store<B>, args: &[String]) -> Option<(i32, String)> {
+fn serve_on<B: state_store::Backend>(
+    store: &Store<B>,
+    args: &[String],
+    clock: &dyn Clock,
+) -> Option<(i32, String)> {
     let verb = args.first()?;
     let kind = kind_of(verb)?;
     Some(match kind {
         Kind::Lifecycle => {
             let request = call_request_id();
-            let call = lifecycle_call(&request);
+            let call = lifecycle_call(&request, clock);
             if claimable::VERBS.contains(&verb.as_str()) {
                 claimable::run(store, args, &*claimable::LIVE, &call)
             } else if readiness::VERBS.contains(&verb.as_str()) {
@@ -645,7 +731,7 @@ fn serve_on<B: state_store::Backend>(store: &Store<B>, args: &[String]) -> Optio
                 state::run(store, args, &call)
             }
         }
-        Kind::Closeout => super::gh_closeout::run(store, args, &call_request_id()),
+        Kind::Closeout => super::gh_closeout::run(store, args, &call_request_id(), epoch(clock)),
         Kind::GitFact => super::git_facts::run(
             store,
             args,
@@ -653,42 +739,37 @@ fn serve_on<B: state_store::Backend>(store: &Store<B>, args: &[String]) -> Optio
             &crate::slow::current_caller(),
         ),
         Kind::WorkRequest => {
-            super::work_requests::run(store, args, &call_request_id(), crate::db::now_epoch())
+            super::work_requests::run(store, args, &call_request_id(), epoch(clock))
         }
         Kind::Primitive if args.iter().any(|a| a == "--rows") => {
             let request = call_request_id();
-            let call = lifecycle_call(&request);
+            let call = lifecycle_call(&request, clock);
             verbs::run_with_rows(store, args, &call)
         }
-        Kind::Primitive => verbs::run(store, args),
+        Kind::Primitive => verbs::run(store, args, epoch(clock)),
     })
 }
 
 /// `section`, `lock`, `publish-section` and `rc`, which only the control store
 /// serves: JSON on every path.
-fn dispatch_sections(args: &[String]) -> (i32, String) {
-    let path = match store_path() {
-        Some(Ok(p)) => p,
-        Some(Err(e)) => return sections::cannot_tell(&e),
+fn dispatch_sections(host: &Host, args: &[String]) -> (i32, String) {
+    match host.opened() {
+        Some(Ok(store)) => sections_on(&store, args, &crate::lifecycle_run_dir, &*host.clock),
+        Some(Err(Unopened::Path(e))) => sections::cannot_tell(&e),
+        Some(Err(Unopened::Store(e))) => sections::cannot_tell(&format!("the control store: {e}")),
         // A lock lives only in the control store, so with none configured nothing holds one; an
         // unreadable config is not "none configured".
         None if args.get(1).map(String::as_str) == Some("show") && args[0] == "lock" => {
-            return match spira_config::process::cfg("SPIRA_LC_STORE_PATH") {
+            match spira_config::process::cfg("SPIRA_LC_STORE_PATH") {
                 Ok(p) if p.is_empty() => sections::unheld(args.get(2).map_or("", String::as_str)),
                 Ok(_) => sections::cannot_tell("SPIRA_LC_STORE_PATH is set and did not resolve"),
                 Err(e) => sections::cannot_tell(&e),
-            };
+            }
         }
-        None => {
-            return sections::cannot_tell(&format!(
-                "{} is served by the control store, and SPIRA_LC_STORE_PATH is unset or unreadable",
-                args[0]
-            ))
-        }
-    };
-    match opened(&path) {
-        Ok(store) => sections_on(&store, args, &crate::lifecycle_run_dir),
-        Err(e) => sections::cannot_tell(&format!("the control store: {e}")),
+        None => sections::cannot_tell(&format!(
+            "{} is served by the control store, and SPIRA_LC_STORE_PATH is unset or unreadable",
+            args[0]
+        )),
     }
 }
 
@@ -696,6 +777,7 @@ fn sections_on<B: state_store::Backend>(
     store: &Store<B>,
     args: &[String],
     run_dir_of: &dyn Fn() -> Result<std::path::PathBuf, String>,
+    clock: &dyn Clock,
 ) -> (i32, String) {
     if args[0] == spira_lc::rc::VERB {
         return spira_lc::rc::run(store.contract(), args);
@@ -707,10 +789,9 @@ fn sections_on<B: state_store::Backend>(
         "spira-lc",
         std::time::Duration::from_millis(250),
     );
-    static HEARD: std::sync::LazyLock<sections::Heard> = std::sync::LazyLock::new(Default::default);
     let call = sections::Call {
-        heard: &HEARD,
-        now_ms: Wall.now_ms(),
+        heard: &store.heard,
+        now_ms: clock.now_ms(),
         request: &request,
         metrics: &metrics,
     };
@@ -726,6 +807,7 @@ fn sections_on<B: state_store::Backend>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lifecycle::bead::BeadEventKind;
 
     #[test_id(tkjvdl1)]
     #[test]
@@ -802,6 +884,148 @@ mod tests {
         })
         .unwrap()
         .unwrap()
+    }
+
+    #[test_id(tq4kz7m)]
+    #[test]
+    fn a_verb_past_the_control_stores_own_dispatch_writes_the_hosts_store_on_its_clock() {
+        use runtime::ports::VirtualClock;
+
+        let dir = testkit::TempDir::new("two-hosts");
+        let toml = spira_config::process::fixture_toml(&dir, &[("SPIRA_LC_SOCKET", "")]);
+        let _env = testkit::env(&[("SPIRA_TOML", toml.to_str())]);
+        let host = |name: &str, at: i64| {
+            let clock = VirtualClock::new(at as u64 * 1_000);
+            let backend = SqliteBackend::open(&dir.join(name), Options::default()).unwrap();
+            let contract = Contract::open(
+                backend,
+                Ports::virtual_clock(&clock),
+                Config {
+                    min_lock_ttl_ms: 1_000,
+                },
+            )
+            .unwrap();
+            Host::on(Arc::new(Store::new(contract, 1_000)), Arc::new(clock))
+        };
+        let run = |h: &Host, argv: &[&str]| {
+            let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+            let (rc, out) = crate::dispatch_with(h, &argv);
+            assert_eq!(rc, 0, "{out}");
+            out
+        };
+        let (a, b) = (host("a", 1_000_000), host("b", 2_000_000));
+        run(
+            &a,
+            &["fact", "add", "sp-a", "--kind", "reclaimed", "--actor", "t"],
+        );
+        let listed = run(&a, &["fact", "list", "--ids", "sp-a"]);
+        assert!(listed.contains("1970-01-12"), "{listed}");
+        assert_eq!(run(&b, &["fact", "list", "--ids", "sp-a"]), "[]");
+    }
+
+    #[test_id(tw2rq9n)]
+    #[test]
+    fn two_stores_on_their_own_clocks_answer_independently_in_one_process() {
+        use runtime::ports::VirtualClock;
+        use state_store::MemBackend;
+
+        let dir = testkit::TempDir::new("two-worlds");
+        let toml = spira_config::process::fixture_toml(&dir, &[]);
+        let _env = testkit::env(&[("SPIRA_TOML", toml.to_str())]);
+        let world = |start: i64| {
+            let clock = VirtualClock::new(start as u64 * 1_000);
+            let contract = Contract::open(
+                MemBackend::new(),
+                Ports::virtual_clock(&clock),
+                Config {
+                    min_lock_ttl_ms: 1_000,
+                },
+            )
+            .unwrap();
+            (Store::new(contract, 1_000), clock)
+        };
+        let (at_a, at_b) = (1_767_225_600, 1_767_225_600 + 3_600);
+        let (a, b) = (world(at_a), world(at_b));
+        let run = |w: &(Store<MemBackend>, VirtualClock), argv: &[&str]| {
+            let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+            let no_run_dir = || Err("no run directory".to_string());
+            dispatch_on(&w.0, &argv, &no_run_dir, &w.1).expect("a store verb")
+        };
+        let shown = |w, id: &str| -> serde_json::Value {
+            let (rc, out) = run(w, &["show", id]);
+            assert_eq!(rc, 0, "{out}");
+            serde_json::from_str::<serde_json::Value>(&out).unwrap()["bead"].take()
+        };
+        let event = |w, id: &str, expect: &str, kind: BeadEventKind| {
+            let version = shown(w, id)["version"].as_str().unwrap().to_string();
+            let kind = serde_json::to_string(&kind).unwrap();
+            run(
+                w,
+                &[
+                    "event",
+                    "bead",
+                    id,
+                    "--expect",
+                    expect,
+                    "--version",
+                    &version,
+                    "--actor",
+                    "dwarf-1",
+                    "--kind",
+                    &kind,
+                ],
+            )
+        };
+
+        for (w, id) in [(&a, "sp-onlya"), (&a, "sp-both"), (&b, "sp-both")] {
+            let (rc, out) = run(w, &["create-bead", id, "--repo", "spira", "--ready"]);
+            assert_eq!(rc, 0, "{out}");
+        }
+        assert_ne!(run(&b, &["show", "sp-onlya"]).0, 0, "B saw A's write");
+        let listed = run(&b, &["list", "--ids", "sp-onlya,sp-both"]).1;
+        assert!(
+            listed.contains("sp-both") && !listed.contains("sp-onlya"),
+            "{listed}"
+        );
+
+        for (w, at) in [(&a, at_a), (&b, at_b)] {
+            let claim = BeadEventKind::Claim {
+                holder: "dwarf-1".into(),
+                lease_until: at + 60,
+                stack: Default::default(),
+                stack_depth: 0,
+                stack_max_depth: 4,
+                persona: None,
+                directed: None,
+                account: None,
+                launch: None,
+            };
+            let (rc, out) = event(w, "sp-both", "READY", claim);
+            assert_eq!(rc, 0, "{out}");
+            let (rc, out) = run(w, &["list", "--ids", "sp-both"]);
+            assert_eq!(rc, 0, "{out}");
+            let row = serde_json::from_str::<serde_json::Value>(&out).unwrap()[0].take();
+            assert_eq!(row["since"], at.to_string(), "{row}");
+            assert_eq!(shown(w, "sp-both")["updated_at"], at.to_string());
+        }
+
+        a.1.advance(61_000);
+        let newest = |w| -> serde_json::Value {
+            let (rc, out) = run(w, &["audits", "--newest", "--window", "30"]);
+            assert_eq!(rc, 0, "{out}");
+            serde_json::from_str::<serde_json::Value>(&out).unwrap()["newest_at"].take()
+        };
+        assert_eq!(
+            newest(&a),
+            serde_json::Value::Null,
+            "A's window is on A's clock"
+        );
+        assert_eq!(newest(&b), at_b, "B's window moved with A's clock");
+        let renew = |until| BeadEventKind::Renew { lease_until: until };
+        let (rc, out) = event(&a, "sp-both", "WORKING", renew(at_a + 600));
+        assert_ne!(rc, 0, "A's lapsed claim was renewed: {out}");
+        let (rc, out) = event(&b, "sp-both", "WORKING", renew(at_b + 600));
+        assert_eq!(rc, 0, "B's claim lapsed with A's clock: {out}");
     }
 
     /// `spira-config` keeps, for the life of the process, the file its first read found, and would
@@ -903,9 +1127,20 @@ mod tests {
         let answers = [
             (
                 "audits",
-                verbs::run(&store, &argv(&["audits", "--limit", "5"])),
+                verbs::run(
+                    &store,
+                    &argv(&["audits", "--limit", "5"]),
+                    crate::control::served::process().now(),
+                ),
             ),
-            ("history", verbs::run(&store, &argv(&["history", "p/"]))),
+            (
+                "history",
+                verbs::run(
+                    &store,
+                    &argv(&["history", "p/"]),
+                    crate::control::served::process().now(),
+                ),
+            ),
             (
                 "list",
                 state::run(&store, &argv(&["list", "--ids", "sp-a"]), &call),
@@ -964,6 +1199,7 @@ mod tests {
             work,
             deadlines,
             task_reads: None,
+            host: crate::control::served::process(),
         };
         let turn = r#"{"state":[{"task":"watch.skew","skey":"k","value":"v","at":1}]}"#;
         let req = crate::serve::Request {
@@ -1062,6 +1298,7 @@ mod tests {
             work,
             deadlines,
             task_reads: None,
+            host: crate::control::served::process(),
         };
         let req = crate::serve::Request {
             argv: ["journal", "turn", TURN].map(String::from).to_vec(),

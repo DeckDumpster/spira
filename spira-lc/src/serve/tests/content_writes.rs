@@ -266,9 +266,14 @@ fn a_primitives_body_is_inlined_as_its_json() {
         task: None,
         request_id: None,
     };
-    super::answer(req, &mut rec, &mut bd, &Content::default(), &|| {
-        Err(String::new())
-    });
+    super::answer(
+        req,
+        &mut rec,
+        &mut bd,
+        &Content::default(),
+        &|| Err(String::new()),
+        crate::control::served::process().now(),
+    );
     assert_eq!(
         rec.0,
         vec![vec![
@@ -299,9 +304,14 @@ fn a_work_requests_body_becomes_its_stdin_trailer_before_actor() {
         request_id: None,
     };
     let mut run = |req| {
-        super::answer(req, &mut rec, &mut bd, &Content::default(), &|| {
-            Err(String::new())
-        });
+        super::answer(
+            req,
+            &mut rec,
+            &mut bd,
+            &Content::default(),
+            &|| Err(String::new()),
+            crate::control::served::process().now(),
+        );
     };
     run(a(
         &["work", "sp-a", "note", "-", "--actor", "sift"],

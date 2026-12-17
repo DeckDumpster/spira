@@ -14,6 +14,7 @@
 //! whose request had a store read ended at the read limit; an absent field is false. The composed verbs (composed.rs) are
 //! answered here too, their bd half included; a verb neither serves is refused, never handed on.
 
+use crate::control::served::Host;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::io::{AsRawFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -420,17 +421,19 @@ pub(crate) struct Door {
     pub(crate) deadlines: Deadlines,
     /// Where the prefixes a task's request read go: `(task, prefixes)`.
     pub(crate) task_reads: Option<TaskReadsSink>,
+    /// What a store close the reply leaves owed is settled on.
+    pub(crate) host: Host,
 }
 
 pub(crate) type TaskReadsSink = Arc<dyn Fn(&str, &[String]) + Send + Sync>;
 
 /// The sink of the served store: the stored sets hold only what this process recorded.
-fn live_task_reads() -> TaskReadsSink {
+fn live_task_reads(host: Host) -> TaskReadsSink {
     static SEEN: std::sync::OnceLock<Arc<crate::task_reads::TaskReads>> =
         std::sync::OnceLock::new();
     let seen = SEEN.get_or_init(Default::default).clone();
     Arc::new(move |task, prefixes| {
-        let Some(Ok(store)) = crate::control::served::configured() else {
+        let Some(Ok(store)) = host.configured() else {
             return;
         };
         if let Err(e) = seen.note(&store, task, prefixes) {
@@ -440,13 +443,13 @@ fn live_task_reads() -> TaskReadsSink {
 }
 
 /// Ends the items the retired persona left, once.
-fn retire_ops_items() {
+fn retire_ops_items(host: Host) {
     let Ok(run_dir) = crate::lifecycle_run_dir() else {
         return;
     };
     let argv = [crate::retire_ops::VERB, "--actor", "spira-lc.serve"];
     let answer = crate::retire_ops::once(&run_dir, || {
-        live_work()(Request {
+        live_work(host.clone())(Request {
             argv: argv.map(String::from).to_vec(),
             stdin: None,
             caller: Default::default(),
@@ -456,7 +459,7 @@ fn retire_ops_items() {
     });
     let Some(answer) = answer else { return };
     crate::callers::settle_owed_with(&answer.owed, &mut |id, reason| {
-        crate::reconcile_content::settle_owed(&mut crate::bd::LiveBd, id, reason)
+        crate::reconcile_content::settle_owed(&mut crate::bd::LiveBd(host.clone()), id, reason)
     });
     // Said last: a reader of this line finds the store closes made.
     eprintln!("{}{}", answer.stderr, answer.stdout.trim_end());
@@ -467,19 +470,20 @@ fn parked_filings() -> Arc<parked::Parked> {
     PARKED.get_or_init(Default::default).clone()
 }
 
-fn live_work() -> Work {
-    parked::parking(direct_work(), parked_filings())
+fn live_work(host: Host) -> Work {
+    parked::parking(direct_work(host), parked_filings())
 }
 
-fn direct_work() -> Work {
-    Arc::new(|req| {
-        let mut local = Local;
+fn direct_work(host: Host) -> Work {
+    Arc::new(move |req| {
+        let mut local = Local(host.clone());
         answer(
             req,
             &mut local,
-            &mut crate::bd::LiveBd,
-            &crate::composed::LiveContent::REQUEST,
+            &mut crate::bd::LiveBd(host.clone()),
+            &crate::composed::LiveContent::request(host.clone()),
             &crate::lifecycle_run_dir,
+            host.now(),
         )
     })
 }
@@ -546,6 +550,7 @@ pub fn run(args: &[String]) -> i32 {
         },
     };
 
+    let host = crate::control::served::process();
     let mut startup = Startup::begin();
     let edges = match compose::Edges::from_process() {
         Ok(edges) => edges,
@@ -561,7 +566,7 @@ pub fn run(args: &[String]) -> i32 {
             return 2;
         }
     };
-    if let Err(e) = compose::compose(edges, &mut |phase| startup.mark(phase)) {
+    if let Err(e) = compose::compose(edges, &host, &mut |phase| startup.mark(phase)) {
         eprintln!("spira-lc serve: {e}");
         return 2;
     }
@@ -579,6 +584,7 @@ pub fn run(args: &[String]) -> i32 {
     let (running, accepting) = std::sync::mpsc::channel::<()>();
     {
         let flights = flights.clone();
+        let host = host.clone();
         let spawned = std::thread::Builder::new()
             .name("lc-accept".into())
             .spawn(move || {
@@ -586,7 +592,7 @@ pub fn run(args: &[String]) -> i32 {
                 accept_then_report(stop, done, || {
                     std::thread::scope(|scope| {
                         accept_until_stopped(&listener, &socket_path, scope, stop, |stream| {
-                            flights.serve(stream, |stream| handle(stream, Instant::now()))
+                            flights.serve(stream, |stream| handle(&host, stream, Instant::now()))
                         })
                     });
                 });
@@ -602,18 +608,18 @@ pub fn run(args: &[String]) -> i32 {
         eprintln!("spira-lc serve: {e}");
     }
     startup.ready(SPANS.get());
-    let _serving = publish_serving();
+    let _serving = publish_serving(&host);
     // Beside the callers, never before them: a long pass must not hold the start.
-    if let Err(e) = std::thread::Builder::new()
-        .name("lc-retire".into())
-        .spawn(retire_ops_items)
-    {
+    if let Err(e) = std::thread::Builder::new().name("lc-retire".into()).spawn({
+        let host = host.clone();
+        move || retire_ops_items(host)
+    }) {
         eprintln!("spira-lc serve: the retired items are not ended this start: {e}");
     }
     let mut seen = None;
     let (drained, answered) = drain(&flights, stop, &finished, DRAIN_BOUND, || {
         seen = Some(Instant::now());
-        end_watches(crate::control::served::configured());
+        end_watches(host.configured());
         crate::store_await::end_all();
         parked_filings().end_all();
     });
@@ -638,7 +644,7 @@ pub(crate) fn keep_record_for_next_start(ledger: Option<&Ledger>) {
 
 /// Says `serve/spira-lc` on this connect and on each later one, so a broker that was down at
 /// the bind is still told while the returned publisher is held.
-fn publish_serving() -> Option<spira_pub::Publisher> {
+fn publish_serving(host: &Host) -> Option<spira_pub::Publisher> {
     let publisher = spira_pub::Publisher::new("lc-serving")
         .inspect_err(|e| eprintln!("spira-lc serve: the start is not published: {e}"))
         .ok()?;
@@ -647,7 +653,7 @@ fn publish_serving() -> Option<spira_pub::Publisher> {
         .inspect_err(|e| eprintln!("spira-lc serve: the release is published as unknown: {e}"))
         .ok()
         .map(|r| r.display().to_string());
-    let serving = serde_json::json!({ "release": release, "at": crate::db::now_epoch() });
+    let serving = serde_json::json!({ "release": release, "at": host.now() });
     publisher.resident();
     publisher.on_connect(move |again| {
         let topic = spira_pub::topics::SERVE_LC;
@@ -1292,18 +1298,19 @@ fn alarm_tick(run: Option<&std::path::Path>) {
     crate::disk::log_line(&run.join("lc-latency.log"), text);
 }
 
-fn handle(stream: UnixStream, accepted: Instant) {
+fn handle(host: &Host, stream: UnixStream, accepted: Instant) {
     let door = Door {
         ledger: LEDGER
             .get()
             .expect("the ledger is set before the socket is bound")
             .clone(),
-        work: live_work(),
+        work: live_work(host.clone()),
         deadlines: DEADLINES
             .get()
             .expect("the deadlines are set before the socket is bound")
             .clone(),
-        task_reads: Some(live_task_reads()),
+        task_reads: Some(live_task_reads(host.clone())),
+        host: host.clone(),
     };
     serve_one(stream, SPANS.get(), accepted, &door);
 }
@@ -1367,7 +1374,13 @@ fn serve_received(
             count_answer(&called, answered);
             counted = Instant::now();
         },
-        &mut |id, reason| crate::reconcile_content::settle_owed(&mut crate::bd::LiveBd, id, reason),
+        &mut |id, reason| {
+            crate::reconcile_content::settle_owed(
+                &mut crate::bd::LiveBd(door.host.clone()),
+                id,
+                reason,
+            )
+        },
     );
     for (step, end) in [
         ("rss_log", logged),
@@ -2058,11 +2071,11 @@ fn read_request(reader: &mut impl BufRead) -> Result<Option<(Request, usize)>, U
 
 /// The primitives, in this process: a composed verb's reads and events never go back out
 /// through the socket.
-struct Local;
+struct Local(Host);
 
 impl crate::callers::Machine for Local {
     fn call(&mut self, args: &[String]) -> (i32, String) {
-        crate::dispatch(args)
+        crate::dispatch_with(&self.0, args)
     }
 }
 
@@ -2090,6 +2103,7 @@ pub(crate) fn answer(
     bd: &mut dyn crate::callers::Bd,
     content: &dyn crate::composed::Content,
     run_dir: &dyn Fn() -> Result<std::path::PathBuf, String>,
+    now: i64,
 ) -> Answer {
     let Request {
         argv,
@@ -2115,7 +2129,6 @@ pub(crate) fn answer(
     }
     let mut body = stdin;
     let mut read_stdin = move || body.take().ok_or_else(|| "nothing was sent".to_string());
-    let now = crate::db::now_epoch();
     let ports = crate::composed::Ports {
         m,
         bd,
