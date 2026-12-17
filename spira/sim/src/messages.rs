@@ -12,14 +12,15 @@ use spira_pub::topics::{bead_state, filter_meets_family, filter_selects, BEAD_ST
 pub const BRIDGE: &str = "lc-serve";
 
 /// The families the world itself publishes; a task's filter meeting none of them hears nothing
-/// from it.
+/// from it. A double that publishes a family adds it here.
 const PUBLISHED: [&str; 3] = [BEAD_STATES, "bead/+/sessions", "rework/+/+"];
 
 pub fn publishes(filter: &str) -> bool {
     PUBLISHED.iter().any(|f| filter_meets_family(filter, f))
 }
 
-/// One message on its way to the subscribers whose filters select its topic.
+/// One message on its way to the subscribers whose filters select its topic. In a run the engine
+/// routes it by each task's declared filters; `to` is who the table found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Delivery {
     pub topic: String,
@@ -281,7 +282,7 @@ mod tests {
                 reason: lifecycle::reason::GateRedReason::SuitesFailed,
                 step: None,
                 message: None,
-                deny: None,
+                deny: Some("d1".into()),
             },
         );
         let sent = t.drain();
@@ -294,6 +295,29 @@ mod tests {
             reworks[0].payload.contains(r#""event":"GateRed""#),
             "{reworks:?}"
         );
+        step(
+            &mut t,
+            &mut row,
+            BeadEventKind::Hold {
+                kind: lifecycle::bead::HoldKind::Manual,
+                cause: lifecycle::reason::HoldCause::ManualHold,
+                detail: Some("lifted by the test".into()),
+            },
+        );
+        assert_eq!(t.drain(), []);
+        step(
+            &mut t,
+            &mut row,
+            BeadEventKind::RejudgeRed {
+                tip: crate::loopworld::tip_of("sp-a", 0),
+                reason: lifecycle::reason::GateRedReason::SuitesFailed,
+                step: None,
+                message: None,
+                deny: Some("d2".into()),
+            },
+        );
+        let again: Vec<String> = t.drain().into_iter().map(|d| d.topic).collect();
+        assert_eq!(again, ["rework/home/sp-a"]);
         t.subscribe("late", &filters("rework/#"));
         assert_eq!(t.drain(), []);
     }
