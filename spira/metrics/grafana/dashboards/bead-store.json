@@ -1157,6 +1157,79 @@
           "refId": "A"
         }
       ]
+    },
+    {
+      "id": 35,
+      "type": "timeseries",
+      "title": "control store call time by verb",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_VM}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 155,
+        "w": 12,
+        "h": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VM}"
+          },
+          "expr": "max by (verb, caller) (max_over_time(spira_lc_call_seconds{verb=~\"$verb\"}[$__interval]))",
+          "legendFormat": "max {{verb}} {{caller}}",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VM}"
+          },
+          "expr": "quantile_over_time(0.99, spira_lc_call_seconds{verb=~\"$verb\"}[$__interval])",
+          "legendFormat": "p99 {{verb}} {{caller}}",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "id": 36,
+      "type": "timeseries",
+      "title": "control store longest wait before work by verb",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_VM}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 155,
+        "w": 12,
+        "h": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VM}"
+          },
+          "expr": "max by (verb, caller) (max_over_time(spira_lc_call_wait_seconds{verb=~\"$verb\"}[$__interval]))",
+          "legendFormat": "{{verb}} {{caller}}",
+          "refId": "A"
+        }
+      ]
     }
   ]
 }

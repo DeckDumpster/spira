@@ -1041,3 +1041,55 @@ fn a_ledgered_writes_span_says_how_long_the_ledger_lock_and_its_disk_took() {
         serve_us(&spans[0], &format!("spira.phase.{phase}_us"));
     }
 }
+
+#[test_id(tw4hn8c)]
+#[test]
+fn each_served_call_yields_its_own_time_and_wait_by_verb_and_caller() {
+    let _env = testkit::env_read();
+    let ten = std::time::Duration::from_secs(10);
+    let serve = |argv: &[&str], caller: &str, waited: std::time::Duration| {
+        let req = super::Request {
+            argv: argv.iter().map(|a| a.to_string()).collect(),
+            stdin: None,
+            caller: Default::default(),
+            task: None,
+            request_id: None,
+        };
+        let now = std::time::Instant::now();
+        let accepted = now.checked_sub(waited).unwrap();
+        let peer = super::Peer {
+            pid: None,
+            uid: None,
+        };
+        let mut called = super::call_request(req, peer, &door_answering(0, None), now, accepted);
+        called.caller = caller.to_string();
+        super::record_served(None, &called, 0, now, ten);
+    };
+    serve(
+        &["reconcile-content"],
+        "source-disk",
+        std::time::Duration::ZERO,
+    );
+    serve(&["work", "sp-abc", "show"], "tw4hn8c", ten);
+
+    let got = crate::slow::take_call_series();
+    let value = |name: &str, verb: &str, caller: &str| {
+        let labels =
+            [("verb", verb), ("caller", caller)].map(|(k, v)| (k.to_string(), v.to_string()));
+        let found: Vec<f64> = got
+            .iter()
+            .filter(|s| s.name == name && s.labels == labels)
+            .map(|s| s.value)
+            .collect();
+        assert_eq!(found.len(), 1, "{name} {verb} {caller}: {got:?}");
+        found[0]
+    };
+    use crate::slow::{CALL_SECONDS, CALL_WAIT_SECONDS};
+    assert_eq!(
+        value(CALL_SECONDS, "reconcile-content", "source-disk"),
+        10.0
+    );
+    assert!(value(CALL_WAIT_SECONDS, "reconcile-content", "source-disk") < 5.0);
+    assert_eq!(value(CALL_SECONDS, "work", "tw4hn8c"), 10.0);
+    assert!(value(CALL_WAIT_SECONDS, "work", "tw4hn8c") >= 10.0);
+}
