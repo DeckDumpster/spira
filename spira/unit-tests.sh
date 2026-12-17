@@ -51,11 +51,6 @@ if [ -f "$ROOT/target/unit-tests.filter" ]; then
   echo "unit-tests: filtered to tests named ${filters[*]}"
 fi
 skips=()
-if [ -f "$ROOT/target/unit-tests.skip" ]; then
-  names=()
-  while IFS= read -r t; do [ -n "$t" ] && skips+=(--skip "$t") && names+=("$t"); done < "$ROOT/target/unit-tests.skip"
-  [ "${#names[@]}" -eq 0 ] || echo "unit-tests: skipped (needs a running system): ${names[*]}"
-fi
 # Each line is `::<id>`: libtest's --skip matches it as a substring in every binary.
 if [ -f "$ROOT/target/unit-tests.deny" ]; then
   denied=()

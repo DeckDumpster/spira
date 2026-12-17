@@ -23,7 +23,6 @@ pub const HANG_KEY: &str = spira_config::unit_tier::COMPILE_HANG_KEY;
 pub const BINS_REL: &str = "target/unit-tests.bins";
 pub const BUILD_REL: &str = "target/unit-tests.build";
 pub const FILTER_REL: &str = "target/unit-tests.filter";
-pub const SKIP_REL: &str = "target/unit-tests.skip";
 pub const DENY_REL: &str = "target/unit-tests.deny";
 /// The round's test step; when present the script `exec`s it in place of `cargo test`.
 pub const RUN_REL: &str = "target/unit-tests.run";
@@ -262,12 +261,6 @@ pub fn write_filter(tree: &Path, tests: Option<&[String]>) -> Result<(), String>
     .map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
-/// Leaves the names the script must skip, one per line, or removes the file when there are
-/// none, so a later run of this tree skips nothing it was not told to.
-pub fn write_skip(tree: &Path, names: &[String]) -> Result<(), String> {
-    write_names(&tree.join(SKIP_REL), tree, names)
-}
-
 /// `::<id>` for each `test:` row of the deny list, the substring `unit-tests.sh` skips; the file
 /// is removed when there are none. Returns the names written.
 pub fn write_deny(
@@ -432,8 +425,12 @@ pub fn denied(output: &str, filter: &str, deny: &[String]) -> bool {
 }
 
 /// The `listed` tests the run's output reports as skipped: left out, so neither run nor passed.
-pub fn left_out(output: &str, listed: &[String]) -> Vec<String> {
-    let skipped = skipped(output);
+/// `filters` is `--tests`: a skip no filter selected was not asked for.
+pub fn left_out(output: &str, listed: &[String], filters: Option<&[String]>) -> Vec<String> {
+    let mut skipped = skipped(output);
+    if let Some(f) = filters {
+        skipped.retain(|n| f.iter().any(|f| n.contains(f.as_str())));
+    }
     listed
         .iter()
         .filter(|l| skipped.iter().any(|n| n.split("::").any(|s| s == *l)))
@@ -863,7 +860,7 @@ fn duration_secs(text: &str) -> Option<f64> {
     any.then_some(total)
 }
 
-/// The record fields a run's `.out` text states: what was compiled, built, skipped and failed.
+/// The record fields a run's `.out` text states: what was compiled, built and failed.
 pub fn read_back(output: &str, rec: &mut gate::unitrecord::UnitRecord) {
     let count = |p: &str| {
         output
@@ -874,15 +871,6 @@ pub fn read_back(output: &str, rec: &mut gate::unitrecord::UnitRecord) {
     rec.compiled = Some(count("Compiling "));
     rec.fresh = Some(count("Fresh ")).filter(|n| *n > 0);
     rec.build_s = build_seconds(output);
-    rec.skipped = output.lines().find_map(|l| {
-        Some(
-            l.strip_prefix("unit-tests: skipped ")?
-                .split_once(": ")?
-                .1
-                .split_whitespace()
-                .count() as u64,
-        )
-    });
     rec.failing = failing(output).into_iter().map(|(n, _)| n).collect();
 }
 
@@ -893,6 +881,16 @@ mod tests {
     const RED: &str = "running 2 tests\ntest a::ok ... ok\ntest a::bad ... FAILED\n\nfailures:\n\n---- a::bad stdout ----\nthread 'a::bad' panicked at src/a.rs:9:5:\nassertion `left == right` failed\n  left: 1\n right: 2\n\nfailures:\n    a::bad\n\nVERDICT RED ran=1 red=unit-tests.sh\n";
 
     const NEXTEST_RED: &str = "    Starting 2 tests across 1 binary\n        PASS [   0.010s] (1/2) a m::ok::taaaaaa\n        FAIL [   0.020s] (2/2) a m::bad::tbbbbbb\n  stdout ───\n    running 1 test\n    test m::bad::tbbbbbb ... FAILED\n  stderr ───\n    thread 'm::bad::tbbbbbb' panicked at src/a.rs:9:5:\n    no broker\n────────────\n     Summary [   0.030s] 2 tests run: 1 passed, 1 failed, 0 skipped\n        FAIL [   0.020s] (2/2) a m::bad::tbbbbbb\ngate-substep unit secs=1\n        SKIP [         ] (───) a::it s::left_out::tcccccc\n        PASS [   0.010s] (1/1) a::it s::fine::tdddddd\n     Summary [   0.010s] 1 test run: 1 passed, 1 skipped\ngate-substep integration secs=1\n";
+
+    #[test_id(tgm5d1a)]
+    #[test]
+    fn a_filtered_run_left_out_only_the_listed_tests_its_filters_select() {
+        let out = "  SKIP [         ] (───) c::it m::boxed_one::t000000\n";
+        let listed = ["boxed_one".to_string()];
+        let f = |w: &str| left_out(out, &listed, Some(&[w.to_string()]));
+        assert_eq!(f("m::"), listed);
+        assert!(f("other").is_empty());
+    }
 
     #[test_id(t67ut3s)]
     #[test]
@@ -1151,18 +1149,6 @@ mod tests {
         assert!(failing_report("test a::ok ... ok\n").is_empty());
     }
 
-    #[test_id(tsxmy5x)]
-    #[test]
-    fn write_skip_writes_the_names_and_removes_the_file_when_none_remain() {
-        let dir = testkit::TempDir::new("skip");
-        let path = dir.path().join(SKIP_REL);
-        write_skip(dir.path(), &["a".into(), "b".into()]).unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "a\nb\n");
-        write_skip(dir.path(), &[]).unwrap();
-        assert!(!path.exists());
-        write_skip(dir.path(), &[]).unwrap();
-    }
-
     #[test_id(tapvgok)]
     #[test]
     fn write_deny_turns_test_rows_into_id_suffixes_and_removes_the_file_when_none() {
@@ -1340,13 +1326,10 @@ mod tests {
     #[test_id(t0l3asb)]
     #[test]
     fn read_back_counts_compiled_units_and_names_the_failing_tests() {
-        let out = "   Compiling a v1\n   Compiling b v1\n    Finished x in 2.0s\nunit-tests: skipped (needs a running system): t1 t2\ntest m::bad ... FAILED\n";
+        let out = "   Compiling a v1\n   Compiling b v1\n    Finished x in 2.0s\ntest m::bad ... FAILED\n";
         let mut r = gate::unitrecord::UnitRecord::default();
         read_back(out, &mut r);
-        assert_eq!(
-            (r.compiled, r.fresh, r.build_s, r.skipped),
-            (Some(2), None, Some(2.0), Some(2))
-        );
+        assert_eq!((r.compiled, r.fresh, r.build_s), (Some(2), None, Some(2.0)));
         assert_eq!(r.failing, vec!["m::bad".to_string()]);
     }
 

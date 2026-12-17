@@ -330,7 +330,7 @@ for it. The file `testenv/container-tests.txt` lists the tests that need a conta
 goes to the container whatever the runner setting, takes every crate that holds the names, and starts the
 container with nested containers. There the tests run one at a time, outside the test sandbox, with
 `SPIRA_VM_CONTAINER_TEST` set, a vfs inner podman and the metrics images pulled; if that setup fails the run
-is `reason=nested-containers`. Every other run leaves them out, and an unfiltered one names them in a
+is `reason=nested-containers`. Every other run leaves them out and names those its selection skipped in a
 `NOT RUN` line and as `not_run=<names>` on the verdict line. In the container
 each unit run mounts its branch's own cargo target volume, or its tree's for a revision that is no local
 branch, so runs alternating between branches never clean each other's builds; the volumes together are

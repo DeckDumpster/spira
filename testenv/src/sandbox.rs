@@ -420,12 +420,12 @@ pub fn needing_container<'a>(filters: &'a [String], listed: &[String]) -> Vec<&'
 /// container; it is empty when the run is simply not a sandbox run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Route {
-    Sandbox { skip: Vec<String> },
+    Sandbox,
     Container { because: String },
 }
 
 /// A filtered run that names a listed test goes to a container that can run containers of its
-/// own, whatever the runner setting; an unfiltered sandbox run skips every listed test.
+/// own, whatever the runner setting.
 pub fn route(
     tests: Option<&[String]>,
     unit_only: bool,
@@ -438,8 +438,7 @@ pub fn route(
     if !because.is_empty() || !unit_only || runner != Runner::Sandbox {
         return Route::Container { because };
     }
-    let skip = tests.map_or_else(|| listed.to_vec(), |_| Vec::new());
-    Route::Sandbox { skip }
+    Route::Sandbox
 }
 
 /// A run's hold on its target: a shared lock on the directory, freed by drop or by the holder
@@ -863,14 +862,9 @@ mod tests {
 
     #[test_id(tmrt8av)]
     #[test]
-    fn an_unfiltered_unit_only_sandbox_run_is_sandboxed_with_the_listed_names_as_its_skip_list() {
+    fn an_unfiltered_unit_only_sandbox_run_is_sandboxed() {
         let listed = names(&["a_run_pushes"]);
-        assert_eq!(
-            route(None, true, Runner::Sandbox, &listed),
-            Route::Sandbox {
-                skip: listed.clone()
-            }
-        );
+        assert_eq!(route(None, true, Runner::Sandbox, &listed), Route::Sandbox);
     }
 
     #[test_id(tnuw5b6)]
@@ -887,11 +881,11 @@ mod tests {
 
     #[test_id(tjv88qk)]
     #[test]
-    fn a_filtered_run_naming_no_listed_test_is_sandboxed_with_nothing_skipped() {
+    fn a_filtered_run_naming_no_listed_test_is_sandboxed() {
         let t = names(&["other"]);
         assert_eq!(
             route(Some(&t), true, Runner::Sandbox, &names(&["a_run_pushes"])),
-            Route::Sandbox { skip: vec![] }
+            Route::Sandbox
         );
     }
 

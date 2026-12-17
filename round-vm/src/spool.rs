@@ -137,6 +137,7 @@ set +e
     crate::run::unit_env_fn!(),
     crate::run::test_docker_fn!(),
     crate::run::stage_bins_fn!(),
+    crate::run::container_fn!(),
     r#"# suites= names packages, or package=test for a failing test: the run is then those tests alone,
 # unless a package is named bare, which keeps every test of the packages named.
 scope_of() {
@@ -209,6 +210,19 @@ integration)
     spira_config::unit_tier_wrapper_build!("unittest"),
     r#" >&2 || { cd "$HOME" && rm -rf "$d"; exit 4; }
     : > "$SPIRA_BATCH_RESULTS/integration-tests.out"
+    # A listed test is ignored in these tiers: testenv runs it, in a fixture that can run containers.
+    listed="$(listed_names "$d")" contained="" run_tiers=1
+    if [ -n "$listed" ] && [ -n "$filters" ]; then
+        rest=""
+        for t in ${filters#-- --exact}; do
+            hit=""
+            for n in $listed; do case "::$t::" in *"::$n::"*) hit="$n" ;; esac; done
+            if [ -n "$hit" ]; then contained="$contained${contained:+,}$hit"; else rest="$rest $t"; fi
+        done
+        if [ -n "$rest" ]; then filters="-- --exact$rest"; else filters="" run_tiers=""; fi
+    elif [ -n "$listed" ]; then
+        contained="$(paste -sd, - <<<"$listed")"
+    fi
     daemon_host="" daemon_scope="$scope"
     case " $scope " in
         " --workspace ") test_docker_ready || { cd "$HOME" && rm -rf "$d"; exit 3; } ;;
@@ -224,6 +238,7 @@ integration)
         if [ -n "$own" ]; then own="-- --exact$own"; else run_own=""; fi
         if [ -n "$theirs" ]; then theirs="-- --exact$theirs"; else run_daemon=""; fi
     fi
+    [ -n "$run_tiers" ] || run_own="" run_daemon=""
     rc=0
     if [ -n "$run_own" ]; then
     CARGO_TARGET_DIR="$HOME/attr-target" test_env "#,
@@ -235,6 +250,15 @@ integration)
         CARGO_TARGET_DIR="$HOME/attr-target" daemon_tests $theirs 2>&1 | round_copy "$SPIRA_BATCH_RESULTS/integration-tests.out" >&2
         drc=${PIPESTATUS[0]}
         [ "$drc" -eq 0 ] || rc=$(daemon_rc "$rc" "$drc")
+    fi
+    if [ -n "$contained" ] && { [ "$rc" -eq 0 ] || [ "$rc" -eq 100 ]; }; then
+        container_run "$contained" "$tenv" HEAD "$d" 2>&1 | round_copy "$SPIRA_BATCH_RESULTS/integration-tests.out" >&2
+        crc=${PIPESTATUS[0]}
+        case "$crc" in
+        0) ;;
+        1) rc=100 ;;
+        *) [ "$rc" -ne 0 ] || rc="$crc" ;;
+        esac
     fi
     cd "$HOME" && rm -rf "$d"
     if [ "$rc" -eq 100 ] || [ "$rc" -eq 101 ]; then echo "red 0 0 - - - $rc" > "$SPIRA_BATCH_RESULTS/integration-tests.result"; exit 5; fi
@@ -1084,6 +1108,41 @@ mod tests {
             "a killed run is a fault, not red"
         );
         assert_eq!(attr_job_rc("unit", 0, "unit-tests.result"), (0, true));
+    }
+
+    #[test_id(tleiujz)]
+    #[test]
+    fn an_integration_probe_of_a_listed_test_runs_it_through_testenv_and_is_red_when_it_fails() {
+        let declare = "for a; do last=$a; done; mkdir -p \"$last/testenv\"; echo first_one > \"$last/testenv/container-tests.txt\"";
+        for (testenv_rc, expected) in [(0, 0), (1, 5), (2, 3)] {
+            let d = TempDir::new();
+            fs::create_dir_all(d.path().join("bin")).unwrap();
+            testkit::write_exe(
+                d.path().join("bin/declare-list"),
+                &format!("#!/bin/bash\n{declare}\n"),
+            );
+            let tenv = d.path().join("home/round-work/target/release");
+            fs::create_dir_all(&tenv).unwrap();
+            testkit::write_exe(
+                tenv.join("testenv"),
+                &format!("#!/bin/bash\n[ \"$1\" = test-bins ] && exit 0\necho \"$*\" > \"$HOME/testenv.args\"; exit {testenv_rc}\n"),
+            );
+            let (rc, _, ran, _) = attr_job_env_with(
+                &d,
+                "integration",
+                "dwarf=boxed::first_one::t000000",
+                0,
+                "integration-tests.result",
+                None,
+                "declare-list \"$@\"",
+            );
+            let args = fs::read_to_string(d.path().join("home/testenv.args")).unwrap();
+            assert!(
+                args.starts_with("--runner container --suites unit-tests --tests first_one HEAD "),
+                "{args}"
+            );
+            assert_eq!((rc, ran.as_str()), (expected, ""), "testenv {testenv_rc}");
+        }
     }
 
     #[test_id(t2zhxk2)]

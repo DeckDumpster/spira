@@ -18,7 +18,8 @@ fn functions() -> String {
         "daemon_tests",
         "test_daemon_record_held",
         "daemon_rc",
-        "container_tests",
+        "listed_names",
+        "container_step",
     ])
     .replace(" 1200 ||", " 0.1 ||")
 }

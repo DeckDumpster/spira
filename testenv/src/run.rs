@@ -2023,9 +2023,9 @@ fn run_recorded(
         args.runner.unwrap_or(s.unit_runner),
         &listed,
     );
-    let (runs_sandboxed, to_container, skip) = match route {
-        crate::sandbox::Route::Sandbox { skip } => (true, String::new(), skip),
-        crate::sandbox::Route::Container { because } => (false, because, Vec::new()),
+    let (runs_sandboxed, to_container) = match route {
+        crate::sandbox::Route::Sandbox => (true, String::new()),
+        crate::sandbox::Route::Container { because } => (false, because),
     };
     // The deny list is the only source of lifecycle state.
     let deny = match handed_deny_list(deps) {
@@ -2040,12 +2040,6 @@ fn run_recorded(
                 stderr(&format!("batch: unit-tests: {e}"));
                 return Finish::fault(2, "unit-deny", 0);
             }
-        }
-    }
-    if unit_only {
-        if let Err(e) = crate::unit::write_skip(&wt.path, &skip) {
-            stderr(&format!("batch: unit-tests: {e}"));
-            return Finish::fault(2, "unit-skip", 0);
         }
     }
     let key_inputs = KeyInputs {
@@ -2178,7 +2172,11 @@ fn run_recorded(
                     (deps.out)(l);
                 }
                 deps.log(&format!("tree already passed at {when} — key batch-{key}"));
+                let out = results.join(format!("{}.out", crate::unit::SCRIPT));
+                let out = fs::read_to_string(out).unwrap_or_default();
+                let not_run = report_left_out(deps, args, &wt.path, &out, rec);
                 return Finish {
+                    named: Named::boxed(None, not_run),
                     cached: Some(when.into()),
                     ..Finish::green(0)
                 };
@@ -2290,7 +2288,13 @@ fn run_recorded(
         active = left;
         if active.is_empty() {
             deps.log("every suite was passed by an earlier attempt of this job — nothing to run");
-            return Finish::green(0);
+            let out = results.join(format!("{}.out", crate::unit::SCRIPT));
+            let out = fs::read_to_string(out).unwrap_or_default();
+            let not_run = report_left_out(deps, args, &wt.path, &out, rec);
+            return Finish {
+                named: Named::boxed(None, not_run),
+                ..Finish::green(0)
+            };
         }
     }
 
@@ -3242,6 +3246,7 @@ fn run_recorded(
         &wt.path,
         &fs::read_to_string(results.join(format!("{}.out", crate::unit::SCRIPT)))
             .unwrap_or_default(),
+        rec,
     );
     let qreds = outcome.quarantined_reds();
     if !qreds.is_empty() {
@@ -3726,10 +3731,7 @@ fn run_sandboxed(
     if ran.rc == Some(gate::compose::NO_NEXTEST_RC) {
         return no_nextest(deps, "sandbox", 0);
     }
-    if let Some(l) = text.lines().find(|l| l.starts_with("unit-tests: skipped ")) {
-        deps.log(l);
-    }
-    let not_run = report_left_out(deps, args, tree, &text);
+    let not_run = report_left_out(deps, args, tree, &text, rec);
     let status = match (ran.timed_out, ran.rc) {
         (true, _) => Status::Timeout,
         (false, Some(0)) => Status::Ok,
@@ -3788,12 +3790,17 @@ fn run_sandboxed(
 }
 
 /// Names, in the log and for the verdict line, the listed tests `output` reports as left out.
-/// A filtered run asks for no others, and one naming a listed test ran it in its own fixture.
-fn report_left_out(deps: &Deps, args: &RunArgs, tree: &Path, output: &str) -> Option<String> {
-    if args.tests.is_some() {
-        return None;
-    }
-    let names = crate::unit::left_out(output, &crate::sandbox::container_tests(tree));
+/// Under `--tests`, only those the filters selected.
+fn report_left_out(
+    deps: &Deps,
+    args: &RunArgs,
+    tree: &Path,
+    output: &str,
+    rec: &std::cell::RefCell<gate::unitrecord::UnitRecord>,
+) -> Option<String> {
+    let listed = crate::sandbox::container_tests(tree);
+    let names = crate::unit::left_out(output, &listed, args.tests.as_deref());
+    rec.borrow_mut().skipped = Some(names.len() as u64);
     if names.is_empty() {
         return None;
     }
