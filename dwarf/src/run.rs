@@ -3946,6 +3946,10 @@ fn fence_command(fence: &Path, run: &Path, prod: Option<&Path>) -> String {
     c
 }
 
+fn statute_hook(home: &Path) -> PathBuf {
+    home.join("hooks").join("statute-check-hook.sh")
+}
+
 /// The command of each fence a session's calls are judged by, whatever tool makes them.
 pub fn fence_commands(
     home: &Path,
@@ -3959,7 +3963,7 @@ pub fn fence_commands(
     for p in [
         fence.clone(),
         home.join("hooks").join("dwarf-amend-block.sh"),
-        home.join("hooks").join("statute-check-hook.sh"),
+        statute_hook(home),
         home.join("script-running-guard.sh"),
     ] {
         if !is_executable(&p) {
@@ -4029,7 +4033,7 @@ pub fn dwarf_settings(
             habit_hook(&habits_bin, HABITS_STOP_TIMEOUT_S)
         ));
     }
-    let statutes = home.join("hooks").join("statute-check-hook.sh");
+    let statutes = statute_hook(home);
     let dwarf_bin = home.parent().unwrap_or(home).join("bin").join("dwarf");
     let pre: Vec<String> = fence_commands(home, run, prod, search, rules)
         .iter()
