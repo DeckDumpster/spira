@@ -7,7 +7,7 @@ mod usage;
 
 pub mod lines;
 
-pub use hook::hook_call;
+pub use hook::{hook_agent, hook_call, hook_session};
 pub use translate::{translate, translate_file, Translator, TOOL};
 pub use usage::{Pump, UsageTail};
 

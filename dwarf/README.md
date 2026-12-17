@@ -185,7 +185,7 @@ no forge tokens). Its `PATH` holds the release's `model-bin/` directory, which h
 the toolchain and the rune's `RUNE_BINS`; a release without `model-bin/work` refuses the start. The `--settings` JSON registers the
 hooks: PostToolUse mail delivery and, for a habits rune, `habits`; PreToolUse `dwarf-fence.sh`,
 `dwarf-amend-block.sh`, `statute-check-hook.sh`, `script-running-guard.sh`, `dwarf search-fence` and, for
-shell calls, `dwarf bash-stdin`. A local session's shell prefix is `dwarf --bound-run` (Command bounds, below). A rune that builds leases one build directory for the bead and points
+shell calls, `dwarf bash-stdin`; PostCompact `statute-check-hook.sh --compacted`. A local session's shell prefix is `dwarf --bound-run` (Command bounds, below). A rune that builds leases one build directory for the bead and points
 `CARGO_TARGET_DIR` at it. Dwarves started together sleep a random jitter first. A pilgrim rune walks the real
 system: when the repository names an MCP server, `pilgrim-login` signs it in to the site before the session
 and the server is released after it (`pilgrim_site.rs`); with no site, nothing runs first.

@@ -1,10 +1,10 @@
 //! The PreToolUse hook: before a decision command runs, show the session the statutes that govern
-//! it. The first call of each verb class in a window is refused with their full text; the retry,
-//! made with the law read, passes and still carries the text as context.
+//! it. A call governed by a statute its reader has not been shown is refused with that text; a
+//! statute already shown is named only, until the session's context is compacted.
 
 use crate::doors::{Contact, Registry, WRITERS};
-use crate::{rank, render, Statute, Vocab};
-use std::path::Path;
+use crate::{rank, render, Ranked, Statute, Vocab};
+use std::path::{Path, PathBuf};
 
 pub const WINDOW_SECS: u64 = 600;
 pub const OVERRIDE: &str = "STATUTE_CHECK_CONSIDERED";
@@ -220,6 +220,9 @@ pub struct Inputs<'a> {
     pub command: &'a str,
     pub description: &'a str,
     pub session: &'a str,
+    /// The subagent making the call: its context is not the session's.
+    pub agent: Option<&'a str>,
+    pub shelf_dir: &'a Path,
     pub persona: &'a str,
     pub own_bead: Option<&'a str>,
     pub cwd: &'a str,
@@ -230,13 +233,42 @@ pub struct Inputs<'a> {
     pub doors_log: &'a Path,
 }
 
-fn state_file(i: &Inputs, class: &str) -> std::path::PathBuf {
-    let key = |s: &str| {
-        s.chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-            .collect::<String>()
-    };
+fn key(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect()
+}
+
+fn state_file(i: &Inputs, class: &str) -> PathBuf {
     i.state_dir.join(key(i.session)).join(key(class))
+}
+
+fn statutes_dir(state_dir: &Path, session: &str) -> PathBuf {
+    state_dir.join(key(session)).join("statutes")
+}
+
+fn statute_file(i: &Inputs, slug: &str) -> PathBuf {
+    statutes_dir(i.state_dir, i.session)
+        .join(
+            i.agent
+                .map_or_else(|| "main".into(), |a| format!("agent_{}", key(a))),
+        )
+        .join(key(slug))
+}
+
+/// Forget what `session` and its subagents were shown: compaction took the text out of context.
+pub fn compacted(state_dir: &Path, session: &str) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(statutes_dir(state_dir, session)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+fn record(path: &Path, content: &str) {
+    if let Some(d) = path.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let _ = std::fs::write(path, content);
 }
 
 fn log_override(i: &Inputs, classes: &[String], why: &str) {
@@ -380,58 +412,85 @@ pub fn decide(
     if hits.is_empty() && !classes.iter().any(|c| c.starts_with("door:")) {
         return Outcome::Pass;
     }
-    let text = render(&hits);
-    let unseen: Vec<&String> = classes.iter().filter(|c| seen_at(i, c).is_none()).collect();
-    if unseen.is_empty() {
+    let new_doors: Vec<&String> = classes
+        .iter()
+        .filter(|c| c.starts_with("door:") && seen_at(i, c).is_none())
+        .collect();
+    // The record holds the text, so an amended statute counts as not shown.
+    let (known, new): (Vec<Ranked>, Vec<Ranked>) = hits.into_iter().partition(|h| {
+        std::fs::read_to_string(statute_file(i, &h.statute.slug))
+            .is_ok_and(|shown| shown == h.statute.text)
+    });
+    let named = (!known.is_empty()).then(|| {
+        format!(
+            "Already shown to this session, and still governing: {}. To print one in full: cat {}/<slug>.txt",
+            known.iter().map(|h| h.statute.slug.as_str()).collect::<Vec<_>>().join(", "),
+            i.shelf_dir.display()
+        )
+    });
+    if new_doors.is_empty() && new.is_empty() {
         for c in &classes {
             if let Some(n) = door_name(c) {
                 log_door(i, &n, tool_of(c), "retried", "");
             }
         }
-        if hits.is_empty() {
-            return Outcome::Pass;
-        }
-        return Outcome::Context(format!(
-            "Statutes governing this decision ({}), shown again:\n\n{text}",
-            classes.join(", ")
-        ));
+        return named.map_or(Outcome::Pass, |n| {
+            Outcome::Context(format!(
+                "Statutes governing this decision ({}). {n}",
+                classes.join(", ")
+            ))
+        });
     }
-    for c in &unseen {
-        let f = state_file(i, c);
-        if let Some(d) = f.parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
-        let _ = std::fs::write(f, i.now.to_string());
+    for c in &new_doors {
+        record(&state_file(i, c), &i.now.to_string());
         if let Some(n) = door_name(c) {
             log_door(i, &n, tool_of(c), "blocked", "");
         }
     }
-    let pointers: Vec<String> = unseen
+    for h in &new {
+        record(&statute_file(i, &h.statute.slug), &h.statute.text);
+    }
+    let pointers: Vec<String> = new_doors
         .iter()
         .filter_map(|c| door_name(c))
         .filter_map(|n| doors?.resource.iter().find(|r| r.name == n))
         .map(|r| r.pointer())
         .collect();
-    let verbs: Vec<&&String> = unseen.iter().filter(|c| !c.starts_with("door:")).collect();
+    let verbs: Vec<String> = classes
+        .iter()
+        .filter(|c| !c.starts_with("door:"))
+        .map(|c| format!("`{c}`"))
+        .collect();
     let mut msg = String::from("statute-check: ");
     for p in &pointers {
         msg.push_str(p);
         msg.push('\n');
     }
+    let within = if new_doors.is_empty() {
+        String::new()
+    } else {
+        format!(" within {} minutes", WINDOW_SECS / 60)
+    };
     if verbs.is_empty() {
         msg.push_str(&format!(
-            "Use the tool, or retry the same command within {} minutes and it will go through.",
-            WINDOW_SECS / 60
+            "Use the tool, or retry the same command{within} and it will go through."
+        ));
+    } else if new.is_empty() {
+        msg.push_str(&format!(
+            "Use the tool, or retry the same command{within} and it will go through. {} is a decision.",
+            verbs.join(", ")
         ));
     } else {
         msg.push_str(&format!(
-            "{} is a decision. The statutes that govern it are below, in full. Read them, then retry the same command within {} minutes and it will go through; if one forbids it, do what it says instead.",
-            verbs.iter().map(|c| format!("`{c}`")).collect::<Vec<_>>().join(", "),
-            WINDOW_SECS / 60
+            "{} is a decision. The statutes that govern it and have not been shown to this session are below, in full. Read them, then retry the same command{within} and it will go through; if one forbids it, do what it says instead.",
+            verbs.join(", ")
         ));
     }
-    if !hits.is_empty() {
-        msg.push_str(&format!("\n\n{text}"));
+    if !new.is_empty() {
+        msg.push_str(&format!("\n\n{}", render(&new)));
+    }
+    if let Some(n) = named {
+        msg.push_str(&format!("\n{n}"));
     }
     msg.push_str(&format!("\nTo proceed with a reason on record instead: {OVERRIDE}=\"<slugs read, and why this complies>\" as a prefix on the command."));
     Outcome::Block(msg)
@@ -590,6 +649,8 @@ mod tests {
             command,
             description: "",
             session: "s",
+            agent: None,
+            shelf_dir: Path::new("shelf"),
             persona: "concierge",
             own_bead: None,
             cwd: "",
@@ -673,5 +734,56 @@ mod tests {
         let events: Vec<&str> = log.lines().map(|l| l.split('\t').nth(4).unwrap()).collect();
         assert_eq!(events, ["blocked", "used-door", "override"], "{log}");
         assert!(log.lines().last().unwrap().ends_with("operator said so"));
+    }
+
+    #[test_id(t01vd22)]
+    #[test]
+    fn a_statute_is_shown_once_until_compaction_and_then_only_named() {
+        let dir = testkit::TempDir::new("statute-once");
+        let statute = |slug: &str, text: &str| Statute {
+            slug: slug.into(),
+            text: text.into(),
+        };
+        let one = Ok(vec![statute("law-rework", "Rework needs a reason.")]);
+        let two = Ok(vec![
+            statute("law-rework", "Rework needs a reason."),
+            statute("law-rework-twice", "A second rework is escalated."),
+        ]);
+        let run = |shelf: &Result<Vec<Statute>, String>, agent, now| {
+            let i = Inputs {
+                agent,
+                ..inputs(&dir, "queue rework sp-1", now, None)
+            };
+            decide(&i, shelf, &Vocab::default(), None)
+        };
+        let blocked = |o: Outcome| match o {
+            Outcome::Block(t) => t,
+            o => panic!("{o:?}"),
+        };
+        assert!(blocked(run(&one, None, 1)).contains("Rework needs a reason."));
+        let Outcome::Context(later) = run(&one, None, 1 + 10 * WINDOW_SECS) else {
+            panic!("a statute already shown does not stop the command");
+        };
+        assert!(
+            later.contains("law-rework") && later.contains("cat shelf/<slug>.txt"),
+            "{later}"
+        );
+        assert!(!later.contains("needs a reason"), "{later}");
+
+        let added = blocked(run(&two, None, 2));
+        assert!(
+            added.contains("escalated") && added.contains("law-rework."),
+            "{added}"
+        );
+        assert!(!added.contains("needs a reason"), "{added}");
+
+        assert!(blocked(run(&one, Some("sub"), 3)).contains("needs a reason"));
+        let amended = Ok(vec![statute("law-rework", "Rework needs two reasons.")]);
+        assert!(blocked(run(&amended, None, 4)).contains("two reasons"));
+
+        compacted(&dir, "s").unwrap();
+        assert!(blocked(run(&one, None, 5)).contains("needs a reason"));
+        assert!(blocked(run(&one, Some("sub"), 6)).contains("needs a reason"));
+        compacted(&dir, "never-seen").unwrap();
     }
 }

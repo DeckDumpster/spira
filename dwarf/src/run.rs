@@ -3946,6 +3946,13 @@ pub fn dwarf_settings(
             command_hook(&format!("{dwarf} bash-stdin"), 5)
         ));
     }
+    let statutes = home.join("hooks").join("statute-check-hook.sh");
+    if is_executable(&statutes) {
+        hooks.push_str(&format!(
+            ", \"PostCompact\": [{{\"hooks\": [{}]}}]",
+            fence_hook(&format!("{} --compacted", statutes.display()))
+        ));
+    }
     if !pre.is_empty() {
         let mut groups = vec![format!("{{\"hooks\": [{}]}}", pre.join(", "))];
         groups.extend(bash_group);
@@ -4082,6 +4089,12 @@ mod tests {
         let hook = d.join("hooks").join("statute-check-hook.sh");
         testkit::write_exe(&hook, "#!/bin/sh\n");
         assert_eq!(pre(&d), [hook.display().to_string()]);
+        let json = dwarf_settings(&d, Path::new("r/run"), None, false, None, None, None);
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            v["hooks"]["PostCompact"][0]["hooks"][0]["command"],
+            format!("{} --compacted", hook.display())
+        );
     }
 
     #[test_id(tqm7qpq)]
