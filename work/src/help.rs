@@ -226,6 +226,14 @@ pub static ENTRIES: &[Entry] = &[
         refusals: &[],
     },
     Entry {
+        verb: "issue",
+        does: "Prints a GitHub issue and its comments, private repositories included.",
+        when: "The request, or something it links to, names an issue.",
+        args: &["#<n> | <owner>/<repo>#<n> | <the issue's address>"],
+        checks: &["the repository belongs to the owner of your own item's repository"],
+        refusals: &[],
+    },
+    Entry {
         verb: "sheet",
         does: "Hand in the cover sheet. The request then goes to a builder, back with your question, or is closed.",
         when: "Once, when the sheet is filled in.",
@@ -558,8 +566,10 @@ pub fn help_requested(verb: &str, args: &[String]) -> Option<String> {
 }
 
 /// The commands a builder uses, in the order it meets them.
-const BUILDER: &[&str] = &["show", "test", "checks", "submit", "logs", "ask", "note"];
-const SKULD: &[&str] = &["show", "read", "search", "sheet"];
+const BUILDER: &[&str] = &[
+    "show", "issue", "test", "checks", "submit", "logs", "ask", "note",
+];
+const SKULD: &[&str] = &["show", "issue", "read", "search", "sheet"];
 
 /// What `persona` is told of its tools: each command's own description, and nothing written twice.
 ///

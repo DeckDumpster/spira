@@ -526,6 +526,7 @@ pub const BOUND_VERBS: &[&str] = &[
     "logs",
     "cite-check",
     "sheet",
+    "issue",
 ];
 
 /// The verbs that name their own target (sp-st0mm): reads of other beads, a lane persona's
@@ -573,6 +574,7 @@ pub const VERBS: &[&str] = &[
     "logs",
     "cite-check",
     "sheet",
+    "issue",
     "ask",
     "read",
     "list",
@@ -1247,7 +1249,7 @@ pub fn build_request_in(
             }
             req.extend(["--actor".to_string(), actor.to_string()]);
         }
-        "done" | "blocked" | "superseded-by" | "ack" | "logs" => {
+        "done" | "blocked" | "superseded-by" | "ack" | "logs" | "issue" => {
             req.extend(verb_args.iter().cloned());
             req.extend(["--actor".to_string(), actor.to_string()]);
         }

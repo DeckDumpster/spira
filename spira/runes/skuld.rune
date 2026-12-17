@@ -17,7 +17,6 @@ RUNE_MODEL=claude-opus-5-5
 
 RUNE_REACTIVE=1
 
-RUNE_TIMEOUT_SECONDS=2400
 RUNE_LEASE_MINUTES=45
 RUNE_HEARTBEAT_SECONDS=30
 
@@ -25,7 +24,7 @@ RUNE_HEARTBEAT_SECONDS=30
 # no leading `*`, whose wildcard would admit any command after it. git log and diff run unasked
 # unless denied, and --output writes.
 RUNE_PERMISSIONS=enforced
-RUNE_TOOLS="Bash(work prime),Bash(work show*),Bash(work read *),Bash(work search *),Bash(work sheet*),Bash(work ack *),Bash(work blocked*),Bash(work help*),Bash(git show*),Bash(git grep*),Bash(git ls-tree*),Bash(cat *),Bash(head *),Bash(tail *),Bash(ls *),Bash(grep *),Bash(wc *),Read,Glob,Grep,WebFetch,Edit(/{{SCRATCH}}/**)"
+RUNE_TOOLS="Bash(work prime),Bash(work show*),Bash(work read *),Bash(work search *),Bash(work issue *),Bash(work note*),Bash(work sheet*),Bash(work ack *),Bash(work blocked*),Bash(work help*),Bash(git show*),Bash(git grep*),Bash(git ls-tree*),Bash(cat *),Bash(head *),Bash(tail *),Bash(ls *),Bash(grep *),Bash(wc *),Read,Glob,Grep,WebFetch,Edit(/{{SCRATCH}}/**)"
 RUNE_DENIED_TOOLS="Bash(git* -O*),Bash(git*--op*),Bash(git*--out*),Bash(git log*),Bash(git diff*),Bash(git blame*)"
 RUNE_PROJECT_INSTRUCTIONS=none
 

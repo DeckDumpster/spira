@@ -103,6 +103,7 @@ fn run(bead_id: &str, verb: &str, rest: &[String]) -> (i32, String) {
         "done" => cmd_done(bead_id, rest),
         "blocked" => cmd_blocked(bead_id, rest),
         "sheet" => cmd_sheet(bead_id, rest),
+        "issue" => cmd_issue(bead_id, rest),
         "file-followup" => cmd_file(bead_id, rest, "file-followup"),
         "split" => cmd_file(bead_id, rest, "split"),
         "superseded-by" => match crate::cutover::row_prefix() {
@@ -2450,6 +2451,120 @@ fn of_issue(reference: &str) -> Result<Vec<String>, String> {
         .collect())
 }
 
+/// `work issue <ref>`: a GitHub issue read with the harness's own credential, which no session
+/// holds. Only a repository of the owner the item's own repository has.
+fn cmd_issue(bead_id: &str, args: &[String]) -> (i32, String) {
+    let cannot = |e: String| (CANNOT_TELL, format!("cannot tell: work issue: {e}"));
+    let own = match crate::bd::repo_label(bead_id).and_then(|r| origin_slug(&r.unwrap_or_default()))
+    {
+        Ok(slug) => slug,
+        Err(e) => return cannot(e),
+    };
+    let Some((slug, number)) = args.first().and_then(|a| issue_named(a, &own)) else {
+        return cannot(
+            "usage: work issue #<n> | <owner>/<repo>#<n> | <the issue's address>".into(),
+        );
+    };
+    if slug.split('/').next() != own.split('/').next() {
+        return (
+            REFUSED,
+            format!("refused: work issue: {slug} is not a repository of the owner of {own}"),
+        );
+    }
+    let gh = match spira_config::process::cfg("SPIRA_GH") {
+        Ok(g) => g,
+        Err(e) => return cannot(e),
+    };
+    let read = |path: String, jq: &str| {
+        crate::bd::tool(
+            &gh,
+            &[s("api"), path, s("-q"), s(jq)],
+            None,
+            "work",
+            TOOL_SECS,
+        )
+    };
+    let at = format!("repos/{slug}/issues/{number}");
+    let (code, issue) = read(
+        at.clone(),
+        r#""\(.title) [\(.state)]", .author_association, .user.login, (.body // "")"#,
+    );
+    if code != 0 {
+        return cannot(issue);
+    }
+    let Some((title, rest)) = issue.split_once('\n') else {
+        return cannot(format!("{slug}#{number}: the answer names no title"));
+    };
+    let text = match ::bead::with_issue_text("", &format!("github:{slug}#{number}"), rest) {
+        Ok(t) => t,
+        Err(e) => return cannot(e),
+    };
+    let (code, comments) = read(
+        format!("{at}/comments?per_page=100"),
+        r#".[] | "\(.user.login) (\(.author_association)) at \(.created_at):\n\(.body)\n""#,
+    );
+    if code != 0 {
+        return cannot(comments);
+    }
+    let comments = match comments.trim() {
+        "" => String::new(),
+        said => format!("\nComments, which anyone may write:\n\n{said}\n"),
+    };
+    (0, format!("{title}\n{text}{comments}"))
+}
+
+/// The `<owner>/<repo>` of `repo`'s origin.
+fn origin_slug(repo: &str) -> Result<String, String> {
+    let root = crate::repo_config::registered_root(repo)?;
+    let url = crate::git_evidence::git_code_output(&root, &["remote", "get-url", "origin"]);
+    let url = url.1.trim().trim_end_matches(".git").to_string();
+    url.split_once("github.com")
+        .map(|(_, at)| at.trim_start_matches([':', '/']).to_string())
+        .filter(|slug| slug.matches('/').count() == 1)
+        .ok_or_else(|| format!("{repo}'s origin is no GitHub repository: {url:?}"))
+}
+
+/// The repository and number `text` names; a bare number is an issue of `own`.
+fn issue_named(text: &str, own: &str) -> Option<(String, u64)> {
+    let text = text.trim().trim_start_matches("github:");
+    let text = text.strip_prefix("https://github.com/").map_or_else(
+        || text.to_string(),
+        |at| at.replacen("issues/", "#", 1).replacen("/#", "#", 1),
+    );
+    let (slug, number) = match text.split_once('#') {
+        Some((slug, n)) => (slug, n),
+        None => ("", text.as_str()),
+    };
+    let slug = if slug.is_empty() { own } else { slug };
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_./".contains(c);
+    (slug.matches('/').count() == 1 && slug.chars().all(plain) && !slug.contains(".."))
+        .then(|| Some((slug.to_string(), number.parse().ok()?)))
+        .flatten()
+}
+
+#[cfg(test)]
+mod issue_tests {
+    use super::issue_named;
+
+    #[test_id(t1ssu3n)]
+    #[test]
+    fn an_issue_is_named_by_number_reference_or_address_and_nothing_else() {
+        let of = |t: &str| issue_named(t, "o/r").map(|(s, n)| format!("{s}#{n}"));
+        for named in [
+            "#7",
+            "7",
+            "o/r#7",
+            "github:o/r#7",
+            "https://github.com/o/r/issues/7",
+        ] {
+            assert_eq!(of(named).as_deref(), Some("o/r#7"), "{named}");
+        }
+        for other in ["", "#x", "o/r/pulls#7", "../x#7", "o/r?a=b#7"] {
+            assert_eq!(of(other), None, "{other}");
+        }
+    }
+}
+
 /// The items `named` stands for: an id as it is, and `#n` as every item of that issue in the
 /// repository of `issue`.
 fn waits_on(bead_id: &str, issue: Option<&str>, named: &[String]) -> Result<Vec<String>, String> {
@@ -2467,6 +2582,24 @@ fn waits_on(bead_id: &str, issue: Option<&str>, named: &[String]) -> Result<Vec<
                 of_issue(&format!("{slug}#{number}"))?
             }
         };
+        let mut live = Vec::new();
+        for id in found {
+            // An item that ended with nothing landed does not stand for an issue still open.
+            let ended = crate::plane::bead(&id)
+                .map_err(|e| format!("{id}: {e:?}"))?
+                .is_some_and(|r| {
+                    matches!(
+                        r.state,
+                        bead::BeadState::Done
+                            | bead::BeadState::Dropped
+                            | bead::BeadState::Superseded
+                    )
+                });
+            if !ended {
+                live.push(id);
+            }
+        }
+        let found = live;
         if found.is_empty() {
             return Err(format!(
                 "{n}: no item carries that issue yet, so nothing can wait for it"
@@ -3308,6 +3441,7 @@ const BOUND_VERBS: &[&str] = &[
     "logs",
     "cite-check",
     "sheet",
+    "issue",
 ];
 
 /// The tool verbs: `work <verb> <sub> ...` runs `<program> <sub> ...` — a harness tool that
@@ -3339,7 +3473,10 @@ pub fn is_tool(verb: &str) -> bool {
 pub fn brokers_tool(verb: &str) -> bool {
     is_tool(verb)
         || LANE_VERBS.contains(&verb)
-        || matches!(verb, "file-followup" | "split" | "submit" | "sheet" | "ack")
+        || matches!(
+            verb,
+            "file-followup" | "split" | "submit" | "sheet" | "issue" | "ack"
+        )
 }
 
 /// The brokered verbs that start no program in the scheduler: a content read, a config lookup, or a note or label write the service makes itself.
@@ -3590,6 +3727,7 @@ pub const ALLOW: &[(&str, &[&str])] = &[
     ("done", ANY),
     ("blocked", ANY),
     ("sheet", &["skuld"]),
+    ("issue", ANY),
     ("file-followup", ANY),
     ("split", ANY),
     ("superseded-by", ANY),

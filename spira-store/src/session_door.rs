@@ -31,6 +31,7 @@ pub const BOUND_VERBS: &[&str] = &[
     "logs",
     "cite-check",
     "sheet",
+    "issue",
 ];
 
 pub const LANE_VERBS: &[&str] = &[
