@@ -7,7 +7,8 @@ use crate::model::{
 };
 use crate::ports::{Bd, ExistingIssues, Http, Lifecycle, Mail, PageHold, Repo, Seen, Stamp};
 use crate::store::{shown_labels, KnownRef};
-use bead::issue::epic;
+pub use bead::issue::as_written as work_body;
+use bead::issue::{epic, web_address};
 use lifecycle::bead::BeadState;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -1164,18 +1165,6 @@ pub fn promoted_reason(accept_actor: &str) -> String {
 /// The close reason of an untrusted record whose issue a trusted login reopened.
 pub fn reopened_reason(actor: &str) -> String {
     format!("Promoted: the issue was reopened by a trusted login ({actor})")
-}
-
-/// Where an issue is read on the web.
-fn web_address(ext_ref: &str) -> String {
-    let at = ext_ref.strip_prefix("github:").unwrap_or(ext_ref);
-    let (repo, number) = at.split_once('#').unwrap_or((at, ""));
-    format!("https://github.com/{repo}/issues/{number}")
-}
-
-/// A work filing's body: the issue as its author wrote it, under where it came from.
-pub fn work_body(ext_ref: &str, login: &str, body: &str) -> String {
-    format!("{} by {login}\n\n{body}\n", web_address(ext_ref))
 }
 
 /// The request filed when a settled issue is reopened: the issue as written, the beads it

@@ -319,14 +319,25 @@ pub fn issue_ref(text: &str) -> Result<&str, String> {
     }
 }
 
-/// `typed` followed by `issue_body` exactly as read, inside the untrusted-text fence, with the
-/// sha256 of that body ahead of it as the intake writes it.
-pub fn with_issue_text(typed: &str, reference: &str, issue_body: &str) -> Result<String, String> {
-    Ok(format!(
-        "{}\n\nIngested from {reference}\n{}",
-        typed.trim_end(),
-        drafts::issue::epic::fenced("the issue", issue_body)?
-    ))
+/// `typed` followed by the issue as its author wrote it. `read` is the author's association, the
+/// login and the body, a line each for the first two. An author the repository does not know is
+/// fenced as data.
+pub fn with_issue_text(typed: &str, reference: &str, read: &str) -> Result<String, String> {
+    let mut parts = read.splitn(3, '\n');
+    let (Some(association), Some(login), Some(body)) = (parts.next(), parts.next(), parts.next())
+    else {
+        return Err("its answer names no author and body".into());
+    };
+    let body = if drafts::issue::epic::association_trusted(association) {
+        body.to_string()
+    } else {
+        drafts::issue::epic::fenced("the issue", body)?
+    };
+    let typed = match typed.trim() {
+        "" => String::new(),
+        said => format!("{said}\n\n"),
+    };
+    Ok(typed + &drafts::issue::as_written(reference, login, &body))
 }
 
 /// Whether `body` holds the intake fence line on a line of its own.
