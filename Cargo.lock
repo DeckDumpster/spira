@@ -4179,7 +4179,9 @@ dependencies = [
  "spira-store",
  "spira-test-id",
  "system-paths",
+ "testenv",
  "testkit",
+ "toml",
  "tsd",
 ]
 

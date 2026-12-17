@@ -362,7 +362,7 @@ fn load_layered(spec: &str) -> Result<(SpiraToml, Vec<String>), String> {
 }
 
 /// The layers `spec` names, read and merged, and nothing else: no schema, no registry.
-pub(crate) fn merge_layers(spec: &str) -> Result<toml::map::Map<String, toml::Value>, String> {
+pub fn merge_layers(spec: &str) -> Result<toml::map::Map<String, toml::Value>, String> {
     merge_texts(&read_layers(spec)?)
 }
 
