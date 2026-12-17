@@ -21,6 +21,7 @@ use rebase_stale::engine::{self, Config};
 use rebase_stale::resolve::Rules;
 use rebase_stale::said::said;
 use rebase_stale::seam::{LibSeam, Seam};
+use spira_config::bounded::CALL_TIMEOUT_SECS;
 use spira_config::process::cfg;
 
 const LOCK_WAIT: Duration = Duration::from_secs(60);
@@ -165,6 +166,7 @@ fn dispatch() -> ExitCode {
         git_name,
         git_email,
         lock_wait: LOCK_WAIT,
+        git_deadline: CALL_TIMEOUT_SECS,
         run: run.clone(),
     };
     let (lc, queue) = match spira_store::lifecycle_row::lc_bin()
