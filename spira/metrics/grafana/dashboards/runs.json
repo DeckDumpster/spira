@@ -332,6 +332,47 @@
           "refId": "C"
         }
       ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "First request of a session: prompt tokens by rune and repo",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_VM}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 40,
+        "w": 24,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VM}"
+          },
+          "expr": "quantile_over_time(0.5, dwarf_first_request_tokens[$__range])",
+          "legendFormat": "{{rune}} {{repo}} p50",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VM}"
+          },
+          "expr": "max_over_time(dwarf_first_request_tokens[$__range])",
+          "legendFormat": "{{rune}} {{repo}} max",
+          "refId": "B"
+        }
+      ]
     }
   ]
 }

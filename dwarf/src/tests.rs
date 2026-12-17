@@ -494,7 +494,7 @@ pub(crate) mod verdict_run {
 
     #[test_id(tq4m9ke)]
     #[test]
-    fn a_rune_that_enforces_its_tools_is_refused_what_they_do_not_name_and_no_other_rune_is() {
+    fn a_session_is_offered_only_its_runes_tools_and_refused_unlisted_calls_only_when_enforced() {
         let argv = |vars: &[(&str, &str)]| {
             let declared = vars
                 .iter()
@@ -528,6 +528,22 @@ pub(crate) mod verdict_run {
             assert_eq!(after(&enforced, flag).as_deref(), Some(value), "{flag}");
         }
         assert!(!enforced.contains(&skip), "{enforced:?}");
+        assert_eq!(
+            after(&enforced, "--tools").as_deref(),
+            Some("Edit,Read,Skill,Write")
+        );
+        assert!(enforced.contains(&"--strict-mcp-config".to_string()));
+        let settings: serde_json::Value =
+            serde_json::from_str(&after(&enforced, "--settings").unwrap()).unwrap();
+        assert_eq!(settings["disableBundledSkills"], true);
+        assert_eq!(settings["syncClaudeAiSkills"], false);
+        assert_eq!(settings["skillOverrides"]["plugin-authoring"], "off");
+
+        let graph = argv(&[
+            ("RUNE_TOOLS", "Bash(git log*),Bash(ls*),TodoWrite"),
+            ("RUNE_PROJECT_INSTRUCTIONS", "none"),
+        ]);
+        assert_eq!(after(&graph, "--tools").as_deref(), Some("Bash,TodoWrite"));
 
         let plain = argv(&[("RUNE_TOOLS", "Read")]);
         assert!(plain.contains(&skip), "{plain:?}");
@@ -4816,7 +4832,16 @@ pub(crate) mod verdict_run {
                 .get("CLAUDE_CONFIG_DIR")
                 .map(|d| format!(" CLAUDE_CONFIG_DIR={d}"))
                 .unwrap_or_default();
-            self.0.lock().unwrap().push(format!("launch {tools}{dir}"));
+            let servers = spec
+                .args
+                .iter()
+                .position(|a| a == "--mcp-config")
+                .map(|i| format!(" mcp-config={}", spec.args[i + 1]))
+                .unwrap_or_default();
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("launch {tools}{dir}{servers}"));
             0
         }
     }
@@ -4894,7 +4919,10 @@ pub(crate) mod verdict_run {
             .iter()
             .find(|c| c.starts_with("launch "))
             .expect("launched");
-        assert!(launch.ends_with(",mcp__shop"), "{launch}");
+        assert!(launch.contains(",mcp__shop "), "{launch}");
+        let (_, servers) = launch.split_once(" mcp-config=").expect("named");
+        let servers: serde_json::Value = serde_json::from_str(servers).unwrap();
+        assert_eq!(servers["mcpServers"]["shop"]["type"], "http", "{launch}");
         let order: Vec<&str> = calls
             .iter()
             .map(|c| {
@@ -4943,7 +4971,7 @@ pub(crate) mod verdict_run {
             ]
         );
         assert!(
-            calls[2].ends_with(&pair) && calls[2].contains(",mcp__shop"),
+            calls[2].contains(&pair) && calls[2].contains(",mcp__shop"),
             "{calls:?}"
         );
     }

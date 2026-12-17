@@ -41,6 +41,11 @@ struct Rule<'a> {
     spec: Option<&'a str>,
 }
 
+/// The tool each rule of `list` names, its spec dropped.
+pub(crate) fn tool_names(list: &str) -> impl Iterator<Item = &str> {
+    rules(list).into_iter().map(|r| r.tool)
+}
+
 fn rules(list: &str) -> Vec<Rule<'_>> {
     let mut out = Vec::new();
     let (mut depth, mut from) = (0i32, 0);

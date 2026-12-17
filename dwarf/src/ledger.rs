@@ -89,6 +89,8 @@ pub struct SessionFields {
     pub out_tok: Option<i64>,
     pub think_tok: Option<i64>,
     pub cost_usd: Option<f64>,
+    /// The prompt tokens of the first request. Not on the ledger line.
+    pub first_request_tok: Option<i64>,
     /// The launch profile and model a profiled run ran on.
     pub launch: Option<(String, String)>,
 }
@@ -154,6 +156,10 @@ pub fn session_fields(saga: &[Entry]) -> SessionFields {
         out_tok: r(sum(&|s| &s.output_tokens), 1.0),
         think_tok: r(sum(&|s| &s.thinking_tokens), 1.0),
         cost_usd: last(&|s| &s.cost_usd_total),
+        first_request_tok: saga.iter().find_map(|e| match &e.body {
+            Body::StillWorking { context_tokens, .. } => context_tokens.value().copied(),
+            _ => None,
+        }),
         launch: None,
     }
 }
@@ -221,6 +227,7 @@ mod tests {
             out_tok: Some(30),
             think_tok: Some(0),
             cost_usd: Some(0.12345),
+            first_request_tok: None,
             launch: None,
         };
         l.done(4, "ops", "sweep", 1, "sweep", &f);
@@ -324,6 +331,19 @@ mod tests {
             session_fields(&[]).render(),
             SessionFields::default().render()
         );
+        let asked = |n: i64| {
+            Entry::new(
+                0,
+                Body::StillWorking {
+                    busy: saga::Busy::Model,
+                    moved: true,
+                    request: Told::Not,
+                    context_tokens: Told::of(Some(n)),
+                },
+            )
+        };
+        let f = session_fields(&[asked(31_000), asked(52_000)]);
+        assert_eq!(f.first_request_tok, Some(31_000));
     }
 
     #[test_id(ttekxpk)]

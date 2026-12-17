@@ -130,6 +130,8 @@ pub struct State {
     pub result_pending: Option<String>,
     /// The claude session id this run launched or resumed (empty before launch).
     pub session_id: String,
+    /// The session carries on an earlier one, so its first request holds that conversation.
+    pub resumed: bool,
     pub session_rc: i32,
     /// The launcher call's own wall time; `None` when no session launched, where
     /// [`State::claimed_at`] stands in.
@@ -551,6 +553,7 @@ impl<'a> Run<'a> {
         self.ledger
             .done(self.now(), self.f(), &self.s.bead, rc, status, &fields);
         self.meter_after_submit(status);
+        self.meter_first_request(&fields);
         trace::tsd_dwarf_session(
             self.d.exec,
             &self.run_dir().display().to_string(),
@@ -561,6 +564,17 @@ impl<'a> Run<'a> {
             &fields,
         );
         self.rapid_recur_check();
+    }
+
+    fn meter_first_request(&self, fields: &ledger::SessionFields) {
+        let Some(tokens) = fields.first_request_tok.filter(|_| !self.s.resumed) else {
+            return;
+        };
+        spira_otel::metrics::process::gauge(
+            "dwarf_first_request_tokens",
+            tokens as f64,
+            &[("rune", self.f()), ("repo", &self.s.repo_name)],
+        );
     }
 
     /// A submitted run's two holds on its build slot after `work submit`: the session still
@@ -2967,6 +2981,8 @@ impl<'a> Run<'a> {
         a.extend(s(&["--model", &model]));
         let scratch = Self::session_scratch(self.run_dir(), &self.s.bead);
         a.extend(self.rune.permission_args(&scratch));
+        // No server the sign-in's account or config directory holds: only one named on this argv.
+        a.push("--strict-mcp-config".into());
         let rules = self.rune.fenced_rules(&scratch);
         if self.rune.project_instructions == "none" {
             a.extend(s(&["--setting-sources", "user"]));
@@ -3204,8 +3220,8 @@ impl<'a> Run<'a> {
                 )
             })
             .flatten();
-        if let Some((name, _)) = &site {
-            pilgrim_site::allow_server(&mut argv, name);
+        if let Some((name, url)) = &site {
+            pilgrim_site::attach_server(&mut argv, name, url);
         }
         let mut login = String::new();
         let (prog, args, mut spec_env) = {
@@ -3683,6 +3699,7 @@ impl<'a> Run<'a> {
                     self.f(),
                     session.id
                 ));
+                self.s.resumed = true;
                 let args = s(&["--resume", &session.id]);
                 (session.id, args)
             }
@@ -4177,6 +4194,9 @@ pub fn fence_commands(
     out
 }
 
+/// Turns off the skills the account syncs down and those the agent program ships.
+const OWN_SKILLS_ONLY: &str = r#""disableBundledSkills": true, "syncClaudeAiSkills": false, "skillOverrides": {"plugin-authoring": "off"}"#;
+
 /// `dwarf_settings`: the --settings JSON, spelled as python's json.dumps spells it.
 pub fn dwarf_settings(
     home: &Path,
@@ -4255,7 +4275,7 @@ pub fn dwarf_settings(
         })
         .unwrap_or_default();
     format!(
-        "{{\"hooks\": {{{hooks}}}, \"env\": {{\"BASH_DEFAULT_TIMEOUT_MS\": \"1800000\", \"BASH_MAX_TIMEOUT_MS\": \"3600000\", \"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS\": \"1\"{prefix}}}}}"
+        "{{{OWN_SKILLS_ONLY}, \"hooks\": {{{hooks}}}, \"env\": {{\"BASH_DEFAULT_TIMEOUT_MS\": \"1800000\", \"BASH_MAX_TIMEOUT_MS\": \"3600000\", \"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS\": \"1\"{prefix}}}}}"
     )
 }
 

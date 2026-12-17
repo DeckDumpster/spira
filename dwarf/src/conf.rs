@@ -77,13 +77,37 @@ impl Rune {
             .then(|| (fill(&self.tools), fill(&self.denied_tools)))
     }
 
-    /// The agent's flags for what this rune's model may do. Unenforced, `tools` only says what
-    /// runs unasked and nothing is refused.
+    /// The built-in tools the session is offered: those `tools` names, and the skill tool where
+    /// the repository's own skills load.
+    fn offered_tools(&self) -> String {
+        let mut names = std::collections::BTreeSet::new();
+        for name in crate::tools_fence::tool_names(&self.tools) {
+            // A rule on either writing tool covers both.
+            if name == "Edit" || name == "Write" {
+                names.extend(["Edit", "Write"]);
+            } else {
+                names.insert(name);
+            }
+        }
+        if self.project_instructions != "none" {
+            names.insert("Skill");
+        }
+        names.into_iter().collect::<Vec<_>>().join(",")
+    }
+
+    /// The agent's flags for what this rune's model is offered and may do. Unenforced, no call of
+    /// an offered tool is refused.
     pub fn permission_args(&self, scratch: &Path) -> Vec<String> {
         let tools = self
             .tools
             .replace("{{SCRATCH}}", &scratch.display().to_string());
-        let mut a = vec!["--allowedTools", tools.as_str()];
+        let offered = self.offered_tools();
+        let mut a = vec![
+            "--tools",
+            offered.as_str(),
+            "--allowedTools",
+            tools.as_str(),
+        ];
         if self.enforced {
             // Reads anywhere: a session reads logs outside its worktree. Writes stay with `tools`.
             a.extend(["--permission-mode", "dontAsk", "--add-dir", "/"]);
