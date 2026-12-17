@@ -576,7 +576,11 @@ impl Image {
         let mut files = programs.clone();
         programs.push(testkit::bin_exe("repo-contract"));
         for program in &programs {
-            let linked = Command::new("ldd").arg(program).output().unwrap();
+            // What `ldd` asks of the loader: the libraries, without running the program.
+            let linked = Command::new(program)
+                .env("LD_TRACE_LOADED_OBJECTS", "1")
+                .output()
+                .unwrap();
             files.extend(
                 String::from_utf8_lossy(&linked.stdout)
                     .split_whitespace()
