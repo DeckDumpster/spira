@@ -23,7 +23,12 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
   [release](../release/README.md)
 - **Actor**: (1) the identity an event names as its sender; (2) in the simulator, one pass of a periodic job
   on the event loop. [lifecycle](components/lifecycle.md), [simulator](components/simulator.md)
+- **Adapter**: the part between Spira and an agent. It turns the agent's output into a saga; on a registered
+  executor the adapter program also answers the executor verbs. The one shipped reads Claude Code.
+  [dwarf](../dwarf/README.md)
 - **Admission slot**: one of `SPIRA_CERTIFY_PAR` host-wide permits to run a gate. [gate](../gate/README.md)
+- **Agent**: the coding agent a session runs, started as a program: the one the rune's `agent` names
+  (`persona.<rune>.agent`), else `SPIRA_AGENT` (default `claude`). [dwarf](../dwarf/README.md)
 - **Alarm**: a retained topic `alarm/<key>` that stands while a condition is true and is cleared when it
   ends. [detection and repair](components/detection-and-repair.md)
 - **Allow list (shrink-only)**: a per-rule record of existing violations that may lose entries and never
@@ -214,6 +219,8 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
   [runtime](components/runtime.md), [lifecycle](components/lifecycle.md)
 - **Evidence pack**: what a mender is given: the output tail, the implicated members and known environment
   signatures. [mender](../mender/README.md)
+- **Executor**: where a rune's item sessions run: `local`, a process on this host and the default, or an
+  `[executor.<name>]` registered in the config document with an adapter program. [dwarf](../dwarf/README.md)
 - **Exit 75 / 77**: no verdict (the thing was not tested) / skipped.
   [scripts, units and workflows](components/scripts-units-and-workflows.md)
 - **Express**: a flag on a lifecycle row that puts the bead first in claim order.
@@ -495,6 +502,8 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
   `MATCH`, `METRIC`, `RUN`, stored under `sop-<name>`. [sop](../sop/README.md)
 - **Rune**: a persona: a key file (`<name>.rune`) plus a prompt template (`<name>.md`).
   [dwarves and work](components/dwarves-and-work.md)
+- **Saga**: the record of one session, one entry per line at `<run>/<bead>.saga`, headed by a mark for each
+  attempt; everything that reads a session reads it. [dwarf](../dwarf/README.md)
 - **Salvage**: saving a worktree's uncommitted work under `<run>/reaped/` before removal. [hel](../hel/README.md)
 - **Scenario**: a TOML file describing a simulator run: a loop world or a call world.
   [simulator](components/simulator.md)

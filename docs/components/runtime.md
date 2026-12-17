@@ -15,6 +15,20 @@ gives the operator the verbs to stop, start, drain and resume it. The work the l
 | `watchdog` | the one check outside the loop; restarts the scheduler and raises an alarm | [README](../../watchdog/README.md) |
 | `spira-ctrl` | the record of what an operator has suspended on purpose | [README](../../spira-ctrl/README.md) |
 | `spira-world` | `world`, `dwarves` and `slay`: stop, start, drain, limit, and stop one dwarf | [README](../../spira-world/README.md) |
+| `decider` | The contract a task decides under: event, time and declared facts in; effects, carried state and next wake out. | — |
+| `deciders` | What each task decides, one subdirectory per task with its `task.toml`. | — |
+| `task-declaration` | Reads the `task.toml` files that declare each task: name and default mode. | — |
+| `task-kernel` | What every task shares: the task row, pinned settings, the effect runner and the task kit for tests. | — |
+| `task-names` | The act a decision asks for, the fixed task names and hand-off names. | — |
+| `runtime-host` | The scheduler's host machinery: settings, registration, control socket, status, sink and event sources. | — |
+| `runtime-watchers` | The checks the engine runs for itself: the topic feed and the wake audit. | — |
+| `conditions` | The watch rows' conditions as data, and the pass that decides what the broker holds. | — |
+| `held-inputs` | A cheap key over what an answer read, so the answer stands while the key is unmoved. | — |
+| `unit-model` | What the scheduler says of a unit it started: name, state, end and output. | — |
+| `pressure-topic` | The host's pressure readings and the `host/pressure` band the scheduler publishes. | — |
+| `worker-host` | Starts, stops and reads systemd units and runs commands for the scheduler. | [README](../../worker-host/README.md) |
+| `worker-housekeeping` | Removes worktrees and branches, sweeps the disk, archives mail and uploads the store backup. | [README](../../worker-housekeeping/README.md) |
+| `source-disk` | Reads the host's disk and git for the scheduler. | — |
 
 ## The model in brief
 

@@ -4373,6 +4373,8 @@ dependencies = [
 name = "workspace-members"
 version = "0.1.0"
 dependencies = [
+ "spira-test-id",
+ "spira-test-support",
  "toml",
 ]
 
