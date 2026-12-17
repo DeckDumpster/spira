@@ -26,7 +26,11 @@ pub enum Verdict {
 }
 
 /// The exit status of `dwarf <verb> [args…]`, a fence's hook command.
-pub fn run(verb: &str, args: &[String], judge: impl FnOnce(Result<Call, String>) -> Verdict) -> i32 {
+pub fn run(
+    verb: &str,
+    args: &[String],
+    judge: impl FnOnce(Result<Call, String>) -> Verdict,
+) -> i32 {
     match args.split_first() {
         Some((first, rest)) if first == JUDGE => judge_here(verb, rest, judge),
         _ => guard(verb, args),
@@ -38,7 +42,11 @@ fn refuse(verb: &str, why: &str) -> i32 {
     2
 }
 
-fn judge_here(verb: &str, args: &[String], judge: impl FnOnce(Result<Call, String>) -> Verdict) -> i32 {
+fn judge_here(
+    verb: &str,
+    args: &[String],
+    judge: impl FnOnce(Result<Call, String>) -> Verdict,
+) -> i32 {
     let mut raw = String::new();
     let read = std::io::stdin()
         .read_to_string(&mut raw)
