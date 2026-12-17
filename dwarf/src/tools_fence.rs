@@ -107,14 +107,19 @@ fn command_matches(spec: &str, command: &str) -> bool {
     }
 }
 
-fn path_matches(spec: &str, path: &Path, work_tree: &Path, home: &str) -> bool {
-    let pattern = if let Some(absolute) = spec.strip_prefix("//") {
+/// A path rule's spec as a full path.
+fn rooted(spec: &str, work_tree: &Path, home: &str) -> PathBuf {
+    if let Some(absolute) = spec.strip_prefix("//") {
         PathBuf::from("/").join(absolute.trim_start_matches('/'))
     } else if let Some(under) = spec.strip_prefix("~/") {
         Path::new(home).join(under)
     } else {
         work_tree.join(spec.trim_start_matches('/').trim_start_matches("./"))
-    };
+    }
+}
+
+fn path_matches(spec: &str, path: &Path, work_tree: &Path, home: &str) -> bool {
+    let pattern = rooted(spec, work_tree, home);
     let parts = |p: &Path| -> Vec<String> {
         p.components()
             .map(|c| c.as_os_str().to_string_lossy().into_owned())
@@ -453,8 +458,31 @@ impl Judge<'_> {
         })
     }
 
+    /// Where a refused write may go instead. A rule a deny covers whole is not offered.
+    fn writable(&self) -> String {
+        let denied = |p: &str| self.path_rule(&self.deny, &["Edit", "Write"], p);
+        let bare = |r: &Rule| r.spec.is_none() && ["Edit", "Write"].contains(&r.tool);
+        if self.allow.iter().any(bare) && !self.deny.iter().any(bare) {
+            return "this session may write any path no denied rule names".into();
+        }
+        let places: Vec<String> = self
+            .allow
+            .iter()
+            .filter(|r| r.tool == "Edit")
+            .filter_map(|r| r.spec)
+            .map(|s| rooted(s, &self.work_tree, self.home).display().to_string())
+            .filter(|p| !denied(p))
+            .map(|p| p.strip_suffix("/**").map(String::from).unwrap_or(p))
+            .collect();
+        if places.is_empty() {
+            "there is nowhere this session may write".into()
+        } else {
+            format!("this session may write to: {}", places.join(", "))
+        }
+    }
+
     fn writes(&self, path: &str) -> Result<(), String> {
-        let refused = || format!("this rune may not write {path}");
+        let refused = || format!("this rune may not write {path}; {}", self.writable());
         if self.path_rule(&self.deny, &["Edit", "Write"], path) {
             return Err(refused());
         }
@@ -718,6 +746,55 @@ mod tests {
             Verdict::Unread(_)
         ));
     }
+    #[test_id(tq4wn8d)]
+    #[test]
+    fn a_refused_write_names_where_the_session_may_write_or_says_nowhere() {
+        let root = system_paths::ROOT;
+        let said = |allow: &str, deny: &str| {
+            let call = Call {
+                at: 0,
+                work_tree: Some(format!("{root}w")),
+                session: None,
+                id: "c".into(),
+                kind: Kind::Edit,
+                name: "Write".into(),
+                input: json!({ "file_path": format!("{root}x/a") })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                background: Told::Not,
+                speaker: Speaker::Agent,
+            };
+            match judge(&call, allow, deny, None, "h") {
+                Verdict::Block(why) => why,
+                v => panic!("{allow} {deny}: {v:?}"),
+            }
+        };
+        let head = format!("dwarf tools-fence: this rune may not write {root}x/a; ");
+        let nowhere = "there is nowhere this session may write".to_string();
+        for (allow, deny, want) in [
+            (
+                "Edit(//s/**),Edit(./out/**),Edit(~/n.md)",
+                "",
+                format!("this session may write to: {root}s, {root}w/out, {root}w/h/n.md"),
+            ),
+            (
+                "Edit(//s/**),Edit(./out/**)",
+                "Edit(./**)",
+                format!("this session may write to: {root}s"),
+            ),
+            ("Read,Write(./**)", "", nowhere.clone()),
+            ("Edit", "Edit", nowhere.clone()),
+            (
+                "Edit",
+                "Edit(//x/**)",
+                "this session may write any path no denied rule names".into(),
+            ),
+        ] {
+            assert_eq!(said(allow, deny), format!("{head}{want}"), "{allow} {deny}");
+        }
+    }
+
     #[test_id(t61ol1u)]
     #[test]
     fn a_tool_and_a_fetch_are_judged_by_name_server_and_domain() {
