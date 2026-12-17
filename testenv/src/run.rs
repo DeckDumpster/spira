@@ -3212,6 +3212,7 @@ fn run_recorded(
             .iter()
             .map(String::as_str)
             .filter(|f| !names.iter().any(|n| n.contains(f)))
+            .filter(|f| !crate::unit::denied(&out, f, &denied_tests))
             .collect();
         if !unmatched.is_empty()
             && records

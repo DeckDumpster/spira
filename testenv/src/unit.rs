@@ -412,15 +412,28 @@ pub fn tests_ran(output: &str) -> Vec<String> {
         .collect()
 }
 
-/// The `listed` tests the run's output reports as skipped: left out, so neither run nor passed.
-pub fn left_out(output: &str, listed: &[String]) -> Vec<String> {
+/// The names of the tests the run's output reports as skipped.
+fn skipped(output: &str) -> Vec<String> {
     let lines: Vec<&str> = output.lines().collect();
-    let skipped: Vec<String> = lines
+    lines
         .split(|l| l.starts_with(gate::compose::SUBSTEP_MARK))
         .flat_map(|tier| spira_config::unit_tier::results(&tier.join("\n")))
         .filter(|t| t.outcome == spira_otel::testresult::Outcome::Skipped)
         .map(|t| t.name)
-        .collect();
+        .collect()
+}
+
+/// Whether the deny list (its `::<id>` words) left out a test `filter` names, so that the
+/// filter matching no run test is the list's doing.
+pub fn denied(output: &str, filter: &str, deny: &[String]) -> bool {
+    skipped(output)
+        .iter()
+        .any(|n| n.contains(filter) && deny.iter().any(|d| n.ends_with(d.as_str())))
+}
+
+/// The `listed` tests the run's output reports as skipped: left out, so neither run nor passed.
+pub fn left_out(output: &str, listed: &[String]) -> Vec<String> {
+    let skipped = skipped(output);
     listed
         .iter()
         .filter(|l| skipped.iter().any(|n| n.split("::").any(|s| s == *l)))

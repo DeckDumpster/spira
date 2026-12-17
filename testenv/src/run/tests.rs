@@ -4001,6 +4001,27 @@ fn a_fixture_whose_inner_podman_cannot_start_is_a_fault_and_no_red_branch() {
     );
 }
 
+#[test_id(tukjfdl)]
+#[test]
+fn a_named_test_the_deny_list_leaves_out_does_not_end_the_run_unjudged() {
+    let kept = testkit::TempDir::new("testenv-container-denied");
+    let output = "        SKIP [         ] (───) a::it m::needs_a_backend::t000000\n     Summary [   0.010s] 0 tests run: 0 passed, 1 skipped\n";
+    let lines = container_unit_run(
+        "unit-tests.sh",
+        &["--tests", "needs_a_backend"],
+        &[],
+        Some("disabled\ttest:t000000\tsp-x\t-\n"),
+        "needs_a_backend",
+        &|root| list_on("shell", root, "needs_a_backend"),
+        (0, output),
+        kept.path(),
+    );
+    assert!(
+        lines.last().unwrap().starts_with("VERDICT GREEN"),
+        "{lines:#?}"
+    );
+}
+
 #[test_id(tb3c6yo)]
 #[test]
 fn a_named_test_that_needs_a_running_system_runs_under_nextest_in_the_container() {

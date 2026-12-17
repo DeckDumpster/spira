@@ -325,8 +325,13 @@ under the `SPIRA_UNIT_TEST_DEADLINE_*` and `SPIRA_INTEGRATION_TEST_DEADLINE_*` p
 doctests. A sandbox or container that cannot start nextest ends `reason=unit-no-nextest`.
 
 The sandbox is used only when the unit tier is the whole selection and the runner setting or `--runner` asks
-for it. The file `testenv/container-tests.txt` lists the tests that need a running system: an unfiltered
-sandbox run skips them, and a filtered run that names one goes to the container instead. In the container
+for it. The file `testenv/container-tests.txt` lists the tests that need a container backend; each carries
+`#[ignore = "needs nested containers"]`, so no other runner counts it as a pass. A run whose `--tests` names one
+goes to the container whatever the runner setting, takes every crate that holds the names, and starts the
+container with nested containers. There the tests run one at a time, outside the test sandbox, with
+`SPIRA_VM_CONTAINER_TEST` set, a vfs inner podman and the metrics images pulled; if that setup fails the run
+is `reason=nested-containers`. Every other run leaves them out, and an unfiltered one names them in a
+`NOT RUN` line and as `not_run=<names>` on the verdict line. In the container
 each unit run mounts its branch's own cargo target volume, or its tree's for a revision that is no local
 branch, so runs alternating between branches never clean each other's builds; the volumes together are
 swept to `SPIRA_TESTENV_TARGET_CAP_MIB`, least recently written first. Each name given to `--tests` must
