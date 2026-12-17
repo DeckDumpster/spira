@@ -12,6 +12,15 @@ use testkit::ChildGuard;
 
 const DB: &str = "hist";
 const CHURN_ROUNDS: usize = 8;
+const PORT_ATTEMPTS: usize = 5;
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
 
 struct Backup {
     w: World,
@@ -31,11 +40,7 @@ impl Backup {
     /// The database on disk with no server over it.
     fn unserved(drill_wait_secs: u64) -> Backup {
         let w = World::new(&[]);
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let port = free_port();
         let d = |p: &str| w.dir.join(p).display().to_string();
         let declared = [
             ("lc_backup_url", format!("file://{}", d("bucket"))),
@@ -146,7 +151,29 @@ impl Backup {
     }
 
     /// Returns once the server says it accepts connections; it is killed, as a failed one is, on drop.
+    /// Nothing reserves the port until dolt binds it, so one taken meanwhile is replaced.
     fn start_server(&mut self) {
+        for _ in 0..PORT_ATTEMPTS {
+            match self.serve() {
+                Ok(server) => {
+                    self.server = Some(server);
+                    return;
+                }
+                Err(said) => {
+                    assert!(
+                        said.contains("already in use"),
+                        "dolt sql-server ended before it was ready: {said}"
+                    );
+                    self.port = free_port();
+                    self.declare("beads_sql_port", &self.port.to_string());
+                }
+            }
+        }
+        panic!("every one of {PORT_ATTEMPTS} ports was taken before dolt bound it");
+    }
+
+    /// The server on `self.port`, or what it said before it ended.
+    fn serve(&self) -> Result<ChildGuard, String> {
         let mut cmd = Command::new("sh");
         cmd.args([
             "-c",
@@ -165,14 +192,13 @@ impl Backup {
         let (mut said, mut line) = (String::new(), String::new());
         while !line.contains("Server ready") {
             line.clear();
-            assert!(
-                out.read_line(&mut line).expect("the server's log reads") > 0,
-                "dolt sql-server ended before it was ready: {said}"
-            );
+            if out.read_line(&mut line).expect("the server's log reads") == 0 {
+                return Err(said);
+            }
             said.push_str(&line);
         }
         std::thread::spawn(move || std::io::copy(&mut out, &mut std::io::sink()));
-        self.server = Some(server);
+        Ok(server)
     }
 
     fn served(&self, q: &str) -> String {
@@ -504,6 +530,18 @@ fn a_drill_failing_after_its_restore_names_the_restore_set_and_the_restore_steps
     let line = line_with(&verdict, "count t: live 1 != restored 5000");
     names_the_restore_set(line);
     restore_step_io(line);
+}
+
+#[test_id(tm2nsps)]
+#[test]
+fn a_server_whose_port_was_taken_before_it_bound_moves_to_another_and_backs_up() {
+    let mut b = Backup::unserved(30);
+    let taken = b.port;
+    let _holder = std::net::TcpListener::bind(("127.0.0.1", taken)).expect("the port is free");
+    b.start_server();
+    assert_ne!(b.port, taken);
+    let run = b.lc_backup(&["run"]);
+    assert!(run.contains("lc-backup: uploaded hist"), "{run}");
 }
 
 #[test_id(t3qcaqs)]
