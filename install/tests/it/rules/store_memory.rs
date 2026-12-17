@@ -28,7 +28,8 @@ const NEAR: &str = "spira-store-memory-near-limit";
 const KILLED: &str = "spira-store-killed-for-memory";
 const OWN: &str = "its own memory is near its target";
 const HARD: &str = "its own memory and files in RAM are near the hard stop";
-const RUNBOOK: &str = "sop-store-memory";
+const NEAR_RUNBOOK: &str = "sop-store-memory-near-limit";
+const KILL_RUNBOOK: &str = "sop-store-killed-for-memory";
 
 fn store_memory(d: &Drill) {
     let held = |own: f64, ram: f64, evaluations: u64| {
@@ -44,15 +45,15 @@ fn store_memory(d: &Drill) {
         }
         set
     };
-    held(91.0, 0.0, 3).fires(NEAR, &[("why", OWN)], RUNBOOK);
+    held(91.0, 0.0, 3).fires(NEAR, &[("why", OWN)], NEAR_RUNBOOK);
     held(90.0, 0.0, 3).quiet(NEAR, "own memory at exactly nine tenths of the target");
     held(91.0, 0.0, 2).quiet(NEAR, "near the target for one evaluation short of ten minutes");
-    held(60.0, 58.0, 3).fires(NEAR, &[("why", HARD)], RUNBOOK);
+    held(60.0, 58.0, 3).fires(NEAR, &[("why", HARD)], NEAR_RUNBOOK);
     held(60.0, 56.0, 3).quiet(NEAR, "file cache does not count toward the hard stop");
     d.set().quiet(NEAR, "no store reading");
 
     let set = d.set();
     set.sample(10, "spira_store_oom_kill", 1.0, &[]);
-    set.fires(KILLED, &[], RUNBOOK);
+    set.fires(KILLED, &[], KILL_RUNBOOK);
     d.set().quiet(KILLED, "no kill reported");
 }

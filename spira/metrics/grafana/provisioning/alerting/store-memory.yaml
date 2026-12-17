@@ -41,7 +41,7 @@ groups:
           spira_escalate_after: 1h
         annotations:
           summary: 'The bead store is short of memory: {{ $labels.why }}'
-          runbook: sop-store-memory
+          runbook: sop-store-memory-near-limit
       - uid: spira-store-killed-for-memory
         title: The bead store was killed for want of memory
         condition: C
@@ -70,4 +70,4 @@ groups:
           spira_escalate_after: 1h
         annotations:
           summary: 'The bead store was OOM-killed and restarted'
-          runbook: sop-store-memory
+          runbook: sop-store-killed-for-memory
