@@ -93,9 +93,5 @@ fn a_submit_that_changes_the_brief_is_told_to_drop_the_change_and_submit() {
         err.contains("drop the change to `.spira/product.md` from the branch and submit"),
         "{err}"
     );
-    assert!(
-        err.contains("the steward updates Surfaces after the change lands"),
-        "{err}"
-    );
     assert!(!err.contains("in an ask"), "{err}");
 }

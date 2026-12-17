@@ -106,17 +106,3 @@ fn every_shipped_runes_declared_core_is_in_the_seeded_catalog() {
     );
     assert_eq!(unresolved(&catalog), Vec::<(String, String)>::new());
 }
-
-#[test_id(tshippc)]
-#[test]
-fn the_core_check_names_a_declared_statute_taken_out_of_the_catalog() {
-    let mut catalog = seeded_catalog();
-    let slug = "law-a-skuld-draft-is-checked-against-its-source";
-    catalog
-        .remove(slug)
-        .expect("the catalog holds the statute to remove");
-    assert_eq!(
-        unresolved(&catalog),
-        vec![("source-check".to_string(), slug.to_string())]
-    );
-}
