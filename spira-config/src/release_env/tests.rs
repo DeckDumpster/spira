@@ -130,25 +130,3 @@ fn a_builder_can_run_test_registry_because_model_bin_links_it() {
     assert!(t.join("model-bin/test-registry").exists());
     assert!(model_bin_problems(t.path()).is_empty());
 }
-
-#[test_id(tya51s9)]
-#[test]
-fn a_steward_session_can_run_steward_because_model_bin_links_it() {
-    let t = testkit::TempDir::new("model-bin-steward");
-    std::fs::create_dir_all(t.join("bin")).unwrap();
-    for n in ["work", "steward"] {
-        testkit::write_exe(t.join(format!("bin/{n}")), "");
-    }
-    link_model_bin(t.path()).unwrap();
-    assert_eq!(
-        std::fs::read_link(t.join("model-bin/steward")).ok(),
-        Some(PathBuf::from("../bin/steward"))
-    );
-    assert!(model_bin_problems(t.path()).is_empty());
-    std::fs::remove_file(t.join("model-bin/steward")).unwrap();
-    let problems = model_bin_problems(t.path());
-    assert!(
-        problems.iter().any(|p| p.starts_with("model-bin/steward:")),
-        "{problems:?}"
-    );
-}

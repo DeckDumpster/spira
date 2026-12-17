@@ -1370,11 +1370,10 @@ mod tests {
             }
             for read in [
                 "work show",
-                "work note -",
-                "work done --delivers \"x\"",
-                "work law",
+                "work prime",
+                "work sheet -",
+                "work read sp-a",
                 "work ack am-1 --accept",
-                "work logs",
                 "git grep -e pattern local/main",
                 "git ls-tree local/main",
                 "cat a/b",
@@ -1402,31 +1401,12 @@ mod tests {
                     "{name}: a barred command is admitted: {barred}"
                 );
             }
-            if name == "steward" {
-                for read in [
-                    "git log --oneline",
-                    "git diff a1 b2",
-                    "git diff --stat a1 b2",
-                ] {
-                    assert!(admits(read), "{name}: {read}");
-                }
-                for barred in [
-                    "git diff --output=f a1 b2",
-                    "git diff a1 b2 --output f",
-                    "git diff -Of a1 b2",
-                    "git difftool a1 b2",
-                    "git log --output=f",
-                ] {
-                    assert!(!admits(barred), "{name}: {barred}");
-                }
-            } else {
-                assert!(!admits("git log --oneline"), "{name}");
-                assert!(
-                    allows(&denied, "git log"),
-                    "{name}: the agent runs a read-only git verb unasked unless a deny names it"
-                );
-                assert!(allows(&denied, "git diff"), "{name}");
-            }
+            assert!(!admits("git log --oneline"), "{name}");
+            assert!(
+                allows(&denied, "git log"),
+                "{name}: the agent runs a read-only git verb unasked unless a deny names it"
+            );
+            assert!(allows(&denied, "git diff"), "{name}");
         }
     }
 
@@ -1436,7 +1416,7 @@ mod tests {
     fn an_enforced_rune_can_run_the_statute_command_its_brief_names() {
         use crate::persona_tools_tests::allows;
         let json = r#"{"law-a":"A"}"#;
-        for name in ["root-cause", "skuld"] {
+        for name in ["root-cause"] {
             let rune = shipped(name);
             let reader = statute_reader(rune.enforced, "rel");
             let brief = render_memories(json, "law-", 120000, "", &reader);

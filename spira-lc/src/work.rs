@@ -2339,10 +2339,11 @@ fn cmd_sheet(bead_id: &str, args: &[String]) -> (i32, String) {
             if let Err(e) = handed {
                 return cannot(e);
             }
-            match crate::plane::apply(bead_id, &actor, BeadEventKind::Release) {
-                (0, _) => (0, format!("{bead_id} is with the builders")),
-                failed => failed,
-            }
+            // The session's own end releases it, so no builder starts in this worktree first.
+            (
+                0,
+                format!("{bead_id} goes to the builders when this session ends"),
+            )
         }
         ::bead::sheet::Verdict::Question => {
             let home = match crate::repo_config::home_repo() {

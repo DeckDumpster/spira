@@ -68,6 +68,8 @@ pub fn hb_tick(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoteKey {
     SentBack,
+    /// The session filled in the cover sheet: the item is the builders' once it is released.
+    HandedOn,
     Capacity,
     Slain,
     ThrashCharged,
@@ -92,6 +94,7 @@ pub enum NoteKey {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DispositionIn {
     pub sent_back: bool,
+    pub handed_on: bool,
     /// bd status at teardown (`?` when unreadable).
     pub status: String,
     pub capacity: bool,
@@ -227,6 +230,9 @@ pub fn disposition(i: &DispositionIn) -> Disposition {
     };
     if i.sent_back {
         return d("sent-back", false, None, SentBack);
+    }
+    if i.handed_on {
+        return d("handed-on", false, None, HandedOn);
     }
     if i.result_pending {
         return d("result-pending", false, None, ResultPending);

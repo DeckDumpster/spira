@@ -719,6 +719,8 @@ impl Run<'_> {
         });
         if i.sent_back {
             // the row is already back in the queue: nothing to gather, nothing to charge
+        } else if self.handed_on(&id) {
+            i.handed_on = true;
         } else if let Some(r) = cr {
             i.capacity = true;
             reset = r.to_string();
@@ -803,6 +805,13 @@ impl Run<'_> {
                 self.note(&format!("Session stopped: this bead was sent back ({why}) after `work submit` while the session still ran. Branch spira/{id} is kept; anything uncommitted is left in the worktree."));
                 self.log(&format!("{f}: {id} sent back while the session ran — stopped, nothing released, no attempt charged"));
                 return self.finish(rc, &status);
+            }
+            NoteKey::HandedOn => {
+                self.log(&format!(
+                    "{f}: {id} has its cover sheet — released to the builders"
+                ));
+                self.release();
+                return self.finish(0, &status);
             }
             NoteKey::Capacity => {
                 let at: i64 = reset.trim().parse().unwrap_or(0);

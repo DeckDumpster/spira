@@ -28,7 +28,6 @@ const ROWS: [&str; 17] = [
     "watch/intake-gh",
     "watch/intake-filings",
     "mail/concierge",
-    "mail/steward",
 ];
 
 fn topics(socket: &std::path::Path) -> WatchTopics {

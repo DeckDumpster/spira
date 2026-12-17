@@ -4,10 +4,4 @@
 pub const MODEL_BIN_DIR: &str = "model-bin";
 
 /// What [`MODEL_BIN_DIR`] holds, and nothing else.
-pub const MODEL_BINS: &[&str] = &[
-    "work",
-    "testenv",
-    "repo-contract",
-    "test-registry",
-    "steward",
-];
+pub const MODEL_BINS: &[&str] = &["work", "testenv", "repo-contract", "test-registry"];

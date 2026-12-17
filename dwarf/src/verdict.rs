@@ -74,6 +74,15 @@ impl Run<'_> {
         spira_store::lc_state::parse_show(&o.stdout).ok().flatten()
     }
 
+    /// Whether this Skuld session moved its item out of Skuld's partition. `work sheet` does that
+    /// and leaves the release to the session's end, so no builder starts in this worktree first.
+    pub(crate) fn handed_on(&self, id: &str) -> bool {
+        let skuld = self.conf.s("SPIRA_SKULD_LABEL");
+        self.f() == "skuld"
+            && bd::show(self.d.bd, id)
+                .is_some_and(|r| !r.labels().is_empty() && !r.labels().contains(&skuld))
+    }
+
     /// `spira-lc hold` unless the row is already terminal: the machine refuses a Hold from a
     /// terminal state, and the refusal is noise this caller cannot act on. `None` = skipped.
     pub(crate) fn hold_unless_terminal(
