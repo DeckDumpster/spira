@@ -32,6 +32,8 @@ pub const SCRATCH_NAME: &str = "smoke-repo";
 const EXECUTOR_NAME: &str = "independent";
 const EXECUTOR_PERSONA: &str = "builder";
 const EXECUTOR_PREFIX: &str = "executor ";
+/// How much of a session's own record a failure shows, from the end.
+const SAID_BYTES: usize = 4000;
 /// The container backend the smoke's config declares.
 const CONTAINER_BACKEND: &str = "podman";
 const LANDED_LIFECYCLE: [&str; 5] = ["READY", "WORKING", "SUBMITTED", "CERTIFIED", "LANDED"];
@@ -430,6 +432,35 @@ impl<'h> Smoke<'h> {
         for k in self.kicks.borrow().iter() {
             text.push_str(&format!("\n  {k}"));
         }
+        text.push_str(&self.session_said(id));
+        text
+    }
+
+    /// What the item's session last said, and the notes that say why it was released.
+    fn session_said(&self, id: &str) -> String {
+        let run = self.o.db().with_file_name("run");
+        let mut text = String::new();
+        for ext in ["log", "saga", "executor-failure"] {
+            let file = run.join(format!("{id}.{ext}"));
+            match fs::read(&file) {
+                Ok(b) => {
+                    let tail = &b[b.len().saturating_sub(SAID_BYTES)..];
+                    text.push_str(&format!(
+                        "\n  end of {}:\n{}",
+                        file.display(),
+                        String::from_utf8_lossy(tail)
+                    ));
+                }
+                Err(e) => text.push_str(&format!("\n  {}: {e}", file.display())),
+            }
+        }
+        let notes = self
+            .h
+            .run(&self.tool("spira-lc").args(["content", "notes", id]));
+        text.push_str(&format!(
+            "\n  spira-lc content notes {id}: exit {}\n{}",
+            notes.rc, notes.text
+        ));
         text
     }
 
@@ -885,7 +916,11 @@ impl Smoke<'_> {
         self.prefix = EXECUTOR_PREFIX;
         let registered = format!("{EXECUTOR_PREFIX}registered");
         let state = self.o.tmp.join("executor-state");
-        let command = serde_json::json!([Self::s(exe), "--state", Self::s(&state)]).to_string();
+        let host_bin = self.o.tmp.join("executor-host");
+        // The executor's host holds the program that prints a saga and nothing else of the release.
+        let path = format!("PATH={}:{}", Self::s(&host_bin), system_paths::SYSTEM_PATH);
+        let command =
+            serde_json::json!(["env", path, Self::s(exe), "--state", Self::s(&state)]).to_string();
         let toml = Self::s(&self.o.toml());
         let sets = [
             self.tool("spira-config").args([
@@ -902,10 +937,22 @@ impl Smoke<'_> {
             ]),
         ];
         if self.begin(&registered) {
-            let failed = sets.iter().find_map(|c| {
-                let o = self.h.run(c);
-                (o.rc != 0).then(|| format!("`{}` {}", c.line(), whole(&o)))
+            let adapter = spira_provider_sdk::adapter::PROGRAM;
+            let held = fs::create_dir_all(&host_bin).and_then(|()| {
+                fs::copy(
+                    self.o.current().join("bin").join(adapter),
+                    host_bin.join(adapter),
+                )
             });
+            let failed = held
+                .err()
+                .map(|e| format!("{adapter} could not be put on the executor's host: {e}"))
+                .or_else(|| {
+                    sets.iter().find_map(|c| {
+                        let o = self.h.run(c);
+                        (o.rc != 0).then(|| format!("`{}` {}", c.line(), whole(&o)))
+                    })
+                });
             match failed {
                 Some(why) => self.bad(&registered, &why),
                 None => self.ok(&registered),
