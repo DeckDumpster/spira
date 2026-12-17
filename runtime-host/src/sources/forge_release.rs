@@ -53,6 +53,20 @@ fn untimed(line: &str) -> &str {
     }
 }
 
+/// The `FAIL` lines of `said`, or else its first line, without what is printed under them.
+fn headline(said: &str) -> String {
+    let fails: Vec<&str> = said
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("FAIL"))
+        .collect();
+    if !fails.is_empty() {
+        return fails.join("\n");
+    }
+    let first = said.lines().map(str::trim).find(|l| !l.is_empty());
+    first.unwrap_or_default().to_string()
+}
+
 /// The error a failing job's annotations carry: its last `failure` message but the runner's exit line.
 fn annotated(annotations: &Value) -> Option<String> {
     annotations
@@ -161,7 +175,7 @@ pub fn evaluate(
                     }
                 });
                 match error {
-                    Some(line) => event["error"] = json!(line),
+                    Some(said) => event["error"] = json!(headline(&said)),
                     None if !unread.iter().any(|u| u.starts_with("the log")) => {
                         unread.push("the failing step printed no line".into())
                     }
@@ -242,5 +256,12 @@ mod tests {
         assert_eq!(annotated(&a).as_deref(), Some("second"));
         let only = json!([{"annotation_level": "failure", "message": "Process completed with exit code 1."}]);
         assert_eq!(annotated(&only), None);
+    }
+
+    #[test_id(tq7r4nd)]
+    #[test]
+    fn a_checks_fail_lines_are_kept_without_what_is_printed_under_them() {
+        let said = "thread 'x' panicked\nFAIL one\n  {\"history\": []}\n    FAIL two\n}";
+        assert_eq!(headline(said), "FAIL one\nFAIL two");
     }
 }
