@@ -218,7 +218,7 @@ nothing there. The event carries the version (null when the run ended before it 
 conclusion; for any run that did not succeed it adds the first job and step that did not succeed and the
 job's last `failure` annotation but the runner's exit line, or else, read from the job's log, the last
 line printed before the runner's exit line or the post steps (the job's last line when neither is
-there). A
+there). Of that text the event carries its `FAIL` lines, or its first line when it has none. A
 read the forge does not answer is named in `unread`; the event still goes out.
 
 A run that cannot be read or published stays owed and is tried again on the next delivery, a Funnel

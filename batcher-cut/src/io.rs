@@ -3629,7 +3629,17 @@ fn keep_ejected_red(env: &Env, batch: &str, reason: &str, suites: &[String]) -> 
 
 fn named_evidence(why: &str, kept: Result<(PathBuf, String), String>) -> String {
     match kept {
-        Ok((p, body)) => format!("{why}\n{body}\nevidence kept: {}", p.display()),
+        Ok((p, body)) => {
+            // The reason is published to every subscriber; the traces stay in the file.
+            let body: Vec<&str> = body
+                .lines()
+                .filter(|l| {
+                    !l.trim_start()
+                        .starts_with(spira_config::unit_tier::STALL_CAPTURE_TAG)
+                })
+                .collect();
+            format!("{why}\n{}\nevidence kept: {}", body.join("\n"), p.display())
+        }
         Err(e) => format!("{why}\nevidence not kept: {e}"),
     }
 }
@@ -7290,5 +7300,44 @@ mod not_in_force_tests {
             }
             other => panic!("{}", other.len()),
         }
+    }
+}
+
+#[cfg(test)]
+mod red_reason_tests {
+    use super::*;
+    use spira_test_id::test_id;
+
+    #[test_id(tq7r4nc)]
+    #[test]
+    fn a_reds_reason_keeps_the_verdict_and_leaves_the_stall_captures_to_the_evidence_file() {
+        let run = testkit::TempDir::new("red-reason");
+        let results = round_results_dir(run.path(), "b1");
+        fs::create_dir_all(&results).unwrap();
+        fs::write(
+            results.join("unit.json"),
+            r#"{"verdict":"red","failed":["t::hangs"]}"#,
+        )
+        .unwrap();
+        fs::write(
+            results.join("unit-tests.out"),
+            "TIMEOUT fx t::hangs\n    stall-capture: wchan: thread 7 t::hangs: pipe_read\n    stall-capture: backtrace: #1 read\n",
+        )
+        .unwrap();
+        let verdict = format!("Returned by the mender: {}", "defect ".repeat(400));
+        let reason = keep_red_evidence(
+            run.path(),
+            "b1",
+            &verdict,
+            &["unit-tests".to_string()],
+            Ok(7),
+        );
+        assert!(reason.starts_with(&format!("{verdict}\n")), "{reason}");
+        assert!(reason.contains("TIMEOUT fx t::hangs"), "{reason}");
+        assert!(!reason.contains("stall-capture:"), "{reason}");
+        let kept = reason.rsplit_once("evidence kept: ").unwrap().1;
+        let kept = fs::read_to_string(kept).unwrap();
+        assert!(kept.contains("stall-capture: wchan: thread 7"), "{kept}");
+        assert!(kept.contains("stall-capture: backtrace: #1 read"), "{kept}");
     }
 }
