@@ -121,7 +121,7 @@ One template has no key file and is therefore never started by `dwarf`: `reviewe
 |---|---|---|
 | `spira/hooks/dwarf-fence.sh` | before every tool call | Blocks commands that operate the queue, the stores or their credentials from inside a dwarf. |
 | `spira/hooks/dwarf-amend-block.sh` | before every tool call | Blocks everything except `work ack` while a live amendment is pending. |
-| `spira/hooks/statute-check-hook.sh` | before every tool call | Runs the statute check on the proposed action. |
+| `spira/hooks/statute-check-hook.sh` | before every tool call; with `--compacted`, after a compaction | Runs the statute check on the proposed action; after a compaction, forgets which statutes the session was shown. |
 | `spira/script-running-guard.sh` | before every tool call | Refuses an in-place write to a script that is running. |
 | `dwarf search-fence` | before every tool call | Refuses a recursive search of the run directory. |
 | `dwarf bash-stdin` | before shell calls | Wraps a heredoc-bearing command in a brace group reading `/dev/null`, so a stray read gets end of file and no builtin is added for the client to refuse. A `dontAsk` session is left alone: its allow list would refuse the wrapped command. |

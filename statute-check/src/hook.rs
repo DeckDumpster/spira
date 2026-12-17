@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 
 pub const WINDOW_SECS: u64 = 600;
 pub const OVERRIDE: &str = "STATUTE_CHECK_CONSIDERED";
+/// The session of a caller that names none. Many share it, so what it was shown lapses with the window.
+pub const ANONYMOUS: &str = "session";
 const SHOWN: usize = 4;
 
 const ROUND_VERBS: &[&str] = &["open", "certify", "land", "eject", "abandon"];
@@ -222,7 +224,8 @@ pub struct Inputs<'a> {
     pub session: &'a str,
     /// The subagent making the call: its context is not the session's.
     pub agent: Option<&'a str>,
-    pub shelf_dir: &'a Path,
+    /// The command this session prints a statute with.
+    pub reader: &'a str,
     pub persona: &'a str,
     pub own_bead: Option<&'a str>,
     pub cwd: &'a str,
@@ -325,6 +328,20 @@ fn seen_at(i: &Inputs, class: &str) -> Option<u64> {
         .filter(|t| i.now.saturating_sub(*t) < WINDOW_SECS)
 }
 
+/// A statute's record is the time and the text shown, so an amended statute counts as not shown.
+fn was_shown(i: &Inputs, s: &Statute) -> bool {
+    let Ok(record) = std::fs::read_to_string(statute_file(i, &s.slug)) else {
+        return false;
+    };
+    record.split_once('\n').is_some_and(|(at, text)| {
+        text == s.text
+            && (i.session != ANONYMOUS
+                || at
+                    .parse()
+                    .is_ok_and(|t| i.now.saturating_sub(t) < WINDOW_SECS))
+    })
+}
+
 const BRANCH_DOOR: &str = "door:bead-branch";
 
 /// What a mender session does by hand to another bead's branch or worktree; empty for any other persona.
@@ -416,16 +433,13 @@ pub fn decide(
         .iter()
         .filter(|c| c.starts_with("door:") && seen_at(i, c).is_none())
         .collect();
-    // The record holds the text, so an amended statute counts as not shown.
-    let (known, new): (Vec<Ranked>, Vec<Ranked>) = hits.into_iter().partition(|h| {
-        std::fs::read_to_string(statute_file(i, &h.statute.slug))
-            .is_ok_and(|shown| shown == h.statute.text)
-    });
+    let (known, new): (Vec<Ranked>, Vec<Ranked>) =
+        hits.into_iter().partition(|h| was_shown(i, &h.statute));
     let named = (!known.is_empty()).then(|| {
         format!(
-            "Already shown to this session, and still governing: {}. To print one in full: cat {}/<slug>.txt",
+            "Already shown to this session, and still governing: {}. To print one in full: {} <slug>",
             known.iter().map(|h| h.statute.slug.as_str()).collect::<Vec<_>>().join(", "),
-            i.shelf_dir.display()
+            i.reader
         )
     });
     if new_doors.is_empty() && new.is_empty() {
@@ -448,7 +462,10 @@ pub fn decide(
         }
     }
     for h in &new {
-        record(&statute_file(i, &h.statute.slug), &h.statute.text);
+        record(
+            &statute_file(i, &h.statute.slug),
+            &format!("{}\n{}", i.now, h.statute.text),
+        );
     }
     let pointers: Vec<String> = new_doors
         .iter()
@@ -650,7 +667,7 @@ mod tests {
             description: "",
             session: "s",
             agent: None,
-            shelf_dir: Path::new("shelf"),
+            reader: "work law",
             persona: "concierge",
             own_bead: None,
             cwd: "",
@@ -765,7 +782,7 @@ mod tests {
             panic!("a statute already shown does not stop the command");
         };
         assert!(
-            later.contains("law-rework") && later.contains("cat shelf/<slug>.txt"),
+            later.contains("law-rework") && later.contains("work law <slug>"),
             "{later}"
         );
         assert!(!later.contains("needs a reason"), "{later}");
@@ -785,5 +802,16 @@ mod tests {
         assert!(blocked(run(&one, None, 5)).contains("needs a reason"));
         assert!(blocked(run(&one, Some("sub"), 6)).contains("needs a reason"));
         compacted(&dir, "never-seen").unwrap();
+
+        let unnamed = |now| {
+            let i = Inputs {
+                session: ANONYMOUS,
+                ..inputs(&dir, "queue rework sp-1", now, None)
+            };
+            decide(&i, &one, &Vocab::default(), None)
+        };
+        blocked(unnamed(100));
+        assert!(matches!(unnamed(99 + WINDOW_SECS), Outcome::Context(_)));
+        blocked(unnamed(100 + WINDOW_SECS));
     }
 }

@@ -91,12 +91,13 @@ context is compacted.
 
 - A statute not yet shown: the command is blocked. The reply holds the text of the statutes not yet shown,
   from the up to four that rank highest against the command and its description, and the names of the rest.
-- All of them already shown: the command passes, with their names and the command that prints one in full.
+- All of them already shown: the command passes, with their names and the command that prints one in full (`work law <slug>` for a
+  dwarf, `rule.sh show <slug>` for the Concierge).
 - No statute ranks and no door is touched: the command passes untouched.
 
 A door's pointer to its tool and usage is shown by a block too, and again once 600 seconds have passed.
-The retry of the same command goes through. The hook is a prompt to read, not a lock. A caller that names
-no session is remembered only within one 600-second period.
+The retry of the same command goes through. The hook is a prompt to read, not a lock. What a caller that names
+no session was shown lapses after 600 seconds.
 
 **Override.** A reason given as `STATUTE_CHECK_CONSIDERED="<slugs read, and why this complies>"`, either as
 a prefix on the command or in the environment, passes the command at once and is written to the overrides

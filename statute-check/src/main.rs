@@ -164,8 +164,7 @@ fn run_hook(o: &Opts) -> i32 {
         "statute-check",
         "hook",
     );
-    let shelf_dir = cfg_path(&o.dir, "SPIRA_STATUTE_DIR", "");
-    let shelf = shelf_dir.clone().and_then(|d| load_shelf(&d));
+    let shelf = cfg_path(&o.dir, "SPIRA_STATUTE_DIR", "").and_then(|d| load_shelf(&d));
     let state = cfg_path(&o.state, "SPIRA_RUN", "statute-check");
     let log = cfg_path(&o.log, "SPIRA_RUN", "statute-check/overrides.log");
     let doors_log = cfg_path(&o.doors_log, "SPIRA_RUN", "doors.log");
@@ -181,9 +180,16 @@ fn run_hook(o: &Opts) -> i32 {
         .session
         .clone()
         .filter(|s| !s.is_empty())
-        // A caller that names no session cannot be remembered for longer than the window.
-        .unwrap_or_else(|| format!("session-{}", now / hook::WINDOW_SECS));
+        .unwrap_or_else(|| hook::ANONYMOUS.into());
     let agent = (!o.call).then(|| saga_claude::hook_agent(&raw)).flatten();
+    // A persona's tool list admits `work`; the Concierge has no bead to run it from.
+    let reader = match persona.as_deref() {
+        Some(p) if p != "concierge" => "work law".to_string(),
+        _ => cfg_path(&None, "SPIRA_RELEASE", "rule.sh").map_or_else(
+            |_| "rule.sh show".to_string(),
+            |p| format!("{} show", p.display()),
+        ),
+    };
     let outcome = hook::decide(
         &Inputs {
             command,
@@ -194,7 +200,7 @@ fn run_hook(o: &Opts) -> i32 {
                 .unwrap_or(""),
             session: &session,
             agent: agent.as_deref(),
-            shelf_dir: shelf_dir.as_deref().unwrap_or(std::path::Path::new("")),
+            reader: &reader,
             persona: persona.as_deref().unwrap_or("unknown"),
             own_bead: own_bead.as_deref(),
             cwd,

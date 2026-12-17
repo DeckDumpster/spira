@@ -42,6 +42,7 @@ struct World {
     env: Vec<(String, String)>,
     /// Fence name and the hook command registered for it.
     hooks: Vec<(&'static str, String)>,
+    compacted: String,
 }
 
 fn repo_spira() -> PathBuf {
@@ -160,7 +161,16 @@ impl World {
             RAW_PR,
             format!("'{}'", home.join("hooks").join(RAW_PR).display()),
         ));
-        World { dir, env, hooks }
+        let compacted = settings["hooks"]["PostCompact"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        World {
+            dir,
+            env,
+            hooks,
+            compacted,
+        }
     }
 
     fn standard() -> World {
@@ -421,6 +431,34 @@ fn each_fence_judges_and_allows_every_recorded_call() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test_id(tzs1ohz)]
+#[test]
+fn a_statute_is_shown_again_after_the_registered_compaction_hook_runs() {
+    let w = World::standard();
+    let shelf = w.at("shelf");
+    std::fs::create_dir_all(&shelf).unwrap();
+    std::fs::write(shelf.join("law-rework.txt"), "Rework needs a reason.\n").unwrap();
+    let with_shelf = |c: &str| format!("{c} --dir '{}'", shelf.display());
+    let hook = with_shelf(w.command("statute-check-hook.sh"));
+    let ask = |command: &str, input: Value| {
+        let mut child = w.spawn(command);
+        let _ = child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.to_string().as_bytes());
+        let o = child.wait_with_output().unwrap();
+        assert_eq!(o.status.code(), Some(0), "{}", said(&o));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    let call = json!({"tool_name": "Bash", "session_id": "s", "tool_input": {"command": "queue rework sp-1"}});
+    assert!(ask(&hook, call.clone()).contains("Rework needs a reason."));
+    assert!(!ask(&hook, call.clone()).contains("Rework needs a reason."));
+    let notice = json!({"hook_event_name": "PostCompact", "session_id": "s"});
+    assert_eq!(ask(&with_shelf(&w.compacted), notice), "");
+    assert!(ask(&hook, call).contains("Rework needs a reason."));
 }
 
 // covers: UC-safety-fences-39
