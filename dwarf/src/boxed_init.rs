@@ -374,7 +374,7 @@ mod tests {
     use spira_test_id::test_id;
 
     // covers: UC-safety-fences-39
-    #[test_id(tacpi01)]
+    #[test_id(tacph02)]
     #[test]
     fn a_path_leads_where_its_links_go_and_nowhere_it_cannot_be_followed() {
         let d = testkit::TempDir::new("leads-to");

@@ -111,9 +111,6 @@ const TOOLS: [Tool; 7] = [
 /// Arguments every tool of `agy`'s may carry to describe itself.
 const DESCRIBES: [&str; 2] = ["toolSummary", "toolAction"];
 
-/// Where, as the box sees it, a file tool may reach besides the work tree.
-const SCRATCH: &str = "/tmp";
-
 /// The kind of a call the fences can read, else why it is refused. `resolved` is where each of
 /// its text arguments leads in the box, `work` the work tree there.
 pub(crate) fn recognised(
@@ -142,7 +139,8 @@ pub(crate) fn recognised(
     }
     if tool.judged == "Path" {
         let inside = resolved[tool.judged].as_str().is_some_and(|real| {
-            [work, SCRATCH]
+            // As the box sees it: the work tree, and its scratch.
+            [work, system_paths::TMP]
                 .iter()
                 .any(|root| Path::new(real).starts_with(root))
         });

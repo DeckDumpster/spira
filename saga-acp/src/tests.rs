@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::mpsc::{channel, Receiver};
 use std::time::Duration;
+use system_paths::boxed::{SIGNIN, WORK};
 
 use saga::{Body, Call, Entry, Kind, Outcome, Told2Agent};
 use serde_json::{json, Value};
@@ -533,38 +534,29 @@ fn hooked(script: Vec<Line>, hook: HookSocket) -> (End, Vec<Entry>, Judge) {
 #[test]
 fn every_call_the_hook_reports_is_recorded_judged_and_refused_when_it_cannot_be_read() {
     let at = |p: &str| (json!({"Path": p}), json!({"Path": p}));
+    let file = format!("{WORK}/a.txt");
+    let token = format!("{SIGNIN}/t");
     let cases = [
-        ("read_file", at("/work/a.txt"), None),
-        ("read_file", at("/work/secret"), Some(REASON)),
-        (
-            "read_file",
-            at("/spira/signin/home/t"),
-            Some("not a path inside"),
-        ),
+        ("read_file", at(&file), None),
+        ("read_file", at(&format!("{WORK}/secret")), Some(REASON)),
+        ("read_file", at(&token), Some("not a path inside")),
         (
             "read_file",
             (
-                json!({"Path": "/work/link"}),
-                json!({"Path": "/spira/signin/home/t"}),
+                json!({"Path": format!("{WORK}/link")}),
+                json!({"Path": token}),
             ),
             Some("not a path inside"),
         ),
         (
             "write_file",
-            (json!({"Path": "/work/x"}), json!({"Path": null})),
+            (json!({"Path": format!("{WORK}/x")}), json!({"Path": null})),
             Some("not a path inside"),
         ),
-        (
-            "view_file",
-            at("/work/a.txt"),
-            Some("no fence knows the tool"),
-        ),
+        ("view_file", at(&file), Some("no fence knows the tool")),
         (
             "read_file",
-            (
-                json!({"AbsolutePath": "/work/a.txt"}),
-                json!({"AbsolutePath": "/work/a.txt"}),
-            ),
+            (json!({"AbsolutePath": file}), json!({"AbsolutePath": file})),
             Some("has no argument `AbsolutePath`"),
         ),
         (

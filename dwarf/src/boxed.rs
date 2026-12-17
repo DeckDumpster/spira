@@ -1177,7 +1177,7 @@ mod tests {
     use super::*;
 
     // covers: UC-safety-fences-39
-    #[test_id(tacpi02)]
+    #[test_id(tacph03)]
     #[test]
     fn a_work_tree_holding_agy_config_that_runs_or_unhooks_gets_no_box() {
         let d = testkit::TempDir::new("box-seal");
