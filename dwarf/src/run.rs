@@ -138,6 +138,8 @@ pub struct State {
     pub session_wall_s: Option<i64>,
     /// The clock when the launcher returned; `None` when no session launched.
     pub session_exited_at: Option<i64>,
+    /// The claim was taken before the session began: the row and its charge are not this run's.
+    pub claim_lost: bool,
     /// When this run's bead reached SUBMITTED, as the lifecycle row recorded it at teardown.
     pub submitted_at: Option<i64>,
     /// The clock at the claim; the wall time of a run that ended before any launch.
@@ -745,7 +747,7 @@ impl<'a> Run<'a> {
 
     /// `phase` swallows the machine's refusal, so read the row once at the session boundary:
     /// a claim taken away is not spent on a model session. An unreadable row proceeds.
-    pub(crate) fn confirm_claim_held(&self) -> Result<(), Abort> {
+    pub(crate) fn confirm_claim_held(&mut self) -> Result<(), Abort> {
         let Some(row) = self.lc_bead(&self.s.bead) else {
             return Ok(());
         };
@@ -760,7 +762,7 @@ impl<'a> Run<'a> {
             row.state,
             row.holder.as_deref().unwrap_or("null")
         ));
-        self.ledger_done(0, "claim-lost");
+        self.s.claim_lost = true;
         Err(Abort::Exit(0, String::new()))
     }
 

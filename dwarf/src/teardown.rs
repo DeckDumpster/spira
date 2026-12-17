@@ -613,6 +613,9 @@ impl Run<'_> {
         self.restore_world();
         self.judge_submit_blocked();
         let _ = std::env::set_current_dir(&self.s.repo);
+        if self.s.claim_lost {
+            return self.finish(rc, "claim-lost");
+        }
 
         // The bead's state is its lifecycle row's, never bd's status (design §3.4, sp-mve9i):
         // `st` is the ledger's word. A session hands its bead on only through the work verbs

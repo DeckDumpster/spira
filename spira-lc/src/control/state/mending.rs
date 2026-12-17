@@ -1,7 +1,6 @@
 //! `mending pickup|event|compile|mend|carry|tips|moves|sweep|close-ended|list` on the control store. Every timestamp is the call's clock, never the caller's, so a mender
 //! cannot move its own deadline; `sweep` is how the machine applies `Expire` to an overdue row.
 
-use lifecycle::batch::BatchState;
 use lifecycle::mending::{
     self, CheckRun, MendFacts, MendReport, MendingEventKind, MendingRow, MendingState, Reporter,
     MEND_CAP_PER_BEAD,
@@ -12,7 +11,7 @@ use state_store::{Backend, Request};
 
 use super::Call;
 use crate::control::claimable::Inputs;
-use crate::control::store::{MendingRecord, Move, Stepped, Store};
+use crate::control::store::{MendingRecord, Move, Stepped, Store, ENDED};
 use crate::{flag, CANNOT_TELL, REFUSED};
 
 /// The verb this module answers.
@@ -99,13 +98,6 @@ fn mend_note(row: &MendingRow, report: &MendReport) -> String {
     }
     body
 }
-
-const ENDED: [BatchState; 4] = [
-    BatchState::Landed,
-    BatchState::Settled,
-    BatchState::Abandoned,
-    BatchState::Discarded,
-];
 
 struct Mender<'a, B: Backend> {
     store: &'a Store<B>,
@@ -205,11 +197,13 @@ impl<B: Backend> Mender<'_, B> {
         })?;
         if matches!(
             kind,
-            MendingEventKind::Pickup { .. } | MendingEventKind::Expire { .. }
+            MendingEventKind::Pickup { .. }
+                | MendingEventKind::Expire { .. }
+                | MendingEventKind::MenderLost { .. }
         ) {
             return Err((
                 REFUSED,
-                "mending event: pickup and expire are the machine's own, not a mender's".into(),
+                "mending event: pickup, expire and a lost mender are the machine's own".into(),
             ));
         }
         if matches!(

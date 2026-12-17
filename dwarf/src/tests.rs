@@ -6067,6 +6067,27 @@ pub(crate) mod verdict_run {
         }
     }
 
+    #[test_id(tsq7yf6)]
+    #[test]
+    fn a_lost_claim_is_one_session_on_the_ledger_and_charges_nothing() {
+        // The row `Calls` shows names no holder, so this run's claim is gone.
+        let got = attempt_ends(|r, _| {
+            r.s.holder = "fjalar-1".into();
+            r.confirm_claim_held()
+        });
+        let done: Vec<&str> = got
+            .ledger
+            .lines()
+            .filter(|l| l.contains(" done "))
+            .collect();
+        assert_eq!(done.len(), 1, "{}", got.ledger);
+        assert!(
+            done[0].contains(" sp-a rc=0 status=claim-lost "),
+            "{done:?}"
+        );
+        assert!(got.notes.is_empty(), "{:?}", got.notes);
+    }
+
     #[test_id(ti4hpmw)]
     #[test]
     fn a_pre_session_die_writes_its_message_and_the_step_stderr_to_the_log_and_the_note() {
