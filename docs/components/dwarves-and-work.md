@@ -80,6 +80,7 @@ beads through [`groomer`](../../groomer/README.md). A mender session judges a re
 | `pilgrimage` | The state machine of a feature walk. | [README](../../pilgrimage/README.md) |
 | `pilgrim-login` | Headless sign-in of a pilgrim session to an MCP server. | [README](../../pilgrim-login/README.md) |
 | `saga` | The record of one session: its entries, their version and the strict reading of them. | — |
+| `saga-contract` | What a session and Spira may say to each other, and the checker that judges a saga against it. | — |
 | `saga-claude` | The Claude Code adapter's reader: turns that agent's output into the saga. | — |
 | `saga-adapter` | The program a release ships to run a session's agent and print its saga. | — |
 | `saga-acp` | Spira's Agent Client Protocol client: permission requests judged by the fences, mail, the saga. | [dwarf](../../dwarf/README.md) |
