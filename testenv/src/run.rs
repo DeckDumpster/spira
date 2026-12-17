@@ -72,17 +72,26 @@ pub struct Finish {
     pub skipped: usize,
     /// Which container session a setup fault came from (`main` or `sim`).
     pub session: Option<&'static str>,
-    /// On RED: the first red suite and the case it stopped at, from its `.tap.json`.
-    pub first_red: Option<Box<str>>,
     /// Seconds spent queued for admission slots, and seconds of the run itself, from `run`.
     pub timing: Option<Box<(u64, u64)>>,
-    /// The tests needing a container backend that this run left out, comma-separated.
-    pub not_run: Option<Box<NotRun>>,
+    /// Behind one pointer, so a `Finish` stays small enough to be an `Err`.
+    pub named: Option<Box<Named>>,
 }
 
-/// Behind one pointer, so a `Finish` stays small enough to be an `Err`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NotRun(String);
+/// What the verdict line names.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Named {
+    /// On RED: the first red suite and the case it stopped at, from its `.tap.json`.
+    pub first_red: Option<String>,
+    /// The tests needing a container backend that the run left out, comma-separated.
+    pub not_run: Option<String>,
+}
+
+impl Named {
+    pub fn boxed(first_red: Option<String>, not_run: Option<String>) -> Option<Box<Named>> {
+        (first_red.is_some() || not_run.is_some()).then(|| Box::new(Named { first_red, not_run }))
+    }
+}
 
 impl Finish {
     fn fault(rc: i32, reason: &'static str, ran: usize) -> Self {
@@ -96,9 +105,8 @@ impl Finish {
             deferred: None,
             skipped: 0,
             session: None,
-            first_red: None,
             timing: None,
-            not_run: None,
+            named: None,
         }
     }
     fn in_session(self, session: &'static str) -> Self {
@@ -118,9 +126,8 @@ impl Finish {
             deferred: None,
             skipped: 0,
             session: None,
-            first_red: None,
             timing: None,
-            not_run: None,
+            named: None,
         }
     }
     fn empty(skipped: usize) -> Self {
@@ -141,9 +148,8 @@ impl Finish {
             deferred: None,
             skipped: 0,
             session: None,
-            first_red: None,
             timing: None,
-            not_run: None,
+            named: None,
         }
     }
 
@@ -184,9 +190,10 @@ impl Finish {
             .map(|(w, r)| format!(" slot_wait={w}s suite={r}s"))
             .unwrap_or_default();
         let not_run = self
-            .not_run
+            .named
             .as_deref()
-            .map(|n| format!(" not_run={}", n.0))
+            .and_then(|n| n.not_run.as_deref())
+            .map(|n| format!(" not_run={n}"))
             .unwrap_or_default();
         let tests = format!("{tests}{timing}{not_run}");
         match self.rc {
@@ -207,7 +214,7 @@ impl Finish {
                 "VERDICT RED ran={} red={}{deferred}{skipped}{tests}{}",
                 self.ran,
                 self.red,
-                self.first_red.as_deref().map(|c| format!(" first={c}")).unwrap_or_default()
+                self.named.as_deref().and_then(|n| n.first_red.as_deref()).map(|c| format!(" first={c}")).unwrap_or_default()
             ),
             RC_EMPTY => format!(
                 "VERDICT EMPTY rc={RC_EMPTY} ran={} skipped={}{tests} — all {} selected suites skipped, nothing was tested",
@@ -225,7 +232,7 @@ impl Finish {
 
 /// `<suite>: case <n> <name> at <file>:<line>` for the first of `reds` whose `.tap.json` names a
 /// failing case; `None` when none does (a timeout, a crash before the first assertion).
-fn first_red_case(results: &Path, reds: &[String]) -> Option<Box<str>> {
+fn first_red_case(results: &Path, reds: &[String]) -> Option<String> {
     reds.iter().find_map(|suite| {
         let text = fs::read_to_string(results.join(format!("{suite}.tap.json"))).ok()?;
         let tap: crate::tap::TapSummary = serde_json::from_str(&text).ok()?;
@@ -2723,9 +2730,8 @@ fn run_recorded(
             deferred: None,
             skipped: 0,
             session: None,
-            first_red: first_red_case(&results, &reds),
+            named: Named::boxed(first_red_case(&results, &reds), None),
             timing: None,
-            not_run: None,
         };
     }
 
@@ -3314,9 +3320,8 @@ fn run_recorded(
             deferred: deferred_count,
             skipped: 0,
             session: None,
-            first_red: first_red_case(&results, &reds),
+            named: Named::boxed(first_red_case(&results, &reds), not_run.clone()),
             timing: None,
-            not_run: not_run.clone(),
         };
     }
     if verdict_ttl > 0 {
@@ -3354,7 +3359,7 @@ fn run_recorded(
     Finish {
         deferred: deferred_count,
         skipped: 0,
-        not_run,
+        named: Named::boxed(None, not_run),
         ..Finish::green(ran)
     }
 }
@@ -3775,12 +3780,16 @@ fn run_sandboxed(
             sandbox_red(script, &ran)
         }
     };
-    Finish { not_run, ..fin }
+    let first_red = fin.named.as_ref().and_then(|n| n.first_red.clone());
+    Finish {
+        named: Named::boxed(first_red, not_run),
+        ..fin
+    }
 }
 
 /// Names, in the log and for the verdict line, the listed tests `output` reports as left out.
 /// A filtered run asks for no others, and one naming a listed test ran it in its own fixture.
-fn report_left_out(deps: &Deps, args: &RunArgs, tree: &Path, output: &str) -> Option<Box<NotRun>> {
+fn report_left_out(deps: &Deps, args: &RunArgs, tree: &Path, output: &str) -> Option<String> {
     if args.tests.is_some() {
         return None;
     }
@@ -3793,7 +3802,7 @@ fn report_left_out(deps: &Deps, args: &RunArgs, tree: &Path, output: &str) -> Op
         names.len(),
         names.join(" ")
     ));
-    Some(Box::new(NotRun(names.join(","))))
+    Some(names.join(","))
 }
 
 fn clean_sink() -> spira_otel::metrics::MetricsSink {
@@ -3827,7 +3836,7 @@ fn sandbox_red(script: &str, ran: &crate::sandbox::Ran) -> Finish {
         rc: 1,
         ran: 1,
         red: 1,
-        first_red: Some(format!("{script}: exit {exit}{stopped}").into()),
+        named: Named::boxed(Some(format!("{script}: exit {exit}{stopped}")), None),
         ..Finish::green(1)
     }
 }

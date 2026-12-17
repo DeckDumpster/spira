@@ -45,9 +45,8 @@ fn verdict_lines() {
             deferred: None,
             skipped: 0,
             session: None,
-            first_red: None,
             timing: None,
-            not_run: None,
+            named: None,
         }
         .verdict_line(),
         "VERDICT RED ran=5 red=2"
@@ -63,9 +62,11 @@ fn verdict_lines() {
             deferred: None,
             skipped: 0,
             session: None,
-            first_red: Some("test-x.sh: case 3 b at spira/test-x.sh:9".into()),
+            named: Named::boxed(
+                Some("test-x.sh: case 3 b at spira/test-x.sh:9".into()),
+                None
+            ),
             timing: None,
-            not_run: None,
         }
         .verdict_line(),
         "VERDICT RED ran=5 red=1 first=test-x.sh: case 3 b at spira/test-x.sh:9"
@@ -89,9 +90,8 @@ fn verdict_lines() {
             deferred: Some((3, 60)),
             skipped: 0,
             session: None,
-            first_red: None,
             timing: None,
-            not_run: None,
+            named: None,
         }
         .verdict_line(),
         "VERDICT RED ran=2 red=1 deferred=3 (deadline 60s)"
@@ -115,9 +115,8 @@ fn verdict_lines() {
             deferred: None,
             skipped: 3,
             session: None,
-            first_red: None,
             timing: None,
-            not_run: None,
+            named: None,
         }
         .verdict_line(),
         "VERDICT RED ran=5 red=2 skipped=3"
@@ -132,7 +131,7 @@ fn verdict_lines() {
     );
     assert_eq!(
         Finish {
-            first_red: Some("unit-tests.sh: case 1 x".into()),
+            named: Named::boxed(Some("unit-tests.sh: case 1 x".into()), None),
             ..Finish {
                 rc: 1,
                 red: 1,
