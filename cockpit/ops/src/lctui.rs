@@ -580,8 +580,12 @@ pub fn tree(v: &View) -> Vec<Node> {
                     Node::new(format!("now/{}/{k}", i.id), format!("{c}{l}{tail}{R}"))
                 }))
                 .collect();
+            let ran = match i.ran.as_str() {
+                "" => String::new(),
+                r => format!("{r} · "),
+            };
             let head = format!(
-                "{CYN}{:<14}{R} {:<12} {tag}{} {}{D}{} · {}{R}",
+                "{CYN}{:<14}{R} {:<12} {tag}{} {}{D}{ran}{} · {}{R}",
                 cut(&who, 14),
                 i.id,
                 i.prio,

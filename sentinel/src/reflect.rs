@@ -171,7 +171,7 @@ pub fn recur_body(hits: usize, days: i64, text: &str, key: &str) -> String {
     format!("## Build\n\nImplement the deterministic check the judgement tier (CHECK 8) proposed {hits} times in\n{days} days, so it is never asked about this stall again:\n\n{text}\n\nKey: {key}\n")
 }
 
-/// The rune whose `persona.<rune>.claude_config_dir` the judgement call signs in from.
+/// The rune whose `persona.<rune>.sign_ins` the judgement call signs in from.
 pub const RUNE: &str = "sentinel";
 
 /// The program and arguments of the judgement call; a configured sign-in rides `env`.
@@ -457,7 +457,7 @@ mod tests {
             agent(&installation, &own, &path).unwrap(),
             t.join("own-agent").display().to_string()
         );
-        let none = spec(&t, "[persona.sentinel]\nclaude_config_dir = \"/abs/dir\"\n");
+        let none = spec(&t, "[persona.sentinel]\nsign_ins = \"claude:/abs/dir\"\n");
         assert_eq!(
             agent(&installation, &none, &path).unwrap(),
             "installed-agent"

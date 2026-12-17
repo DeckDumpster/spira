@@ -322,7 +322,7 @@ mod tests {
         std::fs::write(
             &toml,
             format!(
-                "[persona.builder]\nmodel = \"m\"\nclaude_config_dir = [\"{}\", \"{}\"]\n",
+                "[persona.builder]\nmodel = \"m\"\nsign_ins = [\"claude:{}\", \"claude:{}\"]\n",
                 a.display(),
                 b.display()
             ),

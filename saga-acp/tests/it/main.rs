@@ -179,3 +179,18 @@ fn mail_to_a_live_session_arrives_on_the_agents_next_work_command() {
         .collect();
     assert_eq!(mail.len(), 1, "told once: {saga:?}");
 }
+
+#[test_id(tsi0005)]
+#[test]
+fn the_saga_and_the_sessions_commits_name_the_declared_tool() {
+    let mut w = World::new();
+    w.args.extend(["--tool".into(), "declared".into()]);
+    let (out, saga) = w.run("works", "true");
+    assert!(out.status.success(), "{out:?}");
+    let Some(Body::SessionOpened { tool, model, .. }) = saga.first().map(|e| &e.body) else {
+        panic!("{saga:?}");
+    };
+    assert_eq!(tool, "declared");
+    let left = std::fs::read_to_string(w.dir.join("work-mail/spira-ran")).unwrap();
+    assert_eq!(left, saga::ran(tool, model.value().map(String::as_str)));
+}

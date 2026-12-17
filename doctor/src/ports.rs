@@ -114,7 +114,7 @@ pub trait World {
     fn claude_plugin_list(&self) -> Result<String, String>;
 
     // ---- claude sign-ins ----
-    /// `(rune, dir)` for each persona that sets `claude_config_dir`, from the loaded config.
+    /// `(rune, dir)` for each Claude sign-in a persona lists, from the loaded config.
     fn claude_config_dirs(&self) -> Vec<(String, PathBuf)>;
 
     // ---- compilation cache ----

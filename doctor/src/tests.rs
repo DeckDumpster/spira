@@ -3191,7 +3191,7 @@ fn a_directory_with_no_sign_in_fails_with_the_login_and_unset_commands() {
     assert!(
         detail.contains("CLAUDE_CONFIG_DIR=accounts/builder claude")
             && detail.contains("/login")
-            && detail.contains("spira-config unset persona.builder.claude_config_dir"),
+            && detail.contains("spira-config unset persona.builder.sign_ins"),
         "{detail}"
     );
 }

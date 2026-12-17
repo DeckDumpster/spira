@@ -621,7 +621,7 @@ pub struct ExecutorSection {
 }
 
 /// `[tool.<name>]` — a coding tool that speaks the Agent Client Protocol, and what it needs to
-/// run in its box. A persona runs on it by naming it in `persona.<rune>.tool`.
+/// run in its box. A persona runs on it by listing `<name>:<sign-in>` in `persona.<rune>.sign_ins`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ToolSection {
@@ -630,8 +630,13 @@ pub struct ToolSection {
     /// The id of the session mode in which the tool asks before it edits or runs a command.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask_mode: Option<String>,
-    /// The podman volume or host directory holding the tool's sign-in: its `HOME` in the box.
-    pub signin: String,
+    /// The file under a sign-in that the tool's own login writes; unset, a sign-in that holds
+    /// nothing at all is the missing one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_in: Option<String>,
+    /// Repositories whose items never run on this tool: their text and code would reach its maker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_out_repos: Option<StringList>,
     /// The only addresses the box opens, each `host:port`.
     #[serde(default)]
     pub addresses: Vec<String>,
@@ -1041,54 +1046,97 @@ pub struct PersonaSection {
     /// persona has no stronger model and its claims keep `model`.
     #[serde(default)]
     pub escalation_model: Option<String>,
-    /// The Claude config directory this rune's dwarf sessions sign in from
-    /// (`CLAUDE_CONFIG_DIR`). Absent means the default sign-in, with no configuration.
+    /// The sign-ins this rune's dwarf sessions pick from, each `<tool>:<path>`. Absent means the
+    /// default Claude sign-in, with no configuration.
     #[serde(default)]
-    pub claude_config_dir: Option<ClaudeConfigDirs>,
+    pub sign_ins: Option<StringList>,
     /// The registered executor this persona's item sessions run on; unset is `local`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub executor: Option<String>,
     /// The agent program this persona's sessions run; unset, the installation's `SPIRA_AGENT`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
-    /// The `[tool.<name>]` this persona's sessions run on instead, over the Agent Client Protocol.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool: Option<String>,
     /// Profile name to weight: the share of this persona's new beads each `[launch_profile]` gets.
     /// Unset, every session runs on the persona's own `executor`, `agent` and `model`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub launch_policy: BTreeMap<String, u32>,
 }
 
-/// `persona.<rune>.claude_config_dir`: one directory, or a list the session picks from.
+/// One string, or a list of them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
-pub enum ClaudeConfigDirs {
+pub enum StringList {
     One(String),
     Many(Vec<String>),
 }
 
-impl PersonaSection {
-    /// The directories this rune may sign in on, in list order; empty means the default sign-in.
-    pub fn claude_config_dirs(&self) -> Vec<std::path::PathBuf> {
-        match &self.claude_config_dir {
-            None => vec![],
-            Some(ClaudeConfigDirs::One(d)) => Some(d)
-                .filter(|d| !d.is_empty())
-                .map(std::path::PathBuf::from)
-                .into_iter()
-                .collect(),
-            Some(ClaudeConfigDirs::Many(ds)) => ds.iter().map(std::path::PathBuf::from).collect(),
+impl StringList {
+    pub fn items(&self) -> &[String] {
+        match self {
+            StringList::One(s) => std::slice::from_ref(s),
+            StringList::Many(s) => s,
         }
     }
+}
 
-    /// What this rune's capacity pauses are kept per: its config directories, else its own agent
-    /// program on the default sign-in; empty when it shares the installation's pause.
+/// The tool a `claude:<dir>` sign-in names: built in, never declared as a `[tool.<name>]`.
+pub const CLAUDE_TOOL: &str = "claude";
+
+/// One entry of `persona.<rune>.sign_ins`: the tool, and the Claude config directory, host
+/// directory or podman volume holding its sign-in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignInEntry {
+    pub tool: String,
+    pub path: std::path::PathBuf,
+}
+
+impl SignInEntry {
+    pub fn parse(text: &str) -> Option<SignInEntry> {
+        let (tool, path) = text.split_once(':')?;
+        (!tool.is_empty() && !path.is_empty()).then(|| SignInEntry {
+            tool: tool.to_string(),
+            path: path.into(),
+        })
+    }
+
+    pub fn is_claude(&self) -> bool {
+        self.tool == CLAUDE_TOOL
+    }
+}
+
+impl std::fmt::Display for SignInEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}", self.tool, self.path.display())
+    }
+}
+
+impl PersonaSection {
+    /// The sign-ins this rune lists, in list order; empty means the default Claude sign-in.
+    pub fn sign_in_entries(&self) -> Vec<SignInEntry> {
+        self.sign_ins
+            .iter()
+            .flat_map(|l| l.items())
+            .filter_map(|e| SignInEntry::parse(e))
+            .collect()
+    }
+
+    /// The Claude config directories among [`Self::sign_in_entries`].
+    pub fn claude_config_dirs(&self) -> Vec<std::path::PathBuf> {
+        self.sign_in_entries()
+            .into_iter()
+            .filter(SignInEntry::is_claude)
+            .map(|e| e.path)
+            .collect()
+    }
+
+    /// What this rune's capacity pauses are kept per: its sign-ins, else its own agent program on
+    /// the default sign-in; empty when it shares the installation's pause. Only a Claude sign-in
+    /// is ever paused, so another tool's scope is always open.
     pub fn pause_scopes(&self) -> Vec<std::path::PathBuf> {
-        let dirs = self.claude_config_dirs();
-        match (&self.agent, dirs.is_empty()) {
+        let paths: Vec<_> = self.sign_in_entries().into_iter().map(|e| e.path).collect();
+        match (&self.agent, paths.is_empty()) {
             (Some(a), true) => vec![claude_usage::agent_scope(a)],
-            _ => dirs,
+            _ => paths,
         }
     }
 }
@@ -1101,21 +1149,6 @@ pub fn persona_agent(spec: &str, persona: &str) -> Result<Option<String>, String
     }
     let doc = load(std::path::Path::new(spec))?;
     Ok(doc.persona.get(persona).and_then(|p| p.agent.clone()))
-}
-
-/// The tool `persona` runs on; `None` runs it on the agent program.
-pub fn persona_tool(spec: &str, persona: &str) -> Result<Option<(String, ToolSection)>, String> {
-    if spec.is_empty() {
-        return Err("SPIRA_TOML is not set — it names the one source of config".into());
-    }
-    let doc = load(std::path::Path::new(spec))?;
-    let Some(name) = doc.persona.get(persona).and_then(|p| p.tool.clone()) else {
-        return Ok(None);
-    };
-    let tool = doc.tool.get(&name).cloned().ok_or_else(|| {
-        format!("persona.{persona}.tool names tool {name:?}, which is not declared in {spec}")
-    })?;
-    Ok(Some((name, tool)))
 }
 
 /// The JSON Schema for [`SpiraToml`] against this process's registry ([`json_schema_with`]).
@@ -1326,25 +1359,22 @@ fn require_executors_resolve(root: &toml::Value) -> Result<(), String> {
     Ok(())
 }
 
-/// `[tool.<name>]` has a command and a sign-in, and each address is `host:port`; a persona's
-/// `tool` is declared, and nothing falls back to the agent program for one that is not.
+/// `[tool.<name>]` has a command, and each address is `host:port`.
 fn require_tools_resolve(root: &toml::Value) -> Result<(), String> {
     let tools = root.get("tool").and_then(|v| v.as_table());
     for (name, t) in tools.into_iter().flatten() {
-        let first = |k: &str| {
-            t.get(k)
-                .and_then(|c| c.as_array())
-                .and_then(|a| a.first())
-                .and_then(|x| x.as_str())
-        };
-        if first("command").is_none_or(str::is_empty) {
-            return Err(format!("tool.{name}.command must name the program"));
+        if name == CLAUDE_TOOL || name.contains(':') {
+            return Err(format!(
+                "tool.{name} is refused: {CLAUDE_TOOL:?} is built in, and a tool's name holds no colon"
+            ));
         }
-        if t.get("signin")
-            .and_then(|v| v.as_str())
-            .is_none_or(str::is_empty)
-        {
-            return Err(format!("tool.{name}.signin must name the sign-in"));
+        let first = t
+            .get("command")
+            .and_then(|c| c.as_array())
+            .and_then(|a| a.first())
+            .and_then(|x| x.as_str());
+        if first.is_none_or(str::is_empty) {
+            return Err(format!("tool.{name}.command must name the program"));
         }
         let addresses = t.get("addresses").and_then(|v| v.as_array());
         for a in addresses.into_iter().flatten() {
@@ -1355,23 +1385,6 @@ fn require_tools_resolve(root: &toml::Value) -> Result<(), String> {
             if !ok {
                 return Err(format!("tool.{name}.addresses holds {a}, not host:port"));
             }
-        }
-    }
-    let personas = root.get("persona").and_then(|v| v.as_table());
-    for (name, p) in personas.into_iter().flatten() {
-        let Some(want) = p.get("tool").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        let key = format!("persona.{name}.tool");
-        if PERSONAS_NOT_STARTED_BY_DWARF.contains(&name.as_str()) {
-            return Err(format!(
-                "{key} is refused: {name} sessions are not started by dwarf and would ignore it"
-            ));
-        }
-        if !tools.is_some_and(|t| t.contains_key(want)) {
-            return Err(format!(
-                "{key} names tool {want:?}, which is not declared: add [tool.{want}]"
-            ));
         }
     }
     Ok(())
@@ -1403,23 +1416,24 @@ fn require_agents_usable(root: &toml::Value) -> Result<(), String> {
     Ok(())
 }
 
-/// `persona.<name>.claude_config_dir` is one absolute directory or a list of distinct absolute
-/// ones, and names a rune that dwarf starts: nothing else would pick among a list.
-fn require_claude_config_dirs_usable(root: &toml::Value) -> Result<(), String> {
+/// `persona.<name>.sign_ins` is one `<tool>:<path>` or a list of distinct ones, each tool built in
+/// or declared, and names a rune that dwarf starts: nothing else would pick among a list.
+fn require_sign_ins_usable(root: &toml::Value) -> Result<(), String> {
     let Some(personas) = root.get("persona").and_then(|v| v.as_table()) else {
         return Ok(());
     };
+    let tools = root.get("tool").and_then(|v| v.as_table());
     for (name, p) in personas {
-        let Some(v) = p.get("claude_config_dir") else {
+        let Some(v) = p.get("sign_ins") else {
             continue;
         };
-        let key = format!("persona.{name}.claude_config_dir");
+        let key = format!("persona.{name}.sign_ins");
         if PERSONAS_NOT_STARTED_BY_DWARF.contains(&name.as_str()) {
             return Err(format!(
                 "{key} is refused: {name} sessions are not started by dwarf and would ignore it"
             ));
         }
-        let dirs: Vec<&str> = match v {
+        let entries: Vec<&str> = match v {
             toml::Value::String(d) => vec![d.as_str()],
             toml::Value::Array(a) => {
                 if a.is_empty() {
@@ -1431,12 +1445,31 @@ fn require_claude_config_dirs_usable(root: &toml::Value) -> Result<(), String> {
             }
             _ => continue,
         };
-        for (i, dir) in dirs.iter().enumerate() {
-            if !std::path::Path::new(dir).is_absolute() {
-                return Err(format!("{key} is {dir:?}, which is not an absolute path"));
+        for (i, text) in entries.iter().enumerate() {
+            let entry = SignInEntry::parse(text).ok_or_else(|| {
+                format!("{key} holds {text:?}, which is not <tool>:<sign-in>, such as {CLAUDE_TOOL}:/path/to/config-dir")
+            })?;
+            let path = entry.path.display().to_string();
+            if entry.is_claude() {
+                if !entry.path.is_absolute() {
+                    return Err(format!("{key} is {text:?}, which is not an absolute path"));
+                }
+            } else {
+                if !tools.is_some_and(|t| t.contains_key(&entry.tool)) {
+                    return Err(format!(
+                        "{key} names tool {:?}, which is not declared: add [tool.{}]",
+                        entry.tool, entry.tool
+                    ));
+                }
+                // A podman volume's name, or a directory the box can mount.
+                if path.contains(':') || (path.contains('/') && !entry.path.is_absolute()) {
+                    return Err(format!(
+                        "{key} holds {text:?}: its sign-in is a podman volume or an absolute directory"
+                    ));
+                }
             }
-            if dirs[..i].contains(dir) {
-                return Err(format!("{key} lists {dir:?} more than once"));
+            if entries[..i].contains(text) {
+                return Err(format!("{key} lists {text:?} more than once"));
             }
         }
     }
@@ -1546,7 +1579,7 @@ fn validate_value(
     reg: &registry::Registry,
 ) -> Result<(SpiraToml, Vec<String>), String> {
     let mut warnings = Vec::new();
-    require_claude_config_dirs_usable(&root)?;
+    require_sign_ins_usable(&root)?;
     require_agents_usable(&root)?;
     require_executors_resolve(&root)?;
     require_tools_resolve(&root)?;

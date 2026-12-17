@@ -792,6 +792,34 @@ fn gitdir_of(dir: &Path) -> PathBuf {
     ))
 }
 
+#[test_id(tsi0006)]
+#[test]
+fn a_commit_made_in_a_session_names_the_tool_and_model_that_ran() {
+    let rig = Rig::new(&[]);
+    let wt = armed_worktree(&rig, &repo(&rig, "r"), "sp-test");
+    let commit = |name: &str, env: &[(&str, &str)]| {
+        std::fs::write(wt.join(name), name).unwrap();
+        git(&wt, &["add", name]);
+        let mut c = rig.git(
+            &wt,
+            "dwarf-x",
+            &["commit", "-q", "--no-verify", "-m", "work"],
+        );
+        c.envs(env.iter().copied());
+        must(c);
+        git(&wt, &["log", "-1", "--format=%(trailers:key=Spira-Tool)"])
+    };
+    let said = commit("claude", &[("WORK_RAN", "claude-code claude-x")]);
+    assert_eq!(said, "Spira-Tool: claude-code claude-x");
+    // A tool in its box is told by the file its adapter leaves beside its mail.
+    let mail = rig.dir.join("mail");
+    std::fs::create_dir_all(&mail).unwrap();
+    std::fs::write(mail.join("spira-ran"), "agy untold").unwrap();
+    let said = commit("tool", &[("WORK_MAIL_DIR", mail.to_str().unwrap())]);
+    assert_eq!(said, "Spira-Tool: agy untold");
+    assert_eq!(commit("nobody", &[]), "");
+}
+
 fn dirty_worktree(rig: &Rig) -> PathBuf {
     let wt = armed_worktree(rig, &repo(rig, "r"), "sp-test");
     std::fs::create_dir_all(wt.join("wiki/notes")).unwrap();

@@ -70,6 +70,7 @@ pub struct Scan {
     opened: bool,
     refused: Option<Refusal>,
     model: Option<String>,
+    tool: Option<String>,
     seen_agent: bool,
     turn_ids: BTreeSet<String>,
     ctx: Option<i64>,
@@ -174,8 +175,9 @@ impl Scan {
 
     fn take(&mut self, at: u64, e: Entry) {
         match e.body {
-            Body::SessionOpened { model, .. } => {
+            Body::SessionOpened { tool, model, .. } => {
                 self.opened = true;
+                self.tool = Some(tool);
                 if let Some(m) = model.value() {
                     self.model = Some(m.clone());
                 }
@@ -336,6 +338,12 @@ impl Scan {
     }
 
     /// [`trace_tail`]'s text for a readable saga.
+    fn ran(&self) -> Option<String> {
+        self.tool
+            .as_deref()
+            .map(|t| saga::ran(t, self.model.as_deref()))
+    }
+
     pub fn render_tail(&self) -> String {
         if let Some(r) = &self.refused {
             return format!("({r})");
@@ -427,10 +435,17 @@ pub fn transcript(path: &Path, mark: &str, reach: Reach, out: &mut dyn Write) ->
             if let Some(r) = scan.refusal() {
                 return Err(refused(r));
             }
+            if let Some(ran) = saga::read_ran(path, mark) {
+                writeln!(out, "{}", redact_line(&named(&ran)))?;
+            }
             writeln!(out, "{}", scan.render_tail())
         }
         Reach::All => whole_transcript(io::BufReader::new(file), path, mark, out),
     }
+}
+
+fn named(ran: &str) -> String {
+    format!("tool: {ran}")
 }
 
 fn whole_transcript(
@@ -441,10 +456,12 @@ fn whole_transcript(
 ) -> io::Result<()> {
     let mut scan = Scan::for_transcript(path, 0, usize::MAX);
     let (mut line, mut wrote, mut offset) = (Vec::new(), false, 0u64);
+    let mut unnamed = true;
     while log.read_until(b'\n', &mut line)? > 0 {
         offset += line.len() as u64;
         if line.starts_with(mark.as_bytes()) {
             scan = Scan::for_transcript(path, offset, usize::MAX);
+            unnamed = true;
             let head = String::from_utf8_lossy(&line);
             writeln!(out, "{}", redact_line(head.trim_end()))?;
             wrote = true;
@@ -453,7 +470,11 @@ fn whole_transcript(
             if let Some(r) = scan.refusal() {
                 return Err(refused(r));
             }
+            // The header of an attempt goes ahead of its first moment, once the model is told.
             while let Some((_, m)) = scan.tail.pop_front() {
+                if let Some(ran) = scan.ran().filter(|_| std::mem::take(&mut unnamed)) {
+                    writeln!(out, "{}", redact_line(&named(&ran)))?;
+                }
                 writeln!(out, "{}", scan.render(&m))?;
                 wrote = true;
             }
@@ -461,6 +482,9 @@ fn whole_transcript(
         line.clear();
     }
     if !wrote {
+        if let Some(ran) = scan.ran() {
+            writeln!(out, "{}", redact_line(&named(&ran)))?;
+        }
         writeln!(out, "{}", scan.render_tail())?;
     }
     Ok(())
@@ -974,10 +998,11 @@ mod tests {
         )
         .unwrap();
         let body = "  $ Bash GH_TOKEN=*** gh pr list\n    -> Authorization: Bearer ***\n  the key is *** then\n";
-        assert_eq!(read_back(&p, Reach::Last(20)), body);
+        let tool = "tool: stand-in untold\n";
+        assert_eq!(read_back(&p, Reach::Last(20)), format!("{tool}{body}"));
         assert_eq!(
             read_back(&p, Reach::All),
-            format!("{MARK} 1 token=***\n{body}")
+            format!("{MARK} 1 token=***\n{tool}{body}")
         );
     }
 
@@ -1018,12 +1043,16 @@ mod tests {
         let want = |from: usize| -> String {
             (from..50).map(|i| format!("  s{i}\n")).collect::<String>() + "  [turn 1: success]\n"
         };
-        assert_eq!(read_back(&p, Reach::Last(20)), want(31));
-        assert_eq!(read_back(&p, Reach::Last(3)), want(48));
+        let tool = "tool: stand-in untold\n";
+        assert_eq!(
+            read_back(&p, Reach::Last(20)),
+            format!("{tool}{}", want(31))
+        );
+        assert_eq!(read_back(&p, Reach::Last(3)), format!("{tool}{}", want(48)));
 
         let w = format!("    -> {}\n", "w".repeat(160));
         let all = format!(
-            "{MARK} 1\n  first one\n  [turn 1: success]\n{MARK} 2\n{}{}{}",
+            "{MARK} 1\n{tool}  first one\n  [turn 1: success]\n{MARK} 2\n{tool}{}{}{}",
             (0..25).map(|i| format!("  s{i}\n")).collect::<String>(),
             w.repeat(250),
             want(25),
@@ -1038,7 +1067,10 @@ mod tests {
         let p = d.join("sp-a.saga");
         write(&p, &[]);
         for reach in [Reach::Last(20), Reach::All] {
-            assert_eq!(read_back(&p, reach), "(trace had no readable events)\n");
+            assert_eq!(
+                read_back(&p, reach),
+                "tool: stand-in untold\n(trace had no readable events)\n"
+            );
         }
     }
 

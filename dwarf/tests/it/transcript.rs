@@ -44,7 +44,7 @@ fn the_transcript_is_read_from_the_configured_run_directory_under_the_configured
             out.status.code(),
             String::from_utf8_lossy(&out.stdout).as_ref()
         ),
-        (Some(0), "  current\n"),
+        (Some(0), "tool: stand-in untold\n  current\n"),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );

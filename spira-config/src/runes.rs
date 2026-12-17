@@ -993,11 +993,10 @@ mod tests {
                 lease: None,
                 system_prompt: None,
                 escalation_model: None,
-                claude_config_dir: None,
+                sign_ins: None,
                 executor: None,
                 launch_policy: Default::default(),
                 agent: None,
-                tool: None,
             },
         );
         assert_eq!(
@@ -1026,11 +1025,10 @@ mod tests {
                 lease: None,
                 system_prompt: None,
                 escalation_model: None,
-                claude_config_dir: None,
+                sign_ins: None,
                 executor: None,
                 launch_policy: Default::default(),
                 agent: None,
-                tool: None,
             },
         );
         assert_eq!(

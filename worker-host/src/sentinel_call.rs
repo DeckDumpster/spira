@@ -1384,7 +1384,7 @@ mod tests {
         ("regagent", "executor = \"remote\"\nagent = \"@/far\""),
         (
             "regdir",
-            "executor = \"remote\"\nclaude_config_dir = \"@/regdir\"",
+            "executor = \"remote\"\nsign_ins = \"claude:@/regdir\"",
         ),
         (
             "mixed",

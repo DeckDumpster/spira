@@ -85,7 +85,7 @@ pub struct Paths {
     pub projects: PathBuf,
     /// `~/.claude/projects`: missing before the box's first session, which is not a refusal.
     pub default_projects: PathBuf,
-    /// `(label, <claude_config_dir>/projects)` per distinct directory a rune signs in from, labelled by the least of its labels; the label is the rune, or `<rune>/<account_key>` when it lists several.
+    /// `(label, <claude config dir>/projects)` per distinct directory a rune signs in from, labelled by the least of its labels; the label is the rune, or `<rune>/<account_key>` when it lists several.
     pub extra: Vec<(String, PathBuf)>,
     /// `$SPIRA_RUN/worktree`: its entries are the live worktrees.
     pub worktree_root: PathBuf,
