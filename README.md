@@ -140,6 +140,7 @@ after.
 | [Concepts](docs/concepts.md) | You are new and want the ideas (bead, dwarf, gate, round, release) in the order they build on each other. |
 | [Architecture](docs/architecture.md) | You want to know which processes run, where state is kept, the path of one bead and what a failure does. |
 | [Install](docs/install.md) | You are setting up a machine, registering a repository or upgrading. |
+| [Upgrading](docs/upgrading.md) | You take published releases and need what each one asks of your installation. |
 | [Operating](docs/operating.md) | You run an installed harness: seeing state, filing work, answering asks, stopping, rounds, alarms, backups. |
 | [Development](docs/development.md) | You are changing the harness: building, tests, static fences, and recipes for common additions. |
 | [Glossary](docs/glossary.md) | You met a term you do not know. |
