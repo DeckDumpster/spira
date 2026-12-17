@@ -2064,22 +2064,26 @@ impl Tools for RealTools {
         base: &str,
         title: &str,
         body: &str,
-    ) -> Option<u64> {
+    ) -> Result<u64, String> {
         let mut c = command("forge");
         c.arg("pr-create").arg(repo).arg(head).arg(base).arg(title);
         c.stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        let mut child = c.counted().spawn().ok()?;
+            .stderr(Stdio::piped());
+        let mut child = c.counted().spawn().map_err(|e| format!("forge: {e}"))?;
         if let Some(mut si) = child.stdin.take() {
             use std::io::Write;
             let _ = si.write_all(body.as_bytes());
         }
-        let out = child.wait_with_output().ok()?;
-        if !out.status.success() {
-            return None;
-        }
-        String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+        let out = child
+            .wait_with_output()
+            .map_err(|e| format!("forge: {e}"))?;
+        String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .parse()
+            .ok()
+            .filter(|_| out.status.success())
+            .ok_or_else(|| String::from_utf8_lossy(&out.stderr).trim().to_string())
     }
     fn forge_pr_list_open(&self, repo: &Path) -> Vec<(u64, String)> {
         let mut c = command("forge");

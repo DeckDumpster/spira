@@ -2407,6 +2407,41 @@ fn pr_create_names_a_missing_gh_as_the_cause() {
     assert!(!created(&gh));
 }
 
+#[test_id(tkqujrt)]
+#[test]
+fn pr_create_that_fails_says_what_gh_printed_on_one_line_without_credentials() {
+    let view = [
+        "pr",
+        "view",
+        "spira/queue/b",
+        "--json",
+        "number",
+        "-q",
+        ".number",
+    ];
+    let printed =
+        "HTTP 403: rate limit exceeded\nremote https://bot:hunter2@example.com/r.git token=s3cret";
+    for failing in [CREATE, &view] {
+        let gh = FakeGh::default();
+        gh.on(LIST_MINE, 0, "[]");
+        gh.on_err(failing, 1, "", printed);
+        gh.on(CREATE, 0, "");
+        crate::diag::take();
+        let out = pr_create(&gh, repo(), "spira/queue/b", "main", "t", b"", "");
+        assert_eq!(out.code, 1);
+        let said = crate::diag::take();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].contains(
+                "HTTP 403: rate limit exceeded | remote https://***@example.com/r.git token=***"
+            ),
+            "{}",
+            said[0]
+        );
+        assert!(!said[0].contains('\n'), "{}", said[0]);
+    }
+}
+
 #[test_id(tu8xije)]
 #[test]
 fn pr_preflight_makes_no_create_call() {

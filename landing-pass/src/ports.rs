@@ -269,7 +269,7 @@ pub trait Tools {
     /// when the program itself could not be run (never a guess at the word).
     fn forge_pr_state(&self, repo: &Path, selector: &str) -> Option<String>;
     /// `forge pr-create <repo> <head> <base> <title>` (body on stdin) → the new PR number,
-    /// or None.
+    /// or what the forge said on stderr.
     fn forge_pr_create(
         &self,
         repo: &Path,
@@ -277,7 +277,7 @@ pub trait Tools {
         base: &str,
         title: &str,
         body: &str,
-    ) -> Option<u64>;
+    ) -> Result<u64, String>;
     /// `forge pr-list-open <repo>` → `(number, headRefName)` per open PR.
     fn forge_pr_list_open(&self, repo: &Path) -> Vec<(u64, String)>;
     /// `forge pr-mergeability <repo> <selector>` → `DIRTY`/`CLEAN`/`UNKNOWN`; None only when

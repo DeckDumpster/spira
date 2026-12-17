@@ -3,7 +3,7 @@
 //! `unknown`, `unprotected`, `?`, empty) are the same word forge.sh printed for "cannot tell".
 
 use crate::finished::{Finished, Key, Witness};
-use crate::ports::{Gh, GhOut, Proc};
+use crate::ports::{strip_escapes, Gh, GhOut, Proc};
 use crate::time::epoch;
 use crate::zipread;
 use serde_json::Value;
@@ -142,13 +142,39 @@ pub fn pr_create(
         Some(body),
     );
     if !r.ok() {
-        return ok(vec![String::new()]);
+        warn!("forge pr-create: create failed for {head}: {}", gh_said(&r));
+        return fail(vec![String::new()]);
     }
     let n = gh.call(
         Some(repo),
         &["pr", "view", head, "--json", "number", "-q", ".number"],
     );
-    ok(vec![n.text().trim().to_string()])
+    let number = n.text().trim().to_string();
+    if !n.ok() || number.is_empty() {
+        warn!(
+            "forge pr-create: created a PR for {head} but could not read its number back: {}",
+            gh_said(&n)
+        );
+        return fail(vec![String::new()]);
+    }
+    ok(vec![number])
+}
+
+/// What a `gh` call printed, without credentials. One line: callers keep only the last.
+fn gh_said(r: &GhOut) -> String {
+    let printed = [&r.stdout, &r.stderr]
+        .iter()
+        .flat_map(|b| {
+            strip_escapes(&String::from_utf8_lossy(b))
+                .lines()
+                .map(|l| redact_line(l.trim()))
+                .filter(|l| !l.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>()
+        .join(" | ");
+    let cut: String = printed.chars().take(600).collect();
+    format!("gh exited {}: {cut}", r.code)
 }
 
 // ── pr-number ────────────────────────────────────────────────────────────────────────────

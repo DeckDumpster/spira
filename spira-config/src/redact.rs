@@ -25,6 +25,14 @@ const SECRET_KEYS: [&str; 9] = [
     "credentials",
 ];
 
+/// A URL with its `user:password@` blanked, when it carries one.
+fn without_userinfo(tok: &str) -> Option<String> {
+    let (scheme, after) = tok.split_once("://")?;
+    let host_end = after.find('/').unwrap_or(after.len());
+    let at = after[..host_end].rfind('@')?;
+    Some(format!("{scheme}://***{}", &after[at..]))
+}
+
 /// Blank what looks like a credential. GitHub masks its own secrets in a log; this is for the
 /// ones a suite echoes that GitHub never registered.
 pub fn redact_line(l: &str) -> String {
@@ -44,6 +52,10 @@ pub fn redact_line(l: &str) -> String {
         bad |= tok.len() >= 12
             && (SECRET_PREFIXES.iter().any(|p| body.starts_with(p)) || body.starts_with("eyJ"));
         if !bad {
+            if let Some(url) = without_userinfo(tok) {
+                out.push_str(&url);
+                continue;
+            }
             if let Some(i) = tok.find(['=', ':']) {
                 let (k, v) = (tok[..i].to_ascii_lowercase(), &tok[i + 1..]);
                 let numeric = v.chars().all(|c| c.is_ascii_digit());
