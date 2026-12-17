@@ -2179,10 +2179,20 @@ impl Decide {
         let Some((next, acts)) = on_ran(input.carried, ran, input.now_ms) else {
             return self.unchanged(input, None);
         };
+        // A failed settling leg waits out its backoff: an immediate look would run it unspaced once that is spent.
+        let failed = next.repos.iter().any(|(repo, rc)| {
+            let before = input.carried.repos.get(repo).and_then(|r| r.leg_retry.as_ref());
+            rc.leg_retry.is_some() && rc.leg_retry.as_ref() != before
+        });
+        let next_wake_ms = if failed {
+            next_due(&next, input.now_ms)
+        } else {
+            Some(input.now_ms)
+        };
         Decision {
             effects: effects_of(acts),
             carry: next,
-            next_wake_ms: Some(input.now_ms),
+            next_wake_ms,
         }
     }
 

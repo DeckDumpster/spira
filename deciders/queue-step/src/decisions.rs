@@ -808,6 +808,37 @@ fn a_settling_leg_whose_end_is_never_heard_is_found_over_at_its_cap() {
     }
 }
 
+#[test_id(tk3v9ne)]
+#[test]
+fn a_settling_leg_that_will_not_start_or_keeps_failing_backs_off_and_then_arms_no_wake() {
+    for (w, effect) in settling_worlds() {
+        let d = w.look(&Carry::default(), NOW);
+        let refused = w.answer(
+            only(&d, effect),
+            Answer::Failed("no unit".into()),
+            &d.carry,
+            NOW,
+        );
+        assert_eq!(rc(&refused.carry).leg, None, "{effect}");
+        assert_eq!(
+            rc(&refused.carry).leg_retry.as_ref().map(|r| r.failures),
+            Some(1),
+            "{effect}"
+        );
+
+        let (mut carry, mut at) = (Carry::default(), NOW);
+        for failures in 1..=decider::RETRIES + 1 {
+            let d = w.look(&carry, at);
+            let unit = step_in(only(&d, effect)).unit;
+            let failed = w.ran(NAME, &unit, Exit::Code(1), &d.carry, at);
+            let due = decider::retry_at_ms(failures, at);
+            assert_eq!(failed.next_wake_ms, due, "{effect} failure {failures}");
+            carry = failed.carry;
+            at = due.unwrap_or(at + CADENCE_MS);
+        }
+    }
+}
+
 #[test_id(tofwfpd)]
 #[test]
 fn a_settling_batch_cuts_once_its_reconcile_sweep_or_notify_answers_and_a_rerun_just_releases() {
