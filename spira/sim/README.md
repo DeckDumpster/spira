@@ -32,8 +32,8 @@ The program refuses to run a loop world while a production locator is set (`SPIR
 | `"loop"` | loop world | the service's task registrations in-process, every effect a double |
 | `"calls"` | call world | the scheduler's decision of which runes to call, pass by pass, in-process |
 
-Shipped scenarios are in `scenarios/`: `happy-path`, `test-registry-flip` (loop worlds) and `bound-classes`
-(a call world).
+Shipped scenarios are in `scenarios/`: `happy-path`, `test-registry-flip` (loop worlds), `bound-classes` and
+`freed-slot-by-rank` (call worlds).
 
 Keys of a loop world (`loopworld::Script`):
 
@@ -56,7 +56,7 @@ Keys of a loop world (`loopworld::Script`):
 | `settings` | Service settings laid over the defaults. |
 
 Keys of a call world (`callworld::Script`): `max_dwarves`, `max_live`, `[rune.<name>]` overrides, and `[[pass]]`
-tables with `starts`, `exits`, `ready`, `limits`, `expect_calls` and `expect_bound`.
+tables with `starts`, `exits`, `ready`, `priority` (a rank per rune; none is unread), `limits`, `expect_calls` and `expect_bound`.
 
 ## State it owns
 
@@ -74,14 +74,21 @@ double: the base is `quiet_service()`, the unit effects go to a `ScriptedUnits` 
 return through the service's own `unit.ran` source, and the doubles for the call, screening, batching and
 publishing tasks answer from one in-memory lifecycle store.
 
-Each task is given the causes it declares, from its own registration and no list of tasks: its
-topics, the end of each unit it names and each forge kind once, its files once and again whenever the
+Each task is given the causes it declares, from its own registration and no list of tasks: the
+messages on its topics, the end of each unit it names and each forge kind once, its files once and again whenever the
 world's rows move, the store's first load, and its period or backstop by letting virtual time run past the
 `until` when a task waits on nothing else. A task that declares no cause is given the engine's boot tick.
 `Run::missed` fails the run, naming them, for a task no declared cause began a turn for, a hosted program
 that answered a request from no default of its own (its `program.json` declares the answers), a turn that
 could not read a fact it was given, and a declared fact the world could not answer. The state a scenario's
 goal is judged on is the world at `until`.
+
+The world's message table (`messages::Table`) stands where the broker does. The lifecycle machine publishes
+on it what the store bridge publishes for the same commit (`bead/<id>/state` and `bead/<id>/sessions`
+retained, `rework/<repo>/<item>` not), and a double may publish on it through `Lc::messages`. A message
+reaches the event queue at the virtual time it was published, in its publisher's order; the seed orders one
+publisher against another. A declared topic the world publishes nothing on is given one empty `{}` message at
+the start, and `sim run` lists it as `not published by the world`.
 
 The scheduler's facts come from the same world (`storefacts::WorldFacts`). Each store read a task declares is
 answered by its call, not by the task that declares it, with the fields and the filtering the store's own call

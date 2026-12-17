@@ -1,0 +1,355 @@
+//! The host's side of a boxed session's checks. Everything that runs the session's code goes to
+//! testenv's confined runner on the session's commit: nothing here runs, configures from or reads
+//! through the session's work tree, and a command that cannot run confined is refused.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use spira_provider_sdk::env_names;
+use testenv::confined::{git, Confined, Job, Ran, Source};
+
+/// The rows' PATH: the release before the image's own, as it is before the host's.
+const WITH_RELEASE: &str =
+    r#"PATH="$SPIRA_RELEASE/bin:$SPIRA_RELEASE/spira:$PATH"; export PATH; exec "$@""#;
+/// A row that declares `build`: `$1` is its package and its program.
+const BUILD_THEN_RUN: &str = r#"PATH="$SPIRA_RELEASE/bin:$SPIRA_RELEASE/spira:$PATH"; export PATH; cargo build -p "$1" --bin "$1" && exec "${CARGO_TARGET_DIR:-target}/debug/$@""#;
+/// Where `{record}` points, below the container's own temporary directory.
+const RECORD: &str = "spira-check-record.json";
+const METADATA_TIMEOUT: Duration = Duration::from_secs(60);
+pub const CONTRACT_TIMEOUT: Duration = Duration::from_secs(3600);
+/// In the worktree's git directory, which no box sees: the checks this side judged green.
+const JUDGED: &str = "spira-checks.judged";
+
+pub struct Session {
+    pub git_dir: PathBuf,
+    pub common: PathBuf,
+    pub bead: String,
+    pub source: Source,
+    /// The repository's registry name.
+    repo: Option<String>,
+    runner: Option<Confined>,
+}
+
+fn release_mounts() -> Vec<(PathBuf, String)> {
+    let env = std::env::var(spira_config::RELEASE_ENV).ok();
+    let Some(release) = crate::trusted::release_root(env.as_deref()) else {
+        return Vec::new();
+    };
+    let at = system_paths::boxed::RELEASE;
+    let mut mounts: Vec<(PathBuf, String)> = ["bin", "spira"]
+        .iter()
+        .map(|d| (release.join(d), format!("{at}/{d}")))
+        .filter(|(from, _)| from.is_dir())
+        .collect();
+    let nix = Path::new(system_paths::NIX);
+    if nix.is_dir() {
+        mounts.push((nix.to_path_buf(), system_paths::NIX.to_string()));
+    }
+    mounts
+}
+
+impl Session {
+    /// The session whose work tree is `root`, at the commit its branch is on.
+    pub fn open(root: &Path, bead: &str) -> Result<Session, String> {
+        let at = |args: &[&str]| git(root, &[], args);
+        let dir =
+            |flag: &str| at(&["rev-parse", "--path-format=absolute", flag]).map(PathBuf::from);
+        let common = dir("--git-common-dir")?;
+        let checkout = common
+            .parent()
+            .ok_or("cannot find the checkout")?
+            .to_path_buf();
+        let reg =
+            spira_config::repos::Registry::from_env_checkout(std::env::vars().collect(), &checkout);
+        let shown = checkout.to_string_lossy();
+        let mut refs: Vec<(String, String)> = Vec::new();
+        for name in [
+            Some(crate::CHECKS_BASE.to_string()),
+            spira_config::repos::landref(&reg, &shown),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            // A ref the host does not have is one the check cannot read unboxed either.
+            let Ok(full) = at(&["rev-parse", "--verify", "-q", "--symbolic-full-name", &name])
+            else {
+                continue;
+            };
+            let sha = at(&["rev-parse", "--verify", "-q", &format!("{name}^{{commit}}")])?;
+            if !full.is_empty() && refs.iter().all(|(n, _)| *n != full) {
+                refs.push((full, sha));
+            }
+        }
+        Ok(Session {
+            git_dir: dir("--git-dir")?,
+            repo: reg.name_at(&shown),
+            bead: bead.to_string(),
+            source: Source {
+                repo: checkout,
+                commit: at(&["rev-parse", "HEAD"])?,
+                branch: at(&["symbolic-ref", "--short", "-q", "HEAD"])?,
+                refs,
+            },
+            common,
+            runner: None,
+        })
+    }
+
+    /// The text of `path` in the commit under test; `None` when it holds no such file. Never read
+    /// from the work tree, where the session could put a link to anything of the host's.
+    fn committed(&self, path: &str) -> Result<Option<String>, String> {
+        let at = |args: &[&str]| git(&self.source.repo, &[], args);
+        let commit = &self.source.commit;
+        if at(&["ls-tree", "--full-tree", commit, "--", path])?.is_empty() {
+            return Ok(None);
+        }
+        at(&["cat-file", "blob", &format!("{commit}:{path}")]).map(Some)
+    }
+
+    /// The rows the commit under test declares.
+    pub fn rows(&self) -> Result<Vec<habits::config::Check>, String> {
+        crate::rows_of(
+            self.committed(".spira/checks.toml")?.as_deref(),
+            self.committed(gate::def::PATH)?.as_deref(),
+        )
+    }
+
+    fn runner(&mut self) -> Result<&Confined, String> {
+        if self.runner.is_none() {
+            let repo = self.repo.as_deref().ok_or(
+                "needs an image the repository does not declare (it is not in the repo registry)",
+            )?;
+            self.runner = Some(Confined::open(repo, self.git_dir.join("spira-confined"))?);
+        }
+        self.runner.as_ref().ok_or_else(|| "no runner".to_string())
+    }
+
+    /// Refuses, before anything runs, rows that cannot all run confined, naming each.
+    pub fn preflight(&mut self, rows: &[habits::config::Check]) -> Result<(), String> {
+        if let Some(why) = needs_refusal(rows) {
+            return Err(why);
+        }
+        self.runner()
+            .map(drop)
+            .map_err(|why| cannot_run(&names(rows), &why))
+    }
+
+    /// The config the container reads: this repository's registry entry, at the checkout.
+    fn config(&self) -> Result<PathBuf, String> {
+        let repo = self
+            .repo
+            .as_deref()
+            .ok_or("the repository is not registered")?;
+        let spec = spira_config::discover(None).ok_or("there is no config to read")?;
+        let mut entry = spira_config::merge_layers(&spec.to_string_lossy())?
+            .get("repo")
+            .and_then(|r| r.get(repo))
+            .and_then(|r| r.as_table())
+            .cloned()
+            .unwrap_or_default();
+        entry.insert("path".into(), system_paths::guest::WORK.into());
+        let table = |k: &str, v: toml::Value| toml::map::Map::from_iter([(k.to_string(), v)]);
+        let spira = toml::map::Map::from_iter([
+            ("instance".to_string(), "prod".into()),
+            (
+                "id_prefix".to_string(),
+                spira_config::process::cfg("SPIRA_ID_PREFIX")?.into(),
+            ),
+        ]);
+        let mut doc = table("spira", spira.into());
+        doc.insert("repo".into(), table(repo, entry.into()).into());
+        let dir = self.git_dir.join("spira-confined");
+        let at = dir.join(format!("config-{}.toml", std::process::id()));
+        let text = toml::to_string(&doc).map_err(|e| format!("cannot write the config: {e}"))?;
+        std::fs::create_dir_all(&dir)
+            .and_then(|()| std::fs::write(&at, text))
+            .map_err(|e| format!("cannot write {}: {e}", at.display()))?;
+        Ok(at)
+    }
+
+    fn run(
+        &mut self,
+        argv: Vec<String>,
+        mut mounts: Vec<(PathBuf, String)>,
+        timeout: Duration,
+    ) -> Result<Ran, String> {
+        let config = self.config()?;
+        mounts.extend(release_mounts());
+        mounts.push((config, system_paths::boxed::CONFIG.to_string()));
+        let env = [
+            (spira_config::RELEASE_ENV, system_paths::boxed::RELEASE),
+            (env_names::TOML, system_paths::boxed::CONFIG),
+            (gate::engine::BEAD_ENV, self.bead.as_str()),
+            ("CARGO_NET_OFFLINE", "true"),
+            // The image's user need not be the one the checkout belongs to.
+            ("GIT_CONFIG_COUNT", "1"),
+            ("GIT_CONFIG_KEY_0", "safe.directory"),
+            ("GIT_CONFIG_VALUE_0", "*"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .to_vec();
+        let source = self.source.clone();
+        self.runner()?.run(Job {
+            source: &source,
+            argv,
+            env,
+            ro_mounts: mounts,
+            timeout,
+        })
+    }
+
+    /// `argv` under `script`, confined.
+    fn script(
+        &mut self,
+        script: &str,
+        argv: &[String],
+        mounts: Vec<(PathBuf, String)>,
+        timeout: Duration,
+    ) -> Result<Ran, String> {
+        let mut all = ["sh", "-c", script, "sh"].map(String::from).to_vec();
+        all.extend(argv.iter().cloned());
+        self.run(all, mounts, timeout)
+    }
+
+    /// One row's expanded `argv`; `Err` is why it could not run confined.
+    pub fn row(&mut self, row: &habits::config::Check, argv: &[String]) -> Result<Ran, String> {
+        let script = if row.build.is_some() {
+            BUILD_THEN_RUN
+        } else {
+            WITH_RELEASE
+        };
+        self.script(
+            script,
+            argv,
+            Vec::new(),
+            Duration::from_millis(row.budget_ms.max(1)),
+        )
+    }
+
+    pub fn record_path(&self) -> PathBuf {
+        Path::new(system_paths::TMP).join(RECORD)
+    }
+
+    /// `cargo metadata` of the commit under test, its paths rewritten to `onto`, where the same
+    /// sources can be read on the host. Cargo obeys the tree's own config, so it runs confined.
+    pub fn metadata(&mut self, onto: &Path) -> Result<String, String> {
+        let argv = [
+            "sh",
+            "-c",
+            "cargo metadata --format-version 1 --no-deps 2>/dev/null",
+        ]
+        .map(String::from)
+        .to_vec();
+        let ran = self.run(argv, Vec::new(), METADATA_TIMEOUT)?;
+        if ran.rc != 0 {
+            return Err(format!("cargo metadata failed with exit status {}", ran.rc));
+        }
+        Ok(ran.output.replace(
+            &format!("\"{}", system_paths::guest::WORK),
+            &format!("\"{}", onto.display()),
+        ))
+    }
+
+    /// `repo-contract check` of the commit under test: its exit status and output.
+    pub fn contract(&mut self, exe: &Path) -> Result<(i32, String), String> {
+        let repo = self.repo.clone().unwrap_or_default();
+        let exe = std::fs::canonicalize(exe).map_err(|e| format!("{}: {e}", exe.display()))?;
+        let at = format!("{}/repo-contract", system_paths::guest::RELEASE_BIN);
+        let argv = [
+            &at,
+            "check",
+            &repo,
+            "--tree",
+            system_paths::guest::WORK,
+            "--clauses",
+            crate::contract::FENCE_CLAUSES,
+        ]
+        .map(String::from)
+        .to_vec();
+        let ran = self
+            .script(
+                WITH_RELEASE,
+                &argv,
+                vec![(exe, at.clone())],
+                CONTRACT_TIMEOUT,
+            )
+            .map_err(|why| format!("the contract check cannot run confined: {why}"))?;
+        Ok((ran.rc, ran.output))
+    }
+
+    /// What a verdict is about: the commit, where it forked from the base, and its checks.
+    fn key(&self) -> Result<String, String> {
+        let commit = &self.source.commit;
+        let fork = git(
+            &self.source.repo,
+            &[],
+            &["merge-base", crate::CHECKS_BASE, commit],
+        )
+        .unwrap_or_else(|_| "-".into());
+        let rows = self.committed(".spira/checks.toml")?.unwrap_or_default();
+        Ok(crate::checks_pass_key(commit, &fork, &rows))
+    }
+
+    /// Records a green run, with the failing tests it waived.
+    pub fn record(&self, waived: &[String]) {
+        if let Ok(key) = self.key() {
+            let _ = std::fs::write(
+                self.git_dir.join(JUDGED),
+                format!("{key}\n{}\n", waived.join(",")),
+            );
+        }
+    }
+
+    /// The tests waived by a green run already recorded for this commit.
+    pub fn judged(&self) -> Option<String> {
+        let recorded = std::fs::read_to_string(self.git_dir.join(JUDGED)).ok()?;
+        let mut lines = recorded.lines();
+        (lines.next()? == self.key().ok()?).then(|| lines.next().unwrap_or_default().to_string())
+    }
+}
+
+fn names(rows: &[habits::config::Check]) -> Vec<&str> {
+    rows.iter().map(|r| r.name.as_str()).collect()
+}
+
+/// The refusal for rows that cannot run confined.
+pub fn cannot_run(rows: &[&str], why: &str) -> String {
+    let rows: Vec<String> = rows.iter().map(|r| format!("{r:?}")).collect();
+    format!(
+        "check {} cannot run in the confined runner, and is never run anywhere else: it {why}",
+        rows.join(", ")
+    )
+}
+
+/// The refusal for the first row that declares a need the confined runner does not meet.
+pub fn needs_refusal(rows: &[habits::config::Check]) -> Option<String> {
+    let row = rows.iter().find(|r| !r.needs.is_empty())?;
+    Some(cannot_run(
+        &[&row.name],
+        &format!(
+            "needs {}, which a confined check does not have (no network, no capabilities); drop the need from .spira/checks.toml or take the row out",
+            row.needs.join(", ")
+        ),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test_id(tn7q2ka)]
+    #[test]
+    fn a_row_that_needs_the_network_is_refused_by_name_with_what_it_lacks() {
+        let rows = habits::config::parse_checks(
+            "[[check]]\nname = \"a\"\nrun = \"true\"\n[[check]]\nname = \"fetch\"\nrun = \"true\"\nneeds = [\"network\"]\n",
+        )
+        .unwrap();
+        let why = needs_refusal(&rows).unwrap();
+        assert!(
+            why.contains("\"fetch\"") && why.contains("needs network"),
+            "{why}"
+        );
+        assert!(!why.contains("\"a\""), "{why}");
+        assert_eq!(needs_refusal(&rows[..1]), None);
+    }
+}

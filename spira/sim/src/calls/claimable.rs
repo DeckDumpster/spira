@@ -28,6 +28,7 @@ pub(crate) fn answer(at: &Asked, argv: &[&str]) -> Option<Result<String, String>
                 })
                 .collect();
             json!({
+                "claimable_since": null,
                 "bead_id": r.bead_id,
                 "verdict": j.verdict,
                 "blocker": j.blocker,

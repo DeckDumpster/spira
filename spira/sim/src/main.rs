@@ -142,6 +142,9 @@ fn loop_main(
     let mut log = run.exec_log.join("\n");
     log.push('\n');
     std::fs::write(dir.join(rundir::EXEC_LOG), log).map_err(|e| e.to_string())?;
+    for topic in &run.unpublished {
+        eprintln!("sim: not published by the world: {topic}");
+    }
     let missed = run.missed(&script);
     if missed.is_none() && !set.contains_key("--keep") {
         rundir::down(&dir)?;

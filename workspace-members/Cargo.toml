@@ -7,7 +7,11 @@ publish = false
 description = "workspace-members — a workspace's member directories, as cargo resolves the root manifest's `members` and `exclude`."
 
 [features]
-integration = []
+integration = ["spira-test-id/integration", "spira-test-support/integration"]
 
 [dependencies]
 toml = "0.8"
+
+[dev-dependencies]
+spira-test-id = { path = "../spira-test-id" }
+spira-test-support = { path = "../spira-test-support" }

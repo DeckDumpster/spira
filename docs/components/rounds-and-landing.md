@@ -150,6 +150,10 @@ Within a pass, each suite or step leaves a result whose first word is passing (`
 | `hel` | the chokepoint for destroying worktrees and branches, and the sweep that uses it | [README](../../hel/README.md) |
 | `forge` | the single seam onto the forge | [README](../../forge/README.md) |
 | `broker` | narrow, audited access to forge data and short-lived credentials | [README](../../broker/README.md) |
+| `batcher-pure` | What the batcher decides with no I/O: membership, pacing and attribution. | — |
+| `cut-limits` | The store's request limits and the most members one round holds within them. | — |
+| `round-codes` | The exit codes and words a round's steps say to their driver. | — |
+| `worker-git` | Runs the git, gate-queue, round, landing and release reads and writes the scheduler asks for. | [README](../../worker-git/README.md) |
 
 ## A repository with a check policy
 

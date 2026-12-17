@@ -22,7 +22,7 @@ Verbs handled locally, with no socket:
 | `law [<part> \| <part>.<n> \| §<part>.<n> \| <slug>]` | Prints the statute book from the wiki checkout; follows superseded numbers and retired slugs. |
 | `statute-check "<plan>" \| -` | Checks a plan against the statute registry; records the plan and matching slugs as a note on the bead. |
 | `crates [<base>]` | Prints `-p <crate>` words for the crates the diff touches plus their direct dependents. |
-| `checks [--list]` | Runs the repository's `[[check]]` rows from `.spira/checks.toml`, plus one `fence-<name>` row per fence in `gate.steps`. |
+| `checks [--list]` | (In a box, see [A boxed session's checks](#a-boxed-sessions-checks).) Runs the repository's `[[check]]` rows from `.spira/checks.toml`, plus one `fence-<name>` row per fence in `gate.steps`. |
 | `review [--timeout S] [--base REF]` | Runs one read-only reviewer session over the bead text and the branch diff; prints findings. |
 
 Verbs bound to the session's own bead (refused without `SPIRA_WORK_BEAD_ID`):
@@ -54,6 +54,19 @@ default `dwarf`), `SPIRA_LC_SOCKET`, `SPIRA_ID_PREFIX`, `SPIRA_AGENT` (for `revi
 `SPIRA_LAW_BOOK` (for `law`), `SPIRA_STATUTE_GUARDS` and `SPIRA_STATUTE_DIR` (for `statute-check`),
 `CARGO_TARGET_DIR`, `SPIRA_METRICS_ENDPOINT`. Callers: the model session, and the `commit-msg` hook, which
 runs `work cite-check -` inside a dwarf session.
+
+## A boxed session's checks
+
+A box's `work checks` is run by the host, through the session door, and never on the host's own
+programs: each row, the `cargo metadata` behind `{affected}` and `repo-contract check` run in an
+offline container (testenv/README.md, "A repository with a check policy") on a checkout of the branch's
+tip, holding its history and the base ref. Uncommitted changes are not checked. A row that applies
+fixes comes back as a commit, made with no hook or filter defined, which the box then takes up.
+
+The image is that of the first check of the repository's registered `isolation = "offline"` policy. It
+holds `sh`, `git` and whatever the rows run; the release's `bin/` and `spira/` are mounted read-only
+ahead of its `PATH`. A flake dev shell is not entered. Refused by name, before any row runs: no such
+policy, an image not on the host, or a row declaring `needs = ["network"]` (or any other need).
 
 ## State it owns
 

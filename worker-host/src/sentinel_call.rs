@@ -613,7 +613,7 @@ pub fn observe(e: &Env, input: &str) -> Result<String, String> {
         Some(r) => {
             (snap.ready_by_rune, snap.urgent, snap.express_ready) =
                 (r.ready_by_rune.clone(), r.urgent.clone(), r.express_ready);
-            snap.rank_by_rune = r.rank_by_rune.clone();
+            snap.waiting_by_rune = r.waiting_by_rune.clone();
             snap.read_at = Some(r.at.clone());
         }
         None => {
@@ -682,7 +682,7 @@ fn read_claims(
         BTreeMap::new()
     };
     if bulk.code == 0 {
-        snap.rank_by_rune = plan::parse_ranks(&bulk.out);
+        snap.waiting_by_rune = plan::parse_waiting(&bulk.out);
     }
     for f in roster {
         let n = match counts.get(f) {

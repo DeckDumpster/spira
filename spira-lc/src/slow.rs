@@ -31,8 +31,17 @@ struct Counters {
     tasks: BTreeMap<Key, Counts>,
     reads: BTreeMap<String, ReadCounts>,
     gate_max: BTreeMap<String, Duration>,
+    served: Vec<Served>,
     slow: BTreeMap<String, u64>,
     connect_max: Duration,
+}
+
+struct Served {
+    verb: String,
+    caller: String,
+    took: Duration,
+    waited: Duration,
+    at: std::time::SystemTime,
 }
 
 /// Reads the store ended at its limit, reads that ran past it without being ended, and reads a WAL restart's gate hold ended.
@@ -49,6 +58,7 @@ static COUNTERS: Mutex<Counters> = Mutex::new(Counters {
     tasks: BTreeMap::new(),
     reads: BTreeMap::new(),
     gate_max: BTreeMap::new(),
+    served: Vec::new(),
     slow: BTreeMap::new(),
     connect_max: Duration::ZERO,
 });
@@ -71,6 +81,11 @@ pub const CONNECT_SECONDS: &str = "spira_lc_connect_seconds";
 
 /// The longest wait at the store's read gate by one request of a verb, per push interval.
 pub const GATE_WAIT_MAX_SECONDS: &str = "spira_lc_gate_wait_max_seconds";
+
+/// One served call's time at the server, one sample per call.
+pub const CALL_SECONDS: &str = "spira_lc_call_seconds";
+/// How long that call waited before its work began.
+pub const CALL_WAIT_SECONDS: &str = "spira_lc_call_wait_seconds";
 
 static PROCESS_CHILDREN: AtomicU64 = AtomicU64::new(0);
 
@@ -282,6 +297,50 @@ fn take_gate_wait_series(at: std::time::SystemTime) -> Vec<spira_otel::metrics::
 /// Pushes the longest gate wait per verb since the last push, and forgets it.
 pub fn push_gate_waits(sink: &spira_otel::metrics::MetricsSink) {
     let series = take_gate_wait_series(std::time::SystemTime::now());
+    if !series.is_empty() {
+        let _ = sink.try_push_series(&series);
+    }
+}
+
+pub fn call_served(verb: &str, caller: &str, took: Duration, waited: Duration) {
+    if let Ok(mut c) = COUNTERS.lock() {
+        c.served.push(Served {
+            verb: clean(verb),
+            caller: clean(caller),
+            took,
+            waited,
+            at: std::time::SystemTime::now(),
+        });
+    }
+}
+
+pub(crate) fn take_call_series() -> Vec<spira_otel::metrics::Series> {
+    let Ok(mut c) = COUNTERS.lock() else {
+        return Vec::new();
+    };
+    let served = std::mem::take(&mut c.served);
+    drop(c);
+    served
+        .into_iter()
+        .flat_map(|s| {
+            [(CALL_SECONDS, s.took), (CALL_WAIT_SECONDS, s.waited)].map(|(name, value)| {
+                spira_otel::metrics::Series {
+                    name: name.into(),
+                    value: value.as_secs_f64(),
+                    labels: vec![
+                        ("verb".to_string(), s.verb.clone()),
+                        ("caller".to_string(), s.caller.clone()),
+                    ],
+                    at: s.at,
+                }
+            })
+        })
+        .collect()
+}
+
+/// Pushes the time and wait of each call served since the last push, and forgets them.
+pub fn push_calls(sink: &spira_otel::metrics::MetricsSink) {
+    let series = take_call_series();
     if !series.is_empty() {
         let _ = sink.try_push_series(&series);
     }

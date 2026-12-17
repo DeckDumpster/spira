@@ -4177,10 +4177,13 @@ dependencies = [
  "serde_json",
  "spira-config",
  "spira-otel",
+ "spira-provider-sdk",
  "spira-store",
  "spira-test-id",
  "system-paths",
+ "testenv",
  "testkit",
+ "toml",
  "tsd",
 ]
 
@@ -4374,6 +4377,8 @@ dependencies = [
 name = "workspace-members"
 version = "0.1.0"
 dependencies = [
+ "spira-test-id",
+ "spira-test-support",
  "toml",
 ]
 

@@ -9,4 +9,6 @@ reactive dwarf for express work (`preempt`, `preempt_log`), each hold it lifts (
 the metric of each start, the refusal it notes when the reason changes, and its next wake as
 the soonest of the reading's deadline, a capacity pause's end and a marker still to come. The
 claim view arrives as a declared store read; the observe and every other read outside the
-store stay requests its runners answer. `src/plan.rs` is the pure plan of who is called.
+store stay requests its runners answer. `src/plan.rs` is the pure plan of who is called: slots
+go one at a time to the highest-ranked waiting bead of any rune (express, REWORK, repair, then
+priority), then to the rune that has waited longest; the mender goes first and is never held.

@@ -8,6 +8,7 @@
 extern crate spira_test_id;
 pub mod apply;
 pub mod brief;
+pub mod confined;
 pub mod contract;
 pub mod help;
 pub mod reads;
@@ -103,6 +104,7 @@ pub fn fence_rows(gate_steps: &str) -> Result<Vec<habits::config::Check>, String
             budget_ms: FENCE_ROW_BUDGET_MS,
             build: None,
             deferred_to: Some("round".into()),
+            needs: Vec::new(),
         })
         .collect())
 }
@@ -124,14 +126,26 @@ pub fn row_vars(
 /// of its `gate.steps`, so every row that only judges sees the tip the others leave. A tree
 /// with no `gate.steps` owes no fence rows; one that does not parse is refused.
 pub fn declared_rows(root: &std::path::Path) -> Result<Vec<habits::config::Check>, String> {
-    let mut rows = habits::config::load_checks(root)?;
+    let read = |path: &str| match std::fs::read_to_string(root.join(path)) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{path}: {e}")),
+    };
+    rows_of(
+        read(".spira/checks.toml")?.as_deref(),
+        read(gate::def::PATH)?.as_deref(),
+    )
+}
+
+/// [`declared_rows`] from the two files' texts.
+pub fn rows_of(
+    checks_toml: Option<&str>,
+    gate_steps: Option<&str>,
+) -> Result<Vec<habits::config::Check>, String> {
+    let mut rows = checks_toml.map_or(Ok(Vec::new()), habits::config::parse_checks)?;
     rows.sort_by_key(|r| !apply::applies(&r.run));
-    match std::fs::read_to_string(root.join(gate::def::PATH)) {
-        Ok(text) => {
-            rows.extend(fence_rows(&text).map_err(|e| format!("{}: {e}", gate::def::PATH))?)
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(format!("{}: {e}", gate::def::PATH)),
+    if let Some(text) = gate_steps {
+        rows.extend(fence_rows(text).map_err(|e| format!("{}: {e}", gate::def::PATH))?);
     }
     Ok(rows)
 }
@@ -1561,6 +1575,7 @@ mod tests {
             budget_ms: 1000,
             build: Some("r".into()),
             deferred_to: None,
+            needs: Vec::new(),
         };
         row_exe(
             &row,

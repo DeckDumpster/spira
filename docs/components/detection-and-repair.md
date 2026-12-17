@@ -69,6 +69,18 @@ disk on a fixed cadence regardless of any finding.
 | `census` | Ranks failure classes; hides those with a remedy in flight | [README](../../census/README.md) |
 | `mimir-trigger` | When a Mimir pass is due | [README](../../mimir-trigger/README.md) |
 | `reclaim` | Safe removal of idle temp directories, cache trim, log capping | [README](../../reclaim/README.md) |
+| `alert-routes` | Assembles the dashboards' one alert notification policy from each rule's route file. | — |
+| `desired-state-pure` | The desired-state section model and write schema, with no I/O. | — |
+| `incident-pure` | What `incident` decides with no I/O: pages, asks and publications. | — |
+| `reconciler-pure` | What the reconciler's invariants judge: hysteresis, escalation classes and status rows. | — |
+| `source-host` | Reads the host for the reconciler's host rows and runs the steps they take. | — |
+| `source-reconciler` | Reads git, the forge and the broker for the reconciler's remaining rows. | — |
+| `source-strand` | Publishes `strand`'s classification of live work and runs its escalations. | — |
+| `source-tower` | Takes the pipeline sweep's readings for the scheduler. | — |
+| `source-watchers` | Reads the watcher manifest and runs what the watcher deciders request. | — |
+| `tower-readings` | What the pipeline sweep reads and each escalation's finding. | — |
+| `watcher-pure` | What the watcher deciders and their source program share. | — |
+| `watchtower-dues` | When the sweep's readings next change with no write. | — |
 
 ## Which detector owns which condition
 

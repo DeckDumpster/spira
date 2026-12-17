@@ -1,0 +1,18 @@
+# The fleet ceiling is full and one slot frees: the higher-ranked reactive rune takes it, though
+# Skuld comes first in the roster (the simulator orders runes by name). Run it with `sim run freed-slot-by-rank`.
+id = "tqf7r2s"
+driver = "calls"
+max_dwarves = 3
+max_live = 3
+
+[[pass]]
+name = "a-full-fleet-calls-nobody"
+starts = { mimir = 1, groomer = 1, czar = 1 }
+ready = { skuld = 1, warden = 1 }
+priority = { skuld = 2, warden = 0 }
+expect_calls = []
+
+[[pass]]
+name = "the-freed-slot-goes-to-the-p0"
+exits = { mimir = 1 }
+expect_calls = ["warden"]

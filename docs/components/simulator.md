@@ -9,10 +9,10 @@ and the scenario formats.
 
 ## Members
 
-| Crate | Path | What it is | Document |
+| Directory | Package | What it is | Document |
 |---|---|---|---|
-| `sim` | `sim/` | The seeded virtual-time event loop, the effect doubles for every service task, and the replay of captured history slices. | [sim/README.md](../../sim/README.md) |
-| `spira-sim` | `spira/sim/` | The `sim` program: runs loop-world and call-world scenarios in-process. | [spira/sim/README.md](../../spira/sim/README.md) |
+| `sim/` | `sim` | The seeded virtual-time event loop, the effect doubles for every service task, and the replay of captured history slices. | [sim/README.md](../../sim/README.md) |
+| `spira/sim/` | `spira-sim` | The `sim` program: runs loop-world and call-world scenarios in-process. | [spira/sim/README.md](../../spira/sim/README.md) |
 
 The names cross: the package called `sim` is a library, and the program called `sim` is
 built by the package called `spira-sim`. `spira-sim` depends on `sim`; nothing in `sim` depends on `spira-sim`.

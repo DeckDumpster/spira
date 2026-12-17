@@ -102,11 +102,23 @@ pub enum SubmitStep {
 /// Runs, with the request's argv, before a `work submit` is relayed.
 pub type BeforeSubmit = Box<dyn Fn(&[String]) -> SubmitStep + Send + Sync>;
 
+/// What the door answers itself: exit status, stdout, stderr.
+pub struct DoorAnswer {
+    pub code: i32,
+    pub out: String,
+    pub err: String,
+}
+
+/// Answers `work checks`, given the arguments after the verb. The service never sees the request.
+pub type AnswerChecks = Box<dyn Fn(&[String]) -> DoorAnswer + Send + Sync>;
+
+const CHECKS: &str = "checks";
 const ASK_FLAGS: [&str; 2] = ["--ask-attempt", "--ask-id"];
 
 struct Shared {
     binding: Binding,
     before_submit: Option<BeforeSubmit>,
+    checks: Option<AnswerChecks>,
     upstream: PathBuf,
     shut: Arc<AtomicBool>,
     made: Mutex<BTreeSet<String>>,
@@ -115,15 +127,17 @@ struct Shared {
 impl SessionDoor {
     /// Listens on `path` (owner only), relaying admitted requests to the service at `upstream`.
     pub fn open(path: &Path, upstream: &Path, binding: Binding) -> Result<SessionDoor, String> {
-        Self::open_with(path, upstream, binding, None)
+        Self::open_with(path, upstream, binding, None, None)
     }
 
-    /// [`open`](Self::open), with a step that must succeed before a `work submit` is relayed.
+    /// [`open`](Self::open), with a step that must succeed before a `work submit` is relayed and
+    /// what answers `work checks`.
     pub fn open_with(
         path: &Path,
         upstream: &Path,
         binding: Binding,
         before_submit: Option<BeforeSubmit>,
+        checks: Option<AnswerChecks>,
     ) -> Result<SessionDoor, String> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)
@@ -143,6 +157,7 @@ impl SessionDoor {
         let shared = Arc::new(Shared {
             binding,
             before_submit,
+            checks,
             upstream: upstream.to_path_buf(),
             shut: Arc::clone(&shut),
             made: Mutex::new(BTreeSet::new()),
@@ -250,6 +265,16 @@ fn relay(shared: &Shared, client: UnixStream) {
         return;
     }
     let mut request = request;
+    if let (Some(answer), [work, _, verb, args @ ..]) = (&shared.checks, request.argv.as_slice()) {
+        if work == "work" && verb == CHECKS {
+            let a = answer(args);
+            let head = serde_json::json!({
+                "exit_code": a.code, "len": a.out.len(), "err_len": a.err.len()
+            });
+            let _ = (&client).write_all(format!("{head}\n{}{}", a.out, a.err).as_bytes());
+            return;
+        }
+    }
     if let (Some(step), [work, _, verb, ..]) = (&shared.before_submit, request.argv.as_slice()) {
         if work == "work" && verb == "submit" {
             match step(&request.argv) {
@@ -358,7 +383,18 @@ fn judge(shared: &Shared, argv: &[String]) -> Result<(), String> {
             }
             _ => Err("only `work-request show <id>` is open to a session".into()),
         },
-        Some("work") => judge_work(b, &argv[1..]),
+        Some("work") => match &argv[1..] {
+            [slot, verb, ..] if shared.checks.is_some() && verb == CHECKS => {
+                if slot.eq_ignore_ascii_case(&b.item) {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "`work checks` names {slot}, which is not this session's item"
+                    ))
+                }
+            }
+            rest => judge_work(b, rest),
+        },
         other => Err(format!(
             "{} is not a `work` request",
             other.map_or("an empty request".to_string(), |v| format!("`{v}`"))
@@ -501,6 +537,7 @@ mod tests {
                 is_item_id: Box::new(|s| s.starts_with("sp-")),
             },
             before,
+            None,
         )
         .unwrap();
         Rig {
@@ -784,5 +821,45 @@ mod tests {
         drop(rig.door.take());
         assert!(UnixStream::connect(&rig.path).is_err());
         assert!(rig.seen.try_recv().is_err());
+    }
+
+    #[test_id(tk4zp6r)]
+    #[test]
+    fn work_checks_is_answered_by_the_door_for_its_own_item_alone_and_never_relayed() {
+        let dir = testkit::TempDir::new("door-checks");
+        let path = dir.join("door.sock");
+        let _door = SessionDoor::open_with(
+            &path,
+            &dir.join("no-service.sock"),
+            Binding {
+                item: "sp-x".into(),
+                persona: "builder".into(),
+                is_item_id: Box::new(|s| s.starts_with("sp-")),
+            },
+            None,
+            Some(Box::new(|args| DoorAnswer {
+                code: 3,
+                out: format!("ran {args:?}"),
+                err: "failed: a".into(),
+            })),
+        )
+        .unwrap();
+        let ask = |item: &str| {
+            let argv = ["work", item, "checks", "--uncommitted", "f"].map(String::from);
+            let stream = crate::lc_call::connect_within(&path, DEADLINE).unwrap();
+            crate::lc_call::exchange_once(stream, &argv, None).unwrap()
+        };
+        let own = ask("sp-x");
+        assert_eq!(
+            (own.code, own.out.as_str(), own.err.as_str()),
+            (3, "ran [\"--uncommitted\", \"f\"]", "failed: a")
+        );
+        let other = ask("sp-y");
+        assert_eq!(other.code, REFUSED);
+        assert!(
+            other.out.contains("not this session's item"),
+            "{}",
+            other.out
+        );
     }
 }

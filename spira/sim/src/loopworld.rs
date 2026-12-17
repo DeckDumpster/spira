@@ -20,10 +20,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::causes::{self, Declared};
+use crate::messages::Table;
 use crate::registryworld::{self, Registry};
 use crate::storefacts::{Unanswered, WorldFacts};
 use deciders::{batcher_forge as bf, batcher_local as bl};
-use deciders::{publish as pb, queue_step as qs};
+use deciders::{gate_worker as gw, publish as pb, queue_step as qs};
 use deciders::{sentinel_call as sc, sift};
 use lifecycle::bead::{BeadEvent, BeadEventKind, BeadState, HoldKind, LifecycleRow};
 use lifecycle::reason::{GateRedReason, HoldCause};
@@ -482,6 +483,8 @@ pub struct Lc {
     pub rounds_log: Vec<Round>,
     /// Every forge batch asked for: the repository and the beads it was asked to hold.
     pub forge_asked: Vec<(String, Vec<String>)>,
+    /// What the machine and the doubles publish.
+    pub messages: Table,
 }
 
 /// A round or a forge batch as the store records it.
@@ -605,6 +608,8 @@ impl Lc {
                 out.row.state.as_str().into(),
             ));
         }
+        let repo = self.repos.get(id).map_or(REPO, String::as_str);
+        self.messages.committed(repo, &row, &ev, &out.row);
         if let BeadEventKind::Delivered { merge_sha, .. } = ev.kind {
             self.merged.insert(id.into(), merge_sha);
         }
@@ -1811,6 +1816,8 @@ const WORLD: &[(&str, WorldDouble)] = &[
     (bf::ASSEMBLE, batcher_assemble),
     (bf::BATCH_OPEN, batcher_forge_batch_open),
     (qs::OBSERVE, |w, _| queue_step_observe(w)),
+    // The world queues no gate job, so a bead sent back has none to withdraw.
+    (gw::WITHDRAW, |_, _| Ok("{}".into())),
     (pb::OBSERVE, |w, _| publish_observe(w)),
     (pb::PUSH_BRANCH, publish_push_branch),
     (pb::PR_CREATE, publish_pr_create),
@@ -1933,6 +1940,8 @@ pub struct Run {
     pub unanswered_facts: Vec<Unanswered>,
     /// The tasks no cause they declare began a turn for, each with why.
     pub idle: Vec<String>,
+    /// The declared topics the world publishes nothing on, each given one empty message at start.
+    pub unpublished: Vec<String>,
     /// The kinds of cause each task's turns began from.
     pub turns: BTreeMap<String, std::collections::BTreeSet<runtime::firings::CauseKind>>,
     /// The requests a hosted program answered with no default of its own, each with the tasks that ask it.
@@ -1972,6 +1981,35 @@ impl runtime::changes::Changes for StoreRev {
 /// One run of `script` under `seed` on the loop's doubles.
 pub fn run(seed: u64, script: Script) -> Result<Run, String> {
     run_with(seed, script, |d, _| d)
+}
+
+/// Submits what the table holds and settles it at the instant it was published, until the world
+/// says nothing more. Answers how many messages went.
+fn deliver(driver: &mut VirtualDriver, world: &World, sent: &mut u64) -> Result<u64, String> {
+    let before = *sent;
+    loop {
+        driver
+            .step(world.now())
+            .map_err(|e| format!("the loop: {e:?}"))?;
+        let due = world.lc().messages.drain();
+        if due.is_empty() {
+            return Ok(*sent - before);
+        }
+        for d in due {
+            *sent += 1;
+            let change = runtime::TopicChanged {
+                topic: d.topic,
+                payload: d.payload,
+            };
+            runtime::Executor::submit(
+                driver.engine_mut(),
+                &format!("published/{sent}"),
+                runtime::TOPIC_STREAM,
+                change.kind(),
+            )
+            .map_err(|e| format!("a published message: {e:?}"))?;
+        }
+    }
 }
 
 /// The effects a shipped program runs that this world answers itself: its units and its own.
@@ -2043,7 +2081,10 @@ pub fn run_with_fixtures(
     let clock = VirtualClock::new(0);
     let c: Arc<dyn Clock> = Arc::new(clock.clone());
     let units = Arc::new(ScriptedUnits::new(Arc::new(clock.clone())));
-    let mut lc = Lc::default();
+    let mut lc = Lc {
+        messages: Table::new(seed),
+        ..Lc::default()
+    };
     for b in &script.beads {
         lc.due.push((b.at, Due::File(b.id.clone())));
     }
@@ -2112,6 +2153,17 @@ pub fn run_with_fixtures(
     );
     regs.extend(fixtures.into_iter().map(|f| f.reg));
     let tasks = Declared::of(&regs);
+    let unpublished = causes::unpublished(&tasks);
+    {
+        // Not `lc()`: that settles what is due, and nobody would yet be there to hear it.
+        let mut lc = world.lc.lock().unwrap_or_else(|e| e.into_inner());
+        for t in &tasks {
+            lc.messages.subscribe(&t.name, &t.wake.topics);
+        }
+        for topic in &unpublished {
+            lc.messages.publish("unpublished", topic, "{}", false);
+        }
+    }
     let audited: Vec<Declared> = tasks
         .iter()
         .filter(|t| fixture_names.is_empty() || fixture_names.contains(&t.name))
@@ -2163,6 +2215,8 @@ pub fn run_with_fixtures(
     let rev = StoreRev(world.clone());
     use runtime::changes::Changes as _;
     let mut seen = (0, rev.rev());
+    let mut sent = 0;
+    deliver(&mut driver, &world, &mut sent)?;
     loop {
         let more = driver.step(until).map_err(|e| format!("the loop: {e:?}"))?;
         let moved = rev.rev();
@@ -2177,7 +2231,7 @@ pub fn run_with_fixtures(
             runtime::Executor::submit(driver.engine_mut(), &sub.id, &sub.stream, sub.kind)
                 .map_err(|e| format!("the files' change: {e:?}"))?;
         }
-        if !more {
+        if deliver(&mut driver, &world, &mut sent)? == 0 && !more {
             break;
         }
     }
@@ -2215,6 +2269,7 @@ pub fn run_with_fixtures(
             unanswered_facts: facts.unanswered(),
             idle: causes::idle(&audited, &causes::turns(&sink)),
             turns: causes::turns(&sink),
+            unpublished: unpublished.clone(),
             undeclared: causes::named_requests(&tasks, &programs.undeclared()),
             unread: unread
                 .into_iter()
@@ -2237,10 +2292,14 @@ pub fn run_with_fixtures(
         });
     }
     let horizon = until + wait + MIN;
-    while driver
-        .step(horizon)
-        .map_err(|e| format!("the wait for a timed cause: {e:?}"))?
-    {}
+    loop {
+        let more = driver
+            .step(horizon)
+            .map_err(|e| format!("the wait for a timed cause: {e:?}"))?;
+        if deliver(&mut driver, &world, &mut sent)? == 0 && !more {
+            break;
+        }
+    }
     let after = snapshot(watch.take());
     Ok(Run {
         trace: after.trace,
@@ -2747,6 +2806,60 @@ mod declared_causes_tests {
         let missed = run.missed(&script()).expect("the idle task fails the run");
         assert!(missed.contains("fixture-unreached"), "{missed}");
         assert!(!missed.contains("fixture-heard"), "{missed}");
+    }
+
+    /// What each turn was handed on the topic stream.
+    struct Hears(Arc<Mutex<Vec<String>>>);
+
+    impl Handler for Hears {
+        fn interests(&self) -> &[EventKindTag] {
+            &[TICK]
+        }
+
+        fn handle(&self, ctx: &Ctx, _: &Projection, _: &Event) -> Vec<Command> {
+            let changes = ctx
+                .delivered()
+                .iter()
+                .filter_map(|d| runtime::TopicChanged::from_delivery(d));
+            self.0
+                .lock()
+                .unwrap()
+                .extend(changes.map(|c| format!("{} {}", c.topic, c.payload)));
+            vec![]
+        }
+    }
+
+    #[test_id(tblzlqn)]
+    #[test]
+    fn a_transition_the_world_records_reaches_a_task_that_declares_its_topic_with_the_new_state() {
+        let heard = Arc::new(Mutex::new(vec![]));
+        let fixture = Fixture {
+            reg: Registration::new("fixture-states", Hears(heard.clone())).with_wake(Wake {
+                topics: vec!["bead/+/state".into()],
+                ..Wake::default()
+            }),
+            stream: "fixture-states.stream".into(),
+            tick: EventKind::new(TICK, ""),
+        };
+        let scenario = parse(
+            "driver = \"loop\"\nuntil = 120000\n[[bead]]\nid = \"sp-a\"\nat = 1000\nsubmits = [1000]\n",
+        )
+        .expect("a scenario");
+        let run = run_with_fixtures(7, scenario, vec![fixture], |d, _| d).expect("the run");
+        let heard = heard.lock().unwrap().clone();
+        assert!(
+            heard
+                .iter()
+                .any(|h| h.starts_with("bead/sp-a/state ") && h.contains(r#""state":"WORKING""#)),
+            "{heard:?} {:?}",
+            run.history
+        );
+        assert!(!heard.iter().any(|h| h.ends_with(" {}")), "{heard:?}");
+        assert!(
+            run.turns["fixture-states"].contains(&runtime::firings::CauseKind::Topic),
+            "{:?}",
+            run.turns
+        );
     }
 
     #[derive(Default)]

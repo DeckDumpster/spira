@@ -447,4 +447,35 @@ mod tests {
         assert_eq!(line(wal), [8.0 * 1048576.0, 9.0 * 1048576.0]);
         assert!(exprs("control store WAL size").contains(state_store_sqlite::WAL_BYTES_GAUGE));
     }
+
+    #[test_id(tq7m3kd)]
+    #[test]
+    fn the_call_time_and_wait_panels_query_their_consts_and_filter_on_verb() {
+        use crate::slow::{CALL_SECONDS, CALL_WAIT_SECONDS};
+        let board: serde_json::Value = serde_json::from_str(include_str!(
+            "../../spira/metrics/grafana/dashboards/bead-store.json"
+        ))
+        .unwrap();
+        for (title, name) in [
+            ("control store call time by verb", CALL_SECONDS),
+            (
+                "control store longest wait before work by verb",
+                CALL_WAIT_SECONDS,
+            ),
+        ] {
+            let panel = board["panels"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["title"] == title)
+                .unwrap_or_else(|| panic!("no panel {title}"));
+            for target in panel["targets"].as_array().unwrap() {
+                let expr = target["expr"].as_str().unwrap();
+                assert!(
+                    expr.contains(&format!("{name}{{verb=~\"$verb\"}}")),
+                    "{expr}"
+                );
+            }
+        }
+    }
 }

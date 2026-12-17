@@ -19,6 +19,7 @@ And there is one writer process, so nothing else needs to be trusted to follow t
 | `lifecycle` | The state machines, refusals and reason vocabularies; no I/O | [lifecycle](../../lifecycle/README.md) |
 | `spira-lc` | The client and service that own the control store and apply events | [spira-lc](../../spira-lc/README.md) |
 | `lifecycle-guard` | The analyser run in the gate that refuses other paths to lifecycle | [lifecycle-guard](../../lifecycle-guard/README.md) |
+| `nonwork-pure` | Which store status a bead that is not a work bead has: the kinds, filters and predicates. | — |
 
 ## The main flow
 

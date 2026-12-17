@@ -153,18 +153,24 @@ comment threads survive edits, or opens it for review in a claude.ai doc.
 
 | Crate or script | What it is | Document |
 |---|---|---|
-| `cockpit-ops` | The layout (`layout`, `rebuild`), the ops pane (`lc-view`), the ops document's reads, `reply` / `resolve`, and the unstarted `health` renderer | [cockpit/ops/README.md](../../cockpit/ops/README.md) |
+| `cockpit` | The crate `cockpit/ops` (`cockpit-ops`). The layout (`layout`, `rebuild`), the ops pane (`lc-view`), the ops document's reads, `reply` / `resolve`, and the unstarted `health` renderer; plus the tmux scripts | [cockpit/ops/README.md](../../cockpit/ops/README.md) |
 | `cockpit-collect` | The probes and the tier machinery that produce the cockpit snapshot | [cockpit-collect/README.md](../../cockpit-collect/README.md) |
 | `ctx-meter` | Duration and clock-time formats, write-by-rename and the client's project-directory name | [ctx-meter/README.md](../../ctx-meter/README.md) |
 | `cr` | Code review draws, from pick to findings | [cr/README.md](../../cr/README.md) |
 | `margin-client` | The client library for the Margin reader | [margin-client/README.md](../../margin-client/README.md) |
 | `design-review` | Posting a design page to the reader and versioning it | [design-review/README.md](../../design-review/README.md) |
-| `cockpit.sh` | The operator's entry point: attach, heal or rebuild | This document |
-| `concierge.sh` | Start, resume, attach to, wake and stop the Concierge session | This document |
-| `cockpit/tmux-env.sh` | Removes a client session's identity variables from a tmux server's environment | This document |
+| `worker-surfaces` | Runs the scheduler's effects for the operator's surfaces: reviews, mail wakes, cockpit and Concierge reads. | [README](../../worker-surfaces/README.md) |
 
 Units: `systemd/cockpit-ensure.service` (oneshot, `layout ensure`) and `systemd/concierge.service` (oneshot,
 `concierge.sh start`). Neither has a timer; each is started by a scheduler task.
+
+## Scripts
+
+| Script | What it is | Document |
+|---|---|---|
+| `cockpit.sh` | The operator's entry point: attach, heal or rebuild | This document |
+| `concierge.sh` | Start, resume, attach to, wake and stop the Concierge session | This document |
+| `cockpit/tmux-env.sh` | Removes a client session's identity variables from a tmux server's environment | This document |
 
 ## Contracts with other groups
 

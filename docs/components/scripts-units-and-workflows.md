@@ -55,7 +55,9 @@ previous release when `world status`, `skew check` or `doctor` fails. It does no
 | `spira/` | Shell scripts, hooks, the config key registry and run-time data files. | [spira/README.md](../../spira/README.md) |
 | `systemd/` | Unit templates and three rendered config files. | [systemd/README.md](../../systemd/README.md) |
 | `.github/workflows/` | Six CI workflows and one composite action. | this document |
-| top-level files | `Makefile`, `flake.nix`, `gate.steps`, the three launchers, `.spira/`, `.config/`, `tools/`. | this document |
+| `tools/` | The test sandbox runner and recorded fixtures. | this document |
+
+The files at the top of the repository (`Makefile`, `flake.nix`, `gate.steps`, the three launchers) and the directories `.spira/` and `.config/` are described below.
 
 ## Top-level files
 

@@ -1123,6 +1123,23 @@ fn claimable_carries_each_candidates_content_fields_the_ranking_reads() {
     }
 }
 
+#[test_id(toz9bpy)]
+#[test]
+fn claimable_carries_when_each_candidate_was_last_published_as_turning_claimable() {
+    let r = Rig::new();
+    let run = testkit::TempDir::new("claimable-since");
+    three_ready(&r);
+    r.publish(json!([{ "id": "sp-a", "claimable": true }]));
+    let answer = r.claimable(run.path(), &[]);
+    let since: Vec<&Value> = answer["beads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| &b["claimable_since"])
+        .collect();
+    assert_eq!(since, [&json!(STAMP), &Value::Null, &Value::Null]);
+}
+
 #[test_id(t6p7o3r)]
 #[test]
 fn an_unreadable_content_store_leaves_the_judgement_standing_and_says_why_in_the_reply() {
