@@ -51,6 +51,8 @@ pub mod boxed {
     pub const CONFIG: &str = "/spira/config.toml";
     /// What waits for `work` to print.
     pub const MAIL: &str = "/spira/mail";
+    /// Names, to `work`, the directory holding what waits for it; set in the box or outside one.
+    pub const MAIL_ENV: &str = "SPIRA_WORK_MAIL";
     /// Present only in a box's root filesystem, which no host session can write.
     pub const MARKER: &str = "/spira/boxed";
 }

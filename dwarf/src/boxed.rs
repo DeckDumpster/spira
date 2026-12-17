@@ -989,7 +989,7 @@ fn inside(spec: &SessionSpec, bx: &BoxSpec, host: &HostTools, listen: Listen) ->
         ("RUSTUP_HOME", &shown(&host.rustup)),
         ("CARGO_HOME", &format!("{HOME}/.cargo")),
         ("CARGO_NET_OFFLINE", "true"),
-        (env_names::WORK_MAIL, MAIL),
+        (system_paths::boxed::MAIL_ENV, MAIL),
     ] {
         common.insert(k.to_string(), v.to_string());
     }

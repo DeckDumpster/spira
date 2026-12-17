@@ -147,7 +147,7 @@ pub struct Declares {
     pub resumes: bool,
     pub exit_codes: bool,
     /// It does not ask before every call, or its own hook lets a call through when it crashes.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub needs_box: bool,
 }
 

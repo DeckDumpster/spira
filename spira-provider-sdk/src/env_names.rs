@@ -9,8 +9,6 @@ pub const RUNE: &str = "SPIRA_RUNE";
 pub const DWARF: &str = "SPIRA_DWARF";
 pub const WORK: &str = "SPIRA_WORK";
 pub const MAIL: &str = "SPIRA_MAIL";
-/// The directory holding what `work` prints for a session that takes mail on its commands.
-pub const WORK_MAIL: &str = "SPIRA_WORK_MAIL";
 /// Present when the session has a deadline: the directory of its compile marks.
 pub const COMPILE_MARKS: &str = "WORK_COMPILE_MARKS";
 
@@ -25,6 +23,5 @@ pub const ALL: &[&str] = &[
     DWARF,
     WORK,
     MAIL,
-    WORK_MAIL,
     COMPILE_MARKS,
 ];

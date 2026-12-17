@@ -2604,6 +2604,7 @@ dependencies = [
  "spira-config",
  "spira-otel",
  "spira-provider-sdk",
+ "system-paths",
 ]
 
 [[package]]

@@ -54,7 +54,7 @@ fn main() {
         };
     };
     let verb_args = args[1..].to_vec();
-    if let Some(dir) = std::env::var_os(env_names::WORK_MAIL) {
+    if let Some(dir) = std::env::var_os(system_paths::boxed::MAIL_ENV) {
         work::mail::print(std::path::Path::new(&dir), &mut std::io::stdout());
     }
     spira_otel::metrics::process::operation(if work::verbs().any(|v| v == verb) {

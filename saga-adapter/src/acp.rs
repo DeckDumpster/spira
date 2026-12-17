@@ -104,7 +104,7 @@ pub fn run(args: &[String]) -> std::io::Result<u8> {
         // An executor's worker may not hold the run directory: the session runs without mail.
         match std::fs::create_dir_all(dir) {
             Ok(()) => {
-                command.env(env_names::WORK_MAIL, dir);
+                command.env(system_paths::boxed::MAIL_ENV, dir);
                 inbox = Box::new(SpiraInbox::new(mail.as_ref(), &item, dir));
             }
             Err(e) => eprintln!("saga-adapter: no mail reaches this session: {e}"),
