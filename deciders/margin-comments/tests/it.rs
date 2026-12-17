@@ -64,7 +64,7 @@ fn new_comment() -> serde_json::Value {
 fn the_directory_alone_declares_the_requests_the_sweep_key_and_the_streams_the_row_journals_on() {
     let (declared, _) = registered();
     assert_eq!(declared.name, mc::NAME);
-    assert_eq!(declared.effects, [mc::DELIVER, mc::PUBLISH, decider::STORE_CALL]);
+    assert_eq!(declared.effects, [mc::DELIVER, mc::PUBLISH]);
     assert_eq!(declared.keys, [mc::SWEEP_KEY]);
     assert_eq!(declared.stream_name(), mc::STREAM);
     assert_eq!(declared.tick.as_deref(), Some(mc::BOOT));
@@ -137,34 +137,4 @@ fn the_state_the_earlier_release_journaled_is_resumed_so_a_failed_act_it_carried
         .map(|e| serde_json::from_str(&e.kind.body).unwrap())
         .collect();
     assert!(own.last().is_some_and(|c| c.rev >= 4), "{own:?}");
-}
-
-struct OneRequest;
-
-impl runtime::facts::FactSource for OneRequest {
-    fn fetch(&self, _: &str, asks: &[decider::Ask]) -> Result<decider::Facts, String> {
-        assert_eq!(asks.len(), 1, "{asks:?}");
-        let mut facts = decider::Facts::default();
-        facts.reads.insert(
-            mc::DUTY_REQUESTS.into(),
-            r#"{"requests":[{"request":"du-00000001.r1","thread":"th"}]}"#.into(),
-        );
-        Ok(facts)
-    }
-}
-
-#[test_id(trsm8p2)]
-#[test]
-fn a_reply_on_a_duty_request_thread_is_handed_to_the_grant_call_through_the_scheduler() {
-    let (rig, _, _) = rig(Ok("delivered"));
-    let mut rig = rig
-        .double(decider::STORE_CALL, |_| Ok(r#"{"answered":true}"#.into()))
-        .with_facts(std::sync::Arc::new(OneRequest));
-    rig.deliver("margin.changed", feed(new_comment())).unwrap();
-    let calls = asked(&rig, decider::STORE_CALL);
-    assert_eq!(calls.len(), 1, "{calls:?}");
-    assert_eq!(
-        decider::store_argv(&calls[0]).expect("an argv"),
-        ["grant-duty", "du-00000001.r1", "--comment", "c1"]
-    );
 }

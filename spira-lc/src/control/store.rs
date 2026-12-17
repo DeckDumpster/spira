@@ -1461,7 +1461,7 @@ pub use asks::{AskClose, AskRecord};
 pub use attempts::STALE_REFUSED;
 pub use attempts::{AttemptMove, AttemptRecord, NewAttempt, Reserved};
 pub use direct::{Carrier, Edge, RepoSet};
-pub use duties::{described, DutyFilter, DutyMove, DutyRecord, Grant, NewDuty};
+pub use duties::{DutyFilter, DutyMove, DutyRecord, NewDuty};
 #[cfg(test)]
 pub(crate) use incoming::MARKED_PAGE;
 #[cfg(test)]

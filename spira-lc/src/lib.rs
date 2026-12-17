@@ -168,8 +168,8 @@ mod watch_hold_tests {
 
 extern crate self as spira_lc;
 
-/// The duty verbs on a control store and a Margin reader the caller hands in, for `duty`'s tests
-/// of its own call path.
+/// The duty verbs on a control store the caller hands in, for `duty`'s tests of its own call
+/// path.
 pub mod duty_verbs {
     pub use crate::control::store::Store;
 
@@ -178,14 +178,13 @@ pub mod duty_verbs {
         args: &[String],
         now: i64,
         request: &str,
-        reader: &dyn Fn() -> Box<dyn margin_client::Margin>,
     ) -> (i32, String) {
         let call = crate::control::state::Call {
             now,
             request,
             inputs: &*crate::control::claimable::LIVE,
         };
-        crate::control::state::duties::run_with(store, args, &call, reader)
+        crate::control::state::duties::run(store, args, &call)
     }
 }
 
@@ -768,8 +767,7 @@ pub(crate) fn refusal_name(r: &lifecycle::Refusal) -> String {
         lifecycle::Refusal::StackStale { .. } => "StackStale".to_string(),
         lifecycle::Refusal::StackTarget { .. } => "StackTarget".to_string(),
         lifecycle::Refusal::AwaitingReply { .. } => "AwaitingReply".to_string(),
-        lifecycle::Refusal::GrantNeeded => "GrantNeeded".to_string(),
-        lifecycle::Refusal::RequestPending { .. } => "RequestPending".to_string(),
+        lifecycle::Refusal::HisWordsNeeded => "HisWordsNeeded".to_string(),
         lifecycle::Refusal::PassRunning { .. } => "PassRunning".to_string(),
         lifecycle::Refusal::NotHolder { .. } => "NotHolder".to_string(),
         lifecycle::Refusal::ManualHoldReason { .. } => "ManualHoldReason".to_string(),

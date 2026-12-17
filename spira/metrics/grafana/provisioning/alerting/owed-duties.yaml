@@ -45,5 +45,5 @@ groups:
           spira_rule: spira-owed-duty-overdue
           spira_escalate_after: 1h
         annotations:
-          summary: '{{ $labels.owner }} owes the operator {{ $labels.id }} ({{ $values.B.Labels.text }}), owed since {{ $labels.opened_at | toTime }}, its deadline {{ $values.A.Value | toTime }} passed, condition {{ $values.B.Labels.condition }}, waiting on {{ $values.B.Labels.waited_on }}; do it, or ask the operator through the duty''s request to move it'
+          summary: '{{ $labels.owner }} owes the operator {{ $labels.id }} ({{ $values.B.Labels.text }}), owed since {{ $labels.opened_at | toTime }}, its deadline {{ $values.A.Value | toTime }} passed, condition {{ $values.B.Labels.condition }}, waiting on {{ $values.B.Labels.waited_on }}; do it, or ask the operator in chat, and close or move it with his words'
           runbook: sop-owed-duty-overdue-do-it-or-ask-him

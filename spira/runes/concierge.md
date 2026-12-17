@@ -144,7 +144,9 @@ duty done --id <id> --did "<what was done>"      it is kept
 duty withdraw --id <id> --reason "<why>"         it is no longer owed
 ```
 
-An answered ask opens a duty of yours to check its follow-through. When it comes DUE, read the answer on `ask/<id>` and the items and notes after it: if the filing, redraft or overrule it calls for exists, `duty done --id <duty-id> --did "<the item or note that carries it>"`; if not, carry it out and then `duty done` naming it.
+A duty owed to him moves and closes only on what he said in chat: add `--chat-answer "<his words>"` to `done` or `withdraw`, and `--chat-answer "<his words>" --account "<what you did>"` to `change`. Quote his words alone, about that duty; never on your own judgement. Without them, ask him in chat.
+
+An answered ask opens a duty of yours to check its follow-through. When it comes DUE, read the answer on `ask/<id>` and the items and notes after it: if the filing, redraft or overrule it calls for exists, `duty done --id <duty-id> --did "<the item or note that carries it>" --chat-answer "<his words>"`; if not, carry it out and then `duty done` naming it.
 
 **Filing work.** `bead.sh file "<title>" --for skuld --repo <repo> --body-file <file> (--issue github:<owner>/<repo>#<n> | --no-issue)`. Write what should be different, how someone can tell it is done, and link the source. Skuld fills in a cover sheet once and the same item goes to a builder; nothing rewrites your words. Skuld sets the priority and may say no. A question it has comes to you as mail, or to the operator when it is his issue or about Spira itself.
 

@@ -1,17 +1,14 @@
 //! The duty machine's verbs on the control store: `create-duty`, `show-duty`, `list-duties`,
 //! `change-duty`, `close-duty`, and the two marks the scheduler sets, `mark-duty`; `duty-deadlines` reads the open duties by deadline. Every answer is JSON with real numbers and booleans; a
 //! deadline is epoch seconds, which the `duty` tool reads from an RFC 3339 instant.
-//! `grant-duty` takes a request and a comment id and nothing else, and `list-duty-requests`
-//! names the threads waiting for the operator.
 
-use lifecycle::duty::{Answer, Condition, DutyEventKind, DutyState, GrantRequest};
+use lifecycle::duty::{ChatAnswer, Condition, DutyEventKind, DutyState};
 use lifecycle::Refusal;
-use margin_client::{HttpMargin, Margin, Unconfigured};
 use serde_json::{json, Value};
 use state_store::{Backend, Request};
 
 use super::{cannot_tell, Call};
-use crate::control::store::{described, DutyFilter, DutyMove, DutyRecord, Grant, NewDuty, Store};
+use crate::control::store::{DutyFilter, DutyMove, DutyRecord, NewDuty, Store};
 use crate::{flag, CANNOT_TELL, REFUSED};
 
 /// The verbs this module answers.
@@ -23,45 +20,20 @@ pub const VERBS: &[&str] = &[
     "close-duty",
     "mark-duty",
     "duty-deadlines",
-    "grant-duty",
-    "list-duty-requests",
 ];
 
 /// The most duties one `list-duties` answers, and what it answers with no `--limit`.
 pub const LIST_MAX: usize = 500;
 pub const LIST_DEFAULT: usize = 100;
 
-/// Builds the Margin reader, asked only by a call that reaches it.
-pub type Reader<'a> = &'a dyn Fn() -> Box<dyn Margin>;
-
-/// The configured reader; unconfigured it refuses every call in the config's words.
-fn configured() -> Box<dyn Margin> {
-    match HttpMargin::configured(|k: &str| spira_config::process::cfg(k)) {
-        Ok(m) => Box::new(m),
-        Err(e) => Box::new(Unconfigured(e)),
-    }
-}
-
 pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, String) {
-    run_with(store, args, call, &configured)
-}
-
-/// [`run`] over `margin`.
-pub fn run_with<B: Backend>(
-    store: &Store<B>,
-    args: &[String],
-    call: &Call,
-    reader: Reader,
-) -> (i32, String) {
     let rest = &args[1..];
     match args.first().map(String::as_str) {
         Some("create-duty") => create(store, rest, call),
         Some("show-duty") => show(store, rest),
         Some("list-duties") => list(store, rest, call),
-        Some("change-duty") => change(store, rest, call, reader),
-        Some("close-duty") => close(store, rest, call, reader),
-        Some("grant-duty") => grant(store, rest, call, reader),
-        Some("list-duty-requests") => requests(store),
+        Some("change-duty") => change(store, rest, call),
+        Some("close-duty") => close(store, rest, call),
         Some("mark-duty") => mark(store, rest, call),
         Some("duty-deadlines") => deadlines(store, rest),
         other => (
@@ -87,30 +59,7 @@ pub(super) fn view(d: &DutyRecord) -> Value {
         "closed_at": d.closed_at,
         "version": row.version,
         "owed_to_operator": row.owed_to_operator,
-        "done_on_grant": row.done_on_grant,
-        "pending": row.pending().map(request_view),
-        "requests": row.requests.iter().map(request_view).collect::<Vec<_>>(),
-    })
-}
-
-fn request_view(r: &GrantRequest) -> Value {
-    let (answer, reply) = match &r.answer {
-        Answer::Pending => ("pending", None),
-        Answer::Granted(reply) => ("granted", Some(reply)),
-        Answer::Declined(reply) => ("declined", Some(reply)),
-        Answer::Lapsed => ("lapsed", None),
-    };
-    json!({
-        "id": r.id,
-        "change": described(&r.asked),
-        "why": r.why,
-        "by": r.by,
-        "at": r.at,
-        "thread": r.thread.thread,
-        "url": r.thread.url,
-        "answer": answer,
-        "comment": reply.map(|c| &c.comment),
-        "words": reply.map(|c| &c.words),
+        "chat_answers": row.chat_answers,
     })
 }
 
@@ -176,7 +125,6 @@ fn create<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, S
         Some("operator") => true,
         Some(other) => return usage(verb, &format!("--owed-to is operator, not {other:?}")),
     };
-    let done_on_grant = args.iter().any(|a| a == "--done-on-grant");
     let req = Request::new(call.request, &owner, "lc.create-duty");
     match store.create_duty(
         &NewDuty {
@@ -186,7 +134,6 @@ fn create<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, S
             deadline,
             text: &text,
             owed_to_operator: owed_to,
-            done_on_grant,
         },
         call.now,
         &req,
@@ -270,27 +217,37 @@ fn list<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, Str
 fn moved(id: &str, verb: &str, out: state_store::Result<DutyMove>) -> (i32, String) {
     match out {
         Ok(DutyMove::Moved(d)) => (0, view(&d).to_string()),
-        Ok(DutyMove::Asked(d)) => {
-            let mut v = view(&d);
-            v["asked"] = json!(true);
-            (0, v.to_string())
-        }
         Ok(DutyMove::NoDuty) => no_duty(id),
         Ok(DutyMove::Refused(Refusal::Terminal { state })) => (REFUSED, format!("refused: {verb}: duty {id} is {state}; `duty add` records a new one")),
         Ok(DutyMove::Refused(Refusal::IllegalTransition { state, event })) => (REFUSED, format!("refused: {verb}: duty {id} is {state}: {event}; give words, or something to change")),
-        Ok(DutyMove::Refused(Refusal::GrantNeeded)) => (REFUSED, format!("refused: {verb}: duty {id} is owed to the operator, so this is applied only by his reply in Margin; pass --why \"<reason>\" to ask him")),
-        Ok(DutyMove::Refused(Refusal::RequestPending { request })) => (REFUSED, format!("refused: {verb}: duty {id} already waits for his reply to {request}; `duty show --id {id}` says where")),
+        Ok(DutyMove::Refused(Refusal::HisWordsNeeded)) => (REFUSED, format!("refused: {verb}: duty {id} is owed to the operator, so it takes his words from chat: add --chat-answer \"<his words>\" to `duty done` (--did is the account) or `duty withdraw` (--reason is), and --chat-answer with --account \"<what you did>\" to `duty change`")),
         Ok(DutyMove::Refused(r)) => (REFUSED, format!("refused: {verb}: duty {id} moved under the call ({r:?}); run it again")),
         Err(e) => cannot_tell(e),
     }
 }
 
-fn change<B: Backend>(
-    store: &Store<B>,
+/// His words from `--chat-answer` with `account`; neither is taken without the other.
+fn chat(
     args: &[String],
-    call: &Call,
-    reader: Reader,
-) -> (i32, String) {
+    account: Option<String>,
+    at: i64,
+    verb: &str,
+) -> Result<Option<ChatAnswer>, (i32, String)> {
+    let given = |v: &String| !v.trim().is_empty();
+    match (
+        flag(args, "--chat-answer").filter(given),
+        account.filter(given),
+    ) {
+        (Some(words), Some(account)) => Ok(Some(ChatAnswer { words, account, at })),
+        (None, _) if !args.iter().any(|a| a == "--chat-answer") => Ok(None),
+        _ => Err(usage(
+            verb,
+            "--chat-answer takes his words, with an account of what was done",
+        )),
+    }
+}
+
+fn change<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, String) {
     let verb = "change-duty";
     let id = match id_of(args, verb) {
         Ok(i) => i,
@@ -317,7 +274,7 @@ fn change<B: Backend>(
             return moved(
                 &id,
                 verb,
-                store.duty_event(&id, DutyEventKind::Owe, call.now, &req),
+                store.duty_event(&id, DutyEventKind::Owe, None, call.now, &req),
             )
         }
         Some("operator") => return usage(verb, "--owed-to is given on its own"),
@@ -327,30 +284,23 @@ fn change<B: Backend>(
         }
         None => {}
     }
+    let answer = match chat(args, flag(args, "--account"), call.now, verb) {
+        Ok(a) => a,
+        Err(e) => return e,
+    };
+    let kind = DutyEventKind::Change {
+        deadline,
+        condition,
+        text,
+    };
     moved(
         &id,
         verb,
-        store.duty_change(
-            &id,
-            DutyEventKind::Change {
-                deadline,
-                condition,
-                text,
-            },
-            flag(args, "--why").as_deref(),
-            reader,
-            call.now,
-            &req,
-        ),
+        store.duty_event(&id, kind, answer, call.now, &req),
     )
 }
 
-fn close<B: Backend>(
-    store: &Store<B>,
-    args: &[String],
-    call: &Call,
-    reader: Reader,
-) -> (i32, String) {
+fn close<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, String) {
     let verb = "close-duty";
     let id = match id_of(args, verb) {
         Ok(i) => i,
@@ -362,6 +312,10 @@ fn close<B: Backend>(
     ) else {
         return usage(verb, "--exit done|withdrawn and --text are required");
     };
+    let answer = match chat(args, Some(words.clone()), call.now, verb) {
+        Ok(a) => a,
+        Err(e) => return e,
+    };
     let kind = match exit.as_str() {
         "done" => DutyEventKind::Done { did: words },
         "withdrawn" => DutyEventKind::Withdraw { reason: words },
@@ -371,58 +325,8 @@ fn close<B: Backend>(
     moved(
         &id,
         verb,
-        store.duty_change(
-            &id,
-            kind,
-            flag(args, "--why").as_deref(),
-            reader,
-            call.now,
-            &req,
-        ),
+        store.duty_event(&id, kind, answer, call.now, &req),
     )
-}
-
-/// `grant-duty REQUEST --comment ID`: any other argument is refused by name, so no author, words
-/// or time can be handed in.
-fn grant<B: Backend>(
-    store: &Store<B>,
-    args: &[String],
-    call: &Call,
-    reader: Reader,
-) -> (i32, String) {
-    let verb = "grant-duty";
-    let (request, comment) = match args {
-        [request, flag, comment] if flag == "--comment" && !request.starts_with("--") => {
-            (request, comment)
-        }
-        _ => {
-            let extra = args
-                .iter()
-                .enumerate()
-                .find(|(i, a)| *i != 0 && a.as_str() != "--comment" && args[i - 1] != "--comment")
-                .map(|(_, a)| format!("; {a} is not taken"))
-                .unwrap_or_default();
-            return usage(
-                verb,
-                &format!("takes <request> --comment <comment-id> and nothing else{extra}"),
-            );
-        }
-    };
-    let req = Request::new(call.request, "duty", "lc.grant-duty");
-    match store.grant_duty(request, comment, reader, call.now, &req) {
-        Ok(Grant::Answered(d)) => (0, json!({ "answered": true, "duty": view(&d) }).to_string()),
-        Ok(Grant::Nothing(why)) => (0, json!({ "answered": false, "why": why }).to_string()),
-        Ok(Grant::NoRequest) => (1, format!("no request {request}")),
-        Err(e) => cannot_tell(e),
-    }
-}
-
-/// `list-duty-requests`: the requests waiting for the operator, each with its thread.
-fn requests<B: Backend>(store: &Store<B>) -> (i32, String) {
-    match store.pending_requests() {
-        Ok(found) => (0, json!({ "requests": found }).to_string()),
-        Err(e) => cannot_tell(e),
-    }
 }
 
 /// `mark-duty ID --as due|overdue`: the scheduler's two marks, DUE when the condition holds and
@@ -439,7 +343,7 @@ fn mark<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, Str
         other => return usage(verb, &format!("--as is due or overdue, not {other:?}")),
     };
     let req = Request::new(call.request, "duty", "lc.mark-duty");
-    match store.duty_event(&id, kind, call.now, &req) {
+    match store.duty_event(&id, kind, None, call.now, &req) {
         Ok(DutyMove::Refused(Refusal::IllegalTransition { state, event })) => (
             REFUSED,
             format!("refused: {verb}: duty {id} is {state}: {event}"),

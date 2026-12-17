@@ -3,17 +3,15 @@ const DISPATCHED: &str = "\
 
 use std::cell::Cell;
 
-use margin_client::{FakeMargin, Margin, READER};
 use runtime::ports::VirtualClock;
 use spira_lc::duty_verbs::{self, Store};
 use state_store::{Config, Contract, MemBackend, Ports};
 
 const AT: i64 = 1_767_225_600;
 
-/// `duty` over the store's real verbs, in this process, with `margin` as the reader.
+/// `duty` over the store's real verbs, in this process.
 struct Desk {
     store: Store<MemBackend>,
-    margin: FakeMargin,
     n: Cell<i64>,
 }
 
@@ -29,7 +27,6 @@ impl Desk {
         .expect("a store");
         Desk {
             store: Store::new(contract, 1_000),
-            margin: FakeMargin::default(),
             n: Cell::new(0),
         }
     }
@@ -39,13 +36,11 @@ impl Desk {
         let args: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
         duty::run(&args, &mut |call: &[String]| {
             self.n.set(self.n.get() + 1);
-            let margin = self.margin.clone();
             Ok(duty_verbs::run(
                 &self.store,
                 call,
                 AT + later,
                 &format!("r{}", self.n.get()),
-                &move || Box::new(margin.clone()) as Box<dyn Margin>,
             ))
         })
     }
@@ -71,83 +66,45 @@ impl Desk {
 
 #[test_id(tqkgobe)]
 #[test]
-fn a_later_deadline_on_an_owed_duty_is_put_to_him_and_the_deadline_stands() {
+fn an_owed_duty_is_refused_without_his_words_and_shows_them_and_the_account() {
     let d = Desk::new();
     let id = d.owed("re-cut stage 2");
-    let later = ["change", "--id", &id, "--by", "2026-12-20T18:00:00Z"];
-    let bare = d.duty_at(0, &later);
+    let done = ["done", "--id", &id, "--did", "re-cut and landed"];
+    let bare = d.duty_at(0, &done);
     assert_eq!(bare.code, duty::REFUSED, "{bare:?}");
-    assert!(bare.err.contains("--why"), "{}", bare.err);
-    assert!(d.margin.comments_posted().is_empty());
-
-    let asked = d.duty(&[&later[..], &["--why", "the round is red"]].concat());
-    let url = "https://margin.invalid/c/col1#thread-";
-    assert!(
-        asked.contains("not applied") && asked.contains(url),
-        "{asked}"
+    assert!(bare.err.contains("--chat-answer"), "{}", bare.err);
+    let unaccounted = d.duty_at(
+        0,
+        &[
+            "change",
+            "--id",
+            &id,
+            "--by",
+            "2026-12-20T18:00:00Z",
+            "--chat-answer",
+            "ok",
+        ],
     );
-    let posted = d.margin.comments_posted();
-    assert_eq!(posted.len(), 1);
-    assert!(posted[0].body.contains("the round is red") && !posted[0].held);
+    assert_eq!(unaccounted.code, duty::BAD_ARGUMENTS, "{unaccounted:?}");
 
-    let shown = d.duty(&["show", "--id", &id]);
-    assert!(shown.contains("deadline: 2026-12-15T18:00:00Z"), "{shown}");
-    assert!(
-        shown.contains(&format!(
-            "pending request: {id}.r1: deadline to 2026-12-20T18:00:00Z"
-        )),
-        "{shown}"
-    );
-
-    let thread = d.margin.thread("col1", "col1-t1").expect("the thread");
-    d.margin
-        .reply_as(&thread.id, READER, "no, keep it", (AT as u64 + 60) * 1_000);
-    let answered = d.margin.thread("col1", &thread.id).expect("the thread");
-    let comment = &answered.comments.last().expect("his reply").id;
-    let (code, out) = duty_verbs::run(
-        &d.store,
-        &["grant-duty", &format!("{id}.r1"), "--comment", comment].map(String::from),
-        AT + 61,
-        "grant",
-        &|| Box::new(d.margin.clone()) as Box<dyn Margin>,
-    );
-    assert_eq!(code, 0, "{out}");
-    let shown = d.duty(&["show", "--id", &id]);
-    assert!(
-        shown.contains("his reply") && shown.contains("no, keep it"),
-        "{shown}"
-    );
-    assert!(shown.contains("pending request: none"), "{shown}");
-}
-
-#[test_id(te6t8s5)]
-#[test]
-fn a_duty_added_done_on_grant_is_not_closed_by_its_owners_done() {
-    let d = Desk::new();
-    let id = d.duty(&[
-        "add",
-        "--text",
-        "delete the alarm",
-        "--by",
-        "2026-12-15T18:00:00Z",
-        "--done-on-grant",
-    ]);
-    let done = d.duty(&[
-        "done",
+    d.duty(&[
+        "change",
         "--id",
         &id,
-        "--did",
-        "deleted",
-        "--why",
-        "no replacement",
+        "--by",
+        "2026-12-20T18:00:00Z",
+        "--chat-answer",
+        "friday is fine",
+        "--account",
+        "moved to friday",
     ]);
-    assert!(done.contains("not applied"), "{done}");
+    d.duty(&[&done[..], &["--chat-answer", "good, close it"]].concat());
     let shown = d.duty(&["show", "--id", &id]);
     for part in [
-        "state: WAITING",
-        "owed to operator: true",
-        "done on grant: true",
-        "mark it done: deleted",
+        "state: DONE",
+        "deadline: 2026-12-20T18:00:00Z",
+        "\"friday is fine\" | account: moved to friday",
+        "\"good, close it\" | account: re-cut and landed",
     ] {
         assert!(shown.contains(part), "{part}: {shown}");
     }
@@ -155,36 +112,30 @@ fn a_duty_added_done_on_grant_is_not_closed_by_its_owners_done() {
 
 #[test_id(trkk0rg)]
 #[test]
-fn list_owed_names_each_open_owed_duty_with_its_age_and_pending_request() {
+fn list_owed_names_each_open_owed_duty_with_its_age() {
     let d = Desk::new();
-    let waiting = d.owed("waits for him");
-    let quiet = d.owed("nothing asked");
+    let open = d.owed("waits");
     let closed = d.owed("closed");
-    d.duty(&["done", "--id", &closed, "--did", "sent"]);
-    d.duty(&["add", "--text", "not owed", "--by", "2026-12-15T18:00:00Z"]);
     d.duty(&[
         "withdraw",
         "--id",
-        &waiting,
+        &closed,
         "--reason",
         "moot",
-        "--why",
-        "superseded",
+        "--chat-answer",
+        "drop it",
     ]);
+    d.duty(&["add", "--text", "not owed", "--by", "2026-12-15T18:00:00Z"]);
     let listed = d.duty_at(183_600, &["list", "--owed"]);
     assert_eq!(listed.code, duty::OK, "{listed:?}");
     assert_eq!(
-        listed.out.lines().collect::<Vec<_>>(),
-        [
-            format!("{waiting}\tconcierge\t2026-12-15T18:00:00Z\t2d3h\t-\t{waiting}.r1: withdraw it: moot\twaits for him"),
-            format!("{quiet}\tconcierge\t2026-12-15T18:00:00Z\t2d3h\t-\tnone\tnothing asked"),
-        ]
+        listed.out,
+        format!("{open}\tconcierge\t2026-12-15T18:00:00Z\t2d3h\t-\twaits")
     );
     let json = d.duty_at(183_600, &["list", "--owed", "--json"]).out;
     let rows: serde_json::Value = serde_json::from_str(&json).expect("JSON");
-    assert_eq!(rows["duties"].as_array().map(Vec::len), Some(2), "{json}");
+    assert_eq!(rows["duties"].as_array().map(Vec::len), Some(1), "{json}");
     assert_eq!(rows["duties"][0]["age"], 183_600);
-    assert_eq!(rows["duties"][0]["pending"]["id"], format!("{waiting}.r1"));
 }
 
 #[test_id(tssmvlx)]

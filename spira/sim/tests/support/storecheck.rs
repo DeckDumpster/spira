@@ -90,7 +90,6 @@ const COMPARED: &[(&str, &[&[&str]])] = &[
         "list_duties",
         &[&["list-duties", "--limit", "500", "--after", "."]],
     ),
-    ("list_duty_requests", &[&["list-duty-requests"]]),
     (
         "list",
         &[
@@ -146,7 +145,6 @@ const EMPTY_ONLY: &[(&str, &str)] = &[
     ("list_asks_ids", "asks"),
     ("list_asks_open", "asks"),
     ("list_duties", "duties"),
-    ("list_duty_requests", "duties"),
     ("mend_watch_times", "mends"),
     ("ops_refusals", "refused events"),
     ("section_snapshot", "sections"),
