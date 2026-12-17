@@ -443,6 +443,68 @@ mod full_repositories {
         assert_eq!(received.settle(), None);
     }
 
+    /// The claim view as one JSON answer, whatever is asked beside it.
+    struct Claimable(Value);
+
+    impl Transport for Claimable {
+        fn exchange(&self, argv: &[String], _: Option<&str>, _: Duration) -> Result<Reply, String> {
+            let out = match argv.first().map(String::as_str) {
+                Some("claimable") => self.0.clone(),
+                _ => json!([]),
+            };
+            Ok(Reply {
+                code: 0,
+                out: out.to_string(),
+                err: String::new(),
+                read_ended: false,
+            })
+        }
+    }
+
+    /// The line for three ready builder beads: a fresh P0, a P2 child of an incident held
+    /// longer, and the incident itself.
+    fn waiting_line(labels: Result<Vec<String>, String>) -> String {
+        let bead = |id: &str, prio: u8, parent: Value, label: &str, row: Value, since: Value| {
+            let mut full = json!({ "bead_id": id, "state": "READY", "holds": [], "tip": null });
+            full.as_object_mut()
+                .unwrap()
+                .extend(row.as_object().unwrap().clone());
+            json!({ "bead_id": id, "verdict": "claimable", "blocker": null, "runes": ["builder"],
+                    "row": full, "claimable_since": since,
+                    "content": { "id": id, "title": id, "priority": prio, "issue_type": "task",
+                                 "parent": parent, "labels": [label], "dependencies": [] } })
+        };
+        let view = json!({ "rev": 1, "cannot_tell": 0, "beads": [
+            bead("sp-a", 0, Value::Null, "plan", json!({ "since": 500 }), Value::Null),
+            bead("sp-b", 2, json!("sp-c"), "plan", json!({ "since": 100, "unheld_at": 300 }), Value::Null),
+            bead("sp-c", 3, Value::Null, "incident", json!({ "since": 10 }), json!("1970-01-01T00:06:40Z")),
+        ] });
+        let fx = Fixture::new();
+        let service: Arc<dyn Transport> = Arc::new(Claimable(view));
+        fx.with_env(&fx.base().display().to_string(), |env| {
+            env.config.repair_labels =
+                crate::store::RepairLabels::answering(move || labels.clone());
+            ready_by_rune_over(&Args::parse(&[]).unwrap(), env, &unsunk(), &|| {
+                over(service.clone())
+            })
+            .unwrap()
+            .lines
+        })
+    }
+
+    #[test_id(t4wkf0q)]
+    #[test]
+    fn a_runes_line_carries_its_longest_wait_and_every_rank_with_repairs_and_their_descendants() {
+        let line = waiting_line(Ok(vec!["incident".into()]));
+        assert_eq!(line, "builder 3 300 001:2 001:3 000:0\n");
+    }
+
+    #[test_id(tqnfpxl)]
+    #[test]
+    fn unreadable_repair_labels_leave_every_rank_unread_and_the_wait_read() {
+        assert_eq!(waiting_line(Err("no such key".into())), "builder 3 300\n");
+    }
+
     #[test_id(tf2ky8b)]
     #[test]
     fn a_repository_whose_build_folders_are_all_leased_has_no_builder_work_until_one_is_released() {

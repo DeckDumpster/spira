@@ -4,7 +4,7 @@
 //! sees the slot taken.
 
 use serde::{Deserialize, Serialize};
-use std::cmp::Ordering;
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
 pub fn parse_cache(text: &str) -> Vec<(String, usize)> {
@@ -302,41 +302,58 @@ struct Planner<'a> {
     ready: BTreeMap<String, Option<i64>>,
     plan: CallPlan,
     want_slot: BTreeMap<String, String>,
-    /// Who took the newest slot this pass, as a refusal says it.
-    winner: Option<Winner>,
+    /// Who took each slot this pass, as a refusal says it.
+    winners: Vec<Winner>,
 }
 
 struct Winner {
     rune: String,
     said: String,
     ready: i64,
+    uses: Vec<String>,
     planned_non_elastic: bool,
     rank_read: bool,
 }
 
-/// A rune's claim on the next slot: its next bead's rank and how long its oldest has waited.
+/// How a bid's rank was come by, lowest first. An unread rank is never taken for the lowest, save
+/// an elastic rune's, which yields; a planned rune whose rank is unread while the urgent read
+/// lists a P0 is held to be that P0.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Standing {
+    ElasticUnread,
+    Read,
+    Unread,
+    UrgentUnread,
+}
+
+/// A rune's claim on the next slot.
 #[derive(Clone, Copy)]
 struct Bid<'a> {
     rune: &'a Rune,
     rank: Option<Rank>,
+    urgent_p0: bool,
 }
 
 impl Bid<'_> {
-    /// `Less` takes the slot first: the mender, then the higher rank, then the longer wait. An
-    /// unread rank or wait is never taken for the lowest or newest; against it, and in a tie,
-    /// an elastic rune yields.
-    fn order(&self, other: &Bid) -> Ordering {
-        let yields = self.rune.elastic.cmp(&other.rune.elastic);
-        let mender = (other.rune.name == MENDER).cmp(&(self.rune.name == MENDER));
-        let rank = match (self.rank, other.rank) {
-            (Some(a), Some(b)) => b.key().cmp(&a.key()),
-            (a, b) => yields.then(a.is_some().cmp(&b.is_some())),
-        };
-        let wait = match (self.rune.waiting.since, other.rune.waiting.since) {
-            (Some(a), Some(b)) => a.cmp(&b),
-            (a, b) => yields.then(a.is_some().cmp(&b.is_some())),
-        };
-        mender.then(rank).then(wait).then(yields)
+    fn standing(&self) -> Standing {
+        match self.rank {
+            Some(_) => Standing::Read,
+            None if self.urgent_p0 => Standing::UrgentUnread,
+            None if self.rune.elastic => Standing::ElasticUnread,
+            None => Standing::Unread,
+        }
+    }
+
+    /// The least takes the slot: the mender, then standing and rank, then the longer wait (an
+    /// unread one is never taken for the newest), then a rune that is not elastic.
+    fn order(&self) -> impl Ord {
+        (
+            self.rune.name != MENDER,
+            Reverse(self.standing()),
+            self.rank.map(|r| Reverse(r.key())),
+            self.rune.waiting.since,
+            self.rune.elastic,
+        )
     }
 
     fn said(&self) -> String {
@@ -644,7 +661,8 @@ impl Planner<'_> {
                 if held - own >= bound {
                     self.refuse_for_slot(&rune, why);
                 } else {
-                    let won = self.winner.as_ref().map(|w| format!("; {}", w.said));
+                    let won = self.winners.iter().rev().find(|w| w.uses.contains(c));
+                    let won = won.map(|w| format!("; {}", w.said));
                     self.refuse(f, why + &won.unwrap_or_default());
                 }
                 return false;
@@ -672,10 +690,11 @@ impl Planner<'_> {
         self.log(format!(
             "CHECK7 {f}: {ready} ready, {free} free — calling{restricted} ({said})"
         ));
-        self.winner = Some(Winner {
+        self.winners.push(Winner {
             rune: f.to_string(),
             said: format!("{f} won the slot ({said})"),
             ready,
+            uses: rune.uses.clone(),
             planned_non_elastic: !rune.reactive && !rune.elastic,
             rank_read: self.bid(&rune).rank.is_some(),
         });
@@ -701,12 +720,17 @@ impl Planner<'_> {
         let made = usize::try_from(self.calls_of(|r| r.name == rune.name)).unwrap_or(0);
         let ranks = &rune.waiting.ranks;
         let rank = ranks.get(made).or(ranks.first()).copied();
-        Bid { rune, rank }
+        let urgent_p0 = !rune.reactive && self.w.urgent.iter().flatten().any(|b| b.p0);
+        Bid {
+            rune,
+            rank,
+            urgent_p0,
+        }
     }
 
     /// A refusal for a slot this pass's own calls filled: it names who won it.
     fn refuse_outranked(&mut self, rune: &Rune, full: String) {
-        let Some(w) = &self.winner else {
+        let Some(w) = self.winners.last() else {
             return self.refuse(&rune.name, full);
         };
         if !(rune.elastic && w.planned_non_elastic) {
@@ -721,7 +745,7 @@ impl Planner<'_> {
             why.push_str("; a ready bead's rank could not be read");
         }
         let line = format!("CHECK7 {}: {}", rune.name, w.said);
-        self.refuse(&rune.name, why);
+        self.refuse_for_slot(rune, why);
         self.log(line);
     }
 
@@ -805,8 +829,7 @@ fn task_pool(w: &CallWorld, pool: Option<i64>) -> (bool, Option<i64>) {
 fn call_in_order(p: &mut Planner, mut bidding: Vec<&Rune>, require_express: bool, pool: Option<i64>) {
     let w = p.w;
     let mut pool = pool;
-    while let Some(i) = (0..bidding.len()).min_by(|&a, &b| p.bid(bidding[a]).order(&p.bid(bidding[b])))
-    {
+    while let Some(i) = (0..bidding.len()).min_by_key(|&i| p.bid(bidding[i]).order()) {
         let r = bidding[i];
         let called = if r.reactive {
             p.call(&r.name, None, false)
@@ -832,7 +855,7 @@ pub fn plan(w: &CallWorld) -> CallPlan {
         ready: BTreeMap::new(),
         plan: CallPlan::default(),
         want_slot: BTreeMap::new(),
-        winner: None,
+        winners: vec![],
     };
     for r in w.task.iter().chain(&w.reactive) {
         p.live.insert(r.name.clone(), r.live);

@@ -894,6 +894,24 @@ fn a_repair_outranks_a_fresh_bead_of_higher_priority() {
     assert_eq!(called(&observed(&s, &observing(), NOW)), ["root-cause"]);
 }
 
+#[test_id(t5rt6ja)]
+#[test]
+fn a_planned_p0_the_urgent_read_lists_keeps_the_slot_when_no_rank_is_read() {
+    let mut s = one_slot(&[("skuld", true, 1, p(2)), ("builder", false, 2, p(0))]);
+    s.waiting_by_rune.clear();
+    s.urgent = urgent_p0("sp-x");
+    s.runes.get_mut("builder").unwrap().elastic = true;
+    assert_eq!(called(&observed(&s, &observing(), NOW)), ["builder"]);
+}
+
+#[test_id(t8jqv5r)]
+#[test]
+fn a_builder_held_back_for_the_batcher_is_still_said_to_want_a_slot() {
+    let s = slot_world((5, rank(false, 2)), (0, 1, rank(false, 0)));
+    let why = observed(&s, &observing(), NOW).carry.slot_refusal.unwrap();
+    assert!(why.starts_with("builder: 1 fleet slot remaining"), "{why}");
+}
+
 #[test_id(trnefov)]
 #[test]
 fn the_next_wake_is_the_soonest_of_a_snooze_a_capacity_pause_and_a_marker_still_to_come() {
