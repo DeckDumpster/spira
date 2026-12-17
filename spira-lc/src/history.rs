@@ -295,3 +295,49 @@ pub fn run(args: &[String]) -> (i32, String) {
         Err(e) => (CANNOT_TELL, format!("admin-history: {e}")),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spira_test_id::test_id;
+    use std::cell::RefCell;
+
+    /// One bead with one long event; records what is executed.
+    #[derive(Default)]
+    struct OneEvent {
+        executed: RefCell<Vec<String>>,
+    }
+
+    impl Dolt for OneEvent {
+        fn rows(&self, sql: &str) -> Result<Vec<Value>, String> {
+            Ok(vec![serde_json::json!({
+                "id": if sql.contains(".issues") { "sp-a" } else { "e1" },
+                "issue_id": "sp-a",
+                "old_value": "v".repeat(900),
+            })])
+        }
+
+        fn execute(&self, sql: &str) -> Result<(), String> {
+            self.executed.borrow_mut().push(sql.to_string());
+            Ok(())
+        }
+    }
+
+    #[test_id(tu2k8fm)]
+    #[test]
+    fn nothing_is_cut_from_the_store_until_the_upload_has_answered() {
+        let dir = testkit::TempDir::new("history-upload");
+        let store = OneEvent::default();
+        let failed = move_out(&store, "`beads`", dir.path(), &|_, _| {
+            Err("no bucket".into())
+        });
+        assert_eq!(failed, Err("no bucket".to_string()));
+        assert!(store.executed.borrow().is_empty());
+
+        assert_eq!(
+            move_out(&store, "`beads`", dir.path(), &|_, _| Ok(())),
+            Ok((1, 1))
+        );
+        assert_eq!(store.executed.borrow().len(), 1);
+    }
+}

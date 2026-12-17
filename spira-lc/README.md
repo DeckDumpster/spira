@@ -110,8 +110,8 @@ overrides), reads each file back, uploads it under `archive/` when `SPIRA_LC_BAC
 (an S3 one needs the backup's credentials in the environment), and only then cuts it from the store. What
 stays is all a reader of the live table takes: the causes the census reads whole, and the first 200 characters
 of any other new value. It can be run again at any time. `admin-history show <bead-id>` prints a bead's events
-with their full values. The store gives back the space at its next full collection, which needs memory of
-its own: run it where a kill costs nothing, or with the server freshly started.
+with their full values. The `events` table is Dolt-ignored, so no commit holds the cut values: the store gives
+back their space at its next full collection, which needs memory of its own.
 
 ### Configuration
 

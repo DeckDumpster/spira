@@ -1160,6 +1160,17 @@ pub(crate) fn names_a_group(word: &str) -> bool {
     )
 }
 
+/// The statements of the write `args` and `body` make, applied to a row whose description was
+/// read as `was_described`: how a test reaches a row another writer changed in between.
+#[cfg(feature = "integration")]
+pub fn script_as_read(args: &[&str], body: &str, was_described: &str, db: &str) -> Vec<String> {
+    let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+    let mut m = Mutation::of(&args, Some(body)).expect("a served write");
+    m.was_described = was_described.into();
+    let reach = vec![m.bead().to_string()];
+    m.script_in(db, &Env::default(), &reach)
+}
+
 /// The door's verb words for `argv`: `dep add`, `close`.
 fn verb_of(argv: &[String]) -> String {
     let two = argv.first().is_some_and(|w| names_a_group(w));

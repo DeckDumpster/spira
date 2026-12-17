@@ -200,3 +200,27 @@ fn moved_values_are_read_back_whole_and_each_reader_of_the_store_gets_what_it_re
     let again = store.ok(&["admin-history", "move", "--dir", dir]);
     assert!(again.contains("0 rows cut"), "{again}");
 }
+
+#[test_id(tn6c3qa)]
+#[test]
+fn a_description_changed_since_it_was_read_is_recorded_whole_on_both_sides() {
+    let store = FilingStore::serving("history-stale", &[]);
+    let id = filed(&store, "what the row holds");
+    let metadata =
+        std::fs::read(std::path::Path::new(store.database().0).join(".beads/metadata.json"))
+            .expect("the workspace names its database");
+    let metadata: Value = serde_json::from_slice(&metadata).expect("json");
+    let db = format!("`{}`", metadata["dolt_database"].as_str().expect("a name"));
+    let script = spira_lc::script_as_read(
+        &["update", &id, "--body-file", "-"],
+        "a new tail",
+        "a old tail",
+        &db,
+    );
+    fed(&store, &["admin-store", "sql"], &script.join("; "));
+
+    let (old, new) = edits(&events(&store, &id)).pop().expect("the edit");
+    assert_eq!(old["description_cut"], "what the row holds");
+    assert_eq!(new["description_added"], "a new tail");
+    assert_eq!(new["description_at"].to_string().trim_matches('"'), "0");
+}
