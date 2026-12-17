@@ -3907,11 +3907,12 @@ pub fn dwarf_settings(
             habit_hook(&habits_bin, HABITS_STOP_TIMEOUT_S)
         ));
     }
+    let statutes = home.join("hooks").join("statute-check-hook.sh");
     let mut pre = Vec::new();
     for p in [
         fence.clone(),
         home.join("hooks").join("dwarf-amend-block.sh"),
-        home.join("hooks").join("statute-check-hook.sh"),
+        statutes.clone(),
         home.join("script-running-guard.sh"),
     ] {
         if !is_executable(&p) {
@@ -3946,7 +3947,6 @@ pub fn dwarf_settings(
             command_hook(&format!("{dwarf} bash-stdin"), 5)
         ));
     }
-    let statutes = home.join("hooks").join("statute-check-hook.sh");
     if is_executable(&statutes) {
         hooks.push_str(&format!(
             ", \"PostCompact\": [{{\"hooks\": [{}]}}]",
