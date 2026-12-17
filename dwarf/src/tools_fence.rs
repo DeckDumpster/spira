@@ -751,7 +751,7 @@ mod tests {
             ""
         ));
         assert!(!runs(Kind::Other, "mcp__s__run", ls, "mcp__s", "mcp__s"));
-        let page = json!({"url": "https://u@a.example:1/p"});
+        let page = json!({"url": "https://a.example:1/p"});
         let query = json!({"query": "q"});
         for (input, allow, deny, want) in [
             (&page, "WebFetch", "", true),
