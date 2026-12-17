@@ -120,10 +120,7 @@ mod tests {
     fn a_close_and_a_reopen_are_said_on_the_beads_content_topic() {
         for (closed, status) in [(true, "closed"), (false, "open")] {
             let (topic, payload) = status_message("sp-a", closed);
-            assert!(spira_pub::filter_selects(
-                spira_pub::topics::BEAD_CONTENTS,
-                &topic
-            ));
+            assert_eq!(topic, "bead/sp-a/content");
             assert_eq!(payload["status"], status);
         }
     }
