@@ -146,6 +146,9 @@ pub struct Declares {
     pub mid_session_messages: String,
     pub resumes: bool,
     pub exit_codes: bool,
+    /// It does not ask before every call, or its own hook lets a call through when it crashes.
+    #[serde(default)]
+    pub needs_box: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -2,6 +2,11 @@
 //! task on stdin, and prints the session's saga. The tool's own output goes to stderr, where it
 //! is kept as evidence.
 //!
+//! `saga-adapter acp [options] -- <prog> [args…]`: the same for a tool that speaks the Agent Client
+//! Protocol, with the task on stdin; the saga goes to `--saga <file>`, else stdout. Options:
+//! `--ask-mode <id>`, `--system <file>`, `--cwd <dir>` (the work tree as the tool sees it, else
+//! this directory), `--silence-secs <n>`, `--work-mail <dir>`, `--fence <command>` (repeated).
+//!
 //! `saga-adapter call [--claude]`: the call on stdin (with `--claude`, a PreToolUse payload) as
 //! shell assignments for a fence written in shell. Exit 3 names what of it cannot be read.
 
@@ -11,7 +16,9 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
 
-const USAGE: &str = "usage: saga-adapter claude <program> [args...] | saga-adapter call [--claude]";
+mod acp;
+
+const USAGE: &str = "usage: saga-adapter claude <program> [args...] | saga-adapter acp [options] -- <program> [args...] | saga-adapter call [--claude]";
 
 static CHILD: AtomicI32 = AtomicI32::new(0);
 
@@ -36,6 +43,16 @@ fn emit(out: &mut impl Write, entries: Vec<saga::Entry>) -> std::io::Result<()> 
     out.flush()
 }
 
+fn forward_signals_to(child: &std::process::Child) {
+    CHILD.store(child.id() as i32, Ordering::SeqCst);
+    let handler = forward as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    // SAFETY: the handler only calls kill.
+    unsafe {
+        libc::signal(libc::SIGTERM, handler);
+        libc::signal(libc::SIGINT, handler);
+    }
+}
+
 fn claude(prog: &str, args: &[String]) -> std::io::Result<u8> {
     let mut out = std::io::stdout().lock();
     let mut translator = Translator::default();
@@ -47,13 +64,7 @@ fn claude(prog: &str, args: &[String]) -> std::io::Result<u8> {
             return Ok(127);
         }
     };
-    CHILD.store(child.id() as i32, Ordering::SeqCst);
-    let handler = forward as extern "C" fn(libc::c_int) as libc::sighandler_t;
-    // SAFETY: the handler only calls kill.
-    unsafe {
-        libc::signal(libc::SIGTERM, handler);
-        libc::signal(libc::SIGINT, handler);
-    }
+    forward_signals_to(&child);
     let mut lines = BufReader::new(child.stdout.take().expect("piped"));
     let mut line = Vec::new();
     loop {
@@ -150,20 +161,17 @@ fn main() -> ExitCode {
         spira_config::process::metrics_endpoint,
     );
     let code = match args.split_first() {
-        Some((tool, rest)) if tool == "claude" && !rest.is_empty() => {
-            match claude(&rest[0], &rest[1..]) {
-                Ok(code) => code,
-                Err(e) => {
-                    eprintln!("saga-adapter: {e}");
-                    1
-                }
-            }
-        }
+        Some((tool, rest)) if tool == "claude" && !rest.is_empty() => claude(&rest[0], &rest[1..]),
+        Some((tool, rest)) if tool == "acp" => acp::run(rest),
         _ => {
             eprintln!("{USAGE}");
-            2
+            Ok(2)
         }
-    };
+    }
+    .unwrap_or_else(|e| {
+        eprintln!("saga-adapter: {e}");
+        1
+    });
     spira_otel::metrics::process::finish(i32::from(code));
     ExitCode::from(code)
 }

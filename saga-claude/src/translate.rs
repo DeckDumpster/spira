@@ -22,6 +22,7 @@ fn declares() -> Declares {
         mid_session_messages: "a hook after each call".to_string(),
         resumes: true,
         exit_codes: false,
+        needs_box: false,
     }
 }
 
