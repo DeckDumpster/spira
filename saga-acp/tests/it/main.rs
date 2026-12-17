@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use saga::{Body, Entry, Outcome, Told2Agent};
 use saga_acp::HARNESS_EXIT;
