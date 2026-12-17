@@ -412,6 +412,22 @@ pub fn tests_ran(output: &str) -> Vec<String> {
         .collect()
 }
 
+/// The `listed` tests the run's output reports as skipped: left out, so neither run nor passed.
+pub fn left_out(output: &str, listed: &[String]) -> Vec<String> {
+    let lines: Vec<&str> = output.lines().collect();
+    let skipped: Vec<String> = lines
+        .split(|l| l.starts_with(gate::compose::SUBSTEP_MARK))
+        .flat_map(|tier| spira_config::unit_tier::results(&tier.join("\n")))
+        .filter(|t| t.outcome == spira_otel::testresult::Outcome::Skipped)
+        .map(|t| t.name)
+        .collect();
+    listed
+        .iter()
+        .filter(|l| skipped.iter().any(|n| n.split("::").any(|s| s == *l)))
+        .cloned()
+        .collect()
+}
+
 /// Workspace crates whose binaries the selected crates' tests launch, declared as
 /// `[package.metadata.spira] test-bins = [..]`; sorted, each once.
 pub fn test_bins(metadata_json: &str, crates: &[String]) -> Result<Vec<String>, String> {
@@ -505,6 +521,19 @@ pub fn write_crates(
     write_picked(tree, &meta, picked)
 }
 
+/// The setup's exit when the inner podman cannot start: no test was judged.
+pub const NESTED_SETUP_RC: i32 = 69;
+
+/// What the tests of a container that runs containers need, ahead of them: the variable they
+/// require, no target runner, an inner podman that stores without overlayfs, and the images the
+/// drills start without pulling.
+const NESTED_SETUP: &str = r#"export SPIRA_VM_CONTAINER_TEST=1 CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=env CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER=env
+mkdir -p "$HOME/.config/containers" && printf '[storage]\ndriver = "vfs"\n' > "$HOME/.config/containers/storage.conf" || exit 69
+for image in $(sed -n 's/^VM_IMAGE=//p;s/^GRAFANA_IMAGE=//p' spira/metrics/stack.env); do
+    podman pull -q "$image" >/dev/null || { echo "unit-tests: the inner podman cannot pull $image" >&2; exit 69; }
+done
+"#;
+
 /// Makes the script's test step the round's unit run ([`gate::compose::unit_test_phase`]): one
 /// process per test under nextest and its per-test deadlines. The script's filters and skips
 /// arrive as its arguments. It replaces the script's process, so no test has a script for an
@@ -515,6 +544,7 @@ pub fn write_test_step(
     unit_deadline: (u64, u64),
     integration_deadline: (u64, u64),
     threads: u64,
+    nested: bool,
 ) -> Result<(), String> {
     let read = |rel: &str| {
         std::fs::read_to_string(tree.join(rel)).map_err(|e| format!("cannot read {rel}: {e}"))
@@ -522,12 +552,20 @@ pub fn write_test_step(
     let crates: Vec<String> = read(CRATES_REL)?.lines().map(str::to_string).collect();
     let members = gate::compose::parse_metadata(metadata_json)?;
     let deny = spira_config::unit_tier::DenyList::default();
-    let phase = gate::compose::unit_test_phase(
+    let ignored = if nested { " --run-ignored all" } else { "" };
+    let mut phase = gate::compose::unit_test_phase(
         &crates,
         gate::compose::targets_of(&crates, &members),
         &deny,
-        &format!(r#" --no-tests=pass --test-threads={threads} -- "$@""#),
+        &format!(r#"{ignored} --no-tests=pass --test-threads={threads} -- "$@""#),
     );
+    let mut setup = "";
+    if nested {
+        // The container is the isolation: the test sandbox has no network and one uid, and a
+        // container needs both.
+        phase = phase.replace(&format!("{} ", gate::compose::AROUND), "");
+        setup = NESTED_SETUP;
+    }
     let config = spira_config::unit_tier::nextest_config(
         unit_deadline,
         integration_deadline,
@@ -543,7 +581,7 @@ pub fn write_test_step(
         .map(|w| format!("{w}\n"))
         .collect();
     let run = format!(
-        "({phase}); _rc=$?; bash spira/target-clean.sh --stamp \"$PWD\" || exit 2; exit $_rc\n"
+        "{setup}({phase}); _rc=$?; bash spira/target-clean.sh --stamp \"$PWD\" || exit 2; exit $_rc\n"
     );
     for (rel, body) in [
         (gate::compose::NEXTEST_CONFIG, config),
@@ -963,7 +1001,7 @@ mod tests {
         }
         write_named(tree, &["a".to_string()], None).unwrap();
         let meta = workspace_metadata(tree).unwrap();
-        write_test_step(tree, &meta, (1, 1), (1, 1), 1).unwrap();
+        write_test_step(tree, &meta, (1, 1), (1, 1), 1, false).unwrap();
         let read = |p: PathBuf| std::fs::read_to_string(p).unwrap();
         assert_eq!(read(crates_path(tree)), format!("a\n{u}\n"));
         assert_eq!(read(bins_path(tree)), format!("b\n{u}\n"));

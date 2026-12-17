@@ -76,6 +76,8 @@ pub struct Finish {
     pub first_red: Option<Box<str>>,
     /// Seconds spent queued for admission slots, and seconds of the run itself, from `run`.
     pub timing: Option<Box<(u64, u64)>>,
+    /// The tests needing a container backend that this run left out, comma-separated.
+    pub not_run: Option<Box<str>>,
 }
 
 impl Finish {
@@ -92,6 +94,7 @@ impl Finish {
             session: None,
             first_red: None,
             timing: None,
+            not_run: None,
         }
     }
     fn in_session(self, session: &'static str) -> Self {
@@ -113,6 +116,7 @@ impl Finish {
             session: None,
             first_red: None,
             timing: None,
+            not_run: None,
         }
     }
     fn empty(skipped: usize) -> Self {
@@ -135,6 +139,7 @@ impl Finish {
             session: None,
             first_red: None,
             timing: None,
+            not_run: None,
         }
     }
 
@@ -174,7 +179,12 @@ impl Finish {
             .as_deref()
             .map(|(w, r)| format!(" slot_wait={w}s suite={r}s"))
             .unwrap_or_default();
-        let tests = format!("{tests}{timing}");
+        let not_run = self
+            .not_run
+            .as_deref()
+            .map(|n| format!(" not_run={n}"))
+            .unwrap_or_default();
+        let tests = format!("{tests}{timing}{not_run}");
         match self.rc {
             0 => {
                 let mut s = format!("VERDICT GREEN ran={}", self.ran);
@@ -1839,12 +1849,23 @@ fn run_recorded(
                 !args.direct,
             ),
         };
+        // A test needing a container backend runs when named, whatever the diff touches.
+        let listed = crate::sandbox::container_tests(&wt.path);
+        let names_listed = args
+            .tests
+            .as_deref()
+            .is_some_and(|t| !crate::sandbox::needing_container(t, &listed).is_empty());
         let picked = match (&picked, &args.crates, args.tests.as_deref()) {
-            (Ok(p), None, Some(tests)) if p.affected.is_empty() => {
+            (Ok(p), None, Some(tests)) if p.affected.is_empty() || names_listed => {
                 let held = crate::unit::write_holding(&wt.path, tests);
                 if let Ok(h) = &held {
+                    let why = if p.affected.is_empty() {
+                        "the diff touches no crate"
+                    } else {
+                        "they need a container backend"
+                    };
                     deps.log(&format!(
-                        "unit-tests: --tests {}: the diff touches no crate; {} workspace crate(s) hold them: {}",
+                        "unit-tests: --tests {}: {why}; {} workspace crate(s) hold them: {}",
                         tests.join(","),
                         h.crates.len(),
                         h.crates.join(" ")
@@ -1978,11 +1999,12 @@ fn run_recorded(
     };
     // sp-7p5la8: decided before the key, which names the runner.
     let unit_only = selected.len() == 1 && crate::unit::selected(&selected);
+    let listed = crate::sandbox::container_tests(&wt.path);
     let route = crate::sandbox::route(
         args.tests.as_deref(),
         unit_only,
         args.runner.unwrap_or(s.unit_runner),
-        &crate::sandbox::container_tests(&wt.path),
+        &listed,
     );
     let (runs_sandboxed, to_container, skip) = match route {
         crate::sandbox::Route::Sandbox { skip } => (true, String::new(), skip),
@@ -2276,7 +2298,7 @@ fn run_recorded(
     };
     // ---- the sandbox runner (sp-yx0yu9): a filtered unit run under bwrap, no container ---
     if !to_container.is_empty() {
-        deps.log(&format!("unit-tests: runner=container for this run: {to_container} listed in {} as needing a running system", crate::sandbox::CONTAINER_TESTS_REL));
+        deps.log(&format!("unit-tests: runner=container with nested containers for this run: {to_container} listed in {} as needing a container backend", crate::sandbox::CONTAINER_TESTS_REL));
     }
     if runs_sandboxed && active.len() == 1 {
         let branch = git(&repo.path, &["rev-parse", "--symbolic-full-name", named])
@@ -2299,7 +2321,7 @@ fn run_recorded(
         );
     }
     if crate::unit::selected(&active) {
-        if let Err(fault) = plan_test_step(deps, &s, &wt.path) {
+        if let Err(fault) = plan_test_step(deps, &s, &wt.path, !to_container.is_empty()) {
             return fault;
         }
     }
@@ -2393,6 +2415,7 @@ fn run_recorded(
     session.liveness_sleep = Duration::from_secs(s.liveness_sleep);
     session.setup_deadline = setup_cutoff.get();
     session.testdb_cache = crate::fixture::host_testdb_cache(&s.run);
+    session.nested_containers = !to_container.is_empty();
     let unit_batch = crate::unit::selected(&active);
     // The target volume and the item its clean is recorded under.
     let mut unit_clean: Option<(String, String)> = None;
@@ -2692,6 +2715,7 @@ fn run_recorded(
             session: None,
             first_red: first_red_case(&results, &reds),
             timing: None,
+            not_run: None,
         };
     }
 
@@ -3148,6 +3172,16 @@ fn run_recorded(
     {
         return no_nextest(deps, "container", ran);
     }
+    if !to_container.is_empty()
+        && records
+            .get(crate::unit::SCRIPT)
+            .is_some_and(|r| r.rc == Some(crate::unit::NESTED_SETUP_RC))
+    {
+        deps.log(
+            "unit-tests: the container could not run containers of its own — no test was judged",
+        );
+        return Finish::fault(2, "nested-containers", ran);
+    }
     let faulted = outcome.faulted();
     if !faulted.is_empty() {
         deps.log(&format!(
@@ -3185,6 +3219,12 @@ fn run_recorded(
             return Finish::fault(2, "tests-matched-none", ran);
         }
     }
+    let not_run = report_left_out(
+        deps,
+        &wt.path,
+        &fs::read_to_string(results.join(format!("{}.out", crate::unit::SCRIPT)))
+            .unwrap_or_default(),
+    );
     let qreds = outcome.quarantined_reds();
     if !qreds.is_empty() {
         deps.log(&format!(
@@ -3264,6 +3304,7 @@ fn run_recorded(
             session: None,
             first_red: first_red_case(&results, &reds),
             timing: None,
+            not_run: not_run.clone(),
         };
     }
     if verdict_ttl > 0 {
@@ -3301,6 +3342,7 @@ fn run_recorded(
     Finish {
         deferred: deferred_count,
         skipped: 0,
+        not_run,
         ..Finish::green(ran)
     }
 }
@@ -3491,7 +3533,7 @@ struct CleanLabels<'a> {
 }
 
 /// Leaves the unit script the round's test step; the answer is the test threads it was given.
-fn plan_test_step(deps: &Deps, s: &Settings, tree: &Path) -> Result<u64, Finish> {
+fn plan_test_step(deps: &Deps, s: &Settings, tree: &Path, nested: bool) -> Result<u64, Finish> {
     let threads = (deps.env)("RUST_TEST_THREADS")
         .and_then(|v| v.trim().parse().ok())
         .unwrap_or(spira_config::admission::RUN_TEST_THREADS);
@@ -3503,6 +3545,7 @@ fn plan_test_step(deps: &Deps, s: &Settings, tree: &Path) -> Result<u64, Finish>
                 s.unit_deadline,
                 s.integration_deadline,
                 threads,
+                nested,
             )
         })
         .map_err(|e| {
@@ -3604,7 +3647,7 @@ fn run_sandboxed(
         }
     };
     crate::sandbox::touch(&target);
-    let threads = match plan_test_step(deps, s, tree) {
+    let threads = match plan_test_step(deps, s, tree, false) {
         Ok(t) => t,
         Err(fault) => return fault,
     };
@@ -3669,6 +3712,7 @@ fn run_sandboxed(
     if let Some(l) = text.lines().find(|l| l.starts_with("unit-tests: skipped ")) {
         deps.log(l);
     }
+    let not_run = report_left_out(deps, tree, &text);
     let status = match (ran.timed_out, ran.rc) {
         (true, _) => Status::Timeout,
         (false, Some(0)) => Status::Ok,
@@ -3709,7 +3753,7 @@ fn run_sandboxed(
             return Finish::fault(2, "tests-matched-none", 1);
         }
     }
-    match status {
+    let fin = match status {
         Status::Ok => Finish::green(1),
         Status::Timeout => Finish::fault(2, "deadline-suites", 0),
         _ => {
@@ -3718,7 +3762,22 @@ fn run_sandboxed(
             }
             sandbox_red(script, &ran)
         }
+    };
+    Finish { not_run, ..fin }
+}
+
+/// Names, in the log and for the verdict line, the listed tests `output` reports as left out.
+fn report_left_out(deps: &Deps, tree: &Path, output: &str) -> Option<Box<str>> {
+    let names = crate::unit::left_out(output, &crate::sandbox::container_tests(tree));
+    if names.is_empty() {
+        return None;
     }
+    deps.log(&format!(
+        "unit-tests: NOT RUN, {} test(s) needing a container backend (run them with --tests <name>): {}",
+        names.len(),
+        names.join(" ")
+    ));
+    Some(names.join(",").into())
 }
 
 fn clean_sink() -> spira_otel::metrics::MetricsSink {

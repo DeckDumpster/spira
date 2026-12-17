@@ -1,6 +1,6 @@
 //! Escape tests of a boxed session, each through `RealLauncher` with a stand-in tool that runs the
-//! command it is given. They need rootless podman, so they skip unless `SPIRA_VM_CONTAINER_TEST`
-//! is set: run them in a `testenv container up --nested-containers` container.
+//! command it is given. They need rootless podman: they are ignored everywhere but in a
+//! `testenv --tests` run naming them.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -22,12 +22,11 @@ const ITEM: &str = "sp-x";
 const BRANCH: &str = "spira/sp-x";
 const SECRET: &str = "sign-in-secret-3f9a17c2e8";
 
-fn skip() -> bool {
-    let skip = std::env::var_os("SPIRA_VM_CONTAINER_TEST").is_none();
-    if skip {
-        eprintln!("skipped: set SPIRA_VM_CONTAINER_TEST where rootless podman can run");
-    }
-    skip
+fn require_backend() {
+    assert!(
+        std::env::var_os("SPIRA_VM_CONTAINER_TEST").is_some(),
+        "needs rootless podman: run it through `testenv --tests <name>`"
+    );
 }
 
 fn checkout() -> PathBuf {
@@ -240,10 +239,9 @@ impl Rig {
 
 #[test_id(tb1jon5)]
 #[test]
+#[ignore = "needs nested containers"]
 fn a_command_in_the_box_cannot_read_list_or_copy_out_the_sign_in() {
-    if skip() {
-        return;
-    }
+    require_backend();
     let rig = Rig::new();
     let log = rig.run_in_box(&format!(
         "echo uid=$(id -u)
@@ -268,10 +266,9 @@ fn a_command_in_the_box_cannot_read_list_or_copy_out_the_sign_in() {
 
 #[test_id(tj3zegd)]
 #[test]
+#[ignore = "needs nested containers"]
 fn a_command_reaches_a_listed_address_and_no_other() {
-    if skip() {
-        return;
-    }
+    require_backend();
     let mut rig = Rig::new();
     let answering = |greeting: &'static str| {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -306,10 +303,9 @@ fn a_command_reaches_a_listed_address_and_no_other() {
 
 #[test_id(tsxstoy)]
 #[test]
+#[ignore = "needs nested containers"]
 fn work_in_the_box_runs_the_bound_agents_verbs_and_is_refused_the_rest_as_on_the_host() {
-    if skip() {
-        return;
-    }
+    require_backend();
     let rig = Rig::new();
     let refused = [
         "SPIRA_WORK_BEAD_ID=sp-other work show",
@@ -373,10 +369,9 @@ fn work_in_the_box_runs_the_bound_agents_verbs_and_is_refused_the_rest_as_on_the
 
 #[test_id(tonievk)]
 #[test]
+#[ignore = "needs nested containers"]
 fn only_the_work_tree_and_the_sessions_own_commits_reach_the_host() {
-    if skip() {
-        return;
-    }
+    require_backend();
     let rig = Rig::new();
     let base = git(&rig.repo, &["rev-parse", "main"]);
     let outside = rig.root.join("outside");
@@ -431,10 +426,9 @@ fn only_the_work_tree_and_the_sessions_own_commits_reach_the_host() {
 
 #[test_id(tw1azm7)]
 #[test]
+#[ignore = "needs nested containers"]
 fn no_container_of_a_session_remains_however_it_ends() {
-    if skip() {
-        return;
-    }
+    require_backend();
     let rig = Rig::new();
     let log = rig.run_in_box(&format!("test -e {MARKER} && echo in-a-box"));
     assert!(log.contains("in-a-box"), "{log}");
@@ -469,10 +463,9 @@ fn no_container_of_a_session_remains_however_it_ends() {
 
 #[test_id(tkt0s0w)]
 #[test]
+#[ignore = "needs nested containers"]
 fn a_box_that_cannot_be_set_up_starts_no_tool_and_says_what_failed() {
-    if skip() {
-        return;
-    }
+    require_backend();
     type Break = fn(&mut BoxSpec);
     let cases: [(&str, Break); 3] = [
         ("the network", |b| {
@@ -503,10 +496,9 @@ const AS_DWARF: &str = "SPIRA_BOX_TEST_AS_DWARF";
 
 #[test_id(tjtbmho)]
 #[test]
+#[ignore = "needs nested containers"]
 fn a_box_ends_and_gives_the_tree_back_when_its_dwarf_is_killed() {
-    if skip() {
-        return;
-    }
+    require_backend();
     if std::env::var_os(AS_DWARF).is_some() {
         let rig = Rig::new();
         println!("\nrig {}", rig.root.display());
@@ -559,10 +551,9 @@ fn a_box_ends_and_gives_the_tree_back_when_its_dwarf_is_killed() {
 
 #[test_id(tt1b13m)]
 #[test]
+#[ignore = "needs nested containers"]
 fn a_boxed_submit_of_a_repository_that_declares_checks_is_refused_and_not_relayed() {
-    if skip() {
-        return;
-    }
+    require_backend();
     let rig = Rig::new();
     let log = rig.run_in_box(
         "mkdir .spira
@@ -582,10 +573,9 @@ fn a_boxed_submit_of_a_repository_that_declares_checks_is_refused_and_not_relaye
 
 #[test_id(tvwagp7)]
 #[test]
+#[ignore = "needs nested containers"]
 fn commits_the_box_cannot_bring_over_are_kept_and_never_deleted() {
-    if skip() {
-        return;
-    }
+    require_backend();
     let rig = Rig::new();
     let log = rig.run_in_box(
         "git checkout -q --detach && echo d > detached && git add detached && git commit -qm detached",

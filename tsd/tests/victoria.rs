@@ -1,5 +1,5 @@
 //! A family row pushed to a real VictoriaMetrics container reads back as the same row, and the stand-in store (spira_otel::fixture::FakeStore) gives the identical answers.
-//! Skips when no container runtime can start the image (set `SPIRA_VM_IMAGE` to override it).
+//! The real-store test is ignored outside a `testenv --tests` run naming it (`SPIRA_VM_IMAGE` overrides the image).
 
 #[macro_use]
 extern crate spira_test_id;
@@ -30,8 +30,11 @@ fn http(addr: &str, req: &str) -> String {
     out
 }
 
-fn start() -> Option<(Vm, String)> {
-    std::env::var_os("SPIRA_VM_CONTAINER_TEST")?;
+fn start() -> (Vm, String) {
+    assert!(
+        std::env::var_os("SPIRA_VM_CONTAINER_TEST").is_some(),
+        "needs a container backend: run it through `testenv --tests <name>`"
+    );
     let image = std::env::var("SPIRA_VM_IMAGE").unwrap_or_else(|_| IMAGE.into());
     let name = format!("tsd-vm-{}", std::process::id());
     let out = Command::new("podman")
@@ -48,21 +51,24 @@ fn start() -> Option<(Vm, String)> {
             "-search.latencyOffset=0s",
         ])
         .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let vm = Vm(name.clone());
     let port = Command::new("podman")
         .args(["port", &name, "8428"])
         .output()
-        .ok()?;
+        .unwrap();
     let addr = format!(
         "127.0.0.1:{}",
         String::from_utf8_lossy(&port.stdout)
             .trim()
             .rsplit(':')
-            .next()?
+            .next()
+            .unwrap()
     );
     let end = Instant::now() + Duration::from_secs(30);
     // clock-safe: cap on a poll for GET /health to answer OK
@@ -74,12 +80,12 @@ fn start() -> Option<(Vm, String)> {
             )
             .contains("OK")
         {
-            return Some((vm, addr));
+            return (vm, addr);
         }
         // clock-safe: cap on a poll for GET /health to answer OK
         std::thread::sleep(Duration::from_millis(200));
     }
-    None
+    panic!("the store at {addr} never answered /health");
 }
 
 fn row(ts: &str, fields: &[(&str, Value)]) -> String {
@@ -92,11 +98,9 @@ fn row(ts: &str, fields: &[(&str, Value)]) -> String {
 
 #[test_id(t9zo9bo)]
 #[test]
+#[ignore = "needs nested containers"]
 fn rows_pushed_to_a_real_store_read_back_as_the_same_rows() {
-    let Some((_vm, addr)) = start() else {
-        eprintln!("skipped: set SPIRA_VM_CONTAINER_TEST to run against a container ({IMAGE})");
-        return;
-    };
+    let (_vm, addr) = start();
     scenario(&addr);
 }
 

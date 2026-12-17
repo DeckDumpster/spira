@@ -1,13 +1,14 @@
-# Tests that need a running system and so run in the testenv container even when
-# testenv.unit_runner = sandbox (sp-7p5la8): systemd units, a real dolt server, a real install.
-# One test name per line. A run whose --tests names any of these runs in the container.
+# Tests that need a container backend or a running system. One test name per line.
+# A run whose --tests names one, and every round, runs it in a testenv fixture that can run
+# containers of its own, outside the test sandbox, with SPIRA_VM_CONTAINER_TEST set. A test here
+# that needs that fixture carries #[ignore = "needs nested containers"], so no other run passes it.
 
-# Pushes its invocation metrics to an OTLP endpoint, which the sandbox's empty network has no route to
-# (reconciler/tests/otel.rs; found 2026-11-02 by the sp-2ndkkd port).
+# Pushes its invocation metrics to an OTLP endpoint, which the sandbox's empty network has no
+# route to (reconciler/tests/otel.rs). Not ignored: a sandboxed run skips it by this list.
 a_run_pushes_its_invocation_duration_and_outcome
-# A boxed session's escape tests run rootless podman (dwarf/tests/it/boxed.rs): a container started
-# with `testenv container up --nested-containers`, with SPIRA_VM_CONTAINER_TEST set. This list alone
-# provides neither: without them these tests return early.
+
+# dwarf/tests/it/boxed.rs, dwarf/tests/it/container_outlive.rs, install/tests/it/alert_drill.rs,
+# tsd/tests/victoria.rs
 a_box_ends_and_gives_the_tree_back_when_its_dwarf_is_killed
 a_box_that_cannot_be_set_up_starts_no_tool_and_says_what_failed
 a_boxed_submit_of_a_repository_that_declares_checks_is_refused_and_not_relayed
@@ -17,3 +18,14 @@ a_command_reaches_a_listed_address_and_no_other
 no_container_of_a_session_remains_however_it_ends
 only_the_work_tree_and_the_sessions_own_commits_reach_the_host
 work_in_the_box_runs_the_bound_agents_verbs_and_is_refused_the_rest_as_on_the_host
+a_killed_load_and_drill_leaves_no_container_and_another_runs_stays
+a_killed_run_that_only_drills_leaves_no_container
+a_killed_session_unit_leaves_no_container
+a_stopped_session_unit_leaves_no_container
+a_session_unit_killed_while_a_container_is_starting_leaves_none
+a_session_unit_stopped_while_a_container_is_starting_leaves_none
+the_drill_holds_a_condition_over_every_evaluation_in_any_for
+the_drill_fires_a_liveness_rule_whose_query_has_no_series
+the_drill_judges_a_stopped_store_by_exec_err_state
+each_runbook_rule_fires_on_its_condition_with_its_runbook_and_not_otherwise
+rows_pushed_to_a_real_store_read_back_as_the_same_rows

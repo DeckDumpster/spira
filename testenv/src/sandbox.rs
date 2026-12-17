@@ -387,7 +387,7 @@ pub fn unit_target(owned: Option<PathBuf>, root: &str, volume: &str) -> Option<P
     owned.or_else(|| (!root.is_empty()).then(|| target_dir(Path::new(root), volume)))
 }
 
-/// The tests that need a running system and so stay in the container (sp-7p5la8), read from
+/// The tests that need a container backend or a running system (sp-7p5la8), read from
 /// the tree's `testenv/container-tests.txt`: one name per line, `#` comments. A missing file
 /// lists none.
 pub fn container_tests(tree: &Path) -> Vec<String> {
@@ -424,28 +424,22 @@ pub enum Route {
     Container { because: String },
 }
 
-/// An unfiltered sandbox run skips every listed test; a filtered one that names a listed test
-/// goes to the container, since skipping would run nothing it asked for.
+/// A filtered run that names a listed test goes to a container that can run containers of its
+/// own, whatever the runner setting; an unfiltered sandbox run skips every listed test.
 pub fn route(
     tests: Option<&[String]>,
     unit_only: bool,
     runner: Runner,
     listed: &[String],
 ) -> Route {
-    if !unit_only || runner != Runner::Sandbox {
-        return Route::Container {
-            because: String::new(),
-        };
+    let because = tests
+        .map(|t| needing_container(t, listed).join(","))
+        .unwrap_or_default();
+    if !because.is_empty() || !unit_only || runner != Runner::Sandbox {
+        return Route::Container { because };
     }
-    match tests {
-        None => Route::Sandbox {
-            skip: listed.to_vec(),
-        },
-        Some(t) => match needing_container(t, listed).join(",") {
-            b if b.is_empty() => Route::Sandbox { skip: Vec::new() },
-            because => Route::Container { because },
-        },
-    }
+    let skip = tests.map_or_else(|| listed.to_vec(), |_| Vec::new());
+    Route::Sandbox { skip }
 }
 
 /// A run's hold on its target: a shared lock on the directory, freed by drop or by the holder

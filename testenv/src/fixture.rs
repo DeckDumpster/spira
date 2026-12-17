@@ -414,6 +414,8 @@ pub struct Session<'a> {
     /// The host's template cache ([`host_testdb_cache`]), bound read-only at
     /// [`CONTAINER_TESTDB_CACHE`] (`up --testdb-cache`). None = no cache: build every time.
     pub testdb_cache: Option<PathBuf>,
+    /// The container may run containers of its own.
+    pub nested_containers: bool,
     /// The record of this container under an ordinary pass's home ([`spira_config::pass_fixtures`]).
     pub pass_record: Option<PathBuf>,
 }
@@ -437,6 +439,7 @@ impl<'a> Session<'a> {
             queue_bound: None,
             cargo_target_volume: None,
             testdb_cache: None,
+            nested_containers: false,
             pass_record: None,
         }
     }
@@ -537,6 +540,9 @@ impl<'a> Session<'a> {
         }
         if let Some(c) = &self.testdb_cache {
             args.extend(["--testdb-cache".into(), c.display().to_string()]);
+        }
+        if self.nested_containers {
+            args.push("--nested-containers".into());
         }
         let up = self.rt.testenv(&args, self.setup_deadline);
         if up.rc == RC_DEADLINE {
