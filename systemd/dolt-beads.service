@@ -28,6 +28,9 @@ RefuseManualStop=yes
 # from it alone — nothing inherited from the user manager — so every tool invoked by bare
 # name is that release's. Rendered from the release root (spira-releases/<sha>; the harness
 # checkout's root until the release deploy lands).
+# Dolt 2.4.2 builds tens of GB outside GOMEMLIMIT collecting duplicate archive dictionaries
+# (dolthub/dolt#12177, fixed in 2.6.1); remove once the pinned dolt is that or later.
+Environment=GOGC=10
 Environment=SPIRA_RELEASE=@SPIRA_RELEASE@
 Environment=SPIRA_TOML=@SPIRA_TOML@
 Environment=SPIRA_LC_PASSWORD_FILE=@SPIRA_LC_PASSWORD_FILE@
@@ -44,7 +47,7 @@ Environment=GIT_CONFIG_KEY_2=core.compression
 Environment=GIT_CONFIG_VALUE_2=0
 # Active only once Dolt has bound: ExecStartPost returns when the socket in the served config
 # appears. Dolt ignores --socket beside --config, so it reads <run>/dolt-beads.yaml, derived at
-# every start from the operator's dolt-server.yaml (never edited) with a unit-owned socket
+# every start from the operator's dolt-server.yaml (only archive_level is ever changed there) with a unit-owned socket
 # added when his names none; a stale socket file is cleared first, or Dolt skips that listener.
 Type=exec
 # A RAM-backed data directory (SPIRA_DOLT_DURABLE set) is filled from its durable copy before

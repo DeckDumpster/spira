@@ -16,6 +16,7 @@ The program is `store-persist <verb>`:
 | `restore` | Before the server starts: copies each database in the durable copy that the data directory lacks into the data directory. |
 | `pass` | One incremental copy of every database through the running server. `--offline` does it with the server stopped. |
 | `run` | The daemon: a pass every interval, plus upkeep. |
+| `gc --full` | A full collection of every live database, now, through the running server. |
 | `seed --from <dir>` | Builds the durable copy for the first time from a stopped data directory. |
 | `age` | Prints how long ago the newest finished pass began, pushes it as a gauge, and exits 1 past the bound. |
 | `check-config` | Resolves the configuration and exits. |
@@ -32,7 +33,8 @@ after it stops, and allows 900 seconds for the start because a restore copies th
 `SPIRA_DOLT_DURABLE` is set.
 
 The unit's two serve steps need no persist config: `serve-prepare` derives the config Dolt is given and clears
-a stale socket, and `await-socket` holds the start until Dolt binds that socket. It fails as soon as the process
+a stale socket (it also sets `archive_level` to 0 in the operator's config, the one thing it
+changes there), and `await-socket` holds the start until Dolt binds that socket. It fails as soon as the process
 systemd names in `MAINPID` exits, and refuses to wait when it is named none.
 
 | Config key | Meaning |

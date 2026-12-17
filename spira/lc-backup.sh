@@ -148,7 +148,7 @@ _lcb_run_db_locked() {
     sync="$(_lcb_sync_dir "$db")"
     target="$sync"
     if _lcb_sync_dir_outgrown "$db" "$sync"; then
-        out="$(_lcb_sql "$db" -q "CALL DOLT_GC()" 2>&1)" || { echo "lc-backup: collecting $db failed: $out" >&2; return 1; }
+        out="$(_lcb_sql "$db" -q "CALL DOLT_GC('--archive-level=0')" 2>&1)" || { echo "lc-backup: collecting $db failed: $out" >&2; return 1; }
         target="$sync.new"; rm -rf "$target"
     fi
     mkdir -p "$target" || return 1

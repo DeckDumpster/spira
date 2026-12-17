@@ -2926,6 +2926,7 @@ mod dolt_yaml_tests {
         let out = std::fs::read_to_string(dest).unwrap();
         assert!(out.contains(&format!("data_dir: \"{data}\"")), "{out}");
         assert!(!out.contains("@SPIRA_"), "{out}");
+        assert!(out.contains("archive_level: 0\n"), "{out}");
         assert_eq!(place_dolt_yaml(tpl.to_str().unwrap(), dest, &[], false), 0);
     }
 }

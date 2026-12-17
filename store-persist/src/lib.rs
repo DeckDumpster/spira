@@ -772,6 +772,16 @@ fn exchange(a: &Path, b: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The one collection statement. Dolt's default, archive level 1, needs tens of GB on a store whose
+/// archives hold duplicate dictionaries, whatever the server's config says.
+pub fn gc_sql(full: bool) -> &'static str {
+    if full {
+        "CALL DOLT_GC('--full', '--archive-level=0');\n"
+    } else {
+        "CALL DOLT_GC('--archive-level=0');\n"
+    }
+}
+
 /// Online `dolt_gc` of one live database. Returns the report line and whether it was collected.
 fn collect(
     cfg: &Config,
@@ -796,7 +806,7 @@ fn collect(
 
 /// Collects every live database in the data directory and nothing else: no sync, no copy
 /// rebuild. Fails when any database was not collected, so a remedy that freed nothing says so.
-pub fn gc(cfg: &Config, dolt: &dyn Dolt) -> Result<Vec<String>, String> {
+pub fn gc(cfg: &Config, dolt: &dyn Dolt, full: bool) -> Result<Vec<String>, String> {
     let conn = conn_for(&cfg.data, Mode::Online, dolt)?;
     let dbs = child_dirs_with(&cfg.data, |p| p.join(".dolt/noms").is_dir())?;
     let mut out = Vec::new();
@@ -805,7 +815,7 @@ pub fn gc(cfg: &Config, dolt: &dyn Dolt) -> Result<Vec<String>, String> {
         .iter()
         .filter(|d| tree_bytes(&cfg.data.join(d).join(".dolt/noms")) > 0)
     {
-        let (line, done) = collect(cfg, dolt, &conn, db, false)?;
+        let (line, done) = collect(cfg, dolt, &conn, db, full)?;
         all &= done;
         out.push(line);
     }
@@ -1129,7 +1139,7 @@ pub fn run(
             upkeep.last_gc_ms = upkeep.last_compact_ms;
             save_upkeep(layout.as_ref(), &upkeep);
         } else if due(upkeep.last_gc_ms, cfg.gc_interval_secs) {
-            match gc(cfg, dolt) {
+            match gc(cfg, dolt, false) {
                 Ok(lines) => lines
                     .iter()
                     .for_each(|l| log(&format!("store-persist: {l}"))),
