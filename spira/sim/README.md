@@ -101,7 +101,13 @@ process's configuration for them.
 
 That store's rows move only through `lifecycle::bead::apply`, so a move the real store would refuse is refused
 here and recorded. Dwarf sessions, the round's corpus pass and its certify leg are scripted units with fixed
-virtual durations. The test registry (`registryworld`) is the real registry file and verbs under a directory of
+virtual durations.
+
+Each builder session is judged by the `dwarf` crate's own code (`src/judge.rs`): the heartbeat is beaten every
+30 virtual seconds over the session's saga and command, and at its end the outcome, the disposition and the
+account's refusal are read from the same saga. The verdicts are in `Run::judged`; the world does not act on them.
+
+The test registry (`registryworld`) is the real registry file and verbs under a directory of
 the run's own. A `CountingProc` that refuses every spawn is planted behind an effect so the run can prove no
 process started.
 
