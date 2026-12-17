@@ -269,9 +269,12 @@ mod tests {
             .and_then(|l| l.split(' ').nth(1))
             .unwrap();
         let launcher = launcher.replace(host_podman, podman.to_str().unwrap());
+        let store = dir.mkdir("store");
+        std::fs::create_dir_all(store.join("volumes/lost")).unwrap();
+        let root = store.to_str().unwrap();
         let ran = std::process::Command::new("bash")
             .args(["-c", &launcher, "launcher"])
-            .args(["--root", "r", "system", "service"])
+            .args(["--root", root, "system", "service"])
             .status()
             .unwrap();
         assert!(ran.success());
@@ -281,9 +284,11 @@ mod tests {
                 .lines()
                 .collect::<Vec<_>>(),
             [
-                "--root r ps --all --external --format {{.ID}} {{.Status}}",
-                "--root r rm --force lost",
-                "--root r system service",
+                format!("--root {root} ps --all --external --format {{{{.ID}}}} {{{{.Status}}}}"),
+                format!("--root {root} rm --force lost"),
+                format!("--root {root} volume ls --quiet"),
+                format!("unshare find {root}/volumes -mindepth 1 -delete"),
+                format!("--root {root} system service"),
             ]
         );
     }

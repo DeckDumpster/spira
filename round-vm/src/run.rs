@@ -6783,10 +6783,11 @@ mod tests {
         let image = system_paths::round_docker_host!();
         let host = "unix:///srv/run/test-docker/spira-test-docker.sock";
         for (path, out_file) in [(only, Some("round-integration-tests.log")), (full, None)] {
-            for (options, expected, named) in [
-                ("[name=rootless]", 0, None),
-                ("[name=rootless]", 0, Some(host)),
-                ("[name=seccomp]", 3, None),
+            for (options, expected, named, listable) in [
+                ("[name=rootless]", 0, None, true),
+                ("[name=rootless]", 0, Some(host), true),
+                ("[name=rootless]", 0, None, false),
+                ("[name=seccomp]", 3, None, true),
             ] {
                 let d = TempDir::new();
                 fs::create_dir_all(d.path().join("round-vm")).unwrap();
@@ -6797,10 +6798,13 @@ mod tests {
                 .unwrap();
                 testkit::write_exe(
                     d.path().join("docker"),
-                    &format!("#!/bin/bash\necho \"$2\" > \"$HOME/asked\"\necho \"$*\" >> \"$HOME/calls\"\ncase \"$3\" in\nrun) echo '50000 100000' ;;\nps|images|volume) cat \"$HOME/$3\" 2>/dev/null; exit 0 ;;\n*) echo '{options}' ;;\nesac\n"),
+                    &format!("#!/bin/bash\necho \"$2\" > \"$HOME/asked\"\necho \"$*\" >> \"$HOME/calls\"\ncase \"$3\" in\nrun) echo '50000 100000' ;;\nps|images|volume) [ -e \"$HOME/unlisted\" ] && rm \"$HOME/unlisted\" && exit 1; cat \"$HOME/$3\" 2>/dev/null; exit 0 ;;\n*) echo '{options}' ;;\nesac\n"),
                 );
                 for kind in ["ps", "images", "volume"] {
                     fs::write(d.path().join(kind), format!("others-{kind}\n")).unwrap();
+                }
+                if !listable {
+                    fs::write(d.path().join("unlisted"), "").unwrap();
                 }
                 let script = format!(
                     "set -uo pipefail\nphase() {{ :; }}\nphase_failed() {{ :; }}\nwrite_round_nextest_config() {{ :; }}\nwrite_integration_timings() {{ :; }}\ntest_env() {{ echo \"ran $* for=${{SPIRA_TEST_DOCKER_HOST:-}}\"; [ -z \"${{SPIRA_TEST_DOCKER_HOST:-}}\" ] || for k in ps images volume; do echo \"made-$k\" >> \"$HOME/$k\"; done; }}\nkill() {{ echo \"killed $*\"; }}\nonly=integration-tests sampler_pid=sampler\n{}\n{path}\n",
@@ -6854,13 +6858,14 @@ mod tests {
                         .filter_map(|l| l.split_once(' ')?.1.split_once(' ').map(|w| w.1))
                         .filter(|c| c.contains("rm") && c.contains("--force"))
                         .collect();
+                    let made: &[&str] = &[
+                        "rm --force --volumes made-ps",
+                        "rmi --force made-images",
+                        "volume rm --force made-volume",
+                    ];
                     assert_eq!(
                         removed,
-                        [
-                            "rm --force --volumes made-ps",
-                            "rmi --force made-images",
-                            "volume rm --force made-volume"
-                        ],
+                        if listable { made } else { &[] },
                         "the pass removes what appeared and nothing else: {calls}"
                     );
                     assert!(daemons.contains("--no-tests=fail"), "{daemons}");
