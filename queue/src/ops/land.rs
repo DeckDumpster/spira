@@ -463,6 +463,62 @@ struct LandingMail {
     record: String,
 }
 
+/// How long a landing waits on an activation that is not under its activation lock.
+const BUSY_WAIT_SECS: u64 = 3600;
+const BUSY_POLL_SECS: u64 = 10;
+
+/// `activate-landed`: what a detached activation runs when it ends, since the landing that waited
+/// on it, or behind it, may have been restarted away. A held lock's holder does this itself.
+pub fn activate_landed(w: &World, repo: Option<&str>) -> i32 {
+    if !czar_ok(w) {
+        return FAIL;
+    }
+    let Ok(c) = resolve(w, "activate-landed", repo) else {
+        return FAIL;
+    };
+    let Ok(path) = repo_path(w, "activate-landed", &c) else {
+        return FAIL;
+    };
+    let releases =
+        c.s.releases
+            .clone()
+            .filter(|r| super::deploy::release_in_force(r));
+    let (Some(base), Some(releases)) = (c.r.landref.clone(), releases) else {
+        return OK;
+    };
+    if c.r.name != c.s.home_repo || c.s.home_ships_release == Some(false) {
+        return OK;
+    }
+    let crate::lock::Acquire::Held(_serial) =
+        crate::lock::try_activation_lock(&c.s.queue_dir, &c.r.name)
+    else {
+        w.out("queue activate-landed: the activation lock is held; its holder follows up");
+        return OK;
+    };
+    let marker = c.queue_file("deploy-fault");
+    PendingActivation {
+        plan: super::deploy::Plan {
+            repo: path,
+            landref: base.clone(),
+            releases,
+            run: c.s.run.clone(),
+            bins: None,
+            db: c.s.db.clone(),
+            fault_marker: Some(marker.clone()),
+        },
+        sha: String::new(),
+        head: String::new(),
+        base,
+        marker,
+        pin: None,
+        queue_dir: c.s.queue_dir.clone(),
+        repo: c.r.name.clone(),
+        mail: None,
+    }
+    .activate_newer(w);
+    OK
+}
+
 /// The sentence a landing mail closes with about its release; empty when no activation was tried.
 fn deploy_note(head: &str, outcome: Option<&super::deploy::Outcome>) -> String {
     match outcome {
@@ -544,25 +600,103 @@ impl PendingActivation {
 
     fn run_activation(&self, w: &World) -> super::deploy::Outcome {
         let _serial = crate::lock::activation_lock(&self.queue_dir, &self.repo);
-        if let Some(tip) = w.git.rev_parse(&self.plan.repo, &self.base) {
-            if tip != self.head && w.git.is_ancestor(&self.plan.repo, &self.head, &tip) {
-                let why = format!(
-                    "{} already moved past {} to {tip}; that landing's release carries this one",
-                    self.base, self.head
-                );
-                w.out(format!(
-                    "queue land-local: release {} not activated: {why}",
-                    self.sha
-                ));
-                if let Some(pin) = &self.pin {
-                    let _ = fs::remove_file(pin);
-                }
-                return super::deploy::Outcome::Superseded(why);
+        let outcome = self.activate_locked(w);
+        if let Some(pin) = &self.pin {
+            let _ = fs::remove_file(pin);
+        }
+        self.activate_newer(w);
+        outcome
+    }
+
+    /// The landing ref may have moved while the activation lock was held, by a landing whose own
+    /// process did not survive the restarts: activate its release until `current` is at the tip.
+    /// The caller holds the activation lock.
+    fn activate_newer(&self, w: &World) {
+        loop {
+            let Some(tip) = w.git.rev_parse(&self.plan.repo, &self.base) else {
+                return;
+            };
+            let current = super::deploy::current_name(&self.plan.releases);
+            let built = self.plan.releases.join(&tip).join("bin").join("release");
+            if current == tip
+                || !super::simple::is_executable(&built)
+                || !w.git.is_ancestor(&self.plan.repo, &current, &tip)
+                || self.failed(&tip).is_some()
+            {
+                return;
+            }
+            w.out(format!(
+                "queue land-local: {} is at {tip}, ahead of the release in force ({current}); activating it next",
+                self.base
+            ));
+            let next = PendingActivation {
+                plan: self.plan.clone(),
+                sha: tip.clone(),
+                head: tip,
+                base: self.base.clone(),
+                marker: self.marker.clone(),
+                pin: None,
+                queue_dir: self.queue_dir.clone(),
+                repo: self.repo.clone(),
+                mail: None,
+            };
+            if !matches!(
+                next.activate_locked(w),
+                super::deploy::Outcome::Activated(_)
+            ) {
+                return;
             }
         }
-        let outcome = match super::deploy::activate(w, &self.plan, &self.sha) {
-            Ok(()) => super::deploy::Outcome::Activated(self.sha.clone()),
-            Err(why) => super::deploy::Outcome::Fault(why),
+    }
+
+    /// Why `head`'s activation already failed, from the deploy-fault marker.
+    fn failed(&self, head: &str) -> Option<String> {
+        let marker = fs::read_to_string(&self.marker).ok()?;
+        let (marked, why) = marker.trim_end().split_once(' ')?;
+        (marked == head).then(|| why.to_string())
+    }
+
+    fn activate_locked(&self, w: &World) -> super::deploy::Outcome {
+        let deadline = w.clock.now() + BUSY_WAIT_SECS;
+        let outcome = loop {
+            if let Some(why) = self.failed(&self.head) {
+                w.err(format!(
+                    "queue land-local: release {} not activated: its activation already failed",
+                    self.sha
+                ));
+                return super::deploy::Outcome::Fault(why);
+            }
+            if super::deploy::current_name(&self.plan.releases) == self.sha {
+                w.out(format!(
+                    "queue land-local: release {} is already in force",
+                    self.sha
+                ));
+                return super::deploy::Outcome::Activated(self.sha.clone());
+            }
+            if let Some(tip) = w.git.rev_parse(&self.plan.repo, &self.base) {
+                if tip != self.head && w.git.is_ancestor(&self.plan.repo, &self.head, &tip) {
+                    let why = format!(
+                        "{} already moved past {} to {tip}; that landing's release carries this one",
+                        self.base, self.head
+                    );
+                    w.out(format!(
+                        "queue land-local: release {} not activated: {why}",
+                        self.sha
+                    ));
+                    return super::deploy::Outcome::Superseded(why);
+                }
+            }
+            match super::deploy::activate(w, &self.plan, &self.sha) {
+                Ok(()) => break super::deploy::Outcome::Activated(self.sha.clone()),
+                Err(why) if super::deploy::busy(&why) && w.clock.now() < deadline => {
+                    w.out(format!(
+                        "queue land-local: another activation is running; release {} waits for it to end",
+                        self.sha
+                    ));
+                    w.clock.sleep(BUSY_POLL_SECS);
+                }
+                Err(why) => break super::deploy::Outcome::Fault(why),
+            }
         };
         match &outcome {
             super::deploy::Outcome::Activated(sha) => {
@@ -580,9 +714,6 @@ impl PendingActivation {
                 ));
                 let _ = write_atomic(&self.marker, &format!("{} {why}\n", self.head));
             }
-        }
-        if let Some(pin) = &self.pin {
-            let _ = fs::remove_file(pin);
         }
         outcome
     }

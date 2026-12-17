@@ -69,6 +69,7 @@ Verbs for the queue as a whole:
 | `publish`, `publish-settle` | open and settle the pull request that carries local landings to the forge |
 | `to-forge`, `to-local`, `mode-switch <repo> <mode>` | move a repository between the two queued modes |
 | `rollback-local` | move the local landing ref back to the head the previous round landed, and re-activate that round's release |
+| `activate-landed` | activate the landing ref's release when the one in force is behind it; a detached activation runs it as it ends |
 | `rebase-waiting` | rebase certified beads left behind by a landing |
 | `settle-landed` | mark beads whose tips are already on the landing ref |
 
