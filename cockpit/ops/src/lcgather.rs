@@ -1396,7 +1396,7 @@ mod tests {
         );
     }
 
-    #[test_id()]
+    #[test_id(tn1zlra)]
     #[test]
     fn a_failed_logs_read_names_a_time_one_minute_tier_cadence_on_and_is_made_again_then() {
         let dir = testkit::TempDir::new("lcgather-logs-retry");

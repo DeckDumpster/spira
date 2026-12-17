@@ -947,7 +947,7 @@ mod tests {
         Some(inputs::Inputs::bare().key())
     }
 
-    #[test_id()]
+    #[test_id(tfkulsk)]
     #[test]
     fn a_minute_pass_reads_the_recovered_logs_when_due_and_writes_the_document_only_when_it_moved()
     {
