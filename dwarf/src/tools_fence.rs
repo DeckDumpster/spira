@@ -31,7 +31,9 @@ const UNASKED_TOOLS: &[&str] = &[
     "BashOutput",
     "KillShell",
 ];
-const KEYWORDS: &[&str] = &["do", "then", "else", "elif", "if", "while", "until", "!", "{"];
+const KEYWORDS: &[&str] = &[
+    "do", "then", "else", "elif", "if", "while", "until", "!", "{",
+];
 
 #[derive(Debug, PartialEq)]
 struct Rule<'a> {
@@ -344,7 +346,10 @@ fn split_into(command: &str, depth: u32, out: &mut Vec<Simple>) {
             '>' => {
                 s.end_target();
                 // `2>file`: the descriptor is not a word of the command.
-                let kept = s.current.text.trim_end_matches(|c: char| c.is_ascii_digit());
+                let kept = s
+                    .current
+                    .text
+                    .trim_end_matches(|c: char| c.is_ascii_digit());
                 if kept.is_empty() || kept.ends_with(char::is_whitespace) {
                     let len = kept.len();
                     s.current.text.truncate(len);
@@ -456,10 +461,16 @@ impl Judge<'_> {
     fn call(&self, call: &Call) -> Result<Result<(), String>, String> {
         let named = |rules: &[Rule], name: &str| {
             rules.iter().any(|r| {
-                r.tool == name || (r.tool.starts_with("mcp__") && name.starts_with(&format!("{}__", r.tool)))
+                r.tool == name
+                    || (r.tool.starts_with("mcp__") && name.starts_with(&format!("{}__", r.tool)))
             })
         };
-        if named(&self.deny, &call.name) && self.deny.iter().any(|r| r.tool == call.name && r.spec.is_none()) {
+        if named(&self.deny, &call.name)
+            && self
+                .deny
+                .iter()
+                .any(|r| r.tool == call.name && r.spec.is_none())
+        {
             return Ok(Err(format!("this rune denies the {} tool", call.name)));
         }
         if let Some(command) = call.command()? {
@@ -476,10 +487,7 @@ impl Judge<'_> {
                     _ => call.search()?.1.map(String::from).into_iter().collect(),
                 };
                 let tools = ["Read", "Grep", "Glob"];
-                match paths
-                    .iter()
-                    .find(|p| self.path_rule(&self.deny, &tools, p))
-                {
+                match paths.iter().find(|p| self.path_rule(&self.deny, &tools, p)) {
                     Some(p) => Err(format!("this rune may not read {p}")),
                     None => Ok(()),
                 }
@@ -562,6 +570,7 @@ mod tests {
         verdict(Kind::Execute, "Bash", json!({ "command": command })) == Verdict::Allow
     }
 
+    #[test_id(tvcrb7z)]
     #[test]
     fn a_command_runs_only_when_every_part_of_it_is_allowed_and_none_denied() {
         for c in [
@@ -595,6 +604,7 @@ mod tests {
         }
     }
 
+    #[test_id(ty9ybiu)]
     #[test]
     fn a_change_a_read_and_a_tool_are_judged_by_the_rules_that_name_them() {
         let v = |k, n, i| verdict(k, n, i) == Verdict::Allow;
@@ -602,7 +612,11 @@ mod tests {
         assert!(v(Kind::Edit, "write_file", json!({"Path": "out/a"})));
         assert!(!v(Kind::Edit, "Write", json!({"file_path": "/w/src/a"})));
         assert!(v(Kind::Read, "Read", json!({"file_path": "/etc/hosts"})));
-        assert!(!v(Kind::Read, "read_file", json!({"Path": "/proc/1/environ"})));
+        assert!(!v(
+            Kind::Read,
+            "read_file",
+            json!({"Path": "/proc/1/environ"})
+        ));
         assert!(v(Kind::Other, "TodoWrite", json!({})));
         assert!(!v(Kind::Other, "Skill", json!({})));
         assert!(!v(Kind::Fetch, "WebFetch", json!({"url": "u"})));

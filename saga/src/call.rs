@@ -247,6 +247,7 @@ fn one_word(text: &str) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+    use spira_test_id::test_id;
 
     fn call(kind: Kind, name: &str, input: Value) -> Call {
         Call {
@@ -262,6 +263,7 @@ mod tests {
         }
     }
 
+    #[test_id(t9pylpv)]
     #[test]
     fn a_call_reads_back_and_what_cannot_be_read_is_refused_by_name() {
         let c = call(Kind::Execute, "run_command", json!({"CommandLine": "ls"}));
@@ -280,6 +282,7 @@ mod tests {
         }
     }
 
+    #[test_id(txl7xyh)]
     #[test]
     fn every_tools_command_is_the_script_it_runs() {
         let wrapped = json!({"command": "/bin/bash -lc \"echo \\\"a\\\" > f\"", "cwd": "/x"});
@@ -294,6 +297,7 @@ mod tests {
         assert!(unread.command().unwrap_err().contains("no command"));
     }
 
+    #[test_id(ti8ptr1)]
     #[test]
     fn a_change_names_its_files_from_the_work_tree_or_is_refused() {
         let c = call(Kind::Edit, "edit_file", json!({"Path": "a/b"}));

@@ -70,6 +70,13 @@ fn list(m: &BTreeMap<String, String>, k: &str) -> Vec<String> {
 }
 
 impl Rune {
+    /// The allowed and denied rules the tools fence judges; `None` for a rune that enforces none.
+    pub fn fenced_rules(&self, scratch: &Path) -> Option<(String, String)> {
+        let fill = |l: &str| l.replace("{{SCRATCH}}", &scratch.display().to_string());
+        self.enforced
+            .then(|| (fill(&self.tools), fill(&self.denied_tools)))
+    }
+
     /// The agent's flags for what this rune's model may do. Unenforced, `tools` only says what
     /// runs unasked and nothing is refused.
     pub fn permission_args(&self, scratch: &Path) -> Vec<String> {

@@ -27,7 +27,7 @@ fn mail_an_amendment_and_a_fence_refusal_are_from_spira_entries_between_their_ca
     .unwrap();
     std::fs::write(d.join("task"), "work").unwrap();
     let home = testkit::manifest_dir().join("../spira");
-    let settings = dwarf::run::dwarf_settings(&home, d.path(), None, false, None, None);
+    let settings = dwarf::run::dwarf_settings(&home, d.path(), None, false, None, None, None);
     let env = BTreeMap::from(
         [
             ("PATH", std::env::var("PATH").unwrap()),

@@ -1,4 +1,4 @@
-//! The habit hooks' dispatcher. Reads one Claude Code hook JSON, runs the repo's
+//! The habit hooks' dispatcher. Reads one Claude Code hook JSON or call-started line, runs the repo's
 //! `.spira/habits.toml` checks and answers with the findings on the lines the edit touched.
 //! Feedback only: every failure path returns `None` and the binary exits 0.
 
@@ -27,17 +27,34 @@ use parse::Finding;
 
 const MAX_LINES_PER_HABIT: usize = 3;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 struct Input {
     session_id: Option<String>,
     cwd: Option<String>,
     hook_event_name: Option<String>,
-    tool_input: Option<ToolInput>,
 }
 
-#[derive(Deserialize)]
-struct ToolInput {
-    file_path: Option<String>,
+/// What a hook asked about: its event, and the files its call changed.
+fn asked(raw: &str) -> Option<(Input, Vec<String>)> {
+    if let Ok(call) = saga::Call::read(raw) {
+        let files = changed_by(&call);
+        let input = Input {
+            session_id: call.session,
+            cwd: call.work_tree,
+            hook_event_name: None,
+        };
+        return Some((input, files));
+    }
+    let input: Input = serde_json::from_str(raw).ok()?;
+    let files = saga_claude::hook_call(raw).map_or_else(|_| Vec::new(), |c| changed_by(&c));
+    Some((input, files))
+}
+
+fn changed_by(call: &saga::Call) -> Vec<String> {
+    match call.kind {
+        saga::Kind::Edit | saga::Kind::Move => call.paths().unwrap_or_default(),
+        _ => Vec::new(),
+    }
 }
 
 enum Outcome {
@@ -46,7 +63,7 @@ enum Outcome {
 }
 
 pub fn dispatch(raw: &str, state_dir: &Path, sink: &MetricsSink) -> Option<String> {
-    let input: Input = serde_json::from_str(raw).ok()?;
+    let (input, files) = asked(raw)?;
     let cwd = PathBuf::from(input.cwd.as_deref()?);
     let root = repo_root(&cwd);
     let session = input
@@ -71,8 +88,11 @@ pub fn dispatch(raw: &str, state_dir: &Path, sink: &MetricsSink) -> Option<Strin
     let text = if input.hook_event_name.as_deref() == Some("Stop") {
         stop(&cfg, &root, &repo, &mut st, sink)
     } else {
-        let file = input.tool_input.and_then(|t| t.file_path)?;
-        edited(&cfg, &root, &cwd, &file, &repo, state_dir, &mut st, sink)
+        let found: Vec<String> = files
+            .iter()
+            .filter_map(|f| edited(&cfg, &root, &cwd, f, &repo, state_dir, &mut st, sink))
+            .collect();
+        (!found.is_empty()).then(|| found.join("\n"))
     };
     state::save(state_dir, &session, &st);
     text.map(|t| answer(input.hook_event_name.as_deref(), &t))

@@ -1,9 +1,11 @@
 //! The search fence: a builder session's recursive search of the run directory is refused
-//! before it runs. Pure: the payload in, the refusal out; `dwarf search-fence` does the I/O.
+//! before it runs. Pure: the call in, the verdict out; `dwarf search-fence` does the I/O.
 
 use std::path::{Component, Path, PathBuf};
 
-use serde_json::{json, Value};
+use saga::{Call, Kind};
+
+use crate::fence::Verdict;
 
 struct Segment {
     words: Vec<String>,
@@ -226,20 +228,6 @@ fn resolve(operand: &str, cwd: Option<&Path>, home: &str) -> Option<PathBuf> {
     } else {
         cwd.map(|c| normalize(&c.join(p)))
     }
-}
-
-/// The hook's whole stdout for one stdin payload: the block JSON on a refusal, else nothing.
-/// An unparseable payload passes; the override lifts the search fence only, never the store fence.
-pub fn hook_output(
-    raw: &str,
-    search: Option<(&Path, &Path)>,
-    home: &str,
-    overridden: bool,
-) -> Option<String> {
-    let payload: Value = serde_json::from_str(raw).ok()?;
-    let search = search.filter(|_| !overridden);
-    refusal(&payload, search, home)
-        .map(|reason| json!({"decision": "block", "reason": reason}).to_string())
 }
 
 const GREP_ARG_SHORT: &str = "efABCmdD";
@@ -540,44 +528,53 @@ impl Ctx<'_> {
     }
 }
 
-/// The refusal for a PreToolUse payload, or `None` when the call may run.
-pub fn refusal(payload: &Value, search: Option<(&Path, &Path)>, home: &str) -> Option<String> {
+/// The verdict on `call`. The override lifts the search fence only, never the store fence.
+pub fn judge(call: &Call, search: Option<(&Path, &Path)>, home: &str, overridden: bool) -> Verdict {
+    match refusal(call, search, home) {
+        Err(unread) => Verdict::Unread(unread),
+        Ok(Some(reason)) if !overridden || reason == STORE_REFUSAL => Verdict::Block(reason),
+        Ok(Some(_)) => judge(call, None, home, false),
+        Ok(None) => Verdict::Allow,
+    }
+}
+
+fn refusal(
+    call: &Call,
+    search: Option<(&Path, &Path)>,
+    home: &str,
+) -> Result<Option<String>, String> {
     let ctx = Ctx { search, home };
-    let cwd = payload["cwd"]
-        .as_str()
+    let cwd = call
+        .cwd()
         .map(PathBuf::from)
         .or_else(|| search.map(|(_, w)| w.to_path_buf()));
-    let input = &payload["tool_input"];
-    match payload["tool_name"].as_str()? {
-        "Bash" => ctx.command(input["command"].as_str()?, cwd, 0),
-        "Grep" => {
-            let ops: Vec<String> = input["path"]
-                .as_str()
-                .map(|p| p.to_string())
-                .into_iter()
-                .collect();
-            ctx.check("the Grep tool", &ops, cwd.as_deref())
-        }
-        "Glob" => {
-            let pattern = input["pattern"].as_str()?;
-            if !pattern.contains("**") {
-                return None;
-            }
-            let root = input["path"].as_str();
-            let ops: Vec<String> = if pattern.starts_with(['/', '~']) {
-                vec![pattern.to_string()]
-            } else {
-                root.map(String::from).into_iter().collect()
-            };
-            ctx.check("the Glob tool", &ops, cwd.as_deref())
-        }
-        _ => None,
+    if let Some(command) = call.command()? {
+        return Ok(ctx.command(&command, cwd, 0));
     }
+    if call.kind != Kind::Search {
+        return Ok(None);
+    }
+    let (pattern, mut root) = call.search()?;
+    if call.name == "Glob" {
+        let Some(pattern) = pattern else {
+            return Err("a `Glob` call with no pattern".into());
+        };
+        if !pattern.contains("**") {
+            return Ok(None);
+        }
+        if pattern.starts_with(['/', '~']) {
+            root = Some(pattern);
+        }
+    }
+    let operands: Vec<String> = root.map(String::from).into_iter().collect();
+    let head = format!("the {} tool", call.name);
+    Ok(ctx.check(&head, &operands, cwd.as_deref()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{json, Value};
 
     thread_local! {
         static ROOT: testkit::TempDir = testkit::TempDir::new("search-fence");
@@ -599,65 +596,39 @@ mod tests {
         at("@R/spira/run/worktree/sp-a")
     }
 
+    fn call(payload: &Value) -> Call {
+        saga_claude::hook_call(&payload.to_string()).unwrap()
+    }
+
+    fn judged(payload: Value, search: bool, overridden: bool) -> Option<String> {
+        let (run, wt) = (run_dir(), wt_dir());
+        let scope = search.then_some((Path::new(&run), Path::new(&wt)));
+        match judge(&call(&payload), scope, &root(), overridden) {
+            Verdict::Allow => None,
+            Verdict::Block(r) | Verdict::Unread(r) => Some(r),
+        }
+    }
+
     fn verdict(payload: Value) -> Option<String> {
-        refusal(
-            &payload,
-            Some((Path::new(&run_dir()), Path::new(&wt_dir()))),
-            &root(),
-        )
+        judged(payload, true, false)
     }
 
     #[test_id(t5gp4zg)]
     #[test]
-    fn the_hook_prints_block_json_on_a_refusal_and_nothing_otherwise() {
-        let (run, wt) = (run_dir(), wt_dir());
-        let (run, wt) = (Path::new(&run), Path::new(&wt));
-        let call = |cmd: &str| {
-            json!({"tool_name": "Bash", "cwd": wt_dir(), "tool_input": {"command": cmd}})
-                .to_string()
-        };
-        let out = hook_output(
-            &call(&at("grep -rl x @R/spira/run")),
-            Some((run, wt)),
-            &root(),
-            false,
-        )
-        .expect("refused");
-        let v: Value = serde_json::from_str(&out).unwrap();
-        assert_eq!(v["decision"], "block");
-        assert!(v["reason"].as_str().unwrap().contains("work show"));
-        assert_eq!(
-            hook_output(&call("grep -rn x ."), Some((run, wt)), &root(), false),
-            None
-        );
-        assert_eq!(
-            hook_output(
-                &call(&at("grep -rl x @R/spira/run")),
-                Some((run, wt)),
-                &root(),
-                true
-            ),
-            None,
-            "override passes the search fence"
-        );
-        assert!(
-            hook_output(&call("bd show sp-a"), Some((run, wt)), &root(), true).is_some(),
-            "override does not lift the store fence"
-        );
-        assert!(
-            hook_output(&call("bd show sp-a"), None, &root(), false).is_some(),
-            "store fence needs no run dir"
-        );
-        assert_eq!(
-            hook_output(&call(&at("grep -rl x @R/spira/run")), None, &root(), false),
-            None,
-            "no search fence without a run dir"
-        );
-        assert_eq!(
-            hook_output("not json", Some((run, wt)), &root(), false),
-            None,
-            "unparseable passes"
-        );
+    fn the_override_passes_the_search_fence_and_never_the_store_fence() {
+        let run = |cmd: &str| json!({"tool_name": "Bash", "cwd": wt_dir(), "tool_input": {"command": at(cmd)}});
+        let search = "grep -rl x @R/spira/run";
+        assert!(judged(run(search), true, false)
+            .unwrap()
+            .contains("work show"));
+        assert_eq!(judged(run(search), true, true), None);
+        assert_eq!(judged(run(search), false, false), None, "no run dir");
+        assert_eq!(judged(run("grep -rn x ."), true, false), None);
+        for (scope, overridden) in [(true, true), (false, false)] {
+            assert!(judged(run("bd show sp-a"), scope, overridden).is_some());
+        }
+        let both = run("grep -rl x @R/spira/run; bd show sp-a");
+        assert!(judged(both, true, true).unwrap().contains("store-fence"));
     }
 
     #[test_id(t1cdot6)]
@@ -833,9 +804,15 @@ mod tests {
 
     #[test_id(txw8wws)]
     #[test]
-    fn an_unreadable_payload_passes() {
-        assert_eq!(verdict(json!({})), None);
-        assert_eq!(verdict(json!({"tool_name": "Bash"})), None);
+    fn a_call_it_cannot_read_is_refused() {
+        for (tool, input) in [("Bash", json!({})), ("Grep", json!({}))] {
+            let r = verdict(json!({"tool_name": tool, "tool_input": input}));
+            assert!(
+                r.as_deref()
+                    .is_some_and(|r| r.contains("this reader knows")),
+                "{r:?}"
+            );
+        }
     }
 
     #[test_id(tk3y95n)]

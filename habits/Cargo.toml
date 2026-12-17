@@ -11,9 +11,11 @@ path = "src/main.rs"
 test = false
 
 [features]
-integration = ["ports/integration", "spira-config/integration", "spira-otel/integration", "test-plan/integration", "testkit/integration", "spira-test-id/integration"]
+integration = ["ports/integration", "saga/integration", "saga-claude/integration", "spira-config/integration", "spira-otel/integration", "test-plan/integration", "testkit/integration", "spira-test-id/integration"]
 [dependencies]
 ports = { path = "../ports" }
+saga = { path = "../saga" }
+saga-claude = { path = "../saga-claude" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 libc = "0.2"

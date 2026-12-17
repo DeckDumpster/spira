@@ -38,13 +38,14 @@ mod tests {
     use saga::Kind;
     use spira_test_id::test_id;
 
+    #[test_id(t0i5ijy)]
     #[test]
     fn a_payload_is_the_call_it_holds_and_a_broken_one_is_refused_by_name() {
         let c = hook_call(
             r#"{"tool_name":"Bash","cwd":"/w","tool_input":{"command":"ls","run_in_background":true}}"#,
         )
         .unwrap();
-        assert_eq!((c.kind, c.background), (Kind::Execute, Told::Full(true)));
+        assert_eq!((c.kind, &c.background), (Kind::Execute, &Told::Full(true)));
         assert_eq!(Call::read(&c.line()), Ok(c));
         for (payload, why) in [
             ("", "empty"),
