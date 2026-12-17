@@ -1625,3 +1625,19 @@ mod ready {
             .contains("did not bind its listeners"));
     }
 }
+
+#[test_id(t8lwl90)]
+#[test]
+fn a_stop_for_want_of_memory_is_pushed_and_no_other_stop_is() {
+    let pushed = Recorded::default();
+    for result in ["success", "exit-code", "signal", ""] {
+        push_oom_stop(&pushed, result);
+    }
+    assert!(pushed.0.borrow().is_empty());
+    push_oom_stop(&pushed, "oom-kill");
+    let component = vec![("component".to_string(), "store-persist".to_string())];
+    assert_eq!(
+        *pushed.0.borrow(),
+        [("spira_store_oom_kill".to_string(), 1.0, component)]
+    );
+}

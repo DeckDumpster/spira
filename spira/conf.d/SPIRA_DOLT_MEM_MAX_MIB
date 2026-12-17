@@ -1,0 +1,6 @@
+TYPE=u64
+GROUP=dolt
+DOC=SPIRA_DOLT_MEM_MAX_MIB — MiB at which the kernel kills the dolt-beads unit (MemoryMax), the last resort. Keep it above SPIRA_DOLT_MEM_LIMIT_MIB by more than the store's files in RAM, which are charged to the unit.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_DOLT_MEM_MAX_MIB:=61440}"
+SPIRA_CONF_DEFAULT_EOF

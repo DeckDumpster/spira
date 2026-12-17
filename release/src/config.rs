@@ -58,6 +58,8 @@ pub struct Registered {
     pub path: String,
     pub db: String,
     pub dolt_data: String,
+    pub dolt_mem_limit_mib: String,
+    pub dolt_mem_max_mib: String,
     pub snap_stale_s: String,
     pub watchtower_start_timeout_s: String,
     pub sccache_dav_addr: String,
@@ -98,6 +100,8 @@ pub struct Config {
     path_raw: String,
     db: String,
     dolt_data: String,
+    dolt_mem_limit_mib: String,
+    dolt_mem_max_mib: String,
     snap_stale_s: String,
     watchtower_start_timeout_s: String,
     sccache_dav_addr: String,
@@ -190,6 +194,9 @@ impl Config {
             path: cfg("SPIRA_PATH")?,
             db: cfg("SPIRA_DB")?,
             dolt_data: cfg("SPIRA_DOLT_DATA")?,
+            // Unregistered in an older active registry, as below: empty refuses the render.
+            dolt_mem_limit_mib: cfg("SPIRA_DOLT_MEM_LIMIT_MIB").unwrap_or_default(),
+            dolt_mem_max_mib: cfg("SPIRA_DOLT_MEM_MAX_MIB").unwrap_or_default(),
             snap_stale_s: cfg("SPIRA_SNAP_STALE_S")?,
             watchtower_start_timeout_s: cfg("SPIRA_WATCHTOWER_START_TIMEOUT_S")?,
             sccache_dav_addr: cfg("SPIRA_SCCACHE_DAV_ADDR")?,
@@ -275,6 +282,8 @@ impl Config {
             path_raw: reg.path.clone(),
             db: reg.db.clone(),
             dolt_data: reg.dolt_data.clone(),
+            dolt_mem_limit_mib: reg.dolt_mem_limit_mib.clone(),
+            dolt_mem_max_mib: reg.dolt_mem_max_mib.clone(),
             snap_stale_s: reg.snap_stale_s.clone(),
             watchtower_start_timeout_s: reg.watchtower_start_timeout_s.clone(),
             sccache_dav_addr: reg.sccache_dav_addr.clone(),
@@ -382,6 +391,14 @@ impl Config {
         m.insert("SPIRA_DB".into(), self.db.clone());
         m.insert("SPIRA_INSTANCE".into(), self.instance());
         m.insert("SPIRA_DOLT_DATA".into(), self.dolt_data.clone());
+        m.insert(
+            "SPIRA_DOLT_MEM_LIMIT_MIB".into(),
+            self.dolt_mem_limit_mib.clone(),
+        );
+        m.insert(
+            "SPIRA_DOLT_MEM_MAX_MIB".into(),
+            self.dolt_mem_max_mib.clone(),
+        );
         m.insert("SPIRA_SNAP_STALE_S".into(), self.snap_stale_s.clone());
         m.insert(
             "SPIRA_WATCHTOWER_START_TIMEOUT_S".into(),

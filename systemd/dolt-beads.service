@@ -35,6 +35,10 @@ Environment=PATH=@SPIRA_RELEASE@/bin:@SPIRA_RELEASE@/spira:@SPIRA_ENV_PATH@:/usr
 # git runs inside this server for every git+ssh remote push. Table files are already
 # compressed, so git's zlib pass and delta search over them only burn CPU: packing one push
 # took 6m50s of wall time at defaults and 40s with these.
+# GOMEMLIMIT is the target the server stays under by collecting harder; MemoryMax is the kill, the
+# last resort, and also counts the store's files in RAM. MemoryHigh is left unset: it throttles.
+Environment=GOMEMLIMIT=@SPIRA_DOLT_MEM_LIMIT_MIB@MiB
+MemoryMax=@SPIRA_DOLT_MEM_MAX_MIB@M
 Environment=GIT_CONFIG_COUNT=3
 Environment=GIT_CONFIG_KEY_0=pack.window
 Environment=GIT_CONFIG_VALUE_0=0
@@ -55,6 +59,8 @@ ExecStartPre=@SPIRA_PROD_ROOT@/bin/store-persist restore
 ExecStartPre=@SPIRA_PROD_ROOT@/bin/store-persist serve-prepare @SPIRA_DOLT_DATA@/dolt-server.yaml @SPIRA_RUN@/dolt-beads.yaml @SPIRA_RUN@/dolt-beads.sock
 ExecStart=@DOLT@ sql-server --config @SPIRA_RUN@/dolt-beads.yaml
 ExecStartPost=@SPIRA_PROD_ROOT@/bin/store-persist await-socket @SPIRA_RUN@/dolt-beads.yaml
+# First, and ignored on failure: it must report a kill for memory even when the copy then fails.
+ExecStopPost=-@SPIRA_PROD_ROOT@/bin/store-persist note-stop
 ExecStopPost=@SPIRA_PROD_ROOT@/bin/store-persist pass --offline
 # Restoring copies the whole store from disk into RAM.
 TimeoutStartSec=900

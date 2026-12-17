@@ -51,6 +51,9 @@ pub struct HostValues {
     pub toml: String,
     /// `SPIRA_WATCHDOG_EVERY_SECS`: seconds between the watchdog's passes on its timer.
     pub watchdog_every_s: String,
+    /// `SPIRA_DOLT_MEM_LIMIT_MIB` and `SPIRA_DOLT_MEM_MAX_MIB`: the store server's target and kill.
+    pub dolt_mem_limit_mib: String,
+    pub dolt_mem_max_mib: String,
     /// The MQTT broker's Unix socket, its only listener (`spira_config::broker::socket_path`).
     pub broker_socket: String,
     /// The Unix user a SYSTEM unit runs as (`@SPIRA_UNIT_USER@`); set only by the phase that installs one.
@@ -81,6 +84,14 @@ impl HostValues {
         m.insert("SPIRA_TOML".into(), self.toml.clone());
         m.insert("SPIRA_COCKPIT".into(), self.cockpit.clone());
         m.insert("SPIRA_DOLT_DATA".into(), self.dolt_data.clone());
+        m.insert(
+            "SPIRA_DOLT_MEM_LIMIT_MIB".into(),
+            self.dolt_mem_limit_mib.clone(),
+        );
+        m.insert(
+            "SPIRA_DOLT_MEM_MAX_MIB".into(),
+            self.dolt_mem_max_mib.clone(),
+        );
         m.insert(
             "SPIRA_SCCACHE_DAV_ADDR".into(),
             self.sccache_dav_addr.clone(),
@@ -258,6 +269,8 @@ mod tests {
             test_docker_socket: "run/test-docker/spira-test-docker.sock".into(),
             repo_map: "".into(),
             watchdog_every_s: "60".into(),
+            dolt_mem_limit_mib: "40000".into(),
+            dolt_mem_max_mib: "50000".into(),
             unit_user: String::new(),
             broker_socket: "run/fixture-broker.sock".into(),
         }

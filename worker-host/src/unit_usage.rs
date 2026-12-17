@@ -14,6 +14,8 @@ pub const IO_WRITE_REQUESTS: &str = "spira_unit_io_write_requests";
 pub const PIDS: &str = "spira_unit_pids";
 pub const PIDS_PEAK: &str = "spira_unit_pids_peak";
 pub const SAMPLE_CPU_SECONDS: &str = "spira_unit_usage_sample_cpu_seconds";
+pub const STORE_MEMORY: &str = "spira_store_memory_bytes";
+pub const STORE_MEMORY_LIMIT: &str = "spira_store_memory_limit_bytes";
 
 pub const PANEL_CPU: &str = r#"sum by (class) (rate(spira_unit_cpu_seconds{class!="_total"}[5m]))"#;
 pub const PANEL_CPU_TOTAL: &str = r#"rate(spira_unit_cpu_seconds{class="_total"}[5m])"#;
@@ -161,10 +163,57 @@ impl Tracker {
     }
 }
 
+/// The store server's unit, and the target its memory is told to stay under.
+#[derive(Clone, Debug)]
+pub struct Store {
+    pub unit: String,
+    pub target_mib: u64,
+}
+
+/// The store unit's own memory, its files in RAM, its other file cache and its two limits; no
+/// series while the unit has no cgroup.
+pub fn store_series(rows: &[UnitCounters], store: &Store, at: SystemTime) -> Vec<Series> {
+    let Some(m) = rows
+        .iter()
+        .find(|r| r.unit == store.unit)
+        .map(|r| &r.memory)
+    else {
+        return vec![];
+    };
+    let mk = |name: &str, label: &str, value: &str, bytes: u64| Series {
+        name: name.into(),
+        value: bytes as f64,
+        labels: vec![(label.to_string(), value.to_string())],
+        at,
+    };
+    let mut out = vec![
+        mk(STORE_MEMORY, "part", "own", m.anon),
+        mk(STORE_MEMORY, "part", "ram_files", m.shmem),
+        mk(
+            STORE_MEMORY,
+            "part",
+            "file_cache",
+            m.file.saturating_sub(m.shmem),
+        ),
+        mk(
+            STORE_MEMORY_LIMIT,
+            "limit",
+            "target",
+            store.target_mib * 1024 * 1024,
+        ),
+    ];
+    out.extend(
+        m.max
+            .map(|max| mk(STORE_MEMORY_LIMIT, "limit", "hard", max)),
+    );
+    out
+}
+
 /// One sample: `rows` into `tracker`, the totals through `exporter`; says how many series went.
 pub fn push(
     tracker: &mut Tracker,
     rows: &[UnitCounters],
+    store: &Store,
     exporter: &dyn Exporter,
     at: SystemTime,
 ) -> Result<String, String> {
@@ -172,7 +221,8 @@ pub fn push(
         return Ok("no unit cgroup".into());
     }
     tracker.observe(rows);
-    let s = tracker.series(at);
+    let mut s = tracker.series(at);
+    s.extend(store_series(rows, store, at));
     exporter.export(&s)?;
     Ok(format!("{} unit(s): {} series pushed", rows.len(), s.len()))
 }
@@ -188,12 +238,13 @@ pub fn sample(
     roots: &usage::Roots,
     endpoint: Option<&str>,
     tracker: &Mutex<Tracker>,
+    store: &Store,
 ) -> Result<String, String> {
     let before = thread_cpu_ns();
     let rows = usage::units(roots);
     let mut tracker = tracker.lock().unwrap_or_else(|p| p.into_inner());
     let sink = MetricsSink::for_component(endpoint, "spira-runtime");
-    let pushed = push(&mut tracker, &rows, &sink, SystemTime::now());
+    let pushed = push(&mut tracker, &rows, store, &sink, SystemTime::now());
     tracker.add_own_cpu_ns(thread_cpu_ns().saturating_sub(before));
     pushed
 }
@@ -243,6 +294,14 @@ mod tests {
             }],
             pids_current: pids,
             pids_peak: peak,
+            memory: Default::default(),
+        }
+    }
+
+    fn store() -> Store {
+        Store {
+            unit: "store".into(),
+            target_mib: 3,
         }
     }
 
@@ -350,7 +409,7 @@ mod tests {
     fn push_with_no_unit_cgroup_exports_nothing() {
         let rec = Recorder::new(false);
         let mut t = Tracker::default();
-        let said = push(&mut t, &[], &rec, UNIX_EPOCH).unwrap();
+        let said = push(&mut t, &[], &store(), &rec, UNIX_EPOCH).unwrap();
         assert_eq!(said, "no unit cgroup");
         assert!(rec.pushed.borrow().is_empty());
     }
@@ -360,7 +419,7 @@ mod tests {
     fn push_exports_every_series_once_and_says_how_many() {
         let rec = Recorder::new(false);
         let mut t = Tracker::default();
-        let said = push(&mut t, &[row("u1", 1, 1, 1, 1)], &rec, UNIX_EPOCH).unwrap();
+        let said = push(&mut t, &[row("u1", 1, 1, 1, 1)], &store(), &rec, UNIX_EPOCH).unwrap();
         let pushed = rec.pushed.borrow();
         assert_eq!(pushed.len(), 1);
         assert_eq!(
@@ -374,7 +433,38 @@ mod tests {
     fn a_push_the_store_refuses_is_an_error() {
         let rec = Recorder::new(true);
         let mut t = Tracker::default();
-        let err = push(&mut t, &[row("u1", 1, 1, 1, 1)], &rec, UNIX_EPOCH).unwrap_err();
+        let err = push(&mut t, &[row("u1", 1, 1, 1, 1)], &store(), &rec, UNIX_EPOCH).unwrap_err();
         assert_eq!(err, "metrics push: refused");
+    }
+
+    #[test_id(t3agerb)]
+    #[test]
+    fn the_store_unit_alone_reports_its_memory_by_part_and_both_limits() {
+        let mut r = row("store", 0, 0, 1, 1);
+        r.memory = runtime::usage::UnitMemory {
+            anon: 700,
+            file: 500,
+            shmem: 200,
+            max: Some(9_000),
+        };
+        let other = row("u1", 0, 0, 1, 1);
+        let got: Vec<(String, String, f64)> =
+            store_series(&[other.clone(), r], &store(), UNIX_EPOCH)
+                .into_iter()
+                .map(|s| (s.name, s.labels[0].1.clone(), s.value))
+                .collect();
+        let want =
+            |name: &str, label: &str, value: f64| (name.to_string(), label.to_string(), value);
+        assert_eq!(
+            got,
+            [
+                want(STORE_MEMORY, "own", 700.0),
+                want(STORE_MEMORY, "ram_files", 200.0),
+                want(STORE_MEMORY, "file_cache", 300.0),
+                want(STORE_MEMORY_LIMIT, "target", 3.0 * 1024.0 * 1024.0),
+                want(STORE_MEMORY_LIMIT, "hard", 9_000.0),
+            ]
+        );
+        assert!(store_series(&[other], &store(), UNIX_EPOCH).is_empty());
     }
 }
