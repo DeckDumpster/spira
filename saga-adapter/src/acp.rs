@@ -18,7 +18,7 @@ const DEFAULT_SILENCE_SECS: u64 = 600;
 struct Args {
     saga: Option<PathBuf>,
     ask_mode: Option<String>,
-    system: Option<PathBuf>,
+    system_bytes: usize,
     cwd: Option<String>,
     work_mail: Option<PathBuf>,
     silence_secs: Option<u64>,
@@ -38,7 +38,9 @@ fn parse(args: &[String]) -> Result<Args, String> {
         match flag.as_str() {
             "--saga" => a.saga = Some(value.into()),
             "--ask-mode" => a.ask_mode = Some(value),
-            "--system" => a.system = Some(value.into()),
+            "--system-bytes" => {
+                a.system_bytes = value.parse().map_err(|e| format!("{flag}: {e}"))?
+            }
             "--cwd" => a.cwd = Some(value),
             "--work-mail" => a.work_mail = Some(value.into()),
             "--silence-secs" => {
@@ -74,9 +76,14 @@ pub fn run(args: &[String]) -> std::io::Result<u8> {
             return Ok(2);
         }
     };
-    let mut task = String::new();
-    std::io::stdin().read_to_string(&mut task)?;
-    let system = a.system.map(std::fs::read_to_string).transpose()?;
+    let mut input = String::new();
+    std::io::stdin().read_to_string(&mut input)?;
+    let Some((system, task)) = input.split_at_checked(a.system_bytes) else {
+        eprintln!("saga-adapter: --system-bytes names no boundary of the input");
+        return Ok(2);
+    };
+    let system = Some(system.to_string()).filter(|s| !s.is_empty());
+    let task = task.to_string();
     let here = std::env::current_dir()?;
     let work_tree = here.display().to_string();
     let mut saga: Box<dyn Write> = match &a.saga {
@@ -94,9 +101,14 @@ pub fn run(args: &[String]) -> std::io::Result<u8> {
     if let (Some(dir), Some(mail), Some(item)) =
         (&a.work_mail, set(env_names::MAIL), set(env_names::BEAD_ID))
     {
-        std::fs::create_dir_all(dir)?;
-        command.env(env_names::WORK_MAIL, dir);
-        inbox = Box::new(SpiraInbox::new(mail.as_ref(), &item, dir));
+        // An executor's worker may not hold the run directory: the session runs without mail.
+        match std::fs::create_dir_all(dir) {
+            Ok(()) => {
+                command.env(env_names::WORK_MAIL, dir);
+                inbox = Box::new(SpiraInbox::new(mail.as_ref(), &item, dir));
+            }
+            Err(e) => eprintln!("saga-adapter: no mail reaches this session: {e}"),
+        }
     }
     let mut child = match command.spawn() {
         Ok(c) => c,

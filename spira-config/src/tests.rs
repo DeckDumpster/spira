@@ -1254,6 +1254,36 @@ fn strict_file(dir: &std::path::Path, name: &str, text: &str) -> Result<(), Stri
     load_strict(std::path::Path::new(&p)).map(drop)
 }
 
+#[test_id(tacpc01)]
+#[test]
+fn a_persona_runs_only_on_a_declared_tool_that_can_be_boxed() {
+    let tool = "[tool.a]\ncommand = [\"a\", \"acp\"]\nsignin = \"a-home\"\naddresses = [\"h.example:443\"]\n";
+    let doc = validate(&format!("{tool}[persona.builder]\ntool = \"a\"\n")).unwrap();
+    assert_eq!(doc.persona["builder"].tool.as_deref(), Some("a"));
+    for (text, why) in [
+        (
+            "[persona.builder]\ntool = \"b\"\n".to_string(),
+            "not declared",
+        ),
+        (
+            "[tool.a]\ncommand = []\nsignin = \"s\"\n".to_string(),
+            "tool.a.command",
+        ),
+        (
+            "[tool.a]\ncommand = [\"a\"]\nsignin = \"\"\n".to_string(),
+            "tool.a.signin",
+        ),
+        (tool.replace(":443", ""), "host:port"),
+        (
+            format!("{tool}[persona.concierge]\ntool = \"a\"\n"),
+            "not started by dwarf",
+        ),
+    ] {
+        let e = validate(&text).unwrap_err();
+        assert!(e.contains(why), "{text}: {e}");
+    }
+}
+
 #[test_id(t9dk5t2)]
 #[test]
 fn a_file_with_a_rostered_persona_and_no_model_is_refused_by_the_strict_load() {

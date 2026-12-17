@@ -207,6 +207,7 @@ impl Rig {
                 state: self.state(),
                 init: testkit::bin_exe("dwarf"),
                 command_uid: COMMAND_UID,
+                outer: Vec::new(),
             }),
         }
     }

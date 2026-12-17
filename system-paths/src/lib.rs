@@ -49,6 +49,8 @@ pub mod boxed {
     pub const RELEASE: &str = "/spira/release";
     /// The box's own config.
     pub const CONFIG: &str = "/spira/config.toml";
+    /// What waits for `work` to print.
+    pub const MAIL: &str = "/spira/mail";
     /// Present only in a box's root filesystem, which no host session can write.
     pub const MARKER: &str = "/spira/boxed";
 }

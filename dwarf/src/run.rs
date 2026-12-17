@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use spira_config::fact_kind::{self, FactKind};
 
+use crate::acp;
 use crate::bd::{self, BeadRow};
 use crate::brief::{self, FixtureInfo, Tokens};
 use crate::checkpoint;
@@ -2844,6 +2845,47 @@ impl<'a> Run<'a> {
         Ok(crate::escape::find_on_path(&path, &agent, is_executable).unwrap_or(agent))
     }
 
+    /// How this session starts `tool`: the shipped adapter's arguments and the box. The task file
+    /// is rewritten to carry the instructions ahead of the task.
+    fn acp_launch(
+        &self,
+        name: &str,
+        tool: &spira_config::ToolSection,
+        work: &Path,
+        sys_file: &Path,
+        task_file: &mut PathBuf,
+        saga: &Path,
+    ) -> Result<acp::Launch, String> {
+        let release = self.home().parent().unwrap_or(self.home());
+        spira_config::pin::hold_or_warn(release);
+        spira_otel::metrics::process::event("attempt", &[("rune", self.f()), ("model", name)]);
+        let system = std::fs::read_to_string(sys_file)
+            .map_err(|e| format!("{}: {e}", sys_file.display()))?;
+        let task = std::fs::read_to_string(&*task_file)
+            .map_err(|e| format!("{}: {e}", task_file.display()))?;
+        *task_file = self.run_dir().join(format!("{}.acp-task.md", self.s.bead));
+        std::fs::write(&*task_file, format!("{system}{task}"))
+            .map_err(|e| format!("{}: {e}", task_file.display()))?;
+        let scratch = Self::session_scratch(self.run_dir(), &self.s.bead);
+        let rules = self.rune.fenced_rules(&scratch);
+        let prod = self.conf.s("SPIRA_PROD");
+        acp::Launch::new(acp::Ask {
+            tool,
+            bead: &self.s.bead,
+            id_prefix: &self.conf.s("SPIRA_ID_PREFIX"),
+            run: self.run_dir(),
+            home: self.home(),
+            prod: Some(prod.as_str()).filter(|p| !p.is_empty()).map(Path::new),
+            work,
+            rules: rules.as_ref().map(|(a, d)| (a.as_str(), d.as_str())),
+            system_bytes: system.len(),
+            silence_secs: self.rune.lease_seconds(),
+            saga: self.s.executor.is_none().then_some(saga),
+            adapter: spira_config::release_env::tool("saga-adapter")?,
+            init: spira_config::release_env::tool("dwarf")?,
+        })
+    }
+
     pub(crate) fn session(&mut self, work: &Path) -> Result<(), Abort> {
         let bead = self.s.bead.clone();
         let logf = self.s.logf.clone().expect("armed");
@@ -2954,13 +2996,30 @@ impl<'a> Run<'a> {
             self.check_stop()?;
         }
         let sys_file = self.run_dir().join(format!("{bead}.system.md"));
-        let task_file = self.run_dir().join(format!("{bead}.task.md"));
-        let mut argv = self.claude_argv(&sys_file).map_err(Abort::Harness)?;
-        argv.extend(self.checkpoint_args(work, &task_file));
-        let agent = self.agent_bin().map_err(Abort::Harness)?;
+        let mut task_file = self.run_dir().join(format!("{bead}.task.md"));
+        let spec_toml = self.conf.s(spira_config::process::TOML_ENV);
+        let tool =
+            spira_config::persona_tool(&spec_toml, &self.rune.name).map_err(Abort::Harness)?;
+        let logged = saga::saga_path(&logf);
+        let mut acp = None;
+        let (mut argv, agent) = match &tool {
+            None => {
+                let mut argv = self.claude_argv(&sys_file).map_err(Abort::Harness)?;
+                argv.extend(self.checkpoint_args(work, &task_file));
+                (argv, self.agent_bin().map_err(Abort::Harness)?)
+            }
+            Some((name, tool)) => {
+                let launch = self
+                    .acp_launch(name, tool, work, &sys_file, &mut task_file, &logged)
+                    .map_err(Abort::Harness)?;
+                let (program, args) = launch.command();
+                acp = Some(launch);
+                (args, program)
+            }
+        };
         self.s.session_started = true;
         let child = env.child();
-        let site = (self.rune.name == pilgrim_site::RUNE)
+        let site = (self.rune.name == pilgrim_site::RUNE && tool.is_none())
             .then(|| {
                 pilgrim_site::mcp_server(
                     &self.conf.s(pilgrim_site::MCP_SERVERS_KEY),
@@ -3062,8 +3121,11 @@ impl<'a> Run<'a> {
             env: spec_env,
             timeout: self.rune.timeout_seconds,
             halted: Some(self.run_dir().join("world.halted")),
-            // No tool declares a box yet.
-            boxed: None,
+            // A tool on this host runs in its box; a registered executor boxes its own.
+            boxed: acp
+                .as_ref()
+                .filter(|_| self.s.executor.is_none())
+                .map(|a| a.boxed.clone()),
         };
         if let Some(why) = brief::spent_wall(self.s.wall_deadline, self.now()) {
             pilgrim_site::close(self.d.exec, signin.as_ref());
@@ -3090,6 +3152,7 @@ impl<'a> Run<'a> {
             feed.started(launched, sessions);
         }
         let rc = match &self.s.executor {
+            None if acp.is_some() => self.d.launcher.run(&spec, &self.stop),
             None => self.run_translating(&spec),
             Some(exec) => {
                 let read = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
@@ -3106,6 +3169,10 @@ impl<'a> Run<'a> {
                         system_prompt: read(&sys_file),
                         task: read(&spec.stdin_file),
                         attempt: link,
+                        adapter: acp
+                            .as_ref()
+                            .map_or_else(executor::claude_adapter, |a| a.adapter.clone()),
+                        boxed: acp.as_ref().map(acp::Launch::executor_box),
                     },
                 }
                 .run(&spec, &self.stop)
@@ -3125,6 +3192,11 @@ impl<'a> Run<'a> {
         self.s.session_wall_s = Some((exited - launched).max(0));
         // Interrupted: bash's trap ran before `SESSION_RC=$rc`, so SESSION_RC stays 0.
         self.check_stop()?;
+        if acp.is_some() && rc == i32::from(saga_acp::HARNESS_EXIT) {
+            self.stop.fail_executor(
+                "the tool exited, stopped answering or sent what is not ACP; the session's log says which",
+            );
+        }
         if let Some(why) = self.stop.executor_failure() {
             return Err(Abort::Harness(format!("{}: {bead}: {why}", self.f())));
         }
@@ -3868,6 +3940,52 @@ fn fence_command(fence: &Path, run: &Path, prod: Option<&Path>) -> String {
     c
 }
 
+/// The command of each fence a session's calls are judged by, whatever tool makes them.
+pub fn fence_commands(
+    home: &Path,
+    run: &Path,
+    prod: Option<&Path>,
+    search: Option<(&Path, &Path)>,
+    rules: Option<(&str, &str)>,
+) -> Vec<String> {
+    let fence = home.join("hooks").join("dwarf-fence.sh");
+    let mut out = Vec::new();
+    for p in [
+        fence.clone(),
+        home.join("hooks").join("dwarf-amend-block.sh"),
+        home.join("hooks").join("statute-check-hook.sh"),
+        home.join("script-running-guard.sh"),
+    ] {
+        if !is_executable(&p) {
+            continue;
+        }
+        out.push(if p == fence {
+            fence_command(&fence, run, prod)
+        } else {
+            p.display().to_string()
+        });
+    }
+    let dwarf_bin = home.parent().unwrap_or(home).join("bin").join("dwarf");
+    if is_executable(&dwarf_bin) {
+        let dwarf = sh_quote(&dwarf_bin);
+        let scope = search
+            .map(|(run, work)| format!(" --run {} --worktree {}", sh_quote(run), sh_quote(work)))
+            .unwrap_or_default();
+        out.push(format!("{dwarf} search-fence{scope}"));
+        if let Some((allow, deny)) = rules {
+            let tree = search
+                .map(|(_, work)| format!(" --worktree {}", sh_quote(work)))
+                .unwrap_or_default();
+            out.push(format!(
+                "{dwarf} tools-fence --allow {} --deny {}{tree}",
+                sh_quote(Path::new(allow)),
+                sh_quote(Path::new(deny)),
+            ));
+        }
+    }
+    out
+}
+
 /// `dwarf_settings`: the --settings JSON, spelled as python's json.dumps spells it.
 pub fn dwarf_settings(
     home: &Path,
@@ -3885,8 +4003,6 @@ pub fn dwarf_settings(
         )
     };
     let hook = |p: &Path| command_hook(&p.display().to_string(), 5);
-    let fence = home.join("hooks").join("dwarf-fence.sh");
-    let fence_cmd = fence_command(&fence, run, prod);
     // Each fence refuses on its own deadline, which must end before the hook's.
     let fence_hook = |command: &str| command_hook(command, FENCE_TIMEOUT_S);
     let mail = home.join("hooks").join("dwarf-mail-deliver.sh");
@@ -3908,45 +4024,17 @@ pub fn dwarf_settings(
         ));
     }
     let statutes = home.join("hooks").join("statute-check-hook.sh");
-    let mut pre = Vec::new();
-    for p in [
-        fence.clone(),
-        home.join("hooks").join("dwarf-amend-block.sh"),
-        statutes.clone(),
-        home.join("script-running-guard.sh"),
-    ] {
-        if !is_executable(&p) {
-            continue;
-        }
-        pre.push(fence_hook(&if p == fence {
-            fence_cmd.clone()
-        } else {
-            p.display().to_string()
-        }));
-    }
     let dwarf_bin = home.parent().unwrap_or(home).join("bin").join("dwarf");
-    let mut bash_group = None;
-    if is_executable(&dwarf_bin) {
-        let dwarf = sh_quote(&dwarf_bin);
-        let scope = search
-            .map(|(run, work)| format!(" --run {} --worktree {}", sh_quote(run), sh_quote(work)))
-            .unwrap_or_default();
-        pre.push(fence_hook(&format!("{dwarf} search-fence{scope}")));
-        if let Some((allow, deny)) = rules {
-            let tree = search
-                .map(|(_, work)| format!(" --worktree {}", sh_quote(work)))
-                .unwrap_or_default();
-            pre.push(fence_hook(&format!(
-                "{dwarf} tools-fence --allow {} --deny {}{tree}",
-                sh_quote(Path::new(allow)),
-                sh_quote(Path::new(deny)),
-            )));
-        }
-        bash_group = Some(format!(
+    let pre: Vec<String> = fence_commands(home, run, prod, search, rules)
+        .iter()
+        .map(|c| fence_hook(c))
+        .collect();
+    let bash_group = is_executable(&dwarf_bin).then(|| {
+        format!(
             "{{\"matcher\": \"Bash\", \"hooks\": [{}]}}",
-            command_hook(&format!("{dwarf} bash-stdin"), 5)
-        ));
-    }
+            command_hook(&format!("{} bash-stdin", sh_quote(&dwarf_bin)), 5)
+        )
+    });
     if is_executable(&statutes) {
         hooks.push_str(&format!(
             ", \"PostCompact\": [{{\"hooks\": [{}]}}]",

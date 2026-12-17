@@ -25,8 +25,8 @@ use spira_store::session_door::{
 use crate::session::{self, SessionClock, SessionSpec, Stop};
 
 use system_paths::boxed::{
-    BIN, BIN_WORK, CONFIG, GIT, HOME, INIT, MARKER, OBJECTS, REAL_SHELLS, RELEASE, RUN, SIGNIN,
-    SIGNIN_DIR, SOCKETS, STATUS, WORK, WORK_DOTGIT,
+    BIN, BIN_WORK, CONFIG, GIT, HOME, INIT, MAIL, MARKER, OBJECTS, REAL_SHELLS, RELEASE, RUN,
+    SIGNIN, SIGNIN_DIR, SOCKETS, STATUS, WORK, WORK_DOTGIT,
 };
 
 pub const LABEL: &str = "spira.box";
@@ -68,6 +68,9 @@ pub struct BoxSpec {
     /// The `dwarf` binary, mounted in as the box's init and shell shim.
     pub init: PathBuf,
     pub command_uid: u32,
+    /// A host program that speaks to the tool in the box over its own stdin and stdout: the
+    /// engine's command line is appended to it. Empty, the engine is the session's process.
+    pub outer: Vec<String>,
 }
 
 /// What [`crate::boxed_init`] reads, root-only, from inside.
@@ -524,6 +527,10 @@ impl Prepared {
             &read_ref(&state.join("git"), &self.tree.branch)?,
         )?;
         put(&state.join("dotgit"), &format!("gitdir: {GIT}\n"))?;
+        // Both users of the box write it; the scratch directory above it is closed to the host.
+        make(&state.join("mail"))?;
+        std::fs::set_permissions(state.join("mail"), std::fs::Permissions::from_mode(0o777))
+            .map_err(|e| cannot_write(&state.join("mail"), e))?;
 
         let host = HostTools::of(spec)?;
         let mounts = mounts(&self.tree, &self.bx, &host)?;
@@ -552,7 +559,24 @@ impl Prepared {
             .open(&spec.log)
             .map_err(open)?;
         let err = out.try_clone().map_err(open)?;
-        let mut cmd = Command::new("podman");
+        let mut cmd = match self.bx.outer.split_first() {
+            None => Command::new("podman"),
+            Some((program, rest)) => {
+                let mut cmd = Command::new(program);
+                cmd.args(rest)
+                    .arg("podman")
+                    .env_clear()
+                    .envs(&spec.env)
+                    .current_dir(&spec.cwd);
+                // The engine is the host user's own.
+                for key in ["HOME", "XDG_RUNTIME_DIR"] {
+                    if let Ok(v) = std::env::var(key) {
+                        cmd.env(key, v);
+                    }
+                }
+                cmd
+            }
+        };
         cmd.args(&self.args)
             .stdin(stdin)
             .stdout(out)
@@ -691,6 +715,7 @@ fn mounts(tree: &Tree, bx: &BoxSpec, host: &HostTools) -> Result<Mounts, String>
     m.add(&tree.common.join("objects"), OBJECTS, "ro");
     m.add(&bx.state.join("sock"), SOCKETS, "rw");
     m.add(&bx.state.join("status"), STATUS, "rw");
+    m.add(&bx.state.join("mail"), MAIL, "rw");
     m.add(&host.registry, &format!("{RELEASE}/spira/conf.d"), "ro");
     m.add(&host.work, BIN_WORK, "ro");
     m.add(&bx.init, INIT, "ro");
@@ -964,6 +989,7 @@ fn inside(spec: &SessionSpec, bx: &BoxSpec, host: &HostTools, listen: Listen) ->
         ("RUSTUP_HOME", &shown(&host.rustup)),
         ("CARGO_HOME", &format!("{HOME}/.cargo")),
         ("CARGO_NET_OFFLINE", "true"),
+        (env_names::WORK_MAIL, MAIL),
     ] {
         common.insert(k.to_string(), v.to_string());
     }

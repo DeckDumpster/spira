@@ -773,6 +773,7 @@ dependencies = [
  "release",
  "runtime",
  "saga",
+ "saga-acp",
  "saga-claude",
  "serde",
  "serde_json",

@@ -273,6 +273,8 @@ impl Rig {
             Where::Registered => Box::new(AdapterLauncher {
                 exec: self.registered(),
                 place: Placement {
+                    adapter: dwarf::executor::claude_adapter(),
+                    boxed: None,
                     bead: ITEM.into(),
                     persona: "builder".into(),
                     repo: self.repo.clone(),

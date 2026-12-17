@@ -47,8 +47,17 @@ impl Request {
     }
 
     pub fn args(&self) -> Vec<String> {
+        self.list("args")
+    }
+
+    /// What the shipped adapter program takes ahead of `prog`.
+    pub fn adapter(&self) -> Vec<String> {
+        self.list("adapter")
+    }
+
+    fn list(&self, key: &str) -> Vec<String> {
         self.0
-            .get("args")
+            .get(key)
             .and_then(Value::as_array)
             .map(|a| {
                 a.iter()

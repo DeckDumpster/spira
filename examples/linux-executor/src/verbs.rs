@@ -126,7 +126,15 @@ fn run(r: &Request, s: &State, program: &str) -> Result<u8, String> {
     let me = Proc::this().ok_or("this process has no readable start time")?;
     attempt.set_runner(&me)?;
     let mut cmd = bounded::bounded_for(&program.display().to_string(), "0");
-    cmd.args(adapter::claude_args(r.text("prog")?, &r.args()))
+    let args = match r.adapter() {
+        lead if lead.is_empty() => adapter::claude_args(r.text("prog")?, &r.args()),
+        mut lead => {
+            lead.push(r.text("prog")?.to_string());
+            lead.extend(r.args());
+            lead
+        }
+    };
+    cmd.args(args)
         .env_clear()
         .envs(r.env())
         .current_dir(r.path("worktree")?);

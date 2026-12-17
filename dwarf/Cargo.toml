@@ -19,10 +19,11 @@ path = "src/main.rs"
 test-bins = ["gate", "repo-contract", "saga-adapter", "statute-check", "work"]
 
 [features]
-integration = ["ports/integration", "lifecycle/integration", "bead/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "strand/integration", "testkit/integration", "system-paths/integration", "spira-claim/integration", "spira-test-id/integration", "spira-pub/integration", "gate/integration", "spira-lint/integration", "release/integration", "unit-model/integration", "spira-provider-sdk/integration", "saga/integration", "saga-claude/integration"]
+integration = ["ports/integration", "lifecycle/integration", "bead/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "strand/integration", "testkit/integration", "system-paths/integration", "spira-claim/integration", "spira-test-id/integration", "spira-pub/integration", "gate/integration", "spira-lint/integration", "release/integration", "unit-model/integration", "spira-provider-sdk/integration", "saga/integration", "saga-acp/integration", "saga-claude/integration"]
 [dependencies]
 gate = { path = "../gate" }
 saga = { path = "../saga" }
+saga-acp = { path = "../saga-acp" }
 saga-claude = { path = "../saga-claude" }
 ports = { path = "../ports" }
 bead = { path = "../bead" }

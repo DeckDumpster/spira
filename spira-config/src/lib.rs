@@ -594,6 +594,8 @@ pub struct SpiraToml {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub executor: BTreeMap<String, ExecutorSection>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tool: BTreeMap<String, ToolSection>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub launch_profile: BTreeMap<String, LaunchProfileSection>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub publish: BTreeMap<String, PublishSection>,
@@ -616,6 +618,28 @@ pub const LOCAL_EXECUTOR: &str = "local";
 pub struct ExecutorSection {
     #[serde(default)]
     pub command: Vec<String>,
+}
+
+/// `[tool.<name>]` — a coding tool that speaks the Agent Client Protocol, and what it needs to
+/// run in its box. A persona runs on it by naming it in `persona.<rune>.tool`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ToolSection {
+    /// The program and its arguments, as the box sees them; a leading `~/` is the sign-in.
+    pub command: Vec<String>,
+    /// The id of the session mode in which the tool asks before it edits or runs a command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask_mode: Option<String>,
+    /// The podman volume or host directory holding the tool's sign-in: its `HOME` in the box.
+    pub signin: String,
+    /// The only addresses the box opens, each `host:port`.
+    #[serde(default)]
+    pub addresses: Vec<String>,
+    /// The tool's own install directories, mounted read-only.
+    #[serde(default)]
+    pub dirs: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
 }
 
 /// `[launch_profile.<name>]` — one way to launch a persona's sessions: the executor they run on
@@ -1027,6 +1051,9 @@ pub struct PersonaSection {
     /// The agent program this persona's sessions run; unset, the installation's `SPIRA_AGENT`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// The `[tool.<name>]` this persona's sessions run on instead, over the Agent Client Protocol.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
     /// Profile name to weight: the share of this persona's new beads each `[launch_profile]` gets.
     /// Unset, every session runs on the persona's own `executor`, `agent` and `model`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -1074,6 +1101,21 @@ pub fn persona_agent(spec: &str, persona: &str) -> Result<Option<String>, String
     }
     let doc = load(std::path::Path::new(spec))?;
     Ok(doc.persona.get(persona).and_then(|p| p.agent.clone()))
+}
+
+/// The tool `persona` runs on; `None` runs it on the agent program.
+pub fn persona_tool(spec: &str, persona: &str) -> Result<Option<(String, ToolSection)>, String> {
+    if spec.is_empty() {
+        return Err("SPIRA_TOML is not set — it names the one source of config".into());
+    }
+    let doc = load(std::path::Path::new(spec))?;
+    let Some(name) = doc.persona.get(persona).and_then(|p| p.tool.clone()) else {
+        return Ok(None);
+    };
+    let tool = doc.tool.get(&name).cloned().ok_or_else(|| {
+        format!("persona.{persona}.tool names tool {name:?}, which is not declared in {spec}")
+    })?;
+    Ok(Some((name, tool)))
 }
 
 /// The JSON Schema for [`SpiraToml`] against this process's registry ([`json_schema_with`]).
@@ -1284,6 +1326,57 @@ fn require_executors_resolve(root: &toml::Value) -> Result<(), String> {
     Ok(())
 }
 
+/// `[tool.<name>]` has a command and a sign-in, and each address is `host:port`; a persona's
+/// `tool` is declared, and nothing falls back to the agent program for one that is not.
+fn require_tools_resolve(root: &toml::Value) -> Result<(), String> {
+    let tools = root.get("tool").and_then(|v| v.as_table());
+    for (name, t) in tools.into_iter().flatten() {
+        let first = |k: &str| {
+            t.get(k)
+                .and_then(|c| c.as_array())
+                .and_then(|a| a.first())
+                .and_then(|x| x.as_str())
+        };
+        if first("command").is_none_or(str::is_empty) {
+            return Err(format!("tool.{name}.command must name the program"));
+        }
+        if t.get("signin")
+            .and_then(|v| v.as_str())
+            .is_none_or(str::is_empty)
+        {
+            return Err(format!("tool.{name}.signin must name the sign-in"));
+        }
+        let addresses = t.get("addresses").and_then(|v| v.as_array());
+        for a in addresses.into_iter().flatten() {
+            let ok = a
+                .as_str()
+                .and_then(|a| a.rsplit_once(':'))
+                .is_some_and(|(h, p)| !h.is_empty() && p.parse::<u16>().is_ok_and(|p| p != 0));
+            if !ok {
+                return Err(format!("tool.{name}.addresses holds {a}, not host:port"));
+            }
+        }
+    }
+    let personas = root.get("persona").and_then(|v| v.as_table());
+    for (name, p) in personas.into_iter().flatten() {
+        let Some(want) = p.get("tool").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let key = format!("persona.{name}.tool");
+        if PERSONAS_NOT_STARTED_BY_DWARF.contains(&name.as_str()) {
+            return Err(format!(
+                "{key} is refused: {name} sessions are not started by dwarf and would ignore it"
+            ));
+        }
+        if !tools.is_some_and(|t| t.contains_key(want)) {
+            return Err(format!(
+                "{key} names tool {want:?}, which is not declared: add [tool.{want}]"
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) const PERSONAS_NOT_STARTED_BY_DWARF: &[&str] = &["concierge"];
 
 /// `persona.<name>.agent` is a non-empty program name on a rune dwarf starts.
@@ -1456,6 +1549,7 @@ fn validate_value(
     require_claude_config_dirs_usable(&root)?;
     require_agents_usable(&root)?;
     require_executors_resolve(&root)?;
+    require_tools_resolve(&root)?;
     launch::require_policies_resolve(&root)?;
     require_known_network_profile(&root)?;
     require_usable_fixture_security(&root)?;

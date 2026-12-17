@@ -4,7 +4,7 @@
 //!
 //! `saga-adapter acp [options] -- <prog> [args…]`: the same for a tool that speaks the Agent Client
 //! Protocol, with the task on stdin; the saga goes to `--saga <file>`, else stdout. Options:
-//! `--ask-mode <id>`, `--system <file>`, `--cwd <dir>` (the work tree as the tool sees it, else
+//! `--ask-mode <id>`, `--system-bytes <n>` (the input begins with that much of the persona's instructions), `--cwd <dir>` (the work tree as the tool sees it, else
 //! this directory), `--silence-secs <n>`, `--work-mail <dir>`, `--fence <command>` (repeated).
 //!
 //! `saga-adapter call [--claude]`: the call on stdin (with `--claude`, a PreToolUse payload) as
