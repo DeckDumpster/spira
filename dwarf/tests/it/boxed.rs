@@ -914,3 +914,67 @@ fn a_box_that_cannot_be_set_up_is_recorded_as_the_executors_failure() {
     assert!(why.contains("is not a linked git worktree"), "{why}");
     assert!(log.contains(&why), "{log}");
 }
+
+// covers: UC-safety-fences-39
+#[test_id(tacpb01)]
+#[test]
+#[ignore = "needs nested containers"]
+fn an_acp_tool_in_the_box_is_judged_from_the_host_and_reads_its_mail_on_work() {
+    require_backend();
+    let rig = Rig::new();
+    std::fs::copy(
+        testkit::manifest_dir().join("../saga-acp/tests/fixtures/stand-in-acp.py"),
+        rig.work.join("stand-in.py"),
+    )
+    .unwrap();
+    let inbox = rig.root.join("mail/dwarf-sp-x");
+    for folder in ["new", "cur"] {
+        std::fs::create_dir_all(inbox.join(folder)).unwrap();
+    }
+    std::fs::write(
+        inbox.join("new/1"),
+        "From: Operator\n\nAlso the empty case.",
+    )
+    .unwrap();
+    let saga = rig.run.join("session.saga");
+    let command = "until ls \"$SPIRA_WORK_MAIL\"/*.msg >/dev/null 2>&1; do sleep 0.1; done; \
+                   work help; echo ran > ran.txt";
+    let mut spec = rig.spec("unused");
+    spec.prog = "python3".into();
+    spec.args = ["-I", "/work/stand-in.py", "asks", command]
+        .map(String::from)
+        .to_vec();
+    spec.env.insert("BEAD_ID".into(), ITEM.into());
+    spec.env.insert(
+        "SPIRA_MAIL".into(),
+        rig.root.join("mail").display().to_string(),
+    );
+    let bx = spec.boxed.as_mut().unwrap();
+    bx.outer = [
+        testkit::bin_exe("saga-adapter").display().to_string(),
+        "acp".into(),
+        "--cwd".into(),
+        WORK.into(),
+        "--ask-mode".into(),
+        "ask".into(),
+        "--silence-secs".into(),
+        "60".into(),
+        "--work-mail".into(),
+        bx.state.join("mail").display().to_string(),
+        "--saga".into(),
+        saga.display().to_string(),
+        "--fence".into(),
+        "true".into(),
+        "--".into(),
+    ]
+    .to_vec();
+    let (rc, log, stop) = rig.launch(&spec);
+    assert_eq!(stop.executor_failure(), None, "{log}");
+    assert_eq!(rc, 0, "{log}");
+    let ran = std::fs::read_to_string(rig.work.join("ran.txt")).expect("the command ran");
+    assert_eq!(ran, "ran\n");
+    let saga = std::fs::read_to_string(saga).unwrap();
+    assert!(saga.contains("\"entry\":\"call_ended\""), "{saga}\n{log}");
+    assert!(saga.contains("\"kind\":\"mail\""), "{saga}\n{log}");
+    rig.assert_no_box();
+}

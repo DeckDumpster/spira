@@ -3,6 +3,7 @@
 //! with the next message.
 
 use std::collections::BTreeSet;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use saga::Told2Agent;
@@ -126,6 +127,9 @@ impl Inbox for SpiraInbox {
             let file = self.hand_over.join(format!("{:06}", self.next));
             // Renamed into place so `work` never reads half a message.
             if std::fs::write(file.with_extension("tmp"), &m.text).is_ok() {
+                // `work` may run as another user than this one.
+                let mode = std::fs::Permissions::from_mode(0o644);
+                let _ = std::fs::set_permissions(file.with_extension("tmp"), mode);
                 let _ = std::fs::rename(file.with_extension("tmp"), file.with_extension(WAITING));
             }
         }

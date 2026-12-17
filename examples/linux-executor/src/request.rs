@@ -55,6 +55,10 @@ impl Request {
         self.list("adapter")
     }
 
+    pub fn wants_box(&self) -> bool {
+        self.0.get("box").is_some_and(|b| !b.is_null())
+    }
+
     fn list(&self, key: &str) -> Vec<String> {
         self.0
             .get(key)

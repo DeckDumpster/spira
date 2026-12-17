@@ -47,3 +47,13 @@ system_prompt = "append"
 [persona.builder.lease]
 minutes = 90
 heartbeat_seconds = 30
+
+# A tool that speaks the Agent Client Protocol, run in a box. A rune runs on it with `tool = "<name>"`
+# in its [persona.<rune>] table. `ask_mode` is the session mode in which the tool asks before acting;
+# `addresses` is every host:port the box opens.
+# [tool.agy]
+# command = ["agy", "--acp"]
+# ask_mode = "default"
+# signin = "agy-home"
+# addresses = ["agy.example.com:443"]
+# dirs = ["/opt/agy"]

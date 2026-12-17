@@ -302,7 +302,7 @@ saga, judges and tears down the same way for both. The adapter is run as `<comma
 the request being the JSON file `<run>/<bead>.executor.json` (owner-only): `executor`, `bead`, `persona`,
 `repo`, `branch`, `commit` (the branch tip the session starts from), `worktree`, `run_dir`, `store_address`
 (the session's own door to the lifecycle service), `log`, `failure_file`, `placement_file`, `compile_marks`, `system_prompt`,
-`task`, `prog`, `args`, `env` and `attempt` (the controller's attempt id for the session, null when it has none; the adapter identifies its invocation by it). It holds no forge credential and no agent sign-in secret; signing in on the
+`task`, `prog`, `args`, `adapter`, `box` (`signin` and `addresses`; only for a tool that needs a box), `env` and `attempt` (the controller's attempt id for the session, null when it has none; the adapter identifies its invocation by it). It holds no forge credential and no agent sign-in secret; signing in on the
 worker is the adapter's setup. Every path in it must be valid inside the session's environment, so the brief is
 byte-identical on every executor. A Rust adapter starts from [`spira-provider-sdk`](../spira-provider-sdk/README.md), and [`examples/linux-executor`](../examples/linux-executor/README.md) is one that answers every verb on one Linux host: its `env_names` module names the variables in `env`, and it carries the bounded process, start tally, Work toolkit and compile-mark conventions the runtime itself uses.
 
@@ -310,7 +310,7 @@ byte-identical on every executor. A Rust adapter starts from [`spira-provider-sd
 |---|---|
 | `ready` | Whether a launch can run there: its agent, its sign-in, its account's capacity and room, whatever the worker needs. Asked before a claim, never with a bead: the request is `<run>/<persona>.<profile, or the executor's name without a launch policy>.ready.json` (owner-only) holding `executor`, `persona`, `profile` (null without a policy), `agent` and `model`. Answer with exit 0 and exactly one stdout line, `open` or `unavailable <why>`, `<why>` being the adapter's own words. Anything else is unreadable and the candidate is left unclaimed; so is an adapter that does not know the verb. |
 | `prepare` | The environment: the item's worktree at `commit`; `store_address` reachable, and nothing else of the service. |
-| `run` | The session: the task on stdin, the session's saga on stdout (dwarf appends it to `<run>/<bead>.saga`), the tool's raw output on stderr (appended to `<run>/<bead>.log`), its exit code as the adapter's own. The release ships the program that does this, `saga-adapter claude <prog> <args…>`: start it on the worker with the request's `env`, and the worker holds only it and the tool. A `run` whose stdout is not a saga of this version is the executor's failure: the item is released and no attempt is charged. TERM ends the whole session tree. Mail and amendment hooks run as on `local`. |
+| `run` | The session: the task on stdin, the session's saga on stdout (dwarf appends it to `<run>/<bead>.saga`), the tool's raw output on stderr (appended to `<run>/<bead>.log`), its exit code as the adapter's own. The release ships the program that does this: start `saga-adapter <adapter…> <prog> <args…>` on the worker with the request's `env`, and the worker holds only it and the tool. When the request has a `box`, the tool must run in one that opens only those addresses, with that sign-in. A `run` whose stdout is not a saga of this version is the executor's failure: the item is released and no attempt is charged. TERM ends the whole session tree. Mail and amendment hooks run as on `local`. |
 | `sync` | Every commit the session made is on `branch` in `repo`, and the item's worktree follows it. Only that branch is written. Run before a `work submit` of the session is relayed, when the session ends, and again by the reconciler for a pending attempt. It answers one of three things: exit 0, synced (it may print the tip it imported as its one stdout line); a non-zero exit whose first stdout line is `invalid` or `invalid <why>`, known invalid output; anything else is unknown, including an answer that Home could not be reached, the cut at the step deadline (124), an end by a signal, and a non-zero exit that states no invalid output. An unknown answer is never read as synced or as invalid. |
 | `tip` | The tip the invocation ended at, fixed by the adapter when the invocation ends and keyed by attempt id. Asked with the attempt-only request, with no bead and after the dwarf may be gone. Answer with exit 0 and exactly one stdout line, the commit id; it names the same tip every time it is asked. Anything else, or an adapter that does not know the verb, means the tip is not yet known. |
 | `procs` | One JSON object per line for each process under the agent: `pid`, `start` (epoch seconds), `wchar` or null, `argv`. The heartbeat's stillness reading. |
@@ -347,9 +347,8 @@ itself is what is broken.
 ## A session in a box
 
 `SessionSpec::boxed` runs a session in a rootless podman container instead of on the host (`boxed.rs`
-outside, `boxed_init.rs` inside). Whether a tool needs one is the tool's declaration (`boxed::Declares`:
-its sign-in, the addresses it may reach, its install directories). No tool declares one yet, so `dwarf`
-starts every session on the host.
+outside, `boxed_init.rs` inside), on what the tool declares (`boxed::Declares`: its sign-in, the addresses
+it may reach, its install directories). Claude Code runs on the host; an ACP tool runs in a box.
 
 - **Filesystem.** A read-only root made of the host's `/usr`, `/nix` and build tools. Writable: the work
   tree (at `/work`), the box's own git directory, the sign-in (the tool's `HOME`) and tmpfs. The run
@@ -375,6 +374,37 @@ starts every session on the host.
 - **Refusal.** A box that cannot be set up as stated (no rootless podman, an address that is not a
   resolvable host name, a second user that cannot be made or can read the sign-in, a network other than
   loopback) starts no tool and ends as a harness failure: released, no attempt charged.
+
+## A tool that speaks ACP
+
+`persona.<rune>.tool` names a `[tool.<name>]`, and the rune's sessions run that tool with Spira as its Agent
+Client Protocol client:
+
+| Key | Meaning |
+|---|---|
+| `command` | The program and its arguments as the box sees them; a leading `~/` is the sign-in. |
+| `ask_mode` | The id of the session mode in which the tool asks before it edits or runs a command (Codex: `read-only`). Unset, or not offered by the tool, the session is declared as not asking. |
+| `signin` | The podman volume or host directory holding the tool's sign-in; it is the tool's `HOME`. |
+| `addresses` | Every `host:port` the box opens. |
+| `dirs`, `env` | Install directories mounted read-only, and the tool's environment. |
+
+The client is `saga-adapter acp` (crate `saga-acp`). It runs on the host and reaches the tool in the box.
+
+- **Start.** It sets `ask_mode` before the first message. The persona's instructions head the first message,
+  and are also given as the session's `systemPrompt`.
+- **Fences.** Each call is written to the saga as it starts and judged by the fences' own commands. It is
+  allowed only when every one allows it: a fence that dies, cannot be started or does not answer refuses.
+  Only a single permission is ever granted, never a standing one.
+- **Refusal.** The reason is a `from-Spira` entry and reaches the tool as the next message.
+- **Mail.** Mail and amendments arrive on the session's next `work` command, or as the next message when the
+  turn ends first.
+- **Box.** A permission request cannot prove that a tool asks before every call, so the session is declared
+  as needing a box whatever its mode.
+- **Failure.** A tool that exits, stays silent past the silence lease or sends a line that is not ACP ends
+  the adapter with exit 69: the item is released and no attempt is charged.
+
+On a registered executor the adapter's `run` starts the same program, and the box is the executor's: the
+request's `box` states the sign-in and the addresses.
 
 ## How it fails
 

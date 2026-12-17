@@ -74,7 +74,11 @@ fn prepare(r: &Request, s: &State) -> Result<u8, String> {
     let attempt = s.attempt(&r.attempt_key()?);
     attempt.make()?;
     let worktree = r.path("worktree")?;
-    let refusal = r.item_prefix().err().or_else(|| {
+    // The tool is judged on the premise that it is boxed.
+    let unboxed = r
+        .wants_box()
+        .then(|| "the session needs a box, and this executor makes none".to_string());
+    let refusal = unboxed.or_else(|| r.item_prefix().err()).or_else(|| {
         let at = git(&worktree, &["rev-parse", "HEAD"]).err().or_else(|| {
             let head = git(&worktree, &["rev-parse", "HEAD"]).ok()?;
             let want = r.text("commit").ok()?;

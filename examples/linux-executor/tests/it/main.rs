@@ -269,6 +269,20 @@ fn a_session_with_no_work_toolkit_on_its_path_is_the_executors_failure() {
     );
 }
 
+#[test_id(tacpe01)]
+#[test]
+fn a_session_that_needs_a_box_is_the_executors_failure() {
+    let rig = Rig::new();
+    let req = rig.request("r", &[]);
+    let mut body: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&req).unwrap()).unwrap();
+    body["box"] = serde_json::json!({"signin": "s", "addresses": []});
+    std::fs::write(&req, body.to_string()).unwrap();
+    assert_eq!(rig.verb("prepare", &req).status.code(), Some(3));
+    let why = std::fs::read_to_string(rig.root.path().join("run/failure")).unwrap();
+    assert!(why.contains("box"), "{why}");
+}
+
 #[test_id(tz3wq88)]
 #[test]
 fn a_sync_of_a_worktree_on_another_branch_answers_invalid() {
