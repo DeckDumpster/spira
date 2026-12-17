@@ -246,7 +246,12 @@ fn main() {
             verb.as_str(),
             "file-followup" | "split" | "submit" | "ack" | "sheet" | "issue"
         );
-    let wait = if runs_tool { TOOL_TIMEOUT } else { REPLY_WAIT };
+    let wait = match runs_tool {
+        // The door judges a boxed submit, confined, before it relays it.
+        true if verb == "submit" && boxed => RELAYED_CHECKS_WAIT,
+        true => TOOL_TIMEOUT,
+        false => REPLY_WAIT,
+    };
     let answer = answered(&send, &req, wait);
     match answer {
         Ok((code, out)) => {
@@ -1528,6 +1533,12 @@ fn run_checks(
             eprintln!("work checks: refused: {why}");
             return (REFUSED, Vec::new());
         }
+    }
+    if let Some(host) = confined.as_ref().filter(|h| !h.uncommitted.is_empty()) {
+        println!(
+            "work checks: the checks run on the last commit; not checked, uncommitted: {}",
+            host.uncommitted.join(", ")
+        );
     }
     // A dev shell is evaluated from the tree on the host; a confined row has its image instead.
     let shell = if list_only || confined.is_some() {

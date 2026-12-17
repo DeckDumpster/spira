@@ -593,7 +593,12 @@ impl Image {
             std::fs::create_dir_all(to.parent().unwrap()).unwrap();
             std::fs::copy(&file, &to).unwrap();
         }
-        let name = format!("localhost/spira-box-test-{}", std::process::id());
+        static IMAGES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let name = format!(
+            "localhost/spira-box-test-{}-{}",
+            std::process::id(),
+            IMAGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let archive = root.join("image.tar");
         let tar = Command::new("tar")
             .arg("-C")
@@ -795,7 +800,8 @@ fn a_rows_fixes_reach_the_branch_as_one_commit_and_run_no_hook_or_filter_on_the_
         "mkdir hooks\n{}for h in pre-commit commit-msg post-checkout reference-transaction; do cp spy.sh hooks/$h; done
          chmod +x hooks/*; git add -A && git commit -qm hooks
          work checks; echo checked=$?
-         echo status=$(git status --porcelain --untracked-files=no)",
+         echo status=$(git status --porcelain --untracked-files=no)
+         echo b > b.txt; git add b.txt; git commit -qm after-the-fix; work checks; echo again=$?",
         declaring(
             &[("fix", "sh fix.sh --fix")],
             &[
@@ -806,18 +812,22 @@ fn a_rows_fixes_reach_the_branch_as_one_commit_and_run_no_hook_or_filter_on_the_
         )
     ));
     assert!(log.contains("checked=0"), "{log}");
+    assert!(log.contains("again=0"), "{log}");
     assert_eq!(
-        git(&rig.repo, &["log", "--format=%s", "-2", BRANCH]),
-        "sp-x: apply the fixes the fix check made\nhooks",
+        git(&rig.repo, &["log", "--format=%s", "-3", BRANCH]),
+        "after-the-fix\nsp-x: apply the fixes the fix check made\nhooks",
         "{log}"
     );
-    let range = format!("{BRANCH}~1..{BRANCH}");
+    let range = format!("{BRANCH}~2..{BRANCH}~1");
     assert_eq!(
         git(&rig.repo, &["diff", "--no-ext-diff", "--name-only", &range]),
         "a.txt"
     );
     assert_eq!(
-        git(&rig.repo, &["cat-file", "blob", &format!("{BRANCH}:a.txt")]),
+        git(
+            &rig.repo,
+            &["cat-file", "blob", &format!("{BRANCH}~1:a.txt")]
+        ),
         "fixed"
     );
     assert_eq!(

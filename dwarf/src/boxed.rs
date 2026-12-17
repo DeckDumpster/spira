@@ -208,7 +208,22 @@ impl Tree {
         if tip == now {
             return put(&brought, &tip);
         }
-        if matched != now {
+        // A commit of fixes the host made and the box took up leaves the box ahead of the host
+        // tip, not of the tip it last matched.
+        let ahead_of_host = || {
+            bounded_for("git", STEP_SECS)
+                .args([
+                    &format!("--git-dir={}", self.common.display()),
+                    "merge-base",
+                    "--is-ancestor",
+                    &now,
+                    &tip,
+                ])
+                .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", private.join("objects"))
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        if matched != now && !ahead_of_host() {
             return Err(format!(
                 "the host branch moved to {now} since the box last matched it"
             ));
