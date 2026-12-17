@@ -77,8 +77,12 @@ pub struct Finish {
     /// Seconds spent queued for admission slots, and seconds of the run itself, from `run`.
     pub timing: Option<Box<(u64, u64)>>,
     /// The tests needing a container backend that this run left out, comma-separated.
-    pub not_run: Option<Box<str>>,
+    pub not_run: Option<Box<NotRun>>,
 }
+
+/// Behind one pointer, so a `Finish` stays small enough to be an `Err`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotRun(String);
 
 impl Finish {
     fn fault(rc: i32, reason: &'static str, ran: usize) -> Self {
@@ -182,7 +186,7 @@ impl Finish {
         let not_run = self
             .not_run
             .as_deref()
-            .map(|n| format!(" not_run={n}"))
+            .map(|n| format!(" not_run={}", n.0))
             .unwrap_or_default();
         let tests = format!("{tests}{timing}{not_run}");
         match self.rc {
@@ -3776,7 +3780,7 @@ fn run_sandboxed(
 
 /// Names, in the log and for the verdict line, the listed tests `output` reports as left out.
 /// A filtered run asks for no others, and one naming a listed test ran it in its own fixture.
-fn report_left_out(deps: &Deps, args: &RunArgs, tree: &Path, output: &str) -> Option<Box<str>> {
+fn report_left_out(deps: &Deps, args: &RunArgs, tree: &Path, output: &str) -> Option<Box<NotRun>> {
     if args.tests.is_some() {
         return None;
     }
@@ -3789,7 +3793,7 @@ fn report_left_out(deps: &Deps, args: &RunArgs, tree: &Path, output: &str) -> Op
         names.len(),
         names.join(" ")
     ));
-    Some(names.join(",").into())
+    Some(Box::new(NotRun(names.join(","))))
 }
 
 fn clean_sink() -> spira_otel::metrics::MetricsSink {
