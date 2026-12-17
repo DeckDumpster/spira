@@ -2045,6 +2045,26 @@ mod tests {
         assert_eq!(flat, [1.0, 0.2]);
     }
 
+    #[test_id(tw5n1rd)]
+    #[test]
+    fn an_incremental_drift_read_over_the_answer_limit_is_counted_by_verb_and_caller() {
+        let argv = ["reconcile-content", "--since-seq", "5"].map(String::from);
+        for ms in [101, 100] {
+            request_done(
+                &argv[0],
+                &method_of(&argv),
+                "drift-caller",
+                None,
+                Duration::from_millis(ms),
+                0,
+                Ending::default(),
+            );
+        }
+        let key = (argv[0].clone(), "drift-caller".to_string(), "-".to_string());
+        let (calls, _, over, _) = COUNTERS.lock().unwrap().tasks[&key];
+        assert_eq!((calls, over), (2, 1));
+    }
+
     #[test_id(t3o0b28)]
     #[test]
     fn children_started_are_pushed_by_verb_caller_and_task_as_the_delta() {

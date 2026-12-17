@@ -345,8 +345,8 @@ fn backfill_history_audits<B: Backend>(
     Ok(lines.join("\n"))
 }
 
-/// `event-seq [--since N [--through M] | --head]`: the revision read to and the bead ids with an
-/// applied event after N up to it (`asks`, present when any, the ask ids); `--through` bounds a stale cursor's read to one slice. `--head` names no ids and reads no events, for a caller that wants only the revision.
+/// `event-seq [--since N [--through M] [--limit L] | --head]`: the revision read to and the bead ids with an
+/// applied event after N up to it (`asks`, present when any, the ask ids); `--through` bounds a stale cursor's read to one slice, `--limit` to L events (`more` says some remain). `--head` names no ids and reads no events, for a caller that wants only the revision.
 fn event_seq<B: Backend>(store: &Store<B>, args: &[String]) -> Result<String, String> {
     if args.iter().any(|a| a == "--head") {
         if flag(args, "--since").is_some() {
@@ -360,12 +360,19 @@ fn event_seq<B: Backend>(store: &Store<B>, args: &[String]) -> Result<String, St
         Some(_) => Some(number(args, "--through", 0).map_err(|e| format!("event-seq: {e}"))?),
         None => None,
     };
-    let (seq, keys, asks) = store
-        .event_seq(since, through)
+    let limit = match flag(args, "--limit") {
+        Some(_) => Some(number(args, "--limit", 0).map_err(|e| format!("event-seq: {e}"))?),
+        None => None,
+    };
+    let (seq, keys, asks, more) = store
+        .event_seq(since, through, limit.map(|l| l as usize))
         .map_err(|e| format!("event-seq: {e}"))?;
     let mut answer = json!({ "seq": seq, "keys": keys });
     if !asks.is_empty() {
         answer["asks"] = json!(asks);
+    }
+    if more {
+        answer["more"] = json!(true);
     }
     Ok(answer.to_string())
 }

@@ -354,6 +354,16 @@ fn a_composed_verb_keeps_the_configured_default_and_only_its_sweeps_are_batch_jo
     for verb in crate::composed::SWEEPS {
         assert_eq!(d(verb), crate::db::QUERY_DEADLINE, "{verb}");
     }
+    let content = |args: &[&str]| {
+        let argv: Vec<String> = std::iter::once(&"reconcile-content")
+            .chain(args)
+            .map(|a| a.to_string())
+            .collect();
+        dl(&argv)
+    };
+    assert_eq!(content(&["--since-seq", "5"]), test_deadlines().default);
+    assert_eq!(content(&[]), crate::db::QUERY_DEADLINE);
+    assert_eq!(content(&["--apply"]), crate::db::QUERY_DEADLINE);
 }
 
 #[test_id(tm9q4t5)]

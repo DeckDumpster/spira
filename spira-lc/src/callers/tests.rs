@@ -2842,7 +2842,7 @@ fn reconcile_content_since_seq_with_nothing_after_it_lists_no_ask_and_reads_no_r
     let mut f = two_landed_with_asks();
     let quiet = reconcile_content(&v(&["--since-seq", "7"]), &mut f, &mut FakeBd::default());
     assert_eq!(quiet.code, APPLIED, "{}", quiet.stderr);
-    assert_eq!(f.seen, ["event-seq --since 7"]);
+    assert_eq!(f.seen, ["event-seq --since 7 --limit 500"]);
 }
 
 #[test_id(tz9mf4c)]

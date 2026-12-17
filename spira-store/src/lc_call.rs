@@ -114,6 +114,42 @@ pub fn wait_ms(argv: &[String]) -> Option<u64> {
         .and_then(|v| v.parse::<u64>().ok())
 }
 
+/// How long [`walk_slices`] starts further slices for, inside the deadline of the read walking them.
+const WALK: Duration = Duration::from_secs(2);
+
+/// The revision a `reconcile-content --since-seq` slice read through.
+pub fn through_seq(out: &str) -> Option<u64> {
+    out.lines()
+        .find_map(|l| l.trim().strip_prefix("through-seq: "))
+        .and_then(|n| n.trim().parse().ok())
+}
+
+/// Whether a slice stopped short of the head.
+pub fn more_events(out: &str) -> bool {
+    out.lines().any(|l| l.trim() == "more-events: true")
+}
+
+/// `first` and the slices after it: while the last stopped short, `next` is asked from the
+/// revision it read through. A slice `next` cannot give ends the walk at what was read.
+pub fn walk_slices(first: String, mut next: impl FnMut(u64) -> Option<String>) -> Vec<String> {
+    let started = Instant::now();
+    let mut slices = vec![first];
+    while started.elapsed() < WALK {
+        let Some(from) = slices
+            .last()
+            .filter(|s| more_events(s))
+            .and_then(|s| through_seq(s))
+        else {
+            break;
+        };
+        let Some(slice) = next(from) else {
+            break;
+        };
+        slices.push(slice);
+    }
+    slices
+}
+
 /// How long one call waits: [`call_wait`], cut to a shorter deadline the caller set.
 fn client_wait(argv: &[String], deadline: Duration) -> Duration {
     let wait = call_wait(argv);

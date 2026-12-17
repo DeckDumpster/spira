@@ -252,17 +252,21 @@ impl<B: Backend> Store<B> {
     }
 
     /// The revision read to (the head, or `through` when that is earlier), and the ids with an
-    /// applied bead event and those with an applied ask event after `since` up to it.
+    /// applied bead event and those with an applied ask event after `since` up to it. With
+    /// `limit`, one page of at most that many events: a full page is read to its last event, and
+    /// the flag says more remain.
     pub fn event_seq(
         &self,
         since: u64,
         through: Option<u64>,
-    ) -> Result<(u64, Vec<String>, Vec<String>)> {
+        limit: Option<usize>,
+    ) -> Result<(u64, Vec<String>, Vec<String>, bool)> {
         let head = self.contract().head()?;
         let upto = through.map_or(head, |t| t.min(head));
         let end = events_key(upto);
-        let page_size =
-            usize::try_from(upto.saturating_sub(since)).map_or(PAGE, |n| n.clamp(1, PAGE));
+        let page_size = usize::try_from(upto.saturating_sub(since))
+            .map_or(PAGE, |n| n.clamp(1, PAGE))
+            .min(limit.unwrap_or(PAGE).max(1));
         let (mut keys, mut asks) = (BTreeSet::new(), BTreeSet::new());
         let mut cursor = Some(Cursor {
             list_rev: head,
@@ -288,8 +292,26 @@ impl<B: Backend> Store<B> {
             cursor = page
                 .next
                 .filter(|_| page.items.last().is_none_or(|e| e.key < end));
+            if limit.is_some() && cursor.is_some() {
+                let last = page.items.last().map(|e| e.key.as_str());
+                let read_to = last
+                    .and_then(|k| k.strip_prefix(EVENTS_PREFIX))
+                    .and_then(|rev| rev.parse().ok())
+                    .ok_or_else(|| Error::Backend(format!("no revision in event key {last:?}")))?;
+                return Ok((
+                    read_to,
+                    keys.into_iter().collect(),
+                    asks.into_iter().collect(),
+                    true,
+                ));
+            }
         }
-        Ok((upto, keys.into_iter().collect(), asks.into_iter().collect()))
+        Ok((
+            upto,
+            keys.into_iter().collect(),
+            asks.into_iter().collect(),
+            false,
+        ))
     }
 
     /// The contract's watch; `TooOld` is answered with the revision to resume from and no rows, for the watcher to reload by its own filtered read.
