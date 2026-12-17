@@ -937,11 +937,12 @@ fn an_acp_tool_in_the_box_is_judged_from_the_host_and_reads_its_mail_on_work() {
     )
     .unwrap();
     let saga = rig.run.join("session.saga");
-    let command = "until ls \"$SPIRA_WORK_MAIL\"/*.msg >/dev/null 2>&1; do sleep 0.1; done; \
+    let command = "until ls \"$WORK_MAIL_DIR\"/*.msg >/dev/null 2>&1; do sleep 0.1; done; \
                    work help; echo ran > ran.txt";
     let mut spec = rig.spec("unused");
     spec.prog = "python3".into();
-    spec.args = ["-I", "/work/stand-in.py", "asks", command]
+    let stand_in = format!("{}/stand-in.py", system_paths::boxed::WORK);
+    spec.args = ["-I", &stand_in, "asks", command]
         .map(String::from)
         .to_vec();
     spec.env.insert("BEAD_ID".into(), ITEM.into());

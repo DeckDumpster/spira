@@ -11,18 +11,21 @@ description = "saga-acp — the Agent Client Protocol adapter: Spira as the ACP 
 test-bins = ["saga-adapter", "work"]
 
 [dependencies]
+# Its serde_with locks newer base64 and schemars releases beside the workspace's.
 agent-client-protocol-schema = { version = "1", default-features = false }
 libc = "0.2"
 saga = { path = "../saga" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+spira-config = { path = "../spira-config" }
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }
+system-paths = { path = "../system-paths" }
 testkit = { path = "../testkit" }
 
 [features]
-integration = ["saga/integration", "spira-test-id/integration", "testkit/integration"]
+integration = ["saga/integration", "spira-config/integration", "system-paths/integration", "spira-test-id/integration", "testkit/integration"]
 
 [[test]]
 name = "it"

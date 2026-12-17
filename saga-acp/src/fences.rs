@@ -51,6 +51,7 @@ impl HookFences {
             .arg("-c")
             .arg(format!("{command} --call"))
             .current_dir(&self.cwd)
+            .envs(spira_config::release_env::child_path_env_for_process().unwrap_or_default())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

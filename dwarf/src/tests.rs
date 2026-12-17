@@ -2938,7 +2938,7 @@ pub(crate) mod verdict_run {
         let (res, seen) = tool_session(root.path(), 0);
         res.unwrap();
         let spec = &seen[0];
-        assert_eq!(spec.prog, "/spira/signin/home/a");
+        assert_eq!(spec.prog, format!("{}/a", system_paths::boxed::SIGNIN));
         assert_eq!(spec.args, ["acp"]);
         let task = std::fs::read_to_string(&spec.stdin_file).unwrap();
         assert_eq!(task, "Be a builder.\nDo it.\n");

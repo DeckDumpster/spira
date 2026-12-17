@@ -162,7 +162,7 @@ fn setup(ask_mode: &str) -> Setup {
         task: TASK.into(),
         system: None,
         ask_mode: Some(ask_mode.into()),
-        cwd: "/work".into(),
+        cwd: system_paths::boxed::WORK.into(),
         work_tree: "host/tree".into(),
         silence: Duration::from_secs(600),
     }

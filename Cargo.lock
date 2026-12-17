@@ -2588,7 +2588,9 @@ dependencies = [
  "saga",
  "serde",
  "serde_json",
+ "spira-config",
  "spira-test-id",
+ "system-paths",
  "testkit",
 ]
 

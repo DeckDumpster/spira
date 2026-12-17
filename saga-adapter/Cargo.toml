@@ -18,4 +18,4 @@ spira-otel = { path = "../spira-otel" }
 system-paths = { path = "../system-paths" }
 
 [features]
-integration = ["saga/integration", "saga-acp/integration", "saga-claude/integration", "spira-config/integration", "spira-otel/integration", "spira-provider-sdk/integration"]
+integration = ["saga/integration", "saga-acp/integration", "saga-claude/integration", "spira-config/integration", "spira-otel/integration", "spira-provider-sdk/integration", "system-paths/integration"]

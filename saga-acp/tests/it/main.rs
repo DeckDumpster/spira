@@ -93,14 +93,13 @@ fn a_fence_killed_while_it_judges_leaves_the_call_unrun() {
     .unwrap();
     let w = w.fence(&format!("bash {}", script.display()));
     let child = w.spawn("asks", "touch ran");
-    let began = Instant::now();
-    while !pid.exists() {
-        assert!(
-            began.elapsed() < Duration::from_secs(20),
-            "the fence never ran"
-        );
+    for _ in 0..2000 {
+        if pid.exists() {
+            break;
+        }
         std::thread::sleep(Duration::from_millis(10));
     }
+    assert!(pid.exists(), "the fence never ran");
     let fence: i32 = std::fs::read_to_string(&pid)
         .unwrap()
         .trim()
@@ -160,7 +159,7 @@ fn mail_to_a_live_session_arrives_on_the_agents_next_work_command() {
     let work = testkit::bin_exe("work").display().to_string();
     // The agent waits for the hand-over before it runs `work`, as a long turn would.
     let command = format!(
-        "until ls \"$SPIRA_WORK_MAIL\"/*.msg >/dev/null 2>&1; do sleep 0.05; done; '{work}' help"
+        "until ls \"$WORK_MAIL_DIR\"/*.msg >/dev/null 2>&1; do sleep 0.05; done; '{work}' help"
     );
     let (out, saga) = w.run("works", &command);
     assert!(out.status.success(), "{out:?}");
