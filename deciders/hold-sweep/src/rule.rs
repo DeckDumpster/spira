@@ -16,17 +16,14 @@ pub enum Kind {
     Ask,
     Poison,
     Operator,
-    #[serde(rename = "issue-match")]
-    Match,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 5] = [
+    pub const ALL: [Kind; 4] = [
         Kind::Wait,
         Kind::Ask,
         Kind::Poison,
         Kind::Operator,
-        Kind::Match,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -35,7 +32,6 @@ impl Kind {
             Kind::Ask => "ask",
             Kind::Poison => "poison",
             Kind::Operator => "operator",
-            Kind::Match => "issue-match",
         }
     }
 }
@@ -196,10 +192,6 @@ pub enum Action {
         no_verdict: Option<NoVerdict>,
     },
     RemindManual,
-    /// A held tip has had time to get its match pass from whatever moved it.
-    FileMatch,
-    /// The match pass gave no verdict on the held tip by its deadline.
-    ReportUnmatched,
     /// The act an agent's verdict names.
     Execute {
         subject: Subject,
@@ -222,8 +214,6 @@ impl Action {
             Action::ResurfaceAsk { .. } => "resurface-ask",
             Action::DiagnosePoison { .. } => "diagnose-poison",
             Action::RemindManual => "remind-manual",
-            Action::FileMatch => "file-match",
-            Action::ReportUnmatched => "report-unmatched",
         }
     }
 }
@@ -240,22 +230,6 @@ pub fn snooze_until(reason: &str) -> Option<i64> {
         .strip_prefix(SNOOZE_PREFIX)
         .or_else(|| reason.strip_prefix(CHECKPOINT_PREFIX))?;
     rest.split_whitespace().next()?.parse().ok()
-}
-
-/// How long the verb that moved a tip has to file its match pass itself.
-pub const MATCH_FILE_GRACE_SECS: u64 = 120;
-
-/// What a tip held since `hold.since` is owed next, and from when: its pass filed, then a report
-/// that no verdict came. `None` once reported, or when the store records no time for the tip.
-pub fn match_due(hold: &Hold, deadline_secs: u64, last_acted: Option<u64>) -> Option<(u64, Action)> {
-    let since = hold.since?;
-    let report = since.saturating_add(deadline_secs);
-    let filing = since.saturating_add(MATCH_FILE_GRACE_SECS);
-    match last_acted.filter(|t| *t >= since) {
-        Some(t) if t >= report => None,
-        None if filing < report => Some((filing, Action::FileMatch)),
-        _ => Some((report, Action::ReportUnmatched)),
-    }
 }
 
 /// `ask` is the newest open ask for this bead; `last_acted` is when the sweep last
@@ -302,8 +276,6 @@ pub fn decide(
             };
             (age? >= MANUAL_REMIND_SECS && due).then_some(Action::RemindManual)
         }
-        // Its deadline is configured: `match_due` judges it.
-        Kind::Match => None,
     }
 }
 
@@ -316,7 +288,7 @@ pub fn next_act_at(
     last_acted: Option<u64>,
 ) -> Option<u64> {
     let at = match hold.kind {
-        Kind::Wait | Kind::Poison | Kind::Match => return None,
+        Kind::Wait | Kind::Poison => return None,
         Kind::Ask => match ask {
             None => last_acted? + ASK_RESURFACE_SECS,
             Some(m) => m.delivered_at? + ASK_RESURFACE_SECS,

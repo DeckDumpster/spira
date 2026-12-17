@@ -157,15 +157,6 @@ pub fn submit(w: &World, branch: &str, repo: Option<&str>) -> i32 {
                 let refname = format!("refs/remotes/{r}/{base_branch}");
                 let _ = super::saying(w, &name, &path, &refname, || w.git.fetch(&path, r, ""));
             }
-            if matched_tip(w, &id, &tip) && !w.git.is_ancestor(&path, &base, &tip) {
-                if lc_certify(w, &id, &tip).is_err() {
-                    return FAIL;
-                }
-                w.out(format!(
-                    "queue submit: certified {branch}; its base has moved, so the landing pass merges the matched tip as it stands"
-                ));
-                return OK;
-            }
             let rebased = super::saying(w, &name, &path, &format!("refs/heads/{branch}"), || {
                 w.lib.rebase(branch, &base, &path, &name)
             });
@@ -181,15 +172,8 @@ pub fn submit(w: &World, branch: &str, repo: Option<&str>) -> i32 {
                 return FAIL;
             }
             tip = w.git.rev_parse(&path, branch).unwrap_or_default();
-            match held_for_match(w, &id, &tip) {
-                Err(()) => return FAIL,
-                Ok(Some(why)) => {
-                    w.out(format!(
-                        "queue submit: {why}; left SUBMITTED, and the landing pass lands it once matched"
-                    ));
-                    return OK;
-                }
-                Ok(None) => {}
+            if !submitted(w, &id, &tip) {
+                return FAIL;
             }
             let r = remote.unwrap_or_else(|| "origin".into());
             if !super::push(w, &name, &path, &r, &format!("{branch}:{base_branch}")) {
@@ -228,33 +212,15 @@ pub fn submit(w: &World, branch: &str, repo: Option<&str>) -> i32 {
     OK
 }
 
-/// Submits `tip`, which records whether its item is held for its issue's images, and says why
-/// when it is. `Err` when the row refused the tip, which is said.
-fn held_for_match(w: &World, id: &str, tip: &str) -> Result<Option<String>, ()> {
+/// Submits `tip`; false when the row refused it, which is said.
+fn submitted(w: &World, id: &str, tip: &str) -> bool {
     if let Err((rc, e)) = w.lc.submit_only(id, tip, &super::actor(w)) {
         w.err(format!(
             "queue submit: spira-lc submit refused for {id} (rc={rc}): {e}"
         ));
-        return Err(());
+        return false;
     }
-    match w.lc.bead_rows_of(&[id.to_string()]) {
-        Ok(rows) => Ok(rows.first().and_then(|r| r.match_owed(tip))),
-        Err(e) => {
-            w.err(format!(
-                "queue submit: cannot tell whether {id} is held for its issue's images: {e} — not landed"
-            ));
-            Err(())
-        }
-    }
-}
-
-/// Whether `tip` is one a match pass passed, which a rebase would replace with one it has not.
-fn matched_tip(w: &World, id: &str, tip: &str) -> bool {
-    w.lc.bead_rows_of(&[id.to_string()]).is_ok_and(|rows| {
-        rows.first()
-            .and_then(|r| r.issue_match.as_ref())
-            .is_some_and(|m| !m.owes(tip))
-    })
+    true
 }
 
 /// The tip's repository-declared compile-and-lint check, refused with its first error before a
@@ -322,13 +288,8 @@ fn land_by_lint(w: &World, c: &Ctx, path: &std::path::Path, id: &str, tip: &str)
         ));
         return None;
     }
-    match held_for_match(w, id, tip) {
-        Err(()) => return Some(FAIL),
-        Ok(Some(why)) => {
-            w.out(format!("queue submit: {why}; it does not land by lint"));
-            return None;
-        }
-        Ok(None) => {}
+    if !submitted(w, id, tip) {
+        return Some(FAIL);
     }
     let tree = w.git.rev_parse(path, &format!("{tip}^{{tree}}"))?;
     if !certify_by_lint(w, c, tree, id, tip) {

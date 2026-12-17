@@ -7,7 +7,7 @@
 //! the public tracker (law-beads-is-never-public): every string sent to GitHub below is built
 //! from a commit sha/subject (already public) or a fixed sentence.
 
-use crate::ports::{Bd, Closeouts, Gh, Git, LcBead, Lifecycle, Mail, Matched, Pending, Repo};
+use crate::ports::{Bd, Closeouts, Gh, Git, LcBead, Lifecycle, Mail, Pending, Repo};
 use lifecycle::provenance::{self, ExternalOutcome, Trail, TrailRow};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -349,13 +349,9 @@ fn close_landed(d: &Deps, ctx: &Ctx, id: &str, sha: &str) -> (Verdict, Vec<Strin
         d.bd.show_json(id)
             .map(|v| repo_path_of(d, &v))
             .unwrap_or_default();
-    let (log, held) = closeout_step(d, ctx, id, sha, &repo_path);
+    let log = closeout_step(d, ctx, id, sha, &repo_path);
     let done = run_state::mark_exists(&ctx.run, id) || run_state::left_open_exists(&ctx.run, id);
-    let verdict = match (done, held) {
-        (true, _) => Verdict::Done,
-        (false, Held::Images) => Verdict::Wait,
-        (false, Held::No) => Verdict::Failed,
-    };
+    let verdict = if done { Verdict::Done } else { Verdict::Failed };
     (verdict, log)
 }
 
@@ -701,14 +697,7 @@ pub fn gh_issue_closeout(
     sha: &str,
     repo_path: &Path,
 ) -> Vec<String> {
-    closeout_step(d, ctx, id, sha, repo_path).0
-}
-
-/// Whether a closeout stopped short of closing because the issue's images are not all matched.
-#[derive(PartialEq, Eq)]
-enum Held {
-    No,
-    Images,
+    closeout_step(d, ctx, id, sha, repo_path)
 }
 
 fn closeout_step(
@@ -717,12 +706,12 @@ fn closeout_step(
     id: &str,
     sha: &str,
     repo_path: &Path,
-) -> (Vec<String>, Held) {
+) -> Vec<String> {
     let mut log = Vec::new();
     // A left-open bead has said its part: closing from here would skip the comment that names
     // every commit, which belongs to the landing that settles the last item.
     if run_state::mark_exists(&ctx.run, id) || run_state::left_open_exists(&ctx.run, id) {
-        return (log, Held::No);
+        return log;
     }
 
     let ext_ref =
@@ -730,26 +719,26 @@ fn closeout_step(
             .map(|v| text_of(&v, "external_ref"))
             .unwrap_or_default();
     if !ext_ref.starts_with("github:") {
-        return (log, Held::No);
+        return log;
     }
 
     let Some((gh_repo, issue_n)) = parse_gh_ref(&ext_ref) else {
         log.push(format!(
             "gh-closeout {id}: malformed external_ref {ext_ref} — skipping"
         ));
-        return (log, Held::No);
+        return log;
     };
 
     if d.gh.issue_state(&gh_repo, &issue_n) == "CLOSED" {
         run_state::mark_write(&ctx.run, id);
-        return (log, Held::No);
+        return log;
     }
 
     let siblings = match siblings_of(d, ctx, id, &ext_ref, Some((sha, repo_path))) {
         Ok(s) => s,
         Err(why) => {
             log.push(unreadable(id, &ext_ref, &why));
-            return (log, Held::No);
+            return log;
         }
     };
     if let Siblings::Settled { items, .. } = &siblings {
@@ -764,14 +753,14 @@ fn closeout_step(
         };
         if !d.gh.issue_comment(&gh_repo, &issue_n, &body) {
             log.push(format!("gh-closeout {id}: could not comment on {ext_ref}"));
-            return (log, Held::No);
+            return log;
         }
         run_state::reported_write(&ctx.run, id);
     }
     if let Siblings::InFlight { landed, items, .. } = siblings {
         run_state::left_open_write(&ctx.run, id);
         log.push(format!("gh-closeout {id}: left {ext_ref} open at {sha_short} ({landed} of {items} items landed)"));
-        return (log, Held::No);
+        return log;
     }
     if d.gh.issue_close(&gh_repo, &issue_n) {
         run_state::mark_write(&ctx.run, id);
@@ -779,7 +768,7 @@ fn closeout_step(
     } else {
         log.push(format!("gh-closeout {id}: could not close {ext_ref}"));
     }
-    (log, Held::No)
+    log
 }
 
 /// Asks the operator what to tell an issue whose bead ended with no landing, once: the ask's id

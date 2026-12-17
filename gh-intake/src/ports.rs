@@ -127,26 +127,9 @@ pub struct LcBead {
     pub updated_at: u64,
     /// The row's tip, the one a landing delivered.
     pub tip: String,
-    pub matched: Matched,
-}
-
-/// What the row says of the `issue-match` verdict on its tip.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum Matched {
-    /// The row is held for no match, or none is recorded on it.
-    #[default]
-    Unrecorded,
-    /// `none` is recorded for this tip.
-    Passed(String),
-    /// The row carries a record that is no verdict.
-    Unreadable(String),
 }
 
 impl LcBead {
-    /// Whether `none` is recorded for the tip this row landed.
-    pub fn tip_matched(&self) -> bool {
-        matches!(&self.matched, Matched::Passed(t) if !t.is_empty() && *t == self.tip)
-    }
 }
 
 /// The lifecycle machine (`spira-lc show`), the one source of bead state.

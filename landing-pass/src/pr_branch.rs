@@ -116,26 +116,10 @@ pub fn run(
         _ => {}
     }
 
-    if bead.as_ref().is_some_and(crate::push::awaits_match) {
-        (c.log)(&format!(
-            "{br} is held for its issue's images — no pull request is opened or moved until issue-match says `none`"
-        ));
-        return 4;
-    }
     // ── rebase ──────────────────────────────────────────────────────────────────────────
-    let kept = bead
-        .as_ref()
-        .is_some_and(|b| crate::push::keeps_tip(c.git, b, repo, br, base_fq));
-    let rb = if kept {
-        crate::model::Rebase {
-            ok: true,
-            ..Default::default()
-        }
-    } else {
-        crate::ref_moves::rewriting(c.git, c.refs, name, repo, br, || {
+    let rb = crate::ref_moves::rewriting(c.git, c.refs, name, repo, br, || {
             c.lib.rebase(br, base_fq, repo, name)
-        })
-    };
+        });
     if !rb.ok {
         if rb.failure != "conflict" {
             (c.log)(&format!(
@@ -224,13 +208,6 @@ pub fn run(
         return 5;
     }
 
-    if let Some(why) = bead.as_ref().and_then(|b| {
-        let tip = c.git.rev_parse(repo, br).unwrap_or_default();
-        crate::push::unmatched(c.lc, b, &tip)
-    }) {
-        (c.log)(&format!("{br} is {why}"));
-        return 4;
-    }
     // ── re-read before landing: a race with reopen/reclaim since the scan ─────────────────
     let cur_st = c.beads.bead_lc_state(id);
     if !crate::model::handed_on(&cur_st) {

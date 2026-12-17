@@ -2459,18 +2459,6 @@ impl<'a> Pass<'a> {
                 ));
                 continue;
             }
-            match self.show_rows(&repo.path, &[id.to_string()]) {
-                Ok(rows)
-                    if rows.first().is_some_and(|b| {
-                        crate::push::keeps_tip(self.git, b, &repo.path, br, &w.base_fq)
-                    }) =>
-                {
-                    continue
-                }
-                Ok(_) => {}
-                // Unread, it may be a matched tip.
-                Err(_) => continue,
-            }
             let tip = self.git.rev_parse(&repo.path, br).unwrap_or_default();
             if self.content_on_base(repo, br, &tip, &w.base_fq) {
                 self.log(&format!(

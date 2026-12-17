@@ -1,5 +1,5 @@
 use crate::ports::{
-    Bd, Closeouts, Gh, Git, Http, LcBead, Lifecycle, Mail, Matched, Pending, Repo, Seen, Stamp,
+    Bd, Closeouts, Gh, Git, Http, LcBead, Lifecycle, Mail, Pending, Repo, Seen, Stamp,
 };
 use spira_config::bounded::Counted as _;
 use std::io::Write;
@@ -268,19 +268,7 @@ pub fn parse_show(code: Option<i32>, stdout: &[u8]) -> Result<Option<LcBead>, St
         reason: text(bead.get("reason")),
         updated_at,
         tip: text(bead.get("tip")),
-        matched: matched_of(bead.get("issue_match")),
     }))
-}
-
-fn matched_of(record: Option<&serde_json::Value>) -> Matched {
-    match record {
-        None | Some(serde_json::Value::Null) => Matched::Unrecorded,
-        Some(r) => match r.get("passed") {
-            None | Some(serde_json::Value::Null) => Matched::Unrecorded,
-            Some(serde_json::Value::String(tip)) => Matched::Passed(tip.clone()),
-            Some(_) => Matched::Unreadable("issue_match.passed is no tip".into()),
-        },
-    }
 }
 
 /// How the content door answered a create.

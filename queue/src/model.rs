@@ -206,31 +206,9 @@ pub struct LcBeadRow {
     pub holder: Option<String>,
     #[serde(default)]
     pub repo: Option<String>,
-    #[serde(default, deserialize_with = "issue_match_any")]
-    pub issue_match: Option<lifecycle::bead::IssueMatch>,
 }
 
 impl LcBeadRow {
-    /// Why `tip` of this row may not land: its item names images of its issue and no
-    /// `issue-match` pass recorded `none` for that tip.
-    pub fn match_owed(&self, tip: &str) -> Option<String> {
-        self.issue_match
-            .as_ref()
-            .filter(|m| m.owes(tip))
-            .map(|_| {
-                format!(
-                    "{}: held for its issue's images — only issue-match lifts it, with `none` for {tip}",
-                    self.bead_id
-                )
-            })
-    }
-}
-
-fn issue_match_any<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> Result<Option<lifecycle::bead::IssueMatch>, D::Error> {
-    let v = serde_json::Value::deserialize(d)?;
-    spira_store::lc_state::issue_match(Some(&v)).map_err(serde::de::Error::custom)
 }
 
 fn stack_tips_any<'de, D: serde::Deserializer<'de>>(

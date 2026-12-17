@@ -299,17 +299,9 @@ pub struct IssueMatch {
 }
 
 impl IssueMatch {
-    /// Whether `tip` of an item held for a match has no `none` recorded for it.
-    pub fn owes(&self, tip: &str) -> bool {
-        self.passed.as_deref() != Some(tip)
-    }
 }
 
 impl LifecycleRow {
-    /// Whether `tip` of this row may not land until `issue-match` records `none` for it.
-    pub fn match_owed(&self, tip: &str) -> bool {
-        self.issue_match.as_ref().is_some_and(|m| m.owes(tip))
-    }
 }
 
 /// What the pre-submit checks said of a rejected candidate: the check's name, its last output
@@ -1046,15 +1038,9 @@ fn stamp_waiting(before: &LifecycleRow, ev: &BeadEvent, after: &mut LifecycleRow
     };
 }
 
+/// No check sets this hold any more; a row that still carries one loses it at its next event.
 fn bind_match(ev: &BeadEvent, row: &mut LifecycleRow) {
-    let deliverable = matches!(
-        row.state,
-        BeadState::Submitted | BeadState::Certified | BeadState::InDelivery
-    );
-    let owed = deliverable && row.match_owed(row.tip.as_deref().unwrap_or_default());
-    if owed {
-        row.holds.insert(HoldKind::IssueMatch);
-    } else if row.holds.remove(&HoldKind::IssueMatch) {
+    if row.holds.remove(&HoldKind::IssueMatch) {
         row.unheld_at = ev.at.or(row.unheld_at);
     }
 }
@@ -1173,31 +1159,6 @@ fn apply_transition(row: &LifecycleRow, ev: &BeadEvent) -> Outcome<LifecycleRow>
             Refusal::ExpectMismatch {
                 expected: ev.expect.as_str().to_string(),
                 actual: row.state.as_str().to_string(),
-            },
-        );
-    }
-
-    let by_hand = matches!(
-        ev.kind,
-        BeadEventKind::Hold {
-            kind: HoldKind::IssueMatch,
-            ..
-        } | BeadEventKind::Unhold {
-            kind: HoldKind::IssueMatch,
-            ..
-        }
-    );
-    let unmatched =
-        matches!(ev.kind, BeadEventKind::Deliver) && row.holds.contains(&HoldKind::IssueMatch);
-    if by_hand || unmatched {
-        return Outcome::refuse(
-            row.clone(),
-            Refusal::IllegalTransition {
-                state: format!("{} with an issue-match hold", row.state.as_str()),
-                event: format!(
-                    "{:?} (only issue-match lifts it: `work issue-match none` at the tip)",
-                    ev.kind
-                ),
             },
         );
     }

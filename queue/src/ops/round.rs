@@ -2599,9 +2599,6 @@ fn open_with_steps(
                 skips.push(skip(&m.id, "held", submitted_hold(&r, &m.id, by).unwrap_or_default()))
             }
             Some(r) => match r.tip.clone().filter(|t| !t.is_empty()) {
-                Some(tip) if r.match_owed(&tip).is_some() => {
-                    skips.push(skip(&m.id, "held", r.match_owed(&tip).unwrap_or_default()))
-                }
                 Some(tip) if r.ejected_red_tip.as_deref() == Some(tip.as_str()) => {
                     skips.push(skip(&m.id, "ejected-red", format!("{}: {tip} is a recorded ejected-red tip — not admitted until the tip changes or `queue absolve {} --evidence-tip {tip}` withdraws a red that was not the tree's fault", m.id, m.id)))
                 }
