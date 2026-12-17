@@ -289,17 +289,6 @@ fn a_watchs_client_waits_past_its_cut_as_long_as_an_ordinary_calls_client_does()
     }
 }
 
-#[test_id(taumz8o)]
-#[test]
-fn a_call_that_may_reach_the_margin_reader_is_given_the_query_deadline_at_both_ends() {
-    let _env = testkit::env_read();
-    for verb in ["change-duty", "close-duty", "grant-duty"] {
-        let argv = [verb, "du-1"].map(String::from);
-        assert_eq!(dl(&argv), crate::db::QUERY_DEADLINE, "{verb}");
-        assert!(spira_store::lc_call::call_wait(&argv) > dl(&argv), "{verb}");
-    }
-}
-
 #[test_id(tqvecu8)]
 #[test]
 fn a_zero_wait_watch_is_cut_at_the_margin() {

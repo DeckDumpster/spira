@@ -18,7 +18,7 @@ One program. Arguments are named; a positional argument is refused.
 | `design-review reply --page <path> --thread <id>` | Post standard input as a reply in that Margin thread and print the comment's URL |
 | `design-review comment --page <path> --id <id> --author <who> --anchor <text>` | Say a comment read off the review (its text on standard input) and record it as the last seen |
 | `design-review seen --page <path>` | The last comment recorded, or `none` |
-| `design-review verdict --page <path> --approved\|--closed [--last-comment <id>\|--no-comments]` | End the review: close its Margin collection and say the verdict. `--approved` first opens the same pair of duties as `owe`, owed to the operator and closed only on his grant; a store that refuses fails the verdict, which can be run again. A doc review needs one of the last two flags, matching the record |
+| `design-review verdict --page <path> --approved\|--closed [--last-comment <id>\|--no-comments]` | End the review: close its Margin collection and say the verdict. `--approved` first opens the same pair of duties as `owe`, owed to the operator; a store that refuses fails the verdict, which can be run again. A doc review needs one of the last two flags, matching the record |
 | `design-review owe --page <path>` | Open the file duty and the land duty for a page whose record is already approved, due `SPIRA_DESIGN_FILE_WITHIN_SECS` and `SPIRA_DESIGN_LAND_WITHIN_SECS` from now; refused unless approved; opens nothing for a page that already has its pair |
 | `design-review close --page <path>` | `verdict --closed` for a Margin review; refused for a doc review |
 | `design-review status` | One line per posted page: page, state, version, URL, time posted |

@@ -35,7 +35,7 @@ pub const DEFAULT_OWNER: &str = "concierge";
 pub const HELP: &str = "duty: what an agent owes, a row in the lifecycle store.
 
   duty add --text \"<what is owed>\" --by <instant> [--when <condition>[=<arg>]] [--item <id>] [--owner <role>]
-           [--owed-to operator] [--done-on-grant]
+           [--owed-to operator]
       Records a WAITING duty and prints the id the store assigned. --by is required: an RFC 3339
       instant with a zone (2026-12-05T09:00:00-08:00). --owner is a role name, default concierge.
       --when is one of item-state=<STATE> and item-live (both need --item), round-finished=<repo>,
@@ -45,21 +45,22 @@ pub const HELP: &str = "duty: what an agent owes, a row in the lifecycle store.
       is false, once the item is LANDED.
   duty list [--owner <role>] [--item <id>] [--state <STATE>] [--overdue] [--limit N] [--after <cursor>] [--json]
   duty list --owed [--owner <role>] [--item <id>] [--json]
-      Every open duty owed to the operator, oldest first: id, owner, deadline, age, overdue, the
-      pending request (or none), text. --json gives the same rows with the age in seconds.
+      Every open duty owed to the operator, oldest first: id, owner, deadline, age, overdue, text.
+      --json gives the same rows with the age in seconds.
       One line per duty: id, owner, state, overdue, condition, deadline, item, text. With no
       --state, the open duties (WAITING and DUE). A line `more: --after <id>` follows a full page.
   duty show --id <id>
-  duty change --id <id> [--by <instant>] [--when <condition>[=<arg>]] [--text \"<...>\"] [--why \"<reason>\"]
+  duty change --id <id> [--by <instant>] [--when <condition>[=<arg>]] [--text \"<...>\"]
+              [--chat-answer \"<his words>\" --account \"<what you did>\"]
       A new --when returns the duty to WAITING; a new --by clears its overdue mark.
   duty change --id <id> --owed-to operator
-      Marks the duty owed to the operator. Nothing clears the mark. --done-on-grant implies it.
-  duty done --id <id> --did \"<what was done>\" [--why \"<reason>\"]
-  duty withdraw --id <id> --reason \"<why it is no longer owed>\" [--why \"<reason>\"]
+      Marks the duty owed to the operator. Nothing clears the mark.
+  duty done --id <id> --did \"<what was done>\" [--chat-answer \"<his words>\"]
+  duty withdraw --id <id> --reason \"<why it is no longer owed>\" [--chat-answer \"<his words>\"]
 
-On a duty owed to the operator, a later --by, a new --when or --text, and withdraw (and done, on a
---done-on-grant duty) need --why and are not applied: the request is put to him in Margin, and his
-reply there, whose first word is yes or ok, applies it. Done and an earlier --by apply as ever.
+A duty owed to the operator is changed, done or withdrawn only with --chat-answer: what he said
+in chat, verbatim and nothing else, never your own judgement. The words and the account (--did,
+--reason or --account) are kept on the duty.
 
 Exit codes: 0 done; 1 no duty has that id; 2 the arguments are refused; 3 the duty is DONE or
 WITHDRAWN and cannot move; 4 the store did not answer.";
@@ -90,7 +91,7 @@ const VERBS: &[(&str, Option<Spec>)] = &[
         "add",
         Some(Spec {
             valued: &["--text", "--by", "--when", "--item", "--owner", "--owed-to"],
-            bare: &["--done-on-grant"],
+            bare: &[],
             word: "--text",
         }),
     ),
@@ -113,7 +114,15 @@ const VERBS: &[(&str, Option<Spec>)] = &[
     (
         "change",
         Some(Spec {
-            valued: &["--id", "--by", "--when", "--text", "--why", "--owed-to"],
+            valued: &[
+                "--id",
+                "--by",
+                "--when",
+                "--text",
+                "--owed-to",
+                "--chat-answer",
+                "--account",
+            ],
             bare: &[],
             word: "--id",
         }),
@@ -121,7 +130,7 @@ const VERBS: &[(&str, Option<Spec>)] = &[
     (
         "done",
         Some(Spec {
-            valued: &["--id", "--did", "--why"],
+            valued: &["--id", "--did", "--chat-answer"],
             bare: &[],
             word: "--id",
         }),
@@ -129,7 +138,7 @@ const VERBS: &[(&str, Option<Spec>)] = &[
     (
         "withdraw",
         Some(Spec {
-            valued: &["--id", "--reason", "--why"],
+            valued: &["--id", "--reason", "--chat-answer"],
             bare: &[],
             word: "--id",
         }),
@@ -309,15 +318,10 @@ fn age(secs: i64) -> String {
     }
 }
 
-fn pending_of(d: &Value) -> Option<String> {
-    let p = &d["pending"];
-    Some(format!("{}: {}", p["id"].as_str()?, p["change"].as_str()?))
-}
-
 fn owed_line(d: &Value) -> String {
     let text = |k: &str| d[k].as_str().unwrap_or("-").to_string();
     format!(
-        "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+        "{}\t{}\t{}\t{}\t{}\t{}",
         text("duty_id"),
         text("owner"),
         d["deadline"]
@@ -329,7 +333,6 @@ fn owed_line(d: &Value) -> String {
         } else {
             "-"
         },
-        pending_of(d).unwrap_or_else(|| "none".into()),
         text("text")
     )
 }
@@ -363,9 +366,6 @@ fn build(verb: &str, a: &Args) -> Result<Vec<String>, Done> {
             }
             if let Some(o) = owed_to(verb, a)? {
                 call.extend([s("--owed-to"), o]);
-            }
-            if a.has("--done-on-grant") {
-                call.push(s("--done-on-grant"));
             }
             call
         }
@@ -431,8 +431,12 @@ fn build(verb: &str, a: &Args) -> Result<Vec<String>, Done> {
             if let Some(o) = mark {
                 call.extend([s("--owed-to"), o]);
             }
-            if let Some(w) = a.get("--why") {
-                call.extend([s("--why"), s(w)]);
+            match (chat_answer(verb, a)?, a.get("--account")) {
+                (Some(w), Some(did)) if !did.trim().is_empty() => {
+                    call.extend([s("--chat-answer"), s(w), s("--account"), s(did)]);
+                }
+                (None, None) => {}
+                _ => return Err(bad("change: --chat-answer \"<his words>\" and --account \"<what you did>\" go together".into())),
             }
             call
         }
@@ -453,10 +457,19 @@ fn close(verb: &str, a: &Args, exit: &str, flag: &str, shape: &str) -> Result<Ve
     let mut call = ["close-duty", id, "--exit", exit, "--text", words]
         .map(String::from)
         .to_vec();
-    if let Some(w) = a.get("--why") {
-        call.extend(["--why", w].map(String::from));
+    if let Some(w) = chat_answer(verb, a)? {
+        call.extend(["--chat-answer", w].map(String::from));
     }
     Ok(call)
+}
+
+fn chat_answer<'a>(verb: &str, a: &'a Args) -> Result<Option<&'a str>, Done> {
+    match a.get("--chat-answer") {
+        Some(w) if w.trim().is_empty() => Err(bad(format!(
+            "{verb}: --chat-answer takes his words: --chat-answer \"<his words>\""
+        ))),
+        w => Ok(w),
+    }
 }
 
 fn owed_to(verb: &str, a: &Args) -> Result<Option<String>, Done> {
@@ -491,11 +504,6 @@ fn line(d: &Value) -> String {
     );
     if d["owed_to_operator"].as_bool() == Some(true) {
         line.push_str("\towed");
-        if d["done_on_grant"].as_bool() == Some(true) {
-            line.push_str(",done-on-grant");
-        }
-        line.push('\t');
-        line.push_str(&pending_of(d).unwrap_or_else(|| "none".into()));
     }
     line
 }
@@ -519,34 +527,15 @@ fn detail(d: &Value) -> String {
             "owed to operator: {}",
             d["owed_to_operator"].as_bool() == Some(true)
         ),
-        format!(
-            "done on grant: {}",
-            d["done_on_grant"].as_bool() == Some(true)
-        ),
     ];
-    lines.push(format!(
-        "pending request: {}",
-        pending_of(d).unwrap_or_else(|| "none".into())
-    ));
-    for r in d["requests"].as_array().into_iter().flatten() {
-        let field = |k: &str| r[k].as_str().unwrap_or("-").to_string();
+    for c in d["chat_answers"].as_array().into_iter().flatten() {
+        let field = |k: &str| c[k].as_str().unwrap_or("-").to_string();
         lines.push(format!(
-            "request {}: {} | {} | why: {} | asked by {} at {} | {}",
-            field("id"),
-            field("answer"),
-            field("change"),
-            field("why"),
-            field("by"),
-            r["at"].as_i64().map_or_else(|| "-".into(), instant::utc),
-            field("url"),
+            "his words ({}): {:?} | account: {}",
+            c["at"].as_i64().map_or_else(|| "-".into(), instant::utc),
+            field("words"),
+            field("account"),
         ));
-        if r["comment"].is_string() {
-            lines.push(format!(
-                "  his reply {}: {:?}",
-                field("comment"),
-                field("words")
-            ));
-        }
     }
     lines.join("\n")
 }
@@ -608,18 +597,7 @@ fn answer(verb: &str, a: &Args, reply: LcAnswer) -> Done {
             }
             lines.join("\n")
         }
-        "show" | "change" if asked_him(&v) => format!(
-            "not applied: asked the operator. He will find it at {}\n{}",
-            v["pending"]["url"].as_str().unwrap_or("-"),
-            detail(&v)
-        ),
         "show" | "change" => detail(&v),
-        _ if asked_him(&v) => format!(
-            "{} {} not applied: asked the operator. He will find it at {}",
-            v["duty_id"].as_str().unwrap_or_default(),
-            v["state"].as_str().unwrap_or_default(),
-            v["pending"]["url"].as_str().unwrap_or("-")
-        ),
         _ => format!(
             "{} {}",
             v["duty_id"].as_str().unwrap_or_default(),
@@ -631,11 +609,6 @@ fn answer(verb: &str, a: &Args, reply: LcAnswer) -> Done {
         out,
         err: String::new(),
     }
-}
-
-/// Whether this call left a request waiting for him instead of changing the duty.
-fn asked_him(v: &Value) -> bool {
-    v["asked"].as_bool() == Some(true)
 }
 
 fn store_verb(verb: &str) -> &'static str {
