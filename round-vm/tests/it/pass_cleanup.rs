@@ -20,7 +20,7 @@ fn client(work: &Path) -> Command {
 /// Spawns `body` as the pass under a run directory of `work`, and waits on it as the tests do.
 fn pass(work: &Path, body: &str) -> String {
     let dir = work.join("run");
-    let mut cleanup = Cleanup::arm(&client(work), &dir);
+    let mut cleanup = Cleanup::arm(&client(work), &dir, "30");
     let home = cleanup.home().to_path_buf();
     std::fs::create_dir_all(&home).unwrap();
     cleanup.image("localhost/stand-in");

@@ -3,16 +3,24 @@
 //! [`need`]; with no such daemon it faults, never skips.
 
 use round_vm::host::{reply, Client};
+use spira_config::bounded::{bounded_for, Bounded, EXIT_DEADLINE};
 use spira_config::container_backend::{Backend, BACKEND_KEY, CLIENT_ENV, DOCKER_HOST_KEY};
-use std::process::Command;
+use std::process::{Command, Output};
+use std::sync::OnceLock;
 
 const NEED: &str = "docker-rootless";
+
+/// The longest one call may wait on the daemon: under the 120 s of its own a test has, so a
+/// daemon that stops answering is named by the call and not by the runner's timeout.
+const CALL_SECS: &str = "60";
 
 #[derive(Debug)]
 pub struct Daemon {
     pub endpoint: String,
     /// No other client uses the daemon while this lives.
     _held: Option<Held>,
+    call_secs: &'static str,
+    stuck: OnceLock<String>,
 }
 
 /// A shell that holds the daemon's lock until its stdin closes.
@@ -64,6 +72,51 @@ impl Daemon {
         c.args(["-H", &self.endpoint]);
         c
     }
+
+    /// A program that waits on this daemon, for [`Daemon::answer`] to run.
+    pub fn bounded(&self, program: impl AsRef<std::ffi::OsStr>) -> Bounded {
+        bounded_for(program, self.call_secs)
+    }
+
+    /// Once one call has missed the deadline the daemon is not asked again, so a teardown that
+    /// follows costs nothing. An unwinding test is only told: a second panic would abort.
+    pub fn answer(&self, mut call: Bounded) -> Output {
+        let asked = std::iter::once(call.get_program())
+            .chain(call.get_args())
+            .map(|a| a.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let line = match self.stuck.get() {
+            Some(first) => format!("`{asked}` was not run: {first}"),
+            None => {
+                let out = call.output().unwrap();
+                if out.status.code() != Some(EXIT_DEADLINE) {
+                    return out;
+                }
+                let line = format!(
+                    "FAULT: need {NEED}: docker at {} stopped answering: `{asked}` was killed \
+                     at its {}s deadline",
+                    self.endpoint, self.call_secs
+                );
+                self.stuck.get_or_init(|| line).clone()
+            }
+        };
+        if std::thread::panicking() {
+            eprintln!("{line}");
+            return reply(EXIT_DEADLINE, "", &line);
+        }
+        panic!("{line}");
+    }
+
+    #[cfg_attr(not(feature = "docker-rootless"), allow(dead_code))]
+    pub fn docker(&self, args: &[&str]) -> Output {
+        let mut c = self.bounded("docker");
+        for k in CLIENT_ENV {
+            c.env_remove(k);
+        }
+        c.args(["-H", &self.endpoint]).args(args);
+        self.answer(c)
+    }
 }
 
 /// The rootless daemon the two declared values name, or the line the test faults with.
@@ -90,6 +143,8 @@ pub fn find(
     Ok(Daemon {
         endpoint: endpoint.clone(),
         _held: None,
+        call_secs: CALL_SECS,
+        stuck: OnceLock::new(),
     })
 }
 
@@ -124,11 +179,7 @@ pub fn need() -> Daemon {
 fn the_daemon_the_round_provides_is_rootless() {
     let _env = testkit::env_read();
     let daemon = need();
-    let info = daemon
-        .command()
-        .args(["info", "--format", "{{json .SecurityOptions}}"])
-        .output()
-        .unwrap();
+    let info = daemon.docker(&["info", "--format", "{{json .SecurityOptions}}"]);
     let options = String::from_utf8_lossy(&info.stdout);
     assert!(options.contains("name=rootless"), "{options} {info:?}");
 }
@@ -294,6 +345,71 @@ fn a_daemon_that_accepts_and_never_answers_faults_at_the_probe_deadline() {
     assert!(line.contains("does not answer"), "{line}");
 }
 
+/// A daemon on a socket that accepts every connection and answers none.
+fn silent_daemon(dir: &std::path::Path) -> Daemon {
+    let socket = dir.join("docker.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for connection in listener.incoming() {
+            held.push(connection);
+        }
+    });
+    Daemon {
+        endpoint: format!("unix://{}", socket.display()),
+        _held: None,
+        call_secs: "1",
+        stuck: OnceLock::new(),
+    }
+}
+
+fn panic_words(body: impl FnOnce()) -> String {
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)).unwrap_err();
+    let formatted = unwound.downcast_ref::<String>().cloned();
+    formatted.unwrap_or_else(|| unwound.downcast_ref::<&str>().unwrap().to_string())
+}
+
+#[test_id(t4prbfm)]
+#[test]
+fn a_call_on_a_silent_daemon_fails_naming_both_and_the_teardown_after_it_asks_nothing() {
+    struct Teardown<'a>(&'a Daemon);
+    impl Drop for Teardown<'_> {
+        fn drop(&mut self) {
+            assert_eq!(
+                self.0.docker(&["rmi", "i"]).status.code(),
+                Some(EXIT_DEADLINE)
+            );
+        }
+    }
+    let _env = testkit::env_read();
+    let dir = testkit::TempDir::new("silent");
+    let daemon = silent_daemon(dir.path());
+    let line = panic_words(|| {
+        let _teardown = Teardown(&daemon);
+        daemon.docker(&["rm", "--force", "c"]);
+    });
+    assert!(line.contains(&daemon.endpoint), "{line}");
+    assert!(line.contains("rm --force c` was killed"), "{line}");
+    let again = panic_words(|| {
+        daemon.docker(&["ps"]);
+    });
+    assert!(again.contains("ps` was not run"), "{again}");
+}
+
+#[test_id(teamg40)]
+#[test]
+fn the_cleanup_of_a_pass_on_a_silent_daemon_ends_at_the_deadline_and_fails() {
+    let _env = testkit::env_read();
+    let dir = testkit::TempDir::new("silent");
+    let daemon = silent_daemon(dir.path());
+    let run = dir.join("run");
+    let line = panic_words(|| {
+        let mut cleanup = pass_support::Cleanup::arm(&daemon.command(), &run, daemon.call_secs);
+        cleanup.container("c");
+    });
+    assert!(line.contains("removal"), "{line}");
+}
+
 /// The test sandbox's own `--print-args`, the statement of the environment it hands a test.
 fn sandboxed(vars: &[(&str, &str)]) -> std::process::Output {
     let runner = testkit::manifest_dir().join("../tools/test-sandbox/runner");
@@ -446,16 +562,15 @@ mod fixture_up {
 
     impl Fixture<'_> {
         fn testenv(&self, args: &[&str]) -> Output {
-            Command::new(testkit::bin_exe("testenv"))
-                .arg("container")
+            let mut c = self.daemon.bounded(testkit::bin_exe("testenv"));
+            c.arg("container")
                 .args(args)
                 .env_clear()
                 .env("HOME", &self.home)
                 .env("PATH", std::env::var_os("PATH").unwrap())
                 .env("SPIRA_HOME", testkit::manifest_dir().join("../spira"))
-                .env("SPIRA_TOML", &self.config)
-                .output()
-                .unwrap()
+                .env("SPIRA_TOML", &self.config);
+            self.daemon.answer(c)
         }
     }
 
@@ -531,7 +646,7 @@ mod check_containers {
     use std::process::{Command, Stdio};
 
     pub(super) fn docker(daemon: &Daemon, args: &[&str]) -> std::process::Output {
-        daemon.command().args(args).output().unwrap()
+        daemon.docker(args)
     }
 
     pub(super) fn done(daemon: &Daemon, args: &[&str]) -> String {
@@ -792,12 +907,18 @@ mod check_containers {
             let mut c = Command::new(program);
             c.current_dir(self.dir.join("round-work"))
                 .env_clear()
-                .env("HOME", &self.dir)
-                .env("PATH", std::env::var_os("PATH").unwrap())
-                .env(BACKEND_KEY, "docker")
-                .env(DOCKER_HOST_KEY, &self.daemon.endpoint)
-                .env("pids_limit", "100");
+                .envs(self.env());
             c
+        }
+
+        fn env(&self) -> [(&str, std::ffi::OsString); 5] {
+            [
+                ("HOME", self.dir.clone().into()),
+                ("PATH", std::env::var_os("PATH").unwrap()),
+                (BACKEND_KEY, "docker".into()),
+                (DOCKER_HOST_KEY, self.daemon.endpoint.clone().into()),
+                ("pids_limit", "100".into()),
+            ]
         }
 
         fn pass(&self, run: &RoundRun) -> Pass {
@@ -1001,13 +1122,12 @@ mod check_containers {
         assert!(running(daemon, &id), "the container outlives its client");
 
         let reap = || {
-            Command::new(testkit::bin_exe("round-vm"))
-                .arg("reap-checks")
+            let mut c = daemon.bounded(testkit::bin_exe("round-vm"));
+            c.arg("reap-checks")
                 .env_clear()
                 .env("HOME", &home)
-                .env("PATH", std::env::var_os("PATH").unwrap())
-                .output()
-                .unwrap()
+                .env("PATH", std::env::var_os("PATH").unwrap());
+            daemon.answer(c)
         };
         std::fs::remove_file(&link).unwrap();
         let blind = reap();
@@ -1107,11 +1227,12 @@ mod check_containers {
         // What an executor's `stop` does: end the pass's processes, then remove what they left.
         pass.entry.kill();
         assert!(running(daemon, &id), "the container outlives its client");
-        let reaped = cancelled
-            .command(testkit::bin_exe("round-vm").as_os_str())
-            .arg("reap-checks")
-            .output()
-            .unwrap();
+        let mut reap = daemon.bounded(testkit::bin_exe("round-vm"));
+        reap.arg("reap-checks")
+            .current_dir(cancelled.dir.join("round-work"))
+            .env_clear()
+            .envs(cancelled.env());
+        let reaped = daemon.answer(reap);
         let left = held(daemon, &id);
         if left {
             docker(daemon, &["rm", "--force", &id]);
@@ -1135,8 +1256,9 @@ pub mod pass_support {
     /// group it leads. It names only what it was told of, and what testenv recorded under the
     /// run's own home before starting it.
     const REMOVE: &str = r#"
-dir=$1 records=$2 log=$3
-shift 3
+dir=$1 records=$2 log=$3 secs=$4
+shift 4
+client=("$@")
 group= returned= containers=() images=()
 while read -r what name; do
   case $what in
@@ -1153,8 +1275,16 @@ for record in "$records"/*; do
   record=${record##*/}
   containers+=("${record%.*}")
 done
-for c in "${containers[@]}"; do "$@" rm --force --volumes "$c" >/dev/null; done
-for i in "${images[@]}"; do "$@" rmi "$i" >/dev/null; done
+ask() {
+  timeout "$secs" "${client[@]}" "$@" >/dev/null
+  [ $? -ne 124 ] || {
+    echo "FAULT: need docker-rootless: \`${client[*]} $*\` was killed at its ${secs}s deadline" >&2
+    rm -rf "$dir"
+    exit 124
+  }
+}
+for c in "${containers[@]}"; do ask rm --force --volumes "$c"; done
+for i in "${images[@]}"; do ask rmi "$i"; done
 rm -rf "$dir"
 "#;
 
@@ -1167,8 +1297,9 @@ rm -rf "$dir"
     }
 
     impl Cleanup {
-        /// `client` is the daemon's client; `dir` is the run's directory, not yet made.
-        pub fn arm(client: &Command, dir: &Path) -> Cleanup {
+        /// `client` is the daemon's client, each call of it bounded by `call_secs`; `dir` is
+        /// the run's directory, not yet made.
+        pub fn arm(client: &Command, dir: &Path, call_secs: &str) -> Cleanup {
             let home = dir.join("home");
             let (reads, lifeline) = std::io::pipe().unwrap();
             let mut c = Command::new("bash");
@@ -1176,6 +1307,7 @@ rm -rf "$dir"
                 .arg(dir)
                 .arg(spira_config::pass_fixtures::dir(&home))
                 .arg(home.join("testenv.log"))
+                .arg(call_secs)
                 .arg(client.get_program())
                 .args(client.get_args())
                 .stdin(reads)
@@ -1289,7 +1421,12 @@ rm -rf "$dir"
             if let Some(mut lifeline) = self.lifeline.take() {
                 let _ = writeln!(lifeline, "returned");
             }
-            let _ = self.remover.wait();
+            let status = self.remover.wait().expect("the remover");
+            let timed_out = status.code() == Some(super::EXIT_DEADLINE);
+            assert!(
+                !timed_out || std::thread::panicking(),
+                "the pass's removal stopped at its deadline"
+            );
         }
     }
 
@@ -1417,11 +1554,11 @@ mod pass_fixture {
     }
 
     /// One stopped pass beside an unrelated container: `stop` must remove the fixture alone.
-    fn stopped_pass(stop: impl FnOnce(&Path, &mut Group, &dyn Fn() -> bool)) {
+    fn stopped_pass(stop: impl FnOnce(&Daemon, &Path, &mut Group, &dyn Fn() -> bool)) {
         let daemon = need();
         let run = run_name();
         let shared = Shared::path(&run);
-        let mut cleanup = Cleanup::arm(&daemon.command(), &shared);
+        let mut cleanup = Cleanup::arm(&daemon.command(), &shared, CALL_SECS);
         let home: PathBuf = cleanup.home().to_path_buf();
         std::fs::create_dir(&shared).unwrap();
         std::fs::create_dir(&home).unwrap();
@@ -1448,7 +1585,7 @@ mod pass_fixture {
         cleanup.container(&name);
         let fixture = done(&daemon, &["inspect", "--format", "{{.Id}}", &name]);
 
-        stop(&home, &mut group, &|| running(&daemon, &fixture));
+        stop(&daemon, &home, &mut group, &|| running(&daemon, &fixture));
 
         assert!(
             !held(&daemon, &fixture),
@@ -1461,16 +1598,15 @@ mod pass_fixture {
     #[test]
     fn reap_checks_removes_the_fixture_a_stopped_pass_left_and_nothing_else() {
         let _env = testkit::env_read();
-        stopped_pass(|home, group, fixture_up| {
+        stopped_pass(|daemon, home, group, fixture_up| {
             group.kill();
             assert!(fixture_up(), "the fixture outlives the pass");
-            let reaped = Command::new(testkit::bin_exe("round-vm"))
-                .arg("reap-checks")
+            let mut reap = daemon.bounded(testkit::bin_exe("round-vm"));
+            reap.arg("reap-checks")
                 .env_clear()
                 .env("HOME", home)
-                .env("PATH", std::env::var_os("PATH").unwrap())
-                .output()
-                .unwrap();
+                .env("PATH", std::env::var_os("PATH").unwrap());
+            let reaped = daemon.answer(reap);
             assert!(reaped.status.success(), "{reaped:?}");
         });
     }
@@ -1479,7 +1615,7 @@ mod pass_fixture {
     #[test]
     fn stopping_a_host_pass_removes_its_fixture_and_nothing_else() {
         let _env = testkit::env_read();
-        stopped_pass(|home, group, _| {
+        stopped_pass(|_, home, group, _| {
             let pid = group.0.id();
             let start = RealProcs.start_of(pid).unwrap();
             let me = std::process::id();
@@ -1548,7 +1684,7 @@ fn pack_rootfs(source: &Path, list: &Path, overlay: &Path, archive: &Path) {
 mod fixture_network {
     use super::check_containers::{docker, done, on_path, run_name, Shared, Tag};
     use super::pack_rootfs;
-    use super::{need, Daemon};
+    use super::{need, Daemon, CALL_SECS};
     use round_vm::run::{remote_command, BatchJob, REMOTE_SCRIPT};
     use spira_config::container_backend::Backend;
     use spira_config::testenv_network::Network;
@@ -1596,10 +1732,15 @@ mod fixture_network {
         assert!(packed.success());
         let cmd = r#"CMD ["/bin/sleep","600"]"#;
         let path = "ENV PATH=/bin";
+        // Podman's API stops a `rm --force` container with this signal and waits 10 s on one
+        // that its init ignores.
+        let stop = "STOPSIGNAL SIGKILL";
         let tar = tar.to_str().unwrap();
         done(
             daemon,
-            &["import", "--change", cmd, "--change", path, tar, name],
+            &[
+                "import", "--change", cmd, "--change", path, "--change", stop, tar, name,
+            ],
         );
     }
 
@@ -1612,16 +1753,15 @@ mod fixture_network {
 
     impl Fixture<'_> {
         fn testenv(&self, args: &[&str]) -> std::process::Output {
-            Command::new(testkit::bin_exe("testenv"))
-                .arg("container")
+            let mut c = self.daemon.bounded(testkit::bin_exe("testenv"));
+            c.arg("container")
                 .args(args)
                 .env_clear()
                 .env("HOME", &self.dir)
                 .env("PATH", std::env::var_os("PATH").unwrap())
                 .env("SPIRA_HOME", testkit::manifest_dir().join("../spira"))
-                .env("SPIRA_TOML", &self.config)
-                .output()
-                .unwrap()
+                .env("SPIRA_TOML", &self.config);
+            self.daemon.answer(c)
         }
 
         fn inside(&self, argv: &[&str]) -> String {
@@ -1761,16 +1901,15 @@ mod fixture_network {
         path.push(":");
         path.push(std::env::var_os("PATH").unwrap());
         let testenv = |args: &[&str]| {
-            Command::new(testkit::bin_exe("testenv"))
-                .arg("container")
+            let mut c = daemon.bounded(testkit::bin_exe("testenv"));
+            c.arg("container")
                 .args(args)
                 .env_clear()
                 .env("HOME", &home)
                 .env("PATH", &path)
                 .env("SPIRA_HOME", testkit::manifest_dir().join("../spira"))
-                .env("SPIRA_TOML", &spec)
-                .output()
-                .unwrap()
+                .env("SPIRA_TOML", &spec);
+            daemon.answer(c)
         };
         let tagged = testenv(&["tag", "--tree", tree.to_str().unwrap()]);
         assert!(tagged.status.success(), "{tagged:?}");
