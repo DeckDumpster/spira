@@ -630,14 +630,29 @@ pub(crate) fn cmd_ops_transitions(host: &Host, args: &[String]) -> (i32, String)
 
 /// `ops-refusals <window-secs>`: the refused bead events of the window, grouped by who asked.
 pub(crate) fn cmd_ops_refusals(host: &Host, args: &[String]) -> (i32, String) {
-    let Some(window) = args
-        .first()
+    match refusals_window(args) {
+        Ok(window) => with_store(host, |store| refusals_answer(store, host.now(), window)),
+        Err(refused) => refused,
+    }
+}
+
+/// [`cmd_ops_refusals`] on a store and time of the caller's.
+pub(crate) fn refusals_on<B: Backend>(
+    store: &Store<B>,
+    args: &[String],
+    now: i64,
+) -> (i32, String) {
+    match refusals_window(args) {
+        Ok(window) => refusals_answer(store, now, window),
+        Err(refused) => refused,
+    }
+}
+
+fn refusals_window(args: &[String]) -> Result<u64, (i32, String)> {
+    args.first()
         .and_then(|a| a.parse::<u64>().ok())
         .filter(|w| *w > 0)
-    else {
-        return (2, "ops-refusals: takes one positive <window-secs>".into());
-    };
-    with_store(host, |store| refusals_answer(store, host.now(), window))
+        .ok_or_else(|| (2, "ops-refusals: takes one positive <window-secs>".into()))
 }
 
 fn refusals_answer<B: Backend>(store: &Store<B>, now: i64, window: u64) -> (i32, String) {

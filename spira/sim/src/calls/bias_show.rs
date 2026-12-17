@@ -1,15 +1,30 @@
 //! `bias show`: the operator's bias as the last `bias set` left it, `null` with none in force.
 
-use serde_json::json;
+use serde_json::{json, Value};
 
+use crate::loopworld::Lc;
 use crate::storefacts::Asked;
 
 pub(crate) fn answer(at: &Asked, argv: &[&str]) -> Option<Result<String, String>> {
     let ["bias", "show"] = argv else {
         return None;
     };
-    let bias = at.world.lc().bias.clone();
-    Some(Ok(json!(bias.map(|rules| json!({ "rules": rules }))).to_string()))
+    Some(Ok(json!(current(at, &at.world.lc())).to_string()))
+}
+
+/// The bias in force as the store records it: the scenario's operator, at its latest `bias set`.
+pub(super) fn current(at: &Asked, lc: &Lc) -> Option<Value> {
+    let rules = lc.bias.clone()?;
+    let now = at.world.now();
+    let set_at = at
+        .world
+        .script
+        .biases
+        .iter()
+        .filter(|b| b.at <= now)
+        .map(|b| b.at / 1000)
+        .max();
+    Some(json!({ "rules": rules, "set_by": "operator", "set_at": set_at }))
 }
 
 #[cfg(test)]

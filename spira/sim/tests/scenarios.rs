@@ -1,15 +1,22 @@
 //! The simulation's one test program. Its tests are the scenario files under `scenarios/` that
 //! carry an `id`, listed when it starts; a scenario names a `driver` that `sim run` plays, or a
-//! `check` below. It runs the built `sim` and depends on `testkit` alone.
+//! `check` below. The playing tests run the built `sim`; `storecheck` calls the crates in process.
 
 use std::path::Path;
 use std::process::{Command, Output};
 
 use testkit::scenarios::{run_program, Plays, Scenario};
 
+#[path = "support/storecheck.rs"]
+mod storecheck;
+
 type Check = fn() -> Result<(), String>;
 
 const CHECKS: &[(&str, Check)] = &[
+    (
+        "every_store_read_model_answers_as_the_control_store_does",
+        storecheck::every_store_read_model_answers_as_the_control_store_does,
+    ),
     (
         "a_loop_run_that_misses_its_goal_exits_1_and_keeps_its_run_directory",
         a_loop_run_that_misses_its_goal_exits_1_and_keeps_its_run_directory,
@@ -108,6 +115,15 @@ fn a_scenario_sim_run_fails_is_a_failed_test_of_the_program() -> Result<(), Stri
 
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    if let [flag, sock] = &argv[..] {
+        if flag == storecheck::CHILD {
+            let said = storecheck::compare(Path::new(sock));
+            if let Err(why) = &said {
+                eprintln!("{why}");
+            }
+            std::process::exit(i32::from(said.is_err()));
+        }
+    }
     let code = run_program(
         &argv,
         &testkit::manifest_dir().join("scenarios"),

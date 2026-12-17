@@ -677,9 +677,19 @@ pub(crate) fn lifecycle_run_dir() -> Result<std::path::PathBuf, String> {
 /// while nothing ships; no control store is a refusal to answer. A process with a shipper adds
 /// `oldest_unshipped`: `{"rev": R, "since_ms": T}`, or null with nothing waiting.
 fn ship_status(host: &Host) -> (i32, String) {
+    match host.store() {
+        Ok(store) => ship_status_on(store.contract(), durability::served_oldest_unshipped),
+        Err(e) => (CANNOT_TELL, format!("cannot tell: ship-status: {e}")),
+    }
+}
+
+fn ship_status_on<B: state_store::Backend>(
+    store: &state_store::Contract<B>,
+    oldest_unshipped: impl Fn(u64) -> Option<Result<Option<(u64, u64)>, String>>,
+) -> (i32, String) {
     let said = || -> Result<serde_json::Value, String> {
-        let head = host.store()?.contract().head().map_err(|e| e.to_string())?;
-        let waiting = durability::served_oldest_unshipped(head).transpose()?;
+        let head = store.head().map_err(|e| e.to_string())?;
+        let waiting = oldest_unshipped(head).transpose()?;
         Ok(durability::status_json(head, waiting))
     };
     match said() {

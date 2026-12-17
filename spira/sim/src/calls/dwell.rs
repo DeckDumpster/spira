@@ -66,21 +66,26 @@ fn dwell(at: &Asked, args: &[&str]) -> Result<String, String> {
     let window = number("--window")?.unwrap_or(21_600);
     let landed_after = number("--landed-after")?;
     let (now_s, lc) = (at.world.now() / 1000, at.world.lc());
-    let horizon = now_s.saturating_sub(window);
+    // The store reads its log in whole chunks, so a log older than the window is covered to its start.
+    let floor = now_s as i64 - window as i64;
+    let horizon = lc.first_move_at().map_or(floor, |first| first.min(floor));
     let beads: Vec<Value> = lc
         .rows
         .values()
         .filter(|r| waiting(r.state))
         .map(|r| {
-            json!({
+            let mut waiting = json!({
                 "id": r.bead_id,
                 "repo": lc.repo_of(&r.bead_id),
                 "state": r.state.as_str(),
-                "since": r.since.unwrap_or(0),
+                "since": r.since.or(lc.filed_at(&r.bead_id)).unwrap_or(0),
                 "ask_held": false,
                 "held": !r.holds.is_empty(),
-                "tip": r.tip,
-            })
+            });
+            if let Some(tip) = &r.tip {
+                waiting["tip"] = json!(tip);
+            }
+            waiting
         })
         .collect();
     let mut last: BTreeMap<&str, BTreeMap<&'static str, u64>> = BTreeMap::new();
@@ -90,7 +95,7 @@ fn dwell(at: &Asked, args: &[&str]) -> Result<String, String> {
         let Some(kind) = Kind::of(from, to) else {
             continue;
         };
-        if when >= horizon {
+        if when as i64 >= floor {
             let newest = last.entry(repo).or_default().entry(kind.name()).or_default();
             *newest = (*newest).max(when);
         }
@@ -98,19 +103,23 @@ fn dwell(at: &Asked, args: &[&str]) -> Result<String, String> {
             landed
                 .entry(repo)
                 .or_default()
-                .push(json!({ "at": when, "commit": "" }));
+                .push(json!({ "at": when, "commit": lc.merged.get(id).map_or("", String::as_str) }));
         }
     }
-    Ok(json!({
+    let mut answer = json!({
+        "rev": lc.history.len(),
         "now": now_s,
         "window_s": window,
         "horizon": horizon,
         "complete": true,
+        "scanned": 0,
         "beads": beads,
         "last": last,
-        "landed_after": landed,
-    })
-    .to_string())
+    });
+    if !landed.is_empty() {
+        answer["landed_after"] = json!(landed);
+    }
+    Ok(answer.to_string())
 }
 
 #[cfg(test)]

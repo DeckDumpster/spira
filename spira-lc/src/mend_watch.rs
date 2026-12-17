@@ -148,7 +148,7 @@ pub(crate) fn run(host: &crate::control::served::Host, args: &[String]) -> (i32,
     answer(&store, args, host.now())
 }
 
-fn answer<B: state_store::Backend>(
+pub(crate) fn answer<B: state_store::Backend>(
     store: &crate::control::store::Store<B>,
     args: &[String],
     now: i64,

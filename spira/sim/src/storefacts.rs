@@ -6,7 +6,7 @@
 use std::sync::{Arc, Mutex};
 
 use decider::{Arg, Ask, Facts, LiveItem};
-use lifecycle::bead::{BeadState, LifecycleRow};
+use lifecycle::bead::{BeadState, HoldKind, LifecycleRow};
 use runtime::facts::FactSource;
 use runtime::journal::Journal;
 use serde_json::{json, Value};
@@ -203,38 +203,74 @@ fn sql_json(v: &Value) -> String {
     }
 }
 
-/// A row as `list` prints it: numbers as text, the hold set and the stack as SQL JSON.
-pub(crate) fn row_json(w: &World, lc: &Lc, r: &LifecycleRow, with_view: bool) -> Value {
+/// The claim verdict of a READY or REWORK row: its blocker, and the stack a claim would carry.
+pub(crate) struct Judged {
+    pub verdict: &'static str,
+    pub blocker: Option<String>,
+    pub stack: lifecycle::bead::Stack,
+}
+
+impl Judged {
+    pub(crate) fn runes(&self) -> Vec<&'static str> {
+        if self.verdict == "claimable" {
+            vec![RUNE]
+        } else {
+            vec![]
+        }
+    }
+}
+
+pub(crate) fn judged(w: &World, lc: &Lc, r: &LifecycleRow) -> Judged {
+    let none = lifecycle::bead::Stack::new;
+    let (verdict, blocker, stack) = if r.holds.iter().any(|h| *h != HoldKind::Wait) {
+        ("held", None, none())
+    } else {
+        match lc.stack_or_blocker(&w.script, &r.bead_id) {
+            Ok(stack) => ("claimable", None, stack),
+            Err(blocker) => ("blocked", Some(blocker), none()),
+        }
+    };
+    Judged {
+        verdict,
+        blocker,
+        stack,
+    }
+}
+
+/// A row as `list` prints it: numbers as text, the hold set and the stack as SQL JSON. A `full`
+/// row carries the claim view and what still blocks it.
+pub(crate) fn row_json(w: &World, lc: &Lc, r: &LifecycleRow, full: bool) -> Value {
     let text = |v: Option<&str>| v.map_or(Value::Null, |s| Value::String(s.into()));
     let number = |v: Option<i64>| v.map_or(Value::Null, |n| Value::String(n.to_string()));
-    let blocked_by: Vec<&String> = w
-        .bead(&r.bead_id)
-        .map(|b| b.blocks.iter().collect())
-        .unwrap_or_default();
-    let blocking: Vec<&&String> = blocked_by
+    let bead = w.bead(&r.bead_id);
+    let blocks = bead.map(|b| b.blocks.clone()).unwrap_or_default();
+    let blocking: Vec<&String> = blocks
         .iter()
         .filter(|b| {
-            lc.rows
+            full && lc
+                .rows
                 .get(b.as_str())
-                .is_none_or(|x| !x.state.is_terminal())
+                .is_some_and(|x| !x.state.is_terminal())
         })
         .collect();
-    let view = match (with_view, r.state) {
+    let view = match (full, r.state) {
         (true, BeadState::Ready | BeadState::Rework) => {
-            let claimable = lc.stack_for(&w.script, &r.bead_id).is_some();
+            let j = judged(w, lc, r);
             json!({
-                "verdict": if claimable { "claimable" } else { "blocked" },
-                "blocker": null,
-                "runes": if claimable { vec![RUNE] } else { vec![] },
+                "verdict": j.verdict,
+                "blocker": j.blocker,
+                "runes": j.runes(),
                 "missing": [],
             })
         }
         _ => Value::Null,
     };
+    let since = r.since.or(lc.filed_at(&r.bead_id));
     json!({
         "bead_id": r.bead_id,
         "state": r.state.as_str(),
         "tip": text(r.tip.as_deref()),
+        "gate_key": text(r.gate_key.as_deref()),
         "holder": text(r.holder.as_deref()),
         "persona": text(r.persona.as_deref()),
         "lease_until": number(r.lease_until),
@@ -242,13 +278,15 @@ pub(crate) fn row_json(w: &World, lc: &Lc, r: &LifecycleRow, with_view: bool) ->
             r.holds.iter().map(|h| Value::String(h.as_str().into())).collect()
         )),
         "reason": text(r.reason.as_deref()),
-        "updated_at": number(Some(r.since.unwrap_or(0))),
+        "updated_at": number(lc.written.get(&r.bead_id).map(|ms| (ms / 1000) as i64)),
         "version": number(Some(r.version as i64)),
         "stack": sql_json(&Value::Object(
             r.stack.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect()
         )),
         "stack_depth": number(Some(i64::from(r.stack_depth))),
-        "since": number(r.since),
+        "since": number(since),
+        "unheld_at": number(r.unheld_at),
+        "waiting_since": number(r.waiting_since),
         "worked_s": number(Some(r.worked_s)),
         "sessions": number(Some(i64::from(r.sessions))),
         "builder_claims": number(Some(i64::from(r.builder_claims))),
@@ -264,11 +302,17 @@ pub(crate) fn row_json(w: &World, lc: &Lc, r: &LifecycleRow, with_view: bool) ->
         "sifted_tip": text(r.sifted_tip.as_deref()),
         "repo": lc.repo_of(&r.bead_id),
         "blocked_by": blocking,
+        "claimable_since": null,
         "claim_view": view,
-        "claim": null,
+        "claim": {
+            "blocks": blocks,
+            "parent": null,
+            "labels": bead.map(|b| b.labels.clone()).unwrap_or_default(),
+        },
         "carried_by": null,
         "manual_hold": null,
         "takeover": null,
+        "ask_since": number(r.ask_since),
         "red_deny": text(r.red_deny.as_deref()),
     })
 }
@@ -444,7 +488,10 @@ mod tests {
         assert_eq!(dwell["window_s"], 600);
         assert!(dwell["horizon"].is_number(), "{told}");
         assert!(dwell["last"].is_object(), "{told}");
-        assert!(dwell["landed_after"].is_object(), "{told}");
+        assert!(
+            dwell.get("landed_after").is_none(),
+            "nothing landed: {told}"
+        );
     }
 
     #[test_id(thq36cb)]

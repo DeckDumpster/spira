@@ -1,5 +1,7 @@
 //! `audits --newest --to-state LANDED`: the time, in seconds, of the newest landing the store recorded.
 
+use serde_json::json;
+
 use crate::storefacts::Asked;
 use lifecycle::bead::BeadState;
 
@@ -13,11 +15,11 @@ pub(crate) fn answer(at: &Asked, argv: &[&str]) -> Option<Result<String, String>
         .history
         .iter()
         .filter(|(_, _, _, to)| to.as_str() == BeadState::Landed.as_str())
-        .map(|(at_ms, ..)| at_ms / 1000)
-        .max();
+        .map(|(at_ms, id, ..)| (at_ms / 1000, id.clone()))
+        .max_by_key(|(secs, _)| *secs);
     Some(Ok(match newest {
-        Some(secs) => format!(r#"{{"newest_at":{secs}}}"#),
-        None => "{}".to_string(),
+        Some((secs, lc_key)) => json!({ "newest_at": secs, "lc_key": lc_key }).to_string(),
+        None => json!({ "newest_at": null }).to_string(),
     }))
 }
 
@@ -36,6 +38,6 @@ mod tests {
             "--window",
             "315360000",
         ];
-        assert_eq!(told(&asked), Ok("{}".to_string()));
+        assert_eq!(told(&asked), Ok(r#"{"newest_at":null}"#.to_string()));
     }
 }
