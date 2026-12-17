@@ -334,6 +334,7 @@ mod tests {
             bead_id: "sp-a".into(),
             correlation: "c-1".into(),
             body: "b".into(),
+            ..EventRecord::default()
         }
     }
 
