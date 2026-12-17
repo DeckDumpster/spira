@@ -17,6 +17,7 @@ const DEFAULT_SILENCE_SECS: u64 = 600;
 #[derive(Default)]
 struct Args {
     saga: Option<PathBuf>,
+    name: Option<String>,
     ask_mode: Option<String>,
     system_bytes: usize,
     cwd: Option<String>,
@@ -38,6 +39,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
         match flag.as_str() {
             "--saga" => a.saga = Some(value.into()),
             "--ask-mode" => a.ask_mode = Some(value),
+            "--tool" => a.name = Some(value),
             "--system-bytes" => {
                 a.system_bytes = value.parse().map_err(|e| format!("{flag}: {e}"))?
             }
@@ -66,6 +68,45 @@ fn end(child: &mut Child) {
     }
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// A saga that, as it opens, leaves the tool and model where the session's commits read them.
+struct Ran<W> {
+    saga: W,
+    dir: Option<PathBuf>,
+}
+
+impl<W: Write> Write for Ran<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.saga.write_all(buf)?;
+        let opened = std::str::from_utf8(buf)
+            .ok()
+            .and_then(|l| saga::Entry::parse(l.trim_end()).ok());
+        if let (Some(dir), Some(saga::Body::SessionOpened { tool, model, .. })) =
+            (&self.dir, opened.map(|e| e.body))
+        {
+            let ran = saga::ran(&tool, model.value().map(String::as_str));
+            if let Err(e) = leave(dir, &ran) {
+                eprintln!("saga-adapter: commits of this session will not name their tool: {e}");
+            }
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.saga.flush()
+    }
+}
+
+/// The box writes this directory too, so a link planted at either name is never followed.
+fn leave(dir: &std::path::Path, ran: &str) -> std::io::Result<()> {
+    let part = dir.join(format!(".ran.{}", std::process::id()));
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&part)?
+        .write_all(ran.as_bytes())?;
+    std::fs::rename(&part, dir.join(system_paths::boxed::RAN_FILE))
 }
 
 pub fn run(args: &[String]) -> std::io::Result<u8> {
@@ -98,18 +139,24 @@ pub fn run(args: &[String]) -> std::io::Result<u8> {
         .stdout(Stdio::piped());
     let set = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     let mut inbox: Box<dyn Inbox> = Box::new(NoInbox);
-    if let (Some(dir), Some(mail), Some(item)) =
-        (&a.work_mail, set(env_names::MAIL), set(env_names::BEAD_ID))
-    {
-        // An executor's worker may not hold the run directory: the session runs without mail.
+    // An executor's worker may not hold the run directory: the session runs without either.
+    let mut work_dir = None;
+    if let Some(dir) = &a.work_mail {
         match std::fs::create_dir_all(dir) {
             Ok(()) => {
                 command.env(system_paths::boxed::MAIL_ENV, dir);
-                inbox = Box::new(SpiraInbox::new(mail.as_ref(), &item, dir));
+                work_dir = Some(dir.clone());
+                if let (Some(mail), Some(item)) = (set(env_names::MAIL), set(env_names::BEAD_ID)) {
+                    inbox = Box::new(SpiraInbox::new(mail.as_ref(), &item, dir));
+                }
             }
             Err(e) => eprintln!("saga-adapter: no mail reaches this session: {e}"),
         }
     }
+    let mut saga = Ran {
+        saga,
+        dir: work_dir,
+    };
     let mut child = match command.spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -119,6 +166,7 @@ pub fn run(args: &[String]) -> std::io::Result<u8> {
     };
     super::forward_signals_to(&child);
     let setup = Setup {
+        tool: a.name,
         task,
         system,
         ask_mode: a.ask_mode,
@@ -131,7 +179,7 @@ pub fn run(args: &[String]) -> std::io::Result<u8> {
         cwd: here,
     };
     let mut wire = ProcessWire::new(&mut child, std::io::stderr());
-    let ended = saga_acp::run(&setup, &mut wire, &fences, inbox.as_mut(), saga.as_mut());
+    let ended = saga_acp::run(&setup, &mut wire, &fences, inbox.as_mut(), &mut saga);
     wire.close();
     end(&mut child);
     Ok(match ended {

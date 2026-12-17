@@ -140,10 +140,45 @@ pub fn read_attempt(path: &Path, mark: &str) -> Result<Option<Vec<Entry>>, Refus
     Ok(Some(got))
 }
 
+/// The tool and model the attempt in `bytes` names ([`crate::ran`]); `None` before it opens.
+fn ran_of(bytes: &[u8]) -> Option<String> {
+    let mut ran: Option<(String, Option<String>)> = None;
+    let opened = bytes.split(|&b| b == b'\n').filter_map(|line| {
+        let line = std::str::from_utf8(line).ok()?;
+        line.contains("\"session_opened\"")
+            .then(|| Entry::parse(line).ok())?
+    });
+    for e in opened {
+        if let Body::SessionOpened { tool, model, .. } = e.body {
+            let model = model.value().cloned();
+            let known = ran.take().and_then(|(_, m)| m);
+            ran = Some((tool, model.or(known)));
+        }
+    }
+    ran.map(|(tool, model)| crate::ran(&tool, model.as_deref()))
+}
+
+/// The tool and model of the current attempt ([`crate::ran`]).
+pub fn read_ran(path: &Path, mark: &str) -> Option<String> {
+    ran_of(&attempt_bytes(path, 0, mark)?.1)
+}
+
 /// The entries within the last `cap` bytes of the current attempt, after checking the attempt
 /// opens as a saga of this version.
 pub fn read_tail(path: &Path, mark: &str, cap: u64) -> Result<Option<Vec<Entry>>, Refusal> {
+    Ok(read_tail_ran(path, mark, cap)?.map(|(_, entries)| entries))
+}
+
+/// [`read_tail`] with the attempt's tool and model, which its head names and the tail may not.
+#[allow(clippy::type_complexity)]
+pub fn read_tail_ran(
+    path: &Path,
+    mark: &str,
+    cap: u64,
+) -> Result<Option<(Option<String>, Vec<Entry>)>, Refusal> {
+    let mut ran = None;
     let Some((start, mut head)) = attempt_bytes(path, 0, mark).map(|(from, b)| {
+        ran = ran_of(&b);
         let lines = if b.starts_with(mark.as_bytes()) { 2 } else { 1 };
         let end = b
             .iter()
@@ -181,7 +216,7 @@ pub fn read_tail(path: &Path, mark: &str, cap: u64) -> Result<Option<Vec<Entry>>
         0
     };
     entries(&bytes[skip..], mark)
-        .map(Some)
+        .map(|e| Some((ran, e)))
         .map_err(|(o, why)| Refusal::at(path, from + skip as u64 + o, why))
 }
 

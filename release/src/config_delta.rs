@@ -151,7 +151,70 @@ impl Delta {
                 }
             }
         }
+        d.carry_sign_ins(layers);
         d
+    }
+
+    /// The `*` paths of the sign-in keys that became `persona.<rune>.sign_ins`, resolved against
+    /// `layers`: each rune's old value is added under the new key and the old keys are dropped by
+    /// name. A rune that ran a declared tool keeps running it, on the sign-in that tool named.
+    fn carry_sign_ins(&mut self, layers: &[Table]) {
+        const OLD: [&str; 3] = [
+            "persona.*.claude_config_dir",
+            "persona.*.tool",
+            "tool.*.signin",
+        ];
+        if !OLD.iter().any(|k| self.removed.iter().any(|r| r == k)) {
+            return;
+        }
+        self.removed.retain(|r| !OLD.contains(&r.as_str()));
+        let names = |table: &str| -> Vec<String> {
+            let mut all: Vec<String> = layers
+                .iter()
+                .filter_map(|t| t.get(table).and_then(Value::as_table))
+                .flat_map(|t| t.keys().cloned())
+                .collect();
+            all.sort();
+            all.dedup();
+            all
+        };
+        let held = |key: &str| layers.iter().rev().find_map(|t| get(t, key));
+        let mut drop_key = |key: String, removed: &mut Vec<String>| {
+            if held(&key).is_some() && !removed.contains(&key) {
+                removed.push(key);
+            }
+        };
+        for rune in names("persona") {
+            let dirs = format!("persona.{rune}.claude_config_dir");
+            let tool = format!("persona.{rune}.tool");
+            let entry = |tool: &str, path: &str| Value::String(format!("{tool}:{path}"));
+            let on_tool = held(&tool).and_then(Value::as_str).and_then(|name| {
+                let signin = held(&format!("tool.{name}.signin"))?.as_str()?;
+                Some(vec![entry(name, signin)])
+            });
+            let on_claude = || -> Vec<Value> {
+                let listed = match held(&dirs) {
+                    Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).collect(),
+                    Some(v) => v.as_str().into_iter().collect(),
+                    None => Vec::new(),
+                };
+                listed
+                    .into_iter()
+                    .filter(|d: &&str| !d.is_empty())
+                    .map(|d| entry(spira_config::CLAUDE_TOOL, d))
+                    .collect()
+            };
+            let entries = on_tool.unwrap_or_else(on_claude);
+            let key = format!("persona.{rune}.sign_ins");
+            if !entries.is_empty() && held(&key).is_none() {
+                self.added.insert(key, Value::Array(entries));
+            }
+            drop_key(dirs, &mut self.removed);
+            drop_key(tool, &mut self.removed);
+        }
+        for name in names("tool") {
+            drop_key(format!("tool.{name}.signin"), &mut self.removed);
+        }
     }
 
     pub fn render(&self) -> String {

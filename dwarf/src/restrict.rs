@@ -13,6 +13,8 @@
 //! so its `<bead-id> [-- cmd args...]` CLI shape is dropped. What is kept is the one property a test
 //! can hold it to: the exact set of variables the model's process sees.
 
+use crate::ports::{s, Exec};
+use spira_config::{SignInEntry, CLAUDE_TOOL};
 use spira_provider_sdk::env_names;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -226,16 +228,24 @@ pub fn declared_env(
 /// The one variable that puts a rune's sessions on its own Claude sign-in.
 pub const SIGN_IN_VAR: &str = "CLAUDE_CONFIG_DIR";
 
-/// The directory a session signs in on, and the one line saying why when it was picked from a list.
+/// The sign-in a session runs on, and the one line saying why when it was picked from a list.
+#[derive(Debug, Clone)]
 pub struct SignIn {
+    /// A Claude config directory, or the host directory or podman volume of another tool's sign-in.
     pub dir: std::path::PathBuf,
+    /// `None` for a Claude sign-in; else the declared tool the session runs on.
+    pub tool: Option<(String, spira_config::ToolSection)>,
     pub pick_line: Option<String>,
 }
 
-/// The Claude config directory the rune's session signs in on. `None` when the key is unset; one
-/// listed directory is used as is; of several, [`crate::account_pick::pick`] takes the open one with
-/// the most capacity left per hour until its reset. The chosen directory must hold a sign-in, else an `Err` refusal: it
-/// never moves on to the next. Never read from the dwarf's own environment.
+impl SignIn {
+    pub fn claude_dir(&self) -> Option<&std::path::Path> {
+        self.tool.is_none().then_some(self.dir.as_path())
+    }
+}
+
+/// The Claude config directory `rune`'s own Claude call signs in on, for a caller that is not a
+/// session: `None` when the rune lists no sign-in. A list with none for Claude Code refuses.
 pub fn sign_in_dir(
     rune: &str,
     spec: &str,
@@ -243,64 +253,197 @@ pub fn sign_in_dir(
     default_pause: &std::path::Path,
     now: i64,
 ) -> Result<Option<SignIn>, String> {
-    sign_in_checked(rune, spec, run, default_pause, now).map_err(|e| e.text)
+    let all = crate::conf::persona_sign_ins(rune, spec)?;
+    let claude: Vec<_> = all.iter().filter(|e| e.is_claude()).cloned().collect();
+    if claude.is_empty() && !all.is_empty() {
+        return Err(format!(
+            "{rune}: persona.{rune}.sign_ins lists no {CLAUDE_TOOL}:<dir> sign-in, and this call runs on Claude Code alone"
+        ));
+    }
+    sign_in_checked(rune, spec, &claude, run, default_pause, now, None, true).map_err(|e| e.text)
 }
 
-/// Why a rune has no sign-in to start on: the line, and for a missing sign-in the typed refusal
-/// the scheduler reads.
+/// Why a rune has no sign-in to start on: the line, and for a missing Claude sign-in the typed
+/// refusal the scheduler reads.
 pub struct SignInRefused {
     pub text: String,
     pub refusal: Option<spira_config::start_refusal::Refusal>,
 }
 
-/// [`sign_in_dir`], its refusal typed.
+/// Whether nothing stops a session on `entry` now: only a Claude sign-in is ever paused.
+pub fn sign_in_open(
+    rune: &str,
+    entry: &SignInEntry,
+    default_pause: &std::path::Path,
+    now: i64,
+) -> bool {
+    !entry.is_claude()
+        || matches!(
+            crate::capacity::pause_state_in(
+                &crate::capacity::pause_path(default_pause, rune, Some(&entry.path)),
+                Some(&entry.path),
+                now
+            ),
+            crate::capacity::PauseState::Open
+        )
+}
+
+/// The sign-in a session takes of `entries`: `None` when there are none (the default Claude
+/// sign-in); one is used as is; of several, [`crate::account_pick::pick`] takes the open one with
+/// the most capacity left per hour until its reset. With `check`, the chosen one must hold its
+/// tool's sign-in, else an `Err` refusal: it never moves on to the next. `tools` asks a podman
+/// volume; it is not needed for a directory. Never read from the dwarf's own environment.
+#[allow(clippy::too_many_arguments)]
 pub fn sign_in_checked(
     rune: &str,
     spec: &str,
+    entries: &[SignInEntry],
     run: &std::path::Path,
     default_pause: &std::path::Path,
     now: i64,
+    tools: Option<&dyn Exec>,
+    check: bool,
 ) -> Result<Option<SignIn>, SignInRefused> {
     let untyped = |text: String| SignInRefused {
         text,
         refusal: None,
     };
-    let dirs = crate::conf::persona_claude_config_dirs(rune, spec).map_err(untyped)?;
-    if dirs.is_empty() {
+    if entries.is_empty() {
         return Ok(None);
     }
+    let paths: Vec<_> = entries.iter().map(|e| e.path.clone()).collect();
     let open = |d: &std::path::Path| {
-        matches!(
-            crate::capacity::pause_state_in(
-                &crate::capacity::pause_path(default_pause, rune, Some(d)),
-                Some(d),
-                now
-            ),
-            crate::capacity::PauseState::Open
-        )
+        entries
+            .iter()
+            .filter(|e| e.path == d)
+            .all(|e| sign_in_open(rune, e, default_pause, now))
     };
     let picked = crate::account_pick::pick(
-        &dirs,
+        &paths,
         &|d| spira_config::claude_usage::read(run, d),
         &open,
         now,
     );
-    let dir = dirs[picked.index].clone();
-    spira_config::claude_signin::check(&dir).map_err(|why| {
-        let d = dir.display();
-        let text = format!("{rune}: persona.{rune}.claude_config_dir names {d}, which holds no Claude sign-in ({why}) — not starting a session. Sign in once: {SIGN_IN_VAR}={d} claude, then /login; or put {rune} back on the default sign-in: spira-config unset persona.{rune}.claude_config_dir \"$SPIRA_TOML\"");
-        SignInRefused {
-            refusal: Some(spira_config::start_refusal::Refusal {
-                kind: spira_config::start_refusal::Kind::SignIn,
-                rune: rune.to_string(),
-                input: d.to_string(),
-                text: text.clone(),
-            }),
-            text,
+    let entry = &entries[picked.index];
+    let labels: Vec<std::path::PathBuf> = entries
+        .iter()
+        .map(|e| match e.is_claude() {
+            true => e.path.clone(),
+            false => e.to_string().into(),
+        })
+        .collect();
+    let pick_line = (entries.len() > 1).then(|| picked.describe(&labels));
+    let dir = entry.path.clone();
+    let d = dir.display();
+    let off = format!("or take the entry off: spira-config set persona.{rune}.sign_ins '<the rest of the list>' \"$SPIRA_TOML\"; or go back to the default sign-in: spira-config unset persona.{rune}.sign_ins \"$SPIRA_TOML\"");
+    if entry.is_claude() {
+        if check {
+            spira_config::claude_signin::check(&dir).map_err(|why| {
+                let text = format!("{rune}: persona.{rune}.sign_ins names {entry}, which holds no Claude Code sign-in ({why}) — not starting a session. Sign in once: {SIGN_IN_VAR}={d} claude, then /login; {off}");
+                SignInRefused {
+                    refusal: Some(spira_config::start_refusal::Refusal {
+                        kind: spira_config::start_refusal::Kind::SignIn,
+                        rune: rune.to_string(),
+                        input: d.to_string(),
+                        text: text.clone(),
+                    }),
+                    text,
+                }
+            })?;
         }
-    })?;
-    let pick_line = (dirs.len() > 1).then(|| picked.describe(&dirs));
-    Ok(Some(SignIn { dir, pick_line }))
+        return Ok(Some(SignIn {
+            dir,
+            tool: None,
+            pick_line,
+        }));
+    }
+    let name = entry.tool.clone();
+    let section = spira_config::load(std::path::Path::new(spec))
+        .map_err(untyped)?
+        .tool
+        .get(&name)
+        .cloned()
+        .ok_or_else(|| {
+            untyped(format!(
+                "{rune}: persona.{rune}.sign_ins names tool {name:?}, which is not declared in {spec}"
+            ))
+        })?;
+    if check {
+        tool_signed_in(&dir, section.signed_in.as_deref(), tools).map_err(|why| {
+            let program = section.command.first().map(String::as_str).unwrap_or_default();
+            let home = match dir.is_absolute() {
+                true => d.to_string(),
+                false => format!("$(podman volume inspect -f '{{{{.Mountpoint}}}}' {d})"),
+            };
+            let program = match program.strip_prefix("~/") {
+                Some(rest) => format!("{home}/{rest}"),
+                None => program.to_string(),
+            };
+            untyped(format!("{rune}: persona.{rune}.sign_ins names {entry}, which holds no {name} sign-in ({why}) — not starting a session. Sign in once, with {name}'s own login: HOME={home} {program}; {off}"))
+        })?;
+    }
+    Ok(Some(SignIn {
+        dir,
+        tool: Some((name, section)),
+        pick_line,
+    }))
+}
+
+/// Whether the host directory or podman volume `at` holds a sign-in: the file the tool's login
+/// writes when it declares one, else anything at all.
+fn tool_signed_in(
+    at: &std::path::Path,
+    marker: Option<&str>,
+    tools: Option<&dyn Exec>,
+) -> Result<(), String> {
+    if at.is_absolute() {
+        return match marker {
+            Some(file) => at
+                .join(file)
+                .is_file()
+                .then_some(())
+                .ok_or_else(|| format!("no {file} in it")),
+            None => std::fs::read_dir(at)
+                .map_err(|e| e.to_string())?
+                .next()
+                .map(drop)
+                .ok_or_else(|| "it is empty".to_string()),
+        };
+    }
+    let tools = tools.ok_or("a podman volume cannot be asked here")?;
+    let volume = at.display().to_string();
+    let found = tools.exec(
+        "podman",
+        &s(&["volume", "inspect", "--format", "{{.Mountpoint}}", &volume]),
+        None,
+        None,
+    );
+    let mountpoint = found.stdout.trim();
+    if !found.success() || mountpoint.is_empty() {
+        return Err(format!("no podman volume {volume}"));
+    }
+    // A volume's files may belong to the box's users, so they are read in podman's own namespace.
+    match marker {
+        Some(file) => {
+            let path = format!("{mountpoint}/{file}");
+            tools
+                .exec("podman", &s(&["unshare", "test", "-f", &path]), None, None)
+                .success()
+                .then_some(())
+                .ok_or_else(|| format!("no {file} in it"))
+        }
+        None => {
+            let listed = tools.exec(
+                "podman",
+                &s(&["unshare", "ls", "-A", mountpoint]),
+                None,
+                None,
+            );
+            (listed.success() && !listed.stdout.trim().is_empty())
+                .then_some(())
+                .ok_or_else(|| "it is empty".to_string())
+        }
+    }
 }
 
 /// The env pair that puts a session on the directory [`sign_in_dir`] found.

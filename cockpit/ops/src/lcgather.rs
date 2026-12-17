@@ -384,11 +384,14 @@ fn read_tail(path: &Path, mark: &str) -> Option<Tail> {
         .duration_since(UNIX_EPOCH)
         .ok()?
         .as_secs() as i64;
-    let lines = match saga::read_tail(path, mark, TAIL_BYTES) {
-        Ok(entries) => tail_lines(&entries?, 2),
-        Err(refusal) => vec![refusal.to_string()],
+    let (ran, lines) = match saga::read_tail_ran(path, mark, TAIL_BYTES) {
+        Ok(read) => {
+            let (ran, entries) = read?;
+            (ran, tail_lines(&entries, 2))
+        }
+        Err(refusal) => (None, vec![refusal.to_string()]),
     };
-    Some(Tail { lines, mtime })
+    Some(Tail { ran, lines, mtime })
 }
 
 fn home_root_and_base(reg: &Registry) -> Result<(String, String), String> {

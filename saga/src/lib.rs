@@ -12,12 +12,18 @@ mod call;
 pub mod make;
 pub mod time;
 pub use attempt::{
-    attempt_bytes, check_output, drop_unterminated, entries, read_attempt, read_tail, Refusal,
+    attempt_bytes, check_output, drop_unterminated, entries, read_attempt, read_ran, read_tail,
+    read_tail_ran, Refusal,
 };
 pub use call::Call;
 
 /// The one version. `spira/saga-version` carries it in a release, so an activation can tell.
 pub const VERSION: u32 = 1;
+
+/// The tool and model that ran, as a commit's trailer, the item's fact and every view say it.
+pub fn ran(tool: &str, model: Option<&str>) -> String {
+    format!("{tool} {}", model.unwrap_or("untold"))
+}
 
 /// The saga beside a session's raw log `<run>/<bead>.log`.
 pub fn saga_path(log: &Path) -> PathBuf {

@@ -172,13 +172,18 @@ impl Tree {
         })
     }
 
-    /// A git directory of the box's own: the host's refs and index, no hooks, no host config,
+    /// A git directory of the box's own: the host's refs and index, none of its hooks or config,
     /// and the host's objects only to read.
     fn private_git(&self, to: &Path) -> Result<(), String> {
         let io = |e: std::io::Error| format!("cannot make the box's git directory: {e}");
-        for d in ["objects", "refs/heads", "info"] {
+        for d in ["objects", "refs/heads", "info", "hooks"] {
             std::fs::create_dir_all(to.join(d)).map_err(io)?;
         }
+        // The one hook the box's commits run, and the host never does.
+        let hook = to.join("hooks/prepare-commit-msg");
+        std::fs::write(&hook, include_str!("../../spira/hooks/prepare-commit-msg")).map_err(io)?;
+        std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .map_err(io)?;
         std::fs::write(to.join("HEAD"), format!("ref: {}\n", self.branch)).map_err(io)?;
         std::fs::write(
             to.join("config"),

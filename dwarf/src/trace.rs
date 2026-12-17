@@ -70,6 +70,7 @@ pub struct Scan {
     opened: bool,
     refused: Option<Refusal>,
     model: Option<String>,
+    tool: Option<String>,
     seen_agent: bool,
     turn_ids: BTreeSet<String>,
     ctx: Option<i64>,
@@ -174,8 +175,9 @@ impl Scan {
 
     fn take(&mut self, at: u64, e: Entry) {
         match e.body {
-            Body::SessionOpened { model, .. } => {
+            Body::SessionOpened { tool, model, .. } => {
                 self.opened = true;
+                self.tool = Some(tool);
                 if let Some(m) = model.value() {
                     self.model = Some(m.clone());
                 }
@@ -336,6 +338,12 @@ impl Scan {
     }
 
     /// [`trace_tail`]'s text for a readable saga.
+    fn ran(&self) -> Option<String> {
+        self.tool
+            .as_deref()
+            .map(|t| saga::ran(t, self.model.as_deref()))
+    }
+
     pub fn render_tail(&self) -> String {
         if let Some(r) = &self.refused {
             return format!("({r})");
@@ -427,10 +435,17 @@ pub fn transcript(path: &Path, mark: &str, reach: Reach, out: &mut dyn Write) ->
             if let Some(r) = scan.refusal() {
                 return Err(refused(r));
             }
+            if let Some(ran) = saga::read_ran(path, mark) {
+                writeln!(out, "{}", redact_line(&named(&ran)))?;
+            }
             writeln!(out, "{}", scan.render_tail())
         }
         Reach::All => whole_transcript(io::BufReader::new(file), path, mark, out),
     }
+}
+
+fn named(ran: &str) -> String {
+    format!("tool: {ran}")
 }
 
 fn whole_transcript(
@@ -441,10 +456,12 @@ fn whole_transcript(
 ) -> io::Result<()> {
     let mut scan = Scan::for_transcript(path, 0, usize::MAX);
     let (mut line, mut wrote, mut offset) = (Vec::new(), false, 0u64);
+    let mut unnamed = true;
     while log.read_until(b'\n', &mut line)? > 0 {
         offset += line.len() as u64;
         if line.starts_with(mark.as_bytes()) {
             scan = Scan::for_transcript(path, offset, usize::MAX);
+            unnamed = true;
             let head = String::from_utf8_lossy(&line);
             writeln!(out, "{}", redact_line(head.trim_end()))?;
             wrote = true;
@@ -453,7 +470,11 @@ fn whole_transcript(
             if let Some(r) = scan.refusal() {
                 return Err(refused(r));
             }
+            // The header of an attempt goes ahead of its first moment, once the model is told.
             while let Some((_, m)) = scan.tail.pop_front() {
+                if let Some(ran) = scan.ran().filter(|_| std::mem::take(&mut unnamed)) {
+                    writeln!(out, "{}", redact_line(&named(&ran)))?;
+                }
                 writeln!(out, "{}", scan.render(&m))?;
                 wrote = true;
             }

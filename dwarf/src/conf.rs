@@ -380,10 +380,10 @@ pub fn persona_launch_policy(
     spira_config::launch::policy_of(&spira_config::load(Path::new(spec))?, name)
 }
 
-/// `persona.<name>.claude_config_dir`: the Claude config directories the rune's sessions may sign
-/// in from, in list order; empty when unset (the default sign-in). A config that cannot be read
-/// is an `Err`, never empty: a rune put on its own account must not fall back to the default one.
-pub fn persona_claude_config_dirs(name: &str, spec: &str) -> Result<Vec<PathBuf>, String> {
+/// `persona.<name>.sign_ins`: the sign-ins the rune's sessions pick from, in list order; empty when
+/// unset (the default Claude sign-in). A config that cannot be read is an `Err`, never empty: a
+/// rune put on its own account must not fall back to the default one.
+pub fn persona_sign_ins(name: &str, spec: &str) -> Result<Vec<spira_config::SignInEntry>, String> {
     if spec.is_empty() {
         return Err("SPIRA_TOML is not set — it names the one source of config".into());
     }
@@ -391,7 +391,7 @@ pub fn persona_claude_config_dirs(name: &str, spec: &str) -> Result<Vec<PathBuf>
     Ok(doc
         .persona
         .get(name)
-        .map(|p| p.claude_config_dirs())
+        .map(|p| p.sign_in_entries())
         .unwrap_or_default())
 }
 
@@ -408,8 +408,7 @@ pub fn resolve_own_agent(persona: &str, agent: &str, path: &str) -> Result<Strin
     })
 }
 
-/// What `persona.<name>` keeps its capacity pauses per: the config directories its sessions sign in
-/// from and the agent program it names, when it does.
+/// What `persona.<name>` keeps its capacity pauses per: the sign-ins its sessions use and the agent program it names, when it does.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PersonaAccounts {
     pub dirs: Vec<PathBuf>,
@@ -429,7 +428,10 @@ impl PersonaAccounts {
 /// [`PersonaAccounts`] of `name` from `spec`; a config that cannot be read is an `Err`.
 pub fn persona_accounts(name: &str, spec: &str) -> Result<PersonaAccounts, String> {
     Ok(PersonaAccounts {
-        dirs: persona_claude_config_dirs(name, spec)?,
+        dirs: persona_sign_ins(name, spec)?
+            .into_iter()
+            .map(|e| e.path)
+            .collect(),
         agent: spira_config::persona_agent(spec, name)?,
     })
 }

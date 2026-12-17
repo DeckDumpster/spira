@@ -22,6 +22,8 @@ use crate::wire::{Recv, Wire};
 const TICK: Duration = Duration::from_millis(200);
 
 pub struct Setup {
+    /// The tool's declared name; unset, the saga says what the tool calls itself.
+    pub tool: Option<String>,
     pub task: String,
     /// The persona's instructions: ahead of the task, and the tool's session option for them.
     pub system: Option<String>,
@@ -62,7 +64,7 @@ pub fn run(
         wrote_at: 0,
         opened: false,
         session: String::new(),
-        tool: String::new(),
+        tool: setup.tool.clone().unwrap_or_default(),
         resumes: false,
         refusals: Vec::new(),
     };
@@ -178,7 +180,10 @@ impl Session<'_> {
         let result = self.ask("initialize", params(&hello)?)?;
         let init: InitializeResponse = typed("initialize response", &result)?;
         self.resumes = init.agent_capabilities.load_session;
-        self.tool = init.agent_info.map(|i| i.name).unwrap_or_default();
+        self.tool = match &self.setup.tool {
+            Some(name) => name.clone(),
+            None => init.agent_info.map(|i| i.name).unwrap_or_default(),
+        };
 
         let mut new = NewSessionRequest::new(self.setup.cwd.clone());
         if let (Some(text), Some(_)) = (
