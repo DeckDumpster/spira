@@ -1,6 +1,6 @@
 #### `content-drift-check` (CORE)
 
-**Trigger:** No period. A change under `lifecycle/` or `planning/`
+**Trigger:** No period. A message on `bead/+/state` whose state or `from` is terminal, on `bead/+/content` or on `ask/#`, and the end of a sustain window
 
 **Reads:** The `content-drift.read` fact of `source-disk`: a `reconcile-content` dry run since the last seq read, and the beads it would close
 

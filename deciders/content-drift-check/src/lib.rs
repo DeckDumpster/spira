@@ -1,12 +1,13 @@
 //! CONTENT DRIFT: the content store holding open, past a slack, beads whose lifecycle row is
-//! terminal is a condition. Each pass reads only beads with a lifecycle event since the last pass
-//! plus those still drifted then.
+//! terminal is a condition. A pass runs when what it compares changed or a sustain window ends, and
+//! reads only beads and asks with a change since the last pass plus those still drifted then.
 
-use decider::{Ask, Decider, Decision, Input, Values};
+use decider::{Ask, Decider, Decision, Event, Input, Outcome, Values};
 use serde::{Deserialize, Serialize};
 
 use crate::host_checks_wire::{turn, Carry, Cond, Probe, Reading};
 use crate::sentinel_wire::EVERY_MS;
+use crate::transition_topics::terminal;
 
 pub const NAME: &str = "content-drift-check";
 /// The message that asks for a `reconcile-content` dry run.
@@ -20,6 +21,9 @@ const MAX_FILE: &str = "SPIRA_CONDITIONS_MAX_FILE";
 pub struct DriftRead {
     pub through: u64,
     pub drifted: Vec<String>,
+    /// When the sustain window the decider armed ends, in ms; the source never says it.
+    #[serde(default)]
+    pub due_ms: Option<u64>,
 }
 
 /// What the source is asked to read: events after `since`, and the beads drifted then.
@@ -56,6 +60,46 @@ pub fn cond(drifted: usize, slack: usize, sustain_secs: i64) -> Option<Cond> {
         priority: 1,
         sustain_secs,
     })
+}
+
+/// What the delivered messages change of what a pass compares.
+#[derive(Default)]
+struct Heard {
+    changed: bool,
+    /// Beads closed or reopened: no lifecycle event names them, so the read is told.
+    content: Vec<String>,
+}
+
+fn heard(delivered: &[String]) -> Heard {
+    #[derive(Deserialize)]
+    struct Told {
+        topic: String,
+        payload: String,
+    }
+    #[derive(Deserialize)]
+    struct Moved {
+        state: String,
+        from: Option<String>,
+    }
+    let mut out = Heard::default();
+    for told in delivered
+        .iter()
+        .filter_map(|d| serde_json::from_str::<Told>(d.strip_prefix("topic:")?).ok())
+    {
+        match told.topic.split('/').collect::<Vec<_>>()[..] {
+            ["bead", id, "content"] => {
+                out.changed = true;
+                out.content.push(id.to_string());
+            }
+            ["bead", _, "state"] => {
+                out.changed |= serde_json::from_str::<Moved>(&told.payload)
+                    .is_ok_and(|m| terminal(&m.state) || m.from.as_deref().is_some_and(terminal));
+            }
+            ["ask", ..] => out.changed = true,
+            _ => {}
+        }
+    }
+    out
 }
 
 #[derive(Clone, Debug, Default)]
@@ -97,6 +141,7 @@ impl Probe for Decide {
 impl Decider for Decide {
     type State = Carry<DriftRead>;
     type Config = Config;
+    const TOPICS: &'static [&'static str] = &["bead/+/state", "bead/+/content", "ask/#"];
 
     fn min_gap_ms(_: &Config) -> u64 {
         EVERY_MS
@@ -118,7 +163,39 @@ impl Decider for Decide {
     }
 
     fn decide(&self, input: &Input<'_, Carry<DriftRead>, Config>) -> Decision<Carry<DriftRead>> {
-        turn::<Decide>(input)
+        let mut carried = input.carried.clone();
+        if matches!(input.event, Event::Woke) {
+            let heard = heard(input.delivered);
+            let due = carried.own.due_ms;
+            // A wake with nothing delivered is the armed deadline or a boot tick.
+            let cause = input.delivered.is_empty()
+                || heard.changed
+                || due.is_some_and(|at| at <= input.now_ms);
+            if !cause {
+                return Decision {
+                    effects: vec![],
+                    carry: carried,
+                    next_wake_ms: due,
+                };
+            }
+            for id in heard.content {
+                if !carried.own.drifted.contains(&id) {
+                    carried.own.drifted.push(id);
+                }
+            }
+        }
+        let mut d = turn::<Decide>(&Input {
+            carried: &carried,
+            ..*input
+        });
+        let read = matches!(
+            input.event,
+            Event::Answered { asked, outcome: Outcome::Succeeded(_) } if asked.name == READ
+        );
+        if let Some(at) = d.next_wake_ms.filter(|_| read) {
+            d.carry.own.due_ms = Some(at);
+        }
+        d
     }
 }
 
@@ -146,6 +223,7 @@ mod tests {
             read: Ok(DriftRead {
                 through,
                 drifted: (0..n).map(|i| format!("sp-{i}")).collect(),
+                due_ms: None,
             }),
             slack: SLACK,
             sustain_secs: SUSTAIN,
@@ -256,6 +334,7 @@ mod tests {
             own: DriftRead {
                 through: 9,
                 drifted: vec!["sp-a".into()],
+                due_ms: None,
             },
         };
         let unanswered = Seen {

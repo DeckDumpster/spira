@@ -1,4 +1,5 @@
-//! Each bead the content writer files, said on `bead/<id>/filed` as the create commits.
+//! What the content writer commits: each bead filed, on `bead/<id>/filed`, and each closed or
+//! reopened, on `bead/<id>/content`.
 
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::OnceLock;
@@ -35,21 +36,40 @@ pub(crate) fn row(
     })
 }
 
-/// Hands the publishing thread a filing; one that cannot be handed is logged and dropped.
 pub(crate) fn filed(row: Value) {
-    let Some(outbox) = OUTBOX.get() else { return };
-    let Some(id) = row.get("id").and_then(Value::as_str).map(str::to_string) else {
+    let Some(id) = row.get("id").and_then(Value::as_str) else {
         return;
     };
-    if outbox
-        .try_send((spira_pub::topics::bead_filed(&id), row))
-        .is_err()
-    {
-        eprintln!("spira-lc serve: publish failed (bead/{id}/filed): the publishing thread has not kept up");
+    hand(spira_pub::topics::bead_filed(id), row);
+}
+
+/// Bead `id` was closed (`closed`) or reopened.
+pub(crate) fn status(id: &str, closed: bool) {
+    let (topic, payload) = status_message(id, closed);
+    hand(topic, payload);
+}
+
+fn status_message(id: &str, closed: bool) -> (String, Value) {
+    let status = if closed { "closed" } else { "open" };
+    (
+        spira_pub::topics::bead_content(id),
+        json!({ "status": status }),
+    )
+}
+
+/// Hands the publishing thread a message; one that cannot be handed is logged and dropped.
+fn hand(topic: String, payload: Value) {
+    let Some(outbox) = OUTBOX.get() else { return };
+    if let Err(e) = outbox.try_send((topic, payload)) {
+        let (std::sync::mpsc::TrySendError::Full((topic, _))
+        | std::sync::mpsc::TrySendError::Disconnected((topic, _))) = e;
+        eprintln!(
+            "spira-lc serve: publish failed ({topic}): the publishing thread has not kept up"
+        );
     }
 }
 
-/// Publishes what [`filed`] is handed as `publisher`. One that could not be built is logged and
+/// Publishes what [`filed`] and [`status`] are handed as `publisher`. One that could not be built is logged and
 /// filings are not published.
 pub(crate) fn serve(publisher: Result<Publisher, String>) {
     let publisher = match publisher {
@@ -93,5 +113,18 @@ mod tests {
         assert_eq!(row["labels"][0], "repo:spira");
         assert_eq!(row["metadata"]["drafted_by"], "sp-req");
         assert_eq!(row["issue_type"], "task");
+    }
+
+    #[test_id(tlqj4pa)]
+    #[test]
+    fn a_close_and_a_reopen_are_said_on_the_beads_content_topic() {
+        for (closed, status) in [(true, "closed"), (false, "open")] {
+            let (topic, payload) = status_message("sp-a", closed);
+            assert!(spira_pub::filter_selects(
+                spira_pub::topics::BEAD_CONTENTS,
+                &topic
+            ));
+            assert_eq!(payload["status"], status);
+        }
     }
 }

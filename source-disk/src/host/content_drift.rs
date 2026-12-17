@@ -30,7 +30,11 @@ pub fn drift_read(text: &str) -> Option<DriftRead> {
                 .map(String::from)
         })
         .collect();
-    Some(DriftRead { through, drifted })
+    Some(DriftRead {
+        through,
+        drifted,
+        due_ms: None,
+    })
 }
 
 fn dry_run(ask: &Since) -> Result<DriftRead, String> {
@@ -75,6 +79,7 @@ mod tests {
             Some(DriftRead {
                 through: 41,
                 drifted: vec!["sp-a".into(), "sp-b".into()],
+                due_ms: None,
             })
         );
         assert_eq!(drift_read("through-seq: 41\nwould close sp-a\n"), None);

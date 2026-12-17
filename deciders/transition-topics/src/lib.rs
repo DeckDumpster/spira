@@ -88,7 +88,7 @@ struct Record {
     version: Option<String>,
 }
 
-fn terminal(state: &str) -> bool {
+pub(crate) fn terminal(state: &str) -> bool {
     matches!(state, "LANDED" | "SUPERSEDED" | "DROPPED" | "DONE")
 }
 

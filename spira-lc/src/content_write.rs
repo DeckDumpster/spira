@@ -344,6 +344,18 @@ impl Mutation {
         &self.id
     }
 
+    /// Whether the bead ends closed (`true`) or open, when this moves it from `was_closed`.
+    fn closes_or_reopens(&self, was_closed: bool) -> Option<bool> {
+        let closed = self.ops.iter().fold(was_closed, |held, op| match op {
+            Op::Status(v) => v == CLOSED,
+            Op::Close { .. } | Op::GateResolve | Op::Supersede { .. } | Op::Duplicate { .. } => {
+                true
+            }
+            _ => held,
+        });
+        (closed != was_closed).then_some(closed)
+    }
+
     fn create(&self) -> Option<&Create> {
         match self.ops.first() {
             Some(Op::Create(c)) => Some(c),
@@ -1306,6 +1318,9 @@ fn serve(w: &Writer, m: &Mutation) -> Result<Option<String>, Failure> {
     let env = env_of(w)?;
     let reach = reach_of(w, &m.seeds())?;
     verbs::transact(&verb_of(&m.argv), w, &m.script_in(db, &env, &reach))?;
+    if let Some(closed) = m.closes_or_reopens(cell(me, "closed") == "1") {
+        crate::filings::status(m.bead(), closed);
+    }
     Ok(Some(m.stdout()))
 }
 
@@ -2706,6 +2721,31 @@ mod tests {
         assert!(s
             .iter()
             .any(|q| q.starts_with("UPDATE `beads`.issues SET status = 'closed'")));
+    }
+
+    #[test_id(th5vx2q)]
+    #[test]
+    fn only_a_write_that_moves_a_bead_between_open_and_closed_says_so() {
+        let moves = |args: &[&str], was| {
+            let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            Mutation::of(&args, None)
+                .expect("a served write")
+                .closes_or_reopens(was)
+        };
+        assert_eq!(moves(&["close", "sp-a"], false), Some(true));
+        assert_eq!(
+            moves(&["supersede", "sp-a", "--with", "sp-b"], false),
+            Some(true)
+        );
+        assert_eq!(
+            moves(&["update", "sp-a", "--status", "open"], true),
+            Some(false)
+        );
+        assert_eq!(
+            moves(&["update", "sp-a", "--status", "in_progress"], false),
+            None
+        );
+        assert_eq!(moves(&["label", "add", "sp-a", "x"], false), None);
     }
 
     #[test_id(txl1md1)]

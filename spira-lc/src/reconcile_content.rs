@@ -142,7 +142,7 @@ struct Close {
 /// bead whose ask is closed, and an epic every one of whose children is terminal. Every pass also
 /// withdraws the open asks [`moot_asks`] finds and closes their decision beads. Dry run unless
 /// `--apply`. `--since-seq N` reads only the work beads and asks with an event after N (plus any
-/// named) and the epics above them, and prints `through-seq: M`.
+/// named) and the epics above them, withdraws only among those, and prints `through-seq: M`.
 ///
 /// Exit: 0 done (or listed) · 2 cannot tell · 3 a bd close failed.
 pub fn reconcile_content(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd) -> Answer {
@@ -169,6 +169,7 @@ pub fn reconcile_content(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd) 
     let mut through = None;
     let mut scope: Option<BTreeSet<String>> = None;
     let mut asked: BTreeSet<String> = only.iter().cloned().collect();
+    let mut moved: Vec<String> = Vec::new();
     if let Some(since) = &since {
         if since.parse::<u64>().is_err() {
             return usage(&format!("{USE} (--since-seq wants a number)"));
@@ -190,7 +191,8 @@ pub fn reconcile_content(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd) 
                 .collect::<Vec<_>>()
         };
         asked.extend(ids("asks"));
-        let mut keys: BTreeSet<String> = ids("keys").into_iter().collect();
+        moved = ids("keys");
+        let mut keys: BTreeSet<String> = moved.iter().cloned().collect();
         keys.extend(only.iter().cloned());
         scope = Some(keys);
     }
@@ -264,11 +266,23 @@ pub fn reconcile_content(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd) 
     // An unreadable ask or epic half is reported after the work beads' closes are written, so
     // it never holds them back.
     let mut unread = Vec::new();
-    let withdrawals = moot_asks(m, if since.is_none() { &only } else { &[] }).unwrap_or_else(|e| {
+    let asked: Vec<String> = asked.into_iter().collect();
+    let withdrawals = match &since {
+        // An ask turns moot without an event of its own only when its work bead ends.
+        Some(_) => {
+            let ended: BTreeSet<String> = moved
+                .into_iter()
+                .filter(|id| recs.get(id).is_some_and(|(st, _)| voiding(st).is_some()))
+                .collect();
+            moot_asks(m, &asked, Some(&ended))
+        }
+        None if !only.is_empty() => moot_asks(m, &only, Some(&BTreeSet::new())),
+        None => moot_asks(m, &[], None),
+    }
+    .unwrap_or_else(|e| {
         unread.push(e);
         Vec::new()
     });
-    let asked: Vec<String> = asked.into_iter().collect();
     let known_asks = if full_pass {
         Some(open_rows.as_slice())
     } else {
@@ -419,18 +433,38 @@ fn shown_ask(m: &mut dyn Machine, id: &str) -> Result<Option<Value>, String> {
     }
 }
 
-/// Each OPEN ask (among `only` when it names any) whose work bead is LANDED, SUPERSEDED or
-/// DROPPED. Not DONE: a design item is DONE while the ask to approve it is still unanswered.
-fn moot_asks(m: &mut dyn Machine, only: &[String]) -> Result<Vec<Withdrawal>, String> {
-    let asks = if only.is_empty() {
-        asks_listed(m, AskState::Open.as_str())?
-    } else {
-        let mut named = Vec::new();
-        for id in only {
-            named.extend(shown_ask(m, id)?.filter(|a| s(a, "state") == AskState::Open.as_str()));
-        }
-        named
-    };
+/// The state `state` names when it ends every ask on its work bead. Not DONE: a design item is
+/// DONE while the ask to approve it is still unanswered.
+fn voiding(state: &str) -> Option<BeadState> {
+    BeadState::from_str(state).filter(|s| {
+        matches!(
+            s,
+            BeadState::Landed | BeadState::Superseded | BeadState::Dropped
+        )
+    })
+}
+
+/// Each moot OPEN ask among `named` and among the asks on a work bead in `on` (`None`: on any
+/// bead). The asks are listed only when `on` could hold one.
+fn moot_asks(
+    m: &mut dyn Machine,
+    named: &[String],
+    on: Option<&BTreeSet<String>>,
+) -> Result<Vec<Withdrawal>, String> {
+    let mut asks = Vec::new();
+    for id in named {
+        asks.extend(shown_ask(m, id)?.filter(|a| s(a, "state") == AskState::Open.as_str()));
+    }
+    if on.is_none_or(|beads| !beads.is_empty()) {
+        asks.extend(
+            asks_listed(m, AskState::Open.as_str())?
+                .into_iter()
+                .filter(|a| {
+                    !named.contains(&s(a, "ask_id"))
+                        && on.is_none_or(|beads| beads.contains(&s(a, "work_bead")))
+                }),
+        );
+    }
     let held: Vec<(String, String)> = asks
         .iter()
         .map(|a| (s(a, "ask_id"), s(a, "work_bead")))
@@ -441,12 +475,8 @@ fn moot_asks(m: &mut dyn Machine, only: &[String]) -> Result<Vec<Withdrawal>, St
     Ok(held
         .into_iter()
         .filter_map(|(ask, work)| {
-            let state = BeadState::from_str(&recs.get(&work)?.0)?;
-            matches!(
-                state,
-                BeadState::Landed | BeadState::Superseded | BeadState::Dropped
-            )
-            .then_some(Withdrawal { ask, work, state })
+            let state = voiding(&recs.get(&work)?.0)?;
+            Some(Withdrawal { ask, work, state })
         })
         .collect())
 }
@@ -894,7 +924,8 @@ pub fn reconcile_asks(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd) -> 
             or_unread(e);
             Vec::new()
         });
-    let withdrawals = moot_asks(m, &only).unwrap_or_else(|e| {
+    let listed = (!only.is_empty()).then(BTreeSet::new);
+    let withdrawals = moot_asks(m, &only, listed.as_ref()).unwrap_or_else(|e| {
         or_unread(e);
         Vec::new()
     });

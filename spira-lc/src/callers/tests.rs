@@ -22,6 +22,10 @@ struct Fake {
     /// Every `event` call, as `(machine, key, expect, version, actor, kind-json)`.
     events: Vec<(String, String, String, String, String, String)>,
     calls: usize,
+    /// Every call's arguments, joined.
+    seen: Vec<String>,
+    /// `(ask, work bead)` of each OPEN ask `list-asks` answers.
+    open_asks: Vec<(String, String)>,
     /// Answer every call with this (a machine that cannot be reached).
     down: bool,
     /// Ask rows on the ask machine, and the `close-ask` calls made against them.
@@ -92,6 +96,7 @@ fn flag(args: &[String], name: &str) -> Option<String> {
 impl Machine for Fake {
     fn call(&mut self, args: &[String]) -> (i32, String) {
         self.calls += 1;
+        self.seen.push(args.join(" "));
         if self.down {
             return (CANNOT_TELL, "cannot tell: down".into());
         }
@@ -272,7 +277,12 @@ impl Machine for Fake {
             }
             "list-asks" => {
                 self.list_asks += 1;
-                (0, "[]".into())
+                let rows: Vec<Value> = self
+                    .open_asks
+                    .iter()
+                    .map(|(a, w)| json!({"ask_id": a, "work_bead": w, "state": "OPEN"}))
+                    .collect();
+                (0, Value::Array(rows).to_string())
             }
             "show-ask" if self.ask_rows.contains(&args[1]) => {
                 let closed = self.ask_closes.iter().any(|c| c[1] == args[1]);
@@ -2811,6 +2821,42 @@ fn reconcile_content_since_seq_reads_only_what_changed_and_nothing_when_nothing_
         reconcile_content(&v(&["--since-seq", "x"]), &mut f, &mut b).code,
         2
     );
+}
+
+/// Two LANDED work beads, each held by an OPEN ask.
+fn two_landed_with_asks() -> Fake {
+    let mut f = Fake {
+        seq: 7,
+        ..Default::default()
+    };
+    for (ask, work) in [("ask-a", "sp-a"), ("ask-b", "sp-b")] {
+        f.bead(work, BeadState::Landed);
+        f.open_asks.push((ask.into(), work.into()));
+    }
+    f
+}
+
+#[test_id(tqk3w8d)]
+#[test]
+fn reconcile_content_since_seq_with_nothing_after_it_lists_no_ask_and_reads_no_record() {
+    let mut f = two_landed_with_asks();
+    let quiet = reconcile_content(&v(&["--since-seq", "7"]), &mut f, &mut FakeBd::default());
+    assert_eq!(quiet.code, APPLIED, "{}", quiet.stderr);
+    assert_eq!(f.seen, ["event-seq --since 7"]);
+}
+
+#[test_id(tz9mf4c)]
+#[test]
+fn reconcile_content_since_seq_withdraws_the_ask_of_a_bead_that_landed_after_it_alone() {
+    let mut f = two_landed_with_asks();
+    f.changed = vec!["sp-a".into()];
+    let ans = reconcile_content(&v(&["--since-seq", "3"]), &mut f, &mut FakeBd::default());
+    assert!(
+        ans.stdout.contains("would withdraw ask ask-a") && !ans.stdout.contains("ask-b"),
+        "{}",
+        ans.stdout
+    );
+    assert!(f.seen.iter().all(|c| !c.contains("sp-b")), "{:?}", f.seen);
 }
 
 #[test_id(trfoexp)]
