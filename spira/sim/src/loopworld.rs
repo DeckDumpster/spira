@@ -430,6 +430,8 @@ pub struct Lc {
     pub history: Vec<(u64, String, String, String)>,
     /// One entry per write to the rows: the bead an applied event named, `None` for a filing.
     pub events: Vec<Option<String>>,
+    /// When each row was last written, in ms.
+    pub written: BTreeMap<String, u64>,
     /// The commit each delivered bead's event recorded.
     pub merged: BTreeMap<String, String>,
     pub refused: Vec<String>,
@@ -566,6 +568,7 @@ impl Lc {
             BeadState::Ready.as_str().into(),
         ));
         self.events.push(None);
+        self.written.insert(id.into(), now);
     }
 
     pub fn event(
@@ -607,6 +610,7 @@ impl Lc {
         }
         self.rows.insert(id.into(), out.row);
         self.events.push(Some(id.into()));
+        self.written.insert(id.into(), now);
         Ok(())
     }
 
@@ -754,6 +758,15 @@ impl Lc {
             .iter()
             .find(|(_, bead, from, _)| bead == id && from == UNFILED)
             .map(|(at_ms, ..)| (at_ms / 1000) as i64)
+    }
+
+    /// When the first state move was made, in epoch seconds.
+    pub(crate) fn first_move_at(&self) -> Option<i64> {
+        self.history
+            .iter()
+            .filter(|(_, _, from, _)| from != UNFILED)
+            .map(|(at_ms, ..)| (at_ms / 1000) as i64)
+            .min()
     }
 
     /// The stack a claim of `id` would carry, or `None` while a blocker is neither finished nor

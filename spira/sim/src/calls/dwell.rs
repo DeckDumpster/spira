@@ -66,7 +66,9 @@ fn dwell(at: &Asked, args: &[&str]) -> Result<String, String> {
     let window = number("--window")?.unwrap_or(21_600);
     let landed_after = number("--landed-after")?;
     let (now_s, lc) = (at.world.now() / 1000, at.world.lc());
-    let horizon = now_s as i64 - window as i64;
+    // The store reads its log in whole chunks, so a log older than the window is covered to its start.
+    let floor = now_s as i64 - window as i64;
+    let horizon = lc.first_move_at().map_or(floor, |first| first.min(floor));
     let beads: Vec<Value> = lc
         .rows
         .values()
@@ -93,7 +95,7 @@ fn dwell(at: &Asked, args: &[&str]) -> Result<String, String> {
         let Some(kind) = Kind::of(from, to) else {
             continue;
         };
-        if when as i64 >= horizon {
+        if when as i64 >= floor {
             let newest = last.entry(repo).or_default().entry(kind.name()).or_default();
             *newest = (*newest).max(when);
         }

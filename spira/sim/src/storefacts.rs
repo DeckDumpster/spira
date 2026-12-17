@@ -278,7 +278,7 @@ pub(crate) fn row_json(w: &World, lc: &Lc, r: &LifecycleRow, full: bool) -> Valu
             r.holds.iter().map(|h| Value::String(h.as_str().into())).collect()
         )),
         "reason": text(r.reason.as_deref()),
-        "updated_at": number(Some(since.unwrap_or(0))),
+        "updated_at": number(lc.written.get(&r.bead_id).map(|ms| (ms / 1000) as i64)),
         "version": number(Some(r.version as i64)),
         "stack": sql_json(&Value::Object(
             r.stack.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect()
