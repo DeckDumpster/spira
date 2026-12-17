@@ -15,6 +15,8 @@ use crate::callers::{
 };
 
 const CHUNK: usize = 100;
+/// The most events one `--since-seq` pass reads, so a cursor far behind still answers as a call.
+pub(crate) const EVENTS_PER_PASS: usize = 500;
 const USE: &str = "reconcile-content [--apply | --dry-run] [--since-seq N] [<bead-id>...]";
 
 pub(crate) fn terminal(state: &str) -> bool {
@@ -142,7 +144,8 @@ struct Close {
 /// bead whose ask is closed, and an epic every one of whose children is terminal. Every pass also
 /// withdraws the open asks [`moot_asks`] finds and closes their decision beads. Dry run unless
 /// `--apply`. `--since-seq N` reads only the work beads and asks with an event after N (plus any
-/// named) and the epics above them, withdraws only among those, and prints `through-seq: M`.
+/// named) and the epics above them, withdraws only among those, and prints `through-seq: M`. It
+/// reads at most [`EVENTS_PER_PASS`] events, and prints `more-events: true` when M is short of the head.
 ///
 /// Exit: 0 done (or listed) · 2 cannot tell · 3 a bd close failed.
 pub fn reconcile_content(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd) -> Answer {
@@ -170,11 +173,18 @@ pub fn reconcile_content(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd) 
     let mut scope: Option<BTreeSet<String>> = None;
     let mut asked: BTreeSet<String> = only.iter().cloned().collect();
     let mut moved: Vec<String> = Vec::new();
+    let mut more = false;
     if let Some(since) = &since {
         if since.parse::<u64>().is_err() {
             return usage(&format!("{USE} (--since-seq wants a number)"));
         }
-        let (rc, out) = m.call(&["event-seq".into(), "--since".into(), since.clone()]);
+        let (rc, out) = m.call(&[
+            "event-seq".into(),
+            "--since".into(),
+            since.clone(),
+            "--limit".into(),
+            EVENTS_PER_PASS.to_string(),
+        ]);
         let Some(tail) = (rc == 0)
             .then(|| serde_json::from_str::<Value>(out.trim()).ok())
             .flatten()
@@ -182,6 +192,7 @@ pub fn reconcile_content(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd) 
             return cannot(format!("event-seq unreadable: {}", out.trim()));
         };
         through = tail["seq"].as_u64();
+        more = tail["more"].as_bool() == Some(true);
         let ids = |field: &str| {
             tail[field]
                 .as_array()
@@ -392,6 +403,9 @@ pub fn reconcile_content(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd) 
     }
     if let Some(seq) = through {
         lines.push(format!("through-seq: {seq}"));
+    }
+    if more {
+        lines.push("more-events: true".into());
     }
     lines.push(format!(
         "reconcile-content: {done} {}",
