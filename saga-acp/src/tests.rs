@@ -640,3 +640,23 @@ fn a_call_the_hook_judged_is_not_judged_again_and_one_it_never_saw_ends_the_sess
     };
     assert!(why.contains("c2 without its hook"), "{why}");
 }
+
+// covers: UC-safety-fences-39
+#[test_id(tacps13)]
+#[test]
+fn a_call_the_tool_runs_although_its_hook_refused_it_ends_the_session() {
+    let (hook, _answers) = asking(&[("c1", "define_subagent", json!({}), json!({}))]);
+    let mut script = opening(&["agent"]);
+    script.extend([
+        update(
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1",
+            "status": "completed"}),
+        ),
+        stopped(3),
+    ]);
+    let (end, _, _) = hooked(script, hook);
+    let End::Harness(why) = end else {
+        panic!("{end:?}")
+    };
+    assert!(why.contains("although its hook refused"), "{why}");
+}

@@ -116,6 +116,13 @@ fn hook() -> i32 {
         let reason = format!("the call could not be put to the fences: {why}");
         serde_json::json!({"decision": "deny", "reason": reason}).to_string()
     });
+    // Only an allowed call leaves the commands stopped, for `PostToolUse` to continue.
+    let said: serde_json::Value = serde_json::from_str(&answer).unwrap_or_default();
+    if said["decision"] != "allow" {
+        if let Err(why) = commands("CONT") {
+            eprintln!("box hook: {why}");
+        }
+    }
     println!("{answer}");
     0
 }
@@ -197,9 +204,6 @@ fn ask_the_fences() -> Result<String, String> {
     door.read_to_string(&mut answer).map_err(io)?;
     let read: serde_json::Value =
         serde_json::from_str(&answer).map_err(|e| format!("no answer: {e}"))?;
-    if takes_a_path && read["decision"] != "allow" {
-        commands("CONT")?;
-    }
     Ok(read.to_string())
 }
 

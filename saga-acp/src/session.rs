@@ -515,20 +515,23 @@ impl Session<'_> {
         Ok(())
     }
 
-    /// A tool with a hook ran nothing the hook did not ask about: a hook that is off or was
+    /// A tool with a hook ran nothing the hook did not ask about and allow: a hook that is off or was
     /// skipped leaves the session unfenced, so it ends.
     fn judged_by_hook(&mut self, update: &Value) -> Result<(), String> {
         let id = update["toolCallId"].as_str().unwrap_or_default();
         // A call that failed with an exit code ran too.
         let ran = update["status"] == "completed"
             || update["status"] == "failed" && update["rawOutput"]["exit_code"].is_i64();
-        if self.hook.is_none() || !ran || self.hooked.contains_key(id) {
+        if self.hook.is_none() || !ran {
             return Ok(());
         }
+        let how = match self.hooked.get(id) {
+            Some((_, Verdict::Allow)) => return Ok(()),
+            Some(_) => "although its hook refused it",
+            None => "without its hook asking the fences",
+        };
         self.write()?;
-        Err(format!(
-            "the tool ran call {id} without its hook asking the fences"
-        ))
+        Err(format!("the tool ran call {id} {how}"))
     }
 
     /// The call's input with the tool's view of the work tree turned into the fences'.
