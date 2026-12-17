@@ -686,18 +686,17 @@ pub fn send_with(
     if let Some(g) = repeat_guard.take() {
         repeat::repeat_stamp(g);
     }
-    if is_operator
-        && (args.kind == "question" || args.kind == "decision") && !x_bead.is_empty() {
-            let _ = index_record(
-                &env.index_file,
-                &mailbox,
-                &format!("{msgid}@spira"),
-                &x_bead,
-                args.kind,
-                args.default,
-                work_bead,
-            );
-        }
+    if is_operator && (args.kind == "question" || args.kind == "decision") && !x_bead.is_empty() {
+        let _ = index_record(
+            &env.index_file,
+            &mailbox,
+            &format!("{msgid}@spira"),
+            &x_bead,
+            args.kind,
+            args.default,
+            work_bead,
+        );
+    }
 
     let x_bead = Some(x_bead).filter(|b| !b.is_empty());
     let ask_bead = x_bead.clone().filter(|_| asks);
