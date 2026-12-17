@@ -364,14 +364,15 @@ tmux_shim_dir() { printf '%s' "$SPIRA_RUN/concierge-tmux-shim"; }
 
 # The session's own hooks: PreToolUse refuses a raw PR against a registered repo
 # (hooks/concierge-raw-pr-fence.sh) and shows the statutes governing a decision command
-# first (hooks/statute-check-hook.sh). The channel plugin is installed disabled and enabled
-# only here, so no other session on the box starts its server.
+# first (hooks/statute-check-hook.sh), which PostCompact tells of a compaction. The channel plugin
+# is installed disabled and enabled only here, so no other session on the box starts its server.
 session_settings() {
     python3 -c '
 import json, sys
 h = lambda p, t: [{"hooks": [{"type": "command", "command": p, "timeout": t}]}]
 print(json.dumps({"hooks": {
-    "PreToolUse": [{"matcher": "Bash", "hooks": h(sys.argv[1] + "/concierge-raw-pr-fence.sh", 30)[0]["hooks"] + h(sys.argv[1] + "/statute-check-hook.sh", 30)[0]["hooks"]}]},
+    "PreToolUse": [{"matcher": "Bash", "hooks": h(sys.argv[1] + "/concierge-raw-pr-fence.sh", 30)[0]["hooks"] + h(sys.argv[1] + "/statute-check-hook.sh", 30)[0]["hooks"]}],
+    "PostCompact": h(sys.argv[1] + "/statute-check-hook.sh --compacted", 30)},
     "enabledPlugins": {"spira-sub@spira": True}}))' \
         "$SPIRA_RELEASE/spira/hooks"
 }

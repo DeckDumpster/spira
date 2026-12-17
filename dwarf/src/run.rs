@@ -3907,11 +3907,12 @@ pub fn dwarf_settings(
             habit_hook(&habits_bin, HABITS_STOP_TIMEOUT_S)
         ));
     }
+    let statutes = home.join("hooks").join("statute-check-hook.sh");
     let mut pre = Vec::new();
     for p in [
         fence.clone(),
         home.join("hooks").join("dwarf-amend-block.sh"),
-        home.join("hooks").join("statute-check-hook.sh"),
+        statutes.clone(),
         home.join("script-running-guard.sh"),
     ] {
         if !is_executable(&p) {
@@ -3944,6 +3945,12 @@ pub fn dwarf_settings(
         bash_group = Some(format!(
             "{{\"matcher\": \"Bash\", \"hooks\": [{}]}}",
             command_hook(&format!("{dwarf} bash-stdin"), 5)
+        ));
+    }
+    if is_executable(&statutes) {
+        hooks.push_str(&format!(
+            ", \"PostCompact\": [{{\"hooks\": [{}]}}]",
+            fence_hook(&format!("{} --compacted", statutes.display()))
         ));
     }
     if !pre.is_empty() {
@@ -4082,6 +4089,12 @@ mod tests {
         let hook = d.join("hooks").join("statute-check-hook.sh");
         testkit::write_exe(&hook, "#!/bin/sh\n");
         assert_eq!(pre(&d), [hook.display().to_string()]);
+        let json = dwarf_settings(&d, Path::new("r/run"), None, false, None, None, None);
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            v["hooks"]["PostCompact"][0]["hooks"][0]["command"],
+            format!("{} --compacted", hook.display())
+        );
     }
 
     #[test_id(tqm7qpq)]

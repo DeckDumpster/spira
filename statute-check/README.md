@@ -17,6 +17,7 @@ started by the Concierge's and the dwarves' session settings.
 | `statute-check [opts] <description…>` | rank the statutes against free text |
 | `statute-check [opts] --command <cmdline> [--context <text>]` | rank against a command and its context |
 | `statute-check hook [opts]` | the hook: a tool-use payload on standard input, a decision on standard output |
+| `statute-check hook --compacted [opts]` | a PostCompact payload on standard input: forget what that session was shown |
 
 Options: `--dir <shelf>`, `--vocab <file>`, `--max <n>` (default 5), and for the hook `--state <dir>`,
 `--log <file>`, `--doors <file>`, `--doors-log <file>`.
@@ -30,7 +31,7 @@ Options: `--dir <shelf>`, `--vocab <file>`, `--max <n>` (default 5), and for the
 The hook always exits 0; its answer is the JSON it prints.
 
 **Library.** `load_shelf`, `Vocab`, `rank`, `render`; `hook::{find, decide, response, Inputs,
-Outcome}`; `doors::{Registry, Resource, parse, glob}`.
+Outcome, compacted}`; `doors::{Registry, Resource, parse, glob}`.
 
 **Config keys.** `SPIRA_STATUTE_DIR` (the shelf) and `SPIRA_RUN`. Environment: `STATUTE_CHECK_CONSIDERED`
 (the override reason) and `SPIRA_RUNE` (the persona, for the log).
@@ -38,13 +39,15 @@ Outcome}`; `doors::{Registry, Resource, parse, glob}`.
 **Files it reads.** `spira/statute-vocab` (synonym sets) and `spira/doors.toml` (the doors registry).
 
 **Hook.** `spira/hooks/statute-check-hook.sh` finds the program in the release and runs `statute-check
-hook`. The Concierge's launcher and the dwarf's session settings register it before every shell command.
+hook`. The Concierge's launcher and the dwarf's session settings register it before every shell command, and
+with `--compacted` after every compaction.
 
 ## State it owns
 
 | What | Format |
 |---|---|
-| `<run>/statute-check/<session>/<class>` | one file per session and decision class holding the time it was last shown |
+| `<run>/statute-check/<session>/<door class>` | the time a door's tool was last shown |
+| `<run>/statute-check/<session>/statutes/<reader>/<slug>` | the statute text shown to the session, or to one of its subagents |
 | `<run>/statute-check/overrides.log` | tab-separated: time, session, classes, reason, command |
 | `<run>/doors.log` | tab-separated: time, persona, resource, tool, event (`blocked`, `retried`, `override`, `used-door`), reason |
 
@@ -82,16 +85,19 @@ recognised as touching the resource (command words, path globs, git refs, system
 programs, or a tracer attached to a named program) and whether only writes count. A segment that touches a
 resource without using its door gets the class `door:<name>`. A segment that uses the door passes silently.
 
-**Show once, then pass.** For each class in a command the hook checks whether it was shown in this session
-within the last 600 seconds.
+**Show once, then name.** A statute's text is shown to a session once; a subagent has its own context and
+is shown it separately. An amended statute counts as not shown, and so does every statute after the session's
+context is compacted.
 
-- A class not yet shown: the command is blocked. The reply contains, for a door, a pointer to the tool and
-  its usage, and for a decision verb the up to four statutes that rank highest against the command and its
-  description, in full. The time is recorded.
-- All classes already shown: the command passes, with the same statutes attached as context.
+- A statute not yet shown: the command is blocked. The reply holds the text of the statutes not yet shown,
+  from the up to four that rank highest against the command and its description, and the names of the rest.
+- All of them already shown: the command passes, with their names and the command that prints one in full (`work law <slug>` for a
+  dwarf, `rule.sh show <slug>` for the Concierge).
 - No statute ranks and no door is touched: the command passes untouched.
 
-The retry of the same command therefore goes through. The hook is a prompt to read, not a lock.
+A door's pointer to its tool and usage is shown by a block too, and again once 600 seconds have passed.
+The retry of the same command goes through. The hook is a prompt to read, not a lock. What a caller that names
+no session was shown lapses after 600 seconds.
 
 **Override.** A reason given as `STATUTE_CHECK_CONSIDERED="<slugs read, and why this complies>"`, either as
 a prefix on the command or in the environment, passes the command at once and is written to the overrides
@@ -103,7 +109,7 @@ log, and to the doors log for a door class.
 |---|---|---|
 | shelf missing or empty, command is a decision verb | block: the law cannot be shown, so the decision is not made unread | restore the shelf, or override with a reason |
 | shelf missing, command only touches a door | the door pointer is still shown | — |
-| `SPIRA_RUN` unresolvable | block: the window cannot be kept | fix the configuration |
+| `SPIRA_RUN` unresolvable | block: what a session was shown cannot be kept | fix the configuration |
 | vocabulary unreadable | a note on standard error; ranking proceeds without synonyms | restore the file |
 | doors registry unreadable | a note on standard error; resources are not matched | restore the file |
 | payload is not JSON or not a shell command | pass, silently | — |
@@ -111,7 +117,7 @@ log, and to the doors log for a door class.
 
 ## How it is tested
 
-Unit tests cover command splitting and classification, the window, the override and the doors registry
+Unit tests cover command splitting and classification, show-once, the override and the doors registry
 (`doors/tests.rs`), including that each door's usage text appears verbatim in the file `usage_in` names.
 `tests/cli.rs` (feature `integration`) runs the built program against the shipped shelf and vocabulary:
 ranking of a known case, the empty-shelf refusal, block then pass for a decision verb, and a hand move of

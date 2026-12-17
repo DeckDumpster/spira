@@ -169,7 +169,7 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
   [state-store-sqlite](../state-store-sqlite/README.md)
 - **Dead-man**: the alarms pass's check that the goodput pass is still running. [incident](../incident/README.md)
 - **Decision class**: a kind of shell command the statute hook treats as a decision and shows statutes
-  for, once per 600-second window. [statute-check](../statute-check/README.md)
+  for; each statute's text is shown to a session once, until compaction. [statute-check](../statute-check/README.md)
 - **Decline**: a dwarf exiting 0 before claiming (capacity, halted, stopped, draining, paused).
   [dwarf](../dwarf/README.md)
 - **Delivery**: one attempt to land a bead, with its own state machine. [lifecycle](components/lifecycle.md)

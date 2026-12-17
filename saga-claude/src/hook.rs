@@ -32,6 +32,24 @@ pub fn hook_call(payload: &str) -> Result<Call, String> {
     })
 }
 
+/// The subagent a hook's payload was raised in; `None` is the session itself.
+pub fn hook_agent(payload: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(payload).ok()?;
+    let id = v.get("agent_id")?.as_str()?;
+    (!id.is_empty()).then(|| id.to_string())
+}
+
+/// The session of a hook's payload that carries no call, such as PostCompact's.
+pub fn hook_session(payload: &str) -> Result<String, String> {
+    let v: Value =
+        serde_json::from_str(payload).map_err(|e| format!("a payload that is not JSON: {e}"))?;
+    v.get("session_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| "a payload with no session_id".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -56,5 +74,15 @@ mod tests {
             let e = hook_call(payload).unwrap_err();
             assert!(e.contains(why), "{payload}: {e}");
         }
+    }
+
+    #[test_id(t9v5ash)]
+    #[test]
+    fn a_payload_tells_its_session_and_subagent() {
+        let p = r#"{"session_id":"s","agent_id":"a","hook_event_name":"PostCompact"}"#;
+        assert_eq!(hook_session(p), Ok("s".into()));
+        assert_eq!(hook_agent(p), Some("a".into()));
+        assert_eq!(hook_agent(r#"{"session_id":"s"}"#), None);
+        assert!(hook_session("{}").is_err());
     }
 }

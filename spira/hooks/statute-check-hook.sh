@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# statute-check-hook.sh — PreToolUse hook (Bash) for the Concierge and persona sessions: the first
-# decision command of each verb class in a window is refused with the governing statutes in full;
-# the retry passes. The logic is `statute-check hook`; this finds the binary and hands over.
+# statute-check-hook.sh — PreToolUse hook (Bash) for the Concierge and persona sessions: a decision
+# command governed by a statute not yet shown is refused with its text; the retry passes. With
+# --compacted it is the PostCompact hook. The logic is `statute-check hook`; this hands over.
 # INPUT: a PreToolUse payload on stdin, or with --call a call-started line.
 # Override: STATUTE_CHECK_CONSIDERED="<slugs read, and why this complies>", logged.
 set -uo pipefail

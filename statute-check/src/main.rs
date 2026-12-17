@@ -4,7 +4,7 @@ use statute_check::{load_shelf, rank, render, Vocab};
 use std::io::Read;
 use std::path::PathBuf;
 
-const USAGE: &str = "usage: statute-check [opts] <description...>\n       statute-check [opts] --command <cmdline> [--context <text>]\n       statute-check hook [--call] [opts]    (PreToolUse payload, or call-started line, on stdin)\n\nopts: --dir <shelf>  --vocab <file>  --max <n>  --state <dir>  --log <file>  --doors <file>  --doors-log <file>\nPrints the statutes in force that govern the text, best first, each in full. Exit 1 when none\ngovern it; exit 2 when the shelf cannot be read.";
+const USAGE: &str = "usage: statute-check [opts] <description...>\n       statute-check [opts] --command <cmdline> [--context <text>]\n       statute-check hook [--call] [opts]    (PreToolUse payload, or call-started line, on stdin)\n       statute-check hook --compacted [opts]    (PostCompact payload on stdin)\n\nopts: --dir <shelf>  --vocab <file>  --max <n>  --state <dir>  --log <file>  --doors <file>  --doors-log <file>\nPrints the statutes in force that govern the text, best first, each in full. Exit 1 when none\ngovern it; exit 2 when the shelf cannot be read.";
 
 struct Opts {
     dir: Option<PathBuf>,
@@ -17,6 +17,8 @@ struct Opts {
     command: Option<String>,
     /// `--call`: the hook's stdin is a call-started line, not a PreToolUse payload.
     call: bool,
+    /// `--compacted`: the session's context was compacted.
+    compacted: bool,
     context: String,
     words: Vec<String>,
 }
@@ -32,6 +34,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         max: 5,
         command: None,
         call: false,
+        compacted: false,
         context: String::new(),
         words: Vec::new(),
     };
@@ -55,6 +58,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
                     .map_err(|_| "--max needs a number".to_string())?
             }
             "--call" => o.call = true,
+            "--compacted" => o.compacted = true,
             "--command" => o.command = Some(val("--command")?),
             "--context" => o.context = val("--context")?,
             "-h" | "--help" => return Err(String::new()),
@@ -118,6 +122,16 @@ fn run_hook(o: &Opts) -> i32 {
     if let Err(e) = std::io::stdin().read_to_string(&mut raw) {
         return unread(&format!("an input that cannot be read: {e}"));
     }
+    if o.compacted {
+        let done = saga_claude::hook_session(&raw).and_then(|session| {
+            let state = cfg_path(&o.state, "SPIRA_RUN", "statute-check")?;
+            hook::compacted(&state, &session).map_err(|e| format!("{}: {e}", state.display()))
+        });
+        return match done {
+            Ok(()) => 0,
+            Err(why) => unread(&why),
+        };
+    }
     let read = if o.call {
         saga::Call::read(&raw)
     } else {
@@ -155,7 +169,7 @@ fn run_hook(o: &Opts) -> i32 {
     let log = cfg_path(&o.log, "SPIRA_RUN", "statute-check/overrides.log");
     let doors_log = cfg_path(&o.doors_log, "SPIRA_RUN", "doors.log");
     let (Ok(state), Ok(log), Ok(doors_log)) = (state, log, doors_log) else {
-        println!("{}", hook::response(&hook::Outcome::Block("statute-check: SPIRA_RUN is not resolvable, so the window cannot be kept; a decision is not made unread.".into())));
+        println!("{}", hook::response(&hook::Outcome::Block("statute-check: SPIRA_RUN is not resolvable, so what a session has been shown cannot be kept; a decision is not made unread.".into())));
         return 0;
     };
     let now = std::time::SystemTime::now()
@@ -166,7 +180,16 @@ fn run_hook(o: &Opts) -> i32 {
         .session
         .clone()
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "session".into());
+        .unwrap_or_else(|| hook::ANONYMOUS.into());
+    let agent = (!o.call).then(|| saga_claude::hook_agent(&raw)).flatten();
+    // A persona's tool list admits `work`; the Concierge has no bead to run it from.
+    let reader = match persona.as_deref() {
+        Some(p) if p != "concierge" => "work law".to_string(),
+        _ => cfg_path(&None, "SPIRA_RELEASE", "rule.sh").map_or_else(
+            |_| "rule.sh show".to_string(),
+            |p| format!("{} show", p.display()),
+        ),
+    };
     let outcome = hook::decide(
         &Inputs {
             command,
@@ -176,6 +199,8 @@ fn run_hook(o: &Opts) -> i32 {
                 .and_then(|v| v.as_str())
                 .unwrap_or(""),
             session: &session,
+            agent: agent.as_deref(),
+            reader: &reader,
             persona: persona.as_deref().unwrap_or("unknown"),
             own_bead: own_bead.as_deref(),
             cwd,

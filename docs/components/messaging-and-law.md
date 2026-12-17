@@ -76,10 +76,10 @@ as context after each tool call.
    failure before the statute is readable rolls the store back.
 2. When a session starts, its prompt includes the core statutes in full and the rest as a list of slugs
    (`rule render-memories`, and the equivalent in `dwarf`).
-3. Before each shell command, the `statute-check` hook classifies the command. For a decision verb seen for
-   the first time in ten minutes it blocks once and prints the statutes that rank highest against the
-   command. The retry passes. A command that touches a guarded resource without its sanctioned tool is
-   stopped once the same way and shown the tool.
+3. Before each shell command, the `statute-check` hook classifies the command. For a decision verb it ranks the statutes
+   against the command; if the session has not been shown one of them since its context was last compacted,
+   it blocks once and prints that text. Statutes already shown are named only. The retry passes. A command that touches a guarded resource without its sanctioned tool is
+   stopped once and shown the tool, again after ten minutes.
 4. Outgoing mail to the operator or Concierge, new beads and builder plans are matched against the statute
    registry (`spira/statute-guards`) by `bead::statute`, which either shows a statute or refuses.
 5. When an incident is raised, `sop match` (or `watchd`, using the library) finds runbooks whose `MATCH`
