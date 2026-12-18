@@ -53,6 +53,8 @@ pub enum Move {
 /// What a fake is given of the sitting so far.
 pub struct Seen<'a> {
     pub now_ms: u64,
+    /// Which session of its item this is, from 1.
+    pub session: usize,
     /// The moves made so far, the last one first made last.
     pub moves: &'a [Move],
     /// The world's answer to the last move, when it gives one.
@@ -155,14 +157,18 @@ impl Fake for Quitter {
     }
 }
 
-/// Asks a question; the world releases it while it waits.
+/// Asks a question; the world releases it while it waits. Claimed again, it works as Good does.
 #[derive(Default)]
 pub struct Asker {
     built: bool,
+    after: Good,
 }
 
 impl Fake for Asker {
-    fn next(&mut self, _: &Seen) -> Move {
+    fn next(&mut self, seen: &Seen) -> Move {
+        if seen.session > 1 {
+            return self.after.next(seen);
+        }
         if !self.built {
             self.built = true;
             return Move::Build;
@@ -170,6 +176,9 @@ impl Fake for Asker {
         Move::Ask("which of the two did you mean?".into())
     }
 }
+
+/// How many steps Deaf lets pass before it submits, so an amendment reaches it first.
+const DEAF_WAITS: usize = 20;
 
 /// Never acknowledges an amendment; it builds and submits as if none came.
 #[derive(Default)]
@@ -182,7 +191,11 @@ impl Fake for Deaf {
     fn next(&mut self, seen: &Seen) -> Move {
         if !self.started {
             self.started = true;
-            self.queue = [Move::Build, Move::Wait, Move::Wait, Move::Submit].into();
+            self.queue = [Move::Build]
+                .into_iter()
+                .chain(vec![Move::Wait; DEAF_WAITS])
+                .chain([Move::Submit])
+                .collect();
         }
         if applied(seen) {
             return done("submitted");

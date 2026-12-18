@@ -2601,8 +2601,14 @@ impl Run {
             if let Some(text) = &e.refusal {
                 if !self.refused.iter().any(|r| r.contains(text.as_str())) {
                     return Some(format!(
-                        "{bead}: no refusal holds {text:?}: {:?}",
-                        self.refused
+                        "{bead}: no refusal holds {text:?}: {:?}; the moves of {bead}: {:?}, of its neighbours: {:?}",
+                        self.refused,
+                        self.lifecycle_of(bead),
+                        self.history
+                            .iter()
+                            .filter(|(_, id, _, _)| id != bead)
+                            .map(|(at, id, _, to)| format!("{id}@{at} {to}"))
+                            .collect::<Vec<_>>()
                     ));
                 }
             }

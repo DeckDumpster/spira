@@ -1,0 +1,21 @@
+# An amendment reaches a builder that never acknowledges it. Spira does nothing about it: the
+# amendment stays pending and the item is submitted and lands with it unanswered.
+id = "tig5am3"
+driver = "loop"
+goal = "sp-d:LANDED"
+until = 9000000
+
+[[bead]]
+id = "sp-d"
+at = 30000
+fake = "deaf"
+
+[[amendment]]
+bead = "sp-d"
+at = 60000
+id = "am-1"
+text = "Name it saga."
+
+[[expect]]
+bead = "sp-d"
+unacked = ["am-1"]

@@ -43,7 +43,7 @@ Keys of a loop world (`loopworld::Script`):
 | `until` | Virtual milliseconds at which the run stops. Required. |
 | `goal` | `<bead>:<STATE>` the run must end in. |
 | `publish` | The repository publishes by pull request; the run must open one at the last landing's head. |
-| `[[bead]]` | `id`, `at`, `priority`, `file` (what its change touches), `submits` (offsets into a session), `blocks`, `repo` (the home repository when absent), `certified` (filed already CERTIFIED at its tip), `labels` (what a bias's `label:` rule reads). |
+| `[[bead]]` | `id`, `at`, `priority`, `file` (what its change touches), `submits` (offsets into a session), `blocks`, `repo` (the home repository when absent), `certified` (filed already CERTIFIED at its tip), `labels` (what a bias's `label:` rule reads), `fake` (the fake that runs its builder sessions, below), `carries` (the beads whose commits its branch carries). |
 | `[[repo]]` | A repository besides the home one: `name`, `lands` (`"local"` or `"forge"`), `expects_batch` (the run must see a batch asked for, holding every bead the scenario files in it; forge only). |
 | `max_concurrent` | How many sessions of the rune may run at once. |
 | `stopped_until` | Until when the repository's rounds lane is stopped. |
@@ -52,6 +52,9 @@ Keys of a loop world (`loopworld::Script`):
 | `[[lift]]` | A disabled test whose owner's fix lands in the round. |
 | `[[bias]]` | The operator's bias from a time: `at` and `rules` as `bias set` takes them; none clears it. The dwarf double claims by `spira-claim`'s own sort under it. |
 | `[[claim]]` | A claim the run must have made, in order: `bead` and, optionally, `at_slot_free` (it came at the instant the claim before it ended its session). Nothing listed checks nothing. |
+| `[[answer]]` | The operator answers the question `bead` holds, at `at`. |
+| `[[amendment]]` | The operator amends `bead` at `at` (`id`, `text`); a live session hears it through the world's messages. |
+| `[[expect]]` | What the run must show of `bead`: a `refusal` some submit met, a session judged with `note` (a `NoteKey`), the number of `sessions` that claimed it, its `unacked` amendments, and its `hold` at the end (`none` for no hold). |
 | `[[look]]` | A read of the test registry's held rows that must list exactly the given rows. |
 | `settings` | Service settings laid over the defaults. |
 
@@ -105,7 +108,20 @@ virtual durations.
 
 Each builder session is judged by the `dwarf` crate's own code (`src/judge.rs`): the heartbeat is beaten every
 30 virtual seconds over the session's saga and command, and at its end the outcome, the disposition and the
-account's refusal are read from the same saga. The verdicts are in `Run::judged`; the world does not act on them.
+account's refusal are read from the same saga. The verdicts are in `Run::judged`. The scripted builder is
+claimed, submits at its scripted minutes and ends at `DWARF_MS`, whatever the judges say.
+
+A bead with a `fake` is run by a fake agent (`src/fakes.rs`): given what has happened and what Spira just said,
+it makes its next move every five virtual seconds. Its `work` calls go through the lifecycle machine
+(`src/sitting.rs`): a submit is applied or refused, `work ask` holds the item on an ask and releases the
+session, `work ack` answers an amendment the world told it through its messages
+(`bead/<id>/amendment`, to a subscriber named for the session). A branch records whose commits it carries; a
+submit of a branch carrying an ejected sibling's commits is refused naming it, and rebasing off the sibling
+clears it. The session ends when its fake ends it or when the judges' verdict does (the silence lapse), and
+the item is released unless it was submitted. The fakes are `good`, `stubborn`, `quitter`, `asker`, `deaf`,
+`silent`, `dying`, `broke-first`, `broke-last`, `babbler` and `late`; `Recorded` plays a saga file and hands
+over to another fake, and is built by a test. The world answers `list-asks --state OPEN` with one ask for each
+bead held on an ask.
 
 The test registry (`registryworld`) is the real registry file and verbs under a directory of
 the run's own. A `CountingProc` that refuses every spawn is planted behind an effect so the run can prove no

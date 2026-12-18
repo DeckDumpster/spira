@@ -52,7 +52,7 @@ impl Lc {
                 && self
                     .rows
                     .get(*id)
-                    .is_some_and(|r| r.state == BeadState::Rework && r.ejected_red_tip.is_some())
+                    .is_some_and(|r| r.state != BeadState::Landed && r.ejected_red_tip.is_some())
         })?;
         Some(format!(
             "refused: this branch carries commits of ejected sibling {ejected}, which a round ejected as red; rebase the branch off those commits, then run `work submit` again"
@@ -317,6 +317,7 @@ impl Sitting {
         if !self.vanished {
             let seen = Seen {
                 now_ms: now,
+                session: lc.sessions.get(&self.bead).copied().unwrap_or(1),
                 moves: &self.moves,
                 answer: self.answer.as_ref(),
                 amendments: &self.pending,
@@ -827,11 +828,9 @@ mod tests {
     #[test_id(tf8k2n3)]
     #[test]
     fn recorded_plays_a_saga_and_hands_over_where_the_world_answers_differently() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../saga-claude/tests/fixtures/claude/done.saga"
-        );
-        let saga = std::fs::read_to_string(path).unwrap();
+        let path =
+            testkit::manifest_dir().join("../../saga-claude/tests/fixtures/claude/done.saga");
+        let saga = std::fs::read_to_string(&path).unwrap();
         let mut lc = Lc::default();
         let mut s = sat(&mut lc, "sp-a", &[]);
         let fake = Recorded::new(&saga, Box::<fakes::Good>::default()).unwrap();

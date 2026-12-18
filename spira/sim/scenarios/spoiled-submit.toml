@@ -1,0 +1,30 @@
+# A builder's branch carries a neighbour's commits, the neighbour's gate goes red and ejects it,
+# and the builder's submit is refused naming the neighbour. Spira refuses and records nothing;
+# the builder rebases off the neighbour as the reason says, and its next submit is applied.
+id = "tsp0il1"
+driver = "loop"
+goal = "sp-a:SUBMITTED"
+max_concurrent = 3
+until = 9000000
+stopped_until = 1000000
+
+[[bead]]
+id = "sp-n"
+at = 30000
+submits = [300000]
+
+[[verdict]]
+bead = "sp-n"
+at = 400000
+verdict = "red"
+
+[[bead]]
+id = "sp-a"
+at = 440000
+fake = "good"
+carries = ["sp-n"]
+
+[[expect]]
+bead = "sp-a"
+refusal = "ejected sibling sp-n"
+sessions = 1
