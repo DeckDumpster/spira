@@ -408,6 +408,9 @@ pub fn revert(w: &World, a: &Args) -> i32 {
     let rollback = pending.as_ref().map(|p| p.rollback_plan());
     let outcome = pending.map(|p| p.activate(w));
     let verify = verify_release(w, a.id, &outcome, rollback.as_ref(), previous.as_deref());
+    if verify.ok {
+        super::land::activate_landed(w, Some(&c.r.name));
+    }
     let publishable = record_full_suite(w, &c, &path, &built.revert, false, a.id, a.by);
     log(w, &c, a, &built, policy, &voided, &verify.line, &reason);
     w.out(format!(

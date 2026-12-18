@@ -7232,6 +7232,7 @@ fn land_round(
         end,
         &format!("{head} members={}", csv(&members)),
     );
+    super::land::activate_landed(w, Some(&c.r.name));
     if !recorded {
         w.err(format!("queue {label}: round {batch} has NO batch landing record; the release is live — exiting non-zero"));
         return Ok(if rc == OK { FAIL } else { rc });

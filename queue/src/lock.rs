@@ -275,6 +275,11 @@ pub fn activation_lock(queue_dir: &Path, repo: &str) -> Option<File> {
     (unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } == 0).then_some(f)
 }
 
+/// [`activation_lock`] without the wait.
+pub fn try_activation_lock(queue_dir: &Path, repo: &str) -> Acquire {
+    try_lock_file(queue_dir, repo, "lock.activate", None)
+}
+
 pub fn try_lock(queue_dir: &Path, repo: &str) -> Acquire {
     try_lock_file(queue_dir, repo, "lock", None)
 }
