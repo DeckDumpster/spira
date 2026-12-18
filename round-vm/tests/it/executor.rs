@@ -2294,11 +2294,9 @@ fn listening(port: u16) -> bool {
 
 /// Stopped means no listener while this test holds the port's claim lock; a port another pass has claimed is not ours.
 fn stopped(port: u16) -> bool {
-    let probe = format!("! (exec 3<>/dev/tcp/127.0.0.1/{port}) 2>/dev/null");
-    let status = Command::new("flock")
-        .args(["-n", "-E", "99"])
-        .arg(format!("/tmp/spira-sccache-port-{port}"))
-        .args(["bash", "-c", &probe])
+    let probe = r#"exec 9>"/tmp/spira-sccache-port-$1"; flock -n 9 || exit 99; ! (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null"#;
+    let status = Command::new("bash")
+        .args(["-c", probe, "probe", &port.to_string()])
         .status()
         .unwrap();
     matches!(status.code(), Some(0) | Some(99))
