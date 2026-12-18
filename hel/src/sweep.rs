@@ -1167,13 +1167,44 @@ impl<'a> Sweep<'a> {
             ));
             return;
         }
+        let sha = match self.landing_proof(c, id) {
+            Ok(sha) => sha,
+            Err(why) => {
+                self.say(&format!("FAILED {id}  landing not recorded: {why}"));
+                self.tally.failed += 1;
+                return;
+            }
+        };
         if self.branch(c, id, br, verb, "hel").is_err() {
             return;
         }
-        let sha = Git(c.repo)
-            .rev_parse(&c.base.landref)
-            .unwrap_or_else(|| c.base.landref.clone());
         self.w.close_on_land(id, &sha);
+    }
+
+    /// The sha `landed:` would name must be a commit of the item's own repository, on its land ref.
+    fn landing_proof(&self, c: &Ctx, id: &str) -> Result<String, String> {
+        let lr = &c.base.landref;
+        if let Some(bead) = self.w.bead(id) {
+            if let Some(own) = labels(&bead).iter().find_map(|l| l.strip_prefix("repo:")) {
+                if own != c.name {
+                    return Err(format!(
+                        "{id} belongs to repository {own}, not {} — {lr} here is not its landing ref",
+                        c.name
+                    ));
+                }
+            }
+        }
+        let g = Git(c.repo);
+        let sha = g
+            .rev_parse(lr)
+            .ok_or_else(|| format!("{lr} does not resolve in repository {}", c.name))?;
+        if !g.is_ancestor(&sha, lr) {
+            return Err(format!(
+                "commit {sha} is not on {lr} in repository {}",
+                c.name
+            ));
+        }
+        Ok(sha)
     }
 
     /// send_orphan: park the tip at refs/archive/<br>, read it back, only then reap.

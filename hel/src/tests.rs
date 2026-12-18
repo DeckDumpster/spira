@@ -1584,6 +1584,46 @@ mod stacked_base_branch {
         assert!(!Git(&root).branch_exists("spira/sp-x"), "{out:?}");
     }
 
+    #[test_id(t2ncc66)]
+    #[test]
+    fn a_landing_is_not_recorded_from_another_repositorys_land_ref() {
+        let (root, mut f) = fixture(TIP_LOG, Some("sp-x: the brief"), false);
+        f.beads.insert(
+            "sp-x".into(),
+            serde_json::json!({"id": "sp-x", "labels": ["repo:elsewhere"]}),
+        );
+        let mut s = crate::sweep::Sweep {
+            w: &f,
+            opts: crate::sweep::Opts {
+                dry: false,
+                fetch: false,
+                only: None,
+                scope: Scope::All,
+                budget: None,
+                pace: Default::default(),
+            },
+            submitted_label: "submitted".into(),
+            tally: Default::default(),
+            deadline: None,
+            truncated: false,
+        };
+        s.run(&[crate::ports::Repo {
+            name: "spira".into(),
+            root: Some(root.clone()),
+            forge_queued: false,
+        }]);
+        let (out, calls) = (f.out(), f.calls.borrow().clone());
+        assert!(!calls.iter().any(|c| c.starts_with("close ")), "{calls:?}");
+        assert!(
+            out.contains("FAILED sp-x  landing not recorded")
+                && out.contains("elsewhere")
+                && out.contains("main"),
+            "{out}"
+        );
+        assert_eq!(s.tally.failed, 1);
+        assert!(Git(&root).branch_exists("spira/sp-x"));
+    }
+
     #[test_id(txxs9r9)]
     #[test]
     fn a_terminal_items_branch_of_only_stacked_base_merges_is_still_sent() {
