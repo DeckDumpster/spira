@@ -183,7 +183,7 @@ fn a_rust_pin_two_releases_behind_files_one_keyed_bump_under_the_builder_persona
 #[test]
 fn a_turn_that_files_counts_it_in_its_one_metrics_push_keyed_by_the_turn_time() {
     let d = turn(&Carry::default(), &stale_rust(), &live_rows(&[]), 7_000);
-    assert_eq!(metrics_of(&d), Metrics { cannot_check: 0, filed: 1 });
+    assert_eq!(metrics_of(&d), Metrics { cannot_check: 0, filed: 1, refused: 0 });
     let m = requests(&d, METRICS)[0];
     assert_eq!(m.key, "watch.runtime:metrics:7000");
     assert_eq!(m.deadline_ms, ACT_DEADLINE_MS);
@@ -291,7 +291,7 @@ fn an_upstream_that_cannot_be_read_files_nothing_and_logs_each_cannot_check_once
     assert!(logs[1].input.contains("web node"), "{}", logs[1].input);
     assert_eq!(logs[0].key, "watch.runtime:log:9000:0");
     assert_eq!(logs[1].key, "watch.runtime:log:9000:1");
-    assert_eq!(metrics_of(&d), Metrics { cannot_check: 2, filed: 0 });
+    assert_eq!(metrics_of(&d), Metrics { cannot_check: 2, filed: 0, refused: 0 });
 }
 
 #[test_id(ta4j7vu)]
@@ -367,12 +367,30 @@ fn a_filing_that_answered_no_id_failed_or_named_an_unreadable_request_leaves_the
     };
     for event in [
         ended(&input, Outcome::Succeeded(" \n".into())),
-        ended(&input, Outcome::Failed("store down".into())),
         ended("not json", Outcome::Succeeded("sp-x".into())),
     ] {
         let after = call(&event, &Carry::default(), Ok(&Facts::default()), TODAY_MS);
         assert_eq!(after.carry, Carry::default(), "{event:?}");
     }
+}
+
+#[test_id(tr4m8cx)]
+#[test]
+fn a_refused_filing_is_counted_and_logged_and_leaves_the_ledger_alone() {
+    let d = turn(&Carry::default(), &stale_rust(), &live_rows(&[]), TODAY_MS);
+    let event = Event::Answered {
+        asked: Asked {
+            name: FILE_BUMP.into(),
+            input: requests(&d, FILE_BUMP)[0].input.clone(),
+        },
+        outcome: Outcome::Failed("refused: may not run `work file`".into()),
+    };
+    let after = call(&event, &Carry::default(), Ok(&Facts::default()), TODAY_MS);
+    assert_eq!(after.carry, Carry::default());
+    assert_eq!(metrics_of(&after).refused, 1);
+    let log = requests(&after, LOG);
+    assert_eq!(log.len(), 1);
+    assert!(log[0].input.contains("refused: may not run"), "{}", log[0].input);
 }
 
 #[test_id(ty2g6hj)]

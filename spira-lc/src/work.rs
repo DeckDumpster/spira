@@ -3957,6 +3957,7 @@ pub const ALLOW: &[(&str, &[&str])] = &[
             "warden",
             "reconciler",
             "strand",
+            "runtime-watch",
         ],
     ),
     // Tools.
@@ -8965,6 +8966,23 @@ mod tests {
             .unwrap(),
             vec![tool("mender", &["outcome", "s", "return", "--checks", "x"])]
         );
+    }
+
+    #[test_id(tw8f2kn)]
+    #[test]
+    fn the_runtime_watcher_may_file_the_job_it_asks_for() {
+        let argv = v(&[
+            "upgrade the Nix tools",
+            "--for",
+            "builder",
+            "--repo",
+            "r",
+            "--body-file",
+            "-",
+            "--actor",
+            "runtime-watch",
+        ]);
+        assert!(gate("file", &argv).is_ok());
     }
 
     #[test_id(t2529uy)]
