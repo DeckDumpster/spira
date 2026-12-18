@@ -78,26 +78,9 @@ fn a_member_carrying_a_non_members_commits_is_named_and_sent_back_to_rework() {
     git(&repo_path, &["init", "-q", "-b", "main"]);
     git(&repo_path, &["commit", "-q", "--allow-empty", "-m", "base"]);
     let base = git(&repo_path, &["rev-parse", "HEAD"]);
-    std::fs::create_dir_all(dir.join("release/bin")).unwrap();
-    let built = |tool: &str| match tool {
-        "tsd-write" => testkit::built_beside(
-            &testkit::manifest_dir().join("../tsd"),
-            &std::env::current_exe().unwrap(),
-            tool,
-        ),
-        _ => testkit::bin_exe(tool),
-    };
-    for tool in [
-        "queue",
-        "rebase-stale",
-        "testenv",
-        "gate",
-        "tsd-write",
-        "spira-lc",
-        "round-vm",
-    ] {
-        std::os::unix::fs::symlink(built(tool), dir.join("release/bin").join(tool)).unwrap();
-    }
+    std::fs::create_dir_all(dir.join("release")).unwrap();
+    let built = testkit::bin_exe("queue");
+    std::os::unix::fs::symlink(built.parent().unwrap(), dir.join("release/bin")).unwrap();
     let path = |name: &str| dir.join(name).display().to_string();
     let kinds = testkit::manifest_dir().join("../spira/mail/kinds");
     let store = LcStore::serving_with(

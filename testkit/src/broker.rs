@@ -14,6 +14,7 @@ use spira_test_support::shared::{pidfd, readable};
 
 /// The config install renders for `spira-broker.service`.
 const TEMPLATE: &str = include_str!("../../systemd/mosquitto.conf");
+const PERSISTENCE_ON: &str = "persistence true";
 const SOCKET_SLOT: &str = "@SPIRA_BROKER_SOCKET@";
 /// Bounds each wait on the broker, so a broken one fails the test instead of hanging it.
 const FAILSAFE: Duration = Duration::from_secs(30);
@@ -392,19 +393,33 @@ pub struct Broker {
 }
 
 impl Broker {
-    /// A running broker: it has answered a CONNECT by the time this returns.
+    /// A running broker that keeps its data in memory: it has answered a CONNECT by the time this
+    /// returns, and nothing it holds touches the disk.
     pub fn up() -> Broker {
+        Broker::start_with(true)
+    }
+
+    /// [`up`](Broker::up) with the shipped persistence, for a test of what a clean stop keeps.
+    pub fn up_persisting() -> Broker {
+        Broker::start_with(false)
+    }
+
+    fn start_with(in_memory: bool) -> Broker {
         let dir = TempDir::new("mq");
         let socket = dir.join("s");
         assert!(
             TEMPLATE.contains(SOCKET_SLOT),
             "the shipped broker config names no {SOCKET_SLOT}"
         );
-        std::fs::write(
-            dir.join("mosquitto.conf"),
-            TEMPLATE.replace(SOCKET_SLOT, &socket.display().to_string()),
-        )
-        .expect("write the broker config");
+        let mut conf = TEMPLATE.replace(SOCKET_SLOT, &socket.display().to_string());
+        if in_memory {
+            assert!(
+                conf.contains(PERSISTENCE_ON),
+                "the shipped broker config has no `{PERSISTENCE_ON}` line"
+            );
+            conf = conf.replace(PERSISTENCE_ON, "persistence false");
+        }
+        std::fs::write(dir.join("mosquitto.conf"), conf).expect("write the broker config");
         let mut broker = Broker {
             child: None,
             socket,

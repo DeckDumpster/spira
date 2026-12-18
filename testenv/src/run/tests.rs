@@ -3326,12 +3326,13 @@ fn timed_unit_run_flags(
                     },
                     ..Default::default()
                 };
-                let compile = if compile == Duration::MAX {
-                    crate::cap::left().unwrap_or_default() + Duration::from_secs(1)
-                } else {
-                    compile
-                };
-                if cut_within(compile) {
+                if compile == Duration::MAX {
+                    let cap = crate::cap::handle();
+                    cap.advance(crate::cap::left().unwrap_or_default() + Duration::from_secs(1));
+                    if crate::cap::left() == Some(Duration::ZERO) {
+                        return killed();
+                    }
+                } else if cut_within(compile) {
                     return killed();
                 }
                 if let Some(marker) = admission_wait::find_file(&root, "target/unit-tests.built") {
@@ -3768,11 +3769,7 @@ fn assert_build_hang(lines: &[String]) {
 #[test_id(t8vl4hd)]
 #[test]
 fn a_compile_longer_than_the_suite_cap_does_not_spend_it_and_the_tests_verdict_stands() {
-    let (lines, _, timeout) = timed_unit_run(
-        &[("SPIRA_TESTENV_SUITE_CAP", "6")],
-        Duration::MAX,
-        Duration::ZERO,
-    );
+    let (lines, _, timeout) = timed_unit_run(&[], Duration::MAX, Duration::ZERO);
     let last = lines.last().unwrap();
     assert!(last.starts_with("VERDICT GREEN ran=1"), "{lines:?}");
     assert!(

@@ -2,8 +2,9 @@
 //! a child subreaper, so whatever the command detaches stays below it, and ends all of that when
 //! the client ends the command at its time limit or when the command has been still too long.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
@@ -16,6 +17,41 @@ use spira_config::compile_clock;
 use crate::session::{descendants, local_age_secs, sleeping, tree_moved, Proc};
 
 pub const FLAG: &str = "--bound-run";
+
+/// A directory holding the fifos `tick` and `done`: a window ends when a byte is read from `tick`
+/// and not when the silence bound elapses, and each scan is answered with a byte on `done`.
+pub const TICKS_ENV: &str = "DWARF_BOUND_TICKS";
+
+struct Ticks {
+    tick: std::fs::File,
+    done: std::fs::File,
+}
+
+impl Ticks {
+    fn from_env() -> Option<Ticks> {
+        let dir = PathBuf::from(std::env::var_os(TICKS_ENV)?);
+        let open = |name: &str| {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(dir.join(name))
+                .ok()
+        };
+        Some(Ticks {
+            tick: open("tick")?,
+            done: open("done")?,
+        })
+    }
+
+    fn take(&mut self) {
+        let _ = self.tick.read(&mut [0u8; 1]);
+    }
+
+    fn answer(&mut self) {
+        let _ = self.done.write(b"x");
+    }
+}
 
 /// The client ends every shell-tool command line with this; hooks and MCP servers, which the
 /// prefix also wraps, do not carry it and run as they would have.
@@ -277,9 +313,20 @@ fn contained(silence: Duration, mut cmd: Command) -> std::io::Result<i32> {
     };
     let mut seen: Vec<Proc> = Vec::new();
     let mut seen_cpu: Vec<(u32, u64)> = Vec::new();
+    let mut ticks = Ticks::from_env();
     let mut deadline = start + silence;
     loop {
-        let [exited, told] = wait_readable([pidfd.as_raw_fd(), ended.as_raw_fd()], deadline);
+        let [exited, told] = match &ticks {
+            None => wait_readable([pidfd.as_raw_fd(), ended.as_raw_fd()], deadline),
+            Some(t) => {
+                let never = Instant::now() + Duration::from_secs(86_400 * 365);
+                let [exited, told, _] = wait_readable(
+                    [pidfd.as_raw_fd(), ended.as_raw_fd(), t.tick.as_raw_fd()],
+                    never,
+                );
+                [exited, told]
+            }
+        };
         if told {
             return Ok(at_limit());
         }
@@ -293,6 +340,9 @@ fn contained(silence: Duration, mut cmd: Command) -> std::io::Result<i32> {
                 return Ok(at_limit());
             }
             return Ok(crate::util::exit_code(status));
+        }
+        if let Some(t) = &mut ticks {
+            t.take();
         }
         let now = descendants(std::process::id() as i32);
         let age = |p: &Proc| local_age_secs(p);
@@ -315,6 +365,9 @@ fn contained(silence: Duration, mut cmd: Command) -> std::io::Result<i32> {
         seen = now;
         seen_cpu = cpu;
         deadline = Instant::now() + silence;
+        if let Some(t) = &mut ticks {
+            t.answer();
+        }
     }
 }
 

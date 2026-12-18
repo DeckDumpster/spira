@@ -5,6 +5,8 @@
 extern crate spira_test_id;
 
 use std::fs;
+use std::io::Write as _;
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -648,6 +650,13 @@ fn awaited(cap: Duration, mut done: impl FnMut() -> bool) -> bool {
     true
 }
 
+/// Waits for what the code under test does next; the test's own deadline ends a wait that never ends.
+fn until(mut done: impl FnMut() -> bool) {
+    while !done() {
+        std::thread::yield_now();
+    }
+}
+
 fn threads_and_pipes() -> (usize, usize) {
     let threads = fs::read_dir(Path::new(system_paths::PROC_SELF).join("task"))
         .unwrap()
@@ -693,38 +702,37 @@ fn a_stuck_count_is_ended_at_its_bound_and_a_slow_one_is_answered_as_slow() {
     let (dir, _env, _) = scripted(STUCK);
     let at = |p: &str| dir.path().join(p);
     let before = threads_and_pipes();
-    let hosts = [Real::default(), Real::default(), Real::default()];
+    let cuts: Vec<_> = (0..3).map(|_| UnixStream::pair().unwrap()).collect();
+    let hosts: Vec<Real> = cuts
+        .iter()
+        .map(|(_, r)| Real::cut_by(r.try_clone().unwrap()))
+        .collect();
+    let cut = |n: usize| (&cuts[n].0).write_all(b"x").unwrap();
     std::thread::scope(|s| {
         for (n, host) in hosts.iter().enumerate() {
             let r = s.spawn(move || ask(host, "images.read", ""));
-            assert!(awaited(Duration::from_secs(30), || at(&format!(
-                "call{}",
-                n + 1
-            ))
-            .exists()));
+            until(|| at(&format!("call{}", n + 1)).exists());
+            match n {
+                0 => until(|| at("detached").exists()),
+                1 => until(|| at("ready").exists()),
+                _ => {}
+            }
+            cut(n);
             drop(r);
         }
     });
-    assert!(awaited(Duration::from_secs(30), || at("ready").exists()));
     let quiet = || {
         let now = threads_and_pipes();
         now.0 <= before.0 && now.1 <= before.1
     };
-    let assert_quiet = || {
-        assert!(
-            awaited(Duration::from_secs(30), quiet),
-            "threads and pipes {:?}, before {before:?}",
-            threads_and_pipes()
-        );
-    };
     // A count's bound runs from its own start, and its thread ends only after saying how it ended.
-    assert_quiet();
+    until(quiet);
 
     for host in &hosts[..2] {
         let read = || answered::<ImagesSeen>(&ask(host, "images.read", ""));
         let mut seen = read();
         // A count that outlasts one reading's wait is answered as slow until it ends.
-        awaited(Duration::from_secs(30), || {
+        until(|| {
             if seen.dangling.is_none() {
                 seen = read();
             }
@@ -732,22 +740,23 @@ fn a_stuck_count_is_ended_at_its_bound_and_a_slow_one_is_answered_as_slow() {
         });
         assert_eq!((seen.dangling, seen.slow), (Some(1), None));
     }
-    assert_quiet();
-    assert!(awaited(Duration::from_secs(30), || gone(&at("client"))
-        && gone(&at("child"))));
+    until(quiet);
+    until(|| gone(&at("client")) && gone(&at("child")));
     let detached = fs::read_to_string(at("detached")).unwrap();
     // SAFETY: the process this test's own script left behind.
     unsafe { libc::kill(detached.trim().parse().unwrap(), libc::SIGKILL) };
 
-    let seen: ImagesSeen = answered(&ask(&hosts[2], "images.read", ""));
+    let seen: ImagesSeen = std::thread::scope(|s| {
+        let r = s.spawn(|| answered(&ask(&hosts[2], "images.read", "")));
+        until(|| at("call6").exists());
+        cut(2);
+        r.join().unwrap()
+    });
     assert_eq!(seen.dangling, None);
-    let slow = seen.slow.expect("a reason");
-    let ms: u64 = slow
-        .strip_prefix("podman images was cut off after ")
-        .and_then(|s| s.strip_suffix(" ms"))
-        .and_then(|s| s.parse().ok())
-        .unwrap_or_else(|| panic!("{slow}"));
-    assert!(ms >= 5_000, "{slow}");
+    assert_eq!(
+        seen.slow.as_deref(),
+        Some("podman images was cut off after 5000 ms")
+    );
 }
 
 /// `info` is held on `gate` the first time, and each count takes longer than a reading waits.

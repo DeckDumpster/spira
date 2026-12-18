@@ -150,7 +150,7 @@ fn watch_compile(tree: &Path, hang: Duration, compile: CompileTime) -> Result<Bu
         // Counted before the release, so no reader sees this compile as queueing.
         let release = |held| {
             counted.end();
-            cap.compiled_for(began.elapsed());
+            cap.compiled_for(cap.lapse(began));
             drop(held);
         };
         while !stop.load(Ordering::SeqCst) {

@@ -832,6 +832,20 @@ pub fn locks(host: &dyn Host) -> LocksSeen {
 #[derive(Default)]
 pub struct Real {
     memo: Mutex<Memo>,
+    cut_by: Option<Arc<std::os::unix::net::UnixStream>>,
+}
+
+impl Real {
+    /// A host whose client runs are also cut off, one per byte, by what arrives on `cut_by`.
+    pub fn cut_by(cut_by: std::os::unix::net::UnixStream) -> Self {
+        cut_by
+            .set_nonblocking(true)
+            .expect("a socket can be non-blocking");
+        Real {
+            memo: Mutex::default(),
+            cut_by: Some(Arc::new(cut_by)),
+        }
+    }
 }
 
 fn listing_of(bus: &str) -> Result<Listing, String> {
@@ -945,6 +959,7 @@ impl Host for Real {
     ) -> Arc<Later> {
         let later = Arc::new(Later::default());
         let said = later.clone();
+        let cut_by = self.cut_by.clone();
         let program = program.to_string();
         let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
         // Only `info` is asked again: a cold one can outlast its bound and finds the cache warm.
@@ -956,7 +971,8 @@ impl Host for Real {
         std::thread::spawn(move || {
             let began = Instant::now();
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            let run = || crate::client_run::run(&program, &args, scrub, call_bound());
+            let run =
+                || crate::client_run::run(&program, &args, scrub, call_bound(), cut_by.as_deref());
             let mut answer = run();
             for _ in 1..tries {
                 answer = answer.or_else(|_| run());
@@ -964,8 +980,8 @@ impl Host for Real {
             let took = began.elapsed();
             let what = format!("{program} {}", args.join(" "));
             let answer = answer.map_err(|why| match why {
-                Failed::Cut { .. } => {
-                    let ms = took.as_millis() as u64;
+                Failed::Cut { ms: cut } => {
+                    let ms = (took.as_millis() as u64).max(cut);
                     // loop-safe: no event loop here
                     eprintln!("{}: {what} was cut off after {ms} ms", crate::NAME);
                     Failed::Cut { ms }

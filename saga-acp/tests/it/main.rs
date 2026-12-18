@@ -160,12 +160,8 @@ fn mail_to_a_live_session_arrives_on_the_agents_next_work_command() {
     )
     .unwrap();
     let work = testkit::bin_exe("work").display().to_string();
-    // The agent waits for the hand-over before it runs `work`, as a long turn would.
-    // The wait ends inside the lease, so mail never handed over fails on what was printed.
-    let command = format!(
-        "until ls \"$WORK_MAIL_DIR\"/*.msg >/dev/null 2>&1 || [ $SECONDS -ge 30 ]; \
-         do sleep 0.05; done; '{work}' help"
-    );
+    // The handshake hands the mail over before the agent's first prompt exists.
+    let command = format!("'{work}' help");
     let (out, saga) = w.run("works", &command);
     assert!(out.status.success(), "{out:?}");
     let (_, printed) = ended(&saga).expect("the command ended");

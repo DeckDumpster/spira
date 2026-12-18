@@ -3,7 +3,9 @@
 //! limit (SIGTERM to the whole tree, SIGKILL a moment later).
 
 use spira_test_id::test_id;
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
+use std::os::fd::AsRawFd as _;
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -31,6 +33,26 @@ struct Back {
 struct Running {
     child: Child,
     output: PathBuf,
+    ticks: Option<Ticks>,
+}
+
+/// The window clock of a driven command: a window ends when `scan` says so.
+struct Ticks {
+    tick: std::fs::File,
+    done: std::fs::File,
+}
+
+fn fifo(path: &Path) {
+    let c = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: mkfifo reads a NUL-terminated path this test owns.
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+}
+
+/// Spins until `ready`; a condition that never comes hangs, and the runner's own limit reports it.
+fn until(mut ready: impl FnMut() -> bool) {
+    while !ready() {
+        std::thread::yield_now();
+    }
 }
 
 fn quote(s: &str) -> String {
@@ -107,6 +129,31 @@ impl Session {
     }
 
     fn start(&self, name: &str, command: &str) -> Running {
+        self.launch(name, command, None)
+    }
+
+    /// A command whose silence windows end only when its `scan` is called.
+    fn start_driven(&self, name: &str, command: &str) -> Running {
+        let dir = self.dir.join(format!("{name}.ticks"));
+        std::fs::create_dir(&dir).unwrap();
+        fifo(&dir.join("tick"));
+        fifo(&dir.join("done"));
+        let open = |n: &str, rw: bool| {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(rw)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(dir.join(n))
+                .unwrap()
+        };
+        let ticks = Ticks {
+            tick: open("tick", true),
+            done: open("done", false),
+        };
+        self.launch(name, command, Some((dir, ticks)))
+    }
+
+    fn launch(&self, name: &str, command: &str, driven: Option<(PathBuf, Ticks)>) -> Running {
         let env = self.settings["env"].as_object().unwrap();
         let shell_line = format!(
             "eval {} < /dev/null && pwd -P >| {}",
@@ -128,17 +175,59 @@ impl Session {
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap())
             .envs(env.iter().map(|(k, v)| (k, v.as_str().unwrap())))
+            .envs(driven.iter().map(|(d, _)| (dwarf::bound::TICKS_ENV, d)))
             .stdin(Stdio::null())
             .stdout(out.try_clone().unwrap())
             .stderr(out)
             .process_group(0)
             .spawn()
             .unwrap();
-        Running { child, output }
+        Running {
+            child,
+            output,
+            ticks: driven.map(|(_, t)| t),
+        }
     }
 }
 
 impl Running {
+    /// Ends one silence window, and returns once the command has been judged to have moved.
+    fn scan(&mut self) {
+        let t = self.ticks.as_mut().unwrap();
+        t.tick.write_all(b"x").unwrap();
+        let mut polled = libc::pollfd {
+            fd: t.done.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one pollfd of ours, with its length.
+        unsafe { libc::poll(&mut polled, 1, -1) };
+        let mut byte = [0u8; 1];
+        assert!(
+            matches!(t.done.read(&mut byte), Ok(1)),
+            "the command was ended at a window it moved in: {}",
+            std::fs::read_to_string(&self.output).unwrap()
+        );
+    }
+
+    fn output_has(&self, text: &str, times: usize) {
+        until(|| {
+            std::fs::read_to_string(&self.output).is_ok_and(|o| o.matches(text).count() >= times)
+        });
+    }
+
+    /// The command's result, once it ends of itself.
+    fn finish(mut self) -> Back {
+        let status = self.child.wait().unwrap();
+        Back {
+            code: status
+                .code()
+                .unwrap_or_else(|| 128 + status.signal().unwrap()),
+            output: std::fs::read_to_string(&self.output).unwrap(),
+            timed_out: false,
+        }
+    }
+
     /// Waits for the command as the client does, ending its tree at `limit`.
     fn back(mut self, limit: Duration) -> Back {
         let pid = self.child.id();
@@ -223,10 +312,18 @@ fn a_detached_process_is_ended_when_the_command_reaches_its_time_limit() {
 #[test]
 fn a_silent_command_is_ended_at_the_silence_bound_and_told_so() {
     let s = Session::new("bounds-silent", "2");
-    let running = s.start("a", DETACHED);
+    let mut running = s.start_driven("a", DETACHED);
     let detached = Leftover(detached_pid(&s.dir));
-    let back = running.back(GIVE_UP);
-    assert!(!back.timed_out, "the silence bound never came: {back:?}");
+    running.output_has("first", 1);
+    running.scan();
+    running
+        .ticks
+        .as_mut()
+        .unwrap()
+        .tick
+        .write_all(b"x")
+        .unwrap();
+    let back = running.finish();
     assert_eq!(back.code, 124, "{back:?}");
     assert!(back.output.contains("first"), "{back:?}");
     assert!(
@@ -256,21 +353,67 @@ fn the_silence_bound_given_to_a_session_is_shorter_than_the_alarm_at_any_setting
 #[test_id(tcvm5po)]
 #[test]
 fn a_command_that_moves_sleeps_as_declared_or_compiles_outlives_the_silence_bound() {
+    const WINDOWS: usize = 4;
     let s = Session::new("bounds-moving", "2");
-    let commands = [
-        ("writes", "for i in 1 2 3 4 5 6; do echo tick; sleep 0.5; done; echo done"),
-        ("sleeps", "sleep 3; echo done"),
-        (
-            "compiles",
-            "echo $(awk '{print $22}' /proc/$$/stat) > \"$WORK_COMPILE_MARKS/$$\"; mkfifo f; read -t 3 <> f; echo done",
-        ),
-    ];
-    let running: Vec<_> = commands
-        .iter()
-        .map(|(name, c)| (name, s.start(name, c)))
-        .collect();
-    for (name, r) in running {
-        let back = r.back(GIVE_UP);
+    let release = |name: &str| {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .open(s.dir.join(name))
+            .unwrap();
+        f.write_all(b"go\n").unwrap();
+    };
+    for name in ["step", "f"] {
+        fifo(&s.dir.join(name));
+    }
+
+    let mut writes = s.start_driven(
+        "writes",
+        "for i in 1 2 3 4; do echo tick; read _ < step; done; echo done",
+    );
+    for i in 1..=WINDOWS {
+        writes.output_has("tick", i);
+        writes.scan();
+        release("step");
+    }
+
+    let mut sleeps = s.start_driven("sleeps", "sleep 3000; echo done");
+    let sleeping = loop {
+        let mut pids = Vec::new();
+        tree(sleeps.child.id(), &mut pids);
+        let found = pids.into_iter().find(|p| {
+            std::fs::read(
+                Path::new(system_paths::PROC)
+                    .join(p.to_string())
+                    .join("cmdline"),
+            )
+            .is_ok_and(|c| c.starts_with(b"sleep\x003000"))
+        });
+        if let Some(p) = found {
+            break p;
+        }
+        std::thread::yield_now();
+    };
+    for _ in 0..WINDOWS {
+        sleeps.scan();
+    }
+    kill(sleeping, libc::SIGTERM);
+
+    let mut compiles = s.start_driven(
+        "compiles",
+        "echo $(awk '{print $22}' /proc/$$/stat) > \"$WORK_COMPILE_MARKS/$$\"; : > marked; read _ <> f; echo done",
+    );
+    until(|| s.dir.join("marked").exists());
+    for _ in 0..WINDOWS {
+        compiles.scan();
+    }
+    release("f");
+
+    for (name, r) in [
+        ("writes", writes),
+        ("sleeps", sleeps),
+        ("compiles", compiles),
+    ] {
+        let back = r.finish();
         assert_eq!(back.code, 0, "{name}: {back:?}");
         assert!(back.output.ends_with("done\n"), "{name}: {back:?}");
     }
@@ -282,12 +425,13 @@ fn ending_one_command_leaves_the_sessions_other_commands_and_outsiders_running()
     let s = Session::new("bounds-others", "2");
     let mut outsider = Command::new("sleep").arg("60").spawn().unwrap();
     let go = s.dir.join("go");
-    let c = std::ffi::CString::new(go.as_os_str().as_encoded_bytes()).unwrap();
-    // SAFETY: mkfifo reads a NUL-terminated path this test owns.
-    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
-    // The declared sleep keeps the silence bound off `b` however the box schedules it.
-    let mut other = s.start("b", "sleep 60 & read _ < go; kill $!; echo released");
-    let back = s.start("a", DETACHED).back(GIVE_UP);
+    fifo(&go);
+    let mut other = s.start_driven("b", "sleep 60 & read _ < go; kill $!; echo released");
+    let mut a = s.start_driven("a", DETACHED);
+    a.output_has("first", 1);
+    a.scan();
+    a.ticks.as_mut().unwrap().tick.write_all(b"x").unwrap();
+    let back = a.finish();
     assert_eq!(back.code, 124, "{back:?}");
     assert!(
         other.child.try_wait().unwrap().is_none(),
@@ -298,7 +442,7 @@ fn ending_one_command_leaves_the_sessions_other_commands_and_outsiders_running()
     outsider.wait().unwrap();
     assert!(outsider_ran_on, "the outside process");
     std::fs::write(go, "go\n").unwrap();
-    let other = other.back(GIVE_UP);
+    let other = other.finish();
     assert_eq!(other.code, 0, "{other:?}");
     assert!(other.output.ends_with("released\n"), "{other:?}");
 }

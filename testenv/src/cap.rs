@@ -347,6 +347,9 @@ struct Clock {
     cut: Option<(&'static str, String)>,
     #[cfg(test)]
     tripped: bool,
+    /// Time a test has made pass without waiting: added to every reading of this clock.
+    #[cfg(test)]
+    skew: Duration,
 }
 
 type SetLimit = Arc<dyn Fn(Option<u64>) + Send + Sync>;
@@ -387,8 +390,15 @@ fn limit_setter() -> Option<SetLimit> {
 }
 
 impl Clock {
+    fn since(&self, t: Instant) -> Duration {
+        #[cfg(test)]
+        return t.elapsed() + self.skew;
+        #[cfg(not(test))]
+        t.elapsed()
+    }
+
     fn excused(&self) -> Duration {
-        self.excused + self.held_since.map_or(Duration::ZERO, |t| t.elapsed())
+        self.excused + self.held_since.map_or(Duration::ZERO, |t| self.since(t))
     }
 
     fn left(&self) -> Duration {
@@ -417,7 +427,7 @@ impl Clock {
     }
 
     fn counted(&self) -> Duration {
-        self.start.elapsed().saturating_sub(self.excused())
+        self.since(self.start).saturating_sub(self.excused())
     }
 
     #[cfg(test)]
@@ -454,6 +464,22 @@ impl Handle {
     pub fn compiled_for(&self, held: Duration) {
         if let Some(k) = &self.0 {
             k.lock().unwrap().compiled += held;
+        }
+    }
+
+    /// How long since `t` by this cap's clock.
+    pub fn lapse(&self, t: Instant) -> Duration {
+        match &self.0 {
+            Some(k) => k.lock().unwrap().since(t),
+            None => t.elapsed(),
+        }
+    }
+
+    /// Makes `by` pass on this cap's clock without waiting.
+    #[cfg(test)]
+    pub fn advance(&self, by: Duration) {
+        if let Some(k) = &self.0 {
+            k.lock().unwrap().skew += by;
         }
     }
 
@@ -496,7 +522,8 @@ impl Drop for Held {
                 .then(|| k.held_since.take())
                 .flatten()
                 .map(|t| {
-                    k.excused += t.elapsed();
+                    let held = k.since(t);
+                    k.excused += held;
                     k.move_limit()
                 });
             drop(k);
@@ -661,6 +688,8 @@ pub fn arm(cap: Cap) -> Armed {
         cut: None,
         #[cfg(test)]
         tripped: false,
+        #[cfg(test)]
+        skew: Duration::ZERO,
     }));
     let shared = clock.clone();
     let last_words = LastWords::default();
@@ -723,7 +752,7 @@ pub fn arm(cap: Cap) -> Armed {
             let timing = {
                 let k = clock.lock().unwrap();
                 let waited = k.waited().as_secs();
-                (waited, k.start.elapsed().as_secs().saturating_sub(waited))
+                (waited, k.since(k.start).as_secs().saturating_sub(waited))
             };
             let last = said.lock().unwrap_or_else(|e| e.into_inner()).take();
             if let Some(say) = last {
@@ -975,6 +1004,7 @@ mod tests {
             applied: Arc::default(),
             cut: None,
             tripped: false,
+            skew: Duration::ZERO,
         };
         assert!(
             (1_599..=1_600).contains(&queued.left().as_secs()),
@@ -1015,6 +1045,7 @@ mod tests {
             applied: Arc::default(),
             cut: None,
             tripped: false,
+            skew: Duration::ZERO,
         };
         assert!(
             admitted.counted() < Duration::from_secs(10),
@@ -1032,6 +1063,7 @@ mod tests {
             applied: Arc::default(),
             cut: None,
             tripped: false,
+            skew: Duration::ZERO,
         };
         assert!(queued.counted() < Duration::from_secs(10));
     }
