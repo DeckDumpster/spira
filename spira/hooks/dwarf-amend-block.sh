@@ -30,9 +30,43 @@ for f in sorted(glob.glob(os.path.join(mail, "dwarf-" + bid, "amend", "am-*.json
         pending.append(r)
 if not pending:
     sys.exit(0)
+def words(cmd):
+    out, cur, i, started = [], "", 0, False
+    while i < len(cmd):
+        c = cmd[i]
+        if c in " \t":
+            if started:
+                out.append(cur)
+            cur, started, i = "", False, i + 1
+        elif c == "\x27":
+            j = cmd.find("\x27", i + 1)
+            if j < 0:
+                return None
+            cur, started, i = cur + cmd[i + 1:j], True, j + 1
+        elif c == "\x22":
+            i += 1
+            while i < len(cmd) and cmd[i] != "\x22":
+                if cmd[i] in "$`":
+                    return None
+                if cmd[i] == "\\" and i + 1 < len(cmd) and cmd[i + 1] in "$`\x22\\":
+                    i += 1
+                cur, i = cur + cmd[i], i + 1
+            if i >= len(cmd):
+                return None
+            started, i = True, i + 1
+        elif c == "\\" and i + 1 < len(cmd) and cmd[i + 1] != "\n":
+            cur, started, i = cur + cmd[i + 1], True, i + 2
+        elif c in ";&|<>()$`\n\\#*?[]{}~!":
+            return None
+        else:
+            cur, started, i = cur + c, True, i + 1
+    if started:
+        out.append(cur)
+    return out
+
 cmd = sys.stdin.read()
-ack = re.fullmatch(r"\s*work ack (am-[0-9a-f]+) (--accept|--decline (\"[^\"`$\\]+\"|\x27[^\x27]+\x27|[^\s;&|`$()<>\"\x27]+))\s*", cmd)
-if ack and any(r["id"] == ack.group(1) for r in pending):
+w = words(cmd.strip())
+if w and w[:2] == ["work", "ack"] and w[3:4] in (["--accept"], ["--decline"]) and len(w) == (4 if w[3] == "--accept" else 5) and w[4:5] != [""] and any(r["id"] == w[2] for r in pending):
     sys.exit(0)
 print("\n\n---\n\n".join(
     "Amendment %s from %s must be answered before you do anything else.\n\n%s\n\nRun `work ack %s --accept` to take it on, or `work ack %s --decline \"<why>\"`. Unanswered by its deadline, or declined, the amender may slay this session and requeue the bead with the amendment merged in."

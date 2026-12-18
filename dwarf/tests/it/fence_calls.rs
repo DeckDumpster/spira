@@ -581,3 +581,54 @@ fn a_fence_killed_while_it_judges_refuses_the_call_and_the_others_still_judge() 
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+// covers: UC-safety-fences-39
+#[test_id(t1fc0a5)]
+#[test]
+fn a_held_session_can_run_every_form_of_the_ack_work_accepts_and_nothing_else() {
+    let w = World::standard();
+    let fence = "dwarf-amend-block.sh";
+    let (cwd, _, _) = w.cases(fence);
+    w.amend(true);
+    let judge = |c: &str| w.judge(fence, Tool::Claude, &Act::Run(c.to_string()), &cwd);
+    let allowed = [
+        "work ack am-1f --accept",
+        "work ack am-1f --decline why",
+        "work ack am-1f --decline \"two words\"",
+        "work ack am-1f --decline 'costs $5 and `x`'",
+        "work ack am-1f --decline \"a \\$5 \\`x\\` \\\"q\\\"\"",
+        "work ack am-1f --decline 'line one\nline two'",
+        "work ack am-1f --decline \"line one\nline two\"\n",
+        "work ack am-1f --decline it\\'s",
+        "  work ack am-1f --accept  ",
+    ];
+    let refused_calls = [
+        "ls",
+        "work ack am-2e --accept",
+        "work ack am-1f",
+        "work ack am-1f --accept extra",
+        "work ack am-1f --decline",
+        "work ack am-1f --decline a b",
+        "cd /tmp && work ack am-1f --accept",
+        "work ack am-1f --accept; echo hi",
+        "work ack am-1f --accept\necho hi",
+        "work ack am-1f --decline \"$(echo hi)\"",
+        "work ack am-1f --decline \"`echo hi`\"",
+        "work ack am-1f --decline $HOME",
+        "work ack am-1f --decline 'unclosed",
+    ];
+    let mut wrong = Vec::new();
+    for c in allowed {
+        let o = judge(c);
+        if refused(&o) || !o.status.success() {
+            wrong.push(format!("allow {c:?}: {}", said(&o)));
+        }
+    }
+    for c in refused_calls {
+        let o = judge(c);
+        if !refused(&o) {
+            wrong.push(format!("refuse {c:?}: {}", said(&o)));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
