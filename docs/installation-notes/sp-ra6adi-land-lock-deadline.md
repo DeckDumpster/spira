@@ -9,3 +9,4 @@ the round stays GREEN for the batcher's next turn to ask again.
 
 `SPIRA_BATCHER_LAND_LOCK_ATTEMPTS` and `SPIRA_BATCHER_LAND_LOCK_WAIT` now govern only the
 batcher's eject retry. Keep `SPIRA_BATCHER_LAND_LOCK_DEADLINE` below `SPIRA_THROUGHPUT_PASSED_GRACE`.
+The key arrives through spira/config-delta.d, applied at activation before the batcher restarts; the fixture pins 200 on purpose, off the default.
