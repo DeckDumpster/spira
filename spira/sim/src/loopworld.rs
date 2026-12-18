@@ -14,7 +14,7 @@
 //!
 //! A scenario file with `driver = "loop"` is one of these ([`parse`]); `sim run` drives it and
 //! writes `exec.log` in the kept run directory, one line per effect
-//! (`=== t=<vt> <effect> exit status: <rc> in <ms>ms`).
+//! (`=== t=<vt> <effect> exit status: <rc>`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -42,6 +42,7 @@ use runtime::{EffectSpec, Engine, MemJournal};
 use runtime_host::composition::Composition;
 use serde::Deserialize;
 use sim::doubles::Doubles;
+use sim::weather::{Ending, Failure, Moment, Weather};
 use spira_claim::rank::{self, EpicLookup, Grouping, ReadyRow};
 use spira_runtime::{registrations, tasks, Effects, Settings};
 
@@ -52,6 +53,12 @@ pub const MIN: u64 = 60_000;
 pub const SESSION_CEILING_MS: u64 = 10 * MIN;
 pub const CORPUS_MS: u64 = 5 * MIN;
 pub const CERTIFY_MS: u64 = 2 * MIN;
+/// How long a forge batch's PR takes to merge, and a settling leg to run.
+pub const MERGE_MS: u64 = 3 * MIN;
+pub const SETTLE_MS: u64 = MIN;
+/// The quiet at the end of a run: chance failures are over before it, and the loop finishes what
+/// they interrupted inside it.
+pub const QUIET_MS: u64 = 40 * MIN;
 /// The value of a scenario's `driver` key that makes it a loop world.
 pub const DRIVER: &str = "loop";
 
@@ -343,6 +350,32 @@ pub struct Script {
     /// Settings the service boots with over [`settings_with`]'s defaults, by key.
     #[serde(default)]
     pub settings: BTreeMap<String, String>,
+    /// Failures drawn from the run's seed, over before the last [`QUIET_MS`].
+    #[serde(default)]
+    pub chance: bool,
+    #[serde(default, rename = "fail")]
+    pub fails: Vec<Fail>,
+}
+
+/// One exact failure at one exact moment.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fail {
+    /// The effect asked, the unit's task started, or the topic published; none for a restart.
+    #[serde(default)]
+    pub on: String,
+    pub at: u64,
+    pub failure: String,
+}
+
+impl Fail {
+    fn moment(&self) -> Result<Moment, String> {
+        Ok(Moment {
+            on: self.on.clone(),
+            at: self.at,
+            failure: Failure::parse(&self.failure)?,
+        })
+    }
 }
 
 /// A loop scenario file: `driver = "loop"` and the [`Script`] keys.
@@ -362,6 +395,17 @@ pub fn parse(text: &str) -> Result<Script, String> {
         if !s.beads.iter().any(|x| x.id == b) && !s.flips.iter().any(|f| f.follow_on == b) {
             return Err(format!(
                 "loop scenario: goal {g:?} names no bead the scenario files or a flip files"
+            ));
+        }
+    }
+    for f in &s.fails {
+        let m = f
+            .moment()
+            .map_err(|e| format!("loop scenario: fail: {e}"))?;
+        if m.on.is_empty() != (m.failure == Failure::Restart) {
+            return Err(format!(
+                "loop scenario: fail {:?} at {}: only a restart names nothing, and every other failure names what it befalls",
+                f.failure, f.at
             ));
         }
     }
@@ -451,6 +495,11 @@ pub enum Due {
         bead: String,
         id: String,
         text: String,
+    },
+    /// A forge batch's settling leg ended; it settled the batch only if it ended well.
+    Settled {
+        round: String,
+        ok: bool,
     },
 }
 
@@ -554,6 +603,11 @@ pub struct Lc {
     pub amendments: BTreeMap<String, Vec<Amendment>>,
     /// What the world's messages brought each session, by unit.
     pub inbox: BTreeMap<String, Vec<(String, String)>>,
+    /// Each notice delivered, once for each distinct act: when and what.
+    pub told: Vec<(u64, String)>,
+    told_acts: BTreeSet<String>,
+    /// The beads a settled forge batch landed, with when.
+    pub forge_landed: Vec<(u64, String)>,
     /// The seed of the run, for the fakes that choose.
     pub seed: u64,
     pub answer_asks_after: Option<u64>,
@@ -760,6 +814,30 @@ impl Lc {
                     let _ = self.answer(at, &bead);
                 }
                 Due::Amend { bead, id, text } => self.amend(&bead, &id, &text),
+                Due::Settled { round, ok } => {
+                    let open = self
+                        .rounds_log
+                        .iter()
+                        .find(|r| r.id == round && !r.ended())
+                        .map(|r| r.members.clone());
+                    if let (true, Some(members)) = (ok, open) {
+                        for (id, _) in &members {
+                            let merge_sha = main_after(self.rounds_log.len());
+                            let kinds = [
+                                BeadEventKind::Deliver,
+                                BeadEventKind::Delivered {
+                                    merge_sha,
+                                    proof: format!("batch {round}"),
+                                },
+                            ];
+                            for kind in kinds {
+                                let _ = self.apply(at, id, qs::NAME, kind);
+                            }
+                            self.forge_landed.push((at, id.clone()));
+                        }
+                        self.end_round(&round, "LANDED");
+                    }
+                }
                 Due::Bias(rules) => self.bias = (!rules.is_empty()).then_some(rules),
                 Due::Look(i) => {
                     if let Some(reg) = &self.reg {
@@ -951,6 +1029,7 @@ pub struct World {
     pub lc: Mutex<Lc>,
     pub script: Script,
     pub proc: Arc<CountingProc>,
+    pub weather: Arc<Weather>,
     /// Round pass scopes a test keeps alive: (batch, virtual ms it ends).
     pub pass_scopes: Mutex<Vec<(String, u64)>>,
 }
@@ -1365,6 +1444,15 @@ fn note_reds(w: &World, leg: &bl::Leg, red: &[Flip]) {
         .extend(red.iter().map(|f| (now, leg.batch.clone(), f.test.clone())));
 }
 
+/// How a leg that would end with `code` ends: badly or killed when the weather says so.
+fn ending(w: &World, task: &str, code: i32) -> Exit {
+    match (code, w.weather.leg(task, w.now())) {
+        (0, Some(Ending::Failed)) => Exit::Code(1),
+        (0, Some(Ending::Killed)) => Exit::Signal(9),
+        _ => Exit::Code(code),
+    }
+}
+
 fn run_leg(
     w: &World,
     leg: &bl::Leg,
@@ -1381,8 +1469,9 @@ fn run_leg(
         env: vec![],
         cwd: None,
     };
-    w.units.script(bl::NAME, ms, Exit::Code(code));
-    if !said.is_empty() {
+    let exit = ending(w, bl::NAME, code);
+    w.units.script(bl::NAME, ms, exit);
+    if !said.is_empty() && exit == Exit::Code(code) {
         w.units.script_output(bl::NAME, said.as_bytes(), b"");
     }
     if scoped {
@@ -1701,18 +1790,119 @@ fn batcher_withdraw(w: &World, input: &str) -> Result<String, String> {
 }
 
 fn queue_step_observe(w: &World) -> Result<String, String> {
-    let repo = qs::Repo {
+    let lc = w.lc();
+    let local = qs::Repo {
         mode: "queue.local".into(),
         lc_ok: true,
         open_batch: None,
-        base_sha: w.lc().main(),
+        base_sha: lc.main(),
         ..qs::Repo::default()
     };
+    let mut repos = BTreeMap::from([(REPO.to_string(), local)]);
+    for spec in w.script.repos.iter().filter(|r| r.lands == Lands::Forge) {
+        let repo = qs::Repo {
+            mode: "queue".into(),
+            base_sha: BASE.into(),
+            ..qs::Repo::default()
+        };
+        repos.insert(spec.name.clone(), repo);
+    }
     json(&qs::Snapshot {
-        repos: [(REPO.to_string(), repo)].into(),
+        repos,
         world_running: true,
-        ..qs::Snapshot::default()
+        batches_on_store: true,
     })
+}
+
+/// What the forge says of each open forge batch's pull request: open and testing until it merges.
+fn queue_step_forge_read(w: &World, input: &str) -> Result<String, String> {
+    let ask: qs::ForgeAsk = parse_json(qs::FORGE_READ, input)?;
+    let (lc, now) = (w.lc(), w.now());
+    let mut answer = qs::ForgeAnswer::default();
+    for (repo, reads) in &ask.repos {
+        if !matches!(reads.batch, Some(qs::ForgePlan::Read(_))) {
+            continue;
+        }
+        let open = lc
+            .rounds_log
+            .iter()
+            .find(|r| r.forge && r.repo == *repo && !r.ended());
+        if let Some(r) = open {
+            let merged = now >= r.opened_ms + MERGE_MS;
+            answer.repos.insert(
+                repo.clone(),
+                qs::RepoAnswer {
+                    pr_state: Some(if merged { "MERGED" } else { "OPEN" }.into()),
+                    status: Some(if merged { "green" } else { "pending" }.into()),
+                    run: Some(qs::RunRead {
+                        id: "1".into(),
+                        started: Some(r.opened_ms / 1000),
+                        last_activity: Some(now / 1000),
+                        timeout_sec: 0,
+                    }),
+                    ..qs::RepoAnswer::default()
+                },
+            );
+        }
+    }
+    json(&answer)
+}
+
+/// The leg that settles a merged batch: its members land when the unit ends well, and a unit that
+/// ends badly leaves the batch as it was.
+fn queue_step_settle(w: &World, input: &str) -> Result<String, String> {
+    let step: qs::Step = parse_json(qs::RECONCILE, input)?;
+    let exit = ending(w, qs::NAME, 0);
+    {
+        let mut lc = w.lc();
+        let ok = exit == Exit::Code(0);
+        lc.due.push((
+            w.now() + SETTLE_MS,
+            Due::Settled {
+                round: step.batch.clone(),
+                ok,
+            },
+        ));
+    }
+    w.units.script(qs::NAME, SETTLE_MS, exit);
+    let spec = UnitSpec {
+        task: qs::NAME.into(),
+        key: step.unit,
+        argv: vec!["queue".into(), "reconcile".into(), step.batch],
+        env: vec![],
+        cwd: None,
+    };
+    units::effect(
+        &*w.units,
+        UNIT_START,
+        &json(&StartSpec {
+            unit: spec,
+            props: Default::default(),
+        })?,
+    )
+}
+
+/// A retained topic's publish delivered: the same message arriving again leaves the topic as it was.
+fn told(w: &World, act: &str, said: String) -> Result<String, String> {
+    let now = w.now();
+    let mut lc = w.lc();
+    if lc.told_acts.insert(act.to_string()) {
+        lc.told.push((now, said));
+    }
+    Ok("{}".into())
+}
+
+fn queue_step_notify(w: &World, input: &str) -> Result<String, String> {
+    let step: qs::Step = parse_json(qs::NOTIFY, input)?;
+    told(
+        w,
+        &format!("notify {}", step.key),
+        format!("notify {}", step.subject),
+    )
+}
+
+fn queue_step_topics(w: &World, input: &str) -> Result<String, String> {
+    told(w, &format!("topics {input}"), format!("topics {input}"))
 }
 
 // --- batcher.forge ------------------------------------------------------------------------------
@@ -1913,6 +2103,10 @@ const WORLD: &[(&str, WorldDouble)] = &[
     (bf::ASSEMBLE, batcher_assemble),
     (bf::BATCH_OPEN, batcher_forge_batch_open),
     (qs::OBSERVE, |w, _| queue_step_observe(w)),
+    (qs::FORGE_READ, queue_step_forge_read),
+    (qs::RECONCILE, queue_step_settle),
+    (qs::NOTIFY, queue_step_notify),
+    (qs::PR_TOPIC, queue_step_topics),
     // The world queues no gate job, so a bead sent back has none to withdraw.
     (gw::WITHDRAW, |_, _| Ok("{}".into())),
     (pb::OBSERVE, |w, _| publish_observe(w)),
@@ -1930,14 +2124,12 @@ struct Timed {
 
 impl EffectRunner for Timed {
     fn run(&self, key: &str, spec: &EffectSpec) -> Result<String, String> {
-        let t = std::time::Instant::now();
         let out = self.inner.run(key, spec);
         let line = format!(
-            "=== t={} {} exit status: {} in {}ms",
+            "=== t={} {} exit status: {}",
             self.clock.now_ms(),
             spec.name,
-            i32::from(out.is_err()),
-            t.elapsed().as_millis()
+            i32::from(out.is_err())
         );
         self.log
             .lock()
@@ -2080,8 +2272,31 @@ pub struct Run {
     pub undeclared: Vec<String>,
     /// The facts a turn was given and could not read.
     pub unread: Vec<decider::Unread>,
+    /// Every round and forge batch the store holds, in the order they were opened.
+    pub rounds: Vec<Round>,
+    /// The notices delivered, with when.
+    pub told: Vec<(u64, String)>,
+    /// The beads a settled forge batch landed, with when.
+    pub forge_landed: Vec<(u64, String)>,
+    /// Every failure the weather brought, with when and on what.
+    pub failures: Vec<(u64, Failure, String)>,
     /// The promises Spira made that the run broke.
     pub broken: Vec<crate::promises::Broken>,
+}
+
+/// What goes wrong in a run of `script` under `seed`: its scripted failures, and chance when it asks.
+fn weather_of(seed: u64, script: &Script) -> Result<Weather, String> {
+    let mut weather = if script.chance {
+        let services = ["batcher", "queue", "store", "publish"];
+        let over = script.until.saturating_sub(QUIET_MS);
+        Weather::from_seed(seed, over, &services)
+    } else {
+        Weather::calm()
+    };
+    for f in &script.fails {
+        weather = weather.with_moment(f.moment()?);
+    }
+    Ok(weather)
 }
 
 /// The settings [`run_with`] boots the service with: the loop's batcher wall, then the script's own.
@@ -2134,18 +2349,21 @@ fn deliver(driver: &mut VirtualDriver, world: &World, sent: &mut u64) -> Result<
             if d.to.is_empty() {
                 continue;
             }
-            *sent += 1;
-            let change = runtime::TopicChanged {
-                topic: d.topic,
-                payload: d.payload,
-            };
-            runtime::Executor::submit(
-                driver.engine_mut(),
-                &format!("published/{sent}"),
-                runtime::TOPIC_STREAM,
-                change.kind(),
-            )
-            .map_err(|e| format!("a published message: {e:?}"))?;
+            let times = 1 + usize::from(world.weather.twice(&d.topic, world.now()));
+            for _ in 0..times {
+                *sent += 1;
+                let change = runtime::TopicChanged {
+                    topic: d.topic.clone(),
+                    payload: d.payload.clone(),
+                };
+                runtime::Executor::submit(
+                    driver.engine_mut(),
+                    &format!("published/{sent}"),
+                    runtime::TOPIC_STREAM,
+                    change.kind(),
+                )
+                .map_err(|e| format!("a published message: {e:?}"))?;
+            }
         }
     }
 }
@@ -2217,6 +2435,7 @@ pub fn run_with_fixtures(
     let _registry = task_kernel::topics::scoped_registry(scenario_registry(&script));
     let until = script.until;
     let clock = VirtualClock::new(0);
+    let weather = Arc::new(weather_of(seed, &script)?);
     let c: Arc<dyn Clock> = Arc::new(clock.clone());
     let units = Arc::new(ScriptedUnits::new(Arc::new(clock.clone())));
     let mut lc = Lc {
@@ -2279,9 +2498,10 @@ pub fn run_with_fixtures(
         lc: Mutex::new(lc),
         script,
         proc: CountingProc::refusing(),
+        weather: weather.clone(),
         pass_scopes: Mutex::default(),
     });
-    let inner = Arc::new(extra(doubles(&world), &world));
+    let inner = Arc::new(extra(doubles(&world), &world).under(weather.clone(), clock.clone()));
     let runner = Arc::new(Timed {
         inner: inner.clone(),
         clock: clock.clone(),
@@ -2321,28 +2541,6 @@ pub fn run_with_fixtures(
         .cloned()
         .collect();
     let sink = runtime::wide::MemSink::new();
-    let mut engine = Engine::open(journal.clone(), c.clone(), regs, seed)
-        .map_err(|e| format!("the service's registrations: {e:?}"))?
-        .with_sweep(MIN, Arc::new(StoreRev(world.clone())))
-        .with_sink(sink.clone())
-        .with_facts(facts.clone());
-    let rev = runtime::changes::Changes::rev(&StoreRev(world.clone())).unwrap_or(0);
-    spira_runtime::start_causes(&mut engine, &settings, rev);
-    for (name, (stream, kind)) in boots.iter().filter(|(n, _)| fixture_names.contains(n)) {
-        engine.declare(name, stream, kind.clone());
-    }
-    for t in tasks
-        .iter()
-        .filter(|t| t.kinds().is_empty() && t.refused.is_none())
-    {
-        if let Some((stream, kind)) = boots.get(&t.name) {
-            engine.start(stream, kind.clone());
-        }
-    }
-    for (id, stream, kind) in causes::deliveries(&tasks, REPO) {
-        runtime::Executor::submit(&mut engine, &id, &stream, kind)
-            .map_err(|e| format!("a declared cause: {e:?}"))?;
-    }
     let files: Vec<String> = tasks
         .iter()
         .flat_map(|t| t.wake.files.iter())
@@ -2350,29 +2548,69 @@ pub fn run_with_fixtures(
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect();
-    let mut sources = Sources::default();
-    sources
-        .register(Box::new(spira_runtime::scripted_unit_ran(
-            units.clone(),
-            c.clone(),
-        )))
-        .map_err(|e| format!("the unit.ran source: {e:?}"))?;
     let programs = Arc::new(shipped_programs()?.without(&world_answered()));
-    let mut driver = VirtualDriver::new(engine, clock, runner.clone() as Arc<dyn EffectRunner>)
+    let boot = |regs: Vec<runtime::Registration>| -> Result<VirtualDriver, String> {
+        let mut engine = Engine::open(journal.clone(), c.clone(), regs, seed)
+            .map_err(|e| format!("the service's registrations: {e:?}"))?
+            .with_sweep(MIN, Arc::new(StoreRev(world.clone())))
+            .with_sink(sink.clone())
+            .with_facts(facts.clone());
+        let rev = runtime::changes::Changes::rev(&StoreRev(world.clone())).unwrap_or(0);
+        spira_runtime::start_causes(&mut engine, &settings, rev);
+        for (name, (stream, kind)) in boots.iter().filter(|(n, _)| fixture_names.contains(n)) {
+            engine.declare(name, stream, kind.clone());
+        }
+        for t in tasks
+            .iter()
+            .filter(|t| t.kinds().is_empty() && t.refused.is_none())
+        {
+            if let Some((stream, kind)) = boots.get(&t.name) {
+                engine.start(stream, kind.clone());
+            }
+        }
+        for (id, stream, kind) in causes::deliveries(&tasks, REPO) {
+            runtime::Executor::submit(&mut engine, &id, &stream, kind)
+                .map_err(|e| format!("a declared cause: {e:?}"))?;
+        }
+        let mut sources = Sources::default();
+        sources
+            .register(Box::new(spira_runtime::scripted_unit_ran(
+                units.clone(),
+                c.clone(),
+            )))
+            .map_err(|e| format!("the unit.ran source: {e:?}"))?;
+        VirtualDriver::new(
+            engine,
+            clock.clone(),
+            runner.clone() as Arc<dyn EffectRunner>,
+        )
         .with_programs(programs.clone())
         .with_sources(sources)
-        .map_err(|e| format!("the driver: {e:?}"))?;
+        .map_err(|e| format!("the driver: {e:?}"))
+    };
+    let mut driver = boot(regs)?;
     let watch = decider::watch_unread();
     let rev = StoreRev(world.clone());
     use runtime::changes::Changes as _;
     let mut seen = (0, rev.rev());
     let mut sent = 0;
+    let mut restarts: Vec<u64> = if fixture_names.is_empty() {
+        weather
+            .restarts()
+            .into_iter()
+            .filter(|t| *t < until)
+            .collect()
+    } else {
+        vec![]
+    };
+    restarts.reverse();
     deliver(&mut driver, &world, &mut sent)?;
     loop {
-        let limit = world
+        let step_limit = world
             .lc()
             .next_step()
             .map_or(until, |at| at.max(world.now() + 1).min(until));
+        let limit = restarts.last().map_or(step_limit, |at| step_limit.min(*at));
         let more = driver.step(limit).map_err(|e| format!("the loop: {e:?}"))?;
         world.stop_ended_sessions();
         let moved = rev.rev();
@@ -2387,8 +2625,40 @@ pub fn run_with_fixtures(
             runtime::Executor::submit(driver.engine_mut(), &sub.id, &sub.stream, sub.kind)
                 .map_err(|e| format!("the files' change: {e:?}"))?;
         }
-        if deliver(&mut driver, &world, &mut sent)? == 0 && !more && world.now() >= until {
-            break;
+        let delivered = deliver(&mut driver, &world, &mut sent)?;
+        let late = inner.take_late(world.now());
+        for (key, answer) in &late {
+            runtime::Executor::complete(
+                driver.engine_mut(),
+                key,
+                runtime::Outcome::Succeeded(answer.clone()),
+            )
+            .map_err(|e| format!("a late answer: {e:?}"))?;
+        }
+        if more || delivered != 0 || !late.is_empty() {
+            continue;
+        }
+        match restarts.pop() {
+            Some(at) if world.now() >= at => {
+                weather.restarted(at);
+                driver = boot(registrations(&settings))?;
+                deliver(&mut driver, &world, &mut sent)?;
+            }
+            Some(at) => restarts.push(at),
+            None => {
+                let held = inner.take_late(u64::MAX);
+                if held.is_empty() && world.now() >= until {
+                    break;
+                }
+                for (key, answer) in held {
+                    runtime::Executor::complete(
+                        driver.engine_mut(),
+                        &key,
+                        runtime::Outcome::Succeeded(answer),
+                    )
+                    .map_err(|e| format!("a late answer: {e:?}"))?;
+                }
+            }
         }
     }
     let snapshot = |unread: Vec<decider::Unread>| {
@@ -2429,6 +2699,10 @@ pub fn run_with_fixtures(
             spawned: world.proc.spawned(),
             wall: began.elapsed(),
             forge_asked: lc.forge_asked.clone(),
+            rounds: lc.rounds_log.clone(),
+            told: lc.told.clone(),
+            forge_landed: lc.forge_landed.clone(),
+            failures: weather.seen(),
             unanswered_facts: facts.unanswered(),
             idle: causes::idle(&audited, &causes::turns(&sink)),
             turns: causes::turns(&sink),
@@ -2725,6 +2999,18 @@ impl Run {
                 "no cause a task declares began a turn for:\n{}",
                 self.idle.join("\n")
             ));
+        }
+        if script.until >= QUIET_MS {
+            if let Some(why) =
+                crate::afterwards::broken(self, script, script.chance || !script.fails.is_empty())
+            {
+                let seen: Vec<String> = self
+                    .failures
+                    .iter()
+                    .map(|(at, f, on)| format!("{at} ms {} {on}", f.name()))
+                    .collect();
+                return Some(format!("{why}\nfailures that happened: {seen:?}"));
+            }
         }
         if let Some(g) = &script.goal {
             let (bead, state) = crate::rundir::parse_bead_state(g).ok()?;

@@ -7,12 +7,26 @@ use std::process::{Command, Output};
 
 use testkit::scenarios::{run_program, Plays, Scenario};
 
+#[path = "support/failures.rs"]
+mod failures;
 #[path = "support/storecheck.rs"]
 mod storecheck;
 
 type Check = fn() -> Result<(), String>;
 
 const CHECKS: &[(&str, Check)] = &[
+    (
+        "every_failure_can_be_asked_for_at_an_exact_moment",
+        failures::every_failure_can_be_asked_for_at_an_exact_moment,
+    ),
+    (
+        "seeded_runs_meet_every_failure_and_keep_every_promise_but_those_found",
+        failures::seeded_runs_meet_every_failure_and_keep_every_promise_but_those_found,
+    ),
+    (
+        "the_same_seed_played_twice_gives_the_same_run",
+        failures::the_same_seed_played_twice_gives_the_same_run,
+    ),
     (
         "every_store_read_model_answers_as_the_control_store_does",
         storecheck::every_store_read_model_answers_as_the_control_store_does,

@@ -58,6 +58,8 @@ Keys of a loop world (`loopworld::Script`):
 | `[[expect]]` | What the run must show of `bead`: a `refusal` some submit met, a session judged with `note` (a `NoteKey`), the number of `sessions` that claimed it, its `unacked` amendments, and its `hold` at the end (`none` for no hold). |
 | `[[look]]` | A read of the test registry's held rows that must list exactly the given rows. |
 | `settings` | Service settings laid over the defaults. |
+| `chance` | Failures drawn from the run's seed, all over before the last forty virtual minutes. |
+| `[[fail]]` | One exact failure: `failure` (`step-ends-badly`, `no-answer`, `refused`, `answer-lost`, `late-answer`, `twice` or `restart`), `at` (virtual ms) and `on`: the effect asked, the unit's task started or the topic published, the first at or after `at`. A restart names nothing. |
 
 Keys of a call world (`callworld::Script`): `max_dwarves`, `max_live`, `[rune.<name>]` overrides, and `[[pass]]`
 tables with `starts`, `exits`, `ready`, `priority` (a rank per rune; none is unread), `limits`, `expect_calls` and `expect_bound`.
@@ -135,6 +137,21 @@ The test registry (`registryworld`) is the real registry file and verbs under a 
 the run's own. A `CountingProc` that refuses every spawn is planted behind an effect so the run can prove no
 process started.
 
+A forge repository's batch is settled as the world plays it: its pull request merges `MERGE_MS` after the batch opens
+and the queue's settling leg (`queue.step.reconcile`) is a unit that lands the batch's members when it ends well.
+A leg started under `chance` or a `[[fail]]` may end badly or be killed, and then it lands nothing.
+
+When a run lasts at least `QUIET_MS` it is checked against what Spira promises (`src/afterwards.rs`), and a run that
+breaks one fails naming it and its seed:
+
+| Promise | Judged |
+|---|---|
+| finished work lands, or waits with a cause someone was told | where the world fails |
+| nothing lands twice, and nothing that landed is lost | always |
+| no item is blamed, sent back or charged for a failure not its own | always |
+| whoever is told is told once, not once for every retry | always |
+| nothing keeps retrying after the work is done | always |
+
 The run fails if any process was spawned, any effect had no double, a declared fact was not answered, the goal
 row is not in its state, a scripted flip, lift or look was not seen, a repository that expects a batch saw none
 asked for, or `publish` is set and no pull request was opened at the last landing's head.
@@ -175,3 +192,11 @@ process. A scenario names a `driver`, and the program plays it with the built `s
 minimal environment, and a passing loop scenario's output must hold neither `has no source of facts` nor
 `SPIRA_TOML is not set`; or it names a `check`, a function compiled into the program, for what a driver cannot
 assert. Adding or editing a scenario compiles nothing. The program depends on `testkit` alone.
+
+Three checks (`tests/support/failures.rs`) hold the failures to account: each of the seven can be asked for by a
+`[[fail]]` at an exact moment and is seen to happen once; seeds 1 to 12 of `failures-forge` and `failures-local`
+meet every failure by chance and keep every promise, except the seeds listed there as found (each breaks a promise
+on today's code, and a check fails when one of them stops, so it is dropped when its mistake is fixed); and one
+seed played twice gives the same journal, effects, store history and notices. `src/afterwards.rs` tests each promise
+against a calm run altered to break it. A fault put back in the code a promise guards is found by new seeds of these
+scenarios without a script aimed at it.

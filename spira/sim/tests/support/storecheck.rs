@@ -356,6 +356,7 @@ fn world() -> (Arc<World>, Arc<dyn Journal>) {
         lc: Mutex::new(lc),
         script,
         proc: CountingProc::refusing(),
+        weather: Arc::new(sim::weather::Weather::calm()),
         pass_scopes: Mutex::default(),
     };
     (Arc::new(world), journal)
