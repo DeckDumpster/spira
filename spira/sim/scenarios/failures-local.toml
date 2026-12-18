@@ -1,0 +1,15 @@
+# Two beads in a repository that lands by local rounds, in a world that fails: by chance from the
+# run's seed (alone, or as a bad spell for one service), all over before the last forty minutes.
+# After them the run goes on, and then what Spira promises is checked.
+driver = "loop"
+chance = true
+until = 14400000
+
+[[bead]]
+id = "sp-a"
+at = 30000
+
+[[bead]]
+id = "sp-b"
+at = 90000
+file = "other.rs"

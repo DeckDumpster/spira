@@ -1,0 +1,21 @@
+# Two certified beads in a repository that lands by forge batches, in a world that fails: by
+# chance from the run's seed (alone, or as a bad spell for one service), all over before the last
+# forty minutes. After them the run goes on, and then what Spira promises is checked.
+driver = "loop"
+chance = true
+until = 14400000
+
+[[repo]]
+name = "sp-forge"
+lands = "forge"
+expects_batch = true
+
+[[bead]]
+id = "sp-fg1"
+repo = "sp-forge"
+certified = true
+
+[[bead]]
+id = "sp-fg2"
+repo = "sp-forge"
+certified = true

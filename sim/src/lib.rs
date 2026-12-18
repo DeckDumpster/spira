@@ -8,6 +8,7 @@ pub mod doubles;
 pub mod programs;
 pub mod replay;
 pub mod units;
+pub mod weather;
 
 use runtime::host::{EffectRunner, VirtualDriver};
 use runtime::ports::{Clock, VirtualClock};

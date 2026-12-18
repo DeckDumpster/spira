@@ -7,6 +7,7 @@ pub mod fakes;
 pub mod judge;
 pub mod loopworld;
 pub mod messages;
+pub mod promises;
 pub mod registryworld;
 pub mod rundir;
 pub mod sitting;
