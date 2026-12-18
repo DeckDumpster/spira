@@ -124,7 +124,7 @@ fn not_blamed(run: &Run, script: &Script) -> Option<Broken> {
         script
             .beads
             .iter()
-            .any(|b| b.id == id && !b.fake.is_empty())
+            .any(|b| b.id == id && !matches!(b.fake.as_str(), "" | "good" | "slow"))
             || script.verdicts.iter().any(|v| v.bead == id)
             || script
                 .flips
