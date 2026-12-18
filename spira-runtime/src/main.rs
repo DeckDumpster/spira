@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use runtime::host::serve_with;
-use runtime::ports::WallClock;
-use runtime::socket::SocketJournal;
+use runtime::ports::{Clock, WallClock};
+use runtime::socket::{SocketJournal, Start};
 use runtime::FileMarker;
 use runtime_host::composition::{JOURNAL_BOOT_BOUND, START_BOUND};
 use runtime_host::dial::Dial;
@@ -92,6 +92,24 @@ fn run(check_only: bool) -> Result<(), Stamped> {
     rt.block_on(serve(settings, notifier, marker))
 }
 
+/// What this process says of itself to the history: its program, the commit of the release it
+/// runs from, and the configuration it was composed with.
+fn history_start(settings: &Settings, at: u64) -> Start {
+    let exe = std::env::current_exe().ok();
+    let name = |p: Option<&std::path::Path>| {
+        p.and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    Start {
+        writer: at.to_string(),
+        program: name(exe.as_deref()),
+        commit: name(exe.as_deref().and_then(|e| e.parent()?.parent())),
+        configuration: runtime_host::settings::Pinned::hash(settings),
+        at,
+    }
+}
+
 async fn serve(
     settings: Settings,
     notifier: Arc<Notifier>,
@@ -133,10 +151,17 @@ async fn serve(
             .map(|p| p as Arc<dyn runtime::programs::Programs>),
     };
     let hosted = compose(&settings, edges);
-    let journal = Arc::new(SocketJournal::new(
+    let journal = SocketJournal::new(
         settings.host.lc_socket.clone(),
         spira_otel::vlogs::Shipper::start(&settings.host.victorialogs_url),
-    ));
+    );
+    let journal = Arc::new(
+        if spira_config::process::cfg("SPIRA_RUNTIME_EDDA_CHAIN")? == "1" {
+            journal.as_writer(history_start(&settings, clock.now_ms()))
+        } else {
+            journal
+        },
+    );
     let startup = Arc::new(runtime_host::composition::Startup::new(
         START_BOUND,
         JOURNAL_BOOT_BOUND,

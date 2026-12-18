@@ -281,6 +281,11 @@ pub struct EventRecord {
     pub event_id: String,
     pub cause: String,
     pub stream: String,
+    /// The process that wrote it and its number there; empty before a writer numbered its records.
+    pub writer: String,
+    pub n: String,
+    /// Set on an event no turn carried, only kept in the history.
+    pub memory_only: String,
 }
 
 impl EventRecord {
@@ -295,6 +300,9 @@ impl EventRecord {
             event_id: text("event_id"),
             cause: text("cause"),
             stream: text("stream"),
+            writer: text("writer"),
+            n: text("n"),
+            memory_only: text("memory_only"),
         }
     }
 }

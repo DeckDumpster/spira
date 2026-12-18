@@ -548,6 +548,8 @@ pub struct Engine {
     replies: BTreeMap<String, Reply>,
     /// Submissions dispatched whose turn is not yet committed.
     uncommitted: Vec<String>,
+    /// Journaled events made since the last committed turn.
+    turn_events: Vec<String>,
     submitted: VecDeque<String>,
     submitted_ids: BTreeSet<String>,
     seq: u64,
@@ -985,6 +987,7 @@ impl Engine {
             queued_ids: BTreeSet::new(),
             replies: BTreeMap::new(),
             uncommitted: vec![],
+            turn_events: vec![],
             submitted: VecDeque::new(),
             submitted_ids: BTreeSet::new(),
             seq: 0,
@@ -1784,6 +1787,7 @@ impl Engine {
             Some(cause),
         );
         self.push_local(&req);
+        self.journal.record_memory_only(&req);
         self.requesters.insert(req.id.0.clone(), task.into());
         let failed = self.local_event(
             stream,
@@ -2170,6 +2174,7 @@ impl Engine {
                 correlation: ev.correlation.clone(),
             },
         );
+        self.journal.record_memory_only(&ev);
         self.queue.push_back((ev, true));
     }
 
@@ -2227,10 +2232,12 @@ impl Engine {
             return;
         }
         self.journal.record(&ev);
+        self.turn_events.push(ev.id.0.clone());
         self.queue.push_back((ev, false));
     }
 
     fn enqueue_local(&mut self, ev: Event) {
+        self.journal.record_memory_only(&ev);
         self.queued_ids.insert(ev.id.clone());
         self.queue.push_back((ev, true));
     }
@@ -2406,6 +2413,7 @@ impl Engine {
                         self.pending.contains_key(&id.0)
                             || self.queue.iter().any(|(q, _)| q.cause.as_ref() == Some(id))
                     });
+                    self.journal.record_memory_only(&req);
                     self.memory_only.insert(req.id.0.clone());
                     self.owners.insert(req.id.0.clone(), handler.into());
                     self.requesters.insert(req.id.0.clone(), handler.into());
@@ -3520,6 +3528,9 @@ impl Engine {
                 return Err(e);
             }
             self.queued_ids.remove(&ev.id);
+            if !local {
+                self.turn_events.push(ev.id.0.clone());
+            }
             n += 1;
             if self.replies.contains_key(&ev.id.0) {
                 self.uncommitted.push(ev.id.0.clone());
@@ -3761,11 +3772,13 @@ impl Engine {
     fn commit_turn(&mut self) -> Result<()> {
         self.stage_state();
         if self.turn.is_empty() {
+            self.say_committed();
             return Ok(());
         }
         let step = self.steps.enter("journal.commit", "");
         self.journal.commit(&self.turn)?;
         drop(step);
+        self.say_committed();
         // Not on the empty-turn return above: the store was not asked.
         self.commit_refused = false;
         let turn = std::mem::take(&mut self.turn);
@@ -3784,8 +3797,16 @@ impl Engine {
         Ok(())
     }
 
+    fn say_committed(&mut self) {
+        if !self.turn_events.is_empty() {
+            let ids = std::mem::take(&mut self.turn_events);
+            self.journal.committed(&ids, self.clock.now_ms());
+        }
+    }
+
     /// The store refused the turn: its effects are never requested, and the stream that made it is quarantined.
     fn discard_turn(&mut self, ev: &Event, message: &str) -> Result<()> {
+        self.turn_events.clear();
         self.staged.clear();
         for e in std::mem::take(&mut self.turn).effects {
             self.pending.remove(&e.request_id);
@@ -3906,6 +3927,8 @@ impl Executor for Engine {
             self.enqueue_local(ev);
         } else {
             self.enqueue(ev);
+            // It came in from outside; the turn that handles it is the one that carries it.
+            self.turn_events.retain(|kept| kept != id);
         }
         Ok(())
     }
@@ -4381,6 +4404,59 @@ mod tests {
             ),
             (1, 0)
         );
+    }
+
+    #[test_id(tm7c2xk)]
+    #[test]
+    fn an_event_is_said_committed_with_its_turn_and_never_when_the_turn_is_refused() {
+        let (journal, clock) = (MemJournal::new(), VirtualClock::new(0));
+        let faulty = crate::journal::FaultyJournal::new(journal.clone());
+        let mut e = Engine::open(
+            faulty.clone(),
+            Arc::new(clock.clone()),
+            vec![Registration::new("owner", OneRowATurn)],
+            1,
+        )
+        .unwrap();
+        e.submit("kept", "s", EventKind::new("ask", "")).unwrap();
+        e.run_until_idle().unwrap();
+        assert!(journal.committed_ids().contains(&"kept".to_string()));
+        let before = journal.committed_ids();
+        faulty.refuse_next("commit");
+        e.submit("refused", "t", EventKind::new("boot", ""))
+            .unwrap();
+        e.run_until_idle().unwrap();
+        assert_eq!(
+            journal.committed_ids(),
+            before,
+            "the refused turn is not said committed"
+        );
+        assert!(
+            journal.history().iter().any(|h| h.id.0 == "refused"),
+            "it was shipped all the same, ahead of its turn"
+        );
+    }
+
+    #[test_id(tpm4n1v)]
+    #[test]
+    fn a_memory_only_event_is_kept_in_the_history_and_is_in_no_turn() {
+        let (journal, clock) = (MemJournal::new(), VirtualClock::new(0));
+        let mut e = Engine::open(
+            journal.clone(),
+            Arc::new(clock.clone()),
+            vec![Registration::new("w", Asks)],
+            1,
+        )
+        .unwrap();
+        e.submit("a1", "s", EventKind::new("ask", "probe")).unwrap();
+        e.run_until_idle().unwrap();
+        let only = journal.memory_only_ids();
+        assert!(!only.is_empty(), "the probe's request is kept");
+        assert!(
+            only.iter().all(|id| !journal.committed_ids().contains(id)),
+            "no turn carries it"
+        );
+        assert!(journal.history().iter().all(|h| !only.contains(&h.id.0)));
     }
 
     struct Asks;

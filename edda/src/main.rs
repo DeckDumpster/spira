@@ -173,15 +173,34 @@ fn read(w: &World, audits: &[Audit], start: u64, end: u64, about: Option<&str>) 
 
     let scheduled = w.logs.as_ref().map_err(String::clone).and_then(|logs| {
         let mut records = scheduler::span(logs, &rfc3339(start), &rfc3339(end + 1))?;
-        let inside = records.len();
+        let inside = records
+            .iter()
+            .filter(|r| r.message != "turn.committed")
+            .count();
+        let lost = scheduler::lost(&records);
         let closed = scheduler::close(logs, &mut records, &asked);
-        Ok((records, inside, closed))
+        let turns = scheduler::turns(logs, &records, (&rfc3339(start), start), end);
+        Ok((records, inside, closed, lost, turns))
     });
     match scheduled {
-        Ok((records, inside, closed)) => {
+        Ok((records, inside, closed, lost, turns)) => {
+            let turns = match turns {
+                Ok(t) => Some(t),
+                Err(e) => {
+                    sources.push(format!(
+                        "scheduler: whether turns committed COULD NOT BE READ: {e}"
+                    ));
+                    None
+                }
+            };
+            for (writer, n) in lost {
+                sources.push(format!(
+                    "scheduler: writer {writer} lost {n} entries: its numbers skip them"
+                ));
+            }
             let found: Vec<Entry> = records
                 .iter()
-                .filter_map(|r| scheduler::entry(r, &known))
+                .filter_map(|r| scheduler::entry(r, &known, turns.as_ref()))
                 .collect();
             let n = found.len();
             entries.extend(found);
@@ -572,7 +591,7 @@ fn entry_of(w: &World, id: &str) -> Result<Option<Entry>, String> {
         let records = scheduler::find(w.logs.as_ref().map_err(String::clone)?, id)?;
         let mut found: Vec<Entry> = records
             .iter()
-            .filter_map(|r| scheduler::entry(r, &none))
+            .filter_map(|r| scheduler::entry(r, &none, None))
             .collect();
         let mut effects = std::collections::HashMap::new();
         for path in w.asks()? {
