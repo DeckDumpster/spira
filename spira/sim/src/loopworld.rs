@@ -1974,7 +1974,7 @@ fn queue_step_settle(w: &World, input: &str) -> Result<String, String> {
     )
 }
 
-/// A notice delivered: an act that arrives again under its own key is the same notice.
+/// A retained topic's publish delivered: the same message arriving again leaves the topic as it was.
 fn told(w: &World, act: &str, said: String) -> Result<String, String> {
     let now = w.now();
     let mut lc = w.lc();

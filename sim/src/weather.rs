@@ -149,12 +149,6 @@ impl Weather {
         }
     }
 
-    pub fn with_spell(mut self, s: Spell) -> Weather {
-        self.until = self.until.max(s.to);
-        self.spells.push(s);
-        self
-    }
-
     pub fn with_moment(mut self, m: Moment) -> Weather {
         if m.failure == Failure::Restart {
             self.restarts.push(m.at);
@@ -344,18 +338,20 @@ mod tests {
     #[test_id(txh5nnj)]
     #[test]
     fn a_scripted_failure_happens_once_at_its_moment_and_a_spell_ends() {
-        let w = Weather::calm()
-            .with_moment(Moment {
-                on: "batcher.local.observe".into(),
-                at: 100,
-                failure: Failure::AnswerLost,
-            })
-            .with_spell(Spell {
+        let w = Weather {
+            spells: vec![Spell {
                 service: "queue".into(),
                 from: 500,
                 to: 900,
                 failure: Failure::Refused,
-            });
+            }],
+            ..Weather::calm()
+        }
+        .with_moment(Moment {
+            on: "batcher.local.observe".into(),
+            at: 100,
+            failure: Failure::AnswerLost,
+        });
         assert_eq!(w.effect("batcher.local.observe", 99), None);
         assert_eq!(
             w.effect("batcher.local.observe", 100),

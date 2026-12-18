@@ -101,21 +101,35 @@ pub fn seeded_runs_meet_every_failure_and_keep_every_promise_but_those_found() -
     }
 }
 
+/// Every field of a run but the wall clock it took.
+fn determined(r: &Run) -> Vec<(&'static str, String)> {
+    vec![
+        ("journal", format!("{:?}", r.trace)),
+        ("effects", format!("{:?}", r.exec_log)),
+        ("failures", format!("{:?}", r.failures)),
+        ("store history", format!("{:?}", r.history)),
+        ("store rows", format!("{:?}", r.rows)),
+        ("refusals", format!("{:?}", r.refused)),
+        ("rounds", format!("{:?}", r.rounds)),
+        ("landings", format!("{:?} {:?}", r.forge_landed, r.lands)),
+        ("notices", format!("{:?}", r.told)),
+        ("claims", format!("{:?} {:?}", r.claims, r.claimed_at)),
+        ("unread", format!("{:?}", r.unread)),
+        ("asked", format!("{:?}", r.asked)),
+        ("spawned", format!("{}", r.spawned)),
+    ]
+}
+
 pub fn the_same_seed_played_twice_gives_the_same_run() -> Result<(), String> {
-    for (seed, text) in [(3, FORGE), (5, LOCAL)] {
+    for (seed, text) in [(1, FORGE), (5, FORGE), (2, LOCAL), (8, LOCAL)] {
         let (a, _) = played(seed, text);
         let (b, _) = played(seed, text);
-        let differs = [
-            ("journal", a.trace != b.trace),
-            ("effects", a.exec_log != b.exec_log),
-            ("failures", a.failures != b.failures),
-            ("store history", a.history != b.history),
-            ("notices", a.told != b.told),
-        ];
-        if let Some((what, _)) = differs.iter().find(|(_, d)| *d) {
-            return Err(format!(
-                "seed {seed} played two different runs: the {what} differ"
-            ));
+        for ((what, x), (_, y)) in determined(&a).into_iter().zip(determined(&b)) {
+            if x != y {
+                return Err(format!(
+                    "seed {seed} played two different runs: the {what} differ"
+                ));
+            }
         }
         let (other, _) = played(seed + 1, text);
         if other.failures == a.failures {

@@ -2,9 +2,7 @@
 //! refused with the production runner's own text, so the handler sees what it would see live.
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
-
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use runtime::host::EffectRunner;
 use runtime::ports::{Clock, VirtualClock};
