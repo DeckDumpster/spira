@@ -41,6 +41,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 libc = "0.2"
 regex = "1"
+# zstd-sys builds with cc, whose jobserver brings getrandom 0.4 and r-efi 6 into the lock.
+zstd = { version = "0.13", default-features = false }
 signal-hook = "0.3"
 sha2 = { version = "0.10", features = ["compress"] }
 lifecycle = { path = "../lifecycle" }

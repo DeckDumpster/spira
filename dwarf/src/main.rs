@@ -45,6 +45,7 @@ const SUBCOMMANDS: &[(&str, Subcommand)] = &[
     ("stop", run_stop),
     ("capacity", run_capacity),
     ("transcript", run_transcript),
+    ("ship-files", run_ship_files),
 ];
 
 enum Route {
@@ -185,6 +186,20 @@ fn run_transcript(args: &[String]) -> i32 {
         })
     };
     dwarf::transcript::run(args, host, &mut std::io::stdout(), &mut std::io::stderr())
+}
+
+fn run_ship_files(args: &[String]) -> i32 {
+    let host = || {
+        Ok(dwarf::ship_files::Host {
+            run: spira_config::process::run_dir()?,
+            mark: spira_config::process::cfg("SPIRA_TRACE_MARK")
+                .ok()
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| conf::DEFAULT_TRACE_MARK.to_string()),
+            prefix: spira_config::process::cfg("SPIRA_ID_PREFIX")?,
+        })
+    };
+    dwarf::ship_files::run(args, host, &mut std::io::stdout(), &mut std::io::stderr())
 }
 
 fn run_capacity(args: &[String]) -> i32 {
