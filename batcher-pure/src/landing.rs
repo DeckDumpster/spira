@@ -75,6 +75,7 @@ mod tests {
     }
 
     #[test_id(t5423qk)]
+    #[test]
     fn a_landing_is_moving_until_silent_past_its_due_or_ended() {
         let l = running();
         assert!(l.moving(130));
@@ -83,6 +84,7 @@ mod tests {
     }
 
     #[test_id(tu0agr3)]
+    #[test]
     fn the_last_words_name_the_holder_and_since_when() {
         let l = LandProgress {
             wait: Some(LandWait {
@@ -100,6 +102,7 @@ mod tests {
     }
 
     #[test_id(tznu7ku)]
+    #[test]
     fn a_wait_names_the_holder_and_keeps_its_since_while_the_holder_stands() {
         let w = wait_on("pid=7 verb=publish\n", &[5, 6], None, 50).expect("another pid holds it");
         assert_eq!(
@@ -117,6 +120,7 @@ mod tests {
     }
 
     #[test_id(t65gqox)]
+    #[test]
     fn the_lands_own_hold_and_an_empty_record_are_no_wait() {
         assert_eq!(wait_on("pid=5 verb=land-local", &[5, 6], None, 1), None);
         assert_eq!(wait_on("", &[5], None, 1), None);
