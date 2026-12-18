@@ -69,6 +69,13 @@ fn values_name(v: &Value, known: &HashSet<String>, out: &mut Vec<String>) {
     }
 }
 
+/// The GitHub delivery a `forge.changed` event journals, named by the id it was submitted under.
+fn delivery_of(r: &EventRecord) -> Option<String> {
+    let rest = r.event_id.strip_prefix("forge.changed/")?;
+    let id = rest.split('/').next().filter(|d| !d.is_empty())?;
+    Some(format!("{}{id}", spira_store::askers::DELIVERY))
+}
+
 pub fn entry(r: &EventRecord, known: &HashSet<String>) -> Option<Entry> {
     if r.event_id.is_empty() {
         return None;
@@ -81,7 +88,9 @@ pub fn entry(r: &EventRecord, known: &HashSet<String>) -> Option<Entry> {
     if !snapshot(&r.message) {
         values_name(&body, known, &mut about);
     }
-    let because = (!r.cause.is_empty()).then(|| entry_id(&r.cause));
+    let because = (!r.cause.is_empty())
+        .then(|| entry_id(&r.cause))
+        .or_else(|| delivery_of(r));
     Some(Entry {
         writer: id.clone(),
         n: 0,
@@ -216,6 +225,16 @@ mod tests {
             body: r#"{"done":"it-2","alive":{"it-3":true}}"#.into(),
             ..EventRecord::default()
         }
+    }
+
+    #[test_id(tb5r1jw)]
+    #[test]
+    fn a_journaled_forge_change_comes_of_the_delivery_it_was_submitted_under() {
+        let known = HashSet::new();
+        let e = entry(&record("forge.changed/g-42", "forge.changed", ""), &known).unwrap();
+        assert_eq!(e.because, ["gh:g-42"]);
+        let later = entry(&record("work.x/1", "work.submitted", ""), &known).unwrap();
+        assert!(later.because.is_empty());
     }
 
     #[test_id(ti9yqh7)]

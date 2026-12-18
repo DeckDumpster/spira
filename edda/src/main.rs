@@ -582,7 +582,7 @@ fn entry_of(w: &World, id: &str) -> Result<Option<Entry>, String> {
         }
         askers::answer_effects(&mut found, &effects);
         found
-    } else if id.starts_with(askers::WORK) {
+    } else if askers::kept(id) {
         let mut found = Vec::new();
         for path in w.asks()? {
             let text =
@@ -592,7 +592,7 @@ fn entry_of(w: &World, id: &str) -> Result<Option<Entry>, String> {
         found
     } else {
         return Err(format!(
-            "{id}: an entry id starts with store:, sched:, work:, saga: or git:"
+            "{id}: an entry id starts with store:, sched:, work:, run:, gh:, saga: or git:"
         ));
     };
     let mut found: Vec<Entry> = found.into_iter().filter(|e| e.id == id).collect();

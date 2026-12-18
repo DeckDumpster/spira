@@ -350,6 +350,7 @@ fn main() {
     spira_otel::metrics::process::begin_with("dwarf", || {
         spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok()
     });
+    let _run = spira_store::askers::begin("dwarf", true);
     let t0 = util::now_epoch();
     spira_otel::metrics::process::operation(&operation_of(
         &std::env::args().skip(1).collect::<Vec<_>>(),

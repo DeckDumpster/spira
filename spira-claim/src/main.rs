@@ -6,6 +6,7 @@ fn main() {
         spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok()
     });
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let _run = spira_store::askers::under_handed();
     spira_otel::metrics::process::operation(args.first().map_or("none", String::as_str));
     let o = spira_claim::cli::dispatch(&args, &mut std::io::stdin());
     print!("{}", o.out);

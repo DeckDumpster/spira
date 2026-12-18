@@ -2721,6 +2721,7 @@ fn main() -> std::process::ExitCode {
         std::process::exit(2);
     }
     let first = std::env::args().nth(1);
+    let _run = spira_store::askers::begin("batcher-cut", false);
     spira_otel::exit::finish(telemetry::run(&telemetry::sink(), first.as_deref(), || {
         dispatch().code()
     }))

@@ -358,6 +358,8 @@ struct Call<'a> {
     id: String,
     verb: String,
     at_ms: u64,
+    /// The session's own start, which these calls follow from.
+    session: Option<String>,
 }
 
 fn now_ms() -> u64 {
@@ -386,6 +388,7 @@ fn asked<'a>(shared: &'a Shared, request: &mut Request) -> Option<Call<'a>> {
         id,
         verb: verb.clone(),
         at_ms: now_ms(),
+        session: crate::askers::started_by_run(),
     })
 }
 
@@ -408,7 +411,7 @@ impl Call<'_> {
         let line = |kind: &str, at: u64| {
             serde_json::json!({
                 "id": self.id, "kind": kind, "at": at, "who": b.persona, "item": b.item,
-                "verb": self.verb,
+                "verb": self.verb, "because": self.session,
             })
         };
         crate::askers::append(file, &line("asked", self.at_ms));

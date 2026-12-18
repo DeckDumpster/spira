@@ -23,6 +23,107 @@ pub fn append(file: &Path, line: &Value) {
         .and_then(|mut f| f.write_all(text.as_bytes()));
 }
 
+/// The id a program's first entry has, and what its later store calls name as their `because`.
+pub const RUN: &str = "run:";
+/// A GitHub delivery's entry id, `gh:<delivery>`.
+pub const DELIVERY: &str = "gh:";
+
+pub use ports::asker::STARTED_BY;
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// What handed this process the id that started it, when something did.
+fn handed() -> Option<String> {
+    std::env::var(STARTED_BY).ok().filter(|v| !v.is_empty())
+}
+
+/// The first entry of a program's start: its program, commit and configuration, and what started
+/// it when something said so.
+pub fn started_line(id: &str, program: &str, because: Option<&str>, at_ms: u64) -> Value {
+    let release = std::env::var(spira_config::RELEASE_ENV).unwrap_or_default();
+    let commit = spira_config::resolve::read_manifest_field(Path::new(&release), "commit");
+    let toml = spira_config::process::spec().unwrap_or_default();
+    let digest = std::fs::read(&toml).ok().map(|b| {
+        use sha2::{Digest, Sha256};
+        let sum = Sha256::digest(b);
+        sum.iter()
+            .take(6)
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    });
+    json!({
+        "id": id, "kind": "started", "program": program, "at": at_ms,
+        "commit": commit, "config": {"spec": toml, "digest": digest}, "because": because,
+    })
+}
+
+/// A program's own run: its store calls name it as their `because` until it is dropped.
+pub struct Run {
+    id: String,
+    _entered: Option<ports::asker::Entered>,
+}
+
+impl Run {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+}
+
+/// Starts the run of `program`. A program handed the id of what started it keeps its first
+/// entry now and hands the same id's descendants on; one started by hand or a timer keeps it
+/// when it first asks the store for anything, naming no cause. `always` keeps it now either way.
+/// Nothing here can stop the program: with the key off, or no run directory, it runs as before.
+pub fn begin(program: &str, always: bool) -> Option<Run> {
+    if !spira_config::process::starts_named() {
+        return None;
+    }
+    let id = format!("{RUN}{program}:{}-{}", std::process::id(), now_ms());
+    let (because, at) = (handed(), now_ms());
+    let keep = {
+        let (id, program, because) = (id.clone(), program.to_string(), because.clone());
+        move || {
+            if let Ok(run) = spira_config::process::run_dir() {
+                append(
+                    &path(&run, &program),
+                    &started_line(&id, &program, because.as_deref(), at),
+                );
+            }
+        }
+    };
+    let ask = if because.is_some() || always {
+        keep();
+        std::env::set_var(STARTED_BY, &id);
+        ports::asker::Ask::new(&id)
+    } else {
+        ports::asker::Ask::on_first_use(&id, keep)
+    };
+    Some(Run {
+        id,
+        _entered: Some(ports::asker::enter(Some(ask))),
+    })
+}
+
+/// This thread's store calls under the id that started the process, with no entry of its own:
+/// for a helper whose caller already kept the start.
+pub fn under_handed() -> Option<ports::asker::Entered> {
+    if !spira_config::process::starts_named() {
+        return None;
+    }
+    handed().map(|id| ports::asker::enter(Some(ports::asker::Ask::new(&id))))
+}
+
+/// The id of the session or program run that started this process, when it is one of ours.
+pub fn started_by_run() -> Option<String> {
+    spira_config::process::starts_named()
+        .then(handed)
+        .flatten()
+        .filter(|id| id.starts_with(RUN))
+}
+
 /// What an effect of the scheduler was answered by the store.
 pub fn effect_answered(of: &str, at_ms: u64, revs: &[u64], seen: u64) -> Value {
     json!({"of": of, "at": at_ms, "revs": revs, "seen": seen})

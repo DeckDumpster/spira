@@ -551,7 +551,8 @@ pub fn effect(units: &dyn Units, name: &str, input: &str) -> std::result::Result
     }
     match name {
         UNIT_START => {
-            let s = arg::<StartSpec>(name, input)?;
+            let mut s = arg::<StartSpec>(name, input)?;
+            handed(&mut s.unit.env);
             out(&units.start_with(&s.unit, &s.props).map_err(|e| e.0)?)
         }
         UNIT_STOP => units
@@ -584,14 +585,28 @@ pub fn effect(units: &dyn Units, name: &str, input: &str) -> std::result::Result
             .reset_failed(&arg(name, input)?)
             .map(|_| String::new())
             .map_err(|e| e.0),
-        UNIT_RUN_SCOPE => out(&units
-            .run_scope(&arg::<ScopeSpec>(name, input)?)
-            .map_err(|e| e.0)?),
+        UNIT_RUN_SCOPE => {
+            let mut s = arg::<ScopeSpec>(name, input)?;
+            handed(&mut s.unit.env);
+            out(&units.run_scope(&s).map_err(|e| e.0)?)
+        }
         UNIT_LIVE_DWARVES => out(&LiveDwarves {
             live: live_dwarf_count(units)?,
         }),
         UNIT_LIVE_ROUNDS => out(&live_rounds(units, &arg::<RoundsAsk>(name, input)?)),
         _ => Err(format!("{name} is not a unit effect")),
+    }
+}
+
+/// Names to a program what asked for it to be started, unless the caller already did. Nothing
+/// decides by it, and a unit starts the same without it.
+fn handed(env: &mut Vec<(String, String)>) {
+    let Some(ask) = ports::asker::current().filter(|_| spira_config::process::starts_named())
+    else {
+        return;
+    };
+    if !env.iter().any(|(k, _)| k == ports::asker::STARTED_BY) {
+        env.push((ports::asker::STARTED_BY.into(), ask.because().into()));
     }
 }
 
@@ -4536,6 +4551,25 @@ mod tests {
             .unwrap(),
             bare,
             "a start with no props is the bare spec"
+        );
+    }
+
+    #[test_id(tj6w2ds)]
+    #[test]
+    fn a_unit_started_under_an_asker_is_handed_its_id_and_one_already_handed_keeps_its_own() {
+        let mut env = vec![("A".to_string(), "1".to_string())];
+        handed(&mut env);
+        assert_eq!(env.len(), 1, "no asker, nothing handed");
+        ports::asker::within(Some(ports::asker::Ask::new("ev-1")), || {
+            handed(&mut env);
+            handed(&mut env);
+        });
+        assert_eq!(
+            env,
+            [
+                ("A".to_string(), "1".to_string()),
+                (ports::asker::STARTED_BY.to_string(), "ev-1".to_string())
+            ]
         );
     }
 

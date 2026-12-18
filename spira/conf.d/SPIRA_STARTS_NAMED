@@ -1,0 +1,6 @@
+TYPE=bool
+GROUP=lc
+DOC=SPIRA_STARTS_NAMED — 1 hands each program the id that started it and keeps a first entry for it (program, commit, configuration, cause), and keeps what a GitHub delivery was, for `edda` to read; 0 does neither, and what was kept stays readable. Nothing decides by it.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_STARTS_NAMED:=1}"
+SPIRA_CONF_DEFAULT_EOF

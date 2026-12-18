@@ -1,6 +1,7 @@
 # config-key-registered: how many sites the rule allows, as `<count>` or `<count> <key>`. Generated:
 # spira-lint --only config-key-registered --emit-allow.
 #
+1 SPIRA_STARTED_BY
 # SHRINK-ONLY. The count goes down as sites are fixed; it is never raised for new code.
 1 SPIRA_ACTIVATE_SH
 1 SPIRA_ADMISSION

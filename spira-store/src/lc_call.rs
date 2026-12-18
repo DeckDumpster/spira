@@ -990,23 +990,24 @@ pub fn encode_request(
         request_id,
     )
     .map_err(|_| lost("unserialisable request"))?;
-    // Only a head that is already an object: a bare argv stays one a service that knows no
-    // `because` can read.
     let request = match ports::asker::current().filter(|_| !is_read(argv)) {
-        Some(ask) if task.is_some() || request_id.is_some() => with_because(request, ask.because()),
-        _ => request,
+        Some(ask) => with_because(request, ask.because()),
+        None => request,
     };
     let mut bytes = format!("{request}\n").into_bytes();
     bytes.extend_from_slice(stdin.unwrap_or_default().as_bytes());
     Ok(bytes)
 }
 
-/// `head` naming what asked, when it is an object.
+/// `head` naming what asked: a bare argv becomes an object holding it.
 pub fn with_because(head: String, because: &str) -> String {
     match serde_json::from_str::<serde_json::Value>(&head) {
         Ok(serde_json::Value::Object(mut o)) => {
             o.insert("because".into(), because.into());
             serde_json::Value::Object(o).to_string()
+        }
+        Ok(argv @ serde_json::Value::Array(_)) => {
+            serde_json::json!({"argv": argv, "because": because}).to_string()
         }
         _ => head,
     }
@@ -2409,7 +2410,8 @@ mod tests {
 
     #[test_id(tx9c1fe)]
     #[test]
-    fn a_write_under_an_asker_names_it_and_hears_the_numbers_while_a_read_and_a_bare_argv_do_not() {
+    fn a_write_under_an_asker_names_it_and_hears_the_numbers_while_a_read_and_an_unasked_call_do_not(
+    ) {
         let sent = |argv: &[&str], request_id: Option<&str>, asked: bool| {
             let (client, server) = UnixStream::pair().unwrap();
             let serve = std::thread::spawn(move || {
@@ -2442,9 +2444,15 @@ mod tests {
         );
         assert!(heard.is_some(), "what a service says of any call is heard");
         let (head, _) = sent(&["event", "bead", "sp-a"], None, true);
+        assert_eq!(
+            (head["because"].as_str(), &head["argv"][2]),
+            (Some("ev-1"), &serde_json::json!("sp-a")),
+            "a program's write with no request id names its asker too"
+        );
+        let (head, _) = sent(&["show", "sp-a"], None, false);
         assert!(
             head.is_array(),
-            "a head with nothing else to say stays a bare argv: {head}"
+            "a head with nothing to say stays a bare argv: {head}"
         );
         let (head, heard) = sent(&["event", "bead", "sp-a"], Some("r-1"), false);
         assert!(head.get("because").is_none());
