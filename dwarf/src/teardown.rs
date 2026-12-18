@@ -1311,7 +1311,34 @@ impl Run<'_> {
         // pidfile is removed here after every bead operation (DESIGN.md §2.10.7).
         self.remove_identity();
         self.ledger_done(rc, status);
+        self.wake_ship_pass();
         rc
+    }
+
+    /// A session's end wakes one detached pass, in a unit of its own so it outlives this one.
+    /// Off while `SPIRA_LAKE_URL` is empty.
+    fn wake_ship_pass(&self) {
+        if self.conf.or("SPIRA_LAKE_URL", "").is_empty() {
+            return;
+        }
+        let Ok(env) = spira_config::release_env::dwarf_unit_env() else {
+            return;
+        };
+        let Ok(mut argv) = crate::direct::call_flags(&env, &runtime::units::UnitProps::default())
+        else {
+            return;
+        };
+        let exe = std::env::current_exe()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| "dwarf".into());
+        let mut head = s(&["--user", "--collect", "--quiet"]);
+        head.push(format!("--unit=spira-ship-pass-{}", self.now()));
+        head.append(&mut argv);
+        head.extend([exe, "ship-pass".to_string()]);
+        let o = self.d.exec.exec("systemd-run", &head, None, None);
+        if !o.success() {
+            self.log(&format!("{}: ship-pass did not start", self.f()));
+        }
     }
 }
 

@@ -1,0 +1,360 @@
+//! `dwarf ship-pass`: uploads every finished session the bucket lacks, and the record of every
+//! shipped job that has settled. Woken by a session's end; nothing else starts it.
+//!
+//! The shipped list, `<run>/ship/shipped`, is the only memory of what went up: the uploader can
+//! only add objects, so the bucket is never listed. A failed upload leaves no entry and is tried
+//! by the next pass.
+
+use std::collections::HashSet;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+use state_store_sqlite::durability::put::{PutNew, Uploader};
+
+pub const DIR: &str = "ship";
+const SHIPPED: &str = "shipped";
+const LOCK: &str = "pass.lock";
+const WAKE: &str = "wake";
+const STAGE: &str = "stage";
+
+pub struct Host {
+    pub run: PathBuf,
+    pub mark: String,
+    pub prefix: String,
+    pub uploader: Uploader,
+}
+
+/// The store's answer for a job: `spira-lc show`'s text, `None` when the store has no row.
+pub type Show<'a> = &'a dyn Fn(&str) -> Result<Option<String>, String>;
+
+struct Attempt {
+    session: String,
+    finished: bool,
+}
+
+fn has_result(line: &str) -> bool {
+    line.contains("\"result\"")
+        && serde_json::from_str::<Value>(line).is_ok_and(|v| v["type"] == "result")
+}
+
+/// The attempts of `<bead>.log` in order, and the day of the first mark.
+fn attempts(log: &str, mark: &str, bead: &str) -> (Vec<Attempt>, Option<String>) {
+    let prefix = format!("{mark} ");
+    let mut out: Vec<Attempt> = vec![];
+    let mut day = None;
+    for line in log.lines() {
+        if let Some(rest) = line.strip_prefix(&prefix) {
+            let n = rest.split_whitespace().next().unwrap_or("0");
+            if day.is_none() {
+                day = rest
+                    .split_whitespace()
+                    .find_map(|w| w.strip_prefix("at="))
+                    .and_then(|t| t.get(..10))
+                    .map(str::to_string);
+            }
+            if let Some(last) = out.last_mut() {
+                last.finished = true;
+            }
+            out.push(Attempt {
+                session: format!("{bead}.attempt-{n}"),
+                finished: false,
+            });
+        } else if let Some(last) = out.last_mut() {
+            if !last.finished && has_result(line) {
+                last.finished = true;
+            }
+        }
+    }
+    (out, day)
+}
+
+fn review_sessions(run: &Path, bead: &str) -> Vec<Attempt> {
+    let head = format!("{bead}.review-");
+    let mut nums: Vec<u32> = std::fs::read_dir(run)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let f = e.file_name().into_string().ok()?;
+            f.strip_prefix(&head)?.strip_suffix(".saga")?.parse().ok()
+        })
+        .collect();
+    nums.sort_unstable();
+    nums.into_iter()
+        .map(|n| {
+            let raw = std::fs::read_to_string(run.join(format!("{bead}.review-{n}.jsonl")));
+            Attempt {
+                session: format!("{bead}.review-{n}"),
+                finished: raw.is_ok_and(|t| t.lines().any(has_result)),
+            }
+        })
+        .collect()
+}
+
+/// Jobs with a saga in the run folder: the format began with the saga, so a log without one is
+/// an older session this pass does not ship.
+fn beads(host: &Host) -> Vec<String> {
+    let mut ids: Vec<String> = std::fs::read_dir(&host.run)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let f = e.file_name().into_string().ok()?;
+            let stem = f.strip_suffix(".saga")?;
+            let id = stem.split('.').next()?;
+            bead::looks_like_bead_id(&host.prefix, id).then(|| id.to_string())
+        })
+        .collect();
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+fn load(path: &Path) -> HashSet<String> {
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+fn record(path: &Path, line: &str) -> std::io::Result<()> {
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    writeln!(f, "{line}")
+}
+
+/// The object is stored: uploaded now, or already there.
+fn put(up: &Uploader, file: &Path, key: &str) -> Result<(), String> {
+    match up.put_new(file, key) {
+        Ok(()) | Err(PutNew::Exists) => Ok(()),
+        Err(PutNew::Failed(e)) => Err(e),
+    }
+}
+
+fn session_files(session: &str) -> [String; 2] {
+    [format!("{session}.saga.zst"), format!("{session}.raw.zst")]
+}
+
+fn ship_bead(
+    host: &Host,
+    bead: &str,
+    repo_day: &(String, String),
+    wanted: &[&Attempt],
+    state: &Path,
+    err: &mut dyn Write,
+) -> usize {
+    let stage = host.run.join(DIR).join(STAGE).join(bead);
+    let _ = std::fs::remove_dir_all(&stage);
+    let mut said = vec![];
+    let mut sink = Vec::new();
+    let args = ["--bead", bead, "--out", &stage.display().to_string()].map(String::from);
+    let mut out = Vec::new();
+    let rc = crate::ship_files::run(
+        &args,
+        || {
+            Ok(crate::ship_files::Host {
+                run: host.run.clone(),
+                mark: host.mark.clone(),
+                prefix: host.prefix.clone(),
+            })
+        },
+        &mut out,
+        &mut sink,
+    );
+    if rc != 0 {
+        said.push(String::from_utf8_lossy(&sink).trim().to_string());
+    }
+    let (repo, day) = repo_day;
+    let mut shipped = 0;
+    for a in wanted {
+        let kind = a.session.split_once('.').map_or("", |(_, k)| k);
+        let mut ok = true;
+        for name in session_files(&a.session) {
+            let file = stage.join(&name);
+            let suffix = name
+                .rsplitn(3, '.')
+                .take(2)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect::<Vec<_>>()
+                .join(".");
+            if !file.is_file() {
+                writeln!(
+                    err,
+                    "ship-pass: {bead} {kind}: {suffix} not scrubbed, not uploaded"
+                )
+                .ok();
+                ok = false;
+                continue;
+            }
+            let key = format!("sessions/repo={repo}/date={day}/{bead}/{kind}.{suffix}");
+            if let Err(e) = put(&host.uploader, &file, &key) {
+                writeln!(err, "ship-pass: {bead} {kind}: {key}: {e}").ok();
+                ok = false;
+            }
+        }
+        if ok && record(state, &format!("session {}", a.session)).is_ok() {
+            shipped += 1;
+        }
+    }
+    for why in said.iter().filter(|w| !w.is_empty()) {
+        writeln!(err, "ship-pass: {bead}: {why}").ok();
+    }
+    let _ = std::fs::remove_dir_all(&stage);
+    shipped
+}
+
+fn show_parts(text: &str) -> Result<(String, bool), String> {
+    let v: Value = serde_json::from_str(text.trim()).map_err(|e| format!("not JSON: {e}"))?;
+    let repo = v["repo"]
+        .as_str()
+        .filter(|r| !r.is_empty())
+        .ok_or("the row names no repo")?
+        .to_string();
+    let settled = spira_store::lc_state::parse_show(text)?.is_some_and(|r| r.terminal());
+    Ok((repo, settled))
+}
+
+/// One scan of the run folder. Returns the number of objects-sets shipped (sessions and jobs).
+pub fn scan(host: &Host, show: Show, err: &mut dyn Write) -> usize {
+    let dir = host.run.join(DIR);
+    let _ = std::fs::create_dir_all(&dir);
+    let state = dir.join(SHIPPED);
+    let done = load(&state);
+    let mut count = 0;
+    for bead in beads(host) {
+        let log = std::fs::read_to_string(host.run.join(format!("{bead}.log")))
+            .map(|t| attempts(&t, &host.mark, &bead))
+            .unwrap_or_default();
+        let (mut sessions, day) = log;
+        sessions.extend(review_sessions(&host.run, &bead));
+        let job_done = done.contains(&format!("job {bead}"));
+        let wanted: Vec<&Attempt> = sessions
+            .iter()
+            .filter(|a| a.finished && !done.contains(&format!("session {}", a.session)))
+            .collect();
+        let held = sessions
+            .iter()
+            .any(|a| done.contains(&format!("session {}", a.session)));
+        if wanted.is_empty() && (job_done || !held) {
+            continue;
+        }
+        let Some(day) = day else {
+            writeln!(
+                err,
+                "ship-pass: {bead}: no attempt mark in its log, so no date"
+            )
+            .ok();
+            continue;
+        };
+        let shown = match show(&bead) {
+            Ok(Some(t)) => t,
+            Ok(None) => {
+                writeln!(err, "ship-pass: {bead}: the store has no row for it").ok();
+                continue;
+            }
+            Err(e) => {
+                writeln!(err, "ship-pass: {bead}: {e}").ok();
+                continue;
+            }
+        };
+        let (repo, settled) = match show_parts(&shown) {
+            Ok(p) => p,
+            Err(e) => {
+                writeln!(err, "ship-pass: {bead}: {e}").ok();
+                continue;
+            }
+        };
+        if !wanted.is_empty() {
+            count += ship_bead(
+                host,
+                &bead,
+                &(repo.clone(), day.clone()),
+                &wanted,
+                &state,
+                err,
+            );
+        }
+        let held_now = held || !wanted.is_empty();
+        if settled && !job_done && held_now {
+            let tmp = dir.join(format!(".{bead}.json"));
+            let key = format!("jobs/date={day}/{bead}.json");
+            let sent = std::fs::write(&tmp, shown.trim_end().to_string() + "\n")
+                .map_err(|e| e.to_string())
+                .and_then(|()| put(&host.uploader, &tmp, &key));
+            let _ = std::fs::remove_file(&tmp);
+            match sent {
+                Ok(()) if record(&state, &format!("job {bead}")).is_ok() => count += 1,
+                Ok(()) => {}
+                Err(e) => {
+                    writeln!(err, "ship-pass: {bead}: {key}: {e}").ok();
+                }
+            }
+        }
+    }
+    count
+}
+
+/// Wakes are not queued: a wake that finds a pass running leaves a mark, and the running pass
+/// scans again once it lets go of the lock, so a session that ended mid-pass is shipped too.
+pub fn run(host: &Host, show: Show, err: &mut dyn Write) -> i32 {
+    let dir = host.run.join(DIR);
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        writeln!(err, "ship-pass: {}: {e}", dir.display()).ok();
+        return 1;
+    }
+    let wake = dir.join(WAKE);
+    let _ = std::fs::write(&wake, "");
+    let Ok(lockfile) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join(LOCK))
+    else {
+        return 1;
+    };
+    loop {
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&lockfile);
+        // SAFETY: fd is open for as long as lockfile lives.
+        if unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            return 0;
+        }
+        let _ = std::fs::remove_file(&wake);
+        scan(host, show, err);
+        // SAFETY: as above.
+        unsafe { libc::flock(fd, libc::LOCK_UN) };
+        if !wake.exists() {
+            return 0;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MARK: &str = "=== spira attempt";
+
+    #[test_id(t6shp01)]
+    #[test]
+    fn an_attempt_is_finished_by_its_result_line_or_a_later_attempt() {
+        let log = format!(
+            "{MARK} 1 dwarf=a at=2026-12-17T01:02:03Z kept=0\n{{\"type\":\"assistant\"}}\n{MARK} 2 dwarf=a at=2026-12-18T00:00:00Z kept=9\n{{\"type\":\"result\"}}\n{MARK} 3 dwarf=a at=x kept=1\n{{\"type\":\"assistant\"}}\n"
+        );
+        let (a, day) = attempts(&log, MARK, "sp-x");
+        let got: Vec<_> = a.iter().map(|a| (a.session.as_str(), a.finished)).collect();
+        assert_eq!(
+            got,
+            [
+                ("sp-x.attempt-1", true),
+                ("sp-x.attempt-2", true),
+                ("sp-x.attempt-3", false)
+            ]
+        );
+        assert_eq!(day.as_deref(), Some("2026-12-17"));
+    }
+}
