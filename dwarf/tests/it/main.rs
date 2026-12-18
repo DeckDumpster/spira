@@ -17,6 +17,7 @@ mod session_clock;
 mod session_descendants;
 mod session_tmp_ignored;
 mod ship_files;
+mod ship_pass;
 mod shipped_core;
 mod transcript;
 mod verbs;

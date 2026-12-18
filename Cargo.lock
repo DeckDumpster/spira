@@ -789,6 +789,7 @@ dependencies = [
  "spira-pub",
  "spira-store",
  "spira-test-id",
+ "state-store-sqlite",
  "strand",
  "system-paths",
  "testkit",
