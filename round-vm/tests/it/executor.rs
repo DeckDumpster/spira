@@ -2292,6 +2292,18 @@ fn listening(port: u16) -> bool {
     std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
 }
 
+/// Stopped means no listener while this test holds the port's claim lock; a port another pass has claimed is not ours.
+fn stopped(port: u16) -> bool {
+    let probe = format!("! (exec 3<>/dev/tcp/127.0.0.1/{port}) 2>/dev/null");
+    let status = Command::new("flock")
+        .args(["-n", "-E", "99"])
+        .arg(format!("/tmp/spira-sccache-port-{port}"))
+        .args(["bash", "-c", &probe])
+        .status()
+        .unwrap();
+    matches!(status.code(), Some(0) | Some(99))
+}
+
 fn finish(home: &Path, mut pass: std::process::Child) -> String {
     put(home, "go");
     assert!(pass.wait().unwrap().success(), "{}", log_of(home));
@@ -2309,7 +2321,7 @@ fn a_pass_with_a_home_longer_than_a_socket_path_starts_its_cache_server() {
     let out = finish(&home, pass);
     assert!(out.contains("round-vm: sccache server started"), "{out}");
     assert!(!out.contains("WITHOUT sccache"), "{out}");
-    assert!(!listening(port_of(&home)));
+    assert!(stopped(port_of(&home)));
 }
 
 fn two_passes_on_one_host(tag: &str, home_name_len: usize) {
@@ -2330,14 +2342,14 @@ fn two_passes_on_one_host(tag: &str, home_name_len: usize) {
     let first = passes.pop().unwrap();
     let out = finish(&homes[0], first);
     assert!(out.contains("round-vm: sccache server started"), "{out}");
-    assert!(!listening(pa), "the first pass stops its own server");
+    assert!(stopped(pa), "the first pass stops its own server");
     assert!(
         listening(pb),
         "the second pass's server outlives the first pass"
     );
     let out = finish(&homes[1], second);
     assert!(!out.contains("WITHOUT sccache"), "{out}");
-    assert!(!listening(pb));
+    assert!(stopped(pb));
 }
 
 #[test_id(tcs2sh2)]

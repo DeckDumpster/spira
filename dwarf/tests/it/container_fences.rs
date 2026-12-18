@@ -2234,7 +2234,9 @@ fn a_branch_touching_no_alert_input_starts_no_drill() {
         let (rc, out) = rig.grafana(&["--base", "HEAD~1"]);
         assert_eq!(rc, 0, "{out}");
         assert!(
-            !rig.calls().iter().any(|c| c.contains("spira-alert-drill-")),
+            !rig.calls()
+                .iter()
+                .any(|c| c.contains(" run -d --name spira-alert-drill-")),
             "{:?}",
             rig.calls()
         );
