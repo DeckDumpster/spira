@@ -295,7 +295,15 @@ pub(super) fn prepare(
             tips: &tips,
             read: ports.read,
         };
-        branch_refusal(c, bead_id, tip, &stack, ports.in_flight, &mut *ports.known)
+        branch_refusal(
+            c,
+            bead_id,
+            tip,
+            &stack,
+            ports.in_flight,
+            &mut *ports.known,
+            ports.reverts,
+        )
     }) {
         return Err(Outcome::of_refusal(refusal));
     }
