@@ -2198,6 +2198,28 @@ fn a_submitted_branch_with_no_tree_diff_is_closed_landed_once_and_said_once() {
     );
 }
 
+#[test_id(tatan5t)]
+#[test]
+fn a_branch_moved_onto_the_base_after_its_submit_is_not_closed_landed() {
+    let h = H::new(LandMode::Queue);
+    empty_submit(&h);
+    h.bead("sp-empty", "submitted", &[]);
+    h.lc.waiting
+        .borrow_mut()
+        .push(("sp-empty".to_string(), "t-submitted".to_string()));
+    h.git
+        .ancestors
+        .borrow_mut()
+        .insert(("t9".into(), "origin/main".into()));
+    h.run();
+    assert!(
+        !h.lib.has("content_on_base sp-empty"),
+        "{:?}",
+        h.lib.calls.borrow()
+    );
+    assert!(!h.lib.has("note sp-empty"));
+}
+
 #[test_id(twlr6w6)]
 #[test]
 fn a_refused_content_on_base_is_tried_again_next_pass() {
