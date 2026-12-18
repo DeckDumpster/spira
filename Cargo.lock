@@ -3391,6 +3391,7 @@ dependencies = [
  "runtime-host",
  "runtime-watchers",
  "saga",
+ "saga-contract",
  "serde",
  "serde_json",
  "sim",

@@ -1,0 +1,21 @@
+# A builder asks a question. Spira holds the item for the answer and releases the session
+# while it waits; the answer lifts the hold and a new session claims the item.
+id = "trw4it2"
+driver = "loop"
+goal = "sp-q:LANDED"
+until = 9000000
+
+[[bead]]
+id = "sp-q"
+at = 30000
+fake = "asker"
+
+[[answer]]
+bead = "sp-q"
+at = 600000
+
+[[expect]]
+bead = "sp-q"
+note = "OperatorWait"
+sessions = 2
+hold = "none"

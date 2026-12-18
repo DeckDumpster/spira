@@ -105,6 +105,8 @@ impl Beat for Activity {
 pub struct Session {
     pub bead: String,
     pub submitted: bool,
+    /// The session asked the operator and waits on the answer.
+    pub asked: bool,
     /// The saga and the heartbeat's own files; removed with the session.
     dir: PathBuf,
     heartbeat: Heartbeat,
@@ -152,6 +154,7 @@ impl Session {
         Ok(Session {
             bead: bead.to_string(),
             submitted: false,
+            asked: false,
             dir,
             heartbeat,
             stop: Stop::default(),
@@ -164,6 +167,26 @@ impl Session {
     /// The agent's next saga entry.
     pub fn write(&self, now_ms: u64, body: Body) -> Result<(), String> {
         append(&self.activity, now_ms, body)
+    }
+
+    /// A line that is not an entry, as a broken agent would write it.
+    pub fn write_raw(&self, now_ms: u64, line: &str) -> Result<(), String> {
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&self.activity.saga)
+            .and_then(|mut f| writeln!(f, "{line}"))
+            .map_err(|e| format!("{}: {e}", self.activity.saga.display()))?;
+        self.activity.state().written_ms = now_ms;
+        Ok(())
+    }
+
+    pub fn saga(&self) -> &std::path::Path {
+        &self.activity.saga
+    }
+
+    /// The silence watch has ended the session.
+    pub fn lapsed(&self) -> bool {
+        self.ended
     }
 
     /// The command running from `now_ms`; `None` when it ends.
@@ -195,6 +218,7 @@ impl Session {
             session_started: true,
             capacity: refused_until.is_some(),
             lapsed,
+            operator_wait: self.asked,
             submitted: self.submitted,
             committed: self.submitted,
             tip_moved: self.submitted,
