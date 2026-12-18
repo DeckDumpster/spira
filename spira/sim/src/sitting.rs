@@ -302,6 +302,7 @@ impl Sitting {
             });
         }
         lc.dwarves.insert(self.unit.clone(), now);
+        lc.closed.push(self.unit.clone());
         lc.messages.hang_up(&self.unit);
         lc.inbox.remove(&self.unit);
     }

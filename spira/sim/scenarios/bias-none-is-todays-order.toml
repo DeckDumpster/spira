@@ -10,7 +10,7 @@ stopped_until = 500000
 id = "sp-x"
 at = 30000
 priority = 2
-submits = [60000]
+fake = "slow"
 
 [[bead]]
 id = "sp-y"

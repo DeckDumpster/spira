@@ -30,7 +30,7 @@ blocks_again_after = 8500000
 
 # The round has landed and neither follow-on has: both rows are held.
 [[look]]
-at = 1500000
+at = 700000
 rows = [
   { test = "test:t0clear", bead = "sp-tr02" },
   { test = "test:t0expir", bead = "sp-tr03" },

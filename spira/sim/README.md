@@ -43,7 +43,7 @@ Keys of a loop world (`loopworld::Script`):
 | `until` | Virtual milliseconds at which the run stops. Required. |
 | `goal` | `<bead>:<STATE>` the run must end in. |
 | `publish` | The repository publishes by pull request; the run must open one at the last landing's head. |
-| `[[bead]]` | `id`, `at`, `priority`, `file` (what its change touches), `submits` (offsets into a session), `blocks`, `repo` (the home repository when absent), `certified` (filed already CERTIFIED at its tip), `labels` (what a bias's `label:` rule reads), `fake` (the fake that runs its builder sessions, below), `carries` (the beads whose commits its branch carries). |
+| `[[bead]]` | `id`, `at`, `priority`, `file` (what its change touches), `blocks`, `repo` (the home repository when absent), `certified` (filed already CERTIFIED at its tip), `labels` (what a bias's `label:` rule reads), `fake` (the fake that runs its builder sessions, below; `good` when absent), `carries` (the beads whose commits its branch carries). |
 | `[[repo]]` | A repository besides the home one: `name`, `lands` (`"local"` or `"forge"`), `expects_batch` (the run must see a batch asked for, holding every bead the scenario files in it; forge only). |
 | `max_concurrent` | How many sessions of the rune may run at once. |
 | `stopped_until` | Until when the repository's rounds lane is stopped. |
@@ -51,7 +51,7 @@ Keys of a loop world (`loopworld::Script`):
 | `[[flip]]` | A test red on a round's combined tree and green on each member alone. |
 | `[[lift]]` | A disabled test whose owner's fix lands in the round. |
 | `[[bias]]` | The operator's bias from a time: `at` and `rules` as `bias set` takes them; none clears it. The dwarf double claims by `spira-claim`'s own sort under it. |
-| `[[claim]]` | A claim the run must have made, in order: `bead` and, optionally, `at_slot_free` (it came at the instant the claim before it ended its session). Nothing listed checks nothing. |
+| `[[claim]]` | A claim the run must have made, in order: `bead` and, optionally, `at_slot_free` (it came at the instant the claim before it ended its session, whatever that instant was). Nothing listed checks nothing. |
 | `[[answer]]` | The operator answers the question `bead` holds, at `at`. |
 | `answer_asks_after` | The operator answers each question a session asks this many virtual ms after it is asked. |
 | `[[amendment]]` | The operator amends `bead` at `at` (`id`, `text`); a live session hears it through the world's messages. |
@@ -104,15 +104,14 @@ repositories every task sees are the scenario's (`[[repo]]` and the home one), a
 process's configuration for them.
 
 That store's rows move only through `lifecycle::bead::apply`, so a move the real store would refuse is refused
-here and recorded. Dwarf sessions, the round's corpus pass and its certify leg are scripted units with fixed
-virtual durations.
+here and recorded. A builder session is run by a fake (below); the round's corpus pass and its certify leg are scripted units with
+fixed virtual durations.
 
 Each builder session is judged by the `dwarf` crate's own code (`src/judge.rs`): the heartbeat is beaten every
 30 virtual seconds over the session's saga and command, and at its end the outcome, the disposition and the
-account's refusal are read from the same saga. The verdicts are in `Run::judged`. The scripted builder is
-claimed, submits at its scripted minutes and ends at `DWARF_MS`, whatever the judges say.
+account's refusal are read from the same saga. The verdicts are in `Run::judged`.
 
-A bead with a `fake` is run by a fake agent (`src/fakes.rs`): given what has happened and what Spira just said,
+Every builder session is run by a fake agent (the bead's `fake`, `good` when it names none) (`src/fakes.rs`): given what has happened and what Spira just said,
 it makes its next move every five virtual seconds. Its `work` calls go through the lifecycle machine
 (`src/sitting.rs`): a submit is applied or refused, `work ask` holds the item on an ask and releases the
 session, `work ack` answers an amendment the world told it through its messages
@@ -120,7 +119,7 @@ session, `work ack` answers an amendment the world told it through its messages
 submit of a branch carrying an ejected sibling's commits is refused naming it, and rebasing off the sibling
 clears it. The session ends when its fake ends it or when the judges' verdict does (the silence lapse), and
 the item is released unless it was submitted. The fakes are `good`, `stubborn`, `quitter`, `asker`, `deaf`,
-`silent`, `dying`, `broke-first`, `broke-last`, `babbler`, `late` and `wanderer`; `Recorded` plays a saga file and hands
+`slow` (works as `good` does, then stays in its session a while longer), `silent`, `dying`, `broke-first`, `broke-last`, `babbler`, `late` and `wanderer`; `Recorded` plays a saga file and hands
 over to another fake, and is built by a test. `wanderer` (`src/wanderer.rs`) picks each move by the run's seed and its item's key from every move the
 contract lets a builder make, and waits between moves as the sessions it was measured on did (the table and where
 it came from are beside the code). When a scenario has one, the run is also judged on the promises
