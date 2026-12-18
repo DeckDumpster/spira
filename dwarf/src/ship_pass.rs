@@ -231,10 +231,10 @@ fn ship_bead(
     repo: &str,
     first_day: &str,
     wanted: &[&Attempt],
-    state: &Path,
     tally: &mut Pass,
     err: &mut dyn Write,
 ) -> usize {
+    let state = host.run.join(DIR).join(SHIPPED);
     let stage = host.run.join(DIR).join(STAGE).join(bead);
     let _ = std::fs::remove_dir_all(&stage);
     let (_, faults) = crate::ship_files::produce(&files_host(host), bead, &stage);
@@ -289,7 +289,7 @@ fn ship_bead(
                 }
             }
         }
-        if ok && record(state, &format!("session {}", a.session)).is_ok() {
+        if ok && record(&state, &format!("session {}", a.session)).is_ok() {
             shipped += 1;
         }
     }
@@ -390,7 +390,7 @@ pub fn pass(host: &Host, show: Show, err: &mut dyn Write) -> Pass {
             }
         };
         if !wanted.is_empty() {
-            let n = ship_bead(host, &bead, &repo, &day, &wanted, &state, &mut out, err);
+            let n = ship_bead(host, &bead, &repo, &day, &wanted, &mut out, err);
             out.shipped += n;
             old_used += usize::from(is_old);
         }
