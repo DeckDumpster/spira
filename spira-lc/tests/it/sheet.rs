@@ -187,3 +187,26 @@ fn two_different_questions_on_one_item_both_go_out_and_a_repeat_does_not() {
     let (taken, said) = ask(questions[0]);
     assert!(!taken && said.contains("do not send it again"), "{said}");
 }
+
+#[test_id(tsh33t4)]
+#[test]
+fn a_priority_set_by_amend_stands_after_a_sheet_and_an_unamended_one_takes_the_sheets() {
+    let store = world();
+    let (amended, plain) = (claimed(&store, 7), claimed(&store, 8));
+    store.ok(&["content", "update", &amended, "--priority", "0"]);
+    store.ok(&[
+        "content",
+        "note",
+        &amended,
+        &::bead::priority_note("op", Some(2), 0, None),
+        "--writer",
+        "bead.sh",
+    ]);
+    for id in [&amended, &plain] {
+        let (taken, said) = hand_in(&store, id, &READY.replace("#8", "none"));
+        assert!(taken, "{said}");
+    }
+    let priority = |id: &str| row(&store, &["content", "show", id, "--json"])["priority"].clone();
+    assert_eq!(priority(&amended), 0);
+    assert_eq!(priority(&plain), 2);
+}
