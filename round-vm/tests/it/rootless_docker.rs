@@ -1574,6 +1574,9 @@ mod pass_fixture {
                 "--detach",
                 "--name",
                 &beside,
+                // As PID 1 `sleep` ignores SIGTERM, so its removal would wait out the stop timeout.
+                "--stop-timeout",
+                "0",
                 "--network",
                 "none",
                 &other,
