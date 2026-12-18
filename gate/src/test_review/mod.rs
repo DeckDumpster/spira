@@ -281,7 +281,7 @@ fn run_review(home: &Path, repo: &str, bead: &str, tip: &str) -> Result<(), Stri
     if reg.home_repo() != repo {
         return Ok(());
     }
-    let armed = deps.cfg(ARMED_KEY)?.trim() == "1";
+    let armed = spira_config::process::parse_bool(ARMED_KEY, &deps.cfg(ARMED_KEY)?)?;
     let git = Git::new(&root);
     let started = submit::start(&submit::Call {
         run: &deps.run_dir()?,

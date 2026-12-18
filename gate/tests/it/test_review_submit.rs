@@ -282,7 +282,7 @@ impl Deps for Deps_ {
         match key {
             MODEL_KEY => Ok("m".into()),
             CUTOFF_KEY => Ok("90".into()),
-            ARMED_KEY => Ok("1".into()),
+            ARMED_KEY => Ok("true".into()),
             _ => Err(key.into()),
         }
     }
