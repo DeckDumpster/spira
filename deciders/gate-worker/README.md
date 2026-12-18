@@ -19,7 +19,7 @@ marks a `queue.forge` repository's jobs each time it queues them): no host round
 cancels it.
 
 A gate-owned job is one whose tip changes the gate's own files (the landing
-pass marks it each time it queues it, and leaves a manually held item unmarked): the batcher leaves such a change out of every cut until this gate
+pass marks it each time it queues it, whether or not it is held): the batcher leaves such a change out of every cut until this gate
 passes it, so it is gated while rounds run back to back instead of waiting for a gap that may
 never be long enough for a leg. The exception is an overdue job a round holds back: the
 gate-owned job then waits for the gaps with it, until its own count puts it first. While a host round is open every job that is neither express,
