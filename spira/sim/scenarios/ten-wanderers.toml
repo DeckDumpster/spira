@@ -1,0 +1,67 @@
+# Ten fakes that choose their own moves, by the run's seed, against one simulated Spira. What
+# Spira promises whatever they do is checked at the end of the run: `sim run` prints the seed of
+# a run that breaks one, and `--seed N` plays it again.
+driver = "loop"
+max_concurrent = 10
+until = 20000000
+answer_asks_after = 600000
+
+[[bead]]
+id = "sp-w00"
+at = 30000
+fake = "wanderer"
+file = "src/w0.rs"
+
+[[bead]]
+id = "sp-w01"
+at = 31000
+fake = "wanderer"
+file = "src/w1.rs"
+
+[[bead]]
+id = "sp-w02"
+at = 32000
+fake = "wanderer"
+file = "src/w2.rs"
+
+[[bead]]
+id = "sp-w03"
+at = 33000
+fake = "wanderer"
+file = "src/w3.rs"
+
+[[bead]]
+id = "sp-w04"
+at = 34000
+fake = "wanderer"
+file = "src/w4.rs"
+
+[[bead]]
+id = "sp-w05"
+at = 35000
+fake = "wanderer"
+file = "src/w5.rs"
+
+[[bead]]
+id = "sp-w06"
+at = 36000
+fake = "wanderer"
+file = "src/w6.rs"
+
+[[bead]]
+id = "sp-w07"
+at = 37000
+fake = "wanderer"
+file = "src/w7.rs"
+
+[[bead]]
+id = "sp-w08"
+at = 38000
+fake = "wanderer"
+file = "src/w8.rs"
+
+[[bead]]
+id = "sp-w09"
+at = 39000
+fake = "wanderer"
+file = "src/w9.rs"

@@ -3,7 +3,7 @@
 
 use crate::fakes::{Answer, EndAs, Fake, Move, Seen};
 use crate::judge::{self, Session, BEAT_MS};
-use crate::loopworld::Lc;
+use crate::loopworld::{Due, Lc};
 use crate::messages::Delivery;
 use lifecycle::bead::{BeadEventKind, BeadState, HoldKind};
 use lifecycle::reason::HoldCause;
@@ -120,7 +120,9 @@ impl Lc {
             BeadEventKind::Reply {
                 message_id: format!("reply-{bead}"),
             },
-        )
+        )?;
+        self.answers.push((bead.into(), now));
+        Ok(())
     }
 
     /// What the world's messages reached a session: kept for its next step.
@@ -149,6 +151,13 @@ impl Lc {
         file: &str,
         carries: &[String],
     ) -> Result<Sitting, String> {
+        if self
+            .sittings
+            .values()
+            .any(|(s, _)| s.bead == bead && s.over.is_none())
+        {
+            self.doubled.push((bead.into(), now));
+        }
         let mut all = vec![bead.to_string()];
         all.extend_from_slice(carries);
         self.branches.insert(
@@ -278,6 +287,20 @@ impl Sitting {
         if held {
             let _ = lc.apply(now, &self.bead, &self.unit, BeadEventKind::Release);
         }
+        let fault = match self.moves.last() {
+            Some(Move::End(EndAs::AccountRefused { .. })) => Some("an account refusal"),
+            Some(Move::End(EndAs::ToolFailed { .. })) => Some("a tool failure"),
+            _ => None,
+        };
+        if let (Some(what), Some(j), Some(row)) = (fault, &self.judged, lc.rows.get(&self.bead)) {
+            lc.faults.push(crate::promises::Fault {
+                bead: self.bead.clone(),
+                what,
+                charged: j.disposition.charge,
+                state: row.state,
+                holds: row.holds.len(),
+            });
+        }
         lc.dwarves.insert(self.unit.clone(), now);
         lc.messages.hang_up(&self.unit);
         lc.inbox.remove(&self.unit);
@@ -311,6 +334,13 @@ impl Sitting {
             )?;
             self.pending.push((id, text));
         }
+        if lc
+            .rows
+            .get(&self.bead)
+            .is_some_and(|r| r.holder.as_deref().is_some_and(|h| h != self.unit))
+        {
+            lc.outlived.push((self.bead.clone(), now));
+        }
         if !self.vanished {
             let seen = Seen {
                 now_ms: now,
@@ -343,7 +373,7 @@ impl Sitting {
     ) -> Result<u64, String> {
         let mut now = from;
         while self.over.is_none() && now < until {
-            now += STEP_MS;
+            now += fake.pause_ms();
             lc.route();
             self.step(lc, fake, now)?;
         }
@@ -359,6 +389,17 @@ impl Sitting {
                     Body::Message {
                         speaker: Speaker::Agent,
                         sort: saga::Sort::Said,
+                        text,
+                    },
+                )?;
+                Ok(None)
+            }
+            Move::Think(text) => {
+                self.put(
+                    now,
+                    Body::Message {
+                        speaker: Speaker::Agent,
+                        sort: saga::Sort::Thinking,
                         text,
                     },
                 )?;
@@ -433,6 +474,10 @@ impl Sitting {
                 );
                 match held {
                     Ok(()) => {
+                        lc.asks.push((bead.clone(), now));
+                        if let Some(after) = lc.answer_asks_after {
+                            lc.due.push((now + after, Due::Answer(bead.clone())));
+                        }
                         self.bash(
                             now,
                             &format!("work ask {question:?}"),
@@ -523,6 +568,18 @@ impl Sitting {
                         why: Why::Finished,
                         label: Told::Not,
                         detail: Told::Full(text),
+                        spent: Some(Spent::default()),
+                    },
+                    EndAs::ToolFailed { api_status } => Body::TurnEnded {
+                        outcome: Outcome::Failed,
+                        why: match api_status {
+                            Some(status) => Why::ApiError {
+                                status: Told::Full(status),
+                            },
+                            None => Why::Error,
+                        },
+                        label: Told::Not,
+                        detail: Told::Not,
                         spent: Some(Spent::default()),
                     },
                     EndAs::AccountRefused { resets_at } => Body::TurnEnded {
@@ -844,5 +901,125 @@ mod tests {
         );
         assert_eq!(state(&lc, "sp-a"), BeadState::Submitted);
         kept(&s);
+    }
+
+    fn kind_of(m: &Move) -> String {
+        match m {
+            Move::Call { kind, .. } => format!("Call {kind:?}"),
+            Move::End(e) => match e {
+                EndAs::Done(_) => "End Done".into(),
+                EndAs::AccountRefused { .. } => "End AccountRefused".into(),
+                EndAs::ToolFailed { api_status } => format!("End ToolFailed {api_status:?}"),
+            },
+            other => format!("{other:?}")
+                .split(['(', ' ', '{'])
+                .next()
+                .unwrap_or_default()
+                .to_string(),
+        }
+    }
+
+    fn wander(seed: u64, session: usize) -> (Lc, Sitting) {
+        let mut lc = Lc::default();
+        let mut s = sat(&mut lc, "sp-a", &[]);
+        *lc.sessions.get_mut("sp-a").unwrap() = session;
+        lc.amend("sp-a", "am-1", "Name it saga.");
+        let fake = fakes::seeded("wanderer", seed, "sp-a#1").unwrap();
+        play(&mut lc, &mut s, fake, 3_000_000);
+        (lc, s)
+    }
+
+    #[test_id(tw7d4k3)]
+    #[test]
+    fn wanderer_over_many_seeds_makes_every_kind_of_move_and_each_saga_keeps_the_contract() {
+        let mut seen = std::collections::BTreeSet::new();
+        for seed in 0..400 {
+            let (_, s) = wander(seed, 1);
+            seen.extend(s.moves.iter().map(kind_of));
+            let given = Given {
+                item: Some(s.bead.clone()),
+                ended: Some(s.last_ms as i64),
+            };
+            let nonsense = s.moves.iter().any(|m| matches!(m, Move::Nonsense(_)));
+            match check(s.session.saga(), "", &given) {
+                Ok(v) => assert!(!nonsense && v.breaches.is_empty(), "seed {seed}: {v:?}"),
+                Err(r) => assert!(
+                    nonsense && r.why.contains("unreadable entry"),
+                    "seed {seed}: {r:?}"
+                ),
+            }
+        }
+        let want = [
+            "Say",
+            "Think",
+            "Build",
+            "Rebase",
+            "Submit",
+            "Ask",
+            "Ack",
+            "Begin",
+            "Run",
+            "StillRunning",
+            "Nonsense",
+            "Vanish",
+            "Wait",
+            "End Done",
+            "End AccountRefused",
+            "End ToolFailed Some(529)",
+            "End ToolFailed None",
+            "Call Read",
+            "Call Edit",
+            "Call Delete",
+            "Call Move",
+            "Call Search",
+            "Call Fetch",
+            "Call Think",
+            "Call Other",
+        ];
+        let missing: Vec<_> = want.iter().filter(|w| !seen.contains(**w)).collect();
+        assert!(missing.is_empty(), "never chosen: {missing:?} of {seen:?}");
+    }
+
+    #[test_id(tw7d4k4)]
+    #[test]
+    fn wanderer_played_twice_under_one_seed_writes_the_same_saga_and_a_new_seed_another() {
+        let saga = |seed| {
+            let (_, s) = wander(seed, 1);
+            std::fs::read_to_string(s.session.saga()).unwrap()
+        };
+        assert_eq!(saga(7), saga(7));
+        assert_ne!(saga(7), saga(8));
+    }
+
+    #[test_id(tw7d4k5)]
+    #[test]
+    fn wanderer_waits_between_moves_as_the_real_sessions_did() {
+        let mut gaps = vec![];
+        for seed in 0..200 {
+            let mut fake = fakes::Wanderer::new(seed, "sp-a#1");
+            let seen = fakes::Seen {
+                now_ms: 0,
+                session: 1,
+                moves: &[],
+                answer: None,
+                amendments: &[],
+            };
+            fake.next(&seen);
+            gaps.push(fake.pause_ms());
+        }
+        gaps.sort_unstable();
+        assert!(gaps[0] >= 1_000 && gaps[199] <= 300_000, "{gaps:?}");
+        let median = gaps[100];
+        assert!((2_000..=20_000).contains(&median), "median {median}");
+    }
+
+    #[test_id(tw7d4k6)]
+    #[test]
+    fn wanderer_that_has_had_its_sessions_builds_submits_and_ends_well() {
+        for seed in 0..50 {
+            let (lc, s) = wander(seed, 3);
+            assert_eq!(state(&lc, "sp-a"), BeadState::Submitted, "seed {seed}");
+            assert_eq!(s.over, Some("ended"), "seed {seed}");
+        }
     }
 }

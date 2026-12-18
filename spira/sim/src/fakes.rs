@@ -5,6 +5,8 @@
 use saga::{Body, Entry, Kind, Outcome, Speaker};
 use std::collections::VecDeque;
 
+pub use crate::wanderer::Wanderer;
+
 /// What the world answered to a move that is answered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Answer {
@@ -16,12 +18,19 @@ pub enum Answer {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EndAs {
     Done(String),
-    AccountRefused { resets_at: i64 },
+    AccountRefused {
+        resets_at: i64,
+    },
+    /// The tool failed: an API error, or an error of its own.
+    ToolFailed {
+        api_status: Option<i64>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Move {
     Say(String),
+    Think(String),
     Build,
     /// Rebase the branch off the commits of an item.
     Rebase {
@@ -65,6 +74,11 @@ pub struct Seen<'a> {
 
 pub trait Fake: Send {
     fn next(&mut self, seen: &Seen) -> Move;
+
+    /// Virtual milliseconds from the move just made to the next.
+    fn pause_ms(&mut self) -> u64 {
+        crate::sitting::STEP_MS
+    }
 }
 
 /// The item a refusal names as ejected: the word after "ejected sibling".
@@ -411,6 +425,14 @@ impl Fake for Recorded {
             }
             None => done("as recorded"),
         }
+    }
+}
+
+/// The fake a scenario names; `key` and `seed` make a chooser's draws its own.
+pub fn seeded(name: &str, seed: u64, key: &str) -> Result<Box<dyn Fake>, String> {
+    match name {
+        "wanderer" => Ok(Box::new(Wanderer::new(seed, key))),
+        other => named(other),
     }
 }
 
