@@ -10,7 +10,7 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use testkit::TempDir;
 
 /// Caps a wait whose event never comes, so a failure is reported and not hung.
@@ -48,11 +48,19 @@ fn fifo(path: &Path) {
     assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
 }
 
-/// Spins until `ready`; a condition that never comes hangs, and the runner's own limit reports it.
-fn until(mut ready: impl FnMut() -> bool) {
+/// Spins until `ready`, and fails naming `what` if it has not come by `GIVE_UP`.
+fn until(what: &str, mut ready: impl FnMut() -> bool) {
+    let deadline = Instant::now() + GIVE_UP;
     while !ready() {
+        assert!(Instant::now() < deadline, "gave up waiting for {what}");
         std::thread::yield_now();
     }
+}
+
+fn poll_for(what: &str, fds: &mut [libc::pollfd]) {
+    // SAFETY: the pollfds are ours, with their length.
+    let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, GIVE_UP.as_millis() as _) };
+    assert!(n != 0, "gave up waiting for {what}");
 }
 
 fn quote(s: &str) -> String {
@@ -195,13 +203,12 @@ impl Running {
     fn scan(&mut self) {
         let t = self.ticks.as_mut().unwrap();
         t.tick.write_all(b"x").unwrap();
-        let mut polled = libc::pollfd {
+        let mut polled = [libc::pollfd {
             fd: t.done.as_raw_fd(),
             events: libc::POLLIN,
             revents: 0,
-        };
-        // SAFETY: one pollfd of ours, with its length.
-        unsafe { libc::poll(&mut polled, 1, -1) };
+        }];
+        poll_for("the command to be judged at a window", &mut polled);
         let mut byte = [0u8; 1];
         assert!(
             matches!(t.done.read(&mut byte), Ok(1)),
@@ -217,7 +224,13 @@ impl Running {
         // SAFETY: pidfd_open returns a new descriptor, closed below.
         let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) } as i32;
         assert!(pidfd >= 0, "{}", std::io::Error::last_os_error());
+        let deadline = Instant::now() + GIVE_UP;
         loop {
+            assert!(
+                Instant::now() < deadline,
+                "gave up waiting for the command to be judged still and ended: {}",
+                std::fs::read_to_string(&self.output).unwrap()
+            );
             let t = self.ticks.as_mut().unwrap();
             t.tick.write_all(b"x").unwrap();
             let mut polled = [
@@ -232,8 +245,7 @@ impl Running {
                     revents: 0,
                 },
             ];
-            // SAFETY: two pollfds of ours, with their length.
-            unsafe { libc::poll(polled.as_mut_ptr(), 2, -1) };
+            poll_for("a window's verdict or the command's end", &mut polled);
             if polled[1].revents != 0 {
                 break;
             }
@@ -247,14 +259,19 @@ impl Running {
     }
 
     fn output_has(&self, text: &str, times: usize) {
-        until(|| {
+        until(&format!("{text:?} x{times} in the output"), || {
             std::fs::read_to_string(&self.output).is_ok_and(|o| o.matches(text).count() >= times)
         });
     }
 
     /// The command's result, once it ends of itself.
     fn finish(mut self) -> Back {
-        let status = self.child.wait().unwrap();
+        let mut status = None;
+        until("the command to end", || {
+            status = self.child.try_wait().unwrap();
+            status.is_some()
+        });
+        let status = status.unwrap();
         Back {
             code: status
                 .code()
@@ -304,19 +321,14 @@ const DETACHED: &str = "mkfifo g started; sh -c \"setsid sh -c 'echo \\$\\$ > st
 /// The detached process's pid, once it says it runs.
 fn detached_pid(dir: &Path) -> u32 {
     let fifo = dir.join("started");
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        // The fifo exists only once the command has made it.
-        while !fifo.exists() {
-            std::thread::yield_now();
-        }
-        tx.send(std::fs::read_to_string(&fifo).unwrap())
+    let mut pid = None;
+    until("the detached process to say it runs", || {
+        pid = std::fs::read_to_string(&fifo)
+            .ok()
+            .and_then(|t| t.trim().parse().ok());
+        pid.is_some()
     });
-    rx.recv_timeout(GIVE_UP)
-        .expect("the detached process never ran")
-        .trim()
-        .parse()
-        .unwrap()
+    pid.unwrap()
 }
 
 /// Ends a process a failed test would leave behind.
@@ -405,7 +417,8 @@ fn a_command_that_moves_sleeps_as_declared_or_compiles_outlives_the_silence_boun
     }
 
     let mut sleeps = s.start_driven("sleeps", "sleep 3000; echo done");
-    let sleeping = loop {
+    let mut sleeping = None;
+    until("the sleep to run", || {
         let mut pids = Vec::new();
         tree(sleeps.child.id(), &mut pids);
         let found = pids.into_iter().find(|p| {
@@ -416,11 +429,10 @@ fn a_command_that_moves_sleeps_as_declared_or_compiles_outlives_the_silence_boun
             )
             .is_ok_and(|c| c.starts_with(b"sleep\x003000"))
         });
-        if let Some(p) = found {
-            break p;
-        }
-        std::thread::yield_now();
-    };
+        sleeping = found;
+        found.is_some()
+    });
+    let sleeping = sleeping.unwrap();
     for _ in 0..WINDOWS {
         sleeps.scan();
     }
@@ -430,7 +442,9 @@ fn a_command_that_moves_sleeps_as_declared_or_compiles_outlives_the_silence_boun
         "compiles",
         "echo $(awk '{print $22}' /proc/$$/stat) > \"$WORK_COMPILE_MARKS/$$\"; : > marked; read _ <> f; echo done",
     );
-    until(|| s.dir.join("marked").exists());
+    until("the compiling command to mark itself", || {
+        s.dir.join("marked").exists()
+    });
     for _ in 0..WINDOWS {
         compiles.scan();
     }
@@ -454,12 +468,11 @@ fn ending_one_command_leaves_the_sessions_other_commands_and_outsiders_running()
     let mut outsider = Command::new("sleep").arg("60").spawn().unwrap();
     let go = s.dir.join("go");
     fifo(&go);
-    let mut other = s.start_driven("b", "sleep 60 & read _ < go; kill $!; echo released");
+    let mut other = s.start_driven("b", "sleep 60 & read _ <> go; kill $!; echo released");
     let mut a = s.start_driven("a", DETACHED);
     a.output_has("first", 1);
     a.scan();
-    a.ticks.as_mut().unwrap().tick.write_all(b"x").unwrap();
-    let back = a.finish();
+    let back = a.scan_until_ended();
     assert_eq!(back.code, 124, "{back:?}");
     assert!(
         other.child.try_wait().unwrap().is_none(),
