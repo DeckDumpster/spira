@@ -596,7 +596,7 @@ mod tests {
     #[test_id(t7mvpjp)]
     #[test]
     fn a_repository_that_expects_a_batch_the_run_never_asks_for_fails_the_run_naming_it() {
-        let scenario = "driver = \"loop\"\nuntil = 60000\n[[repo]]\nname = \"far\"\nlands = \"forge\"\nexpects_batch = true\n[[bead]]\nid = \"sp-far\"\nrepo = \"far\"\nfake = \"quitter\"\n";
+        let scenario = "driver = \"loop\"\nuntil = 60000\n[[repo]]\nname = \"far\"\nlands = \"forge\"\nexpects_batch = true\n[[bead]]\nid = \"sp-far\"\nrepo = \"far\"\nfake = \"silent\"\n";
         let script = parse(scenario).expect("a scenario");
         let run = crate::loopworld::run(7, script.clone()).expect("the run");
         let missed = run.missed(&script).expect("no batch was asked for");

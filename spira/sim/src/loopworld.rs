@@ -49,7 +49,7 @@ pub const REPO: &str = "spira";
 pub const RUNE: &str = "builder";
 pub const BASE: &str = "ba5eba5eba5eba5eba5eba5eba5eba5eba5eba5e";
 pub const MIN: u64 = 60_000;
-pub const DWARF_MS: u64 = 10 * MIN;
+pub const SESSION_CEILING_MS: u64 = 10 * MIN;
 pub const CORPUS_MS: u64 = 5 * MIN;
 pub const CERTIFY_MS: u64 = 2 * MIN;
 /// The value of a scenario's `driver` key that makes it a loop world.
@@ -1064,7 +1064,7 @@ fn sentinel_unit_start(w: &World, input: &str) -> Result<String, String> {
         &unit,
         BeadEventKind::Claim {
             holder: unit.clone(),
-            lease_until: ((now + DWARF_MS) / 1000) as i64 + 600,
+            lease_until: ((now + SESSION_CEILING_MS) / 1000) as i64 + 600,
             stack: stack.clone(),
             stack_depth,
             stack_max_depth,
@@ -1095,7 +1095,7 @@ fn sentinel_unit_start(w: &World, input: &str) -> Result<String, String> {
 }
 
 fn start_unit(w: &World, start: sc::Start) -> Result<String, String> {
-    w.units.script(sc::NAME, DWARF_MS, Exit::Code(0));
+    w.units.script(sc::NAME, SESSION_CEILING_MS, Exit::Code(0));
     let spec = UnitSpec {
         task: sc::NAME.into(),
         key: start.key,
