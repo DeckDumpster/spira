@@ -156,6 +156,7 @@ fn ask(socket: &UnixStream, within: Duration) -> Result<(), Asked> {
         input: String::new(),
         now_ms,
         deadline_ms: within.as_millis() as u64,
+        because: None,
     };
     let sent = within.max(Duration::from_millis(1));
     socket

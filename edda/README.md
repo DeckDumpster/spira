@@ -42,7 +42,11 @@ has not changed for longer is not listed.
 | Store | `spira-lc audits`: one entry per change that made a lifecycle event | the change number |
 | Scheduler | the event history in VictoriaLogs (`SPIRA_VICTORIALOGS_URL`) | the cause each event names; its ancestors are fetched |
 | Sagas | `<SPIRA_RUN>/<item>.saga`, attempts split on `SPIRA_TRACE_MARK` | the line order within an attempt |
+| Askers | `<SPIRA_RUN>/*.asks`: what each asker kept of its store calls (`work:<request>` asked and answered entries; the scheduler's answered effects) | the asker's own numbers, then the store numbers its answer names |
 | Git | `git log --all` in each registered repository | a commit's parents |
+
+A store change carries the `because` its call named, and edda reads it as the change's cause. Writing it is
+switched off by `SPIRA_LC_ASKERS`; changes already written stay readable.
 
 A task's saved state (`*.state`), and a map keyed by item, concern no single item: `--about` does not take an
 entry for them. Commands, notes and mail pass through the session transcript's redaction.

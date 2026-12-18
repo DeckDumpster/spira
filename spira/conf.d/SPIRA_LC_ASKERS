@@ -1,0 +1,6 @@
+TYPE=bool
+GROUP=lc
+DOC=SPIRA_LC_ASKERS — 1 keeps, with each store change, what asked for it (the request's `because`) and answers a request that named one with the change numbers it made, for `edda` to read; 0 keeps and answers none, and what was kept stays readable. Nothing decides by it.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_LC_ASKERS:=1}"
+SPIRA_CONF_DEFAULT_EOF

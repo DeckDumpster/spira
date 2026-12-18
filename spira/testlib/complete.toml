@@ -292,6 +292,7 @@ test_review_model = "claude-fixture-reviewer"
 test_review_cutoff_secs = 33
 test_review_armed = true
 lc_request_ledger_secs = 120
+lc_askers = true
 lc_request_deadline_ms = 3000
 lc_answer_ms = 100
 lc_waiting_verbs = "watch,store-await,filing-await,admin-store-gc"

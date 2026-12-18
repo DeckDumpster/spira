@@ -10,12 +10,6 @@ the next version, one above the newest published tag. It adds that heading if it
 
 ## 0.1.38
 
-- **The test daemon keeps its container database on the run root** (`--transient-store`). Activation
-  restarts `spira-test-docker.service`, which on that start removes every container already in its store,
-  whoever made it; images stay. A reboot does the same.
-  - Who: nobody has to act. Anyone holding containers on the test daemon makes them again.
-  - Check: `systemctl --user cat spira-test-docker-<instance>.service` shows `--transient-store=true`.
-  - If not done: the daemon stops answering while its disk is busy, and rounds fail on it.
 - **The planning store is collected at archive level 0, and its server runs with `GOGC=10`.** Dolt 2.4.2 at
   its default level needs tens of GB once a store's archives hold duplicate dictionaries. Activation
   restarts `dolt-beads.service`, whose start step sets `archive_level: 0` in an installed `dolt-server.yaml`.
@@ -66,17 +60,6 @@ the next version, one above the newest published tag. It adds that heading if it
     `cockpit-spira status` prints the worker's `release: <path>` line followed by `== world`.
   - If not done: nothing breaks; the laptop has no `cockpit-spira`, and `cockpit-remote` on the worker
     works as before.
-- **The planning store's events hold changes, not whole texts, and the old ones can be moved out.** An
-  `updated` or status event written from this release on holds only the columns it changed, a long text as
-  its change. Events already stored stay whole in the live server until they are moved. The "What an edit
-  records" section of `spira-lc/README.md` is the contract.
-  - Who: the installation's operator, once, after activating this release, with the backup's credentials in
-    the environment: `spira-lc admin-history move`. It takes minutes and grows the store before the next full
-    collection shrinks it, so it needs that room free. It can be run again at any time; nothing runs it on a
-    schedule.
-  - Check: a second run prints `0 rows cut`, and `spira-lc admin-history show <bead-id>` prints that item's
-    events with their full values.
-  - If not done: nothing fails; the old values stay in the server's memory, its copies and its collections.
 
 ## What is coming
 

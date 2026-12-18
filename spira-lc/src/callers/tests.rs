@@ -1227,7 +1227,7 @@ fn assert_late_gate_verdict_changes_nothing(outcome: &str, detail: &str) {
         (BeadState::Certified, Some(HELD_TIP), Some("keyB")),
         "{outcome}"
     );
-    let (kind, said) = a.cert_log.unwrap();
+    let (kind, said) = *a.cert_log.unwrap();
     assert_eq!((a.code, kind.as_str()), (REFUSED, "skip"), "{outcome}");
     assert!(said.contains(HELD_TIP), "{said}");
     assert!(
@@ -1687,7 +1687,7 @@ fn certify_maps_red_reasons_and_infra_and_refuses_what_it_cannot_reach() {
         ],
     );
     assert_eq!(
-        (a.code, a.cert_log.unwrap()),
+        (a.code, *a.cert_log.unwrap()),
         (
             CANNOT_TELL,
             ("cannot-tell".into(), "no lifecycle row yet".into())
@@ -1778,7 +1778,7 @@ fn resubmit_records_a_moved_tip_with_no_verdict() {
         &["sp-m", "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"],
     );
     assert_eq!(
-        (a.code, a.cert_log.unwrap()),
+        (a.code, *a.cert_log.unwrap()),
         (
             APPLIED,
             (

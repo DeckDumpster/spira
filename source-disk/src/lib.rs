@@ -69,17 +69,20 @@ pub fn serve(
                     id: request.id,
                     ok: Some(ok),
                     err: None,
+                    made: None,
                 },
                 Err(err) => Response {
                     id: request.id,
                     ok: None,
                     err: Some(err),
+                    made: None,
                 },
             },
             Err(e) => Response {
                 id: 0,
                 ok: None,
                 err: Some(format!("{NAME}: unreadable message: {e}")),
+                made: None,
             },
         };
         writeln!(
@@ -120,6 +123,7 @@ mod tests {
             input: r#"{"wiki":""}"#.into(),
             now_ms,
             deadline_ms: 5_000,
+            because: None,
         };
         let mut out = vec![];
         serve(
@@ -153,6 +157,7 @@ mod tests {
             input: String::new(),
             now_ms: 1_000,
             deadline_ms: 5_000,
+            because: None,
         };
         let line = format!("{}\n", serde_json::to_string(&request).unwrap());
         let serve_with = |wiki: &dyn Fn(&str) -> Result<String, String>| {

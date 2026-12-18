@@ -33,6 +33,7 @@ fn the_program_answers_messages_over_its_socket_and_exits_when_it_closes() {
             input: String::new(),
             now_ms,
             deadline_ms: 5_000,
+            because: None,
         };
         writeln!(to, "{}", serde_json::to_string(&request).unwrap()).unwrap();
         let mut line = String::new();

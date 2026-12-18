@@ -4,7 +4,7 @@ use edda::entry::{words, Entry};
 use edda::order::{counts, Elsewhere, Graph};
 use edda::point::{point, Point};
 use edda::store::{self, Audit};
-use edda::{entry, git, redact, render, saga_source, scheduler, why};
+use edda::{askers, entry, git, redact, render, saga_source, scheduler, why};
 use jiff::{tz::TimeZone, Timestamp};
 use serde_json::{json, Value};
 use spira_config::repos::Registry;
@@ -118,6 +118,21 @@ impl World {
         Ok(out)
     }
 
+    fn asks(&self) -> Result<Vec<PathBuf>, String> {
+        let run = self.run.clone()?;
+        let dir = std::fs::read_dir(&run).map_err(|e| format!("{}: {e}", run.display()))?;
+        let mut out: Vec<PathBuf> = dir
+            .filter_map(Result::ok)
+            .map(|f| f.path())
+            .filter(|p| {
+                p.extension()
+                    .is_some_and(|x| x == spira_store::askers::EXTENSION)
+            })
+            .collect();
+        out.sort();
+        Ok(out)
+    }
+
     fn saga(&self, item: &str, path: &Path) -> Result<Vec<Entry>, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         saga_source::entries(item, &bytes, &self.mark)
@@ -145,6 +160,7 @@ struct Read {
 
 fn read(w: &World, audits: &[Audit], start: u64, end: u64, about: Option<&str>) -> Read {
     let mut entries = store::entries(audits);
+    let asked = askers::requests(audits.iter().filter_map(|a| a.because.clone()));
     let known: HashSet<String> = audits
         .iter()
         .map(|a| a.lc_key.clone())
@@ -158,7 +174,7 @@ fn read(w: &World, audits: &[Audit], start: u64, end: u64, about: Option<&str>) 
     let scheduled = w.logs.as_ref().map_err(String::clone).and_then(|logs| {
         let mut records = scheduler::span(logs, &rfc3339(start), &rfc3339(end + 1))?;
         let inside = records.len();
-        let closed = scheduler::close(logs, &mut records);
+        let closed = scheduler::close(logs, &mut records, &asked);
         Ok((records, inside, closed))
     });
     match scheduled {
@@ -180,6 +196,49 @@ fn read(w: &World, audits: &[Audit], start: u64, end: u64, about: Option<&str>) 
         }
         Err(e) => sources.push(format!("scheduler: COULD NOT READ: {e}")),
     }
+
+    let mut effects = std::collections::HashMap::new();
+    match w.asks() {
+        Ok(files) => {
+            let (mut read, mut kept) = (0, 0);
+            for path in files {
+                let touched = std::fs::metadata(&path)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok());
+                if touched.is_some_and(|t| t.as_secs() < start) {
+                    continue;
+                }
+                let text = match std::fs::read_to_string(&path) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        sources.push(format!("asks: COULD NOT READ: {}: {e}", path.display()));
+                        continue;
+                    }
+                };
+                read += 1;
+                let found = askers::read(&text);
+                effects.extend(found.effects);
+                for e in found.entries {
+                    if e.at.is_none_or(|ms| (start..=end).contains(&(ms / 1000))) {
+                        kept += 1;
+                        entries.push(e);
+                    } else {
+                        if e.class == entry::Class::Answered {
+                            elsewhere.answered.extend(e.because);
+                        }
+                        elsewhere.ids.insert(e.id);
+                    }
+                }
+            }
+            sources.push(format!(
+                "asks: {kept} entries of the span from {read} files, newest {}",
+                until(&entries, "work:")
+            ));
+        }
+        Err(e) => sources.push(format!("asks: COULD NOT READ: {e}")),
+    }
+    askers::answer_effects(&mut entries, &effects);
 
     match w.sagas() {
         Ok(files) => {
@@ -511,13 +570,29 @@ fn entry_of(w: &World, id: &str) -> Result<Option<Entry>, String> {
         }
     } else if id.starts_with("sched:") {
         let records = scheduler::find(w.logs.as_ref().map_err(String::clone)?, id)?;
-        records
+        let mut found: Vec<Entry> = records
             .iter()
             .filter_map(|r| scheduler::entry(r, &none))
-            .collect()
+            .collect();
+        let mut effects = std::collections::HashMap::new();
+        for path in w.asks()? {
+            let text =
+                std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            effects.extend(askers::read(&text).effects);
+        }
+        askers::answer_effects(&mut found, &effects);
+        found
+    } else if id.starts_with(askers::WORK) {
+        let mut found = Vec::new();
+        for path in w.asks()? {
+            let text =
+                std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            found.extend(askers::read(&text).entries);
+        }
+        found
     } else {
         return Err(format!(
-            "{id}: an entry id starts with store:, sched:, saga: or git:"
+            "{id}: an entry id starts with store:, sched:, work:, saga: or git:"
         ));
     };
     let mut found: Vec<Entry> = found.into_iter().filter(|e| e.id == id).collect();

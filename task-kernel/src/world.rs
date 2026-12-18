@@ -130,9 +130,10 @@ pub fn run_within_noting<T: Send + 'static>(
     let (tx, rx) = std::sync::mpsc::channel();
     let task = spira_store::lc_call::current_task();
     let tally = spira_config::bounded::tally();
+    let ask = ports::asker::current();
     std::thread::spawn(move || {
         let _ = tx.send(spira_config::bounded::in_tally(tally, || {
-            spira_store::lc_call::as_task_of(task.as_deref(), f)
+            ports::asker::within(ask, || spira_store::lc_call::as_task_of(task.as_deref(), f))
         }));
     });
     match early.filter(|e| *e < left) {

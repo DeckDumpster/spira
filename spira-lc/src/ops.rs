@@ -822,6 +822,7 @@ mod tests {
                 actor: actor.into(),
                 at,
             },
+            because: None,
         }
     }
 

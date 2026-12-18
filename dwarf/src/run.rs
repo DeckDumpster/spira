@@ -3492,7 +3492,7 @@ impl<'a> Run<'a> {
                 "SPIRA_ID_PREFIX is unset: the session's item cannot be told from another".into(),
             )
         })?;
-        spira_store::session_door::SessionDoor::open_with(
+        spira_store::session_door::SessionDoor::open_asking(
             &self.run_dir().join(format!("{bead}.door.sock")),
             std::path::Path::new(&service),
             spira_store::session_door::Binding {
@@ -3510,6 +3510,7 @@ impl<'a> Run<'a> {
                 None => None,
             },
             None,
+            Some(spira_store::askers::path(self.run_dir(), bead)),
         )
         .map_err(refuse)
     }

@@ -63,6 +63,9 @@ pub struct Request {
     /// Epoch milliseconds, as the scheduler's clock says when it sent the message.
     pub now_ms: u64,
     pub deadline_ms: u64,
+    /// What asked for the run, for the program's store calls to name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub because: Option<String>,
 }
 
 /// The answer to the message of the same `id`: the fact, or why there is none.
@@ -71,6 +74,26 @@ pub struct Response {
     pub id: u64,
     pub ok: Option<String>,
     pub err: Option<String>,
+    /// The store numbers the run's calls made and the highest they reached, where it said
+    /// what asked and the store told it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made: Option<(Vec<u64>, u64)>,
+}
+
+impl Response {
+    /// The answer to `request`: `run` under what asked for it, with what its store calls made.
+    pub fn to(request: &Request, run: impl FnOnce() -> Result<String, String>) -> Response {
+        let ask = request.because.as_deref().map(ports::asker::Ask::new);
+        let said = ports::asker::within(ask.clone(), run);
+        Response {
+            id: request.id,
+            ok: said.as_ref().ok().cloned(),
+            err: said.err(),
+            made: ask
+                .and_then(|a| a.answered())
+                .map(|a| (a.revs.into_iter().collect(), a.seen)),
+        }
+    }
 }
 
 /// A line a resident program writes without being asked: an event for the scheduler to journal.
@@ -203,6 +226,39 @@ mod tests {
     fn write(root: &Path, dir: &str, file: &str, text: &str) {
         std::fs::create_dir_all(root.join(dir)).unwrap();
         std::fs::write(root.join(dir).join(file), text).unwrap();
+    }
+
+    #[test_id(tw3p8cj)]
+    #[test]
+    fn a_program_runs_a_request_under_what_asked_and_answers_with_what_its_store_calls_made() {
+        let request = |because: Option<&str>| Request {
+            id: 4,
+            fact: "f".into(),
+            input: String::new(),
+            now_ms: 1,
+            deadline_ms: 2,
+            because: because.map(String::from),
+        };
+        let said = Response::to(&request(Some("ev-1")), || {
+            let ask = ports::asker::current().expect("the run is asked for");
+            assert_eq!(ask.because(), "ev-1");
+            ask.hear([5, 6], 6);
+            Ok("done".into())
+        });
+        assert_eq!(said.ok.as_deref(), Some("done"));
+        assert_eq!(said.made, Some((vec![5, 6], 6)));
+        let alone = Response::to(&request(None), || {
+            assert!(ports::asker::current().is_none());
+            Err("no".into())
+        });
+        assert_eq!((alone.err.as_deref(), alone.made), (Some("no"), None));
+        let wire = serde_json::to_string(&request(None)).unwrap();
+        assert!(
+            !wire.contains("because"),
+            "a program that predates it reads {wire}"
+        );
+        let old: Request = serde_json::from_str(&wire).unwrap();
+        assert_eq!(old.because, None);
     }
 
     const B: &str = r#"{"program":"b","facts":["x"],"default_answers":{"x":"1"}}"#;

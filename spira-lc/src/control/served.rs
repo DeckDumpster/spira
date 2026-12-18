@@ -1208,6 +1208,7 @@ mod tests {
             caller: Default::default(),
             task: None,
             request_id: None,
+            because: None,
         };
         let now = std::time::Instant::now();
         let called = crate::serve::call_request(
@@ -1306,6 +1307,7 @@ mod tests {
             caller: Default::default(),
             task: None,
             request_id: None,
+            because: None,
         };
         let waiting = Arc::clone(&store);
         crate::serve::DEADLINE_HOLD.with(|h| {

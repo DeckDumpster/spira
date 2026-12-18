@@ -42,13 +42,15 @@ pub struct Answer {
     pub stderr: String,
     /// `(verb, detail)` for `$SPIRA_RUN/lifecycle-cert.log` — certify/resubmit only, the
     /// log lifecycle-cert.sh kept. Written by `main`, which owns the clock and the path.
-    pub cert_log: Option<(String, String)>,
+    pub cert_log: Option<Box<(String, String)>>,
     /// `(bead, reason)` store closes still owed once the answer is sent; the caller settles each
     /// through `reconcile_content::settle_owed`, and reconcile-content redrives any that fail.
     pub owed: Box<[(String, String)]>,
     /// A refusal that wrote nothing and may not hold next time: the request ledger answers one
     /// send with it, then frees the id so a later send is judged again.
     pub rejudge: bool,
+    /// What the request's txns made, where it named what asked for it.
+    pub made: Option<Box<state_store::asked::Made>>,
 }
 
 impl Answer {
@@ -68,7 +70,7 @@ impl Answer {
     fn cert(code: i32, verb: &str, detail: String) -> Self {
         Answer {
             code,
-            cert_log: Some((verb.to_string(), detail)),
+            cert_log: Some(Box::new((verb.to_string(), detail))),
             ..Default::default()
         }
     }

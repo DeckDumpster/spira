@@ -57,6 +57,7 @@ fn ask(clock: &dyn Clock, host: &dyn Host, fact: &str, input: &str, now_ms: u64)
         input: input.into(),
         now_ms,
         deadline_ms: 5_000,
+        because: None,
     };
     let mut out = vec![];
     serve(

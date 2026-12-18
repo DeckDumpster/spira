@@ -106,6 +106,7 @@ fn held_past_the_deadline(
         caller: Default::default(),
         task: None,
         request_id: None,
+        because: None,
     };
     let lines = super::super::capture_late_lines();
     super::super::DEADLINE_HOLD.with(|h| {

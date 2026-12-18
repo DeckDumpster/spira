@@ -532,6 +532,7 @@ fn request(argv: &[&str], stdin: &str, request_id: Option<&str>) -> crate::serve
         caller: Default::default(),
         task: None,
         request_id: request_id.map(str::to_string),
+        because: None,
     }
 }
 

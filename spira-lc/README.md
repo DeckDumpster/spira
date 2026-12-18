@@ -79,7 +79,7 @@ Primitive verbs read or write one row. Everything else is built from them.
 | Runtime records | `journal turn\|state\|open-effects\|due\|done\|has-done\|poison\|poisoned\|sweep`, `fact add\|list`, `git-fact put\|get`, `unpublished <repo>`, `watch <prefix> --from-rev N [--wait-ms M]`, `event-seq`, `topics` | The scheduler's journal, per-bead facts, cached git answers, and a change feed |
 | Read models | `ops-view <view>`, `ops-refusals`, `ops-transitions`, `ops-bead`, `ops-graph`, `audits`, `dwell`, `stats`, `store-usage`, `ship-status`, `writer-grants`, `plane-bead`, `plane-ejected`, `plane-gate-red`, `planning-watermark`, `skew-check`, `plane-watermarks` | Answers for the cockpit and for watchers |
 | Local checks | `check-config`, `cite-check`, `content-landed <repo> <branch> <base>`, `deadline-check`, `deadline lower`, `events` (one event stream's records from VictoriaLogs; `-h`) | Run in the calling process; no store write |
-| Administration | `admin-create-store`, `admin-create-beads`, `admin-close-root`, `admin-provision-reader`, `admin-provision-writer`, `admin-ensure-indexes`, `admin-store-gc`, `admin-history`, `admin-store-compact`, `admin-restore`, `admin-drill`, `admin-dolt-ship`, `admin-dolt-assemble`, `admin-archive-put`, `admin-backup-times` | Create, maintain, back up and restore the stores; never forwarded to the service |
+| Administration | `admin-create-store`, `admin-create-beads`, `admin-close-root`, `admin-provision-reader`, `admin-provision-writer`, `admin-ensure-indexes`, `admin-store-gc`, `admin-store-compact`, `admin-restore`, `admin-drill`, `admin-dolt-ship`, `admin-dolt-assemble`, `admin-archive-put`, `admin-backup-times` | Create, maintain, back up and restore the stores; never forwarded to the service |
 
 An unknown verb exits 2 and prints the usage line, which lists every verb with its arguments.
 
@@ -98,21 +98,6 @@ refused for everyone.
 | Brokered tools, named personas only | `groom`, `incident`, `sop`, `census`, `queue`, `landing-pass`, `strand`, `fence`, `hel`, `mender`, each with a fixed list of subcommands |
 | A persona's finished pass, `groomer`, `mimir` and `ops` | `pass-done`, retained on `persona/<rune>/pass` |
 
-### What an edit records, and the history that left the store
-
-An edit's event holds the columns it changed, before and after, and nothing else of the item. A long text is
-held as its change: `notes_added` for a note (the notes before are the notes after less that text), and for a
-description the replaced span, as `description_at` (in characters) with `description_cut` in `old_value` and
-`description_added` in `new_value`.
-
-`admin-history move` writes every event value over 200 characters to `$SPIRA_ARCHIVE/bead-history` (`--dir`
-overrides), reads each file back, uploads it under `archive/` when `SPIRA_LC_BACKUP_URL` names a destination
-(an S3 one needs the backup's credentials in the environment), and only then cuts it from the store. What
-stays is all a reader of the live table takes: the causes the census reads whole, and the first 200 characters
-of any other new value. It can be run again at any time. `admin-history show <bead-id>` prints a bead's events
-with their full values. The `events` table is Dolt-ignored, so no commit holds the cut values: the store gives
-back their space at its next full collection, which needs memory of its own.
-
 ### Configuration
 
 Keys are read through `spira-config`. The ones that shape behaviour:
@@ -124,6 +109,7 @@ Keys are read through `spira-config`. The ones that shape behaviour:
 | `SPIRA_LC_REQUEST_DEADLINE_MS` | Default deadline of a served request, 1 to 3000 ms |
 | `SPIRA_LC_ANSWER_MS`, `SPIRA_LC_WAITING_VERBS` | The answer-time limit, and the verbs exempt from it because they wait by design |
 | `SPIRA_LC_MAX_READ_MS`, `SPIRA_LC_LOCK_TTL_MIN_MS`, `SPIRA_LC_HISTORY_RING_BYTES`, `SPIRA_LC_WAL_LINE_BYTES` | Store limits: longest read, shortest lock lease, history size, write-ahead-log size that raises an alarm |
+| `SPIRA_LC_ASKERS` | Whether a request's `because` is kept on the changes it makes and its reply names them (`revs`, `seen`). Off: neither is done; nothing else changes |
 | `SPIRA_LC_REQUEST_LEDGER_SECS` | How long a write's recorded answer is kept for a resend |
 | `SPIRA_SLOW_QUERY_MS`, `SPIRA_SLOW_QUERY_LOG` | Threshold and file of the slow-query log |
 | `SPIRA_LC_BACKUP_URL`, `SPIRA_LC_SHIP_DIR`, `SPIRA_LC_SHIP_SECS`, `SPIRA_LC_SHIP_SNAPSHOT_SECS`, `SPIRA_LC_SHIP_MAX_AGE_SECS` | Off-box shipping of the control store |

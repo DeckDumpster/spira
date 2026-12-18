@@ -753,7 +753,6 @@ fn land_and_verify(
         w.out(format!("queue {label}: no full-suite pass is recorded for {} — `queue publish` will refuse this head until one is; pass --evidence-full-suite when --evidence was the repository's whole suite green on --evidence-tip", a.tip));
     }
     if verify.ok {
-        super::land::activate_landed(w, Some(&c.r.name));
         return OK;
     }
     w.err(format!(
