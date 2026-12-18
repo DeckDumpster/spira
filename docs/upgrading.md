@@ -17,6 +17,16 @@ the next version, one above the newest published tag. It adds that heading if it
   - Who: nobody; a `spira.toml` that lacks the key takes the default.
   - Check: `edda --why <entry>` on a queue or gate step names the scheduler step that started it.
   - If not done: nothing changes in what Spira does; an edda shows those starts with no cause.
+- **The test daemon keeps its container database on the run root** (`--transient-store`). Activation
+  restarts `spira-test-docker-<instance>.service`. Its start script removes what the daemon cannot serve: a
+  container in storage that its database no longer lists, and a database entry whose container the storage
+  cannot fetch (one such entry made every listing fail). Containers it can fetch stay across a restart;
+  images stay.
+  - Who: nobody has to act. If a listing on the test daemon fails, the Concierge restarts the unit:
+    `systemctl --user restart spira-test-docker-<instance>.service`.
+  - Check: `systemctl --user cat spira-test-docker-<instance>.service` shows `--transient-store=true`, and
+    `docker -H unix://<socket> ps -a` exits 0.
+  - If not done: the daemon stops answering while its disk is busy, and rounds fail on it.
 - **The planning store is collected at archive level 0, and its server runs with `GOGC=10`.** Dolt 2.4.2 at
   its default level needs tens of GB once a store's archives hold duplicate dictionaries. Activation
   restarts `dolt-beads.service`, whose start step sets `archive_level: 0` in an installed `dolt-server.yaml`.
@@ -67,6 +77,16 @@ the next version, one above the newest published tag. It adds that heading if it
     `cockpit-spira status` prints the worker's `release: <path>` line followed by `== world`.
   - If not done: nothing breaks; the laptop has no `cockpit-spira`, and `cockpit-remote` on the worker
     works as before.
+- **The old long values of the planning store's events can be moved out of it.** They stay whole in the live
+  server until they are moved. The "The history that leaves the store" section of `spira-lc/README.md` is the
+  contract.
+  - Who: the installation's operator, once, after activating this release, with the backup's credentials in
+    the environment: `spira-lc admin-history move`. It takes minutes and grows the store before the next full
+    collection shrinks it, so it needs that room free. It can be run again at any time; nothing runs it on a
+    schedule. A run that stops partway cuts nothing it has not archived; run it again and it finishes.
+  - Check: a second run prints `0 rows cut`, and `spira-lc admin-history show <bead-id>` prints that item's
+    events with their full values.
+  - If not done: nothing fails; the old values stay in the server's memory, its copies and its collections.
 
 ## What is coming
 

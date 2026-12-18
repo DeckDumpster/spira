@@ -167,6 +167,7 @@ fn outcome(
         Ok(drive::RoundEnd::Faulted(why) | drive::RoundEnd::Stalled(why)) => {
             Attribution::Faulted(why)
         }
+        Ok(drive::RoundEnd::Environment(why)) => Attribution::Environment(why),
         Ok(drive::RoundEnd::SetupFault(line)) => Attribution::SetupFault(line),
         Ok(drive::RoundEnd::Abandoned) => Attribution::Abandoned,
         Ok(drive::RoundEnd::FlipLimit { tests }) => Attribution::FlipLimit(tests),

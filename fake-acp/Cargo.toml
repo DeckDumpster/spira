@@ -1,0 +1,15 @@
+[package]
+name = "fake-acp"
+license.workspace = true
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "fake-acp — one of the simulation's fakes, speaking the Agent Client Protocol in place of a tool."
+
+[dependencies]
+spira-sim = { path = "../spira/sim" }
+spira-otel = { path = "../spira-otel" }
+spira-config = { path = "../spira-config" }
+
+[features]
+integration = ["spira-sim/integration", "spira-otel/integration", "spira-config/integration"]

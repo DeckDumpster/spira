@@ -663,6 +663,15 @@ pub fn priority_note(actor: &str, old: Option<i64>, new: i64, reason: Option<&st
     note
 }
 
+/// Whether a bead's shown text carries a priority note `amend` wrote: its priority was set by hand.
+pub fn priority_amended(shown: &str) -> bool {
+    shown.lines().any(|l| {
+        l.split("Priority changed P")
+            .skip(1)
+            .any(|r| r.starts_with(|c: char| c.is_ascii_digit()) && r.contains(" (was "))
+    })
+}
+
 /// The note recorded on a bead whose GitHub reference was set, changed or cleared.
 pub fn external_ref_note(actor: &str, old: &str, new: &str, why: &str) -> String {
     let shown = |r: &str| {

@@ -336,6 +336,9 @@ pub struct Script {
     pub claims: Vec<ClaimIs>,
     #[serde(default, rename = "answer")]
     pub answers: Vec<AnswerAt>,
+    /// The operator answers each question a session asks this many virtual ms after it is asked.
+    #[serde(default)]
+    pub answer_asks_after: Option<u64>,
     #[serde(default, rename = "amendment")]
     pub amendments: Vec<AmendAt>,
     #[serde(default, rename = "expect")]
@@ -569,6 +572,19 @@ pub struct Lc {
     pub amendments: BTreeMap<String, Vec<Amendment>>,
     /// What the world's messages brought each session, by unit.
     pub inbox: BTreeMap<String, Vec<(String, String)>>,
+    /// The seed of the run, for the fakes that choose.
+    pub seed: u64,
+    pub answer_asks_after: Option<u64>,
+    /// Every question a session asked and the world took: the item and when.
+    pub asks: Vec<(String, u64)>,
+    /// Every answer the operator gave and the store took: the item and when.
+    pub answers: Vec<(String, u64)>,
+    /// Sessions seated while another live session held the same item: the item and when.
+    pub doubled: Vec<(String, u64)>,
+    /// Steps a session took while its item was held by another: the item and when.
+    pub outlived: Vec<(String, u64)>,
+    /// What each session ended by a tool's fault left of its item.
+    pub faults: Vec<crate::promises::Fault>,
 }
 
 /// A round or a forge batch as the store records it.
@@ -787,7 +803,8 @@ impl Lc {
                         let stepped = s.step(self, fake.as_mut(), at);
                         self.wrote(stepped);
                         if s.over.is_none() {
-                            self.due.push((at + STEP_MS, Due::Step(unit.clone())));
+                            self.due
+                                .push((at + fake.pause_ms(), Due::Step(unit.clone())));
                             self.sittings.insert(unit, (s, fake));
                         }
                     }
@@ -1114,7 +1131,8 @@ fn sentinel_unit_start(w: &World, input: &str) -> Result<String, String> {
     lc.claimed_at.push(now);
     *lc.sessions.entry(bead.clone()).or_default() += 1;
     if let Some(b) = w.bead(&bead).filter(|b| !b.fake.is_empty()) {
-        let fake = crate::fakes::named(&b.fake)?;
+        let key = format!("{bead}#{}", lc.sessions[&bead]);
+        let fake = crate::fakes::seeded(&b.fake, lc.seed, &key)?;
         let sitting = lc.seat(now, &unit, &bead, b.file(), &b.carries)?;
         lc.sittings.insert(unit.clone(), (sitting, fake));
         lc.due.push((now + STEP_MS, Due::Step(unit.clone())));
@@ -2139,6 +2157,8 @@ pub struct Run {
     pub undeclared: Vec<String>,
     /// The facts a turn was given and could not read.
     pub unread: Vec<decider::Unread>,
+    /// The promises Spira made that the run broke.
+    pub broken: Vec<crate::promises::Broken>,
 }
 
 /// The settings [`run_with`] boots the service with: the loop's batcher wall, then the script's own.
@@ -2278,6 +2298,8 @@ pub fn run_with_fixtures(
     let units = Arc::new(ScriptedUnits::new(Arc::new(clock.clone())));
     let mut lc = Lc {
         messages: Table::new(seed),
+        seed,
+        answer_asks_after: script.answer_asks_after,
         ..Lc::default()
     };
     for b in &script.beads {
@@ -2479,6 +2501,7 @@ pub fn run_with_fixtures(
             turns: causes::turns(&sink),
             unpublished: unpublished.clone(),
             undeclared: causes::named_requests(&tasks, &programs.undeclared()),
+            broken: crate::promises::check(&lc, &world.script),
             unread: unread
                 .into_iter()
                 .map(|u| decider::Unread {
@@ -2519,6 +2542,7 @@ pub fn run_with_fixtures(
         turns: after.turns,
         undeclared: after.undeclared,
         unread: after.unread,
+        broken: after.broken,
         ..run
     })
 }
@@ -2785,6 +2809,9 @@ impl Run {
             if at.as_deref() != Some(state.as_str()) {
                 return Some(format!("goal {g} unmet: {bead} is {at:?}"));
             }
+        }
+        if let Some(b) = self.broken.first() {
+            return Some(b.to_string());
         }
         if let Some(why) = self.claims_missed(script) {
             return Some(why);

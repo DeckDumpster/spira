@@ -79,7 +79,7 @@ Primitive verbs read or write one row. Everything else is built from them.
 | Runtime records | `journal turn\|state\|open-effects\|due\|done\|has-done\|poison\|poisoned\|sweep`, `fact add\|list`, `git-fact put\|get`, `unpublished <repo>`, `watch <prefix> --from-rev N [--wait-ms M]`, `event-seq`, `topics` | The scheduler's journal, per-bead facts, cached git answers, and a change feed |
 | Read models | `ops-view <view>`, `ops-refusals`, `ops-transitions`, `ops-bead`, `ops-graph`, `audits`, `dwell`, `stats`, `store-usage`, `ship-status`, `writer-grants`, `plane-bead`, `plane-ejected`, `plane-gate-red`, `planning-watermark`, `skew-check`, `plane-watermarks` | Answers for the cockpit and for watchers |
 | Local checks | `check-config`, `cite-check`, `content-landed <repo> <branch> <base>`, `deadline-check`, `deadline lower`, `events` (one event stream's records from VictoriaLogs; `-h`) | Run in the calling process; no store write |
-| Administration | `admin-create-store`, `admin-create-beads`, `admin-close-root`, `admin-provision-reader`, `admin-provision-writer`, `admin-ensure-indexes`, `admin-store-gc`, `admin-store-compact`, `admin-restore`, `admin-drill`, `admin-dolt-ship`, `admin-dolt-assemble`, `admin-archive-put`, `admin-backup-times` | Create, maintain, back up and restore the stores; never forwarded to the service |
+| Administration | `admin-create-store`, `admin-create-beads`, `admin-close-root`, `admin-provision-reader`, `admin-provision-writer`, `admin-ensure-indexes`, `admin-store-gc`, `admin-history`, `admin-store-compact`, `admin-restore`, `admin-drill`, `admin-dolt-ship`, `admin-dolt-assemble`, `admin-archive-put`, `admin-backup-times` | Create, maintain, back up and restore the stores; never forwarded to the service |
 
 An unknown verb exits 2 and prints the usage line, which lists every verb with its arguments.
 
@@ -97,6 +97,15 @@ refused for everyone.
 | Writes to other beads, named personas only | `note-on`, `label-add`, `label-remove`, `dep-add`, `relate`, `reopen`, `close-other`, `file` |
 | Brokered tools, named personas only | `groom`, `incident`, `sop`, `census`, `queue`, `landing-pass`, `strand`, `fence`, `hel`, `mender`, each with a fixed list of subcommands |
 | A persona's finished pass, `groomer`, `mimir` and `ops` | `pass-done`, retained on `persona/<rune>/pass` |
+
+### The history that leaves the store
+
+`admin-history move` writes every event value over 200 characters to `$SPIRA_ARCHIVE/bead-history` (`--dir`
+overrides), reads each file back, uploads it under `archive/` when `SPIRA_LC_BACKUP_URL` names a destination
+(an S3 one needs the backup's credentials in the environment), and only then cuts it from the store. The cut
+selects the store's database itself, as the live connection selects none. A run that stops partway is finished
+by the next; it can be run again at any time, and a run with nothing left cuts 0. `admin-history show <bead-id>`
+prints a bead's events with their full values.
 
 ### Configuration
 
