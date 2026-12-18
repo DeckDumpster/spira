@@ -181,7 +181,11 @@ start_container() {
         [ "$notified" = 0 ] || continue
         case "$line" in *"$ready"*) ;; *) continue ;; esac
         if [ "$CTR_BACKEND" = podman ]; then
-            conmon="$(timeout 5 "${CTR[@]}" inspect --format '{{.State.ConmonPid}}' "$name")"
+            while :; do
+                conmon="$(timeout 5 "${CTR[@]}" inspect --format '{{.State.ConmonPid}}' "$name")" && break
+                [ "$?" = 124 ] || break
+                printf 'metrics-stack: %s inspect of %s got no answer in 5s; asking again until TimeoutStartSec\n' "$CTR_BACKEND" "$name" >&2
+            done
             case "$conmon" in ''|*[!0-9]*) printf 'metrics-stack: no conmon pid for %s\n' "$name" >&2; exit 1 ;; esac
             systemd-notify --ready "MAINPID=$conmon" || { echo 'metrics-stack: could not report ready to systemd' >&2; exit 1; }
         else

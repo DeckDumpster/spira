@@ -6166,6 +6166,55 @@ fn a_failed_detached_activation_records_the_deploy_fault_in_its_own_unit() {
     );
 }
 
+fn activating_after(failures: &[&str]) -> (Result<(), String>, usize) {
+    let t = T::new(LandMode::QueueLocal);
+    let rel = t.s().releases.clone().unwrap();
+    let sha = "0ed1c65f3aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    fs::create_dir_all(rel.join(sha).join("bin")).unwrap();
+    testkit::write_exe(rel.join(sha).join("bin/release"), "#!/bin/sh\n");
+    for f in failures {
+        t.scripts
+            .activate_seq
+            .borrow_mut()
+            .push_back((1, (*f).into()));
+    }
+    let plan = crate::ops::deploy::Plan {
+        repo: PathBuf::from("repo"),
+        landref: "local/main".into(),
+        releases: rel,
+        run: t.s().run.clone(),
+        bins: None,
+        db: "db".into(),
+        fault_marker: None,
+    };
+    let r = t.with_world(|w| crate::ops::deploy::activate(w, &plan, sha));
+    let n = t.scripts.release_calls.borrow().len();
+    (r, n)
+}
+
+#[test_id(tbosgk0)]
+#[test]
+fn an_activation_rolled_back_for_an_unanswered_read_is_tried_again_once() {
+    let unanswered = "release: activating 0ed1c65f failed, rolled back to b4ed5df7:\n  dolt-beads.service: not up (cannot read its state: systemd: LoadUnit: no reply within 5s)\n";
+    assert_eq!(activating_after(&[unanswered]), (Ok(()), 2));
+    let (r, calls) = activating_after(&[unanswered, unanswered, unanswered]);
+    assert!(r.is_err());
+    assert_eq!(
+        calls, 2,
+        "a read that is never answered is not retried over and over"
+    );
+}
+
+#[test_id(tnl9brn)]
+#[test]
+fn an_activation_rolled_back_for_any_other_reason_is_not_tried_again() {
+    let (r, calls) = activating_after(&[
+        "release: activating 0ed1c65f failed, rolled back to b4ed5df7:\n  dolt-beads.service: not up (ActiveState=failed, Result=exit-code)\n",
+    ]);
+    assert!(r.is_err());
+    assert_eq!(calls, 1);
+}
+
 #[test_id(tr6y9xe)]
 #[test]
 fn a_detached_activation_that_succeeds_leaves_no_marker() {
