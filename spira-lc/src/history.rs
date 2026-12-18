@@ -94,16 +94,17 @@ impl Move<'_> {
         if batch.ids.is_empty() {
             return Ok(());
         }
-        let mut serial = self.files;
-        let name = loop {
-            let name = format!("events-{}-{:05}", self.stamp, serial);
-            if !self.dir.join(format!("{name}.beads")).exists() {
-                break name;
-            }
-            serial += 1;
-        };
+        let name = format!("events-{}-{:05}", self.stamp, self.files);
         let values = self.dir.join(format!("{name}.jsonl.z"));
         let beads = self.dir.join(format!("{name}.beads"));
+        for file in [&values, &beads] {
+            if file.exists() {
+                return Err(format!(
+                    "{}: already exists; refusing to overwrite it, nothing was cut from the store",
+                    file.display()
+                ));
+            }
+        }
         let packed = miniz_oxide::deflate::compress_to_vec_zlib(batch.lines.as_bytes(), 6);
         write_synced(&values, &packed)?;
         if read_lines(&values)? != batch.lines {
@@ -132,6 +133,16 @@ impl Move<'_> {
         self.files += 1;
         self.rows += batch.ids.len();
         Ok(())
+    }
+
+    fn all(&mut self) -> Result<(), String> {
+        for row in self
+            .store
+            .rows(&format!("SELECT id FROM {}.issues ORDER BY id", self.db))?
+        {
+            self.bead(text(&row, "id"))?;
+        }
+        self.flush()
     }
 
     fn bead(&mut self, bead: &str) -> Result<(), String> {
@@ -165,6 +176,30 @@ impl Move<'_> {
     }
 }
 
+/// Claims a stamp no other run holds in `dir`: the marker is created exclusively.
+fn claim_stamp(dir: &Path) -> Result<u128, String> {
+    let mut stamp = std::time::SystemTime::now() // clock-safe: seeds the run's stamp
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_millis();
+    loop {
+        let taken = dir.join(format!("events-{stamp}-00000.jsonl.z")).exists();
+        if !taken {
+            let marker = dir.join(format!("events-{stamp}.run"));
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&marker)
+            {
+                Ok(_) => return Ok(stamp),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(format!("{}: {e}", marker.display())),
+            }
+        }
+        stamp += 1;
+    }
+}
+
 /// Moves every long value out; the number of rows cut and of files written.
 fn move_out(
     store: &dyn Dolt,
@@ -172,21 +207,8 @@ fn move_out(
     dir: &Path,
     upload: Upload,
 ) -> Result<(usize, usize), String> {
-    let stamp = std::time::SystemTime::now() // clock-safe: names the run's files
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|e| e.to_string())?
-        .as_millis();
-    move_out_at(store, db, dir, upload, stamp)
-}
-
-fn move_out_at(
-    store: &dyn Dolt,
-    db: &str,
-    dir: &Path,
-    upload: Upload,
-    stamp: u128,
-) -> Result<(usize, usize), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let stamp = claim_stamp(dir)?;
     let mut run = Move {
         store,
         db,
@@ -197,10 +219,9 @@ fn move_out_at(
         files: 0,
         rows: 0,
     };
-    for row in store.rows(&format!("SELECT id FROM {db}.issues ORDER BY id"))? {
-        run.bead(text(&row, "id"))?;
-    }
-    run.flush()?;
+    let done = run.all();
+    let _ = std::fs::remove_file(dir.join(format!("events-{stamp}.run")));
+    done?;
     Ok((run.rows, run.files))
 }
 
@@ -357,6 +378,32 @@ mod tests {
         }
     }
 
+    #[test_id(tq8skz6)]
+    #[test]
+    fn a_name_that_exists_is_refused_and_nothing_is_cut() {
+        let dir = testkit::TempDir::new("history-refuse");
+        let store = Unselected::default();
+        let upload = |_: &Path, _: &str| Ok(());
+        let mut run = Move {
+            store: &store,
+            db: "`beads`",
+            dir: dir.path(),
+            stamp: 7,
+            upload: &upload,
+            batch: Batch::default(),
+            files: 0,
+            rows: 0,
+        };
+        let held = dir.path().join("events-7-00000.beads");
+        std::fs::write(&held, "keep").expect("write");
+        run.batch.lines.push_str("{}\n");
+        run.batch.ids.push("e1".into());
+        let err = run.flush().expect_err("refused");
+        assert!(err.contains("events-7-00000.beads"), "{err}");
+        assert_eq!(std::fs::read_to_string(&held).expect("read"), "keep");
+        assert!(!*store.cut.borrow());
+    }
+
     #[test_id(tp3nj1y)]
     #[test]
     fn a_cut_selects_its_database_and_a_run_that_failed_after_the_upload_is_finished_by_the_next() {
@@ -366,20 +413,14 @@ mod tests {
         let upload = |_: &Path, _: &str| Ok(());
         let files = || std::fs::read_dir(dir.path()).expect("dir").count();
         assert_eq!(
-            move_out_at(&store, "`beads`", dir.path(), &upload, 7),
+            move_out(&store, "`beads`", dir.path(), &upload),
             Err("the store went away".to_string())
         );
         assert_eq!(files(), 2, "the stopped run's files are kept");
 
-        assert_eq!(
-            move_out_at(&store, "`beads`", dir.path(), &upload, 7),
-            Ok((1, 1))
-        );
+        assert_eq!(move_out(&store, "`beads`", dir.path(), &upload), Ok((1, 1)));
         assert_eq!(files(), 4, "the next run writes its own");
-        assert_eq!(
-            move_out_at(&store, "`beads`", dir.path(), &upload, 7),
-            Ok((0, 0))
-        );
+        assert_eq!(move_out(&store, "`beads`", dir.path(), &upload), Ok((0, 0)));
         let shown = show(&store, "`beads`", dir.path(), "sp-a").expect("shown");
         assert_eq!(shown[0]["old_value"], "v".repeat(900));
     }
