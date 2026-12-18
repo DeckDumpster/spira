@@ -286,6 +286,8 @@ pub struct BatchJob {
     pub round_batch: String,
     /// The batch's members, each of whose rows the lint excuses; empty reds a lint.
     pub members: Vec<String>,
+    /// A member carries the `upgrade` label, so a lock-only refresh is deliberate.
+    pub upgrade: bool,
     /// The container backend the pass starts its containers on: the declared one on this host,
     /// always Podman in a round VM.
     pub container: Backend,
@@ -911,7 +913,7 @@ unset SPIRA_HOME
     pass_home_export!(),
     r#"host_addr="$1" port="$2" suites="$3" maxpar="$4" toolchain="$5" cache_home="$6" registry="$7" setup_alarm="$8" cap="$9" post_guard="${10}" lint="${11}" round_ref="${12}" round_sha="${13}"
 testenv_limits="${15:-}" resume_url="${16:-}" fences="${17:-}" want_tag="${18:-}"
-deny_list="${19:-}" deny_filter_line="${20:-}" only="${23:-}" round_batch="${25:-}" members="${26:-}" ctr_backend="${27}" ctr_endpoint="${28:-}" components="${29:-}" ctr_fit_secs="${30}" testenv_network="${31:-}" tailscale="${32:-}" testenv_fixture_security="${33:-}" resume_pass="${34:-}"
+deny_list="${19:-}" deny_filter_line="${20:-}" only="${23:-}" round_batch="${25:-}" members="${26:-}" ctr_backend="${27}" ctr_endpoint="${28:-}" components="${29:-}" ctr_fit_secs="${30}" testenv_network="${31:-}" tailscale="${32:-}" testenv_fixture_security="${33:-}" resume_pass="${34:-}" upgrade_item="${35:-}"
 probe_fixture=""
 setup_only=""
 [ "$only" != ""#, attr_setup_word!(), r#"" ] || setup_only=1
@@ -1730,6 +1732,7 @@ if [ -n "$lint" ]; then
     t_lint=$(date +%s)
     gated=()
     for member in $members; do gated+=(--gate-bead "$member"); done
+    [ -z "$upgrade_item" ] || gated+=(--upgrade-item)
     rm -f ~/round-lint.findings.jsonl
     if [ "${#gated[@]}" -eq 0 ]; then
         : > ~/round-lint.out
@@ -2253,6 +2256,7 @@ pub(crate) fn remote_args(job: &BatchJob) -> Vec<String> {
     args.push(job.tailscale.to_string());
     args.push(serde_json::Value::from(job.testenv_security.words()).to_string());
     args.push(job.resume_pass.clone().unwrap_or_default());
+    args.push(if job.upgrade { "1" } else { "" }.to_string());
     args
 }
 
@@ -3405,6 +3409,36 @@ pub trait Recorder: Sync {
             .filter(|m| !ejected.contains(m))
             .collect();
         Some((row.get("pass")?.as_str()?.parse().ok()?, members))
+    }
+
+    /// True when the item carries the `upgrade` label; false when the lifecycle machine cannot say.
+    fn is_upgrade_item(&self, id: &str) -> bool {
+        let Ok(bin) = spira_store::lifecycle_row::lc_bin() else {
+            return false;
+        };
+        command("timeout")
+            .args([
+                "-k",
+                "5",
+                "30",
+                bin.as_str(),
+                "content",
+                "show",
+                id,
+                "--json",
+            ])
+            .stdin(Stdio::null())
+            .counted()
+            .output()
+            .ok()
+            .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
+            .map(|v| match v {
+                Value::Array(a) => a.into_iter().next().unwrap_or(Value::Null),
+                v => v,
+            })
+            .and_then(|v| v.get("labels").cloned())
+            .and_then(|l| l.as_array().cloned())
+            .is_some_and(|l| l.iter().any(|x| x.as_str() == Some("upgrade")))
     }
 
     /// Appends the pass's one record under `<root>/tsd`.
@@ -4739,6 +4773,13 @@ fn lint_members(env: &RunEnv, args: &RunArgs) -> Vec<String> {
         .concat()
 }
 
+/// True when a member of the lint's batches carries the `upgrade` label; unreadable labels judge as any item.
+fn lint_upgrade(env: &RunEnv, args: &RunArgs) -> bool {
+    lint_members(env, args)
+        .iter()
+        .any(|m| env.record.is_upgrade_item(m))
+}
+
 /// True when the head's image is one the template does not hold, so the VM must build it:
 /// the recorded template names another tag, or (no usable record) the `--base` ref's tag
 /// differs from the head's. Only this declaration lets the VM build an image; any other
@@ -5338,6 +5379,7 @@ fn on_vm_run(
         },
         round_batch: args.round_batch.clone().unwrap_or_default(),
         members: lint_members(env, args),
+        upgrade: lint_upgrade(env, args),
         container,
         cancel: Default::default(),
     };
@@ -9895,6 +9937,7 @@ mod tests {
             tailscale: true,
             round_batch: String::new(),
             members: Vec::new(),
+            upgrade: false,
             container: Backend::Podman,
             cancel: Default::default(),
         }
@@ -10392,7 +10435,7 @@ sleep() {{ :; }}
     #[test]
     fn remote_command_keeps_empty_arguments_in_place() {
         let cmd = remote_command(&sample_job());
-        assert_eq!(cmd, format!("bash -c {} launcher '10.0.0.1' '9430' '' '16' '1.82.0' 'opt/spira/cargo' 'registry.example/spira' '45' '900' '600' '' 'refs/rounds/7-abc' 'abc' 'deploy/ci.sh all' 'testenv_suite_cap = 600\n' '' '' '' '' '' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' '' '' '120' 'default' 'true' '[\"builtin\"]' ''", shell_quote(REMOTE_LAUNCHER)));
+        assert_eq!(cmd, format!("bash -c {} launcher '10.0.0.1' '9430' '' '16' '1.82.0' 'opt/spira/cargo' 'registry.example/spira' '45' '900' '600' '' 'refs/rounds/7-abc' 'abc' 'deploy/ci.sh all' 'testenv_suite_cap = 600\n' '' '' '' '' '' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' '' '' '120' 'default' 'true' '[\"builtin\"]' '' ''", shell_quote(REMOTE_LAUNCHER)));
         assert_eq!(shell_quote("a'b"), "'a'\\''b'");
     }
 
@@ -10513,6 +10556,7 @@ sleep() {{ :; }}
             only: "integration-tests".into(),
             round_batch: "batch-sentinel".into(),
             members: vec!["sp-a".into(), "sp-b".into()],
+            upgrade: true,
             ..sample_job()
         };
         let filter = spira_config::unit_tier::DenyList::parse(deny_list)
@@ -10552,6 +10596,7 @@ sleep() {{ :; }}
                 ("tailscale", "true".into()),
                 ("testenv_fixture_security", BUILTIN_LIST.into()),
                 ("resume_pass", String::new()),
+                ("upgrade_item", "1".into()),
             ],
         );
     }
@@ -10734,14 +10779,14 @@ sleep() {{ :; }}
         };
         let cmd = remote_command(&job);
         let tail = format!(
-            "'{}' '{}' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' '' '' '120' 'default' 'true' '[\"builtin\"]' ''",
+            "'{}' '{}' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' '' '' '120' 'default' 'true' '[\"builtin\"]' '' ''",
             text,
             deny.config_filter_line()
         );
         assert!(cmd.ends_with(&tail), "{cmd}");
         job.deny_list = String::new();
         assert!(remote_command(&job).ends_with(
-            " '' '' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' '' '' '120' 'default' 'true' '[\"builtin\"]' ''"
+            " '' '' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' '' '' '120' 'default' 'true' '[\"builtin\"]' '' ''"
         ));
     }
 
@@ -10773,7 +10818,7 @@ sleep() {{ :; }}
             ..sample_job()
         };
         assert!(remote_command(&job).ends_with(
-            " 'work' 'integration-tests' '32768' '' '' 'podman' '' '' '120' 'default' 'true' '[\"builtin\"]' ''"
+            " 'work' 'integration-tests' '32768' '' '' 'podman' '' '' '120' 'default' 'true' '[\"builtin\"]' '' ''"
         ));
         let only = REMOTE_SCRIPT.find("if [ -n \"$only\" ]; then").unwrap();
         let exit = only + REMOTE_SCRIPT[only..].find("exit \"$rc\"\nfi\n").unwrap();
@@ -11253,11 +11298,12 @@ sleep() {{ :; }}
             tailscale: true,
             round_batch: String::new(),
             members: Vec::new(),
+            upgrade: false,
             container: Backend::Podman,
             cancel: Default::default(),
         };
         assert!(remote_command(&job).ends_with(
-            "'x' 's3://bkt/pre' '' '' '' '' '' '' '' '1' '' '' 'podman' '' '' '1' 'default' 'true' '[\"builtin\"]' ''"
+            "'x' 's3://bkt/pre' '' '' '' '' '' '' '' '1' '' '' 'podman' '' '' '1' 'default' 'true' '[\"builtin\"]' '' ''"
         ));
         assert!(
             !REMOTE_SCRIPT.contains("AWS_SECRET_ACCESS_KEY"),
@@ -13843,7 +13889,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         assert_eq!(job.container, Backend::Podman);
         let cmd = remote_command(&job);
         assert!(
-            cmd.ends_with(" 'podman' '' '' '120' 'default' 'true' '[\"builtin\"]' ''"),
+            cmd.ends_with(" 'podman' '' '' '120' 'default' 'true' '[\"builtin\"]' '' ''"),
             "{cmd}"
         );
         assert!(!cmd.contains("docker"), "{cmd}");
@@ -13861,7 +13907,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         let cmd = remote_command(&job);
         assert!(
             cmd.ends_with(&format!(
-                " 'docker' '{DOCKER}' '' '120' 'default' 'true' '[\"builtin\"]' ''"
+                " 'docker' '{DOCKER}' '' '120' 'default' 'true' '[\"builtin\"]' '' ''"
             )),
             "{cmd}"
         );
@@ -14343,7 +14389,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         assert!(
             jobs.iter().any(|j| j.starts_with("bash -c ")
                 && j.ends_with(
-                    " '12345' 'r-1' '' 'podman' '' '' '120' 'default' 'true' '[\"builtin\"]' ''"
+                    " '12345' 'r-1' '' 'podman' '' '' '120' 'default' 'true' '[\"builtin\"]' '' ''"
                 )),
             "{jobs:?}"
         );

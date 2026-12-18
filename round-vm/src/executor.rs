@@ -839,6 +839,7 @@ mod tests {
             only: "unit-tests".into(),
             round_batch: "b7".into(),
             members: vec!["m1".into(), "m2".into()],
+            upgrade: false,
             container: spira_config::container_backend::Backend::Podman,
             cancel: Default::default(),
         }
@@ -877,6 +878,7 @@ mod tests {
                 only: "unit-tests".into(),
                 round_batch: "b7".into(),
                 members: vec!["m1".into(), "m2".into()],
+                upgrade: false,
                 resume_pass: None,
                 contract: build_contract(),
             }

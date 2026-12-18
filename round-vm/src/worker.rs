@@ -224,6 +224,7 @@ fn batch_job(spec: BatchSpec, site: Site) -> Result<BatchJob, String> {
         only: spec.only,
         round_batch: spec.round_batch,
         members: spec.members,
+        upgrade: spec.upgrade,
         container: site.container,
         cancel: Default::default(),
     })
@@ -446,6 +447,7 @@ mod tests {
             only: String::new(),
             round_batch: String::new(),
             members: vec!["m".into()],
+            upgrade: false,
             resume_pass: None,
             contract: String::new(),
         };
@@ -500,6 +502,7 @@ mod tests {
             only: String::new(),
             round_batch: String::new(),
             members: vec![],
+            upgrade: false,
             resume_pass: pass.map(str::to_string),
             contract: String::new(),
         }

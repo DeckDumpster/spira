@@ -46,6 +46,8 @@ pub struct BatchSpec {
     pub only: String,
     pub round_batch: String,
     pub members: Vec<String>,
+    #[serde(default)]
+    pub upgrade: bool,
     /// The pass's name, for an ordinary round; the host's own config names the store.
     #[serde(deserialize_with = "Option::deserialize")]
     pub resume_pass: Option<String>,
@@ -81,6 +83,7 @@ impl BatchSpec {
             only: job.only.clone(),
             round_batch: job.round_batch.clone(),
             members: job.members.clone(),
+            upgrade: job.upgrade,
             resume_pass: job.ci_entry.is_none().then(|| pass.to_string()),
             contract: build_contract(),
         }
