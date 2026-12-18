@@ -16,7 +16,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::pace::{CutError, CutKind};
 use batcher::core::{Member, MergeResult};
@@ -25,6 +27,7 @@ use batcher_pure::cut::drop_stacked_on_barred;
 pub use batcher_pure::cut::{
     mark_bars_tip, Cause, HeldEject, LeftOut, MergeConflict, BATCHER_ACTOR, EJECT_HELD,
 };
+use batcher_pure::landing::{self, LandProgress};
 use lifecycle::bead::{certifies_nothing, BeadState};
 use spira_config::red_tip_record::batch_red_at;
 use spira_config::results_retention::RoundsScope;
@@ -4155,6 +4158,17 @@ fn queue_verb(
     stdin: &str,
     vars: &[(&str, &str)],
 ) -> Result<VerbRun, String> {
+    queue_verb_pid(env, args, stdin, vars, None)
+}
+
+/// [`queue_verb`], leaving the child's pid in `pid` once it is started.
+fn queue_verb_pid(
+    env: &Env,
+    args: &[&str],
+    stdin: &str,
+    vars: &[(&str, &str)],
+    pid: Option<&AtomicU32>,
+) -> Result<VerbRun, String> {
     // batch-job: this runs whatever its caller names, as long as that takes
     // FORK-EDGE: machine leg queue (batch open/round verbs — the batcher's writes through the queue)
     let mut cmd = Command::new(&env.queue_bin);
@@ -4169,6 +4183,9 @@ fn queue_verb(
     );
     let (child, fed) = crate::gitport::start_fed(&mut cmd, stdin.as_bytes())
         .map_err(|e| format!("{what}: {e}"))?;
+    if let Some(pid) = pid {
+        pid.store(child.id(), Ordering::SeqCst);
+    }
     match fed {
         Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => {
             return Err(format!("{what}: stdin: {e}"));
@@ -4186,7 +4203,7 @@ fn queue_verb(
 }
 
 fn round_verb(env: &Env, args: &[&str], stdin: &str) -> Result<VerbRun, String> {
-    round_verb_with(env, args, stdin, &[])
+    round_verb_with(env, args, stdin, &[], None)
 }
 
 /// The round verbs that name who acts on the round (`queue round <verb> --by <actor>`).
@@ -4209,10 +4226,11 @@ fn round_verb_with(
     args: &[&str],
     stdin: &str,
     vars: &[(&str, &str)],
+    pid: Option<&AtomicU32>,
 ) -> Result<VerbRun, String> {
     let all = round_argv(args);
     let all: Vec<&str> = all.iter().map(String::as_str).collect();
-    let run = queue_verb(env, &all, stdin, vars)?;
+    let run = queue_verb_pid(env, &all, stdin, vars, pid)?;
     if !run.out.is_empty() {
         print!("{}", run.out);
     }
@@ -5235,6 +5253,7 @@ pub fn round_abandon_considered(
         ],
         why,
         &vars,
+        None,
     ) {
         Ok(r) if r.code == Some(0) => {
             if files.abandon_refused().is_some_and(|(b, _, _)| b == batch) {
@@ -5564,19 +5583,109 @@ fn refusal_line(err: &str) -> String {
         .to_string()
 }
 
+/// How often the land effect reports to the store, and how long it may then be silent.
+const LAND_BEAT: Duration = Duration::from_secs(10);
+const LAND_DUE_S: u64 = 3 * 10;
+
+fn epoch_s() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Writes the land effect's record on `batch`'s progress; a failed write never fails the land.
+fn report_land(env: &Env, batch: &str, progress: &LandProgress) {
+    let body = serde_json::to_value(progress).unwrap_or_default();
+    if let Err(e) = batch_progress_merge(env, batch, |mut p| {
+        if !p.is_object() {
+            p = serde_json::json!({});
+        }
+        p[landing::KEY] = body;
+        p
+    }) {
+        eprintln!("batcher: land progress not recorded: {e}");
+    }
+}
+
+/// While `queue round land` runs: its step, and the queue-lock wait it is in with the holder from
+/// the lock's own record, reported on change and every `LAND_BEAT`.
+fn watch_land(env: &Env, repo: &Repo, batch: &str, child: &AtomicU32, done: &AtomicBool) {
+    let lock = env.queue_dir.join(&repo.name).join("lock");
+    let own = std::process::id();
+    let mut last: Option<LandProgress> = None;
+    let mut reported = Instant::now();
+    while !done.load(Ordering::SeqCst) {
+        let record = fs::read_to_string(&lock).unwrap_or_default();
+        let now = epoch_s();
+        let wait = landing::wait_on(
+            &record,
+            &[own, child.load(Ordering::SeqCst)],
+            last.as_ref().and_then(|l| l.wait.as_ref()),
+            now,
+        );
+        let changed = last.as_ref().map(|l| &l.wait) != Some(&wait);
+        if changed || reported.elapsed() >= LAND_BEAT {
+            let step = if wait.is_some() {
+                "waiting for the queue lock"
+            } else {
+                "landing"
+            };
+            let progress = LandProgress {
+                step: step.into(),
+                at: now,
+                due_s: LAND_DUE_S,
+                wait,
+                ended: false,
+            };
+            report_land(env, batch, &progress);
+            last = Some(progress);
+            reported = Instant::now();
+        }
+        thread::sleep(Duration::from_secs(1));
+    }
+}
+
 /// `queue round land` waits for the repo's lock itself, once, up to `land_lock_deadline`. A busy
 /// lock is a refusal that names the holder and the seconds waited; the round stays green for the
-/// next ask.
+/// next ask. The step and the wait are recorded in the store while it runs.
 pub fn round_land(env: &Env, repo: &Repo, batch: &str) -> Result<LandRun, String> {
     let wait = env.land_lock_deadline.as_secs().to_string();
-    let run = round_verb_with(
-        env,
-        &["land", batch, &repo.name],
-        "",
-        &[("SPIRA_QUEUE_LOCK_WAIT", &wait)],
-    )?;
+    let started = LandProgress {
+        step: "landing".into(),
+        at: epoch_s(),
+        due_s: LAND_DUE_S,
+        ..Default::default()
+    };
+    report_land(env, batch, &started);
+    let child = AtomicU32::new(0);
+    let done = AtomicBool::new(false);
+    let run = thread::scope(|s| {
+        s.spawn(|| watch_land(env, repo, batch, &child, &done));
+        let run = round_verb_with(
+            env,
+            &["land", batch, &repo.name],
+            "",
+            &[("SPIRA_QUEUE_LOCK_WAIT", &wait)],
+            Some(&child),
+        );
+        done.store(true, Ordering::SeqCst);
+        run
+    })?;
+    let outcome = classify_land_exit(run.code);
+    if outcome != LandOutcome::Landed {
+        report_land(
+            env,
+            batch,
+            &LandProgress {
+                step: "ended".into(),
+                at: epoch_s(),
+                ended: true,
+                ..started
+            },
+        );
+    }
     Ok(LandRun {
-        outcome: classify_land_exit(run.code),
+        outcome,
         refusal: refusal_line(&run.err),
         code: run.code,
     })

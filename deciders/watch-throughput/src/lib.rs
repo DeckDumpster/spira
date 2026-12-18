@@ -63,6 +63,8 @@ use watcher_pure::iso8601::stamp;
 
 pub use watcher_pure::dependency;
 
+use batcher_pure::landing::LandProgress;
+
 use crate::batcher_local::{LandAttempt, LandVerdict};
 
 pub mod rows;
@@ -179,6 +181,16 @@ pub struct Unlanded {
     /// The line `queue round land` refused it with, from the batcher's carry.
     #[serde(default)]
     pub refusal: Option<String>,
+    /// The land effect's own record on the round, when it has made one.
+    #[serde(default)]
+    pub landing: Option<LandProgress>,
+}
+
+impl Unlanded {
+    /// The land effect is running or waiting and has reported within its own deadline.
+    fn landing_moves(&self, now: u64) -> bool {
+        self.landing.as_ref().is_some_and(|l| l.moving(now))
+    }
 }
 
 /// What the queue's round record files stand at: the paths nothing live names, and the files
@@ -394,11 +406,13 @@ pub fn due(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Option<
                 .then_some(carry.resumed_at + cfg.passed_grace_s),
         );
     }
-    at.extend(
-        snap.unlanded
-            .iter()
-            .map(|u| now.saturating_sub(u.age_s) + cfg.passed_grace_s),
-    );
+    at.extend(snap.unlanded.iter().map(|u| {
+        let grace = now.saturating_sub(u.age_s) + cfg.passed_grace_s;
+        match u.landing.as_ref().filter(|l| l.moving(now)) {
+            Some(l) => grace.max(l.at + l.due_s + 1),
+            None => grace,
+        }
+    }));
     at.extend(snap.oldest_round.map(|t| t + 24 * 3600 + 1));
     at.into_iter()
         .map(|t| t * 1000)
@@ -523,10 +537,21 @@ fn unlanded_line(u: &Unlanded) -> String {
             "P0 {}: round {} has not landed (still {}), its land was refused: {refusal}",
             u.repo, u.batch, u.state
         ),
-        None => format!(
-            "P0 {}: round {} passed {}s ago and has not landed (still {})",
-            u.repo, u.batch, u.age_s, u.state
-        ),
+        None => {
+            let landing = match &u.landing {
+                None => "no land effect is running for it".to_string(),
+                Some(l) if l.ended => format!("its land ended without landing (last {})", l.last()),
+                Some(l) => format!(
+                    "its land went silent at {} (last {})",
+                    stamp(l.at),
+                    l.last()
+                ),
+            };
+            format!(
+                "P0 {}: round {} passed {}s ago and has not landed (still {}): {landing}",
+                u.repo, u.batch, u.age_s, u.state
+            )
+        }
     }
 }
 
@@ -672,6 +697,7 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Verdict {
     // The grace after a halt holds back a new page, never one already standing.
     let overdue = |u: &Unlanded| {
         u.age_s >= cfg.passed_grace_s
+            && !u.landing_moves(now_ms / 1000)
             && (past_halt(carry, now_ms, cfg.passed_grace_s)
                 || carry
                     .conditions
