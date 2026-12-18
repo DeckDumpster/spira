@@ -1,0 +1,208 @@
+//! `dwarf ship-pass` over a run folder and a stand-in bucket (a directory).
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use dwarf::ship_pass::{run, scan, Host};
+use state_store_sqlite::durability::put::{Dest, Uploader};
+use testkit::TempDir;
+
+const MARK: &str = "### try";
+const DONE: &str = concat!(r#"{"type":"result","subtype":"success"}"#, "\n");
+const BUSY: &str = concat!(r#"{"type":"system","subtype":"init"}"#, "\n");
+
+fn host(run: &Path, bucket: &Path) -> Host {
+    Host {
+        run: run.to_path_buf(),
+        mark: MARK.into(),
+        prefix: "zz".into(),
+        uploader: Uploader {
+            dest: Dest::File(bucket.to_path_buf()),
+            creds: None,
+            deadline: std::time::Duration::from_secs(5),
+        },
+    }
+}
+
+fn show_of(state: &'static str) -> impl Fn(&str) -> Result<Option<String>, String> {
+    move |id| {
+        Ok(Some(format!(
+            r#"{{"repo":"a-repo","bead":{{"bead_id":"{id}","state":"{state}"}}}}"#
+        )))
+    }
+}
+
+fn write_session(run: &Path, id: &str, attempts: &[(u32, &str)]) {
+    let (mut saga, mut log) = (String::new(), String::new());
+    for (n, tail) in attempts {
+        let mark = format!("{MARK} {n} dwarf=d at=2026-12-17T10:00:00Z kept=0\n");
+        saga += &format!("{mark}{}", saga::make::opened());
+        log += &format!("{mark}{tail}");
+    }
+    std::fs::write(run.join(format!("{id}.saga")), saga).unwrap();
+    std::fs::write(run.join(format!("{id}.log")), log).unwrap();
+}
+
+fn objects(bucket: &Path) -> Vec<String> {
+    fn walk(d: &Path, root: &Path, out: &mut Vec<String>) {
+        for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, root, out);
+            } else {
+                out.push(p.strip_prefix(root).unwrap().display().to_string());
+            }
+        }
+    }
+    let mut v = vec![];
+    walk(bucket, bucket, &mut v);
+    v.sort();
+    v
+}
+
+fn sums(run: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut v: Vec<_> = std::fs::read_dir(run)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.path().is_file())
+        .map(|e| (e.path(), std::fs::read(e.path()).unwrap()))
+        .collect();
+    v.sort();
+    v
+}
+
+fn fixture(name: &str) -> (TempDir, PathBuf, PathBuf) {
+    let d = TempDir::new(name);
+    let (run, bucket) = (d.join("run"), d.join("bucket"));
+    std::fs::create_dir_all(&run).unwrap();
+    (d, run, bucket)
+}
+
+#[test_id(t7spas1)]
+#[test]
+fn a_finished_attempt_ships_under_the_three_paths_and_a_running_one_waits_for_a_later_pass() {
+    let (_d, run, bucket) = fixture("ship-pass-basic");
+    write_session(&run, "zz-a", &[(1, &format!("{BUSY}{DONE}")), (2, BUSY)]);
+    let before = sums(&run);
+    let mut err = Vec::new();
+
+    assert_eq!(scan(&host(&run, &bucket), &show_of("WORKING"), &mut err), 1);
+    let base = "sessions/repo=a-repo/date=2026-12-17/zz-a";
+    assert_eq!(
+        objects(&bucket),
+        [
+            format!("{base}/attempt-1.raw.zst"),
+            format!("{base}/attempt-1.saga.zst")
+        ]
+    );
+    assert_eq!(sums(&run), before, "local files are as they were");
+
+    let mut log = std::fs::read_to_string(run.join("zz-a.log")).unwrap();
+    log += DONE;
+    std::fs::write(run.join("zz-a.log"), log).unwrap();
+    assert_eq!(scan(&host(&run, &bucket), &show_of("WORKING"), &mut err), 1);
+    assert!(objects(&bucket).contains(&format!("{base}/attempt-2.saga.zst")));
+
+    let shipped = objects(&bucket);
+    assert_eq!(scan(&host(&run, &bucket), &show_of("WORKING"), &mut err), 0);
+    assert_eq!(objects(&bucket), shipped);
+    assert!(err.is_empty(), "{}", String::from_utf8_lossy(&err));
+}
+
+#[test_id(t7spas2)]
+#[test]
+fn a_file_that_cannot_be_scrubbed_is_reported_by_job_and_attempt_and_not_listed_as_shipped() {
+    let (_d, run, bucket) = fixture("ship-pass-scrub");
+    write_session(&run, "zz-b", &[(1, &format!("not json\n{DONE}"))]);
+    let mut err = Vec::new();
+    assert_eq!(scan(&host(&run, &bucket), &show_of("WORKING"), &mut err), 0);
+    let said = String::from_utf8(err).unwrap();
+    assert!(said.contains("zz-b attempt-1"), "{said}");
+    assert!(
+        objects(&bucket).iter().all(|o| !o.contains("raw.zst")),
+        "{:?}",
+        objects(&bucket)
+    );
+    let list = std::fs::read_to_string(run.join("ship/shipped")).unwrap_or_default();
+    assert!(!list.contains("zz-b"), "{list}");
+}
+
+#[test_id(t7spas3)]
+#[test]
+fn a_failed_upload_is_shipped_by_the_next_pass_and_a_settled_job_gets_its_record_once() {
+    let (d, run, bucket) = fixture("ship-pass-retry");
+    write_session(&run, "zz-c", &[(1, DONE)]);
+    let blocked = d.join("blocked");
+    std::fs::write(&blocked, "a file where the bucket's directory should be").unwrap();
+    let mut err = Vec::new();
+    assert_eq!(scan(&host(&run, &blocked), &show_of("LANDED"), &mut err), 0);
+    assert!(!err.is_empty());
+
+    assert_eq!(scan(&host(&run, &bucket), &show_of("WORKING"), &mut err), 1);
+    assert!(objects(&bucket).iter().all(|o| !o.starts_with("jobs/")));
+    assert_eq!(scan(&host(&run, &bucket), &show_of("LANDED"), &mut err), 1);
+    let rec = bucket.join("jobs/date=2026-12-17/zz-c.json");
+    let first = std::fs::read_to_string(&rec).unwrap();
+    assert!(first.contains(r#""state":"LANDED""#), "{first}");
+    assert_eq!(scan(&host(&run, &bucket), &show_of("DONE"), &mut err), 0);
+    assert_eq!(std::fs::read_to_string(&rec).unwrap(), first);
+}
+
+#[test_id(t7spas4)]
+#[test]
+fn a_wake_that_finds_a_pass_running_ships_nothing_itself_and_leaves_a_mark_for_it() {
+    let (_d, run, bucket) = fixture("ship-pass-lock");
+    write_session(&run, "zz-d", &[(1, DONE)]);
+    std::fs::create_dir_all(run.join("ship")).unwrap();
+    let held = std::fs::File::create(run.join("ship/pass.lock")).unwrap();
+    // SAFETY: the descriptor is open for the whole test.
+    unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&held), libc::LOCK_EX) };
+    let mut err = Vec::new();
+    assert_eq!(run_pass(&run, &bucket, &mut err), 0);
+    assert!(objects(&bucket).is_empty());
+    assert!(run.join("ship/wake").exists());
+    drop(held);
+    assert_eq!(run_pass(&run, &bucket, &mut err), 0);
+    assert_eq!(objects(&bucket).len(), 2);
+    assert!(!run.join("ship/wake").exists());
+}
+
+fn run_pass(run: &Path, bucket: &Path, err: &mut Vec<u8>) -> i32 {
+    run_with(&host(run, bucket), err)
+}
+
+fn run_with(h: &Host, err: &mut Vec<u8>) -> i32 {
+    run(h, &show_of("WORKING"), err)
+}
+
+#[test_id(t7spas5)]
+#[test]
+fn with_no_destination_set_a_pass_ships_nothing_and_says_nothing() {
+    let (d, run, _bucket) = fixture("ship-pass-off");
+    write_session(&run, "zz-e", &[(1, DONE)]);
+    let toml = spira_config::process::fixture_toml(
+        d.path(),
+        &[
+            ("SPIRA_RUN", run.to_str().unwrap()),
+            ("SPIRA_ID_PREFIX", "zz"),
+            ("SPIRA_LAKE_URL", ""),
+        ],
+    );
+    let o = Command::new(testkit::bin_exe("dwarf"))
+        .env_clear()
+        .env("SPIRA_TOML", &toml)
+        .env(
+            "SPIRA_HOME",
+            spira_config::resolve::locate_home_for_process().unwrap(),
+        )
+        .arg("ship-pass")
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(0));
+    assert!(
+        o.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert!(!run.join("ship").exists());
+}

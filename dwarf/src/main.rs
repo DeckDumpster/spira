@@ -45,6 +45,8 @@ const SUBCOMMANDS: &[(&str, Subcommand)] = &[
     ("stop", run_stop),
     ("capacity", run_capacity),
     ("transcript", run_transcript),
+    ("ship-files", run_ship_files),
+    ("ship-pass", run_ship_pass),
 ];
 
 enum Route {
@@ -185,6 +187,83 @@ fn run_transcript(args: &[String]) -> i32 {
         })
     };
     dwarf::transcript::run(args, host, &mut std::io::stdout(), &mut std::io::stderr())
+}
+
+fn run_ship_files(args: &[String]) -> i32 {
+    let host = || {
+        Ok(dwarf::ship_files::Host {
+            run: spira_config::process::run_dir()?,
+            mark: spira_config::process::cfg("SPIRA_TRACE_MARK")
+                .ok()
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| conf::DEFAULT_TRACE_MARK.to_string()),
+            prefix: spira_config::process::cfg("SPIRA_ID_PREFIX")?,
+        })
+    };
+    dwarf::ship_files::run(args, host, &mut std::io::stdout(), &mut std::io::stderr())
+}
+
+fn run_ship_pass(_args: &[String]) -> i32 {
+    use state_store_sqlite::durability::put::{Dest, S3Creds, Uploader};
+    let host = || -> Result<dwarf::ship_pass::Host, String> {
+        let url = spira_config::process::cfg("SPIRA_LAKE_URL")?;
+        let dest = Dest::parse(&url).map_err(|e| format!("SPIRA_LAKE_URL: {e}"))?;
+        let creds = match dest {
+            Dest::File(_) => None,
+            Dest::S3 { .. } => {
+                let region = spira_config::process::cfg("SPIRA_LAKE_REGION")?;
+                let file = spira_config::process::cfg("SPIRA_LAKE_KEY_FILE")?;
+                let text = std::fs::read_to_string(&file)
+                    .map_err(|e| format!("SPIRA_LAKE_KEY_FILE {file}: {e}"))?;
+                let line_of = |k: &str| {
+                    text.lines()
+                        .find_map(|l| l.trim().strip_prefix(k)?.strip_prefix('='))
+                        .map(|v| v.trim().to_string())
+                };
+                Some(S3Creds::from_vars(|k| match k {
+                    "AWS_REGION" => Some(region.clone()),
+                    k => line_of(k),
+                })?)
+            }
+        };
+        Ok(dwarf::ship_pass::Host {
+            run: spira_config::process::run_dir()?,
+            mark: spira_config::process::cfg("SPIRA_TRACE_MARK")
+                .ok()
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| conf::DEFAULT_TRACE_MARK.to_string()),
+            prefix: spira_config::process::cfg("SPIRA_ID_PREFIX")?,
+            uploader: Uploader {
+                dest,
+                creds,
+                // batch-job: one object's upload, not a round trip
+                deadline: std::time::Duration::from_secs(3_600),
+            },
+        })
+    };
+    if spira_config::process::cfg("SPIRA_LAKE_URL").is_ok_and(|u| u.is_empty()) {
+        return 0;
+    }
+    let host = match host() {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("dwarf ship-pass: {e}");
+            return 1;
+        }
+    };
+    let show = |id: &str| -> Result<Option<String>, String> {
+        let lc = spira_config::release_env::tool("spira-lc")?;
+        let o = std::process::Command::new(lc)
+            .args(["show", id])
+            .output()
+            .map_err(|e| format!("spira-lc show: {e}"))?;
+        match o.status.code() {
+            Some(0) => Ok(Some(String::from_utf8_lossy(&o.stdout).into_owned())),
+            Some(1) => Ok(None),
+            _ => Err(format!("spira-lc show exited {:?}", o.status.code())),
+        }
+    };
+    dwarf::ship_pass::run(&host, &show, &mut std::io::stderr())
 }
 
 fn run_capacity(args: &[String]) -> i32 {

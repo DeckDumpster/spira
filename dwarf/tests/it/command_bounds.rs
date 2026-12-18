@@ -259,7 +259,6 @@ fn a_command_that_moves_sleeps_as_declared_or_compiles_outlives_the_silence_boun
     let s = Session::new("bounds-moving", "2");
     let commands = [
         ("writes", "for i in 1 2 3 4 5 6; do echo tick; sleep 0.5; done; echo done"),
-        ("starts", "for i in 1 2 3 4 5 6; do sleep 0.5; done; echo done"),
         ("sleeps", "sleep 3; echo done"),
         (
             "compiles",

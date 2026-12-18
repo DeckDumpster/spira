@@ -96,13 +96,26 @@ impl World {
         tree: &Path,
         conf_d: &Path,
     ) -> (Option<i32>, String, String) {
+        self.run_resolve(sink, Some(release), tree, conf_d)
+    }
+
+    fn run_resolve(
+        &self,
+        sink: &Sink,
+        release: Option<&Path>,
+        tree: &Path,
+        conf_d: &Path,
+    ) -> (Option<i32>, String, String) {
         let root = self.dir.path();
-        let out = Command::new(testkit::bin_exe("spira-config"))
-            .env_clear()
+        let mut command = Command::new(testkit::bin_exe("spira-config"));
+        command.env_clear();
+        if let Some(release) = release {
+            command.env("SPIRA_RELEASE", release);
+        }
+        let out = command
             .args(["resolve", "--sh-all", "--conf-d"])
             .arg(conf_d)
             .arg(&self.production)
-            .env("SPIRA_RELEASE", release)
             .env("XDG_CONFIG_HOME", root.join("xdg"))
             .env("HOME", root)
             .env("TMPDIR", root.join("tmp"))
@@ -352,4 +365,18 @@ fn a_stage_exiting_non_zero_without_a_word_is_counted_with_its_exit_code() {
     let text = sink.expect(&[POINT], Duration::from_secs(30));
     assert_eq!(text.matches(POINT).count(), 1);
     assert!(text.contains("exited 3 with no message"), "{text:?}");
+}
+
+#[test_id(t7k5j06)]
+#[test]
+fn a_tree_resolving_with_no_release_in_its_environment_is_staged_against_the_release_current_names()
+{
+    let w = World::new("staged-unowned");
+    with_older_current(&w);
+    let tree = w.tree("tree", &format!("[spira]\nstaged_probe_sec = {VALUE}\n"));
+    let sink = Sink::start();
+    let (code, stdout, stderr) = w.run_resolve(&sink, None, &tree, &tree.join("spira/conf.d"));
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.contains(VALUE), "{stdout}");
+    assert!(!pushed(&sink).contains(POINT));
 }

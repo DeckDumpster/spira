@@ -1971,9 +1971,7 @@ fn current_release(file: &str) -> Option<PathBuf> {
 /// tree's own config delta applied, as `release config-stage` prints it; a delta that does not
 /// apply is that command's error, never the unstaged config.
 fn staged_for_other_tree(file: &str, conf_d: &Path) -> Result<Option<String>, String> {
-    let Some(active) = env_nonempty(spira_config::RELEASE_ENV) else {
-        return Ok(None);
-    };
+    let own = env_nonempty(spira_config::RELEASE_ENV);
     let spira_dir = conf_d.parent().filter(|_| conf_d.ends_with("conf.d"));
     let Some(tree) = spira_dir
         .filter(|d| d.ends_with("spira"))
@@ -1987,11 +1985,14 @@ fn staged_for_other_tree(file: &str, conf_d: &Path) -> Result<Option<String>, St
     if !is_production_spec(file) {
         return Ok(None);
     }
-    let active = current_release(file).unwrap_or_else(|| PathBuf::from(active));
+    let Some(active) = current_release(file).or_else(|| own.clone().map(PathBuf::from)) else {
+        return Ok(None);
+    };
     if same(tree, &active) {
         return Ok(None);
     }
-    let release = spira_config::release_env::tool("release")?;
+    let release =
+        spira_config::release_env::resolve_tool("release", own.as_deref().or(active.to_str()))?;
     let out = spira_config::bounded::bounded(release)
         .args(["config-stage".as_ref(), tree.as_os_str()])
         .env(spira_config::process::TOML_ENV, file)

@@ -36,6 +36,10 @@ const CHECKS: &[(&str, Check)] = &[
         a_loop_run_that_misses_its_goal_exits_1_and_keeps_its_run_directory,
     ),
     (
+        "ten_wanderers_keep_what_spira_promises_over_several_seeds",
+        ten_wanderers_keep_what_spira_promises_over_several_seeds,
+    ),
+    (
         "a_scenario_sim_run_fails_is_a_failed_test_of_the_program",
         a_scenario_sim_run_fails_is_a_failed_test_of_the_program,
     ),
@@ -125,6 +129,38 @@ fn a_scenario_sim_run_fails_is_a_failed_test_of_the_program() -> Result<(), Stri
     (out.status.code() == Some(101) && said.contains("missed::t0mmmmm ... FAILED"))
         .then_some(())
         .ok_or_else(|| format!("exit {:?}: {said}", out.status.code()))
+}
+
+/// Seeds the wanderers are played under; a failure names its own, and `sim run` repeats it.
+const SEEDS: std::ops::RangeInclusive<u64> = 1..=6;
+
+fn sim_run_seeded(scenario: &Path, tmp: &Path, seed: u64) -> Output {
+    let home = testkit::manifest_dir().join("..");
+    Command::new(testkit::bin_exe("sim"))
+        .env_clear()
+        .env("CARGO_MANIFEST_DIR", testkit::manifest_dir())
+        .env("SPIRA_HOME", home)
+        .env("TMPDIR", tmp)
+        .args(["run"])
+        .arg(scenario)
+        .args(["--seed", &seed.to_string()])
+        .output()
+        .expect("sim starts")
+}
+
+fn ten_wanderers_keep_what_spira_promises_over_several_seeds() -> Result<(), String> {
+    let tmp = testkit::TempDir::new("sim-wanderers");
+    let scenario = testkit::manifest_dir().join("scenarios/ten-wanderers.toml");
+    for seed in SEEDS {
+        let out = sim_run_seeded(&scenario, tmp.path(), seed);
+        if !out.status.success() {
+            return Err(format!(
+                "seed {seed}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn main() {

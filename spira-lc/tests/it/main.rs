@@ -10,6 +10,7 @@ mod content_said;
 mod contract_burst;
 mod door;
 mod events;
+mod history;
 mod hold;
 mod lapsed_claim;
 mod lc_backup_drill;

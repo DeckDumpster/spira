@@ -5,6 +5,8 @@
 use saga::{Body, Entry, Kind, Outcome, Speaker};
 use std::collections::VecDeque;
 
+pub use crate::wanderer::Wanderer;
+
 /// What the world answered to a move that is answered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Answer {
@@ -16,12 +18,19 @@ pub enum Answer {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EndAs {
     Done(String),
-    AccountRefused { resets_at: i64 },
+    AccountRefused {
+        resets_at: i64,
+    },
+    /// The tool failed: an API error, or an error of its own.
+    ToolFailed {
+        api_status: Option<i64>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Move {
     Say(String),
+    Think(String),
     Build,
     /// Rebase the branch off the commits of an item.
     Rebase {
@@ -65,6 +74,11 @@ pub struct Seen<'a> {
 
 pub trait Fake: Send {
     fn next(&mut self, seen: &Seen) -> Move;
+
+    /// Virtual milliseconds from the move just made to the next.
+    fn pause_ms(&mut self) -> u64 {
+        crate::sitting::STEP_MS
+    }
 }
 
 /// The item a refusal names as ejected: the word after "ejected sibling".
@@ -201,6 +215,37 @@ impl Fake for Deaf {
             return done("submitted");
         }
         self.queue.pop_front().unwrap_or_else(|| done("done"))
+    }
+}
+
+/// How many steps Slow lets pass after it has done its work, within the silence the judges allow.
+const SLOW_WAITS: usize = 100;
+
+/// Works as Good does, then stays in its session a while longer before it ends its turn.
+#[derive(Default)]
+pub struct Slow {
+    then: Good,
+    held: Option<Move>,
+    left: usize,
+}
+
+impl Fake for Slow {
+    fn next(&mut self, seen: &Seen) -> Move {
+        if let Some(end) = self.held.take() {
+            if self.left == 0 {
+                return end;
+            }
+            self.left -= 1;
+            self.held = Some(end);
+            return Move::Wait;
+        }
+        let mv = self.then.next(seen);
+        if matches!(mv, Move::End(_)) {
+            self.left = SLOW_WAITS;
+            self.held = Some(mv);
+            return Move::Wait;
+        }
+        mv
     }
 }
 
@@ -414,6 +459,14 @@ impl Fake for Recorded {
     }
 }
 
+/// The fake a scenario names; `key` and `seed` make a chooser's draws its own.
+pub fn seeded(name: &str, seed: u64, key: &str) -> Result<Box<dyn Fake>, String> {
+    match name {
+        "wanderer" => Ok(Box::new(Wanderer::new(seed, key))),
+        other => named(other),
+    }
+}
+
 /// The fake a scenario names.
 pub fn named(name: &str) -> Result<Box<dyn Fake>, String> {
     Ok(match name {
@@ -422,6 +475,7 @@ pub fn named(name: &str) -> Result<Box<dyn Fake>, String> {
         "quitter" => Box::<Quitter>::default(),
         "asker" => Box::<Asker>::default(),
         "deaf" => Box::<Deaf>::default(),
+        "slow" => Box::<Slow>::default(),
         "silent" => Box::<Silent>::default(),
         "dying" => Box::<Dying>::default(),
         "broke-first" => Box::new(Broke::new(Turn::First, RESETS_AT)),

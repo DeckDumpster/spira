@@ -30,6 +30,9 @@ pub enum Attribution {
     Fault(String),
     /// The red was not judged: the round is abandoned and no member is charged.
     Faulted(String),
+    /// Every red was judged the machine's by its mender: the round is abandoned, no member is
+    /// charged, and none owes a solo trial.
+    Environment(String),
     /// The pass the attribution follows faulted in its own setup before any suite or test phase ran:
     /// the `ROUND-FAULT:` line whole. No mender is owed and no member is charged; the round is
     /// certified again.
@@ -58,6 +61,7 @@ impl Attribution {
             Attribution::Emptied(why) => json!({ "end": "emptied", "why": why }),
             Attribution::Fault(why) => json!({ "end": "fault", "why": why }),
             Attribution::Faulted(why) => json!({ "end": "faulted", "why": why }),
+            Attribution::Environment(why) => json!({ "end": "environment", "why": why }),
             Attribution::SetupFault(line) => json!({ "end": "setup-fault", "why": line }),
             Attribution::FlipLimit(tests) => json!({ "end": "flip-limit", "tests": tests }),
             Attribution::Abandoned => json!({ "end": "abandoned" }),
@@ -102,6 +106,9 @@ impl Attribution {
             "emptied" => Some(Attribution::Emptied(body.get("why")?.as_str()?.to_string())),
             "fault" => Some(Attribution::Fault(body.get("why")?.as_str()?.to_string())),
             "faulted" => Some(Attribution::Faulted(body.get("why")?.as_str()?.to_string())),
+            "environment" => Some(Attribution::Environment(
+                body.get("why")?.as_str()?.to_string(),
+            )),
             "setup-fault" => Some(Attribution::SetupFault(
                 body.get("why")?.as_str()?.to_string(),
             )),

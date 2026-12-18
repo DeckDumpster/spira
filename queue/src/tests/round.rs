@@ -17953,3 +17953,49 @@ fn stage_stages_a_member_whose_blocker_ahead_changes_an_owned_path_when_the_runt
     assert!(!t.out().contains("not staged"), "{}", t.out());
     assert_eq!(kv_of(&t, "round-staged")["members"], "sp-b:tb sp-c:tc");
 }
+
+#[test_id(tnwclcz)]
+#[test]
+fn a_stacked_round_that_finds_the_host_slot_held_by_its_parent_waits_for_it_and_then_runs() {
+    let t = concurrent_world();
+    open_and_certify(&t, "sp-a", "r-1");
+    t.git.heads_name_their_base.set(true);
+    open_and_certify(&t, "sp-b", "r-2");
+    t.git.ancestor("merged-tb@merged-ta", "merged-tb@merged-ta");
+    t.git.trees.borrow_mut().insert(
+        "merged-tb@merged-ta".into(),
+        "4444444444444444444444444444444444444444".into(),
+    );
+    let held = std::rc::Rc::new(std::cell::RefCell::new(Some(
+        match crate::lock::try_certify_lock(&t.s().queue_dir, "spira", "r-1") {
+            crate::lock::Acquire::Held(g) => g,
+            _ => panic!("the parent's certify lock was not free"),
+        },
+    )));
+    let release = held.clone();
+    *t.clock.on_sleep.borrow_mut() = Some(Box::new(move || {
+        release.borrow_mut().take();
+    }));
+    let slot_held = RunOut {
+        rc: 78,
+        out: String::new(),
+        err: "round-vm run: the host round slot stayed taken by pid 41\n".into(),
+    };
+    *t.scripts.round_vm_queue.borrow_mut() = vec![slot_held, RunOut::default()];
+    let before = vm_runs(&t);
+    assert_eq!(t.run(&["round", "certify", "r-2"]), 0, "{}", t.err());
+    assert_eq!(
+        vm_runs(&t) - before,
+        2,
+        "the pass waited, then ran: {:?}",
+        t.scripts.calls.borrow()
+    );
+    assert!(held.borrow().is_none());
+    assert!(
+        !events_of(&t, "r-2")
+            .iter()
+            .any(|e| e.contains("incomplete")),
+        "{:?}",
+        events_of(&t, "r-2")
+    );
+}

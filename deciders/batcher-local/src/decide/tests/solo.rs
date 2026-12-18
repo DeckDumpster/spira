@@ -94,6 +94,35 @@ fn depending(mut repo: Repo, id: &str, on: &str) -> Repo {
     repo
 }
 
+/// A round of `ids` cut on `base0` that its menders judged the machine's.
+fn environmental(ids: &[&str]) -> Decision<Kept> {
+    let d = observed(&Kept::default(), on("base0", ids));
+    let attributing = leg_ran(&certifying(&d, "B1"), Exit::Code(1), "").carry;
+    let said = Attribution::Environment("docker froze".into()).line();
+    leg_ran(&attributing, Exit::Code(0), &said)
+}
+
+#[test_id(tv2li6t)]
+#[test]
+fn a_round_judged_environment_owes_no_solo_trial_and_its_members_are_cut_together_again() {
+    let ended = environmental(&["a", "b", "c"]);
+    let why = leg_asked(&ended, ABANDON).why;
+    assert!(!why.contains("solo trial"), "{why}");
+    let d = observed(&ended.carry, on("base0", &["a", "b", "c"]));
+    assert_eq!(cut_of(&d), ["a", "b", "c"]);
+    assert!(!names(&d).contains(&NOTE_LEFT_OUT.to_string()), "{:?}", names(&d));
+    assert!(!alarmed(&d), "{:?}", names(&d));
+}
+
+#[test_id(txostra)]
+#[test]
+fn a_round_with_a_red_nobody_judged_still_owes_the_solo_trial_whatever_else_was_judged() {
+    let d = observed(&owing(&["a", "b"]), on("base0", &["a", "b", "c"]));
+    assert_eq!(cut_of(&d), ["c"]);
+    assert_eq!(tag_of(&d, "a"), "unjudged-solo");
+    assert_eq!(tag_of(&d, "b"), "unjudged-solo");
+}
+
 #[test_id(tm2l40y)]
 #[test]
 fn free_members_are_cut_first_and_the_owing_one_is_told_why() {

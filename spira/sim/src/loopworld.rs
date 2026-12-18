@@ -40,7 +40,6 @@ use runtime::units::{
 };
 use runtime::{EffectSpec, Engine, MemJournal};
 use runtime_host::composition::Composition;
-use saga::{Body, Busy, Kind, Speaker, Spent, Told, Why};
 use serde::Deserialize;
 use sim::doubles::Doubles;
 use sim::weather::{Ending, Failure, Moment, Weather};
@@ -51,7 +50,7 @@ pub const REPO: &str = "spira";
 pub const RUNE: &str = "builder";
 pub const BASE: &str = "ba5eba5eba5eba5eba5eba5eba5eba5eba5eba5e";
 pub const MIN: u64 = 60_000;
-pub const DWARF_MS: u64 = 10 * MIN;
+pub const SESSION_CEILING_MS: u64 = 10 * MIN;
 pub const CORPUS_MS: u64 = 5 * MIN;
 pub const CERTIFY_MS: u64 = 2 * MIN;
 /// How long a forge batch's PR takes to merge, and a settling leg to run.
@@ -78,13 +77,12 @@ fn default_priority() -> u8 {
     2
 }
 
-fn default_submits() -> Vec<u64> {
-    vec![DWARF_MS - 1]
+fn default_fake() -> String {
+    "good".into()
 }
 
-/// One bead the scenario files: when, at what priority, the file its change touches (its own id
-/// when empty), and when in each dwarf session (ms after the claim) the dwarf submits; the tip
-/// moves at every submit.
+/// One bead the scenario files: when, at what priority, and the file its change touches (its own
+/// id when empty).
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Bead {
@@ -95,8 +93,6 @@ pub struct Bead {
     pub priority: u8,
     #[serde(default)]
     pub file: String,
-    #[serde(default = "default_submits")]
-    pub submits: Vec<u64>,
     /// The beads that must finish, or stand certified and not known red, before this one is offered.
     #[serde(default)]
     pub blocks: Vec<String>,
@@ -109,8 +105,8 @@ pub struct Bead {
     /// The labels the bead carries, which a bias's `label:` rule reads.
     #[serde(default)]
     pub labels: Vec<String>,
-    /// The fake that runs its builder sessions; the scripted builder when empty.
-    #[serde(default)]
+    /// The fake that runs its builder sessions.
+    #[serde(default = "default_fake")]
     pub fake: String,
     /// The beads whose commits its branch carries when its session begins.
     #[serde(default)]
@@ -205,8 +201,7 @@ impl Bead {
             at,
             priority: default_priority(),
             file: String::new(),
-            submits: default_submits(),
-            fake: String::new(),
+            fake: default_fake(),
             carries: vec![],
             blocks: Vec::new(),
             repo: String::new(),
@@ -343,6 +338,9 @@ pub struct Script {
     pub claims: Vec<ClaimIs>,
     #[serde(default, rename = "answer")]
     pub answers: Vec<AnswerAt>,
+    /// The operator answers each question a session asks this many virtual ms after it is asked.
+    #[serde(default)]
+    pub answer_asks_after: Option<u64>,
     #[serde(default, rename = "amendment")]
     pub amendments: Vec<AmendAt>,
     #[serde(default, rename = "expect")]
@@ -438,14 +436,8 @@ pub fn parse(text: &str) -> Result<Script, String> {
     }
     let mut seen: Vec<&str> = vec![];
     for b in &s.beads {
-        if seen.contains(&b.id.as_str())
-            || b.submits.is_empty()
-            || b.submits.iter().any(|o| *o >= DWARF_MS)
-        {
-            return Err(format!(
-                "loop scenario: bead {} repeats, or submits outside its {DWARF_MS} ms session",
-                b.id
-            ));
+        if seen.contains(&b.id.as_str()) {
+            return Err(format!("loop scenario: bead {} repeats", b.id));
         }
         seen.push(&b.id);
     }
@@ -489,19 +481,12 @@ pub fn is_loop(text: &str) -> bool {
 
 pub enum Due {
     File(String),
-    Submit {
-        bead: String,
-        actor: String,
-        n: usize,
-    },
     Verdict {
         bead: String,
         verdict: Verdict,
     },
     Look(usize),
     Bias(Vec<String>),
-    /// A beat of the silence watch over the unit's session.
-    Beat(String),
     /// The fake that runs the unit's session takes its next move.
     Step(String),
     /// The operator answers the question the bead holds.
@@ -511,8 +496,6 @@ pub enum Due {
         id: String,
         text: String,
     },
-    /// The unit's session is over, and its ending is judged.
-    End(String),
     /// A forge batch's settling leg ended; it settled the batch only if it ended well.
     Settled {
         round: String,
@@ -569,6 +552,10 @@ pub struct Lc {
     pub claims: Vec<(String, lifecycle::bead::Stack)>,
     /// When each of [`Self::claims`] was made.
     pub claimed_at: Vec<u64>,
+    /// The unit of each of [`Self::claims`].
+    pub claimed_by: Vec<String>,
+    /// The units whose sessions have ended and whose process the manager has not yet been told to stop.
+    pub closed: Vec<String>,
     /// The operator's bias now, as the rules of the last `bias set`.
     pub bias: Option<Vec<String>>,
     pub dwarves: BTreeMap<String, u64>,
@@ -606,8 +593,6 @@ pub struct Lc {
     pub forge_asked: Vec<(String, Vec<String>)>,
     /// What the machine and the doubles publish.
     pub messages: Table,
-    /// The sessions under watch, by unit.
-    pub watched: BTreeMap<String, judge::Session>,
     /// Each ended session's bead and what the judges said of it.
     pub judged: Vec<(String, judge::Judgement)>,
     /// Each fake's session by unit, with the fake that runs it.
@@ -623,6 +608,19 @@ pub struct Lc {
     told_acts: BTreeSet<String>,
     /// The beads a settled forge batch landed, with when.
     pub forge_landed: Vec<(u64, String)>,
+    /// The seed of the run, for the fakes that choose.
+    pub seed: u64,
+    pub answer_asks_after: Option<u64>,
+    /// Every question a session asked and the world took: the item and when.
+    pub asks: Vec<(String, u64)>,
+    /// Every answer the operator gave and the store took: the item and when.
+    pub answers: Vec<(String, u64)>,
+    /// Sessions seated while another live session held the same item: the item and when.
+    pub doubled: Vec<(String, u64)>,
+    /// Steps a session took while its item was held by another: the item and when.
+    pub outlived: Vec<(String, u64)>,
+    /// What each session ended by a tool's fault left of its item.
+    pub faults: Vec<crate::promises::Fault>,
 }
 
 /// A round or a forge batch as the store records it.
@@ -769,6 +767,15 @@ impl Lc {
             .inspect_err(|why| self.refused.push(why.clone()))
     }
 
+    /// When the next fake takes a move, if one is waiting.
+    fn next_step(&self) -> Option<u64> {
+        self.due
+            .iter()
+            .filter(|(_, d)| matches!(d, Due::Step(_)))
+            .map(|(at, _)| *at)
+            .min()
+    }
+
     fn landings_of(&self, file: &str) -> usize {
         self.landed.iter().filter(|(_, f)| f == file).count()
     }
@@ -792,56 +799,13 @@ impl Lc {
                         self.certify_filed(at, &id);
                     }
                 }
-                Due::Submit { bead, actor, n } => {
-                    let session = self.sessions.get(&bead).copied().unwrap_or(1) - 1;
-                    let per = script
-                        .beads
-                        .iter()
-                        .find(|b| b.id == bead)
-                        .map_or(1, |b| b.submits.len());
-                    let tip = tip_of(&bead, session * per + n);
-                    let file = script
-                        .beads
-                        .iter()
-                        .find(|b| b.id == bead)
-                        .map_or(bead.as_str(), |b| b.file())
-                        .to_string();
-                    if self
-                        .apply(
-                            at,
-                            &bead,
-                            &actor,
-                            BeadEventKind::Submit { tip: tip.clone() },
-                        )
-                        .is_ok()
-                    {
-                        let landings = self.landings_of(&file);
-                        self.built_on.insert(tip.clone(), landings);
-                        self.submitted.entry(bead).or_default().push(tip);
-                        if let Some(s) = self.watched.get_mut(&actor) {
-                            s.submitted = true;
-                        }
-                    }
-                    if let Some(s) = self.watched.get(&actor) {
-                        let written = s
-                            .write(at, submit_call(n))
-                            .and_then(|()| s.write(at, submit_ended(n)));
-                        self.wrote(written);
-                    }
-                }
-                Due::Beat(unit) => {
-                    if let Some(mut s) = self.watched.remove(&unit) {
-                        self.wrote(s.write(at, still_working()));
-                        s.beat(at);
-                        self.watched.insert(unit, s);
-                    }
-                }
                 Due::Step(unit) => {
                     if let Some((mut s, mut fake)) = self.sittings.remove(&unit) {
                         let stepped = s.step(self, fake.as_mut(), at);
                         self.wrote(stepped);
                         if s.over.is_none() {
-                            self.due.push((at + STEP_MS, Due::Step(unit.clone())));
+                            self.due
+                                .push((at + fake.pause_ms(), Due::Step(unit.clone())));
                             self.sittings.insert(unit, (s, fake));
                         }
                     }
@@ -850,15 +814,6 @@ impl Lc {
                     let _ = self.answer(at, &bead);
                 }
                 Due::Amend { bead, id, text } => self.amend(&bead, &id, &text),
-                Due::End(unit) => {
-                    if let Some(s) = self.watched.remove(&unit) {
-                        self.wrote(s.write(at, turn_ended()));
-                        match s.judge() {
-                            Ok(j) => self.judged.push((s.bead.clone(), j)),
-                            Err(why) => self.refused.push(why),
-                        }
-                    }
-                }
                 Due::Settled { round, ok } => {
                     let open = self
                         .rounds_log
@@ -1102,6 +1057,15 @@ impl World {
         g
     }
 
+    /// The sessions that ended since this was last asked: their units stop, so the scheduler is
+    /// told at the very instant the slot freed.
+    fn stop_ended_sessions(&self) {
+        let ended = std::mem::take(&mut self.lc().closed);
+        for unit in ended {
+            let _ = units::Units::stop(&*self.units, &units::UnitHandle::named(&unit));
+        }
+    }
+
     pub fn bead(&self, id: &str) -> Option<&Bead> {
         self.script.beads.iter().find(|b| b.id == id)
     }
@@ -1163,7 +1127,7 @@ fn sentinel_observe(w: &World) -> Result<String, String> {
 }
 
 /// The dwarf claims the first claimable bead in priority order (READY or REWORK and unheld, as
-/// `spira-claim` ranks them) and submits at each of the bead's scripted offsets.
+/// `spira-claim` ranks them); the bead's fake runs the session.
 fn sentinel_unit_start(w: &World, input: &str) -> Result<String, String> {
     let start: sc::Start = parse_json(sc::UNIT_START, input)?;
     let now = w.now();
@@ -1179,7 +1143,7 @@ fn sentinel_unit_start(w: &World, input: &str) -> Result<String, String> {
         &unit,
         BeadEventKind::Claim {
             holder: unit.clone(),
-            lease_until: ((now + DWARF_MS) / 1000) as i64 + 600,
+            lease_until: ((now + SESSION_CEILING_MS) / 1000) as i64 + 600,
             stack: stack.clone(),
             stack_depth,
             stack_max_depth,
@@ -1191,42 +1155,26 @@ fn sentinel_unit_start(w: &World, input: &str) -> Result<String, String> {
     )?;
     lc.claims.push((bead.clone(), stack));
     lc.claimed_at.push(now);
+    lc.claimed_by.push(unit.clone());
     *lc.sessions.entry(bead.clone()).or_default() += 1;
-    if let Some(b) = w.bead(&bead).filter(|b| !b.fake.is_empty()) {
-        let fake = crate::fakes::named(&b.fake)?;
-        let sitting = lc.seat(now, &unit, &bead, b.file(), &b.carries)?;
-        lc.sittings.insert(unit.clone(), (sitting, fake));
-        lc.due.push((now + STEP_MS, Due::Step(unit.clone())));
-        lc.dwarves.insert(unit.clone(), u64::MAX);
-        drop(lc);
-        return start_unit(w, start);
-    }
-    let submits = w
+    let fake_name = w.bead(&bead).map_or_else(default_fake, |b| b.fake.clone());
+    let key = format!("{bead}#{}", lc.sessions[&bead]);
+    let fake = crate::fakes::seeded(&fake_name, lc.seed, &key)?;
+    let file = w
         .bead(&bead)
-        .map_or(vec![DWARF_MS - 1], |b| b.submits.clone());
-    for (n, off) in submits.iter().enumerate() {
-        lc.due.push((
-            now + off,
-            Due::Submit {
-                bead: bead.clone(),
-                actor: unit.clone(),
-                n,
-            },
-        ));
-    }
-    let session = judge::Session::open(&bead, now, judge::LEASE_S)?;
-    lc.watched.insert(unit.clone(), session);
-    for off in (judge::BEAT_MS..DWARF_MS).step_by(judge::BEAT_MS as usize) {
-        lc.due.push((now + off, Due::Beat(unit.clone())));
-    }
-    lc.due.push((now + DWARF_MS, Due::End(unit.clone())));
-    lc.dwarves.insert(unit, now + DWARF_MS);
+        .map_or(bead.as_str(), |b| b.file())
+        .to_string();
+    let carries = w.bead(&bead).map(|b| b.carries.clone()).unwrap_or_default();
+    let sitting = lc.seat(now, &unit, &bead, &file, &carries)?;
+    lc.sittings.insert(unit.clone(), (sitting, fake));
+    lc.due.push((now + STEP_MS, Due::Step(unit.clone())));
+    lc.dwarves.insert(unit, u64::MAX);
     drop(lc);
     start_unit(w, start)
 }
 
 fn start_unit(w: &World, start: sc::Start) -> Result<String, String> {
-    w.units.script(sc::NAME, DWARF_MS, Exit::Code(0));
+    w.units.script(sc::NAME, SESSION_CEILING_MS, Exit::Code(0));
     let spec = UnitSpec {
         task: sc::NAME.into(),
         key: start.key,
@@ -1247,46 +1195,6 @@ fn start_unit(w: &World, start: sc::Start) -> Result<String, String> {
             props: units::dwarf_props("3600", 20)?,
         })?,
     )
-}
-
-/// What the scripted builder's saga holds: it stays busy, submits and ends well.
-fn still_working() -> Body {
-    Body::StillWorking {
-        busy: Busy::Model,
-        moved: true,
-        request: Told::Not,
-        context_tokens: Told::Not,
-    }
-}
-
-fn submit_call(n: usize) -> Body {
-    Body::CallStarted {
-        id: format!("submit-{n}"),
-        kind: Kind::Execute,
-        name: "Bash".into(),
-        input: serde_json::json!({"command": "work submit"}),
-        background: Told::Full(false),
-        speaker: Speaker::Agent,
-    }
-}
-
-fn submit_ended(n: usize) -> Body {
-    Body::CallEnded {
-        id: format!("submit-{n}"),
-        outcome: saga::Outcome::Done,
-        exit: Told::Not,
-        output: Told::Not,
-    }
-}
-
-fn turn_ended() -> Body {
-    Body::TurnEnded {
-        outcome: saga::Outcome::Done,
-        why: Why::Finished,
-        label: Told::Not,
-        detail: Told::Not,
-        spent: Some(Spent::default()),
-    }
 }
 
 // --- sift ---------------------------------------------------------------------------------------
@@ -2290,6 +2198,36 @@ pub fn settings_with(set: &[(&str, &str)]) -> Result<Settings, String> {
     })
 }
 
+/// Why a claim listed `at_slot_free` did not come at the instant the claim before it ended its
+/// session, or `None`.
+fn slot_free_missed(
+    listed: &[ClaimIs],
+    claimed_at: &[u64],
+    session_ends: &[Option<u64>],
+) -> Option<String> {
+    for (n, c) in listed.iter().enumerate().skip(1) {
+        if !c.at_slot_free {
+            continue;
+        }
+        let Some(freed) = session_ends[n - 1] else {
+            return Some(format!(
+                "{} was to be claimed as {}'s session ends, which had not ended",
+                c.bead,
+                listed[n - 1].bead
+            ));
+        };
+        if claimed_at[n] != freed {
+            return Some(format!(
+                "{} was claimed at {} ms, not at {freed} ms when {}'s session freed the slot",
+                c.bead,
+                claimed_at[n],
+                listed[n - 1].bead
+            ));
+        }
+    }
+    None
+}
+
 /// What one run left: the journal's trace, the store's history and rows, and what the doubles
 /// saw.
 pub struct Run {
@@ -2301,6 +2239,8 @@ pub struct Run {
     pub submitted: BTreeMap<String, Vec<String>>,
     pub claims: Vec<(String, lifecycle::bead::Stack)>,
     pub claimed_at: Vec<u64>,
+    /// When each of [`Self::claims`] had its session end; `None` while it had not.
+    pub session_ends: Vec<Option<u64>>,
     pub judged: Vec<(String, judge::Judgement)>,
     pub amendments: BTreeMap<String, Vec<Amendment>>,
     pub opened: Vec<Vec<(String, String)>>,
@@ -2339,6 +2279,8 @@ pub struct Run {
     pub forge_landed: Vec<(u64, String)>,
     /// Every failure the weather brought, with when and on what.
     pub failures: Vec<(u64, Failure, String)>,
+    /// The promises Spira made that the run broke.
+    pub broken: Vec<crate::promises::Broken>,
 }
 
 /// What goes wrong in a run of `script` under `seed`: its scripted failures, and chance when it asks.
@@ -2497,6 +2439,8 @@ pub fn run_with_fixtures(
     let units = Arc::new(ScriptedUnits::new(Arc::new(clock.clone())));
     let mut lc = Lc {
         messages: Table::new(seed),
+        seed,
+        answer_asks_after: script.answer_asks_after,
         ..Lc::default()
     };
     for b in &script.beads {
@@ -2661,8 +2605,13 @@ pub fn run_with_fixtures(
     restarts.reverse();
     deliver(&mut driver, &world, &mut sent)?;
     loop {
-        let limit = restarts.last().copied().unwrap_or(until);
+        let step_limit = world
+            .lc()
+            .next_step()
+            .map_or(until, |at| at.max(world.now() + 1).min(until));
+        let limit = restarts.last().map_or(step_limit, |at| step_limit.min(*at));
         let more = driver.step(limit).map_err(|e| format!("the loop: {e:?}"))?;
+        world.stop_ended_sessions();
         let moved = rev.rev();
         if moved != seen.1 {
             seen = (seen.0 + 1, moved);
@@ -2697,7 +2646,7 @@ pub fn run_with_fixtures(
             Some(at) => restarts.push(at),
             None => {
                 let held = inner.take_late(u64::MAX);
-                if held.is_empty() {
+                if held.is_empty() && world.now() >= until {
                     break;
                 }
                 for (key, answer) in held {
@@ -2722,6 +2671,11 @@ pub fn run_with_fixtures(
             submitted: lc.submitted.clone(),
             claims: lc.claims.clone(),
             claimed_at: lc.claimed_at.clone(),
+            session_ends: lc
+                .claimed_by
+                .iter()
+                .map(|u| lc.dwarves.get(u).copied().filter(|e| *e != u64::MAX))
+                .collect(),
             judged: lc.judged.clone(),
             amendments: lc.amendments.clone(),
             opened: lc.opened.clone(),
@@ -2753,6 +2707,7 @@ pub fn run_with_fixtures(
             turns: causes::turns(&sink),
             unpublished: unpublished.clone(),
             undeclared: causes::named_requests(&tasks, &programs.undeclared()),
+            broken: crate::promises::check(&lc, &world.script),
             unread: unread
                 .into_iter()
                 .map(|u| decider::Unread {
@@ -2793,6 +2748,7 @@ pub fn run_with_fixtures(
         turns: after.turns,
         undeclared: after.undeclared,
         unread: after.unread,
+        broken: after.broken,
         ..run
     })
 }
@@ -2856,17 +2812,7 @@ impl Run {
                 "the loop claimed {made:?}, the scenario lists {listed:?}"
             ));
         }
-        for (n, c) in script.claims.iter().enumerate().skip(1) {
-            let gap = self.claimed_at[n] - self.claimed_at[n - 1];
-            if c.at_slot_free && gap != DWARF_MS {
-                return Some(format!(
-                    "{} was claimed {gap} ms after {}, not at the {DWARF_MS} ms its session frees the slot",
-                    c.bead,
-                    listed[n - 1],
-                ));
-            }
-        }
-        None
+        slot_free_missed(&script.claims, &self.claimed_at, &self.session_ends)
     }
 
     fn expects_missed(&self, script: &Script) -> Option<String> {
@@ -3055,7 +3001,7 @@ impl Run {
         }
         if script.until >= QUIET_MS {
             if let Some(why) =
-                crate::promises::broken(self, script, script.chance || !script.fails.is_empty())
+                crate::afterwards::broken(self, script, script.chance || !script.fails.is_empty())
             {
                 let seen: Vec<String> = self
                     .failures
@@ -3071,6 +3017,9 @@ impl Run {
             if at.as_deref() != Some(state.as_str()) {
                 return Some(format!("goal {g} unmet: {bead} is {at:?}"));
             }
+        }
+        if let Some(b) = self.broken.first() {
+            return Some(b.to_string());
         }
         if let Some(why) = self.claims_missed(script) {
             return Some(why);
@@ -3408,10 +3357,9 @@ mod declared_causes_tests {
             stream: "fixture-states.stream".into(),
             tick: EventKind::new(TICK, ""),
         };
-        let scenario = parse(
-            "driver = \"loop\"\nuntil = 120000\n[[bead]]\nid = \"sp-a\"\nat = 1000\nsubmits = [1000]\n",
-        )
-        .expect("a scenario");
+        let scenario =
+            parse("driver = \"loop\"\nuntil = 120000\n[[bead]]\nid = \"sp-a\"\nat = 1000\n")
+                .expect("a scenario");
         let run = run_with_fixtures(7, scenario, vec![fixture], |d, _| d).expect("the run");
         let heard = heard.lock().unwrap().clone();
         assert!(
@@ -3496,13 +3444,44 @@ mod declared_causes_tests {
         );
     }
 
+    #[test_id(tsl0t1m)]
+    #[test]
+    fn a_claim_listed_at_slot_free_fails_when_it_comes_one_millisecond_after_the_session_ended() {
+        let listed = |free| {
+            ["sp-a", "sp-b"].map(|b| ClaimIs {
+                bead: b.into(),
+                at_slot_free: free,
+            })
+        };
+        let ends = [Some(75_000), Some(90_000)];
+        assert_eq!(
+            slot_free_missed(&listed(true), &[60_000, 75_000], &ends),
+            None
+        );
+        let late = slot_free_missed(&listed(true), &[60_000, 75_001], &ends)
+            .expect("one millisecond late misses the slot");
+        assert!(late.contains("sp-b") && late.contains("75001"), "{late}");
+        assert_eq!(
+            slot_free_missed(&listed(false), &[60_000, 75_001], &ends),
+            None
+        );
+    }
+
+    #[test_id(tn0sbmt)]
+    #[test]
+    fn a_scenario_that_scripts_when_a_builder_submits_is_refused_naming_the_key() {
+        let why =
+            parse("driver = \"loop\"\nuntil = 120000\n[[bead]]\nid = \"sp-a\"\nsubmits = [1000]\n")
+                .expect_err("the key is refused");
+        assert!(why.contains("submits"), "{why}");
+    }
+
     #[test_id(ts4sxj1)]
     #[test]
     fn a_repeated_seed_gives_the_same_journal_and_the_same_turns() {
-        let scenario = parse(
-            "driver = \"loop\"\nuntil = 900000\n[[bead]]\nid = \"sp-a\"\nat = 1000\nsubmits = [1000]\n",
-        )
-        .expect("a scenario");
+        let scenario =
+            parse("driver = \"loop\"\nuntil = 900000\n[[bead]]\nid = \"sp-a\"\nat = 1000\n")
+                .expect("a scenario");
         let once = run(11, scenario.clone()).expect("the run");
         let again = run(11, scenario).expect("the run");
         assert!(!once.trace.is_empty());
@@ -3513,10 +3492,9 @@ mod declared_causes_tests {
     #[test_id(tj5r2md)]
     #[test]
     fn each_builder_session_of_a_run_is_judged_by_the_live_sessions_judges() {
-        let scenario = parse(
-            "driver = \"loop\"\nuntil = 900000\n[[bead]]\nid = \"sp-a\"\nat = 1000\nsubmits = [1000]\n",
-        )
-        .expect("a scenario");
+        let scenario =
+            parse("driver = \"loop\"\nuntil = 900000\n[[bead]]\nid = \"sp-a\"\nat = 1000\n")
+                .expect("a scenario");
         let run = run(11, scenario).expect("the run");
         let said: Vec<_> = run
             .judged
