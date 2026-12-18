@@ -3326,6 +3326,11 @@ fn timed_unit_run_flags(
                     },
                     ..Default::default()
                 };
+                let compile = if compile == Duration::MAX {
+                    crate::cap::left().unwrap_or_default() + Duration::from_secs(1)
+                } else {
+                    compile
+                };
                 if cut_within(compile) {
                     return killed();
                 }
@@ -3744,8 +3749,8 @@ fn assert_build_hang(lines: &[String]) {
 #[test]
 fn a_compile_longer_than_the_suite_cap_does_not_spend_it_and_the_tests_verdict_stands() {
     let (lines, _, timeout) = timed_unit_run(
-        &[("SPIRA_TESTENV_SUITE_CAP", "5")],
-        Duration::from_secs(6),
+        &[("SPIRA_TESTENV_SUITE_CAP", "6")],
+        Duration::MAX,
         Duration::ZERO,
     );
     let last = lines.last().unwrap();
