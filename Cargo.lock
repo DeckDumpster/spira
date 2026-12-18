@@ -2348,6 +2348,7 @@ dependencies = [
  "sha2",
  "spira-config",
  "spira-otel",
+ "spira-provider-sdk",
  "spira-pub",
  "spira-store",
  "spira-test-id",
