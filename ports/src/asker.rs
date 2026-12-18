@@ -12,7 +12,7 @@ pub struct Answered {
 }
 
 /// The variable a starter hands a program, naming what started it.
-pub const STARTED_BY: &str = "SPIRA_STARTED_BY";
+pub const STARTED_BY: &str = "STARTED_BY";
 
 pub struct Ask {
     because: String,
