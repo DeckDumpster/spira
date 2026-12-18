@@ -10,6 +10,12 @@ the next version, one above the newest published tag. It adds that heading if it
 
 ## 0.1.38
 
+- **The test daemon keeps its container database on the run root** (`--transient-store`). Activation
+  restarts `spira-test-docker.service`, which on that start removes every container already in its store,
+  whoever made it; images stay. A reboot does the same.
+  - Who: nobody has to act. Anyone holding containers on the test daemon makes them again.
+  - Check: `systemctl --user cat spira-test-docker-<instance>.service` shows `--transient-store=true`.
+  - If not done: the daemon stops answering while its disk is busy, and rounds fail on it.
 - **The planning store is collected at archive level 0, and its server runs with `GOGC=10`.** Dolt 2.4.2 at
   its default level needs tens of GB once a store's archives hold duplicate dictionaries. Activation
   restarts `dolt-beads.service`, whose start step sets `archive_level: 0` in an installed `dolt-server.yaml`.
