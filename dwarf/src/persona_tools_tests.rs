@@ -188,3 +188,33 @@ fn every_binary_a_rune_declares_is_a_workspace_binary() {
         "no rune declares a binary: the check read nothing"
     );
 }
+
+/// The first argument of each store call `edda`'s sources make.
+fn store_verbs(src: &str) -> BTreeSet<String> {
+    src.split("lc(&[")
+        .skip(1)
+        .filter_map(|r| r.trim_start().strip_prefix('"')?.split('"').next())
+        .map(str::to_string)
+        .collect()
+}
+
+#[test_id(tbq4e7m)]
+#[test]
+fn the_builder_gets_edda_alone_and_edda_asks_the_store_only_to_read() {
+    let root = spira_config::resolve::checkout_root_for_process().unwrap();
+    assert_eq!(declared_bins(&root, "builder"), ["edda"]);
+    assert!(tools_of("builder").iter().any(|t| t == "Bash"));
+    let mut verbs = BTreeSet::new();
+    for f in ["store.rs", "main.rs"] {
+        let src = fs::read_to_string(root.join("edda/src").join(f)).unwrap();
+        verbs.extend(store_verbs(src.split("#[cfg(test)]").next().unwrap()));
+    }
+    assert_eq!(
+        verbs,
+        BTreeSet::from(["audits".to_string(), "event-seq".to_string()])
+    );
+    assert_eq!(
+        store_verbs("let o = lc(&[\"close\", id])?;"),
+        BTreeSet::from(["close".to_string()])
+    );
+}
