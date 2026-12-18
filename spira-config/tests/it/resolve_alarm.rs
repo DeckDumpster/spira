@@ -126,6 +126,13 @@ fn a_failed_resolve_of_the_production_config_carries_its_file_caller_and_error()
         assert!(labelled(&text, "caller", &caller), "{verb}: {text:?}");
         assert!(labelled(&text, "error", first), "{verb}: {text:?}");
         assert_eq!(text.matches(POINT).count(), 1, "{verb}");
+        let root = f.dir.path().display().to_string();
+        let program = testkit::bin_exe("spira-config").display().to_string();
+        assert!(labelled(&text, "program", &program), "{verb}: {text:?}");
+        assert!(labelled(&text, "spira_home", &root), "{verb}: {text:?}");
+        assert!(labelled(&text, "pid", "1"), "{verb}: {text:?}");
+        assert!(labelled(&text, "spira_toml", "<unset>"), "{verb}: {text:?}");
+        assert!(text.contains("parent_program"), "{verb}: {text:?}");
 
         let (code_other, stderr_other) = f.run(&Sink::start(), &refs(same_on_other));
         assert_eq!(code, code_other, "{verb}");

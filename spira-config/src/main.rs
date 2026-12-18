@@ -1922,15 +1922,14 @@ fn main() -> ExitCode {
     let failed = format!("{code:?}") != format!("{:?}", ExitCode::SUCCESS);
     if let (true, false, Some(file)) = (failed, KEY_NOT_SET.load(Ordering::Relaxed), production) {
         let caller = spira_config::resolve_alarm::caller_of_process();
-        spira_otel::metrics::process::count(
-            "spira_config_resolve_failures",
-            1,
-            &[
-                ("file", &file),
-                ("caller", &caller),
-                ("error", error.as_deref().unwrap_or("")),
-            ],
-        );
+        let process = spira_config::resolve_alarm::process_labels();
+        let mut labels: Vec<(&str, &str)> = vec![
+            ("file", &file),
+            ("caller", &caller),
+            ("error", error.as_deref().unwrap_or("")),
+        ];
+        labels.extend(process.iter().map(|(k, v)| (*k, v.as_str())));
+        spira_otel::metrics::process::count("spira_config_resolve_failures", 1, &labels);
     }
     spira_otel::metrics::process::finish_exit(code)
 }
