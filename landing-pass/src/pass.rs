@@ -112,6 +112,8 @@ pub(crate) struct Walk<'r> {
     pub land: PathBuf,
     pub beads: HashMap<String, BeadRow>,
     pub enum_tip: HashMap<String, String>,
+    /// Each waiting row's submitted tip, by bead id: the commit a content proof is taken at.
+    pub submitted: HashMap<String, String>,
     /// `spira/*` branches already merged into the base, from one read after the fetch.
     pub merged: HashSet<String>,
     /// Closed, rebased and still unlanded this pass (push/hold), in the order judged.
@@ -650,6 +652,14 @@ impl<'a> Pass<'a> {
             land,
             beads,
             enum_tip: refs.into_iter().collect(),
+            submitted: match self.lc_waiting() {
+                Ok(rows) => rows
+                    .iter()
+                    .filter(|r| r.repo == repo.name)
+                    .map(|r| (r.id.clone(), r.tip.clone()))
+                    .collect(),
+                Err(_) => HashMap::new(),
+            },
             merged,
             judged: RefCell::new(Vec::new()),
             basefail_filed: Cell::new(false),
@@ -833,7 +843,7 @@ impl<'a> Pass<'a> {
             ));
             return Screen::Done(Flow::Next);
         }
-        if w.merged.contains(br) || self.content_on_base(repo, br, tip, &w.base_fq) {
+        if self.on_base_at_submit(w, br, id, tip) {
             self.settle_content_on_base(w, br, id, bead);
             return Screen::Done(Flow::Next);
         }
@@ -866,14 +876,24 @@ impl<'a> Pass<'a> {
         Screen::Push(bead)
     }
 
+    /// Whether the base holds the change the item was submitted at. A branch that moved since
+    /// its submit says nothing about it, so the submitted commit is what is asked of git.
+    fn on_base_at_submit(&self, w: &Walk, br: &str, id: &str, enum_tip: &str) -> bool {
+        match w.submitted.get(id) {
+            Some(sub) => self.content_on_base(w.repo, sub, sub, &w.base_fq),
+            None => w.merged.contains(br) || self.content_on_base(w.repo, br, enum_tip, &w.base_fq),
+        }
+    }
+
     /// §4.1 step 5: the base already holds every change on `br`. Said and settled once per
     /// tip; a bead not yet terminal is closed LANDED, but only when the branch did work for
     /// it (hel's evidence rule) — an empty diff alone proves nothing.
     fn settle_content_on_base(&self, w: &Walk, br: &str, id: &str, bead: &BeadRow) {
         let repo = &w.repo.path;
         let Some(tip) = w
-            .enum_tip
-            .get(br)
+            .submitted
+            .get(id)
+            .or_else(|| w.enum_tip.get(br))
             .cloned()
             .or_else(|| self.git.rev_parse(repo, br))
         else {
