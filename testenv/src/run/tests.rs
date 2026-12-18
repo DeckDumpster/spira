@@ -3367,25 +3367,43 @@ fn unit_result(root: &Path) -> Option<String> {
         .map(|p| fs::read_to_string(p).unwrap())
 }
 
+/// Runs `run` against a fresh collector until its record is delivered. A record the product
+/// dropped at its delivery bound (counted in `push_failed`) is a loaded host, so that attempt is
+/// repeated; a record missing without a counted loss fails the test.
+fn delivered_events<T>(
+    run: impl Fn(&spira_otel::fixture::Collector) -> T,
+) -> (T, Vec<spira_otel::fixture::Event>) {
+    for _ in 0..5 {
+        let collector = spira_otel::fixture::Collector::start();
+        let lost = spira_otel::logs::push_failed();
+        let out = run(&collector);
+        let arrived = collector.wait_until(|posts| !posts.is_empty(), Duration::from_secs(10));
+        if arrived || spira_otel::logs::push_failed() == lost {
+            assert!(arrived, "record neither delivered nor counted lost");
+            return (out, collector.events());
+        }
+    }
+    panic!("the record was dropped at its delivery bound on every attempt");
+}
+
 #[test_id(t2axxuc)]
 #[test]
 fn every_run_sends_one_verdict_record_naming_its_bead_suites_and_seconds() {
     use spira_otel::logs::Attr;
-    let collector = spira_otel::fixture::Collector::start();
-    let endpoint = ("SPIRA_OTEL_COLLECTOR_ENDPOINT", collector.addr());
     let text = |v: &str| Some(Attr::Str(v.into()));
 
-    let cut = [
-        endpoint,
-        ("SPIRA_TESTENV_SUITE_CAP", "0"),
-        ("SPIRA_WORK_BEAD_ID", "sp-fixture"),
-    ];
-    let (lines, ..) = timed_unit_run(&cut, Duration::ZERO, Duration::from_secs(20));
+    let (lines, got) = delivered_events(|collector| {
+        let cut = [
+            ("SPIRA_OTEL_COLLECTOR_ENDPOINT", collector.addr()),
+            ("SPIRA_TESTENV_SUITE_CAP", "0"),
+            ("SPIRA_WORK_BEAD_ID", "sp-fixture"),
+        ];
+        timed_unit_run(&cut, Duration::ZERO, Duration::from_secs(20)).0
+    });
     assert!(
         lines.last().unwrap().contains(" reason=over-cap "),
         "{lines:?}"
     );
-    let got = collector.events();
     assert_eq!(got.len(), 1, "{got:?}");
     let fault = &got[0];
     assert_eq!(
@@ -3422,21 +3440,23 @@ fn every_run_sends_one_verdict_record_naming_its_bead_suites_and_seconds() {
     let setup = |rt: &crate::fixture::fake::FakeRuntime, _: &Path| {
         rt.suite("test-a.sh", 0, "TAP version 14\n1..1\nok 1 - one\n")
     };
-    let (last, ..) = admission_wait::run_flags_rt(
-        "none",
-        "test-a.sh",
-        None,
-        None,
-        &["--suites", "test-a.sh"],
-        "",
-        &[endpoint],
-        &setup,
-        &|| {},
-    );
+    let (last, got) = delivered_events(|collector| {
+        admission_wait::run_flags_rt(
+            "none",
+            "test-a.sh",
+            None,
+            None,
+            &["--suites", "test-a.sh"],
+            "",
+            &[("SPIRA_OTEL_COLLECTOR_ENDPOINT", collector.addr())],
+            &setup,
+            &|| {},
+        )
+        .0
+    });
     assert!(last.starts_with("VERDICT GREEN ran=1"), "{last}");
-    let got = collector.events();
-    assert_eq!(got.len(), 2, "one record a run: {got:?}");
-    let green = &got[1];
+    assert_eq!(got.len(), 1, "one record a run: {got:?}");
+    let green = &got[0];
     for (key, want) in [("verdict", "GREEN"), ("reason", "-"), ("bead", "")] {
         assert_eq!(green.attr(key).cloned(), text(want), "{key}: {green:?}");
     }
