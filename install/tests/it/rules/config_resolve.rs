@@ -25,9 +25,14 @@ fn config_resolve(d: &Drill) {
         ("spira_toml", "h/cfg/prod.toml"),
         ("error", "spira-config: expected newline at line 3"),
     ];
+    let grouped: Vec<_> = labels
+        .iter()
+        .copied()
+        .filter(|(k, _)| CASE.rules[0].group_by.contains(k))
+        .collect();
     let set = d.set();
     set.count(1, "spira_config_resolve_failures", &labels);
-    set.fires(UID, &labels, "sop-toml-gate-basic-string-breaks-config");
+    set.fires(UID, &grouped, "sop-toml-gate-basic-string-breaks-config");
     assert_eq!(
         set.summaries(UID),
         ["spira-loom-prod.service (h/rel/bin/spira-config, SPIRA_HOME h/rel) failed to get h/cfg/prod.toml: spira-config: expected newline at line 3"]
