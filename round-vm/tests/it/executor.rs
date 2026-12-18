@@ -47,6 +47,7 @@ stage_release() {
   [ -e "$EX/bins-partial" ] && rm "$b/beta"
   return 0
 }
+put_state() { t=$(mktemp "$p/.state.XXXXXX") && printf '%s\n' "$1" > "$t" && mv "$t" "$p/state"; }
 finish_pass() {
   cd "$EX/work"
   d=round-work/.runtime/spira/batch-results
@@ -55,7 +56,7 @@ finish_pass() {
   run_entry "$p/job.json"; entry_rc=$?
   echo "runner said this" > round-runner.out
   echo "the pass log of $a_round" > round-pass.log
-  echo "finished $((entry_rc != 0))" > "$p/state"
+  put_state "finished $((entry_rc != 0))"
 }
 echo "$verb $a_name $a_path $a_tag" >> "$EX/calls"
 [ -n "$a_round" ] && echo "$verb $a_round" >> "$EX/pass-calls"
@@ -79,7 +80,7 @@ if [ -e "$EX/worker" ]; then
     exit 0 ;;
   run) batch; exit $? ;;
   start) p="$EX/passes/$a_round"; mkdir -p "$p"; touch "$p/started"
-    batch > "$EX/work/round-pass.log" 2>&1; echo "finished $?" > "$p/state"; exit 0 ;;
+    batch > "$EX/work/round-pass.log" 2>&1; put_state "finished $?"; exit 0 ;;
   attr) job | worker attr --checkout "$EX/trees/$a_name" --home "$EX/work" 2>"$EX/attr.err"; exit $? ;;
   esac
 fi
@@ -110,7 +111,7 @@ fixtures)
   [ -e "$EX/drop-fixtures" ] && exit 0
   mkdir -p "$EX/work/round-fixtures"; cp -r "$a_dir"/. "$EX/work/round-fixtures/"
   [ -e "$EX/corrupt-fixtures" ] && echo tampered >> "$EX/work/round-fixtures/data" ;;
-stop) touch "$EX/stopped"; [ -e "$EX/passes/$a_round/started" ] && echo stopped > "$EX/passes/$a_round/state"
+stop) touch "$EX/stopped"; [ -e "$EX/passes/$a_round/started" ] && p="$EX/passes/$a_round" put_state stopped
   # End the pass's processes first, so no further check starts, then remove what they left.
   [ -e "$EX/entry.pgid" ] && kill -KILL -- "-$(cat "$EX/entry.pgid")" 2>/dev/null
   if [ -d "$EX/work" ]; then HOME="$EX/work" @ROUND_VM_DIR@/round-vm reap-checks || exit 1; fi ;;
@@ -120,8 +121,8 @@ start)
   mkdir -p "$p"; cat > "$p/job.json"; cp "$p/job.json" "$EX/start-job.json"; touch "$p/started"
   # Read before `suite-runs`: a test lifts the hold once it sees that marker.
   held=; [ -e "$EX/hold-pass" ] && held=1
+  put_state running
   echo "$a_round" >> "$EX/suite-runs"
-  echo running > "$p/state"
   if [ -e "$EX/live-pass" ]; then finish_pass </dev/null >/dev/null 2>&1 &
   else [ -n "$held" ] || finish_pass; fi
   [ -e "$EX/start-reply-lost" ] && exit 69 ;;
