@@ -280,6 +280,14 @@ pub fn activate(w: &World, plan: &Plan, sha: &str) -> Result<(), String> {
     })
 }
 
+/// Whether an [`activate`] failure is `release` refusing while another activation runs.
+pub fn busy(why: &str) -> bool {
+    why.starts_with(&format!(
+        "release activate exited {}:",
+        release::activate::BUSY_STATUS
+    ))
+}
+
 /// Units a failed activation names as having timed out on restart or not come up. Empty for
 /// any other failure, which is not retried.
 fn transient_units(err: &str) -> Vec<String> {

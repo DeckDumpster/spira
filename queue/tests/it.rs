@@ -9,7 +9,7 @@ use queue::ports::Lib;
 use queue::real::{RealLc, RealLib};
 
 const DISPATCHED: &str = "\
-    abandon absolve backfill-carriers batch check-config claim eject flush forced-suites \
+    abandon absolve activate-landed backfill-carriers batch check-config claim eject flush forced-suites \
     hand-land help land-local mode-switch open-batch protect publish publish-settle \
     rebase-waiting regate release resubmit revert rework rollback-local round settle-landed \
     stats step submit to-forge to-local verdict";

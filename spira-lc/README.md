@@ -98,7 +98,12 @@ refused for everyone.
 | Brokered tools, named personas only | `groom`, `incident`, `sop`, `census`, `queue`, `landing-pass`, `strand`, `fence`, `hel`, `mender`, each with a fixed list of subcommands |
 | A persona's finished pass, `groomer`, `mimir` and `ops` | `pass-done`, retained on `persona/<rune>/pass` |
 
-### The history that leaves the store
+### What an edit records, and the history that left the store
+
+An edit's event holds the columns it changed, before and after, and nothing else of the item. A long text is
+held as its change: `notes_added` for a note (the notes before are the notes after less that text), and for a
+description the replaced span, as `description_at` (in characters) with `description_cut` in `old_value` and
+`description_added` in `new_value`.
 
 `admin-history move` writes every event value over 200 characters to `$SPIRA_ARCHIVE/bead-history` (`--dir`
 overrides), reads each file back, uploads it under `archive/` when `SPIRA_LC_BACKUP_URL` names a destination

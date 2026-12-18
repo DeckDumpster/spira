@@ -99,7 +99,12 @@ const RECORD_RETRY: &str = r#"lock=$1; stamp=$2; at=$3; identity=$4; secs=$5; he
 exec 9>>"$lock"
 flock -n 9 || exit 0
 err=$(timeout "$secs" "$@" 2>&1 >/dev/null); rc=$?
-[ "$rc" -eq 0 ] && exit 0
+if [ "$rc" -eq 0 ]; then
+  exec 9>&-
+  queue=${1%/*/bin/release}/current/bin/queue
+  [ -x "$queue" ] && "$queue" activate-landed "$(basename "$(dirname "$lock")")"
+  exit 0
+fi
 [ "$rc" -eq "$busy" ] && { rm -f "$stamp"; exit 0; }
 last=$(printf '%s\n' "$err" | awk 'NF { l = $0 } END { print l }')
 printf '%s\n%s\nretry `release activate %s` failed (exit status: %s): %s' "$at" "$identity" "$head" "$rc" "$last" > "$stamp.new" && mv "$stamp.new" "$stamp"
@@ -199,6 +204,8 @@ fn retry_activate(
     );
     match out {
         Ok(o) if o.status.success() => {
+            drop(lock);
+            activate_landed(cfg, releases, repo_dir);
             Retry::Activated(format!("retry `release activate {head}` succeeded"))
         }
         Ok(o) if o.status.code() == Some(BUSY_STATUS.into()) => {
@@ -214,6 +221,25 @@ fn retry_activate(
             last_line(&o.stderr)
         )),
         Err(e) => Retry::Not(format!("retry could not run {}: {e}", bin.display())),
+    }
+}
+
+/// A landing may have been restarted away while the retry held the activation lock.
+fn activate_landed(cfg: &Cfg, releases: &Path, repo_dir: &Path) {
+    let queue = releases.join("current/bin/queue");
+    let Some(name) = repo_dir.file_name().filter(|_| queue.is_file()) else {
+        return;
+    };
+    // batch-job: an activation, bounded by timeout(1)
+    let out = (cfg.exec)(
+        Command::new("timeout")
+            .arg(cfg.build_timeout_secs.to_string())
+            .arg(&queue)
+            .arg("activate-landed")
+            .arg(name),
+    );
+    if !matches!(&out, Ok(o) if o.status.success()) {
+        eprintln!("deploy-fault: `queue activate-landed` failed: {out:?}");
     }
 }
 
