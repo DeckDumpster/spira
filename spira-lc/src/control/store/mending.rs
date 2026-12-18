@@ -2,6 +2,7 @@
 //! born WAITING in the txn of its round's `Failed`; each member branch a mend moved is a
 //! `mends/<bead>/` entry, written in the txn of the row's `Mended`.
 
+use lifecycle::batch::BatchState;
 use lifecycle::bead::BeadEventKind;
 use lifecycle::mending::{
     self, HandFix, MendReport, MendingEvent, MendingEventKind, MendingRow, MendingState,
@@ -15,6 +16,14 @@ use super::rounds::{machine_audit, Cascade, Ran};
 use super::Store;
 use crate::control::keys;
 use crate::control::records::{decode, Audit};
+
+/// The round states no failure's row outlives.
+pub(crate) const ENDED: [BatchState; 4] = [
+    BatchState::Landed,
+    BatchState::Settled,
+    BatchState::Abandoned,
+    BatchState::Discarded,
+];
 
 /// A failure's row, as its machine keeps it, and when the round failed (display only).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -213,6 +222,29 @@ impl<B: Backend> Store<B> {
             return Ok(());
         };
         let _ = self.bead_step(c, bead, BeadEventKind::Retire { why }, "mending", at)?;
+        Ok(())
+    }
+
+    /// `bead` left WORKING: however its session ended, a failure it was filed for and left open
+    /// has no mender now. An ended batch's rows are `close-ended`'s.
+    pub(crate) fn mender_gone(
+        &self,
+        bead: &str,
+        replaceable: bool,
+        at: i64,
+        req: &Request,
+    ) -> Result<()> {
+        for rec in self.live_mendings()? {
+            if rec.mender.as_deref() != Some(bead) {
+                continue;
+            }
+            let batch = self.batch(&rec.row.batch_id)?;
+            if batch.is_some_and(|(_, r)| ENDED.contains(&r.value.row.state)) {
+                continue;
+            }
+            let kind = MendingEventKind::MenderLost { at, replaceable };
+            self.mending_event(&rec.row, kind, "mending", at, req)?;
+        }
         Ok(())
     }
 

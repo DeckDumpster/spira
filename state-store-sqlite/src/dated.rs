@@ -419,6 +419,14 @@ impl DatedFile {
             && hi.is_none_or(|hi| events_key(first).as_bytes() < hi)
     }
 
+    /// The least key this file can hold, where its keys are in the order they were filed.
+    pub(crate) fn first_key(&self) -> Option<String> {
+        if self.family.prefix != EVENTS.prefix {
+            return None;
+        }
+        lock(&self.span).map(|(first, _)| events_key(first))
+    }
+
     /// Widened before the rows are committed, so no reader finds the span short of them.
     fn widen(&self, main: u64) {
         let mut span = lock(&self.span);

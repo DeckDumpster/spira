@@ -1,4 +1,4 @@
-//! `design-review post | reply | comment | seen | verdict | owe | close | status` — see `design-review -h`.
+//! `design-review post | comment | seen | verdict | owe | status` — see `design-review -h`.
 
 use design_review::{run, verbs, Ports};
 use runtime::ports::WallClock;
@@ -17,13 +17,8 @@ fn main() -> std::process::ExitCode {
         "design-review",
         verb.filter(|v| verbs().any(|s| s == *v)).unwrap_or("none"),
     );
-    let margin: Box<dyn margin_client::Margin> =
-        match margin_client::HttpMargin::configured(spira_config::process::cfg) {
-            Ok(m) => Box::new(m),
-            Err(e) => Box::new(margin_client::Unconfigured(e)),
-        };
     let ports = (|| -> Result<Ports, String> {
-        let stdin = if matches!(verb, Some("post" | "reply" | "comment")) {
+        let stdin = if matches!(verb, Some("post" | "comment")) {
             let mut s = String::new();
             std::io::stdin()
                 .read_to_string(&mut s)
@@ -35,7 +30,6 @@ fn main() -> std::process::ExitCode {
         Ok(Ports {
             run_dir: spira_config::resolve::run_dir_for_process()?,
             wiki: spira_config::process::cfg("SPIRA_WIKI")?.into(),
-            margin,
             clock: Box::new(WallClock),
             stdin,
             say: spira_pub::review::say_on(spira_pub::report::Bus::Configured, "design-review"),

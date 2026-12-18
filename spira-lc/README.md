@@ -66,7 +66,7 @@ Primitive verbs read or write one row. Everything else is built from them.
 | Composed | `close`, `close-epic`, `reopen`, `unland`, `drop-bead`, `unclaim`, `bd-supersede`, `bd-note`, `close-on-land` | Do a lifecycle move and the matching planning-store write in the right order |
 | Reconcilers | `reconcile-closed`, `reconcile-asks`, `reconcile-epics`, `reconcile-content`, `requeue-orphans`, `drop-orphans`, `sync-claim-inputs`, `backfill-repo`, `backfill-claim-inputs`, `backfill-history-audits` | Bring one record into line with another; most are dry runs unless given `--apply` |
 | Asks | `create-ask`, `show-ask`, `list-asks`, `close-ask --exit answered\|default\|withdrawn --quote Q --actor A [--channel C] [--account T]`, `list-ask-duties-owed`, `open-ask-duty <id>`, `note-ask-answer <id>`, `list-ask-notes-owed`, `settle-ask-note <id>` | The ask records, the follow-through duty each answer is owed, and the note of it on the item it names |
-| Duties | `create-duty --owner O --deadline EPOCH --text T [--item I] [--when C]`, `show-duty ID`, `list-duties [--owner O] [--item I] [--state S] [--overdue] [--limit N] [--after ID]`, `change-duty ID [--deadline EPOCH] [--when C] [--text T]`, `close-duty ID --exit done|withdrawn --text T`, `mark-duty ID --as due|overdue`, `duty-deadlines [--through EPOCH] [--limit N]` | What an agent owes; the `duty` tool is their client, and the scheduler's `duties` row sets the two marks |
+| Duties | `create-duty --owner O --deadline EPOCH --text T [--item I] [--when C]`, `show-duty ID`, `list-duties [--owner O] [--item I] [--state S] [--overdue] [--limit N] [--after ID]`, `change-duty ID [--deadline EPOCH] [--when C] [--text T] [--chat-answer W --account A]`, `close-duty ID --exit done|withdrawn --text T [--chat-answer W]`, `mark-duty ID --as due|overdue`, `duty-deadlines [--through EPOCH] [--limit N]` | What an agent owes; the `duty` tool is their client, and the scheduler's `duties` row sets the two marks |
 | Rounds | `cut`, `stage`, `promote`, `land`, `abandon-batch`, `eject-member`, `show-batch`, `batches-of`, `batch-progress`, `rc get\|list\|txn\|lock\|renew\|release` | The batch and delivery rows of a round, and the round driver's own records |
 | Mending | `mending pickup\|bind\|event\|mend\|carry\|tips\|sweep\|close-ended\|list`, `mend-watch` | The mending rows |
 | Readiness and claims | `claimable`, `publish-readiness`, `mark-rejudge` | What may be claimed now |
@@ -306,7 +306,8 @@ unfinished batch, then closes it as `DROPPED`.
 ### Deadlines and the request ledger
 
 Every served request has a deadline: the configured default, `watch`'s own wait plus 1500 ms, 10 seconds for
-sweeps and `work`, and 305 seconds for work verbs that broker a tool. A watch's wait is counted from receipt, so
+sweeps and `work` (`reconcile-content --since-seq` is no sweep: it reads at most 500 events under the default, and
+prints `more-events: true` when that leaves it short of the head), and 305 seconds for work verbs that broker a tool. A watch's wait is counted from receipt, so
 one taken up late holds only for what is left, and its client waits 2 s past the cut. At the deadline the client gets exit 2
 with a deadline message. The worker thread is not killed; it runs on, and the store refuses any write begun
 after the deadline, so a late request cannot change state after its caller was told "cannot tell".

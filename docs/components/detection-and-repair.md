@@ -109,7 +109,7 @@ detector acts and what every other observer does. Four words mark an observer th
 | Work held by a dead dwarf | `reconciler` `lc-orphans`: requeue | `watchtower` `lapsed`: reports in the sweep. `strand`: reports the partition |
 | Slow store reads | alert rules `spira-lc-slow-statement`, `spira-lc-connect-slow`, `spira-lc-requests-over-limit` | none |
 | Release not current | `watchtower` `release-skew` and condition `release-currency`: alarms. `reconciler` `release`: incident when the production checkout is off the activated release | none |
-| A container, volume or user unit left by an ended session | `watchtower` `session-leftover`: alarm per object, naming its bead and session; removes nothing | none |
+| A container, volume or user unit left by an ended session | `testenv session-reap` at the session's end; `watchtower` `session-leftover`: the runbook's command for a container, then an alarm per object still standing, naming its bead and session | `sop-alarm-session-leftover-container` |
 | Czar outcome not holding | `watchtower` `czar-outcome`: alarm | none |
 | Scheduler not running | outside this group; see [runtime](runtime.md) | none |
 | Broker down | `heimdall` `broker-down`: condition and one operator mail | none |

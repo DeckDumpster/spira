@@ -53,6 +53,10 @@ pub mod boxed {
     pub const MAIL: &str = "/spira/mail";
     /// Names, to `work`, the directory holding what waits for it; set in the box or outside one.
     pub const MAIL_ENV: &str = "WORK_MAIL_DIR";
+    /// The tool and model of a session, for its commits' `Spira-Tool` trailer: the variable, else
+    /// the file of this name in the session's mail directory.
+    pub const RAN_ENV: &str = "WORK_RAN";
+    pub const RAN_FILE: &str = "spira-ran";
     /// Present only in a box's root filesystem, which no host session can write.
     pub const MARKER: &str = "/spira/boxed";
 }

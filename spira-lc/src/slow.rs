@@ -606,10 +606,6 @@ pub fn method_of(argv: &[String]) -> String {
             Some(view) => format!("ops-view:{view}"),
             None => "ops-view".to_string(),
         },
-        // A duty change carrying a reason may post to the Margin reader before it answers.
-        Some(v @ ("change-duty" | "close-duty")) if argv.iter().any(|a| a == "--why") => {
-            format!("{v}:ask")
-        }
         Some(v) => v.to_string(),
         None => "-".to_string(),
     }
@@ -1456,16 +1452,6 @@ mod tests {
         assert!(is_batch_method("work:read"));
     }
 
-    #[test_id(ttxb454)]
-    #[test]
-    fn only_a_duty_change_carrying_a_reason_is_named_apart_as_one_that_may_wait_on_the_reader() {
-        let method = |a: &[&str]| method_of(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
-        for verb in ["change-duty", "close-duty"] {
-            assert_eq!(method(&[verb, "du-1"]), verb);
-            assert_eq!(method(&[verb, "du-1", "--why", "x"]), format!("{verb}:ask"));
-        }
-    }
-
     #[test_id(tubxbzw)]
     #[test]
     fn a_slow_open_items_is_held_to_the_limit_and_named_in_its_own_log_lines() {
@@ -2057,6 +2043,26 @@ mod tests {
         let got = series_since(&c, &pushed, at);
         let flat: Vec<f64> = got.iter().map(|s| s.value).collect();
         assert_eq!(flat, [1.0, 0.2]);
+    }
+
+    #[test_id(tw5n1rd)]
+    #[test]
+    fn an_incremental_drift_read_over_the_answer_limit_is_counted_by_verb_and_caller() {
+        let argv = ["reconcile-content", "--since-seq", "5"].map(String::from);
+        for ms in [101, 100] {
+            request_done(
+                &argv[0],
+                &method_of(&argv),
+                "drift-caller",
+                None,
+                Duration::from_millis(ms),
+                0,
+                Ending::default(),
+            );
+        }
+        let key = (argv[0].clone(), "drift-caller".to_string(), "-".to_string());
+        let (calls, _, over, _) = COUNTERS.lock().unwrap().tasks[&key];
+        assert_eq!((calls, over), (2, 1));
     }
 
     #[test_id(t3o0b28)]

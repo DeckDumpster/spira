@@ -134,6 +134,31 @@ fn runnable(ops: &dyn Ops, payload: &str) -> Result<(String, RunSpec, Vec<String
 
 /// `key` identifies the incident across passes; `payload` is what `sop match` reads.
 pub fn attempt(ops: &dyn Ops, ctx: &Context, row: &str, key: &str, payload: &str) -> Verdict {
+    attempt_saying(ops, ctx, row, key, payload).0
+}
+
+/// [`attempt`], with the command that was run, how it ended and its last output; `None` when
+/// nothing was run.
+pub fn attempt_saying(
+    ops: &dyn Ops,
+    ctx: &Context,
+    row: &str,
+    key: &str,
+    payload: &str,
+) -> (Verdict, Option<String>) {
+    let mut said = None;
+    let verdict = run_matching(ops, ctx, row, key, payload, &mut said);
+    (verdict, said)
+}
+
+fn run_matching(
+    ops: &dyn Ops,
+    ctx: &Context,
+    row: &str,
+    key: &str,
+    payload: &str,
+    said: &mut Option<String>,
+) -> Verdict {
     let window = match ctx.notify_age() {
         Ok(w) => w,
         Err(e) => return tried(e, &[]),
@@ -184,6 +209,11 @@ pub fn attempt(ops: &dyn Ops, ctx: &Context, row: &str, key: &str, payload: &str
     let check = if passed { "pass" } else { "fail" };
     let last = tail(&output);
     let command = format!("{} {}", spec.program, argv.join(" "));
+    *said = Some(format!(
+        "`{}` by {slug}: {summary}; it said: {}",
+        command.trim(),
+        if last.is_empty() { "(nothing)" } else { &last }
+    ));
     let why = format!("watchd ran `{}` for {row}: {summary}", command.trim());
     if let Err(e) = ops.sop_applied(&slug, &target, check, &why) {
         eprintln!("watchd: could not record {slug} as applied: {e}");

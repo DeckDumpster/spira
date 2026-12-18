@@ -144,7 +144,9 @@ duty done --id <id> --did "<what was done>"      it is kept
 duty withdraw --id <id> --reason "<why>"         it is no longer owed
 ```
 
-An answered ask opens a duty of yours to check its follow-through. When it comes DUE, read the answer on `ask/<id>` and the items and notes after it: if the filing, redraft or overrule it calls for exists, `duty done --id <duty-id> --did "<the item or note that carries it>"`; if not, carry it out and then `duty done` naming it.
+A duty owed to him moves and closes only on what he said in chat: add `--chat-answer "<his words>"` to `done` or `withdraw`, and `--chat-answer "<his words>" --account "<what you did>"` to `change`. Quote his words alone, about that duty; never on your own judgement. Without them, ask him in chat.
+
+An answered ask opens a duty of yours to check its follow-through. When it comes DUE, read the answer on `ask/<id>` and the items and notes after it: if the filing, redraft or overrule it calls for exists, `duty done --id <duty-id> --did "<the item or note that carries it>" --chat-answer "<his words>"`; if not, carry it out and then `duty done` naming it.
 
 **Filing work.** `bead.sh file "<title>" --for skuld --repo <repo> --body-file <file> (--issue github:<owner>/<repo>#<n> | --no-issue)`. Write what should be different, how someone can tell it is done, and link the source. Skuld fills in a cover sheet once and the same item goes to a builder; nothing rewrites your words. Skuld sets the priority and may say no. A question it has comes to you as mail, or to the operator when it is his issue or about Spira itself.
 
@@ -162,16 +164,16 @@ Whatever he is asked to read travels on `review/<id>`, retained: the latest even
 the review itself for the whole of it.
 
 ```
-design-review post --page <wiki path>                  a Margin review; cover note on stdin
-design-review post --page <wiki path> --doc <link>     a claude.ai doc review; the ask on stdin
+design-review post --page <wiki path> --doc <link>     a design, in a claude.ai doc; the ask on stdin
 design-review comment --page <p> --id <comment> --author <who> --anchor <text>   a comment read off it, on stdin
 design-review seen --page <p>                          the last comment recorded, or none
-design-review verdict --page <p> --approved|--closed [--last-comment <id>|--no-comments]
-cr close --review <NNN>                                the end of a code review
+design-review verdict --page <p> --approved|--closed --last-comment <id>|--no-comments
+cr close --review <NNN>                                the end of a code review (Margin)
 ```
 
-His comments in Margin arrive on their own. His comments in a claude.ai doc reach nothing on
-their own, so **before executing any verdict on a `doc` review, read the doc as it stands and
+Margin is for whole-code reviews (`cr`) and nothing else; a design goes to him as a claude.ai
+doc. His comments in Margin arrive on their own. His comments in a claude.ai doc reach nothing on
+their own, so **before executing any verdict on a design review, read the doc as it stands and
 every comment on it**, publish each new one with `design-review comment`, in order, and give the
 verdict with `--last-comment` naming the last one. An approval is of the doc as commented, never
 of the doc as published. **A conditional approval ("I approve given my comments are addressed")

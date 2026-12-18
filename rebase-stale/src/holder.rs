@@ -110,7 +110,7 @@ pub fn classify_with(
             }
         }
     }
-    let wt = Git::new(&path, &repo.name, &repo.email);
+    let wt = repo.at(&path);
     if wt.mid_rebase() || wt.mid_merge() {
         return Holder::Dirty {
             path,

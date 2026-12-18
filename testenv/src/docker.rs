@@ -638,6 +638,14 @@ impl ContainerRuntime for Docker {
             .collect()
     }
 
+    fn list_containers(&self) -> Result<Vec<String>, String> {
+        runtime::listed(&self.ask(&["ps", "-a", "--format", "{{.Names}}"]))
+    }
+
+    fn inspect_container(&self, name: &str) -> Result<Option<crate::whose::Container>, String> {
+        runtime::inspected(&self.ask(&["container", "inspect", name]))
+    }
+
     fn purge(&self, name: &str) {
         self.ok(&["rm", "-f", name]);
         self.remove_volumes_of(name);
@@ -793,6 +801,10 @@ pub mod scripted {
         pub images: BTreeMap<String, String>,
         pub pullable: BTreeMap<String, String>,
         pub containers: Vec<Ctr>,
+        /// What `container inspect` describes a container as, by name; unset is its name alone.
+        pub described: BTreeMap<String, serde_json::Value>,
+        /// Names `rm` leaves standing.
+        pub stuck: Vec<String>,
         pub volumes: Vec<(String, String)>,
         pub tiers: BTreeMap<String, Tier>,
         pub watchdogs: Vec<(String, Duration)>,
@@ -845,6 +857,8 @@ pub mod scripted {
                     images: [("i".to_string(), "sha256:aaaa".to_string())].into(),
                     pullable: BTreeMap::new(),
                     containers: vec![],
+                    described: BTreeMap::new(),
+                    stuck: vec![],
                     volumes: vec![],
                     tiers: BTreeMap::new(),
                     watchdogs: vec![],
@@ -970,8 +984,24 @@ pub mod scripted {
                         None => fail("No such container"),
                     }
                 }
+                ["ps", "-a", "--format", _] => {
+                    let names: Vec<&str> = d.containers.iter().map(|c| c.name.as_str()).collect();
+                    ok(&names.join("\n"))
+                }
+                ["container", "inspect", name] => {
+                    match d.containers.iter().find(|c| c.name == *name) {
+                        Some(c) => {
+                            let described = d.described.get(*name).cloned();
+                            ok(&json!([described
+                                .unwrap_or_else(|| json!({"Name": format!("/{}", c.name)}))])
+                            .to_string())
+                        }
+                        None => fail("Error: No such container"),
+                    }
+                }
                 ["rm", "-f", name] => {
-                    d.containers.retain(|c| c.name != *name);
+                    let stuck = d.stuck.iter().any(|s| s == name);
+                    d.containers.retain(|c| stuck || c.name != *name);
                     ok("")
                 }
                 ["ps", "-a", "-q", "--filter", f] => {
@@ -1734,7 +1764,12 @@ mod tests {
             record::register(run, &owner("sp-a"), n).unwrap();
         }
         record::register(run, &owner("sp-b"), "theirs").unwrap();
-        let got = crate::session_reap::reap(&d, run, Who::Bead("sp-a"));
+        let got = crate::session_reap::Reap {
+            rt: &d,
+            run,
+            live: &crate::whose::fake::Host::default(),
+        }
+        .reap(Who::Bead("sp-a"), None);
         assert_eq!(
             got,
             [

@@ -368,3 +368,87 @@ fn the_cherry_picks_and_the_log_length_do_not_grow_with_the_history() {
     assert_eq!(a, b);
     assert!((a as u64) < KEEP);
 }
+
+/// Dictionaries in each archive under `r`: an archive's byte spans are its chunks and its dictionaries.
+fn dictionaries(r: &Repo) -> Vec<u64> {
+    let (mut dirs, mut found) = (vec![r.dir.join(".dolt/noms")], Vec::new());
+    while let Some(dir) = dirs.pop() {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                dirs.push(p);
+            } else if p.extension().is_some_and(|x| x == "darc") {
+                let out = Command::new("dolt")
+                    .current_dir(&r.dir)
+                    .env("HOME", &r.home)
+                    .env("DOLT_ROOT_PATH", &r.home)
+                    .args(["admin", "archive-inspect"])
+                    .arg(&p)
+                    .output()
+                    .unwrap();
+                let said = String::from_utf8_lossy(&out.stdout);
+                let count = |key: &str| -> u64 {
+                    said.lines()
+                        .find_map(|l| l.strip_prefix(key))
+                        .unwrap_or_else(|| panic!("no {key} of {}: {said}", p.display()))
+                        .trim()
+                        .parse()
+                        .unwrap()
+                };
+                found.push(count("Byte span count:") - count("Chunk count:"));
+            }
+        }
+    }
+    found
+}
+
+/// Enough per round that each collection trains a dictionary of its own.
+const GC_COMMITS: u64 = 600;
+
+fn collect_twice_then_in_full(r: &Repo, plain: &str, full: &str) -> Vec<u64> {
+    for round in 1..=2 {
+        let script: String = (0..GC_COMMITS)
+            .map(|i| {
+                let id = round * 10_000 + i;
+                format!("INSERT INTO t VALUES ({id}, CONCAT('{id}-', REPEAT('z', 1500)));\nCALL DOLT_COMMIT('-Am', 'bd: create {id}');\n")
+            })
+            .collect();
+        r.run(&script, false).unwrap();
+        r.run(plain, false).unwrap();
+    }
+    r.run(full, false).unwrap();
+    dictionaries(r)
+}
+
+#[test_id(tg5w2ka)]
+#[test]
+fn collecting_leaves_no_archive_with_more_than_one_dictionary_to_spare() {
+    need_dolt!();
+    let tmp = TempDir::new("store-persist-gc-dictionaries");
+    let ours = fixture_of(tmp.path(), "ours", GC_COMMITS);
+    let (plain, full) = (store_persist::gc_sql(false), store_persist::gc_sql(true));
+    let left = collect_twice_then_in_full(&ours, plain, full);
+    assert!(
+        left.iter().all(|&d| d <= 1),
+        "dictionaries per archive {left:?}"
+    );
+
+    let theirs = fixture_of(tmp.path(), "at-default", GC_COMMITS);
+    let seen =
+        collect_twice_then_in_full(&theirs, "CALL DOLT_GC();\n", "CALL DOLT_GC('--full');\n");
+    assert!(
+        seen.iter().any(|&d| d > 1),
+        "the fixture must be able to show the fault: dictionaries per archive {seen:?}"
+    );
+    let rows = theirs.rows();
+    // A collection with nothing new since the last one does nothing.
+    theirs
+        .run("CALL DOLT_COMMIT('--allow-empty', '-m', 'since');\n", false)
+        .unwrap();
+    theirs.run(full, false).unwrap();
+    assert!(
+        dictionaries(&theirs).iter().all(|&d| d <= 1),
+        "a full collection at level 0 converts a store that has them"
+    );
+    assert_eq!(theirs.rows(), rows);
+}

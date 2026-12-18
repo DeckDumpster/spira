@@ -656,7 +656,10 @@ fn a_cut_whose_publish_job_failed_says_the_job_step_error_and_version_the_workfl
     );
     rig.annotated(
         603,
-        vec![failure("release: cannot read the fixture"), failure(EXIT)],
+        vec![
+            failure("release: cannot read the fixture\n{\"history\": []}"),
+            failure(EXIT),
+        ],
     );
     let mut sub = rig.releases();
     let (_rt, addr) = rig.serve();
@@ -669,6 +672,8 @@ fn a_cut_whose_publish_job_failed_says_the_job_step_error_and_version_the_workfl
     assert_eq!(event["job"], "publish / release");
     assert_eq!(event["step"], "Name the fixture");
     assert_eq!(event["error"], "release: cannot read the fixture");
+    let summary = event["summary"].as_str().unwrap();
+    assert!(!summary.contains("history"), "{summary}");
     assert_eq!(
         rig.held()
             .iter()

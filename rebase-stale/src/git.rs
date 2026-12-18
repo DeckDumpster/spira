@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 
-use spira_config::bounded::{bounded, Bounded};
+use spira_config::bounded::{bounded_for, Bounded, CALL_TIMEOUT_SECS};
 
 /// The result of one git invocation: exit success plus both streams.
 #[derive(Debug)]
@@ -36,6 +36,7 @@ pub struct Git {
     pub dir: PathBuf,
     pub name: String,
     pub email: String,
+    deadline: &'static str,
 }
 
 impl Git {
@@ -44,11 +45,25 @@ impl Git {
             dir: dir.into(),
             name: name.to_string(),
             email: email.to_string(),
+            deadline: CALL_TIMEOUT_SECS,
+        }
+    }
+
+    /// Each call's deadline, as [`bounded_for`] reads it.
+    pub fn bounded_to(self, deadline: &'static str) -> Git {
+        Git { deadline, ..self }
+    }
+
+    /// The same identity and deadline in another directory.
+    pub fn at(&self, dir: impl Into<PathBuf>) -> Git {
+        Git {
+            dir: dir.into(),
+            ..self.clone()
         }
     }
 
     fn cmd(&self) -> Bounded {
-        let mut c = bounded("git");
+        let mut c = bounded_for("git", self.deadline);
         c.arg("-C")
             .arg(&self.dir)
             .arg("-c")
@@ -278,7 +293,7 @@ pub fn fresh_scratch(repo: &Git, scratch: &Path, at: &str) -> Result<Git, String
             said.join("\n")
         ));
     }
-    Ok(Git::new(scratch, &repo.name, &repo.email))
+    Ok(repo.at(scratch))
 }
 
 pub fn path_is_under(p: &Path, root: &Path) -> bool {

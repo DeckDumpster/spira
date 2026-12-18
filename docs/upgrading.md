@@ -10,6 +10,14 @@ the next version, one above the newest published tag. It adds that heading if it
 
 ## 0.1.38
 
+- **The planning store is collected at archive level 0, and its server runs with `GOGC=10`.** Dolt 2.4.2 at
+  its default level needs tens of GB once a store's archives hold duplicate dictionaries. Activation
+  restarts `dolt-beads.service`, whose start step sets `archive_level: 0` in an installed `dolt-server.yaml`.
+  - Who: the installation's operator, once, after activation: `store-persist gc --full` converts the store.
+  - Check: it prints `store-persist: <database>: collected, live … B -> … B`, and
+    `grep archive_level <data dir>/dolt-server.yaml` shows 0.
+  - If not done: the store stays unconverted until a daily pass squashes history, the only time it
+    collects in full.
 - **A registered executor's `run` verb prints a saga.** `run` must start the tool through the release's
   `saga-adapter claude <prog> <args…>`, print the saga on stdout and print the tool's raw output on
   stderr. The "Executors" section of `dwarf/README.md` is the contract.

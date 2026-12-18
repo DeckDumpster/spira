@@ -39,21 +39,24 @@ escalation_model = "claude-opus-5-5"
 tools = ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "TodoWrite"]
 labels = ["myproject", "plan"]
 system_prompt = "append"
-# Sign this rune (builder, pilgrim, sentinel, …) in from its own Claude account; log in once with: CLAUDE_CONFIG_DIR=<dir> claude, then /login
-# claude_config_dir = "/var/lib/spira/claude-accounts/builder"
-# or a list: each session signs in on the account with the most capacity left per hour until its reset
-# claude_config_dir = ["/var/lib/spira/claude-accounts/builder", "/var/lib/spira/claude-accounts/second"]
+# The sign-ins this rune (builder, pilgrim, sentinel, …) runs on, each "<tool>:<path>". The tool is
+# `claude` or a [tool.<name>]. Each session takes the one with the most capacity left per hour until its
+# reset. Log a Claude Code sign-in in once with: CLAUDE_CONFIG_DIR=<dir> claude, then /login
+# sign_ins = "claude:/var/lib/spira/claude-accounts/builder"
+# sign_ins = ["claude:/var/lib/spira/claude-accounts/builder", "agy:agy-home"]
 
 [persona.builder.lease]
 minutes = 90
 heartbeat_seconds = 30
 
-# A tool that speaks the Agent Client Protocol, run in a box. A rune runs on it with `tool = "<name>"`
-# in its [persona.<rune>] table. `ask_mode` is the session mode in which the tool asks before acting;
+# A tool that speaks the Agent Client Protocol, run in a box. A rune runs on it by listing
+# "<name>:<sign-in>" in its sign_ins; the sign-in is the podman volume or host directory that is the
+# tool's HOME. `ask_mode` is the session mode in which the tool asks before acting; `signed_in` is the
+# file its login writes there; `left_out_repos` names repositories whose items never run on it;
 # `addresses` is every host:port the box opens.
 # [tool.agy]
 # command = ["agy", "acp"]
 # ask_mode = "default"
-# signin = "agy-home"
+# left_out_repos = ["service"]
 # addresses = ["agy.example.com:443"]
 # dirs = ["/opt/agy"]

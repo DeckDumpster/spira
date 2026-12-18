@@ -23,7 +23,7 @@ The detectors, by the name the sentinel runs them under (`<name>-check`):
 | `sccache-wedge` | A build cache server that accepts connections and answers nothing | Stops the server and raises it. |
 | `conditions` | Seven standing host conditions (below) | Raises one alarm per standing condition that no open bead holds; when the condition ends, clears the alarm and closes any open bead on its reference. |
 | `drift` | Installed files that differ from the active release | Raises it. |
-| `session-leftover` | A container or volume of the selected backend (podman or rootless Docker) or a user unit that names the worktree or bead of a session that has ended and whose bead has no live holder | Raises one alarm per object, `incident:session-leftover-<kind>-<object>`, naming the kind, the object, the bead and the session uuid; clears it when the object is gone or the bead has a holder again. Removes and stops nothing. |
+| `session-leftover` | A container or volume of the selected backend (podman or rootless Docker) or a user unit that names the worktree or bead of a session that has ended and whose bead has no live holder, gate run or round | A container is first offered to the runbook that matches its title, and raises `incident:session-leftover-container-<name>` only when it still stands after that; a volume or unit raises at once. The alarm names the kind, the object, the bead and the session uuid, and clears when the object is gone or the bead has a holder again. The check itself removes and stops nothing. |
 
 ### Host state a session leaves outside its control group
 

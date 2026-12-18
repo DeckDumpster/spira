@@ -364,8 +364,9 @@ impl Dwarf for Fake {
 }
 
 impl Containers for Fake {
-    fn reap(&self, bead: &str) -> Result<Vec<Reaped>, String> {
+    fn reap(&self, bead: &str, holder: &str) -> Result<Vec<Reaped>, String> {
         self.log(format!("reap_containers {bead}"));
+        self.log(format!("reap_ending {holder}"));
         let mut host = self.host.borrow_mut();
         let mut out = Vec::new();
         for (name, owner) in host.clone() {
@@ -1152,6 +1153,21 @@ fn what_no_builder_session_started_and_what_another_live_session_started_survive
     assert_eq!(
         left_running(&f),
         ["spira-batch-gate", "spira-warm-0-1-1", "spira-batch-live"]
+    );
+}
+
+#[test_id(tyigbeu)]
+#[test]
+fn the_reap_is_told_which_session_the_slay_stopped() {
+    let mut f = Fake::new();
+    let held = "dwarf-x@7.9";
+    f.holder = Some(held.into());
+    host_with_session_containers(&f);
+    run(&f, &[]);
+    assert!(
+        f.calls().contains(&format!("reap_ending {held}")),
+        "{:?}",
+        f.calls()
     );
 }
 

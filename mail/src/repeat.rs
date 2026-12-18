@@ -129,7 +129,23 @@ pub fn repeat_check(
     let caller = caller_name();
     let norm = normalize_subject(subject);
     let fp = fingerprint(&caller, &norm, mailbox);
-    guard(run_dir, fp, &caller, mailbox, window_s, lock_timeout_ms)
+    guard(
+        run_dir,
+        fp,
+        mailbox,
+        window_s,
+        lock_timeout_ms,
+        |nrefused| {
+            format!(
+            "mail: repeat refused — {caller} already sent to {mailbox} within {window_s}s window (refusals: {nrefused}) — override: SPIRA_MAIL_REPEAT_CONSIDERED=<reason>"
+        )
+        },
+    )
+}
+
+/// What a session is told when it asks a question that is already out.
+pub fn same_question_refusal(about: &str) -> String {
+    format!("mail: repeat refused — the same question{about} is already waiting for an answer; do not send it again. Carry on with your default, or stop and wait for the reply")
 }
 
 /// One ask per (work bead, exact question), whoever sends it and wherever it routes: a
@@ -158,20 +174,20 @@ pub fn ask_key_check(
     guard(
         run_dir,
         fp,
-        "a dwarf",
         &format!("the ask on {work_bead}"),
         window_s,
         lock_timeout_ms,
+        |_| same_question_refusal(&format!(" on {work_bead}")),
     )
 }
 
 fn guard(
     run_dir: &Path,
     fp: String,
-    caller: &str,
     mailbox: &str,
     window_s: u64,
     lock_timeout_ms: u64,
+    refusal: impl FnOnce(usize) -> String,
 ) -> Result<RepeatCheck, String> {
     let dir = stamp_dir(run_dir);
     std::fs::create_dir_all(&dir)
@@ -223,9 +239,7 @@ fn guard(
                     .unwrap_or(1);
                 // Release the lock before returning the refusal — no delivery follows.
                 drop(lock_file);
-                return Err(format!(
-                    "mail: repeat refused — {caller} already sent to {mailbox} within {window_s}s window (refusals: {nrefused}) — override: SPIRA_MAIL_REPEAT_CONSIDERED=<reason>"
-                ));
+                return Err(refusal(nrefused));
             }
         }
     }
@@ -317,7 +331,7 @@ mod ask_key {
         assert!(
             ask_key_check(d.path(), "sp-a", "Should it be law?", 3600, 5000, None)
                 .unwrap_err()
-                .contains("already sent")
+                .contains("already waiting")
         );
         assert!(ask_key_check(d.path(), "sp-b", "Should it be law?", 3600, 5000, None).is_ok());
         assert!(ask_key_check(d.path(), "sp-a", "Another question?", 3600, 5000, None).is_ok());

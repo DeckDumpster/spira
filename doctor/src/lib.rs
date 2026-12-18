@@ -1408,7 +1408,7 @@ pub fn check_claude_sign_ins(w: &dyn World) -> Vec<Line> {
                 Err(why) => {
                     let d = dir.display();
                     let msg = format!("{rune}: {d} holds no Claude sign-in ({why})");
-                    let detail = format!("Sign in once: CLAUDE_CONFIG_DIR={d} claude, then /login; or put {rune} back on the default sign-in: spira-config unset persona.{rune}.claude_config_dir \"$SPIRA_TOML\"");
+                    let detail = format!("Sign in once: CLAUDE_CONFIG_DIR={d} claude, then /login; or put {rune} back on the default sign-in: spira-config unset persona.{rune}.sign_ins \"$SPIRA_TOML\"");
                     if installing(w) { warn(msg, detail) } else { fail(msg, detail) }
                 }
             }

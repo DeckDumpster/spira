@@ -10,7 +10,11 @@ use crate::boxed::{Address, BoxSpec, Declares, COMMAND_UID};
 use crate::executor::ExecutorBox;
 
 pub struct Ask<'a> {
+    /// The `[tool.<name>]` and its declared name.
+    pub name: &'a str,
     pub tool: &'a ToolSection,
+    /// The host directory or podman volume of the sign-in the session runs on.
+    pub signin: &'a Path,
     pub bead: &'a str,
     pub id_prefix: &'a str,
     pub run: &'a Path,
@@ -61,6 +65,7 @@ impl Launch {
         if let Some(mode) = &ask.tool.ask_mode {
             flag("--ask-mode", mode.clone());
         }
+        flag("--tool", ask.name.to_string());
         flag("--system-bytes", ask.system_bytes.to_string());
         // Under the lease, so that the adapter says the tool stopped before the lease lapses.
         flag(
@@ -101,7 +106,7 @@ impl Launch {
             adapter,
             boxed: BoxSpec {
                 tool: Declares {
-                    signin: ask.tool.signin.clone(),
+                    signin: ask.signin.display().to_string(),
                     addresses,
                     dirs: ask.tool.dirs.iter().map(PathBuf::from).collect(),
                     env: ask.tool.env.clone(),
@@ -161,9 +166,10 @@ mod tests {
         let current = d.join("current");
         std::os::unix::fs::symlink(d.join("a"), &current).unwrap();
         let launch = Launch::new(Ask {
+            name: "a",
+            signin: Path::new("s"),
             tool: &ToolSection {
                 command: vec!["a".into()],
-                signin: "s".into(),
                 ..ToolSection::default()
             },
             bead: "sp-x",

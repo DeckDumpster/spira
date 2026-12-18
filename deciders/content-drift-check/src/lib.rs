@@ -21,6 +21,9 @@ const MAX_FILE: &str = "SPIRA_CONDITIONS_MAX_FILE";
 pub struct DriftRead {
     pub through: u64,
     pub drifted: Vec<String>,
+    /// The read stopped short of the head, so another is owed with nothing heard.
+    #[serde(default)]
+    pub behind: bool,
     /// When a pass is next owed with nothing heard, in ms: a sustain window's end, or the retry of
     /// an unanswered read. The source never says it.
     #[serde(default)]
@@ -137,6 +140,10 @@ impl Probe for Decide {
     fn max_file(cfg: &Config) -> usize {
         cfg.max_file
     }
+
+    fn due(_: &str, own: &DriftRead, now_s: i64) -> Option<i64> {
+        own.behind.then(|| now_s + (EVERY_MS / 1000) as i64)
+    }
 }
 
 impl Decider for Decide {
@@ -225,7 +232,7 @@ mod tests {
             read: Ok(DriftRead {
                 through,
                 drifted: (0..n).map(|i| format!("sp-{i}")).collect(),
-                due_ms: None,
+                ..Default::default()
             }),
             slack: SLACK,
             sustain_secs: SUSTAIN,
@@ -309,6 +316,28 @@ mod tests {
         assert_eq!(reference, REFERENCE);
     }
 
+    #[test_id(tb7x4qe)]
+    #[test]
+    fn a_read_short_of_the_head_is_followed_by_another_with_nothing_heard() {
+        let seen = Seen {
+            read: Ok(DriftRead {
+                through: 5,
+                behind: true,
+                ..Default::default()
+            }),
+            slack: SLACK,
+            sustain_secs: SUSTAIN,
+        };
+        let event = answered(
+            READ,
+            "",
+            Outcome::Succeeded(serde_json::to_string(&seen).unwrap()),
+        );
+        let d = turn_at(&event, 1_000, &Carry::default());
+        assert_eq!(d.next_wake_ms, Some(1_000_000 + EVERY_MS));
+        assert_eq!(d.carry.own.due_ms, d.next_wake_ms);
+    }
+
     #[test_id(tvq5soq)]
     #[test]
     fn a_wake_asks_from_the_last_read_through_seq_with_the_beads_drifted_then() {
@@ -334,6 +363,7 @@ mod tests {
                 ..Default::default()
             },
             own: DriftRead {
+                behind: false,
                 through: 9,
                 drifted: vec!["sp-a".into()],
                 due_ms: None,

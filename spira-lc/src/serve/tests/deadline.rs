@@ -289,17 +289,6 @@ fn a_watchs_client_waits_past_its_cut_as_long_as_an_ordinary_calls_client_does()
     }
 }
 
-#[test_id(taumz8o)]
-#[test]
-fn a_call_that_may_reach_the_margin_reader_is_given_the_query_deadline_at_both_ends() {
-    let _env = testkit::env_read();
-    for verb in ["change-duty", "close-duty", "grant-duty"] {
-        let argv = [verb, "du-1"].map(String::from);
-        assert_eq!(dl(&argv), crate::db::QUERY_DEADLINE, "{verb}");
-        assert!(spira_store::lc_call::call_wait(&argv) > dl(&argv), "{verb}");
-    }
-}
-
 #[test_id(tqvecu8)]
 #[test]
 fn a_zero_wait_watch_is_cut_at_the_margin() {
@@ -365,6 +354,16 @@ fn a_composed_verb_keeps_the_configured_default_and_only_its_sweeps_are_batch_jo
     for verb in crate::composed::SWEEPS {
         assert_eq!(d(verb), crate::db::QUERY_DEADLINE, "{verb}");
     }
+    let content = |args: &[&str]| {
+        let argv: Vec<String> = std::iter::once(&"reconcile-content")
+            .chain(args)
+            .map(|a| a.to_string())
+            .collect();
+        dl(&argv)
+    };
+    assert_eq!(content(&["--since-seq", "5"]), test_deadlines().default);
+    assert_eq!(content(&[]), crate::db::QUERY_DEADLINE);
+    assert_eq!(content(&["--apply"]), crate::db::QUERY_DEADLINE);
 }
 
 #[test_id(tm9q4t5)]

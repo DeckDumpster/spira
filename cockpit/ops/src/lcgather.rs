@@ -384,11 +384,14 @@ fn read_tail(path: &Path, mark: &str) -> Option<Tail> {
         .duration_since(UNIX_EPOCH)
         .ok()?
         .as_secs() as i64;
-    let lines = match saga::read_tail(path, mark, TAIL_BYTES) {
-        Ok(entries) => tail_lines(&entries?, 2),
-        Err(refusal) => vec![refusal.to_string()],
+    let (ran, lines) = match saga::read_tail_ran(path, mark, TAIL_BYTES) {
+        Ok(read) => {
+            let (ran, entries) = read?;
+            (ran, tail_lines(&entries, 2))
+        }
+        Err(refusal) => (None, vec![refusal.to_string()]),
     };
-    Some(Tail { lines, mtime })
+    Some(Tail { ran, lines, mtime })
 }
 
 fn home_root_and_base(reg: &Registry) -> Result<(String, String), String> {
@@ -2290,6 +2293,18 @@ mod tests {
 
         said(&["first line"], 1_000);
         pass(1_010);
+        let row = &crate::lcpane::read_view(&view, 1_010).unwrap().now_items[0];
+        assert_eq!(
+            row.ran, "stand-in untold",
+            "the row names the tool and model"
+        );
+        let v = crate::lcpane::read_view(&view, 1_010).unwrap();
+        let text = crate::lcview::render(&v, 120).join("\n");
+        let head = crate::lctui::tree(&v);
+        assert!(
+            text.contains("stand-in untold") && format!("{head:?}").contains("stand-in untold"),
+            "{text}\n{head:?}"
+        );
         assert_eq!(
             drawn(1_010),
             (

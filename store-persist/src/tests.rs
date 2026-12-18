@@ -760,6 +760,20 @@ fn compaction_collects_the_live_store_whatever_the_free_space() {
     assert!(!out.iter().any(|o| o.contains("not collected")), "{out:?}");
 }
 
+#[test_id(tw3f8hd)]
+#[test]
+fn every_collection_spira_asks_for_is_at_archive_level_0() {
+    let script = fs::read_to_string(testkit::manifest_dir().join("../spira/lc-backup.sh")).unwrap();
+    let calls: Vec<&str> = script
+        .lines()
+        .filter(|l| l.contains("CALL DOLT_GC("))
+        .collect();
+    assert!(!calls.is_empty());
+    for call in calls.iter().copied().chain([gc_sql(false), gc_sql(true)]) {
+        assert!(call.contains("--archive-level=0"), "{call}");
+    }
+}
+
 #[test_id(tuar6ix)]
 #[test]
 fn gc_collects_each_live_database_without_touching_the_durable_copy() {
@@ -769,9 +783,14 @@ fn gc_collects_each_live_database_without_touching_the_durable_copy() {
     let l = layout(&w);
     let copy = tree_bytes(&l.db("spira"));
     w.dolt.syncs.borrow_mut().clear();
-    let out = gc(&w.cfg, &w.dolt).unwrap();
+    let out = gc(&w.cfg, &w.dolt, true).unwrap();
     assert_eq!(*w.dolt.gcs.borrow(), ["spira", "spira_aux"]);
     assert!(w.dolt.syncs.borrow().is_empty(), "{out:?}");
+    assert_eq!(
+        *w.dolt.full_gcs.borrow(),
+        *w.dolt.gcs.borrow(),
+        "asked in full"
+    );
     assert_eq!(tree_bytes(&l.db("spira")), copy);
 }
 
@@ -783,7 +802,7 @@ fn gc_still_collects_the_other_database_when_one_fails_and_reports_the_failure()
     live_server(&w, 4242);
     *w.dolt.fail_gc.borrow_mut() = Some("spira".into());
     *w.dolt.gc_message.borrow_mut() = "planted gc failure".into();
-    let err = gc(&w.cfg, &w.dolt).unwrap_err();
+    let err = gc(&w.cfg, &w.dolt, false).unwrap_err();
     assert!(err.contains("spira: collection failed: planted"), "{err}");
     assert_eq!(*w.dolt.gcs.borrow(), ["spira", "spira_aux"]);
 }
@@ -1568,6 +1587,30 @@ mod ready {
         assert_eq!(served["listener"]["port"].as_u64(), Some(3307));
     }
 
+    #[test_id(tq7c1nd)]
+    #[test]
+    fn an_installed_config_at_archive_level_1_is_moved_to_0_and_nothing_else_changes() {
+        let dir = TempDir::new("ready-level");
+        let (from, to, sock) = (
+            dir.path().join("operator.yaml"),
+            dir.path().join("served.yaml"),
+            dir.path().join("dolt.sock"),
+        );
+        let installed = "# his note\nlistener:\n  port: 3307\nbehavior:\n  auto_gc_behavior:\n    enable: true\n    archive_level: 1\n";
+        fs::write(&from, installed).unwrap();
+        prepare(&from, &to, &sock).unwrap();
+        assert_eq!(
+            fs::read_to_string(&from).unwrap(),
+            installed.replace("archive_level: 1", "archive_level: 0")
+        );
+        let served: serde_yaml::Value =
+            serde_yaml::from_str(&fs::read_to_string(&to).unwrap()).unwrap();
+        assert_eq!(
+            served["behavior"]["auto_gc_behavior"]["archive_level"].as_u64(),
+            Some(0)
+        );
+    }
+
     #[test_id(tb8c4r5)]
     #[test]
     fn a_socket_the_operator_set_is_the_one_served_cleared_and_watched() {
@@ -1624,4 +1667,20 @@ mod ready {
             .unwrap_err()
             .contains("did not bind its listeners"));
     }
+}
+
+#[test_id(t8lwl90)]
+#[test]
+fn a_stop_for_want_of_memory_is_pushed_and_no_other_stop_is() {
+    let pushed = Recorded::default();
+    for result in ["success", "exit-code", "signal", ""] {
+        push_oom_stop(&pushed, result);
+    }
+    assert!(pushed.0.borrow().is_empty());
+    push_oom_stop(&pushed, "oom-kill");
+    let component = vec![("component".to_string(), "store-persist".to_string())];
+    assert_eq!(
+        *pushed.0.borrow(),
+        [("spira_store_oom_kill".to_string(), 1.0, component)]
+    );
 }

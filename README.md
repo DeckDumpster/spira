@@ -269,7 +269,7 @@ fails when such a top-level directory is in no group document's member list, so 
 |---|---|
 | [Foundations](docs/components/foundations.md) | `ports`, `system-paths`, `spira-provider-sdk`, `spira-test-support`, `testkit`, `spira-test-id`, `spira-otel`, `tsd`, `tsd-lifecycle-export`, `unit-run`, `proc-starts`, `unify` |
 | [Configuration and releases](docs/components/configuration-and-releases.md) | `spira-config`, `install`, `release`, `skew`, `doctor`, `repo-contract` |
-| [Stores](docs/components/stores.md) | `state-store`, `state-store-sqlite`, `spira-store`, `store-view`, `store-persist`, `loom` |
+| [Stores](docs/components/stores.md) | `state-store`, `state-store-sqlite`, `spira-store`, `store-view`, `store-persist`, `loom`, `edda` |
 | [Lifecycle](docs/components/lifecycle.md) | `lifecycle`, `spira-lc`, `lifecycle-guard`, `nonwork-pure` |
 | [Runtime](docs/components/runtime.md) | `runtime`, `spira-runtime`, `watchdog`, `spira-ctrl`, `spira-world`, `decider`, `deciders`, `task-declaration`, `task-kernel`, `task-names`, `runtime-host`, `runtime-watchers`, `conditions`, `held-inputs`, `unit-model`, `pressure-topic`, `worker-host`, `worker-housekeeping`, `source-disk` |
 | [Runtime tasks](docs/components/runtime-tasks.md) | No member list: the catalogue of the tasks `spira-runtime` hosts |

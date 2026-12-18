@@ -28,6 +28,9 @@ RefuseManualStop=yes
 # from it alone — nothing inherited from the user manager — so every tool invoked by bare
 # name is that release's. Rendered from the release root (spira-releases/<sha>; the harness
 # checkout's root until the release deploy lands).
+# Dolt 2.4.2 builds tens of GB outside GOMEMLIMIT collecting duplicate archive dictionaries
+# (dolthub/dolt#12177, fixed in 2.6.1); remove once the pinned dolt is that or later.
+Environment=GOGC=10
 Environment=SPIRA_RELEASE=@SPIRA_RELEASE@
 Environment=SPIRA_TOML=@SPIRA_TOML@
 Environment=SPIRA_LC_PASSWORD_FILE=@SPIRA_LC_PASSWORD_FILE@
@@ -35,6 +38,10 @@ Environment=PATH=@SPIRA_RELEASE@/bin:@SPIRA_RELEASE@/spira:@SPIRA_ENV_PATH@:/usr
 # git runs inside this server for every git+ssh remote push. Table files are already
 # compressed, so git's zlib pass and delta search over them only burn CPU: packing one push
 # took 6m50s of wall time at defaults and 40s with these.
+# GOMEMLIMIT is the target the server stays under by collecting harder; MemoryMax is the kill, the
+# last resort, and also counts the store's files in RAM. MemoryHigh is left unset: it throttles.
+Environment=GOMEMLIMIT=@SPIRA_DOLT_MEM_LIMIT_MIB@MiB
+MemoryMax=@SPIRA_DOLT_MEM_MAX_MIB@M
 Environment=GIT_CONFIG_COUNT=3
 Environment=GIT_CONFIG_KEY_0=pack.window
 Environment=GIT_CONFIG_VALUE_0=0
@@ -44,7 +51,7 @@ Environment=GIT_CONFIG_KEY_2=core.compression
 Environment=GIT_CONFIG_VALUE_2=0
 # Active only once Dolt has bound: ExecStartPost returns when the socket in the served config
 # appears. Dolt ignores --socket beside --config, so it reads <run>/dolt-beads.yaml, derived at
-# every start from the operator's dolt-server.yaml (never edited) with a unit-owned socket
+# every start from the operator's dolt-server.yaml (only archive_level is ever changed there) with a unit-owned socket
 # added when his names none; a stale socket file is cleared first, or Dolt skips that listener.
 Type=exec
 # A RAM-backed data directory (SPIRA_DOLT_DURABLE set) is filled from its durable copy before
@@ -55,6 +62,8 @@ ExecStartPre=@SPIRA_PROD_ROOT@/bin/store-persist restore
 ExecStartPre=@SPIRA_PROD_ROOT@/bin/store-persist serve-prepare @SPIRA_DOLT_DATA@/dolt-server.yaml @SPIRA_RUN@/dolt-beads.yaml @SPIRA_RUN@/dolt-beads.sock
 ExecStart=@DOLT@ sql-server --config @SPIRA_RUN@/dolt-beads.yaml
 ExecStartPost=@SPIRA_PROD_ROOT@/bin/store-persist await-socket @SPIRA_RUN@/dolt-beads.yaml
+# First, and ignored on failure: it must report a kill for memory even when the copy then fails.
+ExecStopPost=-@SPIRA_PROD_ROOT@/bin/store-persist note-stop
 ExecStopPost=@SPIRA_PROD_ROOT@/bin/store-persist pass --offline
 # Restoring copies the whole store from disk into RAM.
 TimeoutStartSec=900

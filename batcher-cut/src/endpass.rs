@@ -552,6 +552,42 @@ mod tests {
     }
     use spira_test_id::test_id;
 
+    struct Unclaimed {
+        now: i64,
+        rows: Vec<Row>,
+    }
+
+    impl Menders for Unclaimed {
+        fn now(&self) -> i64 {
+            self.now
+        }
+        fn sleep(&mut self, secs: i64) {
+            self.now += secs;
+        }
+        fn rows(&mut self) -> Result<Vec<Row>, String> {
+            Ok(self.rows.clone())
+        }
+        fn sweep(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn uncalled(&mut self, _: &str) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+    }
+
+    #[test_id(tlpzsz4)]
+    #[test]
+    fn a_row_its_dead_mender_left_waiting_is_given_up_at_the_pickup_bound_as_unsure() {
+        let rows =
+            parse_rows(r#"[{"pass":1,"suite":"s","state":"WAITING","failed_at":1000,"lost":1}]"#)
+                .unwrap();
+        let mut m = Unclaimed { now: 1100, rows };
+        let said = wait(&mut m, 300, 900).unwrap();
+        assert_eq!(m.now, 1900);
+        assert_eq!(said[0].outcome, Outcome::Unsure);
+        assert_eq!(said[0].lapse, Some(Lapse::Unpicked));
+    }
+
     #[test_id(teo0dvg)]
     #[test]
     fn an_expired_row_settled_at_a_provisional_return_names_its_members_and_the_settlement() {

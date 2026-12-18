@@ -8,7 +8,7 @@ use crate::review_topics::{self, SayReview};
 
 /// A deliver's read: one comment, through the configured reader.
 pub const COMMENT: &str = "margin.comment";
-/// A publish's read: `cr unseal`, or a design page's pass read.
+/// A publish's read: `cr unseal`.
 pub const UNSEAL: &str = "margin.unseal";
 /// The batch a deliver or publish answered, marked done.
 pub const DONE: &str = "margin.done";
@@ -65,7 +65,7 @@ pub fn comment(run_dir: &Path, input: &str) -> Result<String, String> {
     comment_with(run_dir, &margin, &margin.base, input)
 }
 
-/// [`COMMENT`] over `margin`, whose address `base` links a collection neither `cr` nor `design-review` posted.
+/// [`COMMENT`] over `margin`, whose address `base` links a collection `cr` did not post.
 pub fn comment_with(
     run_dir: &Path,
     margin: &dyn margin_client::Margin,
@@ -82,60 +82,16 @@ pub fn comment_with(
 }
 
 /// [`UNSEAL`]: `cr unseal` for the open review holding the published collection (`cr` refuses
-/// any other state, so a replay skips it), or the pass on a design page, read through the
-/// configured reader.
+/// any other state, so a replay skips it).
 pub fn unseal(run_dir: &Path, input: &str) -> Result<String, String> {
-    unseal_with(
-        run_dir,
-        &|| {
-            let margin =
-                margin_client::HttpMargin::configured(|k: &str| spira_config::process::cfg(k))?;
-            Ok(Box::new(margin))
-        },
-        input,
-    )
-}
-
-/// [`unseal`] with the reader a design collection needs, built only when one is.
-pub fn unseal_with(
-    run_dir: &Path,
-    reader: &dyn Fn() -> Result<Box<dyn margin_client::Margin>, String>,
-    input: &str,
-) -> Result<String, String> {
     let p: Publish =
         serde_json::from_str(input).map_err(|e| format!("margin.publish: bad input: {e}"))?;
     let review = cr::record::all(run_dir)?
         .into_iter()
         .find(|r| r.collection.as_deref() == Some(p.collection.as_str()));
-    let design = if review.is_none() {
-        design_review::by_collection(run_dir, &p.collection)
-    } else {
-        None
-    };
     let read = |note: String| Read { note, say: None };
     answer(match review {
-        None => match design {
-            Some(d) if d.state != "open" => read(format!(
-                "design {} is {}; nothing to publish",
-                d.page, d.state
-            )),
-            Some(d) => {
-                let said = std::cell::RefCell::new(None);
-                let note = review_topics::design_published(
-                    reader()?.as_ref(),
-                    &|t, v| {
-                        *said.borrow_mut() = Some((t.to_string(), v.clone()));
-                        Ok(())
-                    },
-                    &d,
-                )?;
-                Read {
-                    note,
-                    say: said.into_inner(),
-                }
-            }
-            None => read("not a code review".to_string()),
-        },
+        None => read("not a code review".to_string()),
         Some(r) if r.state != cr::record::State::Open => read(format!(
             "review {:03} is {}; nothing to unseal",
             r.number,

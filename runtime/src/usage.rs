@@ -664,6 +664,32 @@ pub struct UnitCounters {
     pub io: Vec<UnitDisk>,
     pub pids_current: u64,
     pub pids_peak: u64,
+    pub memory: UnitMemory,
+}
+
+/// A cgroup's memory, in bytes: `file` includes `shmem`, the pages of files held in RAM.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UnitMemory {
+    pub anon: u64,
+    pub file: u64,
+    pub shmem: u64,
+    /// `memory.max`; `None` for no limit.
+    pub max: Option<u64>,
+}
+
+fn unit_memory(dir: &Path) -> UnitMemory {
+    let stat = read(&dir.join("memory.stat"));
+    let of = |key: &str| {
+        stat.lines()
+            .find_map(|l| l.strip_prefix(key)?.strip_prefix(' ')?.trim().parse().ok())
+            .unwrap_or(0)
+    };
+    UnitMemory {
+        anon: of("anon"),
+        file: of("file"),
+        shmem: of("shmem"),
+        max: scalar(&read(&dir.join("memory.max"))),
+    }
 }
 
 fn stem(name: &str) -> &str {
@@ -774,6 +800,7 @@ pub fn units(roots: &Roots) -> Vec<UnitCounters> {
             io,
             pids_current: c.pids_current,
             pids_peak: c.pids_peak,
+            memory: unit_memory(dir),
         }
     };
     let mut out = vec![one(&manager, TOTAL_CLASS.into(), TOTAL_CLASS.into())];

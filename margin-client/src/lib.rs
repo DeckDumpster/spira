@@ -116,7 +116,6 @@ pub trait Margin {
         held: bool,
         in_reply_to: Option<&str>,
     ) -> Result<CommentRef, String>;
-    fn post_version(&self, document: &str, text: &str) -> Result<u64, String>;
     fn collection(&self, id: &str) -> Result<CollectionInfo, String>;
     fn thread(&self, collection: &str, id: &str) -> Result<Thread, String>;
     /// Every thread of the collection, held ones included.
@@ -147,9 +146,6 @@ impl Margin for Unconfigured {
         _: bool,
         _: Option<&str>,
     ) -> Result<CommentRef, String> {
-        Err(self.0.clone())
-    }
-    fn post_version(&self, _: &str, _: &str) -> Result<u64, String> {
         Err(self.0.clone())
     }
     fn collection(&self, _: &str) -> Result<CollectionInfo, String> {

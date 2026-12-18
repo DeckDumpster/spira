@@ -2,5 +2,5 @@ TYPE=string
 GROUP=lc
 DOC=Verbs that wait by design (long polls, batch work), exempt from the answer-time alarm.
 DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
-    : "${SPIRA_LC_WAITING_VERBS:=watch,store-await,filing-await,admin-store-gc,change-duty:ask,close-duty:ask,grant-duty}"
+    : "${SPIRA_LC_WAITING_VERBS:=watch,store-await,filing-await,admin-store-gc}"
 SPIRA_CONF_DEFAULT_EOF

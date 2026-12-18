@@ -82,6 +82,16 @@ fn stirred(
         || sleeping(now, age_secs, 1)
 }
 
+/// Whether `pid` has begun to exit. Its `io` is unreadable from then on, so a window reads it as
+/// still; the pidfd says so only once it has finished.
+fn exiting(pid: u32) -> bool {
+    const PF_EXITING: u64 = 0x4;
+    // Field 9 of `stat`, the flags; the list starts at field 3.
+    compile_clock::process_stat_fields(pid)
+        .and_then(|f| f.get(6)?.parse::<u64>().ok())
+        .is_some_and(|flags| flags & PF_EXITING != 0)
+}
+
 /// The CPU ticks each compiler in `tree` has used.
 fn compiler_cpu(tree: &[Proc]) -> Vec<(u32, u64)> {
     tree.iter()
@@ -292,7 +302,8 @@ fn contained(silence: Duration, mut cmd: Command) -> std::io::Result<i32> {
             let ticks = |v: &[(u32, u64)]| v.iter().find(|c| c.0 == p.pid).map(|c| c.1);
             ticks(&cpu) > ticks(&seen_cpu)
         };
-        if !stirred(&seen, &now, &age, &busy, marks.compiling(&now)) {
+        // Asked after the scan: a shell the scan could not read is exiting by now.
+        if !stirred(&seen, &now, &age, &busy, marks.compiling(&now)) && !exiting(child.id()) {
             end_tree(&children);
             eprintln!(
                 "dwarf: timed out: this command reached the silence bound after {}s (nothing started and nothing written for {:.1}s); every process it started was ended",
@@ -334,6 +345,22 @@ mod tests {
                 "{unusable:?}"
             );
         }
+    }
+
+    #[test_id(t32peaa)]
+    #[test]
+    fn a_shell_that_has_exited_and_is_not_yet_reaped_is_exiting() {
+        assert!(!exiting(std::process::id()));
+        let mut child = Command::new("true").spawn().unwrap();
+        // SAFETY: the struct is ours; WNOWAIT leaves the child to be reaped.
+        let waited = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            let flags = libc::WEXITED | libc::WNOWAIT;
+            libc::waitid(libc::P_PID, child.id(), &mut info, flags)
+        };
+        assert_eq!(waited, 0);
+        assert!(exiting(child.id()));
+        child.wait().unwrap();
     }
 
     #[test_id(t48nqpn)]

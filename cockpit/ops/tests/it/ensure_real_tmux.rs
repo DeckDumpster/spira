@@ -1,7 +1,7 @@
 //! `layout ensure` against a real tmux server: the snapshot format must expand the way the
 //! parser expects, or a healthy layout would be rewritten every minute.
 
-use cockpit_ops::layout::{Conf, Layout};
+use cockpit_ops::layout::{Conf, Layout, PaneFacts, Role};
 use cockpit_ops::tmux::Tmux;
 use std::fs;
 use std::path::Path;
@@ -88,10 +88,18 @@ fn a_second_ensure_over_a_real_tmux_makes_one_read_and_no_writes() {
         spira_conf: None,
         runtime_dir: None,
     };
+    let health_pid = tmux
+        .run(&["display-message", "-p", "-t", &health, "#{pane_pid}"])
+        .and_then(|p| p.parse().ok())
+        .expect("health pane pid");
+    // /proc names the pane's role only once its shell has exec'd the script, which load delays.
     let layout = Layout {
         tmux: Tmux::with_bin(wrapper.to_str().unwrap()),
         conf,
-        pane_facts: None,
+        pane_facts: Some(PaneFacts {
+            roles: [(health_pid, Role::Health)].into(),
+            health_stale: false,
+        }),
     };
     let me = std::env::current_exe().unwrap();
     layout.ensure(&me, &me).expect("first ensure");

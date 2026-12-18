@@ -335,10 +335,14 @@ impl Run<'_> {
                 ))
             }
         };
-        let out = self
-            .d
-            .exec
-            .exec(&program, &s(&["session-reap", "--bead", bead]), None, None);
+        let args = [
+            "session-reap",
+            "--bead",
+            bead,
+            "--ending",
+            self.s.holder.as_str(),
+        ];
+        let out = self.d.exec.exec(&program, &s(&args), None, None);
         match spira_config::session_containers::read_output(&out.stdout, out.success(), &out.stderr)
         {
             Ok(reaped) => {
@@ -609,6 +613,9 @@ impl Run<'_> {
         self.restore_world();
         self.judge_submit_blocked();
         let _ = std::env::set_current_dir(&self.s.repo);
+        if self.s.claim_lost {
+            return self.finish(rc, "claim-lost");
+        }
 
         // The bead's state is its lifecycle row's, never bd's status (design §3.4, sp-mve9i):
         // `st` is the ledger's word. A session hands its bead on only through the work verbs
@@ -702,7 +709,7 @@ impl Run<'_> {
             }
         };
         let requeue_cause = self.s.requeue_cause.clone();
-        // capacity_reset_at, in-process now (wave 4.26). `Some(0)` ("hit, but no
+        // `Some(0)` ("hit, but no
         // resetsAt") still counts as a capacity return — see capacity.rs's own doc.
         let sent_back_why = self.stop.sent_back_why();
         i.sent_back = sent_back_why.is_some();
@@ -712,11 +719,7 @@ impl Run<'_> {
                 self.log(&format!("{f}: {id}: {refusal}"));
                 None
             });
-        let cr = saga.as_deref().and_then(|p| {
-            crate::capacity::reset_at(p, &self.conf.trace_mark())
-                .ok()
-                .flatten()
-        });
+        let cr = session.as_deref().and_then(crate::capacity::refused_until);
         if i.sent_back {
             // the row is already back in the queue: nothing to gather, nothing to charge
         } else if self.handed_on(&id) {

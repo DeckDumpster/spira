@@ -34,7 +34,7 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use saga::{Body, Why};
+use saga::{Body, Entry, Why};
 
 use crate::conf::Conf;
 use crate::ledger;
@@ -668,23 +668,26 @@ fn probe(
 // capacity_reset_at — the OTHER side of the contract: did THIS session die to a refusal.
 // =========================================================================================
 
-/// `capacity_reset_at <saga>`: `Some(epoch)` (`Some(0)` if the refusal carried no reset time)
-/// if the LAST attempt ended in the account refusing the session; `None` for anything else —
-/// "there is no saga" and "the session failed for its own reasons" ALIKE, on purpose: reading a
-/// genuine failure as an outage would stop a bead ever being poisoned (CHECK 4 holds that
-/// property). A saga that cannot be read is refused by name.
-pub fn reset_at(saga: &Path, mark: &str) -> Result<Option<i64>, saga::Refusal> {
-    let refusals = ledger::session(Some(saga), mark)?
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|e| match e.body {
+/// `Some(epoch)` (`Some(0)` if the refusal carried no reset time) if the attempt ended in the
+/// account refusing the session; `None` for anything else — a genuine failure read as an outage
+/// would stop a bead ever being poisoned (CHECK 4 holds that property).
+pub fn refused_until(session: &[Entry]) -> Option<i64> {
+    session
+        .iter()
+        .filter_map(|e| match &e.body {
             Body::TurnEnded {
                 why: Why::AccountRefused { resets_at },
                 ..
             } => Some(resets_at.value().copied().unwrap_or(0)),
             _ => None,
-        });
-    Ok(refusals.max())
+        })
+        .max()
+}
+
+/// `capacity_reset_at <saga>`: [`refused_until`] of the LAST attempt in the file; `None` when
+/// there is no saga. A saga that cannot be read is refused by name.
+pub fn reset_at(saga: &Path, mark: &str) -> Result<Option<i64>, saga::Refusal> {
+    Ok(ledger::session(Some(saga), mark)?.and_then(|s| refused_until(&s)))
 }
 
 // =========================================================================================

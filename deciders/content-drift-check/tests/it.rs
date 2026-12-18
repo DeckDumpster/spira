@@ -31,6 +31,7 @@ fn rig(drifted: &'static [&'static str]) -> (TaskRig, Arc<Mutex<Vec<cd::Since>>>
                 read: Ok(cd::DriftRead {
                     through: 7,
                     drifted: drifted.iter().map(|s| s.to_string()).collect(),
+                    behind: false,
                     due_ms: None,
                 }),
                 slack: 0,

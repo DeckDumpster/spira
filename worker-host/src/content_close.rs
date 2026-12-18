@@ -2,7 +2,7 @@
 //! since a sequence, read by its dry run, and one bead's close applied.
 
 use deciders::content_close::{Close, Pass, Snapshot, OBSERVE};
-use spira_store::lc_call::{LcClient, CANNOT_TELL, SWEEP_DEADLINE};
+use spira_store::lc_call::{through_seq, walk_slices, LcClient, CANNOT_TELL, SWEEP_DEADLINE};
 
 use crate::env::Env;
 
@@ -32,6 +32,19 @@ pub fn parse_dry_run(out: &str) -> Vec<Close> {
             }
         })
         .collect()
+}
+
+/// The revision read through and the closes of a dry run walked slice by slice to the head.
+fn scanned(first: String, next: impl FnMut(u64) -> Option<String>) -> (Option<u64>, Vec<Close>) {
+    let slices = walk_slices(first, next);
+    let through = slices.last().and_then(|s| through_seq(s));
+    let mut work: Vec<Close> = Vec::new();
+    for close in slices.iter().flat_map(|s| parse_dry_run(s)) {
+        if !work.iter().any(|c| c.id == close.id) {
+            work.push(close);
+        }
+    }
+    (through, work)
 }
 
 fn snapshot(s: &Snapshot) -> Result<String, String> {
@@ -86,16 +99,22 @@ pub fn observe(env: &Env, input: &str) -> Result<String, String> {
             ))
         }
     };
-    let through_seq = r
-        .out
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("through-seq: "))
-        .and_then(|n| n.trim().parse().ok());
+    let next = |from: u64| {
+        let from = from.to_string();
+        let argv = ["reconcile-content", "--dry-run", "--since-seq", &from];
+        let slice = store(env).within(SWEEP_DEADLINE).call(&argv).ok()?;
+        (slice.code == 0).then_some(slice.out)
+    };
+    // What a partial answer could not tell, a later slice would not either.
+    let (through_seq, work) = match cannot_tell {
+        None => scanned(r.out, next),
+        Some(_) => scanned(r.out, |_| None),
+    };
     snapshot(&Snapshot {
         pass: Pass::Since,
         through_seq,
         named,
-        work: parse_dry_run(&r.out),
+        work,
         cannot_tell,
         ..Snapshot::default()
     })
@@ -120,6 +139,25 @@ pub fn close(env: &Env, input: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_id(tm2v9hc)]
+    #[test]
+    fn a_scan_behind_the_head_is_walked_to_it_and_names_each_close_once() {
+        let slice = |through: u64, id: &str, more: &str| {
+            format!("would close {id} (x)\nthrough-seq: {through}\n{more}")
+        };
+        let mut asked = Vec::new();
+        let (through, work) = scanned(slice(10, "sp-a", "more-events: true"), |from| {
+            asked.push(from);
+            match from {
+                10 => Some(slice(20, "sp-a", "more-events: true")),
+                _ => Some(slice(25, "sp-b", "")),
+            }
+        });
+        assert_eq!((asked, through), (vec![10, 20], Some(25)));
+        let ids: Vec<&str> = work.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["sp-a", "sp-b"]);
+    }
 
     #[test_id(tmt75nq)]
     #[test]

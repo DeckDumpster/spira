@@ -1,5 +1,5 @@
-//! What the Margin source says on `review/<id>`: each comment of the operator's, and the end of
-//! their pass on a design page. `<id>` is the key of the review that posted the collection.
+//! What the Margin source says on `review/<id>`: each comment of the operator's. `<id>` is the
+//! number of the code review that posted the collection.
 
 use std::path::Path;
 
@@ -70,18 +70,8 @@ pub fn comment(
                 r.number, d.thread
             )),
         ),
-        None => match design_review::by_collection(run_dir, &d.collection) {
-            Some(page) => (
-                design_review::key(&page.page),
-                Some(page.url),
-                Some(format!(
-                    "design-review reply --page {} --thread {} < reply.txt",
-                    page.page, d.thread
-                )),
-            ),
-            // A collection posted by hand is still heard, under its own name.
-            None => (format!("margin-{}", d.collection), None, None),
-        },
+        // A collection posted by hand is still heard, under its own name.
+        None => (format!("margin-{}", d.collection), None, None),
     };
     let link = link.unwrap_or_else(|| format!("{base}/c/{}", d.collection));
     let mut more = vec![("path", at.as_str()), ("thread", d.thread.as_str())];
@@ -98,34 +88,6 @@ pub fn comment(
         review::topic(&id),
         review::comment(review::MARGIN, &link, &c, &more),
     ))
-}
-
-/// Says their pass on a design page is done, with how many threads they opened on its version.
-pub fn design_published(
-    margin: &dyn Margin,
-    say: SayReview,
-    d: &design_review::Record,
-) -> Result<String, String> {
-    let threads = margin
-        .threads(&d.collection)?
-        .iter()
-        .filter(|t| {
-            t.document.version == d.version && t.comments.first().is_some_and(|c| !c.by_agent())
-        })
-        .count()
-        .to_string();
-    let version = d.version.to_string();
-    let topic = review::topic(&design_review::key(&d.page));
-    say(
-        &topic,
-        &review::verdict(
-            review::PUBLISHED,
-            review::MARGIN,
-            &d.url,
-            &[("version", &version), ("threads", &threads)],
-        ),
-    )?;
-    Ok(format!("design {} published on {topic}", d.page))
 }
 
 #[cfg(test)]

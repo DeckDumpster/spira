@@ -1340,6 +1340,12 @@ pub mod fake {
         /// While set, `inspect` gives no ID.
         pub no_ids: Mutex<bool>,
         pub inspect_extra: Mutex<std::collections::HashMap<String, String>>,
+        /// What `container inspect` describes a container as, by name; unset is its name alone.
+        pub described: Mutex<std::collections::HashMap<String, serde_json::Value>>,
+        /// Names `purge` leaves standing.
+        pub stuck: Mutex<Vec<String>>,
+        /// What a listing fails with; unset lists.
+        pub listing_fails: Mutex<Option<String>>,
         /// `testenv container` subcommand → how long it takes (for the setup-cutoff tests).
         pub testenv_delay: Mutex<std::collections::HashMap<String, Duration>>,
         /// Plan execs seen ([`crate::plan`]): what really crosses podman, once per setup.
@@ -1654,10 +1660,31 @@ pub mod fake {
                 .cloned()
                 .collect()
         }
+        fn list_containers(&self) -> Result<Vec<String>, String> {
+            match self.listing_fails.lock().unwrap().clone() {
+                Some(why) => Err(why),
+                None => Ok(self.containers.lock().unwrap().clone()),
+            }
+        }
+        fn inspect_container(&self, name: &str) -> Result<Option<crate::whose::Container>, String> {
+            if !self.exists(name) {
+                return Ok(None);
+            }
+            let described = self.described.lock().unwrap().get(name).cloned();
+            let rows =
+                serde_json::json!([described.unwrap_or_else(|| serde_json::json!({"Name": name}))]);
+            Ok(crate::whose::containers_of(&rows.to_string())?
+                .into_iter()
+                .next())
+        }
         fn purge(&self, name: &str) {
             self.note_cut();
             self.purged.lock().unwrap().push(name.into());
-            self.containers.lock().unwrap().retain(|c| c != name);
+            let stuck = self.stuck.lock().unwrap().iter().any(|s| s == name);
+            self.containers
+                .lock()
+                .unwrap()
+                .retain(|c| stuck || c != name);
         }
         fn rename(&self, from: &str, to: &str) -> bool {
             self.renames.lock().unwrap().push((from.into(), to.into()));

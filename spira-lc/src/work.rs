@@ -2406,10 +2406,9 @@ fn cmd_sheet(host: &Host, bead_id: &str, args: &[String]) -> (i32, String) {
             {
                 return cannot(e);
             }
-            let subject = match crate::bd::title(bead_id) {
-                Ok(t) => t.unwrap_or_else(|| bead_id.to_string()),
-                Err(e) => return cannot(e),
-            };
+            // One line, cut to what the ask's title column holds.
+            let words: Vec<&str> = sheet.said.split_whitespace().collect();
+            let subject: String = words.join(" ").chars().take(500).collect();
             let from = format!("{actor} <{actor}@spira>");
             let default = "the answer picked in the question";
             // Whoever filed it answers: the operator for an issue, and for anything in Spira itself.

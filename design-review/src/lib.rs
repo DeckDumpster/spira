@@ -1,10 +1,9 @@
-//! `design-review`: one brain design page as one document of one Margin collection, a new version per revision.
+//! `design-review`: one brain design page under review in a claude.ai doc.
 
 #[cfg(test)]
 #[macro_use]
 extern crate spira_test_id;
 
-use margin_client::{Doc, Margin};
 use runtime::ports::Clock;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -19,7 +18,6 @@ mod tests;
 pub struct Ports {
     pub run_dir: PathBuf,
     pub wiki: PathBuf,
-    pub margin: Box<dyn Margin>,
     pub clock: Box<dyn Clock>,
     pub stdin: String,
     /// Where `review/<key>` is said.
@@ -62,12 +60,11 @@ pub struct Outcome {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
     pub page: String,
-    /// `doc` or `margin`.
-    #[serde(default = "margin_surface")]
+    #[serde(default)]
     pub surface: String,
     #[serde(default)]
     pub ask: String,
-    /// Empty for a doc review, as `document` is.
+    /// Always empty, as `document` is.
     pub collection: String,
     pub document: String,
     pub version: u64,
@@ -78,11 +75,7 @@ pub struct Record {
     pub posted_at_ms: u64,
 }
 
-fn margin_surface() -> String {
-    review::MARGIN.into()
-}
-
-const HELP: &str = "design-review — put a brain design page in front of the operator and say what became of it on review/<key>\n\n  post    --page <path under the wiki>   post the page to Margin (cover note on stdin the first time), or its new text as a new version\n  post    --page <path> --doc <link>     open it for review in a claude.ai doc (the ask on stdin the first time)\n  reply   --page <path> --thread <id>    answer a Margin thread with stdin\n  comment --page <path> --id <comment> --author <who> --anchor <text>   publish a comment read off the review (comment on stdin)\n  seen    --page <path>                  the last comment recorded for the review, or none\n  verdict --page <path> --approved|--closed [--last-comment <id>|--no-comments]   execute the verdict; a doc review needs the comment read\n  owe     --page <path>                  open the file and land duties for a page already approved\n  close   --page <path>                  close a Margin review\n  status                                 one line per posted page\n";
+const HELP: &str = "design-review — put a brain design page in front of the operator in a claude.ai doc and say what became of it on review/<key>\n\n  post    --page <path under the wiki> --doc <link>   open it for review in that doc (the ask on stdin the first time)\n  comment --page <path> --id <comment> --author <who> --anchor <text>   publish a comment read off the doc (comment on stdin)\n  seen    --page <path>                  the last comment recorded for the review, or none\n  verdict --page <path> --approved|--closed --last-comment <id>|--no-comments   execute the verdict, with the comments read\n  owe     --page <path>                  open the file and land duties for a page already approved\n  status                                 one line per posted page\n";
 
 /// A page's review id: its topic `review/<key>` and its record's file name.
 pub fn key(page: &str) -> String {
@@ -141,11 +134,6 @@ pub fn all(run_dir: &Path) -> Result<Vec<Record>, String> {
             .map_err(|e| format!("{}: {e}", p.display()))
         })
         .collect()
-}
-
-/// The design record whose collection is `id`, a closed one included.
-pub fn by_collection(run_dir: &Path, id: &str) -> Option<Record> {
-    all(run_dir).ok()?.into_iter().find(|r| r.collection == id)
 }
 
 fn sha_hex(text: &str) -> String {
@@ -216,29 +204,12 @@ fn page_file(wiki: &Path, page: &str) -> Result<PathBuf, Outcome> {
     Ok(file)
 }
 
-fn title_of(page: &str, text: &str) -> String {
-    text.lines()
-        .find_map(|l| l.strip_prefix("# "))
-        .map(|t| t.trim().to_string())
-        .filter(|t| !t.is_empty())
-        .unwrap_or_else(|| {
-            Path::new(page)
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| page.to_string())
-        })
-}
-
 type Verb = fn(&[String], &Ports) -> Result<Outcome, String>;
 
 const VERBS: &[(&str, Verb)] = &[
     ("post", |argv, ports| {
         flags("post", argv, &["--page", "--doc"], &[])
             .map(|f| post(f.get("--page"), f.get("--doc"), ports))
-    }),
-    ("reply", |argv, ports| {
-        flags("reply", argv, &["--page", "--thread"], &[])
-            .map(|f| reply(f.get("--page"), f.get("--thread"), ports))
     }),
     ("comment", |argv, ports| {
         flags(
@@ -263,9 +234,6 @@ const VERBS: &[(&str, Verb)] = &[
     }),
     ("owe", |argv, ports| {
         flags("owe", argv, &["--page"], &[]).map(|f| owe(f.get("--page"), ports))
-    }),
-    ("close", |argv, ports| {
-        flags("close", argv, &["--page"], &[]).map(|f| close(f.get("--page"), ports))
     }),
     ("status", |argv, ports| {
         flags("status", argv, &[], &[]).map(|_| status(ports))
@@ -324,6 +292,12 @@ fn post(page: Option<&String>, doc: Option<&String>, ports: &Ports) -> Outcome {
     let Some(page) = page else {
         return refuse(2, "--page <path under the wiki> is required");
     };
+    let Some(link) = doc.map(|l| l.trim()).filter(|l| !l.is_empty()) else {
+        return refuse(
+            2,
+            "a design is reviewed in a claude.ai doc: give its link with --doc <link>",
+        );
+    };
     let file = match page_file(&ports.wiki, page) {
         Ok(f) => f,
         Err(o) => return o,
@@ -336,105 +310,24 @@ fn post(page: Option<&String>, doc: Option<&String>, ports: &Ports) -> Outcome {
         Ok(r) => r,
         Err(e) => return refuse(1, &e),
     };
-    let surface = if doc.is_some() {
-        review::DOC
-    } else {
-        review::MARGIN
-    };
     let open = record.filter(|r| r.state == "open");
-    if let Some(r) = open.as_ref().filter(|r| r.surface != surface) {
-        return refuse(
-            2,
-            &format!(
-                "{page} is open as a {} review; give it its verdict before posting it as a {surface} one",
-                r.surface
-            ),
-        );
+    let ask = ask_of(ports, open.as_ref().map_or("", |r| r.ask.as_str()));
+    if ask.is_empty() {
+        return refuse(2, "the ask is empty; give it on stdin");
     }
-    let sha = sha_hex(&text);
-    if let Some(link) = doc {
-        let ask = ask_of(ports, open.as_ref().map_or("", |r| r.ask.as_str()));
-        if link.trim().is_empty() {
-            return refuse(2, "--doc needs the doc's link");
-        }
-        if ask.is_empty() {
-            return refuse(2, "the ask is empty; give it on stdin");
-        }
-        let r = Record {
-            page: page.clone(),
-            surface: surface.into(),
-            ask,
-            collection: String::new(),
-            document: String::new(),
-            version: open.map_or(1, |r| r.version),
-            url: link.trim().to_string(),
-            sha256: sha,
-            state: "open".into(),
-            posted_at_ms: ports.clock.now_ms(),
-        };
-        return opened(&r, format!("{}\n", r.url), ports);
-    }
-    match open {
-        Some(r) if r.sha256 == sha => {
-            let said = format!("{}\n", r.url);
-            opened(&r, said, ports)
-        }
-        Some(r) => {
-            let version = match ports.margin.post_version(&r.document, &text) {
-                Ok(v) => v,
-                Err(e) => return refuse(1, &e),
-            };
-            let next = Record {
-                version,
-                sha256: sha,
-                ask: ask_of(ports, &r.ask),
-                posted_at_ms: ports.clock.now_ms(),
-                ..r
-            };
-            let said = format!("{} version {version}\n", next.url);
-            opened(&next, said, ports)
-        }
-        None => {
-            if ports.stdin.trim().is_empty() {
-                return refuse(2, "the cover note is empty; give it on stdin");
-            }
-            let doc = Doc {
-                path: page.clone(),
-                kind: "prose".into(),
-                text,
-            };
-            let c = match ports.margin.post_collection(
-                &title_of(page, &doc.text),
-                &ports.stdin,
-                &[doc],
-                None,
-            ) {
-                Ok(c) => c,
-                Err(e) => return refuse(1, &e),
-            };
-            let info = match ports.margin.collection(&c.id) {
-                Ok(i) => i,
-                Err(e) => return refuse(1, &e),
-            };
-            let Some(d) = info.documents.first() else {
-                return refuse(1, "the reader returned a collection with no document");
-            };
-            let r = Record {
-                page: page.clone(),
-                surface: surface.into(),
-                ask: ports.stdin.trim().to_string(),
-                collection: c.id,
-                document: d.id.clone(),
-                version: d.version,
-                url: c.url,
-                sha256: sha,
-                state: "open".into(),
-                posted_at_ms: ports.clock.now_ms(),
-            };
-            let said = format!("{}\n", r.url);
-            opened(&r, said, ports)
-        }
-    }
+    let r = Record {
+        page: page.clone(),
+        surface: review::DOC.into(),
+        ask,
+        collection: String::new(),
+        document: String::new(),
+        version: open.map_or(1, |r| r.version),
+        url: link.to_string(),
+        sha256: sha_hex(&text),
+        state: "open".into(),
+        posted_at_ms: ports.clock.now_ms(),
+    };
+    opened(&r, format!("{}\n", r.url), ports)
 }
 
 /// The store key of a review's comments: another doc of the same page starts its own.
@@ -548,7 +441,7 @@ fn seen(page: Option<&String>, ports: &Ports) -> Outcome {
     }
 }
 
-/// The comment read a verdict on a doc review states, held against the store's record of it.
+/// The comment read a verdict states, held against the store's record of it.
 /// Answers the last comment read, or `none`.
 fn comment_read(r: &Record, f: &Flags, ports: &Ports) -> Result<String, Outcome> {
     let claimed = match (f.get("--last-comment"), f.contains_key("--no-comments")) {
@@ -558,7 +451,7 @@ fn comment_read(r: &Record, f: &Flags, ports: &Ports) -> Result<String, Outcome>
             return Err(refuse(
                 2,
                 &format!(
-                    "a verdict on a doc review needs the read of its comments: read the doc and every comment on it, publish each new one (design-review comment --page {} --id <id> --author <who> --anchor <text>), then pass --last-comment <id>, or --no-comments when the doc has none",
+                    "a verdict needs the read of its comments: read the doc and every comment on it, publish each new one (design-review comment --page {} --id <id> --author <who> --anchor <text>), then pass --last-comment <id>, or --no-comments when the doc has none",
                     r.page
                 ),
             ))
@@ -589,13 +482,9 @@ fn verdict(f: &Flags, ports: &Ports) -> Outcome {
         Ok(r) => r,
         Err(o) => return o,
     };
-    let read = if r.surface == review::DOC {
-        match comment_read(&r, f, ports) {
-            Ok(read) => Some(read),
-            Err(o) => return o,
-        }
-    } else {
-        None
+    let read = match comment_read(&r, f, ports) {
+        Ok(read) => read,
+        Err(o) => return o,
     };
     if kind == review::APPROVED {
         if let Err(e) = owe_pair(&r, ports) {
@@ -608,7 +497,7 @@ fn verdict(f: &Flags, ports: &Ports) -> Outcome {
             );
         }
     }
-    end(r, kind, read.as_deref(), ports)
+    end(r, kind, &read, ports)
 }
 
 const STATES: [&str; 4] = ["WAITING", "DUE", "DONE", "WITHDRAWN"];
@@ -655,8 +544,7 @@ fn already_owed(lead: &str, since: u64, ports: &Ports) -> Result<bool, String> {
 
 const OWNER: &str = "concierge";
 
-/// Opens the file duty and the land duty of an approval, each owed to the operator and closed
-/// only on his grant, skipping one this approval already opened. Answers the ids it opened.
+/// Opens the file duty and the land duty of an approval, each owed to the operator, skipping one this approval already opened. Answers the ids it opened.
 fn owe_pair(r: &Record, ports: &Ports) -> Result<Vec<String>, String> {
     let windows = ports.windows.as_ref().map_err(Clone::clone)?;
     let now = ports.clock.now_ms() / 1000;
@@ -682,7 +570,6 @@ fn owe_pair(r: &Record, ports: &Ports) -> Result<Vec<String>, String> {
                 &text,
                 "--owed-to",
                 "operator",
-                "--done-on-grant",
             ],
         )?;
         let id = serde_json::from_str::<serde_json::Value>(&made)
@@ -716,15 +603,10 @@ fn owe(page: Option<&String>, ports: &Ports) -> Outcome {
     }
 }
 
-/// Ends a review: its Margin collection closed, the verdict said, the record kept.
-fn end(r: Record, kind: &str, read: Option<&str>, ports: &Ports) -> Outcome {
-    if r.surface == review::MARGIN {
-        if let Err(e) = ports.margin.close(&r.collection) {
-            return refuse(1, &e);
-        }
-    }
+/// Ends a review: the verdict said, the record kept.
+fn end(r: Record, kind: &str, read: &str, ports: &Ports) -> Outcome {
     let topic = review::topic(&key(&r.page));
-    let more: Vec<(&str, &str)> = read.map(|c| ("read_through", c)).into_iter().collect();
+    let more = [("read_through", read)];
     if let Err(e) = (ports.say)(&topic, &review::verdict(kind, &r.surface, &r.url, &more)) {
         return refuse(1, &format!("{topic} was not published: {e}; run it again"));
     }
@@ -747,50 +629,6 @@ fn recorded(page: Option<&String>, ports: &Ports) -> Result<Record, Outcome> {
         Ok(None) => Err(refuse(2, &format!("{page} has not been posted"))),
         Err(e) => Err(refuse(1, &e)),
     }
-}
-
-fn reply(page: Option<&String>, thread: Option<&String>, ports: &Ports) -> Outcome {
-    let Some(thread) = thread.filter(|t| !t.trim().is_empty()) else {
-        return refuse(2, "--thread <id> is required");
-    };
-    if ports.stdin.trim().is_empty() {
-        return refuse(2, "the reply is empty; give its text on stdin");
-    }
-    let r = match recorded(page, ports) {
-        Ok(r) => r,
-        Err(o) => return o,
-    };
-    let t = match ports.margin.thread(&r.collection, thread) {
-        Ok(t) => t,
-        Err(e) => return refuse(1, &e),
-    };
-    if t.document.id != r.document {
-        return refuse(2, &format!("thread {thread} is not on {}", r.page));
-    }
-    match ports
-        .margin
-        .post_comment(&r.collection, &t.anchor, &ports.stdin, false, Some(thread))
-    {
-        Ok(c) => out(format!("{}\n", c.url)),
-        Err(e) => refuse(1, &e),
-    }
-}
-
-fn close(page: Option<&String>, ports: &Ports) -> Outcome {
-    let r = match recorded(page, ports) {
-        Ok(r) => r,
-        Err(o) => return o,
-    };
-    if r.state != "open" {
-        return out(String::new());
-    }
-    if r.surface == review::DOC {
-        return refuse(
-            2,
-            "a doc review is closed by `verdict --closed` with the read of its comments",
-        );
-    }
-    end(r, review::CLOSED, None, ports)
 }
 
 fn status(ports: &Ports) -> Outcome {

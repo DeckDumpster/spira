@@ -1,6 +1,5 @@
 //! MARGIN COMMENTS: each comment of the operator's in the Margin reader is delivered on
-//! `review/<id>`, and a publish there unseals the review or says the design page's pass is done.
-//! One on the thread of a duty's pending request is also handed to `grant-duty`.
+//! `review/<id>`, and a publish there unseals the code review.
 //! It hears `margin.changed` and `margin.unreachable` from the Margin source; its own wake sweeps
 //! failed acts for another try and pages a feed unreachable past its grace on
 //! `watch/margin-comments/all`. An act dropped past its attempts is an event on `/event`.
@@ -8,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use conditions::{report, resend, Change, Watching};
-use decider::{Arg, Ask, Decider, Decision, Effect, Event, Input, Outcome, Request, Values, STORE_CALL};
+use decider::{Ask, Decider, Decision, Effect, Event, Input, Outcome, Request, Values};
 use serde::{Deserialize, Serialize};
 
 pub const NAME: &str = "margin-comments";
@@ -18,10 +17,6 @@ pub const STATE_TAG: &str = "margin-comments.state";
 pub const HEARD: &str = "margin-comments.heard";
 pub const DELIVER: &str = "margin.deliver";
 pub const PUBLISH: &str = "margin.publish";
-/// The fact naming the threads that wait for the operator's answer to a duty request.
-pub const DUTY_REQUESTS: &str = "duty_requests";
-const GRANT_VERB: &str = "grant-duty";
-const GRANT_DEADLINE_MS: u64 = 15_000;
 /// The events of the Margin source, on whatever stream it emits them.
 pub const MARGIN_CHANGED: &str = "margin.changed";
 pub const MARGIN_UNREACHABLE: &str = "margin.unreachable";
@@ -109,12 +104,6 @@ impl Spec {
                 publish_key(&serde_json::from_str::<Publish>(input).ok()?.collection),
                 PUBLISH_DEADLINE_MS,
             ),
-            STORE_CALL => match decider::store_argv(input)?.as_slice() {
-                [verb, _, _, comment] if verb == GRANT_VERB => {
-                    (grant_key(comment), GRANT_DEADLINE_MS)
-                }
-                _ => return None,
-            },
             _ => return None,
         };
         Some(Spec {
@@ -132,54 +121,6 @@ pub struct Failed {
     pub attempts: u32,
 }
 
-/// A comment of the operator's and the thread it stands on.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Heard {
-    pub thread: String,
-    pub comment: String,
-}
-
-#[derive(Deserialize)]
-struct Pending {
-    request: String,
-    thread: String,
-}
-
-#[derive(Deserialize)]
-struct Requests {
-    requests: Vec<Pending>,
-}
-
-/// The `grant-duty` call for each comment that stands on a pending request's thread; `Err` while
-/// the requests cannot be read.
-fn grants(input: &Input<'_, Carry, Config>, comments: &[Heard]) -> Result<Vec<Spec>, String> {
-    if comments.is_empty() {
-        return Ok(vec![]);
-    }
-    let facts = input.facts.map_err(str::to_string)?;
-    let Ok(read) = facts.read(DUTY_REQUESTS) else {
-        return Ok(vec![]);
-    };
-    let pending: Requests = serde_json::from_str(read).map_err(|e| e.to_string())?;
-    Ok(comments
-        .iter()
-        .filter_map(|c| {
-            let p = pending.requests.iter().find(|p| p.thread == c.thread)?;
-            let call = Request::store_call(
-                &grant_key(&c.comment),
-                &[GRANT_VERB, &p.request, "--comment", &c.comment],
-                GRANT_DEADLINE_MS,
-            );
-            Some(Spec {
-                name: call.name,
-                input: call.input,
-                deadline_ms: call.deadline_ms,
-                key: call.key,
-            })
-        })
-        .collect())
-}
-
 /// Carried between turns.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Carry {
@@ -193,9 +134,6 @@ pub struct Carry {
     pub rev: u64,
     /// Acts that failed and wait for the next sweep, by key.
     pub failed: BTreeMap<String, Failed>,
-    /// His comments heard while the pending requests could not be read, asked about again.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub unjudged: Vec<Heard>,
     #[serde(default)]
     pub watch: Watching,
     /// What the feed said when the current run of unanswered feeds was last reported.
@@ -208,10 +146,6 @@ pub struct Carry {
 
 fn comment_key(comment: &str) -> String {
     format!("{NAME}:comment:{comment}")
-}
-
-fn grant_key(comment: &str) -> String {
-    format!("{NAME}:grant:{comment}")
 }
 
 fn publish_key(collection: &str) -> String {
@@ -277,19 +211,6 @@ fn acts(changes: &Changes) -> Vec<Spec> {
         .collect()
 }
 
-/// The operator's new comments a change feed names.
-fn his_comments(specs: &[Spec]) -> Vec<Heard> {
-    specs
-        .iter()
-        .filter(|s| s.name == DELIVER)
-        .filter_map(|s| serde_json::from_str::<Deliver>(&s.input).ok())
-        .map(|d| Heard {
-            thread: d.thread,
-            comment: d.comment,
-        })
-        .collect()
-}
-
 /// `YYYY-MM-DDTHH:MM:SSZ` of an epoch millisecond.
 fn iso(ms: u64) -> String {
     crate::sentinel_wire::iso_utc((ms / 1000) as i64)
@@ -330,17 +251,8 @@ fn page(next: &mut Carry, line: Option<String>, now_ms: u64) -> Option<Change> {
     next.watch.pass(NAME, held.into_iter().collect(), now_ms)
 }
 
-pub struct Decide {
-    asks: Vec<Ask>,
-}
-
-impl Default for Decide {
-    fn default() -> Self {
-        Decide {
-            asks: vec![Ask::read(DUTY_REQUESTS, vec![Arg::text("list-duty-requests")])],
-        }
-    }
-}
+#[derive(Default)]
+pub struct Decide;
 
 impl Decide {
     /// The overdue feed paged, and the sweep when it is due: each failed act asked again, one
@@ -365,6 +277,9 @@ impl Decide {
         if carry.sweep_at.is_some_and(|due| now_ms < due) {
             return (next, effects);
         }
+        // A carry journaled by an earlier release can name an act this one no longer makes.
+        next.failed
+            .retain(|_, f| matches!(f.spec.name.as_str(), DELIVER | PUBLISH));
         for (key, f) in std::mem::take(&mut next.failed) {
             if f.attempts >= MAX_ATTEMPTS {
                 let line = format!("margin act {key} failed {} times and is dropped until the next restart reads it again", f.attempts);
@@ -374,12 +289,7 @@ impl Decide {
                 next.failed.insert(key, f);
             }
         }
-        if let Ok(found) = grants(input, &next.unjudged) {
-            next.unjudged.clear();
-            effects.extend(found.iter().map(Spec::request));
-        }
-        next.sweep_at = (!next.failed.is_empty() || !next.unjudged.is_empty())
-            .then(|| now_ms + input.config.sweep_ms);
+        next.sweep_at = (!next.failed.is_empty()).then(|| now_ms + input.config.sweep_ms);
         effects.extend(say_again(&next.watch.published, now_ms));
         effects.extend(page(&mut next, None, now_ms).map(Effect::Publish));
         (next, effects)
@@ -402,14 +312,6 @@ impl Decide {
                     .map(|c| acts(&c))
                     .unwrap_or_default();
                 let mut effects: Vec<Effect> = specs.iter().map(Spec::request).collect();
-                let his = his_comments(&specs);
-                match grants(input, &his) {
-                    Ok(found) => effects.extend(found.iter().map(Spec::request)),
-                    Err(_) => {
-                        next.unjudged.extend(his);
-                        next.sweep_at = Some(now_ms + input.config.sweep_ms);
-                    }
-                }
                 effects.extend(page(&mut next, None, now_ms).map(Effect::Publish));
                 (next, effects)
             }
@@ -466,7 +368,7 @@ impl Decider for Decide {
     }
 
     fn declares(&self) -> &[Ask] {
-        &self.asks
+        &[]
     }
 
     fn decide(&self, input: &Input<'_, Carry, Config>) -> Decision<Carry> {

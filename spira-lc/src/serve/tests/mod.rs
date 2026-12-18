@@ -7,6 +7,7 @@ mod composition;
 mod content_writes;
 mod deadline;
 mod drain;
+mod drift_read;
 mod fdstore;
 mod filing;
 mod gc;

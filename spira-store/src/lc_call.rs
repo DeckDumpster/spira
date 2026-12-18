@@ -92,11 +92,8 @@ const SWEEPS: &[&str] = &[
 /// How long a client waits for a sweep: the service's query deadline plus the reply.
 pub const SWEEP_DEADLINE: Duration = Duration::from_secs(12); // batch-job: a sweep the service bounds at its 10 s query deadline
 
-/// The verbs that may call the Margin reader, which the service bounds at its query deadline.
-pub const READER_VERBS: &[&str] = &["change-duty", "close-duty", "grant-duty"];
-
-/// How long a client waits for `argv`: a watch past the service's cut of it, a sweep or a
-/// [`READER_VERBS`] call the service's query deadline, every other verb [`DEADLINE`].
+/// How long a client waits for `argv`: a watch past the service's cut of it, a sweep the
+/// service's query deadline, every other verb [`DEADLINE`].
 pub fn call_wait(argv: &[String]) -> Duration {
     match argv.first().map(String::as_str) {
         Some("watch" | STORE_AWAIT_VERB | FILING_AWAIT_VERB) => {
@@ -104,7 +101,7 @@ pub fn call_wait(argv: &[String]) -> Duration {
                 + WATCH_MARGIN
                 + WATCH_ANSWER
         }
-        Some(v) if SWEEPS.contains(&v) || READER_VERBS.contains(&v) => SWEEP_DEADLINE,
+        Some(v) if SWEEPS.contains(&v) => SWEEP_DEADLINE,
         _ => DEADLINE,
     }
 }
@@ -115,6 +112,42 @@ pub fn wait_ms(argv: &[String]) -> Option<u64> {
         .position(|a| a == "--wait-ms")
         .and_then(|i| argv.get(i + 1))
         .and_then(|v| v.parse::<u64>().ok())
+}
+
+/// How long [`walk_slices`] starts further slices for, inside the deadline of the read walking them.
+const WALK: Duration = Duration::from_secs(2);
+
+/// The revision a `reconcile-content --since-seq` slice read through.
+pub fn through_seq(out: &str) -> Option<u64> {
+    out.lines()
+        .find_map(|l| l.trim().strip_prefix("through-seq: "))
+        .and_then(|n| n.trim().parse().ok())
+}
+
+/// Whether a slice stopped short of the head.
+pub fn more_events(out: &str) -> bool {
+    out.lines().any(|l| l.trim() == "more-events: true")
+}
+
+/// `first` and the slices after it: while the last stopped short, `next` is asked from the
+/// revision it read through. A slice `next` cannot give ends the walk at what was read.
+pub fn walk_slices(first: String, mut next: impl FnMut(u64) -> Option<String>) -> Vec<String> {
+    let started = Instant::now();
+    let mut slices = vec![first];
+    while started.elapsed() < WALK {
+        let Some(from) = slices
+            .last()
+            .filter(|s| more_events(s))
+            .and_then(|s| through_seq(s))
+        else {
+            break;
+        };
+        let Some(slice) = next(from) else {
+            break;
+        };
+        slices.push(slice);
+    }
+    slices
 }
 
 /// How long one call waits: [`call_wait`], cut to a shorter deadline the caller set.
@@ -325,7 +358,6 @@ pub fn is_read(argv: &[String]) -> bool {
             | ["journal", "has-done", ..]
             | ["skuld-depends", ..]
             | ["task-reads"]
-            | ["list-duty-requests"]
             | ["contract-verdict" | FILING_AWAIT_VERB, ..]
     )
 }
@@ -1865,7 +1897,6 @@ mod tests {
             &["ops-refusals", "86400"],
             &["gh-closeout", "pending"],
             &["gh-closeout", "show", "sp-a"],
-            &["list-duty-requests"],
         ] {
             assert!(is_read(&s(r)), "{r:?}");
         }
@@ -1884,7 +1915,6 @@ mod tests {
             &["gh-closeout", "done", "sp-a"],
             &["gh-closeout", "failed", "sp-a"],
             &["gh-closeout", "asked", "sp-a", "sp-ask"],
-            &["grant-duty", "rq-1", "--comment", "c-1"],
             &[],
         ] {
             assert!(!is_read(&s(w)), "{w:?}");

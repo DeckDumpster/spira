@@ -464,11 +464,10 @@ pub fn persona_section(
             lease,
             system_prompt,
             escalation_model: None,
-            claude_config_dir: None,
+            sign_ins: None,
             executor: None,
             launch_policy: Default::default(),
             agent: None,
-            tool: None,
         },
     )
 }

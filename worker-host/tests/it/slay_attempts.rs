@@ -88,7 +88,7 @@ impl Dwarf for Bare {
 }
 
 impl Containers for Bare {
-    fn reap(&self, _: &str) -> Result<Vec<Reaped>, String> {
+    fn reap(&self, _: &str, _: &str) -> Result<Vec<Reaped>, String> {
         Ok(vec![])
     }
 }

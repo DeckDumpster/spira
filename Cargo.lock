@@ -619,6 +619,7 @@ dependencies = [
  "testkit",
  "tower-readings",
  "unit-model",
+ "watchd",
  "watcher-pure",
 ]
 
@@ -687,7 +688,6 @@ dependencies = [
 name = "design-review"
 version = "0.1.0"
 dependencies = [
- "margin-client",
  "runtime",
  "serde",
  "serde_json",
@@ -748,7 +748,6 @@ name = "duty"
 version = "0.1.0"
 dependencies = [
  "lifecycle",
- "margin-client",
  "runtime",
  "serde_json",
  "spira-config",
@@ -798,6 +797,21 @@ name = "dyn-clone"
 version = "1.0.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
+
+[[package]]
+name = "edda"
+version = "1.0.0"
+dependencies = [
+ "jiff",
+ "runtime",
+ "saga",
+ "serde",
+ "serde_json",
+ "spira-config",
+ "spira-otel",
+ "spira-store",
+ "spira-test-id",
+]
 
 [[package]]
 name = "either"
@@ -1154,6 +1168,7 @@ dependencies = [
  "cockpit-collect",
  "deciders",
  "forge",
+ "libc",
  "runtime",
  "serde_json",
  "spira-config",
@@ -2622,6 +2637,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "saga-contract"
+version = "1.0.0"
+dependencies = [
+ "saga",
+ "serde_json",
+ "spira-test-id",
+ "spira-test-support",
+ "testkit",
+ "tree-sitter",
+ "tree-sitter-bash",
+]
+
+[[package]]
 name = "same-file"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3230,7 +3258,6 @@ dependencies = [
  "libc",
  "lifecycle",
  "mail",
- "margin-client",
  "miniz_oxide",
  "opentelemetry-proto",
  "ports",
@@ -3359,10 +3386,12 @@ dependencies = [
  "batcher-cut",
  "decider",
  "deciders",
+ "dwarf",
  "lifecycle",
  "runtime",
  "runtime-host",
  "runtime-watchers",
+ "saga",
  "serde",
  "serde_json",
  "sim",
@@ -3736,6 +3765,7 @@ dependencies = [
  "spira-pub",
  "spira-store",
  "spira-test-id",
+ "strand",
  "system-paths",
  "testkit",
  "toml",
@@ -4754,7 +4784,6 @@ dependencies = [
  "cockpit-ops",
  "cr",
  "deciders",
- "design-review",
  "duty",
  "incident",
  "jiff",

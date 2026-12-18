@@ -1412,6 +1412,42 @@ mod tests {
     }
 
     // covers: UC-safety-fences-30
+    #[test_id(tm7kc2h)]
+    #[test]
+    fn a_skuld_session_that_follows_a_refused_write_hands_its_sheet_in() {
+        use crate::fence::Verdict;
+        let root = system_paths::ROOT;
+        let scratch = std::path::PathBuf::from(format!("{root}run/scratch/sp-a"));
+        let (allow, deny) = shipped("skuld").fenced_rules(&scratch).unwrap();
+        let judged = |kind, name: &str, input: serde_json::Value| {
+            let call = saga::Call {
+                at: 0,
+                work_tree: Some(format!("{root}w")),
+                session: None,
+                id: "c".into(),
+                kind,
+                name: name.into(),
+                input: input.as_object().unwrap().clone(),
+                background: saga::Told::Not,
+                speaker: saga::Speaker::Agent,
+            };
+            crate::tools_fence::judge(&call, &allow, &deny, None, "h")
+        };
+        let write = |path: &str| {
+            let input = serde_json::json!({ "file_path": path });
+            judged(saga::Kind::Edit, "Write", input)
+        };
+        let Verdict::Block(why) = write(&format!("{root}elsewhere/sheet.txt")) else {
+            panic!("a write outside the scratch directory ran");
+        };
+        let (_, dir) = why.split_once("may write to: ").expect(&why);
+        let sheet = format!("{dir}/sheet.txt");
+        assert_eq!(write(&sheet), Verdict::Allow, "{why}");
+        let hand_in = serde_json::json!({ "command": format!("work sheet --body-file {sheet}") });
+        assert_eq!(judged(saga::Kind::Execute, "Bash", hand_in), Verdict::Allow);
+    }
+
+    // covers: UC-safety-fences-30
     #[test_id(t8fjh6l)]
     #[test]
     fn an_enforced_rune_can_run_the_statute_command_its_brief_names() {

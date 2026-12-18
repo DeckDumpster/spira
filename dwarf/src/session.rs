@@ -11,6 +11,7 @@ use spira_config::bounded::Counted as _;
 use spira_config::compile_clock;
 use std::collections::BTreeMap;
 use std::fs::OpenOptions;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, Ordering};
 use std::sync::Arc;
@@ -376,6 +377,10 @@ pub trait Beat: Send + Sync {
     fn fuse(&self) -> String;
     /// `trace_last`, first `n` bytes.
     fn trace_last(&self, n: usize) -> String;
+    /// The session's agent process, whose descendants are its commands; 0: none running.
+    fn agent(&self, stop: &Stop) -> i32 {
+        stop.pgid.load(Ordering::SeqCst)
+    }
     /// The descendants of `agent` (not `agent` itself).
     fn descendants(&self, agent: i32) -> Vec<Proc> {
         descendants(agent)
@@ -528,6 +533,15 @@ impl Drop for StillFile {
     }
 }
 
+/// A watch under way: what the next beat is judged against.
+pub struct Watch {
+    prev: i64,
+    session_start: i64,
+    deadline: i64,
+    seen: Seen,
+    _still: StillFile,
+}
+
 pub struct Heartbeat {
     pub bead: String,
     pub rune: String,
@@ -553,7 +567,7 @@ impl Heartbeat {
     /// command hangs.
     fn watch_still(&self, b: &dyn Beat, stop: &Stop, now: i64, seen: &mut Seen) {
         let progress = b.trace_progress();
-        let agent = stop.pgid.load(Ordering::SeqCst);
+        let agent = b.agent(stop);
         let procs = if agent > 0 {
             b.descendants(agent)
         } else {
@@ -615,19 +629,29 @@ impl Heartbeat {
         let _ = util::write_atomic(&f, deadline.to_string().as_bytes());
     }
 
-    /// The loop. Returns when told to shut down, when a renewal ends it, or after a trip.
-    pub fn run(&self, b: &dyn Beat, stop: &Stop, shutdown: &AtomicBool) -> Option<HbTick> {
-        let mut prev = b.trace_mtime();
+    /// Opens the watch on a session that starts now.
+    pub fn watch(&self, b: &dyn Beat) -> Watch {
+        let prev = b.trace_mtime();
         let session_start = b.now();
-        let mut deadline = session_start + self.lease_s;
+        let deadline = session_start + self.lease_s;
         self.write_lease(deadline);
         self.renew_identity(session_start);
-        let _still = StillFile(self.still_file());
-        let mut seen = Seen {
-            procs: Vec::new(),
-            progress: b.trace_progress(),
-            since: None,
-        };
+        Watch {
+            prev,
+            session_start,
+            deadline,
+            seen: Seen {
+                procs: Vec::new(),
+                progress: b.trace_progress(),
+                since: None,
+            },
+            _still: StillFile(self.still_file()),
+        }
+    }
+
+    /// The loop. Returns when told to shut down, when a renewal ends it, or after a trip.
+    pub fn run(&self, b: &dyn Beat, stop: &Stop, shutdown: &AtomicBool) -> Option<HbTick> {
+        let mut watch = self.watch(b);
         loop {
             let t = Instant::now();
             while t.elapsed() < self.every {
@@ -641,99 +665,108 @@ impl Heartbeat {
                 b.usage(b.now(), true);
                 return None;
             }
-            let cur = b.trace_mtime();
-            let now = b.now();
-            b.usage(now, false);
-            let fuse = b.fuse();
-            self.renew_identity(now);
-            if let Some(feed) = b.feed() {
-                feed.beat(now);
+            if let ControlFlow::Break(ended) = self.beat(b, stop, &mut watch) {
+                return ended;
             }
-            if crate::stop::requested(&self.run, &self.bead) {
-                let (owner, why) = crate::stop::parsed(&self.run, &self.bead);
-                crate::stop::clear(&self.run, &self.bead);
-                if self.is_another_session(owner.as_deref()) {
-                    b.log(&format!(
-                        "{}: {} dropped a stop request made for an earlier session",
-                        self.rune, self.bead
-                    ));
+        }
+    }
+
+    /// One beat, at the time and on the activity `b` answers with. `Break` ends the watch, with
+    /// the trip that ended it if one did.
+    pub fn beat(&self, b: &dyn Beat, stop: &Stop, w: &mut Watch) -> ControlFlow<Option<HbTick>> {
+        let cur = b.trace_mtime();
+        let now = b.now();
+        b.usage(now, false);
+        let fuse = b.fuse();
+        self.renew_identity(now);
+        if let Some(feed) = b.feed() {
+            feed.beat(now);
+        }
+        if crate::stop::requested(&self.run, &self.bead) {
+            let (owner, why) = crate::stop::parsed(&self.run, &self.bead);
+            crate::stop::clear(&self.run, &self.bead);
+            if self.is_another_session(owner.as_deref()) {
+                b.log(&format!(
+                    "{}: {} dropped a stop request made for an earlier session",
+                    self.rune, self.bead
+                ));
+            } else {
+                b.disposition("slain", &why);
+                b.log(&format!(
+                    "{}: {} stop requested — stopping the session",
+                    self.rune, self.bead
+                ));
+                stop.trip(libc::SIGTERM);
+                return ControlFlow::Break(None);
+            }
+        }
+        match hb_tick(
+            w.prev,
+            cur,
+            now,
+            w.deadline,
+            stop.harness_wait.load(Ordering::SeqCst) != 0,
+            if fuse.is_empty() { "?" } else { &fuse },
+            self.wall_min,
+            w.session_start,
+        ) {
+            HbTick::Renew => {
+                w.prev = cur;
+                w.deadline = now + self.lease_s;
+                self.write_lease(w.deadline);
+            }
+            HbTick::Lapse => {
+                let last = b.trace_last(200);
+                let quiet = now - cur;
+                let last = if last.is_empty() {
+                    "?".to_string()
                 } else {
-                    b.disposition("slain", &why);
-                    b.log(&format!(
-                        "{}: {} stop requested — stopping the session",
-                        self.rune, self.bead
-                    ));
-                    stop.trip(libc::SIGTERM);
-                    return None;
-                }
+                    last
+                };
+                b.disposition("lapsed", &format!("{quiet}\t{last}"));
+                b.log(&format!(
+                    "{}: {} lease lapsed (trace quiet {quiet}s, last: {last}) — killing",
+                    self.rune, self.bead
+                ));
+                stop.trip(libc::SIGTERM);
+                return ControlFlow::Break(Some(HbTick::Lapse));
             }
-            match hb_tick(
-                prev,
-                cur,
-                now,
-                deadline,
-                stop.harness_wait.load(Ordering::SeqCst) != 0,
-                if fuse.is_empty() { "?" } else { &fuse },
-                self.wall_min,
-                session_start,
-            ) {
-                HbTick::Renew => {
-                    prev = cur;
-                    deadline = now + self.lease_s;
-                    self.write_lease(deadline);
-                }
-                HbTick::Lapse => {
-                    let last = b.trace_last(200);
-                    let quiet = now - cur;
-                    let last = if last.is_empty() {
-                        "?".to_string()
-                    } else {
-                        last
-                    };
-                    b.disposition("lapsed", &format!("{quiet}\t{last}"));
-                    b.log(&format!(
-                        "{}: {} lease lapsed (trace quiet {quiet}s, last: {last}) — killing",
-                        self.rune, self.bead
-                    ));
-                    stop.trip(libc::SIGTERM);
-                    return Some(HbTick::Lapse);
-                }
-                HbTick::Thrash => {
-                    let dsess = (now - session_start) / 60;
-                    let last = b.trace_last(300);
-                    let last = if last.is_empty() {
-                        "no last action".to_string()
-                    } else {
-                        last
-                    };
-                    b.disposition("thrash", &last);
-                    b.log(&format!(
+            HbTick::Thrash => {
+                let dsess = (now - w.session_start) / 60;
+                let last = b.trace_last(300);
+                let last = if last.is_empty() {
+                    "no last action".to_string()
+                } else {
+                    last
+                };
+                b.disposition("thrash", &last);
+                b.log(&format!(
                         "{}: {} deliverable stalled {fuse}m session {dsess}m (wall {}m) — requeueing for thrash",
                         self.rune, self.bead, self.wall_min
                     ));
-                    stop.trip(libc::SIGTERM);
-                    return Some(HbTick::Thrash);
-                }
-                HbTick::Ok => {}
-            }
-            self.watch_still(b, stop, now, &mut seen);
-            if !b.renew(now + self.lease_s) {
-                return None;
-            }
-            b.overlaps();
-            if let Some(why) = b.sent_back() {
-                b.log(&format!(
-                    "{}: {} was sent back ({why}) while this session ran — stopping it",
-                    self.rune, self.bead
-                ));
-                stop.mark_sent_back(&why);
                 stop.trip(libc::SIGTERM);
-                return None;
+                return ControlFlow::Break(Some(HbTick::Thrash));
             }
-            if let Some(feed) = b.feed() {
-                feed.renewal(now, b.renewal_outcome());
-            }
+            HbTick::Ok => {}
         }
+        self.watch_still(b, stop, now, &mut w.seen);
+        if !b.renew(now + self.lease_s) {
+            return ControlFlow::Break(None);
+        }
+        b.overlaps();
+        if let Some(why) = b.sent_back() {
+            b.log(&format!(
+                "{}: {} was sent back ({why}) while this session ran — stopping it",
+                self.rune, self.bead
+            ));
+            stop.mark_sent_back(&why);
+            stop.trip(libc::SIGTERM);
+            return ControlFlow::Break(None);
+        }
+        if let Some(feed) = b.feed() {
+            feed.renewal(now, b.renewal_outcome());
+        }
+        ControlFlow::Continue(())
     }
 }
 

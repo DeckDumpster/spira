@@ -88,8 +88,12 @@ pub struct State {
     pub local_refusal: Option<String>,
     /// The launch profile the claimed bead runs on, recorded on its row.
     pub launch: Option<lifecycle::bead::LaunchAssignment>,
-    /// The rune's configured Claude config directory, once `main` has found a sign-in in it.
+    /// The Claude config directory the session signs in on, once `main` has found a sign-in in it.
     pub claude_config_dir: Option<PathBuf>,
+    /// `persona.<rune>.sign_ins`, as listed.
+    pub sign_ins: Vec<spira_config::SignInEntry>,
+    /// The sign-in of another tool the session runs on; `None` runs it on Claude Code.
+    pub tool_sign_in: Option<restrict::SignIn>,
     /// Whether this machine's sign-in and agent are checked for the run: a persona with a `local`
     /// launch.
     pub controller_checked: bool,
@@ -126,12 +130,16 @@ pub struct State {
     pub result_pending: Option<String>,
     /// The claude session id this run launched or resumed (empty before launch).
     pub session_id: String,
+    /// The session carries on an earlier one, so its first request holds that conversation.
+    pub resumed: bool,
     pub session_rc: i32,
     /// The launcher call's own wall time; `None` when no session launched, where
     /// [`State::claimed_at`] stands in.
     pub session_wall_s: Option<i64>,
     /// The clock when the launcher returned; `None` when no session launched.
     pub session_exited_at: Option<i64>,
+    /// The claim was taken before the session began: the row and its charge are not this run's.
+    pub claim_lost: bool,
     /// When this run's bead reached SUBMITTED, as the lifecycle row recorded it at teardown.
     pub submitted_at: Option<i64>,
     /// The clock at the claim; the wall time of a run that ended before any launch.
@@ -547,6 +555,7 @@ impl<'a> Run<'a> {
         self.ledger
             .done(self.now(), self.f(), &self.s.bead, rc, status, &fields);
         self.meter_after_submit(status);
+        self.meter_first_request(&fields);
         trace::tsd_dwarf_session(
             self.d.exec,
             &self.run_dir().display().to_string(),
@@ -557,6 +566,17 @@ impl<'a> Run<'a> {
             &fields,
         );
         self.rapid_recur_check();
+    }
+
+    fn meter_first_request(&self, fields: &ledger::SessionFields) {
+        let Some(tokens) = fields.first_request_tok.filter(|_| !self.s.resumed) else {
+            return;
+        };
+        spira_otel::metrics::process::gauge(
+            "dwarf_first_request_tokens",
+            tokens as f64,
+            &[("rune", self.f()), ("repo", &self.s.repo_name)],
+        );
     }
 
     /// A submitted run's two holds on its build slot after `work submit`: the session still
@@ -672,14 +692,7 @@ impl<'a> Run<'a> {
     /// released and held for the Concierge, unless the claim was directed.
     pub(crate) fn escalation_gate(&mut self, id: &str) -> Option<i32> {
         use spira_config::escalation::{self, Tier};
-        let o = self
-            .d
-            .exec
-            .exec("spira-claim", &s(&["rejections", id]), None, None);
-        let st: escalation::Standing = o
-            .success()
-            .then(|| serde_json::from_str(o.stdout.trim()).ok())
-            .flatten()?;
+        let st = self.standing(id)?;
         match escalation::tier(&st) {
             Tier::Normal => None,
             Tier::Stronger => {
@@ -734,7 +747,7 @@ impl<'a> Run<'a> {
 
     /// `phase` swallows the machine's refusal, so read the row once at the session boundary:
     /// a claim taken away is not spent on a model session. An unreadable row proceeds.
-    pub(crate) fn confirm_claim_held(&self) -> Result<(), Abort> {
+    pub(crate) fn confirm_claim_held(&mut self) -> Result<(), Abort> {
         let Some(row) = self.lc_bead(&self.s.bead) else {
             return Ok(());
         };
@@ -749,7 +762,7 @@ impl<'a> Run<'a> {
             row.state,
             row.holder.as_deref().unwrap_or("null")
         ));
-        self.ledger_done(0, "claim-lost");
+        self.s.claim_lost = true;
         Err(Abort::Exit(0, String::new()))
     }
 
@@ -803,15 +816,25 @@ impl<'a> Run<'a> {
         let (any_local, any_registered) = self.launch_kinds();
         self.s.controller_checked = any_local;
         self.s.tolerates_local_refusal = any_registered;
-        if !self.s.controller_checked {
+        self.s.sign_ins = conf::persona_sign_ins(self.f(), &spec)?;
+        // A registered executor holds its own sign-ins; which tool it runs is still picked here.
+        let other_tools = !self
+            .s
+            .sign_ins
+            .iter()
+            .all(spira_config::SignInEntry::is_claude);
+        if !self.s.controller_checked && !other_tools {
             return Ok(());
         }
         let signed = restrict::sign_in_checked(
             self.f(),
             &spec,
+            &self.s.sign_ins,
             self.run_dir(),
             &self.conf.capacity_pause(),
             self.now(),
+            Some(self.d.exec),
+            self.s.controller_checked,
         );
         let signed = match signed {
             Ok(s) => s,
@@ -827,8 +850,146 @@ impl<'a> Run<'a> {
         if let Some(line) = signed.as_ref().and_then(|s| s.pick_line.as_deref()) {
             self.log(line);
         }
-        self.s.claude_config_dir = signed.map(|s| s.dir);
+        self.adopt_sign_in(signed);
+        if !self.s.controller_checked {
+            self.s.claude_config_dir = None;
+        }
         Ok(())
+    }
+
+    fn adopt_sign_in(&mut self, signed: Option<restrict::SignIn>) {
+        self.s.claude_config_dir = signed
+            .as_ref()
+            .and_then(restrict::SignIn::claude_dir)
+            .map(Path::to_path_buf);
+        self.s.tool_sign_in = signed.filter(|s| s.tool.is_some());
+    }
+
+    /// The store's record of `id`, raw and as its row.
+    fn shown(&self, id: &str) -> (String, Option<bd::BeadRow>) {
+        let raw = bd::json(self.d.bd, &["show", id]);
+        let row = bd::first_row(&raw).filter(|r| r.id == id);
+        (raw, row)
+    }
+
+    /// The sign-in a claim of `id` takes instead of the rune's pick, when the item may not run on
+    /// every listed one: sent back twice, it runs on Claude Code; in a repository a tool leaves
+    /// out, never on that tool. `Ok(None)` leaves the pick standing; `Err` passes the item over.
+    pub(crate) fn sign_in_for(
+        &self,
+        id: &str,
+        registered: bool,
+    ) -> Result<Option<restrict::SignIn>, String> {
+        use spira_config::escalation::{self, Tier};
+        use spira_config::SignInEntry;
+        let listed = &self.s.sign_ins;
+        if listed.iter().all(SignInEntry::is_claude) {
+            return Ok(None);
+        }
+        let spec = self.conf.s(spira_config::process::TOML_ENV);
+        let doc = spira_config::load(Path::new(&spec))?;
+        // An item whose send-backs cannot be read is treated as sent back twice.
+        let claude_only = self
+            .standing(id)
+            .is_none_or(|st| escalation::tier(&st) != Tier::Normal);
+        let (_, row) = self.shown(id);
+        let Some(row) = row else {
+            return Err(format!(
+                "{id}: its repository cannot be read, so no sign-in can be chosen for it"
+            ));
+        };
+        let repo = row
+            .label_value("repo:")
+            .unwrap_or_else(|| self.conf.repos.home_repo().to_string());
+        let allowed: Vec<SignInEntry> = listed
+            .iter()
+            .filter(|e| {
+                if e.is_claude() {
+                    return true;
+                }
+                let left_out = doc
+                    .tool
+                    .get(&e.tool)
+                    .and_then(|t| t.left_out_repos.as_ref())
+                    .map(|l| l.items().to_vec())
+                    .unwrap_or_default();
+                // A misspelled name leaves nothing out, so it keeps the tool off every item.
+                if let Some(unknown) = left_out.iter().find(|r| self.conf.repos.root(r).is_none()) {
+                    self.log(&format!(
+                        "{}: tool.{}.left_out_repos names {unknown:?}, which is no registered repository — {} takes no item until it does",
+                        self.f(),
+                        e.tool,
+                        e.tool
+                    ));
+                    return false;
+                }
+                !claude_only && !left_out.contains(&repo)
+            })
+            .cloned()
+            .collect();
+        if allowed.len() == listed.len() {
+            return Ok(None);
+        }
+        let why = if claude_only {
+            "it was sent back twice, so it runs on Claude Code".to_string()
+        } else {
+            format!("a tool leaves repo:{repo} out")
+        };
+        if allowed.is_empty() {
+            return Err(format!(
+                "{id}: passed over — {why}, and persona.{}.sign_ins lists no sign-in it may run on",
+                self.f()
+            ));
+        }
+        let signed = restrict::sign_in_checked(
+            self.f(),
+            &spec,
+            &allowed,
+            self.run_dir(),
+            &self.conf.capacity_pause(),
+            self.now(),
+            Some(self.d.exec),
+            !registered,
+        )
+        .map_err(|e| format!("{id}: passed over — {}", e.text))?;
+        if let Some(signed) = &signed {
+            if let Some(dir) = signed.claude_dir().filter(|_| !registered) {
+                let entry = SignInEntry {
+                    tool: spira_config::CLAUDE_TOOL.to_string(),
+                    path: dir.to_path_buf(),
+                };
+                if !restrict::sign_in_open(
+                    self.f(),
+                    &entry,
+                    &self.conf.capacity_pause(),
+                    self.now(),
+                ) {
+                    return Err(format!(
+                        "{id}: passed over — {why}, and that account is out of capacity"
+                    ));
+                }
+            }
+            self.log(&format!(
+                "{}: {id}: {why}{}",
+                self.f(),
+                signed
+                    .pick_line
+                    .as_deref()
+                    .map(|l| format!("; {l}"))
+                    .unwrap_or_default()
+            ));
+        }
+        Ok(signed)
+    }
+
+    fn standing(&self, id: &str) -> Option<spira_config::escalation::Standing> {
+        let o = self
+            .d
+            .exec
+            .exec("spira-claim", &s(&["rejections", id]), None, None);
+        o.success()
+            .then(|| serde_json::from_str(o.stdout.trim()).ok())
+            .flatten()
     }
 
     /// Whether any launch this persona can be given runs on `local`, and whether any runs on a
@@ -1062,7 +1223,11 @@ impl<'a> Run<'a> {
 
     /// The account out of capacity (or its pause file unreadable): nothing could run, so no claim.
     fn capacity_decline(&mut self) -> Option<i32> {
-        if self.s.launch_policy.is_some() || self.s.persona_executor.is_some() {
+        // Only a Claude sign-in is ever out of capacity.
+        if self.s.launch_policy.is_some()
+            || self.s.persona_executor.is_some()
+            || self.s.tool_sign_in.is_some()
+        {
             return None;
         }
         match self.capacity_check().state {
@@ -1189,6 +1354,7 @@ impl<'a> Run<'a> {
         let mut stacks = std::collections::BTreeMap::new();
         let mut assigned = std::collections::BTreeMap::new();
         let mut judged = Judged::default();
+        let mut instead = std::collections::BTreeMap::new();
         let mut stack_refusals = Vec::new();
         let (won, logs, unreachable) = claim::lc_claim_loop(
             ids,
@@ -1238,6 +1404,25 @@ impl<'a> Run<'a> {
                     let registered = launch
                         .as_ref()
                         .map_or(self.s.persona_executor.is_some(), |l| l.registered);
+                    let chosen = match self.sign_in_for(id, registered) {
+                        Ok(c) => c,
+                        Err(reason) => {
+                            return claim::Attempt {
+                                rc: claim::LC_SKIPPED,
+                                reason,
+                            }
+                        }
+                    };
+                    let account = match &chosen {
+                        Some(c) => c.claude_dir(),
+                        None => self.s.claude_config_dir.as_deref(),
+                    }
+                    .filter(|_| !registered)
+                    .map(|d| d.display().to_string())
+                    .unwrap_or_default();
+                    if let Some(c) = chosen {
+                        instead.insert(id.to_string(), c);
+                    }
                     let mut claim_args = s(&[
                         id,
                         &holder,
@@ -1247,13 +1432,7 @@ impl<'a> Run<'a> {
                         &p.stack_max_depth.to_string(),
                         &self.rune.name,
                         &directs,
-                        &self
-                            .s
-                            .claude_config_dir
-                            .as_deref()
-                            .filter(|_| !registered)
-                            .map(|d| d.display().to_string())
-                            .unwrap_or_default(),
+                        &account,
                     ]);
                     if !launch_json.is_empty() {
                         claim_args.push(launch_json);
@@ -1314,6 +1493,12 @@ impl<'a> Run<'a> {
             return Ok(None);
         };
         self.s.stack = stacks.remove(&id).unwrap_or_default();
+        if let Some(signed) = instead.remove(&id) {
+            self.adopt_sign_in(Some(signed));
+            if self.s.persona_executor.is_some() {
+                self.s.claude_config_dir = None;
+            }
+        }
         if let Some(l) = assigned.remove(&id) {
             if l.executor != spira_config::LOCAL_EXECUTOR {
                 self.s.claude_config_dir = None;
@@ -1337,8 +1522,7 @@ impl<'a> Run<'a> {
         let mut raw = String::new();
         let mut row = None;
         for i in 1..=tries {
-            raw = bd::json(self.d.bd, &["show", &id]);
-            row = bd::first_row(&raw).filter(|r| r.id == id);
+            (raw, row) = self.shown(&id);
             if row.is_some() {
                 break;
             }
@@ -1919,6 +2103,16 @@ impl<'a> Run<'a> {
             bead: bead.map(str::to_string),
             direction,
         };
+        if let Some(bead) = bead.filter(|_| !self.own_unit.is_empty()) {
+            let noted =
+                spira_config::session_containers::note_unit(self.run_dir(), &self.own_unit, bead);
+            if let Err(e) = noted {
+                self.log(&format!(
+                    "{}: {bead}: unit not recorded, so its end cannot find its containers: {e}",
+                    self.f()
+                ));
+            }
+        }
         let path = unit_model::fleet::start_record(pidfile);
         let written = serde_json::to_vec(&record)
             .map_err(std::io::Error::from)
@@ -2799,6 +2993,8 @@ impl<'a> Run<'a> {
         a.extend(s(&["--model", &model]));
         let scratch = Self::session_scratch(self.run_dir(), &self.s.bead);
         a.extend(self.rune.permission_args(&scratch));
+        // No server the sign-in's account or config directory holds: only one named on this argv.
+        a.push("--strict-mcp-config".into());
         let rules = self.rune.fenced_rules(&scratch);
         if self.rune.project_instructions == "none" {
             a.extend(s(&["--setting-sources", "user"]));
@@ -2849,13 +3045,16 @@ impl<'a> Run<'a> {
     /// is rewritten to carry the instructions ahead of the task.
     fn acp_launch(
         &self,
-        name: &str,
-        tool: &spira_config::ToolSection,
+        signed: &restrict::SignIn,
         work: &Path,
         sys_file: &Path,
         task_file: &mut PathBuf,
         saga: &Path,
     ) -> Result<acp::Launch, String> {
+        let (name, tool) = signed
+            .tool
+            .as_ref()
+            .ok_or("a Claude sign-in takes no tool adapter")?;
         let release = self.home().parent().unwrap_or(self.home());
         spira_config::pin::hold_or_warn(release);
         spira_otel::metrics::process::event("attempt", &[("rune", self.f()), ("model", name)]);
@@ -2876,7 +3075,9 @@ impl<'a> Run<'a> {
             )
         };
         acp::Launch::new(acp::Ask {
+            name,
             tool,
+            signin: &signed.dir,
             bead: &self.s.bead,
             id_prefix: &self.conf.s("SPIRA_ID_PREFIX"),
             run: self.run_dir(),
@@ -3003,9 +3204,7 @@ impl<'a> Run<'a> {
         }
         let sys_file = self.run_dir().join(format!("{bead}.system.md"));
         let mut task_file = self.run_dir().join(format!("{bead}.task.md"));
-        let spec_toml = self.conf.s(spira_config::process::TOML_ENV);
-        let tool =
-            spira_config::persona_tool(&spec_toml, &self.rune.name).map_err(Abort::Harness)?;
+        let tool = self.s.tool_sign_in.clone();
         let logged = saga::saga_path(&logf);
         let mut acp = None;
         let (mut argv, agent) = match &tool {
@@ -3014,9 +3213,9 @@ impl<'a> Run<'a> {
                 argv.extend(self.checkpoint_args(work, &task_file));
                 (argv, self.agent_bin().map_err(Abort::Harness)?)
             }
-            Some((name, tool)) => {
+            Some(signed) => {
                 let launch = self
-                    .acp_launch(name, tool, work, &sys_file, &mut task_file, &logged)
+                    .acp_launch(signed, work, &sys_file, &mut task_file, &logged)
                     .map_err(Abort::Harness)?;
                 let (program, args) = launch.command();
                 acp = Some(launch);
@@ -3033,8 +3232,8 @@ impl<'a> Run<'a> {
                 )
             })
             .flatten();
-        if let Some((name, _)) = &site {
-            pilgrim_site::allow_server(&mut argv, name);
+        if let Some((name, url)) = &site {
+            pilgrim_site::attach_server(&mut argv, name, url);
         }
         let mut login = String::new();
         let (prog, args, mut spec_env) = {
@@ -3080,6 +3279,13 @@ impl<'a> Run<'a> {
                     .as_deref()
                     .map(restrict::sign_in_pair),
             );
+            if tool.is_none() {
+                let model = self.session_model().map_err(Abort::Harness)?;
+                model_env.insert(
+                    system_paths::boxed::RAN_ENV.to_string(),
+                    saga::ran(saga_claude::TOOL, Some(&model)),
+                );
+            }
             if self.rune.name == pilgrim_site::RUNE {
                 if site.is_some() {
                     login = spira_config::release_env::tool("pilgrim-login")
@@ -3196,6 +3402,9 @@ impl<'a> Run<'a> {
         pilgrim_site::close(self.d.exec, signin.as_ref());
         self.s.session_exited_at = Some(exited);
         self.s.session_wall_s = Some((exited - launched).max(0));
+        if let Some(ran) = saga::read_ran(&logged, &self.conf.trace_mark()) {
+            self.record_fact(fact_kind::RAN, &ran);
+        }
         // Interrupted: bash's trap ran before `SESSION_RC=$rc`, so SESSION_RC stays 0.
         self.check_stop()?;
         if acp.is_some() && rc == i32::from(saga_acp::HARNESS_EXIT) {
@@ -3502,6 +3711,7 @@ impl<'a> Run<'a> {
                     self.f(),
                     session.id
                 ));
+                self.s.resumed = true;
                 let args = s(&["--resume", &session.id]);
                 (session.id, args)
             }
@@ -3996,6 +4206,9 @@ pub fn fence_commands(
     out
 }
 
+/// Turns off the skills the account syncs down and those the agent program ships.
+const OWN_SKILLS_ONLY: &str = r#""disableBundledSkills": true, "syncClaudeAiSkills": false, "skillOverrides": {"plugin-authoring": "off"}"#;
+
 /// `dwarf_settings`: the --settings JSON, spelled as python's json.dumps spells it.
 pub fn dwarf_settings(
     home: &Path,
@@ -4074,7 +4287,7 @@ pub fn dwarf_settings(
         })
         .unwrap_or_default();
     format!(
-        "{{\"hooks\": {{{hooks}}}, \"env\": {{\"BASH_DEFAULT_TIMEOUT_MS\": \"1800000\", \"BASH_MAX_TIMEOUT_MS\": \"3600000\", \"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS\": \"1\"{prefix}}}}}"
+        "{{{OWN_SKILLS_ONLY}, \"hooks\": {{{hooks}}}, \"env\": {{\"BASH_DEFAULT_TIMEOUT_MS\": \"1800000\", \"BASH_MAX_TIMEOUT_MS\": \"3600000\", \"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS\": \"1\"{prefix}}}}}"
     )
 }
 

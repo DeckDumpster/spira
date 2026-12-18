@@ -55,6 +55,7 @@ Other verbs:
 | `lint [--verify] <tip> [<repo>]` | Run the tiers a repository lists under `lint` in its declaration against that exact tip and record a pass for it. A repository that declares none records `none`; a declaration Git cannot read is a fault, never an absent one. `--verify` only reads the record. Exit 1 red, 2 fault; a fault records nothing. |
 | `owed <tip> <repo>` | Say which declared tiers a tip's diff obliges it to have passed, from each tier's `paths`. |
 | `preflight --suites <list> [--dir <d>]` | Check that the host has what the suites' `# host-requires:` headers name. Exit 1 missing, 2 usage. |
+| `session-reap (--bead <id> \| --unit <name>) [--ending [<holder>]]` | Remove one builder session's containers. See "A session's containers" below. Exit 1 when it fell short, 2 usage. |
 | `status [--json] <results-dir>` | Print the state of a run, its suites and its verdict, from its event file and nothing else. |
 | `container up\|down\|exec\|probe\|tag\|image\|publish\|prune` | Manage the fixture container and its image. See "The container driver" below. |
 | `testdb ...` | Manage throwaway test databases. See "Test databases" below. |
@@ -146,6 +147,28 @@ usage or a config value that does not resolve.
 
 `bd-meter --install <home>` links shims that record how long each store command takes into the file named by
 `SPIRA_BD_LOG`.
+
+## A session's containers
+
+`session-reap` takes the containers `testenv` recorded for the session (`<run>/session-containers`) and every
+other container, running or stopped, that is the session's, so one started by hand goes too. It asks the selected
+backend and judges each container as it removes it. A container names a bead by a whole path segment under
+`<run>/worktree/`, the bead's worktree or its gate tree, in its mounts, working directory, create command,
+labels, command or entrypoint; the leftover check reads the same fields through the same code.
+
+- A container that names the gate tree, or that `testenv` started and recorded for no session, is a gate's or
+  round's own: it is left while one of that bead is live.
+- A container that also names another bead is left while that bead has a live session, gate run or round.
+- A live session's containers are left. `--unit`, and `--bead` with `--ending <holder>`, are a session's own end:
+  that session is not live, a manual hold on its bead keeps nothing, and when a later one of the bead is, a container created before it began is still
+  taken. Without them, a live session keeps everything.
+- The harness's fixture and warm containers are left.
+- A dwarf records its unit's bead in `<run>/session-units/<unit>`, which outlives its pidfile; `--unit` reads it
+  and then removes it.
+
+Each is printed as `removed <name>`, `failed <name>` or `left <name>: <reason>`; a listing that fails is printed
+as `unlisted <error>`. Exit 1 for a container that would not go, one whose owner cannot be told, or a failed
+listing. A container naming no worktree or gate tree belongs to no session.
 
 ## State it owns
 

@@ -1225,21 +1225,30 @@ fn merge_dated(
     }
     let mut merged: std::collections::BTreeMap<String, Version> = main.into_iter().collect();
     let mut filed = std::collections::BTreeMap::new();
-    for (_, files) in reached {
-        for f in files {
-            for (k, v) in f.range(
-                &dated::ReadAs {
-                    slot: snap.slot,
-                    deadline,
-                },
-                lo,
-                hi,
-                limit,
-                snap.head,
-                state,
-            )? {
-                filed.entry(k).or_insert(v);
-            }
+    let mut files: Vec<_> = reached
+        .into_iter()
+        .flat_map(|(_, files)| files)
+        .map(|f| (f.first_key(), f))
+        .collect();
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    for (first, f) in files {
+        // A full page ending below a file's first key takes nothing from it or any later one.
+        let last = limit.checked_sub(1).and_then(|n| filed.keys().nth(n));
+        if first.zip(last).is_some_and(|(first, last)| first > *last) {
+            break;
+        }
+        for (k, v) in f.range(
+            &dated::ReadAs {
+                slot: snap.slot,
+                deadline,
+            },
+            lo,
+            hi,
+            limit,
+            snap.head,
+            state,
+        )? {
+            filed.entry(k).or_insert(v);
         }
     }
     merged.extend(filed);
@@ -3802,6 +3811,8 @@ mod tests {
                     statements.load(Ordering::SeqCst),
                 )
             };
+            let page = asked(&|| b.range("events/", None, 2, 5).unwrap().len());
+            assert_eq!(page, (2, 2, 2), "a full page reads no later day file");
             let after = |r: u64| {
                 b.range("events/", Some(&state_store::events_key(r)), 100, 5)
                     .unwrap()

@@ -505,6 +505,9 @@ pub struct Meta {
 /// The tail of one dwarf's saga: its last meaningful lines and the saga's mtime.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Tail {
+    /// The tool and model of the attempt, as `saga::ran` says it; `None` before its saga opens.
+    #[serde(default)]
+    pub ran: Option<String>,
     pub lines: Vec<String>,
     pub mtime: i64,
 }
@@ -1064,6 +1067,9 @@ pub struct Item {
     pub claim: String,
     pub state: String,
     pub persona: String,
+    /// A live session only: the tool and model running it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ran: String,
     pub rework: bool,
     #[serde(default)]
     pub repo: String,
@@ -2619,6 +2625,11 @@ pub fn view(s: &Snapshot) -> View {
 
     let with_tail = |mut it: Item, r: &Row| {
         if r.holder.is_some() {
+            it.ran = s
+                .tails
+                .get(&r.id)
+                .and_then(|t| t.ran.clone())
+                .unwrap_or_default();
             match s.tails.get(&r.id) {
                 Some(t) if !t.lines.is_empty() => {
                     let a = s.now - t.mtime;
@@ -3146,7 +3157,7 @@ pub fn render(v: &View, width: usize) -> Vec<String> {
             i.age,
             i.note
         ));
-        out.push(format!("  {D}{:<9}{R}", cut(&i.persona, 9)));
+        out.push(format!("  {D}{:<9} {}{R}", cut(&i.persona, 9), i.ran));
         let c = match i.out_level.as_str() {
             "bad" => RED,
             "warn" => YEL,
@@ -5025,6 +5036,7 @@ mod tests {
     #[test]
     fn a_fresh_tail_shows_its_lines_and_age_in_pane_and_page() {
         let s = working(Some(Tail {
+            ran: None,
             lines: vec!["one".into(), "two".into()],
             mtime: 100_000 - 120,
         }));
@@ -5050,6 +5062,7 @@ mod tests {
             (20 * 60, "bad", RED),
         ] {
             let v = view(&working(Some(Tail {
+                ran: None,
                 lines: vec!["x".into()],
                 mtime: 100_000 - age_s,
             })));
@@ -5080,6 +5093,7 @@ mod tests {
         s.tails.insert(
             "sp-w".into(),
             Tail {
+                ran: None,
                 lines: vec!["x".into()],
                 mtime: 1,
             },

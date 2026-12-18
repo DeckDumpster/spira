@@ -277,15 +277,6 @@ impl Margin for FakeMargin {
         })
     }
 
-    fn post_version(&self, document: &str, text: &str) -> Result<u64, String> {
-        self.gate("POST /api/documents/{doc_id}/versions")?;
-        let mut s = self.0.borrow_mut();
-        let next = s.latest(document) + 1;
-        s.texts
-            .insert((document.to_string(), next), text.to_string());
-        Ok(next)
-    }
-
     fn collection(&self, id: &str) -> Result<CollectionInfo, String> {
         self.gate("GET /api/collections/{id}")?;
         let s = self.0.borrow();

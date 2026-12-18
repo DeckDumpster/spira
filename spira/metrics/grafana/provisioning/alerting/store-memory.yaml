@@ -1,0 +1,73 @@
+# worker-host pushes the store unit's memory every minute; no series (the store stopped, or a host
+# that runs none) reads as OK. A kill is pushed once by the unit's stop step, and the lookback
+# holds it over several evaluations.
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: store-memory
+    folder: Spira
+    interval: 5m
+    rules:
+      # Each branch is a fraction: the server's own memory of its target, and what the kernel cannot
+      # take back (own memory and files in RAM) of the hard stop.
+      - uid: spira-store-memory-near-limit
+        title: The bead store's memory stays near its limit
+        condition: C
+        noDataState: OK
+        execErrState: OK
+        for: 10m
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: |-
+                label_replace(max(last_over_time(spira_store_memory_bytes{part="own"}[5m])) / max(last_over_time(spira_store_memory_limit_bytes{limit="target"}[5m])), "why", "its own memory is near its target", "", "")
+                or
+                label_replace(sum(max by (part) (last_over_time(spira_store_memory_bytes{part=~"own|ram_files"}[5m]))) / max(last_over_time(spira_store_memory_limit_bytes{limit="hard"}[5m])), "why", "its own memory and files in RAM are near the hard stop", "", "")
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0.9] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-store-memory-near-limit
+          spira_escalate_after: 1h
+        annotations:
+          summary: 'The bead store is short of memory: {{ $labels.why }}'
+          runbook: sop-store-memory-near-limit
+      - uid: spira-store-killed-for-memory
+        title: The bead store was killed for want of memory
+        condition: C
+        noDataState: OK
+        execErrState: OK
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 900, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: max(count_over_time(spira_store_oom_kill[15m]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-store-killed-for-memory
+          spira_escalate_after: 1h
+        annotations:
+          summary: 'The bead store was OOM-killed and restarted'
+          runbook: sop-store-killed-for-memory

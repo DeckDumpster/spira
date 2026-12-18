@@ -1372,6 +1372,20 @@ fn event_seq_through_a_revision_answers_and_reads_that_slice_alone() {
         serde_json::json!({ "seq": head, "keys": ["sp-299"] }),
         "a slice past the head ends at the head"
     );
+    let limited = |from: u64, limit: &str| {
+        call(
+            &s,
+            &["event-seq", "--since", &from.to_string(), "--limit", limit],
+        )
+    };
+    assert_eq!(
+        limited(since, "2"),
+        serde_json::json!({ "seq": through, "keys": ["sp-7", "sp-9"], "more": true })
+    );
+    assert_eq!(
+        limited(head - 1, "2"),
+        serde_json::json!({ "seq": head, "keys": ["sp-299"] })
+    );
 }
 
 /// Over-broad-scopes #10 (sp-ipwlic): one watch names several prefixes, so a watcher of three
