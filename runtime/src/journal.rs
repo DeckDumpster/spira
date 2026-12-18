@@ -133,6 +133,10 @@ impl BootReads for () {
 pub trait Journal: Send + Sync {
     /// Ship `ev` to the event history, best effort, ahead of the turn's commit.
     fn record(&self, ev: &Event);
+    /// Ship `ev` to the history as an event no turn carries and no restart replays.
+    fn record_memory_only(&self, _ev: &Event) {}
+    /// Say that the turn which made the events `ids` is committed; `at` is the engine's clock.
+    fn committed(&self, _ids: &[String], _at: u64) {}
     fn boot(&self) -> Result<Boot>;
     /// [`Journal::boot`], telling `reads` of each read it makes of the store.
     fn boot_heard(&self, reads: &dyn BootReads) -> Result<Boot> {
@@ -158,6 +162,8 @@ pub trait Journal: Send + Sync {
 #[derive(Default)]
 struct Mem {
     log: Vec<Event>,
+    memory_only: Vec<String>,
+    committed: Vec<String>,
     commits: Vec<Turn>,
     state: BTreeMap<(String, String), StateRow>,
     effects: BTreeMap<(String, String), EffectRow>,
@@ -182,6 +188,16 @@ impl MemJournal {
     /// Every event recorded, in order.
     pub fn log(&self) -> Vec<Event> {
         self.lock().log.clone()
+    }
+
+    /// The ids of the memory-only events recorded, in order.
+    pub fn memory_only_ids(&self) -> Vec<String> {
+        self.lock().memory_only.clone()
+    }
+
+    /// The ids of the events whose turn was said committed, in order.
+    pub fn committed_ids(&self) -> Vec<String> {
+        self.lock().committed.clone()
     }
 
     /// Every turn committed, in order.
@@ -221,6 +237,14 @@ impl MemJournal {
 impl Journal for MemJournal {
     fn record(&self, ev: &Event) {
         self.lock().log.push(ev.clone());
+    }
+
+    fn record_memory_only(&self, ev: &Event) {
+        self.lock().memory_only.push(ev.id.0.clone());
+    }
+
+    fn committed(&self, ids: &[String], _at: u64) {
+        self.lock().committed.extend_from_slice(ids);
     }
 
     fn boot(&self) -> Result<Boot> {
@@ -382,6 +406,12 @@ impl Journal for FaultyJournal {
     }
     fn shipped(&self) -> Option<ShipCounts> {
         self.inner.shipped()
+    }
+    fn record_memory_only(&self, ev: &Event) {
+        self.inner.record_memory_only(ev)
+    }
+    fn committed(&self, ids: &[String], at: u64) {
+        self.inner.committed(ids, at)
     }
 }
 

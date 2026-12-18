@@ -1,6 +1,6 @@
-//! The scheduler's event history in VictoriaLogs. An event names at most one cause; its own
-//! numbers restart with the process and nothing records which process wrote it, so each event
-//! is ordered by its cause alone.
+//! The scheduler's event history in VictoriaLogs. An event names at most one cause. A record
+//! that names its writer is ordered by that writer's numbers as well; one written before
+//! writers were named stands alone, ordered by its cause.
 
 use crate::entry::{about_of, words, Class, Entry};
 use serde_json::{json, Value};
@@ -14,6 +14,11 @@ const PREFIX: &str = "sched:";
 const QUERY_BYTES: usize = 12_000;
 /// Times a chain of causes is followed back before the read stops asking.
 const HOPS: usize = 64;
+/// How long after the span a turn's commit is looked for: a bound on the read, never an order.
+const COMMIT_SLACK_SECS: u64 = 600;
+const STARTED: &str = "writer.started";
+const COMMITTED: &str = "turn.committed";
+const START_PREFIX: &str = "sched:start/";
 
 fn digest(s: &str) -> u32 {
     // FNV-1a: an id printed by one run must be found by the next.
@@ -69,7 +74,53 @@ fn values_name(v: &Value, known: &HashSet<String>, out: &mut Vec<String>) {
     }
 }
 
-pub fn entry(r: &EventRecord, known: &HashSet<String>) -> Option<Entry> {
+/// The turns of the scheduler's writers that were committed, over the clocks the read covered.
+pub struct Turns {
+    from_ms: u64,
+    committed: HashSet<String>,
+}
+
+fn millis(time: &str) -> Option<u64> {
+    let t = time.parse::<jiff::Timestamp>().ok()?;
+    u64::try_from(t.as_millisecond()).ok()
+}
+
+fn turn_of(r: &EventRecord, turns: Option<&Turns>) -> Option<&'static str> {
+    if r.memory_only == "true" {
+        return Some("memory only");
+    }
+    let turns = turns.filter(|_| !r.writer.is_empty())?;
+    if millis(&r.time)? < turns.from_ms {
+        return None;
+    }
+    Some(if turns.committed.contains(&r.event_id) {
+        "committed"
+    } else {
+        "not committed"
+    })
+}
+
+fn started(r: &EventRecord) -> Entry {
+    let id = format!("{START_PREFIX}{}", r.writer);
+    let body = serde_json::from_str::<Value>(&r.body).unwrap_or_else(|_| r.body.clone().into());
+    Entry {
+        writer: format!("{PREFIX}{}", r.writer),
+        n: r.n.parse().unwrap_or(0),
+        class: Class::Done,
+        because: Vec::new(),
+        seen: None,
+        at: millis(&r.time),
+        who: format!("scheduler {}", r.stream),
+        about: Vec::new(),
+        what: json!({"kind": STARTED, "writer": r.writer, "body": body}),
+        id,
+    }
+}
+
+pub fn entry(r: &EventRecord, known: &HashSet<String>, turns: Option<&Turns>) -> Option<Entry> {
+    if r.message == STARTED && !r.writer.is_empty() {
+        return Some(started(r));
+    }
     if r.event_id.is_empty() {
         return None;
     }
@@ -82,9 +133,17 @@ pub fn entry(r: &EventRecord, known: &HashSet<String>) -> Option<Entry> {
         values_name(&body, known, &mut about);
     }
     let because = (!r.cause.is_empty()).then(|| entry_id(&r.cause));
+    let mut what = json!({"kind": r.message, "event_id": r.event_id, "body": body});
+    if let Some(turn) = turn_of(r, turns) {
+        what["turn"] = turn.into();
+    }
+    let writer = match r.writer.is_empty() {
+        true => id.clone(),
+        false => format!("{PREFIX}{}", r.writer),
+    };
     Some(Entry {
-        writer: id.clone(),
-        n: 0,
+        writer,
+        n: r.n.parse().unwrap_or(0),
         class: class_of(&r.message),
         because: because.into_iter().collect(),
         seen: None,
@@ -95,7 +154,7 @@ pub fn entry(r: &EventRecord, known: &HashSet<String>) -> Option<Entry> {
             .and_then(|t| u64::try_from(t.as_millisecond()).ok()),
         who: format!("scheduler {}", r.stream),
         about: about_of(about),
-        what: json!({"kind": r.message, "event_id": r.event_id, "body": body}),
+        what,
         id,
     })
 }
@@ -117,13 +176,70 @@ fn read(
         .map_err(|e| e.to_string())
 }
 
-/// The events recorded from `start` to before `end`, both RFC 3339.
+/// The records of the scheduler from `start` to before `end`, both RFC 3339: its events, and
+/// each writer's starts and commits.
 pub fn span(logs: &Logs, start: &str, end: &str) -> Result<Vec<EventRecord>, String> {
-    read(logs, "event_id:*", Some((start, end)))
+    read(logs, "event_id:* or writer:*", Some((start, end)))
+}
+
+/// Which of the events of `records` were committed, from the writers' records of their turns
+/// to `slack` after `end`. A record before `start` is not covered, and says nothing.
+pub fn turns(
+    logs: &Logs,
+    records: &[EventRecord],
+    start: (&str, u64),
+    end: u64,
+) -> Result<Turns, String> {
+    let writers: std::collections::BTreeSet<&str> = records
+        .iter()
+        .map(|r| r.writer.as_str())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let mut committed = HashSet::new();
+    if !writers.is_empty() {
+        let list: Vec<String> = writers.iter().map(|w| quoted(w)).collect();
+        let upto = jiff::Timestamp::from_second(
+            i64::try_from(end + COMMIT_SLACK_SECS).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?
+        .to_string();
+        let filter = format!("_msg:={} writer:in({})", quoted(COMMITTED), list.join(","));
+        for r in read(logs, &filter, Some((start.0, &upto)))? {
+            let ids: Vec<String> = serde_json::from_str(&r.body).unwrap_or_default();
+            committed.extend(ids);
+        }
+    }
+    Ok(Turns {
+        from_ms: start.1 * 1000,
+        committed,
+    })
+}
+
+/// Each writer that lost records, and how many: the numbers missing between its first and last
+/// of `records`, which must be the records of one read of a span.
+pub fn lost(records: &[EventRecord]) -> Vec<(String, u64)> {
+    let mut by: std::collections::BTreeMap<&str, std::collections::BTreeSet<u64>> =
+        Default::default();
+    for r in records.iter().filter(|r| !r.writer.is_empty()) {
+        if let Ok(n) = r.n.parse() {
+            by.entry(&r.writer).or_default().insert(n);
+        }
+    }
+    by.into_iter()
+        .filter_map(|(w, ns)| {
+            let (first, last) = (*ns.first()?, *ns.last()?);
+            let missing = last - first + 1 - u64::try_from(ns.len()).ok()?;
+            (missing > 0).then(|| (w.to_string(), missing))
+        })
+        .collect()
 }
 
 /// The events that may be the one an entry id names; the caller keeps the one whose id it is.
 pub fn find(logs: &Logs, id: &str) -> Result<Vec<EventRecord>, String> {
+    if let Some(writer) = id.strip_prefix(START_PREFIX) {
+        let filter = format!("_msg:={} writer:={}", quoted(STARTED), quoted(writer));
+        return read(logs, &filter, None);
+    }
     let rest = id.strip_prefix(PREFIX).unwrap_or(id);
     let filter = match rest.split_once('#') {
         Some((root, _)) if root.bytes().all(|b| b.is_ascii_digit() || b == b'/') => {
@@ -224,6 +340,7 @@ mod tests {
         let e = entry(
             &record(&format!("{asked}/outcome"), "effect.succeeded", asked),
             &HashSet::from(["it-2".to_string(), "it-3".to_string()]),
+            None,
         )
         .unwrap();
         assert!(e.id.starts_with("sched:17/4#"), "{}", e.id);
@@ -234,6 +351,7 @@ mod tests {
         let state = entry(
             &record("local/a/b/1/2", "x.state", ""),
             &HashSet::from(["it-2".to_string()]),
+            None,
         );
         assert!(state.unwrap().about.is_empty());
         assert_eq!(e.seen, None, "nothing records what it had seen");

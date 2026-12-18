@@ -1,0 +1,7 @@
+TYPE=u32
+GROUP=runtime
+DOC=1 has spira-runtime number every record it ships to the event history under one writer id per start, ship a start record naming its program, commit and configuration, ship the events that are memory-only, and say which turns committed; 0 ships events as before.
+SCHEMA=0 or 1 (default 1). What was shipped under 1 stays readable under 0.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_RUNTIME_EDDA_CHAIN:=1}"
+SPIRA_CONF_DEFAULT_EOF
