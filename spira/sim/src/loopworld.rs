@@ -2695,7 +2695,20 @@ pub fn run_with_fixtures(
                 deliver(&mut driver, &world, &mut sent)?;
             }
             Some(at) => restarts.push(at),
-            None => break,
+            None => {
+                let held = inner.take_late(u64::MAX);
+                if held.is_empty() {
+                    break;
+                }
+                for (key, answer) in held {
+                    runtime::Executor::complete(
+                        driver.engine_mut(),
+                        &key,
+                        runtime::Outcome::Succeeded(answer),
+                    )
+                    .map_err(|e| format!("a late answer: {e:?}"))?;
+                }
+            }
         }
     }
     let snapshot = |unread: Vec<decider::Unread>| {
@@ -3041,7 +3054,9 @@ impl Run {
             ));
         }
         if script.until >= QUIET_MS {
-            if let Some(why) = crate::promises::broken(self, script) {
+            if let Some(why) =
+                crate::promises::broken(self, script, script.chance || !script.fails.is_empty())
+            {
                 let seen: Vec<String> = self
                     .failures
                     .iter()

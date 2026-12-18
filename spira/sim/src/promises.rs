@@ -31,10 +31,9 @@ const RETRIED: &[&str] = &[
 
 /// The first promise is judged where the world fails: a scenario that scripts how work is left
 /// unfinished (a bead held red, a session still working) says so itself.
-pub fn broken(run: &Run, script: &Script) -> Option<String> {
-    let failing = script.chance || !script.fails.is_empty();
+pub fn broken(run: &Run, script: &Script, world_fails: bool) -> Option<String> {
     finished_work(run)
-        .filter(|_| failing)
+        .filter(|_| world_fails)
         .or_else(|| once_and_kept(run))
         .or_else(|| not_blamed(run, script))
         .or_else(|| told_once(run))
@@ -185,11 +184,6 @@ mod tests {
     fn calm(scenario: &str) -> (Run, Script) {
         let mut script = loopworld::parse(scenario).expect("a scenario");
         script.chance = false;
-        script.fails = vec![loopworld::Fail {
-            on: "never.asked".into(),
-            at: u64::MAX / 2,
-            failure: "refused".into(),
-        }];
         (loopworld::run(1, script.clone()).expect("the run"), script)
     }
 
@@ -197,7 +191,7 @@ mod tests {
     const LOCAL: &str = include_str!("../scenarios/failures-local.toml");
 
     fn kept(promise: &str, run: &Run, script: &Script) {
-        let said = broken(run, script).expect("a broken promise");
+        let said = broken(run, script, true).expect("a broken promise");
         assert!(said.contains(promise), "{said}");
     }
 
@@ -205,7 +199,7 @@ mod tests {
     #[test]
     fn a_run_that_keeps_every_promise_says_nothing_and_each_broken_one_is_named() {
         let (mut run, script) = calm(FORGE);
-        assert_eq!(broken(&run, &script), None, "{:?}", run.rows);
+        assert_eq!(broken(&run, &script, true), None, "{:?}", run.rows);
         let landed = run
             .rounds
             .iter()
@@ -233,7 +227,7 @@ mod tests {
         row.holds.insert(HoldKind::Wait);
         kept(FINISHED_WORK, &run, &script);
         run.told.push((0, format!("{id} waits")));
-        assert_eq!(broken(&run, &script), None);
+        assert_eq!(broken(&run, &script, true), None);
         run.told.push((1, format!("{id} waits")));
         kept(TOLD_ONCE, &run, &script);
         run.told.pop();
@@ -243,10 +237,10 @@ mod tests {
             .push("=== t=99999999 queue.step.reconcile exit status: 0".into());
         kept(NO_RETRY, &run, &script);
         run.exec_log.pop();
-        assert_eq!(broken(&run, &script), None);
+        assert_eq!(broken(&run, &script, true), None);
 
         let (mut run, script) = calm(LOCAL);
-        assert_eq!(broken(&run, &script), None);
+        assert_eq!(broken(&run, &script, true), None);
         run.history
             .push((1, "sp-a".into(), "SUBMITTED".into(), "REWORK".into()));
         kept(NOT_BLAMED, &run, &script);

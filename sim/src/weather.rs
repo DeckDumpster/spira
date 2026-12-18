@@ -165,25 +165,8 @@ impl Weather {
         self
     }
 
-    pub fn spells(&self) -> &[Spell] {
-        &self.spells
-    }
-
     pub fn restarts(&self) -> Vec<u64> {
         self.restarts.clone()
-    }
-
-    /// The last instant anything bad is scheduled or may be drawn.
-    pub fn last_bad(&self) -> u64 {
-        let moments = self.moments.iter().map(|m| m.at);
-        self.spells
-            .iter()
-            .map(|s| s.to)
-            .chain(moments)
-            .chain(self.restarts.iter().copied())
-            .chain(self.chance.then_some(self.until))
-            .max()
-            .unwrap_or(0)
     }
 
     fn book(&self) -> std::sync::MutexGuard<'_, Book> {
@@ -383,7 +366,6 @@ mod tests {
         assert_eq!(w.effect("queue.step.land", 500), Some(Failure::Refused));
         assert_eq!(w.effect("queue.step.observe", 899), Some(Failure::Refused));
         assert_eq!(w.effect("queue.step.observe", 900), None);
-        assert_eq!(w.last_bad(), 900);
     }
 
     #[test_id(t1ke2ud)]
