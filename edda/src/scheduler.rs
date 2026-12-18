@@ -473,7 +473,7 @@ mod tests {
             }
         });
         let shipper = spira_otel::vlogs::Shipper::with_capacity(&url, 1);
-        let journal = SocketJournal::new("/nowhere", shipper).as_writer(Start {
+        let journal = SocketJournal::new("nowhere.sock", shipper).as_writer(Start {
             writer: "w1".into(),
             program: "p".into(),
             commit: "c".into(),
