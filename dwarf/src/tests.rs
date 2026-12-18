@@ -4341,7 +4341,7 @@ pub(crate) mod verdict_run {
         let root = testkit::TempDir::new("dwarf-signin-missing");
         let empty = root.path().join("empty");
         std::fs::create_dir_all(&empty).unwrap();
-        let over = "[tool.agy]\ncommand = [\"agy\", \"acp\"]\n\
+        let over = "[tool.agy]\ncommand = [\"agy\", \"acp\"]\nhook = \"agy\"\n\
                     [tool.codex]\ncommand = [\"~/bin/codex-acp\"]\nsigned_in = \"auth.json\"\n";
         let spec = spec_over(root.path(), over);
         let run = root.path().join("run");

@@ -3,11 +3,14 @@
     stand-in-acp.py <behaviour> [command]
 
 It offers one mode, and on its first prompt acts as `behaviour` says: `asks` asks before running
-`command` and runs it only when allowed; `works` runs `command` without asking; `exits`, `silent`
+`command` and runs it only when allowed; `works` runs `command` without asking; `hooked` puts a read
+of the work tree, one of its own home and then `command` to its pre-tool hook, as `agy` does, and
+leaves the hook's answers in `answers.txt`; `exits`, `silent`
 and `nonsense` fail mid-turn. Every prompt it hears is printed back as its own words.
 """
 
 import json
+import os
 import subprocess
 import sys
 import time
@@ -43,6 +46,25 @@ def run(call):
     )
 
 
+def hooks(event, payload):
+    with open(os.path.expanduser("~/.gemini/config/hooks.json")) as f:
+        asked = json.load(f)["spira"][event][0]["hooks"][0]["command"]
+    return subprocess.run(["sh", "-c", asked], input=payload, capture_output=True, text=True).stdout
+
+
+def hook(call, name, args):
+    answer = hooks("PreToolUse", json.dumps({"toolCall": {"id": call, "name": name, "args": args}}))
+    with open("answers.txt", "a") as f:
+        f.write(call + " " + answer)
+
+
+def ticks():
+    time.sleep(0.5)
+    before = os.path.getsize("ticks")
+    time.sleep(0.5)
+    return "going" if os.path.getsize("ticks") > before else "stopped"
+
+
 prompts = 0
 while True:
     m = read()
@@ -72,7 +94,20 @@ while True:
                 print("panic: not a message", flush=True)
                 time.sleep(600)
             update(call)
-            if behaviour == "asks":
+            if behaviour == "hooked":
+                # A command left running, as one the tool moved to the background.
+                loop = "while :; do echo . >>ticks; sleep 0.05; done >/dev/null 2>&1 &"
+                subprocess.run(["bash", "-c", loop])
+                hook("c2", "read_file", {"Path": os.getcwd() + "/a.txt"})
+                held = ticks()
+                hooks("PostToolUse", "{}")
+                resumed = ticks()
+                hook("c3", "read_file", {"Path": os.path.expanduser("~/token")})
+                with open("running.txt", "w") as f:
+                    f.write(held + " " + resumed + " " + ticks())
+                hook("c1", "run_command", {"CommandLine": command})
+                run("c1")
+            elif behaviour == "asks":
                 options = [{"optionId": "yes", "name": "Allow", "kind": "allow_once"},
                            {"optionId": "no", "name": "Deny", "kind": "reject_once"}]
                 send({"id": "p1", "method": "session/request_permission",

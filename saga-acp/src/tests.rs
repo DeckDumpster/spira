@@ -3,7 +3,9 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::mpsc::{channel, Receiver};
 use std::time::Duration;
+use system_paths::boxed::{SIGNIN, WORK};
 
 use saga::{Body, Call, Entry, Kind, Outcome, Told2Agent};
 use serde_json::{json, Value};
@@ -131,6 +133,9 @@ impl Fences for Judge {
         self.asked
             .borrow_mut()
             .push((call.clone(), self.saga.text()));
+        if call.input.values().any(|v| v == "host/tree/secret") {
+            return Verdict::Refuse(REASON.into());
+        }
         match call.command() {
             Ok(Some(c)) if c.contains("forbidden.txt") => Verdict::Refuse(REASON.into()),
             _ => Verdict::Allow,
@@ -179,7 +184,7 @@ fn play(setup: &Setup, agent: &mut Agent, inbox: &mut dyn Inbox) -> (End, Vec<En
         saga: saga.clone(),
         ..Judge::default()
     };
-    let end = run(setup, agent, &judge, inbox, &mut saga);
+    let end = run(setup, agent, &judge, inbox, None, &mut saga);
     (end, entries(&saga.text()), judge)
 }
 
@@ -490,4 +495,168 @@ fn text_still_streaming_moves_the_saga_before_the_message_is_whole() {
         .map(|e| e.at)
         .collect();
     assert_eq!(moved, [200_000, 400_000]);
+}
+
+/// The hook's asks, waiting before the agent says anything, and where each answer lands.
+fn asking(calls: &[(&str, &str, Value, Value)]) -> (HookSocket, Vec<Receiver<String>>) {
+    let (to, asks) = channel();
+    let answers = calls
+        .iter()
+        .map(|(id, name, args, resolved)| {
+            let (reply, answer) = channel();
+            let line = json!({"payload": {"toolCall": {"id": id, "name": name, "args": args}},
+                "resolved": resolved});
+            to.send(Ask {
+                line: line.to_string(),
+                reply,
+            })
+            .unwrap();
+            answer
+        })
+        .collect();
+    (HookSocket { asks }, answers)
+}
+
+fn hooked(script: Vec<Line>, hook: HookSocket) -> (End, Vec<Entry>, Judge) {
+    let mut saga = Saga::default();
+    let judge = Judge {
+        saga: saga.clone(),
+        ..Judge::default()
+    };
+    let mut agent = Agent::new(script, Then::Exits);
+    let s = setup("default");
+    let end = run(&s, &mut agent, &judge, &mut NoInbox, Some(hook), &mut saga);
+    (end, entries(&saga.text()), judge)
+}
+
+// covers: UC-safety-fences-39
+#[test_id(tacps11)]
+#[test]
+fn every_call_the_hook_reports_is_recorded_judged_and_refused_when_it_cannot_be_read() {
+    let at = |p: &str| (json!({"Path": p}), json!({"Path": p}));
+    let file = format!("{WORK}/a.txt");
+    let token = format!("{SIGNIN}/t");
+    let cases = [
+        ("read_file", at(&file), None),
+        ("read_file", at(&format!("{WORK}/secret")), Some(REASON)),
+        ("read_file", at(&token), Some("not a path inside")),
+        (
+            "read_file",
+            (
+                json!({"Path": format!("{WORK}/link")}),
+                json!({"Path": token}),
+            ),
+            Some("not a path inside"),
+        ),
+        (
+            "read_file",
+            (
+                json!({"Path": format!("{WORK}/alias")}),
+                json!({"Path": format!("{WORK}/secret")}),
+            ),
+            Some(REASON),
+        ),
+        (
+            "write_file",
+            (json!({"Path": format!("{WORK}/x")}), json!({"Path": null})),
+            Some("not a path inside"),
+        ),
+        ("view_file", at(&file), Some("no fence knows the tool")),
+        (
+            "read_file",
+            (json!({"AbsolutePath": file}), json!({"AbsolutePath": file})),
+            Some("has no argument `AbsolutePath`"),
+        ),
+        (
+            "manage_task",
+            (json!({"Action": "send_input", "Input": "cat x"}), json!({})),
+            Some("has no argument `Input`"),
+        ),
+        ("read_file", (json!({}), json!({})), Some("names no `Path`")),
+    ];
+    let ids: Vec<String> = (0..cases.len()).map(|i| format!("c{i}")).collect();
+    let calls: Vec<_> = cases
+        .iter()
+        .zip(&ids)
+        .map(|((name, (args, resolved), _), id)| {
+            (id.as_str(), *name, args.clone(), resolved.clone())
+        })
+        .collect();
+    let (hook, answers) = asking(&calls);
+    let mut script = opening(&["agent"]);
+    script.push(stopped(3));
+    let (end, saga, _) = hooked(script, hook);
+    assert_eq!(end, End::Turns(Outcome::Done));
+    assert!(saga.iter().any(|e| matches!(&e.body,
+        Body::FromSpira { kind: Told2Agent::Refusal, text } if text == REASON)));
+    for ((name, (args, _), refused), (answer, id)) in cases.iter().zip(answers.iter().zip(&ids)) {
+        let said: Value = serde_json::from_str(&answer.recv().unwrap()).unwrap();
+        match refused {
+            None => assert_eq!(said, json!({"decision": "allow"}), "{name} {args}"),
+            Some(why) => {
+                assert_eq!(said["decision"], "deny", "{name} {args}");
+                assert!(said["reason"].as_str().unwrap().contains(why), "{said}");
+            }
+        }
+        assert!(
+            saga.iter().any(|e| matches!(&e.body,
+                Body::CallStarted { id: of, name: called, .. } if of == id && called == name)),
+            "{name} {args} is not recorded"
+        );
+    }
+}
+
+// covers: UC-safety-fences-39
+#[test_id(tacps12)]
+#[test]
+fn a_call_the_hook_judged_is_not_judged_again_and_one_it_never_saw_ends_the_session() {
+    let (hook, _answers) =
+        asking(&[("c1", "run_command", json!({"CommandLine": "ls"}), json!({}))]);
+    let mut script = opening(&["agent"]);
+    let done = |id: &str| {
+        update(
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": id,
+            "status": "completed"}),
+        )
+    };
+    script.extend([
+        asks("c1", "ls"),
+        (1, true, "{}".into()),
+        done("c1"),
+        update(call("c2", "ls")),
+        done("c2"),
+        stopped(3),
+    ]);
+    let (end, saga, judge) = hooked(script, hook);
+    assert_eq!(judge.asked.borrow().len(), 1);
+    assert_eq!(
+        saga.iter()
+            .filter(|e| matches!(&e.body, Body::CallStarted { id, .. } if id == "c1"))
+            .count(),
+        1
+    );
+    let End::Harness(why) = end else {
+        panic!("{end:?}")
+    };
+    assert!(why.contains("c2 without its hook"), "{why}");
+}
+
+// covers: UC-safety-fences-39
+#[test_id(tacps13)]
+#[test]
+fn a_call_the_tool_runs_although_its_hook_refused_it_ends_the_session() {
+    let (hook, _answers) = asking(&[("c1", "define_subagent", json!({}), json!({}))]);
+    let mut script = opening(&["agent"]);
+    script.extend([
+        update(
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1",
+            "status": "completed"}),
+        ),
+        stopped(3),
+    ]);
+    let (end, _, _) = hooked(script, hook);
+    let End::Harness(why) = end else {
+        panic!("{end:?}")
+    };
+    assert!(why.contains("although its hook refused"), "{why}");
 }

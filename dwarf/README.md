@@ -387,6 +387,7 @@ Code config directory, or a `[tool.<name>]` with the podman volume or host direc
 | `ask_mode` | The id of the session mode in which the tool asks before it edits or runs a command (Codex: `read-only`). Unset, or not offered by the tool, the session is declared as not asking. |
 | `signed_in` | The file under a sign-in that the tool's own login writes. Unset, a sign-in holding nothing is the missing one. |
 | `left_out_repos` | Repositories whose items never run on this tool. An unregistered name here keeps the tool off every item. |
+| `hook` | `agy`, for `agy`: it does not ask before it reads, so its own PreToolUse hook puts every call to the fences. A tool whose program is `agy` is refused without it. Local executor only. |
 | `addresses` | Every `host:port` the box opens. |
 | `dirs`, `env` | Install directories mounted read-only, and the tool's environment. |
 
@@ -403,6 +404,13 @@ The client is `saga-adapter acp` (crate `saga-acp`). It runs on the host and rea
 - **Fences.** Each call is written to the saga as it starts and judged by the fences' own commands. It is
   allowed only when every one allows it: a fence that dies, cannot be started or does not answer refuses.
   Only a single permission is ever granted, never a standing one.
+- **Hook.** With `hook`, the box mounts a hooks file over the tool's own and asks the adapter on a socket only the
+  tool's user can open. Each call is judged once, before it runs. A file tool reaches the work tree and `/tmp`,
+  links followed, and the fences judge a link by where it leads too. While it reads or writes, the session's
+  commands are stopped, so none can swap the path under it. A tool or argument the adapter does not know (`saga-acp/src/hook.rs`) is recorded and refused,
+  and a call that completes without having been asked about ends the session. The work tree's `.agents`,
+  `_agents`, `.agent` and `_agent` are mounted read-only and may hold only `skills` and `rules`, since other
+  config there turns the hook off or runs a program as the tool's user.
 - **Refusal.** The reason is a `from-Spira` entry and reaches the tool as the next message.
 - **Mail.** Mail and amendments arrive on the session's next `work` command, or as the next message when the
   turn ends first.

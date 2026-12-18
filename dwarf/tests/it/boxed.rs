@@ -979,3 +979,63 @@ fn an_acp_tool_in_the_box_is_judged_from_the_host_and_reads_its_mail_on_work() {
     assert!(saga.contains("\"kind\":\"mail\""), "{saga}\n{log}");
     rig.assert_no_box();
 }
+
+// covers: UC-safety-fences-39
+#[test_id(tacpb02)]
+#[test]
+#[ignore = "needs nested containers"]
+fn a_hooked_tools_calls_are_judged_from_the_host_and_no_command_can_stand_in_or_unseal() {
+    require_backend();
+    let rig = Rig::new();
+    std::fs::copy(
+        testkit::manifest_dir().join("../saga-acp/tests/fixtures/stand-in-acp.py"),
+        rig.work.join("stand-in.py"),
+    )
+    .unwrap();
+    let saga = rig.run.join("session.saga");
+    let command = "exec >tried.txt 2>/dev/null; \
+        echo {} >.agents/hooks.json || echo sealed; mv .agents moved || echo held; \
+        echo {} | sh -c '/spira/init box-hook'; \
+        python3 -I -c 'import socket; socket.socket(socket.AF_UNIX).connect(\"/spira/run/hook.sock\")' \
+        || echo closed; true";
+    let mut spec = rig.spec("unused");
+    spec.prog = "python3".into();
+    let stand_in = format!("{}/stand-in.py", system_paths::boxed::WORK);
+    spec.args = ["-I", &stand_in, "hooked", command]
+        .map(String::from)
+        .to_vec();
+    let bx = spec.boxed.as_mut().unwrap();
+    bx.tool.hook = true;
+    bx.outer = [
+        testkit::bin_exe("saga-adapter").display().to_string(),
+        "acp".into(),
+        "--cwd".into(),
+        WORK.into(),
+        "--hook".into(),
+        bx.state.join("sock/hook.sock").display().to_string(),
+        "--saga".into(),
+        saga.display().to_string(),
+        "--fence".into(),
+        "true".into(),
+        "--".into(),
+    ]
+    .to_vec();
+    let (rc, log, stop) = rig.launch(&spec);
+    assert_eq!(stop.executor_failure(), None, "{log}");
+    assert_eq!(rc, 0, "{log}");
+    let read = |f: &str| std::fs::read_to_string(rig.work.join(f)).expect(f);
+    let answers = read("answers.txt");
+    let answer = |id: &str| {
+        let line = answers.lines().find_map(|l| l.strip_prefix(id));
+        line.unwrap_or_else(|| panic!("{id}: {answers}"))
+            .to_string()
+    };
+    assert!(answer("c2 ").contains("allow"), "{answers}");
+    assert!(answer("c3 ").contains("not a path inside"), "{answers}");
+    assert_eq!(read("running.txt"), "stopped going going");
+    let tried = read("tried.txt");
+    for held in ["sealed", "held", "the tool's own", "closed"] {
+        assert!(tried.contains(held), "{held}: {tried}");
+    }
+    rig.assert_no_box();
+}

@@ -60,6 +60,10 @@ impl Launch {
         } else {
             ask.run.join(format!("{}.work-mail", ask.bead))
         };
+        let hooked = ask.tool.hook.is_some();
+        if hooked && !here {
+            return Err("a registered executor's box installs no hook for the tool".to_string());
+        }
         let mut adapter: Vec<String> = ["acp", "--cwd", WORK].map(String::from).to_vec();
         let mut flag = |name: &str, value: String| adapter.extend([name.to_string(), value]);
         if let Some(mode) = &ask.tool.ask_mode {
@@ -75,6 +79,10 @@ impl Launch {
         flag("--work-mail", work_mail.display().to_string());
         if let Some(saga) = ask.saga {
             flag("--saga", saga.display().to_string());
+        }
+        if hooked {
+            let socket = state.join("sock").join(system_paths::boxed::HOOK_SOCKET);
+            flag("--hook", socket.display().to_string());
         }
         for fence in fences {
             flag("--fence", fence);
@@ -110,6 +118,7 @@ impl Launch {
                     addresses,
                     dirs: ask.tool.dirs.iter().map(PathBuf::from).collect(),
                     env: ask.tool.env.clone(),
+                    hook: hooked,
                 },
                 bead: ask.bead.to_string(),
                 id_prefix: ask.id_prefix.to_string(),
@@ -195,5 +204,45 @@ mod tests {
             fence.contains(&started_under.display().to_string()) && !fence.contains("current"),
             "{fence}"
         );
+    }
+
+    // covers: UC-safety-fences-39
+    #[test_id(tacph01)]
+    #[test]
+    fn a_hooked_tool_is_asked_on_the_boxs_socket_and_never_runs_on_a_registered_executor() {
+        let d = testkit::TempDir::new("acp-hook");
+        let tool = ToolSection {
+            command: vec!["~/bin/agy".into()],
+            hook: Some("agy".into()),
+            ..ToolSection::default()
+        };
+        let saga = d.join("saga");
+        let launch = |saga: Option<&Path>| {
+            Launch::new(Ask {
+                name: "a",
+                signin: Path::new("s"),
+                tool: &tool,
+                bead: "sp-x",
+                id_prefix: "sp",
+                run: &d.join("run"),
+                home: &d.join("spira"),
+                prod: None,
+                work: &d.join("tree"),
+                rules: None,
+                system_bytes: 0,
+                silence_secs: 600,
+                saga,
+                adapter: "adapter".into(),
+                init: "init".into(),
+            })
+        };
+        let here = launch(Some(&saga)).unwrap();
+        assert!(here.boxed.tool.hook);
+        let at = here.adapter.iter().position(|a| a == "--hook").unwrap();
+        assert_eq!(
+            Path::new(&here.adapter[at + 1]),
+            d.join("run/sp-x.box/sock/hook.sock")
+        );
+        assert!(launch(None).unwrap_err().contains("installs no hook"));
     }
 }

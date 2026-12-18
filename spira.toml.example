@@ -58,5 +58,6 @@ heartbeat_seconds = 30
 # command = ["agy", "acp"]
 # ask_mode = "default"
 # left_out_repos = ["service"]
+# hook = "agy"               # agy reads without asking: its own hook puts each call to the fences
 # addresses = ["agy.example.com:443"]
 # dirs = ["/opt/agy"]

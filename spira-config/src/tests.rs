@@ -1275,6 +1275,11 @@ fn a_persona_runs_only_on_a_declared_tool_that_can_be_boxed() {
         ("[tool.a]\ncommand = []\n".to_string(), "tool.a.command"),
         ("[tool.claude]\ncommand = [\"a\"]\n".to_string(), "built in"),
         (tool.replace(":443", ""), "host:port"),
+        (format!("{tool}hook = \"b\"\n"), "tool.a.hook knows only"),
+        (
+            "[tool.a]\ncommand = [\"~/bin/agy\"]\n".to_string(),
+            "tool.a.hook must be",
+        ),
         (
             format!("{tool}[persona.concierge]\nsign_ins = \"a:h\"\n"),
             "not started by dwarf",

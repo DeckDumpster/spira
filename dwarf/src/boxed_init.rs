@@ -3,7 +3,7 @@
 //! Init sets up the forwarders and the second user, proves both, and only then starts the tool.
 //! A shell started by the container's root drops to that user before it runs anything.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::{lchown, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -17,7 +17,8 @@ use std::time::{Duration, Instant};
 use spira_config::bounded::Counted as _;
 
 use system_paths::boxed::{
-    GIT, INIT, REAL_SHELLS, RUN, SIGNIN, SOCKETS, STATUS, WORK, WORK_DOTGIT,
+    GIT, HOOK_COMMAND, HOOK_SOCKET, INIT, REAL_SHELLS, RESUME_COMMAND, RUN, SIGNIN, SOCKETS,
+    STATUS, WORK,
 };
 
 use crate::boxed::{forward_tcp, forward_unix, Inside, NOT_SET_UP};
@@ -40,6 +41,9 @@ pub fn dispatch() -> Option<i32> {
     match args.get(1)?.to_str()? {
         "box-init" => Some(init()),
         "box-probe" => Some(probe()),
+        "box-hook" => Some(hook()),
+        "box-resume" => Some(resume()),
+        "box-signal" => Some(signal_all(args.get(2)?.to_str()?)),
         _ => None,
     }
 }
@@ -52,6 +56,15 @@ fn inside() -> Result<Inside, String> {
 
 /// Stands where a shell was: the real one, as the second user when root asked.
 fn shell(args: &[std::ffi::OsString]) -> i32 {
+    // The two shell commands that stay the tool's user: its hooks, run without a shell.
+    if args.len() == 3 && args[1] == "-c" {
+        if args[2] == HOOK_COMMAND {
+            return hook();
+        }
+        if args[2] == RESUME_COMMAND {
+            return resume();
+        }
+    }
     let fail = |why: String| {
         eprintln!("box shell: {why}");
         126
@@ -93,6 +106,130 @@ fn shell(args: &[std::ffi::OsString]) -> i32 {
     fail(cmd.exec().to_string())
 }
 
+/// Over the fences' own deadlines, under the hook's.
+const HOOK_ANSWER: Duration = Duration::from_secs(300);
+
+/// The tool's pre-tool hook. The tool runs a call whose hook fails, so every end of this one
+/// that is not the adapter's answer is a `deny`.
+fn hook() -> i32 {
+    let answer = ask_the_fences().unwrap_or_else(|why| {
+        let reason = format!("the call could not be put to the fences: {why}");
+        serde_json::json!({"decision": "deny", "reason": reason}).to_string()
+    });
+    // Only an allowed call leaves the commands stopped, for `PostToolUse` to continue.
+    let said: serde_json::Value = serde_json::from_str(&answer).unwrap_or_default();
+    if said["decision"] != "allow" {
+        if let Err(why) = commands("CONT") {
+            eprintln!("box hook: {why}");
+        }
+    }
+    println!("{answer}");
+    0
+}
+
+/// After a tool: the commands stopped for it go on.
+fn resume() -> i32 {
+    if let Err(why) = commands("CONT") {
+        eprintln!("box hook: {why}");
+    }
+    println!("{{}}");
+    0
+}
+
+/// Stops or continues every process of the commands' user. A command left running could swap a
+/// path for a link between the verdict on it and the tool's use of it.
+fn commands(signal: &str) -> Result<(), String> {
+    // SAFETY: getuid only reads this process's id.
+    if unsafe { libc::getuid() } != 0 {
+        return Err("the hook is not the tool's own".to_string());
+    }
+    let uid = inside()?.uid;
+    let sent = Command::new(INIT)
+        .args(["box-signal", signal])
+        .uid(uid)
+        .gid(uid)
+        .counted()
+        .status()
+        .map_err(|e| format!("cannot signal the commands: {e}"))?;
+    if sent.success() {
+        Ok(())
+    } else {
+        Err(format!("cannot signal the commands: {sent}"))
+    }
+}
+
+/// Run as the commands' user, so that one `kill` reaches all of them and nothing else, with no
+/// fork able to slip past it.
+fn signal_all(signal: &str) -> i32 {
+    let signal = match signal {
+        "STOP" => libc::SIGSTOP,
+        "CONT" => libc::SIGCONT,
+        _ => return 2,
+    };
+    // SAFETY: from a process of that user, -1 is the user's other processes; the root's are not.
+    let sent = unsafe { libc::getuid() != 0 && libc::kill(-1, signal) == 0 };
+    // Nobody to signal is not a failure.
+    i32::from(!sent && std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH))
+}
+
+fn ask_the_fences() -> Result<String, String> {
+    // SAFETY: getuid only reads this process's id.
+    if unsafe { libc::getuid() } != 0 {
+        return Err("the hook is not the tool's own".to_string());
+    }
+    let mut said = String::new();
+    std::io::stdin()
+        .read_to_string(&mut said)
+        .map_err(|e| e.to_string())?;
+    let payload: serde_json::Value = serde_json::from_str(&said).map_err(|e| e.to_string())?;
+    // Stopped before any path is followed, and left so until the tool has used it.
+    let takes_a_path = payload["toolCall"]["args"].get("Path").is_some();
+    if takes_a_path {
+        commands("STOP")?;
+    }
+    // Where each path the call names really leads, which only this side of the box can say.
+    let resolved: serde_json::Map<String, serde_json::Value> = payload["toolCall"]["args"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(k, v)| Some((k.clone(), serde_json::json!(leads_to(v.as_str()?)))))
+        .collect();
+    let line = serde_json::json!({"payload": payload, "resolved": resolved}).to_string();
+    let socket = format!("{RUN}/{HOOK_SOCKET}");
+    let io = |e: std::io::Error| format!("{socket}: {e}");
+    let mut door = UnixStream::connect(&socket).map_err(io)?;
+    door.set_read_timeout(Some(HOOK_ANSWER)).map_err(io)?;
+    writeln!(door, "{line}").map_err(io)?;
+    let mut answer = String::new();
+    door.read_to_string(&mut answer).map_err(io)?;
+    let read: serde_json::Value =
+        serde_json::from_str(&answer).map_err(|e| format!("no answer: {e}"))?;
+    Ok(read.to_string())
+}
+
+/// `path` with every link followed, when it is absolute, has no `.` or `..` for the tool to
+/// read differently, and everything that exists of it can be followed.
+fn leads_to(path: &str) -> Option<PathBuf> {
+    let dotted = path.split('/').any(|part| part == "." || part == "..");
+    if !path.starts_with('/') || dotted {
+        return None;
+    }
+    fn follow(p: &Path) -> Option<PathBuf> {
+        match std::fs::canonicalize(p) {
+            Ok(real) => Some(real),
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    // A link that leads nowhere yet is not a name that does not exist.
+                    && std::fs::symlink_metadata(p).is_err() =>
+            {
+                Some(follow(p.parent()?)?.join(p.file_name()?))
+            }
+            Err(_) => None,
+        }
+    }
+    follow(Path::new(path))
+}
+
 /// Run as the second user: the sign-in must be closed to it and the work tree open.
 fn probe() -> i32 {
     let denied = |p: &str| matches!(std::fs::read_dir(p), Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied);
@@ -108,17 +245,17 @@ fn probe() -> i32 {
     0
 }
 
-/// Gives everything under `dir` to `uid`, following no link.
-fn own(dir: &Path, uid: u32, skip: &Path) -> std::io::Result<()> {
+/// Gives everything under `dir` to `uid`, following no link. `keep` are read-only mounts.
+fn own(dir: &Path, uid: u32, keep: &[PathBuf]) -> std::io::Result<()> {
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
-        if path == skip {
+        if keep.contains(&path) {
             continue;
         }
         lchown(&path, Some(uid), Some(uid))?;
         if entry.file_type()?.is_dir() {
-            own(&path, uid, skip)?;
+            own(&path, uid, keep)?;
         }
     }
     Ok(())
@@ -126,10 +263,9 @@ fn own(dir: &Path, uid: u32, skip: &Path) -> std::io::Result<()> {
 
 /// The work tree and the box's git directory, handed to `uid`. The tree's own top stays the
 /// tool user's, shared by group, so both users write it.
-fn hand_over(uid: u32) -> std::io::Result<()> {
-    let dotgit = PathBuf::from(WORK_DOTGIT);
-    own(Path::new(WORK), uid, &dotgit)?;
-    own(Path::new(GIT), uid, &dotgit)?;
+fn hand_over(uid: u32, keep: &[PathBuf]) -> std::io::Result<()> {
+    own(Path::new(WORK), uid, keep)?;
+    own(Path::new(GIT), uid, keep)?;
     lchown(GIT, Some(uid), Some(uid))?;
     lchown(WORK, None, Some(uid))?;
     let mode = std::fs::metadata(WORK)?.permissions().mode();
@@ -137,10 +273,9 @@ fn hand_over(uid: u32) -> std::io::Result<()> {
 }
 
 /// Undoes [`hand_over`]: everything is the tool user's, so the host user's, again.
-fn give_back() -> std::io::Result<()> {
-    let dotgit = PathBuf::from(WORK_DOTGIT);
-    own(Path::new(WORK), 0, &dotgit)?;
-    own(Path::new(GIT), 0, &dotgit)?;
+fn give_back(keep: &[PathBuf]) -> std::io::Result<()> {
+    own(Path::new(WORK), 0, keep)?;
+    own(Path::new(GIT), 0, keep)?;
     lchown(GIT, Some(0), Some(0))?;
     lchown(WORK, None, Some(0))
 }
@@ -175,12 +310,20 @@ fn set_up(inside: &Inside) -> Result<(), String> {
         .map_err(|e| format!("{lc}: {e}"))?;
     forward_unix(listener, PathBuf::from(format!("{SOCKETS}/door.sock")));
 
+    // The hook alone asks here, as the tool's user, so the socket is closed to the commands.
+    let hook = format!("{RUN}/{HOOK_SOCKET}");
+    let listener = UnixListener::bind(&hook).map_err(|e| format!("{hook}: {e}"))?;
+    std::fs::set_permissions(&hook, PermissionsExt::from_mode(0o600))
+        .map_err(|e| format!("{hook}: {e}"))?;
+    forward_unix(listener, PathBuf::from(format!("{SOCKETS}/{HOOK_SOCKET}")));
+
     let uid = inside.uid;
     let second = |why: String| format!("the second user (uid {uid}): {why}");
     if uid == 0 {
         return Err(second("is the tool's own user".to_string()));
     }
-    hand_over(uid).map_err(|e| second(format!("cannot be given the work tree: {e}")))?;
+    hand_over(uid, &inside.read_only)
+        .map_err(|e| second(format!("cannot be given the work tree: {e}")))?;
     let proof = Command::new(INIT)
         .arg("box-probe")
         .uid(uid)
@@ -233,7 +376,7 @@ fn init() -> i32 {
     // SAFETY: from PID 1, -1 is every other process in the box and no other.
     unsafe { libc::kill(-1, libc::SIGKILL) };
     // Here as well as on the host: a box whose dwarf is gone has nobody else to do it.
-    if let Err(e) = give_back() {
+    if let Err(e) = give_back(&inside.read_only) {
         eprintln!("box: cannot give the work tree back: {e}");
     }
     code
@@ -287,5 +430,32 @@ fn tool(inside: &Inside, asked: &AtomicBool) -> i32 {
             }
         }
         std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spira_test_id::test_id;
+
+    // covers: UC-safety-fences-39
+    #[test_id(tacph02)]
+    #[test]
+    fn a_path_leads_where_its_links_go_and_nowhere_it_cannot_be_followed() {
+        let d = testkit::TempDir::new("leads-to");
+        let root = std::fs::canonicalize(d.path()).unwrap();
+        std::fs::create_dir(root.join("work")).unwrap();
+        std::fs::create_dir(root.join("outside")).unwrap();
+        std::fs::write(root.join("outside/secret"), "").unwrap();
+        for (link, to) in [("link", "outside/secret"), ("dangling", "outside/none")] {
+            std::os::unix::fs::symlink(root.join(to), root.join("work").join(link)).unwrap();
+        }
+        let at = |p: &str| leads_to(&format!("{}/{p}", root.display()));
+        assert_eq!(at("work/new/file"), Some(root.join("work/new/file")));
+        assert_eq!(at("work/link"), Some(root.join("outside/secret")));
+        assert_eq!(at("work/dangling"), None);
+        assert_eq!(at("work/../outside/secret"), None);
+        assert_eq!(leads_to("work/link"), None);
+        assert_eq!(leads_to("~/token"), None);
     }
 }
