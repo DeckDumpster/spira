@@ -4325,6 +4325,65 @@ pub(crate) mod verdict_run {
         assert!(spec.boxed.is_none(), "{spec:?}");
     }
 
+    #[test_id(tvbxp97)]
+    #[test]
+    fn giving_out_a_session_never_waits_on_the_usage_call_and_a_failure_names_no_account() {
+        let root = testkit::TempDir::new("dwarf-signin-usage");
+        let claude = signed_in_dir(root.path());
+        let home = stand_home(root.path());
+        let script = root.path().join("usage");
+        let run = root.path().join("run");
+        let entries: Vec<_> = [
+            format!("claude:{}", claude.display()),
+            format!("stand:{}", home.display()),
+        ]
+        .iter()
+        .map(|e| spira_config::SignInEntry::parse(e).unwrap())
+        .collect();
+        let over = format!(
+            "{}\n[tool.stand]\ncommand = [\"~/stand\", \"acp\"]\nusage_command = [\"{}\"]\nusage_window_secs = 7\n",
+            builder_names(None),
+            script.display()
+        );
+        let spec = spec_over(root.path(), &over);
+        let at = |t: i64| {
+            let started = std::time::Instant::now();
+            let picked = crate::restrict::sign_in_checked(
+                "builder",
+                &spec,
+                &entries,
+                &run,
+                &run.join("capacity-pause"),
+                t,
+                None,
+                false,
+            );
+            assert!(picked.is_ok());
+            started.elapsed()
+        };
+        for (t, body, want) in [
+            (100, "sleep 3; echo '{}'", "unreadable answer"),
+            (1_000, "echo $HOME; exit 4", "call failed"),
+        ] {
+            testkit::write_exe(&script, &format!("#!/bin/sh\n{body}\n"));
+            assert!(at(t) < std::time::Duration::from_secs(1), "{body}");
+            assert!(at(t + 1) < std::time::Duration::from_secs(1));
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(8);
+            let failed = loop {
+                match spira_config::tool_usage::read(&run, "stand").and_then(|r| r.failed) {
+                    Some(why) if why == want => break why,
+                    _ if std::time::Instant::now() > end => panic!("no failure recorded"),
+                    _ => std::thread::sleep(std::time::Duration::from_millis(50)),
+                }
+            };
+            let kept = std::fs::read_to_string(run.join("tool-usage.d/stand")).unwrap();
+            assert!(
+                !failed.contains("stand") && !kept.contains(&home.display().to_string()),
+                "{kept}"
+            );
+        }
+    }
+
     #[test_id(tsi0003)]
     #[test]
     fn a_missing_sign_in_of_each_tool_is_refused_naming_the_entry_the_tool_and_how_to_sign_in() {

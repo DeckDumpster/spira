@@ -316,6 +316,9 @@ fn account_clause(a: &AccountUsage, now: i64, tight: u8) -> String {
         });
     }
     let ago = if tight >= 3 { "" } else { " ago" };
+    if a.failed {
+        parts.push(format!("{RED}read failed{R}"));
+    }
     match a.observed_at.map(|at| now - at) {
         Some(age) if age >= RATELIM_STALE_SECS => {
             let line = parts.join(sep);
@@ -1890,6 +1893,7 @@ mod tests {
             },
             full: FullAt::At(NOW + 101_000),
             observed_at: Some(NOW),
+            failed: false,
         }
     }
 
@@ -2005,6 +2009,14 @@ mod tests {
             "SP_RATELIM0_7D_PCT='13'\nSP_RATELIM0_7D_ETA='?'\n{observed}"
         ));
         assert!(slope.contains("· full in ? ·"), "{slope}");
+        let failed = read(&format!(
+            "SP_RATELIM0_7D_PCT='13'\nSP_RATELIM0_7D_ETA='?'\nSP_RATELIM0_FAILED='1'\n{observed}"
+        ));
+        assert!(
+            failed.contains("7d 13%") && failed.contains("read failed"),
+            "{failed}"
+        );
+        assert!(!slope.contains("read failed"), "{slope}");
         let unrostered = crate::health::model::Snapshot::parse("SP_RATELIM_N='?'\n");
         let none = week_view(AccountUsage::roster_from_cockpit_env(&unrostered));
         assert_eq!(week_frame(&none)[1], "week ?");
@@ -2075,6 +2087,7 @@ mod tests {
                     seven_day: window,
                     full,
                     observed_at: Some(NOW - 99_999 * 60),
+                    failed: false,
                 };
                 let line = strip(&banner(&week_view(vec![account]))[1]);
                 assert!(line.chars().count() <= 84, "{line}");

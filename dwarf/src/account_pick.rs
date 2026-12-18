@@ -31,6 +31,9 @@ impl Pick {
             .iter()
             .zip(&self.scores)
             .map(|(d, s)| match s {
+                DirScore::Score(r) if *r == f64::NEG_INFINITY => {
+                    format!("{} no reading", d.display())
+                }
                 DirScore::Score(r) if r.is_infinite() => {
                     format!("{} no current window", d.display())
                 }
@@ -57,12 +60,40 @@ fn rate(w: Option<Held>, held_at: Option<i64>, now: i64) -> f64 {
     })
 }
 
+/// A reading that stays in use at any age until its window resets: a window past its reset
+/// counts for nothing, and with none left the account ranks below every scored one.
+fn lasting_rate(r: &Reading, now: i64) -> f64 {
+    let live = |w: Option<Held>| w.filter(|h| now < h.reset);
+    [live(r.five_hour), live(r.seven_day)]
+        .into_iter()
+        .flatten()
+        .map(|h| (1.0 - h.util).max(0.0) * 100.0 / ((h.reset - now) as f64 / 3600.0))
+        .fold(f64::NEG_INFINITY, |lo, x| {
+            if lo == f64::NEG_INFINITY {
+                x
+            } else {
+                lo.min(x)
+            }
+        })
+}
+
 /// The highest-scoring open directory; the first listed wins a tie. With none open, the first
 /// listed, so the rune's own capacity check declines as it would for one directory.
 pub fn pick(
     dirs: &[PathBuf],
     reading: &dyn Fn(&Path) -> Option<Reading>,
     open: &dyn Fn(&Path) -> bool,
+    now: i64,
+) -> Pick {
+    pick_with(dirs, reading, open, &|_| false, now)
+}
+
+/// [`pick`], where a directory `lasting` names is scored on its reading at any age.
+pub fn pick_with(
+    dirs: &[PathBuf],
+    reading: &dyn Fn(&Path) -> Option<Reading>,
+    open: &dyn Fn(&Path) -> bool,
+    lasting: &dyn Fn(&Path) -> bool,
     now: i64,
 ) -> Pick {
     if dirs.len() == 1 {
@@ -78,6 +109,9 @@ pub fn pick(
                 return DirScore::Skipped("capacity paused or unreadable");
             }
             let r = reading(d).unwrap_or_default();
+            if lasting(d) {
+                return DirScore::Score(lasting_rate(&r, now));
+            }
             DirScore::Score(rate(r.five_hour, r.held_at, now).min(rate(
                 r.seven_day,
                 r.held_at,
@@ -250,6 +284,36 @@ mod tests {
                 "{used}"
             );
         }
+    }
+
+    #[test_id(tvpblah)]
+    #[test]
+    fn a_lasting_reading_is_scored_at_any_age_until_its_window_resets_and_none_ranks_last() {
+        let dirs = dirs();
+        let lasting = |d: &Path| d == Path::new("acc/b");
+        let run = |b: Option<Reading>, open: &[&str]| {
+            pick_with(
+                &dirs[..2],
+                &|d| match d == Path::new("acc/b") {
+                    true => b,
+                    false => Some(reading(held(0.9, 0, FAR), None)),
+                },
+                &|d| open.iter().any(|o| Path::new(o) == d),
+                &lasting,
+                NOW,
+            )
+        };
+        let old = reading(held(0.1, 100_000, NOW + 3_600), None);
+        let p = run(Some(old), &ALL);
+        assert_eq!((p.index, &p.scores[1]), (1, &DirScore::Score(90.0)));
+        let passed = reading(held(0.1, 100_000, NOW - 1), held(0.1, 100_000, NOW));
+        assert_eq!(run(Some(passed), &ALL).index, 0);
+        assert_eq!(run(None, &ALL).index, 0);
+        assert_eq!(
+            run(None, &ALL).scores[1],
+            DirScore::Score(f64::NEG_INFINITY)
+        );
+        assert_eq!(run(None, &["acc/b"]).index, 1);
     }
 
     #[test_id(t06pzi5)]

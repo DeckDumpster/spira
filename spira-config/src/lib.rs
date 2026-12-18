@@ -88,6 +88,7 @@ pub mod local_pass;
 pub mod locate;
 pub mod mark;
 mod test_daemon;
+pub mod tool_usage;
 pub use nonwork_pure as nonwork;
 pub mod kept_suspects;
 pub mod launch;
@@ -645,6 +646,14 @@ pub struct ToolSection {
     pub dirs: Vec<String>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// The program and arguments that print the account's remaining usage as JSON; unset, the
+    /// tool's usage is not read. A leading `~/` is the sign-in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub usage_command: Vec<String>,
+    /// Seconds in which `usage_command` is run at most once, however many sessions are given out
+    /// or end; unset, 60.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_window_secs: Option<u64>,
 }
 
 /// `[launch_profile.<name>]` — one way to launch a persona's sessions: the executor they run on

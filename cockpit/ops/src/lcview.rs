@@ -65,6 +65,9 @@ pub struct AccountUsage {
     /// When the seven-day window fills.
     pub full: FullAt,
     pub observed_at: Option<i64>,
+    /// The newest attempt to read the account failed; the figures are the last good reading's.
+    #[serde(default)]
+    pub failed: bool,
 }
 
 impl AccountUsage {
@@ -97,6 +100,7 @@ impl AccountUsage {
                         _ => FullAt::Unknown,
                     },
                     observed_at,
+                    failed: get("FAILED").is_some(),
                 }
             })
             .collect()

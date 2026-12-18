@@ -1958,6 +1958,7 @@ mod tests {
             },
             full: crate::lcview::FullAt::At(full),
             observed_at: Some(observed),
+            failed: false,
         }
     }
 
