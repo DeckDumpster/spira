@@ -2366,23 +2366,17 @@ fn cmd_sheet(host: &Host, bead_id: &str, args: &[String]) -> (i32, String) {
                 (Ok(f), Ok(t)) => (f, t),
                 (Err(e), _) | (_, Err(e)) => return cannot(e),
             };
+            let amended = match crate::bd::show(bead_id) {
+                Ok(shown) => ::bead::priority_amended(&shown),
+                Err(e) => return cannot(e),
+            };
             let priority = sheet.priority.to_string();
-            let handed = crate::bd::content_write(
-                host,
-                &[
-                    "update",
-                    bead_id,
-                    "--set-metadata",
-                    &set,
-                    "--priority",
-                    &priority,
-                    "--remove-label",
-                    &from,
-                    "--add-label",
-                    &to,
-                ],
-                "",
-            );
+            let mut update = vec!["update", bead_id, "--set-metadata", &set];
+            if !amended {
+                update.extend(["--priority", &priority]);
+            }
+            update.extend(["--remove-label", &from, "--add-label", &to]);
+            let handed = crate::bd::content_write(host, &update, "");
             if let Err(e) = handed {
                 return cannot(e);
             }
