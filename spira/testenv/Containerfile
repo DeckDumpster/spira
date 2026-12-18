@@ -81,7 +81,7 @@ FROM docker.io/library/rust:${RUST_VERSION}-slim AS rust-builder
 # util-linux links only flock: its mount, su and login must stay Ubuntu's setuid ones.
 # NIXPKGS_REV must equal the nixpkgs input in flake.nix (spira-env).
 FROM docker.io/nixos/nix:2.24.10 AS nix-tools
-ARG NIXPKGS_REV=7fd4004d0511991fff3a0524856a9be09e28c5f0
+ARG NIXPKGS_REV=1e69be93f90631933f1b6cb823bc985c152d2575
 RUN nix --extra-experimental-features 'nix-command flakes' build --no-link --print-out-paths \
         "github:NixOS/nixpkgs/${NIXPKGS_REV}#rust-code-analysis" \
         "github:NixOS/nixpkgs/${NIXPKGS_REV}#shellcheck" \
