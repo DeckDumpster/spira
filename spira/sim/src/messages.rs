@@ -13,7 +13,12 @@ pub const BRIDGE: &str = "lc-serve";
 
 /// The families the world itself publishes; a task's filter meeting none of them hears nothing
 /// from it. A double that publishes a family adds it here.
-const PUBLISHED: [&str; 3] = [BEAD_STATES, "bead/+/sessions", "rework/+/+"];
+const PUBLISHED: [&str; 4] = [
+    BEAD_STATES,
+    "bead/+/sessions",
+    "bead/+/amendment",
+    "rework/+/+",
+];
 
 pub fn publishes(filter: &str) -> bool {
     PUBLISHED.iter().any(|f| filter_meets_family(filter, f))
@@ -71,6 +76,10 @@ impl Table {
                     });
             }
         }
+    }
+
+    pub fn unsubscribe(&mut self, name: &str) {
+        self.subscribers.remove(name);
     }
 
     pub fn publish(&mut self, publisher: &str, topic: &str, payload: &str, retained: bool) {

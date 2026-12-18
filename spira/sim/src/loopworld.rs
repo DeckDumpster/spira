@@ -20,9 +20,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::causes::{self, Declared};
+use crate::fakes::Fake;
 use crate::judge;
 use crate::messages::Table;
 use crate::registryworld::{self, Registry};
+use crate::sitting::{Amendment, Branch, Sitting, STEP_MS};
 use crate::storefacts::{Unanswered, WorldFacts};
 use deciders::{batcher_forge as bf, batcher_local as bl};
 use deciders::{gate_worker as gw, publish as pb, queue_step as qs};
@@ -100,6 +102,53 @@ pub struct Bead {
     /// The labels the bead carries, which a bias's `label:` rule reads.
     #[serde(default)]
     pub labels: Vec<String>,
+    /// The fake that runs its builder sessions; the scripted builder when empty.
+    #[serde(default)]
+    pub fake: String,
+    /// The beads whose commits its branch carries when its session begins.
+    #[serde(default)]
+    pub carries: Vec<String>,
+}
+
+/// The operator's answer to the question `bead` holds, at a virtual time.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnswerAt {
+    pub bead: String,
+    pub at: u64,
+}
+
+/// The operator's amendment of `bead` at a virtual time, which a live session hears.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AmendAt {
+    pub bead: String,
+    pub at: u64,
+    pub id: String,
+    pub text: String,
+}
+
+/// What a run must show of one bead: the refusal its sessions met, how they were judged, how
+/// many claimed it, and the amendments left unacknowledged.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Expect {
+    pub bead: String,
+    /// Some refusal the world recorded holds this text.
+    #[serde(default)]
+    pub refusal: Option<String>,
+    /// Some session of the bead was judged with this note (`NoteKey`'s name).
+    #[serde(default)]
+    pub note: Option<String>,
+    /// How many sessions claimed it.
+    #[serde(default)]
+    pub sessions: Option<usize>,
+    /// The amendments of the bead never acknowledged, by id.
+    #[serde(default)]
+    pub unacked: Option<Vec<String>>,
+    /// The bead's row carries a hold of this kind at the end (`ask`), or none (`none`).
+    #[serde(default)]
+    pub hold: Option<String>,
 }
 
 /// The operator's bias at a virtual time: `rules` as `bias set` takes them, none to clear it.
@@ -150,6 +199,8 @@ impl Bead {
             priority: default_priority(),
             file: String::new(),
             submits: default_submits(),
+            fake: String::new(),
+            carries: vec![],
             blocks: Vec::new(),
             repo: String::new(),
             certified: false,
@@ -283,6 +334,12 @@ pub struct Script {
     /// The claims the loop must have made, in order; none lists nothing to check.
     #[serde(default, rename = "claim")]
     pub claims: Vec<ClaimIs>,
+    #[serde(default, rename = "answer")]
+    pub answers: Vec<AnswerAt>,
+    #[serde(default, rename = "amendment")]
+    pub amendments: Vec<AmendAt>,
+    #[serde(default, rename = "expect")]
+    pub expects: Vec<Expect>,
     /// Where the run stops, in virtual ms.
     pub until: u64,
     /// Settings the service boots with over [`settings_with`]'s defaults, by key.
@@ -401,6 +458,15 @@ pub enum Due {
     Bias(Vec<String>),
     /// A beat of the silence watch over the unit's session.
     Beat(String),
+    /// The fake that runs the unit's session takes its next move.
+    Step(String),
+    /// The operator answers the question the bead holds.
+    Answer(String),
+    Amend {
+        bead: String,
+        id: String,
+        text: String,
+    },
     /// The unit's session is over, and its ending is judged.
     End(String),
 }
@@ -495,6 +561,14 @@ pub struct Lc {
     pub watched: BTreeMap<String, judge::Session>,
     /// Each ended session's bead and what the judges said of it.
     pub judged: Vec<(String, judge::Judgement)>,
+    /// Each fake's session by unit, with the fake that runs it.
+    pub sittings: BTreeMap<String, (Sitting, Box<dyn Fake>)>,
+    /// The commits each bead's branch carries.
+    pub branches: BTreeMap<String, Branch>,
+    /// The amendments made of each bead.
+    pub amendments: BTreeMap<String, Vec<Amendment>>,
+    /// What the world's messages brought each session, by unit.
+    pub inbox: BTreeMap<String, Vec<(String, String)>>,
 }
 
 /// A round or a forge batch as the store records it.
@@ -708,6 +782,20 @@ impl Lc {
                         self.watched.insert(unit, s);
                     }
                 }
+                Due::Step(unit) => {
+                    if let Some((mut s, mut fake)) = self.sittings.remove(&unit) {
+                        let stepped = s.step(self, fake.as_mut(), at);
+                        self.wrote(stepped);
+                        if s.over.is_none() {
+                            self.due.push((at + STEP_MS, Due::Step(unit.clone())));
+                            self.sittings.insert(unit, (s, fake));
+                        }
+                    }
+                }
+                Due::Answer(bead) => {
+                    let _ = self.answer(at, &bead);
+                }
+                Due::Amend { bead, id, text } => self.amend(&bead, &id, &text),
                 Due::End(unit) => {
                     if let Some(s) = self.watched.remove(&unit) {
                         self.wrote(s.write(at, turn_ended()));
@@ -1025,6 +1113,15 @@ fn sentinel_unit_start(w: &World, input: &str) -> Result<String, String> {
     lc.claims.push((bead.clone(), stack));
     lc.claimed_at.push(now);
     *lc.sessions.entry(bead.clone()).or_default() += 1;
+    if let Some(b) = w.bead(&bead).filter(|b| !b.fake.is_empty()) {
+        let fake = crate::fakes::named(&b.fake)?;
+        let sitting = lc.seat(now, &unit, &bead, b.file(), &b.carries)?;
+        lc.sittings.insert(unit.clone(), (sitting, fake));
+        lc.due.push((now + STEP_MS, Due::Step(unit.clone())));
+        lc.dwarves.insert(unit.clone(), u64::MAX);
+        drop(lc);
+        return start_unit(w, start);
+    }
     let submits = w
         .bead(&bead)
         .map_or(vec![DWARF_MS - 1], |b| b.submits.clone());
@@ -1046,6 +1143,10 @@ fn sentinel_unit_start(w: &World, input: &str) -> Result<String, String> {
     lc.due.push((now + DWARF_MS, Due::End(unit.clone())));
     lc.dwarves.insert(unit, now + DWARF_MS);
     drop(lc);
+    start_unit(w, start)
+}
+
+fn start_unit(w: &World, start: sc::Start) -> Result<String, String> {
     w.units.script(sc::NAME, DWARF_MS, Exit::Code(0));
     let spec = UnitSpec {
         task: sc::NAME.into(),
@@ -2009,6 +2110,7 @@ pub struct Run {
     pub claims: Vec<(String, lifecycle::bead::Stack)>,
     pub claimed_at: Vec<u64>,
     pub judged: Vec<(String, judge::Judgement)>,
+    pub amendments: BTreeMap<String, Vec<Amendment>>,
     pub opened: Vec<Vec<(String, String)>>,
     pub lands: Vec<Vec<(String, String)>>,
     pub sifted: Vec<(String, String)>,
@@ -2085,6 +2187,10 @@ fn deliver(driver: &mut VirtualDriver, world: &World, sent: &mut u64) -> Result<
             return Ok(*sent - before);
         }
         for d in due {
+            world.lc().hear(&d);
+            if d.to.iter().all(|n| n.starts_with(crate::sitting::SESSION)) {
+                continue;
+            }
             *sent += 1;
             let change = runtime::TopicChanged {
                 topic: d.topic,
@@ -2191,6 +2297,17 @@ pub fn run_with_fixtures(
     }
     for b in &script.biases {
         lc.due.push((b.at, Due::Bias(b.rules.clone())));
+    }
+    for a in &script.answers {
+        lc.due.push((a.at, Due::Answer(a.bead.clone())));
+    }
+    for a in &script.amendments {
+        let due = Due::Amend {
+            bead: a.bead.clone(),
+            id: a.id.clone(),
+            text: a.text.clone(),
+        };
+        lc.due.push((a.at, due));
     }
     if !script.flips.is_empty() || !script.looks.is_empty() || !script.lifts.is_empty() {
         let hold = script
@@ -2336,6 +2453,7 @@ pub fn run_with_fixtures(
             claims: lc.claims.clone(),
             claimed_at: lc.claimed_at.clone(),
             judged: lc.judged.clone(),
+            amendments: lc.amendments.clone(),
             opened: lc.opened.clone(),
             lands: lc.lands.clone(),
             sifted: lc.sifted.clone(),
@@ -2477,6 +2595,70 @@ impl Run {
         None
     }
 
+    fn expects_missed(&self, script: &Script) -> Option<String> {
+        for e in &script.expects {
+            let bead = &e.bead;
+            if let Some(text) = &e.refusal {
+                if !self.refused.iter().any(|r| r.contains(text.as_str())) {
+                    return Some(format!(
+                        "{bead}: no refusal holds {text:?}: {:?}",
+                        self.refused
+                    ));
+                }
+            }
+            if let Some(note) = &e.note {
+                let notes: Vec<String> = self
+                    .judged
+                    .iter()
+                    .filter(|(b, _)| b == bead)
+                    .map(|(_, j)| format!("{:?}", j.disposition.note))
+                    .collect();
+                if !notes.contains(note) {
+                    return Some(format!("{bead}: no session was judged {note}: {notes:?}"));
+                }
+            }
+            if let Some(n) = e.sessions {
+                let got = self.claims.iter().filter(|(b, _)| b == bead).count();
+                if got != n {
+                    return Some(format!("{bead}: {got} sessions claimed it, not {n}"));
+                }
+            }
+            if let Some(want) = &e.unacked {
+                let got: Vec<String> = self
+                    .amendments
+                    .get(bead)
+                    .map(|a| {
+                        a.iter()
+                            .filter(|a| !a.acked)
+                            .map(|a| a.id.clone())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if &got != want {
+                    return Some(format!(
+                        "{bead}: unacknowledged amendments {got:?}, not {want:?}"
+                    ));
+                }
+            }
+            if let Some(hold) = &e.hold {
+                let held: Vec<&str> = self
+                    .rows
+                    .get(bead)
+                    .map(|r| r.holds.iter().map(|k| k.as_str()).collect())
+                    .unwrap_or_default();
+                let ok = if hold == "none" {
+                    held.is_empty()
+                } else {
+                    held.contains(&hold.as_str())
+                };
+                if !ok {
+                    return Some(format!("{bead}: holds {held:?}, expected {hold}"));
+                }
+            }
+        }
+        None
+    }
+
     fn registry_missed(&self, script: &Script) -> Option<String> {
         for f in &script.flips {
             if !self
@@ -2599,6 +2781,9 @@ impl Run {
             }
         }
         if let Some(why) = self.claims_missed(script) {
+            return Some(why);
+        }
+        if let Some(why) = self.expects_missed(script) {
             return Some(why);
         }
         if let Some(why) = self.registry_missed(script) {
