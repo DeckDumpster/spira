@@ -109,6 +109,8 @@ pub struct Bump {
 pub struct Metrics {
     pub cannot_check: u64,
     pub filed: u64,
+    #[serde(default)]
+    pub refused: u64,
 }
 
 /// Node's answer is two documents: the release schedule and the dist index.
@@ -325,6 +327,7 @@ pub fn decide(carry: &Carry, snap: &Snapshot, beads: &[Live], now_ms: u64) -> (C
     let m = Metrics {
         cannot_check: o.cannot_check.len() as u64,
         filed: bumps.len() as u64,
+        refused: 0,
     };
     acts.push(request(
         METRICS,
@@ -493,6 +496,30 @@ impl Decider for Decide {
                 outcome: Outcome::Succeeded(id),
             } if asked.name == FILE_BUMP => Decision {
                 carry: filed(carry, &asked.input, id),
+                ..unchanged()
+            },
+            Event::Answered {
+                asked,
+                outcome: Outcome::Failed(why),
+            } if asked.name == FILE_BUMP => Decision {
+                effects: vec![
+                    request(
+                        METRICS,
+                        format!("{NAME}:refused:{}", input.now_ms),
+                        serde_json::to_string(&Metrics {
+                            refused: 1,
+                            ..Metrics::default()
+                        })
+                        .unwrap_or_default(),
+                        ACT_DEADLINE_MS,
+                    ),
+                    request(
+                        LOG,
+                        format!("{NAME}:refused:log:{}", input.now_ms),
+                        format!("{COMPONENT}: filing refused — {why}"),
+                        ACT_DEADLINE_MS,
+                    ),
+                ],
                 ..unchanged()
             },
             Event::Answered { .. } | Event::Heard { .. } => unchanged(),

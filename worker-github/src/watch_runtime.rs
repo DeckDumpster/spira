@@ -216,7 +216,7 @@ pub fn file_bump(lc_socket: &Path, input: &str) -> Result<String, String> {
     Ok(id)
 }
 
-/// `spira_runtime_watch_cannot_check` (gauge) and `spira_runtime_bumps_filed` (count).
+/// `spira_runtime_watch_cannot_check` (gauge) and `spira_runtime_bumps_filed` (count), and `spira_runtime_bumps_refused`.
 pub fn metrics(endpoint: Option<&str>, input: &str) -> Result<String, String> {
     use spira_otel::metrics::{MetricsSink, Point};
     let m: Metrics = serde_json::from_str(input).map_err(|e| format!("{METRICS}: {e}"))?;
@@ -235,9 +235,16 @@ pub fn metrics(endpoint: Option<&str>, input: &str) -> Result<String, String> {
         }],
         &[],
     );
+    sink.push(
+        &[Point::Count {
+            name: "spira_runtime_bumps_refused",
+            value: m.refused,
+        }],
+        &[],
+    );
     Ok(format!(
-        "{} cannot check, {} filed",
-        m.cannot_check, m.filed
+        "{} cannot check, {} filed, {} refused",
+        m.cannot_check, m.filed, m.refused
     ))
 }
 
@@ -271,8 +278,8 @@ mod tests {
         let err = metrics(None, "{").unwrap_err();
         assert!(err.starts_with(METRICS), "{err}");
         assert_eq!(
-            metrics(None, r#"{"cannot_check":2,"filed":1}"#).unwrap(),
-            "2 cannot check, 1 filed"
+            metrics(None, r#"{"cannot_check":2,"filed":1,"refused":3}"#).unwrap(),
+            "2 cannot check, 1 filed, 3 refused"
         );
     }
 
