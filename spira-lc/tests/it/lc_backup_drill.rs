@@ -12,19 +12,44 @@ use testkit::ChildGuard;
 
 const DB: &str = "hist";
 const CHURN_ROUNDS: usize = 8;
-const PORT_ATTEMPTS: usize = 5;
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+/// A port held for the life of the returned socket, which is bound and never listened on: it
+/// refuses connections, nothing else can bind the port without SO_REUSEADDR, and a server that
+/// sets it, as Go's listeners do, can still listen on it.
+fn held_port() -> (std::os::fd::OwnedFd, u16) {
+    use std::os::fd::FromRawFd;
+    // SAFETY: plain socket(2)/setsockopt(2)/bind(2)/getsockname(2) calls on a descriptor owned
+    // from here on.
+    unsafe {
+        let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
+        assert!(fd >= 0, "socket: {}", std::io::Error::last_os_error());
+        let owned = std::os::fd::OwnedFd::from_raw_fd(fd);
+        let on: libc::c_int = 1;
+        let set = libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_REUSEADDR,
+            (&on as *const libc::c_int).cast(),
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        );
+        assert_eq!(set, 0, "setsockopt: {}", std::io::Error::last_os_error());
+        let mut addr: libc::sockaddr_in = std::mem::zeroed();
+        addr.sin_family = libc::AF_INET as libc::sa_family_t;
+        addr.sin_addr.s_addr = u32::from_ne_bytes([127, 0, 0, 1]);
+        let size = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
+        let bound = libc::bind(fd, (&addr as *const libc::sockaddr_in).cast(), size);
+        assert_eq!(bound, 0, "bind: {}", std::io::Error::last_os_error());
+        let mut len = size;
+        let named = libc::getsockname(fd, (&mut addr as *mut libc::sockaddr_in).cast(), &mut len);
+        assert_eq!(named, 0, "getsockname: {}", std::io::Error::last_os_error());
+        (owned, u16::from_be(addr.sin_port))
+    }
 }
 
 struct Backup {
     w: World,
     port: u16,
+    _held: std::os::fd::OwnedFd,
     server: Option<ChildGuard>,
     run: std::path::PathBuf,
 }
@@ -40,7 +65,7 @@ impl Backup {
     /// The database on disk with no server over it.
     fn unserved(drill_wait_secs: u64) -> Backup {
         let w = World::new(&[]);
-        let port = free_port();
+        let (held, port) = held_port();
         let d = |p: &str| w.dir.join(p).display().to_string();
         let declared = [
             ("lc_backup_url", format!("file://{}", d("bucket"))),
@@ -73,6 +98,7 @@ impl Backup {
         let b = Backup {
             w,
             port,
+            _held: held,
             server: None,
             run,
         };
@@ -151,25 +177,11 @@ impl Backup {
     }
 
     /// Returns once the server says it accepts connections; it is killed, as a failed one is, on drop.
-    /// Nothing reserves the port until dolt binds it, so one taken meanwhile is replaced.
     fn start_server(&mut self) {
-        for _ in 0..PORT_ATTEMPTS {
-            match self.serve() {
-                Ok(server) => {
-                    self.server = Some(server);
-                    return;
-                }
-                Err(said) => {
-                    assert!(
-                        said.contains("already in use"),
-                        "dolt sql-server ended before it was ready: {said}"
-                    );
-                    self.port = free_port();
-                    self.declare("beads_sql_port", &self.port.to_string());
-                }
-            }
-        }
-        panic!("every one of {PORT_ATTEMPTS} ports was taken before dolt bound it");
+        let server = self
+            .serve()
+            .unwrap_or_else(|said| panic!("dolt sql-server ended before it was ready: {said}"));
+        self.server = Some(server);
     }
 
     /// The server on `self.port`, or what it said before it ended.
@@ -532,18 +544,6 @@ fn a_drill_failing_after_its_restore_names_the_restore_set_and_the_restore_steps
     restore_step_io(line);
 }
 
-#[test_id(tm2nsps)]
-#[test]
-fn a_server_whose_port_was_taken_before_it_bound_moves_to_another_and_backs_up() {
-    let mut b = Backup::unserved(30);
-    let taken = b.port;
-    let _holder = std::net::TcpListener::bind(("127.0.0.1", taken)).expect("the port is free");
-    b.start_server();
-    assert_ne!(b.port, taken);
-    let run = b.lc_backup(&["run"]);
-    assert!(run.contains("lc-backup: uploaded hist"), "{run}");
-}
-
 #[test_id(t3qcaqs)]
 #[test]
 fn a_drill_stopped_after_its_restore_names_the_restore_set_and_the_restore_steps_bytes() {
@@ -724,12 +724,8 @@ fn a_run_refused_for_want_of_a_destination_still_tells() {
 #[test]
 fn a_refused_push_changes_no_exit_and_the_next_run_tells_both_series() {
     let b = Backup::new();
-    let closed = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .to_string();
-    b.pushes_to(&closed);
+    let (_closed, port) = held_port();
+    b.pushes_to(&format!("127.0.0.1:{port}"));
     let run = b.lc_backup(&["run"]);
     assert!(run.contains("the push failed"), "{run}");
     let drill = b.lc_backup(&["drill", "--db", DB]);
