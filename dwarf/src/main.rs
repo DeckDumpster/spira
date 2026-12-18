@@ -249,6 +249,8 @@ fn run_ship_pass(_args: &[String]) -> i32 {
                 .unwrap_or_else(|| conf::DEFAULT_TRACE_MARK.to_string()),
             prefix: spira_config::process::cfg("SPIRA_ID_PREFIX")?,
             old_per_pass: conf::LAKE_OLD_BATCH,
+            home_repo: spira_config::process::cfg("SPIRA_HOME_REPO")?,
+            content: Box::new(|id| lc_text(&["content", "show", id, "--json"])),
             uploader: Uploader {
                 dest,
                 creds,
@@ -267,19 +269,21 @@ fn run_ship_pass(_args: &[String]) -> i32 {
             return 1;
         }
     };
-    let show = |id: &str| -> Result<Option<String>, String> {
-        let lc = spira_config::release_env::tool("spira-lc")?;
-        let o = std::process::Command::new(lc)
-            .args(["show", id])
-            .output()
-            .map_err(|e| format!("spira-lc show: {e}"))?;
-        match o.status.code() {
-            Some(0) => Ok(Some(String::from_utf8_lossy(&o.stdout).into_owned())),
-            Some(1) => Ok(None),
-            _ => Err(format!("spira-lc show exited {:?}", o.status.code())),
-        }
-    };
+    let show = |id: &str| lc_text(&["show", id]); // BDQ_READ_CONSIDERED="the spira-lc lifecycle door, not a bd read"
     dwarf::ship_pass::run(&host, &show, &mut std::io::stderr())
+}
+
+fn lc_text(args: &[&str]) -> Result<Option<String>, String> {
+    let lc = spira_config::release_env::tool("spira-lc")?;
+    let o = std::process::Command::new(lc)
+        .args(args)
+        .output()
+        .map_err(|e| format!("spira-lc {}: {e}", args[0]))?;
+    match o.status.code() {
+        Some(0) => Ok(Some(String::from_utf8_lossy(&o.stdout).into_owned())),
+        Some(1) => Ok(None),
+        c => Err(format!("spira-lc {} exited {c:?}", args[0])),
+    }
 }
 
 fn run_capacity(args: &[String]) -> i32 {

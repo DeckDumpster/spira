@@ -26,6 +26,29 @@ pub struct Host {
     /// Most old jobs (converted logs) one pass uploads.
     pub old_per_pass: usize,
     pub uploader: Uploader,
+    /// Repository of an item with no `repo:` label.
+    pub home_repo: String,
+    /// `spira-lc content show <id> --json`'s text: the item's labels live there, not in `Show`.
+    pub content: Content,
+}
+
+pub type Content = Box<dyn Fn(&str) -> Result<Option<String>, String>>;
+
+#[derive(Default)]
+pub struct Pass {
+    pub shipped: usize,
+    pub candidates: usize,
+    pub refused: Vec<String>,
+}
+
+impl Pass {
+    /// Something was due, none of it shipped, and every refusal gave the same reason.
+    pub fn failed(&self) -> bool {
+        self.shipped == 0
+            && self.candidates > 0
+            && self.refused.len() == self.candidates
+            && self.refused.windows(2).all(|w| w[0] == w[1])
+    }
 }
 
 /// The store's answer for a job: `spira-lc show`'s text, `None` when the store has no row.
@@ -241,24 +264,35 @@ fn ship_bead(
     shipped
 }
 
-fn show_parts(text: &str) -> Result<(String, bool), String> {
-    let v: Value = serde_json::from_str(text.trim()).map_err(|e| format!("not JSON: {e}"))?;
-    let repo = v["repo"]
-        .as_str()
+fn repo_of(content: &str, home: &str) -> Result<String, String> {
+    let v: Value = serde_json::from_str(content.trim()).map_err(|e| format!("not JSON: {e}"))?;
+    let item = v.get(0).unwrap_or(&v);
+    Ok(item["labels"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .find_map(|l| l.strip_prefix("repo:"))
         .filter(|r| !r.is_empty())
-        .ok_or("the row names no repo")?
-        .to_string();
-    let settled = spira_store::lc_state::parse_show(text)?.is_some_and(|r| r.terminal());
-    Ok((repo, settled))
+        .unwrap_or(home)
+        .to_string())
 }
 
-/// One scan of the run folder. Returns the number of objects-sets shipped (sessions and jobs).
+fn settled(text: &str) -> Result<bool, String> {
+    Ok(spira_store::lc_state::parse_show(text)?.is_some_and(|r| r.terminal()))
+}
+
 pub fn scan(host: &Host, show: Show, err: &mut dyn Write) -> usize {
+    pass(host, show, err).shipped
+}
+
+/// One scan of the run folder: the object-sets shipped (sessions and jobs), and what was refused.
+pub fn pass(host: &Host, show: Show, err: &mut dyn Write) -> Pass {
+    let mut out = Pass::default();
     let dir = host.run.join(DIR);
     let _ = std::fs::create_dir_all(&dir);
     let state = dir.join(SHIPPED);
     let done = load(&state);
-    let mut count = 0;
     let old = load(&dir.join(OLD));
     let old_beads: HashSet<&str> = old.iter().filter_map(|s| s.split('.').next()).collect();
     let mut old_used = 0;
@@ -283,34 +317,39 @@ pub fn scan(host: &Host, show: Show, err: &mut dyn Write) -> usize {
         if is_old && !wanted.is_empty() && old_used >= host.old_per_pass {
             continue;
         }
+        out.candidates += 1;
+        let mut refuse = |why: String| {
+            writeln!(err, "ship-pass: {bead}: {why}").ok();
+            out.refused.push(why);
+        };
         let Some(day) = day else {
-            writeln!(
-                err,
-                "ship-pass: {bead}: no attempt mark in its log, so no date"
-            )
-            .ok();
+            refuse("no attempt mark in its log, so no date".into());
             continue;
         };
         let shown = match show(&bead) {
             Ok(Some(t)) => t,
             Ok(None) => {
-                writeln!(err, "ship-pass: {bead}: the store has no row for it").ok();
+                refuse("the store has no row for it".into());
                 continue;
             }
             Err(e) => {
-                writeln!(err, "ship-pass: {bead}: {e}").ok();
+                refuse(e);
                 continue;
             }
         };
-        let (repo, settled) = match show_parts(&shown) {
+        let found = settled(&shown).and_then(|settled| {
+            let content = (host.content)(&bead)?.ok_or("the store has no content for it")?;
+            Ok((repo_of(&content, &host.home_repo)?, settled))
+        });
+        let (repo, settled) = match found {
             Ok(p) => p,
             Err(e) => {
-                writeln!(err, "ship-pass: {bead}: {e}").ok();
+                refuse(e);
                 continue;
             }
         };
         if !wanted.is_empty() {
-            count += ship_bead(host, &bead, &repo, &day, &wanted, &state, err);
+            out.shipped += ship_bead(host, &bead, &repo, &day, &wanted, &state, err);
             old_used += usize::from(is_old);
         }
         let held_now = held || !wanted.is_empty();
@@ -322,7 +361,7 @@ pub fn scan(host: &Host, show: Show, err: &mut dyn Write) -> usize {
                 .and_then(|()| put(&host.uploader, &tmp, &key));
             let _ = std::fs::remove_file(&tmp);
             match sent {
-                Ok(()) if record(&state, &format!("job {bead}")).is_ok() => count += 1,
+                Ok(()) if record(&state, &format!("job {bead}")).is_ok() => out.shipped += 1,
                 Ok(()) => {}
                 Err(e) => {
                     writeln!(err, "ship-pass: {bead}: {key}: {e}").ok();
@@ -330,7 +369,7 @@ pub fn scan(host: &Host, show: Show, err: &mut dyn Write) -> usize {
             }
         }
     }
-    count
+    out
 }
 
 /// Wakes are not queued: a wake that finds a pass running leaves a mark, and the running pass
@@ -357,11 +396,12 @@ pub fn run(host: &Host, show: Show, err: &mut dyn Write) -> i32 {
             return 0;
         }
         let _ = std::fs::remove_file(&wake);
-        scan(host, show, err);
+        let p = pass(host, show, err);
+        let failed = p.failed();
         // SAFETY: as above.
         unsafe { libc::flock(fd, libc::LOCK_UN) };
         if !wake.exists() {
-            return 0;
+            return i32::from(failed);
         }
     }
 }
