@@ -538,6 +538,7 @@ pub(crate) mod verdict_run {
         assert_eq!(settings["disableBundledSkills"], true);
         assert_eq!(settings["syncClaudeAiSkills"], false);
         assert_eq!(settings["skillOverrides"]["plugin-authoring"], "off");
+        assert_eq!(settings["env"]["ENABLE_CLAUDEAI_MCP_SERVERS"], "false");
 
         let graph = argv(&[
             ("RUNE_TOOLS", "Bash(git log*),Bash(ls*),TodoWrite"),
