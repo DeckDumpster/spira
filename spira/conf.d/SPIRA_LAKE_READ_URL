@@ -1,0 +1,6 @@
+TYPE=string
+GROUP=lake
+DOC=Where lake-query.sh reads the session lake: s3://bucket/prefix/ or file://dir, the same forms the shipping pass writes to. Empty means the tool says so and reads nothing. Only the Spira machine's lake tool reads it; no builder session is given it.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_LAKE_READ_URL:=}"
+SPIRA_CONF_DEFAULT_EOF

@@ -949,3 +949,6 @@ dolt_mem_max_mib
 runtime_edda_chain
 lc_askers
 lc_change_values
+lake_read_url
+lake_read_region
+lake_read_key_file

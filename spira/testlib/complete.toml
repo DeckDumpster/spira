@@ -646,6 +646,9 @@ hold_diagnosis_deadline_secs = 77
 hold_diagnosis_fallback = false
 home_repo_ships_release = true
 lc_change_values = true
+lake_read_url = "file:///lake"
+lake_read_region = "eu-west-9"
+lake_read_key_file = "/lake-read.key"
 
 [repo.spira]
 path = "/fixture/userhome/spira/harness"

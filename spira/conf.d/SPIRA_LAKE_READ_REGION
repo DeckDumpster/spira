@@ -1,0 +1,6 @@
+TYPE=string
+GROUP=lake
+DOC=The AWS region the lake reader signs for when SPIRA_LAKE_READ_URL is an s3:// location.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_LAKE_READ_REGION:=}"
+SPIRA_CONF_DEFAULT_EOF
