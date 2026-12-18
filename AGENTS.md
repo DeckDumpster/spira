@@ -55,6 +55,13 @@ Pin a configured value to a **non-default** in a fixture where you can. Assertin
 shipped default passes just as well if the code has the literal written in, which is the thing
 the key exists to stop.
 
+## Notes for installations
+
+A change that alters something an installation depends on (an executor verb, a configuration key, a
+systemd unit, a command or a stored format) adds one new file to `docs/installation-notes/`, named
+`<item id>-<slug>.md`, and never edits an existing one. There is no shared page to add a line to. An item
+in flight that carries a line for the retired upgrade page moves it to a file there when it next rebases.
+
 ## Prose
 
 **Prefer no comment.** Almost everything the comments here say belongs in a name, a guard or

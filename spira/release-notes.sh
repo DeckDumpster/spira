@@ -7,7 +7,6 @@
 #
 # Commit subjects of the form "<prefix>: land <bead> — <title>" are the changes; the paths
 # each touched decide its area. Config keys, units and migrations are read from the diff.
-# With --tag, the notes open with docs/upgrading.md's section for that version, as at --this.
 # Output goes through a scrubber: paths under /home, the host name and every line of
 # spira/inventory-deny never leave this script.
 set -uo pipefail
@@ -96,13 +95,6 @@ generate() {
     printf 'Commit %s, %s. %d change%s since %s.\n\n' "$(g rev-parse --short "$this")" \
         "$(g log -1 --format=%cs "$this")" "$n" "$([ "$n" = 1 ] || echo s)" \
         "${prev_tag:-$(g rev-parse --short "$prev")}"
-
-    if [ -n "$tag" ]; then
-        local asks
-        asks="$(g show "$this:docs/upgrading.md" 2>/dev/null |
-            awk -v head="## ${tag#spira-}" '/^## / { on = ($0 == head) } on')"
-        printf '%s\n\n' "${asks:-This release asks nothing of an installation.}"
-    fi
 
     printf '## What changed\n\n'
     if [ "$n" = 0 ]; then printf 'No landed beads in this range.\n\n'; fi
