@@ -22,13 +22,19 @@ fn host(run: &Path, bucket: &Path) -> Host {
             creds: None,
             deadline: std::time::Duration::from_secs(5),
         },
+        home_repo: "home-repo".into(),
+        content: Box::new(|id| {
+            Ok(Some(format!(
+                r#"[{{"id":"{id}","labels":["plan","repo:a-repo"]}}]"#
+            )))
+        }),
     }
 }
 
 fn show_of(state: &'static str) -> impl Fn(&str) -> Result<Option<String>, String> {
     move |id| {
         Ok(Some(format!(
-            r#"{{"repo":"a-repo","bead":{{"bead_id":"{id}","state":"{state}"}}}}"#
+            r#"{{"bead":{{"bead_id":"{id}","state":"{state}","tip":"abc","persona":"builder","holds":[]}},"delivery":null}}"#
         )))
     }
 }
@@ -292,4 +298,34 @@ fn old_logs_are_converted_once_and_shipped_in_bounded_batches_the_unconvertible_
         before.iter().all(|b| end.contains(b)),
         "nothing local changed"
     );
+}
+
+#[test_id(t7spas9)]
+#[test]
+fn an_item_with_no_repo_label_ships_under_the_home_repo() {
+    let (_d, run, bucket) = fixture("ship-pass-home");
+    write_session(&run, "zz-h", &[(1, DONE)]);
+    let mut h = host(&run, &bucket);
+    h.content = Box::new(|id| Ok(Some(format!(r#"[{{"id":"{id}","labels":["plan"]}}]"#))));
+    let mut err = Vec::new();
+    assert_eq!(scan(&h, &show_of("WORKING"), &mut err), 1);
+    assert!(objects(&bucket)
+        .iter()
+        .all(|o| o.starts_with("sessions/repo=home-repo/")));
+}
+
+#[test_id(t7spasa)]
+#[test]
+fn a_pass_whose_every_candidate_is_refused_alike_exits_nonzero_and_one_with_nothing_due_exits_zero()
+{
+    let (_d, run, bucket) = fixture("ship-pass-refused");
+    let mut err = Vec::new();
+    assert_eq!(run_pass(&run, &bucket, &mut err), 0);
+
+    write_session(&run, "zz-r1", &[(1, DONE)]);
+    write_session(&run, "zz-r2", &[(1, DONE)]);
+    let mut h = host(&run, &bucket);
+    h.content = Box::new(|_| Err("spira-lc content show exited Some(2)".into()));
+    assert_eq!(run_with(&h, &mut err), 1);
+    assert!(objects(&bucket).is_empty());
 }
