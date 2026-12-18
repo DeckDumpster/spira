@@ -91,7 +91,22 @@ pub enum ConciergePane {
     Dead { printed: Vec<String> },
 }
 
+/// The display pane of a registered profile in the cockpit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfilePane {
+    pub id: String,
+    pub dead: bool,
+}
+
 pub trait Panes {
+    fn profile_pane(&self, _name: &str) -> Result<Option<ProfilePane>, String> {
+        Err("this host has no profile panes".into())
+    }
+    /// Shows `attach` (a shell command) in the profile's own pane, opening the pane when there is
+    /// none. A live pane is left alone unless `replace`; a replaced pane keeps its id.
+    fn show_profile(&self, _name: &str, _attach: &str, _replace: bool) -> Result<String, String> {
+        Err("this host has no profile panes".into())
+    }
     fn concierge(&self) -> Result<ConciergePane, String>;
     /// Whether the cockpit's session pane is a client of the Concierge's tmux server.
     fn session_pane_attached(&self) -> Result<bool, String>;

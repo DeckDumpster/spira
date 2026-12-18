@@ -8,9 +8,9 @@ use std::time::Duration;
 
 use super::ports::{Ctx, MainProcess, Waited};
 use super::record::{self, Outcome};
-use super::rotate::{rotate, RotateArgs};
+use super::rotate::{rotate_op, RotateArgs};
 use super::status::outcome_word;
-use super::up::{self, rotation_unit, UpArgs};
+use super::up::{self, UpArgs};
 
 pub const WAIT_KEY: &str = "COCKPIT_ROTATE_WAIT_SECS";
 
@@ -48,17 +48,16 @@ pub fn rotate_and_follow(x: &mut Ctx, a: &RotateArgs, caller_tmux: Option<&str>)
     };
     let (log, records) = (x.conf.rotation_log(), x.conf.rotation_records());
     let log_at = Cell::new(length(&log));
-    let earlier = record::last(x.conf).map(|l| l.id);
-    let code = rotate(x, a);
-    if code != 0 || a.dry_run {
+    let (code, op) = rotate_op(x, a);
+    let Some(op) = op.filter(|_| code == 0 && !a.dry_run) else {
         return code;
-    }
+    };
 
     let dirs: Vec<_> = [&log, &records]
         .iter()
         .filter_map(|p| p.parent().map(Path::to_path_buf))
         .collect();
-    let unit = rotation_unit();
+    let unit = x.conf.rotation_unit();
     let ended = RefCell::new(None);
     let waited = {
         let term = RefCell::new(&mut *x.term);
@@ -70,9 +69,7 @@ pub fn rotate_and_follow(x: &mut Ctx, a: &RotateArgs, caller_tmux: Option<&str>)
             &|| sysd.main_process(&unit).unwrap_or(MainProcess::Unnamed),
             wait,
             &|| {
-                let found = record::last(conf)
-                    .filter(|l| Some(&l.id) != earlier.as_ref())
-                    .and_then(|l| Some((l.id, l.ended?)));
+                let found = record::by_id(conf, &op).and_then(|l| Some((l.id, l.ended?)));
                 for line in lines_since(&log, &log_at) {
                     term.borrow_mut().out(&line);
                 }

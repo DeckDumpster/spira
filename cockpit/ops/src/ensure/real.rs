@@ -275,6 +275,8 @@ pub struct RealPanes {
     pub socket: String,
     pub session: String,
     pub dash: String,
+    /// Arguments that select the cockpit's tmux server, ahead of every command to it.
+    pub layout_args: Vec<String>,
 }
 
 const ATTACH_CHANNEL: &str = "spira-ensure-cockpit-attached";
@@ -285,6 +287,8 @@ impl RealPanes {
         let mut c = bounded_for("tmux", "20s");
         if concierge {
             c.args(["-L", &self.socket]);
+        } else {
+            c.args(&self.layout_args);
         }
         let o = c
             .args(args)
@@ -310,6 +314,84 @@ fn ppid(pid: u32) -> Option<u32> {
 }
 
 impl Panes for RealPanes {
+    fn profile_pane(&self, name: &str) -> Result<Option<ProfilePane>, String> {
+        let Some(rows) = self.tmux(
+            false,
+            &[
+                "list-panes",
+                "-s",
+                "-t",
+                &self.dash,
+                "-F",
+                "#{@cockpit_profile}|#{pane_id}|#{pane_dead}",
+            ],
+        ) else {
+            return Err(format!(
+                "the cockpit's tmux server cannot be read for {}",
+                self.dash
+            ));
+        };
+        Ok(rows.lines().find_map(|l| {
+            let mut f = l.split('|');
+            (f.next() == Some(name)).then(|| ProfilePane {
+                id: f.next().unwrap_or_default().to_string(),
+                dead: f.next() == Some("1"),
+            })
+        }))
+    }
+
+    fn show_profile(&self, name: &str, attach: &str, replace: bool) -> Result<String, String> {
+        let kept = self.profile_pane(name)?;
+        if let Some(p) = kept {
+            if !replace && !p.dead {
+                return Ok(p.id);
+            }
+            self.tmux(false, &["respawn-pane", "-k", "-t", &p.id, attach])
+                .ok_or_else(|| format!("could not respawn the pane {} of profile {name}", p.id))?;
+            return Ok(p.id);
+        }
+        let window = format!("profile-{name}");
+        let id = self
+            .tmux(
+                false,
+                &[
+                    "new-window",
+                    "-d",
+                    "-P",
+                    "-F",
+                    "#{pane_id}",
+                    "-t",
+                    &format!("{}:", self.dash),
+                    "-n",
+                    &window,
+                    attach,
+                ],
+            )
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("could not open a pane for profile {name}"))?;
+        let _ = self.tmux(
+            false,
+            &["set-option", "-p", "-t", &id, "@cockpit_profile", name],
+        );
+        let _ = self.tmux(
+            false,
+            &["set-option", "-w", "-t", &id, "remain-on-exit", "on"],
+        );
+        let _ = self.tmux(
+            false,
+            &[
+                "link-window",
+                "-d",
+                "-s",
+                &format!("{}:{window}", self.dash),
+                "-t",
+                "cockpit:",
+            ],
+        );
+        Ok(id)
+    }
+
     fn concierge(&self) -> Result<ConciergePane, String> {
         let Some(out) = self.tmux(
             true,
@@ -421,6 +503,7 @@ pub fn host(conf: &Conf) -> Host {
             socket: conf.socket.clone(),
             session: conf.session.clone(),
             dash: conf.dash_session.clone(),
+            layout_args: Vec::new(),
         }),
         events: Box::new(RealEvents),
         now_unix: Box::new(|| {

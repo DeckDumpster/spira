@@ -209,6 +209,10 @@ pub fn attach(x: &mut Ctx, a: &UpArgs, caller_tmux: Option<&str>) -> i32 {
         return 1;
     }
     x.term.out("session pane: attached to the Concierge");
+    if !super::profiles::ensure_panes(x) {
+        x.term
+            .err("ensure-cockpit: WARNING — a registered profile has no pane (reason above)");
+    }
     if a.no_attach {
         return 0;
     }
