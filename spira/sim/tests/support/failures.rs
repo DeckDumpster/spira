@@ -15,8 +15,8 @@ const SEEDS: std::ops::RangeInclusive<u64> = 1..=12;
 
 /// Seeds whose run breaks a promise on today's code, each with the failure it met. Each is a
 /// mistake found by the simulation and filed on its own.
-const FOUND_FORGE: &[u64] = &[1, 3, 4];
-const FOUND_LOCAL: &[u64] = &[5, 7];
+const FOUND_FORGE: &[u64] = &[3, 10];
+const FOUND_LOCAL: &[u64] = &[7];
 
 fn script(text: &str, chance: bool) -> Script {
     let mut script = loopworld::parse(text).expect("a scenario");
@@ -40,8 +40,8 @@ const SCRIPTED: &[(&str, &str, u64)] = &[
     ("refused", "batcher.forge.batch_open", 600_000),
     ("answer-lost", "batcher.forge.batch_open", 600_000),
     ("late-answer", "queue.step.forge_read", 700_000),
-    ("twice", "bead/sp-fg2/state", 2_400_000),
-    ("restart", "", 7_000_000),
+    ("twice", "bead/sp-fg2/state", 720_000),
+    ("restart", "", 2_900_000),
 ];
 
 pub fn every_failure_can_be_asked_for_at_an_exact_moment() -> Result<(), String> {

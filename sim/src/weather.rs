@@ -78,7 +78,8 @@ pub fn service_of(effect: &str) -> &str {
     effect.split('.').next().unwrap_or(effect)
 }
 
-const ASK_ONE_IN: u64 = 40;
+const ASK_ONE_IN: u64 = 20;
+const LOOK_ONE_IN: u64 = 8;
 const LEG_ONE_IN: u64 = 8;
 const TWICE_ONE_IN: u64 = 25;
 
@@ -120,7 +121,7 @@ impl Weather {
         let mut rng = Rng::new(seed ^ 0x5eed_0f_5ea5);
         let mut spells = vec![];
         if !services.is_empty() && until > 0 {
-            for _ in 0..rng.range(0, 2) {
+            for _ in 0..rng.range(1, 3) {
                 let service = services[rng.range(0, services.len() as u64 - 1) as usize];
                 let from = rng.range(0, until.saturating_sub(1));
                 let to = (from + rng.range(60_000, 360_000)).min(until);
@@ -234,13 +235,18 @@ impl Weather {
             return None;
         }
         let draw = mixed(self.seed, effect, n);
-        (draw % ASK_ONE_IN == 0).then(|| {
+        let one_in = if effect.ends_with(".observe") {
+            LOOK_ONE_IN
+        } else {
+            ASK_ONE_IN
+        };
+        (draw % one_in == 0).then(|| {
             let f = [
                 Failure::NoAnswer,
                 Failure::AnswerLost,
                 Failure::LateAnswer,
                 Failure::Refused,
-            ][((draw / ASK_ONE_IN) % 4) as usize];
+            ][((draw / one_in) % 4) as usize];
             Self::note(&mut book, now, f, effect)
         })?
     }

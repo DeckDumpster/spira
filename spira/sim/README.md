@@ -184,3 +184,11 @@ process. A scenario names a `driver`, and the program plays it with the built `s
 minimal environment, and a passing loop scenario's output must hold neither `has no source of facts` nor
 `SPIRA_TOML is not set`; or it names a `check`, a function compiled into the program, for what a driver cannot
 assert. Adding or editing a scenario compiles nothing. The program depends on `testkit` alone.
+
+Three checks (`tests/support/failures.rs`) hold the failures to account: each of the seven can be asked for by a
+`[[fail]]` at an exact moment and is seen to happen once; seeds 1 to 12 of `failures-forge` and `failures-local`
+meet every failure by chance and keep every promise, except the seeds listed there as found (each breaks a promise
+on today's code, and a check fails when one of them stops, so it is dropped when its mistake is fixed); and one
+seed played twice gives the same journal, effects, store history and notices. `src/promises.rs` tests each promise
+against a calm run altered to break it. A fault put back in the code a promise guards is found by new seeds of these
+scenarios without a script aimed at it.

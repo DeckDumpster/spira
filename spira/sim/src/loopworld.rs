@@ -2344,7 +2344,7 @@ pub struct Run {
 /// What goes wrong in a run of `script` under `seed`: its scripted failures, and chance when it asks.
 fn weather_of(seed: u64, script: &Script) -> Result<Weather, String> {
     let mut weather = if script.chance {
-        let services = ["batcher", "queue", "publish", "sift", "sentinel"];
+        let services = ["batcher", "queue", "store", "publish"];
         let over = script.until.saturating_sub(QUIET_MS);
         Weather::from_seed(seed, over, &services)
     } else {

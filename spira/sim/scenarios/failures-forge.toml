@@ -1,10 +1,10 @@
-# Certified beads arriving through the first three hours in a repository that lands by forge
+# Certified beads arriving through the first fifty minutes in a repository that lands by forge
 # batches, in a world that fails: by chance from the run's seed (alone, or as a bad spell for one
 # service), all over before the last forty minutes. After them the run goes on, and then what
 # Spira promises is checked.
 driver = "loop"
 chance = true
-until = 14400000
+until = 5400000
 
 [[repo]]
 name = "sp-forge"
@@ -13,35 +13,41 @@ lands = "forge"
 [[bead]]
 id = "sp-fg1"
 repo = "sp-forge"
-at = 600000
+at = 300000
 certified = true
 
 [[bead]]
 id = "sp-fg2"
 repo = "sp-forge"
-at = 2400000
+at = 720000
 certified = true
 
 [[bead]]
 id = "sp-fg3"
 repo = "sp-forge"
-at = 4200000
+at = 1140000
 certified = true
 
 [[bead]]
 id = "sp-fg4"
 repo = "sp-forge"
-at = 6000000
+at = 1560000
 certified = true
 
 [[bead]]
 id = "sp-fg5"
 repo = "sp-forge"
-at = 7800000
+at = 1980000
 certified = true
 
 [[bead]]
 id = "sp-fg6"
 repo = "sp-forge"
-at = 9600000
+at = 2400000
+certified = true
+
+[[bead]]
+id = "sp-fg7"
+repo = "sp-forge"
+at = 2820000
 certified = true
