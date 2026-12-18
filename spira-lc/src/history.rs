@@ -418,15 +418,9 @@ mod tests {
         );
         assert_eq!(files(), 2, "the stopped run's files are kept");
 
-        assert_eq!(
-            move_out(&store, "`beads`", dir.path(), &upload),
-            Ok((1, 1))
-        );
+        assert_eq!(move_out(&store, "`beads`", dir.path(), &upload), Ok((1, 1)));
         assert_eq!(files(), 4, "the next run writes its own");
-        assert_eq!(
-            move_out(&store, "`beads`", dir.path(), &upload),
-            Ok((0, 0))
-        );
+        assert_eq!(move_out(&store, "`beads`", dir.path(), &upload), Ok((0, 0)));
         let shown = show(&store, "`beads`", dir.path(), "sp-a").expect("shown");
         assert_eq!(shown[0]["old_value"], "v".repeat(900));
     }
