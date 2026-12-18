@@ -396,7 +396,7 @@ fn a_command_that_moves_sleeps_as_declared_or_compiles_outlives_the_silence_boun
 
     let mut writes = s.start_driven(
         "writes",
-        "for i in 1 2 3 4; do echo tick; read _ < step; done; echo done",
+        "for i in 1 2 3 4; do echo tick; read _ <> step; done; echo done",
     );
     for i in 1..=WINDOWS {
         writes.output_has("tick", i);
