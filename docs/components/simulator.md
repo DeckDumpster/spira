@@ -63,7 +63,7 @@ A scenario is a TOML file. Shipped ones live in `spira/sim/scenarios/`, and `sim
 bare name; `sim run <path>` takes any file.
 
 A loop world states `until` and a `goal`, then `[[bead]]` tables (when it is filed, its priority, the file its
-change touches, when in a session the dwarf submits) and optional `[[verdict]]`, `[[flip]]`, `[[lift]]` and
+change touches, the fake that runs its builder sessions) and optional `[[verdict]]`, `[[flip]]`, `[[lift]]` and
 `[[look]]` tables that script a gate outside the loop, tests that go red in a round, and reads of the operations
 pane. Unknown keys are refused.
 
