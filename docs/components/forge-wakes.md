@@ -239,7 +239,7 @@ came to read it would have a *none* row.
 ## Where the seconds of a delivery go
 
 `forge.delivery_to_act_ms` is the delivery's wait before the run, the time its work was in flight
-and the run itself. The run is nearly all of it, so the table below is the run, measured on a busy
+and the run itself; the metric the alarm reads is that without the in-flight time. The run is nearly all of it, so the table below is the run, measured on a busy
 host (load average 40 to 70 on 32 cores) from the journaled records of the task's own turns.
 
 | Task | One delivery | Run | Where it goes |
@@ -255,10 +255,12 @@ What was timed on its own, with the host at load 16 to 45:
   program's own time for one `GET` was not taken, so that the 16 reads are the run is inferred
   from the floor and from the run having nothing else of that size; the test shows the reads gone,
   and the live metric after landing shows the seconds gone.
-- The parts before and in flight, which the bound also counts: before was 0.05 to 0.9 s and in flight
-  0.1 to 6 s in the deliveries the alarm caught. In flight is the wait for a run slot behind other
-  work of the scheduler, which this change does not touch; with the run near one second it fits the
-  bound even at its worst.
+- The parts before and in flight: `before` is the delivery's made-to-journaled time, split at the
+  engine's boot (`restart` is the part before it), and is not in the alarm's total. `in_flight` is the
+  time from hearing the delivery until the in-flight effect of the same task that held its run back
+  ended. The alarm leaves it out too: a delivery serialised behind its own task's effect is being
+  served, and the page is for one that waits with nothing of its task running. A page still names
+  `in_flight` among the parts.
 - The program's start before it serves a request: 0.09 s idle, 0.15 to 1.2 s under load, nearly all of it
   waiting for the CPU; reading the config index is 60 ms of it. A program the host already holds is not
   started again for the next request.

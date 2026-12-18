@@ -15,7 +15,12 @@ pub(crate) const CASE: RuleCase = RuleCase {
 
 /// What the sink pushes for one delivery: its total, and the same total under its parts.
 fn delivery(set: &Set, back: u64, seconds: f64, parts: &str) {
-    let identity = [("task", "intake.gh"), ("kind", "issue")];
+    delivery_of(set, back, "intake.gh", seconds, parts);
+}
+
+/// The sink pushes the total without in_flight; the parts still name it.
+fn delivery_of(set: &Set, back: u64, task: &str, seconds: f64, parts: &str) {
+    let identity = [("task", task), ("kind", "issue")];
     set.sample(
         back,
         "spira_runtime_forge_delivery_to_act_seconds",
@@ -75,6 +80,13 @@ fn forge_delivery(d: &Drill) {
         said.len() == 1 && said[0].contains("12.0s") && said[0].contains("no parts recorded"),
         "a total pushed with no parts still pages: {said:?}"
     );
+
+    let behind = d.set();
+    delivery_of(&behind, 60, "publish", 7.1, "in_flight 10s, run 7.1s");
+    behind.quiet(UID, "time behind the task's own effect is not counted");
+    let slow = d.set();
+    delivery_of(&slow, 60, "publish", 10.5, "window 3.4s, run 7.1s");
+    slow.fires(UID, &[("task", "publish"), ("kind", "issue")], RUNBOOK);
 
     let bound = d.set();
     delivery(&bound, 60, 10.0, "window 4s, run 6s");

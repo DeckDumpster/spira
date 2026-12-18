@@ -222,9 +222,14 @@ fn push_metrics(metrics: &MetricsSink, body: &str, attrs: &[(String, Attr)]) {
             find("forge.kind"),
             find("forge.delivery_to_act_ms"),
         ) {
+            let held = match find("forge.in_flight_ms") {
+                Some(Attr::Int(held)) => *held,
+                _ => 0,
+            };
+            let counted = (*ms - held).max(0) as f64 / 1e3;
             let total = Point::Seconds {
                 name: FORGE_DELIVERY_TO_ACT_SECONDS,
-                value: *ms as f64 / 1e3,
+                value: counted,
             };
             metrics.push(&[total], &[("task", task), ("kind", kind)]);
             let parts: Vec<String> = FORGE_PARTS
@@ -237,7 +242,7 @@ fn push_metrics(metrics: &MetricsSink, body: &str, attrs: &[(String, Attr)]) {
             if !parts.is_empty() {
                 let total = Point::Seconds {
                     name: FORGE_DELIVERY_PARTS_SECONDS,
-                    value: *ms as f64 / 1e3,
+                    value: counted,
                 };
                 let parts = parts.join(", ");
                 metrics.push(
@@ -427,12 +432,12 @@ mod tests {
         set("unit", Value::Str(FORGE_ACT_UNIT.into()));
         set("task", Value::Str("intake.gh".into()));
         set("forge.kind", Value::Str("issue".into()));
-        set("forge.delivery_to_act_ms", Value::Int(11_000));
+        set("forge.delivery_to_act_ms", Value::Int(14_000));
         for (part, ms) in [
             ("restart", 30_000),
             ("before", 0),
             ("dispatch", 0),
-            ("in_flight", 0),
+            ("in_flight", 3_000),
             ("window", 4_000),
             ("late_start", 0),
             ("run", 7_000),
@@ -461,14 +466,14 @@ mod tests {
             ("restart", 30_000),
             ("before", 0),
             ("dispatch", 0),
-            ("in_flight", 0),
+            ("in_flight", 3_000),
             ("window", 4_000),
             ("late_start", 0),
             ("run", 7_000),
         ] {
             assert_eq!(int(&format!("forge.{part}_ms")), Some(ms), "{part}");
         }
-        assert_eq!(int("forge.delivery_to_act_ms"), Some(11_000));
+        assert_eq!(int("forge.delivery_to_act_ms"), Some(14_000));
         let pushed = store.received(std::time::Duration::from_secs(3));
         let of = |name: &str| -> Vec<_> { pushed.iter().filter(|p| p.name == name).collect() };
         let total = of(FORGE_DELIVERY_TO_ACT_SECONDS);
@@ -482,7 +487,7 @@ mod tests {
         assert_eq!(parts[0].value, 11.0);
         assert_eq!(
             parts[0].label("parts"),
-            Some("restart 30s, window 4s, run 7s")
+            Some("restart 30s, in_flight 3s, window 4s, run 7s")
         );
     }
 }
