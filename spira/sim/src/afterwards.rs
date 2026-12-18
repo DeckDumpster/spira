@@ -206,10 +206,15 @@ mod tests {
     #[test_id(t0k7lk1)]
     #[test]
     fn a_calm_run_keeps_every_promise() {
-        for scenario in [FORGE, LOCAL] {
-            let (run, script) = calm(scenario);
-            assert_eq!(broken(&run, &script, true), None, "{:?}", run.rows);
-        }
+        let (run, script) = calm(FORGE);
+        assert_eq!(broken(&run, &script, true), None, "{:?}", run.rows);
+    }
+
+    #[test_id(tozzyc5)]
+    #[test]
+    fn a_calm_run_of_a_repository_landing_locally_keeps_every_promise() {
+        let (run, script) = calm(LOCAL);
+        assert_eq!(broken(&run, &script, true), None, "{:?}", run.rows);
     }
 
     fn landed(run: &Run) -> Round {
