@@ -624,7 +624,6 @@ impl RotateRig {
             r#"#!/bin/sh
 records='{records}'
 echo "$$" > '{pid}'
-echo '{{"id":"new","event":"start","at":3}}' >> "$records"
 echo 'rotate: starting'
 echo 'rotate: old session has exited'
 {ending}
@@ -658,7 +657,7 @@ echo 'rotate: old session has exited'
 
 fn ends(outcome: &str, detail: &str) -> String {
     format!(
-        r#"echo '{{"id":"new","event":"end","at":4,"outcome":"{outcome}","detail":"{detail}"}}' >> "$records""#
+        r#"echo '{{"id":"'"$4"'","event":"end","at":4,"outcome":"{outcome}","detail":"{detail}"}}' >> "$records""#
     )
 }
 
@@ -675,7 +674,7 @@ fn cockpit_remote_rotate_shows_a_good_rotations_progress_and_outcome_then_attach
         "rotating the Concierge session in ",
         "rotate: starting",
         "rotate: old session has exited",
-        "rotation new ended: confirmed",
+        "ended: confirmed",
     ] {
         assert!(out.contains(said), "no {said:?}: {out}");
     }
@@ -693,7 +692,7 @@ fn cockpit_remote_rotate_that_fails_exits_nonzero_with_the_records_reason_and_do
     let out = text(&run);
     assert_eq!(run.status.code(), Some(1), "{out}");
     assert!(
-        out.contains("rotation new ended: FAILED: concierge.sh start failed: no such model"),
+        out.contains("ended: FAILED: concierge.sh start failed: no such model"),
         "{out}"
     );
     assert!(!r.attached(), "{out}");

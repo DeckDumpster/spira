@@ -10,9 +10,10 @@ use std::time::Instant;
 use super::conf::SESSION_SCOPE;
 use super::handoff;
 use super::ports::{Cmd, Ctx, Detached};
+use super::provider::Provider;
 use super::record::{self, Event, Outcome, Record};
 use super::transcript;
-use super::up::{heal, rotation_unit};
+use super::up::heal;
 
 /// The programs that drive rounds; one of them in the session's scope dies with the session.
 pub const ROUND_PROGRAMS: [&str; 5] = [
@@ -28,14 +29,41 @@ pub struct RotateArgs {
     pub force: bool,
     pub dry_run: bool,
     pub in_unit: bool,
+    /// The registered profile to rotate; none is the built-in Claude Concierge.
+    pub profile: Option<String>,
+    /// The caller's key for this rotation: replaying it finds the operation it started.
+    pub request: Option<String>,
+    /// The operation a rotation unit carries out (set by the outer call, not by an operator).
+    pub operation: Option<String>,
 }
 
-fn say(x: &mut Ctx, line: &str) {
+/// The operation this unit carries out; one run by hand, with none named, starts its own.
+pub(super) fn begun(x: &mut Ctx, a: &RotateArgs) -> String {
+    if let Some(id) = &a.operation {
+        return id.clone();
+    }
+    let id = record::new_id(x.conf, (x.host.now_unix)());
+    let _ = record::append(
+        x.conf,
+        &Record {
+            id: id.clone(),
+            event: Event::Start,
+            at: (x.host.now_unix)(),
+            outcome: None,
+            detail: String::new(),
+            generation: generation(x),
+            request: None,
+        },
+    );
+    id
+}
+
+pub(super) fn say(x: &mut Ctx, line: &str) {
     let ts = record::utc((x.host.now_unix)());
     x.term.out(&format!("{ts} rotate: {line}"));
 }
 
-fn alert(x: &mut Ctx, subject: &str, body: &str) {
+pub(super) fn alert(x: &mut Ctx, subject: &str, body: &str) {
     // FORK-EDGE: the mail library has no send entry point that takes the operator-considered marker.
     let mut cmd = Cmd::new(
         x.conf.bin("mail"),
@@ -61,13 +89,15 @@ fn alert(x: &mut Ctx, subject: &str, body: &str) {
     }
 }
 
-fn finish(x: &mut Ctx, id: &str, outcome: Outcome, detail: &str) {
+pub(super) fn finish(x: &mut Ctx, id: &str, outcome: Outcome, detail: &str) {
     let r = Record {
         id: id.into(),
         event: Event::End,
         at: (x.host.now_unix)(),
         outcome: Some(outcome),
         detail: detail.into(),
+        generation: None,
+        request: None,
     };
     if let Err(e) = record::append(x.conf, &r) {
         say(x, &format!("WARN: rotation record not written: {e}"));
@@ -103,10 +133,97 @@ fn old_model(x: &Ctx, id: &str) -> String {
 }
 
 pub fn rotate(x: &mut Ctx, a: &RotateArgs) -> i32 {
-    if a.in_unit {
-        return in_unit(x, a);
+    rotate_op(x, a).0
+}
+
+/// The generation a rotation replaces: the id of the conversation now current.
+fn generation(x: &Ctx) -> Option<String> {
+    match x.conf.registered() {
+        None => x.conf.recorded_session().map(|(id, _)| id),
+        Some(p) => Provider { profile: p }
+            .identity(x)
+            .ok()
+            .and_then(|i| i.session),
     }
-    match round_work(x) {
+}
+
+fn busy(x: &Ctx) -> Result<Vec<String>, String> {
+    match x.conf.registered() {
+        None => round_work(x),
+        Some(p) => Provider { profile: p }.status(x).map(|s| s.busy),
+    }
+}
+
+/// Holds the profile's rotation lock until dropped: the handoff and the start of its unit are one step.
+struct Lock {
+    _held: std::fs::File,
+}
+
+impl Lock {
+    fn take(x: &Ctx) -> Option<Lock> {
+        use std::os::fd::AsRawFd;
+        let path = x.conf.rotation_lock();
+        std::fs::create_dir_all(path.parent()?).ok()?;
+        let f = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path)
+            .ok()?;
+        (unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } == 0).then_some(Lock { _held: f })
+    }
+}
+
+/// A rotation already recorded for this call: said, and not started again.
+fn known(x: &mut Ctx, l: &record::Last, how: &str) {
+    match &l.ended {
+        None => say(
+            x,
+            &format!("{how} rotation {} is in flight; following it", l.id),
+        ),
+        Some((_, o, d)) => say(
+            x,
+            &format!(
+                "{how} rotation {} already ended: {}{}{d}",
+                l.id,
+                super::status::outcome_word(*o),
+                if d.is_empty() { "" } else { " — " },
+            ),
+        ),
+    }
+}
+
+/// [`rotate`], and the operation it started or joined.
+pub fn rotate_op(x: &mut Ctx, a: &RotateArgs) -> (i32, Option<String>) {
+    if a.in_unit {
+        let code = if x.conf.profile.is_empty() {
+            in_unit(x, a)
+        } else {
+            super::profiles::in_unit(x, a)
+        };
+        return (code, a.operation.clone());
+    }
+    let unit = x.conf.rotation_unit();
+    let Some(_lock) = Lock::take(x) else {
+        x.term.err("ensure-cockpit rotate: REFUSED: the rotation lock could not be taken; two rotations of one session must not run at once");
+        return (1, None);
+    };
+    let running = |x: &Ctx| {
+        matches!(
+            x.host.sysd.state(&unit),
+            Ok(super::ports::UnitState::Active | super::ports::UnitState::Activating)
+        )
+    };
+    let replay = a
+        .request
+        .as_deref()
+        .and_then(|k| record::by_request(x.conf, k))
+        .filter(|l| l.ended.is_some() || running(x));
+    if let Some(l) = replay {
+        known(x, &l, "the request's");
+        return (0, Some(l.id));
+    }
+    match busy(x) {
         Ok(work) if !work.is_empty() => {
             x.term.err("ensure-cockpit rotate: REFUSED: round work runs inside the Concierge session and would die with it:");
             for w in &work {
@@ -114,7 +231,7 @@ pub fn rotate(x: &mut Ctx, a: &RotateArgs) -> i32 {
             }
             if !a.force {
                 x.term.err("ensure-cockpit rotate: finish it or start it as its own unit, or re-run with --force to rotate anyway (exit 1 without it)");
-                return 1;
+                return (1, None);
             }
             x.term.err("--force given: proceeding anyway");
         }
@@ -125,16 +242,19 @@ pub fn rotate(x: &mut Ctx, a: &RotateArgs) -> i32 {
         ),
     }
 
-    let unit = rotation_unit();
     if let Ok(s) = x.host.sysd.state(&unit) {
         if matches!(
             s,
             super::ports::UnitState::Active | super::ports::UnitState::Activating
         ) {
+            if let Some(l) = record::last(x.conf).filter(|l| l.ended.is_none()) {
+                known(x, &l, "the");
+                return (0, Some(l.id));
+            }
             x.term.err(&format!(
                 "ensure-cockpit rotate: REFUSED: a rotation is already in flight ({unit})"
             ));
-            return 1;
+            return (1, None);
         }
     }
 
@@ -142,11 +262,21 @@ pub fn rotate(x: &mut Ctx, a: &RotateArgs) -> i32 {
         Ok(p) => p,
         Err(e) => {
             x.term.err(&format!("ensure-cockpit rotate: REFUSED: the handoff could not be written ({e}); not stopping a session without one"));
-            return 1;
+            return (1, None);
         }
     };
     say(x, &format!("handoff written to {}", handoff.display()));
 
+    if a.dry_run && !x.conf.profile.is_empty() {
+        say(
+            x,
+            &format!(
+                "dry run: would stop profile {}, start a fresh conversation with the handoff, show it in the profile's pane and wait for its confirmation",
+                x.conf.profile
+            ),
+        );
+        return (0, None);
+    }
     if a.dry_run {
         let model = x
             .conf
@@ -165,14 +295,38 @@ pub fn rotate(x: &mut Ctx, a: &RotateArgs) -> i32 {
                 x.conf.session_record().display()
             ),
         );
-        return 0;
+        return (0, None);
     }
 
+    let op = record::new_id(x.conf, (x.host.now_unix)());
+    let started = record::append(
+        x.conf,
+        &Record {
+            id: op.clone(),
+            event: Event::Start,
+            at: (x.host.now_unix)(),
+            outcome: None,
+            detail: String::new(),
+            generation: generation(x),
+            request: a.request.clone(),
+        },
+    );
+    if let Err(e) = started {
+        x.term.err(&format!(
+            "ensure-cockpit rotate: REFUSED: the rotation record could not be written ({e}); an operation nobody can find again is not started"
+        ));
+        return (1, None);
+    }
     let mut argv = vec![
         x.conf.bin("ensure-cockpit").display().to_string(),
         "rotate".into(),
         "--in-unit".into(),
+        "--operation".into(),
+        op.clone(),
     ];
+    if !x.conf.profile.is_empty() {
+        argv.extend(["--profile".into(), x.conf.profile.clone()]);
+    }
     if a.force {
         argv.push("--force".into());
     }
@@ -201,29 +355,25 @@ pub fn rotate(x: &mut Ctx, a: &RotateArgs) -> i32 {
                 "rotating the Concierge session in {unit}; progress in {}",
                 spec.log.display()
             ));
-            0
+            (0, Some(op))
         }
         Err(e) => {
             x.term.err(&format!(
                 "ensure-cockpit rotate: could not start {unit}: {e}"
             ));
-            1
+            finish(
+                x,
+                &op,
+                Outcome::Failed,
+                &format!("could not start {unit}: {e}"),
+            );
+            (1, None)
         }
     }
 }
 
-fn in_unit(x: &mut Ctx, _a: &RotateArgs) -> i32 {
-    let id = record::stamp((x.host.now_unix)());
-    let _ = record::append(
-        x.conf,
-        &Record {
-            id: id.clone(),
-            event: Event::Start,
-            at: (x.host.now_unix)(),
-            outcome: None,
-            detail: String::new(),
-        },
-    );
+fn in_unit(x: &mut Ctx, a: &RotateArgs) -> i32 {
+    let id = begun(x, a);
     say(x, "starting");
     let old = x.conf.recorded_session().map(|(sid, _)| sid);
     let model = old

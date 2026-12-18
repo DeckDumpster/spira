@@ -1238,6 +1238,27 @@ fn local_cannot_be_registered_and_an_adapter_is_an_absolute_program() {
     assert!(e.contains("executor.far.command"), "{e}");
 }
 
+#[test_id(tcn4r8v)]
+#[test]
+fn a_concierge_profile_names_an_absolute_provider_and_never_the_built_in_name() {
+    let dir = testkit::TempDir::new("concierge-provider");
+    let provider = dir.join("provider").display().to_string();
+    let doc = validate(&format!(
+        "[concierge.site]\nprovider = [\"{provider}\", \"--flag\"]\n"
+    ))
+    .unwrap();
+    assert_eq!(doc.concierge["site"].provider[0], provider);
+    for bad in [
+        "[concierge.concierge]\nprovider = [\"x\"]\n",
+        "[concierge.site]\nprovider = [\"provider\"]\n",
+        "[concierge.site]\n",
+        "[concierge.\"a b\"]\nprovider = [\"x\"]\n",
+    ] {
+        let e = validate(bad).unwrap_err();
+        assert!(e.contains("concierge."), "{bad}: {e}");
+    }
+}
+
 // ---- the roster rules on a file ----
 fn strict_file(dir: &std::path::Path, name: &str, text: &str) -> Result<(), String> {
     let p = layer(dir, name, text);

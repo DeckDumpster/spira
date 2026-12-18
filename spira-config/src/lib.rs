@@ -595,6 +595,8 @@ pub struct SpiraToml {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub executor: BTreeMap<String, ExecutorSection>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub concierge: BTreeMap<String, ConciergeSection>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub tool: BTreeMap<String, ToolSection>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub launch_profile: BTreeMap<String, LaunchProfileSection>,
@@ -619,6 +621,20 @@ pub const LOCAL_EXECUTOR: &str = "local";
 pub struct ExecutorSection {
     #[serde(default)]
     pub command: Vec<String>,
+}
+
+/// The Concierge profile that is built in and runs on the Claude provider; never registered.
+pub const BUILTIN_CONCIERGE: &str = "concierge";
+
+/// `[concierge.<name>]` — a further Concierge session with its own pane in the cockpit. `provider`
+/// is the argv of the program that runs it: a program and the arguments it takes before the typed
+/// verb (`identity`, `status`, `inspect`, `resume`, `start-with-handoff`, `confirm`, `stop`) Spira
+/// appends; it answers each verb with one JSON object on stdout.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConciergeSection {
+    #[serde(default)]
+    pub provider: Vec<String>,
 }
 
 /// `[tool.<name>]` — a coding tool that speaks the Agent Client Protocol, and what it needs to
@@ -1326,6 +1342,40 @@ fn require_roster_declares_models(root: &toml::Value) -> Result<(), String> {
 
 /// `[executor.<name>]` names an absolute adapter program and not `local`; a persona's
 /// `executor` is `local` or registered, and nothing falls back to `local` for one that is not.
+/// `[concierge.<name>]` names an absolute provider program and not the built-in profile.
+fn require_concierge_providers(root: &toml::Value) -> Result<(), String> {
+    let Some(table) = root.get("concierge").and_then(|v| v.as_table()) else {
+        return Ok(());
+    };
+    for (name, section) in table {
+        if name == BUILTIN_CONCIERGE {
+            return Err(format!(
+                "concierge.{name} is refused: {name} is built in and cannot be registered"
+            ));
+        }
+        if name.is_empty()
+            || !name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Err(format!(
+                "concierge.{name} is refused: a profile name is letters, digits, '-' and '_'"
+            ));
+        }
+        let program = section
+            .get("provider")
+            .and_then(|v| v.as_array())
+            .and_then(|a| a.first())
+            .and_then(|v| v.as_str());
+        if !program.is_some_and(|p| p.starts_with('/')) {
+            return Err(format!(
+                "concierge.{name}.provider must start with the absolute path of the provider program"
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn require_executors_resolve(root: &toml::Value) -> Result<(), String> {
     if let Some(execs) = root.get("executor").and_then(|v| v.as_table()) {
         for (name, e) in execs {
@@ -1606,6 +1656,7 @@ fn validate_value(
     require_sign_ins_usable(&root)?;
     require_agents_usable(&root)?;
     require_executors_resolve(&root)?;
+    require_concierge_providers(&root)?;
     require_tools_resolve(&root)?;
     launch::require_policies_resolve(&root)?;
     require_known_network_profile(&root)?;

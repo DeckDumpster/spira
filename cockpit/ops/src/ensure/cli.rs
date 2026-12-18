@@ -19,7 +19,9 @@ usage: ensure-cockpit <mode> [args]
         cockpit, or says why there is none.
         --no-attach   leave the terminal where it is
         --force       also clear a wedged tmux server (passed to cockpit.sh)
-  rotate [--force] [--dry-run]
+  rotate [--profile NAME] [--request KEY] [--force] [--dry-run]
+        --profile     rotate the registered profile NAME ([concierge.NAME]) instead of the built-in one
+        --request     the caller's key: running it again after a lost reply finds the same rotation
         Replace the Concierge with a FRESH session: the handoff is written first, the old
         session id is archived, the new session confirms its handoff, and the cockpit is
         relaunched around it. Returns as soon as the rotation unit has started; progress is in
@@ -77,20 +79,37 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
             }
             Ok(Mode::Up(u))
         }
-        "rotate" => {
-            let mut r = RotateArgs::default();
-            for a in rest {
-                match a.as_str() {
-                    "--force" => r.force = true,
-                    "--dry-run" => r.dry_run = true,
-                    "--in-unit" => r.in_unit = true,
-                    other => return Err(unknown(other)),
-                }
-            }
-            Ok(Mode::Rotate(r))
-        }
+        "rotate" => rotate_args(rest, true)
+            .map(Mode::Rotate)
+            .map_err(|a| unknown(&a)),
         other => Err(format!("unknown mode '{other}'")),
     }
+}
+
+/// The words after `rotate`; `Err` names the one it does not take. `unit` admits the ones only the
+/// rotation's own unit passes.
+pub fn rotate_args(words: &[String], unit: bool) -> Result<RotateArgs, String> {
+    let mut r = RotateArgs::default();
+    let mut it = words.iter();
+    while let Some(w) = it.next() {
+        let mut value = |slot: &mut Option<String>| match it.next() {
+            Some(v) => {
+                *slot = Some(v.clone());
+                Ok(())
+            }
+            None => Err(format!("{w} needs a value")),
+        };
+        match w.as_str() {
+            "--force" => r.force = true,
+            "--dry-run" => r.dry_run = true,
+            "--profile" => value(&mut r.profile)?,
+            "--request" => value(&mut r.request)?,
+            "--in-unit" if unit => r.in_unit = true,
+            "--operation" if unit => value(&mut r.operation)?,
+            other => return Err(other.to_string()),
+        }
+    }
+    Ok(r)
 }
 
 pub fn dispatch(mode: Mode, x: &mut Ctx, caller_tmux: Option<&str>) -> i32 {
@@ -101,8 +120,31 @@ pub fn dispatch(mode: Mode, x: &mut Ctx, caller_tmux: Option<&str>) -> i32 {
         }
         Mode::Status => status::status(x),
         Mode::Up(a) => up::up(x, &a, caller_tmux),
-        Mode::Rotate(a) => rotate::rotate(x, &a),
+        Mode::Rotate(a) => in_profile(x, a.profile.as_deref(), |x| rotate::rotate(x, &a)),
     }
+}
+
+/// Runs `body` for the registered profile `name`, or for the built-in Concierge when none is named.
+pub fn in_profile(x: &mut Ctx, name: Option<&str>, body: impl FnOnce(&mut Ctx) -> i32) -> i32 {
+    let Some(name) = name else {
+        return body(x);
+    };
+    if !x.conf.profiles.iter().any(|p| p.name == name) {
+        let known: Vec<&str> = x.conf.profiles.iter().map(|p| p.name.as_str()).collect();
+        x.term.err(&format!(
+            "ensure-cockpit: no Concierge profile {name:?} is registered (registered: {known:?}); add [concierge.{name}] to {}",
+            x.conf.toml
+        ));
+        return 1;
+    }
+    let conf = x.conf.for_profile(name);
+    let mut inner = Ctx {
+        conf: &conf,
+        host: x.host,
+        term: &mut *x.term,
+        deadlines: x.deadlines,
+    };
+    body(&mut inner)
 }
 
 fn name(m: &Mode) -> &'static str {

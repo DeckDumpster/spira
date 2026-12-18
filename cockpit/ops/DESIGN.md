@@ -89,3 +89,9 @@ through a queue), the forge repository and every path come from the configuratio
   its end, the unit exiting without one or `COCKPIT_ROTATE_WAIT_SECS`, and attaches as `up` does, without waiting on the unit: the
   record's end is the last thing a confirmed rotation writes.
 - Run from the login environment with `SPIRA_TOML` and `SPIRA_RELEASE`; there is no default path.
+
+## Registered Concierge profiles
+
+`[concierge.<name>]` registers a provider program. Spira owns the layout and the rotation; the provider owns the session behind the profile's pane (`profile-<name>` window). Verbs: `identity`, `status`, `inspect`, `resume`, `start-with-handoff`, `confirm`, `stop`, each one JSON object on stdout. The built-in Claude Concierge stays on `concierge.sh` and is the profile when none is named.
+
+A rotation is an operation: its Start record (with the generation it replaces and the caller's `--request` key) is written under the profile's lock before its unit starts, so a replay returns or follows it, and a later rotation takes the next generation. A failed start resumes the old conversation; an unconfirmed one keeps it.

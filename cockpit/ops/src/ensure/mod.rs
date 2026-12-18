@@ -6,6 +6,8 @@ pub mod conf;
 pub mod follow;
 pub mod handoff;
 pub mod ports;
+pub mod profiles;
+pub mod provider;
 pub mod real;
 pub mod record;
 pub mod rotate;

@@ -6,10 +6,9 @@ use std::path::{Path, PathBuf};
 
 use crate::ensure::cli::{self, Mode};
 use crate::ensure::follow;
-use crate::ensure::rotate::RotateArgs;
 use crate::ensure::up::UpArgs;
 
-pub const USAGE: &str = "usage: cockpit-remote [attach|status|rotate [--force] [--dry-run]]\n  attach   build or repair the cockpit and attach this terminal to it (the default)\n  status   say what is there and change nothing\n  rotate   replace the Concierge with a fresh session, show its progress, then attach\n           --force    rotate even while round work runs inside the session (it will die)\n           --dry-run  write the handoff and print what would be done; change nothing else\n";
+pub const USAGE: &str = "usage: cockpit-remote [attach|status|rotate [--profile NAME] [--request KEY] [--force] [--dry-run]]\n  attach   build or repair the cockpit and attach this terminal to it (the default)\n  status   say what is there and change nothing\n  rotate   replace the Concierge with a fresh session, show its progress, then attach\n           --force    rotate even while round work runs inside the session (it will die)\n           --dry-run  write the handoff and print what would be done; change nothing else\n           --profile  rotate the registered Concierge profile NAME, not the built-in one\n           --request  your key for this rotation: run it again after a lost reply and it finds that rotation\n";
 
 /// `brain` and `hunk` are what the dialer that predates `attach` passed.
 pub fn parse(args: &[String]) -> Result<Mode, String> {
@@ -17,17 +16,15 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
         [] => Ok(Mode::Up(UpArgs::default())),
         [a] if matches!(a.as_str(), "attach" | "brain" | "hunk") => Ok(Mode::Up(UpArgs::default())),
         [a] if a == "status" => Ok(Mode::Status),
-        [a, flags @ ..] if a == "rotate" => {
-            let mut r = RotateArgs::default();
-            for f in flags {
-                match f.as_str() {
-                    "--force" => r.force = true,
-                    "--dry-run" => r.dry_run = true,
-                    other => return Err(unknown(other)),
+        [a, flags @ ..] if a == "rotate" => cli::rotate_args(flags, false)
+            .map(Mode::Rotate)
+            .map_err(|e| {
+                if e.ends_with("needs a value") {
+                    e
+                } else {
+                    unknown(&e)
                 }
-            }
-            Ok(Mode::Rotate(r))
-        }
+            }),
         [a, ..] => Err(unknown(a)),
     }
 }
@@ -101,7 +98,10 @@ pub fn main_exit() -> std::process::ExitCode {
                 Mode::Rotate(a) => {
                     let caller_tmux = env.get("TMUX").map(String::as_str);
                     cli::with_ctx(&env, "cockpit-remote", "rotate", |x| {
-                        follow::rotate_and_follow(x, &a, caller_tmux)
+                        let profile = a.profile.clone();
+                        cli::in_profile(x, profile.as_deref(), |x| {
+                            follow::rotate_and_follow(x, &a, caller_tmux)
+                        })
                     })
                 }
                 mode => cli::run(mode, &env),
@@ -159,7 +159,7 @@ mod tests {
             let want = RotateArgs {
                 force,
                 dry_run,
-                in_unit: false,
+                ..RotateArgs::default()
             };
             assert_eq!(parse(&args(words)), Ok(Mode::Rotate(want)), "{words}");
         }

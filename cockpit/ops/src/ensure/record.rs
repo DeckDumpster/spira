@@ -32,6 +32,12 @@ pub struct Record {
     pub outcome: Option<Outcome>,
     #[serde(default)]
     pub detail: String,
+    /// The session this rotation replaces; one operation per generation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<String>,
+    /// The caller's own key for the operation, so a replay finds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
 }
 
 pub fn append(conf: &Conf, r: &Record) -> Result<(), String> {
@@ -53,26 +59,64 @@ pub struct Last {
     pub id: String,
     pub started: u64,
     pub ended: Option<(u64, Outcome, String)>,
+    pub generation: Option<String>,
 }
 
-/// The newest start, with its end when one was written.
-pub fn last(conf: &Conf) -> Option<Last> {
-    let text = std::fs::read_to_string(conf.rotation_records()).ok()?;
-    let rows: Vec<Record> = text
+fn rows(conf: &Conf) -> Vec<Record> {
+    std::fs::read_to_string(conf.rotation_records())
+        .unwrap_or_default()
         .lines()
         .filter_map(|l| serde_json::from_str(l).ok())
-        .collect();
-    let start = rows.iter().rev().find(|r| r.event == Event::Start)?;
+        .collect()
+}
+
+fn paired(rows: &[Record], start: &Record) -> Last {
     let ended = rows
         .iter()
         .rev()
         .find(|r| r.event == Event::End && r.id == start.id)
         .and_then(|r| Some((r.at, r.outcome?, r.detail.clone())));
-    Some(Last {
+    Last {
         id: start.id.clone(),
         started: start.at,
         ended,
-    })
+        generation: start.generation.clone(),
+    }
+}
+
+/// The newest start, with its end when one was written.
+pub fn last(conf: &Conf) -> Option<Last> {
+    let rows = rows(conf);
+    let start = rows.iter().rev().find(|r| r.event == Event::Start)?;
+    Some(paired(&rows, start))
+}
+
+/// The operation a caller's own key named, however it ended.
+pub fn by_request(conf: &Conf, request: &str) -> Option<Last> {
+    let rows = rows(conf);
+    let start = rows
+        .iter()
+        .rev()
+        .find(|r| r.event == Event::Start && r.request.as_deref() == Some(request))?;
+    Some(paired(&rows, start))
+}
+
+/// A new operation's id: the time, and how many have begun before it, so two in one second differ.
+pub fn new_id(conf: &Conf, at: u64) -> String {
+    let begun = rows(conf)
+        .iter()
+        .filter(|r| r.event == Event::Start)
+        .count();
+    format!("{}-{begun}", stamp(at))
+}
+
+pub fn by_id(conf: &Conf, id: &str) -> Option<Last> {
+    let rows = rows(conf);
+    let start = rows
+        .iter()
+        .rev()
+        .find(|r| r.event == Event::Start && r.id == id)?;
+    Some(paired(&rows, start))
 }
 
 /// `2026-12-07T16:20:55Z`.
@@ -127,6 +171,8 @@ mod tests {
             at,
             outcome,
             detail: String::new(),
+            generation: None,
+            request: None,
         };
         for r in [
             rec("a", Event::Start, 1, None),

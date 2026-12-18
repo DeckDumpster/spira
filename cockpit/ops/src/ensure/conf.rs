@@ -6,8 +6,18 @@ use std::path::{Path, PathBuf};
 /// The scope `concierge.sh` starts the session's `claude` in.
 pub const SESSION_SCOPE: &str = "spira-concierge-session.scope";
 
+/// A registered Concierge session: its name and the argv of the provider that runs it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Profile {
+    pub name: String,
+    pub provider: Vec<String>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Conf {
+    /// The registered profile this is the configuration for; empty is the built-in Claude one.
+    pub profile: String,
+    pub profiles: Vec<Profile>,
     pub release: PathBuf,
     pub toml: String,
     pub run: PathBuf,
@@ -58,12 +68,22 @@ impl Conf {
             .filter(|row| row.land.starts_with(QUEUE_LAND))
             .map(|row| row.name)
             .collect();
+        let profiles = doc
+            .concierge
+            .iter()
+            .map(|(name, c)| Profile {
+                name: name.clone(),
+                provider: c.provider.clone(),
+            })
+            .collect();
         let sessions = need("COCKPIT_SESSIONS")?;
         let brain = Some(r.get("SPIRA_WIKI"))
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .unwrap_or(repo);
         Ok(Conf {
+            profile: String::new(),
+            profiles,
             release,
             toml,
             collector: r.get("SPIRA_OTEL_COLLECTOR_ENDPOINT").to_string(),
@@ -92,8 +112,39 @@ impl Conf {
         })
     }
 
+    /// This configuration as the registered profile `name` sees it.
+    pub fn for_profile(&self, name: &str) -> Conf {
+        Conf {
+            profile: name.to_string(),
+            ..self.clone()
+        }
+    }
+
+    pub fn registered(&self) -> Option<&Profile> {
+        self.profiles.iter().find(|p| p.name == self.profile)
+    }
+
     pub fn notes(&self) -> PathBuf {
-        self.run.join("concierge-notes")
+        if self.profile.is_empty() {
+            self.run.join("concierge-notes")
+        } else {
+            self.run.join(format!("concierge-profile-{}", self.profile))
+        }
+    }
+
+    pub fn rotation_unit(&self) -> String {
+        if self.profile.is_empty() {
+            return super::up::rotation_unit();
+        }
+        runtime::units::unit_name(
+            super::up::ROTATION_TASK,
+            &format!("profile-{}", self.profile),
+        )
+        .expect("a fixed task and a configured name name a unit")
+    }
+
+    pub fn rotation_lock(&self) -> PathBuf {
+        self.notes().join("rotation.lock")
     }
     pub fn session_record(&self) -> PathBuf {
         self.run.join("concierge-session")
