@@ -383,6 +383,8 @@ pub struct ObserveIn {
     pub offline: bool,
     /// The run of a due armed for owed reads: an offline ask makes those reads, and no other.
     pub catch_up: bool,
+    /// The repositories the run's deliveries named: an offline ask reads those, and no other.
+    pub delivered: BTreeSet<String>,
     /// Slugs whose failed read the decider retries itself: an offline ask leaves them.
     pub owed: BTreeSet<String>,
     /// The observe itself is failing: an offline ask reads nothing.

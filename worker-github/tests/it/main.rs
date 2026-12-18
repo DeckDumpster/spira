@@ -155,24 +155,36 @@ impl runtime::changes::Changes for Rev {
 }
 
 struct World {
-    _root: testkit::TempDir,
+    root: testkit::TempDir,
     toml: std::path::PathBuf,
     listed: Arc<AtomicUsize>,
 }
 
 fn world() -> World {
+    world_of(&[])
+}
+
+/// [`world`], with each of `more` (a repository name and its forge slug) registered beside the home.
+fn world_of(more: &[(&str, &str)]) -> World {
     let root = testkit::TempDir::new("github-engine-path");
     let run = root.path().join("run");
     std::fs::create_dir_all(&run).unwrap();
     let repos = root.path().join("repos");
-    let git = repos.join(HOME_REPO).join(".git");
-    std::fs::create_dir_all(&git).unwrap();
-    std::fs::write(
-        git.join("config"),
-        "[remote \"origin\"]\n\turl = https://github.com/org/app.git\n",
-    )
-    .unwrap();
-    let map = spira_config::process::fixture_repo_map(&repos, &[HOME_REPO]);
+    let all: Vec<(&str, &str)> = [(HOME_REPO, "org/app")]
+        .into_iter()
+        .chain(more.iter().copied())
+        .collect();
+    let names: Vec<&str> = all.iter().map(|(name, _)| *name).collect();
+    for (name, slug) in &all {
+        let git = repos.join(name).join(".git");
+        std::fs::create_dir_all(&git).unwrap();
+        std::fs::write(
+            git.join("config"),
+            format!("[remote \"origin\"]\n\turl = https://github.com/{slug}.git\n"),
+        )
+        .unwrap();
+    }
+    let map = spira_config::process::fixture_repo_map(&repos, &names);
     let listed = Arc::new(AtomicUsize::new(0));
     let api = github(listed.clone());
     let toml = spira_config::process::fixture_toml(
@@ -190,11 +202,7 @@ fn world() -> World {
             ("SPIRA_METRICS_ENDPOINT", ""),
         ],
     );
-    World {
-        _root: root,
-        toml,
-        listed,
-    }
+    World { root, toml, listed }
 }
 
 /// The two rows run through the engine for two hours of virtual time, with the program running

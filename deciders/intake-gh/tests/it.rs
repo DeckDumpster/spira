@@ -135,7 +135,7 @@ fn woken() -> runtime::event::Registration {
 
 #[test_id(twzbh5n)]
 #[test]
-fn an_issue_delivery_whose_read_a_restart_cut_is_read_again_in_full() {
+fn an_issue_delivery_whose_read_a_restart_cut_is_read_again_for_its_repository() {
     let given = Arc::new(Given::of(&[(gh::REFS, r#"{"items":[]}"#)]));
     let (declared, _) = registered::<gh::Decide>(DECLARATION, ROW, &[]);
     let (rig, stream, tick) = rig_of(&declared, woken(), given);
@@ -155,5 +155,5 @@ fn an_issue_delivery_whose_read_a_restart_cut_is_read_again_in_full() {
     assert_eq!(times_asked(&rig, gh::OBSERVE), 2, "{:?}", names(&rig));
     let again = rig.requested().iter().filter(|q| q.name == gh::OBSERVE).nth(1).unwrap();
     let said: gh::ObserveIn = serde_json::from_str(&again.input).unwrap();
-    assert!(!said.offline, "a whole read: {said:?}");
+    assert_eq!(said.delivered.iter().collect::<Vec<_>>(), ["org/app"], "{said:?}");
 }
