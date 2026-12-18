@@ -458,15 +458,19 @@ fn probe(
     let mut lookups = Lookups::new(clock);
     let may_read = !input.offline || input.catch_up;
     for t in targets {
+        let delivered = input
+            .delivered
+            .iter()
+            .any(|r| r.eq_ignore_ascii_case(&t.slug));
         let unread = !input.no_start
             && !record.limited
             && !input.owed.contains(&t.slug)
             && !record.read.contains(&t.slug);
-        let whole = !input.offline || (input.catch_up && unread);
+        let whole = !input.offline || delivered || (input.catch_up && unread);
         if input.offline && whole {
             out.read.insert(t.slug.clone());
         }
-        out.owes |= !may_read && unread;
+        out.owes |= !may_read && !delivered && unread;
         let pages_http: &dyn gh_intake::ports::Http = if whole { http } else { &HeldOnly };
         match gh::fetch_open_issues_held(pages_http, api, &t.slug, held) {
             Err(gh::Fetch::RateLimited) => {
@@ -506,7 +510,7 @@ fn probe(
                     })
                     .cloned()
                     .collect();
-                let settled = if may_read {
+                let settled = if may_read || delivered {
                     settled
                 } else {
                     out.owes |= !settled.is_empty();

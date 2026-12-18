@@ -36,6 +36,8 @@ pub mod seam;
 pub mod search_fence;
 pub mod session;
 pub mod session_feed;
+pub mod ship_files;
+pub mod ship_pass;
 pub mod stack;
 pub mod stop;
 pub mod teardown;

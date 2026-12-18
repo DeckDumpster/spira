@@ -218,6 +218,37 @@ impl Fake for Deaf {
     }
 }
 
+/// How many steps Slow lets pass after it has done its work, within the silence the judges allow.
+const SLOW_WAITS: usize = 100;
+
+/// Works as Good does, then stays in its session a while longer before it ends its turn.
+#[derive(Default)]
+pub struct Slow {
+    then: Good,
+    held: Option<Move>,
+    left: usize,
+}
+
+impl Fake for Slow {
+    fn next(&mut self, seen: &Seen) -> Move {
+        if let Some(end) = self.held.take() {
+            if self.left == 0 {
+                return end;
+            }
+            self.left -= 1;
+            self.held = Some(end);
+            return Move::Wait;
+        }
+        let mv = self.then.next(seen);
+        if matches!(mv, Move::End(_)) {
+            self.left = SLOW_WAITS;
+            self.held = Some(mv);
+            return Move::Wait;
+        }
+        mv
+    }
+}
+
 /// Starts a command and says nothing more, but that its command is still running.
 #[derive(Default)]
 pub struct Silent {
@@ -444,6 +475,7 @@ pub fn named(name: &str) -> Result<Box<dyn Fake>, String> {
         "quitter" => Box::<Quitter>::default(),
         "asker" => Box::<Asker>::default(),
         "deaf" => Box::<Deaf>::default(),
+        "slow" => Box::<Slow>::default(),
         "silent" => Box::<Silent>::default(),
         "dying" => Box::<Dying>::default(),
         "broke-first" => Box::new(Broke::new(Turn::First, RESETS_AT)),

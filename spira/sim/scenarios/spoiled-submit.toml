@@ -11,7 +11,6 @@ stopped_until = 1000000
 [[bead]]
 id = "sp-n"
 at = 30000
-submits = [300000]
 
 [[verdict]]
 bead = "sp-n"

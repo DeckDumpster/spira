@@ -43,7 +43,7 @@ mod tests {
     fn a_bias_set_before_the_ask_reads_as_its_rules() {
         let script = || {
             parse(
-                "driver = \"loop\"\nuntil = 120000\n[[bead]]\nid = \"sp-a\"\nsubmits = [1000]\n\
+                "driver = \"loop\"\nuntil = 120000\n[[bead]]\nid = \"sp-a\"\n\
                  [[bias]]\nat = 0\nrules = [\"label:a\", \"label:b\"]\n",
             )
             .expect("a scenario")

@@ -184,10 +184,15 @@ pub fn woke(input: &In) -> Decision<Carry> {
     // A due is taken once: the wakes heard while its read is out ask offline.
     let reading = read_out(&carry, input.now_ms).is_some();
     let reached = |due: Option<u64>| !reading && due.is_some_and(|due| due <= input.now_ms);
-    let whole = reached(carry.look_at)
-        || input.delivered.iter().any(|k| k.starts_with(FORGE_KEY_PREFIX));
+    let whole = reached(carry.look_at);
+    let delivered: BTreeSet<String> = input
+        .delivered
+        .iter()
+        .filter_map(|k| k.strip_prefix(FORGE_KEY_PREFIX)?.split_once(':'))
+        .map(|(_, repository)| repository.to_string())
+        .collect();
     let catch_up = !whole && reached(carry.owed_at);
-    let cause = whole || catch_up;
+    let cause = whole || catch_up || !delivered.is_empty();
     if cause {
         carry.owed_at = None;
     }
@@ -207,6 +212,7 @@ pub fn woke(input: &In) -> Decision<Carry> {
         open: carry.open.clone(),
         offline: !whole,
         catch_up,
+        delivered,
         owed: carry.failing.keys().filter(|k| k.contains('/')).cloned().collect(),
         no_start: carry.failing.contains_key(OBSERVE_FAILING),
         settled: rows_given(input).map_or(vec![], |rows| settled(&refs, &rows)),
@@ -236,7 +242,8 @@ pub fn woke(input: &In) -> Decision<Carry> {
 
 /// Whether the observe asked with `input` had a cause to read GitHub.
 fn asked_to_read(input: &str) -> bool {
-    !serde_json::from_str::<ObserveIn>(input).is_ok_and(|ask| ask.offline && !ask.catch_up)
+    !serde_json::from_str::<ObserveIn>(input)
+        .is_ok_and(|ask| ask.offline && !ask.catch_up && ask.delivered.is_empty())
 }
 
 pub fn answered(input: &In, asked: &Asked, outcome: &Outcome) -> Decision<Carry> {

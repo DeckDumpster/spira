@@ -193,7 +193,7 @@ fn a_wake_asks_the_observe_for_the_carry_the_config_and_the_refs_the_store_holds
         open: BTreeMap::from([(SLUG.to_string(), vec![1])]),
         ..seen(&[1])
     };
-    let d = turn_with(Event::Woke, &carry, NOW_MS, Ok(&refs_fact(rows)), &["forge:issue"]);
+    let d = turn_with(Event::Woke, &carry, NOW_MS, Ok(&refs_fact(rows)), &["forge:issue:org/repo"]);
     let Effect::Probe(p) = &d.effects[0] else {
         panic!("{:?}", d.effects)
     };
@@ -201,7 +201,8 @@ fn a_wake_asks_the_observe_for_the_carry_the_config_and_the_refs_the_store_holds
     let asked: ObserveIn = serde_json::from_str(&p.input).unwrap();
     assert_eq!(asked.cfg["SPIRA_SCOPE_LABEL"], SCOPE);
     assert_eq!((asked.seen, asked.open), (carry.seen.clone(), carry.open.clone()));
-    assert!(!asked.offline);
+    assert!(asked.offline && !asked.catch_up);
+    assert_eq!(asked.delivered, BTreeSet::from(["org/repo".to_string()]));
     let held: Vec<_> = asked.refs.iter().map(|r| (r.id.as_str(), r.ext_ref.as_str())).collect();
     assert_eq!(
         held,
@@ -245,18 +246,24 @@ fn a_wake_whose_facts_did_not_arrive_asks_nothing_and_arms_a_retry() {
 
 #[test_id(tfluuqf)]
 #[test]
-fn a_wake_reads_whole_only_on_a_delivery_or_a_due_reached_and_offline_otherwise() {
-    let asked = |d: Decision<Carry>| -> bool {
+fn a_wake_reads_whole_only_on_a_due_reached_and_a_delivery_reads_the_repository_it_names() {
+    let ask = |d: Decision<Carry>| -> ObserveIn {
         let Effect::Probe(p) = &d.effects[0] else {
             panic!()
         };
-        serde_json::from_str::<ObserveIn>(&p.input).unwrap().offline
+        serde_json::from_str::<ObserveIn>(&p.input).unwrap()
     };
+    let asked = |d: Decision<Carry>| ask(d).offline;
     for delivered in [&[][..], &["store:*"], &["store:planning/sp-1"], &["store:lifecycle/sp-1"]] {
-        assert!(asked(woke(&Carry::default(), delivered)), "{delivered:?}");
+        let said = ask(woke(&Carry::default(), delivered));
+        assert!(said.offline && said.delivered.is_empty(), "{delivered:?}");
     }
-    assert!(!asked(woke(&Carry::default(), &["forge:issue"])));
-    assert!(!asked(woke(&Carry::default(), &["store:planning/sp-1", "forge:issue"])));
+    let said = ask(woke(
+        &Carry::default(),
+        &["store:planning/sp-1", "forge:issue:org/a", "forge:issue:org/b"],
+    ));
+    assert!(said.offline);
+    assert_eq!(said.delivered, BTreeSet::from(["org/a".to_string(), "org/b".to_string()]));
     let armed = observed(&Carry::default(), &rate_limited(NOW + 90)).carry;
     let due = armed.look_at.expect("the reset is armed");
     let at = |now| {
