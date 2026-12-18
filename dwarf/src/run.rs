@@ -4288,7 +4288,7 @@ pub fn dwarf_settings(
         })
         .unwrap_or_default();
     format!(
-        "{{{OWN_SKILLS_ONLY}, \"hooks\": {{{hooks}}}, \"env\": {{\"BASH_DEFAULT_TIMEOUT_MS\": \"1800000\", \"BASH_MAX_TIMEOUT_MS\": \"3600000\", \"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS\": \"1\"{prefix}}}}}"
+        "{{{OWN_SKILLS_ONLY}, \"hooks\": {{{hooks}}}, \"env\": {{\"BASH_DEFAULT_TIMEOUT_MS\": \"1800000\", \"BASH_MAX_TIMEOUT_MS\": \"3600000\", \"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS\": \"1\", \"ENABLE_CLAUDEAI_MCP_SERVERS\": \"false\"{prefix}}}}}"
     )
 }
 
