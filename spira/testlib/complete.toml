@@ -268,7 +268,6 @@ dolt_tmp_ttl = 86400
 dolt_mem_limit_mib = 40000
 dolt_mem_max_mib = 50000
 upgrades = ""
-upgrade_label = "upgrade"
 eviction_escalate_at = "3"
 exporter = ""
 failed_unit_runs = 3
