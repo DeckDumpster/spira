@@ -453,7 +453,7 @@ An upgrade is a new release made current. The steps are the same whether a perso
 them; for a repository in `queue.local` mode, landing a round of the harness's own repository builds and
 activates the release as part of landing.
 
-What a release asks of an installation beyond these steps is in [upgrading](upgrading.md).
+What a release asks of an installation beyond these steps is in the files of [installation-notes](installation-notes/).
 
 **Cut.** `release.sh cut [<name-or-path>]` creates an annotated release tag on the base branch naming every
 bead landed since the previous tag, and `release.sh show <tag>` prints one. Locally, `release build

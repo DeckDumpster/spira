@@ -165,13 +165,6 @@ impl Notes {
         );
     }
 
-    fn upgrading(&self, page: &str) {
-        let docs = self.dir.mkdir("docs");
-        std::fs::write(docs.join("upgrading.md"), page).unwrap();
-        testkit::git(self.dir.path(), &["add", "docs"]);
-        testkit::git(self.dir.path(), &["commit", "-q", "-m", "page"]);
-    }
-
     fn render(&self, extra: &[&str]) -> String {
         let o = Command::new("bash")
             .arg(repo_root().join("spira/release-notes.sh"))
@@ -217,48 +210,6 @@ fn cut_notes_and_the_trailer_with_both_fixture_lines_fit_the_release_body_limit(
         text.contains("more items left out"),
         "the notes were not cut"
     );
-    let total = text.len() + Notes::trailer_len();
-    assert!(total <= 125_000, "{total} bytes");
-}
-
-const PAGE: &str = "# Upgrading\n\n## 0.1.2\n\n- Set the new key.\n- Restart the unit.\n\n## What is coming\n\nLater things.\n";
-const SECTION: &str = "## 0.1.2\n\n- Set the new key.\n- Restart the unit.\n\n";
-
-#[test_id(tdzixjr)]
-#[test]
-fn a_tagged_releases_notes_open_with_its_upgrading_section_or_say_it_asks_nothing() {
-    let notes = Notes::new();
-    notes.upgrading(PAGE);
-    let opening = |tag: &str| {
-        let text = notes.render(&["--tag", tag]);
-        let (head, _) = text.split_once("## What changed").expect("what changed");
-        head.to_string()
-    };
-    let asks = opening("spira-0.1.2");
-    assert!(asks.ends_with(&format!(".\n\n{SECTION}")), "{asks}");
-    assert!(!asks.contains("Later things"), "{asks}");
-    let none = opening("spira-0.1.3");
-    assert!(
-        none.ends_with(".\n\nThis release asks nothing of an installation.\n\n"),
-        "{none}"
-    );
-    let untagged = notes.render(&[]);
-    assert!(!untagged.contains("asks nothing"), "{untagged}");
-    assert!(!untagged.contains("Set the new key"), "{untagged}");
-}
-
-#[test_id(tg6dtrm)]
-#[test]
-fn notes_cut_to_the_body_limit_keep_the_upgrading_section_whole() {
-    let notes = Notes::new();
-    notes.upgrading(PAGE);
-    notes.land_past_the_limit();
-    let text = notes.render(&["--tag", "spira-0.1.2"]);
-    assert!(
-        text.contains("more items left out"),
-        "the notes were not cut"
-    );
-    assert!(text.contains(SECTION), "the opening section was cut");
     let total = text.len() + Notes::trailer_len();
     assert!(total <= 125_000, "{total} bytes");
 }
