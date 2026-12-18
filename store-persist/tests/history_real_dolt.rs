@@ -249,6 +249,34 @@ fn the_store_after_a_squash_fits_the_depth_curve_within_twice() {
     assert!(bounded.noms() < full.noms(), "squashing shrank the store");
 }
 
+#[test_id(tqcmowh)]
+#[test]
+fn a_tracking_branch_keeps_the_squashed_history_until_it_is_dropped() {
+    need_dolt!();
+    let tmp = TempDir::new("store-persist-history-tracking");
+    let r = fixture(tmp.path(), "db");
+    let remote = format!("file://{}", tmp.path().join("remote").display());
+    r.tool(&["remote", "add", "origin", &remote]);
+    r.tool(&["push", "origin", "main"]);
+    squash_and_collect(&r, KEEP);
+    let held = r.noms();
+    assert_eq!(history::drop_tracking(&r).unwrap(), ["origin/main"]);
+    assert!(history::drop_tracking(&r).unwrap().is_empty());
+    r.run("CALL DOLT_GC('--full');\n", false).unwrap();
+    assert!(
+        r.noms() * 2 < held,
+        "{held} B with the tracking branch, {} B without",
+        r.noms()
+    );
+    assert_eq!(history::len(&r).unwrap(), history::length_after(KEEP));
+    assert!(
+        r.run("SELECT name FROM dolt_remotes;\n", true)
+            .unwrap()
+            .contains("origin"),
+        "the remote stays configured"
+    );
+}
+
 struct Counting<'a> {
     repo: &'a Repo,
     picks: std::cell::Cell<usize>,

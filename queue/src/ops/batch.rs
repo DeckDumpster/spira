@@ -389,16 +389,6 @@ pub fn eject(
     }
     comment.push_str("\n\nFix the failing issue and re-certify before rejoining the queue.");
     w.lib.comment(id, &comment);
-    if !reason.is_empty() {
-        if let Err((rc, e)) = w.lc.fact(
-            id,
-            fact_kind::SEND_BACK,
-            "queue",
-            &spira_config::send_back::encode(&hit.tip, &reason),
-        ) {
-            w.err(format!("queue eject: {id} is ejected, but its send-back fact was not recorded (rc={rc}): {e}"));
-        }
-    }
 
     // The PR is closed and no rebuilt one is opened: the batch row must not outlive it, or its
     // members stay IN_DELIVERY behind a PR that is gone, or an emptied batch stays OPEN.

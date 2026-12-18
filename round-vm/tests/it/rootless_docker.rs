@@ -604,8 +604,6 @@ mod fixture_up {
                 ("SPIRA_RUN", &at("run")),
             ],
         );
-        // Dropped after the fixture: an image still in use is not removed.
-        let image;
         let fixture = Fixture {
             daemon: &daemon,
             home: home.clone(),
@@ -615,7 +613,7 @@ mod fixture_up {
         let tagged = fixture.testenv(&["tag", "--tree", tree.to_str().unwrap()]);
         assert!(tagged.status.success(), "{tagged:?}");
         let tag = String::from_utf8_lossy(&tagged.stdout).trim().to_string();
-        image = Tag(&daemon, format!("localhost/spira-testenv:{tag}"));
+        let image = Tag(&daemon, format!("localhost/spira-testenv:{tag}"));
         import(&daemon, &shared.0, &image.1);
 
         let up = fixture.testenv(&[
@@ -2127,8 +2125,6 @@ mod fixture_network {
                 ("SPIRA_RUN", &at("run")),
             ],
         );
-        // Dropped after the fixture: an image still in use is not removed.
-        let image;
         let fixture = Fixture {
             daemon: &daemon,
             config,
@@ -2138,7 +2134,7 @@ mod fixture_network {
         let tagged = fixture.testenv(&["tag", "--tree", tree.to_str().unwrap()]);
         assert!(tagged.status.success(), "{tagged:?}");
         let tag = String::from_utf8_lossy(&tagged.stdout).trim().to_string();
-        image = Tag(&daemon, format!("localhost/spira-testenv:{tag}"));
+        let image = Tag(&daemon, format!("localhost/spira-testenv:{tag}"));
         import_systemd(&daemon, &image.1);
 
         let up = fixture.testenv(&[

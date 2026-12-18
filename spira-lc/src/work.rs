@@ -1771,7 +1771,7 @@ fn red_tip_refusal(
     round: Option<&str>,
     gate: Option<&GateRedAt>,
 ) -> String {
-    let next = "a submit is accepted at a new commit that fixes the red, or after `work ask --kind question` saying why the red is not this item's, which goes to the Concierge and holds the item on the answer";
+    let next = "change the tree (fix the named reds, rebase) and commit again before resubmitting";
     if let (None, Some(g)) = (round, gate) {
         let step = g
             .step
@@ -2366,17 +2366,23 @@ fn cmd_sheet(host: &Host, bead_id: &str, args: &[String]) -> (i32, String) {
                 (Ok(f), Ok(t)) => (f, t),
                 (Err(e), _) | (_, Err(e)) => return cannot(e),
             };
-            let amended = match crate::bd::show(bead_id) {
-                Ok(shown) => ::bead::priority_amended(&shown),
-                Err(e) => return cannot(e),
-            };
             let priority = sheet.priority.to_string();
-            let mut update = vec!["update", bead_id, "--set-metadata", &set];
-            if !amended {
-                update.extend(["--priority", &priority]);
-            }
-            update.extend(["--remove-label", &from, "--add-label", &to]);
-            let handed = crate::bd::content_write(host, &update, "");
+            let handed = crate::bd::content_write(
+                host,
+                &[
+                    "update",
+                    bead_id,
+                    "--set-metadata",
+                    &set,
+                    "--priority",
+                    &priority,
+                    "--remove-label",
+                    &from,
+                    "--add-label",
+                    &to,
+                ],
+                "",
+            );
             if let Err(e) = handed {
                 return cannot(e);
             }
@@ -8463,15 +8469,6 @@ mod tests {
             "{round}"
         );
         assert!(super::red_tip_refusal("sp-a", "abc", None, None).contains("a round ejected"));
-        for said in [
-            &round,
-            &super::red_tip_refusal("sp-a", "abc", None, Some(&gate)),
-        ] {
-            assert!(
-                said.contains("new commit") && said.contains("work ask"),
-                "{said}"
-            );
-        }
     }
 
     #[test_id(t7xsykf)]

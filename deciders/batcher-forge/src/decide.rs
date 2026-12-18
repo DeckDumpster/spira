@@ -229,15 +229,7 @@ impl Decide {
             repo.in_flight = flying.as_mut().map(|f| f.remove(name).unwrap_or_default());
         }
         let (next, acts) = decide_with(&input.config.policy, &input.carried.carry, &snap);
-        let waits_on_verdict = snap.enabled
-            && snap.repos.values().any(|repo| {
-                repo.left_out
-                    .iter()
-                    .any(|l| matches!(l.cause, super::cut::Cause::Uncertified))
-            });
-        let mut decision = self.stepped(input, next, acts);
-        decision.next_wake_ms = waits_on_verdict.then_some(input.now_ms + CADENCE_MS);
-        decision
+        self.stepped(input, next, acts)
     }
 
     fn answered(

@@ -1,7 +1,6 @@
 #[cfg(test)]
 #[macro_use]
 extern crate spira_test_id;
-pub mod acp;
 pub mod callworld;
 pub mod causes;
 pub mod fakes;

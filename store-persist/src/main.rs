@@ -1,4 +1,4 @@
-//! store-persist restore | pass [--offline] | run | gc --full | seed --from DIR | age
+//! store-persist restore | pass [--offline] | run | gc --full | drop-tracking | seed --from DIR | age
 //!
 //! Exit 0 done; 1 the operation failed (or `age` is past the bound); 2 usage or config.
 
@@ -10,7 +10,7 @@ use store_persist::history;
 use store_persist::ports::{Clock, Conn, Dolt};
 use store_persist::{Config, Mode};
 
-const USAGE: &str = "usage: store-persist restore | pass [--offline] | run | gc --full | seed --from DIR | age | note-stop | serve-prepare FROM TO UNIT_SOCKET | await-socket SERVED";
+const USAGE: &str = "usage: store-persist restore | pass [--offline] | run | gc --full | drop-tracking | seed --from DIR | age | note-stop | serve-prepare FROM TO UNIT_SOCKET | await-socket SERVED";
 
 struct RealClock;
 
@@ -142,6 +142,15 @@ impl Dolt for RealDolt {
 
     fn history_len(&self, conn: &Conn, data: &Path, db: &str) -> Result<u64, String> {
         history::len(&Session {
+            dolt: self,
+            conn,
+            data,
+            db,
+        })
+    }
+
+    fn drop_tracking(&self, conn: &Conn, data: &Path, db: &str) -> Result<Vec<String>, String> {
+        history::drop_tracking(&Session {
             dolt: self,
             conn,
             data,
@@ -312,6 +321,10 @@ fn run(argv: &[String], sink: &spira_otel::metrics::MetricsSink) -> u8 {
             .map(|st| vec![format!("store-persist: seeded {} from {dir}", st.dbs.join(","))]),
         ["gc", "--full"] => store_persist::gc(&cfg, &dolt, true)
             .map(|lines| lines.into_iter().map(|l| format!("store-persist: {l}")).collect()),
+        ["drop-tracking"] => store_persist::drop_tracking_first(&cfg, &dolt).and_then(|c| {
+            let lines = c.lines.into_iter().map(|l| format!("store-persist: {l}")).collect();
+            if c.failures.is_empty() { Ok(lines) } else { Err(c.failures.join("; ")) }
+        }),
         ["age"] => store_persist::age(&cfg, clock.now_ms()).and_then(|(lag, stale)| {
             store_persist::push_lag(sink, lag);
             if stale {

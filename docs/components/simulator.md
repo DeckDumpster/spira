@@ -4,8 +4,8 @@ The simulator runs the harness's loop (a bead is filed, a dwarf claims and submi
 screened, cut into a round, certified and landed) under virtual time, with every choice the simulator itself
 makes drawn from one seed. Virtual time is a counter of milliseconds that jumps from one event to the next, so
 an hour of the loop costs only the work done in it, and a run can be repeated exactly by giving the same seed
-again. The group is three crates: `sim`, the event loop and the effect doubles, `spira-sim`, the command line
-and the scenario formats, and `fake-acp`, a fake run as an Agent Client Protocol program.
+again. The group is two crates: `sim`, the event loop and the effect doubles, and `spira-sim`, the command line
+and the scenario formats.
 
 ## Members
 
@@ -13,7 +13,6 @@ and the scenario formats, and `fake-acp`, a fake run as an Agent Client Protocol
 |---|---|---|---|
 | `sim/` | `sim` | The seeded virtual-time event loop, the effect doubles for every service task, and the replay of captured history slices. | [sim/README.md](../../sim/README.md) |
 | `spira/sim/` | `spira-sim` | The `sim` program: runs loop-world and call-world scenarios in-process. | [spira/sim/README.md](../../spira/sim/README.md) |
-| `fake-acp/` | `fake-acp` | One of the simulation's fakes, speaking the Agent Client Protocol on stdin and stdout in place of a tool, behind the real adapter. | [spira/sim/README.md](../../spira/sim/README.md) |
 
 The names cross: the package called `sim` is a library, and the program called `sim` is
 built by the package called `spira-sim`. `spira-sim` depends on `sim`; nothing in `sim` depends on `spira-sim`.

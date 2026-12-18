@@ -59,6 +59,9 @@ struct FakeDolt {
     /// Commits in every database's log; a squash rewrites it to `keep + 1`.
     log: Cell<u64>,
     fail_graft: Cell<bool>,
+    /// Remote-tracking branches of the database `spira`, gone once dropped.
+    tracking: RefCell<Vec<String>>,
+    fail_drop: Cell<bool>,
     keep_after: Cell<u64>,
     abandoned: Cell<usize>,
     events: RefCell<Vec<String>>,
@@ -87,6 +90,15 @@ impl Dolt for FakeDolt {
     }
     fn history_len(&self, _conn: &Conn, _data: &Path, _db: &str) -> Result<u64, String> {
         Ok(self.log.get())
+    }
+    fn drop_tracking(&self, _conn: &Conn, _data: &Path, db: &str) -> Result<Vec<String>, String> {
+        if self.fail_drop.get() {
+            return Err("planted drop failure".into());
+        }
+        if db != "spira" {
+            return Ok(vec![]);
+        }
+        Ok(std::mem::take(&mut *self.tracking.borrow_mut()))
     }
     fn squash_history(
         &self,
@@ -1005,6 +1017,71 @@ fn a_failed_graft_abandons_the_side_branch_keeps_the_log_and_does_not_rebuild_th
         "{out:?}"
     );
     assert!(out.lines.iter().all(|o| !o.contains("rebuilt")), "{out:?}");
+}
+
+#[test_id(t414tsc)]
+#[test]
+fn the_daily_upkeep_leaves_tracking_branches_until_the_first_drop_has_run_then_drops_them() {
+    let w = compactable();
+    w.dolt.log.set(w.cfg.history_keep + 1);
+    w.dolt.tracking.borrow_mut().push("origin/main".into());
+    compact(&w.cfg, &w.dolt).unwrap();
+    assert_eq!(w.dolt.tracking.borrow().len(), 1, "off until the command");
+
+    let out = drop_tracking_first(&w.cfg, &w.dolt).unwrap();
+    assert!(
+        out.lines
+            .iter()
+            .any(|o| o.contains("dropped remote-tracking origin/main")),
+        "{out:?}"
+    );
+    assert_eq!(w.dolt.full_gcs.borrow().last().unwrap(), "spira");
+    assert!(
+        out.lines.iter().any(|o| o.starts_with("spira: rebuilt")),
+        "{out:?}"
+    );
+
+    w.dolt.tracking.borrow_mut().push("beads/main".into());
+    let out = compact(&w.cfg, &w.dolt).unwrap();
+    assert!(w.dolt.tracking.borrow().is_empty(), "{out:?}");
+}
+
+#[test_id(t414tsd)]
+#[test]
+fn a_failed_drop_is_an_upkeep_failure_the_collection_still_runs_and_the_drop_stays_off() {
+    let w = compactable();
+    w.dolt.log.set(w.cfg.history_keep + 1);
+    w.dolt.fail_drop.set(true);
+    let out = drop_tracking_first(&w.cfg, &w.dolt).unwrap();
+    assert!(
+        out.failures
+            .iter()
+            .any(|o| o.contains("not dropped: planted drop failure")),
+        "{out:?}"
+    );
+    assert!(
+        out.lines.iter().any(|o| o.starts_with("spira: collected")),
+        "{out:?}"
+    );
+
+    w.dolt.fail_drop.set(false);
+    w.dolt.tracking.borrow_mut().push("origin/main".into());
+    compact(&w.cfg, &w.dolt).unwrap();
+    assert_eq!(
+        w.dolt.tracking.borrow().len(),
+        1,
+        "a failed first run switches nothing on"
+    );
+}
+
+#[test_id(t414tse)]
+#[test]
+fn the_first_drop_does_not_depend_on_the_history_keep() {
+    let mut w = compactable();
+    w.cfg.history_keep = 0;
+    w.dolt.tracking.borrow_mut().push("origin/main".into());
+    drop_tracking_first(&w.cfg, &w.dolt).unwrap();
+    assert!(w.dolt.tracking.borrow().is_empty());
 }
 
 /// Epoch ms the fixtures call "now"; entries are aged against it, not the real clock.

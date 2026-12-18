@@ -1201,32 +1201,3 @@ fn a_stray_branch_the_batch_sweep_deletes_leaves_no_retained_ref() {
     t.refs = spira_pub::refs::RefBus::off();
     assert_eq!(broker.retained("ref/spira/#"), []);
 }
-
-#[test_id(t7sbfq3)]
-#[test]
-fn a_forge_batch_eject_records_its_reason_as_the_members_send_back_at_the_ejected_tip() {
-    let t = forge_world();
-    seed(&t, "deck-1", "armed", 900, Some("12"));
-    let _ = t.run(&[
-        "eject",
-        "sp-a",
-        "spira",
-        "--reason",
-        "unit: a::b failed: left != right",
-    ]);
-    let sent: Vec<(String, String)> =
-        t.lc.facts
-            .borrow()
-            .iter()
-            .filter(|(b, k, _)| b == "sp-a" && k == spira_config::fact_kind::SEND_BACK.as_str())
-            .map(|(_, k, c)| (k.clone(), c.clone()))
-            .collect();
-    assert_eq!(sent.len(), 1, "{sent:?}; {}", t.err());
-    assert_eq!(
-        spira_config::send_back::parse(&sent[0].1),
-        (
-            "ta".to_string(),
-            "unit: a::b failed: left != right".to_string()
-        )
-    );
-}

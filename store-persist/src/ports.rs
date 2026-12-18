@@ -37,6 +37,8 @@ pub trait Dolt {
     fn gc(&self, conn: &Conn, data: &Path, db: &str, full: bool) -> Result<(), String>;
     /// Length of `main`'s commit log.
     fn history_len(&self, conn: &Conn, data: &Path, db: &str) -> Result<u64, String>;
+    /// Deletes the remote-tracking branches, which keep old history reachable; returns their names.
+    fn drop_tracking(&self, conn: &Conn, data: &Path, db: &str) -> Result<Vec<String>, String>;
     /// Builds a side branch holding the history bounded to `keep`; returns the tip of `main` it was cut from.
     fn squash_history(
         &self,

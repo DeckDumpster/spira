@@ -296,22 +296,6 @@ fn a_left_out_bead_is_noted_once_and_not_again_while_unchanged() {
     assert!(!names(&again).contains(&NOTE_LEFT_OUT.to_string()));
 }
 
-#[test_id(tuncrt1)]
-#[test]
-fn work_left_out_as_uncertified_is_looked_at_again_for_its_gate_verdict_without_an_event() {
-    let mut repo = pooled(&[]);
-    repo.left_out = vec![cut::LeftOut {
-        id: "x".into(),
-        tip: "tx".into(),
-        cause: cut::Cause::Uncertified,
-    }];
-    let d = turn(observed(repo.clone()), &Kept::default(), &none());
-    assert_eq!(d.next_wake_ms, Some(NOW + CADENCE_MS));
-    repo.left_out[0].cause = cut::Cause::NoSift;
-    let d = turn(observed(repo), &Kept::default(), &none());
-    assert_eq!(d.next_wake_ms, None);
-}
-
 #[test_id(t1uahl9)]
 #[test]
 fn a_disabled_forge_cuts_nothing_and_enabling_it_cuts_again() {
