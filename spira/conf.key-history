@@ -946,3 +946,4 @@ lc_lock_clock_file
 cockpit_rotate_wait_secs
 dolt_mem_limit_mib
 dolt_mem_max_mib
+runtime_edda_chain

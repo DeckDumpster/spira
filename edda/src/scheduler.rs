@@ -357,4 +357,158 @@ mod tests {
         assert_eq!(e.seen, None, "nothing records what it had seen");
         assert_eq!(entry_id("forge/delivery-9"), "sched:forge/delivery-9");
     }
+
+    fn numbered(writer: &str, n: u64, id: &str, kind: &str, cause: &str) -> EventRecord {
+        EventRecord {
+            writer: writer.into(),
+            n: n.to_string(),
+            ..record(id, kind, cause)
+        }
+    }
+
+    #[test_id(tq3w8nd)]
+    #[test]
+    fn one_writers_numbers_order_its_entries_and_its_start_names_what_started() {
+        let none = HashSet::new();
+        let a = entry(&numbered("w1", 1, "l/s/k/5/1", "x.tick", ""), &none, None).unwrap();
+        let b = entry(&numbered("w1", 2, "l/s/k/5/2", "x.tick", ""), &none, None).unwrap();
+        assert_eq!((a.writer.as_str(), a.n, b.n), ("sched:w1", 1, 2));
+        assert_eq!(a.writer, b.writer);
+        let start = EventRecord {
+            message: STARTED.into(),
+            body: r#"{"program":"prog","commit":"c0ffee","configuration":"abc"}"#.into(),
+            ..numbered("w1", 0, "", STARTED, "")
+        };
+        let s = entry(&start, &none, None).unwrap();
+        assert_eq!((s.writer.as_str(), s.n), ("sched:w1", 0));
+        assert_eq!(s.what["body"]["commit"], "c0ffee");
+        assert_eq!(s.what["body"]["program"], "prog");
+        assert_eq!(s.what["body"]["configuration"], "abc");
+        let es = [a, b, s];
+        let g = crate::order::Graph::build(&es);
+        assert!(g.preds[0].contains_key(&2) && g.preds[1].contains_key(&0));
+        let restarted = entry(&numbered("w2", 1, "l/s/k/9/1", "x.tick", ""), &none, None).unwrap();
+        assert_ne!(restarted.writer, es[0].writer, "a start is a new writer");
+    }
+
+    #[test_id(tf6m2uy)]
+    #[test]
+    fn an_entry_reads_as_committed_only_when_its_turn_was_said_to_be() {
+        let none = HashSet::new();
+        let turns = Turns {
+            from_ms: 0,
+            committed: HashSet::from(["l/s/k/5/1".to_string()]),
+        };
+        let kept = numbered("w1", 1, "l/s/k/5/1", "x.tick", "");
+        let lost = numbered("w1", 2, "l/s/k/5/2", "x.tick", "");
+        let only = EventRecord {
+            memory_only: "true".into(),
+            ..numbered("w1", 3, "l/s/k/5/3", "x.tick", "")
+        };
+        let turn = |r: &EventRecord, t: Option<&Turns>| {
+            entry(r, &none, t).unwrap().what["turn"]
+                .as_str()
+                .map(str::to_string)
+        };
+        assert_eq!(turn(&kept, Some(&turns)).as_deref(), Some("committed"));
+        assert_eq!(turn(&lost, Some(&turns)).as_deref(), Some("not committed"));
+        assert_eq!(turn(&only, Some(&turns)).as_deref(), Some("memory only"));
+        assert_eq!(turn(&lost, None), None, "unread says nothing");
+        assert_eq!(turn(&record("l/s/k/5/4", "x.tick", ""), Some(&turns)), None);
+    }
+
+    #[test_id(tn9v5he)]
+    #[test]
+    fn numbers_that_skip_are_entries_the_writer_lost() {
+        let rs: Vec<EventRecord> = [3, 4, 7, 8, 12]
+            .iter()
+            .map(|&n| numbered("w1", n, &format!("l/s/k/5/{n}"), "x.tick", ""))
+            .chain([numbered("w2", 1, "l/s/k/6/1", "x.tick", "")])
+            .collect();
+        assert_eq!(lost(&rs), [("w1".to_string(), 5)]);
+    }
+
+    #[test_id(tx2k7ra)]
+    #[test]
+    fn a_full_queue_shows_as_the_entries_its_writer_lost() {
+        use runtime::event::{CorrelationId, Event, EventId, EventKind, StreamKey};
+        use runtime::journal::Journal;
+        use runtime::socket::{SocketJournal, Start};
+        use std::io::{Read, Write};
+        use std::sync::mpsc;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (release, wait) = mpsc::channel::<()>();
+        let (lines, received) = mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            let mut held = Some(wait);
+            for mut conn in listener.incoming().flatten() {
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                let body = loop {
+                    let n = conn.read(&mut buf).unwrap_or(0);
+                    raw.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&raw).into_owned();
+                    if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                        let len = head
+                            .to_lowercase()
+                            .split("content-length: ")
+                            .nth(1)
+                            .and_then(|l| l.split("\r\n").next()?.parse::<usize>().ok())
+                            .unwrap_or(0);
+                        if body.len() >= len || n == 0 {
+                            break body.to_string();
+                        }
+                    }
+                    if n == 0 {
+                        break String::new();
+                    }
+                };
+                if let Some(wait) = held.take() {
+                    let _ = wait.recv();
+                }
+                let _ = conn.write_all(b"HTTP/1.0 200 OK\r\n\r\n");
+                body.lines().for_each(|l| drop(lines.send(l.to_string())));
+            }
+        });
+        let shipper = spira_otel::vlogs::Shipper::with_capacity(&url, 1);
+        let journal = SocketJournal::new("/nowhere", shipper).as_writer(Start {
+            writer: "w1".into(),
+            program: "p".into(),
+            commit: "c".into(),
+            configuration: "h".into(),
+            at: 1,
+        });
+        let event = |n: u32| Event {
+            id: EventId(format!("l/s/k/5/{n}")),
+            stream: StreamKey("s".into()),
+            kind: EventKind::new("x.tick", ""),
+            at: 2,
+            cause: None,
+            correlation: CorrelationId("c".into()),
+        };
+        for n in 0..20 {
+            journal.record(&event(n));
+        }
+        let dropped = journal.shipped().unwrap().dropped();
+        assert!(dropped >= 15, "{dropped}");
+        release.send(()).unwrap();
+        let mut got: Vec<EventRecord> = Vec::new();
+        let read = |got: &mut Vec<EventRecord>, want: usize| {
+            while got.len() < want {
+                let line = received.recv_timeout(Duration::from_secs(10)).unwrap();
+                let v: Value = serde_json::from_str(&line).unwrap();
+                got.push(EventRecord {
+                    writer: v["writer"].as_str().unwrap().into(),
+                    n: v["n"].to_string(),
+                    ..Default::default()
+                });
+            }
+        };
+        read(&mut got, 21 - usize::try_from(dropped).unwrap());
+        journal.record(&event(99));
+        read(&mut got, 22 - usize::try_from(dropped).unwrap());
+        assert_eq!(lost(&got), [("w1".to_string(), dropped)]);
+    }
 }

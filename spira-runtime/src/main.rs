@@ -102,7 +102,7 @@ fn history_start(settings: &Settings, at: u64) -> Start {
             .unwrap_or_default()
     };
     Start {
-        writer: format!("{at}-{}", std::process::id()),
+        writer: at.to_string(),
         program: name(exe.as_deref()),
         commit: name(exe.as_deref().and_then(|e| e.parent()?.parent())),
         configuration: runtime_host::settings::Pinned::hash(settings),
