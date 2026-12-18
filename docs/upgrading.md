@@ -10,6 +10,13 @@ the next version, one above the newest published tag. It adds that heading if it
 
 ## 0.1.38
 
+- **Each program a unit starts is handed the id that started it, and keeps a first entry.** The `STARTED_BY`
+  variable joins a started unit's environment, `<spira.run>/<program>.asks` gains `run:` and `gh:` lines, and
+  a store write from a program carries a `because` in its request head. `spira.starts_named = false` turns
+  all of it off; what was written stays readable.
+  - Who: nobody; a `spira.toml` that lacks the key takes the default.
+  - Check: `edda --why <entry>` on a queue or gate step names the scheduler step that started it.
+  - If not done: nothing changes in what Spira does; an edda shows those starts with no cause.
 - **The planning store is collected at archive level 0, and its server runs with `GOGC=10`.** Dolt 2.4.2 at
   its default level needs tens of GB once a store's archives hold duplicate dictionaries. Activation
   restarts `dolt-beads.service`, whose start step sets `archive_level: 0` in an installed `dolt-server.yaml`.

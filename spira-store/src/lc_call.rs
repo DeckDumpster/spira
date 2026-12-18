@@ -990,9 +990,12 @@ pub fn encode_request(
         request_id,
     )
     .map_err(|_| lost("unserialisable request"))?;
+    let bare = request.starts_with('[');
     let request = match ports::asker::current().filter(|_| !is_read(argv)) {
-        Some(ask) => with_because(request, ask.because()),
-        None => request,
+        Some(ask) if !bare || spira_config::process::starts_named() => {
+            with_because(request, ask.because())
+        }
+        _ => request,
     };
     let mut bytes = format!("{request}\n").into_bytes();
     bytes.extend_from_slice(stdin.unwrap_or_default().as_bytes());

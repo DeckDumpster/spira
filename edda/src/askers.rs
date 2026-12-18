@@ -260,6 +260,24 @@ mod tests {
         );
     }
 
+    #[test_id(tf2k9ry)]
+    #[test]
+    fn what_a_program_writes_of_its_start_is_what_edda_reads() {
+        let key = "local/watch.x/x.tick/17/4/t/1";
+        let line = spira_store::askers::started_line("run:gate:5-9", "gate", Some(key), 9);
+        let handed = read(&lines(&[line])).entries;
+        assert_eq!(
+            (handed[0].id.as_str(), handed[0].who.as_str(), handed[0].at),
+            ("run:gate:5-9", "gate", Some(9))
+        );
+        assert_eq!(handed[0].because, [scheduler::entry_id(key)]);
+        for field in ["commit", "config"] {
+            assert!(handed[0].what.get(field).is_some(), "{field} is kept");
+        }
+        let by_hand = spira_store::askers::started_line("run:gate:6-9", "gate", None, 9);
+        assert!(read(&lines(&[by_hand])).entries[0].because.is_empty());
+    }
+
     #[test_id(tn1b5vx)]
     #[test]
     fn a_refused_call_says_so_and_names_none_and_a_lost_reply_is_an_ask_alone() {
