@@ -53,6 +53,7 @@ Keys of a loop world (`loopworld::Script`):
 | `[[bias]]` | The operator's bias from a time: `at` and `rules` as `bias set` takes them; none clears it. The dwarf double claims by `spira-claim`'s own sort under it. |
 | `[[claim]]` | A claim the run must have made, in order: `bead` and, optionally, `at_slot_free` (it came at the instant the claim before it ended its session). Nothing listed checks nothing. |
 | `[[answer]]` | The operator answers the question `bead` holds, at `at`. |
+| `answer_asks_after` | The operator answers each question a session asks this many virtual ms after it is asked. |
 | `[[amendment]]` | The operator amends `bead` at `at` (`id`, `text`); a live session hears it through the world's messages. |
 | `[[expect]]` | What the run must show of `bead`: a `refusal` some submit met, a session judged with `note` (a `NoteKey`), the number of `sessions` that claimed it, its `unacked` amendments, and its `hold` at the end (`none` for no hold). |
 | `[[look]]` | A read of the test registry's held rows that must list exactly the given rows. |
@@ -119,8 +120,16 @@ session, `work ack` answers an amendment the world told it through its messages
 submit of a branch carrying an ejected sibling's commits is refused naming it, and rebasing off the sibling
 clears it. The session ends when its fake ends it or when the judges' verdict does (the silence lapse), and
 the item is released unless it was submitted. The fakes are `good`, `stubborn`, `quitter`, `asker`, `deaf`,
-`silent`, `dying`, `broke-first`, `broke-last`, `babbler` and `late`; `Recorded` plays a saga file and hands
-over to another fake, and is built by a test. The world answers `list-asks --state OPEN` with one ask for each
+`silent`, `dying`, `broke-first`, `broke-last`, `babbler`, `late` and `wanderer`; `Recorded` plays a saga file and hands
+over to another fake, and is built by a test. `wanderer` (`src/wanderer.rs`) picks each move by the run's seed and its item's key from every move the
+contract lets a builder make, and waits between moves as the sessions it was measured on did (the table and where
+it came from are beside the code). When a scenario has one, the run is also judged on the promises
+(`src/promises.rs`): every item lands or waits with a cause, no session outlives its item, no item is blamed or
+charged for its tool's fault, two sessions never hold one item, every question is open or answered. A broken
+one fails the run as `seed <N>: promise broken: <promise>: <detail>`, and `sim run <scenario> --seed <N>` plays
+it again. `scenarios/ten-wanderers.toml` runs ten at once.
+
+The world answers `list-asks --state OPEN` with one ask for each
 bead held on an ask.
 
 The test registry (`registryworld`) is the real registry file and verbs under a directory of
