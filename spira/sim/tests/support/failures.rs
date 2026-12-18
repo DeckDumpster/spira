@@ -105,12 +105,17 @@ pub fn the_same_seed_played_twice_gives_the_same_run() -> Result<(), String> {
     for (seed, text) in [(3, FORGE), (5, LOCAL)] {
         let (a, _) = played(seed, text);
         let (b, _) = played(seed, text);
-        let asked = |r: &Run| -> Vec<String> {
-            let said = |l: &String| l.split(" in ").next().unwrap_or_default().to_string();
-            r.exec_log.iter().map(said).collect()
-        };
-        if a.trace != b.trace || asked(&a) != asked(&b) || a.failures != b.failures {
-            return Err(format!("seed {seed} played two different runs"));
+        let differs = [
+            ("journal", a.trace != b.trace),
+            ("effects", a.exec_log != b.exec_log),
+            ("failures", a.failures != b.failures),
+            ("store history", a.history != b.history),
+            ("notices", a.told != b.told),
+        ];
+        if let Some((what, _)) = differs.iter().find(|(_, d)| *d) {
+            return Err(format!(
+                "seed {seed} played two different runs: the {what} differ"
+            ));
         }
         let (other, _) = played(seed + 1, text);
         if other.failures == a.failures {

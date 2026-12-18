@@ -240,7 +240,7 @@ mod tests {
 
         run.rows.get_mut(&id).unwrap().state = BeadState::Landed;
         run.exec_log
-            .push("=== t=99999999 queue.step.reconcile exit status: 0 in 0ms".into());
+            .push("=== t=99999999 queue.step.reconcile exit status: 0".into());
         kept(NO_RETRY, &run, &script);
         run.exec_log.pop();
         assert_eq!(broken(&run, &script), None);

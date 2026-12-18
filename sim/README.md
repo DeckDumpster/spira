@@ -23,6 +23,7 @@ program that is called `sim`; see the [group document](../docs/components/simula
 | `Rng` | The seeded generator (`next_u64`, `range`). `Sim::rng` is the one every decision draws from. |
 | `doubles::Doubles` | An effect runner made of named closures; see "Effect doubles" below. |
 | `doubles::quiet_world(effects)` | The quiet world: each named effect answers `{}`. The service's own is `spira/sim`'s `quiet_service()`, from the composed rows. |
+| `weather::Weather` | What goes wrong and when: failures drawn from the seed, bad spells and scripted moments. `Doubles::under(weather, clock)` answers under it. |
 | `units::with_units(doubles, units)` | Routes the unit effects (`unit.start`, `unit.stop`, ...) to a `runtime::units::ScriptedUnits`. |
 | `replay::{Replay, ReplayWorld, Store, Slice, load}` | The replay of a captured slice. |
 | `replay::checks` | The whole-slice check over a captured slice. |
@@ -108,6 +109,20 @@ it would see live.
 
 `quiet_world` builds the quiet world from effect names, and `spira/sim` passes it those the composed rows declare: every effect succeeds with `{}`, so an act does nothing and an observe whose snapshot needs fields reads
 as no answer and its task stays idle. A scenario replaces only the doubles it cares about.
+
+### Failures
+
+`weather::Weather` decides, for each ask, whether it fails, and how. There are seven failures: a step that ends
+badly or is killed (`step-ends-badly`), a question given no answer (`no-answer`), a request refused
+(`refused`), work done whose answer was lost (`answer-lost`), an answer that arrives after the asker went on
+(`late-answer`), a message that comes twice (`twice`) and the main process dying and starting again (`restart`).
+Chance comes from the seed alone: whether an ask fails depends on the seed, the name asked and how many times
+it was asked, not on what else was asked, so one seed plays one run. A bad spell makes every ask of one service
+(the first word of an effect's name) fail for some minutes, and every spell ends. A `Moment` asks for one exact
+failure on one name at or after one time, once. `Weather::from_seed` draws nothing at or after the time it is
+given, so a run goes on quietly after the last bad moment. `Doubles::under` answers the first four; the loop
+world in [`spira-sim`](../spira/sim/README.md) asks for the rest where the step starts, the message is delivered
+and the engine is opened.
 
 ### Replay of a captured slice
 

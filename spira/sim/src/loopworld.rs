@@ -14,7 +14,7 @@
 //!
 //! A scenario file with `driver = "loop"` is one of these ([`parse`]); `sim run` drives it and
 //! writes `exec.log` in the kept run directory, one line per effect
-//! (`=== t=<vt> <effect> exit status: <rc> in <ms>ms`).
+//! (`=== t=<vt> <effect> exit status: <rc>`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -2216,14 +2216,12 @@ struct Timed {
 
 impl EffectRunner for Timed {
     fn run(&self, key: &str, spec: &EffectSpec) -> Result<String, String> {
-        let t = std::time::Instant::now();
         let out = self.inner.run(key, spec);
         let line = format!(
-            "=== t={} {} exit status: {} in {}ms",
+            "=== t={} {} exit status: {}",
             self.clock.now_ms(),
             spec.name,
-            i32::from(out.is_err()),
-            t.elapsed().as_millis()
+            i32::from(out.is_err())
         );
         self.log
             .lock()
