@@ -2188,7 +2188,7 @@ fn deliver(driver: &mut VirtualDriver, world: &World, sent: &mut u64) -> Result<
         }
         for d in due {
             world.lc().hear(&d);
-            if d.to.iter().all(|n| n.starts_with(crate::sitting::SESSION)) {
+            if d.to.is_empty() {
                 continue;
             }
             *sent += 1;

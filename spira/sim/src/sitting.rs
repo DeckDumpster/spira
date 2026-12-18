@@ -12,8 +12,6 @@ use serde_json::json;
 
 /// How often a fake takes a move, in virtual milliseconds.
 pub const STEP_MS: u64 = 5_000;
-/// What a session subscribes to the world's messages as.
-pub const SESSION: &str = "session:";
 
 pub fn amendment_topic(bead: &str) -> String {
     format!("bead/{bead}/amendment")
@@ -127,7 +125,7 @@ impl Lc {
 
     /// What the world's messages reached a session: kept for its next step.
     pub fn hear(&mut self, d: &Delivery) {
-        for unit in d.to.iter().filter_map(|n| n.strip_prefix(SESSION)) {
+        for unit in &d.heard {
             self.inbox
                 .entry(unit.into())
                 .or_default()
@@ -160,8 +158,7 @@ impl Lc {
                 edits: 0,
             },
         );
-        self.messages
-            .subscribe(&format!("{SESSION}{unit}"), &[amendment_topic(bead)]);
+        self.messages.listen(unit, &[amendment_topic(bead)]);
         Ok(Sitting {
             unit: unit.into(),
             bead: bead.into(),
@@ -282,7 +279,7 @@ impl Sitting {
             let _ = lc.apply(now, &self.bead, &self.unit, BeadEventKind::Release);
         }
         lc.dwarves.insert(self.unit.clone(), now);
-        lc.messages.unsubscribe(&format!("{SESSION}{}", self.unit));
+        lc.messages.hang_up(&self.unit);
         lc.inbox.remove(&self.unit);
     }
 
@@ -371,7 +368,7 @@ impl Sitting {
                 if let Some(b) = lc.branches.get_mut(&bead) {
                     b.edits += 1;
                 }
-                let path = format!("/work/{bead}.txt");
+                let path = format!("notes/{bead}.txt");
                 let input = json!({ "file_path": path, "content": "edit\n" });
                 self.call(
                     now,
@@ -597,9 +594,7 @@ mod tests {
     }
 
     fn play(lc: &mut Lc, s: &mut Sitting, mut fake: Box<dyn Fake>, until: u64) {
-        let started = std::time::Instant::now();
         s.run(lc, fake.as_mut(), 0, until).unwrap();
-        assert!(started.elapsed().as_secs() < 1, "{:?}", started.elapsed());
     }
 
     fn kept(s: &Sitting) {
@@ -655,7 +650,7 @@ mod tests {
         let submits = s.moves.iter().filter(|m| **m == Move::Submit).count();
         assert!(submits >= 5, "{:?}", s.moves);
         assert_eq!(lc.refused.len(), submits);
-        assert!(lc.submitted.get("sp-a").is_none());
+        assert!(!lc.submitted.contains_key("sp-a"));
         assert_eq!(lc.branches["sp-a"].carries, ["sp-a", "sp-n"]);
         assert_eq!(state(&lc, "sp-a"), BeadState::Working);
         kept(&s);

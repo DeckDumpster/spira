@@ -32,10 +32,14 @@ pub struct Delivery {
     /// Empty when the publisher cleared the topic.
     pub payload: String,
     pub to: BTreeSet<String>,
+    /// The live sessions that heard it.
+    pub heard: BTreeSet<String>,
 }
 
 pub struct Table {
     subscribers: BTreeMap<String, Vec<String>>,
+    /// The filters each live session listens on, by unit.
+    sessions: BTreeMap<String, Vec<String>>,
     /// Each topic's value and who published it.
     retained: BTreeMap<String, (String, String)>,
     queued: BTreeMap<String, VecDeque<Delivery>>,
@@ -52,6 +56,7 @@ impl Table {
     pub fn new(seed: u64) -> Table {
         Table {
             subscribers: BTreeMap::new(),
+            sessions: BTreeMap::new(),
             retained: BTreeMap::new(),
             queued: BTreeMap::new(),
             rng: sim::Rng::new(seed),
@@ -73,13 +78,22 @@ impl Table {
                         topic: topic.clone(),
                         payload: payload.clone(),
                         to: BTreeSet::from([name.to_string()]),
+                        heard: BTreeSet::new(),
                     });
             }
         }
     }
 
-    pub fn unsubscribe(&mut self, name: &str) {
-        self.subscribers.remove(name);
+    /// A live session listens on `filters` until it ends.
+    pub fn listen(&mut self, unit: &str, filters: &[String]) {
+        self.sessions
+            .entry(unit.into())
+            .or_default()
+            .extend_from_slice(filters);
+    }
+
+    pub fn hang_up(&mut self, unit: &str) {
+        self.sessions.remove(unit);
     }
 
     pub fn publish(&mut self, publisher: &str, topic: &str, payload: &str, retained: bool) {
@@ -95,7 +109,13 @@ impl Table {
             .filter(|(_, filters)| filters.iter().any(|f| filter_selects(f, topic)))
             .map(|(name, _)| name.clone())
             .collect();
-        if !to.is_empty() {
+        let heard: BTreeSet<String> = self
+            .sessions
+            .iter()
+            .filter(|(_, filters)| filters.iter().any(|f| filter_selects(f, topic)))
+            .map(|(unit, _)| unit.clone())
+            .collect();
+        if !to.is_empty() || !heard.is_empty() {
             self.queued
                 .entry(publisher.into())
                 .or_default()
@@ -103,6 +123,7 @@ impl Table {
                     topic: topic.into(),
                     payload: payload.into(),
                     to,
+                    heard,
                 });
         }
     }
@@ -196,6 +217,23 @@ mod tests {
         t.publish("p", "a/kept", "", true);
         assert_eq!(said(&t.drain()), [("a/kept", "")]);
         t.subscribe("later", &filters("a/+"));
+        assert_eq!(t.drain(), []);
+    }
+
+    #[test_id(tse5nh1)]
+    #[test]
+    fn a_live_session_hears_what_matches_its_filters_until_it_hangs_up_and_no_task_is_named_for_it()
+    {
+        let mut t = Table::new(1);
+        t.listen("u1", &filters("bead/sp-a/amendment"));
+        t.publish("p", "bead/sp-a/amendment", "{}", false);
+        t.publish("p", "bead/sp-b/amendment", "{}", false);
+        let sent = t.drain();
+        assert_eq!(said(&sent), [("bead/sp-a/amendment", "{}")]);
+        assert_eq!(sent[0].heard, BTreeSet::from(["u1".to_string()]));
+        assert_eq!(sent[0].to, BTreeSet::new());
+        t.hang_up("u1");
+        t.publish("p", "bead/sp-a/amendment", "{}", false);
         assert_eq!(t.drain(), []);
     }
 
