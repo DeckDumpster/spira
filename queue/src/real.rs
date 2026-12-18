@@ -5413,6 +5413,8 @@ elif [ "$rc" -ne "$busy" ]; then
     awk 'NF { gsub(/^[ \t]+|[ \t]+$/, ""); printf "%s%s", sep, $0; sep = " | "; n++ } END { if (!n) printf "no output" }' "$log"
     printf '\n'; } > "$marker.new" && mv "$marker.new" "$marker"
 fi
+# An exit 0 that left `current` elsewhere rolled back; following up would activate it again.
+if [ "$rc" -eq 0 ] && [ "$(basename "$(readlink "${queue%/bin/queue}")")" != "$sha" ]; then exit 0; fi
 if [ "$rc" -ne "$busy" ] && [ -x "$queue" ]; then
   "$queue" activate-landed "$repo" >> "$log" 2>&1
 fi

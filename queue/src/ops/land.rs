@@ -467,8 +467,9 @@ struct LandingMail {
 const BUSY_WAIT_SECS: u64 = 3600;
 const BUSY_POLL_SECS: u64 = 10;
 
-/// `activate-landed`: what a detached activation runs when it ends, since the landing that waited
-/// on it, or behind it, may have been restarted away. A held lock's holder does this itself.
+/// `activate-landed`: activate the landing ref's release when `current` is behind it. Every
+/// activation ends with it, after its caller's own records, since it restarts services again; a
+/// detached one runs it too, since the landing that waited may have been restarted away.
 pub fn activate_landed(w: &World, repo: Option<&str>) -> i32 {
     if !czar_ok(w) {
         return FAIL;
@@ -492,7 +493,7 @@ pub fn activate_landed(w: &World, repo: Option<&str>) -> i32 {
     let crate::lock::Acquire::Held(_serial) =
         crate::lock::try_activation_lock(&c.s.queue_dir, &c.r.name)
     else {
-        w.out("queue activate-landed: the activation lock is held; its holder follows up");
+        w.out("queue activate-landed: the activation lock is held; leaving it to the holder");
         return OK;
     };
     let marker = c.queue_file("deploy-fault");
@@ -604,7 +605,6 @@ impl PendingActivation {
         if let Some(pin) = &self.pin {
             let _ = fs::remove_file(pin);
         }
-        self.activate_newer(w);
         outcome
     }
 
@@ -674,11 +674,15 @@ impl PendingActivation {
                 return super::deploy::Outcome::Activated(self.sha.clone());
             }
             if let Some(tip) = w.git.rev_parse(&self.plan.repo, &self.base) {
-                if tip != self.head && w.git.is_ancestor(&self.plan.repo, &self.head, &tip) {
-                    let why = format!(
-                        "{} already moved past {} to {tip}; that landing's release carries this one",
-                        self.base, self.head
-                    );
+                if tip != self.head {
+                    let why = if w.git.is_ancestor(&self.plan.repo, &self.head, &tip) {
+                        format!(
+                            "{} already moved past {} to {tip}; that landing's release carries this one",
+                            self.base, self.head
+                        )
+                    } else {
+                        format!("{} was moved back off {} to {tip}", self.base, self.head)
+                    };
                     w.out(format!(
                         "queue land-local: release {} not activated: {why}",
                         self.sha
@@ -1059,6 +1063,9 @@ pub fn land_local_deferring(
     if !w.scripts.rebase_waiting_start(&name) {
         w.err(format!("queue land-local: could not start the rebase of the waiting beads; run `queue rebase-waiting {name}`"));
     }
+    if outcome.is_some() {
+        activate_landed(w, Some(&name));
+    }
     if matches!(outcome, Some(super::deploy::Outcome::Fault(_))) {
         return (super::DEPLOY_FAULT, None);
     }
@@ -1348,6 +1355,8 @@ pub fn rollback_local(w: &World, repo: Option<&str>) -> i32 {
             Err(rc) => return rc,
         }
     };
+    // Or a waiting activation could put back the release this is leaving.
+    let _serial = crate::lock::activation_lock(&c.s.queue_dir, &c.r.name);
     let n = records::read_seq(&c.queue_file("round-seq"));
     if n < 2 {
         w.err(format!(

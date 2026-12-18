@@ -6027,12 +6027,31 @@ fn activate_landed_catches_up_unless_the_lock_is_held_or_the_tip_already_failed(
     assert_eq!(in_force(&t), "h2");
 }
 
+#[test_id(tm7c2vd)]
+#[test]
+fn a_waiting_activation_gives_up_when_the_landing_ref_is_moved_back() {
+    let (t, _bins, wt) = two_landings();
+    t.scripts.activate_seq.borrow_mut().push_back((
+        release::activate::BUSY_STATUS.into(),
+        "release: an activation of r2 is running".into(),
+    ));
+    *t.git.after_activate.borrow_mut() = Some((
+        t.scripts.activated.clone(),
+        "refs/heads/local/main".into(),
+        "b0".into(),
+    ));
+    assert_eq!(land_h1(&t, &wt), 0, "{}", t.err());
+    assert_eq!(activated(&t), ["h1"]);
+    assert!(t.out().contains("was moved back"), "{}", t.out());
+}
+
 #[test_id(tw4p7xk)]
 #[test]
 fn a_detached_activation_runs_activate_landed_as_it_ends_unless_it_was_busy() {
     let dir = testkit::TempDir::new("queue-activate-wrapper");
     let rel = dir.mkdir("releases");
-    fs::create_dir_all(rel.join("current/bin")).unwrap();
+    fs::create_dir_all(rel.join("h1/bin")).unwrap();
+    std::os::unix::fs::symlink("h1", rel.join("current")).unwrap();
     let said = dir.path().join("said");
     testkit::write_exe(
         rel.join("current/bin/queue"),
