@@ -14,7 +14,7 @@ try: d = json.load(sys.stdin)
 except Exception: raise SystemExit
 d = d if isinstance(d, list) else [d]
 if d: print(" ".join(d[0].get("labels") or []))' 2>/dev/null) " in
-        *" ${SPIRA_UPGRADE_LABEL:-upgrade} "*) extra=(--upgrade-item) ;;
+        *" ${SPIRA_UPGRADE_LABEL:-upgrade} "*) "$1" --help 2>&1 | grep -q -- --upgrade-item && extra=(--upgrade-item) ;;
     esac
 fi
 rc=0
