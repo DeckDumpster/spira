@@ -1156,11 +1156,7 @@ impl Decider for Decide {
                 .trim()
                 .parse()
                 .map_err(|_| format!("{DEADLINE_KEY} is not a valid value: {deadline:?}"))?,
-            fallback: match values.get(FALLBACK_KEY)?.trim() {
-                "true" => true,
-                "false" => false,
-                other => return Err(format!("{FALLBACK_KEY} is not true or false: {other:?}")),
-            },
+            fallback: values.get(FALLBACK_KEY)?.trim() != "0",
             home_repo: values.get(HOME_REPO_KEY)?.to_string(),
         })
     }
