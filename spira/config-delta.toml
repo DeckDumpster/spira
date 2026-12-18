@@ -428,6 +428,7 @@ sim_seed_first = 1000
 sim_file_max = 3
 sim_wall_secs = 600
 sim_scenarios = "failures-forge failures-local"
+batcher_land_lock_deadline = "240"
 
 [renamed]
 "persona.maechen" = "persona.mimir" # ffx-ok
