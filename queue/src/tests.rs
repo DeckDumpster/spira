@@ -489,7 +489,10 @@ impl Git for FGit {
             .push(format!("move-branch {id} {from} {to}"));
         match self.move_fail.borrow().clone() {
             Some(why) => Err(why),
-            None => Ok(()),
+            None => {
+                self.set(&format!("refs/heads/spira/{id}"), to);
+                Ok(())
+            }
         }
     }
     fn prune_superseded(

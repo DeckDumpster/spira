@@ -291,6 +291,10 @@ pub trait World {
         job: &Conflict,
     ) -> Result<rebase_stale::merge_into::Outcome, String>;
     fn is_ancestor(&self, repo: &Path, a: &str, b: &str) -> bool;
+    /// The parents of `rev` when it is a round's conflict-resolution merge; None otherwise.
+    fn round_merge_parents(&self, _repo: &Path, _rev: &str) -> Option<Vec<String>> {
+        None
+    }
     /// A merge commit of `tree` with parents `base`, `branch`, fixed identity and date.
     fn commit_merge(&self, repo: &Path, tree: &str, base: &str, branch: &str) -> Option<String>;
     fn show_blob(&self, repo: &Path, rev: &str, path: &str) -> Option<Vec<u8>>;

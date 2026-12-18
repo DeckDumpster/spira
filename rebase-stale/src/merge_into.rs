@@ -167,10 +167,8 @@ fn merge_in(sg: &Git, job: &Job, rules: &Rules) -> Outcome {
     }
     let paths: Vec<String> = stages.iter().map(|s| s.path.clone()).collect();
     let message = format!(
-        "spira: {}: resolve conflict with {} for round {}\n\n{}\n",
-        job.id,
-        job.onto_label,
-        job.batch,
+        "{}\n\n{}\n",
+        resolution_subject(job.id, job.onto_label, job.batch),
         paths
             .iter()
             .map(|p| format!("- {p}"))
@@ -189,6 +187,32 @@ fn merge_in(sg: &Git, job: &Job, rules: &Rules) -> Outcome {
     let files = paths.iter().map(|p| proof(sg, job, &tip, p)).collect();
     Outcome::Resolved(Resolved { tip, files })
 }
+
+pub fn resolution_subject(id: &str, onto_label: &str, batch: &str) -> String {
+    format!("spira: {id}: resolve conflict with {onto_label} for round {batch}")
+}
+
+/// Whether `subject` is a resolution made for round `batch` (any round when `batch` is empty).
+pub fn is_resolution_subject(subject: &str, id: &str, batch: &str) -> bool {
+    let Some(rest) = subject.strip_prefix(&format!("spira: {id}: resolve conflict with ")) else {
+        return false;
+    };
+    match rest.rsplit_once(" for round ") {
+        Some((_, b)) => batch.is_empty() || b == batch,
+        None => false,
+    }
+}
+
+/// [`is_resolution_subject`] for whichever item and round made it.
+pub fn is_resolution_subject_of_any(subject: &str) -> bool {
+    subject.strip_prefix("spira: ").is_some_and(|rest| {
+        rest.split_once(": ")
+            .is_some_and(|(id, _)| is_resolution_subject(subject, id, ""))
+    })
+}
+
+/// Where a resolution put back off its member's branch is kept.
+pub const RESOLVED_PREFIX: &str = "refs/spira/resolved/";
 
 pub fn proof_note(id: &str, onto_label: &str, f: &FileProof) -> String {
     format!(

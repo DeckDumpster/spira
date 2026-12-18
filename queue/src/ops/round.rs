@@ -6588,6 +6588,7 @@ fn eject(
             (m.id.as_str(), why, cause)
         }))
     {
+        restore_own_branch(w, label, &c, &path, bead, batch);
         let tip = members
             .iter()
             .find(|m| m.id == bead)
@@ -7451,6 +7452,50 @@ pub(super) fn requeue_stranded(w: &World, label: &str, id: &str, tip: &str) -> O
     None
 }
 
+/// A round's conflict resolution is the round's, not the member's: when the member leaves
+/// without landing, its branch goes back to the commit the resolution merged into, and the
+/// resolution is kept at `refs/spira/resolved/<id>` where no gate or builder reads it.
+fn restore_own_branch(w: &World, label: &str, c: &Ctx, path: &Path, id: &str, batch: &str) {
+    let status = |b: &str| match w.lc.bead_state(b) {
+        Some((s, _)) => rebase_stale::seam::BeadStatus::Known(s),
+        None => rebase_stale::seam::BeadStatus::Unreachable,
+    };
+    let branch = format!("refs/heads/spira/{id}");
+    while let Some(head) = w.git.rev_parse(path, &branch) {
+        let Ok(log) = w.git.log_range(path, &format!("{head}^!")) else {
+            return;
+        };
+        let Some(own) = log
+            .first()
+            .filter(|k| {
+                k.sha == head
+                    && k.parents.len() == 2
+                    && rebase_stale::merge_into::is_resolution_subject(&k.subject, id, batch)
+            })
+            .map(|k| k.parents[0].clone())
+        else {
+            return;
+        };
+        let kept = format!("{}{id}", rebase_stale::merge_into::RESOLVED_PREFIX);
+        if !w.git.update_ref(path, &kept, &head, None) {
+            w.err(format!("queue {label}: {id}'s resolution {head} could not be kept at {kept}; its branch keeps it"));
+            return;
+        }
+        if let Err(e) = w
+            .git
+            .move_branch(path, &c.s.run, id, &head, &own, "", &status)
+        {
+            w.err(format!(
+                "queue {label}: spira/{id} keeps the round's resolution {head}: {e}"
+            ));
+            return;
+        }
+        if w.git.rev_parse(path, &branch).as_deref() != Some(own.as_str()) {
+            return;
+        }
+    }
+}
+
 /// A member released from a round returns at its branch tip when a mender moved it past the tip
 /// the round recorded: `Submit` voids a certification at the old tip and the gate judges the
 /// new one. Returns the tip it resubmitted at.
@@ -7763,6 +7808,7 @@ fn close_abandoned(
         }
     }
     for m in &members {
+        restore_own_branch(w, label, c, path, &m.id, batch);
         let mut state =
             w.lc.bead_row(&m.id)
                 .map(|r| r.state)
