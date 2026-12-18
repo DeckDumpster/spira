@@ -37,6 +37,7 @@ fn the_program_answers_a_message_over_its_socket_with_the_dirty_path_of_a_checko
         input: serde_json::json!({ "wiki": repo.path() }).to_string(),
         now_ms,
         deadline_ms: 5_000,
+        because: None,
     };
     writeln!(to, "{}", serde_json::to_string(&request).unwrap()).unwrap();
     let mut line = String::new();

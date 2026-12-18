@@ -65,6 +65,7 @@ impl Rig {
             caller: Default::default(),
             task: task.map(str::to_string),
             request_id: None,
+            because: None,
         };
         let now = std::time::Instant::now();
         super::call_request(

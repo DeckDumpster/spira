@@ -28,7 +28,6 @@ pub const OPERATIONS: &[&str] = &[
     "to-local",
     "mode-switch",
     "rollback-local",
-    "activate-landed",
     "rebase-waiting",
     "round",
 ];

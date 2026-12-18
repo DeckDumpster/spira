@@ -174,7 +174,12 @@ fn respond(clock: &dyn Clock, host: &dyn Host, line: &str) -> Response {
         Ok(ok) => (Some(ok), None),
         Err(err) => (None, Some(err)),
     };
-    Response { id, ok, err }
+    Response {
+        id,
+        ok,
+        err,
+        made: None,
+    }
 }
 
 fn refused(host: &dyn Host, line: &str) -> Response {
@@ -185,6 +190,7 @@ fn refused(host: &dyn Host, line: &str) -> Response {
         id,
         ok: None,
         err: Some(why),
+        made: None,
     }
 }
 
@@ -268,6 +274,7 @@ mod tests {
             input: input.into(),
             now_ms,
             deadline_ms: 5_000,
+            because: None,
         };
         let mut out = vec![];
         serve(
@@ -340,6 +347,7 @@ mod tests {
             input: String::new(),
             now_ms: 0,
             deadline_ms: 10,
+            because: None,
         };
         let mut out = vec![];
         let line = format!("{}\n", serde_json::to_string(&request).unwrap());
@@ -366,6 +374,7 @@ mod tests {
                     input: (*input).into(),
                     now_ms: 1_000,
                     deadline_ms: 5_000,
+                    because: None,
                 };
                 writeln!(&ours, "{}", serde_json::to_string(&request).unwrap()).unwrap();
             }
@@ -547,6 +556,7 @@ mod tests {
             input: String::new(),
             now_ms,
             deadline_ms: 5_000,
+            because: None,
         };
         let mut out = vec![];
         let line = format!("{}\n", serde_json::to_string(&request).unwrap());
@@ -624,6 +634,7 @@ mod tests {
                 input: r#"{"paths":["var"]}"#.into(),
                 now_ms: 7_000,
                 deadline_ms: 5_000,
+                because: None,
             };
             let line = format!("{}\n", serde_json::to_string(&request).unwrap());
             let host = &host;

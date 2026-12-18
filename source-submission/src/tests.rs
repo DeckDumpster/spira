@@ -60,6 +60,7 @@ impl Scheduler {
             input: input.into(),
             now_ms: 0,
             deadline_ms: 5_000,
+            because: None,
         };
         let line = serde_json::to_string(&request).unwrap();
         self.to
@@ -671,6 +672,7 @@ async fn the_word_that_an_event_was_journaled_is_heard_while_a_message_waits_una
         input: String::new(),
         now_ms: 0,
         deadline_ms: 5_000,
+        because: None,
     };
     let line = serde_json::to_string(&held).unwrap();
     write

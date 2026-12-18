@@ -385,6 +385,7 @@ async fn read_lines(
                 id: 0,
                 ok: None,
                 err: Some(format!("{NAME}: unreadable message")),
+                made: None,
             })
             .await;
         }
@@ -407,24 +408,26 @@ pub async fn serve(socket: UnixStream, ports: Ports, timing: Timing) -> std::io:
     };
     loop {
         tokio::select! {
-            got = inbound.recv() => match got {
-                None => return reader.await.unwrap_or(Ok(())),
-                Some(request) => {
-                    let response = match answer(&mut listener, &request).await {
-                        Ok(ok) => Response { id: request.id, ok: Some(ok), err: None },
-                        Err(err) => Response { id: request.id, ok: None, err: Some(err) },
-                    };
-                    link.reply(&response).await;
+                    got = inbound.recv() => match got {
+                        None => return reader.await.unwrap_or(Ok(())),
+                        Some(request) => {
+                            let response = match answer(&mut listener, &request).await {
+                                Ok(ok) => Response { id: request.id, ok: Some(ok), err: None, made: None,
+        },
+                                Err(err) => Response { id: request.id, ok: None, err: Some(err), made: None,
+        },
+                            };
+                            link.reply(&response).await;
+                        }
+                    },
+                    woke = listener.waits.woken() => match woke {
+                        // Each outcome is said where it is decided.
+                        Ok(()) => {
+                            let _ = listener.listen().await;
+                        }
+                        Err(why) => say(why).await,
+                    },
                 }
-            },
-            woke = listener.waits.woken() => match woke {
-                // Each outcome is said where it is decided.
-                Ok(()) => {
-                    let _ = listener.listen().await;
-                }
-                Err(why) => say(why).await,
-            },
-        }
     }
 }
 

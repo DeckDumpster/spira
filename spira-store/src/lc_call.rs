@@ -990,9 +990,36 @@ pub fn encode_request(
         request_id,
     )
     .map_err(|_| lost("unserialisable request"))?;
+    // Only a head that is already an object: a bare argv stays one a service that knows no
+    // `because` can read.
+    let request = match ports::asker::current().filter(|_| !is_read(argv)) {
+        Some(ask) if task.is_some() || request_id.is_some() => with_because(request, ask.because()),
+        _ => request,
+    };
     let mut bytes = format!("{request}\n").into_bytes();
     bytes.extend_from_slice(stdin.unwrap_or_default().as_bytes());
     Ok(bytes)
+}
+
+/// `head` naming what asked, when it is an object.
+pub fn with_because(head: String, because: &str) -> String {
+    match serde_json::from_str::<serde_json::Value>(&head) {
+        Ok(serde_json::Value::Object(mut o)) => {
+            o.insert("because".into(), because.into());
+            serde_json::Value::Object(o).to_string()
+        }
+        _ => head,
+    }
+}
+
+/// The change numbers a reply head says the call made, and the highest it reached; `None`
+/// from a service that keeps no asker.
+pub fn made_of(head: &serde_json::Value) -> Option<(Vec<u64>, u64)> {
+    let revs = head["revs"].as_array()?;
+    Some((
+        revs.iter().filter_map(serde_json::Value::as_u64).collect(),
+        head["seen"].as_u64().unwrap_or(0),
+    ))
 }
 
 /// A reply's first line: the exit code and the lengths of the stdout and stderr that follow.
@@ -1001,6 +1028,7 @@ pub struct ReplyHead {
     len: u64,
     err_len: u64,
     read_ended: bool,
+    made: Option<(Vec<u64>, u64)>,
 }
 
 impl ReplyHead {
@@ -1015,6 +1043,7 @@ impl ReplyHead {
             len,
             err_len: head["err_len"].as_u64().unwrap_or(0),
             read_ended: head["read_ended"].as_bool().unwrap_or(false),
+            made: made_of(&head),
         })
     }
 
@@ -1025,6 +1054,11 @@ impl ReplyHead {
 
     /// The reply, from the [`body_len`](Self::body_len) bytes that followed the head line.
     pub fn reply(self, mut body: Vec<u8>) -> Result<Reply, Fail> {
+        if let (Some((revs, seen)), Some(ask)) = (&self.made, ports::asker::current()) {
+            if *seen > 0 {
+                ask.hear(revs.iter().copied(), *seen);
+            }
+        }
         let err = body.split_off(self.len as usize);
         let text = |b: Vec<u8>| String::from_utf8(b).map_err(|_| lost("non-utf8 reply"));
         Ok(Reply {
@@ -2371,6 +2405,50 @@ mod tests {
         );
         assert_eq!(launched(), before, "no program ran");
         assert_eq!(seen.lock().unwrap().len(), 2);
+    }
+
+    #[test_id(tx9c1fe)]
+    #[test]
+    fn a_write_under_an_asker_names_it_and_hears_the_numbers_while_a_read_and_a_bare_argv_do_not() {
+        let sent = |argv: &[&str], request_id: Option<&str>, asked: bool| {
+            let (client, server) = UnixStream::pair().unwrap();
+            let serve = std::thread::spawn(move || {
+                let mut line = String::new();
+                BufReader::new(&server).read_line(&mut line).unwrap();
+                (&server)
+                    .write_all(b"{\"exit_code\":0,\"len\":0,\"revs\":[4,5],\"seen\":6}\n")
+                    .unwrap();
+                serde_json::from_str::<serde_json::Value>(line.trim()).unwrap()
+            });
+            let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
+            let ask = ports::asker::Ask::new("ev-1");
+            let scope = asked.then(|| ask.clone());
+            let go = || exchange_under(Box::new(UnixPort::from(client)), &argv, None, request_id);
+            let reply = ports::asker::within(scope, go);
+            assert_eq!(reply.unwrap().code, 0);
+            (serve.join().unwrap(), ask.answered())
+        };
+        let (head, heard) = sent(&["event", "bead", "sp-a"], Some("r-1"), true);
+        assert_eq!(head["because"], "ev-1");
+        let heard = heard.unwrap();
+        assert_eq!(
+            (heard.revs.into_iter().collect::<Vec<_>>(), heard.seen),
+            (vec![4, 5], 6)
+        );
+        let (head, heard) = sent(&["show", "sp-a"], Some("r-1"), true);
+        assert!(
+            head.get("because").is_none(),
+            "a read names no asker: {head}"
+        );
+        assert!(heard.is_some(), "what a service says of any call is heard");
+        let (head, _) = sent(&["event", "bead", "sp-a"], None, true);
+        assert!(
+            head.is_array(),
+            "a head with nothing else to say stays a bare argv: {head}"
+        );
+        let (head, heard) = sent(&["event", "bead", "sp-a"], Some("r-1"), false);
+        assert!(head.get("because").is_none());
+        assert!(heard.is_none());
     }
 
     #[test_id(t0ljmq3)]

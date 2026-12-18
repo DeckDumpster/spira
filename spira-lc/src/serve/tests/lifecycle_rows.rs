@@ -343,6 +343,7 @@ fn create_bead_served(w: &World) -> super::Answer {
         caller: Default::default(),
         task: None,
         request_id: None,
+        because: None,
     };
     let (mut m, mut b) = (w, w);
     super::answer(
@@ -467,6 +468,7 @@ fn a_served_backfill_sets_a_null_claim_and_keeps_a_written_one() {
         caller: Default::default(),
         task: None,
         request_id: None,
+        because: None,
     };
     let ans = super::answer(
         req,

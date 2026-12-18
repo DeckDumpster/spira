@@ -443,6 +443,7 @@ mod tests {
             caller: Default::default(),
             task: None,
             request_id: None,
+            because: None,
         };
         let (mut m, mut b) = (Expires(&w, Vec::new()), &w);
         let ans = crate::serve::answer(
@@ -524,6 +525,7 @@ mod tests {
             caller: Default::default(),
             task: None,
             request_id: None,
+            because: None,
         };
         let ans = crate::serve::answer(
             req,

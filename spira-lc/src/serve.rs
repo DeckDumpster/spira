@@ -456,6 +456,7 @@ fn retire_ops_items(host: Host) {
             caller: Default::default(),
             task: None,
             request_id: None,
+            because: None,
         })
     });
     let Some(answer) = answer else { return };
@@ -866,7 +867,7 @@ impl Flights {
             let mut answered = slot.answered.lock().unwrap();
             if !*answered {
                 let _ = slot.stream.set_write_timeout(Some(Duration::from_secs(5)));
-                let _ = write_raw(&slot.stream, 2, &stopped_for_restart(), "", false);
+                let _ = write_raw(&slot.stream, 2, &stopped_for_restart(), "", false, None);
                 *answered = true;
                 refused += 1;
                 if let Some(a) = &*slot.asked.lock().unwrap() {
@@ -1343,7 +1344,7 @@ fn serve_received(
             r
         }
         Err((size, msg)) => {
-            let _ = write_response(&stream, 2, &msg, "", false);
+            let _ = write_response(&stream, 2, &msg, "", false, None);
             record_unread(
                 spans,
                 size,
@@ -1560,6 +1561,7 @@ pub(crate) fn call_request(
     let abandonable = only_reads(&req.argv);
     let ledgered = req.request_id.clone().filter(|_| !abandonable);
     let request_id = req.request_id.clone();
+    let because = req.because.clone().filter(|_| askers_on());
     let worker_rec = Arc::clone(&recorder);
     let finished = Arc::clone(&recorder);
     let work = Arc::clone(&door.work);
@@ -1578,7 +1580,15 @@ pub(crate) fn call_request(
         let _abandon = abandonable.then(crate::db::abandon_reads_scoped);
         let _request = crate::control::served::client_request_scoped(request_id);
         state_store::phases::step("dispatch");
-        let ans = unsent_if_refused(work(req), &finished);
+        let answer = match &because {
+            Some(because) => {
+                let (mut ans, made) = state_store::asked::within(because, || work(req));
+                ans.made = Some(Box::new(made));
+                ans
+            }
+            None => work(req),
+        };
+        let ans = unsent_if_refused(answer, &finished);
         state_store::phases::step("deliver");
         if state_store::phases::deadline_passed() {
             late(finished_late_line(
@@ -1652,6 +1662,11 @@ pub(crate) fn call_request(
         recorder,
         cut_steps,
     }
+}
+
+/// Off only when the key says so: a key that cannot be read changes no answer.
+fn askers_on() -> bool {
+    !matches!(spira_config::process::cfg("SPIRA_LC_ASKERS"), Ok(v) if matches!(v.trim(), "0" | "false"))
 }
 
 /// Whether the request writes nothing: its statements may end at its deadline, and a re-send runs
@@ -1935,6 +1950,9 @@ pub(crate) struct Request {
     pub task: Option<String>,
     /// The id the client sent (`{"request_id": ...}`): a write sent twice under it is applied once.
     pub request_id: Option<String>,
+    /// What asked for the call (`{"because": ...}`), kept with each change it makes. Nothing
+    /// is decided by it.
+    pub because: Option<String>,
 }
 
 /// Longest request body read: a readiness publication or a section spec, never a file transfer.
@@ -1947,6 +1965,7 @@ struct Head {
     caller: std::collections::BTreeMap<String, String>,
     task: Option<String>,
     request_id: Option<String>,
+    because: Option<String>,
     line_len: usize,
 }
 
@@ -1958,17 +1977,18 @@ fn body_unread(line_len: usize, n: u64, why: &dyn std::fmt::Display) -> Unread {
 }
 
 /// The pure half of reading a request: its first line, a JSON argv array or an
-/// `{"argv"[, "len"][, "caller"][, "task"][, "request_id"]}` object.
+/// `{"argv"[, "len"][, "caller"][, "task"][, "request_id"][, "because"]}` object.
 fn parse_head(line: &str) -> Result<Head, Unread> {
     let bad = |e: &dyn std::fmt::Display| (line.len(), format!("bad request: {e}"));
     let head: serde_json::Value = serde_json::from_str(line.trim()).map_err(|e| bad(&e))?;
-    let (argv, len, caller, task, request_id) = match head {
-        serde_json::Value::Array(_) => (head, None, Default::default(), None, None),
+    let (argv, len, caller, task, request_id, because) = match head {
+        serde_json::Value::Array(_) => (head, None, Default::default(), None, None, None),
         serde_json::Value::Object(mut o) => {
             let len = match o.get("len") {
                 None if o.contains_key("caller")
                     || o.contains_key("task")
-                    || o.contains_key("request_id") =>
+                    || o.contains_key("request_id")
+                    || o.contains_key("because") =>
                 {
                     None
                 }
@@ -2003,12 +2023,17 @@ fn parse_head(line: &str) -> Result<Head, Unread> {
                         .to_string(),
                 ),
             };
+            // One that is not a string names nothing, and refuses nothing.
+            let because = o
+                .remove("because")
+                .and_then(|b| b.as_str().filter(|b| !b.is_empty()).map(String::from));
             (
                 o.remove("argv").unwrap_or_default(),
                 len,
                 caller,
                 task,
                 request_id,
+                because,
             )
         }
         _ => return Err(bad(&"a request is an argv array or an {argv, len} object")),
@@ -2020,6 +2045,7 @@ fn parse_head(line: &str) -> Result<Head, Unread> {
         caller,
         task,
         request_id,
+        because,
         line_len: line.len(),
     })
 }
@@ -2031,6 +2057,7 @@ fn finish_request(head: Head, body: Option<Vec<u8>>) -> Result<(Request, usize),
         caller,
         task,
         request_id,
+        because,
         line_len,
         ..
     } = head;
@@ -2046,6 +2073,7 @@ fn finish_request(head: Head, body: Option<Vec<u8>>) -> Result<(Request, usize),
             caller,
             task,
             request_id,
+            because,
         },
         size,
     ))
@@ -2170,7 +2198,14 @@ fn reply_then_settle(
     answered: impl FnOnce(),
     settle: &mut dyn FnMut(&str, &str) -> Result<(), String>,
 ) {
-    let _ = write_response(stream, ans.code, &ans.stdout, &ans.stderr, read_ended);
+    let _ = write_response(
+        stream,
+        ans.code,
+        &ans.stdout,
+        &ans.stderr,
+        read_ended,
+        ans.made.as_deref(),
+    );
     answered();
     if !crate::settle::owe_closes(&ans.owed) {
         crate::callers::settle_owed_with(&ans.owed, settle);
@@ -2401,22 +2436,29 @@ fn write_response(
     stdout: &str,
     stderr: &str,
     read_ended: bool,
+    made: Option<&state_store::asked::Made>,
 ) -> std::io::Result<()> {
     match CURRENT.with(|c| c.borrow().clone()) {
-        None => write_raw(stream, exit_code, stdout, stderr, read_ended),
+        None => write_raw(stream, exit_code, stdout, stderr, read_ended, made),
         Some(slot) => {
             let mut answered = slot.answered.lock().unwrap();
             if *answered {
                 return Ok(());
             }
             *answered = true;
-            write_raw(stream, exit_code, stdout, stderr, read_ended)
+            write_raw(stream, exit_code, stdout, stderr, read_ended, made)
         }
     }
 }
 
 /// The bytes of one answer: the header line, then stdout, then stderr.
-fn encode_response(exit_code: i32, stdout: &str, stderr: &str, read_ended: bool) -> Vec<u8> {
+fn encode_response(
+    exit_code: i32,
+    stdout: &str,
+    stderr: &str,
+    read_ended: bool,
+    made: Option<&state_store::asked::Made>,
+) -> Vec<u8> {
     let mut buf = Vec::with_capacity(stdout.len() + stderr.len() + 64);
     let mut head = serde_json::json!({"exit_code": exit_code, "len": stdout.len()});
     if !stderr.is_empty() {
@@ -2424,6 +2466,10 @@ fn encode_response(exit_code: i32, stdout: &str, stderr: &str, read_ended: bool)
     }
     if read_ended {
         head["read_ended"] = true.into();
+    }
+    if let Some(made) = made {
+        head["revs"] = serde_json::json!(made.revs);
+        head["seen"] = made.seen.into();
     }
     buf.extend_from_slice(format!("{head}\n").as_bytes());
     buf.extend_from_slice(stdout.as_bytes());
@@ -2437,8 +2483,11 @@ fn write_raw(
     stdout: &str,
     stderr: &str,
     read_ended: bool,
+    made: Option<&state_store::asked::Made>,
 ) -> std::io::Result<()> {
-    stream.write_all(&encode_response(exit_code, stdout, stderr, read_ended))
+    stream.write_all(&encode_response(
+        exit_code, stdout, stderr, read_ended, made,
+    ))
 }
 
 /// sd_notify `READY=1` to `$NOTIFY_SOCKET` (`@` prefix: abstract namespace); nothing when unset.

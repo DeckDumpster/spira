@@ -14,6 +14,7 @@ fn certify_request(id: &str) -> super::super::Request {
         caller: Default::default(),
         task: None,
         request_id: None,
+        because: None,
     }
 }
 

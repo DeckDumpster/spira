@@ -154,6 +154,7 @@ fn a_watch_holding_two_seconds_is_not_cut_by_a_one_second_request_cutoff() {
             cert_log: None,
             owed: Default::default(),
             rejudge: false,
+            made: None,
         }
     });
     let door = door_of(work);
@@ -166,6 +167,7 @@ fn a_watch_holding_two_seconds_is_not_cut_by_a_one_second_request_cutoff() {
         caller: Default::default(),
         task: None,
         request_id: None,
+        because: None,
     };
     let called = super::call_request(
         req,
@@ -198,6 +200,7 @@ fn watch_taken_up_late(argv: &[&str], late: Duration, work: super::Work) -> (i32
         caller: Default::default(),
         task: None,
         request_id: None,
+        because: None,
     };
     let peer = super::Peer {
         pid: None,
@@ -573,6 +576,7 @@ fn a_slow_content_call_that_answered_is_logged_as_a_request_naming_both_words_of
             caller: Default::default(),
             task: None,
             request_id: None,
+            because: None,
         };
         let now = std::time::Instant::now();
         let called = super::call_request(
@@ -621,6 +625,7 @@ fn a_slow_request_line_says_how_long_it_waited_before_its_work_began() {
         caller: Default::default(),
         task: None,
         request_id: None,
+        because: None,
     };
     let now = std::time::Instant::now();
     let mut called = super::call_request(
@@ -652,6 +657,7 @@ fn a_note(id: &str) -> super::Request {
         caller: Default::default(),
         task: None,
         request_id: Some(id.into()),
+        because: None,
     }
 }
 
@@ -737,6 +743,7 @@ fn a_cut_whose_work_never_began_records_its_whole_time_as_waiting() {
         caller: Default::default(),
         task: None,
         request_id: None,
+        because: None,
     };
     let now = std::time::Instant::now();
     let called = super::call_request(
@@ -1425,6 +1432,7 @@ fn resent_line(parks: impl Fn(&str) -> bool + Send + Sync + 'static, work: super
         caller: Default::default(),
         task: None,
         request_id: Some("req-resent".into()),
+        because: None,
     };
     let peer = || super::Peer {
         pid: None,

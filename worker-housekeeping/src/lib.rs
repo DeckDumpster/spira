@@ -56,22 +56,12 @@ pub fn serve(
     for line in from.lines() {
         let line = line?;
         let response = match serde_json::from_str::<Request>(&line) {
-            Ok(request) => match answer(clock, env, &request) {
-                Ok(ok) => Response {
-                    id: request.id,
-                    ok: Some(ok),
-                    err: None,
-                },
-                Err(err) => Response {
-                    id: request.id,
-                    ok: None,
-                    err: Some(err),
-                },
-            },
+            Ok(request) => Response::to(&request, || answer(clock, env, &request)),
             Err(e) => Response {
                 id: 0,
                 ok: None,
                 err: Some(format!("{NAME}: unreadable message: {e}")),
+                made: None,
             },
         };
         writeln!(
@@ -118,6 +108,7 @@ mod tests {
             input: String::new(),
             now_ms,
             deadline_ms: 5_000,
+            because: None,
         };
         let env = Env {
             run_dir: root.path().to_path_buf(),

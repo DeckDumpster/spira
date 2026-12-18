@@ -42,8 +42,12 @@ fn door_for(w: &World, item: &str) -> SessionDoor {
     .expect("the door opens")
 }
 
-fn two_beads() -> (World, Server) {
-    let w = World::new(&[]);
+pub fn two_beads() -> (World, Server) {
+    two_beads_declaring(&[])
+}
+
+pub fn two_beads_declaring(declare: &[(&str, &str)]) -> (World, Server) {
+    let w = World::new(declare);
     FakeControl::answering(&w, FakeControl::RUNNING);
     let server = Server::start(&w);
     for id in ["sp-a", "sp-b"] {
@@ -62,11 +66,11 @@ fn history_rows(w: &World, id: &str) -> usize {
         .unwrap()
 }
 
-fn event_on(w: &World, id: &str) -> Vec<u8> {
+pub fn event_argv(w: &World, id: &str) -> Vec<String> {
     let shown = w.run(&["show", id]);
     let v: serde_json::Value = serde_json::from_slice(&shown.stdout).unwrap();
     let kind = serde_json::json!({"Claim": {"holder": "h", "lease_until": 4102444800i64}});
-    let argv = [
+    [
         "event",
         "bead",
         id,
@@ -78,8 +82,14 @@ fn event_on(w: &World, id: &str) -> Vec<u8> {
         "test",
         "--kind",
         &kind.to_string(),
-    ];
-    line(&argv)
+    ]
+    .map(String::from)
+    .to_vec()
+}
+
+fn event_on(w: &World, id: &str) -> Vec<u8> {
+    let argv = event_argv(w, id);
+    line(&argv.iter().map(String::as_str).collect::<Vec<_>>())
 }
 
 #[test_id(tn06kgk)]

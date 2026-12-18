@@ -410,6 +410,7 @@ impl Hosted {
             input: m.input.clone(),
             now_ms: m.now_ms,
             deadline_ms: m.deadline_ms,
+            because: ports::asker::current().map(|a| a.because().to_string()),
         };
         let line = serde_json::to_string(&request).map_err(|e| Failure::Said(e.to_string()))?;
         let wait = Wait::begin(self.clock.as_ref());
@@ -442,6 +443,9 @@ impl Hosted {
                     Ok(r) if r.id == id => {
                         if wait.lapsed(deadline) {
                             return Err(ended(running, &late, Duration::ZERO));
+                        }
+                        if let (Some((revs, seen)), Some(ask)) = (r.made, ports::asker::current()) {
+                            ask.hear(revs, seen);
                         }
                         return match (r.ok, r.err) {
                             (Some(ok), _) => Ok(ok),
@@ -647,6 +651,7 @@ mod tests {
                                 id: request.id,
                                 ok: Some(format!("{{\"fact\":\"{}\"}}", request.fact)),
                                 err: None,
+                                made: None,
                             };
                             // A host that gave up has closed its end.
                             let _ = writeln!(to, "{}", serde_json::to_string(&said).unwrap());
@@ -657,6 +662,7 @@ mod tests {
                                 id: request.id,
                                 ok: Some(String::new()),
                                 err: None,
+                                made: None,
                             };
                             // A host that gave up has closed its end.
                             let _ = writeln!(to, "{}", serde_json::to_string(&said).unwrap());
@@ -674,6 +680,7 @@ mod tests {
                                 id: request.id,
                                 ok: Some(format!("{{\"fact\":\"{}\"}}", request.fact)),
                                 err: None,
+                                made: None,
                             };
                             writeln!(to, "{}", serde_json::to_string(&said).unwrap()).unwrap();
                             if matches!(does, Does::AnswersOnceThenExits) && asked == 1 {

@@ -89,7 +89,26 @@ impl EffectRunner for Effects {
     }
 
     fn run_for_task(&self, task: &str, key: &str, spec: &EffectSpec) -> Result<String, String> {
-        spira_store::lc_call::as_task(task, || self.run(key, spec))
+        let ask = ports::asker::Ask::new(key);
+        let out = ports::asker::within(Some(ask.clone()), || {
+            spira_store::lc_call::as_task(task, || self.run(key, spec))
+        });
+        if let Some(answered) = ask
+            .answered()
+            .filter(|_| !self.world.run_dir.as_os_str().is_empty())
+        {
+            let revs: Vec<u64> = answered.revs.into_iter().collect();
+            spira_store::askers::append(
+                &spira_store::askers::path(&self.world.run_dir, spira_store::askers::SCHEDULER),
+                &spira_store::askers::effect_answered(
+                    key,
+                    runtime::ports::Clock::now_ms(&runtime::ports::WallClock),
+                    &revs,
+                    answered.seen,
+                ),
+            );
+        }
+        out
     }
 
     fn class(&self, spec: &EffectSpec) -> runtime::pools::EffectClass {
@@ -145,6 +164,46 @@ mod tests {
                 .map(|m| (m.program.as_str(), m.fact.as_str()))
                 .collect::<Vec<_>>(),
             [("prog", "some.fact")]
+        );
+    }
+
+    struct Writes;
+
+    impl Programs for Writes {
+        fn names(&self) -> Vec<String> {
+            vec!["prog".into()]
+        }
+
+        fn ask(&self, _: &Message) -> Reply {
+            let ask = ports::asker::current().expect("the effect is asked for");
+            ask.hear([9], 9);
+            Reply::Answered(ask.because().into())
+        }
+    }
+
+    #[test_id(tb2n6qd)]
+    #[test]
+    fn an_effect_is_run_asked_for_by_its_request_and_what_the_store_made_is_kept_for_it() {
+        let run = testkit::TempDir::new("effect-asker");
+        let mut e = Effects {
+            programs: Some(Arc::new(Writes)),
+            ..Effects::default()
+        };
+        e.world.run_dir = run.path().to_path_buf();
+        let spec = EffectSpec::keyed("prog.some.fact", "k", "", 1_000);
+        assert_eq!(e.run_for_task("t", "req/1", &spec), Ok("req/1".into()));
+        let kept = std::fs::read_to_string(run.path().join("scheduler.asks")).unwrap();
+        let line: serde_json::Value = serde_json::from_str(kept.trim()).unwrap();
+        assert_eq!(
+            (&line["of"], &line["revs"], &line["seen"]),
+            (&"req/1".into(), &serde_json::json!([9]), &9.into())
+        );
+        let none = Effects::default();
+        assert!(none.run_for_task("t", "req/2", &spec).is_err());
+        assert_eq!(
+            std::fs::read_dir(run.path()).unwrap().count(),
+            1,
+            "an effect the store did not answer keeps nothing"
         );
     }
 
