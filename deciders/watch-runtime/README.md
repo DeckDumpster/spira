@@ -10,6 +10,12 @@ turn's time. A filing that succeeded records its bead in the ledger. The next wa
 the day the earliest pinned release line not yet past its end reaches it; the row's declared poll,
 every six hours, is what notices the upstream tables moving.
 
+The same wake files the weekly upgrade jobs (`src/upgrade.rs`): for each `<repository>:<kind>` in
+`SPIRA_UPGRADES` that is registered, one job when none is open and the carried deadline has come, the
+deadline being a week after the last job of that kind landed (the job's row, read by id, says so) and
+absent for a pair that has never had one. A dropped job sets none. A job names the update command and
+that the tests judge it; it is filed through `file_bump` with its kind.
+
 `src/lib.rs` is the decision; `src/runtime_watch.rs` holds the pin readers, the upstream parsers and
 the pass, over the `World` seam. `worker-github` reads git and the upstreams, files the bump, pushes the
 metrics and appends the log.

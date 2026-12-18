@@ -207,7 +207,11 @@ pub fn file_bump(lc_socket: &Path, input: &str) -> Result<String, String> {
         "update",
         &id,
         "--add-label",
-        runtime_watch::LABEL,
+        if b.kind.is_empty() {
+            runtime_watch::LABEL
+        } else {
+            deciders::watch_runtime::upgrade::LABEL
+        },
     ]);
     Ok(id)
 }

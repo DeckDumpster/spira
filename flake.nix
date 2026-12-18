@@ -4,8 +4,8 @@
   # Design: brain wiki/projects/spira/designs/locked-system-deps-v3-2026-10-12.md (approved by
   # Ryan 2026-10-12). nixpkgs packages tagged upstream releases with content hashes, so every
   # tool here is an official release (law-third-party-tools-are-official-releases); flake.lock
-  # pins the revision, so the host, the round VM, the CI template and the spill AMI resolve the
-  # same versions. Upgrades are reviewed changes to flake.lock (or a named override below).
+  # holds the revision (the channel above moves only when `nix flake update` runs), so the host, the round VM, the CI template and the spill AMI resolve the
+  # same versions. Upgrades are the weekly `nix flake update` job: a reviewed change to flake.lock (or a named override below).
   #
   # The host keeps only what nix cannot supply: claude (its vendor installs and updates it),
   # systemd's own tools (they must match the running systemd), the rustup toolchain
@@ -14,7 +14,7 @@
   # /bin/bash and /usr/bin/env (reached by absolute path). spira/deps.toml says why, row by row.
   description = "spira-env: pinned third-party tools for the Spira harness";
 
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/7fd4004d0511991fff3a0524856a9be09e28c5f0";
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
 
   outputs = { self, nixpkgs }:
     let

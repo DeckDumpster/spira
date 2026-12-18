@@ -230,6 +230,13 @@ executor adapter's contract, verb by verb, is "Executors" in [`dwarf/README.md`]
 ships [`saga-adapter`](../saga-adapter/README.md), which the adapter's `run` verb starts on the worker, and no
 executor adapter; [`examples/linux-executor`](../examples/linux-executor/README.md) in the tree is a complete one.
 
+**Weekly upgrade jobs.** `spira.upgrades` lists the repositories and kinds that get one: whitespace-separated
+`<repository>:<kind>` entries, the repository as registered and the kind `nix` (`nix flake update`) or `rust`
+(`cargo update`). To switch a repository on, add its entry (`spira-config set spira.upgrades "spira:nix
+other:nix" <file>`); its first job is filed at the next wake, and each later one seven days after the last job
+of that kind landed, with none while one is open. An entry whose repository is not registered files
+nothing, and an entry that is not `<repository>:<kind>` stops the scheduler's start, naming it.
+
 Every writer takes a lock beside the document, validates the new text before renaming it into place, and
 keeps a backup of the old file. `set` exits non-zero when the scheduler kept the old value; restart the
 scheduler or correct the value.

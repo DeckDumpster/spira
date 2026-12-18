@@ -1,0 +1,168 @@
+//! The weekly upgrade jobs: for each switched-on repository and kind, one job a week after the
+//! last one of that kind landed, and none while one is open.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use decider::{Effect, Request};
+use serde::{Deserialize, Serialize};
+
+use super::{Bump, Carry, Live, Snapshot, FILE_BUMP, FILE_DEADLINE_MS, NAME, PERSONA};
+
+pub const WEEK_MS: u64 = 7 * 86_400_000;
+pub const LABEL: &str = "upgrade";
+
+/// What an upgrade job updates, and the command that does it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Kind {
+    Nix,
+    Rust,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 2] = [Kind::Nix, Kind::Rust];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Nix => "nix",
+            Kind::Rust => "rust",
+        }
+    }
+
+    fn command(self) -> &'static str {
+        match self {
+            Kind::Nix => "nix flake update",
+            Kind::Rust => "cargo update",
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Kind::Nix => "upgrade the Nix tools",
+            Kind::Rust => "upgrade the Rust libraries",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Kind> {
+        Kind::ALL.into_iter().find(|k| k.name() == s)
+    }
+}
+
+/// `SPIRA_UPGRADES`: the `(repository, kind)` pairs switched on.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Config {
+    pub on: BTreeSet<(String, Kind)>,
+}
+
+impl Config {
+    /// Whitespace-separated `<repository>:<kind>` entries.
+    pub fn parse(text: &str) -> Result<Config, String> {
+        let mut on = BTreeSet::new();
+        for entry in text.split_whitespace() {
+            let (repo, kind) = entry
+                .rsplit_once(':')
+                .filter(|(r, _)| !r.is_empty())
+                .ok_or_else(|| format!("SPIRA_UPGRADES entry {entry:?} is not <repository>:<kind>"))?;
+            let kind = Kind::parse(kind).ok_or_else(|| {
+                format!("SPIRA_UPGRADES entry {entry:?} names a kind that is not one of nix, rust")
+            })?;
+            on.insert((repo.to_string(), kind));
+        }
+        Ok(Config { on })
+    }
+}
+
+/// The job open for a repository and kind, and when the next is due once it is not.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Upgrade {
+    pub job: String,
+    pub due_ms: u64,
+}
+
+pub fn key(repo: &str, kind: Kind) -> String {
+    format!("{repo}\t{}", kind.name())
+}
+
+pub fn asking(upgrades: &BTreeMap<String, Upgrade>) -> String {
+    let ids: Vec<&str> = upgrades
+        .values()
+        .map(|u| u.job.as_str())
+        .filter(|j| !j.is_empty())
+        .collect();
+    if ids.is_empty() {
+        super::NO_JOBS.to_string()
+    } else {
+        ids.join(",")
+    }
+}
+
+fn body(repo: &str, kind: Kind) -> String {
+    format!(
+        "Weekly upgrade of {repo}'s {}.\n\n## Build\n\nRun `{}` in {repo} and nothing else, then run the tests and land the change if they pass. The tests judge it: do not look up versions or treat any tool differently.\n",
+        kind.title().trim_start_matches("upgrade the "),
+        kind.command(),
+    )
+}
+
+/// Settles the jobs the carry holds from their rows (a landing sets the next deadline a week
+/// out; a drop sets none), then files the job of each switched-on, registered repository and kind
+/// that has none open and whose deadline has come. Returns the carry, the filings and when the
+/// earliest pending deadline falls.
+pub fn turn(
+    carry: &Carry,
+    config: &Config,
+    snap: &Snapshot,
+    live: &[Live],
+    jobs: &[Live],
+    now_ms: u64,
+) -> (Carry, Vec<Effect>, Option<u64>) {
+    let mut next = carry.clone();
+    for u in next.upgrades.values_mut().filter(|u| !u.job.is_empty()) {
+        match jobs.iter().find(|j| j.bead_id == u.job).map(|j| j.state.as_str()) {
+            Some("LANDED") => {
+                u.job.clear();
+                u.due_ms = now_ms + WEEK_MS;
+            }
+            Some("DROPPED" | "SUPERSEDED" | "DONE") => u.job.clear(),
+            _ => {}
+        }
+    }
+    let mut filings = vec![];
+    let mut due = None;
+    for (repo, kind) in &config.on {
+        if !snap.repos.iter().any(|r| &r.name == repo) {
+            continue;
+        }
+        let k = key(repo, *kind);
+        let held = next.upgrades.get(&k).cloned();
+        if held.as_ref().is_some_and(|u| !u.job.is_empty()) {
+            continue;
+        }
+        let open_unrecorded = live.iter().any(|b| {
+            b.repo.as_deref() == Some(repo.as_str())
+                && b.title.as_deref() == Some(kind.title())
+                && !super::is_terminal_state(&b.state)
+        });
+        let at = held.map_or(0, |u| u.due_ms);
+        if at > now_ms {
+            due = due.into_iter().chain([at]).min();
+        } else if !open_unrecorded {
+            let bump = Bump {
+                key: k.clone(),
+                repo: repo.clone(),
+                persona: PERSONA.into(),
+                title: kind.title().into(),
+                body: body(repo, *kind),
+                kind: kind.name().into(),
+            };
+            filings.push(Effect::Request(Request {
+                name: FILE_BUMP.into(),
+                key: format!("{NAME}:upgrade:{repo}:{}", kind.name()),
+                input: serde_json::to_string(&bump).unwrap_or_default(),
+                deadline_ms: FILE_DEADLINE_MS,
+            }));
+        }
+    }
+    next.asking = asking(&next.upgrades);
+    (next, filings, due)
+}

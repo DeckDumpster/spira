@@ -2598,18 +2598,18 @@ fn run_block(text: &str, stage_from: &str, needle: &str) -> String {
 
 #[test_id(tue3udg)]
 #[test]
-fn the_image_takes_cargo_nextest_from_the_nixpkgs_rev_the_flake_pins() {
-    let flake = testkit::manifest_dir().join("../flake.nix");
-    let flake = std::fs::read_to_string(&flake).unwrap_or_else(|e| panic!("{e}"));
-    let rev = flake
-        .split_once("inputs.nixpkgs.url = \"github:NixOS/nixpkgs/")
-        .and_then(|(_, rest)| rest.split_once('"'))
-        .map(|(rev, _)| rev)
-        .expect("flake.nix pins nixpkgs by rev");
+fn the_image_takes_cargo_nextest_from_the_nixpkgs_rev_the_flake_locks() {
+    let lock = testkit::manifest_dir().join("../flake.lock");
+    let lock: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&lock).unwrap_or_else(|e| panic!("{e}")))
+            .unwrap();
+    let rev = lock["nodes"]["nixpkgs"]["locked"]["rev"]
+        .as_str()
+        .expect("flake.lock locks nixpkgs at a rev");
     let text = shipped_containerfile();
     assert!(
         text.lines().any(|l| l == format!("ARG NIXPKGS_REV={rev}")),
-        "the Containerfile's NIXPKGS_REV is not flake.nix's {rev}"
+        "the Containerfile's NIXPKGS_REV is not flake.lock's {rev}"
     );
     let nix = run_block(&text, "AS nix-tools", "nix --extra-experimental-features");
     assert!(
