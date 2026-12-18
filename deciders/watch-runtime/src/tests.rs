@@ -143,7 +143,11 @@ fn a_wake_asks_one_probe_of_the_observe_and_nothing_else_not_even_a_wake() {
             Ask::read(LIVE, ["list", "--live"].map(Arg::text).to_vec()),
             Ask::read(
                 JOBS,
-                vec![Arg::text("list"), Arg::text("--ids"), Arg::carried("/asking", NO_JOBS)]
+                vec![
+                    Arg::text("list"),
+                    Arg::text("--ids"),
+                    Arg::carried("/asking", NO_JOBS) // not a path: a JSON pointer into the carry
+                ]
             ),
         ]
     );

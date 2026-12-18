@@ -431,7 +431,7 @@ impl Default for Decide {
                     vec![
                         Arg::text("list"),
                         Arg::text("--ids"),
-                        Arg::carried("/asking", NO_JOBS),
+                        Arg::carried("/asking", NO_JOBS), // not a path: a JSON pointer into the carry
                     ],
                 ),
             ],
