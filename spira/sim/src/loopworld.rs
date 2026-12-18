@@ -2678,7 +2678,16 @@ pub fn run_with_fixtures(
                 .map_err(|e| format!("the files' change: {e:?}"))?;
         }
         let delivered = deliver(&mut driver, &world, &mut sent)?;
-        if more || delivered != 0 {
+        let late = inner.take_late(world.now());
+        for (key, answer) in &late {
+            runtime::Executor::complete(
+                driver.engine_mut(),
+                key,
+                runtime::Outcome::Succeeded(answer.clone()),
+            )
+            .map_err(|e| format!("a late answer: {e:?}"))?;
+        }
+        if more || delivered != 0 || !late.is_empty() {
             continue;
         }
         match restarts.pop() {

@@ -12,6 +12,9 @@ use runtime::EffectSpec;
 
 use crate::weather::{Failure, Weather};
 
+/// How long after the asker gave up a late answer arrives.
+pub const LATE_MS: u64 = 45_000;
+
 pub type Double = Box<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
 
 #[derive(Default)]
@@ -19,6 +22,7 @@ pub struct Doubles {
     by_name: BTreeMap<String, Double>,
     asked: Mutex<Vec<String>>,
     weather: Option<(Arc<Weather>, VirtualClock)>,
+    late: Mutex<Vec<(u64, String, String)>>,
 }
 
 impl Doubles {
@@ -36,6 +40,16 @@ impl Doubles {
     pub fn under(mut self, weather: Arc<Weather>, clock: VirtualClock) -> Self {
         self.weather = Some((weather, clock));
         self
+    }
+
+    /// The answers that come after their asker gave up and went on, due by `now`: effect key and answer.
+    pub fn take_late(&self, now: u64) -> Vec<(String, String)> {
+        let mut held = self.late.lock().unwrap_or_else(|e| e.into_inner());
+        let (due, later): (Vec<_>, Vec<_>) = held.drain(..).partition(|(at, ..)| *at <= now);
+        *held = later;
+        due.into_iter()
+            .map(|(_, key, answer)| (key, answer))
+            .collect()
     }
 
     fn answer(&self, spec: &EffectSpec) -> Result<String, String> {
@@ -57,7 +71,7 @@ impl Doubles {
 }
 
 impl EffectRunner for Doubles {
-    fn run(&self, _key: &str, spec: &EffectSpec) -> Result<String, String> {
+    fn run(&self, key: &str, spec: &EffectSpec) -> Result<String, String> {
         self.asked
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -80,16 +94,15 @@ impl EffectRunner for Doubles {
                 Err(format!("{name}: connection reset before the answer"))
             }
             Some(Failure::LateAnswer) => {
-                weather.leave_stale(name, self.answer(spec)?);
+                let answer = self.answer(spec)?;
+                let due = clock.now_ms() + LATE_MS;
+                self.late
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push((due, key.into(), answer));
                 Err(format!("{name}: deadline exceeded"))
             }
-            _ => {
-                let fresh = self.answer(spec);
-                match weather.take_stale(name) {
-                    Some(stale) if fresh.is_ok() => Ok(stale),
-                    _ => fresh,
-                }
-            }
+            _ => self.answer(spec),
         }
     }
 }

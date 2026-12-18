@@ -29,8 +29,12 @@ const RETRIED: &[&str] = &[
     qs::NOTIFY,
 ];
 
+/// The first promise is judged where the world fails: a scenario that scripts how work is left
+/// unfinished (a bead held red, a session still working) says so itself.
 pub fn broken(run: &Run, script: &Script) -> Option<String> {
+    let failing = script.chance || !script.fails.is_empty();
     finished_work(run)
+        .filter(|_| failing)
         .or_else(|| once_and_kept(run))
         .or_else(|| not_blamed(run, script))
         .or_else(|| told_once(run))
@@ -171,4 +175,80 @@ fn no_retry(run: &Run) -> Option<Broken> {
             )
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::loopworld::{self, Round};
+
+    fn calm(scenario: &str) -> (Run, Script) {
+        let mut script = loopworld::parse(scenario).expect("a scenario");
+        script.chance = false;
+        script.fails = vec![loopworld::Fail {
+            on: "never.asked".into(),
+            at: u64::MAX / 2,
+            failure: "refused".into(),
+        }];
+        (loopworld::run(1, script.clone()).expect("the run"), script)
+    }
+
+    const FORGE: &str = include_str!("../scenarios/failures-forge.toml");
+    const LOCAL: &str = include_str!("../scenarios/failures-local.toml");
+
+    fn kept(promise: &str, run: &Run, script: &Script) {
+        let said = broken(run, script).expect("a broken promise");
+        assert!(said.contains(promise), "{said}");
+    }
+
+    #[test_id(t0k7lk1)]
+    #[test]
+    fn a_run_that_keeps_every_promise_says_nothing_and_each_broken_one_is_named() {
+        let (mut run, script) = calm(FORGE);
+        assert_eq!(broken(&run, &script), None, "{:?}", run.rows);
+        let landed = run
+            .rounds
+            .iter()
+            .find(|r| r.state == "LANDED")
+            .unwrap()
+            .clone();
+
+        let twice = Round {
+            id: "again".into(),
+            ..landed.clone()
+        };
+        run.rounds.push(twice);
+        kept(ONCE_AND_KEPT, &run, &script);
+        run.rounds.pop();
+
+        let id = landed.members[0].0.clone();
+        let row = run.rows.get_mut(&id).unwrap();
+        row.state = BeadState::Rework;
+        kept(ONCE_AND_KEPT, &run, &script);
+        kept("landed in a round", &run, &script);
+        run.rounds.retain(|r| r.id != landed.id);
+        run.rows.get_mut(&id).unwrap().state = BeadState::Certified;
+        kept(FINISHED_WORK, &run, &script);
+        let row = run.rows.get_mut(&id).unwrap();
+        row.holds.insert(HoldKind::Wait);
+        kept(FINISHED_WORK, &run, &script);
+        run.told.push((0, format!("{id} waits")));
+        assert_eq!(broken(&run, &script), None);
+        run.told.push((1, format!("{id} waits")));
+        kept(TOLD_ONCE, &run, &script);
+        run.told.pop();
+
+        run.rows.get_mut(&id).unwrap().state = BeadState::Landed;
+        run.exec_log
+            .push("=== t=99999999 queue.step.reconcile exit status: 0 in 0ms".into());
+        kept(NO_RETRY, &run, &script);
+        run.exec_log.pop();
+        assert_eq!(broken(&run, &script), None);
+
+        let (mut run, script) = calm(LOCAL);
+        assert_eq!(broken(&run, &script), None);
+        run.history
+            .push((1, "sp-a".into(), "SUBMITTED".into(), "REWORK".into()));
+        kept(NOT_BLAMED, &run, &script);
+    }
 }

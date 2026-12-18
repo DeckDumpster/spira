@@ -79,14 +79,13 @@ pub fn service_of(effect: &str) -> &str {
 }
 
 const ASK_ONE_IN: u64 = 40;
-const LEG_ONE_IN: u64 = 4;
+const LEG_ONE_IN: u64 = 8;
 const TWICE_ONE_IN: u64 = 25;
 
 #[derive(Default)]
 struct Book {
     asked: std::collections::BTreeMap<String, u64>,
     fired: Vec<bool>,
-    stale: std::collections::BTreeMap<String, String>,
     seen: Vec<(u64, Failure, String)>,
 }
 
@@ -295,15 +294,6 @@ impl Weather {
         twice
     }
 
-    /// The answer a late ask of `effect` last left behind, taken once.
-    pub fn take_stale(&self, effect: &str) -> Option<String> {
-        self.book().stale.remove(effect)
-    }
-
-    pub fn leave_stale(&self, effect: &str, answer: String) {
-        self.book().stale.insert(effect.into(), answer);
-    }
-
     /// A restart took place at `now`.
     pub fn restarted(&self, now: u64) {
         Self::note(&mut self.book(), now, Failure::Restart, "");
@@ -333,7 +323,7 @@ mod tests {
         out
     }
 
-    #[test_id(t7w1a01)]
+    #[test_id(t8nue3i)]
     #[test]
     fn the_same_seed_gives_the_same_weather_and_another_gives_another() {
         let a = tape(&Weather::from_seed(7, 3_000_000, SERVICES));
@@ -342,7 +332,7 @@ mod tests {
         assert!(others.into_iter().any(|t| t != a));
     }
 
-    #[test_id(t7w1a02)]
+    #[test_id(ti4mhmi)]
     #[test]
     fn across_seeds_every_failure_happens_and_nothing_chancy_happens_after_until() {
         let mut met = std::collections::BTreeSet::new();
@@ -362,7 +352,7 @@ mod tests {
         assert_eq!(met.into_iter().collect::<Vec<_>>(), ALL.to_vec());
     }
 
-    #[test_id(t7w1a03)]
+    #[test_id(txh5nnj)]
     #[test]
     fn a_scripted_failure_happens_once_at_its_moment_and_a_spell_ends() {
         let w = Weather::calm()
@@ -390,7 +380,7 @@ mod tests {
         assert_eq!(w.last_bad(), 900);
     }
 
-    #[test_id(t7w1a04)]
+    #[test_id(t1ke2ud)]
     #[test]
     fn calm_weather_fails_nothing_and_a_failure_is_named_and_parsed_back() {
         let w = Weather::calm();
