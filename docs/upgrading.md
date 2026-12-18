@@ -67,8 +67,7 @@ the next version, one above the newest published tag. It adds that heading if it
   - Who: the installation's operator, once, after activating this release, with the backup's credentials in
     the environment: `spira-lc admin-history move`. It takes minutes and grows the store before the next full
     collection shrinks it, so it needs that room free. It can be run again at any time; nothing runs it on a
-    schedule. A run that stops partway (the upload refused, the store gone) cuts nothing it has not
-    archived; run it again and it finishes, the files of the stopped run staying beside the new ones.
+    schedule.
   - Check: a second run prints `0 rows cut`, and `spira-lc admin-history show <bead-id>` prints that item's
     events with their full values.
   - If not done: nothing fails; the old values stay in the server's memory, its copies and its collections.

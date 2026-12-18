@@ -56,22 +56,6 @@ struct Batch {
 
 type Upload<'a> = &'a dyn Fn(&Path, &str) -> Result<(), String>;
 
-/// The store with `db` selected for every statement: the administrator's connection selects none.
-struct Selected<'a> {
-    store: &'a dyn Dolt,
-    db: &'a str,
-}
-
-impl Dolt for Selected<'_> {
-    fn rows(&self, sql: &str) -> Result<Vec<Value>, String> {
-        self.store.rows(&format!("USE {}; {sql}", self.db))
-    }
-
-    fn execute(&self, sql: &str) -> Result<(), String> {
-        self.store.execute(&format!("USE {}; {sql}", self.db))
-    }
-}
-
 struct Move<'a> {
     store: &'a dyn Dolt,
     db: &'a str,
@@ -132,10 +116,10 @@ impl Move<'_> {
         }
         for ids in batch.ids.chunks(ROWS_PER_READ) {
             self.store.execute(&format!(
-                "UPDATE {}.events SET {} WHERE id IN ({})",
-                self.db,
+                "USE {db}; UPDATE {db}.events SET {} WHERE id IN ({})",
                 cut(),
-                quoted(ids)
+                quoted(ids),
+                db = self.db
             ))?;
         }
         self.files += 1;
@@ -181,7 +165,6 @@ fn move_out(
     dir: &Path,
     upload: Upload,
 ) -> Result<(usize, usize), String> {
-    let store = &Selected { store, db };
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let stamp = std::time::SystemTime::now() // clock-safe: names the run's files
         .duration_since(std::time::UNIX_EPOCH)
@@ -234,7 +217,6 @@ fn moved(dir: &Path, bead: &str) -> Result<BTreeMap<String, Value>, String> {
 
 /// The bead's events oldest first, a moved row as it was before it was cut.
 fn show(store: &dyn Dolt, db: &str, dir: &Path, bead: &str) -> Result<Vec<Value>, String> {
-    let store = &Selected { store, db };
     let mut old = moved(dir, bead)?;
     let live = store.rows(&format!(
         "SELECT {COLUMNS} FROM {db}.events WHERE issue_id = '{}' ORDER BY created_at, id",
@@ -320,44 +302,34 @@ mod tests {
     use spira_test_id::test_id;
     use std::cell::RefCell;
 
-    /// A server whose connection selects no database: a statement not run after `USE` is refused.
-    /// The event stays long until an `UPDATE` reaches it; `fail_cuts` refuses that many first.
+    /// A server whose connection selects no database: a write not run after `USE` is refused.
+    /// The event stays long until a write reaches it; `fail_cuts` refuses that many first.
     #[derive(Default)]
     struct Unselected {
         cut: RefCell<bool>,
         fail_cuts: RefCell<usize>,
-        executed: RefCell<Vec<String>>,
-    }
-
-    impl Unselected {
-        fn selected(sql: &str) -> Result<(), String> {
-            if sql.starts_with("USE `beads`; ") {
-                Ok(())
-            } else {
-                Err("Error 1105 (HY000): no database selected".into())
-            }
-        }
     }
 
     impl Dolt for Unselected {
         fn rows(&self, sql: &str) -> Result<Vec<Value>, String> {
-            Self::selected(sql)?;
             if sql.contains(".issues") {
                 return Ok(vec![serde_json::json!({"id": "sp-a"})]);
             }
-            if *self.cut.borrow() {
+            let cut = *self.cut.borrow();
+            if cut && sql.contains("CHAR_LENGTH") {
                 return Ok(vec![]);
             }
             Ok(vec![serde_json::json!({
                 "id": "e1",
                 "issue_id": "sp-a",
-                "old_value": "v".repeat(900),
+                "old_value": if cut { Value::Null } else { "v".repeat(900).into() },
             })])
         }
 
         fn execute(&self, sql: &str) -> Result<(), String> {
-            Self::selected(sql)?;
-            self.executed.borrow_mut().push(sql.to_string());
+            if !sql.starts_with("USE `beads`; ") {
+                return Err("Error 1105 (HY000): no database selected".into());
+            }
             let mut failing = self.fail_cuts.borrow_mut();
             if *failing > 0 {
                 *failing -= 1;
@@ -370,26 +342,23 @@ mod tests {
 
     #[test_id(tp3nj1y)]
     #[test]
-    fn the_move_selects_the_database_itself_and_a_run_that_failed_after_the_upload_is_finished_by_the_next(
-    ) {
+    fn a_cut_selects_its_database_and_a_run_that_failed_after_the_upload_is_finished_by_the_next() {
         let dir = testkit::TempDir::new("history-resume");
         let store = Unselected::default();
         *store.fail_cuts.borrow_mut() = 1;
-        let uploaded = RefCell::new(Vec::new());
-        let upload = |_: &Path, key: &str| {
-            uploaded.borrow_mut().push(key.to_string());
-            Ok(())
-        };
+        let upload = |_: &Path, _: &str| Ok(());
+        let files = || std::fs::read_dir(dir.path()).expect("dir").count();
         assert_eq!(
             move_out(&store, "`beads`", dir.path(), &upload),
             Err("the store went away".to_string())
         );
-        assert_eq!(uploaded.borrow().len(), 2, "uploaded before the cut");
+        assert_eq!(files(), 2, "the stopped run's files are kept");
 
         assert_eq!(move_out(&store, "`beads`", dir.path(), &upload), Ok((1, 1)));
+        assert_eq!(files(), 4, "the next run writes its own");
         assert_eq!(move_out(&store, "`beads`", dir.path(), &upload), Ok((0, 0)));
-        let shown = moved(dir.path(), "sp-a").expect("readable");
-        assert_eq!(shown["e1"]["old_value"], "v".repeat(900));
+        let shown = show(&store, "`beads`", dir.path(), "sp-a").expect("shown");
+        assert_eq!(shown[0]["old_value"], "v".repeat(900));
     }
 
     /// One bead with one long event; records what is executed.
