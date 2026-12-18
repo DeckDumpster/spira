@@ -1,0 +1,6 @@
+TYPE=bool
+GROUP=lc
+DOC=1 keeps the old and new value of an item's filing, its labels, its blockers and its repository in the change the control store commits for them, so `edda` reads them; 0 commits those changes as they were before. Nothing decides by the values, and what was written stays readable when it is off.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_LC_CHANGE_VALUES:=1}"
+SPIRA_CONF_DEFAULT_EOF

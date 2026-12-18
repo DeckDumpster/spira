@@ -248,6 +248,7 @@ fn every_effect_a_hosted_component_declares_reaches_its_edge_through_the_composi
             path: store_file.display().to_string(),
             history_bytes: 1 << 20,
             wal_line_bytes: 1 << 20,
+            change_values: true,
             max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
             slow_query: Duration::from_secs(1),
             lock_floor_ms: 1_000,

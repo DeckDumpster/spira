@@ -947,3 +947,4 @@ cockpit_rotate_wait_secs
 dolt_mem_limit_mib
 dolt_mem_max_mib
 lc_askers
+lc_change_values

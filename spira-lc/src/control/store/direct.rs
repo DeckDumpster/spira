@@ -2,10 +2,10 @@
 //! `dep-add` and `dep-remove` publish into `readiness/<id>`. Each is a txn that compares what
 //! it read, re-planned when it loses, so no write overwrites another it never saw.
 
-use serde_json::Value;
+use serde_json::json;
 use state_store::{Backend, Compare, Error, Object, Request, Result, Txn};
 
-use super::{object_like, sub_request, Store, MERGE_ATTEMPTS};
+use super::{change_request, object_like, Store, MERGE_ATTEMPTS};
 use crate::control::keys;
 use crate::control::records::{decode, encode, ClaimInputs, LifecycleRecord, Readiness};
 
@@ -58,11 +58,23 @@ impl<B: Backend> Store<B> {
             if rec.row.state == lifecycle::bead::BeadState::Working {
                 return Ok(RepoSet::Working);
             }
+            let old = rec.repo.clone();
             rec.repo = repo.map(str::to_string);
+            let audits: Vec<_> = self
+                .change_audit(
+                    id,
+                    rec.row.state,
+                    "Repo",
+                    json!(old),
+                    json!(rec.repo),
+                    &req.actor,
+                )
+                .into_iter()
+                .collect();
             let t = Txn::new()
                 .when(Compare::ModRev(key.clone(), Some(item.mod_rev)))
                 .put(&key, object_like(&item, encode(&rec)?));
-            let sub = sub_request(req, &format!("set-repo/{attempt}"), Value::Null);
+            let sub = change_request(req, &format!("set-repo/{attempt}"), &audits);
             if self.contract().txn(&t, &sub)?.succeeded {
                 return Ok(RepoSet::Set);
             }
@@ -91,10 +103,34 @@ impl<B: Backend> Store<B> {
             if rec == before {
                 return Ok(true);
             }
+            let (was, now) = (
+                before.claim.unwrap_or_default(),
+                rec.claim.clone().unwrap_or_default(),
+            );
+            let audits: Vec<_> = [
+                (
+                    "Labels",
+                    json!(was.labels),
+                    json!(now.labels),
+                    was.labels != now.labels,
+                ),
+                (
+                    "Blockers",
+                    json!(was.blocks),
+                    json!(now.blocks),
+                    was.blocks != now.blocks,
+                ),
+            ]
+            .into_iter()
+            .filter(|(.., changed)| *changed)
+            .filter_map(|(what, old, new, _)| {
+                self.change_audit(id, rec.row.state, what, old, new, &req.actor)
+            })
+            .collect();
             let t = Txn::new()
                 .when(Compare::ModRev(key.clone(), Some(item.mod_rev)))
                 .put(&key, object_like(&item, encode(&rec)?));
-            let sub = sub_request(req, &format!("set-inputs/{id}/{attempt}"), Value::Null);
+            let sub = change_request(req, &format!("set-inputs/{id}/{attempt}"), &audits);
             if self.contract().txn(&t, &sub)?.succeeded {
                 return Ok(true);
             }
@@ -164,9 +200,10 @@ impl<B: Backend> Store<B> {
         let key = keys::readiness(id);
         for attempt in 0..MERGE_ATTEMPTS {
             let head = self.contract().head()?;
-            if self.contract().get_at(&owner, head)?.is_none() {
+            let Some(owned) = self.contract().get_at(&owner, head)? else {
                 return Ok(false);
-            }
+            };
+            let state = decode::<LifecycleRecord>(&owner, &owned.value)?.row.state;
             let prior = self.contract().get_at(&key, head)?;
             let (mut r, meta) = match &prior {
                 Some(item) => (decode::<Readiness>(&key, &item.value)?, item.value.clone()),
@@ -196,7 +233,24 @@ impl<B: Backend> Store<B> {
                         ..meta
                     },
                 );
-            let sub = sub_request(req, &format!("edge/{attempt}"), Value::Null);
+            let what = if edge == Edge::Blocks {
+                "BlockerAdded"
+            } else {
+                "BlockerRemoved"
+            };
+            let audits: Vec<_> = self
+                .change_audit(
+                    id,
+                    state,
+                    what,
+                    json!(before),
+                    json!(r.blocked_by),
+                    &req.actor,
+                )
+                .filter(|_| r.blocked_by != before)
+                .into_iter()
+                .collect();
+            let sub = change_request(req, &format!("edge/{attempt}"), &audits);
             if self.contract().txn(&t, &sub)?.succeeded {
                 return Ok(true);
             }
@@ -212,11 +266,17 @@ mod tests {
     use runtime::ports::VirtualClock;
     use state_store::{Config, Contract, MemBackend, Ports, Request};
 
+    use serde_json::{json, Value};
+
     use super::*;
 
     fn store() -> Store<MemBackend> {
+        over(&MemBackend::new()).with_change_values(true)
+    }
+
+    fn over(b: &MemBackend) -> Store<MemBackend> {
         let c = Contract::open(
-            MemBackend::new(),
+            b.clone(),
             Ports::virtual_clock(&VirtualClock::new(0)),
             Config {
                 min_lock_ttl_ms: 1_000,
@@ -224,6 +284,86 @@ mod tests {
         )
         .unwrap();
         Store::new(c, 1_000)
+    }
+
+    fn changes(s: &Store<MemBackend>) -> Vec<(u64, String, Value, Value)> {
+        s.audits_after(0)
+            .unwrap()
+            .audits
+            .into_iter()
+            .filter(|l| l.audit.machine == crate::control::store::ITEM_CHANGE)
+            .map(|l| {
+                let e = &l.audit.evidence[&l.audit.event];
+                assert_eq!(l.audit.lc_key, "sp-a");
+                assert_eq!(l.audit.from_state, l.audit.to_state);
+                (l.rev, l.audit.event, e["old"].clone(), e["new"].clone())
+            })
+            .collect()
+    }
+
+    #[test_id(ti97gfj)]
+    #[test]
+    fn filing_labels_blockers_and_repo_each_keep_old_and_new_at_their_own_revision() {
+        let s = store();
+        s.create("sp-a", Some("harness"), None, 100, &req("c"))
+            .unwrap();
+        let inputs = |blocks: &[&str], labels: &[&str]| ClaimInputs {
+            blocks: blocks.iter().map(|b| b.to_string()).collect(),
+            parent: None,
+            labels: labels.iter().map(|b| b.to_string()).collect(),
+        };
+        s.set_claim_inputs("sp-a", inputs(&[], &["p1"]), &req("i1"))
+            .unwrap();
+        s.set_claim_inputs("sp-a", inputs(&[], &["p1", "x"]), &req("i2"))
+            .unwrap();
+        s.set_edge("sp-a", "sp-b", Edge::Blocks, &req("e1"))
+            .unwrap();
+        s.set_edge("sp-a", "sp-b", Edge::Blocks, &req("e2"))
+            .unwrap();
+        s.set_edge("sp-a", "sp-b", Edge::Unblocks, &req("e3"))
+            .unwrap();
+        s.set_repo("sp-a", Some("other"), None, &req("r1")).unwrap();
+        s.set_repo("sp-a", None, None, &req("r2")).unwrap();
+        let got = changes(&s);
+        let revs: Vec<u64> = got.iter().map(|c| c.0).collect();
+        assert!(revs.windows(2).all(|w| w[0] < w[1]), "{revs:?}");
+        let rest: Vec<_> = got.into_iter().map(|(_, e, o, n)| (e, o, n)).collect();
+        assert_eq!(
+            rest,
+            [
+                (
+                    "Filed".into(),
+                    json!(null),
+                    json!({"repo": "harness", "state": "READY"})
+                ),
+                ("Labels".into(), json!([]), json!(["p1"])),
+                ("Labels".into(), json!(["p1"]), json!(["p1", "x"])),
+                ("BlockerAdded".into(), json!([]), json!(["sp-b"])),
+                ("BlockerRemoved".into(), json!(["sp-b"]), json!([])),
+                ("Repo".into(), json!("harness"), json!("other")),
+                ("Repo".into(), json!("other"), json!(null)),
+            ]
+        );
+    }
+
+    #[test_id(tgm40ai)]
+    #[test]
+    fn with_the_switch_off_these_writes_commit_no_audit_and_a_change_made_while_on_stays_read() {
+        let b = MemBackend::new();
+        let on = over(&b).with_change_values(true);
+        on.create("sp-a", Some("harness"), None, 100, &req("c"))
+            .unwrap();
+        let before = changes(&on).len();
+        assert_eq!(before, 1);
+        let off = over(&b);
+        off.set_repo("sp-a", Some("x"), None, &req("r1")).unwrap();
+        off.set_edge("sp-a", "sp-b", Edge::Blocks, &req("e1"))
+            .unwrap();
+        assert_eq!(changes(&off).len(), before);
+        assert_eq!(
+            off.record("sp-a").unwrap().unwrap().value.repo.as_deref(),
+            Some("x")
+        );
     }
 
     fn req(id: &str) -> Request {
