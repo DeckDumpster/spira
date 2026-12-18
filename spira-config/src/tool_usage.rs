@@ -1,6 +1,7 @@
 //! The remaining usage of a tool's account, read by the tool's own usage command at most once per
 //! window across every process, and kept under `<run>/tool-usage.d/<tool>`.
 
+use crate::bounded::Counted as _;
 use crate::claude_usage::{Held, Reading};
 use serde_json::Value;
 use std::io::Write;
@@ -110,6 +111,7 @@ fn run_command(src: &Source) -> Result<String, &'static str> {
             .arg(&src.home)
             .stdin(Stdio::null())
             .stderr(Stdio::null())
+            .counted()
             .output()
             .map_err(|_| "could not run")?;
         PathBuf::from(String::from_utf8_lossy(&found.stdout).trim())
@@ -127,6 +129,7 @@ fn run_command(src: &Source) -> Result<String, &'static str> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
+        .counted()
         .spawn()
         .map_err(|_| "could not run")?;
     let mut out = child.stdout.take().ok_or("could not run")?;
