@@ -1,7 +1,7 @@
 - receiver: spira-page
   object_matchers: [[spira_rule, "=", spira-config-resolve-failed]]
   continue: true
-  group_by: [grafana_folder, alertname, component, operation, file, caller, error]
+  group_by: [grafana_folder, alertname, component, operation, file, caller, program, spira_home, error]
   group_wait: 30s
   group_interval: 5m
   repeat_interval: 8760h
