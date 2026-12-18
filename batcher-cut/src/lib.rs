@@ -146,6 +146,9 @@ pub fn env_from_cfg(home: PathBuf, run: PathBuf, round_vm: Option<PathBuf>) -> R
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(30),
         ),
+        land_lock_deadline: std::time::Duration::from_secs(cfg_parse::<u64>(
+            "SPIRA_BATCHER_LAND_LOCK_DEADLINE",
+        )?),
         orphan_redrive_after: cfg_parse::<u64>("SPIRA_BATCHER_ORPHAN_REDRIVE_SECS")?,
         pause_lift_after: cfg_parse::<u64>("SPIRA_BATCHER_PAUSE_LIFT_SECS")?,
         round_slack: cfg_parse::<u64>("SPIRA_BATCHER_ROUND_SLACK_SECS")?,

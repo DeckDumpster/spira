@@ -1,0 +1,8 @@
+TYPE=string
+GROUP=queue
+DOC=HOW LONG the batcher's queue round land waits for the repo's queue lock, once, before it fails naming the holder.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    # HOW LONG the batcher's queue round land waits for the repo's queue lock, once, before it
+    # fails naming the holder. Keep it below SPIRA_THROUGHPUT_PASSED_GRACE.
+    : "${SPIRA_BATCHER_LAND_LOCK_DEADLINE:=240}"
+SPIRA_CONF_DEFAULT_EOF

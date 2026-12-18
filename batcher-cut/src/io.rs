@@ -120,9 +120,12 @@ pub struct Env {
     /// `${SPIRA_VERDICTS:-$SPIRA_RUN/verdicts}` — where the round's tree certificate goes
     /// (gate::cert, queue/DESIGN.md §8 D12), resolved exactly as the gate resolves it.
     pub verdicts: PathBuf,
-    /// How many times `round_land` tries while another queue operation holds the repo's lock.
+    /// How many times `round_eject` tries while another queue operation holds the repo's lock.
     pub land_lock_attempts: u32,
     pub land_lock_wait: Duration,
+    /// The one deadline `round_land` gives `queue` to wait for the repo's lock; it is kept inside
+    /// the throughput watcher's passed grace.
+    pub land_lock_deadline: Duration,
     /// Seconds an open round may go undriven before the rounds loop re-drives it.
     pub orphan_redrive_after: u64,
     pub pause_lift_after: u64,
@@ -5561,33 +5564,22 @@ fn refusal_line(err: &str) -> String {
         .to_string()
 }
 
-/// A refusal because another queue operation holds the lock is retried (bounded); every other
-/// outcome is final.
+/// `queue round land` waits for the repo's lock itself, once, up to `land_lock_deadline`. A busy
+/// lock is a refusal that names the holder and the seconds waited; the round stays green for the
+/// next ask.
 pub fn round_land(env: &Env, repo: &Repo, batch: &str) -> Result<LandRun, String> {
-    let attempts = env.land_lock_attempts.max(1);
-    let mut last = LandRun {
-        outcome: LandOutcome::Refused,
-        refusal: String::new(),
-        code: None,
-    };
-    for n in 1..=attempts {
-        let run = round_verb(env, &["land", batch, &repo.name], "")?;
-        last = LandRun {
-            outcome: classify_land_exit(run.code),
-            refusal: refusal_line(&run.err),
-            code: run.code,
-        };
-        let busy = lock_busy(run.code);
-        if !busy || n == attempts {
-            break;
-        }
-        println!(
-            "batcher {}: queue round land refused ({}) — retry {n}/{attempts}",
-            repo.name, last.refusal
-        );
-        std::thread::sleep(env.land_lock_wait);
-    }
-    Ok(last)
+    let wait = env.land_lock_deadline.as_secs().to_string();
+    let run = round_verb_with(
+        env,
+        &["land", batch, &repo.name],
+        "",
+        &[("SPIRA_QUEUE_LOCK_WAIT", &wait)],
+    )?;
+    Ok(LandRun {
+        outcome: classify_land_exit(run.code),
+        refusal: refusal_line(&run.err),
+        code: run.code,
+    })
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -6435,6 +6427,7 @@ pub fn lifecycle_tests_env(dir: &Path) -> Env {
         verdicts: dir.join("verdicts"),
         land_lock_attempts: 3,
         land_lock_wait: Duration::from_millis(1),
+        land_lock_deadline: Duration::from_secs(7),
         orphan_redrive_after: 600,
         pause_lift_after: 900,
         round_slack: 600,
@@ -7382,5 +7375,38 @@ mod red_reason_tests {
         let kept = fs::read_to_string(kept).unwrap();
         assert!(kept.contains("stall-capture: wchan: thread 7"), "{kept}");
         assert!(kept.contains("stall-capture: backtrace: #1 read"), "{kept}");
+    }
+}
+
+#[cfg(test)]
+mod land_lock_tests {
+    use super::*;
+    use spira_test_id::test_id;
+
+    #[test_id(tsnmuhg)]
+    #[test]
+    fn a_busy_lock_is_one_queue_wait_up_to_the_deadline_and_a_refusal_naming_the_holder() {
+        let dir = testkit::TempDir::new("land-lock-deadline");
+        let mut env = lifecycle_tests_env(dir.path());
+        env.land_lock_deadline = Duration::from_secs(41);
+        let calls = dir.path().join("calls");
+        testkit::write_exe(
+            &env.queue_bin,
+            &format!(
+                "#!/bin/sh\necho \"$SPIRA_QUEUE_LOCK_WAIT\" >> {}\necho 'queue round land: another queue operation holds the lock (waited 41s; pid=7 verb=hand-land)' >&2\nexit 6\n",
+                calls.display()
+            ),
+        );
+        let repo = Repo {
+            name: "r".into(),
+            path: dir.path().join("r"),
+            base: "main".into(),
+            forge: dir.path().join("forge"),
+            land: Land::Local,
+        };
+        let run = round_land(&env, &repo, "b1").unwrap();
+        assert!(lock_busy(run.code), "{run:?}");
+        assert!(run.refusal.contains("pid=7"), "{run:?}");
+        assert_eq!(fs::read_to_string(calls).unwrap(), "41\n");
     }
 }
