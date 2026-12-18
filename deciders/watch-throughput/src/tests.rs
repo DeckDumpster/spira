@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use super::*;
+use batcher_pure::landing::LandWait;
 use crate::batcher_local::{LandAttempt, LandVerdict};
 
 const NOW: u64 = 10_000_000;
@@ -137,7 +138,31 @@ fn unlanded(age_s: u64) -> Unlanded {
         head: String::new(),
         age_s,
         refusal: None,
+        landing: None,
     }
+}
+
+fn landing_at(at: u64) -> LandProgress {
+    LandProgress {
+        step: "landing".into(),
+        at,
+        due_s: 30,
+        ..Default::default()
+    }
+}
+
+fn green_with(landing: Option<LandProgress>) -> Snapshot {
+    let mut snap = readable(vec![]);
+    snap.unlanded = vec![Unlanded {
+        landing,
+        ..unlanded(900)
+    }];
+    snap
+}
+
+fn page(snap: &Snapshot) -> Option<String> {
+    let v = turn(&Carry::default(), snap, NOW, &cfg());
+    condition(&v.carry, "unlanded/bt").map(str::to_string)
 }
 
 #[test_id(tfy9oe0)]
@@ -388,6 +413,56 @@ fn a_passed_round_unlanded_past_the_grace_pages_and_a_fresh_one_does_not() {
     snap.unlanded = vec![unlanded(299)];
     let fresh = turn(&Carry::default(), &snap, NOW, &cfg());
     assert!(fresh.carry.conditions.is_empty());
+}
+
+#[test_id(t3ejeo9)]
+#[test]
+fn a_landing_that_runs_past_the_grace_raises_no_page_and_wakes_when_it_goes_silent() {
+    let moving = green_with(Some(landing_at(9_990)));
+    assert_eq!(page(&moving), None);
+    let wake = due(&Carry::default(), &moving, NOW, &cfg());
+    assert_eq!(wake, Some((9_990 + 30 + 1) * 1000));
+    assert!(page(&green_with(Some(landing_at(9_969)))).is_some());
+}
+
+#[test_id(tzcn78v)]
+#[test]
+fn a_landing_waiting_on_a_named_holder_is_quiet_and_a_page_after_it_names_the_holder() {
+    let mut waiting = landing_at(9_995);
+    waiting.step = "waiting for the queue lock".into();
+    waiting.wait = Some(LandWait {
+        on: "the queue lock".into(),
+        holder: "pid=7 verb=publish".into(),
+        since: 9_900,
+    });
+    assert_eq!(page(&green_with(Some(waiting.clone()))), None);
+    waiting.at = 9_000;
+    let line = page(&green_with(Some(waiting))).expect("silent past its deadline");
+    assert!(line.contains("pid=7 verb=publish since 9900"), "{line}");
+}
+
+#[test_id(twz168g)]
+#[test]
+fn a_green_round_whose_land_is_gone_or_ended_pages_naming_what_it_last_did() {
+    let none = page(&green_with(None)).expect("no land effect is running");
+    assert!(none.contains("no land effect is running"), "{none}");
+    let mut ended = landing_at(9_999);
+    ended.ended = true;
+    let line = page(&green_with(Some(ended))).expect("ended without landing");
+    assert!(line.contains("ended without landing (last step landing)"), "{line}");
+    let silent = page(&green_with(Some(landing_at(9_000)))).expect("silent");
+    assert!(silent.contains("went silent") && silent.contains("step landing"), "{silent}");
+}
+
+#[test_id(tcgbrdt)]
+#[test]
+fn a_batch_rows_progress_land_record_is_read_as_the_rounds_landing() {
+    let row = serde_json::json!({
+        "repo": "r", "batch_id": "g1", "state": "GREEN", "last_at": "9000",
+        "progress": {"land": {"step": "landing", "at": 9990, "due_s": 30}},
+    });
+    let got = rows::unlanded_rounds(&[row], 10_000);
+    assert_eq!(got[0].landing, Some(landing_at(9_990)));
 }
 
 #[test_id(tbjkbve)]
@@ -911,6 +986,7 @@ fn the_counts_are_made_from_the_declared_reads_with_held_rework_and_parked_rows_
             head: "g1-head".into(),
             age_s: 10_000 - 9700,
             refusal: None,
+            landing: None,
         }]
     );
     assert_eq!(snap.oldest_round, Some(100));

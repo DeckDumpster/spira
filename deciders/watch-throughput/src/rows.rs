@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
+use batcher_pure::landing::{self, LandProgress};
 use watcher_pure::dependency;
 
 pub use crate::watch_transitions::store_blocks;
@@ -178,7 +179,18 @@ pub fn unlanded_rounds(batches: &[Value], now: u64) -> Vec<Unlanded> {
                 head: b["head"].as_str().unwrap_or_default().to_string(),
                 age_s: now.saturating_sub(last),
                 refusal: None,
+                landing: landing_of(b),
             })
         })
         .collect()
+}
+
+/// The land effect's record on a batch row's progress, which the store may print as a string.
+fn landing_of(batch: &Value) -> Option<LandProgress> {
+    let progress = &batch["progress"];
+    let parsed = progress
+        .as_str()
+        .and_then(|s| serde_json::from_str::<Value>(s).ok());
+    let land = parsed.as_ref().unwrap_or(progress).get(landing::KEY)?;
+    serde_json::from_value(land.clone()).ok()
 }
