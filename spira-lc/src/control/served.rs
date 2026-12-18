@@ -264,6 +264,7 @@ pub(crate) struct StoreEdge {
     pub path: String,
     pub history_bytes: usize,
     pub wal_line_bytes: u64,
+    pub change_values: bool,
     pub max_read_ms: u64,
     pub slow_query: std::time::Duration,
     pub lock_floor_ms: u64,
@@ -283,6 +284,10 @@ impl StoreEdge {
                 "SPIRA_LC_HISTORY_RING_BYTES",
             )?,
             wal_line_bytes: spira_config::process::cfg_parse::<u64>("SPIRA_LC_WAL_LINE_BYTES")?,
+            change_values: spira_config::process::cfg_parse::<crate::control::served::Switch>(
+                "SPIRA_LC_CHANGE_VALUES",
+            )?
+            .0,
             max_read_ms: max_read_ms()?,
             metrics_endpoint: cfg("SPIRA_METRICS_ENDPOINT").ok(),
             slow_query: crate::slow::threshold_from(cfg("SPIRA_SLOW_QUERY_MS"))?,
@@ -298,6 +303,19 @@ impl StoreEdge {
 /// The store the config declares, resolved to its edges: `None` while the key is unset.
 pub(crate) fn configured_edge(serving: bool) -> Option<Result<StoreEdge, String>> {
     Some(store_path()?.and_then(|p| StoreEdge::from_process(&p, serving)))
+}
+
+pub(crate) struct Switch(bool);
+
+impl std::str::FromStr for Switch {
+    type Err = String;
+    fn from_str(v: &str) -> Result<Self, String> {
+        match v.trim() {
+            "1" | "true" => Ok(Switch(true)),
+            "0" | "false" => Ok(Switch(false)),
+            o => Err(format!("{o:?} is not a boolean")),
+        }
+    }
 }
 
 fn open(path: &str) -> Result<Store<Served>, String> {
@@ -336,6 +354,7 @@ fn open_with(edge: &StoreEdge) -> Result<Store<Served>, String> {
         return Err("SPIRA_VICTORIALOGS_URL is empty: every transition is shipped there and there is no fallback".into());
     }
     Ok(Store::new(contract, floor)
+        .with_change_values(edge.change_values)
         .with_shipper(spira_otel::vlogs::Shipper::start(&edge.logs_url))
         .with_metrics(sink)
         .with_refs(Arc::new(crate::bd::external_ref_of)))

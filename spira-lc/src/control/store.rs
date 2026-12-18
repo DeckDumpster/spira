@@ -83,6 +83,8 @@ pub struct Store<B: Backend> {
     refs: Option<ExternalRefs>,
     /// Where every applied transition and claim goes to be published to the broker.
     bridge: std::sync::OnceLock<bridge::Outbox>,
+    /// Whether filing and the direct writes keep their old and new values in the change they commit.
+    change_values: bool,
 }
 
 /// `Ok(None)` when the bead has no reference; `Err` when the content store could not answer.
@@ -143,6 +145,19 @@ fn audit(
 /// `events/<rev>`'s `refused` says.
 fn evidence(then: &[Audit], els: &[Audit]) -> Value {
     serde_json::json!({ "then": then, "else": els })
+}
+
+/// The `machine` of an audit that records a change and is no transition.
+pub(crate) const ITEM_CHANGE: &str = "item";
+
+/// `req` for a txn that carries `audits` as its evidence, or as it was when there are none.
+pub(super) fn change_request(req: &Request, part: &str, audits: &[Audit]) -> Request {
+    let evidence = if audits.is_empty() {
+        Value::Null
+    } else {
+        evidence(audits, &[])
+    };
+    sub_request(req, part, evidence)
 }
 
 fn object_like(prev: &Item, data: Value) -> Object {
@@ -287,7 +302,38 @@ impl<B: Backend> Store<B> {
             metrics: None,
             refs: None,
             bridge: Default::default(),
+            change_values: false,
         }
+    }
+
+    pub fn with_change_values(mut self, on: bool) -> Self {
+        self.change_values = on;
+        self
+    }
+
+    /// The audit of a change to `id` that no machine event carries; `None` while the switch is off.
+    pub(super) fn change_audit(
+        &self,
+        id: &str,
+        state: BeadState,
+        what: &str,
+        old: Value,
+        new: Value,
+        actor: &str,
+    ) -> Option<Audit> {
+        self.change_values.then(|| Audit {
+            machine: ITEM_CHANGE.into(),
+            lc_key: id.into(),
+            event: what.into(),
+            expect: state.as_str().into(),
+            from_state: state.as_str().into(),
+            to_state: state.as_str().into(),
+            applied: true,
+            refusal: None,
+            evidence: serde_json::json!({ what: { "old": old, "new": new } }),
+            actor: actor.into(),
+            at: (self.contract.wall_ms() / 1000) as i64,
+        })
     }
 
     /// This store enqueues a GitHub closeout for every bead whose reference `refs` reads.
@@ -803,6 +849,14 @@ impl<B: Backend> Store<B> {
             if let Some(tip) = submitted_tip {
                 audits.push(born_submit_audit(id, tip, born.updated_at, &req.actor));
             }
+            audits.extend(self.change_audit(
+                id,
+                born.row.state,
+                "Filed",
+                Value::Null,
+                serde_json::json!({ "repo": born.repo, "state": born.row.state.as_str() }),
+                &req.actor,
+            ));
             // A birth with no audit has no history entry, and `create` writes nothing on a lost race.
             let mut t = Txn::new().when(Compare::ModRev(key.clone(), None));
             let mut record = born.clone();
@@ -845,7 +899,11 @@ impl<B: Backend> Store<B> {
         let planned_at = self.contract.head()?;
         let entry = |id: &str| keys::history_entry(id, planned_at, &sub.id);
         for id in audited_ids(then) {
-            if then.iter().filter(|a| a.lc_key == id).all(is_applied_renew) {
+            let own = then.iter().filter(|a| a.lc_key == id);
+            if own
+                .into_iter()
+                .all(|a| is_applied_renew(a) || a.machine == ITEM_CHANGE)
+            {
                 continue;
             }
             t = t.put(&entry(id), history_value(id, then, None)?);
