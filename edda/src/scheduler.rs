@@ -277,13 +277,13 @@ fn by_event_id(logs: &Logs, ids: &[String]) -> Result<Vec<EventRecord>, String> 
 }
 
 /// The id the engine gives a request's outcome: a long one is cut and given a digest.
-fn outcome_of(request: &str) -> String {
+pub fn outcome_of(request: &str) -> String {
     runtime::event::derive_id(format!("{request}/outcome"))
 }
 
-/// Adds the causes the read span left out, and the answers to what it saw asked, so that what
+/// Adds the causes the read span left out, the requests that `asked` names, and the answers to what it saw asked, so that what
 /// is counted missing is missing from the history and not merely from the read.
-pub fn close(logs: &Logs, records: &mut Vec<EventRecord>) -> Result<(), String> {
+pub fn close(logs: &Logs, records: &mut Vec<EventRecord>, asked: &[String]) -> Result<(), String> {
     let mut have: HashSet<String> = records.iter().map(|r| r.event_id.clone()).collect();
     let answers: Vec<String> = records
         .iter()
@@ -292,6 +292,7 @@ pub fn close(logs: &Logs, records: &mut Vec<EventRecord>) -> Result<(), String> 
         .filter(|id| !have.contains(id))
         .collect();
     let mut wanted = answers;
+    wanted.extend(asked.iter().cloned());
     wanted.extend(records.iter().map(|r| r.cause.clone()));
     let mut asked = HashSet::new();
     for _ in 0..HOPS {

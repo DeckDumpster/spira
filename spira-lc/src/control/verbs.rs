@@ -424,6 +424,9 @@ fn audits<B: Backend>(store: &Store<B>, args: &[String], now: i64) -> Result<Str
         if let Value::Object(audit) = encode(&l.audit).map_err(|e| e.to_string())? {
             row.extend(audit);
         }
+        if let Some(because) = &l.because {
+            row.insert("because".into(), because.as_str().into());
+        }
         rows.push(Value::Object(row));
     }
     let mut answer = json!({ "rows": rows });

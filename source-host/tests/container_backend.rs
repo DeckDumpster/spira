@@ -73,6 +73,7 @@ fn ask(host: &Real, fact: &str, input: &str) -> Response {
         input: input.into(),
         now_ms: 5_000,
         deadline_ms: 60_000,
+        because: None,
     };
     let mut out = vec![];
     let line = format!("{}\n", serde_json::to_string(&request).unwrap());

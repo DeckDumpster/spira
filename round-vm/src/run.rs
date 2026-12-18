@@ -814,31 +814,12 @@ macro_rules! test_docker_fn {
     echo "round-vm: FAULT: $out" >&2
     return 3
 }
-# One removal command for each thing the daemon holds, containers sorting before their images.
-daemon_holds() {
-    local client="${daemon_bin:+$daemon_bin/}docker" c i v
-    c="$(timeout 60 "$client" -H "$daemon_host" ps --all --quiet --no-trunc)" &&
-        i="$(timeout 60 "$client" -H "$daemon_host" images --quiet --no-trunc)" &&
-        v="$(timeout 60 "$client" -H "$daemon_host" volume ls --quiet)" || return
-    { [ -z "$c" ] || printf 'rm --force --volumes %s\n' $c
-      [ -z "$i" ] || printf 'rmi --force %s\n' $i
-      [ -z "$v" ] || printf 'volume rm --force %s\n' $v; } | LC_ALL=C sort -u
-}
-# Removes what appeared since $1 was listed, under the daemon's lock: what others made stays.
-daemon_clear() {
-    local client="${daemon_bin:+$daemon_bin/}docker" now removal
-    now="$(daemon_holds)" || { echo "round-vm: $daemon_host did not list what it holds; nothing removed" >&2; return 0; }
-    LC_ALL=C comm -13 <(printf '%s\n' "$1") <(printf '%s\n' "$now") | while read -r removal; do
-        [ -z "$removal" ] || timeout 60 "$client" -H "$daemon_host" $removal >&2 || true
-    done
-}
 daemon_tests() {
     [ -n "$daemon_host" ] || return 0
-    local rc=0 held listed=1
+    local rc=0
     test_daemon_lock "$daemon_host" "a round's daemon tests ${round_batch:-}" "#,
             spira_config::test_daemon_wait_secs!(),
             r#" || { rc=$?; echo "$test_daemon_refusal" > "$HOME/round-daemon-refusal"; return "$rc"; }
-    held="$(daemon_holds)" || listed=0
     SPIRA_TEST_DOCKER_HOST="$daemon_host" SPIRA_TEST_DOCKER_BIN="$daemon_bin" test_env "#,
             spira_config::unit_tier_integration!(
                 "\"$HOME/round-nextest.toml\"",
@@ -846,7 +827,7 @@ daemon_tests() {
                 "$daemon_scope"
             ),
             r#" --features round-vm/docker-rootless -E 'test(~rootless_docker::)' --no-tests=fail "$@" 9<&- || rc=$?
-    [ "$listed" -eq 0 ] || daemon_clear "$held"
+    "${daemon_bin:+$daemon_bin/}docker" -H "$daemon_host" system prune --force --volumes >&2 || true
     test_daemon_unlock
     return "$rc"
 }
@@ -6783,11 +6764,10 @@ mod tests {
         let image = system_paths::round_docker_host!();
         let host = "unix:///srv/run/test-docker/spira-test-docker.sock";
         for (path, out_file) in [(only, Some("round-integration-tests.log")), (full, None)] {
-            for (options, expected, named, listable) in [
-                ("[name=rootless]", 0, None, true),
-                ("[name=rootless]", 0, Some(host), true),
-                ("[name=rootless]", 0, None, false),
-                ("[name=seccomp]", 3, None, true),
+            for (options, expected, named) in [
+                ("[name=rootless]", 0, None),
+                ("[name=rootless]", 0, Some(host)),
+                ("[name=seccomp]", 3, None),
             ] {
                 let d = TempDir::new();
                 fs::create_dir_all(d.path().join("round-vm")).unwrap();
@@ -6798,24 +6778,16 @@ mod tests {
                 .unwrap();
                 testkit::write_exe(
                     d.path().join("docker"),
-                    &format!("#!/bin/bash\necho \"$2\" > \"$HOME/asked\"\necho \"$*\" >> \"$HOME/calls\"\ncase \"$3\" in\nrun) echo '50000 100000' ;;\nps|images|volume) [ -e \"$HOME/unlisted\" ] && rm \"$HOME/unlisted\" && exit 1; cat \"$HOME/$3\" 2>/dev/null; exit 0 ;;\n*) echo '{options}' ;;\nesac\n"),
+                    &format!("#!/bin/bash\necho \"$2\" > \"$HOME/asked\"\necho \"$*\" >> \"$HOME/calls\"\n[ \"$3\" = run ] && echo '50000 100000' || echo '{options}'\n"),
                 );
-                for kind in ["ps", "images", "volume"] {
-                    fs::write(d.path().join(kind), format!("others-{kind}\n")).unwrap();
-                }
-                if !listable {
-                    fs::write(d.path().join("unlisted"), "").unwrap();
-                }
                 let script = format!(
-                    "set -uo pipefail\nphase() {{ :; }}\nphase_failed() {{ :; }}\nwrite_round_nextest_config() {{ :; }}\nwrite_integration_timings() {{ :; }}\ntest_env() {{ echo \"ran $* for=${{SPIRA_TEST_DOCKER_HOST:-}}\"; [ -z \"${{SPIRA_TEST_DOCKER_HOST:-}}\" ] || for k in ps images volume; do echo \"made-$k\" >> \"$HOME/$k\"; done; }}\nkill() {{ echo \"killed $*\"; }}\nonly=integration-tests sampler_pid=sampler\n{}\n{path}\n",
+                    "set -uo pipefail\nphase() {{ :; }}\nphase_failed() {{ :; }}\nwrite_round_nextest_config() {{ :; }}\nwrite_integration_timings() {{ :; }}\ntest_env() {{ echo \"ran $* for=${{SPIRA_TEST_DOCKER_HOST:-}}\"; }}\nkill() {{ echo \"killed $*\"; }}\nonly=integration-tests sampler_pid=sampler\n{}\n{path}\n",
                     [
                         "test_daemon_holder",
                         "test_daemon_lock",
                         "test_daemon_unlock",
                         "test_daemon_unready",
                         "test_docker_ready",
-                        "daemon_holds",
-                        "daemon_clear",
                         "daemon_tests",
                         "listed_names",
                         "container_step",
@@ -6853,20 +6825,9 @@ mod tests {
                         panic!("{said} {err}")
                     };
                     let calls = fs::read_to_string(d.path().join("calls")).unwrap();
-                    let removed: Vec<_> = calls
-                        .lines()
-                        .filter_map(|l| l.split_once(' ')?.1.split_once(' ').map(|w| w.1))
-                        .filter(|c| c.contains("rm") && c.contains("--force"))
-                        .collect();
-                    let made: &[&str] = &[
-                        "rm --force --volumes made-ps",
-                        "rmi --force made-images",
-                        "volume rm --force made-volume",
-                    ];
-                    assert_eq!(
-                        removed,
-                        if listable { made } else { &[] },
-                        "the pass removes what appeared and nothing else: {calls}"
+                    assert!(
+                        calls.trim_end().ends_with("system prune --force --volumes"),
+                        "what the tests left stays on the daemon: {calls}"
                     );
                     assert!(daemons.contains("--no-tests=fail"), "{daemons}");
                     assert!(others.ends_with("for="), "the daemon reached: {others}");

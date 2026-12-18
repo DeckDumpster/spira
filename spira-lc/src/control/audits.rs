@@ -23,6 +23,8 @@ pub const AUDIT_SCAN_KEYS: usize = 1_000;
 pub struct Logged {
     pub rev: u64,
     pub audit: Audit,
+    /// What asked for the change, where its txn kept it.
+    pub because: Option<String>,
 }
 
 #[derive(Debug)]
@@ -203,7 +205,11 @@ impl<B: Backend> Store<B> {
                     d["seq"].as_u64(),
                     serde_json::from_value::<Audit>(d["audit"].clone()),
                 ) {
-                    audits.push(Logged { rev: seq, audit });
+                    audits.push(Logged {
+                        rev: seq,
+                        audit,
+                        because: None,
+                    });
                 }
             }
             let last = page.last().and_then(|i| i.value.data["seq"].as_u64());
@@ -225,9 +231,11 @@ impl<B: Backend> Store<B> {
                 .contract()
                 .range_at(EVENTS_PREFIX, cursor.as_deref(), want, head)?;
             for item in &page {
+                let because = item.value.data["because"].as_str().map(String::from);
                 audits.extend(branch_audits(item).into_iter().map(|audit| Logged {
                     rev: item.mod_rev.main,
                     audit,
+                    because: because.clone(),
                 }));
             }
             if page.len() < want {

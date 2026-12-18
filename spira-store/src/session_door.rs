@@ -122,6 +122,8 @@ struct Shared {
     upstream: PathBuf,
     shut: Arc<AtomicBool>,
     made: Mutex<BTreeSet<String>>,
+    /// Where the session's calls and what the store answered them are kept for `edda`.
+    asks: Option<PathBuf>,
 }
 
 impl SessionDoor {
@@ -138,6 +140,19 @@ impl SessionDoor {
         binding: Binding,
         before_submit: Option<BeforeSubmit>,
         checks: Option<AnswerChecks>,
+    ) -> Result<SessionDoor, String> {
+        Self::open_asking(path, upstream, binding, before_submit, checks, None)
+    }
+
+    /// [`open_with`](Self::open_with), naming each write the session makes to the store and
+    /// keeping what it was answered in `asks`.
+    pub fn open_asking(
+        path: &Path,
+        upstream: &Path,
+        binding: Binding,
+        before_submit: Option<BeforeSubmit>,
+        checks: Option<AnswerChecks>,
+        asks: Option<PathBuf>,
     ) -> Result<SessionDoor, String> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)
@@ -161,6 +176,7 @@ impl SessionDoor {
             upstream: upstream.to_path_buf(),
             shut: Arc::clone(&shut),
             made: Mutex::new(BTreeSet::new()),
+            asks,
         });
         let accepting = std::thread::spawn(move || {
             for stream in listener.incoming() {
@@ -290,6 +306,7 @@ fn relay(shared: &Shared, client: UnixStream) {
             }
         }
     }
+    let call = asked(shared, &mut request);
     let Ok(mut service) = UnixStream::connect(&shared.upstream) else {
         return;
     };
@@ -303,7 +320,13 @@ fn relay(shared: &Shared, client: UnixStream) {
     }
     let mut answer = Vec::new();
     if service.read_to_end(&mut answer).is_err() || answer.is_empty() {
+        if let Some(call) = call {
+            call.keep(None);
+        }
         return;
+    }
+    if let Some(call) = call {
+        call.keep(Some(&answer));
     }
     if request.argv.first().map(String::as_str) == Some("work") {
         if let Some(id) = queued_in(&answer) {
@@ -315,6 +338,88 @@ fn relay(shared: &Shared, client: UnixStream) {
         }
     }
     let _ = (&client).write_all(&answer);
+}
+
+/// Verbs that only read: a call of one is not a thing the store was asked to change.
+const READ_VERBS: &[&str] = &[
+    "show",
+    "logs",
+    "read",
+    "list",
+    "search",
+    "open-items",
+    "census",
+    "cite-check",
+];
+
+/// A write the session sent, named by the id it was sent under.
+struct Call<'a> {
+    shared: &'a Shared,
+    id: String,
+    verb: String,
+    at_ms: u64,
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Names `request` to the store as the call it is, when it is a write under a request id.
+fn asked<'a>(shared: &'a Shared, request: &mut Request) -> Option<Call<'a>> {
+    shared.asks.as_ref()?;
+    let [work, _, verb, ..] = request.argv.as_slice() else {
+        return None;
+    };
+    if work != "work" || READ_VERBS.contains(&verb.as_str()) {
+        return None;
+    }
+    let head: serde_json::Value = serde_json::from_str(request.line.trim()).ok()?;
+    let id = format!("work:{}", head["request_id"].as_str()?);
+    request.line = format!(
+        "{}\n",
+        crate::lc_call::with_because(request.line.trim().into(), &id)
+    );
+    Some(Call {
+        shared,
+        id,
+        verb: verb.clone(),
+        at_ms: now_ms(),
+    })
+}
+
+impl Call<'_> {
+    /// Keeps that the call was made, and, from the reply `answer` when there was one, what the
+    /// store made of it. A service that keeps no asker answers with no numbers, and nothing
+    /// is kept of the answer.
+    fn keep(&self, answer: Option<&[u8]>) {
+        let Some(file) = &self.shared.asks else {
+            return;
+        };
+        let b = &self.shared.binding;
+        let head = answer
+            .and_then(|a| a.split(|c| *c == b'\n').next())
+            .and_then(|l| serde_json::from_slice::<serde_json::Value>(l).ok());
+        let made = head.as_ref().and_then(crate::lc_call::made_of);
+        if answer.is_some() && made.is_none() {
+            return;
+        }
+        let line = |kind: &str, at: u64| {
+            serde_json::json!({
+                "id": self.id, "kind": kind, "at": at, "who": b.persona, "item": b.item,
+                "verb": self.verb,
+            })
+        };
+        crate::askers::append(file, &line("asked", self.at_ms));
+        if let (Some(head), Some((revs, seen))) = (&head, made) {
+            let mut answered = line("answered", now_ms());
+            answered["code"] = head["exit_code"].clone();
+            answered["revs"] = revs.into();
+            answered["seen"] = seen.into();
+            crate::askers::append(file, &answered);
+        }
+    }
 }
 
 /// The request with the ask's identity added to its argv, after the verb.
@@ -500,6 +605,10 @@ mod tests {
     }
 
     fn rig_before(answer: Vec<u8>, before: Option<BeforeSubmit>) -> Rig {
+        rig_asking(answer, before, false)
+    }
+
+    fn rig_asking(answer: Vec<u8>, before: Option<BeforeSubmit>, asking: bool) -> Rig {
         let dir = testkit::TempDir::new("session-door");
         let upstream = dir.join("lc.sock");
         let service = UnixListener::bind(&upstream).unwrap();
@@ -528,7 +637,7 @@ mod tests {
             }
         });
         let path = dir.join("door.sock");
-        let door = SessionDoor::open_with(
+        let door = SessionDoor::open_asking(
             &path,
             &upstream,
             Binding {
@@ -538,6 +647,7 @@ mod tests {
             },
             before,
             None,
+            asking.then(|| dir.join("sp-a.asks")),
         )
         .unwrap();
         Rig {
@@ -564,6 +674,92 @@ mod tests {
         let text = String::from_utf8_lossy(answer).into_owned();
         assert!(text.starts_with("{\"exit_code\":3,"), "{text}");
         text
+    }
+
+    fn made(revs: &[u64], seen: u64) -> Vec<u8> {
+        let head = serde_json::json!({"exit_code": 0, "len": 2, "revs": revs, "seen": seen});
+        format!("{head}\nok").into_bytes()
+    }
+
+    fn asks_of(rig: &Rig) -> Vec<serde_json::Value> {
+        std::fs::read_to_string(rig._dir.join("sp-a.asks"))
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    fn write(id: &str, verb: &str) -> Vec<u8> {
+        let head = serde_json::json!({
+            "argv": ["work", "sp-a", verb, "--actor", "builder"], "request_id": id,
+        });
+        format!("{head}\n").into_bytes()
+    }
+
+    #[test_id(t9m4ghz)]
+    #[test]
+    fn a_write_crosses_the_door_named_by_its_request_id_and_the_door_keeps_what_it_was_answered() {
+        let rig = rig_asking(made(&[7, 8], 8), None, true);
+        send(&rig.path, &write("c1", "submit"));
+        let sent: serde_json::Value = serde_json::from_slice(&rig.seen.recv().unwrap()).unwrap();
+        assert_eq!(sent["because"], "work:c1");
+        assert_eq!(sent["request_id"], "c1");
+        let kept = asks_of(&rig);
+        assert_eq!(
+            kept.iter()
+                .map(|k| k["kind"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["asked", "answered"]
+        );
+        assert_eq!(
+            (kept[0]["id"].as_str(), kept[0]["verb"].as_str()),
+            (Some("work:c1"), Some("submit"))
+        );
+        assert_eq!(kept[1]["revs"], serde_json::json!([7, 8]));
+        assert_eq!(
+            (kept[1]["seen"].as_u64(), kept[1]["who"].as_str()),
+            (Some(8), Some("builder"))
+        );
+    }
+
+    #[test_id(tj3c8kd)]
+    #[test]
+    fn a_read_is_not_named_and_a_service_that_names_no_numbers_leaves_nothing_kept() {
+        let rig = rig_asking(made(&[], 0), None, true);
+        send(&rig.path, &write("r1", "show"));
+        let sent: serde_json::Value = serde_json::from_slice(&rig.seen.recv().unwrap()).unwrap();
+        assert!(sent.get("because").is_none(), "{sent}");
+        assert!(asks_of(&rig).is_empty());
+        let off = rig_asking(answered("ok", ""), None, true);
+        send(&off.path, &write("c2", "done"));
+        let sent: serde_json::Value = serde_json::from_slice(&off.seen.recv().unwrap()).unwrap();
+        assert_eq!(
+            sent["because"], "work:c2",
+            "the call is still relayed, named"
+        );
+        assert!(
+            asks_of(&off).is_empty(),
+            "nothing was told back, so nothing is kept"
+        );
+    }
+
+    #[test_id(tf7y1nb)]
+    #[test]
+    fn a_refused_write_is_kept_as_refused_with_no_numbers_and_a_lost_reply_as_an_ask_alone() {
+        let refused = {
+            let head = serde_json::json!({"exit_code": 3, "len": 1, "revs": [], "seen": 40});
+            format!("{head}\nx").into_bytes()
+        };
+        let rig = rig_asking(refused, None, true);
+        send(&rig.path, &write("c3", "done"));
+        let kept = asks_of(&rig);
+        assert_eq!(kept[1]["code"], 3);
+        assert_eq!(kept[1]["revs"], serde_json::json!([]));
+        let lost = rig_asking(Vec::new(), None, true);
+        send(&lost.path, &write("c4", "done"));
+        let kept = asks_of(&lost);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0]["kind"], "asked");
     }
 
     #[test_id(tuoaw57)]

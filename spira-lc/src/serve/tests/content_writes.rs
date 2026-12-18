@@ -265,6 +265,7 @@ fn a_primitives_body_is_inlined_as_its_json() {
         caller: Default::default(),
         task: None,
         request_id: None,
+        because: None,
     };
     super::answer(
         req,
@@ -302,6 +303,7 @@ fn a_work_requests_body_becomes_its_stdin_trailer_before_actor() {
         caller: Default::default(),
         task: None,
         request_id: None,
+        because: None,
     };
     let mut run = |req| {
         super::answer(

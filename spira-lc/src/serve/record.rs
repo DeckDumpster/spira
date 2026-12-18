@@ -63,6 +63,7 @@ fn line(id: &str, e: Option<&Entry>, at_ms: u64) -> String {
         }) => serde_json::json!({
             "id": id, "at": at_ms, "k": "answer",
             "code": a.code, "stdout": a.stdout, "stderr": a.stderr,
+            "revs": a.made.as_ref().map(|m| &m.revs), "seen": a.made.as_ref().map(|m| m.seen),
         }),
     };
     format!("{v}\n")
@@ -86,6 +87,17 @@ fn parse(text: &str) -> Vec<Parsed> {
                     code: v["code"].as_i64()? as i32,
                     stdout: v["stdout"].as_str()?.to_string(),
                     stderr: v["stderr"].as_str()?.to_string(),
+                    made: v["seen"].as_u64().map(|seen| {
+                        Box::new(state_store::asked::Made {
+                            revs: v["revs"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(serde_json::Value::as_u64)
+                                .collect(),
+                            seen,
+                        })
+                    }),
                     ..Default::default()
                 }),
                 _ => return None,

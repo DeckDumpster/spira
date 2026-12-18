@@ -59,7 +59,6 @@ pub fn try_socket(args: &[String]) -> Option<(i32, String)> {
         Some("serve")
             | Some("admin-create-store")
             | Some("admin-store")
-            | Some("admin-history")
             | Some("admin-close-root")
             | Some("admin-provision-reader")
             | Some("admin-provision-writer")
@@ -303,7 +302,6 @@ mod tests {
         for verb in [
             "admin-create-store",
             "admin-store",
-            "admin-history",
             "admin-close-root",
             "admin-provision-reader",
             "admin-provision-writer",

@@ -718,6 +718,7 @@ fn a_request_logs_its_own_verb_and_caller_for_a_query_made_before_any_dispatch()
             caller: Default::default(),
             task: None,
             request_id: None,
+            because: None,
         };
         let now = std::time::Instant::now();
         super::call_request(
@@ -781,6 +782,7 @@ fn a_slow_work_request_names_its_lane_verb_in_the_log_and_on_the_span_and_counts
         caller: Default::default(),
         task: None,
         request_id: None,
+        because: None,
     };
     let now = std::time::Instant::now();
     let called = super::call_request(
@@ -953,6 +955,7 @@ fn a_cut_requests_span_times_every_phase_open_at_the_cut_not_where_the_abandoned
         caller: Default::default(),
         task: None,
         request_id: None,
+        because: None,
     };
     let now = std::time::Instant::now();
     let called = super::super::call_request(
@@ -1061,6 +1064,7 @@ fn each_served_call_yields_its_own_time_and_wait_by_verb_and_caller() {
             caller: Default::default(),
             task: None,
             request_id: None,
+            because: None,
         };
         let now = std::time::Instant::now();
         let accepted = now.checked_sub(waited).unwrap();

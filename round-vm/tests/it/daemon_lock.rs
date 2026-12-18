@@ -26,7 +26,6 @@ const LOCK: [&str; 3] = [
     "test_daemon_lock",
     "test_daemon_unlock",
 ];
-const TESTS: [&str; 3] = ["daemon_holds", "daemon_clear", "daemon_tests"];
 
 /// A daemon's socket directory and a `docker` client that logs where each call starts and ends.
 struct Daemon {
@@ -68,7 +67,7 @@ impl Daemon {
     }
 
     fn daemon_tests(&self, invocation: &str, edit: impl Fn(String) -> String) -> Command {
-        let fns = edit(functions(&LOCK) + &functions(&TESTS));
+        let fns = edit(functions(&LOCK) + &script_fn("daemon_tests"));
         self.round(
             invocation,
             &format!(
@@ -80,7 +79,7 @@ impl Daemon {
 
 #[test_id(t82ttxd)]
 #[test]
-fn a_second_rounds_daemon_tests_make_no_call_until_the_first_has_cleared() {
+fn a_second_rounds_daemon_tests_make_no_call_until_the_first_has_pruned() {
     let daemon = Daemon::new();
     let inside = fifo(daemon.dir.join("in"));
     let go = fifo(daemon.dir.join("go"));
@@ -99,17 +98,18 @@ fn a_second_rounds_daemon_tests_make_no_call_until_the_first_has_cleared() {
     assert!(second.wait().unwrap().success(), "{line}{rest}");
     let calls = std::fs::read_to_string(daemon.dir.join("calls")).unwrap();
     let order: Vec<&str> = calls.lines().collect();
-    let round = |who: &str| {
-        let list = ["ps", "images", "volume"];
-        list.into_iter()
-            .chain(["run-tests"])
-            .chain(list)
-            .flat_map(move |call| [format!("start {who} {call}"), format!("end {who} {call}")])
-            .collect::<Vec<_>>()
-    };
     assert_eq!(
         order,
-        [round("first"), round("second")].concat(),
+        [
+            "start first run-tests",
+            "end first run-tests",
+            "start first system",
+            "end first system",
+            "start second run-tests",
+            "end second run-tests",
+            "start second system",
+            "end second system",
+        ],
         "{line}{rest}"
     );
     assert!(
@@ -167,7 +167,7 @@ fn the_tests_daemon_tests_starts_are_covered_by_its_lock() {
         daemon.dir.join("cargo/bin/cargo"),
         "#!/bin/bash\nset -e\n. \"$HOME/fns\"\ntest_daemon_lock \"$SPIRA_TEST_DOCKER_HOST\" nested 1\necho ran >> \"$HOME/nested\"\n",
     );
-    let fns = functions(&LOCK) + &script_fn("test_env") + &functions(&TESTS);
+    let fns = functions(&LOCK) + &script_fn("test_env") + &script_fn("daemon_tests");
 
     let out = daemon
         .round(
@@ -237,7 +237,7 @@ fn the_wait_for_the_daemon_is_not_counted_against_the_integration_phase_bound() 
     fifo(daemon.dir.join("said"));
     let held = File::open(daemon.socket_dir()).unwrap();
     held.lock().unwrap();
-    let fns = functions(&LOCK) + &functions(&TESTS) + &script_fn("test_phase_bound");
+    let fns = functions(&LOCK) + &script_fn("daemon_tests") + &script_fn("test_phase_bound");
     let mut round = daemon
         .round(
             "second",

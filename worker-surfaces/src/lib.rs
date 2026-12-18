@@ -62,18 +62,12 @@ pub fn serve(from: impl BufRead, mut to: impl Write, env: &Env) -> std::io::Resu
     for line in from.lines() {
         let line = line?;
         let response = match serde_json::from_str::<Request>(&line) {
-            Ok(request) => {
-                let said = answer(env, &request);
-                Response {
-                    id: request.id,
-                    ok: said.as_ref().ok().cloned(),
-                    err: said.err(),
-                }
-            }
+            Ok(request) => Response::to(&request, || answer(env, &request)),
             Err(e) => Response {
                 id: 0,
                 ok: None,
                 err: Some(format!("{NAME}: unreadable message: {e}")),
+                made: None,
             },
         };
         writeln!(
@@ -110,6 +104,7 @@ mod tests {
             input: String::new(),
             now_ms: 1_000,
             deadline_ms: 5_000,
+            because: None,
         };
         let mut out = vec![];
         serve(
@@ -135,6 +130,7 @@ mod tests {
             input: String::new(),
             now_ms: 1_000_000_000_000,
             deadline_ms: 5_000,
+            because: None,
         };
         let snap: deciders::cr_cadence::Snapshot =
             serde_json::from_str(&answer(&env, &request).unwrap()).unwrap();

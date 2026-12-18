@@ -493,7 +493,7 @@ fn a_held_watch_is_answered_when_the_server_is_told_to_stop() {
                 &req.argv,
                 crate::control::served::process().now(),
             );
-            super::write_raw(&stream, code, &out, "", false).unwrap();
+            super::write_raw(&stream, code, &out, "", false, None).unwrap();
         },
     );
     waiting
@@ -574,6 +574,7 @@ fn slow_call_lines(between: impl FnOnce()) -> String {
         caller: Default::default(),
         task: None,
         request_id: None,
+        because: None,
     };
     let peer = super::Peer {
         pid: None,

@@ -92,6 +92,7 @@ fn a_czar_content_write_is_judged_on_the_callers_variables_on_the_server() {
         caller: acting,
         task: None,
         request_id: None,
+        because: None,
     };
     let ans = super::answer(
         req,
@@ -195,7 +196,7 @@ fn a_min_rev_key_is_ignored_and_the_reply_header_names_no_revision() {
     );
 
     let (a, mut b) = std::os::unix::net::UnixStream::pair().unwrap();
-    super::write_response(&a, 0, "{}\n", "", false).unwrap();
+    super::write_response(&a, 0, "{}\n", "", false, None).unwrap();
     drop(a);
     let mut got = String::new();
     b.read_to_string(&mut got).unwrap();

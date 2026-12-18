@@ -241,7 +241,6 @@ pub fn dispatch(w: &World, cmd: &Cmd) -> i32 {
         Cmd::ToLocal { repo } => transition::to_local(w, repo.as_deref()),
         Cmd::ModeSwitch { repo, mode } => transition::mode_switch(w, repo, mode),
         Cmd::RollbackLocal { repo } => land::rollback_local(w, repo.as_deref()),
-        Cmd::ActivateLanded { repo } => land::activate_landed(w, repo.as_deref()),
         Cmd::RebaseWaiting { repo } => rebase::rebase_waiting(w, repo.as_deref()),
         Cmd::Round(r) => round::run(w, r),
     }

@@ -25,6 +25,9 @@ pub struct Audit {
     pub actor: String,
     /// Seconds since the epoch.
     pub at: u64,
+    /// What asked for the change, as the store kept it; none for a change from before that.
+    #[serde(default)]
+    pub because: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -153,7 +156,11 @@ pub fn entries(audits: &[Audit]) -> Vec<Entry> {
             Entry {
                 id: format!("{STORE}:{rev}"),
                 class: if refused { Class::Decided } else { Class::Done },
-                because: Vec::new(),
+                because: change[0]
+                    .because
+                    .iter()
+                    .map(|b| crate::askers::entry_of(b))
+                    .collect(),
                 seen: Some(rev),
                 at: Some(change[0].at * 1000),
                 who: change[0].actor.clone(),
@@ -256,6 +263,40 @@ mod tests {
         assert_eq!(got[999].what["rows"].as_array().unwrap().len(), 3);
     }
 
+    #[test_id(tc5m2xe)]
+    #[test]
+    fn a_change_names_what_asked_for_it_as_an_entry_and_an_old_change_names_none() {
+        let audit = |seq, because: Option<&str>| Audit {
+            seq,
+            machine: "bead".into(),
+            lc_key: "it-1".into(),
+            event: "E".into(),
+            from_state: "A".into(),
+            to_state: "B".into(),
+            applied: true,
+            refusal: Value::Null,
+            evidence: Value::Null,
+            actor: "d".into(),
+            at: seq,
+            because: because.map(String::from),
+        };
+        let asked = "local/watch.x/x.tick/17/4/t/1";
+        let got = entries(&[
+            audit(1, None),
+            audit(2, Some("work:call-1")),
+            audit(3, Some(asked)),
+        ]);
+        assert!(got[0].because.is_empty());
+        assert_eq!(got[1].because, ["work:call-1"]);
+        assert_eq!(got[2].because, [crate::scheduler::entry_id(asked)]);
+        let none: Audit = serde_json::from_value(json!({
+            "seq": 1, "machine": "bead", "lc_key": "k", "event": "E", "from_state": "A",
+            "to_state": "B", "applied": true, "actor": "d", "at": 1
+        }))
+        .unwrap();
+        assert_eq!(none.because, None, "a row from before this reads as it did");
+    }
+
     #[test_id(tw8d5ak)]
     #[test]
     fn what_was_live_and_which_rounds_an_item_was_in_come_from_the_changes() {
@@ -271,6 +312,7 @@ mod tests {
             evidence,
             actor: "d".into(),
             at: seq,
+            because: None,
         };
         let cut = json!({"Cut": {"batch_id": "round-1"}});
         let changes = [

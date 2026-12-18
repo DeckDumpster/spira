@@ -1253,6 +1253,7 @@ impl<B: Backend> Contract<B> {
                         .get("succeeded")
                         .and_then(|m| m.as_bool())
                         .unwrap_or(false);
+                    crate::asked::committed(main, ok, &req.evidence);
                     return Ok(Outcome::Already { rev: main, ok });
                 }
             }
@@ -1270,7 +1271,10 @@ impl<B: Backend> Contract<B> {
             };
             limits::check_bytes(rec.compare_bytes + staged_bytes(&staged))?;
             match self.commit(head, staged) {
-                Ok(rev) => return Ok(Outcome::Applied { rev, ok }),
+                Ok(rev) => {
+                    crate::asked::committed(rev, ok, &req.evidence);
+                    return Ok(Outcome::Applied { rev, ok });
+                }
                 Err(Error::Stale { .. }) => continue,
                 Err(e) => return Err(e),
             }
@@ -1304,10 +1308,13 @@ impl<B: Backend> Contract<B> {
             });
         }
         if rec.audited {
-            let record = serde_json::json!({
+            let mut record = serde_json::json!({
                 "actor": req.actor, "kind": req.kind, "evidence": req.evidence,
                 "request": req.id, "refused": !ok, "subs": subs, "at": self.ports.wall.now_ms(),
             });
+            if let Some(because) = crate::asked::because() {
+                record["because"] = because.into();
+            }
             staged.push(Staged {
                 key: events_key(main),
                 value: Some(Object::new(record)),

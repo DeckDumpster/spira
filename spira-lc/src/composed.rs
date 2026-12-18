@@ -786,7 +786,7 @@ pub fn write_cert_log(
     run_dir: Result<std::path::PathBuf, String>,
     now: i64,
 ) -> Option<String> {
-    let (what, detail) = ans.cert_log.as_ref()?;
+    let (what, detail) = &**ans.cert_log.as_ref()?;
     match run_dir {
         Ok(dir) => {
             crate::disk::log_line(

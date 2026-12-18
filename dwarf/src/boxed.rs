@@ -944,7 +944,11 @@ fn door(
             },
         }
     });
-    SessionDoor::open_with(
+    let asks = spira_config::process::cfg("SPIRA_RUN")
+        .ok()
+        .filter(|r| !r.is_empty())
+        .map(|r| spira_store::askers::path(Path::new(&r), &bx.bead));
+    SessionDoor::open_asking(
         &bx.state.join("sock/door.sock"),
         Path::new(&upstream),
         Binding {
@@ -954,6 +958,7 @@ fn door(
         },
         Some(fences),
         Some(checks),
+        asks,
     )
 }
 

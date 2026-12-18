@@ -20,6 +20,7 @@ fn ask(to: &mut UnixStream, from: &mut impl BufRead, id: u64, fact: &str, input:
         input: input.into(),
         now_ms,
         deadline_ms: 5_000,
+        because: None,
     };
     writeln!(to, "{}", serde_json::to_string(&request).unwrap()).unwrap();
     let mut line = String::new();

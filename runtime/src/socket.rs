@@ -224,8 +224,15 @@ pub fn lc_call_as(
         .set_read_timeout(Some(deadline))
         .and_then(|_| stream.set_write_timeout(Some(deadline)))
         .map_err(|e| down(&e))?;
+    let ask = ports::asker::current();
     let request = match task {
-        Some(task) => serde_json::to_string(&serde_json::json!({ "argv": argv, "task": task })),
+        Some(task) => {
+            let mut head = serde_json::json!({ "argv": argv, "task": task });
+            if let Some(ask) = &ask {
+                head["because"] = ask.because().into();
+            }
+            serde_json::to_string(&head)
+        }
         None => serde_json::to_string(argv),
     }
     .map_err(|e| RuntimeError::new(e.to_string()))?;
@@ -246,6 +253,11 @@ pub fn lc_call_as(
     let (Some(code), Some(len)) = (head["exit_code"].as_i64(), head["len"].as_u64()) else {
         return Err(lost("malformed reply"));
     };
+    if let (Some(ask), Some(revs), Some(seen @ 1..)) =
+        (&ask, head["revs"].as_array(), head["seen"].as_u64())
+    {
+        ask.hear(revs.iter().filter_map(serde_json::Value::as_u64), seen);
+    }
     let mut body = vec![0u8; len as usize];
     reader
         .read_exact(&mut body)

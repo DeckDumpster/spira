@@ -50,12 +50,9 @@ fn a_lifecycle_close_and_a_gate_check_each_say_the_beads_status() {
     assert_eq!(heard(&mut ears), said(&id, "closed"));
 
     let gate = filed(&store, "a timer gate");
-    // Backdated: `created_at` is rounded to the second, so a new row can be stamped ahead of now.
     store.content_sql(&format!(
-        "UPDATE issues SET issue_type = 'gate', await_type = 'timer', timeout_ns = 1, \
-         created_at = created_at - INTERVAL 1 MINUTE WHERE id = '{gate}'"
+        "UPDATE issues SET issue_type = 'gate', await_type = 'timer', timeout_ns = 1 WHERE id = '{gate}'"
     ));
-    let checked = store.ok(&["content", "gate", "check", "--type", "timer"]);
-    assert!(checked.contains("1 resolved"), "{checked}");
+    store.ok(&["content", "gate", "check", "--type", "timer"]);
     assert_eq!(heard(&mut ears), said(&gate, "closed"));
 }

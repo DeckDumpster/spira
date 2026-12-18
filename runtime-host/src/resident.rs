@@ -82,6 +82,7 @@ impl Handle {
                 input: m.input.clone(),
                 now_ms: m.now_ms,
                 deadline_ms: m.deadline_ms,
+                because: None,
             },
             reply,
         };
@@ -272,6 +273,7 @@ impl Resident {
                 input: String::new(),
                 now_ms: crate::programs::now_ms(),
                 deadline_ms: IO_BOUND.as_millis() as u64,
+                because: None,
             },
             reply: std_mpsc::channel().0,
         };

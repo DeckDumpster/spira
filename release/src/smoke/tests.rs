@@ -139,7 +139,6 @@ impl Fake {
                 ok(&format!("Created issue: {} — smoke\n", if self.filed.get() == 1 { "sp-abc123" } else { EXECUTOR_ITEM }))
             }
             ("spira-lc", ["history", id]) => ok(&self.history(id)),
-            ("spira-lc", ["content", "notes", _]) => ok("released-marker\n"),
             ("spira-lc", ["show", _]) if self.unclaimed => ok(r#"{"bead":{"id":"sp-abc123","state":"READY","holder":null,"holds":[]},"claim_view":{"verdict":"blocked","blockers":["sp-zzz"]}}"#),
             ("git", ["-C", _, "rev-parse", "origin/main"]) => ok("sha0\n"),
             ("git", ["-C", _, "log", "--oneline", b]) => ok(&format!("abc {}: probe\n", b.trim_start_matches("spira/"))),
@@ -186,7 +185,6 @@ fn opts(root: &TempDir) -> Opts {
     std::fs::write(root.join("managed-settings.json"), "{}").unwrap();
     let bin = root.join("tmp/releases/current/bin");
     std::fs::create_dir_all(&bin).unwrap();
-    std::fs::write(bin.join("saga-adapter"), "adapter").unwrap();
     for name in ["round-vm", "work"] {
         std::fs::write(bin.join(name), verneed_image(&[("GLIBC_2.35", false)])).unwrap();
     }
@@ -466,24 +464,6 @@ fn landed_needs_the_commit_on_origin_and_landed_in_history() {
     );
 }
 
-#[test_id(tq7k2xm)]
-#[test]
-fn a_session_step_that_fails_prints_what_the_session_said_and_why_it_was_released() {
-    let root = TempDir::new("smoke-said");
-    let run_dir = root.join("home/.local/share/spira/run");
-    std::fs::create_dir_all(&run_dir).unwrap();
-    std::fs::write(run_dir.join("sp-abc123.log"), "agent: I gave up\n").unwrap();
-    std::fs::write(run_dir.join("sp-abc123.saga"), "turn_ended-marker\n").unwrap();
-    let f = Fake {
-        reaches: "WORKING",
-        ..Fake::new()
-    };
-    let t = text(&run(&f, &opts(&root)).unwrap());
-    for want in ["agent: I gave up", "turn_ended-marker", "released-marker"] {
-        assert!(t.contains(want), "{want}: {t}");
-    }
-}
-
 struct Local {
     log: RefCell<Vec<String>>,
     smoke_rc: i32,
@@ -509,9 +489,6 @@ impl Host for Local {
             }
             ("git", _) if c.line().contains("status") => {
                 Out::stdout(0, if self.dirty { " M f\n" } else { "" })
-            }
-            ("bash", _) if c.line().contains("release-order.sh latest") => {
-                Out::stdout(0, "spira-0.1.2\n")
             }
             ("git", _) if c.line().contains("rev-parse HEAD") => {
                 Out::stdout(0, "0123456789abcdef0123456789abcdef01234567\n")
@@ -641,20 +618,6 @@ fn smoke_local_runs_the_inner_smoke_as_spirauser_under_a_bare_env_and_refuses_a_
         .expect("the inner run");
     assert!(
         run.contains("--user spirauser") && run.contains("smoke --tarball"),
-        "{run}"
-    );
-    let at = |what: &str| {
-        log.iter()
-            .position(|l| l.contains(what))
-            .unwrap_or_else(|| panic!("{what}: {log:?}"))
-    };
-    let built = at("release-files.sh prev-executor");
-    assert!(at("release-files.sh make ") < built && built < at("smoke --tarball"));
-    let line = &log[built];
-    assert!(line.contains("release-files.sh executor --from examples/linux-executor"));
-    assert!(line.ends_with(" spira-0.1.2"), "{line}");
-    assert!(
-        run.contains("--executor \"$4\"") && run.ends_with("/linux-executor"),
         "{run}"
     );
 
@@ -1265,15 +1228,6 @@ fn a_second_item_lands_through_the_registered_executor_and_both_items_pass() {
         register.line()
     );
     assert!(register.line().contains("--state"), "{}", register.line());
-    let host = root.join("tmp/executor-host");
-    let path = format!("PATH={}:{}", host.display(), system_paths::SYSTEM_PATH);
-    let command = format!("[\"{}/env\",\"{path}\"", system_paths::USR_BIN);
-    assert!(register.line().contains(&command), "{}", register.line());
-    let held: Vec<_> = std::fs::read_dir(&host)
-        .unwrap()
-        .map(|e| e.unwrap().file_name())
-        .collect();
-    assert_eq!(held, ["saga-adapter"]);
     assert!(log
         .iter()
         .any(|c| c.line().contains("persona.builder.executor independent")));

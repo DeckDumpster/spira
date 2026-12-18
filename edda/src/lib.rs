@@ -1,6 +1,7 @@
 //! An edda: what happened across Spira between two points, put together when asked from what
 //! each writer keeps. It reads and nothing decides by it. See README.md.
 
+pub mod askers;
 pub mod entry;
 pub mod git;
 pub mod order;
