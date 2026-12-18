@@ -5406,15 +5406,20 @@ fn detached_poll(
 
 /// What a detached `release activate` runs, so its failure is recorded by the unit itself: the
 /// caller that waits on it may be the very unit the activation restarts.
-const RECORD_FAULT: &str = r#"bin=$1; sha=$2; log=$3; marker=$4; exitfile=$5; shift 5
+const RECORD_FAULT: &str = r#"bin=$1; sha=$2; log=$3; marker=$4; exitfile=$5; queue=$6; repo=$7; busy=$8; shift 8
 "$bin" "$@"; rc=$?
 printf '%s\n' "$rc" > "$exitfile.new" && mv "$exitfile.new" "$exitfile"
 if [ "$rc" -eq 0 ]; then
   rm -f "$marker"
-else
+elif [ "$rc" -ne "$busy" ]; then
   { printf '%s release activate exited %s: ' "$sha" "$rc"
     awk 'NF { gsub(/^[ \t]+|[ \t]+$/, ""); printf "%s%s", sep, $0; sep = " | "; n++ } END { if (!n) printf "no output" }' "$log"
     printf '\n'; } > "$marker.new" && mv "$marker.new" "$marker"
+fi
+# An exit 0 that left `current` elsewhere rolled back; following up would activate it again.
+if [ "$rc" -eq 0 ] && [ "$(basename "$(readlink "${queue%/bin/queue}")")" != "$sha" ]; then exit 0; fi
+if [ "$rc" -ne "$busy" ] && [ -x "$queue" ]; then
+  "$queue" activate-landed "$repo" >> "$log" 2>&1
 fi
 exit "$rc"
 "#;
@@ -5431,12 +5436,26 @@ pub(crate) fn detached_argv(
             let mut argv: Vec<String> = ["sh", "-c", RECORD_FAULT, "record-fault"]
                 .map(String::from)
                 .to_vec();
+            let releases = args
+                .iter()
+                .position(|a| a == "--releases")
+                .and_then(|i| args.get(i + 1));
+            let queue = releases.map_or_else(String::new, |r| format!("{r}/current/bin/queue"));
+            // The marker is `<queue dir>/<repo>/deploy-fault`.
+            let repo = marker
+                .parent()
+                .and_then(Path::file_name)
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
             argv.extend([
                 bin,
                 sha.clone(),
                 log.display().to_string(),
                 marker.display().to_string(),
                 exit_record_path(log).display().to_string(),
+                queue,
+                repo,
+                release::activate::BUSY_STATUS.to_string(),
             ]);
             argv.extend(args.iter().cloned());
             argv

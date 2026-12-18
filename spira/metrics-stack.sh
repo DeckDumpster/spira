@@ -154,7 +154,8 @@ esac
 
 mkdir -p "$data/vm" "$data/logs" "$data/grafana" || exit 2
 if [ "$CTR_BACKEND" = podman ]; then
-    timeout 5 "${CTR[@]}" network create --ignore "$NETWORK" >/dev/null || exit 2
+    # The first call on a new store sets it up, which can take far longer than a later one.
+    timeout 60 "${CTR[@]}" network create --ignore "$NETWORK" >/dev/null || exit 2
 else
     # The units start together and docker has no --ignore: losing the race to create is not a failure.
     timeout 5 "${CTR[@]}" network inspect "$NETWORK" >/dev/null 2>&1 \

@@ -203,6 +203,8 @@ mod composed;
 mod content;
 mod content_sql;
 mod content_write;
+#[cfg(feature = "integration")]
+pub use content_write::script_as_read;
 mod filings;
 // Reached only with SPIRA_LC_STORE_PATH set; parts of it are used only by later verbs yet.
 mod admin_create_beads;
