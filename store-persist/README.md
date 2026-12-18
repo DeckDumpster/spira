@@ -17,6 +17,7 @@ The program is `store-persist <verb>`:
 | `pass` | One incremental copy of every database through the running server. `--offline` does it with the server stopped. |
 | `run` | The daemon: a pass every interval, plus upkeep. |
 | `gc --full` | A full collection of every live database, now, through the running server. |
+| `drop-tracking` | Once, after a fresh off-box backup: deletes every remote-tracking reference, collects in full, rebuilds the copy, and on success switches the drop on for the daily upkeep. |
 | `seed --from <dir>` | Builds the durable copy for the first time from a stopped data directory. |
 | `age` | Prints how long ago the newest finished pass began, pushes it as a gauge, and exits 1 past the bound. |
 | `note-stop` | The unit's stop step: when systemd's `$SERVICE_RESULT` is `oom-kill`, pushes the gauge `spira_store_oom_kill`. |
@@ -141,6 +142,12 @@ picked onto the side branch, and the served branch is then soft-reset onto it un
 leaves the working set alone, so a commit that slips in at the last moment leaves the log but not the data. A
 full garbage collection follows and the durable copy is rebuilt whatever its size, because a rewritten history
 shares no chunks with the old copy. A failed squash is abandoned and leaves the log as it was.
+
+A remote-tracking branch keeps everything it last saw reachable, however short `main`'s log is, and a collection's
+memory follows what is reachable. The daily upkeep leaves them alone until `store-persist drop-tracking` has run
+once without a failure; from then on it deletes them all (the remotes stay configured), then collects in full and
+rebuilds the copy as after a squash, whatever `keep` is. A failed drop is an upkeep failure and the collection
+still runs. A push or fetch brings them back until the next upkeep.
 
 **The rebuild.** A backup never sheds a chunk the live store has collected, so a copy only grows until it is
 rebuilt. The new copy is synced beside the old one without the lock, synced again under the lock to catch up,

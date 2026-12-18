@@ -183,6 +183,9 @@ impl Layout {
     pub fn upkeep(&self) -> PathBuf {
         self.root.join("upkeep.state")
     }
+    pub fn drop_tracking_on(&self) -> PathBuf {
+        self.root.join("drop-tracking.on")
+    }
     pub fn marker(&self) -> PathBuf {
         self.root.join("store-persist.id")
     }
@@ -896,6 +899,34 @@ fn squash_op(
     }
 }
 
+/// Drops what else keeps old history reachable. True when something was dropped, so only a full
+/// collection and a rebuilt copy shed it.
+fn drop_tracking(
+    cfg: &Config,
+    dolt: &dyn Dolt,
+    conn: &Conn,
+    db: &str,
+    out: &mut Compacted,
+) -> bool {
+    match dolt.drop_tracking(conn, &cfg.data, db) {
+        Ok(names) if names.is_empty() => false,
+        Ok(names) => {
+            out.report(
+                format!("{db}: dropped remote-tracking {}", names.join(", ")),
+                false,
+            );
+            true
+        }
+        Err(e) => {
+            out.report(
+                format!("{db}: remote-tracking branches not dropped: {e}"),
+                true,
+            );
+            false
+        }
+    }
+}
+
 /// Bounds one database's history to `cfg.history_keep`. The side branch is built unlocked; only the move onto it holds the
 /// persist lock, so no sync reads the ancestry mid-rewrite. A rewritten history shares no chunks
 /// with the copy's, so the caller rebuilds the copy when this returns true.
@@ -964,12 +995,30 @@ fn squash_history(
 /// rebuilt. One past `compact_pct` of its live size is rebuilt beside itself without the lock,
 /// caught up under the lock, and exchanged in one rename.
 pub fn compact(cfg: &Config, dolt: &dyn Dolt) -> Result<Compacted, String> {
+    let on = cfg.layout()?.drop_tracking_on().exists();
+    compact_dropping(cfg, dolt, on)
+}
+
+/// The one run that drops remote-tracking references before the daily upkeep may: it switches the
+/// drop on for `compact` once it has run without a failure.
+pub fn drop_tracking_first(cfg: &Config, dolt: &dyn Dolt) -> Result<Compacted, String> {
+    let l = cfg.layout()?;
+    let out = compact_dropping(cfg, dolt, true)?;
+    if out.failures.is_empty() {
+        fs::write(l.drop_tracking_on(), "")
+            .map_err(|e| format!("cannot write {}: {e}", l.drop_tracking_on().display()))?;
+    }
+    Ok(out)
+}
+
+fn compact_dropping(cfg: &Config, dolt: &dyn Dolt, drop: bool) -> Result<Compacted, String> {
     let l = cfg.layout()?;
     let conn = conn_for(&cfg.data, Mode::Online, dolt)?;
     let mut out = Compacted::default();
     for db in durable_dbs(&l)? {
         let noms = cfg.data.join(&db).join(".dolt/noms");
-        let squashed = squash_history(cfg, &l, dolt, &conn, &db, &mut out)?;
+        let dropped = drop && drop_tracking(cfg, dolt, &conn, &db, &mut out);
+        let squashed = squash_history(cfg, &l, dolt, &conn, &db, &mut out)? || dropped;
         if tree_bytes(&noms) > 0 {
             let (line, done) = collect(cfg, dolt, &conn, &db, squashed)?;
             out.report(line, !done);

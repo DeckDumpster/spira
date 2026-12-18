@@ -60,7 +60,30 @@ fn served(sql: &dyn Sql) -> Result<String, String> {
         .first()
         .cloned()
         .ok_or_else(|| format!("no served branch in {out:?}"))?;
-    hash_ok(&b.replace(['/', '-', '_', '.'], "x")).map(|_| b)
+    ref_ok(&b).map(|_| b)
+}
+
+fn ref_ok(name: &str) -> Result<(), String> {
+    hash_ok(&name.replace(['/', '-', '_', '.'], "x")).map(|_| ())
+}
+
+/// Deletes every remote-tracking branch, returning their names: each keeps the history it last
+/// saw reachable, so no rewrite of `main` sheds it. The remotes stay configured.
+pub fn drop_tracking(sql: &dyn Sql) -> Result<Vec<String>, String> {
+    let out = sql.run("SELECT name FROM dolt_remote_branches;\n", true)?;
+    let names: Vec<String> = csv_rows(&out, "name")
+        .iter()
+        .map(|n| n.strip_prefix("remotes/").unwrap_or(n).to_string())
+        .collect();
+    let mut script = String::new();
+    for name in &names {
+        ref_ok(name)?;
+        script.push_str(&format!("CALL DOLT_BRANCH('-d', '-r', '-f', '{name}');\n"));
+    }
+    if !script.is_empty() {
+        sql.run(&script, false)?;
+    }
+    Ok(names)
 }
 
 /// Deletes a side branch and a rebase branch an earlier, interrupted rewrite left behind.
