@@ -1,4 +1,0 @@
-removed = ["spira.issue_match_deadline_secs", "spira.issue_match_label", "spira.source_check_deadline_secs", "spira.source_check_label", "spira.steward_label", "persona.source-check", "persona.issue-match", "persona.steward"]
-
-[spira]
-runes = ["spike", "builder", "groomer", "mimir", "czar", "warden", "mender", "batcher", "pilgrim", "skuld", "root-cause"]

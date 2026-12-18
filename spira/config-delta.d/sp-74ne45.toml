@@ -1,3 +1,0 @@
-# `persona.<rune>.claude_config_dir`, `persona.<rune>.tool` and `tool.<name>.signin` become
-# `persona.<rune>.sign_ins`; activation carries each value over (release/src/config_delta.rs).
-removed = ["persona.*.claude_config_dir", "persona.*.tool", "tool.*.signin"]
