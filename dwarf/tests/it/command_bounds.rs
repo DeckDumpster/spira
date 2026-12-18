@@ -210,6 +210,42 @@ impl Running {
         );
     }
 
+    /// Ends windows until the command is judged still and ended. A window may read the command's
+    /// last output as movement, so how many it takes is not fixed.
+    fn scan_until_ended(mut self) -> Back {
+        let pid = self.child.id();
+        // SAFETY: pidfd_open returns a new descriptor, closed below.
+        let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) } as i32;
+        assert!(pidfd >= 0, "{}", std::io::Error::last_os_error());
+        loop {
+            let t = self.ticks.as_mut().unwrap();
+            t.tick.write_all(b"x").unwrap();
+            let mut polled = [
+                libc::pollfd {
+                    fd: t.done.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: pidfd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+            ];
+            // SAFETY: two pollfds of ours, with their length.
+            unsafe { libc::poll(polled.as_mut_ptr(), 2, -1) };
+            if polled[1].revents != 0 {
+                break;
+            }
+            if !matches!(t.done.read(&mut [0u8; 1]), Ok(1)) {
+                break;
+            }
+        }
+        // SAFETY: the descriptor opened above.
+        unsafe { libc::close(pidfd) };
+        self.finish()
+    }
+
     fn output_has(&self, text: &str, times: usize) {
         until(|| {
             std::fs::read_to_string(&self.output).is_ok_and(|o| o.matches(text).count() >= times)
@@ -312,18 +348,10 @@ fn a_detached_process_is_ended_when_the_command_reaches_its_time_limit() {
 #[test]
 fn a_silent_command_is_ended_at_the_silence_bound_and_told_so() {
     let s = Session::new("bounds-silent", "2");
-    let mut running = s.start_driven("a", DETACHED);
+    let running = s.start_driven("a", DETACHED);
     let detached = Leftover(detached_pid(&s.dir));
     running.output_has("first", 1);
-    running.scan();
-    running
-        .ticks
-        .as_mut()
-        .unwrap()
-        .tick
-        .write_all(b"x")
-        .unwrap();
-    let back = running.finish();
+    let back = running.scan_until_ended();
     assert_eq!(back.code, 124, "{back:?}");
     assert!(back.output.contains("first"), "{back:?}");
     assert!(
