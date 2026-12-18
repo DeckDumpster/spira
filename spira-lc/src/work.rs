@@ -1495,11 +1495,10 @@ fn put_back_refusal(
                 (c.to_string(), spira_config::cite::citations(&msg, prefix))
             })
             .collect();
-        let own = labels
-            .iter()
-            .any(|(_, ids)| ids.iter().any(|i| i == bead_id));
-        let named_here = named.as_ref().is_some_and(|n| undone.contains(&n.as_str()));
-        if own || named_here || undone.is_empty() {
+        let covered = |c: &str, ids: &[String]| {
+            ids.iter().any(|i| i == bead_id) || named.as_deref() == Some(c)
+        };
+        if labels.iter().all(|(c, ids)| covered(c, ids)) {
             continue;
         }
         let landings: Vec<String> = labels

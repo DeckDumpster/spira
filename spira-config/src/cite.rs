@@ -143,7 +143,7 @@ pub fn refusal(phantoms: &[Phantom]) -> String {
         })
         .collect();
     out.push_str(
-        "Reword the commit: `git commit --amend` for the tip; to reword earlier ones, rebase onto <landref>, `git reset --soft <landref>` and commit once. \
+        "Reword the commit: `git commit --amend` for the tip; to reword earlier ones, `git rebase <landref>`, then `git reset --soft <landref>` and commit once. \
 A test fixture id written in prose is not a bead: quote it in backticks or describe it, and cite only beads that exist.",
     );
     out
