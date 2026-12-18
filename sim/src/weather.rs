@@ -118,7 +118,7 @@ impl Weather {
     /// Chance from `seed`: a few bad spells, single failures, and perhaps one restart, all over
     /// before `until`.
     pub fn from_seed(seed: u64, until: u64, services: &[&str]) -> Weather {
-        let mut rng = Rng::new(seed ^ 0x5eed_0f_5ea5);
+        let mut rng = Rng::new(seed ^ 0x005e_ed0f_5ea5);
         let mut spells = vec![];
         if !services.is_empty() && until > 0 {
             for _ in 0..rng.range(1, 3) {
