@@ -238,7 +238,7 @@ pub fn parse_context(answer: &str, home: &Path) -> Result<(Settings, Vec<RepoRow
         text_only: crate::text_only::parse_allow(&spira_config::process::cfg(
             "SPIRA_QUEUE_TEXT_ONLY",
         )?),
-        test_review_armed: spira_config::process::cfg(gate::test_review::ARMED_KEY)?.trim() == "1",
+        test_review_armed: spira_config::process::cfg_bool(gate::test_review::ARMED_KEY)?,
         gate_judge_deadline_secs: {
             let v = spira_config::process::cfg("SPIRA_GATE_JUDGE_DEADLINE_SECS")?;
             v.trim().parse().map_err(|_| {

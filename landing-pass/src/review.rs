@@ -10,7 +10,7 @@ use std::time::Duration;
 
 /// Starts the detached program that begins and runs the review of `bead`'s `tip`, when review is armed.
 pub fn start(repo: &str, bead: &str, tip: &str) -> Result<(), String> {
-    if spira_config::process::cfg(ARMED_KEY)?.trim() != "1" {
+    if !spira_config::process::cfg_bool(ARMED_KEY)? {
         return Ok(());
     }
     let gate = spira_config::release_env::tool("gate")?;

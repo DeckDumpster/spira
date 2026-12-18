@@ -230,6 +230,16 @@ where
     parse_declared(key, &cfg(key)?)
 }
 
+/// A boolean key: exactly `true` or `false` as `spira-config` renders it; anything else is an error naming the key.
+pub fn cfg_bool(key: &str) -> Result<bool, String> {
+    parse_bool(key, &cfg(key)?)
+}
+
+/// `value` as `key`'s boolean, the parse [`cfg_bool`] applies.
+pub fn parse_bool(key: &str, value: &str) -> Result<bool, String> {
+    parse_declared(key, value)
+}
+
 /// `SPIRA_BUILD_CPU_WEIGHT`: the `CPUWeight` every build the harness starts runs under.
 pub fn build_cpu_weight() -> Result<u64, String> {
     cfg_parse("SPIRA_BUILD_CPU_WEIGHT")

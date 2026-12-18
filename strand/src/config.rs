@@ -201,7 +201,7 @@ impl Config {
             exclude_labels: src.env("SPIRA_EXCLUDE_LABELS").filter(|v| !v.is_empty()),
             strand_grace: cfg_parse("SPIRA_STRAND_GRACE")?,
             diagnosis_deadline_secs: cfg_parse("SPIRA_HOLD_DIAGNOSIS_DEADLINE_SECS")?,
-            diagnosis_fallback: cfg("SPIRA_HOLD_DIAGNOSIS_FALLBACK")?.trim() != "0",
+            diagnosis_fallback: spira_config::process::cfg_bool("SPIRA_HOLD_DIAGNOSIS_FALLBACK")?,
             systemctl: str_env("SPIRA_SYSTEMCTL", "systemctl"),
             call: str_env("SPIRA_CALL", "systemd-run"),
             capacity_pause: path("SPIRA_CAPACITY_PAUSE"),

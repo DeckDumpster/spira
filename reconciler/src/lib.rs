@@ -332,7 +332,10 @@ impl Config {
             instance: get("SPIRA_INSTANCE")?,
             breaker,
             hold_diagnosis_deadline_secs: parsed::<u64>(get, "SPIRA_HOLD_DIAGNOSIS_DEADLINE_SECS")?,
-            hold_diagnosis_fallback: get("SPIRA_HOLD_DIAGNOSIS_FALLBACK")?.trim() != "0",
+            hold_diagnosis_fallback: spira_config::process::parse_bool(
+                "SPIRA_HOLD_DIAGNOSIS_FALLBACK",
+                &get("SPIRA_HOLD_DIAGNOSIS_FALLBACK")?,
+            )?,
             home_repo_ships_release: spira_config::process::ships_release_of(&get(
                 "SPIRA_HOME_REPO_SHIPS_RELEASE",
             )?)?,

@@ -25,7 +25,7 @@ fn values(shadow: &str, claims: &str, window: &str, fallback: &str) -> Values {
 }
 
 fn config() -> Config {
-    Decide::configure(&values("", "4", "180", "1")).unwrap()
+    Decide::configure(&values("", "4", "180", "true")).unwrap()
 }
 
 /// An event of a bead's history as the store prints it.
@@ -453,7 +453,7 @@ fn a_store_that_cannot_be_read_fails_the_sweep_and_acts_on_nothing_and_keeps_the
 #[test]
 fn a_shadowed_sweep_records_the_step_and_takes_none_of_it_and_starts_no_session() {
     let mut run = run(silent_ask().with(Kind::Wait, "sp-x", exits_at(&[0, 1, 2, 3])));
-    run.cfg = Decide::configure(&values("holds", "4", "180", "1")).unwrap();
+    run.cfg = Decide::configure(&values("holds", "4", "180", "true")).unwrap();
     let got = run.pass(NOW, ok);
     assert_eq!(got.names(), [OBSERVE, RECORD]);
     let record = got.record().unwrap();
@@ -527,7 +527,7 @@ fn a_breaker_with_no_claims_or_no_window_is_refused_and_each_wait_is_skipped_but
         .with(Kind::Wait, "w-due", placed("Wait", &format!("snooze-until:{}", NOW - 1), "operator", 0))
         .with(Kind::Ask, "a-silent", placed("Ask", "q", "concierge", NOW - 4 * 24 * H));
     let mut run = run(store);
-    run.cfg = Decide::configure(&values("", "0", "180", "1")).unwrap();
+    run.cfg = Decide::configure(&values("", "0", "180", "true")).unwrap();
     let got = run.pass(NOW, ok);
     assert_eq!(got.mails().len(), 1);
     let log = got.log();
@@ -767,7 +767,7 @@ fn an_unreadable_case_or_verdict_is_no_verdict_and_says_why() {
 #[test]
 fn with_the_fallback_off_no_verdict_is_a_fault_and_nothing_is_sent() {
     let mut run = run(tripped());
-    run.cfg = Decide::configure(&values("", "4", "180", "0")).unwrap();
+    run.cfg = Decide::configure(&values("", "4", "180", "false")).unwrap();
     run.observed.cases.insert(trip_stem(), case_view(NOW + 900, None, &[]));
     let got = run.pass(NOW + 901, ok);
     assert_eq!(got.names(), [OBSERVE, RECORD]);
