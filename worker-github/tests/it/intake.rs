@@ -11,6 +11,7 @@ use runtime::event::{
     EventKind, ForgeChanged, ForgeKind, StoreChanged, FORGE_STREAM, STORE_STREAM,
 };
 use runtime::host::EffectRunner;
+use runtime::journal::Journal as _;
 use runtime::ports::VirtualClock;
 use runtime::taskrig::TaskRig;
 use runtime::EffectSpec;
@@ -18,7 +19,7 @@ use runtime_host::programs::{Hosted, Spawn, Started};
 use spira_runtime::{Effects, Settings};
 use worker_github::intake_gh::{join, observe, ObservePorts, ReadRecord};
 
-use super::{once_over, world, HOME_REPO, WORKER};
+use super::{once_over, world, world_of, HOME_REPO, WORKER};
 
 use deciders::intake_gh::Snapshot;
 
@@ -840,4 +841,203 @@ fn a_work_filing_that_meets_an_unsettled_verdict_is_filed_within_its_acts_deadli
         ["content ref", "content create", "filing-await wf-1"]
     );
     assert!(u128::from(intake::FILE_DEADLINE_MS) >= spira_store::lc_call::PARKED_WAIT.as_millis());
+}
+
+/// GitHub for the delivery test: each request's path is kept, and the open issues of every
+/// repository are `open` once it is set.
+fn github_with_issue(open: Arc<AtomicBool>) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a local port");
+    let api = format!("http://{}", listener.local_addr().unwrap());
+    let paths = Arc::new(std::sync::Mutex::new(vec![]));
+    let kept = paths.clone();
+    std::thread::spawn(move || {
+        for conn in listener.incoming().flatten() {
+            let mut reader = BufReader::new(conn.try_clone().unwrap());
+            let mut request = String::new();
+            let _ = reader.read_line(&mut request);
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
+                line.clear();
+            }
+            kept.lock()
+                .unwrap()
+                .push(request.split_whitespace().nth(1).unwrap_or("").to_string());
+            let body = if open.load(Ordering::SeqCst) && request.contains("/issues?") {
+                serde_json::json!([{ "number": 8, "title": "t", "body": "b", "labels": [],
+                    "author_association": "OWNER", "user": { "login": "a", "type": "User" } }])
+                .to_string()
+            } else {
+                "[]".to_string()
+            };
+            let mut conn = conn;
+            let _ = write!(
+                conn,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: \"v{}\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len(),
+                body.len()
+            );
+        }
+    });
+    (api, paths)
+}
+
+/// The store's answers to the facts a wake asks, the refs read counted: the other asks name no
+/// bead on a delivery, so the store is never reached for them.
+struct CountedFacts(Arc<AtomicUsize>);
+
+impl runtime::facts::FactSource for CountedFacts {
+    fn fetch(&self, _: &str, asks: &[decider::Ask]) -> Result<decider::Facts, String> {
+        let mut facts = decider::Facts::default();
+        for ask in asks {
+            if let decider::Ask::Read { fact, .. } = ask {
+                if fact == intake::REFS {
+                    self.0.fetch_add(1, Ordering::SeqCst);
+                }
+                let text = if fact == intake::REFS {
+                    r#"{"items":[]}"#
+                } else {
+                    "[]"
+                };
+                facts.reads.insert(fact.clone(), text.to_string());
+            }
+        }
+        Ok(facts)
+    }
+}
+
+/// Counts the programs the host starts.
+struct Starts(Each, Arc<AtomicUsize>);
+
+impl Spawn for Starts {
+    fn start(&self, program: &str) -> Result<Started, String> {
+        self.1.fetch_add(1, Ordering::SeqCst);
+        self.0.start(program)
+    }
+}
+
+#[test_id(t5d2n8c)]
+#[test]
+fn one_issue_delivery_asks_github_about_its_repository_alone_and_costs_four_store_reads_three_filing_calls_and_one_started_program(
+) {
+    let w = Arc::new(world_of(&[("other-a", "org/a"), ("other-b", "org/b")]));
+    let door = unsettled_door(&w.root.path().join("no-store.sock"));
+    let open = Arc::new(AtomicBool::new(false));
+    let (api, paths) = github_with_issue(open.clone());
+    let counter = w.root.path().join("tokens");
+    let release = testkit::TempDir::new("github-intake-release");
+    std::fs::create_dir_all(release.path().join("bin")).unwrap();
+    testkit::write_exe(
+        release.path().join("bin/broker"),
+        &format!(
+            "#!/bin/sh\necho minted >> {}\necho fixture-token\n",
+            counter.display()
+        ),
+    );
+    let started = Arc::new(AtomicUsize::new(0));
+    let declared = runtime::programs::declared(&testkit::manifest_dir().join("..")).unwrap();
+    let ours = declared.into_iter().find(|d| d.program == WORKER).unwrap();
+    let programs = Arc::new(
+        Hosted::new(
+            [WORKER.to_string()],
+            Arc::new(Starts(Each(w.clone(), release), started.clone())),
+        )
+        .on_virtual_clock(VirtualClock::new(0))
+        .running(WORKER, ours.effects),
+    );
+    let effects = Arc::new(program(programs));
+    let reads = Arc::new(AtomicUsize::new(0));
+    let github = Forge {
+        api: api.clone(),
+        ..forge(false)
+    };
+    let observed = effects.clone();
+    let filed = effects.clone();
+    let mut s = Scheduler::new(github, move |input| {
+        ask(&observed, "intake.gh.observe", input)
+    });
+    s.rig = s
+        .rig
+        .with_facts(Arc::new(CountedFacts(reads.clone())))
+        .double(intake::FILE_WORK, move |input| {
+            ask(&filed, "intake.gh.file_work", input)
+        });
+    s.rig
+        .journal
+        .commit(&runtime::journal::Turn {
+            state: [
+                ("seen", r#"{"key":"org/app","value":[]}"#),
+                ("asking", r#""none""#),
+            ]
+            .into_iter()
+            .map(|(row, value)| runtime::journal::StateRow {
+                task: intake::NAME.into(),
+                skey: if row == "seen" {
+                    runtime::rows::entry_key(row, "org/app")
+                } else {
+                    row.into()
+                },
+                value: value.into(),
+                at: 0,
+            })
+            .collect(),
+            tasks: [intake::NAME.to_string()].into(),
+            ..Default::default()
+        })
+        .expect("the carry is stored");
+    s.rig
+        .reopen(registration(api.clone()))
+        .expect("the runtime restarts");
+    s.rig
+        .declare(intake::NAME, STREAM, EventKind::new(intake::TICK, ""));
+    s.store_wake();
+    s.settle(1_000);
+
+    let (paths_before, reads_before, starts_before) = (
+        paths.lock().unwrap().len(),
+        reads.load(Ordering::SeqCst),
+        started.load(Ordering::SeqCst)
+            + std::fs::read_to_string(&counter).map_or(0, |t| t.lines().count()),
+    );
+    door.try_iter().for_each(drop);
+    let requested_before = s.rig.requested().len();
+    open.store(true, Ordering::SeqCst);
+    s.delivery();
+    s.settle(1_000);
+
+    let asked: Vec<String> = paths.lock().unwrap()[paths_before..].to_vec();
+    let own = "/repos/org/app/"; // not a path: the forge API's route for the delivered repository
+    assert!(
+        asked.iter().any(|p| p.contains("/issues?")) && asked.iter().all(|p| p.starts_with(own)),
+        "only the delivered repository is read: {asked:?}"
+    );
+    assert_eq!(
+        door.try_iter().collect::<Vec<_>>(),
+        ["content ref", "content create", "filing-await wf-1"],
+        "the filing's calls on the store"
+    );
+    let requests: Vec<_> = s.rig.requested()[requested_before..]
+        .iter()
+        .map(|r| r.name.clone())
+        .collect();
+    assert!(
+        requests.iter().any(|n| n == intake::FILE_WORK),
+        "the issue is filed: {requests:?}"
+    );
+    assert_eq!(
+        requests.iter().filter(|n| *n == "store.call").count(),
+        0,
+        "{requests:?}"
+    );
+    assert_eq!(
+        reads.load(Ordering::SeqCst) - reads_before,
+        4,
+        "store reads: {requests:?}"
+    );
+    let starts = started.load(Ordering::SeqCst)
+        + std::fs::read_to_string(&counter).map_or(0, |t| t.lines().count())
+        - starts_before;
+    assert_eq!(
+        starts, 1,
+        "programs started: the broker's token for the one observe"
+    );
 }

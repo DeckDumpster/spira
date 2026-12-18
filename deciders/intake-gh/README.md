@@ -15,8 +15,9 @@ is the turn around it.
 Every read is made in a run a delivery or a due began, which the scheduler records `forge` or
 `timer`.
 
-- **An issue delivery**, or **a retry's or the rate limit's due** once reached: every target is
-  read whole.
+- **An issue delivery**: the repositories it names are read whole, and every other target from its
+  held page, as an offline ask reads it.
+- **A retry's or the rate limit's due** once reached: every target is read whole.
 - **A real start** of the scheduler, or of the observe's program once none of its instances is
   left: the wake that finds it asks offline, the observe answers that it owes a read, and the
   decider arms a due at once. That due's run reads whole each target not yet read; a target whose
