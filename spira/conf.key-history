@@ -950,6 +950,9 @@ runtime_edda_chain
 lc_askers
 lc_change_values
 starts_named
+lake_read_url
+lake_read_region
+lake_read_key_file
 lake_url
 lake_region
 lake_key_file

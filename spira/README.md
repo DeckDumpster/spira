@@ -65,6 +65,7 @@ the entry points and helpers around it.
 | `testdb.sh` | Sourced library that creates, seeds, resets and drops a throwaway bead database for a test. | `testenv` (baseline fixture), `dwarf` teardown, the test image |
 | `tsd-ingest.sh` | Pulls a CI gate run's time-series rows into the local `<run>/tsd/` tree, once per run id. | no caller found |
 | `tsd-query.sh` | Queries over the time-series families: baselines, rates, percentiles, grouped counts. Delegates to `tsd-read` for families the metrics store holds and to DuckDB for the rest. | `tsd-timings-json.sh`, `cockpit-collect`, runtime tasks |
+| `lake-query.sh` | The session lake's tables (`sessions`, `entries`, `thinking`, `fences`, `jobs`) as DuckDB views over the bucket, every one carrying the job id and attempt. Read-only; runs on the Spira machine with the reader's key (`SPIRA_LAKE_READ_*`). | an operator, `sql` for joins |
 
 ## Fences and lints
 

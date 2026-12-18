@@ -116,7 +116,7 @@ version_probe = "dolt version"
 name = "duckdb"
 tier = "runtime"
 provider = "spira-env"
-purpose = "the query layer over the run/tsd/ families that stay files (suite-timing, gate-run, slots, batch-round) — baselines, rates and percentiles (tsd-query.sh); the families in the metrics store are read by tsd-read"
+purpose = "the query layer over the run/tsd/ families that stay files (suite-timing, gate-run, slots, batch-round) — baselines, rates and percentiles (tsd-query.sh); the families in the metrics store are read by tsd-read; and the session lake's tables over the bucket (lake-query.sh)"
 version_min = ""
 version_probe = "duckdb --version"
 
