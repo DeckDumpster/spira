@@ -263,6 +263,21 @@ fn shown_row(id: &str) -> Option<bead::ShowRow> {
     parse_show_row(&out)
 }
 
+/// [`shown_row`] sent again while the store cannot tell, for a read that must follow a write that
+/// already committed.
+fn shown_row_retrying(id: &str) -> Option<bead::ShowRow> {
+    let client = lc().ok()?;
+    let retry = spira_store::lifecycle_row::Retry::configured().ok()?;
+    let reply = spira_store::lifecycle_row::call_idempotent(
+        &client,
+        &["content", "show", id, "--json"],
+        None,
+        &retry,
+    )
+    .ok()?;
+    parse_show_row(&reply.out)
+}
+
 /// A write through the content door, its refusal text on stderr as the caller saw it from bd:
 /// the exit code and the stdout, left for the caller to print. A door that cannot say whether
 /// the write committed exits [`CANNOT_TELL`].
@@ -2722,7 +2737,7 @@ fn cmd_dep_add(args: &[String]) -> i32 {
     if code != 0 || !is_blocks_type(dep_type.as_deref()) {
         return code;
     }
-    let Some(row) = shown_row(&id) else {
+    let Some(row) = shown_row_retrying(&id) else {
         eprintln!("bead: dep add: the edge {id} -> {depid} is in, but {id} could not be read, so the registry rows naming it did not move to {depid}");
         return 1;
     };
