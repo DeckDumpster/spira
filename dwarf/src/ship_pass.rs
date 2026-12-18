@@ -15,6 +15,7 @@ use state_store_sqlite::durability::put::{PutNew, Uploader};
 pub const DIR: &str = "ship";
 const SHIPPED: &str = "shipped";
 const LOCK: &str = "pass.lock";
+pub const OLD: &str = "old";
 const WAKE: &str = "wake";
 const STAGE: &str = "stage";
 
@@ -22,6 +23,8 @@ pub struct Host {
     pub run: PathBuf,
     pub mark: String,
     pub prefix: String,
+    /// Most old jobs (converted logs) one pass uploads.
+    pub old_per_pass: usize,
     pub uploader: Uploader,
 }
 
@@ -31,6 +34,7 @@ pub type Show<'a> = &'a dyn Fn(&str) -> Result<Option<String>, String>;
 struct Attempt {
     session: String,
     finished: bool,
+    day: Option<String>,
 }
 
 fn has_result(line: &str) -> bool {
@@ -46,12 +50,13 @@ fn attempts(log: &str, mark: &str, bead: &str) -> (Vec<Attempt>, Option<String>)
     for line in log.lines() {
         if let Some(rest) = line.strip_prefix(&prefix) {
             let n = rest.split_whitespace().next().unwrap_or("0");
+            let own = rest
+                .split_whitespace()
+                .find_map(|w| w.strip_prefix("at="))
+                .and_then(|t| t.get(..10))
+                .map(str::to_string);
             if day.is_none() {
-                day = rest
-                    .split_whitespace()
-                    .find_map(|w| w.strip_prefix("at="))
-                    .and_then(|t| t.get(..10))
-                    .map(str::to_string);
+                day.clone_from(&own);
             }
             if let Some(last) = out.last_mut() {
                 last.finished = true;
@@ -59,6 +64,7 @@ fn attempts(log: &str, mark: &str, bead: &str) -> (Vec<Attempt>, Option<String>)
             out.push(Attempt {
                 session: format!("{bead}.attempt-{n}"),
                 finished: false,
+                day: own,
             });
         } else if let Some(last) = out.last_mut() {
             if !last.finished && has_result(line) {
@@ -77,23 +83,25 @@ fn review_sessions(run: &Path, bead: &str) -> Vec<Attempt> {
         .flatten()
         .filter_map(|e| {
             let f = e.file_name().into_string().ok()?;
-            f.strip_prefix(&head)?.strip_suffix(".saga")?.parse().ok()
+            let (n, ext) = f.strip_prefix(&head)?.split_once('.')?;
+            matches!(ext, "saga" | "jsonl").then(|| n.parse().ok())?
         })
         .collect();
     nums.sort_unstable();
+    nums.dedup();
     nums.into_iter()
         .map(|n| {
             let raw = std::fs::read_to_string(run.join(format!("{bead}.review-{n}.jsonl")));
             Attempt {
                 session: format!("{bead}.review-{n}"),
                 finished: raw.is_ok_and(|t| t.lines().any(has_result)),
+                day: None,
             }
         })
         .collect()
 }
 
-/// Jobs with a saga in the run folder: the format began with the saga, so a log without one is
-/// an older session this pass does not ship.
+/// Jobs with a saga in the run folder, and jobs the conversion listed as old.
 fn beads(host: &Host) -> Vec<String> {
     let mut ids: Vec<String> = std::fs::read_dir(&host.run)
         .into_iter()
@@ -106,12 +114,19 @@ fn beads(host: &Host) -> Vec<String> {
             bead::looks_like_bead_id(&host.prefix, id).then(|| id.to_string())
         })
         .collect();
+    ids.extend(
+        load(&host.run.join(DIR).join(OLD))
+            .iter()
+            .filter_map(|s| s.split('.').next())
+            .filter(|id| bead::looks_like_bead_id(&host.prefix, id))
+            .map(str::to_string),
+    );
     ids.sort();
     ids.dedup();
     ids
 }
 
-fn load(path: &Path) -> HashSet<String> {
+pub(crate) fn load(path: &Path) -> HashSet<String> {
     std::fs::read_to_string(path)
         .unwrap_or_default()
         .lines()
@@ -119,7 +134,7 @@ fn load(path: &Path) -> HashSet<String> {
         .collect()
 }
 
-fn record(path: &Path, line: &str) -> std::io::Result<()> {
+pub(crate) fn record(path: &Path, line: &str) -> std::io::Result<()> {
     let mut f = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -139,10 +154,20 @@ fn session_files(session: &str) -> [String; 2] {
     [format!("{session}.saga.zst"), format!("{session}.raw.zst")]
 }
 
+/// The file stem of the saga that holds a session: a job's attempts share `<job>.saga`.
+fn saga_stem<'a>(session: &'a str, bead: &'a str) -> &'a str {
+    if session.contains(".review-") {
+        session
+    } else {
+        bead
+    }
+}
+
 fn ship_bead(
     host: &Host,
     bead: &str,
-    repo_day: &(String, String),
+    repo: &str,
+    first_day: &str,
     wanted: &[&Attempt],
     state: &Path,
     err: &mut dyn Write,
@@ -168,12 +193,19 @@ fn ship_bead(
     if rc != 0 {
         said.push(String::from_utf8_lossy(&sink).trim().to_string());
     }
-    let (repo, day) = repo_day;
     let mut shipped = 0;
     for a in wanted {
         let kind = a.session.split_once('.').map_or("", |(_, k)| k);
         let mut ok = true;
+        let day = a.day.as_deref().unwrap_or(first_day);
+        let has_saga = host
+            .run
+            .join(format!("{}.saga", saga_stem(&a.session, bead)))
+            .is_file();
         for name in session_files(&a.session) {
+            if name.ends_with(".saga.zst") && !has_saga {
+                continue;
+            }
             let file = stage.join(&name);
             let suffix = name
                 .rsplitn(3, '.')
@@ -227,7 +259,11 @@ pub fn scan(host: &Host, show: Show, err: &mut dyn Write) -> usize {
     let state = dir.join(SHIPPED);
     let done = load(&state);
     let mut count = 0;
+    let old = load(&dir.join(OLD));
+    let old_beads: HashSet<&str> = old.iter().filter_map(|s| s.split('.').next()).collect();
+    let mut old_used = 0;
     for bead in beads(host) {
+        let is_old = old_beads.contains(bead.as_str());
         let log = std::fs::read_to_string(host.run.join(format!("{bead}.log")))
             .map(|t| attempts(&t, &host.mark, &bead))
             .unwrap_or_default();
@@ -242,6 +278,9 @@ pub fn scan(host: &Host, show: Show, err: &mut dyn Write) -> usize {
             .iter()
             .any(|a| done.contains(&format!("session {}", a.session)));
         if wanted.is_empty() && (job_done || !held) {
+            continue;
+        }
+        if is_old && !wanted.is_empty() && old_used >= host.old_per_pass {
             continue;
         }
         let Some(day) = day else {
@@ -271,14 +310,8 @@ pub fn scan(host: &Host, show: Show, err: &mut dyn Write) -> usize {
             }
         };
         if !wanted.is_empty() {
-            count += ship_bead(
-                host,
-                &bead,
-                &(repo.clone(), day.clone()),
-                &wanted,
-                &state,
-                err,
-            );
+            count += ship_bead(host, &bead, &repo, &day, &wanted, &state, err);
+            old_used += usize::from(is_old);
         }
         let held_now = held || !wanted.is_empty();
         if settled && !job_done && held_now {

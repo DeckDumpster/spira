@@ -16,6 +16,7 @@ fn host(run: &Path, bucket: &Path) -> Host {
         run: run.to_path_buf(),
         mark: MARK.into(),
         prefix: "zz".into(),
+        old_per_pass: 2,
         uploader: Uploader {
             dest: Dest::File(bucket.to_path_buf()),
             creds: None,
@@ -205,4 +206,90 @@ fn with_no_destination_set_a_pass_ships_nothing_and_says_nothing() {
         String::from_utf8_lossy(&o.stderr)
     );
     assert!(!run.join("ship").exists());
+}
+
+fn old_log(marks: &[(u32, &str)]) -> String {
+    use saga_claude::lines::{assistant_text, init, turn_end};
+    marks
+        .iter()
+        .map(|(n, day)| {
+            format!(
+                "{MARK} {n} dwarf=d at={day}T10:00:00Z kept=0\n{}{}{}",
+                init("m"),
+                assistant_text("hi"),
+                turn_end()
+            )
+        })
+        .collect()
+}
+
+fn convert(run: &Path, err: &mut Vec<u8>) -> String {
+    let mut out = Vec::new();
+    let h = || {
+        Ok(dwarf::convert_logs::Host {
+            run: run.to_path_buf(),
+            mark: MARK.into(),
+            prefix: "zz".into(),
+        })
+    };
+    assert_eq!(dwarf::convert_logs::run(&[], h, &mut out, err), 0);
+    String::from_utf8(out).unwrap()
+}
+
+#[test_id(t7spas6)]
+#[test]
+fn old_logs_are_converted_once_and_shipped_in_bounded_batches_the_unconvertible_as_trimmed_logs() {
+    let (_d, run, bucket) = fixture("ship-pass-old");
+    for id in ["zz-o1", "zz-o2", "zz-o3"] {
+        let log = old_log(&[(1, "2026-09-15"), (2, "2026-09-16")]);
+        std::fs::write(run.join(format!("{id}.log")), log).unwrap();
+    }
+    let bad = format!("{MARK} 1 dwarf=d at=2026-09-17T10:00:00Z kept=0\n{{\"foo\":1}}\n{MARK} 2 dwarf=d at=2026-09-18T10:00:00Z kept=0\n{DONE}");
+    std::fs::write(run.join("zz-bad.log"), bad).unwrap();
+    write_session(&run, "zz-new", &[(1, DONE)]);
+    let before = sums(&run);
+    let mut err = Vec::new();
+
+    let said = convert(&run, &mut err);
+    assert!(said.contains("not converted: zz-bad.log"), "{said}");
+    assert!(said.contains("converted 3, not converted 1"), "{said}");
+    assert!(!run.join("zz-bad.saga").exists());
+    let saga = std::fs::read_to_string(run.join("zz-o1.saga")).unwrap();
+    assert_eq!(saga.lines().filter(|l| l.starts_with(MARK)).count(), 2);
+    let after = sums(&run);
+    assert!(before.iter().all(|b| after.contains(b)), "inputs unchanged");
+    let once = sums(&run);
+    assert!(convert(&run, &mut err).contains("converted 0, not converted 1"));
+    assert_eq!(sums(&run), once, "a second run writes nothing");
+
+    let h = host(&run, &bucket);
+    let mut passes = 0;
+    while scan(&h, &show_of("LANDED"), &mut err) > 0 {
+        passes += 1;
+        assert!(passes < 10);
+        if passes == 1 {
+            let got = objects(&bucket);
+            let old_jobs = ["zz-o1", "zz-o2", "zz-o3", "zz-bad"]
+                .iter()
+                .filter(|j| got.iter().any(|o| o.contains(&format!("/{j}/"))))
+                .count();
+            assert_eq!(old_jobs, 2, "bound is 2 old jobs per pass: {got:?}");
+            assert!(got.iter().any(|o| o.contains("/zz-new/")), "{got:?}");
+        }
+    }
+    let got = objects(&bucket);
+    let d1 = "sessions/repo=a-repo/date=2026-09-16/zz-o1/attempt-2";
+    assert!(got.contains(&format!("{d1}.saga.zst")), "{got:?}");
+    assert!(got.contains(&format!("{d1}.raw.zst")), "{got:?}");
+    let bad_files: Vec<_> = got.iter().filter(|o| o.contains("/zz-bad/")).collect();
+    assert_eq!(bad_files.len(), 2, "{got:?}");
+    assert!(bad_files.iter().all(|o| o.ends_with(".raw.zst")));
+    assert!(bad_files[0].contains("date=2026-09-17") && bad_files[1].contains("date=2026-09-18"));
+    assert_eq!(scan(&h, &show_of("LANDED"), &mut err), 0);
+    assert_eq!(objects(&bucket), got);
+    let end = sums(&run);
+    assert!(
+        before.iter().all(|b| end.contains(b)),
+        "nothing local changed"
+    );
 }

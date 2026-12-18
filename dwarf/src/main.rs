@@ -45,6 +45,7 @@ const SUBCOMMANDS: &[(&str, Subcommand)] = &[
     ("stop", run_stop),
     ("capacity", run_capacity),
     ("transcript", run_transcript),
+    ("convert-logs", run_convert_logs),
     ("ship-files", run_ship_files),
     ("ship-pass", run_ship_pass),
 ];
@@ -189,6 +190,20 @@ fn run_transcript(args: &[String]) -> i32 {
     dwarf::transcript::run(args, host, &mut std::io::stdout(), &mut std::io::stderr())
 }
 
+fn run_convert_logs(args: &[String]) -> i32 {
+    let host = || {
+        Ok(dwarf::convert_logs::Host {
+            run: spira_config::process::run_dir()?,
+            mark: spira_config::process::cfg("SPIRA_TRACE_MARK")
+                .ok()
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| conf::DEFAULT_TRACE_MARK.to_string()),
+            prefix: spira_config::process::cfg("SPIRA_ID_PREFIX")?,
+        })
+    };
+    dwarf::convert_logs::run(args, host, &mut std::io::stdout(), &mut std::io::stderr())
+}
+
 fn run_ship_files(args: &[String]) -> i32 {
     let host = || {
         Ok(dwarf::ship_files::Host {
@@ -233,6 +248,7 @@ fn run_ship_pass(_args: &[String]) -> i32 {
                 .filter(|v| !v.is_empty())
                 .unwrap_or_else(|| conf::DEFAULT_TRACE_MARK.to_string()),
             prefix: spira_config::process::cfg("SPIRA_ID_PREFIX")?,
+            old_per_pass: conf::LAKE_OLD_BATCH,
             uploader: Uploader {
                 dest,
                 creds,

@@ -17,6 +17,7 @@ pub mod capacity_cli;
 pub mod checkpoint;
 pub mod claim;
 pub mod conf;
+pub mod convert_logs;
 pub mod decide;
 pub mod direct;
 pub mod escape;
