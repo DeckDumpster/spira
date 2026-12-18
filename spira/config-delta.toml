@@ -419,6 +419,10 @@ lc_askers = true
 upgrades = "spira:nix spira:rust"
 lc_change_values = true
 runtime_edda_chain = 1
+starts_named = true
+lake_read_url = ""
+lake_read_region = ""
+lake_read_key_file = ""
 
 [renamed]
 "persona.maechen" = "persona.mimir" # ffx-ok
