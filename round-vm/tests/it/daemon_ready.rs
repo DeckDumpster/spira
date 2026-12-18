@@ -15,6 +15,8 @@ fn functions() -> String {
         "test_daemon_unlock",
         "test_daemon_unready",
         "test_docker_ready",
+        "daemon_holds",
+        "daemon_clear",
         "daemon_tests",
         "test_daemon_record_held",
         "daemon_rc",
