@@ -29,8 +29,10 @@ pub struct Host {
     /// Repository of an item with no `repo:` label.
     pub home_repo: String,
     /// `spira-lc content show <id> --json`'s text: the item's labels live there, not in `Show`.
-    pub content: Box<dyn Fn(&str) -> Result<Option<String>, String>>,
+    pub content: Content,
 }
+
+pub type Content = Box<dyn Fn(&str) -> Result<Option<String>, String>>;
 
 #[derive(Default)]
 pub struct Pass {
@@ -387,7 +389,6 @@ pub fn run(host: &Host, show: Show, err: &mut dyn Write) -> i32 {
     else {
         return 1;
     };
-    let mut failed = false;
     loop {
         let fd = std::os::fd::AsRawFd::as_raw_fd(&lockfile);
         // SAFETY: fd is open for as long as lockfile lives.
@@ -396,7 +397,7 @@ pub fn run(host: &Host, show: Show, err: &mut dyn Write) -> i32 {
         }
         let _ = std::fs::remove_file(&wake);
         let p = pass(host, show, err);
-        failed = p.failed();
+        let failed = p.failed();
         // SAFETY: as above.
         unsafe { libc::flock(fd, libc::LOCK_UN) };
         if !wake.exists() {

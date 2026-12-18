@@ -269,7 +269,7 @@ fn run_ship_pass(_args: &[String]) -> i32 {
             return 1;
         }
     };
-    let show = |id: &str| lc_text(&["show", id]);
+    let show = |id: &str| lc_text(&["show", id]); // BDQ_READ_CONSIDERED="the spira-lc lifecycle door, not a bd read"
     dwarf::ship_pass::run(&host, &show, &mut std::io::stderr())
 }
 
