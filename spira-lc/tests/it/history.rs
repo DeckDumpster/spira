@@ -54,29 +54,11 @@ fn sql(store: &FilingStore, statement: &str) -> Vec<Value> {
 }
 
 /// The `updated` events of `id`, as `(old_value, new_value)`.
-fn edits(rows: &[Value]) -> Vec<(Value, Value)> {
-    let json = |v: &Value| {
-        v.as_str()
-            .map(|s| serde_json::from_str(s).expect("json"))
-            .unwrap_or(Value::Null)
-    };
-    rows.iter()
-        .filter(|r| r["event_type"] == "updated")
-        .map(|r| (json(&r["old_value"]), json(&r["new_value"])))
-        .collect()
-}
-
 fn events(store: &FilingStore, id: &str) -> Vec<Value> {
     sql(store, &format!("SELECT id, event_type, old_value, new_value FROM events WHERE issue_id = '{id}' ORDER BY created_at, id"))
 }
 
 /// `old[..at] + added + old[at + cut..]`, in characters.
-fn applied(old: &str, at: usize, cut: &str, added: &str) -> String {
-    let head: String = old.chars().take(at).collect();
-    let tail: String = old.chars().skip(at + cut.chars().count()).collect();
-    format!("{head}{added}{tail}")
-}
-
 #[test_id(tb8k5we)]
 #[test]
 fn moved_values_are_read_back_whole_and_each_reader_of_the_store_gets_what_it_read() {
