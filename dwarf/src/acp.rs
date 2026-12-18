@@ -213,13 +213,14 @@ mod tests {
         let d = testkit::TempDir::new("acp-hook");
         let tool = ToolSection {
             command: vec!["~/bin/agy".into()],
-            signin: "s".into(),
             hook: Some("agy".into()),
             ..ToolSection::default()
         };
         let saga = d.join("saga");
         let launch = |saga: Option<&Path>| {
             Launch::new(Ask {
+                name: "a",
+                signin: Path::new("s"),
                 tool: &tool,
                 bead: "sp-x",
                 id_prefix: "sp",

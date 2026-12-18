@@ -166,7 +166,6 @@ pub fn run(args: &[String]) -> std::io::Result<u8> {
         saga,
         dir: work_dir,
     };
-    };
     let mut child = match command.spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -189,14 +188,7 @@ pub fn run(args: &[String]) -> std::io::Result<u8> {
         cwd: here,
     };
     let mut wire = ProcessWire::new(&mut child, std::io::stderr());
-    let ended = saga_acp::run(
-        &setup,
-        &mut wire,
-        &fences,
-        inbox.as_mut(),
-        hook,
-        &mut saga,
-    );
+    let ended = saga_acp::run(&setup, &mut wire, &fences, inbox.as_mut(), hook, &mut saga);
     wire.close();
     end(&mut child);
     Ok(match ended {
