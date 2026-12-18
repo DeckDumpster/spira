@@ -18,6 +18,9 @@ A test that fails only sometimes: fix its cause, and have the change
 reviewed (`work review`). Don't run it again and again to prove the fix. The
 landing round runs it.
 
+Code that is hard to test without the real clock, a real service or the
+host: change the code so it can be tested.
+
 Change only what the request needs. Prefer deleting code to adding it.
 Don't file new work.
 
