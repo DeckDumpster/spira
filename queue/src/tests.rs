@@ -801,6 +801,8 @@ impl Lib for FLib {
 
 #[derive(Default)]
 struct FScripts {
+    no_boundary_script: Cell<bool>,
+    boundary_rc: Cell<i32>,
     gate_rc: Cell<i32>,
     /// What `testenv lint` answers by tip (absent = pass); `verify` answers only for recorded tips.
     lint_red: RefCell<BTreeMap<String, String>>,
@@ -1078,11 +1080,17 @@ impl Scripts for FScripts {
             })
             .collect()
     }
+    fn has_boundary_script(&self, _: &Path) -> bool {
+        !self.no_boundary_script.get()
+    }
     fn boundary_sync(&self, tree: &Path) -> RunOut {
         self.calls
             .borrow_mut()
             .push(format!("boundary-sync {}", tree.display()));
-        RunOut::default()
+        RunOut {
+            rc: self.boundary_rc.get(),
+            ..RunOut::default()
+        }
     }
     fn prebuild_start(&self, repo: &str, head: &str, _log: &Path) -> Result<(), String> {
         self.calls
@@ -9274,4 +9282,54 @@ fn a_push_mode_publish_of_a_round_governed_repo_needs_a_round_pass_in_force_what
     gate::cert::write(&t.lib.s.run.join("verdicts"), &cert).unwrap();
     assert_eq!(t.run(&["publish"]), 0, "{}\n{}", t.out(), t.err());
     assert!(t.lib.has("push origin m3:refs/heads/main"));
+}
+
+fn land_home_with(ships: Option<bool>, script: bool, rc: i32) -> (T, i32) {
+    let mut t = T::new(LandMode::QueueLocal);
+    t.lib.s.home_repo = "spira".into();
+    t.lib.s.home_ships_release = ships;
+    t.scripts.no_boundary_script.set(!script);
+    t.scripts.boundary_rc.set(rc);
+    local_repo(&t);
+    let rc = t.run(&["land-local", "--head", "h1", "--members", "sp-a:ta"]);
+    (t, rc)
+}
+
+#[test_id(tbn4x7q)]
+#[test]
+fn a_home_landing_that_ships_no_release_skips_a_boundary_script_the_tree_lacks() {
+    let (t, rc) = land_home_with(Some(false), false, 127);
+    assert_eq!(rc, 0, "{}", t.err());
+    assert!(!t.err().contains("boundary.sh sync failed"), "{}", t.err());
+    assert!(!t.err().contains("spira/boundary.sh sync"), "{}", t.err());
+    assert!(!t
+        .scripts
+        .calls
+        .borrow()
+        .iter()
+        .any(|c| c.starts_with("boundary-sync")));
+}
+
+#[test_id(tbn4x8r)]
+#[test]
+fn a_home_landing_whose_tree_has_the_boundary_script_reports_its_failure() {
+    for ships in [Some(false), Some(true)] {
+        let (t, _) = land_home_with(ships, true, 3);
+        assert!(
+            t.err().contains("boundary.sh sync failed (rc=3"),
+            "{}",
+            t.err()
+        );
+    }
+}
+
+#[test_id(tbn4x9s)]
+#[test]
+fn a_home_landing_that_ships_a_release_still_reports_a_missing_boundary_script() {
+    let (t, _) = land_home_with(Some(true), false, 127);
+    assert!(
+        t.err().contains("boundary.sh sync failed (rc=127"),
+        "{}",
+        t.err()
+    );
 }

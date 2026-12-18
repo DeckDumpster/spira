@@ -594,6 +594,8 @@ pub trait Scripts {
     fn prebuild_start(&self, repo: &str, head: &str, log: &Path) -> Result<(), String>;
     /// `bash <tree>/spira/boundary.sh sync`: regenerate the wiki page from the landed manifest.
     fn boundary_sync(&self, tree: &Path) -> RunOut;
+    /// Whether `<tree>/spira/boundary.sh` exists.
+    fn has_boundary_script(&self, tree: &Path) -> bool;
 }
 
 /// What a pass on a round executor is tied to besides its tree.
