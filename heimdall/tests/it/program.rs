@@ -401,7 +401,7 @@ mod resident {
         }
     }
 
-    /// A broker that answers every connect and counts them.
+    /// A broker that answers what a publisher waits on, and counts the connections.
     fn counting_broker(path: &Path) -> Arc<std::sync::atomic::AtomicUsize> {
         use std::sync::atomic::Ordering;
         let listener = UnixListener::bind(path).unwrap();
@@ -409,22 +409,54 @@ mod resident {
         let counted = connects.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
-                let mut stream = stream.unwrap();
+                let stream = stream.unwrap();
                 counted.fetch_add(1, Ordering::SeqCst);
-                std::thread::spawn(move || {
-                    let mut buf = [0u8; 512];
-                    while let Ok(n) = stream.read(&mut buf) {
-                        if n == 0 {
-                            return;
-                        }
-                        if buf[0] >> 4 == 1 {
-                            let _ = stream.write_all(&[0x20, 0x03, 0x00, 0x00, 0x00]);
-                        }
-                    }
-                });
+                std::thread::spawn(move || answer_mqtt(stream));
             }
         });
         connects
+    }
+
+    /// Answers the packets a publisher waits on, by their framing and not by where a read ends:
+    /// CONNECT, a QoS 1 PUBLISH, a ping. Anything else is read and left unanswered.
+    fn answer_mqtt(mut stream: std::os::unix::net::UnixStream) {
+        loop {
+            let mut head = [0u8; 1];
+            if stream.read_exact(&mut head).is_err() {
+                return;
+            }
+            let (mut len, mut shift) = (0usize, 0);
+            loop {
+                let mut b = [0u8; 1];
+                if stream.read_exact(&mut b).is_err() {
+                    return;
+                }
+                len |= usize::from(b[0] & 0x7f) << shift;
+                shift += 7;
+                if b[0] & 0x80 == 0 {
+                    break;
+                }
+            }
+            let mut body = vec![0u8; len];
+            if stream.read_exact(&mut body).is_err() {
+                return;
+            }
+            let reply: Option<Vec<u8>> = match head[0] >> 4 {
+                1 => Some(vec![0x20, 0x03, 0x00, 0x00, 0x00]),
+                3 if head[0] >> 1 & 3 == 1 => {
+                    let topic = usize::from(body[0]) << 8 | usize::from(body[1]);
+                    Some(vec![0x40, 0x02, body[2 + topic], body[3 + topic]])
+                }
+                12 => Some(vec![0xd0, 0x00]),
+                14 => return,
+                _ => None,
+            };
+            if let Some(reply) = reply {
+                if stream.write_all(&reply).is_err() {
+                    return;
+                }
+            }
+        }
     }
 
     fn status_row(next_due_ms: u64) -> serde_json::Value {
