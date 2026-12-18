@@ -8,11 +8,14 @@ StartLimitBurst=5
 Type=exec
 RuntimeDirectory=spira-test-docker
 RuntimeDirectoryMode=0700
+# The database is in there: without it the containers a restart outlives are unreachable.
+RuntimeDirectoryPreserve=yes
 Delegate=yes
 ExecStartPre=/bin/mkdir -p -m 0700 @TEST_DOCKER_DIR@
 ExecStartPre=/bin/rm -f @SPIRA_TEST_DOCKER_SOCKET@
 # Its own --root: a test never sees or removes a container or image of the operator's store.
-ExecStart=@SPIRA_PROD@/docker-test-daemon.sh --root @TEST_DOCKER_DIR@-store --runroot %t/spira-test-docker system service --time=0 unix://@SPIRA_TEST_DOCKER_SOCKET@
+# Transient: on disk, every podman process waits on one database lock held across its syncs.
+ExecStart=@SPIRA_PROD@/docker-test-daemon.sh --root @TEST_DOCKER_DIR@-store --runroot %t/spira-test-docker --transient-store=true system service --time=0 unix://@SPIRA_TEST_DOCKER_SOCKET@
 KillMode=mixed
 TimeoutStopSec=90
 Restart=always
