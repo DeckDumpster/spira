@@ -4229,6 +4229,11 @@ impl Machine<'_> {
                     self.abandon_uncharged(ROUND_FLIP_LIMIT, &why);
                     self.finish(pace::Outcome::Quiet, "");
                 }
+                Some(Attribution::Environment(why)) => {
+                    self.go(Trigger::RerunBlocked);
+                    self.abandon_uncharged(ROUND_UNJUDGED, &why);
+                    self.finish(pace::Outcome::AttributionFaulted, &why);
+                }
                 Some(Attribution::Faulted(why)) => {
                     self.go(Trigger::RerunBlocked);
                     let told = self.record_unjudged(&why);

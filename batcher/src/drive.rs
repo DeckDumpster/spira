@@ -511,6 +511,9 @@ pub enum RoundEnd {
     EjectRefused(String),
     /// The red was not judged: the round is abandoned, no member is charged.
     Faulted(String),
+    /// Every red was judged the machine's by its mender: abandoned as [`Self::Faulted`] is, but no
+    /// member owes a solo trial.
+    Environment(String),
     /// The pass faulted in its own setup: the `ROUND-FAULT:` line whole. Nothing is judged, nothing
     /// is remembered against the round's identity, and the round is certified again.
     SetupFault(String),
@@ -765,6 +768,8 @@ struct Unjudged<'a> {
     red: String,
     why: String,
     lapsed: bool,
+    /// The mender itself judged the failure the machine's.
+    environment: bool,
 }
 
 impl Unjudged<'_> {
@@ -774,6 +779,7 @@ impl Unjudged<'_> {
             red: red.to_string(),
             why,
             lapsed: false,
+            environment: false,
         }
     }
 }
@@ -796,6 +802,7 @@ fn held<O: RoundOps>(
     members: &[Member],
     why: &str,
     names: Option<&[String]>,
+    environment: bool,
 ) -> RoundEnd {
     let ids: Vec<&str> = members.iter().map(|m| m.id.as_str()).collect();
     let heads = ops.branch_heads(members);
@@ -815,7 +822,10 @@ fn held<O: RoundOps>(
         Some(names) => ops.incident("unattributed", names, &why),
         None => ops.incident("unattributed", std::slice::from_ref(&why), ""),
     }
-    RoundEnd::Faulted(why)
+    match environment {
+        true => RoundEnd::Environment(why),
+        false => RoundEnd::Faulted(why),
+    }
 }
 
 /// Moves each member named in `tips` to it; true when any tip changed.
@@ -1125,7 +1135,11 @@ fn judge_reds<R: RoundRunner, O: RoundOps>(
                 }
             }
             Said::Mended => mended = true,
-            Said::Environment | Said::Unsure => unjudged.push(Unjudged::of(name, what)),
+            Said::Environment => unjudged.push(Unjudged {
+                environment: said.lapse.is_none(),
+                ..Unjudged::of(name, what)
+            }),
+            Said::Unsure => unjudged.push(Unjudged::of(name, what)),
             Said::Unreached => unjudged.push(Unjudged::of(name, what)),
         }
     }
@@ -1221,8 +1235,15 @@ fn judge_reds<R: RoundRunner, O: RoundOps>(
     if !unjudged.is_empty() {
         let named: Vec<String> = unjudged.iter().map(|u| u.red.clone()).collect();
         let named = unjudged.iter().any(|u| u.lapsed).then_some(named);
+        let environment = unjudged.iter().all(|u| u.environment);
         let why: Vec<String> = unjudged.into_iter().map(|u| u.why).collect();
-        return Ok(Err(held(ops, &rest, &why.join("; "), named.as_deref())));
+        return Ok(Err(held(
+            ops,
+            &rest,
+            &why.join("; "),
+            named.as_deref(),
+            environment,
+        )));
     }
     Ok(Ok(Judged {
         members: rest,
@@ -1385,7 +1406,7 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
     if reds.is_empty() {
         if let Some(fault) = no_verdict {
             let why = format!("the pass ended without a verdict: {fault}");
-            return Ok(held(ops, &members, &why, None));
+            return Ok(held(ops, &members, &why, None, false));
         }
     }
     if !reds.is_empty() {
@@ -1617,7 +1638,7 @@ mod tests {
 
     fn held_why(end: RoundEnd) -> String {
         match end {
-            RoundEnd::Faulted(why) => why,
+            RoundEnd::Faulted(why) | RoundEnd::Environment(why) => why,
             other => panic!("not held: {other:?}"),
         }
     }
@@ -2344,6 +2365,7 @@ mod tests {
             Some(said(Outcome::Environment, &[], "the box lost its network")),
             |_, _, ops, end| {
                 nobody_leaves(&ops);
+                assert!(matches!(end, RoundEnd::Environment(_)), "{end:?}");
                 let why = held_why(end);
                 assert!(why.contains("the box lost its network"), "{why}");
             },
@@ -2702,6 +2724,38 @@ mod tests {
         );
         assert!(why.contains(UNJUDGED_END), "{why}");
         nobody_leaves(&ops);
+    }
+
+    #[test_id(t4j17rq)]
+    #[test]
+    fn only_a_mender_given_environment_verdict_lifts_the_solo_trial() {
+        let given = || said(Outcome::Environment, &[], "docker froze");
+        let lean = || settled(Outcome::Environment, "environment", &[]);
+        let cases = [
+            (vec![given(), given()], true),
+            (vec![lean(), lean()], false),
+            (vec![given(), lean()], false),
+            (
+                vec![given(), said(Outcome::Unsure, &[], "cannot say")],
+                false,
+            ),
+        ];
+        for (answers, environment) in cases {
+            let mut f = Fake::of(vec![red(&["test-a.sh", "test-b.sh"])]);
+            let mut ops = Ops::saying("test-a.sh", answers[0].clone());
+            ops.says.insert("test-b.sh", answers[1].clone());
+            let end = run(&mut f, &mut ops, three());
+            assert_eq!(
+                matches!(end, RoundEnd::Environment(_)),
+                environment,
+                "{end:?}"
+            );
+            assert!(
+                environment || matches!(end, RoundEnd::Faulted(_)),
+                "{end:?}"
+            );
+            nobody_leaves(&ops);
+        }
     }
 
     #[test_id(terf9e7)]
