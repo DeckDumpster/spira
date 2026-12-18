@@ -113,7 +113,16 @@ fn a_finished_attempt_ships_under_the_three_paths_and_a_running_one_waits_for_a_
     let shipped = objects(&bucket);
     assert_eq!(scan(&host(&run, &bucket), &show_of("WORKING"), &mut err), 0);
     assert_eq!(objects(&bucket), shipped);
-    assert!(err.is_empty(), "{}", String::from_utf8_lossy(&err));
+    let said = String::from_utf8(err).unwrap();
+    let lines: Vec<_> = said.lines().collect();
+    assert!(
+        lines.iter().all(|l| l.starts_with("ship-pass: uploaded ")),
+        "{said}"
+    );
+    assert_eq!(
+        lines[0],
+        "ship-pass: uploaded 2, already there 0, withheld 0"
+    );
 }
 
 #[test_id(t7spas2)]
@@ -124,7 +133,16 @@ fn a_file_that_cannot_be_scrubbed_is_reported_by_job_and_attempt_and_not_listed_
     let mut err = Vec::new();
     assert_eq!(scan(&host(&run, &bucket), &show_of("WORKING"), &mut err), 0);
     let said = String::from_utf8(err).unwrap();
-    assert!(said.contains("zz-b attempt-1"), "{said}");
+    let line = said.lines().find(|l| l.contains("zz-b attempt-1")).unwrap();
+    assert!(
+        line.contains("raw.zst") && line.contains("refused"),
+        "{said}"
+    );
+    assert!(line.contains("zz-b.log:2: not JSON"), "{said}");
+    assert!(
+        said.contains("uploaded 1, already there 0, withheld 1 (refused 1)"),
+        "{said}"
+    );
     assert!(
         objects(&bucket).iter().all(|o| !o.contains("raw.zst")),
         "{:?}",
@@ -328,4 +346,62 @@ fn a_pass_whose_every_candidate_is_refused_alike_exits_nonzero_and_one_with_noth
     h.content = Box::new(|_| Err("spira-lc content show exited Some(2)".into()));
     assert_eq!(run_with(&h, &mut err), 1);
     assert!(objects(&bucket).is_empty());
+}
+
+#[test_id(t7spasb)]
+#[test]
+fn an_attempt_the_scrub_step_has_no_input_for_says_so_and_is_counted() {
+    let (_d, run, bucket) = fixture("ship-pass-noinput");
+    write_session(&run, "zz-n", &[(1, DONE)]);
+    let log = std::fs::read_to_string(run.join("zz-n.log")).unwrap();
+    std::fs::write(run.join("zz-n.log"), log.replace("### try 1", "### try 01")).unwrap();
+    let mut err = Vec::new();
+    assert_eq!(scan(&host(&run, &bucket), &show_of("WORKING"), &mut err), 0);
+    let said = String::from_utf8(err).unwrap();
+    let line = said
+        .lines()
+        .find(|l| l.contains("zz-n attempt-01: raw.zst"))
+        .unwrap();
+    assert!(
+        line.contains("raw.zst") && line.contains("no input"),
+        "{said}"
+    );
+    assert!(said.contains("withheld 2 (no input 2)"), "{said}");
+    let list = std::fs::read_to_string(run.join("ship/shipped")).unwrap_or_default();
+    assert!(!list.contains("zz-n"), "{list}");
+}
+
+#[test_id(t7spasc)]
+#[test]
+fn a_scrub_step_that_fails_is_named_with_its_error_and_counted_apart_from_a_refusal() {
+    let (_d, run, bucket) = fixture("ship-pass-failed");
+    write_session(&run, "zz-f", &[(1, DONE)]);
+    std::fs::create_dir_all(run.join("ship")).unwrap();
+    std::fs::write(run.join("ship/stage"), "a file where the stage should be").unwrap();
+    let mut err = Vec::new();
+    assert_eq!(scan(&host(&run, &bucket), &show_of("WORKING"), &mut err), 0);
+    let said = String::from_utf8(err).unwrap();
+    let line = said
+        .lines()
+        .find(|l| l.contains("zz-f attempt-1: raw.zst"))
+        .unwrap();
+    assert!(line.contains("failed") && line.contains("zz-f"), "{said}");
+    assert!(said.contains("withheld 2 (failed 2)"), "{said}");
+}
+
+#[test_id(t7spasd)]
+#[test]
+fn a_file_already_in_the_bucket_is_counted_as_already_there_not_uploaded() {
+    let (_d, run, bucket) = fixture("ship-pass-there");
+    write_session(&run, "zz-t", &[(1, DONE)]);
+    let mut err = Vec::new();
+    assert_eq!(scan(&host(&run, &bucket), &show_of("WORKING"), &mut err), 1);
+    std::fs::remove_file(run.join("ship/shipped")).unwrap();
+    err.clear();
+    assert_eq!(scan(&host(&run, &bucket), &show_of("WORKING"), &mut err), 1);
+    let said = String::from_utf8(err).unwrap();
+    assert_eq!(
+        said.trim(),
+        "ship-pass: uploaded 0, already there 2, withheld 0"
+    );
 }

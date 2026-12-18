@@ -5,7 +5,7 @@
 //! only add objects, so the bucket is never listed. A failed upload leaves no entry and is tried
 //! by the next pass.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -39,6 +39,9 @@ pub struct Pass {
     pub shipped: usize,
     pub candidates: usize,
     pub refused: Vec<String>,
+    pub uploaded: usize,
+    pub already_there: usize,
+    pub withheld: BTreeMap<&'static str, usize>,
 }
 
 impl Pass {
@@ -48,6 +51,41 @@ impl Pass {
             && self.candidates > 0
             && self.refused.len() == self.candidates
             && self.refused.windows(2).all(|w| w[0] == w[1])
+    }
+}
+
+impl Pass {
+    fn stored(&mut self, new: bool) {
+        if new {
+            self.uploaded += 1;
+        } else {
+            self.already_there += 1;
+        }
+    }
+
+    fn withhold(&mut self, cause: &'static str) {
+        *self.withheld.entry(cause).or_default() += 1;
+    }
+
+    fn tried(&self) -> usize {
+        self.uploaded + self.already_there + self.withheld.values().sum::<usize>()
+    }
+
+    fn counts(&self) -> String {
+        let by: Vec<String> = self
+            .withheld
+            .iter()
+            .map(|(c, n)| format!("{c} {n}"))
+            .collect();
+        let withheld: usize = self.withheld.values().sum();
+        let mut line = format!(
+            "ship-pass: uploaded {}, already there {}, withheld {withheld}",
+            self.uploaded, self.already_there
+        );
+        if !by.is_empty() {
+            line += &format!(" ({})", by.join(", "));
+        }
+        line
     }
 }
 
@@ -165,10 +203,11 @@ pub(crate) fn record(path: &Path, line: &str) -> std::io::Result<()> {
     writeln!(f, "{line}")
 }
 
-/// The object is stored: uploaded now, or already there.
-fn put(up: &Uploader, file: &Path, key: &str) -> Result<(), String> {
+/// The object is stored: `true` uploaded now, `false` already there.
+fn put(up: &Uploader, file: &Path, key: &str) -> Result<bool, String> {
     match up.put_new(file, key) {
-        Ok(()) | Err(PutNew::Exists) => Ok(()),
+        Ok(()) => Ok(true),
+        Err(PutNew::Exists) => Ok(false),
         Err(PutNew::Failed(e)) => Err(e),
     }
 }
@@ -193,29 +232,12 @@ fn ship_bead(
     first_day: &str,
     wanted: &[&Attempt],
     state: &Path,
+    tally: &mut Pass,
     err: &mut dyn Write,
 ) -> usize {
     let stage = host.run.join(DIR).join(STAGE).join(bead);
     let _ = std::fs::remove_dir_all(&stage);
-    let mut said = vec![];
-    let mut sink = Vec::new();
-    let args = ["--bead", bead, "--out", &stage.display().to_string()].map(String::from);
-    let mut out = Vec::new();
-    let rc = crate::ship_files::run(
-        &args,
-        || {
-            Ok(crate::ship_files::Host {
-                run: host.run.clone(),
-                mark: host.mark.clone(),
-                prefix: host.prefix.clone(),
-            })
-        },
-        &mut out,
-        &mut sink,
-    );
-    if rc != 0 {
-        said.push(String::from_utf8_lossy(&sink).trim().to_string());
-    }
+    let (_, faults) = crate::ship_files::produce(&files_host(host), bead, &stage);
     let mut shipped = 0;
     for a in wanted {
         let kind = a.session.split_once('.').map_or("", |(_, k)| k);
@@ -239,29 +261,48 @@ fn ship_bead(
                 .collect::<Vec<_>>()
                 .join(".");
             if !file.is_file() {
-                writeln!(
-                    err,
-                    "ship-pass: {bead} {kind}: {suffix} not scrubbed, not uploaded"
-                )
-                .ok();
+                let input = if suffix == "saga.zst" {
+                    format!("{}.saga", saga_stem(&a.session, bead))
+                } else if a.session.contains(".review-") {
+                    format!("{}.jsonl", a.session)
+                } else {
+                    format!("{bead}.log")
+                };
+                let fault = faults.iter().find(|f| f.file.is_empty() || f.file == input);
+                let (cause, said) = match fault {
+                    None => ("no input", format!("no input: {input} has no {kind}")),
+                    Some(f) if f.refused => ("refused", format!("refused: {}", f.why)),
+                    Some(f) => ("failed", format!("failed: {}", f.why)),
+                };
+                writeln!(err, "ship-pass: {bead} {kind}: {suffix} withheld, {said}").ok();
+                tally.withhold(cause);
                 ok = false;
                 continue;
             }
             let key = format!("sessions/repo={repo}/date={day}/{bead}/{kind}.{suffix}");
-            if let Err(e) = put(&host.uploader, &file, &key) {
-                writeln!(err, "ship-pass: {bead} {kind}: {key}: {e}").ok();
-                ok = false;
+            match put(&host.uploader, &file, &key) {
+                Ok(new) => tally.stored(new),
+                Err(e) => {
+                    writeln!(err, "ship-pass: {bead} {kind}: {key}: {e}").ok();
+                    tally.withhold("upload failed");
+                    ok = false;
+                }
             }
         }
         if ok && record(state, &format!("session {}", a.session)).is_ok() {
             shipped += 1;
         }
     }
-    for why in said.iter().filter(|w| !w.is_empty()) {
-        writeln!(err, "ship-pass: {bead}: {why}").ok();
-    }
     let _ = std::fs::remove_dir_all(&stage);
     shipped
+}
+
+fn files_host(host: &Host) -> crate::ship_files::Host {
+    crate::ship_files::Host {
+        run: host.run.clone(),
+        mark: host.mark.clone(),
+        prefix: host.prefix.clone(),
+    }
 }
 
 fn repo_of(content: &str, home: &str) -> Result<String, String> {
@@ -349,7 +390,8 @@ pub fn pass(host: &Host, show: Show, err: &mut dyn Write) -> Pass {
             }
         };
         if !wanted.is_empty() {
-            out.shipped += ship_bead(host, &bead, &repo, &day, &wanted, &state, err);
+            let n = ship_bead(host, &bead, &repo, &day, &wanted, &state, &mut out, err);
+            out.shipped += n;
             old_used += usize::from(is_old);
         }
         let held_now = held || !wanted.is_empty();
@@ -361,13 +403,21 @@ pub fn pass(host: &Host, show: Show, err: &mut dyn Write) -> Pass {
                 .and_then(|()| put(&host.uploader, &tmp, &key));
             let _ = std::fs::remove_file(&tmp);
             match sent {
-                Ok(()) if record(&state, &format!("job {bead}")).is_ok() => out.shipped += 1,
-                Ok(()) => {}
+                Ok(new) => {
+                    out.stored(new);
+                    if record(&state, &format!("job {bead}")).is_ok() {
+                        out.shipped += 1;
+                    }
+                }
                 Err(e) => {
                     writeln!(err, "ship-pass: {bead}: {key}: {e}").ok();
+                    out.withhold("upload failed");
                 }
             }
         }
+    }
+    if out.tried() > 0 {
+        writeln!(err, "{}", out.counts()).ok();
     }
     out
 }

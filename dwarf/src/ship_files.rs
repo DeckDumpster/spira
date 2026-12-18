@@ -153,11 +153,12 @@ fn ship(
     mark: &str,
     out: &Path,
     name: impl Fn(u32) -> String,
-) -> Result<usize, String> {
-    let Some(text) = read_text(input).map_err(|e| format!("{}: {e}", input.display()))? else {
+) -> Result<usize, (bool, String)> {
+    let Some(text) = read_text(input).map_err(|e| (false, format!("{}: {e}", input.display())))?
+    else {
         return Ok(0);
     };
-    let at = |l: usize, why: String| format!("{}:{l}: {why}", input.display());
+    let at = |l: usize, why: String| (true, format!("{}:{l}: {why}", input.display()));
     let mut done = vec![];
     for (n, line, body) in sections(&text, mark).map_err(|(l, w)| at(l, w))? {
         let scrubbed = scrub(body, part, mark, line).map_err(|(l, w)| at(l, w))?;
@@ -167,10 +168,10 @@ fn ship(
         .iter()
         .map(|(file, text)| write_part(out, file, text))
         .collect::<Result<Vec<_>, _>>();
-    let parts = parts.map_err(|e| format!("{}: {e}", input.display()))?;
+    let parts = parts.map_err(|e| (false, format!("{}: {e}", input.display())))?;
     for (tmp, file) in &parts {
         std::fs::rename(tmp, out.join(file))
-            .map_err(|e| format!("{}: {file}: {e}", input.display()))?;
+            .map_err(|e| (false, format!("{}: {file}: {e}", input.display())))?;
     }
     Ok(done.len())
 }
@@ -209,6 +210,64 @@ fn reviews(run: &Path, bead: &str) -> Vec<u32> {
     n
 }
 
+/// An input that yielded no output: the scrubber refused its content, or could not read or write.
+pub(crate) struct Fault {
+    /// The input's name in the run folder; empty when the output directory itself failed.
+    pub file: String,
+    pub refused: bool,
+    pub why: String,
+}
+
+/// Writes every session file of `bead` under `dest`; returns the count written and each fault.
+pub(crate) fn produce(host: &Host, bead: &str, dest: &Path) -> (usize, Vec<Fault>) {
+    if let Err(e) = std::fs::create_dir_all(dest) {
+        let why = format!("{}: {e}", dest.display());
+        return (
+            0,
+            vec![Fault {
+                file: String::new(),
+                refused: false,
+                why,
+            }],
+        );
+    }
+    let run = &host.run;
+    // An `@` in an output name stands for the attempt number.
+    let mut sessions = vec![(bead.to_string(), format!("{bead}.attempt-@"), "log")];
+    for r in reviews(run, bead) {
+        let stem = format!("{bead}.review-{r}");
+        sessions.push((stem.clone(), stem, "jsonl"));
+    }
+    let mut jobs = vec![];
+    for (file, stem, raw) in &sessions {
+        jobs.push((
+            format!("{file}.saga"),
+            Part::Saga,
+            format!("{stem}.saga.zst"),
+        ));
+        jobs.push((
+            format!("{file}.{raw}"),
+            Part::Raw,
+            format!("{stem}.raw.zst"),
+        ));
+    }
+    let (mut faults, mut written) = (vec![], 0);
+    for (file, part, name) in &jobs {
+        let input = run.join(file);
+        match ship(&input, *part, &host.mark, dest, |n| {
+            name.replace('@', &n.to_string())
+        }) {
+            Ok(k) => written += k,
+            Err((refused, why)) => faults.push(Fault {
+                file: file.clone(),
+                refused,
+                why,
+            }),
+        }
+    }
+    (written, faults)
+}
+
 pub fn run(
     args: &[String],
     host: impl FnOnce() -> Result<Host, String>,
@@ -241,45 +300,12 @@ pub fn run(
         return 2;
     }
     let dest = Path::new(dest);
-    if let Err(e) = std::fs::create_dir_all(dest) {
-        let _ = writeln!(err, "dwarf ship-files: {}: {e}", dest.display());
-        return 1;
-    }
-    let run = &host.run;
-    // An `@` in an output name stands for the attempt number.
-    let mut sessions = vec![(bead.to_string(), format!("{bead}.attempt-@"), "log")];
-    for r in reviews(run, bead) {
-        let stem = format!("{bead}.review-{r}");
-        sessions.push((stem.clone(), stem, "jsonl"));
-    }
-    let mut jobs = vec![];
-    for (file, stem, raw) in &sessions {
-        jobs.push((
-            format!("{file}.saga"),
-            Part::Saga,
-            format!("{stem}.saga.zst"),
-        ));
-        jobs.push((
-            format!("{file}.{raw}"),
-            Part::Raw,
-            format!("{stem}.raw.zst"),
-        ));
-    }
-    let (mut failed, mut written) = (false, 0);
-    for (file, part, name) in &jobs {
-        let input = run.join(file);
-        match ship(&input, *part, &host.mark, dest, |n| {
-            name.replace('@', &n.to_string())
-        }) {
-            Ok(k) => written += k,
-            Err(why) => {
-                failed = true;
-                let _ = writeln!(err, "dwarf ship-files: not scrubbed, no output: {why}");
-            }
-        }
+    let (written, faults) = produce(&host, bead, dest);
+    for f in &faults {
+        let _ = writeln!(err, "dwarf ship-files: not scrubbed, no output: {}", f.why);
     }
     let _ = writeln!(out, "{written} files written to {}", dest.display());
-    i32::from(failed)
+    i32::from(!faults.is_empty())
 }
 
 #[cfg(test)]
