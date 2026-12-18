@@ -14,6 +14,10 @@ Tests: find the existing test that should fail for this change, and change
 it. Add one only when nothing covers the behaviour. Delete tests for
 behaviour you removed, and tests that repeat another.
 
+A test that fails only sometimes: fix its cause, and have the change
+reviewed (`work review`). Don't run it again and again to prove the fix. The
+landing round runs it.
+
 Change only what the request needs. Prefer deleting code to adding it.
 Don't file new work.
 
