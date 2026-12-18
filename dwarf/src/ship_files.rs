@@ -98,9 +98,9 @@ fn scrub(text: &str, part: Part, mark: &str, first_line: usize) -> Result<String
 
 /// The attempts of a file as (number, first line, text). A file with no mark is one session,
 /// numbered 0.
-type Section<'a> = (u32, usize, &'a str);
+pub(crate) type Section<'a> = (u32, usize, &'a str);
 
-fn sections<'a>(text: &'a str, mark: &str) -> Result<Vec<Section<'a>>, (usize, String)> {
+pub(crate) fn sections<'a>(text: &'a str, mark: &str) -> Result<Vec<Section<'a>>, (usize, String)> {
     let mut starts = vec![];
     let mut off = 0;
     for (i, line) in text.split_inclusive('\n').enumerate() {
