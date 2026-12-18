@@ -221,8 +221,7 @@ impl Kqueue {
         }
         // SAFETY: `raw` is open and owned only here.
         let owned = unsafe { OwnedFd::from_raw_fd(raw) };
-        let fd = unsafe { tokio::io::unix::AsyncFd::register(owned) }
-            .map_err(|e| format!("kqueue: {e}"))?;
+        let fd = tokio::io::unix::AsyncFd::new(owned).map_err(|e| format!("kqueue: {e}"))?;
         Ok(Kqueue {
             fd,
             dirs: BTreeMap::new(),
@@ -406,8 +405,7 @@ impl InotifyWatch {
     /// Must be called on the runtime that will await [`Watch::changed`].
     pub fn new() -> Result<Self, String> {
         let fd = inotify::Inotify::init().map_err(|e| format!("inotify: {e}"))?;
-        let fd = unsafe { tokio::io::unix::AsyncFd::register(fd) }
-            .map_err(|e| format!("inotify: {e}"))?;
+        let fd = tokio::io::unix::AsyncFd::new(fd).map_err(|e| format!("inotify: {e}"))?;
         Ok(InotifyWatch {
             fd,
             dirs: BTreeMap::new(),

@@ -281,7 +281,7 @@ impl UnitRanSource {
         let waiter = match completions.wake().map_err(|e| refused(e.to_string()))? {
             Some(Wake::Owed(next)) => Waiter::Owed(next),
             Some(Wake::Bus(BusWake { fd, pending })) => Waiter::Bus {
-                fd: unsafe { AsyncFd::register_with_interest(fd, Interest::READABLE) }
+                fd: AsyncFd::with_interest(fd, Interest::READABLE)
                     .map_err(|e| refused(format!("cannot wait on the bus: {e}")))?,
                 pending,
             },

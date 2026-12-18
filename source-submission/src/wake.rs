@@ -361,8 +361,7 @@ impl Netlink {
             })?;
         }
         Ok(Netlink {
-            fd: unsafe { AsyncFd::register_with_interest(socket, Interest::READABLE) }
-                .map_err(|e| e.to_string())?,
+            fd: AsyncFd::with_interest(socket, Interest::READABLE).map_err(|e| e.to_string())?,
             parse,
             queued: VecDeque::new(),
         })
@@ -440,8 +439,7 @@ impl Files {
     pub fn new() -> Result<Files, String> {
         let inotify = Inotify::init().map_err(|e| e.to_string())?;
         Ok(Files {
-            fd: unsafe { AsyncFd::register_with_interest(inotify, Interest::READABLE) }
-                .map_err(|e| e.to_string())?,
+            fd: AsyncFd::with_interest(inotify, Interest::READABLE).map_err(|e| e.to_string())?,
             watched: BTreeMap::new(),
         })
     }
