@@ -1771,7 +1771,7 @@ fn red_tip_refusal(
     round: Option<&str>,
     gate: Option<&GateRedAt>,
 ) -> String {
-    let next = "change the tree (fix the named reds, rebase) and commit again before resubmitting";
+    let next = "a submit is accepted at a new commit that fixes the red, or after `work ask --kind question` saying why the red is not this item's, which goes to the Concierge and holds the item on the answer";
     if let (None, Some(g)) = (round, gate) {
         let step = g
             .step
@@ -8469,6 +8469,15 @@ mod tests {
             "{round}"
         );
         assert!(super::red_tip_refusal("sp-a", "abc", None, None).contains("a round ejected"));
+        for said in [
+            &round,
+            &super::red_tip_refusal("sp-a", "abc", None, Some(&gate)),
+        ] {
+            assert!(
+                said.contains("new commit") && said.contains("work ask"),
+                "{said}"
+            );
+        }
     }
 
     #[test_id(t7xsykf)]
