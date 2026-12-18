@@ -46,6 +46,9 @@ fn bare_git(dir: &Path, args: &[&str]) -> Result<String, String> {
     Err(String::from_utf8_lossy(&o.stderr).trim().to_string())
 }
 
+/// (set by the activation, ref, the sha it moves to)
+type LandsDuring = (std::rc::Rc<Cell<bool>>, String, String);
+
 #[derive(Default)]
 struct FGit {
     refs: RefCell<BTreeMap<String, String>>,
@@ -61,6 +64,8 @@ struct FGit {
     arrives: RefCell<Option<(String, String)>>,
     /// Where a ref stands from its second read on: a push that moved it.
     after_read: RefCell<BTreeMap<String, String>>,
+    /// Where a ref stands once the flag is set: a landing made during an activation.
+    after_activate: RefCell<Option<LandsDuring>>,
     /// Fetches that succeed before `fetch_err` applies.
     fetch_ok_first: Cell<usize>,
     /// `git branch -f` refuses a branch checked out in a worktree.
@@ -144,6 +149,13 @@ impl Git for FGit {
         if let Some(t) = rev.strip_suffix("^{tree}") {
             let sha = self.rev_parse(_repo, t)?;
             return self.trees.borrow().get(&sha).cloned();
+        }
+        let landed = self
+            .after_activate
+            .borrow_mut()
+            .take_if(|(activated, ..)| activated.get());
+        if let Some((_, r, sha)) = landed {
+            self.set(&r, &sha);
         }
         let now = {
             let refs = self.refs.borrow();
@@ -5911,6 +5923,161 @@ fn activation_runs_the_built_releases_own_binary_when_the_round_build_has_none()
         calls[0].1.starts_with(&format!("activate {sha} ")),
         "{calls:?}"
     );
+}
+
+/// The harness at b0 with a release in force; h2 fast-forwards from h1 and its release is built.
+fn two_landings() -> (T, testkit::TempDir, String) {
+    let mut t = T::new(LandMode::QueueLocal);
+    t.lib.s.home_repo = "spira".into();
+    local_repo(&t);
+    release_in_force(&t);
+    t.git.ancestor("h1", "h2");
+    t.git.ancestor("tb", "h2");
+    t.git.trees.borrow_mut().insert("h2".into(), T1.into());
+    let rel = t.s().releases.clone().unwrap();
+    fs::create_dir_all(rel.join("h2/bin")).unwrap();
+    testkit::write_exe(rel.join("h2/bin/release"), "#!/bin/sh\n");
+    let bins = testkit::TempDir::new("queue-two-landings");
+    std::fs::create_dir_all(bins.path().join("target/release")).unwrap();
+    testkit::write_exe(bins.path().join("target/release/release"), "#!/bin/sh\n");
+    t.git.set("HEAD", "h1");
+    let wt = bins.path().display().to_string();
+    (t, bins, wt)
+}
+
+fn land_h1(t: &T, wt: &str) -> i32 {
+    t.run(&[
+        "land-local",
+        "--head",
+        "h1",
+        "--members",
+        "sp-a:ta",
+        "--worktree",
+        wt,
+    ])
+}
+
+fn activated(t: &T) -> Vec<String> {
+    release_argv(t)
+        .iter()
+        .filter_map(|a| a.strip_prefix("activate "))
+        .map(|a| a.split(' ').next().unwrap().to_string())
+        .collect()
+}
+
+fn in_force(t: &T) -> String {
+    crate::ops::deploy::current_name(t.s().releases.as_ref().unwrap())
+}
+
+#[test_id(tgwjmyj)]
+#[test]
+fn a_landing_made_during_an_activation_is_activated_when_it_ends() {
+    let (t, _bins, wt) = two_landings();
+    *t.scripts.caller_unit.borrow_mut() = Some("spira-runtime-prod.service".into());
+    *t.git.after_activate.borrow_mut() = Some((
+        t.scripts.activated.clone(),
+        "refs/heads/local/main".into(),
+        "h2".into(),
+    ));
+    assert_eq!(land_h1(&t, &wt), 0, "{}", t.err());
+    assert_eq!(activated(&t), ["h1", "h2"]);
+    assert_eq!(in_force(&t), "h2", "nothing is left behind local/main");
+    assert!(t.s().run.join("release-activate-h2.log").exists());
+    assert!(t.out().contains("activating it next"), "{}", t.out());
+}
+
+#[test_id(tq0q5df)]
+#[test]
+fn a_landing_refused_because_an_activation_is_running_waits_and_activates() {
+    let (t, _bins, wt) = two_landings();
+    *t.scripts.caller_unit.borrow_mut() = Some("spira-runtime-prod.service".into());
+    t.scripts.activate_seq.borrow_mut().push_back((
+        release::activate::BUSY_STATUS.into(),
+        "release: an activation of r2 is running".into(),
+    ));
+    assert_eq!(land_h1(&t, &wt), 0, "{}", t.err());
+    assert_eq!(activated(&t), ["h1", "h1"]);
+    assert_eq!(in_force(&t), "h1");
+    assert!(!t.qfile("deploy-fault").exists(), "busy is not a fault");
+    assert!(t.out().contains("waits for it to end"), "{}", t.out());
+}
+
+#[test_id(tshwz3f)]
+#[test]
+fn activate_landed_catches_up_unless_the_lock_is_held_or_the_tip_already_failed() {
+    let (t, _bins, _wt) = two_landings();
+    let rel = t.s().releases.clone().unwrap();
+    fs::remove_file(rel.join("current")).unwrap();
+    std::os::unix::fs::symlink("h1", rel.join("current")).unwrap();
+    t.git.set("refs/heads/local/main", "h2");
+
+    let held = crate::lock::activation_lock(&t.s().queue_dir, "spira");
+    assert_eq!(t.run(&["activate-landed", "spira"]), 0, "{}", t.err());
+    assert!(activated(&t).is_empty(), "the holder follows up");
+    drop(held);
+
+    fs::create_dir_all(t.qfile("deploy-fault").parent().unwrap()).unwrap();
+    fs::write(t.qfile("deploy-fault"), "h2 boom\n").unwrap();
+    assert_eq!(t.run(&["activate-landed", "spira"]), 0, "{}", t.err());
+    assert!(activated(&t).is_empty(), "a failed release is not retried");
+
+    fs::remove_file(t.qfile("deploy-fault")).unwrap();
+    assert_eq!(t.run(&["activate-landed", "spira"]), 0, "{}", t.err());
+    assert_eq!(activated(&t), ["h2"]);
+    assert_eq!(in_force(&t), "h2");
+}
+
+#[test_id(tm7c2vd)]
+#[test]
+fn a_waiting_activation_gives_up_when_the_landing_ref_is_moved_back() {
+    let (t, _bins, wt) = two_landings();
+    t.scripts.activate_seq.borrow_mut().push_back((
+        release::activate::BUSY_STATUS.into(),
+        "release: an activation of r2 is running".into(),
+    ));
+    *t.git.after_activate.borrow_mut() = Some((
+        t.scripts.activated.clone(),
+        "refs/heads/local/main".into(),
+        "b0".into(),
+    ));
+    assert_eq!(land_h1(&t, &wt), 0, "{}", t.err());
+    assert_eq!(activated(&t), ["h1"]);
+    assert!(t.out().contains("was moved back"), "{}", t.out());
+}
+
+#[test_id(tw4p7xk)]
+#[test]
+fn a_detached_activation_runs_activate_landed_as_it_ends_unless_it_was_busy() {
+    let dir = testkit::TempDir::new("queue-activate-wrapper");
+    let rel = dir.mkdir("releases");
+    fs::create_dir_all(rel.join("h1/bin")).unwrap();
+    std::os::unix::fs::symlink("h1", rel.join("current")).unwrap();
+    let said = dir.path().join("said");
+    testkit::write_exe(
+        rel.join("current/bin/queue"),
+        &format!("#!/bin/sh\necho \"$@\" >> '{}'\n", said.display()),
+    );
+    let marker = dir.mkdir("spira").join("deploy-fault");
+    for rc in [0, 1, i32::from(release::activate::BUSY_STATUS)] {
+        let _ = fs::remove_file(&said);
+        let bin = dir.path().join("release");
+        testkit::write_exe(&bin, &format!("#!/bin/sh\nexit {rc}\n"));
+        let args = ["activate", "h1", "--releases", &rel.display().to_string()].map(String::from);
+        let log = dir.path().join("log");
+        let argv = crate::real::detached_argv(&bin, &args, &log, Some(&marker));
+        let ran = std::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .status()
+            .unwrap();
+        assert_eq!(ran.code(), Some(rc));
+        let expected =
+            (rc != i32::from(release::activate::BUSY_STATUS)).then_some("activate-landed spira\n");
+        assert_eq!(
+            fs::read_to_string(&said).ok().as_deref(),
+            expected,
+            "rc={rc}"
+        );
+    }
 }
 
 fn activating_from_unit(restarted_caller: Option<&str>) -> (Vec<String>, usize) {

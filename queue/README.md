@@ -69,6 +69,7 @@ Verbs for the queue as a whole:
 | `publish`, `publish-settle` | open and settle the pull request that carries local landings to the forge |
 | `to-forge`, `to-local`, `mode-switch <repo> <mode>` | move a repository between the two queued modes |
 | `rollback-local` | move the local landing ref back to the head the previous round landed, and re-activate that round's release |
+| `activate-landed` | activate the landing ref's release when the one in force is behind it; a landing's activation and the deploy-fault retry end with it |
 | `rebase-waiting` | rebase certified beads left behind by a landing |
 | `settle-landed` | mark beads whose tips are already on the landing ref |
 
@@ -326,6 +327,11 @@ bead. Only after the landing is recorded does it drop the queue lock and activat
 may retire config keys the running release's tools need, so nothing that needs config follows it. A failed
 activation reverts nothing: the ref is the record of what landed, `current` stays where it was, the mail
 says so and the exit is 3.
+
+One activation runs at a time. A landing that finds another running waits for it, and skips its own only
+when the landing ref has moved: forward, so a newer release carries it, or back, by `rollback-local`.
+When an activation ends and the release in force is behind the landing ref, `activate-landed` activates
+the tip's release, unless that release's activation has already failed.
 
 The certificate check has one way round it. `SPIRA_LAND_UNGATED=<reason>` lands a tree with no certificate
 when `SPIRA_LAND_UNGATED_BY` is `concierge` or `operator` and `SPIRA_LAND_UNGATED_EVIDENCE` is a commit in
