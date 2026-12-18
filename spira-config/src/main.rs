@@ -1929,6 +1929,7 @@ fn main() -> ExitCode {
             ("error", error.as_deref().unwrap_or("")),
         ];
         labels.extend(process.iter().map(|(k, v)| (*k, v.as_str())));
+        labels.push(("active_release", active_release_label(&file)));
         spira_otel::metrics::process::count("spira_config_resolve_failures", 1, &labels);
     }
     spira_otel::metrics::process::finish_exit(code)
@@ -1964,6 +1965,24 @@ fn current_release(file: &str) -> Option<PathBuf> {
                 Path::new(&releases).join(t)
             }
         })
+}
+
+/// `false` only when `current` is readable and `SPIRA_HOME` belongs to another tree; anything
+/// unknown stays `true`, so the alarm fails toward paging.
+fn active_release_label(file: &str) -> &'static str {
+    let home = spira_config::process::spira_home();
+    let tree = if home.ends_with("spira") {
+        home.parent().map(Path::to_path_buf).unwrap_or(home)
+    } else {
+        home
+    };
+    let (Some(active), Ok(tree)) = (current_release(file), fs::canonicalize(&tree)) else {
+        return "true";
+    };
+    match fs::canonicalize(&active) {
+        Ok(a) if a != tree => "false",
+        _ => "true",
+    }
 }
 
 /// A tree other than the active release resolving the production config reads it with that

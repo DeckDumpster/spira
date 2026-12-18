@@ -133,6 +133,10 @@ fn a_failed_resolve_of_the_production_config_carries_its_file_caller_and_error()
         assert!(text.contains("pid\u{12}"), "{verb}: {text:?}");
         assert!(labelled(&text, "spira_toml", "<unset>"), "{verb}: {text:?}");
         assert!(text.contains("parent_program"), "{verb}: {text:?}");
+        assert!(
+            labelled(&text, "active_release", "true"),
+            "{verb}: {text:?}"
+        );
 
         let (code_other, stderr_other) = f.run(&Sink::start(), &refs(same_on_other));
         assert_eq!(code, code_other, "{verb}");

@@ -18,7 +18,7 @@ groups:
             model:
               refId: A
               instant: true
-              expr: sum by (component, operation, file, caller, program, spira_home, error) (sum_over_time(spira_config_resolve_failures[15m]))
+              expr: sum by (component, operation, file, caller, program, spira_home, error) (sum_over_time(spira_config_resolve_failures{active_release!="false"}[15m]))
           - refId: C
             datasourceUid: __expr__
             model:

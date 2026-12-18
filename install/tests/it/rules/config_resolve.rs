@@ -37,6 +37,16 @@ fn config_resolve(d: &Drill) {
         set.summaries(UID),
         ["spira-loom-prod.service (h/rel/bin/spira-config, SPIRA_HOME h/rel) failed to get h/cfg/prod.toml: spira-config: expected newline at line 3"]
     );
+    let mut other = labels.to_vec();
+    other.push(("active_release", "false"));
+    let set = d.set();
+    set.count(1, "spira_config_resolve_failures", &other);
+    set.quiet(UID, "a build, fence or incoming tree is not the live release");
+    let mut live = labels.to_vec();
+    live.push(("active_release", "true"));
+    let set = d.set();
+    set.count(1, "spira_config_resolve_failures", &live);
+    set.fires(UID, &grouped, "sop-toml-gate-basic-string-breaks-config");
     let set = d.set();
     set.sample(1200, "spira_config_resolve_failures", 1.0, &labels);
     set.quiet(UID, "an old failure");
