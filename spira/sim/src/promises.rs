@@ -63,7 +63,7 @@ fn finished_work(run: &Run) -> Option<Broken> {
             let told = run
                 .told
                 .iter()
-                .any(|(_, t)| t.contains(id.as_str()) || batches.iter().any(|b| t.contains(b)));
+                .any(|(_, t)| names(t, id) || batches.iter().any(|b| names(t, b)));
             (r.holds.is_empty() || !told).then(|| {
                 (
                     FINISHED_WORK,
@@ -76,6 +76,14 @@ fn finished_work(run: &Run) -> Option<Broken> {
                 )
             })
         })
+}
+
+/// `text` names `id` as a whole word, not as the start of a longer id.
+fn names(text: &str, id: &str) -> bool {
+    text.match_indices(id).any(|(at, _)| {
+        let after = text[at + id.len()..].chars().next();
+        !after.is_some_and(|c| c.is_alphanumeric() || c == '-' || c == '_')
+    })
 }
 
 fn once_and_kept(run: &Run) -> Option<Broken> {
@@ -197,50 +205,76 @@ mod tests {
 
     #[test_id(t0k7lk1)]
     #[test]
-    fn a_run_that_keeps_every_promise_says_nothing_and_each_broken_one_is_named() {
-        let (mut run, script) = calm(FORGE);
-        assert_eq!(broken(&run, &script, true), None, "{:?}", run.rows);
-        let landed = run
-            .rounds
+    fn a_calm_run_keeps_every_promise() {
+        for scenario in [FORGE, LOCAL] {
+            let (run, script) = calm(scenario);
+            assert_eq!(broken(&run, &script, true), None, "{:?}", run.rows);
+        }
+    }
+
+    fn landed(run: &Run) -> Round {
+        run.rounds
             .iter()
             .find(|r| r.state == "LANDED")
             .unwrap()
-            .clone();
+            .clone()
+    }
 
-        let twice = Round {
+    #[test_id(t4hw03h)]
+    #[test]
+    fn a_batch_landed_twice_or_a_landed_item_not_landed_fails_the_run() {
+        let (mut run, script) = calm(FORGE);
+        let landed = landed(&run);
+        run.rounds.push(Round {
             id: "again".into(),
             ..landed.clone()
-        };
-        run.rounds.push(twice);
+        });
         kept(ONCE_AND_KEPT, &run, &script);
         run.rounds.pop();
-
-        let id = landed.members[0].0.clone();
-        let row = run.rows.get_mut(&id).unwrap();
-        row.state = BeadState::Rework;
-        kept(ONCE_AND_KEPT, &run, &script);
+        run.rows.get_mut(&landed.members[0].0).unwrap().state = BeadState::Rework;
         kept("landed in a round", &run, &script);
+    }
+
+    #[test_id(txar8en)]
+    #[test]
+    fn finished_work_neither_landed_nor_held_with_a_notice_fails_the_run() {
+        let (mut run, script) = calm(FORGE);
+        let landed = landed(&run);
+        let id = landed.members[0].0.clone();
         run.rounds.retain(|r| r.id != landed.id);
         run.rows.get_mut(&id).unwrap().state = BeadState::Certified;
         kept(FINISHED_WORK, &run, &script);
-        let row = run.rows.get_mut(&id).unwrap();
-        row.holds.insert(HoldKind::Wait);
+        run.rows.get_mut(&id).unwrap().holds.insert(HoldKind::Wait);
+        kept(FINISHED_WORK, &run, &script);
+        run.told.push((0, format!("{id}0 waits")));
         kept(FINISHED_WORK, &run, &script);
         run.told.push((0, format!("{id} waits")));
         assert_eq!(broken(&run, &script, true), None);
-        run.told.push((1, format!("{id} waits")));
-        kept(TOLD_ONCE, &run, &script);
-        run.told.pop();
+    }
 
-        run.rows.get_mut(&id).unwrap().state = BeadState::Landed;
+    #[test_id(tfbepym)]
+    #[test]
+    fn a_notice_sent_again_fails_the_run() {
+        let (mut run, script) = calm(FORGE);
+        run.told.push((0, "notify one".into()));
+        assert_eq!(broken(&run, &script, true), None);
+        run.told.push((1, "notify one".into()));
+        kept(TOLD_ONCE, &run, &script);
+    }
+
+    #[test_id(trnfy7p)]
+    #[test]
+    fn work_asked_for_again_long_after_everything_landed_fails_the_run() {
+        let (mut run, script) = calm(FORGE);
         run.exec_log
             .push("=== t=99999999 queue.step.reconcile exit status: 0".into());
         kept(NO_RETRY, &run, &script);
-        run.exec_log.pop();
-        assert_eq!(broken(&run, &script, true), None);
+    }
 
+    #[test_id(t6l3ub7)]
+    #[test]
+    fn an_item_with_no_fault_of_its_own_sent_back_fails_the_run() {
         let (mut run, script) = calm(LOCAL);
-        assert_eq!(broken(&run, &script, true), None);
         run.history
             .push((1, "sp-a".into(), "SUBMITTED".into(), "REWORK".into()));
         kept(NOT_BLAMED, &run, &script);
