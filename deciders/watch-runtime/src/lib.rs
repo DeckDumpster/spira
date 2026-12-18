@@ -12,6 +12,9 @@ use decider::{
 use serde::{Deserialize, Serialize};
 
 pub mod runtime_watch;
+pub mod upgrade;
+
+pub use upgrade::{Config, Upgrade};
 
 #[cfg(test)]
 mod tests;
@@ -34,6 +37,10 @@ pub const PERSONA: &str = "builder";
 pub const MAX_FILES: usize = 10;
 /// The store's live beads, as the decider declares the read.
 pub const LIVE: &str = "live";
+/// The rows of the upgrade jobs the carry holds open, whatever state they have reached.
+pub const JOBS: &str = "jobs";
+/// Stands for no id until the carry holds a job to read.
+pub const NO_JOBS: &str = "none";
 const OBSERVE_DEADLINE_MS: u64 = 120_000;
 pub const FILE_DEADLINE_MS: u64 = 120_000;
 const ACT_DEADLINE_MS: u64 = 5_000;
@@ -64,10 +71,24 @@ pub struct Snapshot {
 }
 
 /// The `--state` ledger: `"<repo>\t<runtime>"` → bead id.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Carry {
     pub ledger: BTreeMap<String, String>,
+    /// `"<repo>\t<kind>"` → the job open and the time the next is due.
+    pub upgrades: BTreeMap<String, Upgrade>,
+    /// The open jobs' ids, comma-joined: what the next read of `JOBS` asks for.
+    pub asking: String,
+}
+
+impl Default for Carry {
+    fn default() -> Self {
+        Carry {
+            ledger: BTreeMap::new(),
+            upgrades: BTreeMap::new(),
+            asking: NO_JOBS.to_string(),
+        }
+    }
 }
 
 /// What `watch.runtime.file_bump` is handed; `key` is the ledger's `"<repo>\t<runtime>"`.
@@ -78,6 +99,9 @@ pub struct Bump {
     pub persona: String,
     pub title: String,
     pub body: String,
+    /// The upgrade kind when the job is an upgrade; empty for a runtime bump.
+    #[serde(default)]
+    pub kind: String,
 }
 
 /// What `watch.runtime.metrics` pushes.
@@ -105,7 +129,11 @@ pub struct Live {
 }
 
 fn is_live(b: &Live) -> bool {
-    !TERMINAL.contains(&b.state.as_str())
+    !is_terminal_state(&b.state)
+}
+
+pub(crate) fn is_terminal_state(state: &str) -> bool {
+    TERMINAL.contains(&state)
 }
 
 fn key(repo: &runtime_watch::Repo, rt: runtime_watch::Runtime) -> String {
@@ -195,6 +223,7 @@ impl runtime_watch::World for SnapWorld<'_> {
             persona: self.persona.into(),
             title: title.into(),
             body: body.into(),
+            kind: String::new(),
         });
         Ok(String::new())
     }
@@ -319,7 +348,12 @@ pub fn filed(carry: &Carry, asked_input: &str, outcome: &str) -> Carry {
     let mut next = carry.clone();
     let id = outcome.trim();
     if let (Ok(b), false) = (serde_json::from_str::<Bump>(asked_input), id.is_empty()) {
-        next.ledger.insert(b.key, id.to_string());
+        if b.kind.is_empty() {
+            next.ledger.insert(b.key, id.to_string());
+        } else {
+            next.upgrades.entry(b.key).or_default().job = id.to_string();
+            next.asking = upgrade::asking(&next.upgrades);
+        }
     }
     next
 }
@@ -362,14 +396,24 @@ pub fn next_eol(snap: &Snapshot, now_ms: u64) -> Option<u64> {
 }
 
 /// The turn on the observe's answer `body`: nothing is decided when the live beads cannot be read.
-fn observed(carry: &Carry, body: &str, facts: Result<&Facts, &str>, now_ms: u64) -> Option<Decision<Carry>> {
+fn observed(
+    carry: &Carry,
+    config: &Config,
+    body: &str,
+    facts: Result<&Facts, &str>,
+    now_ms: u64,
+) -> Option<Decision<Carry>> {
     let snap: Snapshot = serde_json::from_str(body).ok()?;
-    let beads: Vec<Live> = serde_json::from_str(facts.ok()?.read(LIVE).ok()?).ok()?;
-    let (next, effects) = decide(carry, &snap, &beads, now_ms);
+    let facts = facts.ok()?;
+    let beads: Vec<Live> = serde_json::from_str(facts.read(LIVE).ok()?).ok()?;
+    let jobs: Vec<Live> = serde_json::from_str(facts.read(JOBS).ok()?).ok()?;
+    let (next, mut effects) = decide(carry, &snap, &beads, now_ms);
+    let (next, filings, due) = upgrade::turn(&next, config, &snap, &beads, &jobs, now_ms);
+    effects.extend(filings);
     Some(Decision {
         effects,
         carry: next,
-        next_wake_ms: next_eol(&snap, now_ms),
+        next_wake_ms: [next_eol(&snap, now_ms), due].into_iter().flatten().min(),
     })
 }
 
@@ -380,41 +424,48 @@ pub struct Decide {
 impl Default for Decide {
     fn default() -> Self {
         Decide {
-            asks: vec![Ask::read(
-                LIVE,
-                ["list", "--live"].map(Arg::text).to_vec(),
-            )],
+            asks: vec![
+                Ask::read(LIVE, ["list", "--live"].map(Arg::text).to_vec()),
+                Ask::read(
+                    JOBS,
+                    vec![
+                        Arg::text("list"),
+                        Arg::text("--ids"),
+                        Arg::carried("/asking", NO_JOBS),
+                    ],
+                ),
+            ],
         }
     }
 }
 
 impl Decider for Decide {
     type State = Carry;
-    type Config = ();
+    type Config = Config;
 
-    const ROWS: &'static [Row] = &[Row::Map("ledger")];
+    const ROWS: &'static [Row] = &[Row::Map("ledger"), Row::Map("upgrades"), Row::Field("asking")];
 
     const TOPICS: &'static [&'static str] = &[ALL_REF_TOPICS];
 
     const WATCHES: &'static [Watch] = &[Watch::RepoMap];
 
-    fn min_gap_ms(_: &()) -> u64 {
+    fn min_gap_ms(_: &Config) -> u64 {
         CADENCE_MS
     }
 
-    fn period_ms(_: &()) -> u64 {
+    fn period_ms(_: &Config) -> u64 {
         CADENCE_MS
     }
 
-    fn configure(_: &Values) -> Result<(), String> {
-        Ok(())
+    fn configure(values: &Values) -> Result<Config, String> {
+        Config::parse(values.get("SPIRA_UPGRADES")?)
     }
 
     fn declares(&self) -> &[Ask] {
         &self.asks
     }
 
-    fn decide(&self, input: &Input<'_, Carry, ()>) -> Decision<Carry> {
+    fn decide(&self, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
         let carry = input.carried;
         let unchanged = || Decision {
             effects: vec![],
@@ -435,7 +486,7 @@ impl Decider for Decide {
                 asked,
                 outcome: Outcome::Succeeded(body),
             } if asked.name == OBSERVE => {
-                observed(carry, body, input.facts, input.now_ms).unwrap_or_else(unchanged)
+                observed(carry, input.config, body, input.facts, input.now_ms).unwrap_or_else(unchanged)
             }
             Event::Answered {
                 asked,

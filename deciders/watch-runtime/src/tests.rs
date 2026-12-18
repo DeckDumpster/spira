@@ -67,19 +67,33 @@ fn live_rows(rows: &[(&str, &str, &str, &str)]) -> Facts {
         })
         .collect();
     Facts {
-        reads: [(LIVE.to_string(), serde_json::to_string(&rows).unwrap())].into(),
+        reads: [
+            (LIVE.to_string(), serde_json::to_string(&rows).unwrap()),
+            (JOBS.to_string(), "[]".to_string()),
+        ]
+        .into(),
         ..Facts::default()
     }
 }
 
 fn call(event: &Event, carried: &Carry, facts: Result<&Facts, &str>, now_ms: u64) -> Decision<Carry> {
+    call_with(&Config::default(), event, carried, facts, now_ms)
+}
+
+fn call_with(
+    config: &Config,
+    event: &Event,
+    carried: &Carry,
+    facts: Result<&Facts, &str>,
+    now_ms: u64,
+) -> Decision<Carry> {
     Decide::default().decide(&Input {
         event,
         now_ms,
         facts,
         delivered: &[],
         carried,
-        config: &(),
+        config,
     })
 }
 
@@ -125,7 +139,13 @@ fn bump(d: &Decision<Carry>) -> Bump {
 fn a_wake_asks_one_probe_of_the_observe_and_nothing_else_not_even_a_wake() {
     assert_eq!(
         Decide::default().declares(),
-        [Ask::read(LIVE, ["list", "--live"].map(Arg::text).to_vec())]
+        [
+            Ask::read(LIVE, ["list", "--live"].map(Arg::text).to_vec()),
+            Ask::read(
+                JOBS,
+                vec![Arg::text("list"), Arg::text("--ids"), Arg::carried("/asking", NO_JOBS)]
+            ),
+        ]
     );
     let d = call(&Event::Woke, &Carry::default(), Ok(&Facts::default()), TODAY_MS);
     match d.effects.as_slice() {
@@ -209,6 +229,7 @@ fn end_of_life_is_judged_at_the_turn_time_so_a_line_ending_today_is_stale_and_on
 fn a_pin_with_a_live_bump_in_the_ledger_is_not_filed_again() {
     let carry = Carry {
         ledger: [("old\trust".to_string(), "sp-filed".to_string())].into(),
+        ..Carry::default()
     };
     let facts = live_rows(&[("sp-filed", "READY", "anything", "old")]);
     let d = turn(&carry, &stale_rust(), &facts, TODAY_MS);
@@ -221,6 +242,7 @@ fn a_pin_with_a_live_bump_in_the_ledger_is_not_filed_again() {
 fn a_ledgered_bump_that_has_landed_is_filed_again() {
     let carry = Carry {
         ledger: [("old\trust".to_string(), "sp-filed".to_string())].into(),
+        ..Carry::default()
     };
     let facts = live_rows(&[("sp-filed", "LANDED", "bump rust", "old")]);
     let d = turn(&carry, &stale_rust(), &facts, TODAY_MS);
@@ -354,6 +376,7 @@ fn a_filing_that_answered_no_id_failed_or_named_an_unreadable_request_leaves_the
 fn an_observe_that_failed_timed_out_or_answered_unreadably_decides_nothing() {
     let carried = Carry {
         ledger: [("old\trust".to_string(), "sp-1".to_string())].into(),
+        ..Carry::default()
     };
     let answered = turn(&carried, &stale_rust(), &live_rows(&[]), TODAY_MS);
     assert!(!answered.effects.is_empty(), "the control decides");
@@ -379,7 +402,7 @@ fn an_observe_that_failed_timed_out_or_answered_unreadably_decides_nothing() {
 #[test]
 fn live_beads_that_could_not_be_read_or_were_not_a_list_decide_nothing_rather_than_file_blind() {
     let unreadable = Facts {
-        reads: [(LIVE.to_string(), "not json".to_string())].into(),
+        reads: [(LIVE.to_string(), "not json".to_string()), (JOBS.to_string(), "[]".to_string())].into(),
         ..Facts::default()
     };
     let read = turn(&Carry::default(), &stale_rust(), &live_rows(&[]), TODAY_MS);
@@ -398,10 +421,117 @@ fn a_live_bead_with_no_title_or_repo_as_the_store_prints_it_is_read_and_stops_no
         reads: [(
             LIVE.to_string(),
             r#"[{"bead_id":"sp-bare","state":"READY","title":null,"repo":null}]"#.to_string(),
-        )]
+        ), (JOBS.to_string(), "[]".to_string())]
         .into(),
         ..Facts::default()
     };
     let d = turn(&Carry::default(), &stale_rust(), &facts, TODAY_MS);
     assert_eq!(requests(&d, FILE_BUMP).len(), 1, "{:?}", d.effects);
+}
+
+const WEEK: u64 = upgrade::WEEK_MS;
+
+fn switched_on() -> Config {
+    Config::parse("old:nix old:rust").unwrap()
+}
+
+fn jobs_facts(jobs: &str) -> Facts {
+    let mut f = live_rows(&[]);
+    f.reads.insert(JOBS.into(), jobs.into());
+    f
+}
+
+fn upgrade_turn(config: &Config, carry: &Carry, jobs: &str, now_ms: u64) -> Decision<Carry> {
+    call_with(
+        config,
+        &observed(&snap(vec![repo("old", &[])])),
+        carry,
+        Ok(&jobs_facts(jobs)),
+        now_ms,
+    )
+}
+
+fn filed_kinds(d: &Decision<Carry>) -> Vec<String> {
+    let mut kinds: Vec<String> = requests(d, FILE_BUMP)
+        .iter()
+        .map(|r| serde_json::from_str::<Bump>(&r.input).unwrap().kind)
+        .collect();
+    kinds.sort();
+    kinds
+}
+
+fn answered(d: &Decision<Carry>, carry: &Carry, id: &str) -> Carry {
+    d.effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Request(r) if r.name == FILE_BUMP => Some(r),
+            _ => None,
+        })
+        .fold(carry.clone(), |c, r| filed(&c, &r.input, id))
+}
+
+#[test_id(t4wq9rd)]
+#[test]
+fn a_kind_switched_on_is_filed_at_once_then_at_the_week_after_its_job_lands_and_never_while_one_is_open() {
+    let on = switched_on();
+    let first = upgrade_turn(&on, &Carry::default(), "[]", TODAY_MS);
+    assert_eq!(filed_kinds(&first), ["nix", "rust"]);
+    let bodies: Vec<String> = requests(&first, FILE_BUMP)
+        .iter()
+        .map(|r| serde_json::from_str::<Bump>(&r.input).unwrap().body)
+        .collect();
+    assert!(bodies.iter().any(|b| b.contains("`nix flake update`")));
+    assert!(bodies.iter().any(|b| b.contains("`cargo update`")));
+
+    let on = Config::parse("old:nix").unwrap();
+    let first = upgrade_turn(&on, &Carry::default(), "[]", TODAY_MS);
+    let filed_carry = answered(&first, &first.carry, "sp-job");
+    let open = r#"[{"bead_id":"sp-job","state":"WORKING"}]"#;
+    let waiting = upgrade_turn(&on, &filed_carry, open, TODAY_MS + 30 * WEEK);
+    assert!(filed_kinds(&waiting).is_empty(), "{:?}", waiting.effects);
+
+    let landed = r#"[{"bead_id":"sp-job","state":"LANDED"}]"#;
+    let at = TODAY_MS + 3 * 86_400_000;
+    let settled = upgrade_turn(&on, &filed_carry, landed, at);
+    assert!(filed_kinds(&settled).is_empty());
+    assert_eq!(settled.next_wake_ms, Some(at + WEEK));
+    let early = upgrade_turn(&on, &settled.carry, "[]", at + WEEK - 1);
+    assert!(filed_kinds(&early).is_empty(), "{:?}", early.effects);
+    let due = upgrade_turn(&on, &settled.carry, "[]", at + WEEK);
+    assert_eq!(filed_kinds(&due), ["nix"]);
+}
+
+#[test_id(t7hc2vb)]
+#[test]
+fn the_deadline_survives_a_restart_and_a_dropped_job_sets_none() {
+    let on = Config::parse("old:nix").unwrap();
+    let first = upgrade_turn(&on, &Carry::default(), "[]", TODAY_MS);
+    let carry = answered(&first, &first.carry, "sp-job");
+    let landed = upgrade_turn(&on, &carry, r#"[{"bead_id":"sp-job","state":"LANDED"}]"#, TODAY_MS);
+    let restarted: Carry = serde_json::from_str(&serde_json::to_string(&landed.carry).unwrap()).unwrap();
+    assert!(filed_kinds(&upgrade_turn(&on, &restarted, "[]", TODAY_MS + WEEK - 1)).is_empty());
+    assert_eq!(filed_kinds(&upgrade_turn(&on, &restarted, "[]", TODAY_MS + WEEK)), ["nix"]);
+
+    let dropped = upgrade_turn(&on, &carry, r#"[{"bead_id":"sp-job","state":"DROPPED"}]"#, TODAY_MS + 1);
+    assert_eq!(filed_kinds(&dropped), ["nix"], "a drop sets no deadline, so the next is filed");
+}
+
+#[test_id(t2n8ykf)]
+#[test]
+fn nothing_switched_on_files_nothing_and_a_repository_not_in_the_map_is_skipped() {
+    let idle = upgrade_turn(&Config::default(), &Carry::default(), "[]", TODAY_MS + 52 * WEEK);
+    assert!(filed_kinds(&idle).is_empty());
+    assert_eq!(idle.next_wake_ms, None);
+    let elsewhere = Config::parse("absent:nix").unwrap();
+    assert!(filed_kinds(&upgrade_turn(&elsewhere, &Carry::default(), "[]", TODAY_MS)).is_empty());
+}
+
+#[test_id(tk5r0zp)]
+#[test]
+fn an_unreadable_setting_is_refused_naming_the_entry() {
+    assert!(Config::parse("old:nix  spira:rust").is_ok());
+    for bad in ["old", ":nix", "old:python"] {
+        let err = Config::parse(bad).unwrap_err();
+        assert!(err.contains(bad), "{err}");
+    }
 }

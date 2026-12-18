@@ -22,7 +22,7 @@ const TODAY_MS: u64 = 1_792_540_800_000;
 const SIX_HOURS_MS: u64 = 6 * 3_600_000;
 
 fn registered() -> (task_declaration::Declaration, runtime::event::Registration) {
-    registration_with_row::<Decide>(DECLARATION, ROW, &[])
+    registration_with_row::<Decide>(DECLARATION, ROW, &[("SPIRA_UPGRADES", "")])
 }
 
 fn boot(declared: &task_declaration::Declaration) -> (&'static str, EventKind) {
@@ -57,7 +57,7 @@ fn rig(carried: Option<&str>, live: &str) -> (TaskRig, &'static str, EventKind) 
     let (stream, tick) = boot(&declared);
     let mut rig = TaskRig::new(1, reg)
         .expect("the row boots")
-        .with_facts(Arc::new(Given::of(&[("live", live)])))
+        .with_facts(Arc::new(Given::of(&[("live", live), ("jobs", "[]")])))
         .double(OBSERVE, |_| Ok(stale_rust()))
         .double(FILE_BUMP, |_| Ok("sp-bump1".into()))
         .double(METRICS, |_| Ok("pushed".into()))
@@ -82,7 +82,8 @@ fn the_directory_alone_declares_the_four_requests_the_store_pool_of_the_filing_t
     assert_eq!(declared.effects, [OBSERVE, FILE_BUMP, METRICS, LOG]);
     assert_eq!(declared.wakes, ["lifecycle/"]);
     assert_eq!(declared.reads, ["planning/", "readiness/"]);
-    assert!(declared.keys.is_empty() && declared.signal.is_empty());
+    assert_eq!(declared.keys, ["SPIRA_UPGRADES"]);
+    assert!(declared.signal.is_empty());
     assert_eq!(declared.pools.get(FILE_BUMP), Some(&task_declaration::Pool::Store));
     assert_eq!(declared.pools.len(), 1, "the rest run in the host pool, the default");
     let period = declared.period.expect("the upstream tables cannot push, so it polls");
@@ -93,13 +94,13 @@ fn the_directory_alone_declares_the_four_requests_the_store_pool_of_the_filing_t
 #[test]
 fn the_row_wakes_on_any_ref_and_the_repository_map_at_most_every_six_hours() {
     let (declared, _) = registered();
-    let pins = Pins::of(&[], Path::new("run"));
+    let pins = Pins::of(&[("SPIRA_UPGRADES", "")], Path::new("run"));
     let wake = declared_wake::<Decide>(&declared, &pins);
     assert_eq!(wake.topics, ["ref/#"]);
     assert_eq!(wake.files, [PathBuf::from(&pins.repo_map)]);
     assert_eq!(wake.min_gap_ms, SIX_HOURS_MS);
     assert_eq!(
-        task_kernel::decide::period_ms::<Decide>(&[], &BTreeMap::new()),
+        task_kernel::decide::period_ms::<Decide>(&["SPIRA_UPGRADES"], &[("SPIRA_UPGRADES".to_string(), String::new())].into()),
         SIX_HOURS_MS
     );
 }
@@ -134,7 +135,7 @@ fn the_ledger_the_earlier_release_journaled_is_resumed_so_a_bump_already_filed_i
     let ledger = journaled.last().map(|c| c.ledger.clone()).unwrap_or_default();
     assert_eq!(ledger.values().collect::<Vec<_>>(), ["sp-bump1"], "{journaled:?}");
 
-    let body = serde_json::to_string(&Carry { ledger }).unwrap();
+    let body = serde_json::to_string(&Carry { ledger, ..Carry::default() }).unwrap();
     let live = r#"[{"bead_id":"sp-bump1","state":"READY","title":"bump rust 1.92.0 to 1.94.0","repo":"old"}]"#;
     let (mut resumed, stream, tick) = rig(Some(&body), live);
     resumed.tick(stream, tick).unwrap();
@@ -149,14 +150,14 @@ fn an_observe_that_failed_or_was_lost_at_a_restart_files_nothing() {
     let (stream, tick) = boot(&declared);
     let mut down = TaskRig::new(1, registered().1)
         .unwrap()
-        .with_facts(Arc::new(Given::of(&[("live", "[]")])))
+        .with_facts(Arc::new(Given::of(&[("live", "[]"), ("jobs", "[]")])))
         .double(OBSERVE, |_| Err("worker-github exited".into()));
     down.tick(stream, tick.clone()).unwrap();
     assert!(requests(&down, FILE_BUMP).is_empty());
 
     let mut lost = TaskRig::new(1, registered().1)
         .unwrap()
-        .with_facts(Arc::new(Given::of(&[("live", "[]")])))
+        .with_facts(Arc::new(Given::of(&[("live", "[]"), ("jobs", "[]")])))
         .hanging(OBSERVE);
     lost.tick(stream, tick).unwrap();
     lost.reopen(registered().1).unwrap();
