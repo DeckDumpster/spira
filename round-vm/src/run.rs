@@ -286,7 +286,7 @@ pub struct BatchJob {
     pub round_batch: String,
     /// The batch's members, each of whose rows the lint excuses; empty reds a lint.
     pub members: Vec<String>,
-    /// A member carries the `upgrade` label, so a lock-only refresh is deliberate.
+    /// Every member carries the `upgrade` label, so a lock-only refresh is deliberate.
     pub upgrade: bool,
     /// The container backend the pass starts its containers on: the declared one on this host,
     /// always Podman in a round VM.
@@ -4773,11 +4773,10 @@ fn lint_members(env: &RunEnv, args: &RunArgs) -> Vec<String> {
         .concat()
 }
 
-/// True when a member of the lint's batches carries the `upgrade` label; unreadable labels judge as any item.
+/// True when every member of the lint's batches carries the `upgrade` label: a lock bump cannot be attributed to one member, so a mixed batch is judged as any.
 fn lint_upgrade(env: &RunEnv, args: &RunArgs) -> bool {
-    lint_members(env, args)
-        .iter()
-        .any(|m| env.record.is_upgrade_item(m))
+    let members = lint_members(env, args);
+    !members.is_empty() && members.iter().all(|m| env.record.is_upgrade_item(m))
 }
 
 /// True when the head's image is one the template does not hold, so the VM must build it:
