@@ -87,7 +87,7 @@ impl Plan {
 pub trait World {
     fn present(&self, scenario: &str) -> bool;
     fn play(&mut self, tree: Tree, scenario: &str, seed: u64) -> Played;
-    fn file(&mut self, mistake: &Mistake) -> Result<(), String>;
+    fn file(&mut self, seeds: &[Mistake]) -> Result<(), String>;
     fn out_of_time(&self) -> bool;
 }
 
@@ -117,6 +117,7 @@ pub struct Outcome {
     pub filed: Vec<String>,
     pub held_back: Vec<Mistake>,
     pub unplayed: Vec<String>,
+    pub undecided: Vec<String>,
     pub notes: Vec<String>,
 }
 
@@ -149,6 +150,7 @@ impl Outcome {
             ("sim_filed", self.filed.join("; ")),
             ("sim_held_back", list(&self.held_back)),
             ("sim_unplayed", self.unplayed.join("; ")),
+            ("sim_undecided", self.undecided.join("; ")),
             ("sim_notes", self.notes.join("; ")),
         ]
     }
@@ -189,11 +191,9 @@ pub fn step(plan: &Plan, ledger: &Ledger, world: &mut dyn World) -> Outcome {
         match world.play(Tree::Base, &m.scenario, m.seed) {
             Played::Failed(_) => out.older.push(m),
             Played::Passed => out.caused.push(m),
-            Played::Unplayed(why) => {
-                out.notes
-                    .push(format!("{} not played on the base: {why}", m.named()));
-                out.caused.push(m);
-            }
+            Played::Unplayed(why) => out
+                .undecided
+                .push(format!("{} not played on the base: {why}", m.named())),
         }
     }
     if out.caused.is_empty() {
@@ -212,12 +212,10 @@ fn file(plan: &Plan, world: &mut dyn World, out: &mut Outcome) {
             out.held_back.extend(seeds);
             continue;
         }
-        for m in &seeds {
-            if let Err(e) = world.file(m) {
-                out.notes.push(format!("{} not filed: {e}", m.named()));
-            }
+        match world.file(&seeds) {
+            Ok(()) => out.filed.push(key),
+            Err(e) => out.notes.push(format!("{key} not filed: {e}")),
         }
-        out.filed.push(key);
     }
 }
 
@@ -374,8 +372,8 @@ impl World for Live<'_> {
         }
     }
 
-    fn file(&mut self, mistake: &Mistake) -> Result<(), String> {
-        io::file_sim_mistake(self.env, self.repo, mistake).map(|_| ())
+    fn file(&mut self, seeds: &[Mistake]) -> Result<(), String> {
+        io::file_sim_mistake(self.env, self.repo, seeds).map(|_| ())
     }
 
     fn out_of_time(&self) -> bool {
@@ -398,7 +396,14 @@ pub fn before_landing(
 ) -> Result<(), String> {
     let plan = match Plan::from_config() {
         Ok(p) if p.per_scenario > 0 => p,
-        _ => return Ok(()),
+        Ok(_) => return Ok(()),
+        Err(e) => {
+            eprintln!(
+                "batcher.local {}: no seeded runs, the settings are unread: {e}",
+                repo.name
+            );
+            return Ok(());
+        }
     };
     let mut live = Live::new(env, repo, round, base, plan.wall);
     if !plan.scenarios.iter().any(|s| live.present(s)) {
@@ -474,7 +479,7 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         fails: BTreeMap<(Tree, String, u64), String>,
-        filed: Vec<Mistake>,
+        filed: Vec<Vec<Mistake>>,
         refuse_filing: bool,
         late_after: Option<usize>,
         plays: usize,
@@ -492,11 +497,11 @@ mod tests {
                 None => Played::Passed,
             }
         }
-        fn file(&mut self, m: &Mistake) -> Result<(), String> {
+        fn file(&mut self, seeds: &[Mistake]) -> Result<(), String> {
             if self.refuse_filing {
                 return Err("the store did not answer".into());
             }
-            self.filed.push(m.clone());
+            self.filed.push(seeds.to_vec());
             Ok(())
         }
         fn out_of_time(&self) -> bool {
@@ -593,15 +598,14 @@ mod tests {
         assert_eq!(out.red(), None);
         assert_eq!(f.filed.len(), 1);
         assert_eq!(
-            (f.filed[0].seed, f.filed[0].scenario.as_str()),
+            (f.filed[0][0].seed, f.filed[0][0].scenario.as_str()),
             (41, "world-a")
         );
     }
 
     #[test_id(t4ri0ih)]
     #[test]
-    fn a_second_seed_of_the_same_promise_in_the_same_world_is_one_mistake_of_two_filings_of_one_key(
-    ) {
+    fn a_second_seed_of_the_same_promise_in_the_same_world_is_one_filing_naming_both_seeds() {
         let d = dir("same");
         let mut f = Fake::default();
         for seed in [41, 43] {
@@ -616,7 +620,7 @@ mod tests {
         let out = step(&plan(4, 3), &Ledger(d.path()), &mut f);
         assert_eq!(out.filed, vec!["world-a:nothing lands twice".to_string()]);
         assert_eq!(
-            f.filed.iter().map(|m| m.seed).collect::<Vec<_>>(),
+            f.filed[0].iter().map(|m| m.seed).collect::<Vec<_>>(),
             vec![41, 43]
         );
     }
@@ -671,7 +675,7 @@ mod tests {
 
     #[test_id(tad6dzt)]
     #[test]
-    fn a_run_that_cannot_be_played_on_the_base_is_not_taken_for_an_older_mistake() {
+    fn a_run_that_cannot_be_played_on_the_base_is_neither_red_nor_filed_and_is_named() {
         let d = dir("unplayed-base");
         let mut f = Fake::default();
         fail_on(&mut f, &[Tree::Round], "world-a", 41, "nothing lands twice");
@@ -680,7 +684,8 @@ mod tests {
             "unplayed: no tree".into(),
         );
         let out = step(&plan(4, 3), &Ledger(d.path()), &mut f);
-        assert!(out.red().is_some() && f.filed.is_empty());
+        assert!(out.red().is_none() && f.filed.is_empty());
+        assert_eq!(out.undecided.len(), 1);
     }
 
     #[test_id(tyzamhq)]

@@ -73,7 +73,7 @@ naming the scenario, the promise and the seed, and nothing is filed. If the base
 job is filed for the scenario and promise (`incident.sh file`, its reference `sim-mistake:<scenario>:<promise>`), so a later
 seed breaking the same promise in the same world is a note on the open job. At most `SPIRA_SIM_FILE_MAX` are filed in a
 round; the rest are named in the round's `sim-round` row, which also lists the seeds played, those left unplayed (the
-simulator did not build, or `SPIRA_SIM_WALL_SECS` ran out; their seeds are played by a later round) and any filing that
+simulator did not build, or `SPIRA_SIM_WALL_SECS` ran out; their seeds are played by a later round), failures the base could not be played for (neither red nor filed) and any filing that
 failed, which never changes the verdict. The round's counts reach `spira_sim_seeded_runs` and `spira_sim_failed_runs`
 (`cause` is `round` or `older`), shown on the rounds dashboard.
 

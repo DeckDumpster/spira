@@ -5713,15 +5713,19 @@ fn file_bug(
 pub fn file_sim_mistake(
     env: &Env,
     repo: &Repo,
-    m: &crate::seeds::Mistake,
+    seeds: &[crate::seeds::Mistake],
 ) -> Result<String, String> {
+    let m = seeds.first().ok_or("no seed to file")?;
     let title = format!("simulation: {} breaks \"{}\"", m.scenario, m.promise);
+    let found: String = seeds
+        .iter()
+        .map(|s| format!("seed {}: {}\n", s.seed, s.detail))
+        .collect();
     let body = format!(
-        "A seeded run of the simulated world {scenario} broke a promise on the base, without the round's members: {promise}.\nseed {seed}: {detail}\n\nPlay it again with `sim run spira/sim/scenarios/{scenario}.toml --seed {seed}`. A seed stops meaning the same run once the code changes, so whoever fixes this turns it into a `[[fail]]` script of the failure at its exact moment, and does not rely on the seed.",
+        "Seeded runs of the simulated world {scenario} broke a promise on the base, without the round's members: {promise}.\n{found}\nPlay one again with `sim run spira/sim/scenarios/{scenario}.toml --seed {seed}`. A seed stops meaning the same run once the code changes, so whoever fixes this turns it into a `[[fail]]` script of the failure at its exact moment, and does not rely on the seed.",
         scenario = m.scenario,
         promise = m.promise,
         seed = m.seed,
-        detail = m.detail,
     );
     let reference = format!("sim-mistake:{}", m.key());
     file_bug(env, repo, &title, &body, &reference, "sim-mistake", "2")
