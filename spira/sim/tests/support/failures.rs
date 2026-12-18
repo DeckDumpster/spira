@@ -15,8 +15,8 @@ const SEEDS: std::ops::RangeInclusive<u64> = 1..=12;
 
 /// Seeds whose run breaks a promise on today's code, each with the failure it met. Each is a
 /// mistake found by the simulation and filed on its own.
-const FOUND_FORGE: &[u64] = &[3, 10];
-const FOUND_LOCAL: &[u64] = &[7];
+const FOUND_FORGE: &[u64] = &[];
+const FOUND_LOCAL: &[u64] = &[];
 
 fn script(text: &str, chance: bool) -> Script {
     let mut script = loopworld::parse(text).expect("a scenario");
@@ -70,6 +70,46 @@ pub fn every_failure_can_be_asked_for_at_an_exact_moment() -> Result<(), String>
         }
         if let Some(why) = run.missed(&s) {
             return Err(format!("{failure} on {on:?} at {at}: {why}"));
+        }
+    }
+    Ok(())
+}
+
+/// Failures at the exact moment a seeded run once broke a promise, each with the scenario it was met in.
+const BROKE_A_PROMISE: &[(&str, &str, &str, u64, &str)] = &[
+    (
+        LOCAL,
+        "step-ends-badly",
+        "batcher.local",
+        120_000,
+        "a round abandoned with work still waiting",
+    ),
+    (
+        FORGE,
+        "restart",
+        "",
+        2_595_977,
+        "a batch opened with nothing else to wake its settlement",
+    ),
+];
+
+pub fn a_failure_at_a_moment_that_once_broke_a_promise_keeps_it() -> Result<(), String> {
+    for (scenario, failure, on, at, what) in BROKE_A_PROMISE {
+        let text = format!("{scenario}\n[[fail]]\non = {on:?}\nat = {at}\nfailure = {failure:?}\n");
+        let s = script(&text, false);
+        let run = loopworld::run(1, s.clone())?;
+        if !run
+            .failures
+            .iter()
+            .any(|(_, f, w)| f.name() == *failure && w == on)
+        {
+            return Err(format!(
+                "{what}: {failure} did not happen: {:?}",
+                run.failures
+            ));
+        }
+        if let Some(why) = run.missed(&s) {
+            return Err(format!("{what}: {why}"));
         }
     }
     Ok(())

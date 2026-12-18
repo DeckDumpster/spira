@@ -20,6 +20,10 @@ const CHECKS: &[(&str, Check)] = &[
         failures::every_failure_can_be_asked_for_at_an_exact_moment,
     ),
     (
+        "a_failure_at_a_moment_that_once_broke_a_promise_keeps_it",
+        failures::a_failure_at_a_moment_that_once_broke_a_promise_keeps_it,
+    ),
+    (
         "seeded_runs_meet_every_failure_and_keep_every_promise_but_those_found",
         failures::seeded_runs_meet_every_failure_and_keep_every_promise_but_those_found,
     ),

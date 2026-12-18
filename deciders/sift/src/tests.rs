@@ -203,12 +203,26 @@ fn an_observe_that_failed_or_timed_out_looks_again_a_cadence_later_and_one_lost_
         Answer::TimedOut {
             lost_at_restart: false,
         },
-        Answer::Succeeded("not a snapshot".into()),
     ] {
-        let d = turn(answered(OBSERVE, "", outcome), &Carry::default());
+        let waiting = Facts {
+            reads: [(POOL.to_string(), r#"[{"id":"a"}]"#.to_string())].into(),
+            ..Facts::default()
+        };
+        let d = turn_with(
+            answered(OBSERVE, "", outcome.clone()),
+            &Carry::default(),
+            Ok(&waiting),
+        );
         assert!(d.effects.is_empty());
-        assert_eq!(d.next_wake_ms, None);
+        assert_eq!(d.next_wake_ms, Some(NOW + CADENCE_MS));
+        let idle = turn(answered(OBSERVE, "", outcome), &Carry::default());
+        assert_eq!(idle.next_wake_ms, None);
     }
+    let garbled = turn(
+        answered(OBSERVE, "", Answer::Succeeded("not a snapshot".into())),
+        &Carry::default(),
+    );
+    assert_eq!(garbled.next_wake_ms, None);
     let lost = turn(
         answered(
             OBSERVE,

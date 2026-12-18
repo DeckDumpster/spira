@@ -883,6 +883,19 @@ impl Decide {
                     return self.observed(input, &snap);
                 }
             }
+            (
+                OBSERVE,
+                Answer::Failed(_)
+                | Answer::TimedOut {
+                    lost_at_restart: false,
+                },
+            ) => {
+                return Decision {
+                    effects,
+                    carry: next,
+                    next_wake_ms: crate::batcher_local::work_waits(input.facts).then_some(input.now_ms + CADENCE_MS),
+                };
+            }
             (FETCH_BASE, Answer::Succeeded(_)) => return self.observe(input),
             (RECORD_PASS, Answer::Succeeded(_)) => {
                 if let Some(w) = &write {
