@@ -11,7 +11,7 @@ use decider::{
 use task_names::{CUT_WANTED, LOST_AT_RESTART, SHADOWED, WORK_SUBMITTED};
 
 use super::{
-    decide_with, on_outcome, Act, Batch, Carry, Leg, Policy, Snapshot, ACTS, CADENCE_MS,
+    decide_with, on_outcome, Act, ASSEMBLE, BATCH_OPEN, Batch, Carry, Leg, Policy, Snapshot, ACTS, CADENCE_MS,
     EFFECTS, EMITS, KEYS, NAME, OBSERVE, OBSERVE_DEADLINE_MS, STREAM,
 };
 pub use crate::batcher_local::{work_waits, Flight, OPEN_EFFECTS, POOL};
@@ -283,7 +283,11 @@ impl Decide {
                             input.now_ms,
                             recorded,
                         );
-                        self.stepped(input, next, acts)
+                        let mut stepped = self.stepped(input, next, acts);
+                        if !ok && matches!(effect, ASSEMBLE | BATCH_OPEN) {
+                            stepped.next_wake_ms = self.look_again(input).next_wake_ms;
+                        }
+                        stepped
                     }
                     Err(_) => self.unchanged(input),
                 }

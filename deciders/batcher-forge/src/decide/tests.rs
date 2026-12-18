@@ -701,7 +701,7 @@ fn an_opened_batch_is_open_and_asks_for_shots_at_the_opened_head() {
         &none(),
     );
     assert_eq!(state_of(&d.carry), State::Open);
-    assert_eq!(names(&d), [SHOTS]);
+    assert_eq!(names(&d), [SETTLE_WANTED, SHOTS]);
     let shots = leg_asked(&d, SHOTS);
     assert_eq!((shots.pr.as_str(), shots.head.as_str()), ("9", "h9"));
     assert_eq!(request(&d, SHOTS).key, format!("{R}:base0:h9"));

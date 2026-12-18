@@ -15,6 +15,7 @@ use unit_model::{
 };
 
 use super::{
+    ABANDON,
     decide_with, digest, lifecycle_driven, notes, on_outcome, on_ran_seeing, Act, Carry, Leg, Policy, Repo,
     RepoCarry, Round, Snapshot, State, ACTS, CADENCE_MS, EFFECTS, EMITS, KEYS,
     LEG_MISSING_OBSERVES, LEG_START_GRACE_MS, NAME, OBSERVE, OBSERVE_DEADLINE_MS, OUTCOME_WAIT_MS,
@@ -634,7 +635,21 @@ impl Decide {
                         };
                         let (next, acts) =
                             on_outcome(&input.carried.carry, effect, ok, body, &leg, input.now_ms);
-                        self.stepped(input, next, acts, false, &input.carried.want.row_ids())
+                        let live = |c: &Carry| c.repos.values().map(|rc| rc.rounds().len()).sum::<usize>();
+                        let ended = live(&next) < live(&input.carried.carry);
+                        let mut stepped = self.stepped(
+                            input,
+                            next,
+                            acts,
+                            effect == ABANDON && ok,
+                            &input.carried.want.row_ids(),
+                        );
+                        if ended && !(effect == ABANDON && ok) {
+                            let again = input.now_ms + CADENCE_MS;
+                            stepped.next_wake_ms =
+                                Some(stepped.next_wake_ms.map_or(again, |w| w.min(again)));
+                        }
+                        stepped
                     }
                     Err(_) => self.unchanged(input),
                 }

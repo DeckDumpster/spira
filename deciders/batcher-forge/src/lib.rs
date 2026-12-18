@@ -371,6 +371,12 @@ impl Machine<'_> {
         }
     }
 
+    fn settle_wanted(&mut self, pr: u64, head: &str) {
+        let input = serde_json::json!({ "repo": self.repo, "pr": pr, "head": head }).to_string();
+        self.acts
+            .push(Act::new(SETTLE_WANTED, format!("{}:{pr}", self.repo)).with_input(input));
+    }
+
     /// Best effort: nothing waits on the capture, and its outcome moves no state.
     fn shots(&mut self, opened: Opened) {
         let key = format!("{}:{}:{}", self.repo, self.rc.base, opened.head);
@@ -466,10 +472,7 @@ impl Machine<'_> {
         // An open batch means no cut; its settlement is queue.step's.
         if let Some(b) = &repo.open_batch {
             self.go(Trigger::OpenBatch);
-            let input =
-                serde_json::json!({ "repo": self.repo, "pr": b.pr, "head": b.head }).to_string();
-            self.acts
-                .push(Act::new(SETTLE_WANTED, format!("{}:{}", self.repo, b.pr)).with_input(input));
+            self.settle_wanted(b.pr, &b.head);
             self.acts.push(
                 Leg {
                     key: self.repo.to_string(),
@@ -603,6 +606,9 @@ impl Machine<'_> {
                     self.reset();
                 } else {
                     self.go(Trigger::BatchOpened);
+                    if let Ok(pr) = o.pr.parse() {
+                        self.settle_wanted(pr, &o.head);
+                    }
                     self.shots(o);
                 }
             }
