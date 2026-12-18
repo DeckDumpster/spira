@@ -4640,6 +4640,15 @@ mod tests {
         fn fired(&mut self) -> bool {
             self.woken.0.swap(false, Ordering::SeqCst) && self.ready()
         }
+
+        /// `fired`, for a wake sent from another thread: it may land after the call that caused it.
+        fn fired_by_a_thread(&mut self) -> bool {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !self.woken.0.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+                std::thread::yield_now();
+            }
+            self.fired()
+        }
     }
 
     fn next_end(u: &dyn UnitCompletions) -> NextEnd {
@@ -4785,7 +4794,7 @@ mod tests {
         let mut wake = Waiting::on(&u);
         assert!(!wake.ready());
         u.stop(&h).unwrap();
-        assert!(wake.fired());
+        assert!(wake.fired_by_a_thread());
         u.detail(&h).unwrap();
         assert!(Waiting::on(&u).ready(), "a read does not take the end");
         assert_eq!(u.ran().unwrap().len(), 1);
