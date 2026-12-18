@@ -1,0 +1,126 @@
+//! What a content write records of an edit, and `admin-history` moving the long values out of
+//! the store, on a real dolt.
+
+use std::io::Write;
+use std::process::Stdio;
+
+use serde_json::Value;
+use testkit::filing_store::FilingStore;
+
+fn filed(store: &FilingStore, description: &str) -> String {
+    store
+        .ok(&[
+            "content",
+            "create",
+            "an item with a history",
+            "--silent",
+            "-l",
+            "spira,repo:demo",
+            "-d",
+            description,
+        ])
+        .trim()
+        .to_string()
+}
+
+/// What `spira-lc <args>` printed, given `input` on stdin; it must have succeeded.
+fn fed(store: &FilingStore, args: &[&str], input: &str) -> String {
+    let mut command = store.command(&testkit::bin_exe("spira-lc"));
+    command
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "test scaffolding: no scheduler task starts it"
+    )]
+    let mut child = command.spawn().expect("spira-lc runs");
+    let mut stdin = child.stdin.take().expect("a stdin");
+    stdin.write_all(input.as_bytes()).expect("the input");
+    drop(stdin);
+    let out = child.wait_with_output().expect("spira-lc ends");
+    assert!(
+        out.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn sql(store: &FilingStore, statement: &str) -> Vec<Value> {
+    serde_json::from_str(&fed(store, &["admin-store", "sql", "--json"], statement))
+        .expect("json rows")
+}
+
+/// The `updated` events of `id`, as `(old_value, new_value)`.
+fn events(store: &FilingStore, id: &str) -> Vec<Value> {
+    sql(store, &format!("SELECT id, event_type, old_value, new_value FROM events WHERE issue_id = '{id}' ORDER BY created_at, id"))
+}
+
+/// `old[..at] + added + old[at + cut..]`, in characters.
+#[test_id(tb8k5we)]
+#[test]
+fn moved_values_are_read_back_whole_and_each_reader_of_the_store_gets_what_it_read() {
+    let store = FilingStore::serving("history-move", &[]);
+    let id = filed(&store, "x");
+    let long = "v".repeat(900);
+    for (kind, value) in [
+        ("updated", long.clone()),
+        (
+            "status_changed",
+            format!("{{\"status\":\"in_progress\",\"pad\":\"{long}\"}}"),
+        ),
+        ("requeued", long.clone()),
+    ] {
+        store.content_sql(&format!(
+            "INSERT INTO events (id, issue_id, event_type, actor, old_value, new_value, created_at) VALUES (UUID(), '{id}', '{kind}', 'dwarf-1', '{long}', '{value}', UTC_TIMESTAMP())"
+        ));
+    }
+    let before = events(&store, &id);
+    let fold = store.ok(&["content", "events", "--id", &id]);
+    assert!(
+        fold.contains("in_progress") && fold.contains("requeued"),
+        "{fold}"
+    );
+    let dir = store.dir().join("history");
+    let dir = dir.to_str().expect("utf-8");
+
+    let said = store.ok(&["admin-history", "move", "--dir", dir]);
+    assert!(said.contains("3 rows cut"), "{said}");
+
+    // The claim fold reads the first 120 characters of a state event's new value.
+    assert_eq!(store.ok(&["content", "events", "--id", &id]), fold);
+    let after = events(&store, &id);
+    let row = |rows: &[Value], kind: &str| {
+        rows.iter()
+            .find(|r| r["event_type"] == kind)
+            .expect("the row")
+            .clone()
+    };
+    // The census reads a cause whole.
+    assert_eq!(
+        row(&after, "requeued")["new_value"],
+        row(&before, "requeued")["new_value"]
+    );
+    assert!(row(&after, "updated")["old_value"].is_null());
+    assert_eq!(
+        row(&after, "updated")["new_value"].as_str().map(str::len),
+        Some(200)
+    );
+
+    let shown: Vec<Value> =
+        serde_json::from_str(&store.ok(&["admin-history", "show", &id, "--dir", dir]))
+            .expect("json");
+    assert_eq!(shown.len(), before.len());
+    for was in &before {
+        let now = shown
+            .iter()
+            .find(|r| r["id"] == was["id"])
+            .expect("the event");
+        assert_eq!(now["old_value"], was["old_value"], "{was}");
+        assert_eq!(now["new_value"], was["new_value"], "{was}");
+    }
+    let again = store.ok(&["admin-history", "move", "--dir", dir]);
+    assert!(again.contains("0 rows cut"), "{again}");
+}
