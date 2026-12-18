@@ -516,3 +516,100 @@ fn through_a_service_a_failing_check_that_ends_the_claim_is_recorded_and_sends_t
         "{again}"
     );
 }
+
+impl Fixture {
+    /// A landing on main that replaces `base.txt`, then the work branch soft-reset onto it.
+    fn land_over_base(&self, subject: &str, body: &str) -> String {
+        testkit::git(&self.repo, &["checkout", "-q", "main"]);
+        let sha = self.commit(subject, "base.txt", body);
+        testkit::git(&self.repo, &["checkout", "-q", "work"]);
+        sha
+    }
+
+    fn squash_onto_main(&self, subject: &str) {
+        testkit::git(&self.repo, &["reset", "-q", "--soft", "main"]);
+        testkit::git(&self.repo, &["commit", "-q", "-m", subject]);
+    }
+
+    fn prepared(&self, extra: &[&str]) -> (i32, Value) {
+        let tip = self.tip();
+        let mut args = vec!["submit-prepare", BEAD, "--tip", &tip, "--actor", ACTOR];
+        args.extend_from_slice(extra);
+        self.lc(&args, None)
+    }
+}
+
+#[test_id(tpb1x0k)]
+#[test]
+fn a_branch_soft_reset_onto_an_advanced_landing_ref_is_refused_naming_the_files_and_landings() {
+    let f = Fixture::new();
+    let landing = f.land_over_base("sp-x: change base", "landed\n");
+    f.squash_onto_main("sp-a: squashed");
+    let (code, out) = f.prepared(&[]);
+    assert_eq!(
+        (code, out["outcome"].as_str()),
+        (3, Some("rejected")),
+        "{out}"
+    );
+    let msg = out["message"].as_str().unwrap();
+    assert!(
+        msg.contains("base.txt") && msg.contains(&landing[..10]),
+        "{msg}"
+    );
+    assert!(msg.contains("Rebase onto main"), "{msg}");
+    assert!(!msg.contains("rebase -i"), "{msg}");
+}
+
+#[test_id(t8d2m4c)]
+#[test]
+fn a_branch_whose_own_commits_change_a_file_on_an_unmoved_base_still_submits() {
+    let f = Fixture::new();
+    f.commit("sp-a: more", "base.txt", "mine\n");
+    let (code, out) = f.prepared(&[]);
+    assert_eq!((code, out["outcome"].as_str()), (0, Some("ready")), "{out}");
+}
+
+#[test_id(tq5n7zr)]
+#[test]
+fn a_put_back_tip_is_accepted_naming_the_landing_it_reverts_and_not_by_a_revert_message() {
+    let f = Fixture::new();
+    let landing = f.land_over_base("sp-x: change base", "landed\n");
+    f.squash_onto_main("Revert \"sp-x: change base\"\n\nsp-a: undo it");
+    let (code, out) = f.prepared(&[]);
+    assert_eq!(
+        (code, out["outcome"].as_str()),
+        (3, Some("rejected")),
+        "{out}"
+    );
+    let (code, out) = f.prepared(&["--reverts", &landing]);
+    assert_eq!((code, out["outcome"].as_str()), (0, Some("ready")), "{out}");
+    let (code, out) = f.prepared(&["--reverts", "main~1"]);
+    assert_eq!(
+        (code, out["outcome"].as_str()),
+        (3, Some("rejected")),
+        "{out}"
+    );
+    assert!(
+        out["message"]
+            .as_str()
+            .unwrap()
+            .contains("names none of those"),
+        "{out}"
+    );
+}
+
+#[test_id(tj6w3ye)]
+#[test]
+fn a_tip_that_conflicts_with_the_landing_ref_is_refused_at_submit_naming_the_files() {
+    let f = Fixture::new();
+    f.commit("sp-a: edit base", "base.txt", "mine\n");
+    f.land_over_base("sp-x: change base", "landed\n");
+    let (code, out) = f.prepared(&[]);
+    assert_eq!(
+        (code, out["outcome"].as_str()),
+        (3, Some("rejected")),
+        "{out}"
+    );
+    let msg = out["message"].as_str().unwrap();
+    assert!(msg.contains("base.txt") && msg.contains("Rebase"), "{msg}");
+}
