@@ -26,7 +26,7 @@ use crate::{PubError, PUBLISHER_PROPERTY, RESIDENT_PROPERTY};
 
 /// The most a publish waits for a connection, unless [`Options::connect_deadline`] replaces it.
 pub const CONNECT_DEADLINE: Duration = Duration::from_secs(1);
-/// The most dropping a publisher waits to deliver what it has queued.
+/// The most dropping a publisher waits to deliver what it has queued, or its connect deadline if longer.
 const FLUSH_DEADLINE: Duration = Duration::from_secs(1);
 /// The most messages a publisher holds that the broker has not taken.
 const QUEUE: usize = 1024;
@@ -464,7 +464,7 @@ impl Drop for Publisher {
             })
         };
         if goodbye.is_some() {
-            if let Err(e) = self.flush(FLUSH_DEADLINE) {
+            if let Err(e) = self.flush(FLUSH_DEADLINE.max(self.inner.connect_deadline)) {
                 self.inner.failed(&e, "flush");
             }
         }

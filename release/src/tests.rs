@@ -1846,7 +1846,9 @@ fn a_completed_activation_publishes_release_active_with_its_sha() {
 #[test]
 fn every_retained_topic_present_before_an_activation_that_restarts_the_broker_is_present_after_with_its_current_value(
 ) {
-    let broker = std::rc::Rc::new(std::cell::RefCell::new(testkit::broker::Broker::up()));
+    let broker = std::rc::Rc::new(std::cell::RefCell::new(
+        testkit::broker::Broker::up_persisting(),
+    ));
     let socket = broker.borrow().socket().to_path_buf();
     let seeded: Vec<_> = [
         ("gate/spira/main", "red"),
