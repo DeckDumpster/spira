@@ -6155,7 +6155,7 @@ pub const CI_STARTED_FILE: &str = "ci.started";
 /// The round's use-case coverage report and its delta against the last green round; a red round has
 /// none, and a fault here is printed and never changes the round's verdict.
 fn record_coverage(args: &RunArgs, state_dir: &Path, results_dir: &Path, round: &str, green: bool) {
-    if !green {
+    if !green || args.ci_entry.is_some() {
         return;
     }
     let script = args.tree_dir.join(round_reads::COVERAGE_ROUND);
@@ -6535,6 +6535,16 @@ mod tests {
         );
         record_coverage(&a, t.path(), t.path(), "r", true);
         assert!(t.path().join("ran").exists(), "a green pass still reports");
+        fs::remove_file(t.path().join("ran")).unwrap();
+        let declared = RunArgs {
+            ci_entry: Some("ci".into()),
+            ..a
+        };
+        record_coverage(&declared, t.path(), t.path(), "r", true);
+        assert!(
+            !t.path().join("ran").exists(),
+            "a declared CI entry has no Spira coverage report"
+        );
     }
 
     #[test_id(thfkoq1)]
