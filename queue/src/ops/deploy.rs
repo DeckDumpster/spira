@@ -263,7 +263,13 @@ pub fn activate(w: &World, plan: &Plan, sha: &str) -> Result<(), String> {
     };
     let units = transient_units(&first);
     if units.is_empty() {
-        return Err(first);
+        if !release::systemctl::unanswered(&first) {
+            return Err(first);
+        }
+        w.err(format!("queue land-local: activation rolled back because a read of state got no answer ({}); the activation is being retried once", first.lines().find(|l| release::systemctl::unanswered(l)).unwrap_or(&first)));
+        return activate_once(w, plan, sha).map_err(|second| {
+            format!("{first}; retry after the unanswered read also failed: {second}")
+        });
     }
     w.err(format!("queue land-local: activation hit a unit timeout ({}); waiting for it to settle, then re-attempting once", units.join(", ")));
     for u in &units {

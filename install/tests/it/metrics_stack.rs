@@ -365,6 +365,39 @@ fn on_podman_the_unit_hands_over_to_conmon_and_the_launcher_is_not_mistaken_for_
     assert!(!u.log("client.log").iter().any(|c| c.contains(" stop ")));
 }
 
+#[test_id(txtgw2u)]
+#[test]
+fn a_podman_inspect_that_gets_no_answer_is_asked_again_and_the_unit_hands_over_to_conmon() {
+    let u = Unit::new("podman", "echo 'Everything is ready'; exit 0");
+    let out_dir = u.dir.display().to_string();
+    testkit::write_exe(
+        u.dir.join("bin/podman"),
+        &format!(
+            r#"#!/bin/sh
+echo "$*" >> "{out_dir}/client.log"
+while :; do case "$1" in -H|--*) shift 2 ;; *) break ;; esac; done
+case "$1" in
+info) echo '{{"SecurityOptions":["name=rootless"]}}' ;;
+inspect) if [ -f "{out_dir}/asked" ]; then echo 4242; else : > "{out_dir}/asked"; sleep 60; fi ;;
+container) echo "{out_dir}/data" ;;
+run) echo 'Everything is ready' ;;
+esac
+exit 0
+"#
+        ),
+    );
+
+    let out = u.run(&["collector"]);
+
+    assert_eq!(
+        u.log("notify.log"),
+        ["--ready MAINPID=4242"],
+        "{}",
+        stderr(&out)
+    );
+    assert!(stderr(&out).contains("got no answer"), "{}", stderr(&out));
+}
+
 #[test_id(tnjjn4e)]
 #[test]
 fn on_docker_the_stop_verb_stops_with_the_grace_and_forgives_a_container_already_gone() {

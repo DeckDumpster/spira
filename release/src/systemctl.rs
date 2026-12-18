@@ -111,6 +111,29 @@ impl<'a> Watch<'a> {
         }))
     }
 
+    /// [`Watch::state`], asked again while the manager gives no answer, for up to `budget`: a
+    /// read that got no response says nothing of the unit.
+    fn state_answered(
+        &mut self,
+        unit: &str,
+        budget: std::time::Duration,
+    ) -> Result<UnitState, String> {
+        let deadline = (self.now)() + budget;
+        loop {
+            match self.state(unit) {
+                Err(e) if unanswered(&e) && (self.now)() < deadline => {
+                    eprintln!("release: {unit}: {e}; asking again");
+                    match self.events.next(std::time::Duration::from_secs(1)) {
+                        Ok(Some(c)) => self.take(&c),
+                        Ok(None) => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+                got => return got,
+            }
+        }
+    }
+
     /// Takes the unit's current invocation, before it is cycled.
     pub fn mark(&mut self, unit: &str) -> Result<(), String> {
         self.drain()?;
@@ -227,7 +250,7 @@ impl<'a> Watch<'a> {
                 };
                 let state = match &broken {
                     Some(e) => Err(format!("the manager's events broke: {e}")),
-                    None => self.state(u),
+                    None => self.state_answered(u, budgets[i]),
                 };
                 Settled {
                     unit: u.clone(),
@@ -239,6 +262,11 @@ impl<'a> Watch<'a> {
             })
             .collect()
     }
+}
+
+/// Whether a read failed for want of an answer, which says nothing of the unit.
+pub fn unanswered(e: &str) -> bool {
+    e.contains("no reply within")
 }
 
 /// Where each of `pids` is executing from, as `/proc/<pid>/exe` resolves; a pid that is gone

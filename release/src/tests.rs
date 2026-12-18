@@ -316,6 +316,8 @@ struct FakeSystemctl {
     /// The connection's state read of a unit named here fails with this, after that many reads of
     /// it have answered.
     read_fails: BTreeMap<String, (usize, String)>,
+    slow_reads: RefCell<BTreeMap<String, usize>>,
+    slow_after_restart: BTreeMap<String, usize>,
     /// Units the manager says it does not have.
     absent: BTreeSet<String>,
     /// Run at every state read that finds a unit `activating`, as the activation's wait does.
@@ -382,6 +384,8 @@ impl FakeSystemctl {
             opened: Cell::new(0),
             conn_reads: RefCell::new(vec![]),
             read_fails: BTreeMap::new(),
+            slow_reads: RefCell::new(BTreeMap::new()),
+            slow_after_restart: BTreeMap::new(),
             absent: BTreeSet::new(),
             on_activating_read: None,
             at_activating_read: RefCell::new(vec![]),
@@ -435,6 +439,10 @@ impl Events for FakeEvents<'_> {
         let sc = self.0;
         let answered = sc.reads_of(unit);
         sc.conn_reads.borrow_mut().push(unit.into());
+        if let Some(n) = sc.slow_reads.borrow_mut().get_mut(unit).filter(|n| **n > 0) {
+            *n -= 1;
+            return Err("systemd: LoadUnit: no reply within 5s".into());
+        }
         if let Some((_, e)) = sc.read_fails.get(unit).filter(|f| answered >= f.0) {
             return Err(e.clone());
         }
@@ -695,6 +703,9 @@ impl Systemctl for FakeSystemctl {
             return Err(format!("{unit}: RefuseManualStop=yes denies a restart job"));
         }
         self.restarts.borrow_mut().push(unit.into());
+        if let Some(n) = self.slow_after_restart.get(unit) {
+            self.slow_reads.borrow_mut().insert(unit.into(), *n);
+        }
         self.order.borrow_mut().push(format!("restart {unit}"));
         self.stamps
             .borrow_mut()
@@ -10849,6 +10860,22 @@ fn activation_whose_read_fails_with(said: &str) {
     assert!(sc.restarts.borrow().is_empty());
     assert!(!w.cfg.releases.join("current").exists());
     assert_eq!(*sc.spawned_reads.borrow(), Vec::<String>::new());
+}
+
+#[test_id(tt1d3c7)]
+#[test]
+fn a_state_read_that_gets_no_answer_after_a_restart_is_asked_again_and_the_release_goes_active() {
+    let w = world_activating_a_changed_unit();
+    let mut sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    sc.slow_after_restart
+        .insert("spira-tool-prod.service".into(), 3);
+    sc.start_budgets
+        .insert("spira-tool-prod.service".into(), Duration::from_secs(30));
+
+    let out = activate_with(&w, &sc).unwrap();
+
+    assert!(out.restarted.iter().any(|u| u == "spira-tool-prod.service"));
+    assert_eq!(sc.slow_reads.borrow()["spira-tool-prod.service"], 0);
 }
 
 #[test_id(tglfjap)]
