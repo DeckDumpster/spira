@@ -38,7 +38,7 @@ time").
 | `session-hook install\|status\|uninstall\|prune <substring>` | Manages the agent client's session-start hook and removes the harness's retired status line. |
 | `intake install\|status\|uninstall` | Wires failing units to the incident script. |
 | `smoke --tarball <path> [--agent <path>] [--executor <path>]` | Installs a tarball on a clean machine, checks it against the oldest supported glibc (see "Supported hosts"), lands one item with a stub agent, and prints PASS or FAIL. With `--executor`, it then registers that built executor for the builder persona and lands a second item through it, failing as `executor <step>` when that item does not land or the executor holds no ended session. The install starts the metrics units, so the machine needs `podman` in a directory the installed release searches (not merely on the caller's `PATH`) and access to the pinned images. |
-| `smoke-local <tree>` | Builds a tree's tarball, runs `smoke` in a container, and records the `smoke` local pass. A green here does not cover the acceptance machine's own tool layout, which `.github/workflows/acceptance.yml` supplies. |
+| `smoke-local <tree>` | Builds a tree's tarball and release files; in a container, builds the current and previous release's executors from those files and runs `smoke --executor`; records the `smoke` local pass. The executor's `PATH` holds `saga-adapter`, the system directories and nothing else of the release. A green here does not cover the acceptance machine's own tool layout, which `.github/workflows/acceptance.yml` supplies. |
 
 `round-recert --batch <id> --repo <repo>` runs one certify-then-land pass of an open round in a transient
 user unit, so the pass survives a restart of its caller.

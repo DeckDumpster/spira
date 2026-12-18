@@ -1,10 +1,12 @@
-//! `release smoke-local <tree>`: build the tree's tarball on the host, run the tarball's own
-//! `release smoke` inside a testenv container, and record the `smoke` local pass on a clean
-//! green run.
+//! `release smoke-local <tree>`: what the cut's acceptance runs, from a working tree. The
+//! tarball and the release files are made on the host; a testenv container builds the
+//! executors from those files and runs the tarball's own `release smoke` with the current one.
+//! A clean green run records the `smoke` local pass.
 
 use super::{Cmd, Host, CONTAINER_BACKEND, USAGE};
 use std::fs;
 use std::path::{Path, PathBuf};
+use system_paths::guest::{USER_DATA, WORKSPACE};
 
 const CONTAINER: &str = "spira-smoke-local";
 const HOSTDB_PORT: &str = "3307";
@@ -88,6 +90,7 @@ fn build_and_run(h: &dyn Host, a: &LocalArgs) -> u8 {
         ));
     };
     let mut make = Cmd::new("make").args(["-C", &tree, "release-bins"]);
+    let mut toolchain: Vec<(String, String)> = Vec::new();
     if h.on_path("rustup") {
         let inst = h.run(&Cmd::new("rustup").args([
             "toolchain",
@@ -107,12 +110,14 @@ fn build_and_run(h: &dyn Host, a: &LocalArgs) -> u8 {
                 inst.text, got.text
             ));
         }
-        make = make.env("RUSTUP_TOOLCHAIN", &channel);
+        toolchain.push(("RUSTUP_TOOLCHAIN".into(), channel.clone()));
+        make = make.envs(&toolchain);
     }
     if h.show(&make) != 0 {
         return fail("workspace build failed");
     }
     let wd = s(&a.work);
+    let files = format!("{wd}/release-files");
     let built = h.run(&Cmd::new("bash").args([
         &format!("{tree}/spira/build-tarball.sh"),
         "build",
@@ -121,7 +126,7 @@ fn build_and_run(h: &dyn Host, a: &LocalArgs) -> u8 {
         "--target",
         RELEASE_TARGET,
         "--output",
-        &wd,
+        &files,
         "--repo-name",
         &a.home_repo,
     ]));
@@ -133,6 +138,34 @@ fn build_and_run(h: &dyn Host, a: &LocalArgs) -> u8 {
         .file_name()
         .map(|n| n.to_string_lossy().trim_end_matches(".tar.gz").to_string())
         .unwrap_or_default();
+
+    let sha = h.run(&Cmd::new("git").args(["-C", &tree, "rev-parse", "HEAD"]));
+    if sha.rc != 0 {
+        return fail(&format!("cannot read the tree's HEAD:\n{}", sha.text));
+    }
+    let release_files = format!("{tree}/spira/release-files.sh");
+    let made = h.show(
+        &Cmd::new("bash")
+            .args([&release_files, "make", "--workspace", &tree])
+            .args(["--tarball", &tarball, "--version", &stem])
+            .args(["--commit", sha.out.trim(), "--out", &files])
+            .envs(&toolchain),
+    );
+    if made != 0 {
+        return fail("the release files could not be made");
+    }
+    let tags = h.run(&Cmd::new("git").args(["-C", &tree, "tag", "--list"]));
+    let prev = h.run(
+        &Cmd::new("bash")
+            .args([&format!("{tree}/spira/release-order.sh"), "latest"])
+            .stdin(tags.out.clone()),
+    );
+    if tags.rc != 0 || prev.rc != 0 {
+        return fail(&format!(
+            "cannot name the previous release:\n{}{}",
+            tags.text, prev.text
+        ));
+    }
 
     let tarball_name = format!("{stem}.tar.gz");
     let ex = format!("{wd}/extract");
@@ -177,14 +210,15 @@ fn build_and_run(h: &dyn Host, a: &LocalArgs) -> u8 {
         cp(&format!("{ex}/{}", members[2]), "claude-stub.sh"),
         cp(&tarball, &tarball_name),
         cp(&format!("{ex}/{}", members[0]), "release"),
+        cp(&files, "release-files"),
     ];
     if let Some(bad) = copied.iter().find(|o| o.rc != 0) {
         return fail(&format!("could not copy into the container:\n{}", bad.text));
     }
     let root = h.run(&exec_as(
         "root",
-        "set -e; install -D -m 0644 \"$1/managed-settings.json\" /etc/claude-code/managed-settings.json; install -m 0755 \"$1/claude-stub.sh\" /usr/local/bin/claude; chmod 0755 \"$1/release\"; chown spirauser:spirauser \"$2\"",
-        &[stage, system_paths::guest::USER_DATA],
+        "set -e; install -D -m 0644 \"$1/managed-settings.json\" /etc/claude-code/managed-settings.json; install -m 0755 \"$1/claude-stub.sh\" /usr/local/bin/claude; chmod 0755 \"$1/release\"; chmod -R a+rX \"$1/release-files\"; chown spirauser:spirauser \"$2\"",
+        &[stage, USER_DATA],
     ));
     if root.rc != 0 {
         return fail(&format!(
@@ -210,6 +244,20 @@ fn build_and_run(h: &dyn Host, a: &LocalArgs) -> u8 {
     if provided.rc != 0 {
         return fail(provided.text.trim_end());
     }
+    let executors = format!("{USER_DATA}/executor-build");
+    let built = h.show(&exec_as(
+        "spirauser",
+        EXECUTOR_SCRIPT,
+        &[
+            WORKSPACE,
+            &format!("{stage}/release-files"),
+            &executors,
+            prev.out.trim(),
+        ],
+    ));
+    if built != 0 {
+        return fail("an executor did not build and pass against the release files");
+    }
     u8::try_from(h.show(&exec_as(
         "spirauser",
         RUN_SCRIPT,
@@ -217,6 +265,7 @@ fn build_and_run(h: &dyn Host, a: &LocalArgs) -> u8 {
             &format!("{stage}/{tarball_name}"),
             BARE_PATH,
             &format!("{stage}/release"),
+            &format!("{executors}/linux-executor"),
         ],
     )))
     .unwrap_or(1)
@@ -232,11 +281,23 @@ for probe in "nix --version" "$2 info"; do
 done
 "#;
 
+/// `$1` the checkout, `$2` the release files, `$3` a work directory, `$4` the previous release's
+/// tag. The checkout is owned by another uid than the one that reads it.
+const EXECUTOR_SCRIPT: &str = r#"set -uo pipefail
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'
+cd "$1" || exit 1
+bash spira/release-files.sh verify --dir "$2" || exit 1
+out="$(bash spira/release-files.sh executor --from examples/linux-executor --files "$2" --work "$3/independent")" || exit 1
+printf '%s\n' "$out"
+bash spira/release-files.sh prev-executor --prev "$4" --tree . --files "$2" --work "$3/previous" || exit 1
+cp "$(printf '%s\n' "$out" | sed -n 's/^executor: //p')" "$3/linux-executor"
+"#;
+
 pub(super) const RUN_SCRIPT: &str = r#"set -uo pipefail
 cd "$HOME"
 exec env -i HOME="$HOME" USER="${USER:-spirauser}" LANG="${LANG:-C.UTF-8}" PATH="$2" \
     XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}" DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-}" \
-    "$3" smoke --tarball "$1"
+    "$3" smoke --tarball "$1" --executor "$4"
 "#;
 
 /// `release smoke-local <tree>`.
