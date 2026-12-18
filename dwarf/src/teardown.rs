@@ -588,11 +588,27 @@ impl Run<'_> {
         o.success() && o.stdout.contains(&self.s.bead)
     }
 
+    /// A session on a tool whose usage is read has ended: ask once for the window.
+    fn read_tool_usage(&self) {
+        let Some((name, section)) = self.s.tool_sign_in.as_ref().and_then(|s| s.tool.as_ref())
+        else {
+            return;
+        };
+        if section.usage_command.is_empty() {
+            return;
+        }
+        let sign_in = &self.s.tool_sign_in.as_ref().expect("matched above").dir;
+        let src = crate::restrict::usage_source(name, section, sign_in);
+        let handle = spira_config::tool_usage::refresh_detached(self.run_dir(), src, self.now());
+        spira_config::tool_usage::wait(handle, std::time::Duration::from_secs(25));
+    }
+
     pub fn teardown(&mut self, rc: i32) -> i32 {
         let mut rc = rc;
         let id = self.s.bead.clone();
         let f = self.rune.name.clone();
         self.stop_heartbeat();
+        self.read_tool_usage();
         let lc = self.lc_bead(&id);
         self.s.submitted_at = lc
             .as_ref()

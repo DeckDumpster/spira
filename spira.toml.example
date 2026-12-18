@@ -53,7 +53,8 @@ heartbeat_seconds = 30
 # "<name>:<sign-in>" in its sign_ins; the sign-in is the podman volume or host directory that is the
 # tool's HOME. `ask_mode` is the session mode in which the tool asks before acting; `signed_in` is the
 # file its login writes there; `left_out_repos` names repositories whose items never run on it;
-# `addresses` is every host:port the box opens.
+# `addresses` is every host:port the box opens. `usage_command` prints the account's remaining usage as JSON;
+# it is run at most once per `usage_window_secs` (60), when a session is given out or one on the tool ends.
 # [tool.agy]
 # command = ["agy", "acp"]
 # ask_mode = "default"
