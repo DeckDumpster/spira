@@ -288,6 +288,45 @@ pub fn sign_in_open(
         )
 }
 
+/// The tools among `entries` whose account's usage is read, each with its call.
+pub fn usage_sources(
+    entries: &[SignInEntry],
+    spec: &str,
+) -> BTreeMap<String, spira_config::tool_usage::Source> {
+    let mut out = BTreeMap::new();
+    if entries.iter().all(SignInEntry::is_claude) {
+        return out;
+    }
+    let Ok(doc) = spira_config::load(std::path::Path::new(spec)) else {
+        return out;
+    };
+    for e in entries.iter().filter(|e| !e.is_claude()) {
+        if let Some(section) = doc
+            .tool
+            .get(&e.tool)
+            .filter(|t| !t.usage_command.is_empty())
+        {
+            out.insert(e.tool.clone(), usage_source(&e.tool, section, &e.path));
+        }
+    }
+    out
+}
+
+pub fn usage_source(
+    tool: &str,
+    section: &spira_config::ToolSection,
+    sign_in: &std::path::Path,
+) -> spira_config::tool_usage::Source {
+    spira_config::tool_usage::Source {
+        tool: tool.to_string(),
+        command: section.usage_command.clone(),
+        home: sign_in.to_path_buf(),
+        window_secs: section
+            .usage_window_secs
+            .map_or(spira_config::tool_usage::DEFAULT_WINDOW_SECS, |s| s as i64),
+    }
+}
+
 /// The sign-in a session takes of `entries`: `None` when there are none (the default Claude
 /// sign-in); one is used as is; of several, [`crate::account_pick::pick`] takes the open one with
 /// the most capacity left per hour until its reset. With `check`, the chosen one must hold its
@@ -318,10 +357,21 @@ pub fn sign_in_checked(
             .filter(|e| e.path == d)
             .all(|e| sign_in_open(rune, e, default_pause, now))
     };
-    let picked = crate::account_pick::pick(
+    let usage = usage_sources(entries, spec);
+    for src in usage.values() {
+        spira_config::tool_usage::refresh_detached(run, src.clone(), now);
+    }
+    let by_path = |d: &std::path::Path| entries.iter().find(|e| e.path == d).cloned();
+    let picked = crate::account_pick::pick_with(
         &paths,
-        &|d| spira_config::claude_usage::read(run, d),
+        &|d| match by_path(d) {
+            Some(e) if usage.contains_key(&e.tool) => {
+                spira_config::tool_usage::read(run, &e.tool).map(|t| t.reading)
+            }
+            _ => spira_config::claude_usage::read(run, d),
+        },
         &open,
+        &|d| by_path(d).is_some_and(|e| usage.contains_key(&e.tool)),
         now,
     );
     let entry = &entries[picked.index];

@@ -108,8 +108,12 @@ pub fn summary(e: &Entry) -> String {
 }
 
 pub fn line(e: &Entry, tz: &TimeZone) -> String {
+    let turn = e.what["turn"]
+        .as_str()
+        .map(|t| format!("  [turn: {t}]"))
+        .unwrap_or_default();
     format!(
-        "{}  {}  {:<8}  {}  {}",
+        "{}  {}  {:<8}  {}  {}{turn}",
         clock(e.at, tz, "%H:%M:%S"),
         e.id,
         e.class.word(),

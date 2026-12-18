@@ -93,9 +93,30 @@ pub fn event_record(ev: &Event) -> serde_json::Value {
     })
 }
 
+/// What a process says of itself as the first record of its history.
+pub struct Start {
+    pub writer: String,
+    pub program: String,
+    pub commit: String,
+    pub configuration: String,
+    pub at: u64,
+}
+
+/// One process's numbered run of records: the start is number 0.
+struct Writer {
+    id: String,
+    next: std::sync::atomic::AtomicU64,
+}
+
+/// The stream and kinds of a writer's own records, which no event carries.
+pub const SCHEDULER_STREAM: &str = "scheduler";
+pub const WRITER_STARTED: &str = "writer.started";
+pub const TURN_COMMITTED: &str = "turn.committed";
+
 pub struct SocketJournal {
     path: PathBuf,
     shipper: Shipper,
+    writer: Option<Writer>,
 }
 
 impl SocketJournal {
@@ -103,7 +124,37 @@ impl SocketJournal {
         SocketJournal {
             path: path.into(),
             shipper,
+            writer: None,
         }
+    }
+
+    /// Numbers every record shipped from here on under one writer id, and ships its start.
+    pub fn as_writer(mut self, start: Start) -> Self {
+        self.writer = Some(Writer {
+            id: start.writer.clone(),
+            next: 0.into(),
+        });
+        let body = serde_json::json!({
+            "program": start.program,
+            "commit": start.commit,
+            "configuration": start.configuration,
+        });
+        self.ship(serde_json::json!({
+            "stream": SCHEDULER_STREAM,
+            "kind_tag": WRITER_STARTED,
+            "at": start.at,
+            "body": body.to_string(),
+        }));
+        self
+    }
+
+    fn ship(&self, mut record: serde_json::Value) {
+        if let (Some(w), Some(fields)) = (&self.writer, record.as_object_mut()) {
+            let n = w.next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            fields.insert("writer".into(), w.id.clone().into());
+            fields.insert("n".into(), n.into());
+        }
+        self.shipper.ship(&record);
     }
 
     fn send(&self, args: &[&str]) -> Result<String> {
@@ -297,7 +348,26 @@ fn enc<T: serde::Serialize>(v: &T) -> Result<String> {
 
 impl Journal for SocketJournal {
     fn record(&self, ev: &Event) {
-        self.shipper.ship(&event_record(ev));
+        self.ship(event_record(ev));
+    }
+
+    fn record_memory_only(&self, ev: &Event) {
+        if self.writer.is_some() {
+            let mut record = event_record(ev);
+            record["memory_only"] = true.into();
+            self.ship(record);
+        }
+    }
+
+    fn committed(&self, ids: &[String], at: u64) {
+        if self.writer.is_some() {
+            self.ship(serde_json::json!({
+                "stream": SCHEDULER_STREAM,
+                "kind_tag": TURN_COMMITTED,
+                "at": at,
+                "body": serde_json::json!(ids).to_string(),
+            }));
+        }
     }
 
     fn boot(&self) -> Result<Boot> {

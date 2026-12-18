@@ -78,6 +78,7 @@ The service's own keys follow. Each task row and each source adds its own; `chec
 | `SPIRA_SUBMISSION_ADDR`, `_PORT`, `_CERT`, `_KEY`, `_PASSWORD_FILE`, `_USER`, `_FROM`, `_RCPT_DOMAIN` | the SMTP submission listener, which runs in the `source-submission` program, not in this process |
 | `SPIRA_MARGIN_URL`, `SPIRA_MARGIN_TOKEN_FILE` | the review reader's change feed |
 | `SPIRA_RUNTIME_LOG_DEBUG` | the wide event log |
+| `SPIRA_RUNTIME_EDDA_CHAIN` | numbers the event history under one writer id per start, ships memory-only events and which turns committed |
 
 From the environment it needs `XDG_RUNTIME_DIR`, and under the unit manager `NOTIFY_SOCKET` and
 `WATCHDOG_USEC`.

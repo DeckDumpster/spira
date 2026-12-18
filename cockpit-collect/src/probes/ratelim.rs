@@ -6,6 +6,7 @@ use super::windowed::Windowed;
 use super::{push, Kv};
 use crate::io;
 use spira_config::claude_usage::{self, Held};
+use spira_config::tool_usage;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -209,12 +210,55 @@ fn builder_dirs(spec: Result<String, String>) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
-pub fn ratelim_keys() -> Kv {
-    let dirs = builder_dirs(spira_config::process::spec());
-    ratelim_in(&ACCOUNTS, &io::run_dir(), &dirs, io::now())
+/// The tools whose account's usage is read, by name.
+fn usage_tools(spec: &Result<String, String>) -> Vec<String> {
+    let Ok(spec) = spec else { return Vec::new() };
+    spira_config::load(Path::new(spec)).map_or_else(
+        |_| Vec::new(),
+        |doc| {
+            doc.tool
+                .iter()
+                .filter(|(_, t)| !t.usage_command.is_empty())
+                .map(|(n, _)| n.clone())
+                .collect()
+        },
+    )
 }
 
-fn ratelim_in(held: &Mutex<Option<Accounts>>, run: &Path, dirs: &[PathBuf], now: i64) -> Kv {
+pub fn ratelim_keys() -> Kv {
+    let spec = spira_config::process::spec();
+    let dirs = builder_dirs(spec.clone());
+    ratelim_in(
+        &ACCOUNTS,
+        &io::run_dir(),
+        &dirs,
+        &usage_tools(&spec),
+        io::now(),
+    )
+}
+
+/// A tool's account as the other accounts are published, its age counting from the call.
+fn tool_published(run: &Path, tool: &str, now: i64) -> (Option<Published>, bool) {
+    let Some(t) = tool_usage::read(run, tool) else {
+        return (None, false);
+    };
+    let live = |h: Option<Held>| h.filter(|h| h.reset > now);
+    let published = t.reading.seen().map(|age| Published {
+        five: live(t.reading.five_hour),
+        seven: live(t.reading.seven_day),
+        eta: "?".to_string(),
+        age,
+    });
+    (published, t.failed.is_some())
+}
+
+fn ratelim_in(
+    held: &Mutex<Option<Accounts>>,
+    run: &Path,
+    dirs: &[PathBuf],
+    tools: &[String],
+    now: i64,
+) -> Kv {
     let mut held = held.lock().unwrap_or_else(|p| p.into_inner());
     if held.as_ref().is_some_and(|a| a.run != run) {
         *held = None;
@@ -223,11 +267,15 @@ fn ratelim_in(held: &Mutex<Option<Accounts>>, run: &Path, dirs: &[PathBuf], now:
         run: run.to_path_buf(),
         ..Accounts::default()
     });
-    if dirs.is_empty() {
+    if dirs.is_empty() && tools.is_empty() {
         return no_accounts();
     }
     let mut kv = Kv::new();
-    push(&mut kv, "SP_RATELIM_N", dirs.len().to_string());
+    push(
+        &mut kv,
+        "SP_RATELIM_N",
+        (dirs.len() + tools.len()).to_string(),
+    );
     for (i, dir) in dirs.iter().enumerate() {
         let published = accounts
             .by_dir
@@ -235,6 +283,14 @@ fn ratelim_in(held: &Mutex<Option<Accounts>>, run: &Path, dirs: &[PathBuf], now:
             .or_default()
             .publish(run, dir, now);
         push_account(&mut kv, i, account_name(dir), published);
+    }
+    for (j, tool) in tools.iter().enumerate() {
+        let i = dirs.len() + j;
+        let (published, failed) = tool_published(run, tool, now);
+        push_account(&mut kv, i, tool.clone(), published);
+        if failed {
+            push(&mut kv, &format!("SP_RATELIM{i}_FAILED"), "1".to_string());
+        }
     }
     kv
 }
@@ -290,7 +346,7 @@ mod tests {
 
     fn pass(held: &Mutex<Option<Accounts>>, run: &Path, dirs: &[&Path], now: i64) -> Kv {
         let dirs: Vec<PathBuf> = dirs.iter().map(|d| d.to_path_buf()).collect();
-        ratelim_in(held, run, &dirs, now)
+        ratelim_in(held, run, &dirs, &[], now)
     }
 
     // covers: UC-cockpit-observability-16
@@ -667,5 +723,53 @@ mod tests {
             500,
         );
         assert!(w.util.is_none());
+    }
+
+    #[test_id(trvqjg8)]
+    #[test]
+    fn a_tool_account_is_published_after_the_builders_with_its_age_and_its_failure() {
+        let run = testkit::TempDir::new("ratelim-tool");
+        let src = tool_usage::Source {
+            tool: "agy".into(),
+            command: vec![],
+            home: PathBuf::from("nonexistent/sign-in"),
+            window_secs: 60,
+        };
+        let answer = format!(
+            r#"{{"five_hour":{{"utilization":0.3,"resets_at":{}}},"weekly":{{"utilization":0.5,"resets_at":{}}}}}"#,
+            NOW + 3_000,
+            NOW + DAY
+        );
+        assert!(tool_usage::refresh_with(
+            run.path(),
+            &src,
+            NOW - 120,
+            || Ok(answer)
+        ));
+        let pass = |now: i64| {
+            ratelim_in(
+                &Mutex::new(None),
+                run.path(),
+                &[PathBuf::from("acc/builder")],
+                &["agy".into()],
+                now,
+            )
+        };
+        let k = pass(NOW);
+        let row = |k: &Kv| {
+            ["NAME", "5H_PCT", "7D_PCT", "AGE", "FAILED"]
+                .map(|s| get(k, &format!("SP_RATELIM1_{s}")).to_string())
+        };
+        assert_eq!(get(&k, "SP_RATELIM_N"), "2");
+        assert_eq!(
+            row(&k),
+            ["agy", "30", "50", &(NOW - 120).to_string(), "<absent>"]
+        );
+        assert!(tool_usage::refresh_with(run.path(), &src, NOW, || Err(
+            "call failed"
+        )));
+        let k = pass(NOW + 1);
+        assert_eq!(row(&k), ["agy", "30", "50", &(NOW - 120).to_string(), "1"]);
+        assert!(!format!("{k:?}").contains("nonexistent"));
     }
 }
