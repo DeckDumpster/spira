@@ -1818,6 +1818,75 @@ fn a_red_round_abandons_once_its_culprit_is_ejected() {
     );
 }
 
+#[test_id(tw1q9ab)]
+#[test]
+fn an_abandoned_round_leaves_each_members_branch_at_its_own_commits() {
+    let t = round_world();
+    assert_eq!(
+        t.run(&[
+            "round",
+            "open",
+            "--members",
+            "sp-a:ta,sp-b:tb",
+            "--name",
+            "hand-1"
+        ]),
+        0,
+        "{}",
+        t.err()
+    );
+    let subject =
+        |id: &str, batch: &str| rebase_stale::merge_into::resolution_subject(id, "sp-b", batch);
+    t.git.set("refs/heads/spira/sp-a", "mend-a");
+    *t.git.log.borrow_mut() = vec![crate::model::RangeCommit {
+        sha: "mend-a".into(),
+        parents: vec!["ta".into(), "round-tree".into()],
+        subject: subject("sp-a", "hand-1"),
+    }];
+    t.git.set("refs/heads/spira/sp-b", "tb");
+    assert_eq!(
+        t.run(&["round", "abandon", "hand-1", "--reason", "host slot held"]),
+        0,
+        "{}",
+        t.err()
+    );
+    assert_eq!(t.git.get("refs/heads/spira/sp-a").as_deref(), Some("ta"));
+    assert_eq!(
+        t.git.get("refs/spira/resolved/sp-a").as_deref(),
+        Some("mend-a")
+    );
+    assert_eq!(t.git.get("refs/heads/spira/sp-b").as_deref(), Some("tb"));
+}
+
+#[test_id(tw2r8cd)]
+#[test]
+fn a_merge_another_round_or_a_builder_made_is_left_on_the_branch() {
+    let t = round_world();
+    assert_eq!(
+        t.run(&["round", "open", "--members", "sp-a:ta", "--name", "hand-1"]),
+        0,
+        "{}",
+        t.err()
+    );
+    t.git.set("refs/heads/spira/sp-a", "mend-a");
+    for subject in [
+        rebase_stale::merge_into::resolution_subject("sp-a", "sp-b", "hand-0"),
+        "merge local/main into sp-a".to_string(),
+    ] {
+        *t.git.log.borrow_mut() = vec![crate::model::RangeCommit {
+            sha: "mend-a".into(),
+            parents: vec!["ta".into(), "other".into()],
+            subject,
+        }];
+        let _ = t.run(&["round", "abandon", "hand-1", "--reason", "host slot held"]);
+        assert_eq!(
+            t.git.get("refs/heads/spira/sp-a").as_deref(),
+            Some("mend-a")
+        );
+        assert!(t.git.get("refs/spira/resolved/sp-a").is_none());
+    }
+}
+
 #[test_id(tsltev1)]
 #[test]
 fn a_red_round_of_one_member_abandons_as_before() {

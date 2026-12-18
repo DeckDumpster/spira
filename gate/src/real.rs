@@ -944,6 +944,13 @@ impl World for Real {
             o => Ok(o),
         }
     }
+    fn round_merge_parents(&self, repo: &Path, rev: &str) -> Option<Vec<String>> {
+        let shown = Self::out(self.git(repo).args(["log", "-1", "--format=%P%x1f%s", rev])).ok()?;
+        let (parents, subject) = shown.trim_end().split_once('\x1f')?;
+        let parents: Vec<String> = parents.split_whitespace().map(String::from).collect();
+        (parents.len() == 2 && rebase_stale::merge_into::is_resolution_subject_of_any(subject))
+            .then_some(parents)
+    }
     fn is_ancestor(&self, repo: &Path, a: &str, b: &str) -> bool {
         self.git(repo)
             .args(["merge-base", "--is-ancestor", a, b])

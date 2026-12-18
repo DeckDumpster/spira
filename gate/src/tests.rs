@@ -218,6 +218,7 @@ struct Fake {
     install_err: RefCell<Option<String>>,
     /// `<rev>:<path>` object ids rev_parse answers (absent: the default answer).
     objects: RefCell<HashMap<String, String>>,
+    round_merge: RefCell<Option<Vec<String>>>,
     /// Every run_gate call: (command, the timeout it was given).
     timeouts: RefCell<Vec<(String, String)>>,
     /// The (timeout, deadline) the engine handed each unit test phase.
@@ -459,6 +460,7 @@ impl Fake {
             installs: RefCell::new(Vec::new()),
             install_err: RefCell::new(None),
             objects: RefCell::default(),
+            round_merge: RefCell::default(),
             timeouts: RefCell::default(),
             test_phases: RefCell::default(),
             checkout_wants: RefCell::default(),
@@ -896,6 +898,9 @@ impl World for Fake {
     }
     fn resolve_conflict(&self, _: &Path, _: &Conflict) -> Result<Outcome, String> {
         self.resolve.borrow().clone()
+    }
+    fn round_merge_parents(&self, _: &Path, _: &str) -> Option<Vec<String>> {
+        self.round_merge.borrow().clone()
     }
     fn is_ancestor(&self, _: &Path, _: &str, _: &str) -> bool {
         self.ancestor.get()
@@ -1788,6 +1793,30 @@ fn branch_red_on_a_green_base_is_the_branchs() {
     );
     assert_eq!(f.removed_trees.get(), 1, "a red tree is removed");
     assert_eq!(f.lc.borrow().len(), 0, "no bead, no certification event");
+}
+
+#[test_id(tw3m5ef)]
+#[test]
+fn a_red_tip_that_is_a_rounds_merge_says_so_and_names_its_parents() {
+    let f = Fake::new();
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, "test-b.sh RED".into()));
+    assert_eq!(f.run(), FAIL);
+    assert!(!f.stderr().contains("conflict-resolution merge"));
+
+    let f = Fake::new();
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, "test-b.sh RED".into()));
+    *f.round_merge.borrow_mut() = Some(vec!["own0".into(), "round1".into()]);
+    assert_eq!(f.run(), FAIL);
+    assert!(
+        f.stderr()
+            .contains("a round's conflict-resolution merge of own0 and round1"),
+        "{}",
+        f.stderr()
+    );
 }
 
 #[test_id(tctp413)]

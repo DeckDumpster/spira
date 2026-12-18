@@ -2794,6 +2794,18 @@ impl<'w, W: World> Trial<'w, W> {
             .into_iter()
             .filter(|u| !(unit && u == "phase:test" && !failed.is_empty()))
             .collect();
+        let round_merge = w
+            .round_merge_parents(
+                &repo,
+                if self.s.branch_tip == "-" { &br } else { &self.s.branch_tip },
+            )
+            .map(|p| {
+                format!(
+                    "\ngate: this tip is a round's conflict-resolution merge of {} and {}, not the item's own commit: the red may be the other parent's work.",
+                    p[0], p[1]
+                )
+            })
+            .unwrap_or_default();
         match attribution {
             Attribution::BranchRed(s) => {
                 self.s.suite = s;
@@ -2815,7 +2827,7 @@ impl<'w, W: World> Trial<'w, W> {
                         ));
                     }
                     let mut verdict = v(FAIL, "branch-red", format!(
-                        "gate: {name}'s own gate failed: {cmd}\n{out}{said}\ngate: inherited, not judged (red on {base} too): {}\ngate: {base} is red on: {}{}{judged_note}",
+                        "gate: {name}'s own gate failed: {cmd}\n{out}{said}\ngate: inherited, not judged (red on {base} too): {}\ngate: {base} is red on: {}{}{judged_note}{round_merge}",
                         spaced(&inherited), spaced(&base_reds), rerun.text));
                     verdict.inherited = inherited;
                     return verdict;
@@ -2848,7 +2860,7 @@ impl<'w, W: World> Trial<'w, W> {
                     FAIL,
                     "branch-red",
                     format!(
-                        "gate: {name}'s own gate failed: {cmd}\n{out}\n{closing}{}{judged_note}",
+                        "gate: {name}'s own gate failed: {cmd}\n{out}\n{closing}{}{judged_note}{round_merge}",
                         rerun.text
                     ),
                 )
