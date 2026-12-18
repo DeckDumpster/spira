@@ -18,7 +18,7 @@ groups:
             model:
               refId: A
               instant: true
-              expr: sum by (component, operation, file, caller, error) (sum_over_time(spira_config_resolve_failures[15m]))
+              expr: sum by (component, operation, file, caller, program, spira_home, error) (sum_over_time(spira_config_resolve_failures[15m]))
           - refId: C
             datasourceUid: __expr__
             model:
@@ -32,5 +32,5 @@ groups:
           spira_rule: spira-config-resolve-failed
           spira_escalate_after: 1h
         annotations:
-          summary: '{{ $labels.caller }} failed to {{ $labels.operation }} {{ $labels.file }}: {{ $labels.error }}'
+          summary: '{{ $labels.caller }} ({{ $labels.program }}, SPIRA_HOME {{ $labels.spira_home }}) failed to {{ $labels.operation }} {{ $labels.file }}: {{ $labels.error }}'
           runbook: sop-toml-gate-basic-string-breaks-config

@@ -133,6 +133,46 @@ pub fn caller_of_process() -> String {
     caller(&cgroup, bead.as_deref(), comm.as_deref())
 }
 
+pub const UNSET: &str = "<unset>";
+
+/// The first word of a `/proc/<pid>/cmdline`: the program as it was run.
+pub fn program_of(cmdline: &[u8]) -> Option<String> {
+    let first = cmdline
+        .split(|b| *b == 0)
+        .next()
+        .filter(|a| !a.is_empty())?;
+    Some(String::from_utf8_lossy(first).into_owned())
+}
+
+/// What names the failing process: its program, pid, its parent's program, and the two
+/// variables it resolved with; a variable that is not set reads `<unset>`.
+pub fn process_labels() -> Vec<(&'static str, String)> {
+    let program_at = |pid: &str| {
+        std::fs::read(Path::new(system_paths::PROC).join(pid).join("cmdline"))
+            .ok()
+            .and_then(|c| program_of(&c))
+            .unwrap_or_else(|| UNSET.to_string())
+    };
+    let var = |k: &str| std::env::var(k).unwrap_or_else(|_| UNSET.to_string());
+    // SAFETY: getpid and getppid have no preconditions.
+    let (pid, ppid) = unsafe { (libc::getpid(), libc::getppid()) };
+    vec![
+        (
+            "program",
+            std::env::args().next().unwrap_or_else(|| UNSET.to_string()),
+        ),
+        ("pid", pid.to_string()),
+        ("parent_program", program_at(&ppid.to_string())),
+        (
+            "spira_home",
+            Some(crate::process::spira_home().display().to_string())
+                .filter(|h| !h.is_empty())
+                .unwrap_or_else(|| UNSET.to_string()),
+        ),
+        ("spira_toml", var(TOML_ENV)),
+    ]
+}
+
 /// Passes this process's stderr through while keeping its first line.
 pub struct StderrTee {
     target: i32,
@@ -235,6 +275,17 @@ mod tests {
         );
         assert_eq!(target(&v(&["resolve", "--sh", "--conf-d"]), amb), None);
         assert_eq!(target(&v(&["env-bootstrap", "--sh"]), amb), None);
+    }
+
+    #[test_id(tpg7a2q)]
+    #[test]
+    fn a_program_is_the_first_word_of_its_cmdline() {
+        assert_eq!(
+            program_of(b"rel/bin/spira-config\0get\0x\0").as_deref(),
+            Some("rel/bin/spira-config")
+        );
+        assert_eq!(program_of(b""), None);
+        assert_eq!(program_of(b"\0a"), None);
     }
 
     #[test_id(tlih96k)]

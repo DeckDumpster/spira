@@ -1,3 +1,3 @@
 samples = [
-    { series = 'spira_config_resolve_failures{component="drill",operation="get",file="/drill/spira.toml",caller="drill.service",error="spira-config: drill failure"}', value = 1, age = 60 },
+    { series = 'spira_config_resolve_failures{component="drill",operation="get",file="/drill/spira.toml",caller="drill.service",program="/drill/bin/spira-config",pid="1",parent_program="bash",spira_home="/drill",spira_toml="/drill/spira.toml",error="spira-config: drill failure"}', value = 1, age = 60 },
 ]
