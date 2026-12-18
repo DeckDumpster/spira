@@ -5677,19 +5677,35 @@ fn certify_pass_run(
             Ok(path) => path,
             Err(e) => return deny_list_unresolved(w, by, label, c, batch, &e),
         };
-        let out = w.scripts.round_vm(
-            &wt,
-            if rerun.is_some() { &only_dir } else { &results },
-            &base,
-            (batch, &c.r.name),
-            c.s.round_wall_secs,
-            &handle_of(c, batch),
-            Some(&deny_path),
-            host_only,
-            rerun.as_ref().map(|(step, _)| step.as_str()),
-            None,
-            exec_pass.as_deref(),
-        );
+        let under = record_of(w, c, batch).ok().flatten().and_then(|kv| {
+            kv.get("parent")
+                .filter(|p| !p.is_empty())
+                .map(str::to_string)
+        });
+        let out = loop {
+            let out = w.scripts.round_vm(
+                &wt,
+                if rerun.is_some() { &only_dir } else { &results },
+                &base,
+                (batch, &c.r.name),
+                c.s.round_wall_secs,
+                &handle_of(c, batch),
+                Some(&deny_path),
+                host_only,
+                rerun.as_ref().map(|(step, _)| step.as_str()),
+                None,
+                exec_pass.as_deref(),
+            );
+            let waits_on_parent = out.rc == HOST_SLOT_HELD
+                && under
+                    .as_deref()
+                    .is_some_and(|p| crate::lock::certify_held(&c.s.queue_dir, &c.r.name, p));
+            if !waits_on_parent {
+                break out;
+            }
+            w.err(format!("queue {label}: the host round slot is held while the round {batch} is stacked on is certifying; waiting for it to end"));
+            w.clock.sleep(1);
+        };
         let ran_in = if rerun.is_some() { &only_dir } else { &results };
         keep_vm_stderr(&results, &out.err);
         if let Some(pass) = exec_pass
