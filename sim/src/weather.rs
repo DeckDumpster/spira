@@ -240,7 +240,7 @@ impl Weather {
         } else {
             ASK_ONE_IN
         };
-        (draw % one_in == 0).then(|| {
+        draw.is_multiple_of(one_in).then(|| {
             let f = [
                 Failure::NoAnswer,
                 Failure::AnswerLost,
@@ -273,7 +273,7 @@ impl Weather {
             return None;
         }
         let draw = mixed(self.seed, task, n.wrapping_add(1 << 32));
-        (draw % LEG_ONE_IN == 0).then(|| {
+        draw.is_multiple_of(LEG_ONE_IN).then(|| {
             Self::note(&mut book, now, Failure::StepEndsBadly, task);
             ending(draw / LEG_ONE_IN)
         })
@@ -293,7 +293,7 @@ impl Weather {
         if !self.chance || now >= self.until {
             return false;
         }
-        let twice = mixed(self.seed, topic, n.wrapping_add(2 << 32)) % TWICE_ONE_IN == 0;
+        let twice = mixed(self.seed, topic, n.wrapping_add(2 << 32)).is_multiple_of(TWICE_ONE_IN);
         if twice {
             Self::note(&mut book, now, Failure::Twice, topic);
         }
