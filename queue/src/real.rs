@@ -2193,6 +2193,9 @@ impl Scripts for RealScripts {
             }))
             .collect()
     }
+    fn has_boundary_script(&self, tree: &Path) -> bool {
+        tree.join("spira").join("boundary.sh").is_file()
+    }
     fn boundary_sync(&self, tree: &Path) -> RunOut {
         // batch-job: a git commit in the wiki repo, bounded by git itself
         // FORK-EDGE: boundary.sh runs from the round's own tree (that tree's version, not the release's); a port would change which code runs

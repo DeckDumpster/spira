@@ -919,7 +919,14 @@ pub fn land_local_deferring(
         "queue land-local: {base} fast-forwarded to {head} (round {n}, archived at {archive})"
     ));
     if name == c.s.home_repo {
-        sync_boundary_from_landed_tree(w, &c.s.run, &path, &head, worktree);
+        sync_boundary_from_landed_tree(
+            w,
+            c.s.home_ships_release == Some(false),
+            &c.s.run,
+            &path,
+            &head,
+            worktree,
+        );
         let log = c.s.run.join("gate-prebuild.log");
         if let Err(why) = w.scripts.prebuild_start(&name, &head, &log) {
             w.err(format!("queue land-local: could not start the build of {head} for the next gates ({why}); run `gate prebuild {name}`"));
@@ -941,6 +948,7 @@ pub fn land_local_deferring(
 /// tree, else a scratch worktree. The registered path's working tree is never read.
 fn sync_boundary_from_landed_tree(
     w: &World,
+    skip_if_absent: bool,
     run: &Path,
     repo: &Path,
     head: &str,
@@ -954,7 +962,7 @@ fn sync_boundary_from_landed_tree(
     let landed_tree = w.git.rev_parse(repo, &format!("{head}^{{tree}}"));
     if let Some(wt) = worktree {
         if landed_tree.is_some() && w.git.rev_parse(wt, "HEAD^{tree}") == landed_tree {
-            return sync_in(w, wt, fail);
+            return sync_in(w, wt, skip_if_absent, fail);
         }
     }
     let wt = run
@@ -970,11 +978,14 @@ fn sync_boundary_from_landed_tree(
             "cannot check out {head} to read its spira/boundary.sh"
         ));
     }
-    sync_in(w, &wt, fail);
+    sync_in(w, &wt, skip_if_absent, fail);
     w.git.worktree_remove(repo, &wt);
 }
 
-fn sync_in(w: &World, tree: &Path, fail: impl Fn(String)) {
+fn sync_in(w: &World, tree: &Path, skip_if_absent: bool, fail: impl Fn(String)) {
+    if skip_if_absent && !w.scripts.has_boundary_script(tree) {
+        return;
+    }
     let r = w.scripts.boundary_sync(tree);
     if r.rc != 0 {
         fail(format!("rc={}: {}", r.rc, r.err.trim()));
