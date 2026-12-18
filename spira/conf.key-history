@@ -957,3 +957,8 @@ lake_url
 lake_region
 lake_key_file
 upgrades
+sim_seeds
+sim_seed_first
+sim_file_max
+sim_wall_secs
+sim_scenarios

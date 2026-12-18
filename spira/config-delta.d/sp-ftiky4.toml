@@ -1,0 +1,6 @@
+[spira]
+sim_seeds = 8
+sim_seed_first = 1000
+sim_file_max = 3
+sim_wall_secs = 600
+sim_scenarios = "failures-forge failures-local"

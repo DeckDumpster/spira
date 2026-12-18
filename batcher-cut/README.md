@@ -61,8 +61,21 @@ the environment only: `SPIRA_BATCHER_ROUND_SLOTS` (default `SPIRA_BATCH_MAXPAR` 
 | `<run>/sift/pairs/<repo>/<landing>-<tip a>-<tip b>.json` | one pair's verdict (`disjoint`, `merge`, `conflict`, `contains`) at that landing ref and those tips, read again while the triple is unchanged; a read removes the files of any other key. An `unknown` verdict is never kept |
 | `<run>/batcher-red-tips/<repo>/<id>` | the tip at which a bead was last attributed a red, then `filed` once the bead was told |
 | `<run>/batcher-left-out/<repo>/<id>` | `<cause-tag> <tip>` for a bead the last cut left out and has announced |
+| `<run>/sim-seeds/<scenario>` | the next seed of that simulated world no round has played |
+| `<run>/sim-base/<repo>` | a worktree of the repository, detached at the base of the round last played, with its own `target/`; the simulator is built there for the second play |
 | branches `spira/batcher-attr/<repo>-<round>...` in the repository | temporary refs for rerun trees, removed after the round |
 | lines `QUEUE ROUND-PAUSE` and `QUEUE ROUND-PAUSE-LIFT` in `<run>/landing.log` | who set or lifted a pause, why, and how long it stood |
+
+Before a local round lands, `seeds::before_landing` (run by `worker-git`'s land effect) plays the next
+`SPIRA_SIM_SEEDS` seeds of each world in `SPIRA_SIM_SCENARIOS` with the simulator built in the round's tree. A seed that
+fails is played again on the base without the round's members. If the base passes it, the round is red: the land refuses,
+naming the scenario, the promise and the seed, and nothing is filed. If the base fails it too, the round goes on and one
+job is filed for the scenario and promise (`incident.sh file`, its reference `sim-mistake:<scenario>:<promise>`), so a later
+seed breaking the same promise in the same world is a note on the open job. At most `SPIRA_SIM_FILE_MAX` are filed in a
+round; the rest are named in the round's `sim-round` row, which also lists the seeds played, those left unplayed (the
+simulator did not build, or `SPIRA_SIM_WALL_SECS` ran out; their seeds are played by a later round), failures the base could not be played for (neither red nor filed) and any filing that
+failed, which never changes the verdict. The round's counts reach `spira_sim_seeded_runs` and `spira_sim_failed_runs`
+(`cause` is `round` or `older`), shown on the rounds dashboard.
 
 It also appends one `round-attribution` row per red a mender was asked about to the time-series store through
 `tsd-write`: repository, round, suite, outcome (`returned`, `flaky`, `environment`, `mended`, `unsure`, `unreached` or

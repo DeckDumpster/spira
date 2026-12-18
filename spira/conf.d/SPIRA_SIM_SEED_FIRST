@@ -1,0 +1,6 @@
+TYPE=u64
+GROUP=batcher
+DOC=SPIRA_SIM_SEED_FIRST — The first seed a failing simulated world is played from, above the seeds the tests pin.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_SIM_SEED_FIRST:=1000}"
+SPIRA_CONF_DEFAULT_EOF
