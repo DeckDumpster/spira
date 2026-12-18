@@ -94,7 +94,14 @@ impl Move<'_> {
         if batch.ids.is_empty() {
             return Ok(());
         }
-        let name = format!("events-{}-{:05}", self.stamp, self.files);
+        let mut serial = self.files;
+        let name = loop {
+            let name = format!("events-{}-{:05}", self.stamp, serial);
+            if !self.dir.join(format!("{name}.beads")).exists() {
+                break name;
+            }
+            serial += 1;
+        };
         let values = self.dir.join(format!("{name}.jsonl.z"));
         let beads = self.dir.join(format!("{name}.beads"));
         let packed = miniz_oxide::deflate::compress_to_vec_zlib(batch.lines.as_bytes(), 6);
@@ -165,11 +172,21 @@ fn move_out(
     dir: &Path,
     upload: Upload,
 ) -> Result<(usize, usize), String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let stamp = std::time::SystemTime::now() // clock-safe: names the run's files
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|e| e.to_string())?
         .as_millis();
+    move_out_at(store, db, dir, upload, stamp)
+}
+
+fn move_out_at(
+    store: &dyn Dolt,
+    db: &str,
+    dir: &Path,
+    upload: Upload,
+    stamp: u128,
+) -> Result<(usize, usize), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let mut run = Move {
         store,
         db,
@@ -349,14 +366,20 @@ mod tests {
         let upload = |_: &Path, _: &str| Ok(());
         let files = || std::fs::read_dir(dir.path()).expect("dir").count();
         assert_eq!(
-            move_out(&store, "`beads`", dir.path(), &upload),
+            move_out_at(&store, "`beads`", dir.path(), &upload, 7),
             Err("the store went away".to_string())
         );
         assert_eq!(files(), 2, "the stopped run's files are kept");
 
-        assert_eq!(move_out(&store, "`beads`", dir.path(), &upload), Ok((1, 1)));
+        assert_eq!(
+            move_out_at(&store, "`beads`", dir.path(), &upload, 7),
+            Ok((1, 1))
+        );
         assert_eq!(files(), 4, "the next run writes its own");
-        assert_eq!(move_out(&store, "`beads`", dir.path(), &upload), Ok((0, 0)));
+        assert_eq!(
+            move_out_at(&store, "`beads`", dir.path(), &upload, 7),
+            Ok((0, 0))
+        );
         let shown = show(&store, "`beads`", dir.path(), "sp-a").expect("shown");
         assert_eq!(shown[0]["old_value"], "v".repeat(900));
     }
