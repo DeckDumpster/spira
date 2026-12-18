@@ -805,6 +805,70 @@
           "refId": "A"
         }
       ]
+    },
+    {
+      "id": 26,
+      "type": "timeseries",
+      "title": "seeded simulation runs per round",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_VM}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 112,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VM}"
+          },
+          "expr": "sum by (scenario) (sum_over_time(spira_sim_seeded_runs{repo=~\"$repo\"}[$__interval]))",
+          "legendFormat": "{{scenario}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 27,
+      "type": "timeseries",
+      "title": "seeded runs that failed: caused by the round, and older",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_VM}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 112,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VM}"
+          },
+          "expr": "sum by (cause) (sum_over_time(spira_sim_failed_runs{repo=~\"$repo\"}[$__interval]))",
+          "legendFormat": "{{cause}}",
+          "refId": "A"
+        }
+      ]
     }
   ]
 }

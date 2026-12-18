@@ -200,3 +200,5 @@ on today's code, and a check fails when one of them stops, so it is dropped when
 seed played twice gives the same journal, effects, store history and notices. `src/afterwards.rs` tests each promise
 against a calm run altered to break it. A fault put back in the code a promise guards is found by new seeds of these
 scenarios without a script aimed at it.
+
+Every local round of the harness's own repository plays new seeds of these two scenarios before it lands, and a failure the base shares is filed as a job instead of stopping the round ([batcher-cut](../../batcher-cut/README.md)).

@@ -5665,27 +5665,66 @@ pub fn file_land_unverified_incident(
         "queue land-local did not land round head {head} on {}: {detail}\nNo member was landed by this round; the batcher reported the round as refused. Find why land-local refused (its stderr is in the batcher log) before the next round.",
         repo.base
     );
+    file_bug(
+        env,
+        repo,
+        &title,
+        &body,
+        &incident_ref,
+        "land-unverified",
+        "1",
+    )
+}
+
+/// Files `body` as a bug through `incident.sh`, which deduplicates on `reference`.
+fn file_bug(
+    env: &Env,
+    repo: &Repo,
+    title: &str,
+    body: &str,
+    reference: &str,
+    cause: &str,
+    priority: &str,
+) -> Result<String, String> {
     let tmp_dir = env.run.join("tmp");
     fs::create_dir_all(&tmp_dir).map_err(|e| format!("{}: {e}", tmp_dir.display()))?;
-    let tmp = tmp_dir.join(format!("land-unverified-{}-{}.txt", repo.name, now()));
-    fs::write(&tmp, &body).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    let tmp = tmp_dir.join(format!("{cause}-{}-{}.txt", repo.name, now()));
+    fs::write(&tmp, body).map_err(|e| format!("{}: {e}", tmp.display()))?;
     let out = run(
         // FORK-EDGE: needs an incident library filing entry that takes the per-call SPIRA_INCIDENT_* fields; intake::file_payload reads them from the process environment only
         Command::new("incident.sh")
             .arg("file")
-            .arg(&title)
+            .arg(title)
             .arg(&tmp)
             .env("SPIRA_INCIDENT_TYPE", "bug")
-            .env("SPIRA_INCIDENT_PRIORITY", "1")
+            .env("SPIRA_INCIDENT_PRIORITY", priority)
             .env("SPIRA_INCIDENT_ACTOR", "batcher")
             .env("SPIRA_INCIDENT_REPO", &repo.name)
-            .env("SPIRA_INCIDENT_REF", incident_ref)
-            .env("SPIRA_INCIDENT_CAUSE", "land-unverified"),
+            .env("SPIRA_INCIDENT_REF", reference)
+            .env("SPIRA_INCIDENT_CAUSE", cause),
         "incident.sh file",
     );
     let _ = fs::remove_file(&tmp);
-    let out = out?;
-    filed_id(&out)
+    filed_id(&out?)
+}
+
+/// One seeded run that failed on the base too, as a job: the incident's reference is the scenario
+/// and the promise, so a later seed breaking the same promise is a note on the open job.
+pub fn file_sim_mistake(
+    env: &Env,
+    repo: &Repo,
+    m: &crate::seeds::Mistake,
+) -> Result<String, String> {
+    let title = format!("simulation: {} breaks \"{}\"", m.scenario, m.promise);
+    let body = format!(
+        "A seeded run of the simulated world {scenario} broke a promise on the base, without the round's members: {promise}.\nseed {seed}: {detail}\n\nPlay it again with `sim run spira/sim/scenarios/{scenario}.toml --seed {seed}`. A seed stops meaning the same run once the code changes, so whoever fixes this turns it into a `[[fail]]` script of the failure at its exact moment, and does not rely on the seed.",
+        scenario = m.scenario,
+        promise = m.promise,
+        seed = m.seed,
+        detail = m.detail,
+    );
+    let reference = format!("sim-mistake:{}", m.key());
+    file_bug(env, repo, &title, &body, &reference, "sim-mistake", "2")
 }
 
 // ---------------------------------------------------------------------------------------

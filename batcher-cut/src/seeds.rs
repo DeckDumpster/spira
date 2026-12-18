@@ -1,0 +1,720 @@
+//! New seeds of the simulator's failing worlds, played before a local round lands. A run that
+//! fails is played again with its seed on the base without the round's members: passing there
+//! means the members caused it and the round is red; failing there too means the mistake is older,
+//! and the round goes on while one job is filed for it.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use crate::io::{self, Env, Repo};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Tree {
+    Round,
+    Base,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Played {
+    Passed,
+    Failed(String),
+    Unplayed(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mistake {
+    pub scenario: String,
+    pub seed: u64,
+    pub promise: String,
+    pub detail: String,
+}
+
+impl Mistake {
+    /// What makes two failures one mistake: the world and the promise broken in it.
+    pub fn key(&self) -> String {
+        format!("{}:{}", self.scenario, self.promise)
+    }
+
+    pub fn from_line(scenario: &str, seed: u64, line: &str) -> Mistake {
+        let said = line
+            .split_once(&format!("seed {seed}: "))
+            .map_or(line, |(_, rest)| rest)
+            .trim();
+        let (promise, detail) = match said.strip_prefix("promise broken: ") {
+            Some(rest) => rest.split_once(": ").unwrap_or((rest, "")),
+            None => ("run failed", said),
+        };
+        Mistake {
+            scenario: scenario.to_string(),
+            seed,
+            promise: promise.trim().to_string(),
+            detail: detail.trim().to_string(),
+        }
+    }
+
+    fn named(&self) -> String {
+        format!("{} seed {}: {}", self.scenario, self.seed, self.promise)
+    }
+}
+
+pub struct Plan {
+    pub scenarios: Vec<String>,
+    pub per_scenario: u64,
+    pub first: u64,
+    pub file_max: usize,
+    pub wall: Duration,
+}
+
+impl Plan {
+    pub fn from_config() -> Result<Plan, String> {
+        use spira_config::process::{cfg, cfg_parse};
+        Ok(Plan {
+            scenarios: cfg("SPIRA_SIM_SCENARIOS")?
+                .split_whitespace()
+                .map(str::to_string)
+                .collect(),
+            per_scenario: cfg_parse("SPIRA_SIM_SEEDS")?,
+            first: cfg_parse("SPIRA_SIM_SEED_FIRST")?,
+            file_max: cfg_parse("SPIRA_SIM_FILE_MAX")?,
+            wall: Duration::from_secs(cfg_parse("SPIRA_SIM_WALL_SECS")?),
+        })
+    }
+}
+
+pub trait World {
+    fn present(&self, scenario: &str) -> bool;
+    fn play(&mut self, tree: Tree, scenario: &str, seed: u64) -> Played;
+    fn file(&mut self, mistake: &Mistake) -> Result<(), String>;
+    fn out_of_time(&self) -> bool;
+}
+
+/// The next seed of each scenario no round has played.
+pub struct Ledger<'a>(pub &'a Path);
+
+impl Ledger<'_> {
+    pub fn next(&self, scenario: &str, first: u64) -> u64 {
+        fs::read_to_string(self.0.join(scenario))
+            .ok()
+            .and_then(|t| t.trim().parse().ok())
+            .map_or(first, |n: u64| n.max(first))
+    }
+
+    pub fn set(&self, scenario: &str, next: u64) -> Result<(), String> {
+        fs::create_dir_all(self.0)
+            .and_then(|()| fs::write(self.0.join(scenario), format!("{next}\n")))
+            .map_err(|e| format!("{}: {e}", self.0.display()))
+    }
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Outcome {
+    pub played: Vec<(String, u64)>,
+    pub caused: Vec<Mistake>,
+    pub older: Vec<Mistake>,
+    pub filed: Vec<String>,
+    pub held_back: Vec<Mistake>,
+    pub unplayed: Vec<String>,
+    pub notes: Vec<String>,
+}
+
+impl Outcome {
+    pub fn red(&self) -> Option<String> {
+        (!self.caused.is_empty()).then(|| {
+            let named: Vec<String> = self.caused.iter().map(Mistake::named).collect();
+            let first = &self.caused[0];
+            format!(
+                "seeded runs found what the round's members broke, and the base without them keeps: {} ({})",
+                named.join("; "),
+                first.detail
+            )
+        })
+    }
+
+    pub fn fields(&self) -> Vec<(&'static str, String)> {
+        let list = |ms: &[Mistake]| ms.iter().map(Mistake::named).collect::<Vec<_>>().join("; ");
+        vec![
+            (
+                "sim_seeds",
+                self.played
+                    .iter()
+                    .map(|(s, n)| format!("{s}:{n}"))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            ),
+            ("sim_caused", list(&self.caused)),
+            ("sim_older", list(&self.older)),
+            ("sim_filed", self.filed.join("; ")),
+            ("sim_held_back", list(&self.held_back)),
+            ("sim_unplayed", self.unplayed.join("; ")),
+            ("sim_notes", self.notes.join("; ")),
+        ]
+    }
+}
+
+pub fn step(plan: &Plan, ledger: &Ledger, world: &mut dyn World) -> Outcome {
+    let mut out = Outcome::default();
+    let mut failed = vec![];
+    let present: Vec<&String> = plan.scenarios.iter().filter(|s| world.present(s)).collect();
+    for scenario in present {
+        let from = ledger.next(scenario, plan.first);
+        let mut next = from;
+        for seed in from..from.saturating_add(plan.per_scenario) {
+            if world.out_of_time() {
+                out.unplayed
+                    .push(format!("{scenario} seed {seed}: out of time"));
+                continue;
+            }
+            next = seed + 1;
+            out.played.push((scenario.clone(), seed));
+            match world.play(Tree::Round, scenario, seed) {
+                Played::Passed => {}
+                Played::Unplayed(why) => {
+                    out.played.pop();
+                    next = seed;
+                    out.unplayed.push(format!("{scenario} seed {seed}: {why}"));
+                    break;
+                }
+                Played::Failed(line) => failed.push(Mistake::from_line(scenario, seed, &line)),
+            }
+        }
+        if let Err(e) = ledger.set(scenario, next) {
+            out.notes
+                .push(format!("the seeds played are not kept: {e}"));
+        }
+    }
+    for m in failed {
+        match world.play(Tree::Base, &m.scenario, m.seed) {
+            Played::Failed(_) => out.older.push(m),
+            Played::Passed => out.caused.push(m),
+            Played::Unplayed(why) => {
+                out.notes
+                    .push(format!("{} not played on the base: {why}", m.named()));
+                out.caused.push(m);
+            }
+        }
+    }
+    if out.caused.is_empty() {
+        file(plan, world, &mut out);
+    }
+    out
+}
+
+fn file(plan: &Plan, world: &mut dyn World, out: &mut Outcome) {
+    let mut by_key: BTreeMap<String, Vec<Mistake>> = BTreeMap::new();
+    for m in &out.older {
+        by_key.entry(m.key()).or_default().push(m.clone());
+    }
+    for (n, (key, seeds)) in by_key.into_iter().enumerate() {
+        if n >= plan.file_max {
+            out.held_back.extend(seeds);
+            continue;
+        }
+        for m in &seeds {
+            if let Err(e) = world.file(m) {
+                out.notes.push(format!("{} not filed: {e}", m.named()));
+            }
+        }
+        out.filed.push(key);
+    }
+}
+
+pub struct Live<'a> {
+    env: &'a Env,
+    repo: &'a Repo,
+    round: &'a Path,
+    base: &'a str,
+    base_tree: Option<PathBuf>,
+    bins: BTreeMap<Tree, Result<PathBuf, String>>,
+    started: Instant,
+    wall: Duration,
+}
+
+impl<'a> Live<'a> {
+    pub fn new(
+        env: &'a Env,
+        repo: &'a Repo,
+        round: &'a Path,
+        base: &'a str,
+        wall: Duration,
+    ) -> Self {
+        Live {
+            env,
+            repo,
+            round,
+            base,
+            base_tree: None,
+            bins: BTreeMap::new(),
+            started: Instant::now(),
+            wall,
+        }
+    }
+
+    fn left(&self) -> String {
+        self.wall
+            .saturating_sub(self.started.elapsed())
+            .as_secs()
+            .max(1)
+            .to_string()
+    }
+
+    fn tree(&mut self, tree: Tree) -> Result<PathBuf, String> {
+        if tree == Tree::Round {
+            return Ok(self.round.to_path_buf());
+        }
+        if let Some(dir) = &self.base_tree {
+            return Ok(dir.clone());
+        }
+        let dir = self.env.run.join("sim-base").join(&self.repo.name);
+        let at = dir.display().to_string();
+        let git = |args: &[&str]| {
+            crate::gitport::output(
+                Command::new("git")
+                    .arg("-C")
+                    .arg(&self.repo.path)
+                    .args(args),
+            )
+        };
+        let _ = git(&["worktree", "prune"]);
+        let moved = dir.join(".git").exists().then(|| {
+            crate::gitport::output(
+                Command::new("git")
+                    .arg("-C")
+                    .arg(&dir)
+                    .args(["checkout", "--detach", "--force", self.base]),
+            )
+        });
+        let made = match moved {
+            Some(done) => done,
+            None => git(&["worktree", "add", "--detach", &at, self.base]),
+        }
+        .map_err(|e| e.to_string())?;
+        if !made.status.success() {
+            return Err(format!(
+                "no tree at the base: {}",
+                String::from_utf8_lossy(&made.stderr).trim()
+            ));
+        }
+        self.base_tree = Some(dir.clone());
+        Ok(dir)
+    }
+
+    fn bin(&mut self, tree: Tree) -> Result<PathBuf, String> {
+        if let Some(done) = self.bins.get(&tree) {
+            return done.clone();
+        }
+        let built = self.tree(tree).and_then(|dir| {
+            let out = crate::gitport::output(
+                spira_config::bounded::bounded_for("cargo", &self.left())
+                    .current_dir(&dir)
+                    .args(["build", "-p", "spira-sim", "--bin", "sim"]),
+            )
+            .map_err(|e| format!("cargo build: {e}"))?;
+            if out.status.success() {
+                Ok(dir.join("target/debug/sim"))
+            } else {
+                Err(format!(
+                    "the simulator did not build: {}",
+                    spira_config::bounded::failure_words(
+                        out.status.code(),
+                        &out.stderr[out.stderr.len().saturating_sub(400)..],
+                        &self.left()
+                    )
+                ))
+            }
+        });
+        self.bins.insert(tree, built.clone());
+        built
+    }
+}
+
+impl World for Live<'_> {
+    fn present(&self, scenario: &str) -> bool {
+        scenario_file(self.round, scenario).is_file()
+    }
+
+    fn play(&mut self, tree: Tree, scenario: &str, seed: u64) -> Played {
+        let (bin, dir) = match self.bin(tree).and_then(|b| Ok((b, self.tree(tree)?))) {
+            Ok(both) => both,
+            Err(why) => return Played::Unplayed(why),
+        };
+        let scratch = self
+            .env
+            .run
+            .join("tmp")
+            .join(format!("sim-{}", std::process::id()));
+        let _ = fs::create_dir_all(&scratch);
+        let mut cmd = spira_config::bounded::bounded_for(&bin, &self.left());
+        cmd.arg("run")
+            .arg(scenario_file(&dir, scenario))
+            .args(["--seed", &seed.to_string()])
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("TMPDIR", &scratch);
+        let ran = crate::gitport::output(&mut cmd);
+        let _ = fs::remove_dir_all(&scratch);
+        match ran {
+            Err(e) => Played::Unplayed(e.to_string()),
+            Ok(o) if o.status.success() => Played::Passed,
+            Ok(o) if o.status.code() == Some(1) => {
+                let said = String::from_utf8_lossy(&o.stderr).to_string()
+                    + &String::from_utf8_lossy(&o.stdout);
+                match said.lines().find(|l| l.contains(&format!("seed {seed}: "))) {
+                    Some(line) => Played::Failed(line.to_string()),
+                    None => Played::Unplayed("it failed and named no seed".to_string()),
+                }
+            }
+            Ok(o) => Played::Unplayed(spira_config::bounded::failure_words(
+                o.status.code(),
+                &o.stderr,
+                &self.left(),
+            )),
+        }
+    }
+
+    fn file(&mut self, mistake: &Mistake) -> Result<(), String> {
+        io::file_sim_mistake(self.env, self.repo, mistake).map(|_| ())
+    }
+
+    fn out_of_time(&self) -> bool {
+        self.started.elapsed() >= self.wall
+    }
+}
+
+pub fn scenario_file(tree: &Path, scenario: &str) -> PathBuf {
+    tree.join("spira/sim/scenarios")
+        .join(format!("{scenario}.toml"))
+}
+
+/// Plays the round's seeds. `Err` is the round's red; anything else lets it land.
+pub fn before_landing(
+    env: &Env,
+    repo: &Repo,
+    round: &Path,
+    base: &str,
+    batch: &str,
+) -> Result<(), String> {
+    let plan = match Plan::from_config() {
+        Ok(p) if p.per_scenario > 0 => p,
+        _ => return Ok(()),
+    };
+    let mut live = Live::new(env, repo, round, base, plan.wall);
+    if !plan.scenarios.iter().any(|s| live.present(s)) {
+        return Ok(());
+    }
+    let out = step(&plan, &Ledger(&env.run.join("sim-seeds")), &mut live);
+    drop(live);
+    let mut fields = vec![("repo", repo.name.clone()), ("batch", batch.to_string())];
+    fields.extend(out.fields());
+    eprintln!(
+        "batcher.local {}: round {batch} played {} seeded run(s): {} caused by the round, {} older, filed {}, held back {}",
+        repo.name,
+        out.played.len(),
+        out.caused.len(),
+        out.older.len(),
+        out.filed.len(),
+        out.held_back.len()
+    );
+    io::tsd_append(env, "sim-round", &fields);
+    report(&repo.name, &out);
+    out.red().map_or(Ok(()), Err)
+}
+
+fn report(repo: &str, out: &Outcome) {
+    use spira_otel::metrics::Point;
+    let sink = spira_otel::metrics::sink_for(
+        spira_config::process::cfg("SPIRA_METRICS_ENDPOINT")
+            .ok()
+            .as_deref(),
+        "batcher",
+    );
+    for scenario in out
+        .played
+        .iter()
+        .map(|(s, _)| s)
+        .collect::<std::collections::BTreeSet<_>>()
+    {
+        let of = |ms: &[Mistake]| ms.iter().filter(|m| &m.scenario == scenario).count() as u64;
+        let runs = out.played.iter().filter(|(s, _)| s == scenario).count() as u64;
+        let labels = |cause: &'static str| {
+            [
+                ("repo", repo),
+                ("scenario", scenario.as_str()),
+                ("cause", cause),
+            ]
+        };
+        sink.push(
+            &[Point::Count {
+                name: "spira_sim_seeded_runs",
+                value: runs,
+            }],
+            &[("repo", repo), ("scenario", scenario.as_str())],
+        );
+        for (cause, found) in [("round", of(&out.caused)), ("older", of(&out.older))] {
+            sink.push(
+                &[Point::Count {
+                    name: "spira_sim_failed_runs",
+                    value: found,
+                }],
+                &labels(cause),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spira_test_id::test_id;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    /// Which (tree, scenario, seed) fail, and with what; filings recorded; a filing may refuse.
+    #[derive(Default)]
+    struct Fake {
+        fails: BTreeMap<(Tree, String, u64), String>,
+        filed: Vec<Mistake>,
+        refuse_filing: bool,
+        late_after: Option<usize>,
+        plays: usize,
+    }
+
+    impl World for Fake {
+        fn present(&self, _: &str) -> bool {
+            true
+        }
+        fn play(&mut self, tree: Tree, scenario: &str, seed: u64) -> Played {
+            self.plays += 1;
+            match self.fails.get(&(tree, scenario.to_string(), seed)) {
+                Some(line) if line.starts_with("unplayed") => Played::Unplayed(line.clone()),
+                Some(line) => Played::Failed(line.clone()),
+                None => Played::Passed,
+            }
+        }
+        fn file(&mut self, m: &Mistake) -> Result<(), String> {
+            if self.refuse_filing {
+                return Err("the store did not answer".into());
+            }
+            self.filed.push(m.clone());
+            Ok(())
+        }
+        fn out_of_time(&self) -> bool {
+            self.late_after.is_some_and(|n| self.plays >= n)
+        }
+    }
+
+    fn plan(per: u64, file_max: usize) -> Plan {
+        Plan {
+            scenarios: vec!["world-a".into(), "world-b".into()],
+            per_scenario: per,
+            first: 40,
+            file_max,
+            wall: Duration::from_secs(1),
+        }
+    }
+
+    fn broke(seed: u64, promise: &str) -> String {
+        format!("seed {seed}: promise broken: {promise}: sp-x was told twice")
+    }
+
+    fn fail_on(f: &mut Fake, trees: &[Tree], scenario: &str, seed: u64, promise: &str) {
+        for t in trees {
+            f.fails
+                .insert((*t, scenario.into(), seed), broke(seed, promise));
+        }
+    }
+
+    fn dir(name: &str) -> testkit::TempDir {
+        testkit::TempDir::new(name)
+    }
+
+    #[test_id(t0mkbw2)]
+    #[test]
+    fn a_line_that_names_a_promise_gives_the_scenario_and_promise_that_make_one_mistake() {
+        let m = Mistake::from_line(
+            "world-a",
+            7,
+            "seed 7: promise broken: nothing lands twice: sp-a landed in r1 and r2",
+        );
+        assert_eq!(
+            (m.key().as_str(), m.detail.as_str()),
+            ("world-a:nothing lands twice", "sp-a landed in r1 and r2")
+        );
+        let other = Mistake::from_line("world-a", 9, "seed 9: the goal row is not in its state");
+        assert_eq!(other.promise, "run failed");
+        assert_ne!(other.key(), m.key());
+    }
+
+    #[test_id(tfcppwm)]
+    #[test]
+    fn each_round_plays_seeds_no_earlier_round_played() {
+        let d = dir("fresh");
+        let ledger = Ledger(d.path());
+        let mut seen = BTreeSet::new();
+        for _ in 0..3 {
+            let out = step(&plan(4, 3), &ledger, &mut Fake::default());
+            assert_eq!(out.played.len(), 8);
+            for p in out.played {
+                assert!(seen.insert(p.clone()), "{p:?} was played twice");
+            }
+        }
+        assert_eq!(ledger.next("world-a", 40), 52);
+    }
+
+    #[test_id(t7efsva)]
+    #[test]
+    fn a_failure_the_base_passes_makes_the_round_red_naming_promise_and_seed_and_files_nothing() {
+        let d = dir("caused");
+        let mut f = Fake::default();
+        fail_on(&mut f, &[Tree::Round], "world-b", 42, "nothing lands twice");
+        let out = step(&plan(4, 3), &Ledger(d.path()), &mut f);
+        let red = out.red().expect("the round is red");
+        assert!(
+            red.contains("world-b seed 42: nothing lands twice"),
+            "{red}"
+        );
+        assert!(f.filed.is_empty() && out.filed.is_empty());
+    }
+
+    #[test_id(ttehv6y)]
+    #[test]
+    fn a_failure_the_base_has_too_goes_on_and_is_filed_with_its_seed() {
+        let d = dir("older");
+        let mut f = Fake::default();
+        fail_on(
+            &mut f,
+            &[Tree::Round, Tree::Base],
+            "world-a",
+            41,
+            "nothing lands twice",
+        );
+        let out = step(&plan(4, 3), &Ledger(d.path()), &mut f);
+        assert_eq!(out.red(), None);
+        assert_eq!(f.filed.len(), 1);
+        assert_eq!(
+            (f.filed[0].seed, f.filed[0].scenario.as_str()),
+            (41, "world-a")
+        );
+    }
+
+    #[test_id(t4ri0ih)]
+    #[test]
+    fn a_second_seed_of_the_same_promise_in_the_same_world_is_one_mistake_of_two_filings_of_one_key(
+    ) {
+        let d = dir("same");
+        let mut f = Fake::default();
+        for seed in [41, 43] {
+            fail_on(
+                &mut f,
+                &[Tree::Round, Tree::Base],
+                "world-a",
+                seed,
+                "nothing lands twice",
+            );
+        }
+        let out = step(&plan(4, 3), &Ledger(d.path()), &mut f);
+        assert_eq!(out.filed, vec!["world-a:nothing lands twice".to_string()]);
+        assert_eq!(
+            f.filed.iter().map(|m| m.seed).collect::<Vec<_>>(),
+            vec![41, 43]
+        );
+    }
+
+    #[test_id(tf58pzl)]
+    #[test]
+    fn no_round_files_more_than_the_bound_and_the_rest_are_named() {
+        let d = dir("bound");
+        let mut f = Fake::default();
+        for (i, promise) in ["p1", "p2", "p3", "p4"].iter().enumerate() {
+            fail_on(
+                &mut f,
+                &[Tree::Round, Tree::Base],
+                "world-a",
+                41 + i as u64,
+                promise,
+            );
+        }
+        let out = step(&plan(6, 2), &Ledger(d.path()), &mut f);
+        assert_eq!(out.filed.len(), 2);
+        assert_eq!(f.filed.len(), 2);
+        assert_eq!(out.held_back.len(), 2);
+        assert!(out
+            .fields()
+            .iter()
+            .any(|(k, v)| *k == "sim_held_back" && v.contains("seed 43: p3")));
+    }
+
+    #[test_id(t713ozc)]
+    #[test]
+    fn a_filing_that_fails_does_not_change_the_verdict() {
+        let d = dir("refused");
+        let mut f = Fake {
+            refuse_filing: true,
+            ..Fake::default()
+        };
+        fail_on(
+            &mut f,
+            &[Tree::Round, Tree::Base],
+            "world-a",
+            41,
+            "nothing lands twice",
+        );
+        let out = step(&plan(4, 3), &Ledger(d.path()), &mut f);
+        assert_eq!(out.red(), None);
+        assert!(
+            out.notes.iter().any(|n| n.contains("not filed")),
+            "{:?}",
+            out.notes
+        );
+    }
+
+    #[test_id(tad6dzt)]
+    #[test]
+    fn a_run_that_cannot_be_played_on_the_base_is_not_taken_for_an_older_mistake() {
+        let d = dir("unplayed-base");
+        let mut f = Fake::default();
+        fail_on(&mut f, &[Tree::Round], "world-a", 41, "nothing lands twice");
+        f.fails.insert(
+            (Tree::Base, "world-a".into(), 41),
+            "unplayed: no tree".into(),
+        );
+        let out = step(&plan(4, 3), &Ledger(d.path()), &mut f);
+        assert!(out.red().is_some() && f.filed.is_empty());
+    }
+
+    #[test_id(tyzamhq)]
+    #[test]
+    fn seeds_left_unplayed_for_time_are_named_and_played_by_a_later_round() {
+        let d = dir("late");
+        let ledger = Ledger(d.path());
+        let mut f = Fake {
+            late_after: Some(3),
+            ..Fake::default()
+        };
+        let out = step(&plan(4, 3), &ledger, &mut f);
+        assert_eq!(out.played.len(), 3);
+        assert!(!out.unplayed.is_empty());
+        assert_eq!(ledger.next("world-a", 40), 43);
+    }
+
+    #[test_id(tjd7zkt)]
+    #[test]
+    fn a_seed_that_could_not_be_played_is_not_counted_as_played() {
+        let d = dir("not-built");
+        let ledger = Ledger(d.path());
+        let mut f = Fake::default();
+        f.fails.insert(
+            (Tree::Round, "world-a".into(), 40),
+            "unplayed: the simulator did not build".into(),
+        );
+        let out = step(&plan(4, 3), &ledger, &mut f);
+        assert!(
+            out.played.iter().all(|(s, _)| s == "world-b"),
+            "{:?}",
+            out.played
+        );
+        assert_eq!(ledger.next("world-a", 40), 40);
+        assert_eq!(out.unplayed.len(), 1);
+    }
+}

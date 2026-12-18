@@ -1,0 +1,6 @@
+TYPE=string
+GROUP=batcher
+DOC=SPIRA_SIM_SCENARIOS — The simulated worlds, by scenario name, whose new seeds a local round plays.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_SIM_SCENARIOS:=failures-forge failures-local}"
+SPIRA_CONF_DEFAULT_EOF

@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use batcher_cut::io::{self, Env};
-use batcher_cut::pace;
+use batcher_cut::{pace, seeds};
 use runtime::units::{ScopeSpec, UnitSpec, UNIT_RUN_SCOPE, UNIT_START};
 
 use bl::{
@@ -1441,6 +1441,15 @@ pub fn base_moved_landed(
 pub fn land(p: &Ports, input: &str) -> Result<String, String> {
     let (env, leg) = ((p.env)()?, leg(bl::LAND, input)?);
     let repo = repo_of(p, &env, &leg)?;
+    if !leg.wt.is_empty() && !leg.base.is_empty() {
+        seeds::before_landing(
+            &env,
+            &repo,
+            std::path::Path::new(&leg.wt),
+            &leg.base,
+            &leg.batch,
+        )?;
+    }
     let run = (p.land)(&env, &repo, &leg.batch)?;
     if io::land_base_moved(run.code) {
         eprintln!(
