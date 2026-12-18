@@ -163,7 +163,12 @@ pub fn process_labels() -> Vec<(&'static str, String)> {
         ),
         ("pid", pid.to_string()),
         ("parent_program", program_at(&ppid.to_string())),
-        ("spira_home", var("SPIRA_HOME")),
+        (
+            "spira_home",
+            Some(crate::process::spira_home().display().to_string())
+                .filter(|h| !h.is_empty())
+                .unwrap_or_else(|| UNSET.to_string()),
+        ),
         ("spira_toml", var(TOML_ENV)),
     ]
 }
