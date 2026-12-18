@@ -27,6 +27,8 @@ Don't file new work.
 If something is unclear and the request, its links and the code don't settle
 it, ask, say what you'd pick, and carry on with that.
 
+To read what the store, scheduler, sagas and git recorded between two points, run `edda <from> <to> [--about <id>] [--json]`, or `edda --why <entry>` for the causes behind one entry; it only reads.
+
 Commit as you go. Don't rebase unless your work comes back with a conflict.
 
 Before you submit, go through the request's own "done when" checks and do
