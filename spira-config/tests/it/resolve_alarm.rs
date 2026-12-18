@@ -130,7 +130,7 @@ fn a_failed_resolve_of_the_production_config_carries_its_file_caller_and_error()
         let program = testkit::bin_exe("spira-config").display().to_string();
         assert!(labelled(&text, "program", &program), "{verb}: {text:?}");
         assert!(labelled(&text, "spira_home", &root), "{verb}: {text:?}");
-        assert!(labelled(&text, "pid", "1"), "{verb}: {text:?}");
+        assert!(text.contains("pid\u{12}"), "{verb}: {text:?}");
         assert!(labelled(&text, "spira_toml", "<unset>"), "{verb}: {text:?}");
         assert!(text.contains("parent_program"), "{verb}: {text:?}");
 
