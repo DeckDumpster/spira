@@ -152,6 +152,7 @@ fn main() {
         }
     };
     if argv.first().map(String::as_str) == Some("prebuild") {
+        let _run = spira_store::askers::begin("gate", false);
         let repo = argv.get(1).filter(|r| !r.is_empty()).cloned();
         if let Err(why) = confine_here() {
             cannot_confine("-", repo.as_deref(), &why);

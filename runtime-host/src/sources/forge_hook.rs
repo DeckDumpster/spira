@@ -380,6 +380,19 @@ fn load_delivered(run_dir: &Path) -> Dedupe {
     Dedupe::from_ids(ids.iter().map(|id| id.to_string()))
 }
 
+/// Keeps that GitHub's delivery `id` came in, for `edda`: what it set off names it.
+fn keep_came_in(run_dir: &Path, id: &str, at_secs: u64) {
+    if spira_config::process::starts_named() {
+        spira_store::askers::append(
+            &spira_store::askers::path(run_dir, "forge-hook"),
+            &serde_json::json!({
+                "id": format!("{}{id}", spira_store::askers::DELIVERY),
+                "kind": "came_in", "at": at_secs.saturating_mul(1000),
+            }),
+        );
+    }
+}
+
 fn record_delivered(run_dir: &Path, id: &str) -> std::io::Result<()> {
     use std::io::Write;
     let file = delivered_file(run_dir);
@@ -664,7 +677,10 @@ impl Ctx {
         let (run, owned, catchup) = (self.run_dir.clone(), id.to_string(), self.catchup.clone());
         let recorded = on_pool(
             "forge hook delivered",
-            Arc::new(move || (record_delivered(&run, &owned), catchup.moved(&owned, at))),
+            Arc::new(move || {
+                keep_came_in(&run, &owned, at);
+                (record_delivered(&run, &owned), catchup.moved(&owned, at))
+            }),
         )
         .await;
         let (record, moved) = match recorded {

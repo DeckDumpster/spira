@@ -8,11 +8,17 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 
 pub const WORK: &str = "work:";
+pub use spira_store::askers::{DELIVERY, RUN};
 
-/// The entry id a store change's `because` names: a `work` call's own id, or the scheduler
-/// event a step asked under.
+/// Whether `id` names an entry these files hold, rather than the scheduler's.
+pub fn kept(id: &str) -> bool {
+    [WORK, RUN, DELIVERY].iter().any(|p| id.starts_with(p))
+}
+
+/// The entry id a store change's `because` names: a `work` call's or a program run's own id, or
+/// the scheduler event a step asked under.
 pub fn entry_of(because: &str) -> String {
-    if because.starts_with(WORK) {
+    if kept(because) {
         because.to_string()
     } else {
         scheduler::entry_id(because)
@@ -21,10 +27,53 @@ pub fn entry_of(because: &str) -> String {
 
 /// The scheduler event ids a store change names as what asked.
 pub fn requests(because: impl IntoIterator<Item = String>) -> Vec<String> {
-    because
-        .into_iter()
-        .filter(|b| !b.starts_with(WORK))
-        .collect()
+    because.into_iter().filter(|b| !kept(b)).collect()
+}
+
+/// The entry a program's first line makes: what it is, which commit and configuration, and what
+/// started it when something said so.
+fn started(line: &Value) -> Option<Entry> {
+    let id = line["id"].as_str()?.to_string();
+    let program = line["program"].as_str().unwrap_or("").to_string();
+    let because = line["because"]
+        .as_str()
+        .filter(|b| !b.is_empty())
+        .map(entry_of);
+    Some(Entry {
+        id: id.clone(),
+        class: Class::Done,
+        because: because.into_iter().collect(),
+        seen: None,
+        at: line["at"].as_u64(),
+        who: program.clone(),
+        about: Vec::new(),
+        what: json!({
+            "kind": "start", "program": program,
+            "commit": line["commit"], "config": line["config"],
+        }),
+        writer: id,
+        n: 0,
+    })
+}
+
+/// The entry a GitHub delivery makes, under the id GitHub gave it.
+fn came_in(line: &Value) -> Option<Entry> {
+    let id = line["id"].as_str()?.to_string();
+    Some(Entry {
+        id: id.clone(),
+        class: Class::CameIn,
+        because: Vec::new(),
+        seen: None,
+        at: line["at"].as_u64(),
+        who: "github".into(),
+        about: Vec::new(),
+        what: json!({
+            "kind": "delivery", "delivery": id.trim_start_matches(DELIVERY),
+            "repository": line["repository"], "event": line["event"],
+        }),
+        writer: id,
+        n: 0,
+    })
 }
 
 #[derive(Default)]
@@ -43,10 +92,22 @@ pub struct Read {
 pub fn read(text: &str) -> Read {
     let mut calls: BTreeMap<String, Call> = BTreeMap::new();
     let mut effects = HashMap::new();
+    let mut entries = Vec::new();
     for line in text
         .lines()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
     {
+        match line["kind"].as_str() {
+            Some("started") => {
+                entries.extend(started(&line));
+                continue;
+            }
+            Some("came_in") => {
+                entries.extend(came_in(&line));
+                continue;
+            }
+            _ => {}
+        }
         if let Some(key) = line["of"].as_str() {
             let revs = revs_of(&line);
             effects.insert(
@@ -67,7 +128,6 @@ pub fn read(text: &str) -> Read {
             _ => {}
         }
     }
-    let mut entries = Vec::new();
     for (id, call) in calls {
         let Some(line) = call.asked.as_ref().or(call.answered.as_ref()) else {
             continue;
@@ -92,10 +152,11 @@ pub fn read(text: &str) -> Read {
             n,
         };
         if let Some(asked) = &call.asked {
+            let session = asked["because"].as_str().filter(|b| !b.is_empty());
             entries.push(entry(
                 Class::Asked,
                 0,
-                Vec::new(),
+                session.map(entry_of).into_iter().collect(),
                 None,
                 asked,
                 json!({"kind": "work", "verb": verb}),
@@ -170,6 +231,51 @@ mod tests {
             (Class::Answered, "work:c1", 1)
         );
         assert_eq!(got.entries[0].who, "builder on it-1");
+    }
+
+    #[test_id(tz8c2nf)]
+    #[test]
+    fn a_start_names_its_program_and_what_started_it_and_a_start_by_hand_names_nothing() {
+        let key = "local/watch.x/x.tick/17/4/t/1";
+        let text = lines(&[
+            json!({"id": "run:queue:7-1", "kind": "started", "program": "queue", "at": 3, "commit": "c0ffee", "config": {"spec": "s.toml"}, "because": key}),
+            json!({"id": "run:gate:8-2", "kind": "started", "program": "gate", "at": 4, "because": null}),
+            json!({"id": "run:dwarf:9-3", "kind": "started", "program": "dwarf", "at": 5, "because": "gh:g1"}),
+            json!({"id": "work:c1", "kind": "asked", "at": 6, "who": "b", "item": "it-1", "verb": "note", "because": "run:dwarf:9-3"}),
+            json!({"id": "gh:g1", "kind": "came_in", "at": 2}),
+        ]);
+        let got = read(&text).entries;
+        let by = |id: &str| got.iter().find(|e| e.id == id).unwrap();
+        assert_eq!(by("run:queue:7-1").because, [scheduler::entry_id(key)]);
+        assert_eq!(by("run:queue:7-1").what["commit"], "c0ffee");
+        assert_eq!(by("run:queue:7-1").what["program"], "queue");
+        assert!(by("run:gate:8-2").because.is_empty());
+        assert_eq!(by("run:dwarf:9-3").because, ["gh:g1"]);
+        assert_eq!(by("work:c1").because, ["run:dwarf:9-3"]);
+        assert_eq!(by("gh:g1").class, Class::CameIn);
+        assert_eq!(entry_of("run:queue:7-1"), "run:queue:7-1");
+        assert_eq!(
+            requests(["run:queue:7-1".into(), "gh:g1".into(), key.into()]),
+            [key]
+        );
+    }
+
+    #[test_id(tf2k9ry)]
+    #[test]
+    fn what_a_program_writes_of_its_start_is_what_edda_reads() {
+        let key = "local/watch.x/x.tick/17/4/t/1";
+        let line = spira_store::askers::started_line("run:gate:5-9", "gate", Some(key), 9);
+        let handed = read(&lines(&[line])).entries;
+        assert_eq!(
+            (handed[0].id.as_str(), handed[0].who.as_str(), handed[0].at),
+            ("run:gate:5-9", "gate", Some(9))
+        );
+        assert_eq!(handed[0].because, [scheduler::entry_id(key)]);
+        for field in ["commit", "config"] {
+            assert!(handed[0].what.get(field).is_some(), "{field} is kept");
+        }
+        let by_hand = spira_store::askers::started_line("run:gate:6-9", "gate", None, 9);
+        assert!(read(&lines(&[by_hand])).entries[0].because.is_empty());
     }
 
     #[test_id(tn1b5vx)]

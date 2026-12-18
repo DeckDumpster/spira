@@ -84,6 +84,7 @@ fn main() -> ExitCode {
         rounds: &rounds,
         refs: &refs,
     };
+    let _run = spira_store::askers::begin("queue", false);
     let rc = queue::telemetry::run(
         &queue::telemetry::sink(),
         argv.first().map(String::as_str),

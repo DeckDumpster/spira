@@ -74,6 +74,13 @@ fn values_name(v: &Value, known: &HashSet<String>, out: &mut Vec<String>) {
     }
 }
 
+/// The GitHub delivery a `forge.changed` event journals, named by the id it was submitted under.
+fn delivery_of(r: &EventRecord) -> Option<String> {
+    let rest = r.event_id.strip_prefix("forge.changed/")?;
+    let id = rest.split('/').next().filter(|d| !d.is_empty())?;
+    Some(format!("{}{id}", spira_store::askers::DELIVERY))
+}
+
 /// The turns of the scheduler's writers that were committed, over the clocks the read covered.
 pub struct Turns {
     from_ms: u64,
@@ -132,7 +139,9 @@ pub fn entry(r: &EventRecord, known: &HashSet<String>, turns: Option<&Turns>) ->
     if !snapshot(&r.message) {
         values_name(&body, known, &mut about);
     }
-    let because = (!r.cause.is_empty()).then(|| entry_id(&r.cause));
+    let because = (!r.cause.is_empty())
+        .then(|| entry_id(&r.cause))
+        .or_else(|| delivery_of(r));
     let mut what = json!({"kind": r.message, "event_id": r.event_id, "body": body});
     if let Some(turn) = turn_of(r, turns) {
         what["turn"] = turn.into();
@@ -332,6 +341,21 @@ mod tests {
             body: r#"{"done":"it-2","alive":{"it-3":true}}"#.into(),
             ..EventRecord::default()
         }
+    }
+
+    #[test_id(tb5r1jw)]
+    #[test]
+    fn a_journaled_forge_change_comes_of_the_delivery_it_was_submitted_under() {
+        let known = HashSet::new();
+        let e = entry(
+            &record("forge.changed/g-42", "forge.changed", ""),
+            &known,
+            None,
+        )
+        .unwrap();
+        assert_eq!(e.because, ["gh:g-42"]);
+        let later = entry(&record("work.x/1", "work.submitted", ""), &known, None).unwrap();
+        assert!(later.because.is_empty());
     }
 
     #[test_id(ti9yqh7)]

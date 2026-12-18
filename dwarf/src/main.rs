@@ -426,6 +426,9 @@ fn main() {
             spira_config::pin::exec_pinned(Path::new(release), cmd)
         ));
     }
+    let _run = (std::env::args().nth(1).as_deref() != Some("ship-files"))
+        .then(|| spira_store::askers::begin("dwarf", true))
+        .flatten();
     spira_otel::metrics::process::begin_with("dwarf", || {
         spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok()
     });

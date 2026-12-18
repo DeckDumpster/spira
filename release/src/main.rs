@@ -906,6 +906,7 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
 
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    let _run = spira_store::askers::begin("release", false);
     release::telemetry::metered(&argv, || run_main(&argv))
 }
 

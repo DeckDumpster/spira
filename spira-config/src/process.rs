@@ -92,6 +92,12 @@ pub fn spec() -> Result<String, String> {
         .ok_or_else(|| "SPIRA_TOML is not set — it names the one source of config".to_string())
 }
 
+/// Whether a program names what started it and a start is kept. Off only when the key says so:
+/// a key that cannot be read changes nothing.
+pub fn starts_named() -> bool {
+    !matches!(cfg("SPIRA_STARTS_NAMED"), Ok(v) if matches!(v.trim(), "0" | "false"))
+}
+
 /// Keys whose resolved value is not simply what the file declares.
 const COMPUTED_KEYS: &[&str] = &["SPIRA_RELEASE_REPO", "SPIRA_AGENT", "SPIRA_RUNES_DIR"];
 
