@@ -101,7 +101,8 @@ impl Mqtt {
         }
         let mut watch = SocketWatch::new(&self.socket);
         let armed = watch.arm().and_then(|()| {
-            AsyncFd::with_interest(Armed(watch), Interest::READABLE).map_err(|e| e.to_string())
+            unsafe { AsyncFd::register_with_interest(Armed(watch), Interest::READABLE) }
+                .map_err(|e| e.to_string())
         });
         match armed {
             Ok(fd) => (self.watch, self.unwatched) = (Some(fd), None),

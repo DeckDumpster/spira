@@ -20,7 +20,7 @@ const LOCK: &str = "Cargo.lock";
 #[derive(Default)]
 pub struct LockfileLint {
     /// Packages in this tree's lock, after a clean check.
-    checked: Cell<Option<usize>>,
+    checked: Cell<Option<(usize, bool)>>,
 }
 
 /// `name -> versions` over a Cargo.lock's `[[package]]` tables.
@@ -112,8 +112,11 @@ impl Rule for LockfileLint {
             .git(&["diff", &base, "--", "*Cargo.toml"])
             .map(|b| String::from_utf8_lossy(&b).into_owned())
             .map_err(LintError::Refused)?;
-        let out: Vec<Finding> = offenders(&prior, &head, &diff)
-            .into_iter()
+        let bumps = offenders(&prior, &head, &diff);
+        let refresh = tree.is_upgrade_item() && diff.trim().is_empty();
+        let out: Vec<Finding> = bumps
+            .iter()
+            .filter(|_| !refresh)
             .map(|(n, bv, hv)| Finding {
                 rule: NAME,
                 path: LOCK.into(),
@@ -125,14 +128,23 @@ impl Rule for LockfileLint {
             })
             .collect();
         if out.is_empty() {
-            self.checked
-                .set(Some(head.values().map(BTreeSet::len).sum()));
+            self.checked.set(Some((
+                head.values().map(BTreeSet::len).sum(),
+                refresh && !bumps.is_empty(),
+            )));
         }
         Ok(out)
     }
 
     fn checked(&self) -> Option<(usize, String)> {
-        self.checked.get().map(|n| (n, "packages".into()))
+        self.checked.get().map(|(n, refreshed)| {
+            let unit = if refreshed {
+                "packages (version bumps allowed: an upgrade item refreshes the lock, Cargo.toml untouched)"
+            } else {
+                "packages"
+            };
+            (n, unit.into())
+        })
     }
 
     fn hint(&self) -> &'static str {
@@ -147,6 +159,47 @@ pub fn rules() -> Vec<Box<dyn crate::Rule>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const BASE_LOCK: &str = "[[package]]\nname = \"serde\"\nversion = \"1.0.1\"\n";
+    const HEAD_LOCK: &str = "[[package]]\nname = \"serde\"\nversion = \"1.0.2\"\n";
+
+    fn run(upgrade: bool, toml_diff: &'static str) -> (Vec<Finding>, Option<(usize, String)>) {
+        let t = crate::testutil::TempDir::new("lockfile");
+        t.write(LOCK, HEAD_LOCK);
+        let dir = t.path();
+        let tree = Tree::from_paths(dir, [LOCK], std::iter::empty::<&str>())
+            .with_base(Some("main".into()))
+            .with_upgrade_item(upgrade)
+            .with_git(Box::new(move |a| match a[0] {
+                "rev-parse" => Ok(b"B\n".to_vec()),
+                "merge-base" => Ok(b"B\n".to_vec()),
+                "show" => Ok(BASE_LOCK.as_bytes().to_vec()),
+                "diff" => Ok(toml_diff.as_bytes().to_vec()),
+                _ => Err("unexpected".into()),
+            }));
+        let rule = LockfileLint::default();
+        let found = rule.check(&tree).unwrap();
+        (found, rule.checked())
+    }
+
+    #[test_id(tlk8w2e)]
+    #[test]
+    fn an_upgrade_item_refreshes_the_lock_and_says_so_while_any_other_bump_stays_refused() {
+        let (found, checked) = run(false, "");
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(checked.is_none());
+
+        let (found, checked) = run(true, "");
+        assert!(found.is_empty(), "{found:?}");
+        assert!(checked.unwrap().1.contains("an upgrade item"));
+
+        let (found, _) = run(true, "+name = \"other\"\n");
+        assert_eq!(
+            found.len(),
+            1,
+            "an upgrade item that edits a manifest is judged as any: {found:?}"
+        );
+    }
 
     #[test_id(tvr9qsx)]
     #[test]

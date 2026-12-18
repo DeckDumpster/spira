@@ -6972,9 +6972,13 @@ mod tests {
             let Wake::Bus(wake) = wake else {
                 panic!("a bus backend waits on its descriptor");
             };
-            let afd =
-                tokio::io::unix::AsyncFd::with_interest(wake.fd, tokio::io::Interest::READABLE)
-                    .unwrap();
+            let afd = unsafe {
+                tokio::io::unix::AsyncFd::register_with_interest(
+                    wake.fd,
+                    tokio::io::Interest::READABLE,
+                )
+            }
+            .unwrap();
             f.wire
                 .get()
                 .unwrap()
