@@ -523,6 +523,26 @@ fn a_kind_switched_on_is_filed_at_once_then_at_the_week_after_its_job_lands_and_
     assert_eq!(filed_kinds(&due), ["nix"]);
 }
 
+#[test_id(tn1xj6e)]
+#[test]
+fn the_nix_job_body_unpins_hash_pinned_inputs_then_updates_and_the_rust_body_does_not() {
+    let nix = upgrade::body("repo", upgrade::Kind::Nix);
+    for want in [
+        "pinned to a commit hash follow its channel or default branch",
+        "nixpkgs follows nixpkgs-unstable",
+        "flake.lock holds the revision",
+        "pinned to a release tag stays as it is",
+        "/nix/var/nix/profiles/default/bin", // not a path: text the job body must say
+    ] {
+        assert!(nix.contains(want), "{want}: {nix}");
+    }
+    assert!(nix.find("commit hash").unwrap() < nix.find("Then run `nix flake update`").unwrap());
+    let rust = upgrade::body("repo", upgrade::Kind::Rust);
+    for not in ["commit hash", "flake.lock", "nixpkgs", "release tag", "/nix/"] { // not a path: text the Rust body must not say
+        assert!(!rust.contains(not), "{not}: {rust}");
+    }
+}
+
 #[test_id(t7hc2vb)]
 #[test]
 fn the_deadline_survives_a_restart_and_a_dropped_job_sets_none() {

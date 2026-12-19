@@ -96,12 +96,17 @@ pub fn asking(upgrades: &BTreeMap<String, Upgrade>) -> String {
     }
 }
 
-fn body(repo: &str, kind: Kind) -> String {
-    format!(
-        "Weekly upgrade of {repo}'s {}.\n\n## Build\n\nRun `{}` in {repo} and nothing else, then run the tests and land the change if they pass. The tests judge it, and the fix-ups the update needs to pass them ride this item (a deprecation, a lint, a changed call); only an API change that needs a redesign is left for later, with that crate held at its old version by `cargo update --precise`: do not look up versions or treat any tool differently.\n",
-        kind.title().trim_start_matches("upgrade the "),
-        kind.command(),
-    )
+pub(crate) fn body(repo: &str, kind: Kind) -> String {
+    let what = kind.title().trim_start_matches("upgrade the ");
+    let command = kind.command();
+    match kind {
+        Kind::Nix => format!(
+            "Weekly upgrade of {repo}'s {what}.\n\n## Build\n\nFirst, in {repo}'s flake.nix, make every input pinned to a commit hash follow its channel or default branch instead (nixpkgs follows nixpkgs-unstable; another input, such as github:oxalica/rust-overlay, follows its default branch), so `{command}` has something to move; flake.lock holds the revision. An input pinned to a release tag stays as it is. Then run `{command}` in {repo}, run the tests and land the change if they pass. If nix is not on your PATH it is in /nix/var/nix/profiles/default/bin. The tests judge it: do not look up versions or treat any tool differently.\n"
+        ),
+        Kind::Rust => format!(
+            "Weekly upgrade of {repo}'s {what}.\n\n## Build\n\nRun `{command}` in {repo} and nothing else, then run the tests and land the change if they pass. The tests judge it, and the fix-ups the update needs to pass them ride this item (a deprecation, a lint, a changed call); only an API change that needs a redesign is left for later, with that crate held at its old version by `cargo update --precise`: do not look up versions or treat any tool differently.\n"
+        ),
+    }
 }
 
 /// Settles the jobs the carry holds from their rows (a landing sets the next deadline a week
