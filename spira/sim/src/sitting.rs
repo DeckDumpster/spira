@@ -39,24 +39,6 @@ fn branch_tip(bead: &str, session: usize, edits: usize) -> String {
 }
 
 impl Lc {
-    /// What the world says of a branch about to be submitted: it carries the commits of a sibling
-    /// a round ejected, which the claim's stack does not name.
-    fn branch_refusal(&self, bead: &str) -> Option<String> {
-        let held = self.rows.get(bead)?;
-        let branch = self.branches.get(bead)?;
-        let ejected = branch.carries.iter().find(|id| {
-            *id != bead
-                && !held.stack.contains_key(*id)
-                && self
-                    .rows
-                    .get(*id)
-                    .is_some_and(|r| r.state != BeadState::Landed && r.ejected_red_tip.is_some())
-        })?;
-        Some(format!(
-            "refused: this branch carries commits of ejected sibling {ejected}, which a round ejected as red; rebase the branch off those commits, then run `work submit` again"
-        ))
-    }
-
     fn submit_branch(
         &mut self,
         now: u64,
@@ -67,10 +49,6 @@ impl Lc {
         let edits = self.branches.get(bead).map_or(0, |b| b.edits);
         let session = self.sessions.get(bead).copied().unwrap_or(1);
         let tip = branch_tip(bead, session, edits);
-        if let Some(why) = self.branch_refusal(bead) {
-            self.refused.push(why.clone());
-            return Err(why);
-        }
         self.apply(now, bead, unit, BeadEventKind::Submit { tip: tip.clone() })?;
         let landings = self.landed.iter().filter(|(_, f)| f == file).count();
         self.built_on.insert(tip.clone(), landings);
@@ -764,38 +742,17 @@ mod tests {
 
     #[test_id(tf8k2m1)]
     #[test]
-    fn good_follows_a_refusals_reason_and_its_next_submit_is_applied() {
+    fn a_submit_of_a_branch_carrying_an_ejected_siblings_commits_is_applied_as_production_applies_it(
+    ) {
         let mut lc = Lc::default();
         spoiled(&mut lc);
         let mut s = sat(&mut lc, "sp-a", &["sp-n"]);
         play(&mut lc, &mut s, fakes::named("good").unwrap(), 120_000);
-        assert!(
-            lc.refused
-                .iter()
-                .any(|r| r.contains("ejected sibling sp-n")),
-            "{:?}",
-            lc.refused
-        );
-        assert_eq!(lc.branches["sp-a"].carries, ["sp-a"]);
-        assert_eq!(state(&lc, "sp-a"), BeadState::Submitted, "{:?}", lc.refused);
+        assert_eq!(lc.refused, Vec::<String>::new());
+        assert_eq!(lc.branches["sp-a"].carries, ["sp-a", "sp-n"]);
+        assert_eq!(state(&lc, "sp-a"), BeadState::Submitted);
         assert_eq!(lc.submitted["sp-a"].len(), 1);
         assert_eq!(s.over, Some("ended"));
-        kept(&s);
-    }
-
-    #[test_id(tf8k2m2)]
-    #[test]
-    fn stubborn_submits_the_same_thing_after_each_refusal() {
-        let mut lc = Lc::default();
-        spoiled(&mut lc);
-        let mut s = sat(&mut lc, "sp-a", &["sp-n"]);
-        play(&mut lc, &mut s, fakes::named("stubborn").unwrap(), 40_000);
-        let submits = s.moves.iter().filter(|m| **m == Move::Submit).count();
-        assert!(submits >= 5, "{:?}", s.moves);
-        assert_eq!(lc.refused.len(), submits);
-        assert!(!lc.submitted.contains_key("sp-a"));
-        assert_eq!(lc.branches["sp-a"].carries, ["sp-a", "sp-n"]);
-        assert_eq!(state(&lc, "sp-a"), BeadState::Working);
         kept(&s);
     }
 
