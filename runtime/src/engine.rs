@@ -7903,6 +7903,72 @@ mod tests {
         assert_eq!(runs(&e, "a"), 2);
     }
 
+    /// A journal that keeps every event shipped, committed or memory-only, as a shipper would see it.
+    struct Shipped {
+        inner: Arc<MemJournal>,
+        sent: std::sync::Mutex<Vec<Event>>,
+    }
+
+    impl Journal for Shipped {
+        fn record(&self, ev: &Event) {
+            self.sent.lock().unwrap().push(ev.clone());
+            self.inner.record(ev)
+        }
+        fn record_memory_only(&self, ev: &Event) {
+            self.sent.lock().unwrap().push(ev.clone());
+            self.inner.record_memory_only(ev)
+        }
+        fn boot(&self) -> Result<Boot> {
+            self.inner.boot()
+        }
+        fn commit(&self, t: &Turn) -> Result<()> {
+            self.inner.commit(t)
+        }
+        fn poison(&self, p: &Poison) -> Result<()> {
+            self.inner.poison(p)
+        }
+        fn poisoned(&self, stream: &StreamKey) -> Result<Option<Poison>> {
+            self.inner.poisoned(stream)
+        }
+        fn poisoned_all(&self) -> Result<Vec<Poison>> {
+            self.inner.poisoned_all()
+        }
+    }
+
+    #[test_id(tcz9v4k)]
+    #[test]
+    fn every_cause_a_shipped_event_names_is_itself_shipped_from_a_tick_through_its_effect_outcome()
+    {
+        let clock = VirtualClock::new(0);
+        let shipper = Arc::new(Shipped {
+            inner: MemJournal::new(),
+            sent: Default::default(),
+        });
+        let regs = vec![woken("a", &[], true, 0, &[], true)];
+        let mut e = Engine::open(shipper.clone(), Arc::new(clock.clone()), regs, 1).unwrap();
+        e.start("a", EventKind::new("a", ""));
+        e.run_until_idle().unwrap();
+        clock.advance(30_000);
+        e.run_until_idle().unwrap();
+        let key = e.pending_effects()[0].key.clone();
+        assert!(e.complete(&key, Outcome::Succeeded(String::new())).unwrap());
+        e.run_until_idle().unwrap();
+
+        let sent = shipper.sent.lock().unwrap().clone();
+        let ids: std::collections::BTreeSet<_> = sent.iter().map(|ev| ev.id.clone()).collect();
+        assert!(
+            sent.iter()
+                .any(|ev| ev.kind.tag.starts_with("effect.") && ev.cause.is_some()),
+            "the run reached an effect, or this checks nothing"
+        );
+        let missing: Vec<_> = sent
+            .iter()
+            .filter_map(|ev| ev.cause.as_ref())
+            .filter(|c| !ids.contains(*c))
+            .collect();
+        assert!(missing.is_empty(), "causes never shipped: {missing:?}");
+    }
+
     #[test_id(tkutig1)]
     #[test]
     fn a_due_time_arms_the_tick_with_a_timer_wake_and_is_the_next_timer() {
