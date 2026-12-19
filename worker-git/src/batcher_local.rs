@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use batcher_cut::io::{self, Env};
 use batcher_cut::{pace, seeds};
@@ -1250,7 +1251,71 @@ pub fn corpus(p: &Ports, input: &str) -> Result<String, String> {
         &repo.base,
         &leg.batch,
     );
-    start_unit(p.units, bl::NAME, &leg.unit, argv, home_vars(&env), None)
+    let started = start_unit(p.units, bl::NAME, &leg.unit, argv, home_vars(&env), None)?;
+    start_seeds(&env, &repo, &leg);
+    Ok(started)
+}
+
+/// The round's seeded runs play on a thread beside its suites; [`seeds_verdict`] reads the result.
+fn start_seeds(env: &Env, repo: &io::Repo, leg: &Leg) {
+    if leg.batch.is_empty() || leg.wt.is_empty() || leg.base.is_empty() {
+        return;
+    }
+    let (file, wt) = (seeds_file(env, &leg.batch), PathBuf::from(&leg.wt));
+    let Ok(head) = io::head_of(&wt) else { return };
+    if file.exists() || std::fs::create_dir_all(file.parent().unwrap_or(&file)).is_err() {
+        return;
+    }
+    if std::fs::write(&file, format!("playing {head}\n")).is_err() {
+        return;
+    }
+    let (env, repo, base, batch) = (
+        env.clone(),
+        repo.clone(),
+        leg.base.clone(),
+        leg.batch.clone(),
+    );
+    std::thread::spawn(move || {
+        let said = match seeds::before_landing(&env, &repo, &wt, &base, &batch) {
+            Ok(()) => format!("ok {head}\n"),
+            Err(red) => format!("red {head}\n{red}\n"),
+        };
+        let tmp = file.with_extension("seeds.tmp");
+        if std::fs::write(&tmp, said).is_ok() {
+            let _ = std::fs::rename(&tmp, &file);
+        }
+    });
+}
+
+fn seeds_file(env: &Env, batch: &str) -> PathBuf {
+    env.run.join("rounds").join(format!("{batch}.seeds"))
+}
+
+/// `Err` is the red the round's seeded runs found on this tree. A round whose suites never
+/// started them plays them now; a verdict for another tree, or none that arrives, never stops it.
+fn seeds_verdict(env: &Env, repo: &io::Repo, leg: &Leg) -> Result<(), String> {
+    if leg.batch.is_empty() || leg.wt.is_empty() {
+        return Ok(());
+    }
+    let file = seeds_file(env, &leg.batch);
+    start_seeds(env, repo, leg);
+    let head = io::head_of(Path::new(&leg.wt)).unwrap_or_default();
+    let wall =
+        seeds::Plan::from_config().map_or(Duration::ZERO, |p| p.wall) + Duration::from_secs(60);
+    let began = std::time::Instant::now();
+    loop {
+        let said = std::fs::read_to_string(&file).unwrap_or_default();
+        let (first, rest) = said.split_once('\n').unwrap_or((said.as_str(), ""));
+        let (kind, at) = first.split_once(' ').unwrap_or((first, ""));
+        if at != head {
+            return Ok(());
+        }
+        match kind {
+            "red" => return Err(rest.trim().to_string()),
+            "playing" if began.elapsed() < wall => std::thread::sleep(Duration::from_secs(1)),
+            _ => return Ok(()),
+        }
+    }
 }
 
 fn corpus_argv(
@@ -1399,6 +1464,7 @@ pub fn rebase_stale(p: &Ports, input: &str) -> Result<String, String> {
 /// `queue round certify <batch> <repo>`, as a unit: the repo's own testenv or the gate.
 pub fn certify(p: &Ports, input: &str) -> Result<String, String> {
     let (env, leg) = ((p.env)()?, leg(bl::CERTIFY, input)?);
+    seeds_verdict(&env, &repo_of(p, &env, &leg)?, &leg)?;
     let argv = bl::certify_argv(&env.queue_bin.display().to_string(), &leg);
     start_scope(p.units, bl::NAME, &leg.unit, argv, home_vars(&env), None)
 }
@@ -1439,26 +1505,8 @@ pub fn base_moved_landed(
 
 /// `queue round land`, retried while another operation holds the lock; a refusal is an `Err`.
 pub fn land(p: &Ports, input: &str) -> Result<String, String> {
-    land_after(p, input, &seeds::before_landing)
-}
-
-type Before<'a> = &'a dyn Fn(&Env, &io::Repo, &std::path::Path, &str, &str) -> Result<(), String>;
-
-/// [`land`], with `before` as the step that runs ahead of `queue round land`.
-pub fn land_after(p: &Ports, input: &str, before: Before) -> Result<String, String> {
     let (env, leg) = ((p.env)()?, leg(bl::LAND, input)?);
     let repo = repo_of(p, &env, &leg)?;
-    if !leg.wt.is_empty() && !leg.base.is_empty() {
-        io::land_step(&env, &leg.batch, "seeding", || {
-            before(
-                &env,
-                &repo,
-                std::path::Path::new(&leg.wt),
-                &leg.base,
-                &leg.batch,
-            )
-        })?;
-    }
     let run = (p.land)(&env, &repo, &leg.batch)?;
     if io::land_base_moved(run.code) {
         eprintln!(
