@@ -435,6 +435,11 @@ fn between(
         redact::value(&mut e.what);
         e.who = redact::text(&e.who);
     });
+    let folded = if json || about.is_some() {
+        Vec::new()
+    } else {
+        render::fold(&r.entries, &mut keep, &w.tz)
+    };
     let line = graph.line(&r.entries);
     let links = graph.among(&r.entries, &keep);
     let threads = render::threads(&r.entries, &line, &keep, &links);
@@ -525,6 +530,12 @@ fn between(
     }
     out.push('\n');
     out.push_str(&render::body(&r.entries, &threads, &links, &causes, &w.tz));
+    if !folded.is_empty() {
+        out.push_str("\nFolded routine scheduler work (--json or --about shows every entry):\n");
+        for f in &folded {
+            out.push_str(&format!("  {f}\n"));
+        }
+    }
     out.push_str("\nRead:\n");
     for s in r.sources.iter().chain([&comparison]) {
         out.push_str(&format!("  {s}\n"));
