@@ -265,3 +265,46 @@ fn unsetting_an_absent_section_succeeds_and_changes_nothing() {
 fn base_of(text: &str) -> &str {
     &text[..text.find("# keep me").unwrap()]
 }
+
+#[test_id(tsndig1)]
+#[test]
+fn unsetting_a_key_the_release_does_not_know_removes_it_and_says_so() {
+    for (table, key) in [
+        ("persona.czar", "lane"),
+        ("spira", "batch_judgement_label"),
+        ("repo.fixture", "lane"),
+    ] {
+        let l = layer("writer-unknown-key");
+        let base = std::fs::read_to_string(&l.toml).unwrap();
+        let path = format!("{table}.{key}");
+        let line = format!("{key} = \"x\" # keep this comment\n");
+        let planted = if base.contains(&format!("[{table}]\n")) {
+            let head = format!("[{table}]\n");
+            assert!(base.contains(&head), "{base}");
+            base.replacen(&head, &format!("{head}{line}"), 1)
+        } else {
+            let path_line = if table.starts_with("repo.") {
+                "path = \"/p\"\nmode = \"push\"\n"
+            } else {
+                ""
+            };
+            format!("{base}\n[{table}]\n{path_line}{line}")
+        };
+        std::fs::write(&l.toml, &planted).unwrap();
+        let out = run(l.file(), &["unset", "--by", "operator", &path, l.file()]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{path}: {stderr}");
+        assert!(!stderr.contains("refusing"), "{path}: {stderr}");
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains(&format!("removed {path}")),
+            "{path}: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert_eq!(
+            std::fs::read_to_string(&l.toml).unwrap(),
+            planted.replacen(&line, "", 1)
+        );
+        let v = run(l.file(), &["validate", l.file()]);
+        assert!(!String::from_utf8_lossy(&v.stderr).contains(&path));
+    }
+}

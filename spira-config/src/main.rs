@@ -1620,6 +1620,7 @@ fn cmd_unset(flags: &WriteFlags, path: &str, file: &str) -> ExitCode {
         }
     };
     let section = spira_config::text_has_table(&text, path);
+    let mut unknown = false;
     let unset = if section {
         Ok(doc.clone())
     } else {
@@ -1631,18 +1632,28 @@ fn cmd_unset(flags: &WriteFlags, path: &str, file: &str) -> ExitCode {
     let new_doc = match unset {
         Ok(d) => d,
         Err(e) if spira_config::is_null_section_refusal(&e) => doc.clone(),
+        Err(e) if e.contains("unknown field") && spira_config::text_has_key(&text, path) => {
+            unknown = true;
+            doc.clone()
+        }
         Err(e) => {
             eprintln!("spira-config unset: {e}");
             return ExitCode::FAILURE;
         }
     };
-    let edited = if section || is_retired_path(path) {
+    let edited = if section || unknown || is_retired_path(path) {
         remove_retired_text(&text, path)
     } else {
         edit_text(&text, &doc, &new_doc)
     };
     match edited {
-        Ok(out) => write_doc(lock, file, &out, "unset", reg, &[]),
+        Ok(out) => {
+            let code = write_doc(lock, file, &out, "unset", reg, &[]);
+            if out != text && fs::read_to_string(file).is_ok_and(|t| t == out) {
+                println!("removed {path}");
+            }
+            code
+        }
         Err(e) => {
             eprintln!("spira-config unset: {file}: {e}");
             ExitCode::FAILURE

@@ -194,7 +194,10 @@ pub fn told_within(sock: Result<String, String>, key: &str, deadline: Duration) 
     let sock = match sock {
         Ok(s) if !s.trim().is_empty() => s,
         Ok(_) => return (format!("written; no scheduler control socket is configured, so {key} reaches a scheduler when it starts"), true),
-        Err(e) => return (format!("written; cannot tell whether a scheduler holds the old value of {key}: {e}"), true),
+        Err(e) => {
+            let why = e.split(" — refusing").next().unwrap_or(&e);
+            return (format!("written; cannot tell whether a scheduler holds the old value of {key}: {why}"), true);
+        }
     };
     let sock = Path::new(&sock);
     let reply = match call_within(sock, &["scheduler", "repin", key], deadline) {
