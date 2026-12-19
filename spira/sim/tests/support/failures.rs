@@ -117,20 +117,31 @@ pub fn a_failure_at_a_moment_that_once_broke_a_promise_keeps_it() -> Result<(), 
 
 pub fn seeded_runs_meet_every_failure_and_keep_every_promise_but_those_found() -> Result<(), String>
 {
+    let plays: Vec<_> = [("forge", FORGE, FOUND_FORGE), ("local", LOCAL, FOUND_LOCAL)]
+        .into_iter()
+        .flat_map(|(name, text, found)| SEEDS.map(move |seed| (name, text, found, seed)))
+        .collect();
+    let runs: Vec<_> = std::thread::scope(|scope| {
+        let handles: Vec<_> = plays
+            .iter()
+            .map(|&(_, text, _, seed)| scope.spawn(move || played(seed, text)))
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("a played run"))
+            .collect()
+    });
     let mut met = BTreeSet::new();
-    for (name, text, found) in [("forge", FORGE, FOUND_FORGE), ("local", LOCAL, FOUND_LOCAL)] {
-        for seed in SEEDS {
-            let (run, s) = played(seed, text);
-            met.extend(happened(&run));
-            match (run.missed(&s), found.contains(&seed)) {
-                (Some(why), false) => return Err(format!("{name} seed {seed}: {why}")),
-                (None, true) => {
-                    return Err(format!(
-                        "{name} seed {seed} keeps every promise now: drop it from the seeds found"
-                    ))
-                }
-                _ => {}
+    for ((name, _, found, seed), (run, s)) in plays.into_iter().zip(runs) {
+        met.extend(happened(&run));
+        match (run.missed(&s), found.contains(&seed)) {
+            (Some(why), false) => return Err(format!("{name} seed {seed}: {why}")),
+            (None, true) => {
+                return Err(format!(
+                    "{name} seed {seed} keeps every promise now: drop it from the seeds found"
+                ))
             }
+            _ => {}
         }
     }
     let missing: Vec<_> = ALL.into_iter().filter(|f| !met.contains(f)).collect();
