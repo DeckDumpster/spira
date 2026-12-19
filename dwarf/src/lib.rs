@@ -25,6 +25,7 @@ pub mod executor;
 pub mod fast_tier;
 pub mod fence;
 pub mod lake_classes;
+pub mod lake_jobs;
 pub mod ledger;
 pub mod mailbox;
 pub mod naming;

@@ -72,6 +72,10 @@ pub fn inline_stdin_payload(args: Vec<String>) -> Vec<String> {
     inline_payload_from(args, &mut std::io::stdin())
 }
 
+pub fn ids_from_stdin(args: Vec<String>) -> Vec<String> {
+    ids_from(args, &mut std::io::stdin())
+}
+
 pub(crate) fn inline_payload_from(
     mut args: Vec<String>,
     input: &mut dyn std::io::Read,
@@ -122,19 +126,28 @@ pub(crate) fn inline_payload_from(
         args.push("--stdin".into());
         args.push(body);
     }
-    let ids_on_stdin = args.first().is_some_and(|v| v == "plan")
-        && args.windows(2).any(|w| w[0] == "--ids" && w[1] == "-");
-    if ids_on_stdin {
+    ids_from(args, input)
+}
+
+/// A list of ids given as `-` after `--ids` (`plan`, `list`) or `--id` (`content list`) is
+/// read from `input`, separated by commas or white space.
+pub(crate) fn ids_from(mut args: Vec<String>, input: &mut dyn std::io::Read) -> Vec<String> {
+    let ids_flag = match args.first().map(String::as_str) {
+        Some("plan" | "list") => "--ids",
+        Some("content") if args.get(1).map(String::as_str) == Some("list") => "--id",
+        _ => "",
+    };
+    if let Some(i) = args
+        .windows(2)
+        .position(|w| w[0] == ids_flag && w[1] == "-")
+    {
         let mut body = String::new();
         let _ = input.read_to_string(&mut body);
-        let ids = body
+        args[i + 1] = body
             .split(|c: char| c == ',' || c.is_whitespace())
             .filter(|x| !x.is_empty())
             .collect::<Vec<_>>()
             .join(",");
-        if let Some(i) = args.windows(2).position(|w| w[0] == "--ids" && w[1] == "-") {
-            args[i + 1] = ids;
-        }
     }
     args
 }
@@ -246,7 +259,7 @@ mod row_key_tests {
 
 #[cfg(test)]
 mod inline_tests {
-    use super::inline_payload_from;
+    use super::{ids_from, inline_payload_from};
 
     #[test_id(tzzionh)]
     #[test]
@@ -254,6 +267,24 @@ mod inline_tests {
         let argv = vec!["publish-readiness".to_string()];
         let out = inline_payload_from(argv, &mut r#"{"entries":[]}"#.as_bytes());
         assert_eq!(out, ["publish-readiness", "--json", r#"{"entries":[]}"#]);
+    }
+
+    #[test_id(tlcids1)]
+    #[test]
+    fn ids_given_as_a_dash_are_read_from_stdin_for_the_reads_that_take_them() {
+        let said = |argv: &[&str]| {
+            let argv = argv.iter().map(|a| a.to_string()).collect();
+            ids_from(argv, &mut "sp-a\nsp-b,sp-c\n".as_bytes())
+        };
+        assert_eq!(
+            said(&["list", "--ids", "-"]),
+            ["list", "--ids", "sp-a,sp-b,sp-c"]
+        );
+        assert_eq!(
+            said(&["content", "list", "--json", "--id", "-"]),
+            ["content", "list", "--json", "--id", "sp-a,sp-b,sp-c"]
+        );
+        assert_eq!(said(&["list", "--ids", "sp-x"]), ["list", "--ids", "sp-x"]);
     }
 }
 
