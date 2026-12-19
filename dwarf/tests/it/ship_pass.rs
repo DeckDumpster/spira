@@ -19,6 +19,8 @@ fn host(run: &Path, bucket: &Path) -> Host {
         mark: MARK.into(),
         prefix: "zz".into(),
         old_per_pass: 2,
+        remove_per_pass: 1000,
+        stop: Default::default(),
         uploader: Uploader {
             dest: Dest::File(bucket.to_path_buf()),
             creds: None,
@@ -762,4 +764,96 @@ fn a_log_with_no_saga_is_kept_without_asking_the_store_about_it() {
     assert!(asked.borrow().is_empty(), "{:?}", asked.borrow());
     let line = kept_said(&err, "zz-n.log");
     assert!(line.contains("no saga"), "{line}");
+}
+
+fn removed_listing(run: &Path) -> Vec<String> {
+    std::fs::read_to_string(run.join("ship/removed"))
+        .unwrap_or_default()
+        .lines()
+        .map(String::from)
+        .collect()
+}
+
+fn kept_ahead(ids: &[String]) -> Rows {
+    let landed = show_of("LANDED")(ids)?;
+    let running = show_of("RUNNING")(ids)?;
+    Ok(landed
+        .into_iter()
+        .zip(running)
+        .map(|((id, l), (_, r))| {
+            let job = if id.starts_with("zz-a") { r } else { l };
+            (id, job)
+        })
+        .collect())
+}
+
+#[test_id(t7spbd1)]
+#[test]
+fn a_pass_removes_at_most_its_bound_prints_its_counts_and_kept_logs_ahead_never_stop_the_drain() {
+    let (_d, run, bucket) = fixture("ship-pass-bound");
+    for i in 0..3 {
+        write_session(&run, &format!("zz-a{i}"), &[(1, DONE)]);
+    }
+    for i in 0..7 {
+        write_session(&run, &format!("zz-s{i}"), &[(1, DONE)]);
+    }
+    let mut h = host(&run, &bucket);
+    h.remove_per_pass = 3;
+    let mut passes = 0;
+    loop {
+        let before = removed_listing(&run).len();
+        let mut err = Vec::new();
+        run_with(&h, &kept_ahead, &mut err);
+        let said = String::from_utf8(err).unwrap();
+        let n = removed_listing(&run).len() - before;
+        assert!(n <= 3, "{said}");
+        assert!(
+            said.contains(&format!("raw logs removed {n}, kept 3 (not settled 3)")),
+            "{said}"
+        );
+        passes += 1;
+        if n == 0 {
+            break;
+        }
+        assert!(passes < 10);
+    }
+    assert_eq!(passes, 4);
+    let listed = removed_listing(&run);
+    for i in 0..7 {
+        assert!(listed.contains(&format!("zz-s{i}.log")));
+        assert!(!run.join(format!("zz-s{i}.log")).exists());
+    }
+    assert!(run.join("zz-a0.log").exists());
+}
+
+#[test_id(t7spbd2)]
+#[test]
+fn a_pass_signalled_while_removing_stops_prints_the_counts_it_reached_and_lists_what_it_removed() {
+    let (_d, run, bucket) = fixture("ship-pass-signal");
+    for i in 0..6 {
+        write_session(&run, &format!("zz-s{i}"), &[(1, DONE)]);
+    }
+    let mut h = host(&run, &bucket);
+    let reader = Reader(Uploader {
+        dest: Dest::File(bucket.clone()),
+        creds: None,
+        deadline: std::time::Duration::from_secs(5),
+    });
+    let (stop, calls) = (h.stop.clone(), std::cell::Cell::new(0));
+    h.size = Box::new(move |key| {
+        calls.set(calls.get() + 1);
+        if calls.get() == 3 {
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        reader.size(key)
+    });
+    let mut err = Vec::new();
+    run_with(&h, &show_of("LANDED"), &mut err);
+    let said = String::from_utf8(err).unwrap();
+    let listed = removed_listing(&run);
+    assert_eq!(listed.len(), 3, "{said}");
+    assert!(said.contains("raw logs removed 3, kept 0"), "{said}");
+    for f in &listed {
+        assert!(!run.join(f).exists());
+    }
 }

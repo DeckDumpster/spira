@@ -26,6 +26,10 @@ pub struct Host {
     pub prefix: String,
     /// Most old jobs (converted logs) one pass uploads.
     pub old_per_pass: usize,
+    /// Most raw logs one pass removes.
+    pub remove_per_pass: usize,
+    /// Set by a signal: the removal step stops and the pass still prints its counts.
+    pub stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub uploader: Uploader,
     /// Repository of an item with no `repo:` label.
     pub home_repo: String,
