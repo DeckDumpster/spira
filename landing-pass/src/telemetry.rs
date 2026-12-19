@@ -55,7 +55,7 @@ fn time_of(sink: &MetricsSink, name: &'static str, repo: &str, at: u64) {
     );
 }
 
-/// When the oldest SUBMITTED item of `repo` with no gate entered SUBMITTED, or the pass's own time when none is.
+/// When the oldest SUBMITTED item of `repo` with no gate entered SUBMITTED, or 0 when none is.
 pub fn ungated_since(sink: &MetricsSink, repo: &str, at: u64) {
     time_of(sink, "spira_landing_ungated_since", repo, at);
 }

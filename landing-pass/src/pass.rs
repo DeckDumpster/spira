@@ -372,7 +372,7 @@ impl<'a> Pass<'a> {
     }
 
     /// Pushes, for each repository the pass walks, when its oldest SUBMITTED item with no gate
-    /// entered SUBMITTED, else the pass's time. A pass that cannot read the rows pushes the last
+    /// entered SUBMITTED, else 0. A pass that cannot read the rows pushes the last
     /// time pushed again, so the age keeps growing.
     fn push_ungated(&self) {
         let now = self.clock.now();
@@ -398,7 +398,7 @@ impl<'a> Pass<'a> {
                     })
                     .map(|w| w.since.unwrap_or(now))
                     .min()
-                    .unwrap_or(now),
+                    .unwrap_or(0),
                 Err(_) => match self.files.last_ungated(&repo.name) {
                     Some(last) => last,
                     None => continue,
