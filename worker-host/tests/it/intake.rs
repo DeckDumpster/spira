@@ -19,12 +19,6 @@ const HOSTED: &[&str] = &[
     "incident.file.observe",
     "incident.file.run",
     "duties.release",
-    "trigger.groom.observe",
-    "trigger.groom.file",
-    "trigger.mimir.observe",
-    "trigger.mimir.file",
-    "trigger.warden.observe",
-    "trigger.warden.file",
 ];
 
 pub(crate) fn effects(up: bool, store: &LcStore, root: &testkit::TempDir) -> Effects {
@@ -81,14 +75,10 @@ pub(crate) fn ask(e: &Effects, name: &str, input: &str) -> Result<String, String
 
 #[test_id(tk9v3xn)]
 #[test]
-fn each_intake_and_trigger_request_that_leaves_the_store_is_answered_by_the_running_program() {
+fn each_intake_request_that_leaves_the_store_is_answered_by_the_running_program() {
     let store = LcStore::serving("host-intake-up");
     let root = testkit::TempDir::new("host-intake-up");
     let e = effects(true, &store, &root);
-    assert_eq!(
-        ask(&e, "trigger.warden.observe", "{}"),
-        Ok(r#"{"halted":false}"#.into())
-    );
     assert_eq!(
         ask(&e, "incident.file.observe", r#"{"config":{},"rows":[]}"#),
         Ok("{}".into())

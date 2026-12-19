@@ -1,4 +1,4 @@
-//! Trace / heartbeat (family P), groom claims and bead-named paths (family Q's live pair)
+//! Trace / heartbeat (family P), bead-named paths (family Q's live pair)
 //! and the dwarf-session tsd row (family AC's dwarf half) — wave 4.34. These were lib.sh
 //! functions reached through the bash seam by dwarf itself, and (for the trace readers)
 //! by cockpit-collect and sentinel as well, which now call this module in-process instead.
@@ -541,65 +541,12 @@ pub fn wiki_commit_paths(writes: &[String], dirty: &[String]) -> Vec<String> {
         .collect()
 }
 
-// ---- groom claims (family Q) -------------------------------------------------------------
+// ---- timestamps ---------------------------------------------------------------------------
 
 /// A minimal ISO-8601 timestamp parser — `YYYY-MM-DDTHH:MM:SS[.ffffff](Z|+HH:MM|-HH:MM)` —
 /// matching what `datetime.fromisoformat(ts.replace("Z", "+00:00"))` accepted in bash.
 pub(crate) fn parse_iso(s: &str) -> Option<i64> {
     saga::time::parse_ms(s).map(|ms| ms.div_euclid(1000))
-}
-
-/// `groom_claims_verified <new-log-lines> <ask-json> <epoch>` -> "" (nothing claimed, or
-/// every claim verified) | comma-space-separated ids claimed but unproven. A groom pass
-/// that writes ESCALATED, inquiry or flagged for bead X without a matching ask bead (type
-/// decision, created at or after `epoch`, naming X in its title or description) has not
-/// escalated — it has claimed to.
-pub fn groom_claims_verified(log: &str, ask_json: &str, epoch: i64) -> String {
-    let claim_re = regex::Regex::new(r"(?i)ESCALATED|inquiry|flagged").unwrap();
-    let id_re = regex::Regex::new(r"sp-[a-z0-9-]+").unwrap();
-    let mut ids: Vec<String> = Vec::new();
-    let mut seen: BTreeSet<String> = BTreeSet::new();
-    for line in log.lines() {
-        if !claim_re.is_match(line) {
-            continue;
-        }
-        for m in id_re.find_iter(line) {
-            let id = m.as_str().to_string();
-            if seen.insert(id.clone()) {
-                ids.push(id);
-            }
-        }
-    }
-    if ids.is_empty() {
-        return String::new();
-    }
-    let parsed: serde_json::Value =
-        serde_json::from_str(ask_json).unwrap_or(serde_json::Value::Array(vec![]));
-    let asks: Vec<serde_json::Value> = match parsed {
-        serde_json::Value::Array(a) => a,
-        other => vec![other],
-    };
-    let mut found: BTreeSet<String> = BTreeSet::new();
-    for a in &asks {
-        let Some(ca) = a.get("created_at").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        let Some(ts) = parse_iso(ca) else { continue };
-        if ts < epoch {
-            continue;
-        }
-        let title = a.get("title").and_then(|v| v.as_str()).unwrap_or("");
-        let desc = a.get("description").and_then(|v| v.as_str()).unwrap_or("");
-        for id in ids.iter() {
-            if title.contains(id.as_str()) || desc.contains(id.as_str()) {
-                found.insert(id.clone());
-            }
-        }
-    }
-    ids.into_iter()
-        .filter(|id| !found.contains(id))
-        .collect::<Vec<_>>()
-        .join(", ")
 }
 
 // ---- heartbeat / fuse (family P's other half) --------------------------------------------
@@ -1163,65 +1110,6 @@ mod tests {
         );
         let got = wiki_write_paths(&log, &wiki, MARK).unwrap();
         assert_eq!(got, vec!["notes/sop.md".to_string()]);
-    }
-
-    // ---- groom_claims_verified (test-groom-escalation-check.sh T1) ----
-
-    #[test_id(t825ehc)]
-    #[test]
-    fn groom_claims_verified_table() {
-        let epoch = 1_900_000_000i64;
-        let new_ts = "2030-03-17T17:47:40Z"; // epoch + 60
-        let old_ts = "2030-03-17T16:46:40Z"; // epoch - 3600
-        let claim = "2026-09-20T00:00:00Z groom: pass complete. Actions: ESCALATED sp-gc1.";
-        let noclaim =
-            "2026-09-20T00:00:00Z groom: pass complete. Actions: CLOSED sp-xx premise-gone.";
-        let multi = "2026-09-20T00:00:00Z groom: Actions: ESCALATED sp-gc1. Also flagged sp-gc2 for review.";
-        let ask_for = |id: &str, ts: &str, field: &str| -> String {
-            let (title, desc) = if field == "description" {
-                ("unrelated".to_string(), id.to_string())
-            } else {
-                (id.to_string(), String::new())
-            };
-            serde_json::json!([{"title": title, "description": desc, "created_at": ts}]).to_string()
-        };
-
-        assert_eq!(
-            groom_claims_verified(noclaim, "[]", epoch),
-            "",
-            "no escalation keyword at all"
-        );
-        assert_eq!(
-            groom_claims_verified(claim, "[]", epoch),
-            "sp-gc1",
-            "a claim with no ask bead at all is unproven"
-        );
-        assert_eq!(
-            groom_claims_verified(claim, &ask_for("sp-gc1", new_ts, "title"), epoch),
-            "",
-            "a fresh matching ask verifies the claim"
-        );
-        assert_eq!(
-            groom_claims_verified(claim, &ask_for("sp-gc1", old_ts, "title"), epoch),
-            "sp-gc1",
-            "an ask created before the session epoch does not excuse the claim"
-        );
-        assert_eq!(
-            groom_claims_verified(claim, &ask_for("sp-gc1", new_ts, "description"), epoch),
-            "",
-            "the id may be named in the description"
-        );
-        assert_eq!(
-            groom_claims_verified(multi, &ask_for("sp-gc1", new_ts, "title"), epoch),
-            "sp-gc2",
-            "two claims, only one backed"
-        );
-        assert_eq!(
-            groom_claims_verified(multi, "[]", epoch),
-            "sp-gc1, sp-gc2",
-            "'flagged' is recognised as a claim keyword"
-        );
-        assert_eq!(groom_claims_verified("", "[]", epoch), "", "an empty log");
     }
 
     // ---- dwarf_fuse_minutes ----

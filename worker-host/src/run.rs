@@ -1,9 +1,7 @@
 //! One effect, run whole: the runner each task ran in the scheduler, with the store calls and
 //! in-runner refusals it made there.
 
-use deciders::{
-    duties, incident_file, intake_filings, trigger_groom, trigger_mimir, trigger_warden,
-};
+use deciders::{duties, incident_file, intake_filings};
 use runtime::ports::Clock;
 use runtime::units;
 
@@ -215,24 +213,6 @@ pub const TABLE: &[(&str, Runner)] = &[
                 git: task_kernel::git_read::git_ok,
             },
         )
-    }),
-    (trigger_groom::OBSERVE, |env, input| {
-        crate::triggers::groom_observe(&env.triggers(), input)
-    }),
-    (trigger_groom::FILE, |env, input| {
-        crate::triggers::file(&env.triggers(), input, crate::triggers::guard)
-    }),
-    (trigger_mimir::OBSERVE, |env, input| {
-        crate::triggers::mimir_observe(&env.triggers(), input)
-    }),
-    (trigger_mimir::FILE, |env, input| {
-        crate::triggers::file(&env.triggers(), input, crate::triggers::guard)
-    }),
-    (trigger_warden::OBSERVE, |env, input| {
-        crate::triggers::warden_observe(&env.triggers(), input)
-    }),
-    (trigger_warden::FILE, |env, input| {
-        crate::triggers::file(&env.triggers(), input, crate::triggers::warden_guard)
     }),
 ];
 

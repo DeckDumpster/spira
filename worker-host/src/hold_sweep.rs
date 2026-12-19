@@ -205,7 +205,7 @@ impl Hold<'_> {
             s.deadline
         );
         let reference = format!("hold-diagnosis:{bead}:{trigger}:{id}");
-        let labels = [cfg.scope_label.as_str(), cfg.warden_label.as_str()]
+        let labels = [cfg.scope_label.as_str(), cfg.mender_label.as_str()]
             .into_iter()
             .filter(|l| !l.is_empty())
             .collect::<Vec<_>>()

@@ -1252,7 +1252,7 @@ mod tests {
         )
     }
 
-    const OWN_AGENT_PERSONAS: &str = "[persona.builder]\nmodel = \"own-model\"\nagent = \"own-agent\"\n[persona.czar]\nmodel = \"czar-model\"\n";
+    const OWN_AGENT_PERSONAS: &str = "[persona.builder]\nmodel = \"own-model\"\nagent = \"own-agent\"\n[persona.mender]\nmodel = \"mender-model\"\n";
 
     #[test_id(toyktnm)]
     #[test]

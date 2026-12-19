@@ -2637,7 +2637,7 @@ pub(crate) mod verdict_run {
                 r.s.logf = Some(w.join("log"));
                 r.rune.builds = builds;
                 if !declared.is_empty() {
-                    r.rune.name = "czar".into();
+                    r.rune.name = "mender".into();
                 }
                 r.rune.env = declared.iter().map(|k| k.to_string()).collect();
                 if builds {
@@ -2671,20 +2671,23 @@ pub(crate) mod verdict_run {
 
     #[test_id(tq5h8cz)]
     #[test]
-    fn a_czar_launch_without_the_run_root_is_refused_before_the_model_starts_and_charges_no_attempt(
+    fn a_mender_launch_without_the_run_root_is_refused_before_the_model_starts_and_charges_no_attempt(
     ) {
         let err = session_launch(false, &["SPIRA_RUN"], None).unwrap_err();
         assert!(
-            err.contains("Harness") && err.contains("SPIRA_RUN") && err.contains("czar"),
+            err.contains("Harness") && err.contains("SPIRA_RUN") && err.contains("mender"),
             "{err}"
         );
     }
 
     #[test_id(tr9d3ka)]
     #[test]
-    fn a_czar_launch_carries_the_run_root_it_declares_and_a_builder_launch_does_not() {
-        let czar = session_launch(false, &["SPIRA_RUN"], Some("run/spira")).unwrap();
-        assert_eq!(czar.get("SPIRA_RUN").map(String::as_str), Some("run/spira"));
+    fn a_mender_launch_carries_the_run_root_it_declares_and_a_builder_launch_does_not() {
+        let mender = session_launch(false, &["SPIRA_RUN"], Some("run/spira")).unwrap();
+        assert_eq!(
+            mender.get("SPIRA_RUN").map(String::as_str),
+            Some("run/spira")
+        );
         let builder = session_launch(false, &[], Some("run/spira")).unwrap();
         assert!(
             !builder.contains_key("SPIRA_RUN") && !builder.contains_key("SPIRA_PROD"),
@@ -2741,7 +2744,7 @@ pub(crate) mod verdict_run {
             .map(|d| format!("sign_ins = \"claude:{}\"\n", d.display()))
             .unwrap_or_default();
         format!(
-            "[persona.builder]\nmodel = \"claude-x\"\n{key}[persona.czar]\nmodel = \"claude-x\"\n"
+            "[persona.builder]\nmodel = \"claude-x\"\n{key}[persona.mender]\nmodel = \"claude-x\"\n"
         )
     }
 
@@ -2914,7 +2917,7 @@ pub(crate) mod verdict_run {
 
     #[test_id(twlsmsg)]
     #[test]
-    fn a_builder_session_signs_in_from_its_runes_configured_directory_and_czar_does_not() {
+    fn a_builder_session_signs_in_from_its_runes_configured_directory_and_mender_does_not() {
         let root = testkit::TempDir::new("dwarf-signin");
         let dir = signed_in_dir(root.path());
         let over = builder_names(Some(&dir));
@@ -2923,8 +2926,8 @@ pub(crate) mod verdict_run {
             builder.get("CLAUDE_CONFIG_DIR"),
             Some(&dir.display().to_string())
         );
-        let czar = session_env_signed(root.path(), "czar", &over, None);
-        assert!(!czar.contains_key("CLAUDE_CONFIG_DIR"), "{czar:?}");
+        let mender = session_env_signed(root.path(), "mender", &over, None);
+        assert!(!mender.contains_key("CLAUDE_CONFIG_DIR"), "{mender:?}");
     }
 
     struct Specs(Mutex<Vec<SessionSpec>>, i32);
@@ -3053,7 +3056,7 @@ pub(crate) mod verdict_run {
         testkit::write_exe(&program, "#!/bin/sh\n");
         let program = program.display().to_string();
         let over = format!(
-            "[persona.builder]\nmodel = \"{model}\"\nagent = \"{program}\"\n[persona.czar]\nmodel = \"czar-model\"\n"
+            "[persona.builder]\nmodel = \"{model}\"\nagent = \"{program}\"\n[persona.mender]\nmodel = \"mender-model\"\n"
         );
         (program, over)
     }
@@ -3111,7 +3114,7 @@ pub(crate) mod verdict_run {
         assert_eq!(seen.len(), 1, "{seen:?}");
         assert_eq!(seen[0].0, program);
         assert_eq!(model_of(&seen[0].1), "own-model");
-        let (res, seen) = launch_of(root.path(), "czar", &over);
+        let (res, seen) = launch_of(root.path(), "mender", &over);
         res.unwrap();
         assert_eq!(seen.len(), 1, "{seen:?}");
         assert_ne!(seen[0].0, program);
@@ -3122,7 +3125,7 @@ pub(crate) mod verdict_run {
             "{:?}",
             seen[0].0
         );
-        assert_eq!(model_of(&seen[0].1), "czar-model");
+        assert_eq!(model_of(&seen[0].1), "mender-model");
     }
 
     #[test_id(tdpyfju)]
@@ -3406,7 +3409,7 @@ pub(crate) mod verdict_run {
                 (h.to_string(), format!("[executor.far]{t}"))
             });
         format!(
-            "{a_tail}[launch_profile.A]\n{a_head}agent = \"{}\"\nmodel = \"model-a\"\n\n[launch_profile.B]\nagent = \"{}\"\nmodel = \"model-b\"\n\n[persona.builder]\nmodel = \"persona-model\"\nlaunch_policy = {policy}\n{extra}\n[persona.czar]\nmodel = \"czar-model\"\n",
+            "{a_tail}[launch_profile.A]\n{a_head}agent = \"{}\"\nmodel = \"model-a\"\n\n[launch_profile.B]\nagent = \"{}\"\nmodel = \"model-b\"\n\n[persona.builder]\nmodel = \"persona-model\"\nlaunch_policy = {policy}\n{extra}\n[persona.mender]\nmodel = \"mender-model\"\n",
             at("agent-a"),
             at("agent-b"),
         )
@@ -3706,7 +3709,7 @@ pub(crate) mod verdict_run {
     /// A persona with no launch policy whose sessions run on the registered executor `far`, with `keys` as its own.
     fn far_persona_over(root: &Path, keys: &str) -> String {
         format!(
-            "[executor.far]\ncommand = [\"{}/far\"]\n[persona.builder]\nmodel = \"persona-model\"\nexecutor = \"far\"\n{keys}\n[persona.czar]\nmodel = \"czar-model\"\n",
+            "[executor.far]\ncommand = [\"{}/far\"]\n[persona.builder]\nmodel = \"persona-model\"\nexecutor = \"far\"\n{keys}\n[persona.mender]\nmodel = \"mender-model\"\n",
             root.join("adapters").display()
         )
     }
@@ -6575,13 +6578,13 @@ pub(crate) mod verdict_run {
     #[test_id(te12u6o)]
     #[test]
     fn a_single_flight_persona_with_one_live_declines_at_capacity() {
-        let (rc, lines) = at_live("warden", &[("RUNE_SINGLE_FLIGHT", "1")], 1);
+        let (rc, lines) = at_live("mender", &[("RUNE_SINGLE_FLIGHT", "1")], 1);
         assert_eq!(rc, Some(0));
         assert!(
             lines.iter().any(|l| l.contains("at capacity (1/1)")),
             "{lines:?}"
         );
-        let (_, lines) = at_live("warden", &[("RUNE_SINGLE_FLIGHT", "1")], 0);
+        let (_, lines) = at_live("mender", &[("RUNE_SINGLE_FLIGHT", "1")], 0);
         assert!(
             !lines.iter().any(|l| l.contains("at capacity")),
             "{lines:?}"

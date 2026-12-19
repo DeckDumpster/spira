@@ -53,7 +53,6 @@ Rune keys read from `<home>/runes/<rune>.rune` (see `conf.rs`, `Rune::from_vars`
 | `RUNE_BINS` | Comma-separated release binaries this rune's model has on PATH beside `model-bin/`, linked into `<run>/<bead>.bin/`. One the release does not ship refuses the start. | none |
 | `RUNE_REQUIRES_BUILD_SPEC` | Refuse a claimed bead whose text has no `## Build` section. | off |
 | `RUNE_HABITS` | Register the `habits` hooks. | off |
-| `RUNE_GROOM_ESCALATION_CHECK` | Verify escalations claimed in `<run>/groom.log` after the session. | off |
 | `RUNE_WORKING_EXITS` | Must be declared; names the ways a session may leave WORKING. | required |
 
 The session's model is not a rune key at launch: it is `persona.<rune>.model` in the config document
@@ -252,8 +251,7 @@ on disk. Otherwise it starts cold and notes why.
 **Verdict.** After the session, `verdict.rs` reads facts, never the session's word: whether a commit naming
 the bead exists on the branch or the landing refs within `SPIRA_VERDICT_WINDOW` commits; whether a
 submitted bead's own worktree still has uncommitted tracked changes; whether its close reason contains a
-phrase that admits unfinished work; and, for the grooming rune, whether each escalation claimed in the
-groom log has a matching ask. A failed check returns a submitted bead to REWORK and records a requeue cause.
+phrase that admits unfinished work. A failed check returns a submitted bead to REWORK and records a requeue cause.
 
 **Teardown.** `teardown.rs` runs once on every path after the claim. It stops the heartbeat, drops the
 fixture, removes the session's scratch directory, restores a stopped world, and gathers the inputs for
@@ -449,7 +447,7 @@ Unit tests sit beside each module and in `src/tests.rs`. They drive `Run` throug
 `ports.rs` (`Bd`, `Seam`, `Git`, `Exec`, `Launcher`, a clock and a sleep), so the claim loop, each
 post-claim release, the disposition table, the heartbeat decisions, brief rendering, the restricted
 environment, the settings JSON and the argv grammar are tested with recording fakes and no store, git or
-model. `mimir_brief_tests.rs` and `persona_tools_tests.rs` pin properties of the shipped runes.
+model. `persona_tools_tests.rs` pins a property of the shipped runes.
 
 Integration tests under `tests/` need the `integration` feature: `fences.rs` exercises the worktree hooks
 and session fences against real git repositories, `session_descendants.rs` and `session_tmp_ignored.rs` the process and scratch-directory handling.

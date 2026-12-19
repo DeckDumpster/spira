@@ -55,7 +55,7 @@ const CONFIG: &[(&str, &str)] = &[
     ("SPIRA_MAIN_HEALTH_ACTIVATION_GRACE_SECS", "60"),
     ("SPIRA_MAIN_HEALTH_FENCE_DEADLINE_SECS", "90"),
     ("SPIRA_INSTANCE", "it"),
-    ("SPIRA_WARDEN_LABEL", "warden"),
+    ("SPIRA_MENDER_LABEL", "mender"),
     ("SPIRA_HOME_REPO_SHIPS_RELEASE", "true"),
     ("SPIRA_SCOPE_LABEL", "scope"),
     (hs::HOME_REPO_KEY, "home-repo"),

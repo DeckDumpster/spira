@@ -150,7 +150,7 @@ pub struct State {
     /// Empty (never read) or `?` (the read failed) both compare unequal to nothing but
     /// themselves — [`decide::tip_moved`] treats either as "cannot tell", not as moved.
     /// Distinct from `committed` (`verdict_committed`'s own job: a commit naming this bead
-    /// ANYWHERE in the window, branch or landing refs, for the close/SOP/groom/eviction
+    /// ANYWHERE in the window, branch or landing refs, for the close/SOP/eviction
     /// checks that must see a prior session's work too): this field answers only "did THIS
     /// session's own turn move the branch" — the Unlanded/NoProgress split needs that
     /// narrower question, or a branch already ahead from an earlier session reads
@@ -172,7 +172,6 @@ pub struct State {
     pub wall_deadline: Option<i64>,
     pub rebase_conflicts: String,
     pub claim_head: String,
-    pub groom_lines_before: usize,
     /// The claim's stack proposal (design stacked-dependents-2026-09-28 §1): the certified
     /// tip of every prerequisite this claim was built on, keyed by prerequisite bead id.
     /// Empty for a claim that is not stacked on anything.
@@ -2404,16 +2403,6 @@ impl<'a> Run<'a> {
         // ---- exported for the commit guard and the session ----
         self.d.env.set("SPIRA_WORK", &wdisp);
         self.d.env.set("SPIRA_RUNE", self.f());
-        if self.f() == "czar" {
-            let class = self
-                .s
-                .claimed
-                .as_ref()
-                .and_then(|r| r.label_value("czar-class:"))
-                .unwrap_or_default();
-            self.d.env.set("SPIRA_CZAR_CLASS", &class);
-            self.d.env.set("SPIRA_CZAR_TRIGGER_BEAD", &bead);
-        }
 
         // ---- pre-session dirty files and the worktree's hooks ----
         let mut dirty = Vec::new();
@@ -2473,13 +2462,7 @@ impl<'a> Run<'a> {
             &dirty,
         )?;
 
-        // ---- the groom log, before ----
         self.s.session_epoch = self.now();
-        if self.rune.groom_escalation_check {
-            self.s.groom_lines_before = std::fs::read_to_string(self.run_dir().join("groom.log"))
-                .map(|t| t.lines().count())
-                .unwrap_or(0);
-        }
         self.check_stop()?;
 
         // ---- this session's own starting tip, read right before the model's turn (sp-1zxru-2) ----
@@ -2829,8 +2812,6 @@ impl<'a> Run<'a> {
             ("NO_BD", brief::no_bd_brief()),
             ("SPIRA_HOME", home.clone()),
             ("RUN", self.run_dir().display().to_string()),
-            ("MAX_BEADS", self.conf.s("SPIRA_MIMIR_MAX_BEADS")),
-            ("REMEDY_LABEL", self.conf.s("SPIRA_MIMIR_REMEDY_LABEL")),
             (
                 "SCOPE",
                 if scope.is_empty() {
@@ -2840,7 +2821,7 @@ impl<'a> Run<'a> {
                 },
             ),
         ];
-        // The tool placeholders (ASK, GROOM, INCIDENT, SOP, DEP): `work` verbs, since the
+        // The tool placeholders (ASK, INCIDENT, SOP, DEP): `work` verbs, since the
         // model has no bd-reaching tool (sp-st0mm).
         single.extend(brief::tool_tokens());
         // The model has no bd and no path into the release (sp-st0mm, sp-zf4q3): no prompt

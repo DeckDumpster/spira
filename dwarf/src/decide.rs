@@ -119,7 +119,7 @@ pub struct DispositionIn {
     pub submitted: bool,
     /// Did THIS session's own turn move the branch tip (sp-1zxru-2)? Distinct from
     /// `committed` (a commit naming this bead ANYWHERE in the window — the right question
-    /// for the close/SOP/groom/eviction checks, the wrong one here): a branch an earlier
+    /// for the close/SOP/eviction checks, the wrong one here): a branch an earlier
     /// session already moved reads `committed` forever, so the Unlanded/NoProgress split
     /// needs its own, narrower answer or a bead resumed enough times after a single real
     /// commit never again sees a no-progress exit (sp-iku03, sp-al5ng).
@@ -348,7 +348,7 @@ pub fn disposition(i: &DispositionIn) -> Disposition {
 }
 
 /// A restricted session handed its bead on by `work submit`: the row stands SUBMITTED. The
-/// close guards (prod-dirty, close-reason, groom escalation) judge this hand-on as they judge an
+/// close guards (prod-dirty, close-reason) judge this hand-on as they judge an
 /// unrestricted close; without it they never ran, since every session is restricted.
 pub fn builder_submitted(restricted: bool, row: Option<&spira_store::lc_state::Row>) -> bool {
     restricted && row.is_some_and(|r| r.state == "SUBMITTED")

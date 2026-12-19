@@ -1118,7 +1118,7 @@ mod tests {
     #[test_id(t0c4n8r)]
     #[test]
     fn a_persona_naming_no_executor_or_local_runs_on_local() {
-        let (_d, s) = spec("[persona.builder]\nmodel = \"m\"\n[persona.czar]\nmodel = \"m\"\nexecutor = \"local\"\n");
+        let (_d, s) = spec("[persona.builder]\nmodel = \"m\"\n[persona.mender]\nmodel = \"m\"\nexecutor = \"local\"\n");
         assert_eq!(resolve("builder", &s), Ok(None));
         assert_eq!(resolve("ops", &s), Ok(None));
         assert_eq!(resolve("absent", &s), Ok(None));

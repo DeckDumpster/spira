@@ -32,7 +32,6 @@ pub mod overrides;
 pub mod run;
 pub mod sentinel_call;
 pub mod store_unit;
-pub mod triggers;
 pub mod unit_usage;
 pub mod watch_mend;
 pub mod writer_grants;

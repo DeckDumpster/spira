@@ -119,11 +119,4 @@ impl Env {
             units: self.units.as_deref(),
         }
     }
-
-    pub fn triggers(&self) -> crate::triggers::Place<'_> {
-        crate::triggers::Place {
-            run_dir: &self.run_dir,
-            lc_socket: &self.lc_socket,
-        }
-    }
 }

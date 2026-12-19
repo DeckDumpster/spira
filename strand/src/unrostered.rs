@@ -138,15 +138,15 @@ mod tests {
     #[test_id(t8muo5x)]
     #[test]
     fn a_ready_bead_for_an_unrostered_persona_is_reported_naming_it() {
-        let s = store(r#"[{"id":"sp-a","status":"open","labels":["warden-sweep"]}]"#);
+        let s = store(r#"[{"id":"sp-a","status":"open","labels":["mender-calls"]}]"#);
         let ps = [
             persona("builder", "plan", true),
-            persona("warden", "warden-sweep", false),
+            persona("mender", "mender-calls", false),
         ];
         let r = rows(&one("sp-a"), &s, &ps, &[]);
         assert_eq!(r.len(), 1);
         assert!(
-            r[0].detail.contains("warden (not in spira.runes)"),
+            r[0].detail.contains("mender (not in spira.runes)"),
             "{}",
             r[0].detail
         );
@@ -155,8 +155,8 @@ mod tests {
     #[test_id(tkemaup)]
     #[test]
     fn a_rostered_match_is_not_reported() {
-        let s = store(r#"[{"id":"sp-a","status":"open","labels":["warden-sweep"]}]"#);
-        let ps = [persona("warden", "warden-sweep", true)];
+        let s = store(r#"[{"id":"sp-a","status":"open","labels":["mender-calls"]}]"#);
+        let ps = [persona("mender", "mender-calls", true)];
         assert!(rows(&one("sp-a"), &s, &ps, &[]).is_empty());
     }
 

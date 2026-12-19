@@ -580,10 +580,7 @@ fn a_session_just_started_is_reported_and_waited_for_and_a_live_one_acts_on_noth
 #[test_id(tsniqsu)]
 #[test]
 fn an_answered_trip_executes_each_verdict_step_by_step_and_is_not_tripped_again() {
-    let cases = [
-        (VerdictKind::Split, "groomer"),
-        (VerdictKind::Rewrite, "skuld"),
-    ];
+    let cases = [(VerdictKind::Rewrite, "skuld")];
     for (kind, persona) in cases {
         let mut run = run(tripped());
         run.observed.cases.insert(trip_stem(), case_view(NOW + 900, Some(verdict(kind)), &[]));
@@ -607,6 +604,18 @@ fn an_answered_trip_executes_each_verdict_step_by_step_and_is_not_tripped_again(
         let again = run.pass(NOW + 1600, ok);
         assert_eq!(again.names(), [OBSERVE], "the handled trip is not tripped or started again");
     }
+}
+
+#[test_id(tsp1t3q)]
+#[test]
+fn a_split_verdict_asks_the_concierge_holds_the_item_and_files_nothing() {
+    let mut run = run(tripped());
+    run.observed.cases.insert(trip_stem(), case_view(NOW + 900, Some(verdict(VerdictKind::Split)), &[]));
+    let got = run.pass(NOW + 1000, ok);
+    let mail = &got.mails()[0];
+    assert_eq!((mail.mailbox.as_str(), mail.class.as_deref(), mail.bead.as_deref()), ("concierge", None, Some("sp-x")));
+    assert!(got.mails().len() == 1 && got.stores().iter().all(|s| s[2] != "file"), "{:?}", got.stores());
+    assert!(got.stores().iter().any(|s| s[..3] == ["hold", "sp-x", "ask"].map(String::from)), "{:?}", got.stores());
 }
 
 #[test_id(tsh0u82)]
