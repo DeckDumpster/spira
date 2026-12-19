@@ -66,9 +66,9 @@ the environment only: `SPIRA_BATCHER_ROUND_SLOTS` (default `SPIRA_BATCH_MAXPAR` 
 | branches `spira/batcher-attr/<repo>-<round>...` in the repository | temporary refs for rerun trees, removed after the round |
 | lines `QUEUE ROUND-PAUSE` and `QUEUE ROUND-PAUSE-LIFT` in `<run>/landing.log` | who set or lifted a pause, why, and how long it stood |
 
-Before a local round lands, `seeds::before_landing` (run by `worker-git`'s land effect) plays the next
+A local round's seeds play beside its suites: `worker-git`'s corpus and certify effects start `batcher seeds` (`seeds::before_landing`) as a unit of its own for the round's tree, and the certify unit runs `batcher seeds-gate`, which waits for that unit's verdict file by an inotify event under one deadline, then runs `queue round certify` only on `ok`. A green round lands at once; neither an effect nor the landing waits for the seeds. They play the next
 `SPIRA_SIM_SEEDS` seeds of each world in `SPIRA_SIM_SCENARIOS` with the simulator built in the round's tree. A seed that
-fails is played again on the base without the round's members. If the base passes it, the round is red: the land refuses,
+fails is played again on the base without the round's members. If the base passes it, the round is red: the certify leg fails,
 naming the scenario, the promise and the seed, and nothing is filed. If the base fails it too, the round goes on and one
 job is filed for the scenario and promise (`incident.sh file`, its reference `sim-mistake:<scenario>:<promise>`), so a later
 seed breaking the same promise in the same world is a note on the open job. At most `SPIRA_SIM_FILE_MAX` are filed in a

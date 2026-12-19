@@ -1250,7 +1250,68 @@ pub fn corpus(p: &Ports, input: &str) -> Result<String, String> {
         &repo.base,
         &leg.batch,
     );
-    start_unit(p.units, bl::NAME, &leg.unit, argv, home_vars(&env), None)
+    let started = start_unit(p.units, bl::NAME, &leg.unit, argv, home_vars(&env), None)?;
+    start_seeds(p, &env, &leg)?;
+    Ok(started)
+}
+
+/// The round's seeded runs play in a unit of their own beside its suites; [`seeds_gated`] holds
+/// the certify leg for the verdict file the unit writes.
+fn start_seeds(p: &Ports, env: &Env, leg: &Leg) -> Result<(), String> {
+    if leg.batch.is_empty() || leg.wt.is_empty() || leg.base.is_empty() {
+        return Ok(());
+    }
+    let file = seeds::verdict_file(&env.run, &leg.batch);
+    let head = io::head_of(Path::new(&leg.wt))?;
+    let said = std::fs::read_to_string(&file).unwrap_or_default();
+    if said
+        .lines()
+        .next()
+        .is_some_and(|l| l.ends_with(&format!(" {head}")))
+    {
+        return Ok(());
+    }
+    std::fs::create_dir_all(file.parent().unwrap_or(&file))
+        .and_then(|()| std::fs::write(&file, format!("playing {head}\n")))
+        .map_err(|e| format!("{}: {e}", file.display()))?;
+    let batcher = spira_config::release_env::tool("batcher")?;
+    let argv = vec![
+        batcher,
+        "seeds".into(),
+        leg.repo.clone(),
+        "--wt".into(),
+        leg.wt.clone(),
+        "--base".into(),
+        leg.base.clone(),
+        "--batch".into(),
+        leg.batch.clone(),
+        "--round-vm".into(),
+        env.round_vm.display().to_string(),
+    ];
+    let key = format!("{}.seeds", leg.unit);
+    start_scope(p.units, bl::NAME, &key, argv, home_vars(env), None).map(drop)
+}
+
+/// `argv`, held behind the seeds' verdict for this tree: the wait happens in the unit, never in
+/// the effect that starts it.
+fn seeds_gated(env: &Env, leg: &Leg, argv: Vec<String>) -> Result<Vec<String>, String> {
+    if leg.batch.is_empty() || leg.wt.is_empty() || leg.base.is_empty() {
+        return Ok(argv);
+    }
+    let head = io::head_of(Path::new(&leg.wt))?;
+    let wall = seeds::Plan::from_config().map_or(0, |p| p.wall.as_secs()) + 60;
+    Ok([
+        spira_config::release_env::tool("batcher")?,
+        "seeds-gate".into(),
+        seeds::verdict_file(&env.run, &leg.batch)
+            .display()
+            .to_string(),
+        head,
+        wall.to_string(),
+    ]
+    .into_iter()
+    .chain(argv)
+    .collect())
 }
 
 fn corpus_argv(
@@ -1399,7 +1460,12 @@ pub fn rebase_stale(p: &Ports, input: &str) -> Result<String, String> {
 /// `queue round certify <batch> <repo>`, as a unit: the repo's own testenv or the gate.
 pub fn certify(p: &Ports, input: &str) -> Result<String, String> {
     let (env, leg) = ((p.env)()?, leg(bl::CERTIFY, input)?);
-    let argv = bl::certify_argv(&env.queue_bin.display().to_string(), &leg);
+    start_seeds(p, &env, &leg)?;
+    let argv = seeds_gated(
+        &env,
+        &leg,
+        bl::certify_argv(&env.queue_bin.display().to_string(), &leg),
+    )?;
     start_scope(p.units, bl::NAME, &leg.unit, argv, home_vars(&env), None)
 }
 
@@ -1439,26 +1505,8 @@ pub fn base_moved_landed(
 
 /// `queue round land`, retried while another operation holds the lock; a refusal is an `Err`.
 pub fn land(p: &Ports, input: &str) -> Result<String, String> {
-    land_after(p, input, &seeds::before_landing)
-}
-
-type Before<'a> = &'a dyn Fn(&Env, &io::Repo, &std::path::Path, &str, &str) -> Result<(), String>;
-
-/// [`land`], with `before` as the step that runs ahead of `queue round land`.
-pub fn land_after(p: &Ports, input: &str, before: Before) -> Result<String, String> {
     let (env, leg) = ((p.env)()?, leg(bl::LAND, input)?);
     let repo = repo_of(p, &env, &leg)?;
-    if !leg.wt.is_empty() && !leg.base.is_empty() {
-        io::land_step(&env, &leg.batch, "seeding", || {
-            before(
-                &env,
-                &repo,
-                std::path::Path::new(&leg.wt),
-                &leg.base,
-                &leg.batch,
-            )
-        })?;
-    }
     let run = (p.land)(&env, &repo, &leg.batch)?;
     if io::land_base_moved(run.code) {
         eprintln!(
