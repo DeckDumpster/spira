@@ -192,6 +192,8 @@ pub fn fenced(name: &str, labels: &str, scope: &str) -> Result<(), Vec<String>> 
 
 /// Converted old jobs one shipping pass uploads.
 pub const LAKE_OLD_BATCH: usize = 100;
+/// Most raw logs one ship-pass removes; a backlog drains over several passes.
+pub const LAKE_REMOVE_BATCH: usize = 500;
 pub const DEFAULT_TRACE_MARK: &str = "=== spira attempt";
 
 /// conf.sh's resolution, with dwarf.sh's inline defaults.

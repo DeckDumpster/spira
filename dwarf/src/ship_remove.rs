@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::Ordering;
 
 use crate::ship_pass::{self, Attempt, Host, Jobs, Pass};
 
@@ -191,7 +192,7 @@ pub(crate) fn run(host: &Host, jobs: &mut Jobs, out: &mut Pass, err: &mut dyn Wr
         .map(|(id, _)| id.clone())
         .collect();
     jobs.load(&asked);
-    for (id, files) in logs {
+    'beads: for (id, files) in logs {
         let mut bead = Bead {
             host,
             id: &id,
@@ -201,6 +202,10 @@ pub(crate) fn run(host: &Host, jobs: &mut Jobs, out: &mut Pass, err: &mut dyn Wr
             stage: dir.join(ship_pass::STAGE).join(format!("{id}.rm")),
         };
         for file in files {
+            if out.removed >= host.remove_per_pass || host.stop.load(Ordering::Relaxed) {
+                let _ = std::fs::remove_dir_all(&bead.stage);
+                break 'beads;
+            }
             match judge(&mut bead, &file) {
                 Ok(()) => match std::fs::remove_file(host.run.join(&file)) {
                     Ok(()) => {

@@ -225,6 +225,10 @@ fn run_ship_files(args: &[String]) -> i32 {
 
 fn run_ship_pass(_args: &[String]) -> i32 {
     use state_store_sqlite::durability::put::{Dest, S3Creds, Uploader};
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    for sig in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
+        let _ = signal_hook::flag::register(sig, stop.clone());
+    }
     let host = || -> Result<dwarf::ship_pass::Host, String> {
         let url = spira_config::process::cfg("SPIRA_LAKE_URL")?;
         let dest = Dest::parse(&url).map_err(|e| format!("SPIRA_LAKE_URL: {e}"))?;
@@ -254,6 +258,8 @@ fn run_ship_pass(_args: &[String]) -> i32 {
                 .unwrap_or_else(|| conf::DEFAULT_TRACE_MARK.to_string()),
             prefix: spira_config::process::cfg("SPIRA_ID_PREFIX")?,
             old_per_pass: conf::LAKE_OLD_BATCH,
+            remove_per_pass: conf::LAKE_REMOVE_BATCH,
+            stop: stop.clone(),
             home_repo: spira_config::process::cfg("SPIRA_HOME_REPO")?,
             size: Box::new(lake_object_size),
             uploader: Uploader {
