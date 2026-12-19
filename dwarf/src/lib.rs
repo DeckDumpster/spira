@@ -24,6 +24,7 @@ pub mod escape;
 pub mod executor;
 pub mod fast_tier;
 pub mod fence;
+pub mod lake_classes;
 pub mod ledger;
 pub mod mailbox;
 pub mod naming;
