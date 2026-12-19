@@ -78,7 +78,7 @@ const USAGE_TEXT: &str = "usage: spira-claim attempts <bead> [--events F] [--jso
        spira-claim republish-dependents --changed a,b                     (judge and publish the records waiting on or under them)
        spira-claim unpoison --bead ID [--bead ID...] --cause TEXT [--dry-run]
                             [--credit SLUG] [--actor NAME] [--poison-at N]   (the one writer: DESIGN.md §8)
-       spira-claim deadlocked [--apply] --merge-status F [--actor NAME]     (§9; the git check is groomer's)
+       spira-claim deadlocked [--apply] --merge-status F [--actor NAME]     (§9; the caller does the git check)
        spira-claim write-event <bead> <event-type> [cause]                 (lib.sh _bump_write_event_try's one INSERT; wave 4.18)
        spira-claim count-events <bead> <event-type>                        (lib.sh _counter_events_query: raw COUNT(*), no exemption)
        spira-claim rejections <bead>                                       (JSON: how many times the bead was rejected, and the recorded detail)
@@ -2028,7 +2028,7 @@ fn cmd_unpoison(a: &Args, env: &Env) -> Outcome {
     }
 }
 
-/// `deadlocked`'s merge-status input comes from `groomer deadlocked`, which does the git
+/// `deadlocked`'s merge-status input comes from the caller, which does the git
 /// legwork this binary deliberately does not (DESIGN.md §7, §9). The write is unpoison's
 /// `Live`, reused rather than duplicated, so a lift is provably the same call.
 fn cmd_deadlocked(a: &Args, env: &mut Env) -> Outcome {
@@ -2046,7 +2046,7 @@ fn cmd_deadlocked(a: &Args, env: &mut Env) -> Outcome {
         Ok(c) => c,
         Err(e) => return Outcome::cannot_tell(e),
     };
-    let actor = a.get("--actor").unwrap_or("groomer").to_string();
+    let actor = a.get("--actor").unwrap_or("operator").to_string();
     let st = match store(a) {
         Ok(s) => s,
         Err(e) => return Outcome::usage(e),

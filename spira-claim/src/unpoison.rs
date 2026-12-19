@@ -227,7 +227,7 @@ fn one(o: &Opts, t: Thresholds, w: &mut dyn World, id: &str, out: &mut String) -
 
     let mut warns: Vec<String> = Vec::new();
 
-    // (credit) groomer's harness credit, before the floor so the fold floors it away.
+    // (credit) the harness credit, before the floor so the fold floors it away.
     if let Some(slug) = &o.credit {
         if let Err(e) = w.write_event(id, fact_kind::REQUEUED, &format!("unjudged-{slug}")) {
             return fail(

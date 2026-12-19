@@ -15,7 +15,6 @@ The detectors, by the name the sentinel runs them under (`<name>-check`):
 | Detector | Finds | Does |
 |---|---|---|
 | `throttle` | Landing queue depth over its limit | Writes the throttle stamp while the queue drains and lifts it after; a deep queue that is not draining is not throttled. Reads refs in the home repository's repo-map checkout, and refuses to run when the map names none. |
-| `czar-outcome` | A Czar trigger bead nobody claimed within `SPIRA_CZAR_UNCLAIMED_MINS`, or one that was handed on while its condition still stands after `SPIRA_CZAR_OUTCOME_MINS` | Raises it, as `incident:czar-unclaimed-<id>` or `incident:czar-not-cleared-<id>`. The Czar closing a trigger shows the Czar ran, not that the condition cleared. |
 | `pr-stall` | A certified pr-mode bead with no pull request | A certified pr-mode bead older than the stall window: raise. |
 | `lock-holders` | In a stalled queue, a held landing, gate or queue lock, unless every held lock is a live `round` verb of its repository's open round | Raises it once for the stall, naming each lock and its record (priority 1 when a recorded holder is dead or missing); clears it when the stall ends. Reads refs in the home repository's repo-map checkout, and refuses to run when the map names none. |
 | `release-skew` | Running programs from a release other than the active one | Raises it. |
@@ -56,8 +55,7 @@ Library modules beyond the detectors: `sweep` (`collect`, `escalate`, `cfg`), `i
 `host_section` and `host_real`, `pressure_topic`, `failed_units`, `cpu_throttle`, `disk_mem`, `fsstat`,
 `gate_wait`, `lapsed`, `branch_guard`, `ctrl_gate`, `deadline`, `env`, `lc`, `log`, `process`.
 
-Other detector keys: `SPIRA_PR_STALL_MINS` (`pr-stall`); `SPIRA_CZAR_LABEL` and
-`SPIRA_CZAR_OUTCOME_LOOKBACK_HOURS` (`czar-outcome`); `SPIRA_RELEASE_SKEW_MAX_SECS` and
+Other detector keys: `SPIRA_PR_STALL_MINS` (`pr-stall`); `SPIRA_RELEASE_SKEW_MAX_SECS` and
 `SPIRA_RELEASE_SKEW_DWARF_MAX_SECS` (`release-skew`); `SPIRA_DEPLOY_FAULT_RETRY_SECS` (`deploy-fault`);
 `SPIRA_SCCACHE_WEDGE_MINS` (`sccache-wedge`); `SPIRA_CONDITIONS_MAX_FILE` (the number
 of conditions raised per pass). The sweep's own limits include `SPIRA_DRAIN_WARN_MINS`,
@@ -166,7 +164,7 @@ declined by `ctrl_gate` before its detector acts.
 | A finding's cause is suspended in the control file | Logged and not raised. |
 | A clear fails | `<reference> ended but was not cleared: <error>`; the alarm stays listed and is tried again. |
 | The store does not answer whether a bead holds a condition | Logged once per distinct error; the condition is neither raised nor closed. |
-| The store is unreachable for `throttle`, `pr-stall` or `czar-outcome`; units cannot be listed for `release-skew` | The check logs `skipped` with the reason and changes nothing. |
+| The store is unreachable for `throttle` or `pr-stall`; units cannot be listed for `release-skew` | The check logs `skipped` with the reason and changes nothing. |
 | An activation retry cannot proceed (release not accepted, lock held, the retry fails) | The reason is logged and carried in the alarm; the fault marker stays. |
 | Units cannot be listed | `sccache-wedge` logs skipped and clears nothing. |
 | The pressure band cannot be recorded, or a pressure file lacks its line | An error naming the file; with the broker down the pass returns and a later pass publishes the crossing. |
@@ -174,7 +172,7 @@ declined by `ctrl_gate` before its detector acts.
 ## How it is tested
 
 Every module has unit tests on scripted readings and temp directories; raises and clears are captured by a
-per-thread recorder in `incident.rs` in place of a broker. The larger sets: `probes` (60), `sweep/escalate` (19), `sweep/collect` (19), `pr_stall` (18), `release_skew` (16), `czar_outcome` (15),
+per-thread recorder in `incident.rs` in place of a broker. The larger sets: `probes` (60), `sweep/escalate` (19), `sweep/collect` (19), `pr_stall` (18), `release_skew` (16),
 `cpu_throttle` (12), `failed_units` (12), `gate_wait` (11), `throttle` (11), `drift` (10),
 `branch_guard` (9), `incident` (5), `conditions` (8).
 

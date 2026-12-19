@@ -933,7 +933,7 @@ mod tests {
     fn rune_partitions_dedupes_and_skips_unlabelled() {
         let ws = testkit::TempDir::new("spira-config-runes-partitions");
         write_rune(&ws, "builder", "RUNE_LABELS=spira,plan\n");
-        write_rune(&ws, "czar", "RUNE_LABELS=spira,plan\n");
+        write_rune(&ws, "spike", "RUNE_LABELS=spira,plan\n");
         write_rune(
             &ws,
             "sentry",

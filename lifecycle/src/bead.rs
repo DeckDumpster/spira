@@ -6183,7 +6183,7 @@ mod tests {
             let mut r = row(state);
             r.tip = Some("1111111111111111111111111111111111111111".into());
             r.holder = Some("dwarf-x@1.2".into());
-            r.persona = Some("warden".into());
+            r.persona = Some("mender".into());
             r.lease_until = Some(9_999_999_999);
             r
         };

@@ -379,7 +379,7 @@ const COMPONENTS: &[ComponentDef] = &[
         "intent",
         "intent",
         None,
-        &["concierge", "intake.gh", "intake.filings", "trigger.groom"],
+        &["concierge", "intake.gh", "intake.filings"],
         &[],
     ),
     component(

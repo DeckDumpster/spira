@@ -232,7 +232,7 @@ lost compare is reported as refused ("lost the race to another writer"); the cal
 A caller verb is the same thing with the bookkeeping done: `with_row` reads the row, the verb builds the event
 kind from its arguments, and the event goes in under the state and version just read. The actor must be one
 word of at most 128 characters; each verb has a default (`sentinel` for holds and releases, `lifecycle-cert`
-for `certify`, `groomer` for `supersede`, `hel` for `content-on-base`).
+for `certify`, `operator` for `supersede`, `hel` for `content-on-base`).
 
 ### Holds, asks and replies
 

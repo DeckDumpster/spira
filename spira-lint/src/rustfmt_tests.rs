@@ -151,7 +151,7 @@ const LITERAL_LINT: [&str; 2] = [
     r##"fn t() {
     // literal-ok: test fixture label
     assert!(names_an_operator("needs-rXan"), "the matcher must flag an operator-named label before it is believed silent");
-    assert_eq!(trigger_labels("spira", "mimir-sweep"), "spira,mimir-sweep"); // literal-ok: test fixture value, not a default
+    assert_eq!(trigger_labels("spira", "spike-sweep"), "spira,spike-sweep"); // literal-ok: test fixture value, not a default
 }
 "##,
     r##"fn t() {
@@ -160,7 +160,7 @@ const LITERAL_LINT: [&str; 2] = [
         names_an_operator("needs-rXan"),
         "the matcher must flag an operator-named label before it is believed silent"
     );
-    assert_eq!(trigger_labels("spira", "mimir-sweep"), "spira,mimir-sweep"); // literal-ok: test fixture value, not a default
+    assert_eq!(trigger_labels("spira", "spike-sweep"), "spira,spike-sweep"); // literal-ok: test fixture value, not a default
 }
 "##,
 ];

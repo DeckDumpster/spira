@@ -175,7 +175,7 @@ pub fn reconciler_fixture(k: &str) -> Option<&'static str> {
         "SPIRA_NO_PROGRESS_BREAKER_CLAIMS" | "SPIRA_NO_PROGRESS_BREAKER_WINDOW_MINUTES" => "3",
         "SPIRA_HOLD_DIAGNOSIS_DEADLINE_SECS" => "77",
         "SPIRA_HOLD_DIAGNOSIS_FALLBACK" => "0",
-        "SPIRA_WARDEN_LABEL" => "warden-q",
+        "SPIRA_MENDER_LABEL" => "mender-q",
         "SPIRA_SCOPE_LABEL" => "q",
         "SPIRA_DISK_FLOOR_PCT" => "11",
         "SPIRA_UNTAGGED_IMAGES_MAX" => "19",

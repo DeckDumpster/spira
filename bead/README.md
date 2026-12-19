@@ -29,7 +29,6 @@ Programs: `bead`, and `bdsim`, a test stand-in that answers bead-store subcomman
 | `dep add\|remove <id> <dep> [--type …]`, `dep epic-edges`, `dep convert` | Dependency edges. |
 | `lint [--all \| <id>…]`, `contract` | Checks beads against the contract; prints the contract. |
 | `event <kind> <target\|-> <title> [detail]` | Records a rate-limited operational event. |
-| `czar-fence <class>` | Exit 0 act, 1 shadow, 2 otherwise, for a class of escalation. |
 
 Library modules: `guard` (the write guards the content door applies), `filing`, `bdq` (argument
 classifiers), `claimdesc` (the description hash a claim records), `door`, `lc`, `event`, `identity`,
@@ -107,10 +106,7 @@ for a new cover sheet.
 3. The state-verb fence: `close`, `reopen`, `defer`, `undefer` and a status-moving `update` are refused,
    because a bead's state is its lifecycle row's. `SPIRA_BDQ_STATE_WRITE=<reason>` admits the write and the
    override is logged.
-4. The czar fence: a czar session with an escalation class set may reopen a bead, or update or close any
-   bead but its own trigger, only while that class's stage (`SPIRA_CZAR_STAGE_<CLASS>`) reads `act`. An
-   unset stage is `shadow`.
-5. The claimed-description check: an `update` that edits the title or description of a bead a dwarf holds
+4. The claimed-description check: an `update` that edits the title or description of a bead a dwarf holds
    is refused without `--force-claimed "<reason>"`, because the holder read the bead once, at claim.
 
 **Dependency edges.** `dep add` with a `blocks` type reads the target first. An epic closes only when its
@@ -163,8 +159,6 @@ timestamp is always the wall clock. Key files older than twice the window are pr
 | `event` with `SPIRA_RUN` unset or empty | `spira_event: SPIRA_RUN resolved empty — refusing rather than drop the event` | 2 | Run under the loaded config. |
 | `dep convert` on a non-epic | `bead: dep convert: refusing — <id> is not an epic` | 1 | Name an epic. |
 | Store client cannot be built | `bead: <error>` | 90 | Fix the socket configuration. |
-| `czar-fence` in shadow | `czar-fence: <class> is shadow — mutation refused (SPIRA_CZAR_STAGE_<CLASS>=act to enable)` | 1 | Set the stage to `act`. |
-| `czar-fence` with an unknown stage | `czar-fence: unknown stage <s> in SPIRA_CZAR_STAGE_<CLASS> (shadow or act)` | 2 | Fix the key. |
 
 ## How it is tested
 

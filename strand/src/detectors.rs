@@ -286,7 +286,7 @@ fn livelock_rows(
     if reg.map_present() {
         let valid: HashSet<String> = reg.names().into_iter().collect();
         for b in all {
-            if held.contains(&b.id) || b.has(&cfg.groom_ask_label) {
+            if held.contains(&b.id) {
                 continue;
             }
             let repo_labels: Vec<&str> = b
@@ -1016,7 +1016,6 @@ mod tests {
     fn livelock_report(map: &str, held: &[&str], asks: &str, ci: &str, all: &str) -> String {
         let cfg = Config {
             ci_label: "ci-wait".into(),
-            groom_ask_label: "groomed-ask".into(),
             ..Config::test_fixture()
         };
         let reg = Registry::new(
@@ -1062,12 +1061,11 @@ mod tests {
     // covers: UC-ops-detection-remediation-29
     #[test_id(tu91alm)]
     #[test]
-    fn a_repo_label_outside_the_map_is_unmapped_unless_the_bead_is_held_or_groom_asked() {
+    fn a_repo_label_outside_the_map_is_unmapped_unless_the_bead_is_held() {
         let all = r#"[
             {"id":"sp-m1","labels":["repo:pushrepo"]},
             {"id":"sp-m2","labels":["repo:bogus"]},
             {"id":"sp-m3","labels":["repo:bogus"]},
-            {"id":"sp-m4","labels":["repo:bogus","groomed-ask"]},
             {"id":"sp-m5","labels":["plan"]}]"#;
         let out = livelock_report(MAP, &["sp-m3"], "[]", "[]", all);
         assert_eq!(out.lines().count(), 1, "{out}");

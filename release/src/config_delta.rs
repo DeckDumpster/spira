@@ -1513,17 +1513,17 @@ mod retire_tests {
         )
         .unwrap();
         let live: Table = "[persona.builder]\nclaude_config_dir = [\"/a\", \"/b\"]\n\
-            [persona.czar]\nclaude_config_dir = \"/c\"\n\
-            [persona.mimir]\ntool = \"agy\"\nclaude_config_dir = \"/d\"\n\
-            [persona.warden]\nmodel = \"m\"\n\
+            [persona.spike]\nclaude_config_dir = \"/c\"\n\
+            [persona.pilgrim]\ntool = \"agy\"\nclaude_config_dir = \"/d\"\n\
+            [persona.mender]\nmodel = \"m\"\n\
             [tool.agy]\ncommand = [\"agy\"]\nsignin = \"agy-home\"\n"
             .parse()
             .unwrap();
         let (_, post, undo) = apply(std::slice::from_ref(&live), &delta, &[], false).unwrap();
         let want: Table = "[persona.builder]\nsign_ins = [\"claude:/a\", \"claude:/b\"]\n\
-            [persona.czar]\nsign_ins = [\"claude:/c\"]\n\
-            [persona.mimir]\nsign_ins = [\"agy:agy-home\"]\n\
-            [persona.warden]\nmodel = \"m\"\n\
+            [persona.spike]\nsign_ins = [\"claude:/c\"]\n\
+            [persona.pilgrim]\nsign_ins = [\"agy:agy-home\"]\n\
+            [persona.mender]\nmodel = \"m\"\n\
             [tool.agy]\ncommand = [\"agy\"]\n"
             .parse()
             .unwrap();
@@ -1534,7 +1534,7 @@ mod retire_tests {
             get(&live, "tool.agy.signin")
         );
         for key in ["claude_config_dir", "tool"] {
-            let path = format!("persona.mimir.{key}");
+            let path = format!("persona.pilgrim.{key}");
             assert_eq!(get(&back[0], &path), get(&live, &path));
         }
         assert_eq!(get(&back[0], "persona.builder.sign_ins"), None);

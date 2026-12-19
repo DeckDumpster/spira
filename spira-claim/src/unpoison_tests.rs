@@ -454,7 +454,7 @@ fn credit_written_before_floor_and_not_counted() {
     let mut f = poisoned_a();
     let mut o = opts(&["sp-a"]);
     o.credit = Some("yield-headless".into());
-    o.actor = "groomer".into();
+    o.actor = "operator".into();
     let (code, out) = run(&o, &mut f);
     assert_eq!(code, EXIT_OK, "{out}");
     assert_eq!(
@@ -472,7 +472,7 @@ fn credit_written_before_floor_and_not_counted() {
     // Same second as the floor, so it is floored away and credits nothing later.
     let l = events::fold("sp-a", &f.events);
     assert_eq!((l.attempts, l.legacy_credits), (0, 0));
-    assert!(f.notes[0].1.contains("(groomer;"), "{:?}", f.notes);
+    assert!(f.notes[0].1.contains("(operator;"), "{:?}", f.notes);
 
     // A refused bead gets no credit written.
     let mut f = Fake::new()

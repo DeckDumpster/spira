@@ -1,5 +1,5 @@
 //! `deadlocked` against an in-memory world. No store, no git — the merge-status a real
-//! `groomer deadlocked` would compute is simply asserted as input (`Candidate.ok`).
+//! the caller would compute is simply asserted as input (`Candidate.ok`).
 
 use super::*;
 use crate::unpoison::BeadRecord;
@@ -145,7 +145,7 @@ fn cand(id: &str, ok: bool, why: &str) -> Candidate {
 fn opts(apply: bool) -> Opts {
     Opts {
         apply,
-        actor: "groomer".into(),
+        actor: "operator".into(),
     }
 }
 

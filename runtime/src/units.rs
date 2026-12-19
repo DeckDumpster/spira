@@ -3757,7 +3757,7 @@ mod tests {
     #[test]
     fn a_unit_name_carries_its_task_and_key_and_parses_back() {
         let cases = [
-            ("czar-pass", "round/7"),
+            ("land-pass", "round/7"),
             ("a_b", "k"),
             ("x", "ünï code"),
             ("land.round", "2026-11-03T04:20:00Z"),
@@ -3780,8 +3780,8 @@ mod tests {
             );
         }
         assert_eq!(
-            unit_name("czar-pass", "r7").unwrap(),
-            "spira-run-czar_2dpass-r7.service"
+            unit_name("land-pass", "r7").unwrap(),
+            "spira-run-land_2dpass-r7.service"
         );
     }
 
@@ -3800,8 +3800,8 @@ mod tests {
     #[test_id(t2cpre0)]
     #[test]
     fn sp_li4zys_a_dwarf_names_its_rune_its_line_and_its_cgroup() {
-        let own = "spira-run-sentinel_2dcall-czar_2descape_2d1794009721297_2d1.service";
-        assert_eq!(dwarf_rune(own).as_deref(), Some("czar-escape"));
+        let own = "spira-run-sentinel_2dcall-mender_2descape_2d1794009721297_2d1.service";
+        assert_eq!(dwarf_rune(own).as_deref(), Some("mender-escape"));
         assert_eq!(dwarf_rune("spira-dwarf-builder-17.service"), None);
         assert_eq!(
             dwarf_rune("spira-run-sentinel_2dpass-builder_2d1_2d2.service"),
@@ -3809,7 +3809,8 @@ mod tests {
             "not sentinel-call's"
         );
         assert!(
-            is_dwarf_of(own, "czar-escape", "czar-escape") && !is_dwarf_of(own, "czar", "czar")
+            is_dwarf_of(own, "mender-escape", "mender-escape")
+                && !is_dwarf_of(own, "mender", "mender")
         );
         assert!(
             is_dwarf_of("spira-dwarf-brokk-17.service", "builder", "brokk")
@@ -3874,7 +3875,7 @@ mod tests {
         for n in [
             own.as_str(),
             "spira-dwarf-builder-17.service",
-            "spira-dwarf-czar-escape-1-prod.service",
+            "spira-dwarf-mender-escape-1-prod.service",
         ] {
             assert!(
                 is_dwarf_unit(n) && dwarf_globs().iter().any(|g| glob_match(g, n)),
@@ -3883,7 +3884,7 @@ mod tests {
         }
         for n in [
             "spira-dwarf-x.scope",
-            "spira-run-czar_2dpass-r7.service",
+            "spira-run-land_2dpass-r7.service",
             "spira-runtime.service",
         ] {
             assert!(!is_dwarf_unit(n), "{n}");
@@ -3945,14 +3946,14 @@ mod tests {
     #[test]
     fn a_task_recognises_its_own_unit_ran_and_no_other() {
         let ran = UnitRan {
-            handle: UnitHandle::of("czar-pass", "r7").unwrap(),
+            handle: UnitHandle::of("land-pass", "r7").unwrap(),
             exit: Exit::Code(0),
             duration_ms: 5,
         };
         let back = UnitRan::from_event_kind(&ran.event_kind()).unwrap();
         assert_eq!(back, ran);
-        assert_eq!(back.key_for("czar-pass").as_deref(), Some("r7"));
-        assert_eq!(back.key_for("czar"), None);
+        assert_eq!(back.key_for("land-pass").as_deref(), Some("r7"));
+        assert_eq!(back.key_for("mender"), None);
         assert_eq!(
             UnitRan::from_event_kind(&crate::event::EventKind::new(
                 "unit.other",
@@ -5250,7 +5251,7 @@ mod tests {
         #[test_id(tl1c36k)]
         #[test]
         fn start_transient_unit_encodes_name_mode_and_exec_start() {
-            let mut sp = spec("czar-pass", "r7", &["bin/czar-pass", "--pass"]);
+            let mut sp = spec("land-pass", "r7", &["bin/land-pass", "--pass"]);
             sp.env = vec![("A".into(), "1".into())];
             let raw = encode_call_body(
                 9,
@@ -5266,7 +5267,7 @@ mod tests {
                 (METHOD_CALL, 9, Some("StartTransientUnit"))
             );
             assert_eq!(m.body.len(), 4);
-            assert_eq!(m.body[0].as_str(), Some("spira-run-czar_2dpass-r7.service"));
+            assert_eq!(m.body[0].as_str(), Some("spira-run-land_2dpass-r7.service"));
             assert_eq!(m.body[1].as_str(), Some("fail"));
             let props = m.body[2].dict();
             let get = |k: &str| {
@@ -5278,7 +5279,7 @@ mod tests {
             };
             assert_eq!(
                 get("Description").as_str(),
-                Some("spira task czar-pass key r7")
+                Some("spira task land-pass key r7")
             );
             assert_eq!(get("Type").as_str(), Some("exec"));
             let Val::Var(exec) = get("ExecStart") else {
@@ -5290,11 +5291,11 @@ mod tests {
             let Val::Struct(f) = &cmds[0] else {
                 panic!("ExecStart entry not a struct")
             };
-            assert_eq!(f[0].as_str(), Some("bin/czar-pass"));
+            assert_eq!(f[0].as_str(), Some("bin/land-pass"));
             assert_eq!(
                 f[1],
                 Val::Arr(vec![
-                    Val::S("bin/czar-pass".into()),
+                    Val::S("bin/land-pass".into()),
                     Val::S("--pass".into())
                 ])
             );
@@ -6667,7 +6668,7 @@ mod tests {
         fn the_connection_carries_start_transient_units_four_arguments_to_the_bus() {
             let (_dir, path, peer) = fake_bus(2);
             let mut c = unit_run::dbus::Conn::connect(&path).unwrap();
-            let args = start_transient_args(&spec("czar-pass", "r7", &["bin/czar-pass", "--pass"]))
+            let args = start_transient_args(&spec("land-pass", "r7", &["bin/land-pass", "--pass"]))
                 .unwrap();
             Bus::call(
                 &mut c,
@@ -6690,7 +6691,7 @@ mod tests {
                 )
             );
             assert_eq!(m.body.len(), 4, "name, mode, properties, aux");
-            assert_eq!(m.body[0].as_str(), Some("spira-run-czar_2dpass-r7.service"));
+            assert_eq!(m.body[0].as_str(), Some("spira-run-land_2dpass-r7.service"));
             assert_eq!(m.body[1].as_str(), Some("fail"));
             assert!(m.body[2].dict().iter().any(|(k, _)| k == "ExecStart"));
         }

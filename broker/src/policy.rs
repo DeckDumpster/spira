@@ -14,14 +14,10 @@ mod tests {
         assert!(allows_login_code("pilgrim"));
         for f in [
             "builder",
-            "groomer",
             "concierge",
-            "czar",
             "mender",
             "batcher",
-            "warden",
             "spike",
-            "mimir",
             "",
             "Pilgrim",
         ] {

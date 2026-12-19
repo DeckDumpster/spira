@@ -685,8 +685,8 @@ pub fn run_stdin(host: &Host, args: &[String], stdin: Option<&str>) -> Result<St
 }
 
 /// A harness tool by bare name on the launcher's PATH (sp-gypjk), run under `timeout` with
-/// the caller's persona as `SPIRA_RUNE` — the czar fence in `queue` and `bdq` reads it, and
-/// the broker's own identity is never the persona that asked. Returns the tool's own exit code
+/// the caller's persona as `SPIRA_RUNE`; the
+/// broker's own identity is never the persona that asked. Returns the tool's own exit code
 /// (stdout; stdout plus stderr when it failed).
 pub fn tool(
     program: &str,

@@ -179,14 +179,14 @@ mod tests {
             "install/src/round_records.rs",
             "const FORGE_FILES: [&str; 3] = [\"open\", \"prepared\", \"forge-state\"];\n",
         );
-        t.write("czar-pass/src/old.rs", "let open = dir.join(\"open\");\n");
+        t.write("land-pass/src/old.rs", "let open = dir.join(\"open\");\n");
         t.write(ALLOW_FILE, "1\n");
         let files = [
             "loom/src/a.rs",
             "spira/y.sh",
             "queue/src/ops/forge_batch.rs",
             "install/src/round_records.rs",
-            "czar-pass/src/old.rs",
+            "land-pass/src/old.rs",
             ALLOW_FILE,
         ];
         assert_eq!(run(&t, &files).unwrap(), Vec::<String>::new());
@@ -219,15 +219,15 @@ mod tests {
         let t = TempDir::new("forge_-move");
         let src = "let open = dir.join(\"open\");\n";
         t.write(ALLOW_FILE, "1\n");
-        t.write("czar-pass/src/old.rs", src);
+        t.write("land-pass/src/old.rs", src);
         assert_eq!(
-            run(&t, &["czar-pass/src/old.rs"]).unwrap(),
+            run(&t, &["land-pass/src/old.rs"]).unwrap(),
             Vec::<String>::new()
         );
-        t.remove("czar-pass/src/old.rs");
-        t.write("czar-pass/src/moved.rs", src);
+        t.remove("land-pass/src/old.rs");
+        t.write("land-pass/src/moved.rs", src);
         assert_eq!(
-            run(&t, &["czar-pass/src/moved.rs"]).unwrap(),
+            run(&t, &["land-pass/src/moved.rs"]).unwrap(),
             Vec::<String>::new()
         );
     }
@@ -238,17 +238,17 @@ mod tests {
         let t = TempDir::new("forge_-count");
         let src = "let open = dir.join(\"open\");\n";
         t.write(ALLOW_FILE, "1\n");
-        t.write("czar-pass/src/moved.rs", src);
-        t.write("czar-pass/src/more.rs", src);
-        let got = run(&t, &["czar-pass/src/moved.rs", "czar-pass/src/more.rs"]).unwrap();
+        t.write("land-pass/src/moved.rs", src);
+        t.write("land-pass/src/more.rs", src);
+        let got = run(&t, &["land-pass/src/moved.rs", "land-pass/src/more.rs"]).unwrap();
         assert_eq!(got.len(), 2, "{got:?}");
         assert!(
             got.iter().all(|f| f.ends_with("(1 allowed, 2 found)")),
             "{got:?}"
         );
-        t.remove("czar-pass/src/more.rs");
-        t.write("czar-pass/src/moved.rs", "fn f() {}\n");
-        let got = run(&t, &["czar-pass/src/moved.rs"]).unwrap();
+        t.remove("land-pass/src/more.rs");
+        t.write("land-pass/src/moved.rs", "fn f() {}\n");
+        let got = run(&t, &["land-pass/src/moved.rs"]).unwrap();
         assert_eq!(got.len(), 1, "{got:?}");
         assert!(
             got[0].contains("which now has 0 — remove the line"),

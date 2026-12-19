@@ -156,7 +156,7 @@ mod tests {
         }
         for unit in [
             "spira-run-landing_2dstart-landing.service",
-            "spira-run-czar_2dpass-r7.service",
+            "spira-run-land_2dpass-r7.service",
             "spira-run-gate.worker-0_2fgate_2f1.service",
             "spira-broker-prod.service",
             "user@1000.service",

@@ -23,11 +23,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// One `repo-map` column `repo_field` can be asked for. `Lanes` is still read HERE — lane
-/// *expansion* is family V (`spira_repo_lanes`/`_spira_expand_lanes`), not this registry — but
-/// `spira_repo_lanes` itself still calls
-/// `repo_field "$name" lanes` to get the raw column, and that call is now a shim onto this
-/// enum: dropping the variant would refuse every repo-map row that declares lanes.
+/// One `repo-map` column `repo_field` can be asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Column {
     Path,

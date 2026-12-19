@@ -85,7 +85,6 @@ are rules of `spira-lint`.
 | `pre-commit-guard.sh` | Refuses staged paths that were already dirty when the dwarf session began, from a snapshot in the git directory. | the per-worktree pre-commit hook that `worktree-hooks.sh` composes |
 | `worktree-hooks.sh` | `install <worktree>` arms every tracked hook inside one dwarf worktree, composing the pre-commit and reference-transaction hooks so that a per-worktree hooks path does not disarm the repository's. | `dwarf` |
 | `confine.sh` | Decides whether a spike bead's branch may land: exit 0 allowed, 1 it changes files outside the allowed trees, 2 could not evaluate. | `landing-pass`, the landing runtime task |
-| `czar-fence.sh` | `<class>`: exit 0 when the czar may mutate the queue for that incident class, 1 when the class is in shadow. Hands over to `bead`. | the czar rune's tool allow-list |
 | `script-running-guard.sh` | Agent pre-tool hook: refuses an in-place write to a shell script that a live process is executing. | `dwarf` (session settings) |
 
 ## Hooks
