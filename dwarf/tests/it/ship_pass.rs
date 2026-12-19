@@ -140,7 +140,7 @@ fn a_finished_attempt_ships_under_the_three_paths_and_a_running_one_waits_for_a_
 #[test]
 fn a_file_that_cannot_be_scrubbed_is_reported_by_job_and_attempt_and_not_listed_as_shipped() {
     let (_d, run, bucket) = fixture("ship-pass-scrub");
-    write_session(&run, "zz-b", &[(1, &format!("not json\n{DONE}"))]);
+    write_session(&run, "zz-b", &[(1, &format!("{DONE}{MARK}\n"))]);
     let mut err = Vec::new();
     assert_eq!(scan(&host(&run, &bucket), &show_of("WORKING"), &mut err), 0);
     let said = String::from_utf8(err).unwrap();
@@ -149,7 +149,10 @@ fn a_file_that_cannot_be_scrubbed_is_reported_by_job_and_attempt_and_not_listed_
         line.contains("raw.zst") && line.contains("refused"),
         "{said}"
     );
-    assert!(line.contains("zz-b.log:2: not JSON"), "{said}");
+    assert!(
+        line.contains("zz-b.log:3: mark line without an attempt number"),
+        "{said}"
+    );
     assert!(
         said.contains("uploaded 1, already there 0, withheld 1 (refused 1)"),
         "{said}"
@@ -161,6 +164,36 @@ fn a_file_that_cannot_be_scrubbed_is_reported_by_job_and_attempt_and_not_listed_
     );
     let list = std::fs::read_to_string(run.join("ship/shipped")).unwrap_or_default();
     assert!(!list.contains("zz-b"), "{list}");
+}
+
+#[test_id(t7spasq)]
+#[test]
+fn non_json_lines_in_a_log_are_dropped_counted_and_both_attempts_ship() {
+    let planted = "ghp_0123456789abcdefghij";
+    let (_d, run, bucket) = fixture("ship-pass-dropped");
+    let noisy = format!("Ignoring 40 rules {planted}\n{DONE}");
+    write_session(&run, "zz-n", &[(1, &noisy), (2, DONE)]);
+    let mut err = Vec::new();
+    assert_eq!(scan(&host(&run, &bucket), &show_of("WORKING"), &mut err), 2);
+    let said = String::from_utf8(err).unwrap();
+    assert!(
+        said.contains("ship-pass: 1 lines that are not JSON dropped from raw logs"),
+        "{said}"
+    );
+    assert!(
+        said.contains("uploaded 4, already there 0, withheld 0"),
+        "{said}"
+    );
+    let base = "sessions/repo=a-repo/date=2026-12-17/zz-n";
+    for n in [1, 2] {
+        assert!(objects(&bucket).contains(&format!("{base}/attempt-{n}.raw.zst")));
+    }
+    for o in objects(&bucket) {
+        let bytes = std::fs::read(bucket.join(&o)).unwrap();
+        let text =
+            String::from_utf8_lossy(&zstd::decode_all(&bytes[..]).unwrap_or(bytes)).into_owned();
+        assert!(!text.contains(planted) && !text.contains("Ignoring"), "{o}");
+    }
 }
 
 #[test_id(t7spas3)]

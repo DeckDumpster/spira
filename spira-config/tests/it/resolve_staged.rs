@@ -380,3 +380,69 @@ fn a_tree_resolving_with_no_release_in_its_environment_is_staged_against_the_rel
     assert!(stdout.contains(VALUE), "{stdout}");
     assert!(!pushed(&sink).contains(POINT));
 }
+
+#[test_id(ta114z1)]
+#[test]
+fn a_resolve_whose_home_lacks_a_key_the_conf_d_tree_declares_checks_against_the_conf_d_tree() {
+    let w = World::new("staged-split-registry");
+    let older = with_older_current(&w);
+    for dir in ["conf.d", "conf.toml.d"] {
+        copy_dir(&home().join(dir), &older.join("spira").join(dir));
+    }
+    let new = w.tree("new", &format!("[spira]\nstaged_probe_sec = {VALUE}\n"));
+    std::fs::create_dir_all(new.join("bin")).unwrap();
+    std::os::unix::fs::symlink(testkit::bin_exe("release"), new.join("bin/release")).unwrap();
+    let text = std::fs::read_to_string(&w.production).unwrap();
+    std::fs::write(
+        &w.production,
+        text.replacen(
+            "[spira]\n",
+            &format!("[spira]\nstaged_probe_sec = {VALUE}\n"),
+            1,
+        ),
+    )
+    .unwrap();
+    let sink = Sink::start();
+    let (code, stdout, stderr) =
+        w.run_resolve(&sink, Some(&new), &older, &new.join("spira/conf.d"));
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.contains(VALUE), "{stdout}");
+    assert!(!pushed(&sink).contains(POINT));
+}
+
+#[test_id(ta114z2)]
+#[test]
+fn a_failed_resolve_for_a_tree_that_is_not_current_is_counted_as_not_the_active_release() {
+    let w = World::new("staged-split-label");
+    let older = with_older_current(&w);
+    for dir in ["conf.d", "conf.toml.d"] {
+        copy_dir(&home().join(dir), &older.join("spira").join(dir));
+    }
+    let other = w.dir.path().join("other");
+    for dir in ["conf.d", "conf.toml.d"] {
+        copy_dir(&home().join(dir), &other.join("spira").join(dir));
+    }
+    std::fs::create_dir_all(other.join("bin")).unwrap();
+    std::os::unix::fs::symlink(testkit::bin_exe("release"), other.join("bin/release")).unwrap();
+    let text = std::fs::read_to_string(&w.production).unwrap();
+    std::fs::write(
+        &w.production,
+        text.replacen(
+            "[spira]\n",
+            "[spira]\nstaged_probe_sec = \"not a number\"\n",
+            1,
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        other.join("spira/conf.d").join(KEY),
+        std::fs::read_to_string(w.tree("scratch", "").join("spira/conf.d").join(KEY)).unwrap(),
+    )
+    .unwrap();
+    let sink = Sink::start();
+    let (code, _, stderr) = w.run_resolve(&sink, Some(&other), &older, &other.join("spira/conf.d"));
+    assert_eq!(code, Some(1), "{stderr}");
+    let text = sink.expect(&[POINT], Duration::from_secs(30));
+    assert!(text.contains("active_release"), "{text:?}");
+    assert!(text.contains("false"), "{text:?}");
+}

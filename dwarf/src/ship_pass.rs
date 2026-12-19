@@ -43,6 +43,7 @@ pub struct Pass {
     pub shipped: usize,
     pub candidates: usize,
     pub refused: Vec<String>,
+    pub dropped_lines: usize,
     pub uploaded: usize,
     pub already_there: usize,
     pub withheld: BTreeMap<&'static str, usize>,
@@ -272,7 +273,10 @@ fn ship_bead(
     let state = host.run.join(DIR).join(SHIPPED);
     let stage = host.run.join(DIR).join(STAGE).join(bead);
     let _ = std::fs::remove_dir_all(&stage);
-    let (_, faults) = crate::ship_files::produce(&files_host(host), bead, &stage);
+    let crate::ship_files::Produced {
+        dropped, faults, ..
+    } = crate::ship_files::produce(&files_host(host), bead, &stage);
+    tally.dropped_lines += dropped;
     let mut shipped = 0;
     for a in wanted {
         let kind = a.session.split_once('.').map_or("", |(_, k)| k);
@@ -450,6 +454,14 @@ pub fn pass(host: &Host, show: Show, err: &mut dyn Write) -> Pass {
                 }
             }
         }
+    }
+    if out.dropped_lines > 0 {
+        writeln!(
+            err,
+            "ship-pass: {} lines that are not JSON dropped from raw logs",
+            out.dropped_lines
+        )
+        .ok();
     }
     if out.tried() > 0 {
         writeln!(err, "{}", out.counts()).ok();

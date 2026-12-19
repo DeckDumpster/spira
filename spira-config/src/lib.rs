@@ -362,6 +362,16 @@ fn load_layered(spec: &str) -> Result<(SpiraToml, Vec<String>), String> {
     Ok(valid)
 }
 
+/// [`load_with_warnings`] checked against `registry`, never the process's own.
+pub fn load_against(path: &Path, registry: &registry::Registry) -> Result<SpiraToml, String> {
+    let spec = path.to_string_lossy();
+    let merged = merge_layers(&spec)?;
+    DOCUMENTS_VALIDATED.fetch_add(1, Ordering::Relaxed);
+    validate_value(toml::Value::Table(merged), registry)
+        .map(|(doc, _)| doc)
+        .map_err(|e| format!("{spec}: {e}"))
+}
+
 /// The layers `spec` names, read and merged, and nothing else: no schema, no registry.
 pub fn merge_layers(spec: &str) -> Result<toml::map::Map<String, toml::Value>, String> {
     merge_texts(&read_layers(spec)?)
