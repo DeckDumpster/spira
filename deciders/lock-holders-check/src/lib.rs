@@ -1,5 +1,5 @@
 //! LOCK HOLDERS CHECK: names what a stalled queue is blocked on. Stalled is certified beads waiting
-//! with no landing for the stall window; the incident lists each held lock with the holder its locker
+//! for the stall window, counted from the later of the oldest waiting item's certification and the last landing; the incident lists each held lock with the holder its locker
 //! recorded and stands until the stall ends. A stall that is only an open round's own locks is that
 //! round's to cut.
 
@@ -116,6 +116,17 @@ fn gathered(facts: &Facts) -> Result<Gathered, String> {
     })
 }
 
+/// When the stall began: the later of the last landing and the oldest waiting item's certification.
+fn stall_start(g: &Gathered, seen: &QueueSeen) -> Option<i64> {
+    let certified = g
+        .rows
+        .iter()
+        .filter(|r| depth(std::slice::from_ref(*r), &seen.rows) > 0)
+        .filter_map(|r| r.since)
+        .min();
+    g.landed.max(certified)
+}
+
 /// What a pass says over what the source saw.
 fn pass(
     cfg: &Config,
@@ -126,7 +137,7 @@ fn pass(
 ) -> Vec<decider::Effect> {
     let held = |r: &str| seen.noted.iter().any(|n| n == r);
     let depth = depth(&g.rows, &seen.rows);
-    let since = g.landed.map(|at| (now_s - at) / 60);
+    let since = stall_start(g, seen).map(|at| (now_s - at) / 60);
     if depth == 0 || since.is_some_and(|m| m < cfg.stall_mins) {
         return held(REFERENCE)
             .then(|| {
@@ -154,7 +165,7 @@ fn pass(
         }
     }
     let suspects = seen.holders.iter().filter(|h| h.suspect()).count();
-    let stalled_for = format!("depth {depth}, no landing for {}m", disp(since));
+    let stalled_for = format!("depth {depth}, stalled for {}m", disp(since));
     let body = format!(
         "The queue has stalled ({stalled_for}). Held landing/gate lock files and their recorded holders:\n\n{}\nA suspect lock outlived its recorded holder: a process the holder started inherited the descriptor; killing it releases the lock.\n",
         render(&seen.holders)
@@ -224,8 +235,7 @@ impl Decider for Decide {
                     input.facts.map(gathered),
                     serde_json::from_str::<QueueSeen>(body),
                 ) {
-                    let stalls = g
-                        .landed
+                    let stalls = stall_start(&g, &seen)
                         .and_then(|at| u64::try_from((at + input.config.stall_mins * 60) * 1000).ok())
                         .filter(|at| *at > input.now_ms);
                     decision.next_wake_ms = (depth(&g.rows, &seen.rows) > 0)
@@ -369,7 +379,7 @@ mod tests {
         assert_eq!(raise["reference"], REFERENCE);
         assert_eq!(raise["priority"], 1);
         let body = raise["body"].as_str().unwrap();
-        assert!(body.contains("depth 2, no landing for 50m"), "{body}");
+        assert!(body.contains("depth 2, stalled for 50m"), "{body}");
         assert!(
             body.contains("run/landing.lock  pid 7  landing\n"),
             "{body}"
@@ -378,6 +388,32 @@ mod tests {
             body.contains("held, no holder record  LEAKED-LOCK SUSPECT"),
             "{body}"
         );
+    }
+
+    fn certified_ago(f: &mut Facts, mins: i64) {
+        f.reads.insert(
+            CERTIFIED.into(),
+            format!(r#"[{{"bead_id":"sp-0","tip":"t0","since":{}}}]"#, NOW_S - mins * 60),
+        );
+    }
+
+    #[test_id(tscl5g1)]
+    #[test]
+    fn an_item_certified_after_a_quiet_spell_is_not_a_stall_until_it_has_waited_the_window() {
+        let held = vec![holder("run/landing.lock", Some(7), "landing", true)];
+        let mut fresh = facts(1, Some(500), NO_ROUNDS);
+        certified_ago(&mut fresh, 5);
+        let d = turn(&fresh, &answered(&seen(1, held.clone(), &[])));
+        assert!(d.effects.is_empty(), "{:?}", d.effects);
+        let mut waited = facts(1, Some(500), NO_ROUNDS);
+        certified_ago(&mut waited, 60);
+        let d = turn(&waited, &answered(&seen(1, held, &[])));
+        let [raised] = &alarms(&d)[..] else {
+            panic!("{:?}", d.effects)
+        };
+        let body = raised["raise"]["body"].as_str().unwrap();
+        assert!(body.contains("stalled for 60m"), "{body}");
+        assert!(body.contains("run/landing.lock  pid 7"), "{body}");
     }
 
     #[test_id(thmjwhl)]
