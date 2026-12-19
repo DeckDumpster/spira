@@ -55,6 +55,7 @@ RUN apt-get update -q && \
         ca-certificates \
         git \
         build-essential \
+        cmake \
     && rm -rf /var/lib/apt/lists/*
 
 # CGO_ENABLED=1: embedded Dolt is opened through cgo; a pure-Go build refuses
@@ -136,6 +137,7 @@ ENV RUSTUP_HOME=/usr/local/rustup \
 # aerc: test-mail-deliver.sh and related suites use it as a stub target.
 # nodejs: scripts and suites that still run under node.
 # build-essential: gcc for cargo's C linker when compiling Rust crates.
+# cmake: aws-lc-sys, rustls's crypto provider.
 # curl+ca-certificates: download gh and dolt release archives.
 # iproute2: `ip -br addr`, which round-vm's mirror daemon reads to check its listen address.
 # locales: locale-gen; suites need a UTF-8 locale for string operations.

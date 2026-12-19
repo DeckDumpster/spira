@@ -74,6 +74,7 @@
             dash                # the strict POSIX sh the tests run the cockpit's laptop half under
             actionlint          # the gate's workflow-syntax fence: GitHub's rules for workflow files (rhysd/actionlint)
             mold                # the linker for workspace builds (sp-mgmjhy)
+            cmake            # aws-lc-sys (rustls's aws-lc-rs provider) builds with it
             elfutils            # eu-stack, the userspace backtrace spira-config's stall-capture wrapper takes of a test killed at its slow timeout
             llvmPackages.clang-unwrapped  # proc-starts/bpf/regen.sh: `clang -target bpf`; the wrapped clang's hardening flags break that target
       ] ++ [ terraform readelf ];

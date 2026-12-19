@@ -30,7 +30,7 @@ integration = ["spira-config/integration", "spira-otel/integration", "testkit/in
 [dependencies]
 system-paths = { path = "../system-paths" }
 spira-otel = { path = "../spira-otel" }
-rustls = { version = "0.23", default-features = false, features = ["logging", "ring", "std", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["logging", "aws-lc-rs", "std", "tls12"] }
 rustls-pemfile = "2"
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = { version = "0.10", features = ["compress"] }
