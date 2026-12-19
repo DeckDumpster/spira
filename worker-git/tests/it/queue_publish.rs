@@ -199,6 +199,64 @@ fn a_land_the_store_refuses_and_its_record_does_not_show_landed_fails_naming_the
     assert!(!store.ok(&["show-batch", "b-1"]).contains("LANDED"));
 }
 
+/// A store whose batch is still GREEN, refusing the land, and whose members' histories say `history`.
+struct Refusing {
+    history: &'static str,
+}
+
+impl spira_store::lc_call::Transport for Refusing {
+    fn exchange(
+        &self,
+        argv: &[String],
+        _: Option<&str>,
+        _: std::time::Duration,
+    ) -> Result<spira_store::lc_call::Reply, String> {
+        let (code, out) = match argv[0].as_str() {
+            "show-batch" => (0, r#"{"state":"GREEN","version":"4"}"#),
+            "history" => (0, self.history),
+            _ => (3, "refused: Some(StaleVersion { given: 0, current: 1 })"),
+        };
+        Ok(spira_store::lc_call::Reply {
+            code,
+            out: out.into(),
+            ..Default::default()
+        })
+    }
+}
+
+fn land_beside(history: &'static str) -> Result<String, String> {
+    let lc = queue::real::RealLc {
+        bin: None,
+        client: Some(spira_store::lc_call::LcClient::over(
+            std::sync::Arc::new(Refusing { history }),
+            true,
+        )),
+    };
+    let s = qs::Step {
+        members: vec!["sp-a".into()],
+        ..step(3)
+    };
+    worker_git::queue_step::land_on(&lc, &s)
+}
+
+const DELIVERED: &str = r#"[{"applied":true,"event":"Delivered","evidence":{"Delivered":{"merge_sha":"M1","proof":"queue-fast-forward:tip1"}}}]"#;
+const DELIVERED_ELSEWHERE: &str = r#"[{"applied":true,"event":"Delivered","evidence":{"Delivered":{"merge_sha":"M2","proof":"queue-fast-forward:tip1"}}}]"#;
+
+#[test_id(tdl4q7m)]
+#[test]
+fn a_land_the_store_refuses_after_the_reconciler_recorded_the_same_delivery_is_settled() {
+    land_beside(DELIVERED).expect("the delivery was already recorded");
+}
+
+#[test_id(tdl4q8n)]
+#[test]
+fn a_land_the_store_refuses_beside_a_different_delivery_or_none_is_still_refused() {
+    for history in [DELIVERED_ELSEWHERE, "[]"] {
+        let why = land_beside(history).unwrap_err();
+        assert!(why.contains("b-1") && why.contains("StaleVersion"), "{why}");
+    }
+}
+
 /// What `publish.retire` answers, as far as this test reads it.
 #[derive(serde::Deserialize)]
 struct Retired {

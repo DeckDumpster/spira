@@ -2708,6 +2708,16 @@ impl RealLc {
         }
     }
 
+    /// The commit the bead's newest applied `Delivered` recorded, if its history can be read.
+    pub fn delivered_sha(&self, bead: &str) -> Option<String> {
+        let out = self.stdout(&["history", bead, "--machine", "bead"]).ok()?;
+        let rows: Vec<serde_json::Value> = serde_json::from_str(&out).ok()?;
+        rows.iter()
+            .rev()
+            .find(|r| r["applied"].as_bool() == Some(true) && r["event"] == "Delivered")
+            .and_then(|r| json_str(&r["evidence"]["Delivered"], "merge_sha"))
+    }
+
     /// Any answer: its code and everything it printed.
     fn run(&self, args: &[&str]) -> (i32, String) {
         let c = match self.client() {
