@@ -94,7 +94,7 @@ pub fn push_undriven(env: &Env) {
     let run = std::path::PathBuf::from(run);
     let reads = Reads {
         run: &run,
-        rounds: &|repo| batcher_cut::io::open_rounds_named(&queue, repo),
+        rounds: &|repo| bl::fresh_rounds_at(repo, spira_config::vtime::now_epoch()),
         certify: &|repo, batch| certify_of(&queue, repo, batch),
         units: units.as_ref(),
     };
