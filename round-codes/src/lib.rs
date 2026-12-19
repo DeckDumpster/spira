@@ -18,9 +18,9 @@ pub const VM_LOST: i32 = 75;
 /// verdict, no member at fault, and the driver runs the pass once more on a fresh VM.
 pub const VM_NO_OUTPUT: i32 = 77;
 
-/// round-vm's exit, and certify's, when the host round slot stayed taken past the run's wall: no
-/// VM was leased, no verdict, no member at fault, and the pass is run again on the same head.
-pub const HOST_SLOT_HELD: i32 = 78;
+/// The file in a pass's results that exists while the pass waits for the host round slot: a
+/// wait for the slot is not part of the run's hang guard.
+pub const SLOT_WAIT_FILE: &str = "host-slot-wait";
 
 /// round-vm's exit, and certify's pass judgement's input, when the head's release was refused
 /// only by executables this worker has and a clean worker of its executor lacks: no verdict, no
@@ -85,9 +85,6 @@ pub fn setup_fault_line(round_fault_out: &str) -> Option<&str> {
         .find_map(|w| w.strip_prefix("phase="))?;
     SETUP_PHASES.contains(&phase).then_some(line)
 }
-
-/// The stdout line that carries the slot's holder to the driver.
-pub const HOST_SLOT_HOLDER_PREFIX: &str = "host-slot-holder=";
 
 /// The abandon cause of a round whose red nobody judged: no member is charged.
 pub const ROUND_UNJUDGED: &str = "round-unjudged";

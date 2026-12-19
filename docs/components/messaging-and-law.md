@@ -122,6 +122,7 @@ value; such topics are cleared when the thing they describe ends. Every payload 
 | `alarm/grafana/<rule uid>` | `incident grafana-alarms` | yes, cleared when the rule resolves | `text`, `title`, `summary`, `state`, `since`, `at`, `runbook` |
 | `alarm/strand/<name>` | `strand` | yes | `text`, `since`, `at` |
 | `alarm/watchdog` | `watchdog` | yes, cleared on each healthy pass | `text`, `since`, `at` |
+| `alarm/host-round-slot` | `round-vm`, a pass waiting for the host round slot | yes, cleared when that holder lets go or the pass takes the slot | `text`, `since`, `at` |
 | `host/pressure` | the scheduler's resident source, `spira-runtime` | yes | `cpu`, `io`, `cpu_over`, `io_over`, `at` |
 | `release/active` | `release` at activation | yes | `sha`, `at`, `restarted` |
 | `world/state` | `world` (stop, start, drain, resume, cutover-mode) | yes | `state` (`running`, `draining`, `halted`), `by`, `why`, `at`, `halted_planes` |

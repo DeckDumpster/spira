@@ -22,6 +22,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -2300,17 +2301,21 @@ fn run_round_vm(
             }
         }
     };
-    // batch-job: round-vm enforces the cap itself, on the suites alone; this is its hang guard
+    let round_vm = match spira_config::release_env::tool("round-vm") {
+        Ok(r) => r,
+        Err(e) => {
+            return RunOut {
+                rc: 127,
+                out: String::new(),
+                err: format!("cannot run round-vm: {e}"),
+            }
+        }
+    };
+    // batch-job: round-vm enforces the cap itself, on the suites alone; `hang_guard` is its hang guard
     // FORK-EDGE: machine leg round-vm (certify)
-    let mut cmd = Command::new("timeout");
+    let mut cmd = Command::new(round_vm);
     let spawned = cmd
-        .args([
-            "-k",
-            "5",
-            &hang_guard_secs(wall_secs, preflight_limit).to_string(),
-            "round-vm",
-            "run",
-        ])
+        .arg("run")
         .arg(tree)
         .arg("--results-dir")
         .arg(results)
@@ -2330,6 +2335,7 @@ fn run_round_vm(
         )
         .args(only.iter().flat_map(|o| ["--only", *o]))
         .args(pass.iter().flat_map(|p| ["--pass-id", *p]))
+        .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -2346,9 +2352,36 @@ fn run_round_vm(
         }
     };
     let _ = fs::write(handle, child.id().to_string());
-    match child.wait_with_output() {
+    let done = match new_done() {
+        Ok(d) => Arc::new(d),
+        Err(e) => {
+            return RunOut {
+                rc: 127,
+                out: String::new(),
+                err: format!("cannot run round-vm: {e}"),
+            }
+        }
+    };
+    let guard = {
+        let (group, done) = (child.id() as i32, done.clone());
+        let marker = results.join(round_codes::SLOT_WAIT_FILE);
+        let limit = std::time::Duration::from_secs(hang_guard_secs(wall_secs, preflight_limit));
+        std::thread::spawn(move || {
+            hang_guard(
+                group,
+                &marker,
+                limit,
+                std::time::Duration::from_secs(5),
+                &done,
+            )
+        })
+    };
+    let waited = child.wait_with_output();
+    signal_done(&done);
+    let cut = guard.join().ok().flatten();
+    match waited {
         Ok(o) => RunOut {
-            rc: guard_rc(o.status),
+            rc: cut.unwrap_or_else(|| guard_rc(o.status)),
             out: String::from_utf8_lossy(&o.stdout).to_string(),
             err: String::from_utf8_lossy(&o.stderr).to_string(),
         },
@@ -2358,6 +2391,122 @@ fn run_round_vm(
             err: format!("cannot run round-vm: {e}"),
         },
     }
+}
+
+/// Ends the process group `group` once it has run `limit` without waiting for the host round
+/// slot: TERM, then KILL after `kill_after`. Time spent waiting for the slot, which `marker`
+/// shows, is not counted. Answers 124, or 137 when it had to kill, as `timeout -k` does; `None`
+/// when `done` was signalled first. Waits on the events themselves: `done` (an eventfd), the
+/// marker's directory (inotify), and one deadline.
+fn hang_guard(
+    group: i32,
+    marker: &Path,
+    limit: std::time::Duration,
+    kill_after: std::time::Duration,
+    done: &OwnedFd,
+) -> Option<i32> {
+    let dir = marker.parent().unwrap_or(Path::new("."));
+    let _ = fs::create_dir_all(dir);
+    let watch = watch_dir(dir);
+    if watch.is_none() {
+        eprintln!("queue: no inotify for the hang guard; the limit counts from the start");
+    }
+    let mut counted = std::time::Instant::now(); // clock-safe: the guard measures real elapsed time
+    let mut held = watch.is_some() && marker.exists();
+    loop {
+        let wait = (!held).then(|| limit.saturating_sub(counted.elapsed()));
+        if wait == Some(std::time::Duration::ZERO) {
+            break;
+        }
+        let mut fds = vec![done.as_raw_fd()];
+        fds.extend(watch.iter().map(AsRawFd::as_raw_fd));
+        let ready = poll_fds(&fds, wait);
+        if ready[0] {
+            return None;
+        }
+        if let (true, Some(watch)) = (ready[1], &watch) {
+            drain(watch);
+            let now_held = marker.exists();
+            if held && !now_held {
+                counted = std::time::Instant::now(); // clock-safe: counting restarts when the slot is taken
+            }
+            held = now_held;
+        }
+    }
+    // SAFETY: signals a process group this function's caller started and still waits for.
+    unsafe { libc::kill(-group, libc::SIGTERM) };
+    if poll_fds(&[done.as_raw_fd()], Some(kill_after))[0] {
+        return Some(124);
+    }
+    unsafe { libc::kill(-group, libc::SIGKILL) };
+    Some(137)
+}
+
+fn watch_dir(dir: &Path) -> Option<OwnedFd> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+    // SAFETY: plain syscalls; the descriptor is owned at once.
+    unsafe {
+        let fd = libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK);
+        if fd < 0 {
+            return None;
+        }
+        let fd = OwnedFd::from_raw_fd(fd);
+        let mask = libc::IN_CREATE
+            | libc::IN_DELETE
+            | libc::IN_MOVED_TO
+            | libc::IN_MOVED_FROM
+            | libc::IN_CLOSE_WRITE;
+        (libc::inotify_add_watch(fd.as_raw_fd(), c.as_ptr(), mask) >= 0).then_some(fd)
+    }
+}
+
+fn drain(fd: &OwnedFd) {
+    let mut buf = [0u8; 4096];
+    // SAFETY: reads into a local buffer from a descriptor this function borrows.
+    while unsafe { libc::read(fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) } > 0 {}
+}
+
+/// Blocks until one of `fds` is readable or `timeout` (forever when `None`) passes.
+fn poll_fds(fds: &[i32], timeout: Option<std::time::Duration>) -> [bool; 2] {
+    let mut p: Vec<libc::pollfd> = fds
+        .iter()
+        .map(|&fd| libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        })
+        .collect();
+    let ms = timeout.map_or(-1, |t| {
+        t.as_millis().saturating_add(1).min(i32::MAX as u128) as i32
+    });
+    loop {
+        // SAFETY: `p` is a valid array of `p.len()` pollfds.
+        let n = unsafe { libc::poll(p.as_mut_ptr(), p.len() as libc::nfds_t, ms) };
+        if n >= 0 || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+            break;
+        }
+    }
+    let mut out = [false; 2];
+    for (o, f) in out.iter_mut().zip(&p) {
+        *o = f.revents != 0;
+    }
+    out
+}
+
+fn new_done() -> std::io::Result<OwnedFd> {
+    // SAFETY: eventfd returns a fresh descriptor or -1.
+    let fd = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+fn signal_done(fd: &OwnedFd) {
+    let one = 1u64;
+    // SAFETY: writes eight bytes from a local to an eventfd.
+    unsafe { libc::write(fd.as_raw_fd(), (&one as *const u64).cast(), 8) };
 }
 
 /// `timeout -k`'s exit. GNU's dies by SIGKILL when the kill-after fires; others exit 137.
@@ -5652,6 +5801,53 @@ mod restarted_unit_tests {
             ask(planned(), "spira-extra-prod.service").as_deref(),
             Some("spira-extra-prod.service"),
             "a plan that cannot be read is not answered from the built-in manifest"
+        );
+    }
+}
+
+#[cfg(test)]
+mod hang_guard_tests {
+    use super::*;
+    use std::time::Duration;
+
+    const LIMIT: Duration = Duration::from_millis(50);
+
+    /// Runs a guard over a `sleep`; `release` runs once the guard is going. Answers the verdict
+    /// and how long the run lived after `release`.
+    fn run(marker: &Path, release: impl FnOnce()) -> (Option<i32>, Duration) {
+        let mut child = Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .expect("sleep starts");
+        let done = new_done().unwrap();
+        let group = child.id() as i32;
+        std::thread::scope(|sc| {
+            let guard =
+                sc.spawn(|| hang_guard(group, marker, LIMIT, Duration::from_secs(5), &done));
+            let released = std::time::Instant::now(); // clock-safe: a lower bound on the guard's count
+            release();
+            child.wait().unwrap();
+            let lived = released.elapsed();
+            signal_done(&done);
+            (guard.join().unwrap(), lived)
+        })
+    }
+
+    #[test_id(thg7q2k)]
+    #[test]
+    fn the_hang_guard_ends_a_run_past_its_limit_and_counts_only_from_when_the_slot_is_taken() {
+        let dir = testkit::TempDir::new("hang-guard");
+        let marker = dir.join(round_codes::SLOT_WAIT_FILE);
+        let (cut, _) = run(&marker, || {});
+        assert_eq!(cut, Some(124));
+
+        fs::write(&marker, "1").unwrap();
+        let (cut, lived) = run(&marker, || fs::remove_file(&marker).unwrap());
+        assert_eq!(cut, Some(124));
+        assert!(
+            lived >= LIMIT,
+            "counting restarts when the marker goes: {lived:?}"
         );
     }
 }

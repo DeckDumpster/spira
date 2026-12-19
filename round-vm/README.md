@@ -157,11 +157,16 @@ hypervisor instead. Nothing else moves a pass: not a busy host slot, and not the
 
 The host runs one pass at a time, and the host slot (`host-round.lock`) is what holds that. A pass that
 belongs to the host and finds the slot taken waits for it. It tries the lock again at the pool's poll
-interval, writes `waiting for the host round slot held by pid <n> (<waited>s of <wall>s)` to the progress
-file at every try, and prints the same line on stderr every 30 seconds. The wait is bounded by the run's
-wall, `SPIRA_ROUND_CERTIFY_WALL_SECS`. A slot still taken when the wall has passed refuses the pass with
-exit 2, naming the holder and both durations; a slot whose lock file cannot be opened refuses it at once.
-A refused pass leases no machine: it does not fall back to the pool.
+interval, writes `waiting for the host round slot held by pid <n>, position <p> in the queue (<waited>s)`
+to the progress file at every try, and prints the same line on stderr every 30 seconds. Passes are served
+in the order they asked: each takes a ticket under `host-round-queue` in the state directory, held under a
+lock that dies with the pass, and only the oldest live ticket may take the slot. The wait has no end and
+is not part of the run's wall, `SPIRA_ROUND_CERTIFY_WALL_SECS`, which counts from the moment the slot is
+taken (the caller's hang guard stands still while `host-slot-wait` exists in the results). After each wall
+of waiting the pass writes `no slot after <s>s, position <p>, holder pid <n>` and keeps its place. A
+holder that stays the same pid through three such bounds raises the retained `alarm/host-round-slot`,
+cleared when that holder lets go or the pass takes the slot. A slot whose lock file cannot be opened
+refuses the pass at once, exit 2. A refused pass leases no machine: it does not fall back to the pool.
 
 Host pressure is recorded and never judged. Once a pass holds the slot, `round-vm` reads the kernel's
 five-minute averages of io `full` and cpu `some` pressure and writes them to `runner.place`; no threshold
@@ -577,8 +582,9 @@ fenced on the exact name this run gave it; one that cannot be destroyed is named
 | What you see | Cause | What clears it |
 |---|---|---|
 | exit 2, "not a git checkout", "host key not readable", "host address unresolved" | the pass was refused before it began | fix the named setting |
-| `waiting for the host round slot held by pid <n> (<s>s of <wall>s)` on stderr every 30 seconds | another pass holds the host slot | nothing to do; the pass starts when the holder ends |
-| exit 2, "the host round slot stayed taken by pid <n> for <s>s, past the run's <wall>s wall", ending "no VM is leased" or, when pinned, "the run was pinned by --place host and never runs on a VM" | the slot stayed taken for `SPIRA_ROUND_CERTIFY_WALL_SECS` | wait for the holder, then run the pass again |
+| `waiting for the host round slot held by pid <n>, position <p> in the queue (<s>s)` on stderr every 30 seconds | another pass holds the host slot | nothing to do; the pass starts when the holder ends |
+| `no slot after <s>s, position <p>, holder pid <n>` on stderr, once per `SPIRA_ROUND_CERTIFY_WALL_SECS` of waiting | the slot stayed taken for another wall | nothing to do; the pass keeps its place |
+| `alarm/host-round-slot` | one holder kept the slot past `SLOT_ALARM_BOUNDS` (3) of those bounds | stop or free the holder; the alarm clears when it lets go |
 | exit 2, "the host round slot is unreadable" | `host-round.lock` in the state directory could not be opened | fix the file or the directory's permissions |
 | exit 2, pinned run refused naming an image tag | `--place host` and the host's store lacks the tree's image | build the image, or drop the pin |
 | exit 2, pinned run refused, "the host is off" or "no --round-repo names the repository's warm cache" | `--place host` on a pass the host cannot take | set `SPIRA_ROUND_VM_HOST` to `on`, name the repository, or drop the pin |
@@ -593,7 +599,6 @@ fenced on the exact name this run gave it; one that cannot be destroyed is named
 | "refusing to destroy VM ..." | the machine lacks the pool's tag or is not named as the pool named it | nothing is touched; inspect the machine by hand |
 | exit 75 | the hypervisor says the machine is gone | run the pass again |
 | exit 77 | no round script output within `SPIRA_ROUND_VM_NO_OUTPUT_SECS` | the boot log tail is kept as `vm-boot.tail`; run again |
-| exit 78 | the host round slot stayed taken past the run's wall | the holder is kept as `host-slot-holder`; certify again |
 | exit 124 | the wall cap fired | `round-fault-kind` reads `over-cap`; the caller decides |
 | "refusing binaries: tree sha ... does not match" | the machine built another tree | nothing is installed; the pass has no verdict |
 | a machine held after a dropped session | results could not be pulled | `round-vm release <handle>` once they are |
