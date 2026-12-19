@@ -156,6 +156,8 @@ struct Read {
     /// Causes a source holds that were not read into the edda.
     elsewhere: Elsewhere,
     sources: Vec<String>,
+    /// Set when the causes were not all followed, so the count of those missing is not whole.
+    stopped: Option<String>,
 }
 
 fn read(w: &World, audits: &[Audit], start: u64, end: u64, about: Option<&str>) -> Read {
@@ -168,6 +170,7 @@ fn read(w: &World, audits: &[Audit], start: u64, end: u64, about: Option<&str>) 
         .collect();
     let mut elsewhere = Elsewhere::default();
     let mut sources = Vec::new();
+    let mut stopped = None;
     let until =
         |entries: &[Entry], source: &str| render::clock(newest(entries, source), &w.tz, "%F %T");
 
@@ -211,6 +214,7 @@ fn read(w: &World, audits: &[Audit], start: u64, end: u64, about: Option<&str>) 
             ));
             if let Err(e) = closed {
                 sources.push(format!("scheduler: causes not all followed: {e}"));
+                stopped = Some(e);
             }
         }
         Err(e) => sources.push(format!("scheduler: COULD NOT READ: {e}")),
@@ -332,6 +336,7 @@ fn read(w: &World, audits: &[Audit], start: u64, end: u64, about: Option<&str>) 
         entries,
         elsewhere,
         sources,
+        stopped,
     }
 }
 
@@ -472,6 +477,7 @@ fn between(
             "git": comparison,
             "not_read": NOT_READ,
             "counts": missing,
+            "counts_stopped": r.stopped,
         });
         return Ok(format!("{out}\n"));
     }
@@ -524,8 +530,13 @@ fn between(
         out.push_str(&format!("  {s}\n"));
     }
     out.push_str(&format!("Not read: {}.\n", NOT_READ.join(", ")));
+    let unfollowed = r
+        .stopped
+        .as_ref()
+        .map(|e| format!(" (not a whole count, {e})"))
+        .unwrap_or_default();
     out.push_str(&format!(
-        "\nMissing:\n  causes that lead to no entry: {}\n  things asked with no answer: {}\n  changes (store, git) with no asker: {}\n",
+        "\nMissing:\n  causes that lead to no entry: {}{unfollowed}\n  things asked with no answer: {}\n  changes (store, git) with no asker: {}\n",
         missing.causes_with_no_entry, missing.asked_with_no_answer, missing.changes_with_no_asker
     ));
     Ok(out)

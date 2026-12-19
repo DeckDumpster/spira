@@ -293,6 +293,14 @@ pub fn outcome_of(request: &str) -> String {
 /// Adds the causes the read span left out, the requests that `asked` names, and the answers to what it saw asked, so that what
 /// is counted missing is missing from the history and not merely from the read.
 pub fn close(logs: &Logs, records: &mut Vec<EventRecord>, asked: &[String]) -> Result<(), String> {
+    follow(records, asked, |ids| by_event_id(logs, ids))
+}
+
+fn follow(
+    records: &mut Vec<EventRecord>,
+    asked: &[String],
+    mut fetch: impl FnMut(&[String]) -> Result<Vec<EventRecord>, String>,
+) -> Result<(), String> {
     let mut have: HashSet<String> = records.iter().map(|r| r.event_id.clone()).collect();
     let answers: Vec<String> = records
         .iter()
@@ -314,7 +322,7 @@ pub fn close(logs: &Logs, records: &mut Vec<EventRecord>, asked: &[String]) -> R
         if wanted.is_empty() {
             break;
         }
-        let found = by_event_id(logs, &wanted)?;
+        let found = fetch(&wanted)?;
         wanted = found.iter().map(|r| r.cause.clone()).collect();
         for r in found {
             if have.insert(r.event_id.clone()) {
@@ -322,7 +330,14 @@ pub fn close(logs: &Logs, records: &mut Vec<EventRecord>, asked: &[String]) -> R
             }
         }
     }
-    Ok(())
+    wanted.retain(|id| !id.is_empty() && !have.contains(id));
+    if wanted.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "stopped after {HOPS} rounds with causes still unfollowed"
+        ))
+    }
 }
 
 #[cfg(test)]
@@ -451,6 +466,21 @@ mod tests {
             .chain([numbered("w2", 1, "l/s/k/6/1", "x.tick", "")])
             .collect();
         assert_eq!(lost(&rs), [("w1".to_string(), 5)]);
+    }
+
+    #[test_id(ta9bnln)]
+    #[test]
+    fn following_causes_says_so_when_it_stops_at_its_bound() {
+        let mut records = vec![record("d0", "x", "d1")];
+        let got = follow(&mut records, &[], |ids| {
+            Ok(ids
+                .iter()
+                .filter_map(|id| id.strip_prefix('d').and_then(|n| n.parse::<usize>().ok()))
+                .map(|n| record(&format!("d{n}"), "x", &format!("d{}", n + 1)))
+                .collect())
+        });
+        assert!(got.unwrap_err().contains(&HOPS.to_string()));
+        assert!(records.len() > 1);
     }
 
     #[test_id(tx2k7ra)]
