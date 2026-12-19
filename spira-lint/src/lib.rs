@@ -64,6 +64,7 @@ pub struct Tree {
     deny_list: Option<String>,
     registry_waived: bool,
     gate_bead: Vec<String>,
+    upgrade_item: bool,
     reader: Option<GitReader>,
     run: Option<GitRun>,
     fault: std::sync::Mutex<Option<String>>,
@@ -140,6 +141,7 @@ impl Tree {
             deny_list: None,
             registry_waived: false,
             gate_bead: Vec::new(),
+            upgrade_item: false,
             reader: None,
             run: None,
             fault: Default::default(),
@@ -176,6 +178,16 @@ impl Tree {
     pub fn with_gate_bead(mut self, ids: impl IntoIterator<Item = String>) -> Tree {
         self.gate_bead = ids.into_iter().collect();
         self
+    }
+
+    /// The same tree, judged for an upgrade item (`--upgrade-item`): its lock refresh is deliberate.
+    pub fn with_upgrade_item(mut self, upgrade: bool) -> Tree {
+        self.upgrade_item = upgrade;
+        self
+    }
+
+    pub fn is_upgrade_item(&self) -> bool {
+        self.upgrade_item
     }
 
     pub fn is_gate_bead(&self, id: &str) -> bool {

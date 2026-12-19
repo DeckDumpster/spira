@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-pub const USAGE: &str = "usage: spira-lint [--root <dir>] [--only <rule>] [--base <rev> | --diff <rev>] [--emit-allow] [--findings <file>] [--deny-list <file>] [--gate-bead <id>]…\n       spira-lint --only inventory --scan <file>";
+pub const USAGE: &str = "usage: spira-lint [--root <dir>] [--only <rule>] [--base <rev> | --diff <rev>] [--emit-allow] [--findings <file>] [--deny-list <file>] [--gate-bead <id>]… [--upgrade-item]\n       spira-lint --only inventory --scan <file>";
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Args {
@@ -14,6 +14,7 @@ pub struct Args {
     pub deny_list: Option<String>,
     pub registry_waived: bool,
     pub gate_bead: Vec<String>,
+    pub upgrade_item: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -55,6 +56,7 @@ pub fn parse_args(
                 Some(v) => out.gate_bead.extend(Some(v).filter(|v| !v.is_empty())),
                 None => return Err(format!("spira-lint: --gate-bead takes an item id, or an empty value for none\n{USAGE}")),
             },
+            "--upgrade-item" => out.upgrade_item = true,
             "-h" | "--help" => return Ok(Parsed::Help),
             _ => return Err(format!("spira-lint: unknown argument {a}\n{USAGE}")),
         }

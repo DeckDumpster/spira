@@ -98,7 +98,7 @@ pub fn asking(upgrades: &BTreeMap<String, Upgrade>) -> String {
 
 fn body(repo: &str, kind: Kind) -> String {
     format!(
-        "Weekly upgrade of {repo}'s {}.\n\n## Build\n\nRun `{}` in {repo} and nothing else, then run the tests and land the change if they pass. The tests judge it: do not look up versions or treat any tool differently.\n",
+        "Weekly upgrade of {repo}'s {}.\n\n## Build\n\nRun `{}` in {repo} and nothing else, then run the tests and land the change if they pass. The tests judge it, and the fix-ups the update needs to pass them ride this item (a deprecation, a lint, a changed call); only an API change that needs a redesign is left for later, with that crate held at its old version by `cargo update --precise`: do not look up versions or treat any tool differently.\n",
         kind.title().trim_start_matches("upgrade the "),
         kind.command(),
     )
