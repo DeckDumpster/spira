@@ -7,6 +7,7 @@
     "watch.runtime.file_bump",
     "watch.runtime.metrics",
     "watch.runtime.log",
+    "watch.runtime.nix_check",
     "deploy.verdict.observe",
     "intake.gh.file_work",
     "intake.gh.file_untrusted",
@@ -20,6 +21,7 @@
     "watch.runtime.file_bump": "sp-bump",
     "watch.runtime.metrics": "0 cannot check, 0 filed",
     "watch.runtime.log": "runtime-watch.log",
+    "watch.runtime.nix_check": "moves",
     "deploy.verdict.observe": "{}",
     "intake.gh_closeout.observe": "{}"
   }

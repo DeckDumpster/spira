@@ -464,13 +464,32 @@ fn jobs_facts(jobs: &str) -> Facts {
 }
 
 fn upgrade_turn(config: &Config, carry: &Carry, jobs: &str, now_ms: u64) -> Decision<Carry> {
-    call_with(
-        config,
-        &observed(&snap(vec![repo("old", &[])])),
-        carry,
-        Ok(&jobs_facts(jobs)),
-        now_ms,
-    )
+    upgrade_turn_checked(config, carry, jobs, now_ms, upgrade::MOVES)
+}
+
+/// The turn, with each Nix check it asks answered `verdict`.
+fn upgrade_turn_checked(config: &Config, carry: &Carry, jobs: &str, now_ms: u64, verdict: &str) -> Decision<Carry> {
+    let facts = jobs_facts(jobs);
+    let mut d = call_with(config, &observed(&snap(vec![repo("old", &[])])), carry, Ok(&facts), now_ms);
+    let probes: Vec<Request> = d
+        .effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Probe(r) if r.name == NIX_CHECK => Some(r.clone()),
+            _ => None,
+        })
+        .collect();
+    for r in probes {
+        let event = Event::Answered {
+            asked: Asked { name: r.name, input: r.input },
+            outcome: Outcome::Succeeded(verdict.into()),
+        };
+        let a = call_with(config, &event, &d.carry, Ok(&facts), now_ms);
+        d.effects.extend(a.effects);
+        d.carry = a.carry;
+        d.next_wake_ms = [d.next_wake_ms, a.next_wake_ms].into_iter().flatten().min();
+    }
+    d
 }
 
 fn filed_kinds(d: &Decision<Carry>) -> Vec<String> {
@@ -521,6 +540,30 @@ fn a_kind_switched_on_is_filed_at_once_then_at_the_week_after_its_job_lands_and_
     assert!(filed_kinds(&early).is_empty(), "{:?}", early.effects);
     let due = upgrade_turn(&on, &settled.carry, "[]", at + WEEK);
     assert_eq!(filed_kinds(&due), ["nix"]);
+}
+
+#[test]
+fn a_nix_repository_whose_inputs_are_current_is_logged_and_checked_again_in_a_week_and_one_that_would_move_is_filed() {
+    let on = Config::parse("old:nix old:rust").unwrap();
+    let asked = upgrade_turn_checked(&on, &Carry::default(), "[]", TODAY_MS, upgrade::CURRENT);
+    assert_eq!(filed_kinds(&asked), ["rust"]);
+    let logs = requests(&asked, LOG);
+    assert_eq!(logs.len(), 1, "{:?}", asked.effects);
+    assert!(logs[0].input.contains("old: Nix inputs current, no upgrade job this week"), "{}", logs[0].input);
+    assert_eq!(asked.next_wake_ms, Some(TODAY_MS + WEEK));
+
+    let rust_filed = answered(&asked, &asked.carry, "sp-rust");
+    let early = upgrade_turn_checked(&on, &rust_filed, "[]", TODAY_MS + WEEK - 1, upgrade::CURRENT);
+    assert!(early.effects.iter().all(|e| !matches!(e, Effect::Probe(_))));
+    assert!(requests(&early, LOG).is_empty() && filed_kinds(&early).is_empty(), "{:?}", early.effects);
+    let due = upgrade_turn_checked(&on, &rust_filed, "[]", TODAY_MS + WEEK, upgrade::MOVES);
+    assert!(due.effects.iter().any(|e| matches!(e, Effect::Probe(r) if r.name == NIX_CHECK)));
+    assert_eq!(filed_kinds(&due), ["nix"]);
+
+    let on = Config::parse("old:nix").unwrap();
+    let unreadable = upgrade_turn_checked(&on, &Carry::default(), "[]", TODAY_MS, "unreadable");
+    assert!(filed_kinds(&unreadable).is_empty() && requests(&unreadable, LOG).is_empty());
+    assert_eq!(unreadable.carry, Carry::default());
 }
 
 #[test_id(tn1xj6e)]

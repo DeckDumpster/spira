@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use deciders::watch_runtime::{
-    Bump, Carry, Decide, Metrics, Repo, Snapshot, FILE_BUMP, LOG, METRICS, NAME, OBSERVE, STATE,
+    Bump, Carry, Decide, Metrics, Repo, Snapshot, FILE_BUMP, LOG, METRICS, NAME, NIX_CHECK, OBSERVE, STATE,
 };
 use runtime::taskrig::TaskRig;
 use runtime::EventKind;
@@ -79,7 +79,7 @@ fn the_directory_alone_declares_the_four_requests_the_store_pool_of_the_filing_t
     let (declared, _) = registered();
     assert_eq!(declared.name, NAME);
     assert_eq!(declared.stream.as_deref(), Some("watch.runtime"));
-    assert_eq!(declared.effects, [OBSERVE, FILE_BUMP, METRICS, LOG]);
+    assert_eq!(declared.effects, [OBSERVE, FILE_BUMP, METRICS, LOG, NIX_CHECK]);
     assert_eq!(declared.wakes, ["lifecycle/"]);
     assert_eq!(declared.reads, ["planning/", "readiness/"]);
     assert_eq!(declared.keys, ["SPIRA_UPGRADES"]);

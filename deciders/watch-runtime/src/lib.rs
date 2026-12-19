@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 pub mod runtime_watch;
 pub mod upgrade;
 
-pub use upgrade::{Config, Upgrade};
+pub use upgrade::{Config, Upgrade, NIX_CHECK};
 
 #[cfg(test)]
 mod tests;
@@ -27,7 +27,7 @@ pub const OBSERVE: &str = "watch.runtime.observe";
 pub const FILE_BUMP: &str = "watch.runtime.file_bump";
 pub const METRICS: &str = "watch.runtime.metrics";
 pub const LOG: &str = "watch.runtime.log";
-pub const EFFECTS: &[&str] = &[OBSERVE, FILE_BUMP, METRICS, LOG];
+pub const EFFECTS: &[&str] = &[OBSERVE, FILE_BUMP, METRICS, LOG, NIX_CHECK];
 /// The unit argv; no config key carries them.
 /// The least time between two turns, and the poll that notices the upstream tables moving.
 pub const CADENCE_MS: u64 = 6 * 3_600_000;
@@ -490,6 +490,14 @@ impl Decider for Decide {
                 outcome: Outcome::Succeeded(body),
             } if asked.name == OBSERVE => {
                 observed(carry, input.config, body, input.facts, input.now_ms).unwrap_or_else(unchanged)
+            }
+            Event::Answered {
+                asked,
+                outcome: Outcome::Succeeded(answer),
+            } if asked.name == NIX_CHECK => {
+                let (next, effects, next_wake_ms) =
+                    upgrade::checked(carry, &asked.input, answer, input.now_ms);
+                Decision { effects, carry: next, next_wake_ms }
             }
             Event::Answered {
                 asked,
