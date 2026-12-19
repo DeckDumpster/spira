@@ -63,7 +63,7 @@ impl Bead<'_> {
         let (host, id, stage) = (self.host, self.id, &self.stage);
         let faults = self.faults.get_or_insert_with(|| {
             let _ = std::fs::remove_dir_all(stage);
-            crate::ship_files::produce(&ship_pass::files_host(host), id, stage).1
+            crate::ship_files::produce(&ship_pass::files_host(host), id, stage).faults
         });
         faults
             .iter()
