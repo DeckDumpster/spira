@@ -158,7 +158,7 @@ pub struct Job {
 pub type Show<'a> = &'a dyn Fn(&[String]) -> Result<BTreeMap<String, Job>, String>;
 
 /// Most ids one store read carries: a read of thousands outgrows the store's deadline.
-pub const PAGE: usize = 500;
+pub const PAGE: usize = 100;
 
 /// The store's answers so far this pass: a job is asked about once.
 pub(crate) struct Jobs<'a> {

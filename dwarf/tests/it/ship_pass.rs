@@ -652,10 +652,34 @@ fn a_pass_with_nothing_new_reads_none_of_the_shipped_jobs_files_and_old_jobs_shi
     assert!(calls.get() - before <= 1);
 }
 
+const SETTLED: [&str; 3] = ["zz-p0000", "zz-p0150", "zz-p0205"];
+
 fn many_logs(run: &Path, n: usize) {
+    let mut shipped = String::new();
     for i in 0..n {
-        write_session(run, &format!("zz-p{i:04}"), &[(1, DONE)]);
+        let id = format!("zz-p{i:04}");
+        if SETTLED.contains(&id.as_str()) {
+            write_session(run, &id, &[(1, DONE)]);
+        } else {
+            write_session(run, &id, &[(1, BUSY)]);
+            shipped += &format!("session {id}.attempt-1\njob {id}\n");
+        }
     }
+    std::fs::create_dir_all(run.join("ship")).unwrap();
+    std::fs::write(run.join("ship/shipped"), shipped).unwrap();
+}
+
+fn state_by_id(ids: &[String]) -> Rows {
+    let landed = show_of("LANDED")(ids)?;
+    let running = show_of("RUNNING")(ids)?;
+    Ok(landed
+        .into_iter()
+        .zip(running)
+        .map(|((id, l), (_, r))| {
+            let job = if SETTLED.contains(&id.as_str()) { l } else { r };
+            (id, job)
+        })
+        .collect())
 }
 
 #[test_id(t7spasi)]
@@ -665,24 +689,29 @@ fn removal_reads_the_store_a_page_at_a_time_asks_each_job_once_and_removes_every
     let n = dwarf::ship_pass::PAGE * 2 + 7;
     many_logs(&run, n);
     let seen = std::cell::RefCell::new(Vec::<Vec<String>>::new());
-    let inner = show_of("LANDED");
     let store = |ids: &[String]| {
         seen.borrow_mut().push(ids.to_vec());
-        inner(ids)
+        state_by_id(ids)
     };
     let mut err = Vec::new();
     run_with(&host(&run, &bucket), &store, &mut err);
     let said = String::from_utf8(err).unwrap();
-    assert!(
-        said.contains(&format!("raw logs removed {n}, kept 0")),
-        "{said}"
+    let want = format!(
+        "raw logs removed {}, kept {}",
+        SETTLED.len(),
+        n - SETTLED.len()
     );
+    assert!(said.contains(&want), "{said}");
     let seen = seen.into_inner();
     let asked: Vec<&String> = seen.iter().flatten().collect();
     let unique: std::collections::BTreeSet<_> = asked.iter().collect();
     assert_eq!(asked.len(), unique.len(), "a job asked about twice");
     assert_eq!(unique.len(), n);
+    assert!(seen.len() >= 3);
     assert!(seen.iter().all(|p| p.len() <= dwarf::ship_pass::PAGE));
+    for id in SETTLED {
+        assert!(!run.join(format!("{id}.log")).exists(), "{id}");
+    }
 }
 
 #[test_id(t7spasj)]
@@ -691,38 +720,37 @@ fn a_page_the_store_cannot_read_keeps_only_its_own_logs_with_the_error() {
     let (_d, run, bucket) = fixture("ship-pass-bad-page");
     let n = dwarf::ship_pass::PAGE * 2;
     many_logs(&run, n);
-    let inner = show_of("LANDED");
     let store = |ids: &[String]| {
-        if ids.iter().any(|i| i == "zz-p0000") {
+        if ids.iter().any(|i| i == "zz-p0001") {
             Err("spira-lc list exited Some(2)".to_string())
         } else {
-            inner(ids)
+            state_by_id(ids)
         }
     };
     let mut err = Vec::new();
     run_with(&host(&run, &bucket), &store, &mut err);
     let said = String::from_utf8(err).unwrap();
-    let left = std::fs::read_dir(&run)
-        .unwrap()
-        .flatten()
-        .filter(|e| e.file_name().to_string_lossy().ends_with(".log"))
-        .count();
-    assert_eq!(left, dwarf::ship_pass::PAGE, "{said}");
-    assert!(run.join("zz-p0000.log").exists());
-    let line = kept_said(said.as_bytes(), "zz-p0000.log");
+    assert!(!run.join("zz-p0150.log").exists(), "{said}");
+    let line = kept_said(said.as_bytes(), "zz-p0001.log");
     assert!(
         line.contains("store unreadable") && line.contains("exited Some(2)"),
         "{line}"
     );
+    assert!(said.contains("store unreadable 100"), "{said}");
 }
 
 #[test_id(t7spask)]
 #[test]
 fn a_log_with_no_saga_is_kept_without_asking_the_store_about_it() {
     let (_d, run, bucket) = fixture("ship-pass-nosaga");
-    write_session(&run, "zz-n", &[(1, DONE)]);
+    write_session(&run, "zz-n", &[(1, BUSY)]);
     std::fs::remove_file(run.join("zz-n.saga")).unwrap();
-    std::fs::write(run.join("ship"), "").ok();
+    std::fs::create_dir_all(run.join("ship")).unwrap();
+    std::fs::write(
+        run.join("ship/shipped"),
+        "session zz-n.attempt-1\njob zz-n\n",
+    )
+    .unwrap();
     let asked = std::cell::RefCell::new(Vec::<String>::new());
     let inner = show_of("LANDED");
     let store = |ids: &[String]| {
@@ -731,9 +759,7 @@ fn a_log_with_no_saga_is_kept_without_asking_the_store_about_it() {
     };
     let mut err = Vec::new();
     run_with(&host(&run, &bucket), &store, &mut err);
-    assert!(
-        !asked.borrow().iter().any(|i| i == "zz-n"),
-        "{:?}",
-        asked.borrow()
-    );
+    assert!(asked.borrow().is_empty(), "{:?}", asked.borrow());
+    let line = kept_said(&err, "zz-n.log");
+    assert!(line.contains("no saga"), "{line}");
 }
