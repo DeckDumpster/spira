@@ -686,6 +686,7 @@ mod tests {
         session(moves, &job_outcome(state, reason)).class_name()
     }
 
+    #[test_id(t66o96t)]
     #[test]
     fn the_job_part_of_the_key_is_its_kind_and_only_dropped_keeps_its_reason() {
         for state in ["LANDED", "SUPERSEDED", "DONE"] {
@@ -707,6 +708,7 @@ mod tests {
         );
     }
 
+    #[test_id(t42vedq)]
     #[test]
     fn quiet_between_repeats_of_a_move_does_not_make_the_shape_longer() {
         let repeat = |n: usize| {
