@@ -329,7 +329,7 @@ impl Running {
 
 /// The incident's shape: a detached process in its own session, its parent gone, holding the pipe
 /// open on a fifo nothing writes to. It reports its pid through `started`.
-const DETACHED: &str = "mkfifo g started; sh -c \"setsid sh -c 'echo \\$\\$ > started; read _ < g; echo second; exec 1>&- 2>&-' & echo first\" | cat";
+const DETACHED: &str = "mkfifo g started; sh -c \"setsid sh -c 'echo \\$\\$ > started; read _ <> g; echo second; exec 1>&- 2>&-' & echo first\" | cat";
 
 /// The detached process's pid, once it says it runs.
 fn detached_pid(dir: &Path) -> u32 {
@@ -342,6 +342,35 @@ fn detached_pid(dir: &Path) -> u32 {
         pid.is_some()
     });
     pid.unwrap()
+}
+
+/// A process's exit, as an event: the descriptor turns readable when it has ended.
+struct Pidfd(i32);
+
+impl Pidfd {
+    fn open(pid: u32) -> Pidfd {
+        // SAFETY: pidfd_open returns a new descriptor, closed on drop.
+        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) } as i32;
+        assert!(fd >= 0, "{}", std::io::Error::last_os_error());
+        Pidfd(fd)
+    }
+
+    /// Whether the process has ended, waiting up to `GIVE_UP` for it to.
+    fn exited(&self) -> bool {
+        let mut fds = [libc::pollfd {
+            fd: self.0,
+            events: libc::POLLIN,
+            revents: 0,
+        }];
+        let n = unsafe { libc::poll(fds.as_mut_ptr(), 1, GIVE_UP.as_millis() as _) };
+        n == 1
+    }
+}
+
+impl Drop for Pidfd {
+    fn drop(&mut self) {
+        unsafe { libc::close(self.0) };
+    }
 }
 
 /// Ends a process a failed test would leave behind.
@@ -359,11 +388,11 @@ fn a_detached_process_is_ended_when_the_command_reaches_its_time_limit() {
     let s = Session::new("bounds-limit", "900");
     let running = s.start("a", DETACHED);
     let detached = Leftover(detached_pid(&s.dir));
-    assert!(kill(detached.0, 0), "the detached process was running");
+    let gone = Pidfd::open(detached.0);
     let back = running.back(Duration::from_secs(1));
     assert!(back.timed_out, "{back:?}");
     assert!(back.output.contains("first"), "{back:?}");
-    assert_ended(detached.0, &back);
+    assert!(gone.exited(), "the detached process is left: {back:?}");
 }
 
 #[test_id(t0ibnf1)]

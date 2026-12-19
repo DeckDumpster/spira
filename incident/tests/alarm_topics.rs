@@ -765,17 +765,9 @@ fn a_notification_the_broker_did_not_take_or_without_the_token_is_refused() {
         "so Grafana sends it again"
     );
     broker.restart();
-    // The 503 is the retry Grafana makes; how soon the publisher rejoins is not under test.
-    // clock-safe: only bounds the retries; every outcome is the receiver's answer.
-    let mut answer = 503;
-    for _ in 0..600 {
-        answer = receiver.post(TOKEN, &[alert("firing", "a", 1)]);
-        if answer != 503 {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    assert_eq!(answer, 200);
+    let mut rejoined = testkit::broker::Subscriber::to(broker.socket(), &["publisher/+"]);
+    rejoined.recv();
+    assert_eq!(receiver.post(TOKEN, &[alert("firing", "a", 1)]), 200);
     assert_eq!(grafana_topics(&broker).len(), 1);
 }
 
