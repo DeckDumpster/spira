@@ -5607,6 +5607,50 @@ fn report_land(env: &Env, batch: &str, progress: &LandProgress) {
     }
 }
 
+/// Runs `f` as a step of the land effect that precedes `queue round land`, reporting `step` on
+/// `batch` on entry and every `LAND_BEAT` until it returns; a step that fails ends the record.
+pub fn land_step<T>(
+    env: &Env,
+    batch: &str,
+    step: &str,
+    f: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let at = || LandProgress {
+        step: step.into(),
+        at: epoch_s(),
+        due_s: LAND_DUE_S,
+        ..Default::default()
+    };
+    report_land(env, batch, &at());
+    let done = AtomicBool::new(false);
+    let out = thread::scope(|s| {
+        s.spawn(|| {
+            let mut reported = Instant::now();
+            while !done.load(Ordering::SeqCst) {
+                if reported.elapsed() >= LAND_BEAT {
+                    report_land(env, batch, &at());
+                    reported = Instant::now();
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+        });
+        let out = f();
+        done.store(true, Ordering::SeqCst);
+        out
+    });
+    if out.is_err() {
+        report_land(
+            env,
+            batch,
+            &LandProgress {
+                ended: true,
+                ..at()
+            },
+        );
+    }
+    out
+}
+
 /// While `queue round land` runs: its step, and the queue-lock wait it is in with the holder from
 /// the lock's own record, reported on change and every `LAND_BEAT`.
 fn watch_land(env: &Env, repo: &Repo, batch: &str, child: &AtomicU32, done: &AtomicBool) {
