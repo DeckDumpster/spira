@@ -2319,6 +2319,25 @@ fn attribute(o: &Opts) -> Result<(), String> {
     failed
 }
 
+fn seeds_verb(o: &Opts) -> Result<(), String> {
+    let home = o.home.clone().ok_or("SPIRA_HOME unset (pass --home)")?;
+    let run = o.run.clone().ok_or("SPIRA_RUN unset (pass --run)")?;
+    let wt = o.wt.clone().ok_or("--wt names the round tree")?;
+    let base = o.base.clone().ok_or("--base names the round's base")?;
+    let batch = o.batch.clone().ok_or("--batch names the round")?;
+    let env_ = env_for(o, home, run)?;
+    let repo = find_repo(&env_, &o.repo)?;
+    let head = io::head_of(&wt)?;
+    let said = match batcher_cut::seeds::before_landing(&env_, &repo, &wt, &base, &batch) {
+        Ok(()) => format!("ok {head}\n"),
+        Err(red) => format!("red {head}\n{red}\n"),
+    };
+    let file = batcher_cut::seeds::verdict_file(&env_.run, &batch);
+    let tmp = file.with_extension("seeds.tmp");
+    std::fs::write(&tmp, said).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, &file).map_err(|e| format!("{}: {e}", file.display()))
+}
+
 fn attribute_run(o: &Opts) -> Result<(), String> {
     use batcher_cut::attribute::parse_members;
     let home = o.home.clone().ok_or("SPIRA_HOME unset (pass --home)")?;
@@ -2916,6 +2935,7 @@ fn dispatch() -> ExitCode {
         "rounds-forge" => rounds(&o, Pass::Forge),
         "judgement-ci" => judgement_ci(&o),
         "attribute" => attribute(&o),
+        "seeds" => seeds_verb(&o),
         "sift" => sift_one(&o),
         "sifts" => sifts(&o),
         "pairs" => pairs_verb(&o, &mut std::io::stdout()),
