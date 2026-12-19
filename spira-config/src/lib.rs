@@ -2384,6 +2384,25 @@ pub fn remove_retired_text(text: &str, path: &str) -> Result<String, String> {
     Ok(edited.to_string())
 }
 
+/// Whether `text` holds any item, known to the release or not, at `path`.
+pub fn text_has_key(text: &str, path: &str) -> bool {
+    let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
+        return false;
+    };
+    let mut cur: &dyn toml_edit::TableLike = doc.as_table();
+    let mut segs = path.split('.').peekable();
+    while let Some(seg) = segs.next() {
+        if segs.peek().is_none() {
+            return cur.contains_key(seg);
+        }
+        match cur.get(seg).and_then(|i| i.as_table_like()) {
+            Some(t) => cur = t,
+            None => return false,
+        }
+    }
+    false
+}
+
 /// Whether `text` holds a table (a whole section, such as `persona.batcher`) at `path`.
 pub fn text_has_table(text: &str, path: &str) -> bool {
     let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {

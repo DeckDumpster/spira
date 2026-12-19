@@ -242,7 +242,7 @@ fn a_plain_set_keeps_a_staged_key_already_written_to_the_file() {
 
 #[test_id(tbotvrp)]
 #[test]
-fn unset_release_leaves_a_key_the_staged_release_drops_for_the_installed_registry() {
+fn unset_release_removes_a_key_the_staged_release_drops_since_it_is_in_the_file() {
     let b = setup("unset-release-dropped");
     let out = run(
         &b,
@@ -254,8 +254,12 @@ fn unset_release_leaves_a_key_the_staged_release_drops_for_the_installed_registr
             b.toml.to_str().unwrap(),
         ],
     );
-    assert!(!out.status.success(), "the staged registry does not declare it; the installed one does, so unset without --release");
-    assert!(text(&b).contains("retiring_key"));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!text(&b).contains("retiring_key"));
 }
 
 const FIXTURE_DEADLINE: (u64, u64) = (1, 2);
