@@ -8,4 +8,4 @@ the first refusal so a retry is the same object. Any answer returns the kind to 
 asked longer ago than its deadline counts as idle, so a lost answer cannot wedge it. A failed or
 timed-out drain is asked again a cadence later. The carry is kept in memory only. `src/lib.rs` is
 the decision; the runners in `worker-housekeeping` do the uploads and write `last-drain.json`.
-`spira-runtime check-config` refuses an `s3://` destination whose credentials its environment lacks.
+`spira-runtime check-config` lists every task, then refuses (exit 1, no `ok` line) an `s3://` destination whose credentials its environment lacks.

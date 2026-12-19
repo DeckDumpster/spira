@@ -51,12 +51,29 @@ pub fn scripted_unit_ran(
 /// What `check-config` prints on success: one `name=mode` line for each task, by name, then
 /// `ok <hash>`.
 pub fn check_report(s: &Settings) -> String {
+    let mut out = mode_lines(s);
+    out.push_str(&format!("ok {}\n", runtime_host::Pinned::hash(s)));
+    out
+}
+
+fn mode_lines(s: &Settings) -> String {
     let mut out = String::new();
     for (name, mode) in &s.host.effective_modes {
         out.push_str(&format!("{name}={}\n", mode.as_str()));
     }
-    out.push_str(&format!("ok {}\n", runtime_host::Pinned::hash(s)));
     out
+}
+
+/// What `check-config` prints, and whether it refuses. Missing signing credentials leave the
+/// task list printed but the `ok` line withheld and the exit refused.
+pub fn check_outcome(
+    s: &Settings,
+    credentials: Result<(), String>,
+) -> (String, Result<(), String>) {
+    match credentials {
+        Ok(()) => (check_report(s), Ok(())),
+        Err(why) => (mode_lines(s), Err(why)),
+    }
 }
 
 #[cfg(test)]
@@ -117,6 +134,20 @@ mod tests {
     fn an_override_naming_no_declared_task_refuses_start_up_naming_it() {
         let err = with_overrides("hel.sweeep=observe").expect_err("a misspelt task is refused");
         assert!(err.contains("hel.sweeep"), "{err}");
+    }
+
+    #[test_id(tcr3d1k)]
+    #[test]
+    fn a_caller_without_signing_credentials_still_gets_every_task_line_and_the_refusal() {
+        let settings = with_overrides("").expect("settings");
+        let refusal = crate::ship_credentials::check(runtime::Mode::Act, "s3://b/p", |_| None);
+        let (out, verdict) = crate::check_outcome(&settings, refusal);
+        assert_eq!(out.lines().count(), crate::tasks::DECLARED.len(), "{out}");
+        assert!(!out.contains("ok "), "{out}");
+        assert_eq!(
+            verdict.unwrap_err(),
+            "lc.ship: AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY are not in the environment"
+        );
     }
 
     #[test_id(tp140fz)]

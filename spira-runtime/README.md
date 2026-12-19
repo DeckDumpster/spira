@@ -18,7 +18,7 @@ them and the engine checks in `runtime-watchers`.
 | Verb | Purpose | Exit |
 |---|---|---|
 | `serve` | run the loop until stopped | 1 on a start-up refusal |
-| `check-config` | resolve every key the service would read and print one `name=mode` line per task, then `ok <config hash>` | 1 with the key named |
+| `check-config` | resolve every key the service would read and print one `name=mode` line per task, then `ok <config hash>`; when lc.ship acts on an `s3://` destination and the environment lacks its signing credentials, the task lines are still printed, `ok` is withheld and the refusal is stated | 1 with the key named |
 | `reflect <ids>…` | run one task's inference step, as the child that task starts | 1 on error |
 
 Any other command line prints the usage and exits 2.
