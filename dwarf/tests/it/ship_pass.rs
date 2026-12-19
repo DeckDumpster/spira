@@ -651,3 +651,89 @@ fn a_pass_with_nothing_new_reads_none_of_the_shipped_jobs_files_and_old_jobs_shi
     assert_eq!((p.files_read, p.bytes_read), (0, 0));
     assert!(calls.get() - before <= 1);
 }
+
+fn many_logs(run: &Path, n: usize) {
+    for i in 0..n {
+        write_session(run, &format!("zz-p{i:04}"), &[(1, DONE)]);
+    }
+}
+
+#[test_id(t7spasi)]
+#[test]
+fn removal_reads_the_store_a_page_at_a_time_asks_each_job_once_and_removes_every_shipped_log() {
+    let (_d, run, bucket) = fixture("ship-pass-pages");
+    let n = dwarf::ship_pass::PAGE * 2 + 7;
+    many_logs(&run, n);
+    let seen = std::cell::RefCell::new(Vec::<Vec<String>>::new());
+    let inner = show_of("LANDED");
+    let store = |ids: &[String]| {
+        seen.borrow_mut().push(ids.to_vec());
+        inner(ids)
+    };
+    let mut err = Vec::new();
+    run_with(&host(&run, &bucket), &store, &mut err);
+    let said = String::from_utf8(err).unwrap();
+    assert!(
+        said.contains(&format!("raw logs removed {n}, kept 0")),
+        "{said}"
+    );
+    let seen = seen.into_inner();
+    let asked: Vec<&String> = seen.iter().flatten().collect();
+    let unique: std::collections::BTreeSet<_> = asked.iter().collect();
+    assert_eq!(asked.len(), unique.len(), "a job asked about twice");
+    assert_eq!(unique.len(), n);
+    assert!(seen.iter().all(|p| p.len() <= dwarf::ship_pass::PAGE));
+}
+
+#[test_id(t7spasj)]
+#[test]
+fn a_page_the_store_cannot_read_keeps_only_its_own_logs_with_the_error() {
+    let (_d, run, bucket) = fixture("ship-pass-bad-page");
+    let n = dwarf::ship_pass::PAGE * 2;
+    many_logs(&run, n);
+    let inner = show_of("LANDED");
+    let store = |ids: &[String]| {
+        if ids.iter().any(|i| i == "zz-p0000") {
+            Err("spira-lc list exited Some(2)".to_string())
+        } else {
+            inner(ids)
+        }
+    };
+    let mut err = Vec::new();
+    run_with(&host(&run, &bucket), &store, &mut err);
+    let said = String::from_utf8(err).unwrap();
+    let left = std::fs::read_dir(&run)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".log"))
+        .count();
+    assert_eq!(left, dwarf::ship_pass::PAGE, "{said}");
+    assert!(run.join("zz-p0000.log").exists());
+    let line = kept_said(said.as_bytes(), "zz-p0000.log");
+    assert!(
+        line.contains("store unreadable") && line.contains("exited Some(2)"),
+        "{line}"
+    );
+}
+
+#[test_id(t7spask)]
+#[test]
+fn a_log_with_no_saga_is_kept_without_asking_the_store_about_it() {
+    let (_d, run, bucket) = fixture("ship-pass-nosaga");
+    write_session(&run, "zz-n", &[(1, DONE)]);
+    std::fs::remove_file(run.join("zz-n.saga")).unwrap();
+    std::fs::write(run.join("ship"), "").ok();
+    let asked = std::cell::RefCell::new(Vec::<String>::new());
+    let inner = show_of("LANDED");
+    let store = |ids: &[String]| {
+        asked.borrow_mut().extend(ids.iter().cloned());
+        inner(ids)
+    };
+    let mut err = Vec::new();
+    run_with(&host(&run, &bucket), &store, &mut err);
+    assert!(
+        !asked.borrow().iter().any(|i| i == "zz-n"),
+        "{:?}",
+        asked.borrow()
+    );
+}

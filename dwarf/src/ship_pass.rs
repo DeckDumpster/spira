@@ -157,6 +157,9 @@ pub struct Job {
 /// One read of the store for many jobs; a job the store has no row for is absent from the answer.
 pub type Show<'a> = &'a dyn Fn(&[String]) -> Result<BTreeMap<String, Job>, String>;
 
+/// Most ids one store read carries: a read of thousands outgrows the store's deadline.
+pub const PAGE: usize = 500;
+
 /// The store's answers so far this pass: a job is asked about once.
 pub(crate) struct Jobs<'a> {
     store: Show<'a>,
@@ -171,7 +174,8 @@ impl<'a> Jobs<'a> {
         }
     }
 
-    /// Asks the store, in one read, for the jobs of `ids` it has not answered yet.
+    /// Asks the store, a page of ids a read, for the jobs of `ids` it has not answered yet. A page
+    /// that fails marks only its own jobs.
     pub(crate) fn load(&mut self, ids: &[String]) {
         let want: Vec<String> = ids
             .iter()
@@ -181,16 +185,18 @@ impl<'a> Jobs<'a> {
         if want.is_empty() {
             return;
         }
-        match (self.store)(&want) {
-            Ok(mut rows) => {
-                for id in want {
-                    let row = rows.remove(&id);
-                    self.got.insert(id, Ok(row));
+        for page in want.chunks(PAGE) {
+            match (self.store)(page) {
+                Ok(mut rows) => {
+                    for id in page {
+                        let row = rows.remove(id);
+                        self.got.insert(id.clone(), Ok(row));
+                    }
                 }
-            }
-            Err(e) => {
-                for id in want {
-                    self.got.insert(id, Err(e.clone()));
+                Err(e) => {
+                    for id in page {
+                        self.got.insert(id.clone(), Err(e.clone()));
+                    }
                 }
             }
         }
