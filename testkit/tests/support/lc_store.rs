@@ -237,6 +237,18 @@ impl LcStore {
         text(&out.stdout)
     }
 
+    /// [`LcStore::ok`] for an idempotent setup write, asked again while the store cannot tell
+    /// (exit 2): a loaded host can lapse the first call's deadline.
+    pub fn seed(&self, args: &[&str]) -> String {
+        for _ in 0..20 {
+            let out = self.lc(args);
+            if out.status.code() != Some(2) {
+                break;
+            }
+        }
+        self.ok(args)
+    }
+
     /// A live item that has been claimed by a builder `claims` times and released each time.
     pub fn claimed(&self, id: &str, claims: u32) {
         self.ok(&["create-bead", id, "--repo", "spira", "--ready"]);

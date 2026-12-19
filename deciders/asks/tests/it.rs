@@ -144,7 +144,7 @@ fn dropped() -> Option<serde_json::Value> {
 #[test]
 fn an_ask_whose_item_the_store_holds_dropped_is_published_once_with_the_items_read_under_the_task() {
     let store = LcStore::serving("asks-it");
-    store.ok(&["create-bead", "sp-gone", "--repo", "spira", "--ready"]);
+    store.seed(&["create-bead", "sp-gone", "--repo", "spira", "--ready"]);
     let open = open_asks(&[("ask-1", &["sp-gone"], "")]);
     let mut c = case(&store, vec![], &open, dropped());
     run_wakes(&mut c);
