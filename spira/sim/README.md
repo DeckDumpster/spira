@@ -43,7 +43,7 @@ Keys of a loop world (`loopworld::Script`):
 | `until` | Virtual milliseconds at which the run stops. Required. |
 | `goal` | `<bead>:<STATE>` the run must end in. |
 | `publish` | The repository publishes by pull request; the run must open one at the last landing's head. |
-| `[[bead]]` | `id`, `at`, `priority`, `file` (what its change touches), `blocks`, `repo` (the home repository when absent), `certified` (filed already CERTIFIED at its tip), `labels` (what a bias's `label:` rule reads), `fake` (the fake that runs its builder sessions, below; `good` when absent), `carries` (the beads whose commits its branch carries). |
+| `[[bead]]` | `id`, `at`, `priority`, `file` (what its change touches), `blocks`, `repo` (the home repository when absent), `certified` (filed already CERTIFIED at its tip), `labels` (what a bias's `label:` rule reads), `fake` (the fake that runs its builder sessions, below; `good` when absent; a class of the session lake plays that class's moves in the first session, `src/classes.rs`), `settle` (`superseded`, `reopened`, `closed-no-branch` or the residue rule's name: how the item is settled when its first session ends) and `settle_at_claim` (settled when that session is claimed instead), `carries` (the beads whose commits its branch carries). |
 | `[[repo]]` | A repository besides the home one: `name`, `lands` (`"local"` or `"forge"`), `expects_batch` (the run must see a batch asked for, holding every bead the scenario files in it; forge only). |
 | `max_concurrent` | How many sessions of the rune may run at once. |
 | `stopped_until` | Until when the repository's rounds lane is stopped. |
@@ -55,7 +55,7 @@ Keys of a loop world (`loopworld::Script`):
 | `[[answer]]` | The operator answers the question `bead` holds, at `at`. |
 | `answer_asks_after` | The operator answers each question a session asks this many virtual ms after it is asked. |
 | `[[amendment]]` | The operator amends `bead` at `at` (`id`, `text`); a live session hears it through the world's messages. |
-| `[[expect]]` | What the run must show of `bead`: a `refusal` some submit met, a session judged with `note` (a `NoteKey`), the number of `sessions` that claimed it, its `unacked` amendments, and its `hold` at the end (`none` for no hold). |
+| `[[expect]]` | What the run must show of `bead`: a `refusal` some submit met, a session judged with `note` (a `NoteKey`), the number of `sessions` that claimed it, its `unacked` amendments, and its `hold` at the end (`none` for no hold). With `class` (a name of the session lake's) and `drawn_from` (its sessions as `job/attempt`): the bead's first session classes as that, read from its saga as the lake reads one, and every saga of the bead keeps the saga contract. |
 | `[[look]]` | A read of the test registry's held rows that must list exactly the given rows. |
 | `settings` | Service settings laid over the defaults. |
 | `chance` | Failures drawn from the run's seed, all over before the last forty virtual minutes. |

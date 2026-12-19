@@ -1,0 +1,18 @@
+id = "tq88mhc"
+driver = "loop"
+goal = "sp-class:DROPPED"
+until = 2400000
+
+[[bead]]
+id = "sp-class"
+at = 30000
+fake = "builder-claude-code-7f3c3877"
+settle = "residue-closed-no-landing-evidence"
+
+[[expect]]
+bead = "sp-class"
+class = "builder-claude-code-7f3c3877"
+drawn_from = [
+    "sp-04yh0/attempt-2",
+    "sp-12uu8/attempt-2",
+]

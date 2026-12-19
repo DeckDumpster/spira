@@ -1,0 +1,44 @@
+id = "tadb72s"
+driver = "loop"
+goal = "sp-class:LANDED"
+until = 2400000
+
+[[bead]]
+id = "sp-class"
+at = 30000
+fake = "builder-claude-code-08ae216a"
+
+[[expect]]
+bead = "sp-class"
+class = "builder-claude-code-08ae216a"
+drawn_from = [
+    "sp-01vx0/attempt-10",
+    "sp-01vx0/attempt-11",
+    "sp-01vx0/attempt-12",
+    "sp-01vx0/attempt-14",
+    "sp-01vx0/attempt-15",
+    "sp-01vx0/attempt-17",
+    "sp-01vx0/attempt-2",
+    "sp-01vx0/attempt-3",
+    "sp-01vx0/attempt-4",
+    "sp-01vx0/attempt-5",
+    "sp-01vx0/attempt-6",
+    "sp-01vx0/attempt-7",
+    "sp-01vx0/attempt-8",
+    "sp-01vx0/attempt-9",
+    "sp-0cshr/attempt-1",
+    "sp-0hnl2/attempt-1",
+    "sp-0hnl2/attempt-2",
+    "sp-0hnl2/attempt-3",
+    "sp-0hnl2/attempt-4",
+    "sp-0ivug/attempt-1",
+    "sp-0k18y/attempt-2",
+    "sp-0k18y/attempt-4",
+    "sp-111vo/attempt-1",
+    "sp-111vo/attempt-2",
+    "sp-12muc/attempt-3",
+    "sp-12muc/attempt-5",
+    "sp-12muc/attempt-7",
+    "sp-1ge0l/attempt-2",
+    "sp-1h5rv/attempt-1",
+]

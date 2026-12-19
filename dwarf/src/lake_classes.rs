@@ -132,7 +132,7 @@ fn work_verbs(command: &str) -> Vec<String> {
         .collect()
 }
 
-fn word(v: &Value) -> String {
+pub fn word(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
         Value::Object(o) => o.keys().next().cloned().unwrap_or_default(),
@@ -141,7 +141,7 @@ fn word(v: &Value) -> String {
 }
 
 /// The moves one saga entry makes, from the lake's row for it.
-fn moves_of(row: &Value) -> Vec<String> {
+pub fn moves_of(row: &Value) -> Vec<String> {
     let s = |k: &str| row[k].as_str().unwrap_or("");
     match s("entry") {
         "call_started" => {

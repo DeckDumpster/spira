@@ -1,0 +1,17 @@
+id = "thy8tbp"
+driver = "loop"
+goal = "sp-class:DONE"
+until = 2400000
+
+[[bead]]
+id = "sp-class"
+at = 30000
+fake = "builder-claude-code-b045879c"
+
+[[expect]]
+bead = "sp-class"
+class = "builder-claude-code-b045879c"
+drawn_from = [
+    "sp-jrcqwv/attempt-1",
+    "sp-o91yen/attempt-1",
+]

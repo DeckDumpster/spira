@@ -1,0 +1,18 @@
+id = "t6tswlt"
+driver = "loop"
+goal = "sp-class:DROPPED"
+until = 2400000
+
+[[bead]]
+id = "sp-class"
+at = 30000
+fake = "builder-claude-code-3a20bc0e"
+settle = "closed-no-branch"
+
+[[expect]]
+bead = "sp-class"
+class = "builder-claude-code-3a20bc0e"
+drawn_from = [
+    "sp-0x8ttx/attempt-3",
+    "sp-0x8ttx/attempt-4",
+]

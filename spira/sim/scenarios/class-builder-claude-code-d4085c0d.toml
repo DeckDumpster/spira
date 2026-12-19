@@ -1,0 +1,20 @@
+id = "t5r07ps"
+driver = "loop"
+goal = "sp-class:LANDED"
+until = 2400000
+
+[[bead]]
+id = "sp-class"
+at = 30000
+fake = "builder-claude-code-d4085c0d"
+
+[[expect]]
+bead = "sp-class"
+class = "builder-claude-code-d4085c0d"
+drawn_from = [
+    "sp-0a1juj/attempt-1",
+    "sp-0etw8a/attempt-2",
+    "sp-0vrmj3/attempt-1",
+    "sp-0ybyld/attempt-1",
+    "sp-130zoj/attempt-3",
+]

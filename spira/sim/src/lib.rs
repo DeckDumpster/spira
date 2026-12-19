@@ -5,6 +5,7 @@ pub mod acp;
 pub mod afterwards;
 pub mod callworld;
 pub mod causes;
+pub mod classes;
 pub mod fakes;
 pub mod judge;
 pub mod loopworld;

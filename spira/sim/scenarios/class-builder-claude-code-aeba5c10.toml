@@ -1,0 +1,19 @@
+id = "tg6x7vh"
+driver = "loop"
+goal = "sp-class:DONE"
+until = 2400000
+
+[[bead]]
+id = "sp-class"
+at = 30000
+fake = "builder-claude-code-aeba5c10"
+
+[[expect]]
+bead = "sp-class"
+class = "builder-claude-code-aeba5c10"
+drawn_from = [
+    "sp-02y7pw/attempt-1",
+    "sp-0cp6n2/attempt-1",
+    "sp-13ie8t/attempt-1",
+    "sp-1dwhvv/attempt-2",
+]

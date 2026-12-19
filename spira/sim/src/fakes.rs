@@ -5,6 +5,7 @@
 use saga::{Body, Entry, Kind, Outcome, Speaker};
 use std::collections::VecDeque;
 
+pub use crate::classes::Classed;
 pub use crate::wanderer::Wanderer;
 
 /// What the world answered to a move that is answered.
@@ -56,6 +57,14 @@ pub enum Move {
     /// The agent is gone mid-call.
     Vanish,
     Wait,
+    /// The model works and nothing shows.
+    Quiet,
+    /// A `work` verb run in the shell; `done` is the item's own close.
+    Work(String),
+    /// A turn ends and the session goes on.
+    Turn(EndAs),
+    /// The session stops with no turn ended.
+    Stop,
     End(EndAs),
 }
 
@@ -101,7 +110,7 @@ fn applied(seen: &Seen) -> bool {
     seen.answer == Some(&Answer::Applied) && seen.moves.last() == Some(&Move::Submit)
 }
 
-fn done(text: &str) -> Move {
+pub(crate) fn done(text: &str) -> Move {
     Move::End(EndAs::Done(text.into()))
 }
 
@@ -246,6 +255,22 @@ impl Fake for Slow {
             return Move::Wait;
         }
         mv
+    }
+}
+
+/// Closes its item with `work done`.
+#[derive(Default)]
+pub struct Finisher {
+    finished: bool,
+}
+
+impl Fake for Finisher {
+    fn next(&mut self, _: &Seen) -> Move {
+        if self.finished {
+            return done("closed");
+        }
+        self.finished = true;
+        Move::Work("done".into())
     }
 }
 
@@ -482,6 +507,10 @@ pub fn named(name: &str) -> Result<Box<dyn Fake>, String> {
         "broke-last" => Box::new(Broke::new(Turn::Last, RESETS_AT)),
         "babbler" => Box::<Babbler>::default(),
         "late" => Box::<Late>::default(),
+        "finisher" => Box::<Finisher>::default(),
+        other if crate::classes::find(other).is_some() => {
+            Box::new(Classed::new(crate::classes::find(other).expect("found")))
+        }
         other => return Err(format!("no fake is named {other:?}")),
     })
 }

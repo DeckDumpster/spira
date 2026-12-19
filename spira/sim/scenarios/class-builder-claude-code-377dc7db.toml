@@ -1,0 +1,17 @@
+id = "tour5ck"
+driver = "loop"
+goal = "sp-class:LANDED"
+until = 2400000
+
+[[bead]]
+id = "sp-class"
+at = 30000
+fake = "builder-claude-code-377dc7db"
+
+[[expect]]
+bead = "sp-class"
+class = "builder-claude-code-377dc7db"
+drawn_from = [
+    "sp-0edlhw/attempt-1",
+    "sp-11mhvw/attempt-5",
+]

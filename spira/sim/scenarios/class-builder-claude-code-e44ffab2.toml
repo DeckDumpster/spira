@@ -1,0 +1,23 @@
+id = "tvlwidv"
+driver = "loop"
+goal = "sp-class:DROPPED"
+until = 2400000
+
+[[bead]]
+id = "sp-class"
+at = 30000
+fake = "builder-claude-code-e44ffab2"
+settle = "closed-no-branch"
+
+[[expect]]
+bead = "sp-class"
+class = "builder-claude-code-e44ffab2"
+drawn_from = [
+    "sp-09gje/attempt-1",
+    "sp-0d4qq/attempt-1",
+    "sp-0d4qq/attempt-2",
+    "sp-0d4qq/attempt-4",
+    "sp-0d4qq/attempt-5",
+    "sp-11sse/attempt-1",
+    "sp-1fq84/attempt-1",
+]

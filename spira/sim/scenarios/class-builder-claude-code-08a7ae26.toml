@@ -1,0 +1,17 @@
+id = "tuspbj3"
+driver = "loop"
+goal = "sp-class:LANDED"
+until = 2400000
+
+[[bead]]
+id = "sp-class"
+at = 30000
+fake = "builder-claude-code-08a7ae26"
+
+[[expect]]
+bead = "sp-class"
+class = "builder-claude-code-08a7ae26"
+drawn_from = [
+    "sp-8wktme/attempt-1",
+    "sp-re7zmq/attempt-1",
+]

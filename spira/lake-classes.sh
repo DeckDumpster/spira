@@ -12,5 +12,5 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 
 [ -n "${SPIRA_LAKE_READ_URL:-}" ] || { echo "lake-classes: SPIRA_LAKE_READ_URL is not set, so there is no lake to read" >&2; exit 1; }
 exec dwarf lake-classes --query "$HERE/lake-query.sh" --lake "$SPIRA_LAKE_READ_URL" \
-    --splits "$SPIRA_LAKE_SPLITS_FILE" --fakes "$HERE/../sim" \
+    --splits "$SPIRA_LAKE_SPLITS_FILE" --fakes "$HERE/sim" \
     ${SPIRA_LAKE_SPLIT_CMD:+--split-cmd "$SPIRA_LAKE_SPLIT_CMD"} "$@"

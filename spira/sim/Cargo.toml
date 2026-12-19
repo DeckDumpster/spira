@@ -45,9 +45,9 @@ spira-pub = { path = "../../spira-pub" }
 spira-claim = { path = "../../spira-claim" }
 dwarf = { path = "../../dwarf" }
 saga = { path = "../../saga" }
+saga-contract = { path = "../../saga-contract" }
 
 [dev-dependencies]
 spira-test-id = { path = "../../spira-test-id" }
 testkit = { path = "../../testkit" }
 spira-lc = { path = "../../spira-lc" }
-saga-contract = { path = "../../saga-contract" }

@@ -1,0 +1,19 @@
+id = "txhfxd8"
+driver = "loop"
+goal = "sp-class:DROPPED"
+until = 2400000
+
+[[bead]]
+id = "sp-class"
+at = 30000
+fake = "builder-claude-code-a82840d1"
+settle = "residue-closed-no-landing-evidence"
+
+[[expect]]
+bead = "sp-class"
+class = "builder-claude-code-a82840d1"
+drawn_from = [
+    "sp-0cfj3/attempt-1",
+    "sp-0r1lv/attempt-2",
+    "sp-17gjf/attempt-2",
+]
