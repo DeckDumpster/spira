@@ -131,8 +131,8 @@ Two rules govern how a value is read, and both differ from what many tools do.
   applied once, by `init`, which writes every registered key into the new document.
 
 **The registry.** A key exists because a file declares it. `<release>/spira/conf.d/` holds one file per
-key, named for the key (`SPIRA_RUN`), giving its type (`string`, `u32`, `u64`, `bool`, `list`, `onoff` or
-`czar_stage`), group, description, an optional ceiling and its default expression. `conf.toml.d/` holds the
+key, named for the key (`SPIRA_RUN`), giving its type (`string`, `u32`, `u64`, `bool`, `list`, or
+`onoff`), group, description, an optional ceiling and its default expression. `conf.toml.d/` holds the
 few keys that have no default. The field in `[spira]` is the key name without `SPIRA_`, in lower case:
 `SPIRA_RUN` is `spira.run`, and a key named `COCKPIT_<X>` is `spira.cockpit_<x>`. A field no registry file
 declares is ignored with a warning, so a document written by a newer release still loads. Programs read the

@@ -122,16 +122,6 @@ date = "2026-09-27"
 bead = "sp-pyowh"
 
 [[use_case]]
-id = "UC-landed-audit-reaping-13"
-tier = "T1"
-statement = "Sweep triggers (mimir, groom) file their beads with `delivers:note:${SPIRA_RUN}/<name>.log`."
-
-[use_case.uncovered]
-reason = "sp-pyowh's C3 landing reduced CHECK 5 to a single invariant (closed, dwarf-worked, no commit/exemption/LANDED-tip evidence -> file an incident); this decision state from the original plan no longer exists in sentinel.sh"
-date = "2026-09-27"
-bead = "sp-pyowh"
-
-[[use_case]]
 id = "UC-landed-audit-reaping-14"
 tier = "T2"
 statement = "`content_landed repo br base` returns 0 only when the branch has commits ahead and merging them would leave the base tree unchanged. That covers squash, ancestor and empty-commit review branches. It returns 1 for zero-ahead, conflict or differing-tree branches."

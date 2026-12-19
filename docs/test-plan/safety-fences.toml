@@ -124,12 +124,7 @@ bead = "sp-ugnv1x"
 [[use_case]]
 id = "UC-safety-fences-30"
 tier = "T0"
-statement = "persona tool lists: the czar names no bare `Bash`; its list names its diagnostics and no mutation (rm, `systemctl start/stop/restart`, `git branch -D`, destructive bd). Their sessions skip permissions, so the list refuses nothing"
-
-[[use_case]]
-id = "UC-safety-fences-31"
-tier = "T1"
-statement = "the czar stage fence: each class defaults to shadow and refuses, naming `SPIRA_CZAR_STAGE_<CLASS>`; `act` allows, and `queue.sh eject` honours the fence before touching the DB"
+statement = "persona tool lists: a retired persona names no bare `Bash`; its list names its diagnostics and no mutation (rm, `systemctl start/stop/restart`, `git branch -D`, destructive bd). Their sessions skip permissions, so the list refuses nothing"
 
 [[use_case]]
 id = "UC-safety-fences-32"

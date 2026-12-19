@@ -47,7 +47,6 @@ Where they run: **cert** = certification (every commit, local and gate), **batch
 ### Build and release artefact
 | ID | Requirement | Dims | Tier / where |
 |---|---|---|---|
-| UC-instance-lifecycle-01 | `build.sh` builds loom, broker and czar-pass, in order, to the `SPIRA_*_BIN` paths. With no cargo it exits 0 and names the lost features. `--skip-build` never invokes cargo. | COR, FC | T1 / cert |
 | UC-instance-lifecycle-02 | `build-tarball.sh` produces `spira-YYYYMMDDTHHMMSSZ.tar.gz` from a clean checkout, unpacking to a same-named dir. MANIFEST records the source SHA, and `--name` pins stem and timestamp. | COR, CON | T2 / cert |
 | UC-instance-lifecycle-03 | The tarball ships every `@*_BIN@` binary that a non-optional unit's ExecStart references, executable. No `sp-*` or `*.fixed` scratch files ship. | FC, CON | T0 (token scan) + T2 (refusal) / cert |
 | UC-instance-lifecycle-04 | `build-tarball.sh verify` accepts a MANIFEST whose commit exists in the source repo and refuses one that does not. | FC | T2 / cert |

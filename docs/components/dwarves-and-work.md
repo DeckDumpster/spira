@@ -57,10 +57,9 @@ session feedback, and supply the specialised personas that tend the graph itself
 
 7. **Accounting.** The dwarf's teardown picks one disposition and records whether the attempt is charged.
    `spira-claim` folds those events into attempt counts; when charged attempts reach the threshold the
-   bead is poisoned, and the groomer or the operator must lift it with a stated cause.
+   bead is poisoned, and the operator must lift it (`spira-claim unpoison`) with a stated cause.
 
-Around this flow, the tending personas work on the graph rather than on code. The grooming session edits
-beads through [`groomer`](../../groomer/README.md). A mender session judges a red round through
+Around this flow, the tending personas work on the graph rather than on code. A mender session judges a red round through
 [`mender`](../../mender/README.md). A pilgrim session walks a shipped feature, signed in by
 [`pilgrim-login`](../../pilgrim-login/README.md), with the walk's state kept by
 [`pilgrimage`](../../pilgrimage/README.md).
@@ -75,7 +74,6 @@ beads through [`groomer`](../../groomer/README.md). A mender session judges a re
 | `sentinel` | Library of the call planner and the periodic graph and fleet checks. | [README](../../sentinel/README.md) |
 | `bead` | The filing tool and the write guards of the filing contract. | [README](../../bead/README.md) |
 | `habits` | In-session feedback on edited lines, run as an agent hook. | [README](../../habits/README.md) |
-| `groomer` | Checked graph edits for the grooming persona; trigger filing; the supply section. | [README](../../groomer/README.md) |
 | `mender` | Evidence and outcomes for judging one failing suite of a round. | [README](../../mender/README.md) |
 | `pilgrimage` | The state machine of a feature walk. | [README](../../pilgrimage/README.md) |
 | `pilgrim-login` | Headless sign-in of a pilgrim session to an MCP server. | [README](../../pilgrim-login/README.md) |
@@ -105,15 +103,11 @@ Only a rune marked **enforced** has a call outside its list that writes or acts 
 |---|---|---|---|---|---|
 | `builder` | `SPIRA_PLAN_LABEL` | task pool, elastic | 90 min | append; static prompt; builds; habits | Claims ready plan beads and implements them. |
 | `spike` | `SPIRA_SPIKE_LABEL` | task pool | 60 min | append; web tools | Researches one question. |
-| `groomer` | `SPIRA_GROOMER_LABEL` | reactive, single-flight | 10 min | replace | Splits, merges, closes and relabels beads. |
-| `czar` | `SPIRA_CZAR_LABEL` | reactive, single-flight | 10 min, 480 s cap | replace | Handles queue-state escalations. |
 | `ops` | `SPIRA_INCIDENT_LABEL` | reactive | 10 min, 480 s cap | replace; also loads `sop-` memories | Claims incidents; runs the beadless sweep. |
 | `mender` | `SPIRA_MENDER_LABEL` | reactive | 10 min, deadline plus 120 s | append | Judges one failing suite of a round pass. |
-| `mimir` | `SPIRA_MIMIR_LABEL` | reactive, single-flight | 70 min, 3600 s cap | replace | Reads the failure distribution and cuts work from it. |
 | `pilgrim` | `SPIRA_PILGRIM_LABEL` | reactive, single-flight | 70 min, 4200 s cap | replace; walks the real system; follow-ups filed for `builder` | Walks a shipped feature as a customer and files defects. |
 | `root-cause` | `SPIRA_ROOT_CAUSE_LABEL` | reactive | 35 min, 3600 s cap | replace; enforced read-only tool list; `spira-lc`, `queue`, `batcher` and `release` on its PATH | Finds one production fault's cause and leaves it as a note. |
 | `skuld` | `SPIRA_SKULD_LABEL` | reactive | 45 min | replace; enforced tool list | Fills in a request's cover sheet once; the same item then goes to a builder. |
-| `warden` | `SPIRA_WARDEN_LABEL` | reactive, single-flight | 35 min, 1800 s cap | replace | Judges whether landed work is in force. |
 | `concierge` | none | not called (`RUNE_CALL=operator`) | none | the operator's own session | Claims nothing. |
 
 One template has no key file and is therefore never started by `dwarf`: `reviewer.md`, compiled into `work` for `work review`.
@@ -160,8 +154,8 @@ connection of its own.
 `<release>/model-bin`, `<release>/spira`), and the build-directory leases.
 
 **Needs from [runtime](runtime.md) and [runtime tasks](runtime-tasks.md).** The scheduler owns the
-cadence. Its tasks read the snapshot the planner needs, start `dwarf` units, run the sentinel checks, file
-the trigger beads through `groomer::trigger`.
+cadence. Its tasks read the snapshot the planner needs, start `dwarf` units, run the sentinel checks, and
+hold the fleet to its limits.
 
 **Offers to [rounds and landing](rounds-and-landing.md) and [gates and tests](gates-and-tests.md).** A
 SUBMITTED bead with a branch `spira/<bead>` whose tip passed the repository's checks and the fast tier.

@@ -269,7 +269,6 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
 - **Gate definition (`gate.steps`)**: the tree-owned file listing `step`, `bin` and `own` directives.
   [gate](../gate/README.md)
 - **Gate key**: the identity of the gate verdict that certified a tip. [lifecycle](../lifecycle/README.md)
-- **Gate label**: the label marking a placeholder bead that only blocks a dependent. [groomer](../groomer/README.md)
 - **Gate queue**: the `inbox`, `claimed/<slot>` and `done` directories under `<run>/gate-worker/` through
   which the landing pass hands branches to gate workers. [gate-worker](../gate-worker/README.md)
 - **Goal**: `<bead>:<STATE>`, the state a scenario's run must reach. [simulator](components/simulator.md)
@@ -579,8 +578,6 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
   tree has none. [gates and tests](components/gates-and-tests.md)
 - **Superseded release**: the state of a long-running process whose release is no longer `current`; it
   exits to be restarted. [foundations](components/foundations.md)
-- **Supply section**: the groomer's section on the day's filings and claimable work.
-  [groomer](../groomer/README.md)
 - **Suspension**: a recorded, deliberate switching-off of a unit or condition, which repair tasks respect.
   [spira-ctrl](../spira-ctrl/README.md)
 - **Sweep**: (1) the scheduler's periodic pass that ticks tasks whose reads moved without a wake-up; (2) a
@@ -609,8 +606,6 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
   [dwarf](../dwarf/README.md)
 - **Transaction**: compares plus a then-branch and an else-branch, evaluated and applied at one head.
   [stores](components/stores.md)
-- **Trigger bead**: a bead a scheduler task files on a schedule so that a tending rune has something to
-  claim (`trigger.groom`, `trigger.warden`, `trigger.mimir`). [runtime tasks](components/runtime-tasks.md)
 - **Turn**: one event's dispatch plus the single journal commit of everything it caused.
   [runtime](components/runtime.md)
 - **Unit plane**: see plane.

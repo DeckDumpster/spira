@@ -3,7 +3,7 @@
 Part of [[test-plan-2026-09-23]], section 5. Area id `safety-fences`; use-case ids are `UC-safety-fences-NN`.
 
 Primary files (21): test-dwarf-dirty-commit, test-dwarf-fence-bd-create, test-dwarf-fence, test-dwarf-worktree-guard, test-bd-close-unacked-guard, test-bd-delivers-label-guard, test-bd-remember-guard, test-bd-update-inflight-guard, test-branch-guard, test-focus-close-guard, test-host-reason, test-inventory, test-mail-fence, test-null-close-reason, test-ops-allowlist, the retired orphaned-assertion suite, test-ref-guard, test-scratch-fence, test-set-state-writers, test-spike, test-testenv-batch-fence.
-Secondary (4): test-czar-shadow, test-schema-migration-guard, test-suite-state-fence, test-suite-state.
+Secondary (4): a retired persona, test-schema-migration-guard, test-suite-state-fence, test-suite-state.
 Sources: map/*.jsonl records for these 27 files, reduce/r0–r3 (agent-guardrails, agent-safety-fences, fences-and-guards), signals.tsv (main-push run 35947142904), and read-only reads of `spira/dwarf.sh`, `spira/hooks/*`, `spira/worktree-hooks.sh`, `spira/gate-spira.sh`, `brain/.claude/settings.json`.
 
 Dimension codes used below: **C** correctness, **FC** fail-closed, **O** observability (refusal names cause, remedy, override), **I** idempotency, **CFG** config-compat, **K** contract, **TI** test-integrity.
@@ -18,7 +18,6 @@ A fence is a Rung-4 mechanism: a program that refuses an honest mistake at the m
 1. **PreToolUse hooks on agent sessions.** They read Claude Code's hook JSON on stdin and refuse specific shell or tool actions: queue and landing operations, writes into production, mail and landstate, test-data bead creation, closing without an ACK or a cited bead, statute writes, spec edits on in-flight beads, `bd update --status closed`, direct suite execution and `DELETE FROM schema_migrations`. They let through non-dwarf sessions (or, for the inflight guard, dwarf sessions), non-Bash tools, quoted prose and heredoc bodies, sanctioned wrapper scripts, and any command carrying the named override.
 2. **Git hooks.** `pre-commit` (made up of `exclude.sh`, `scratch-fence.sh` and `branch-guard.sh staged`), the per-worktree `pre-commit-guard.sh` dirty-path guard, and the `reference-transaction` guard on `refs/heads/spira/*`. Together they keep a dwarf's commits inside its own worktree and branch, and keep its deletes away from other dwarves' branches.
 3. **Shipped-tree and gate-time lints.** `inventory.sh`, `scratch-fence.sh`, the retired orphaned-assertion script, `suite-state-fence.sh`, the set-state writer lint, the runes placeholder/command/reopen lints and the syntax sweep. They refuse a tree that should not ship, and they exit 3 or `?` rather than report "clean" on an empty input.
-4. **Persona scoping.** An enforced rune's `RUNE_TOOLS` list, the czar stage fence, spike `confine.sh`. Each limits what a persona or bead can do, even when the agent asks for more.
 
 Every refusal must name the rule, the correct path and the override. Every fence must be armed where the offender actually runs (`law-guard-binds-the-caller`, `law-guard-proved-where-the-offender-runs`).
 
@@ -29,7 +28,6 @@ Every refusal must name the rule, the correct path and the override. Every fence
 | ID | Requirement | Dims | Tier | Runs |
 |---|---|---|---|---|
 | UC-safety-fences-01 | In a dwarf session, queue- and landing-operating commands (`batch.sh`, `git push`, `gh pr create`, `queue.sh flush`, `verdict.sh`, `landing.sh`) are refused. `queue.sh stats` is allowed. A blocked script's name used as a git file argument or as a suite name is not treated as an invocation, but a compound that also invokes it is. | C, O | T1 | cert |
-| UC-safety-fences-02 | In a dwarf session, writes under `SPIRA_PROD` or `SPIRA_RUN/queue` are refused: redirect, rm, mv, tee, `sed -i`, and `git -C` add/commit/reset/checkout/clean. Reads and exec from prod, rendered brief commands (sop/incident/mail/suites/groomer), `census.sh`, and prod paths in heredoc/prose are allowed. | C, FC | T1 | cert |
 | UC-safety-fences-03 | dwarf-fence carries no `bd create` rule: in a dwarf session of any persona, `bd create` passes the fence. No dwarf persona has bd: the model PATH holds only `work` (sp-zf4q3) and bead operations are `work` verbs (sp-st0mm). Removed by sp-j7l3q. | C | T1 | cert / batch |
 | UC-safety-fences-13 | `DELETE FROM schema_migrations` is refused at `bdq create` (case- and whitespace-insensitive) even when the bead carries needs-ryan. The refusal points at `spira-lc admin-store check`. | C, FC | T1 | cert |
 | UC-safety-fences-15 | **Shared PreToolUse contract:** every guard blocks through one documented protocol and names guard, remedy and override. The override works from env and inline. The guard is inert outside its session scope, for tools it does not own, and for single-quoted/heredoc prose. Behaviour on an empty or malformed payload is defined and tested. | K, FC, O, TI | T1 (one table) | cert |
@@ -46,8 +44,6 @@ Every refusal must name the rule, the correct path and the override. Every fence
 | UC-safety-fences-26 | the retired orphaned-assertion script refuses a diff that removes a token an unmodified suite still asserts on. It passes when the suite changes in the same diff, on an override annotation, and on a token present on both `-` and `+` lines. It exits 77 without `SPIRA_GATE_BASE`. | C, FC | T2 | batch |
 | UC-safety-fences-28 | RETIRED (sp-8sj5m1): the suite-state file and its fence are gone. Was: `suite-state-fence.sh` refuses a quarantine entry with no bead, a CLOSED bead, a nonexistent suite or no reason. An empty file reports clean. | C, FC | T1 (stub bd status) | cert |
 | UC-safety-fences-29 | No harness script writes a dimension label (repo/severity/branch/rune/lane/gate) with `bd label add` or embeds one in `SPIRA_INCIDENT_LABELS`; `bd set-state` is the only writer. | K | T0 lint (+ bd set-state semantics in the bd-contract T2) | cert / batch |
-| UC-safety-fences-30 | Persona tool lists: The czar names no bare `Bash`. Each list names its diagnostics and no mutation (rm, `systemctl start/stop/restart`, `git branch -D`, destructive bd). Their sessions skip permissions, so the list refuses nothing. | C, CFG, TI | T0/T1 | cert |
-| UC-safety-fences-31 | The czar stage fence: each class defaults to shadow and refuses, naming `SPIRA_CZAR_STAGE_<CLASS>`. `act` allows. `queue.sh eject` honours the fence before touching the DB. | C, FC, CFG | T1 | cert |
 | UC-safety-fences-32 | Spike confinement: `confine.sh` refuses a spike branch touching files outside `SPIRA_SPIKE_PATHS`, matching by path prefix against the merge base and binding to the spike persona. An unreadable bead fails open (documented). `landing.sh` reopens an unconfined spike without merging it and keeps the branch. | C, FC, CFG | T2 (confine) + T3 (landing) | batch / main |
 | UC-safety-fences-33 | Runes integrity: every `{{PLACEHOLDER}}` is rendered by its program, every command a brief names exists, every rune parses, spike/ops brief clauses are present, and `bd reopen` is called only through `bead_reopen`. | K | T0 | cert |
 | UC-safety-fences-34 | Shipped-tree readiness: every shipped shell script parses, `conf.sh` resolves `SPIRA_HOME` without operator config, and the ask-label default names no operator. | K, CFG | T0 | cert |
@@ -89,8 +85,6 @@ Costs are ci_secs from main-push run 35947142904. "T?" gives the current level a
 | 26 | the retired orphaned-assertion suite | T2, 12 s | KEEP. DELETE "broken matcher does not refuse" and "real fence still refuses after restoration" (they swap in a stub script, a tautological control) |
 | 28 | test-suite-state-fence::all (secondary); test-suite-state::lint rejections | T2 4 s; T1 2 s | MERGE the structural rows of test-suite-state-fence INTO test-suite-state (already there). Keep one CLOSED-bead row with stub bd (DEMOTE-TO-T1). Add a pass/fail summary line |
 | 29 | test-set-state-writers::scanner controls + 2 static rows; ::set-state semantics rows | T2 (testdb), 8 s | Split: lint rows → T0 (keep as a lint); bd set-state rows → MERGE-INTO the retired bd-contract suite |
-| 30 | dwarf::persona_tools_tests | T1 | Rust (sp-706kgd): ops and czar runes through spira-config's rune parser. TI: `ops_allows` reimplements the CLI matcher (see Gaps) |
-| 31 | test-czar-shadow::all (secondary) | T1, 1 s | KEEP; fix the positive-control bug (below). Move the 11 conf/rune/brief grep rows to T0 lint |
 | 32 | `dwarf/tests/it/fences.rs` (`confine.sh` path prefixes) and `landing_pass::tests::confinement_is_asked_before_the_gate` | T2 | DONE (sp-dede1o) |
 | 32 (partition rows) | spira-lc::`the_shipped_spike_partition_takes_its_own_bead_and_no_other_kind` | T1 | DONE (sp-dede1o.1) |
 | 33 | none: the spike suite is retired | — | GAP: see UC-safety-fences-33 in the toml |
@@ -149,7 +143,6 @@ Costs are ci_secs from main-push run 35947142904. "T?" gives the current level a
 | scratch-fence root-file rule | test-scratch-fence: git commits per case | Accept the file list on stdin, or `SCRATCH_FENCE_LS=` a command. The git index read stays a single T2 row |
 | inventory token scan | test-inventory: git trees | `inventory.sh --scan <file>` already exists. Drive all pattern/exemption rows through `--scan` (T1), and keep one tracked plus one untracked tree-walk row (T2) |
 | suite-state CLOSED-bead rule | test-suite-state-fence: real bd create/close | Stub `bd show` returning `{"status":"closed"}` |
-| Persona allowlist matcher | test-ops-allowlist: sources lib.sh (6 s) for `rune_get` | `bash -c '. runes/czar.rune; printf %s "$RUNE_TOOLS"'`. See the TI gap on the matcher itself |
 | Dirty-path guard | test-dwarf-dirty-commit: podman re-exec; never ran in CI | Host-run with `GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1`. The snapshot is written by `dwarf.sh` inline (`_dirty_snapshot`, dwarf.sh ~1262). Extract a `dirty_snapshot <work> <out>` function so the test calls the real one instead of an inline copy |
 | Spike static lints | test-spike first ~40%, running inside a testdb/git T3 suite | No seam needed: they are pure text reads. Move them to a T0 `lint-runes.sh` |
 
@@ -172,9 +165,7 @@ Costs are ci_secs from main-push run 35947142904. "T?" gives the current level a
 6. **dwarf-fence covers Bash only.** `hooks/dwarf-fence.sh:26` (`[ "$tool" = "Bash" ] || exit 0`) means the Write and Edit tools can write into `SPIRA_PROD` or landstate unrefused. mail-fence handles Write/Edit for `SPIRA_MAIL`, so the pattern exists. No test covers Write/Edit against prod.
 7. **Malformed or empty payload behaviour is untested for every guard.** dwarf-fence returns allow on JSON parse failure (lines 21-33), and the bd-create arm's `bd --dry-run` subprocess swallows every exception (`except Exception: pass`), so a missing or hung `bd` allows the create. Fail-open may be the right policy for a PreToolUse hook, but it should be a decided, tested row rather than an accident.
 8. **Two refusal protocols.** dwarf-fence blocks with exit 0 plus `{"decision":"block"}` on stdout. The bd-*/mail/testenv/schema guards block with exit 2 plus stderr. test-mail-fence, test-testenv-batch-fence and test-bd-delivers-label-guard assert only the "BLOCKED" text, not the exit code, so a guard that prints but exits 0 would pass. The shared table must assert the protocol column.
-9. **test-czar-shadow's positive control cannot fail.** Line 50 is `SPIRA_CZAR_STAGE_DEADLOCK="" "$FENCE" deadlock … && rc=1 || rc=$?`: a fence that wrongly *allows* sets rc=1, which the next line accepts as success. The fix is `rc=0; "$FENCE" deadlock || rc=$?`.
 10. **test-dwarf-dirty-commit is dead in CI.** It keys on `IN_TESTENV`, while CI sets `SPIRA_IN_TESTENV`, and it re-execs via podman inside testenv. signals shows NA/not-run. A missing `pre-commit-guard.sh` exits 0, which is a skip reported as a pass. sp-rbxr's fence currently has no CI protection.
-11. **The allowlist matcher is a test-local reimplementation.** test-ops-allowlist's `ops_allows` approximates Claude CLI `Bash(pattern)` semantics, so a CLI that matches differently passes the test while the real fence differs. There is also no deny-table for `czar.rune`, whose `RUNE_TOOLS` includes `Bash(bd *)` and `Bash(*queue.sh*)`. Proposal: one table per restricted persona, and a single T2 contract check against the CLI's own matcher, if it exposes one.
 12. **Silent skips.** test-focus-close-guard exits 77 when the live runes has fewer than 2 auto personas, and test-host-reason's `suites.sh status` number check sits inside an `if` that skips when the line is missing. The shared runner should count 77 as SKIP distinctly, and certification should fail on an unexpected SKIP.
 13. **No reporting contract.** Output is `ok`/`FAIL` text with no stable case ids. test-suite-state-fence has no summary line, and test-suite-state uses `ok:`/`FAIL:`. Proposal for the area: the test-guards.sh runner emits one TAP line per row, `ok N - UC-safety-fences-11/redirect-expanded-path`, so rows map back to use cases and runs are comparable.
 
@@ -192,7 +183,7 @@ Costs are ci_secs from main-push run 35947142904. "T?" gives the current level a
 | test-spike | | **24** |
 | **Total** | | **174 suite-seconds** (≈1.8 % of the ~9,600 s main push) |
 
-Secondary files add 13 s (czar-shadow 1, schema-migration-guard 3, suite-state-fence 4, suite-state 2). They are not counted above.
+Secondary files add 13 s (a retired persona 1, schema-migration-guard 3, suite-state-fence 4, suite-state 2). They are not counted above.
 
 **Projected after the verdicts** (primary scope):
 
@@ -210,7 +201,6 @@ The saving is 174 − 77 = **97 s (−56 %)**. Of that, 93 − 28 = 65 s comes f
 With a stage-2 `guardlib.py` in-process decision table, test-guards.sh drops from 20 s to about 2 s and the area total to about **59 s**. About 4 s of `suites.sh status` time moves to test-infrastructure rather than disappearing.
 
 **Tier placement after the change:**
-- **T0 / T1 → certification:** test-guards.sh, suite-state, ops/czar allowlists, runes lint, syntax lint. About 30 s, and every commit gets the full guard table.
 - **T2 → batch CI:** branch-guard, ref-guard, dirty-commit, scratch, inventory tree-walk, orphaned-assertion check, confine, bd-contract. About 35 s.
 - **T3 → main CI only:** spike landing rows, about 10 s.
 
@@ -252,7 +242,7 @@ silently (mail: "safety-fences: guard suites — narrow reading of V12/C4, confi
 correct").
 
 **Landed in this slice:**
-- **UC-safety-fences-31, gap 9:** fixed test-czar-shadow.sh's positive-control bug (the
+- **UC-safety-fences-31, gap 9:** fixed a retired persona's positive-control bug (the
   `&& rc=1 || rc=$?` idiom accepted a wrongly-allowing fence as a pass).
 - **UC-safety-fences-25, D6:** deleted test-inventory.sh's "every shipped file passes
   inventory" row — gate-spira.sh:126 already runs `bash spira/inventory.sh` against the
@@ -297,7 +287,7 @@ sp-qvjzb's own landing rather than a separate bead here.
 **Suite-seconds, this slice only** (measured via `testenv-batch.sh`, not the full area —
 the consolidation that would realize section 7's 174→77s projection is entirely in the
 four follow-up beads above). test-inventory.sh: 3s → 2s (D6's duplicate row dropped).
-test-czar-shadow.sh: 1s → 3s (the positive-control fix does one more real subprocess
+a retired persona: 1s → 3s (the positive-control fix does one more real subprocess
 call; cost is noise at this scale). test-exclude.sh: 0s → 1s (new coverage for a
 previously untested fence, gap 4). Net for this slice: +1s, all of it new coverage for
 a gap rather than avoidable cost.
@@ -330,9 +320,9 @@ verdict on UC-32's partition rows — see below.
   persona's rune alone (the same one-line subshell `lib.sh`'s own `rune_get` uses),
   rather than sourcing all of `lib.sh` to read one variable. Its allow/deny table is now a
   shared function driven by a per-persona row list, extended from ops-only to `ops` and
-  `czar` — the two personas UC-30's own requirement names.
-- **UC-31 / gap 11.** The 11 static conf/rune/brief grep rows in `test-czar-shadow.sh`
-  moved to a new `test-czar-lint.sh` (T0); the behavioural shadow/act/eject rows stayed at
+  a retired persona — the two personas UC-30's own requirement names.
+- **UC-31 / gap 11.** The 11 static conf/rune/brief grep rows in a retired persona
+  moved to a new a retired persona (T0); the behavioural shadow/act/eject rows stayed at
   T1. The TI gap itself — `ops_allows`/`rune_allows` is a test-local reimplementation of
   the Claude CLI's own `Bash(pattern)` matcher — is **not closed**: the CLI exposes no
   scriptable contract to check the reimplementation against, so the "single T2 contract

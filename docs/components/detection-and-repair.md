@@ -48,8 +48,7 @@ Components also publish sections describing themselves in the schema
 `Alarms`.
 
 Three members sit at the edges of the flow. [census](../../census/README.md) reads the accumulated failure
-facts and ranks the failure classes for the Mimir persona. [mimir-trigger](../../mimir-trigger/README.md)
-decides when to file the bead that starts that persona's pass. [reclaim](../../reclaim/README.md) frees
+facts and ranks the failure classes. [reclaim](../../reclaim/README.md) frees
 disk on a fixed cadence regardless of any finding.
 
 ## Members
@@ -61,13 +60,11 @@ disk on a fixed cadence regardless of any finding.
 | `reconciler-flow` | The backlog count and its series; judges nothing | [README](../../reconciler-flow/README.md) |
 | `desired-state` | The desired-state composite and the section schemas | [README](../../desired-state/README.md) |
 | `heimdall` | Judges whether the loop is running; conditions and alarm topics | [README](../../heimdall/README.md) |
-| `czar-pass` | Refuses a Czar default that disables or relaxes a check (`--lint-default`); detects nothing | [README](../../czar-pass/README.md) |
 | `strand` | Why work is not moving, per partition; dwarf liveness probes | [README](../../strand/README.md) |
 | `watchtower` | The host sweep's readings, twelve host detectors raising alarms, the `Host` section | [README](../../watchtower/README.md) |
 | `watchd` | Read cursors over watched logs; unread backlog becomes an operator ask | [README](../../watchd/README.md) |
 | `incident` | One bead per reference, alarm topics, self-closing, operator pages | [README](../../incident/README.md) |
 | `census` | Ranks failure classes; hides those with a remedy in flight | [README](../../census/README.md) |
-| `mimir-trigger` | When a Mimir pass is due | [README](../../mimir-trigger/README.md) |
 | `reclaim` | Safe removal of idle temp directories, cache trim, log capping | [README](../../reclaim/README.md) |
 | `alert-routes` | Assembles the dashboards' one alert notification policy from each rule's route file. | — |
 | `desired-state-pure` | The desired-state section model and write schema, with no I/O. | — |
@@ -110,7 +107,6 @@ detector acts and what every other observer does. Four words mark an observer th
 | Slow store reads | alert rules `spira-lc-slow-statement`, `spira-lc-connect-slow`, `spira-lc-requests-over-limit` | none |
 | Release not current | `watchtower` `release-skew` and condition `release-currency`: alarms. `reconciler` `release`: incident when the production checkout is off the activated release | none |
 | A container, volume or user unit left by an ended session | `testenv session-reap` at the session's end; `watchtower` `session-leftover`: the runbook's command for a container, then an alarm per object still standing, naming its bead and session | `sop-alarm-session-leftover-container` |
-| Czar outcome not holding | `watchtower` `czar-outcome`: alarm | none |
 | Scheduler not running | outside this group; see [runtime](runtime.md) | none |
 | Broker down | `heimdall` `broker-down`: condition and one operator mail | none |
 | Unread actionable log lines | `watchd notify`: operator mail | none |
@@ -120,7 +116,7 @@ Where two detectors both act on one condition, the reader gets two signals: for 
 mail and an alarm, for a held queue lock the same pair, for slow reads two alarms under different
 references. Nothing reconciles them.
 
-The standalone programs of this group (`strand`, `mimir-trigger`) repeat passes the scheduler already runs
+The standalone programs of this group (`strand`) repeat passes the scheduler already runs
 from the libraries.
 
 ## Contracts with other groups

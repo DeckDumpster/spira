@@ -49,9 +49,6 @@ spira/repo-map.local
 # rather than an inventory refusal.
 wiki/
 
-# A groom pass's findings belong in bd notes on its trigger bead and in
-# $SPIRA_RUN/groom.log, never in a file every branch would share and conflict on.
-.groom-findings.txt
 
 # The test plan's coverage matrix is derived whole from the typed catalogues and every
 # suite's own header (spira/plan-matrix.sh) — never hand-edited, never authoritative. Two

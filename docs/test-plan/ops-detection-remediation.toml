@@ -77,16 +77,6 @@ tier = "T1"
 statement = "The census SQL call retries transient failures three times and surfaces the driver error when all of them fail."
 
 [[use_case]]
-id = "UC-ops-detection-remediation-16"
-tier = "T2"
-statement = "Mimir triggers on a completed-pass gap exceeding `MAX_GAP` or on a bead-naming-landing interval (non-bead commits do not count; land/merge/PR-merge forms dedup per bead; a non-`origin` remote works; the home repo is not double-counted); an existing open or in_progress trigger suppresses a second one; `bd create` failure exits 1; the trigger never advances the watermark itself."
-
-[[use_case]]
-id = "UC-ops-detection-remediation-17"
-tier = "T0"
-statement = "The Mimir brief encodes the five-step pass, the threshold, the output bar and the compare-and-swap watermark advance, with every `{{SPIRA_HOME}}` path in it resolving."
-
-[[use_case]]
 id = "UC-ops-detection-remediation-18"
 tier = "T1"
 statement = "The Heimdall classifier: a sentinel task that is unarmed or has not fired within the threshold raises `sentinel-stale` unless the world is halted or draining; a live builder whose command tree has started nothing and written nothing past the threshold, whatever CPU it uses, raises `builder-still` naming its bead, command, running time and silence; a gate no-verdict streak fires at the configured count."
@@ -125,21 +115,6 @@ statement = "`strand.sh report` detects an exhausted sentinel pass budget (\"CHE
 reason = "the pass budget it detects was retired by the Rust sentinel port (sentinel_call.rs: decide is O(runes))"
 date = "2026-11-29"
 bead = "sp-8ajwq8"
-
-[[use_case]]
-id = "UC-ops-detection-remediation-24"
-tier = "T2"
-statement = "`czar-fence <class>` refuses by default and names the stage var; `act` allows."
-
-[[use_case]]
-id = "UC-ops-detection-remediation-25"
-tier = "T1"
-statement = "The watchtower czar-outcome check escalates an open czar-trigger bead older than `UNCLAIMED_MINS` as unclaimed, and a czar-closed class that recurs after the outcome window as \"outcome not cleared\"; younger beads, beads with no recurrence, recurrences inside the window and non-czar-trigger beads stay silent; the ref is per-bead and stable; a halted world is silent."
-
-[use_case.uncovered]
-reason = "its last covers were deleted with watchtower's and sentinel's tests and are to be rewritten under the new test rules"
-date = "2026-12-09"
-bead = "sp-rtoatn"
 
 [[use_case]]
 id = "UC-ops-detection-remediation-26"
@@ -184,37 +159,6 @@ tier = "T1"
 statement = "Close-reason classification sorts reasons into INVALID-CLOSED (\"PERMANENT FIX NEEDED\", or a temporary workaround), UNFILED-FOLLOW (follow-on work implied with no bead id, `owner/repo#N` or URL — a non-default id prefix acquits the reason), or not-flagged (quoted mentions, \"temporary\" describing something else, \"upstream\" alone)."
 
 [[use_case]]
-id = "UC-ops-detection-remediation-31"
-tier = "T1"
-# literal-ok: use-case prose naming the label the groomer removes, not a comparison against it
-statement = "The groomer sweep applies its remedies idempotently — adds `overseer` to asks, removes `awaiting-ci` on push repos, closes description-less unmapped litter naming the predicate, and reports only described or unclaimable beads — logging each action; a dry run writes nothing; after a sweep the detector reports only what the sweep cannot fix."
-
-[use_case.uncovered]
-reason = "groomer sweep deleted: the lifecycle machine's enforced transitions replace its STATE remedies, and its three suites went with it; no remedy remains to cover"
-date = "2026-10-03"
-bead = "sp-ey9x8.6"
-
-[[use_case]]
-id = "UC-ops-detection-remediation-32"
-tier = "T1"
-statement = "Groomer subcommands validate their arguments before touching bd: `unwanted` is refused with exit 2; `supersede`, `close` and `depends-on-fix` require `--with`, `--evidence` or `--fix`; `depends-on-fix` refuses a closed fix bead."
-
-[use_case.uncovered]
-reason = "its shell suite pinned calls or wording and was deleted; the Rust test that restores it is the named refactor bead"
-date = "2026-11-12"
-bead = "sp-8566or"
-
-[[use_case]]
-id = "UC-ops-detection-remediation-33"
-tier = "T1"
-statement = "groom-trigger files one trigger, with scope and groomer labels, only when the backlog score is at or above `SPIRA_GROOM_THRESHOLD`, no trigger is already open, and some repo admits the groom lane; an empty scope label gives no leading comma; a create failure exits 1."
-
-[use_case.uncovered]
-reason = "its shell suite pinned calls or wording and was deleted; the Rust test that restores it is the named refactor bead"
-date = "2026-11-12"
-bead = "sp-6yu1y8"
-
-[[use_case]]
 id = "UC-ops-detection-remediation-34"
 tier = "T1"
 statement = "`hold_alive`/`holder_alive`/`spira_holder_witnesses` report held while the holder lives and unheld after release or death."
@@ -233,16 +177,6 @@ statement = "dwarf.sh's lapse-record write and the watchtower lapse reader agree
 reason = "its suites were deleted with watchtower's tests and are to be rewritten under the new test rules"
 date = "2026-12-08"
 bead = "sp-rtoatn"
-
-[[use_case]]
-id = "UC-ops-detection-remediation-38"
-tier = "T1"
-statement = "Neither the Mimir trigger nor `groom-trigger.sh` files a second trigger bead when two callers race the list-then-create dedup check (a lock, not a timing window, closes the race)."
-
-[use_case.uncovered]
-reason = "gap G10: neither trigger takes a lock around its dedup check yet; the fix is sp-fhzib.4's scope, reopened separately and not yet landed"
-date = "2026-09-26"
-bead = "sp-fhzib.4"
 
 [[use_case]]
 id = "UC-ops-detection-remediation-39"

@@ -140,7 +140,7 @@ bead = "sp-v62vn"
 [[use_case]]
 id = "UC-dwarf-execution-16"
 tier = "T1"
-statement = "the four close guards (prod-dirty, close-reason override, SOP, groom-escalation) bind to their knob, not the persona name"
+statement = "the four close guards (prod-dirty, close-reason override, SOP, a retired persona) bind to their knob, not the persona name"
 
 [[use_case]]
 id = "UC-dwarf-execution-17"
