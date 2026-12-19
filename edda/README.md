@@ -50,7 +50,7 @@ A scheduler start's first entry names its program, its commit and its configurat
 A store change carries the `because` its call named, and edda reads it as the change's cause. Writing it is
 switched off by `SPIRA_LC_ASKERS`; changes already written stay readable.
 
-A unit the scheduler starts is handed the id of the step that asked for it. The queue, the gate, a round's cut and its pass, the release, the claim and a session name it as the cause of their first entry, and their store calls and a session's `work` calls follow from that entry. A program started by hand or a timer has no cause named, and keeps its first entry when it first asks the store for anything. A `forge.changed` event comes of the delivery it was submitted under. Writing all of this is switched off by `SPIRA_STARTS_NAMED`; what was written stays readable.
+A unit the scheduler starts is handed the id of the step that asked for it. The queue, the gate, a round's cut and its pass, the release, the claim and a session name it as the cause of their first entry, and their store calls and a session's `work` calls follow from that entry. A program started by hand or a timer has no cause named, and keeps its first entry only with the first store call that is kept (a read is not), so a run that makes none leaves no entry. A `forge.changed` event comes of the delivery it was submitted under. Writing all of this is switched off by `SPIRA_STARTS_NAMED`; what was written stays readable.
 
 A task's saved state (`*.state`), and a map keyed by item, concern no single item: `--about` does not take an
 entry for them. Commands, notes and mail pass through the session transcript's redaction.
