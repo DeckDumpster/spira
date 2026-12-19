@@ -203,6 +203,20 @@ fn a_read_ended_at_its_limit_is_read_again() {
     assert_eq!(s.clocks(), [Clock::ReadEnded]);
 }
 
+#[test_id(tdl1cut)]
+#[test]
+fn the_stores_own_deadline_wording_is_read_again() {
+    let s = server(
+        &[
+            (2, "cannot tell: Deadline", "", false),
+            (0, "[]", "", false),
+        ],
+        clock_relay::CAP,
+    );
+    assert_eq!(s.sends(&["create-bead", "sp-a"]).1, "[]");
+    assert_eq!(s.clocks(), [Clock::DeadlineCut]);
+}
+
 #[test_id(ttb6frq)]
 #[test]
 fn an_answer_that_keeps_saying_a_read_ended_fails_at_the_cap_naming_it() {
