@@ -48,6 +48,7 @@ const SUBCOMMANDS: &[(&str, Subcommand)] = &[
     ("convert-logs", run_convert_logs),
     ("ship-files", run_ship_files),
     ("ship-pass", run_ship_pass),
+    ("lake-classes", run_lake_classes),
 ];
 
 enum Route {
@@ -188,6 +189,10 @@ fn run_transcript(args: &[String]) -> i32 {
         })
     };
     dwarf::transcript::run(args, host, &mut std::io::stdout(), &mut std::io::stderr())
+}
+
+fn run_lake_classes(args: &[String]) -> i32 {
+    dwarf::lake_classes::run(args, &mut std::io::stdout(), &mut std::io::stderr())
 }
 
 fn run_convert_logs(args: &[String]) -> i32 {

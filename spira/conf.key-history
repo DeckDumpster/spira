@@ -963,3 +963,5 @@ sim_file_max
 sim_wall_secs
 sim_scenarios
 batcher_land_lock_deadline
+lake_splits_file
+lake_split_cmd
