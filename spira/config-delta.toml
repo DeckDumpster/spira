@@ -454,6 +454,7 @@ lake_split_cmd = ""
 lc_backup_max_age = 50400
 lc_backup_db = "spira"
 mail_readers = "concierge="
+runtime_intake_gh_secs = 60
 
 [persona]
 
