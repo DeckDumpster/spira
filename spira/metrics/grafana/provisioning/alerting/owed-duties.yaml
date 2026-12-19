@@ -1,6 +1,7 @@
 # Identity is the duty's id, owner and opened_at, none of which changes while it is overdue. Text,
 # condition and waited-on state arrive as labels of query B only, so a change to them never makes a
-# new alert.
+# new alert. A closed duty stops being pushed, so only the last two minutes are read: a push is
+# every minute, and a longer read names the duty after it closed.
 apiVersion: 1
 groups:
   - orgId: 1
@@ -21,7 +22,7 @@ groups:
             model:
               refId: A
               instant: true
-              expr: max by (id, owner, opened_at) (spira_owed_duty_overdue_deadline_seconds)
+              expr: max by (id, owner, opened_at) (last_over_time(spira_owed_duty_overdue_deadline_seconds[2m]))
           - refId: B
             relativeTimeRange: { from: 900, to: 0 }
             datasourceUid: spira-vm
@@ -29,9 +30,9 @@ groups:
               refId: B
               instant: true
               expr: |-
-                timestamp(spira_owed_duty_overdue_detail)
+                tlast_over_time(spira_owed_duty_overdue_detail[2m])
                   == on (id, owner, opened_at) group_left ()
-                max by (id, owner, opened_at) (timestamp(spira_owed_duty_overdue_detail))
+                max by (id, owner, opened_at) (tlast_over_time(spira_owed_duty_overdue_detail[2m]))
           - refId: C
             datasourceUid: __expr__
             model:
