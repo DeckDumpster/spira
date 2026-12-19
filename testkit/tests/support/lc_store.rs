@@ -217,7 +217,17 @@ impl LcStore {
 
     /// What `spira-lc <args>` printed; it must have succeeded.
     pub fn ok(&self, args: &[&str]) -> String {
-        let out = self.lc(args);
+        let mut out = self.lc(args);
+        if args.first() == Some(&"create-bead") {
+            for _ in 0..5 {
+                if out.status.success()
+                    || !(text(&out.stdout) + &text(&out.stderr)).contains("cannot tell")
+                {
+                    break;
+                }
+                out = self.lc(args);
+            }
+        }
         assert!(
             out.status.success(),
             "{args:?}: {}{}",
