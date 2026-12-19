@@ -16,7 +16,7 @@ path = "src/main.rs"
 # The container fences' alert drills run the built gate; a box mounts the built `work`, and its
 # host-side contract check runs the built `repo-contract`.
 [package.metadata.spira]
-test-bins = ["fake-acp", "gate", "repo-contract", "saga-adapter", "statute-check", "work"]
+test-bins = ["bead", "fake-acp", "gate", "repo-contract", "saga-adapter", "spira-config", "spira-lc", "statute-check", "testenv", "work"]
 
 [features]
 integration = ["state-store-sqlite/integration", "ports/integration", "lifecycle/integration", "bead/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "strand/integration", "testkit/integration", "system-paths/integration", "spira-claim/integration", "spira-test-id/integration", "spira-pub/integration", "gate/integration", "spira-lint/integration", "release/integration", "unit-model/integration", "spira-provider-sdk/integration", "saga/integration", "saga-acp/integration", "saga-claude/integration", "saga-contract/integration"]

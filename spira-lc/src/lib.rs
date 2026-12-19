@@ -529,6 +529,8 @@ pub fn run_cli() -> i32 {
         return code;
     }
 
+    let args = cutover::ids_from_stdin(args);
+
     // The composed verbs (composed.rs) are the service's: this CLI is their client, and runs
     // them itself only in declared direct mode, where no service runs.
     if args.first().is_some_and(|v| composed::is_served(v)) {

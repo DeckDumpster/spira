@@ -274,37 +274,12 @@ fn run_ship_pass(_args: &[String]) -> i32 {
             return 1;
         }
     };
-    dwarf::ship_pass::run(&host, &lake_jobs, &mut std::io::stderr())
-}
-
-/// The lifecycle rows and the content of `ids`, each read once for all of them.
-fn lake_jobs(
-    ids: &[String],
-) -> Result<std::collections::BTreeMap<String, dwarf::ship_pass::Job>, String> {
-    let ids = ids.join(",");
-    let rows = lc_text(&["list", "--ids", &ids])? // BDQ_READ_CONSIDERED="the spira-lc lifecycle door, not a bd read"
-        .ok_or("spira-lc list --ids: no answer")?;
-    let content = lc_text(&[
-        "content", "list", "--all", "--limit", "0", "--json", "--id", &ids,
-    ])?
-    .ok_or("spira-lc content list: no answer")?;
-    let rows: Vec<serde_json::Value> = serde_json::from_str(rows.trim())
-        .map_err(|e| format!("spira-lc list --ids: not JSON: {e}"))?;
-    let items: Vec<serde_json::Value> = serde_json::from_str(content.trim())
-        .map_err(|e| format!("spira-lc content list: not JSON: {e}"))?;
-    let mut by_id: std::collections::HashMap<String, String> = items
-        .into_iter()
-        .filter_map(|i| Some((i["id"].as_str()?.to_string(), format!("[{i}]"))))
-        .collect();
-    Ok(rows
-        .into_iter()
-        .filter_map(|r| {
-            let id = r["bead_id"].as_str()?.to_string();
-            let show = serde_json::json!({"bead": r, "delivery": null}).to_string();
-            let content = by_id.remove(&id);
-            Some((id, dwarf::ship_pass::Job { show, content }))
-        })
-        .collect())
+    let lc = || spira_config::release_env::tool("spira-lc").map(std::process::Command::new);
+    dwarf::ship_pass::run(
+        &host,
+        &|ids| dwarf::lake_jobs::read(&lc, ids),
+        &mut std::io::stderr(),
+    )
 }
 
 fn lake_object_size(key: &str) -> Result<Option<u64>, String> {
@@ -335,19 +310,6 @@ fn lake_object_size(key: &str) -> Result<Option<u64>, String> {
         deadline: std::time::Duration::from_secs(60),
     })
     .size(key)
-}
-
-fn lc_text(args: &[&str]) -> Result<Option<String>, String> {
-    let lc = spira_config::release_env::tool("spira-lc")?;
-    let o = std::process::Command::new(lc)
-        .args(args)
-        .output()
-        .map_err(|e| format!("spira-lc {}: {e}", args[0]))?;
-    match o.status.code() {
-        Some(0) => Ok(Some(String::from_utf8_lossy(&o.stdout).into_owned())),
-        Some(1) => Ok(None),
-        c => Err(format!("spira-lc {} exited {c:?}", args[0])),
-    }
 }
 
 fn run_capacity(args: &[String]) -> i32 {

@@ -11,6 +11,7 @@ mod fence_calls;
 mod fences;
 mod from_spira;
 mod lake_classes;
+mod lake_jobs;
 mod lake_query;
 mod parity;
 mod rune_seam;
