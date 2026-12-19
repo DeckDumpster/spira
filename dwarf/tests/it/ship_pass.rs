@@ -3,7 +3,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use dwarf::ship_pass::{run, scan, Host};
+use std::collections::BTreeMap;
+
+use dwarf::ship_pass::{pass, run, scan, Host, Job};
 use state_store_sqlite::durability::put::{Dest, Reader, Uploader};
 use testkit::TempDir;
 
@@ -31,20 +33,28 @@ fn host(run: &Path, bucket: &Path) -> Host {
             Box::new(move |key| reader.size(key))
         },
         home_repo: "home-repo".into(),
-        content: Box::new(|id| {
-            Ok(Some(format!(
-                r#"[{{"id":"{id}","labels":["plan","repo:a-repo"]}}]"#
-            )))
-        }),
     }
 }
 
-fn show_of(state: &'static str) -> impl Fn(&str) -> Result<Option<String>, String> {
-    move |id| {
-        Ok(Some(format!(
-            r#"{{"bead":{{"bead_id":"{id}","state":"{state}","tip":"abc","persona":"builder","holds":[]}},"delivery":null}}"#
-        )))
+type Rows = Result<BTreeMap<String, Job>, String>;
+
+fn store_with(state: &'static str, labels: &'static str) -> impl Fn(&[String]) -> Rows {
+    move |ids| {
+        Ok(ids
+            .iter()
+            .map(|id| {
+                let show = format!(
+                    r#"{{"bead":{{"bead_id":"{id}","state":"{state}","tip":"abc","persona":"builder","holds":[]}},"delivery":null}}"#
+                );
+                let content = Some(format!(r#"[{{"id":"{id}","labels":[{labels}]}}]"#));
+                (id.clone(), Job { show, content })
+            })
+            .collect())
     }
+}
+
+fn show_of(state: &'static str) -> impl Fn(&[String]) -> Rows {
+    store_with(state, r#""plan","repo:a-repo""#)
 }
 
 fn write_session(run: &Path, id: &str, attempts: &[(u32, &str)]) {
@@ -130,10 +140,12 @@ fn a_finished_attempt_ships_under_the_three_paths_and_a_running_one_waits_for_a_
         lines.iter().all(|l| l.starts_with("ship-pass: uploaded ")),
         "{said}"
     );
-    assert_eq!(
-        lines[0],
-        "ship-pass: uploaded 2, already there 0, withheld 0"
+    assert!(
+        lines[0].starts_with("ship-pass: uploaded 2, already there 0, withheld 0, files read "),
+        "{}",
+        lines[0]
     );
+    assert!(lines[0].contains(", bytes read "), "{}", lines[0]);
 }
 
 #[test_id(t7spas2)]
@@ -237,11 +249,11 @@ fn a_wake_that_finds_a_pass_running_ships_nothing_itself_and_leaves_a_mark_for_i
 }
 
 fn run_pass(run: &Path, bucket: &Path, err: &mut Vec<u8>) -> i32 {
-    run_with(&host(run, bucket), err)
+    run_with(&host(run, bucket), &show_of("WORKING"), err)
 }
 
-fn run_with(h: &Host, err: &mut Vec<u8>) -> i32 {
-    run(h, &show_of("WORKING"), err)
+fn run_with(h: &Host, show: &dyn Fn(&[String]) -> Rows, err: &mut Vec<u8>) -> i32 {
+    run(h, show, err)
 }
 
 #[test_id(t7spas5)]
@@ -370,10 +382,9 @@ fn old_logs_are_converted_once_and_shipped_in_bounded_batches_the_unconvertible_
 fn an_item_with_no_repo_label_ships_under_the_home_repo() {
     let (_d, run, bucket) = fixture("ship-pass-home");
     write_session(&run, "zz-h", &[(1, DONE)]);
-    let mut h = host(&run, &bucket);
-    h.content = Box::new(|id| Ok(Some(format!(r#"[{{"id":"{id}","labels":["plan"]}}]"#))));
+    let h = host(&run, &bucket);
     let mut err = Vec::new();
-    assert_eq!(scan(&h, &show_of("WORKING"), &mut err), 1);
+    assert_eq!(scan(&h, &store_with("WORKING", r#""plan""#), &mut err), 1);
     assert!(objects(&bucket)
         .iter()
         .all(|o| o.starts_with("sessions/repo=home-repo/")));
@@ -389,9 +400,9 @@ fn a_pass_whose_every_candidate_is_refused_alike_exits_nonzero_and_one_with_noth
 
     write_session(&run, "zz-r1", &[(1, DONE)]);
     write_session(&run, "zz-r2", &[(1, DONE)]);
-    let mut h = host(&run, &bucket);
-    h.content = Box::new(|_| Err("spira-lc content show exited Some(2)".into()));
-    assert_eq!(run_with(&h, &mut err), 1);
+    let h = host(&run, &bucket);
+    let down = |_: &[String]| -> Rows { Err("spira-lc content list exited Some(2)".into()) };
+    assert_eq!(run_with(&h, &down, &mut err), 1);
     assert!(objects(&bucket).is_empty());
 }
 
@@ -447,9 +458,12 @@ fn a_file_already_in_the_bucket_is_counted_as_already_there_not_uploaded() {
     err.clear();
     assert_eq!(scan(&host(&run, &bucket), &show_of("WORKING"), &mut err), 1);
     let said = String::from_utf8(err).unwrap();
-    assert_eq!(
-        said.lines().next(),
-        Some("ship-pass: uploaded 0, already there 2, withheld 0")
+    assert!(
+        said.lines()
+            .next()
+            .is_some_and(|l| l
+                .starts_with("ship-pass: uploaded 0, already there 2, withheld 0, files read ")),
+        "{said}"
     );
 }
 
@@ -578,4 +592,62 @@ fn a_log_with_one_unconfirmed_attempt_stays_whole() {
     assert!(run.join("zz-w.log").exists());
     let said = kept_said(&err, "zz-w.log");
     assert!(said.contains("missing"), "{said}");
+}
+
+fn count_reads<'a>(
+    calls: &'a std::cell::Cell<usize>,
+    inner: impl Fn(&[String]) -> Rows + 'a,
+) -> impl Fn(&[String]) -> Rows + 'a {
+    move |ids| {
+        calls.set(calls.get() + 1);
+        inner(ids)
+    }
+}
+
+#[test_id(t7spash)]
+#[test]
+fn a_pass_with_nothing_new_reads_none_of_the_shipped_jobs_files_and_old_jobs_ship_in_bounded_passes(
+) {
+    let (_d, run, bucket) = fixture("ship-pass-bound");
+    let ship = run.join("ship");
+    std::fs::create_dir_all(&ship).unwrap();
+    let (mut shipped, mut old) = (String::new(), String::new());
+    for i in 0..3000 {
+        let id = format!("zz-s{i}");
+        write_session(&run, &id, &[(1, DONE)]);
+        std::fs::remove_file(run.join(format!("{id}.log"))).unwrap();
+        shipped += &format!("session {id}.attempt-1\njob {id}\n");
+    }
+    for i in 0..7 {
+        let id = format!("zz-o{i}");
+        write_session(&run, &id, &[(1, DONE)]);
+        old += &format!("{id}.attempt-1\n");
+    }
+    std::fs::write(ship.join("shipped"), shipped).unwrap();
+    std::fs::write(ship.join("old"), old).unwrap();
+    let h = host(&run, &bucket);
+    let calls = std::cell::Cell::new(0);
+    let store = count_reads(&calls, show_of("LANDED"));
+    let mut err = Vec::new();
+
+    let mut ships = vec![];
+    loop {
+        let p = pass(&h, &store, &mut err);
+        if p.uploaded == 0 {
+            break;
+        }
+        ships.push(p.shipped);
+        assert!(ships.len() < 20);
+        assert_eq!(calls.get(), ships.len(), "one store read a pass");
+    }
+    assert_eq!(ships.len(), 4, "2 old jobs a pass: {ships:?}");
+    let got = objects(&bucket);
+    for i in 0..7 {
+        assert!(got.iter().any(|o| o.contains(&format!("zz-o{i}/"))), "{i}");
+    }
+
+    let before = calls.get();
+    let p = pass(&h, &store, &mut err);
+    assert_eq!((p.files_read, p.bytes_read), (0, 0));
+    assert!(calls.get() - before <= 1);
 }

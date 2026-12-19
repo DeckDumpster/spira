@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
 use std::path::Path;
 
-use crate::ship_pass::{self, Attempt, Host, Pass, Show};
+use crate::ship_pass::{self, Attempt, Host, Jobs, Pass};
 
 const REMOVED: &str = "removed";
 
@@ -25,38 +25,36 @@ fn kept(reason: &'static str, why: impl Into<String>) -> Kept {
 struct Bead<'a> {
     host: &'a Host,
     id: &'a str,
-    show: Show<'a>,
+    jobs: &'a Jobs<'a>,
     done: &'a HashSet<String>,
-    settled: Option<Result<bool, String>>,
-    repo: Option<Result<String, String>>,
     faults: Option<Vec<crate::ship_files::Fault>>,
     stage: std::path::PathBuf,
 }
 
 impl Bead<'_> {
     fn settled(&mut self) -> Result<(), Kept> {
-        let (show, id) = (self.show, self.id);
-        let got = self.settled.get_or_insert_with(|| match show(id) {
-            Ok(Some(t)) => ship_pass::settled(&t),
-            Ok(None) => Ok(false),
-            Err(e) => Err(e),
-        });
-        match got {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(kept("not settled", "")),
-            Err(e) => Err(kept("store unreadable", e.clone())),
+        match self.jobs.get(self.id) {
+            Some(Ok(Some(j))) => match ship_pass::settled(&j.show) {
+                Ok(true) => Ok(()),
+                Ok(false) => Err(kept("not settled", "")),
+                Err(e) => Err(kept("store unreadable", e)),
+            },
+            Some(Ok(None)) | None => Err(kept("not settled", "")),
+            Some(Err(e)) => Err(kept("store unreadable", e.clone())),
         }
     }
 
     fn repo(&mut self) -> Result<String, Kept> {
-        let (host, id) = (self.host, self.id);
-        self.repo
-            .get_or_insert_with(|| {
-                let content = (host.content)(id)?.ok_or("the store has no content for it")?;
-                ship_pass::repo_of(&content, &host.home_repo)
-            })
-            .clone()
-            .map_err(|e| kept("store unreadable", e))
+        match self.jobs.get(self.id) {
+            Some(Ok(Some(j))) => j
+                .content
+                .as_deref()
+                .ok_or_else(|| "the store has no content for it".to_string())
+                .and_then(|c| ship_pass::repo_of(c, &self.host.home_repo)),
+            Some(Err(e)) => Err(e.clone()),
+            _ => Err("the store has no row for it".into()),
+        }
+        .map_err(|e| kept("store unreadable", e))
     }
 
     fn fault_of(&mut self, input: &str) -> Option<(bool, String)> {
@@ -104,8 +102,8 @@ impl Bead<'_> {
     }
 }
 
-fn first_day(host: &Host, id: &str) -> Option<String> {
-    let text = std::fs::read_to_string(host.run.join(format!("{id}.log"))).ok()?;
+fn first_day_of(host: &Host, id: &str) -> Option<String> {
+    let text = ship_pass::read_to_string(&host.run.join(format!("{id}.log"))).ok()?;
     ship_pass::attempts(&text, &host.mark, id).1
 }
 
@@ -118,6 +116,7 @@ fn judge(bead: &mut Bead, file: &str) -> Result<(), Kept> {
         return Err(kept("no saga", ""));
     }
     bead.settled()?;
+    let mut first = None;
     let sessions = match review {
         Some(s) => vec![Attempt {
             session: s.to_string(),
@@ -125,15 +124,17 @@ fn judge(bead: &mut Bead, file: &str) -> Result<(), Kept> {
             day: None,
         }],
         None => {
-            let text = std::fs::read_to_string(host.run.join(file))
+            let text = ship_pass::read_to_string(&host.run.join(file))
                 .map_err(|e| kept("withheld", format!("{file}: {e}")))?;
-            ship_pass::attempts(&text, &host.mark, id).0
+            let (sessions, day) = ship_pass::attempts(&text, &host.mark, id);
+            first = day;
+            sessions
         }
     };
     if sessions.is_empty() {
         return Err(kept("not shipped", "no attempt in it"));
     }
-    let Some(day) = first_day(host, id) else {
+    let Some(day) = first.or_else(|| first_day_of(host, id)) else {
         return Err(kept("not shipped", "no attempt mark, so no date"));
     };
     let repo = bead.repo()?;
@@ -142,9 +143,14 @@ fn judge(bead: &mut Bead, file: &str) -> Result<(), Kept> {
         .try_for_each(|a| bead.confirm(a, &day, &repo))
 }
 
-pub(crate) fn run(host: &Host, show: Show, out: &mut Pass, err: &mut dyn Write) {
+pub(crate) fn run(host: &Host, jobs: &mut Jobs, out: &mut Pass, err: &mut dyn Write) {
     let dir = host.run.join(ship_pass::DIR);
     let done = ship_pass::load(&dir.join(ship_pass::SHIPPED));
+    let shipped: HashSet<&str> = done
+        .iter()
+        .filter_map(|l| l.strip_prefix("session "))
+        .filter_map(|s| s.split('.').next())
+        .collect();
     let mut logs: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for e in std::fs::read_dir(&host.run).into_iter().flatten().flatten() {
         let Ok(name) = e.file_name().into_string() else {
@@ -165,14 +171,19 @@ pub(crate) fn run(host: &Host, show: Show, out: &mut Pass, err: &mut dyn Write) 
             logs.entry(id.to_string()).or_default().push(name);
         }
     }
+    logs.retain(|id, files| {
+        shipped.contains(id.as_str())
+            || jobs.get(id).is_some()
+            || !host.run.join(format!("{id}.saga")).is_file()
+            || files.iter().any(|f| f.ends_with(".jsonl"))
+    });
+    jobs.load(&logs.keys().cloned().collect::<Vec<_>>());
     for (id, files) in logs {
         let mut bead = Bead {
             host,
             id: &id,
-            show,
+            jobs,
             done: &done,
-            settled: None,
-            repo: None,
             faults: None,
             stage: dir.join(ship_pass::STAGE).join(format!("{id}.rm")),
         };
@@ -189,8 +200,5 @@ pub(crate) fn run(host: &Host, show: Show, out: &mut Pass, err: &mut dyn Write) 
             }
         }
         let _ = std::fs::remove_dir_all(&bead.stage);
-    }
-    if let Some(line) = out.removal_counts() {
-        writeln!(err, "{line}").ok();
     }
 }

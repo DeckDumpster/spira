@@ -142,7 +142,7 @@ pub(crate) fn sections<'a>(text: &'a str, mark: &str) -> Result<Vec<Section<'a>>
 }
 
 fn read_text(path: &Path) -> Result<Option<String>, String> {
-    match std::fs::read(path) {
+    match crate::ship_pass::read(path) {
         Ok(b) => String::from_utf8(b)
             .map(Some)
             .map_err(|e| format!("not UTF-8: {e}")),
