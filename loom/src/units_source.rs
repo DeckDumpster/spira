@@ -52,7 +52,8 @@ impl Follower {
         let heard = Arc::new(Heard::default());
         let waiting = manager.and_then(|m| {
             let BusWake { fd, pending } = m.follow_changes().map_err(|e| e.to_string())?;
-            let fd = AsyncFd::with_interest(fd, Interest::READABLE)
+            // SAFETY: the bus wake owns its descriptor for the life of the AsyncFd.
+            let fd = unsafe { AsyncFd::register_with_interest(fd, Interest::READABLE) }
                 .map_err(|e| format!("cannot wait on the bus: {e}"))?;
             Ok((m, fd, pending))
         });
