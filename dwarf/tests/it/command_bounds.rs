@@ -81,7 +81,7 @@ fn kill(pid: u32, sig: i32) -> bool {
 
 /// Whether the process still runs: a killed one awaiting its reaper is a zombie, and ended.
 fn runs(pid: u32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+    std::fs::read_to_string(Path::new(system_paths::PROC).join(format!("{pid}/stat")))
         .ok()
         .and_then(|t| t.rsplit(')').next().and_then(|r| r.trim().chars().next()))
         .is_some_and(|state| state != 'Z')
