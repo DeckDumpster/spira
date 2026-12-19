@@ -228,6 +228,14 @@ drop_workspace_units() {
   rm -f "$BUILT" 2>/dev/null && record_gone clean-failed 2>/dev/null || return 1
   add_act failed-clean "" '[]' "$(json_list "${names[@]}")" "$unit_bytes" "$unit_files"
 }
+# stamps_of <file>...: stamp[<file>] is its mtime in ns, set for the files that exist, by one stat.
+declare -A stamp=()
+stamps_of() {
+  local t f
+  stamp=()
+  [ "$#" -gt 0 ] || return 0
+  while read -r t f; do stamp[$f]="${t/./}"; done < <(stat -c '%.9Y %n' -- "$@" 2>/dev/null)
+}
 ns() { local t; t="$(stat -c "$1" -- "$2" 2>/dev/null)" || return 1; printf '%s' "${t/./}"; }
 # The paths dep-info on stdin names that lie in this tree, relative to it. Cargo writes them
 # relative to the workspace or absolute, and a shared target's older units name sibling trees.
@@ -308,39 +316,32 @@ clean_all() {
   # An unhashable tree writes no record to drop the reason, and this clean did not fail.
   [ -n "$manifest" ] || [ -z "$had" ] || rm -f "$GONE"
 }
-# Which checkout compiled output $1 of member directory $2's unit $3: "here", "elsewhere", or
-# nothing when the output does not say. A library names its sources by absolute path. A linked
-# output holds a compile directory per compile unit, its dependencies' among them: only its own
-# count, known by the unit hash in a split unit's dwo name, else by the member's source path.
-# $4, when set, is a mount the tree was compiled at: it reads as the tree.
-compiled_in() {
+# Which checkout linked output $1 of member directory $2's unit $3: "here", "elsewhere", or
+# nothing when the output does not say. A linked output holds a compile directory per compile
+# unit, its dependencies' among them: only its own count, known by the unit hash in a split
+# unit's dwo name, else by the member's source path. $4, when set, is a mount the tree was
+# compiled at: it reads as the tree.
+linked_in() {
   local dir="${2%/}" mount="${4-}" info
   [ "$dir" != . ] || dir=src
-  case "$1" in
-    *.rlib|*.rmeta)
-      if grep -qaF -e "$ROOT/$dir/" -e "${mount:-$ROOT}/$dir/" -- "$1"; then echo here
-      elif grep -qaF -- "/$dir/" "$1"; then echo elsewhere
-      fi ;;
-    *)
-      info="$(readelf --debug-dump=info --debug-dump=no-follow-links --dwarf-depth=1 "$1" 2>/dev/null)" ||
-        { echo elsewhere; return; }
-      awk -v root="$ROOT" -v mount="${mount:-$ROOT}" -v dwo="-$3." -v source="$dir/" '
-        function value() { sub(/^[^:]*:[[:space:]]*(\([^)]*\):[[:space:]]*)?/, ""); return $0 }
-        function ours() { return comp == root || comp == mount }
-        function judge() {
-          if (index(split_name, dwo)) { if (ours()) here = 1; else other = 1 }
-          else if (index(name, source) == 1 && index(name, "/@/")) { if (ours()) named_here = 1; else named_other = 1 }
-          comp = name = split_name = ""
-        }
-        /Compilation Unit @/ { judge() }
-        /DW_AT_comp_dir/ { comp = value(); next }
-        /DW_AT_(GNU_)?dwo_name/ { split_name = value(); next }
-        /DW_AT_name/ { name = value() }
-        END {
-          judge()
-          if (here) print "here"; else if (other || named_other) print "elsewhere"; else if (named_here) print "here"
-        }' <<< "$info" ;;
-  esac
+  info="$(readelf --debug-dump=info --debug-dump=no-follow-links --dwarf-depth=1 "$1" 2>/dev/null)" ||
+    { echo elsewhere; return; }
+  awk -v root="$ROOT" -v mount="${mount:-$ROOT}" -v dwo="-$3." -v source="$dir/" '
+    function value() { sub(/^[^:]*:[[:space:]]*(\([^)]*\):[[:space:]]*)?/, ""); return $0 }
+    function ours() { return comp == root || comp == mount }
+    function judge() {
+      if (index(split_name, dwo)) { if (ours()) here = 1; else other = 1 }
+      else if (index(name, source) == 1 && index(name, "/@/")) { if (ours()) named_here = 1; else named_other = 1 }
+      comp = name = split_name = ""
+    }
+    /Compilation Unit @/ { judge() }
+    /DW_AT_comp_dir/ { comp = value(); next }
+    /DW_AT_(GNU_)?dwo_name/ { split_name = value(); next }
+    /DW_AT_name/ { name = value() }
+    END {
+      judge()
+      if (here) print "here"; else if (other || named_other) print "elsewhere"; else if (named_here) print "here"
+    }' <<< "$info"
 }
 # The compiled outputs under <profile>/deps, by <profile>/<unit hash>. A profile's deps holds
 # tens of thousands of files, so it is listed once.
@@ -355,21 +356,37 @@ list_outputs() {
     outputs[$1/${name##*-}]+="$f"$'\n'
   done < <(find "$1/deps" -maxdepth 1 -type f ! -name '*.d' ! -name '*.o' ! -name '*.dwo' 2>/dev/null)
 }
-# Which checkout compiled unit $1 of member directory $2, from all its outputs.
+# Which checkout compiled unit $1 of member directory $2, from all its outputs, left in
+# origin_of. A library names its sources by absolute path: all of a unit's libraries are read
+# by one grep, never one per file, and no step here forks a subshell for its answer.
+origin_of=""
 unit_origin() {
-  local u="$1" hash f said origin="" mount="" mark="$1/compiled-at-mount"
+  local u="$1" hash f said dir="${2%/}" mount="" mark="$1/compiled-at-mount" first="" second=""
+  local libs=() linked=() base="${1%/.fingerprint/*}"
   hash="${u##*-}"
-  if [ -f "$mark" ] && [ ! "$u/invoked.timestamp" -nt "$mark" ] && [ "$(sed -n 2p "$mark")" = "$ROOT" ]; then
-    mount="$(sed -n 1p "$mark")"
+  origin_of=""
+  [ "$dir" != . ] || dir=src
+  if [ -f "$mark" ] && [ ! "$u/invoked.timestamp" -nt "$mark" ]; then
+    { read -r first; read -r second; } < "$mark" || true
+    [ "$second" != "$ROOT" ] || mount="$first"
   fi
   while IFS= read -r f; do
     [ -f "$f" ] || continue
-    said="$(compiled_in "$f" "$2" "$hash" "$mount")"
-    [ "$said" != here ] || { echo here; return; }
-    [ -z "$said" ] || origin="$said"
-  done < <(printf '%s' "${outputs[${u%/.fingerprint/*}/$hash]-}"
-           printf '%s\n' "${u%/.fingerprint/*}/build/${u##*/}"/build_script_*-"$hash")
-  echo "$origin"
+    case "$f" in
+      *.rlib|*.rmeta) libs+=("$f") ;;
+      *) linked+=("$f") ;;
+    esac
+  done < <(printf '%s' "${outputs[$base/$hash]-}"
+           printf '%s\n' "$base/build/${u##*/}"/build_script_*-"$hash")
+  for f in "${linked[@]}"; do
+    said="$(linked_in "$f" "$2" "$hash" "$mount")"
+    [ "$said" != here ] || { origin_of=here; return; }
+    [ -z "$said" ] || origin_of="$said"
+  done
+  [ "${#libs[@]}" -gt 0 ] || return 0
+  if grep -qaF -e "$ROOT/$dir/" -e "${mount:-$ROOT}/$dir/" -- "${libs[@]}"; then origin_of=here
+  elif grep -qaF -e "/$dir/" -- "${libs[@]}"; then origin_of=elsewhere
+  fi
 }
 # Drop what another checkout compiled since the last release. A member with one such unit also
 # loses those of its units that do not say: a check of a test target names no path.
@@ -387,15 +404,18 @@ drop_other_checkouts_units() {
     [ -n "$name" ] || continue
     other=()
     unproven=()
-    while IFS= read -r u; do
-      built="$(ns '%.9Y' "$u/invoked.timestamp")" && [ "$built" -ge "$since" ] || continue
+    mapfile -t member_units_now < <(units_of "$name")
+    stamps_of "${member_units_now[@]/%//invoked.timestamp}"
+    for u in "${member_units_now[@]}"; do
+      built="${stamp[$u/invoked.timestamp]-}"
+      [ -n "$built" ] && [ "$built" -ge "$since" ] || continue
       list_outputs "${u%/.fingerprint/*}"
-      origin="$(unit_origin "$u" "$m")"
-      case "$origin" in
+      unit_origin "$u" "$m"
+      case "$origin_of" in
         elsewhere) other+=("$u") ;;
         "") unproven+=("$u") ;;
       esac
-    done < <(units_of "$name")
+    done
     [ "${#other[@]}" -gt 0 ] || continue
     for u in "${other[@]}" "${unproven[@]}"; do
       remove_unit "$u" || fail per-crate-clean "removing $name's unit $u failed: $remove_error"
