@@ -542,6 +542,7 @@ fn a_kind_switched_on_is_filed_at_once_then_at_the_week_after_its_job_lands_and_
     assert_eq!(filed_kinds(&due), ["nix"]);
 }
 
+#[test_id(t6yinb6)]
 #[test]
 fn a_nix_repository_whose_inputs_are_current_is_logged_and_checked_again_in_a_week_and_one_that_would_move_is_filed() {
     let on = Config::parse("old:nix old:rust").unwrap();
