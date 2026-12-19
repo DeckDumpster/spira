@@ -41,15 +41,7 @@ pub struct RegistryKey {
 }
 
 /// Every TYPE a registry file may declare.
-pub const TYPES: &[&str] = &[
-    "string",
-    "u32",
-    "u64",
-    "bool",
-    "list",
-    "onoff",
-    "czar_stage",
-];
+pub const TYPES: &[&str] = &["string", "u32", "u64", "bool", "list", "onoff"];
 
 /// The `spira.toml` field name of a registry key.
 pub fn field_of(key: &str) -> String {

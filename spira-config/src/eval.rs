@@ -302,8 +302,8 @@ mod tests {
     fn literal_passes_through() {
         assert_eq!(eval_expr("28", &known(&[])).unwrap(), "28");
         assert_eq!(
-            eval_expr("ops groomer qa", &known(&[])).unwrap(),
-            "ops groomer qa"
+            eval_expr("ops builder qa", &known(&[])).unwrap(),
+            "ops builder qa"
         );
     }
 

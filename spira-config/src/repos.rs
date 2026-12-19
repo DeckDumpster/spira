@@ -24,8 +24,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// One `repo-map` column `repo_field` can be asked for. `Lanes` is still read HERE — lane
-/// *expansion* is family V (`spira_repo_lanes`/`_spira_expand_lanes`), owned by
-/// `mimir-trigger`, not this registry — but `spira_repo_lanes` itself still calls
+/// *expansion* is family V (`spira_repo_lanes`/`_spira_expand_lanes`), not this registry — but
+/// `spira_repo_lanes` itself still calls
 /// `repo_field "$name" lanes` to get the raw column, and that call is now a shim onto this
 /// enum: dropping the variant would refuse every repo-map row that declares lanes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -184,11 +184,7 @@ pub fn rows_from_toml(doc: &crate::SpiraToml) -> Vec<Row> {
                 .map(|l| match l {
                     Lane::Plan => "plan",
                     Lane::Incident => "incident",
-                    Lane::Groom => "groom",
-                    // literal-ok: the repo-map lane token, emitted verbatim
-                    Lane::MimirSweep => "mimir-sweep",
                     Lane::Spike => "spike",
-                    Lane::CzarTrigger => "czar-trigger",
                 })
                 .collect::<Vec<_>>()
                 .join(","),

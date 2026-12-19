@@ -10,7 +10,7 @@
 //!
 //!   - `spira_reactive_runes` + `rune_get`: a `.rune` file is SOURCED as bash to read one
 //!     field (dwarves.sh's own `reactive_caps`), and a rune file may compute that field from
-//!     other shell variables (groomer.rune's `RUNE_LABELS` does exactly this for a
+//!     other shell variables (builder.rune's `RUNE_LABELS` does exactly this for a
 //!     different field) — a hand-written Rust parser would silently disagree on the one
 //!     rune that does, which is the exact failure `dwarves.sh` exists to prevent
 //!     (law-bake-rules-into-tools: a program that refuses to be misread).
@@ -112,10 +112,10 @@ mod tests {
     #[test_id(t1ierue)]
     #[test]
     fn parse_reactive_caps_reads_nul_separated_records() {
-        let out = "groomer\tsingle-flight\0ops\t\0";
+        let out = "builder\tsingle-flight\0ops\t\0";
         assert_eq!(
             parse_reactive_caps(out),
-            vec![("groomer".to_string(), true), ("ops".to_string(), false)]
+            vec![("builder".to_string(), true), ("ops".to_string(), false)]
         );
     }
 

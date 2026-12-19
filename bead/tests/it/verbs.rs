@@ -1,5 +1,5 @@
 const DISPATCHED: &str = "\
-    amend contract czar-fence dep drop event external-ref \
+    amend contract dep drop event external-ref \
     file label lint pilgrimage";
 
 #[test_id(t90m0qk)]

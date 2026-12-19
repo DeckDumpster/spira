@@ -50,16 +50,11 @@ fn conf_value(rk: &RegistryKey, val: &str, warnings: &mut ConvertWarnings) -> Op
                 .map(|v| toml::Value::String(v.to_string()))
                 .collect(),
         )),
-        "onoff" | "czar_stage" => {
-            let (words, shown) = if rk.ty == "onoff" {
-                (["on", "off"], "on/off")
-            } else {
-                (["shadow", "act"], "shadow/act")
-            };
-            if words.contains(&val) {
+        "onoff" => {
+            if ["on", "off"].contains(&val) {
                 Some(toml::Value::String(val.to_string()))
             } else {
-                warnings.push(format!("spira.{f}: not {shown}: {val:?}"));
+                warnings.push(format!("spira.{f}: not on/off: {val:?}"));
                 None
             }
         }
@@ -107,8 +102,8 @@ fn expand_lane_mode(token: &str) -> Vec<Lane> {
     use Lane::*;
     match token {
         "consume" => vec![Plan],
-        "develop" => vec![Plan, Incident, Groom, Spike],
-        "self" => vec![Plan, Incident, Groom, Spike, MimirSweep, CzarTrigger],
+        "develop" => vec![Plan, Incident, Spike],
+        "self" => vec![Plan, Incident, Spike],
         _ => Vec::new(),
     }
 }
@@ -117,11 +112,7 @@ fn parse_lane_token(tok: &str) -> Option<Lane> {
     Some(match tok {
         "plan" => Lane::Plan,
         "incident" => Lane::Incident,
-        "groom" => Lane::Groom,
-        // literal-ok: matches the repo-map lane token this old format actually writes
-        "mimir-sweep" => Lane::MimirSweep,
         "spike" => Lane::Spike,
-        "czar-trigger" => Lane::CzarTrigger,
         _ => return None,
     })
 }
@@ -337,12 +328,8 @@ fn label_defaults() -> BTreeMap<String, String> {
         ("SPIRA_CI_LABEL", "awaiting-ci"),
         ("SPIRA_SPIKE_LABEL", "spike"),
         ("SPIRA_MENDER_LABEL", "mender-failure"),
-        ("SPIRA_GROOMER_LABEL", "groom"),
-        // literal-ok: mirrors conf.sh's own derived defaults; see above
-        ("SPIRA_MIMIR_LABEL", "mimir-sweep"),
         ("SPIRA_PLAN_LABEL", "plan"),
         ("SPIRA_INCIDENT_LABEL", "incident"),
-        ("SPIRA_CZAR_LABEL", "czar-trigger"),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -536,7 +523,7 @@ eps   | srv/eps   | queue | origin/main | | bash a.sh || bash b.sh
         assert_eq!(got["alpha"].lanes, vec![Lane::Plan]);
         assert_eq!(
             got["beta"].lanes,
-            vec![Lane::Plan, Lane::Incident, Lane::Groom, Lane::Spike]
+            vec![Lane::Plan, Lane::Incident, Lane::Spike]
         );
         assert_eq!(got["beta"].base.as_deref(), Some("origin/dev"));
         assert_eq!(got["gamma"].lanes, vec![Lane::Plan, Lane::Spike]);

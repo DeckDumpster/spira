@@ -728,16 +728,6 @@ pub enum OnOff {
     Off,
 }
 
-/// A czar stage: shadow investigates and writes CZAR-WOULD notes; act permits mutation.
-/// One representative key (`czar_stage_deadlock`) ships here — the other six
-/// `SPIRA_CZAR_STAGE_*` classes are the same enum and widen with the rest of `[spira]`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum CzarStage {
-    Shadow,
-    Act,
-}
-
 /// `[spira]` — host-wide keys, by their `spira.toml` spelling (`field`). Which keys exist, and
 /// of what type, is the registry's to say ([`registry::Registry`]); [`validate`] checks the table
 /// against it and drops what it does not know. Every key is optional but `id_prefix` (see
@@ -773,7 +763,7 @@ impl SpiraSection {
 
     pub fn get_str(&self, key: &str) -> Result<Option<String>, String> {
         Ok(self
-            .value(key, &["string", "onoff", "czar_stage"])?
+            .value(key, &["string", "onoff"])?
             .and_then(|v| v.as_str())
             .map(str::to_string))
     }
@@ -868,7 +858,6 @@ fn type_error(ty: &str, v: &toml::Value) -> Option<String> {
             None => invalid_type("a sequence"),
         },
         "onoff" => one_of(&["on", "off"]),
-        "czar_stage" => one_of(&["shadow", "act"]),
         _ => Some(format!("registry TYPE {ty:?} is not understood")),
     }
 }
@@ -898,10 +887,7 @@ pub enum LandMode {
 pub enum Lane {
     Plan,
     Incident,
-    Groom,
-    MimirSweep,
     Spike,
-    CzarTrigger,
 }
 
 /// `[repo.<name>]` — a checkout the harness may work in. `path` and `mode` are the two
@@ -1231,10 +1217,6 @@ pub fn json_schema_with(reg: &registry::Registry) -> schemars::schema::RootSchem
                 enum_values: Some(vec!["on".into(), "off".into()]),
                 ..strings()
             },
-            "czar_stage" => SchemaObject {
-                enum_values: Some(vec!["shadow".into(), "act".into()]),
-                ..strings()
-            },
             _ => strings(),
         };
         if let Some(d) = &k.schema_doc {
@@ -1560,9 +1542,7 @@ fn require_sign_ins_usable(root: &toml::Value) -> Result<(), String> {
     Ok(())
 }
 
-const TIMER_PARTITION_PERSONAS: &[&str] = &[
-    "groomer", "mimir", "czar", "warden", "mender", "pilgrim", "skuld",
-];
+const TIMER_PARTITION_PERSONAS: &[&str] = &["mender", "pilgrim", "skuld"];
 
 /// A timer-filed partition label whose persona is not in an explicit `spira.runes` roster is
 /// work nothing can claim: refused, naming both keys.

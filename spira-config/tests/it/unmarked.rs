@@ -7,10 +7,10 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 
 /// One key at its literal default, one off it, and one whose default is procedural.
-const LAYER: &str = "[spira]\nmax_dwarves = 4\nmax_live_dwarves = 9\nczar_outcome_mins = 7\n";
+const LAYER: &str = "[spira]\nmax_dwarves = 4\nmax_live_dwarves = 9\nscope_label = \"x\"\n";
 const AT_DEFAULT: &str = "spira.max_dwarves";
 const OFF_DEFAULT: &str = "spira.max_live_dwarves";
-const PROCEDURAL: &str = "spira.czar_outcome_mins";
+const PROCEDURAL: &str = "spira.scope_label";
 const LISTED: &str = "spira.max_live_dwarves live=9 shipped=2\n";
 
 struct Fixture {

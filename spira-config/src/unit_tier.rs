@@ -1051,7 +1051,7 @@ mod tests {
     fn results_yield_one_line_per_test_with_its_outcome_crate_and_id() {
         use spira_otel::testresult::Outcome;
         let log = "    Starting 5 tests across 3 binaries\n\
-        PASS [   0.011s] (    1/5) groomer candidates::tests::a_session_is_selected::ttepqi5\n\
+        PASS [   0.011s] (    1/5) builder candidates::tests::a_session_is_selected::ttepqi5\n\
         FAIL [   1.250s] (    2/5) gate::spira_scripts a::b::t0aaaaa\n\
      TIMEOUT [  60.000s] (    3/5) queue c::no_id_here\n\
      SIGSEGV [   0.500s] (    4/5) spira-config::bin/spira-config d::tests::T0AAAAA\n\
@@ -1078,7 +1078,7 @@ mod tests {
             got,
             vec![
                 row(
-                    "groomer",
+                    "builder",
                     "ttepqi5",
                     "candidates::tests::a_session_is_selected::ttepqi5",
                     Outcome::Pass,

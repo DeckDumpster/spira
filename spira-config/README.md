@@ -176,7 +176,7 @@ after one key (`SPIRA_RUN`, `COCKPIT_...`; upper case, digits and `_`) and holds
 
 | Line | Meaning |
 |---|---|
-| `TYPE=` | One of `string`, `u32`, `u64`, `bool`, `list`, `onoff`, `czar_stage`. |
+| `TYPE=` | One of `string`, `u32`, `u64`, `bool`, `list`, `onoff`. |
 | `GROUP=`, `DOC=` | Grouping and a description. |
 | `SCHEMA=` | A value starting `REQUIRED:` marks the key required. |
 | `MAX=` | A hard ceiling for numeric keys. |
