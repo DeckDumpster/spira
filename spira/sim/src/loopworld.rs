@@ -154,6 +154,12 @@ pub struct Expect {
     /// How many sessions claimed it.
     #[serde(default)]
     pub sessions: Option<usize>,
+    /// With `sessions`: count only the claims made by this virtual time (ms).
+    #[serde(default)]
+    pub by: Option<u64>,
+    /// Some claim of the bead came after this virtual time (ms).
+    #[serde(default)]
+    pub reclaimed_after: Option<u64>,
     /// The amendments of the bead never acknowledged, by id.
     #[serde(default)]
     pub unacked: Option<Vec<String>>,
@@ -612,6 +618,8 @@ pub struct Lc {
     pub messages: Table,
     /// Each ended session's bead and what the judges said of it.
     pub judged: Vec<(String, judge::Judgement)>,
+    /// The directory holding the account's capacity pause, made when a session first needs it.
+    pub capacity_dir: Option<std::path::PathBuf>,
     /// Each fake's session by unit, with the fake that runs it.
     pub sittings: BTreeMap<String, (Sitting, Box<dyn Fake>)>,
     /// The commits each bead's branch carries.
@@ -658,6 +666,49 @@ pub struct SagaFacts {
 const CLASSED_TOOL: &str = "claude-code";
 
 impl Lc {
+    fn capacity_dir(&mut self) -> std::path::PathBuf {
+        let seed = self.seed;
+        self.capacity_dir
+            .get_or_insert_with(|| {
+                let d = std::env::temp_dir()
+                    .join(format!("sim-capacity-{}-{seed}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&d);
+                let _ = std::fs::create_dir_all(&d);
+                d
+            })
+            .clone()
+    }
+
+    /// The pause the dwarf writes when a session's account refused it until `at` (epoch seconds).
+    pub fn pause_calling(&mut self, now: u64, bead: &str, at: i64) {
+        let dir = self.capacity_dir();
+        dwarf::capacity::pause_set_in(
+            &dir.join("capacity-pause"),
+            None,
+            &dir.join("dwarf-ledger.log"),
+            (now / 1000) as i64,
+            dwarf::conf::DEFAULT_CAPACITY_BACKOFF,
+            at,
+            bead,
+            &spira_pub::report::Bus::Off,
+        );
+    }
+
+    /// Whether the account's capacity is paused at `now`, as sentinel-call reads the pause row.
+    fn capacity_at(&mut self, now: u64) -> (sc::Capacity, Option<i64>) {
+        if self.capacity_dir.is_none() {
+            return (sc::Capacity::Clear, None);
+        }
+        let dir = self.capacity_dir();
+        match dwarf::capacity::pause_state(&dir.join("capacity-pause"), (now / 1000) as i64) {
+            dwarf::capacity::PauseState::Paused { until, .. } => {
+                (sc::Capacity::Paused, Some(until))
+            }
+            dwarf::capacity::PauseState::Unknown => (sc::Capacity::Unknown, None),
+            dwarf::capacity::PauseState::Open => (sc::Capacity::Clear, None),
+        }
+    }
+
     /// Reads the saga of an ended sitting as the lake does, and judges it under the contract.
     pub fn record_saga(&mut self, s: &Sitting) {
         let text = std::fs::read_to_string(s.session.saga()).unwrap_or_default();
@@ -1185,7 +1236,8 @@ fn parse_json<T: serde::de::DeserializeOwned>(what: &str, s: &str) -> Result<T, 
 
 fn sentinel_observe(w: &World) -> Result<String, String> {
     let now = w.now();
-    let lc = w.lc();
+    let mut lc = w.lc();
+    let (capacity, capacity_ends_s) = lc.capacity_at(now);
     let live: Vec<String> = lc
         .dwarves
         .iter()
@@ -1223,6 +1275,8 @@ fn sentinel_observe(w: &World) -> Result<String, String> {
         )]
         .into(),
         live_units: live,
+        capacity,
+        capacity_ends_s,
         ..sc::Snapshot::default()
     };
     json(&snap)
@@ -2997,9 +3051,24 @@ impl Run {
                 }
             }
             if let Some(n) = e.sessions {
-                let got = self.claims.iter().filter(|(b, _)| b == bead).count();
+                let got = self
+                    .claims
+                    .iter()
+                    .zip(&self.claimed_at)
+                    .filter(|((b, _), at)| b == bead && e.by.is_none_or(|by| **at <= by))
+                    .count();
                 if got != n {
                     return Some(format!("{bead}: {got} sessions claimed it, not {n}"));
+                }
+            }
+            if let Some(t) = e.reclaimed_after {
+                let later = self
+                    .claims
+                    .iter()
+                    .zip(&self.claimed_at)
+                    .any(|((b, _), at)| b == bead && *at > t);
+                if !later {
+                    return Some(format!("{bead}: no session claimed it after {t}"));
                 }
             }
             if let Some(want) = &e.unacked {

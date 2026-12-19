@@ -209,6 +209,8 @@ pub struct Conf {
     pub repos: spira_config::repos::Registry,
 }
 
+pub const DEFAULT_CAPACITY_BACKOFF: i64 = 900;
+
 impl Conf {
     pub fn new(snap: &Snapshot, home: &Path) -> Conf {
         let run = PathBuf::from(snap.vars.get("SPIRA_RUN").cloned().unwrap_or_default());
@@ -310,7 +312,7 @@ impl Conf {
             .unwrap_or_else(|| self.run.join("capacity-pause"))
     }
     pub fn capacity_backoff(&self) -> i64 {
-        self.n("SPIRA_CAPACITY_BACKOFF", 900)
+        self.n("SPIRA_CAPACITY_BACKOFF", DEFAULT_CAPACITY_BACKOFF)
     }
     pub fn capacity_probe_last(&self) -> PathBuf {
         get(&self.v, "SPIRA_CAPACITY_PROBE_LAST")

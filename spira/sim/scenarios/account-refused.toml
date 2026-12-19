@@ -1,0 +1,17 @@
+driver = "loop"
+until = 9000000
+
+[[bead]]
+id = "sp-c"
+at = 30000
+fake = "broke-first"
+
+[[expect]]
+bead = "sp-c"
+note = "Capacity"
+sessions = 1
+by = 7199000
+
+[[expect]]
+bead = "sp-c"
+reclaimed_after = 7200000
