@@ -350,6 +350,7 @@ pub fn is_read(argv: &[String]) -> bool {
             "list" | "show" | "memories" | "state" | "search" | "events",
             ..
         ] | ["content", "dep" | "label", "list", ..]
+            | ["rc", "get" | "list", ..]
             | ["fact", "list", ..]
             | ["gh-closeout", "pending" | "show", ..]
             | ["git-fact", "get", ..]

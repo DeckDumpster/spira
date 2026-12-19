@@ -3,6 +3,8 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 
@@ -75,24 +77,32 @@ impl Run {
 
 /// Starts the run of `program`. A program handed the id of what started it keeps its first
 /// entry now and hands the same id's descendants on; one started by hand or a timer keeps it
-/// when it first asks the store for anything, naming no cause. `always` keeps it now either way.
+/// only with the first call that is kept (a read is not), naming no cause, and keeps nothing when
+/// it makes none. `always` keeps it now either way.
 /// Nothing here can stop the program: with the key off, or no run directory, it runs as before.
 pub fn begin(program: &str, always: bool) -> Option<Run> {
     if !spira_config::process::starts_named() {
         return None;
     }
+    let program_name = program.to_string();
+    begin_with(program, always, handed(), move |line| {
+        if let Ok(run) = spira_config::process::run_dir() {
+            append(&path(&run, &program_name), line);
+        }
+    })
+}
+
+fn begin_with(
+    program: &str,
+    always: bool,
+    because: Option<String>,
+    write: impl Fn(&Value) + Send + Sync + 'static,
+) -> Option<Run> {
     let id = format!("{RUN}{program}:{}-{}", std::process::id(), now_ms());
-    let (because, at) = (handed(), now_ms());
+    let at = now_ms();
     let keep = {
         let (id, program, because) = (id.clone(), program.to_string(), because.clone());
-        move || {
-            if let Ok(run) = spira_config::process::run_dir() {
-                append(
-                    &path(&run, &program),
-                    &started_line(&id, &program, because.as_deref(), at),
-                );
-            }
-        }
+        move || write(&started_line(&id, &program, because.as_deref(), at))
     };
     let ask = if because.is_some() || always {
         keep();
@@ -149,5 +159,38 @@ mod tests {
         assert_eq!(lines[0]["revs"], json!([3, 4]));
         assert_eq!(lines[1]["of"], "k2");
         assert_eq!(lines.len(), 2);
+    }
+
+    #[test_id(tq7n4xc)]
+    #[test]
+    fn a_run_with_no_cause_keeps_its_start_with_the_first_kept_call_and_not_for_a_read() {
+        let call = |argv: &[&str]| {
+            let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
+            crate::lc_call::encode_request(&argv, None, None, None).unwrap();
+        };
+        let lines = || Arc::new(Mutex::new(Vec::<Value>::new()));
+        let (read, write) = (lines(), lines());
+        let sink = |into: &Arc<Mutex<Vec<Value>>>| {
+            let into = into.clone();
+            move |v: &Value| into.lock().unwrap().push(v.clone())
+        };
+        {
+            let _run = begin_with("t", false, None, sink(&read)).unwrap();
+            call(&["rc", "get", "--json", "{}"]);
+            call(&["rc", "list", "--json", "{}"]);
+            call(&["show", "x"]);
+        }
+        assert!(read.lock().unwrap().is_empty());
+        {
+            let _run = begin_with("t", false, None, sink(&write)).unwrap();
+            call(&["rc", "get", "--json", "{}"]);
+            assert!(write.lock().unwrap().is_empty());
+            call(&["rc", "txn", "--json", "{}"]);
+            call(&["rc", "txn", "--json", "{}"]);
+        }
+        let kept = write.lock().unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0]["kind"], "started");
+        assert!(kept[0]["because"].is_null());
     }
 }
