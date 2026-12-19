@@ -104,7 +104,7 @@ Migrated (sp-uxdjnk). Wall before is the table's round-VM median; the alone figu
 | suite | wall | property | outcome |
 | --- | ---: | --- | --- |
 | test-dwarf-runes-overlay.sh, -mech.sh | 60 + 60 | builder brief says how to verify once; overlay beats release text | deleted. Overlay mechanism was already `brief::tests::overlays_whole_section_append_and_absent`, doctor's rows `doctor::tests::runes_overlays_*`; added `brief::tests::the_shipped_builder_brief_has_one_way_to_verify_and_the_work_verbs_to_finish` (golden rows). |
-| test-dwarf-prompt-layers.sh, -sticking.sh | 53 + 58 | claude argv from the rune knobs, thrash banner | deleted. Banner and split were `brief::tests`; added `dwarf::tests::a_replace_rune_…`, `an_append_rune_…` and `brief::tests::the_shipped_groomer_splits_…`. |
+| test-dwarf-prompt-layers.sh, -sticking.sh | 53 + 58 | claude argv from the rune knobs, thrash banner | deleted. Banner and split were `brief::tests`; added `dwarf::tests::a_replace_rune_…`, `an_append_rune_…`. |
 | test-persona-model.sh | 42 | one resolver for a persona's launch model | deleted. Resolver was `conf::tests::persona_model_reads_…`; added `dwarf::tests::the_launch_model_is_the_toml_persona_model_…` and `conf::tests::no_launcher_scrapes_a_model_…` (the source greps). |
 
 ### G — install, deploy, units
@@ -123,7 +123,6 @@ Migrated (sp-uxdjnk). Wall before is the table's round-VM median; the alone figu
 | test-watch-refresh.sh | 109 | the staleness guard, and the cost of one pass | unit | The guard is a rule; the cost row stays with I as a measurement. |
 | test-census.sh | 31 | census against a real bd fixture for three ops-detection use cases | keep | Declared the one server-mode census suite. |
 | test-census-events.sh | 78 | census reads requeue/reclaim/recur events written by `bump_*` | unit | Event classification; dominated by seeding a store. |
-| test-groom-escalation-check.sh | 71 | the ask label is a conf key | unit | One config key; the plan asks fixtures pin a non-default. |
 | the holds suite | 42 | holds reports open beads whose branch touches a set of paths | unit | Path-overlap set logic. |
 
 ### I — lifecycle store (Dolt)
