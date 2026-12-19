@@ -5721,3 +5721,55 @@ mod restarted_unit_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod hang_guard_tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    use std::time::Duration;
+
+    fn run(marker: &Path, limit: Duration) -> (Option<i32>, bool) {
+        let mut child = Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .expect("sleep starts");
+        let done = AtomicBool::new(false);
+        let group = child.id() as i32;
+        let cut = std::thread::scope(|sc| {
+            let guard = sc.spawn(|| {
+                hang_guard(
+                    group,
+                    marker,
+                    limit,
+                    Duration::from_millis(5),
+                    Duration::from_secs(5),
+                    &done,
+                )
+            });
+            std::thread::sleep(Duration::from_millis(300)); // clock-safe: lets the guard's limit pass
+            let ended = child.try_wait().unwrap().is_some();
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+            (guard.join().unwrap(), ended)
+        });
+        let _ = child.kill();
+        let _ = child.wait();
+        cut
+    }
+
+    #[test_id(thg7q2k)]
+    #[test]
+    fn the_hang_guard_ends_a_run_past_its_limit_and_stands_still_while_the_slot_is_waited_for() {
+        let dir = testkit::TempDir::new("hang-guard");
+        let marker = dir.join(round_codes::SLOT_WAIT_FILE);
+        let (cut, ended) = run(&marker, Duration::from_millis(50));
+        assert_eq!((cut, ended), (Some(124), true));
+        fs::write(&marker, "1").unwrap();
+        let (cut, ended) = run(&marker, Duration::from_millis(50));
+        assert_eq!(
+            (cut, ended),
+            (None, false),
+            "a wait for the slot is not counted"
+        );
+    }
+}
