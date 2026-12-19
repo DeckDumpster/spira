@@ -5,7 +5,6 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use batcher_cut::io::{self, Env};
 use batcher_cut::{pace, seeds};
@@ -1256,7 +1255,7 @@ pub fn corpus(p: &Ports, input: &str) -> Result<String, String> {
     Ok(started)
 }
 
-/// The round's seeded runs play on a thread beside its suites; [`seeds_verdict`] reads the result.
+/// The round's seeded runs play on a thread beside its suites; [`seeds_gated`] holds the certify leg for the result.
 fn start_seeds(env: &Env, repo: &io::Repo, leg: &Leg) {
     if leg.batch.is_empty() || leg.wt.is_empty() || leg.base.is_empty() {
         return;
@@ -1291,31 +1290,33 @@ fn seeds_file(env: &Env, batch: &str) -> PathBuf {
     env.run.join("rounds").join(format!("{batch}.seeds"))
 }
 
-/// `Err` is the red the round's seeded runs found on this tree. A round whose suites never
-/// started them plays them now; a verdict for another tree, or none that arrives, never stops it.
-fn seeds_verdict(env: &Env, repo: &io::Repo, leg: &Leg) -> Result<(), String> {
+fn gate_script(wall: u64) -> String {
+    format!(
+        r#"f="$1"; h="$2"; shift 2; n=0
+while [ "$n" -lt {wall} ] && [ "$(head -n1 "$f" 2>/dev/null)" = "playing $h" ]; do sleep 1; n=$((n+1)); done
+if [ "$(head -n1 "$f" 2>/dev/null)" = "red $h" ]; then tail -n +2 "$f" >&2; exit {rc}; fi
+exec "$@""#,
+        rc = io::CERTIFY_MENDER_RC
+    )
+}
+
+/// `argv`, held behind the seeds' verdict for this tree: the wait happens in the unit, never in
+/// the effect that starts it. A red verdict ends the unit with the mender-red code and its text.
+fn seeds_gated(env: &Env, leg: &Leg, argv: Vec<String>) -> Vec<String> {
     if leg.batch.is_empty() || leg.wt.is_empty() {
-        return Ok(());
+        return argv;
     }
-    let file = seeds_file(env, &leg.batch);
-    start_seeds(env, repo, leg);
-    let head = io::head_of(Path::new(&leg.wt)).unwrap_or_default();
-    let wall =
-        seeds::Plan::from_config().map_or(Duration::ZERO, |p| p.wall) + Duration::from_secs(60);
-    let began = std::time::Instant::now();
-    loop {
-        let said = std::fs::read_to_string(&file).unwrap_or_default();
-        let (first, rest) = said.split_once('\n').unwrap_or((said.as_str(), ""));
-        let (kind, at) = first.split_once(' ').unwrap_or((first, ""));
-        if at != head {
-            return Ok(());
-        }
-        match kind {
-            "red" => return Err(rest.trim().to_string()),
-            "playing" if began.elapsed() < wall => std::thread::sleep(Duration::from_secs(1)),
-            _ => return Ok(()),
-        }
-    }
+    let Ok(head) = io::head_of(Path::new(&leg.wt)) else {
+        return argv;
+    };
+    let wall = seeds::Plan::from_config().map_or(0, |p| p.wall.as_secs()) + 60;
+    let script = gate_script(wall);
+    ["sh", "-c", &script, "seeds"]
+        .map(str::to_string)
+        .into_iter()
+        .chain([seeds_file(env, &leg.batch).display().to_string(), head])
+        .chain(argv)
+        .collect()
 }
 
 fn corpus_argv(
@@ -1464,8 +1465,13 @@ pub fn rebase_stale(p: &Ports, input: &str) -> Result<String, String> {
 /// `queue round certify <batch> <repo>`, as a unit: the repo's own testenv or the gate.
 pub fn certify(p: &Ports, input: &str) -> Result<String, String> {
     let (env, leg) = ((p.env)()?, leg(bl::CERTIFY, input)?);
-    seeds_verdict(&env, &repo_of(p, &env, &leg)?, &leg)?;
-    let argv = bl::certify_argv(&env.queue_bin.display().to_string(), &leg);
+    let repo = repo_of(p, &env, &leg)?;
+    start_seeds(&env, &repo, &leg);
+    let argv = seeds_gated(
+        &env,
+        &leg,
+        bl::certify_argv(&env.queue_bin.display().to_string(), &leg),
+    );
     start_scope(p.units, bl::NAME, &leg.unit, argv, home_vars(&env), None)
 }
 
@@ -1804,8 +1810,32 @@ fn apply_pause(run: &Path, leg: &Leg, now: u64) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{bl, marked_tips, undriven_since, RoundDrive};
+    use super::{bl, gate_script, marked_tips, undriven_since, RoundDrive};
     use spira_test_id::test_id;
+
+    #[test_id(tsg8k2m)]
+    #[test]
+    fn the_certify_gate_ends_red_on_this_trees_red_and_runs_otherwise() {
+        let dir = testkit::TempDir::new("seeds-gate");
+        let f = dir.path().join("r.seeds");
+        let run = |at: &str| {
+            std::process::Command::new("sh")
+                .args(["-c", &gate_script(0), "x"])
+                .arg(&f)
+                .arg(at)
+                .args(["sh", "-c", "exit 0"])
+                .output()
+                .unwrap()
+        };
+        std::fs::write(&f, "red abc\nscenario s promise p seed 7\n").unwrap();
+        let red = run("abc");
+        assert_eq!(
+            red.status.code(),
+            Some(crate::batcher_local::io::CERTIFY_MENDER_RC)
+        );
+        assert!(String::from_utf8_lossy(&red.stderr).contains("seed 7"));
+        assert_eq!(run("def").status.code(), Some(0));
+    }
 
     #[test_id(tna4n1f)]
     #[test]

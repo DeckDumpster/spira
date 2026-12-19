@@ -1,8 +1,8 @@
 # sp-ul56v6: a round's seeded runs play beside its suites
 
 The corpus effect starts the round's seeded runs on a thread and writes
-`<run>/rounds/<round>.seeds`; the certify effect waits for it (at most `SPIRA_SIM_WALL_SECS` + 60 s)
-before it starts `queue round certify`. A seed failure the round caused now ends the certify leg
+`<run>/rounds/<round>.seeds`; the certify effect starts at once and its unit waits for the file (at most `SPIRA_SIM_WALL_SECS` + 60 s)
+before it runs `queue round certify`; the effect itself never waits. A seed failure the round caused now ends the certify leg
 (red, nothing filed) instead of refusing the land. The land effect plays no seeds and writes no
 `seeding` step. No key, verb or unit changes; the batcher is restarted by the activation.
 
