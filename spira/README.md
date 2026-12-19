@@ -113,7 +113,7 @@ settings a launcher passes to the agent client.
 | `build.sh` | Runs `make build` in the repository; `--skip-build` only prints the expected binaries. | a developer, by hand |
 | `build-tarball.sh` | `build` assembles a release tarball: every tracked file at a commit, `bin/<name>` per workspace binary, and a `MANIFEST` with the commit and a hash per binary. `verify` checks a release directory against a repository. | `release.yml`, `release-dry.yml`, `acceptance-daily.yml`, `release smoke-local` |
 | `release.sh` | `cut` creates an annotated release tag naming every bead landed since the previous published release; `cut --plan` only names the candidate number, one past the highest published release. `show` prints one. Refuses a cut when the forge release list cannot be read. | `gate.yml` (cut job), operator |
-| `release-order.sh` | The one ordering of release tags, read from stdin (`sort`, `latest`, `next` from the published releases, `stem`, `tag`). | `release.sh`, `deploy.sh`, `release.yml`, `acceptance-daily.yml` |
+| `release-order.sh` | The one ordering of release tags, read from stdin (`sort`, `latest`, `next` from the published releases, `stem`, `tag`). | `release.sh`, `deploy.sh`, `release.yml` |
 | `release-notes.sh` | Generates a release body from the landed beads between two commits, scrubbed of home paths, the host name and `inventory-deny` matches, and cut at a whole line to the forge body limit with a count of items left out and a compare link. | `release.yml` |
 | `release-retract.sh` | Removes what a cut that failed while publishing made: a tag with no release, a draft with no tag, or both. Never touches a published release; deletes nothing and fails when the forge does not say whether it is published. | `gate.yml` (retract job) |
 | `stale-drafts.sh` | Lists draft releases older than a day and exits 1 if any exist. | `acceptance-daily.yml` |
@@ -143,7 +143,7 @@ The smoke installs a release on a clean machine and drives one bead through the 
 
 | File | What it does | What calls it |
 |---|---|---|
-| `app-token.sh` | Mints a forge App installation token from an app id, installation id and private key, with `openssl` and `curl`. | `gate.yml`, `acceptance-daily.yml` |
+| `app-token.sh` | Mints a forge App installation token from an app id, installation id and private key, with `openssl` and `curl`. | `gate.yml` |
 | `git-credential-app.sh` | Git credential helper that returns an App token for a push. | `queue-helpers` (`credential.helper`) |
 | `aws-mfa.sh` | Exchanges an MFA code for a one-hour role session written to a named profile. | operator |
 
