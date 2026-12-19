@@ -66,7 +66,7 @@ the environment only: `SPIRA_BATCHER_ROUND_SLOTS` (default `SPIRA_BATCH_MAXPAR` 
 | branches `spira/batcher-attr/<repo>-<round>...` in the repository | temporary refs for rerun trees, removed after the round |
 | lines `QUEUE ROUND-PAUSE` and `QUEUE ROUND-PAUSE-LIFT` in `<run>/landing.log` | who set or lifted a pause, why, and how long it stood |
 
-A local round's seeds play beside its suites: `worker-git`'s corpus effect starts `batcher seeds` (`seeds::before_landing`) as a unit, and the certify unit waits for its verdict before `queue round certify` can turn the round green, so neither an effect nor the landing waits for them. They play the next
+A local round's seeds play beside its suites: `worker-git`'s corpus and certify effects start `batcher seeds` (`seeds::before_landing`) as a unit of its own for the round's tree, and the certify unit runs `batcher seeds-gate`, which waits for that unit's verdict file by an inotify event under one deadline, then runs `queue round certify` only on `ok`. A green round lands at once; neither an effect nor the landing waits for the seeds. They play the next
 `SPIRA_SIM_SEEDS` seeds of each world in `SPIRA_SIM_SCENARIOS` with the simulator built in the round's tree. A seed that
 fails is played again on the base without the round's members. If the base passes it, the round is red: the certify leg fails,
 naming the scenario, the promise and the seed, and nothing is filed. If the base fails it too, the round goes on and one

@@ -225,6 +225,7 @@ dependencies = [
  "cut-limits",
  "forge",
  "gate",
+ "inotify",
  "libc",
  "lifecycle",
  "rebase-stale",

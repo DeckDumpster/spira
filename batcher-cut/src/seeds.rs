@@ -390,6 +390,49 @@ pub fn verdict_file(run: &Path, batch: &str) -> PathBuf {
     run.join("rounds").join(format!("{batch}.seeds"))
 }
 
+/// The first line of the verdict file, once it no longer says the seeds are playing `head`: woken
+/// by the file's directory, not by a clock; `None` when `within` ends first.
+pub fn await_verdict(file: &Path, head: &str, within: std::time::Duration) -> Option<String> {
+    use std::os::fd::AsRawFd;
+    let playing = format!("playing {head}");
+    let first = || {
+        std::fs::read_to_string(file)
+            .ok()
+            .and_then(|t| t.lines().next().map(str::to_string))
+    };
+    let dir = file.parent().unwrap_or(file);
+    let mut ino = inotify::Inotify::init().ok()?;
+    ino.watches()
+        .add(
+            dir,
+            inotify::WatchMask::MOVED_TO | inotify::WatchMask::CLOSE_WRITE,
+        )
+        .ok()?;
+    let deadline = std::time::Instant::now() + within;
+    let mut buf = [0u8; 4096];
+    loop {
+        let said = first();
+        if said.as_deref() != Some(playing.as_str()) {
+            return said.or(Some(String::new()));
+        }
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        let mut p = libc::pollfd {
+            fd: ino.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ms = left.as_millis().min(i32::MAX as u128) as i32 + 1;
+        // SAFETY: `p` is one initialised pollfd.
+        unsafe { libc::poll(&mut p, 1, ms) };
+        if p.revents != 0 {
+            let _ = ino.read_events(&mut buf);
+        }
+    }
+}
+
 /// Plays the round's seeds. `Err` is the round's red; anything else lets it land.
 pub fn before_landing(
     env: &Env,
@@ -536,6 +579,27 @@ mod tests {
 
     fn dir(name: &str) -> testkit::TempDir {
         testkit::TempDir::new(name)
+    }
+
+    #[test_id(tsw5e7v)]
+    #[test]
+    fn the_wait_for_a_verdict_is_woken_by_the_file_and_ends_at_its_deadline() {
+        let dir = testkit::TempDir::new("seeds-wait");
+        let f = dir.path().join("r.seeds");
+        std::fs::write(&f, "playing abc\n").unwrap();
+        assert_eq!(await_verdict(&f, "abc", Duration::ZERO), None);
+        let (g, tmp) = (f.clone(), dir.path().join("r.tmp"));
+        let writer = std::thread::spawn(move || {
+            std::fs::write(&tmp, "red abc\nscenario s\n").unwrap();
+            std::fs::rename(&tmp, &g).unwrap();
+        });
+        let said = await_verdict(&f, "abc", Duration::from_secs(20));
+        writer.join().unwrap();
+        assert_eq!(said.as_deref(), Some("red abc"));
+        assert_eq!(
+            await_verdict(&f, "def", Duration::from_secs(20)).as_deref(),
+            Some("red abc")
+        );
     }
 
     #[test_id(t0mkbw2)]

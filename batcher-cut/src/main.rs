@@ -2325,17 +2325,29 @@ fn seeds_verb(o: &Opts) -> Result<(), String> {
     let wt = o.wt.clone().ok_or("--wt names the round tree")?;
     let base = o.base.clone().ok_or("--base names the round's base")?;
     let batch = o.batch.clone().ok_or("--batch names the round")?;
-    let env_ = env_for(o, home, run)?;
-    let repo = find_repo(&env_, &o.repo)?;
-    let head = io::head_of(&wt)?;
-    let said = match batcher_cut::seeds::before_landing(&env_, &repo, &wt, &base, &batch) {
+    let head = io::head_of(&wt).unwrap_or_else(|_| "?".into());
+    let file = batcher_cut::seeds::verdict_file(&run, &batch);
+    let write = |said: String| {
+        let tmp = file.with_extension("seeds.tmp");
+        std::fs::write(&tmp, said).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        std::fs::rename(&tmp, &file).map_err(|e| format!("{}: {e}", file.display()))
+    };
+    let played = (|| {
+        let env_ = env_for(o, home, run.clone())?;
+        let repo = find_repo(&env_, &o.repo)?;
+        Ok::<_, String>(batcher_cut::seeds::before_landing(
+            &env_, &repo, &wt, &base, &batch,
+        ))
+    })();
+    let said = match played {
+        Err(e) => return write(format!("failed {head}\n{e}\n")).and(Err(e)),
+        Ok(r) => r,
+    };
+    let said = match said {
         Ok(()) => format!("ok {head}\n"),
         Err(red) => format!("red {head}\n{red}\n"),
     };
-    let file = batcher_cut::seeds::verdict_file(&env_.run, &batch);
-    let tmp = file.with_extension("seeds.tmp");
-    std::fs::write(&tmp, said).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, &file).map_err(|e| format!("{}: {e}", file.display()))
+    write(said)
 }
 
 fn attribute_run(o: &Opts) -> Result<(), String> {
@@ -2901,7 +2913,39 @@ fn pairs_verb(o: &Opts, out: &mut dyn std::io::Write) -> Result<(), String> {
     }
 }
 
+/// `seeds-gate FILE HEAD SECS CMD...`: runs CMD once the seeds' verdict for HEAD is ok; a red
+/// ends with the mender code and the verdict's text, none by the deadline with the lost code.
+fn seeds_gate(args: &[String]) -> ExitCode {
+    use std::os::unix::process::CommandExt;
+    let [file, head, secs, cmd @ ..] = args else {
+        eprintln!("usage: batcher seeds-gate FILE HEAD SECS CMD...");
+        return ExitCode::FAILURE;
+    };
+    let within = std::time::Duration::from_secs(secs.parse().unwrap_or(0));
+    let said = batcher_cut::seeds::await_verdict(std::path::Path::new(file), head, within);
+    let code = |c: i32| ExitCode::from(c as u8);
+    match said.as_deref() {
+        Some(v) if v == format!("red {head}") => {
+            let text = std::fs::read_to_string(file).unwrap_or_default();
+            eprint!("{}", text.split_once('\n').map_or("", |(_, t)| t));
+            code(io::CERTIFY_MENDER_RC)
+        }
+        Some(v) if v == format!("ok {head}") && !cmd.is_empty() => {
+            let e = std::process::Command::new(&cmd[0]).args(&cmd[1..]).exec();
+            eprintln!("batcher: {}: {e}", cmd[0]);
+            code(io::CERTIFY_LOST_RC)
+        }
+        _ => {
+            eprintln!("no seeded-run verdict for {head} in {file}");
+            code(io::CERTIFY_LOST_RC)
+        }
+    }
+}
+
 fn dispatch() -> ExitCode {
+    if std::env::args().nth(1).as_deref() == Some("seeds-gate") {
+        return seeds_gate(&env::args().skip(2).collect::<Vec<_>>());
+    }
     if std::env::args().nth(1).as_deref() == Some("save-round")
         && std::env::args()
             .nth(2)
