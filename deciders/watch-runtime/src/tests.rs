@@ -558,6 +558,27 @@ fn the_deadline_survives_a_restart_and_a_dropped_job_sets_none() {
     assert_eq!(filed_kinds(&dropped), ["nix"], "a drop sets no deadline, so the next is filed");
 }
 
+#[test_id(tq3m7ds)]
+#[test]
+fn a_job_closed_as_superseded_or_done_counts_as_landed_and_a_dropped_follow_up_files_nothing_before_the_week() {
+    let on = Config::parse("old:nix").unwrap();
+    for state in ["SUPERSEDED", "DONE"] {
+        let first = upgrade_turn(&on, &Carry::default(), "[]", TODAY_MS);
+        let carry = answered(&first, &first.carry, "sp-job");
+        let rows = format!(r#"[{{"bead_id":"sp-job","state":"{state}"}}]"#);
+        let closed = upgrade_turn(&on, &carry, &rows, TODAY_MS);
+        assert!(filed_kinds(&closed).is_empty(), "{state}: {:?}", closed.effects);
+        assert!(filed_kinds(&upgrade_turn(&on, &closed.carry, "[]", TODAY_MS + WEEK - 1)).is_empty());
+
+        let follow_up = answered(&upgrade_turn(&on, &closed.carry, "[]", TODAY_MS + WEEK), &closed.carry, "sp-next");
+        let dropped = r#"[{"bead_id":"sp-next","state":"DROPPED"}]"#;
+        let early = upgrade_turn(&on, &follow_up, dropped, TODAY_MS + WEEK + 1);
+        assert_eq!(filed_kinds(&early), ["nix"], "a drop after the week is up files the next");
+        let mid = answered(&first, &closed.carry, "sp-next");
+        assert!(filed_kinds(&upgrade_turn(&on, &mid, dropped, TODAY_MS + WEEK - 1)).is_empty());
+    }
+}
+
 #[test_id(t2n8ykf)]
 #[test]
 fn nothing_switched_on_files_nothing_and_a_repository_not_in_the_map_is_skipped() {
