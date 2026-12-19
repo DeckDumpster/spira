@@ -41,6 +41,7 @@ scoped_stop_review_secs = 86400
 batcher_land_lock_deadline = "200"
 batcher_wall_secs = "3600"
 batch_artifact_days = ""
+batch_judgement_label = "batch-judgement"
 batch_ledger = "/fixture/userhome/spira/run/batch-timing.tsv"
 bdi_capped = ""
 bdi_max_ratio = "5"
