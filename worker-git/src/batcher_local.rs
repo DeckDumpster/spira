@@ -1251,29 +1251,25 @@ pub fn corpus(p: &Ports, input: &str) -> Result<String, String> {
         &leg.batch,
     );
     let started = start_unit(p.units, bl::NAME, &leg.unit, argv, home_vars(&env), None)?;
-    start_seeds(p, &env, &leg);
+    start_seeds(p, &env, &leg)?;
     Ok(started)
 }
 
 /// The round's seeded runs play in a unit of their own beside its suites; [`seeds_gated`] holds
 /// the certify leg for the verdict file the unit writes.
-fn start_seeds(p: &Ports, env: &Env, leg: &Leg) {
+fn start_seeds(p: &Ports, env: &Env, leg: &Leg) -> Result<(), String> {
     if leg.batch.is_empty() || leg.wt.is_empty() || leg.base.is_empty() {
-        return;
+        return Ok(());
     }
     let file = seeds::verdict_file(&env.run, &leg.batch);
-    let Ok(head) = io::head_of(Path::new(&leg.wt)) else {
-        return;
-    };
-    if file.exists() || std::fs::create_dir_all(file.parent().unwrap_or(&file)).is_err() {
-        return;
+    let head = io::head_of(Path::new(&leg.wt))?;
+    if file.exists() {
+        return Ok(());
     }
-    if std::fs::write(&file, format!("playing {head}\n")).is_err() {
-        return;
-    }
-    let Ok(batcher) = spira_config::release_env::tool("batcher") else {
-        return;
-    };
+    std::fs::create_dir_all(file.parent().unwrap_or(&file))
+        .and_then(|()| std::fs::write(&file, format!("playing {head}\n")))
+        .map_err(|e| format!("{}: {e}", file.display()))?;
+    let batcher = spira_config::release_env::tool("batcher")?;
     let argv = vec![
         batcher,
         "seeds".into(),
@@ -1288,23 +1284,26 @@ fn start_seeds(p: &Ports, env: &Env, leg: &Leg) {
         env.round_vm.display().to_string(),
     ];
     let key = format!("{}.seeds", leg.unit);
-    let _ = start_scope(p.units, bl::NAME, &key, argv, home_vars(env), None);
+    start_scope(p.units, bl::NAME, &key, argv, home_vars(env), None).map(drop)
 }
 
 fn gate_script(wall: u64) -> String {
     format!(
         r#"f="$1"; h="$2"; shift 2; n=0
 while [ "$n" -lt {wall} ] && [ "$(head -n1 "$f" 2>/dev/null)" = "playing $h" ]; do sleep 1; n=$((n+1)); done
-if [ "$(head -n1 "$f" 2>/dev/null)" = "red $h" ]; then tail -n +2 "$f" >&2; exit {rc}; fi
+v="$(head -n1 "$f" 2>/dev/null)"
+if [ "$v" = "red $h" ]; then tail -n +2 "$f" >&2; exit {red}; fi
+if [ "$v" != "ok $h" ]; then echo "no seeded-run verdict for $h in $f" >&2; exit {lost}; fi
 exec "$@""#,
-        rc = io::CERTIFY_MENDER_RC
+        red = io::CERTIFY_MENDER_RC,
+        lost = io::CERTIFY_LOST_RC
     )
 }
 
 /// `argv`, held behind the seeds' verdict for this tree: the wait happens in the unit, never in
 /// the effect that starts it. A red verdict ends the unit with the mender-red code and its text.
 fn seeds_gated(env: &Env, leg: &Leg, argv: Vec<String>) -> Vec<String> {
-    if leg.batch.is_empty() || leg.wt.is_empty() {
+    if leg.batch.is_empty() || leg.wt.is_empty() || leg.base.is_empty() {
         return argv;
     }
     let Ok(head) = io::head_of(Path::new(&leg.wt)) else {
@@ -1471,7 +1470,6 @@ pub fn rebase_stale(p: &Ports, input: &str) -> Result<String, String> {
 /// `queue round certify <batch> <repo>`, as a unit: the repo's own testenv or the gate.
 pub fn certify(p: &Ports, input: &str) -> Result<String, String> {
     let (env, leg) = ((p.env)()?, leg(bl::CERTIFY, input)?);
-    start_seeds(p, &env, &leg);
     let argv = seeds_gated(
         &env,
         &leg,
@@ -1839,7 +1837,17 @@ mod tests {
             Some(crate::batcher_local::io::CERTIFY_MENDER_RC)
         );
         assert!(String::from_utf8_lossy(&red.stderr).contains("seed 7"));
-        assert_eq!(run("def").status.code(), Some(0));
+        assert_eq!(
+            run("def").status.code(),
+            Some(crate::batcher_local::io::CERTIFY_LOST_RC)
+        );
+        std::fs::write(&f, "ok abc\n").unwrap();
+        assert_eq!(run("abc").status.code(), Some(0));
+        std::fs::write(&f, "playing abc\n").unwrap();
+        assert_eq!(
+            run("abc").status.code(),
+            Some(crate::batcher_local::io::CERTIFY_LOST_RC)
+        );
     }
 
     #[test_id(tna4n1f)]
