@@ -122,6 +122,81 @@ pub fn line(e: &Entry, tz: &TimeZone) -> String {
     )
 }
 
+/// Scheduler housekeeping: periodic task state, bare runs, inputs that carried no change, and
+/// the effects they ask for. Whether one folds also depends on what it is linked to.
+fn routine(e: &Entry) -> bool {
+    let k = e.kind();
+    e.writer.starts_with("sched:")
+        && e.about.is_empty()
+        && (crate::scheduler::snapshot(k)
+            || matches!(
+                k,
+                "writer.started" | "unit.ran" | "effect.requested" | "effect.succeeded"
+            )
+            || (k.ends_with(".heard")
+                && e.what["body"]["changes"]
+                    .as_array()
+                    .is_some_and(|c| c.is_empty())))
+}
+
+/// Drops from `keep` the routine entries that no other entry follows from or leads to by a
+/// cause, and says what was dropped: one line per task, with its count and span.
+pub fn fold(entries: &[Entry], keep: &mut [bool], tz: &TimeZone) -> Vec<String> {
+    let at: std::collections::HashMap<&str, usize> = entries
+        .iter()
+        .enumerate()
+        .map(|(i, e)| (e.id.as_str(), i))
+        .collect();
+    let mut near: Vec<Vec<usize>> = vec![Vec::new(); entries.len()];
+    for (i, e) in entries.iter().enumerate() {
+        for &p in e.because.iter().filter_map(|c| at.get(c.as_str())) {
+            near[i].push(p);
+            near[p].push(i);
+        }
+    }
+    let mut seen = vec![false; entries.len()];
+    let mut tasks: BTreeMap<String, (usize, Option<u64>, Option<u64>)> = BTreeMap::new();
+    for start in 0..entries.len() {
+        if !keep[start] || std::mem::replace(&mut seen[start], true) {
+            continue;
+        }
+        let (mut group, mut todo) = (vec![start], vec![start]);
+        while let Some(i) = todo.pop() {
+            for &n in near[i].iter().filter(|&&n| keep[n]) {
+                if !std::mem::replace(&mut seen[n], true) {
+                    group.push(n);
+                    todo.push(n);
+                }
+            }
+        }
+        if !group.iter().all(|&i| routine(&entries[i])) {
+            continue;
+        }
+        for i in group {
+            keep[i] = false;
+            let e = &entries[i];
+            let task = match e.what["body"]["spec"]["name"].as_str() {
+                Some(n) => format!("{} {n}", e.kind()),
+                None => e.kind().to_string(),
+            };
+            let t = tasks.entry(task).or_insert((0, e.at, e.at));
+            t.0 += 1;
+            t.1 = t.1.min(e.at);
+            t.2 = t.2.max(e.at);
+        }
+    }
+    tasks
+        .into_iter()
+        .map(|(task, (n, from, to))| {
+            format!(
+                "{} to {}  {n} × {task}",
+                clock(from, tz, "%H:%M:%S"),
+                clock(to, tz, "%H:%M:%S")
+            )
+        })
+        .collect()
+}
+
 /// The body of the edda.
 pub fn body(
     entries: &[Entry],
@@ -197,6 +272,47 @@ mod tests {
     use crate::order::Graph;
     use serde_json::json;
     use spira_test_id::test_id;
+
+    #[test_id(tf01dhr)]
+    #[test]
+    fn a_quiet_hour_folds_to_a_page_and_keeps_the_delivery_chain() {
+        let mut es = Vec::new();
+        for n in 0..700 {
+            let mut e = entry(&format!("sched:w{}", n % 7), n, Class::Decided, &[]);
+            e.what = json!({"kind": format!("task{}.state", n % 7)});
+            es.push(e);
+        }
+        for n in 0..300 {
+            let mut e = entry(&format!("sched:run{n}"), 0, Class::Done, &[]);
+            e.id = format!("sched:start/run{n}");
+            e.what = json!({"kind": "writer.started"});
+            es.push(e);
+        }
+        let mut d = entry("sched:d", 0, Class::CameIn, &[]);
+        d.what = json!({"kind": "forge.changed"});
+        let mut r = entry("sched:d", 1, Class::Asked, &["sched:d:0"]);
+        r.what = json!({"kind": "effect.requested"});
+        let mut ok = entry("sched:d", 2, Class::Answered, &["sched:d:1"]);
+        ok.what = json!({"kind": "effect.succeeded"});
+        es.extend([d, r, ok]);
+        let g = Graph::build(&es);
+        let mut keep = vec![true; es.len()];
+        let folded = fold(&es, &mut keep, &TimeZone::UTC);
+        let links = g.among(&es, &keep);
+        let t = threads(&es, &g.line(&es), &keep, &links);
+        let mut shown = body(&es, &t, &links, &[], &TimeZone::UTC);
+        shown.push_str(&folded.join("\n"));
+        assert!(shown.lines().count() <= 60, "{}", shown.lines().count());
+        for k in ["forge.changed", "effect.requested", "effect.succeeded"] {
+            assert!(
+                shown.contains(&format!("  {k}")) || shown.contains(&format!("{k} ")),
+                "{shown}"
+            );
+        }
+        assert!(shown.contains("100 × task0.state"), "{shown}");
+        assert!(shown.contains("300 × writer.started"), "{shown}");
+        assert_eq!(shown.matches("× task0.state").count(), 1);
+    }
 
     #[test_id(t54kwes)]
     #[test]
