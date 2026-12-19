@@ -504,6 +504,9 @@ fn cmd_resolve_sh(all: bool, file: Option<&str>, conf_d_override: Option<&str>) 
     let conf_d = conf_d_override
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join("conf.d"));
+    if let Some(dir) = conf_d_override.and_then(|_| tree_spira_dir(&conf_d)) {
+        RESOLVED_TREE.get_or_init(|| dir.to_path_buf());
+    }
     let toml_path = match file
         .map(str::to_string)
         .or_else(|| locate(None).found().map(|p| p.display().to_string()))
@@ -517,8 +520,21 @@ fn cmd_resolve_sh(all: bool, file: Option<&str>, conf_d_override: Option<&str>) 
         },
         None => None,
     };
+    let tree_registry = match conf_d_override.and_then(|_| tree_spira_dir(&conf_d)) {
+        Some(dir) if dir.join("conf.toml.d").is_dir() => match ConfRegistry::load(dir) {
+            Ok(r) => Some(r),
+            Err(e) => {
+                eprintln!("spira-config resolve: {e}");
+                return ExitCode::FAILURE;
+            }
+        },
+        _ => None,
+    };
     let doc = match toml_path {
-        Some(p) => match load(&p) {
+        Some(p) => match tree_registry
+            .as_ref()
+            .map_or_else(|| load(&p), |r| spira_config::load_against(&p, r))
+        {
             Ok(d) => Some(d),
             Err(e) => {
                 eprintln!("spira-config resolve: {e}");
@@ -1970,7 +1986,10 @@ fn current_release(file: &str) -> Option<PathBuf> {
 /// `false` only when `current` is readable and `SPIRA_HOME` belongs to another tree; anything
 /// unknown stays `true`, so the alarm fails toward paging.
 fn active_release_label(file: &str) -> &'static str {
-    let home = spira_config::process::spira_home();
+    let home = RESOLVED_TREE
+        .get()
+        .cloned()
+        .unwrap_or_else(spira_config::process::spira_home);
     let tree = if home.ends_with("spira") {
         home.parent().map(Path::to_path_buf).unwrap_or(home)
     } else {
@@ -1985,16 +2004,23 @@ fn active_release_label(file: &str) -> &'static str {
     }
 }
 
+/// The tree's `spira` directory, when `conf_d` is the `conf.d` of one.
+fn tree_spira_dir(conf_d: &Path) -> Option<&Path> {
+    conf_d
+        .parent()
+        .filter(|_| conf_d.ends_with("conf.d"))
+        .filter(|d| d.ends_with("spira"))
+}
+
+/// The `spira` directory of the tree a resolve checked and resolved against.
+static RESOLVED_TREE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
 /// A tree other than the active release resolving the production config reads it with that
 /// tree's own config delta applied, as `release config-stage` prints it; a delta that does not
 /// apply is that command's error, never the unstaged config.
 fn staged_for_other_tree(file: &str, conf_d: &Path) -> Result<Option<String>, String> {
     let own = env_nonempty(spira_config::RELEASE_ENV);
-    let spira_dir = conf_d.parent().filter(|_| conf_d.ends_with("conf.d"));
-    let Some(tree) = spira_dir
-        .filter(|d| d.ends_with("spira"))
-        .and_then(Path::parent)
-    else {
+    let Some(tree) = tree_spira_dir(conf_d).and_then(Path::parent) else {
         return Ok(None);
     };
     let same = |a: &Path, b: &Path| {
