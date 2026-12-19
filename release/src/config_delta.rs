@@ -1612,22 +1612,13 @@ mod retire_tests {
 
     #[test_id(tnlq2ub)]
     #[test]
-    fn activation_sets_the_intake_cadence_to_a_minute_over_a_live_config_holding_fifteen() {
+    fn activation_leaves_a_retired_key_the_operator_unset_absent() {
         let delta = shipped();
+        let unset: Table = "[spira]\nmax_dwarves = 0\n".parse().unwrap();
+        let (pre, _, _) = apply(&[unset], &delta, &[], false).unwrap();
+        assert_eq!(get(&pre[0], "spira.runtime_intake_gh_secs"), None);
         let live: Table = "[spira]\nruntime_intake_gh_secs = 900\n".parse().unwrap();
-
-        let (pre, _, _) = apply(std::slice::from_ref(&live), &delta, &[], false).unwrap();
-        assert_eq!(
-            get(&pre[0], "spira.runtime_intake_gh_secs"),
-            Some(&Value::Integer(60))
-        );
-
-        let added = Delta::parse("[spira]\nruntime_intake_gh_secs = 60\n").unwrap();
-        let (kept, _, _) = apply(&[live], &added, &[], false).unwrap();
-        assert_eq!(
-            get(&kept[0], "spira.runtime_intake_gh_secs"),
-            Some(&Value::Integer(900)),
-            "control: an added entry keeps the live value"
-        );
+        let (pre, _, _) = apply(&[live], &delta, &[], false).unwrap();
+        assert_eq!(get(&pre[0], "spira.runtime_intake_gh_secs"), None);
     }
 }
