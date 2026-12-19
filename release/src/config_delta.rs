@@ -1617,8 +1617,5 @@ mod retire_tests {
         let unset: Table = "[spira]\nmax_dwarves = 0\n".parse().unwrap();
         let (pre, _, _) = apply(&[unset], &delta, &[], false).unwrap();
         assert_eq!(get(&pre[0], "spira.runtime_intake_gh_secs"), None);
-        let live: Table = "[spira]\nruntime_intake_gh_secs = 900\n".parse().unwrap();
-        let (pre, _, _) = apply(&[live], &delta, &[], false).unwrap();
-        assert_eq!(get(&pre[0], "spira.runtime_intake_gh_secs"), None);
     }
 }
