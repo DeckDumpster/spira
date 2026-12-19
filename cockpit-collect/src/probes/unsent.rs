@@ -652,7 +652,7 @@ fn landing_funnel_section(out: &mut Kv, run: &Path, cfg: &Cfg) -> Option<i64> {
     let logged: Vec<String> = rows
         .iter()
         .filter_map(|i| i.get("id").and_then(Value::as_str))
-        .filter(|id| run.join(format!("{id}.log")).exists())
+        .filter(|id| dwarf::ship_remove::has_log(run, id))
         .map(str::to_string)
         .collect();
     let Some(lc_index) = super::lc::state_index_of(&logged) else {
@@ -671,7 +671,7 @@ fn landing_funnel_section(out: &mut Kv, run: &Path, cfg: &Cfg) -> Option<i64> {
     let mut closed_pairs: Vec<Row> = Vec::new();
     for i in &rows {
         let id = i.get("id").and_then(Value::as_str).unwrap_or("");
-        if !run.join(format!("{id}.log")).exists() {
+        if !dwarf::ship_remove::has_log(run, id) {
             continue;
         }
         let Some(ts) = finished_at(i, lc_index.get(id)) else {
