@@ -13162,3 +13162,24 @@ fn the_release_on_disk_is_named_from_the_unit_files_the_undo_left() {
         "a mix of next and prev"
     );
 }
+
+#[test]
+fn a_delta_that_replaces_a_key_it_also_removes_is_refused() {
+    let e =
+        config_delta::Delta::parse("removed = [\"spira.x_secs\"]\n[replaced.spira]\nx_secs = 60\n")
+            .unwrap_err();
+    assert!(e.contains("both replaced and removed"), "{e}");
+}
+
+#[test]
+fn the_shipped_delta_is_consistent() {
+    let text = fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../spira/config-delta.toml"
+    ))
+    .unwrap();
+    let d = config_delta::Delta::parse(&text).unwrap();
+    assert!(d
+        .removed
+        .contains(&"spira.runtime_intake_gh_secs".to_string()));
+}

@@ -72,6 +72,9 @@ impl Delta {
         if let Some(k) = d.removed.iter().find(|k| d.added.contains_key(*k)) {
             return Err(format!("{k} is both added and removed"));
         }
+        if let Some(k) = d.removed.iter().find(|k| d.replaced.contains_key(*k)) {
+            return Err(format!("{k} is both replaced and removed"));
+        }
         Ok(d)
     }
 

@@ -2017,7 +2017,38 @@ pub fn backup_existing(path: &std::path::Path) -> std::io::Result<Option<std::pa
         .unwrap_or("spira-config-out");
     let backup = path.with_file_name(format!("{name}.bak.{now}.{}", std::process::id()));
     atomic_write_commit(pending_write(&backup, &std::fs::read(path)?, path)?)?;
+    prune_backups(path, &backup);
     Ok(Some(backup))
+}
+
+pub const BACKUPS_KEPT: usize = 20;
+
+/// Removes this writer's older `<name>.bak.<secs>.<pid>` copies beyond `BACKUPS_KEPT`; `newest`,
+/// the undo for the write in progress, is never removed.
+fn prune_backups(path: &std::path::Path, newest: &std::path::Path) {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else {
+        return;
+    };
+    let prefix = format!("{name}.bak.");
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut copies: Vec<_> = entries
+        .flatten()
+        .filter(|e| {
+            let f = e.file_name();
+            let rest = f.to_str().and_then(|f| f.strip_prefix(&prefix));
+            rest.and_then(|r| r.split_once('.'))
+                .is_some_and(|(a, b)| a.parse::<u64>().is_ok() && b.parse::<u32>().is_ok())
+        })
+        .filter(|e| e.path() != newest)
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    copies.sort();
+    let excess = copies.len().saturating_sub(BACKUPS_KEPT - 1);
+    for (_, p) in copies.into_iter().take(excess) {
+        let _ = std::fs::remove_file(p);
+    }
 }
 
 /// Names this crate treats as secret-shaped and therefore never lets `export --sh` put into
