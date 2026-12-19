@@ -147,8 +147,11 @@ SQL
 "; fi
 
 # The SQL goes in on stdin: a key in a -c argument shows in the process list.
+# Setup and view statements answer into /dev/null, so stdout is the query's rows alone.
 duckdb -json <<SQL
+.output /dev/null
 $setup
 $views
+.output stdout
 $query;
 SQL
