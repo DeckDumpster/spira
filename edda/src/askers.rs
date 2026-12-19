@@ -242,7 +242,7 @@ mod tests {
             json!({"id": "run:gate:8-2", "kind": "started", "program": "gate", "at": 4, "because": null}),
             json!({"id": "run:dwarf:9-3", "kind": "started", "program": "dwarf", "at": 5, "because": "gh:g1"}),
             json!({"id": "work:c1", "kind": "asked", "at": 6, "who": "b", "item": "it-1", "verb": "note", "because": "run:dwarf:9-3"}),
-            json!({"id": "gh:g1", "kind": "came_in", "at": 2}),
+            json!({"id": "gh:g1", "kind": "came_in", "at": 2, "event": "push", "repository": "acme/widgets"}),
         ]);
         let got = read(&text).entries;
         let by = |id: &str| got.iter().find(|e| e.id == id).unwrap();
@@ -253,6 +253,8 @@ mod tests {
         assert_eq!(by("run:dwarf:9-3").because, ["gh:g1"]);
         assert_eq!(by("work:c1").because, ["run:dwarf:9-3"]);
         assert_eq!(by("gh:g1").class, Class::CameIn);
+        assert_eq!(by("gh:g1").what["event"], "push");
+        assert_eq!(by("gh:g1").what["repository"], "acme/widgets");
         assert_eq!(entry_of("run:queue:7-1"), "run:queue:7-1");
         assert_eq!(
             requests(["run:queue:7-1".into(), "gh:g1".into(), key.into()]),
