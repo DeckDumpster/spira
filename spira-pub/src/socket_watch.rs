@@ -1,5 +1,6 @@
 //! The broker's own signal that it is back: it creates its socket file anew each time it starts.
-//! Waiting for that is what lets an idle publisher reconnect with no timer and no retry loop.
+//! Waiting for that lets an idle publisher reconnect at once; the redial timer is only the backstop
+//! for a broker that came back without creating the file.
 
 use std::ffi::OsString;
 use std::io::ErrorKind;
