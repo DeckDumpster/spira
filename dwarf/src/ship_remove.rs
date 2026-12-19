@@ -177,7 +177,20 @@ pub(crate) fn run(host: &Host, jobs: &mut Jobs, out: &mut Pass, err: &mut dyn Wr
             || !host.run.join(format!("{id}.saga")).is_file()
             || files.iter().any(|f| f.ends_with(".jsonl"))
     });
-    jobs.load(&logs.keys().cloned().collect::<Vec<_>>());
+    let asked: Vec<String> = logs
+        .iter()
+        .filter(|(_, files)| {
+            files.iter().any(|f| {
+                let saga = f
+                    .strip_suffix(".jsonl")
+                    .or_else(|| f.strip_suffix(".log"))
+                    .unwrap_or(f);
+                host.run.join(format!("{saga}.saga")).is_file()
+            })
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
+    jobs.load(&asked);
     for (id, files) in logs {
         let mut bead = Bead {
             host,
