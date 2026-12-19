@@ -209,7 +209,7 @@ pub struct Forced {
 }
 
 /// The write guards on a content write (`bead::guard::write`), in its order: the
-/// create-time fences, the ask-label write fence, the state-verb fence, the czar fence, the
+/// create-time fences, the ask-label write fence, the state-verb fence, the
 /// claimed-description check. The lifecycle row comes from the machine `m`; `body` is the
 /// request body a create judges as its description. A refusal is the guard's: exit 1 and its
 /// text. An input the guards cannot read (the ask label, the incident label, the filing
@@ -1309,7 +1309,7 @@ mod tests {
     }
 
     /// `bead::guard`'s fences called one by one, in order: the create-time fences, the
-    /// ask-label write fence and the state-verb fence; then the czar fence; then the
+    /// ask-label write fence and the state-verb fence; then the
     /// claimed-description check — on the caller's environment and the row.
     fn through_guards(
         args: &[String],
@@ -1332,7 +1332,6 @@ mod tests {
         bead::guard::create(args, body, &ctx).map_err(err)?;
         bead::guard::ask_label_write(args, &ctx).map_err(err)?;
         bead::guard::state_verb(args, &vars, "bdq").map_err(err)?;
-        bead::guard::czar(args, &vars).map_err(err)?;
         bead::guard::claim(args, &rows, NOW)
             .map(|_| ())
             .map_err(err)
@@ -1369,18 +1368,6 @@ mod tests {
         .map_err(|a| (a.code, a.stderr))
     }
 
-    fn czar(stage: Option<&str>) -> BTreeMap<String, String> {
-        let mut c = caller(&[
-            ("SPIRA_RUNE", "czar"),
-            ("SPIRA_CZAR_CLASS", "loop-stalled"),
-            ("SPIRA_CZAR_TRIGGER_BEAD", "sp-t"),
-        ]);
-        if let Some(s) = stage {
-            c.insert("SPIRA_CZAR_STAGE_LOOP_STALLED".into(), s.into());
-        }
-        c
-    }
-
     const WHOLE_ASK: &str = "## Question\nWhich?\nDefault: a\nClass: policy\n";
 
     #[test_id(t6kbgrx)]
@@ -1393,21 +1380,7 @@ mod tests {
         let contexts = [
             ("no rune", caller(&[])),
             ("state override", with_override(caller(&[]))),
-            (
-                "builder",
-                caller(&[
-                    ("SPIRA_RUNE", "builder"),
-                    ("SPIRA_CZAR_CLASS", "loop-stalled"),
-                ]),
-            ),
-            ("czar, class unset", caller(&[("SPIRA_RUNE", "czar")])),
-            ("czar shadow (unset)", czar(None)),
-            (
-                "czar shadow, state override",
-                with_override(czar(Some("shadow"))),
-            ),
-            ("czar act, state override", with_override(czar(Some("act")))),
-            ("czar unknown stage", czar(Some("loud"))),
+            ("builder", caller(&[("SPIRA_RUNE", "builder")])),
         ];
         let held = serde_json::json!({"bead_id": "sp-a", "state": "WORKING", "holder": "dwarf-sp-a", "lease_until": NOW + 600});
         let lapsed = serde_json::json!({"bead_id": "sp-a", "state": "WORKING", "holder": "dwarf-sp-a", "lease_until": NOW - 1});
@@ -1503,7 +1476,6 @@ mod tests {
                     assert_eq!(content, library, "{name}, row {row:?}: {w:?} body {body:?}");
                     let kind = match &library {
                         Ok(()) => "admitted",
-                        Err((1, t)) if t.starts_with("czar-fence: ") => "czar",
                         Err((1, t)) if t.contains("is claimed by dwarf-sp-a") => "claim",
                         Err((1, t)) if t.starts_with("spira: bdq refuses") => "state",
                         Err((1, t)) if t.starts_with("spira: refusing to add") => "ask-label",
@@ -1526,33 +1498,18 @@ mod tests {
                 "ask-label",
                 "ask-shape",
                 "claim",
-                "czar",
                 "repo-label",
                 "schema-delete",
                 "state"
             ],
             "every guard refuses somewhere in the table: {seen:?}"
         );
-        assert_eq!(
-            through_content(&v(&["update", "sp-a", "--add-label", "x"]), None, &czar(None), None),
-            Err((1, "czar-fence: loop-stalled is shadow — mutation refused (SPIRA_CZAR_STAGE_LOOP_STALLED=act to enable)\n".into()))
-        );
-        assert_eq!(
-            through_content(
-                &v(&["update", "sp-t", "--add-label", "x"]),
-                None,
-                &czar(None),
-                None
-            ),
-            Ok(()),
-            "the trigger bead itself passes"
-        );
     }
 
     use bead::filing::{CheckRun, Contract, Persona, Policy, Statutes};
 
     // literal-ok: test fixture vocabulary, not the configured names
-    const MIMIR: &str = "mimir-sweep";
+    const SPIKE: &str = "spike";
 
     fn filing_policy() -> Policy {
         let persona = |name: &str, labels: &[&str], spec: bool, unresolved: Option<&str>| Persona {
@@ -1564,10 +1521,10 @@ mod tests {
         Policy {
             personas: vec![
                 persona("builder", &["builder-lane"], true, None),
-                persona("scout", &["scout-lane", MIMIR], false, None),
+                persona("scout", &["scout-lane", SPIKE], false, None),
                 persona("broken", &["broken-lane"], false, Some("broken.rune: RUNE_LABELS references $X unguarded, and it resolved empty — refusing")),
             ],
-            repos: bead::repos_by_name("spira | /r/spira | push | origin/main | | true | self\ndeck | /r/deck | push | origin/main | | true | develop\nkiln | /r/kiln | push | origin/main | | true | develop\nmist | /r/mist | push | origin/main | | true | develop\n"),
+            repos: bead::repos_by_name("spira | /r/spira | push | origin/main | | true | self\ndeck | /r/deck | push | origin/main | | true | consume\nkiln | /r/kiln | push | origin/main | | true | develop\nmist | /r/mist | push | origin/main | | true | develop\n"),
             identity: bead::identity::parse("spira | spira-only\ndeck | pokedex\n"),
             statutes: Statutes::Registry { path: "statutes".into(), text: "law-x | refuse | forbidden plan\nlaw-y | show | allocator\n".into() },
             contract: Contract::new("spira", |repo| match repo {
@@ -2058,7 +2015,7 @@ mod tests {
             "bead: refusing: a bead for builder must name what to build under a `## Build` heading"
         ));
         // literal-ok: the override's name is bead.sh's refusal text
-        assert!(refusal("lane not admitted").1.contains("bead: repo:deck does not admit lane mimir-sweep — refused by its admitted lanes (plan,incident,groom,spike)\nbead: override: SPIRA_BEAD_LANE_OVERRIDE=1"));
+        assert!(refusal("lane not admitted").1.contains("bead: repo:deck does not admit lane spike — refused by its admitted lanes (plan)\nbead: override: SPIRA_BEAD_LANE_OVERRIDE=1"));
         assert!(refusal("foreign identity")
             .1
             .contains("\"pokedex\" belongs to deck"));
@@ -2125,13 +2082,13 @@ mod tests {
     #[test]
     fn a_partition_label_is_refused_through_the_socket_with_the_text_bead_sh_refuses_it_with() {
         let parts = filing_policy().partitions();
-        assert_eq!(parts, ["builder-lane", "scout-lane", MIMIR, "broken-lane"]);
+        assert_eq!(parts, ["builder-lane", "scout-lane", SPIKE, "broken-lane"]);
         let mut refused = 0;
         for (verb, label) in [
             ("add", "builder-lane"),
             ("remove", "builder-lane"),
             ("add", "rune:builder"),
-            ("add", MIMIR),
+            ("add", SPIKE),
             ("add", "docs"),
             ("remove", "docs"),
         ] {
@@ -2687,7 +2644,7 @@ mod tests {
         let never = |_: &[String]| -> Result<String, crate::composed::ReadError> {
             panic!("bd must not run")
         };
-        let env = caller(&[("SPIRA_RUNE", "czar"), ("SPIRA_CZAR_CLASS", "deadlock")]);
+        let env = caller(&[]);
         let ask = || Ok::<_, String>(ASK.to_string());
         let g = Guards {
             caller: &env,
@@ -2706,14 +2663,15 @@ mod tests {
         let mut no_after = |_: &[String], _: &str| -> String { panic!("nothing was written") };
         let mut body = || Ok::<String, String>("never read".into());
         let ans = run(
-            &v(&["update", "sp-a", "--add-label", "x"]),
+            &v(&["close", "sp-a"]),
             &mut body,
             &mut gd,
             &mut no_after,
             &never,
             &never_w,
         );
-        assert_eq!((ans.code, ans.stderr.as_str()), (1, "czar-fence: deadlock is shadow — mutation refused (SPIRA_CZAR_STAGE_DEADLOCK=act to enable)\n"));
+        assert_eq!(ans.code, 1);
+        assert!(ans.stderr.starts_with("spira: bdq refuses"), "{ans:?}");
         let mut gd = |a: &mut Vec<String>, b: &mut Option<String>| guard(a, b, &g, &mut Rows(None));
         let mut ask_body = || Ok::<String, String>("no shape at all".into());
         let ans = run(
@@ -2754,12 +2712,7 @@ mod tests {
     #[test]
     fn a_claimed_beads_assignee_clear_is_judged_as_bdq_judges_it() {
         let held = serde_json::json!({"bead_id": "sp-a", "state": "WORKING", "holder": "dwarf-sp-a", "lease_until": NOW + 600});
-        for env in [
-            caller(&[]),
-            czar(None),
-            czar(Some("act")),
-            caller(&[("SPIRA_RUNE", "builder")]),
-        ] {
+        for env in [caller(&[]), caller(&[("SPIRA_RUNE", "builder")])] {
             for args in [
                 &["update", "sp-a", "--assignee", ""][..],
                 &["update", "sp-a", "--assignee", "", "--force"],

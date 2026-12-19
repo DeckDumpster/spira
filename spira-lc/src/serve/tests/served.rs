@@ -49,21 +49,17 @@ fn a_scheduler_task_is_refused_the_whole_history_over_the_served_door() {
     );
 }
 
-/// A content write's guard variables ride the request to the server, which refuses the
-/// czar's shadow-stage mutation with bdq's exit code and text, and writes nothing.
+/// A content write's guard variables ride the request to the server, which judges the write
+/// itself: a state write is refused with bdq's exit code and text and writes nothing.
 #[test_id(tw6xe3d)]
 #[test]
-fn a_czar_content_write_is_judged_on_the_callers_variables_on_the_server() {
+fn a_content_write_is_judged_on_the_server_and_the_callers_variables_survive_the_wire() {
     let (w, c) = (World::new(), Content::default());
-    let caller: std::collections::BTreeMap<String, String> = [
-        ("SPIRA_RUNE", "czar"),
-        ("SPIRA_CZAR_CLASS", "deadlock"),
-        ("SPIRA_CZAR_TRIGGER_BEAD", "sp-t"),
-    ]
-    .iter()
-    .map(|(k, v)| (k.to_string(), v.to_string()))
-    .collect();
-    let argv: Vec<String> = ["content", "update", "sp-a", "--add-label", "x"]
+    let caller: std::collections::BTreeMap<String, String> = [("SPIRA_RUNE", "builder")]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    let argv: Vec<String> = ["content", "close", "sp-a"]
         .iter()
         .map(|s| s.to_string())
         .collect();
@@ -81,15 +77,18 @@ fn a_czar_content_write_is_judged_on_the_callers_variables_on_the_server() {
         &|| Err("no run dir here".to_string()),
         crate::control::served::process().now(),
     );
-    assert_eq!((ans.code, ans.stderr.as_str()), (1, "czar-fence: deadlock is shadow — mutation refused (SPIRA_CZAR_STAGE_DEADLOCK=act to enable)\n"));
+    assert_eq!(ans.code, 1);
+    assert!(ans.stderr.starts_with("spira: bdq refuses"), "{ans:?}");
     assert!(c.0.borrow().is_empty(), "nothing was written");
 
-    let mut acting = caller.clone();
-    acting.insert("SPIRA_CZAR_STAGE_DEADLOCK".into(), "act".into());
+    let argv: Vec<String> = ["content", "update", "sp-a", "--add-label", "x"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
     let req = super::Request {
         argv: argv.clone(),
         stdin: None,
-        caller: acting,
+        caller: caller.clone(),
         task: None,
         request_id: None,
         because: None,

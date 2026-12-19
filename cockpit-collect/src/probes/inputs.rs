@@ -126,7 +126,7 @@ fn gather(name: &str, i: &mut Inputs) -> Option<()> {
         }
         "strands" => i.file(&run.join("strands.json")),
         "repo_labels" => i.file(&map),
-        "goodput" | "well" | "dup_refs" | "czar_triggers" | "core_detail" => {}
+        "goodput" | "well" | "dup_refs" | "core_detail" => {}
         "unsent" => {
             all_refs(i);
             i.tree(&run.join("gate-worker"), 3);

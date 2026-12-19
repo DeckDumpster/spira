@@ -80,9 +80,7 @@ pub const TESTENV: &str = "testenv";
 pub fn tool_tokens() -> Vec<(&'static str, String)> {
     vec![
         ("SOP", "work sop".to_string()),
-        ("INCIDENT", "work incident".to_string()),
         ("ASK", "work ask".to_string()),
-        ("DEP", "work dep-add".to_string()),
     ]
 }
 

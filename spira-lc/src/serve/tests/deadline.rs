@@ -95,7 +95,7 @@ fn a_store_call_is_abandoned_at_the_configured_default_and_only_batch_verbs_wait
         "blocked",
         "superseded-by",
         "stack-on",
-        "groom",
+        "incident",
         "queue",
         "ask",
         "file",

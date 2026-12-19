@@ -191,7 +191,7 @@ mod tests {
         v.now_items = vec![item()];
         v.inflight = Inflight {
             seg: "\u{2699} 1 dwarf".into(),
-            rows: vec!["dwarf|sp-1|warden|900||".into()],
+            rows: vec!["dwarf|sp-1|mender|900||".into()],
         };
         v.machine = vec![crate::lcview::SmState {
             name: "READY".into(),

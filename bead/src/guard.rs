@@ -43,10 +43,6 @@ pub type Vars<'a> = dyn Fn(&str) -> Option<String> + 'a;
 /// that cannot answer refuses nothing, as bdq's failed read refused nothing).
 pub type Rows<'a> = dyn Fn(&str) -> Option<Row> + 'a;
 
-fn nonempty(vars: &Vars, key: &str) -> String {
-    vars(key).filter(|v| !v.is_empty()).unwrap_or_default()
-}
-
 /// What the claimed-description check made of a write it lets through.
 #[derive(Debug, PartialEq)]
 pub enum Claim {
@@ -223,13 +219,6 @@ mod tests {
 
     fn a(s: &[&str]) -> Vec<String> {
         s.iter().map(|x| x.to_string()).collect()
-    }
-
-    fn env(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-        pairs
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect()
     }
 
     fn row(state: &str, holder: &str, lease: Option<i64>) -> Row {

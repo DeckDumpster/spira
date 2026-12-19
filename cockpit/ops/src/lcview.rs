@@ -4884,7 +4884,7 @@ mod tests {
     fn now_rows_carry_a_rework_tag_and_the_persona_under_the_name() {
         let s = snap(vec![
             now_row("sp-rw", Some("ops"), true),
-            now_row("sp-fresh", Some("warden"), false),
+            now_row("sp-fresh", Some("mender"), false),
             now_row("sp-nul", None, false),
         ]);
         let v = view(&s);
@@ -4896,7 +4896,7 @@ mod tests {
             "{pane}"
         );
         assert!(
-            !l[at("sp-fresh")].contains("REWORK") && l[at("sp-fresh") + 1].trim() == "warden",
+            !l[at("sp-fresh")].contains("REWORK") && l[at("sp-fresh") + 1].trim() == "mender",
             "{pane}"
         );
         assert_eq!(
@@ -4960,7 +4960,7 @@ mod tests {
 
     fn working(tail: Option<Tail>) -> Snapshot {
         let mut r = row("sp-w", "WORKING", 1);
-        r.holder = Some("dwarf-warden".into());
+        r.holder = Some("dwarf-mender".into());
         let mut s = snap(vec![r]);
         if let Some(t) = tail {
             s.tails.insert("sp-w".into(), t);
@@ -5360,7 +5360,7 @@ mod tests {
             row("sp-w", "WORKING", 99_000),
             row("sp-c", "CERTIFIED", 99_000),
         ]);
-        s.rows[1].holder = Some("dwarf-warden".into());
+        s.rows[1].holder = Some("dwarf-mender".into());
         s.rows[1].lease_until = Some(100_500);
         s.rows[2].repo = "spira".into();
         s.graph = graph(true);

@@ -745,8 +745,8 @@ mod tests {
     #[test]
     fn provenance_format() {
         assert_eq!(
-            provenance("spira-groom.service", "box1", "some/path"),
-            "spira-groom.service on box1: some/path"
+            provenance("spira-sweep.service", "box1", "some/path"),
+            "spira-sweep.service on box1: some/path"
         );
         assert_eq!(provenance("u.service", "h", "?"), "u.service on h");
         assert_eq!(provenance("u.service", "h", ""), "u.service on h");
@@ -757,12 +757,12 @@ mod tests {
     #[test]
     fn unit_from_cgroup_line_recognises_unit_suffixes() {
         assert_eq!(
-            unit_from_cgroup_line("0::/user.slice/spira-groom.service"),
-            "spira-groom.service"
+            unit_from_cgroup_line("0::/user.slice/spira-sweep.service"),
+            "spira-sweep.service"
         );
         assert_eq!(
-            unit_from_cgroup_line("0::/user.slice/spira-mimir.timer"),
-            "spira-mimir.timer"
+            unit_from_cgroup_line("0::/user.slice/spira-other.timer"),
+            "spira-other.timer"
         );
         assert_eq!(
             unit_from_cgroup_line("0::/user.slice/session.scope"),

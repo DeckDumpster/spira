@@ -1588,7 +1588,7 @@ mod tests {
     fn a_work_request_is_measured_by_its_lane_verb() {
         let a = |v: &[&str]| method_of(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         assert_eq!(a(&["work", "sp-x", "note", "hi"]), "work:note");
-        assert_eq!(a(&["work", "sp-x", "groom", "sweep"]), "work:groom");
+        assert_eq!(a(&["work", "sp-x", "incident", "list"]), "work:incident");
         assert_eq!(a(&["ops-view", "ops_live"]), "ops-view:ops_live");
         assert_eq!(a(&["ops-view", "ops_dwell"]), "ops-view:ops_dwell");
         assert_eq!(

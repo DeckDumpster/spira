@@ -470,7 +470,7 @@ mod tests {
     #[test]
     fn one_dwarf_one_round_all_show_with_progress() {
         let src = [
-            Some(vec![row("sp-1", "warden", None)]),
+            Some(vec![row("sp-1", "mender", None)]),
             Some(vec![row("spira/b1", "certifying", Some((412, Some(475))))]),
         ];
         let kv = compose(&src, Some(World::Running), &Incoming::Off);
@@ -541,7 +541,7 @@ mod tests {
         let open = [
             attempt("a1", "builder", "slot-1", "RESERVED", None),
             attempt("a2", "builder", "slot-2", "STARTED", Some("sp-two")),
-            attempt("a3", "warden", "slot-3", "RUNNING", Some("sp-three")),
+            attempt("a3", "mender", "slot-3", "RUNNING", Some("sp-three")),
             attempt("a4", "builder", "slot-4", "CANCELLING", Some("sp-four")),
             attempt("a5", "builder", "slot-5", "COMPLETED", Some("sp-done")),
         ];
@@ -556,7 +556,7 @@ mod tests {
             [
                 "dwarf|a1|builder w-9 slot-1 reserved claude-x|700||",
                 "dwarf|sp-four|builder w-9 slot-4 cancelling claude-x|700||",
-                "dwarf|sp-three|warden w-9 slot-3 running|700||",
+                "dwarf|sp-three|mender w-9 slot-3 running|700||",
                 "dwarf|sp-two|builder w-9 slot-2 started claude-x|700||",
             ]
         );
@@ -590,14 +590,14 @@ mod tests {
     #[test]
     fn an_attempt_with_an_executor_that_is_not_awaiting_shows_it_in_place_of_the_worker() {
         let a = serde_json::json!({
-            "attempt_id": "a8", "rune": "warden", "worker": "local", "slot": "s", "bead": "sp-x",
+            "attempt_id": "a8", "rune": "mender", "worker": "local", "slot": "s", "bead": "sp-x",
             "state": "RUNNING", "reserved_at": 700, "executor": "far",
         })
         .to_string();
         let kv = Fixture::new("inflight-executor", Some(answer(&[a]))).pass();
         assert_eq!(
             get(&kv, "SP_INFLIGHT_ROW0"),
-            "dwarf|sp-x|warden far s running|700||"
+            "dwarf|sp-x|mender far s running|700||"
         );
     }
 
@@ -605,19 +605,19 @@ mod tests {
     #[test]
     fn awaiting_without_a_reason_has_the_phase_alone_and_a_plain_attempt_is_todays_row() {
         let waiting = serde_json::json!({
-            "attempt_id": "a6", "rune": "warden", "worker": "local", "slot": "s", "bead": "sp-w",
+            "attempt_id": "a6", "rune": "mender", "worker": "local", "slot": "s", "bead": "sp-w",
             "state": "RUNNING", "reserved_at": 700, "executor": "far", "awaiting_since": 800,
         })
         .to_string();
-        let plain = attempt("a5", "warden", "s", "RUNNING", Some("sp-p"));
+        let plain = attempt("a5", "mender", "s", "RUNNING", Some("sp-p"));
         let kv = Fixture::new("inflight-plain", Some(answer(&[waiting, plain]))).pass();
         assert_eq!(
             get(&kv, "SP_INFLIGHT_ROW0"),
-            "dwarf|sp-p|warden w-9 s running|700||"
+            "dwarf|sp-p|mender w-9 s running|700||"
         );
         assert_eq!(
             get(&kv, "SP_INFLIGHT_ROW1"),
-            "dwarf|sp-w|warden far s awaiting confirmation a6|800|||running"
+            "dwarf|sp-w|mender far s awaiting confirmation a6|800|||running"
         );
     }
 
@@ -640,12 +640,12 @@ mod tests {
         let spec = dir.path().join("config.toml");
         std::fs::write(
             &spec,
-            "[persona.builder]\nmodel = \"claude-z\"\n[persona.warden]\nmodel = \"\"\n",
+            "[persona.builder]\nmodel = \"claude-z\"\n[persona.mender]\nmodel = \"\"\n",
         )
         .unwrap();
         let spec = spec.to_str();
         assert_eq!(persona_model(spec, "builder").as_deref(), Some("claude-z"));
-        assert_eq!(persona_model(spec, "warden"), None);
+        assert_eq!(persona_model(spec, "mender"), None);
         assert_eq!(persona_model(spec, "ops"), None);
         assert_eq!(persona_model(None, "builder"), None);
     }

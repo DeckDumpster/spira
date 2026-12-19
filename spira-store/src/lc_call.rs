@@ -833,13 +833,10 @@ pub fn reads_whole_history<S: AsRef<str>>(argv: &[S]) -> bool {
 }
 
 /// The caller's environment a `content` write carries to the service: the variables bdq's write
-/// guards read from their own environment (`bead::guard`) — the rune, the czar class and
-/// trigger bead, and every czar stage. The service judges the write on these, as bdq would have
-/// in this process.
+/// guards read from their own environment (`bead::guard`). The service judges the write on
+/// these, as bdq would have in this process.
 pub const GUARD_VARS: &[&str] = &[
     "SPIRA_RUNE",
-    "SPIRA_CZAR_CLASS",
-    "SPIRA_CZAR_TRIGGER_BEAD",
     "BEAD_CROSS_REPO_CONSIDERED",
     "BEAD_STATUTE_CONSIDERED",
     "BEAD_CONTRACT_CONSIDERED",
@@ -850,13 +847,10 @@ pub fn session_actor() -> String {
         .or_else(|_| std::env::var("SPIRA_WORK_ACTOR"))
         .unwrap_or_else(|_| "dwarf".to_string())
 }
-/// Every `SPIRA_CZAR_STAGE_<CLASS>` is a guard variable.
-pub const GUARD_PREFIX: &str = "SPIRA_CZAR_STAGE_";
-
 /// The guard variables among `env`.
 pub fn guard_vars(env: impl IntoIterator<Item = (String, String)>) -> BTreeMap<String, String> {
     env.into_iter()
-        .filter(|(k, _)| GUARD_VARS.contains(&k.as_str()) || k.starts_with(GUARD_PREFIX))
+        .filter(|(k, _)| GUARD_VARS.contains(&k.as_str()))
         .collect()
 }
 
@@ -3112,28 +3106,21 @@ mod tests {
             .starts_with('['));
     }
 
-    /// A content write carries the caller's guard variables — the rune, the czar context and
-    /// every stage — and nothing else of its environment; any other request is unchanged.
+    /// A content write carries the caller's guard variables — the rune and the considered
+    /// markers — and nothing else of its environment; any other request is unchanged.
     #[test_id(tauaokh)]
     #[test]
     fn a_content_request_carries_the_guard_variables_and_nothing_else() {
         let env = [
-            ("SPIRA_RUNE", "czar"),
-            ("SPIRA_CZAR_CLASS", "deadlock"),
-            ("SPIRA_CZAR_TRIGGER_BEAD", "sp-t"),
-            ("SPIRA_CZAR_STAGE_DEADLOCK", "act"),
+            ("SPIRA_RUNE", "builder"),
+            ("BEAD_STATUTE_CONSIDERED", "law-x"),
             ("SPIRA_DB", "db"),
             ("HOME", "h"),
         ];
         let vars = guard_vars(env.iter().map(|(k, v)| (k.to_string(), v.to_string())));
         assert_eq!(
             vars.keys().map(String::as_str).collect::<Vec<_>>(),
-            [
-                "SPIRA_CZAR_CLASS",
-                "SPIRA_CZAR_STAGE_DEADLOCK",
-                "SPIRA_CZAR_TRIGGER_BEAD",
-                "SPIRA_RUNE"
-            ]
+            ["BEAD_STATUTE_CONSIDERED", "SPIRA_RUNE"]
         );
         let argv: Vec<String> = ["content", "close", "sp-a"]
             .iter()
@@ -3142,7 +3129,7 @@ mod tests {
         let head: serde_json::Value =
             serde_json::from_str(&request_head(&argv, None, &vars, None, None).unwrap()).unwrap();
         assert_eq!(head["argv"], serde_json::json!(argv));
-        assert_eq!(head["caller"]["SPIRA_CZAR_STAGE_DEADLOCK"], "act");
+        assert_eq!(head["caller"]["BEAD_STATUTE_CONSIDERED"], "law-x");
         assert!(head.get("len").is_none(), "no body, no len");
         let head: serde_json::Value =
             serde_json::from_str(&request_head(&argv, Some(4), &vars, None, None).unwrap())

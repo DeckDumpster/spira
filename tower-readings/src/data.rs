@@ -143,7 +143,6 @@ pub struct SweepData {
     pub failed_invocations: BTreeMap<String, String>,
     pub failed_unit_names: String,
     pub failed_units_warn_mins: i64,
-    pub czar_block: String,
     pub lapsed: Lapsed,
     pub lapsed_now: String,
     pub guard_block: String,

@@ -55,7 +55,7 @@ pub fn label_to_lane(label: &str) -> Option<Lane> {
     serde_json::from_value(serde_json::Value::String(label.to_string())).ok()
 }
 
-/// The configured spelling of a lane (`Lane::MimirSweep` -> `"mimir-sweep"`) — the
+/// The configured spelling of a lane (`Lane::Spike` -> `"spike"`) — the
 /// inverse of [`label_to_lane`], read from the same typed source rather than a literal
 /// copied here (which `literal-lint` refuses outside `schema.sh`/`conf.sh`).
 pub fn lane_label(lane: Lane) -> String {
@@ -1267,8 +1267,6 @@ mod tests {
 
     // -- repositories (spira-config's own converter — see DESIGN.md "Decisions") --------
 
-    // literal-ok: test fixture mirroring the lane vocabulary's shipped spelling
-    const MIMIR: &str = "mimir-sweep";
     // literal-ok: test fixture mirroring schema.sh's shipped default for `no_loop`
     const NO_LOOP: &str = "no-loop";
 
@@ -1310,18 +1308,11 @@ mod tests {
         assert_eq!(repos["testrepo"].lanes, vec![Lane::Plan]);
         assert_eq!(
             repos["dev-repo"].lanes,
-            vec![Lane::Plan, Lane::Incident, Lane::Groom, Lane::Spike]
+            vec![Lane::Plan, Lane::Incident, Lane::Spike]
         );
         assert_eq!(
             repos["self-repo"].lanes,
-            vec![
-                Lane::Plan,
-                Lane::Incident,
-                Lane::Groom,
-                Lane::Spike,
-                Lane::MimirSweep,
-                Lane::CzarTrigger
-            ]
+            vec![Lane::Plan, Lane::Incident, Lane::Spike]
         );
     }
 
@@ -1346,10 +1337,7 @@ mod tests {
         for (label, lane) in [
             ("plan", Lane::Plan),
             ("incident", Lane::Incident),
-            ("groom", Lane::Groom),
-            (MIMIR, Lane::MimirSweep),
             ("spike", Lane::Spike),
-            ("czar-trigger", Lane::CzarTrigger),
         ] {
             assert_eq!(label_to_lane(label), Some(lane));
             assert_eq!(lane_label(lane), label);
@@ -1368,7 +1356,7 @@ mod tests {
 
     fn repo_map_fixture() -> BTreeMap<String, RepoSection> {
         repos_by_name(
-            "dev-repo  | /tmp/dev  | push | origin/main | | true | develop\nself-repo | /tmp/self | push | origin/main | | true | self\n",
+            "dev-repo  | /tmp/dev  | push | origin/main | | true | consume\nself-repo | /tmp/self | push | origin/main | | true | self\n",
         )
     }
 
@@ -1376,18 +1364,18 @@ mod tests {
     #[test]
     fn lane_check_admits_self_repo_for_any_partition() {
         let repos = repo_map_fixture();
-        let result = lane_check(&format!("testscope,{MIMIR}"), "self-repo", &repos, false);
+        let result = lane_check("testscope,spike", "self-repo", &repos, false);
         assert!(matches!(result, LaneCheck::Admitted));
     }
 
     #[test_id(tda1lzo)]
     #[test]
-    fn lane_check_refuses_mimir_on_a_develop_repo() {
+    fn lane_check_refuses_a_lane_the_repo_does_not_admit() {
         let repos = repo_map_fixture();
-        match lane_check(&format!("testscope,{MIMIR}"), "dev-repo", &repos, false) {
+        match lane_check("testscope,spike", "dev-repo", &repos, false) {
             LaneCheck::Refused(msg) => {
                 assert!(msg.contains("dev-repo"));
-                assert!(msg.contains(MIMIR));
+                assert!(msg.contains("spike"));
                 assert!(msg.contains("admitted lanes"));
                 assert!(msg.contains("SPIRA_BEAD_LANE_OVERRIDE"));
             }
@@ -1399,7 +1387,7 @@ mod tests {
     #[test]
     fn lane_check_override_admits_everything() {
         let repos = repo_map_fixture();
-        let result = lane_check(&format!("testscope,{MIMIR}"), "dev-repo", &repos, true);
+        let result = lane_check("testscope,spike", "dev-repo", &repos, true);
         assert!(matches!(result, LaneCheck::Admitted));
     }
 
@@ -1458,7 +1446,7 @@ mod tests {
     // -- lint judge -------------------------------------------------------------------------
 
     // literal-ok: test fixture partition vocabulary, mirroring the bash suite's own PART
-    const PART: &str = "plan mimir-sweep spike czar-trigger incident groom";
+    const PART: &str = "plan spike incident";
 
     #[test_id(tk8pj6e)]
     #[test]

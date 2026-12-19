@@ -8,7 +8,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::SystemTime;
 
 /// When each held value was computed, never a change of it.
-pub const COMPUTED_AT_KEYS: &[&str] = &["SP_CZAR_AT"];
+pub const COMPUTED_AT_KEYS: &[&str] = &[];
 
 pub struct Windowed<I> {
     last: Option<(I, Kv)>,

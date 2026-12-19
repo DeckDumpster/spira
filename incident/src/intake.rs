@@ -1717,7 +1717,7 @@ mod tests {
             );
         }
     }
-    const LIVE_MAP: &str = "spira | /r/spira | push | origin/main | | true | plan,groom,spike,incident\ndumpstar | /r/dumpstar | push | origin/main | | true | plan\n";
+    const LIVE_MAP: &str = "spira | /r/spira | push | origin/main | | true | plan,spike,incident\ndumpstar | /r/dumpstar | push | origin/main | | true | plan\n";
 
     /// Raise and file one event through a door that judges as the live one does.
     fn file_one_event(tag: &str, reference: &str, repo: Option<&str>) -> FakeBd {
@@ -1782,7 +1782,7 @@ mod tests {
         let map = dir.join("repos.psv");
         std::fs::write(
             &map,
-            "spira|/s|queue.local|main|||incident\ndumpstar|/d|queue.local|main|||groom\n",
+            "spira|/s|queue.local|main|||incident\ndumpstar|/d|queue.local|main|||spike\n",
         )
         .unwrap();
         env.repo_map = Some(map);
@@ -1799,7 +1799,7 @@ mod tests {
             "red",
             b"p".to_vec()
         ));
-        assert_eq!(bd.incidents.only().lanes.as_deref(), Some("groom"));
+        assert_eq!(bd.incidents.only().lanes.as_deref(), Some("spike"));
     }
 
     #[test_id(ticbah7)]

@@ -2270,7 +2270,7 @@ fn record_span(spans: Option<&spira_otel::Sink>, call: &spira_otel::Call) {
 pub const TOOL_DEADLINE: Duration = Duration::from_secs(305);
 
 /// The request's deadline: the configured default, for every store call but a `watch`, which keeps its own hold. `work`'s lane verbs are
-/// batch jobs this service brokers, not calls: they run a harness tool (groomer sweep, bead
+/// batch jobs this service brokers, not calls: they run a harness tool (bead
 /// filing, mail) for the dwarf, and keep the bound they had.
 pub(crate) fn request_deadline(argv: &[String], deadlines: &Deadlines) -> Duration {
     match argv.first().map(String::as_str) {
