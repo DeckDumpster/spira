@@ -68,13 +68,11 @@ impl Delta {
     }
 
     pub fn parse(text: &str) -> Result<Delta, String> {
-        let d = Self::parse_unchecked(text)?;
+        let mut d = Self::parse_unchecked(text)?;
         if let Some(k) = d.removed.iter().find(|k| d.added.contains_key(*k)) {
             return Err(format!("{k} is both added and removed"));
         }
-        if let Some(k) = d.removed.iter().find(|k| d.replaced.contains_key(*k)) {
-            return Err(format!("{k} is both replaced and removed"));
-        }
+        d.replaced.retain(|k, _| !d.removed.contains(k));
         Ok(d)
     }
 
