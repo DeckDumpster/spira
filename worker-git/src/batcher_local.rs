@@ -69,6 +69,11 @@ pub fn leg(name: &str, input: &str) -> Result<Leg, String> {
 /// The store's rounds of `repo`, read through a private projection: refreshing the shared
 /// watched one would drop its held bead rows.
 pub fn fresh_rounds(repo: &str) -> Result<Vec<io::OpenRound>, String> {
+    fresh_rounds_at(repo, 0)
+}
+
+/// [`fresh_rounds`], each round aged against `now` (epoch seconds).
+pub fn fresh_rounds_at(repo: &str, now: u64) -> Result<Vec<io::OpenRound>, String> {
     let views = spira_store::lc_call::LcClient::configured()
         .and_then(store_view::Projection::configured)?;
     let view = views
@@ -79,7 +84,7 @@ pub fn fresh_rounds(repo: &str) -> Result<Vec<io::OpenRound>, String> {
         .value
         .rounds
         .iter()
-        .map(|r| io::open_round_of(r, 0))
+        .map(|r| io::open_round_of(r, now))
         .collect())
 }
 
