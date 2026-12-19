@@ -1251,43 +1251,44 @@ pub fn corpus(p: &Ports, input: &str) -> Result<String, String> {
         &leg.batch,
     );
     let started = start_unit(p.units, bl::NAME, &leg.unit, argv, home_vars(&env), None)?;
-    start_seeds(&env, &repo, &leg);
+    start_seeds(p, &env, &leg);
     Ok(started)
 }
 
-/// The round's seeded runs play on a thread beside its suites; [`seeds_gated`] holds the certify leg for the result.
-fn start_seeds(env: &Env, repo: &io::Repo, leg: &Leg) {
+/// The round's seeded runs play in a unit of their own beside its suites; [`seeds_gated`] holds
+/// the certify leg for the verdict file the unit writes.
+fn start_seeds(p: &Ports, env: &Env, leg: &Leg) {
     if leg.batch.is_empty() || leg.wt.is_empty() || leg.base.is_empty() {
         return;
     }
-    let (file, wt) = (seeds_file(env, &leg.batch), PathBuf::from(&leg.wt));
-    let Ok(head) = io::head_of(&wt) else { return };
+    let file = seeds::verdict_file(&env.run, &leg.batch);
+    let Ok(head) = io::head_of(Path::new(&leg.wt)) else {
+        return;
+    };
     if file.exists() || std::fs::create_dir_all(file.parent().unwrap_or(&file)).is_err() {
         return;
     }
     if std::fs::write(&file, format!("playing {head}\n")).is_err() {
         return;
     }
-    let (env, repo, base, batch) = (
-        env.clone(),
-        repo.clone(),
+    let Ok(batcher) = spira_config::release_env::tool("batcher") else {
+        return;
+    };
+    let argv = vec![
+        batcher,
+        "seeds".into(),
+        leg.repo.clone(),
+        "--wt".into(),
+        leg.wt.clone(),
+        "--base".into(),
         leg.base.clone(),
+        "--batch".into(),
         leg.batch.clone(),
-    );
-    std::thread::spawn(move || {
-        let said = match seeds::before_landing(&env, &repo, &wt, &base, &batch) {
-            Ok(()) => format!("ok {head}\n"),
-            Err(red) => format!("red {head}\n{red}\n"),
-        };
-        let tmp = file.with_extension("seeds.tmp");
-        if std::fs::write(&tmp, said).is_ok() {
-            let _ = std::fs::rename(&tmp, &file);
-        }
-    });
-}
-
-fn seeds_file(env: &Env, batch: &str) -> PathBuf {
-    env.run.join("rounds").join(format!("{batch}.seeds"))
+        "--round-vm".into(),
+        env.round_vm.display().to_string(),
+    ];
+    let key = format!("{}.seeds", leg.unit);
+    let _ = start_scope(p.units, bl::NAME, &key, argv, home_vars(env), None);
 }
 
 fn gate_script(wall: u64) -> String {
@@ -1314,7 +1315,12 @@ fn seeds_gated(env: &Env, leg: &Leg, argv: Vec<String>) -> Vec<String> {
     ["sh", "-c", &script, "seeds"]
         .map(str::to_string)
         .into_iter()
-        .chain([seeds_file(env, &leg.batch).display().to_string(), head])
+        .chain([
+            seeds::verdict_file(&env.run, &leg.batch)
+                .display()
+                .to_string(),
+            head,
+        ])
         .chain(argv)
         .collect()
 }
@@ -1465,8 +1471,7 @@ pub fn rebase_stale(p: &Ports, input: &str) -> Result<String, String> {
 /// `queue round certify <batch> <repo>`, as a unit: the repo's own testenv or the gate.
 pub fn certify(p: &Ports, input: &str) -> Result<String, String> {
     let (env, leg) = ((p.env)()?, leg(bl::CERTIFY, input)?);
-    let repo = repo_of(p, &env, &leg)?;
-    start_seeds(&env, &repo, &leg);
+    start_seeds(p, &env, &leg);
     let argv = seeds_gated(
         &env,
         &leg,
