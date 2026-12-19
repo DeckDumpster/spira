@@ -919,67 +919,13 @@ pub fn base_fail_event(repo: &str, suites: &[Id]) -> Event {
 }
 
 /// The body of the incident filed for a base-red or an unattributable local red: same shape
-/// as judgement_body (repo, where, suites, evidence), but with no member list — a base fail
+/// as a round red (repo, branch, suites, evidence), but with no member list — a base fail
 /// has no round member to name, and an unattributed red names none by definition.
 pub fn base_fail_body(repo: &str, round_branch: &str, suites: &[Id], evidence: &str) -> String {
     format!(
         "Repo: {repo}\nRound branch: {round_branch}\nFailing suite(s): {}\nEvidence: {evidence}\n",
         suites.join(", ")
     )
-}
-
-// ---------------------------------------------------------------------------------------
-// Judgement: a red the corpus or CI produced that this crate cannot resolve mechanically —
-// re-run already happened (classify), delete-if-it-flips already didn't apply. What is left
-// is Scope C: pin it to a member, fix it, sequence it behind a dependency, or revert main.
-// That authority belongs to the called persona (sp-47kq1), not this crate; this core only
-// says when a call is warranted and what the called dwarf needs to start.
-// ---------------------------------------------------------------------------------------
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RedSource {
-    /// The full local corpus, run before a PR ever opens.
-    Local,
-    /// CI on an already-opened, batcher-owned PR (the producer is verdict.sh, sp-lomk3).
-    Ci,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Judgement {
-    pub source: RedSource,
-    pub suites: Vec<Id>,
-}
-
-/// Every suite still DoubleRed after `classify`'s own re-run is a judgement call: re-run
-/// already happened, so a flip would have shown up as `Flip`, not this.
-pub fn judgement_for(verdicts: &[SuiteVerdict]) -> Option<Judgement> {
-    let suites: Vec<Id> = verdicts
-        .iter()
-        .filter(|v| v.classification == Classification::DoubleRed)
-        .map(|v| v.name.clone())
-        .collect();
-    if suites.is_empty() {
-        None
-    } else {
-        Some(Judgement {
-            source: RedSource::Local,
-            suites,
-        })
-    }
-}
-
-/// A CI-only red: the local corpus was green (or this member skipped it), CI came back red
-/// on the batch PR anyway. `red_suites` is read off CI by the caller (verdict.sh, sp-lomk3);
-/// this core only says what judgement looks like once it arrives.
-pub fn judgement_for_ci(red_suites: &[Id]) -> Option<Judgement> {
-    if red_suites.is_empty() {
-        None
-    } else {
-        Some(Judgement {
-            source: RedSource::Ci,
-            suites: red_suites.to_vec(),
-        })
-    }
 }
 
 /// Identity of a round for hold purposes: the same members at the same tips, whatever order
@@ -1004,10 +950,6 @@ pub fn integration_fix_message(fixes: &[&str], members: &[Id]) -> String {
     )
 }
 
-/// The body of the bead filed for the called dwarf: everything a person doing this by hand
-/// on 2026-09-24 had in front of them — repo, where the red was seen, which suites, which
-/// members were in the round (a double-red's culprit is one of these), and where the
-/// evidence lives (a local results dir, or a CI run link once sp-lomk3 supplies one).
 // ---------------------------------------------------------------------------------------
 // Terminal gate (sp-828tp, epic sp-hq9x8): the one check both queue.forge's PR-open and
 // queue.local's land-local finish run before a round is allowed to leave this box. Nothing
@@ -1056,22 +998,6 @@ pub fn terminal_ready(
         return Err(Refusal::BinsMissing);
     }
     Ok(())
-}
-
-pub fn judgement_body(repo: &str, j: &Judgement, members: &[Id], evidence: &str) -> String {
-    let members_line = if members.is_empty() {
-        "(none)".to_string()
-    } else {
-        members.join(", ")
-    };
-    let where_ = match j.source {
-        RedSource::Local => "local corpus (pre-PR)",
-        RedSource::Ci => "CI (batcher-owned batch PR)",
-    };
-    format!(
-        "Repo: {repo}\nSource: {where_}\nFailing suite(s): {}\nRound member(s): {members_line}\nEvidence: {evidence}\n",
-        j.suites.join(", ")
-    )
 }
 
 #[cfg(test)]

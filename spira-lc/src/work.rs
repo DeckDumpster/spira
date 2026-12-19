@@ -3930,19 +3930,11 @@ pub const ALLOW: &[(&str, &[&str])] = &[
     // Writes to other beads.
     (
         "note-on",
-        &[
-            "groomer",
-            "czar",
-            "mimir",
-            "batcher",
-            "warden",
-            "reconciler",
-            "strand",
-        ],
+        &["groomer", "czar", "mimir", "warden", "reconciler", "strand"],
     ),
-    ("label-add", &["groomer", "batcher", "mimir"]),
-    ("label-remove", &["groomer", "batcher"]),
-    ("dep-add", &["groomer", "batcher", "czar", "warden"]),
+    ("label-add", &["groomer", "mimir"]),
+    ("label-remove", &["groomer"]),
+    ("dep-add", &["groomer", "czar", "warden"]),
     ("relate", &["groomer"]),
     ("reopen", &["groomer", "czar", "mimir"]),
     ("close-other", &["czar"]),
@@ -3953,7 +3945,6 @@ pub const ALLOW: &[(&str, &[&str])] = &[
             "mimir",
             "czar",
             "groomer",
-            "batcher",
             "warden",
             "reconciler",
             "strand",
@@ -4247,15 +4238,10 @@ fn flatten(flags: &[(String, Option<String>)]) -> Vec<String> {
 
 /// The mail display name a persona sends as (`From: <name> <persona@spira>`).
 pub fn display_name(actor: &str) -> String {
-    match actor {
-        "batcher" => "Judge".to_string(),
-        _ => {
-            let mut c = actor.chars();
-            c.next()
-                .map(|f| f.to_uppercase().chain(c).collect())
-                .unwrap_or_default()
-        }
-    }
+    let mut c = actor.chars();
+    c.next()
+        .map(|f| f.to_uppercase().chain(c).collect())
+        .unwrap_or_default()
 }
 
 /// The label a lane verb never adds or removes: poison is lifted only by `groom unpoison`
@@ -10174,7 +10160,7 @@ mod tests {
             .is_err(),
             "the sender is the broker's"
         );
-        assert_eq!(display_name("batcher"), "Judge");
+        assert_eq!(display_name("czar"), "Czar");
     }
 
     /// sp-v62vn follow-up: a restricted model asks through `work ask`; a question from a

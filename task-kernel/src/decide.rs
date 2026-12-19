@@ -2028,9 +2028,9 @@ mod tests {
             .unwrap()
             .join("testlib/complete.toml");
         let doc = std::fs::read_to_string(complete).unwrap().replacen(
-            "[persona.batcher]\n",
+            "[persona.builder]\n",
             &format!(
-                "[persona.batcher]\nsign_ins = \"claude:{}\"\n",
+                "[persona.builder]\nsign_ins = \"claude:{}\"\n",
                 account.display()
             ),
             1,

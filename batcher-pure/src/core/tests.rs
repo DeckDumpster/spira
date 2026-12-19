@@ -1254,79 +1254,6 @@ fn a_full_round_from_trigger_through_pr_record() {
     );
 }
 
-// -- Judgement: when the crate cannot resolve a red mechanically, call the persona --------
-
-#[test_id(ted71zc)]
-#[test]
-fn judgement_for_is_none_when_nothing_survives_the_rerun_as_double_red() {
-    let first = vec![
-        suite("test-flaky", SuiteOutcome::Red, &[]),
-        suite("test-fine", SuiteOutcome::Green, &[]),
-    ];
-    let rerun = vec![suite("test-flaky", SuiteOutcome::Green, &[])];
-    let verdicts = classify(&first, &rerun);
-    assert_eq!(judgement_for(&verdicts), None);
-}
-
-#[test_id(tyzbh18)]
-#[test]
-fn judgement_for_names_every_surviving_double_red() {
-    let first = vec![
-        suite("test-a", SuiteOutcome::Red, &["a failed"]),
-        suite("test-b", SuiteOutcome::Red, &["b failed"]),
-        suite("test-c", SuiteOutcome::Green, &[]),
-    ];
-    let verdicts = classify(&first, &[]); // nothing re-run: fails closed to DoubleRed (B)
-    let j = judgement_for(&verdicts).expect("two suites are still red after the re-run");
-    assert_eq!(j.source, RedSource::Local);
-    assert_eq!(j.suites, vec!["test-a".to_string(), "test-b".to_string()]);
-}
-
-#[test_id(t08xolp)]
-#[test]
-fn judgement_for_ci_is_none_on_an_empty_red_list() {
-    assert_eq!(judgement_for_ci(&[]), None);
-}
-
-#[test_id(tqp9nmi)]
-#[test]
-fn judgement_for_ci_wraps_the_suites_ci_reported_red() {
-    let j = judgement_for_ci(&["test-x".to_string()]).expect("ci reported a red suite");
-    assert_eq!(j.source, RedSource::Ci);
-    assert_eq!(j.suites, vec!["test-x".to_string()]);
-}
-
-#[test_id(tnb9m3c)]
-#[test]
-fn judgement_body_carries_repo_suites_members_and_evidence() {
-    let j = Judgement {
-        source: RedSource::Local,
-        suites: vec!["test-real".into()],
-    };
-    let body = judgement_body(
-        "spira",
-        &j,
-        &["sp-a".to_string(), "sp-x".to_string()],
-        "run/batch-results/spira-123",
-    );
-    assert!(body.contains("Repo: spira"));
-    assert!(body.contains("local corpus"));
-    assert!(body.contains("test-real"));
-    assert!(body.contains("sp-a, sp-x"));
-    assert!(body.contains("run/batch-results/spira-123"));
-}
-
-#[test_id(t3yf7jy)]
-#[test]
-fn judgement_body_renders_no_members_explicitly() {
-    let j = Judgement {
-        source: RedSource::Local,
-        suites: vec!["test-real".into()],
-    };
-    let body = judgement_body("spira", &j, &[], "evidence");
-    assert!(body.contains("Round member(s): (none)"));
-}
-
 /// The recorded round 1 of 2026-09-24 (concierge-as-batcher-2026-09-24.md, "What the first
 /// two rounds actually found"): 481 suites against 17 certified branches, 21 minutes at
 /// width 8, **3 red, all red again on the re-run, so none were flip-floppers**:
@@ -1342,7 +1269,7 @@ fn judgement_body_renders_no_members_explicitly() {
 ///   lands. Reopened and made to depend on `sp-qvjzb` by hand.
 ///
 /// `test_ahead_of_code` (design Section E) did not exist at the time — all three were
-/// resolved by a person. Replayed today, `judgement_for` still flags all three by name, and
+/// resolved by a person. Replayed today, `classify` still flags all three by name, and
 /// only the third names a dependency, which `test_ahead_of_code` now sequences behind.
 #[test_id(t5r904c)]
 #[test]
@@ -1367,10 +1294,6 @@ fn round_1s_three_double_reds_are_flagged_for_judgement_and_resolve_like_what_wa
             Classification::DoubleRed
         );
     }
-
-    let j = judgement_for(&verdicts).expect("round 1 has three surviving double-reds");
-    assert_eq!(j.source, RedSource::Local);
-    assert_eq!(j.suites.len(), 3);
 
     for (suite_name, assertion) in round1 {
         let own = vec![suite(suite_name, SuiteOutcome::Red, &[assertion])];

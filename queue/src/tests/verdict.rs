@@ -436,9 +436,8 @@ fn publish_red_files_one_fix_forward_and_marks_the_head() {
     assert!(t
         .out()
         .contains("verdict spira: publish PR 77 red — filed fix-forward sp-fix1"));
-    // never a reopen, never judgement
+    // never a reopen, never a mender
     assert!(!t.lib.has("bead_reopen") && !t.lc.has("abandon-batch"));
-    assert!(!has_call(&t.scripts.calls, "judgement-ci"));
 }
 
 #[test_id(tl2av3o)]
@@ -774,15 +773,9 @@ fn step_on_queue_local_settles_a_green_publish_before_publishing_again() {
 const NEXTEST_RED: &str = "red\nfailed-step: gate / Run tests\nrun-url: http://r/77\nstep-log:         FAIL [   0.412s] (957/957) demo::it a_test\nstep-log:      Summary [ 60.0s] 957 tests run: 956 passed, 1 failed, 0 skipped\nstep-log:         FAIL [   0.412s] (957/957) demo::it a_test\n";
 
 fn flip_world() -> T {
-    let mut t = T::new(LandMode::Queue);
+    let t = T::new(LandMode::Queue);
     t.submitted(&["sp-a", "sp-b"]);
-    batch(&t);
-    t.lib.s.batcher_bin = Some(PathBuf::from("batcher"));
-    *t.scripts.judgement.borrow_mut() = RunOut {
-        rc: 0,
-        out: "id=sp-j1\n".into(),
-        err: String::new(),
-    };
+    lc_batch(&t);
     *t.forge.run.borrow_mut() = Some("77".into());
     t
 }
@@ -809,7 +802,6 @@ fn a_test_only_red_gets_the_flip_rerun_before_anyone_is_judged_or_ejected() {
         "{}",
         record(&t)
     );
-    assert!(!has_call(&t.scripts.calls, "judgement-ci"));
     assert!(!t.lc.has("eject-member"), "{:?}", t.lc.calls.borrow());
     assert!(!has_call(&t.forge.calls, "pr-close"));
 }
@@ -976,22 +968,13 @@ fn a_pr_merged_on_a_green_flip_rerun_still_files_its_fix_beads_before_it_lands()
 
 #[test_id(t42d827)]
 #[test]
-fn a_flip_rerun_that_is_red_again_goes_to_judgement_as_red_twice_and_is_not_rerun() {
+fn a_flip_rerun_that_is_red_again_goes_to_its_mender_and_is_not_rerun() {
     let t = flip_world();
     let red = format!("{NEXTEST_RED}run-id: 77\n");
     assert_eq!(pass_on(&t, &red), 0, "{}", t.err());
     assert_eq!(pass_on(&t, &red), 0, "{}", t.err());
     assert_eq!(count(&t.forge.calls, "workflow-rerun"), 1);
-    assert_eq!(count(&t.scripts.calls, "judgement-ci"), 1);
-    let j = t
-        .scripts
-        .calls
-        .borrow()
-        .iter()
-        .find(|c| c.starts_with("judgement-ci"))
-        .cloned()
-        .unwrap();
-    assert!(j.contains("red twice on the same run 77"), "{j}");
+    assert_eq!(red_forge_creates(&t).len(), 1);
     assert!(
         t.lib
             .calls
@@ -1005,7 +988,7 @@ fn a_flip_rerun_that_is_red_again_goes_to_judgement_as_red_twice_and_is_not_reru
 
 #[test_id(txsdt2g)]
 #[test]
-fn a_red_with_more_failures_than_the_flip_cap_or_unnamed_ones_is_judged_without_a_rerun() {
+fn a_red_with_more_failures_than_the_flip_cap_or_unnamed_ones_goes_to_its_mender_without_a_rerun() {
     let four: String = (0..4)
         .map(|n| format!("step-log: FAILED t.py::t{n} - x\n"))
         .collect();
@@ -1025,7 +1008,7 @@ fn a_red_with_more_failures_than_the_flip_cap_or_unnamed_ones_is_judged_without_
         let t = flip_world();
         assert_eq!(pass_on(&t, &format!("red\n{log}")), 0, "{}", t.err());
         assert_eq!(count(&t.forge.calls, "workflow-rerun"), 0, "{log}");
-        assert_eq!(count(&t.scripts.calls, "judgement-ci"), 1, "{log}");
+        assert_eq!(red_forge_creates(&t).len(), 1, "{log}");
     }
 }
 
@@ -1053,7 +1036,6 @@ fn a_rebuild_on_a_moved_base_gives_the_new_head_its_own_flip_rerun() {
     assert!(!record(&t).contains("flip_"), "{}", record(&t));
     assert_eq!(pass_on(&t, NEXTEST_RED), 0, "{}", t.err());
     assert_eq!(count(&t.forge.calls, "workflow-rerun 77 --flip"), 2);
-    assert!(!has_call(&t.scripts.calls, "judgement-ci"));
 }
 
 fn rebuild_world() -> T {
@@ -1690,64 +1672,41 @@ fn a_moved_base_already_carrying_a_member_closes_and_lands_that_member() {
 
 #[test_id(to9a2i1)]
 #[test]
-fn red_calls_judgement_once_with_the_suites_and_the_run() {
-    let mut t = T::new(LandMode::Queue);
-    batch(&t);
-    t.lib.s.batcher_bin = Some(PathBuf::from("batcher"));
-    *t.scripts.judgement.borrow_mut() = RunOut {
-        rc: 0,
-        out: "filed\nid=sp-j1\n".into(),
-        err: String::new(),
-    };
+fn red_calls_a_mender_once_per_suite_and_records_it() {
+    let t = T::new(LandMode::Queue);
+    lc_batch(&t);
     t.forge.status.borrow_mut().push(Some("red\nred-suite: test-b.sh\nred-suite: test-a.sh\nred-suite: test-b.sh\nrun-url: http://r/5\n".into()));
     assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
-    let j = t
-        .scripts
-        .calls
-        .borrow()
-        .iter()
-        .find(|c| c.starts_with("judgement-ci"))
-        .cloned()
-        .unwrap();
+    assert_eq!(red_forge_creates(&t).len(), 2, "{}", t.out());
     assert!(
-        j.starts_with(
-            "judgement-ci batcher spira test-b.sh,test-a.sh sp-a,sp-b PR 12 — http://r/5 home="
-        ),
-        "{j}"
+        record(&t).ends_with("mender=sp-fix1,sp-fix1\n"),
+        "{}",
+        record(&t)
     );
-    assert!(record(&t).ends_with("judgement=sp-j1\n"));
     assert!(t.out().contains(
-        "verdict spira: PR 12 red (test-b.sh,test-a.sh) — batcher-owned, called judgement (sp-j1)"
+        "verdict spira: PR 12 red (test-b.sh,test-a.sh) — batcher-owned, called mender (sp-fix1,sp-fix1)"
     ));
-    // the PR and its members are left exactly as they are
     assert!(
         !has_call(&t.forge.calls, "pr-close")
             && !t.lc.has("abandon-batch")
             && !t.lib.has("bead_reopen")
     );
-    // the next pass does not call twice
     t.forge
         .status
         .borrow_mut()
         .push(Some("red\nred-suite: test-a.sh\n".into()));
     assert_eq!(t.run(&["verdict", "spira"]), 0);
-    assert_eq!(count(&t.scripts.calls, "judgement-ci"), 1);
-    assert!(t
-        .out()
-        .contains("verdict spira: PR 12 red — batcher-owned, judgement already called (sp-j1)"));
+    assert_eq!(red_forge_creates(&t).len(), 2);
+    assert!(t.out().contains(
+        "verdict spira: PR 12 red — batcher-owned, mender already called (sp-fix1,sp-fix1)"
+    ));
 }
 
 #[test_id(tbhqbta)]
 #[test]
 fn a_red_batch_bars_every_member_tip_until_an_abandon_or_an_eject_attributes_it() {
-    let mut t = T::new(LandMode::Queue);
-    batch(&t);
-    t.lib.s.batcher_bin = Some(PathBuf::from("batcher"));
-    *t.scripts.judgement.borrow_mut() = RunOut {
-        rc: 0,
-        out: "filed\nid=sp-j1\n".into(),
-        err: String::new(),
-    };
+    let t = T::new(LandMode::Queue);
+    lc_batch(&t);
     t.forge
         .status
         .borrow_mut()
@@ -1764,14 +1723,8 @@ fn a_red_batch_bars_every_member_tip_until_an_abandon_or_an_eject_attributes_it(
 #[test_id(todno2f)]
 #[test]
 fn a_red_forge_batch_calls_a_mender_per_red_suite_once() {
-    let mut t = T::new(LandMode::Queue);
+    let t = T::new(LandMode::Queue);
     lc_batch(&t);
-    t.lib.s.batcher_bin = Some(PathBuf::from("batcher"));
-    *t.scripts.judgement.borrow_mut() = RunOut {
-        rc: 0,
-        out: "id=sp-j1\n".into(),
-        err: String::new(),
-    };
     t.forge.status.borrow_mut().push(Some(
         "red\nred-suite: test-b.sh\nred-suite: test-a.sh\n".into(),
     ));
@@ -1812,13 +1765,7 @@ fn red_forge_creates(t: &T) -> Vec<String> {
         .collect()
 }
 
-fn red_forge_run(t: &mut T) {
-    t.lib.s.batcher_bin = Some(PathBuf::from("batcher"));
-    *t.scripts.judgement.borrow_mut() = RunOut {
-        rc: 0,
-        out: "id=sp-j1\n".into(),
-        err: String::new(),
-    };
+fn red_forge_run(t: &T) {
     t.forge
         .status
         .borrow_mut()
@@ -1828,40 +1775,34 @@ fn red_forge_run(t: &mut T) {
 
 #[test_id(tdqvo0c)]
 #[test]
-fn a_one_member_red_forge_batch_files_no_mend() {
-    let mut t = T::new(LandMode::Queue);
+fn a_one_member_red_forge_batch_files_a_mend_and_returns_no_member_without_its_verdict() {
+    let t = T::new(LandMode::Queue);
     t.open_record("pr=12\nhead=h1\nbase=b0\nmembers=sp-a:ta\nopened=500\nbranch=spira/queue/x\nowner=batcher\nbatch_id=spira-1\nversion=3\n");
     t.git.set("origin/main", "b0");
-    red_forge_run(&mut t);
-    assert!(
-        red_forge_creates(&t).is_empty(),
-        "{:?}",
-        red_forge_creates(&t)
-    );
+    red_forge_run(&t);
+    assert_eq!(red_forge_creates(&t).len(), 1, "{}", t.out());
+    assert!(!t.lc.has("return"), "{:?}", t.lc.calls.borrow());
+    assert!(!has_call(&t.forge.calls, "pr-close"));
 }
 
 #[test_id(t6364cr)]
 #[test]
-fn a_red_forge_batch_with_a_member_in_rework_files_no_mend() {
-    let mut t = T::new(LandMode::Queue);
+fn a_red_forge_batch_with_a_member_in_rework_files_a_mend() {
+    let t = T::new(LandMode::Queue);
     lc_batch(&t);
     t.lc.bead_rows
         .borrow_mut()
         .insert("sp-a".into(), ("REWORK".into(), "3".into()));
-    red_forge_run(&mut t);
-    assert!(
-        red_forge_creates(&t).is_empty(),
-        "{:?}",
-        red_forge_creates(&t)
-    );
+    red_forge_run(&t);
+    assert_eq!(red_forge_creates(&t).len(), 1, "{}", t.out());
 }
 
 #[test_id(ti4d603)]
 #[test]
 fn a_multi_member_red_forge_batch_files_one_mend_carrying_the_repo_label() {
-    let mut t = T::new(LandMode::Queue);
+    let t = T::new(LandMode::Queue);
     lc_batch(&t);
-    red_forge_run(&mut t);
+    red_forge_run(&t);
     let made = red_forge_creates(&t);
     assert_eq!(made.len(), 1, "{made:?}");
     assert!(made[0].contains(",repo:spira "), "{made:?}");
@@ -1870,15 +1811,9 @@ fn a_multi_member_red_forge_batch_files_one_mend_carrying_the_repo_label() {
 #[test_id(t4mjwo2)]
 #[test]
 fn a_red_forge_batch_starts_its_pass_before_the_failed_event_because_its_row_is_open() {
-    let mut t = T::new(LandMode::Queue);
+    let t = T::new(LandMode::Queue);
     lc_batch(&t);
     *t.lc.batch_view.borrow_mut() = Some(("OPEN".into(), 3, 0, String::new()));
-    t.lib.s.batcher_bin = Some(PathBuf::from("batcher"));
-    *t.scripts.judgement.borrow_mut() = RunOut {
-        rc: 0,
-        out: "id=sp-j1\n".into(),
-        err: String::new(),
-    };
     t.forge.status.borrow_mut().push(Some(
         "red\nred-suite: test-a.sh\nred-suite: test-b.sh\n".into(),
     ));
@@ -1906,28 +1841,20 @@ fn a_red_forge_batch_starts_its_pass_before_the_failed_event_because_its_row_is_
 
 #[test_id(t0omay3)]
 #[test]
-fn a_hand_cut_batch_red_goes_to_judgement_too() {
-    // D1: verdict's own split/eject attribution is retired; owner is not consulted.
-    let mut t = T::new(LandMode::Queue);
-    t.open_record("pr=12\nhead=h1\nbase=b0\nmembers=sp-a:ta\nowner=operator\n");
-    t.lib.s.batcher_bin = Some(PathBuf::from("batcher"));
-    *t.scripts.judgement.borrow_mut() = RunOut {
-        rc: 0,
-        out: "id=sp-j2\n".into(),
-        err: String::new(),
-    };
+fn a_hand_cut_batch_red_goes_to_its_mender_too() {
+    let t = T::new(LandMode::Queue);
+    t.open_record(
+        "pr=12\nhead=h1\nbase=b0\nmembers=sp-a:ta\nowner=operator\nbatch_id=spira-1\nversion=3\n",
+    );
     t.forge
         .status
         .borrow_mut()
         .push(Some("red\nred-suite: test-a.sh\n".into()));
     assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
-    assert!(has_call(
-        &t.scripts.calls,
-        "judgement-ci batcher spira test-a.sh sp-a PR 12 home="
-    ));
+    assert_eq!(red_forge_creates(&t).len(), 1, "{}", t.out());
     assert!(
         t.out()
-            .contains("verdict spira: PR 12 red (test-a.sh) — called judgement (sp-j2)"),
+            .contains("verdict spira: PR 12 red (test-a.sh) — called mender (sp-fix1)"),
         "{}",
         t.out()
     );
@@ -2250,46 +2177,27 @@ fn a_lint_red_naming_no_members_file_is_still_a_setup_red() {
 #[test_id(tojnq8l)]
 #[test]
 fn a_pytest_failure_with_no_annotations_is_a_test_red_not_a_setup_red() {
-    let mut t = T::new(LandMode::Queue);
-    batch(&t);
-    t.lib.s.batcher_bin = Some(PathBuf::from("batcher"));
-    *t.scripts.judgement.borrow_mut() = RunOut {
-        rc: 0,
-        out: "id=sp-j3\n".into(),
-        err: String::new(),
-    };
+    let t = T::new(LandMode::Queue);
+    lc_batch(&t);
     *t.forge.run.borrow_mut() = Some("77".into());
     *t.forge.rerun_decided.borrow_mut() = Some("run 77 is at attempt 2".into());
     t.forge.status.borrow_mut().push(Some("red\nfailed-step: gate / Run tests\nstep-log: FAILED tests/test_progress_file.py::test_x - AssertionError\nstep-log: ===== 1 failed, 9 passed in 2s =====\nstep-log: CI FAILED during step: unit\n".into()));
     assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
-    assert!(
-        has_call(
-            &t.scripts.calls,
-            "judgement-ci batcher spira tests/test_progress_file.py "
-        ),
-        "{:?}",
-        t.scripts.calls
-    );
+    assert_eq!(red_forge_creates(&t).len(), 1, "{}", t.out());
     assert_eq!(count(&t.forge.calls, "workflow-rerun 77 --flip"), 1);
     assert!(!record(&t).contains("flip_"), "{}", record(&t));
-    assert!(t.out().contains("called judgement (sp-j3)"), "{}", t.out());
+    assert!(t.out().contains("called mender (sp-fix1)"), "{}", t.out());
 }
 
 const MCP_FAILED: &str = "FAILED tests/test_mcp_tools.py::test_x - AttributeError: module 'tests.mcp_world' has no attribute 'FIXTURE'";
 
-/// `lc_batch` with sp-a's diff holding the red test's file, and a judgement the batcher can file.
+/// `lc_batch` with sp-a's diff holding the red test's file.
 fn named_red_world() -> T {
-    let mut t = T::new(LandMode::Queue);
+    let t = T::new(LandMode::Queue);
     lc_batch(&t);
     t.git
         .stat("b0", "ta", &[("tests/test_mcp_tools.py", 40, 0)]);
     t.git.stat("b0", "tb", &[("app/other.py", 1, 0)]);
-    t.lib.s.batcher_bin = Some(PathBuf::from("batcher"));
-    *t.scripts.judgement.borrow_mut() = RunOut {
-        rc: 0,
-        out: "id=sp-j4\n".into(),
-        err: String::new(),
-    };
     *t.forge.run.borrow_mut() = Some("77".into());
     *t.forge.rerun_decided.borrow_mut() = Some("run 77 is at attempt 2".into());
     t
@@ -2324,11 +2232,6 @@ fn only_sp_a_is_ejected_with(t: &T, line: &str) {
             .any(|c| c.starts_with("comment sp-a") && c.contains("Ejected") && c.contains(line)),
         "{:?}",
         t.lib.calls.borrow()
-    );
-    assert!(
-        !has_call(&t.scripts.calls, "judgement-ci"),
-        "{:?}",
-        t.scripts.calls
     );
 }
 
@@ -2412,66 +2315,37 @@ fn an_excerpts_summary_counting_more_failures_than_it_names_refuses_the_flip_rer
 
 #[test_id(tven8nm)]
 #[test]
-fn a_named_test_in_a_file_no_member_changed_is_judged_with_the_failing_line_as_evidence() {
+fn a_named_test_in_a_file_no_member_changed_goes_to_its_mender_with_no_member_ejected() {
     let t = named_red_world();
-    let long = format!(
-        "FAILED tests/test_other.py::test_long - {}",
-        "x".repeat(400)
-    );
     let line = "FAILED tests/test_other.py::test_y - boom";
-    let red = format!("red\nfailed-step: gate / Run CI\nrun-url: http://r/77\nstep-log: {line}\nstep-log: {long}\nstep-log: 2 failed, 9 passed\nfail-evidence: {line}\n");
+    let red = format!("red\nfailed-step: gate / Run CI\nrun-url: http://r/77\nstep-log: {line}\nstep-log: 2 failed, 9 passed\nfail-evidence: {line}\n");
     assert_eq!(pass_on(&t, &red), 0, "{}", t.err());
     assert!(!t.lc.has("eject-member"), "{:?}", t.lc.calls.borrow());
-    let j = t
-        .scripts
-        .calls
-        .borrow()
-        .iter()
-        .find(|c| c.starts_with("judgement-ci"))
-        .cloned()
-        .expect("judged");
-    assert!(j.contains("PR 12 — http://r/77"), "{j}");
-    assert_eq!(j.matches(line).count(), 1, "{j}");
-    let cut: String = long.chars().take(300).collect();
-    assert!(j.contains(&cut) && !j.contains(&long), "{j}");
+    assert_eq!(red_forge_creates(&t).len(), 1, "{}", t.out());
 }
 
 #[test_id(tb27b2w)]
 #[test]
-fn a_mass_failure_keeps_the_judgement_evidence_and_the_eject_comment_under_the_argument_limit() {
-    let reds = |file: &str| -> String {
-        let lines: String = (0..600)
-            .map(|n| {
-                format!(
-                    "fail-evidence: FAILED {file}::test_{n} - {}\n",
-                    "x".repeat(250)
-                )
-            })
-            .collect();
-        format!("red\nfailed-step: gate / Run CI\nstep-log: ##[error]exit 1\n{lines}")
-    };
-    for (file, call) in [
-        ("tests/test_other.py", "judgement-ci"),
-        ("tests/test_mcp_tools.py", "comment sp-a Ejected"),
-    ] {
-        let t = named_red_world();
-        assert_eq!(pass_on(&t, &reds(file)), 0, "{}", t.err());
-        let calls = if call == "judgement-ci" {
-            t.scripts.calls.borrow().clone()
-        } else {
-            t.lib.calls.borrow().clone()
-        };
-        let sent = calls
-            .iter()
-            .find(|c| c.starts_with(call))
-            .unwrap_or_else(|| panic!("{call}: {}", t.out()));
-        assert!(sent.len() < 10_000, "{call}: {}", sent.len());
-        assert!(
-            sent.contains(&format!("FAILED {file}::test_0 - ")),
-            "{call}"
-        );
-        assert!(sent.contains("more FAILED lines in the run log"), "{call}");
-    }
+fn a_mass_failure_keeps_the_eject_comment_under_the_argument_limit() {
+    let lines: String = (0..600)
+        .map(|n| {
+            format!(
+                "fail-evidence: FAILED tests/test_mcp_tools.py::test_{n} - {}\n",
+                "x".repeat(250)
+            )
+        })
+        .collect();
+    let red = format!("red\nfailed-step: gate / Run CI\nstep-log: ##[error]exit 1\n{lines}");
+    let t = named_red_world();
+    assert_eq!(pass_on(&t, &red), 0, "{}", t.err());
+    let calls = t.lib.calls.borrow().clone();
+    let sent = calls
+        .iter()
+        .find(|c| c.starts_with("comment sp-a Ejected"))
+        .unwrap_or_else(|| panic!("{}", t.out()));
+    assert!(sent.len() < 10_000, "{}", sent.len());
+    assert!(sent.contains("FAILED tests/test_mcp_tools.py::test_0 - "));
+    assert!(sent.contains("more FAILED lines in the run log"));
 }
 
 #[test_id(tok2y0r)]
@@ -2517,31 +2391,17 @@ fn an_abandoned_setup_red_carries_the_failing_lines_in_its_mail_and_pr_comment()
 #[test]
 fn a_nextest_failure_with_no_annotations_is_a_test_red_not_a_setup_red() {
     for status in ["FAIL", "TIMEOUT"] {
-        let mut t = T::new(LandMode::Queue);
+        let t = T::new(LandMode::Queue);
         t.open_record("pr=12\nhead=h1\nbase=b0\nmembers=sp-a:ta\nopened=500\nbranch=spira/queue/x\nowner=batcher\nbatch_id=spira-1\nversion=3\n");
         t.git.set("origin/main", "b0");
         *t.forge.rerun_decided.borrow_mut() = Some("no input changed".into());
-        t.lib.s.batcher_bin = Some(PathBuf::from("batcher"));
-        *t.scripts.judgement.borrow_mut() = RunOut {
-            rc: 0,
-            out: "id=sp-j3\n".into(),
-            err: String::new(),
-        };
         *t.forge.run.borrow_mut() = Some("77".into());
         let red = format!("step-log:         {status} [   0.412s] (957/957) dumpstar-cli::rust_cache a_lost_server_under_on_is_said_once_and_the_run_goes_on_cold\n");
         t.forge.status.borrow_mut().push(Some(format!(
             "red\nfailed-step: gate / Run tests\n{red}step-log:      Summary [ 60.0s] 957 tests run: 956 passed, 1 failed, 0 skipped\n{red}"
         )));
         assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
-        assert!(
-            has_call(
-                &t.scripts.calls,
-                "judgement-ci batcher spira dumpstar-cli::rust_cache "
-            ),
-            "{status}: {:?} / {}",
-            t.scripts.calls,
-            t.out()
-        );
+        assert_eq!(red_forge_creates(&t).len(), 1, "{status}: {}", t.out());
         assert_eq!(count(&t.forge.calls, "workflow-rerun 77 --flip"), 1);
         assert!(!t.lc.has("eject-member"), "{:?}", t.lc.calls.borrow());
     }
@@ -2560,7 +2420,6 @@ fn a_provision_failure_log_stays_setup_red_and_an_unparseable_one_still_raises_a
         )));
         assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
         assert!(t.out().contains("no suite annotations"), "{}", t.out());
-        assert!(!has_call(&t.scripts.calls, "judgement-ci"));
         t.clock
             .now
             .set(t.clock.now.get() + t.lib.s.verdict.ci_idle_sec + 1);
@@ -2775,32 +2634,15 @@ fn a_setup_red_whose_rerun_the_forge_fails_to_start_settles_nothing_and_records_
 
 #[test_id(tn3yjad)]
 #[test]
-fn red_without_suites_or_without_a_batcher_is_not_judged() {
+fn a_red_without_suites_is_a_setup_red_and_a_red_with_no_batch_row_to_mend_fails_closed() {
     let t = T::new(LandMode::Queue);
     batch(&t);
     t.forge.status.borrow_mut().push(Some("red\n".into()));
     *t.forge.run.borrow_mut() = Some("77".into());
     assert_eq!(t.run(&["verdict", "spira"]), 0);
     assert!(t.out().contains("verdict spira: PR 12 red — batcher-owned, no suite annotations (step: unknown); re-running run 77 once"), "{}", t.out());
-    let mut t = T::new(LandMode::Queue);
+    let t = T::new(LandMode::Queue);
     batch(&t);
-    t.lib.s.batcher_off = true;
-    t.forge
-        .status
-        .borrow_mut()
-        .push(Some("red\nred-suite: test-a.sh\n".into()));
-    assert_eq!(t.run(&["verdict", "spira"]), 1);
-    assert!(t.err().contains(
-        "batcher-owned but the batcher is off (SPIRA_BATCHER_ENABLE=0); cannot call judgement"
-    ));
-    let mut t = T::new(LandMode::Queue);
-    batch(&t);
-    t.lib.s.batcher_bin = Some(PathBuf::from("batcher"));
-    *t.scripts.judgement.borrow_mut() = RunOut {
-        rc: 1,
-        out: "batcher: no repo\n".into(),
-        err: String::new(),
-    };
     t.forge
         .status
         .borrow_mut()
@@ -2809,7 +2651,8 @@ fn red_without_suites_or_without_a_batcher_is_not_judged() {
     assert_eq!(t.run(&["verdict", "spira"]), 1);
     assert!(t
         .err()
-        .contains("batcher-owned, judgement-ci failed: batcher: no repo"));
+        .contains("batcher-owned, no mender bead could be named for it"));
+    assert!(red_forge_creates(&t).is_empty());
     assert_eq!(
         record(&t).replace("pass_recorded=h1/0/red\npasses=1\n", ""),
         before
@@ -4333,12 +4176,12 @@ pub(in crate::tests) mod on_spira_lcs_rules {
         assert_eq!(rc, 0, "{scenario} refused={return_refused}: {}", t.err());
     }
 
-    // -------------------------------- an ended judgement, on a batch held on the control store
+    // -------------------------------- an ended mender, on a batch held on the control store
 
     const FIXED: &str = "ffffffffffffffffffffffffffffffffffffffff";
 
-    /// `bead` claimed and ended with no tip, as a judgement session leaves its own row.
-    fn lc_judgement_done(lc: &RealLc, id: &str) {
+    /// `bead` claimed and ended with no tip, as a mender session leaves its own row.
+    fn lc_mender_done(lc: &RealLc, id: &str) {
         lc.create_bead_in(id, "spira");
         let step = |state: &str, version: &str, kind: &str| {
             lc.bead_event(id, state, version, "test", kind)
@@ -4357,19 +4200,19 @@ pub(in crate::tests) mod on_spira_lcs_rules {
     }
 
     /// The batcher's one-member forge batch `spira-1` as the store holds it after `batch open` and a
-    /// red call for judgement: the record names `sp-j1`, which has ended, and sp-a is IN_DELIVERY.
-    fn judged_store_world(head: &str) -> T {
-        judged_world_of(&[("sp-a", TIP_A, head)])
+    /// red call for a mender: the record names `sp-j1`, which has ended, and sp-a is IN_DELIVERY.
+    fn mended_store_world(head: &str) -> T {
+        mended_world_of(&[("sp-a", TIP_A, head)])
     }
 
-    /// [`judged_store_world`] over `members` as `(id, recorded tip, branch head)`; sp-b is certified.
-    fn judged_world_of(of: &[(&str, &str, &str)]) -> T {
-        let mut t = T::new(LandMode::Queue);
+    /// [`mended_store_world`] over `members` as `(id, recorded tip, branch head)`; sp-b is certified.
+    fn mended_world_of(of: &[(&str, &str, &str)]) -> T {
+        let t = T::new(LandMode::Queue);
         let lc = rules_lc(&t);
         for (id, tip, _) in of {
             lc_bead(&lc, id, tip, *id == "sp-b");
         }
-        lc_judgement_done(&lc, "sp-j1");
+        lc_mender_done(&lc, "sp-j1");
         let members: Vec<String> = of
             .iter()
             .map(|(id, tip, _)| format!("{id}:{tip}"))
@@ -4381,7 +4224,7 @@ pub(in crate::tests) mod on_spira_lcs_rules {
             ("batch_id", "spira-1"),
             ("forge.phase", "armed"),
             ("owner", "batcher"),
-            ("judgement", "sp-j1"),
+            ("mender", "sp-j1"),
             ("pr", "12"),
             ("branch", "spira/queue/x"),
             ("head", "h1"),
@@ -4413,7 +4256,6 @@ pub(in crate::tests) mod on_spira_lcs_rules {
         for (id, _, head) in of {
             t.git.set(&format!("refs/heads/spira/{id}"), head);
         }
-        t.lib.s.batcher_bin = Some(PathBuf::from("batcher"));
         t.var("SPIRA_ROUND_LEASE_TTL_SECS", "300");
         for _ in 0..4 {
             t.forge.status.borrow_mut().push(Some(RED_LINES.into()));
@@ -4439,7 +4281,7 @@ pub(in crate::tests) mod on_spira_lcs_rules {
     #[test_id(twckl48)]
     #[test]
     fn a_store_held_batch_whose_member_is_refused_stays_open_and_is_settled_by_the_next_verdict() {
-        let t = judged_store_world(FIXED);
+        let t = mended_store_world(FIXED);
         t.lc.submit_only_refused.set(true);
         assert_eq!(t.run(&["verdict", "spira"]), 1, "{}", t.out());
         assert!(t.err().contains("sp-a"), "{}", t.err());
@@ -4465,7 +4307,7 @@ pub(in crate::tests) mod on_spira_lcs_rules {
     #[test]
     fn a_store_held_batch_whose_abandon_is_refused_keeps_its_pr_and_is_settled_by_the_next_verdict()
     {
-        let t = judged_store_world(FIXED);
+        let t = mended_store_world(FIXED);
         t.lc.abandon_refused.set(Some("refused: IllegalTransition"));
         assert_eq!(t.run(&["verdict", "spira"]), 1, "{}", t.out());
         assert!(!has_call(&t.forge.calls, "pr-close"), "{}", t.err());
@@ -4484,7 +4326,7 @@ pub(in crate::tests) mod on_spira_lcs_rules {
     #[test_id(trige8o)]
     #[test]
     fn a_store_held_batch_of_two_retips_the_moved_member_and_requeues_the_other_at_its_tip() {
-        let t = judged_world_of(&[("sp-a", TIP_A, FIXED), ("sp-b", TIP_B, TIP_B)]);
+        let t = mended_world_of(&[("sp-a", TIP_A, FIXED), ("sp-b", TIP_B, TIP_B)]);
         let rc = t.run(&["verdict", "spira"]);
         settled_batch(&t);
         let (a, b) = (the_row(&t, "sp-a"), the_row(&t, "sp-b"));
@@ -4505,8 +4347,9 @@ pub(in crate::tests) mod on_spira_lcs_rules {
 
     #[test_id(t9blfv9)]
     #[test]
-    fn a_store_held_batch_whose_judgement_moved_nothing_ends_with_every_member_in_rework() {
-        let t = judged_world_of(&[("sp-a", TIP_A, TIP_A), ("sp-b", TIP_B, TIP_B)]);
+    fn a_store_held_batch_whose_mender_returned_every_member_ends_with_them_in_rework() {
+        let t = mended_world_of(&[("sp-a", TIP_A, TIP_A), ("sp-b", TIP_B, TIP_B)]);
+        mender_returns(&t, &["sp-a", "sp-b"]);
         let rc = t.run(&["verdict", "spira"]);
         settled_batch(&t);
         for id in ["sp-a", "sp-b"] {
@@ -4587,18 +4430,27 @@ fn a_member_spira_lc_will_not_return_to_rework_is_named_with_the_refusal_and_not
     );
 }
 
-// ------------------------------------------------------------ an ended judgement
+// ------------------------------------------------------------ an ended mender
+
+/// The one mender row of the batch's pass, settled as a return of `ids`.
+fn mender_returns(t: &T, ids: &[&str]) {
+    let mut row = lifecycle::mending::MendingRow::failed("spira-1", 1, "test-a.sh");
+    row.state = lifecycle::mending::MendingState::Returned;
+    row.diagnosis = Some("the mender's diagnosis".into());
+    row.returned = ids.iter().map(|id| id.to_string()).collect();
+    *t.lc.mendings.borrow_mut() = vec![row];
+}
 
 const RED_LINES: &str =
     "red\nred-suite: test-a.sh\nstep-log: FAILED tests/test_x.py::test_one - boom\n";
 
-/// A red batch of `members` (`id:tip`) whose recorded judgement `sp-j1` is in `judgement_state`.
-fn judged_batch(t: &T, members: &str, judgement_state: &str) {
+/// A red batch of `members` (`id:tip`) whose recorded mender `sp-j1` is in `mender_state`.
+fn mended_batch(t: &T, members: &str, mender_state: &str) {
     t.open_record(&format!(
-        "pr=12\nhead=h1\nbase=b0\nmembers={members}\nopened=500\nbranch=spira/queue/x\nowner=batcher\nbatch_id=spira-1\nversion=3\njudgement=sp-j1\n"
+        "pr=12\nhead=h1\nbase=b0\nmembers={members}\nopened=500\nbranch=spira/queue/x\nowner=batcher\nbatch_id=spira-1\nversion=3\nmender=sp-j1\n"
     ));
     t.git.set("origin/main", "b0");
-    t.lc_row("sp-j1", judgement_state, "-", 1);
+    t.lc_row("sp-j1", mender_state, "-", 1);
     for m in members.split_whitespace() {
         let (id, tip) = m.split_once(':').unwrap();
         t.lc_requeues_to(id, tip, None, "SUBMITTED");
@@ -4609,9 +4461,9 @@ fn judged_batch(t: &T, members: &str, judgement_state: &str) {
 
 #[test_id(t5k3m9q)]
 #[test]
-fn a_member_the_ended_judgement_moved_is_requeued_at_the_branch_head_and_not_barred() {
+fn a_member_the_ended_mender_moved_is_requeued_at_the_branch_head_and_not_barred() {
     let t = T::new(LandMode::Queue);
-    judged_batch(&t, "sp-a:ta", "DONE");
+    mended_batch(&t, "sp-a:ta", "DONE");
     t.git.set("refs/heads/spira/sp-a", "fixa");
     t.forge.status.borrow_mut().push(Some(RED_LINES.into()));
     assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
@@ -4627,7 +4479,7 @@ fn a_member_the_ended_judgement_moved_is_requeued_at_the_branch_head_and_not_bar
         "{:?}",
         t.lc.calls.borrow()
     );
-    assert!(!t.out().contains("judgement already called"), "{}", t.out());
+    assert!(!t.out().contains("mender already called"), "{}", t.out());
     assert!(
         t.out().contains("sp-a requeued SUBMITTED at fixa") && t.out().contains("sp-j1"),
         "{}",
@@ -4645,10 +4497,10 @@ fn a_member_the_ended_judgement_moved_is_requeued_at_the_branch_head_and_not_bar
 
 #[test_id(tz2w8hb)]
 #[test]
-fn a_member_the_ended_judgement_left_unmoved_in_a_one_member_batch_goes_to_rework_with_the_evidence(
-) {
+fn a_member_the_mender_returned_in_a_one_member_batch_goes_to_rework_with_the_evidence() {
     let t = T::new(LandMode::Queue);
-    judged_batch(&t, "sp-a:ta", "DONE");
+    mended_batch(&t, "sp-a:ta", "DONE");
+    mender_returns(&t, &["sp-a"]);
     t.forge.status.borrow_mut().push(Some(RED_LINES.into()));
     assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
     assert!(has_call(&t.forge.calls, "pr-close"));
@@ -4671,7 +4523,9 @@ fn a_member_the_ended_judgement_left_unmoved_in_a_one_member_batch_goes_to_rewor
         .cloned()
         .unwrap_or_default();
     assert!(
-        note.contains("sp-j1") && note.contains("test_one - boom"),
+        note.contains("sp-j1")
+            && note.contains("the mender's diagnosis")
+            && note.contains("test_one - boom"),
         "{note}"
     );
     assert!(
@@ -4685,7 +4539,7 @@ fn a_member_the_ended_judgement_left_unmoved_in_a_one_member_batch_goes_to_rewor
 #[test]
 fn in_a_two_member_batch_the_moved_member_is_retipped_and_the_unmoved_one_is_unbarred() {
     let t = T::new(LandMode::Queue);
-    judged_batch(&t, "sp-a:ta sp-b:tb", "DONE");
+    mended_batch(&t, "sp-a:ta sp-b:tb", "DONE");
     t.git.set("refs/heads/spira/sp-a", "fixa");
     t.forge.status.borrow_mut().push(Some(RED_LINES.into()));
     assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
@@ -4724,39 +4578,39 @@ fn note_on(t: &T, id: &str) -> String {
 
 #[test_id(tlgwkku)]
 #[test]
-fn a_judgement_that_moves_nothing_and_implicates_nobody_sends_every_member_to_rework() {
+fn a_mender_that_returns_nobody_and_moves_nothing_requeues_every_member_with_its_bar_lifted() {
     let t = T::new(LandMode::Queue);
-    judged_batch(&t, "sp-a:ta sp-b:tb", "DONE");
+    mended_batch(&t, "sp-a:ta sp-b:tb", "DONE");
     t.forge.status.borrow_mut().push(Some(RED_LINES.into()));
     assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
     for id in ["sp-a", "sp-b"] {
-        assert!(returned_red(&t, id), "{id}: {:?}", t.lc.calls.borrow());
-        let note = note_on(&t, id);
+        assert!(!returned_red(&t, id), "{id}: {:?}", t.lc.calls.borrow());
         assert!(
-            note.contains("sp-j1") && note.contains("test_one - boom"),
-            "{id}: {note}"
+            t.out().contains(&format!("{id} requeued at")),
+            "{}",
+            t.out()
         );
     }
+    assert_eq!(fs::read_to_string(t.qfile("red-tips")).unwrap(), "");
+    assert!(has_call(&t.forge.calls, "pr-close"));
     assert!(!t.qfile("open").exists());
 }
 
 #[test_id(tn8bkib)]
 #[test]
-fn a_judgement_that_moves_nothing_returns_the_member_whose_file_the_red_names_and_unbars_the_rest()
-{
+fn a_mender_that_moves_nothing_returns_the_member_it_names_and_unbars_the_rest() {
     let t = T::new(LandMode::Queue);
-    judged_batch(&t, "sp-a:ta sp-b:tb", "DONE");
-    t.git.stat("b0", "ta", &[("app/other.py", 1, 0)]);
-    t.git.stat("b0", "tb", &[("app/db/tenant.py", 3, 1)]);
+    mended_batch(&t, "sp-a:ta sp-b:tb", "DONE");
+    mender_returns(&t, &["sp-b"]);
     t.forge.status.borrow_mut().push(Some(
-        "red\nred-suite: test-a.sh\nstep-log: app/db/tenant.py:34: NoTenantError\nstep-log: FAILED tests/test_x.py::test_one - boom\n".into(),
+        "red\nred-suite: test-a.sh\nstep-log: FAILED tests/test_x.py::test_one - boom\n".into(),
     ));
     assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
     assert!(returned_red(&t, "sp-b"), "{:?}", t.lc.calls.borrow());
     assert!(!returned_red(&t, "sp-a"), "{:?}", t.lc.calls.borrow());
     let note = note_on(&t, "sp-b");
     assert!(
-        note.contains("NoTenantError") && note.contains("test_one - boom"),
+        note.contains("the mender's diagnosis") && note.contains("test_one - boom"),
         "{note}"
     );
     assert_eq!(note_on(&t, "sp-a"), "");
@@ -4764,24 +4618,12 @@ fn a_judgement_that_moves_nothing_returns_the_member_whose_file_the_red_names_an
     assert!(!bars.contains("sp-a") && bars.contains("sp-b tb"), "{bars}");
 }
 
-#[test_id(t74rhr3)]
-#[test]
-fn a_warning_that_names_a_members_file_does_not_narrow_who_is_returned() {
-    let t = T::new(LandMode::Queue);
-    judged_batch(&t, "sp-a:ta sp-b:tb", "DONE");
-    t.git.stat("b0", "tb", &[("app/db/tenant.py", 3, 1)]);
-    t.forge.status.borrow_mut().push(Some(
-        "red\nred-suite: test-a.sh\nstep-log: app/db/tenant.py:34: DeprecationWarning: old\nstep-log: FAILED tests/test_x.py::test_one - boom\n".into(),
-    ));
-    assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
-    assert!(returned_red(&t, "sp-a") && returned_red(&t, "sp-b"));
-}
-
 #[test_id(t9ua6hu)]
 #[test]
 fn a_return_refused_while_settling_keeps_the_batch_until_the_next_pass_returns_every_member() {
     let t = T::new(LandMode::Queue);
-    judged_batch(&t, "sp-a:ta sp-b:tb", "DONE");
+    mended_batch(&t, "sp-a:ta sp-b:tb", "DONE");
+    mender_returns(&t, &["sp-a", "sp-b"]);
     t.lc.event_refused.set(Some("the store is locked"));
     t.forge.status.borrow_mut().push(Some(RED_LINES.into()));
     assert_eq!(t.run(&["verdict", "spira"]), 1, "{}", t.out());
@@ -4801,15 +4643,15 @@ fn a_return_refused_while_settling_keeps_the_batch_until_the_next_pass_returns_e
 
 #[test_id(tr6y1ds)]
 #[test]
-fn a_judgement_still_open_leaves_the_batch_as_it_is() {
+fn a_mender_still_open_leaves_the_batch_as_it_is() {
     for state in ["WORKING", "READY", "REWORK"] {
         let t = T::new(LandMode::Queue);
-        judged_batch(&t, "sp-a:ta", state);
+        mended_batch(&t, "sp-a:ta", state);
         t.git.set("refs/heads/spira/sp-a", "fixa");
         t.forge.status.borrow_mut().push(Some(RED_LINES.into()));
         assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
         assert!(
-            t.out().contains("judgement already called (sp-j1)"),
+            t.out().contains("mender already called (sp-j1)"),
             "{state}: {}",
             t.out()
         );
@@ -4823,9 +4665,9 @@ fn a_judgement_still_open_leaves_the_batch_as_it_is() {
 
 #[test_id(tm3p0xe)]
 #[test]
-fn the_worktree_of_a_member_the_judgement_moved_is_brought_to_the_branch_head() {
+fn the_worktree_of_a_member_the_mender_moved_is_brought_to_the_branch_head() {
     let t = T::new(LandMode::Queue);
-    judged_batch(&t, "sp-a:ta", "DONE");
+    mended_batch(&t, "sp-a:ta", "DONE");
     t.git.set("refs/heads/spira/sp-a", "fixa");
     t.forge.status.borrow_mut().push(Some(RED_LINES.into()));
     assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
@@ -4845,7 +4687,7 @@ fn the_worktree_of_a_member_the_judgement_moved_is_brought_to_the_branch_head() 
 fn a_kept_member_worktree_is_named_with_its_condition_and_the_member_is_still_requeued_at_the_head()
 {
     let t = T::new(LandMode::Queue);
-    judged_batch(&t, "sp-a:ta", "DONE");
+    mended_batch(&t, "sp-a:ta", "DONE");
     t.git.set("refs/heads/spira/sp-a", "fixa");
     *t.git.move_fail.borrow_mut() =
         Some("held: spira/sp-a is Dirty; not reset to fixa: it has untracked files".into());
@@ -4871,9 +4713,9 @@ fn a_kept_member_worktree_is_named_with_its_condition_and_the_member_is_still_re
 
 #[test_id(tk2h8ye)]
 #[test]
-fn a_judged_pass_deletes_the_superseded_ref_of_a_terminal_item_and_keeps_a_live_ones() {
+fn a_mended_pass_deletes_the_superseded_ref_of_a_terminal_item_and_keeps_a_live_ones() {
     let t = T::new(LandMode::Queue);
-    judged_batch(&t, "sp-a:ta", "DONE");
+    mended_batch(&t, "sp-a:ta", "DONE");
     t.git.set("refs/heads/spira/sp-a", "fixa");
     t.git
         .superseded
@@ -4891,7 +4733,7 @@ fn a_judged_pass_deletes_the_superseded_ref_of_a_terminal_item_and_keeps_a_live_
 #[test]
 fn a_member_spira_lc_refuses_keeps_the_record_so_the_next_pass_settles_it() {
     let t = T::new(LandMode::Queue);
-    judged_batch(&t, "sp-a:ta", "DONE");
+    mended_batch(&t, "sp-a:ta", "DONE");
     t.git.set("refs/heads/spira/sp-a", "fixa");
     t.lc.submit_only_refused.set(true);
     t.forge.status.borrow_mut().push(Some(RED_LINES.into()));
@@ -4909,14 +4751,14 @@ fn a_member_spira_lc_refuses_keeps_the_record_so_the_next_pass_settles_it() {
 
 #[test_id(tg4h7ju)]
 #[test]
-fn a_judgement_whose_row_cannot_be_read_is_not_taken_as_ended() {
+fn a_mender_whose_row_cannot_be_read_is_not_taken_as_ended() {
     let t = T::new(LandMode::Queue);
-    judged_batch(&t, "sp-a:ta", "DONE");
+    mended_batch(&t, "sp-a:ta", "DONE");
     t.lc.row_fails.set(true);
     t.forge.status.borrow_mut().push(Some(RED_LINES.into()));
     assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
     assert!(
-        t.out().contains("judgement already called (sp-j1)"),
+        t.out().contains("mender already called (sp-j1)"),
         "{}",
         t.out()
     );
@@ -4925,10 +4767,10 @@ fn a_judgement_whose_row_cannot_be_read_is_not_taken_as_ended() {
 
 #[test_id(tk9d5vs)]
 #[test]
-fn a_hand_cut_batch_whose_judgement_ended_is_settled_the_same_way() {
+fn a_hand_cut_batch_whose_mender_ended_is_settled_the_same_way() {
     let t = T::new(LandMode::Queue);
-    judged_batch(&t, "sp-a:ta", "DONE");
-    t.open_record("pr=12\nhead=h1\nbase=b0\nmembers=sp-a:ta\nowner=operator\nbatch_id=spira-1\nversion=3\njudgement=sp-j1\n");
+    mended_batch(&t, "sp-a:ta", "DONE");
+    t.open_record("pr=12\nhead=h1\nbase=b0\nmembers=sp-a:ta\nowner=operator\nbatch_id=spira-1\nversion=3\nmender=sp-j1\n");
     t.git.set("refs/heads/spira/sp-a", "fixa");
     t.forge.status.borrow_mut().push(Some(RED_LINES.into()));
     assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());

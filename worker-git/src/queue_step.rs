@@ -228,18 +228,18 @@ pub fn observe(e: &Env, _: &str, spec: &EffectSpec) -> Result<String, String> {
                     .unwrap_or_default()
             });
         let sealed_base = queue_kv(e, &name, "batch").and_then(|kv| kv.get("base").cloned());
-        let judgement_ended = asked
+        let mender_ended = asked
             .judgements
             .get(&name)
-            .filter(|j| queue::ops::verdict::judgement_ended(&lc, j))
+            .filter(|j| queue::ops::verdict::mender_ended(&lc, j))
             .cloned()
             .unwrap_or_default();
-        let judged_inputs = match asked.judged_members.get(&name) {
-            Some(members) if !judgement_ended.is_empty() => {
+        let mended_inputs = match asked.judged_members.get(&name) {
+            Some(members) if !mender_ended.is_empty() => {
                 // The release `queue` resolves in: a leg its activation broke is run again.
                 let program = spira_config::release_env::tool("queue")?;
                 let program = std::fs::canonicalize(&program).unwrap_or(program.into());
-                queue::ops::verdict::judged_inputs(
+                queue::ops::verdict::mended_inputs(
                     &lc,
                     members,
                     |id| {
@@ -260,8 +260,8 @@ pub fn observe(e: &Env, _: &str, spec: &EffectSpec) -> Result<String, String> {
                 publish_rec,
                 base_sha,
                 sealed_base,
-                judgement_ended,
-                judged_inputs,
+                mender_ended,
+                mended_inputs,
                 ..Repo::default()
             },
         );

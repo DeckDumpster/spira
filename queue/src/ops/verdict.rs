@@ -2748,11 +2748,14 @@ fn unread_wait(w: &World, c: &Ctx, b: &Batch, out: &str, bo: &str) -> Option<i32
     Some(OK)
 }
 
-/// The judgement's lifecycle row is terminal. An unreadable row is not: the batch stays held.
-pub fn judgement_ended(lc: &dyn crate::ports::Lc, id: &str) -> bool {
-    lc.bead_row(id)
-        .and_then(|r| lifecycle::bead::BeadState::from_str(&r.state))
-        .is_some_and(|s| s.is_terminal())
+/// Every mender bead the record names (comma-separated) has a terminal lifecycle row. An
+/// unreadable row is not: the batch stays held.
+pub fn mender_ended(lc: &dyn crate::ports::Lc, ids: &str) -> bool {
+    ids.split(',').filter(|i| !i.is_empty()).all(|id| {
+        lc.bead_row(id)
+            .and_then(|r| lifecycle::bead::BeadState::from_str(&r.state))
+            .is_some_and(|s| s.is_terminal())
+    })
 }
 
 /// A member's branch head when it is not the tip the batch recorded.
@@ -2764,9 +2767,9 @@ fn moved_head(w: &World, path: &Path, m: &Member) -> Option<String> {
     (!same).then_some(head)
 }
 
-/// What the ended judgement's verdict leg reads of `members`, and the program that runs it: a
+/// What the verdict leg of an ended mender reads of `members`, and the program that runs it: a
 /// leg that failed is driven again only once one of these has moved.
-pub fn judged_inputs(
+pub fn mended_inputs(
     lc: &dyn crate::ports::Lc,
     members: &[String],
     head_of: impl Fn(&str) -> Option<String>,
@@ -2781,35 +2784,39 @@ pub fn judged_inputs(
     s
 }
 
-/// The members whose changed file a failure line names (a failed test, or a `path:line` that
-/// raised), with those lines; all of them when none does, since a red nobody is returned for
-/// leaves everyone barred and unowned.
-fn implicated<'a>(w: &World, b: &'a Batch, out: &str) -> Vec<(&'a Member, Vec<String>)> {
-    let mut hits = pytest_failures(out);
-    // A warning or a passing frame also carries `path:line`, and narrowing on it returns a bystander.
-    hits.extend(located_lines(out).into_iter().filter(|(_, l)| {
-        l.split_whitespace()
-            .map(|w| w.trim_end_matches(':'))
-            .any(|w| w.ends_with("Error") || w.ends_with("Exception"))
-    }));
-    let named = members_changing(w, b, &hits);
-    b.members
+/// The members the batch's mender rows of its newest pass returned, with each diagnosis. Err:
+/// the rows cannot be read, or one has not settled.
+fn returned_by_menders<'a>(w: &World, b: &'a Batch) -> Result<Vec<(&'a Member, String)>, String> {
+    let rows = w.lc.mendings(b.name)?;
+    let pass = rows.iter().map(|r| r.pass).max().unwrap_or(0);
+    let rows: Vec<_> = rows.into_iter().filter(|r| r.pass == pass).collect();
+    if rows.iter().any(|r| !r.state.is_terminal()) {
+        return Err("a mender row of the pass is still live".into());
+    }
+    Ok(b.members
         .iter()
-        .filter_map(|m| match named.iter().find(|(n, _)| n.id == m.id) {
-            Some((_, lines)) => Some((m, capped(lines.iter().map(String::as_str)))),
-            None => named.is_empty().then(|| (m, Vec::new())),
+        .filter_map(|m| {
+            let why: Vec<&str> = rows
+                .iter()
+                .filter(|r| {
+                    r.state == lifecycle::mending::MendingState::Returned
+                        && r.returned.contains(&m.id)
+                })
+                .map(|r| r.diagnosis.as_deref().unwrap_or(""))
+                .collect();
+            (!why.is_empty()).then(|| (m, why.join("\n---\n")))
         })
-        .collect()
+        .collect())
 }
 
-/// The red batch's judgement has ended: close the PR and free the lane. A member whose branch
-/// the judgement moved is requeued at the head. When it moved none, the implicated members go to
-/// REWORK with the judgement and the red's lines. Any other member is requeued at its tip with its
-/// bar lifted: no builder claims a SUBMITTED item, so a barred one would never get a new tip.
+/// The red batch's menders have ended: close the PR and free the lane. A member whose branch
+/// a mender moved is requeued at the head. When it moved none, the members the menders returned go
+/// to REWORK with the diagnosis and the red's lines. Any other member is requeued at its tip with
+/// its bar lifted: no builder claims a SUBMITTED item, so a barred one would never get a new tip.
 ///
 /// The batch ends last: the machine lists no ended batch, so one ended over a refused member is
 /// never driven again.
-fn judged(w: &World, c: &Ctx, b: &Batch, judgement: &str, out: &str, bo: &str) -> i32 {
+fn mended_red(w: &World, c: &Ctx, b: &Batch, mender: &str, out: &str, bo: &str) -> i32 {
     let (name, pr) = (b.name, &b.pr);
     let lines = capped_failures(out);
     let actor = super::actor(w);
@@ -2821,7 +2828,15 @@ fn judged(w: &World, c: &Ctx, b: &Batch, judgement: &str, out: &str, bo: &str) -
     w.git.prune_superseded(b.path, &status);
     let heads: Vec<Option<String>> = b.members.iter().map(|m| moved_head(w, b.path, m)).collect();
     let returned = if heads.iter().all(Option::is_none) {
-        implicated(w, b, out)
+        match returned_by_menders(w, b) {
+            Ok(r) => r,
+            Err(e) => {
+                w.err(format!(
+                    "verdict {name}: PR {pr} red — {bo}mender {mender} ended but its verdict cannot be read: {e}"
+                ));
+                return FAIL;
+            }
+        }
     } else {
         Vec::new()
     };
@@ -2858,7 +2873,7 @@ fn judged(w: &World, c: &Ctx, b: &Batch, judgement: &str, out: &str, bo: &str) -
                 ));
             }
             w.out(format!(
-                "verdict {name}: {} requeued SUBMITTED at {head}; judgement {judgement} moved its branch",
+                "verdict {name}: {} requeued SUBMITTED at {head}; mender {mender} moved its branch",
                 m.id
             ));
         } else if returned.iter().any(|(r, _)| r.id == m.id) {
@@ -2877,43 +2892,41 @@ fn judged(w: &World, c: &Ctx, b: &Batch, judgement: &str, out: &str, bo: &str) -
         return FAIL;
     }
     // Abandon first: a closed PR over an open batch is reconciled, never judged again.
-    if !lc_requeue(w, c, b, &format!("judgement {judgement} ended")) {
+    if !lc_requeue(w, c, b, &format!("mender {mender} ended")) {
         return FAIL;
     }
-    for (m, own) in &returned {
-        let mut said = lines.clone();
-        said.extend(own.iter().filter(|l| !lines.contains(l)).cloned());
+    for (m, diagnosis) in &returned {
         w.lib.comment(
             &m.id,
             &format!(
-                "Returned from batch PR {pr}: judgement {judgement} ended without moving the branch from {}.\n\n{}",
+                "Returned from batch PR {pr}: mender {mender} returned it without moving the branch from {}.\n\n{diagnosis}\n\n{}",
                 m.tip,
-                said.join("\n")
+                lines.join("\n")
             ),
         );
         w.out(format!(
-            "verdict {name}: {} REWORK; judgement {judgement} left its branch at {}",
+            "verdict {name}: {} REWORK; mender {mender} left its branch at {}",
             m.id, m.tip
         ));
     }
     for m in requeued {
         w.out(format!(
-            "verdict {name}: {} requeued at {}, bar lifted; judgement {judgement} left its branch unmoved",
+            "verdict {name}: {} requeued at {}, bar lifted; mender {mender} left its branch unmoved",
             m.id, m.tip
         ));
     }
     w.lib.cancel_runs(&c.s.forge, b.path, &b.branch);
     w.forge.pr_close(&c.s.forge, b.path, pr);
     w.out(format!(
-        "verdict {name}: PR {pr} red — {bo}judgement {judgement} ended; batch closed"
+        "verdict {name}: PR {pr} red — {bo}mender {mender} ended; batch closed"
     ));
     drop_record(w, c, b);
     OK
 }
 
 /// A red naming a test in a member's own file ejects that member. Any other test red goes to
-/// the batcher persona (D1): the suites, a run link and the failing lines, nothing else
-/// touched — the PR and its members stay exactly as they are.
+/// the mender, one bead per red suite: the PR and its members stay exactly as they are until
+/// the menders have ended.
 fn red(w: &World, c: &Ctx, b: &Batch, out: &str) -> i32 {
     let (name, pr) = (b.name, &b.pr);
     // verdict.sh's lines named the batcher's own batches "batcher-owned"; kept byte-identical
@@ -2923,12 +2936,12 @@ fn red(w: &World, c: &Ctx, b: &Batch, out: &str) -> i32 {
     } else {
         ""
     };
-    if let Some(j) = b.kv.get("judgement").filter(|j| !j.is_empty()) {
-        if judgement_ended(w.lc, j) {
-            return judged(w, c, b, j, out, bo);
+    if let Some(j) = b.kv.get(MENDER).filter(|j| !j.is_empty()) {
+        if mender_ended(w.lc, j) {
+            return mended_red(w, c, b, j, out, bo);
         }
         w.out(format!(
-            "verdict {name}: PR {pr} red — {bo}judgement already called ({j})"
+            "verdict {name}: PR {pr} red — {bo}mender already called ({j})"
         ));
         return OK;
     }
@@ -2957,7 +2970,7 @@ fn red(w: &World, c: &Ctx, b: &Batch, out: &str) -> i32 {
     if !faulty.is_empty() {
         return eject_red_members(w, c, b, &faulty, &first_failed_step(out), bo);
     }
-    super::round::raise_forge_reds(w, c, &b.kv, &suites);
+    let menders = super::round::raise_forge_reds(w, c, &b.kv, &suites);
     for m in &b.members {
         if let Err(e) = super::round::record_batch_red(c, &m.id, &m.tip) {
             w.err(format!(
@@ -2966,63 +2979,26 @@ fn red(w: &World, c: &Ctx, b: &Batch, out: &str) -> i32 {
             ));
         }
     }
-    if c.s.batcher_off {
-        let lead = if bo.is_empty() {
-            String::new()
-        } else {
-            "batcher-owned but ".into()
-        };
-        w.err(format!("verdict {name}: PR {pr} red ({suites}) — {lead}the batcher is off (SPIRA_BATCHER_ENABLE=0); cannot call judgement"));
-        return FAIL;
-    }
-    let Some(bin) = c.s.batcher_bin.as_ref() else {
+    if menders.is_empty() {
         w.err(format!(
-            "verdict {name}: PR {pr} red ({suites}) — no batcher program; cannot call judgement"
+            "verdict {name}: PR {pr} red ({suites}) — {bo}no mender bead could be named for it"
         ));
         return FAIL;
-    };
-    let ids: Vec<&str> = b.members.iter().map(|m| m.id.as_str()).collect();
-    let mut evidence = format!("PR {pr}");
-    if let Some(u) = tagged(out, "run-url: ").last() {
-        evidence.push_str(&format!(" — {u}"));
     }
-    if let Some(run) = b.kv.get(FLIP_RERUN) {
-        evidence.push_str(&format!(" — red twice on the same run {run}"));
+    let id = menders.join(",");
+    if let Err(e) = rewrite(w, c, b, &[MENDER], &[(MENDER, &id)]) {
+        w.err(format!(
+            "verdict {name}: PR {pr} mender {id} filed but not recorded: {e}"
+        ));
+        return FAIL;
     }
-    for line in capped_failures(out) {
-        evidence.push_str(&format!("\n{line}"));
-    }
-    let r = w
-        .scripts
-        .judgement_ci(bin, &c.s, name, &suites, &ids.join(","), &evidence);
-    let id = r
-        .out
-        .lines()
-        .find_map(|l| l.strip_prefix("id="))
-        .map(str::trim)
-        .filter(|i| !i.is_empty());
-    match id {
-        Some(id) if r.rc == 0 => {
-            if let Err(e) = rewrite(w, c, b, &["judgement"], &[("judgement", id)]) {
-                w.err(format!(
-                    "verdict {name}: PR {pr} judgement {id} filed but not recorded: {e}"
-                ));
-                return FAIL;
-            }
-            w.out(format!(
-                "verdict {name}: PR {pr} red ({suites}) — {bo}called judgement ({id})"
-            ));
-            OK
-        }
-        _ => {
-            w.err(format!(
-                "verdict {name}: PR {pr} red ({suites}) — {bo}judgement-ci failed: {}",
-                r.out.trim_end()
-            ));
-            FAIL
-        }
-    }
+    w.out(format!(
+        "verdict {name}: PR {pr} red ({suites}) — {bo}called mender ({id})"
+    ));
+    OK
 }
+
+const MENDER: &str = "mender";
 
 #[cfg(test)]
 mod tests {

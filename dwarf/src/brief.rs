@@ -1109,30 +1109,6 @@ mod tests {
         assert_eq!(tail_notes("abcdef", 2), "[earlier notes omitted]\nef");
     }
 
-    fn runner_lines<'a>(p: &'a str, runner: &str) -> Vec<&'a str> {
-        p.lines().filter(|l| l.contains(runner)).collect()
-    }
-
-    // The batcher brief, too, allows only the reproduce-one-named-suite run, never a pre-close one.
-    #[test_id(tl89efc)]
-    #[test]
-    fn batcher_runes_runs_only_a_named_suite() {
-        let runes = include_str!("../../spira/runes/batcher.md");
-        let t = Tokens {
-            single: vec![("TESTENV", TESTENV.into()), ("REPO_NAME", "spira".into())],
-            ..Default::default()
-        };
-        let p = render_prompt(runes, &t, None);
-        assert!(
-            p.contains("    testenv --suites <suite> <branch> spira\n"),
-            "{p}"
-        );
-        assert!(!p.contains("    testenv <branch> spira\n"), "{p}");
-        let lines = runner_lines(&p, "    testenv ");
-        assert!(!lines.is_empty() && lines.iter().all(|l| l.contains(" --suites <suite> ")));
-        assert!(!p.contains("exactly what the landing"));
-    }
-
     fn assert_git_writes_nothing(tool: &str) {
         let Some(git) = tool.strip_prefix("Bash(git ") else {
             return;

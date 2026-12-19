@@ -41,7 +41,7 @@ use crate::{discover, load, SpiraToml};
 /// already-[`crate::resolve::resolve_for_process`]d [`crate::resolve::Resolved`] carries,
 /// as the subshell's overlay — sp-xsnid widened this from a hand-curated five-key slice
 /// (`SPIRA_CZAR_LABEL`/`SPIRA_GROOMER_LABEL`/`SPIRA_MIMIR_LABEL`/
-/// `SPIRA_BATCH_JUDGEMENT_LABEL`/`SPIRA_HOME_REPO`) to the FULL resolved map, because the
+/// `SPIRA_HOME_REPO`) to the FULL resolved map, because the
 /// slice had already drifted: it never carried `SPIRA_INCIDENT_LABEL`, `SPIRA_SPIKE_LABEL`,
 /// `SPIRA_PLAN_LABEL`, `SPIRA_SCOPE_LABEL`, `SPIRA_ASK_LABEL` or `SPIRA_CI_LABEL` — every
 /// other real rune's own label variable, and both of `RUNE_EXCLUDE_LABELS`'s. Split out
@@ -1464,9 +1464,6 @@ mod tests {
         }
         assert!(seen > 10, "the matcher read {seen} runes");
         single.sort();
-        assert_eq!(
-            single,
-            ["batcher", "czar", "groomer", "mimir", "pilgrim", "warden"]
-        );
+        assert_eq!(single, ["czar", "groomer", "mimir", "pilgrim", "warden"]);
     }
 }

@@ -1,4 +1,4 @@
-// A forge batch whose judgement ended, settled with no hand step: `queue.step`'s own decisions, the
+// A forge batch whose mender ended, settled with no hand step: `queue.step`'s own decisions, the
 // program's observe and forge read, and the verdict leg as the built `queue`, on a served store and
 // a real checkout. Only the forge is a stand-in.
 
@@ -49,7 +49,7 @@ struct World {
 }
 
 impl World {
-    /// The batcher's one-member forge batch of sp-a, its judgement ended, red on CI.
+    /// The batcher's one-member forge batch of sp-a, its mender ended, red on CI.
     fn new() -> World {
         let dir = TempDir::new("judged-batch");
         let checkout = dir.join("checkout");
@@ -141,7 +141,7 @@ impl World {
         let members = format!("sp-a:{tip}");
         let round = serde_json::json!({
             "forge.phase": "armed", "owner": "batcher", "branch": "spira/queue/x", "head": tip,
-            "base": base, "members": members, "pr": "12", "opened": "100", "judgement": "sp-j1",
+            "base": base, "members": members, "pr": "12", "opened": "100", "mender": "sp-j1",
         })
         .to_string();
         self.store.ok(&[
@@ -269,10 +269,10 @@ impl World {
             if read.name == qs::OBSERVE {
                 let snap: qs::Snapshot = serde_json::from_str(&said).unwrap();
                 let repo = &snap.repos["spira"];
-                assert_eq!(repo.judgement_ended, "sp-j1", "{said}");
+                assert_eq!(repo.mender_ended, "sp-j1", "{said}");
                 let head = git(&self.checkout, &["rev-parse", "spira/sp-a"]);
                 assert!(
-                    repo.judged_inputs.contains(&format!("sp-a={head}")),
+                    repo.mended_inputs.contains(&format!("sp-a={head}")),
                     "{said}"
                 );
             }
@@ -323,7 +323,7 @@ impl World {
 
 #[test_id(t5hkjma)]
 #[test]
-fn a_member_the_ended_judgement_moved_is_submitted_at_its_new_tip_with_no_hand_step() {
+fn a_member_the_ended_mender_moved_is_submitted_at_its_new_tip_with_no_hand_step() {
     let w = World::new();
     let head = w.move_branch();
     let said = w.settled_by_a_pass();
@@ -337,17 +337,13 @@ fn a_member_the_ended_judgement_moved_is_submitted_at_its_new_tip_with_no_hand_s
 
 #[test_id(teqky3m)]
 #[test]
-fn a_member_the_ended_judgement_left_unmoved_goes_to_rework_naming_it() {
+fn a_member_the_ended_mender_left_unmoved_and_did_not_return_is_requeued_not_sent_to_rework() {
     let w = World::new();
     let said = w.settled_by_a_pass();
     let row = w.row();
-    assert_eq!(
-        (row["state"].as_str(), row["reason"].as_str()),
-        (Some("REWORK"), Some("batch-ejected-red")),
-        "{row} / {said}"
-    );
+    assert_ne!(row["state"].as_str(), Some("REWORK"), "{row} / {said}");
     assert!(
-        said.contains("sp-a REWORK") && said.contains("sp-j1"),
+        said.contains("sp-a requeued at") && said.contains("sp-j1"),
         "{said}"
     );
 }

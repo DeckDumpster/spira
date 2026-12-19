@@ -104,7 +104,6 @@ Only a rune marked **enforced** has a call outside its list that writes or acts 
 | Rune | Lane label key | Scheduling | Lease | Session | Role, as its key file describes it |
 |---|---|---|---|---|---|
 | `builder` | `SPIRA_PLAN_LABEL` | task pool, elastic | 90 min | append; static prompt; builds; habits | Claims ready plan beads and implements them. |
-| `batcher` | `SPIRA_BATCH_JUDGEMENT_LABEL` | task pool, single-flight | 90 min | append | Settles a round red that needs judgement. |
 | `spike` | `SPIRA_SPIKE_LABEL` | task pool | 60 min | append; web tools | Researches one question. |
 | `groomer` | `SPIRA_GROOMER_LABEL` | reactive, single-flight | 10 min | replace | Splits, merges, closes and relabels beads. |
 | `czar` | `SPIRA_CZAR_LABEL` | reactive, single-flight | 10 min, 480 s cap | replace | Handles queue-state escalations. |

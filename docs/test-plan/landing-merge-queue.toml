@@ -362,7 +362,7 @@ tier = "T3"
 statement = "Replays run in parallel up to MAXPAR. A TERM signal logs `interrupted after`."
 
 [use_case.uncovered]
-reason = "behaviour retired, not ported: verdict-owned per-member CI replay attribution and its TERM log went with verdict.sh (queue/DESIGN-verdict.md D1, D6; sp-flj4a) — a queue.forge red goes to batcher judgement-ci; suite test-verdict-replay.sh deleted"
+reason = "behaviour retired, not ported: verdict-owned per-member CI replay attribution and its TERM log went with verdict.sh (queue/DESIGN-verdict.md D1, D6; sp-flj4a) — a queue.forge red goes to a mender; suite test-verdict-replay.sh deleted"
 date = "2026-09-30"
 bead = "sp-flj4a"
 

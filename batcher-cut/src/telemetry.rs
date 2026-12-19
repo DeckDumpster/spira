@@ -8,7 +8,6 @@ pub const OPERATIONS: &[&str] = &[
     "rounds",
     "rounds-local",
     "rounds-forge",
-    "judgement-ci",
     "sift",
     "sifts",
     "path-attribute",

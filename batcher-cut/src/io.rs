@@ -5925,66 +5925,6 @@ pub fn tsd_append(env: &Env, family: &str, fields: &[(&str, String)]) {
     let _ = crate::gitport::status(&mut cmd);
 }
 
-// ---------------------------------------------------------------------------------------
-// Judgement: file a bead through bead.sh's own contract (never `bd create` directly) so the
-// batcher persona's partition labels come from its rune, the same way every other filed
-// bead in this harness does (sp-47kq1).
-// ---------------------------------------------------------------------------------------
-
-/// File a judgement bead for the called batcher persona and return its id. The body is
-/// written to a scratch file under `env.run/tmp` rather than passed inline, matching every
-/// other `--body-file` caller in this harness (arbitrary suite output as a shell argument is
-/// how a stray backtick becomes command substitution).
-pub fn file_judgement(
-    env: &Env,
-    repo: &Repo,
-    j: &batcher::core::Judgement,
-    members: &[String],
-    evidence: &str,
-    red_output: Option<&Path>,
-) -> Result<String, String> {
-    use batcher::core::{judgement_body, RedSource};
-    let title = format!(
-        "batcher: {} double-red in {} needs judgement ({})",
-        match j.source {
-            RedSource::Local => "local",
-            RedSource::Ci => "CI",
-        },
-        repo.name,
-        j.suites.join(",")
-    );
-    let body = format!(
-        "{}{}\n",
-        judgement_body(&repo.name, j, members, evidence),
-        red_output_line(red_output)
-    );
-    let tmp_dir = env.run.join("tmp");
-    fs::create_dir_all(&tmp_dir).map_err(|e| format!("{}: {e}", tmp_dir.display()))?;
-    let tmp = tmp_dir.join(format!("judgement-{}-{}.txt", repo.name, now()));
-    fs::write(&tmp, &body).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    let out = run(
-        // FORK-EDGE: bead.sh is the operator tool for filing; it stays
-        Command::new("bead.sh")
-            .arg("file")
-            .arg(&title)
-            .arg("--for")
-            .arg("batcher")
-            .arg("--repo")
-            .arg(&repo.name)
-            .arg("--harness-title")
-            .arg("--body-file")
-            .arg(&tmp)
-            .arg("--json"),
-        "bead.sh file",
-    );
-    let _ = fs::remove_file(&tmp);
-    let out = out?;
-    // THE ID COMES FROM PARSING THE JSON, not scanning human output for an id-shaped token
-    // (law-never-derive-an-id-from-output): `bd create` without --silent prints an advisory
-    // that echoes the title before the id, and this title itself names suites and a repo.
-    gate::flip::bead_id(&out)
-}
-
 /// File the follow-up bead for a flipped test that the round disabled and return its id.
 pub fn file_flip_bead(
     env: &Env,
@@ -6676,20 +6616,6 @@ mod flip_filing_tests {
             let at = args.iter().position(|a| a == "--flip-test").expect("named");
             assert_eq!(args[at + 1], "test:t0aaaaa", "{args:?}");
         }
-    }
-
-    #[test_id(ts6d8f5)]
-    #[test]
-    fn a_double_reds_judgement_is_still_filed_for_the_batcher() {
-        let dir = testkit::TempDir::new("judgement-persona");
-        let j = batcher_pure::core::Judgement {
-            source: batcher_pure::core::RedSource::Local,
-            suites: vec!["s".into()],
-        };
-        let (args, _) = captured(dir.path(), |env, repo| {
-            file_judgement(env, repo, &j, &[], "ev", None).unwrap();
-        });
-        assert_eq!(persona(&args), "batcher", "{args:?}");
     }
 }
 
