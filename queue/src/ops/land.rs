@@ -5,8 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::{
-    actor, czar_ok, idents, lock_held_by_caller, read_text, repo_path, require_lc, resolve,
-    take_lock, World, FAIL, OK, USAGE,
+    actor, idents, lock_held_by_caller, read_text, repo_path, require_lc, resolve, take_lock,
+    World, FAIL, OK, USAGE,
 };
 use crate::cli::Text;
 use crate::model::{LandMode, Member};
@@ -471,9 +471,6 @@ const BUSY_POLL_SECS: u64 = 10;
 /// activation ends with it, after its caller's own records, since it restarts services again; a
 /// detached one runs it too, since the landing that waited may have been restarted away.
 pub fn activate_landed(w: &World, repo: Option<&str>) -> i32 {
-    if !czar_ok(w) {
-        return FAIL;
-    }
     let Ok(c) = resolve(w, "activate-landed", repo) else {
         return FAIL;
     };
@@ -736,9 +733,6 @@ pub fn land_local_deferring(
     given: Option<&UngatedOverride>,
 ) -> (i32, Option<PendingActivation>) {
     let rc = |r: i32| (r, None);
-    if !czar_ok(w) {
-        return rc(FAIL);
-    }
     let reverts = given.and_then(|o| o.reverts.clone());
     let members_text = match read_text(w, members) {
         Ok(t) => t,
@@ -1335,9 +1329,6 @@ fn deploy_plan(
 }
 
 pub fn rollback_local(w: &World, repo: Option<&str>) -> i32 {
-    if !czar_ok(w) {
-        return FAIL;
-    }
     let Ok(c) = resolve(w, "rollback-local", repo) else {
         return FAIL;
     };

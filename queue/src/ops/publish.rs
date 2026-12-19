@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use super::{
-    czar_ok, idents, landing_log, lock, lock_held_by_caller, repo_path, resolve, take_lock,
-    title_line, Acquire, Ctx, World, FAIL, OK,
+    idents, landing_log, lock, lock_held_by_caller, repo_path, resolve, take_lock, title_line,
+    Acquire, Ctx, World, FAIL, OK,
 };
 use crate::direct::{self, Ground, Hold, Missing, Moved, Outcome, Plan};
 use crate::model::{LandMode, Member};
@@ -19,9 +19,6 @@ pub fn publish(w: &World, repo: Option<&str>) -> i32 {
 
 /// `lock_held`: the caller (to-forge, or SPIRA_QUEUE_LOCK_HELD=1) already holds the lock.
 pub fn publish_with(w: &World, repo: Option<&str>, lock_held: bool) -> i32 {
-    if !czar_ok(w) {
-        return FAIL;
-    }
     let Ok(c) = resolve(w, "publish", repo) else {
         return FAIL;
     };
@@ -740,9 +737,6 @@ pub fn publish_settle(w: &World, repo: Option<&str>) -> i32 {
 }
 
 fn settle_repo(w: &World, c: &Ctx) -> i32 {
-    if !czar_ok(w) {
-        return FAIL;
-    }
     let name = c.r.name.clone();
     let Ok(path) = repo_path(w, "publish-settle", c) else {
         return FAIL;

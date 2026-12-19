@@ -130,7 +130,6 @@ Environment variables read directly:
 | `SPIRA_QUEUE_OWNER_OVERRIDE=1` | lets an actor other than `concierge` act on a batch `concierge` has claimed |
 | `SPIRA_LAND_UNGATED`, `SPIRA_LAND_UNGATED_BY`, `SPIRA_LAND_UNGATED_EVIDENCE` | the break-glass landing described under "Landing" |
 | `SPIRA_VERDICTS` | where tree certificates are kept; `<run>/verdicts` by default |
-| `SPIRA_RUNE=czar` with `SPIRA_CZAR_CLASS` | a czar session runs `czar-fence.sh <class>` first on `eject`, `abandon`, `batch open`, `batch sweep`, `land-local`, `publish`, `publish-settle`, `rollback-local`, the `round` verbs and the mender verbs; a refusal there stops the verb |
 
 The queue publishes one retained topic per round, `round/<repo>/<batch>`, carrying the round's latest event.
 

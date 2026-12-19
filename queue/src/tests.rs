@@ -863,7 +863,6 @@ struct FScripts {
     /// Every `release` call: the bin it was run as, its argv joined, and the SPIRA_DB it
     /// was handed.
     release_calls: RefCell<Vec<(String, String, String)>>,
-    fence_ok: Cell<bool>,
     /// A file `build_release` looks for while it runs, and whether it was there each time.
     watched: RefCell<Option<PathBuf>>,
     watched_at_build: RefCell<Vec<bool>>,
@@ -1029,10 +1028,6 @@ impl Scripts for FScripts {
             .borrow_mut()
             .push(format!("path-attribute {repo} {members}\n{reds}"));
         "verdict=ambiguous".into()
-    }
-    fn czar_fence(&self, class: &str) -> bool {
-        self.calls.borrow_mut().push(format!("czar {class}"));
-        self.fence_ok.get()
     }
     fn pass_alive(&self, _: u32) -> bool {
         self.pass_alive.get()
@@ -2947,7 +2942,6 @@ impl T {
             reopen_fails: RefCell::default(),
         };
         let scripts = FScripts::default();
-        scripts.fence_ok.set(true);
         let forge = FForge::default();
         *forge.pr.borrow_mut() = Some("77".into());
         let lc = FLc::default();
@@ -4417,19 +4411,6 @@ fn eject_refuses_an_id_that_is_not_an_identifier() {
     let t = T::new(LandMode::Queue);
     assert_eq!(t.run(&["eject", "sp-a;rm"]), 1);
     assert!(t.err().contains("refused"));
-}
-
-#[test_id(t9ciz6x)]
-#[test]
-fn czar_fence_refusal_stops_eject_before_anything() {
-    let t = T::new(LandMode::Queue);
-    t.var("SPIRA_RUNE", "czar");
-    t.var("SPIRA_CZAR_CLASS", "deadlock");
-    t.scripts.fence_ok.set(false);
-    open_batch_record(&t);
-    assert_eq!(t.run(&["eject", "sp-a"]), 1);
-    assert_eq!(t.scripts.calls.borrow()[0], "czar deadlock");
-    assert!(t.qfile("open").exists());
 }
 
 // ----------------------------------------------------------------------------- abandon

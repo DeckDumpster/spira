@@ -16,10 +16,9 @@ use super::round_files;
 use super::round_rerun;
 use super::stage;
 use super::{
-    actor, batch_abandoned, converge_orphans, czar_ok, idents, lc_abandon, lc_abandon_charging,
-    lc_cas, lc_eject_member, lc_eject_member_as, lock_held_by_caller, read_text, repo_path,
-    require_lc, resolve, round_closed, round_event, statute_gate, take_lock, Ctx, World, FAIL, OK,
-    USAGE,
+    actor, batch_abandoned, converge_orphans, idents, lc_abandon, lc_abandon_charging, lc_cas,
+    lc_eject_member, lc_eject_member_as, lock_held_by_caller, read_text, repo_path, require_lc,
+    resolve, round_closed, round_event, statute_gate, take_lock, Ctx, World, FAIL, OK, USAGE,
 };
 use crate::batches::BatchRecord;
 use crate::cli::{Carried, Round, Text};
@@ -1378,9 +1377,6 @@ fn runner_words(r: &Runner) -> String {
 }
 
 pub(super) fn local_ctx(w: &World, label: &str, repo: Option<&str>) -> Result<(Ctx, PathBuf), i32> {
-    if !czar_ok(w) {
-        return Err(FAIL);
-    }
     let c = resolve(w, label, repo)?;
     let path = repo_path(w, label, &c)?;
     if c.r.mode != LandMode::QueueLocal {

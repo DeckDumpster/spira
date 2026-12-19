@@ -443,7 +443,6 @@ pub trait Scripts {
         base: &str,
         reds: &Path,
     ) -> String;
-    fn czar_fence(&self, class: &str) -> bool;
     /// `<bin> <args…>` — the release producer. `bin` is resolved by the caller
     /// (`deploy::release_bin`, §8 D14): the round's own `<bins>/release` when it exists,
     /// never bare `release` from the launcher's PATH while a bin-dir is in play — the

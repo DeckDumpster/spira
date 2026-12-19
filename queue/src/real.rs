@@ -1446,31 +1446,6 @@ fn suite_run_command(
     c
 }
 
-/// czar-fence.sh, in-process: a czar mutation of `class` passes only when
-/// `SPIRA_CZAR_STAGE_<CLASS>` (from `env`, the variable the script read) is `act`; unset is
-/// shadow, so a new class is contained until the operator enables it (law-guard-binds-the-caller).
-pub fn czar_stage(class: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
-    if class.is_empty() {
-        return Err("czar-fence: class required".into());
-    }
-    let var = format!(
-        "SPIRA_CZAR_STAGE_{}",
-        class.to_uppercase().replace('-', "_")
-    );
-    let stage = env(&var)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "shadow".into());
-    match stage.as_str() {
-        "act" => Ok(()),
-        "shadow" => Err(format!(
-            "czar-fence: {class} is shadow — mutation refused ({var}=act to enable)"
-        )),
-        other => Err(format!(
-            "czar-fence: unknown stage {other} in {var} (shadow or act)"
-        )),
-    }
-}
-
 /// `systemctl --user show -p ActiveState --value`'s word for a unit's facts; empty when they
 /// could not be read, as the command printed nothing then.
 pub fn active_state_of(facts: Option<runtime::units::UnitFacts>) -> String {
@@ -1623,15 +1598,6 @@ impl Scripts for RealScripts {
             .output();
         out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
             .unwrap_or_default()
-    }
-    fn czar_fence(&self, class: &str) -> bool {
-        match czar_stage(class, &|k| std::env::var(k).ok()) {
-            Ok(()) => true,
-            Err(why) => {
-                eprintln!("{why}");
-                false
-            }
-        }
     }
     fn release_tool(&self) -> Result<PathBuf, String> {
         spira_config::release_env::tool("release").map(PathBuf::from)
