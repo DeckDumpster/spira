@@ -106,7 +106,7 @@ impl Request {
 /// `spira-store`'s client has these, and cannot be depended on here: it sits above
 /// `spira-config`, which depends on this crate.
 const CANNOT_TELL: i64 = 2;
-const DEADLINE_ANSWER: &str = "cannot tell: deadline";
+const DEADLINE_ANSWERS: [&str; 2] = ["cannot tell: deadline", "cannot tell: Deadline"];
 
 #[derive(Default)]
 struct Reply {
@@ -194,7 +194,7 @@ fn clock(argv: &[String], reply: &Reply) -> Option<Clock> {
     }
     let said = reply.text();
     let content = argv.first().is_some_and(|v| v == "content");
-    if said == DEADLINE_ANSWER {
+    if DEADLINE_ANSWERS.contains(&said.as_str()) {
         Some(Clock::DeadlineCut)
     } else if said == r#"{"cannot_tell":"deadline"}"# {
         Some(Clock::DeadlineRefused)
