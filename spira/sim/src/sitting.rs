@@ -326,6 +326,9 @@ impl Sitting {
         self.over = Some(why);
         match self.session.judge() {
             Ok(j) => {
+                if let Some(at) = j.refused_until {
+                    lc.pause_calling(now, &self.bead, at);
+                }
                 lc.judged.push((self.bead.clone(), j.clone()));
                 self.judged = Some(j);
             }
