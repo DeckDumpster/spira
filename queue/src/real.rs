@@ -1563,41 +1563,6 @@ impl Scripts for RealScripts {
     fn gate(&self, branch: &str, repo: &str, bead: &str, lock_wait: &str) -> (i32, String) {
         run_combined(&mut gate_command(branch, repo, bead, lock_wait))
     }
-    fn judgement_ci(
-        &self,
-        bin: &Path,
-        s: &Settings,
-        repo: &str,
-        suites: &str,
-        members: &str,
-        evidence: &str,
-    ) -> RunOut {
-        let (rc, out) = run_combined(
-            // FORK-EDGE: machine leg queue-judgement-ci
-            Command::new(bin)
-                .arg("judgement-ci")
-                .arg(repo)
-                .args([
-                    "--suites",
-                    suites,
-                    "--members",
-                    members,
-                    "--evidence",
-                    evidence,
-                ])
-                .arg("--home")
-                .arg(&s.home)
-                .arg("--run")
-                .arg(&s.run)
-                .arg("--db")
-                .arg(&s.db),
-        );
-        RunOut {
-            rc,
-            out,
-            err: String::new(),
-        }
-    }
     fn mail_operator(&self, subject: &str, body: &str) {
         // FORK-EDGE: needs a mail library entry that is `mail send` (kind routing, the attempt record); the suites stub `mail` on PATH
         let Ok(mut child) = spira_config::bounded::bounded("mail")
@@ -3575,6 +3540,10 @@ impl Lc for RealLc {
     fn live_mends(&self, batch: &str) -> Result<Vec<(u32, String)>, String> {
         let out = self.stdout(&["mending", "list", "--batch", batch, "--live"])?;
         parse_live_mends(&out)
+    }
+    fn mendings(&self, batch: &str) -> Result<Vec<lifecycle::mending::MendingRow>, String> {
+        let out = self.stdout(&["mending", "list", "--batch", batch])?;
+        serde_json::from_str(&out).map_err(|e| format!("spira-lc mending list: {e}"))
     }
     fn mend_tips(&self, batch: &str, beads: &[String]) -> Result<BTreeMap<String, String>, String> {
         let out = self.stdout(&[

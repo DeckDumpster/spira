@@ -30,17 +30,8 @@ _spira_lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 # binary's own subprocess, which inherits only the real process environment — not this
 # shell's unexported variables, the way the old in-shell `( subshell )` did.
 #
-# THE EXPORT THIS COMMENT ONCE DESCRIBED IS RETIRED (wave 4.9, sp-k80sa): this file used to
-# `export SPIRA_CZAR_LABEL SPIRA_GROOMER_LABEL SPIRA_MIMIR_LABEL
-# SPIRA_BATCH_JUDGEMENT_LABEL SPIRA_HOME_REPO` here, the same narrow re-export
-# spira/bead.sh:49 and rule.sh:50 carried for the same reason — a `.rune`'s RUNE_LABELS
-# line references these by parameter expansion (grepped: spira/runes/*.rune), and the
-# `spira-config rune` subprocess that sources it needs them in ITS OWN environment, not
-# this shell's. `spira-config/src/runes.rs`'s `rune_get` now resolves all five itself —
-# `rune_label_overlay` calls `spira_config::resolve::resolve_for_process` in-process and
-# sets them explicitly on the sourcing subshell's `Command` — so this shell no longer needs
-# to carry them across the exec boundary at all. An unexported key here is no longer a trap:
-# the resolution lives where the sourcing happens, not in whichever caller sourced lib.sh.
+# A `.rune`'s RUNE_LABELS expands label keys inside `spira-config rune`'s own process, which
+# resolves them itself (`rune_label_overlay`): this shell exports nothing across the exec.
 # CERTIFICATION ONTO EVENTS is `spira-lc certify` / `spira-lc resubmit` (sp-arpjt retired
 # lifecycle-cert.sh into spira-lc's caller verbs). The lc_certify/lc_resubmit wrapper
 # functions that once stood in for those two calls are retired too (sp-uwhx0): their only

@@ -670,24 +670,6 @@ base = "local/main"
 lanes = ["plan"]
 gate_mode = "unit"
 
-[persona.batcher]
-model = "claude-opus-5-5"
-tools = [
-    "Bash",
-    "Read",
-    "Edit",
-    "Write",
-    "Glob",
-    "Grep",
-    "TodoWrite",
-]
-labels = []
-system_prompt = "append"
-
-[persona.batcher.lease]
-minutes = 90
-heartbeat_seconds = 30
-
 [persona.builder]
 model = "claude-sonnet-5-5"
 tools = [

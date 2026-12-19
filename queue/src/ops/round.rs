@@ -1438,36 +1438,33 @@ pub(super) fn load_failed_batch(w: &World, label: &str, c: &Ctx, batch: &str) ->
 }
 
 /// A queue.forge batch's red suites get the Failed event and mender bead a queue.local round's do.
-pub(super) fn raise_forge_reds(w: &World, c: &Ctx, kv: &Kv, suites_csv: &str) {
+/// The mender beads of the red suites, named by their markers; empty when any suite has none.
+pub(super) fn raise_forge_reds(w: &World, c: &Ctx, kv: &Kv, suites_csv: &str) -> Vec<String> {
     let Some(batch) = kv.get("batch_id").filter(|b| !b.is_empty()) else {
-        return;
+        return Vec::new();
     };
-    let members = kv.members();
-    let reworking = members
-        .iter()
-        .any(|m| matches!(w.lc.bead_state(&m.id), Some((s, _)) if s == "REWORK"));
-    if members.len() == 1 || reworking {
-        return;
-    }
+    let mut beads = Vec::new();
     for suite in suites_csv.split(',').filter(|s| !s.is_empty()) {
         if idents(w, "verdict", &[("suite", suite)]).is_err() {
-            continue;
+            return Vec::new();
         }
-        let marker = mender_marker(
-            &rounds_dir(c),
-            batch,
-            w.lc.batch_pass(batch).map_or(0, |p| p.0),
-            suite,
-        );
-        if marker.exists() {
-            continue;
+        let marker = || {
+            let pass = w.lc.batch_pass(batch).map_or(0, |p| p.0);
+            mender_marker(&rounds_dir(c), batch, pass, suite)
+        };
+        if !marker().exists() {
+            let sent = send_failed(w, batch, kv.get("head").unwrap_or(""), suite);
+            match sent {
+                Ok(()) => call_mender(w, c, kv, batch, suite, "", None),
+                Err((rc, e)) => w.err(format!("verdict {}: WARNING — no mender for {suite} of {batch}: the Failed event was refused (rc={rc}): {e}", c.r.name)),
+            }
         }
-        let sent = send_failed(w, batch, kv.get("head").unwrap_or(""), suite);
-        match sent {
-            Ok(()) => call_mender(w, c, kv, batch, suite, "", None),
-            Err((rc, e)) => w.err(format!("verdict {}: WARNING — no mender for {suite} of {batch}: the Failed event was refused (rc={rc}): {e}", c.r.name)),
+        match std::fs::read_to_string(marker()) {
+            Ok(id) if !id.trim().is_empty() => beads.push(id.trim().to_string()),
+            _ => return Vec::new(),
         }
     }
+    beads
 }
 
 /// The open rounds of the repo, oldest first: the control store's when the batch machine is on

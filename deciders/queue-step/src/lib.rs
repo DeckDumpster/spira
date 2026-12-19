@@ -138,7 +138,7 @@ pub struct OpenBatch {
     /// The head the batch was sealed at.
     pub sealed_head: String,
     pub members: Vec<String>,
-    /// The batch was opened by the batcher (red goes to judgement), not by the Concierge.
+    /// The batch was opened by the batcher (red goes to its mender), not by the Concierge.
     pub batcher_owned: bool,
     /// The forge's auto-merge is armed on the PR: its merge lands the batch, not the queue's push.
     #[serde(default)]
@@ -149,10 +149,10 @@ pub struct OpenBatch {
     pub opened_s: u64,
     #[serde(default)]
     pub flip: Flip,
-    /// The record carries `judgement`, in either mode.
+    /// The record carries `mender`, in either mode.
     #[serde(default)]
     pub judged: bool,
-    /// The judgement the record names; empty when it names none.
+    /// The mender beads the record names; empty when it names none.
     #[serde(default)]
     pub judgement: String,
     /// The failing checks of the PR's CI as the forge last said them; empty unless it is red, and when the check was held rather than read.
@@ -283,8 +283,8 @@ impl WaitKind {
 
 impl Repo {
     /// The observe read the judgement the batch's record names as ended.
-    fn judgement_ended_for(&self, b: &OpenBatch) -> bool {
-        !b.judgement.is_empty() && self.judgement_ended == b.judgement
+    fn mender_ended_for(&self, b: &OpenBatch) -> bool {
+        !b.judgement.is_empty() && self.mender_ended == b.judgement
     }
 }
 
@@ -307,12 +307,12 @@ pub struct Repo {
     pub sealed_base: Option<String>,
     pub lock_skips: u32,
     pub provisional_reds: Vec<String>,
-    /// The judgement the observe read terminal on its lifecycle row; empty while it is live or unreadable.
+    /// The mender beads the observe read terminal on their lifecycle rows; empty while it is live or unreadable.
     #[serde(default)]
-    pub judgement_ended: String,
-    /// What the ended judgement's leg reads of the batch's members, and the program that runs it.
+    pub mender_ended: String,
+    /// What the leg of an ended mender reads of the batch's members, and the program that runs it.
     #[serde(default)]
-    pub judged_inputs: String,
+    pub mended_inputs: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -514,7 +514,7 @@ pub struct Driven {
     /// The batch, as `id:version`.
     pub batch: String,
     pub judgement: String,
-    /// The hash of [`Repo::judged_inputs`] the leg was started on.
+    /// The hash of [`Repo::mended_inputs`] the leg was started on.
     #[serde(default)]
     pub inputs: String,
     /// The leg's unit key.
@@ -675,7 +675,7 @@ pub fn step(state: State, event: Trigger) -> Result<State, String> {
 }
 
 fn inputs_of(repo: &Repo) -> String {
-    format!("{:016x}", fnv1a(&repo.judged_inputs))
+    format!("{:016x}", fnv1a(&repo.mended_inputs))
 }
 
 fn id_of(b: &OpenBatch) -> String {
@@ -1051,7 +1051,7 @@ impl Machine<'_> {
             return;
         }
         if (b.judged || b.flip == Flip::Judged) && !ended {
-            if b.batcher_owned && repo.check == Check::Red && repo.judgement_ended_for(b) {
+            if b.batcher_owned && repo.check == Check::Red && repo.mender_ended_for(b) {
                 if self.judgement_spent(&id, b, &inputs_of(repo)) {
                     self.rc.batch = None;
                     self.go(Trigger::Nothing);
@@ -1737,7 +1737,7 @@ pub struct ObserveIn {
     pub tracked: Topics,
     /// Each repository's open batch's judgement, whose lifecycle row the observe reads.
     pub judgements: BTreeMap<String, String>,
-    /// That batch's members, read for [`Repo::judged_inputs`].
+    /// That batch's members, read for [`Repo::mended_inputs`].
     pub judged_members: BTreeMap<String, Vec<String>>,
 }
 
@@ -1857,7 +1857,7 @@ fn round_of(id: String, fields: &BTreeMap<String, String>) -> Round {
     let flip = FlipRecord {
         rerun: get("flip_rerun").is_some(),
         owed: get("flip_tests").is_some(),
-        judged: get("judgement").is_some(),
+        judged: get("mender").is_some(),
         candidate: false,
     };
     let batch = OpenBatch {
@@ -1879,7 +1879,7 @@ fn round_of(id: String, fields: &BTreeMap<String, String>) -> Round {
         opened_s: get("opened").and_then(|o| o.parse().ok()).unwrap_or(0),
         flip: Flip::No,
         judged: flip.judged,
-        judgement: get("judgement").unwrap_or_default().to_string(),
+        judgement: get("mender").unwrap_or_default().to_string(),
         fail: String::new(),
         id,
     };

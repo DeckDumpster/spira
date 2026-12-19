@@ -431,17 +431,6 @@ pub trait Scripts {
     ) -> (i32, String);
     /// `gate.sh <branch> <repo>` with SPIRA_GATE_BEAD: (rc, output).
     fn gate(&self, branch: &str, repo: &str, bead: &str, lock_wait: &str) -> (i32, String);
-    /// `batcher judgement-ci <repo> --suites CSV --members CSV --evidence T --home --run --db`,
-    /// stdout and stderr combined (the verdict reads `id=` off it).
-    fn judgement_ci(
-        &self,
-        bin: &Path,
-        s: &Settings,
-        repo: &str,
-        suites: &str,
-        members: &str,
-        evidence: &str,
-    ) -> RunOut;
     /// `mail send operator --from "Spira Queue <queue@spira>" --subject S`, body on stdin.
     fn mail_operator(&self, subject: &str, body: &str);
     fn batcher_cut(&self, bin: &Path, repo: &str, wait_zero: bool) -> i32;
@@ -938,6 +927,8 @@ pub trait Lc {
     fn hold_merge(&self, batch: &str, bead: &str, actor: &str) -> Result<(), (i32, String)>;
     /// `mending list --live`: the (pass, suite) of each WAITING or MENDING row of `batch`.
     fn live_mends(&self, batch: &str) -> Result<Vec<(u32, String)>, String>;
+    /// `mending list --batch`: every row of `batch`, settled or live.
+    fn mendings(&self, batch: &str) -> Result<Vec<lifecycle::mending::MendingRow>, String>;
     /// `mending tips`: each bead's latest mended tip, absent when it was never mended.
     fn mend_tips(&self, batch: &str, beads: &[String]) -> Result<BTreeMap<String, String>, String>;
     /// `mending moves`: each bead's latest mend in `batch`, absent when it was never mended.

@@ -871,8 +871,6 @@ struct FScripts {
     on_build: RefCell<Option<Box<dyn Fn()>>>,
     build_refused: RefCell<Option<String>>,
     calls: RefCell<Vec<String>>,
-    /// What `batcher judgement-ci` answers.
-    judgement: RefCell<RunOut>,
     /// What `round-vm run` answers, and the `<suite>.result` files it leaves in --results-dir.
     round_vm: RefCell<RunOut>,
     /// What `test-registry deny-list` answers.
@@ -1006,22 +1004,6 @@ impl Scripts for FScripts {
             f();
         }
         (self.gate_rc.get(), "gate says".into())
-    }
-    fn judgement_ci(
-        &self,
-        bin: &Path,
-        s: &Settings,
-        repo: &str,
-        suites: &str,
-        members: &str,
-        evidence: &str,
-    ) -> RunOut {
-        self.calls.borrow_mut().push(format!(
-            "judgement-ci {} {repo} {suites} {members} {evidence} home={}",
-            bin.display(),
-            s.home.display()
-        ));
-        self.judgement.borrow().clone()
     }
     fn mail_operator(&self, subject: &str, body: &str) {
         self.calls
@@ -1802,6 +1784,7 @@ struct FLc {
     mend_moves_unanswered: Cell<bool>,
     /// The (pass, suite) of every WAITING or MENDING row of a batch.
     live_mends: RefCell<Vec<(u32, String)>>,
+    mendings: RefCell<Vec<lifecycle::mending::MendingRow>>,
     /// Set: the batch machine is on this control store, so the rounds are its `batches/` records.
     store: std::cell::OnceCell<crate::batches::mem::MemDoor>,
     /// `abandon-batch` is refused with this text.
@@ -1876,6 +1859,7 @@ impl Default for FLc {
             mend_moves: RefCell::default(),
             mend_moves_unanswered: Cell::new(false),
             live_mends: RefCell::default(),
+            mendings: RefCell::default(),
             store: Default::default(),
             mend_refused: RefCell::default(),
             abandon_refused: Cell::new(None),
@@ -2582,6 +2566,9 @@ impl Lc for FLc {
     }
     fn live_mends(&self, _: &str) -> Result<Vec<(u32, String)>, String> {
         Ok(self.live_mends.borrow().clone())
+    }
+    fn mendings(&self, _: &str) -> Result<Vec<lifecycle::mending::MendingRow>, String> {
+        Ok(self.mendings.borrow().clone())
     }
     fn mend_tips(&self, batch: &str, _: &[String]) -> Result<BTreeMap<String, String>, String> {
         Ok(self

@@ -531,7 +531,7 @@ fn a_batch_owed_a_verdict_flip_is_reconciled_once_per_cadence() {
 fn a_judged_batch_is_not_acted_on_again_while_its_judgement_is_live() {
     assert_eq!(names(&red().look(&Carry::default(), NOW)), [JUDGEMENT]);
     let d = red()
-        .round(&[("judgement", "red")])
+        .round(&[("mender", "red")])
         .look(&Carry::default(), NOW);
     assert!(names(&d).is_empty(), "{:?}", d.effects);
     assert_eq!(state_of(&d.carry), State::Idle);
@@ -540,9 +540,9 @@ fn a_judged_batch_is_not_acted_on_again_while_its_judgement_is_live() {
 /// A red forge batch whose record names judgement `j1`, with `ended` read terminal on its row.
 fn judged(ended: &str) -> World {
     let mut w = World::new("queue")
-        .round(&[("judgement", "j1")])
+        .round(&[("mender", "j1")])
         .said("OPEN", Some("red"));
-    w.repo_mut().judgement_ended = ended.into();
+    w.repo_mut().mender_ended = ended.into();
     w
 }
 
@@ -601,11 +601,11 @@ fn a_failed_ended_judgement_leg_is_reported_once_and_not_run_again_until_an_inpu
     let later = NOW + 2 * CADENCE_MS;
     let again = w.look(&failed.carry, later);
     assert!(again.effects.is_empty(), "{:?}", again.effects);
-    let next = judged("j2").round(&[("judgement", "j2")]);
+    let next = judged("j2").round(&[("mender", "j2")]);
     let mut next = next;
-    next.repo_mut().judgement_ended = "j2".into();
+    next.repo_mut().mender_ended = "j2".into();
     assert_eq!(names(&next.look(&failed.carry, later)), [JUDGEMENT]);
-    let versioned = w.clone().round(&[("judgement", "j1"), ("version", "4")]);
+    let versioned = w.clone().round(&[("mender", "j1"), ("version", "4")]);
     assert_eq!(names(&versioned.look(&failed.carry, later)), [JUDGEMENT]);
 }
 
@@ -613,14 +613,14 @@ fn a_failed_ended_judgement_leg_is_reported_once_and_not_run_again_until_an_inpu
 #[test]
 fn a_failed_ended_judgement_leg_is_driven_again_under_a_new_unit_once_what_it_reads_moves() {
     let mut w = judged("j1");
-    w.repo_mut().judged_inputs = "r1;sp-a=t1@IN_DELIVERY:4".into();
+    w.repo_mut().mended_inputs = "r1;sp-a=t1@IN_DELIVERY:4".into();
     let first = w.look(&Carry::default(), NOW);
     let leg = only(&first, JUDGEMENT).key.clone();
     let failed = w.ran(NAME, &leg, Exit::Code(1), &first.carry, NOW + 1_000);
     let later = NOW + 2 * CADENCE_MS;
     assert!(w.look(&failed.carry, later).effects.is_empty());
     for moved in ["r1;sp-a=t2@IN_DELIVERY:4", "r2;sp-a=t1@IN_DELIVERY:4"] {
-        w.repo_mut().judged_inputs = moved.into();
+        w.repo_mut().mended_inputs = moved.into();
         let again = w.look(&failed.carry, later);
         assert_ne!(only(&again, JUDGEMENT).key, leg, "{moved}");
     }
@@ -1208,7 +1208,7 @@ fn a_verdict_flip_is_owed_when_a_merged_batch_is_owed_or_a_green_one_is_owed_or_
     assert!(flipped(&queue(&[("flip_rerun", "1")], "OPEN", "red")));
     let pending = queue(owed, "OPEN", "pending");
     assert!(names(&pending).is_empty(), "{:?}", pending.effects);
-    let judged = queue(&[("judgement", "red")], "OPEN", "red");
+    let judged = queue(&[("mender", "red")], "OPEN", "red");
     assert!(names(&judged).is_empty(), "{:?}", judged.effects);
     assert_eq!(names(&queue(&[], "OPEN", "green")), [PUSH]);
     let local = World::new("queue.local")
@@ -1252,7 +1252,7 @@ fn a_batch_without_a_pull_request_is_decided_without_asking_the_forge() {
 #[test]
 fn the_red_suites_of_a_check_are_told_on_the_pull_request_topic_and_a_queue_repo_holds_a_flip() {
     let d = World::new("queue")
-        .round(&[("judgement", "red")])
+        .round(&[("mender", "red")])
         .said("OPEN", Some("red\nred-suite: unit lint\nred-suite: unit"))
         .look(&Carry::default(), NOW);
     assert!(
