@@ -207,3 +207,61 @@ fn conf_shs_setter_records_the_class_its_caller_names() {
     );
     assert_eq!(l.writer("spira.max_dwarves"), "install");
 }
+
+const SECTION_FILE: &str = "# keep me\n[persona.batcher]\nlabels = [\"a\"]\nmodel = \"m\"\ntools = [\"t\"]\n\n[persona.oldone]\nlane = \"x\"\n\n# tail\n";
+
+fn section_layer(tag: &str) -> Layer {
+    let l = layer(tag);
+    let base = std::fs::read_to_string(&l.toml).unwrap();
+    std::fs::write(&l.toml, format!("{base}\n{SECTION_FILE}")).unwrap();
+    l
+}
+
+#[test_id(tsc2lc1)]
+#[test]
+fn unsetting_a_section_removes_it_and_its_keys_and_nothing_else() {
+    for path in ["persona.batcher", "persona.oldone"] {
+        let l = section_layer("writer-section");
+        let before = std::fs::read_to_string(&l.toml).unwrap();
+        let out = run(l.file(), &["unset", "--by", "operator", path, l.file()]);
+        assert!(
+            out.status.success(),
+            "{path}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let after = std::fs::read_to_string(&l.toml).unwrap();
+        assert!(!after.contains(&format!("[{path}]")), "{after}");
+        let other = if path == "persona.oldone" {
+            "persona.batcher"
+        } else {
+            "persona.oldone"
+        };
+        assert!(after.contains(&format!("[{other}]")), "{after}");
+        assert!(after.starts_with(base_of(&before)), "{after}");
+        assert!(after.contains("# tail"), "{after}");
+        let v = run(l.file(), &["validate", l.file()]);
+        let err = String::from_utf8_lossy(&v.stderr);
+        assert!(!err.contains(&format!("{path}.")), "{err}");
+        let records = std::fs::read_to_string(spira_config::writers::record_path(&l.toml))
+            .unwrap_or_default();
+        assert!(!records.contains(path), "{records}");
+    }
+}
+
+#[test_id(tsc2lc2)]
+#[test]
+fn unsetting_an_absent_section_succeeds_and_changes_nothing() {
+    let l = layer("writer-section-absent");
+    let before = std::fs::read_to_string(&l.toml).unwrap();
+    let out = run(l.file(), &["unset", "persona.batcher", l.file()]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(std::fs::read_to_string(&l.toml).unwrap(), before);
+}
+
+fn base_of(text: &str) -> &str {
+    &text[..text.find("# keep me").unwrap()]
+}

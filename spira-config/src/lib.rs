@@ -2384,6 +2384,27 @@ pub fn remove_retired_text(text: &str, path: &str) -> Result<String, String> {
     Ok(edited.to_string())
 }
 
+/// Whether `text` holds a table (a whole section, such as `persona.batcher`) at `path`.
+pub fn text_has_table(text: &str, path: &str) -> bool {
+    let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
+        return false;
+    };
+    let mut cur: &dyn toml_edit::TableLike = doc.as_table();
+    for seg in path.split('.') {
+        match cur.get(seg).and_then(|i| i.as_table_like()) {
+            Some(t) => cur = t,
+            None => return false,
+        }
+    }
+    true
+}
+
+/// Whether `err` is `unset` of a section the file lacks: nulling a table is not a type error
+/// for an absent table, it is nothing to do.
+pub fn is_null_section_refusal(err: &str) -> bool {
+    err.contains("invalid type: null")
+}
+
 /// Whether `path` names a retired key (see [`unset_path`]).
 pub fn is_retired_path(path: &str) -> bool {
     let parts: Vec<&str> = path.split('.').collect();

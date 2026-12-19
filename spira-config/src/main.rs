@@ -1619,18 +1619,24 @@ fn cmd_unset(flags: &WriteFlags, path: &str, file: &str) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let unset = match reg {
-        Some(r) => spira_config::unset_path_with(r, &doc, path),
-        None => unset_path(&doc, path),
+    let section = spira_config::text_has_table(&text, path);
+    let unset = if section {
+        Ok(doc.clone())
+    } else {
+        match reg {
+            Some(r) => spira_config::unset_path_with(r, &doc, path),
+            None => unset_path(&doc, path),
+        }
     };
     let new_doc = match unset {
         Ok(d) => d,
+        Err(e) if spira_config::is_null_section_refusal(&e) => doc.clone(),
         Err(e) => {
             eprintln!("spira-config unset: {e}");
             return ExitCode::FAILURE;
         }
     };
-    let edited = if is_retired_path(path) {
+    let edited = if section || is_retired_path(path) {
         remove_retired_text(&text, path)
     } else {
         edit_text(&text, &doc, &new_doc)
