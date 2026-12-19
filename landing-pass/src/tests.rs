@@ -7528,7 +7528,7 @@ fn pushed(h: &H, cap: &spira_otel::metrics::fixture::Capture, name: &str) -> Vec
 
 #[test_id(tc3fmd9)]
 #[test]
-fn the_oldest_submitted_item_with_no_gate_is_pushed_as_the_ungated_time_else_the_pass_time() {
+fn the_oldest_submitted_item_with_no_gate_is_pushed_as_the_ungated_time_else_zero() {
     let mut h = h_worker(LandMode::Queue);
     let cap = watched(&mut h);
     h.closed("sp-a", "t1");
@@ -7545,10 +7545,7 @@ fn the_oldest_submitted_item_with_no_gate_is_pushed_as_the_ungated_time_else_the
     *gated.lc.waiting.borrow_mut() = vec![("sp-a".into(), "t1".into())];
     *gated.lc.since.borrow_mut() = [("sp-a".to_string(), 100)].into();
     gated.run();
-    assert_eq!(
-        pushed(&gated, &cap, "spira_landing_ungated_since"),
-        [1000.0]
-    );
+    assert_eq!(pushed(&gated, &cap, "spira_landing_ungated_since"), [0.0]);
 }
 
 #[test_id(t03npx8)]
@@ -7624,5 +7621,5 @@ fn an_item_the_pass_landed_is_not_the_oldest_ungated_item() {
         "{:?}",
         h.out.lines()
     );
-    assert_eq!(pushed(&h, &cap, "spira_landing_ungated_since"), [1000.0]);
+    assert_eq!(pushed(&h, &cap, "spira_landing_ungated_since"), [0.0]);
 }

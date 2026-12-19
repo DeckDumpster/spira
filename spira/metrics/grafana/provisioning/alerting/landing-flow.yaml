@@ -80,7 +80,7 @@ groups:
             model:
               refId: A
               instant: true
-              expr: time() - max by (repo) (last_over_time(spira_landing_ungated_since[1h]))
+              expr: time() - max by (repo) (last_over_time(spira_landing_ungated_since[1h]) > 0)
           - refId: C
             datasourceUid: __expr__
             model:

@@ -124,5 +124,8 @@ fn landing_flow(d: &Drill) {
     let set = d.set();
     age(&set, 2699);
     set.quiet(UNGATED, "under the bound");
+    let set = d.set();
+    set.sample(60, "spira_landing_ungated_since", 0.0, &repo);
+    set.quiet(UNGATED, "the last pass found nothing ungated, however long ago it ran");
     d.set().quiet(UNGATED, "no data is not an ungated item");
 }
