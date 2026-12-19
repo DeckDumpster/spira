@@ -573,7 +573,17 @@ mod tests {
             "{:?}",
             rig.calls()
         );
-        assert!(rig.calls().iter().all(|c| !c.starts_with("work - file")));
+        let filed = rig
+            .calls()
+            .iter()
+            .filter(|c| c.starts_with("work - file"))
+            .count();
+        assert_eq!(
+            filed,
+            1,
+            "only the diagnosis session is filed: {:?}",
+            rig.calls()
+        );
         assert_eq!(rig.escalated(), 1);
     }
 

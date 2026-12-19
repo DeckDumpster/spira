@@ -380,7 +380,7 @@ mod tests {
     fn bucket_lets_a_bead_count_for_every_named_preference() {
         // Two rune: preferences on one bead count for BOTH buckets — the discrepancy
         // against rune_exclude's OR-matched exclude-label this module's doc calls out.
-        let rows = vec![row("a", &["spira", "plan", "rune:builder", "rune:qa2"])];
+        let rows = vec![row("a", &["spira", "plan", "rune:builder", "rune:sweep"])];
         let parts = vec![
             part("builder", &["spira", "plan"], &[]),
             part("sweep", &["spira", "plan"], &[]),

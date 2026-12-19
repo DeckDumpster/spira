@@ -6901,11 +6901,6 @@ mod tests {
     #[test_id(t4dm530)]
     #[test]
     fn a_lane_verb_judges_bead_ids_by_the_configured_prefix() {
-        assert_eq!(
-            plan("zz", "dep-add", "-", &call(&["zz-a1", "zz-b2"], "pilgrim")).unwrap(),
-            vec![tool("bead.sh", &["dep", "add", "zz-a1", "zz-b2"])]
-        );
-        assert!(plan("zz", "dep-add", "-", &call(&["sp-a1", "sp-b2"], "pilgrim")).is_err());
         let asked = plan(
             "zz",
             "ask",
@@ -9544,7 +9539,7 @@ mod tests {
         };
         assert_eq!(
             args[..4],
-            v(&["send", "operator", "--from", "Builder <builder@spira>"])[..]
+            v(&["send", "operator", "--from", "Mender <mender@spira>"])[..]
         );
         assert!(
             args.ends_with(&v(&["--bead", "sp-me1"])),

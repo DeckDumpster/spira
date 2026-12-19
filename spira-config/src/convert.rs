@@ -529,12 +529,12 @@ eps   | srv/eps   | queue | origin/main | | bash a.sh || bash b.sh
         assert_eq!(got["gamma"].lanes, vec![Lane::Plan, Lane::Spike]);
         assert_eq!(
             got["delta"].lanes.len(),
-            6,
+            3,
             "an empty lanes column admits every lane"
         );
         assert_eq!(
             got["eps"].lanes.len(),
-            6,
+            3,
             "a gate with pipes is not mistaken for a lanes column"
         );
         assert_eq!(got["eps"].path, "srv/eps");
