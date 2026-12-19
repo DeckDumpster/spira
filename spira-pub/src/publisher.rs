@@ -26,6 +26,8 @@ use crate::{PubError, PUBLISHER_PROPERTY, RESIDENT_PROPERTY};
 
 /// The most a publish waits for a connection, unless [`Options::connect_deadline`] replaces it.
 pub const CONNECT_DEADLINE: Duration = Duration::from_secs(1);
+/// How long a wanted publisher stays down before it dials again unprompted; under spira-sub's gone grace.
+pub const REDIAL: Duration = Duration::from_secs(10);
 /// The most dropping a publisher waits to deliver what it has queued, or its connect deadline if longer.
 const FLUSH_DEADLINE: Duration = Duration::from_secs(1);
 /// The most messages a publisher holds that the broker has not taken.
@@ -48,6 +50,8 @@ pub struct Options {
     pub metrics: Option<MetricsSink>,
     /// Bounds both a publish's wait for a connection and the connect itself.
     pub connect_deadline: Duration,
+    /// How long a wanted publisher stays down before it dials again with nothing to prompt it.
+    pub redial: Duration,
 }
 
 impl Options {
@@ -60,6 +64,7 @@ impl Options {
             queue: QUEUE,
             metrics: None,
             connect_deadline: CONNECT_DEADLINE,
+            redial: REDIAL,
         }
     }
 }
@@ -156,6 +161,7 @@ struct Inner {
     client_id: String,
     socket: PathBuf,
     connect_deadline: Duration,
+    redial: Duration,
     queue: usize,
     clock: Arc<dyn Clock>,
     log: Log,
@@ -252,6 +258,7 @@ impl Publisher {
             client_id,
             socket: options.socket,
             connect_deadline: options.connect_deadline,
+            redial: options.redial,
             queue: options.queue,
             clock: options.clock,
             log: options.log,
@@ -556,10 +563,12 @@ impl Inner {
         });
     }
 
-    /// The client thread: asleep until a caller asks for a connection or the broker makes its
-    /// socket, and inside the connection while there is one.
+    /// The client thread: asleep until a caller asks for a connection, the broker makes its
+    /// socket, or a wanted publisher has been down for `redial`; inside the connection while
+    /// there is one.
     fn run(&self, woken: UnixStream) {
         let mut watch = SocketWatch::new(&self.socket);
+        let mut redial_at: Option<Instant> = None;
         loop {
             let (closing, requested, wanted) = {
                 let mut s = lock(&self.shared);
@@ -568,15 +577,23 @@ impl Inner {
             if closing {
                 break;
             }
+            let due = wanted && redial_at.is_some_and(|at| Instant::now() >= at);
             if requested {
                 self.dial_and_rejoin(&mut watch, false);
             } else if watch.drain() && wanted {
                 self.dial_and_rejoin(&mut watch, true);
+            } else if due {
+                self.dial_and_rejoin(&mut watch, false);
             } else {
-                sleep_until_readable([Some(woken.as_raw_fd()), watch.fd()], None);
+                let wait = redial_at
+                    .filter(|_| wanted)
+                    .map(|at| at.saturating_duration_since(Instant::now()));
+                sleep_until_readable([Some(woken.as_raw_fd()), watch.fd()], wait);
                 let mut buf = [0u8; 64];
                 while matches!((&woken).read(&mut buf), Ok(n) if n > 0) {}
+                continue;
             }
+            redial_at = Some(Instant::now() + self.redial);
         }
         lock(&self.shared).stopped = true;
         self.changed.notify_all();
@@ -952,6 +969,7 @@ mod tests {
         );
         // The default is a real second, which a loaded host can spend before the broker answers.
         options.connect_deadline = HUNG;
+        options.redial = HUNG;
         options.log = Arc::new(move |line| {
             let _ = lock(&said).send(line.to_string());
         });
@@ -1120,6 +1138,96 @@ mod tests {
         );
         drop(publisher);
         broker.join().unwrap();
+    }
+
+    fn redialing_on(dir: &testkit::TempDir) -> (PathBuf, Publisher, Lines) {
+        let socket = dir.path().join("broker.sock");
+        let (said, lines) = std::sync::mpsc::channel();
+        let said = Mutex::new(said);
+        let mut options = Options::new(
+            &socket,
+            Arc::new(VirtualClock::new(0)),
+            Box::new(SeededRng::new(5)),
+        );
+        options.connect_deadline = HUNG;
+        options.redial = Duration::from_millis(50);
+        options.log = Arc::new(move |line| {
+            let _ = lock(&said).send(line.to_string());
+        });
+        (socket, Publisher::with("redialer", options).unwrap(), lines)
+    }
+
+    /// A listener put in place by rename, which announces nothing to the socket watch.
+    fn bring_up(
+        dir: &testkit::TempDir,
+        socket: &std::path::Path,
+    ) -> std::os::unix::net::UnixListener {
+        let next = dir.path().join("next.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&next).unwrap();
+        std::fs::rename(&next, socket).unwrap();
+        listener
+    }
+
+    #[test_id(tr3d1a1)]
+    #[test]
+    fn a_publisher_whose_first_connect_failed_dials_again_by_itself_and_says_up() {
+        let dir = testkit::TempDir::new("redial-first");
+        let (socket, publisher, lines) = redialing_on(&dir);
+        assert!(publisher.connect().is_err());
+        let listener = bring_up(&dir, &socket);
+        let (seen, arrived) = std::sync::mpsc::channel();
+        let broker = std::thread::spawn(move || Wire::accept(&listener).relay(&seen));
+        let (topic, payload) = arrived.recv_timeout(HUNG).expect("a redial with no cause");
+        assert_eq!(
+            (topic.as_str(), &payload["state"]),
+            ("publisher/redialer", &json!("up"))
+        );
+        drop(publisher);
+        broker.join().unwrap();
+        let noisy = lines.try_iter().filter(|l| l.contains("failed")).count();
+        assert!(noisy <= 1, "a log line per redial: {noisy}");
+    }
+
+    #[test_id(tr3d1a2)]
+    #[test]
+    fn a_publisher_whose_held_connection_ended_dials_again_by_itself_once_the_broker_is_back() {
+        let dir = testkit::TempDir::new("redial-held");
+        let (socket, publisher, _lines) = redialing_on(&dir);
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let first = std::thread::spawn(move || {
+            let mut wire = Wire::accept(&listener);
+            wire.take_until("first/value");
+            drop(wire);
+        });
+        publisher
+            .publish(Class::State, "first/value", &json!(1))
+            .unwrap();
+        first.join().unwrap();
+        std::fs::remove_file(&socket).unwrap();
+        std::fs::write(&socket, "").unwrap();
+        let listener = bring_up(&dir, &socket);
+        let (seen, arrived) = std::sync::mpsc::channel();
+        let broker = std::thread::spawn(move || Wire::accept(&listener).relay(&seen));
+        let (topic, payload) = arrived.recv_timeout(HUNG).expect("a redial with no cause");
+        assert_eq!(
+            (topic.as_str(), &payload["state"]),
+            ("publisher/redialer", &json!("up"))
+        );
+        drop(publisher);
+        broker.join().unwrap();
+    }
+
+    #[test_id(tr3d1a3)]
+    #[test]
+    fn a_publisher_nothing_has_asked_to_connect_does_not_dial() {
+        let dir = testkit::TempDir::new("redial-unwanted");
+        let (socket, publisher, _lines) = redialing_on(&dir);
+        let listener = bring_up(&dir, &socket);
+        listener.set_nonblocking(true).unwrap();
+        // clock-safe: proves a dial does not come; several redial periods is the evidence.
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(listener.accept().is_err(), "dialed unasked");
+        drop(publisher);
     }
 
     #[test_id(tpl0st1)]
