@@ -425,6 +425,12 @@ impl Journal for Overheard {
     fn record(&self, ev: &runtime::Event) {
         self.inner.record(ev)
     }
+    fn record_memory_only(&self, ev: &runtime::Event) {
+        self.inner.record_memory_only(ev)
+    }
+    fn committed(&self, ids: &[String], at: u64) {
+        self.inner.committed(ids, at)
+    }
     fn boot(&self) -> runtime::Result<runtime::journal::Boot> {
         self.startup.attempt();
         self.inner
@@ -456,6 +462,29 @@ mod tests {
     use runtime::journal::BootReads;
 
     use super::*;
+
+    #[test_id(tcmtovh)]
+    #[test]
+    fn the_journal_wrapped_for_startup_still_hears_a_turn_committed_and_a_memory_only_event() {
+        let inner = runtime::MemJournal::new();
+        let startup = Startup::new(START_BOUND, JOURNAL_BOOT_BOUND, Arc::new(|_| {}));
+        let wrapped = Overheard {
+            inner: inner.clone(),
+            startup: Arc::new(startup),
+        };
+        let ev = runtime::Event {
+            id: runtime::EventId("e1".into()),
+            stream: runtime::StreamKey("s".into()),
+            kind: runtime::EventKind::new("t", ""),
+            at: 0,
+            cause: None,
+            correlation: runtime::event::CorrelationId("e1".into()),
+        };
+        wrapped.record_memory_only(&ev);
+        wrapped.committed(&["e2".to_string()], 0);
+        assert_eq!(inner.memory_only_ids(), ["e1"]);
+        assert_eq!(inner.committed_ids(), ["e2"]);
+    }
 
     #[test_id(tltijvx)]
     #[test]

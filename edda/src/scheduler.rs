@@ -85,6 +85,10 @@ fn delivery_of(r: &EventRecord) -> Option<String> {
 pub struct Turns {
     from_ms: u64,
     committed: HashSet<String>,
+    /// Writers with a commit record in the read; any other writer's turns cannot be told.
+    heard: HashSet<String>,
+    /// Writers with entries in the span and no commit record.
+    pub unheard: Vec<String>,
 }
 
 fn millis(time: &str) -> Option<u64> {
@@ -100,7 +104,9 @@ fn turn_of(r: &EventRecord, turns: Option<&Turns>) -> Option<&'static str> {
     if millis(&r.time)? < turns.from_ms {
         return None;
     }
-    Some(if turns.committed.contains(&r.event_id) {
+    Some(if !turns.heard.contains(&r.writer) {
+        "unknown"
+    } else if turns.committed.contains(&r.event_id) {
         "committed"
     } else {
         "not committed"
@@ -201,10 +207,13 @@ pub fn turns(
 ) -> Result<Turns, String> {
     let writers: std::collections::BTreeSet<&str> = records
         .iter()
+        .filter(|r| r.message != COMMITTED && r.message != STARTED)
+        .filter(|r| r.memory_only != "true" && millis(&r.time).is_some_and(|t| t >= start.1 * 1000))
         .map(|r| r.writer.as_str())
         .filter(|w| !w.is_empty())
         .collect();
     let mut committed = HashSet::new();
+    let mut heard = HashSet::new();
     if !writers.is_empty() {
         let list: Vec<String> = writers.iter().map(|w| quoted(w)).collect();
         let upto = jiff::Timestamp::from_second(
@@ -216,11 +225,19 @@ pub fn turns(
         for r in read(logs, &filter, Some((start.0, &upto)))? {
             let ids: Vec<String> = serde_json::from_str(&r.body).unwrap_or_default();
             committed.extend(ids);
+            heard.insert(r.writer);
         }
     }
+    let unheard = writers
+        .into_iter()
+        .filter(|w| !heard.contains(*w))
+        .map(str::to_string)
+        .collect();
     Ok(Turns {
         from_ms: start.1 * 1000,
         committed,
+        heard,
+        unheard,
     })
 }
 
@@ -438,6 +455,8 @@ mod tests {
         let turns = Turns {
             from_ms: 0,
             committed: HashSet::from(["l/s/k/5/1".to_string()]),
+            heard: HashSet::from(["w1".to_string()]),
+            unheard: vec![],
         };
         let kept = numbered("w1", 1, "l/s/k/5/1", "x.tick", "");
         let lost = numbered("w1", 2, "l/s/k/5/2", "x.tick", "");
@@ -453,6 +472,14 @@ mod tests {
         assert_eq!(turn(&kept, Some(&turns)).as_deref(), Some("committed"));
         assert_eq!(turn(&lost, Some(&turns)).as_deref(), Some("not committed"));
         assert_eq!(turn(&only, Some(&turns)).as_deref(), Some("memory only"));
+        let deaf = Turns {
+            heard: HashSet::new(),
+            committed: HashSet::new(),
+            from_ms: 0,
+            unheard: vec!["w1".into()],
+        };
+        assert_eq!(turn(&kept, Some(&deaf)).as_deref(), Some("unknown"));
+        assert_eq!(turn(&only, Some(&deaf)).as_deref(), Some("memory only"));
         assert_eq!(turn(&lost, None), None, "unread says nothing");
         assert_eq!(turn(&record("l/s/k/5/4", "x.tick", ""), Some(&turns)), None);
     }

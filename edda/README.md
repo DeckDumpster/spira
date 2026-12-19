@@ -45,7 +45,7 @@ has not changed for longer is not listed.
 | Askers | `<SPIRA_RUN>/*.asks`: what each asker kept of its store calls (`work:<request>` asked and answered entries; the scheduler's answered effects), the first entry of each program run (`run:<program>:<pid>-<ms>`: program, commit, configuration) and each GitHub delivery that came in (`gh:<delivery>`) | the asker's own numbers, then the store numbers its answer names; a run by the id that started it |
 | Git | `git log --all` in each registered repository | a commit's parents |
 
-A scheduler start's first entry names its program, its commit and its configuration. Each scheduler entry says whether its turn was committed, not committed, or is memory only; a writer whose numbers skip is named under the edda with how many entries it lost. History written before writers were numbered reads as it did: each entry on its own, ordered by its cause. `SPIRA_RUNTIME_EDDA_CHAIN=0` turns the writing off.
+A scheduler start's first entry names its program, its commit and its configuration. Each scheduler entry says whether its turn was committed, not committed, or is memory only, or unknown when its writer has no commit record in the read (named under the edda); a writer whose numbers skip is named under the edda with how many entries it lost. History written before writers were numbered reads as it did: each entry on its own, ordered by its cause. `SPIRA_RUNTIME_EDDA_CHAIN=0` turns the writing off.
 
 A store change carries the `because` its call named, and edda reads it as the change's cause. Writing it is
 switched off by `SPIRA_LC_ASKERS`; changes already written stay readable.

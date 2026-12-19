@@ -188,7 +188,14 @@ fn read(w: &World, audits: &[Audit], start: u64, end: u64, about: Option<&str>) 
     match scheduled {
         Ok((records, inside, closed, lost, turns)) => {
             let turns = match turns {
-                Ok(t) => Some(t),
+                Ok(t) => {
+                    for w in &t.unheard {
+                        sources.push(format!(
+                            "scheduler: writer {w} has no turn.committed record in the read: its turns are unknown"
+                        ));
+                    }
+                    Some(t)
+                }
                 Err(e) => {
                     sources.push(format!(
                         "scheduler: whether turns committed COULD NOT BE READ: {e}"
