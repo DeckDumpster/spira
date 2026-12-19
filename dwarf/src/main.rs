@@ -256,6 +256,7 @@ fn run_ship_pass(_args: &[String]) -> i32 {
             old_per_pass: conf::LAKE_OLD_BATCH,
             home_repo: spira_config::process::cfg("SPIRA_HOME_REPO")?,
             content: Box::new(|id| lc_text(&["content", "show", id, "--json"])),
+            size: Box::new(lake_object_size),
             uploader: Uploader {
                 dest,
                 creds,
@@ -276,6 +277,36 @@ fn run_ship_pass(_args: &[String]) -> i32 {
     };
     let show = |id: &str| lc_text(&["show", id]); // BDQ_READ_CONSIDERED="the spira-lc lifecycle door, not a bd read"
     dwarf::ship_pass::run(&host, &show, &mut std::io::stderr())
+}
+
+fn lake_object_size(key: &str) -> Result<Option<u64>, String> {
+    use state_store_sqlite::durability::put::{Dest, Reader, S3Creds, Uploader};
+    let url = spira_config::process::cfg("SPIRA_LAKE_READ_URL")?;
+    let dest = Dest::parse(&url).map_err(|e| format!("SPIRA_LAKE_READ_URL: {e}"))?;
+    let creds = match dest {
+        Dest::File(_) => None,
+        Dest::S3 { .. } => {
+            let region = spira_config::process::cfg("SPIRA_LAKE_READ_REGION")?;
+            let file = spira_config::process::cfg("SPIRA_LAKE_READ_KEY_FILE")?;
+            let text = std::fs::read_to_string(&file)
+                .map_err(|e| format!("SPIRA_LAKE_READ_KEY_FILE {file}: {e}"))?;
+            let line_of = |k: &str| {
+                text.lines()
+                    .find_map(|l| l.trim().strip_prefix(k)?.strip_prefix('='))
+                    .map(|v| v.trim().to_string())
+            };
+            Some(S3Creds::from_vars(|k| match k {
+                "AWS_REGION" => Some(region.clone()),
+                k => line_of(k),
+            })?)
+        }
+    };
+    Reader(Uploader {
+        dest,
+        creds,
+        deadline: std::time::Duration::from_secs(60),
+    })
+    .size(key)
 }
 
 fn lc_text(args: &[&str]) -> Result<Option<String>, String> {

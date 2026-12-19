@@ -1,6 +1,7 @@
 //! The off-box destination, written with a key that can only upload: one signed `PUT` per
-//! object, under a fixed name, so a retry is the same request. Nothing here lists, reads or
-//! deletes the bucket (law-off-box-backups-are-private-and-write-only).
+//! object, under a fixed name, so a retry is the same request. The uploader never lists, reads or
+//! deletes the bucket; `Reader`, built from the lake reader's key, only asks an object's
+//! size (law-off-box-backups-are-private-and-write-only).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -275,6 +276,7 @@ struct Body<'a> {
 
 struct Reply {
     etag: Option<String>,
+    len: Option<u64>,
     body: String,
 }
 
@@ -349,6 +351,7 @@ impl Uploader {
         match sent {
             Ok(resp) => {
                 let etag = resp.header("etag").map(|v| v.trim().to_string());
+                let len = resp.header("content-length").and_then(|v| v.parse().ok());
                 let status = resp.status();
                 let body = resp.into_string().unwrap_or_default();
                 if body.contains("<Error>") {
@@ -357,7 +360,7 @@ impl Uploader {
                         format!("{method} {what}: HTTP {status}: {}", body.trim()),
                     ));
                 }
-                Ok(Reply { etag, body })
+                Ok(Reply { etag, len, body })
             }
             Err(ureq::Error::Status(status, resp)) => {
                 let body = resp.into_string().unwrap_or_default();
@@ -553,6 +556,36 @@ impl Uploader {
                     Ok(()) => Ok(()),
                     Err((412, _)) => Err(PutNew::Exists),
                     Err((_, e)) => Err(PutNew::Failed(e)),
+                }
+            }
+        }
+    }
+}
+
+/// A lake reader's key: asks only how large the object at a name is. Never an uploader's key.
+pub struct Reader(pub Uploader);
+
+impl Reader {
+    /// The size of the object at `name`, `None` when there is none.
+    pub fn size(&self, name: &str) -> Result<Option<u64>, String> {
+        match &self.0.dest {
+            Dest::File(dir) => match std::fs::metadata(dir.join(name)) {
+                Ok(m) => Ok(Some(m.len())),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(format!("{name}: {e}")),
+            },
+            Dest::S3 { bucket, prefix } => {
+                let key = format!("{prefix}{name}");
+                let c = self
+                    .0
+                    .creds
+                    .as_ref()
+                    .ok_or("an s3:// destination with no credentials")?;
+                let url = object_url(c, bucket, &key);
+                match self.0.send("HEAD", &url, &key, &[], Err(b"")) {
+                    Ok(r) => r.len.map(Some).ok_or(format!("HEAD {key}: no length")),
+                    Err((404, _)) => Ok(None),
+                    Err((_, e)) => Err(e),
                 }
             }
         }

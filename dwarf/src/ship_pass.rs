@@ -13,11 +13,11 @@ use serde_json::Value;
 use state_store_sqlite::durability::put::{PutNew, Uploader};
 
 pub const DIR: &str = "ship";
-const SHIPPED: &str = "shipped";
+pub(crate) const SHIPPED: &str = "shipped";
 const LOCK: &str = "pass.lock";
 pub const OLD: &str = "old";
 const WAKE: &str = "wake";
-const STAGE: &str = "stage";
+pub(crate) const STAGE: &str = "stage";
 
 pub struct Host {
     pub run: PathBuf,
@@ -30,7 +30,11 @@ pub struct Host {
     pub home_repo: String,
     /// `spira-lc content show <id> --json`'s text: the item's labels live there, not in `Show`.
     pub content: Content,
+    /// The size of the object at a key in the bucket, read with the lake reader's key.
+    pub size: Size,
 }
+
+pub type Size = Box<dyn Fn(&str) -> Result<Option<u64>, String>>;
 
 pub type Content = Box<dyn Fn(&str) -> Result<Option<String>, String>>;
 
@@ -43,6 +47,8 @@ pub struct Pass {
     pub uploaded: usize,
     pub already_there: usize,
     pub withheld: BTreeMap<&'static str, usize>,
+    pub removed: usize,
+    pub kept: BTreeMap<&'static str, usize>,
 }
 
 impl Pass {
@@ -66,6 +72,35 @@ impl Pass {
 
     fn withhold(&mut self, cause: &'static str) {
         *self.withheld.entry(cause).or_default() += 1;
+    }
+
+    pub(crate) fn keep(
+        &mut self,
+        reason: &'static str,
+        file: &str,
+        why: &str,
+        err: &mut dyn Write,
+    ) {
+        let said = if why.is_empty() {
+            String::new()
+        } else {
+            format!(": {why}")
+        };
+        writeln!(err, "ship-pass: kept {file}: {reason}{said}").ok();
+        *self.kept.entry(reason).or_default() += 1;
+    }
+
+    pub(crate) fn removal_counts(&self) -> Option<String> {
+        let kept: usize = self.kept.values().sum();
+        if self.removed + kept == 0 {
+            return None;
+        }
+        let by: Vec<String> = self.kept.iter().map(|(c, n)| format!("{c} {n}")).collect();
+        let mut line = format!("ship-pass: raw logs removed {}, kept {kept}", self.removed);
+        if !by.is_empty() {
+            line += &format!(" ({})", by.join(", "));
+        }
+        Some(line)
     }
 
     fn tried(&self) -> usize {
@@ -93,10 +128,10 @@ impl Pass {
 /// The store's answer for a job: `spira-lc show`'s text, `None` when the store has no row.
 pub type Show<'a> = &'a dyn Fn(&str) -> Result<Option<String>, String>;
 
-struct Attempt {
-    session: String,
-    finished: bool,
-    day: Option<String>,
+pub(crate) struct Attempt {
+    pub session: String,
+    pub finished: bool,
+    pub day: Option<String>,
 }
 
 fn has_result(line: &str) -> bool {
@@ -105,7 +140,7 @@ fn has_result(line: &str) -> bool {
 }
 
 /// The attempts of `<bead>.log` in order, and the day of the first mark.
-fn attempts(log: &str, mark: &str, bead: &str) -> (Vec<Attempt>, Option<String>) {
+pub(crate) fn attempts(log: &str, mark: &str, bead: &str) -> (Vec<Attempt>, Option<String>) {
     let prefix = format!("{mark} ");
     let mut out: Vec<Attempt> = vec![];
     let mut day = None;
@@ -301,7 +336,7 @@ fn ship_bead(
     shipped
 }
 
-fn files_host(host: &Host) -> crate::ship_files::Host {
+pub(crate) fn files_host(host: &Host) -> crate::ship_files::Host {
     crate::ship_files::Host {
         run: host.run.clone(),
         mark: host.mark.clone(),
@@ -309,7 +344,7 @@ fn files_host(host: &Host) -> crate::ship_files::Host {
     }
 }
 
-fn repo_of(content: &str, home: &str) -> Result<String, String> {
+pub(crate) fn repo_of(content: &str, home: &str) -> Result<String, String> {
     let v: Value = serde_json::from_str(content.trim()).map_err(|e| format!("not JSON: {e}"))?;
     let item = v.get(0).unwrap_or(&v);
     Ok(item["labels"]
@@ -323,7 +358,7 @@ fn repo_of(content: &str, home: &str) -> Result<String, String> {
         .to_string())
 }
 
-fn settled(text: &str) -> Result<bool, String> {
+pub(crate) fn settled(text: &str) -> Result<bool, String> {
     Ok(spira_store::lc_state::parse_show(text)?.is_some_and(|r| r.terminal()))
 }
 
@@ -431,6 +466,7 @@ pub fn pass(host: &Host, show: Show, err: &mut dyn Write) -> Pass {
     if out.tried() > 0 {
         writeln!(err, "{}", out.counts()).ok();
     }
+    crate::ship_remove::run(host, show, &mut out, err);
     out
 }
 

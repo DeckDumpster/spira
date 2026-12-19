@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use dwarf::ship_pass::{run, scan, Host};
-use state_store_sqlite::durability::put::{Dest, Uploader};
+use state_store_sqlite::durability::put::{Dest, Reader, Uploader};
 use testkit::TempDir;
 
 const MARK: &str = "### try";
@@ -21,6 +21,14 @@ fn host(run: &Path, bucket: &Path) -> Host {
             dest: Dest::File(bucket.to_path_buf()),
             creds: None,
             deadline: std::time::Duration::from_secs(5),
+        },
+        size: {
+            let reader = Reader(Uploader {
+                dest: Dest::File(bucket.to_path_buf()),
+                creds: None,
+                deadline: std::time::Duration::from_secs(5),
+            });
+            Box::new(move |key| reader.size(key))
         },
         home_repo: "home-repo".into(),
         content: Box::new(|id| {
@@ -114,7 +122,10 @@ fn a_finished_attempt_ships_under_the_three_paths_and_a_running_one_waits_for_a_
     assert_eq!(scan(&host(&run, &bucket), &show_of("WORKING"), &mut err), 0);
     assert_eq!(objects(&bucket), shipped);
     let said = String::from_utf8(err).unwrap();
-    let lines: Vec<_> = said.lines().collect();
+    let lines: Vec<_> = said
+        .lines()
+        .filter(|l| !l.contains(": kept ") && !l.contains("raw logs"))
+        .collect();
     assert!(
         lines.iter().all(|l| l.starts_with("ship-pass: uploaded ")),
         "{said}"
@@ -346,8 +357,11 @@ fn old_logs_are_converted_once_and_shipped_in_bounded_batches_the_unconvertible_
     assert_eq!(objects(&bucket), got);
     let end = sums(&run);
     assert!(
-        before.iter().all(|b| end.contains(b)),
-        "nothing local changed"
+        before
+            .iter()
+            .filter(|(p, _)| p.extension().is_some_and(|e| e != "log"))
+            .all(|b| end.contains(b)),
+        "nothing local changed but raw logs"
     );
 }
 
@@ -434,7 +448,134 @@ fn a_file_already_in_the_bucket_is_counted_as_already_there_not_uploaded() {
     assert_eq!(scan(&host(&run, &bucket), &show_of("WORKING"), &mut err), 1);
     let said = String::from_utf8(err).unwrap();
     assert_eq!(
-        said.trim(),
-        "ship-pass: uploaded 0, already there 2, withheld 0"
+        said.lines().next(),
+        Some("ship-pass: uploaded 0, already there 2, withheld 0")
     );
+}
+
+const TWO: [(u32, &str); 2] = [(1, DONE), (2, DONE)];
+
+fn kept_said(err: &[u8], file: &str) -> String {
+    let said = String::from_utf8(err.to_vec()).unwrap();
+    said.lines()
+        .find(|l| l.starts_with(&format!("ship-pass: kept {file}")))
+        .unwrap_or_else(|| panic!("{file} not kept: {said}"))
+        .to_string()
+}
+
+fn object_of(bucket: &Path, name: &str) -> PathBuf {
+    bucket.join(
+        objects(bucket)
+            .into_iter()
+            .find(|o| o.ends_with(name))
+            .unwrap(),
+    )
+}
+
+#[test_id(t7spase)]
+#[test]
+fn a_settled_jobs_raw_log_is_removed_once_every_attempt_is_read_back_and_nothing_else_changes() {
+    let (_d, run, bucket) = fixture("ship-pass-remove");
+    write_session(&run, "zz-a", &TWO);
+    write_session(&run, "zz-keep", &TWO);
+    let saga = std::fs::read(run.join("zz-a.saga")).unwrap();
+    let mut err = Vec::new();
+    assert_eq!(scan(&host(&run, &bucket), &show_of("LANDED"), &mut err), 6);
+    assert!(!run.join("zz-a.log").exists());
+    assert_eq!(std::fs::read(run.join("zz-a.saga")).unwrap(), saga);
+    assert!(dwarf::ship_remove::has_log(&run, "zz-a"));
+    let said = String::from_utf8(err.clone()).unwrap();
+    let last = said.lines().last().unwrap();
+    assert_eq!(last, "ship-pass: raw logs removed 2, kept 0", "{said}");
+    assert!(said.find("uploaded").unwrap() < said.find("removed 2").unwrap());
+
+    let (before, bucket_before) = (sums(&run), objects(&bucket));
+    err.clear();
+    assert_eq!(scan(&host(&run, &bucket), &show_of("LANDED"), &mut err), 0);
+    assert!(err.is_empty(), "{}", String::from_utf8_lossy(&err));
+    assert_eq!(sums(&run), before);
+    assert_eq!(objects(&bucket), bucket_before);
+}
+
+#[test_id(t7spasf)]
+#[test]
+fn a_raw_log_not_confirmed_in_the_bucket_stays_and_the_pass_says_which_and_why() {
+    type Spoil = fn(&Path, &Path, &mut Host);
+    let cases: [(&str, &str, Spoil); 8] = [
+        ("refused", "refused", |run, _, _| {
+            write_session(run, "zz-k", &[(1, &format!("{DONE}{MARK}\n"))]);
+        }),
+        ("withheld", "withheld", |run, _, _| {
+            let log = std::fs::read_to_string(run.join("zz-k.log")).unwrap();
+            std::fs::write(run.join("zz-k.log"), log.replace("### try 1", "### try 01")).unwrap();
+        }),
+        ("not shipped", "not shipped", |_, bucket, h| {
+            let blocked = bucket.with_file_name("blocked");
+            std::fs::write(&blocked, "").unwrap();
+            h.uploader.dest = Dest::File(blocked);
+        }),
+        ("missing", "missing", |_, bucket, _| {
+            std::fs::remove_file(object_of(bucket, "attempt-1.raw.zst")).unwrap();
+        }),
+        ("size differs", "size differs", |_, bucket, _| {
+            let o = object_of(bucket, "attempt-1.raw.zst");
+            let mut b = std::fs::read(&o).unwrap();
+            b.push(0);
+            std::fs::write(o, b).unwrap();
+        }),
+        ("bucket unreadable", "bucket unreadable", |_, _, h| {
+            h.size = Box::new(|_| Err("no lake".into()));
+        }),
+        ("not settled", "not settled", |_, _, _| {}),
+        ("no saga", "no saga", |run, _, _| {
+            std::fs::remove_file(run.join("zz-k.saga")).unwrap();
+        }),
+    ];
+    for (name, reason, spoil) in cases {
+        let (_d, run, bucket) = fixture(&format!("ship-pass-keep-{}", name.replace(' ', "-")));
+        write_session(&run, "zz-k", &[(1, DONE)]);
+        let mut err = Vec::new();
+        let mut h = host(&run, &bucket);
+        let pre_shipped = ["missing", "size differs"].contains(&name);
+        if pre_shipped || name == "not settled" {
+            assert_eq!(scan(&h, &show_of("WORKING"), &mut err), 1);
+            err.clear();
+        }
+        spoil(&run, &bucket, &mut h);
+        let state = if name == "not settled" {
+            "WORKING"
+        } else {
+            "LANDED"
+        };
+        scan(&h, &show_of(state), &mut err);
+        let line = kept_said(&err, "zz-k.log");
+        assert!(
+            line.contains(&format!("kept zz-k.log: {reason}")),
+            "{name}: {line}"
+        );
+        assert!(run.join("zz-k.log").exists(), "{name}");
+        let said = String::from_utf8(err).unwrap();
+        assert!(
+            said.lines()
+                .last()
+                .unwrap()
+                .starts_with("ship-pass: raw logs removed 0, kept 1 ("),
+            "{name}: {said}"
+        );
+    }
+}
+
+#[test_id(t7spasg)]
+#[test]
+fn a_log_with_one_unconfirmed_attempt_stays_whole() {
+    let (_d, run, bucket) = fixture("ship-pass-whole");
+    write_session(&run, "zz-w", &TWO);
+    let mut err = Vec::new();
+    assert_eq!(scan(&host(&run, &bucket), &show_of("WORKING"), &mut err), 2);
+    std::fs::remove_file(object_of(&bucket, "attempt-2.raw.zst")).unwrap();
+    err.clear();
+    scan(&host(&run, &bucket), &show_of("LANDED"), &mut err);
+    assert!(run.join("zz-w.log").exists());
+    let said = kept_said(&err, "zz-w.log");
+    assert!(said.contains("missing"), "{said}");
 }
