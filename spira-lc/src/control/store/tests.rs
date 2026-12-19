@@ -2295,6 +2295,27 @@ fn a_prepared_submit_writes_the_narrowed_stack_and_one_submit_and_a_replay_adds_
     assert_eq!(submits, 1);
 }
 
+#[test_id(tm3e7kq)]
+#[test]
+fn renewals_between_prepare_and_apply_do_not_move_the_record() {
+    let (s, _, _) = fresh();
+    let fence = stacked_working(&s);
+    let p = prepared(&s, "attempt-1", &fence, &["sp-p"]);
+    for (n, lease) in [(1, 260), (2, 320), (3, 380)] {
+        let v = s.record("sp-a").unwrap().unwrap().value.row.version;
+        let mut renew = renewal(lease, 100 + n);
+        renew.version = v;
+        let out = s
+            .renew_lease("sp-a", &fence, &renew, &req(&format!("renew-{n}")))
+            .unwrap();
+        assert!(matches!(out, Outcome::Applied { .. }), "{out:?}");
+    }
+    let out = s
+        .submit_prepared("sp-a", &p, "dwarf-1", 150, &req("apply-1"))
+        .unwrap();
+    assert!(matches!(out, Settled::Applied { .. }), "{out:?}");
+}
+
 #[test_id(tcvb8hr)]
 #[test]
 fn a_prepared_submit_names_the_observation_that_moved_and_writes_nothing() {
@@ -2337,7 +2358,9 @@ fn a_prepared_submit_names_the_observation_that_moved_and_writes_nothing() {
                     &req("phase"),
                 )
                 .unwrap();
-                Reason::Record
+                Reason::Record {
+                    fields: vec!["phase".into()],
+                }
             }
             _ => {
                 let v = s.record("sp-p").unwrap().unwrap().value.row.version;
@@ -2358,6 +2381,10 @@ fn a_prepared_submit_names_the_observation_that_moved_and_writes_nothing() {
             .submit_prepared("sp-a", &p, "dwarf-1", 150, &req("apply-1"))
             .unwrap();
         assert_eq!(out, Settled::Refused { reason: want }, "{moved}");
+        if moved == "record" {
+            let (_, text) = crate::work::submit_steps::outcome_of_settled(&out).work_answer();
+            assert!(text.contains("(phase)"), "{text}");
+        }
         let after = s.record("sp-a").unwrap().unwrap();
         assert_eq!(
             (after.mod_rev, &after.value.row.stack),

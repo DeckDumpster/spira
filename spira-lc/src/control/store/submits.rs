@@ -73,9 +73,16 @@ pub struct Receipt {
 #[serde(tag = "moved", rename_all = "snake_case")]
 pub enum Reason {
     Holder,
-    Record,
-    Prerequisite { id: String },
-    Machine { refusal: String },
+    Record {
+        #[serde(default)]
+        fields: Vec<String>,
+    },
+    Prerequisite {
+        id: String,
+    },
+    Machine {
+        refusal: String,
+    },
 }
 
 /// What the store holds of an attempt.
@@ -260,7 +267,10 @@ impl<B: Backend> Store<B> {
             return Ok(Some(Reason::Holder));
         }
         if cur.mod_rev != p.observed.record_rev {
-            return Ok(Some(Reason::Record));
+            let fields = self.moved_fields(id, &cur.value, p.observed.record_rev)?;
+            if !fields.is_empty() {
+                return Ok(Some(Reason::Record { fields }));
+            }
         }
         for (prereq, k) in &p.observed.kept {
             let held = self.read::<LifecycleRecord>(&keys::lifecycle(prereq), None)?;
@@ -272,6 +282,31 @@ impl<B: Backend> Store<B> {
             }
         }
         Ok(None)
+    }
+
+    /// The fields of the record that differ from its value at `rev`, the lease's own aside; a
+    /// record no longer readable at `rev` reports every field as moved.
+    fn moved_fields(&self, id: &str, cur: &LifecycleRecord, rev: Rev) -> Result<Vec<String>> {
+        const LEASE: [&str; 3] = ["lease_until", "version", "updated_at"];
+        let fields = |r: &LifecycleRecord| match serde_json::to_value(r) {
+            Ok(serde_json::Value::Object(m)) => m,
+            _ => Default::default(),
+        };
+        let now = fields(cur);
+        let Some((then, _)) = self.read::<LifecycleRecord>(&keys::lifecycle(id), Some(rev.main))?
+        else {
+            return Ok(vec!["record".into()]);
+        };
+        let then = fields(&then.value);
+        let mut names: Vec<String> = now
+            .keys()
+            .chain(then.keys())
+            .filter(|k| !LEASE.contains(&k.as_str()) && now.get(*k) != then.get(*k))
+            .cloned()
+            .collect();
+        names.sort();
+        names.dedup();
+        Ok(names)
     }
 
     /// The events a prepared submit is, in order, and the row they leave; the machine's refusal

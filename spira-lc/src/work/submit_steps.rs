@@ -136,9 +136,12 @@ pub fn outcome_of_settled(s: &Settled) -> Outcome {
                 "holder",
                 "the claim this was prepared under is no longer held by the preparer; claim and prepare again",
             ),
-            Reason::Record => Outcome::invalidated(
+            Reason::Record { fields } => Outcome::invalidated(
                 "record",
-                "the lifecycle record changed after preparation; prepare again and apply the same evidence",
+                format!(
+                    "the lifecycle record changed after preparation ({}); prepare again and apply the same evidence",
+                    fields.join(", ")
+                ),
             ),
             Reason::Prerequisite { id } => Outcome::invalidated(
                 format!("prerequisite {id}"),
