@@ -15,8 +15,9 @@ const USAGE: &str = "usage: dwarf lake-classes --query <lake-query.sh> --lake <u
 const HELP: &str = "\
 Sorts every session in the lake that has a saga into a class: persona (a review-N attempt is a
 reviewer, any other a builder), tool, the shape of its moves, how its last turn ended, and what
-became of its job (`not settled` when the job has no record yet). The shape is the order of its
-moves, a run of one move counting once; no text is in it.
+became of its job: its state, with the reason only for DROPPED (`not settled` when the job has no
+record yet). The shape is the order of its moves, a run of one move counting once even with quiet
+between the repeats; no text is in it.
 
 With --split-cmd, a model (the command reads a prompt on stdin and prints JSON) reads each
 multi-session class's thinking and may split it. A proposal splits only when every group quotes
@@ -63,10 +64,22 @@ impl Session {
 
     pub fn shape(&self) -> Vec<&str> {
         let mut shape: Vec<&str> = Vec::new();
+        let mut quiet = false;
         for (_, m) in &self.moves {
+            if m == "quiet" {
+                quiet = true;
+                continue;
+            }
             if shape.last() != Some(&m.as_str()) {
+                if quiet {
+                    shape.push("quiet");
+                }
                 shape.push(m);
             }
+            quiet = false;
+        }
+        if quiet {
+            shape.push("quiet");
         }
         shape
     }
@@ -100,6 +113,14 @@ impl Session {
                 .map(|b| format!("{b:02x}"))
                 .collect::<String>()
         )
+    }
+}
+
+pub fn job_outcome(state: &str, reason: &str) -> String {
+    if state == "DROPPED" {
+        format!("{state}/{reason}")
+    } else {
+        state.to_string()
     }
 }
 
@@ -191,7 +212,7 @@ fn read_lake(args: &Args) -> Result<Lake, String> {
         .iter()
         .map(|r| {
             let s = |k: &str| r[k].as_str().unwrap_or("").to_string();
-            (s("job"), format!("{}/{}", s("state"), s("reason")))
+            (s("job"), job_outcome(&s("state"), &s("reason")))
         })
         .collect();
     let mut by: BTreeMap<(String, String), Session> = BTreeMap::new();
@@ -640,4 +661,80 @@ fn report(args: &Args, out: &mut dyn Write) -> Result<(), String> {
         lines.extend(notes);
     }
     writeln!(out, "{}", lines.join("\n")).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(moves: &[&str], job_outcome: &str) -> Session {
+        Session {
+            job: "j".into(),
+            attempt: "attempt-1".into(),
+            tool: "tool-a".into(),
+            moves: moves
+                .iter()
+                .enumerate()
+                .map(|(i, m)| (i as i64, m.to_string()))
+                .collect(),
+            ending: "done/finished".into(),
+            job_outcome: job_outcome.into(),
+        }
+    }
+
+    fn name(moves: &[&str], state: &str, reason: &str) -> String {
+        session(moves, &job_outcome(state, reason)).class_name()
+    }
+
+    #[test_id(t66o96t)]
+    #[test]
+    fn the_job_part_of_the_key_is_its_kind_and_only_dropped_keeps_its_reason() {
+        for state in ["LANDED", "SUPERSEDED", "DONE"] {
+            let a = name(&["call:execute"], state, "merge-tree:abc123");
+            assert_eq!(a, name(&["call:execute"], state, "sp-q2g1d"), "{state}");
+            assert_eq!(a, name(&["call:execute"], state, "unsure: why"), "{state}");
+        }
+        assert_ne!(
+            name(&["call:execute"], "LANDED", "x"),
+            name(&["call:execute"], "DONE", "x")
+        );
+        assert_ne!(
+            name(&["call:execute"], "DROPPED", "unwanted"),
+            name(&["call:execute"], "DROPPED", "mender")
+        );
+        assert_eq!(
+            name(&["call:execute"], "DROPPED", "unwanted"),
+            name(&["call:execute"], "DROPPED", "unwanted")
+        );
+    }
+
+    #[test_id(t42vedq)]
+    #[test]
+    fn quiet_between_repeats_of_a_move_does_not_make_the_shape_longer() {
+        let repeat = |n: usize| {
+            let mut m = vec!["quiet"];
+            for _ in 0..n {
+                m.extend(["call:execute", "quiet"]);
+            }
+            m.push("end:done:finished");
+            session(&m, "LANDED").class_name()
+        };
+        assert_eq!(repeat(2), repeat(40));
+        let shape = |m: &[&str]| session(m, "LANDED").shape().join(" ");
+        assert_eq!(
+            shape(&[
+                "quiet",
+                "call:execute",
+                "quiet",
+                "call:execute",
+                "quiet",
+                "end:done:finished"
+            ]),
+            "quiet call:execute quiet end:done:finished"
+        );
+        assert_ne!(
+            shape(&["call:execute", "quiet", "call:read", "call:execute"]),
+            shape(&["call:execute", "call:read", "call:execute"])
+        );
+    }
 }
