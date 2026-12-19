@@ -2300,9 +2300,19 @@ fn run_round_vm(
             }
         }
     };
+    let round_vm = match spira_config::release_env::tool("round-vm") {
+        Ok(r) => r,
+        Err(e) => {
+            return RunOut {
+                rc: 127,
+                out: String::new(),
+                err: format!("cannot run round-vm: {e}"),
+            }
+        }
+    };
     // batch-job: round-vm enforces the cap itself, on the suites alone; `hang_guard` is its hang guard
     // FORK-EDGE: machine leg round-vm (certify)
-    let mut cmd = Command::new("round-vm");
+    let mut cmd = Command::new(round_vm);
     let spawned = cmd
         .arg("run")
         .arg(tree)
