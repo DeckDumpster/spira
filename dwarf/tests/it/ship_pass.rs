@@ -503,7 +503,7 @@ fn a_raw_log_not_confirmed_in_the_bucket_stays_and_the_pass_says_which_and_why()
     type Spoil = fn(&Path, &Path, &mut Host);
     let cases: [(&str, &str, Spoil); 8] = [
         ("refused", "refused", |run, _, _| {
-            write_session(run, "zz-k", &[(1, &format!("not json\n{DONE}"))]);
+            write_session(run, "zz-k", &[(1, &format!("{DONE}{MARK}\n"))]);
         }),
         ("withheld", "withheld", |run, _, _| {
             let log = std::fs::read_to_string(run.join("zz-k.log")).unwrap();
