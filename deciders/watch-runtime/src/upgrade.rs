@@ -9,6 +9,10 @@ use serde::{Deserialize, Serialize};
 use super::{Bump, Carry, Live, Snapshot, FILE_BUMP, FILE_DEADLINE_MS, NAME, PERSONA};
 
 pub const WEEK_MS: u64 = 7 * 86_400_000;
+pub const NIX_CHECK: &str = "watch.runtime.nix_check";
+pub const MOVES: &str = "moves";
+pub const CURRENT: &str = "current";
+const NIX_CHECK_DEADLINE_MS: u64 = 300_000;
 pub const LABEL: &str = "upgrade";
 
 /// What an upgrade job updates, and the command that does it.
@@ -109,6 +113,44 @@ pub(crate) fn body(repo: &str, kind: Kind) -> String {
     }
 }
 
+pub fn filing(repo: &str, kind: Kind) -> Effect {
+    let bump = Bump {
+        key: key(repo, kind),
+        repo: repo.into(),
+        persona: PERSONA.into(),
+        title: kind.title().into(),
+        body: body(repo, kind),
+        kind: kind.name().into(),
+    };
+    Effect::Request(Request {
+        name: FILE_BUMP.into(),
+        key: format!("{NAME}:upgrade:{repo}:{}", kind.name()),
+        input: serde_json::to_string(&bump).unwrap_or_default(),
+        deadline_ms: FILE_DEADLINE_MS,
+    })
+}
+
+/// The answer of a Nix check: a job is filed when inputs would move, and none for a week when
+/// they are current; any other answer leaves the repository due, to be checked at the next wake.
+pub fn checked(carry: &Carry, repo: &str, answer: &str, now_ms: u64) -> (Carry, Vec<Effect>, Option<u64>) {
+    let mut next = carry.clone();
+    match answer.trim() {
+        MOVES => (next, vec![filing(repo, Kind::Nix)], None),
+        CURRENT => {
+            let due = now_ms + WEEK_MS;
+            next.upgrades.entry(key(repo, Kind::Nix)).or_default().due_ms = due;
+            let line = super::request(
+                super::LOG,
+                format!("{NAME}:nix_current:{repo}:{now_ms}"),
+                format!("{}: {repo}: Nix inputs current, no upgrade job this week", super::COMPONENT),
+                super::ACT_DEADLINE_MS,
+            );
+            (next, vec![line], Some(due))
+        }
+        _ => (next, vec![], None),
+    }
+}
+
 /// Settles the jobs the carry holds from their rows (a landing, or a job closed as done or superseded,
 /// sets the next deadline a week out; a drop sets none), then files the job of each switched-on, registered repository and kind
 /// that has none open and whose deadline has come. Returns the carry, the filings and when the
@@ -152,20 +194,15 @@ pub fn turn(
         if at > now_ms {
             due = due.into_iter().chain([at]).min();
         } else if !open_unrecorded {
-            let bump = Bump {
-                key: k.clone(),
-                repo: repo.clone(),
-                persona: PERSONA.into(),
-                title: kind.title().into(),
-                body: body(repo, *kind),
-                kind: kind.name().into(),
-            };
-            filings.push(Effect::Request(Request {
-                name: FILE_BUMP.into(),
-                key: format!("{NAME}:upgrade:{repo}:{}", kind.name()),
-                input: serde_json::to_string(&bump).unwrap_or_default(),
-                deadline_ms: FILE_DEADLINE_MS,
-            }));
+            filings.push(match kind {
+                Kind::Nix => Effect::Probe(Request {
+                    name: NIX_CHECK.into(),
+                    key: format!("{NAME}:nix_check:{repo}"),
+                    input: repo.clone(),
+                    deadline_ms: NIX_CHECK_DEADLINE_MS,
+                }),
+                Kind::Rust => filing(repo, *kind),
+            });
         }
     }
     next.asking = asking(&next.upgrades);

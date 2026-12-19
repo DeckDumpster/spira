@@ -7,6 +7,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use deciders::watch_runtime::runtime_watch::urls::*;
+use deciders::watch_runtime::upgrade::{CURRENT, MOVES};
 use deciders::watch_runtime::{
     needles, runtime_watch, Bump, Metrics, NodeTexts, Repo, Snapshot, COMPONENT, FILE_BUMP,
     FILE_DEADLINE_MS, METRICS,
@@ -165,6 +166,57 @@ pub fn observe(
         python: fetch(PYTHON_URL),
     };
     serde_json::to_string(&snap).map_err(|e| e.to_string())
+}
+
+const NIX_DEADLINE: Duration = Duration::from_secs(280);
+
+/// Whether `nix flake update` would move an input of `repo`: its flake at the base ref is
+/// extracted to a scratch directory and updated there, so the repository is never touched.
+pub fn nix_check(
+    registry: &spira_config::repos::Registry,
+    proc: &dyn runtime::ports::Proc,
+    run_dir: &Path,
+    repo: &str,
+) -> Result<String, String> {
+    use spira_config::repos::Column;
+    let (Some(path), Some(ref_)) = (
+        registry.root(repo).filter(|p| !p.is_empty()),
+        registry.field(repo, Column::Base).filter(|r| !r.is_empty()),
+    ) else {
+        return Err(format!("{repo} is not in the registry"));
+    };
+    let scratch = run_dir.join(format!("nix-check-{repo}"));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
+    let said = nix_moves(proc, &path, &ref_, &scratch);
+    let _ = std::fs::remove_dir_all(&scratch);
+    said.map(|moves| if moves { MOVES } else { CURRENT }.to_string())
+}
+
+fn nix_moves(
+    proc: &dyn runtime::ports::Proc,
+    path: &str,
+    ref_: &str,
+    scratch: &Path,
+) -> Result<bool, String> {
+    let (tar, dir) = (scratch.join("flake.tar"), scratch.join("flake"));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let (tar_s, dir_s) = (tar.to_string_lossy(), dir.to_string_lossy());
+    git(
+        proc,
+        path,
+        &["archive", "-o", &tar_s, ref_, "flake.nix", "flake.lock"],
+    )?;
+    child(proc, "tar", &["-xf", &tar_s, "-C", &dir_s], GIT_DEADLINE)?;
+    let before = std::fs::read(dir.join("flake.lock")).map_err(|e| e.to_string())?;
+    child(
+        proc,
+        "nix",
+        &["flake", "update", "--flake", &dir_s],
+        NIX_DEADLINE,
+    )?;
+    let after = std::fs::read(dir.join("flake.lock")).map_err(|e| e.to_string())?;
+    Ok(before != after)
 }
 
 /// The filing: the store's `work - file` (the body as the request body), then the label; the

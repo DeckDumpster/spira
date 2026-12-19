@@ -83,6 +83,9 @@ pub const TABLE: &[(&str, Runner)] = &[
     (runtime_decides::LOG, |env, input| {
         crate::watch_runtime::log(&env.run_dir, input)
     }),
+    (runtime_decides::NIX_CHECK, |env, input| {
+        crate::watch_runtime::nix_check(&(env.registry)()?, &*env.proc, &env.run_dir, input)
+    }),
     (deciders::deploy_verdict::OBSERVE, |env, input| {
         crate::deploy_verdict::pr_snapshot(&env.world, &env.forge, &crate::env::rev, input)
     }),
