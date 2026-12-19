@@ -55,11 +55,11 @@ fn run(check_only: bool) -> Result<(), Stamped> {
             .get(deciders::lc_ship::NAME)
             .copied()
             .unwrap_or(runtime::Mode::Observe);
-        spira_runtime::ship_credentials::check(
+        let credentials = spira_runtime::ship_credentials::check(
             mode,
             &spira_config::process::cfg(deciders::lc_ship::URL_KEY)?,
             |k| std::env::var(k).ok(),
-        )?;
+        );
         let refused: Vec<String> = spira_runtime::tasks::all()
             .filter_map(|t| {
                 (t.build)(&settings)
@@ -73,8 +73,10 @@ fn run(check_only: bool) -> Result<(), Stamped> {
                 refused.join("\nspira-runtime: ")
             ))));
         }
-        print!("{}", spira_runtime::check_report(&settings));
-        return Ok(());
+        let (out, verdict) = spira_runtime::check_outcome(&settings, credentials);
+        print!("{out}");
+        return verdict
+            .map_err(|why| Stamped(runtime_host::stamped(&format!("spira-runtime: {why}"))));
     }
     let marker =
         Arc::new(FileMarker::open(settings.host.marker_path()?).map_err(|e| e.to_string())?);
