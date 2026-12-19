@@ -3911,21 +3911,6 @@ fn lost_vm_pass(w: &World, label: &str, batch: &str, err: &str) -> i32 {
     VM_LOST
 }
 
-fn host_slot_held_pass(w: &World, label: &str, batch: &str, holder: &str, err: &str) -> i32 {
-    let why = format!("host-slot-held: the host round slot stayed taken by {holder}");
-    warn_unrecorded(
-        w,
-        label,
-        batch,
-        "the incomplete pass",
-        pass_verdict_event(w, batch, &Verdict::Incomplete(&bounded_text(&why)), false),
-    );
-    w.err(format!("queue {label}: certify rc={HOST_SLOT_HELD}: INCOMPLETE reason={why}; the round is not judged, no member is implicated\n{}", tail(err, 20)));
-    w.out(format!("fault={HOST_SLOT_HELD_KEY}"));
-    w.out(format!("{HOST_SLOT_HOLDER_PREFIX}{holder}"));
-    HOST_SLOT_HELD
-}
-
 /// The head's release was refused only by executables the worker has and a clean worker of its
 /// executor lacks: no verdict, no member charged, and the next certify places the head again.
 fn release_host_conflict_pass(w: &World, label: &str, c: &Ctx, batch: &str, err: &str) -> i32 {
@@ -3943,9 +3928,6 @@ fn release_host_conflict_pass(w: &World, label: &str, c: &Ctx, batch: &str, err:
     ));
     infra_pass(w, label, c, batch, &format!("{why}\n{shown}"))
 }
-
-const HOST_SLOT_HELD_KEY: &str = "host-slot-held";
-pub const HOST_SLOT_HOLDER_FILE: &str = "host-slot-holder";
 
 const NO_OUTPUT_KEY: &str = "vm-no-output";
 
@@ -5677,35 +5659,19 @@ fn certify_pass_run(
             Ok(path) => path,
             Err(e) => return deny_list_unresolved(w, by, label, c, batch, &e),
         };
-        let under = record_of(w, c, batch).ok().flatten().and_then(|kv| {
-            kv.get("parent")
-                .filter(|p| !p.is_empty())
-                .map(str::to_string)
-        });
-        let out = loop {
-            let out = w.scripts.round_vm(
-                &wt,
-                if rerun.is_some() { &only_dir } else { &results },
-                &base,
-                (batch, &c.r.name),
-                c.s.round_wall_secs,
-                &handle_of(c, batch),
-                Some(&deny_path),
-                host_only,
-                rerun.as_ref().map(|(step, _)| step.as_str()),
-                None,
-                exec_pass.as_deref(),
-            );
-            let waits_on_parent = out.rc == HOST_SLOT_HELD
-                && under
-                    .as_deref()
-                    .is_some_and(|p| crate::lock::certify_held(&c.s.queue_dir, &c.r.name, p));
-            if !waits_on_parent {
-                break out;
-            }
-            w.err(format!("queue {label}: the host round slot is held while the round {batch} is stacked on is certifying; waiting for it to end"));
-            w.clock.sleep(1);
-        };
+        let out = w.scripts.round_vm(
+            &wt,
+            if rerun.is_some() { &only_dir } else { &results },
+            &base,
+            (batch, &c.r.name),
+            c.s.round_wall_secs,
+            &handle_of(c, batch),
+            Some(&deny_path),
+            host_only,
+            rerun.as_ref().map(|(step, _)| step.as_str()),
+            None,
+            exec_pass.as_deref(),
+        );
         let ran_in = if rerun.is_some() { &only_dir } else { &results };
         keep_vm_stderr(&results, &out.err);
         if let Some(pass) = exec_pass
@@ -5716,14 +5682,6 @@ fn certify_pass_run(
             let _ = fs::remove_dir_all(&only_dir);
             return unavailable_pass(w, label, c, batch, pass);
         }
-        let slot_holder = (out.rc == HOST_SLOT_HELD).then(|| {
-            let dir = if rerun.is_some() { &only_dir } else { &results };
-            fs::read_to_string(dir.join(HOST_SLOT_HOLDER_FILE))
-                .ok()
-                .map(|t| one_line(t.trim()))
-                .filter(|t| !t.is_empty())
-                .unwrap_or_else(|| "a holder that recorded nothing".into())
-        });
         // Read before a rerun's scratch results are folded away, so no earlier record is seen.
         let daemon_unready = test_daemon_unready(ran_in);
         if let Some((step, _)) = &rerun {
@@ -5783,9 +5741,6 @@ fn certify_pass_run(
         }
         if out.rc == VM_NO_OUTPUT {
             return no_output_pass(w, label, c, batch, &out.err);
-        }
-        if let Some(holder) = &slot_holder {
-            return host_slot_held_pass(w, label, batch, holder, &out.err);
         }
         if let Some(line) = setup_fault(&results, !found.is_empty()) {
             return setup_fault_pass(w, label, batch, &line, &out.err);
@@ -7638,8 +7593,8 @@ fn abandon_with(
 }
 
 pub use round_codes::{
-    CERTIFY_BUSY, FAULT, HOST_SLOT_HELD, HOST_SLOT_HOLDER_PREFIX, MENDER_LIVE, PASS_RUNNING,
-    ROUND_FLIP_LIMIT, ROUND_UNJUDGED, SETUP_FAULT, VM_LOST, VM_NO_OUTPUT,
+    CERTIFY_BUSY, FAULT, MENDER_LIVE, PASS_RUNNING, ROUND_FLIP_LIMIT, ROUND_UNJUDGED, SETUP_FAULT,
+    VM_LOST, VM_NO_OUTPUT,
 };
 pub const UNCHARGED_ABANDON_CAUSES: [&str; 2] = [ROUND_FLIP_LIMIT, ROUND_UNJUDGED];
 

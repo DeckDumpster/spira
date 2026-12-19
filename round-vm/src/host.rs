@@ -333,6 +333,60 @@ impl HostSlot {
     }
 }
 
+/// Where waiters for the host slot line up: one ticket file per waiter, named by when it asked,
+/// held under a lock that dies with the waiter.
+pub use round_codes::SLOT_WAIT_FILE;
+pub const QUEUE_DIR: &str = "host-round-queue";
+
+/// A place in the line for the host slot. Dropping it, or the waiter dying, leaves the line.
+pub struct SlotTicket {
+    name: String,
+    dir: PathBuf,
+    _lock: FileLock,
+}
+
+impl SlotTicket {
+    pub fn join(state_dir: &Path) -> Result<SlotTicket, String> {
+        let dir = state_dir.join(QUEUE_DIR);
+        loop {
+            let asked = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            let name = format!("{asked:039}-{}", std::process::id());
+            if let Some(_lock) = FileLock::try_exclusive(&dir.join(&name))? {
+                return Ok(SlotTicket { name, dir, _lock });
+            }
+        }
+    }
+
+    /// How many live waiters asked before this one. A ticket whose waiter died is removed.
+    pub fn ahead(&self) -> Result<usize, String> {
+        let mut earlier: Vec<String> = fs::read_dir(&self.dir)
+            .map_err(|e| format!("{}: {e}", self.dir.display()))?
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| *n < self.name)
+            .collect();
+        earlier.sort();
+        let mut live = 0;
+        for name in earlier {
+            let path = self.dir.join(&name);
+            match FileLock::try_exclusive(&path)? {
+                Some(_dead) => {
+                    let _ = fs::remove_file(&path);
+                }
+                None => live += 1,
+            }
+        }
+        Ok(live)
+    }
+}
+
+impl Drop for SlotTicket {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(self.dir.join(&self.name));
+    }
+}
+
 /// What the round's private `HOME` would hide that the host already has: the operator's own
 /// container store and container config. Declared here, once; the round's `HOME` stays its own.
 pub fn operator_dirs(get: &dyn Fn(&str) -> Option<String>) -> Vec<(&'static str, String)> {
@@ -2099,5 +2153,30 @@ mod tests {
         let readable =
             crate::pressure::read_psi(crate::pressure::PSI_IO, "full", "avg300").is_some();
         assert_eq!(load.io_full.is_some(), readable, "{load:?}");
+    }
+}
+
+#[cfg(test)]
+mod slot_ticket_tests {
+    use super::*;
+
+    #[test_id(tsltk01)]
+    #[test]
+    fn a_ticket_counts_the_live_waiters_before_it_and_sweeps_the_dead() {
+        let d = crate::procs::scratch_dir("slot-ticket");
+        let first = SlotTicket::join(&d).unwrap();
+        let second = SlotTicket::join(&d).unwrap();
+        assert_eq!(first.ahead().unwrap(), 0);
+        assert_eq!(second.ahead().unwrap(), 1);
+        fs::write(d.join(QUEUE_DIR).join(format!("{:039}-1", 1)), "").unwrap();
+        assert_eq!(
+            second.ahead().unwrap(),
+            1,
+            "an unlocked ticket is a dead waiter"
+        );
+        assert_eq!(fs::read_dir(d.join(QUEUE_DIR)).unwrap().count(), 2);
+        drop(first);
+        assert_eq!(second.ahead().unwrap(), 0);
+        let _ = fs::remove_dir_all(&d);
     }
 }

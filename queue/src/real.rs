@@ -2300,17 +2300,11 @@ fn run_round_vm(
             }
         }
     };
-    // batch-job: round-vm enforces the cap itself, on the suites alone; this is its hang guard
+    // batch-job: round-vm enforces the cap itself, on the suites alone; `hang_guard` is its hang guard
     // FORK-EDGE: machine leg round-vm (certify)
-    let mut cmd = Command::new("timeout");
+    let mut cmd = Command::new("round-vm");
     let spawned = cmd
-        .args([
-            "-k",
-            "5",
-            &hang_guard_secs(wall_secs, preflight_limit).to_string(),
-            "round-vm",
-            "run",
-        ])
+        .arg("run")
         .arg(tree)
         .arg("--results-dir")
         .arg(results)
@@ -2330,6 +2324,7 @@ fn run_round_vm(
         )
         .args(only.iter().flat_map(|o| ["--only", *o]))
         .args(pass.iter().flat_map(|p| ["--pass-id", *p]))
+        .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -2346,9 +2341,28 @@ fn run_round_vm(
         }
     };
     let _ = fs::write(handle, child.id().to_string());
-    match child.wait_with_output() {
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let guard = {
+        let (group, done) = (child.id() as i32, done.clone());
+        let marker = results.join(round_codes::SLOT_WAIT_FILE);
+        let limit = std::time::Duration::from_secs(hang_guard_secs(wall_secs, preflight_limit));
+        std::thread::spawn(move || {
+            hang_guard(
+                group,
+                &marker,
+                limit,
+                HANG_GUARD_POLL,
+                std::time::Duration::from_secs(5),
+                &done,
+            )
+        })
+    };
+    let waited = child.wait_with_output();
+    done.store(true, std::sync::atomic::Ordering::SeqCst);
+    let cut = guard.join().ok().flatten();
+    match waited {
         Ok(o) => RunOut {
-            rc: guard_rc(o.status),
+            rc: cut.unwrap_or_else(|| guard_rc(o.status)),
             out: String::from_utf8_lossy(&o.stdout).to_string(),
             err: String::from_utf8_lossy(&o.stderr).to_string(),
         },
@@ -2358,6 +2372,48 @@ fn run_round_vm(
             err: format!("cannot run round-vm: {e}"),
         },
     }
+}
+
+const HANG_GUARD_POLL: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Ends the process group `group` once it has run `limit` without waiting for the host round
+/// slot: TERM, then KILL after `kill_after`. Time spent waiting for the slot, which `marker`
+/// shows, is not counted. Answers 124, or 137 when it had to kill, as `timeout -k` does; `None`
+/// when `done` was set first.
+fn hang_guard(
+    group: i32,
+    marker: &Path,
+    limit: std::time::Duration,
+    poll: std::time::Duration,
+    kill_after: std::time::Duration,
+    done: &std::sync::atomic::AtomicBool,
+) -> Option<i32> {
+    use std::sync::atomic::Ordering::SeqCst;
+    let mut counted = std::time::Instant::now(); // clock-safe: the guard measures real elapsed time
+    let sleep_until = |end: std::time::Instant| {
+        while !done.load(SeqCst) && std::time::Instant::now() < end {
+            std::thread::sleep(poll); // clock-safe: a real-time hang guard
+        }
+    };
+    loop {
+        std::thread::sleep(poll); // clock-safe: a real-time hang guard
+        if done.load(SeqCst) {
+            return None;
+        }
+        if marker.exists() {
+            counted = std::time::Instant::now(); // clock-safe: a real-time hang guard
+        } else if counted.elapsed() >= limit {
+            break;
+        }
+    }
+    // SAFETY: signals a process group this function's caller started and still waits for.
+    unsafe { libc::kill(-group, libc::SIGTERM) };
+    sleep_until(std::time::Instant::now() + kill_after); // clock-safe: a real-time hang guard
+    if done.load(SeqCst) {
+        return Some(124);
+    }
+    unsafe { libc::kill(-group, libc::SIGKILL) };
+    Some(137)
 }
 
 /// `timeout -k`'s exit. GNU's dies by SIGKILL when the kill-after fires; others exit 137.

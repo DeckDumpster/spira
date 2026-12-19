@@ -10,7 +10,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use std::time::Instant;
 
@@ -4458,32 +4458,14 @@ fn run_pass_in(
     {
         HostPlacement::Host(slot, d) => (Some(slot), Some(d)),
         HostPlacement::NotOffered(d) => (None, d),
-        HostPlacement::Refused { why, held_by } => {
-            if held_by.is_some() {
-                eprintln!("round-vm run: {why}");
-            }
+        HostPlacement::Refused { why } => {
             let history = pool_recent(&env.pool.state_file(), crate::progress::now_secs());
             let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
             p.placement(
                 &results_dir,
                 placement_record(None, None, &history, Some(&why), None),
             );
-            let code = match held_by {
-                Some(holder) => {
-                    let _ = fs::create_dir_all(&results_dir);
-                    if let Err(e) = fs::write(
-                        results_dir.join(crate::vm_fault::HOST_SLOT_HOLDER_FILE),
-                        format!("{holder}\n"),
-                    ) {
-                        eprintln!(
-                            "round-vm run: {}: {e}",
-                            crate::vm_fault::HOST_SLOT_HOLDER_FILE
-                        );
-                    }
-                    HOST_SLOT_HELD_EXIT
-                }
-                None => refuse(format_args!("{why}")),
-            };
+            let code = refuse(format_args!("{why}"));
             p.finish(&results_dir, code);
             return code;
         }
@@ -4990,10 +4972,8 @@ enum HostPlacement {
     Host(crate::host::HostSlot, Decision),
     /// The round goes to a VM; the decision says why when the host itself turned it away.
     NotOffered(Option<Decision>),
-    /// `held_by` names the holder when the refusal is a slot that stayed taken past the wall.
     Refused {
         why: String,
-        held_by: Option<String>,
     },
 }
 
@@ -5014,7 +4994,6 @@ fn place_on_host(
             Ok(absent) => pin_to_host(env, absent, nameless, progress, results_dir),
             Err(why) => HostPlacement::Refused {
                 why: format!("{why}; the run was pinned by --place host and never runs on a VM"),
-                held_by: None,
             },
         };
     }
@@ -5026,7 +5005,6 @@ fn place_on_host(
         Err(why) => {
             return HostPlacement::Refused {
                 why: format!("{why}; no VM is leased"),
-                held_by: None,
             }
         }
     };
@@ -5057,9 +5035,8 @@ fn place_on_host(
                 },
             )
         }
-        Err(r) => HostPlacement::Refused {
-            why: format!("{}; no VM is leased", r.why),
-            held_by: r.held_by,
+        Err(why) => HostPlacement::Refused {
+            why: format!("{why}; no VM is leased"),
         },
     }
 }
@@ -5068,17 +5045,34 @@ fn place_on_host(
 /// round's progress, so this stays well under it.
 const SLOT_SAY_EVERY: Duration = Duration::from_secs(30);
 
-/// The host slot, waited for within the run's wall, and how long the wait was if there was one.
+/// Bounds a single holder may outlast before the wait raises [`SLOT_ALARM`].
+pub const SLOT_ALARM_BOUNDS: u32 = 3;
+pub const SLOT_ALARM: &str = "alarm/host-round-slot";
+
+/// The host slot, waited for in the order rounds asked, with no end: the run's wall counts from
+/// the moment the slot is taken. Every wall of waiting is said, and a holder that outlasts
+/// [`SLOT_ALARM_BOUNDS`] of them is raised.
 fn wait_for_host_slot(
     env: &RunEnv,
     progress: &Mutex<crate::progress::Progress>,
     results_dir: &Path,
-) -> Result<(crate::host::HostSlot, Option<Duration>), SlotRefused> {
+) -> Result<(crate::host::HostSlot, Option<Duration>), String> {
     let started = Instant::now();
-    await_slot(
+    let ticket = crate::host::SlotTicket::join(&env.cfg.state_dir)?;
+    let marker = results_dir.join(crate::host::SLOT_WAIT_FILE);
+    let _ = fs::create_dir_all(results_dir);
+    let _ = fs::write(&marker, format!("{}\n", std::process::id()));
+    let publisher: OnceLock<Option<spira_pub::Publisher>> = OnceLock::new();
+    let out = await_slot(
         Duration::from_secs(env.cfg.cap_secs),
         SlotWait {
-            take: &mut || crate::host::HostSlot::try_take(&env.cfg.state_dir),
+            take: &mut || {
+                let ahead = ticket.ahead()?;
+                if ahead > 0 {
+                    return Ok(Err(ahead));
+                }
+                Ok(crate::host::HostSlot::try_take(&env.cfg.state_dir)?.ok_or(0))
+            },
             holder: &|| crate::host::HostSlot::holder(&env.cfg.state_dir),
             elapsed: &mut || started.elapsed(),
             pause: &mut || std::thread::sleep(env.pool.wait_poll.max(Duration::from_millis(5))),
@@ -5089,56 +5083,96 @@ fn wait_for_host_slot(
                     .detail(results_dir, detail.to_string())
             },
             say: &mut |line| eprintln!("round-vm run: {line}"),
+            alarm: &mut |text| {
+                let made = publisher.get_or_init(|| {
+                    spira_pub::Publisher::new("round-vm")
+                        .inspect(|p| {
+                            p.ended_values(spira_pub::Ended::Clears, &[spira_pub::topics::ALARMS])
+                        })
+                        .map_err(|e| eprintln!("round-vm run: no alarm is published: {e}"))
+                        .ok()
+                });
+                let Some(p) = made else { return };
+                let at = crate::progress::now_secs();
+                let sent = match text {
+                    Some(text) => p.publish(
+                        spira_pub::Class::State,
+                        SLOT_ALARM,
+                        &serde_json::json!({"text": text, "since": at, "at": at}),
+                    ),
+                    None => p.clear(SLOT_ALARM),
+                };
+                if let Err(e) = sent.and_then(|()| p.flush(Duration::from_secs(5))) {
+                    eprintln!("round-vm run: {SLOT_ALARM} was not delivered: {e}");
+                }
+            },
         },
-    )
-}
-
-/// A slot that could not be had; `held_by` is set only when it stayed taken past the wall.
-struct SlotRefused {
-    why: String,
-    held_by: Option<String>,
+    );
+    let _ = fs::remove_file(&marker);
+    out
 }
 
 struct SlotWait<'a, S> {
-    take: &'a mut dyn FnMut() -> Result<Option<S>, String>,
+    /// The slot, or how many live waiters are ahead; zero ahead means the slot itself is taken.
+    take: &'a mut dyn FnMut() -> Result<Result<S, usize>, String>,
     holder: &'a dyn Fn() -> String,
     elapsed: &'a mut dyn FnMut() -> Duration,
     pause: &'a mut dyn FnMut(),
     beat: &'a mut dyn FnMut(&str),
     say: &'a mut dyn FnMut(&str),
+    /// Raises the alarm with its text, or clears it.
+    alarm: &'a mut dyn FnMut(Option<&str>),
 }
 
-/// Every poll beats with the holder; the seconds change the detail, so a long wait is not read
-/// as a stalled phase.
-fn await_slot<S>(wall: Duration, w: SlotWait<S>) -> Result<(S, Option<Duration>), SlotRefused> {
+/// Every poll beats with the holder and the place in line; the seconds change the detail, so a
+/// long wait is not read as a stalled phase.
+fn await_slot<S>(bound: Duration, w: SlotWait<S>) -> Result<(S, Option<Duration>), String> {
     let mut said: Option<Duration> = None;
+    let mut bounds = 0u32;
+    let mut stuck: Option<(String, u32)> = None;
+    let mut raised = false;
     loop {
-        match (w.take)() {
-            Ok(Some(slot)) => return Ok((slot, said.map(|_| (w.elapsed)()))),
-            Ok(None) => {}
-            Err(e) => {
-                return Err(SlotRefused {
-                    why: format!("the host round slot is unreadable: {e}"),
-                    held_by: None,
-                })
+        let ahead = match (w.take)() {
+            Ok(Ok(slot)) => {
+                if raised {
+                    (w.alarm)(None);
+                }
+                return Ok((slot, said.map(|_| (w.elapsed)())));
             }
-        }
+            Ok(Err(ahead)) => ahead,
+            Err(e) => return Err(format!("the host round slot is unreadable: {e}")),
+        };
         let holder = (w.holder)();
         let waited = (w.elapsed)();
-        if waited >= wall {
-            return Err(SlotRefused {
-                why: format!(
-                    "the host round slot stayed taken by {holder} for {}s, past the run's {}s wall",
-                    waited.as_secs(),
-                    wall.as_secs()
-                ),
-                held_by: Some(holder),
-            });
+        let place = ahead + 1;
+        if waited >= bound.saturating_mul(bounds + 1) {
+            bounds += 1;
+            (w.say)(&format!(
+                "no slot after {}s, position {place}, holder {holder}",
+                waited.as_secs()
+            ));
+            let same = match stuck.take() {
+                Some((h, n)) if h == holder => n + 1,
+                _ => {
+                    if raised {
+                        (w.alarm)(None);
+                        raised = false;
+                    }
+                    1
+                }
+            };
+            if same >= SLOT_ALARM_BOUNDS && !raised {
+                (w.alarm)(Some(&format!(
+                    "the host round slot has been held by {holder} through {same} waits of {}s",
+                    bound.as_secs()
+                )));
+                raised = true;
+            }
+            stuck = Some((holder.clone(), same));
         }
         let detail = format!(
-            "waiting for the host round slot held by {holder} ({}s of {}s)",
+            "waiting for the host round slot held by {holder}, position {place} in the queue ({}s)",
             waited.as_secs(),
-            wall.as_secs()
         );
         if said.is_none_or(|at| waited.saturating_sub(at) >= SLOT_SAY_EVERY) {
             (w.say)(&detail);
@@ -5199,7 +5233,6 @@ fn pin_to_host(
 ) -> HostPlacement {
     let refuse = |why: String| HostPlacement::Refused {
         why: format!("{why}; the run was pinned by --place host and never runs on a VM"),
-        held_by: None,
     };
     if let Some(tag) = absent {
         return refuse(format!("the host's container store does not hold localhost/spira-testenv:{tag}, and a round never builds an image"));
@@ -5218,16 +5251,7 @@ fn pin_to_host(
                 load: (plan.load)(),
             },
         ),
-        Err(r) => match r.held_by {
-            Some(_) => HostPlacement::Refused {
-                why: format!(
-                    "{}; the run was pinned by --place host and never runs on a VM",
-                    r.why
-                ),
-                held_by: r.held_by,
-            },
-            None => refuse(r.why),
-        },
+        Err(why) => refuse(why),
     }
 }
 
@@ -5717,10 +5741,6 @@ fn no_output_pass(
     progress.finish(results_dir, VM_NO_OUTPUT_EXIT);
     VM_NO_OUTPUT_EXIT
 }
-
-/// `run`'s exit when the host round slot stayed taken past the run's wall: no VM was leased, no
-/// verdict exists, and the holder is in [`crate::vm_fault::HOST_SLOT_HOLDER_FILE`].
-pub const HOST_SLOT_HELD_EXIT: i32 = 78;
 
 /// `run`'s exit when the VM died under the pass: no verdict, nothing to re-pull, retry the pass.
 pub const VM_LOST_EXIT: i32 = 75;
@@ -14044,43 +14064,6 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         );
     }
 
-    #[test_id(tz4j6l1)]
-    #[test]
-    fn a_round_whose_slot_stays_taken_past_the_cap_leases_no_vm_and_names_the_holder() {
-        let mut fx = fixture();
-        fx.cfg.cap_secs = 0;
-        let _held = crate::host::HostSlot::try_take(&fx.cfg.state_dir)
-            .unwrap()
-            .expect("slot free");
-        let plan = host_plan(FakeRemote::green(), CALM);
-        assert_eq!(
-            go_with_host(&fx, &FakeRemote::green(), &plan, &round_args(&fx)),
-            HOST_SLOT_HELD_EXIT
-        );
-        assert_eq!(fx.fp.count("clone"), 0);
-        let why = refusal(&fx);
-        assert!(
-            why.contains(&format!("pid {}", std::process::id())) && why.contains("for 0s"),
-            "{why}"
-        );
-        let holder = fs::read_to_string(
-            fx.cfg
-                .run_dir
-                .join("results")
-                .join(crate::vm_fault::HOST_SLOT_HOLDER_FILE),
-        )
-        .unwrap();
-        assert_eq!(
-            holder.trim(),
-            format!("pid {}", std::process::id()),
-            "the holder is kept for the queue to name"
-        );
-        assert!(
-            !why.contains("--place host"),
-            "an unpinned round does not name the flag: {why}"
-        );
-    }
-
     #[test_id(txaygtk)]
     #[test]
     fn a_round_whose_host_slot_cannot_be_read_leases_no_vm() {
@@ -14115,10 +14098,15 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
             crate::progress::Progress::start_with_clock(&results, "c", "t", 0, 900, budgets, clock)
                 .saying(move |body| heard("r-1", body));
         let (mut polls, mut beats, mut said) = (0u64, Vec::new(), Vec::new());
-        let refused = await_slot::<()>(
+        let mut alarms: Vec<Option<String>> = Vec::new();
+        let mut lines: Vec<String> = Vec::new();
+        let taken = await_slot::<()>(
             Duration::from_secs(900),
             SlotWait {
-                take: &mut || Ok(None),
+                take: &mut || match now.load(Ordering::SeqCst) {
+                    0..=2000 => Ok(Err(1)),
+                    _ => Ok(Ok(())),
+                },
                 holder: &|| "pid 7".to_string(),
                 elapsed: &mut || Duration::from_secs(now.load(Ordering::SeqCst)),
                 pause: &mut || {
@@ -14133,26 +14121,147 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
                         v["detail"].as_str().unwrap().to_string(),
                     ));
                 },
-                say: &mut |_| said.push(now.load(Ordering::SeqCst)),
+                say: &mut |l| {
+                    lines.push(l.to_string());
+                    said.push(now.load(Ordering::SeqCst))
+                },
+                alarm: &mut |t| alarms.push(t.map(str::to_string)),
             },
         );
-        assert!(refused.is_err_and(|e| e.why.contains("pid 7")
-            && e.why.contains("for 900s")
-            && e.held_by.as_deref() == Some("pid 7")));
+        assert!(taken.is_ok(), "a wait past the wall is not a refusal");
+        let bounds: Vec<&String> = lines
+            .iter()
+            .filter(|l| l.starts_with("no slot after"))
+            .collect();
+        assert_eq!(
+            bounds,
+            [
+                "no slot after 900s, position 2, holder pid 7",
+                "no slot after 1800s, position 2, holder pid 7"
+            ]
+        );
+        assert_eq!(alarms, [], "two bounds under one holder raise nothing");
         assert_eq!(beats.len() as u64, polls, "each poll beats");
         for (at, (updated, detail)) in beats.iter().enumerate() {
             assert_eq!(*updated, at as u64, "the progress advances with the wait");
             assert!(
-                detail.starts_with("waiting for the host round slot held by pid 7"),
+                detail.starts_with("waiting for the host round slot held by pid 7, position 2"),
                 "{detail}"
             );
         }
         assert_eq!(said.first(), Some(&0));
         assert!(
-            said.windows(2).all(|w| w[1] - w[0] <= 30)
-                && said.last().is_some_and(|l| 900 - l <= 30),
+            said.windows(2)
+                .all(|w| w[1] - w[0] <= 30 || w[1] - w[0] == 1),
             "{said:?}"
         );
+    }
+
+    #[test_id(tslt4a1)]
+    #[test]
+    fn a_holder_that_outlasts_several_bounds_raises_the_alarm_until_it_lets_go() {
+        let now = std::cell::Cell::new(0u64);
+        let (mut alarms, mut lines) = (Vec::new(), Vec::new());
+        let taken = await_slot::<()>(
+            Duration::from_secs(10),
+            SlotWait {
+                take: &mut || match now.get() {
+                    0..=95 => Ok(Err(0)),
+                    _ => Ok(Ok(())),
+                },
+                holder: &|| match now.get() {
+                    0..=44 => "pid 7".to_string(),
+                    _ => "pid 8".to_string(),
+                },
+                elapsed: &mut || Duration::from_secs(now.get()),
+                pause: &mut || now.set(now.get() + 1),
+                beat: &mut |_| {},
+                say: &mut |l| lines.push(l.to_string()),
+                alarm: &mut |t| alarms.push(t.map(str::to_string)),
+            },
+        );
+        assert!(taken.is_ok());
+        assert_eq!(alarms.len(), 4, "{alarms:?}");
+        assert!(
+            alarms[0].as_deref().is_some_and(|t| t.contains("pid 7")),
+            "{alarms:?}"
+        );
+        assert_eq!(alarms[1], None, "the alarm clears when the holder changes");
+        assert!(
+            alarms[2].as_deref().is_some_and(|t| t.contains("pid 8")),
+            "{alarms:?}"
+        );
+        assert_eq!(alarms[3], None, "the alarm clears when the slot is taken");
+    }
+
+    #[test_id(tslq9fi)]
+    #[test]
+    fn two_rounds_asking_while_a_third_holds_the_slot_past_the_wall_both_run_in_the_order_they_asked(
+    ) {
+        let d = TempDir::new();
+        let state = d.path().to_path_buf();
+        let held = crate::host::HostSlot::try_take(&state)
+            .unwrap()
+            .expect("slot free");
+        let order = Mutex::new(Vec::new());
+        let lines = Mutex::new(Vec::<(usize, String)>::new());
+        let asked = AtomicUsize::new(0);
+        std::thread::scope(|sc| {
+            for who in 0..2usize {
+                let (state, order, lines, asked) = (&state, &order, &lines, &asked);
+                while asked.load(Ordering::SeqCst) < who {
+                    std::thread::yield_now();
+                }
+                let ticket = crate::host::SlotTicket::join(state).unwrap();
+                asked.fetch_add(1, Ordering::SeqCst);
+                sc.spawn(move || {
+                    let started = Instant::now();
+                    let taken = await_slot(
+                        Duration::from_millis(30),
+                        SlotWait {
+                            take: &mut || {
+                                let ahead = ticket.ahead()?;
+                                if ahead > 0 {
+                                    return Ok(Err(ahead));
+                                }
+                                Ok(crate::host::HostSlot::try_take(state)?.ok_or(0))
+                            },
+                            holder: &|| crate::host::HostSlot::holder(state),
+                            elapsed: &mut || started.elapsed(),
+                            pause: &mut || std::thread::sleep(Duration::from_millis(2)),
+                            beat: &mut |_| {},
+                            say: &mut |l| lines.lock().unwrap().push((who, l.to_string())),
+                            alarm: &mut |_| {},
+                        },
+                    );
+                    let (slot, waited) = taken.expect("a waiter is never refused for waiting");
+                    assert!(waited.is_some_and(|w| w >= Duration::from_millis(30)));
+                    order.lock().unwrap().push(who);
+                    drop(slot);
+                });
+            }
+            std::thread::sleep(Duration::from_millis(150)); // clock-safe: holds the slot past the waiters' bound
+            drop(held);
+        });
+        assert_eq!(
+            *order.lock().unwrap(),
+            [0, 1],
+            "served in the order they asked"
+        );
+        let lines = lines.into_inner().unwrap();
+        for who in 0..2usize {
+            let own: Vec<&String> = lines
+                .iter()
+                .filter(|(w, _)| *w == who)
+                .map(|(_, l)| l)
+                .collect();
+            assert!(
+                own.iter().any(|l| l.starts_with("no slot after")
+                    && l.contains(&format!("position {}", who + 1))
+                    && l.contains(&format!("holder pid {}", std::process::id()))),
+                "{who}: {own:?}"
+            );
+        }
     }
 
     fn refusal(fx: &Fixture) -> String {
@@ -14709,41 +14818,6 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         assert!(parse_run_args(&args(&["t", "--place=ec2"]))
             .unwrap_err()
             .contains("--place"));
-    }
-
-    #[test_id(t4fd92e)]
-    #[test]
-    fn a_pinned_round_with_the_host_slot_taken_leases_no_vm_and_refuses_naming_the_holder_and_the_flag(
-    ) {
-        let mut fx = fixture();
-        fx.cfg.cap_secs = 0;
-        let held = crate::host::HostSlot::try_take(&fx.cfg.state_dir)
-            .unwrap()
-            .expect("slot free");
-        let vm_remote = FakeRemote::green();
-        let plan = host_plan(FakeRemote::green(), CALM);
-        let code = go_with_host(&fx, &vm_remote, &plan, &pinned(&fx));
-        assert_eq!(code, HOST_SLOT_HELD_EXIT);
-        assert!(
-            fx.cfg
-                .run_dir
-                .join("results")
-                .join(crate::vm_fault::HOST_SLOT_HOLDER_FILE)
-                .exists(),
-            "a pinned refusal keeps the holder too"
-        );
-        assert_eq!(fx.fp.count("clone"), 0, "a pinned round never leases a VM");
-        assert!(vm_remote.jobs.lock().unwrap().is_empty());
-        let v = fx.last_said();
-        let why = v["placement"]["refusal"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string();
-        assert!(
-            why.contains("--place host") && why.contains(&format!("pid {}", std::process::id())),
-            "{v}"
-        );
-        drop(held);
     }
 
     #[test_id(tfeku4h)]
