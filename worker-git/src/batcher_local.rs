@@ -1250,78 +1250,7 @@ pub fn corpus(p: &Ports, input: &str) -> Result<String, String> {
         &repo.base,
         &leg.batch,
     );
-    let started = start_unit(p.units, bl::NAME, &leg.unit, argv, home_vars(&env), None)?;
-    start_seeds(p, &env, &leg)?;
-    Ok(started)
-}
-
-/// The round's seeded runs play in a unit of their own beside its suites; [`seeds_gated`] holds
-/// the certify leg for the verdict file the unit writes.
-fn start_seeds(p: &Ports, env: &Env, leg: &Leg) -> Result<(), String> {
-    if leg.batch.is_empty() || leg.wt.is_empty() || leg.base.is_empty() {
-        return Ok(());
-    }
-    let file = seeds::verdict_file(&env.run, &leg.batch);
-    let head = io::head_of(Path::new(&leg.wt))?;
-    if file.exists() {
-        return Ok(());
-    }
-    std::fs::create_dir_all(file.parent().unwrap_or(&file))
-        .and_then(|()| std::fs::write(&file, format!("playing {head}\n")))
-        .map_err(|e| format!("{}: {e}", file.display()))?;
-    let batcher = spira_config::release_env::tool("batcher")?;
-    let argv = vec![
-        batcher,
-        "seeds".into(),
-        leg.repo.clone(),
-        "--wt".into(),
-        leg.wt.clone(),
-        "--base".into(),
-        leg.base.clone(),
-        "--batch".into(),
-        leg.batch.clone(),
-        "--round-vm".into(),
-        env.round_vm.display().to_string(),
-    ];
-    let key = format!("{}.seeds", leg.unit);
-    start_scope(p.units, bl::NAME, &key, argv, home_vars(env), None).map(drop)
-}
-
-fn gate_script(wall: u64) -> String {
-    format!(
-        r#"f="$1"; h="$2"; shift 2; n=0
-while [ "$n" -lt {wall} ] && [ "$(head -n1 "$f" 2>/dev/null)" = "playing $h" ]; do sleep 1; n=$((n+1)); done
-v="$(head -n1 "$f" 2>/dev/null)"
-if [ "$v" = "red $h" ]; then tail -n +2 "$f" >&2; exit {red}; fi
-if [ "$v" != "ok $h" ]; then echo "no seeded-run verdict for $h in $f" >&2; exit {lost}; fi
-exec "$@""#,
-        red = io::CERTIFY_MENDER_RC,
-        lost = io::CERTIFY_LOST_RC
-    )
-}
-
-/// `argv`, held behind the seeds' verdict for this tree: the wait happens in the unit, never in
-/// the effect that starts it. A red verdict ends the unit with the mender-red code and its text.
-fn seeds_gated(env: &Env, leg: &Leg, argv: Vec<String>) -> Vec<String> {
-    if leg.batch.is_empty() || leg.wt.is_empty() || leg.base.is_empty() {
-        return argv;
-    }
-    let Ok(head) = io::head_of(Path::new(&leg.wt)) else {
-        return argv;
-    };
-    let wall = seeds::Plan::from_config().map_or(0, |p| p.wall.as_secs()) + 60;
-    let script = gate_script(wall);
-    ["sh", "-c", &script, "seeds"]
-        .map(str::to_string)
-        .into_iter()
-        .chain([
-            seeds::verdict_file(&env.run, &leg.batch)
-                .display()
-                .to_string(),
-            head,
-        ])
-        .chain(argv)
-        .collect()
+    start_unit(p.units, bl::NAME, &leg.unit, argv, home_vars(&env), None)
 }
 
 fn corpus_argv(
@@ -1470,11 +1399,7 @@ pub fn rebase_stale(p: &Ports, input: &str) -> Result<String, String> {
 /// `queue round certify <batch> <repo>`, as a unit: the repo's own testenv or the gate.
 pub fn certify(p: &Ports, input: &str) -> Result<String, String> {
     let (env, leg) = ((p.env)()?, leg(bl::CERTIFY, input)?);
-    let argv = seeds_gated(
-        &env,
-        &leg,
-        bl::certify_argv(&env.queue_bin.display().to_string(), &leg),
-    );
+    let argv = bl::certify_argv(&env.queue_bin.display().to_string(), &leg);
     start_scope(p.units, bl::NAME, &leg.unit, argv, home_vars(&env), None)
 }
 
@@ -1514,8 +1439,26 @@ pub fn base_moved_landed(
 
 /// `queue round land`, retried while another operation holds the lock; a refusal is an `Err`.
 pub fn land(p: &Ports, input: &str) -> Result<String, String> {
+    land_after(p, input, &seeds::before_landing)
+}
+
+type Before<'a> = &'a dyn Fn(&Env, &io::Repo, &std::path::Path, &str, &str) -> Result<(), String>;
+
+/// [`land`], with `before` as the step that runs ahead of `queue round land`.
+pub fn land_after(p: &Ports, input: &str, before: Before) -> Result<String, String> {
     let (env, leg) = ((p.env)()?, leg(bl::LAND, input)?);
     let repo = repo_of(p, &env, &leg)?;
+    if !leg.wt.is_empty() && !leg.base.is_empty() {
+        io::land_step(&env, &leg.batch, "seeding", || {
+            before(
+                &env,
+                &repo,
+                std::path::Path::new(&leg.wt),
+                &leg.base,
+                &leg.batch,
+            )
+        })?;
+    }
     let run = (p.land)(&env, &repo, &leg.batch)?;
     if io::land_base_moved(run.code) {
         eprintln!(
@@ -1813,42 +1756,8 @@ fn apply_pause(run: &Path, leg: &Leg, now: u64) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{bl, gate_script, marked_tips, undriven_since, RoundDrive};
+    use super::{bl, marked_tips, undriven_since, RoundDrive};
     use spira_test_id::test_id;
-
-    #[test_id(tsg8k2m)]
-    #[test]
-    fn the_certify_gate_ends_red_on_this_trees_red_and_runs_otherwise() {
-        let dir = testkit::TempDir::new("seeds-gate");
-        let f = dir.path().join("r.seeds");
-        let run = |at: &str| {
-            std::process::Command::new("sh")
-                .args(["-c", &gate_script(0), "x"])
-                .arg(&f)
-                .arg(at)
-                .args(["sh", "-c", "exit 0"])
-                .output()
-                .unwrap()
-        };
-        std::fs::write(&f, "red abc\nscenario s promise p seed 7\n").unwrap();
-        let red = run("abc");
-        assert_eq!(
-            red.status.code(),
-            Some(crate::batcher_local::io::CERTIFY_MENDER_RC)
-        );
-        assert!(String::from_utf8_lossy(&red.stderr).contains("seed 7"));
-        assert_eq!(
-            run("def").status.code(),
-            Some(crate::batcher_local::io::CERTIFY_LOST_RC)
-        );
-        std::fs::write(&f, "ok abc\n").unwrap();
-        assert_eq!(run("abc").status.code(), Some(0));
-        std::fs::write(&f, "playing abc\n").unwrap();
-        assert_eq!(
-            run("abc").status.code(),
-            Some(crate::batcher_local::io::CERTIFY_LOST_RC)
-        );
-    }
 
     #[test_id(tna4n1f)]
     #[test]

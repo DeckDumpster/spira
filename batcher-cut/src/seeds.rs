@@ -386,10 +386,6 @@ pub fn scenario_file(tree: &Path, scenario: &str) -> PathBuf {
         .join(format!("{scenario}.toml"))
 }
 
-pub fn verdict_file(run: &Path, batch: &str) -> PathBuf {
-    run.join("rounds").join(format!("{batch}.seeds"))
-}
-
 /// Plays the round's seeds. `Err` is the round's red; anything else lets it land.
 pub fn before_landing(
     env: &Env,

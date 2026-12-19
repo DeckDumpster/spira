@@ -953,6 +953,97 @@ pub(crate) mod tests {
         );
     }
 
+    #[test_id(tl4n7ds)]
+    #[test]
+    fn a_land_effect_in_its_seeded_runs_is_never_paged_as_not_running() {
+        let root = testkit::TempDir::new("git-land-watched");
+        let dir = root.path().to_path_buf();
+        let progress = dir.join("progress");
+        let mut env = env(&dir, &Arc::default());
+        let lc = dir.join("lc");
+        let _lc_env = testkit::env(&[("SPIRA_LC_BIN", Some(&*lc.to_string_lossy()))]);
+        testkit::write_exe(
+            &lc,
+            &format!(
+                "#!/bin/sh\ncase \"$1\" in\nshow-batch) printf '{{\"progress\":%s}}' \"$(cat {p} 2>/dev/null || echo null)\" ;;\nbatch-progress) cat > {p}.tmp && mv {p}.tmp {p} ;;\nesac\n",
+                p = progress.display()
+            ),
+        );
+        let queue = dir.join("queue-bin");
+        testkit::write_exe(&queue, "#!/bin/sh\nsleep 1\n");
+        env.round_land = Box::new(batcher_cut::io::round_land);
+        env.batcher_env = Box::new(move || {
+            Ok(batcher_cut::io::Env {
+                lc_bin: Some(lc.clone()),
+                queue_bin: queue.clone(),
+                ..batcher_cut::io::lifecycle_tests_env(&dir)
+            })
+        });
+        let leg = bl::Leg {
+            repo: REPO.into(),
+            batch: "bt".into(),
+            wt: "wt".into(),
+            base: "main".into(),
+            ..Default::default()
+        };
+        let cfg = watch_throughput::Config {
+            stall_s: 600,
+            passed_grace_s: 300,
+            activation_bound_s: 120,
+        };
+        let now = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+        };
+        let pages = || {
+            let record = std::fs::read_to_string(&progress)
+                .ok()
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                .unwrap_or(serde_json::Value::Null);
+            let row = serde_json::json!({
+                "repo": REPO, "batch_id": "bt", "state": "GREEN",
+                "last_at": (now() - 900).to_string(), "progress": record,
+            });
+            let snap = watch_throughput::Snapshot {
+                readable: true,
+                unlanded: watch_throughput::rows::unlanded_rounds(&[row], now()),
+                ..Default::default()
+            };
+            let v = watch_throughput::decide(&Default::default(), &snap, now() * 1000, &cfg);
+            v.carry
+                .conditions
+                .into_iter()
+                .map(|c| c.line)
+                .collect::<Vec<_>>()
+        };
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let (entered, inside) = std::sync::mpsc::channel::<()>();
+        let entered = Mutex::new(entered);
+        let seen = std::thread::scope(|s| {
+            let done = &done;
+            let watcher = s.spawn(move || {
+                let mut seen = vec![];
+                inside.recv().unwrap();
+                while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                    seen.extend(pages());
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                seen
+            });
+            let landed = local::land_after(&env.batcher(), &leg_of(&leg), &|_, _, _, _, _| {
+                entered.lock().unwrap().send(()).unwrap();
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                Ok(())
+            });
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+            assert!(landed.is_ok(), "{landed:?}");
+            watcher.join().unwrap()
+        });
+        assert!(seen.is_empty(), "{seen:?}");
+    }
+
     #[test_id(t7mhf7r)]
     #[test]
     fn a_certify_legs_output_is_kept_under_the_run_dirs_rounds() {
