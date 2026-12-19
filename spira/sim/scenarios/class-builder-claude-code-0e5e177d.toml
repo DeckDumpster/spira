@@ -1,0 +1,34 @@
+id = "tatbyho"
+driver = "loop"
+goal = "sp-class:LANDED"
+until = 2400000
+
+[[bead]]
+id = "sp-class"
+at = 30000
+fake = "builder-claude-code-0e5e177d"
+
+[[expect]]
+bead = "sp-class"
+class = "builder-claude-code-0e5e177d"
+drawn_from = [
+    "sp-005jev/attempt-4",
+    "sp-068srh/attempt-1",
+    "sp-0767av/attempt-1",
+    "sp-0d66r5/attempt-2",
+    "sp-0ea6ll/attempt-1",
+    "sp-0edlhw/attempt-11",
+    "sp-0eqliu/attempt-2",
+    "sp-0etw8a/attempt-1",
+    "sp-0fa7rj/attempt-1",
+    "sp-0knuwi/attempt-1",
+    "sp-0mjd2y/attempt-3",
+    "sp-0rimca/attempt-3",
+    "sp-0x9alz/attempt-1",
+    "sp-0x9alz/attempt-2",
+    "sp-0xh3dx/attempt-1",
+    "sp-12k68q/attempt-4",
+    "sp-1av59n/attempt-1",
+    "sp-1goyci/attempt-1",
+    "sp-1ipwb8/attempt-1",
+]

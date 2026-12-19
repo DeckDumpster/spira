@@ -44,6 +44,14 @@ const CHECKS: &[(&str, Check)] = &[
         ten_wanderers_keep_what_spira_promises_over_several_seeds,
     ),
     (
+        "a_session_of_another_class_than_the_scenario_names_misses_it",
+        a_session_of_another_class_than_the_scenario_names_misses_it,
+    ),
+    (
+        "every_class_is_run_by_a_scenario_that_names_it",
+        every_class_is_run_by_a_scenario_that_names_it,
+    ),
+    (
         "a_scenario_sim_run_fails_is_a_failed_test_of_the_program",
         a_scenario_sim_run_fails_is_a_failed_test_of_the_program,
     ),
@@ -111,6 +119,57 @@ fn a_loop_run_that_misses_its_goal_exits_1_and_keeps_its_run_directory() -> Resu
     (kept.join(".sim-world").is_file() && kept.join("exec.log").is_file())
         .then_some(())
         .ok_or_else(|| format!("{} lacks its marker and exec.log", kept.display()))
+}
+
+const CLASSED: &str = "builder-claude-code-70b4d136";
+const OTHER_CLASS: &str = "builder-claude-code-08ae216a";
+
+fn class_scenario(class: &str) -> std::path::PathBuf {
+    testkit::manifest_dir().join(format!("scenarios/class-{class}.toml"))
+}
+
+fn a_session_of_another_class_than_the_scenario_names_misses_it() -> Result<(), String> {
+    let tmp = testkit::TempDir::new("sim-wrong-class");
+    let text = std::fs::read_to_string(class_scenario(CLASSED)).map_err(|e| e.to_string())?;
+    let wrong = text
+        .lines()
+        .filter(|l| !l.starts_with("id = \"t"))
+        .map(|l| {
+            if l.starts_with("class = ") {
+                format!("class = \"{OTHER_CLASS}\"")
+            } else {
+                l.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let file = tmp.path().join("wrong.toml");
+    std::fs::write(&file, format!("{wrong}\n")).map_err(|e| e.to_string())?;
+    let out = sim_run(&file, tmp.path());
+    let said = String::from_utf8_lossy(&out.stderr);
+    (out.status.code() == Some(1) && said.contains(&format!("is class {CLASSED}")))
+        .then_some(())
+        .ok_or_else(|| format!("exit {:?}: {said}", out.status.code()))
+}
+
+fn every_class_is_run_by_a_scenario_that_names_it() -> Result<(), String> {
+    for class in spira_sim::classes::CLASSES {
+        let text = std::fs::read_to_string(class_scenario(class.name))
+            .map_err(|e| format!("{}: {e}", class.name))?;
+        let parsed: toml::Value = text.parse().map_err(|e| format!("{}: {e}", class.name))?;
+        let named = parsed["expect"][0]["class"].as_str() == Some(class.name)
+            && parsed["bead"][0]["fake"].as_str() == Some(class.name);
+        let drawn = parsed["expect"][0]["drawn_from"]
+            .as_array()
+            .map_or(0, Vec::len);
+        if !named || drawn < 2 {
+            return Err(format!(
+                "{}: its scenario does not name it and its sessions",
+                class.name
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn a_scenario_sim_run_fails_is_a_failed_test_of_the_program() -> Result<(), String> {

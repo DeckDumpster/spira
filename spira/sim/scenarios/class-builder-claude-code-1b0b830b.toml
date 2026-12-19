@@ -1,0 +1,23 @@
+id = "t9yu1ob"
+driver = "loop"
+goal = "sp-class:SUPERSEDED"
+until = 2400000
+
+[[bead]]
+id = "sp-class"
+at = 30000
+fake = "builder-claude-code-1b0b830b"
+settle = "superseded"
+
+[[expect]]
+bead = "sp-class"
+class = "builder-claude-code-1b0b830b"
+drawn_from = [
+    "sp-0hg3k/attempt-1",
+    "sp-0hg3k/attempt-3",
+    "sp-0hg3k/attempt-4",
+    "sp-0v0vr/attempt-1",
+    "sp-0v0vr/attempt-2",
+    "sp-1l09l/attempt-2",
+    "sp-1l09l/attempt-3",
+]

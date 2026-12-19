@@ -1,0 +1,18 @@
+id = "tislddv"
+driver = "loop"
+goal = "sp-class:DONE"
+until = 2400000
+
+[[bead]]
+id = "sp-class"
+at = 30000
+fake = "builder-claude-code-c12492f4"
+settle = "reopened"
+
+[[expect]]
+bead = "sp-class"
+class = "builder-claude-code-c12492f4"
+drawn_from = [
+    "sp-19rbib/attempt-1",
+    "sp-1cqx58/attempt-2",
+]

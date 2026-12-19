@@ -1,0 +1,24 @@
+id = "tcx8cg4"
+driver = "loop"
+goal = "sp-class:LANDED"
+until = 2400000
+
+[[bead]]
+id = "sp-class"
+at = 30000
+fake = "builder-claude-code-1098940b"
+
+[[expect]]
+bead = "sp-class"
+class = "builder-claude-code-1098940b"
+drawn_from = [
+    "sp-090v9u/attempt-1",
+    "sp-0dnd4h/attempt-1",
+    "sp-0rimca/attempt-1",
+    "sp-121s8q/attempt-1",
+    "sp-12r3md/attempt-1",
+    "sp-12rpwl/attempt-1",
+    "sp-1hj622/attempt-1",
+    "sp-1ipt6g/attempt-1",
+    "sp-1iylpr/attempt-1",
+]

@@ -111,6 +111,14 @@ pub struct Bead {
     /// The beads whose commits its branch carries when its session begins.
     #[serde(default)]
     pub carries: Vec<String>,
+    /// How the item is settled when its first session ends: `superseded`, `reopened` (a
+    /// submitted item handed back to rework), or the reason it is dropped for
+    /// (`closed-no-branch`, or the residue rule's name).
+    #[serde(default)]
+    pub settle: Option<String>,
+    /// The item is settled as soon as its first session is claimed, not when it ends.
+    #[serde(default)]
+    pub settle_at_claim: bool,
 }
 
 /// The operator's answer to the question `bead` holds, at a virtual time.
@@ -152,6 +160,13 @@ pub struct Expect {
     /// The bead's row carries a hold of this kind at the end (`ask`), or none (`none`).
     #[serde(default)]
     pub hold: Option<String>,
+    /// The first session of the bead is of this class of the session lake (its exact name), and
+    /// every saga of the bead keeps the saga contract.
+    #[serde(default)]
+    pub class: Option<String>,
+    /// The sessions the class was drawn from, as `job/attempt`; required with `class`.
+    #[serde(default)]
+    pub drawn_from: Vec<String>,
 }
 
 /// The operator's bias at a virtual time: `rules` as `bias set` takes them, none to clear it.
@@ -203,6 +218,8 @@ impl Bead {
             file: String::new(),
             fake: default_fake(),
             carries: vec![],
+            settle: None,
+            settle_at_claim: false,
             blocks: Vec::new(),
             repo: String::new(),
             certified: false,
@@ -621,6 +638,91 @@ pub struct Lc {
     pub outlived: Vec<(String, u64)>,
     /// What each session ended by a tool's fault left of its item.
     pub faults: Vec<crate::promises::Fault>,
+    /// What each ended session's saga showed, as the session lake reads one.
+    pub sagas: Vec<SagaFacts>,
+    /// How each item is settled when its first session ends.
+    pub settles: BTreeMap<String, String>,
+}
+
+/// What the lake would read of an ended session's saga, and whether it keeps the saga contract.
+#[derive(Clone, Debug)]
+pub struct SagaFacts {
+    pub bead: String,
+    pub session: usize,
+    pub moves: Vec<(i64, String)>,
+    pub ending: String,
+    pub breaches: Vec<String>,
+}
+
+/// The tool a simulated session is classed under: the lake's, not the sim's own.
+const CLASSED_TOOL: &str = "claude-code";
+
+impl Lc {
+    /// Reads the saga of an ended sitting as the lake does, and judges it under the contract.
+    pub fn record_saga(&mut self, s: &Sitting) {
+        let text = std::fs::read_to_string(s.session.saga()).unwrap_or_default();
+        let mut moves = vec![];
+        let mut ending = "none".to_string();
+        for (seq, line) in text.lines().enumerate() {
+            let Ok(entry) = saga::Entry::parse(line) else {
+                continue;
+            };
+            let mut row = serde_json::to_value(&entry).unwrap_or_default();
+            row["command"] = row["input"]["command"].clone();
+            if row["entry"] == "turn_ended" {
+                ending = format!(
+                    "{}/{}",
+                    row["outcome"].as_str().unwrap_or_default(),
+                    dwarf::lake_classes::word(&row["why"])
+                );
+            }
+            for m in dwarf::lake_classes::moves_of(&row) {
+                moves.push((seq as i64, m));
+            }
+        }
+        let given = saga_contract::Given {
+            item: Some(s.bead.clone()),
+            ended: Some(s.last_ms as i64),
+        };
+        let breaches = match saga_contract::check(s.session.saga(), "", &given) {
+            Ok(v) => v.breaches.iter().map(|b| b.to_string()).collect(),
+            Err(e) => vec![e.to_string()],
+        };
+        self.sagas.push(SagaFacts {
+            bead: s.bead.clone(),
+            session: self.sessions.get(&s.bead).copied().unwrap_or(1),
+            moves,
+            ending,
+            breaches,
+        });
+    }
+
+    /// Settles the item as its scenario says, once, when its first session has ended.
+    pub fn settle_after_session(&mut self, now: u64, bead: &str) {
+        let Some(how) = self.settles.remove(bead) else {
+            return;
+        };
+        let kind = match how.as_str() {
+            "superseded" => BeadEventKind::Supersede {
+                by: "sp-successor".into(),
+            },
+            "reopened" => {
+                let Some(tip) = self.rows.get(bead).and_then(|r| r.tip.clone()) else {
+                    return;
+                };
+                BeadEventKind::Reopened {
+                    tip,
+                    cause: "sim".into(),
+                    bars_tip: false,
+                }
+            }
+            "closed-no-branch" => BeadEventKind::Drop {
+                reason: lifecycle::reason::DropReason::ClosedNoBranch,
+            },
+            why => BeadEventKind::Retire { why: why.into() },
+        };
+        let _ = self.apply(now, bead, "operator", kind);
+    }
 }
 
 /// A round or a forge batch as the store records it.
@@ -1165,6 +1267,14 @@ fn sentinel_unit_start(w: &World, input: &str) -> Result<String, String> {
         .map_or(bead.as_str(), |b| b.file())
         .to_string();
     let carries = w.bead(&bead).map(|b| b.carries.clone()).unwrap_or_default();
+    if lc.sessions[&bead] == 1 {
+        if let Some(how) = w.bead(&bead).and_then(|b| b.settle.clone()) {
+            lc.settles.insert(bead.clone(), how);
+            if w.bead(&bead).is_some_and(|b| b.settle_at_claim) {
+                lc.settle_after_session(now, &bead);
+            }
+        }
+    }
     let sitting = lc.seat(now, &unit, &bead, &file, &carries)?;
     lc.sittings.insert(unit.clone(), (sitting, fake));
     lc.due.push((now + STEP_MS, Due::Step(unit.clone())));
@@ -2232,6 +2342,7 @@ fn slot_free_missed(
 /// What one run left: the journal's trace, the store's history and rows, and what the doubles
 /// saw.
 pub struct Run {
+    pub sagas: Vec<SagaFacts>,
     pub trace: Vec<(String, String, String, String, u64)>,
     pub history: Vec<(u64, String, String, String)>,
     pub refused: Vec<String>,
@@ -2678,6 +2789,7 @@ pub fn run_with_fixtures(
                 .map(|u| lc.dwarves.get(u).copied().filter(|e| *e != u64::MAX))
                 .collect(),
             judged: lc.judged.clone(),
+            sagas: lc.sagas.clone(),
             amendments: lc.amendments.clone(),
             opened: lc.opened.clone(),
             lands: lc.lands.clone(),
@@ -2755,6 +2867,46 @@ pub fn run_with_fixtures(
 }
 
 impl Run {
+    /// Why the first session of `bead` is not of `class`, or a saga of it breaks the contract.
+    fn class_missed(&self, bead: &str, class: &str, drawn_from: &[String]) -> Option<String> {
+        if drawn_from.is_empty() || drawn_from.iter().any(|s| !s.contains('/')) {
+            return Some(format!(
+                "{bead}: the class names no sessions as job/attempt"
+            ));
+        }
+        if let Some(b) = self
+            .sagas
+            .iter()
+            .filter(|f| f.bead == bead)
+            .find_map(|f| f.breaches.first())
+        {
+            return Some(format!("{bead}: a saga breaks the contract: {b}"));
+        }
+        let first = self
+            .sagas
+            .iter()
+            .find(|f| f.bead == bead && f.session == 1)?;
+        let row = self.rows.get(bead)?;
+        let state = row.state.as_str();
+        let reason = row.reason.clone().unwrap_or_default();
+        let got = dwarf::lake_classes::Session {
+            job: bead.into(),
+            attempt: "attempt-1".into(),
+            tool: CLASSED_TOOL.into(),
+            moves: first.moves.clone(),
+            ending: first.ending.clone(),
+            job_outcome: dwarf::lake_classes::job_outcome(state, &reason),
+        };
+        (got.class_name() != class).then(|| {
+            format!(
+                "{bead}: its first session is class {} (shape {:?}, ending {}, job {}), not {class}",
+                got.class_name(),
+                got.shape().join(" "),
+                got.ending,
+                got.job_outcome
+            )
+        })
+    }
     /// `bead`'s lifecycle, as the store recorded it.
     pub fn lifecycle_of(&self, bead: &str) -> Vec<String> {
         self.history
@@ -2865,6 +3017,11 @@ impl Run {
                     return Some(format!(
                         "{bead}: unacknowledged amendments {got:?}, not {want:?}"
                     ));
+                }
+            }
+            if let Some(class) = &e.class {
+                if let Some(why) = self.class_missed(bead, class, &e.drawn_from) {
+                    return Some(why);
                 }
             }
             if let Some(hold) = &e.hold {

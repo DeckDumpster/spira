@@ -1,0 +1,19 @@
+id = "th4ll5a"
+driver = "loop"
+goal = "sp-class:DROPPED"
+until = 2400000
+
+[[bead]]
+id = "sp-class"
+at = 30000
+fake = "builder-claude-code-e52329a2"
+settle = "residue-closed-no-landing-evidence"
+
+[[expect]]
+bead = "sp-class"
+class = "builder-claude-code-e52329a2"
+drawn_from = [
+    "sp-0pfi2/attempt-2",
+    "sp-1biss/attempt-2",
+    "sp-1i6sq/attempt-2",
+]

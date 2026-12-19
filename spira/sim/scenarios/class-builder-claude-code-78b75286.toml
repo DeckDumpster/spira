@@ -1,0 +1,20 @@
+id = "ttuzc65"
+driver = "loop"
+goal = "sp-class:DROPPED"
+until = 2400000
+
+[[bead]]
+id = "sp-class"
+at = 30000
+fake = "builder-claude-code-78b75286"
+settle = "residue-closed-no-landing-evidence"
+
+[[expect]]
+bead = "sp-class"
+class = "builder-claude-code-78b75286"
+drawn_from = [
+    "sp-0pfi2/attempt-3",
+    "sp-0pfi2/attempt-7",
+    "sp-1a83/attempt-1",
+    "sp-1itjj/attempt-2",
+]

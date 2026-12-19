@@ -1,0 +1,17 @@
+id = "tl4sd21"
+driver = "loop"
+goal = "sp-class:LANDED"
+until = 2400000
+
+[[bead]]
+id = "sp-class"
+at = 30000
+fake = "builder-claude-code-aa0d77b9"
+
+[[expect]]
+bead = "sp-class"
+class = "builder-claude-code-aa0d77b9"
+drawn_from = [
+    "sp-128nlj/attempt-1",
+    "sp-1h2pwj/attempt-1",
+]

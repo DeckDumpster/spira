@@ -1,0 +1,17 @@
+id = "ty70krk"
+driver = "loop"
+goal = "sp-class:LANDED"
+until = 2400000
+
+[[bead]]
+id = "sp-class"
+at = 30000
+fake = "builder-claude-code-c3833ebe"
+
+[[expect]]
+bead = "sp-class"
+class = "builder-claude-code-c3833ebe"
+drawn_from = [
+    "sp-0k18y/attempt-3",
+    "sp-12muc/attempt-6",
+]

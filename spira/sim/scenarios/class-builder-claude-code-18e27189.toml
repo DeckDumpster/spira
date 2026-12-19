@@ -1,0 +1,17 @@
+id = "tlomarr"
+driver = "loop"
+goal = "sp-class:DONE"
+until = 2400000
+
+[[bead]]
+id = "sp-class"
+at = 30000
+fake = "builder-claude-code-18e27189"
+
+[[expect]]
+bead = "sp-class"
+class = "builder-claude-code-18e27189"
+drawn_from = [
+    "sp-14svsy/attempt-1",
+    "sp-h6kz6r/attempt-1",
+]

@@ -1,0 +1,25 @@
+id = "thys0zt"
+driver = "loop"
+goal = "sp-class:LANDED"
+until = 2400000
+
+[[bead]]
+id = "sp-class"
+at = 30000
+fake = "builder-claude-code-6c02f2a7"
+
+[[expect]]
+bead = "sp-class"
+class = "builder-claude-code-6c02f2a7"
+drawn_from = [
+    "sp-01eqhn/attempt-1",
+    "sp-098ule/attempt-1",
+    "sp-0edlhw/attempt-3",
+    "sp-0tpufl/attempt-3",
+    "sp-11pn0c/attempt-1",
+    "sp-121s8q/attempt-2",
+    "sp-13q8yu/attempt-2",
+    "sp-16o41o/attempt-2",
+    "sp-192o7u/attempt-1",
+    "sp-1giip8/attempt-2",
+]

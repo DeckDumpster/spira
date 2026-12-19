@@ -1,0 +1,18 @@
+id = "tw80lh2"
+driver = "loop"
+goal = "sp-class:DROPPED"
+until = 2400000
+
+[[bead]]
+id = "sp-class"
+at = 30000
+fake = "builder-claude-code-9e1046a7"
+settle = "residue-closed-no-landing-evidence"
+
+[[expect]]
+bead = "sp-class"
+class = "builder-claude-code-9e1046a7"
+drawn_from = [
+    "sp-083ux/attempt-1",
+    "sp-0pfi2/attempt-13",
+]

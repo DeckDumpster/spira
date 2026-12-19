@@ -176,6 +176,7 @@ impl Lc {
             moves: vec![],
             answer: None,
             pending: vec![],
+            refusal: None,
             last_beat: now,
             last_ms: now,
             calls: 0,
@@ -194,6 +195,8 @@ pub struct Sitting {
     pub moves: Vec<Move>,
     answer: Option<Answer>,
     pending: Vec<(String, String)>,
+    /// A refusal of a call, told when the agent next goes quiet or moves.
+    refusal: Option<String>,
     last_beat: u64,
     /// When its last entry was written.
     pub last_ms: u64,
@@ -208,6 +211,40 @@ fn said_to_agent(id: &str, amender: &str, text: &str) -> String {
     format!(
         "Amendment {id} from {amender} must be answered before you do anything else.\n\n{text}\n\nRun `work ack {id} --accept` to take it on, or `work ack {id} --decline \"<why>\"`."
     )
+}
+
+/// The saga entry that ends a turn as `end` says.
+fn turn_ended(end: EndAs) -> Body {
+    match end {
+        EndAs::Done(text) => Body::TurnEnded {
+            outcome: Outcome::Done,
+            why: Why::Finished,
+            label: Told::Not,
+            detail: Told::Full(text),
+            spent: Some(Spent::default()),
+        },
+        EndAs::ToolFailed { api_status } => Body::TurnEnded {
+            outcome: Outcome::Failed,
+            why: match api_status {
+                Some(status) => Why::ApiError {
+                    status: Told::Full(status),
+                },
+                None => Why::Error,
+            },
+            label: Told::Not,
+            detail: Told::Not,
+            spent: Some(Spent::default()),
+        },
+        EndAs::AccountRefused { resets_at } => Body::TurnEnded {
+            outcome: Outcome::Refused,
+            why: Why::AccountRefused {
+                resets_at: Told::Full(resets_at),
+            },
+            label: Told::Not,
+            detail: Told::Not,
+            spent: None,
+        },
+    }
 }
 
 impl Sitting {
@@ -268,6 +305,19 @@ impl Sitting {
         )
     }
 
+    fn tell_refusal(&mut self, now: u64) -> Result<(), String> {
+        match self.refusal.take() {
+            Some(text) => self.put(
+                now,
+                Body::FromSpira {
+                    kind: Told2Agent::Refusal,
+                    text,
+                },
+            ),
+            None => Ok(()),
+        }
+    }
+
     /// The sitting's ending as the judges read it; the item is released unless it was submitted.
     pub fn close(&mut self, lc: &mut Lc, now: u64, why: &'static str) {
         if self.over.is_some() {
@@ -301,6 +351,8 @@ impl Sitting {
                 holds: row.holds.len(),
             });
         }
+        lc.record_saga(self);
+        lc.settle_after_session(now, &self.bead);
         lc.dwarves.insert(self.unit.clone(), now);
         lc.closed.push(self.unit.clone());
         lc.messages.hang_up(&self.unit);
@@ -351,8 +403,14 @@ impl Sitting {
                 amendments: &self.pending,
             };
             let mv = fake.next(&seen);
+            if mv != Move::Quiet {
+                self.tell_refusal(now)?;
+            }
             self.moves.push(mv.clone());
-            self.answer = self.execute(lc, now, mv)?;
+            self.answer = self.execute(lc, now, mv.clone())?;
+            if mv == Move::Quiet {
+                self.tell_refusal(now)?;
+            }
         }
         if self.over.is_none() && now >= self.last_beat + BEAT_MS {
             self.last_beat = now;
@@ -509,6 +567,18 @@ impl Sitting {
                 }))
             }
             Move::Call { kind, name, input } => {
+                if kind == Kind::Execute && input["command"] == "cargo test" {
+                    let why = "a plain test command is refused; run `work test`".to_string();
+                    self.call(
+                        now,
+                        kind,
+                        &name,
+                        input,
+                        Some((Outcome::Failed, 1, why.clone())),
+                    )?;
+                    self.refusal = Some(why.clone());
+                    return Ok(Some(Answer::Refused(why)));
+                }
                 self.call(
                     now,
                     kind,
@@ -562,37 +632,52 @@ impl Sitting {
                 Ok(None)
             }
             Move::Wait => Ok(None),
-            Move::End(end) => {
-                let body = match end {
-                    EndAs::Done(text) => Body::TurnEnded {
-                        outcome: Outcome::Done,
-                        why: Why::Finished,
-                        label: Told::Not,
-                        detail: Told::Full(text),
-                        spent: Some(Spent::default()),
+            Move::Quiet => {
+                self.put(
+                    now,
+                    Body::StillWorking {
+                        busy: Busy::Model,
+                        moved: false,
+                        request: Told::Not,
+                        context_tokens: Told::Not,
                     },
-                    EndAs::ToolFailed { api_status } => Body::TurnEnded {
-                        outcome: Outcome::Failed,
-                        why: match api_status {
-                            Some(status) => Why::ApiError {
-                                status: Told::Full(status),
-                            },
-                            None => Why::Error,
+                )?;
+                Ok(None)
+            }
+            Move::Work(verb) => {
+                let done = verb == "done";
+                let said = if done {
+                    lc.apply(
+                        now,
+                        &bead,
+                        &self.unit,
+                        BeadEventKind::Done {
+                            delivers: "the work".into(),
                         },
-                        label: Told::Not,
-                        detail: Told::Not,
-                        spent: Some(Spent::default()),
-                    },
-                    EndAs::AccountRefused { resets_at } => Body::TurnEnded {
-                        outcome: Outcome::Refused,
-                        why: Why::AccountRefused {
-                            resets_at: Told::Full(resets_at),
-                        },
-                        label: Told::Not,
-                        detail: Told::Not,
-                        spent: None,
-                    },
+                    )
+                } else {
+                    Ok(())
                 };
+                let (outcome, text) = match &said {
+                    Ok(()) => (Outcome::Done, "ok".to_string()),
+                    Err(why) => (Outcome::Failed, why.clone()),
+                };
+                self.bash(now, &format!("work {verb}"), outcome, &text)?;
+                Ok(Some(match said {
+                    Ok(()) => Answer::Applied,
+                    Err(why) => Answer::Refused(why),
+                }))
+            }
+            Move::Stop => {
+                self.close(lc, now, "stopped");
+                Ok(None)
+            }
+            Move::Turn(end) => {
+                self.put(now, turn_ended(end))?;
+                Ok(None)
+            }
+            Move::End(end) => {
+                let body = turn_ended(end);
                 self.put(now, body)?;
                 self.close(lc, now, "ended");
                 Ok(None)
