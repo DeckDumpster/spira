@@ -14205,17 +14205,17 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
             .expect("slot free");
         let order = Mutex::new(Vec::new());
         let lines = Mutex::new(Vec::<(usize, String)>::new());
-        let asked = AtomicUsize::new(0);
+        let ticks = AtomicUsize::new(0);
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let (second_said, second_heard) = std::sync::mpsc::channel::<()>();
+        let second_heard = Mutex::new(second_heard);
         std::thread::scope(|sc| {
             for who in 0..2usize {
-                let (state, order, lines, asked) = (&state, &order, &lines, &asked);
-                while asked.load(Ordering::SeqCst) < who {
-                    std::thread::yield_now();
-                }
+                let (state, order, lines, ticks) = (&state, &order, &lines, &ticks);
+                let (release, second_said, second_heard) =
+                    (release.clone(), second_said.clone(), &second_heard);
                 let ticket = crate::host::SlotTicket::join(state).unwrap();
-                asked.fetch_add(1, Ordering::SeqCst);
                 sc.spawn(move || {
-                    let started = Instant::now();
                     let taken = await_slot(
                         Duration::from_millis(30),
                         SlotWait {
@@ -14227,20 +14227,35 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
                                 Ok(crate::host::HostSlot::try_take(state)?.ok_or(0))
                             },
                             holder: &|| crate::host::HostSlot::holder(state),
-                            elapsed: &mut || started.elapsed(),
-                            pause: &mut || std::thread::sleep(Duration::from_millis(2)),
+                            elapsed: &mut || {
+                                Duration::from_millis(10 * ticks.load(Ordering::SeqCst) as u64)
+                            },
+                            pause: &mut || {
+                                if ticks.fetch_add(1, Ordering::SeqCst) == 10 {
+                                    release.send(()).ok();
+                                }
+                                std::thread::yield_now();
+                            },
                             beat: &mut |_| {},
-                            say: &mut |l| lines.lock().unwrap().push((who, l.to_string())),
+                            say: &mut |l| {
+                                if who == 1 && l.starts_with("no slot after") {
+                                    second_said.send(()).ok();
+                                }
+                                lines.lock().unwrap().push((who, l.to_string()))
+                            },
                             alarm: &mut |_| {},
                         },
                     );
                     let (slot, waited) = taken.expect("a waiter is never refused for waiting");
                     assert!(waited.is_some_and(|w| w >= Duration::from_millis(30)));
                     order.lock().unwrap().push(who);
+                    if who == 0 {
+                        second_heard.lock().unwrap().recv().unwrap();
+                    }
                     drop(slot);
                 });
             }
-            std::thread::sleep(Duration::from_millis(150)); // clock-safe: holds the slot past the waiters' bound
+            released.recv().unwrap();
             drop(held);
         });
         assert_eq!(
