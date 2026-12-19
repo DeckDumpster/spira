@@ -29,7 +29,7 @@ use crate::template::Record;
 pub const ON_HOST: &str = "-";
 
 pub const RUN_USAGE: &str =
-    "round-vm run: usage: round-vm run <tree-dir> [--suites <csv>] [--maxpar <n>] [--toolchain <ver>] [--results-dir <dir>] [--attr-spool <dir> [--no-corpus]] [--base <ref>] [--round-batch <id> [--round-repo <repo>]] [--progress-batch <id>] [--lint-batch <id>] [--on-red <command>] [--ci-entry <command> (--ci-image <image> [--ci-workdir <dir>] | --ci-on-host) | --policy-run <file>] [--deny-list <file>] [--only <step>] [--place host]\n  --only <step>: set the VM up, then run that one step whole (a suite file, or `integration-tests`) under the deny list; no lint, fences or other tests\n  --place host: run on this host only, never on a VM; wait for the host slot within the run's wall, then refuse naming the slot holder";
+    "round-vm run: usage: round-vm run <tree-dir> [--suites <csv>] [--maxpar <n>] [--toolchain <ver>] [--results-dir <dir>] [--attr-spool <dir> [--no-corpus]] [--base <ref>] [--round-batch <id> [--round-repo <repo>]] [--progress-batch <id>] [--lint-batch <id>] [--on-red <command>] [--ci-entry <command> (--ci-image <image> [--ci-workdir <dir>] | --ci-on-host) | --policy-run <file>] [--deny-list <file>] [--only <step>] [--place host]\n  --only <step>: set the VM up, then run that one step whole (a suite file, or `integration-tests`) under the deny list; no lint, fences or other tests\n  --place host: run on this host only, never on a VM; wait for the host slot in the order asked";
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RunArgs {
