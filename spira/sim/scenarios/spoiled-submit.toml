@@ -1,6 +1,6 @@
 # A builder's branch carries a neighbour's commits, the neighbour's gate goes red and ejects it,
-# and the builder's submit is refused naming the neighbour. Spira refuses and records nothing;
-# the builder rebases off the neighbour as the reason says, and its next submit is applied.
+# and the builder's submit is applied, as production applies it: a later round's gate deals with
+# the neighbour's red commits.
 id = "tsp0il1"
 driver = "loop"
 goal = "sp-a:SUBMITTED"
@@ -25,5 +25,4 @@ carries = ["sp-n"]
 
 [[expect]]
 bead = "sp-a"
-refusal = "ejected sibling sp-n"
 sessions = 1

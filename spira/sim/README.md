@@ -118,8 +118,7 @@ it makes its next move every five virtual seconds. Its `work` calls go through t
 (`src/sitting.rs`): a submit is applied or refused, `work ask` holds the item on an ask and releases the
 session, `work ack` answers an amendment the world told it through its messages
 (`bead/<id>/amendment`, to a subscriber named for the session). A branch records whose commits it carries; a
-submit of a branch carrying an ejected sibling's commits is refused naming it, and rebasing off the sibling
-clears it. The session ends when its fake ends it or when the judges' verdict does (the silence lapse), and
+submit of a branch carrying an ejected sibling's commits is applied, as production's is. The session ends when its fake ends it or when the judges' verdict does (the silence lapse), and
 the item is released unless it was submitted. The fakes are `good`, `stubborn`, `quitter`, `asker`, `deaf`,
 `slow` (works as `good` does, then stays in its session a while longer), `silent`, `dying`, `broke-first`, `broke-last`, `babbler`, `late` and `wanderer`; `Recorded` plays a saga file and hands
 over to another fake, and is built by a test. `wanderer` (`src/wanderer.rs`) picks each move by the run's seed and its item's key from every move the
