@@ -117,7 +117,7 @@ impl Lake {
             self.dir.join("splits.json").display().to_string(),
         ];
         args.extend(extra.iter().map(|s| s.to_string()));
-        Command::new(env!("CARGO_BIN_EXE_dwarf"))
+        Command::new(testkit::bin_exe("dwarf"))
             .args(args)
             .env_clear()
             .env(
@@ -130,6 +130,11 @@ impl Lake {
                 ),
             )
             .env("HOME", &*self.dir)
+            .env("SPIRA_RELEASE", &*self.dir)
+            .env(
+                "SPIRA_HOME",
+                spira_config::resolve::locate_home_for_process().unwrap(),
+            )
             .env(
                 "SPIRA_TOML",
                 spira_config::process::fixture_toml(&self.dir, &[]),

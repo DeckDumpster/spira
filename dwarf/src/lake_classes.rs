@@ -152,10 +152,15 @@ fn sqlstr(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 
+fn bash(args: &[&str]) -> Result<Command, String> {
+    let mut c = Command::new("bash");
+    c.args(args)
+        .envs(spira_config::release_env::child_path_env_for_process()?);
+    Ok(c)
+}
+
 fn lake_sql(args: &Args, query: &str) -> Result<Vec<Value>, String> {
-    let o = Command::new("bash")
-        .arg(&args.query)
-        .args(["sql", query])
+    let o = bash(&[&args.query.display().to_string(), "sql", query])?
         .output()
         .map_err(|e| format!("{}: {e}", args.query.display()))?;
     if !o.status.success() {
@@ -471,8 +476,7 @@ fn prompt(class: &Class, thinking: &BTreeMap<String, Vec<(usize, String)>>) -> S
 }
 
 fn ask_model(cmd: &str, prompt: &str) -> Result<String, String> {
-    let mut child = Command::new("bash")
-        .args(["-c", cmd])
+    let mut child = bash(&["-c", cmd])?
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
