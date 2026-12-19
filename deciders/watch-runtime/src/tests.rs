@@ -532,13 +532,13 @@ fn the_nix_job_body_unpins_hash_pinned_inputs_then_updates_and_the_rust_body_doe
         "nixpkgs follows nixpkgs-unstable",
         "flake.lock holds the revision",
         "pinned to a release tag stays as it is",
-        "/nix/var/nix/profiles/default/bin",
+        "/nix/var/nix/profiles/default/bin", // not a path: text the job body must say
     ] {
         assert!(nix.contains(want), "{want}: {nix}");
     }
     assert!(nix.find("commit hash").unwrap() < nix.find("Then run `nix flake update`").unwrap());
     let rust = upgrade::body("repo", upgrade::Kind::Rust);
-    for not in ["commit hash", "flake.lock", "nixpkgs", "release tag", "/nix/"] {
+    for not in ["commit hash", "flake.lock", "nixpkgs", "release tag", "/nix/"] { // not a path: text the Rust body must not say
         assert!(!rust.contains(not), "{not}: {rust}");
     }
 }
