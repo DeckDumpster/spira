@@ -79,6 +79,19 @@ fn kill(pid: u32, sig: i32) -> bool {
     unsafe { libc::kill(pid as i32, sig) == 0 }
 }
 
+/// Whether the process still runs: a killed one awaiting its reaper is a zombie, and ended.
+fn runs(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        .and_then(|t| t.rsplit(')').next().and_then(|r| r.trim().chars().next()))
+        .is_some_and(|state| state != 'Z')
+}
+
+fn assert_ended(pid: u32, back: &Back) {
+    until("the killed process to stop running", || !runs(pid));
+    assert!(!runs(pid), "the detached process is left: {back:?}");
+}
+
 impl Session {
     fn new(tag: &str, still_secs: &str) -> Session {
         let dir = TempDir::new(tag);
@@ -350,10 +363,7 @@ fn a_detached_process_is_ended_when_the_command_reaches_its_time_limit() {
     let back = running.back(Duration::from_secs(1));
     assert!(back.timed_out, "{back:?}");
     assert!(back.output.contains("first"), "{back:?}");
-    assert!(
-        !kill(detached.0, 0),
-        "the detached process is left: {back:?}"
-    );
+    assert_ended(detached.0, &back);
 }
 
 #[test_id(t0ibnf1)]
@@ -371,10 +381,7 @@ fn a_silent_command_is_ended_at_the_silence_bound_and_told_so() {
             .contains("timed out: this command reached the silence bound after"),
         "{back:?}"
     );
-    assert!(
-        !kill(detached.0, 0),
-        "the detached process is left: {back:?}"
-    );
+    assert_ended(detached.0, &back);
 }
 
 #[test_id(tcu6vfw)]
