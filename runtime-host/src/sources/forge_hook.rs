@@ -381,13 +381,14 @@ fn load_delivered(run_dir: &Path) -> Dedupe {
 }
 
 /// Keeps that GitHub's delivery `id` came in, for `edda`: what it set off names it.
-fn keep_came_in(run_dir: &Path, id: &str, at_secs: u64) {
+fn keep_came_in(run_dir: &Path, id: &str, event: &str, repository: &str, at_secs: u64) {
     if spira_config::process::starts_named() {
         spira_store::askers::append(
             &spira_store::askers::path(run_dir, "forge-hook"),
             &serde_json::json!({
                 "id": format!("{}{id}", spira_store::askers::DELIVERY),
                 "kind": "came_in", "at": at_secs.saturating_mul(1000),
+                "event": event, "repository": repository,
             }),
         );
     }
@@ -630,7 +631,9 @@ impl Ctx {
     async fn journal(&self, id: &str, event: &str, body: &[u8], at: u64) -> Result<(), Reason> {
         let mut change = match reduce(event, body)? {
             Reduced::Dropped(r) => return Err(r),
-            Reduced::Run { repository, run } => return self.owe(id, repository, run, at).await,
+            Reduced::Run { repository, run } => {
+                return self.owe(id, event, repository, run, at).await
+            }
             Reduced::Change(c) => c,
         };
         change.made_ms = Some(at.saturating_mul(1000));
@@ -650,17 +653,24 @@ impl Ctx {
             Ok(Ok(())) => {}
             _ => return Err(Reason::Journal),
         }
-        self.delivered(id, at).await;
+        self.delivered(id, event, &change.repository, at).await;
         Ok(())
     }
 
     /// Keeps a finished run until it is published: the durable record its delivery needs.
-    async fn owe(&self, id: &str, repository: String, run: u64, at: u64) -> Result<(), Reason> {
+    async fn owe(
+        &self,
+        id: &str,
+        event: &str,
+        repository: String,
+        run: u64,
+        at: u64,
+    ) -> Result<(), Reason> {
         if !self.runs.names.contains_key(&repository) {
             return Err(Reason::Repository);
         }
         let owed = Owed {
-            repository,
+            repository: repository.clone(),
             run,
             delivery: id.to_string(),
         };
@@ -669,16 +679,17 @@ impl Ctx {
         if !matches!(kept, Ok(Ok(()))) {
             return Err(Reason::Journal);
         }
-        self.delivered(id, at).await;
+        self.delivered(id, event, &repository, at).await;
         Ok(())
     }
 
-    async fn delivered(&self, id: &str, at: u64) {
+    async fn delivered(&self, id: &str, event: &str, repository: &str, at: u64) {
         let (run, owned, catchup) = (self.run_dir.clone(), id.to_string(), self.catchup.clone());
+        let (event, repository) = (event.to_string(), repository.to_string());
         let recorded = on_pool(
             "forge hook delivered",
             Arc::new(move || {
-                keep_came_in(&run, &owned, at);
+                keep_came_in(&run, &owned, &event, &repository, at);
                 (record_delivered(&run, &owned), catchup.moved(&owned, at))
             }),
         )
@@ -1134,7 +1145,7 @@ mod tests {
         let runs = Arc::new(Runs::new(
             Arc::new(GithubRuns { api: String::new() }),
             None,
-            BTreeMap::new(),
+            [("acme/widgets".to_string(), "widgets".to_string())].into(),
             run_dir.clone(),
         ));
         let ctx = Arc::new(Ctx {
@@ -1156,6 +1167,44 @@ mod tests {
             submitted,
             _dir: dir,
         }
+    }
+
+    #[test_id(tca1ne1)]
+    #[tokio::test]
+    async fn a_delivery_kept_as_came_in_carries_its_event_and_repository_on_both_accepted_paths() {
+        let rig = rig(5, vec![]);
+        let run_body = format!(
+            r#"{{"action":"completed","workflow_run":{{"event":"{PUSH}","id":7}},"repository":{{"full_name":"Acme/Widgets"}}}}"#
+        );
+        rig.ctx.deliver("g1", "push", BODY, 5).await.unwrap();
+        rig.ctx
+            .deliver("g2", DELIVERY, run_body.as_bytes(), 6)
+            .await
+            .unwrap();
+        let text =
+            std::fs::read_to_string(spira_store::askers::path(&rig.ctx.run_dir, "forge-hook"))
+                .unwrap();
+        let kept: Vec<serde_json::Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let shown: Vec<_> = kept
+            .iter()
+            .map(|l| {
+                (
+                    l["id"].as_str().unwrap(),
+                    l["event"].as_str().unwrap(),
+                    l["repository"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("gh:g1", "push", "acme/widgets"),
+                ("gh:g2", DELIVERY, "acme/widgets")
+            ]
+        );
     }
 
     #[test_id(t9kxkch)]
