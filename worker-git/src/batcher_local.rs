@@ -1439,16 +1439,25 @@ pub fn base_moved_landed(
 
 /// `queue round land`, retried while another operation holds the lock; a refusal is an `Err`.
 pub fn land(p: &Ports, input: &str) -> Result<String, String> {
+    land_after(p, input, &seeds::before_landing)
+}
+
+type Before<'a> = &'a dyn Fn(&Env, &io::Repo, &std::path::Path, &str, &str) -> Result<(), String>;
+
+/// [`land`], with `before` as the step that runs ahead of `queue round land`.
+pub fn land_after(p: &Ports, input: &str, before: Before) -> Result<String, String> {
     let (env, leg) = ((p.env)()?, leg(bl::LAND, input)?);
     let repo = repo_of(p, &env, &leg)?;
     if !leg.wt.is_empty() && !leg.base.is_empty() {
-        seeds::before_landing(
-            &env,
-            &repo,
-            std::path::Path::new(&leg.wt),
-            &leg.base,
-            &leg.batch,
-        )?;
+        io::land_step(&env, &leg.batch, "seeding", || {
+            before(
+                &env,
+                &repo,
+                std::path::Path::new(&leg.wt),
+                &leg.base,
+                &leg.batch,
+            )
+        })?;
     }
     let run = (p.land)(&env, &repo, &leg.batch)?;
     if io::land_base_moved(run.code) {
