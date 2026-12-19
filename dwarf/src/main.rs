@@ -255,7 +255,6 @@ fn run_ship_pass(_args: &[String]) -> i32 {
             prefix: spira_config::process::cfg("SPIRA_ID_PREFIX")?,
             old_per_pass: conf::LAKE_OLD_BATCH,
             home_repo: spira_config::process::cfg("SPIRA_HOME_REPO")?,
-            content: Box::new(|id| lc_text(&["content", "show", id, "--json"])),
             size: Box::new(lake_object_size),
             uploader: Uploader {
                 dest,
@@ -275,8 +274,37 @@ fn run_ship_pass(_args: &[String]) -> i32 {
             return 1;
         }
     };
-    let show = |id: &str| lc_text(&["show", id]); // BDQ_READ_CONSIDERED="the spira-lc lifecycle door, not a bd read"
-    dwarf::ship_pass::run(&host, &show, &mut std::io::stderr())
+    dwarf::ship_pass::run(&host, &lake_jobs, &mut std::io::stderr())
+}
+
+/// The lifecycle rows and the content of `ids`, each read once for all of them.
+fn lake_jobs(
+    ids: &[String],
+) -> Result<std::collections::BTreeMap<String, dwarf::ship_pass::Job>, String> {
+    let ids = ids.join(",");
+    let rows = lc_text(&["list", "--ids", &ids])? // BDQ_READ_CONSIDERED="the spira-lc lifecycle door, not a bd read"
+        .ok_or("spira-lc list --ids: no answer")?;
+    let content = lc_text(&[
+        "content", "list", "--all", "--limit", "0", "--json", "--id", &ids,
+    ])?
+    .ok_or("spira-lc content list: no answer")?;
+    let rows: Vec<serde_json::Value> = serde_json::from_str(rows.trim())
+        .map_err(|e| format!("spira-lc list --ids: not JSON: {e}"))?;
+    let items: Vec<serde_json::Value> = serde_json::from_str(content.trim())
+        .map_err(|e| format!("spira-lc content list: not JSON: {e}"))?;
+    let mut by_id: std::collections::HashMap<String, String> = items
+        .into_iter()
+        .filter_map(|i| Some((i["id"].as_str()?.to_string(), format!("[{i}]"))))
+        .collect();
+    Ok(rows
+        .into_iter()
+        .filter_map(|r| {
+            let id = r["bead_id"].as_str()?.to_string();
+            let show = serde_json::json!({"bead": r, "delivery": null}).to_string();
+            let content = by_id.remove(&id);
+            Some((id, dwarf::ship_pass::Job { show, content }))
+        })
+        .collect())
 }
 
 fn lake_object_size(key: &str) -> Result<Option<u64>, String> {

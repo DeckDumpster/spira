@@ -5,6 +5,7 @@
 //! only add objects, so the bucket is never listed. A failed upload leaves no entry and is tried
 //! by the next pass.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -28,15 +29,30 @@ pub struct Host {
     pub uploader: Uploader,
     /// Repository of an item with no `repo:` label.
     pub home_repo: String,
-    /// `spira-lc content show <id> --json`'s text: the item's labels live there, not in `Show`.
-    pub content: Content,
     /// The size of the object at a key in the bucket, read with the lake reader's key.
     pub size: Size,
 }
 
 pub type Size = Box<dyn Fn(&str) -> Result<Option<u64>, String>>;
 
-pub type Content = Box<dyn Fn(&str) -> Result<Option<String>, String>>;
+thread_local! {
+    static READ: Cell<(usize, u64)> = const { Cell::new((0, 0)) };
+}
+
+/// Every file the pass reads goes through here, so the counts line can say how much it read.
+pub(crate) fn read(path: &Path) -> std::io::Result<Vec<u8>> {
+    let b = std::fs::read(path)?;
+    READ.with(|r| {
+        let (n, t) = r.get();
+        r.set((n + 1, t + b.len() as u64));
+    });
+    Ok(b)
+}
+
+pub(crate) fn read_to_string(path: &Path) -> std::io::Result<String> {
+    String::from_utf8(read(path)?)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
 
 #[derive(Default)]
 pub struct Pass {
@@ -49,6 +65,8 @@ pub struct Pass {
     pub withheld: BTreeMap<&'static str, usize>,
     pub removed: usize,
     pub kept: BTreeMap<&'static str, usize>,
+    pub files_read: usize,
+    pub bytes_read: u64,
 }
 
 impl Pass {
@@ -121,12 +139,67 @@ impl Pass {
         if !by.is_empty() {
             line += &format!(" ({})", by.join(", "));
         }
+        line += &format!(
+            ", files read {}, bytes read {}",
+            self.files_read, self.bytes_read
+        );
         line
     }
 }
 
-/// The store's answer for a job: `spira-lc show`'s text, `None` when the store has no row.
-pub type Show<'a> = &'a dyn Fn(&str) -> Result<Option<String>, String>;
+/// What the store says of a job: `spira-lc show`'s text, and `spira-lc content show --json`'s
+/// text (the item's labels live there), `None` when it has none.
+pub struct Job {
+    pub show: String,
+    pub content: Option<String>,
+}
+
+/// One read of the store for many jobs; a job the store has no row for is absent from the answer.
+pub type Show<'a> = &'a dyn Fn(&[String]) -> Result<BTreeMap<String, Job>, String>;
+
+/// The store's answers so far this pass: a job is asked about once.
+pub(crate) struct Jobs<'a> {
+    store: Show<'a>,
+    got: BTreeMap<String, Result<Option<Job>, String>>,
+}
+
+impl<'a> Jobs<'a> {
+    fn new(store: Show<'a>) -> Self {
+        Jobs {
+            store,
+            got: BTreeMap::new(),
+        }
+    }
+
+    /// Asks the store, in one read, for the jobs of `ids` it has not answered yet.
+    pub(crate) fn load(&mut self, ids: &[String]) {
+        let want: Vec<String> = ids
+            .iter()
+            .filter(|i| !self.got.contains_key(*i))
+            .cloned()
+            .collect();
+        if want.is_empty() {
+            return;
+        }
+        match (self.store)(&want) {
+            Ok(mut rows) => {
+                for id in want {
+                    let row = rows.remove(&id);
+                    self.got.insert(id, Ok(row));
+                }
+            }
+            Err(e) => {
+                for id in want {
+                    self.got.insert(id, Err(e.clone()));
+                }
+            }
+        }
+    }
+
+    pub(crate) fn get(&self, id: &str) -> Option<&Result<Option<Job>, String>> {
+        self.got.get(id)
+    }
+}
 
 pub(crate) struct Attempt {
     pub session: String,
@@ -172,23 +245,60 @@ pub(crate) fn attempts(log: &str, mark: &str, bead: &str) -> (Vec<Attempt>, Opti
     (out, day)
 }
 
-fn review_sessions(run: &Path, bead: &str) -> Vec<Attempt> {
-    let head = format!("{bead}.review-");
-    let mut nums: Vec<u32> = std::fs::read_dir(run)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| {
-            let f = e.file_name().into_string().ok()?;
-            let (n, ext) = f.strip_prefix(&head)?.split_once('.')?;
-            matches!(ext, "saga" | "jsonl").then(|| n.parse().ok())?
-        })
-        .collect();
-    nums.sort_unstable();
-    nums.dedup();
-    nums.into_iter()
+/// Jobs with a saga in the run folder, and jobs the conversion listed as old; with each job's
+/// reviewer numbers, from the one listing.
+fn beads(host: &Host) -> BTreeMap<String, Vec<u32>> {
+    let mut ids: BTreeMap<String, Vec<u32>> = BTreeMap::new();
+    let mut reviews: Vec<(String, u32)> = vec![];
+    for e in std::fs::read_dir(&host.run).into_iter().flatten().flatten() {
+        let Ok(f) = e.file_name().into_string() else {
+            continue;
+        };
+        let Some((stem, ext)) = f.rsplit_once('.') else {
+            continue;
+        };
+        let Some(id) = stem.split('.').next() else {
+            continue;
+        };
+        if !bead::looks_like_bead_id(&host.prefix, id) {
+            continue;
+        }
+        if ext == "saga" {
+            ids.entry(id.to_string()).or_default();
+        }
+        if matches!(ext, "saga" | "jsonl") {
+            if let Some(n) = stem
+                .strip_prefix(id)
+                .and_then(|r| r.strip_prefix(".review-"))
+                .and_then(|n| n.parse().ok())
+            {
+                reviews.push((id.to_string(), n));
+            }
+        }
+    }
+    for (id, n) in reviews {
+        if let Some(v) = ids.get_mut(&id) {
+            v.push(n);
+        }
+    }
+    for id in load(&host.run.join(DIR).join(OLD))
+        .iter()
+        .filter_map(|s| s.split('.').next())
+        .filter(|id| bead::looks_like_bead_id(&host.prefix, id))
+    {
+        ids.entry(id.to_string()).or_default();
+    }
+    for v in ids.values_mut() {
+        v.sort_unstable();
+        v.dedup();
+    }
+    ids
+}
+
+fn review_sessions(run: &Path, bead: &str, nums: &[u32]) -> Vec<Attempt> {
+    nums.iter()
         .map(|n| {
-            let raw = std::fs::read_to_string(run.join(format!("{bead}.review-{n}.jsonl")));
+            let raw = read_to_string(&run.join(format!("{bead}.review-{n}.jsonl")));
             Attempt {
                 session: format!("{bead}.review-{n}"),
                 finished: raw.is_ok_and(|t| t.lines().any(has_result)),
@@ -196,31 +306,6 @@ fn review_sessions(run: &Path, bead: &str) -> Vec<Attempt> {
             }
         })
         .collect()
-}
-
-/// Jobs with a saga in the run folder, and jobs the conversion listed as old.
-fn beads(host: &Host) -> Vec<String> {
-    let mut ids: Vec<String> = std::fs::read_dir(&host.run)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| {
-            let f = e.file_name().into_string().ok()?;
-            let stem = f.strip_suffix(".saga")?;
-            let id = stem.split('.').next()?;
-            bead::looks_like_bead_id(&host.prefix, id).then(|| id.to_string())
-        })
-        .collect();
-    ids.extend(
-        load(&host.run.join(DIR).join(OLD))
-            .iter()
-            .filter_map(|s| s.split('.').next())
-            .filter(|id| bead::looks_like_bead_id(&host.prefix, id))
-            .map(str::to_string),
-    );
-    ids.sort();
-    ids.dedup();
-    ids
 }
 
 pub(crate) fn load(path: &Path) -> HashSet<String> {
@@ -366,93 +451,101 @@ pub fn scan(host: &Host, show: Show, err: &mut dyn Write) -> usize {
     pass(host, show, err).shipped
 }
 
+struct Cand {
+    bead: String,
+    is_old: bool,
+    day: Option<String>,
+    wanted: Vec<Attempt>,
+    held: bool,
+    job_done: bool,
+}
+
+fn decide(
+    host: &Host,
+    bead: &str,
+    nums: &[u32],
+    is_old: bool,
+    done: &HashSet<String>,
+) -> Option<Cand> {
+    let (mut sessions, day) = read_to_string(&host.run.join(format!("{bead}.log")))
+        .map(|t| attempts(&t, &host.mark, bead))
+        .unwrap_or_default();
+    sessions.extend(review_sessions(&host.run, bead, nums));
+    let job_done = done.contains(&format!("job {bead}"));
+    let held = sessions
+        .iter()
+        .any(|a| done.contains(&format!("session {}", a.session)));
+    let wanted: Vec<Attempt> = sessions
+        .into_iter()
+        .filter(|a| a.finished && !done.contains(&format!("session {}", a.session)))
+        .collect();
+    if wanted.is_empty() && (job_done || !held) {
+        return None;
+    }
+    Some(Cand {
+        bead: bead.to_string(),
+        is_old,
+        day,
+        wanted,
+        held,
+        job_done,
+    })
+}
+
 /// One scan of the run folder: the object-sets shipped (sessions and jobs), and what was refused.
+/// A job whose record is shipped is not opened again; the store is asked once for the jobs the
+/// pass decides on, in rounds only when old jobs it refused leave room under the bound.
 pub fn pass(host: &Host, show: Show, err: &mut dyn Write) -> Pass {
     let mut out = Pass::default();
+    READ.with(|r| r.set((0, 0)));
     let dir = host.run.join(DIR);
     let _ = std::fs::create_dir_all(&dir);
     let state = dir.join(SHIPPED);
     let done = load(&state);
     let old = load(&dir.join(OLD));
     let old_beads: HashSet<&str> = old.iter().filter_map(|s| s.split('.').next()).collect();
+    let held_beads: HashSet<&str> = done
+        .iter()
+        .filter_map(|l| l.strip_prefix("session "))
+        .filter_map(|s| s.split('.').next())
+        .collect();
+    let mut jobs = Jobs::new(show);
+    let mut round: Vec<Cand> = vec![];
+    let mut old_queue: Vec<(String, Vec<u32>)> = vec![];
+    for (bead, nums) in beads(host) {
+        if done.contains(&format!("job {bead}")) {
+            continue;
+        }
+        if old_beads.contains(bead.as_str()) {
+            old_queue.push((bead, nums));
+        } else {
+            round.extend(decide(host, &bead, &nums, false, &done));
+        }
+    }
+    old_queue.sort_by_key(|(b, _)| !held_beads.contains(b.as_str()));
+    let mut old_queue = old_queue.into_iter();
     let mut old_used = 0;
-    for bead in beads(host) {
-        let is_old = old_beads.contains(bead.as_str());
-        let log = std::fs::read_to_string(host.run.join(format!("{bead}.log")))
-            .map(|t| attempts(&t, &host.mark, &bead))
-            .unwrap_or_default();
-        let (mut sessions, day) = log;
-        sessions.extend(review_sessions(&host.run, &bead));
-        let job_done = done.contains(&format!("job {bead}"));
-        let wanted: Vec<&Attempt> = sessions
-            .iter()
-            .filter(|a| a.finished && !done.contains(&format!("session {}", a.session)))
-            .collect();
-        let held = sessions
-            .iter()
-            .any(|a| done.contains(&format!("session {}", a.session)));
-        if wanted.is_empty() && (job_done || !held) {
-            continue;
+    loop {
+        let mut room = host.old_per_pass.saturating_sub(old_used);
+        while room > 0 {
+            let Some((bead, nums)) = old_queue.next() else {
+                break;
+            };
+            if let Some(c) = decide(host, &bead, &nums, true, &done) {
+                room -= usize::from(!c.wanted.is_empty());
+                round.push(c);
+            }
         }
-        if is_old && !wanted.is_empty() && old_used >= host.old_per_pass {
-            continue;
+        if round.is_empty() {
+            break;
         }
-        out.candidates += 1;
-        let mut refuse = |why: String| {
-            writeln!(err, "ship-pass: {bead}: {why}").ok();
-            out.refused.push(why);
-        };
-        let Some(day) = day else {
-            refuse("no attempt mark in its log, so no date".into());
-            continue;
-        };
-        let shown = match show(&bead) {
-            Ok(Some(t)) => t,
-            Ok(None) => {
-                refuse("the store has no row for it".into());
-                continue;
-            }
-            Err(e) => {
-                refuse(e);
-                continue;
-            }
-        };
-        let found = settled(&shown).and_then(|settled| {
-            let content = (host.content)(&bead)?.ok_or("the store has no content for it")?;
-            Ok((repo_of(&content, &host.home_repo)?, settled))
-        });
-        let (repo, settled) = match found {
-            Ok(p) => p,
-            Err(e) => {
-                refuse(e);
-                continue;
-            }
-        };
-        if !wanted.is_empty() {
-            let n = ship_bead(host, &bead, &repo, &day, &wanted, &mut out, err);
-            out.shipped += n;
-            old_used += usize::from(is_old);
+        let ids: Vec<String> = round.iter().map(|c| c.bead.clone()).collect();
+        jobs.load(&ids);
+        for c in std::mem::take(&mut round) {
+            old_used += settle(host, &mut jobs, &c, &dir, &mut out, err);
         }
-        let held_now = held || !wanted.is_empty();
-        if settled && !job_done && held_now {
-            let tmp = dir.join(format!(".{bead}.json"));
-            let key = format!("jobs/date={day}/{bead}.json");
-            let sent = std::fs::write(&tmp, shown.trim_end().to_string() + "\n")
-                .map_err(|e| e.to_string())
-                .and_then(|()| put(&host.uploader, &tmp, &key));
-            let _ = std::fs::remove_file(&tmp);
-            match sent {
-                Ok(new) => {
-                    out.stored(new);
-                    if record(&state, &format!("job {bead}")).is_ok() {
-                        out.shipped += 1;
-                    }
-                }
-                Err(e) => {
-                    writeln!(err, "ship-pass: {bead}: {key}: {e}").ok();
-                    out.withhold("upload failed");
-                }
-            }
+        if old_used >= host.old_per_pass {
+            break;
         }
     }
     if out.dropped_lines > 0 {
@@ -463,11 +556,94 @@ pub fn pass(host: &Host, show: Show, err: &mut dyn Write) -> Pass {
         )
         .ok();
     }
+    let mut kept = Vec::new();
+    crate::ship_remove::run(host, &mut jobs, &mut out, &mut kept);
+    let (files, bytes) = READ.with(Cell::get);
+    out.files_read = files;
+    out.bytes_read = bytes;
     if out.tried() > 0 {
         writeln!(err, "{}", out.counts()).ok();
     }
-    crate::ship_remove::run(host, show, &mut out, err);
+    err.write_all(&kept).ok();
+    if let Some(line) = out.removal_counts() {
+        writeln!(err, "{line}").ok();
+    }
     out
+}
+
+/// Ships what is due of one job; 1 when it was an old job that shipped, else 0.
+fn settle(
+    host: &Host,
+    jobs: &mut Jobs,
+    c: &Cand,
+    dir: &Path,
+    out: &mut Pass,
+    err: &mut dyn Write,
+) -> usize {
+    let (bead, state) = (&c.bead, dir.join(SHIPPED));
+    out.candidates += 1;
+    let mut refuse = |why: String| {
+        writeln!(err, "ship-pass: {bead}: {why}").ok();
+        out.refused.push(why);
+    };
+    let Some(day) = &c.day else {
+        refuse("no attempt mark in its log, so no date".into());
+        return 0;
+    };
+    let job = match jobs.get(bead) {
+        Some(Ok(Some(j))) => j,
+        Some(Ok(None)) | None => {
+            refuse("the store has no row for it".into());
+            return 0;
+        }
+        Some(Err(e)) => {
+            refuse(e.clone());
+            return 0;
+        }
+    };
+    let found = settled(&job.show).and_then(|settled| {
+        let content = job
+            .content
+            .as_deref()
+            .ok_or("the store has no content for it")?;
+        Ok((repo_of(content, &host.home_repo)?, settled))
+    });
+    let (repo, settled) = match found {
+        Ok(p) => p,
+        Err(e) => {
+            refuse(e);
+            return 0;
+        }
+    };
+    let mut old_shipped = 0;
+    if !c.wanted.is_empty() {
+        let wanted: Vec<&Attempt> = c.wanted.iter().collect();
+        let n = ship_bead(host, bead, &repo, day, &wanted, out, err);
+        out.shipped += n;
+        old_shipped = usize::from(c.is_old);
+    }
+    let held_now = c.held || !c.wanted.is_empty();
+    if settled && !c.job_done && held_now {
+        let tmp = dir.join(format!(".{bead}.json"));
+        let key = format!("jobs/date={day}/{bead}.json");
+        let sent = std::fs::write(&tmp, job.show.trim_end().to_string() + "\n")
+            .map_err(|e| e.to_string())
+            .and_then(|()| put(&host.uploader, &tmp, &key));
+        let _ = std::fs::remove_file(&tmp);
+        match sent {
+            Ok(new) => {
+                out.stored(new);
+                if record(&state, &format!("job {bead}")).is_ok() {
+                    out.shipped += 1;
+                }
+            }
+            Err(e) => {
+                writeln!(err, "ship-pass: {bead}: {key}: {e}").ok();
+                out.withhold("upload failed");
+            }
+        }
+    }
+    old_shipped
 }
 
 /// Wakes are not queued: a wake that finds a pass running leaves a mark, and the running pass
