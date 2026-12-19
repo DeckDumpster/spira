@@ -5161,7 +5161,7 @@ fn await_slot<S>(bound: Duration, w: SlotWait<S>) -> Result<(S, Option<Duration>
                     1
                 }
             };
-            if same >= SLOT_ALARM_BOUNDS && !raised {
+            if same >= SLOT_ALARM_BOUNDS && !raised && place == 1 {
                 (w.alarm)(Some(&format!(
                     "the host round slot has been held by {holder} through {same} waits of {}s",
                     bound.as_secs()

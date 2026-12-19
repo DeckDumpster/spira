@@ -2405,23 +2405,27 @@ fn hang_guard(
     kill_after: std::time::Duration,
     done: &OwnedFd,
 ) -> Option<i32> {
-    let Some(watch) = watch_dir(marker.parent().unwrap_or(Path::new("."))) else {
-        eprintln!("queue: no inotify for the hang guard; the run is not guarded");
-        return None;
-    };
+    let dir = marker.parent().unwrap_or(Path::new("."));
+    let _ = fs::create_dir_all(dir);
+    let watch = watch_dir(dir);
+    if watch.is_none() {
+        eprintln!("queue: no inotify for the hang guard; the limit counts from the start");
+    }
     let mut counted = std::time::Instant::now(); // clock-safe: the guard measures real elapsed time
-    let mut held = marker.exists();
+    let mut held = watch.is_some() && marker.exists();
     loop {
         let wait = (!held).then(|| limit.saturating_sub(counted.elapsed()));
         if wait == Some(std::time::Duration::ZERO) {
             break;
         }
-        let ready = poll_fds(&[done.as_raw_fd(), watch.as_raw_fd()], wait);
+        let mut fds = vec![done.as_raw_fd()];
+        fds.extend(watch.iter().map(AsRawFd::as_raw_fd));
+        let ready = poll_fds(&fds, wait);
         if ready[0] {
             return None;
         }
-        if ready[1] {
-            drain(&watch);
+        if let (true, Some(watch)) = (ready[1], &watch) {
+            drain(watch);
             let now_held = marker.exists();
             if held && !now_held {
                 counted = std::time::Instant::now(); // clock-safe: counting restarts when the slot is taken

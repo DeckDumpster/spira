@@ -11,3 +11,7 @@
   `host_slot_held` is no longer kept on a round's stored row (an old row that carries it is read as before).
 - `queue round` runs `round-vm run` without `timeout`: its own hang guard stands still while the pass's
   results hold `host-slot-wait`.
+- `round_codes::HOST_SLOT_HELD` and `HOST_SLOT_HOLDER_PREFIX` are gone; a pass that is waiting for the slot
+  is marked by the file `host-slot-wait` in its results directory. Only the oldest waiter raises the alarm.
+- `queue round` no longer wraps `round-vm run` in an external `timeout`; the guard is inside `queue`, so
+  anything watching for a `timeout` process around a round will not find one.
