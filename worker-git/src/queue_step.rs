@@ -418,10 +418,14 @@ pub fn land(e: &Env, _: &str, spec: &EffectSpec) -> Result<String, String> {
 /// [`land`] through the given store.
 pub fn land_on(lc: &queue::real::RealLc, s: &Step) -> Result<String, String> {
     if let Err((rc, why)) = lc.land_batch(&s.batch, &s.version.to_string(), ACTOR, &s.head) {
-        if !lc
+        let landed = lc
             .batch_state(&s.batch)
-            .is_some_and(|(state, _)| state == "LANDED")
-        {
+            .is_some_and(|(state, _)| state == "LANDED");
+        let delivered = !s.members.is_empty()
+            && s.members
+                .iter()
+                .all(|m| lc.delivered_sha(m).as_deref() == Some(s.head.as_str()));
+        if !landed && !delivered {
             return Err(format!(
                 "spira-lc land refused for {} (rc={rc}): {why}",
                 s.batch
