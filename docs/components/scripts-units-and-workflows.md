@@ -39,8 +39,8 @@ drill, and `spira-watchdog.timer` for the watchdog that restarts the scheduler i
 and runs its steps as one `&&` chain. Several steps are shell fences from `spira/`. The same step list
 produces the rows a dwarf runs before submitting, and the CI gate runs the same lints and the same suites.
 
-**6. A green commit becomes a release.** The daily acceptance workflow tests the published main branch; on
-a pass it asks the gate workflow to cut a tag; the release workflow builds the tarball and creates a draft;
+**6. A release is cut on purpose.** The daily acceptance workflow tests the published main branch and
+never cuts. `release.sh cut --dispatch` asks the gate workflow to cut a tag; the release workflow builds the tarball and creates a draft;
 the acceptance workflow installs that draft on a clean machine and publishes it on a pass or retracts it on
 a failure. On the operator's host, `deploy.sh` then puts it in force: it downloads the tarball,
 checks the store's layout, drains the world, runs `release install-tarball --skip-restart` (unpack and
@@ -243,8 +243,7 @@ named tag.
 **Triggers.** A daily schedule; manual dispatch.
 
 **Jobs.** `acceptance` builds a tarball from the checked-out commit and runs `release smoke`.
-`cut`, on a green scheduled run, mints an App token with `spira/app-token.sh` and dispatches
-`gate.yml` with `cut` set for exactly the tested commit. `stale-drafts` runs `spira/stale-drafts.sh` and
+`stale-drafts` runs `spira/stale-drafts.sh` and
 fails when a draft release is more than a day old. `teardown` always runs.
 
 **What it proves.** That the current main branch installs and runs from nothing, every day, without cutting

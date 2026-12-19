@@ -392,6 +392,12 @@ fn other_files_make_nothing(j: &mut Judge, w: &Workflows) {
                 "pushes a release tag or makes a release or draft outside gate.yml's publish job: it is outside the concurrency group that admits one cut at a time, and acceptance's verdict is not reported before it".into(),
             );
         }
+        if code.contains("gh workflow run") || code.contains("cut=true") {
+            j.fail(
+                file,
+                "dispatches gate.yml or asks for a cut: releases are cut only by release.sh cut --dispatch".into(),
+            );
+        }
         if file == ACCEPTANCE && (code.contains("build-tarball.sh") || code.contains("tar -c")) {
             j.fail(file, "builds an archive after acceptance: the published asset must be the file acceptance tested".into());
         }
@@ -2100,6 +2106,21 @@ mod tests {
                 "{missing}: {got:?}"
             );
         }
+    }
+
+    #[test_id(tv7y5os)]
+    #[test]
+    fn a_daily_acceptance_that_dispatches_a_cut_is_caught() {
+        let got = planted(
+            daily,
+            "  stale-drafts:\n",
+            "  cut:\n    runs-on: ubuntu-latest\n    steps:\n      - run: gh workflow run gate.yml -f cut=true\n\n  stale-drafts:\n",
+        );
+        assert!(
+            got.iter().any(|m| m.starts_with(ACCEPTANCE_DAILY)
+                && m.contains("releases are cut only by release.sh cut --dispatch")),
+            "{got:?}"
+        );
     }
 
     #[test_id(t5rx8ij)]

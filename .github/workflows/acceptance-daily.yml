@@ -1,10 +1,9 @@
 # acceptance-daily.yml — `release smoke` of main's tested commit on a freshly provisioned
 # machine, once a day: the command `release smoke-local` runs locally.
 #
-# A RED RUN CUTS AND FILES NOTHING. The annotations are the signal: every FAIL line of the
-# smoke is printed as an ::error:: annotation on the failed job. A scheduled run that passes
-# asks gate.yml to cut and publish exactly the commit it tested (the cut job below), never
-# whatever main is by then. A dispatch never cuts.
+# THIS WORKFLOW NEVER CUTS OR PUBLISHES. The annotations are the signal: every FAIL line of the
+# smoke is printed as an ::error:: annotation on the failed job. Releases are cut only by
+# `release.sh cut --dispatch`.
 #
 # The provision and teardown jobs reference the operator's own runner infrastructure, as
 # acceptance.yml's do; a clone replaces them or points runs-on at its own runner.
@@ -57,7 +56,7 @@ jobs:
           template-vmid:      ${{ vars.TEMPLATE_VMID }}
           spill:              ec2-only
           spill-after-seconds: 600
-          # acceptance decides whether a release is cut or called clean; a spot reclaim fails it as a red with no defect behind it
+          # acceptance decides whether a commit is called clean; a spot reclaim fails it as a red with no defect behind it
           spill-market:       on-demand
           spill-max-instances: 2
           aws-role-to-assume: ${{ secrets.AWS_SPILL_ROLE_ARN }}
@@ -181,56 +180,6 @@ jobs:
             ~/acceptance-daily.log
             ~/acceptance-forensics
           if-no-files-found: warn
-
-  # ---------------------------------------------------------------------------
-  # A green scheduled run releases the commit it tested. The dispatch names that SHA, and
-  # gate.yml's cut job still asserts its green gate check before tagging.
-  # ---------------------------------------------------------------------------
-  cut:
-    needs: [provision, acceptance]
-    if: ${{ !cancelled() && github.event_name == 'schedule' && needs.acceptance.result == 'success' }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 0
-          fetch-tags: true
-
-      - name: Mint App token for the dispatch
-        id: app-tok
-        env:
-          SPIRA_GH_APP_PRIVATE_KEY: ${{ secrets.SPIRA_GH_APP_PRIVATE_KEY }}
-          SPIRA_GH_APP_ID: ${{ vars.SPIRA_GH_APP_ID }}
-          SPIRA_GH_APP_INSTALLATION_ID: ${{ vars.SPIRA_GH_APP_INSTALLATION_ID }}
-        run: |
-          set -uo pipefail
-          tok="$(bash spira/app-token.sh)"
-          printf '::add-mask::%s\n' "$tok"
-          printf 'token=%s\n' "$tok" >> "$GITHUB_OUTPUT"
-
-      - name: Dispatch the cut for the tested commit
-        env:
-          GH_TOKEN: ${{ steps.app-tok.outputs.token }}
-          TESTED_SHA: ${{ github.sha }}
-        run: |
-          set -uo pipefail
-          _published="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --json tagName,isDraft --jq '.[] | select(.isDraft | not) | .tagName')" || {
-            printf 'cut: could not list the published releases\n' >&2
-            exit 1
-          }
-          _newest="$(printf '%s\n' "$_published" | bash spira/release-order.sh latest)"
-          if [ -n "$_newest" ] && [ "$(git rev-parse "${_newest}^{commit}")" = "$TESTED_SHA" ]; then
-            printf 'cut skipped: %s is already the newest published release (%s)\n' "$TESTED_SHA" "$_newest" | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          gh workflow run gate.yml --repo "$GITHUB_REPOSITORY" --ref main -f cut=true -f "sha=$TESTED_SHA" || {
-            printf 'cut: could not dispatch gate.yml for %s\n' "$TESTED_SHA" >&2
-            exit 1
-          }
-          printf 'cut dispatched for %s (%s)\n' "$TESTED_SHA" "$_newest" | tee -a "$GITHUB_STEP_SUMMARY"
 
   # ---------------------------------------------------------------------------
   # Destroy the machine, whatever happened. Plain cancel only (see gate.yml's teardown).
