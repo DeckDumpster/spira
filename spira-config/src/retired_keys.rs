@@ -348,4 +348,5 @@ pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[
     RetiredKey { key: "source_check_deadline_secs", bead: "sp-v1s22l" },
     RetiredKey { key: "source_check_label", bead: "sp-v1s22l" },
     RetiredKey { key: "steward_label", bead: "sp-v1s22l" },
+    RetiredKey { key: "batch_judgement_label", bead: "sp-2lc1mm" },
 ];
