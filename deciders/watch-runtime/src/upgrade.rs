@@ -109,8 +109,8 @@ pub(crate) fn body(repo: &str, kind: Kind) -> String {
     }
 }
 
-/// Settles the jobs the carry holds from their rows (a landing sets the next deadline a week
-/// out; a drop sets none), then files the job of each switched-on, registered repository and kind
+/// Settles the jobs the carry holds from their rows (a landing, or a job closed as done or superseded,
+/// sets the next deadline a week out; a drop sets none), then files the job of each switched-on, registered repository and kind
 /// that has none open and whose deadline has come. Returns the carry, the filings and when the
 /// earliest pending deadline falls.
 pub fn turn(
@@ -124,11 +124,11 @@ pub fn turn(
     let mut next = carry.clone();
     for u in next.upgrades.values_mut().filter(|u| !u.job.is_empty()) {
         match jobs.iter().find(|j| j.bead_id == u.job).map(|j| j.state.as_str()) {
-            Some("LANDED") => {
+            Some("LANDED" | "SUPERSEDED" | "DONE") => {
                 u.job.clear();
                 u.due_ms = now_ms + WEEK_MS;
             }
-            Some("DROPPED" | "SUPERSEDED" | "DONE") => u.job.clear(),
+            Some("DROPPED") => u.job.clear(),
             _ => {}
         }
     }
