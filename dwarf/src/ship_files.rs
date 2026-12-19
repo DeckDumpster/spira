@@ -12,7 +12,7 @@ const USAGE: &str = "usage: dwarf ship-files --bead <id> --out <dir>";
 const HELP: &str = "\
 Write the upload files of every session of an item: for each attempt <bead>.attempt-N, and for each
 reviewer <bead>.review-N, <session>.saga.zst (the saga, whole) and <session>.raw.zst (the raw log
-without tool results, streaming fragments and progress ticks), both with credentials masked as
+without tool results, streaming fragments, progress ticks and lines that are not JSON), both with credentials masked as
 `dwarf transcript` masks them. An attempt with a log and no saga yields the raw file only. A file
 that cannot be scrubbed yields no output file. Inputs are never changed.
 
@@ -76,8 +76,14 @@ enum Part {
 }
 
 /// `text` with every line masked, and for `Raw` only the lines worth keeping. A mark line is
-/// masked as text. `Err` is the line that is not JSON.
-fn scrub(text: &str, part: Part, mark: &str, first_line: usize) -> Result<String, (usize, String)> {
+/// masked as text. A line that is not JSON is dropped from `Raw`, and counted; in `Saga` it is `Err`.
+fn scrub(
+    text: &str,
+    part: Part,
+    mark: &str,
+    first_line: usize,
+) -> Result<(String, usize), (usize, String)> {
+    let mut dropped = 0;
     let mut out = String::with_capacity(text.len() / 2);
     for (i, line) in text.split_inclusive('\n').enumerate() {
         let body = line.strip_suffix('\n').unwrap_or(line);
@@ -87,13 +93,20 @@ fn scrub(text: &str, part: Part, mark: &str, first_line: usize) -> Result<String
             out.push_str(nl);
             continue;
         }
-        let (v, masked) = scrub_json(body).map_err(|e| (first_line + i, e))?;
+        let (v, masked) = match scrub_json(body) {
+            Ok(p) => p,
+            Err(_) if part == Part::Raw => {
+                dropped += 1;
+                continue;
+            }
+            Err(e) => return Err((first_line + i, e)),
+        };
         if part == Part::Saga || kept_in_raw(&v) {
             out.push_str(&masked);
             out.push_str(nl);
         }
     }
-    Ok(out)
+    Ok((out, dropped))
 }
 
 /// The attempts of a file as (number, first line, text). A file with no mark is one session,
@@ -153,15 +166,16 @@ fn ship(
     mark: &str,
     out: &Path,
     name: impl Fn(u32) -> String,
-) -> Result<usize, (bool, String)> {
+) -> Result<(usize, usize), (bool, String)> {
     let Some(text) = read_text(input).map_err(|e| (false, format!("{}: {e}", input.display())))?
     else {
-        return Ok(0);
+        return Ok((0, 0));
     };
     let at = |l: usize, why: String| (true, format!("{}:{l}: {why}", input.display()));
-    let mut done = vec![];
+    let (mut done, mut dropped) = (vec![], 0);
     for (n, line, body) in sections(&text, mark).map_err(|(l, w)| at(l, w))? {
-        let scrubbed = scrub(body, part, mark, line).map_err(|(l, w)| at(l, w))?;
+        let (scrubbed, d) = scrub(body, part, mark, line).map_err(|(l, w)| at(l, w))?;
+        dropped += d;
         done.push((name(n), scrubbed));
     }
     let parts = done
@@ -173,7 +187,7 @@ fn ship(
         std::fs::rename(tmp, out.join(file))
             .map_err(|e| (false, format!("{}: {file}: {e}", input.display())))?;
     }
-    Ok(done.len())
+    Ok((done.len(), dropped))
 }
 
 fn parse(args: &[String]) -> Result<(&str, &str), String> {
@@ -218,18 +232,26 @@ pub(crate) struct Fault {
     pub why: String,
 }
 
-/// Writes every session file of `bead` under `dest`; returns the count written and each fault.
-pub(crate) fn produce(host: &Host, bead: &str, dest: &Path) -> (usize, Vec<Fault>) {
+/// What `produce` did: files written, non-JSON raw-log lines dropped, and each fault.
+pub(crate) struct Produced {
+    pub written: usize,
+    pub dropped: usize,
+    pub faults: Vec<Fault>,
+}
+
+/// Writes every session file of `bead` under `dest`.
+pub(crate) fn produce(host: &Host, bead: &str, dest: &Path) -> Produced {
     if let Err(e) = std::fs::create_dir_all(dest) {
         let why = format!("{}: {e}", dest.display());
-        return (
-            0,
-            vec![Fault {
+        return Produced {
+            written: 0,
+            dropped: 0,
+            faults: vec![Fault {
                 file: String::new(),
                 refused: false,
                 why,
             }],
-        );
+        };
     }
     let run = &host.run;
     // An `@` in an output name stands for the attempt number.
@@ -251,13 +273,16 @@ pub(crate) fn produce(host: &Host, bead: &str, dest: &Path) -> (usize, Vec<Fault
             format!("{stem}.raw.zst"),
         ));
     }
-    let (mut faults, mut written) = (vec![], 0);
+    let (mut faults, mut written, mut dropped) = (vec![], 0, 0);
     for (file, part, name) in &jobs {
         let input = run.join(file);
         match ship(&input, *part, &host.mark, dest, |n| {
             name.replace('@', &n.to_string())
         }) {
-            Ok(k) => written += k,
+            Ok((k, d)) => {
+                written += k;
+                dropped += d;
+            }
             Err((refused, why)) => faults.push(Fault {
                 file: file.clone(),
                 refused,
@@ -265,7 +290,11 @@ pub(crate) fn produce(host: &Host, bead: &str, dest: &Path) -> (usize, Vec<Fault
             }),
         }
     }
-    (written, faults)
+    Produced {
+        written,
+        dropped,
+        faults,
+    }
 }
 
 pub fn run(
@@ -300,11 +329,21 @@ pub fn run(
         return 2;
     }
     let dest = Path::new(dest);
-    let (written, faults) = produce(&host, bead, dest);
+    let Produced {
+        written,
+        dropped,
+        faults,
+    } = produce(&host, bead, dest);
     for f in &faults {
         let _ = writeln!(err, "dwarf ship-files: not scrubbed, no output: {}", f.why);
     }
     let _ = writeln!(out, "{written} files written to {}", dest.display());
+    if dropped > 0 {
+        let _ = writeln!(
+            out,
+            "{dropped} lines that are not JSON dropped from raw logs"
+        );
+    }
     i32::from(!faults.is_empty())
 }
 
@@ -356,7 +395,9 @@ mod tests {
             .chain(&dropped)
             .map(|l| format!("{l}\n"))
             .collect();
-        let got = scrub(&format!("{MARK} 1 x\n{text}"), Part::Raw, MARK, 1).unwrap();
+        let got = scrub(&format!("{MARK} 1 x\n{text}"), Part::Raw, MARK, 1)
+            .unwrap()
+            .0;
         let want: String = std::iter::once(format!("{MARK} 1 x\n"))
             .chain(kept.iter().map(|l| format!("{l}\n")))
             .collect();
@@ -365,9 +406,11 @@ mod tests {
 
     #[test_id(t8n4k0n)]
     #[test]
-    fn a_line_that_is_not_json_is_refused_with_its_line_number() {
-        let e = scrub(&format!("{MARK} 1\n{{}}\nnope\n"), Part::Saga, MARK, 1).unwrap_err();
-        assert_eq!(e.0, 3);
+    fn a_line_that_is_not_json_refuses_a_saga_and_is_dropped_and_counted_from_a_raw_log() {
+        let text = format!("{MARK} 1\n{{}}\nnope ghp_0123456789abcdefghij\n");
+        assert_eq!(scrub(&text, Part::Saga, MARK, 1).unwrap_err().0, 3);
+        let (got, dropped) = scrub(&text, Part::Raw, MARK, 1).unwrap();
+        assert_eq!((got.as_str(), dropped), ("=== spira attempt 1\n", 1));
     }
 
     #[test_id(tynaapd)]
