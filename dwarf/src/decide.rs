@@ -71,6 +71,7 @@ pub enum NoteKey {
     /// The session filled in the cover sheet: the item is the builders' once it is released.
     HandedOn,
     Capacity,
+    SignIn,
     Slain,
     ThrashCharged,
     Thrash,
@@ -98,6 +99,7 @@ pub struct DispositionIn {
     /// bd status at teardown (`?` when unreadable).
     pub status: String,
     pub capacity: bool,
+    pub sign_in_failed: bool,
     pub slain: bool,
     pub thrash: bool,
     pub thrash_charged: bool,
@@ -239,6 +241,9 @@ pub fn disposition(i: &DispositionIn) -> Disposition {
     }
     if i.capacity {
         return d("capacity", false, Some("unjudged-capacity"), Capacity);
+    }
+    if i.sign_in_failed {
+        return d("sign-in", false, Some("unjudged-sign-in"), SignIn);
     }
     if i.slain {
         return d("slain", false, Some("unjudged-slain"), Slain);
@@ -468,6 +473,29 @@ fn said(saga: &[Entry]) -> impl DoubleEndedIterator<Item = &str> {
         } if !text.trim().is_empty() => Some(text.as_str()),
         _ => None,
     })
+}
+
+/// The words a tool prints when it cannot sign in: agy's verification prompt, Claude Code's logged-out line.
+const SIGN_IN_FAILURES: [&str; 3] = [
+    "verification required",
+    "please run /login",
+    "not logged in",
+];
+
+/// Whether the session did nothing but report that its tool is not signed in: any call or
+/// other work makes the words ordinary talk.
+pub fn sign_in_failed(saga: &[Entry]) -> bool {
+    let worked = saga
+        .iter()
+        .any(|e| matches!(e.body, Body::CallStarted { .. }));
+    let words = said(saga).chain(saga.iter().filter_map(|e| match &e.body {
+        Body::TurnEnded { detail, .. } => detail.value().map(String::as_str),
+        _ => None,
+    }));
+    !worked
+        && words
+            .map(str::to_lowercase)
+            .any(|t| SIGN_IN_FAILURES.iter().any(|m| t.contains(m)))
 }
 
 /// `session_yield_headless`: did the session's last turn end waiting for a background task
@@ -1227,6 +1255,22 @@ mod tests {
     }
 
     // ---- sp-1zxru: no-progress exits ----------------------------------------------------
+
+    #[test_id(tsg3d1c)]
+    #[test]
+    fn only_a_session_that_did_nothing_but_report_a_sign_in_failure_is_one() {
+        let said = |t: &str| entries(&[saga::make::said(t)]);
+        assert!(sign_in_failed(&said(
+            "⚠ Verification Required\n[turn 1: end_turn]"
+        )));
+        assert!(sign_in_failed(&said("Not logged in · Please run /login")));
+        assert!(!sign_in_failed(&said("Fixed the retry; tests pass.")));
+        let worked = entries(&[
+            saga::make::call("c1", "bash", serde_json::json!({})),
+            saga::make::said("Not logged in · Please run /login"),
+        ]);
+        assert!(!sign_in_failed(&worked));
+    }
 
     #[test_id(tnosp3d)]
     #[test]

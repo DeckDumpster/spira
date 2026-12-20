@@ -277,15 +277,16 @@ pub fn sign_in_open(
     default_pause: &std::path::Path,
     now: i64,
 ) -> bool {
-    !entry.is_claude()
-        || matches!(
-            crate::capacity::pause_state_in(
-                &crate::capacity::pause_path(default_pause, rune, Some(&entry.path)),
-                Some(&entry.path),
-                now
-            ),
-            crate::capacity::PauseState::Open
-        )
+    !crate::signed_out::is_out(default_pause, entry)
+        && (!entry.is_claude()
+            || matches!(
+                crate::capacity::pause_state_in(
+                    &crate::capacity::pause_path(default_pause, rune, Some(&entry.path)),
+                    Some(&entry.path),
+                    now
+                ),
+                crate::capacity::PauseState::Open
+            ))
 }
 
 /// The tools among `entries` whose account's usage is read, each with its call.
@@ -375,6 +376,12 @@ pub fn sign_in_checked(
         now,
     );
     let entry = &entries[picked.index];
+    if crate::signed_out::is_out(default_pause, entry) {
+        return Err(untyped(format!(
+            "{rune}: {entry} is out of rotation, its sign-in failed — not starting a session. Sign in again, then: dwarf capacity {} {entry}",
+            crate::signed_out::CLEAR_VERB
+        )));
+    }
     let labels: Vec<std::path::PathBuf> = entries
         .iter()
         .map(|e| match e.is_claude() {

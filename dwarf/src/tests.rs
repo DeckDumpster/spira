@@ -52,6 +52,7 @@ pub(crate) mod verdict_run {
     use crate::session::{Launcher, SessionSpec, Stop};
     use crate::util::{Out, Sink};
     use crate::worktree;
+    use spira_config::SignInEntry;
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::AtomicBool;
@@ -5737,6 +5738,133 @@ pub(crate) mod verdict_run {
         let default = refused_builder_run(None);
         assert!(default.path().join("capacity-pause").exists());
         assert!(!default.path().join("capacity-pause.d").exists());
+    }
+
+    /// A builder session on `entry` whose only output is `said`, torn down `times` over: the calls it made.
+    fn sign_in_failed_runs(
+        entry: &SignInEntry,
+        said: &str,
+        times: usize,
+    ) -> (testkit::TempDir, Vec<(String, Vec<String>, String)>) {
+        let dir = testkit::TempDir::new("dwarf-sign-in-failed");
+        let mut vars = super::complete_vars();
+        vars.insert("SPIRA_RUN".into(), dir.path().display().to_string());
+        vars.insert(
+            "SPIRA_CAPACITY_PAUSE".into(),
+            dir.path().join("capacity-pause").display().to_string(),
+        );
+        let log = dir.path().join("sp-a.log");
+        std::fs::write(
+            saga::saga_path(&log),
+            saga::make::opened() + &saga::make::said(said),
+        )
+        .unwrap();
+        let (seam, exec) = (Seams(Default::default()), Calls(Default::default()));
+        let notes = Notes(Default::default());
+        for _ in 0..times {
+            with_run_over(
+                vars.clone(),
+                &notes,
+                Dirty(vec![]),
+                &exec,
+                &|| 0,
+                &seam,
+                "",
+                |r| {
+                    r.ledger = Ledger {
+                        path: dir.path().join("dwarf-ledger.log"),
+                        dry: false,
+                    };
+                    r.s.bead = "sp-a".into();
+                    r.s.logf = Some(log.clone());
+                    if entry.is_claude() {
+                        r.s.claude_config_dir = Some(entry.path.clone());
+                    } else {
+                        r.s.tool_sign_in = Some(crate::restrict::SignIn {
+                            dir: entry.path.clone(),
+                            tool: Some((entry.tool.clone(), Default::default())),
+                            pick_line: None,
+                        });
+                    }
+                    r.hb_done.store(true, std::sync::atomic::Ordering::SeqCst);
+                    r.teardown(0);
+                },
+            );
+        }
+        let calls = exec
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(p, a, b)| (p.clone(), a.clone(), b.clone()))
+            .collect();
+        (dir, calls)
+    }
+
+    fn assert_sign_in_failure_is_free(entry: &SignInEntry, said: &str) {
+        let (dir, calls) = sign_in_failed_runs(entry, said, 2);
+        let default = dir.path().join("capacity-pause");
+        let disposition = calls
+            .iter()
+            .filter(|(p, a, _)| p == "spira-lc" && a.get(2).map(String::as_str) == Some("signin"))
+            .count();
+        assert_eq!(disposition, 2, "each failed start is marked refundable");
+        let mails: Vec<_> = calls
+            .iter()
+            .filter(|(p, a, _)| p == "env" && a.contains(&"mail".to_string()))
+            .collect();
+        assert_eq!(mails.len(), 1, "one alert for two failed starts: {mails:?}");
+        let alert = format!("{} || {}", mails[0].1.join(" "), mails[0].2);
+        assert!(
+            alert.contains(&entry.to_string())
+                && alert.contains(&format!("dwarf capacity sign-in-clear {entry}")),
+            "{alert}"
+        );
+        assert!(
+            !calls
+                .iter()
+                .any(|(_, a, _)| a.iter().any(|x| x == "write-event")),
+            "no attempt charged"
+        );
+        assert!(!crate::restrict::sign_in_open(
+            "builder",
+            entry,
+            &default,
+            i64::MAX / 2
+        ));
+        let other = SignInEntry {
+            tool: entry.tool.clone(),
+            path: "elsewhere".into(),
+        };
+        assert!(crate::restrict::sign_in_open(
+            "builder", &other, &default, 0
+        ));
+        assert!(crate::signed_out::clear(&default, &entry.to_string()));
+        assert!(crate::restrict::sign_in_open("builder", entry, &default, 0));
+    }
+
+    #[test_id(tsg1n0u)]
+    #[test]
+    fn an_agy_verification_prompt_takes_the_sign_in_out_of_rotation_for_free() {
+        assert_sign_in_failure_is_free(
+            &SignInEntry {
+                tool: "agy".into(),
+                path: "agy-home".into(),
+            },
+            "⚠ Verification Required\n[turn 1: end_turn]",
+        );
+    }
+
+    #[test_id(tsg2l0g)]
+    #[test]
+    fn a_logged_out_claude_sign_in_goes_out_of_rotation_for_free() {
+        assert_sign_in_failure_is_free(
+            &SignInEntry {
+                tool: spira_config::CLAUDE_TOOL.into(),
+                path: "accounts/builder".into(),
+            },
+            "Not logged in · Please run /login",
+        );
     }
 
     #[test_id(ton58d9)]

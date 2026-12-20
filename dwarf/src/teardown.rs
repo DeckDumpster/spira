@@ -603,6 +603,42 @@ impl Run<'_> {
         spira_config::tool_usage::wait(handle, std::time::Duration::from_secs(25));
     }
 
+    fn running_sign_in(&self) -> Option<spira_config::SignInEntry> {
+        let (tool, path) = match &self.s.tool_sign_in {
+            Some(t) => (t.tool.as_ref()?.0.clone(), t.dir.clone()),
+            None => (
+                spira_config::CLAUDE_TOOL.to_string(),
+                self.s.claude_config_dir.clone()?,
+            ),
+        };
+        Some(spira_config::SignInEntry { tool, path })
+    }
+
+    fn alert_sign_in(&self, entry: &spira_config::SignInEntry) {
+        let command = format!("dwarf capacity {} {entry}", crate::signed_out::CLEAR_VERB);
+        let subj = format!("sign-in {entry} cannot sign in and is out of rotation");
+        let body = format!("## Note\nA builder session on {entry} could not sign in. The sign-in is out of rotation for every rune that lists it, with no timed retry. No session or claim was charged to the item.\n\nSign in to it again, then put it back:\n\n    {command}\n");
+        let _ = self.d.exec.exec(
+            "env",
+            &s(&[
+                "SPIRA_MAIL_ALLOW_BLOCKING=1",
+                "mail",
+                "send",
+                "concierge",
+                "--from",
+                "Dwarf <dwarf@spira>",
+                "--subject",
+                &subj,
+                "--kind",
+                "question",
+                "--default",
+                &format!("sign in again, then run: {command}"),
+            ]),
+            Some(body.into_bytes()),
+            None,
+        );
+    }
+
     pub fn teardown(&mut self, rc: i32) -> i32 {
         let mut rc = rc;
         let id = self.s.bead.clone();
@@ -736,6 +772,10 @@ impl Run<'_> {
                 None
             });
         let cr = session.as_deref().and_then(crate::capacity::refused_until);
+        let failed_sign_in = session
+            .as_deref()
+            .filter(|s| decide::sign_in_failed(s))
+            .and_then(|_| self.running_sign_in());
         if i.sent_back {
             // the row is already back in the queue: nothing to gather, nothing to charge
         } else if self.handed_on(&id) {
@@ -743,6 +783,8 @@ impl Run<'_> {
         } else if let Some(r) = cr {
             i.capacity = true;
             reset = r.to_string();
+        } else if failed_sign_in.is_some() {
+            i.sign_in_failed = true;
         } else if disposition == Some("slain") {
             i.slain = true;
         } else if disposition == Some("thrash") {
@@ -857,6 +899,35 @@ impl Run<'_> {
                 self.bump_requeue(&cause);
                 self.note("Returned unchanged by dwarf: the account's capacity window was spent mid-session, so this bead was never judged. No attempt was charged and nothing about the work is implied. Calling is paused until the window reopens.");
                 self.log(&format!("{f}: {id} returned unchanged — the account ran out of capacity, no attempt charged"));
+                return self.finish(rc, &status);
+            }
+            NoteKey::SignIn => {
+                let Some(entry) = failed_sign_in else {
+                    return self.finish(rc, &status);
+                };
+                self.d.exec.exec(
+                    "spira-lc",
+                    &s(&[
+                        "disposition",
+                        &id,
+                        "signin",
+                        &format!("{entry} could not sign in"),
+                        &self.s.holder,
+                    ]),
+                    None,
+                    None,
+                );
+                self.release();
+                self.bump_requeue(&cause);
+                let first = crate::signed_out::set(
+                    &self.conf.capacity_pause(),
+                    &entry,
+                    &crate::util::iso_utc(self.now()),
+                );
+                if first {
+                    self.alert_sign_in(&entry);
+                }
+                self.log(&format!("{f}: {id} released — {entry} could not sign in and is out of rotation; no session or claim charged"));
                 return self.finish(rc, &status);
             }
             NoteKey::Slain => {

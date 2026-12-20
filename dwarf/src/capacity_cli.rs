@@ -66,7 +66,10 @@ pub fn run(conf: &Conf, exec: &dyn Exec, now: i64, args: &[String]) -> i32 {
     let (args, named_dir) = take_flag(&args, "--dir");
     let args = &args[..];
     let verb = args.first().map(String::as_str).unwrap_or("");
-    let needs_account = !matches!(verb, "pause-clear" | "pauses");
+    let needs_account = !matches!(
+        verb,
+        "pause-clear" | "pauses" | crate::signed_out::CLEAR_VERB | "sign-ins-out"
+    );
     let who = match rune
         .as_deref()
         .filter(|_| needs_account)
@@ -179,6 +182,24 @@ pub fn run(conf: &Conf, exec: &dyn Exec, now: i64, args: &[String]) -> i32 {
             }
             if args.iter().any(|a| a == "--all") {
                 let _ = std::fs::remove_dir_all(capacity::pause_dir(&default));
+            }
+            0
+        }
+        crate::signed_out::CLEAR_VERB => {
+            let Some(entry) = args.get(1) else {
+                eprintln!("usage: dwarf capacity sign-in-clear <tool>:<sign-in>");
+                return 2;
+            };
+            if crate::signed_out::clear(&default, entry) {
+                0
+            } else {
+                eprintln!("dwarf capacity: {entry} is not out of rotation");
+                1
+            }
+        }
+        "sign-ins-out" => {
+            for e in crate::signed_out::listed(&default) {
+                println!("{e}");
             }
             0
         }
