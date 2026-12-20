@@ -754,13 +754,41 @@ fn a_landed_batch_closes_each_member_tells_its_pr_merged_hands_off_its_cut_and_i
 
 #[test_id(tll91wa)]
 #[test]
-fn a_land_that_failed_after_the_push_tells_a_hand_and_lets_the_batch_go() {
-    let (_, d) = landed(&green(), Answer::Failed("store down".into()));
-    assert_eq!(names(&d), [NOTIFY]);
-    assert!(step_in(only(&d, NOTIFY))
-        .subject
-        .contains("pushed but not landed"));
+fn a_land_the_store_refused_is_told_only_if_the_batch_is_still_open_at_the_deadline() {
+    let w = green();
+    let (_, d) = landed(&w, Answer::Failed("the store holds it as OPEN".into()));
     assert_eq!(rc(&d.carry).batch, None);
+    assert!(!names(&d).contains(&NOTIFY), "no note at the refusal");
+    assert_eq!(
+        next_due(&d.carry, NOW),
+        Some(NOW + LAND_DEADLINE_MS),
+        "the deadline wakes it"
+    );
+
+    let early = w.look(&d.carry, NOW + LAND_DEADLINE_MS - 1);
+    assert!(!names(&early).contains(&NOTIFY));
+
+    let late = w.look(&d.carry, NOW + LAND_DEADLINE_MS);
+    let note = step_in(only(&late, NOTIFY));
+    assert!(note.subject.contains("pushed but not landed"));
+    assert!(note.body.contains("OPEN"), "{}", note.body);
+    assert_eq!(rc(&late.carry).unlanded, None);
+}
+
+#[test_id(tll92wb)]
+#[test]
+fn a_land_the_store_refused_is_not_told_once_the_reconciler_has_landed_the_batch() {
+    let w = green();
+    let (_, d) = landed(&w, Answer::Failed("the store holds it as OPEN".into()));
+    let gone = w.clone().no_round();
+    let later = gone.look(&d.carry, NOW + 30_000);
+    assert!(later
+        .carry
+        .repos
+        .get("r")
+        .is_none_or(|r| r.unlanded.is_none()));
+    let after_deadline = gone.look(&later.carry, NOW + LAND_DEADLINE_MS + 1);
+    assert!(!names(&after_deadline).contains(&NOTIFY));
 }
 
 #[test_id(tpgh9pe)]
