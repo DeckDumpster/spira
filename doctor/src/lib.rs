@@ -1820,7 +1820,7 @@ pub fn check_nix_min_free(w: &dyn World) -> Vec<Line> {
     let dir = w
         .env("NIX_CONF_DIR")
         .filter(|d| !d.is_empty())
-        .unwrap_or_else(|| "/etc/nix".into());
+        .unwrap_or_else(|| system_paths::ETC_NIX.into());
     let path = Path::new(&dir).join("nix.conf");
     let text = w.read_file(&path).unwrap_or_default();
     let set = |key: &str| {

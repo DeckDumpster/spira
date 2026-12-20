@@ -8,6 +8,8 @@ pub const LC_SYSTEM_SOCKET: &str = "/run/spira-lc/sock";
 pub const USR: &str = "/usr";
 /// The nix store and its profiles.
 pub const NIX: &str = "/nix";
+/// The machine's nix configuration directory.
+pub const ETC_NIX: &str = "/etc/nix";
 /// The distribution's alternative-program links.
 pub const ETC_ALTERNATIVES: &str = "/etc/alternatives";
 /// The system's certificate store.
