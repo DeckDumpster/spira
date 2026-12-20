@@ -69,6 +69,8 @@ impl Beads for FakeBeads {
 
 #[derive(Default)]
 struct FakeGit {
+    /// Files every revision holds, by path.
+    files: RefCell<HashMap<String, String>>,
     conflicting: RefCell<HashSet<String>>,
     /// branch → tip
     refs: RefCell<Vec<(String, String)>>,
@@ -215,6 +217,9 @@ impl Git for FakeGit {
         self.fork.borrow().clone()
     }
     fn read_at(&self, _: &Path, _: &str, path: &str) -> Result<Option<String>, String> {
+        if let Some(text) = self.files.borrow().get(path) {
+            return Ok(Some(text.clone()));
+        }
         Ok((path == spira_config::BRIEF_PATH)
             .then(|| "## Surfaces\n- Cards: served by `web/cards.rs`\n".to_string()))
     }
@@ -906,6 +911,7 @@ fn repo_row(dir: &Path, name: &str, mode: LandMode) -> RepoRow {
         base_remote: remote,
         base_branch: branch.into(),
         forge_ref: Some(forge.into()),
+        gate_column: String::new(),
     }
 }
 
@@ -4872,6 +4878,29 @@ fn certifies_nothing_across_the_window(h: &H) {
         h.lib.calls.borrow()
     );
     assert!(h.lc.holds.borrow().is_empty(), "{:?}", h.lc.holds.borrow());
+}
+
+const DECLARES_TIERS: &str = "[tier.unit]\ncmd = \"x\"\n";
+
+#[test_id(tcn1st7)]
+#[test]
+fn a_certifies_nothing_branch_is_admitted_in_its_first_pass_and_no_gate_job_is_queued() {
+    let q = |h: &H| crate::gateq::GateQueue::new(&h.s.run);
+    let h = h_worker(LandMode::Queue);
+    h.git
+        .files
+        .borrow_mut()
+        .insert(".spira/testenv.toml".into(), DECLARES_TIERS.into());
+    h.closed("sp-a", "t1");
+    h.run();
+    assert!(q(&h).queued().is_empty(), "{:?}", h.out.lines());
+    assert_eq!(*h.lc.certified.borrow(), ["sp-a t1 nothing"]);
+    assert!(h.logged("certifies nothing — admitted to its batch provisionally"));
+
+    let control = h_worker(LandMode::Queue);
+    control.closed("sp-a", "t1");
+    control.run();
+    assert_eq!(q(&control).queued().len(), 1, "{:?}", control.out.lines());
 }
 
 fn gated_again_at_a_new_tip(h: &H) {

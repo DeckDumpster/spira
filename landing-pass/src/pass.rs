@@ -1004,6 +1004,20 @@ impl<'a> Pass<'a> {
         if self.text_only_tip(w, &tip) {
             return self.certify_by_lint(w, br, id, &tip);
         }
+        if self.certifies_nothing_before_gate(w, &tip) {
+            if self.files.marked(br, &tip) && carries_nothing_mark(bead) {
+                return Flow::Next;
+            }
+            let g = GateRun::parse(
+                75,
+                format!(
+                    "gate: VERDICT=NO_VERDICT reason={} branch={br} repo={} suite=-\n",
+                    spira_config::gate_source::CERTIFIES_NOTHING,
+                    w.repo.name
+                ),
+            );
+            return self.certify_judge(w, br, id, bead, &tip, g, &Cell::new(false));
+        }
         if self.s.gate_worker {
             return self.certify_queued(w, br, id, bead, &tip);
         }
@@ -1020,6 +1034,42 @@ impl<'a> Pass<'a> {
         self.review_beside_gate(&w.repo.name, id, &tip);
         let g = self.run_gate(&w.repo.name, br, id);
         self.certify_judge(w, br, id, bead, &tip, g, &Cell::new(false))
+    }
+
+    /// A queue.forge repository that declares tiers its gate runs none of, decided as the gate
+    /// decides it, so no gate job is queued to learn it.
+    fn certifies_nothing_before_gate(&self, w: &Walk, tip: &str) -> bool {
+        let repo = w.repo;
+        if repo.mode != LandMode::Queue {
+            return false;
+        }
+        let sources: Option<Vec<_>> = [tip, w.base_fq.as_str()]
+            .into_iter()
+            .map(|at| {
+                let read = |path: &str| self.git.read_at(&repo.path, at, path).ok();
+                let (steps, decl) = (read(gate::def::PATH)?, read(gate::own::DECL)?);
+                spira_config::gate_source::resolve(
+                    steps.is_some(),
+                    decl.as_deref(),
+                    false,
+                    LandMode::Queue.as_str(),
+                    &repo.gate_column,
+                )
+                .ok()
+            })
+            .collect();
+        use spira_config::gate_source::GateSource::Nothing;
+        sources.is_some_and(|s| {
+            s.iter().all(|g| matches!(g, Nothing { .. }))
+                && s.iter().any(|g| {
+                    matches!(
+                        g,
+                        Nothing {
+                            declares_tiers: true
+                        }
+                    )
+                })
+        })
     }
 
     /// A queue.forge tip whose whole diff against its merge base is declared text.
