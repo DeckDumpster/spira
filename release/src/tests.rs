@@ -13162,3 +13162,14 @@ fn the_release_on_disk_is_named_from_the_unit_files_the_undo_left() {
         "a mix of next and prev"
     );
 }
+
+#[test_id(t6akgmn)]
+#[test]
+fn a_delta_never_replaces_a_key_it_also_removes() {
+    let d = config_delta::Delta::parse(
+        "removed = [\"spira.x_secs\"]\n[replaced.spira]\nx_secs = 60\ny_secs = 5\n",
+    )
+    .unwrap();
+    assert!(!d.replaced.contains_key("spira.x_secs"));
+    assert!(d.replaced.contains_key("spira.y_secs"));
+}

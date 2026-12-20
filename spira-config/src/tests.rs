@@ -1168,6 +1168,45 @@ fn backup_existing_copies_the_old_file_and_is_a_noop_when_absent() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+#[test_id(tifyofg)]
+#[test]
+fn backups_stay_bounded_keep_the_newest_and_trim_a_backlog() {
+    let tmp = testkit::TempDir::new("spira-config-test-backup-bound");
+    let dest = tmp.path().join("spira.toml");
+    std::fs::write(&dest, "v0").unwrap();
+    for i in 0..(BACKUPS_KEPT + 30) {
+        std::fs::write(
+            tmp.path().join(format!("spira.toml.bak.{}.1", 1000 + i)),
+            "old",
+        )
+        .unwrap();
+    }
+    std::fs::write(tmp.path().join("spira.toml.bak.notes"), "x").unwrap();
+    let count = || {
+        std::fs::read_dir(tmp.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("spira.toml.bak.1")
+            })
+            .count()
+    };
+    let mut last = None;
+    for i in 0..(BACKUPS_KEPT * 2) {
+        std::fs::write(&dest, format!("v{i}")).unwrap();
+        last = backup_existing(&dest).unwrap();
+        assert!(count() <= BACKUPS_KEPT);
+    }
+    assert_eq!(count(), BACKUPS_KEPT);
+    assert_eq!(
+        std::fs::read_to_string(last.unwrap()).unwrap(),
+        format!("v{}", BACKUPS_KEPT * 2 - 1)
+    );
+    assert!(tmp.path().join("spira.toml.bak.notes").exists());
+}
+
 #[test_id(tf88szu)]
 #[test]
 fn the_complete_fixture_reads_under_the_testkit_loaded_host_allowance() {
