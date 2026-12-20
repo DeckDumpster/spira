@@ -122,13 +122,16 @@ impl DwarfPhase {
 pub enum DispositionStatus {
     Lapsed,
     Thrash,
+    /// The session's tool could not sign in: leaving WORKING refunds the session and the claim.
+    SignIn,
     Slain,
 }
 
 impl DispositionStatus {
-    pub const ALL: [DispositionStatus; 3] = [
+    pub const ALL: [DispositionStatus; 4] = [
         DispositionStatus::Lapsed,
         DispositionStatus::Thrash,
+        DispositionStatus::SignIn,
         DispositionStatus::Slain,
     ];
 
@@ -136,6 +139,7 @@ impl DispositionStatus {
         match self {
             DispositionStatus::Lapsed => "lapsed",
             DispositionStatus::Thrash => "thrash",
+            DispositionStatus::SignIn => "signin",
             DispositionStatus::Slain => "slain",
         }
     }
@@ -1052,6 +1056,11 @@ fn record_builder_session(before: &LifecycleRow, ev: &BeadEvent, after: &mut Lif
         && after.state != BeadState::Working
         && before.persona.as_deref() == Some(BUILDER_PERSONA)
     {
+        if before.disposition == Some(DispositionStatus::SignIn) {
+            after.builder_claims = after.builder_claims.saturating_sub(1);
+            after.sessions = after.sessions.saturating_sub(1);
+            return;
+        }
         let mut left = kind_name(&ev.kind).to_string();
         if let Some(d) = before.disposition {
             left = format!("{left}/{}", d.as_str());
@@ -3544,6 +3553,27 @@ mod tests {
         let mut row = out.row;
         row.version += 1;
         row
+    }
+
+    #[test_id(tsg4r7e)]
+    #[test]
+    fn a_builder_session_that_could_not_sign_in_is_neither_a_session_nor_a_claim() {
+        let mut r = LifecycleRow::filed("sp-x");
+        r = drive(&r, "dwarf-a", builder_claim(Some("builder"), false));
+        r = drive(&r, "dwarf-a", BeadEventKind::Release);
+        let before = (r.builder_claims, r.sessions, r.session_ends.len());
+        r = drive(&r, "dwarf-b", builder_claim(Some("builder"), false));
+        r = drive(
+            &r,
+            "dwarf-b",
+            BeadEventKind::Disposition {
+                status: DispositionStatus::SignIn,
+                note: "agy:agy-home".into(),
+            },
+        );
+        r = drive(&r, "dwarf-b", BeadEventKind::Release);
+        assert_eq!(r.state, BeadState::Ready);
+        assert_eq!((r.builder_claims, r.sessions, r.session_ends.len()), before);
     }
 
     #[test_id(tvuz0hw)]
