@@ -145,8 +145,7 @@ pub fn observe(p: &Ports, input: &str) -> Result<String, String> {
     snap.io_some_avg10 = round_vm::pressure::read_psi(round_vm::pressure::PSI_IO, "some", "avg10");
     snap.cpu_some_avg10 =
         round_vm::pressure::read_psi(round_vm::pressure::PSI_CPU, "some", "avg10");
-    snap.mem_available_mib =
-        mem_available_mib(&std::fs::read_to_string("/proc/meminfo").unwrap_or_default());
+    snap.mem_available_mib = mem_available_mib(&round_vm::pressure::meminfo());
     snap.now_ms = p.now_ms;
     for (i, slot) in carry.slots.iter().enumerate() {
         let (Some(job), true) = (&slot.job, slot.leg_started) else {
@@ -421,10 +420,10 @@ mod tests {
 
     #[test_id(tgw7adm)]
     #[test]
-    fn the_variable_a_leg_is_admitted_by_is_the_one_the_gate_reads() {
+    fn the_caller_a_leg_names_is_the_one_the_gate_skips_its_pool_for() {
         assert_eq!(
-            deciders::gate_worker::ADMITTED_ENV,
-            spira_config::admission::ADMITTED_ENV
+            deciders::gate_worker::CALLER,
+            spira_config::admission::WORKER_CALLER
         );
     }
 

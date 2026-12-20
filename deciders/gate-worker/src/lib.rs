@@ -17,8 +17,8 @@ pub const RETURN: &str = "gate.worker.return";
 pub const WITHDRAW: &str = "gate.worker.withdraw";
 pub const CANCEL: &str = "gate.worker.cancel";
 pub const UNIT_START: &str = "unit.start";
-/// Set on a leg the worker admitted by headroom, so the gate takes no pool slot of its own.
-pub const ADMITTED_ENV: &str = "SPIRA_GATE_ADMITTED";
+/// The caller a leg names itself by: a gate it admitted by headroom takes no pool slot of its own.
+pub const CALLER: &str = "gate-worker";
 /// The file under the round VM state directory a round writes as it takes the host.
 pub const HOST_SLOT_FILE: &str = "host-round.lock";
 
@@ -510,7 +510,7 @@ fn leg_start(config: &Config, env: &[(String, String)], slot: usize, leg: &str, 
             config.lock_wait.to_string(),
         ),
         ("SPIRA_GATE_BEAD".to_string(), job.bead.clone()),
-        (ADMITTED_ENV.to_string(), "1".to_string()),
+        ("SPIRA_GATE_CALLER".to_string(), CALLER.to_string()),
     ];
     let key = leg_key(slot, leg, job);
     let start = Start {

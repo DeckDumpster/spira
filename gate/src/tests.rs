@@ -2809,7 +2809,7 @@ fn a_gate_the_worker_admitted_takes_no_pool_slot_and_waits_for_none() {
     let f = Fake::new();
     f.admission_free.set(false);
     f.put_var("SPIRA_GATE_LOCK_WAIT", "5");
-    f.put_var(spira_config::admission::ADMITTED_ENV, "1");
+    f.put_var("SPIRA_GATE_CALLER", spira_config::admission::WORKER_CALLER);
     f.put_var("SPIRA_VERDICT_TTL", "86400");
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     assert!(f.admission_who.borrow().is_empty());
