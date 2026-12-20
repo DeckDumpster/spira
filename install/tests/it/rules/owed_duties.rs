@@ -92,4 +92,21 @@ fn owed_duties(d: &Drill) {
         "{}",
         said[0]
     );
+
+    let still = d.set();
+    owed_duty(&still, 120, "du-1", "re-cut stage 2", before);
+    owed_duty(&still, 60, "du-1", "re-cut stage 2", before);
+    still.fires(UID, &key("du-1"), RUNBOOK);
+
+    let closed = d.set();
+    owed_duty(&closed, 360, "du-1", "re-cut stage 2", before);
+    closed.quiet(UID, "a closed or withdrawn duty is no longer pushed");
+
+    let one_closed = d.set();
+    owed_duty(&one_closed, 360, "du-1", "a", before);
+    owed_duty(&one_closed, 360, "du-2", "b", before);
+    owed_duty(&one_closed, 60, "du-2", "b", before);
+    one_closed.fires(UID, &key("du-2"), RUNBOOK);
+    let said = one_closed.detailed_summaries(UID);
+    assert!(said.len() == 1 && !said[0].contains("du-1"), "{said:?}");
 }
