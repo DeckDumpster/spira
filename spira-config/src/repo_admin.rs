@@ -761,7 +761,21 @@ pub fn set(name: &str, field: &str, value: &str, t: &Targets) -> Result<(String,
                     "repo set: lanes must be a comma list of lane names, not {value:?}"
                 ));
             }
-            (row.lanes, "lanes", lanes_json(value))
+            let held = std::fs::read_to_string(write_layer(toml, "repo", name))
+                .ok()
+                .and_then(|t| t.parse::<toml::Value>().ok())
+                .and_then(|v| {
+                    let lanes = v.get("repo")?.get(name)?.get("lanes")?.as_array()?.clone();
+                    Some(
+                        lanes
+                            .iter()
+                            .filter_map(|l| l.as_str())
+                            .collect::<Vec<_>>()
+                            .join(","),
+                    )
+                })
+                .unwrap_or(row.lanes);
+            (held, "lanes", lanes_json(value))
         }
         other => {
             return Err(format!(
@@ -1866,6 +1880,22 @@ mod tests {
         rm("fixture", &t).unwrap();
 
         assert_eq!(read(&f.toml).unwrap(), Default::default());
+    }
+
+    #[test_id(t3o7xn2)]
+    #[test]
+    fn set_lanes_reports_what_the_toml_held_and_removes_an_unknown_lane() {
+        let f = fx();
+        let t = registered(&f);
+        let text = std::fs::read_to_string(&f.toml).unwrap();
+        std::fs::write(
+            &f.toml,
+            text.replace("lanes = [\"plan\"]", "lanes = [\"plan\", \"nosuch\"]"),
+        )
+        .unwrap();
+        let (old, new) = set("fixture", "lanes", "plan", &t).unwrap();
+        assert_eq!((old.as_str(), new.as_str()), ("plan,nosuch", "plan"));
+        assert!(!std::fs::read_to_string(&f.toml).unwrap().contains("nosuch"));
     }
 
     #[test_id(tjos2d4)]

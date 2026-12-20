@@ -873,6 +873,27 @@ fn load_names_the_path_on_a_parse_error() {
     assert!(err.contains(&path.display().to_string()), "{err}");
 }
 
+#[test_id(t3o7xnb)]
+#[test]
+fn setting_lanes_drops_a_value_the_release_does_not_know() {
+    let dir = testkit::TempDir::new("spira-config-unknown-lane");
+    let path = dir.join("spira.toml");
+    std::fs::write(
+        &path,
+        "[repo.r]\npath = \"/x\"\nmode = \"queue.local\"\nlanes = [\"plan\", \"groom\", \"spike\"]\n",
+    )
+    .unwrap();
+    set_paths_in_file(
+        &path,
+        &[("repo.r.lanes", "[\"plan\",\"spike\"]")],
+        crate::writers::Writer::Operator,
+    )
+    .unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("groom"), "{text}");
+    assert!(validate_with_warnings(&text).unwrap().1.is_empty());
+}
+
 #[test_id(tbfh9yl)]
 #[test]
 fn set_paths_in_file_writes_both_or_neither() {

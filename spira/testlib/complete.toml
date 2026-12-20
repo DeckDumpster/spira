@@ -198,11 +198,8 @@ runtime_sweep_archive_secs = 1200
 nix_profile_bin = "/nix/var/nix/profiles/default/bin"
 gh_intake_api = "https://api.github.com"
 mail_bin = ""
-runtime_trigger_groom_secs = 21600
-runtime_trigger_warden_secs = 7200
 runtime_gh_closeout_secs = 120
 incident_drain_batch = 20
-runtime_trigger_mimir_secs = 900
 runtime_dwarf_usage_secs = 60
 runtime_intake_filings_secs = 600
 pane_read_ttl = 2
@@ -225,19 +222,6 @@ cockpit_trace_lines = "2"
 cold_par = 1
 ctrl = "/fixture/userhome/spira/run/control"
 cutover_round_label = "cutover-round"
-czar_label = "czar-trigger"
-czar_outcome_mins = 30
-czar_outcome_lookback_hours = 24
-czar_stage_attribution_failed = "shadow"
-czar_stage_base_red = "shadow"
-czar_stage_ci_red = "shadow"
-czar_stage_ci_stalled = "shadow"
-czar_stage_deadlock = "shadow"
-czar_stage_loop_stalled = "shadow"
-czar_stage_pool_idle = "shadow"
-czar_stage_reconciler_stale = "shadow"
-czar_stage_sort_failed = "shadow"
-czar_unclaimed_mins = 10
 db = "/fixture/userhome/spira/db"
 deferral_escalate_at = "5"
 design = ""
@@ -273,10 +257,6 @@ failed_unit_runs = 3
 runes = [
     "spike",
     "builder",
-    "groomer",
-    "mimir",
-    "czar",
-    "warden",
     "mender",
     "pilgrim",
     "skuld",
@@ -333,10 +313,6 @@ gh_repo = ""
 git_email = "spira@spira.invalid"
 git_lock_stale_secs = 600
 git_name = "spira"
-groomer_label = "groom"
-groom_ask_label = "groom-asked"
-groom_gate_label = "placeholder-gate"
-groom_threshold = "5"
 hel_pace_ms = 250
 health_timeout = "10"
 home_repo = "spira"
@@ -378,11 +354,6 @@ loom_budget_ms = 1500
 loom_cache_s = "15"
 loom_ready_grace = "20"
 ready_scheduler_wait_s = "60"
-mimir_label = "mimir-sweep"
-mimir_landing_interval = "25"
-mimir_max_beads = "3"
-mimir_max_gap_seconds = "10800"
-mimir_remedy_label = "mimir-remedy"
 mail = "/fixture/userhome/spira/run/mail"
 mail_index = "/fixture/userhome/spira/run/mail/index"
 mail_kinds = "/fixture/userhome/spira/spira-releases/current/spira/mail/kinds"
@@ -634,7 +605,6 @@ verdict_ttl = 86400
 verdict_window = "400"
 verify_timeout = "120"
 wake = "/fixture/userhome/spira/spira-releases/current/concierge.sh wake"
-warden_label = "warden-sweep"
 watchers = "/fixture/userhome/spira/spira-releases/current/spira/watchers"
 watchers_overlay = "/fixture/userhome/.config/spira/watchers.d"
 watcher_interval_s = "1800"
@@ -692,86 +662,6 @@ model = "claude-opus-5-5"
 tools = []
 labels = []
 
-[persona.czar]
-model = "claude-sonnet-5-5"
-tools = [
-    "Bash(*czar-fence.sh*)",
-    "Bash(*queue *)",
-    "Bash(*landing-pass halt*)",
-    "Bash(*testenv *)",
-    "Bash(*mail *)",
-    "Bash(*incident.sh*)",
-    "Bash(bd *)",
-    "Bash(git log*)",
-    "Bash(git show*)",
-    "Bash(git status*)",
-    "Bash(git diff*)",
-    "Bash(git fetch*)",
-    "Bash(git for-each-ref*)",
-    "Bash(git rev-parse*)",
-    "Bash(git -C * log*)",
-    "Bash(git -C * show*)",
-    "Bash(git -C * status*)",
-    "Bash(git -C * diff*)",
-    "Bash(git -C * fetch*)",
-    "Bash(git -C * for-each-ref*)",
-    "Bash(git -C * rev-parse*)",
-    "Bash(cat *)",
-    "Bash(head *)",
-    "Bash(tail *)",
-    "Bash(ls*)",
-    "Bash(grep *)",
-    "Bash(awk *)",
-    "Bash(find *)",
-    "Bash(wc *)",
-    "Bash(sort *)",
-    "Bash(printf *)",
-    "Bash(echo *)",
-    "Bash(date*)",
-    "Read",
-    "Glob",
-    "Grep",
-    "TodoWrite",
-]
-labels = ["czar-trigger"]
-system_prompt = "replace"
-
-[persona.czar.lease]
-minutes = 10
-heartbeat_seconds = 30
-
-[persona.groomer]
-model = "claude-sonnet-5-5"
-tools = [
-    "Bash",
-    "Read",
-    "Glob",
-    "Grep",
-    "TodoWrite",
-]
-labels = ["groom"]
-system_prompt = "replace"
-
-[persona.groomer.lease]
-minutes = 10
-heartbeat_seconds = 30
-
-[persona.mimir]
-model = "claude-sonnet-5-5"
-tools = [
-    "Bash",
-    "Read",
-    "Glob",
-    "Grep",
-    "TodoWrite",
-]
-labels = ["mimir-sweep"]
-system_prompt = "replace"
-
-[persona.mimir.lease]
-minutes = 70
-heartbeat_seconds = 30
-
 [persona.mender]
 model = "claude-opus-5-5"
 tools = [
@@ -789,22 +679,6 @@ system_prompt = "append"
 [persona.mender.lease]
 minutes = 10
 heartbeat_seconds = 15
-
-[persona.warden]
-model = "claude-sonnet-5-5"
-tools = [
-    "Bash",
-    "Read",
-    "Glob",
-    "Grep",
-    "TodoWrite",
-]
-labels = ["warden-sweep"]
-system_prompt = "replace"
-
-[persona.warden.lease]
-minutes = 10
-heartbeat_seconds = 30
 
 [persona.pilgrim]
 model = "claude-opus-5-5"

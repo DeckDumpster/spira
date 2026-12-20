@@ -2241,10 +2241,24 @@ fn set_path_leaf(
 /// comments, order, quoting, empty strings — stays byte-identical. A whole-file re-serialise
 /// rewrites keys the caller never named.
 pub fn edit_text(text: &str, old: &SpiraToml, new: &SpiraToml) -> Result<String, String> {
+    edit_text_forcing(text, old, new, &[])
+}
+
+/// [`edit_text`] where each of `forced` is written even when `old` already reads as `new`: a
+/// value the reader dropped as unknown is still in the file.
+fn edit_text_forcing(
+    text: &str,
+    old: &SpiraToml,
+    new: &SpiraToml,
+    forced: &[&str],
+) -> Result<String, String> {
     let mut edited: toml_edit::DocumentMut = text
         .parse()
         .map_err(|e: toml_edit::TomlError| e.to_string())?;
-    let old_v = toml::Value::try_from(old).map_err(|e| e.to_string())?;
+    let mut old_v = toml::Value::try_from(old).map_err(|e| e.to_string())?;
+    for path in forced {
+        remove_at(&mut old_v, path);
+    }
     let new_v = toml::Value::try_from(new).map_err(|e| e.to_string())?;
     let mut path = Vec::new();
     diff_apply(edited.as_table_mut(), &mut path, Some(&old_v), Some(&new_v))?;
@@ -2501,7 +2515,18 @@ pub(crate) fn edit_locked(
     for path in unsets {
         doc = unset_path(&doc, path)?;
     }
-    let out = edit_text(&text, &before, &doc).map_err(|e| format!("{}: {e}", file.display()))?;
+    let forced: Vec<&str> = sets
+        .iter()
+        .map(|(path, _)| *path)
+        .filter(|path| {
+            before.unknown_values.keys().any(|k| {
+                k.strip_prefix(path)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(['[', '.']))
+            })
+        })
+        .collect();
+    let out = edit_text_forcing(&text, &before, &doc, &forced)
+        .map_err(|e| format!("{}: {e}", file.display()))?;
     // An unreadable record refuses before the layer changes.
     writers::read(file)?;
     commit_edit(lock, file, &text, &out)?;
