@@ -414,8 +414,11 @@ mod tests {
     #[test]
     fn mem_available_is_read_in_mib_from_the_meminfo_text() {
         let text = "MemTotal:       65000000 kB\nMemAvailable:   2097152 kB\n";
-        assert_eq!(super::mem_available_mib(text), Some(2048));
-        assert_eq!(super::mem_available_mib("MemTotal: 1 kB\n"), None);
+        assert_eq!(crate::gate_worker::mem_available_mib(text), Some(2048));
+        assert_eq!(
+            crate::gate_worker::mem_available_mib("MemTotal: 1 kB\n"),
+            None
+        );
     }
 
     #[test_id(tgw7adm)]

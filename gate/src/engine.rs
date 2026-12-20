@@ -1190,7 +1190,9 @@ impl<'w, W: World> Trial<'w, W> {
             ctx.var_or("SPIRA_VERDICTS", &format!("{}/verdicts", self.s.run))
                 .to_string(),
         );
-        self.s.caller = ctx.var_or("SPIRA_GATE_CALLER", &br).to_string();
+        self.s.caller = ctx
+            .var_or(spira_config::admission::CALLER_ENV, &br)
+            .to_string();
         let id = machine::id_for(&self.s.bead, &br);
         w.machine_clear_cancel(Path::new(&self.s.run), &id);
         self.s.machine = Some(Run::new(&id, &br, &name));
@@ -1659,7 +1661,7 @@ impl<'w, W: World> Trial<'w, W> {
         let t0 = w.now();
         let mut said: Option<u64> = None;
         'wait: loop {
-            if ctx.var("SPIRA_GATE_CALLER") == spira_config::admission::WORKER_CALLER {
+            if self.s.caller == spira_config::admission::WORKER_CALLER {
                 break 'wait;
             }
             // Re-read on every pass (sp-q20wb): a raised SPIRA_CERTIFY_PAR in the config
@@ -2222,7 +2224,9 @@ impl<'w, W: World> Trial<'w, W> {
             self.s.pass_suites = pass_suites.clone();
             if !self.s.key.is_empty() {
                 w.mkdir_p(&verdict_dir);
-                let by = ctx.var_or("SPIRA_GATE_CALLER", &br).to_string();
+                let by = ctx
+                    .var_or(spira_config::admission::CALLER_ENV, &br)
+                    .to_string();
                 let entry = key::render_entry(&w.utc(), w.stamp(), &by, &name, &br, &pass_suites);
                 let policy = if self.s.policy.is_empty() {
                     String::new()

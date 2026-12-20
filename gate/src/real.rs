@@ -90,7 +90,7 @@ const VARS: &[&str] = &[
     "SPIRA_GATE_LOG",
     "SPIRA_VERDICTS",
     "SPIRA_GATE_BEAD",
-    "SPIRA_GATE_CALLER",
+    spira_config::admission::CALLER_ENV,
     "SPIRA_GATE_ALL",
     "SPIRA_VERDICT_REPEAT_CONSIDERED",
     "SPIRA_TESTENV_SETUP_SHARE",
