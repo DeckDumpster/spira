@@ -14206,12 +14206,14 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         let order = Mutex::new(Vec::new());
         let lines = Mutex::new(Vec::<(usize, String)>::new());
         let ticks = AtomicUsize::new(0);
+        let said_wall = AtomicUsize::new(0);
         let (release, released) = std::sync::mpsc::channel::<()>();
         let (second_said, second_heard) = std::sync::mpsc::channel::<()>();
         let second_heard = Mutex::new(second_heard);
         std::thread::scope(|sc| {
             for who in 0..2usize {
-                let (state, order, lines, ticks) = (&state, &order, &lines, &ticks);
+                let (state, order, lines, ticks, said_wall) =
+                    (&state, &order, &lines, &ticks, &said_wall);
                 let (release, second_said, second_heard) =
                     (release.clone(), second_said.clone(), &second_heard);
                 let ticket = crate::host::SlotTicket::join(state).unwrap();
@@ -14231,15 +14233,20 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
                                 Duration::from_millis(10 * ticks.load(Ordering::SeqCst) as u64)
                             },
                             pause: &mut || {
-                                if ticks.fetch_add(1, Ordering::SeqCst) == 10 {
-                                    release.send(()).ok();
-                                }
+                                ticks.fetch_add(1, Ordering::SeqCst);
                                 std::thread::yield_now();
                             },
                             beat: &mut |_| {},
                             say: &mut |l| {
-                                if who == 1 && l.starts_with("no slot after") {
-                                    second_said.send(()).ok();
+                                if l.starts_with("no slot after") {
+                                    if said_wall.fetch_or(1 << who, Ordering::SeqCst) | (1 << who)
+                                        == 0b11
+                                    {
+                                        release.send(()).ok();
+                                    }
+                                    if who == 1 {
+                                        second_said.send(()).ok();
+                                    }
                                 }
                                 lines.lock().unwrap().push((who, l.to_string()))
                             },
