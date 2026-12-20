@@ -11242,6 +11242,26 @@ fn a_tier_killed_at_the_cap_is_no_verdict_and_certifies_nothing() {
     );
 }
 
+#[test_id(tj9c4nx)]
+#[test]
+fn a_certifies_nothing_run_is_recorded_as_nothing_and_a_phase_cap_as_infra() {
+    let f = testenv_gated(DECLARED_CI);
+    f.put_var("SPIRA_GATE_BEAD", "sp-a");
+    f.ctx.borrow_mut().as_mut().unwrap().land = "queue".into();
+    assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
+    assert_eq!(f.lc.borrow()[0][2], "nothing", "{:?}", f.lc.borrow());
+
+    let g = testenv_gated(DECLARED_CI);
+    g.put_var("SPIRA_GATE_BEAD", "sp-a");
+    g.put_var("SPIRA_GATE_DEADLINE", "900");
+    g.phase_secs.set(300);
+    g.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (124, String::new()));
+    assert_eq!(g.run(), NOVERDICT, "{}", g.stderr());
+    assert_eq!(g.lc.borrow()[0][2], "infra", "{:?}", g.lc.borrow());
+}
+
 #[test_id(tza89fu)]
 #[test]
 fn a_base_whose_declaration_does_not_read_leaves_the_red_unjudged() {

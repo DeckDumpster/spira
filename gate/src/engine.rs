@@ -3439,6 +3439,9 @@ impl<'w, W: World> Trial<'w, W> {
         } else {
             let (o, d) = match vd.status {
                 PASS => ("pass", self.s.key.clone()),
+                NOVERDICT if vd.reason == spira_config::gate_source::CERTIFIES_NOTHING => {
+                    ("nothing", vd.reason.clone())
+                }
                 NOVERDICT | BASEFAIL => ("infra", vd.reason.clone()),
                 _ => ("red", vd.reason.clone()),
             };
