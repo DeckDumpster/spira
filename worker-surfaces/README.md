@@ -3,7 +3,7 @@
 The worker program for the operator's surfaces: it provisions the submission door
 (`submission-provision`'s observe, certificate, config, password file and firewall), reads Margin
 and runs `cr unseal` for `margin.deliver` and `margin.publish` (`margin.comment`, `margin.unseal`,
-`margin.done`), reads and opens code reviews (`cr-cadence`), reads mailboxes and runs their readers'
+`margin.done`), reads, opens and republishes code reviews (`cr-cadence`), reads mailboxes and runs their readers'
 wake commands (`mail.wake`), observes the cockpit's and the Concierge's sessions, and delivers
 every mail the scheduler's tasks send.
 

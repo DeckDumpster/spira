@@ -325,3 +325,49 @@ fn the_config_reads_the_cadence_in_seconds_and_the_stale_age_in_days() {
         assert!(refused.is_err(), "{interval} {stale}");
     }
 }
+
+fn woke_by(topic: &str, carry: &Carry) -> Decision<Carry> {
+    let facts = Facts::default();
+    Decide.decide(&Input {
+        event: &Event::Woke,
+        now_ms: 9_000,
+        facts: Ok(&facts),
+        delivered: &[format!(r#"topic:{{"topic":"{topic}"}}"#)],
+        carried: carry,
+        config: &cfg(),
+    })
+}
+
+#[test_id(ty3p7h1)]
+#[test]
+fn a_landing_republishes_while_a_review_is_open_and_a_failure_waits_for_the_next_one() {
+    let open = snap(vec![review(1, State::Open, 0)], 100);
+    let quiet = turn(observed(&open), &Carry::default(), 10_000);
+    assert!(requests(&quiet, REPUBLISH).is_empty(), "no landing, no republish");
+
+    let landed = woke_by("ref/demo/refs/heads/main", &Carry::default()).carry;
+    let d = turn(observed(&open), &landed, 10_000);
+    assert_eq!(requests(&d, REPUBLISH).len(), 1, "{:?}", d.effects);
+
+    // A second landing while the first runs is read after it.
+    let again = woke_by("ref/demo/refs/heads/main", &d.carry).carry;
+    let during = turn(observed(&open), &again, 11_000);
+    assert!(requests(&during, REPUBLISH).is_empty());
+    let failed = answered(REPUBLISH, "", Outcome::Failed("reader down".into()));
+    let after = turn(failed, &during.carry, 12_000);
+    assert_eq!(requests(&after, REPUBLISH).len(), 1);
+    assert!(published(&after)
+        .iter()
+        .any(|c| format!("{c:?}").contains("reader down")));
+    let ended = turn(
+        answered(REPUBLISH, "", Outcome::Failed("reader down".into())),
+        &after.carry,
+        13_000,
+    );
+    assert!(requests(&ended, REPUBLISH).is_empty(), "no retry without a landing");
+    assert_eq!(ended.next_wake_ms, None);
+
+    let none = snap(vec![review(1, State::Published, 0)], 100);
+    let d = turn(observed(&none), &landed, 10_000);
+    assert!(requests(&d, REPUBLISH).is_empty());
+}

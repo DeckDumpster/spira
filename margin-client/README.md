@@ -18,6 +18,8 @@ The `Margin` trait is what callers hold:
 | `threads(collection)` | `GET /api/collections/<id>/threads` | Every thread, held ones included, following pagination |
 | `document_text(document, version)` | `GET /api/documents/<id>/versions/<n>` | The text of one version |
 | `close(collection)` | `PATCH /api/collections/<id>` | Set the state to `closed` |
+| `post_version(document, text)` | `POST /api/documents/<id>/versions` | Post a document's next version; the reader carries every thread onto it |
+| `amend(collection, cover, source)` | `PATCH /api/collections/<id>` | Replace the cover note and the source commit |
 
 Three implementations:
 
@@ -49,6 +51,8 @@ until none is returned. The change feed holds the request open for up to 30 seco
 call timeout plus the hold. The feed is not a `Margin` method: `HttpMargin::changes_request` returns the
 request (`GET /api/changes?after=<n>&wait=<s>`) as data (URL, token, deadline) so a caller can send it over
 a transport of its own and hand the status and body to `ChangesRequest::reply`.
+
+A thread whose lines a later version changed or removed reads as `changed`; the reader keeps it at the nearest line.
 
 The reader identifies the document version a thread stands on by an internal version id. A `Resolver` turns
 that into a document id, version number and path: it checks the collection's current versions first and only

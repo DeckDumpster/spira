@@ -19,6 +19,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 const DAY_MS: u64 = 86_400_000;
+pub(crate) const LENS_LABEL: &str = "**His lens:** ";
+pub(crate) const FRESH_LABEL: &str = "**Fresh read:** ";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Comment {
@@ -73,7 +75,7 @@ struct Progress {
     staged_files: Option<usize>,
 }
 
-fn done(stdout: String) -> Outcome {
+pub(crate) fn done(stdout: String) -> Outcome {
     Outcome {
         code: 0,
         stdout,
@@ -81,7 +83,7 @@ fn done(stdout: String) -> Outcome {
     }
 }
 
-fn refuse(code: i32, msg: &str) -> Outcome {
+pub(crate) fn refuse(code: i32, msg: &str) -> Outcome {
     Outcome {
         code,
         stdout: String::new(),
@@ -214,6 +216,8 @@ pub fn open(a: &OpenArgs, ports: &Ports) -> Outcome {
             state: State::Staged,
             source_repo: ports.source_repo.clone(),
             source_sha: ix.commit.clone(),
+            opened_sha: None,
+            closed_reason: None,
             collection: None,
             url: None,
             unit: unit.clone(),
@@ -255,7 +259,7 @@ pub(crate) fn line_count(bytes: &[u8]) -> u32 {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Cover {
+pub(crate) struct Cover {
     does: String,
     look_first: String,
 }
@@ -407,7 +411,7 @@ fn used_callee(body: &str, name: &str) -> Option<String> {
         })
 }
 
-fn cover_note(
+pub(crate) fn cover_note(
     r: &Review,
     tree: &dyn SourceTree,
     ix: &Index,
@@ -771,8 +775,8 @@ fn post_review(
     let labelled = sealed
         .lens
         .iter()
-        .map(|c| ("**His lens:** ", c))
-        .chain(sealed.fresh.iter().map(|c| ("**Fresh read:** ", c)));
+        .map(|c| (LENS_LABEL, c))
+        .chain(sealed.fresh.iter().map(|c| (FRESH_LABEL, c)));
     for (i, (label, c)) in labelled.enumerate() {
         if p.posted.contains(&i) {
             continue;
@@ -797,9 +801,14 @@ fn post_review(
 
 fn say_ended(r: &Review, kind: &str, ports: &Ports) -> String {
     let link = r.url.as_deref().unwrap_or_default();
+    let why: Vec<(&str, &str)> = r
+        .closed_reason
+        .iter()
+        .map(|w| ("reason", w.as_str()))
+        .collect();
     say(
         r.number,
-        spira_pub::review::verdict(kind, spira_pub::review::MARGIN, link, &[]),
+        spira_pub::review::verdict(kind, spira_pub::review::MARGIN, link, &why),
         ports,
     )
 }
@@ -905,7 +914,8 @@ pub fn close(number: u32, ports: &Ports) -> Outcome {
         if let Some(row) = closing {
             ledger::append(ports, &[row])?;
         }
-        record::set_state(run, number, State::Closed, now).map(|_| ())
+        r = record::set_state(run, number, State::Closed, now)?;
+        Ok(())
     })();
     match result {
         Ok(()) => Outcome {

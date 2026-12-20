@@ -4,6 +4,7 @@
 use super::{cfg, fixture, go, ledger_rows, ports_with, Recorder, SharedRecorder, DAY, NOW};
 use crate::cli::Outcome;
 use crate::ledger::{ClosedAs, LedgerFile, Row};
+use crate::ports::FixtureTree;
 use crate::ports::{CommitInfo, FixtureBeads, FixtureRegistry, Ports, SourceTree};
 use crate::record::{self, State};
 use margin_client::{Anchor, Doc, FakeMargin};
@@ -1508,6 +1509,8 @@ fn review_of(number: u32, kind: record::Kind, state: State) -> record::Review {
         state,
         source_repo: "s".into(),
         source_sha: "c".into(),
+        opened_sha: None,
+        closed_reason: None,
         collection: None,
         url: None,
         unit,
@@ -2036,5 +2039,159 @@ fn a_reviews_publish_and_close_are_said_on_its_topic_and_a_broker_that_refuses_o
             .contains("review/001 was not published: broker down"),
         "{}",
         o.stderr
+    );
+}
+
+const STORE: &str = "demo/src/store.rs";
+
+/// The fixture one landing later: a line added above everything, `Store` in `open` rewritten.
+fn landed(edit: impl FnOnce(FixtureTree) -> FixtureTree) -> Box<FixtureTree> {
+    let store = fixture().read(STORE).unwrap();
+    let store = String::from_utf8(store)
+        .unwrap()
+        .replace("        Store\n", "        Store {}\n");
+    let mut head = fixture();
+    head.commit_id = "d00dfeed".into();
+    let commit = CommitInfo {
+        sha: "abcdef0123456".into(),
+        at_ms: NOW,
+        subject: "sp-zz9: rewrite open".into(),
+        reverts: false,
+    };
+    Box::new(edit(
+        head.with_file(STORE, &format!("// new\n{store}"))
+            .with_log(STORE, vec![commit])
+            .with_past(fixture()),
+    ))
+}
+
+fn open_at_lines(w: &mut World) {
+    stage_store(w);
+    let note =
+        |line: u32, body: &str| format!(r#"{{"path":"{STORE}","line":{line},"body":"{body}"}}"#);
+    let input = format!(
+        r#"{{"does":"{DOES}","look_first":"{LOOK}","lens":[{}],"fresh":[{},{}]}}"#,
+        note(6, "the signature"),
+        note(7, "the body"),
+        note(3, "the type")
+    );
+    let o = w.seal_with("001", &input);
+    assert_eq!(o.code, 0, "{}", o.stderr);
+}
+
+/// Each thread's first comment with the line it stands on and whether its code changed.
+fn threads(w: &World) -> Vec<(String, u32, bool)> {
+    use margin_client::Margin;
+    w.margin
+        .threads("col1")
+        .unwrap()
+        .into_iter()
+        .map(|t| (t.comments[0].body.clone(), t.anchor.first, t.changed))
+        .collect()
+}
+
+#[test_id(tpna86v)]
+#[test]
+fn a_landing_in_the_unit_republishes_with_the_note_and_comments_move_with_their_lines() {
+    let mut w = world();
+    open_at_lines(&mut w);
+    w.his(1, 6, "on a line that stays");
+    w.his(1, 7, "on a line that changes");
+    w.ports.tree = landed(|t| t);
+    let o = w.cr(&["republish"]);
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    assert!(
+        o.stdout.contains("001 republished at d00dfee"),
+        "{}",
+        o.stdout
+    );
+    let cover = w.cover();
+    assert!(
+        cover.starts_with("**Changed since it opened** at `c0ffee`"),
+        "{cover}"
+    );
+    assert!(
+        cover.contains("- `abcdef0` sp-zz9: rewrite open\n"),
+        "{cover}"
+    );
+    assert_eq!(crate::review::missing_section(&cover), None);
+    assert_eq!(w.margin.source_posted(0).unwrap().commit, "d00dfeed");
+    assert_eq!(
+        threads(&w),
+        [
+            ("**His lens:** the signature".to_string(), 7, false),
+            ("**Fresh read:** the body".to_string(), 7, true),
+            ("**Fresh read:** the type".to_string(), 4, false),
+            ("on a line that stays".to_string(), 7, false),
+            ("on a line that changes".to_string(), 7, true),
+        ]
+    );
+    assert!(w.margin.comments_posted().iter().all(|c| c.held));
+    let r = record::load(w.run.path(), 1).unwrap();
+    assert_eq!(
+        (r.source_sha.as_str(), r.opened_sha.as_deref(), r.state),
+        ("d00dfeed", Some("c0ffee"), State::Open)
+    );
+    let row = ledger_rows(&w.ports).pop().unwrap();
+    assert_eq!((row.commit.as_str(), row.closed_at), ("d00dfeed", None));
+
+    assert_eq!(w.cr(&["republish"]).stdout, "", "nothing moved since");
+
+    let closeout = w.cr(&["findings", "--review", "001"]);
+    assert_eq!(closeout.code, 0, "{}", closeout.stderr);
+    for said in [
+        "predicted 1 of your 2 comments",
+        "endorsed 0 of its 1 points",
+        "### On code that has since changed (not scored)\n- demo/src/store.rs:7 (fresh) the body",
+    ] {
+        assert!(
+            closeout.stdout.contains(said),
+            "{said}: {}",
+            closeout.stdout
+        );
+    }
+}
+
+#[test_id(tphrpfs)]
+#[test]
+fn a_landing_outside_the_unit_leaves_the_review_at_its_commit() {
+    let mut w = world();
+    open_at_lines(&mut w);
+    let mut head = fixture().with_file("other/src/util.rs", "pub fn thrice() {}\n");
+    head.commit_id = "d00dfeed".into();
+    w.ports.tree = Box::new(head.with_past(fixture()));
+    let o = w.cr(&["republish"]);
+    assert_eq!((o.code, o.stdout.as_str()), (0, ""), "{}", o.stderr);
+    assert_eq!(record::load(w.run.path(), 1).unwrap().source_sha, "c0ffee");
+}
+
+#[test_id(tg739w0)]
+#[test]
+fn a_unit_that_no_longer_resolves_closes_its_review_saying_why() {
+    let mut w = world();
+    open_at_lines(&mut w);
+    let mut gone = FixtureTree::new("d00dfeed");
+    for path in fixture().files().unwrap() {
+        if path != STORE {
+            let text = String::from_utf8(fixture().read(&path).unwrap()).unwrap();
+            gone = gone.with_file(&path, &text);
+        }
+    }
+    w.ports.tree = Box::new(gone.with_past(fixture()));
+    let o = w.cr(&["republish"]);
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    let r = record::load(w.run.path(), 1).unwrap();
+    assert_eq!(r.state, State::Closed);
+    let why = r.closed_reason.unwrap();
+    assert!(why.contains("demo/src/store.rs is gone"), "{why}");
+    assert_eq!(w.margin.closed(), ["col1"]);
+    let said = w.margin.comments_posted().pop().unwrap();
+    assert_eq!(
+        (said.body, said.held),
+        (format!("**Closed:** {why}."), false)
+    );
+    assert_eq!(
+        ledger_rows(&w.ports).pop().unwrap().closed_as,
+        Some(ClosedAs::Unpublished)
     );
 }

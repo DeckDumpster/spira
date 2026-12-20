@@ -2,7 +2,8 @@
 //! one closes, the next is staged. A woken turn asks for the reviews and the epoch the next is due;
 //! the answer is decided by comparing epochs. Conditions are retained on `watch/cr-cadence/cr-<n>`
 //! while a review is stale and on `watch/cr-cadence/all` while opening the next fails; a staged
-//! review is an event on `watch/cr-cadence/event`.
+//! review is an event on `watch/cr-cadence/event`. A landing while a review is open asks `cr` to
+//! republish it; a failed republish is held on `watch/cr-cadence/all` and left to the next landing.
 
 use conditions::{digest_id, report, resend, Standing, Watching};
 use decider::{
@@ -16,6 +17,7 @@ pub const TICK: &str = "cr-cadence.tick";
 pub const STATE_TAG: &str = "cr-cadence.state";
 pub const OBSERVE: &str = "cr-cadence.observe";
 pub const OPEN: &str = "cr-cadence.open";
+pub const REPUBLISH: &str = "cr-cadence.republish";
 pub const INTERVAL_KEY: &str = "SPIRA_RUNTIME_CR_CADENCE_SECS";
 pub const STALE_KEY: &str = "SPIRA_CR_STALE_DAYS";
 
@@ -24,6 +26,7 @@ pub const OPEN_CALL_SECS: u64 = 100;
 const OPEN_DEADLINE_MS: u64 = (OPEN_CALL_SECS + 20) * 1000;
 const DAY: u64 = 86_400;
 const OPEN_FAILED: &str = "open-failed/";
+const REPUBLISH_FAILED: &str = "republish-failed/";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
@@ -74,6 +77,9 @@ pub struct Carry {
     pub watch: Watching,
     /// Opens that have failed in a row.
     pub failures: u32,
+    /// The landing ref moved and the open reviews have not been checked against it since.
+    pub landed: bool,
+    pub republishing: bool,
 }
 
 /// How many times a failed open is tried again, each after double the delay before it.
@@ -95,6 +101,27 @@ fn opens(carry: &Carry, snap: &Snapshot, now: u64) -> (Carry, bool) {
         next.requested = Some(snap.due_at);
     }
     (next, open)
+}
+
+fn a_ref_moved(delivered: &[String]) -> bool {
+    delivered
+        .iter()
+        .filter_map(|d| d.strip_prefix("topic:"))
+        .filter_map(|body| serde_json::from_str::<serde_json::Value>(body).ok())
+        .any(|v| v["topic"].as_str().is_some_and(|t| t.starts_with("ref/")))
+}
+
+fn any_open(snap: &Snapshot) -> bool {
+    snap.reviews.iter().any(|r| r.state == State::Open)
+}
+
+fn republish(now_ms: u64) -> Effect {
+    Effect::Request(request(
+        REPUBLISH,
+        format!("{NAME}:republish:{now_ms}"),
+        String::new(),
+        OPEN_DEADLINE_MS,
+    ))
 }
 
 /// Each live review past the stale age, with its line.
@@ -134,14 +161,17 @@ fn due_at(cfg: &Config, snap: &Snapshot, now_ms: u64) -> Option<u64> {
         .min()
 }
 
-/// What the topics hold after a look: the stale reviews, and a failed open while the next review
-/// is still owed.
+/// What the topics hold after a look: the stale reviews, a failed open while the next review is
+/// still owed, and a failed republish while a review is still open.
 fn standing(cfg: &Config, watch: &Watching, snap: &Snapshot, now: u64) -> Vec<Standing> {
     let owed = snap.blocker.is_none() && now >= snap.due_at;
     let failed = watch
         .held
         .iter()
-        .filter(|h| owed && h.id.starts_with(OPEN_FAILED))
+        .filter(|h| {
+            owed && h.id.starts_with(OPEN_FAILED)
+                || any_open(snap) && h.id.starts_with(REPUBLISH_FAILED)
+        })
         .cloned();
     stale(cfg, snap, now)
         .map(|(n, line)| watch.kept(&format!("stale/{n}"), &format!("cr-{n:03}"), || line))
@@ -149,17 +179,17 @@ fn standing(cfg: &Config, watch: &Watching, snap: &Snapshot, now: u64) -> Vec<St
         .collect()
 }
 
-/// What the topics hold after an open ended: `failure` replaces whatever the last one said.
-fn after_open(watch: &Watching, failure: Option<(&str, &str)>) -> Vec<Standing> {
+/// What the topics hold after an act ended: `failure` replaces whatever `kind` last said.
+fn after_act(watch: &Watching, kind: &str, failure: Option<(&str, &str)>) -> Vec<Standing> {
     let mut held: Vec<Standing> = watch
         .held
         .iter()
-        .filter(|h| !h.id.starts_with(OPEN_FAILED))
+        .filter(|h| !h.id.starts_with(kind))
         .cloned()
         .collect();
     held.extend(
         failure.map(|(why, line)| {
-            watch.kept(&digest_id(OPEN_FAILED, why), "all", || line.to_string())
+            watch.kept(&digest_id(kind, why), "all", || line.to_string())
         }),
     );
     held
@@ -205,11 +235,64 @@ impl Decide {
                 OPEN_DEADLINE_MS,
             )));
         }
+        if next.landed && !next.republishing {
+            next.landed = false;
+            if any_open(snap) {
+                next.republishing = true;
+                effects.push(republish(now_ms));
+            }
+        }
         effects.extend(change.map(Effect::Publish));
         Decision {
             effects,
             carry: next,
             next_wake_ms: due_at(cfg, snap, now_ms),
+        }
+    }
+
+    fn republished(
+        &self,
+        input: &Input<'_, Carry, Config>,
+        outcome: &Outcome,
+    ) -> Decision<Carry> {
+        let (carry, now_ms) = (input.carried, input.now_ms);
+        let mut next = Carry {
+            republishing: false,
+            ..carry.clone()
+        };
+        let why = match outcome {
+            Outcome::Succeeded(_) => None,
+            Outcome::Failed(why) => Some(why.trim()),
+            Outcome::TimedOut {
+                lost_at_restart: false,
+            } => Some("timed out"),
+            // It never ran to an answer, so the landing is still unchecked.
+            Outcome::TimedOut { .. } | Outcome::Shadowed => {
+                next.landed = true;
+                return Decision {
+                    effects: vec![],
+                    carry: next,
+                    next_wake_ms: None,
+                };
+            }
+        };
+        let line = why.map(|w| format!("cr republish failed: {w}"));
+        let change = next.watch.pass(
+            NAME,
+            after_act(&carry.watch, REPUBLISH_FAILED, why.zip(line.as_deref())),
+            now_ms,
+        );
+        let mut effects: Vec<Effect> = change.map(Effect::Publish).into_iter().collect();
+        // A landing that arrived while this one ran may be newer than what it read.
+        if next.landed {
+            next.landed = false;
+            next.republishing = true;
+            effects.push(republish(now_ms));
+        }
+        Decision {
+            effects,
+            carry: next,
+            next_wake_ms: None,
         }
     }
 
@@ -220,7 +303,7 @@ impl Decide {
             next.failures = 0;
             let change = next
                 .watch
-                .pass(NAME, after_open(&carry.watch, None), now_ms);
+                .pass(NAME, after_act(&carry.watch, OPEN_FAILED, None), now_ms);
             let mut effects = vec![Effect::Publish(report(NAME, &staged_line(out), now_ms))];
             effects.extend(change.map(Effect::Publish));
             return Decision {
@@ -241,7 +324,11 @@ impl Decide {
         };
         let change = retry
             .watch
-            .pass(NAME, after_open(&carry.watch, Some((why, &line))), now_ms);
+            .pass(
+            NAME,
+            after_act(&carry.watch, OPEN_FAILED, Some((why, &line))),
+            now_ms,
+        );
         Decision {
             effects: change.map(Effect::Publish).into_iter().collect(),
             carry: retry,
@@ -256,6 +343,7 @@ impl Decider for Decide {
     type Config = Config;
 
     const WATCHES: &'static [Watch] = &[Watch::UnderTo(Root::Run, "cr", 1)];
+    const TOPICS: &'static [&'static str] = &["ref/@land"];
 
     fn min_gap_ms(config: &Config) -> u64 {
         config.interval_ms
@@ -275,18 +363,20 @@ impl Decider for Decide {
     fn decide(&self, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
         let carry = input.carried;
         let Event::Answered { asked, outcome } = input.event else {
+            let mut next = carry.clone();
+            next.landed |= a_ref_moved(input.delivered);
             return Decision {
                 effects: vec![Effect::Probe(request(
                     OBSERVE,
                     String::new(),
                     conditions::asked_with(
-                        serde_json::to_value(carry).unwrap_or_default(),
+                        serde_json::to_value(&next).unwrap_or_default(),
                         NAME,
                         &carry.watch.published,
                     ),
                     OBSERVE_DEADLINE_MS,
                 ))],
-                carry: carry.clone(),
+                carry: next,
                 next_wake_ms: None,
             };
         };
@@ -310,6 +400,7 @@ impl Decider for Decide {
                 Err(_) => unchanged(carry),
             },
             (OPEN, outcome) => self.opened(input, outcome),
+            (REPUBLISH, outcome) => self.republished(input, outcome),
             _ => unchanged(carry),
         }
     }

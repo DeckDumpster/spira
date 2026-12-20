@@ -5,7 +5,7 @@ from the draw to its recorded findings. Reviewing a diff shows only what changed
 code, weighted towards what is unreviewed, heavily depended on and frequently changed, rotates through
 different kinds of unit, and makes each draw reproducible from a seed. The review itself is read in the
 Margin reader, an external web application for commenting on documents. `cr` is run by hand by the
-operator's session; no unit or other program starts it. It calls git on the home repository, the Margin
+operator's session, and by `cr-cadence` to stage and republish reviews. It calls git on the home repository, the Margin
 reader through `margin-client`, the lifecycle store's content verbs, and the test registry.
 
 ## Interface
@@ -18,6 +18,7 @@ One program. Arguments are named; a bare positional is refused.
 | `cr count --regex <re> [--path <glob>]... [--limit <n>] [--json]` | Count matching code lines at the landing ref, with a bounded list of sites |
 | `cr open [--count <N>] [--aim <X>] [--seed <n>] [--scheduled]` | Stage N units as numbered reviews; makes no reader call |
 | `cr seal --review <NNN>` | Read the session's own review as JSON on standard input, post the collection to the reader, print its URL |
+| `cr republish` | Move each open review whose unit changed at the landing ref to that commit; close one whose unit is no longer drawn |
 | `cr unseal --review <NNN>` | Record the review as published once the reader shows the operator's Publish |
 | `cr close --review <NNN>` | Close the collection, append the ledger's close row, mark the review closed |
 | `cr thread --review <NNN> --thread <id>` | Print a thread's file, line range, surrounding source and comments |
@@ -55,7 +56,7 @@ Configuration keys:
 
 | Path | Format |
 |---|---|
-| `<run>/cr/<NNN>/review.json` | The review's record: number, kind (scheduled or on-demand), state, unit, source commit, collection |
+| `<run>/cr/<NNN>/review.json` | The review's record: number, kind (scheduled or on-demand), state, unit, source commit (and the one it opened at, once moved), collection, and why `cr` closed it |
 | `<run>/cr/<NNN>/sealed.json`, `cover.json` | The sealed review's two halves and its cover prose, stored with their hashes |
 | `<run>/cr/<NNN>/progress.json` | Which posts to the reader have already succeeded, so a rerun of `seal` resumes |
 | `<run>/cr/<NNN>/findings.jsonl` | One recorded verdict per line |
@@ -123,6 +124,15 @@ A review moves through four states: `staged`, `open`, `published`, `closed`.
 
 A sealed review is never replaced: a second `seal` with different comments or cover is refused, while one
 with the same input resumes from `progress.json`.
+
+A landing that changes a file of an open review's unit moves the review (`cr republish`, run by
+`cr-cadence` when a landing ref moves). The reader takes a new version of each changed file, and the
+cover note is rebuilt under a note naming the commits that touched the unit's files since the review
+opened. The reader carries every thread, held ones included, onto the new version; one whose line
+changed or went is kept and marked, and a sealed note so marked is listed and left out of the score.
+`sealed.json` is not rewritten. A removed file is posted empty; a file that joins the unit is named in
+the note but not shown, since the reader's collections take no new documents. A unit no longer drawn
+closes its review, with the reason on the collection. Staged, published and closed reviews do not move.
 
 Only a review closed as published counts a file as reviewed. `status` reports coverage (the share of files a
 published review has reached, by area and by kind, the oldest never-reviewed files and the files changed

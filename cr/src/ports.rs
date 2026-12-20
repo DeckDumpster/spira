@@ -308,6 +308,7 @@ pub struct FixtureTree {
     removed: Vec<RemovedTest>,
     renames: HashMap<String, BTreeMap<String, String>>,
     changed: HashMap<(String, String), u32>,
+    past: BTreeMap<String, FixtureTree>,
 }
 
 impl FixtureTree {
@@ -316,6 +317,12 @@ impl FixtureTree {
             commit_id: commit_id.to_string(),
             ..Default::default()
         }
+    }
+
+    /// An earlier commit [`SourceTree::at`] can answer for.
+    pub fn with_past(mut self, past: FixtureTree) -> Self {
+        self.past.insert(past.commit_id.clone(), past);
+        self
     }
 
     pub fn with_file(mut self, path: &str, text: &str) -> Self {
@@ -409,6 +416,8 @@ impl SourceTree for FixtureTree {
     fn at(&self, commit: &str) -> Result<Box<dyn SourceTree>, String> {
         if commit == self.commit_id {
             Ok(Box::new(self.clone()))
+        } else if let Some(past) = self.past.get(commit) {
+            Ok(Box::new(past.clone()))
         } else {
             Err(format!(
                 "the fixture tree holds commit {} only, not {commit}",

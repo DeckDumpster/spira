@@ -100,6 +100,9 @@ pub fn thread(number: u32, id: &str, ports: &Ports) -> Outcome {
         );
     }
     let mut out = format!("{path}:{first}-{last}\n");
+    if t.changed {
+        out.push_str("(written on code that has since changed)\n");
+    }
     match code_block(&r, &path, first, last, ports) {
         Ok(code) => out.push_str(&code),
         Err(e) => out.push_str(&format!("(code unavailable: {e})\n")),

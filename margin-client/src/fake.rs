@@ -153,6 +153,7 @@ impl FakeMargin {
                 id: id.clone(),
                 document,
                 anchor,
+                changed: false,
                 comments: vec![first],
             },
         ));
@@ -258,6 +259,7 @@ impl Margin for FakeMargin {
                         id: id.clone(),
                         document,
                         anchor: anchor.clone(),
+                        changed: false,
                         comments: vec![comment],
                     },
                 ));
@@ -349,5 +351,90 @@ impl Margin for FakeMargin {
         self.gate("PATCH /api/collections/{id}")?;
         self.0.borrow_mut().closed.push(collection.to_string());
         Ok(())
+    }
+
+    fn post_version(&self, document: &str, text: &str) -> Result<u64, String> {
+        let route = "POST /api/documents/{doc_id}/versions";
+        self.gate(route)?;
+        let mut s = self.0.borrow_mut();
+        let was = s.latest(document);
+        let old = s
+            .texts
+            .get(&(document.to_string(), was))
+            .cloned()
+            .ok_or_else(|| not_found(route, "not found"))?;
+        s.texts
+            .insert((document.to_string(), was + 1), text.to_string());
+        carry(&mut s.threads, document, &old, text, was + 1);
+        Ok(was + 1)
+    }
+
+    fn amend(&self, collection: &str, cover: &str, source: &Source) -> Result<(), String> {
+        let route = "PATCH /api/collections/{id}";
+        self.gate(route)?;
+        let mut s = self.0.borrow_mut();
+        let c = s
+            .collections
+            .iter_mut()
+            .find(|c| c.id == collection)
+            .ok_or_else(|| not_found(route, "not found"))?;
+        c.cover = cover.to_string();
+        c.source = Some(source.clone());
+        Ok(())
+    }
+}
+
+/// For each old line, the new line it survives at unchanged: a longest common subsequence.
+fn line_map(old: &[&str], new: &[&str]) -> Vec<Option<u32>> {
+    let mut len = vec![vec![0u32; new.len() + 1]; old.len() + 1];
+    for i in (0..old.len()).rev() {
+        for j in (0..new.len()).rev() {
+            len[i][j] = if old[i] == new[j] {
+                len[i + 1][j + 1] + 1
+            } else {
+                len[i + 1][j].max(len[i][j + 1])
+            };
+        }
+    }
+    let mut map = vec![None; old.len()];
+    let (mut i, mut j) = (0, 0);
+    while i < old.len() && j < new.len() {
+        if old[i] == new[j] {
+            map[i] = Some(j as u32 + 1);
+            i += 1;
+            j += 1;
+        } else if len[i + 1][j] >= len[i][j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    map
+}
+
+/// The reader's rule for a line comment: it follows its surviving lines, and one with none left
+/// sits at the nearest earlier survivor, marked.
+fn carry(threads: &mut [(String, Thread)], document: &str, old: &str, new: &str, version: u64) {
+    let (old, new): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
+    let map = line_map(&old, &new);
+    let at = |line: u32| map.get(line as usize - 1).copied().flatten();
+    for (_, t) in threads {
+        if t.document.id != document || t.document.version + 1 != version {
+            continue;
+        }
+        t.document.version = version;
+        let range = t.anchor.first..=t.anchor.last;
+        match (range.clone().find_map(at), range.clone().rev().find_map(at)) {
+            (Some(first), Some(last)) => {
+                t.anchor.first = first;
+                t.anchor.last = last;
+            }
+            _ => {
+                let near = (1..t.anchor.first).rev().find_map(at).unwrap_or(1);
+                t.anchor.first = near;
+                t.anchor.last = near;
+                t.changed = true;
+            }
+        }
     }
 }

@@ -12,6 +12,7 @@ pub mod ledger;
 pub mod pick;
 pub mod ports;
 pub mod record;
+pub mod republish;
 pub mod review;
 pub mod rustsrc;
 pub mod thread;

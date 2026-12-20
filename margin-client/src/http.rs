@@ -168,6 +168,8 @@ struct WireThread {
     version_id: i64,
     first_line: u32,
     last_line: u32,
+    #[serde(default)]
+    carry_state: Option<String>,
     comments: Vec<WireComment>,
 }
 
@@ -246,6 +248,7 @@ impl Resolver<'_> {
             id: t.id,
             document,
             anchor,
+            changed: t.carry_state.is_some_and(|s| s != "placed"),
             comments,
         })
     }
@@ -367,6 +370,24 @@ impl Margin for HttpMargin {
             "PATCH",
             &format!("{API}/collections/{collection}"),
             Some(&json!({"state": "closed"})),
+        )
+        .map(|_| ())
+    }
+
+    fn post_version(&self, document: &str, text: &str) -> Result<u64, String> {
+        let made: WireVersion = self.quick(
+            "POST",
+            &format!("{API}/documents/{document}/versions"),
+            Some(&json!({"text": text})),
+        )?;
+        Ok(made.number)
+    }
+
+    fn amend(&self, collection: &str, cover: &str, source: &Source) -> Result<(), String> {
+        self.quick::<Value>(
+            "PATCH",
+            &format!("{API}/collections/{collection}"),
+            Some(&json!({"cover_note": cover, "source": source})),
         )
         .map(|_| ())
     }
