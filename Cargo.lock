@@ -687,6 +687,8 @@ dependencies = [
 name = "design-review"
 version = "0.1.0"
 dependencies = [
+ "deciders",
+ "mail",
  "runtime",
  "serde",
  "serde_json",

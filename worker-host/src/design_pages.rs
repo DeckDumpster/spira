@@ -8,7 +8,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use deciders::design_asks::{Observed, Page, Wanted};
+use deciders::design_asks::{artifact_urls, Observed, Page, Wanted};
 
 const WORK_BEAD_HEADER: &str = "X-Spira-Work-Bead: ";
 
@@ -72,20 +72,6 @@ fn frontmatter(text: &str, key: &str) -> String {
         }
     }
     String::new()
-}
-
-fn artifact_urls(text: &str) -> Vec<String> {
-    const PREFIX: &str = "https://claude.ai/artifact/";
-    text.match_indices(PREFIX)
-        .map(|(i, _)| {
-            let id: String = text[i + PREFIX.len()..]
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
-                .collect();
-            format!("{PREFIX}{id}")
-        })
-        .filter(|u| u.len() > PREFIX.len())
-        .collect()
 }
 
 /// Each mail naming a work bead, with the beads it names, in mailbox order: every `new/` then
