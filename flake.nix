@@ -62,6 +62,7 @@
             docker-client # the client testenv runs tiers through when SPIRA_CONTAINER_BACKEND is docker; the daemon is the host's
             mosquitto     # 2.1.2 — the harness's MQTT broker (systemd/spira-broker.service)
             jq
+            uv                # builder sessions on Python repositories run their documented tests with it
             zstd
             sccache
             cargo-nextest     # the gate's unit tier runs one process per test (round-vm/ami-setup.sh pins the round image's)

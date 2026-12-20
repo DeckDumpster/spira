@@ -122,6 +122,13 @@ fn a_rune_naming_a_workspace_binary_outside_model_bins_is_caught() {
 fn every_binary_a_rune_declares_is_a_workspace_binary() {
     let root = spira_config::resolve::checkout_root_for_process().unwrap();
     let bins = workspace_bins(&root);
+    let flake = fs::read_to_string(root.join("flake.nix")).unwrap();
+    let pinned = |bin: &str| {
+        flake
+            .lines()
+            .any(|l| l.split_whitespace().next() == Some(bin))
+    };
+    assert!(!pinned("no-such-tool") && pinned("uv"));
     let mut declared = 0;
     for e in fs::read_dir(root.join("spira/runes")).unwrap() {
         let name = e.unwrap().file_name().to_string_lossy().into_owned();
@@ -131,8 +138,8 @@ fn every_binary_a_rune_declares_is_a_workspace_binary() {
         for bin in declared_bins(&root, persona) {
             declared += 1;
             assert!(
-                bins.contains(&bin),
-                "{name} declares `{bin}`, which nothing builds"
+                bins.contains(&bin) || pinned(&bin),
+                "{name} declares `{bin}`, which nothing builds or pins in flake.nix"
             );
         }
     }
@@ -153,9 +160,9 @@ fn store_verbs(src: &str) -> BTreeSet<String> {
 
 #[test_id(tbq4e7m)]
 #[test]
-fn the_builder_gets_edda_alone_and_edda_asks_the_store_only_to_read() {
+fn the_builder_gets_edda_and_uv_alone_and_edda_asks_the_store_only_to_read() {
     let root = spira_config::resolve::checkout_root_for_process().unwrap();
-    assert_eq!(declared_bins(&root, "builder"), ["edda"]);
+    assert_eq!(declared_bins(&root, "builder"), ["edda", "uv"]);
     assert!(tools_of("builder").iter().any(|t| t == "Bash"));
     let mut verbs = BTreeSet::new();
     for f in ["store.rs", "main.rs"] {

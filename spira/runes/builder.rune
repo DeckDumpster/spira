@@ -90,8 +90,8 @@ RUNE_HEARTBEAT_SECONDS=30
 
 RUNE_TOOLS="Bash,Read,Edit,Write,Glob,Grep,TodoWrite,Agent,WebFetch"
 
-# The one release tool this session gets by name beside `work`: edda, a read of the store's history.
-RUNE_BINS="edda"
+# Tools this session gets by name beside `work`: edda (a read of the store's history) and uv (pinned in spira-env), the runner Python repositories document.
+RUNE_BINS="edda,uv"
 RUNE_PROJECT_INSTRUCTIONS=repo
 
 # APPEND: the builder writes code, so Claude Code's default coding guidance belongs
