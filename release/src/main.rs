@@ -681,26 +681,6 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
         }
         "activate" | "rollback" => {
             let sc = RealSystemctl::from_env();
-            let backend = runtime::units::from_env(std::sync::Arc::new(runtime::ports::WallClock));
-            let units = backend
-                .as_ref()
-                .map(|b| b.units())
-                .map_err(ToString::to_string);
-            let gc = units.as_ref().map_err(Clone::clone).and_then(|u| {
-                let profile_bin = spira_config::process::cfg("SPIRA_NIX_PROFILE_BIN")?.into();
-                let run_dir = cfg
-                    .run
-                    .clone()
-                    .ok_or("no run directory: set spira.run (SPIRA_RUN)")?;
-                Ok::<_, String>(release::spira_env::Collector {
-                    units: u.as_ref(),
-                    profile_bin,
-                    run_dir,
-                })
-            });
-            let gc = gc
-                .map_err(|e| eprintln!("release: WARN: nix garbage will not be collected: {e}"))
-                .ok();
             let downtime = release::telemetry::endpoint().map(|e| {
                 release::downtime::Downtime::resolve(
                     spira_otel::metrics::MetricsSink::for_component(Some(&e), "spira-release"),
@@ -724,7 +704,6 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
                 channel_plugin: &activate::install_channel_plugin,
                 world: &release::sessions::run_world,
                 report: &|l| eprintln!("{l}"),
-                gc,
                 publisher: &|| spira_pub::Publisher::new("release"),
                 retained: &|filter| {
                     spira_pub::Retained::configured(filter, "release", &spira_config::process::cfg)?

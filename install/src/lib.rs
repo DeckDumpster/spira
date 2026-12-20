@@ -12,7 +12,6 @@
 extern crate spira_test_id;
 #[cfg(test)]
 mod cells;
-pub use release::spira_env::NIX_GC_UNIT_TASK;
 
 pub mod adapter;
 pub mod bdi_drift;

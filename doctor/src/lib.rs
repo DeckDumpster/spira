@@ -200,7 +200,11 @@ pub fn run(w: &dyn World) -> i32 {
         },
         Section {
             title: "spira-env",
-            lines: check_spira_env(w),
+            lines: {
+                let mut v = check_spira_env(w);
+                v.extend(check_nix_min_free(w));
+                v
+            },
         },
         Section {
             title: "dangling links",
@@ -1808,4 +1812,36 @@ pub fn check_spira_env(w: &dyn World) -> Vec<Line> {
         }
     }
     out
+}
+
+/// Nothing collects the nix store on a schedule of ours; nix frees space itself when `min-free`
+/// is crossed, up to `max-free`. Reads only: the machine's nix.conf is the operator's.
+pub fn check_nix_min_free(w: &dyn World) -> Vec<Line> {
+    let dir = w
+        .env("NIX_CONF_DIR")
+        .filter(|d| !d.is_empty())
+        .unwrap_or_else(|| "/etc/nix".into());
+    let path = Path::new(&dir).join("nix.conf");
+    let text = w.read_file(&path).unwrap_or_default();
+    let set = |key: &str| {
+        text.lines().any(|l| {
+            l.split_once('=')
+                .is_some_and(|(k, v)| k.trim() == key && !v.trim().is_empty())
+        })
+    };
+    let missing: Vec<&str> = ["min-free", "max-free"]
+        .into_iter()
+        .filter(|k| !set(k))
+        .collect();
+    if missing.is_empty() {
+        return vec![ok(format!("{} sets min-free and max-free", path.display()))];
+    }
+    vec![warn(
+        format!(
+            "{} does not set {}: nothing frees the nix store when the disk runs short",
+            path.display(),
+            missing.join(" or ")
+        ),
+        "Add to it, with sizes in bytes that suit the disk:\nmin-free = <bytes>\nmax-free = <bytes>",
+    )]
 }

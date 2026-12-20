@@ -234,8 +234,6 @@ pub struct Ctx<'a> {
     pub channel_plugin: &'a dyn Fn(&Config, &str) -> Result<(), String>,
     /// Runs a release's `world` with these arguments: [`crate::sessions::run_world`].
     pub world: &'a World<'a>,
-    /// Collects the envs a switch supersedes; `None` collects nothing.
-    pub gc: Option<spira_env::Collector<'a>>,
     /// The publisher `release/active` goes out on, built only once an activation stands.
     pub publisher: &'a dyn Fn() -> Result<spira_pub::Publisher, spira_pub::PubError>,
     /// The broker's retained values under a filter, read once an activation stands.
@@ -544,23 +542,6 @@ fn build_env(ctx: &Ctx, rel: &Path, sha: &str) -> Result<Option<spira_env::Built
         ),
     }
     Ok(Some(built))
-}
-
-/// Starts the background collection when the switch replaced the env. Never fails the switch.
-fn collect_superseded_env(ctx: &Ctx, env: Option<&spira_env::Built>, rel: &Path) {
-    let replaced = env.and_then(spira_env::Built::replaced).is_some();
-    let (true, Some(gc)) = (replaced, ctx.gc.as_ref()) else {
-        return;
-    };
-    let home = match ctx.cfg.home() {
-        Ok(h) => h,
-        Err(e) => return eprintln!("release: WARN: nix garbage will not be collected: {e}"),
-    };
-    let plan = spira_env::GcPlan::for_release(&gc.profile_bin, &gc.run_dir, rel);
-    match spira_env::collect_nix_garbage(gc.units, &plan, &home.join(spira_config::SPIRA_ENV_REL)) {
-        Ok(name) => eprintln!("release: started nix garbage collection as {name}"),
-        Err(w) => eprintln!("release: WARN: {w}"),
-    }
 }
 
 /// Switch the running system onto release `sha`: render and install units, swap
@@ -1083,8 +1064,6 @@ fn switch(
             failed.join("\n  ")
         ));
     }
-    // Past the last undo: a collection started sooner could remove an env an undo links back to.
-    collect_superseded_env(ctx, env.as_ref(), &rel);
     revive_failed(ctx, &mut watch, &mut out);
     out.unlinked = remove_dangling_bin_links(ctx);
     for s in units::path_shadows(&cfg.unit_dir, &rel, &cfg.releases) {
