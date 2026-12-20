@@ -64,6 +64,8 @@ pub const OBSERVE_DEADLINE_MS: u64 = 30_000;
 const VERDICT_LEG_ACTOR: &str = "verdict";
 /// A judgement or settling leg's cap (the contract's unverified 600 s): none has a `unit.ran` by then, it is over.
 pub const JUDGEMENT_CAP_MS: u64 = 600_000;
+/// How long the reconciler has to record a pushed batch's landing: eight times the slowest on record.
+pub const LAND_DEADLINE_MS: u64 = 600_000;
 
 pub const ACTS: &[(&str, u64)] = &[
     (PUSH, 60_000),
@@ -485,6 +487,18 @@ pub struct RepoCarry {
     /// The actions taken on the batch's waits, so one is not repeated on unchanged inputs.
     #[serde(default)]
     pub acted: Vec<Acted>,
+    /// A push whose land the store refused: told only if the batch is still open by the deadline.
+    #[serde(default)]
+    pub unlanded: Option<Unlanded>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unlanded {
+    /// The batch, as `id:version`.
+    pub batch: String,
+    pub head: String,
+    pub why: String,
+    pub since_ms: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -963,7 +977,25 @@ impl Machine<'_> {
         }
     }
 
+    fn check_unlanded(&mut self, repo: &Repo) {
+        let Some(u) = self.rc.unlanded.clone() else {
+            return;
+        };
+        if repo.open_batch.as_ref().map(id_of).as_deref() != Some(u.batch.as_str()) {
+            self.rc.unlanded = None;
+        } else if self.now_ms.saturating_sub(u.since_ms) >= LAND_DEADLINE_MS {
+            self.rc.unlanded = None;
+            let id = u.batch.split(':').next().unwrap_or(&u.batch);
+            self.notify(
+                format!("batch {id} pushed but not landed on the store"),
+                u.why,
+                &u.head,
+            );
+        }
+    }
+
     fn observe_batch(&mut self, policy: &Policy, repo: &Repo, batches_on_store: bool) {
+        self.check_unlanded(repo);
         if self.rc.state == State::Judging {
             // The leg's end arrives as its own `unit.ran` (`on_ran`); none by the cap is a failure.
             if self.now_ms.saturating_sub(self.rc.leg_at_ms) > JUDGEMENT_CAP_MS {
@@ -1417,11 +1449,12 @@ impl Machine<'_> {
             (State::Landing, LAND) => {
                 self.go(Trigger::EffectFailed);
                 if !s.armed {
-                    self.notify(
-                        format!("batch {} pushed but not landed on the store", s.batch),
-                        body.trim().to_string(),
-                        &s.head,
-                    );
+                    self.rc.unlanded = self.rc.batch.clone().map(|batch| Unlanded {
+                        batch,
+                        head: s.head.clone(),
+                        why: body.trim().to_string(),
+                        since_ms: self.now_ms,
+                    });
                 }
                 self.rc.batch = None;
             }
@@ -1570,8 +1603,9 @@ pub fn next_due(carry: &Carry, now_ms: u64) -> Option<u64> {
                 (*last == rc.batch && rc.batch.is_some()).then_some(at + CADENCE_MS)
             };
             let waiting = rc.waiting.as_ref().and_then(|w| w.look_ms);
+            let unlanded = rc.unlanded.as_ref().map(|u| u.since_ms + LAND_DEADLINE_MS);
             let fault = spaced(&rc.fault_batch, rc.fault_at_ms);
-            [running, retry, fault, waiting]
+            [running, retry, fault, waiting, unlanded]
         })
         .flatten()
         .filter(|at| *at > now_ms)
