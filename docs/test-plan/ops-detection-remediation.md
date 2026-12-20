@@ -7,8 +7,8 @@ branch became a shared catch-all across five beads and was never merged — see
 differs from its draft.
 
 Subjects: `incident.sh`, `census.sh` (and the `cluster.py`/`cluster_merge.py`/`covers.py` files it
-calls), a retired persona program + a retired persona, the `heimdall.watch` task + the `heimdall` library,
-`strand.sh` + `strand-classify.py`, `watchtower.sh`, a retired persona,
+calls), the `heimdall.watch` task + the `heimdall` library,
+`strand.sh` + `strand-classify.py`, `watchtower.sh`,
 `cockpit.sh livelock` + `strand close-reason`.
 
 ---
@@ -40,12 +40,10 @@ Every finding goes through `incident.sh`, whose intake contract is:
 - At `SPIRA_FENRIR_AT` recurrences the incident escalates once, unless the ref is exempt.
 
 The census ranks failure classes by distinct beads since a watermark. A remedy that has not
-landed suppresses its class. a retired persona is triggered by a landing count or a time gap, and it
-must not blind its own window.
+landed suppresses its class.
 
 Mechanical remedies are applied idempotently, and a dry run reports without writing: the
-a retired persona sweep (and its refusal to close a bead as "unwanted"); a retired persona's mutation fence, staged
-shadow→act per class; hold liveness witnesses.
+hold liveness witnesses.
 
 ---
 
@@ -118,8 +116,6 @@ Gaps opened by the original analysis, and their current state:
 4. **G4 (`_counter_events_query` fails open to `0`, not `?`)** — still open. Filed
    standalone as `sp-b5blz` (a product defect, not a test gap — the area plan's own
    instruction is not to fix a gap-exposed defect silently inside a test-plan bead).
-5. **G5 (a retired persona's two tautological exit-code assertions)** — closed, landed in
-   Concierge round 37 independently of this bead's branch.
 6. **G6 (strand partition filtering untested)** — still open (`sp-fhzib.4`).
 7. **G7 (dwarf teardown ordering)** — out of this area's scope; belongs to
    dwarf-execution, cross-referenced only.
@@ -146,7 +142,7 @@ and the projected post-verdict total (320 s, −77%) are `sp-fhzib`'s own analys
 repeated here verbatim — most of the files that baseline priced no longer exist in their
 priced form (`sp-fhzib.2`/`.3` already deleted or rewrote a third of them). What this bead
 measures is its own slice; see §8 for the before/after this bead is directly responsible
-for. The remaining lever — `sp-fhzib.4`'s a retired persona
+for. The remaining lever — `sp-fhzib.4`'s
 demotions — is unmeasured until that bead lands, since none of its file changes
 are on `main`.
 

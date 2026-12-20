@@ -34,7 +34,7 @@ Library: `run`, `split_remedies`, the `ports::World` trait, `real::Real` (the li
 
 ## State it owns
 
-None. It reads `<run>/census.watermark`, an epoch time an operator or session may write.
+None. It reads `<run>/census.watermark`, an epoch time an operator may write.
 
 ## How it works
 

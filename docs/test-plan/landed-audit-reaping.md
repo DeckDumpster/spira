@@ -203,7 +203,7 @@ Verdict key: **KEEP** · **MERGE-INTO** · **DEMOTE-TO-T1** · **DELETE** · **S
 | check2-reclaim | KEEP (move area) | 7 | unchanged |
 | dependents: T1 classification + one seed | T1 + T3 | 8 | 18 s at 5 reseeds, down to 1 |
 
-Sum: 1+2+15+2+4+3+2+9+2+7+8 = **55 s**. That rounds to about **57 s** with 2 s allowed for the trigger rows added to a retired persona, and it also retires test-delivers-parity (1 s, another area).
+Sum: 1+2+15+2+4+3+2+9+2+7+8 = **55 s**. That rounds to about **57 s**, and it also retires test-delivers-parity (1 s, another area).
 
 **Net saving ≈ 402 suite-seconds (−88%).** Of that, 334 → 18 s comes from CHECK 5 alone (decide 1 + search 2 + integration 15). Only one suite in the area (`test-check5.sh`) needs real bd for the audit. What the real-bd runs are then for is the `bd list` field-shape contract and the Hel→CHECK 5 label handoff, not re-proving decision logic.
 

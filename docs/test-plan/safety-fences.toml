@@ -124,7 +124,7 @@ bead = "sp-ugnv1x"
 [[use_case]]
 id = "UC-safety-fences-30"
 tier = "T0"
-statement = "persona tool lists: a retired persona names no bare `Bash`; its list names its diagnostics and no mutation (rm, `systemctl start/stop/restart`, `git branch -D`, destructive bd). Their sessions skip permissions, so the list refuses nothing"
+statement = "persona tool lists: none names a bare `Bash`; its list names its diagnostics and no mutation (rm, `systemctl start/stop/restart`, `git branch -D`, destructive bd). Their sessions skip permissions, so the list refuses nothing"
 
 [[use_case]]
 id = "UC-safety-fences-32"

@@ -181,7 +181,7 @@ Every seam below turns a full `dwarf.sh` or `sentinel.sh` run on a real Dolt sto
 ```
 poison 304 + requeue 294 + requeue-cap-accept 235 + poison-edge 228 + requeue-cap 213
 + poison-ask 179 + timeout 156 + check4-events 127 + check4-batch 103 + ops-closing 102   = 1,941
-+ dwarf-verdict 77 + slay 60 + eviction-race 43 + a retired persona 36 + dwarf-ledger 36
++ dwarf-verdict 77 + slay 60 + eviction-race 43 + dwarf-ledger 36
 + dwarf-resume 33 + dwarf-prod-dirty 33 + thrash 30 + attempts 30 + dwarf-wiki-dirty 28
 + prompt-layers 23 + world-stop 20 + gate-close-silent 16 + dwarf-exit 16
 + yield-headless 15 + presession-death 15 + operator-wait 14 + decision-blocked 11
@@ -360,7 +360,7 @@ bead's own dependencies (sp-eq8a4.2.1-.2.5) build — `dwarf_disposition`, `hb_t
 `close_verdict`/`delivers_verdict`, `check4_decide`, the brief-render and rune-schema seams —
 and each of the five files those commits touch (`test-attempts.sh`, `test-check4-events.sh`,
 the retired timeout suite, `test-dwarf-prompt-layers.sh`, the retired rune-project-instructions suite,
-`the retired ops-closing suite`, a retired persona, `spira/lib.sh` itself) is also
+`the retired ops-closing suite`, `spira/lib.sh` itself) is also
 touched by one of those branches. All five beads show closed via `bd show`, but closed is
 not landed: `git merge-base --is-ancestor <branch-tip> origin/main` says no for all five branch
 tips as of 2026-09-25, and each closed with "no gate ran or finished for this branch." Doing
@@ -435,7 +435,7 @@ slices actually left behind, rather than the pre-seam tree sp-eq8a4.2.6 saw:
   substitution wired through a live rune), which the T1 table cannot stand in for — the
   T1/e2e split this test plan asks for elsewhere, not a leftover copy. Likewise D14: the
   four files named (test-dwarf-prompt-layers.sh, the retired rune-project-instructions suite,
-  the retired ops-closing suite, a retired persona) each assert a *different* RUNE_*
+  the retired ops-closing suite) each assert a *different* RUNE_*
   knob using a similar grep idiom, not the same fact twice; there was no duplicate assertion
   left to collapse into a lint. Building one anyway would be an abstraction with no
   coverage gain.
@@ -601,12 +601,12 @@ still proves what its name says. `sweep.rs`'s own call — a third seam call to
 after the port — is native now too (`decide::session_outcome` over
 `ledger::trace_segment`).
 
-## 16. Wave 4.34: trace/heartbeat (P), a retired persona claims and bead-named paths (Q), the
+## 16. Wave 4.34: trace/heartbeat (P), bead-named paths (Q), the
     dwarf-session tsd row (sp-27d3d)
 
 The trace/heartbeat family's live functions — `trace_last`, `trace_stats`, `trace_tail`,
 `dwarf_fuse_minutes`, `dwarf_lease_minutes`, `wiki_write_paths`, `wiki_commit_paths` — plus
-the brief/memories family's dwarf-owned pair (a retired persona, `bead_named_paths`)
+the brief/memories family's dwarf-owned pair (`bead_named_paths`)
 and the dwarf half of the tsd producers (`_tsd_dwarf_session`) are ported into `dwarf::trace`
 and deleted from lib.sh. `attempt_trace` itself (family P) stays in lib.sh: `capacity_reset_at`
 (family K, unported) still calls it, so it is not yet dead. `_tsd_kv_field` (family AC) is
@@ -646,9 +646,6 @@ every removed row becomes a `dwarf::trace` unit test):
   `trace::tests::wiki_commit_paths_selects_own_dirty_writes_never_tasks_md`. T3, a whole-run
   test against the real `dwarf` binary, is untouched — it does not care whether the family
   lives in bash or Rust.
-- a retired persona — T1 (a retired persona via a bash sourcing shim)
-  moved to `trace::tests::a retired persona T3, the same shape as above, is
-  untouched.
 - `test-cockpit-fuse.sh` — Part 4 (`trace_tail`'s turn-boundary rendering, via a bash
   sourcing shim) moved to `trace::tests::trace_tail_renders_result_as_a_turn_index_not_session_ended`.
   Parts 1-3 and 5, which drive the real `cockpit-collect probe now` binary and the `health`
@@ -659,7 +656,7 @@ dedicated bash suite at all (covered only incidentally through the whole-run sui
 so their first direct tests are new rows in `dwarf/src/trace.rs` rather than ported ones.
 
 `dwarf/src/seam.rs`'s allowlist drops `trace_last`, `dwarf_fuse_minutes`, `wiki_write_paths`,
-`wiki_commit_paths`, a retired persona, `bead_named_paths` and `_tsd_dwarf_session`,
+`wiki_commit_paths`, `bead_named_paths` and `_tsd_dwarf_session`,
 and gains one new entry, `spira_landref` (singular — the heartbeat's own base-ref lookup,
 replacing the whole `dwarf_fuse_minutes` bash function it used to call).
 

@@ -3,7 +3,7 @@
 Part of [[test-plan-2026-09-23]], section 5. Area id `safety-fences`; use-case ids are `UC-safety-fences-NN`.
 
 Primary files (21): test-dwarf-dirty-commit, test-dwarf-fence-bd-create, test-dwarf-fence, test-dwarf-worktree-guard, test-bd-close-unacked-guard, test-bd-delivers-label-guard, test-bd-remember-guard, test-bd-update-inflight-guard, test-branch-guard, test-focus-close-guard, test-host-reason, test-inventory, test-mail-fence, test-null-close-reason, test-ops-allowlist, the retired orphaned-assertion suite, test-ref-guard, test-scratch-fence, test-set-state-writers, test-spike, test-testenv-batch-fence.
-Secondary (4): a retired persona, test-schema-migration-guard, test-suite-state-fence, test-suite-state.
+Secondary (3): test-schema-migration-guard, test-suite-state-fence, test-suite-state.
 Sources: map/*.jsonl records for these 27 files, reduce/r0–r3 (agent-guardrails, agent-safety-fences, fences-and-guards), signals.tsv (main-push run 35947142904), and read-only reads of `spira/dwarf.sh`, `spira/hooks/*`, `spira/worktree-hooks.sh`, `spira/gate-spira.sh`, `brain/.claude/settings.json`.
 
 Dimension codes used below: **C** correctness, **FC** fail-closed, **O** observability (refusal names cause, remedy, override), **I** idempotency, **CFG** config-compat, **K** contract, **TI** test-integrity.
@@ -183,7 +183,7 @@ Costs are ci_secs from main-push run 35947142904. "T?" gives the current level a
 | test-spike | | **24** |
 | **Total** | | **174 suite-seconds** (≈1.8 % of the ~9,600 s main push) |
 
-Secondary files add 13 s (a retired persona 1, schema-migration-guard 3, suite-state-fence 4, suite-state 2). They are not counted above.
+Secondary files add 13 s (schema-migration-guard 3, suite-state-fence 4, suite-state 2). They are not counted above.
 
 **Projected after the verdicts** (primary scope):
 
@@ -242,8 +242,6 @@ silently (mail: "safety-fences: guard suites — narrow reading of V12/C4, confi
 correct").
 
 **Landed in this slice:**
-- **UC-safety-fences-31, gap 9:** fixed a retired persona's positive-control bug (the
-  `&& rc=1 || rc=$?` idiom accepted a wrongly-allowing fence as a pass).
 - **UC-safety-fences-25, D6:** deleted test-inventory.sh's "every shipped file passes
   inventory" row — gate-spira.sh:126 already runs `bash spira/inventory.sh` against the
   shipped tree on every landing; the mirrored re-run asserted nothing new, twice, on
@@ -287,8 +285,7 @@ sp-qvjzb's own landing rather than a separate bead here.
 **Suite-seconds, this slice only** (measured via `testenv-batch.sh`, not the full area —
 the consolidation that would realize section 7's 174→77s projection is entirely in the
 four follow-up beads above). test-inventory.sh: 3s → 2s (D6's duplicate row dropped).
-a retired persona: 1s → 3s (the positive-control fix does one more real subprocess
-call; cost is noise at this scale). test-exclude.sh: 0s → 1s (new coverage for a
+test-exclude.sh: 0s → 1s (new coverage for a
 previously untested fence, gap 4). Net for this slice: +1s, all of it new coverage for
 a gap rather than avoidable cost.
 
@@ -320,10 +317,8 @@ verdict on UC-32's partition rows — see below.
   persona's rune alone (the same one-line subshell `lib.sh`'s own `rune_get` uses),
   rather than sourcing all of `lib.sh` to read one variable. Its allow/deny table is now a
   shared function driven by a per-persona row list, extended from ops-only to `ops` and
-  a retired persona — the two personas UC-30's own requirement names.
-- **UC-31 / gap 11.** The 11 static conf/rune/brief grep rows in a retired persona
-  moved to a new a retired persona (T0); the behavioural shadow/act/eject rows stayed at
-  T1. The TI gap itself — `ops_allows`/`rune_allows` is a test-local reimplementation of
+  the other enforced personas.
+- **TI gap.** `ops_allows`/`rune_allows` is a test-local reimplementation of
   the Claude CLI's own `Bash(pattern)` matcher — is **not closed**: the CLI exposes no
   scriptable contract to check the reimplementation against, so the "single T2 contract
   check" half of the plan's proposal has no seam to attach to yet. What this slice did

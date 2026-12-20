@@ -1463,7 +1463,7 @@ mod tests {
 
     #[test_id(t3ej6ya)]
     #[test]
-    fn the_mender_brief_names_the_hold_verdict_verbs_and_its_allow_list_admits_them() {
+    fn the_mender_brief_names_the_hold_verdict_verbs() {
         let t = Tokens {
             single: vec![("REPO_NAME", "spira".into()), ("BEAD_ID", "sp-a".into())],
             ..Default::default()

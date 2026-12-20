@@ -8407,6 +8407,7 @@ mod tests {
     #[test_id(t57qmqd)]
     #[test]
     fn a_persona_may_not_run_a_verb_it_is_not_allowed() {
+        assert!(permitted("mender hold", Some("mender")).is_ok());
         let (code, msg) = permitted("mender hold", Some("builder")).unwrap_err();
         assert_eq!(code, REFUSED);
         assert!(
