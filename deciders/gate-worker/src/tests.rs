@@ -4,13 +4,14 @@ use unit_model::{Exit, UnitHandle};
 
 const NOW: u64 = 1_000_000;
 
-fn config(slots: usize) -> Config {
+fn config() -> Config {
     Config {
-        slots,
         run_dir: "run-pin".into(),
         lock_wait: 5_400,
         cpu_weight: None,
         io_some_avg10_max: 20.0,
+        cpu_some_avg10_max: 80.0,
+        mem_available_min_mib: 1024,
     }
 }
 
@@ -24,10 +25,9 @@ fn job(repo: &str, branch: &str, tip: &str) -> Job {
     }
 }
 
-fn snapshot(inbox: Vec<Job>, free: u32) -> Snapshot {
+fn snapshot(inbox: Vec<Job>) -> Snapshot {
     Snapshot {
         inbox,
-        free_slots: free,
         run_dir: "run-pin".into(),
         ..Snapshot::default()
     }
@@ -49,14 +49,17 @@ fn gating(j: &Job) -> Slot {
     }
 }
 
-fn carry(slots: Vec<Slot>) -> Carry {
+fn carry(mut slots: Vec<Slot>) -> Carry {
+    if slots.last().is_none_or(|s| s.job.is_some()) {
+        slots.push(Slot::default());
+    }
     Carry {
         slots,
         ..Carry::default()
     }
 }
 
-fn turn(slots: usize, carried: &Carry, event: Event, now_ms: u64) -> Decision<Carry> {
+fn turn(carried: &Carry, event: Event, now_ms: u64) -> Decision<Carry> {
     let facts = Facts::default();
     Decide::default().decide(&Input {
         event: &event,
@@ -64,7 +67,7 @@ fn turn(slots: usize, carried: &Carry, event: Event, now_ms: u64) -> Decision<Ca
         facts: Ok(&facts),
         delivered: &[],
         carried,
-        config: &config(slots),
+        config: &config(),
     })
 }
 
@@ -73,9 +76,7 @@ fn observed(carried: &Carry, snap: &Snapshot) -> Decision<Carry> {
 }
 
 fn observed_at(carried: &Carry, snap: &Snapshot, now: u64) -> Decision<Carry> {
-    turn(
-        carried.slots.len().max(1),
-        carried,
+    turn(carried,
         Event::Answered {
             asked: Asked {
                 name: OBSERVE.into(),
@@ -88,9 +89,7 @@ fn observed_at(carried: &Carry, snap: &Snapshot, now: u64) -> Decision<Carry> {
 }
 
 fn answer(carried: &Carry, name: &str, j: &Job, slot: usize, outcome: Outcome) -> Decision<Carry> {
-    turn(
-        carried.slots.len().max(1),
-        carried,
+    turn(carried,
         Event::Answered {
             asked: Asked {
                 name: name.into(),
@@ -138,38 +137,22 @@ fn ok(body: &str) -> Outcome {
 
 #[test_id(tovn19u)]
 #[test]
-fn a_wake_asks_the_observe_with_the_carry_grown_to_the_slots_the_config_names() {
-    let carried = carry(vec![Slot::default()]);
-    let d = turn(3, &carried, Event::Woke, NOW);
-    let [Effect::Probe(probe)] = d.effects.as_slice() else {
-        panic!("{:?}", d.effects)
-    };
-    assert_eq!((probe.name.as_str(), probe.deadline_ms), (OBSERVE, 5_000));
-    let asked: Carry = serde_json::from_str(&probe.input).unwrap();
-    assert_eq!(asked.slots.len(), 3);
-    assert_eq!((d.carry, d.next_wake_ms), (carried, None));
-}
-
-#[test_id(t5img9n)]
-#[test]
-fn a_carry_grows_to_the_slots_but_never_shrinks_past_a_slot_holding_a_job() {
+fn a_wake_asks_the_observe_with_the_carry_at_one_slot_past_the_last_one_holding_a_job() {
     let j = job("r", "b", "t");
     let carried = carry(vec![
         Slot::default(),
         Slot::default(),
         slot(State::Claimed, &j),
+        Slot::default(),
+        Slot::default(),
     ]);
-    let d = turn(1, &carried, Event::Woke, NOW);
+    let d = turn(&carried, Event::Woke, NOW);
     let [Effect::Probe(probe)] = d.effects.as_slice() else {
-        panic!()
+        panic!("{:?}", d.effects)
     };
-    assert_eq!(
-        serde_json::from_str::<Carry>(&probe.input)
-            .unwrap()
-            .slots
-            .len(),
-        3
-    );
+    assert_eq!((probe.name.as_str(), probe.deadline_ms), (OBSERVE, 5_000));
+    let asked: Carry = serde_json::from_str(&probe.input).unwrap();
+    assert_eq!(asked.slots.len(), 4);
 }
 
 fn ran(owner: &str) -> Event {
@@ -189,9 +172,9 @@ fn ran(owner: &str) -> Event {
 #[test]
 fn the_end_of_a_leg_it_started_asks_the_observe_and_the_end_of_any_other_unit_asks_nothing() {
     let carried = carry(vec![Slot::default()]);
-    let own = turn(1, &carried, ran(NAME), NOW);
+    let own = turn(&carried, ran(NAME), NOW);
     assert!(matches!(own.effects.as_slice(), [Effect::Probe(p)] if p.name == OBSERVE));
-    let foreign = turn(1, &carried, ran("somebody-else"), NOW);
+    let foreign = turn(&carried, ran("somebody-else"), NOW);
     assert_eq!((foreign.effects, foreign.next_wake_ms), (vec![], None));
 }
 
@@ -199,7 +182,7 @@ fn the_end_of_a_leg_it_started_asks_the_observe_and_the_end_of_any_other_unit_as
 #[test]
 fn an_idle_slot_claims_the_picked_job_and_records_the_claim_with_the_base_environment() {
     let j = job("r", "b", "t");
-    let mut snap = snapshot(vec![j.clone()], 1);
+    let mut snap = snapshot(vec![j.clone()]);
     snap.base_env = vec![("SPIRA_TOML".into(), "cfg".into())];
     let d = observed(&carry(vec![Slot::default()]), &snap);
     let [claim] = requests(&d)[..] else {
@@ -220,23 +203,21 @@ fn an_idle_slot_claims_the_picked_job_and_records_the_claim_with_the_base_enviro
 
 #[test_id(t65c6lf)]
 #[test]
-fn no_slot_claims_without_a_free_admission_or_with_an_empty_inbox() {
+fn no_slot_claims_with_an_empty_inbox() {
     let carried = carry(vec![Slot::default()]);
-    for snap in [snapshot(vec![job("r", "b", "t")], 0), snapshot(vec![], 1)] {
-        let d = observed(&carried, &snap);
-        assert_eq!((d.effects, d.carry), (vec![], carried.clone()));
-    }
+    let d = observed(&carried, &snapshot(vec![]));
+    assert_eq!((d.effects, d.carry), (vec![], carried.clone()));
 }
 
 #[test_id(tesk915)]
 #[test]
-fn two_idle_slots_claim_two_different_jobs_and_a_third_job_waits_for_admission() {
-    let jobs = vec![job("r", "a", "1"), job("r", "b", "2"), job("r", "c", "3")];
-    let d = observed(&carry(vec![Slot::default(); 3]), &snapshot(jobs, 2));
-    let keys: Vec<&str> = requests(&d).iter().map(|r| r.key.as_str()).collect();
-    assert_eq!(keys.len(), 2);
-    assert_ne!(keys[0], keys[1]);
-    assert_eq!(d.carry.slots[2], Slot::default());
+fn a_pass_claims_one_job_and_wakes_for_the_next_so_the_headroom_is_read_again() {
+    let jobs = vec![job("r", "a", "1"), job("r", "b", "2")];
+    let d = observed(&carry(vec![Slot::default()]), &snapshot(jobs));
+    assert_eq!(requests(&d).len(), 1);
+    assert_eq!(d.next_wake_ms, Some(NOW + CADENCE_MS));
+    let d = observed(&carry(vec![Slot::default()]), &snapshot(vec![job("r", "a", "1")]));
+    assert_eq!(d.next_wake_ms, None);
 }
 
 #[test_id(t0anpwd)]
@@ -244,7 +225,7 @@ fn two_idle_slots_claim_two_different_jobs_and_a_third_job_waits_for_admission()
 fn a_job_a_slot_already_holds_is_not_claimed_again() {
     let j = job("r", "b", "t");
     let held = carry(vec![slot(State::Claimed, &j), Slot::default()]);
-    let d = observed(&held, &snapshot(vec![j], 2));
+    let d = observed(&held, &snapshot(vec![j]));
     assert!(names(&d).is_empty(), "{:?}", d.effects);
 }
 
@@ -256,7 +237,7 @@ fn while_a_host_round_is_open_only_an_express_job_is_claimed() {
         express: true,
         ..job("r", "b", "2")
     };
-    let mut snap = snapshot(vec![plain], 1);
+    let mut snap = snapshot(vec![plain]);
     snap.host_round_open = true;
     assert!(names(&observed(&carry(vec![Slot::default()]), &snap)).is_empty());
     snap.inbox.push(express.clone());
@@ -279,7 +260,7 @@ fn a_fix_branch_is_picked_before_an_express_job_and_express_before_the_rest() {
         fix: true,
         ..job("r", "c", "3")
     };
-    let snap = snapshot(vec![plain.clone(), express.clone(), fix.clone()], 1);
+    let snap = snapshot(vec![plain.clone(), express.clone(), fix.clone()]);
     assert_eq!(pick(&snap), Some(fix));
     let snap = Snapshot {
         inbox: vec![plain, express.clone()],
@@ -300,10 +281,10 @@ fn the_repo_with_fewer_running_jobs_is_picked_before_an_older_job_and_a_lower_pr
         enqueued_ms: 9,
         ..job("idle", "a", "1")
     };
-    let mut snap = snapshot(vec![busy.clone(), idle.clone()], 1);
+    let mut snap = snapshot(vec![busy.clone(), idle.clone()]);
     snap.running_by_repo.insert("busy".into(), 2);
     assert_eq!(pick(&snap), Some(idle.clone()));
-    assert_eq!(pick(&snapshot(vec![], 1)), None);
+    assert_eq!(pick(&snapshot(vec![])), None);
     let urgent = Job {
         priority: 0,
         ..busy
@@ -314,29 +295,6 @@ fn the_repo_with_fewer_running_jobs_is_picked_before_an_older_job_and_a_lower_pr
     };
     snap.inbox = vec![calm, urgent.clone()];
     assert_eq!(pick(&snap), Some(urgent));
-}
-
-#[test_id(t5ba1h0)]
-#[test]
-fn the_second_idle_slot_counts_the_first_ones_claim_against_its_repository() {
-    let a1 = Job {
-        enqueued_ms: 1,
-        ..job("a", "x", "1")
-    };
-    let a2 = Job {
-        enqueued_ms: 2,
-        ..job("a", "y", "2")
-    };
-    let b1 = Job {
-        enqueued_ms: 3,
-        ..job("b", "z", "3")
-    };
-    let d = observed(
-        &carry(vec![Slot::default(); 2]),
-        &snapshot(vec![a1.clone(), a2, b1.clone()], 2),
-    );
-    let keys: Vec<String> = requests(&d).iter().map(|r| r.key.clone()).collect();
-    assert_eq!(keys, [a1.key(), b1.key()]);
 }
 
 fn leg(rc: Option<i32>, verdict: &str) -> Leg {
@@ -359,7 +317,7 @@ fn a_passing_leg_is_filed_without_keeping_its_output() {
     let j = job("r", "b", "t");
     let d = observed(
         &carry(vec![gating(&j)]),
-        &with_leg(snapshot(vec![], 0), leg(Some(0), "PASS")),
+        &with_leg(snapshot(vec![]), leg(Some(0), "PASS")),
     );
     let [complete] = requests(&d)[..] else {
         panic!("{:?}", d.effects)
@@ -388,7 +346,7 @@ fn a_failed_leg_keeps_its_output_before_it_is_filed() {
     let j = job("r", "b", "t");
     let d = observed(
         &carry(vec![gating(&j)]),
-        &with_leg(snapshot(vec![], 0), leg(Some(1), "FAIL")),
+        &with_leg(snapshot(vec![]), leg(Some(1), "FAIL")),
     );
     assert_eq!(names(&d), [RETAIN_OUTPUT, COMPLETE]);
     assert_eq!(requests(&d)[0].key, "r.b.t.out");
@@ -407,7 +365,7 @@ fn a_leg_that_ended_with_no_verdict_is_kept_and_filed_like_a_failure() {
     };
     let d = observed(
         &carry(vec![gating(&j)]),
-        &with_leg(snapshot(vec![], 0), ended),
+        &with_leg(snapshot(vec![]), ended),
     );
     assert_eq!(names(&d), [RETAIN_OUTPUT, COMPLETE]);
 }
@@ -421,7 +379,7 @@ fn a_leg_still_running_or_not_yet_probed_leaves_its_slot_alone() {
         running: true,
         ..Leg::default()
     };
-    for snap in [with_leg(snapshot(vec![], 0), running), snapshot(vec![], 0)] {
+    for snap in [with_leg(snapshot(vec![]), running), snapshot(vec![])] {
         let d = observed(&carried, &snap);
         assert_eq!((d.effects, d.carry), (vec![], carried.clone()));
     }
@@ -433,7 +391,7 @@ fn a_claimed_file_the_slot_does_not_hold_is_returned_and_the_slots_own_is_left()
     let own = job("r", "b", "t");
     let stray = job("mtg-cube", "b2", "t2");
     let carried = carry(vec![gating(&own)]);
-    let mut snap = snapshot(vec![], 0);
+    let mut snap = snapshot(vec![]);
     snap.claimed.insert(0, vec![own.clone(), stray.clone()]);
     let d = observed(&carried, &snap);
     assert_eq!(names(&d), [RETURN]);
@@ -445,7 +403,7 @@ fn a_claimed_file_the_slot_does_not_hold_is_returned_and_the_slots_own_is_left()
 #[test]
 fn every_claimed_file_of_a_slot_holding_nothing_is_returned() {
     let stray = job("r", "b", "t");
-    let mut snap = snapshot(vec![], 0);
+    let mut snap = snapshot(vec![]);
     snap.claimed.insert(1, vec![stray.clone()]);
     let d = observed(&carry(vec![Slot::default()]), &snap);
     assert_eq!(names(&d), [RETURN]);
@@ -457,12 +415,12 @@ fn every_claimed_file_of_a_slot_holding_nothing_is_returned() {
 fn a_slot_waiting_on_an_answer_is_recovered_once_it_has_not_moved_for_the_stuck_limit() {
     let j = job("r", "b", "t");
     let carried = carry(vec![slot(State::Claimed, &j)]);
-    let first = observed_at(&carried, &snapshot(vec![], 0), 1_000);
+    let first = observed_at(&carried, &snapshot(vec![]), 1_000);
     assert_eq!(first.carry.slots[0].stall.map(|s| s.since_ms), Some(1_000));
     assert_eq!(first.next_wake_ms, Some(1_000 + STUCK_MS + 1));
-    let at_the_limit = observed_at(&first.carry, &snapshot(vec![], 0), 1_000 + STUCK_MS);
+    let at_the_limit = observed_at(&first.carry, &snapshot(vec![]), 1_000 + STUCK_MS);
     assert!(names(&at_the_limit).is_empty());
-    let past = observed_at(&first.carry, &snapshot(vec![], 0), 1_000 + STUCK_MS + 1);
+    let past = observed_at(&first.carry, &snapshot(vec![]), 1_000 + STUCK_MS + 1);
     assert_eq!(names(&past), [RECOVER]);
     assert_eq!(
         (
@@ -479,7 +437,7 @@ fn a_slot_waiting_on_an_answer_is_recovered_once_it_has_not_moved_for_the_stuck_
 fn a_gating_slot_with_a_started_leg_never_stalls_however_long_the_leg_runs() {
     let j = job("r", "b", "t");
     let running = with_leg(
-        snapshot(vec![], 0),
+        snapshot(vec![]),
         Leg {
             running: true,
             ..Leg::default()
@@ -508,7 +466,7 @@ fn a_claim_that_succeeded_asks_for_the_branch_tip_and_one_that_failed_frees_the_
     assert_eq!(d.carry, carried);
     for outcome in [failed(), timed_out()] {
         let d = answer(&carried, CLAIM, &j, 0, outcome);
-        assert_eq!((d.effects, d.carry), (vec![], carry(vec![Slot::default()])));
+        assert_eq!((d.effects, d.carry), (vec![], carry(vec![Slot::default(); 2])));
         assert_eq!(d.next_wake_ms, None);
     }
 }
@@ -567,7 +525,7 @@ fn a_tip_that_matches_starts_the_gate_leg_as_a_unit_keyed_by_its_slot() {
 #[test]
 fn a_leg_unit_is_read_by_the_unit_manager_as_the_start_it_asks_for_with_the_cpu_weight() {
     let j = job("r", "b", "abc");
-    let mut config = config(1);
+    let mut config = config();
     config.cpu_weight = Some(40);
     let Effect::Request(start) = leg_start(&config, &[("A".into(), "1".into())], 0, "gate", &j)
     else {
@@ -643,7 +601,7 @@ fn a_discard_frees_the_slot_whether_or_not_it_succeeded() {
     let carried = carry(vec![slot(State::Dropped, &j)]);
     for outcome in [ok("slot 0 dropped"), failed()] {
         let d = answer(&carried, DISCARD, &j, 0, outcome);
-        assert_eq!(d.carry, carry(vec![Slot::default()]));
+        assert_eq!(d.carry, carry(vec![Slot::default(); 2]));
     }
 }
 
@@ -656,7 +614,7 @@ fn a_completed_filing_frees_the_slot_and_asks_to_be_woken_at_once_and_a_failed_o
     let done = answer(&carried, COMPLETE, &j, 0, ok("r.b.abc → PASS"));
     assert_eq!(
         (done.carry, done.next_wake_ms),
-        (carry(vec![Slot::default()]), Some(NOW))
+        (carry(vec![Slot::default(); 2]), Some(NOW))
     );
     for outcome in [failed(), timed_out()] {
         let kept = answer(&carried, COMPLETE, &j, 0, outcome);
@@ -699,9 +657,7 @@ fn an_answer_lost_at_a_restart_or_shadowed_is_left_to_the_watchdog() {
 }
 
 fn started(j: &Job, outcome: Outcome, carried: &Carry) -> Decision<Carry> {
-    turn(
-        carried.slots.len(),
-        carried,
+    turn(carried,
         Event::Answered {
             asked: Asked {
                 name: UNIT_START.into(),
@@ -747,9 +703,7 @@ fn a_leg_start_for_a_slot_not_gating_or_a_key_that_names_none_changes_nothing() 
     let carried = carry(vec![slot(State::Idle, &j)]);
     let d = started(&j, failed(), &carried);
     assert_eq!((d.effects, d.carry), (vec![], carried.clone()));
-    let nameless = turn(
-        1,
-        &carried,
+    let nameless = turn(&carried,
         Event::Answered {
             asked: Asked {
                 name: UNIT_START.into(),
@@ -783,9 +737,7 @@ fn a_leg_writes_under_its_slot_and_a_slot_is_read_back_from_its_unit_key() {
 fn an_observe_that_failed_or_timed_out_asks_to_look_again_and_changes_nothing() {
     let carried = carry(vec![Slot::default()]);
     for outcome in [failed(), timed_out()] {
-        let d = turn(
-            1,
-            &carried,
+        let d = turn(&carried,
             Event::Answered {
                 asked: Asked {
                     name: OBSERVE.into(),
@@ -800,9 +752,7 @@ fn an_observe_that_failed_or_timed_out_asks_to_look_again_and_changes_nothing() 
             (vec![], carried.clone(), None)
         );
     }
-    let unreadable = turn(
-        1,
-        &carried,
+    let unreadable = turn(&carried,
         Event::Answered {
             asked: Asked {
                 name: OBSERVE.into(),
@@ -822,63 +772,47 @@ fn an_observe_that_failed_or_timed_out_asks_to_look_again_and_changes_nothing() 
 #[test]
 fn an_unchanged_carry_is_handed_back_as_it_was_so_an_idle_pass_journals_nothing() {
     let carried = carry(vec![Slot::default()]);
-    let wide = turn(
-        4,
-        &carried,
+    let wide = turn(&carried,
         Event::Answered {
             asked: Asked {
                 name: OBSERVE.into(),
                 input: String::new(),
             },
-            outcome: ok(&serde_json::to_string(&snapshot(vec![], 2)).unwrap()),
+            outcome: ok(&serde_json::to_string(&snapshot(vec![])).unwrap()),
         },
         NOW,
     );
     assert_eq!(wide.carry, carried);
 }
 
-fn values(par: &str, timeout: &str, lock: &str) -> Values {
+fn values(timeout: &str, lock: &str) -> Values {
     Values::of([
-        ("SPIRA_CERTIFY_PAR", par),
         ("SPIRA_GATE_TIMEOUT", timeout),
         ("SPIRA_GATE_LOCK_WAIT", lock),
         ("SPIRA_RUN", "r"),
         ("SPIRA_BUILD_CPU_WEIGHT", " 30 "),
         ("SPIRA_GATE_IO_SOME_AVG10_MAX", " 12.5 "),
+        ("SPIRA_GATE_CPU_SOME_AVG10_MAX", " 70 "),
+        ("SPIRA_GATE_MEM_AVAILABLE_MIN_MIB", " 2048 "),
     ])
 }
 
 #[test_id(t043lu7)]
 #[test]
-fn the_slots_the_certify_key_names_and_the_lock_wait_folded_from_the_timeout_are_read_from_the_config(
-) {
-    let c = Decide::configure(&values("3", "100", "")).unwrap();
+fn the_headroom_lines_and_the_lock_wait_folded_from_the_timeout_are_read_from_the_config() {
+    let c = Decide::configure(&values("100", "")).unwrap();
     assert_eq!(
-        (c.slots, c.run_dir.as_str(), c.lock_wait, c.cpu_weight),
-        (3, "r", 200, Some(30))
-    );
-    assert_eq!(Decide::configure(&values("3", "100", "")).unwrap().io_some_avg10_max, 12.5);
-    assert_eq!(
-        Decide::configure(&values("3", "100", "900"))
-            .unwrap()
-            .lock_wait,
-        900
+        (c.run_dir.as_str(), c.lock_wait, c.cpu_weight),
+        ("r", 200, Some(30))
     );
     assert_eq!(
-        Decide::configure(&values("3", "100", "30"))
-            .unwrap()
-            .lock_wait,
-        200
+        (c.io_some_avg10_max, c.cpu_some_avg10_max, c.mem_available_min_mib),
+        (12.5, 70.0, 2048)
     );
-    assert_eq!(
-        Decide::configure(&values("1", "x", "")).unwrap().lock_wait,
-        5_400
-    );
-    for bad in ["0", "x", ""] {
-        let why = Decide::configure(&values(bad, "100", "")).unwrap_err();
-        assert!(why.contains("SPIRA_CERTIFY_PAR"), "{why}");
-    }
-    assert!(Decide::configure(&Values::of([("SPIRA_CERTIFY_PAR", "1")])).is_err());
+    assert_eq!(Decide::configure(&values("100", "900")).unwrap().lock_wait, 900);
+    assert_eq!(Decide::configure(&values("100", "30")).unwrap().lock_wait, 200);
+    assert_eq!(Decide::configure(&values("x", "")).unwrap().lock_wait, 5_400);
+    assert!(Decide::configure(&Values::of([("SPIRA_GATE_TIMEOUT", "1")])).is_err());
     assert_eq!(lock_wait(Some("100"), None), 200);
     assert_eq!(lock_wait(None, None), 5400);
     assert_eq!(gate_timeout(Some("0")), 2700);
@@ -904,7 +838,7 @@ fn a_carry_is_kept_as_one_row_per_slot_in_use_and_the_width_and_reads_back_whole
     );
     assert_eq!(
         serde_json::from_str::<Carry>(&join_slots(&BTreeMap::new())).unwrap(),
-        carry(vec![])
+        Carry::default()
     );
     let old_slot = r#"{"state":"gating","job":{"repo":"r","branch":"b","tip":"t","bead":"b","fix":false,"priority":0,"enqueued_ms":0},"started_ms":10,"leg_started":true}"#;
     let old = [
@@ -929,7 +863,7 @@ fn a_carry_is_kept_as_one_row_per_slot_in_use_and_the_width_and_reads_back_whole
 fn the_decider_declares_no_fact_hears_a_units_end_and_waits_the_cadence_between_passes() {
     assert!(Decide::default().declares().is_empty());
     assert_eq!(Decide::HEARS, [UNIT_RAN]);
-    assert_eq!(Decide::min_gap_ms(&config(1)), CADENCE_MS);
+    assert_eq!(Decide::min_gap_ms(&config()), CADENCE_MS);
 }
 
 fn moved(bead: &str, from: &str, to: &str) -> String {
@@ -948,7 +882,7 @@ fn woke_hearing(carried: &Carry, delivered: &[String], now: u64) -> Decision<Car
         facts: Ok(&facts),
         delivered,
         carried,
-        config: &config(1),
+        config: &config(),
     })
 }
 
@@ -972,9 +906,7 @@ fn a_bead_heard_leaving_submitted_for_rework_is_asked_to_withdraw_its_gate_and_o
     assert!(d.effects.iter().any(|e| matches!(e, Effect::Probe(r) if r.name == OBSERVE)));
     assert!(d.carry.owed.contains("sp-a"));
 
-    let done = turn(
-        1,
-        &d.carry,
+    let done = turn(&d.carry,
         Event::Answered {
             asked: Asked {
                 name: WITHDRAW.into(),
@@ -994,9 +926,7 @@ fn a_refused_withdrawal_stays_owed_and_is_asked_again_at_the_next_wake() {
         owed: ["sp-a".to_string()].into(),
         ..carry(vec![])
     };
-    let refused = turn(
-        1,
-        &owed,
+    let refused = turn(&owed,
         Event::Answered {
             asked: Asked {
                 name: WITHDRAW.into(),
@@ -1050,49 +980,51 @@ fn what_is_owed_is_kept_as_its_own_row_and_reads_back_whole() {
 
 #[test_id(tomkvw0)]
 #[test]
-fn a_second_gate_waits_while_a_round_certifies_and_io_pressure_is_above_the_limit() {
+fn a_further_gate_waits_while_cpu_or_io_pressure_is_above_its_line_or_memory_is_under_its_floor() {
     let (a, b) = (job("r", "a", "1"), job("r", "b", "2"));
     let busy = carry(vec![gating(&a), Slot::default()]);
-    let mut snap = snapshot(vec![b.clone()], 1);
-    snap.host_round_open = true;
-    snap.io_some_avg10 = Some(20.1);
-    snap.inbox[0].express = true;
-    assert!(names(&observed(&busy, &snap)).is_empty());
-    snap.io_some_avg10 = Some(20.0);
-    assert_eq!(requests(&observed(&busy, &snap))[0].key, b.key());
-    snap.io_some_avg10 = Some(95.0);
-    let ended = carry(vec![Slot::default(), Slot::default()]);
-    assert_eq!(requests(&observed(&ended, &snap))[0].key, b.key());
+    let held = |mutate: fn(&mut Snapshot)| {
+        let mut snap = snapshot(vec![b.clone()]);
+        mutate(&mut snap);
+        names(&observed(&busy, &snap)).is_empty()
+    };
+    assert!(held(|s| s.io_some_avg10 = Some(20.1)));
+    assert!(held(|s| s.cpu_some_avg10 = Some(80.1)));
+    assert!(held(|s| s.mem_available_mib = Some(1023)));
+    assert!(!held(|s| {
+        s.io_some_avg10 = Some(20.0);
+        s.cpu_some_avg10 = Some(80.0);
+        s.mem_available_mib = Some(1024);
+    }));
+    assert!(!held(|_| {}));
 }
 
 #[test_id(thvbtcz)]
 #[test]
-fn io_pressure_never_holds_back_the_first_gate_or_a_second_one_with_no_round_certifying() {
-    let (a, b) = (job("r", "a", "1"), Job { express: true, ..job("r", "b", "2") });
-    let mut snap = snapshot(vec![b.clone()], 1);
-    snap.io_some_avg10 = Some(90.0);
-    snap.host_round_open = true;
-    assert_eq!(requests(&observed(&carry(vec![Slot::default(); 2]), &snap))[0].key, b.key());
-    snap.host_round_open = false;
-    assert_eq!(requests(&observed(&carry(vec![gating(&a), Slot::default()]), &snap))[0].key, b.key());
-    snap.host_round_open = true;
-    snap.io_some_avg10 = None;
-    assert_eq!(requests(&observed(&carry(vec![gating(&a), Slot::default()]), &snap))[0].key, b.key());
+fn the_hold_on_a_further_gate_is_the_same_whichever_repository_runs_or_waits() {
+    let mut snap = snapshot(vec![job("deck", "b", "2")]);
+    snap.io_some_avg10 = Some(95.0);
+    for running in ["spira", "deck", "other"] {
+        let busy = carry(vec![gating(&job(running, "a", "1")), Slot::default()]);
+        assert!(names(&observed(&busy, &snap)).is_empty(), "{running}");
+    }
+    let idle = carry(vec![Slot::default(), Slot::default()]);
+    assert_eq!(names(&observed(&idle, &snap)), [CLAIM]);
+    snap.io_some_avg10 = Some(5.0);
+    let long = carry(vec![gating(&job("spira", "a", "1")), Slot::default()]);
+    assert_eq!(requests(&observed(&long, &snap))[0].key, "deck.b.2");
 }
 
 #[test_id(ttlqvlr)]
 #[test]
 fn the_admission_decision_counts_the_gates_started_in_the_same_pass() {
-    assert!(admits_gate(0, true, Some(99.0), 20.0));
-    assert!(!admits_gate(1, true, Some(20.5), 20.0));
-    assert!(admits_gate(1, true, Some(20.0), 20.0));
-    assert!(admits_gate(1, false, Some(99.0), 20.0));
-    let express = |b: &str| Job { express: true, ..job("r", b, "1") };
-    let mut snap = snapshot(vec![express("a"), express("b")], 2);
-    snap.host_round_open = true;
-    snap.io_some_avg10 = Some(50.0);
-    let d = observed(&carry(vec![Slot::default(); 2]), &snap);
-    assert_eq!(names(&d), [CLAIM]);
+    let cfg = config();
+    let mut snap = snapshot(vec![]);
+    snap.io_some_avg10 = Some(99.0);
+    assert!(admits_gate(0, &snap, &cfg));
+    assert!(!admits_gate(1, &snap, &cfg));
+    snap.io_some_avg10 = None;
+    assert!(admits_gate(1, &snap, &cfg));
 }
 
 fn express(branch: &str) -> Job {
@@ -1117,7 +1049,7 @@ fn a_round_taking_the_host_cancels_the_running_non_express_gate_and_leaves_the_e
         running: true,
         ..Leg::default()
     };
-    let mut snap = snapshot(vec![], 0);
+    let mut snap = snapshot(vec![]);
     snap.legs.insert(0, running.clone());
     snap.legs.insert(1, running);
     assert!(names(&observed(&carried, &snap)).is_empty());
@@ -1139,7 +1071,7 @@ fn a_round_taking_the_host_cancels_the_running_non_express_gate_and_leaves_the_e
 fn a_round_taking_the_host_returns_a_claimed_job_to_the_queue_before_its_leg_starts() {
     let plain = job("r", "a", "1");
     let carried = carry(vec![slot(State::Claimed, &plain)]);
-    let mut snap = snapshot(vec![], 1);
+    let mut snap = snapshot(vec![]);
     snap.host_round_open = true;
     let d = observed(&carried, &snap);
     let [back] = requests(&d)[..] else {
@@ -1164,7 +1096,7 @@ fn a_round_taking_the_host_returns_a_claimed_job_to_the_queue_before_its_leg_sta
 fn a_leg_asked_to_start_as_the_round_takes_the_host_is_cancelled_until_it_ends() {
     let plain = job("r", "a", "1");
     let carried = carry(vec![slot(State::Gating, &plain)]);
-    let mut snap = snapshot(vec![], 0);
+    let mut snap = snapshot(vec![]);
     assert!(names(&observed(&carried, &snap)).is_empty());
     snap.host_round_open = true;
     let d = observed(&carried, &snap);
@@ -1226,8 +1158,7 @@ impl Host {
     }
 
     fn step(&mut self) {
-        let mut snap = snapshot(self.inbox.clone(), 0);
-        snap.free_slots = 2 - (0..2).filter(|i| self.running(*i)).count() as u32;
+        let mut snap = snapshot(self.inbox.clone());
         snap.host_round_open = self.round_open;
         snap.io_some_avg10 = self.io;
         snap.claimed = self.claimed.iter().map(|(i, j)| (*i, vec![j.clone()])).collect();
@@ -1307,7 +1238,7 @@ impl Host {
                     asked: asked(&r.name),
                     outcome,
                 };
-                let next = turn(2, &self.carried, event, self.now);
+                let next = turn(&self.carried, event, self.now);
                 self.apply(next);
             }
         }
@@ -1471,7 +1402,7 @@ fn an_overdue_job_a_round_holds_back_blocks_the_host_jobs_but_not_fix_express_or
         express: true,
         ..waiting("express", 4)
     };
-    let mut snap = snapshot(vec![held.clone(), owned.clone()], 1);
+    let mut snap = snapshot(vec![held.clone(), owned.clone()]);
     snap.host_round_open = true;
     snap.passed.insert(held.key(), MAX_CLAIMS_AHEAD - 1);
     assert_eq!(pick(&snap), Some(owned.clone()));
@@ -1492,7 +1423,7 @@ fn each_claim_counts_against_the_jobs_left_waiting_and_the_count_is_kept_as_its_
     let (first, second) = (job("r", "a", "1"), job("r", "b", "2"));
     let d = observed(
         &carry(vec![Slot::default()]),
-        &snapshot(vec![first.clone(), second.clone()], 1),
+        &snapshot(vec![first.clone(), second.clone()]),
     );
     assert_eq!(d.carry.passed, [(second.key(), 1)].into());
     let rows = split_slots(&serde_json::to_string(&d.carry).unwrap());
@@ -1501,7 +1432,7 @@ fn each_claim_counts_against_the_jobs_left_waiting_and_the_count_is_kept_as_its_
         serde_json::from_str::<Carry>(&join_slots(&rows)).unwrap(),
         d.carry
     );
-    let gone = observed(&d.carry, &snapshot(vec![], 0));
+    let gone = observed(&d.carry, &snapshot(vec![]));
     assert!(gone.carry.passed.is_empty());
 }
 
@@ -1524,7 +1455,7 @@ fn a_gate_owned_job_arriving_behind_overdue_jobs_a_round_holds_back_waits_for_th
     }
     let ahead = claims_ahead_of(&host, "owned").map(|at| at - claims_at_arrival);
     assert!(
-        ahead.is_some_and(|n| n > 0 && n <= 8 + MAX_CLAIMS_AHEAD as usize),
+        ahead.is_some_and(|n| n <= 8 + MAX_CLAIMS_AHEAD as usize),
         "claims ahead: {ahead:?} in {:?}",
         host.claims
     );

@@ -1657,8 +1657,9 @@ impl<'w, W: World> Trial<'w, W> {
         let dir = PathBuf::from(format!("{}/gate-admission", self.s.run));
         w.mkdir_p(&dir);
         let t0 = w.now();
+        let admitted_by_worker = !ctx.var(spira_config::admission::ADMITTED_ENV).is_empty();
         let mut said: Option<u64> = None;
-        'wait: loop {
+        'wait: while !admitted_by_worker {
             // Re-read on every pass (sp-q20wb): a raised SPIRA_CERTIFY_PAR in the config
             // document must reach a gate already waiting, which the frozen `Ctx` —
             // captured once when lib.sh sourced conf.sh at this process's start — cannot.
