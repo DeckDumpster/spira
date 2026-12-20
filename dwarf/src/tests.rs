@@ -5867,8 +5867,7 @@ pub(crate) mod verdict_run {
             None,
             false,
         )
-        .err()
-        .expect("refused");
+        .expect_err("refused");
         assert!(
             refused.text.contains(&format!("sign-in-clear {entry}")),
             "{}",
