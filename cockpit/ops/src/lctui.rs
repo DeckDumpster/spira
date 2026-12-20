@@ -1283,10 +1283,18 @@ fn walk(a: &[Flat], ids: &[usize], show: &[Show], out: &mut Vec<usize>) {
 
 /// Lay the tree out into at most `h` rows of at most `w` columns.
 pub fn layout(v: &View, ui: &Ui, w: usize, h: usize) -> Frame {
-    let top = banner(v);
+    let mut top = banner(v);
     let mut a = Vec::new();
     let roots = flatten(tree(v), 0, None, &mut a);
     let n = a.len();
+    let pinned: Vec<usize> = (0..n)
+        .filter(|&i| a[i].key == "decide" || a[i].key.starts_with("decide/"))
+        .collect();
+    let mut pinned_rows = Vec::new();
+    for &i in &pinned {
+        pinned_rows.push((top.len(), a[i].key.clone()));
+        top.push(format!("{}  {}", "  ".repeat(a[i].depth), a[i].line));
+    }
     // Under an OPEN ancestor nothing is cut to save space, but a node whose detail is folded by
     // default (a transition's events, a bead's title) stays folded until opened itself.
     let forced: Vec<bool> = (0..n)
@@ -1313,6 +1321,7 @@ pub fn layout(v: &View, ui: &Ui, w: usize, h: usize) -> Frame {
     let visible = |show: &[Show]| {
         let mut out = Vec::new();
         walk(&a, &roots, show, &mut out);
+        out.retain(|i| !pinned.contains(i));
         out
     };
     // AUTO cuts, cheapest first; within a rank the deepest and the last on screen go first.
@@ -1404,7 +1413,7 @@ pub fn layout(v: &View, ui: &Ui, w: usize, h: usize) -> Frame {
     }
     let end = (start + body_h).min(body.len());
     let mut lines: Vec<String> = top.iter().map(|l| clip(l, w)).collect();
-    let mut rows = Vec::new();
+    let mut rows = pinned_rows;
     for (r, k) in (start..end).enumerate() {
         let text = if r == 0 && start > 0 {
             format!("{D}↑ {start} more above{R}")
@@ -2653,6 +2662,25 @@ mod tests {
                 "frame fits {w}x{h}"
             );
         }
+    }
+
+    #[test_id(tp1n4ed)]
+    #[test]
+    fn waiting_on_you_stays_on_screen_when_the_selection_is_far_down_a_tall_tree() {
+        let mut v = busy_view();
+        v.decide = (0..3)
+            .map(|k| ask(&format!("sp-ask{k}"), "1h", "q"))
+            .collect();
+        let ui = Ui {
+            selected: "state/READY".into(),
+            ..Default::default()
+        };
+        let f = layout(&v, &ui, 80, 24);
+        let t = text(&f);
+        for k in 0..3 {
+            assert!(has(&t, &format!("sp-ask{k}")), "{t:#?}");
+        }
+        assert!(f.lines.len() <= 24 && f.lines.iter().all(|l| visible_len(l) <= 80));
     }
 
     #[test_id(tpvzz06)]
