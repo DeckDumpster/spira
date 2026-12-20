@@ -763,7 +763,7 @@ impl SpiraSection {
 
     pub fn get_str(&self, key: &str) -> Result<Option<String>, String> {
         Ok(self
-            .value(key, &["string", "onoff"])?
+            .value(key, &["string", "onoff", "czar_stage"])?
             .and_then(|v| v.as_str())
             .map(str::to_string))
     }
@@ -858,6 +858,7 @@ fn type_error(ty: &str, v: &toml::Value) -> Option<String> {
             None => invalid_type("a sequence"),
         },
         "onoff" => one_of(&["on", "off"]),
+        "czar_stage" => one_of(&["shadow", "act"]),
         _ => Some(format!("registry TYPE {ty:?} is not understood")),
     }
 }
@@ -1215,6 +1216,10 @@ pub fn json_schema_with(reg: &registry::Registry) -> schemars::schema::RootSchem
             },
             "onoff" => SchemaObject {
                 enum_values: Some(vec!["on".into(), "off".into()]),
+                ..strings()
+            },
+            "czar_stage" => SchemaObject {
+                enum_values: Some(vec!["shadow".into(), "act".into()]),
                 ..strings()
             },
             _ => strings(),

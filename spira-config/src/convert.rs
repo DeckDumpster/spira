@@ -50,11 +50,16 @@ fn conf_value(rk: &RegistryKey, val: &str, warnings: &mut ConvertWarnings) -> Op
                 .map(|v| toml::Value::String(v.to_string()))
                 .collect(),
         )),
-        "onoff" => {
-            if ["on", "off"].contains(&val) {
+        "onoff" | "czar_stage" => {
+            let (words, shown) = if rk.ty == "onoff" {
+                (["on", "off"], "on/off")
+            } else {
+                (["shadow", "act"], "shadow/act")
+            };
+            if words.contains(&val) {
                 Some(toml::Value::String(val.to_string()))
             } else {
-                warnings.push(format!("spira.{f}: not on/off: {val:?}"));
+                warnings.push(format!("spira.{f}: not {shown}: {val:?}"));
                 None
             }
         }
