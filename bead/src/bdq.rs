@@ -197,8 +197,8 @@ pub fn check_state_verb(args: &[String]) -> Option<&'static str> {
         return None;
     }
     Some(match verb {
-        "close" => "spira-lc close <id> --reason-file - (or `work close-other` for a session)",
-        "reopen" | "undefer" => "spira-lc reopen <id> <cause> <actor> (or `work reopen <id> --evidence ...`)",
+        "close" => "spira-lc close <id> --reason-file -",
+        "reopen" | "undefer" => "spira-lc reopen <id> <cause> <actor>",
         "defer" => "spira-lc hold <id> wait <reason> (a timed snooze is a wait hold on the row)",
         _ => "the lifecycle machine's own verb (spira-lc close / reopen / hold); bd's status is not a bead's state",
     })

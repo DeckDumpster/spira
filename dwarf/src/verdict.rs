@@ -14,7 +14,7 @@ pub const PROD_DIRTY: &str = "prod-dirty";
 pub const UNFINISHED_REASON: &str = "unfinished-reason";
 
 fn unfinished_refusal(hit: &str, id: &str) -> String {
-    format!("Reopened by dwarf: close reason contains a statute phrase (\"{hit}\") that says the work is not done (law-no-close-reason-admits-unfinished). A remainder is a bead, not a sentence in the close reason. Two endings: (a) file the remainder with bead.sh file ... --came-from {id}, cite its id in the reason, then close; (b) work dep-add {id} <blocker-bead> if a fix is already in flight (law-a-bug-with-a-fix-in-flight-depends-on-it).")
+    format!("Reopened by dwarf: close reason contains a statute phrase (\"{hit}\") that says the work is not done (law-no-close-reason-admits-unfinished). A remainder is a bead, not a sentence in the close reason. Two endings: (a) file the remainder with bead.sh file ... --came-from {id}, cite its id in the reason, then close; (b) bead.sh dep add {id} <blocker-bead> if a fix is already in flight (law-a-bug-with-a-fix-in-flight-depends-on-it).")
 }
 
 /// `verdict_committed <repo> <branch> <id> [window]` -> is a commit naming `id` already on

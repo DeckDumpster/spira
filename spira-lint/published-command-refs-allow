@@ -38,7 +38,7 @@
 1 lib.sh context
 1 lib.sh could
 1 lib.sh did
-6 lib.sh set
+3 lib.sh set
 1 path.endswith('.sh
 1 ready.sh in
 7 round-vm/ami-setup.sh
