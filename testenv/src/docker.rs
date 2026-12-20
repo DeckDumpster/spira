@@ -1401,6 +1401,8 @@ mod tests {
             pids_limit: Some(777),
             ends_itself: true,
             offline: false,
+            rootfs: false,
+            tmpfs: Vec::new(),
         }
     }
 

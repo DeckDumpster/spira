@@ -164,6 +164,10 @@ pub struct RunRequest {
     /// The offline isolation profile: no network, no capabilities, no image pull, and only
     /// `mount` and `ro_mounts` mounted.
     pub offline: bool,
+    /// `image` is a directory to run as the root, not an image.
+    pub rootfs: bool,
+    /// Memory-backed directories: (container path, options).
+    pub tmpfs: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone)]
@@ -264,6 +268,13 @@ pub fn podman_run_args(req: &RunRequest) -> Vec<String> {
     for (k, v) in &req.env {
         a.push("-e".into());
         a.push(format!("{k}={v}"));
+    }
+    for (at, opts) in &req.tmpfs {
+        a.push("--tmpfs".into());
+        a.push(format!("{at}:{opts}"));
+    }
+    if req.rootfs {
+        a.push("--rootfs".into());
     }
     a.push(req.image.clone());
     a.extend(req.argv.iter().cloned());
@@ -1042,6 +1053,28 @@ mod tests {
         assert_eq!(exec_past_a_deadline(Some(compiling)), 0);
     }
 
+    #[test_id(tr7o0tf)]
+    #[test]
+    fn a_rootfs_run_names_its_root_after_the_flag_and_its_tmpfs_before_it() {
+        let req = RunRequest {
+            name: "n".into(),
+            image: "root".into(),
+            rootfs: true,
+            tmpfs: vec![("tmp".into(), "rw".into())],
+            argv: vec!["x".into()],
+            ..Default::default()
+        };
+        let a = podman_run_args(&req);
+        let at = |w: &str| a.iter().position(|x| x == w).unwrap();
+        assert_eq!(a[at("--tmpfs") + 1], "tmp:rw");
+        assert_eq!(a[at("--rootfs") + 1], "root");
+        assert!(!podman_run_args(&RunRequest {
+            rootfs: false,
+            ..req
+        })
+        .contains(&"--rootfs".into()));
+    }
+
     #[test_id(tlxs0hc)]
     #[test]
     fn an_overlay_volume_names_its_own_layers() {
@@ -1067,6 +1100,8 @@ mod tests {
             pids_limit: Some(12345),
             ends_itself: false,
             offline: false,
+            rootfs: false,
+            tmpfs: Vec::new(),
         };
         assert!(podman_run_args(&req).contains(&"l:c:O,upperdir=u,workdir=k".to_string()));
         let a = podman_run_args(&req);
@@ -1131,6 +1166,8 @@ mod tests {
         assert_eq!(mounts, ["tree:w:Z", "fix:f:ro,z"]);
         let plain = podman_run_args(&RunRequest {
             offline: false,
+            rootfs: false,
+            tmpfs: Vec::new(),
             ..req
         });
         for banned in ["--network", "--cap-drop", "--security-opt", "--pull=never"] {

@@ -985,6 +985,23 @@ fn check_of(args: &[String], members: &[gate::compose::Member]) -> Option<CheckO
     })
 }
 
+/// The landing ref of the repository this worktree belongs to: the box's, told by its host, else
+/// the registry's.
+fn own_landing_ref() -> String {
+    let told = std::env::var(system_paths::boxed::LANDREF_ENV).ok();
+    told.filter(|r| !r.is_empty())
+        .or_else(|| {
+            let common = git_line(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
+            let checkout = std::path::Path::new(&common).parent()?.to_path_buf();
+            let reg = spira_config::repos::Registry::from_env_checkout(
+                std::env::vars().collect(),
+                &checkout,
+            );
+            spira_config::repos::landref(&reg, &checkout.to_string_lossy())
+        })
+        .unwrap_or_else(|| "local/main".to_string())
+}
+
 /// `work review`: the bound bead's text and the branch diff, read by one reviewer session.
 fn review(args: &[String]) -> i32 {
     let opts = match work::review::parse_args(args) {
@@ -1029,16 +1046,14 @@ fn review(args: &[String]) -> i32 {
         }
         Err(e) => return report_unsent(e),
     };
+    let base = opts.base.clone().unwrap_or_else(own_landing_ref);
     let diff = match spira_config::bounded::bounded("git")
-        .args(["diff", &format!("{}...HEAD", opts.base)])
+        .args(["diff", &format!("{base}...HEAD")])
         .output()
     {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
         _ => {
-            eprintln!(
-                "{}",
-                refusal(R::ReviewGit, "review", &[("base", &opts.base)])
-            );
+            eprintln!("{}", refusal(R::ReviewGit, "review", &[("base", &base)]));
             return REFUSED;
         }
     };

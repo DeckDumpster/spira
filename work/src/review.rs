@@ -13,13 +13,14 @@ pub const TIMED_OUT: i32 = 124;
 
 pub struct Args {
     pub timeout: Duration,
-    pub base: String,
+    /// `None`: the repository's own landing ref.
+    pub base: Option<String>,
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut out = Args {
         timeout: DEFAULT_TIMEOUT,
-        base: "local/main".to_string(),
+        base: None,
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -34,7 +35,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
                 }
                 out.timeout = Duration::from_secs(n);
             }
-            "--base" => out.base = it.next().ok_or("--base wants a ref")?.clone(),
+            "--base" => out.base = Some(it.next().ok_or("--base wants a ref")?.clone()),
             other => return Err(format!("unknown argument {other:?}")),
         }
     }

@@ -119,7 +119,16 @@ impl Session {
             let repo = self.repo.as_deref().ok_or(
                 "needs an image the repository does not declare (it is not in the repo registry)",
             )?;
-            self.runner = Some(Confined::open(repo, self.git_dir.join("spira-confined"))?);
+            let toolbox = spira_config::toolbox::Toolbox::parse(
+                std::env::var(system_paths::boxed::TOOLBOX_ENV)
+                    .ok()
+                    .as_deref(),
+            )?;
+            self.runner = Some(Confined::open(
+                repo,
+                self.git_dir.join("spira-confined"),
+                toolbox,
+            )?);
         }
         self.runner.as_ref().ok_or_else(|| "no runner".to_string())
     }

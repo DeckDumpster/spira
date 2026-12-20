@@ -855,14 +855,33 @@ fn a_boxed_submit_editing_a_contract_file_is_refused_with_the_unboxed_contract_t
     assert_eq!(rig.relayed_submits(), 0, "{log}");
 }
 
+#[test_id(tk5dm2r)]
+#[test]
+#[ignore = "needs nested containers"]
+fn a_repository_with_no_check_policy_runs_its_checks_in_the_boxs_own_toolchain() {
+    require_backend();
+    let rig = Rig::new();
+    rig.declare(None);
+    let log = rig.run_in_box(&format!(
+        "{}work checks; echo checked=$?
+         work submit; echo submitted=$?
+         work review --base HEAD --timeout 1 >/dev/null 2>&1; ls $SPIRA_RELEASE/spira",
+        declaring(&[("mark", "echo row-output")], &[])
+    ));
+    assert!(log.contains("checked=0"), "{log}");
+    assert!(log.contains("submitted=0"), "{log}");
+    assert!(log.contains("row-output"), "{log}");
+    assert!(log.contains("conf.toml.d"), "{log}");
+    assert_eq!(rig.relayed_submits(), 1, "{log}");
+}
+
 #[test_id(tm2wq8j)]
 #[test]
 #[ignore = "needs nested containers"]
 fn a_row_that_cannot_run_confined_is_refused_by_name_before_anything_runs() {
     require_backend();
     let absent = format!("localhost/no-such-image@sha256:{}", "0".repeat(64));
-    let cases: [(Option<&str>, &str, &str); 3] = [
-        (None, "", "needs an image the repository does not declare"),
+    let cases: [(Option<&str>, &str, &str); 2] = [
         (Some(&absent), "", "is not on the host"),
         (Some(&absent), "needs = [\\\"network\\\"]", "needs network"),
     ];

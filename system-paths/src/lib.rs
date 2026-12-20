@@ -62,6 +62,10 @@ pub mod boxed {
     pub const MAIL: &str = "/spira/mail";
     /// Names, to `work`, the directory holding what waits for it; set in the box or outside one.
     pub const MAIL_ENV: &str = "WORK_MAIL_DIR";
+    /// The repository's landing ref, told to `work review` in a box that has no registry entry.
+    pub const LANDREF_ENV: &str = "WORK_LANDING_REF";
+    /// What the host side of the door tells `work checks` of the box's toolchain.
+    pub const TOOLBOX_ENV: &str = "WORK_BOX_TOOLBOX";
     /// The tool and model of a session, for its commits' `Spira-Tool` trailer: the variable, else
     /// the file of this name in the session's mail directory.
     pub const RAN_ENV: &str = "WORK_RAN";
