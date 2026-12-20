@@ -77,7 +77,7 @@ The caller decides what a failure means; `cr` prints the message and exit 1.
 ## How it is tested
 
 Unit tests in `src/http/tests.rs` replay a recorded session. `scenario::run` is one fixed sequence of calls
-(create a collection, hold a comment, reply, post a version with a request of its own, list threads, read texts, publish, read
+(create a collection, hold a comment, reply, post a version, list threads, read texts, publish, read
 changes, close). The `record_margin` example runs that sequence through a local recording proxy against a
 real reader and writes each request, status and reply to `fixtures/scenario.json`, never the bearer. The
 tests serve that fixture back and assert what each step returned, so the client is checked against the
