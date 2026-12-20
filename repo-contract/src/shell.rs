@@ -404,7 +404,7 @@ mod tests {
         assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 1);
     }
 
-    #[test_id(tr0o7ed1)]
+    #[test_id(tr0o7e1)]
     #[test]
     fn the_shell_is_realised_under_a_gc_root_in_the_cache() {
         let dir = testkit::TempDir::new("repo-contract-rooted");
