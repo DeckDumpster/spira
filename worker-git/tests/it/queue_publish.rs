@@ -254,6 +254,7 @@ fn a_land_the_store_refuses_beside_a_different_delivery_or_none_is_still_refused
     for history in [DELIVERED_ELSEWHERE, "[]"] {
         let why = land_beside(history).unwrap_err();
         assert!(why.contains("b-1") && why.contains("StaleVersion"), "{why}");
+        assert!(why.contains("holds it as GREEN"), "{why}");
     }
 }
 
