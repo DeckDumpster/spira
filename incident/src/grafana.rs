@@ -23,7 +23,7 @@ pub const ADDR_KEY: &str = "SPIRA_METRICS_ALARM_ADDR";
 pub const GRAFANA_ADDR_KEY: &str = "SPIRA_METRICS_GRAFANA_ADDR";
 /// Under the metrics data directory: the admin password of the Grafana the launcher starts.
 pub const GRAFANA_CREDENTIAL_FILE: &str = "grafana.credential";
-const RULES_PATH: &str = "/api/prometheus/grafana/api/v1/rules";
+const RULES_PATH: &str = "/api/prometheus/grafana/api/v1/rules"; // not a path: a URL path
 const RECONCILE_EVERY: Duration = Duration::from_secs(60);
 
 const HEAD_MAX: u64 = 16 << 10;
