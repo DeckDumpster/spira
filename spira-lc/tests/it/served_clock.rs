@@ -53,6 +53,23 @@ fn cut(store: &FilingStore, verb: &str, kind: Clock) -> bool {
     store.clock_cuts().contains(&(verb.to_string(), kind))
 }
 
+/// Blocks until the server has cut `verb` at its deadline. A request that ends first was not held:
+/// it fails here with what it said, not after the relay's cap with only the cuts seen.
+fn await_cut_of<T: std::fmt::Debug>(
+    store: &FilingStore,
+    verb: &str,
+    held: &std::thread::ScopedJoinHandle<'_, T>,
+) {
+    while !cut(store, verb, Clock::DeadlineCut) {
+        assert!(
+            !held.is_finished(),
+            "`{verb}` ended without a deadline cut; the cuts were {:?}",
+            store.clock_cuts()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test_id(twkbc5g)]
 #[test]
 fn a_served_store_held_past_its_clock_bounds_answers_as_the_code_would() {
@@ -92,7 +109,7 @@ fn a_served_store_held_past_its_clock_bounds_answers_as_the_code_would() {
                 "x",
             ])
         });
-        store.await_clock_cut("content create", Clock::DeadlineCut);
+        await_cut_of(&store, "content create", &filed);
         drop(paused);
         filed.join().expect("the filing")
     });
@@ -109,7 +126,7 @@ fn a_served_store_held_past_its_clock_bounds_answers_as_the_code_would() {
     let paused = store.pause_content();
     let shown = std::thread::scope(|s| {
         let read = s.spawn(|| store.ok(&["content", "show", &id, "--json"]));
-        store.await_clock_cut("content show", Clock::DeadlineCut);
+        await_cut_of(&store, "content show", &read);
         drop(paused);
         read.join().expect("the read")
     });
