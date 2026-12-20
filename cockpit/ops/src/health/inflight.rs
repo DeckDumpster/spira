@@ -211,12 +211,12 @@ mod tests {
     fn running_work_lists_every_kind_with_a_bar_for_rounds() {
         let out = render(
             "SP_INFLIGHT_SEG='\u{2699} 1 dwarf \u{b7} 1 round (5/10)'\n\
-             SP_INFLIGHT_ROW0='dwarf|sp-1|warden|100||'\nSP_INFLIGHT_ROW1='round|spira/b1|certifying|100|5|10'\n\
+             SP_INFLIGHT_ROW0='dwarf|sp-1|mender|100||'\nSP_INFLIGHT_ROW1='round|spira/b1|certifying|100|5|10'\n\
              SP_INFLIGHT_ROW2='round|spira/b2|pre-merge|?||'\n",
         );
         assert_eq!(out.len(), 4);
         assert!(out[0].contains("1 dwarf") && out[0].contains("1 round"));
-        assert!(out[1].contains("sp-1") && out[1].contains("warden") && out[1].contains("10m"));
+        assert!(out[1].contains("sp-1") && out[1].contains("mender") && out[1].contains("10m"));
         assert!(
             out[2].contains("\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2591}")
                 && out[2].contains("5/10")
@@ -230,12 +230,12 @@ mod tests {
         let out = render(
             "SP_INFLIGHT_SEG='\u{2699} 2 dwarves'\n\
              SP_INFLIGHT_ROW0='dwarf|a9|builder far s9 awaiting confirmation a9|600|||running: no reply'\n\
-             SP_INFLIGHT_ROW1='dwarf|sp-1|warden|100||'\n",
+             SP_INFLIGHT_ROW1='dwarf|sp-1|mender|100||'\n",
         );
         assert_eq!(out.len(), 3);
         assert!(out[1].ends_with("running: no reply"), "{}", out[1]);
         assert!(
-            !out[2].contains("  warden  ") || out[2].ends_with("10m"),
+            !out[2].contains("  mender  ") || out[2].ends_with("10m"),
             "{}",
             out[2]
         );

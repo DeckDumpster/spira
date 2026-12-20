@@ -28,7 +28,7 @@ pub fn cli_refusal(args: &[String]) -> Option<(i32, String)> {
         REFUSED,
         format!(
             "refused: spira-lc {verb} only mirrors an edge the content door has already written; a dependency edge is written through that door. \
-             Run `bead.sh dep add <id> <depends-on-id> [--type T]` or `bead.sh dep remove <id> <depends-on-id>` (from a lane persona, `work dep-add`)."
+             Run `bead.sh dep add <id> <depends-on-id> [--type T]` or `bead.sh dep remove <id> <depends-on-id>`."
         ),
     ))
 }

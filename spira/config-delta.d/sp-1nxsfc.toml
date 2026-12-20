@@ -1,0 +1,4 @@
+removed = ["spira.czar_label", "spira.czar_outcome_lookback_hours", "spira.czar_outcome_mins", "spira.czar_unclaimed_mins", "spira.czar_stage_attribution_failed", "spira.czar_stage_base_red", "spira.czar_stage_ci_red", "spira.czar_stage_ci_stalled", "spira.czar_stage_deadlock", "spira.czar_stage_loop_stalled", "spira.czar_stage_pool_idle", "spira.czar_stage_reconciler_stale", "spira.czar_stage_sort_failed", "spira.groomer_label", "spira.groom_ask_label", "spira.groom_gate_label", "spira.groom_threshold", "spira.mimir_label", "spira.mimir_landing_interval", "spira.mimir_max_beads", "spira.mimir_max_gap_seconds", "spira.mimir_remedy_label", "spira.runtime_trigger_groom_secs", "spira.runtime_trigger_mimir_secs", "spira.runtime_trigger_warden_secs", "spira.warden_label"]
+
+[spira]
+runes = ["spike", "builder", "mender", "batcher", "pilgrim", "skuld", "root-cause"]

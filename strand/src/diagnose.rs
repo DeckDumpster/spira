@@ -149,9 +149,46 @@ fn start(cfg: &Config, door: &Door, run: &Path, ep: &Episode, now: u64) -> Resul
         path.display(),
         diagnosis::CASE_KIND
     );
-    let session = file(door, ("warden", &[]), &title, &body, &repo)
+    let session = file(door, ("mender", &[]), &title, &body, &repo)
         .inspect_err(|_| diagnosis::remove(&path))?;
     diagnosis::write_case(&path, &Case { session, ..case })
+}
+
+const SPLIT_DEFAULT: &str = "the Concierge files the split as a Skuld redraft";
+
+fn mail_question(
+    cfg: &Config,
+    to: &str,
+    subject: &str,
+    default: &str,
+    bead: &str,
+    body: &str,
+    extra: &[&str],
+) -> Result<(), String> {
+    let mut args = vec![
+        "send",
+        to,
+        "--from",
+        "Strand check <strand@spira>",
+        "--subject",
+        subject,
+        "--kind",
+        "question",
+        "--default",
+        default,
+        "--bead",
+        bead,
+    ];
+    args.extend_from_slice(extra);
+    let sent = probe::run(&cfg.mail_bin, &args, Some(body.as_bytes()), &[]);
+    if sent.ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "the question to the {to} was not sent: {}",
+            sent.stderr.trim()
+        ))
+    }
 }
 
 fn execute(
@@ -191,13 +228,20 @@ fn execute(
     };
     let said = first_line(&answer.detail);
     match answer.kind {
-        Kind::Split => request(
-            "groomer",
-            repo,
-            &|| Ok(vec![]),
-            format!("split {bead}: {said}"),
-            format!("item: {bead}\n{}\n\n{account}", ep.what()),
-        ),
+        Kind::Split => {
+            let body = format!(
+                "bead: {bead}\n\n## Question\n{bead} ({}) should be split. Redraft it as the pieces proposed below?\n\nSplit: {}\n\nDiagnosis: {}\n\nEvidence: {}\n\nThe item is held until this is answered.\n\n## Default\n{SPLIT_DEFAULT}\n",
+                ep.what(),
+                answer.detail,
+                answer.diagnosis,
+                answer.evidence
+            );
+            let subject = format!("Split a stranded item: {said}");
+            diagnosis::once(case, "question", || {
+                mail_question(cfg, "concierge", &subject, SPLIT_DEFAULT, bead, &body, &[])
+            })?;
+            lc(door, &["hold", bead, "ask", &answer.detail, ACTOR]).map(drop).map_err(|e| format!("the question WAS delivered, but the ask hold on {bead} was not applied (the retry places only the hold): {e}"))
+        }
         Kind::Rewrite => request(
             "skuld",
             repo,
@@ -224,31 +268,15 @@ fn execute(
             );
             let subject = format!("An input a stranded item needs: {said}");
             diagnosis::once(case, "question", || {
-                let args = [
-                    "send",
+                mail_question(
+                    cfg,
                     "operator",
-                    "--from",
-                    "Strand check <strand@spira>",
-                    "--subject",
                     &subject,
-                    "--kind",
-                    "question",
-                    "--default",
                     &answer.default,
-                    "--class",
-                    "design",
-                    "--bead",
                     bead,
-                ];
-                let sent = probe::run(&cfg.mail_bin, &args, Some(body.as_bytes()), &[]);
-                if sent.ok {
-                    Ok(())
-                } else {
-                    Err(format!(
-                        "the question to the operator was not sent: {}",
-                        sent.stderr.trim()
-                    ))
-                }
+                    &body,
+                    &["--class", "design"],
+                )
             })?;
             lc(door, &["hold", bead, "ask", &answer.detail, ACTOR]).map(drop).map_err(|e| format!("the question WAS delivered, but the ask hold on {bead} was not applied (the retry places only the hold): {e}"))
         }
@@ -448,7 +476,7 @@ mod tests {
         fn sessions(&self) -> usize {
             self.calls()
                 .iter()
-                .filter(|c| c.starts_with("work - file") && c.contains("--for warden"))
+                .filter(|c| c.starts_with("work - file") && c.contains("--for mender"))
                 .count()
         }
 
@@ -527,10 +555,36 @@ mod tests {
 
     #[test_id(tgmdrzy)]
     #[test]
-    fn a_split_verdict_files_the_split_for_the_groomer_and_sends_no_mail() {
+    fn a_split_verdict_holds_the_item_and_asks_the_concierge_and_files_nothing() {
         let rig = Rig::answered(Kind::Split, "");
-        acted_without_mail(&rig);
-        assert_eq!(files_for(&rig, "groomer"), 1);
+        let mail = rig.mail();
+        assert_eq!(mail.matches("ARGS send concierge").count(), 1, "{mail}");
+        assert!(
+            mail.contains("--kind question")
+                && mail.contains("--bead sp-x")
+                && !mail.contains("--class"),
+            "{mail}"
+        );
+        assert!(!mail.contains("ARGS send operator"), "{mail}");
+        assert!(
+            rig.calls()
+                .iter()
+                .any(|c| c == "hold sp-x ask the detail strand"),
+            "{:?}",
+            rig.calls()
+        );
+        let filed = rig
+            .calls()
+            .iter()
+            .filter(|c| c.starts_with("work - file"))
+            .count();
+        assert_eq!(
+            filed,
+            1,
+            "only the diagnosis session is filed: {:?}",
+            rig.calls()
+        );
+        assert_eq!(rig.escalated(), 1);
     }
 
     #[test_id(tqx2vns)]
@@ -642,7 +696,7 @@ mod tests {
             1,
             "a row escalated by its verdict calls no second session"
         );
-        assert_eq!(files_for(&rig, "groomer"), 1);
+        assert_eq!(rig.mail().matches("ARGS send concierge").count(), 1);
     }
 
     #[test_id(tjl4icb)]

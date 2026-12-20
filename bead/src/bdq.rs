@@ -197,8 +197,8 @@ pub fn check_state_verb(args: &[String]) -> Option<&'static str> {
         return None;
     }
     Some(match verb {
-        "close" => "spira-lc close <id> --reason-file - (or `work close-other` for a session)",
-        "reopen" | "undefer" => "spira-lc reopen <id> <cause> <actor> (or `work reopen <id> --evidence ...`)",
+        "close" => "spira-lc close <id> --reason-file -",
+        "reopen" | "undefer" => "spira-lc reopen <id> <cause> <actor>",
         "defer" => "spira-lc hold <id> wait <reason> (a timed snooze is a wait hold on the row)",
         _ => "the lifecycle machine's own verb (spira-lc close / reopen / hold); bd's status is not a bead's state",
     })
@@ -341,42 +341,6 @@ pub fn creates_rowless_type(args: &[String]) -> bool {
         .map(|w| w[1].as_str())
         .or_else(|| args.iter().find_map(|a| a.strip_prefix("--type=")));
     !spira_config::nonwork::is_work_type(ty)
-}
-
-// =========================================================================================
-// The czar fence's dispatch decision: whether the fence applies to a call at all, and with
-// which class. The fence itself is `crate::guard::czar`.
-// =========================================================================================
-
-/// Whether the czar-fence dispatch applies to this call, and the class to pass
-/// `czar-fence.sh` if so. Mirrors the bash's `case "${1:-}" in reopen) ...; update|close)
-/// ...; esac`, gated on `rune == "czar"` and a non-empty class.
-pub fn czar_fence_class<'a>(
-    rune: &str,
-    czar_class: &'a str,
-    czar_trigger_bead: &str,
-    args: &[String],
-) -> Option<&'a str> {
-    if rune != "czar" || czar_class.is_empty() {
-        return None;
-    }
-    match args.first().map(String::as_str) {
-        Some("reopen") => Some(czar_class),
-        Some("update") | Some("close") => {
-            let second = args.get(1).map(String::as_str).unwrap_or("");
-            let trigger = if czar_trigger_bead.is_empty() {
-                "__none__"
-            } else {
-                czar_trigger_bead
-            };
-            if second != trigger {
-                Some(czar_class)
-            } else {
-                None
-            }
-        }
-        _ => None,
-    }
 }
 
 /// `date -u +%Y-%m-%dT%H:%M:%S.%NZ` of `t`.
@@ -812,70 +776,6 @@ mod tests {
     fn import_and_mol_are_not_create_fenced() {
         assert!(!is_create(&s(&["import", "f"])));
         assert!(!is_create(&s(&["mol", "pour", "p"])));
-    }
-
-    // -- czar fence dispatch ------------------------------------------------------------------
-
-    #[test_id(ttjkkkn)]
-    #[test]
-    fn czar_fence_fires_on_reopen_when_czar_with_class() {
-        assert_eq!(
-            czar_fence_class("czar", "deadlock", "", &s(&["reopen", "sp-a"])),
-            Some("deadlock")
-        );
-    }
-
-    #[test_id(ty1vklz)]
-    #[test]
-    fn czar_fence_skips_non_czar_or_empty_class() {
-        assert_eq!(
-            czar_fence_class("builder", "deadlock", "", &s(&["reopen", "sp-a"])),
-            None
-        );
-        assert_eq!(
-            czar_fence_class("czar", "", "", &s(&["reopen", "sp-a"])),
-            None
-        );
-    }
-
-    #[test_id(tlm7auy)]
-    #[test]
-    fn czar_fence_update_close_skip_the_trigger_bead_itself() {
-        assert_eq!(
-            czar_fence_class(
-                "czar",
-                "deadlock",
-                "sp-trigger",
-                &s(&["update", "sp-trigger"])
-            ),
-            None
-        );
-        assert_eq!(
-            czar_fence_class(
-                "czar",
-                "deadlock",
-                "sp-trigger",
-                &s(&["update", "sp-other"])
-            ),
-            Some("deadlock")
-        );
-        assert_eq!(
-            czar_fence_class("czar", "deadlock", "", &s(&["close", "sp-a"])),
-            Some("deadlock")
-        );
-    }
-
-    #[test_id(tuoq5si)]
-    #[test]
-    fn czar_fence_ignores_other_verbs() {
-        assert_eq!(
-            czar_fence_class("czar", "deadlock", "", &s(&["create", "x"])),
-            None
-        );
-        assert_eq!(
-            czar_fence_class("czar", "deadlock", "", &s(&["list"])),
-            None
-        );
     }
 
     // -- json_only ----------------------------------------------------------------------------

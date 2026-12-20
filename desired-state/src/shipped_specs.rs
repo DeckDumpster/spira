@@ -120,36 +120,6 @@ mod lifecycle {
     }
 }
 
-mod supply {
-    use serde_json::json;
-
-    use crate::sections::supply::*;
-
-    #[test_id(tgx7ktz)]
-    #[test]
-    fn the_shipped_spec_seeds_the_target_and_the_distance_follows_it() {
-        let fragment =
-            crate::producer::parse_fragment(include_str!("../examples/supply.toml")).unwrap();
-        let composite = crate::compose::compose(&[fragment]).unwrap();
-        let specs = crate::compose::section_specs(&composite);
-        let s = specs
-            .iter()
-            .find(|s| s["kind"] == NAME)
-            .expect("a Supply spec is seeded");
-        assert_eq!(s["metadata"]["name"], SECTION);
-        let target = s["spec"][LANDABLE_SPEC]["value"].as_f64().unwrap();
-        assert_eq!(target, TARGET_PER_DAY);
-        assert!(
-            DISTANCE.contains(&target.to_string()[..3]),
-            "the distance literal {DISTANCE:?} follows the spec's {target}"
-        );
-        assert!((KIND.check_spec)(
-            &json!({ "landable_per_day": { "value": 1.0, "statute": "x" } })
-        )
-        .is_err());
-    }
-}
-
 mod vm_pool {
     use serde_json::json;
 

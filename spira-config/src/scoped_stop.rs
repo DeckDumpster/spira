@@ -8,10 +8,10 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// `land` is landing-pass, `dwarves` a dwarf deciding to work, `czar` and `heimdall` have no
-/// reader, `remedies` the reconciler.
-pub const LANES: [&str; 8] = [
-    "claims", "rounds", "publish", "land", "dwarves", "czar", "heimdall", "remedies",
+/// `land` is landing-pass, `dwarves` a dwarf deciding to work, `heimdall` has no reader,
+/// `remedies` the reconciler.
+pub const LANES: [&str; 7] = [
+    "claims", "rounds", "publish", "land", "dwarves", "heimdall", "remedies",
 ];
 
 /// The label of a work bead that brings a repo in line with the landing contract: the one filing
@@ -587,19 +587,19 @@ mod tests {
     fn a_host_wide_lane_is_stopped_only_when_every_repo_stops_it() {
         let d = testkit::TempDir::new("scoped-stop-everywhere");
         let repos = ["spira", "other"];
-        pause_repo(d.path(), "spira", &lanes("czar"), "o", "r", "u", 1).unwrap();
+        pause_repo(d.path(), "spira", &lanes("heimdall"), "o", "r", "u", 1).unwrap();
         assert!(
-            stop_everywhere(d.path(), &repos, "czar").is_none(),
+            stop_everywhere(d.path(), &repos, "heimdall").is_none(),
             "the other repo still runs"
         );
-        pause_repo(d.path(), "other", &lanes("czar,land"), "o", "r", "u", 1).unwrap();
+        pause_repo(d.path(), "other", &lanes("heimdall,land"), "o", "r", "u", 1).unwrap();
         assert_eq!(
-            stop_everywhere(d.path(), &repos, "czar").map(|s| s.repo),
+            stop_everywhere(d.path(), &repos, "heimdall").map(|s| s.repo),
             Some("spira".into())
         );
         assert!(stop_everywhere(d.path(), &repos, "land").is_none());
         assert!(
-            stop_everywhere::<&str>(d.path(), &[], "czar").is_none(),
+            stop_everywhere::<&str>(d.path(), &[], "heimdall").is_none(),
             "no repos is no stop"
         );
     }
@@ -607,7 +607,7 @@ mod tests {
     #[test_id(tuckfhk)]
     #[test]
     fn every_actor_lane_parses_and_a_skip_names_who_lifts_it() {
-        assert_eq!(lanes("land,dwarves,czar,heimdall,remedies").len(), 5);
+        assert_eq!(lanes("land,dwarves,heimdall,remedies").len(), 4);
         let s = RepoStop {
             repo: "spira".into(),
             lanes: vec!["land".into()],
@@ -635,20 +635,24 @@ mod tests {
         let edits: Vec<(&str, Option<&str>)> =
             edits.iter().map(|(k, v)| (*k, v.as_deref())).collect();
         let _env = testkit::env(&edits);
-        pause_repo(&run, "spira", &lanes("czar"), "o", "r", "u", 1).unwrap();
+        pause_repo(&run, "spira", &lanes("heimdall"), "o", "r", "u", 1).unwrap();
         assert!(
-            stop_everywhere_registered(&run, "czar").unwrap().is_none(),
+            stop_everywhere_registered(&run, "heimdall")
+                .unwrap()
+                .is_none(),
             "the other registered repo still runs"
         );
-        assert!(skip_if_stopped_registered(&run, "czar pass", "czar")
-            .unwrap()
-            .is_none());
-        pause_repo(&run, "other", &lanes("czar"), "o", "r", "u", 1).unwrap();
-        let line = skip_if_stopped_registered(&run, "czar pass", "czar")
+        assert!(
+            skip_if_stopped_registered(&run, "heimdall pass", "heimdall")
+                .unwrap()
+                .is_none()
+        );
+        pause_repo(&run, "other", &lanes("heimdall"), "o", "r", "u", 1).unwrap();
+        let line = skip_if_stopped_registered(&run, "heimdall pass", "heimdall")
             .unwrap()
             .expect("stopped on both registered repos");
         assert!(
-            line.starts_with("czar pass: skipped") && line.contains("czar lane of spira"),
+            line.starts_with("heimdall pass: skipped") && line.contains("heimdall lane of spira"),
             "{line}"
         );
         assert!(
@@ -663,9 +667,9 @@ mod tests {
     fn an_unresolvable_home_refuses_rather_than_reading_not_stopped() {
         let d = testkit::TempDir::new("scoped-stop-no-home");
         let _env = testkit::env(&[("SPIRA_HOME", None), ("SPIRA_RELEASE", None)]);
-        let e = stop_everywhere_registered(d.path(), "czar").expect_err("no home is no answer");
+        let e = stop_everywhere_registered(d.path(), "heimdall").expect_err("no home is no answer");
         assert!(e.contains("cannot tell") && e.contains("SPIRA_HOME"), "{e}");
-        assert!(skip_if_stopped_registered(d.path(), "czar pass", "czar").is_err());
+        assert!(skip_if_stopped_registered(d.path(), "heimdall pass", "heimdall").is_err());
     }
     #[test_id(t1bbpno)]
     #[test]

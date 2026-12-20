@@ -91,7 +91,6 @@ pub const SLOW: TierSpec = TierSpec {
         ("cockpit.core_detail", 600_000),
         ("cockpit.dup_refs", 300_000),
         ("cockpit.unsent", 300_000),
-        ("cockpit.czar_triggers", 300_000),
         ("cockpit.hel", 300_000),
     ],
     cadence_key: "SPIRA_RUNTIME_COCKPIT_TIER_600S_SECS",

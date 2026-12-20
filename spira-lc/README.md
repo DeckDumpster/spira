@@ -94,9 +94,8 @@ refused for everyone.
 |---|---|
 | Bound to the called bead, any persona | `show`, `note`, `submit`, `done`, `blocked`, `file-followup`, `split`, `superseded-by`, `ack`, `logs`, `cite-check` |
 | Reads and the operator mailbox, any persona | `ask`, `read`, `list`, `search`, `open-items` |
-| Writes to other beads, named personas only | `note-on`, `label-add`, `label-remove`, `dep-add`, `relate`, `reopen`, `close-other`, `file` |
-| Brokered tools, named personas only | `groom`, `incident`, `sop`, `census`, `queue`, `landing-pass`, `strand`, `fence`, `hel`, `mender`, each with a fixed list of subcommands |
-| A persona's finished pass, `groomer`, `mimir` and `ops` | `pass-done`, retained on `persona/<rune>/pass` |
+| Writes to other beads, named personas only | `note-on`, `file` |
+| Brokered tools, named personas only | `sop`, `mender`, each with a fixed list of subcommands |
 
 ### What an edit records, and the history that left the store
 
@@ -233,7 +232,7 @@ lost compare is reported as refused ("lost the race to another writer"); the cal
 A caller verb is the same thing with the bookkeeping done: `with_row` reads the row, the verb builds the event
 kind from its arguments, and the event goes in under the state and version just read. The actor must be one
 word of at most 128 characters; each verb has a default (`sentinel` for holds and releases, `lifecycle-cert`
-for `certify`, `groomer` for `supersede`, `hel` for `content-on-base`).
+for `certify`, `operator` for `supersede`, `hel` for `content-on-base`).
 
 ### Holds, asks and replies
 

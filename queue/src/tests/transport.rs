@@ -1,5 +1,5 @@
 //! The seams whose transport moved in-process: the store through `LcClient`, the forge through
-//! its library, the CONTEXT settings and the czar fence from the config, unit state from the
+//! its library, the CONTEXT settings from the config, unit state from the
 //! `Units` port. Each double records what crossed the seam.
 
 use std::sync::{Arc, Mutex};
@@ -174,29 +174,6 @@ fn the_toml_path_is_the_spec_only_when_every_layer_exists() {
     assert_eq!(real::toml_path_of(Some(&both)), None);
     assert_eq!(real::toml_path_of(Some("")), None);
     assert_eq!(real::toml_path_of(None), None);
-}
-
-// covers: UC-safety-fences-31
-#[test_id(tw5b7ir)]
-#[test]
-fn the_czar_fence_passes_only_an_act_stage_and_shadow_is_the_unset_stage() {
-    let env = |k: &str| match k {
-        "SPIRA_CZAR_STAGE_LOOP_STALLED" => Some("act".to_string()),
-        "SPIRA_CZAR_STAGE_ODD" => Some("maybe".to_string()),
-        _ => None,
-    };
-    assert_eq!(real::czar_stage("loop-stalled", &env), Ok(()));
-    let shadow = real::czar_stage("deadlock", &env).unwrap_err();
-    assert!(
-        shadow.contains("deadlock is shadow") && shadow.contains("SPIRA_CZAR_STAGE_DEADLOCK=act"),
-        "{shadow}"
-    );
-    assert!(real::czar_stage("odd", &env)
-        .unwrap_err()
-        .contains("unknown stage maybe"));
-    assert!(real::czar_stage("", &env)
-        .unwrap_err()
-        .contains("class required"));
 }
 
 #[test_id(tpoo6yc)]

@@ -277,7 +277,7 @@ pub fn run(verb: &str, args: &[String], m: &mut dyn Machine) -> Answer {
                 return usage("supersede <bead-id> <successor-id> [actor]");
             }
             let by = a(1);
-            with_row(m, &a(0), &actor_or(args.get(2), "groomer"), |_| {
+            with_row(m, &a(0), &actor_or(args.get(2), "operator"), |_| {
                 Ok(BeadEventKind::Supersede { by: by.clone() })
             })
         }

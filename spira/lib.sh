@@ -56,7 +56,7 @@ _spira_lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 # wiki/projects/spira/remaining-bash-inventory.md (operator surface, install/units, persona
 # passes), not on anything left to port here. About twenty of THEIR scripts still `.
 # "$HERE/lib.sh"` for a name this file shims — branch-guard.sh,
-# cadence.sh, citations.sh, groom-trigger.sh,
+# cadence.sh, citations.sh,
 # released-defects.sh, release.sh and the deploy script — plus roughly fifty of this directory's own
 # `test-*.sh` suites that exercise a shim (or one of the allow-listed functions) directly
 # as bash, rather than through the crate's own unit tests. Wave 4 does not own any of
@@ -832,8 +832,7 @@ write_lapse_record() {
 }
 
 # bump_poison_cleared <id> <cause> — the event _attempts_sql_query/_check4_bulk_sql floor on
-# (sp-qd2ul). Written by `spira-claim unpoison` (or `groomer.sh deadlocked`'s call into
-# `spira-claim deadlocked`), never by a bare label removal: a clear that leaves no trace here
+# (sp-qd2ul). Written by `spira-claim unpoison` (or `spira-claim deadlocked`), never by a bare label removal: a clear that leaves no trace here
 # is indistinguishable from one that was never judged, and the next CHECK 4 pass reads the
 # unchanged count against a bare label and re-poisons within minutes.
 bump_poison_cleared() { _bump_write_event "${1:-}" 'poison.cleared' "${2:-unrecorded}"; }
@@ -930,7 +929,7 @@ _census_class_fold_map() {
 # line — the single declared list of reopen causes that are the system working, not a
 # fault (law-a-deliberate-state-is-not-a-fault): firing queue.sh eject, or converting a
 # closed work bead to submitted, is a correct outcome, so census must count these but
-# never rank them for a Mimir remedy (sp-eiatd). Both bead_reopen and
+# never rank them for a remedy. Both bead_reopen and
 # _census_events_sql/_census_deliberate_sql read this one list; it now lives in
 # spira-claim (wave 4.19, sp-3wfcb, row I) since bead_reopen does — this and
 # _census_reopen_admission_exempt are shims so row M's SQL producers below see the exact
@@ -1026,8 +1025,7 @@ counter_label() {
 # PORTED TO spira-claim (wave 4.18, sp-sn1re): `spira-claim ask-clear` IS this call —
 # `spira-claim unpoison`'s own write already performs the identical clear_ask_history step
 # as step 2 of its sequence (unpoison.rs); this is that same step exposed standalone,
-# because the one real caller left (groomer's work-fault triage, groomer/src/cmds.rs's
-# triage_poison, reached through this same lib.sh seam the way bump_poison_cleared is)
+# because the one real caller left
 # wants exactly this write and none of unpoison's threshold/label/lifecycle/note machinery
 # around it. SPIRA_POISON_ASKED, read by the new verb from the environment (DESIGN.md
 # §8.3), no longer needs a lib.sh-side default — conf.sh exports SPIRA_RUN, which
@@ -1231,8 +1229,8 @@ system_prompt_split() {
 # is exactly the bead whose count most needs reading, so filtering it out here would hide
 # the evidence"). The claimable-set predicate (rune_ready/bdq) answers a different
 # question — what CAN be claimed right now — and applies exclusions to answer it; this
-# answers "whose is it", which a poisoned or asked-about bead still is. groomer.sh's
-# `deadlocked` and any future census over the full board read this, not the claimable set.
+# answers "whose is it", which a poisoned or asked-about bead still is. `spira-claim deadlocked`
+# and any future census over the full board read this, not the claimable set.
 # Ported to Rust (sp-8ofmt, "wave 4.29" — family T-b); see `strand::detectors::all_partition_members`.
 all_partition_members() {
     strand all-partition-members
@@ -1275,7 +1273,7 @@ detect_livelocked() {
 
 # detect_landed_but_open, detect_closed_unlanded_states and detect_false_blockers are gone:
 # their strand subcommands were deleted in sp-mve9i (each read a work bead's state from bd
-# status) and the groomer stopped calling them at sp-jnwbn, so the shims had no target and
+# status) and nothing called them after, so the shims had no target and
 # no caller.
 
 # detect_incident_needs_builder -> "STATE <id> incident-is-code — <evidence>" for every open
@@ -1495,51 +1493,6 @@ repo_land() {            # repo_land <name> -> push | pr | hold | queue | queue.
 # round's own terminal step (a batch PR vs. land-local) differs between the two.
 repo_land_queued() {
     _spira_config_repo land-queued "${1:-}"
-}
-
-# spira_repo_lanes <name> -> the granted lane set (space-separated partition labels).
-#
-# A missing lanes column or empty field admits all known lanes (no restriction). A mode name
-# (consume/develop/self) expands to its lane set using the configured SPIRA_*_LABEL values.
-# An unknown mode name or unknown lane label is a hard error naming the row — a typo must
-# not quietly disable a lane.
-#
-# PORTED (wave 4.35, sp-kelr2, row V) to mimir-trigger's `lanes` module, called in-process
-# by its own sweep; this is now the one-line shim onto its `repo-lanes` CLI door, which
-# groom-trigger.sh (the one surviving bash caller) reaches the
-# same way. SPIRA_HOME is threaded explicitly — conf.sh deliberately never exports it (the
-# EXEC-BOUNDARY TRAP comment at the top of this file). `_spira_expand_lanes`, the internal
-# helper this function used to call, had no caller outside this one and is retired rather
-# than given its own shim.
-spira_repo_lanes() {
-    SPIRA_HOME="${SPIRA_HOME:-}" mimir-trigger --home "${SPIRA_HOME:-}" repo-lanes "$1"
-}
-
-# spira_lane_admitted <lane> -> 0 if the home repo or some repo in SPIRA_REPO_MAP admits
-# it, 1 otherwise. Shared by groom-trigger.sh and mimir-trigger (duplicate cluster D14) —
-# on a consuming install with no repo willing to run a lane, its trigger would otherwise
-# accumulate trigger beads for work nobody can do.
-#
-# PORTED (wave 4.35, sp-kelr2, row V) — see spira_repo_lanes above; same shim pattern, same
-# CLI binary, its `lane-admitted` door.
-spira_lane_admitted() {
-    SPIRA_HOME="${SPIRA_HOME:-}" mimir-trigger --home "${SPIRA_HOME:-}" lane-admitted "$1"
-}
-
-# spira_open_trigger_count <labels> -> count of open-or-in_progress beads carrying every
-# label in <labels> (comma-separated); <caller> (default mimir-trigger) prefixes the failure
-# line so each trigger's log names itself. Non-zero status, no stdout, when the count cannot be
-# read: callers must refuse to file, never treat it as zero.
-# in_progress is included because a claimed trigger bead leaves --status open, and a dedup
-# query scoped to open alone would file a duplicate on the very next tick (sp-mp9s — the
-# defect that motivated including it, extracted here so
-# groom-trigger.sh gets the same fix rather than drifting from it).
-#
-# PORTED (wave 4.35, sp-kelr2, row V) — see spira_repo_lanes above; SPIRA_DB is
-# already exported by conf.sh (`spira_config::resolve::EXPORT_KEYS`), so no re-threading is
-# needed here the way SPIRA_HOME needs it above.
-spira_open_trigger_count() {
-    mimir-trigger --home "${SPIRA_HOME:-}" open-trigger-count "$1" "${2:-}"
 }
 
 repo_gate() {            # repo_gate <name> -> the repo's own gate command, possibly empty

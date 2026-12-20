@@ -110,8 +110,7 @@ names another. An [adapter](glossary.md) turns what that program writes into the
 [executor](glossary.md) decides where the session runs: `local`, on the dwarf's own host, or one a
 deployment registers.
 
-The `builder` rune implements beads. Other runes tend the system, for example `groomer` (edits the bead
-graph), `ops` (works incidents) and `mender` (judges one failing suite of a round).
+The `builder` rune implements beads. Other runes tend the system, for example `ops` (works incidents) and `mender` (judges one failing suite of a round).
 
 A dwarf's session reaches the stores through exactly one program, `work`, which is bound to the session's
 own bead. Hooks around every tool call keep the session away from the queue, the stores and credentials.

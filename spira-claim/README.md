@@ -5,7 +5,7 @@ top of which unlanded prerequisites, how many attempts a bead has been charged, 
 poisoned (held because it keeps failing). It exists so that these decisions are made once, from the
 lifecycle rows and the bead event history, by pure functions with a thin reader around them. It makes no
 git calls. The `dwarf` runner calls it for ranking and stack proposals, the scheduler's call task for ready
-counts, the groomer and `spira-lc` for lifting poison, and `spira/lib.sh` for small event and counter
+counts, the operator and `spira-lc` for lifting poison, and `spira/lib.sh` for small event and counter
 writes. It reads and writes through the `spira-lc` socket and the content door.
 
 ## Interface
@@ -135,7 +135,7 @@ a warning; the verification names what still stands: the hold present, the lifec
 unreadable, attempts still at the threshold, a `poison` decision, or the ask history still present.
 
 **Deadlocked.** A poisoned bead whose branch already merges cleanly into its landing ref is stuck for no
-reason. The groomer does the git check and passes the result in `--merge-status`; `deadlocked` re-checks
+reason. The caller does the git check and passes the result in `--merge-status`; `deadlocked` re-checks
 that each candidate is still poisoned (one that is not is skipped silently), prints `KEEP` with the reason
 for one that is not landable, refuses one a live session holds, and otherwise releases the hold: `WOULD`
 without `--apply`, `RESTORED` with it. It never floors the attempt count, because the count is the record

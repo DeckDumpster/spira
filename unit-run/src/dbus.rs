@@ -939,7 +939,7 @@ mod tests {
     fn a_unit_name_escapes_to_its_object_path_and_back() {
         for name in [
             "x.service",
-            "spira-run-czar_2dpass-r7.service",
+            "spira-run-land_2dpass-r7.service",
             "a@b:c.timer",
             "unit\u{e9}.scope",
         ] {

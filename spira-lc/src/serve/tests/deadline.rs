@@ -95,8 +95,6 @@ fn a_store_call_is_abandoned_at_the_configured_default_and_only_batch_verbs_wait
         "blocked",
         "superseded-by",
         "stack-on",
-        "groom",
-        "queue",
         "ask",
         "file",
     ] {
@@ -110,16 +108,7 @@ fn a_store_call_is_abandoned_at_the_configured_default_and_only_batch_verbs_wait
             "{verb}: recording is a plain store write, so it keeps the store-call deadline"
         );
     }
-    for verb in [
-        "read",
-        "list",
-        "search",
-        "open-items",
-        "fence",
-        "note-on",
-        "label-add",
-        "label-remove",
-    ] {
+    for verb in ["read", "list", "search", "open-items", "note-on"] {
         assert!(!crate::work::exec_verb(verb), "{verb}");
         assert_eq!(
             w(verb),

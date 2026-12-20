@@ -1014,7 +1014,7 @@ mod reader_mailbox_tests {
     #[test]
     fn install_ensures_only_the_registered_mailboxes_never_a_word_of_a_wake_command() {
         let v =
-            "# readers\nconcierge=echo wake\nbroken\nczar = wake czar\nconcierge=again\nquiet=\n";
+            "# readers\nconcierge=echo wake\nbroken\nsentry = wake sentry\nconcierge=again\nquiet=\n";
         let cfg = |key: &str| {
             if key == "SPIRA_MAIL_READERS" {
                 Ok(v.to_string())
@@ -1024,7 +1024,7 @@ mod reader_mailbox_tests {
         };
         assert_eq!(
             crate::bootstrap::reader_mailboxes_from(&cfg).unwrap(),
-            ["concierge", "czar", "quiet"]
+            ["concierge", "sentry", "quiet"]
         );
     }
 }

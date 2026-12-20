@@ -437,7 +437,7 @@ pub fn live_beads(labels: &str) -> Option<String> {
 
 /// The window the cockpit's day counts read: THROUGHPUT and the landing funnel.
 pub const DAY_WINDOW_SECS: i64 = 86_400;
-/// The window of the czar triggers.
+/// The window of an online history read.
 pub use spira_store::lc_call::ONLINE_WINDOW_SECS;
 
 /// Beads carrying `labels` updated in the `window_secs` before `now`, closed ones included, no
@@ -845,7 +845,7 @@ mod tests {
             ("SPIRA_REPO", "should-never-leak"),
             ("SPIRA_REPO_DERIVED", "should-never-leak"),
             ("SPIRA_REPO_MAP", "should-never-leak"),
-            ("SPIRA_RUNES", "builder groomer"),
+            ("SPIRA_RUNES", "builder mender"),
             ("SPIRA_MAX_DWARVES", "12"),
             ("SPIRA_WIKI", "var/spira/wiki"),
         ]);

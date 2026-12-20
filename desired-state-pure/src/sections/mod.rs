@@ -10,7 +10,6 @@ pub mod gate;
 pub mod host;
 pub mod lifecycle;
 pub mod probe;
-pub mod supply;
 pub mod vm_pool;
 
 /// The andon cord's kind. Its own design registers it; until then it is refused by name.
@@ -75,7 +74,6 @@ static KINDS: &[SectionKind] = &[
     host::KIND,
     lifecycle::KIND,
     probe::KIND,
-    supply::KIND,
     vm_pool::KIND,
 ];
 

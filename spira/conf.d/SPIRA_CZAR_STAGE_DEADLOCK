@@ -1,7 +1,0 @@
-TYPE=czar_stage
-GROUP=czar
-DOC=SPIRA_CZAR_STAGE_DEADLOCK — Shadow: the czar investigates and notes; it mutates nothing until an operator sets act.
-DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
-    # Registered default (sp-kuwp6s, per Ryan 2026-10-07): Shadow: the czar investigates and notes; it mutates nothing until an operator sets act.
-    : "${SPIRA_CZAR_STAGE_DEADLOCK:=shadow}"
-SPIRA_CONF_DEFAULT_EOF

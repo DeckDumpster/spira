@@ -66,7 +66,6 @@ pub struct Cfg {
     pub trace_lines: i64,
     pub max_live_dwarves: i64,
     pub scope_label: String,
-    pub czar_label: String,
     pub queue_batch_wait: i64,
     pub batched_stranded_grace: i64,
     pub cert_window_mins: i64,
@@ -96,7 +95,6 @@ impl Cfg {
             trace_lines: cfg_parse::<i64>("COCKPIT_TRACE_LINES")?,
             max_live_dwarves: cfg_parse::<i64>("SPIRA_MAX_LIVE_DWARVES")?,
             scope_label: cfg("SPIRA_SCOPE_LABEL")?,
-            czar_label: cfg("SPIRA_CZAR_LABEL")?,
             queue_batch_wait: cfg_parse::<i64>("SPIRA_QUEUE_BATCH_WAIT")?,
             batched_stranded_grace: cfg_parse::<i64>("SPIRA_BATCHED_STRANDED_GRACE_SECS")?,
             cert_window_mins: cert_window_mins(&cfg("SPIRA_CERT_WINDOW_MINS")?)?,
@@ -162,7 +160,6 @@ pub fn run(subcommand: &str, cfg: &Cfg) -> Option<Kv> {
         "dup_refs" => Some(dup_refs_keys()),
         "strands" => Some(strand_keys()),
         "ratelim" => Some(ratelim::ratelim_keys()),
-        "czar_triggers" => Some(czar_triggers_keys(cfg)),
         "hel" => Some(hel_keys()),
         _ => None,
     }
@@ -1636,7 +1633,7 @@ fn dup_refs_pass(read: Option<(Vec<Value>, HashMap<String, lc::Row>)>, sink: &Me
 
 /// `strand::config::Config`, resolved fresh per call — a probe call is already a fresh
 /// process-equivalent pass (DESIGN.md: data fetching goes through `io` each time), and
-/// `groomer`/`mimir-trigger` resolve their own copy the same independent way.
+/// and every other consumer resolves its own copy the same independent way.
 fn strand_cfg() -> strand::config::Config {
     strand::config::Config::resolve(&strand::config::Live::load()).unwrap_or_else(|e| {
         eprintln!("cockpit-collect: {e}");
@@ -1703,203 +1700,6 @@ fn strand_keys_of(ledger: Option<&str>) -> Kv {
             rest.join(",")
         },
     );
-    out
-}
-
-// ---------------------------------------------------------------------------------------
-// czar_triggers_keys
-// ---------------------------------------------------------------------------------------
-
-const CZAR_CLASSES: &[(&str, &str)] = &[
-    ("incident:queue-deadlock-batch-open", "DEADLOCK"),
-    ("incident:queue-attribution-failed-requeue", "ATTRIB"),
-    ("incident:queue-sort-failed-ranking", "SORT"),
-    ("incident:queue-loop-stalled", "STALL"),
-];
-
-pub fn czar_triggers_keys(cfg: &Cfg) -> Kv {
-    let raw = io::history_beads(cfg.czar_label.as_str(), io::ONLINE_WINDOW_SECS);
-    static HELD: Mutex<windowed::Windowed<Option<CzarInput>>> =
-        Mutex::new(windowed::Windowed::new());
-    czar_held(
-        &mut windowed::lock(&HELD),
-        raw,
-        lc::state_index_of,
-        io::now(),
-    )
-}
-
-/// The czar keys over one history read, held until [`czar_moved`]; `states` reads the lifecycle
-/// rows of each class's newest bead.
-fn czar_held(
-    held: &mut windowed::Windowed<Option<CzarInput>>,
-    raw: Option<String>,
-    states: impl FnOnce(&[String]) -> Option<HashMap<String, lc::Row>>,
-    now: i64,
-) -> Kv {
-    let rows = io::json_rows(raw).filter(|r| {
-        !r.first()
-            .and_then(|b| b.get("_refused"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-    });
-    let newest_ids = rows.as_deref().map(czar_newest_ids).unwrap_or_default();
-    let lc_rows = rows.as_ref().and_then(|_| states(&newest_ids));
-    let input = rows
-        .as_deref()
-        .zip(lc_rows.as_ref())
-        .map(|(r, lc)| czar_input(r, lc));
-    held.answer(input, czar_moved, Some("SP_CZAR_AT"), now, || {
-        czar_report(rows.as_deref(), lc_rows.as_ref())
-    })
-}
-
-struct CzarInput {
-    /// `updated_at`, `closed_at` and `status` of each row, by id.
-    rows: BTreeMap<String, [Option<String>; 3]>,
-    /// The lifecycle state of each class's newest bead, `None` for one with no row.
-    states: BTreeMap<String, Option<String>>,
-}
-
-fn czar_input(rows: &[Value], lc: &HashMap<String, lc::Row>) -> CzarInput {
-    let text = |b: &Value, k: &str| b.get(k).and_then(Value::as_str).map(str::to_string);
-    CzarInput {
-        rows: rows
-            .iter()
-            .filter_map(|b| {
-                Some((
-                    text(b, "id")?,
-                    ["updated_at", "closed_at", "status"].map(|k| text(b, k)),
-                ))
-            })
-            .collect(),
-        states: czar_newest_ids(rows)
-            .into_iter()
-            .map(|id| (id.clone(), lc.get(&id).map(|r| r.state.clone())))
-            .collect(),
-    }
-}
-
-/// A row that only left is no move, and so neither is the older bead that becomes a class's
-/// newest by it. A pass that could not read its rows or states is never held.
-fn czar_moved(was: &Option<CzarInput>, is: &Option<CzarInput>) -> bool {
-    let (Some(was), Some(is)) = (was, is) else {
-        return true;
-    };
-    is.rows
-        .iter()
-        .any(|(id, fields)| was.rows.get(id) != Some(fields))
-        || is
-            .states
-            .iter()
-            .any(|(id, state)| was.states.get(id).is_some_and(|held| held != state))
-}
-
-fn czar_by_class(rows: &[Value]) -> BTreeMap<&str, Vec<&Value>> {
-    let mut by_ref: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
-    for b in rows {
-        by_ref
-            .entry(b.get("external_ref").and_then(Value::as_str).unwrap_or(""))
-            .or_default()
-            .push(b);
-    }
-    for beads in by_ref.values_mut() {
-        beads.sort_by_key(|b| {
-            b.get("created_at")
-                .and_then(Value::as_str)
-                .and_then(crate::quoting::parse_iso8601)
-                .unwrap_or(0)
-        });
-    }
-    by_ref
-}
-
-fn czar_newest_ids(rows: &[Value]) -> Vec<String> {
-    let by_ref = czar_by_class(rows);
-    CZAR_CLASSES
-        .iter()
-        .filter_map(|(r, _)| {
-            by_ref
-                .get(r)?
-                .last()?
-                .get("id")?
-                .as_str()
-                .map(str::to_string)
-        })
-        .collect()
-}
-
-fn czar_report(rows: Option<&[Value]>, lc_rows: Option<&HashMap<String, lc::Row>>) -> Kv {
-    let mut out = Kv::new();
-    let Some(rows) = rows else {
-        for (_, tag) in CZAR_CLASSES {
-            for sfx in ["FIRED", "BY", "OUTCOME"] {
-                push(&mut out, &format!("SP_CZAR_{tag}_{sfx}"), "?");
-            }
-        }
-        return out;
-    };
-    let by_ref = czar_by_class(rows);
-    for (r, tag) in CZAR_CLASSES {
-        let beads: &[&Value] = by_ref.get(r).map_or(&[], Vec::as_slice);
-        if beads.is_empty() {
-            push(&mut out, &format!("SP_CZAR_{tag}_FIRED"), "-");
-            push(&mut out, &format!("SP_CZAR_{tag}_BY"), "-");
-            push(&mut out, &format!("SP_CZAR_{tag}_OUTCOME"), "-");
-            continue;
-        }
-        let newest = beads[beads.len() - 1];
-        let created = newest
-            .get("created_at")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let fired = if created.is_empty() {
-            "-".to_string()
-        } else {
-            format!(
-                "{}Z",
-                created.get(..16).unwrap_or(created).trim_end_matches('T')
-            )
-        };
-        let by = newest
-            .get("assignee")
-            .and_then(Value::as_str)
-            .unwrap_or("-")
-            .split_whitespace()
-            .next()
-            .unwrap_or("-")
-            .to_string();
-        let outcome = match czar_progress(newest, lc_rows) {
-            CzarProgress::Pending => "pending".to_string(),
-            CzarProgress::Unknown => "-".to_string(),
-            CzarProgress::Finished => {
-                let mut outcome = "yes".to_string();
-                for (idx, bead) in beads.iter().enumerate().take(beads.len().saturating_sub(1)) {
-                    let cla = bead
-                        .get("closed_at")
-                        .and_then(Value::as_str)
-                        .and_then(crate::quoting::parse_iso8601);
-                    if let Some(cla) = cla {
-                        let recurred = beads[idx + 1..].iter().any(|b2| {
-                            b2.get("created_at")
-                                .and_then(Value::as_str)
-                                .and_then(crate::quoting::parse_iso8601)
-                                .map(|ct| ct > cla)
-                                .unwrap_or(false)
-                        });
-                        if recurred {
-                            outcome = "no".to_string();
-                            break;
-                        }
-                    }
-                }
-                outcome
-            }
-        };
-        push(&mut out, &format!("SP_CZAR_{tag}_FIRED"), fired);
-        push(&mut out, &format!("SP_CZAR_{tag}_BY"), by);
-        push(&mut out, &format!("SP_CZAR_{tag}_OUTCOME"), outcome);
-    }
     out
 }
 
@@ -2013,25 +1813,6 @@ pub fn well_counts(work: &[&Value], lc: &HashMap<String, lc::Row>) -> (usize, us
         needsop_n += usize::from(open && lc.get(id).is_some_and(|r| r.held("ask")));
     }
     (open_n, inprog_n, needsop_n)
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum CzarProgress {
-    Pending,
-    Finished,
-    Unknown,
-}
-
-/// A czar trigger is a work bead the czar persona claims: pending while it waits for or holds
-/// a builder, finished once the builder handed it on (`past_builder`), unknown with no
-/// lifecycle row or no machine answer.
-pub fn czar_progress(bead: &Value, lc: Option<&HashMap<String, lc::Row>>) -> CzarProgress {
-    let id = bead.get("id").and_then(Value::as_str).unwrap_or("");
-    match lc.and_then(|m| m.get(id)) {
-        Some(r) if r.past_builder() => CzarProgress::Finished,
-        Some(r) if !r.state.is_empty() => CzarProgress::Pending,
-        _ => CzarProgress::Unknown,
-    }
 }
 
 #[cfg(test)]
@@ -2275,25 +2056,6 @@ mod tests {
         assert_eq!(poison_count(&lc), 1);
     }
 
-    #[test_id(tim0rqt)]
-    #[test]
-    fn czar_outcome_follows_the_lifecycle_row() {
-        let bead: Value = serde_json::from_str(r#"{"id":"z","status":"closed"}"#).unwrap();
-        assert_eq!(
-            czar_progress(&bead, Some(&lcmap(&[("z", "WORKING", &[])]))),
-            CzarProgress::Pending
-        );
-        assert_eq!(
-            czar_progress(&bead, Some(&lcmap(&[("z", "DONE", &[])]))),
-            CzarProgress::Finished
-        );
-        assert_eq!(
-            czar_progress(&bead, Some(&lcmap(&[]))),
-            CzarProgress::Unknown
-        );
-        assert_eq!(czar_progress(&bead, None), CzarProgress::Unknown);
-    }
-
     // covers: UC-cockpit-observability-13
     #[test_id(tv1eyvg)]
     #[test]
@@ -2352,179 +2114,6 @@ mod tests {
         assert!(
             !dwarf_alive(&pf),
             "a pid that does not exist is never alive"
-        );
-    }
-}
-
-#[cfg(test)]
-mod czar_held_tests {
-    use super::*;
-    use serde_json::json;
-
-    fn bead(id: &str, class: &str, day: u32, closed_at: Option<&str>) -> Value {
-        let at = format!("2026-11-{day:02}T01:00:00Z");
-        let mut b = json!({"id": id, "external_ref": class, "created_at": at, "updated_at": at, "status": "open", "assignee": format!("czar-{id}")});
-        if let Some(closed) = closed_at {
-            b["closed_at"] = json!(closed);
-        }
-        b
-    }
-
-    const DEADLOCK: &str = "incident:queue-deadlock-batch-open";
-    const SORT: &str = "incident:queue-sort-failed-ranking";
-
-    /// `sp-a` closed before `sp-b` was filed, so the class's newest reads `no`.
-    fn three() -> Vec<Value> {
-        vec![
-            bead("sp-a", DEADLOCK, 1, Some("2026-11-01T02:00:00Z")),
-            bead("sp-b", DEADLOCK, 2, None),
-            bead("sp-s", SORT, 3, None),
-        ]
-    }
-
-    fn pass(
-        held: &mut windowed::Windowed<Option<CzarInput>>,
-        rows: &[Value],
-        states: &[(&str, &str)],
-        now: i64,
-    ) -> Kv {
-        let lc: HashMap<String, lc::Row> = states
-            .iter()
-            .map(|(id, state)| {
-                (
-                    id.to_string(),
-                    lc::Row {
-                        bead_id: id.to_string(),
-                        state: state.to_string(),
-                        ..Default::default()
-                    },
-                )
-            })
-            .collect();
-        czar_held(
-            held,
-            Some(Value::from(rows.to_vec()).to_string()),
-            |ids| {
-                Some(
-                    lc.iter()
-                        .filter(|(id, _)| ids.contains(*id))
-                        .map(|(k, v)| (k.clone(), v.clone()))
-                        .collect(),
-                )
-            },
-            now,
-        )
-    }
-
-    fn val<'a>(kv: &'a Kv, k: &str) -> &'a str {
-        &kv.iter().find(|(n, _)| n == k).unwrap().1
-    }
-
-    const STATES: &[(&str, &str)] = &[
-        ("sp-a", "SUBMITTED"),
-        ("sp-b", "SUBMITTED"),
-        ("sp-s", "WORKING"),
-    ];
-
-    #[test_id(tnzgjgq)]
-    #[test]
-    fn a_bead_that_only_leaves_the_rows_leaves_every_czar_key_standing() {
-        let mut held = windowed::Windowed::new();
-        let all = three();
-        let first = pass(&mut held, &all, STATES, 10);
-        assert_eq!(
-            (
-                val(&first, "SP_CZAR_DEADLOCK_BY"),
-                val(&first, "SP_CZAR_DEADLOCK_OUTCOME")
-            ),
-            ("czar-sp-b", "no")
-        );
-        assert_eq!(val(&first, "SP_CZAR_AT"), "10");
-        assert!(
-            COMPUTED_AT_KEYS.contains(&"SP_CZAR_AT"),
-            "else the stamp alone republishes the tier"
-        );
-        let newest_left = [all[0].clone(), all[2].clone()];
-        assert_eq!(pass(&mut held, &newest_left, STATES, 20), first);
-        assert_eq!(
-            pass(&mut held, &all[2..], STATES, 30),
-            first,
-            "the whole class left"
-        );
-    }
-
-    #[test_id(tfdakol)]
-    #[test]
-    fn a_new_bead_or_a_changed_row_or_state_recomputes_the_czar_keys() {
-        let mut held = windowed::Windowed::new();
-        let mut rows = three();
-        pass(&mut held, &rows, STATES, 10);
-
-        rows.push(bead("sp-n", SORT, 4, None));
-        let new = pass(&mut held, &rows, STATES, 20);
-        assert_eq!(
-            (val(&new, "SP_CZAR_SORT_BY"), val(&new, "SP_CZAR_AT")),
-            ("czar-sp-n", "20")
-        );
-
-        rows[0]["closed_at"] = json!("2026-11-02T03:00:00Z");
-        let closed = pass(&mut held, &rows, STATES, 30);
-        assert_eq!(
-            (
-                val(&closed, "SP_CZAR_DEADLOCK_OUTCOME"),
-                val(&closed, "SP_CZAR_AT")
-            ),
-            ("yes", "30")
-        );
-
-        let reworked = pass(
-            &mut held,
-            &rows,
-            &[("sp-b", "REWORK"), ("sp-n", "READY")],
-            40,
-        );
-        assert_eq!(
-            (
-                val(&reworked, "SP_CZAR_DEADLOCK_OUTCOME"),
-                val(&reworked, "SP_CZAR_AT")
-            ),
-            ("pending", "40")
-        );
-
-        rows[1]["updated_at"] = json!("2026-11-05T00:00:00Z");
-        assert_eq!(
-            val(
-                &pass(
-                    &mut held,
-                    &rows,
-                    &[("sp-b", "REWORK"), ("sp-n", "READY")],
-                    50
-                ),
-                "SP_CZAR_AT"
-            ),
-            "50"
-        );
-    }
-
-    #[test_id(t5shsg3)]
-    #[test]
-    fn a_refused_czar_read_or_state_read_is_never_held() {
-        let mut held = windowed::Windowed::new();
-        pass(&mut held, &three(), STATES, 10);
-        for (raw, at) in [(None, 20), (Some("[{\"_refused\":true}]".to_string()), 30)] {
-            let refused = czar_held(&mut held, raw, |_| Some(HashMap::new()), at);
-            assert_eq!(val(&refused, "SP_CZAR_DEADLOCK_FIRED"), "?");
-        }
-        let raw = Value::from(three()).to_string();
-        let no_states = czar_held(&mut held, Some(raw), |_| None, 40);
-        assert_eq!(val(&no_states, "SP_CZAR_SORT_OUTCOME"), "-");
-        let answered = pass(&mut held, &three(), STATES, 50);
-        assert_eq!(
-            (
-                val(&answered, "SP_CZAR_SORT_OUTCOME"),
-                val(&answered, "SP_CZAR_AT")
-            ),
-            ("pending", "50")
         );
     }
 }

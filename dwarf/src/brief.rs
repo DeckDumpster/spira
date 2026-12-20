@@ -75,16 +75,12 @@ branch reaches `{base_branch}` from there is described above, and none of it nee
 pub const TESTENV: &str = "testenv";
 
 /// The runes's tool placeholders. The model's PATH holds only `work` (sp-st0mm), so each
-/// is the `work` verb that reaches the same tool through the spira-lc broker — `{{GROOM}}
-/// close <id>` is `work groom close <id>`, run by the broker under the persona's own allow
-/// row. Unconditional: the runes is written for these verbs.
+/// is the `work` verb that reaches the same tool through the spira-lc broker, run by the
+/// broker under the persona's own allow row. Unconditional: the runes is written for these verbs.
 pub fn tool_tokens() -> Vec<(&'static str, String)> {
     vec![
         ("SOP", "work sop".to_string()),
-        ("INCIDENT", "work incident".to_string()),
         ("ASK", "work ask".to_string()),
-        ("GROOM", "work groom".to_string()),
-        ("DEP", "work dep-add".to_string()),
     ]
 }
 
@@ -1467,12 +1463,12 @@ mod tests {
 
     #[test_id(t3ej6ya)]
     #[test]
-    fn the_warden_brief_names_the_hold_verdict_verbs_and_its_allow_list_admits_them() {
+    fn the_mender_brief_names_the_hold_verdict_verbs() {
         let t = Tokens {
             single: vec![("REPO_NAME", "spira".into()), ("BEAD_ID", "sp-a".into())],
             ..Default::default()
         };
-        let p = render_prompt(include_str!("../../spira/runes/warden.md"), &t, None);
+        let p = render_prompt(include_str!("../../spira/runes/mender.md"), &t, None);
         assert!(
             p.contains("\n## A held item\n")
                 && p.contains("work mender hold read <spec>")
@@ -1481,15 +1477,12 @@ mod tests {
                 ),
             "{p}"
         );
-        let rune = include_str!("../../spira/runes/warden.rune");
+        let rune = include_str!("../../spira/runes/mender.rune");
         let tools = rune
             .lines()
             .find_map(|l| l.strip_prefix("RUNE_TOOLS=\"")?.strip_suffix('"'))
             .unwrap_or_default();
-        assert!(
-            tools.split(',').any(|r| r == "Bash(work mender hold *)"),
-            "{tools}"
-        );
+        assert!(tools.split(',').any(|r| r == "Bash"), "{tools}");
     }
 
     #[test_id(tnxp3u2)]
@@ -1660,28 +1653,6 @@ mod tests {
         ] {
             assert!(p.contains(part), "{part} missing from {p}");
         }
-    }
-
-    #[test_id(t0d8wj3)]
-    #[test]
-    fn the_warden_brief_renders_with_every_placeholder_filled_and_offers_no_suites_tool() {
-        let mut single = tool_tokens();
-        single.extend([
-            ("BEAD_ID", "sp-a".to_string()),
-            ("BRANCH", "spira/sp-a".to_string()),
-            ("REPO", "w/sp-a".to_string()),
-            ("NO_BD", no_bd_brief()),
-        ]);
-        let t = Tokens {
-            single,
-            bead: "the bead".into(),
-            park: "park".into(),
-            deadline: "deadline".into(),
-            ..Default::default()
-        };
-        let p = render_prompt(include_str!("../../spira/runes/warden.md"), &t, None);
-        assert!(!p.contains("{{"), "{p}");
-        assert!(!p.contains("testenv suites"), "{p}");
     }
 
     #[test_id(t0hmxw8)]
@@ -2006,24 +1977,6 @@ mod tests {
         let p = render_prompt("id {{BEAD_ID}} db {{DB}}\n{{BEAD}}\n{{PARK}}\n{{FIXTURE}}{{FIXTURE}}\n{{DEADLINE}}{{DEADLINE}}{{UNKNOWN}}", &t, None);
         // BEAD first, so a {{PARK}} inside the bead body is the first occurrence (as before).
         assert_eq!(p, "id sp-a db d&b|x\\y\nbody with PARK! & more\n{{PARK}}\nFX{{FIXTURE}}\nDL{{DEADLINE}}{{UNKNOWN}}");
-    }
-
-    #[test_id(t7jvmzx)]
-    #[test]
-    fn the_shipped_groomer_splits_operations_into_system_and_finishing_into_task() {
-        let (sys, task) = split(
-            "LAW",
-            &render_prompt(
-                include_str!("../../spira/runes/groomer.md"),
-                &Tokens::default(),
-                None,
-            ),
-        );
-        assert!(sys.contains("Four operations, one refusal") && sys.contains("MUST NOT do"));
-        assert!(task.contains("finish the trigger bead"));
-        assert!(
-            !task.contains("Memories in force") && !task.contains("Four operations, one refusal")
-        );
     }
 
     #[test_id(tbsc0hu)]

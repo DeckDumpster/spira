@@ -960,7 +960,7 @@ fn supersede_retires_a_non_terminal_bead_by_its_successor_and_refuses_a_terminal
     assert_eq!(go(&mut f, "supersede", &["sp-s", "sp-succ"]).code, APPLIED);
     assert_eq!(f.state("sp-s"), "SUPERSEDED");
     assert_eq!(f.beads["sp-s"].reason.as_deref(), Some("sp-succ"));
-    assert_eq!(f.events[0].4, "groomer");
+    assert_eq!(f.events[0].4, "operator");
     assert_eq!(f.events[0].5, r#"{"Supersede":{"by":"sp-succ"}}"#);
     assert_eq!(go(&mut f, "supersede", &["sp-s", "sp-other"]).code, REFUSED);
 }

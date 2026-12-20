@@ -3,7 +3,7 @@
 `census` ranks the ways the system has been failing. Every requeue, reopen, reclaim, lapse and recurrence of
 a bead is recorded with a cause; over days these add up to thousands of rows, and the question is which class to fix
 next. `census` reads those records, folds repeats together, ranks the classes, and hides the ones a remedy
-bead is already addressing. It writes nothing. Its reader is the Mimir persona, which reaches it through
+bead is already addressing. It writes nothing. Its reader is an operator or a persona, reaching it through
 the `work` tool's `census` verb.
 
 ## Interface
@@ -34,7 +34,7 @@ Library: `run`, `split_remedies`, the `ports::World` trait, `real::Real` (the li
 
 ## State it owns
 
-None. It reads `<run>/mimir.watermark`, an epoch time written by the Mimir persona's session.
+None. It reads `<run>/census.watermark`, an epoch time an operator may write.
 
 ## How it works
 

@@ -22,8 +22,6 @@ const FALLBACK: &[&str] = &[
     "needs-operator",
     "needs-ryan",
     "awaiting-ci",
-    "mimir-sweep",
-    "mimir-remedy",
     "review-finding",
     "world-stop",
 ];

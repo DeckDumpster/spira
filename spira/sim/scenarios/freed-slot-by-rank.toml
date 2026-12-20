@@ -7,12 +7,12 @@ max_live = 3
 
 [[pass]]
 name = "a-full-fleet-calls-nobody"
-starts = { mimir = 1, groomer = 1, czar = 1 }
-ready = { skuld = 1, warden = 1 }
-priority = { skuld = 2, warden = 0 }
+starts = { pilgrim = 1, builder = 1, spike = 1 }
+ready = { skuld = 1, root-cause = 1 }
+priority = { skuld = 2, root-cause = 0 }
 expect_calls = []
 
 [[pass]]
 name = "the-freed-slot-goes-to-the-p0"
-exits = { mimir = 1 }
-expect_calls = ["warden"]
+exits = { spike = 1 }
+expect_calls = ["root-cause"]

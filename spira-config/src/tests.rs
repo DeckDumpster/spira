@@ -272,9 +272,9 @@ fn validate_refuses_a_fixture_security_value_testenv_cannot_use() {
 
 #[test_id(t4ufhih)]
 #[test]
-fn a_wrongly_typed_enum_names_its_path() {
-    let err = validate("[spira]\nid_prefix = \"sp\"\nczar_stage_deadlock = 3\n").unwrap_err();
-    assert!(err.starts_with("spira.czar_stage_deadlock"), "{err}");
+fn a_wrongly_typed_value_names_its_path() {
+    let err = validate("[spira]\nid_prefix = \"sp\"\nmax_dwarves = \"many\"\n").unwrap_err();
+    assert!(err.starts_with("spira.max_dwarves"), "{err}");
 }
 
 #[test_id(tosql4s)]
@@ -465,13 +465,9 @@ fn a_retired_spill_key_warns_and_its_value_is_not_served() {
 #[test_id(t3p40y3)]
 #[test]
 fn an_unknown_enum_value_loads_with_a_warning_and_refuses_only_its_reader() {
-    let doc_text = "[spira]\nid_prefix = \"sp\"\nczar_stage_deadlock = \"someday\"\n[repo.r]\npath = \"/p\"\nmode = \"push\"\nlanes = [\"plan\", \"future-lane\"]\ngate_mode = \"some-future-mode\"\n";
+    let doc_text = "[spira]\nid_prefix = \"sp\"\n[repo.r]\npath = \"/p\"\nmode = \"push\"\nlanes = [\"plan\", \"future-lane\"]\ngate_mode = \"some-future-mode\"\n";
     let (doc, w) = validate_with_warnings(doc_text).unwrap();
-    for k in [
-        "repo.r.gate_mode",
-        "repo.r.lanes[1]",
-        "spira.czar_stage_deadlock",
-    ] {
+    for k in ["repo.r.gate_mode", "repo.r.lanes[1]"] {
         assert!(w.iter().any(|m| m.starts_with(k)), "{k}: {w:?}");
     }
     assert_eq!(doc.repo["r"].lanes, vec![Lane::Plan]);
@@ -1368,10 +1364,10 @@ fn a_repository_is_left_out_of_a_tool_by_its_name_or_a_list() {
 #[test]
 fn a_file_with_a_rostered_persona_and_no_model_is_refused_by_the_strict_load() {
     let d = testkit::TempDir::new("spira-config-roster-model");
-    let head = "[spira]\nid_prefix = \"sp\"\nrunes = [\"ops\", \"warden\"]\n[persona.ops]\nmodel = \"m\"\n";
+    let head = "[spira]\nid_prefix = \"sp\"\nrunes = [\"ops\", \"mender\"]\n[persona.ops]\nmodel = \"m\"\n";
     let e = strict_file(d.path(), "a.toml", head).unwrap_err();
-    assert!(e.contains("persona.warden.model"), "{e}");
-    let fixed = format!("{head}[persona.warden]\nmodel = \"m\"\n");
+    assert!(e.contains("persona.mender.model"), "{e}");
+    let fixed = format!("{head}[persona.mender]\nmodel = \"m\"\n");
     strict_file(d.path(), "b.toml", &fixed).unwrap();
 }
 
@@ -1379,10 +1375,10 @@ fn a_file_with_a_rostered_persona_and_no_model_is_refused_by_the_strict_load() {
 #[test]
 fn a_file_with_a_partition_label_for_an_unrostered_persona_is_refused_by_the_strict_load() {
     let d = testkit::TempDir::new("spira-config-roster-label");
-    let text = "[spira]\nid_prefix = \"sp\"\nrunes = [\"ops\"]\nwarden_label = \"w\"\n[persona.ops]\nmodel = \"m\"\n";
+    let text = "[spira]\nid_prefix = \"sp\"\nrunes = [\"ops\"]\nmender_label = \"w\"\n[persona.ops]\nmodel = \"m\"\n";
     let e = strict_file(d.path(), "a.toml", text).unwrap_err();
     assert!(
-        e.contains("spira.warden_label") && e.contains("spira.runes"),
+        e.contains("spira.mender_label") && e.contains("spira.runes"),
         "{e}"
     );
 }
@@ -1394,25 +1390,25 @@ fn a_model_in_the_override_layer_satisfies_a_roster_in_the_base() {
     let base = layer(
         d.path(),
         "base.toml",
-        "[spira]\nid_prefix = \"sp\"\nrunes = [\"warden\"]\n",
+        "[spira]\nid_prefix = \"sp\"\nrunes = [\"mender\"]\n",
     );
-    let over = layer(d.path(), "o.toml", "[persona.warden]\nmodel = \"m\"\n");
+    let over = layer(d.path(), "o.toml", "[persona.mender]\nmodel = \"m\"\n");
     load_strict(std::path::Path::new(&format!("{base}:{over}"))).unwrap();
     let e = load_strict(std::path::Path::new(&base)).unwrap_err();
-    assert!(e.contains("persona.warden.model"), "{e}");
+    assert!(e.contains("persona.mender.model"), "{e}");
 }
 
 #[test_id(tc6v1ha)]
 #[test]
 fn the_file_refusals_name_a_missing_id_prefix_and_a_missing_model_together() {
     let d = testkit::TempDir::new("spira-config-roster-both");
-    let p = layer(d.path(), "a.toml", "[spira]\nrunes = [\"warden\"]\n");
+    let p = layer(d.path(), "a.toml", "[spira]\nrunes = [\"mender\"]\n");
     let path = std::path::Path::new(&p);
     let (doc, _) = load_with_warnings(path).unwrap();
     let lines = file_strict_refusals(path, &doc);
     assert!(lines.iter().any(|l| l.contains("id_prefix")), "{lines:?}");
     assert!(
-        lines.iter().any(|l| l.contains("persona.warden.model")),
+        lines.iter().any(|l| l.contains("persona.mender.model")),
         "{lines:?}"
     );
 }

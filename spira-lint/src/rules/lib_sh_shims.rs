@@ -54,7 +54,6 @@ const DELEGATES: &[&str] = &[
     "queue",
     "queue-helpers",
     "gh-intake",
-    "mimir-trigger",
     "rule",
     "census",
     "spira-config",

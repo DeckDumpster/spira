@@ -1,11 +1,6 @@
 //! The write guards the content door (`spira-lc content`, served by lc-serve) applies before
 //! a write reaches the store:
 //!
-//! - **The czar fence.** A `SPIRA_RUNE=czar` session with a `SPIRA_CZAR_CLASS` set may
-//!   `reopen` a bead, or `update`/`close` any bead but its own trigger
-//!   (`SPIRA_CZAR_TRIGGER_BEAD`), only while that class's stage
-//!   (`SPIRA_CZAR_STAGE_<CLASS>`) reads `act`. Unset is shadow (law-guard-binds-the-caller: a
-//!   new class starts contained).
 //! - **The claimed-description check.** An `update` that edits the title or description of a
 //!   bead a dwarf holds is refused unless `--force-claimed "<reason>"` acknowledges it: the
 //!   builder read the bead once, at claim, and the close-time `claim_desc_hash` comparison
@@ -47,59 +42,6 @@ pub type Vars<'a> = dyn Fn(&str) -> Option<String> + 'a;
 /// The lifecycle row of a bead; `None` when there is none or it cannot be read (a machine
 /// that cannot answer refuses nothing, as bdq's failed read refused nothing).
 pub type Rows<'a> = dyn Fn(&str) -> Option<Row> + 'a;
-
-fn nonempty(vars: &Vars, key: &str) -> String {
-    vars(key).filter(|v| !v.is_empty()).unwrap_or_default()
-}
-
-/// The stage answer for `class` with the script's exit codes: 0 `act`; 1 `shadow` (the
-/// default); 2 no class, or a stage that is neither.
-pub fn czar_stage(class: &str, vars: &Vars) -> Result<(), Refusal> {
-    let refuse = |code: i32, text: String| {
-        Err(Refusal {
-            code,
-            text: format!("{text}\n"),
-        })
-    };
-    if class.is_empty() {
-        return refuse(2, "czar-fence: class required".into());
-    }
-    let var = format!(
-        "SPIRA_CZAR_STAGE_{}",
-        class.replace('-', "_").to_uppercase()
-    );
-    let stage = vars(&var)
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "shadow".into());
-    match stage.as_str() {
-        "act" => Ok(()),
-        "shadow" => refuse(
-            1,
-            format!("czar-fence: {class} is shadow — mutation refused ({var}=act to enable)"),
-        ),
-        other => refuse(
-            2,
-            format!("czar-fence: unknown stage {other} in {var} (shadow or act)"),
-        ),
-    }
-}
-
-/// The czar fence on one bd argv: whether this caller may make this write. bdq normalises
-/// every fence refusal to exit 1, as the bash's bare `|| return 1` did.
-pub fn czar(args: &[String], vars: &Vars) -> Result<(), Refusal> {
-    let (rune, class, trigger) = (
-        nonempty(vars, "SPIRA_RUNE"),
-        nonempty(vars, "SPIRA_CZAR_CLASS"),
-        nonempty(vars, "SPIRA_CZAR_TRIGGER_BEAD"),
-    );
-    match crate::bdq::czar_fence_class(&rune, &class, &trigger, args) {
-        None => Ok(()),
-        Some(class) => czar_stage(class, vars).map_err(|r| Refusal {
-            code: REFUSED,
-            text: r.text,
-        }),
-    }
-}
 
 /// What the claimed-description check made of a write it lets through.
 #[derive(Debug, PartialEq)]
@@ -234,13 +176,12 @@ pub struct Admit {
 }
 
 /// Every guard in bdq's order: the create-time fences, the ask-label write fence, the
-/// state-verb fence, the czar fence, the claimed-description check. The verdict bdq reaches on
+/// state-verb fence, the claimed-description check. The verdict bdq reaches on
 /// this write.
 pub fn write(args: &[String], body: Option<&str>, ctx: &Ctx) -> Result<Admit, Refusal> {
     create(args, body, ctx)?;
     ask_label_write(args, ctx)?;
     let log = state_verb(args, ctx.vars, ctx.who)?.unwrap_or_default();
-    czar(args, ctx.vars)?;
     Ok(Admit {
         claim: claim(args, ctx.rows, ctx.now)?,
         log,
@@ -280,13 +221,6 @@ mod tests {
         s.iter().map(|x| x.to_string()).collect()
     }
 
-    fn env(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-        pairs
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect()
-    }
-
     fn row(state: &str, holder: &str, lease: Option<i64>) -> Row {
         Row {
             bead_id: "sp-a".into(),
@@ -306,120 +240,6 @@ mod tests {
             builder_claims: None,
             ..Default::default()
         }
-    }
-
-    const CZAR: &[(&str, &str)] = &[
-        ("SPIRA_RUNE", "czar"),
-        ("SPIRA_CZAR_CLASS", "loop-stalled"),
-        ("SPIRA_CZAR_TRIGGER_BEAD", "sp-trig"),
-    ];
-
-    // covers: UC-safety-fences-31
-    // covers: UC-ops-detection-remediation-24
-    #[test_id(tuw03yr)]
-    #[test]
-    fn every_czar_class_the_conf_declares_defaults_to_shadow_and_names_its_key() {
-        let dir = spira_config::resolve::locate_home_for_process()
-            .unwrap()
-            .join("conf.d");
-        let classes: Vec<String> = std::fs::read_dir(dir)
-            .unwrap()
-            .filter_map(|e| {
-                e.unwrap()
-                    .file_name()
-                    .into_string()
-                    .ok()?
-                    .strip_prefix("SPIRA_CZAR_STAGE_")
-                    .map(|c| c.to_lowercase().replace('_', "-"))
-            })
-            .collect();
-        assert!(classes.len() >= 7, "{classes:?}");
-        let unset = |_: &str| None;
-        for c in &classes {
-            let key = format!("SPIRA_CZAR_STAGE_{}", c.replace('-', "_").to_uppercase());
-            let refusal = czar_stage(c, &unset).unwrap_err();
-            assert_eq!(
-                (refusal.code, refusal.text.contains(&key)),
-                (1, true),
-                "{c}: {refusal:?}"
-            );
-            let acting = |k: &str| (k == key).then(|| "act".to_string());
-            assert_eq!(czar_stage(c, &acting), Ok(()), "{c}");
-        }
-    }
-
-    // covers: UC-safety-fences-31
-    // covers: UC-ops-detection-remediation-24
-    #[test_id(t27bmxn)]
-    #[test]
-    fn the_stage_answers_with_the_scripts_codes_and_text() {
-        let e = env(&[
-            ("SPIRA_CZAR_STAGE_LOOP_STALLED", "act"),
-            ("SPIRA_CZAR_STAGE_DEADLOCK", "loud"),
-        ]);
-        let vars = |k: &str| e.get(k).cloned();
-        assert_eq!(czar_stage("loop-stalled", &vars), Ok(()));
-        assert_eq!(
-            czar_stage("attribution-failed", &vars),
-            Err(Refusal { code: 1, text: "czar-fence: attribution-failed is shadow — mutation refused (SPIRA_CZAR_STAGE_ATTRIBUTION_FAILED=act to enable)\n".into() })
-        );
-        assert_eq!(
-            czar_stage("deadlock", &vars),
-            Err(Refusal {
-                code: 2,
-                text:
-                    "czar-fence: unknown stage loud in SPIRA_CZAR_STAGE_DEADLOCK (shadow or act)\n"
-                        .into()
-            })
-        );
-        assert_eq!(
-            czar_stage("", &vars),
-            Err(Refusal {
-                code: 2,
-                text: "czar-fence: class required\n".into()
-            })
-        );
-    }
-
-    // covers: UC-safety-fences-31
-    #[test_id(t4873zi)]
-    #[test]
-    fn the_czar_fence_refuses_a_shadow_class_mutation_with_exit_1() {
-        let e = env(CZAR);
-        let vars = |k: &str| e.get(k).cloned();
-        let shadow = Refusal { code: 1, text: "czar-fence: loop-stalled is shadow — mutation refused (SPIRA_CZAR_STAGE_LOOP_STALLED=act to enable)\n".into() };
-        for w in [
-            &["reopen", "sp-trig"][..],
-            &["close", "sp-x"],
-            &["update", "sp-x", "--add-label", "l"],
-        ] {
-            assert_eq!(czar(&a(w), &vars), Err(shadow.clone()), "{w:?}");
-        }
-        for w in [
-            &["close", "sp-trig"][..],
-            &["update", "sp-trig", "--set-metadata", "k=v"],
-            &["label", "add", "sp-x", "l"],
-            &["note", "sp-x", "t"],
-            &["create", "T"],
-        ] {
-            assert_eq!(czar(&a(w), &vars), Ok(()), "{w:?}");
-        }
-        let unknown = env(&[CZAR[0], CZAR[1], ("SPIRA_CZAR_STAGE_LOOP_STALLED", "loud")]);
-        assert_eq!(
-            czar(&a(&["reopen", "sp-x"]), &|k| unknown.get(k).cloned()).map_err(|r| r.code),
-            Err(1),
-            "bdq normalises the script's 2 to 1"
-        );
-        let acting = env(&[CZAR[0], CZAR[1], ("SPIRA_CZAR_STAGE_LOOP_STALLED", "act")]);
-        assert_eq!(
-            czar(&a(&["reopen", "sp-x"]), &|k| acting.get(k).cloned()),
-            Ok(())
-        );
-        let builder = env(&[("SPIRA_RUNE", "builder"), CZAR[1]]);
-        assert_eq!(
-            czar(&a(&["reopen", "sp-x"]), &|k| builder.get(k).cloned()),
-            Ok(())
-        );
     }
 
     #[test_id(tnqmoag)]
@@ -469,24 +289,6 @@ mod tests {
             Ok(Claim::Free),
             "an unreadable row refuses nothing"
         );
-    }
-
-    #[test_id(tjknlpq)]
-    #[test]
-    fn write_runs_the_czar_fence_before_the_claim_check() {
-        let e = env(CZAR);
-        let held = |_: &str| Some(row("WORKING", "dwarf-sp-a", None));
-        // literal-ok: test fixture label
-        let ctx = Ctx {
-            who: "bdq",
-            vars: &|k| e.get(k).cloned(),
-            rows: &held,
-            now: 0,
-            ask_label: &|| Ok("needs-ryan".into()),
-            registry: &registry,
-        };
-        let r = write(&a(&["update", "sp-a", "--title", "T"]), None, &ctx).unwrap_err();
-        assert!(r.text.starts_with("czar-fence: "), "{r:?}");
     }
 
     fn registry() -> Registry {

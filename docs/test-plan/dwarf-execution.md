@@ -59,7 +59,6 @@ Where it runs: **cert** = certification/every commit, **batch** = batch CI, **ma
 | UC-dwarf-execution-13 | Close verdict. A commit naming the bead (branch walk, or landrefs within `SPIRA_VERDICT_WINDOW`) keeps it closed. No commit → reopened with the claim released and a note. Superseded, `delivers:action`, `delivers:beads` with children and `delivers:check` passing all stay closed. **Dwarf and sentinel decide delivers types identically.** | C, FC, K | T1 shared classifier + T2 git landref walk | cert |
 | UC-dwarf-execution-14 | Eviction race: closed while landstate is `EJECTED` or `RED` with an eviction reason at the current tip → reopen with an `eviction-race` note. A stale tip, CERTIFIED, a non-eviction RED or no landstate → stays closed. More than 2 reopens per hour → capped, labelled with the ask label. | C, FC, R | T1 | cert |
 | UC-dwarf-execution-15 | Closing with the gate still running, with a FAIL verdict or with no gate run leaves a distinct note and log line but does not reopen. | O | T1 | cert |
-| UC-dwarf-execution-16 | Close guards: (a) a dirty **own** worktree reopens the bead naming the paths and `SPIRA_ALLOW_PROD_DIRTY`, and a dirty shared checkout does not; (b) a statute phrase in the close reason reopens, a quoted mention does not, and the note names `SPIRA_CLOSE_REASON_OVERRIDE`; (c) with `RUNE_GROOM_ESCALATION_CHECK`, an `ESCALATED sp-X` not backed by an in-session ask bead reopens and poisons. The checks bind to the knob, not the persona name. | C, FC, CF | T1 predicates | cert / batch |
 | UC-dwarf-execution-17 | Wiki writes made by the dwarf are committed at exit under a `dwarf-` author with the bead id. Files already dirty before the session and `wiki/tasks.md` are excluded. Concurrent `wiki-commit.sh` callers each land their own commit. | C, Cc, I | T1 selection + T2 concurrency | cert |
 | UC-dwarf-execution-18 | Exit and ledger. The dwarf exits 0 when the bead closed, whatever claude's rc, so the systemd unit never goes FAILED. It exits non-zero when the bead is unclosed and rc≠0. The `done` line carries the real rc, the status and 8 spend fields from the attempt's own trace segment: summed per-turn fields, last cumulative cost/api_s, `wall_s ≥ api_s`, and `?` never 0 when a field is missing. | C, O | T1 | cert |
 | UC-dwarf-execution-19 | Attempts = in_progress transitions from the events trail, minus claim-then-close, thrash requeue and unjudged requeue. A label containing `in_progress` is not counted. `check4_bulk_data` equals the per-bead queries. No script writes counter labels. | C, K, P | T2 (bd contract) + T0 lint | batch |
@@ -101,7 +100,6 @@ Cost is the CI seconds of the whole file (main push). "e2e" means the proposed s
 | 15 | test-dwarf-gate-close-silent.sh (3 runs) | T3 / 16 | DEMOTE-TO-T1 (rc→note switch; rows in the disposition table) |
 | 16a | test-dwarf-prod-dirty.sh (4 runs, 4 repos) | T3 / 33 | RETIRED: unit tests of `own_dirty` / `own_dirty_note` in `dwarf/src/verdict.rs` (own-dirty refused, override stands, shared checkout never read) |
 | 16b,c | the retired ops-closing suite (15 runs) | T3 / 102 | DEMOTE-TO-T1: the close-reason fence becomes a direct unit of `strand close-reason`; the SOP rule becomes a predicate over a fake ledger. SOURCE-GREP: the 3 static greps go to T0. **The SOP mechanism is OFF for every shipped persona (sp-q27cp).** It needs a keep-or-retire decision (see Gaps). |
-| 16d | test-groom-escalation-check.sh (5 runs) | T3 / 36 | DEMOTE-TO-T1 (claims × ask-bead JSON × session epoch) + the conf-key greps to T0 |
 | 17 | test-dwarf-wiki-dirty.sh (4 runs, 6 repos); test-dwarf-wiki-concurrent.sh | T3 / 28; T2 / 1 | DEMOTE-TO-T1 (snapshot set difference minus tasks.md) + 1 e2e row (author, message). KEEP wiki-concurrent (T2) but force an interleave: today it can pass without the lock. |
 | 18 | test-dwarf-exit.sh (5 runs); test-dwarf-ledger.sh (8 runs, ~46 asserts) | T3 / 16; T3 / 36 | DEMOTE-TO-T1: the exit-code mapping, and the spend parser on fixture traces (40 of 46 asserts). The segment-boundary case → e2e (second run on the same bead). |
 | 19 | test-attempts.sh::dolt fixture b1..b8 + SQL greps; test-check4-events.sh::{criterion 1 greps, criterion 2 counts}; test-check4-batch.sh::{criterion 1 format, criterion 2 agreement}; the retired timeout suite::{fresh bead 0, one timeout 0, in_progress → 1}; test-requeue.sh counters | mixed / 30+127+103+156 | MERGE-INTO new `test-attempts-sql.sh` (T2, one embedded store, one seed; b1..b8 + bulk≡per-bead + label-with-in_progress). The counter-label ban and bump_* no-op checks go to one T0 lint (SOURCE-GREP, asserted 3 times today). |
@@ -131,7 +129,6 @@ Cost is the CI seconds of the whole file (main push). "e2e" means the proposed s
 | D11 | Liveness classification | test-dwarf-heartbeat.sh (model_idle, superseded by the lease per sp-9ix, dwarf.sh:975-985) vs test-dwarf-lease.sh | test-dwarf-lease.sh (calling real code) |
 | D12 | Ledger `status=` field | test-dwarf-ledger.sh, test-dwarf-presession-death.sh, test-dwarf-yield-headless.sh, test-dwarf-exit.sh::ledger records closed | Disposition table (the status column) |
 | D13 | Rendered prompt text | the retired dwarf-resume suite, test-dwarf-verdict.sh (DEADLINE/ALREADY_DONE), test-dwarf-prompt-layers.sh | One T1 brief-render suite |
-| D14 | Rune knob declarations grep | test-dwarf-prompt-layers.sh (RUNE_SYSTEM_PROMPT ×6), the retired rune-project-instructions suite (×6), test-groom-escalation-check.sh (conf keys) | One T0 rune-schema lint |
 | D15 | Full-dwarf fixture pattern | 20 suites each build a fresh bd store, a bare origin, a clone and a claude shim per case (r1 note: "17 of the dwarf suites"). test-dwarf-verdict.sh, test-dwarf-eviction-race.sh and the cross-repo suite each copy every non-test `*.sh` into SPIRA_HOME. | One shared fixture library + one e2e suite |
 
 ## 5. Unit-extractable logic
@@ -153,7 +150,6 @@ Every seam below turns a full `dwarf.sh` or `sentinel.sh` run on a real Dolt sto
 | World-stop fence | dwarf.sh 448-504 | test-dwarf-world-stop.sh (4 runs, a `sleep 300` fake dwarf) | `world_stop_decide <labels> <live-dwarf-list> <skip>` |
 | Read-after-claim poison | dwarf.sh 430-446 | grep only | `bead_has_label <json> spira-poison` |
 | Wiki commit selection | dwarf.sh wiki section (~1304, ~1819) | test-dwarf-wiki-dirty.sh (4 runs, 6 repos) | `wiki_new_since <snapshot> <porcelain>` minus tasks.md |
-| Close guards (SOP, groom, close-reason, prod-dirty override) | dwarf.sh post-session; `strand close-reason` | the retired ops-closing suite (15 runs), test-groom-escalation-check.sh (5 runs) | `strand close-reason` is already standalone, so unit it directly; `sop_rule_verdict <ledger> <bead> <epoch>`; `groom_claims_verified <log> <ask-json> <epoch>` |
 | Timeout ask loop | lib.sh `spira_ask_timeout_loop` | the retired timeout suite on server-mode Dolt (156 s) | already a function; stub mail, no bd |
 | slay argument parsing | slay.sh | real testdb per case | parse before `testdb`/bd is touched; unit with no store |
 
@@ -185,7 +181,7 @@ Every seam below turns a full `dwarf.sh` or `sentinel.sh` run on a real Dolt sto
 ```
 poison 304 + requeue 294 + requeue-cap-accept 235 + poison-edge 228 + requeue-cap 213
 + poison-ask 179 + timeout 156 + check4-events 127 + check4-batch 103 + ops-closing 102   = 1,941
-+ dwarf-verdict 77 + slay 60 + eviction-race 43 + groom-escalation 36 + dwarf-ledger 36
++ dwarf-verdict 77 + slay 60 + eviction-race 43 + dwarf-ledger 36
 + dwarf-resume 33 + dwarf-prod-dirty 33 + thrash 30 + attempts 30 + dwarf-wiki-dirty 28
 + prompt-layers 23 + world-stop 20 + gate-close-silent 16 + dwarf-exit 16
 + yield-headless 15 + presession-death 15 + operator-wait 14 + decision-blocked 11
@@ -364,7 +360,7 @@ bead's own dependencies (sp-eq8a4.2.1-.2.5) build — `dwarf_disposition`, `hb_t
 `close_verdict`/`delivers_verdict`, `check4_decide`, the brief-render and rune-schema seams —
 and each of the five files those commits touch (`test-attempts.sh`, `test-check4-events.sh`,
 the retired timeout suite, `test-dwarf-prompt-layers.sh`, the retired rune-project-instructions suite,
-`the retired ops-closing suite`, `test-groom-escalation-check.sh`, `spira/lib.sh` itself) is also
+`the retired ops-closing suite`, `spira/lib.sh` itself) is also
 touched by one of those branches. All five beads show closed via `bd show`, but closed is
 not landed: `git merge-base --is-ancestor <branch-tip> origin/main` says no for all five branch
 tips as of 2026-09-25, and each closed with "no gate ran or finished for this branch." Doing
@@ -439,7 +435,7 @@ slices actually left behind, rather than the pre-seam tree sp-eq8a4.2.6 saw:
   substitution wired through a live rune), which the T1 table cannot stand in for — the
   T1/e2e split this test plan asks for elsewhere, not a leftover copy. Likewise D14: the
   four files named (test-dwarf-prompt-layers.sh, the retired rune-project-instructions suite,
-  the retired ops-closing suite, test-groom-escalation-check.sh) each assert a *different* RUNE_*
+  the retired ops-closing suite) each assert a *different* RUNE_*
   knob using a similar grep idiom, not the same fact twice; there was no duplicate assertion
   left to collapse into a lint. Building one anyway would be an abstraction with no
   coverage gain.
@@ -605,12 +601,12 @@ still proves what its name says. `sweep.rs`'s own call — a third seam call to
 after the port — is native now too (`decide::session_outcome` over
 `ledger::trace_segment`).
 
-## 16. Wave 4.34: trace/heartbeat (P), groom claims and bead-named paths (Q), the
+## 16. Wave 4.34: trace/heartbeat (P), bead-named paths (Q), the
     dwarf-session tsd row (sp-27d3d)
 
 The trace/heartbeat family's live functions — `trace_last`, `trace_stats`, `trace_tail`,
 `dwarf_fuse_minutes`, `dwarf_lease_minutes`, `wiki_write_paths`, `wiki_commit_paths` — plus
-the brief/memories family's dwarf-owned pair (`groom_claims_verified`, `bead_named_paths`)
+the brief/memories family's dwarf-owned pair (`bead_named_paths`)
 and the dwarf half of the tsd producers (`_tsd_dwarf_session`) are ported into `dwarf::trace`
 and deleted from lib.sh. `attempt_trace` itself (family P) stays in lib.sh: `capacity_reset_at`
 (family K, unported) still calls it, so it is not yet dead. `_tsd_kv_field` (family AC) is
@@ -650,9 +646,6 @@ every removed row becomes a `dwarf::trace` unit test):
   `trace::tests::wiki_commit_paths_selects_own_dirty_writes_never_tasks_md`. T3, a whole-run
   test against the real `dwarf` binary, is untouched — it does not care whether the family
   lives in bash or Rust.
-- `test-groom-escalation-check.sh` — T1 (`groom_claims_verified` via a bash sourcing shim)
-  moved to `trace::tests::groom_claims_verified_table`. T3, the same shape as above, is
-  untouched.
 - `test-cockpit-fuse.sh` — Part 4 (`trace_tail`'s turn-boundary rendering, via a bash
   sourcing shim) moved to `trace::tests::trace_tail_renders_result_as_a_turn_index_not_session_ended`.
   Parts 1-3 and 5, which drive the real `cockpit-collect probe now` binary and the `health`
@@ -663,7 +656,7 @@ dedicated bash suite at all (covered only incidentally through the whole-run sui
 so their first direct tests are new rows in `dwarf/src/trace.rs` rather than ported ones.
 
 `dwarf/src/seam.rs`'s allowlist drops `trace_last`, `dwarf_fuse_minutes`, `wiki_write_paths`,
-`wiki_commit_paths`, `groom_claims_verified`, `bead_named_paths` and `_tsd_dwarf_session`,
+`wiki_commit_paths`, `bead_named_paths` and `_tsd_dwarf_session`,
 and gains one new entry, `spira_landref` (singular — the heartbeat's own base-ref lookup,
 replacing the whole `dwarf_fuse_minutes` bash function it used to call).
 

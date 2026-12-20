@@ -19,7 +19,7 @@ Program `cockpit-collect`:
 | `check-config` | Verify that the configuration this program needs resolves |
 
 Probe names accepted by `probe` and by the tiers: `now`, `slots`, `inflight`, `core_detail`, `unsent`, `well`,
-`repo_labels`, `strands`, `ratelim`, `goodput`, `dup_refs`, `czar_triggers`, `hel`.
+`repo_labels`, `strands`, `ratelim`, `goodput`, `dup_refs`, `hel`.
 
 A key is computed only when a reader uses it: the ops pane (`lc-view tui`), a Loom page, the watchtower
 sweep, or a program that parses the snapshot (`cockpit-collect snapshot` prints it). A probe or key none of them reads is removed
@@ -42,10 +42,10 @@ The cockpit snapshot program's three tiers and their probes (cadence is in each 
 |---|---|
 | `5s` | `now`, `slots`, and the ops document's fast group |
 | `60s` | `inflight`, `well`, `repo_labels`, `strands`, `ratelim`, `goodput`, and the ops document's slow group |
-| `600s` | `core_detail`, `dup_refs`, `unsent`, `czar_triggers`, `hel` |
+| `600s` | `core_detail`, `dup_refs`, `unsent`, `hel` |
 
 Configuration keys read by the probes (`probes::Cfg::load`): `COCKPIT_TRACE_LINES`,
-`SPIRA_MAX_LIVE_DWARVES`, `SPIRA_SCOPE_LABEL`, `SPIRA_CZAR_LABEL`, `SPIRA_QUEUE_BATCH_WAIT`,
+`SPIRA_MAX_LIVE_DWARVES`, `SPIRA_SCOPE_LABEL`, `SPIRA_QUEUE_BATCH_WAIT`,
 `SPIRA_BATCHED_STRANDED_GRACE_SECS`, `SPIRA_CERT_WINDOW_MINS`, `SPIRA_CI_PARK_MAX` and `SPIRA_REPO_MAP`,
 plus `SPIRA_RUN`. `unsent` and `dup_refs` also push to `SPIRA_METRICS_ENDPOINT` the gauges the
 branch-backlog alert rules read: `spira_unsent_oldest_at{repo}` and `spira_closed_stranded_oldest_at`
@@ -114,7 +114,7 @@ environment at startup (`io::bootstrap_config`), never overwriting a variable al
 | `probe`: the probe configuration does not load | `cockpit-collect: <configuration error>`, exit 1 | The named key resolving |
 | No verb, or an unknown one | For an unknown verb `cockpit-collect: unknown subcommand '<x>'`; then `usage: cockpit-collect <probe <name>\|snapshot\|check-config>`; exit 1 | A listed verb |
 | `probe` with no name | The same usage, exit 1 | A probe name |
-| `probe` with a name no probe answers to | `usage: cockpit-collect probe [now\|slots\|inflight\|core_detail\|unsent\|well\|repo_labels\|strands\|ratelim\|goodput\|dup_refs\|czar_triggers\|hel]`, exit 1 | A probe name |
+| `probe` with a name no probe answers to | `usage: cockpit-collect probe [now\|slots\|inflight\|core_detail\|unsent\|well\|repo_labels\|strands\|ratelim\|goodput\|dup_refs\|hel]`, exit 1 | A probe name |
 | In the scheduler: `Cfg::pinned` cannot load | The error is returned to the caller and nothing is pinned | The next call loads again; a loaded configuration is kept for the life of the process |
 | In a tier: a probe fails, panics or overruns its timeout | Its fragment is `stale` (last good keys), or `error` / `timeout` (no keys); other probes are unaffected | The probe's next run that answers in time |
 | In a tier: a probe is still running from an earlier observe | It is not started again and is answered as a fault | The earlier run finishing |

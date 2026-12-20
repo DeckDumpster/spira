@@ -14,7 +14,14 @@ fn a_hold_issued_before_the_socket_exists_is_applied_once_when_it_is_bound() {
     let bind_at = path.clone();
     let asked = std::thread::spawn(move || {
         let mut sent = false;
-        let argv = ["hold", "sp-a", "wait", "snooze-until:9999999999", "groomer"].map(String::from);
+        let argv = [
+            "hold",
+            "sp-a",
+            "wait",
+            "snooze-until:9999999999",
+            "operator",
+        ]
+        .map(String::from);
         crate::client::configured(&[], || {
             crate::client::forward_observed(
                 &at,
@@ -74,14 +81,20 @@ fn hold_held_and_unhold_are_answered_by_the_socket_with_the_clis_exit_codes() {
     let (code, _, err) = over(
         &w,
         &c,
-        &["hold", "sp-a", "wait", "snooze-until:9999999999", "groomer"],
+        &[
+            "hold",
+            "sp-a",
+            "wait",
+            "snooze-until:9999999999",
+            "operator",
+        ],
         None,
     );
     assert_eq!(code, 0, "{err}");
     assert_eq!(over(&w, &c, &["held", "sp-a", "wait"], None).0, 0);
     assert_eq!(over(&w, &c, &["holds", "sp-a"], None).1.trim(), "wait");
     assert_eq!(
-        over(&w, &c, &["unhold", "sp-a", "wait", "groomer"], None).0,
+        over(&w, &c, &["unhold", "sp-a", "wait", "operator"], None).0,
         0
     );
     assert_eq!(over(&w, &c, &["held", "sp-a", "wait"], None).0, 1);

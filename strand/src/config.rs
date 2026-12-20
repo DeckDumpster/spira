@@ -42,8 +42,6 @@ pub struct Config {
     pub beads_actor: String,
     /// `SPIRA_INCIDENT_LABEL` (detect_incident_needs_builder, wave 4.29).
     pub incident_label: String,
-    /// `SPIRA_GROOM_ASK_LABEL` (detect_livelocked's unmapped-repo category).
-    pub groom_ask_label: String,
     /// `SPIRA_HOME_REPO`: where a harness defect is filed.
     pub home_repo: String,
     /// `SPIRA_WORK_CLOSE_TYPES` (detect_landed_but_open / detect_closed_unlanded_states).
@@ -126,7 +124,6 @@ impl Config {
             throttle_stamp: None,
             beads_actor: "harness".into(),
             incident_label: "incident".into(),
-            groom_ask_label: "groom-asked".into(),
             home_repo: "home-repo".into(),
             work_close_types: "task bug feature".into(),
             id_prefix: "sp".into(),
@@ -208,7 +205,6 @@ impl Config {
             throttle_stamp: path("SPIRA_THROTTLE_STAMP"),
             beads_actor: str_env("BEADS_ACTOR", "harness"),
             incident_label: cfg("SPIRA_INCIDENT_LABEL")?,
-            groom_ask_label: cfg("SPIRA_GROOM_ASK_LABEL")?,
             home_repo: cfg("SPIRA_HOME_REPO")?,
             work_close_types: cfg("SPIRA_WORK_CLOSE_TYPES")?,
             id_prefix: cfg("SPIRA_ID_PREFIX")?,

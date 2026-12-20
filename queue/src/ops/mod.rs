@@ -272,20 +272,6 @@ pub fn actor(w: &World) -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
-/// The czar fence: a czar session with a class set runs czar-fence.sh first.
-pub fn czar_ok(w: &World) -> bool {
-    if w.var("SPIRA_RUNE").as_deref() == Some("czar") {
-        if let Some(class) = w.var("SPIRA_CZAR_CLASS") {
-            if let Err(e) = crate::ident::check("czar class", &class) {
-                w.err(format!("queue: {e}"));
-                return false;
-            }
-            return w.scripts.czar_fence(&class);
-        }
-    }
-    true
-}
-
 /// Take the repo's queue lock, waiting up to SPIRA_QUEUE_LOCK_WAIT seconds, or print queue.sh's
 /// refusal naming the recorded holder. `held_by_caller` is SPIRA_QUEUE_LOCK_HELD=1 (land-local,
 /// publish, rollback-local only).

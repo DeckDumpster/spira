@@ -3,8 +3,8 @@
 //! `all_partition_members` (`detect_landed_but_open`, `detect_closed_unlanded_states` and
 //! `detect_false_blockers` were deleted in sp-mve9i — see their section below).
 //!
-//! OUTPUT IS BYTE-COMPATIBLE with the lib.sh functions this replaces: `groomer`,
-//! `mimir-trigger` and `cockpit-collect` parse `LIVELOCK …`/`STATE …`/`INVALID-CLOSED …`/
+//! OUTPUT IS BYTE-COMPATIBLE with the lib.sh functions this replaces: the lib.sh callers
+//! and `cockpit-collect` parse `LIVELOCK …`/`STATE …`/`INVALID-CLOSED …`/
 //! `UNFILED-FOLLOW …` lines, and lib.sh's own functions become one-line shims onto this
 //! crate's binary (`strand detect-livelocked`, …) so a caller that still sources lib.sh
 //! directly (a test suite, `attempts.sh`) keeps working unchanged.
@@ -152,7 +152,7 @@ pub fn unfinished_members(
 // record (open-but-LANDED, closed-but-not-LANDED, and the dependents of the latter). bd's
 // status is inert for work beads (design §3.4), so the disagreement is no longer a state a
 // bead can be in; CHECK5-LC (sentinel/src/lifecycle.rs) reads the drifts that remain from the
-// spira-lc rows alone. The groomer stopped calling them in sp-jnwbn.
+// spira-lc rows alone.
 
 // ──────────────────────────────────────────────────────────────────────────────
 // detect_incident_needs_builder
@@ -286,7 +286,7 @@ fn livelock_rows(
     if reg.map_present() {
         let valid: HashSet<String> = reg.names().into_iter().collect();
         for b in all {
-            if held.contains(&b.id) || b.has(&cfg.groom_ask_label) {
+            if held.contains(&b.id) {
                 continue;
             }
             let repo_labels: Vec<&str> = b
@@ -510,7 +510,7 @@ fn read_allowlist(cfg: &Config) -> std::collections::HashMap<String, String> {
 
 /// `INVALID-CLOSED` / `UNFILED-FOLLOW` / `ALLOWED-IC` lines over a `bd list --json` payload.
 /// The detector scans the raw reason (`detect_close_reason`) so every occurrence reaches
-/// Mimir; the quote-masked fence belongs to dwarf.
+/// the reader; the quote-masked fence belongs to dwarf.
 fn classify_invalid_closed(raw: &str, cfg: &Config) -> String {
     use crate::closereason::{check_unfiled_follow, detect_close_reason};
     let Ok(d) = serde_json::from_str::<serde_json::Value>(raw) else {
@@ -1016,7 +1016,6 @@ mod tests {
     fn livelock_report(map: &str, held: &[&str], asks: &str, ci: &str, all: &str) -> String {
         let cfg = Config {
             ci_label: "ci-wait".into(),
-            groom_ask_label: "groomed-ask".into(),
             ..Config::test_fixture()
         };
         let reg = Registry::new(
@@ -1062,12 +1061,11 @@ mod tests {
     // covers: UC-ops-detection-remediation-29
     #[test_id(tu91alm)]
     #[test]
-    fn a_repo_label_outside_the_map_is_unmapped_unless_the_bead_is_held_or_groom_asked() {
+    fn a_repo_label_outside_the_map_is_unmapped_unless_the_bead_is_held() {
         let all = r#"[
             {"id":"sp-m1","labels":["repo:pushrepo"]},
             {"id":"sp-m2","labels":["repo:bogus"]},
             {"id":"sp-m3","labels":["repo:bogus"]},
-            {"id":"sp-m4","labels":["repo:bogus","groomed-ask"]},
             {"id":"sp-m5","labels":["plan"]}]"#;
         let out = livelock_report(MAP, &["sp-m3"], "[]", "[]", all);
         assert_eq!(out.lines().count(), 1, "{out}");

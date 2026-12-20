@@ -14,9 +14,8 @@ pub const PROD_DIRTY: &str = "prod-dirty";
 pub const UNFINISHED_REASON: &str = "unfinished-reason";
 
 fn unfinished_refusal(hit: &str, id: &str) -> String {
-    format!("Reopened by dwarf: close reason contains a statute phrase (\"{hit}\") that says the work is not done (law-no-close-reason-admits-unfinished). A remainder is a bead, not a sentence in the close reason. Two endings: (a) file the remainder with bead.sh file ... --came-from {id}, cite its id in the reason, then close; (b) groomer depends-on-fix {id} --fix <blocker-bead> if a fix is already in flight (law-a-bug-with-a-fix-in-flight-depends-on-it).")
+    format!("Reopened by dwarf: close reason contains a statute phrase (\"{hit}\") that says the work is not done (law-no-close-reason-admits-unfinished). A remainder is a bead, not a sentence in the close reason. Two endings: (a) file the remainder with bead.sh file ... --came-from {id}, cite its id in the reason, then close; (b) bead.sh dep add {id} <blocker-bead> if a fix is already in flight (law-a-bug-with-a-fix-in-flight-depends-on-it).")
 }
-pub const GROOM_SILENT: &str = "groom-silent";
 
 /// `verdict_committed <repo> <branch> <id> [window]` -> is a commit naming `id` already on
 /// the branch, or (failing that) on the landing refs? Walks the branch first (this session's
@@ -319,55 +318,6 @@ impl Run<'_> {
                     self.refuse(submitted, UNFINISHED_REASON, &unfinished_refusal(&hit, &id));
                     self.ts_print(&format!("{f}: {id} REOPENED — close reason contains statute phrase: {hit}. Override: SPIRA_CLOSE_REASON_OVERRIDE=<why>"));
                     self.requeue(UNFINISHED_REASON, format!("Close reason contained a statute phrase (\"{hit}\"). File the remainder as a bead with `--came-from {id}`, cite its id in the reason, then re-close."));
-                }
-            }
-        }
-
-        // ---- the groom escalation rule ----
-        if self.rune.groom_escalation_check && submitted && !superseded {
-            let text =
-                std::fs::read_to_string(self.run_dir().join("groom.log")).unwrap_or_default();
-            let new: String = text
-                .lines()
-                .skip(self.s.groom_lines_before)
-                .map(|l| format!("{l}\n"))
-                .collect();
-            let new = new.trim_end_matches('\n').to_string();
-            let re = regex::Regex::new(r"(?i)ESCALATED|inquiry|flagged").unwrap();
-            if !new.is_empty() && re.is_match(&new) {
-                let ask = self.conf.ask_label();
-                let aj = self.d.bd.bd(&s(&[
-                    "list", "--type", "decision", "--label", &ask, "--json",
-                ]));
-                let aj = if aj.success() {
-                    aj.text()
-                } else {
-                    String::new()
-                };
-                let aj = if aj.is_empty() { "[]".to_string() } else { aj };
-                let unproven = trace::groom_claims_verified(&new, &aj, self.s.session_epoch);
-                if !unproven.is_empty() {
-                    self.refuse(submitted, "no-groom-ask", &format!("Reopened and poisoned: groom log claimed ESCALATED for {unproven} but no ask bead was filed in this session naming those beads. A log claim is not an escalation. File the ask via mail send operator --kind question, then re-run the pass."));
-                    let _ = self.d.exec.exec(
-                        "spira-lc",
-                        &s(&[
-                            "hold",
-                            &id,
-                            "poison",
-                            &format!("groom log claimed ESCALATED for {unproven} with no ask bead"),
-                            &f,
-                        ]),
-                        None,
-                        None,
-                    );
-                    self.ts_print(&format!("{f}: {id} REOPENED and POISONED — groom log claimed ESCALATED for {unproven} but no ask bead found in this session"));
-                    if committed {
-                        self.requeue(GROOM_SILENT, format!("Groom log claimed escalation for {unproven} without a matching ask bead; the close was undone and the trigger poisoned."));
-                    }
-                } else {
-                    self.ts_print(&format!(
-                        "{f}: {id} groom-escalation-check: all claimed escalations verified"
-                    ));
                 }
             }
         }

@@ -79,7 +79,7 @@ statement = "no shipped runes persona carries a literal repository name; the fen
 [[use_case]]
 id = "UC-config-store-preflight-15"
 tier = "T1"
-statement = "persona partitions (repo scope of builder, qa, czar) stay disjoint and are derived from the repo-map"
+statement = "persona partitions (repo scope of builder and qa) stay disjoint and are derived from the repo-map"
 
 [[use_case]]
 id = "UC-config-store-preflight-16"

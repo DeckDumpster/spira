@@ -16,13 +16,12 @@ ci_label = "awaiting-ci"
 scope_label = "myproject"
 max_dwarves = 4
 runes = ["builder"]
-czar_stage_deadlock = "shadow"
 
 [repo.home]
 path = "/srv/checkouts/home"
 mode = "push"
 base = "origin/main"
-lanes = ["plan", "incident", "groom", "spike"]
+lanes = ["plan", "incident", "spike"]
 
 [repo.service]
 path = "/srv/checkouts/service"

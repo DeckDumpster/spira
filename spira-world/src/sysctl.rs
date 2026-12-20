@@ -228,9 +228,9 @@ mod tests {
     #[test_id(t64bv48)]
     #[test]
     fn subject_of_strips_timer_and_instance() {
-        assert_eq!(subject_of("spira-groom-prod.timer", "prod"), "spira-groom");
-        assert_eq!(subject_of("spira-groom.timer", "prod"), "spira-groom");
-        assert_eq!(subject_of("spira-groom.timer", ""), "spira-groom");
+        assert_eq!(subject_of("spira-sweep-prod.timer", "prod"), "spira-sweep");
+        assert_eq!(subject_of("spira-sweep.timer", "prod"), "spira-sweep");
+        assert_eq!(subject_of("spira-sweep.timer", ""), "spira-sweep");
     }
 
     #[test_id(tctpam9)]

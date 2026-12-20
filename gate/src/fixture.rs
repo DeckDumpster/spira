@@ -630,7 +630,7 @@ mod tests {
     fn a_key_new_on_this_branch_that_a_hand_written_step_asks_for_is_refused_naming_the_step_and_the_way_through(
     ) {
         let t = copy_tree();
-        let key = t.path().join("spira/conf.d/SPIRA_CZAR_OUTCOME_MINS");
+        let key = t.path().join("spira/conf.d/SPIRA_SCOPE_LABEL");
         let registered = std::fs::read(&key).unwrap();
         std::fs::remove_file(&key).unwrap();
         testkit::git(t.path(), &["init", "-q", "-b", "main"]);
@@ -650,7 +650,7 @@ mod tests {
         std::fs::write(&key, registered).unwrap();
         let e = check(t.path(), Some("main")).unwrap_err();
         for want in [
-            "SPIRA_CZAR_OUTCOME_MINS",
+            "SPIRA_SCOPE_LABEL",
             "new on this branch",
             "hand-written step",
             "resolve.rs",

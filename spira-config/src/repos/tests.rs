@@ -335,10 +335,7 @@ fn import_moves_rows_into_the_tables_keeps_toml_only_keys_and_a_second_run_chang
         "queue.forge",
         "the typed config has one spelling"
     );
-    assert_eq!(
-        field(&rows, "new", Column::Lanes),
-        "plan,incident,groom,spike"
-    );
+    assert_eq!(field(&rows, "new", Column::Lanes), "plan,incident,spike");
     assert_eq!(
         field(&rows, "open", Column::Lanes),
         "",

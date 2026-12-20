@@ -181,7 +181,6 @@ Every `spira/test-*.sh` on `local/main`, by name. Scenario `new:` names refer to
 | closed-strand | partly | new:stuck-pipeline | 22 | stranded-bead detection and recovery needs a world that strands one |
 | cockpit-accept | no | - | 5 | cockpit/pane rendering and its probes: no loop actor changes state |
 | cockpit-bd-contract | no | - | 20 | cockpit/pane rendering and its probes: no loop actor changes state |
-| cockpit-czar-triggers | no | - | 3 | cockpit/pane rendering and its probes: no loop actor changes state |
 | cockpit-dup-refs | no | - | 8 | cockpit/pane rendering and its probes: no loop actor changes state |
 | cockpit-funnel | no | - | 28 | cockpit/pane rendering and its probes: no loop actor changes state |
 | cockpit-fuse | no | - | 13 | cockpit/pane rendering and its probes: no loop actor changes state |
@@ -227,10 +226,6 @@ Every `spira/test-*.sh` on `local/main`, by name. Scenario `new:` names refer to
 | cross-repo | partly | new:second-repo | 15 | a non-home repo's worktree and commits; worktree plumbing stays bash |
 | ctx-pointer | no | - | 5 | cockpit/pane rendering and its probes: no loop actor changes state |
 | cutover-deploy | no | - | ? | install, activation, unit and packaging contracts: acceptance A–D and the unit lints own them |
-| czar-lint | no | - | 1 | persona, brief or real-dwarf session wiring: the stub agent does not run dwarf, so the sim cannot see it |
-| czar-partition | no | - | 5 | persona, brief or real-dwarf session wiring: the stub agent does not run dwarf, so the sim cannot see it |
-| czar-pass | no | - | 19 | single-tool or static contract: no hand-off between loop actors |
-| czar-shadow | no | - | 5 | single-tool or static contract: no hand-off between loop actors |
 | deadlock-sweep | no | - | ? | ops detector or janitor over its own fixture: fault and anomaly paths the sim excludes (no fault injection) |
 | deploy-preflight-new-unit | no | - | 13 | install, activation, unit and packaging contracts: acceptance A–D and the unit lints own them |
 | deploy | no | - | 18 | install, activation, unit and packaging contracts: acceptance A–D and the unit lints own them |
@@ -269,14 +264,6 @@ Every `spira/test-*.sh` on `local/main`, by name. Scenario `new:` names refer to
 | git-env-isolation | no | - | ? | gate engine, selector or test-infrastructure logic: tests the tooling, not the loop it guards |
 | git-push-app | no | - | 3 | static, configuration or single-tool contract: no hand-off between loop actors |
 | retired-component-absence | no | - | 3 | ops detector or janitor over its own fixture: fault and anomaly paths the sim excludes (no fault injection) |
-| groom-escalation-check | no | - | 43 | persona, brief or real-dwarf session wiring: the stub agent does not run dwarf, so the sim cannot see it |
-| groom-trigger | no | - | 6 | ops detector or janitor over its own fixture: fault and anomaly paths the sim excludes (no fault injection) |
-| groomer-conf | no | - | 7 | ops detector or janitor over its own fixture: fault and anomaly paths the sim excludes (no fault injection) |
-| groomer-litter-predicate | no | - | 7 | ops detector or janitor over its own fixture: fault and anomaly paths the sim excludes (no fault injection) |
-| groomer-poison-triage | no | - | ? | ops detector or janitor over its own fixture: fault and anomaly paths the sim excludes (no fault injection) |
-| groomer-split-piece | no | - | 11 | ops detector or janitor over its own fixture: fault and anomaly paths the sim excludes (no fault injection) |
-| groomer-unpoison | no | - | ? | ops detector or janitor over its own fixture: fault and anomaly paths the sim excludes (no fault injection) |
-| groomer | no | - | 5 | ops detector or janitor over its own fixture: fault and anomaly paths the sim excludes (no fault injection) |
 | held | no | - | 15 | ops detector or janitor over its own fixture: fault and anomaly paths the sim excludes (no fault injection) |
 | hold-liveness | no | - | 2 | ops detector or janitor over its own fixture: fault and anomaly paths the sim excludes (no fault injection) |
 | holds | no | - | 11 | ops detector or janitor over its own fixture: fault and anomaly paths the sim excludes (no fault injection) |
@@ -338,9 +325,6 @@ Every `spira/test-*.sh` on `local/main`, by name. Scenario `new:` names refer to
 | livelock | no | - | 71 | ops detector or janitor over its own fixture: fault and anomaly paths the sim excludes (no fault injection) |
 | local-pass | partly | cut-in-bare-env | ? | cut refuses without a recorded local pass; override rows stay bash |
 | loop-readonly | partly | happy-path | 21 | sentinel claims from a read-only release; needs the world to run read-only |
-| mimir-closed-record | no | - | 27 | ops detector or janitor over its own fixture: fault and anomaly paths the sim excludes (no fault injection) |
-| mimir-trigger | no | - | 16 | ops detector or janitor over its own fixture: fault and anomaly paths the sim excludes (no fault injection) |
-| mimir | no | - | 6 | persona, brief or real-dwarf session wiring: the stub agent does not run dwarf, so the sim cannot see it |
 | mail-dwarf-hook | no | - | 2 | operator mail channel and ask flow: Maildir and lint behaviour, no loop hand-off |
 | mail-dwarf | no | - | 16 | operator mail channel and ask flow: Maildir and lint behaviour, no loop hand-off |
 | mail-bead-render | no | - | 7 | operator mail channel and ask flow: Maildir and lint behaviour, no loop hand-off |
@@ -476,11 +460,9 @@ Every `spira/test-*.sh` on `local/main`, by name. Scenario `new:` names refer to
 | verdict-flow | no | - | 25 | operator mail channel and ask flow: Maildir and lint behaviour, no loop hand-off |
 | verify-asks | no | - | 8 | operator mail channel and ask flow: Maildir and lint behaviour, no loop hand-off |
 | verify-landed | no | - | ? | static, configuration or single-tool contract: no hand-off between loop actors |
-| warden | no | - | ? | persona, brief or real-dwarf session wiring: the stub agent does not run dwarf, so the sim cannot see it |
 | watch-notify-rearm | no | - | ? | install, activation, unit and packaging contracts: acceptance A–D and the unit lints own them |
 | watch-refresh | no | - | 7 | static, configuration or single-tool contract: no hand-off between loop actors |
 | watchd-unit-name | no | - | 5 | static, configuration or single-tool contract: no hand-off between loop actors |
-| watchtower-czar-outcome | no | - | 17 | ops detector or janitor over its own fixture: fault and anomaly paths the sim excludes (no fault injection) |
 | watchtower-failed-units | no | - | 10 | ops detector or janitor over its own fixture: fault and anomaly paths the sim excludes (no fault injection) |
 | watchtower-hotfix | no | - | ? | ops detector or janitor over its own fixture: fault and anomaly paths the sim excludes (no fault injection) |
 | watchtower-lapse | partly | new:stuck-pipeline | 122 | lapsed-dwarf section; needs a stub agent that stalls |

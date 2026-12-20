@@ -9,6 +9,7 @@ use super::history::{history_tail, text};
 use super::rule::{Action, Answer, Hold, Subject, VerdictKind};
 
 pub const ACTOR: &str = "reconciler";
+const SPLIT_DEFAULT: &str = "the Concierge files the split as a Skuld redraft";
 const BREAKER_DEFAULT: &str = "drop or split the bead; it cannot progress with unchanged inputs";
 
 /// One message to a mailbox, as `mail send` takes it.
@@ -362,13 +363,26 @@ fn execute(
         );
     };
     match answer.kind {
-        VerdictKind::Split => request(
-            steps,
-            ("groomer", &repo),
-            &[],
-            &format!("split {bead}: {said}"),
-            &held,
-        ),
+        VerdictKind::Split => {
+            let body = format!(
+                "bead: {bead}\n\n## Question\n{bead} (held by its {trigger}) should be split. Redraft it as the pieces proposed below?\n\nSplit: {}\n\nDiagnosis: {}\n\nEvidence: {}\n\nThe item is held until this is answered.\n\n## Default\n{SPLIT_DEFAULT}\n",
+                answer.detail, answer.diagnosis, answer.evidence
+            );
+            let mail = Step::Mail(Mail {
+                mailbox: "concierge".into(),
+                subject: format!("Split a held item: {said}"),
+                kind: "question".into(),
+                default: Some(SPLIT_DEFAULT.into()),
+                class: None,
+                bead: Some(bead.into()),
+                body,
+            });
+            once(steps, ctx, "question", mail);
+            steps.push(Step::Store {
+                argv: ["hold", bead, "ask", &answer.detail, ACTOR].map(String::from).to_vec(),
+                wrap: Some(format!("the split question WAS delivered, but the ask hold on {bead} was not applied (the retry places only the hold): ")),
+            });
+        }
         VerdictKind::Rewrite => {
             let issue = ctx
                 .diag

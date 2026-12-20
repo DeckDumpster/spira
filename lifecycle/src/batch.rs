@@ -221,7 +221,7 @@ pub enum BatchEventKind {
         #[serde(default)]
         uncharged: bool,
     },
-    /// A manual, operator/czar-initiated single-member eject, valid while OPEN, ATTRIBUTING,
+    /// A manual, operator-initiated single-member eject, valid while OPEN, ATTRIBUTING,
     /// GREEN (which returns to OPEN: the head changed), or CI_RUNNING for a forge batch (one
     /// with a `run`); a queue round's running pass refuses it — before any verdict exists —
     /// unless `known_red`, the eject the queue sends for a red already known at the member's

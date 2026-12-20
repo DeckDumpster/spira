@@ -9,7 +9,7 @@
 //! `bead_metadata`, `thrash_streak_bump` and `counter_label`.
 //!
 //! `poison_asked_clear` is NOT here: it is retired from lib.sh outright. Its one real
-//! caller (groomer's work-fault triage, `groomer/src/cmds.rs::triage_poison`) now calls
+//! caller now calls
 //! `spira-claim ask-clear` directly — the same `World::clear_ask_history` step
 //! `unpoison::one` already performs as step 2 of its own write (unpoison.rs), exposed
 //! standalone because triage-poison wants exactly that write and none of unpoison's

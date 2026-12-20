@@ -199,8 +199,6 @@ pub fn unit_forms(subject: &str, inst: &str) -> [String; 4] {
 /// each is the `cause` its findings carry (the probe name for the conditions framework).
 pub const WATCHTOWER_CONDITIONS: &[&str] = &[
     "batched-too-long",
-    "czar-not-cleared",
-    "czar-unclaimed",
     "disabled-timer",
     "failed-unit",
     "failing-units",
@@ -317,13 +315,13 @@ mod tests {
             "nothing declared, nothing masked: agreement"
         );
 
-        suspend(&mut d, "spira-groom", "why", "sp-1", "2026-01-01", "op");
+        suspend(&mut d, "spira-sweep", "why", "sp-1", "2026-01-01", "op");
         assert!(
             divergences(&d, "prod", quiet, &[]).is_empty(),
             "suspended and idle: agreement"
         );
         let running = |u: &str| {
-            if u == "spira-groom-prod.timer" {
+            if u == "spira-sweep-prod.timer" {
                 ("active".to_string(), "disabled".to_string())
             } else {
                 quiet(u)
@@ -332,12 +330,12 @@ mod tests {
         let found = divergences(&d, "prod", running, &[]);
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(
-            found[0].contains("spira-groom")
-                && found[0].contains("spira-groom-prod.timer is active"),
+            found[0].contains("spira-sweep")
+                && found[0].contains("spira-sweep-prod.timer is active"),
             "{found:?}"
         );
         let enabled = |u: &str| {
-            if u == "spira-groom-prod.timer" {
+            if u == "spira-sweep-prod.timer" {
                 ("inactive".to_string(), "enabled".to_string())
             } else {
                 quiet(u)
@@ -345,12 +343,12 @@ mod tests {
         };
         assert_eq!(divergences(&d, "prod", enabled, &[]).len(), 1);
 
-        let masked = vec!["spira-groom-prod.timer  masked  enabled".to_string()];
+        let masked = vec!["spira-sweep-prod.timer  masked  enabled".to_string()];
         assert!(
             divergences(&d, "prod", quiet, &masked).is_empty(),
             "a masked unit the plane declares is not a divergence"
         );
-        resume(&mut d, "spira-groom");
+        resume(&mut d, "spira-sweep");
         let found = divergences(&d, "prod", running, &masked);
         assert_eq!(
             found.len(),
@@ -359,7 +357,7 @@ mod tests {
         );
         assert!(
             found[0].contains("masked but has no control-plane entry")
-                && found[0].contains("spira-groom-prod.timer"),
+                && found[0].contains("spira-sweep-prod.timer"),
             "{found:?}"
         );
     }
@@ -370,16 +368,16 @@ mod tests {
         let mut d = CtrlData::new();
         suspend(
             &mut d,
-            "spira-groom",
+            "spira-sweep",
             "why",
             "sp-1",
             "2026-09-30",
             "operator",
         );
-        assert!(is_suspended(&d, "spira-groom"));
-        assert_eq!(reason(&d, "spira-groom"), Some("why"));
-        assert!(resume(&mut d, "spira-groom"));
-        assert!(!is_suspended(&d, "spira-groom"));
+        assert!(is_suspended(&d, "spira-sweep"));
+        assert_eq!(reason(&d, "spira-sweep"), Some("why"));
+        assert!(resume(&mut d, "spira-sweep"));
+        assert!(!is_suspended(&d, "spira-sweep"));
         assert!(
             d.is_empty(),
             "the subject is dropped once it carries no ops"
@@ -390,9 +388,9 @@ mod tests {
     #[test]
     fn unit_suspended_resolves_instance_and_extension() {
         let mut d = CtrlData::new();
-        suspend(&mut d, "spira-groom", "r", "o", "w", "b");
-        assert!(unit_suspended(&d, "spira-groom-prod.timer", "prod"));
-        assert!(unit_suspended(&d, "spira-groom-prod.service", "prod"));
+        suspend(&mut d, "spira-sweep", "r", "o", "w", "b");
+        assert!(unit_suspended(&d, "spira-sweep-prod.timer", "prod"));
+        assert!(unit_suspended(&d, "spira-sweep-prod.service", "prod"));
         assert!(!unit_suspended(&d, "spira-other-prod.service", "prod"));
     }
 
@@ -447,7 +445,7 @@ mod tests {
         let mut data = CtrlData::new();
         suspend(
             &mut data,
-            "spira-groom",
+            "spira-sweep",
             "why",
             "sp-1",
             "2026-09-30",
@@ -470,7 +468,7 @@ mod tests {
         let mut d = CtrlData::new();
         suspend(
             &mut d,
-            "spira-groom",
+            "spira-sweep",
             "graph hygiene",
             "sp-1",
             "2026-09-30",
@@ -479,7 +477,7 @@ mod tests {
         let out = render_list(&d);
         assert_eq!(
             out,
-            "  spira-groom  [suspend]  owner:sp-1  since:2026-09-30  by:operator\n    reason: graph hygiene\n"
+            "  spira-sweep  [suspend]  owner:sp-1  since:2026-09-30  by:operator\n    reason: graph hygiene\n"
         );
     }
 
@@ -487,12 +485,12 @@ mod tests {
     #[test]
     fn unit_forms_are_instance_qualified_first() {
         assert_eq!(
-            unit_forms("spira-groom", "prod"),
+            unit_forms("spira-sweep", "prod"),
             [
-                "spira-groom-prod.timer".to_string(),
-                "spira-groom-prod.service".to_string(),
-                "spira-groom.timer".to_string(),
-                "spira-groom.service".to_string(),
+                "spira-sweep-prod.timer".to_string(),
+                "spira-sweep-prod.service".to_string(),
+                "spira-sweep.timer".to_string(),
+                "spira-sweep.service".to_string(),
             ]
         );
     }
@@ -501,16 +499,16 @@ mod tests {
     #[test]
     fn subject_of_masked_unit_strips_extension_then_instance() {
         assert_eq!(
-            subject_of_masked_unit("spira-groom-prod.timer", "prod"),
-            "spira-groom"
+            subject_of_masked_unit("spira-sweep-prod.timer", "prod"),
+            "spira-sweep"
         );
         assert_eq!(
             subject_of_masked_unit("cockpit-ensure.service", "prod"),
             "cockpit-ensure"
         );
         assert_eq!(
-            subject_of_masked_unit("spira-groom.timer", "prod"),
-            "spira-groom"
+            subject_of_masked_unit("spira-sweep.timer", "prod"),
+            "spira-sweep"
         );
     }
 }

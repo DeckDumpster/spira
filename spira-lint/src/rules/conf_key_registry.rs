@@ -73,7 +73,6 @@ pub fn typed_cases(reg: &Registry) -> BTreeMap<String, (&'static str, &'static s
                 "u64" => ("700", "700"),
                 "bool" => ("1", "true"),
                 "onoff" => ("on", "on"),
-                "czar_stage" => ("shadow", "shadow"),
                 "list" => ("alpha beta", "alpha beta"),
                 _ => return None,
             };

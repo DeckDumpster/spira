@@ -12,8 +12,8 @@
 # conflicted on text that had nothing to do with either change (conf.sh: 124 commits in 3
 # days, the queue's conflict hot spot). Worse, the allowlist and the defaults could silently
 # disagree: by the time this bead started, SPIRA_EXPRESS_LABEL/SPIRA_GH_APP_CONFIG/
-# SPIRA_GROOM_THRESHOLD each had TWO default statements, and eleven keys (SPIRA_LC_SOCKET,
-# SPIRA_REBASE_DECOMPOSE_FILES, SPIRA_CZAR_OUTCOME_MINS, ...) had a real default but were
+# SPIRA_SPIKE_LABEL each had TWO default statements, and eleven keys (SPIRA_LC_SOCKET,
+# SPIRA_REBASE_DECOMPOSE_FILES, SPIRA_SCOPE_LABEL, ...) had a real default but were
 # missing from the allowlist entirely, so the operator's config file could never legally set them. A registry
 # with one file per key makes both failure modes structural: two branches that each add a
 # key add two different files, which git can only merge cleanly, and the allowlist IS the
@@ -24,7 +24,7 @@
 # MAX and SCHEMA below are read by it, not here.
 #
 # WHAT A conf.d/<KEY> FILE LOOKS LIKE — these fields, in this order:
-#   TYPE=string|u32|u64|bool|list|onoff|czar_stage   the type of the spira-config field
+#   TYPE=string|u32|u64|bool|list|onoff   the type of the spira-config field
 #   MAX=<n>                             optional: schema ceiling for a numeric field (spira-config)
 #   SCHEMA=<text>                       optional: the field's schema description (spira-config)
 #   GROUP=<lowercase word>              for humans browsing the directory; not consumed here

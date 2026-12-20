@@ -10,8 +10,8 @@ pub const RECORD: &str = "world.cutover-mode";
 pub const OWNER: &str = "cutover-mode";
 pub const UNTIL: &str = "world stop";
 /// Every lane but `rounds`: the round drivers are the one thing cutover mode lets run.
-pub const LANES: [&str; 7] = [
-    "claims", "publish", "land", "dwarves", "czar", "heimdall", "remedies",
+pub const LANES: [&str; 6] = [
+    "claims", "publish", "land", "dwarves", "heimdall", "remedies",
 ];
 
 /// One repo's stop as cutover mode found and changed it: the lanes it added, and the stop it
@@ -352,7 +352,7 @@ mod tests {
         let rec = leave(w.run()).unwrap().unwrap();
         assert_eq!(
             rec.stops.iter().find(|o| o.repo == "other").unwrap().lanes,
-            ["publish", "land", "dwarves", "czar", "heimdall", "remedies"],
+            ["publish", "land", "dwarves", "heimdall", "remedies"],
             "claims was already stopped"
         );
         assert!(

@@ -118,7 +118,6 @@ fn run(host: &Host, bead_id: &str, verb: &str, rest: &[String]) -> (i32, String)
         "ack" => cmd_ack(bead_id, rest),
         "logs" => cmd_logs(host, bead_id, rest),
         "cite-check" => cmd_cite_check(bead_id, rest, &mut |ids| crate::callers::Bd::known(&mut crate::bd::LiveBd(host.clone()), ids)),
-        "fence" => cmd_fence(rest),
         COMPILE_VERB => cmd_compile(host, bead_id, rest),
         other if LANE_VERBS.contains(&other) => cmd_lane(host, bead_id, other, rest),
         other => (
@@ -2081,26 +2080,6 @@ fn cmd_done(host: &Host, bead_id: &str, args: &[String]) -> (i32, String) {
         Ok(None) => {}
         Err(e) => return (CANNOT_TELL, format!("cannot tell: {e:?}")),
     }
-    if actor == "groomer" {
-        match crate::bd::labels(bead_id) {
-            Ok(labels) if labels.iter().any(|l| l == GROOM_TRIGGER_MARKER) => {}
-            Ok(_) if crate::plan::serving() => {
-                let call = split_reserved(args);
-                let mut argv = vec!["work".to_string(), bead_id.to_string(), "done".to_string()];
-                argv.extend(call.args);
-                return record_argv(
-                    host,
-                    bead_id,
-                    &actor,
-                    &argv,
-                    call.stdin.as_deref(),
-                    exec_bound_ms("done"),
-                );
-            }
-            Ok(_) => return release_untriggered_groom(host, bead_id, &actor),
-            Err(e) => return (CANNOT_TELL, format!("cannot tell: {e}")),
-        }
-    }
     match crate::plane::bead(host, bead_id) {
         Ok(Some(row)) => {
             if let Some(refusal) = working_exit_refusal("done", "DONE", &row, &actor) {
@@ -2110,23 +2089,23 @@ fn cmd_done(host: &Host, bead_id: &str, args: &[String]) -> (i32, String) {
         Ok(None) => {}
         Err(e) => return (CANNOT_TELL, format!("cannot tell: {e:?}")),
     }
-    if actor != "groomer" {
-        if let Err(refusal) = record_target_verdict(host, bead_id, "done", args) {
-            return refusal;
-        }
-        if let Some(refusal) = red_tracker_done_refusal(bead_id) {
-            return refusal;
-        }
-        if flag(args, "--after-ask").is_none() && released_on_ask_history(host, bead_id) {
-            return (
+
+    if let Err(refusal) = record_target_verdict(host, bead_id, "done", args) {
+        return refusal;
+    }
+    if let Some(refusal) = red_tracker_done_refusal(bead_id) {
+        return refusal;
+    }
+    if flag(args, "--after-ask").is_none() && released_on_ask_history(host, bead_id) {
+        return (
                 REFUSED,
                 format!(
                     "refused: work done: {bead_id} was released on an unanswered-or-answered ask and has not landed anything; DONE would read as success. \
                      Submit the work, ask again with `work blocked`, or state what the answer settled with --after-ask \"<what the reply decided>\""
                 ),
             );
-        }
     }
+
     let delivers = match flag(args, "--after-ask") {
         Some(settled) => format!("{delivers} (after ask: {settled})"),
         None => delivers,
@@ -2282,46 +2261,6 @@ fn released_on_ask(history: &[(String, String)]) -> bool {
         }
     }
     false
-}
-
-/// The label groom-trigger.sh stamps on the beads it files; the groom label alone also
-/// selects work beads, which a groom pass must never close.
-const GROOM_TRIGGER_MARKER: &str = "groom-trigger";
-
-/// Subject, default and body of the ask that gets an untriggered bead relabelled.
-fn untriggered_groom_ask(bead_id: &str) -> (String, String, String) {
-    let body = format!("## Question\n{bead_id} carries the groom label without the {GROOM_TRIGGER_MARKER} marker, so the groomer released it instead of closing it. Which builder persona should it be relabelled for?\n\n## Default\nrelabel {bead_id} for its builder\n");
-    (
-        "A groom-labelled bead is not a groom trigger".to_string(),
-        "relabel for its builder".to_string(),
-        body,
-    )
-}
-
-fn release_untriggered_groom(host: &Host, bead_id: &str, actor: &str) -> (i32, String) {
-    let (code, out) = crate::plane::apply(host, bead_id, actor, BeadEventKind::Release);
-    if code != 0 {
-        return (code, out);
-    }
-    let why = "claimed by the groom predicate but is not a groom trigger; relabel for its builder";
-    let _ = crate::bd::note(host, bead_id, why);
-    let (subject, default, body) = untriggered_groom_ask(bead_id);
-    match crate::bd::ask_concierge(
-        &format!("{actor} <{actor}@spira>"),
-        &subject,
-        &default,
-        bead_id,
-        &body,
-    ) {
-        Ok(_) => (
-            REFUSED,
-            format!("refused: work done: {why}; released, ask filed"),
-        ),
-        Err(e) => (
-            REFUSED,
-            format!("refused: work done: {why}; released, but filing the ask failed: {e}"),
-        ),
-    }
 }
 
 fn not_a_question(text: &str) -> Option<String> {
@@ -3512,7 +3451,7 @@ fn supersede_ask_body(
          ## Default\n\
          Confirm the supersede: the bead's work already landed under its successor.\n\n\
          ## Class basis\n\
-         Retiring a bead as superseded is terminal, and only the groomer or the operator may confirm it.\n\n\
+         Retiring a bead as superseded is terminal, and only the operator may confirm it.\n\n\
          ## What was read\n\
          law-escalate-decisions-not-problems and the supersede duty: the duty confirms a successor that has landed without asking, and this one is not recorded as landed, so neither decides it.\n"
     )
@@ -3555,8 +3494,8 @@ fn landing_commit(host: &Host, id: &str) -> Option<String> {
 // ---- the lane verbs and the persona gate (sp-st0mm) --------------------------------------
 //
 // Operator order 2026-10-05: no dwarf model runs `bd`. Everything a persona legitimately does
-// to the graph — including to beads OTHER than the one it was called for (a groomer closes
-// duplicates, ops adds a dependency, czar ejects a member) — is a named verb here, and this
+// to the graph — including to beads OTHER than the one it was called for (a builder
+// notes a bead it found) — is a named verb here, and this
 // broker is the only thing that calls bd or a bd-calling tool on its behalf. Each verb is one
 // narrow operation with its arguments validated; there is deliberately no "run this bd
 // command" passthrough, because that would re-open exactly the hole this closes.
@@ -3574,24 +3513,9 @@ pub const LANE_VERBS: &[&str] = &[
     "search",
     "open-items",
     "note-on",
-    "label-add",
-    "label-remove",
-    "dep-add",
-    "relate",
-    "reopen",
-    "close-other",
     "file",
-    "groom",
-    "incident",
     "sop",
-    "census",
-    "queue",
-    "landing-pass",
-    "strand",
-    "fence",
-    "hel",
     "mender",
-    "pass-done",
     "skuld-file",
     "skuld-amend",
     "skuld-redraft",
@@ -3617,23 +3541,12 @@ const BOUND_VERBS: &[&str] = &[
 ];
 
 /// The tool verbs: `work <verb> <sub> ...` runs `<program> <sub> ...` — a harness tool that
-/// itself reaches bd, with `<sub>` one of the operations [`ALLOW`] names for it. `census`
-/// takes no subcommand.
-const TOOLS: &[(&str, &str)] = &[
-    ("groom", "groomer"),
-    ("incident", "incident.sh"),
-    ("sop", "sop"),
-    ("census", "census"),
-    ("queue", "queue"),
-    ("landing-pass", "landing-pass"),
-    ("strand", "strand"),
-    ("hel", "hel"),
-    ("mender", "mender"),
-];
+/// itself reaches bd, with `<sub>` one of the operations [`ALLOW`] names for it.
+const TOOLS: &[(&str, &str)] = &[("sop", "sop"), ("mender", "mender")];
 
-/// A tool call's wall: a groomer sweep or a queue step reads the whole graph, so this is the
+/// A tool call's wall: a queue step reads the whole graph, so this is the
 /// tool's own runtime bound, not a query deadline.
-// batch-job: a broker-run harness tool (groomer sweep, queue step), bounded at 300 s.
+// batch-job: a broker-run harness tool (queue step), bounded at 300 s.
 const TOOL_SECS: u64 = 300;
 
 pub fn is_tool(verb: &str) -> bool {
@@ -3652,24 +3565,12 @@ pub fn brokers_tool(verb: &str) -> bool {
 }
 
 /// The brokered verbs that start no program in the scheduler: a content read, a config lookup, or a note or label write the service makes itself.
-const ANSWERED_IN_SERVICE: &[&str] = &[
-    "read",
-    "list",
-    "search",
-    "open-items",
-    "fence",
-    "note-on",
-    "label-add",
-    "label-remove",
-];
+const ANSWERED_IN_SERVICE: &[&str] = &["read", "list", "search", "open-items", "note-on"];
 
 /// The answered-in-service verbs held to the latency limit like any store call, not exempted as
 /// batch jobs: the writes, and `open-items`, which every filing asks.
 pub fn held_to_latency_limit(verb: &str) -> bool {
-    matches!(
-        verb,
-        "note-on" | "label-add" | "label-remove" | "open-items"
-    )
+    matches!(verb, "note-on" | "open-items")
 }
 
 /// The verbs lc-serve records as a request for the scheduler to run: the brokered tools not answered in the service.
@@ -3928,60 +3829,18 @@ pub const ALLOW: &[(&str, &[&str])] = &[
     ("search", ANY),
     ("open-items", ANY),
     // Writes to other beads.
-    (
-        "note-on",
-        &["groomer", "czar", "mimir", "warden", "reconciler", "strand"],
-    ),
-    ("label-add", &["groomer", "mimir"]),
-    ("label-remove", &["groomer"]),
-    ("dep-add", &["groomer", "czar", "warden"]),
-    ("relate", &["groomer"]),
-    ("reopen", &["groomer", "czar", "mimir"]),
-    ("close-other", &["czar"]),
+    ("note-on", &["reconciler", "strand"]),
     (
         "file",
-        &[
-            "spike",
-            "mimir",
-            "czar",
-            "groomer",
-            "warden",
-            "reconciler",
-            "strand",
-            "runtime-watch",
-        ],
+        &["spike", "mender", "reconciler", "strand", "runtime-watch"],
     ),
     // Tools.
-    ("groom sweep", &["groomer"]),
-    ("groom split-piece", &["groomer"]),
-    ("groom supersede", &["groomer"]),
-    ("groom close", &["groomer"]),
-    ("groom correct-lane", &["groomer"]),
-    ("groom depends-on-fix", &["groomer"]),
-    ("groom unpoison", &["groomer"]),
-    ("groom triage-poison", &["groomer"]),
-    ("groom deadlocked", &["groomer"]),
-    ("groom unwanted", &["groomer"]),
-    ("incident list", &["czar"]),
-    ("incident file", &["czar"]),
-    ("incident collapse", &["czar"]),
     ("sop match", &[]),
     ("sop show", &[]),
     ("sop list", &[]),
     ("sop log", &[]),
     ("sop applied", &[]),
     ("sop write", &[]),
-    ("census", &["mimir"]),
-    ("pass-done", &["groomer", "mimir"]),
-    ("queue stats", &["czar"]),
-    ("queue step", &["czar"]),
-    ("queue eject", &["czar"]),
-    ("queue abandon", &["czar"]),
-    ("landing-pass halt", &["czar"]),
-    ("strand report", &["czar", "groomer"]),
-    ("strand detect-livelocked", &["groomer"]),
-    ("fence", &["czar"]),
-    ("hel --dry-run", &["czar"]),
     ("mender start", &["mender"]),
     ("mender pack", &["mender"]),
     ("mender diff", &["mender"]),
@@ -3999,7 +3858,7 @@ pub const ALLOW: &[(&str, &[&str])] = &[
     ("mender diagnose", &["mender"]),
     ("mender outcome", &["mender"]),
     ("mender death", &["mender"]),
-    ("mender hold", &["warden"]),
+    ("mender hold", &["mender"]),
 ];
 
 /// A request's own arguments with the client's reserved trailer split off: `... [--stdin
@@ -4035,9 +3894,7 @@ pub fn split_reserved(rest: &[String]) -> Call {
 /// The operation key [`ALLOW`] is read with.
 pub fn op_key(verb: &str, args: &[String]) -> String {
     match TOOLS.iter().find(|(v, _)| *v == verb) {
-        Some(_) if verb != "census" => {
-            format!("{verb} {}", args.first().map(String::as_str).unwrap_or(""))
-        }
+        Some(_) => format!("{verb} {}", args.first().map(String::as_str).unwrap_or("")),
         _ => verb.to_string(),
     }
 }
@@ -4131,12 +3988,6 @@ pub enum Step {
     },
     CreateRow {
         repo: String,
-    },
-    /// `work pass-done`: the session's persona finished its pass, said retained on
-    /// `persona/<rune>/pass`.
-    PassDone {
-        rune: &'static str,
-        session: String,
     },
     /// `Hold { Ask, OperatorQuestion }` on `bead`: the bead waits on the question's answer
     /// (only a `Reply` or `AskWithdrawn` lifts it), and dwarf's teardown reads the hold to
@@ -4244,11 +4095,6 @@ pub fn display_name(actor: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The label a lane verb never adds or removes: poison is lifted only by `groom unpoison`
-/// with its cause and evidence (sp-pl7zg's `spira-claim unpoison` discipline), never by a
-/// bare label edit.
-const POISON_LABEL: &str = "spira-poison";
-
 /// What a lane verb does, decided from its arguments alone — no I/O, so every rule below is
 /// covered without a fixture. `bound` is the client's called bead (`-` when unbound).
 pub fn plan(
@@ -4311,18 +4157,6 @@ pub fn plan(
                 json: f.iter().any(|(k, _)| k == "--json"),
                 full: f.iter().any(|(k, _)| k == "--full"),
                 limit,
-            }])
-        }
-        "pass-done" => {
-            let f = parse_flags(verb, a, 0, &["--session"], &[])?;
-            let session = get(&f, "--session")
-                .filter(|v| !v.is_empty())
-                .ok_or_else(|| usage(verb, "no session: SPIRA_DWARF names the one finishing"))?;
-            let rune = spira_pub::persona::rune_of(actor)
-                .ok_or_else(|| usage(verb, &format!("{actor} has no pass to finish")))?;
-            Ok(vec![Step::PassDone {
-                rune,
-                session: session.to_string(),
             }])
         }
         "search" => {
@@ -4393,95 +4227,6 @@ pub fn plan(
                 ])]),
                 _ => Err(usage(verb, "want <bead-id> \"<text>\" (or - for stdin)")),
             }
-        }
-        "label-add" | "label-remove" => {
-            let id = bead_arg(prefix, verb, a, 0, "<bead-id>")?;
-            let Some(label) = a.get(1).filter(|_| a.len() == 2) else {
-                return Err(usage(verb, "want <bead-id> <label>"));
-            };
-            if label.is_empty()
-                || label.starts_with('-')
-                || label.contains(',')
-                || label.chars().any(char::is_whitespace)
-            {
-                return Err(usage(verb, &format!("{label:?} is not one label")));
-            }
-            if label == POISON_LABEL {
-                return Err((REFUSED, format!("refused: work {verb}: poison is lifted with `work groom unpoison <id> --cause .. --evidence ..`, never by a label edit")));
-            }
-            let op = if verb == "label-add" { "add" } else { "remove" };
-            Ok(vec![bd(vec![s("label"), s(op), id, label.clone()])])
-        }
-        "dep-add" => {
-            let id = bead_arg(prefix, verb, a, 0, "<bead-id>")?;
-            let on = bead_arg(prefix, verb, a, 1, "<depends-on-id>")?;
-            let f = parse_flags(verb, a, 2, &["--type"], &[])?;
-            if let Some(t) = get(&f, "--type") {
-                if !["blocks", "related", "parent-child", "discovered-from"].contains(&t) {
-                    return Err(usage(
-                        verb,
-                        &format!(
-                            "--type {t:?} (want blocks, related, parent-child, discovered-from)"
-                        ),
-                    ));
-                }
-            }
-            // bead.sh's own wrapper, not raw `bd dep add`: it refuses a blocks edge onto an
-            // incident bead, which has no completion path (law-a-refusal-names-its-exit).
-            Ok(vec![Step::Tool {
-                program: "bead.sh",
-                args: [vec![s("dep"), s("add"), id, on], flatten(&f)].concat(),
-                stdin: None,
-            }])
-        }
-        "relate" => {
-            let x = bead_arg(prefix, verb, a, 0, "<bead-id>")?;
-            let y = bead_arg(prefix, verb, a, 1, "<other-bead-id>")?;
-            if a.len() != 2 {
-                return Err(usage(verb, "want <bead-id> <other-bead-id>"));
-            }
-            Ok(vec![bd(vec![s("dep"), s("relate"), x, y])])
-        }
-        "reopen" => {
-            let id = bead_arg(prefix, verb, a, 0, "<bead-id>")?;
-            let f = parse_flags(verb, a, 1, &["--evidence"], &[])?;
-            let Some(ev) = get(&f, "--evidence").filter(|e| !e.trim().is_empty()) else {
-                return Err(usage(verb, "--evidence <text> is required: a reopen with no evidence hands the next session nothing"));
-            };
-            Ok(vec![
-                Step::Tool {
-                    program: "spira-lc",
-                    args: vec![
-                        s("reopen"),
-                        id.clone(),
-                        s("operator-reopen"),
-                        actor.to_string(),
-                    ],
-                    stdin: None,
-                },
-                Step::Bd {
-                    args: vec![
-                        s("note"),
-                        id,
-                        s("--stdin"),
-                        s("--writer"),
-                        format!("reopen:{actor}"),
-                    ],
-                    stdin: Some(format!("reopened by {actor}: {ev}")),
-                },
-            ])
-        }
-        "close-other" => {
-            let id = bead_arg(prefix, verb, a, 0, "<bead-id>")?;
-            let f = parse_flags(verb, a, 1, &["--evidence"], &[])?;
-            let Some(ev) = get(&f, "--evidence").filter(|e| !e.trim().is_empty()) else {
-                return Err(usage(verb, "--evidence <text> is required"));
-            };
-            Ok(vec![Step::Tool {
-                program: "groomer",
-                args: vec![s("close"), id, s("--evidence"), ev.to_string()],
-                stdin: None,
-            }])
         }
         "file" => {
             let Some(title) = a
@@ -4647,7 +4392,7 @@ pub fn plan(
             // A bound session's question about its OWN bead is a wait on the answer: that
             // bead is held once the question is delivered (the mail goes first, so a hold
             // never stands without a question behind it). A question citing another bead —
-            // the groomer's "Close <id>?" — is not this session's wait, and holds nothing.
+            // a "Close <id>?" — is not this session's wait, and holds nothing.
             if kind == "question" && own {
                 steps.push(Step::AskHold {
                     bead: bound.to_string(),
@@ -4660,20 +4405,6 @@ pub fn plan(
             let Some(&(_, program)) = TOOLS.iter().find(|(v, _)| *v == tool) else {
                 return Err(usage(tool, "unknown verb"));
             };
-            if tool == "census" && !(a.is_empty() || a == &[s("--with-suppressed")]) {
-                return Err(usage(tool, "takes only --with-suppressed"));
-            }
-            if tool == "hel"
-                && !matches!(
-                    a.iter().map(String::as_str).collect::<Vec<_>>().as_slice(),
-                    ["--dry-run"] | ["--dry-run", "--no-fetch"]
-                )
-            {
-                return Err(usage(tool, "takes only --dry-run [--no-fetch]"));
-            }
-            if tool == "groom" && a.first().map(String::as_str) == Some("split-piece") {
-                split_piece_args(prefix, &a[1..])?;
-            }
             Ok(vec![Step::Tool {
                 program,
                 args: a.clone(),
@@ -4681,89 +4412,6 @@ pub fn plan(
             }])
         }
     }
-}
-
-/// `work fence <class>` — `czar-fence.sh`'s answer, given here so the czar needs no path
-/// into the release: `act` exits 0, `shadow` (the default, and the answer when the stage
-/// cannot be read) exits 1, anything else exits 2. The stage is this installation's own
-/// `SPIRA_CZAR_STAGE_<CLASS>`, resolved by the broker — never the caller's environment.
-pub fn fence_answer(class: &str, stage: Option<&str>) -> (i32, String) {
-    if class.is_empty() || !class.chars().all(|c| c.is_ascii_lowercase() || c == '-') {
-        return (
-            2,
-            format!("czar-fence: class {class:?} is not a czar class"),
-        );
-    }
-    let var = format!(
-        "SPIRA_CZAR_STAGE_{}",
-        class.to_ascii_uppercase().replace('-', "_")
-    );
-    match stage.unwrap_or("shadow") {
-        "act" => (0, format!("czar-fence: {class} is act")),
-        "shadow" => (
-            1,
-            format!("czar-fence: {class} is shadow — mutation refused ({var}=act to enable)"),
-        ),
-        other => (
-            2,
-            format!("czar-fence: unknown stage {other} in {var} (shadow or act)"),
-        ),
-    }
-}
-
-fn cmd_fence(rest: &[String]) -> (i32, String) {
-    let call = split_reserved(rest);
-    let [class] = call.args.as_slice() else {
-        return usage("fence", "want <class>");
-    };
-    let var = format!(
-        "SPIRA_CZAR_STAGE_{}",
-        class.to_ascii_uppercase().replace('-', "_")
-    );
-    // One source of config (per Ryan 2026-10-05): the declared config-file value, never this
-    // process's own environment.
-    let stage = spira_config::process::cfg(&var).ok();
-    fence_answer(class, stage.as_deref())
-}
-
-/// `groom split-piece <original-id> "<title>" [flags]`: the tail reaches `bd create`, so it
-/// is held to the create flags a piece needs — never `-C`/`--db` or anything else bd takes.
-fn split_piece_args(prefix: &str, a: &[String]) -> Result<(), (i32, String)> {
-    let verb = "groom split-piece";
-    bead_arg(prefix, verb, a, 0, "<original-id>")?;
-    const VALUES: &[&str] = &[
-        "--title",
-        "-d",
-        "--description",
-        "-p",
-        "--priority",
-        "-t",
-        "--type",
-        "-l",
-        "--labels",
-    ];
-    let (mut i, mut positional) = (1, 0);
-    while i < a.len() {
-        let t = a[i].as_str();
-        if VALUES.contains(&t) {
-            if i + 1 >= a.len() {
-                return Err(usage(verb, &format!("{t} needs a value")));
-            }
-            i += 2;
-        } else if t.starts_with('-') {
-            return Err(usage(
-                verb,
-                &format!("{t:?} is not a create flag a split piece may pass"),
-            ));
-        } else {
-            positional += 1;
-            i += 1;
-        }
-    }
-    if positional > 1 {
-        return Err(usage(verb, "one positional <title> only"));
-    }
-    Ok(())
 }
 
 struct ListAsk<'a> {
@@ -5305,23 +4953,6 @@ fn uncited_bead(host: &Host, args: &[String]) -> Option<(i32, String)> {
     }
 }
 
-fn say_pass(host: &Host, rune: &str, session: String) -> (i32, String) {
-    let pass = spira_pub::persona::Pass::Finished {
-        at: host.now() as u64,
-        session,
-    };
-    let said = spira_pub::Publisher::new("work-pass")
-        .and_then(|p| spira_pub::persona::say(&p, rune, &pass));
-    let topic = spira_pub::persona::topic(rune);
-    match said {
-        Ok(()) => (0, format!("pass finished: said on {topic}\n")),
-        Err(e) => (
-            CANNOT_TELL,
-            format!("cannot tell: {topic} was not said ({e}); run `work pass-done` again"),
-        ),
-    }
-}
-
 fn cmd_lane(host: &Host, bound: &str, verb: &str, rest: &[String]) -> (i32, String) {
     let call = split_reserved(rest);
     let prefix = match crate::cutover::row_prefix() {
@@ -5389,7 +5020,6 @@ fn cmd_lane(host: &Host, bound: &str, verb: &str, rest: &[String]) -> (i32, Stri
                     ),
                 }
             }
-            Step::PassDone { rune, session } => say_pass(host, rune, session),
             Step::CreateRow { repo } => {
                 let new_id = out.trim().to_string();
                 match crate::plane::call(host, &[s("create-bead"), new_id.clone(), s("--ready"), s("--repo"), repo]) {
@@ -5823,14 +5453,7 @@ mod tests {
             "split",
             "blocked",
             "superseded-by",
-            "groom",
-            "incident",
             "sop",
-            "census",
-            "queue",
-            "landing-pass",
-            "strand",
-            "hel",
             "mender",
             "file",
             "ask",
@@ -5850,10 +5473,7 @@ mod tests {
             "list",
             "search",
             "open-items",
-            "fence",
             "note-on",
-            "label-add",
-            "label-remove",
             "no-such-verb",
         ] {
             assert!(
@@ -5862,7 +5482,7 @@ mod tests {
             );
         }
         assert!(
-            super::exec_bound_ms("groom") >= super::exec_bound_ms("submit")
+            super::exec_bound_ms("sop") >= super::exec_bound_ms("submit")
                 && super::exec_bound_ms("submit") == super::TOOL_SECS * 1000
         );
     }
@@ -5932,13 +5552,13 @@ mod tests {
     #[test]
     fn only_a_builder_may_run_stack_on() {
         assert!(permitted("stack-on", Some("builder")).is_ok());
-        for other in ["groomer", "czar", "mender", "ops", "pilgrim"] {
+        for other in ["mender", "ops", "pilgrim"] {
             assert!(permitted("stack-on", Some(other)).is_err(), "{other}");
         }
         assert!(permitted("stack-on", None).is_err());
         assert!(super::gate(
             "stack-on",
-            &["sp-sib".into(), "--actor".into(), "groomer".into()]
+            &["sp-sib".into(), "--actor".into(), "mender".into()]
         )
         .is_err());
         assert!(super::gate(
@@ -7281,11 +6901,6 @@ mod tests {
     #[test_id(t4dm530)]
     #[test]
     fn a_lane_verb_judges_bead_ids_by_the_configured_prefix() {
-        assert_eq!(
-            plan("zz", "dep-add", "-", &call(&["zz-a1", "zz-b2"], "pilgrim")).unwrap(),
-            vec![tool("bead.sh", &["dep", "add", "zz-a1", "zz-b2"])]
-        );
-        assert!(plan("zz", "dep-add", "-", &call(&["sp-a1", "sp-b2"], "pilgrim")).is_err());
         let asked = plan(
             "zz",
             "ask",
@@ -7465,35 +7080,6 @@ mod tests {
             assert_eq!(code, super::CANNOT_TELL, "{call:?}: {out}");
             assert!(out.ends_with(super::BLOCKED_USAGE), "{call:?}: {out}");
         }
-    }
-
-    #[test_id(tvpek5o)]
-    #[test]
-    fn an_untriggered_groom_ask_passes_mails_lint() {
-        let (subject, default, body) = super::untriggered_groom_ask("sp-abc123");
-        let kinds = spira_config::resolve::locate_home_for_process()
-            .unwrap()
-            .join("mail/kinds");
-        let lint = |subject: &str| {
-            let input = mail::lint::LintInput {
-                from: "groomer <groomer@spira>",
-                subject,
-                kind: "question",
-                default: &default,
-                urgent: false,
-                body: &body,
-                digest: false,
-            };
-            mail::lint::lint_check(&input, &kinds, "sp")
-        };
-        let refused = lint("sp-abc123 was claimed by the groomer").unwrap_err();
-        assert!(
-            refused.contains("Subject leads with a bead id"),
-            "POSITIVE CONTROL: {refused}"
-        );
-        assert_eq!(lint(&subject), Ok(()), "{body}");
-        assert!(!subject.starts_with("sp-abc123"), "{subject}");
-        assert!(body.contains("sp-abc123"), "{body}");
     }
 
     #[test_id(tfh9r32)]
@@ -8821,10 +8407,11 @@ mod tests {
     #[test_id(t57qmqd)]
     #[test]
     fn a_persona_may_not_run_a_verb_it_is_not_allowed() {
-        let (code, msg) = permitted("groom close", Some("builder")).unwrap_err();
+        assert!(permitted("mender hold", Some("mender")).is_ok());
+        let (code, msg) = permitted("mender hold", Some("builder")).unwrap_err();
         assert_eq!(code, REFUSED);
         assert!(
-            msg.contains("builder") && msg.contains("groom close"),
+            msg.contains("builder") && msg.contains("mender hold"),
             "{msg}"
         );
         assert_eq!(
@@ -8834,7 +8421,7 @@ mod tests {
             REFUSED
         );
         assert_eq!(
-            gate("queue", &v(&["eject", "sp-x1", "--actor", "groomer"]))
+            gate("mender", &v(&["hold", "read", "s", "--actor", "builder"]))
                 .unwrap_err()
                 .0,
             REFUSED
@@ -8973,13 +8560,13 @@ mod tests {
 
     #[test_id(t2529uy)]
     #[test]
-    fn the_hold_diagnosis_verbs_are_the_wardens_and_the_sweep_may_file_and_note_but_not_run_them() {
+    fn the_hold_diagnosis_verbs_are_the_menders_and_the_sweep_may_file_and_note_but_not_run_them() {
         for sub in ["read", "verdict"] {
             assert!(
-                gate("mender", &v(&["hold", sub, "s", "--actor", "warden"])).is_ok(),
+                gate("mender", &v(&["hold", sub, "s", "--actor", "mender"])).is_ok(),
                 "{sub}"
             );
-            for other in ["mender", "builder", "reconciler"] {
+            for other in ["builder", "reconciler"] {
                 assert_eq!(
                     gate("mender", &v(&["hold", sub, "s", "--actor", other]))
                         .unwrap_err()
@@ -8994,7 +8581,7 @@ mod tests {
             &v(&[
                 "t",
                 "--for",
-                "groomer",
+                "skuld",
                 "--repo",
                 "r",
                 "--actor",
@@ -9008,7 +8595,7 @@ mod tests {
             &v(&[
                 "t",
                 "--for",
-                "warden",
+                "mender",
                 "--repo",
                 "r",
                 "--body-file",
@@ -9021,66 +8608,21 @@ mod tests {
         )
         .is_ok());
         assert!(gate("note-on", &v(&["sp-x1", "n", "--actor", "strand"])).is_ok());
-        assert_eq!(
-            gate("reopen", &v(&["sp-x1", "--actor", "reconciler"]))
-                .unwrap_err()
-                .0,
-            REFUSED
-        );
-    }
-
-    #[test_id(tkt551o)]
-    #[test]
-    fn the_allowed_persona_passes() {
-        assert!(gate(
-            "groom",
-            &v(&["close", "sp-x1", "--evidence", "e", "--actor", "groomer"])
-        )
-        .is_ok());
-        assert!(gate("queue", &v(&["eject", "sp-x1", "--actor", "czar"])).is_ok());
-        assert!(gate("census", &v(&["--with-suppressed", "--actor", "mimir"])).is_ok());
     }
 
     #[test_id(t502y9y)]
     #[test]
     fn a_tool_subcommand_absent_from_the_table_is_refused_for_everyone() {
         assert_eq!(
-            gate("queue", &v(&["flush", "--actor", "czar"]))
+            gate("mender", &v(&["flush", "--actor", "mender"]))
                 .unwrap_err()
                 .0,
             REFUSED
         );
         assert_eq!(
-            gate("groom", &v(&["--actor", "groomer"])).unwrap_err().0,
+            gate("sop", &v(&["--actor", "builder"])).unwrap_err().0,
             REFUSED
         );
-    }
-
-    #[test_id(t5zv3nl)]
-    #[test]
-    fn hel_is_a_read_only_dry_run_for_the_czar_alone() {
-        let ok = |xs: &[&str], who: &str| plan("sp", "hel", "-", &call(xs, who));
-        assert_eq!(
-            ok(&["--dry-run"], "czar").unwrap(),
-            vec![tool("hel", &["--dry-run"])]
-        );
-        assert!(ok(&["--dry-run", "--no-fetch"], "czar").is_ok());
-        for bad in [
-            &["--all"][..],
-            &[][..],
-            &["sp-x1"][..],
-            &["--dry-run", "--all"][..],
-            &["reap-stale"][..],
-        ] {
-            assert!(ok(bad, "czar").is_err(), "{bad:?}");
-        }
-        assert_eq!(
-            gate("hel", &v(&["--dry-run", "--actor", "builder"]))
-                .unwrap_err()
-                .0,
-            REFUSED
-        );
-        assert!(gate("hel", &v(&["--dry-run", "--actor", "czar"])).is_ok());
     }
 
     #[test_id(t1zww9t)]
@@ -9096,7 +8638,7 @@ mod tests {
         assert_eq!(
             gate(
                 "note-on",
-                &v(&["sp-x1", "--actor", "czar", "--actor", "builder"])
+                &v(&["sp-x1", "--actor", "reconciler", "--actor", "builder"])
             )
             .unwrap_err()
             .0,
@@ -9169,7 +8711,7 @@ mod tests {
                 "-",
                 &call(
                     &["--state", "ready,rework", "--label", "plan", "--json"],
-                    "warden"
+                    "mender"
                 )
             )
             .unwrap(),
@@ -9182,19 +8724,19 @@ mod tests {
                 limit: None
             }]
         );
-        assert!(plan("sp", "list", "-", &call(&["--db", "x"], "warden")).is_err());
+        assert!(plan("sp", "list", "-", &call(&["--db", "x"], "mender")).is_err());
         assert!(
-            plan("sp", "list", "-", &call(&["--state", "closed"], "warden")).is_err(),
+            plan("sp", "list", "-", &call(&["--state", "closed"], "mender")).is_err(),
             "a bd status word is not a lifecycle state"
         );
-        assert!(plan("sp", "list", "-", &call(&["--limit", "many"], "warden")).is_err());
+        assert!(plan("sp", "list", "-", &call(&["--limit", "many"], "mender")).is_err());
     }
 
     #[test_id(tq54smt)]
     #[test]
     fn list_json_projects_unless_full() {
         let Ok(Step::LcList { full, .. }) =
-            plan("sp", "list", "-", &call(&["--json", "--full"], "groomer"))
+            plan("sp", "list", "-", &call(&["--json", "--full"], "mender"))
                 .map(|mut p| p.remove(0))
         else {
             panic!("not a list")
@@ -9219,7 +8761,7 @@ mod tests {
     #[test_id(t9brk7a)]
     #[test]
     fn list_refuses_bds_status_and_names_the_lifecycle_flag() {
-        let e = plan("sp", "list", "-", &call(&["--status", "open"], "warden")).unwrap_err();
+        let e = plan("sp", "list", "-", &call(&["--status", "open"], "mender")).unwrap_err();
         assert!(e.1.contains("--state"), "{}", e.1);
     }
 
@@ -9541,7 +9083,7 @@ mod tests {
     #[test]
     fn search_needs_a_query() {
         assert_eq!(
-            plan("sp", "search", "-", &call(&["merge queue"], "groomer")).unwrap(),
+            plan("sp", "search", "-", &call(&["merge queue"], "mender")).unwrap(),
             vec![Step::Search {
                 query: s("merge queue"),
                 limit: None,
@@ -9553,7 +9095,7 @@ mod tests {
                 "sp",
                 "search",
                 "-",
-                &call(&["merge queue", "--limit", "5", "--json"], "groomer")
+                &call(&["merge queue", "--limit", "5", "--json"], "mender")
             )
             .unwrap(),
             vec![Step::Search {
@@ -9562,7 +9104,7 @@ mod tests {
                 json: true
             }]
         );
-        assert!(plan("sp", "search", "-", &call(&["--status", "open"], "groomer")).is_err());
+        assert!(plan("sp", "search", "-", &call(&["--status", "open"], "mender")).is_err());
     }
 
     #[test_id(t6d91g4)]
@@ -9646,9 +9188,9 @@ mod tests {
     #[test]
     fn note_on_takes_text_or_stdin() {
         assert_eq!(
-            plan("sp", "note-on", "-", &call(&["sp-x1", "hi"], "czar")).unwrap(),
+            plan("sp", "note-on", "-", &call(&["sp-x1", "hi"], "reconciler")).unwrap(),
             vec![Step::Bd {
-                args: v(&["note", "sp-x1", "hi", "--writer", "note-on:czar"]),
+                args: v(&["note", "sp-x1", "hi", "--writer", "note-on:reconciler"]),
                 stdin: None
             }]
         );
@@ -9658,132 +9200,20 @@ mod tests {
             "--stdin",
             "long `prose`",
             "--actor",
-            "czar",
+            "reconciler",
         ]));
         assert_eq!(
             plan("sp", "note-on", "-", &c).unwrap(),
             vec![Step::Bd {
-                args: v(&["note", "sp-x1", "--stdin", "--writer", "note-on:czar"]),
+                args: v(&["note", "sp-x1", "--stdin", "--writer", "note-on:reconciler"]),
                 stdin: Some("long `prose`".into())
             }]
         );
         assert!(
-            plan("sp", "note-on", "-", &call(&["sp-x1", "-"], "czar")).is_err(),
+            plan("sp", "note-on", "-", &call(&["sp-x1", "-"], "reconciler")).is_err(),
             "- with nothing on stdin"
         );
-        assert!(plan("sp", "note-on", "-", &call(&["sp-x1"], "czar")).is_err());
-    }
-
-    #[test_id(tq950mj)]
-    #[test]
-    fn labels_are_one_label_and_never_poison() {
-        assert_eq!(
-            plan(
-                "sp",
-                "label-add",
-                "-",
-                &call(&["sp-x1", "overseer"], "groomer")
-            )
-            .unwrap(),
-            vec![Step::Bd {
-                args: v(&["label", "add", "sp-x1", "overseer"]),
-                stdin: None
-            }]
-        );
-        assert_eq!(
-            plan(
-                "sp",
-                "label-remove",
-                "-",
-                &call(&["sp-x1", "lane:foo"], "groomer")
-            )
-            .unwrap(),
-            vec![Step::Bd {
-                args: v(&["label", "remove", "sp-x1", "lane:foo"]),
-                stdin: None
-            }]
-        );
-        assert!(plan("sp", "label-add", "-", &call(&["sp-x1", "a,b"], "groomer")).is_err());
-        assert_eq!(
-            plan(
-                "sp",
-                "label-remove",
-                "-",
-                &call(&["sp-x1", POISON_LABEL], "groomer")
-            )
-            .unwrap_err()
-            .0,
-            REFUSED
-        );
-    }
-
-    #[test_id(tbp8xhr)]
-    #[test]
-    fn dep_add_goes_through_bead_sh_and_checks_the_type() {
-        assert_eq!(
-            plan("sp", "dep-add", "-", &call(&["sp-a1", "sp-b2"], "ops")).unwrap(),
-            vec![tool("bead.sh", &["dep", "add", "sp-a1", "sp-b2"])]
-        );
-        assert!(plan(
-            "sp",
-            "dep-add",
-            "-",
-            &call(&["sp-a1", "sp-b2", "--type", "weird"], "ops")
-        )
-        .is_err());
-        assert!(plan("sp", "dep-add", "-", &call(&["sp-a1"], "ops")).is_err());
-    }
-
-    #[test_id(tz7vej0)]
-    #[test]
-    fn relate_is_a_relates_edge() {
-        assert_eq!(
-            plan("sp", "relate", "-", &call(&["sp-a1", "sp-b2"], "groomer")).unwrap(),
-            vec![Step::Bd {
-                args: v(&["dep", "relate", "sp-a1", "sp-b2"]),
-                stdin: None
-            }]
-        );
-    }
-
-    #[test_id(tyxocpp)]
-    #[test]
-    fn reopen_and_close_other_need_evidence() {
-        assert!(plan("sp", "reopen", "-", &call(&["sp-a1"], "czar")).is_err());
-        assert_eq!(
-            plan(
-                "sp",
-                "reopen",
-                "-",
-                &call(&["sp-a1", "--evidence", "red on main"], "czar")
-            )
-            .unwrap(),
-            vec![
-                Step::Tool {
-                    program: "spira-lc",
-                    args: v(&["reopen", "sp-a1", "operator-reopen", "czar"]),
-                    stdin: None
-                },
-                Step::Bd {
-                    args: v(&["note", "sp-a1", "--stdin", "--writer", "reopen:czar"]),
-                    stdin: Some("reopened by czar: red on main".into())
-                },
-            ]
-        );
-        assert!(plan("sp", "close-other", "-", &call(&["sp-a1"], "czar")).is_err());
-        assert_eq!(
-            plan(
-                "sp",
-                "close-other",
-                "-",
-                &call(&["sp-a1", "--evidence", "duplicate of sp-b2"], "czar")
-            )
-            .unwrap(),
-            vec![tool(
-                "groomer",
-                &["close", "sp-a1", "--evidence", "duplicate of sp-b2"]
-            )]
-        );
+        assert!(plan("sp", "note-on", "-", &call(&["sp-x1"], "reconciler")).is_err());
     }
 
     #[test_id(thqvfs1)]
@@ -9800,7 +9230,7 @@ mod tests {
             "--stdin",
             "body",
             "--actor",
-            "warden",
+            "mender",
         ]));
         assert_eq!(
             plan("sp", "file", "-", &c).unwrap(),
@@ -9830,7 +9260,7 @@ mod tests {
             "-",
             &call(
                 &["a finding", "--kind", "insight", "--repo", "spira"],
-                "groomer",
+                "mender",
             ),
         )
         .unwrap();
@@ -10096,7 +9526,7 @@ mod tests {
                     "--default",
                     "yes",
                 ],
-                "groomer",
+                "mender",
             ),
         )
         .unwrap();
@@ -10110,7 +9540,7 @@ mod tests {
         };
         assert_eq!(
             args[..4],
-            v(&["send", "operator", "--from", "Groomer <groomer@spira>"])[..]
+            v(&["send", "operator", "--from", "Mender <mender@spira>"])[..]
         );
         assert!(
             args.ends_with(&v(&["--bead", "sp-me1"])),
@@ -10160,7 +9590,7 @@ mod tests {
             .is_err(),
             "the sender is the broker's"
         );
-        assert_eq!(display_name("czar"), "Czar");
+        assert_eq!(display_name("reconciler"), "Reconciler");
     }
 
     /// sp-v62vn follow-up: a restricted model asks through `work ask`; a question from a
@@ -10225,7 +9655,7 @@ mod tests {
             }),
             "citing its own bead explicitly"
         );
-        // No hold for a question about another bead (the groomer's "Close <id>?"), for an
+        // No hold for a question about another bead (a "Close <id>?"), for an
         // fyi, nor for an unbound caller (nothing of its own to wait on).
         let other = plan(
             "sp",
@@ -10242,7 +9672,7 @@ mod tests {
                     "--bead",
                     "sp-other",
                 ],
-                "groomer",
+                "mender",
             ),
         )
         .unwrap();
@@ -10270,7 +9700,7 @@ mod tests {
             "-",
             &call(
                 &["--subject", "q", "--kind", "question", "--default", "d"],
-                "groomer",
+                "mender",
             ),
         )
         .unwrap();
@@ -10375,141 +9805,20 @@ mod tests {
     #[test]
     fn tools_forward_their_subcommand_and_stdin() {
         let c = split_reserved(&v(&[
-            "file",
+            "write",
             "a finding",
-            "-",
             "--stdin",
             "payload",
             "--actor",
-            "ops",
+            "mender",
         ]));
         assert_eq!(
-            plan("sp", "incident", "-", &c).unwrap(),
+            plan("sp", "sop", "-", &c).unwrap(),
             vec![Step::Tool {
-                program: "incident.sh",
-                args: v(&["file", "a finding", "-"]),
+                program: "sop",
+                args: v(&["write", "a finding"]),
                 stdin: Some("payload".into())
             }]
         );
-        assert_eq!(
-            plan("sp", "groom", "-", &call(&["sweep"], "groomer")).unwrap(),
-            vec![tool("groomer", &["sweep"])]
-        );
-        assert_eq!(
-            plan(
-                "sp",
-                "queue",
-                "-",
-                &call(&["eject", "sp-a1", "--red"], "czar")
-            )
-            .unwrap(),
-            vec![tool("queue", &["eject", "sp-a1", "--red"])]
-        );
-        assert_eq!(
-            plan(
-                "sp",
-                "strand",
-                "-",
-                &call(&["detect-livelocked"], "groomer")
-            )
-            .unwrap(),
-            vec![tool("strand", &["detect-livelocked"])]
-        );
-        assert_eq!(
-            plan("sp", "sop", "-", &call(&["show", "x"], "czar")).unwrap(),
-            vec![tool("sop", &["show", "x"])]
-        );
-    }
-
-    #[test_id(tob6541)]
-    #[test]
-    fn the_czar_may_collapse_a_duplicate_incident_and_a_builder_may_not() {
-        assert!(permitted(
-            &op_key("incident", &v(&["collapse", "sp-a1", "--of", "sp-b2"])),
-            Some("czar")
-        )
-        .is_ok());
-        assert!(permitted("incident collapse", Some("builder")).is_err());
-        assert_eq!(
-            plan(
-                "sp",
-                "incident",
-                "-",
-                &call(&["collapse", "sp-a1", "--of", "sp-b2"], "czar")
-            )
-            .unwrap(),
-            vec![Step::Tool {
-                program: "incident.sh",
-                args: v(&["collapse", "sp-a1", "--of", "sp-b2"]),
-                stdin: None
-            }]
-        );
-    }
-
-    #[test_id(t8sjacd)]
-    #[test]
-    fn fence_answers_like_czar_fence_sh() {
-        assert_eq!(fence_answer("ci-red", Some("act")).0, 0);
-        let (code, msg) = fence_answer("ci-red", None);
-        assert_eq!(code, 1, "unreadable stage is shadow");
-        assert!(msg.contains("SPIRA_CZAR_STAGE_CI_RED=act"), "{msg}");
-        assert_eq!(fence_answer("ci-red", Some("loud")).0, 2);
-        assert_eq!(fence_answer("../x", Some("act")).0, 2);
-        assert_eq!(
-            gate("fence", &v(&["ci-red", "--actor", "groomer"]))
-                .unwrap_err()
-                .0,
-            REFUSED
-        );
-        assert!(gate("fence", &v(&["ci-red", "--actor", "czar"])).is_ok());
-    }
-
-    #[test_id(tyn5jnu)]
-    #[test]
-    fn census_takes_only_its_one_flag() {
-        assert_eq!(
-            plan("sp", "census", "-", &call(&["--with-suppressed"], "mimir")).unwrap(),
-            vec![tool("census", &["--with-suppressed"])]
-        );
-        assert!(plan("sp", "census", "-", &call(&["run-events"], "mimir")).is_err());
-    }
-
-    #[test_id(t0d0nx4)]
-    #[test]
-    fn split_piece_never_reaches_bd_with_a_foreign_flag() {
-        assert!(plan(
-            "sp",
-            "groom",
-            "-",
-            &call(
-                &["split-piece", "sp-a1", "piece one", "-p", "2", "-t", "task"],
-                "groomer"
-            )
-        )
-        .is_ok());
-        assert!(plan(
-            "sp",
-            "groom",
-            "-",
-            &call(
-                &["split-piece", "sp-a1", "piece", "-C", "other/db"],
-                "groomer"
-            )
-        )
-        .is_err());
-        assert!(plan(
-            "sp",
-            "groom",
-            "-",
-            &call(&["split-piece", "sp-a1", "a", "b"], "groomer")
-        )
-        .is_err());
-        assert!(plan(
-            "sp",
-            "groom",
-            "-",
-            &call(&["split-piece", "nope"], "groomer")
-        )
-        .is_err());
     }
 }

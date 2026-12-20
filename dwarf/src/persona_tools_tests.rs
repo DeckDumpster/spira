@@ -29,53 +29,6 @@ pub(crate) fn allows(tools: &[String], cmd: &str) -> bool {
     testkit::bash_allows(tools, cmd)
 }
 
-fn check(persona: &str, allowed: &[&str], refused: &[&str]) {
-    let tools = tools_of(persona);
-    assert!(
-        !tools.iter().any(|t| t == "Bash"),
-        "{persona}: bare Bash in {tools:?}"
-    );
-    assert!(
-        tools.iter().any(|t| t.starts_with("Bash(")),
-        "{persona}: no Bash(pattern) entry"
-    );
-    for c in allowed {
-        assert!(allows(&tools, c), "{persona}: diagnostic refused: {c}");
-    }
-    for c in refused {
-        assert!(!allows(&tools, c), "{persona}: mutation allowed: {c}");
-    }
-}
-
-const MUTATIONS: &[&str] = &[
-    "bd -C /srv/db show sp-xyz",
-    "bd -C /srv/db note sp-xyz 'diagnosis'",
-    "rm -rf /srv/run/worktree",
-    "systemctl restart spira-sentinel.service",
-    "systemctl start spira-sentinel.service",
-    "systemctl stop spira-sentinel.service",
-    "git branch -D spira/sp-xyz",
-];
-
-// covers: UC-safety-fences-30 UC-dispatch-24
-#[test_id(txbdix1)]
-#[test]
-fn czar_runs_its_fence_and_diagnostics_and_nothing_that_mutates_and_has_no_bare_bash() {
-    check(
-        "czar",
-        &[
-            "bash spira/czar-fence.sh deadlock",
-            "czar-pass --lint-default",
-            "srv/bin/queue eject sp-xyz",
-            "srv/bin/landing-pass halt --reason-file -",
-            "git log --oneline -10",
-            "cat /var/log/czar.log",
-            "ls -la /srv/run",
-        ],
-        MUTATIONS,
-    );
-}
-
 #[test_id(tz18vju)]
 #[test]
 fn the_matcher_refuses_what_no_pattern_names_so_a_pass_means_something() {

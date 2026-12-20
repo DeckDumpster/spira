@@ -29,18 +29,6 @@ const VERBS: &[(&str, Verb)] = &[
     ("contract", |home, _| cmd_contract(home)),
     ("lint", |home, rest| cmd_lint(home, rest)),
     ("event", |_, rest| cmd_event(rest)),
-    // `czar-fence.sh <class>`'s answer: 0 act, 1 shadow (the default), 2 otherwise, read
-    // from this process's environment as the script read it (bead::guard::czar_stage).
-    ("czar-fence", |_, rest| {
-        let class = rest.first().map(String::as_str).unwrap_or("");
-        match bead::guard::czar_stage(class, &|k| env::var(k).ok()) {
-            Ok(()) => 0,
-            Err(r) => {
-                eprint!("{}", r.text);
-                r.code
-            }
-        }
-    }),
     ("dep", |_, rest| match rest.first().map(String::as_str) {
         Some("add") => cmd_dep_add(&rest[1..]),
         Some("remove") => cmd_dep_remove(&rest[1..]),
@@ -789,8 +777,7 @@ fn s(strs: &[&str]) -> Vec<String> {
 
 /// `RUNE_LABELS`, plainly evaluated — delegates to `spira_config::runes::rune_get`
 /// (sp-xsnid retired this crate's OWN hand-rolled bash-bridge, which carried an
-/// independently-drifted three-key label overlay — `SPIRA_CZAR_LABEL`/
-/// `SPIRA_GROOMER_LABEL`/`SPIRA_MIMIR_LABEL` only, never `SPIRA_INCIDENT_LABEL`/
+/// independently-drifted label overlay, which lacked `SPIRA_INCIDENT_LABEL`/
 /// `SPIRA_SPIKE_LABEL`/`SPIRA_PLAN_LABEL`/`SPIRA_SCOPE_LABEL`/`SPIRA_ASK_LABEL`/
 /// `SPIRA_CI_LABEL` — a SECOND hand-curated list with its own gaps, on top of
 /// `spira-config`'s own five-key one). For REPORTING call sites only (`bead contract`,
@@ -4379,7 +4366,7 @@ mod tests {
                 "{name} could claim it: {filed:?}"
             );
         }
-        assert!(others > 5, "the matcher read {others} personas");
+        assert!(others > 3, "the matcher read {others} personas");
     }
 
     #[test_id(tppi42o)]

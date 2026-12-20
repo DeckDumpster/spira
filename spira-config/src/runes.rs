@@ -13,7 +13,7 @@
 //! reimplementing a shell-fragment evaluator in Rust.
 //!
 //! `rune_get`'s bash subshell needs every config key a `.rune` file's `RUNE_LABELS`/
-//! `RUNE_EXCLUDE_LABELS` references by parameter expansion — `SPIRA_CZAR_LABEL`,
+//! `RUNE_EXCLUDE_LABELS` references by parameter expansion — `SPIRA_PLAN_LABEL`,
 //! `SPIRA_INCIDENT_LABEL`, `SPIRA_SCOPE_LABEL`, `SPIRA_ASK_LABEL`, and so on — in its OWN
 //! environment, because an unset expansion is silently empty, not an error, and this
 //! process's own ambient environment (a bare `spira-sentinel.service`, never conf.sh)
@@ -40,7 +40,7 @@ use crate::{discover, load, SpiraToml};
 /// The pure half of [`rune_label_overlay`]: every key an
 /// already-[`crate::resolve::resolve_for_process`]d [`crate::resolve::Resolved`] carries,
 /// as the subshell's overlay — sp-xsnid widened this from a hand-curated five-key slice
-/// (`SPIRA_CZAR_LABEL`/`SPIRA_GROOMER_LABEL`/`SPIRA_MIMIR_LABEL`/
+/// (the plan, incident and spike labels plus
 /// `SPIRA_HOME_REPO`) to the FULL resolved map, because the
 /// slice had already drifted: it never carried `SPIRA_INCIDENT_LABEL`, `SPIRA_SPIKE_LABEL`,
 /// `SPIRA_PLAN_LABEL`, `SPIRA_SCOPE_LABEL`, `SPIRA_ASK_LABEL` or `SPIRA_CI_LABEL` — every
@@ -425,8 +425,7 @@ pub fn followup_persona_in(runes: &Path, rune: &str) -> Result<String, String> {
 /// evaluator every ready-counting/claiming caller (`spira-claim`, sentinel's own
 /// `express_ready_in_task_pool`, `bead --for`) goes through, replacing each one's own copy
 /// (sp-xsnid: `bead`'s private `rune_get` carried a THIRD, independently drifted
-/// three-key overlay — `SPIRA_CZAR_LABEL`/`SPIRA_GROOMER_LABEL`/`SPIRA_MIMIR_LABEL`
-/// only — on top of this module's own five-key one; two hand-curated lists, two different
+/// three-key overlay on top of this module's own five-key one; two hand-curated lists, two different
 /// sets of gaps).
 ///
 /// Evaluates both vars via [`rune_get`] (now handed the FULL resolved config — see
@@ -765,7 +764,7 @@ mod tests {
     #[test]
     fn partitions_stamp_moves_with_the_roster_a_deletion_and_a_rewrite() {
         let ws = testkit::TempDir::new("spira-config-runes-stamp");
-        write_rune(&ws, "warden", "RUNE_LABELS=warden\n");
+        write_rune(&ws, "sentry", "RUNE_LABELS=sentry\n");
         let first = partitions_stamp(&ws, None);
         assert_eq!(first, partitions_stamp(&ws, None));
         write_rune(&ws, "builder", "RUNE_LABELS=spira\n");
@@ -782,11 +781,11 @@ mod tests {
     #[test]
     fn rune_names_sorts_and_strips_extension() {
         let ws = testkit::TempDir::new("spira-config-runes-names");
-        write_rune(&ws, "warden", "RUNE_LABELS=warden\n");
+        write_rune(&ws, "sentry", "RUNE_LABELS=sentry\n");
         write_rune(&ws, "builder", "RUNE_LABELS=spira,plan\n");
         assert_eq!(
             rune_names(&ws),
-            vec!["builder".to_string(), "warden".to_string()]
+            vec!["builder".to_string(), "sentry".to_string()]
         );
     }
 
@@ -903,8 +902,8 @@ mod tests {
         let ws = testkit::TempDir::new("spira-config-runes-roster-elastic");
         write_rune(&ws, "batcher", "RUNE_ELASTIC=1\n");
         write_rune(&ws, "builder", "RUNE_LABELS=spira,plan\n");
-        write_rune(&ws, "warden", "RUNE_LABELS=warden\n");
-        assert_eq!(spira_runes(&ws, None), "builder warden batcher");
+        write_rune(&ws, "sentry", "RUNE_LABELS=sentry\n");
+        assert_eq!(spira_runes(&ws, None), "builder sentry batcher");
     }
 
     #[test_id(tj8mxe3)]
@@ -913,7 +912,7 @@ mod tests {
         let ws = testkit::TempDir::new("spira-config-runes-task");
         write_rune(&ws, "builder", "RUNE_LABELS=spira,plan\n");
         write_rune(&ws, "human", "RUNE_CALL=manual\n");
-        write_rune(&ws, "warden", "RUNE_REACTIVE=1\n");
+        write_rune(&ws, "sentry", "RUNE_REACTIVE=1\n");
         write_rune(&ws, "worker", "RUNE_ROLE=party\n");
         assert_eq!(spira_task_runes(&ws, None), "builder");
     }
@@ -923,10 +922,10 @@ mod tests {
     fn spira_reactive_runes_is_the_declared_reactive_rune_only() {
         let ws = testkit::TempDir::new("spira-config-runes-reactive");
         write_rune(&ws, "builder", "RUNE_LABELS=spira,plan\n");
-        write_rune(&ws, "warden", "RUNE_REACTIVE=1\n");
+        write_rune(&ws, "sentry", "RUNE_REACTIVE=1\n");
         write_rune(&ws, "ordinary", "RUNE_REACTIVE=0\n");
         write_rune(&ws, "human", "RUNE_CALL=manual\nRUNE_REACTIVE=1\n");
-        assert_eq!(spira_reactive_runes(&ws, None), "warden");
+        assert_eq!(spira_reactive_runes(&ws, None), "sentry");
     }
 
     #[test_id(tfxe9bx)]
@@ -934,11 +933,11 @@ mod tests {
     fn rune_partitions_dedupes_and_skips_unlabelled() {
         let ws = testkit::TempDir::new("spira-config-runes-partitions");
         write_rune(&ws, "builder", "RUNE_LABELS=spira,plan\n");
-        write_rune(&ws, "czar", "RUNE_LABELS=spira,plan\n");
+        write_rune(&ws, "spike", "RUNE_LABELS=spira,plan\n");
         write_rune(
             &ws,
-            "warden",
-            "RUNE_LABELS=warden\nRUNE_EXCLUDE_LABELS=no-warden\n",
+            "sentry",
+            "RUNE_LABELS=sentry\nRUNE_EXCLUDE_LABELS=no-sentry\n",
         );
         write_rune(&ws, "human", "RUNE_CALL=manual\n");
         let got = rune_partitions(&ws, None);
@@ -946,7 +945,7 @@ mod tests {
             got,
             vec![
                 ("spira,plan".to_string(), "".to_string()),
-                ("warden".to_string(), "no-warden".to_string()),
+                ("sentry".to_string(), "no-sentry".to_string()),
             ]
         );
     }
@@ -957,7 +956,7 @@ mod tests {
         let ws = testkit::TempDir::new("spira-config-runes-for-labels");
         write_rune(&ws, "builder", "RUNE_LABELS=spira,plan\n");
         write_rune(&ws, "shadow", "RUNE_LABELS=spira,plan\n");
-        write_rune(&ws, "warden", "RUNE_LABELS=warden\n");
+        write_rune(&ws, "sentry", "RUNE_LABELS=sentry\n");
         assert_eq!(
             runes_for_labels(&ws, "spira,plan"),
             vec!["builder".to_string(), "shadow".to_string()]
@@ -1004,7 +1003,7 @@ mod tests {
             "claude-opus-5"
         );
         assert_eq!(
-            persona_model_from_doc(Some(&doc), "warden", "claude-opus-5"),
+            persona_model_from_doc(Some(&doc), "sentry", "claude-opus-5"),
             "claude-opus-5"
         );
     }
@@ -1051,10 +1050,10 @@ mod tests {
         let mut resolved = crate::resolve::Resolved::default();
         resolved
             .values
-            .insert("SPIRA_CZAR_LABEL".to_string(), "czar-trigger".to_string());
+            .insert("SPIRA_PLAN_LABEL".to_string(), "plan".to_string());
         resolved
             .values
-            .insert("SPIRA_GROOMER_LABEL".to_string(), "groom".to_string());
+            .insert("SPIRA_SPIKE_LABEL".to_string(), "spike".to_string());
         resolved
             .values
             .insert("SPIRA_HOME_REPO".to_string(), "brain".to_string());
@@ -1065,12 +1064,12 @@ mod tests {
         let overlay = extract_label_overlay(&resolved);
 
         assert_eq!(
-            overlay.get("SPIRA_CZAR_LABEL").map(String::as_str),
-            Some("czar-trigger")
+            overlay.get("SPIRA_PLAN_LABEL").map(String::as_str),
+            Some("plan")
         );
         assert_eq!(
-            overlay.get("SPIRA_GROOMER_LABEL").map(String::as_str),
-            Some("groom")
+            overlay.get("SPIRA_SPIKE_LABEL").map(String::as_str),
+            Some("spike")
         );
         assert_eq!(
             overlay.get("SPIRA_HOME_REPO").map(String::as_str),
@@ -1092,7 +1091,7 @@ mod tests {
     fn bare_references_skips_guarded_names_but_keeps_required_ones() {
         // SPIRA_SCOPE_LABEL appears TWICE — once as the `:+` condition, once bare INSIDE
         // its own body — and must be exempt both times; SPIRA_INCIDENT_LABEL is bare and
-        // required. This is warden.rune's own real shape.
+        // required. This is a real rune's shape.
         let refs =
             bare_references(r#"${SPIRA_SCOPE_LABEL:+$SPIRA_SCOPE_LABEL,}$SPIRA_INCIDENT_LABEL"#);
         assert_eq!(refs, vec!["SPIRA_INCIDENT_LABEL".to_string()]);
@@ -1125,7 +1124,7 @@ mod tests {
     #[test]
     fn rune_predicate_refuses_rather_than_widen_on_an_unresolved_bare_reference() {
         let dir = testkit::TempDir::new("rune-predicate-refuse");
-        write_rune(&dir, "warden", "RUNE_LABELS=\"${SPIRA_SCOPE_LABEL:+$SPIRA_SCOPE_LABEL,}$SPIRA_INCIDENT_LABEL\"\nRUNE_EXCLUDE_LABELS=\"spira-poison,$SPIRA_ASK_LABEL\"\n");
+        write_rune(&dir, "sentry", "RUNE_LABELS=\"${SPIRA_SCOPE_LABEL:+$SPIRA_SCOPE_LABEL,}$SPIRA_INCIDENT_LABEL\"\nRUNE_EXCLUDE_LABELS=\"spira-poison,$SPIRA_ASK_LABEL\"\n");
         // No spira.toml under this fixture, and no real conf.d registry beside it either
         // — `rune_label_overlay` resolves to an EMPTY map (its own documented
         // "resolution failure" fallback), so every bare reference reads as unresolved.
@@ -1134,9 +1133,9 @@ mod tests {
             ("SPIRA_INCIDENT_LABEL", None),
             ("SPIRA_ASK_LABEL", None),
         ]);
-        let err = rune_predicate(&dir, "warden").unwrap_err();
+        let err = rune_predicate(&dir, "sentry").unwrap_err();
         drop(env);
-        assert_eq!(err.rune, "warden");
+        assert_eq!(err.rune, "sentry");
         assert_eq!(err.var, "RUNE_LABELS");
         assert_eq!(err.reference, "SPIRA_INCIDENT_LABEL");
         assert!(err.to_string().contains("SPIRA_INCIDENT_LABEL"));
@@ -1215,16 +1214,16 @@ mod tests {
     fn the_roster_is_the_rune_files_and_no_persona_is_two_of_planned_reactive_and_operator() {
         let ws = testkit::TempDir::new("spira-config-runes-exclusive");
         write_rune(&ws, "worker", "RUNE_LABELS=a,b\n");
-        write_rune(&ws, "warden", "RUNE_LABELS=a,c\nRUNE_REACTIVE=1\n");
+        write_rune(&ws, "sentry", "RUNE_LABELS=a,c\nRUNE_REACTIVE=1\n");
         write_rune(&ws, "lookout", "RUNE_CALL=operator\nRUNE_LABELS=\"\"\n");
         assert_eq!(
             spira_runes(&ws, None)
                 .split_whitespace()
                 .collect::<std::collections::BTreeSet<_>>(),
-            ["lookout", "warden", "worker"].into()
+            ["lookout", "sentry", "worker"].into()
         );
         assert_eq!(spira_task_runes(&ws, None), "worker");
-        assert_eq!(spira_reactive_runes(&ws, None), "warden");
+        assert_eq!(spira_reactive_runes(&ws, None), "sentry");
         write_rune(&ws, "newcomer", "RUNE_LABELS=a,d\n");
         assert!(
             spira_runes(&ws, None).contains("newcomer"),
@@ -1420,19 +1419,7 @@ mod tests {
             .filter(|n| rune_get(&ws, n, "RUNE_REACTIVE", "") == "1")
             .collect();
         reactive.sort();
-        assert_eq!(
-            reactive,
-            [
-                "czar",
-                "groomer",
-                "mender",
-                "mimir",
-                "pilgrim",
-                "root-cause",
-                "skuld",
-                "warden"
-            ]
-        );
+        assert_eq!(reactive, ["mender", "pilgrim", "root-cause", "skuld"]);
     }
 
     #[test_id(t8pyws0)]
@@ -1462,8 +1449,8 @@ mod tests {
                 }
             }
         }
-        assert!(seen > 10, "the matcher read {seen} runes");
+        assert!(seen > 5, "the matcher read {seen} runes");
         single.sort();
-        assert_eq!(single, ["czar", "groomer", "mimir", "pilgrim", "warden"]);
+        assert_eq!(single, ["pilgrim"]);
     }
 }

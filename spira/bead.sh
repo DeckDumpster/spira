@@ -70,12 +70,11 @@
 # `exec -a "$0"` keeps this script's path in the process's argv.
 #
 # THE RE-EXPORT THIS COMMENT ONCE DESCRIBED IS RETIRED (wave 4.9, sp-k80sa). This file used
-# to `export SPIRA_HOME SPIRA_REPO_MAP SPIRA_GROOMER_LABEL SPIRA_MIMIR_LABEL
-# SPIRA_CZAR_LABEL` here, because conf.sh's own `export` list leaves those plain-shell-
+# to `export SPIRA_HOME SPIRA_REPO_MAP` here, because conf.sh's own `export` list leaves those plain-shell-
 # variable derivations unexported, and only the environment table crosses the `exec`
-# boundary below. The `bead` binary now resolves all five itself: `SPIRA_HOME` is simply
+# boundary below. The `bead` binary now resolves them itself: `SPIRA_HOME` is simply
 # the `--home` argument already on its own argv (bead/src/main.rs's `runes_dir`/
-# `rune_names` read that parameter, not `$SPIRA_HOME`); `SPIRA_REPO_MAP` and the three
+# `rune_names` read that parameter, not `$SPIRA_HOME`); `SPIRA_REPO_MAP` and the
 # rune labels (needed only for `rune_get`'s bash subshell, which sources a `.rune` file
 # that references them by parameter expansion) are resolved in-process via
 # `spira_config::resolve::resolve_for_process` (see `load_resolved`/`rune_get` there).

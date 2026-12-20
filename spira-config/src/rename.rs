@@ -68,11 +68,11 @@ mod tests {
     #[test_id(tm5y2py)]
     #[test]
     fn renames_table_lease_and_roster() {
-        let out = rename_persona_lenient(SRC, "maechen", "mimir").unwrap(); // ffx-ok
+        let out = rename_persona_lenient(SRC, "maechen", "huginn").unwrap(); // ffx-ok
         let v: toml::Value = out.parse().unwrap();
         assert!(v["persona"].get("maechen").is_none()); // ffx-ok
-        assert_eq!(v["persona"]["mimir"]["lease"]["ttl"].as_integer(), Some(5));
-        assert_eq!(v["spira"]["runes"][1].as_str(), Some("mimir"));
+        assert_eq!(v["persona"]["huginn"]["lease"]["ttl"].as_integer(), Some(5));
+        assert_eq!(v["spira"]["runes"][1].as_str(), Some("huginn"));
     }
 
     #[test_id(tfymz43)]

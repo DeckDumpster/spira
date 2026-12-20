@@ -128,7 +128,7 @@ mod tests {
         );
         assert_eq!(
             lines(
-                "spira/runes/warden.rune",
+                "spira/runes/mender.rune",
                 "RUNE_EXCLUDE_LABELS=\"$SPIRA_ASK_LABEL\"\n"
             ),
             vec![1]

@@ -3,8 +3,8 @@
 //! (sp-9y0gf). Contract: DESIGN.md.
 //!
 //! Widened to Rust string literals, and to unit templates and the watchers manifest, after
-//! sp-yv4b3 re-violated the day sp-9y0gf itself was filed: queue-watch, batcher-cut and
-//! czar-pass each defaulted `SPIRA_FORGE` to the retired `forge.sh`, and nothing at the gate
+//! sp-yv4b3 re-violated the day sp-9y0gf itself was filed: queue-watch and
+//! batcher-cut each defaulted `SPIRA_FORGE` to the retired `forge.sh`, and nothing at the gate
 //! had read a Rust source for the name of a script.
 //!
 //! Callers that predate the rule are counted in `spira-lint/script-callers-allow`, which only

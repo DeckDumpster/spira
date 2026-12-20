@@ -102,16 +102,6 @@ date = "2026-11-12"
 bead = "sp-q48ih9"
 
 [[use_case]]
-id = "UC-dispatch-13"
-tier = "T1"
-statement = "effective lanes are the intersection of `.spira/modes`, repo-map lanes and `SPIRA_RUNES`"
-
-[use_case.uncovered]
-reason = "the three-way-intersection-with-named-refusal diagnostic this UC describes was lib.sh's _spira_lane_diag (plus its two helpers _spira_modes_lanes, _spira_runes_lane_set), re-grepped dead across the whole tree (no Rust seam, no bash caller, only this suite's own direct calls) and retired rather than ported (wave 4.3). The live lane-admission path, mimir-trigger/groom-trigger.sh's spira_lane_admitted, asks a simpler question — is this lane in any repo-map lanes column at all — with no .spira/modes or SPIRA_RUNES intersection and no named-refusal diagnostic, and is covered by mimir-trigger's own mocked-port unit tests. No replacement proves the exact behaviour this UC states; file one if the plan still wants the named-refusal diagnostic."
-date = "2026-10-01"
-bead = "sp-27hsi"
-
-[[use_case]]
 id = "UC-dispatch-14"
 tier = "T1"
 statement = "CHECK 7 calls the reactive runes then fills the task pool in roster order, capped"
@@ -205,11 +195,6 @@ statement = "calling passes no `CPUQuota`/`Nice` (sp-b4oct), and passes `RUNE_TI
 reason = "its shell suite pinned calls or wording and was deleted; the Rust test that restores it is the named refactor bead"
 date = "2026-11-12"
 bead = "sp-q48ih9"
-
-[[use_case]]
-id = "UC-dispatch-24"
-tier = "T0"
-statement = "the czar's tools are a list of `Bash(pattern)` entries, never bare `Bash`; the session skips permissions, so the list refuses nothing"
 
 [[use_case]]
 id = "UC-dispatch-25"

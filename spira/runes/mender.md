@@ -107,6 +107,25 @@ Answer once, with the diagnosis on stdin:
 the builder back with your diagnosis; a host answer charges nothing. Say `unsure` when the evidence
 does not settle it. An answer after the deadline is not read. Then `work done`.
 
+## A held item
+
+A bead whose title says `diagnose` and whose body says an item is held by its no-progress breaker or its poison, or is
+stranded, names a `spec:` case, not a failing suite. Skip the sections above: you read, you write no code.
+`work mender hold read <spec>` prints each failed claim's note and holder, the path of the item's session log, and the
+item's lifecycle history. Each claim's segment of that log begins at a line naming its holder; read the segments (Read,
+Grep), then answer once with the diagnosis on stdin:
+
+    work mender hold verdict <spec> split|missing-input|harness|rewrite --detail "<…>" --evidence "<what you relied on>"
+
+- `split`: the item is two or more pieces of work; `--detail` is the split you propose.
+- `missing-input`: an input only the operator can give; `--detail` is the question, and
+  `--default "<what happens if nobody answers>"` is required. This is the only verdict that reaches the operator.
+- `harness`: the machinery failed the item; `--detail` is the defect.
+- `rewrite`: the item's text is wrong or unbuildable; `--detail` is what it gets wrong.
+
+Every verdict names its evidence: say which claim and which line show it. An answer after the deadline is not read.
+Then `work done`.
+
 ## Mending
 
 - Read the whole bead of the member before changing it: a mend that satisfies the failing line

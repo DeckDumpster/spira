@@ -40,10 +40,8 @@ pub fn fmt_iso(epoch_secs: i64) -> String {
 }
 
 /// Parses `YYYY-MM-DDTHH:MM:SS` (an optional trailing `Z` is stripped first) as UTC,
-/// returning the epoch second — the inverse of `fmt_iso`, and the same format
-/// `watchtower-czar-outcome.py`'s `ts()` parsed with `datetime.strptime(...).replace
-/// (tzinfo=timezone.utc)`. Anything that does not match this exact shape is `None`, the
-/// same as the python's broad `except Exception: return None`.
+/// returning the epoch second — the inverse of `fmt_iso`. Anything that does not
+/// match this exact shape is `None`.
 pub fn parse_iso_utc(s: &str) -> Option<i64> {
     let s = s.strip_suffix('Z').unwrap_or(s);
     let (date, time) = s.split_once('T')?;

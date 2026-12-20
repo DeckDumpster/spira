@@ -81,7 +81,7 @@ fn cmd_probe(name: Option<&str>) -> i32 {
         }
         None => {
             eprintln!(
-                "usage: cockpit-collect probe [now|slots|inflight|core_detail|unsent|well|repo_labels|strands|ratelim|goodput|dup_refs|czar_triggers|hel]"
+                "usage: cockpit-collect probe [now|slots|inflight|core_detail|unsent|well|repo_labels|strands|ratelim|goodput|dup_refs|hel]"
             );
             1
         }

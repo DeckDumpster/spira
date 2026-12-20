@@ -31,7 +31,6 @@ pub struct Rune {
     pub denied_tools: String,
     pub project_instructions: String,
     pub system_prompt: SystemPrompt,
-    pub groom_escalation_check: bool,
     pub graph_only: bool,
     /// RUNE_BUILDS=1: the persona compiles, so each session leases an owned build directory
     /// (sp-ke0uk8). Every other rune leases none.
@@ -145,7 +144,6 @@ impl Rune {
             } else {
                 SystemPrompt::Append
             },
-            groom_escalation_check: get(v, "RUNE_GROOM_ESCALATION_CHECK") == Some("1"),
             graph_only: get(v, "RUNE_GRAPH_ONLY") == Some("1"),
             builds: get(v, "RUNE_BUILDS") == Some("1"),
             reactive: get(v, "RUNE_REACTIVE") == Some("1"),
@@ -623,7 +621,7 @@ mod tests {
             Ok("claude-y".to_string()),
             "the layered spec, later layer wins"
         );
-        let e = persona_model("czar", &spec).unwrap_err();
-        assert!(e.contains("persona.czar.model is not declared"), "{e}");
+        let e = persona_model("mender", &spec).unwrap_err();
+        assert!(e.contains("persona.mender.model is not declared"), "{e}");
     }
 }

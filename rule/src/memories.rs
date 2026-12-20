@@ -1,8 +1,7 @@
 //! `render_memories`/`system_prompt_split`, ported from `spira/lib.sh` (wave4-decomposition.md
 //! row Q, wave 4.35, sp-kelr2). Pure string transforms; the cache read/write and the
 //! `SPIRA_MEMORIES_CMD` seam or content read that fills `mem_json` live in `main.rs` (I/O at the edge,
-//! same split every crate in this workspace draws). `groom_claims_verified`,
-//! row Q's other function, is a separate bead's scope and is not touched here.
+//! same split every crate in this workspace draws).
 
 use std::collections::BTreeMap;
 

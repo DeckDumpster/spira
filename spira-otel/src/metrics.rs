@@ -1204,7 +1204,7 @@ mod tests {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let cap = fixture::Capture::start();
-        process::begin(Some(&cap.addr), "groomer", "run");
+        process::begin(Some(&cap.addr), "sentinel", "run");
         process::operation("sweep");
         process::finish(3);
         let all = cap.samples(2);
@@ -1224,7 +1224,7 @@ mod tests {
                     s.label("error_class")
                 ),
                 (
-                    Some("groomer"),
+                    Some("sentinel"),
                     Some("sweep"),
                     Some("error"),
                     Some("exit_3")

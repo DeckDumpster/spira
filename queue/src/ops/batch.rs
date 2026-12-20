@@ -8,9 +8,9 @@ use spira_config::fact_kind;
 use spira_store::lc_call::REFUSED;
 
 use super::{
-    actor, converge_orphans, czar_ok, idents, landing_log, lc_abandon, lc_eject_member,
-    owner_refused, read_text, repo_path, require_lc, resolve, statute_gate, take_lock, title_line,
-    Ctx, World, FAIL, OK, USAGE,
+    actor, converge_orphans, idents, landing_log, lc_abandon, lc_eject_member, owner_refused,
+    read_text, repo_path, require_lc, resolve, statute_gate, take_lock, title_line, Ctx, World,
+    FAIL, OK, USAGE,
 };
 use crate::cli::Text;
 use crate::ident::bounded_text;
@@ -134,9 +134,6 @@ pub fn eject(
     conflict: bool,
     dry_run: bool,
 ) -> i32 {
-    if !czar_ok(w) {
-        return FAIL;
-    }
     let reason = match read_text(w, reason) {
         Ok(r) => r,
         Err(e) => {
@@ -527,9 +524,6 @@ fn bead_resolves(w: &World, id: &str) -> i32 {
 }
 
 pub fn abandon(w: &World, repo: Option<&str>, reason: &Text, dry_run: bool) -> i32 {
-    if !czar_ok(w) {
-        return FAIL;
-    }
     let reason = read_text(w, reason).unwrap_or_default();
     if reason.is_empty() {
         w.err("queue abandon: --reason is required — pass --reason \"<why>\" so the abandon is auditable");
@@ -826,9 +820,6 @@ pub fn open_batch(w: &World, a: &OpenArgs) -> i32 {
         replace,
         ..
     } = *a;
-    if !czar_ok(w) {
-        return FAIL;
-    }
     let replace_reason = match replace {
         None => None,
         Some(t) => {
@@ -1722,9 +1713,6 @@ const LEASE_TTL_KEY: &str = "SPIRA_ROUND_LEASE_TTL_SECS";
 /// when it does not. It never merges anything.
 pub fn batch_sweep(w: &World, repo: Option<&str>) -> i32 {
     const LABEL: &str = "batch sweep";
-    if !czar_ok(w) {
-        return FAIL;
-    }
     let Ok(c) = resolve(w, LABEL, repo) else {
         return FAIL;
     };

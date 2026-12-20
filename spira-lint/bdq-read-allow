@@ -2,4 +2,4 @@
 # spira-lint --only bdq-read --emit-allow.
 #
 # SHRINK-ONLY. The count goes down as sites are fixed; it is never raised for new code.
-64
+60

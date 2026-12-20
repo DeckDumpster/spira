@@ -215,7 +215,7 @@ pub struct RealHalt {
 }
 
 /// The PATH halt's testenv runs under. landing.sh halt sourced conf.sh, which
-/// rebuilt PATH with `SPIRA_PATH` first; the binary is exec'd directly (by the czar, by an
+/// rebuilt PATH with `SPIRA_PATH` first; the binary is exec'd directly (by the queue, by an
 /// operator), so it must apply the same seam or a testenv on `SPIRA_PATH` is never found.
 /// conf.sh's own answer (the context seam's `path`) wins; without a context, `SPIRA_PATH`
 /// is prepended to the inherited PATH; with neither, None (inherit).

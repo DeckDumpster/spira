@@ -9,9 +9,7 @@ use std::path::Path;
 use lifecycle::mending::{self, FileChange, MendFacts};
 
 use super::round::load_failed_batch;
-use super::{
-    actor, czar_ok, idents, read_text, repo_path, require_lc, resolve, World, FAIL, OK, USAGE,
-};
+use super::{actor, idents, read_text, repo_path, require_lc, resolve, World, FAIL, OK, USAGE};
 use crate::cli::Text;
 use crate::model::Member;
 
@@ -40,9 +38,6 @@ pub fn run(
     hand: HandArgs,
 ) -> i32 {
     let label = format!("round {outcome}");
-    if !czar_ok(w) {
-        return FAIL;
-    }
     let Ok(c) = resolve(w, &label, repo) else {
         return FAIL;
     };

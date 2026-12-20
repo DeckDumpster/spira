@@ -268,16 +268,16 @@ mod tests {
     fn rune_exclude_adds_own_then_shared_then_every_other_rune() {
         let roster = vec![
             "builder".to_string(),
-            "warden".to_string(),
+            "mender".to_string(),
             "qa".to_string(),
         ];
         assert_eq!(
             rune_exclude("builder", "qa-proposed", &roster, "spira-queue-waiting"),
-            "qa-proposed,spira-queue-waiting,rune:warden,rune:qa"
+            "qa-proposed,spira-queue-waiting,rune:mender,rune:qa"
         );
         // G16: never excludes its OWN rune: label, and composes with no own-exclusion.
         assert_eq!(
-            rune_exclude("warden", "", &roster, ""),
+            rune_exclude("mender", "", &roster, ""),
             "rune:builder,rune:qa"
         );
     }
@@ -335,17 +335,17 @@ mod tests {
         let rows = vec![
             row("a", &["spira", "plan"]),
             row("b", &["spira", "plan", "spira-queue-waiting"]), // shared-excluded
-            row("c", &["spira", "warden-trigger"]),
-            row("d", &["spira", "plan", "rune:warden"]), // preference names warden only
+            row("c", &["spira", "sweep-trigger"]),
+            row("d", &["spira", "plan", "rune:qa2"]), // preference names another rune only
         ];
         let parts = vec![
             part("builder", &["spira", "plan"], &[]),
-            part("warden", &["spira", "warden-trigger"], &[]),
+            part("sweep", &["spira", "sweep-trigger"], &[]),
         ];
         let counts = bucket(&rows, &parts, "spira-queue-waiting");
         assert_eq!(
             counts,
-            vec![("builder".to_string(), 1), ("warden".to_string(), 1)]
+            vec![("builder".to_string(), 1), ("sweep".to_string(), 1)]
         );
     }
 
@@ -370,7 +370,7 @@ mod tests {
     #[test]
     fn bucket_counts_an_unlabeled_bead_in_exactly_one_bucket() {
         let rows = vec![row("a", &[])];
-        let parts = vec![part("builder", &[], &[]), part("warden", &[], &[])];
+        let parts = vec![part("builder", &[], &[]), part("sweep", &[], &[])];
         let counts = bucket(&rows, &parts, "q");
         assert_eq!(counts.iter().map(|c| c.1).sum::<u64>(), 1);
     }
@@ -380,15 +380,15 @@ mod tests {
     fn bucket_lets_a_bead_count_for_every_named_preference() {
         // Two rune: preferences on one bead count for BOTH buckets — the discrepancy
         // against rune_exclude's OR-matched exclude-label this module's doc calls out.
-        let rows = vec![row("a", &["spira", "plan", "rune:builder", "rune:warden"])];
+        let rows = vec![row("a", &["spira", "plan", "rune:builder", "rune:sweep"])];
         let parts = vec![
             part("builder", &["spira", "plan"], &[]),
-            part("warden", &["spira", "plan"], &[]),
+            part("sweep", &["spira", "plan"], &[]),
         ];
         let counts = bucket(&rows, &parts, "");
         assert_eq!(
             counts,
-            vec![("builder".to_string(), 1), ("warden".to_string(), 1)]
+            vec![("builder".to_string(), 1), ("sweep".to_string(), 1)]
         );
     }
 
@@ -437,7 +437,6 @@ mod tests {
         let text = std::fs::read_to_string(&file).unwrap();
         let lookup = |n: &str| match n {
             "SPIRA_SCOPE_LABEL" => Some("scope-x".to_string()),
-            "SPIRA_CZAR_LABEL" => Some("czar-x".to_string()),
             "SPIRA_PLAN_LABEL" => Some("plan-x".to_string()),
             "SPIRA_CI_LABEL" => Some("ci-x".to_string()),
             _ => None,
@@ -459,35 +458,15 @@ mod tests {
     // covers: UC-dispatch-09 UC-config-store-preflight-15
     #[test_id(t6wkzl5)]
     #[test]
-    fn the_shipped_czar_and_builder_partitions_each_take_their_own_bead_and_never_the_others() {
-        let czar = shipped_partition("czar");
+    fn the_shipped_builder_partition_takes_plan_work_and_never_another_runes_bead() {
         let builder = shipped_partition("builder");
-        let trigger = row("czq", &["scope-x", "czar-x"]);
+        let other = row("ot", &["scope-x", "sweep-x"]);
         let plan = row("pl", &["scope-x", "plan-x"]);
-        let rows = [trigger, plan];
-        let ids = |p: &RunePart| {
-            matching(&rows, &p.inc, &p.exc)
-                .iter()
-                .map(|r| r.id.clone())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            ids(&czar),
-            vec!["czq"],
-            "the czar takes the queue-state escalation and not plan work"
-        );
-        assert_eq!(
-            ids(&builder),
-            vec!["pl"],
-            "the builder takes plan work and not the czar's bead"
-        );
-        assert!(
-            czar.inc
-                .iter()
-                .all(|l| !builder.inc.contains(l) || l == "scope-x"),
-            "only the scope label is shared: {:?} vs {:?}",
-            czar.inc,
-            builder.inc
-        );
+        let rows = [other, plan];
+        let got: Vec<_> = matching(&rows, &builder.inc, &builder.exc)
+            .iter()
+            .map(|r| r.id.clone())
+            .collect();
+        assert_eq!(got, vec!["pl"]);
     }
 }

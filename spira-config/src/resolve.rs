@@ -474,8 +474,6 @@ pub const EXPORT_KEYS: &[&str] = &[
     "SPIRA_GH_INTAKE_BEAD_REPO",
     "SPIRA_GH_INTAKE_PRIORITY",
     "SPIRA_GH_INTAKE_REPO",
-    "SPIRA_GROOM_ASK_LABEL",
-    "SPIRA_GROOM_GATE_LABEL",
     "SPIRA_ID_PREFIX",
     "SPIRA_INCIDENT_LABEL",
     "SPIRA_INCIDENT_PRIORITY",
@@ -1130,24 +1128,6 @@ fn resolve_unchecked(
         resolve_eq("SPIRA_SCOPE_LABEL", &toml_map, || Ok(home_repo.clone())),
     )?;
     set!("SPIRA_SCOPE_LABEL", scope_label);
-
-    // 21-22. Czar outcome windows.
-    set!(
-        "SPIRA_CZAR_OUTCOME_MINS",
-        hand_step(
-            "SPIRA_CZAR_OUTCOME_MINS",
-            registry,
-            resolve_colon("SPIRA_CZAR_OUTCOME_MINS", &toml_map, ok_str!("30"))
-        )?
-    );
-    set!(
-        "SPIRA_CZAR_UNCLAIMED_MINS",
-        hand_step(
-            "SPIRA_CZAR_UNCLAIMED_MINS",
-            registry,
-            resolve_colon("SPIRA_CZAR_UNCLAIMED_MINS", &toml_map, ok_str!("10"))
-        )?
-    );
 
     // 23-24. Cockpit mail pane.
     set!(

@@ -3125,7 +3125,7 @@ fn a_delta_naming_a_placeholder_path_is_refused_and_the_shipped_one_is_clean() {
     let bad = "[spira]\nbatch_ledger = \"/placeholder/run/batch-timing.tsv\"\n";
     let err = config_delta::Delta::parse(bad).unwrap_err();
     assert!(err.contains("placeholder path"), "{err}");
-    let ok = config_delta::Delta::parse("[spira]\nbatch_ledger = \"/srv/run/batch-timing.tsv\"\ngroom_gate_label = \"placeholder-gate\"\n");
+    let ok = config_delta::Delta::parse("[spira]\nbatch_ledger = \"/srv/run/batch-timing.tsv\"\nscope_label = \"placeholder-scope\"\n");
     assert!(ok.is_ok(), "{ok:?}");
     let shipped = std::fs::read_to_string(
         spira_config::resolve::locate_home_for_process()

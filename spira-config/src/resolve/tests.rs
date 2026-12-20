@@ -75,7 +75,7 @@ fn a_hand_written_step_for_a_key_the_registry_lacks_is_named_and_a_declared_keys
     let e = env(&[("HOME", "h")]);
     let doc = crate::unset_path(
         &crate::fixture_doc(&BTreeMap::new()),
-        "spira.czar_outcome_mins",
+        "spira.rebase_generated_files",
     )
     .unwrap();
     let refusal = || {
@@ -92,12 +92,12 @@ fn a_hand_written_step_for_a_key_the_registry_lacks_is_named_and_a_declared_keys
 
     assert_eq!(
             refusal(),
-            "SPIRA_CZAR_OUTCOME_MINS is not declared: spira.toml has no spira.czar_outcome_mins — every key is required; refusing"
+            "SPIRA_REBASE_GENERATED_FILES is not declared: spira.toml has no spira.rebase_generated_files — every key is required; refusing"
         );
-    std::fs::remove_file(conf_d.join("SPIRA_CZAR_OUTCOME_MINS")).unwrap();
+    std::fs::remove_file(conf_d.join("SPIRA_REBASE_GENERATED_FILES")).unwrap();
     assert_eq!(
             refusal(),
-            "SPIRA_CZAR_OUTCOME_MINS is not in the registry being resolved against, yet resolve's hand-written step for SPIRA_CZAR_OUTCOME_MINS (spira-config/src/resolve.rs) asks for it unconditionally"
+            "SPIRA_REBASE_GENERATED_FILES is not in the registry being resolved against, yet resolve's hand-written step for SPIRA_REBASE_GENERATED_FILES (spira-config/src/resolve.rs) asks for it unconditionally"
         );
 }
 

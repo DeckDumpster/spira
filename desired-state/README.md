@@ -6,7 +6,7 @@ one typed, versioned home instead of being scattered through code: producers wri
 merges them into one composite, and readers such as the reconciler load it. Second, there is one
 contract for what a component publishes about itself (a section), so that the store can refuse a malformed write whoever sends it. The crate builds the `spira`
 program and is linked by the reconciler family, the store (`spira-lc`), and every section owner (`sentinel`,
-`watchtower`, `incident`, `gate`, `groomer`, `round-vm`).
+`watchtower`, `incident`, `gate`, `round-vm`).
 
 ## Interface
 
@@ -44,7 +44,6 @@ Registered section kinds and their owners:
 | `Alarms` | `incident` |
 | `Gate` | the gate worker |
 | `VmPool` | `round-vm` |
-| `Supply` | the groomer |
 | `Probe` | nothing; used by conformance tests, it exercises every schema rule |
 
 `examples/` holds the canonical default fragment (`default.toml`) and one fragment per section kind.

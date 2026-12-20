@@ -264,7 +264,7 @@ pub fn prepare(
         })?;
     }
     // 5. The tree's `spira` beside the build dirs (sp-o05mz). A binary run from the tmpfs
-    //    resolves its own path there (current_exe follows the link), and groomer and
+    //    resolves its own path there (current_exe follows the link), and the sentinel and
     //    mail find the harness home by walking up from it (`<exe>/../spira/lib.sh`). Without
     //    this link they die "cannot find lib.sh" in the gate alone, where suites run them
     //    under `env -i` with no SPIRA_HOME.
@@ -636,7 +636,7 @@ mod tests {
         fs::write(tree.join("spira/lib.sh"), "").unwrap();
         let p = prepare(&root, &trees, &tree, &lim(100), &roomy, &|_| false).unwrap();
         // Where current_exe() lands for a binary run through target/release: the tmpfs side.
-        let exe = p.dir.join("release").join("groomer");
+        let exe = p.dir.join("release").join("sentinel");
         assert!(
             exe.parent().unwrap().join("../spira/lib.sh").is_file(),
             "<exe>/../spira/lib.sh must resolve"

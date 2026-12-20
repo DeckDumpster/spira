@@ -116,7 +116,7 @@ enum Act {
 
 fn engaged(depth: i64, since_land_m: i64, cfg: &Config) -> Alarm {
     let body = format!(
-        "Queue admission throttled: CERTIFIED depth {depth} (threshold: {} branches), last landing {since_land_m}m ago.\n\nBuilders are held; groomer and other lanes continue.\n\nEngages when depth >= {} AND drain active (< {}m since landing).\nLifts when depth < {}.\nOverride: SPIRA_QUEUE_THROTTLE_OVERRIDE=off in the config file\n",
+        "Queue admission throttled: CERTIFIED depth {depth} (threshold: {} branches), last landing {since_land_m}m ago.\n\nBuilders are held; other lanes continue.\n\nEngages when depth >= {} AND drain active (< {}m since landing).\nLifts when depth < {}.\nOverride: SPIRA_QUEUE_THROTTLE_OVERRIDE=off in the config file\n",
         cfg.depth_at, cfg.depth_at, cfg.stall_mins, cfg.release_at
     );
     Alarm::raise(

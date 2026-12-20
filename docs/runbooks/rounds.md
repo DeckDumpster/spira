@@ -66,7 +66,7 @@ and publish refuses the head until one is recorded.
 ## Enter and leave cutover mode
 
 `world cutover-mode` holds a stopped world with scoped stops instead of the halt stamp: every
-lane but `rounds` (`claims, publish, land, dwarves, czar, heimdall, remedies`) is stopped on every
+lane but `rounds` (`claims, publish, land, dwarves, heimdall, remedies`) is stopped on every
 registered repo, owner `cutover-mode`, until `world stop`. It refuses unless the world is stopped
 and no dwarf is live, records `{rev, reason, owner, since, stops}` at `run/world.cutover-mode`,
 and removes `run/world.halted`. Round drivers then pass the halt check and still honour scoped

@@ -1166,9 +1166,9 @@ mod tests {
             run_with(&s, &["r"], &f)[0].kind.clone()
         };
         assert_eq!(kind_for("builder"), "capacity-paused");
-        assert_eq!(kind_for("warden"), "starved");
+        assert_eq!(kind_for("mender"), "starved");
         std::fs::write(run.path().join("capacity-pause"), "5000 iso why\n").unwrap();
-        assert_eq!(kind_for("warden"), "capacity-paused");
+        assert_eq!(kind_for("mender"), "capacity-paused");
         std::fs::write(
             run.path().join("capacity-pause.d/builder@own%builder"),
             "5000 iso why\nold/dir\n",
@@ -1186,7 +1186,7 @@ mod tests {
             ..Config::test_fixture()
         };
         let own = |r: &str| vec![PathBuf::from(format!("own/{r}"))];
-        let runes = ["builder".to_string(), "warden".to_string()];
+        let runes = ["builder".to_string(), "mender".to_string()];
         std::fs::create_dir_all(run.path().join("capacity-pause.d")).unwrap();
         let pause = |rune: &str, until: i64| {
             std::fs::write(
@@ -1201,7 +1201,7 @@ mod tests {
             probe::partition_capacity_end(&cfg, 1_000, &runes, &own),
             None
         );
-        pause("warden", 3_000);
+        pause("mender", 3_000);
         assert_eq!(
             probe::partition_capacity_end(&cfg, 1_000, &runes, &own),
             Some(3_000)
@@ -1235,7 +1235,7 @@ mod tests {
         let now = 1_000;
         let paused = |rune: &str| probe::partition_capacity(&cfg, now, &[rune.to_string()], &own);
         assert!(paused("builder").is_some());
-        assert_eq!(paused("warden"), None);
+        assert_eq!(paused("mender"), None);
     }
 
     #[test_id(tvk1v0j)]

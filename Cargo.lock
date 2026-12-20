@@ -571,15 +571,6 @@ name = "cut-limits"
 version = "0.1.0"
 
 [[package]]
-name = "czar-pass"
-version = "1.0.0"
-dependencies = [
- "spira-config",
- "spira-otel",
- "spira-test-id",
-]
-
-[[package]]
 name = "darling"
 version = "0.24.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1128,22 +1119,6 @@ dependencies = [
  "spira-test-id",
  "testkit",
  "ureq",
-]
-
-[[package]]
-name = "groomer"
-version = "1.0.0"
-dependencies = [
- "reconciler-engine",
- "serde",
- "serde_json",
- "spira-config",
- "spira-desired-state",
- "spira-otel",
- "spira-store",
- "spira-test-id",
- "strand",
- "testkit",
 ]
 
 [[package]]
@@ -1932,19 +1907,6 @@ name = "mime"
 version = "0.3.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d5848f5a9e8117cf94f2f90faac24a87ff81600ff8628c1e3deaab572e76bfa1"
-
-[[package]]
-name = "mimir-trigger"
-version = "1.0.0"
-dependencies = [
- "serde_json",
- "spira-config",
- "spira-otel",
- "spira-store",
- "spira-test-id",
- "strand",
- "testkit",
-]
 
 [[package]]
 name = "miniz_oxide"
@@ -4994,11 +4956,9 @@ dependencies = [
  "deciders",
  "dwarf",
  "filings-collect",
- "groomer",
  "incident",
  "libc",
  "mail",
- "mimir-trigger",
  "queue",
  "reconciler",
  "reconciler-engine",

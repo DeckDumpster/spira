@@ -7,8 +7,8 @@ branch became a shared catch-all across five beads and was never merged — see
 differs from its draft.
 
 Subjects: `incident.sh`, `census.sh` (and the `cluster.py`/`cluster_merge.py`/`covers.py` files it
-calls), the `mimir-trigger` program + `runes/mimir.md`, the `heimdall.watch` task + the `heimdall` library,
-`strand.sh` + `strand-classify.py`, `watchtower.sh`, `czar-fence.sh`, `groomer`, `groom-trigger.sh`,
+calls), the `heimdall.watch` task + the `heimdall` library,
+`strand.sh` + `strand-classify.py`, `watchtower.sh`,
 `cockpit.sh livelock` + `strand close-reason`.
 
 ---
@@ -40,12 +40,10 @@ Every finding goes through `incident.sh`, whose intake contract is:
 - At `SPIRA_FENRIR_AT` recurrences the incident escalates once, unless the ref is exempt.
 
 The census ranks failure classes by distinct beads since a watermark. A remedy that has not
-landed suppresses its class. Mimir is triggered by a landing count or a time gap, and it
-must not blind its own window.
+landed suppresses its class.
 
 Mechanical remedies are applied idempotently, and a dry run reports without writing: the
-groomer sweep (and its refusal to close a bead as "unwanted"); the czar's mutation fence, staged
-shadow→act per class; hold liveness witnesses.
+hold liveness witnesses.
 
 ---
 
@@ -89,9 +87,7 @@ produced the 36 use cases. Columns marked **applied** reflect code that is actua
 | 09 | Move the REF/CAUSE pairing check to the gate's T0 fence stage. | **Applied**: `spira/incident-cause-lint.sh`, wired into `gate-spira.sh`. |
 | 10 | New suite against a genuinely unreachable bd (gap G1). | **Applied**: `test-incident-spool-drain.sh`. |
 | 11-15 | Extract census's heredoc python to `spira/census/*.py`; table-test on canned rows; keep one server-mode suite for the SQL-writes-events and since-filter contract. | **Applied** (`sp-fhzib.3`): `spira/census/{count,merge,covers,covers_closed}.py`; then moved into Rust (`sp-wj9o75.2`): cells 11, 13, 14, 15 are unit tests in `census/src`, cell 12 in `spira-lc/src/facts.rs`; `test-census-pipeline.sh` and `test-census-tz-boundary.sh` deleted, `test-census.sh` (T3) remains for the real-store rows. |
-| 16-17 | Keep `test-mimir-trigger.sh`; delete `test-mimir-blind-window.sh` and `test-mimir-sibling-blind.sh`. | **Applied** (`sp-fhzib.3`); then moved into Rust (`sp-wj9o75.6`): cell 16 is unit tests in `mimir-trigger/src/main.rs`, cell 17 in `dwarf/src/mimir_brief_tests.rs`; `test-mimir-trigger.sh`, `test-mimir.sh` and `test-mimir-closed-record.sh` deleted. |
 | 18-22 | Split Heimdall's classifier half into its own T1 suite; merge the five `test-strand-*` classifier files into one table; the lock suite is now `check::tests` in `strand`. | **Partly applied.** The reconciler half has no test file now (cell 19), the classifier half in the unit tests of `heimdall/src/hosted.rs` (cell 18; `test-heimdall-classify.sh` is gone), and the five `test-strand-*.sh` files are unchanged. `sp-fhzib.4` did this work on the retired branch; it was reopened as its own bead and has not landed on `main`. |
-| 25-36 | Demote watchtower's czar-outcome classifier, snapshot renderers and sweep thresholds to T1; merge livelock/close-reason/groomer/hold predicate logic out of their T2/T3 hosts. | **Not applied**, same as 18-22: `sp-fhzib.4`'s scope, reopened separately, not landed. The one exception is the watchtower render/sweep decomposition itself, which even the retired branch's own author found overstated (`snapshot()` is one heredoc reading ~50 globals, not callable functions) and deferred further, to `sp-m0qeh`. |
 
 ---
 
@@ -102,16 +98,11 @@ produced the 36 use cases. Columns marked **applied** reflect code that is actua
 | D1 | Incident dedup: N filings → 1 bead + N-1 recurrences | test-incident.sh, test-incident-dedup.sh, test-incident-recur-bounded.sh, test-incident-recur-cause.sh | Resolved (`sp-fhzib.2`) |
 | D2 | Fenrir escalation at FENRIR_AT | test-fenrir-exempt.sh, test-incident-recur-cause.sh | Resolved (`sp-fhzib.2`) |
 | D3 | NULL-cause / empty new_value distinct-bead count | test-census-events.sh ×2, test-census-reopen.sh, test-census.sh | Resolved (`sp-fhzib.3`) |
-| D4 | Since-watermark counting / trigger watermark | test-census-watermark.sh, test-mimir-blind-window.sh, test-mimir-trigger.sh | Resolved (`sp-fhzib.3`) |
-| D6 | Shadow vs act staging + stage-key allowlist | test-czar-shadow.sh | Resolved: conf keys live at T0, czar-shadow keeps the fence. |
 | D7 | strand-classify.py harness + `starved` positive control | 6 test-strand-* files | **Open** (`sp-fhzib.4`) |
 | D8 | `strand.sh check --from` + mail stub | strand-capacity, strand-pool-paused, strand-partition, strand-lock | **Open** (`sp-fhzib.4`) |
-| D9 | Halted-world skip + stable-ref pattern | watchtower.sh, watchtower-czar-outcome.sh, watchtower-queue.sh, czar-pass.sh | Partially resolved: watchtower-queue.sh is gone; the remaining three still each carry their own halt-guard assertion (`sp-fhzib.4`'s shared T1 table is `sp-fhzib.5`'s further scope, undone). |
 | D10 | Livelock categories + detector re-run | test-livelock.sh | Resolved (`sp-wj9o75.6`): suite deleted; `strand::detectors` tests carry cells 29-30. |
 | D11 | Close-reason phrase flags | test-livelock.sh, the retired ops-closing suite | Resolved for the detector (`sp-wj9o75.6`): `strand::detectors` tests carry cell 30. |
 | D12 | "Every snapshot section present" loop | test-watchtower.sh, test-watchtower-lapse.sh | Resolved (`sp-wj9o75.3`): both suites deleted; `render::tests` carries the one section check. |
-| D13 | Watermark prose greps of mimir.md | test-mimir.sh, test-mimir-sibling-blind.sh | Resolved (`sp-fhzib.3`, `sp-wj9o75.6`): `dwarf/src/mimir_brief_tests.rs` |
-| D14 | Trigger shape (dedup, threshold, lane guard) | the retired groom-trigger suite, test-mimir-trigger.sh | Resolved for Mimir (`sp-wj9o75.6`): `mimir-trigger/src/main.rs` tests. |
 
 ---
 
@@ -125,8 +116,6 @@ Gaps opened by the original analysis, and their current state:
 4. **G4 (`_counter_events_query` fails open to `0`, not `?`)** — still open. Filed
    standalone as `sp-b5blz` (a product defect, not a test gap — the area plan's own
    instruction is not to fix a gap-exposed defect silently inside a test-plan bead).
-5. **G5 (czar-pass's two tautological exit-code assertions)** — closed, landed in
-   Concierge round 37 independently of this bead's branch.
 6. **G6 (strand partition filtering untested)** — still open (`sp-fhzib.4`).
 7. **G7 (dwarf teardown ordering)** — out of this area's scope; belongs to
    dwarf-execution, cross-referenced only.
@@ -153,7 +142,7 @@ and the projected post-verdict total (320 s, −77%) are `sp-fhzib`'s own analys
 repeated here verbatim — most of the files that baseline priced no longer exist in their
 priced form (`sp-fhzib.2`/`.3` already deleted or rewrote a third of them). What this bead
 measures is its own slice; see §8 for the before/after this bead is directly responsible
-for. The remaining lever — `sp-fhzib.4`'s Heimdall/strand/watchtower/livelock/groomer/hold
+for. The remaining lever — `sp-fhzib.4`'s
 demotions — is unmeasured until that bead lands, since none of its file changes
 are on `main`.
 

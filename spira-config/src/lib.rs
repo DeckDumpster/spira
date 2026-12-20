@@ -728,16 +728,6 @@ pub enum OnOff {
     Off,
 }
 
-/// A czar stage: shadow investigates and writes CZAR-WOULD notes; act permits mutation.
-/// One representative key (`czar_stage_deadlock`) ships here — the other six
-/// `SPIRA_CZAR_STAGE_*` classes are the same enum and widen with the rest of `[spira]`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum CzarStage {
-    Shadow,
-    Act,
-}
-
 /// `[spira]` — host-wide keys, by their `spira.toml` spelling (`field`). Which keys exist, and
 /// of what type, is the registry's to say ([`registry::Registry`]); [`validate`] checks the table
 /// against it and drops what it does not know. Every key is optional but `id_prefix` (see
@@ -898,10 +888,7 @@ pub enum LandMode {
 pub enum Lane {
     Plan,
     Incident,
-    Groom,
-    MimirSweep,
     Spike,
-    CzarTrigger,
 }
 
 /// `[repo.<name>]` — a checkout the harness may work in. `path` and `mode` are the two
@@ -1560,9 +1547,7 @@ fn require_sign_ins_usable(root: &toml::Value) -> Result<(), String> {
     Ok(())
 }
 
-const TIMER_PARTITION_PERSONAS: &[&str] = &[
-    "groomer", "mimir", "czar", "warden", "mender", "pilgrim", "skuld",
-];
+const TIMER_PARTITION_PERSONAS: &[&str] = &["mender", "pilgrim", "skuld"];
 
 /// A timer-filed partition label whose persona is not in an explicit `spira.runes` roster is
 /// work nothing can claim: refused, naming both keys.

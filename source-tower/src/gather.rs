@@ -377,7 +377,6 @@ pub fn collect(
             drain: t_drain,
             override_off: cfg.queue_throttle_override == "off",
         };
-        out.czar_block = czar_block(&env);
     }
 
     // LAPSED DWARVES -----------------------------------------------------------------------------
@@ -529,32 +528,6 @@ fn extract_kv(line: &str, key: &str) -> Option<String> {
 fn tmp_pct() -> String {
     watchtower::fsstat::usage(system_paths::TMP)
         .map_or_else(|| "?".to_string(), |u| format!("{}%", u.used_pct))
-}
-
-fn czar_row(env: &Env, label: &str, tag: &str) -> String {
-    format!(
-        "  {:<22} {:<22} {:<12} {}\n",
-        label,
-        env.g(&format!("SP_CZAR_{tag}_FIRED")),
-        env.g(&format!("SP_CZAR_{tag}_BY")),
-        env.g(&format!("SP_CZAR_{tag}_OUTCOME"))
-    )
-}
-
-/// Per-class display of the four queue-check trigger classes, read from the `SP_CZAR_*`
-/// keys `cockpit.sh`'s `czar_triggers_keys` writes. `pub(super)` so `collect::tests` can
-/// assert each class renders `?` throughout when unset and is untouched by another
-/// class's keys.
-pub(super) fn czar_block(env: &Env) -> String {
-    let mut s = format!(
-        "  {:<22} {:<22} {:<12} {}\n",
-        "class", "last fired", "handled by", "outcome"
-    );
-    s += &czar_row(env, "deadlock", "DEADLOCK");
-    s += &czar_row(env, "attribution-failed", "ATTRIB");
-    s += &czar_row(env, "sort-failed", "SORT");
-    s.push_str(czar_row(env, "loop-stalled", "STALL").trim_end());
-    s
 }
 
 /// What `release status` prints; `None` when it cannot answer.

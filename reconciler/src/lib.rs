@@ -133,7 +133,7 @@ pub struct Config {
     /// Whether the earlier message may stand in for a diagnosis verdict that did not come.
     pub hold_diagnosis_fallback: bool,
     pub home_repo_ships_release: bool,
-    pub warden_label: String,
+    pub mender_label: String,
     pub scope_label: String,
     /// Reads with an in-process form; `None` launches the programs `seams` names.
     pub host: Option<Arc<dyn Host>>,
@@ -247,7 +247,7 @@ impl Config {
         "SPIRA_HOLD_DIAGNOSIS_DEADLINE_SECS",
         "SPIRA_HOLD_DIAGNOSIS_FALLBACK",
         "SPIRA_HOME_REPO_SHIPS_RELEASE",
-        "SPIRA_WARDEN_LABEL",
+        "SPIRA_MENDER_LABEL",
         "SPIRA_SCOPE_LABEL",
     ];
 
@@ -336,7 +336,7 @@ impl Config {
             home_repo_ships_release: spira_config::process::ships_release_of(&get(
                 "SPIRA_HOME_REPO_SHIPS_RELEASE",
             )?)?,
-            warden_label: get("SPIRA_WARDEN_LABEL")?,
+            mender_label: get("SPIRA_MENDER_LABEL")?,
             scope_label: get("SPIRA_SCOPE_LABEL")?,
             host: None,
             lc_client: None,

@@ -2,7 +2,7 @@
 
 Part of [[test-plan-2026-09-23]], section 5. Area id `landing-merge-queue`; use-case ids are `UC-landing-merge-queue-NN`.
 
-**Area id:** `landing-merge-queue`. **Primary files:** 51 suites (plus the three Rust crates that have no tests). **Secondary:** test-czar-shadow, the retired pr-notify suite, test-timer-templates, test-verdict-timer.
+**Area id:** `landing-merge-queue`. **Primary files:** 51 suites (plus the three Rust crates that have no tests). **Secondary:** the retired pr-notify suite, test-timer-templates, test-verdict-timer.
 **Current cost:** 1,506 suite-seconds on main push 35947142904. **Projected:** about 765 s (section 7).
 **Sources:** mapper records in `map/*.jsonl`, reducer proposals r0 (landing-pipeline, merge-queue, ci-wait-gates, forge-integration), r1 (merge-queue-certification), r2 (red-attribution), r3 (merge-queue-assembly, merge-queue-verdict, forge-adapter), `signals.tsv`, and read-only greps of `spira/{landing,batch,verdict,queue,forge}.sh` and `lib.sh`.
 
@@ -100,7 +100,6 @@ Each use case is declared once, as the schema in docs/test-plan/README.md requir
 ### F. CI-wait gates and forge adapters
 
 * `UC-landing-merge-queue-54` [T1] — `forge.sh` maps gh JSON to the line protocol for every verb Spira consumes: check-status (`pending`/`green`/`red`/`harness_fault`/`provision_fault`, `red-suite:`, `head-sha:`), runs-active (`?` never 0), run-metadata (max activity), workflow-rerun (never `--failed`, cancels in-progress), and also pr-mergeability, pr-list-queue, batch-ci-status, queued-since, run-id and pr-number. *(tier: T1, a recorded-fixture contract; dim: ctr, fc; where: cert)*
-* `UC-landing-merge-queue-55` [T1] — The broker refuses verbs outside its policy table, and refuses czar-only verbs from any other rune, without calling gh. Shadow mode records CZAR-WOULD. Act mode executes and audits. The read verbs shape gh argv exactly. *(tier: T1 via cargo `#[test]`, plus T2 for one bash smoke; dim: fc, ctr; where: cert)*
 * `UC-landing-merge-queue-57` [T2] — When a bead with a GitHub ref lands, its issue is commented (short SHA + link) and closed once, with a marker. An unlanded bead's issue is never closed. Backfill decides landed-ness by ancestry of `spira: land <id>`. The unlanded scan asks once, logs refusals, and marks issues already closed on the forge. *(dim: idem, fc, obs; where: batch)*
 
 ---
@@ -219,7 +218,6 @@ The **ci_secs** column is per file, from signals.tsv. Where one file covers seve
 - **G8. A bd failure while batching is invisible.** At batch.sh:422, `prio_json="$(bdjson show …)" || prio_json="[]"` means a bd outage silently disables express and priority ordering. test-queue-sort-large covers the sort's own fail-open, but not batch.sh logging it (observability dimension). *(Deferred — see the follow-up beads filed by sp-ulr4e.)*
 - **G9. Real container teardown in `landing.sh halt`.** Teardown is asserted only in the dry-run listing, because the registry is emptied before the real halt (test-landing-halt note). *(Deferred — see the follow-up beads filed by sp-ulr4e.)*
 - **G10. ~~The source-changed trigger in `land-build-ensure.sh`~~** — closed by deletion (sp-z61hj): the script and its post-landing rebuild are gone.
-- **G11. The Rust crates `broker`, `czar-pass` and `supervise` have zero `#[test]`**, and no workflow runs `cargo test`. The broker's refusal of czar-only verbs is a security fence tested only through a bash suite that contains a tautology ("FAILS OPEN"). *(Deferred — see the follow-up beads filed by sp-ulr4e.)*
 - **G12. The queue-mode repo map is missing in test-landing-race's early cases.** They never write `$SH/repo-map`, so they pass through the `SPIRA_REPO` fallback. The explicit-map path of push-mode races is untested.
 - **G13. Concurrency between landing and a queue operation on one repo.** *(The row `test-queue-step-eject-race.sh` was deleted: it flipped green/red on one commit under load, law-a-test-that-flips-is-deleted; the step-vs-eject race is uncovered again until a deterministic check replaces it.)* Each lock is tested alone (batch, verdict, eject, abandon). Nothing runs a landing pass's `queue.sh step` against an operator `eject` at the same moment to show that exactly one wins with a consistent landstate. Propose one T3 nightly row.
 - **G14. No test uses a standard reporting format.** Five or more summary wordings appear in this area: `N passed, M failed`, `results:`, `<file>: …`, the em-dash variant in test-broker and test-landing-mode-map, and `ASSERTIONS N` in test-submit. Skip handling also varies: six server-Dolt files exit 77, others exit 1 on a testdb failure. This is a cross-area gap, but it hides this area's largest suites. *(Cross-area; unaddressed by this slice — the two new T1 files source testlib.sh from the start, but the pre-existing suites in this area are untouched.)*

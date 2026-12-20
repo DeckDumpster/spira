@@ -397,7 +397,7 @@ impl Issue<'_> {
 
 /// Files through `spira/bead.sh`'s contract (the labelling rules `bd create` alone does not
 /// enforce), with `--parent` set by this layer, never the caller — see bead.sh's own
-/// `--parent` doc for why an inherited `branch:` label made `groomer split-piece` a
+/// `--parent` doc for why an inherited `branch:` label made splitting a bead a
 /// two-step dance that this avoids by filing with the right labels from the start.
 #[allow(clippy::too_many_arguments)]
 pub fn file_child(
@@ -685,8 +685,8 @@ pub fn run_stdin(host: &Host, args: &[String], stdin: Option<&str>) -> Result<St
 }
 
 /// A harness tool by bare name on the launcher's PATH (sp-gypjk), run under `timeout` with
-/// the caller's persona as `SPIRA_RUNE` — the czar fence in `queue` and `bdq` reads it, and
-/// the broker's own identity is never the persona that asked. Returns the tool's own exit code
+/// the caller's persona as `SPIRA_RUNE`; the
+/// broker's own identity is never the persona that asked. Returns the tool's own exit code
 /// (stdout; stdout plus stderr when it failed).
 pub fn tool(
     program: &str,
@@ -894,9 +894,9 @@ mod ask_argv_tests {
     #[test_id(tkllpyu)]
     #[test]
     fn a_concierge_ask_declares_no_class_and_an_operator_ask_keeps_its_own() {
-        let groom = concierge_argv("groomer <groomer@spira>", "topic", "relabel", "sp-a");
-        assert_eq!(groom[..2], ["send", "concierge"]);
-        assert!(!groom.iter().any(|a| a == "--class"), "{groom:?}");
+        let ask = concierge_argv("builder <builder@spira>", "topic", "relabel", "sp-a");
+        assert_eq!(ask[..2], ["send", "concierge"]);
+        assert!(!ask.iter().any(|a| a == "--class"), "{ask:?}");
         assert_eq!(
             operator_argv("f", "s", "d", Some("policy"), "sp-a"),
             [

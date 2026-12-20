@@ -13,8 +13,8 @@ uses = ["build-disk", "memory"]
 
 # Skuld declares nothing, so it is called whatever else is live.
 [[pass]]
-name = "skuld-called-beside-live-warden-and-mender"
-starts = { warden = 1, mender = 1 }
+name = "skuld-called-beside-live-root-cause-and-mender"
+starts = { root-cause = 1, mender = 1 }
 ready = { skuld = 1 }
 expect_calls = ["skuld"]
 expect_bound = ["build-disk 1 7 0 0"]

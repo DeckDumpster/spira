@@ -221,14 +221,10 @@ mod tests {
     fn every_rune_but_pilgrim_is_refused_before_config_is_read() {
         for f in [
             "builder",
-            "groomer",
             "concierge",
-            "czar",
             "mender",
             "batcher",
-            "warden",
             "spike",
-            "mimir",
             "",
             "Pilgrim",
             "pilgrim ",

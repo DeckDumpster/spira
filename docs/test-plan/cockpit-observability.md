@@ -364,8 +364,6 @@ Current cost is the ci_secs from main-push run 35947142904. The Rust sources car
 
 ## 6. Gaps
 
-1. **The `czar_triggers` probe has no test at all.** `spira/cockpit.sh:2279` (`czar_triggers_keys`) maps four `incident:queue-*` classes to `SP_CZAR_{DEADLOCK,ATTRIB,SORT,STALL}_{FIRED,BY,OUTCOME}`. It has a refusal branch (`_refused` → `?`).
-   - No test-*.sh mentions `SP_CZAR` or `czar_triggers`.
    - The tiered-collector loops over probe names but omit it.
    - **Needed:** a T1 table covering the refused, empty, one-fired-per-class and bad-timestamp cases.
 2. **The `strand_keys` computation is untested at the collector.** `SP_STRANDS`, `SP_STRAND_GHOST`, `SP_STRAND_OTHER` and `SP_STRANDS_ESCALATED` are only **seeded** into snapshots (probe-fault line ~119, and watchtower). Nothing checks that the collector derives them correctly, or gives `?` on bd failure.
