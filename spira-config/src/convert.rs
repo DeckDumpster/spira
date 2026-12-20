@@ -189,7 +189,11 @@ fn parse_repo_row(line: &str) -> Option<RepoRow> {
 /// instead of dropping it — the value's own source is where an agent that hallucinated a
 /// token gets backpressure, not lib.sh's now-narrowed reading of an already-expanded list
 /// (law-fail-closed-at-the-source). Empty means "no restriction": every lane.
-fn parse_lanes(row_name: &str, raw: &str) -> Result<Vec<Lane>, String> {
+fn parse_lanes(
+    row_name: &str,
+    raw: &str,
+    mut skipped: Option<&mut ConvertWarnings>,
+) -> Result<Vec<Lane>, String> {
     if raw.is_empty() {
         return Ok(expand_lane_mode("self"));
     }
@@ -198,14 +202,17 @@ fn parse_lanes(row_name: &str, raw: &str) -> Result<Vec<Lane>, String> {
         return Ok(expanded);
     }
     let mut lanes = Vec::new();
-    for tok in raw.split(',') {
+    for (i, tok) in raw.split(',').enumerate() {
         let tok = tok.trim();
         if tok.is_empty() {
             continue;
         }
-        match parse_lane_token(tok) {
-            Some(l) => lanes.push(l),
-            None => return Err(format!("repo-map: {row_name}: unknown lane {tok:?}")),
+        match (parse_lane_token(tok), skipped.as_deref_mut()) {
+            (Some(l), _) => lanes.push(l),
+            (None, Some(w)) => w.push(format!(
+                "repo.{row_name}.lanes[{i}]: unknown value {tok:?} (written by a newer release?); ignored until a reader needs it"
+            )),
+            (None, None) => return Err(format!("repo-map: {row_name}: unknown lane {tok:?}")),
         }
     }
     Ok(lanes)
@@ -217,6 +224,23 @@ fn parse_lanes(row_name: &str, raw: &str) -> Result<Vec<Lane>, String> {
 pub fn repo_sections(
     text: &str,
     warnings: &mut ConvertWarnings,
+) -> Result<BTreeMap<String, RepoSection>, Vec<String>> {
+    sections(text, warnings, false)
+}
+
+/// Like [`repo_sections`], but a lane value this release does not know is dropped from its
+/// row with a warning, so one row never costs the others (or itself) their place in the map.
+pub fn repo_sections_lenient(
+    text: &str,
+    warnings: &mut ConvertWarnings,
+) -> BTreeMap<String, RepoSection> {
+    sections(text, warnings, true).unwrap_or_default()
+}
+
+fn sections(
+    text: &str,
+    warnings: &mut ConvertWarnings,
+    lenient: bool,
 ) -> Result<BTreeMap<String, RepoSection>, Vec<String>> {
     let mut out = BTreeMap::new();
     let mut errors = Vec::new();
@@ -242,7 +266,8 @@ pub fn repo_sections(
                 continue;
             }
         };
-        let lanes = match parse_lanes(&row.name, &row.lanes_raw) {
+        let lanes = match parse_lanes(&row.name, &row.lanes_raw, lenient.then_some(&mut *warnings))
+        {
             Ok(lanes) => lanes,
             Err(e) => {
                 errors.push(e);

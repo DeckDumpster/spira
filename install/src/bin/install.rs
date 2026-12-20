@@ -1361,6 +1361,11 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
                 return ExitCode::from(2);
             }
         }
+        if let Ok(toml) = spira_config::process::spec() {
+            for line in install::retired_lane::report(Path::new(&toml)) {
+                info(&format!("{toml}: {line}"));
+            }
+        }
         let templates_dir = bootstrap::templates_dir();
         let suspended = bootstrap::suspended_set();
         let no = |s: &str| suspended.contains(s);

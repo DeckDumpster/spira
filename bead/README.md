@@ -63,9 +63,9 @@ The cover sheet (`sheet.rs`) is Skuld's addition to the same item: expected, don
 for, priority and a verdict of ready, question or no. It is kept as metadata, shown above the request, which
 is never rewritten. A ready item goes to the builders.
 
-The repository map is read through `spira-config`'s parser, so the lane vocabulary has one spelling. A map
-that parser cannot read in full (for example one row naming an unknown lane) is treated as an empty map,
-and every `--repo` is then refused as not in the map. A bead filed with `--parent` does not inherit the
+The repository map is read through `spira-config`'s parser, so the lane vocabulary has one spelling. A lane
+value the release does not know is dropped from its row with a warning on stderr, and the rest of the map
+reads as written; only a repository the map does not name is refused as not in the map. A bead filed with `--parent` does not inherit the
 parent's labels: the label set `file` computed is already complete, and a parent's `branch:` label must not
 reach the child.
 
