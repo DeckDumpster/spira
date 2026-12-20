@@ -96,11 +96,9 @@ pub fn declares_dev_shell(flake_nix: &[u8]) -> bool {
     String::from_utf8_lossy(flake_nix).contains("devShells")
 }
 
-/// The environment cached for `key`, only while its GC root is in place and every PATH directory
-/// it names still exists. A cache written before shells were rooted has no root, so it is
-/// realised again once, which roots it.
+/// The environment cached for `key`, only while every PATH directory it names still exists:
+/// the store paths of a realised shell can be garbage-collected.
 pub fn cached_env(cache: &Path, key: &str) -> Option<ShellEnv> {
-    cached_root(cache, key).symlink_metadata().ok()?;
     let json = std::fs::read_to_string(cached_file(cache, key)).ok()?;
     let env = parse_dev_env(&json)
         .ok()
@@ -109,10 +107,6 @@ pub fn cached_env(cache: &Path, key: &str) -> Option<ShellEnv> {
         key: key.to_string(),
         ..env
     })
-}
-
-fn cached_root(cache: &Path, key: &str) -> PathBuf {
-    cache.join(format!("{key}.root"))
 }
 
 fn cached_file(cache: &Path, key: &str) -> PathBuf {
@@ -136,11 +130,8 @@ pub fn shell_env(tree: &Path, nix_bin: &Path, cache: &Path) -> Result<DevShell, 
         return Ok(DevShell::Entered(env));
     }
     let cached = cached_file(cache, &key);
-    std::fs::create_dir_all(cache)
-        .map_err(|e| format!("cannot create {}: {e}", cache.display()))?;
     let out = spira_config::bounded::bounded_for(nix_bin, "600")
-        .args(["print-dev-env", "--json", "--profile"])
-        .arg(cached_root(cache, &key))
+        .args(["print-dev-env", "--json"])
         .arg(tree)
         .output()
         .map_err(|e| format!("cannot run {}: {e}", nix_bin.display()))?;
@@ -161,6 +152,8 @@ pub fn shell_env(tree: &Path, nix_bin: &Path, cache: &Path) -> Result<DevShell, 
         key,
         ..parse_dev_env(&json)?
     };
+    std::fs::create_dir_all(cache)
+        .map_err(|e| format!("cannot create {}: {e}", cache.display()))?;
     let tmp = cached.with_extension(format!("{}.tmp", std::process::id()));
     std::fs::write(&tmp, json.as_bytes())
         .and_then(|()| std::fs::rename(&tmp, &cached))
@@ -300,9 +293,11 @@ mod tests {
             r#"{{"variables":{{"PATH":{{"type":"exported","value":"{}"}}}}}}"#,
             dir.display()
         );
-        let key = cache_key(b"devShells", b"");
-        std::fs::write(cache.join(format!("{key}.json")), live).unwrap();
-        std::os::unix::fs::symlink(&dir, cache.join(format!("{key}.root"))).unwrap();
+        std::fs::write(
+            cache.join(format!("{}.json", cache_key(b"devShells", b""))),
+            live,
+        )
+        .unwrap();
         let r = shell_env(&dir, &dir.join("no-nix"), &cache);
         assert!(matches!(r.unwrap(), DevShell::Entered(e) if e.vars.contains_key("PATH")));
     }
@@ -318,8 +313,6 @@ mod tests {
             tools.display()
         );
         std::fs::write(dir.join("k1.json"), live).unwrap();
-        assert_eq!(cached_env(&dir, "k1"), None, "no root, no trust");
-        std::os::unix::fs::symlink(&tools, dir.join("k1.root")).unwrap();
         let env = cached_env(&dir, "k1").unwrap();
         assert_eq!(
             (env.key.as_str(), env.path_dirs()),
@@ -402,30 +395,5 @@ mod tests {
             matches!(shell_env(&dir, &nix, &cache), Ok(DevShell::Entered(e)) if e.path_dirs().len() == 3)
         );
         assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 1);
-    }
-
-    #[test_id(tr0o7e1)]
-    #[test]
-    fn the_shell_is_realised_under_a_gc_root_in_the_cache() {
-        let dir = testkit::TempDir::new("repo-contract-rooted");
-        std::fs::write(dir.join("flake.nix"), "devShells").unwrap();
-        let json = dir.join("out.json");
-        std::fs::write(&json, FIXTURE).unwrap();
-        let nix = fake_nix(
-            &dir,
-            &format!(
-                "echo \"$@\" > {}/args; cat {}",
-                dir.display(),
-                json.display()
-            ),
-        );
-        let cache = dir.join("cache");
-        shell_env(&dir, &nix, &cache).unwrap();
-        let args = std::fs::read_to_string(dir.join("args")).unwrap();
-        let root = cached_root(&cache, &cache_key(b"devShells", b""));
-        assert!(
-            args.contains(&format!("--profile {}", root.display())),
-            "{args}"
-        );
     }
 }
