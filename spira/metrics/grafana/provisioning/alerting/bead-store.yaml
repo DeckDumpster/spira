@@ -61,7 +61,7 @@ groups:
           spira_rule: spira-bead-store-all-failing
           spira_escalate_after: 1h
         annotations:
-          summary: 'every bead-store call is failing, {{ printf "%.0f" $values.A.Value }} in the last 5 minutes and none succeeding; triage tells the cause apart, the other being sop-dolt-start-post-stuck-after-lock'
+          summary: 'every bead-store call is failing, {{ printf "%.0f" $values.A.Value }} in the last 5 minutes and none succeeding'
           runbook: sop-dolt-groupby-leak-blocks-shutdown
       - uid: spira-bead-store-unit-stuck-starting
         title: The bead store unit has been starting for over 5 minutes
