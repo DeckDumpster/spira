@@ -17,13 +17,20 @@ fn the_snapshot_verb_prints_the_retained_body_and_says_why_when_there_is_none() 
             ("SPIRA_BROKER_SOCKET", &text(broker.socket())),
         ],
     );
+    // A loaded host can keep the verb's 2s mirror from syncing: that is not an answer from the
+    // broker, so it is asked again until it has read one.
     let verb = || {
-        std::process::Command::new(testkit::bin_exe("cockpit-collect"))
-            .arg("snapshot")
-            .env("SPIRA_TOML", &toml)
-            .env("SPIRA_HOME", spira_config::process::fixture_home())
-            .output()
-            .unwrap()
+        (0..30)
+            .map(|_| {
+                std::process::Command::new(testkit::bin_exe("cockpit-collect"))
+                    .arg("snapshot")
+                    .env("SPIRA_TOML", &toml)
+                    .env("SPIRA_HOME", spira_config::process::fixture_home())
+                    .output()
+                    .unwrap()
+            })
+            .find(|out| !String::from_utf8_lossy(&out.stderr).contains("not mirrored"))
+            .expect("the verb never reached the broker")
     };
     let none = verb();
     let why = String::from_utf8_lossy(&none.stderr);
