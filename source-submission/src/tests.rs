@@ -157,6 +157,7 @@ fn counted(
 struct Watched {
     binds: Arc<AtomicUsize>,
     handled: mpsc::UnboundedSender<Report>,
+    bound: Option<mpsc::UnboundedSender<SocketAddr>>,
     absent: Arc<AtomicBool>,
     added: broadcast::Sender<Report>,
     refuses_sockets: bool,
@@ -199,6 +200,7 @@ impl Watched {
         let watched = Watched {
             binds: Arc::default(),
             handled,
+            bound: None,
             absent: Arc::default(),
             added: broadcast::channel(16).0,
             refuses_sockets: false,
@@ -244,7 +246,14 @@ impl Host for Watched {
         if self.absent.load(Ordering::SeqCst) {
             return Box::pin(async { Err(io::ErrorKind::AddrNotAvailable.into()) });
         }
-        Kernel.bind(addr)
+        let bound = self.bound.clone();
+        Box::pin(async move {
+            let tcp = Kernel.bind(addr).await?;
+            if let (Some(bound), Ok(at)) = (bound, tcp.local_addr()) {
+                let _ = bound.send(at);
+            }
+            Ok(tcp)
+        })
     }
 }
 
@@ -425,12 +434,13 @@ async fn a_socket_destroyed_on_another_port_leaves_the_program_waiting() {
 #[test_id(tnqljje)]
 #[tokio::test]
 async fn an_absent_address_is_bound_again_when_that_address_is_added_and_for_no_other() {
-    let port = free_port();
-    let (host, mut heard) = Watched::new();
+    let (mut host, mut heard) = Watched::new();
+    let (bound_tx, mut bound) = mpsc::unbounded_channel();
+    host.bound = Some(bound_tx);
     let (binds, absent, added) = (host.binds.clone(), host.absent.clone(), host.added.clone());
     absent.store(true, Ordering::SeqCst);
     let read = move || Round {
-        config: Ok(Some(config(port))),
+        config: Ok(Some(config(0))),
         delivery: None,
     };
     let (mut scheduler, _program) = served(read, vec![], Arc::new(host));
@@ -442,8 +452,13 @@ async fn an_absent_address_is_bound_again_when_that_address_is_added_and_for_no_
     a_day_passes().await;
     assert_eq!(binds.load(Ordering::SeqCst), 1);
     absent.store(false, Ordering::SeqCst);
-    added.send(Report::Added(config(port).addr)).unwrap();
-    eventually("the listener took the added address", || answers(port)).await;
+    added.send(Report::Added(config(0).addr)).unwrap();
+    let at = bound
+        .recv()
+        .await
+        .expect("the listener took the added address");
+    assert_eq!(at.ip(), config(0).addr);
+    assert!(answers(at.port()));
     assert_eq!(binds.load(Ordering::SeqCst), 2);
 }
 
