@@ -63,3 +63,91 @@ groups:
         annotations:
           summary: 'every bead-store call is failing, {{ printf "%.0f" $values.A.Value }} in the last 5 minutes and none succeeding; triage tells the cause apart, the other being sop-dolt-start-post-stuck-after-lock'
           runbook: sop-dolt-groupby-leak-blocks-shutdown
+      - uid: spira-bead-store-unit-stuck-starting
+        title: The bead store unit has been starting for over 5 minutes
+        condition: C
+        noDataState: OK
+        execErrState: OK
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 900, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: (time() - last_over_time(spira_store_unit_down_since[15m]) > 300 and last_over_time(spira_store_unit_down_since[15m]) > 0) and on (unit) (last_over_time(spira_store_unit_stopped[15m]) == 0)
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-bead-store-unit-stuck-starting
+          spira_escalate_after: 1h
+        annotations:
+          summary: '{{ $labels.unit }} has been starting for {{ printf "%.0f" $values.A.Value }} s without becoming active: read its SubState and the tail of dolt-beads.log in the run directory'
+          runbook: sop-alarm-bead-store-unit-stuck-starting
+      - uid: spira-bead-store-unit-stopped
+        title: The bead store unit is stopped
+        condition: C
+        noDataState: OK
+        execErrState: OK
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 900, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: last_over_time(spira_store_unit_stopped[15m]) == 1
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-bead-store-unit-stopped
+          spira_escalate_after: 1h
+        annotations:
+          summary: '{{ $labels.unit }} is stopped and nothing will start it: systemctl --user start {{ $labels.unit }}'
+          runbook: sop-bead-store-unit-stopped
+      - uid: spira-bead-store-unit-stopped-no-series
+        title: The unit-run listener has stopped reporting the bead store unit
+        condition: C
+        noDataState: Alerting
+        execErrState: OK
+        for: 5m
+        data:
+          - refId: A
+            relativeTimeRange: { from: 900, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: count(last_over_time(spira_store_unit_stopped[15m])) * 0
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        labels:
+          spira_liveness: "true"
+          spira_page: "true"
+          spira_rule: spira-bead-store-unit-stopped-no-series
+          spira_escalate_after: 1h
+        annotations:
+          summary: 'spira_store_unit_stopped is missing, and the unit-run listener spira-unit-run-dbus-<SPIRA_INSTANCE>.service pushes it, so the listener is the thing to look at'
+          runbook: sop-unit-run-listener-silent

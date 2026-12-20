@@ -1,0 +1,2 @@
+# The rule fires once spira_store_unit_stopped has no sample for its window.
+samples = []
