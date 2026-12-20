@@ -101,6 +101,12 @@ fn builder_sessions(d: &Drill) {
     );
 
     let set = d.set();
+    set.session_of("skuld", "sp-i", "operator-wait");
+    set.session_of("skuld", "sp-i", "decision-blocked");
+    set.session_of("skuld", "sp-i", "handed-on");
+    set.quiet(NO_SUBMIT, "sessions that ended on an ask or a hand-on");
+
+    let set = d.set();
     for rune in ["builder", "steward"] {
         set.session_of(rune, "sp-h", "released");
         set.session_of(rune, "sp-h", "released");
