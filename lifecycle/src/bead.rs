@@ -1291,7 +1291,9 @@ fn apply_transition(row: &LifecycleRow, ev: &BeadEvent) -> Outcome<LifecycleRow>
                     detail: detail.clone(),
                 });
             }
-            new.reason = Some(detail.clone().unwrap_or_else(|| cause.as_str().to_string()));
+            if !(*kind == HoldKind::Wait && certifies_nothing(row.state, row.reason.as_deref())) {
+                new.reason = Some(detail.clone().unwrap_or_else(|| cause.as_str().to_string()));
+            }
             new.version += 1;
             Outcome::applied(new)
         }
@@ -5382,6 +5384,29 @@ mod tests {
         assert!(out2.applied);
         assert_eq!(out2.row.state, BeadState::Submitted);
         assert!(out2.row.holds.contains(&HoldKind::Ask));
+    }
+
+    #[test_id(tq4w7nz)]
+    #[test]
+    fn the_gates_no_verdict_wait_leaves_the_certifies_nothing_mark_in_force() {
+        let mut submitted = row(BeadState::Submitted);
+        submitted.tip = Some(TIP.into());
+        let go = |r: &LifecycleRow, kind: BeadEventKind| apply(r, &ev(r.state, r.version, kind));
+        let marked = go(&submitted, BeadEventKind::GateNothing { tip: TIP.into() }).row;
+        let infra = go(&marked, BeadEventKind::GateInfra { tip: TIP.into() }).row;
+        let held = go(
+            &infra,
+            BeadEventKind::Hold {
+                kind: HoldKind::Wait,
+                cause: HoldCause::UnlandedBlocker,
+                detail: Some(format!("gate: no verdict twice on {TIP} (build-stall)")),
+            },
+        );
+        assert!(held.applied && held.row.holds.contains(&HoldKind::Wait));
+        assert!(certifies_nothing(
+            held.row.state,
+            held.row.reason.as_deref()
+        ));
     }
 
     #[test_id(t6j948r)]
