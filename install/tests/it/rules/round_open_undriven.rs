@@ -64,6 +64,9 @@ fn round_open_undriven(d: &Drill) {
     let other = batch(90);
     other.sample(10, WAIT_SERIES, (other.at - 3600) as f64, &[("repo", "elsewhere"), ("wait", "ci_run")]);
     other.fires(FORGE, &forge, RUNBOOK);
+    let waiting = batch(90);
+    waiting.sample(10, WAIT_SERIES, (waiting.at - 60) as f64, &[("repo", "spira"), ("wait", "auto_merge")]);
+    waiting.quiet(FORGE, "a wait the queue already pages on is not an undriven batch");
     batch(21).quiet(MISSING, "the forge series is not the local one");
 
     // The producer's start-up and first pass, rounded up to a whole evaluation.
@@ -102,7 +105,7 @@ fn round_open_undriven(d: &Drill) {
 
     let set = d.set();
     let page = set.summary(FORGE);
-    for want in ["$labels.repo", "$labels.pr", "no CI run in progress", "no verdict", "queue abandon"] {
+    for want in ["$labels.repo", "$labels.pr", "no CI run in progress", "no verdict", "queue verdict", "queue abandon", "queue flush"] {
         assert!(page.contains(want), "{want}: {page}");
     }
     assert!(!page.contains("round-recert"), "{page}");
