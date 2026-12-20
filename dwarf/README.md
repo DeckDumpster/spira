@@ -50,7 +50,7 @@ Rune keys read from `<home>/runes/<rune>.rune` (see `conf.rs`, `Rune::from_vars`
 | `RUNE_ENV` | Comma-separated variables the model's environment carries, from the dwarf's resolved config. Only `SPIRA_RUN` is declarable; an unresolved one refuses the start. | none |
 | `RUNE_PERMISSIONS` | `enforced` runs the agent with `--permission-mode dontAsk`: a call that writes or acts and `RUNE_TOOLS` does not allow is refused (the agent runs some read-only commands unasked unless `RUNE_DENIED_TOOLS` names them), and files outside the worktree can be read. Otherwise `--dangerously-skip-permissions`, under which `RUNE_TOOLS` refuses nothing. | unenforced |
 | `RUNE_DENIED_TOOLS` | Comma-separated rules refused whatever allows them, when enforced. | none |
-| `RUNE_BINS` | Comma-separated release binaries this rune's model has on PATH beside `model-bin/`, linked into `<run>/<bead>.bin/`. One the release does not ship refuses the start. | none |
+| `RUNE_BINS` | Comma-separated binaries this rune's model has on PATH beside `model-bin/`, linked into `<run>/<bead>.bin/` from the release `bin/`, else the pinned spira-env. One neither holds refuses the start. | none |
 | `RUNE_REQUIRES_BUILD_SPEC` | Refuse a claimed bead whose text has no `## Build` section. | off |
 | `RUNE_HABITS` | Register the `habits` hooks. | off |
 | `RUNE_WORKING_EXITS` | Must be declared; names the ways a session may leave WORKING. | required |

@@ -81,13 +81,14 @@ pub fn model_bin_dir(
     }
 }
 
-/// Links each of `rune`'s `RUNE_BINS` into `dir`, from the release `bin/` beside `model_bin`,
-/// so that rune's session alone finds them by name. Refuses a name that is a path, or a binary
-/// the release does not hold.
+/// Links each of `rune`'s `RUNE_BINS` into `dir`, from the release `bin/` beside `model_bin`
+/// or else the pinned `env_bin`, so that rune's session alone finds them by name. Refuses a
+/// name that is a path, or a binary neither holds.
 pub fn link_rune_bins(
     rune: &str,
     bins: &[String],
     model_bin: &str,
+    env_bin: &Path,
     dir: &Path,
     is_exe: impl Fn(&Path) -> bool,
 ) -> Result<(), String> {
@@ -102,11 +103,14 @@ pub fn link_rune_bins(
     std::fs::create_dir_all(dir)
         .map_err(|e| refuse(format!("cannot create {}: {e}", dir.display())))?;
     for name in bins {
-        let target = release.join("bin").join(name);
+        let mut target = release.join("bin").join(name);
+        if !name.contains('/') && !is_exe(&target) {
+            target = env_bin.join(name);
+        }
         if name.contains('/') || !is_exe(&target) {
             return Err(refuse(format!(
-                "{} is not a binary this release ships",
-                target.display()
+                "{name} is neither shipped by this release nor in the pinned {}",
+                env_bin.display()
             )));
         }
         std::os::unix::fs::symlink(&target, dir.join(name))

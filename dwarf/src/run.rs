@@ -3236,6 +3236,9 @@ impl<'a> Run<'a> {
                     &self.rune.name,
                     &self.rune.bins,
                     &model_bin,
+                    Path::new(&spira_config::spira_env_bin(
+                        child.get("HOME").map(String::as_str).unwrap_or_default(),
+                    )),
                     &dir,
                     is_executable,
                 )

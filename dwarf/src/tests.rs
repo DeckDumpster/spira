@@ -4092,12 +4092,37 @@ pub(crate) mod verdict_run {
                 "builder",
                 &[name.to_string()],
                 &model_bin,
+                &root.join("env/bin"),
                 &root.join("sp-x.bin"),
                 |p| p.exists(),
             );
             let why = got.expect_err(name);
             assert!(why.contains("refusing to start"), "{why}");
         }
+    }
+
+    #[test_id(tu7pin1)]
+    #[test]
+    fn a_declared_binary_the_release_lacks_is_linked_from_the_pinned_env() {
+        let root = testkit::TempDir::new("dwarf-rune-bins-env");
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        std::fs::create_dir_all(root.join("env/bin")).unwrap();
+        testkit::write_exe(root.join("env/bin/uv"), "#!/bin/sh\n");
+        let model_bin = root.join("model-bin").display().to_string();
+        let dir = root.join("sp-x.bin");
+        crate::restrict::link_rune_bins(
+            "builder",
+            &["uv".to_string()],
+            &model_bin,
+            &root.join("env/bin"),
+            &dir,
+            |p| p.exists(),
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read_link(dir.join("uv")).unwrap(),
+            root.join("env/bin/uv")
+        );
     }
 
     #[test_id(tx8027e)]
