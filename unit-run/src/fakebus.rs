@@ -10,6 +10,7 @@ pub const UNIT_IFACE: &str = "org.freedesktop.systemd1.Unit";
 
 /// What the peer answers: the state `ListUnits` reports for the unit (`None`: the manager has
 /// dropped it) and whether its properties say it has ended.
+#[derive(Default)]
 pub struct Bus {
     pub listed: Option<&'static str>,
     pub props_ended: bool,
@@ -21,6 +22,41 @@ pub struct Bus {
     pub matches: Vec<String>,
     /// The timers whose properties can be asked for.
     pub timers: Vec<Timer>,
+    /// The bead store unit, when one is installed.
+    pub store: Option<StoreUnit>,
+    /// The user manager's own start time, in microseconds.
+    pub manager_started_us: u64,
+}
+
+pub struct StoreUnit {
+    pub name: String,
+    pub state: &'static str,
+    /// `ActiveExitTimestamp`, in microseconds; `0` when the unit has never been active.
+    pub left_active_us: u64,
+}
+
+pub const MANAGER_IFACE: &str = "org.freedesktop.systemd1.Manager";
+
+fn store_reply(serial: u32, unit: &StoreUnit) -> Vec<u8> {
+    let mut b = Vec::new();
+    array(&mut b, 8, |b| {
+        entry(b, "ActiveState", "s", |b| str_(b, unit.state));
+        entry(b, "LoadState", "s", |b| str_(b, "loaded"));
+        entry(b, "ActiveExitTimestamp", "t", |b| {
+            b.extend_from_slice(&unit.left_active_us.to_le_bytes())
+        });
+    });
+    reply(1, serial, "a{sv}", &b)
+}
+
+fn manager_reply(serial: u32, started_us: u64) -> Vec<u8> {
+    let mut b = Vec::new();
+    array(&mut b, 8, |b| {
+        entry(b, "UserspaceTimestamp", "t", |b| {
+            b.extend_from_slice(&started_us.to_le_bytes())
+        });
+    });
+    reply(1, serial, "a{sv}", &b)
 }
 
 pub struct Timer {
@@ -174,7 +210,17 @@ pub fn serve(mut b: UnixStream, bus: Arc<Mutex<Bus>>) -> std::thread::JoinHandle
             .timers
             .iter()
             .find(|t| m.path.as_deref() == Some(unit_object_path(&t.name).as_str()));
+        let store = state
+            .store
+            .as_ref()
+            .filter(|u| m.path.as_deref() == Some(unit_object_path(&u.name).as_str()));
         let r = match (m.member.as_deref(), m.body.first().and_then(Val::as_str)) {
+            (Some("GetAll"), Some(UNIT_IFACE)) if store.is_some() => {
+                store_reply(m.serial, store.expect("matched"))
+            }
+            (Some("GetAll"), Some(MANAGER_IFACE)) => {
+                manager_reply(m.serial, state.manager_started_us)
+            }
             (Some("GetAll"), iface) if timer.is_some() => {
                 timer_reply(m.serial, timer.expect("matched"), iface)
             }

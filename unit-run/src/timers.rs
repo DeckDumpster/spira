@@ -32,7 +32,7 @@ pub(crate) fn now() -> Now {
     }
 }
 
-fn get_all(conn: &mut Conn, name: &str, iface: &str) -> Option<Vec<(String, Val)>> {
+pub(crate) fn get_all(conn: &mut Conn, name: &str, iface: &str) -> Option<Vec<(String, Val)>> {
     conn.call(
         MANAGER,
         &unit_object_path(name),
@@ -44,7 +44,7 @@ fn get_all(conn: &mut Conn, name: &str, iface: &str) -> Option<Vec<(String, Val)
     .and_then(|b| b.first().map(Val::dict))
 }
 
-fn prop<'a>(props: &'a [(String, Val)], key: &str) -> Option<&'a Val> {
+pub(crate) fn prop<'a>(props: &'a [(String, Val)], key: &str) -> Option<&'a Val> {
     props.iter().find(|(k, _)| k == key).map(|(_, v)| v)
 }
 
