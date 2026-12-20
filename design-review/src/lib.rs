@@ -12,6 +12,9 @@ use spira_pub::review::{self, Say};
 use spira_store::lc_call::LcClient;
 use std::path::{Component, Path, PathBuf};
 
+mod ask;
+pub use ask::Mailer;
+
 #[cfg(test)]
 mod tests;
 
@@ -26,6 +29,8 @@ pub struct Ports {
     pub store: Result<LcClient, String>,
     /// The windows an approval's duties run from; read only when a verb opens them.
     pub windows: Result<Windows, String>,
+    /// What files and finds the approval ask; only a post and a verdict need it.
+    pub mail: Result<Mailer, String>,
 }
 
 /// Seconds after an approval that its file duty and its land duty fall due.
@@ -75,7 +80,7 @@ pub struct Record {
     pub posted_at_ms: u64,
 }
 
-const HELP: &str = "design-review — put a brain design page in front of the operator in a claude.ai doc and say what became of it on review/<key>\n\n  post    --page <path under the wiki> --doc <link>   open it for review in that doc (the ask on stdin the first time)\n  comment --page <path> --id <comment> --author <who> --anchor <text>   publish a comment read off the doc (comment on stdin)\n  seen    --page <path>                  the last comment recorded for the review, or none\n  verdict --page <path> --approved|--closed --last-comment <id>|--no-comments   execute the verdict, with the comments read\n  owe     --page <path>                  open the file and land duties for a page already approved\n  status                                 one line per posted page\n";
+const HELP: &str = "design-review — put a brain design page in front of the operator in a claude.ai doc and say what became of it on review/<key>\n\n  post    --page <path under the wiki> --doc <link>   open it for review in that doc and file its approval ask (on stdin the first time)\n  comment --page <path> --id <comment> --author <who> --anchor <text>   publish a comment read off the doc (comment on stdin)\n  seen    --page <path>                  the last comment recorded for the review, or none\n  verdict --page <path> --approved|--closed --last-comment <id>|--no-comments   execute the verdict, with the comments read\n  owe     --page <path>                  open the file and land duties for a page already approved\n  status                                 one line per posted page\n";
 
 /// A page's review id: its topic `review/<key>` and its record's file name.
 pub fn key(page: &str) -> String {
@@ -315,6 +320,12 @@ fn post(page: Option<&String>, doc: Option<&String>, ports: &Ports) -> Outcome {
     if ask.is_empty() {
         return refuse(2, "the ask is empty; give it on stdin");
     }
+    if let Err(e) = ask::ensure(page, &text, link, &ask, ports) {
+        return refuse(
+            1,
+            &format!("{page}: not posted, its approval ask was not opened: {e}"),
+        );
+    }
     let r = Record {
         page: page.clone(),
         surface: review::DOC.into(),
@@ -496,6 +507,11 @@ fn verdict(f: &Flags, ports: &Ports) -> Outcome {
                 ),
             );
         }
+    }
+    // The page may have moved since the post; the ask still names it by path.
+    let text = std::fs::read_to_string(ports.wiki.join(&r.page)).unwrap_or_default();
+    if let Err(e) = ask::answer(&r.page, &text, kind, &r.url, ports) {
+        return refuse(1, &format!("{}: {e}; run it again", r.page));
     }
     end(r, kind, &read, ports)
 }

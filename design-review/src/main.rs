@@ -1,6 +1,6 @@
 //! `design-review post | comment | seen | verdict | owe | status` — see `design-review -h`.
 
-use design_review::{run, verbs, Ports};
+use design_review::{run, verbs, Mailer, Ports};
 use runtime::ports::WallClock;
 use std::io::Read;
 
@@ -36,6 +36,13 @@ fn main() -> std::process::ExitCode {
             store: spira_store::lc_call::LcClient::configured(),
             windows: design_review::Windows::configured(|k| {
                 spira_config::process::cfg(k).map_err(|e| e.to_string())
+            }),
+            mail: mail::env::Env::load().and_then(|env| {
+                let bd = mail::bead::BdCli::configured(env.bd_conn_retries)?;
+                Ok(Mailer {
+                    env,
+                    bd: Box::new(bd),
+                })
             }),
         })
     })();

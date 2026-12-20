@@ -45,6 +45,21 @@ impl Page {
     }
 }
 
+/// The claude.ai artifact URLs a page carries.
+pub fn artifact_urls(text: &str) -> Vec<String> {
+    const PREFIX: &str = "https://claude.ai/artifact/";
+    text.match_indices(PREFIX)
+        .map(|(i, _)| {
+            let id: String = text[i + PREFIX.len()..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+                .collect();
+            format!("{PREFIX}{id}")
+        })
+        .filter(|u| u.len() > PREFIX.len())
+        .collect()
+}
+
 /// What the host program is asked: whether the answer carries the mail.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]

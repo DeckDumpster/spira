@@ -16,9 +16,11 @@ path = "src/main.rs"
 test = false
 
 [features]
-integration = ["spira-config/integration", "runtime/integration", "spira-otel/integration", "spira-pub/integration", "spira-store/integration", "testkit/integration", "spira-test-id/integration"]
+integration = ["spira-config/integration", "runtime/integration", "spira-otel/integration", "spira-pub/integration", "spira-store/integration", "testkit/integration", "spira-test-id/integration", "deciders/integration", "mail/integration"]
 
 [dependencies]
+deciders = { path = "../deciders" }
+mail = { path = "../mail" }
 runtime = { path = "../runtime" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
