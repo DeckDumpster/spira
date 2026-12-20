@@ -541,6 +541,12 @@ const TOKEN: &str = "fixture-token";
 
 impl GrafanaReceiver {
     fn start(broker: &Broker, dir: &testkit::TempDir) -> GrafanaReceiver {
+        Self::start_beside(broker, dir, "")
+    }
+
+    /// As [`start`], reading rule state from the Grafana at `grafana`.
+    fn start_beside(broker: &Broker, dir: &testkit::TempDir, grafana: &str) -> GrafanaReceiver {
+        std::fs::write(dir.join("grafana.credential"), "admin-secret").unwrap();
         std::fs::create_dir_all(dir.join("release/bin")).unwrap();
         std::fs::write(dir.join("grafana-alarm.credential"), TOKEN).unwrap();
         let env = spira_config::process::fixture_metrics_env(
@@ -551,6 +557,7 @@ impl GrafanaReceiver {
                 ("SPIRA_RUN", dir.path().to_str().unwrap()),
                 ("SPIRA_METRICS_DATA", dir.path().to_str().unwrap()),
                 ("SPIRA_METRICS_ALARM_ADDR", "127.0.0.1:0"),
+                ("SPIRA_METRICS_GRAFANA_ADDR", grafana),
                 ("SPIRA_PUB_CONNECT_DEADLINE_MS", "60000"),
             ],
         );
@@ -769,6 +776,77 @@ fn a_notification_the_broker_did_not_take_or_without_the_token_is_refused() {
     rejoined.recv();
     assert_eq!(receiver.post(TOKEN, &[alert("firing", "a", 1)]), 200);
     assert_eq!(grafana_topics(&broker).len(), 1);
+}
+
+/// A Grafana that answers every rules request with `rules`; returns its address.
+fn fake_grafana(rules: Value) -> String {
+    use std::io::{BufRead as _, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let body = serde_json::json!({"status": "success", "data": {"groups": [{"rules": rules}]}});
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = std::io::BufReader::new(&stream);
+            let mut line = String::new();
+            let mut login = false;
+            while reader.read_line(&mut line).is_ok_and(|n| n > 0) && line != "\r\n" {
+                // base64 of "admin:admin-secret"
+                login |= line.trim_end().ends_with("Basic YWRtaW46YWRtaW4tc2VjcmV0");
+                line.clear();
+            }
+            let (status, body) = match login {
+                true => ("200 OK", body.to_string()),
+                false => ("401 Unauthorized", String::new()),
+            };
+            let _ = write!(
+                &stream,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    addr
+}
+
+#[test_id(tg9rec1)]
+#[test]
+fn an_alarm_grafana_no_longer_reports_firing_is_cleared_at_the_receivers_next_start() {
+    let (broker, d) = (Broker::up(), testkit::TempDir::new("grafana-alarm-ended"));
+    let receiver = GrafanaReceiver::start(&broker, &d);
+    for rule in ["resolved", "removed", "firing", "unevaluated"] {
+        let mut firing = alert("firing", rule, 1);
+        firing["labels"]["spira_rule"] = serde_json::json!(rule);
+        assert_eq!(receiver.post(TOKEN, &[firing]), 200);
+    }
+    assert_eq!(grafana_topics(&broker).len(), 4);
+    drop(receiver);
+
+    let rule = |uid: &str, state: &str, evaluated: &str| serde_json::json!({"labels": {"spira_rule": uid}, "state": state, "lastEvaluation": evaluated});
+    let grafana = fake_grafana(serde_json::json!([
+        rule("resolved", "inactive", "2026-12-20T00:00:00Z"),
+        rule("firing", "firing", "2026-12-20T00:00:00Z"),
+        rule("unevaluated", "inactive", "0001-01-01T00:00:00Z"),
+    ]));
+    let _receiver = GrafanaReceiver::start_beside(&broker, &d, &grafana);
+
+    let kept = ["alarm/grafana/firing", "alarm/grafana/unevaluated"];
+    let end = std::time::Instant::now() + Duration::from_secs(30);
+    // clock-safe: waits on the receiver's own startup read of a fake Grafana.
+    while grafana_topics(&broker).len() > 2 && std::time::Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let held = grafana_topics(&broker);
+    assert_eq!(
+        held.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(),
+        kept
+    );
+    let state: Value =
+        serde_json::from_str(&std::fs::read_to_string(d.join("grafana-alarms.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        state.as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["firing", "unevaluated"]
+    );
 }
 
 #[test_id(tau1la4)]

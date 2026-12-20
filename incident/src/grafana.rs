@@ -20,6 +20,11 @@ pub const STATE_FILE: &str = "grafana-alarms.json";
 /// Under the metrics data directory: the bearer token the launcher gives Grafana.
 pub const CREDENTIAL_FILE: &str = "grafana-alarm.credential";
 pub const ADDR_KEY: &str = "SPIRA_METRICS_ALARM_ADDR";
+pub const GRAFANA_ADDR_KEY: &str = "SPIRA_METRICS_GRAFANA_ADDR";
+/// Under the metrics data directory: the admin password of the Grafana the launcher starts.
+pub const GRAFANA_CREDENTIAL_FILE: &str = "grafana.credential";
+const RULES_PATH: &str = "/api/prometheus/grafana/api/v1/rules"; // not a path: a URL path
+const RECONCILE_EVERY: Duration = Duration::from_secs(60);
 
 const HEAD_MAX: u64 = 16 << 10;
 const BODY_MAX: usize = 4 << 20;
@@ -186,6 +191,68 @@ pub fn value(rule: &Rule) -> Value {
     value
 }
 
+/// What Grafana says of one rule it holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Seen {
+    pub firing: bool,
+    /// Grafana has evaluated the rule since it started.
+    pub evaluated: bool,
+}
+
+/// Grafana's rules by `spira_rule` label (the rule uid when it has none).
+pub fn read_rules(body: &Value) -> Result<BTreeMap<String, Seen>, String> {
+    let groups = body["data"]["groups"]
+        .as_array()
+        .ok_or("no rule groups in Grafana's answer")?;
+    let mut seen = BTreeMap::new();
+    for rule in groups
+        .iter()
+        .flat_map(|g| g["rules"].as_array().into_iter().flatten())
+    {
+        let Some(uid) = rule["labels"][RULE_LABEL]
+            .as_str()
+            .or_else(|| rule["uid"].as_str())
+        else {
+            continue;
+        };
+        let evaluated = rule["lastEvaluation"]
+            .as_str()
+            .is_some_and(|t| epoch(t).is_some_and(|e| e > 0));
+        seen.insert(
+            uid.to_string(),
+            Seen {
+                firing: rule["state"].as_str() == Some("firing"),
+                evaluated,
+            },
+        );
+    }
+    Ok(seen)
+}
+
+/// Held rules Grafana reports gone, or evaluated and not firing.
+pub fn ended(held: &Held, seen: &BTreeMap<String, Seen>) -> Vec<String> {
+    held.keys()
+        .filter(|uid| seen.get(*uid).is_none_or(|s| s.evaluated && !s.firing))
+        .cloned()
+        .collect()
+}
+
+fn fetch_rules(addr: &str, password: &str) -> Result<Value, String> {
+    use base64::Engine as _;
+    let login = base64::engine::general_purpose::STANDARD.encode(format!("admin:{password}"));
+    ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .get(&format!("http://{addr}{RULES_PATH}"))
+        .set("Authorization", &format!("Basic {login}"))
+        .call()
+        .map_err(|e| format!("Grafana at {addr}: {e}"))?
+        .into_string()
+        .map_err(|e| e.to_string())
+        .and_then(|b| serde_json::from_str(&b).map_err(|e| e.to_string()))
+        .map_err(|e| format!("Grafana at {addr}: {e}"))
+}
+
 /// Reads that all end at one instant, however slowly the bytes come.
 struct Until<'a>(&'a TcpStream, Instant);
 
@@ -274,6 +341,33 @@ impl Receiver {
             ));
         }
         Ok(())
+    }
+
+    /// Clears every held rule Grafana no longer reports firing. Nothing is dropped that the broker
+    /// did not take.
+    pub fn drop_ended(&self, seen: &BTreeMap<String, Seen>) -> Result<usize, String> {
+        let mut held = lock(&self.held);
+        let gone = ended(&held, seen);
+        if gone.is_empty() {
+            return Ok(0);
+        }
+        let mut next = held.clone();
+        for uid in &gone {
+            spira_pub::report::retain_on(&self.publisher, &topic(uid), None)
+                .map_err(|e| format!("{} not cleared: {e}", topic(uid)))?;
+            next.remove(uid);
+        }
+        save(&self.state_path, &next)?;
+        *lock(&self.said) = next.clone();
+        *held = next;
+        Ok(gone.len())
+    }
+
+    fn reconcile(&self, grafana: &str, password_file: &Path) -> Result<usize, String> {
+        let password = std::fs::read_to_string(password_file)
+            .map_err(|e| format!("{}: {e}", password_file.display()))?;
+        let seen = read_rules(&fetch_rules(grafana, password.trim())?)?;
+        self.drop_ended(&seen)
     }
 
     fn token(&self) -> Result<String, Refusal> {
@@ -471,6 +565,19 @@ pub fn serve(cfg: &dyn Fn(&str) -> Result<String, String>) -> Result<(), String>
         dir("SPIRA_RUN")?.join(STATE_FILE),
         dir("SPIRA_METRICS_DATA")?.join(CREDENTIAL_FILE),
     )?);
+    let grafana = cfg(GRAFANA_ADDR_KEY)?;
+    if !grafana.trim().is_empty() {
+        let password = dir("SPIRA_METRICS_DATA")?.join(GRAFANA_CREDENTIAL_FILE);
+        let receiver = receiver.clone();
+        std::thread::spawn(move || loop {
+            match receiver.reconcile(grafana.trim(), &password) {
+                Ok(0) => {}
+                Ok(n) => eprintln!("grafana-alarms: {n} ended alarm(s) cleared"),
+                Err(e) => eprintln!("grafana-alarms: not reconciled: {e}"),
+            }
+            std::thread::sleep(RECONCILE_EVERY);
+        });
+    }
     let listener = TcpListener::bind(&addr).map_err(|e| format!("{ADDR_KEY}={addr}: {e}"))?;
     let bound = listener.local_addr().map_err(|e| e.to_string())?;
     println!("grafana-alarms: listening on {bound}");
@@ -588,6 +695,29 @@ mod tests {
         );
         assert!(why.contains("to 192.0.2.2:1"), "{why}");
         assert!(answers.borrow().is_empty());
+    }
+
+    fn rules(rule: Value) -> Value {
+        json!({"status": "success", "data": {"groups": [{"rules": [rule]}]}})
+    }
+
+    fn rule(state: &str, evaluated: &str) -> Value {
+        json!({"uid": "u", "labels": {RULE_LABEL: "r"}, "state": state, "lastEvaluation": evaluated})
+    }
+
+    #[test_id(tg9endx)]
+    #[test]
+    fn a_held_rule_is_ended_only_on_grafanas_word_that_it_is_not_firing() {
+        let mut held = Held::new();
+        apply(&mut held, &note("firing", "1970-01-01T00:01:00Z", "s"), 100);
+        let ended_by = |body: Value| ended(&held, &read_rules(&body).unwrap());
+        let now = "2026-12-20T00:00:00Z";
+
+        assert_eq!(ended_by(rules(rule("inactive", now))), ["r"]);
+        assert_eq!(ended_by(json!({"data": {"groups": []}})), ["r"]);
+        assert!(ended_by(rules(rule("firing", now))).is_empty());
+        assert!(ended_by(rules(rule("inactive", "0001-01-01T00:00:00Z"))).is_empty());
+        assert!(read_rules(&json!({"status": "error"})).is_err());
     }
 
     #[test_id(tn3ejkf)]
