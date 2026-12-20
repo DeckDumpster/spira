@@ -134,6 +134,7 @@ fn main() -> std::process::ExitCode {
                         | "count"
                         | "open"
                         | "seal"
+                        | "republish"
                         | "unseal"
                         | "close"
                         | "thread"

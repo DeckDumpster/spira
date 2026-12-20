@@ -27,6 +27,7 @@ cr — draw one related unit of code to review, weighted, rotated through kinds,
   cr seal --review <NNN> < seal.json
   cr finding --review <NNN> < finding.json
   cr findings --review <NNN> [--post]
+  cr republish
   cr unseal --review <NNN>
   cr close --review <NNN>
   cr thread --review <NNN> --thread <id>
@@ -79,6 +80,10 @@ count reads the home repository at its landing ref and prints the total of match
 the files matched and the files searched. Comment lines (// in .rs, # in .sh .toml .py) and
 SPIRA_CR_EXCLUDE paths are not counted. Sites are path:line: text, sorted, then `… <k> more`.
 
+republish moves each open review whose unit's files differ at the landing ref to that commit: the
+reader gets a new version of each changed file and a cover note naming the commits, and carries every
+comment with its line. A review whose unit is no longer drawn is closed with that reason.
+
 thread prints the thread's file and line range, the source around it, and every comment, read from the
 reader. reply posts stdin as a reply in that thread, not held, and prints the new comment's URL; an
 empty reply is refused.
@@ -108,6 +113,7 @@ enum Cmd {
     Count(CountArgs),
     Open(review::OpenArgs),
     Seal(u32),
+    Republish,
     Unseal(u32),
     Close(u32),
     Finding(u32),
@@ -117,11 +123,12 @@ enum Cmd {
     Status { json: bool },
 }
 
-const VERBS: [(&str, &[&str], &[&str]); 11] = [
+const VERBS: [(&str, &[&str], &[&str]); 12] = [
     ("pick", &["--aim", "--seed"], &["--json"]),
     ("count", &["--regex", "--path", "--limit"], &["--json"]),
     ("open", &["--count", "--aim", "--seed"], &["--scheduled"]),
     ("seal", &["--review"], &[]),
+    ("republish", &[], &[]),
     ("unseal", &["--review"], &[]),
     ("close", &["--review"], &[]),
     ("finding", &["--review"], &[]),
@@ -262,6 +269,7 @@ fn parse_verb(argv: &[String], first: Option<&str>) -> Result<Cmd, String> {
             })
         }
         "seal" => Cmd::Seal(review()?),
+        "republish" => Cmd::Republish,
         "unseal" => Cmd::Unseal(review()?),
         "close" => Cmd::Close(review()?),
         "finding" => Cmd::Finding(review()?),
@@ -329,6 +337,7 @@ pub fn run(argv: &[String], ports: &Ports) -> Outcome {
         Ok(Cmd::Pick(a)) => a,
         Ok(Cmd::Open(a)) => return review::open(&a, ports),
         Ok(Cmd::Seal(n)) => return review::seal(n, ports),
+        Ok(Cmd::Republish) => return crate::republish::republish(ports),
         Ok(Cmd::Unseal(n)) => return review::unseal(n, ports),
         Ok(Cmd::Close(n)) => return review::close(n, ports),
         Ok(Cmd::Finding(n)) => return findings::record_finding(n, ports),

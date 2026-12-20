@@ -238,7 +238,7 @@ from the snapshot and its saved state and requests `watch.publish`.
 | Watcher | Runs on | Condition or action | Topic |
 |---|---|---|---|
 | `deploy.verdict` | `forge.changed` push and check; the give-up time it armed | a deploy verdict per merge; a note to the operator on a failed deploy; the home repository's red daily acceptance run | `watch/deploy-verdict/<repo>` from a failed deploy or a red acceptance run until a later success |
-| `cr-cadence` | cadence | keeps one scheduled code review open; a review gone stale; opening the next failed | `watch/cr-cadence/cr-<n>`, `/all`, `/event` |
+| `cr-cadence` | cadence | keeps one scheduled code review open and republishes open ones after a landing; a review gone stale; opening or republishing failed | `watch/cr-cadence/cr-<n>`, `/all`, `/event` |
 | `margin-comments` | `margin.changed` | each reader comment is published on `review/<id>`; a publish unseals a code review | `watch/margin-comments/all` while the feed is unreachable past 3 minutes; `/event` for an act dropped after 20 tries |
 | `asks` | `planning/`, `lifecycle/`, cadence | an open question the store already settles | `watch/asks/<ask>-<hash>` |
 | `design-asks` | same | a design document in draft or review that no open question names | `watch/design-asks/all` |

@@ -18,6 +18,8 @@ The `Margin` trait is what callers hold:
 | `threads(collection)` | `GET /api/collections/<id>/threads` | Every thread, held ones included, following pagination |
 | `document_text(document, version)` | `GET /api/documents/<id>/versions/<n>` | The text of one version |
 | `close(collection)` | `PATCH /api/collections/<id>` | Set the state to `closed` |
+| `post_version(document, text)` | `POST /api/documents/<id>/versions` | Post a document's next version; the reader carries every thread onto it |
+| `amend(collection, cover, source)` | `PATCH /api/collections/<id>` | Replace the cover note and the source commit |
 
 Three implementations:
 
@@ -50,6 +52,8 @@ call timeout plus the hold. The feed is not a `Margin` method: `HttpMargin::chan
 request (`GET /api/changes?after=<n>&wait=<s>`) as data (URL, token, deadline) so a caller can send it over
 a transport of its own and hand the status and body to `ChangesRequest::reply`.
 
+A thread whose lines a later version changed or removed reads as `changed`; the reader keeps it at the nearest line.
+
 The reader identifies the document version a thread stands on by an internal version id. A `Resolver` turns
 that into a document id, version number and path: it checks the collection's current versions first and only
 lists a document's older versions when the id is not among them. Times arrive in seconds and are returned in
@@ -73,7 +77,7 @@ The caller decides what a failure means; `cr` prints the message and exit 1.
 ## How it is tested
 
 Unit tests in `src/http/tests.rs` replay a recorded session. `scenario::run` is one fixed sequence of calls
-(create a collection, hold a comment, reply, post a version with a request of its own, list threads, read texts, publish, read
+(create a collection, hold a comment, reply, post a version, list threads, read texts, publish, read
 changes, close). The `record_margin` example runs that sequence through a local recording proxy against a
 real reader and writes each request, status and reply to `fixtures/scenario.json`, never the bearer. The
 tests serve that fixture back and assert what each step returned, so the client is checked against the

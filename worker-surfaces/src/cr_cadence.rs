@@ -1,5 +1,5 @@
-//! `cr-cadence.observe` and `cr-cadence.open`: the review records and the epoch the next scheduled
-//! review is due, and staging that review with `cr`.
+//! `cr-cadence`'s effects: the review records and the epoch the next scheduled review is due, and
+//! staging that review and republishing open ones with `cr`.
 
 use deciders::cr_cadence;
 use task_kernel::world::World;
@@ -86,11 +86,21 @@ pub fn snapshot(world: &World, input: &str, now_ms: u64) -> Result<String, Strin
     serde_json::to_string(&observed(&reviews, due_at)).map_err(|e| e.to_string())
 }
 
-/// Stages the next scheduled review with `cr`; its stdout is the answer and its stderr the failure.
+/// Stages the next scheduled review.
 pub fn open() -> Result<String, String> {
+    run_cr(&["open", "--count", "1", "--scheduled"])
+}
+
+/// Moves each open review to the landing ref.
+pub fn republish() -> Result<String, String> {
+    run_cr(&["republish"])
+}
+
+/// Runs `cr`; its stdout is the answer and its stderr the failure.
+fn run_cr(args: &[&str]) -> Result<String, String> {
     let cr = spira_config::release_env::tool("cr")?;
     let out = spira_config::bounded::bounded_for(cr, &cr_cadence::OPEN_CALL_SECS.to_string())
-        .args(["open", "--count", "1", "--scheduled"])
+        .args(args)
         .output()
         .map_err(|e| format!("cr: {e}"))?;
     if out.status.success() {

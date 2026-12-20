@@ -59,23 +59,6 @@ fn feed(m: &HttpMargin) -> Result<Changes, String> {
     }
 }
 
-/// A second version of a document, which the client never posts: sent here so the recording holds one.
-fn revise(m: &HttpMargin, document: &str) -> Result<u64, String> {
-    let route = format!("/api/documents/{document}/versions"); // not a path: the reader's route
-    let token = m.changes_request(0, 0)?.token;
-    let reply = ureq::post(&format!("{}{route}", m.base))
-        .set("Authorization", &format!("Bearer {token}"))
-        .set("Content-Type", "application/json")
-        .send_string(&json!({ "text": SECOND }).to_string())
-        .map_err(|e| format!("POST {route}: {e}"))?
-        .into_string()
-        .map_err(|e| e.to_string())?;
-    let version: Value = serde_json::from_str(&reply).map_err(|e| e.to_string())?;
-    version["number"]
-        .as_u64()
-        .ok_or_else(|| format!("POST {route}: no version number in {reply}"))
-}
-
 pub fn run(m: &HttpMargin) -> Result<Seen, String> {
     let docs = [
         Doc {
@@ -120,7 +103,7 @@ pub fn run(m: &HttpMargin) -> Result<Seen, String> {
         .map(|d| d["version_id"].clone())
         .ok_or("the collection has no version_id")?;
     let agent_thread = m.thread(id, &held.thread)?;
-    let second_version = revise(m, &a)?;
+    let second_version = m.post_version(&a, SECOND)?;
     let his = json!({"version_id": first_version, "first_line": 1, "last_line": 1, "body": "his note on the first version"});
     browser(&m.base, "POST", &format!("/c/{id}/threads"), Some(&his))?; // not a path: the reader's route
     let all = m.threads(id)?;

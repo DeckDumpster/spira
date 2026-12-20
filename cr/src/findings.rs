@@ -386,6 +386,13 @@ enum Half {
 }
 
 impl Half {
+    fn label(self) -> &'static str {
+        match self {
+            Half::Lens => review::LENS_LABEL,
+            Half::Fresh => review::FRESH_LABEL,
+        }
+    }
+
     fn tag(self) -> &'static str {
         match self {
             Half::Lens => "lens",
@@ -399,6 +406,10 @@ struct Agreement {
     only_you: Vec<String>,
     only_concierge: Vec<(Half, Comment)>,
     his_comments: usize,
+    /// Sealed notes whose line a landing changed: shown, and not scored.
+    changed: Vec<(Half, Comment)>,
+    /// Those of them in the fresh half, numbered from 1 as `endorses` numbers them.
+    changed_fresh: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -418,17 +429,42 @@ fn agreement(ports: &Ports, r: &Review) -> Result<Agreement, String> {
         .into_iter()
         .map(|t| (t, false))
         .collect();
+    let mut held = match &r.collection {
+        Some(c) => ports.margin.threads(c)?,
+        None => Vec::new(),
+    };
     let mut out = Agreement {
         agreed: Vec::new(),
         only_you: Vec::new(),
         only_concierge: Vec::new(),
         his_comments: theirs.len(),
+        changed: Vec::new(),
+        changed_fresh: Vec::new(),
     };
-    let tagged = sealed
-        .lens
-        .into_iter()
-        .map(|c| (Half::Lens, c))
-        .chain(sealed.fresh.into_iter().map(|c| (Half::Fresh, c)));
+    let lens = sealed.lens.into_iter().map(|c| (Half::Lens, 0, c));
+    let fresh = sealed.fresh.into_iter().zip(1..);
+    let mut tagged = Vec::new();
+    for (half, number, mut c) in lens.chain(fresh.map(|(c, n)| (Half::Fresh, n, c))) {
+        // The reader moves a note's thread with its line; the sealed file keeps where it was written.
+        let posted = format!("{}{}", half.label(), c.body);
+        let at = held.iter().position(|t| {
+            t.anchor.path == c.path
+                && t.comments
+                    .first()
+                    .is_some_and(|f| f.by_agent() && f.body == posted)
+        });
+        if let Some(t) = at.map(|i| held.remove(i)) {
+            c.line = t.anchor.first;
+            if t.changed {
+                if half == Half::Fresh {
+                    out.changed_fresh.push(number);
+                }
+                out.changed.push((half, c));
+                continue;
+            }
+        }
+        tagged.push((half, c));
+    }
     for (half, c) in tagged {
         let here = i64::from(c.line);
         let hit = theirs
@@ -456,14 +492,18 @@ fn agreement(ports: &Ports, r: &Review) -> Result<Agreement, String> {
 }
 
 fn score(a: &Agreement, fresh_points: usize, rows: &[Finding]) -> Scores {
-    let mut endorsed: Vec<u32> = rows.iter().filter_map(|f| f.endorses).collect();
+    let mut endorsed: Vec<u32> = rows
+        .iter()
+        .filter_map(|f| f.endorses)
+        .filter(|n| !a.changed_fresh.contains(n))
+        .collect();
     endorsed.sort_unstable();
     endorsed.dedup();
     Scores {
         lens_predicted: a.agreed.iter().filter(|(h, _, _)| *h == Half::Lens).count(),
         his_comments: a.his_comments,
         fresh_endorsed: endorsed.len(),
-        fresh_points,
+        fresh_points: fresh_points.saturating_sub(a.changed_fresh.len()),
     }
 }
 
@@ -505,6 +545,18 @@ fn closeout(r: &Review, rows: &[Finding], a: &Agreement, sc: &Scores) -> String 
     }
     s.push_str("\n### Only the Concierge\n");
     for (half, c) in &a.only_concierge {
+        s.push_str(&format!(
+            "- {}:{} ({}) {}\n",
+            c.path,
+            c.line,
+            half.tag(),
+            c.body
+        ));
+    }
+    if !a.changed.is_empty() {
+        s.push_str("\n### On code that has since changed (not scored)\n");
+    }
+    for (half, c) in &a.changed {
         s.push_str(&format!(
             "- {}:{} ({}) {}\n",
             c.path,

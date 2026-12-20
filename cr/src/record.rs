@@ -46,6 +46,12 @@ pub struct Review {
     pub state: State,
     pub source_repo: String,
     pub source_sha: String,
+    /// The commit the review was first sealed at, once a landing has moved it on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_sha: Option<String>,
+    /// Why `cr` closed it, when it was not asked to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_reason: Option<String>,
     /// The reader's collection once sealed.
     #[serde(default)]
     pub collection: Option<String>,

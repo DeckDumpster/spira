@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use deciders::cr_cadence::{Carry, Decide, ReviewObs, Snapshot, NAME, OBSERVE, OPEN, STATE_TAG, STREAM};
+use deciders::cr_cadence::{Carry, Decide, ReviewObs, Snapshot, NAME, OBSERVE, OPEN, REPUBLISH, STATE_TAG, STREAM};
 use runtime::taskrig::TaskRig;
 use runtime::EventKind;
 
@@ -54,12 +54,12 @@ fn rig(observed: Arc<Mutex<String>>, open: Result<&'static str, &'static str>) -
 
 #[test_id(tv03g6n)]
 #[test]
-fn the_directory_alone_declares_the_two_requests_the_four_keys_and_no_period() {
+fn the_directory_alone_declares_the_three_requests_the_four_keys_and_no_period() {
     let (declared, _) = registered();
     assert_eq!((declared.name.as_str(), declared.stream_name().as_str()), (NAME, STREAM));
-    assert_eq!(declared.effects, [OBSERVE, OPEN]);
+    assert_eq!(declared.effects, [OBSERVE, OPEN, REPUBLISH]);
     assert_eq!(declared.period, None, "a task runs on a cause, not on a period");
-    assert!(declared.pools.is_empty(), "both requests run in the host pool, the default");
+    assert!(declared.pools.is_empty(), "every request runs in the host pool, the default");
     assert_eq!(declared.keys.len(), 4);
 }
 

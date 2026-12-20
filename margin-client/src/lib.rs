@@ -91,6 +91,9 @@ pub struct Thread {
     /// The document version the thread stands on.
     pub document: DocRef,
     pub anchor: Anchor,
+    /// The lines it was written on were changed or removed by a later version.
+    #[serde(default)]
+    pub changed: bool,
     pub comments: Vec<Comment>,
 }
 
@@ -122,6 +125,10 @@ pub trait Margin {
     fn threads(&self, collection: &str) -> Result<Vec<Thread>, String>;
     fn document_text(&self, document: &str, version: u64) -> Result<String, String>;
     fn close(&self, collection: &str) -> Result<(), String>;
+    /// The document's next version; the reader carries every thread onto it.
+    fn post_version(&self, document: &str, text: &str) -> Result<u64, String>;
+    /// Replaces the collection's cover note and the commit its documents came from.
+    fn amend(&self, collection: &str, cover: &str, source: &Source) -> Result<(), String>;
 }
 
 /// Stands in for a reader whose config is missing: every call is refused with the config's own words,
@@ -161,6 +168,12 @@ impl Margin for Unconfigured {
         Err(self.0.clone())
     }
     fn close(&self, _: &str) -> Result<(), String> {
+        Err(self.0.clone())
+    }
+    fn post_version(&self, _: &str, _: &str) -> Result<u64, String> {
+        Err(self.0.clone())
+    }
+    fn amend(&self, _: &str, _: &str, _: &Source) -> Result<(), String> {
         Err(self.0.clone())
     }
 }

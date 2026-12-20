@@ -638,3 +638,36 @@ fn a_failed_read_is_not_held_so_the_next_use_reads_again() {
     std::fs::write(&file, TOKEN).unwrap();
     assert_eq!(m.changes_request(0, 0).unwrap().token, TOKEN);
 }
+
+#[test_id(ttt66zf)]
+#[test]
+fn an_amend_patches_the_cover_and_source_and_a_thread_carried_off_its_lines_reads_as_changed() {
+    let dir = TempDir::new("margin-amend");
+    let src = Source {
+        repository: "https://github.com/acme/demo".into(),
+        commit: "c0ffee".into(),
+    };
+    let body = serde_json::json!({"cover_note": "new cover", "source": {"repository": "https://github.com/acme/demo", "commit": "c0ffee"}});
+    let states = ["placed", "removed", "text_changed"];
+    let items: Vec<String> = states
+        .iter()
+        .map(|s| thread_json(s, 7).replacen('{', &format!(r#"{{"carry_state":"{s}","#), 1))
+        .collect();
+    let listing = format!(r#"{{"items":[{}],"next":null}}"#, items.join(","));
+    let (base, served) = replay(vec![
+        exchange("PATCH", "/api/collections/c1", "", body, "{}"), // not a path: the reader's route
+        exchange(
+            "GET",
+            "/api/collections/c1/threads",
+            "limit=200",
+            Value::Null,
+            &listing,
+        ), // not a path: the reader's route
+        exchange("GET", "/api/collections/c1", "", Value::Null, ONE_DOC), // not a path: the reader's route
+    ]);
+    let m = client(&dir, &base);
+    m.amend("c1", "new cover", &src).unwrap();
+    let changed: Vec<bool> = m.threads("c1").unwrap().iter().map(|t| t.changed).collect();
+    assert_eq!(changed, [false, true, true]);
+    assert_eq!(served.join().unwrap().0, Vec::<String>::new());
+}

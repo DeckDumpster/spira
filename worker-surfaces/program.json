@@ -10,6 +10,7 @@
     "margin.publish",
     "cr-cadence.observe",
     "cr-cadence.open",
+    "cr-cadence.republish",
     "mail.wake.observe",
     "mail.wake.wake",
     "cockpit.ensure.observe",

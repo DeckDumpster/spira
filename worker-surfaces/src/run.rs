@@ -81,6 +81,9 @@ pub const TABLE: &[(&str, Runner)] = &[
     (deciders::cr_cadence::OPEN, |_, _, _| {
         crate::cr_cadence::open()
     }),
+    (deciders::cr_cadence::REPUBLISH, |_, _, _| {
+        crate::cr_cadence::republish()
+    }),
     (deciders::mail_wake::OBSERVE, |env, input, _| {
         mail_wake::observe(input, now(env))
     }),
