@@ -30,6 +30,7 @@ pub mod manifest;
 pub mod operator_links;
 pub mod orchestrate;
 pub mod planned_units;
+pub mod retired_lane;
 pub mod retired_persona;
 pub mod round_records;
 pub mod seed_instance;

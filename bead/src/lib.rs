@@ -31,7 +31,7 @@ pub use drafts::{
     HARNESS_SUBMIT_NOTE,
 };
 
-use spira_config::convert::{repo_sections, ConvertWarnings};
+use spira_config::convert::{repo_sections_lenient, ConvertWarnings};
 use spira_config::{Lane, RepoSection};
 
 // ---------------------------------------------------------------------------------------
@@ -40,13 +40,16 @@ use spira_config::{Lane, RepoSection};
 // "Decisions"). `repos_by_name` is this crate's one entry point onto it.
 // ---------------------------------------------------------------------------------------
 
-/// Every `[repo.<name>]` the map's text converts to, keyed by name. A row whose `lanes`
-/// column names an unrecognised mode or lane token makes the whole map unusable — every
-/// `--repo` then reads as unmapped, which is the fail-closed reading (a map spira-config
-/// itself refuses to trust is not a map this crate should trust a subset of either).
+/// Every `[repo.<name>]` the map's text converts to, keyed by name. A lane value this
+/// release does not know is dropped from its row with a warning on stderr; the row and every
+/// other row stay.
 pub fn repos_by_name(map_text: &str) -> BTreeMap<String, RepoSection> {
     let mut warnings = ConvertWarnings::default();
-    repo_sections(map_text, &mut warnings).unwrap_or_default()
+    let repos = repo_sections_lenient(map_text, &mut warnings);
+    for w in &warnings.0 {
+        eprintln!("bead: {w}");
+    }
+    repos
 }
 
 /// A raw `RUNE_LABELS`/lane token, read into the typed vocabulary — `None` when it names
@@ -1324,11 +1327,19 @@ mod tests {
 
     #[test_id(tfarpoq)]
     #[test]
-    fn repos_by_name_empty_map_when_any_row_names_an_unknown_lane() {
-        // Fail closed (DESIGN.md "Observed but preserved"): one bad row makes every repo
-        // read as unmapped, rather than only the row that named the bad lane.
-        let map = "good | /tmp/g | push | origin/main | | true | plan\nbad  | /tmp/b | push | origin/main | | true | not-a-lane\n";
-        assert!(repos_by_name(map).is_empty());
+    fn repos_by_name_keeps_a_row_naming_an_unknown_lane() {
+        let map = "good | /tmp/g | push | origin/main | | true | plan\nbad  | /tmp/b | push | origin/main | | true | plan,groom,spike\n";
+        let repos = repos_by_name(map);
+        assert_eq!(
+            repos.keys().cloned().collect::<Vec<_>>(),
+            vec!["bad", "good"]
+        );
+        assert_eq!(repos["good"].lanes, vec![Lane::Plan]);
+        assert_eq!(repos["bad"].lanes, vec![Lane::Plan, Lane::Spike]);
+        let mut w = ConvertWarnings::default();
+        repo_sections_lenient(map, &mut w);
+        assert_eq!(w.0.len(), 1);
+        assert!(w.0[0].starts_with("repo.bad.lanes[1]: unknown value \"groom\""));
     }
 
     #[test_id(tlpqv03)]
