@@ -49,7 +49,7 @@ groups:
               instant: true
               expr: |-
                 ((sum by (bead, rune) (count_over_time(spira_tsd_value{tsd_family="dwarf-session",tsd_field="rc"}[24h]))
-                  unless on (bead) sum by (bead) (count_over_time(spira_tsd_value{tsd_family="dwarf-session",tsd_field="rc",status=~"submitted|closed"}[24h])))
+                  unless on (bead) sum by (bead) (count_over_time(spira_tsd_value{tsd_family="dwarf-session",tsd_field="rc",status=~"submitted|closed|decision-blocked|operator-wait|handed-on"}[24h])))
                   unless on (bead) (sum by (bead) (count_over_time(spira_tsd_value{tsd_family="dwarf-session",tsd_field="rc",status="timeout"}[24h])) > 1))
                 unless on (bead) label_replace(sum by (key) (count_over_time(spira_tsd_value{tsd_family="bead-stage",tsd_field="seq",machine="bead",applied="true",to_state=~"LANDED|SUPERSEDED|DROPPED|DONE"}[24h])), "bead", "$1", "key", "(.+)")
           - refId: C
