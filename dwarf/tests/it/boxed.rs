@@ -685,19 +685,10 @@ fn declaring(rows: &[(&str, &str)], scripts: &[(&str, &str)]) -> String {
     command
 }
 
-#[test_id(tt1b13m)]
-#[test]
-#[ignore = "needs nested containers"]
-fn a_boxed_sessions_declared_checks_run_confined_and_a_green_submit_is_relayed_once() {
-    require_backend();
-    let (rig, _image) = confined_rig();
-    // Landed before the session, so the branch edits no contract file.
-    let landed = declaring(
-        &[("mark", "sh mark.sh")],
-        &[("mark.sh", "touch checks-ran; echo row-output")],
-    );
+/// Runs `commands` on the host in the worktree and lands the result, so the session's branch edits no contract file.
+fn land(rig: &Rig, commands: &str) {
     let sh = Command::new(system_paths::BIN_BASH)
-        .args(["-ec", &landed])
+        .args(["-ec", commands])
         .current_dir(&rig.work)
         .envs(["AUTHOR", "COMMITTER"].map(|w| (format!("GIT_{w}_NAME"), "t")))
         .envs(["AUTHOR", "COMMITTER"].map(|w| (format!("GIT_{w}_EMAIL"), "t@t")))
@@ -705,6 +696,21 @@ fn a_boxed_sessions_declared_checks_run_confined_and_a_green_submit_is_relayed_o
         .unwrap();
     assert!(sh.success());
     git(&rig.repo, &["merge", "-q", "--ff-only", BRANCH]);
+}
+
+#[test_id(tt1b13m)]
+#[test]
+#[ignore = "needs nested containers"]
+fn a_boxed_sessions_declared_checks_run_confined_and_a_green_submit_is_relayed_once() {
+    require_backend();
+    let (rig, _image) = confined_rig();
+    land(
+        &rig,
+        &declaring(
+            &[("mark", "sh mark.sh")],
+            &[("mark.sh", "touch checks-ran; echo row-output")],
+        ),
+    );
     let log = rig.run_in_box(
         "echo more >> a.txt; git commit -qam more
          work checks; echo checked=$?
@@ -862,12 +868,13 @@ fn a_repository_with_no_check_policy_runs_its_checks_in_the_boxs_own_toolchain()
     require_backend();
     let rig = Rig::new();
     rig.declare(None);
-    let log = rig.run_in_box(&format!(
-        "{}work checks; echo checked=$?
+    land(&rig, &declaring(&[("mark", "echo row-output")], &[]));
+    let log = rig.run_in_box(
+        "echo more >> a.txt; git commit -qam more
+         work checks; echo checked=$?
          work submit; echo submitted=$?
          work review --base HEAD --timeout 1 >/dev/null 2>&1; ls $SPIRA_RELEASE/spira",
-        declaring(&[("mark", "echo row-output")], &[])
-    ));
+    );
     assert!(log.contains("checked=0"), "{log}");
     assert!(log.contains("submitted=0"), "{log}");
     assert!(log.contains("row-output"), "{log}");
