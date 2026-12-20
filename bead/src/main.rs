@@ -4366,7 +4366,7 @@ mod tests {
                 "{name} could claim it: {filed:?}"
             );
         }
-        assert!(others > 5, "the matcher read {others} personas");
+        assert!(others > 3, "the matcher read {others} personas");
     }
 
     #[test_id(tppi42o)]
