@@ -263,3 +263,27 @@ impl Confined {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spira_test_id::test_id;
+
+    #[test_id(tq4v8nz)]
+    #[test]
+    fn the_toolbox_root_holds_each_mount_point_and_a_root_only_passwd() {
+        let d = testkit::TempDir::new("confined-root");
+        let tools = Toolbox {
+            dirs: vec![PathBuf::from("opt/tools")],
+            mounts: vec![(PathBuf::from("reg"), "cache/registry".into())],
+            env: Vec::new(),
+        };
+        lay_root(&d.join("root"), &tools).unwrap();
+        let root = d.join("root");
+        for dir in ["tmp", "work", "opt/tools", "cache/registry"] {
+            assert!(root.join(dir).is_dir(), "{dir}");
+        }
+        let passwd = std::fs::read_to_string(root.join("etc/passwd")).unwrap();
+        assert!(passwd.starts_with("root:x:0:0:"), "{passwd}");
+    }
+}

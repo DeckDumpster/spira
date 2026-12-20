@@ -646,7 +646,7 @@ struct HostTools {
     env_bin: PathBuf,
     work: PathBuf,
     registry: PathBuf,
-    toml_registry: PathBuf,
+    toml_registry: Option<PathBuf>,
 }
 
 impl HostTools {
@@ -670,11 +670,9 @@ impl HostTools {
             .map(PathBuf::from)
             .ok_or_else(|| format!("{} is unset: no config registry", env_names::RELEASE))?;
         let registry = release.join("spira/conf.d");
-        let toml_registry = release.join("spira/conf.toml.d");
-        for r in [&registry, &toml_registry] {
-            if !r.is_dir() {
-                return Err(format!("{} holds no config registry", r.display()));
-            }
+        let toml_registry = Some(release.join("spira/conf.toml.d")).filter(|r| r.is_dir());
+        if !registry.is_dir() {
+            return Err(format!("{} holds no config registry", registry.display()));
         }
         Ok(HostTools {
             cargo_bin: Path::new(home).join(".cargo/bin"),
@@ -751,11 +749,9 @@ fn mounts(tree: &Tree, bx: &BoxSpec, host: &HostTools) -> Result<Mounts, String>
     m.add(&bx.state.join("status"), STATUS, "rw");
     m.add(&bx.state.join("mail"), MAIL, "rw");
     m.add(&host.registry, &format!("{RELEASE}/spira/conf.d"), "ro");
-    m.add(
-        &host.toml_registry,
-        &format!("{RELEASE}/spira/conf.toml.d"),
-        "ro",
-    );
+    if let Some(r) = &host.toml_registry {
+        m.add(r, &format!("{RELEASE}/spira/conf.toml.d"), "ro");
+    }
     m.add(&host.work, BIN_WORK, "ro");
     m.add(&bx.init, INIT, "ro");
     shim_shells(&mut m, &bx.init)?;

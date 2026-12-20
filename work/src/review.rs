@@ -42,6 +42,20 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(out)
 }
 
+#[cfg(test)]
+mod base_tests {
+    use super::*;
+    use spira_test_id::test_id;
+
+    #[test_id(tb2k9wd)]
+    #[test]
+    fn no_base_flag_leaves_the_base_to_the_repositorys_landing_ref() {
+        assert_eq!(parse_args(&[]).unwrap().base, None);
+        let named = parse_args(&["--base".to_string(), "x".to_string()]).unwrap();
+        assert_eq!(named.base.as_deref(), Some("x"));
+    }
+}
+
 pub fn input(item: &str, diff: &str) -> String {
     format!(
         "## Work item\n\n{}\n\n## Diff\n\n{}\n",
