@@ -482,8 +482,10 @@ const SIGN_IN_FAILURES: [&str; 3] = [
     "not logged in",
 ];
 
-/// Whether the session did nothing but report that its tool is not signed in: any call or
-/// other work makes the words ordinary talk.
+const SIGN_IN_FAILURE_MAX_LEN: usize = 200;
+
+/// Whether the session did nothing but report that its tool is not signed in: any call, or
+/// more than a line or two of words, makes the phrase ordinary talk.
 pub fn sign_in_failed(saga: &[Entry]) -> bool {
     let worked = saga
         .iter()
@@ -492,9 +494,11 @@ pub fn sign_in_failed(saga: &[Entry]) -> bool {
         Body::TurnEnded { detail, .. } => detail.value().map(String::as_str),
         _ => None,
     }));
+    let words: Vec<String> = words.map(str::to_lowercase).collect();
     !worked
+        && words.iter().map(String::len).sum::<usize>() <= SIGN_IN_FAILURE_MAX_LEN
         && words
-            .map(str::to_lowercase)
+            .iter()
             .any(|t| SIGN_IN_FAILURES.iter().any(|m| t.contains(m)))
 }
 
@@ -1265,6 +1269,11 @@ mod tests {
         )));
         assert!(sign_in_failed(&said("Not logged in · Please run /login")));
         assert!(!sign_in_failed(&said("Fixed the retry; tests pass.")));
+        let talk = format!(
+            "The page says not logged in when the cookie lapses. {}",
+            "I reworked the session handling and added tests. ".repeat(6)
+        );
+        assert!(!sign_in_failed(&said(&talk)));
         let worked = entries(&[
             saga::make::call("c1", "bash", serde_json::json!({})),
             saga::make::said("Not logged in · Please run /login"),

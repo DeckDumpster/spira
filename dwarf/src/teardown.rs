@@ -923,7 +923,13 @@ impl Run<'_> {
                     &self.conf.capacity_pause(),
                     &entry,
                     &crate::util::iso_utc(self.now()),
-                );
+                )
+                .unwrap_or_else(|e| {
+                    self.log(&format!(
+                        "{f}: {entry} could not be marked out of rotation: {e}"
+                    ));
+                    true
+                });
                 if first {
                     self.alert_sign_in(&entry);
                 }

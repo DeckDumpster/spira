@@ -5809,6 +5809,10 @@ pub(crate) mod verdict_run {
             .filter(|(p, a, _)| p == "spira-lc" && a.get(2).map(String::as_str) == Some("signin"))
             .count();
         assert_eq!(disposition, 2, "each failed start is marked refundable");
+        assert!(
+            lifecycle::bead::DispositionStatus::from_str("signin").is_some(),
+            "the string teardown sends is a disposition the machine takes"
+        );
         let mails: Vec<_> = calls
             .iter()
             .filter(|(p, a, _)| p == "env" && a.contains(&"mail".to_string()))
@@ -5841,6 +5845,35 @@ pub(crate) mod verdict_run {
         ));
         assert!(crate::signed_out::clear(&default, &entry.to_string()));
         assert!(crate::restrict::sign_in_open("builder", entry, &default, 0));
+    }
+
+    #[test_id(tsg5a2k)]
+    #[test]
+    fn the_only_listed_sign_in_being_out_refuses_the_start_and_names_the_clear_command() {
+        let dir = testkit::TempDir::new("dwarf-sign-in-all-out");
+        let default = dir.path().join("capacity-pause");
+        let entry = SignInEntry {
+            tool: spira_config::CLAUDE_TOOL.into(),
+            path: "accounts/builder".into(),
+        };
+        assert!(crate::signed_out::set(&default, &entry, "t").unwrap());
+        let refused = crate::restrict::sign_in_checked(
+            "builder",
+            "",
+            std::slice::from_ref(&entry),
+            dir.path(),
+            &default,
+            0,
+            None,
+            false,
+        )
+        .err()
+        .expect("refused");
+        assert!(
+            refused.text.contains(&format!("sign-in-clear {entry}")),
+            "{}",
+            refused.text
+        );
     }
 
     #[test_id(tsg1n0u)]

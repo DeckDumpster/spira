@@ -68,7 +68,7 @@ pub fn run(conf: &Conf, exec: &dyn Exec, now: i64, args: &[String]) -> i32 {
     let verb = args.first().map(String::as_str).unwrap_or("");
     let needs_account = !matches!(
         verb,
-        "pause-clear" | "pauses" | crate::signed_out::CLEAR_VERB | "sign-ins-out"
+        "pause-clear" | "pauses" | crate::signed_out::CLEAR_VERB
     );
     let who = match rune
         .as_deref()
@@ -196,12 +196,6 @@ pub fn run(conf: &Conf, exec: &dyn Exec, now: i64, args: &[String]) -> i32 {
                 eprintln!("dwarf capacity: {entry} is not out of rotation");
                 1
             }
-        }
-        "sign-ins-out" => {
-            for e in crate::signed_out::listed(&default) {
-                println!("{e}");
-            }
-            0
         }
         "reset-at" => {
             let Some(logf) = args.get(1) else {

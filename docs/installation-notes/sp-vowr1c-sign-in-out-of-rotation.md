@@ -7,4 +7,4 @@ There is no timed expiry. After signing in again, put it back:
 
     dwarf capacity sign-in-clear <tool>:<sign-in>
 
-`dwarf capacity sign-ins-out` lists the entries out. The lifecycle machine gains a `signin` disposition.
+The lifecycle machine gains a `signin` disposition.
