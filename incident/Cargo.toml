@@ -37,6 +37,7 @@ runtime = { path = "../runtime" }
 reconciler-engine = { path = "../reconciler-engine" }
 spira-desired-state = { path = "../desired-state" }
 spira-world = { path = "../spira-world" }
+base64 = "0.22"
 ureq = { version = "2", default-features = false, features = ["tls"] }
 
 [[bin]]

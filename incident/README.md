@@ -62,6 +62,8 @@ Topics: `alarm/<reference>`, retained, value `{text, since, at}`.
 state, since, at, runbook}`; `runbook` is the SOP slug the rule's annotation names (`sop show <runbook>`), `state` is `firing`, `since` is when the rule began firing. A rule firing for several
 label sets holds one value whose `summary` joins each set's, and is cleared when the last one resolves. A
 summary is frozen when its set is first seen, so a repeat changes nothing.
+A held rule is also cleared, with its entry in `grafana-alarms.json`, once Grafana's rule list (read at start
+and each minute) omits it or shows it evaluated and not firing; Grafana unreachable or not yet evaluated keeps it.
 
 `grafana-alarms` listens on `SPIRA_METRICS_ALARM_ADDR` (`auto:PORT` or `ip:port`, never a wildcard) and
 takes only posts carrying the bearer token in `<SPIRA_METRICS_DATA>/grafana-alarm.credential`, which
