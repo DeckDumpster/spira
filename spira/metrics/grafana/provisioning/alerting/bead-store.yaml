@@ -76,7 +76,7 @@ groups:
             model:
               refId: A
               instant: true
-              expr: (time() - last_over_time(spira_store_unit_down_since[15m]) > 300 and last_over_time(spira_store_unit_down_since[15m]) > 0) and on (unit) (last_over_time(spira_store_unit_stopped[15m]) == 0)
+              expr: (time() - max by (unit) (last_over_time(spira_store_unit_down_since[15m])) > 300 and max by (unit) (last_over_time(spira_store_unit_down_since[15m])) > 0) and on (unit) (max by (unit) (last_over_time(spira_store_unit_stopped[15m])) == 0)
           - refId: C
             datasourceUid: __expr__
             model:
@@ -105,7 +105,7 @@ groups:
             model:
               refId: A
               instant: true
-              expr: last_over_time(spira_store_unit_stopped[15m]) == 1
+              expr: max by (unit) (last_over_time(spira_store_unit_stopped[15m])) == 1
           - refId: C
             datasourceUid: __expr__
             model:
