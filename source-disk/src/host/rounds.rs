@@ -9,6 +9,7 @@ use worker_git::batcher_local::{self as bl, RoundDrive};
 use crate::sentinel::Env;
 
 pub const SERIES: &str = "spira_round_undriven_since";
+pub const FORGE_SERIES: &str = "spira_forge_batch_undriven_since";
 
 /// Whether a batch's certify lock is held, and when its latest drive began (seconds).
 pub type Certify<'a> = &'a dyn Fn(&str, &str) -> (bool, Option<u64>);
@@ -29,7 +30,7 @@ pub fn undriven(repos: &[String], reads: &Reads, now: u64) -> Vec<(String, u64)>
         .filter_map(|repo| {
             let open = (reads.rounds)(repo).ok()?;
             let mut drives = vec![];
-            for r in open {
+            for r in open.into_iter().filter(|r| r.forge_pr.is_none()) {
                 let (held, certify_started) = (reads.certify)(repo, &r.id);
                 let (live, recert_started) = bl::recert_driver(Some(reads.units), &r.id).ok()?;
                 drives.push(RoundDrive {
@@ -42,6 +43,38 @@ pub fn undriven(repos: &[String], reads: &Reads, now: u64) -> Vec<(String, u64)>
             Some((repo.clone(), bl::undriven_since(now, paused, &drives)))
         })
         .collect()
+}
+
+/// Each forge batch's open time, by repository and pull request; a repository whose rounds could not be read is absent.
+pub fn forge_undriven(repos: &[String], reads: &Reads, now: u64) -> Vec<(String, String, u64)> {
+    repos
+        .iter()
+        .filter_map(|repo| Some((repo, (reads.rounds)(repo).ok()?)))
+        .flat_map(|(repo, open)| {
+            open.into_iter().filter_map(move |r| {
+                Some((repo.clone(), r.forge_pr?, now.saturating_sub(r.age_secs)))
+            })
+        })
+        .collect()
+}
+
+/// Pushes the forge batches' series; the alert rule reads it against the forge's own run wait.
+pub fn push_forge(sink: &MetricsSink, since: &[(String, String, u64)], at: std::time::SystemTime) {
+    let series: Vec<Series> = since
+        .iter()
+        .map(|(repo, pr, t)| Series {
+            name: FORGE_SERIES.into(),
+            value: *t as f64,
+            labels: vec![("repo".into(), repo.clone()), ("pr".into(), pr.clone())],
+            at,
+        })
+        .collect();
+    if series.is_empty() {
+        return;
+    }
+    if let Err(e) = sink.try_push_series(&series) {
+        eprintln!("source-disk: {FORGE_SERIES}: {e}"); // loop-safe: no event loop here
+    }
 }
 
 /// Pushes the series, fire-and-forget: a failed push is said and the pass goes on.
@@ -100,11 +133,9 @@ pub fn push_undriven(env: &Env) {
     };
     let now = spira_config::vtime::now_epoch();
     let sink = spira_otel::metrics::sink_for(Some(&endpoint), crate::NAME);
-    push(
-        &sink,
-        &undriven(&repos, &reads, now),
-        std::time::SystemTime::now(),
-    );
+    let at = std::time::SystemTime::now();
+    push(&sink, &undriven(&repos, &reads, now), at);
+    push_forge(&sink, &forge_undriven(&repos, &reads, now), at);
 }
 
 #[cfg(test)]
@@ -195,6 +226,31 @@ mod tests {
         std::fs::create_dir_all(files.pause_file().parent().unwrap()).unwrap();
         std::fs::write(files.pause_file(), "red\n").unwrap();
         assert_eq!(seen(&c, c.units.as_ref())["one"], at(NOW), "paused");
+    }
+
+    #[test_id(tfb7q2m)]
+    #[test]
+    fn a_forge_batch_is_pushed_by_pull_request_and_is_no_local_round() {
+        let c = case();
+        let reads = Reads {
+            run: c.dir.path(),
+            rounds: &|_| {
+                Ok(vec![batcher_cut::io::OpenRound {
+                    id: "b9".into(),
+                    forge_pr: Some("938".into()),
+                    age_secs: 3_000,
+                    ..Default::default()
+                }])
+            },
+            certify: &|_, _| (false, None),
+            units: c.units.as_ref(),
+        };
+        let repos = ["one".to_string()];
+        assert_eq!(undriven(&repos, &reads, NOW), vec![("one".into(), NOW)]);
+        assert_eq!(
+            forge_undriven(&repos, &reads, NOW),
+            vec![("one".into(), "938".into(), OPENED)]
+        );
     }
 
     #[test_id(tr03um0)]

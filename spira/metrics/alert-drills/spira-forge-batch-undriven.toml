@@ -1,0 +1,4 @@
+# The value is the batch's open time: any time long past is a batch open past the bound.
+samples = [
+    { series = 'spira_forge_batch_undriven_since{repo="drill",pr="7"}', value = 1, age = 40 },
+]

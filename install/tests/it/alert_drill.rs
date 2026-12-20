@@ -348,6 +348,11 @@ impl Set<'_> {
         }
     }
 
+    /// The rule's summary template, unrendered.
+    fn summary(&self, uid: &str) -> &str {
+        &self.drill.rules[uid].summary
+    }
+
     /// The rule's summary as Grafana renders it for a page raised on missing data: the rule's own
     /// labels and no value for any query.
     fn missing_page(&self, uid: &str) -> String {

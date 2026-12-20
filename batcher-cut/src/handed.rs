@@ -177,6 +177,7 @@ fn open_round_of(row: &Value, now: u64) -> Option<OpenRound> {
     };
     Some(OpenRound {
         id: row["batch_id"].as_str()?.to_string(),
+        forge_pr: None,
         members,
         tips,
         head: own("head", "head"),

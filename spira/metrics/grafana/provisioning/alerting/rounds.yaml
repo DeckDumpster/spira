@@ -34,6 +34,35 @@ groups:
         annotations:
           summary: 'A round of {{ $labels.repo }} has had no driver for {{ printf "%.0f" $values.A.Value }}s, so run release round-recert --batch <batch> --repo {{ $labels.repo }}'
           runbook: sop-round-open-undriven
+      - uid: spira-forge-batch-undriven
+        title: A forge batch has no CI run in progress and no verdict
+        condition: C
+        noDataState: OK
+        execErrState: OK
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: 'max by (repo, pr) (time() - spira_forge_batch_undriven_since unless on (repo) spira_forge_batch_wait_since{wait="ci_run"})'
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [1200] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-forge-batch-undriven
+          spira_escalate_after: 1h
+        annotations:
+          summary: 'The forge batch of {{ $labels.repo }}, pull request #{{ $labels.pr }}, has no CI run in progress and no verdict after {{ printf "%.0f" $values.A.Value }}s, so run queue step {{ $labels.repo }} and, if it settles nothing, queue abandon {{ $labels.repo }} --reason <why> to re-cut it'
+          runbook: sop-round-open-undriven
       - uid: spira-round-open-undriven-no-series
         title: The sentinel has stopped pushing how long a round has been undriven
         condition: C
