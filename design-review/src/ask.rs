@@ -63,11 +63,13 @@ fn mailer(ports: &Ports) -> Result<&Mailer, String> {
 /// The ids of the open design asks for `page`.
 fn open_for(page: &str, text: &str, ports: &Ports) -> Result<Vec<String>, String> {
     let label = &mailer(ports)?.env.ask_label;
+    let [flag, live] = spira_config::nonwork::status_args(
+        spira_config::nonwork::Kind::Ask,
+        spira_config::nonwork::Which::Live,
+    );
     let printed = store_call(
         ports,
-        &[
-            "plan", "items", "--label", label, "--status", "open", "--full",
-        ],
+        &["plan", "items", "--label", label, &flag, &live, "--full"],
     )?;
     let urls = artifact_urls(text);
     Ok(open_asks(&printed)?
