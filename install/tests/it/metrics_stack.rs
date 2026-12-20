@@ -1171,7 +1171,7 @@ pub(crate) fn provisioned_rules() -> std::collections::BTreeMap<String, serde_ya
 }
 
 const LIVENESS_LABEL: &str = "spira_liveness";
-/// A rule `<uid>-no-series` pages on its series' absence for the rule `<uid>`, which shares its runbook.
+/// A rule `<uid>-no-series` pages on its series' absence for the rule `<uid>`; where it names its own runbook, that runbook has one owner.
 const MISSING_SUFFIX: &str = "-no-series";
 
 /// The seconds of a `for` written as whole numbers and unit letters; none for one it cannot read.

@@ -7,6 +7,7 @@
 extern crate spira_test_id;
 mod cli;
 pub mod dbus;
+mod store_unit;
 mod timers;
 pub mod watch;
 

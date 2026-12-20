@@ -1,5 +1,6 @@
 //! The `unit-run` program's verbs.
 
+use crate::store_unit;
 use crate::timers;
 use crate::watch;
 use crate::{
@@ -228,6 +229,7 @@ struct Watcher {
     triggers: Triggers<'static>,
     metrics: spira_otel::metrics::MetricsSink,
     instance: String,
+    store_unit: String,
     marked_at: u64,
     ends: Ends,
     /// The installed timers whose next elapse is pushed on each run end.
@@ -245,7 +247,7 @@ impl Watcher {
         conn: crate::dbus::Conn,
         endpoint: Option<&str>,
         family: &str,
-        instance: &str,
+        (instance, store_unit): (&str, &str),
         (resume, marks): (&[serde_json::Value], &[serde_json::Value]),
         proc: &'static dyn Proc,
         ends: Ends,
@@ -270,6 +272,7 @@ impl Watcher {
                 Duration::from_secs(2),
             ),
             instance: instance.into(),
+            store_unit: store_unit.into(),
             marked_at: spira_config::vtime::now_epoch(),
             ends,
             timers: spira_config::unit::shipped_timers(instance),
@@ -283,6 +286,7 @@ impl Watcher {
         w.record_all(gone);
         w.mark_starts();
         w.flush();
+        w.push_state();
         Ok(w)
     }
 
@@ -313,14 +317,14 @@ impl Watcher {
         }
         // Once a batch: a catch-up of many runs would push the same reading many times.
         if recorded {
-            self.push_timers();
+            self.push_state();
         }
     }
 
-    /// One post, so a stalled store costs one deadline however many timers there are.
-    fn push_timers(&mut self) {
+    /// One post, so a stalled store costs one deadline however many series there are.
+    fn push_state(&mut self) {
         let at = std::time::SystemTime::now();
-        let series: Vec<_> = timers::next_elapses(&mut self.conn, &self.timers, (self.clock)())
+        let mut series: Vec<_> = timers::next_elapses(&mut self.conn, &self.timers, (self.clock)())
             .into_iter()
             .map(|(unit, value)| spira_otel::metrics::Series {
                 name: "spira_timer_next_elapse_at".into(),
@@ -329,8 +333,11 @@ impl Watcher {
                 at,
             })
             .collect();
+        if let Some(r) = store_unit::read(&mut self.conn, &self.store_unit) {
+            series.extend(store_unit::series(&self.store_unit, &r, at));
+        }
         if !series.is_empty() {
-            // Fire-and-forget: the next run end reads and sends them again.
+            // Fire-and-forget: the next push reads the state anew and sends it again.
             let _ = self.metrics.try_push_series(&series);
         }
     }
@@ -388,6 +395,9 @@ impl Watcher {
         if let Some(unit) = stepped.gone {
             self.ends.withdraw(&unit);
         }
+        if stepped.active_changed.as_deref() == Some(self.store_unit.as_str()) {
+            self.push_state();
+        }
         let now = spira_config::vtime::now_epoch();
         if now.saturating_sub(self.marked_at) >= MARK_REFRESH_SECS {
             self.tracker.reannounce();
@@ -411,13 +421,14 @@ fn watch_cmd(family: &str) -> Result<(), String> {
     let now = spira_config::vtime::now_epoch();
     let resume = resume_rows(endpoint.as_deref(), family, now);
     let marks = resume_rows(endpoint.as_deref(), &started_family(family), now);
+    let store_unit = spira_config::process::cfg("SPIRA_DOLT_UNIT")?;
     let conn = crate::dbus::Conn::connect(&crate::dbus::bus_path()?)?;
     let bus = spira_pub::Publisher::new("unit-run").map_err(|e| e.to_string())?;
     let mut w = Watcher::begin(
         conn,
         endpoint.as_deref(),
         family,
-        &instance,
+        (&instance, &store_unit),
         (&resume, &marks),
         &Spawn,
         Ends::new(Some(bus)),
@@ -454,6 +465,7 @@ fn ensure_accounting(dir: Option<String>) -> Result<(), String> {
 /// Every config key `watch` reads.
 const KEYS: &[&str] = &[
     "SPIRA_INSTANCE",
+    "SPIRA_DOLT_UNIT",
     "SPIRA_METRICS_ENDPOINT",
     "SPIRA_RUN",
     "SPIRA_BROKER_SOCKET",
@@ -515,6 +527,7 @@ mod tests {
     static NO_SYSTEMCTL: NoSystemctl = NoSystemctl;
 
     const FAMILY: &str = "unit-run-dbus";
+    const STORE_UNIT: &str = "store.service";
 
     fn rows(store: &FakeStore, family: &str) -> Vec<serde_json::Value> {
         tsd::store::Reader::new(Some(store.addr()))
@@ -536,7 +549,7 @@ mod tests {
             crate::dbus::Conn::over(a),
             Some(store.addr()),
             FAMILY,
-            "test-instance",
+            ("test-instance", STORE_UNIT),
             (&resume, &marks),
             &NO_SYSTEMCTL,
             ends,
@@ -649,6 +662,8 @@ mod tests {
             others: vec![],
             matches: vec![],
             timers: vec![],
+            store: None,
+            manager_started_us: 1_000_000,
         }))
     }
 
@@ -673,6 +688,8 @@ mod tests {
             others: vec![],
             matches: vec![],
             timers: vec![],
+            store: None,
+            manager_started_us: 1_000_000,
         };
         drop(life(&store, &manager));
         let stored = rows(&store, FAMILY);
@@ -723,6 +740,7 @@ mod tests {
             others: vec![],
             matches: vec![],
             timers: vec![],
+            ..Bus::default()
         };
         drop(life(&store, &manager));
         let before = (rows(&store, FAMILY), rows(&store, &started_family(FAMILY)));
@@ -750,7 +768,7 @@ mod tests {
             crate::dbus::Conn::over(a),
             Some(store.addr()),
             FAMILY,
-            "test-instance",
+            ("test-instance", STORE_UNIT),
             (&[], &[]),
             &NO_SYSTEMCTL,
             Ends::default(),
@@ -829,7 +847,7 @@ mod tests {
             crate::dbus::Conn::over(a),
             Some(store.addr()),
             FAMILY,
-            "test-instance",
+            ("test-instance", STORE_UNIT),
             (&[], &[]),
             &NO_SYSTEMCTL,
             ends,
@@ -900,7 +918,7 @@ mod tests {
             crate::dbus::Conn::over(a),
             Some(store.addr()),
             FAMILY,
-            "test-instance",
+            ("test-instance", STORE_UNIT),
             (&[], &[]),
             &NO_SYSTEMCTL,
             ends,
@@ -1113,5 +1131,159 @@ mod tests {
             .iter()
             .any(|s| s.name == "spira_unit_runs"));
         assert_eq!(elapses(&sink), [("lc-backup-drill.timer".to_string(), 0.0)]);
+    }
+
+    const WENT_DOWN_S: u64 = NOW_S - 100;
+
+    fn store_unit_in(
+        state: &'static str,
+        left_active_us: u64,
+    ) -> Option<crate::fakebus::StoreUnit> {
+        Some(crate::fakebus::StoreUnit {
+            name: STORE_UNIT.into(),
+            state,
+            left_active_us,
+        })
+    }
+
+    /// A watcher begun against a manager holding the store unit in `state`, its metrics going to the sink returned.
+    fn storing(
+        store: Option<crate::fakebus::StoreUnit>,
+    ) -> (Watcher, Arc<Mutex<Bus>>, UnixStream, Sink) {
+        let sink = Sink::start();
+        let manager = bus(None, false);
+        manager.lock().unwrap().store = store;
+        let (a, b) = UnixStream::pair().unwrap();
+        let signals = b.try_clone().unwrap();
+        serve(b, manager.clone());
+        let w = Watcher::begin(
+            crate::dbus::Conn::over(a),
+            Some(sink.addr()),
+            FAMILY,
+            ("test-instance", STORE_UNIT),
+            (&[], &[]),
+            &NO_SYSTEMCTL,
+            Ends::default(),
+        )
+        .unwrap();
+        (w, manager, signals, sink)
+    }
+
+    /// `(down_since, stopped)` for each push of the store unit's state so far.
+    fn pushed(sink: &Sink) -> Vec<(f64, f64)> {
+        let seen = sink.received(Duration::ZERO);
+        let of = |name: &str| -> Vec<f64> {
+            seen.iter()
+                .filter(|s| s.name == name && s.label("unit") == Some(STORE_UNIT))
+                .map(|s| s.value)
+                .collect()
+        };
+        of("spira_store_unit_down_since")
+            .into_iter()
+            .zip(of("spira_store_unit_stopped"))
+            .collect()
+    }
+
+    /// The manager moving the store unit to `state`, announced as the signal it sends.
+    fn move_store(
+        w: &mut Watcher,
+        manager: &Arc<Mutex<Bus>>,
+        signals: &mut UnixStream,
+        state: &'static str,
+        left_active_us: u64,
+    ) {
+        use std::io::Write;
+        manager.lock().unwrap().store = store_unit_in(state, left_active_us);
+        let mut body = Vec::new();
+        crate::fakebus::str_(&mut body, crate::fakebus::UNIT_IFACE);
+        crate::fakebus::array(&mut body, 8, |b| {
+            crate::fakebus::entry(b, "ActiveState", "s", |b| crate::fakebus::str_(b, state))
+        });
+        crate::fakebus::array(&mut body, 4, |_| {});
+        signals
+            .write_all(&crate::dbus::encode_signal(
+                5,
+                &crate::dbus::unit_object_path(STORE_UNIT),
+                "org.freedesktop.DBus.Properties",
+                "PropertiesChanged",
+                "sa{sv}as",
+                &body,
+            ))
+            .unwrap();
+        w.pump(Duration::from_secs(5)).unwrap();
+    }
+
+    #[test_id(tq4n7zc)]
+    #[test]
+    fn the_store_units_time_out_of_active_holds_through_failed_starts_until_it_is_active_again() {
+        let (mut w, manager, mut signals, sink) = storing(store_unit_in("active", 0));
+        let down = (WENT_DOWN_S * 1_000_000, WENT_DOWN_S as f64);
+        move_store(&mut w, &manager, &mut signals, "deactivating", down.0);
+        for _ in 0..3 {
+            move_store(&mut w, &manager, &mut signals, "activating", down.0);
+        }
+        move_store(&mut w, &manager, &mut signals, "failed", down.0);
+        move_store(&mut w, &manager, &mut signals, "active", down.0);
+        assert_eq!(
+            pushed(&sink),
+            [
+                (0.0, 0.0),
+                (down.1, 0.0),
+                (down.1, 0.0),
+                (down.1, 0.0),
+                (down.1, 0.0),
+                (down.1, 1.0),
+                (0.0, 0.0),
+            ]
+        );
+    }
+
+    #[test_id(t8w2mfd)]
+    #[test]
+    fn a_run_end_of_another_unit_pushes_the_store_units_state_and_a_lost_push_is_made_good() {
+        let (mut w, manager, mut signals, sink) =
+            storing(store_unit_in("activating", WENT_DOWN_S * 1_000_000));
+        let live = spira_otel::metrics::MetricsSink::new(
+            Some(sink.addr()),
+            "spira-unit-run",
+            Duration::from_secs(2),
+        );
+        w.metrics = spira_otel::metrics::MetricsSink::new(
+            Some("127.0.0.1:1"),
+            "spira-unit-run",
+            Duration::from_secs(2),
+        );
+        move_store(
+            &mut w,
+            &manager,
+            &mut signals,
+            "failed",
+            WENT_DOWN_S * 1_000_000,
+        );
+        assert_eq!(pushed(&sink), [(WENT_DOWN_S as f64, 0.0)]);
+        w.metrics = live;
+        w.record_all(vec![ran("other", 5_000_000)]);
+        assert_eq!(
+            pushed(&sink),
+            [(WENT_DOWN_S as f64, 0.0), (WENT_DOWN_S as f64, 1.0)]
+        );
+    }
+
+    #[test_id(tj5r0ga)]
+    #[test]
+    fn a_listener_started_with_the_store_unit_down_pushes_when_it_left_active_or_the_managers_start(
+    ) {
+        let (_, _, _, sink) = storing(store_unit_in("activating", WENT_DOWN_S * 1_000_000));
+        assert_eq!(pushed(&sink), [(WENT_DOWN_S as f64, 0.0)]);
+        let (_, _, _, sink) = storing(store_unit_in("inactive", 0));
+        assert_eq!(pushed(&sink), [(1.0, 1.0)]);
+    }
+
+    #[test_id(tz9d3ke)]
+    #[test]
+    fn an_install_without_a_store_unit_pushes_zero_and_zero() {
+        let (mut w, _, _, sink) = storing(None);
+        w.record_all(vec![ran("other", 5_000_000)]);
+        assert_eq!(pushed(&sink), [(0.0, 0.0), (0.0, 0.0)]);
     }
 }

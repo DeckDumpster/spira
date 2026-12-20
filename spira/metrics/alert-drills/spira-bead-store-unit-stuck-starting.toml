@@ -1,0 +1,4 @@
+samples = [
+    { series = 'spira_store_unit_down_since{unit="dolt-beads.service"}', value = 1, age = 60 },
+    { series = 'spira_store_unit_stopped{unit="dolt-beads.service"}', value = 0, age = 60 },
+]

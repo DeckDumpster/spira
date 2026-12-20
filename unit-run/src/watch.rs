@@ -478,6 +478,8 @@ pub(crate) struct Stepped {
     pub(crate) ended: Vec<Record>,
     /// The unit the manager unloaded.
     pub(crate) gone: Option<String>,
+    /// The unit whose ActiveState the signal changed.
+    pub(crate) active_changed: Option<String>,
 }
 
 /// Wait up to `timeout` for the next signal and fold it.
@@ -509,6 +511,9 @@ pub(crate) fn step(
     let Some((path, iface, changed)) = properties_changed(&m) else {
         return Ok(Stepped::default());
     };
+    let active_changed = (iface == UNIT_IFACE && changed.iter().any(|(k, _)| k == "ActiveState"))
+        .then(|| unit_name(path))
+        .flatten();
     let mut out = Vec::new();
     match t.apply(path, &iface, &changed, true) {
         Next::Nothing => {}
@@ -524,6 +529,7 @@ pub(crate) fn step(
     Ok(Stepped {
         ended: out,
         gone: None,
+        active_changed,
     })
 }
 
@@ -813,6 +819,7 @@ mod adoption_tests {
             others: vec![],
             matches: vec![],
             timers: vec![],
+            ..Bus::default()
         }));
         let peer = serve(b, bus.clone());
         let mut conn = Conn::over(a);
