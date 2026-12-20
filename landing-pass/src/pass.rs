@@ -1372,12 +1372,30 @@ impl<'a> Pass<'a> {
         Flow::Next
     }
 
+    /// When the item entered SUBMITTED, epoch seconds.
+    pub(crate) fn submitted_at(&self, id: &str) -> Option<u64> {
+        self.lc_waiting()
+            .as_ref()
+            .ok()?
+            .iter()
+            .find(|w| w.id == id)
+            .and_then(|w| w.since)
+    }
+
+    pub(crate) fn note_queue_interval(&self, repo: &str, id: &str, interval: &str) {
+        if let Some(at) = self.submitted_at(id) {
+            let seconds = self.clock.now().saturating_sub(at) as f64;
+            crate::telemetry::queue_interval(&self.sink, repo, interval, seconds);
+        }
+    }
+
     fn gate_job(&self, w: &Walk, br: &str, id: &str, bead: &BeadRow, tip: &str) -> GateJob {
         let name = &w.repo.name;
         let fix = is_base_fix(bead.external_ref.as_deref(), name);
         // What cannot be told counts, as the cut holds such a tip out too.
         let gate_owned = !matches!(self.gate_owned_change(w, br, tip), Ok(None));
         GateJob::new(name, br, id, tip, fix)
+            .with_submitted_at(self.submitted_at(id).unwrap_or(0))
             .with_priority(bead.priority)
             .with_express(bead.express)
             .with_gate_owned(gate_owned)
@@ -1499,6 +1517,9 @@ impl<'a> Pass<'a> {
                         spira_config::gate_source::CERTIFIES_NOTHING,
                     )
                 {
+                    if !already {
+                        self.note_queue_interval(name, id, "gate_nothing");
+                    }
                     self.files.note_marked(br, &tip);
                     self.log(&format!("CHECK6 {id}: {br} in {name} at {tip} certifies nothing — admitted to its batch provisionally; the batch PR's CI is its check"));
                 } else {

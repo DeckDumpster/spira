@@ -211,9 +211,22 @@ pub fn tip(p: &Ports, input: &str) -> Result<String, String> {
 /// Claim the chosen job for the slot: one rename, refused when it is already claimed.
 pub fn claim(p: &Ports, input: &str) -> Result<String, String> {
     let sj = slot_job(input, CLAIM)?;
-    queue(p)
-        .claim_job(sj.slot, &sj.job.repo, &sj.job.branch, &sj.job.tip)
+    let q = queue(p);
+    let submitted_at = q
+        .queued()
+        .iter()
+        .find(|j| j.repo == sj.job.repo && j.branch == sj.job.branch && j.tip == sj.job.tip)
+        .map_or(0, |j| j.submitted_at);
+    q.claim_job(sj.slot, &sj.job.repo, &sj.job.branch, &sj.job.tip)
         .map(|_| {
+            if submitted_at > 0 {
+                landing_pass::telemetry::queue_interval(
+                    &landing_pass::telemetry::sink(),
+                    &sj.job.repo,
+                    "gate_start",
+                    (p.now_ms / 1000).saturating_sub(submitted_at) as f64,
+                );
+            }
             if let Err(e) = landing_pass::review::start(&sj.job.repo, &sj.job.bead, &sj.job.tip) {
                 eprintln!("{CLAIM}: no test review for {}: {e}", sj.job.key());
             }
@@ -397,6 +410,14 @@ pub use task_kernel::unit_env::base_env;
 #[cfg(test)]
 mod tests {
     use task_kernel::unit_env::leg_env;
+
+    #[test_id(tgwmem1)]
+    #[test]
+    fn mem_available_is_read_in_mib_from_the_meminfo_text() {
+        let text = "MemTotal:       65000000 kB\nMemAvailable:   2097152 kB\n";
+        assert_eq!(super::mem_available_mib(text), Some(2048));
+        assert_eq!(super::mem_available_mib("MemTotal: 1 kB\n"), None);
+    }
 
     #[test_id(tgw7adm)]
     #[test]

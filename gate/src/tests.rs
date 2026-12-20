@@ -2803,6 +2803,19 @@ fn admission_times_out_as_no_verdict() {
     assert!(f.ran.borrow().is_empty());
 }
 
+#[test_id(tgadm01)]
+#[test]
+fn a_gate_the_worker_admitted_takes_no_pool_slot_and_waits_for_none() {
+    let f = Fake::new();
+    f.admission_free.set(false);
+    f.put_var("SPIRA_GATE_LOCK_WAIT", "5");
+    f.put_var(spira_config::admission::ADMITTED_ENV, "1");
+    f.put_var("SPIRA_VERDICT_TTL", "86400");
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    assert!(f.admission_who.borrow().is_empty());
+    assert!(!f.stderr().contains("waiting for a gate slot"));
+}
+
 #[test_id(t62rsdx)]
 #[test]
 fn a_full_gate_pool_is_said_naming_its_holders_and_a_taken_slot_names_the_branch() {

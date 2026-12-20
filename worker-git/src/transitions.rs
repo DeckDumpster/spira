@@ -478,6 +478,7 @@ mod tests {
             gate_owned: false,
             rounds_off_host: false,
             deaths: vec![],
+            submitted_at: 0,
         };
         let lease = spira_config::admission::Lease {
             slot: 0,

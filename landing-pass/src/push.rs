@@ -356,6 +356,7 @@ fn land(p: &Pass, w: &Walk, br: &str, bead: &BeadRow, mut tip: String) {
             p.lib.event("bead.landed", id, &format!("landed {br} on {name}'s {}", w.base), &format!("merged as {short} from {tip}"));
             w.unjudge(br);
             w.landed_any.set(true);
+            p.note_queue_interval(name, id, "landed");
             p.landed.borrow_mut().insert(id.to_string());
         }
         Landed::MergedUnpushed { blocked } => {
