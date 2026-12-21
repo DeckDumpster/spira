@@ -3,6 +3,12 @@ use crate::alert_drill::*;
 pub(crate) const CASE: RuleCase = RuleCase {
     rules: &[
         Declared {
+            uid: FORGE,
+            group_by: &["repo", "pr"],
+            repeat: "8760h",
+            runbook: true,
+        },
+        Declared {
             uid: UID,
             group_by: &["repo"],
             repeat: "8760h",
@@ -21,8 +27,12 @@ pub(crate) const CASE: RuleCase = RuleCase {
 
 const UID: &str = "spira-round-open-undriven";
 const MISSING: &str = "spira-round-open-undriven-no-series";
+const FORGE: &str = "spira-forge-batch-undriven";
+const FORGE_SERIES: &str = "spira_forge_batch_undriven_since";
+const WAIT_SERIES: &str = "spira_forge_batch_wait_since";
 const SERIES: &str = "spira_round_undriven_since";
 const RUNBOOK: &str = "sop-round-open-undriven";
+const FORGE_RUNBOOK: &str = "sop-forge-batch-undriven";
 
 fn round_open_undriven(d: &Drill) {
     let repo = [("repo", "spira")];
@@ -38,6 +48,29 @@ fn round_open_undriven(d: &Drill) {
     pushed(0).quiet(UID, "the pass's own time");
     pushed(21).quiet(MISSING, "the series answers");
     d.set().loaded(0).quiet(UID, "no series is the other rule's page, at the first evaluation after loading");
+
+    let forge = [("repo", "spira"), ("pr", "938")];
+    let batch = |minutes: u64| {
+        let set = d.set();
+        set.sample(10, FORGE_SERIES, (set.at - minutes * 60) as f64, &forge);
+        set
+    };
+    batch(21).fires(FORGE, &forge, FORGE_RUNBOOK);
+    batch(19).quiet(FORGE, "a forge batch inside the bound");
+    batch(21).quiet(UID, "a forge batch is not a local round");
+    pushed(21).quiet(FORGE, "a local round is not a forge batch");
+    let running = batch(90);
+    running.sample(10, WAIT_SERIES, (running.at - 3600) as f64, &[("repo", "spira"), ("wait", "hand_ci_run")]);
+    running.quiet(FORGE, "the forge's own run is the driver");
+    let other = batch(90);
+    other.sample(10, WAIT_SERIES, (other.at - 3600) as f64, &[("repo", "elsewhere"), ("wait", "hand_ci_run")]);
+    other.fires(FORGE, &forge, FORGE_RUNBOOK);
+    let waiting = batch(90);
+    waiting.sample(10, WAIT_SERIES, (waiting.at - 60) as f64, &[("repo", "spira"), ("wait", "auto_merge")]);
+    waiting.quiet(FORGE, "a green pull request waiting to merge has its verdict");
+    let unstarted = batch(90);
+    unstarted.sample(10, WAIT_SERIES, (unstarted.at - 3600) as f64, &[("repo", "spira"), ("wait", "ci_not_started")]);
+    unstarted.fires(FORGE, &forge, FORGE_RUNBOOK);
 
     // The producer's start-up and first pass, rounded up to a whole evaluation.
     let bound = EVERY;
@@ -72,4 +105,12 @@ fn round_open_undriven(d: &Drill) {
     for bad in ["[no value]", "%!", "release ", "round-recert"] {
         assert!(!page.contains(bad), "{bad}: {page}");
     }
+
+    let set = d.set();
+    let page = set.summary(FORGE);
+    for want in ["FORGE BATCH {{ $labels.repo }}#{{ $labels.pr }} UNDRIVEN", "no CI run in progress", "no verdict"] {
+        assert!(page.contains(want), "{want}: {page}");
+    }
+    assert!(!page.contains("round-recert"), "{page}");
+    assert!(d.set().summary(UID).contains("round-recert"));
 }

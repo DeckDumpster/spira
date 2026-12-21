@@ -4833,6 +4833,8 @@ pub fn open_round_id(env: &Env, repo: &Repo) -> Result<Option<String>, String> {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OpenRound {
     pub id: String,
+    /// The pull request number of a forge batch; none for a local round.
+    pub forge_pr: Option<String>,
     pub members: Vec<String>,
     /// Each member's tip, in `members` order.
     pub tips: Vec<String>,
@@ -4910,6 +4912,10 @@ pub fn open_round_of(r: &store_view::Round, now: u64) -> OpenRound {
     let (members, tips) = split_members(get("members"));
     OpenRound {
         id: r.record.id.clone(),
+        forge_pr: r
+            .record
+            .get("forge.phase")
+            .map(|_| get("pr").trim_start_matches('#').to_string()),
         members,
         tips,
         head: get("head").to_string(),
@@ -4935,6 +4941,7 @@ fn open_rounds_of(out: &str) -> Vec<OpenRound> {
             let (members, tips) = split_members(&get("members"));
             Some(OpenRound {
                 id,
+                forge_pr: None,
                 members,
                 tips,
                 head: get("head"),

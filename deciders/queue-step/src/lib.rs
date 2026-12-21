@@ -174,15 +174,27 @@ pub enum Flip {
     Judged,
 }
 
+fn carried(body: &str) -> Result<Carry, String> {
+    if body.is_empty() {
+        return Ok(Carry::default());
+    }
+    serde_json::from_str(body).map_err(|e| e.to_string())
+}
+
+/// Each repository whose batch's check has concluded, with the start of what it now waits on.
+pub fn concluded(body: &str) -> Result<Vec<(String, u64)>, String> {
+    Ok(carried(body)?
+        .repos
+        .into_iter()
+        .filter(|(_, rc)| matches!(rc.last_check, Check::Green | Check::Red))
+        .map(|(repo, rc)| (repo, rc.waiting.map_or(0, |w| w.since_ms)))
+        .collect())
+}
+
 /// The waits a carried body holds, one per waiting repository with its name; a body that does not
 /// parse is an error naming why.
 pub fn waits(body: &str) -> Result<Vec<(String, Waiting)>, String> {
-    let carry: Carry = if body.is_empty() {
-        Carry::default()
-    } else {
-        serde_json::from_str(body).map_err(|e| e.to_string())?
-    };
-    Ok(carry
+    Ok(carried(body)?
         .repos
         .into_iter()
         .filter_map(|(repo, rc)| Some((repo, rc.waiting?)))
@@ -271,6 +283,8 @@ pub enum WaitKind {
     CiNotStarted,
     CiRun,
     AutoMerge,
+    /// A hand's CI run: nothing the queue bounds or acts on.
+    HandCiRun,
 }
 
 impl WaitKind {
@@ -279,6 +293,7 @@ impl WaitKind {
             WaitKind::CiNotStarted => "ci_not_started",
             WaitKind::CiRun => "ci_run",
             WaitKind::AutoMerge => "auto_merge",
+            WaitKind::HandCiRun => "hand_ci_run",
         }
     }
 }
@@ -953,6 +968,18 @@ impl Machine<'_> {
         });
     }
 
+    /// The wait on the owner of a batch the queue does not drive.
+    fn owners_wait(&self, repo: &Repo, b: &OpenBatch) -> Waiting {
+        let ends_by = format!("owner {}", b.owner);
+        let mut w = self.waiting("batch", id_of(b), b.pr, &b.owner, &ends_by, self.now_ms);
+        if let (Check::Pending, Pending::Run(run)) = (repo.check, &repo.pending) {
+            w.kind = Some(WaitKind::HandCiRun);
+            w.run = run.id.clone();
+            w = self.standing(w);
+        }
+        w
+    }
+
     fn waiting(
         &self,
         on: &str,
@@ -1040,14 +1067,8 @@ impl Machine<'_> {
         let settled = self.rc.settled.as_deref() == Some(id.as_str());
         if settled || (!ended && concierge_claimed(&b.owner, VERDICT_LEG_ACTOR)) {
             if !settled {
-                self.wait = Some(self.waiting(
-                    "batch",
-                    id,
-                    b.pr,
-                    &b.owner,
-                    &format!("owner {}", b.owner),
-                    self.now_ms,
-                ));
+                self.wait = Some(self.owners_wait(repo, b));
+                self.rc.last_check = repo.check;
             }
             self.go(Trigger::Nothing);
             return;
@@ -1127,14 +1148,7 @@ impl Machine<'_> {
         match repo.check {
             // A hand-opened batch's push, judgement, sweep and rerun stay with whoever opened it.
             _ if !b.batcher_owned => {
-                self.wait = Some(self.waiting(
-                    "batch",
-                    id_of(b),
-                    b.pr,
-                    &b.owner,
-                    &format!("owner {}", b.owner),
-                    self.now_ms,
-                ));
+                self.wait = Some(self.owners_wait(repo, b));
                 self.rc.batch = None;
                 self.go(Trigger::Nothing);
             }
