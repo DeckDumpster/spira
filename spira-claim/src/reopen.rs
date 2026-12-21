@@ -181,7 +181,7 @@ pub fn stop_holder_in(
                 p.file_name()
                     .and_then(|n| n.to_str())
                     .is_some_and(|n| n.starts_with("dwarf-") && n.ends_with(&suffix))
-                    && hel::reap::lease_live(p, now())
+                    && hel::reap::dwarf_alive_at(p, now())
             })
     };
     let Some(holder) = live() else {

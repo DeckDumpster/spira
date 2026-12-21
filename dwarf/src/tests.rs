@@ -1635,6 +1635,92 @@ pub(crate) mod verdict_run {
         }
     }
 
+    #[test_id(t8q2w5n)]
+    #[test]
+    fn record_identity_writes_the_session_and_a_prior_sessions_teardown_keeps_a_successors_identity(
+    ) {
+        let dir = testkit::TempDir::new("dwarf-session-identity");
+        let mut vars = crate::tests::complete_vars();
+        vars.insert("SPIRA_RUN".into(), dir.path().display().to_string());
+        let sink = Mute::default();
+        let own_holder = spira_config::session::own_holder("dwarf-successor");
+        let pidfile = dir.path().join("dwarf-builder-sp-x.pid");
+
+        with_run_sink(
+            vars.clone(),
+            &NoBd,
+            Dirty(vec![]),
+            &Settle(Default::default(), 0, ""),
+            &|| 100,
+            &Seams(Default::default()),
+            &sink,
+            "",
+            |r| {
+                r.pid = std::process::id();
+                r.s.dwarf = "successor".into();
+                r.s.holder = own_holder.clone();
+                r.record_identity("sp-x");
+            },
+        );
+        assert_eq!(
+            std::fs::read_to_string(strand::probe::session_file(&pidfile))
+                .unwrap()
+                .trim(),
+            own_holder
+        );
+        strand::probe::write_lease(&pidfile, 1);
+        assert!(
+            strand::probe::holder_alive(dir.path(), "sp-x"),
+            "a live session stays alive even after its lease file expires"
+        );
+
+        with_run_sink(
+            vars.clone(),
+            &NoBd,
+            Dirty(vec![]),
+            &Settle(Default::default(), 0, ""),
+            &|| 100,
+            &Seams(Default::default()),
+            &sink,
+            "",
+            |r| {
+                r.pid = std::process::id().wrapping_add(1);
+                r.s.holder = format!("dwarf-prior@{}.1", r.pid);
+                r.s.pidfile = Some(pidfile.clone());
+                r.remove_identity();
+            },
+        );
+        assert!(
+            pidfile.is_file()
+                && strand::probe::session_file(&pidfile).is_file()
+                && strand::probe::holder_alive(dir.path(), "sp-x"),
+            "a prior session finishing teardown does not delete its successor's identity"
+        );
+
+        with_run_sink(
+            vars,
+            &NoBd,
+            Dirty(vec![]),
+            &Settle(Default::default(), 0, ""),
+            &|| 100,
+            &Seams(Default::default()),
+            &sink,
+            "",
+            |r| {
+                r.pid = std::process::id();
+                r.s.holder = own_holder;
+                r.s.pidfile = Some(pidfile.clone());
+                r.remove_identity();
+            },
+        );
+        assert!(
+            !pidfile.exists()
+                && !strand::probe::session_file(&pidfile).exists()
+                && !strand::probe::lease_file(&pidfile).exists(),
+            "the owning session removes its own identity files"
+        );
+    }
+
     #[test_id(tz4im77)]
     #[test]
     fn the_teardown_settles_the_beads_amendments_with_the_argv_bead_sh_accepts() {

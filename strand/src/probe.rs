@@ -249,7 +249,8 @@ pub fn roster(cfg: &Config, want: Option<&str>) -> Result<Vec<PartitionSpec>, St
 // ------------------------------------------------------------------------------------------
 
 pub use hel::reap::{
-    holder_names, lease_file, lease_live, parse_stop_request, stop_request_file, write_stop_request,
+    dwarf_alive_at, dwarf_alive_with, holder_names, lease_file, lease_live, parse_stop_request,
+    session_file, stop_request_file, write_stop_request,
 };
 
 /// Write an identity lease: the deadline, in epoch seconds, before which the dwarf is alive.
@@ -261,8 +262,16 @@ pub fn write_lease(pidfile: &Path, deadline: i64) {
     }
 }
 
-/// A dwarf is alive while its identity lease is ahead of the clock — the one liveness signal.
-/// The pidfile names the identity; the pid and `/proc` are never consulted.
+/// Write a dwarf's session identity (`<name>@<pid>.<starttime>`) beside its pidfile.
+pub fn write_session(pidfile: &Path, holder: &str) {
+    let f = session_file(pidfile);
+    let tmp = f.with_extension("session.tmp");
+    if fs::write(&tmp, format!("{holder}\n")).is_ok() {
+        let _ = fs::rename(&tmp, &f);
+    }
+}
+
+/// Whether the dwarf named by `pf` is alive: its `.session` identity in `/proc`, else its `.lease`.
 pub fn dwarf_alive(pf: &Path) -> bool {
     hel::reap::dwarf_alive(pf)
 }

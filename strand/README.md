@@ -164,8 +164,8 @@ the `operator` mailbox, carrying the condition key `strand:<partition>:<kind>:<i
 `check::hold_alarm` and `check::clear_alarm` raise and clear an `unrostered` episode's retained value on its
 alarm topic; `diagnose::drop_ended` closes the case of an episode that ended before its verdict.
 
-Dwarf liveness has one signal: `write_lease` stores a deadline in the dwarf's pidfile and `dwarf_alive` is
-true while that deadline is ahead of the clock; the pid is not consulted. Counting is separate:
+Dwarf liveness reads the `.session` file (`<name>@<pid>.<starttime>`) against `/proc/<pid>/stat` (falling
+back to the `.lease` deadline when no `.session` file is present); argv is never checked. Counting is separate:
 `live_units` asks the unit manager for live dwarf units, and `dwarf_count` uses the unit list when dwarves
 are started as transient units and live pidfiles otherwise. `holder_alive` defers to
 `hel::reap::holder_alive`.
