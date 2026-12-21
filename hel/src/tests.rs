@@ -626,12 +626,13 @@ mod resume {
             landrefs: vec!["main".into()],
             remote: None,
         };
-        let beads = ids
+        let beads: BTreeMap<String, Value> = ids
             .iter()
             .map(|id| (id.to_string(), serde_json::json!({"id": id, "labels": []})))
             .collect();
         let f = Fake {
             base: Some(base),
+            lc_terminal: beads.keys().map(String::clone).collect(),
             beads,
             wts: t.path().join("wt"),
             send_takes: std::time::Duration::from_millis(150),
@@ -705,12 +706,13 @@ mod resume {
             landrefs: vec!["main".into()],
             remote: None,
         };
-        let beads = ids
+        let beads: BTreeMap<String, Value> = ids
             .iter()
             .map(|id| (id.to_string(), serde_json::json!({"id": id, "labels": []})))
             .collect();
         let f = Fake {
             base: Some(base),
+            lc_terminal: beads.keys().map(String::clone).collect(),
             beads,
             wts: t.path().join("wt"),
             judge_takes: std::time::Duration::from_millis(100),
@@ -781,12 +783,13 @@ mod resume {
             landrefs: vec!["main".into()],
             remote: None,
         };
-        let beads = ["sp-a", "sp-b"]
+        let beads: BTreeMap<String, Value> = ["sp-a", "sp-b"]
             .iter()
             .map(|id| (id.to_string(), serde_json::json!({"id": id, "labels": []})))
             .collect();
         let f = Fake {
             base: Some(base),
+            lc_terminal: beads.keys().map(String::clone).collect(),
             beads,
             wts: t.path().join("wt"),
             held: ["sp-b".to_string()].into(),
@@ -838,12 +841,13 @@ mod resume {
             landrefs: vec!["main".into()],
             remote: None,
         };
-        let beads = ids
+        let beads: BTreeMap<String, Value> = ids
             .iter()
             .map(|id| (id.to_string(), serde_json::json!({"id": id, "labels": []})))
             .collect();
         let f = Fake {
             base: Some(base),
+            lc_terminal: beads.keys().map(String::clone).collect(),
             beads,
             wts: t.path().join("wt"),
             ..Default::default()
@@ -891,12 +895,13 @@ mod resume {
             landrefs: vec!["main".into()],
             remote: None,
         };
-        let beads = ids
+        let beads: BTreeMap<String, Value> = ids
             .iter()
             .map(|id| (id.to_string(), serde_json::json!({"id": id, "labels": []})))
             .collect();
         let f = Fake {
             base: Some(base),
+            lc_terminal: beads.keys().map(String::clone).collect(),
             beads,
             wts: t.path().join("wt"),
             ..Default::default()
@@ -1040,7 +1045,7 @@ mod scan {
         let tip = |br: &str| git(&root, &["rev-parse", br]);
         let beads: BTreeMap<String, Value> = [
             bead("sp-anc", &[], false),
-            bead("sp-squash", &[], false),
+            bead("sp-squash", &["submitted"], false),
             bead("sp-other", &[], false),
             bead("sp-unsafe", &[], true),
             bead("sp-unsafet", &[], true),
@@ -1058,6 +1063,7 @@ mod scan {
             lc_landed: ["sp-other".to_string(), "sp-lost".to_string()].into(),
             lc_terminal: [
                 "sp-unsafet".to_string(),
+                "sp-safe".to_string(),
                 "sp-term".to_string(),
                 "sp-other".to_string(),
                 "sp-lost".to_string(),
@@ -1167,7 +1173,7 @@ mod scan {
                 "landed by another route",
             );
         }
-        let beads = ["sp-term", "sp-live"]
+        let beads: BTreeMap<String, Value> = ["sp-term", "sp-live"]
             .iter()
             .map(|id| (id.to_string(), serde_json::json!({"id": id, "labels": []})))
             .collect();
@@ -1219,7 +1225,7 @@ mod scan {
         let root = repo_with_main(&t);
         branch_with(&root, "spira/sp-a", "sp-a.txt", "x\n", "sp-a: x");
         commit_file(&root, "sp-a.txt", "x\n", "landed by another route");
-        let beads = [(
+        let beads: BTreeMap<String, Value> = [(
             "sp-a".to_string(),
             serde_json::json!({"id": "sp-a", "labels": []}),
         )]
@@ -1278,7 +1284,7 @@ mod scan {
                 &format!("{id}: x"),
             );
         }
-        let beads = ids
+        let beads: BTreeMap<String, Value> = ids
             .iter()
             .map(|id| (id.to_string(), serde_json::json!({"id": id, "labels": []})))
             .collect();
@@ -1339,7 +1345,7 @@ mod closed_bead_branch {
             landrefs: vec!["main".into()],
             remote: None,
         };
-        let beads = [(
+        let beads: BTreeMap<String, Value> = [(
             "sp-x".to_string(),
             serde_json::json!({"id": "sp-x", "labels": []}),
         )]

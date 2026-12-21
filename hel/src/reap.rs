@@ -2487,22 +2487,19 @@ mod tests {
             let t = tempdir();
             let repo = t.path().join("repo");
             std::fs::create_dir_all(&repo).unwrap();
-            git(&repo, &["init", "-q", "-b", "main"]);
-            git(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
+            Git(&repo).ok(&["init", "-q", "-b", "main"]);
+            Git(&repo).ok(&["commit", "-q", "--allow-empty", "-m", "base"]);
             let run = t.path().join("run");
             let w = run.join("worktree/sp-n1");
             std::fs::create_dir_all(run.join("worktree")).unwrap();
-            git(
-                &repo,
-                &[
-                    "worktree",
-                    "add",
-                    "-q",
-                    "-b",
-                    "spira/sp-n1",
-                    w.to_str().unwrap(),
-                ],
-            );
+            Git(&repo).ok(&[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "spira/sp-n1",
+                w.to_str().unwrap(),
+            ]);
             std::fs::write(w.join("new.txt"), "x").unwrap();
             let bd = Noted(state, Default::default());
             let log = run.join("reap.log");

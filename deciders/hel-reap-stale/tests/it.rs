@@ -66,7 +66,7 @@ fn the_task_registered_from_its_directory_is_woken_and_asks_the_listing_then_the
         rig.advance(1_000).expect("the settled wake runs");
     }
     let asked = seen.lock().unwrap().clone();
-    assert_eq!(asked.first(), Some(&ObserveIn { rows: None }), "{asked:?}");
+    assert_eq!(asked.first(), Some(&ObserveIn { ids: vec![], rows: None }), "{asked:?}");
     let rows = asked
         .iter()
         .find_map(|a| a.rows.as_ref())
@@ -88,7 +88,7 @@ fn a_state_local_main_journaled_mid_pass_is_what_the_first_turn_acts_on() {
         rig.advance(1_000).expect("the settled wake runs");
     }
     let asked = seen.lock().unwrap().clone();
-    assert_eq!(asked, vec![ObserveIn { rows: None }], "a pass ended by its listing asks no scan");
+    assert_eq!(asked, vec![ObserveIn { ids: vec![], rows: None }], "a pass ended by its listing asks no scan");
 }
 
 const CONFIG: [(&str, &str); 5] = [

@@ -3,7 +3,6 @@ use decider::{Asked, Decider, Decision, Effect, Event, Facts, Input, Outcome, Re
 use super::*;
 
 const NOW: u64 = 5_000_000;
-const HOUR: u64 = 3_600;
 
 fn config() -> Config {
     let value = |k: &str| match k {
