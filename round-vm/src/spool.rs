@@ -805,7 +805,7 @@ mod tests {
         fs::write(home.join("round-launcher.env"), launcher).unwrap();
         fs::write(home.join("round-nextest.toml"), "").unwrap();
         let stub = |name: &str, body: &str| {
-            testkit::write_exe(bin.join(name), &format!("#!/bin/bash\n{body}\n"))
+            testkit::write_exe(bin.join(name), format!("#!/bin/bash\n{body}\n"))
         };
         stub("git", &format!("{}\n{cloned}", "for a; do last=$a; done; mkdir -p \"$last/tools/test-sandbox\"; printf '#!/bin/bash\\n[ \"$1\" = --around ] || exit 97\\n[ -d \"$CARGO_TARGET_DIR\" ] || exit 2\\nshift\\nexport VIA_AROUND=1\\nexec \"$@\"\\n' > \"$last/tools/test-sandbox/runner\"; chmod +x \"$last/tools/test-sandbox/runner\""));
         let said = if cargo_rc == 0 {
@@ -896,13 +896,13 @@ mod tests {
             fs::create_dir_all(d.path().join("bin")).unwrap();
             testkit::write_exe(
                 d.path().join("bin/docker"),
-                &format!(
+                format!(
                     "#!/bin/bash\n[ \"$3\" = run ] && echo '50000 100000' || echo '{options}'\n"
                 ),
             );
             testkit::write_exe(
                 d.path().join("bin/declare-daemon"),
-                &format!("#!/bin/bash\n{declare}\n"),
+                format!("#!/bin/bash\n{declare}\n"),
             );
             let (rc, _, ran, env) = attr_job_env_with(
                 &d,
@@ -1119,13 +1119,13 @@ mod tests {
             fs::create_dir_all(d.path().join("bin")).unwrap();
             testkit::write_exe(
                 d.path().join("bin/declare-list"),
-                &format!("#!/bin/bash\n{declare}\n"),
+                format!("#!/bin/bash\n{declare}\n"),
             );
             let tenv = d.path().join("home/round-work/target/release");
             fs::create_dir_all(&tenv).unwrap();
             testkit::write_exe(
                 tenv.join("testenv"),
-                &format!("#!/bin/bash\n[ \"$1\" = test-bins ] && exit 0\necho \"$*\" > \"$HOME/testenv.args\"; exit {testenv_rc}\n"),
+                format!("#!/bin/bash\n[ \"$1\" = test-bins ] && exit 0\necho \"$*\" > \"$HOME/testenv.args\"; exit {testenv_rc}\n"),
             );
             let (rc, _, ran, _) = attr_job_env_with(
                 &d,

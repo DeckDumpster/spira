@@ -145,7 +145,7 @@ impl Backup {
             }
             testkit::write_exe(
                 shim,
-                &format!(
+                format!(
                     "#!/bin/sh\ntail --pid={} -f /dev/null </dev/null >/dev/null 2>&1 &\necho \"{name} $!\" >> '{}'\nexec '{}' \"$@\"\n",
                     std::process::id(),
                     self.w.dir.join("left-behind").display(),
@@ -165,7 +165,7 @@ impl Backup {
             .expect("dolt is on PATH");
         testkit::write_exe(
             self.w.dir.join("release/bin/dolt"),
-            &format!(
+            format!(
                 "#!/bin/sh\ncase \"$*\" in {pattern}) {body} ;; esac\nexec '{}' \"$@\"\n",
                 real.display()
             ),

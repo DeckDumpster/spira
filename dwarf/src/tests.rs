@@ -4491,7 +4491,7 @@ pub(crate) mod verdict_run {
             (100, "sleep 3; echo '{}'", "unreadable answer"),
             (1_000, "echo $HOME; exit 4", "call failed"),
         ] {
-            testkit::write_exe(&script, &format!("#!/bin/sh\n{body}\n"));
+            testkit::write_exe(&script, format!("#!/bin/sh\n{body}\n"));
             assert!(at(t) < std::time::Duration::from_secs(1), "{body}");
             assert!(at(t + 1) < std::time::Duration::from_secs(1));
             let end = std::time::Instant::now() + std::time::Duration::from_secs(8);

@@ -24,7 +24,7 @@ impl Host {
 
     fn adapter(&self, body: &str) -> std::path::PathBuf {
         let p = self.dir.join("adapter");
-        testkit::write_exe(&p, &format!("#!/bin/sh\n{body}\n"));
+        testkit::write_exe(&p, format!("#!/bin/sh\n{body}\n"));
         p
     }
 

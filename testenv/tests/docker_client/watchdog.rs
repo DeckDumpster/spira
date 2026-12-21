@@ -15,7 +15,7 @@ fn the_watchdog_waits_out_the_start_and_records_the_exit_before_it_removes_the_c
     let ended = dir.join("tier.exit");
     testkit::write_exe(
         bin.join("docker"),
-        &format!(
+        format!(
             r#"#!/bin/sh
 shift 2
 case "$*" in

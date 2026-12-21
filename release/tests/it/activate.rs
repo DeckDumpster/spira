@@ -67,7 +67,7 @@ impl Install {
 
         testkit::write_exe(
             dir.join("systemctl"),
-            &format!(
+            format!(
                 "#!/bin/sh\nshift\ncase \"$1\" in\nrestart) echo \"$2\" >> {}/restarts ;;\nesac\n",
                 dir.path().display()
             ),

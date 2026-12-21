@@ -650,7 +650,7 @@ mod tests {
         let layout = dir.join("layout");
         testkit::write_exe(
             &layout,
-            &format!(
+            format!(
                 "#!/bin/sh\necho \"layout $*\" >> {}\n",
                 fake.log_path().display()
             ),

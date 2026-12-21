@@ -7099,7 +7099,7 @@ fn required_key_world(layer: &str) -> (World, PathBuf) {
     fs::create_dir_all(rel.join("bin")).unwrap();
     testkit::write_exe(
         rel.join("bin/spira-config"),
-        &format!("#!/bin/sh\ntouch {}\nexit 0\n", rel.join("ran").display()),
+        format!("#!/bin/sh\ntouch {}\nexit 0\n", rel.join("ran").display()),
     );
     file(
         &rel.join("spira/conf.d/SPIRA_METRICS_PODMAN_ROOT"),

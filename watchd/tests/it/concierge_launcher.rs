@@ -59,7 +59,7 @@ impl Fx {
         let fail = d.join("mail.fail").display().to_string();
         testkit::write_exe(
             d.join("bin/mail"),
-            &format!(
+            format!(
                 "#!/bin/sh\nprintf 'CALL %s\\n' \"$*\" >> '{log}'\ncat >> '{log}'\n[ -f '{fail}' ] && {{ cat '{fail}' >&2; exit 1; }}\nexit 0\n"
             ),
         );
@@ -532,7 +532,7 @@ fn the_session_start_hook_records_nothing_and_reports_a_session_the_record_does_
     );
     testkit::write_exe(
         d.join("bin/spira-sub"),
-        &format!(
+        format!(
             "#!/bin/sh\nexec '{}' \"$@\"\n",
             testkit::bin_exe("spira-sub").display()
         ),
@@ -747,10 +747,10 @@ fn hold_scope_with_leftover(fx: &Fx, leftover: u32) {
     std::fs::write(d.join("scope-state"), "active\n").unwrap();
     std::fs::write(d.join("scope-pid"), format!("{leftover}\n")).unwrap();
     let sh = |body: &str| format!("#!/bin/sh\nD={}\n{body}", d.display());
-    testkit::write_exe(d.join("bin/systemctl"), &sh("echo \"systemctl $*\" >> $D/calls\ncase \"$*\" in *show*) cat $D/scope-state ;; esac\n"));
+    testkit::write_exe(d.join("bin/systemctl"), sh("echo \"systemctl $*\" >> $D/calls\ncase \"$*\" in *show*) cat $D/scope-state ;; esac\n"));
     testkit::write_exe(
         d.join("bin/busctl"),
-        &sh("echo \"busctl $*\" >> $D/calls
+        sh("echo \"busctl $*\" >> $D/calls
 case \"$*\" in
 *GetUnitProcesses*) echo \"a(sus) 1 \\\"/user.slice/spira-concierge-session.scope\\\" $(cat $D/scope-pid) \\\"conmon --api-version 1\\\"\" ;;
 *StartTransientUnit*) echo inactive > $D/scope-state ;;
@@ -760,7 +760,7 @@ esac
     );
     testkit::write_exe(
         d.join("bin/systemd-run"),
-        &sh("if grep -qx active $D/scope-state; then echo 'Failed to start transient scope unit: Unit spira-concierge-session.scope was already loaded.' >&2; exit 1; fi
+        sh("if grep -qx active $D/scope-state; then echo 'Failed to start transient scope unit: Unit spira-concierge-session.scope was already loaded.' >&2; exit 1; fi
 while [ \"$1\" != -- ]; do shift; done
 shift
 exec \"$@\"
@@ -852,7 +852,7 @@ fn start_installs_the_pane_died_hook_that_touches_the_claude_exit_marker() {
     let d = fx.path().to_path_buf();
     testkit::write_exe(
         d.join("bin/tmux"),
-        &format!(
+        format!(
             "#!/bin/sh\necho \"$*\" >> {}/tmux-calls\nexit 1\n",
             d.display()
         ),

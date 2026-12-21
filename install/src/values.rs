@@ -258,7 +258,7 @@ mod tests {
         let podman = dir.path().join("podman");
         testkit::write_exe(
             &podman,
-            &format!(
+            format!(
                 "#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$*\" in *' ps '*) printf 'lost Storage\\nlive Up 2 hours\\nmade Created\\nbroken Up 1 hour\\n' ;; *' inspect '*broken*) exit 1 ;; esac\n",
                 calls.display()
             ),

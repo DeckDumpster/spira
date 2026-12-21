@@ -21,7 +21,7 @@ impl Rig {
             .unwrap();
         testkit::write_exe(
             root.join("release/bin/testenv"),
-            &format!(
+            format!(
                 "#!{}\ncase \"$*\" in *--no-build*) exit {} ;; esac\necho build >>'{}'\n",
                 system_paths::BIN_SH,
                 spira_config::recipe::IMAGE_ABSENT_RC,

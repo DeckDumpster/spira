@@ -524,7 +524,7 @@ impl Rig {
         std::fs::write(home.join("builder.rune"), "RUNE_NAME=builder\n").unwrap();
         testkit::write_exe(
             self.root.join("testenv"),
-            &format!(
+            format!(
                 "#!/bin/sh\necho \"$@\" >>{}\n",
                 self.root.join("reaps").display()
             ),

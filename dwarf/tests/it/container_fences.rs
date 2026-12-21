@@ -1440,7 +1440,7 @@ fn decoy_system_path(rig: &mut Rig) {
     for n in ["docker", "podman"] {
         testkit::write_exe(
             decoys.join(n),
-            &format!(
+            format!(
                 "#!/bin/bash\necho \"$(basename \"$0\") $*\" >> '{}'\necho 'Cannot connect to the Docker daemon' >&2\nexit 1\n",
                 log.display()
             ),

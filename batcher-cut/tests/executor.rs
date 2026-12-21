@@ -172,7 +172,7 @@ impl Fixture {
             None => {
                 testkit::write_exe(
                     at("adapter"),
-                    &ADAPTER.replace("@EX@", &format!("{:?}", at("executor"))),
+                    ADAPTER.replace("@EX@", &format!("{:?}", at("executor"))),
                 );
                 at("adapter")
             }

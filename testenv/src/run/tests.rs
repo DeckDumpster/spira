@@ -1269,7 +1269,7 @@ mod admission_wait {
         let dir = bins.path().display().to_string();
         if let Some(content) = run.bins {
             for name in crate::prebuilt::FLOOR {
-                testkit::write_exe(bins.join(name), &format!("#!/bin/sh\n# {content}\n"));
+                testkit::write_exe(bins.join(name), format!("#!/bin/sh\n# {content}\n"));
             }
             flags.extend(["--artifacts", dir.as_str()]);
         }
@@ -3680,7 +3680,7 @@ fn sandboxed_unit_run_seeded(
     let bwrap = tools.path().join("bwrap");
     testkit::write_exe(
         &bwrap,
-        &format!(
+        format!(
             "#!/bin/sh\ncase \"$*\" in *\"-- true\") exit 0 ;; esac\n\
              while [ $# -gt 0 ]; do if [ \"$1\" = --bind ] && [ -f \"$2/spira/unit-tests.sh\" ]; then tree=$2; fi; shift; done\n{stub}\n"
         ),

@@ -17,7 +17,7 @@ fn a_door_check_that_overruns_its_bound_is_killed_with_its_children_and_cannot_t
     );
     testkit::write_exe(
         bin.join("repo-contract"),
-        &format!("#!/bin/sh\necho \"$@\" > {}\nsetsid sleep 600 >/dev/null 2>&1 &\necho $! > {}\nsleep 600\n", argv.display(), grandchild.display()),
+        format!("#!/bin/sh\necho \"$@\" > {}\nsetsid sleep 600 >/dev/null 2>&1 &\necho $! > {}\nsleep 600\n", argv.display(), grandchild.display()),
     );
     let _env = testkit::env(&[("SPIRA_RELEASE", release.path().to_str())]);
 

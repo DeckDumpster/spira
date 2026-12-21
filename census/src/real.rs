@@ -555,7 +555,7 @@ mod tests {
 
     fn script(dir: &std::path::Path, name: &str, body: &str) -> String {
         let p = dir.join(name);
-        testkit::write_exe(&p, &format!("#!/bin/sh\n{body}\n"));
+        testkit::write_exe(&p, format!("#!/bin/sh\n{body}\n"));
         p.to_string_lossy().into_owned()
     }
 

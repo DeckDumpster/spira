@@ -29,7 +29,7 @@ fn declare(rel: &Path, program: &str) {
 fn ship(rel: &Path, program: &str, body: &str) {
     declare(rel, program);
     std::fs::create_dir_all(rel.join("bin")).unwrap();
-    testkit::write_exe(rel.join("bin").join(program), &format!("#!/bin/sh\n{body}"));
+    testkit::write_exe(rel.join("bin").join(program), format!("#!/bin/sh\n{body}"));
 }
 
 fn pid_file(rel: &Path, program: &str) -> PathBuf {

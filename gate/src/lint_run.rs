@@ -425,7 +425,7 @@ mod tests {
 
     fn script(path: &Path, body: &str) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        testkit::write_exe(path, &format!("#!/bin/bash\n{body}\n"));
+        testkit::write_exe(path, format!("#!/bin/bash\n{body}\n"));
     }
 
     fn git(dir: &Path, args: &[&str]) -> String {

@@ -681,7 +681,7 @@ mod tests {
         let tool = dir.path().join("test-registry");
         testkit::write_exe(
             &tool,
-            &format!("#!/bin/sh\necho \"$@\" > {}\necho '{{\"row\":{{\"test\":\"test:t0aaaaa\",\"state\":\"disabled\",\"bead\":\"sp-fix\",\"until\":1790000000}}}}'\n", log.display()),
+            format!("#!/bin/sh\necho \"$@\" > {}\necho '{{\"row\":{{\"test\":\"test:t0aaaaa\",\"state\":\"disabled\",\"bead\":\"sp-fix\",\"until\":1790000000}}}}'\n", log.display()),
         );
         let row = registry_disable(
             tool.to_str().unwrap(),

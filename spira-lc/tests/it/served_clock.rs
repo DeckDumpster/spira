@@ -139,7 +139,7 @@ fn a_contract_check_still_running_is_waited_out_and_its_refusal_is_what_the_test
     let store = FilingStore::serving_enforcing_contract("served-clock-contract", &KEYS);
     testkit::write_exe(
         store.dir().join("release/bin/repo-contract"),
-        &format!(
+        format!(
             "#!/bin/sh\ncat '{}' >/dev/null\necho 'not met submit-checks: none declared'\nexit 1\n",
             store.dir().join("checked").display()
         ),

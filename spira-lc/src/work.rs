@@ -7127,7 +7127,7 @@ mod tests {
         let dir = testkit::TempDir::new("blocked-what-was-read");
         let sent = dir.path().join("sent");
         let mail = dir.path().join("mail");
-        testkit::write_exe(&mail, &format!("#!/bin/sh\ncat > '{}'\n", sent.display()));
+        testkit::write_exe(&mail, format!("#!/bin/sh\ncat > '{}'\n", sent.display()));
         let _env = testkit::env(&[("SPIRA_MAIL_SH", Some(&mail.to_string_lossy()))]);
         let blocked = |extra: &[&str]| {
             let args: Vec<String> = [
@@ -7171,7 +7171,7 @@ mod tests {
         let mail = dir.path().join("mail");
         testkit::write_exe(
             &mail,
-            &format!("#!/bin/sh\necho \"$@\" > '{}'\n", sent.display()),
+            format!("#!/bin/sh\necho \"$@\" > '{}'\n", sent.display()),
         );
         let _env = testkit::env(&[("SPIRA_MAIL_SH", Some(&mail.to_string_lossy()))]);
         let calls: [&[&str]; 7] = [
@@ -8434,7 +8434,7 @@ mod tests {
         let dir = testkit::TempDir::new("mender-never-asks");
         let sent = dir.path().join("sent");
         let mail = dir.path().join("mail");
-        testkit::write_exe(&mail, &format!("#!/bin/sh\ncat >> '{}'\n", sent.display()));
+        testkit::write_exe(&mail, format!("#!/bin/sh\ncat >> '{}'\n", sent.display()));
         let _env = testkit::env(&[("SPIRA_MAIL_SH", Some(&mail.to_string_lossy()))]);
         let question = "Keep this mend?";
         let ask = [

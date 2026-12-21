@@ -1916,7 +1916,7 @@ mod tests {
         let upload = d.join("upload-pack");
         testkit::write_exe(
             &upload,
-            &format!(
+            format!(
                 "#!/bin/sh\ntouch '{}'\nexec git-upload-pack \"$@\"\n",
                 asked.display()
             ),

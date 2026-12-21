@@ -657,7 +657,7 @@ fn the_real_session_past_its_cutoff_is_ended_and_gives_no_answer() {
     assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
     testkit::write_exe(
         &agent,
-        &format!("#!/bin/sh\nexec 3<>{}\nread line <&3\n", fifo.display()),
+        format!("#!/bin/sh\nexec 3<>{}\nread line <&3\n", fifo.display()),
     );
     let e = gate::test_review::session::ask(
         agent.to_str().unwrap(),

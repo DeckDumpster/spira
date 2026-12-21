@@ -3908,7 +3908,7 @@ mod tests {
         fs::create_dir_all(&bindir).unwrap();
         testkit::write_exe(
             bindir.join("cargo"),
-            &format!("#!/bin/sh\necho \"$*\" >> {}\n{cargo_body}", log.display()),
+            format!("#!/bin/sh\necho \"$*\" >> {}\n{cargo_body}", log.display()),
         );
         let home = spira_config::resolve::locate_home_for_process().unwrap();
         let path = format!(

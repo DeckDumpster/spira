@@ -56,7 +56,7 @@ fn world_with(extra: &[(&str, &str)]) -> World {
     let wake = root.path().join("wake-me");
     testkit::write_exe(
         &wake,
-        &format!(
+        format!(
             "#!{}\nfor w; do last=$w; done\nprintf '%s\\n' \"$last\" >> '{}'\n",
             system_paths::BIN_SH,
             marker.display()

@@ -11027,7 +11027,7 @@ fn a_lint_step_that_could_not_ask_git_ends_the_gate_with_no_verdict_and_caches_n
     let gate_of = |lint_exit: u8| {
         testkit::write_exe(
             bin.join("lint"),
-            &format!("#!/bin/bash\nexit {lint_exit}\n"),
+            format!("#!/bin/bash\nexit {lint_exit}\n"),
         );
         let out = std::process::Command::new(system_paths::BIN_BASH)
             .args(["-c", &crate::compose::run_all(&format!("{step} && true"))])

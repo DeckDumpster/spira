@@ -1323,7 +1323,7 @@ mod door_tests {
         let lc = tmp.path().join("lc");
         testkit::write_exe(
             &lc,
-            &format!(
+            format!(
                 "#!/bin/sh\necho \"$*\" >> '{}'\necho '[{{\"id\":\"sp-9\"}}]'\n",
                 log.display()
             ),

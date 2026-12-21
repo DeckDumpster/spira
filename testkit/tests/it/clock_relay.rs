@@ -354,7 +354,7 @@ fn refused_once(dir: &TempDir, name: &str, first_exit: i32) -> std::path::PathBu
     let program = dir.join(name);
     testkit::write_exe(
         &program,
-        &format!(
+        format!(
             "#!/bin/sh\nif [ -e '{0}' ]; then echo sp-a; else : > '{0}'; printf %s \"{1}\" >&2; exit {first_exit}; fi\n",
             dir.join("ran").display(),
             BUDGET.trim_end(),

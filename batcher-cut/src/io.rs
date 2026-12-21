@@ -7541,7 +7541,7 @@ mod land_lock_tests {
         let calls = dir.path().join("calls");
         testkit::write_exe(
             &env.queue_bin,
-            &format!(
+            format!(
                 "#!/bin/sh\necho \"$SPIRA_QUEUE_LOCK_WAIT\" >> {}\necho 'queue round land: another queue operation holds the lock (waited 41s; pid=7 verb=hand-land)' >&2\nexit 6\n",
                 calls.display()
             ),

@@ -37,7 +37,7 @@ fn a_second_ensure_over_a_real_tmux_makes_one_read_and_no_writes() {
     let wrapper = dir.join("tmux-wrapper");
     testkit::write_exe(
         &wrapper,
-        &format!(
+        format!(
             "#!/bin/sh\necho \"$*\" >> {}\nexec tmux -S {} -f /dev/null \"$@\"\n",
             log.display(),
             sock.display()
@@ -139,7 +139,7 @@ fn ensure_over_a_real_tmux_closes_a_mail_pane_and_the_session_pane_takes_its_row
     let wrapper = dir.join("tmux-wrapper");
     testkit::write_exe(
         &wrapper,
-        &format!(
+        format!(
             "#!/bin/sh\nexec tmux -S {} -f /dev/null \"$@\"\n",
             sock.display()
         ),
