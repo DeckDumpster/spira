@@ -8,7 +8,6 @@ extern crate spira_test_id;
 pub mod ask;
 pub mod edge;
 pub mod model;
-pub mod pilgrimage;
 /// The dwarf call plan, which the `sentinel-call` decider owns.
 pub use deciders::sentinel_call::plan;
 pub mod reflect;

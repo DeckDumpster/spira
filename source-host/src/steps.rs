@@ -95,8 +95,6 @@ pub fn argv(
             }
             cmds
         }
-        wire::COCKPIT_REBUILD => vec![plain(&seams.rebuild, vec![])],
-        wire::COCKPIT_ENSURE => vec![plain(&seams.layout, words(&["ensure"]))],
         other => return Err(format!("no step {other:?}")),
     };
     Ok(Plan {
@@ -243,13 +241,11 @@ mod tests {
 
     #[test_id(txbokfk)]
     #[test]
-    fn the_stores_collection_and_the_cockpits_steps_run_their_own_programs() {
+    fn the_stores_collection_runs_its_own_program() {
         assert_eq!(
             ran(wire::STORE_GC, r#"{"path":"dolt"}"#),
             ["systemctl --user start --no-block dolt-store-gc.service"]
         );
-        assert_eq!(ran(wire::COCKPIT_REBUILD, "null"), ["rebuild"]);
-        assert_eq!(ran(wire::COCKPIT_ENSURE, "null"), ["layout ensure"]);
     }
 
     #[test_id(to29koy)]

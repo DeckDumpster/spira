@@ -1,8 +1,7 @@
 # sentinel
 
 `sentinel` is a library of the periodic judgements the scheduler makes about the bead graph and the dwarf
-fleet: which runes to start dwarves for on this pass, which leases have gone stale, which epics are
-complete, and which recurring failures deserve a question to the operator. It exists so that these
+fleet: which runes to start dwarves for on this pass, which leases have gone stale, and which recurring failures deserve a question to the operator. It exists so that these
 decisions are pure functions over a snapshot, testable without a store, while the scheduler's tasks do the
 reading and the starting. It builds no program. The `spira-runtime` task `sentinel_call` and the
 host program's sentinel runners call it; it calls `spira-claim` (re-exported as `claim`), `dwarf::capacity`, `hel` and the
@@ -17,7 +16,6 @@ Library modules:
 | `plan` | The call planner: `plan(&CallWorld) -> CallPlan`, plus `ck7_pool`, `ck7_throttled`, `parse_cache`, `render_cache`. |
 | `checks` | Stale identity leases and store consistency; beads waiting in a queue. |
 | `pass_checks` | Stale ask holds and landed red trackers. |
-| `pilgrimage` | What an epic's close tells its subscribers: the reason, the note on a held-open epic, and where an address delivers. |
 | `reflect` | The reflection pass: a model judges recent failures and names escalations or recurring checks. |
 | `tower` | The watchtower detectors, run in-process. |
 | `ask`, `edge`, `model` | Sending a question by mail, strand and incident edges, and parsers for bead and lifecycle rows. |
@@ -59,23 +57,16 @@ could not be read is unknown, never zero, and no check fires on it.
 | Check | Finding |
 |---|---|
 | Stale leases (`checks::stale_leases`) | A WORKING row without a `wait` hold whose lease expired more than the grace ago, or expired at all while its holder is not alive, or whose holder's session is provably gone. The task sends a holder-dead event. |
-| Consistency (`deciders/inconsistent-rows`) | A WORKING row with no holder, or a row in OPEN, READY, REWORK or a terminal state with a holder still set. SUBMITTED, CERTIFIED and IN_DELIVERY keep the holder on purpose. Reported only. Decided by its own decider; not a check of this pass. |
 | Queue waiters (`checks::decide`) | A ready bead with a `blocks` edge onto a CERTIFIED or IN_DELIVERY bead is marked as waiting; the mark is removed when that no longer holds, and from any marked bead absent from the ready set. |
 | Stale ask holds (`pass_checks::stale_ask_holds`) | An ask hold to withdraw: one placed for a repository missing from the map, once the repository resolves; a `rapid-recur:` hold older than the grace; any other ask hold older than the grace with no open ask left (no ask label, no open ask tagged `work-bead:<id>`, no open ask among its dependencies). |
 | Starvation (`deciders/queue-starved`) | Held READY rows number at least three and more than 25 percent of all READY rows. Rows under a manual hold inside its review-by time are left out. Decided by its own decider; not a check of this pass. |
 | Doomed stacks (`deciders/doomed-stop`) | A WORKING row stacked on a prerequisite's current tip while that prerequisite is known red. Decided by its own decider; not a check of this pass. |
 | Stale stack conflicts (`deciders/queue-starved`) | A READY or REWORK bead depending on a CERTIFIED or IN_DELIVERY prerequisite whose conflict marker is old enough and still names that prerequisite's tip. Decided by its own decider; not a check of this pass. |
-| Blocked recomputation (`deciders/recompute-blocked`) | The plan is starved: zero ready, nothing in progress, work still open. Decided by its own decider; not a check of this pass. |
 | Open children (`deciders/open-children`) | A label change: added to a claimable bead that has an open child and no work of its own, removed once every child is closed. A child labelled as split from its parent does not count, or the parent would never be claimed. An empty label disables the check.  Decided by its own decider; not a check of this pass. |
 | Landed red trackers (`pass_checks::landed_red_trackers`) | A tracker bead whose every `blocks` dependency is LANDED, to be closed with no code change. |
 
-**Epics.** `deciders/pilgrimage-close` lists each open epic carrying the configured labels with its children (by the
-`parent` field or a parent-child edge). A child with a row is closed when the row is terminal; a child
-without a row counts as closed only when it is not a work bead. A complete epic (it has children and all
-are closed) that has not been announced is deferred while a child's branch is still unlanded; otherwise
-its subscribers are notified and it is marked and closed. If a subscriber cannot be reached the epic is
-left open with a note and the next pass retries. An announced epic that gains an open child has its marker
-cleared.
+**Epics.** No check here closes an epic: `spira-lc reconcile-content` closes one once every child is
+terminal.
 
 **Reflection.** Reflection is the fallback for a stall no deterministic check explains.
 `deciders/reflect-judge` says yes only when the plan has zero ready beads, none in progress and some

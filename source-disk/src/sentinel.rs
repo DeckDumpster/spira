@@ -234,21 +234,6 @@ pub fn stack_conflicts(env: &Env) -> Result<String, String> {
     )
 }
 
-/// `push-branches.read`: each bead whose `spira/<id>` branch a push-mode repository holds, and the
-/// repositories holding it.
-pub fn push_branches(env: &Env) -> Result<String, String> {
-    let mut branches: std::collections::BTreeMap<String, Vec<String>> = Default::default();
-    for (name, root) in env.repos.push_roots()? {
-        for id in env.git.spira_branches(&root) {
-            branches.entry(id).or_default().push(name.clone());
-        }
-    }
-    said(
-        "push-branches.read",
-        &deciders::pilgrimage_close::Seen { branches },
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -461,31 +446,6 @@ mod tests {
                 ("sp-b", Some("beta"), true),
                 ("sp-none", None, false)
             ]
-        );
-    }
-
-    #[test_id(tdxcjqb)]
-    #[test]
-    fn every_push_mode_repository_branch_is_listed_with_the_repositories_holding_it_and_pr_ones_are_left_out(
-    ) {
-        let dir = testkit::TempDir::new("source-push-branches");
-        let mut f = fixture(dir.path());
-        f.refs = vec![
-            ("root-a".into(), "refs/heads/spira/sp-a".into()),
-            ("root-a".into(), "refs/heads/spira/sp-b".into()),
-            ("root-b".into(), "refs/heads/spira/sp-b".into()),
-            ("root-a".into(), "refs/heads/other".into()),
-        ];
-        f.pr = vec!["beta".into()];
-        let seen: deciders::pilgrimage_close::Seen =
-            serde_json::from_str(&with(&f, push_branches).unwrap()).unwrap();
-        assert_eq!(
-            seen.branches,
-            [
-                ("sp-a".to_string(), vec!["alpha".to_string()]),
-                ("sp-b".to_string(), vec!["alpha".to_string()]),
-            ]
-            .into()
         );
     }
 

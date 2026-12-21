@@ -4,7 +4,6 @@
   "facts": [
     "units.read",
     "disk.read",
-    "cockpit.read",
     "release.read",
     "images.read",
     "queue-locks.read"
@@ -13,14 +12,11 @@
     "host.unit.start",
     "host.unit.enable",
     "host.disk.prune",
-    "host.store.gc",
-    "host.cockpit.rebuild",
-    "host.cockpit.ensure"
+    "host.store.gc"
   ],
   "default_answers": {
     "units.read": "{}",
     "disk.read": "{}",
-    "cockpit.read": "{\"stood_down\":true}",
     "release.read": "{\"on_main\":true}",
     "images.read": "{}",
     "queue-locks.read": "{}"

@@ -12,11 +12,10 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use deciders::host_wire::{
-    Activation, CockpitAsk, CockpitSeen, DiskAsk, DiskSeen, ImagesSeen, LockSeen, LocksSeen,
-    PathSeen, ReleaseSeen, UnitSeen, UnitsSeen, READ_DEADLINE_MS,
+    Activation, DiskAsk, DiskSeen, ImagesSeen, LockSeen, LocksSeen, PathSeen, ReleaseSeen,
+    UnitSeen, UnitsSeen, READ_DEADLINE_MS,
 };
 use ports::{Clock, WallClock};
-use spira_config::cockpit_hooks;
 use spira_config::container_backend::{Backend, BACKEND_KEY, CLIENT_ENV, DOCKER_HOST_KEY};
 use spira_otel::metrics::MetricsSink;
 use unit_run::dbus::{bus_path, Conn, Val};
@@ -299,9 +298,6 @@ pub trait Host: Sync {
     fn say(&self, line: String);
     /// Whether `program` is there to be run at all.
     fn installed(&self, program: &str) -> bool;
-    fn tmux_ok(&self, args: &[&str]) -> bool;
-    fn tmux(&self, args: &[&str]) -> String;
-    fn tmux_server(&self) -> Option<String>;
     /// Whether the checkout at `path` is on `main`; none when its branch is unreadable.
     fn on_main(&self, path: &Path) -> Option<bool>;
     /// Runs one step's program without `scrub` in its environment; the error names it and how it
@@ -693,77 +689,6 @@ pub fn images(host: &dyn Host) -> Result<ImagesSeen, String> {
     })
 }
 
-/// `cockpit.read`: the cockpit's state, down to the first thing missing. A server whose identity,
-/// sessions, dashboards and change stamp are what they were when it was last found whole is
-/// whole without asking tmux again.
-pub fn cockpit(host: &dyn Host, ask: &CockpitAsk) -> CockpitSeen {
-    let held = host.held();
-    let run = host.run_dir().unwrap_or_default();
-    if run.join("cockpit.down").exists() {
-        return CockpitSeen {
-            held,
-            stood_down: true,
-            ..CockpitSeen::default()
-        };
-    }
-    let Some(server) = host.tmux_server() else {
-        return CockpitSeen {
-            held,
-            ..CockpitSeen::default()
-        };
-    };
-    let moved = fs::metadata(cockpit_hooks::stamp(&run)).map_or_else(
-        |_| "absent".to_string(),
-        |m| format!("{}.{}", m.mtime(), m.mtime_nsec()),
-    );
-    let identity = format!(
-        "{server}:{}:{}:{moved}",
-        ask.sessions.join(","),
-        ask.dashboards.join(",")
-    );
-    let mut seen = CockpitSeen {
-        held,
-        server_up: true,
-        ..CockpitSeen::default()
-    };
-    if memo(host).cockpit_whole.replace(String::new()).as_ref() == Some(&identity) {
-        memo(host).cockpit_whole = Some(identity);
-        seen.tags = ask.dashboards.clone();
-        return seen;
-    }
-    let dash = ask.sessions.first().map_or("brain", String::as_str);
-    for s in ask.sessions.iter().map(String::as_str).chain(["cockpit"]) {
-        if !host.tmux_ok(&["has-session", "-t", &format!("={s}")]) {
-            seen.missing_session = Some(s.to_string());
-            return seen;
-        }
-    }
-    seen.tags = host
-        .tmux(&[
-            "list-panes",
-            "-t",
-            &format!("{dash}:0"),
-            "-F",
-            "#{@cockpit}",
-        ])
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(String::from)
-        .collect();
-    if ask.dashboards.iter().any(|d| !seen.tags.contains(d)) {
-        return seen;
-    }
-    let hooks = host.tmux(&cockpit_hooks::SHOW);
-    seen.missing_hook = cockpit_hooks::missing(&hooks, &run)
-        .first()
-        .map(|(name, _)| name.to_string());
-    if seen.missing_hook.is_none() {
-        memo(host).cockpit_whole = Some(identity);
-    }
-    seen
-}
-
 /// `release.read`: where the harness home and `releases/current` resolve to, and whether the home
 /// is on `main`.
 pub fn release(host: &dyn Host) -> ReleaseSeen {
@@ -1022,18 +947,6 @@ impl Host for Real {
     fn installed(&self, program: &str) -> bool {
         let path = std::env::var("PATH").unwrap_or_default();
         spira_config::deps::which(&path, program).is_some()
-    }
-
-    fn tmux_ok(&self, args: &[&str]) -> bool {
-        reconciler::run_cmd_ok("tmux", args)
-    }
-
-    fn tmux(&self, args: &[&str]) -> String {
-        reconciler::run_cmd("tmux", args)
-    }
-
-    fn tmux_server(&self) -> Option<String> {
-        cockpit_hooks::server_identity()
     }
 
     fn on_main(&self, path: &Path) -> Option<bool> {
@@ -1575,56 +1488,6 @@ mod tests {
             assert!(why.contains(named), "{why}");
             assert!(host.client_calls().is_empty(), "{named}");
         }
-    }
-
-    #[test_id(tqr7vw0)]
-    #[test]
-    fn a_cockpit_stood_down_or_without_a_server_says_so_and_asks_no_session() {
-        let dir = testkit::TempDir::new("source-host-cockpit");
-        let mut host = Fake::default();
-        host.run = dir.path().to_path_buf();
-        let ask = CockpitAsk {
-            sessions: vec!["desk".into()],
-            dashboards: vec!["board".into()],
-        };
-        assert!(!cockpit(&host, &ask).server_up);
-        fs::write(dir.path().join("cockpit.down"), "").unwrap();
-        assert!(cockpit(&host, &ask).stood_down);
-        assert!(host.tmux_asked().is_empty());
-    }
-
-    #[test_id(t0umw9x)]
-    #[test]
-    fn a_whole_cockpit_is_not_asked_about_again_until_something_moves() {
-        let dir = testkit::TempDir::new("source-host-cockpit-whole");
-        let mut host = Fake::default();
-        host.run = dir.path().to_path_buf();
-        host.server = Some("srv".into());
-        host.sessions = vec!["desk".into(), "cockpit".into()];
-        host.panes = "board\nqueue\n".into();
-        let all: String = cockpit_hooks::HOOKS
-            .iter()
-            .map(|(h, _)| format!("{h}[0] {}\n", cockpit_hooks::command(dir.path())))
-            .collect();
-        host.hooks = all;
-        let ask = CockpitAsk {
-            sessions: vec!["desk".into()],
-            dashboards: vec!["board".into()],
-        };
-        let whole = cockpit(&host, &ask);
-        assert_eq!((whole.missing_session, whole.missing_hook), (None, None));
-        let asked = host.tmux_asked().len();
-        let again = cockpit(&host, &ask);
-        assert_eq!(again.tags, ["board"]);
-        assert_eq!(host.tmux_asked().len(), asked, "held, nothing asked");
-        let gone = CockpitAsk {
-            sessions: vec!["desk".into(), "ops".into()],
-            dashboards: vec!["board".into()],
-        };
-        assert_eq!(
-            cockpit(&host, &gone).missing_session.as_deref(),
-            Some("ops")
-        );
     }
 
     #[test_id(tnbr778)]
