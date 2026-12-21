@@ -12885,7 +12885,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
             let bin = TempDir::new();
             testkit::write_exe(
                 bin.path().join("docker"),
-                format!(
+                &format!(
                     "#!/bin/sh\necho \"$*\" >> \"$HOME/calls\"\ncase \"$*\" in\n*inspect*) [ -e \"$HOME/removed\" ] || {{ echo id; exit 0; }}; echo 'No such container' >&2; exit 1 ;;\n*' rm '*) if {refuses}; then echo refused >&2; exit 1; fi; : > \"$HOME/removed\" ;;\nesac\n"
                 ),
             );
