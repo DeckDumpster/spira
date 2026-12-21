@@ -255,8 +255,6 @@ pub struct QueueSeen {
     pub rows: Vec<Branch>,
     /// Whether the throttle stamp file exists.
     pub stamped: bool,
-    /// The references the intake holds an alarm for.
-    pub noted: Vec<String>,
 }
 
 /// CERTIFIED beads whose branch still exists and whose tip is not yet on the land ref. A stale row

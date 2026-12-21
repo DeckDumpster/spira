@@ -163,9 +163,10 @@ in the order they asked: each takes a ticket under `host-round-queue` in the sta
 lock that dies with the pass, and only the oldest live ticket may take the slot. The wait has no end and
 is not part of the run's wall, `SPIRA_ROUND_CERTIFY_WALL_SECS`, which counts from the moment the slot is
 taken (the caller's hang guard stands still while `host-slot-wait` exists in the results). After each wall
-of waiting the pass writes `no slot after <s>s, position <p>, holder pid <n>` and keeps its place. A
-holder that stays the same pid through three such bounds raises the retained `alarm/host-round-slot`,
-cleared when that holder lets go or the pass takes the slot. A slot whose lock file cannot be opened
+of waiting the pass writes `no slot after <s>s, position <p>, holder pid <n>` and keeps its place. The
+pass at the head of the line pushes `spira_round_slot_held_since`, when it first saw the present holder
+(0 once it has the slot), and `spira_round_slot_held_bound_seconds`, three walls; the Grafana rule
+`spira-round-slot-held` pages when the first is older than the second. A slot whose lock file cannot be opened
 refuses the pass at once, exit 2. A refused pass leases no machine: it does not fall back to the pool.
 
 Host pressure is recorded and never judged. Once a pass holds the slot, `round-vm` reads the kernel's
@@ -584,7 +585,7 @@ fenced on the exact name this run gave it; one that cannot be destroyed is named
 | exit 2, "not a git checkout", "host key not readable", "host address unresolved" | the pass was refused before it began | fix the named setting |
 | `waiting for the host round slot held by pid <n>, position <p> in the queue (<s>s)` on stderr every 30 seconds | another pass holds the host slot | nothing to do; the pass starts when the holder ends |
 | `no slot after <s>s, position <p>, holder pid <n>` on stderr, once per `SPIRA_ROUND_CERTIFY_WALL_SECS` of waiting | the slot stayed taken for another wall | nothing to do; the pass keeps its place |
-| `alarm/host-round-slot` | one holder kept the slot past `SLOT_ALARM_BOUNDS` (3) of those bounds | stop or free the holder; the alarm clears when it lets go |
+| `alarm/grafana/spira-round-slot-held` | one holder kept the slot past `SLOT_ALARM_BOUNDS` (3) of those bounds with a pass waiting | stop or free the holder; the alarm clears when it lets go |
 | exit 2, "the host round slot is unreadable" | `host-round.lock` in the state directory could not be opened | fix the file or the directory's permissions |
 | exit 2, pinned run refused naming an image tag | `--place host` and the host's store lacks the tree's image | build the image, or drop the pin |
 | exit 2, pinned run refused, "the host is off" or "no --round-repo names the repository's warm cache" | `--place host` on a pass the host cannot take | set `SPIRA_ROUND_VM_HOST` to `on`, name the repository, or drop the pin |

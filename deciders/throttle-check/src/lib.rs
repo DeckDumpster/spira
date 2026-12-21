@@ -1,11 +1,11 @@
 //! THROTTLE CHECK: the queue's admission gate. Depth at the threshold with landings draining sets the
 //! stamp; depth at the threshold with none is a queue fault and is not throttled; depth below the
 //! release line takes the stamp off. The rows and the last landing are the store's facts; the branches
-//! and the stamp arrive as the source's reading of the rows it is asked about.
+//! and the stamp arrive as the source's reading of the rows it is asked about. It raises no alarm.
 
 use crate::sentinel_wire::{
-    depth, heard, last_landed, read, Alarm, Certified, Heard, QueueAsk, QueueSeen, Throttle,
-    EVERY_MS, QUEUE_READ,
+    depth, heard, last_landed, read, Certified, Heard, QueueAsk, QueueSeen, Throttle, EVERY_MS,
+    QUEUE_READ,
 };
 use decider::{Ask, Decider, Decision, Effect, Facts, Input, Values};
 
@@ -18,7 +18,6 @@ const STALL_MINS: &str = "SPIRA_QUEUE_THROTTLE_STALL_MINS";
 const OVERRIDE: &str = "SPIRA_QUEUE_THROTTLE_OVERRIDE";
 const CERTIFIED: &str = "certified";
 const LANDED: &str = "landed";
-const REFERENCE: &str = "incident:queue-throttle-";
 /// How far back the newest landing is looked for: ten years.
 const LANDED_WINDOW_SECS: &str = "315360000";
 
@@ -96,100 +95,31 @@ pub fn judge(depth: i64, since_land: Option<i64>, throttled: bool, cfg: &Config)
     }
 }
 
-/// The alarms this check holds among `noted` whose name is one of `names`.
-fn ended(noted: &[String], names: &[&str]) -> Option<Alarm> {
-    let references: Vec<String> = noted
-        .iter()
-        .filter(|r| {
-            r.strip_prefix(REFERENCE)
-                .is_some_and(|n| names.contains(&n))
-        })
-        .cloned()
-        .collect();
-    (!references.is_empty()).then_some(Alarm::Clear { references })
-}
-
-enum Act {
-    Alarm(Alarm),
-    Throttle(Throttle),
-}
-
-fn engaged(depth: i64, since_land_m: i64, cfg: &Config) -> Alarm {
-    let body = format!(
-        "Queue admission throttled: CERTIFIED depth {depth} (threshold: {} branches), last landing {since_land_m}m ago.\n\nBuilders are held; other lanes continue.\n\nEngages when depth >= {} AND drain active (< {}m since landing).\nLifts when depth < {}.\nOverride: SPIRA_QUEUE_THROTTLE_OVERRIDE=off in the config file\n",
-        cfg.depth_at, cfg.depth_at, cfg.stall_mins, cfg.release_at
-    );
-    Alarm::raise(
-        &format!("QUEUE THROTTLED: depth {depth}, drain {since_land_m}m since landing"),
-        &body,
-        2,
-        "incident:queue-throttle-engaged",
-        "throttle-engaged",
-    )
-}
-
-fn lifted(depth: i64, cfg: &Config) -> Alarm {
-    let body = format!(
-        "Queue throttle lifted: CERTIFIED depth now {depth} (below release threshold {}).\n\nBuilder admission is no longer throttled.\n",
-        cfg.release_at
-    );
-    Alarm::raise(
-        &format!("QUEUE THROTTLE LIFTED: depth {depth}"),
-        &body,
-        2,
-        "incident:queue-throttle-lifted",
-        "throttle-lifted",
-    )
-}
-
-/// What the check does for the rows and the last landing it was given, over what the source saw.
-fn acts(
+/// The stamp change the check makes for the rows and the last landing it was given, over what the
+/// source saw.
+fn act(
     cfg: &Config,
     rows: &[Certified],
     landed: Option<i64>,
     seen: &QueueSeen,
     now_s: i64,
-) -> Vec<Act> {
+) -> Option<Throttle> {
     if cfg.override_off {
-        let mut out = vec![];
-        if seen.stamped {
-            out.push(Act::Throttle(Throttle::Lift));
-        }
-        out.extend(ended(&seen.noted, &["engaged", "lifted"]).map(Act::Alarm));
-        return out;
+        return seen.stamped.then_some(Throttle::Lift);
     }
     let depth = depth(rows, &seen.rows);
     let since_land = landed.map(|at| (now_s - at) / 60);
-    let verdict = judge(depth, since_land, seen.stamped, cfg);
-    let names: &[&str] = match verdict {
-        Primary::HighDepthDrainOk { .. } => &["lifted"],
-        Primary::Lift => &["engaged"],
-        Primary::HighDepthDrainZero | Primary::NoAction { throttled: true } => &[],
-        Primary::NoAction { throttled: false } => &["engaged", "lifted"],
-    };
-    let mut out: Vec<Act> = ended(&seen.noted, names)
-        .map(Act::Alarm)
-        .into_iter()
-        .collect();
-    match verdict {
+    match judge(depth, since_land, seen.stamped, cfg) {
         Primary::HighDepthDrainOk {
             already_throttled: false,
-        } => {
-            let since_land_m = since_land.unwrap_or(0);
-            out.push(Act::Throttle(Throttle::Engage {
-                since: crate::sentinel_wire::iso_utc(now_s),
-                depth,
-                since_land_m,
-            }));
-            out.push(Act::Alarm(engaged(depth, since_land_m, cfg)));
-        }
-        Primary::Lift => {
-            out.push(Act::Throttle(Throttle::Lift));
-            out.push(Act::Alarm(lifted(depth, cfg)));
-        }
-        _ => {}
+        } => Some(Throttle::Engage {
+            since: crate::sentinel_wire::iso_utc(now_s),
+            depth,
+            since_land_m: since_land.unwrap_or(0),
+        }),
+        Primary::Lift => Some(Throttle::Lift),
+        _ => None,
     }
-    out
 }
 
 fn rows_of(facts: &Facts) -> Result<Vec<Certified>, String> {
@@ -253,18 +183,15 @@ impl Decider for Decide {
                 if rows_of(facts).is_err() && !input.config.override_off {
                     return decision;
                 }
-                decision.effects = acts(
+                decision.effects = act(
                     input.config,
                     &rows,
                     landed,
                     &seen,
                     (input.now_ms / 1000) as i64,
                 )
+                .map(|t| t.effect(input.now_ms))
                 .into_iter()
-                .map(|a| match a {
-                    Act::Alarm(a) => a.effect(input.now_ms),
-                    Act::Throttle(t) => t.effect(input.now_ms),
-                })
                 .collect::<Vec<Effect>>();
             }
             Heard::Read { body: Err(_), .. } | Heard::Other => {}
@@ -276,7 +203,7 @@ impl Decider for Decide {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sentinel_wire::{Branch, ACT_DEADLINE_MS, ALARM, THROTTLE};
+    use crate::sentinel_wire::{Branch, ACT_DEADLINE_MS, THROTTLE};
     use decider::{Asked, Event, Outcome};
 
     const NOW_S: i64 = 1_000_000;
@@ -310,7 +237,7 @@ mod tests {
         f
     }
 
-    fn seen(n: usize, stamped: bool, noted: &[&str]) -> QueueSeen {
+    fn seen(n: usize, stamped: bool) -> QueueSeen {
         QueueSeen {
             rows: (0..n)
                 .map(|i| Branch {
@@ -320,7 +247,6 @@ mod tests {
                 })
                 .collect(),
             stamped,
-            noted: noted.iter().map(|s| s.to_string()).collect(),
         }
     }
 
@@ -357,14 +283,6 @@ mod tests {
             .collect()
     }
 
-    fn references(d: &Decision<()>) -> Vec<String> {
-        requests(d)
-            .iter()
-            .filter(|(n, _)| n == ALARM)
-            .filter_map(|(_, v)| v["raise"]["reference"].as_str().map(String::from))
-            .collect()
-    }
-
     fn throttles(d: &Decision<()>) -> Vec<serde_json::Value> {
         requests(d)
             .into_iter()
@@ -390,33 +308,31 @@ mod tests {
 
     #[test_id(tglf9hh)]
     #[test]
-    fn depth_at_the_threshold_with_landings_draining_sets_the_stamp_and_files_one_incident() {
+    fn depth_at_the_threshold_with_landings_draining_sets_the_stamp_and_raises_nothing() {
         let d = turn(
             &cfg(),
             &facts(16, Some(10)),
-            &answered(&seen(16, false, &[])),
+            &answered(&seen(16, false)),
         );
-        assert_eq!(references(&d), ["incident:queue-throttle-engaged"]);
-        let stamps = throttles(&d);
         assert_eq!(
-            stamps,
+            throttles(&d),
             [
                 serde_json::json!({"engage": {"since": crate::sentinel_wire::iso_utc(NOW_S), "depth": 16, "since_land_m": 10}})
             ]
         );
-        let [_, Effect::Request(alarm)] = &d.effects[..] else {
+        let [Effect::Request(stamp)] = &d.effects[..] else {
             panic!("{:?}", d.effects)
         };
-        assert_eq!(alarm.deadline_ms, ACT_DEADLINE_MS);
+        assert_eq!(stamp.deadline_ms, ACT_DEADLINE_MS);
     }
 
     #[test_id(t11ko8d)]
     #[test]
-    fn depth_one_below_the_threshold_sets_nothing_and_files_nothing() {
+    fn depth_one_below_the_threshold_sets_nothing() {
         let d = turn(
             &cfg(),
             &facts(15, Some(10)),
-            &answered(&seen(15, false, &[])),
+            &answered(&seen(15, false)),
         );
         assert!(d.effects.is_empty(), "{:?}", d.effects);
     }
@@ -424,70 +340,50 @@ mod tests {
     #[test_id(tc2oaim)]
     #[test]
     fn a_throttle_already_set_is_not_set_again() {
-        let noted = seen(16, true, &["incident:other"]);
-        let d = turn(&cfg(), &facts(16, Some(10)), &answered(&noted));
-        assert!(throttles(&d).is_empty());
+        let d = turn(&cfg(), &facts(16, Some(10)), &answered(&seen(16, true)));
+        assert!(d.effects.is_empty(), "{:?}", d.effects);
     }
 
     #[test_id(tvb8sjj)]
     #[test]
     fn depth_at_the_threshold_with_no_landing_for_the_stall_window_is_not_throttled() {
         for landed in [Some(50), None] {
-            let d = turn(&cfg(), &facts(16, landed), &answered(&seen(16, false, &[])));
+            let d = turn(&cfg(), &facts(16, landed), &answered(&seen(16, false)));
             assert!(throttles(&d).is_empty(), "{landed:?}");
         }
         let d = turn(
             &cfg(),
             &facts(16, Some(49)),
-            &answered(&seen(16, false, &[])),
+            &answered(&seen(16, false)),
         );
-        assert_eq!(references(&d), ["incident:queue-throttle-engaged"]);
+        assert_eq!(throttles(&d).len(), 1);
     }
 
     #[test_id(t33zd04)]
     #[test]
-    fn a_fault_while_the_stamp_is_set_files_nothing() {
-        let d = turn(&cfg(), &facts(16, None), &answered(&seen(16, true, &[])));
+    fn a_fault_while_the_stamp_is_set_changes_nothing() {
+        let d = turn(&cfg(), &facts(16, None), &answered(&seen(16, true)));
         assert!(d.effects.is_empty(), "{:?}", d.effects);
     }
 
     #[test_id(tr9mofg)]
     #[test]
-    fn the_stamp_comes_off_below_the_release_line_with_a_lifted_incident_and_stays_at_the_line() {
+    fn the_stamp_comes_off_below_the_release_line_and_stays_at_the_line() {
         let d = turn(
             &cfg(),
             &facts(7, Some(1)),
-            &answered(&seen(7, true, &["incident:queue-throttle-engaged"])),
+            &answered(&seen(7, true)),
         );
         assert_eq!(throttles(&d), [serde_json::json!("lift")]);
-        assert_eq!(references(&d), ["incident:queue-throttle-lifted"]);
-        let held = turn(&cfg(), &facts(8, Some(1)), &answered(&seen(8, true, &[])));
+        assert_eq!(d.effects.len(), 1);
+        let held = turn(&cfg(), &facts(8, Some(1)), &answered(&seen(8, true)));
         assert!(held.effects.is_empty(), "{:?}", held.effects);
-    }
-
-    #[test_id(t94rjsh)]
-    #[test]
-    fn a_quiet_queue_ends_the_incidents_it_raised() {
-        let noted = seen(
-            0,
-            false,
-            &[
-                "incident:queue-throttle-engaged",
-                "incident:queue-throttle-lifted",
-            ],
-        );
-        let d = turn(&cfg(), &facts(0, Some(1)), &answered(&noted));
-        let [(name, v)] = &requests(&d)[..] else {
-            panic!("{:?}", d.effects)
-        };
-        assert_eq!(name, ALARM);
-        assert_eq!(v["clear"]["references"].as_array().unwrap().len(), 2);
     }
 
     #[test_id(te2e3oz)]
     #[test]
     fn a_row_whose_branch_is_gone_or_whose_tip_landed_does_not_count_toward_the_depth() {
-        let mut gone = seen(16, false, &[]);
+        let mut gone = seen(16, false);
         gone.rows[0].branch = false;
         gone.rows[1].landed = Some(true);
         let d = turn(&cfg(), &facts(16, Some(10)), &answered(&gone));
@@ -496,17 +392,15 @@ mod tests {
 
     #[test_id(t6xzn0v)]
     #[test]
-    fn the_override_takes_the_stamp_off_and_ends_every_incident_it_held() {
+    fn the_override_takes_the_stamp_off() {
         let off = Config {
             override_off: true,
             ..cfg()
         };
-        let noted = seen(20, true, &["incident:queue-throttle-engaged"]);
-        let d = turn(&off, &facts(20, Some(1)), &answered(&noted));
+        let d = turn(&off, &facts(20, Some(1)), &answered(&seen(20, true)));
         assert_eq!(throttles(&d), [serde_json::json!("lift")]);
-        assert!(references(&d).is_empty());
-        assert_eq!(requests(&d).len(), 2);
-        let none = turn(&off, &facts(20, Some(1)), &answered(&seen(20, false, &[])));
+        assert_eq!(d.effects.len(), 1);
+        let none = turn(&off, &facts(20, Some(1)), &answered(&seen(20, false)));
         assert!(none.effects.is_empty());
     }
 
@@ -535,7 +429,7 @@ mod tests {
     #[test]
     fn facts_the_store_could_not_give_raise_nothing_and_a_wake_asks_nothing() {
         let down = Decide::default().decide(&Input {
-            event: &answered(&seen(16, false, &[])),
+            event: &answered(&seen(16, false)),
             now_ms: 0,
             facts: Err("the store is down"),
             delivered: &[],

@@ -1,10 +1,10 @@
-//! `drift.read`, for `drift-check`: the unit drift probe's verdict, whether `unit-drift` is
-//! suspended, and the held alarms.
+//! `drift.read`, for `drift-check`: the unit drift probe's verdict, and the series the
+//! `spira-unit-drift` rule reads.
 
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use deciders::drift_check::{unit_files, Probed, Seen};
+use deciders::drift_check::{Probed, Seen};
 use install::unit_drift::UnitDrift;
 use spira_otel::metrics::{MetricsSink, Point};
 
@@ -12,16 +12,23 @@ use crate::sentinel::Env;
 
 pub const FACT: &str = "drift.read";
 
-const UNSHIPPED_SERIES: &str = "spira_unit_drift_unshipped";
+const SERIES: &str = "spira_unit_drift_files";
 
-/// Distinct files the report calls `UNSHIPPED`: a count of things, not of lines.
-fn unshipped(report: &str) -> usize {
-    let lines: Vec<&str> = report
+/// The verbs a drift report starts a line with, and the `kind` label each is counted under.
+const KINDS: [(&str, &str); 4] = [
+    ("UNSHIPPED ", "unshipped"),
+    ("RETIRE-NOW ", "retire-now"),
+    ("MISSING ", "missing"),
+    ("DIFFERS ", "differs"),
+];
+
+/// Distinct files the report starts with `verb`, a drop-in named with its `.d` directory: a count
+/// of things, not of lines.
+fn files(report: &str, verb: &str) -> usize {
+    report
         .lines()
-        .filter(|l| l.starts_with("UNSHIPPED "))
-        .collect();
-    unit_files(&lines.join("\n"))
-        .into_iter()
+        .filter_map(|l| l.strip_prefix(verb))
+        .map(|l| l.split_once(" (").map_or(l, |(path, _)| path))
         .collect::<BTreeSet<_>>()
         .len()
 }
@@ -44,7 +51,7 @@ pub fn units_verdict(
     }
 }
 
-/// The verdict on the unit files, its count pushed whenever there is one.
+/// The verdict on the unit files, each kind's count pushed whenever there is one.
 fn units_read(
     sink: &MetricsSink,
     own: Option<&str>,
@@ -52,19 +59,21 @@ fn units_read(
     judge: impl FnOnce() -> UnitDrift,
 ) -> Probed {
     let probed = units_verdict(own, in_force, judge);
-    let count = match &probed {
-        Probed::Clean => Some(0),
-        Probed::Drift(report) => Some(unshipped(report)),
+    let report = match &probed {
+        Probed::Clean => Some(""),
+        Probed::Drift(report) => Some(report.as_str()),
         _ => None,
     };
-    if let Some(count) = count {
-        sink.push(
-            &[Point::Gauge {
-                name: UNSHIPPED_SERIES,
-                value: count as f64,
-            }],
-            &[],
-        );
+    if let Some(report) = report {
+        for (verb, kind) in KINDS {
+            sink.push(
+                &[Point::Gauge {
+                    name: SERIES,
+                    value: files(report, verb) as f64,
+                }],
+                &[("kind", kind)],
+            );
+        }
     }
     probed
 }
@@ -91,7 +100,6 @@ pub fn read(env: &Env) -> Result<String, String> {
 }
 
 fn read_with(env: &Env, units: impl FnOnce(&MetricsSink) -> Probed) -> Result<String, String> {
-    let run = (env.cfg)("SPIRA_RUN")?;
     let sink = spira_otel::metrics::sink_for(
         (env.cfg)("SPIRA_METRICS_ENDPOINT").ok().as_deref(),
         crate::NAME,
@@ -100,8 +108,6 @@ fn read_with(env: &Env, units: impl FnOnce(&MetricsSink) -> Probed) -> Result<St
         FACT,
         &Seen {
             units: units(&sink),
-            units_suspended: watchtower::ctrl_gate::condition_suspended("unit-drift"),
-            noted: watchtower::incident::noted(Path::new(&run)),
         },
     )
 }
@@ -109,6 +115,7 @@ fn read_with(env: &Env, units: impl FnOnce(&MetricsSink) -> Probed) -> Result<St
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
 
     #[test_id(tw5k1zc)]
     #[test]
@@ -168,11 +175,9 @@ mod tests {
         let local = "[[unit]]\npath = \"mine.service\"\npermanent = true\n\
                      [[unit]]\npath = \"over.service\"\nbead = \"gone\"\n";
         let capture = spira_otel::metrics::fixture::Capture::start();
-        let run = dir.display().to_string();
         let cfg = |key: &str| {
             Ok(match key {
                 "SPIRA_METRICS_ENDPOINT" => capture.addr.clone(),
-                "SPIRA_RUN" => run.clone(),
                 _ => String::new(),
             })
         };
@@ -198,10 +203,7 @@ mod tests {
         );
         let samples = capture.samples(1);
         assert!(samples.iter().any(|s| s.name == "control"), "{samples:?}");
-        samples
-            .into_iter()
-            .filter(|s| s.name == "spira_unit_drift_unshipped")
-            .collect()
+        samples.into_iter().filter(|s| s.name == SERIES).collect()
     }
 
     fn fixture_units(files: &[&str]) -> testkit::TempDir {
@@ -214,24 +216,43 @@ mod tests {
 
     #[test_id(tx4jfuv)]
     #[test]
-    fn a_completed_read_pushes_the_number_of_unshipped_unit_files() {
-        let count = |files: &[&str]| {
+    fn a_completed_read_pushes_the_number_of_unit_files_of_each_kind() {
+        let count = |files: &[&str]| -> BTreeMap<String, f64> {
             let dir = fixture_units(files);
             let got = pushed("b", Ok(&["a.service"]), dir.path());
-            assert_eq!(got.len(), 1, "{got:?}");
-            assert!(got[0].labels.keys().all(|k| k == "service.name"), "{got:?}");
-            got[0].value
+            assert_eq!(got.len(), 4, "{got:?}");
+            got.iter()
+                .map(|s| (s.labels["kind"].clone(), s.value))
+                .collect()
         };
-        let files = [
+        let files_on_disk = [
             "a.service",
             "stray.service",
             "stray.timer",
             "mine.service",
             "over.service",
         ];
-        assert_eq!(count(&files), 2.0);
-        assert_eq!(count(&["a.service"]), 0.0);
-        assert_eq!(unshipped("UNSHIPPED /u/a (x)\nUNSHIPPED /u/a (y)\n"), 1);
+        assert_eq!(count(&files_on_disk)["unshipped"], 2.0);
+        assert!(count(&["a.service"]).values().all(|v| *v == 0.0));
+    }
+
+    #[test_id(tspbrwu)]
+    #[test]
+    fn every_verb_of_a_report_is_counted_under_its_own_kind_once_a_file() {
+        let report = "MISSING /u/a.timer (planned)\nDIFFERS /u/b.service (changed)\nDIFFERS /u/c.service (changed)\nRETIRE-NOW /u/x.service.d/o.conf (landed)\nUNSHIPPED /u/d (x)\nUNSHIPPED /u/d (y)\ndrift: to accept a file\n";
+        let counted: Vec<_> = KINDS
+            .iter()
+            .map(|(verb, kind)| (*kind, files(report, verb)))
+            .collect();
+        assert_eq!(
+            counted,
+            [
+                ("unshipped", 1),
+                ("retire-now", 1),
+                ("missing", 1),
+                ("differs", 2)
+            ]
+        );
     }
 
     #[test_id(tntbsfj)]

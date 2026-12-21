@@ -143,7 +143,7 @@ fn branches(env: &Env, repo: &str, land_ref: Option<&str>, rows: &[Certified]) -
 }
 
 /// `queue.read`: which of the asked rows have a branch and a tip not yet landed, whether the
-/// throttle stamp is there, and which alarms the intake holds.
+/// throttle stamp is there.
 pub fn queue_read(env: &Env, text: &str) -> Result<String, String> {
     let ask: QueueAsk = input("queue.read", text)?;
     let run = run_dir(env)?;
@@ -155,7 +155,6 @@ pub fn queue_read(env: &Env, text: &str) -> Result<String, String> {
     let seen = QueueSeen {
         rows: branches(env, &repo, land_ref.as_deref(), &ask.rows),
         stamped: stamp_path(env, &run).is_file(),
-        noted: noted(&run),
     };
     said("queue.read", &seen)
 }

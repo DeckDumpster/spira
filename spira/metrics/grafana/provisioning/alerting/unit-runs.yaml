@@ -35,7 +35,7 @@ groups:
           summary: 'a run of {{ $labels.unit }} timed out'
           runbook: sop-fenced-unit-timeout-host-contention
       - uid: spira-unit-drift
-        title: Installed unit files the install does not ship
+        title: Installed units have drifted from what the active release ships
         condition: C
         noDataState: OK
         execErrState: OK
@@ -48,7 +48,7 @@ groups:
             model:
               refId: A
               instant: true
-              expr: max(last_over_time(spira_unit_drift_unshipped[10m]))
+              expr: max by (kind) (last_over_time(spira_unit_drift_files[10m]))
           - refId: C
             datasourceUid: __expr__
             model:
@@ -62,7 +62,7 @@ groups:
           spira_rule: spira-unit-drift
           spira_escalate_after: 1h
         annotations:
-          summary: '{{ $values.A.Value }} installed unit files are ones the install does not ship'
+          summary: '{{ $values.A.Value }} installed units or drop-ins are {{ $labels.kind }}: the unit directory differs from what the active release ships'
           runbook: sop-unit-drift-deliberate-local-units
       - uid: spira-timer-unarmed
         title: An active timer has no next trigger

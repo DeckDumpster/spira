@@ -904,10 +904,7 @@ fn activation_on_the_shipped_list_clears_what_the_host_checks_left_held_and_keep
     let out = activated.clear_retired();
 
     assert!(out.status.success(), "{out:?}");
-    assert_eq!(
-        activated.held(),
-        ["incident:unit-drift", "reconciler:main-health"]
-    );
+    assert_eq!(activated.held(), ["reconciler:main-health"]);
 }
 
 /// `incident` run as activation runs it, over `d` as its run directory.
@@ -1060,8 +1057,7 @@ fn activation_on_the_shipped_list_clears_what_the_sweep_left_held_and_keeps_an_u
 
 #[test_id(tniokxv)]
 #[test]
-fn activation_on_the_shipped_list_clears_the_deploy_fault_and_queue_stall_alarms_and_keeps_the_throttles_own(
-) {
+fn activation_on_the_shipped_list_clears_the_deploy_fault_queue_stall_throttle_and_drift_alarms() {
     let (broker, d) = (
         Broker::up(),
         testkit::TempDir::new("incident-retired-repairs"),
@@ -1072,13 +1068,17 @@ fn activation_on_the_shipped_list_clears_the_deploy_fault_and_queue_stall_alarms
         "incident:deploy-fault:alpha:abc123",
         "incident:queue-throttle-stall",
         "incident:queue-throttle-engaged",
+        "incident:queue-throttle-lifted",
+        "incident:unit-drift",
+        "incident:drift-unreadable-units",
+        "incident:kept-example",
     ] {
         activated.raise(reference);
     }
-    assert_eq!(activated.held().len(), 3);
+    assert_eq!(activated.held().len(), 7);
 
     let out = activated.clear_retired();
 
     assert!(out.status.success(), "{out:?}");
-    assert_eq!(activated.held(), ["incident:queue-throttle-engaged"]);
+    assert_eq!(activated.held(), ["incident:kept-example"]);
 }

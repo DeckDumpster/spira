@@ -2,10 +2,10 @@
 
 **Trigger:** A sampler of two minutes
 
-**Reads:** The `drift.read` fact of `source-disk`: the unit probe's verdict, whether `unit-drift` is suspended, and the held alarms
+**Reads:** Nothing: it asks `source-disk` for `drift.read`, which reads the unit directory against what the active release ships
 
-**Writes or publishes:** Incidents `incident:unit-drift` while the drift stands, and `incident:drift-unreadable-units` after three passes without a verdict, each cleared when it ends (`sentinel-pass.alarm`)
+**Writes or publishes:** Nothing of its own; the read pushes `spira_unit_drift_files`, which the Grafana rule `spira-unit-drift` judges. It raises no alarm
 
 **Library:** `deciders` (the decision), `sentinel-wire` (the messages); `source-disk` (the read)
 
-**On failure:** A source that did not answer raises and clears nothing and keeps its counts; the next wake reads again.
+**On failure:** A read that did not answer pushes nothing; the next wake reads again.

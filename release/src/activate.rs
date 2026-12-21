@@ -2442,11 +2442,18 @@ fn clear_retired_alarms(ctx: &Ctx, sha: &str) {
 }
 
 fn declare(p: &spira_pub::Publisher) {
-    p.ended_values(spira_pub::Ended::Clears, &[spira_pub::topics::WATCH_ROWS]);
+    p.ended_values(
+        spira_pub::Ended::Clears,
+        &[spira_pub::topics::WATCH_ROWS, spira_pub::topics::ALARMS],
+    );
 }
 
-/// The conditions deleted rows last held: no writer is left to clear them.
-const ORPHANED_CONDITIONS: [&str; 2] = ["watch/publish-backlog/#", "watch/transitions/#"];
+/// The conditions deleted writers last held: no writer is left to clear them.
+const ORPHANED_CONDITIONS: [&str; 3] = [
+    "watch/publish-backlog/#",
+    "watch/transitions/#",
+    "alarm/host-round-slot",
+];
 
 fn clear_orphaned_conditions(ctx: &Ctx, p: &spira_pub::Publisher) {
     for filter in ORPHANED_CONDITIONS {

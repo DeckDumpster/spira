@@ -34,7 +34,7 @@ incident library.
 
 "Raises" in this document means the incident library's `alarm`: a retained alarm topic for the reference,
 announced once a day while it stands. A bead is filed only when the reference already has a closed bead.
-References all begin `incident:`, for example `incident:queue-throttle-engaged`.
+References all begin `incident:`, for example `incident:deploy-fault:<repo>:<sha>`.
 
 ## State it owns
 
@@ -45,7 +45,6 @@ References all begin `incident:`, for example `incident:queue-throttle-engaged`.
 | `<run>/deploy-fault-retry.<repo>`, `<run>/deploy-fault-blind.<repo>` | The last retry of a standing fault; the blind file is only removed with a cleared fault. |
 | `<run>/lapsed/` | Leases found lapsed. |
 | `<run>/cpu-throttle.state` | Previous readings the sweep compares against. |
-| `<run>/conditions/unit-drift.list` | The unshipped unit files `drift` last raised; a different list is raised at once. |
 | `<run>/conditions/pressure-band.json` | The band last published on `host/pressure`. |
 | `<run>/conditions/{pending,filed,unread}/<probe>/<key>` | Per standing condition: since when it stands, the reference raised for it, and the last store error logged. |
 | The `Host` section in the store | Disk room, memory, pressure and gate slot count, with their conditions. |
@@ -68,15 +67,15 @@ deduplication is the incident library's. A detector whose condition has positive
 
 The `throttle` detector is the admission gate for builders. Its depth is the number of CERTIFIED beads
 whose branch still exists and whose tip is not yet on the landing ref; rows whose branch is gone or
-already merged do not count. Its drain is the time since the last landing. The decision keeps two cases
-apart, because throttling a queue that has stopped draining delays the repair instead of reducing load:
+already merged do not count. Its drain is the time since the last landing. The throttle raises no alarm. The decision
+keeps two cases apart, because throttling a queue that has stopped draining delays the repair instead of reducing load:
 
 | Reading | Result |
 |---|---|
-| Depth at or over `SPIRA_QUEUE_THROTTLE_DEPTH_AT`, and a landing within `SPIRA_QUEUE_THROTTLE_STALL_MINS` | Write the stamp and raise `incident:queue-throttle-engaged`. Builders are held; other runes continue. |
+| Depth at or over `SPIRA_QUEUE_THROTTLE_DEPTH_AT`, and a landing within `SPIRA_QUEUE_THROTTLE_STALL_MINS` | Write the stamp. Builders are held; other runes continue. |
 | Depth at or over the limit, and no landing within that time, or the time unknown | Write no stamp. An unknown drain is read as no drain. |
-| Stamp present and depth under `SPIRA_QUEUE_THROTTLE_RELEASE_AT` | Remove the stamp and raise `incident:queue-throttle-lifted`, which the next quiet pass ends. |
-| `SPIRA_QUEUE_THROTTLE_OVERRIDE` is `off` | Remove the stamp and end the engaged and lifted alarms. |
+| Stamp present and depth under `SPIRA_QUEUE_THROTTLE_RELEASE_AT` | Remove the stamp. |
+| `SPIRA_QUEUE_THROTTLE_OVERRIDE` is `off` | Remove the stamp. |
 
 The gap between the two depth limits is the hysteresis. A depth that could not be read skips the pass.
 
