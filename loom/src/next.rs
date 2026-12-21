@@ -408,7 +408,7 @@ fn pipeline(p: &Page) -> String {
             c = if s.red { " red" } else { "" },
             count = lcview::shown(s.count, s.unknown),
             name = esc(&s.name),
-            detail = esc(&s.detail),
+            detail = linked(&s.detail),
             out = out_chip,
             refused = refused_chip,
             dot = if s.red { " <span class=red>●</span>" } else { "" },
@@ -993,6 +993,16 @@ pub fn fragment(p: &Page) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_id(t5fsnwp)]
+    #[test]
+    fn the_blockers_on_a_state_line_are_whole_ids_that_open() {
+        let html = linked("claimable 0 · blocked 1 ← sp-gjvkg1");
+        assert!(
+            html.contains("<a class=id href=\"/beads/sp-gjvkg1\">sp-gjvkg1</a>"),
+            "{html}"
+        );
+    }
 
     fn drawn(programs: Result<&str, &str>) -> String {
         let mut snap = Snapshot::default();
