@@ -378,4 +378,8 @@ pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[
     RetiredKey { key: "cockpit_dashboards", bead: "sp-lefz29" },
     RetiredKey { key: "epic_labels", bead: "sp-lefz29" },
     RetiredKey { key: "default_watchers", bead: "sp-lefz29" },
+    RetiredKey { key: "notify_age", bead: "sp-ht1e9o" },
+    RetiredKey { key: "mail_unread_age", bead: "sp-ht1e9o" },
+    RetiredKey { key: "release_store_slack", bead: "sp-ht1e9o" },
+    RetiredKey { key: "untagged_images_max", bead: "sp-ht1e9o" },
 ];
