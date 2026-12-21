@@ -127,6 +127,7 @@ pub fn run(w: &dyn World) -> i32 {
             title: "store",
             lines: {
                 let mut v = check_store(w);
+                v.extend(check_store_swap(w));
                 v.extend(check_dolt_telemetry(w));
                 v.extend(check_root_closed(w));
                 v
@@ -687,6 +688,50 @@ pub fn check_store(w: &dyn World) -> Vec<Line> {
     }
 
     out
+}
+
+/// A store in RAM must be unable to reach swap: its mount says `noswap`, or its unit allows none.
+/// A store on disk is not reported.
+pub fn check_store_swap(w: &dyn World) -> Vec<Line> {
+    let Some(dolt_data) = w.env("SPIRA_DOLT_DATA").filter(|v| !v.is_empty()) else {
+        return Vec::new();
+    };
+    let table = Path::new(system_paths::PROC).join("mounts");
+    let Some(mounts) = w.read_file(&table) else {
+        return vec![warn(
+            format!(
+                "cannot tell whether the store can be swapped out: {} is unreadable",
+                table.display()
+            ),
+            "",
+        )];
+    };
+    let dir = std::fs::canonicalize(&dolt_data).unwrap_or_else(|_| PathBuf::from(&dolt_data));
+    // Of two mounts on one point the later one is in force: `max_by_key` keeps the last.
+    let mount = mounts
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.split_whitespace().skip(1);
+            Some((f.next()?, f.next()?, f.next()?))
+        })
+        .filter(|(at, _, _)| dir.starts_with(at))
+        .max_by_key(|(at, _, _)| Path::new(at).components().count());
+    let Some((at, "tmpfs", options)) = mount else {
+        return Vec::new();
+    };
+    if options.split(',').any(|o| o == "noswap") {
+        return vec![ok(format!("the store's tmpfs {at} is mounted noswap"))];
+    }
+    if w.systemd_user_property("dolt-beads.service", "MemorySwapMax")
+        .as_deref()
+        == Some("0")
+    {
+        return vec![ok("dolt-beads.service has MemorySwapMax=0")];
+    }
+    vec![warn(
+        format!("the store's tmpfs {at} can be swapped out: a restarted store stalls reading it back"),
+        "Add noswap to its /etc/fstab line, then reboot: a remount cannot turn it on. See store-persist/README.md.",
+    )]
 }
 
 pub fn check_root_closed(w: &dyn World) -> Vec<Line> {

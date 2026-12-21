@@ -40,7 +40,7 @@
         "w": 24,
         "h": 12
       },
-      "description": "Seconds from issuing each unit's restart at an activation or rollback to the unit answering again (active; lc-serve: its first read answered). Dashed: the unit's bound (SPIRA_RESTART_DOWNTIME_BOUND_S, SPIRA_RESTART_DOWNTIME_UNIT_BOUNDS_S); a point over it pages spira-page.",
+      "description": "Seconds from issuing each unit's restart at an activation or rollback to the unit answering again (active; lc-serve and, at an activation, dolt-beads: its first query answered). Dashed: the unit's bound (SPIRA_RESTART_DOWNTIME_BOUND_S, SPIRA_RESTART_DOWNTIME_UNIT_BOUNDS_S); a point over it pages spira-page.",
       "fieldConfig": {
         "defaults": {
           "unit": "s",
@@ -94,6 +94,45 @@
           "expr": "max by (unit) (spira_release_restart_bound_seconds)",
           "legendFormat": "bound {{unit}}",
           "refId": "B"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "content store: restart to first answer",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_VM}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 24,
+        "h": 10
+      },
+      "description": "Seconds from issuing dolt-beads.service's restart to its first answered query of stored rows. A rollback's point ends at active.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "drawStyle": "line",
+            "spanNulls": true,
+            "showPoints": "always",
+            "lineWidth": 1
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VM}"
+          },
+          "expr": "max by (unit) (spira_release_restart_downtime_seconds{unit=\"dolt-beads.service\"})",
+          "legendFormat": "restart to first answer",
+          "refId": "A"
         }
       ]
     }

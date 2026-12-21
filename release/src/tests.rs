@@ -3686,6 +3686,8 @@ struct FakeReads {
     asked: RefCell<Vec<String>>,
     /// How many `dwell` reads answer "deadline" before the server is warm.
     cold_dwells: Cell<u32>,
+    /// How many content store queries are refused before it answers.
+    cold_content: Cell<u32>,
     /// Advanced by [`REFUSAL_TAKES`] at each of those refusals.
     clock: VirtualClock,
     /// The time bound the index step was asked under.
@@ -3699,6 +3701,7 @@ impl FakeReads {
             refused_status: 2,
             asked: RefCell::new(vec![]),
             cold_dwells: Cell::new(0),
+            cold_content: Cell::new(0),
             clock: VirtualClock::default(),
             index_bound: Cell::new(None),
         }
@@ -3724,6 +3727,11 @@ impl activate::Reads for FakeReads {
                 said: "dwell (exit status: 2): spira-lc: cannot tell: deadline".into(),
                 status: Some(2),
             });
+        }
+        if call.starts_with("admin-store") && self.cold_content.get() > 0 {
+            self.cold_content.set(self.cold_content.get() - 1);
+            self.clock.advance(REFUSAL_TAKES.as_millis() as u64);
+            return Err(activate::ReadError::unrun("unreachable".into()));
         }
         if self.refuses.is_some_and(|r| call.starts_with(r)) {
             let status = self.refused_status;
@@ -10349,6 +10357,47 @@ fn an_activation_that_kills_the_store_waits_for_the_old_invocation_to_end_and_a_
         stamp(&sc, "restart lc-serve.service", 0) >= 10_050,
         "a unit after the store was restarted before the store's new invocation was active: {:?}",
         sc.stamps.borrow()
+    );
+}
+
+#[test_id(tpsthjc)]
+#[test]
+fn a_restarted_content_stores_downtime_ends_at_its_first_answered_query() {
+    let (w, mut sc) = world_cycling_the_store_by_kill();
+    kill_then(&sc, 1_000, "inv-1", 50);
+    sc.start_budgets
+        .insert(STORE.into(), Duration::from_secs(5));
+    let reads = FakeReads {
+        clock: sc.clock.clone(),
+        ..FakeReads::serving()
+    };
+    reads.cold_content.set(3);
+    let cap = Capture::start();
+    let d = downtime_to(&cap.addr, None);
+    let (nix, said) = (FakeNix::default(), RefCell::new(Vec::<String>::new()));
+    let report = |l: &str| said.borrow_mut().push(l.to_string());
+    let (start, clock) = (std::time::Instant::now(), sc.clock.clone());
+    let now = move || start + Duration::from_millis(clock.now_ms());
+    let ctx = activate::Ctx {
+        downtime: Some(&d),
+        report: &report,
+        now: &now,
+        ..ctx_with_nix(&w, &sc, &nix, &reads)
+    };
+    activate::activate(&ctx, A, None).unwrap();
+    let answered = Duration::from_millis(1_050) + REFUSAL_TAKES * 3;
+    assert_eq!(
+        gauge(&cap.settled(), crate::downtime::DOWNTIME, STORE),
+        Some(answered.as_secs_f64())
+    );
+    let line = format!(
+        "release: the content store answered {} ms after its restart",
+        answered.as_millis()
+    );
+    assert!(
+        said.borrow().iter().any(|l| l.starts_with(&line)),
+        "{:?}",
+        said.borrow()
     );
 }
 
