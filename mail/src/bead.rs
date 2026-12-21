@@ -562,8 +562,6 @@ pub fn open_ask_ids(bd: &dyn Bd, ask_label: &str) -> Result<Vec<String>, String>
     }
 }
 
-/// The open ask a new operator ask duplicates: the same question on the same work bead, or,
-/// with no work bead, one carrying the same normalized subject. `Err` when the store cannot answer.
 /// What a title says after the rulings found for its question; the repeat checks read past it.
 const FOUND_MARK: &str = " — rulings found: ";
 
@@ -579,6 +577,8 @@ fn without_rulings(title: &str) -> &str {
     title.split(FOUND_MARK).next().unwrap_or(title)
 }
 
+/// The open ask a new operator ask duplicates: the same question on the same work bead, or,
+/// with no work bead, one carrying the same normalized subject. `Err` when the store cannot answer.
 pub fn open_duplicate_ask(
     bd: &dyn Bd,
     ask_label: &str,
@@ -1132,5 +1132,19 @@ mod door_tests {
                 Some("-- a note that looks like a flag".into())
             ))
         );
+    }
+}
+
+#[cfg(test)]
+mod title_tests {
+    use super::*;
+
+    #[test_id(tt7c1ze)]
+    #[test]
+    fn a_title_carrying_rulings_reads_back_as_its_subject() {
+        let t = titled_with_rulings("Grow the disk?", &["law-a".into(), "law-b".into()]);
+        assert_eq!(t, "Grow the disk? — rulings found: law-a, law-b");
+        assert_eq!(without_rulings(&t), "Grow the disk?");
+        assert_eq!(titled_with_rulings("Grow the disk?", &[]), "Grow the disk?");
     }
 }

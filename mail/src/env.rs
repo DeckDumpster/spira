@@ -113,7 +113,9 @@ impl Env {
             repeat_considered: var("SPIRA_MAIL_REPEAT_CONSIDERED"),
             operator_considered: var(OPERATOR_CONSIDERED_ENV),
             statute_guards: cfg("SPIRA_STATUTE_GUARDS")?,
-            statute_dir: path("SPIRA_STATUTE_DIR")?,
+            statute_dir: source("SPIRA_STATUTE_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_default(),
             statute_considered: var(::bead::statute::OVERRIDE_ENV),
             allow_blocking: var("SPIRA_MAIL_ALLOW_BLOCKING").is_some(),
             bead_id: var("BEAD_ID"),

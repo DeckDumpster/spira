@@ -2507,6 +2507,10 @@ mod probe_tests {
         let body = "## Class basis\nit is policy\n## What was read\nthe statutes\n";
         send(&FakeBd::new(vec![]), &e, &ask, body.into()).unwrap();
         assert!(!body_of(t.path()).contains("Rulings found"));
+        let failed = find_rulings(&e, "Grow?", "no", "q").unwrap_err();
+        assert!(failed.contains("statute shelf"), "{failed}");
+        e.statute_dir = PathBuf::new();
+        assert!(find_rulings(&e, "Grow?", "no", "q").is_err());
     }
 
     #[test_id(tky36fa)]
