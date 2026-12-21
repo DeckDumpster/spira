@@ -17,3 +17,6 @@ it: a probe with no verdict pushes nothing, and the drift rule reads no data as 
 Activation clears the held `incident:queue-throttle-engaged`, `incident:queue-throttle-lifted`,
 `incident:unit-drift`, `incident:drift-unreadable-units` and the retained `alarm/host-round-slot`. An
 installation writes the two runbooks on its own shelf and reloads the alert rules.
+
+The `worker-host` verbs `sentinel-pass.alarm` and `sentinel-pass.condition`, which no task asked for,
+are gone. The configuration key `spira.conditions_max_file` is no longer read.

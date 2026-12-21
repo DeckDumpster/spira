@@ -25,8 +25,7 @@ Library modules beyond the detectors: `sweep` (`collect`, `cfg`), `incident`
 `gate_wait`, `lapsed`, `branch_guard`, `ctrl_gate`, `deadline`, `env`, `lc`, `log`, `process`.
 
 Other detector keys: `SPIRA_DEPLOY_FAULT_RETRY_SECS` (`deploy-fault`);
-`SPIRA_SCCACHE_WEDGE_MINS` (`sccache-wedge`); `SPIRA_CONDITIONS_MAX_FILE` (the number
-of conditions raised per pass). The sweep's own limits include `SPIRA_DRAIN_WARN_MINS`,
+`SPIRA_SCCACHE_WEDGE_MINS` (`sccache-wedge`). The sweep's own limits include `SPIRA_DRAIN_WARN_MINS`,
 `SPIRA_IDLE_WHILE_READY_N`, `SPIRA_DISK_WARN_PCT` and `SPIRA_MEM_WARN_MB`.
 
 Topics: `host/pressure`, published when a pressure reading crosses its line. Alarm topics go through the

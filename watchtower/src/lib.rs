@@ -6,7 +6,6 @@
 extern crate spira_test_id;
 
 pub mod branch_guard;
-pub mod conditions;
 pub mod cpu_throttle;
 pub mod ctrl_gate;
 pub mod deadline;
