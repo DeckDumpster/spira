@@ -26,6 +26,7 @@ fn git(repo: &Path, args: &[&str]) -> String {
 #[test_id(tduyolf)]
 #[test]
 fn an_observe_answers_the_branch_tip_of_each_owing_member_and_none_for_a_deleted_branch() {
+    let metrics = spira_otel::metrics::fixture::Capture::start();
     let tmp = testkit::TempDir::new("observe-marks");
     let home = tmp.path().to_path_buf();
     let repo = home.join(REPO);
@@ -39,6 +40,7 @@ fn an_observe_answers_the_branch_tip_of_each_owing_member_and_none_for_a_deleted
             ("SPIRA_RUN", &home.to_string_lossy()),
             ("SPIRA_REPO_MAP", &map.to_string_lossy()),
             ("SPIRA_HOME_REPO", REPO),
+            ("SPIRA_METRICS_ENDPOINT", &metrics.addr),
         ],
     );
     let _env = testkit::env(&[
@@ -58,7 +60,8 @@ fn an_observe_answers_the_branch_tip_of_each_owing_member_and_none_for_a_deleted
     let moved = git(&repo, &["rev-parse", "HEAD"]);
     git(&repo, &["branch", "-f", "spira/moved", &moved]);
 
-    let owing = ["moved", "deleted"].map(|id| bl::Owing {
+    let owing = [("moved", 9000), ("deleted", 7000)].map(|(id, since_ms)| bl::Owing {
+        since_ms,
         id: id.into(),
         tip: base.clone(),
         round: "B1".into(),
@@ -118,4 +121,8 @@ fn an_observe_answers_the_branch_tip_of_each_owing_member_and_none_for_a_deleted
         ]
         .into()
     );
+    let pushed = metrics.samples(1);
+    assert_eq!(pushed[0].name, "spira_batcher_solo_owed_oldest_at");
+    assert_eq!(pushed[0].value, 7.0);
+    assert_eq!(pushed[0].labels["repo"], REPO);
 }

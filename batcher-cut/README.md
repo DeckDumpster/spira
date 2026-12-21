@@ -205,12 +205,15 @@ moved head.
 A local round abandoned `round-unjudged` changes what is cut next. Each member it still held owes a solo trial
 at the tip it was cut at: no local cut puts it in a round with other members until a round holding it at that
 tip ends green, or its branch tip moves or the branch is gone. Nothing else lifts the mark, a landing included.
-The free members (those that owe nothing) are cut without the owing ones, then one owing member alone (the
-earliest marked that has a sift pass and no unlanded prerequisite), and so in turn; the free members go first
-after every unjudged abandon. A side with no cut that can be made gives its tick to the other, a free base fix
-goes ahead of any solo cut, and a cut counts for the turn once it is asked for. A solo cut whose identity
-already ended unjudged on this base is not made: the next owing member is taken. The abandon text names each
-member, its tip and what readmits it.
+The free members (those that owe nothing) are cut without the owing ones, and one owing member alone, in turn.
+A round of free members abandoned unjudged gives the next cut to an owing member; an abandoned solo trial leaves
+the turn as it was. Owing members are taken earliest marked first (with a sift pass and no unlanded
+prerequisite), and one whose solo cut is asked goes to the back whether or not a round opens. A side with no cut
+that can be made gives its tick to the other, a free base fix goes ahead of any solo cut, and a cut counts for
+the turn once it is asked for. A solo cut whose identity already ended unjudged on this base is not made: the
+next owing member is taken, so a member abandoned alone waits for its base to move or a `batcher recut`. The
+abandon text names each member, its tip and what readmits it. The oldest solo trial still owed is on the queue
+and landing dashboard.
 
 Every owner ejection first records the member's tip under `<run>/batcher-red-tips/`, whether or not the
 eject is then accepted. A later cut leaves out a member whose tip equals the recorded one; a new commit
