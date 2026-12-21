@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 
 pub const CLEAR_VERB: &str = "sign-in-clear";
 
-fn dir(default_pause: &Path) -> PathBuf {
+/// Holds one file per entry that is out.
+pub fn dir(default_pause: &Path) -> PathBuf {
     let mut d = default_pause.as_os_str().to_owned();
     d.push(".signed-out");
     PathBuf::from(d)

@@ -1131,6 +1131,15 @@ impl SignInEntry {
     pub fn is_claude(&self) -> bool {
         self.tool == CLAUDE_TOOL
     }
+
+    /// The kind of account, as the operator is shown it; a tool given no word shows its name.
+    pub fn kind_word(&self) -> &str {
+        match self.tool.as_str() {
+            CLAUDE_TOOL => "Claude",
+            "agy" => "Gemini",
+            other => other,
+        }
+    }
 }
 
 impl std::fmt::Display for SignInEntry {

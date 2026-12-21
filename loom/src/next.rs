@@ -69,7 +69,7 @@ pub const VIEW_HOMES: &[(&str, &str)] = &[
     ("inflight", "rounds › in flight"),
     ("repos", "repositories"),
     ("narrowed", "header (the chip that returns to all)"),
-    ("accounts", "header (a week line per account)"),
+    ("accounts", "header (the capacity group)"),
 ];
 
 pub struct Page<'a> {
@@ -88,7 +88,8 @@ a{color:inherit;text-decoration:none}.id{font-weight:600;font-variant-numeric:ta
 header.top{position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;gap:.1rem .6rem;align-items:center;padding:.35rem .75rem;background:var(--row);border-bottom:1px solid var(--line);font-size:.82rem}\
 nav.tabs{display:flex;gap:.9rem;padding:.3rem .75rem;font-size:.8rem;color:var(--dim);border-bottom:1px solid var(--line)}nav.tabs a.on{color:var(--fg);font-weight:600}\
 .chip{display:inline-block;padding:0 .4rem;border-radius:999px;font-size:.75rem;font-weight:600;background:var(--bar)}\
-.week{flex-basis:100%}.week .grn{color:var(--green)}.week .yel{color:var(--amber)}.week .d{color:var(--dim)}\
+.week{flex-basis:100%}.week .grn{color:var(--green)}.week .yel{color:var(--amber)}.week .d{color:var(--dim)}.week .red{color:var(--red)}.week details>:not(summary){padding-left:1rem}\
+.week summary{cursor:pointer}.week summary:before{content:'› ';color:var(--dim)}.week details[open]>summary:before{content:'⌄ '}\
 .chip.ok{color:var(--green)}.chip.warn{color:var(--amber)}.chip.bad{color:var(--red);background:var(--redbg)}\
 main{padding:0}\
 h2{margin:0;padding:.45rem .75rem .2rem;font-size:.72rem;letter-spacing:.06em;text-transform:uppercase;color:var(--dim);font-weight:600}\
@@ -259,6 +260,19 @@ fn repositories(v: &View) -> String {
     )
 }
 
+/// A node of the pane's tree as a disclosure that remembers its state.
+fn group(n: &cockpit_ops::lctui::Node) -> String {
+    let line = cockpit_ops::lctui::ansi_html(&n.line);
+    if n.kids.is_empty() {
+        return format!("<div>{line}</div>");
+    }
+    format!(
+        "<details data-k=\"{}\" open><summary>{line}</summary>{}</details>",
+        esc(&n.key),
+        n.kids.iter().map(group).collect::<String>()
+    )
+}
+
 /// One line: world, release, dwarves, data age, and the pane's own diagnostics in grey. Red chips
 /// appear only when something is wrong.
 pub fn header(p: &Page) -> String {
@@ -266,7 +280,7 @@ pub fn header(p: &Page) -> String {
     let mut chips = String::new();
     if let Some(repo) = &v.narrowed {
         chips.push_str(&format!(
-            "<span class=\"chip warn\">ONLY {}</span><a class=\"chip ok\" href=\"/\">show all repos</a><span class=dim>accounts are [all repos]</span>",
+            "<span class=\"chip warn\">ONLY {}</span><a class=\"chip ok\" href=\"/\">show all repos</a><span class=dim>capacity is [all repos]</span>",
             esc(repo)
         ));
     }
@@ -283,12 +297,9 @@ pub fn header(p: &Page) -> String {
             esc(&l)
         ));
     }
-    let week: String = cockpit_ops::lctui::week_lines(v)
-        .iter()
-        .map(|l| format!("<div class=week>{}</div>", cockpit_ops::lctui::ansi_html(l)))
-        .collect();
+    let capacity = group(&cockpit_ops::lctui::capacity_node(v));
     format!(
-        "<header class=top id=head>{}<span class=dim title=\"{}\">{}</span><span>dwarves {}/{}{}</span><span class=dim>{} · {} ms · {}</span>{chips}{week}</header>",
+        "<header class=top id=head>{}<span class=dim title=\"{}\">{}</span><span>dwarves {}/{}{}</span><span class=dim>{} · {} ms · {}</span>{chips}<div class=week>{capacity}</div></header>",
         world_chip(v),
         esc(&v.release),
         esc(short(&v.release)),
@@ -1058,14 +1069,15 @@ mod tests {
 
     #[test_id(tq6vwwp)]
     #[test]
-    fn the_header_carries_one_week_element_for_each_account() {
+    fn the_header_carries_the_capacity_group_with_each_sign_in_under_its_kind() {
         let window = serde_json::json!({"pct": 93, "resets_at": 900_000});
-        let account = |name: &str| {
-            serde_json::json!({"name": name, "five_hour": window, "seven_day": window,
-                "full": "Unknown", "observed_at": 900})
+        let account = |name: &str, kind: &str| {
+            serde_json::json!({"name": name, "kind": kind, "five_hour": window,
+                "seven_day": window, "full": "Unknown", "observed_at": 900})
         };
         let mut snap = serde_json::to_value(Snapshot::default()).unwrap();
-        snap["accounts"] = serde_json::json!([account("builder"), account("builder2")]);
+        snap["accounts"] =
+            serde_json::json!([account("builder", "Claude"), account("agy-home", "Gemini")]);
         let snap: Snapshot = serde_json::from_value(snap).unwrap();
         let view = lcview::view(&snap);
         let flight =
@@ -1078,10 +1090,14 @@ mod tests {
             now: 0,
             age_s: 0,
         });
-        let lines: Vec<&str> = html.split("<div class=week>").skip(1).collect();
-        assert_eq!(lines.len(), 2, "{html}");
-        for (line, name) in lines.iter().zip(["builder ", "builder2 "]) {
-            assert!(line.starts_with(name), "{name}: {html}");
+        for want in [
+            "<div class=week><details data-k=\"capacity\"",
+            "tightest Claude builder ",
+            "<details data-k=\"capacity/Gemini\"",
+            "Claude builder ",
+            "Gemini agy-home ",
+        ] {
+            assert!(html.contains(want), "{want}: {html}");
         }
     }
 

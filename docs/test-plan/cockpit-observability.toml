@@ -54,7 +54,7 @@ statement = "a dwarf's fuse reads `?` with no worktree and a positive number of 
 [[use_case]]
 id = "UC-cockpit-observability-16"
 tier = "T1"
-statement = "`SP_RATELIM<i>_*`: every builder roster account is published in roster order, each from its own reading alone, with the percent used and reset of its five-hour and seven-day windows; a window its reading has no live value for is `-`, an account with no reading is listed as `?`, and an unreadable roster lists none (`SP_RATELIM_N` is `?`)"
+statement = "`SP_RATELIM<i>_*`: every builder sign-in is published in list order with its kind, whether it is out of rotation and whether its kind reports usage, each from its own reading alone, with the percent used and reset of its five-hour and seven-day windows; a window its reading has no live value for is `-`, an account with no reading is listed as `?`, and an unreadable roster lists none (`SP_RATELIM_N` is `?`)"
 
 [[use_case]]
 id = "UC-cockpit-observability-17"
@@ -250,7 +250,7 @@ launcher = { site = "cockpit/ops/src/layout.rs", needle = "lc-view tui" }
 [[use_case]]
 id = "UC-cockpit-observability-52"
 tier = "T1"
-statement = "The ops pane and lifecycle page show one line per roster account, with each live window's use and US Pacific reset time, the 7-day time-to-full and the reading's age, and the Concierge session's archive state, under the banner; an unread field is `?`."
+statement = "The ops pane and lifecycle page show the builder sign-ins as one group, collapsible and held under the banner: its header counts those in rotation and out and names the tightest, and a row per sign-in, grouped by kind when there is more than one, says its kind, each live window's use and US Pacific reset time, the 7-day time-to-full and the reading's age, or that it is out, reports no usage, is unread or failed its last read; an unread sign-in list is `?`."
 
 [[use_case]]
 id = "UC-cockpit-observability-53"

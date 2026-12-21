@@ -55,8 +55,8 @@ pub struct UsageWindow {
     pub resets_at: Option<i64>,
 }
 
-/// One roster account's windows as the collector's rate-limit probe published them; every unread
-/// field is unknown, never zero.
+/// One builder sign-in as the collector's rate-limit probe published it; every unread field is
+/// unknown, never zero.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountUsage {
     pub name: String,
@@ -68,6 +68,15 @@ pub struct AccountUsage {
     /// The newest attempt to read the account failed; the figures are the last good reading's.
     #[serde(default)]
     pub failed: bool,
+    /// The kind of account in the operator's words.
+    #[serde(default)]
+    pub kind: String,
+    /// Out of the rotation: its sign-in failed and nobody cleared it.
+    #[serde(default)]
+    pub out: bool,
+    /// Its kind reports no usage window at all.
+    #[serde(default)]
+    pub no_usage: bool,
 }
 
 impl AccountUsage {
@@ -101,6 +110,9 @@ impl AccountUsage {
                     },
                     observed_at,
                     failed: get("FAILED").is_some(),
+                    kind: get("KIND").unwrap_or("?").to_string(),
+                    out: get("OUT").is_some(),
+                    no_usage: get("NOUSAGE").is_some(),
                 }
             })
             .collect()

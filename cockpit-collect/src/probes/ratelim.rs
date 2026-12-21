@@ -1,5 +1,5 @@
-//! `ratelim_keys` — every builder account in roster order, each read from its own reading file
-//! under `<run>/account-reading.d` and from nothing else. An ETA is extrapolated from the
+//! `ratelim_keys` — every builder sign-in in list order: a Claude one read from its own reading
+//! file under `<run>/account-reading.d`, another tool's from that tool's usage reading. An ETA is extrapolated from the
 //! readings the probe has itself seen for the account over the last day, held in memory.
 
 use super::windowed::Windowed;
@@ -7,6 +7,7 @@ use super::{push, Kv};
 use crate::io;
 use spira_config::claude_usage::{self, Held};
 use spira_config::tool_usage;
+use spira_config::SignInEntry;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -157,7 +158,7 @@ impl Account {
     }
 }
 
-/// The config directory's last component names the account.
+/// The sign-in's last path component names the account.
 fn account_name(dir: &Path) -> String {
     dir.file_name()
         .unwrap_or(dir.as_os_str())
@@ -200,39 +201,38 @@ fn no_accounts() -> Kv {
 
 static ACCOUNTS: Mutex<Option<Accounts>> = Mutex::new(None);
 
-/// The builder's accounts in list order; a config that cannot be read names none, so the count
-/// is `?` rather than a guess at a default account.
-fn builder_dirs(spec: Result<String, String>) -> Vec<PathBuf> {
+/// The builder's sign-ins in list order, each with whether its kind's usage is read; a config that
+/// cannot be read names none, so the count is `?` rather than a guess.
+fn builder_sign_ins(spec: Result<String, String>) -> Vec<(SignInEntry, bool)> {
     let Ok(spec) = spec else { return Vec::new() };
-    spira_config::load(Path::new(&spec))
-        .ok()
-        .and_then(|doc| doc.persona.get("builder").map(|p| p.claude_config_dirs()))
-        .unwrap_or_default()
-}
-
-/// The tools whose account's usage is read, by name.
-fn usage_tools(spec: &Result<String, String>) -> Vec<String> {
-    let Ok(spec) = spec else { return Vec::new() };
-    spira_config::load(Path::new(spec)).map_or_else(
-        |_| Vec::new(),
-        |doc| {
-            doc.tool
-                .iter()
-                .filter(|(_, t)| !t.usage_command.is_empty())
-                .map(|(n, _)| n.clone())
-                .collect()
-        },
-    )
+    let Ok(doc) = spira_config::load(Path::new(&spec)) else {
+        return Vec::new();
+    };
+    let entries = doc
+        .persona
+        .get("builder")
+        .map(|p| p.sign_in_entries())
+        .unwrap_or_default();
+    entries
+        .into_iter()
+        .map(|e| {
+            let reads = e.is_claude()
+                || doc
+                    .tool
+                    .get(&e.tool)
+                    .is_some_and(|t| !t.usage_command.is_empty());
+            (e, reads)
+        })
+        .collect()
 }
 
 pub fn ratelim_keys() -> Kv {
-    let spec = spira_config::process::spec();
-    let dirs = builder_dirs(spec.clone());
+    let run = io::run_dir();
     ratelim_in(
         &ACCOUNTS,
-        &io::run_dir(),
-        &dirs,
-        &usage_tools(&spec),
+        &run,
+        &builder_sign_ins(spira_config::process::spec()),
+        &super::capacity_pause_file(&run),
         io::now(),
     )
 }
@@ -255,8 +255,8 @@ fn tool_published(run: &Path, tool: &str, now: i64) -> (Option<Published>, bool)
 fn ratelim_in(
     held: &Mutex<Option<Accounts>>,
     run: &Path,
-    dirs: &[PathBuf],
-    tools: &[String],
+    sign_ins: &[(SignInEntry, bool)],
+    default_pause: &Path,
     now: i64,
 ) -> Kv {
     let mut held = held.lock().unwrap_or_else(|p| p.into_inner());
@@ -267,29 +267,34 @@ fn ratelim_in(
         run: run.to_path_buf(),
         ..Accounts::default()
     });
-    if dirs.is_empty() && tools.is_empty() {
+    if sign_ins.is_empty() {
         return no_accounts();
     }
     let mut kv = Kv::new();
-    push(
-        &mut kv,
-        "SP_RATELIM_N",
-        (dirs.len() + tools.len()).to_string(),
-    );
-    for (i, dir) in dirs.iter().enumerate() {
-        let published = accounts
-            .by_dir
-            .entry(dir.clone())
-            .or_default()
-            .publish(run, dir, now);
-        push_account(&mut kv, i, account_name(dir), published);
-    }
-    for (j, tool) in tools.iter().enumerate() {
-        let i = dirs.len() + j;
-        let (published, failed) = tool_published(run, tool, now);
-        push_account(&mut kv, i, tool.clone(), published);
-        if failed {
-            push(&mut kv, &format!("SP_RATELIM{i}_FAILED"), "1".to_string());
+    push(&mut kv, "SP_RATELIM_N", sign_ins.len().to_string());
+    for (i, (entry, reads)) in sign_ins.iter().enumerate() {
+        let (published, failed) = if entry.is_claude() {
+            let account = accounts.by_dir.entry(entry.path.clone()).or_default();
+            (account.publish(run, &entry.path, now), false)
+        } else if *reads {
+            tool_published(run, &entry.tool, now)
+        } else {
+            (None, false)
+        };
+        push_account(&mut kv, i, account_name(&entry.path), published);
+        push(
+            &mut kv,
+            &format!("SP_RATELIM{i}_KIND"),
+            entry.kind_word().to_string(),
+        );
+        for (suffix, set) in [
+            ("FAILED", failed),
+            ("OUT", dwarf::signed_out::is_out(default_pause, entry)),
+            ("NOUSAGE", !reads),
+        ] {
+            if set {
+                push(&mut kv, &format!("SP_RATELIM{i}_{suffix}"), "1".to_string());
+            }
         }
     }
     kv
@@ -344,9 +349,17 @@ mod tests {
         record(run, dir, &windows, at, at).unwrap();
     }
 
+    fn claude(dir: &Path) -> (SignInEntry, bool) {
+        let entry = SignInEntry {
+            tool: "claude".into(),
+            path: dir.to_path_buf(),
+        };
+        (entry, true)
+    }
+
     fn pass(held: &Mutex<Option<Accounts>>, run: &Path, dirs: &[&Path], now: i64) -> Kv {
-        let dirs: Vec<PathBuf> = dirs.iter().map(|d| d.to_path_buf()).collect();
-        ratelim_in(held, run, &dirs, &[], now)
+        let listed: Vec<_> = dirs.iter().map(|d| claude(d)).collect();
+        ratelim_in(held, run, &listed, &run.join("capacity-pause"), now)
     }
 
     // covers: UC-cockpit-observability-16
@@ -552,8 +565,7 @@ mod tests {
 
     #[test_id(tqhvlju)]
     #[test]
-    fn the_accounts_are_the_builders_listed_claude_config_dirs_and_an_unreadable_config_lists_none()
-    {
+    fn the_sign_ins_are_the_builders_listed_ones_of_any_kind_and_an_unreadable_config_lists_none() {
         let dir = testkit::TempDir::new("ratelim-config");
         let base = spira_config::process::fixture_toml(dir.path(), &[]);
         let over = dir.path().join("override.toml");
@@ -562,7 +574,7 @@ mod tests {
             dir.path().join("acc/two"),
             dir.path().join("acc/other"),
         );
-        std::fs::write(&over, format!("[persona.builder]\nsign_ins = [\"claude:{}\", \"claude:{}\"]\n[persona.reviewer]\nsign_ins = \"claude:{}\"\n", one.display(), two.display(), other.display())).unwrap();
+        std::fs::write(&over, format!("[persona.builder]\nsign_ins = [\"claude:{}\", \"agy:agy-home\", \"later:{}\"]\n[persona.reviewer]\nsign_ins = \"claude:{}\"\n[tool.agy]\ncommand = [\"agy\"]\nhook = \"agy\"\n[tool.later]\ncommand = [\"later\"]\nusage_command = [\"usage\"]\n", one.display(), two.display(), other.display())).unwrap();
         let home = spira_config::resolve::locate_home_for_process().unwrap();
         let _env = testkit::env(&[("SPIRA_HOME", home.to_str())]);
         let spec = |files: &[&Path]| {
@@ -572,14 +584,25 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join(":")
         };
-        assert_eq!(builder_dirs(Ok(spec(&[&base, &over]))), [one, two]);
-        assert!(builder_dirs(Ok(dir
+        let listed: Vec<_> = builder_sign_ins(Ok(spec(&[&base, &over])))
+            .into_iter()
+            .map(|(e, reads)| (e.to_string(), e.kind_word().to_string(), reads))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                (format!("claude:{}", one.display()), "Claude".into(), true),
+                ("agy:agy-home".into(), "Gemini".into(), false),
+                (format!("later:{}", two.display()), "later".into(), true),
+            ]
+        );
+        assert!(builder_sign_ins(Ok(dir
             .path()
             .join("absent.toml")
             .to_string_lossy()
             .into_owned()))
         .is_empty());
-        assert!(builder_dirs(Err("SPIRA_TOML is not set".into())).is_empty());
+        assert!(builder_sign_ins(Err("SPIRA_TOML is not set".into())).is_empty());
     }
 
     // covers: UC-cockpit-observability-16
@@ -727,7 +750,7 @@ mod tests {
 
     #[test_id(trvqjg8)]
     #[test]
-    fn a_tool_account_is_published_after_the_builders_with_its_age_and_its_failure() {
+    fn a_tool_sign_in_is_published_in_list_order_with_its_kind_usage_state_and_whether_it_is_out() {
         let run = testkit::TempDir::new("ratelim-tool");
         let src = tool_usage::Source {
             tool: "agy".into(),
@@ -746,30 +769,46 @@ mod tests {
             NOW - 120,
             || Ok(answer)
         ));
-        let pass = |now: i64| {
-            ratelim_in(
-                &Mutex::new(None),
-                run.path(),
-                &[PathBuf::from("acc/builder")],
-                &["agy".into()],
-                now,
-            )
+        let entry = |tool: &str, path: &str| SignInEntry {
+            tool: tool.into(),
+            path: path.into(),
         };
+        let listed = [
+            (entry("agy", "nonexistent/agy-home"), true),
+            (entry("quiet", "quiet-home"), false),
+            claude(Path::new("acc/builder")),
+        ];
+        let default = run.path().join("capacity-pause");
+        let pass = |now: i64| ratelim_in(&Mutex::new(None), run.path(), &listed, &default, now);
+        let row = |k: &Kv, i: usize| {
+            [
+                "NAME", "KIND", "5H_PCT", "7D_PCT", "AGE", "FAILED", "NOUSAGE", "OUT",
+            ]
+            .map(|s| get(k, &format!("SP_RATELIM{i}_{s}")).to_string())
+        };
+        let seen = (NOW - 120).to_string();
         let k = pass(NOW);
-        let row = |k: &Kv| {
-            ["NAME", "5H_PCT", "7D_PCT", "AGE", "FAILED"]
-                .map(|s| get(k, &format!("SP_RATELIM1_{s}")).to_string())
-        };
-        assert_eq!(get(&k, "SP_RATELIM_N"), "2");
+        assert_eq!(get(&k, "SP_RATELIM_N"), "3");
+        let no = "<absent>";
         assert_eq!(
-            row(&k),
-            ["agy", "30", "50", &(NOW - 120).to_string(), "<absent>"]
+            row(&k, 0),
+            ["agy-home", "Gemini", "30", "50", &seen, no, no, no]
         );
+        assert_eq!(
+            row(&k, 1),
+            ["quiet-home", "quiet", "?", "?", "?", no, "1", no]
+        );
+        assert_eq!(row(&k, 2), ["builder", "Claude", "?", "?", "?", no, no, no]);
         assert!(tool_usage::refresh_with(run.path(), &src, NOW, || Err(
             "call failed"
         )));
+        dwarf::signed_out::set(&default, &listed[1].0, "failed").unwrap();
         let k = pass(NOW + 1);
-        assert_eq!(row(&k), ["agy", "30", "50", &(NOW - 120).to_string(), "1"]);
+        assert_eq!(
+            row(&k, 0),
+            ["agy-home", "Gemini", "30", "50", &seen, "1", no, no]
+        );
+        assert_eq!(row(&k, 1)[7], "1");
         assert!(!format!("{k:?}").contains("nonexistent"));
     }
 }
