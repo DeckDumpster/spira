@@ -1,4 +1,5 @@
-const DISPATCHED: &str = "audit code enact list render-memories retire show system-prompt-split";
+const DISPATCHED: &str =
+    "audit code enact list point render-memories retire show system-prompt-split";
 
 #[test_id(t8s7o2y)]
 #[test]

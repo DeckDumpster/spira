@@ -1,6 +1,6 @@
 use statute_check::doors::{self, Registry};
 use statute_check::hook::{self, Inputs};
-use statute_check::{load_shelf, rank, render, Vocab};
+use statute_check::{load_shelf, rank, render, Vocab, DEFAULT_MAX};
 use std::io::Read;
 use std::path::PathBuf;
 
@@ -31,7 +31,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         log: None,
         doors: None,
         doors_log: None,
-        max: 5,
+        max: DEFAULT_MAX,
         command: None,
         call: false,
         compacted: false,

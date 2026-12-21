@@ -10,6 +10,7 @@ pub mod book;
 pub mod code;
 pub mod hook;
 pub mod memories;
+pub mod ruling;
 
 use std::collections::BTreeMap;
 
@@ -109,6 +110,8 @@ pub struct EnactArgs {
     pub text: String,
     pub tool: ToolDecl,
     pub part: Option<u32>,
+    pub answers: Vec<String>,
+    pub cases: Vec<String>,
 }
 
 /// What performs the statute: a tool that exists now, a bead building it, or nothing because
@@ -148,9 +151,17 @@ pub fn parse_enact_args(rest: &[String]) -> Result<EnactArgs, EnactError> {
     let mut part: Option<u32> = None;
     let (mut tool, mut mechanism, mut reason): (Option<String>, Option<String>, Option<String>) =
         (None, None, None);
+    let (mut answers, mut cases) = (Vec::new(), Vec::new());
     let mut it = rest.iter();
     while let Some(arg) = it.next() {
-        if matches!(arg.as_str(), "--tool" | "--mechanism" | "--reason") {
+        if matches!(arg.as_str(), "--answers" | "--case") {
+            let v = flag_value("enact", arg, it.next()).map_err(EnactError::Message)?;
+            if arg == "--answers" {
+                answers.push(v);
+            } else {
+                cases.push(v);
+            }
+        } else if matches!(arg.as_str(), "--tool" | "--mechanism" | "--reason") {
             let Some(v) = it.next().filter(|v| !v.starts_with("--")) else {
                 return Err(EnactError::Message(format!(
                     "rule: enact: {arg} needs a value"
@@ -225,7 +236,41 @@ pub fn parse_enact_args(rest: &[String]) -> Result<EnactArgs, EnactError> {
         text,
         tool,
         part,
+        answers,
+        cases,
     })
+}
+
+fn flag_value(verb: &str, flag: &str, value: Option<&String>) -> Result<String, String> {
+    value
+        .filter(|v| !v.starts_with("--") && !v.trim().is_empty())
+        .cloned()
+        .ok_or_else(|| format!("rule: {verb}: {flag} needs a value"))
+}
+
+const POINT_USAGE: &str = "usage: rule.sh point <slug> --at <path> --words \"<his words>\" --answers \"<the decision>\" [--answers ...] [--case \"<the words>\" ...]";
+
+/// Parses `point`'s arguments, the slug first.
+pub fn parse_point_args(rest: &[String]) -> Result<(String, ruling::Addition), String> {
+    let mut slug = None;
+    let mut add = ruling::Addition::default();
+    let mut it = rest.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--at" => add.at = Some(flag_value("point", arg, it.next())?),
+            "--words" => add.words = Some(flag_value("point", arg, it.next())?),
+            "--answers" => add.answers.push(flag_value("point", arg, it.next())?),
+            "--case" => add.cases.push(flag_value("point", arg, it.next())?),
+            a if !a.starts_with('-') && slug.is_none() => slug = Some(slugify(a)),
+            a => return Err(format!("rule: point does not take '{a}'\n{POINT_USAGE}")),
+        }
+    }
+    match slug {
+        Some(s) if add.at.is_some() && add.words.is_some() && !add.answers.is_empty() => {
+            Ok((s, add))
+        }
+        _ => Err(POINT_USAGE.to_string()),
+    }
 }
 
 /// The three-line refusal for a statute over the word budget (unchanged text from `rule.sh`).
@@ -237,7 +282,7 @@ pub fn word_limit_refusal(words: usize) -> String {
 
 /// `rule.sh`'s own doc-comment usage block (`sed -n '3,10p' "$0" | sed 's/^# \{0,1\}//'`),
 /// pinned verbatim since this binary has no bash header comment of its own to read.
-pub const USAGE: &str = "rule.sh — enact, amend, or retire a statute in one command.\n\n  rule.sh enact <slug> \"<statute text>\" (--tool <cmd> | --mechanism <bead> | --tool none --reason <why>) --part <n> [--dry-run]\n                                           write it, then synthesise it into the wiki;\n                                           refused if slug or text holds a retired term (ffx-ok in the first sentence quotes one)\n  rule.sh code [--check] [--texts <dir>]   regenerate (or check) the statute book in the wiki checkout (SPIRA_LAW_BOOK) from its toc.toml\n  rule.sh code --land                      commit and push the book for every statute it lacks (catch-up and retry of a failed enact/retire write)\n  rule.sh audit [--file --for <persona> --repo <name> --max N]\n                                           check the tools and paths statutes and persona prompts name exist in the release\n  rule.sh retire <slug> --reason <why> [--replaced-by <slug> | --merged-into <slug>]\n                                           retire it: it leaves the book and a pointer stays\n  rule.sh list                             what is in force\n  rule.sh show <slug> | <N.M> | <§N.M>       one statute's full text; an old number or a retired slug follows its pointers\n\n`<slug>` is written without the `law-` prefix; it is added for you.";
+pub const USAGE: &str = "rule.sh — enact, amend, or retire a statute in one command.\n\n  rule.sh enact <slug> \"<statute text>\" (--tool <cmd> | --mechanism <bead> | --tool none --reason <why>) --part <n> [--answers <decision>]... [--case <words>]... [--dry-run]\n                                           write it, then synthesise it into the wiki;\n                                           refused if slug or text holds a retired term (ffx-ok in the first sentence quotes one)\n  rule.sh point <slug> --at <path> --words <his words> --answers <decision>... [--case <words>]...\n                                           enter a ruling that lives elsewhere, by pointer; nothing is moved\n  rule.sh code [--check] [--texts <dir>]   regenerate (or check) the statute book in the wiki checkout (SPIRA_LAW_BOOK) from its toc.toml\n  rule.sh code --land                      commit and push the book for every statute it lacks (catch-up and retry of a failed enact/retire write)\n  rule.sh audit [--file --for <persona> --repo <name> --max N]\n                                           check the tools and paths statutes and persona prompts name exist in the release\n  rule.sh retire <slug> --reason <why> [--replaced-by <slug> | --merged-into <slug>]\n                                           retire it: it leaves the book and a pointer stays\n  rule.sh list                             what is in force\n  rule.sh show <slug> | <N.M> | <§N.M>       one statute's full text; an old number or a retired slug follows its pointers\n\n`<slug>` is written without the `law-` prefix; it is added for you.";
 
 /// One `list` line: `  {key:<44} {words:>3}w  {first 64 chars of the first sentence}`.
 pub fn list_line(key: &str, text: &str) -> String {
@@ -262,6 +307,9 @@ pub fn list_body(memories: &BTreeMap<String, serde_json::Value>) -> String {
     }
     out.push('\n');
     out.push_str(&format!("{} statutes in force\n", laws.len()));
+    for (slug, at) in ruling::pointed(memories) {
+        out.push_str(&format!("  {slug:<44} ruled in {at}\n"));
+    }
     out
 }
 
@@ -465,6 +513,8 @@ mod tests {
                 text: "some text".to_string(),
                 tool: ToolDecl::Tool("queue open-batch".to_string()),
                 part: None,
+                answers: Vec::new(),
+                cases: Vec::new(),
             }
         );
     }
@@ -476,6 +526,33 @@ mod tests {
             parse_enact_args(&a(&["--dry-run", "some text", "--mechanism", "sp-abc12"])).unwrap();
         assert!(got.dry_run);
         assert_eq!(got.text, "some text");
+    }
+
+    #[test_id(tb6v1xs)]
+    #[test]
+    fn answers_and_cases_repeat_and_point_needs_its_three_flags() {
+        let got = parse_enact_args(&a(&[
+            "text",
+            "--tool",
+            "x",
+            "--answers",
+            "one",
+            "--case",
+            "q",
+            "--answers",
+            "two",
+        ]))
+        .unwrap();
+        assert_eq!(got.answers, ["one", "two"]);
+        assert_eq!(got.cases, ["q"]);
+        assert!(refusal(&["text", "--answers", "--dry-run"]).contains("needs a value"));
+
+        let full = ["disks", "--at", "p.md", "--words", "no", "--answers", "one"];
+        let (slug, add) = parse_point_args(&a(&full)).unwrap();
+        assert_eq!(slug, "law-disks");
+        assert_eq!(add.at.as_deref(), Some("p.md"));
+        assert!(parse_point_args(&a(&full[..5])).is_err());
+        assert!(parse_point_args(&a(&["disks", "--part", "1"])).is_err());
     }
 
     #[test_id(t6ccfti)]

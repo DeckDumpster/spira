@@ -2,7 +2,8 @@
 #
 # rule.sh — enact, amend, or retire a statute in one command.
 #
-#   rule.sh enact <slug> "<statute text>" --part <n> [--dry-run]   write it, file it in Part <n> of the book, synthesise the wiki; the book is committed and pushed in the wiki checkout (SPIRA_LAW_BOOK)
+#   rule.sh enact <slug> "<statute text>" --part <n> [--answers "<the decision>"]... [--case "<the words>"]... [--dry-run]   write it, file it in Part <n> of the book, synthesise the wiki; the book is committed and pushed in the wiki checkout (SPIRA_LAW_BOOK)
+#   rule.sh point <slug> --at <path> --words "<his words>" --answers "<the decision>"   enter a ruling that lives elsewhere, by pointer
 #   rule.sh code [--check] [--texts <dir>]   regenerate (or check) the book in the wiki checkout from its toc.toml
 #   rule.sh code --land                      commit and push the book for every statute it lacks
 #   rule.sh retire <slug> --reason <why> [--replaced-by <slug> | --merged-into <slug>]

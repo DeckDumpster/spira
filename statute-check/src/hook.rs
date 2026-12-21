@@ -760,6 +760,7 @@ mod tests {
         let statute = |slug: &str, text: &str| Statute {
             slug: slug.into(),
             text: text.into(),
+            answers: Vec::new(),
         };
         let one = Ok(vec![statute("law-rework", "Rework needs a reason.")]);
         let two = Ok(vec![

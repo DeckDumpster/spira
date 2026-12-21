@@ -18,7 +18,8 @@ without `law-`.
 
 | Verb | Purpose |
 |---|---|
-| `enact <slug> "<text>" (--tool <cmd> \| --mechanism <bead> \| --tool none --reason <why>) --part <n> [--dry-run]` | write or overwrite a statute and file it in a Part |
+| `enact <slug> "<text>" (--tool <cmd> \| --mechanism <bead> \| --tool none --reason <why>) --part <n> [--answers <decision>]… [--case <words>]… [--dry-run]` | write or overwrite a statute and file it in a Part |
+| `point <slug> --at <path> --words <his words> --answers <decision>… [--case <words>]…` | enter a ruling that lives elsewhere, by pointer |
 | `retire <slug> --reason <why> [--replaced-by <slug> \| --merged-into <slug>]` | remove a statute, leaving a pointer |
 | `list` | every statute in force: slug, word count, start of its first sentence |
 | `show <slug \| §N.M>` | one statute's text, following pointers from old numbers and retired slugs |
@@ -44,6 +45,7 @@ for the store read).
 | What | Format |
 |---|---|
 | store keys `law-<slug>` | the statute text, written through the content door |
+| store keys `ruling-law-<slug>` | JSON ruling record: `answers`, `cases` (the words, and whether they last found the ruling), and for a pointed ruling `at` and `words` |
 | store keys `retired-law-<slug>` | JSON retirement record: who, when, reason, the text, optional successor |
 | the mirror directory | one `<key>.txt` per stored key whose content is the text; made to match the store exactly on every write |
 | `<book>/toc.toml` | the Parts (number, name, slug, scope) and the ordered slugs in each |
@@ -114,6 +116,15 @@ A statute that has to quote a retired term carries the marker `ffx-ok` in its fi
 sentence that reaches each Part's index; the vocabulary check then lets it through. `retire` writes no text
 and is not checked.
 
+**Rulings.** `--answers` is a plain sentence for what an agent would be about to ask or do when the ruling
+applies; `statute-check` ranks it with the statute's text. `--case` is the actual words of a question the
+ruling should have answered. New sentences replace the old ones, cases accumulate, and an `enact` or `point`
+that names neither keeps both. `point` writes only the record: no page is moved or rewritten, and nothing
+joins the book. After every `enact` and `point` all stored cases are run through the ranking with its
+default settings; a case that does not find its ruling is printed and recorded, and the write stands. The
+refusals below judge the statute text only, not a case, `--words` or `--at`. Retiring a statute forgets its
+record; retiring a pointed ruling forgets the record and nothing else.
+
 **Retire.** `retire` requires a reason and, when a successor is named, that the successor is in force. It
 writes the retirement record, then forgets the statute; a refused forget takes the record back out. A merge
 writes a `merged` pointer and no record. The same mirror, hook and commit steps follow, with the same
@@ -163,6 +174,6 @@ With `--file` it files one bead per finding not already named by an open bead, u
 
 ## How it is tested
 
-Unit tests cover argument parsing, the refusals, the mirror, the audit's extraction and the store protocol
-of `Book` against a scripted store. An end-to-end `enact` against a live store and a real wiki remote is not run here.
+Unit tests cover argument parsing, the refusals, the mirror, the audit's extraction the store protocol
+of `Book` against a scripted store, and a ruling's cases against a mirrored shelf. An end-to-end `enact` against a live store and a real wiki remote is not run here.
 The tree's own persona prompts are checked by the `persona-prompt-refs` rule of `spira-lint`, not here.
