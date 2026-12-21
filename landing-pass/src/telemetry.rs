@@ -3,6 +3,7 @@
 use spira_otel::metrics::{self, MetricsSink};
 
 pub const COMPONENT: &str = "landing-pass";
+pub const QUEUE_WAIT: &str = "spira_landing_queue_wait_seconds";
 pub const OPERATIONS: &[&str] = &[
     "pass",
     "land",
@@ -58,6 +59,17 @@ fn time_of(sink: &MetricsSink, name: &'static str, repo: &str, at: u64) {
 /// When the oldest SUBMITTED item of `repo` with no gate entered SUBMITTED, or 0 when none is.
 pub fn ungated_since(sink: &MetricsSink, repo: &str, at: u64) {
     time_of(sink, "spira_landing_ungated_since", repo, at);
+}
+
+/// Seconds from an item entering SUBMITTED to `interval`: `gate_start`, `gate_nothing` or `landed`.
+pub fn queue_interval(sink: &MetricsSink, repo: &str, interval: &str, seconds: f64) {
+    sink.push(
+        &[metrics::Point::Gauge {
+            name: QUEUE_WAIT,
+            value: seconds,
+        }],
+        &[("repo", repo), ("interval", interval)],
+    );
 }
 
 /// One send-back of the test code reviewer the gate judge found wrong.
@@ -133,5 +145,19 @@ mod tests {
             .find(|c| c.name == "spira_landing_moved")
             .expect("movements pushed");
         assert_eq!(m.value, 3.0);
+    }
+
+    #[test_id(tqw4it1)]
+    #[test]
+    fn a_queue_interval_is_pushed_by_repository_and_interval() {
+        let (_, got) = fixture::capture(|s| queue_interval(s, "deck", "gate_nothing", 7.0));
+        let m = got
+            .iter()
+            .find(|c| c.name == QUEUE_WAIT)
+            .expect("interval pushed");
+        assert_eq!(
+            (m.value, m.label("repo"), m.label("interval")),
+            (7.0, Some("deck"), Some("gate_nothing"))
+        );
     }
 }

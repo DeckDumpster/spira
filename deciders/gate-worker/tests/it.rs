@@ -13,12 +13,13 @@ use super::{declared_wake, registration, Pins};
 
 const DECLARATION: &str = include_str!("../task.toml");
 const CONFIG: &[(&str, &str)] = &[
-    ("SPIRA_CERTIFY_PAR", "2"),
     ("SPIRA_GATE_TIMEOUT", "600"),
     ("SPIRA_GATE_LOCK_WAIT", ""),
     ("SPIRA_RUN", "run/x"),
     ("SPIRA_BUILD_CPU_WEIGHT", ""),
     ("SPIRA_GATE_IO_SOME_AVG10_MAX", "20"),
+    ("SPIRA_GATE_CPU_SOME_AVG10_MAX", "80"),
+    ("SPIRA_GATE_MEM_AVAILABLE_MIN_MIB", "1024"),
     ("SPIRA_ROUND_VM_STATE_DIR", "round-vm"),
 ];
 
@@ -80,7 +81,6 @@ fn gating_rows() -> Vec<StateRow> {
 
 fn ended(rc: i32) -> gw::Snapshot {
     gw::Snapshot {
-        free_slots: 0,
         legs: BTreeMap::from([(
             0,
             gw::Leg {
@@ -100,7 +100,6 @@ fn ended(rc: i32) -> gw::Snapshot {
 fn a_woken_worker_claims_the_queued_job_and_asks_its_branch_tip() {
     let snapshot: Shared = Arc::new(Mutex::new(gw::Snapshot {
         inbox: vec![job()],
-        free_slots: 1,
         run_dir: "run/x".into(),
         ..gw::Snapshot::default()
     }));

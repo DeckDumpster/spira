@@ -61,6 +61,9 @@ pub struct RepoRow {
     pub base_remote: Option<String>,
     pub base_branch: String,
     pub forge_ref: Option<String>,
+    /// The repository's configured gate command; empty when it has none.
+    #[serde(default)]
+    pub gate_column: String,
 }
 
 /// conf.sh's settings, as the context seam exports them (DESIGN.md §2.2).

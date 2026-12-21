@@ -13,6 +13,11 @@ pub fn parse_psi(text: &str, kind: &str, field: &str) -> Option<f64> {
         .and_then(|v| v.parse().ok())
 }
 
+/// The host's `/proc/meminfo` text; empty when it cannot be read.
+pub fn meminfo() -> String {
+    std::fs::read_to_string(format!("{}/meminfo", system_paths::PROC)).unwrap_or_default()
+}
+
 pub fn read_psi(path: &str, kind: &str, field: &str) -> Option<f64> {
     std::fs::read_to_string(path)
         .ok()

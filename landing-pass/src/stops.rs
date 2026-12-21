@@ -36,6 +36,7 @@ mod tests {
             base_remote: None,
             base_branch: "main".into(),
             forge_ref: None,
+            gate_column: String::new(),
         }
     }
 

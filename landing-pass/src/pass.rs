@@ -1004,6 +1004,20 @@ impl<'a> Pass<'a> {
         if self.text_only_tip(w, &tip) {
             return self.certify_by_lint(w, br, id, &tip);
         }
+        if self.certifies_nothing_before_gate(w, &tip) {
+            if self.files.marked(br, &tip) && carries_nothing_mark(bead) {
+                return Flow::Next;
+            }
+            let g = GateRun::parse(
+                75,
+                format!(
+                    "gate: VERDICT=NO_VERDICT reason={} branch={br} repo={} suite=-\n",
+                    spira_config::gate_source::CERTIFIES_NOTHING,
+                    w.repo.name
+                ),
+            );
+            return self.certify_judge(w, br, id, bead, &tip, g, &Cell::new(false));
+        }
         if self.s.gate_worker {
             return self.certify_queued(w, br, id, bead, &tip);
         }
@@ -1020,6 +1034,42 @@ impl<'a> Pass<'a> {
         self.review_beside_gate(&w.repo.name, id, &tip);
         let g = self.run_gate(&w.repo.name, br, id);
         self.certify_judge(w, br, id, bead, &tip, g, &Cell::new(false))
+    }
+
+    /// A queue.forge repository that declares tiers its gate runs none of, decided as the gate
+    /// decides it, so no gate job is queued to learn it.
+    fn certifies_nothing_before_gate(&self, w: &Walk, tip: &str) -> bool {
+        let repo = w.repo;
+        if repo.mode != LandMode::Queue {
+            return false;
+        }
+        let sources: Option<Vec<_>> = [tip, w.base_fq.as_str()]
+            .into_iter()
+            .map(|at| {
+                let read = |path: &str| self.git.read_at(&repo.path, at, path).ok();
+                let (steps, decl) = (read(gate::def::PATH)?, read(gate::own::DECL)?);
+                spira_config::gate_source::resolve(
+                    steps.is_some(),
+                    decl.as_deref(),
+                    false,
+                    LandMode::Queue.as_str(),
+                    &repo.gate_column,
+                )
+                .ok()
+            })
+            .collect();
+        use spira_config::gate_source::GateSource::Nothing;
+        sources.is_some_and(|s| {
+            s.iter().all(|g| matches!(g, Nothing { .. }))
+                && s.iter().any(|g| {
+                    matches!(
+                        g,
+                        Nothing {
+                            declares_tiers: true
+                        }
+                    )
+                })
+        })
     }
 
     /// A queue.forge tip whose whole diff against its merge base is declared text.
@@ -1322,12 +1372,30 @@ impl<'a> Pass<'a> {
         Flow::Next
     }
 
+    /// When the item entered SUBMITTED, epoch seconds.
+    pub(crate) fn submitted_at(&self, id: &str) -> Option<u64> {
+        self.lc_waiting()
+            .as_ref()
+            .ok()?
+            .iter()
+            .find(|w| w.id == id)
+            .and_then(|w| w.since)
+    }
+
+    pub(crate) fn note_queue_interval(&self, repo: &str, id: &str, interval: &str) {
+        if let Some(at) = self.submitted_at(id) {
+            let seconds = self.clock.now().saturating_sub(at) as f64;
+            crate::telemetry::queue_interval(&self.sink, repo, interval, seconds);
+        }
+    }
+
     fn gate_job(&self, w: &Walk, br: &str, id: &str, bead: &BeadRow, tip: &str) -> GateJob {
         let name = &w.repo.name;
         let fix = is_base_fix(bead.external_ref.as_deref(), name);
         // What cannot be told counts, as the cut holds such a tip out too.
         let gate_owned = !matches!(self.gate_owned_change(w, br, tip), Ok(None));
         GateJob::new(name, br, id, tip, fix)
+            .with_submitted_at(self.submitted_at(id).unwrap_or(0))
             .with_priority(bead.priority)
             .with_express(bead.express)
             .with_gate_owned(gate_owned)
@@ -1449,6 +1517,9 @@ impl<'a> Pass<'a> {
                         spira_config::gate_source::CERTIFIES_NOTHING,
                     )
                 {
+                    if !already {
+                        self.note_queue_interval(name, id, "gate_nothing");
+                    }
                     self.files.note_marked(br, &tip);
                     self.log(&format!("CHECK6 {id}: {br} in {name} at {tip} certifies nothing — admitted to its batch provisionally; the batch PR's CI is its check"));
                 } else {
