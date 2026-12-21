@@ -17,15 +17,20 @@ use rule::{
     book::{read_mirrored, Book, Memories, Stop},
     code,
     hook::synth,
-    list_body, parse_enact_args, slugify, word_count, word_limit_refusal, CommitOutcome,
-    EnactError, ToolDecl, USAGE,
+    list_body, parse_enact_args, parse_point_args, ruling, slugify, word_count, word_limit_refusal,
+    CommitOutcome, EnactError, ToolDecl, USAGE,
 };
+
+use statute_check::{ruling::key as ruling_key, Vocab};
 
 type Verb = fn(&str, &[String]) -> i32;
 
 const VERBS: &[(&str, Verb)] = &[
     ("enact", |home, rest| {
         with_book(|book| cmd_enact(book, home, rest))
+    }),
+    ("point", |home, rest| {
+        with_book(|book| cmd_point(book, home, rest))
     }),
     ("retire", |home, rest| {
         with_book(|book| cmd_retire(book, home, rest))
@@ -89,11 +94,18 @@ fn main() {
             1
         }
     };
-    if rc == 0 && matches!(cmd.as_str(), "enact" | "retire") {
+    if rc == 0 && matches!(cmd.as_str(), "enact" | "point" | "retire") {
         spira_otel::metrics::process::count(
             "spira_statutes_changed",
             1,
-            &[("change", if cmd == "enact" { "enacted" } else { "retired" })],
+            &[(
+                "change",
+                if cmd == "retire" {
+                    "retired"
+                } else {
+                    "enacted"
+                },
+            )],
         );
     }
     spira_otel::metrics::process::finish_and_exit(rc);
@@ -292,8 +304,15 @@ fn cmd_enact(book: &Book, home: &str, rest: &[String]) -> i32 {
         return 1;
     }
     let key = slugify(&rest[0]);
-    let (dry_run, text, tool, part) = match parse_enact_args(&rest[1..]) {
-        Ok(a) => (a.dry_run, a.text, a.tool, a.part),
+    let (dry_run, text, tool, part, add) = match parse_enact_args(&rest[1..]) {
+        Ok(a) => {
+            let add = ruling::Addition {
+                answers: a.answers,
+                cases: a.cases,
+                ..ruling::Addition::default()
+            };
+            (a.dry_run, a.text, a.tool, a.part, add)
+        }
         Err(EnactError::Usage) => {
             println!("{USAGE}");
             return 1;
@@ -397,6 +416,10 @@ fn cmd_enact(book: &Book, home: &str, rest: &[String]) -> i32 {
 
     let mut after = before.clone();
     after.insert(key.clone(), serde_json::Value::String(text.clone()));
+    let recorded = ruling::record(book, &mut after, &key, &add);
+    if let Err(e) = &recorded {
+        eprintln!("{e}\nrule: {key} is enacted WITHOUT what --answers and --case named — run the same enact again.");
+    }
     let rc = finish_write(
         book,
         home,
@@ -408,8 +431,15 @@ fn cmd_enact(book: &Book, home: &str, rest: &[String]) -> i32 {
         "Statute is live in every agent session at its next call.",
     );
     if rc != 0 {
+        let record = ruling_key(&key);
+        if recorded == Ok(true)
+            && book.publish_or_restore(&record, &before, || false) == Some(false)
+        {
+            eprintln!("rule: the record {record} could not be put back.");
+        }
         return rc;
     }
+    check_cases(book, home, &after);
     let texts = strings(&after);
     let landed = code::book_dir().and_then(|dir| {
         let pointers = read_pointers_for_write(&dir, &texts)?;
@@ -429,16 +459,49 @@ fn cmd_enact(book: &Book, home: &str, rest: &[String]) -> i32 {
     match landed {
         Ok(Some(n)) => {
             println!("law: {n}; committed and pushed to {}.", book_name());
-            0
+            i32::from(recorded.is_err())
         }
         Ok(None) => {
             println!("law: book is up to date with the store.");
-            0
+            i32::from(recorded.is_err())
         }
         Err(e) => {
             eprintln!("{e}");
             log_law_book_failure("enact", &key, &e);
             eprintln!("rule: {key} is in force but was not committed to the book — run rule.sh code --land");
+            1
+        }
+    }
+}
+
+/// Reports only: no outcome here refuses the write it follows.
+fn check_cases(book: &Book, home: &str, memories: &BTreeMap<String, serde_json::Value>) {
+    let vocab = Vocab::load(&Path::new(home).join("statute-vocab")).unwrap_or_else(|e| {
+        eprintln!("rule: {e}; cases are run without synonyms");
+        Vocab::default()
+    });
+    rm_memories_cache();
+    match statute_dir().and_then(|dir| ruling::check(book, &dir, &vocab, memories)) {
+        Ok(lines) => lines.iter().for_each(|l| println!("{l}")),
+        Err(e) => eprintln!("rule: the cases were not run or not recorded: {e}"),
+    }
+}
+
+fn cmd_point(book: &Book, home: &str, rest: &[String]) -> i32 {
+    let run = || -> Result<(), String> {
+        let (slug, add) = parse_point_args(rest)?;
+        let mut memories = book.memories()?;
+        ruling::record(book, &mut memories, &slug, &add)?;
+        rm_memories_cache();
+        mirror_book(&memories)?;
+        println!("pointed {slug} at {}", add.at.unwrap_or_default());
+        check_cases(book, home, &memories);
+        Ok(())
+    };
+    match run() {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e}");
             1
         }
     }
@@ -908,6 +971,20 @@ fn cmd_retire(book: &Book, home: &str, rest: &[String]) -> i32 {
         }
     };
 
+    let successor = replaced_by.is_some() || merged_into.is_some();
+    match statute_dir().and_then(|dir| ruling::forget_pointed(book, &dir, &key, successor)) {
+        Ok(false) => {}
+        Ok(true) => {
+            rm_memories_cache();
+            println!("forgot {key}, a ruling by pointer; the page it names is untouched and no retirement pointer is kept.");
+            return 0;
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    }
+
     let retired = book.retire(&key, |memories| {
         if !memories.contains_key(&key) {
             eprintln!("rule: no statute '{key}' in the statute book");
@@ -963,6 +1040,7 @@ fn cmd_retire(book: &Book, home: &str, rest: &[String]) -> i32 {
 
     let mut after = memories.clone();
     after.remove(&key);
+    let annotated = after.remove(&ruling_key(&key)).is_some();
     let rc = finish_write(
         book,
         home,
@@ -975,6 +1053,14 @@ fn cmd_retire(book: &Book, home: &str, rest: &[String]) -> i32 {
     );
     if rc != 0 {
         return rc;
+    }
+    if annotated {
+        if let Err(e) = book.forget(&ruling_key(&key)) {
+            eprintln!(
+                "rule: the record {} was not forgotten: {e}",
+                ruling_key(&key)
+            );
+        }
     }
     let texts = strings(&after);
     let landed = code::catch_up(
@@ -1063,6 +1149,14 @@ fn cmd_show(rest: &[String]) -> i32 {
     if !is_number {
         if let Some(text) = book.get(&key).and_then(|v| v.as_str()) {
             println!("{}", text.trim_end_matches('\n'));
+            return 0;
+        }
+        if let Some(text) = ruling::read(&book, &key)
+            .ok()
+            .flatten()
+            .and_then(|r| r.pointed_text())
+        {
+            println!("{text}");
             return 0;
         }
     }

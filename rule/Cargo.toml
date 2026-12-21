@@ -20,7 +20,7 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["spira-config/integration", "spira-store/integration", "spira-lint/integration", "sop/integration", "spira-otel/integration", "testkit/integration", "spira-test-id/integration"]
+integration = ["spira-config/integration", "spira-store/integration", "spira-lint/integration", "sop/integration", "spira-otel/integration", "testkit/integration", "spira-test-id/integration", "statute-check/integration"]
 
 [dependencies]
 spira-otel = { path = "../spira-otel" }
@@ -30,6 +30,7 @@ spira-config = { path = "../spira-config" }
 spira-store = { path = "../spira-store" }
 spira-lint = { path = "../spira-lint" }
 sop = { path = "../sop" }
+statute-check = { path = "../statute-check" }
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }

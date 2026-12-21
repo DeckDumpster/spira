@@ -8,6 +8,7 @@ extern crate spira_test_id;
 pub mod doors;
 pub mod hook;
 pub mod mender_fence;
+pub mod ruling;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -16,7 +17,12 @@ use std::path::Path;
 pub struct Statute {
     pub slug: String,
     pub text: String,
+    /// The ruling's `--answers` sentences: ranked with the text, never shown as it.
+    pub answers: Vec<String>,
 }
+
+/// How many statutes a ranking returns unless `--max` says otherwise.
+pub const DEFAULT_MAX: usize = 5;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ranked {
@@ -32,29 +38,58 @@ const STOP: &[&str] = &[
     "did", "out", "off", "too", "now", "bin",
 ];
 
-/// Every `<slug>.txt` in `dir`; an unreadable or empty shelf is an error, never "nothing governs".
+/// Every `law-<slug>.txt` in `dir`, with its ruling record, and every ruling entered by pointer;
+/// an unreadable or empty shelf is an error, never "nothing governs".
 pub fn load_shelf(dir: &Path) -> Result<Vec<Statute>, String> {
     let rd = std::fs::read_dir(dir)
         .map_err(|e| format!("cannot read the statute shelf {}: {e}", dir.display()))?;
     let mut out = Vec::new();
+    let mut rulings = BTreeMap::new();
     for ent in rd.flatten() {
         let p = ent.path();
         if p.extension().and_then(|e| e.to_str()) != Some("txt") {
             continue;
         }
-        let Some(slug) = p
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .filter(|s| s.starts_with("law-"))
-        else {
+        let Some(name) = p.file_stem().and_then(|s| s.to_str()) else {
             continue;
         };
+        let (slug, annotation) = match name.strip_prefix(ruling::PREFIX) {
+            Some(slug) => (slug, true),
+            None => (name, false),
+        };
+        if !slug.starts_with("law-") {
+            continue;
+        }
         let text =
             std::fs::read_to_string(&p).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
-        out.push(Statute {
-            slug: slug.to_string(),
-            text: text.trim().to_string(),
-        });
+        if !annotation {
+            out.push(Statute {
+                slug: slug.to_string(),
+                text: text.trim().to_string(),
+                answers: Vec::new(),
+            });
+            continue;
+        }
+        match ruling::Ruling::parse(&text) {
+            Ok(r) => {
+                rulings.insert(slug.to_string(), r);
+            }
+            Err(e) => eprintln!("statute-check: {}: {e}; ranked without it", p.display()),
+        }
+    }
+    for s in &mut out {
+        if let Some(r) = rulings.remove(&s.slug) {
+            s.answers = r.answers;
+        }
+    }
+    for (slug, r) in rulings {
+        if let Some(text) = r.pointed_text() {
+            out.push(Statute {
+                slug,
+                text,
+                answers: r.answers,
+            });
+        }
     }
     if out.is_empty() {
         return Err(format!(
@@ -150,7 +185,7 @@ pub fn rank(shelf: &[Statute], vocab: &Vocab, query: &str, max: usize) -> Vec<Ra
         .map(|s| {
             (
                 terms(&s.slug.trim_start_matches("law-").replace('-', " ")),
-                terms(&s.text),
+                terms(&format!("{}\n{}", s.text, s.answers.join("\n"))),
             )
         })
         .collect();
@@ -190,6 +225,13 @@ pub fn rank(shelf: &[Statute], vocab: &Vocab, query: &str, max: usize) -> Vec<Ra
     scored.retain(|r| r.score >= best * KEEP_SHARE);
     scored.truncate(max);
     scored
+}
+
+/// Whether `words` put `slug` among the statutes a ranking with the default settings returns.
+pub fn finds(shelf: &[Statute], vocab: &Vocab, slug: &str, words: &str) -> bool {
+    rank(shelf, vocab, words, DEFAULT_MAX)
+        .iter()
+        .any(|r| r.statute.slug == slug)
 }
 
 pub fn render(hits: &[Ranked]) -> String {

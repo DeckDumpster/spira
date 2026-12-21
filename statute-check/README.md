@@ -30,7 +30,11 @@ Options: `--dir <shelf>`, `--vocab <file>`, `--max <n>` (default 5), and for the
 
 The hook always exits 0; its answer is the JSON it prints.
 
-**Library.** `load_shelf`, `Vocab`, `rank`, `render`; `hook::{find, decide, response, Inputs,
+**The shelf.** One `law-<slug>.txt` per statute. A `ruling-law-<slug>.txt` beside it holds the ruling's
+record: its `answers` sentences are ranked with the text and never shown, and a record with `at` and no
+statute is a ruling entered by pointer, shown as his words and where it was ruled.
+
+**Library.** `ruling::{Ruling, Case}`, `finds`, `load_shelf`, `Vocab`, `rank`, `render`; `hook::{find, decide, response, Inputs,
 Outcome, compacted}`; `doors::{Registry, Resource, parse, glob}`.
 
 **Config keys.** `SPIRA_STATUTE_DIR` (the shelf) and `SPIRA_RUN`. Environment: `STATUTE_CHECK_CONSIDERED`
