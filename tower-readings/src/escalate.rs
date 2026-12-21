@@ -4,7 +4,6 @@
 
 use crate::data::SweepData;
 use crate::finding::Finding;
-use crate::time::fmt_iso;
 
 /// Where a finding is filed.
 pub struct Who<'a> {
