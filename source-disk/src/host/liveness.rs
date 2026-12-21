@@ -62,11 +62,18 @@ fn liveness(probe: &dyn Probe, rows: &[LcRow], roots: &[(String, String)]) -> Li
             .insert(owner.to_string(), probe.session_gone(owner));
     }
     for r in rows.iter().filter(|r| r.state == "WORKING") {
-        if let Ok(alive) = probe.holder_alive(&r.bead_id) {
-            out.holder_alive.insert(r.bead_id.clone(), alive);
+        let gone = r.holder.as_deref().map(|h| probe.session_gone(h));
+        if let (Some(h), Some(g)) = (&r.holder, gone) {
+            out.session_gone.insert(h.clone(), g);
         }
-        if let Some(h) = &r.holder {
-            out.session_gone.insert(h.clone(), probe.session_gone(h));
+        if let Ok(alive) = probe.holder_alive(&r.bead_id) {
+            let session_alive = r
+                .holder
+                .as_deref()
+                .zip(gone)
+                .is_some_and(|(h, g)| spira_config::session::parse(h).is_some() && !g);
+            out.holder_alive
+                .insert(r.bead_id.clone(), alive || session_alive);
         }
     }
     for name in deciders::stale_ask_holds::unmapped_repos(rows) {
@@ -179,5 +186,49 @@ mod tests {
             ..fake()
         };
         assert_eq!(answer(&down, &roots()), Err("store down".to_string()));
+    }
+
+    #[test_id(t6r9v3c)]
+    #[test]
+    fn a_live_session_reads_holder_alive_without_a_pidfile_while_a_killed_or_bare_holder_does_not()
+    {
+        let rows = r#"[
+            {"bead_id":"sp-live","state":"WORKING","holder":"dwarf-live@10.20"},
+            {"bead_id":"sp-dead","state":"WORKING","holder":"dwarf-dead@11.21"},
+            {"bead_id":"sp-held","state":"WORKING","holder":"dwarf-held@12.22"},
+            {"bead_id":"sp-bare","state":"WORKING","holder":"dwarf-bare"}
+        ]"#;
+        let probe = Fake {
+            rows: Ok(rows.into()),
+            alive: vec![
+                ("sp-live", Ok(false)),
+                ("sp-dead", Ok(false)),
+                ("sp-held", Ok(true)),
+                ("sp-bare", Ok(false)),
+            ],
+            gone: ["dwarf-dead@11.21", "dwarf-held@12.22"].into(),
+            checkouts: BTreeSet::new(),
+        };
+        let said: Liveness = serde_json::from_str(&answer(&probe, &[]).unwrap()).unwrap();
+        assert_eq!(
+            said.holder_alive,
+            [
+                ("sp-bare".to_string(), false),
+                ("sp-dead".to_string(), false),
+                ("sp-held".to_string(), true),
+                ("sp-live".to_string(), true),
+            ]
+            .into()
+        );
+        assert_eq!(
+            said.session_gone,
+            [
+                ("dwarf-bare".to_string(), false),
+                ("dwarf-dead@11.21".to_string(), true),
+                ("dwarf-held@12.22".to_string(), true),
+                ("dwarf-live@10.20".to_string(), false),
+            ]
+            .into()
+        );
     }
 }

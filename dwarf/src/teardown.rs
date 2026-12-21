@@ -1340,12 +1340,31 @@ impl Run<'_> {
         final_rc
     }
 
-    fn remove_identity(&self) {
+    fn owns_identity(&self, p: &Path) -> bool {
+        if let Ok(raw) = std::fs::read_to_string(strand::probe::session_file(p)) {
+            let recorded = raw.trim();
+            if !recorded.is_empty() && recorded != self.s.holder {
+                return false;
+            }
+        }
+        if let Ok(raw) = std::fs::read_to_string(p) {
+            let recorded = raw.trim();
+            if !recorded.is_empty() && recorded != self.pid.to_string() {
+                return false;
+            }
+        }
+        true
+    }
+
+    pub(crate) fn remove_identity(&self) {
         if let Some(p) = &self.s.pidfile {
-            let _ = std::fs::remove_file(p);
-            let _ = std::fs::remove_file(strand::probe::lease_file(p));
-            let _ = std::fs::remove_file(p.with_extension("name"));
-            let _ = std::fs::remove_file(unit_model::fleet::start_record(p));
+            if self.owns_identity(p) {
+                let _ = std::fs::remove_file(p);
+                let _ = std::fs::remove_file(strand::probe::session_file(p));
+                let _ = std::fs::remove_file(strand::probe::lease_file(p));
+                let _ = std::fs::remove_file(p.with_extension("name"));
+                let _ = std::fs::remove_file(unit_model::fleet::start_record(p));
+            }
         }
         let mail = self.conf.s("SPIRA_MAIL");
         if !self.s.bead.is_empty() {

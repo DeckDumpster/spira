@@ -193,9 +193,13 @@ pub fn lease_file(pidfile: &Path) -> PathBuf {
     pidfile.with_extension("lease")
 }
 
-/// Liveness is the lease and nothing else: the recorded deadline is still ahead of `now`. The
-/// pid is never probed and `/proc` never read, so a recycled pid cannot resurrect a dead dwarf
-/// and a live one is not judged by what its argv looks like.
+/// The sibling session record of a dwarf identity pidfile (`<name>@<pid>.<starttime>`).
+pub fn session_file(pidfile: &Path) -> PathBuf {
+    pidfile.with_extension("session")
+}
+
+/// Lease-only liveness: the recorded deadline is still ahead of `now`. Used as the fallback for
+/// a dwarf identity written without a `.session` record.
 pub fn lease_live(pidfile: &Path, now: i64) -> bool {
     std::fs::read_to_string(lease_file(pidfile))
         .ok()
@@ -239,12 +243,29 @@ pub fn parse_stop_request(text: &str) -> (Option<String>, String) {
     }
 }
 
+/// Dwarf liveness: when the sibling `.session` record names a session (`<name>@<pid>.<starttime>`),
+/// liveness is that process identity in `procs` (same check as `spira_config::session::session_gone`),
+/// so a recycled pid never resurrects a dead dwarf and argv is never read. Falls back to `.lease`
+/// when no `.session` record is present.
+pub fn dwarf_alive_with(pf: &Path, now: i64, procs: &dyn spira_config::admission::Procs) -> bool {
+    if let Ok(raw) = std::fs::read_to_string(session_file(pf)) {
+        if let Some(s) = spira_config::session::parse(raw.trim()) {
+            return procs.start_of(s.pid) == Some(s.start);
+        }
+    }
+    lease_live(pf, now)
+}
+
+pub fn dwarf_alive_at(pf: &Path, now: i64) -> bool {
+    dwarf_alive_with(pf, now, &spira_config::admission::RealProcs)
+}
+
 pub fn dwarf_alive(pf: &Path) -> bool {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    lease_live(pf, now)
+    dwarf_alive_at(pf, now)
 }
 
 /// A `hold-<name>.unit` record (unit name, then its cgroup directory) holds while that
@@ -1649,6 +1670,78 @@ mod tests {
         let before = holders_stamp(&run);
         std::fs::remove_dir_all(&cg).unwrap();
         assert_ne!(holders_stamp(&run), before);
+    }
+
+    #[test_id(t7m4k9p)]
+    #[test]
+    fn a_dwarf_session_agrees_with_session_gone_across_live_killed_recycled_and_held_states() {
+        use spira_config::admission::{Procs, RealProcs};
+        use spira_config::session::{holder_for, session_gone};
+
+        struct Kill(Option<std::process::Child>);
+        impl Drop for Kill {
+            fn drop(&mut self) {
+                if let Some(mut c) = self.0.take() {
+                    let _ = c.kill();
+                    let _ = c.wait();
+                }
+            }
+        }
+        struct Table(std::collections::HashMap<u32, u64>);
+        impl Procs for Table {
+            fn start_of(&self, pid: u32) -> Option<u64> {
+                self.0.get(&pid).copied()
+            }
+            fn ppid_of(&self, _: u32) -> Option<u32> {
+                None
+            }
+        }
+
+        let run = tempdir();
+        let mut child = Kill(Some(
+            Command::new("sleep")
+                .arg("60")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        ));
+        let pid = child.0.as_ref().unwrap().id();
+        let holder = holder_for("dwarf-a", pid, &RealProcs);
+        let parsed = spira_config::session::parse(&holder).expect("live child has a session");
+
+        let pf = run.join("dwarf-builder-sp-s1.pid");
+        std::fs::write(session_file(&pf), format!("{holder}\n")).unwrap();
+        std::fs::write(lease_file(&pf), (now_secs() - 10).to_string()).unwrap();
+        std::fs::write(&pf, format!("{pid}\n")).unwrap();
+
+        assert!(
+            holder_alive(&run, "sp-s1") && !session_gone(&holder, &RealProcs),
+            "working session stays alive even with an expired lease"
+        );
+
+        std::fs::write(lease_file(&pf), (now_secs() + 100).to_string()).unwrap();
+        let mut proc = child.0.take().unwrap();
+        let _ = proc.kill();
+        let _ = proc.wait();
+
+        assert!(
+            !holder_alive(&run, "sp-s1") && session_gone(&holder, &RealProcs),
+            "killed session reads dead at once even while its lease is still in the future"
+        );
+
+        let recycled = Table([(parsed.pid, parsed.start.wrapping_add(1))].into());
+        assert!(
+            !dwarf_alive_with(&pf, now_secs(), &recycled) && session_gone(&holder, &recycled),
+            "a recycled pid with a different starttime does not resurrect a dead dwarf"
+        );
+
+        std::fs::write(run.join("hold-sp-s1.pid"), std::process::id().to_string()).unwrap();
+        assert!(
+            holder_alive(&run, "sp-s1") && session_gone(&holder, &RealProcs),
+            "an external hold record still keeps holder_alive true after the dwarf session ends"
+        );
     }
 
     // ---- reaplog -------------------------------------------------------------------------

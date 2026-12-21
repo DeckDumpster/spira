@@ -2068,17 +2068,22 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
-    /// The dwarf's identity on disk, and the attempt's segment. The start record is written before
-    /// the pidfile, so no reader sees a pidfile ahead of its record.
+    /// The dwarf's identity on disk, and the attempt's segment. Sibling records are written before
+    /// the pidfile, so no reader sees a pidfile ahead of its start, session or lease record.
     pub(crate) fn record_identity(&mut self, bead: &str) {
         let pidfile = self
             .run_dir()
             .join(format!("dwarf-{}-{bead}.pid", self.f()));
         let logf = self.run_dir().join(format!("{bead}.log"));
         self.record_start(&pidfile, Some(bead));
-        let _ = std::fs::write(&pidfile, format!("{}\n", self.pid));
+        if spira_config::session::parse(&self.s.holder).is_some() {
+            strand::probe::write_session(&pidfile, &self.s.holder);
+        } else {
+            let _ = std::fs::remove_file(strand::probe::session_file(&pidfile));
+        }
         strand::probe::write_lease(&pidfile, self.now() + self.rune.lease_seconds());
         let _ = std::fs::write(pidfile.with_extension("name"), &self.s.dwarf);
+        let _ = std::fs::write(&pidfile, format!("{}\n", self.pid));
         let mark =
             ledger::trace_mark_line(&logf, &self.s.dwarf, &self.conf.trace_mark(), self.now());
         append(&logf, &format!("{mark}\n"));
@@ -2142,6 +2147,7 @@ impl<'a> Run<'a> {
         for pf in files {
             if !strand::probe::dwarf_alive(&pf) {
                 let _ = std::fs::remove_file(&pf);
+                let _ = std::fs::remove_file(strand::probe::session_file(&pf));
                 let _ = std::fs::remove_file(strand::probe::lease_file(&pf));
                 let _ = std::fs::remove_file(unit_model::fleet::start_record(&pf));
                 continue;

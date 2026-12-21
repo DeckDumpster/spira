@@ -88,7 +88,7 @@ Topics published (retained, through the broker): `session/<bead>/state` and
 | Path or record | Format |
 |---|---|
 | `<run>/dwarf-ledger.log` | Append-only, one line per event: `<UTC time> born <rune> <pid>`, `awake <rune> <what>`, `done <rune> <bead> rc=<n> status=<word> <session fields>`. A session field the saga does not give is `?`, never 0. |
-| `<run>/dwarf-<rune>-<bead>.pid`, `.name`, and its lease file | Identity of a live dwarf: pid, dwarf name, lease expiry. |
+| `<run>/dwarf-<rune>-<bead>.pid`, `.session`, `.name`, and its lease file | Identity of a live dwarf: pid, session (`<name>@<pid>.<starttime>`), dwarf name, lease expiry. |
 | `<run>/dwarf/<bead>.lease` | The heartbeat's current lease deadline as an epoch; removed at teardown. |
 | `<run>/<bead>.saga` | The session: one entry per line, appended while it runs, each attempt headed by a mark line. Everything that reads a session reads this. A line of another saga version, or one that cannot be read, is refused naming the file and line. |
 | `<run>/<bead>.log` | The tool's raw output, each attempt headed by the same mark line; kept as evidence. |

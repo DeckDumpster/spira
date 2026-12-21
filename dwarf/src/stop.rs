@@ -27,7 +27,7 @@ pub fn clear(run: &Path, bead: &str) {
     let _ = std::fs::remove_file(request_file(run, bead));
 }
 
-/// The identity pidfile of the dwarf whose lease is running on `bead`.
+/// The identity pidfile of the live dwarf on `bead`.
 pub fn live_identity(run: &Path, bead: &str, now: i64) -> Option<PathBuf> {
     let suffix = format!("-{bead}.pid");
     std::fs::read_dir(run)
@@ -38,7 +38,7 @@ pub fn live_identity(run: &Path, bead: &str, now: i64) -> Option<PathBuf> {
             p.file_name()
                 .and_then(|n| n.to_str())
                 .is_some_and(|n| n.starts_with("dwarf-") && n.ends_with(&suffix))
-                && strand::probe::lease_live(p, now)
+                && strand::probe::dwarf_alive_at(p, now)
         })
 }
 
