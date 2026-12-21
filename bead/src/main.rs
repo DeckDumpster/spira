@@ -4340,7 +4340,7 @@ mod tests {
     #[test]
     fn a_skuld_filing_with_a_priority_records_who_gave_it() {
         let dir = testkit::TempDir::new("bead-file-priority-given");
-        let given = body_with(dir.path(), FENCED);
+        let given = body_with(dir.path(), "## Build\nthe thing");
         let d = install(vec![("content create", 0, "sp-new\n")]);
         let extra = [
             "--for",
