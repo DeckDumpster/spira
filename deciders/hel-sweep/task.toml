@@ -9,7 +9,6 @@ effects = [
     "hel.sweep.content_on_base",
     "hel.sweep.close_on_land",
     "hel.sweep.archive",
-    "hel.sweep.free_worktree",
     "hel.sweep.orphan_worktree",
     "hel.sweep.prune",
 ]

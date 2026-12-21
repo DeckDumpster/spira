@@ -1,5 +1,5 @@
 //! What `hel.reap_stale` decides: which worktree under the run directory is stale (its bead
-//! finished, its branch merged, or nothing touched it for the idle window) and is asked to be
+//! finished, or no bead names it and nothing touched it for the idle window) and is asked to be
 //! removed, and when to look again. It does no input or output: the listing and the scan are the
 //! `worker-housekeeping` program's, and the rows of the listed trees' beads arrive as a fact.
 
@@ -12,7 +12,7 @@ use decider::{
 use serde::{Deserialize, Serialize};
 
 pub mod rules;
-use rules::{reason, verdict, MERGED_GRACE_SECS, UNBEADED_IDLE_SECS};
+use rules::{reason, verdict, UNBEADED_IDLE_SECS};
 
 pub const NAME: &str = "hel.reap_stale";
 pub const OBSERVE: &str = "hel.reap_stale.observe";
@@ -56,7 +56,6 @@ pub struct Worktree {
     pub branch: String,
     /// What keeps the tree in use; a tree with one is never a candidate.
     pub holder: Option<String>,
-    pub merged_into: Option<String>,
     pub idle_secs: u64,
 }
 
@@ -65,7 +64,6 @@ pub struct Worktree {
 pub struct Repo {
     pub name: String,
     pub root: String,
-    pub landrefs: Vec<String>,
     pub worktrees: Vec<Worktree>,
 }
 
@@ -89,6 +87,8 @@ pub struct Listing {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ObserveIn {
+    /// The listed ids: a tree outside them has had no row read, so nothing is known of it.
+    pub ids: Vec<String>,
     pub rows: Option<BTreeMap<String, String>>,
 }
 
@@ -145,14 +145,6 @@ pub struct Config {
     pub idle_secs: Result<u64, String>,
 }
 
-/// A lifecycle state as `rules::decide` reads it: every terminal row is finished.
-fn finished_as(state: &str) -> &str {
-    match state {
-        "SUPERSEDED" | "DONE" => "DROPPED",
-        s => s,
-    }
-}
-
 fn idle_secs(values: &Values) -> Result<u64, String> {
     let raw = values.get(IDLE_HOURS_KEY)?;
     raw.trim()
@@ -174,43 +166,24 @@ fn probe(input: &ObserveIn) -> Effect {
     })
 }
 
-/// The earliest moment a tree the pass kept becomes removable: the end of its idle window, or the
-/// merged grace at which its merge can first be judged. A held tree arms no time: its holder's end
-/// wakes the row.
+/// The earliest moment a tree the pass kept becomes removable: the end of the idle window of a
+/// tree with no row. A tree with a row waits on its state, a held one on its holder's end.
 pub fn due(
     config: &Config,
     snap: &Snapshot,
     rows: &BTreeMap<String, String>,
     now_ms: u64,
 ) -> Option<u64> {
-    let window = *config.idle_secs.as_ref().ok()?;
+    let window = (*config.idle_secs.as_ref().ok()?).min(UNBEADED_IDLE_SECS);
     if snap.halted {
         return None;
     }
-    let mut due = None::<u64>;
-    let mut at =
-        |secs: u64| due = Some(due.map_or(now_ms + secs * 1000, |d| d.min(now_ms + secs * 1000)));
-    for t in snap.repos.iter().flat_map(|r| r.worktrees.iter()) {
-        if t.holder.is_some() {
-            continue;
-        }
-        let state = rows.get(&t.id).map(|s| finished_as(s));
-        if state.is_some_and(|s| matches!(s, "closed" | "LANDED" | "DROPPED")) {
-            continue;
-        }
-        let window = if state.is_none() {
-            window.min(UNBEADED_IDLE_SECS)
-        } else {
-            window
-        };
-        if t.idle_secs < window {
-            at(window - t.idle_secs);
-        }
-        if !t.branch.is_empty() && t.idle_secs < MERGED_GRACE_SECS {
-            at(MERGED_GRACE_SECS - t.idle_secs);
-        }
-    }
-    due
+    snap.repos
+        .iter()
+        .flat_map(|r| r.worktrees.iter())
+        .filter(|t| t.holder.is_none() && !rows.contains_key(&t.id) && t.idle_secs < window)
+        .map(|t| now_ms + (window - t.idle_secs) * 1000)
+        .min()
 }
 
 /// The rows the store printed for the listed ids, by id.
@@ -281,7 +254,10 @@ impl Decide {
         };
         match rows_of(input.facts) {
             Ok(rows) => {
-                let asked = ObserveIn { rows: Some(rows) };
+                let asked = ObserveIn {
+                    ids: input.carried.ids.split(',').map(str::to_string).collect(),
+                    rows: Some(rows),
+                };
                 self.turn(input, next, vec![probe(&asked)], None)
             }
             Err(why) => {
@@ -323,14 +299,15 @@ impl Decide {
         asked: &Asked,
         body: &str,
     ) -> Decision<Carry> {
-        let Ok(snap) = serde_json::from_str::<Snapshot>(body) else {
+        let Ok(mut snap) = serde_json::from_str::<Snapshot>(body) else {
             eprintln!("{NAME}: the scan is not one");
             return self.unchanged(input);
         };
-        let rows = serde_json::from_str::<ObserveIn>(&asked.input)
-            .ok()
-            .and_then(|a| a.rows)
-            .unwrap_or_default();
+        let asked = serde_json::from_str::<ObserveIn>(&asked.input).unwrap_or_default();
+        for r in &mut snap.repos {
+            r.worktrees.retain(|t| asked.ids.contains(&t.id));
+        }
+        let rows = asked.rows.unwrap_or_default();
         if input.carried.phase == Phase::Reaping {
             return self.turn(input, Carry::default(), vec![], None);
         }
@@ -351,10 +328,8 @@ impl Decide {
         let mut effects = vec![];
         for r in &snap.repos {
             for t in &r.worktrees {
-                let state = rows.get(&t.id).map(|s| finished_as(s));
                 let Some(why) = reason(&verdict(
-                    state,
-                    t.merged_into.as_deref(),
+                    rows.get(&t.id).map(String::as_str),
                     t.idle_secs,
                     t.holder.is_some(),
                     window,
@@ -438,7 +413,7 @@ impl Decider for Decide {
         Watch::EachDirFileUnder(Root::Run, "worktree", ".spira-keep"),
     ];
     const UNITS: &'static [&'static str] = &["*"];
-    const TOPICS: &'static [&'static str] = &["ref/@land", "world/state"];
+    const TOPICS: &'static [&'static str] = &["world/state"];
 
     fn min_gap_ms(config: &Config) -> u64 {
         config.every_ms

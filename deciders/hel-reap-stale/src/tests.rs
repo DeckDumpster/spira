@@ -46,12 +46,16 @@ fn answered(name: &str, input: &str, outcome: Outcome) -> Event {
     }
 }
 
-fn rows_input(pairs: &[(&str, &str)]) -> String {
+fn rows_input(listed: &[&str], pairs: &[(&str, &str)]) -> String {
     let rows = pairs
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
-    serde_json::to_string(&ObserveIn { rows: Some(rows) }).unwrap()
+    serde_json::to_string(&ObserveIn {
+        ids: listed.iter().map(|s| s.to_string()).collect(),
+        rows: Some(rows),
+    })
+    .unwrap()
 }
 
 fn tree(id: &str, idle_secs: u64) -> Worktree {
@@ -70,7 +74,6 @@ fn snapshot(trees: Vec<Worktree>) -> Snapshot {
         repos: vec![Repo {
             name: "r".into(),
             root: "root".into(),
-            landrefs: vec![],
             worktrees: trees,
         }],
     }
@@ -79,9 +82,18 @@ fn snapshot(trees: Vec<Worktree>) -> Snapshot {
 /// The turn that judges `s` against `pairs`, the rows asked for it.
 fn scanned(carried: &Carry, pairs: &[(&str, &str)], s: &Snapshot) -> Decision<Carry> {
     let body = serde_json::to_string(s).unwrap();
+    let listed: Vec<&str> = s
+        .repos
+        .iter()
+        .flat_map(|r| r.worktrees.iter().map(|t| t.id.as_str()))
+        .collect();
     turn(
         carried,
-        answered(OBSERVE, &rows_input(pairs), Outcome::Succeeded(body)),
+        answered(
+            OBSERVE,
+            &rows_input(&listed, pairs),
+            Outcome::Succeeded(body),
+        ),
         Ok(&Facts::default()),
     )
 }
@@ -205,40 +217,49 @@ fn a_listing_in_a_reaping_pass_ends_that_pass_and_a_halted_or_empty_one_stops_th
 
 #[test_id(toybg2k)]
 #[test]
-fn a_finished_idle_or_merged_tree_is_asked_to_be_removed_and_a_fresh_or_held_one_is_not() {
-    let mut merged = tree("m", HOUR);
-    merged.merged_into = Some("main".into());
+fn a_finished_or_unnamed_idle_tree_is_asked_to_be_removed_and_an_open_or_held_one_never() {
     let mut held = tree("h", 999_999);
     held.holder = Some("a live holder record".into());
     let d = scanned(
         &Carry::default(),
         &[
             ("done", "DONE"),
-            ("idle", "WORKING"),
-            ("fresh", "WORKING"),
-            ("m", "WORKING"),
+            ("ready", "READY"),
+            ("working", "WORKING"),
             ("h", "DONE"),
         ],
         &snapshot(vec![
             tree("done", 0),
-            tree("idle", 10 * HOUR),
-            tree("fresh", HOUR - 1),
-            merged,
+            tree("ready", 999_999),
+            tree("working", 999_999),
+            tree("loose", UNBEADED_IDLE_SECS),
             held,
         ]),
     );
     let asked = requests(&d);
     let keys: Vec<_> = asked.iter().map(|r| r.key.as_str()).collect();
-    assert_eq!(keys, ["done:w/done", "idle:w/idle", "m:w/m"]);
+    assert_eq!(keys, ["done:w/done", "loose:w/loose"]);
     assert!(asked
         .iter()
         .all(|r| r.name == DESTROY_WORKTREE && r.deadline_ms == 120_000));
     let first: Destroy = serde_json::from_str(&asked[0].input).unwrap();
     assert_eq!(
         (first.root.as_str(), first.why.as_str()),
-        ("root", "reaper: bead is DROPPED")
+        ("root", "reaper: bead is DONE")
     );
     assert_eq!(d.carry.phase, Phase::Reaping);
+}
+
+#[test_id(tkw3n8d)]
+#[test]
+fn a_tree_that_was_not_listed_for_its_row_is_not_judged() {
+    let body = serde_json::to_string(&snapshot(vec![tree("late", 999_999)])).unwrap();
+    let d = turn(
+        &Carry::default(),
+        answered(OBSERVE, &rows_input(&[], &[]), Outcome::Succeeded(body)),
+        Ok(&Facts::default()),
+    );
+    assert!(requests(&d).is_empty(), "{:?}", d.effects);
 }
 
 #[test_id(tu3qfpy)]
@@ -315,7 +336,7 @@ fn an_idle_window_that_is_not_a_positive_number_of_hours_refuses_the_scan() {
         let carried = reaping_without_pass();
         let event = answered(
             OBSERVE,
-            &rows_input(&[("d", "DONE")]),
+            &rows_input(&["d"], &[("d", "DONE")]),
             Outcome::Succeeded(serde_json::to_string(&snapshot(vec![tree("d", 0)])).unwrap()),
         );
         let d = Decide::default().decide(&Input {
@@ -415,7 +436,7 @@ fn a_listing_or_scan_that_failed_or_is_not_one_changes_nothing() {
     ] {
         for input in [
             serde_json::to_string(&ObserveIn::default()).unwrap(),
-            rows_input(&[]),
+            rows_input(&[], &[]),
         ] {
             let d = turn(
                 &reaping(),
@@ -432,23 +453,18 @@ fn a_listing_or_scan_that_failed_or_is_not_one_changes_nothing() {
 
 #[test_id(tjy5tyt)]
 #[test]
-fn the_next_look_is_when_the_soonest_kept_tree_becomes_removable() {
-    let rows = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
-        pairs
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect()
-    };
-    let s = snapshot(vec![tree("a", 3_000), tree("b", 10 * HOUR - 100)]);
-    let both = rows(&[("a", "WORKING"), ("b", "WORKING")]);
-    assert_eq!(due(&config(), &s, &both, NOW), Some(NOW + 100_000));
+fn the_next_look_is_when_the_soonest_unnamed_tree_idles_out_and_a_tree_with_a_row_arms_none() {
+    let none = BTreeMap::new();
+    let s = snapshot(vec![tree("a", 3_000), tree("b", UNBEADED_IDLE_SECS - 100)]);
+    assert_eq!(due(&config(), &s, &none, NOW), Some(NOW + 100_000));
+    let working: BTreeMap<String, String> = [("a".to_string(), "WORKING".to_string())].into();
     let s = snapshot(vec![tree("a", 3_000)]);
+    assert_eq!(due(&config(), &s, &working, NOW), None);
+    let d = scanned(&Carry::default(), &[], &s);
     assert_eq!(
-        due(&config(), &s, &rows(&[("a", "WORKING")]), NOW),
-        Some(NOW + 600_000)
+        d.next_wake_ms,
+        Some(NOW + (UNBEADED_IDLE_SECS - 3_000) * 1000)
     );
-    let d = scanned(&Carry::default(), &[("a", "WORKING")], &s);
-    assert_eq!(d.next_wake_ms, Some(NOW + 600_000));
 }
 
 #[test_id(tt9320c)]

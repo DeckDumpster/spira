@@ -555,7 +555,7 @@ pub fn archive(real: &hel::real::Real, input: &str) -> Result<String, String> {
     Ok(format!("{ARCHIVE}:{}:{}", t.repo, t.id))
 }
 
-/// The runner of [`FREE_WORKTREE`] and [`ORPHAN_WORKTREE`]: `reap::destroy_worktree` through
+/// The runner of [`ORPHAN_WORKTREE`]: `reap::destroy_worktree` through
 /// the hel world (fence, witnesses, salvage); answers with the job key.
 pub fn destroy_worktree(real: &hel::real::Real, kind: &str, input: &str) -> Result<String, String> {
     hel::reap::with_actor(&format!("spira-runtime {kind}"), || {
@@ -571,17 +571,13 @@ fn destroy_worktree_unnamed(
     use hel::ports::World;
     let t: Target = serde_json::from_str(input).map_err(|e| e.to_string())?;
     let root = root_of(real, &t.repo)?;
-    if kind == ORPHAN_WORKTREE && hel::git::Git(&root).branch_exists(&t.br) {
+    if hel::git::Git(&root).branch_exists(&t.br) {
         return Err(format!(
             "{}: branch {} exists again — not an orphan",
             t.id, t.br
         ));
     }
-    let why = if kind == ORPHAN_WORKTREE {
-        format!("orphan: branch {} is gone", t.br)
-    } else {
-        format!("branch {} kept as superseded; worktree freed", t.id)
-    };
+    let why = format!("orphan: branch {} is gone", t.br);
     match real.destroy_worktree(&t.id, std::path::Path::new(&t.path), &root, &why) {
         Ok(()) => Ok(format!("{kind}:{}:{}", t.repo, t.id)),
         Err(err) => Err(format!(

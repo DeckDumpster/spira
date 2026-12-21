@@ -165,8 +165,15 @@ impl World for Fake {
     fn lc_terminal(&self, id: &str) -> bool {
         self.lc_terminal.contains(id)
     }
-    fn lc_state(&self, _id: &str) -> Option<String> {
-        Some("READY".into())
+    fn lc_state(&self, id: &str) -> Option<String> {
+        let state = if self.lc_landed.contains(id) {
+            "LANDED"
+        } else if self.lc_terminal.contains(id) {
+            "DROPPED"
+        } else {
+            "READY"
+        };
+        self.beads.contains_key(id).then(|| state.into())
     }
     fn lc_asking(&self, id: &str) -> bool {
         self.lc_asking.contains(id)
@@ -1109,7 +1116,6 @@ mod scan {
             Disp::SendOtherPr,
             Disp::ReapSupersededSafe,
             Disp::ReapSquashMerged,
-            Disp::KeepSupersededUnsafe,
             Disp::KeepUnlanded,
             Disp::OrphanNoBead,
             Disp::ArchiveTerminal,
@@ -1223,6 +1229,7 @@ mod scan {
             beads,
             wts: t.path().join("wt"),
             lc_asking: ["sp-a".to_string()].into(),
+            lc_past: ["sp-a".to_string()].into(),
             ..Default::default()
         };
         let opts = crate::sweep::Opts {
@@ -1478,6 +1485,7 @@ mod stacked_base_branch {
             .into(),
             wts: t.path().join("wt"),
             lc_terminal: terminal.then(|| "sp-x".to_string()).into_iter().collect(),
+            lc_past: own.map(|_| "sp-x".to_string()).into_iter().collect(),
             ..Default::default()
         };
         (root, f)
@@ -1642,5 +1650,99 @@ mod stacked_base_branch {
         let (root, out, calls) = sweep("sp-x: stack on sp-p at", None, false);
         assert_eq!(landings(&calls), 0, "{calls:?}");
         assert!(Git(&root).branch_exists("spira/sp-x"), "{out:?}");
+    }
+}
+
+/// Spawns git: whether a tree survives both passes is read off the disk.
+mod unfinished_item {
+    use super::*;
+
+    fn pass(landed: bool) -> (testkit::TempDir, PathBuf, PathBuf, String) {
+        let t = testkit::TempDir::new("hel-unfinished");
+        let root = t.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "-q", "-b", "main"]);
+        git(&root, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        let wts = t.path().join("run/worktree");
+        std::fs::create_dir_all(&wts).unwrap();
+        let tree = wts.join("sp-x");
+        git(
+            &root,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "spira/sp-x",
+                tree.to_str().unwrap(),
+            ],
+        );
+        std::fs::write(tree.join("wip.txt"), "unsaved\n").unwrap();
+        let f = Fake {
+            base: Some(Base {
+                landref: "main".into(),
+                landrefs: vec!["main".into()],
+                remote: None,
+            }),
+            beads: [(
+                "sp-x".to_string(),
+                serde_json::json!({"id": "sp-x", "status": "open", "labels": []}),
+            )]
+            .into(),
+            wts,
+            lc_landed: landed.then(|| "sp-x".to_string()).into_iter().collect(),
+            lc_terminal: landed.then(|| "sp-x".to_string()).into_iter().collect(),
+            ..Default::default()
+        };
+        let repos = [crate::ports::Repo {
+            name: "spira".into(),
+            root: Some(root.clone()),
+            forge_queued: false,
+        }];
+        crate::stale::run(
+            &f,
+            &repos,
+            crate::stale::Opts {
+                dry: false,
+                idle_secs: 0,
+            },
+        );
+        crate::sweep::Sweep {
+            w: &f,
+            opts: crate::sweep::Opts {
+                dry: false,
+                fetch: false,
+                only: None,
+                scope: Scope::All,
+                budget: None,
+                pace: Default::default(),
+            },
+            submitted_label: "submitted".into(),
+            tally: Default::default(),
+            deadline: None,
+            truncated: false,
+        }
+        .run(&repos);
+        let out = f.out();
+        (t, root, tree, out)
+    }
+
+    #[test_id(t5vd2qx)]
+    #[test]
+    fn a_released_item_with_uncommitted_work_and_no_commits_survives_both_passes() {
+        let (_t, root, tree, out) = pass(false);
+        assert_eq!(
+            std::fs::read_to_string(tree.join("wip.txt")).unwrap(),
+            "unsaved\n",
+            "{out}"
+        );
+        assert!(Git(&root).branch_exists("spira/sp-x"), "{out}");
+    }
+
+    #[test_id(t8hb6ne)]
+    #[test]
+    fn a_landed_items_worktree_is_still_removed() {
+        let (_t, _root, tree, out) = pass(true);
+        assert!(!tree.exists(), "{out}");
     }
 }

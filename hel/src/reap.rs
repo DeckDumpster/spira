@@ -415,6 +415,11 @@ pub fn holders_stamp(run: &Path) -> Option<String> {
 /// no row; `Err`: it did not answer.
 pub trait ClaimProbe {
     fn probe(&self, id: &str) -> Result<Option<spira_store::lc_state::Row>, String>;
+    /// Append a note to the item.
+    fn note(&self, id: &str, text: &str) -> Result<(), String> {
+        let _ = (id, text);
+        Ok(())
+    }
 }
 
 fn is_queued_state(state: &str) -> bool {
@@ -877,13 +882,17 @@ pub fn destroy_worktree_as(
         return Err(msg);
     }
     let path_id = dir_name(w);
-    if let Err(why) = salvage(run, reaplog_path, id, w) {
-        let msg = format!(
-            "worktree {} — salvage failed ({why}), so the removal is abandoned",
-            w.display()
-        );
-        reaplog(reaplog_path, "REFUSED", id, &msg);
-        return Err(msg);
+    match salvage(run, reaplog_path, id, w) {
+        Ok(None) => {}
+        Ok(Some(patch)) => note_salvage(reaplog_path, &path_id, w, &patch, bd),
+        Err(why) => {
+            let msg = format!(
+                "worktree {} — salvage failed ({why}), so the removal is abandoned",
+                w.display()
+            );
+            reaplog(reaplog_path, "REFUSED", id, &msg);
+            return Err(msg);
+        }
     }
     // Logged BEFORE the act as well as after: a process killed between the two leaves a
     // record that it was about to delete this tree.
@@ -922,6 +931,26 @@ pub fn destroy_worktree_as(
         &format!("worktree {}", w.display()),
     );
     Ok(())
+}
+
+/// Tells an open item where its uncommitted work went, so its next builder finds it.
+fn note_salvage(reaplog_path: &Path, id: &str, w: &Path, patch: &Path, bd: &dyn ClaimProbe) {
+    if !matches!(bd.probe(id), Ok(Some(row)) if !row.terminal()) {
+        return;
+    }
+    let text = format!(
+        "Uncommitted work in {} was salvaged before the worktree was removed: {} (untracked files, if any, are in the .untracked.tar beside it).",
+        w.display(),
+        patch.display()
+    );
+    if let Err(e) = bd.note(id, &text) {
+        reaplog(
+            reaplog_path,
+            "SALVAGE",
+            id,
+            &format!("note not written: {e}"),
+        );
+    }
 }
 
 fn dir_name(w: &Path) -> String {
@@ -2435,6 +2464,57 @@ mod tests {
             }
         }
         assert_eq!(holder_witnesses(&run, "sp-m4", &Dropped), None);
+    }
+
+    #[test_id(tn4kq7s)]
+    #[test]
+    fn a_salvage_of_an_open_items_tree_is_noted_on_the_item_and_a_finished_ones_is_not() {
+        struct Noted(&'static str, std::cell::RefCell<Vec<(String, String)>>);
+        impl ClaimProbe for Noted {
+            fn probe(&self, id: &str) -> Result<Option<spira_store::lc_state::Row>, String> {
+                Ok(Some(spira_store::lc_state::Row {
+                    bead_id: id.into(),
+                    state: self.0.into(),
+                    ..Default::default()
+                }))
+            }
+            fn note(&self, id: &str, text: &str) -> Result<(), String> {
+                self.1.borrow_mut().push((id.into(), text.into()));
+                Ok(())
+            }
+        }
+        for (state, notes) in [("READY", 1), ("DROPPED", 0)] {
+            let t = tempdir();
+            let repo = t.path().join("repo");
+            std::fs::create_dir_all(&repo).unwrap();
+            git(&repo, &["init", "-q", "-b", "main"]);
+            git(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
+            let run = t.path().join("run");
+            let w = run.join("worktree/sp-n1");
+            std::fs::create_dir_all(run.join("worktree")).unwrap();
+            git(
+                &repo,
+                &[
+                    "worktree",
+                    "add",
+                    "-q",
+                    "-b",
+                    "spira/sp-n1",
+                    w.to_str().unwrap(),
+                ],
+            );
+            std::fs::write(w.join("new.txt"), "x").unwrap();
+            let bd = Noted(state, Default::default());
+            let log = run.join("reap.log");
+            destroy_worktree(&run, &log, "sp-n1", &w, &repo, "test", &bd).unwrap();
+            let written = bd.1.borrow();
+            assert_eq!(written.len(), notes, "{state}: {written:?}");
+            for (id, text) in written.iter() {
+                let patch = run.join("reaped/sp-n1.");
+                assert_eq!(id, "sp-n1");
+                assert!(text.contains(patch.to_str().unwrap()), "{text}");
+            }
+        }
     }
 
     #[test_id(t74m1kb)]

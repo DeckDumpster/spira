@@ -172,8 +172,7 @@ fn a_held_tree_costs_the_row_no_pass_over_two_hours() {
 #[test]
 fn the_end_of_a_holder_record_wakes_the_row_and_its_pass_arms_the_trees_own_idle_deadline() {
     let store = LcStore::serving("hel-reap-stale-holder-end");
-    store.ok(&["create-bead", "sp-a", "--repo", "spira", "--ready"]);
-    let idle_ms = 24 * HOUR_MS;
+    let idle_ms = 4 * HOUR_MS;
     let after = |record: &str| {
         let run = testkit::TempDir::new("reap-stale-holder-end");
         let held = Arc::new(AtomicBool::new(true));
