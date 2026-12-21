@@ -71,7 +71,6 @@ pub const TABLE: &[(&str, Runner)] = &[
     (acts::LANDING_START, |env, input| {
         acts::landing_start(&env.site(), input)
     }),
-    (acts::ASK, |_env, input| acts::ask(input)),
     (acts::INCIDENT_EVENT, |_env, input| {
         acts::incident_event(input)
     }),

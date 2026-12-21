@@ -1,5 +1,5 @@
 //! `mail send <mailbox> --from … --subject … --kind … --default …` in-process, over the mail
-//! library: what the pass's asks, CHECK 1's notices and judgement's escalation send.
+//! library: what CHECK 1's notices and judgement's escalation send.
 
 /// One message.
 pub struct Mail<'a> {
@@ -11,8 +11,6 @@ pub struct Mail<'a> {
     pub default: &'a str,
     pub body: &'a str,
     pub bead: &'a str,
-    /// The sender dedupes itself (`repeat_considered`), so mail's own repeat check stands aside.
-    pub own_dedup: bool,
 }
 
 /// Sends `m`, recording the attempt; `Err` names why it was not accepted.
@@ -22,10 +20,7 @@ pub fn send(m: &Mail) -> Result<(), String> {
     send_with(&bd, env, m)
 }
 
-pub fn send_with(bd: &dyn mail::bead::Bd, mut env: mail::env::Env, m: &Mail) -> Result<(), String> {
-    if m.own_dedup {
-        env.repeat_considered = Some("sentinel-own-dedup".into());
-    }
+pub fn send_with(bd: &dyn mail::bead::Bd, env: mail::env::Env, m: &Mail) -> Result<(), String> {
     mail::maildir::mailbox_valid(m.mailbox).map_err(|e| format!("mailbox {}: {e}", m.mailbox))?;
     let args = mail::cmds::SendArgs {
         mailbox: m.mailbox,

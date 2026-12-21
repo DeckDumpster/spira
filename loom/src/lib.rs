@@ -71,11 +71,12 @@ pub struct Config {
     pub broker: String,
     /// The `units-install` that lists the enable manifest: the declared unit set the units page scopes to.
     pub units_install: String,
-    /// The bounds `watch.transitions` judges by, pinned once; the refusal when they cannot be.
-    pub transitions: Result<deciders::watch_transitions::Config, String>,
+    /// The bounds the factory page judges waits by, pinned once; the refusal when they cannot be.
+    pub transitions: Result<waits::Config, String>,
 }
 
 pub mod confwatch;
+pub mod waits;
 
 impl Config {
     pub fn from_env() -> Result<Config, String> {
@@ -109,7 +110,7 @@ impl Config {
                 Some(u) => u,
                 None => spira_config::release_env::tool("units-install")?,
             },
-            transitions: worker_git::transitions::pinned(),
+            transitions: waits::pinned(),
         })
     }
 }
@@ -141,7 +142,7 @@ impl Config {
             format!("SPIRA_VICTORIALOGS_URL={}\n", self.victorialogs_url),
             format!("SPIRA_BROKER={}\n", self.broker),
             format!("SPIRA_UNITS_INSTALL={}\n", self.units_install),
-            format!("WATCH_TRANSITIONS={:?}\n", self.transitions),
+            format!("WAIT_BOUNDS={:?}\n", self.transitions),
         ];
         lines.concat()
     }

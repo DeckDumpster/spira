@@ -16,8 +16,6 @@ pub struct World {
     pub repo_map: PathBuf,
     pub home_repo: String,
     pub lc_socket: PathBuf,
-    /// The runtime's control socket, which `scheduler status` is asked on.
-    pub control_socket: PathBuf,
     pub proc_dir: PathBuf,
     pub mail: PathBuf,
     pub ask_label: String,
@@ -35,8 +33,6 @@ pub struct World {
     pub observe_bound: Option<(std::time::Instant, std::time::Duration)>,
     /// Git program for the landing-ref and log reads; `None` is `git` on `PATH`.
     pub git_bin: Option<PathBuf>,
-    /// Where the host round slot file lives; `None` reads as no host round.
-    pub host_slot_dir: Option<PathBuf>,
     /// The clock the observe's bound and phase seconds run on, and how its worker is waited for.
     pub time: ObserveTime,
 }
@@ -116,17 +112,6 @@ pub fn run_within<T: Send + 'static>(
     left: std::time::Duration,
     f: impl FnOnce() -> T + Send + 'static,
 ) -> Option<T> {
-    run_within_noting(&ObserveTime::default(), left, None, f, || {})
-}
-
-/// `run_within`, calling `note` once if `f` has not answered after `early` (when that is inside `left`).
-pub fn run_within_noting<T: Send + 'static>(
-    time: &ObserveTime,
-    left: std::time::Duration,
-    early: Option<std::time::Duration>,
-    f: impl FnOnce() -> T + Send + 'static,
-    note: impl FnOnce(),
-) -> Option<T> {
     let (tx, rx) = std::sync::mpsc::channel();
     let task = spira_store::lc_call::current_task();
     let tally = spira_config::bounded::tally();
@@ -136,16 +121,7 @@ pub fn run_within_noting<T: Send + 'static>(
             ports::asker::within(ask, || spira_store::lc_call::as_task_of(task.as_deref(), f))
         }));
     });
-    match early.filter(|e| *e < left) {
-        Some(early) => match time.wait(&rx, early) {
-            Some(answer) => Some(answer),
-            None => {
-                note();
-                time.wait(&rx, left - early)
-            }
-        },
-        None => time.wait(&rx, left),
-    }
+    ObserveTime::default().wait(&rx, left)
 }
 
 /// One call to the control store through the shared client, which sends it again through a restart.

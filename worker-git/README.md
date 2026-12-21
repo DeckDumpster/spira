@@ -18,9 +18,8 @@ publishes a `pr/` topic, and hands the publisher the open topics an observe's in
 sending it here.
 
 It also runs the watchers' git and release reads: `watch.skew`'s observe and its refresh (fetch,
-fast-forward, release build, verify and activate, then the overrides),
-`watch.throughput`'s observe and its round-record clear, and
-`watch.transitions`' observe with its phase gauges. A refresh whose activation restarts the
+fast-forward, release build, verify and activate, then the overrides) and
+`watch.throughput`'s observe and its round-record clear. A refresh whose activation restarts the
 scheduler stops this program with it, and the open request comes back lost at the restart.
 
 `program.json` names the effects it runs. A task requests one by its own name; the scheduler sends

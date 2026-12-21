@@ -5,7 +5,7 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 autotests = false
-description = "worker-git — the worker program that moves gate jobs through the gate queue, reads branch tips, reads and publishes the VM pool's section, runs the batchers' fetches, assemblies, legs, landings and forge batches, runs the landing chain's fetches, pushes, pull-request calls, queue records and queue units, and runs the git and release reads of the skew, CI-spill, steward-change, throughput and transitions watchers and the skew refresh for the scheduler: it blocks on a local socket, runs one effect per message and exits when the scheduler is gone."
+description = "worker-git — the worker program that moves gate jobs through the gate queue, reads branch tips, reads and publishes the VM pool's section, runs the batchers' fetches, assemblies, legs, landings and forge batches, runs the landing chain's fetches, pushes, pull-request calls, queue records and queue units, and runs the git and release reads of the skew, CI-spill, steward-change and throughput watchers and the skew refresh for the scheduler: it blocks on a local socket, runs one effect per message and exits when the scheduler is gone."
 
 [package.metadata.spira]
 test-bins = ["worker-git", "spira-config", "spira-lc", "queue", "batcher", "bead", "testenv", "rebase-stale", "gate", "tsd", "round-vm"]

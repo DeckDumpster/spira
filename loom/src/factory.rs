@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use spira_store::lc_call::LcClient;
 use store_view::Projection;
 
-use worker_git::transitions as wt;
+use crate::waits;
 
 use crate::stuck::num;
 
@@ -51,7 +51,7 @@ const TSD_SENSORS: &[(&str, &str, &[&str])] = &[
 ];
 const BUS: &str = "*";
 const RELEASE_FEED: &str = "batch.LANDED";
-const NO_BATCH_WATCH: &str = "no watch.transitions sensor on the batch machine";
+const NO_BATCH_WATCH: &str = "no wait sensor on the batch machine";
 /// What the model names that nothing measures: id, where, short, reading.
 const BLIND_SPOTS: &[(&str, &[&str], &str, &str)] = &[
     ("miss.birth", &["bead.file"], "arrival rate", "filing writes no event, so the arrival rate into READY cannot be measured"),
@@ -551,8 +551,8 @@ pub struct Reads {
     pub mending: Read,
     pub releases: Result<Vec<release::machine::Release>, String>,
     pub limits: BTreeMap<String, String>,
-    /// The bounds and the snapshot `watch.transitions` judges; the refusal when the bounds are refused.
-    pub transitions: Result<(wt::Config, wt::Snapshot), String>,
+    /// The wait bounds and the snapshot judged against them; the refusal when the bounds are refused.
+    pub transitions: Result<(waits::Config, waits::Snapshot), String>,
     pub stats: Read,
     /// The operator's bias with the content its groups are read from; `None` with no bias set.
     pub bias: Result<Option<BiasRead>, String>,
@@ -593,7 +593,7 @@ fn read_counts(url: &str) -> Result<Vec<Tally>, String> {
 /// What the sensors are read with.
 pub struct Sensing {
     pub victorialogs_url: String,
-    pub transitions: Result<wt::Config, String>,
+    pub transitions: Result<waits::Config, String>,
     pub tsd_endpoint: Option<String>,
     pub now: i64,
 }
@@ -658,7 +658,7 @@ pub async fn gather(
             cfg.repo_map.clone(),
         );
         let snap = tokio::task::spawn_blocking(move || {
-            let ask = |window: u64, after: u64| -> Result<Option<Value>, String> {
+            let ask = |window: u64, after: u64| -> Result<Value, String> {
                 let (window, after) = (window.to_string(), after.to_string());
                 let r = lc
                     .call(&["dwell", "--window", &window, "--landed-after", &after])
@@ -670,21 +670,23 @@ pub async fn gather(
                         r.why().chars().take(300).collect::<String>()
                     ));
                 }
-                serde_json::from_str(&r.out)
-                    .map(Some)
-                    .map_err(|e| e.to_string())
+                serde_json::from_str(&r.out).map_err(|e| e.to_string())
             };
-            wt::observe(
-                &wt::RunFacts::read(&run, &releases),
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            waits::observe(
+                &waits::RunFacts::read(&run, &releases),
                 &cfg_repo,
                 &ask,
-                &worker_git::alerted::repo_ancestor(&repo_map, &cfg_repo),
+                &waits::repo_ancestor(&repo_map, &cfg_repo),
                 window,
                 spira_config::ticked::status().ok().as_deref(),
+                now,
             )
         })
         .await
-        .map_err(|e| format!("watch.transitions observe: {e}"))?;
+        .map_err(|e| format!("wait observe: {e}"))?;
         Ok((cfg, snap))
     };
     let counts = {
@@ -1618,26 +1620,26 @@ fn sensors(
         Ok(_) => None,
     };
     if let Some(why) = &blind_why {
-        for name in wt::ROWS {
+        for name in waits::ROWS {
             out.push(
                 Sensor::new(
                     format!("wt.{name}"),
                     "transitions",
                     vec![row_at(name)],
                     "BLIND",
-                    "watch.transitions",
+                    "waits",
                 )
                 .says("BLIND", format!("BLIND {name}: {why}")),
             );
         }
-        for edge in wt::EDGES {
+        for edge in waits::EDGES {
             out.push(
                 Sensor::new(
                     format!("wt.{edge}"),
                     "transitions",
                     edge_at(edge),
                     "BLIND",
-                    "watch.transitions",
+                    "waits",
                 )
                 .says("BLIND", format!("BLIND {edge}: {why}")),
             );
@@ -1647,12 +1649,12 @@ fn sensors(
         let mut snap = snap.clone();
         snap.open_rounds = open_rounds.filter(|_| reads.batches.is_ok());
         let snap = &snap;
-        let table = wt::table(snap, wt::ALL, now);
-        let undated = wt::undated(snap)
+        let table = waits::table(snap, waits::ALL, now);
+        let undated = waits::undated(snap)
             .into_values()
             .collect::<Vec<_>>()
             .join("; ");
-        for name in wt::ROWS {
+        for name in waits::ROWS {
             if name == "ASK" && !undated.is_empty() {
                 out.push(
                     Sensor::new(
@@ -1660,36 +1662,36 @@ fn sensors(
                         "transitions",
                         vec![row_at(name)],
                         "BLIND",
-                        "watch.transitions",
+                        "waits",
                     )
                     .says("BLIND", format!("BLIND ASK: {undated}")),
                 );
                 continue;
             }
-            let reading = wt::row_text(name, &table[name]);
+            let reading = waits::row_text(name, &table[name]);
             out.push(
                 Sensor::new(
                     format!("wt.{name}"),
                     "transitions",
                     vec![row_at(name)],
                     "WAIT",
-                    "watch.transitions",
+                    "waits",
                 )
                 .says(reading.clone(), reading),
             );
         }
-        let stalled = wt::stalls(snap, now, cfg);
-        for edge in wt::EDGES {
+        let stalled = waits::stalls(snap, now, cfg);
+        for edge in waits::EDGES {
             let at = edge_at(edge);
-            let found: Vec<&wt::Stall> = stalled.iter().filter(|s| s.edge == edge).collect();
-            if edge == wt::ASK_EDGE && !undated.is_empty() {
+            let found: Vec<&waits::Stall> = stalled.iter().filter(|s| s.edge == edge).collect();
+            if edge == waits::ASK_EDGE && !undated.is_empty() {
                 out.push(
                     Sensor::new(
                         format!("wt.{edge}"),
                         "transitions",
                         at.clone(),
                         "BLIND",
-                        "watch.transitions",
+                        "waits",
                     )
                     .says("BLIND", format!("BLIND {edge}: {undated}")),
                 );
@@ -1700,7 +1702,7 @@ fn sensors(
                         "transitions",
                         at.clone(),
                         "WAIT",
-                        "watch.transitions",
+                        "waits",
                     )
                     .says("WAIT", format!("WAIT {edge}: inside its bound")),
                 );
@@ -1711,7 +1713,7 @@ fn sensors(
                     "transitions",
                     at.clone(),
                     "STALL",
-                    "watch.transitions",
+                    "waits",
                 )
                 .says(
                     format!("STALL {}", s.scope),

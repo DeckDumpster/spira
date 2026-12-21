@@ -1,4 +1,4 @@
-//! `landing.read`, for `landing-start` and `landing-stale`: the landing unit's state and age, the
+//! `landing.read`, for `landing-start`: the landing unit's state and age, the
 //! world flags, the release skew, the tail of `landing.log` and the REWORK items whose red is to be
 //! judged again.
 

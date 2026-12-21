@@ -114,7 +114,7 @@ it.
 and batch transitions (`ops-transitions`), `list --live`, `list --batches`, `list-asks`, `mending list --live`
 and `stats` from the store; the release records under `<run>/release/`; 24 h of transition counts from the log
 store; the `admission` and `cert-pass` rows from the metrics store; and one observation by the
-`watch.transitions` task's own code. Belts and edges come from the machines' graphs, so a state added to a
+page's own wait code (`src/waits.rs`). Belts and edges come from the machines' graphs, so a state added to a
 machine appears without a change here. The tables in `src/factory.rs` hold names only (stations, components,
 queues, known blind spots); every number is read. A read that failed is named in the answer's errors and its
 numbers are null; only a failed graph read fails the build.

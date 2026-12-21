@@ -6,7 +6,17 @@ use serde_json::Value;
 use batcher_pure::landing::{self, LandProgress};
 use watcher_pure::dependency;
 
-pub use crate::watch_transitions::store_blocks;
+/// Each lifecycle row's bead mapped to the first prerequisite its `blocked_by` names.
+pub fn store_blocks(rows: &[serde_json::Value]) -> std::collections::BTreeMap<String, String> {
+    rows.iter()
+        .filter_map(|r| {
+            Some((
+                r["bead_id"].as_str()?.to_string(),
+                r["blocked_by"].get(0)?.as_str()?.to_string(),
+            ))
+        })
+        .collect()
+}
 
 use super::{RepoLanding, RepoRounds, Unlanded, Waiting};
 

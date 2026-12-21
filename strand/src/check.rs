@@ -145,40 +145,6 @@ fn task_silent(pulse: &Pulse, task: &str, waiting: usize, what: &str) -> Option<
     task_silent_past(pulse, task, TASK_SILENT_S, waiting, what)
 }
 
-/// The task that decides whether the scheduler owes lifecycle work; the runtime is asked, not its observe age.
-pub const SCHEDULER_TASK: &str = "watch.transitions";
-
-fn scheduler_silent(pulse: &Pulse, bound_s: u64) -> Option<PartRow> {
-    let detail = match pulse.status {
-        None => format!("{SCHEDULER_TASK} cannot be asked: no scheduler answered"),
-        Some(s) => {
-            let overdue = spira_config::ticked::overdue_secs(s, SCHEDULER_TASK, pulse.now_ms);
-            if overdue.is_none() {
-                format!("the scheduler runs no {SCHEDULER_TASK}")
-            } else if let Some(why) = spira_config::ticked::refused(s, SCHEDULER_TASK) {
-                format!("{SCHEDULER_TASK} refuses its config: {why}")
-            } else {
-                let late = overdue.unwrap_or(0);
-                if late <= bound_s {
-                    return None;
-                }
-                format!("{SCHEDULER_TASK} owes a wake {}m overdue", late / 60)
-            }
-        }
-    };
-    let part = SCHEDULER_TASK.replace('.', "-");
-    Some(PartRow {
-        part: part.clone(),
-        row: Row::new(
-            &format!("{part}-silent"),
-            SCHEDULER_TASK,
-            Disposition::Escalate,
-            detail,
-            format!("check the runtime: scheduler status for {SCHEDULER_TASK}"),
-        ),
-    })
-}
-
 /// One pass's `scheduler status` reply, `None` when there was none, and when it is judged.
 struct Pulse<'a> {
     status: Option<&'a str>,
@@ -242,7 +208,6 @@ pub fn classify_live(cfg: &Config, ready_of: &ReadyReader) -> Result<Classified,
         uncalled: probe::scheduler_uncalled(),
         lc_rows: spira_store::lc_state::list_live().map_err(|e| e.to_string()),
         status: spira_config::ticked::status().ok(),
-        transitions_bound: spira_config::process::cfg_parse("SPIRA_TRANSITIONS_TASK_BOUND")?,
         personas: cfg
             .labels
             .is_none()
@@ -261,7 +226,6 @@ pub struct Read {
     pub lc_rows: Result<Vec<spira_store::lc_state::Row>, String>,
     /// The scheduler's `status` reply; `None` when there was none.
     pub status: Option<String>,
-    pub transitions_bound: u64,
     /// The personas' runes, for the unrostered check; `None` for a run narrowed to one partition.
     pub personas: Option<Result<Vec<crate::unrostered::Persona>, String>>,
 }
@@ -301,7 +265,6 @@ pub fn classify(
         uncalled,
         lc_rows,
         status,
-        transitions_bound,
         personas,
     } = read;
     let run_dir = cfg
@@ -415,7 +378,6 @@ pub fn classify(
         certified,
         "CERTIFIED bead(s) waiting for a round",
     ));
-    rows.extend(scheduler_silent(&pulse, transitions_bound));
     let mut unrostered_judged = false;
     if let Some(personas) = personas {
         let claimable: std::collections::HashSet<String> = lc_rows
@@ -845,7 +807,6 @@ mod classify_tests {
             uncalled: Ok(BTreeMap::new()),
             lc_rows,
             status: None,
-            transitions_bound: 600,
             personas: labels.is_none().then(|| Ok(Vec::new())),
         };
         let specs = vec![probe::PartitionSpec {
@@ -1110,80 +1071,6 @@ mod ungated_submitted_tests {
                 "no scheduler to ask"
             );
         }
-    }
-
-    const REFUSAL: &str =
-        "the SUBMITTED→IN_DELIVERY bound 300s must exceed SPIRA_TRANSITIONS_TASK_BOUND 600s";
-
-    fn transitions_row(fields: serde_json::Value) -> String {
-        let mut row = serde_json::json!({ "name": SCHEDULER_TASK });
-        row.as_object_mut()
-            .unwrap()
-            .extend(fields.as_object().unwrap().clone());
-        serde_json::json!({ "at": NOW_MS, "tasks": [row] }).to_string()
-    }
-
-    fn judged(reply: Option<&str>) -> Option<PartRow> {
-        scheduler_silent(&pulse(reply), 600)
-    }
-
-    fn assert_row(row: Option<PartRow>, words: &str) {
-        let row = row.expect("a row").row;
-        assert_eq!(row.kind, "watch-transitions-silent");
-        assert!(row.detail.contains(words), "{}", row.detail);
-        assert!(
-            !row.detail.contains("lifecycle wait(s) unwatched"),
-            "{}",
-            row.detail
-        );
-    }
-
-    #[test_id(t7naby3)]
-    #[test]
-    fn no_scheduler_reply_raises_the_transitions_row() {
-        assert_row(judged(None), "no scheduler answered");
-    }
-
-    #[test_id(tvgoc9f)]
-    #[test]
-    fn a_scheduler_that_runs_no_transitions_task_raises_the_row() {
-        assert_row(
-            judged(Some(&observed_ago("gate.worker", 0))),
-            "runs no watch.transitions",
-        );
-    }
-
-    #[test_id(t8lyadn)]
-    #[test]
-    fn a_refused_transitions_config_raises_the_row_with_the_refusal_though_fresh_and_owed_nothing()
-    {
-        let reply = transitions_row(
-            serde_json::json!({ "observed_at": NOW_MS, "next_due_at": null, "refused": REFUSAL }),
-        );
-        assert_row(judged(Some(&reply)), REFUSAL);
-    }
-
-    #[test_id(tuy2qsv)]
-    #[test]
-    fn a_wake_owed_past_the_bound_raises_the_row_as_overdue() {
-        let reply = transitions_row(serde_json::json!({ "next_due_at": NOW_MS - 601_000 }));
-        assert_row(judged(Some(&reply)), "overdue");
-    }
-
-    #[test_id(tmh8zxz)]
-    #[test]
-    fn a_transitions_task_with_nothing_to_wake_it_raises_nothing_however_long_ago_it_observed() {
-        let reply = transitions_row(
-            serde_json::json!({ "observed_at": NOW_MS - 4 * 3600 * 1000, "next_due_at": null }),
-        );
-        assert!(judged(Some(&reply)).is_none());
-    }
-
-    #[test_id(tyxa0p3)]
-    #[test]
-    fn a_wake_owed_inside_the_bound_raises_nothing() {
-        let reply = transitions_row(serde_json::json!({ "next_due_at": NOW_MS - 540_000 }));
-        assert!(judged(Some(&reply)).is_none());
     }
 }
 

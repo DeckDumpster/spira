@@ -3,7 +3,6 @@
 
 use deciders::{
     batcher_forge as bf, batcher_local as bl, publish as pb, queue_step as qs, watch_throughput,
-    watch_transitions,
 };
 use runtime::event::EffectSpec;
 
@@ -286,15 +285,6 @@ pub const TABLE: &[(&str, Runner)] = &[
     }),
     (watch_throughput::CLEAR, |env, input| {
         env.alerted.clear_round_records(input)
-    }),
-    (watch_transitions::OBSERVE, |env, input| {
-        env.alerted.transitions_snapshot(input)
-    }),
-    (watch_transitions::LOG_APPEND, |_, input| {
-        crate::transitions::log_append(&crate::transitions::pinned()?, input)
-    }),
-    (watch_transitions::UNANSWERED, |_, input| {
-        crate::transitions::unanswered_run(input)
     }),
 ];
 
@@ -1082,17 +1072,10 @@ pub(crate) mod tests {
                 watch_throughput::OBSERVE => {
                     serde_json::from_str::<watch_throughput::Snapshot>(&a).map(drop)
                 }
-                watch_transitions::OBSERVE => {
-                    serde_json::from_str::<watch_transitions::Snapshot>(&a).map(drop)
-                }
                 other => panic!("{other} is not an observe"),
             }
         };
-        for e in [
-            skew_decides::OBSERVE,
-            watch_throughput::OBSERVE,
-            watch_transitions::OBSERVE,
-        ] {
+        for e in [skew_decides::OBSERVE, watch_throughput::OBSERVE] {
             assert!(reads(e).is_ok(), "{e}: {:?}", answer(e));
         }
         let quiet: skew_decides::Snapshot =

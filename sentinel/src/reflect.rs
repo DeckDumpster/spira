@@ -96,7 +96,6 @@ fn escalation_mail<'a>(question: &'a str, default: &'a str, body: &'a str) -> cr
         default,
         body,
         bead: "",
-        own_dedup: false,
     }
 }
 

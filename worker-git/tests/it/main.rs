@@ -10,8 +10,6 @@ mod abandon_refused;
 mod batcher_executor;
 mod batcher_gate_red;
 mod conflict_note;
-mod gate_records;
-mod landed_ancestry;
 mod landing_published;
 mod pr_track;
 mod publish_fetch;
@@ -519,16 +517,9 @@ pub(crate) fn ask_in(w: &World, running: bool, name: &str, input: &str) -> Resul
 
 #[test_id(tq0b6xe)]
 #[test]
-fn the_transitions_and_throughput_requests_are_answered_by_the_running_program_and_fail_naming_it_when_it_is_not(
-) {
-    use deciders::{watch_throughput as throughput, watch_transitions as transitions};
-    for name in [
-        transitions::OBSERVE,
-        transitions::LOG_APPEND,
-        transitions::UNANSWERED,
-        throughput::OBSERVE,
-        throughput::CLEAR,
-    ] {
+fn the_throughput_requests_are_answered_by_the_running_program_and_fail_naming_it_when_it_is_not() {
+    use deciders::watch_throughput as throughput;
+    for name in [throughput::OBSERVE, throughput::CLEAR] {
         let answered = ask(true, name, "not a request");
         if let Err(why) = &answered {
             assert!(!why.contains("not running"), "{name}: {why}");
@@ -539,84 +530,4 @@ fn the_transitions_and_throughput_requests_are_answered_by_the_running_program_a
             "{name}: {down}"
         );
     }
-}
-
-#[test_id(tp5ys9k)]
-#[test]
-fn the_transitions_row_asks_its_observe_of_the_running_program_and_with_it_stopped_the_other_row_still_runs(
-) {
-    let rows = [deciders::watch_transitions::NAME, OTHER_TASK];
-    let w = world();
-    let named = BTreeMap::from([
-        (
-            spira_config::process::TOML_ENV.to_string(),
-            w.toml.to_string_lossy().into_owned(),
-        ),
-        (
-            "SPIRA_HOME".to_string(),
-            spira_config::resolve::locate_home_for_process()
-                .unwrap()
-                .to_string_lossy()
-                .into_owned(),
-        ),
-        (
-            "PATH".to_string(),
-            std::env::var("PATH").unwrap_or_default(),
-        ),
-    ]);
-    spira_config::process::config_with(&named).expect("the scheduler's config resolves");
-    let said = drive(&w, true, &rows, BTreeMap::new(), &mut |_| vec![]);
-    let observe = asked(&said, deciders::watch_transitions::OBSERVE);
-    assert!(!observe.is_empty(), "{said:#?}");
-    if let Err(why) = &observe[0].2 {
-        assert!(!why.contains("not running"), "{why}");
-    }
-    let said = drive(&w, false, &rows, BTreeMap::new(), &mut |_| vec![]);
-    let why = asked(&said, deciders::watch_transitions::OBSERVE)
-        .first()
-        .and_then(|(_, _, r)| r.as_ref().err())
-        .unwrap_or_else(|| panic!("{said:#?}"));
-    assert!(why.contains(WORKER), "{why}");
-    assert!(
-        !asked(&said, runtime_watchers::checks::wake_audit::READS).is_empty(),
-        "{said:#?}"
-    );
-}
-
-#[test_id(tr8fd1w)]
-#[test]
-fn the_running_program_appends_a_log_line_and_answers_what_stood_when_an_observe_went_unanswered() {
-    let w = world();
-    let path = ask_in(
-        &w,
-        true,
-        deciders::watch_transitions::LOG_APPEND,
-        "one line",
-    )
-    .unwrap();
-    assert_eq!(
-        std::fs::read_to_string(&path).unwrap(),
-        "one line\n",
-        "{path}"
-    );
-    assert!(
-        path.starts_with(&w.root.path().join("run").to_string_lossy().into_owned()),
-        "{path}"
-    );
-    let asked = deciders::watch_transitions::Unasked {
-        asked_at_ms: 1_000,
-        at_ms: 2_000,
-        why: "timed out".into(),
-        timed_out: false,
-    };
-    let answer = ask_in(
-        &w,
-        true,
-        deciders::watch_transitions::UNANSWERED,
-        &serde_json::to_string(&asked).unwrap(),
-    )
-    .unwrap();
-    let stood: deciders::watch_transitions::Unanswered = serde_json::from_str(&answer).unwrap();
-    assert_eq!(stood.activation, None);
-    assert_eq!(stood.maintenance, None);
 }
