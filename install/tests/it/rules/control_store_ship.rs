@@ -9,6 +9,12 @@ pub(crate) const CASE: RuleCase = RuleCase {
             runbook: true,
         },
         Declared {
+            uid: SNAPSHOT,
+            group_by: &[],
+            repeat: "8760h",
+            runbook: true,
+        },
+        Declared {
             uid: MISSING,
             group_by: &[],
             repeat: "8760h",
@@ -21,6 +27,7 @@ pub(crate) const CASE: RuleCase = RuleCase {
 
 const UID: &str = "spira-control-store-unshipped";
 const MISSING: &str = "spira-control-store-unshipped-no-series";
+const SNAPSHOT: &str = "spira-control-store-snapshot-unshipped";
 const SERIES: &str = "spira_lc_unshipped_since";
 const BOUND: &str = "spira_lc_unshipped_bound_seconds";
 const RUNBOOK: &str = "sop-alarm-control-store-unshipped";
@@ -39,6 +46,28 @@ fn control_store_ship(d: &Drill) {
     waiting(318, 319).quiet(UID, "inside the bound");
     waiting(320, 60).fires(UID, &[], RUNBOOK);
     waiting(320, 900).quiet(UID, "inside a larger pushed bound");
+
+    let refused = |age: u64, refused: f64| {
+        let set = waiting(age, 319);
+        set.sample(10, "spira_lc_unshipped_refused_bound_seconds", 100.0, &[]);
+        set.sample(10, "spira_lc_upload_refused", refused, &[]);
+        set
+    };
+    refused(101, 1.0).fires(UID, &[], RUNBOOK);
+    refused(99, 1.0).quiet(UID, "inside the bound after a refusal");
+    refused(101, 0.0).quiet(UID, "nothing refused, so the healthy cycle bounds the wait");
+
+    let staged = |age: u64| {
+        let set = d.set();
+        let since = "spira_lc_snapshot_staged_since";
+        set.sample(10, since, (set.at - age) as f64, &[]);
+        set.sample(10, "spira_lc_snapshot_staged_bound_seconds", 1000.0, &[]);
+        set
+    };
+    let runbook = "sop-alarm-control-store-snapshot-unshipped";
+    staged(1001).fires(SNAPSHOT, &[], runbook);
+    staged(999).quiet(SNAPSHOT, "inside the bound");
+    d.set().quiet(SNAPSHOT, "no series is the other rule's page");
 
     let shipped = d.set();
     shipped.sample(100, SERIES, (shipped.at - 1_000) as f64, &[]);

@@ -106,7 +106,7 @@ fn apply_part(attempt: usize) -> String {
     }
 }
 
-fn sub_request(req: &Request, part: &str, evidence: Value) -> Request {
+pub(super) fn sub_request(req: &Request, part: &str, evidence: Value) -> Request {
     Request {
         id: format!("{}/{part}", req.id),
         evidence,
@@ -430,6 +430,46 @@ impl<B: Backend> Store<B> {
                 }],
                 &[("repo", repo)],
             );
+        }
+    }
+
+    /// Records each repository whose waits these audits moved: an item landed, or a round closed.
+    /// The transition has committed, so a failure is said and refuses nothing.
+    fn record_moves(&self, applied: &[Audit], rev: u64, req: &Request) {
+        let landed = lifecycle::bead::BeadState::Landed.as_str();
+        let now = (self.contract.wall_ms() / 1000) as i64;
+        for a in applied
+            .iter()
+            .filter(|a| a.applied && a.from_state != a.to_state)
+        {
+            let closed = a.machine == "batch" && {
+                use lifecycle::batch::BatchState::*;
+                [Landed, Settled, Abandoned, Discarded]
+                    .iter()
+                    .any(|s| s.as_str() == a.to_state)
+            };
+            let (repo, landing) = match spira_otel::vlogs::bead_id(&a.lc_key) {
+                Some(id) if a.machine == "bead" && a.to_state == landed => {
+                    let repo = self
+                        .record_at(&id, rev)
+                        .map(|r| r.and_then(|r| r.value.repo));
+                    (repo, true)
+                }
+                _ if closed => {
+                    let repo = self
+                        .batch(&a.lc_key)
+                        .map(|b| b.map(|(_, b)| b.value.row.repo));
+                    (repo, false)
+                }
+                _ => continue,
+            };
+            let recorded = repo.and_then(|repo| match repo.filter(|r| !r.is_empty()) {
+                Some(repo) => self.record_move(&repo, now, landing, req),
+                None => Ok(()),
+            });
+            if let Err(e) = recorded {
+                eprintln!("spira-lc serve: {} moved no wait: {e}", a.lc_key);
+            }
         }
     }
 
@@ -917,6 +957,7 @@ impl<B: Backend> Store<B> {
         if r.succeeded && !r.already_applied {
             self.ship_transitions(then);
             self.push_landings(then, r.rev);
+            self.record_moves(then, r.rev, req);
             if let Some(bridge) = self.bridge.get() {
                 bridge.transitions(r.rev, then);
                 bridge.reworks(r.rev, then, |id| {

@@ -3230,6 +3230,7 @@ dependencies = [
  "batcher-cut",
  "decider",
  "deciders",
+ "forge",
  "hel",
  "install",
  "ports",

@@ -18,7 +18,7 @@ groups:
             model:
               refId: A
               instant: true
-              expr: (time() - (max(last_over_time(spira_lc_unshipped_since[5m])) != 0)) > max(last_over_time(spira_lc_unshipped_bound_seconds[5m]))
+              expr: ((time() - (max(last_over_time(spira_lc_unshipped_since[5m])) != 0)) > max(last_over_time(spira_lc_unshipped_bound_seconds[5m]))) or (((time() - (max(last_over_time(spira_lc_unshipped_since[5m])) != 0)) > max(last_over_time(spira_lc_unshipped_refused_bound_seconds[5m]))) and on () (max(last_over_time(spira_lc_upload_refused[5m])) == 1))
           - refId: C
             datasourceUid: __expr__
             model:
@@ -34,6 +34,35 @@ groups:
         annotations:
           summary: 'The control store has a revision that has waited {{ printf "%.0f" $values.A.Value }}s to go off-box'
           runbook: sop-alarm-control-store-unshipped
+      - uid: spira-control-store-snapshot-unshipped
+        title: A staged control store snapshot is not off-box in time
+        condition: C
+        noDataState: OK
+        execErrState: OK
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: (time() - (max(last_over_time(spira_lc_snapshot_staged_since[5m])) != 0)) > max(last_over_time(spira_lc_snapshot_staged_bound_seconds[5m]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-control-store-snapshot-unshipped
+          spira_escalate_after: 1h
+        annotations:
+          summary: 'A staged control store snapshot has waited {{ printf "%.0f" $values.A.Value }}s to go off-box'
+          runbook: sop-alarm-control-store-snapshot-unshipped
       - uid: spira-control-store-unshipped-no-series
         title: Nothing says the control store is going off-box
         condition: C

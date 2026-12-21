@@ -8,7 +8,6 @@ extern crate spira_test_id;
 pub mod alarm;
 pub mod data;
 pub mod escalate;
-pub mod failed;
 pub mod finding;
 pub mod testing;
 pub mod time;

@@ -813,10 +813,18 @@ fn the_drill_judges_a_stopped_store_by_exec_err_state() {
 fn each_runbook_rule_fires_on_its_condition_with_its_runbook_and_not_otherwise() {
     let provisioned = provisioned_rules();
     let at = |rule: &serde_yaml::Value, secs: u64| -> serde_yaml::Value {
-        let bounds = alert_routes::Bounds {
-            stall_secs: secs,
-            watchdog_secs: WATCHDOG_BOUND,
-        };
+        let bounds = alert_routes::Bounds::read(|key| {
+            Ok(match key {
+                alert_routes::STALL_KEY => secs,
+                alert_routes::WATCHDOG_KEY => WATCHDOG_BOUND,
+                // Off their defaults, so a rule holding a literal fails its drill.
+                alert_routes::CUT_KEY => 2000,
+                alert_routes::PR_KEY => 700,
+                alert_routes::ASK_KEY => 3000,
+                other => return Err(format!("{other} has no drill value")),
+            })
+        })
+        .unwrap();
         let text = alert_routes::with_bounds(&serde_yaml::to_string(rule).unwrap(), bounds);
         serde_yaml::from_str(&text).unwrap()
     };

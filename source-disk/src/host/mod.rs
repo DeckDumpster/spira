@@ -9,17 +9,18 @@ mod cold_overlap;
 mod content_drift;
 mod deploy_faults;
 mod drift;
-mod failed_units;
 pub mod landing;
 mod landing_waiting;
+mod lanes;
 mod leftovers;
 mod liveness;
-mod oom;
+mod pr_unopened;
 mod pressure;
 mod release_currency;
 mod release_store;
 pub mod rounds;
 mod rowless;
+mod unit_facts;
 mod units_releases;
 
 use crate::sentinel::Env;
@@ -34,9 +35,6 @@ pub const FACTS: &[&str] = &[
     drift::FACT,
     leftovers::FACT,
     liveness::FACT,
-    release_currency::FACT,
-    failed_units::FACT,
-    oom::FACT,
     pressure::FACT,
     cold_overlap::FACT,
     rowless::FACT,
@@ -53,9 +51,6 @@ pub fn answer(env: &Env, fact: &str, input: &str) -> Option<Result<String, Strin
         drift::FACT => drift::read(env),
         leftovers::FACT => leftovers::read(env),
         liveness::FACT => liveness::read(env),
-        release_currency::FACT => release_currency::read(env),
-        failed_units::FACT => failed_units::read(env, input),
-        oom::FACT => oom::read(env),
         pressure::FACT => pressure::read(env, input),
         cold_overlap::FACT => cold_overlap::read(env),
         rowless::FACT => rowless::read(env, input),
@@ -80,9 +75,6 @@ pub fn parses(fact: &str, body: &str) -> Result<(), String> {
         drift::FACT => as_::<deciders::drift_check::Seen>(body),
         leftovers::FACT => as_::<deciders::session_leftover_check::Seen>(body),
         liveness::FACT => as_::<deciders::sentinel_wire::Liveness>(body),
-        release_currency::FACT => as_::<deciders::release_currency_check::Seen>(body),
-        failed_units::FACT => as_::<deciders::failing_units_check::Seen>(body),
-        oom::FACT => as_::<deciders::oom_restarts_check::Seen>(body),
         pressure::FACT => as_::<deciders::pressure_check::Seen>(body),
         cold_overlap::FACT => as_::<deciders::cold_overlap_check::Seen>(body),
         rowless::FACT => as_::<deciders::rowless_beads_check::Seen>(body),

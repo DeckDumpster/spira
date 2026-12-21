@@ -1,0 +1,94 @@
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: unit-state
+    folder: Spira
+    interval: 5m
+    rules:
+      - uid: spira-unit-failed
+        title: A unit has failed for a reason other than a timeout
+        condition: C
+        noDataState: OK
+        execErrState: OK
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: ((time() - (max by (unit) (last_over_time(spira_unit_failed_since[5m])) > 0)) > on () group_left max(last_over_time(spira_unit_failed_bound_seconds[5m]))) or (max by (unit) (last_over_time(spira_unit_failed_runs[5m])) >= on () group_left max(last_over_time(spira_unit_failed_runs_bound[5m])))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-unit-failed
+          spira_escalate_after: 1h
+        annotations:
+          summary: '{{ $labels.unit }} has stood failed past its bound or failed its bounded number of runs in a row'
+          runbook: sop-alarm-unit-failed
+      - uid: spira-unit-oom-killed
+        title: The OOM killer stopped a unit
+        condition: C
+        noDataState: OK
+        execErrState: OK
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: (time() - (max by (unit) (last_over_time(spira_unit_oom_killed_at[5m])) > 0)) < on () group_left max(last_over_time(spira_unit_oom_hold_seconds[5m]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-unit-oom-killed
+          spira_escalate_after: 1h
+        annotations:
+          summary: 'the OOM killer stopped {{ $labels.unit }}'
+          runbook: sop-alarm-unit-oom-killed
+      - uid: spira-unit-off-release
+        title: A unit is still running an old release
+        condition: C
+        noDataState: OK
+        execErrState: OK
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: (time() - (max by (unit) (last_over_time(spira_unit_off_release_since[5m])) > 0)) > on () group_left max(last_over_time(spira_unit_off_release_bound_seconds[5m]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-unit-off-release
+          spira_escalate_after: 1h
+        annotations:
+          summary: '{{ $labels.unit }} has run a release other than the current one past its bound'
+          runbook: sop-alarm-unit-off-release

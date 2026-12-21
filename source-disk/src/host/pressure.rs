@@ -211,6 +211,7 @@ fn tmp(
 pub fn read(env: &Env, input: &str) -> Result<String, String> {
     let asked: Asked = serde_json::from_str(input).map_err(|e| format!("{FACT} input: {e}"))?;
     super::landing_waiting::push_for(env);
+    super::lanes::push_for(env);
     let tmp_path = (env.getenv)("SPIRA_TMP_PROBE_PATH").unwrap_or_else(|| system_paths::TMP.into());
     let tmp_floor_mib = (env.getenv)("SPIRA_TMPFS_SHED_FREE_MIB")
         .and_then(|v| v.parse().ok())
@@ -230,6 +231,8 @@ pub fn read(env: &Env, input: &str) -> Result<String, String> {
     };
     super::rounds::push_undriven(env);
     super::batch_waits::push_for(env);
+    super::unit_facts::push_for(env);
+    super::pr_unopened::push_for(env);
     super::said(FACT, &seen)
 }
 
