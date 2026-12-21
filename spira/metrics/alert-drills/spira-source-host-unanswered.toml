@@ -1,4 +1,6 @@
-# The value is the time the read last answered: any time long past is a long silence.
+# The value is the time the read last answered: any time long past is a long silence. The read must
+# also be one the newest start declares, or the rule does not hold it.
 samples = [
     { series = 'spira_source_host_answered_at{read="drill.read"}', value = 1, age = 40 },
+    { series = 'spira_source_host_declared_at{read="drill.read"}', value = 1, age = 40 },
 ]
