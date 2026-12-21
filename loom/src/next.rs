@@ -201,7 +201,11 @@ fn repositories(v: &View) -> String {
     if v.repos.is_empty() {
         return String::new();
     }
-    let t = cockpit_ops::narrow::repo_table(&v.repos, v.narrowed.as_deref());
+    let t = cockpit_ops::narrow::repo_table(
+        &v.repos,
+        v.narrowed.as_deref(),
+        v.landed_filling.as_deref(),
+    );
     let table = |head: bool, lines: &[cockpit_ops::narrow::Figures]| {
         let mut b = String::from("<table class=repos>");
         if head {
@@ -237,6 +241,11 @@ fn repositories(v: &View) -> String {
         .iter()
         .map(|l| plain(&format!("<span class=\"small red\">{l}</span>")))
         .collect();
+    body.extend(
+        t.quiet
+            .iter()
+            .map(|l| plain(&format!("<span class=\"small dim\">{}</span>", esc(l)))),
+    );
     body.push_str(&table(true, &t.busy));
     if !t.idle.is_empty() {
         body.push_str(&fold(
@@ -1003,6 +1012,35 @@ mod tests {
             age_s: 0,
         };
         main_html(&page)
+    }
+
+    #[test_id(tw4h6js)]
+    #[test]
+    fn a_filling_landed_list_is_one_quiet_line_in_the_overview_and_no_failing_source() {
+        let snap = Snapshot {
+            repos: vec!["alpha".into()],
+            landed_filling: Some("the landed list is filling: read 5 of 9 revisions".into()),
+            ..Default::default()
+        };
+        let view = cockpit_ops::narrow::view_of(&snap, None);
+        let flight =
+            Flight::from_snapshot(&cockpit_ops::health::model::Snapshot::parse(""), None, 60);
+        let html = page(&Page {
+            snap: &snap,
+            view: &view,
+            flight: &flight,
+            units: &UnitsState::Pending,
+            now: 0,
+            age_s: 0,
+        });
+        assert_eq!(
+            html.matches("the landed list is filling: read 5 of 9")
+                .count(),
+            1,
+            "{html}"
+        );
+        assert!(!html.contains("ops_landed failed"), "{html}");
+        assert!(!html.contains("sources failing"), "{html}");
     }
 
     // covers: UC-cockpit-observability-54

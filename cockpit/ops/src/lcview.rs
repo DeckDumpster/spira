@@ -870,6 +870,9 @@ pub struct Snapshot {
     /// The live rows could not be read, so the open counts are unknown.
     #[serde(default)]
     pub rows_unread: bool,
+    /// How far the landed list has to go, while it is still filling; not a failure.
+    #[serde(default)]
+    pub landed_filling: Option<String>,
 }
 
 /// A source that failed this pass keeps its last good read instead of drawing an empty
@@ -1542,6 +1545,7 @@ pub struct View {
     pub gather_ms: u64,
     pub collect_cpu_ms_s: Option<u64>,
     pub failures: Vec<String>,
+    pub landed_filling: Option<String>,
     /// FLOW: (state, count) in pipeline order, LANDED as its 24 h count.
     pub flow: Vec<(String, Option<usize>)>,
     pub ready: usize,
@@ -2516,6 +2520,7 @@ pub fn view(s: &Snapshot) -> View {
         gather_ms: s.gather_ms,
         collect_cpu_ms_s: s.collect_cpu_ms_s,
         failures: s.failed.clone(),
+        landed_filling: s.landed_filling.clone(),
         ready: ready.len(),
         ready_held,
         held_pct: ready_held * 100 / ready.len().max(1),

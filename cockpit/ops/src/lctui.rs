@@ -1037,7 +1037,7 @@ fn repos_node(v: &View) -> Option<Node> {
     if v.repos.is_empty() {
         return None;
     }
-    let t = crate::narrow::repo_table(&v.repos, v.narrowed.as_deref());
+    let t = crate::narrow::repo_table(&v.repos, v.narrowed.as_deref(), v.landed_filling.as_deref());
     let width = |head: &str| (head.len() + 1).max(5);
     let columns: String = t
         .heads
@@ -1081,6 +1081,12 @@ fn repos_node(v: &View) -> Option<Node> {
             .iter()
             .enumerate()
             .map(|(i, l)| Node::new(format!("repos/+unread{i}"), format!("{RED}{l}{R}"))),
+    );
+    kids.extend(
+        t.quiet
+            .iter()
+            .enumerate()
+            .map(|(i, l)| Node::new(format!("repos/+quiet{i}"), format!("{D}{l}{R}"))),
     );
     let totals = match &t.totals {
         Some(t) => t
@@ -1935,6 +1941,31 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test_id(tn7c4xd)]
+    #[test]
+    fn the_repositories_of_a_filling_landed_list_draw_one_quiet_line_and_no_red() {
+        let snap = crate::lcview::Snapshot {
+            repos: vec!["alpha".into()],
+            landed_filling: Some("the landed list is filling: read 5 of 9 revisions".into()),
+            ..Default::default()
+        };
+        let v = crate::lcview::view(&snap);
+        let node = repos_node(&v).unwrap();
+        let quiet: Vec<_> = node
+            .kids
+            .iter()
+            .filter(|k| k.key.starts_with("repos/+quiet"))
+            .collect();
+        assert_eq!(quiet.len(), 1);
+        assert!(quiet[0]
+            .line
+            .contains("done 1d, 7d: the landed list is filling: read 5 of 9"));
+        assert!(!node
+            .kids
+            .iter()
+            .any(|k| k.line.contains(RED) && k.line.contains("done")));
     }
 
     #[test_id(tr28bzw)]

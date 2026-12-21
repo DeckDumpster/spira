@@ -343,6 +343,24 @@ pub fn same_but_clock(old: &Snapshot, new: &Snapshot) -> bool {
     serde_json::to_value(&o).ok() == serde_json::to_value(new).ok()
 }
 
+/// A read that found the landed list still filling is a state of the list, not a failed source.
+fn landed_read_failed(s: &mut Snapshot, e: LcError) {
+    let text = e.to_string();
+    let said = text
+        .split_once(": ")
+        .map_or(text.as_str(), |(_, rest)| rest);
+    let said = if said.starts_with(spira_store::lc_call::LANDED_FILLING) {
+        said
+    } else {
+        &text
+    };
+    if said.starts_with(spira_store::lc_call::LANDED_FILLING) {
+        s.landed_filling = Some(said.to_string());
+    } else {
+        store_failed(s, e);
+    }
+}
+
 fn store_failed(s: &mut Snapshot, e: LcError) {
     s.not_running |= matches!(e, LcError::NotRunning(_));
     s.store_errors.push(e.to_string());
@@ -758,7 +776,7 @@ fn gather_rows(env: &Env, s: &mut Snapshot) -> HashMap<i64, String> {
                 });
             }
         }
-        Err(e) => store_failed(s, e),
+        Err(e) => landed_read_failed(s, e),
     }
     phases
 }
@@ -778,7 +796,7 @@ fn gather_landings(env: &Env, s: &mut Snapshot) {
                     .push("spira-lc ops-view ops_landed: a row without repo or at".into());
             }
         }
-        Err(e) => store_failed(s, e),
+        Err(e) => landed_read_failed(s, e),
     }
 }
 
@@ -2440,6 +2458,47 @@ mod tests {
         assert_eq!(read(&answers), (Some(vec![landed]), false));
         let fails = |_: &[&str]| Err(LcError::Fault("down".into()));
         assert_eq!(read(&fails), (None, true));
+    }
+
+    #[test_id(tf1l9n2)]
+    #[test]
+    fn a_landed_list_still_filling_is_said_once_with_its_progress_and_is_not_a_failed_source() {
+        let dir = testkit::TempDir::new("lcgather-filling");
+        let read = |lc: &dyn Fn(&[&str]) -> Result<String, LcError>| {
+            let mut held = Held::default();
+            gather_fast(&env(dir.path(), lc), 1_000, &mut held);
+            held.fast.unwrap()
+        };
+        let filling = |args: &[&str]| -> Result<String, LcError> {
+            match args {
+                ["ops-view", ..] => Err(LcError::Fault(
+                    "cannot tell: the landed list is filling: read 5 of 9 revisions".into(),
+                )),
+                _ => Ok("[]".into()),
+            }
+        };
+        let s = read(&filling);
+        assert_eq!(
+            s.landed_filling.as_deref(),
+            Some("the landed list is filling: read 5 of 9 revisions")
+        );
+        assert!(
+            !s.failed
+                .iter()
+                .chain(&s.errors)
+                .chain(&s.store_errors)
+                .any(|e| e.contains("landed")),
+            "{s:?}"
+        );
+        assert_eq!(s.landings, None);
+        let broken = |args: &[&str]| -> Result<String, LcError> {
+            match args {
+                ["ops-view", "ops_landed"] => Err(LcError::Fault("down".into())),
+                _ => Ok("[]".into()),
+            }
+        };
+        let s = read(&broken);
+        assert!(s.landed_filling.is_none() && s.store_errors.iter().any(|e| e == "down"));
     }
 
     /// Gather and write as the scheduler's tier does, over a stub store, counting the writes.
