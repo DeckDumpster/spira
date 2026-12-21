@@ -229,7 +229,9 @@ the "now" sections are never cut. Lines are truncated to the pane width, never w
 with an `ask` hold is "on you" and nothing else, and an epic (`OPEN`) is in none. Narrowed, another
 repository's beads, rounds, questions and builders are left out; what names no repository stays, marked
 `[no repo]`, and figures no one repository owns (capacity, hourly rates, refusals) are marked `[all repos]`.
-The table itself stays whole. A figure that was not read is `?`.
+The table itself stays whole. It lists the repositories with something open
+or landed in the last day; the rest sit behind one "N more with nothing open" row. Folded, its header says the
+open totals. A column that was not read is left out and its source named, once.
 
 `sections::SECTIONS` declares the top-level sections (`decide`, `repos`, `drift`, `rounds`, `round`, `epics`,
 `now`, `inflight`, `state`, `blocked`, `refused`, `holds`, `recent`) once. The terminal pane and loom's web

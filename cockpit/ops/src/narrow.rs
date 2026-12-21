@@ -24,6 +24,63 @@ pub struct RepoLine {
     pub week: Option<usize>,
 }
 
+/// One repository's name and its figures in the columns that were read.
+pub type Figures<'a> = (&'a str, Vec<usize>);
+
+/// The repository table as both surfaces draw it.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct RepoTable<'a> {
+    pub heads: Vec<&'static str>,
+    /// Something open or landed in the last day, or chosen.
+    pub busy: Vec<Figures<'a>>,
+    pub idle: Vec<Figures<'a>>,
+    /// The open columns summed over every line; `None` when they were not read.
+    pub totals: Option<Vec<(usize, &'static str)>>,
+    /// One line for each source whose columns are left out.
+    pub unread: Vec<&'static str>,
+}
+
+const OPEN_HEADS: [&str; 4] = ["to build", "building", "to land", "on you"];
+const DONE_HEADS: [&str; 2] = ["done 1d", "7d"];
+
+pub fn repo_table<'a>(lines: &'a [RepoLine], chosen: Option<&str>) -> RepoTable<'a> {
+    let open = |l: &RepoLine| Some([l.to_build?, l.building?, l.to_land?, l.on_you?]);
+    let done = |l: &RepoLine| Some([l.day?, l.week?]);
+    let open_read = lines.iter().all(|l| open(l).is_some());
+    let done_read = lines.iter().all(|l| done(l).is_some());
+    let mut t = RepoTable::default();
+    if open_read {
+        t.heads.extend(OPEN_HEADS);
+        let sum = |i: usize| lines.iter().filter_map(open).map(|o| o[i]).sum();
+        t.totals = Some((0..4).map(|i| (sum(i), OPEN_HEADS[i])).collect());
+    } else {
+        t.unread
+            .push("to build, building, to land, on you not read: spira-lc list --live failed");
+    }
+    if done_read {
+        t.heads.extend(DONE_HEADS);
+    } else {
+        t.unread
+            .push("done 1d, 7d not read: spira-lc ops-view ops_landed failed");
+    }
+    for l in lines {
+        let mut figures = Vec::new();
+        figures.extend(open(l).filter(|_| open_read).into_iter().flatten());
+        figures.extend(done(l).filter(|_| done_read).into_iter().flatten());
+        // Open counts that were not read cannot show a repository to have nothing open.
+        let busy = chosen == Some(l.repo.as_str())
+            || !open_read
+            || open(l).is_some_and(|o| o != [0; 4])
+            || l.day.is_some_and(|d| d > 0);
+        if busy {
+            t.busy.push((&l.repo, figures));
+        } else {
+            t.idle.push((&l.repo, figures));
+        }
+    }
+    t
+}
+
 /// The column an open item counts in; an ask hold wins, so none counts twice.
 fn column(r: &Row) -> Option<usize> {
     let open = !matches!(
@@ -305,13 +362,44 @@ pub(crate) mod tests {
     // covers: UC-cockpit-observability-54
     #[test_id(tq2j1a0)]
     #[test]
-    fn a_figure_that_was_not_read_is_unknown_never_zero() {
+    fn a_figure_that_was_not_read_is_left_out_and_its_source_named_never_zero() {
         let mut s = two_repos();
         s.rows_unread = true;
         s.landings = None;
-        for l in view_of(&s, Some("alpha")).repos {
-            assert_eq!(figures(&l).1, [None; 6], "{}", l.repo);
+        let lines = view_of(&s, Some("alpha")).repos;
+        for l in &lines {
+            assert_eq!(figures(l).1, [None; 6], "{}", l.repo);
         }
+        let t = repo_table(&lines, None);
+        assert_eq!((t.heads.len(), t.totals, t.unread.len()), (0, None, 2));
+        assert!(t.idle.is_empty(), "unread is not nothing open");
+        assert!(t.busy.iter().all(|(_, f)| f.is_empty()));
+        s.rows_unread = false;
+        let lines = view(&s).repos;
+        let t = repo_table(&lines, None);
+        assert_eq!(t.heads, OPEN_HEADS);
+        assert_eq!(
+            t.unread,
+            ["done 1d, 7d not read: spira-lc ops-view ops_landed failed"]
+        );
+    }
+
+    // covers: UC-cockpit-observability-54
+    #[test_id(tt7w2qe)]
+    #[test]
+    fn a_repository_with_nothing_open_or_landed_today_is_set_apart_and_the_totals_cover_all() {
+        let lines = view(&two_repos()).repos;
+        let names = |f: &[Figures]| f.iter().map(|(r, _)| r.to_string()).collect::<Vec<_>>();
+        let t = repo_table(&lines, None);
+        assert_eq!(names(&t.busy), ["alpha", "beta"]);
+        assert_eq!(names(&t.idle), ["idle"]);
+        assert_eq!(
+            t.totals
+                .map(|t| t.iter().map(|(n, _)| *n).collect::<Vec<_>>()),
+            Some(vec![2, 1, 1, 2])
+        );
+        let chosen = repo_table(&lines, Some("idle"));
+        assert!(chosen.idle.is_empty());
     }
 
     // covers: UC-cockpit-observability-54
