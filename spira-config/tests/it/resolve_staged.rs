@@ -443,6 +443,8 @@ fn a_failed_resolve_for_a_tree_that_is_not_current_is_counted_as_not_the_active_
     let (code, _, stderr) = w.run_resolve(&sink, Some(&other), &older, &other.join("spira/conf.d"));
     assert_eq!(code, Some(1), "{stderr}");
     let text = sink.expect(&[POINT], Duration::from_secs(30));
-    assert!(text.contains("active_release"), "{text:?}");
-    assert!(text.contains("false"), "{text:?}");
+    assert!(
+        super::resolve_alarm::labelled(&text, "active_release", "false"),
+        "{text:?}"
+    );
 }

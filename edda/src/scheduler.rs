@@ -472,16 +472,58 @@ mod tests {
         assert_eq!(turn(&kept, Some(&turns)).as_deref(), Some("committed"));
         assert_eq!(turn(&lost, Some(&turns)).as_deref(), Some("not committed"));
         assert_eq!(turn(&only, Some(&turns)).as_deref(), Some("memory only"));
-        let deaf = Turns {
-            heard: HashSet::new(),
-            committed: HashSet::new(),
-            from_ms: 0,
-            unheard: vec!["w1".into()],
-        };
-        assert_eq!(turn(&kept, Some(&deaf)).as_deref(), Some("unknown"));
-        assert_eq!(turn(&only, Some(&deaf)).as_deref(), Some("memory only"));
         assert_eq!(turn(&lost, None), None, "unread says nothing");
         assert_eq!(turn(&record("l/s/k/5/4", "x.tick", ""), Some(&turns)), None);
+    }
+
+    #[test_id(tf6m2uz)]
+    #[test]
+    fn a_writer_with_records_and_no_commit_record_reads_unknown_and_one_with_a_commit_record_does_not(
+    ) {
+        use spira_otel::vlogs::fake::{FakeLogs, Script};
+        let none = HashSet::new();
+        let records = [
+            numbered("w1", 1, "l/s/k/5/1", "x.tick", ""),
+            EventRecord {
+                memory_only: "true".into(),
+                ..numbered("w1", 2, "l/s/k/5/2", "x.tick", "")
+            },
+        ];
+        let read_turns = |commits: &str| {
+            let fake = FakeLogs::start();
+            fake.answer(
+                "turn.committed",
+                Script {
+                    status: 200,
+                    body: commits.into(),
+                    hang: false,
+                },
+            );
+            let logs = Logs::new(&fake.url()).unwrap();
+            turns(
+                &logs,
+                &records,
+                ("2030-01-02T03:00:00Z", 1_893_553_200),
+                1_893_553_600,
+            )
+            .unwrap()
+        };
+        let turn = |r: &EventRecord, t: &Turns| {
+            entry(r, &none, Some(t)).unwrap().what["turn"]
+                .as_str()
+                .map(str::to_string)
+        };
+
+        let silent = read_turns("");
+        assert_eq!(silent.unheard, ["w1"]);
+        assert_eq!(turn(&records[0], &silent).as_deref(), Some("unknown"));
+        assert_eq!(turn(&records[1], &silent).as_deref(), Some("memory only"));
+
+        let heard = read_turns(
+            "{\"_msg\":\"turn.committed\",\"writer\":\"w1\",\"body\":\"[\\\"l/s/k/5/1\\\"]\"}\n",
+        );
+        assert!(heard.unheard.is_empty());
+        assert_eq!(turn(&records[0], &heard).as_deref(), Some("committed"));
     }
 
     #[test_id(tn9v5he)]
