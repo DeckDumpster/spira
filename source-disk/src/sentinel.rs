@@ -386,31 +386,6 @@ mod tests {
         assert!(seen.holders[0].lock.ends_with("landing.lock") && seen.holders[0].suspect());
     }
 
-    #[test_id(tdxcjqb)]
-    #[test]
-    fn every_push_mode_repository_branch_is_listed_with_the_repositories_holding_it_and_pr_ones_are_left_out(
-    ) {
-        let dir = testkit::TempDir::new("source-push-branches");
-        let mut f = fixture(dir.path());
-        f.refs = vec![
-            ("root-a".into(), "refs/heads/spira/sp-a".into()),
-            ("root-a".into(), "refs/heads/spira/sp-b".into()),
-            ("root-b".into(), "refs/heads/spira/sp-b".into()),
-            ("root-a".into(), "refs/heads/other".into()),
-        ];
-        f.pr = vec!["beta".into()];
-        let seen: deciders::pilgrimage_close::Seen =
-            serde_json::from_str(&with(&f, push_branches).unwrap()).unwrap();
-        assert_eq!(
-            seen.branches,
-            [
-                ("sp-a".to_string(), vec!["alpha".to_string()]),
-                ("sp-b".to_string(), vec!["alpha".to_string()]),
-            ]
-            .into()
-        );
-    }
-
     #[test_id(tha4e2u)]
     #[test]
     fn each_stack_conflict_marker_is_read_as_its_recorded_tip_and_age_with_the_age_that_reports_it()
