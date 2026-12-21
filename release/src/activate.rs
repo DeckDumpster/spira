@@ -2780,12 +2780,12 @@ mod declared {
 
     #[test_id(tksn9bp)]
     #[test]
-    fn release_declares_watch_rows_cleared() {
+    fn release_declares_watch_rows_and_alarms_cleared() {
         let publisher = spira_pub::Publisher::offline("release").unwrap();
         declare(&publisher);
         assert_eq!(
             publisher.up_record()["ended"],
-            serde_json::json!({"watch/#": "clears"}),
+            serde_json::json!({"alarm/#": "clears", "watch/#": "clears"}),
         );
     }
 }
