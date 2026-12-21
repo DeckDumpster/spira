@@ -32,6 +32,7 @@ const FORGE_SERIES: &str = "spira_forge_batch_undriven_since";
 const WAIT_SERIES: &str = "spira_forge_batch_wait_since";
 const SERIES: &str = "spira_round_undriven_since";
 const RUNBOOK: &str = "sop-round-open-undriven";
+const FORGE_RUNBOOK: &str = "sop-forge-batch-undriven";
 
 fn round_open_undriven(d: &Drill) {
     let repo = [("repo", "spira")];
@@ -54,7 +55,7 @@ fn round_open_undriven(d: &Drill) {
         set.sample(10, FORGE_SERIES, (set.at - minutes * 60) as f64, &forge);
         set
     };
-    batch(21).fires(FORGE, &forge, RUNBOOK);
+    batch(21).fires(FORGE, &forge, FORGE_RUNBOOK);
     batch(19).quiet(FORGE, "a forge batch inside the bound");
     batch(21).quiet(UID, "a forge batch is not a local round");
     pushed(21).quiet(FORGE, "a local round is not a forge batch");
@@ -63,7 +64,7 @@ fn round_open_undriven(d: &Drill) {
     running.quiet(FORGE, "the forge's own run is the driver");
     let other = batch(90);
     other.sample(10, WAIT_SERIES, (other.at - 3600) as f64, &[("repo", "elsewhere"), ("wait", "ci_run")]);
-    other.fires(FORGE, &forge, RUNBOOK);
+    other.fires(FORGE, &forge, FORGE_RUNBOOK);
     let waiting = batch(90);
     waiting.sample(10, WAIT_SERIES, (waiting.at - 60) as f64, &[("repo", "spira"), ("wait", "auto_merge")]);
     waiting.quiet(FORGE, "a wait the queue already pages on is not an undriven batch");
