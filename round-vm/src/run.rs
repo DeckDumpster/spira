@@ -1775,7 +1775,7 @@ fence_run() {
     fi
     if [ "$frc" -eq 75 ]; then
         echo "round-vm: FENCE $name: NO VERDICT (rc=75)" >&2
-        head -40 ~/round-fence-"$name".out >&2
+        { grep -m 3 'could not run' ~/round-fence-"$name".out; head -40 ~/round-fence-"$name".out; } >&2
         fence_unjudged="$fence_unjudged $name"
         fault_phase="fence-$name" fault_rc=75
         cp ~/round-fence-"$name".out "$fence_res/fence-$name.out"

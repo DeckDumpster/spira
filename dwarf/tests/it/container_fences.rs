@@ -2048,20 +2048,20 @@ fn a_silent_rule_whose_grafana_log_cannot_be_read_could_not_run_and_is_not_calle
 // covers: UC-safety-fences-36
 #[test_id(td04tlf)]
 #[test]
-fn a_rule_whose_post_the_stand_in_keeps_losing_could_not_run_and_quotes_both_errors() {
+fn a_rule_whose_post_the_stand_in_keeps_losing_is_red_not_heard_and_quotes_both_errors() {
     let mut rig = drill_rig(Backend::Podman);
     rig.set("STUB_LOST", "spira-concierge-reading");
     rig.set("STUB_LOST_ALWAYS", "1");
     rig.commit(&format!("{ALERTING}/outside-monitor.yaml"));
     let (rc, out) = rig.grafana(&["--base", "HEAD~1", "--drill-timeout", "10"]);
-    assert_eq!(rc, 75, "{out}");
+    assert_eq!(rc, 1, "{out}");
     assert!(
-        !out.contains("did not fire") && !out.contains("red:"),
+        !out.contains("did not fire") && !out.contains("could not run"),
         "{out}"
     );
     let verdict = out
         .lines()
-        .find(|l| l.starts_with("alert-drill: could not run: spira-concierge-reading:"))
+        .find(|l| l.starts_with("alert-drill: red: spira-concierge-reading: not heard:"))
         .unwrap_or_else(|| panic!("{out}"));
     assert!(
         verdict.contains(
@@ -2076,7 +2076,7 @@ fn a_rule_whose_post_the_stand_in_keeps_losing_could_not_run_and_quotes_both_err
     let line = drilled(&out);
     assert!(
         line.starts_with("fence: alert-drill checked 2 rules: spira-alert-path-alive ")
-            && line.ends_with(", spira-concierge-reading not run"),
+            && line.ends_with(", spira-concierge-reading red"),
         "{line}"
     );
     rig.assert_nothing_left();

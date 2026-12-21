@@ -517,7 +517,7 @@ A rule passes when its firing notification reaches its ping contact point, or th
 a rule with none. A `DatasourceError` notification passes only an unreachable-store drill. That
 drill keeps listening for `--drill-quiet` (45 s) after its rule fires, and any other notification,
 on any route, is a red: a store outage is one alarm. Silence
-at `--drill-timeout` (240 s), or no drill, is a red naming the rule. A receiver that does not answer
+at `--drill-timeout` (240 s), or no drill, is a red naming the rule, as is a rule whose post the stand-in lost twice (on a rerun stack too); that red quotes the stand-in's and Grafana's errors. A receiver that does not answer
 a probe, or a container that does not start, is exit 75. A drill takes a little over a minute:
 Grafana applies provisioned routes a minute after it starts.
 

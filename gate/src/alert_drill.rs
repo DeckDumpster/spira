@@ -540,7 +540,8 @@ pub enum Outcome {
     /// The tree's fault.
     Red(String),
     CouldNotRun(String),
-    /// The stand-in failed a post and Grafana does not send it again: the rule was not judged.
+    /// The stand-in failed a post and Grafana does not send it again, and the rerun did not hear
+    /// the rule either: reported red, quoting both errors.
     ReceiverFailed(String),
 }
 
@@ -555,7 +556,11 @@ pub fn report(results: &[(String, Outcome)]) -> (i32, String) {
                 out.push_str(&format!("alert-drill: red: {uid}: {why}\n"));
                 format!("{uid} red")
             }
-            Outcome::CouldNotRun(why) | Outcome::ReceiverFailed(why) => {
+            Outcome::ReceiverFailed(why) => {
+                out.push_str(&format!("alert-drill: red: {uid}: not heard: {why}\n"));
+                format!("{uid} red")
+            }
+            Outcome::CouldNotRun(why) => {
                 out.push_str(&format!("alert-drill: could not run: {uid}: {why}\n"));
                 format!("{uid} not run")
             }
@@ -566,11 +571,14 @@ pub fn report(results: &[(String, Outcome)]) -> (i32, String) {
         results.len(),
         summary.join(", ")
     ));
-    let rc = if results.iter().any(|(_, o)| matches!(o, Outcome::Red(_))) {
+    let rc = if results
+        .iter()
+        .any(|(_, o)| matches!(o, Outcome::Red(_) | Outcome::ReceiverFailed(_)))
+    {
         1
     } else if results
         .iter()
-        .any(|(_, o)| matches!(o, Outcome::CouldNotRun(_) | Outcome::ReceiverFailed(_)))
+        .any(|(_, o)| matches!(o, Outcome::CouldNotRun(_)))
     {
         75
     } else {
@@ -1907,8 +1915,7 @@ contactPoints:
 
     #[test_id(tsvil9c)]
     #[test]
-    fn a_failed_post_to_the_stand_in_is_told_from_the_default_emails_noise_and_reports_as_not_run()
-    {
+    fn a_failed_post_to_the_stand_in_is_told_from_the_default_emails_noise_and_reports_as_red() {
         let log = "level=error msg=\"Notify for alerts failed\" err=\"grafana-default-email/email[0]: SMTP not configured\"\n\
 level=error msg=\"Notify for alerts failed\" err=\"spira-page/webhook[0]: Post: read tcp 127.0.0.1:1->127.0.0.1:9999: read: connection reset by peer\"\n\
 level=info msg=\"Sending alerts to local notifier\"";
@@ -1917,9 +1924,9 @@ level=info msg=\"Sending alerts to local notifier\"";
         assert!(failed[0].contains("connection reset by peer"));
         assert!(failed_posts("level=info msg=fine").is_empty());
         let (rc, out) = report(&[("a".into(), Outcome::ReceiverFailed("why".into()))]);
-        assert_eq!(rc, 75);
+        assert_eq!(rc, 1);
         assert!(
-            out.contains("could not run: a: why") && out.contains("a not run"),
+            out.contains("red: a: not heard: why") && out.contains("a red"),
             "{out}"
         );
     }
