@@ -23,7 +23,7 @@ struct Tier {
 }
 
 /// The samples of the finished `run`: one per tier line, or one of [`MISSING`] when the workflow
-/// uploads the artifact and this run has no tier to show. None for a workflow that does not.
+/// uploads the artifact and this attempt has no readable tier. None for a workflow that does not.
 pub fn samples(
     reader: &dyn RunReader,
     slug: &str,
@@ -59,10 +59,13 @@ pub fn samples(
         .ok_or("the artifact list has no artifacts")?
         .iter()
         .filter(|a| a["name"] == ARTIFACT && a["expired"] != true)
+        // An earlier attempt's upload is not this attempt's; both times are the forge's ISO form.
+        .filter(|a| a["created_at"].as_str() >= run["run_started_at"].as_str())
         .filter_map(|a| a["id"].as_u64())
         .max();
     let tiers = match artifact {
-        Some(artifact) => tiers(&reader.download(slug, artifact)?)?,
+        // Unreadable bytes never become readable: counted as missing, not retried.
+        Some(artifact) => tiers(&reader.download(slug, artifact)?).unwrap_or_default(),
         None => {
             let sha = run["head_sha"].as_str().ok_or("the run has no sha")?;
             let uploads = reader
@@ -88,7 +91,10 @@ pub fn samples(
 
 fn names_the_artifact(workflow: &str) -> bool {
     workflow.lines().any(|l| {
-        l.trim()
+        l.split(" #")
+            .next()
+            .unwrap_or_default()
+            .trim()
             .strip_prefix("name:")
             .is_some_and(|n| n.trim().trim_matches(['"', '\'']) == ARTIFACT)
     })

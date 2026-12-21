@@ -204,7 +204,7 @@ A `workflow_run` completed delivery, whatever started the run, wakes no task. Th
 source reads `GET /repos/{slug}/actions/runs/{id}`, then the run's tier times: the `tiers.jsonl` of
 its `ci-timings` artifact (`actions/runs/{id}/artifacts`, `actions/artifacts/{id}/zip`), pushed to
 the metrics store as `spira_ci_tier_seconds{repo,workflow,tier,outcome}` at the run's finish time.
-A run with no artifact, or none with a tier line, is pushed as `spira_ci_timings_missing` when its
+A run whose attempt has no artifact, or none with a readable tier line, is pushed as `spira_ci_timings_missing` when its
 workflow file (`contents/{path}?ref={sha}`) has a `name: ci-timings` line, and as nothing
 otherwise. An upload made only by a composite or reusable workflow is not seen by that line. A dispatched run's
 answer is retained on `run/<repo>/<workflow>`, for whoever subscribes (`spira-sub add 'run/<repo>/+'`).

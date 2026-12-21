@@ -452,6 +452,29 @@ impl Runs {
         }
     }
 
+    async fn published(
+        self: &Arc<Self>,
+        slug: &str,
+        name: &str,
+        run: &Arc<Value>,
+    ) -> Result<Option<Reason>, String> {
+        let Some(f) = finish(run)?.map(Arc::new) else {
+            return Ok(Some(Reason::Kind));
+        };
+        let (runs, slug, name, run) = (
+            self.clone(),
+            slug.to_string(),
+            name.to_string(),
+            run.clone(),
+        );
+        on_pool(
+            "forge run publish",
+            Arc::new(move || runs.publish_finish(&slug, &name, &f, &run)),
+        )
+        .await
+        .map_err(|e| e.to_string())?
+    }
+
     async fn one(self: &Arc<Self>, owed: &Owed, counts: &Counts) -> Result<(), String> {
         let finished = match self.names.get(&owed.repository) {
             None => Some(Reason::Repository),
@@ -462,28 +485,17 @@ impl Runs {
                     .await
                     .map_err(|_| "the forge did not answer within its deadline".to_string())?
                     .map_err(|e| e.to_string())??;
-                let finish = finish(&run)?.map(Arc::new);
                 let run = Arc::new(run);
-                let published = match finish {
-                    None => Some(Reason::Kind),
-                    Some(f) => {
-                        let (runs, name, run) = (self.clone(), name.clone(), run.clone());
-                        let slug = owed.repository.clone();
-                        on_pool(
-                            "forge run publish",
-                            Arc::new(move || runs.publish_finish(&slug, &name, &f, &run)),
-                        )
-                        .await
-                        .map_err(|e| e.to_string())??
-                    }
-                };
+                // Neither waits on the other: the run stays owed until both are done.
+                let published = self.published(&owed.repository, name, &run).await;
                 let (runs, name, slug) = (self.clone(), name.clone(), owed.repository.clone());
                 let timed = on_pool(
                     "forge run timings",
                     Arc::new(move || runs.push_timings(&slug, &name, &run)),
                 )
                 .await
-                .map_err(|e| e.to_string())??;
+                .map_err(|e| e.to_string())?;
+                let (published, timed) = (published?, timed?);
                 published.filter(|_| !timed)
             }
         };

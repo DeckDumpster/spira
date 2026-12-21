@@ -16,6 +16,7 @@ use runtime_host::dial::Dial;
 use runtime_host::sources::forge_catchup::{CatchUp, DeliveryLog, Entry, Handles, Page};
 use runtime_host::sources::forge_hook::{Admit, Counts, ForgeHook, Reason};
 use runtime_host::sources::forge_runs::RunReader;
+use runtime_host::sources::forge_timings;
 use serde_json::{json, Value};
 use spira_pub::{Options, Publisher};
 use testkit::broker::{retained, Broker, Subscriber};
@@ -77,7 +78,9 @@ impl RunReader for Forge {
 
     fn artifacts(&self, _: &str, run: u64, name: &str) -> Result<Value, String> {
         let held = self.zips.lock().unwrap().contains_key(&run);
-        let listed = held.then(|| json!({"id": run, "name": name, "expired": false}));
+        let at = "1970-01-01T00:00:10Z";
+        let listed =
+            held.then(|| json!({"id": run, "name": name, "expired": false, "created_at": at}));
         Ok(json!({"artifacts": listed.into_iter().collect::<Vec<_>>()}))
     }
 
@@ -1136,6 +1139,7 @@ fn a_release_run_the_forge_cannot_be_read_for_stays_owed_and_is_published_once_o
 /// A metrics store that answers every push and hands on its body.
 struct Metrics {
     endpoint: String,
+    refusing: Arc<AtomicUsize>,
     pushes: mpsc::Receiver<Vec<u8>>,
 }
 
@@ -1144,6 +1148,8 @@ impl Metrics {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = listener.local_addr().unwrap().to_string();
         let (tx, pushes) = mpsc::channel();
+        let refusing = Arc::new(AtomicUsize::new(0));
+        let refuse = refusing.clone();
         std::thread::spawn(move || {
             for mut c in listener.incoming().flatten() {
                 let mut buf = Vec::new();
@@ -1160,15 +1166,27 @@ impl Metrics {
                         .find_map(|l| l.strip_prefix("content-length:"))
                         .map_or(0, |v| v.trim().parse::<usize>().unwrap());
                     if buf.len() >= i + 4 + length {
-                        let _ = tx.send(buf.split_off(i + 4));
                         break;
                     }
                 }
-                c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                    .unwrap();
+                let refused = refuse
+                    .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                    .is_ok();
+                let status = if refused { "500 No" } else { "200 OK" };
+                if !refused {
+                    let i = buf.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+                    let _ = tx.send(buf.split_off(i + 4));
+                }
+                let answer =
+                    format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                c.write_all(answer.as_bytes()).unwrap();
             }
         });
-        Metrics { endpoint, pushes }
+        Metrics {
+            endpoint,
+            refusing,
+            pushes,
+        }
     }
 
     fn next(&self) -> String {
@@ -1270,4 +1288,82 @@ fn a_run_with_no_artifact_is_missing_only_where_its_workflow_uploads_one() {
         "{body}"
     );
     assert!(!body.contains("deploy.yml"), "{body}");
+}
+
+/// Each sample as (name, value, labels after `repo` and `workflow`, seconds since the epoch).
+fn sampled(rig: &Rig, run: &Value) -> Vec<(String, f64, Vec<String>, u64)> {
+    forge_timings::samples(rig.forge.as_ref(), "acme/widgets", "widgets", run)
+        .unwrap()
+        .into_iter()
+        .map(|s| {
+            assert_eq!(s.labels[0], ("repo".into(), "widgets".into()));
+            assert_eq!(s.labels[1], ("workflow".into(), "ci.yml".into()));
+            let more = s.labels[2..].iter().map(|(_, v)| v.clone()).collect();
+            let at = s.at.duration_since(std::time::UNIX_EPOCH).unwrap();
+            (s.name, s.value, more, at.as_secs())
+        })
+        .collect()
+}
+
+fn missing() -> Vec<(String, f64, Vec<String>, u64)> {
+    vec![("spira_ci_timings_missing".into(), 1.0, vec![], 60)]
+}
+
+#[test_id(t9w4c7n)]
+#[test]
+fn each_tier_line_is_a_sample_of_its_seconds_and_outcome_at_the_runs_finish() {
+    let rig = Rig::timed();
+    let lines = "{\"tier\":\"lint\",\"outcome\":\"pass\",\"seconds\":12}\n\
+                 {\"tier\":\"unit\",\"outcome\":\"fail\",\"seconds\":340}\n";
+    let zip = zipped("tiers.jsonl", lines);
+    rig.forge.zips.lock().unwrap().insert(64, zip);
+    let tier = |seconds, tier: &str, outcome: &str| {
+        let labels = vec![tier.to_string(), outcome.to_string()];
+        ("spira_ci_tier_seconds".to_string(), seconds, labels, 60)
+    };
+    assert_eq!(
+        sampled(&rig, &run(64, "pull_request", "ci.yml", 1)),
+        [tier(12.0, "lint", "pass"), tier(340.0, "unit", "fail")]
+    );
+}
+
+#[test_id(t2p6r3d)]
+#[test]
+fn an_artifact_with_no_readable_tier_or_from_an_earlier_attempt_counts_as_missing() {
+    let rig = Rig::timed();
+    let line = "{\"tier\":\"lint\",\"outcome\":\"pass\",\"seconds\":1}\n";
+    let mut zips = rig.forge.zips.lock().unwrap();
+    zips.insert(65, b"not a zip".to_vec());
+    zips.insert(66, zipped("progress.jsonl", line));
+    zips.insert(67, zipped("tiers.jsonl", "cut off{\n"));
+    zips.insert(68, zipped("tiers.jsonl", line));
+    drop(zips);
+    for id in [65, 66, 67] {
+        assert_eq!(
+            sampled(&rig, &run(id, "pull_request", "ci.yml", 1)),
+            missing(),
+            "{id}"
+        );
+    }
+    let mut again = run(68, "pull_request", "ci.yml", 1);
+    again["run_started_at"] = json!("1970-01-01T00:00:30Z");
+    assert_eq!(sampled(&rig, &again), missing());
+}
+
+#[test_id(t5k1f8b)]
+#[test]
+fn a_run_whose_push_the_store_refuses_stays_owed_and_is_pushed_later() {
+    let rig = Rig::timed();
+    rig.forge_holds(run(69, "pull_request", "ci.yml", 1));
+    let metrics = rig.metrics.as_ref().unwrap();
+    metrics.refusing.store(1, Ordering::SeqCst);
+    let (tx, asked) = mpsc::channel();
+    *rig.forge.asked.lock().unwrap() = Some(tx);
+    let (_rt, addr) = rig.serve();
+
+    rig.deliver_run(addr, "acme/widgets", 69, "pull_request");
+    assert_eq!(asked.recv_timeout(FAILSAFE), Ok(69));
+    rig.funnel.funnel_returned();
+
+    assert!(rig.pushed().contains("spira_ci_timings_missing"));
 }
