@@ -182,37 +182,43 @@ pub fn publish_with(w: &World, repo: Option<&str>, lock_held: bool) -> i32 {
             return FAIL;
         }
     };
-    if members.is_empty() {
+    let seed_only = w
+        .git
+        .log_range(&path, &format!("{forge_sha}..{head_sha}"))
+        .is_ok_and(|range| direct::registration_only(&c.s.queue_dir, &name, &range));
+    if members.is_empty() && !seed_only {
         w.err(format!("queue publish: {name} has new commits on {base} but none landed a bead (no land commit, and no bead the store records LANDED at a tip in the range) — refusing"));
         return FAIL;
     }
 
-    let who = w.env.var("USER").unwrap_or_else(|| "unknown".into());
-    let override_reason = w.env.var(local_pass::OVERRIDE_ENV);
-    match local_pass::check(
-        &c.s.run,
-        local_pass::Kind::FullSuite,
-        &head_sha,
-        override_reason.as_deref(),
-        &who,
-        &w.clock.now().to_string(),
-    ) {
-        Ok(local_pass::Verdict::Passed) => {}
-        Ok(local_pass::Verdict::Overridden(why)) => {
-            w.out(format!("queue publish: full-suite local-pass check for {head_sha} OVERRIDDEN by {who}: {why}"));
-            landing_log(
-                &c.s.run,
-                &format!(
-                    "QUEUE PUBLISH_OVERRIDE {} repo={name} head={head_sha} by={who}",
-                    w.clock.now()
-                ),
-            );
-        }
-        Err(why) => {
-            w.err(format!(
-                "queue publish: refusing to open a publish PR for {head_sha}: {why}"
-            ));
-            return FAIL;
+    if !seed_only {
+        let who = w.env.var("USER").unwrap_or_else(|| "unknown".into());
+        let override_reason = w.env.var(local_pass::OVERRIDE_ENV);
+        match local_pass::check(
+            &c.s.run,
+            local_pass::Kind::FullSuite,
+            &head_sha,
+            override_reason.as_deref(),
+            &who,
+            &w.clock.now().to_string(),
+        ) {
+            Ok(local_pass::Verdict::Passed) => {}
+            Ok(local_pass::Verdict::Overridden(why)) => {
+                w.out(format!("queue publish: full-suite local-pass check for {head_sha} OVERRIDDEN by {who}: {why}"));
+                landing_log(
+                    &c.s.run,
+                    &format!(
+                        "QUEUE PUBLISH_OVERRIDE {} repo={name} head={head_sha} by={who}",
+                        w.clock.now()
+                    ),
+                );
+            }
+            Err(why) => {
+                w.err(format!(
+                    "queue publish: refusing to open a publish PR for {head_sha}: {why}"
+                ));
+                return FAIL;
+            }
         }
     }
 

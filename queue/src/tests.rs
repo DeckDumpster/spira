@@ -9299,6 +9299,109 @@ fn publish_whose_reply_was_lost_settles_once_and_a_second_publish_adds_nothing()
     assert_eq!(t.landing_log().matches("QUEUE PUBLISH_PUSH").count(), 1);
 }
 
+#[test_id(t4zk1hc)]
+#[test]
+fn a_registrations_seed_commit_publishes_with_no_bead_or_pass_and_nothing_else_does() {
+    let dir = testkit::TempDir::new("queue-registration-seed");
+    let (bare, clone) = (dir.path().join("remote.git"), dir.path().join("clone"));
+    testkit::git(
+        dir.path(),
+        &["init", "-q", "--bare", "-b", "main", "remote.git"],
+    );
+    testkit::git(
+        dir.path(),
+        &["clone", "-q", &bare.to_string_lossy(), "clone"],
+    );
+    testkit::git(&clone, &["commit", "-q", "--allow-empty", "-m", "README"]);
+    testkit::git(&clone, &["push", "-q", "origin", "HEAD:refs/heads/main"]);
+    let base = testkit::git(&clone, &["rev-parse", "HEAD"]);
+    let t = T::new(LandMode::QueueLocal);
+    let (map, toml) = (dir.path().join("rows"), dir.path().join("operator.toml"));
+    fs::write(&map, "# rows\n").unwrap();
+    fs::write(
+        &toml,
+        format!("[spira]\nrepo_map = \"{}\"\n", map.display()),
+    )
+    .unwrap();
+    spira_config::repo_admin::add_landing(
+        &spira_config::repo_admin::AddArgs {
+            name: "spira".into(),
+            path: clone.clone(),
+            queue: spira_config::repo_admin::Queue::Local,
+            remote: None,
+            land_ref: None,
+            format: String::new(),
+            gate: String::new(),
+            publish: Some("origin".into()),
+            publish_branch: Some("main".into()),
+            publish_mode: Some("push".into()),
+            existing_issues: None,
+        },
+        &spira_config::repo_admin::Targets {
+            map: Some(map),
+            toml: Some(toml),
+        },
+        &|sha| {
+            spira_config::seed_landing::record(&t.lib.s.queue_dir, &t.lib.s.run, "spira", sha, 1)
+                .map(|()| Vec::new())
+        },
+    )
+    .unwrap();
+    let seed = testkit::git(&clone, &["rev-parse", "local/main"]);
+    assert_ne!(seed, base);
+    assert!(t
+        .landing_log()
+        .contains(&format!("REGISTRATION_LAND 1 repo=spira head={seed}")));
+
+    t.git.set("refs/heads/local/main", &seed);
+    t.git.set("refs/remotes/origin/main", &base);
+    t.git.ancestor(&base, &seed);
+    let seed_commit = RangeCommit {
+        sha: seed.clone(),
+        parents: vec![base.clone()],
+        subject: "spira: seed .spira plumbing".into(),
+    };
+    *t.git.log.borrow_mut() = vec![seed_commit.clone()];
+    t.lib.r.borrow_mut().publish_mode = spira_config::PublishMode::Push;
+    *t.git.real_remote.borrow_mut() = Some(bare.clone());
+    *t.lib.real_remote.borrow_mut() = Some((clone.clone(), bare.clone()));
+    assert_eq!(t.run(&["publish"]), 0, "{}\n{}", t.out(), t.err());
+    assert_eq!(bare_git(&bare, &["rev-parse", "main"]).unwrap(), seed);
+    t.git.set("refs/remotes/origin/main", &seed);
+    assert_eq!(t.run(&["publish"]), 0, "{}", t.err());
+    assert!(t.out().contains("nothing to publish"), "{}", t.out());
+
+    let next = "1".repeat(40);
+    t.git.set("refs/heads/local/main", &next);
+    t.git.ancestor(&seed, &next);
+    *t.git.log.borrow_mut() = vec![
+        RangeCommit {
+            sha: next.clone(),
+            parents: vec![seed.clone()],
+            subject: "by hand".into(),
+        },
+        seed_commit,
+    ];
+    assert_eq!(t.run(&["publish"]), 1, "{}", t.out());
+    assert!(t.err().contains("none landed a bead"), "{}", t.err());
+}
+
+#[test_id(t9m3vqs)]
+#[test]
+fn a_pr_mode_publish_of_a_registrations_seed_commit_opens_the_pr() {
+    let t = T::new(LandMode::QueueLocal);
+    publishable(&t);
+    fs::remove_file(t.lib.s.run.join("local-pass/full-suite/m3")).unwrap();
+    *t.git.log.borrow_mut() = vec![RangeCommit {
+        sha: "m3".into(),
+        parents: vec!["f0".into()],
+        subject: "spira: seed .spira plumbing".into(),
+    }];
+    spira_config::seed_landing::record(&t.lib.s.queue_dir, &t.lib.s.run, "spira", "m3", 1).unwrap();
+    assert_eq!(t.run(&["publish"]), 0, "{}\n{}", t.out(), t.err());
+    assert!(t.qfile("publish").exists(), "{}", t.out());
+}
+
 fn push_mode_world() -> T {
     let t = T::new(LandMode::QueueLocal);
     publishable(&t);

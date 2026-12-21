@@ -416,6 +416,9 @@ fn standing<G: Ground + ?Sized>(
     sha: &str,
     round: Option<&spira_config::check_policy::CheckPolicy>,
 ) -> Standing {
+    if spira_config::seed_landing::is(g.queue_dir(), &plan.repo, sha) {
+        return Standing::Continues;
+    }
     let found = certificate(g, plan, dir, sha);
     let lint = found
         .as_ref()
@@ -567,6 +570,11 @@ fn settled<G: Ground + ?Sized>(
     })
 }
 
+/// Whether the range is exactly the commit the repository's registration landed.
+pub fn registration_only(queue_dir: &Path, repo: &str, range: &[RangeCommit]) -> bool {
+    matches!(range, [c] if spira_config::seed_landing::is(queue_dir, repo, &c.sha))
+}
+
 /// Settles the plan if the remote holds its head, else validates it again and applies it.
 /// Err: a check could not be made, or the update failed with the remote still at the expected
 /// revision; nothing is recorded.
@@ -634,9 +642,10 @@ pub fn apply<G: Ground + ?Sized>(
         }));
     }
     let range = g.log_range(&dir, &format!("{}..{}", plan.expect, plan.head))?;
-    let landed = range
-        .iter()
-        .any(|c| crate::publish_range::land_id(&c.subject).is_some())
+    let landed = registration_only(g.queue_dir(), &plan.repo, &range)
+        || range
+            .iter()
+            .any(|c| crate::publish_range::land_id(&c.subject).is_some())
         || g.members(&dir, &plan.expect, &plan.head)? > 0;
     if !landed {
         return Ok(Outcome::Missing(Missing::NoBead {
