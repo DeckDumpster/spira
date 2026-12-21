@@ -27,13 +27,21 @@ pub fn start(repo: &str, bead: &str, tip: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Counts `test_review_sendbacks_landed` when `bead` landed with a review of its own that still stands as a send-back.
+/// Counts `test_review_sendbacks_landed` when `bead` landed with its newest review still standing as a send-back.
 pub fn count_landed_send_backs(bead: &str) {
     let Ok(run) = spira_config::process::cfg("SPIRA_RUN") else {
         return;
     };
+    let n = landed_send_backs(Path::new(&run), bead);
+    if n > 0 {
+        crate::telemetry::landed_send_backs(&crate::telemetry::sink(), n as u64);
+    }
+}
+
+/// The send-backs standing on `bead`'s newest review: the tip that landed is the last one reviewed.
+fn landed_send_backs(run: &Path, bead: &str) -> usize {
     let prefix = format!("{bead}-");
-    let n = std::fs::read_dir(Path::new(&run).join("test-review"))
+    std::fs::read_dir(run.join("test-review"))
         .into_iter()
         .flatten()
         .flatten()
@@ -44,11 +52,9 @@ pub fn count_landed_send_backs(bead: &str) {
         .filter_map(|e| {
             serde_json::from_str::<Record>(&std::fs::read_to_string(e.path()).ok()?).ok()
         })
-        .filter(|r| r.bead == bead && r.sends_back())
-        .count();
-    if n > 0 {
-        crate::telemetry::landed_send_backs(&crate::telemetry::sink(), n as u64);
-    }
+        .filter(|r| r.bead == bead)
+        .max_by_key(|r| r.started)
+        .map_or(0, |r| r.send_backs.len())
 }
 
 pub fn look(bead: &str, tip: &str) -> Option<Record> {
@@ -203,6 +209,27 @@ mod tests {
                 self.now.set(self.now.get() + within.as_secs());
             }
         }
+    }
+
+    #[test_id(tlnd5bk)]
+    #[test]
+    fn only_the_newest_review_counts_as_a_send_back_that_landed() {
+        let dir = testkit::TempDir::new("landed-sendbacks");
+        let mut older = Record::running("sp-a", "aaaaaaaaaaaa", 10, 90, vec![]);
+        older.send_backs = vec![record::Back {
+            file: "a.rs".into(),
+            line: 1,
+            test_id: "t1".into(),
+            question: 3,
+            evidence: "e".into(),
+        }];
+        let newer = Record::running("sp-a", "bbbbbbbbbbbb", 20, 90, vec![]);
+        record::write(dir.path(), &older).unwrap();
+        record::write(dir.path(), &newer).unwrap();
+        assert_eq!(landed_send_backs(dir.path(), "sp-a"), 0);
+        older.started = 30;
+        record::write(dir.path(), &older).unwrap();
+        assert_eq!(landed_send_backs(dir.path(), "sp-a"), 1);
     }
 
     #[test_id(tpuj9gq)]

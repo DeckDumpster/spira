@@ -7669,7 +7669,7 @@ mod review_admission_tests {
 
     #[test_id(tcut1rv)]
     #[test]
-    fn only_a_clean_or_unreviewed_member_stays_in_the_cut_certified_or_provisional() {
+    fn only_a_member_admitted_by_its_review_stays_in_the_cut_and_the_returned_ones_are_acted_on() {
         let pool = vec![
             row("sp-clean", false),
             row("sp-running", true),

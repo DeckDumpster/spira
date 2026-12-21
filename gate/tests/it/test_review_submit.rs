@@ -274,6 +274,7 @@ fn a_tip_whose_diff_changes_no_test_starts_no_review() {
 struct Deps_ {
     run: PathBuf,
     answer: Result<String, String>,
+    second: Option<Result<String, String>>,
     sessions: Cell<u32>,
 }
 
@@ -313,7 +314,10 @@ impl Deps for Deps_ {
             "what is left of the cutoff"
         );
         assert!(!tree.rev.is_empty());
-        self.answer.clone()
+        match (&self.second, self.sessions.get()) {
+            (Some(second), 2) => second.clone(),
+            _ => self.answer.clone(),
+        }
     }
 }
 
@@ -334,16 +338,25 @@ impl Effects for Left {
 }
 
 fn review(answer: Result<String, String>) -> (Fixture, Left, Record, u32) {
+    review_asked(answer, None, &|| 1030)
+}
+
+fn review_asked(
+    answer: Result<String, String>,
+    second: Option<Result<String, String>>,
+    now: &dyn Fn() -> u64,
+) -> (Fixture, Left, Record, u32) {
     let f = fixture(true);
     let git = f.git();
     assert_eq!(start(&call(&f, &git, true)), Started::Started);
     let deps = Deps_ {
         run: f.run(),
         answer,
+        second,
         sessions: Cell::new(0),
     };
     let left = Left::default();
-    run_session(&deps, &left, &git, "main", "sp-x", &f.tip, &|| 1030).unwrap();
+    run_session(&deps, &left, &git, "main", "sp-x", &f.tip, now).unwrap();
     let rec = record::read(&f.run(), "sp-x", &f.tip).unwrap();
     let n = deps.sessions.get();
     (f, left, rec, n)
@@ -433,12 +446,47 @@ fn the_gate_tooling_dashboard_has_a_test_code_reviewer_panel_querying_each_count
         "test_review_sendbacks",
         "test_review_refutations",
         "test_review_wrong_sendbacks",
+        "test_review_sendbacks_landed",
     ] {
         assert!(
             exprs.iter().any(|e| e.contains(counter)),
             "{counter}: {exprs:?}"
         );
     }
+}
+
+#[test_id(tre7ry1)]
+#[test]
+fn an_answer_outside_the_form_is_asked_for_once_more_and_the_second_one_counts() {
+    let (_f, _left, rec, sessions) = review_asked(
+        Ok("Looks fine to me".into()),
+        Some(Ok("VERDICT: clean".into())),
+        &|| 1030,
+    );
+    assert_eq!((sessions, rec.verdict.as_str()), (2, "clean"));
+}
+
+#[test_id(tre7ry2)]
+#[test]
+fn two_answers_outside_the_form_end_the_review_with_no_verdict_after_two_asks_and_no_more() {
+    let (_f, _left, rec, sessions) = review(Ok("Looks fine to me".into()));
+    assert_eq!((sessions, rec.verdict.as_str()), (2, "none"));
+}
+
+#[test_id(tre7ry3)]
+#[test]
+fn no_second_ask_is_made_when_the_cutoff_has_passed_after_the_first() {
+    let calls = Cell::new(0);
+    let now = || {
+        calls.set(calls.get() + 1);
+        if calls.get() == 1 {
+            1030
+        } else {
+            1090
+        }
+    };
+    let (_f, _left, rec, sessions) = review_asked(Ok("Looks fine to me".into()), None, &now);
+    assert_eq!((sessions, rec.verdict.as_str()), (1, "none"));
 }
 
 #[test_id(tdy4h8z)]
@@ -503,4 +551,63 @@ fn the_rune_names_each_of_the_four_tools_and_none_it_lacks() {
         assert!(gate::test_review::PROMPT.contains(&format!("`{t}`")), "{t}");
     }
     assert!(!gate::test_review::PROMPT.contains("no tools"));
+}
+
+fn admission_of(f: &Fixture, git: &Git, refuting: bool) -> gate::test_review::admit::Admission {
+    gate::test_review::admit::admission(&gate::test_review::admit::Ask {
+        run: &f.run(),
+        git,
+        landing: "main",
+        bead: "sp-x",
+        tip: &f.tip,
+        armed: true,
+        refuting,
+    })
+}
+
+#[test_id(tevo1cb)]
+#[test]
+fn a_member_cut_before_its_review_began_waits_for_it_and_then_for_its_end() {
+    use gate::test_review::admit::Admission;
+    let f = fixture(true);
+    let git = f.git();
+    assert_eq!(admission_of(&f, &git, false), Admission::Begin);
+    assert_eq!(start(&call(&f, &git, true)), Started::Started);
+    assert!(matches!(admission_of(&f, &git, false), Admission::Wait(_)));
+}
+
+#[test_id(tevo2sb)]
+#[test]
+fn a_member_sent_back_stays_out_whether_its_gate_has_passed_or_not() {
+    use gate::test_review::admit::Admission;
+    let line = "VERDICT: send-back\n- krate/tests/it.rs:10 — question 3 — reads the real clock\n"
+        .to_string();
+    let (f, _left, _rec, _) = review(Ok(line));
+    let git = f.git();
+    assert!(matches!(
+        admission_of(&f, &git, false),
+        Admission::Return(_)
+    ));
+    assert!(record::mark_gate_passed(&f.run(), "sp-x", &f.tip));
+    let Admission::Return(text) = admission_of(&f, &git, false) else {
+        panic!("a passed gate does not clear a send-back")
+    };
+    assert!(text.contains("krate/tests/it.rs:10"), "{text}");
+}
+
+#[test_id(tevo3nv)]
+#[test]
+fn a_tip_whose_review_gave_no_verdict_is_returned_and_a_tip_changing_no_test_is_admitted() {
+    use gate::test_review::admit::Admission;
+    let (f, _left, _rec, _) = review(Ok("Looks fine to me".into()));
+    let git = f.git();
+    let Admission::Return(text) = admission_of(&f, &git, false) else {
+        panic!("no verdict is not a pass")
+    };
+    assert!(
+        text.starts_with(gate::test_review::admit::NO_VERDICT),
+        "{text}"
+    );
+    let none = fixture(false);
+    assert_eq!(admission_of(&none, &none.git(), false), Admission::Admit);
 }
