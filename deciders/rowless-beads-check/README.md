@@ -18,7 +18,7 @@ the full-sweep interval reaches the next plan through the carry.
 A bead found missing is swept again once, the sustain window after it was first seen, so a row
 written meanwhile leaves the pushed count with no further event.
 
-Keys: `SPIRA_CONDITIONS_MAX_FILE`.
+The decider declares no keys.
 
 Carries the last sweep (when the last full sweep and the last check were, the watermark it read and
 the beads found missing). A sweep that moved only its check time is not journaled; a restart that

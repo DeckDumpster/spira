@@ -30,3 +30,7 @@ incident:sccache-wedge
 incident:pressure-tmp-held
 incident:pressure-tmp-free
 incident:pressure-cold-overlap
+incident:queue-throttle-engaged
+incident:queue-throttle-lifted
+incident:unit-drift
+incident:drift-unreadable-units

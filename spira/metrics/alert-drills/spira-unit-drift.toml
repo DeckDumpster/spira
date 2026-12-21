@@ -1,3 +1,3 @@
 samples = [
-    { series = 'spira_unit_drift_unshipped', value = 1, age = 60 },
+    { series = 'spira_unit_drift_files{kind="unshipped"}', value = 1, age = 60 },
 ]

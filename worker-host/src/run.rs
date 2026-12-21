@@ -77,12 +77,8 @@ pub const TABLE: &[(&str, Runner)] = &[
     (acts::REFLECT, |env, input| {
         acts::reflect(&env.site(), input)
     }),
-    (acts::ALARM, |env, input| acts::alarm(&env.site(), input)),
     (acts::THROTTLE, |env, input| {
         acts::throttle(&env.site(), input)
-    }),
-    (acts::CONDITION, |env, input| {
-        acts::condition(&env.site(), input)
     }),
     (acts::UNIT_RESTART, |env, input| {
         acts::unit_restart(&env.site(), input)

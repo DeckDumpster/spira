@@ -94,3 +94,32 @@ groups:
         annotations:
           summary: 'spira_round_undriven_since is missing, and the sentinel pushes it on every pass'
           runbook: sop-round-open-undriven
+      - uid: spira-round-slot-held
+        title: One pass has held the host round slot too long while another waits
+        condition: C
+        noDataState: OK
+        execErrState: OK
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: (time() - (max(last_over_time(spira_round_slot_held_since[5m])) > 0)) > on () max(last_over_time(spira_round_slot_held_bound_seconds[5m]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-round-slot-held
+          spira_escalate_after: 1h
+        annotations:
+          summary: 'the holder of the host round slot has kept it for {{ printf "%.0f" $values.A.Value }}s with a pass waiting'
+          runbook: sop-alarm-round-slot-held

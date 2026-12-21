@@ -33,11 +33,6 @@ fn which_in(name: &str, path: &str) -> Option<String> {
 
 pub use tower_readings::Finding;
 
-/// Holds a detector's condition on its alarm topic (`incident alarm`), never a bead.
-pub fn alarm(f: &Finding) -> bool {
-    alarm_outcome(f) != AlarmOutcome::Failed
-}
-
 /// The held alarms that have ended with no detector to say so, and when the standing ones are
 /// next judged.
 pub fn ended(

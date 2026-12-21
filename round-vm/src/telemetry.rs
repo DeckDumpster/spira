@@ -37,6 +37,25 @@ pub fn push_placement(place: &str, instance_type: &str, wait_s: u64, boot_s: u64
 /// Clones provisioned, labelled by `outcome`.
 pub const CLONES: &str = "spira_round_vm_clones";
 
+/// When the holder of the host round slot was first seen by the pass waiting at the head of the
+/// line (0 once that pass has it), and how long it may keep the slot before it pages.
+pub fn push_slot_held(since: u64, bound: std::time::Duration) {
+    use spira_otel::metrics::Point;
+    spira_otel::metrics::MetricsSink::for_component(endpoint().as_deref(), "spira-round-vm").push(
+        &[
+            Point::Gauge {
+                name: "spira_round_slot_held_since",
+                value: since as f64,
+            },
+            Point::Gauge {
+                name: "spira_round_slot_held_bound_seconds",
+                value: bound.as_secs() as f64,
+            },
+        ],
+        &[],
+    );
+}
+
 /// One clone's outcome: up, or how it failed to come up.
 pub fn push_clone(endpoint: Option<&str>, failure: Option<CloneFailure>) {
     let outcome = match failure {

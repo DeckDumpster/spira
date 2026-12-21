@@ -1,5 +1,5 @@
 //! What the sentinel's deciders ask a host program to run, one function for each effect: the
-//! alarm and condition bookkeeping, the queue throttle's stamp, the unit starts and restarts, the
+//! the queue throttle's stamp, the unit starts and restarts, the
 //! landing leg and the reflect leg. A runner is handed where the host's run directory, store socket and unit manager are, never a task.
 
 use std::path::Path;
@@ -24,9 +24,7 @@ pub const STOP_DOOMED: &str = "sentinel-pass.stop_doomed";
 pub const LANDING_START: &str = "sentinel-pass.landing_start";
 pub const INCIDENT_EVENT: &str = "sentinel-pass.incident_event";
 pub const REFLECT: &str = "sentinel-pass.reflect";
-pub const ALARM: &str = deciders::sentinel_wire::ALARM;
 pub const THROTTLE: &str = deciders::sentinel_wire::THROTTLE;
-pub const CONDITION: &str = deciders::host_checks_wire::CONDITION;
 pub const UNIT_RESTART: &str = deciders::host_checks_wire::UNIT_RESTART;
 pub const SCCACHE_NOTE: &str = deciders::host_checks_wire::SCCACHE_NOTE;
 pub const DEPLOY: &str = deciders::host_checks_wire::DEPLOY;
@@ -264,48 +262,6 @@ pub fn landing_props(w: &Write, run_dir: &std::path::Path) -> units::UnitProps {
     }
 }
 
-/// `sentinel-pass.alarm`: an incident raised or its held references cleared, as the deciders ask.
-pub fn alarm(_site: &Site, input: &str) -> Result<String, String> {
-    use deciders::sentinel_wire::Alarm;
-    use watchtower::incident::{self, Finding};
-    let alarm: Alarm = serde_json::from_str(input).map_err(|e| format!("{ALARM}: {e}"))?;
-    match alarm {
-        Alarm::Raise {
-            title,
-            body,
-            priority,
-            reference,
-            cause,
-            escalates,
-            ..
-        } => {
-            let cfg = spira_config::process::cfg;
-            let mut found =
-                Finding::new(&cfg("SPIRA_DB")?, &cfg("SPIRA_HOME_REPO")?, &title, &body)
-                    .priority(priority)
-                    .reference(&reference)
-                    .cause(cause);
-            found.fenrir_exempt = !escalates;
-            if incident::alarm(&found) {
-                Ok(reference)
-            } else {
-                Err(format!("{ALARM}: {reference} was not filed"))
-            }
-        }
-        Alarm::Clear { references } => {
-            let failed: Vec<String> = references
-                .iter()
-                .filter_map(|r| incident::clear(r).err().map(|e| format!("{r}: {e}")))
-                .collect();
-            if failed.is_empty() {
-                Ok(format!("{} cleared", references.len()))
-            } else {
-                Err(format!("{ALARM}: {}", failed.join("; ")))
-            }
-        }
-    }
-}
-
 /// `sentinel-pass.throttle`: the queue throttle's stamp written or removed, and said on its topic.
 pub fn throttle(site: &Site, input: &str) -> Result<String, String> {
     let named = watchtower::process::getenv("SPIRA_THROTTLE_STAMP");
@@ -341,47 +297,6 @@ fn set_stamp(stamp: &std::path::Path, input: &str) -> Result<String, String> {
                 Err(e) => return Err(format!("{THROTTLE}: {e}")),
             }
             Ok("lifted".into())
-        }
-    }
-}
-
-/// `sentinel-pass.condition`: a host check's standing condition raised unless an unfinished bead
-/// holds it, or a cleared one ended with the beads that held it.
-pub fn condition(site: &Site, input: &str) -> Result<String, String> {
-    use deciders::host_checks_wire::{CondAct, DEDUPED, HELD, NOTED};
-    use watchtower::conditions::{self, Raised};
-    let act: CondAct = serde_json::from_str(input).map_err(|e| format!("{CONDITION}: {e}"))?;
-    let lc = LcClient::configured()?;
-    match act {
-        CondAct::Raise {
-            reference,
-            title,
-            body,
-            priority,
-            cause,
-            ..
-        } => {
-            let cfg = spira_config::process::cfg;
-            let f = watchtower::incident::Finding::new(
-                &cfg("SPIRA_DB")?,
-                &cfg("SPIRA_HOME_REPO")?,
-                &title,
-                &body,
-            )
-            .priority(priority)
-            .reference(&reference)
-            .cause(cause);
-            Ok(match conditions::raise(&lc, &f)? {
-                Raised::Noted => NOTED,
-                Raised::Deduped => DEDUPED,
-                Raised::Held => HELD,
-            }
-            .to_string())
-        }
-        CondAct::Clear { reference, .. } => {
-            let lc_bin = spira_store::lifecycle_row::lc_bin()?;
-            conditions::clear(site.run_dir, &lc, &lc_bin, &reference)?;
-            Ok(format!("{reference} cleared"))
         }
     }
 }

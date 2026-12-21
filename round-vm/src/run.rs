@@ -10,7 +10,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use std::time::Instant;
 
@@ -5059,13 +5059,12 @@ fn place_on_host(
 /// round's progress, so this stays well under it.
 const SLOT_SAY_EVERY: Duration = Duration::from_secs(30);
 
-/// Bounds a single holder may outlast before the wait raises [`SLOT_ALARM`].
+/// Walls a single holder may keep the slot, with a pass waiting, before the Grafana rule pages.
 pub const SLOT_ALARM_BOUNDS: u32 = 3;
-pub const SLOT_ALARM: &str = "alarm/host-round-slot";
 
 /// The host slot, waited for in the order rounds asked, with no end: the run's wall counts from
-/// the moment the slot is taken. Every wall of waiting is said, and a holder that outlasts
-/// [`SLOT_ALARM_BOUNDS`] of them is raised.
+/// the moment the slot is taken. Every wall of waiting is said, and the pass at the head of the
+/// line pushes how long the holder has kept it, which the `spira-round-slot-held` rule judges.
 fn wait_for_host_slot(
     env: &RunEnv,
     repo: Option<&str>,
@@ -5077,9 +5076,9 @@ fn wait_for_host_slot(
     let marker = results_dir.join(crate::host::SLOT_WAIT_FILE);
     let _ = fs::create_dir_all(results_dir);
     let _ = fs::write(&marker, format!("{}\n", std::process::id()));
-    let publisher: OnceLock<Option<spira_pub::Publisher>> = OnceLock::new();
+    let bound = Duration::from_secs(env.cfg.cap_secs);
     let out = await_slot(
-        Duration::from_secs(env.cfg.cap_secs),
+        bound,
         SlotWait {
             take: &mut || {
                 let ahead = ticket.ahead()?;
@@ -5098,28 +5097,11 @@ fn wait_for_host_slot(
                     .detail(results_dir, detail.to_string())
             },
             say: &mut |line| eprintln!("round-vm run: {line}"),
-            alarm: &mut |text| {
-                let made = publisher.get_or_init(|| {
-                    spira_pub::Publisher::new("round-vm")
-                        .inspect(|p| {
-                            p.ended_values(spira_pub::Ended::Clears, &[spira_pub::topics::ALARMS])
-                        })
-                        .map_err(|e| eprintln!("round-vm run: no alarm is published: {e}"))
-                        .ok()
+            held: &mut |held| {
+                let since = held.map_or(0, |d| {
+                    crate::progress::now_secs().saturating_sub(d.as_secs())
                 });
-                let Some(p) = made else { return };
-                let at = crate::progress::now_secs();
-                let sent = match text {
-                    Some(text) => p.publish(
-                        spira_pub::Class::State,
-                        SLOT_ALARM,
-                        &serde_json::json!({"text": text, "since": at, "at": at}),
-                    ),
-                    None => p.clear(SLOT_ALARM),
-                };
-                if let Err(e) = sent.and_then(|()| p.flush(Duration::from_secs(5))) {
-                    eprintln!("round-vm run: {SLOT_ALARM} was not delivered: {e}");
-                }
+                crate::telemetry::push_slot_held(since, bound.saturating_mul(SLOT_ALARM_BOUNDS));
             },
         },
     );
@@ -5135,8 +5117,9 @@ struct SlotWait<'a, S> {
     pause: &'a mut dyn FnMut(),
     beat: &'a mut dyn FnMut(&str),
     say: &'a mut dyn FnMut(&str),
-    /// Raises the alarm with its text, or clears it.
-    alarm: &'a mut dyn FnMut(Option<&str>),
+    /// How long the holder has kept the slot as this pass has seen it, or `None` once this pass
+    /// has taken it.
+    held: &'a mut dyn FnMut(Option<Duration>),
 }
 
 /// Every poll beats with the holder and the place in line; the seconds change the detail, so a
@@ -5144,13 +5127,13 @@ struct SlotWait<'a, S> {
 fn await_slot<S>(bound: Duration, w: SlotWait<S>) -> Result<(S, Option<Duration>), String> {
     let mut said: Option<Duration> = None;
     let mut bounds = 0u32;
-    let mut stuck: Option<(String, u32)> = None;
-    let mut raised = false;
+    let mut stuck: Option<(String, Duration)> = None;
+    let mut reported: Option<(Duration, String)> = None;
     loop {
         let ahead = match (w.take)() {
             Ok(Ok(slot)) => {
-                if raised {
-                    (w.alarm)(None);
+                if reported.is_some() {
+                    (w.held)(None);
                 }
                 return Ok((slot, said.map(|_| (w.elapsed)())));
             }
@@ -5166,24 +5149,21 @@ fn await_slot<S>(bound: Duration, w: SlotWait<S>) -> Result<(S, Option<Duration>
                 "no slot after {}s, position {place}, holder {holder}",
                 waited.as_secs()
             ));
-            let same = match stuck.take() {
-                Some((h, n)) if h == holder => n + 1,
-                _ => {
-                    if raised {
-                        (w.alarm)(None);
-                        raised = false;
-                    }
-                    1
-                }
-            };
-            if same >= SLOT_ALARM_BOUNDS && !raised && place == 1 {
-                (w.alarm)(Some(&format!(
-                    "the host round slot has been held by {holder} through {same} waits of {}s",
-                    bound.as_secs()
-                )));
-                raised = true;
+        }
+        let since = match &stuck {
+            Some((h, at)) if *h == holder => *at,
+            _ => {
+                stuck = Some((holder.clone(), waited));
+                waited
             }
-            stuck = Some((holder.clone(), same));
+        };
+        if place == 1
+            && reported
+                .as_ref()
+                .is_none_or(|(at, h)| *h != holder || waited.saturating_sub(*at) >= SLOT_SAY_EVERY)
+        {
+            (w.held)(Some(waited.saturating_sub(since)));
+            reported = Some((waited, holder.clone()));
         }
         let detail = format!(
             "waiting for the host round slot held by {holder}, position {place} in the queue ({}s)",
@@ -14150,7 +14130,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
             crate::progress::Progress::start_with_clock(&results, "c", "t", 0, 900, budgets, clock)
                 .saying(move |body| heard("r-1", body));
         let (mut polls, mut beats, mut said) = (0u64, Vec::new(), Vec::new());
-        let mut alarms: Vec<Option<String>> = Vec::new();
+        let mut held: Vec<Option<Duration>> = Vec::new();
         let mut lines: Vec<String> = Vec::new();
         let taken = await_slot::<()>(
             Duration::from_secs(900),
@@ -14177,7 +14157,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
                     lines.push(l.to_string());
                     said.push(now.load(Ordering::SeqCst))
                 },
-                alarm: &mut |t| alarms.push(t.map(str::to_string)),
+                held: &mut |t| held.push(t),
             },
         );
         assert!(taken.is_ok(), "a wait past the wall is not a refusal");
@@ -14192,7 +14172,11 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
                 "no slot after 1800s, position 2, holder pid 7"
             ]
         );
-        assert_eq!(alarms, [], "two bounds under one holder raise nothing");
+        assert_eq!(
+            held,
+            [],
+            "only the pass at the head of the line reports the holder"
+        );
         assert_eq!(beats.len() as u64, polls, "each poll beats");
         for (at, (updated, detail)) in beats.iter().enumerate() {
             assert_eq!(*updated, at as u64, "the progress advances with the wait");
@@ -14211,9 +14195,9 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
 
     #[test_id(tslt4a1)]
     #[test]
-    fn a_holder_that_outlasts_several_bounds_raises_the_alarm_until_it_lets_go() {
+    fn the_head_waiter_reports_how_long_the_same_holder_has_kept_the_slot_until_it_has_it() {
         let now = std::cell::Cell::new(0u64);
-        let (mut alarms, mut lines) = (Vec::new(), Vec::new());
+        let mut held: Vec<Option<u64>> = Vec::new();
         let taken = await_slot::<()>(
             Duration::from_secs(10),
             SlotWait {
@@ -14228,22 +14212,36 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
                 elapsed: &mut || Duration::from_secs(now.get()),
                 pause: &mut || now.set(now.get() + 1),
                 beat: &mut |_| {},
-                say: &mut |l| lines.push(l.to_string()),
-                alarm: &mut |t| alarms.push(t.map(str::to_string)),
+                say: &mut |_| {},
+                held: &mut |t| held.push(t.map(|d| d.as_secs())),
             },
         );
         assert!(taken.is_ok());
-        assert_eq!(alarms.len(), 4, "{alarms:?}");
-        assert!(
-            alarms[0].as_deref().is_some_and(|t| t.contains("pid 7")),
-            "{alarms:?}"
+        assert_eq!(
+            held,
+            [Some(0), Some(30), Some(0), Some(30), None],
+            "the count starts over with a new holder and ends when this pass has the slot"
         );
-        assert_eq!(alarms[1], None, "the alarm clears when the holder changes");
-        assert!(
-            alarms[2].as_deref().is_some_and(|t| t.contains("pid 8")),
-            "{alarms:?}"
+    }
+
+    #[test_id(t9dqm0v)]
+    #[test]
+    fn a_pass_that_finds_the_slot_free_reports_no_holder() {
+        let mut held = Vec::new();
+        let taken = await_slot::<()>(
+            Duration::from_secs(10),
+            SlotWait {
+                take: &mut || Ok(Ok(())),
+                holder: &|| "nobody".to_string(),
+                elapsed: &mut || Duration::from_secs(1000),
+                pause: &mut || {},
+                beat: &mut |_| {},
+                say: &mut |_| {},
+                held: &mut |t| held.push(t),
+            },
         );
-        assert_eq!(alarms[3], None, "the alarm clears when the slot is taken");
+        assert!(taken.is_ok());
+        assert_eq!(held, []);
     }
 
     #[test_id(tslq9fi)]
@@ -14302,7 +14300,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
                                 }
                                 lines.lock().unwrap().push((who, l.to_string()))
                             },
-                            alarm: &mut |_| {},
+                            held: &mut |_| {},
                         },
                     );
                     let (slot, waited) = taken.expect("a waiter is never refused for waiting");

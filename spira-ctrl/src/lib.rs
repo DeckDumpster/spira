@@ -197,14 +197,8 @@ pub fn unit_forms(subject: &str, inst: &str) -> [String; 4] {
 
 /// The standing-condition names watchtower consults [`is_suspended`] for before it files:
 /// each is the `cause` its findings carry (the probe name for the conditions framework).
-pub const WATCHTOWER_CONDITIONS: &[&str] = &[
-    "disabled-timer",
-    "failed-unit",
-    "pressure",
-    "sccache-wedge",
-    "throttle-engaged",
-    "throttle-lifted",
-];
+pub const WATCHTOWER_CONDITIONS: &[&str] =
+    &["disabled-timer", "failed-unit", "pressure", "sccache-wedge"];
 
 /// A subject is consultable when something reads it: a watchtower condition, or a subject
 /// one of `unit_files` (systemd unit-file names) resolves to.

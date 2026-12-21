@@ -3,16 +3,14 @@
 //! full sweep of every live bead runs once per full-sweep interval. The check raises nothing:
 //! `spira-rowless-items` reads the count each sweep's read pushes.
 
-use decider::{Ask, Decider, Decision, Event, Input, Outcome, Values};
+use decider::{Ask, Decider, Decision, Effect, Event, Input, Outcome, Values};
 use serde::{Deserialize, Serialize};
 
-use crate::host_checks_wire::{turn, Carry, Probe, Reading};
-use crate::sentinel_wire::EVERY_MS;
+use crate::sentinel_wire::{read, EVERY_MS};
 
 pub const NAME: &str = "rowless-beads-check";
 /// The message that sweeps the store for open beads with no lifecycle row.
 pub const READ: &str = "source-disk.rowless.read";
-const MAX_FILE: &str = "SPIRA_CONDITIONS_MAX_FILE";
 /// How far before the last check a partial sweep reaches back, for clock skew.
 const OVERLAP_SECS: i64 = 120;
 
@@ -65,9 +63,13 @@ pub struct Own {
     pub full_secs: i64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Config {
-    pub max_file: usize,
+/// What the check keeps.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Carry {
+    pub own: Own,
+    /// Since when a bead has been missing, while one is.
+    pub missing_since: Option<i64>,
 }
 
 /// The sweep due at `now` after `own`'s.
@@ -117,97 +119,80 @@ pub fn swept_to(seen: Seen, own: &Own) -> Own {
     }
 }
 
-/// The sustain window of a sweep the store answered.
-fn swept_with(event: &Event) -> Option<i64> {
-    let Event::Answered {
-        asked,
-        outcome: Outcome::Succeeded(body),
-    } = event
-    else {
-        return None;
-    };
-    let seen: Seen = serde_json::from_str(body).ok().filter(|_| asked.name == READ)?;
-    seen.missing.is_ok().then_some(seen.limits.sustain_secs)
-}
-
 /// When to sweep again with no event: once, when a missing bead has stood the sustain window. A
 /// row written meanwhile then leaves the pushed count.
-fn look_again(carry: &mut Carry<Own>, sustain_secs: i64, now_ms: u64) -> Option<u64> {
+fn look_again(carry: &mut Carry, sustain_secs: i64, now_ms: u64) -> Option<u64> {
     let now_s = (now_ms / 1000) as i64;
     if carry.own.sweep.as_ref().is_none_or(|s| s.missing.is_empty()) {
-        carry.standing.pending.remove(NAME);
+        carry.missing_since = None;
         return None;
     }
-    let since = *carry.standing.pending.entry(NAME.into()).or_insert(now_s);
+    let since = *carry.missing_since.get_or_insert(now_s);
     let at = since.saturating_add(sustain_secs);
     (at > now_s).then(|| at as u64 * 1000)
+}
+
+/// A sweep that moved only its check time is not journaled: a restart that reads an older one
+/// only looks further back.
+fn unjournaled(was: &Own, next: &Own) -> bool {
+    match (&was.sweep, &next.sweep) {
+        (Some(a), Some(b)) => {
+            a.last_check != b.last_check
+                && was.full_secs == next.full_secs
+                && (a.last_full, a.watermark, &a.missing) == (b.last_full, b.watermark, &b.missing)
+        }
+        _ => false,
+    }
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct Decide;
 
-impl Probe for Decide {
-    const FACT: &'static str = READ;
-    const CAUSE: &'static str = "rowless-beads";
-    type Config = Config;
-    type Own = Own;
-
-    fn ask(_: &Config, own: &Own, now_s: i64) -> String {
-        serde_json::to_string(&plan(own, now_s)).unwrap_or_default()
-    }
-
-    fn reading(_: &Config, body: &str, own: &Own, _: i64) -> Result<(Reading, Own), String> {
-        let seen: Seen = serde_json::from_str(body).map_err(|e| format!("{READ}: {e}"))?;
-        // Unknown, never an empty standing set: that would clear what an earlier release filed.
-        Ok((Reading::Unknown, swept_to(seen, own)))
-    }
-
-    fn max_file(cfg: &Config) -> usize {
-        cfg.max_file
-    }
-
-    /// A sweep that moved only its check time is not journaled: a restart that reads an older
-    /// one only looks further back.
-    fn unjournaled(was: &Own, next: &Own, _: i64) -> bool {
-        match (&was.sweep, &next.sweep) {
-            (Some(a), Some(b)) => {
-                a.last_check != b.last_check
-                    && was.full_secs == next.full_secs
-                    && (a.last_full, a.watermark, &a.missing)
-                        == (b.last_full, b.watermark, &b.missing)
-            }
-            _ => false,
-        }
-    }
-}
-
 impl Decider for Decide {
-    type State = Carry<Own>;
-    type Config = Config;
+    type State = Carry;
+    type Config = ();
 
-    fn min_gap_ms(_: &Config) -> u64 {
+    fn min_gap_ms(_: &()) -> u64 {
         EVERY_MS
     }
 
-    fn configure(values: &Values) -> Result<Config, String> {
-        let raw = values.get(MAX_FILE)?;
-        let max_file = raw
-            .trim()
-            .parse::<i64>()
-            .map_err(|e| format!("{MAX_FILE} must be a number, got {raw:?}: {e}"))?;
-        Ok(Config {
-            max_file: max_file.max(1) as usize,
-        })
+    fn configure(_: &Values) -> Result<(), String> {
+        Ok(())
     }
 
     fn declares(&self) -> &[Ask] {
         &[]
     }
 
-    fn decide(&self, input: &Input<'_, Carry<Own>, Config>) -> Decision<Carry<Own>> {
-        let mut d = turn::<Decide>(input);
-        if let Some(sustain_secs) = swept_with(input.event) {
-            d.next_wake_ms = look_again(&mut d.carry, sustain_secs, input.now_ms);
+    fn decide(&self, input: &Input<'_, Carry, ()>) -> Decision<Carry> {
+        let mut d = Decision {
+            effects: vec![],
+            carry: input.carried.clone(),
+            next_wake_ms: None,
+        };
+        match input.event {
+            Event::Woke => {
+                let asked = plan(&input.carried.own, (input.now_ms / 1000) as i64);
+                d.effects = vec![read(READ, &asked)];
+            }
+            Event::Answered {
+                asked,
+                outcome: Outcome::Succeeded(body),
+            } if asked.name == READ => {
+                let Ok(seen) = serde_json::from_str::<Seen>(body) else {
+                    return d;
+                };
+                let answered = seen.missing.is_ok();
+                let sustain_secs = seen.limits.sustain_secs;
+                d.carry.own = swept_to(seen, &input.carried.own);
+                if unjournaled(&input.carried.own, &d.carry.own) {
+                    d.effects.push(Effect::CarryUnjournaled);
+                }
+                if answered {
+                    d.next_wake_ms = look_again(&mut d.carry, sustain_secs, input.now_ms);
+                }
+            }
+            _ => {}
         }
         d
     }
@@ -216,7 +201,7 @@ impl Decider for Decide {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use decider::{Asked, Effect};
+    use decider::Asked;
 
     const SUSTAIN: i64 = 300;
 
@@ -237,7 +222,7 @@ mod tests {
         }
     }
 
-    fn swept(carried: &Carry<Own>, now_s: i64, missing: &[&str]) -> Event {
+    fn swept(carried: &Carry, now_s: i64, missing: &[&str]) -> Event {
         let asked = plan(&carried.own, now_s);
         let seen = Seen {
             asked: asked.clone(),
@@ -253,14 +238,14 @@ mod tests {
         )
     }
 
-    fn turn_at(event: &Event, now_s: i64, carried: &Carry<Own>) -> Decision<Carry<Own>> {
+    fn turn_at(event: &Event, now_s: i64, carried: &Carry) -> Decision<Carry> {
         Decide.decide(&Input {
             event,
             now_ms: now_s as u64 * 1000,
             facts: Ok(&decider::Facts::default()),
             delivered: &[],
             carried,
-            config: &Config { max_file: 3 },
+            config: &(),
         })
     }
 
@@ -303,13 +288,10 @@ mod tests {
 
     #[test_id(taqk28t)]
     #[test]
-    fn a_source_reported_down_or_a_store_that_did_not_answer_raises_clears_and_moves_nothing() {
+    fn a_source_reported_down_or_a_store_that_did_not_answer_moves_nothing() {
         let t0 = 1_000_000;
-        let raised = Carry {
-            standing: crate::host_checks_wire::Standing {
-                filed: [("rowless-beads".to_string(), "a-held-reference".to_string())].into(),
-                ..Default::default()
-            },
+        let held = Carry {
+            missing_since: Some(t0),
             own: Own {
                 sweep: Some(Sweep {
                     last_full: t0,
@@ -321,7 +303,7 @@ mod tests {
             },
         };
         let unanswered = Seen {
-            asked: plan(&raised.own, t0 + 120),
+            asked: plan(&held.own, t0 + 120),
             watermark: None,
             unmoved: false,
             missing: Err("store unreachable".into()),
@@ -342,9 +324,9 @@ mod tests {
                 Outcome::Succeeded(serde_json::to_string(&unanswered).unwrap()),
             ),
         ] {
-            let d = turn_at(&event, t0 + 120, &raised);
+            let d = turn_at(&event, t0 + 120, &held);
             assert!(d.effects.is_empty(), "{:?}", d.effects);
-            assert_eq!(d.carry, raised);
+            assert_eq!(d.carry, held);
         }
     }
 
@@ -406,14 +388,5 @@ mod tests {
         assert_eq!(moved.effects, [Effect::CarryUnjournaled]);
         let found = turn_at(&swept(&after.carry, 1_200, &["sp-b"]), 1_200, &after.carry);
         assert!(!found.effects.contains(&Effect::CarryUnjournaled));
-    }
-
-    #[test_id(tq5bng9)]
-    #[test]
-    fn the_declared_key_is_read_as_a_number_and_one_that_is_not_is_refused_by_name() {
-        let cfg = Decide::configure(&Values::of([(MAX_FILE, "4")])).unwrap();
-        assert_eq!(cfg, Config { max_file: 4 });
-        let refused = Decide::configure(&Values::of([(MAX_FILE, "x")])).unwrap_err();
-        assert!(refused.contains(MAX_FILE), "{refused}");
     }
 }

@@ -382,6 +382,7 @@ pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[
     RetiredKey { key: "mail_unread_age", bead: "sp-ht1e9o" },
     RetiredKey { key: "release_store_slack", bead: "sp-ht1e9o" },
     RetiredKey { key: "untagged_images_max", bead: "sp-ht1e9o" },
+    RetiredKey { key: "conditions_max_file", bead: "sp-aup82n" },
     RetiredKey { key: "tmpfs_held_max_pct", bead: "sp-ht1e9o" },
     RetiredKey { key: "psi_full_avg60", bead: "sp-ht1e9o" },
     RetiredKey { key: "psi_sustain_secs", bead: "sp-ht1e9o" },

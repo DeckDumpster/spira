@@ -18,8 +18,6 @@ pub const LIVENESS: &str = "liveness.read";
 /// The message that asks for [`LIVENESS`].
 pub const LIVENESS_READ: &str = "source-disk.liveness.read";
 
-/// The request that raises or clears an incident alarm.
-pub const ALARM: &str = "sentinel-pass.alarm";
 /// The request that writes or removes the queue-throttle stamp and says it on its topic.
 pub const THROTTLE: &str = "sentinel-pass.throttle";
 
@@ -28,7 +26,7 @@ pub const EVERY_MS: u64 = 120_000;
 
 /// How long a message to the source may wait.
 pub const READ_DEADLINE_MS: u64 = 5_000;
-/// How long an alarm or a throttle write may take.
+/// How long a throttle write or a repair may take.
 pub const ACT_DEADLINE_MS: u64 = 30_000;
 
 /// How long a store write of a repair may take.
@@ -55,67 +53,6 @@ pub struct Liveness {
     pub session_gone: std::collections::BTreeMap<String, bool>,
     /// Whether each repository an unmapped-repo ask hold waits on resolves now.
     pub repo_resolves: std::collections::BTreeMap<String, bool>,
-}
-
-/// An incident alarm to raise, or held references to clear.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Alarm {
-    Raise {
-        title: String,
-        body: String,
-        priority: u32,
-        reference: String,
-        cause: String,
-        /// The raiser repeats this every pass a condition stands. The intake counts each raise.
-        #[serde(default)]
-        if_due: bool,
-        /// Not exempt from fenrir: a finding nobody acts on escalates.
-        #[serde(default)]
-        escalates: bool,
-    },
-    Clear {
-        references: Vec<String>,
-    },
-}
-
-impl Alarm {
-    pub fn raise(title: &str, body: &str, priority: u32, reference: &str, cause: &str) -> Alarm {
-        Alarm::Raise {
-            title: title.into(),
-            body: body.into(),
-            priority,
-            reference: reference.into(),
-            cause: cause.into(),
-            if_due: false,
-            escalates: false,
-        }
-    }
-
-    /// Marks a raise that is repeated while its condition stands.
-    pub fn if_due(mut self) -> Alarm {
-        if let Alarm::Raise { if_due, .. } = &mut self {
-            *if_due = true;
-        }
-        self
-    }
-
-    /// Raises a finding that escalates while nobody acts on it.
-    pub fn escalates(mut self) -> Alarm {
-        if let Alarm::Raise { escalates, .. } = &mut self {
-            *escalates = true;
-        }
-        self
-    }
-
-    /// The request that carries it out, keyed by what it names and when it was asked.
-    pub fn effect(&self, now_ms: u64) -> Effect {
-        let what = match self {
-            Alarm::Raise { reference, .. } => reference.clone(),
-            Alarm::Clear { references } => references.join(","),
-        };
-        act(ALARM, &what, self, now_ms)
-    }
 }
 
 /// The queue throttle's stamp: written when it engages, removed when it lifts.
@@ -255,8 +192,6 @@ pub struct QueueSeen {
     pub rows: Vec<Branch>,
     /// Whether the throttle stamp file exists.
     pub stamped: bool,
-    /// The references the intake holds an alarm for.
-    pub noted: Vec<String>,
 }
 
 /// CERTIFIED beads whose branch still exists and whose tip is not yet on the land ref. A stale row

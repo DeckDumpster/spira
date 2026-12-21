@@ -4,7 +4,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use deciders::sentinel_wire::{QueueAsk, QueueSeen, ALARM, QUEUE_READ, THROTTLE};
+use deciders::sentinel_wire::{QueueAsk, QueueSeen, QUEUE_READ, THROTTLE};
 use runtime::taskrig::TaskRig;
 use runtime_host::facts::StoreFacts;
 use testkit::lc_store::LcStore;
@@ -41,11 +41,9 @@ fn rig(
             Ok(serde_json::to_string(&QueueSeen {
                 rows: vec![],
                 stamped: false,
-                noted: vec![],
             })
             .unwrap())
         })
-        .double(ALARM, |_| Ok(String::new()))
         .double(THROTTLE, |_| Ok(String::new()));
     (rig, stream, tick)
 }
@@ -63,7 +61,7 @@ fn a_turn_over_an_empty_queue_asks_the_source_about_the_rows_the_store_gave_and_
     let writes = rig
         .requested()
         .iter()
-        .filter(|q| q.name == ALARM || q.name == THROTTLE)
+        .filter(|q| q.name == THROTTLE)
         .count();
     assert_eq!(writes, 0);
     let read: serde_json::Value =

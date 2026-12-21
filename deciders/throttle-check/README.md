@@ -8,6 +8,6 @@ not a load: it does not throttle. The stamp comes off when the count falls
 below `SPIRA_QUEUE_THROTTLE_RELEASE_AT`, and `SPIRA_QUEUE_THROTTLE_OVERRIDE=off` takes it off at once.
 
 The certified rows and the last landing arrive as the store's facts. Which branches exist, whether
-each tip is on the land ref, whether the stamp is there and which alarms the intake holds come from
-`source-disk`, asked with the rows. The stamp, its topic and the incidents are requests the
-scheduler runs; a source that does not answer raises and changes nothing.
+each tip is on the land ref and whether the stamp is there come from `source-disk`, asked with the
+rows. The stamp and its topic are requests the scheduler runs; a source that does not answer changes
+nothing. It raises no alarm, engaging or lifting.

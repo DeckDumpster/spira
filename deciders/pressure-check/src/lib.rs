@@ -2,7 +2,7 @@
 
 use decider::{Ask, Decider, Decision, Event, Input, Values};
 
-use crate::host_checks_wire::{request, Carry, HOST_SECTION};
+use crate::host_checks_wire::{request, HOST_SECTION};
 use crate::sentinel_wire::{read, EVERY_MS};
 
 pub const NAME: &str = "pressure-check";
@@ -14,7 +14,7 @@ pub struct Decide;
 
 impl Decider for Decide {
     /// Nothing is kept; a `Value` so that what an earlier release journaled here still decodes.
-    type State = Carry<serde_json::Value>;
+    type State = serde_json::Value;
     type Config = ();
 
     fn min_gap_ms(_: &()) -> u64 {
@@ -33,10 +33,7 @@ impl Decider for Decide {
         &[]
     }
 
-    fn decide(
-        &self,
-        input: &Input<'_, Carry<serde_json::Value>, ()>,
-    ) -> Decision<Carry<serde_json::Value>> {
+    fn decide(&self, input: &Input<'_, serde_json::Value, ()>) -> Decision<serde_json::Value> {
         let mut d = Decision {
             effects: vec![],
             carry: input.carried.clone(),
@@ -58,7 +55,7 @@ mod tests {
     use super::*;
     use decider::{Effect, Event};
 
-    type State = Carry<serde_json::Value>;
+    type State = serde_json::Value;
 
     fn at(now_s: u64, event: &Event) -> Decision<State> {
         Decide.decide(&Input {
