@@ -10,7 +10,9 @@ use crate::stuck::{dur, esc};
 use crate::units;
 use cockpit_ops::health::inflight::Flight;
 use cockpit_ops::lctui::{full_in_text, pacific_clock, pct_left, stale_age_mins, tightest_account};
-use cockpit_ops::lcview::{self, AccountUsage, FullAt, Item, RepoRound, Snapshot, UsageWindow, View};
+use cockpit_ops::lcview::{
+    self, AccountUsage, FullAt, Item, RepoRound, Snapshot, UsageWindow, View,
+};
 
 pub const BASE: &str = "";
 
@@ -443,7 +445,10 @@ fn capacity(v: &View) -> String {
         }
     }
     let body = if kinds.len() < 2 {
-        format!("<div class=cap-flat>{}</div>", capacity_rows(&all, v.now, true))
+        format!(
+            "<div class=cap-flat>{}</div>",
+            capacity_rows(&all, v.now, true)
+        )
     } else {
         kinds
             .iter()
@@ -1340,8 +1345,12 @@ mod tests {
             "capacity moved out of header: {head}"
         );
         let html = main_html(&p);
-        let cap_at = html.find("<details data-k=\"capacity\"><summary class=line>").unwrap();
-        let repos_at = html.find("<details data-k=\"repos\"><summary class=line>").unwrap();
+        let cap_at = html
+            .find("<details data-k=\"capacity\"><summary class=line>")
+            .unwrap();
+        let repos_at = html
+            .find("<details data-k=\"repos\"><summary class=line>")
+            .unwrap();
         assert!(cap_at < repos_at, "capacity sits above repositories");
         let (cap_summary, cap_body) = html[cap_at..repos_at].split_once("</summary>").unwrap();
         for want in [
@@ -1375,7 +1384,10 @@ mod tests {
             "18h5m",
             "3m ago",
         ] {
-            assert!(!cap_body.contains(forbid), "unexpected {forbid}: {cap_body}");
+            assert!(
+                !cap_body.contains(forbid),
+                "unexpected {forbid}: {cap_body}"
+            );
         }
         // Single kind has no kind heading and keeps the kind on each row.
         let mut single = serde_json::to_value(Snapshot::default()).unwrap();

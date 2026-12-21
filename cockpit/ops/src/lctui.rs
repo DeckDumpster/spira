@@ -336,17 +336,15 @@ pub fn capacity_node(v: &View) -> Node {
     if v.accounts.is_empty() {
         return group(head(format!("{B}?{R} {D}sign-in list unread{R}")));
     }
-    let tightest = tightest_account(&v.accounts).map_or(
-        format!("{D}no reading{R}"),
-        |(a, label, left)| {
+    let tightest =
+        tightest_account(&v.accounts).map_or(format!("{D}no reading{R}"), |(a, label, left)| {
             format!(
                 "tightest {} {} {}{left}% left{R} of {label}",
                 a.kind,
                 cut(&a.name, NAME_CUT),
                 band(100 - left)
             )
-        },
-    );
+        });
     let counts = |of: &[&AccountUsage]| {
         let out = of.iter().filter(|a| a.out).count();
         let red = if out > 0 { RED } else { "" };
@@ -463,9 +461,9 @@ fn account_clause(a: &AccountUsage, now: i64, show_kind: bool, tight: u8) -> Str
         .into_iter()
         .filter(|(_, w)| live(*w))
         .map(|(label, w)| {
-            let pct = w
-                .pct
-                .map_or("? left".into(), |p| format!("{}{}% left{R}", band(p), pct_left(p)));
+            let pct = w.pct.map_or("? left".into(), |p| {
+                format!("{}{}% left{R}", band(p), pct_left(p))
+            });
             let reset = w
                 .resets_at
                 .and_then(|at| pacific_clock(at, now))
@@ -2584,7 +2582,9 @@ mod tests {
         }
         let short = text(&layout(&v, &Ui::default(), 100, 8));
         assert!(
-            short.iter().any(|l| l.contains("agy-home reports no usage")),
+            short
+                .iter()
+                .any(|l| l.contains("agy-home reports no usage")),
             "a short pane never folds it: {short:#?}"
         );
         let mut ui = Ui::default();
