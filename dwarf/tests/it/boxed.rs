@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
+use dwarf::box_review::Reviewer;
 use dwarf::boxed::{Address, BoxSpec, Declares, COMMAND_UID, NOT_SET_UP};
 use dwarf::session::{Launcher, RealLauncher, SessionSpec, Stop};
 use spira_store::session_door::{Binding, SessionDoor};
@@ -208,6 +209,8 @@ impl Rig {
                 init: testkit::bin_exe("dwarf"),
                 command_uid: COMMAND_UID,
                 outer: Vec::new(),
+                read_only: false,
+                reviewer: None,
             }),
         }
     }
@@ -925,6 +928,40 @@ fn commits_the_box_cannot_bring_over_are_kept_and_never_deleted() {
     let kept = PathBuf::from(format!("{}.kept-1", rig.state().display()));
     assert!(kept.join("git").is_dir(), "{log}");
     assert!(log.contains("refs/heads/aside"), "{log}");
+}
+
+#[test_id(tr7vq2n)]
+#[test]
+#[ignore = "needs nested containers"]
+fn work_review_in_the_box_is_answered_by_the_boxs_tool_in_a_read_only_box_of_its_own() {
+    require_backend();
+    let rig = Rig::new();
+    rig.declare(None);
+    let spira = checkout().join("spira");
+    let mut spec = rig.spec("work review --base main; echo reviewed=$?");
+    let bx = spec.boxed.as_mut().unwrap();
+    bx.tool.dirs = vec![spira.clone()];
+    let saga = rig.run.join("sp-x.review.saga");
+    let mut outer = vec![testkit::bin_exe("saga-adapter").display().to_string()];
+    outer.extend(["acp", "--cwd", WORK, "--system-bytes", "0", "--saga"].map(String::from));
+    outer.push(saga.display().to_string());
+    outer.push("--".into());
+    bx.reviewer = Some(Reviewer {
+        outer,
+        prog: system_paths::BIN_BASH.into(),
+        args: vec![spira.join(dwarf::drill::STAND_IN).display().to_string()],
+        state: rig.run.join("sp-x.review-box"),
+        saga,
+    });
+    let (rc, log, stop) = rig.launch(&spec);
+    assert_eq!(stop.executor_failure(), None, "{log}");
+    assert_eq!(rc, 0, "{log}");
+    assert!(
+        log.contains("No findings.") && log.contains("reviewed=0"),
+        "{log}"
+    );
+    assert!(!rig.run.join("sp-x.review-box").exists(), "{log}");
+    rig.assert_no_box();
 }
 
 /// Needs no container: the refusal comes before the engine is asked for anything.

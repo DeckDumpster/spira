@@ -23,7 +23,7 @@ Verbs handled locally, with no socket:
 | `statute-check "<plan>" \| -` | Checks a plan against the statute registry; records the plan and matching slugs as a note on the bead. |
 | `crates [<base>]` | Prints `-p <crate>` words for the crates the diff touches plus their direct dependents. |
 | `checks [--list]` | (In a box, see [A boxed session's checks](#a-boxed-sessions-checks).) Runs the repository's `[[check]]` rows from `.spira/checks.toml`, plus one `fence-<name>` row per fence in `gate.steps`. |
-| `review [--timeout S] [--base REF]` | Runs one read-only reviewer session over the bead text and the branch diff; prints findings. |
+| `review [--timeout S] [--base REF] [--input]` | Runs one read-only reviewer session over the bead text and the branch diff; prints findings. In a box the session's own tool reviews, run by the host (`dwarf/README.md`, "A session in a box"); `--input` prints what it is given and starts nobody. |
 | `test [-p <crate>]… [args]` | Runs tests with `cargo nextest` under the test sandbox; with no target flag, the unit tier. |
 
 Verbs bound to the session's own bead (refused without `SPIRA_WORK_BEAD_ID`):

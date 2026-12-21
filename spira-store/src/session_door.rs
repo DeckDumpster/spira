@@ -94,16 +94,17 @@ pub struct DoorAnswer {
     pub err: String,
 }
 
-/// Answers `work checks`, given the arguments after the verb. The service never sees the request.
-pub type AnswerChecks = Box<dyn Fn(&[String]) -> DoorAnswer + Send + Sync>;
+/// Answers `work checks` and `work review`, given the verb and the arguments after it. The service
+/// never sees the request.
+pub type AnswerHere = Box<dyn Fn(&str, &[String]) -> DoorAnswer + Send + Sync>;
 
-const CHECKS: &str = "checks";
+const ANSWERED_HERE: [&str; 2] = ["checks", "review"];
 const ASK_FLAGS: [&str; 2] = ["--ask-attempt", "--ask-id"];
 
 struct Shared {
     binding: Binding,
     before_submit: Option<BeforeSubmit>,
-    checks: Option<AnswerChecks>,
+    checks: Option<AnswerHere>,
     upstream: PathBuf,
     shut: Arc<AtomicBool>,
     made: Mutex<BTreeSet<String>>,
@@ -124,7 +125,7 @@ impl SessionDoor {
         upstream: &Path,
         binding: Binding,
         before_submit: Option<BeforeSubmit>,
-        checks: Option<AnswerChecks>,
+        checks: Option<AnswerHere>,
     ) -> Result<SessionDoor, String> {
         Self::open_asking(path, upstream, binding, before_submit, checks, None)
     }
@@ -136,7 +137,7 @@ impl SessionDoor {
         upstream: &Path,
         binding: Binding,
         before_submit: Option<BeforeSubmit>,
-        checks: Option<AnswerChecks>,
+        checks: Option<AnswerHere>,
         asks: Option<PathBuf>,
     ) -> Result<SessionDoor, String> {
         if let Some(dir) = path.parent() {
@@ -267,8 +268,8 @@ fn relay(shared: &Shared, client: UnixStream) {
     }
     let mut request = request;
     if let (Some(answer), [work, _, verb, args @ ..]) = (&shared.checks, request.argv.as_slice()) {
-        if work == "work" && verb == CHECKS {
-            let a = answer(args);
+        if work == "work" && ANSWERED_HERE.contains(&verb.as_str()) {
+            let a = answer(verb, args);
             let head = serde_json::json!({
                 "exit_code": a.code, "len": a.out.len(), "err_len": a.err.len()
             });
@@ -476,12 +477,14 @@ fn judge(shared: &Shared, argv: &[String]) -> Result<(), String> {
             _ => Err("only `work-request show <id>` is open to a session".into()),
         },
         Some("work") => match &argv[1..] {
-            [slot, verb, ..] if shared.checks.is_some() && verb == CHECKS => {
+            [slot, verb, ..]
+                if shared.checks.is_some() && ANSWERED_HERE.contains(&verb.as_str()) =>
+            {
                 if slot.eq_ignore_ascii_case(&b.item) {
                     Ok(())
                 } else {
                     Err(format!(
-                        "`work checks` names {slot}, which is not this session's item"
+                        "`work {verb}` names {slot}, which is not this session's item"
                     ))
                 }
             }
@@ -1008,7 +1011,7 @@ mod tests {
 
     #[test_id(tk4zp6r)]
     #[test]
-    fn work_checks_is_answered_by_the_door_for_its_own_item_alone_and_never_relayed() {
+    fn work_checks_and_review_are_answered_by_the_door_for_its_own_item_alone_and_never_relayed() {
         let dir = testkit::TempDir::new("door-checks");
         let path = dir.join("door.sock");
         let _door = SessionDoor::open_with(
@@ -1020,24 +1023,30 @@ mod tests {
                 is_item_id: Box::new(|s| s.starts_with("sp-")),
             },
             None,
-            Some(Box::new(|args| DoorAnswer {
+            Some(Box::new(|verb, args| DoorAnswer {
                 code: 3,
-                out: format!("ran {args:?}"),
+                out: format!("ran {verb} {args:?}"),
                 err: "failed: a".into(),
             })),
         )
         .unwrap();
-        let ask = |item: &str| {
-            let argv = ["work", item, "checks", "--uncommitted", "f"].map(String::from);
+        let ask = |item: &str, verb: &str| {
+            let argv = ["work", item, verb, "--uncommitted", "f"].map(String::from);
             let stream = crate::lc_call::connect_within(&path, DEADLINE).unwrap();
             crate::lc_call::exchange_once(stream, &argv, None).unwrap()
         };
-        let own = ask("sp-x");
-        assert_eq!(
-            (own.code, own.out.as_str(), own.err.as_str()),
-            (3, "ran [\"--uncommitted\", \"f\"]", "failed: a")
-        );
-        let other = ask("sp-y");
+        for verb in ["checks", "review"] {
+            let own = ask("sp-x", verb);
+            assert_eq!(
+                (own.code, own.out, own.err.as_str()),
+                (
+                    3,
+                    format!("ran {verb} [\"--uncommitted\", \"f\"]"),
+                    "failed: a"
+                )
+            );
+        }
+        let other = ask("sp-y", "checks");
         assert_eq!(other.code, REFUSED);
         assert!(
             other.out.contains("not this session's item"),

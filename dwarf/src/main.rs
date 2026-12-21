@@ -48,6 +48,7 @@ const SUBCOMMANDS: &[(&str, Subcommand)] = &[
     ("convert-logs", run_convert_logs),
     ("ship-files", run_ship_files),
     ("ship-pass", run_ship_pass),
+    ("box-drill", dwarf::drill::main),
     ("lake-classes", run_lake_classes),
 ];
 

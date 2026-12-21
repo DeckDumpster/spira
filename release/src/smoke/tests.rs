@@ -33,6 +33,8 @@ struct Fake {
     /// Whether the executor kept the record of a session that ran, which a refused `prepare` does not.
     executor_ran: bool,
     filed: Cell<u32>,
+    /// What `dwarf box-drill` says: (exit, stdout).
+    drill: (i32, &'static str),
 }
 
 const EXECUTOR_ITEM: &str = "sp-exec456";
@@ -71,6 +73,7 @@ impl Fake {
             executor_lands: true,
             executor_ran: true,
             filed: Cell::new(0),
+            drill: (0, "work prime: ran\n"),
         }
     }
 
@@ -149,6 +152,7 @@ impl Fake {
                 if self.executor_lands { format!("{EXECUTOR_ITEM}: probe\n") } else { String::new() }
             )),
             ("find", [dir, ..]) if dir.ends_with("executor-state/attempts") && args.contains(&"started") => ok(if self.executor_ran { "x/started\n" } else { "" }),
+            ("dwarf", ["box-drill", "--stand-in", ..]) => Out::stdout(self.drill.0, self.drill.1),
             _ => ok(""),
         }
     }
@@ -278,6 +282,26 @@ fn a_run_where_every_step_succeeds_is_pass_and_exits_0() {
     assert!(
         row.starts_with("smoke-repo | ") && row.contains("| push | origin/main |"),
         "{row}"
+    );
+}
+
+#[test_id(tsmbx7d)]
+#[test]
+fn a_box_that_refuses_a_command_fails_acceptance_naming_it_and_its_text() {
+    let root = TempDir::new("smoke-drill");
+    let f = Fake {
+        drill: (
+            1,
+            "work prime: ran\nwork review: refused: no config registry\n",
+        ),
+        ..Fake::new()
+    };
+    let v = run(&f, &opts(&root)).unwrap();
+    let t = text(&v);
+    assert_eq!((v.fail, v.code()), (1, 1), "{t}");
+    assert!(
+        t.contains("FAIL  box drill: work review: refused: no config registry"),
+        "{t}"
     );
 }
 

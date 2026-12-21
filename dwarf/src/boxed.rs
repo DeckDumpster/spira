@@ -19,9 +19,10 @@ use serde::{Deserialize, Serialize};
 use spira_config::bounded::bounded_for;
 use spira_provider_sdk::env_names;
 use spira_store::session_door::{
-    AnswerChecks, BeforeSubmit, Binding, DoorAnswer, SessionDoor, SubmitStep,
+    AnswerHere, BeforeSubmit, Binding, DoorAnswer, SessionDoor, SubmitStep,
 };
 
+use crate::box_review::{self, Reviewer};
 use crate::session::{self, SessionClock, SessionSpec, Stop};
 
 use system_paths::boxed::{
@@ -74,6 +75,20 @@ pub struct BoxSpec {
     /// A host program that speaks to the tool in the box over its own stdin and stdout: the
     /// engine's command line is appended to it. Empty, the engine is the session's process.
     pub outer: Vec<String>,
+    /// The work tree is mounted read-only, nothing comes back from the box and `work` has no door.
+    pub read_only: bool,
+    /// Who `work review` in this box asks.
+    pub reviewer: Option<Reviewer>,
+}
+
+impl BoxSpec {
+    /// What the box's container is named and labelled by.
+    fn key(&self) -> String {
+        match self.read_only {
+            true => format!("{}-review", self.bead),
+            false => self.bead.clone(),
+        }
+    }
 }
 
 /// What [`crate::boxed_init`] reads, root-only, from inside.
@@ -86,6 +101,9 @@ pub struct Inside {
     pub uid: u32,
     /// What under the work tree is mounted read-only, so is nobody's to be handed.
     pub read_only: Vec<PathBuf>,
+    /// The work tree is mounted read-only: nothing is handed over or given back.
+    #[serde(default)]
+    pub sealed: bool,
     /// Loopback listeners: address, port, and the socket each is forwarded to.
     pub listen: Vec<(String, u16, String)>,
 }
@@ -502,12 +520,14 @@ impl Prepared {
         if rootless != "true" {
             return Err("podman is not rootless".to_string());
         }
-        remove_stale(&bx.bead)?;
+        remove_stale(&bx.key())?;
         let work_mode = std::fs::metadata(&tree.work)
             .map_err(|e| format!("{}: {e}", tree.work.display()))?
             .permissions()
             .mode();
-        if bx.state.exists() {
+        if bx.state.exists() && bx.read_only {
+            discard(&bx.state)?;
+        } else if bx.state.exists() {
             clear_left(&tree, &bx.state, &spec.log)?;
         }
         let mut p = Prepared {
@@ -561,13 +581,15 @@ impl Prepared {
         lay_rootfs(&root, &mounts)?;
         lay_etc(&root, &self.bx)?;
 
-        self.door = Some(door(
-            spec,
-            &self.bx,
-            self.tree.clone(),
-            host.work.clone(),
-            toolbox(&host),
-        )?);
+        if !self.bx.read_only {
+            self.door = Some(door(
+                spec,
+                &self.bx,
+                self.tree.clone(),
+                host.work.clone(),
+                toolbox(&host),
+            )?);
+        }
         let (relays, listen, hosts) = relays(&self.bx)?;
         self.relays = Some(relays);
         put(&root.join("etc/hosts"), &hosts)?;
@@ -575,7 +597,7 @@ impl Prepared {
         let inside = inside(spec, &self.bx, &host, &self.tree, listen);
         let inside = serde_json::to_string(&inside).map_err(|e| e.to_string())?;
         put(&state.join("status/box.json"), &inside)?;
-        self.args = engine_args(&self.bx.bead, mounts, &root)?;
+        self.args = engine_args(&self.bx.key(), mounts, &root)?;
         Ok(())
     }
 
@@ -741,7 +763,7 @@ fn mounts(tree: &Tree, bx: &BoxSpec, host: &HostTools) -> Result<Mounts, String>
             "ro",
         );
     }
-    m.add(&tree.work, WORK, "rw");
+    m.add(&tree.work, WORK, if bx.read_only { "ro" } else { "rw" });
     m.add(&bx.state.join("dotgit"), WORK_DOTGIT, "ro");
     m.add(&bx.state.join("git"), GIT, "rw");
     m.add(&tree.common.join("objects"), OBJECTS, "ro");
@@ -878,11 +900,33 @@ fn lay_etc(root: &Path, bx: &BoxSpec) -> Result<(), String> {
     put(&root.join("etc/gitconfig"), "[safe]\n\tdirectory = *\n")?;
     put(
         &root.join(CONFIG.trim_start_matches('/')),
-        &format!(
-            "[spira]\ninstance = \"prod\"\nid_prefix = {}\nlc_socket = \"{RUN}/lc.sock\"\n",
-            serde_json::json!(bx.id_prefix)
-        ),
+        &box_config(&bx.id_prefix, spira_config::process::cfg),
     )
+}
+
+/// The host's keys `work test` reads in the box; with one undeclared there, it refuses.
+const TEST_KEYS: [&str; 5] = [
+    spira_config::unit_tier::COMPILE_HANG_KEY,
+    "SPIRA_UNIT_TEST_DEADLINE_SECS",
+    "SPIRA_UNIT_TEST_DEADLINE_PERIODS",
+    "SPIRA_INTEGRATION_TEST_DEADLINE_SECS",
+    "SPIRA_INTEGRATION_TEST_DEADLINE_PERIODS",
+];
+
+fn box_config(id_prefix: &str, get: impl Fn(&str) -> Result<String, String>) -> String {
+    let mut text = format!(
+        "[spira]\ninstance = \"prod\"\nid_prefix = {}\nlc_socket = \"{RUN}/lc.sock\"\n",
+        serde_json::json!(id_prefix)
+    );
+    for key in TEST_KEYS {
+        if let Some(n) = get(key).ok().and_then(|v| v.trim().parse::<u64>().ok()) {
+            text.push_str(&format!(
+                "{} = {n}\n",
+                spira_config::registry::field_of(key)
+            ));
+        }
+    }
+    text
 }
 
 type Listen = Vec<(String, u16, String)>;
@@ -1012,10 +1056,15 @@ fn door(
             Err(e) => SubmitStep::Refused(e),
         }
     });
-    let checks: AnswerChecks = Box::new(move |asked| {
-        let mut args = vec!["checks", "--confined"];
+    let (session, session_box) = (spec.clone(), bx.clone());
+    let answers: AnswerHere = Box::new(move |verb, asked| {
+        let host: &[&str] = match verb {
+            "review" => &["review", "--input"],
+            _ => &["checks", "--confined"],
+        };
+        let mut args = host.to_vec();
         args.extend(asked.iter().map(String::as_str));
-        match on_host(&args) {
+        let ran = match on_host(&args) {
             Ok(o) => DoorAnswer {
                 code: o.status.code().unwrap_or(2),
                 out: String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -1024,7 +1073,23 @@ fn door(
             Err(why) => DoorAnswer {
                 code: 2,
                 out: String::new(),
-                err: format!("work checks: {why}\n"),
+                err: format!("work {verb}: {why}\n"),
+            },
+        };
+        if verb != "review" || ran.code != 0 {
+            return ran;
+        }
+        let secs = box_review::timeout_secs(asked);
+        match box_review::run(&session, &session_box, &ran.out, secs) {
+            Ok(findings) => DoorAnswer {
+                code: 0,
+                out: format!("{findings}\n"),
+                err: ran.err,
+            },
+            Err(why) => DoorAnswer {
+                code: 3,
+                out: String::new(),
+                err: format!("work review: {why}\n"),
             },
         }
     });
@@ -1041,7 +1106,7 @@ fn door(
             is_item_id: Box::new(move |s| bead::looks_like_bead_id(&prefix, s)),
         },
         Some(fences),
-        Some(checks),
+        Some(answers),
         asks,
     )
 }
@@ -1162,6 +1227,7 @@ fn inside(
         tool_env,
         command_env: common,
         uid: bx.command_uid,
+        sealed: bx.read_only,
         read_only: std::iter::once(PathBuf::from(WORK_DOTGIT))
             .chain(
                 AGY_WORK_CONFIG
@@ -1221,11 +1287,17 @@ impl Drop for Prepared {
         let note = |why: String| session::note(&self.log, &format!("box: {why}"));
         if let Err(why) = call(
             "podman",
-            &["rm", "-f", "--ignore", "-t", "0", &name_of(&self.bx.bead)],
+            &["rm", "-f", "--ignore", "-t", "0", &name_of(&self.bx.key())],
         ) {
             note(why);
         }
         drop((self.relays.take(), self.door.take()));
+        if self.bx.read_only {
+            if let Err(why) = discard(&self.bx.state) {
+                note(why);
+            }
+            return;
+        }
         let private = self.bx.state.join("git");
         if private.is_dir() {
             if let Err(why) = give_back(&[&self.tree.work, &self.bx.state]) {
@@ -1260,6 +1332,12 @@ fn give_back(paths: &[&Path]) -> Result<(), String> {
     let mut args = vec!["unshare", "chown", "-Rh", "0:0"];
     args.extend(shown.iter().map(String::as_str));
     call("podman", &args).map(drop)
+}
+
+/// Removes a read-only box's scratch directory, which holds nothing to bring over.
+fn discard(state: &Path) -> Result<(), String> {
+    give_back(&[state])?;
+    std::fs::remove_dir_all(state).map_err(|e| format!("cannot remove {}: {e}", state.display()))
 }
 
 /// A box an earlier session of this item left behind.
@@ -1316,6 +1394,19 @@ mod tests {
     }
 
     const SHA: &str = "0123456789012345678901234567890123456789";
+
+    #[test_id(tbx7c2q)]
+    #[test]
+    fn the_boxs_config_carries_the_hosts_test_deadlines_and_nothing_it_cannot_read() {
+        let text = box_config("sp", |k| match k {
+            "SPIRA_UNIT_TEST_DEADLINE_SECS" => Ok("7".to_string()),
+            "SPIRA_UNIT_TEST_DEADLINE_PERIODS" => Err("unset".to_string()),
+            _ => Ok("9".to_string()),
+        });
+        assert!(text.contains("unit_test_deadline_secs = 7\n"), "{text}");
+        assert!(text.contains("testenv_build_hang_secs = 9\n"), "{text}");
+        assert!(!text.contains("unit_test_deadline_periods"), "{text}");
+    }
 
     #[test_id(tbito41)]
     #[test]

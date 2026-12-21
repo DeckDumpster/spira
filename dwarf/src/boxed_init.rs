@@ -40,7 +40,7 @@ pub fn dispatch() -> Option<i32> {
     }
     match args.get(1)?.to_str()? {
         "box-init" => Some(init()),
-        "box-probe" => Some(probe()),
+        "box-probe" => Some(probe(args.get(2).is_none())),
         "box-hook" => Some(hook()),
         "box-resume" => Some(resume()),
         "box-signal" => Some(signal_all(args.get(2)?.to_str()?)),
@@ -230,12 +230,16 @@ fn leads_to(path: &str) -> Option<PathBuf> {
     follow(Path::new(path))
 }
 
-/// Run as the second user: the sign-in must be closed to it and the work tree open.
-fn probe() -> i32 {
+/// Run as the second user: the sign-in must be closed to it and the work tree open, unless the
+/// box is read-only.
+fn probe(writes: bool) -> i32 {
     let denied = |p: &str| matches!(std::fs::read_dir(p), Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied);
     if !denied(SIGNIN) {
         eprintln!("the second user can read the sign-in");
         return 1;
+    }
+    if !writes {
+        return 0;
     }
     let written = Path::new(WORK).join(format!(".box-probe-{}", std::process::id()));
     if let Err(e) = std::fs::write(&written, "").and_then(|()| std::fs::remove_file(&written)) {
@@ -322,10 +326,13 @@ fn set_up(inside: &Inside) -> Result<(), String> {
     if uid == 0 {
         return Err(second("is the tool's own user".to_string()));
     }
-    hand_over(uid, &inside.read_only)
-        .map_err(|e| second(format!("cannot be given the work tree: {e}")))?;
+    if !inside.sealed {
+        hand_over(uid, &inside.read_only)
+            .map_err(|e| second(format!("cannot be given the work tree: {e}")))?;
+    }
     let proof = Command::new(INIT)
         .arg("box-probe")
+        .args(inside.sealed.then_some("sealed"))
         .uid(uid)
         .gid(uid)
         .counted()
@@ -376,7 +383,10 @@ fn init() -> i32 {
     // SAFETY: from PID 1, -1 is every other process in the box and no other.
     unsafe { libc::kill(-1, libc::SIGKILL) };
     // Here as well as on the host: a box whose dwarf is gone has nobody else to do it.
-    if let Err(e) = give_back(&inside.read_only) {
+    if let Some(e) = (!inside.sealed)
+        .then(|| give_back(&inside.read_only).err())
+        .flatten()
+    {
         eprintln!("box: cannot give the work tree back: {e}");
     }
     code
