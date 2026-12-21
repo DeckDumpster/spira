@@ -1,0 +1,1 @@
+removed = ["spira.transitions_period", "spira.transitions_heartbeat_bound", "spira.land_stale"]

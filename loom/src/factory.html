@@ -138,7 +138,7 @@ const G = { LANEW: 4, BW: 88, SW: 112, NH: 92, GUT: 34, STREET: 30, TR: 6, RET: 
 const EDGE = { flow: "#56657a", back: "#8a76b0", signal: "#6b7685", dead: "#3b4452", stall: "#ff6b6d" };
 const MIN_SCALE = 0.72;
 
-function dur(s) { // watch.transitions' own format
+function dur(s) {
   if (s == null) return "–";
   s = Math.max(0, Math.round(s));
   if (s < 60) return s + "s";

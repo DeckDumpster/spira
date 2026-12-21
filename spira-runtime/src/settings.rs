@@ -172,7 +172,6 @@ impl Settings {
             );
         }
         let world = World {
-            control_socket: host.control_socket.clone(),
             proc_dir: PathBuf::from(system_paths::PROC),
             queue_dir: PathBuf::from(get("SPIRA_QUEUE_DIR")?),
             repo_map: PathBuf::from(get("SPIRA_REPO_MAP")?),
@@ -188,9 +187,6 @@ impl Settings {
             metrics_endpoint: host.metrics_endpoint.clone(),
             scope_label: get("SPIRA_SCOPE_LABEL")?,
             export_bin: "tsd-lifecycle-export".into(),
-            host_slot_dir: Some(get("SPIRA_ROUND_VM_STATE_DIR")?)
-                .filter(|d| !d.trim().is_empty())
-                .map(PathBuf::from),
             batches_on_store: match get("SPIRA_LC_LIFECYCLE_ON_STORE")?.trim() {
                 "0" => false,
                 "1" => true,

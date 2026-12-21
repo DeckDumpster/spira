@@ -10,7 +10,7 @@
 //! A stall whose every waiting bead is held back by a prerequisite (its row's `blocked_by`, or the
 //! batcher's refusal) that is itself WORKING, SUBMITTED, CERTIFIED or IN_DELIVERY is a dependency
 //! wait: no incident, one report per episode, and the row's `waiting_on`. The rule is
-//! [`dependency`], shared with `watch.transitions`; a waiting bead with no live blocker
+//! [`dependency`]; a waiting bead with no live blocker
 //! (an idle prerequisite, or none) files as any stall, naming the oldest bead's prerequisite.
 //!
 //! One per-repo condition pages and stops nothing: a round that passed and

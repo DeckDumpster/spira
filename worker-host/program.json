@@ -46,7 +46,6 @@
     "sentinel-pass.stop_holder",
     "sentinel-pass.stop_doomed",
     "sentinel-pass.landing_start",
-    "sentinel-pass.ask",
     "sentinel-pass.incident_event",
     "sentinel-pass.reflect",
     "sentinel-pass.alarm",

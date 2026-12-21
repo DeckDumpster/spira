@@ -65,8 +65,7 @@ pub struct Env {
     pub publish_kept: crate::publish::Kept,
     pub repo_map: PathBuf,
     pub home_repo: String,
-    /// The world the throughput and transitions watchers read, with the run-volume reads they
-    /// keep between passes, for the life of the program.
+    /// The world the throughput watcher reads.
     pub alerted: crate::alerted::Alerted,
 }
 
@@ -94,12 +93,8 @@ impl Env {
             repo_map: repo_map.clone(),
             home_repo: home_repo.clone(),
             lc_socket: lc_socket.clone(),
-            control_socket: PathBuf::from(cfg("SPIRA_RUNTIME_SOCKET")?),
             metrics_endpoint: spira_config::process::metrics_endpoint(),
             batches_on_store,
-            host_slot_dir: Some(cfg("SPIRA_ROUND_VM_STATE_DIR")?)
-                .filter(|d| !d.trim().is_empty())
-                .map(PathBuf::from),
             ..Default::default()
         };
         Ok(Env {

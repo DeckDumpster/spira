@@ -1,5 +1,5 @@
 //! `dwell`: how long work has waited at each lifecycle state, read in the store, for the
-//! runtime's `watch.transitions`. One snapshot answers both halves:
+//! factory page's waits. One snapshot answers both halves:
 //!
 //! - **beads**: every record in a working state (READY through REWORK; not OPEN, not terminal),
 //!   with its repo, the time it entered its state (`since`), and, while an ask holds it, when
@@ -711,7 +711,7 @@ impl<B: Backend> Store<B> {
 #[cfg(test)]
 mod tests;
 
-/// The widest window any caller of the audit index asks: the transitions task's, from the same
+/// The widest window any caller of the audit index asks: the factory page's, from the same
 /// bounds it reads, and the lifecycle section's lookback, which reaches further back by the
 /// time the world was halted. An unreadable run directory leaves the two-day window.
 pub fn warm_window_s(

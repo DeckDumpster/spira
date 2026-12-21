@@ -363,7 +363,7 @@ replaces it and records who acted.
 
 ## Releases
 
-A Home repository whose runtime is managed apart (its provider code has its own artifact) sets `spira.home_repo_ships_release` to `false`: no landing or refresh then builds, verifies or activates a release, `skew`, `watch.skew`, `watch.transitions` and main-health judge no Home landing against the runtime, an `item-live` duty is due when its item is `LANDED`, and the install preflight does not measure release currency. The runtime then changes only by `release import <tarball>`, `release verify <sha>` and `release activate <sha>`; `deploy.sh` is not that path.
+A Home repository whose runtime is managed apart (its provider code has its own artifact) sets `spira.home_repo_ships_release` to `false`: no landing or refresh then builds, verifies or activates a release, `skew`, `watch.skew`, the factory page and main-health judge no Home landing against the runtime, an `item-live` duty is due when its item is `LANDED`, and the install preflight does not measure release currency. The runtime then changes only by `release import <tarball>`, `release verify <sha>` and `release activate <sha>`; `deploy.sh` is not that path.
 
 **To see what is running:** `release status [--json]` prints the current and previous release, and
 `RUNNING UNLANDED <sha>: <reason>` while a hotfix stands.

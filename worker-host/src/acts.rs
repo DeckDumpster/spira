@@ -1,7 +1,6 @@
 //! What the sentinel's deciders ask a host program to run, one function for each effect: the
 //! alarm and condition bookkeeping, the queue throttle's stamp, the unit starts and restarts, the
-//! landing leg and the reflect leg, and the questions to the Concierge. A runner
-//! is handed where the host's run directory, store socket and unit manager are, never a task.
+//! landing leg and the reflect leg. A runner is handed where the host's run directory, store socket and unit manager are, never a task.
 
 use std::path::Path;
 
@@ -23,7 +22,6 @@ pub const CONTENT_LABEL: &str = "sentinel-pass.content_label";
 pub const STOP_HOLDER: &str = "sentinel-pass.stop_holder";
 pub const STOP_DOOMED: &str = "sentinel-pass.stop_doomed";
 pub const LANDING_START: &str = "sentinel-pass.landing_start";
-pub const ASK: &str = "sentinel-pass.ask";
 pub const INCIDENT_EVENT: &str = "sentinel-pass.incident_event";
 pub const REFLECT: &str = "sentinel-pass.reflect";
 pub const ALARM: &str = deciders::sentinel_wire::ALARM;
@@ -104,26 +102,6 @@ pub fn content_label(site: &Site, input: &str) -> Result<String, String> {
         &client(site, STORE_MS),
         &["content", "label", op, &w.id, &w.label],
     )
-}
-
-/// `sentinel-pass.ask`: one question to the Concierge, in-process over the mail library.
-/// `subject`, `text` (the body), `cause` (the default) and `id` (the bead it is about).
-pub fn ask(input: &str) -> Result<String, String> {
-    let w = write_of(input, ASK)?;
-    sentinel::ask::send(&concierge_question(&w)).map(|()| w.subject.clone())
-}
-
-fn concierge_question(w: &Write) -> sentinel::ask::Mail<'_> {
-    sentinel::ask::Mail {
-        mailbox: "concierge",
-        from: "Sentinel <sentinel@spira>",
-        subject: &w.subject,
-        kind: "question",
-        default: &w.cause,
-        body: &w.text,
-        bead: &w.id,
-        own_dedup: true,
-    }
 }
 
 /// `sentinel-pass.incident_event`: one `events.log` line, in-process; fails if it is not written.
@@ -518,13 +496,11 @@ mod tests {
     #[test]
     fn the_landing_start_decider_requests_the_unit_this_runner_starts_and_wakes_on_its_end() {
         use ::decider::Decider;
-        use deciders::{landing_stale, landing_start};
+        use deciders::landing_start;
         assert_eq!(landing_start::START, LANDING_START);
         assert_eq!(landing_start::UNIT, "spira-landing");
-        assert_eq!(landing_stale::ASK, ASK);
         let ended = [spira_pub::units::topic(LANDING_RUN_UNIT)];
         assert_eq!(landing_start::Decide::TOPICS, ended);
-        assert_eq!(landing_stale::Decide::TOPICS, ended);
     }
 
     #[test_id(trz692x)]

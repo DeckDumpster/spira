@@ -1,4 +1,4 @@
-//! The one rule for "waiting on a live dependency", shared by `watch.transitions` and
+//! The one rule for "waiting on a live dependency", shared by
 //! `watch.throughput`: a bead with an unlanded prerequisite is waiting, not stalled, only while
 //! that prerequisite is itself being worked. A prerequisite sitting idle or under a hold, or one
 //! whose state is unknown, is not a reason to stay quiet.

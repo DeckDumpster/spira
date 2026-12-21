@@ -388,4 +388,7 @@ pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[
     RetiredKey { key: "bdi_capped", bead: "sp-ht1e9o" },
     RetiredKey { key: "bdi_max_ratio", bead: "sp-ht1e9o" },
     RetiredKey { key: "bdi_sysfs", bead: "sp-ht1e9o" },
+    RetiredKey { key: "transitions_period", bead: "sp-95nmg3" },
+    RetiredKey { key: "transitions_heartbeat_bound", bead: "sp-95nmg3" },
+    RetiredKey { key: "land_stale", bead: "sp-95nmg3" },
 ];

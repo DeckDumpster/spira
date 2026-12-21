@@ -1924,24 +1924,23 @@ fn with_the_broker_stopped_an_activation_succeeds_as_before() {
 #[cfg(feature = "integration")]
 #[test_id(ttkzrbi)]
 #[test]
-fn activation_clears_the_conditions_publish_backlog_still_holds_and_no_other() {
+fn activation_clears_the_conditions_deleted_rows_still_hold_and_no_other() {
     let broker = testkit::broker::Broker::up();
     let seeded: Vec<_> = [
         ("watch/publish-backlog/spira", "{}"),
-        ("watch/publish-backlog/other", "{}"),
+        ("watch/transitions/all", "{}"),
         ("watch/bead-sweep/sp-1", "{}"),
     ]
     .map(|(t, v)| (t.to_string(), v.to_string()))
     .to_vec();
     testkit::broker::retain(broker.socket(), &seeded);
-    assert_eq!(
-        broker.retained("watch/publish-backlog/#").len(),
-        2,
-        "planted"
-    );
+    for filter in ["watch/publish-backlog/#", "watch/transitions/#"] {
+        assert_eq!(broker.retained(filter).len(), 1, "{filter} planted");
+    }
     let w = world_with_a_broker_on_a("sock/b.sock");
     activate_publishing(&w, &broker_running(&w), B, broker.socket()).unwrap();
     assert_eq!(broker.retained("watch/publish-backlog/#"), vec![]);
+    assert_eq!(broker.retained("watch/transitions/#"), vec![]);
     assert_eq!(broker.retained("watch/bead-sweep/#").len(), 1);
 }
 
