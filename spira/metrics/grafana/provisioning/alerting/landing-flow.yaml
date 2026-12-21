@@ -30,7 +30,7 @@ groups:
               conditions:
                 - evaluator: { type: gt, params: [0] }
         labels:
-          spira_page: "false"
+          spira_page: "true"
           spira_rule: spira-landing-stalled
           spira_escalate_after: 1h
         annotations:
