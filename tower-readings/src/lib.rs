@@ -1,5 +1,5 @@
 //! What the pipeline sweep reads and what it makes of it. A source program publishes the
-//! readings; the deciders turn them into one alarm each.
+//! readings; the deciders read them.
 
 #[cfg(test)]
 #[macro_use]
@@ -22,15 +22,11 @@ pub const PROGRAM: &str = "source-tower";
 pub mod fact {
     pub const FAILED_UNITS: &str = "sweep.failed-units";
     pub const DRAIN: &str = "sweep.drain";
-    pub const COUNTERS: &str = "sweep.counters";
-    pub const RELEASE: &str = "sweep.release";
-    pub const GATE: &str = "sweep.gate";
     pub const IDLE: &str = "sweep.idle";
 }
 
 /// The requests a decider makes of the outside, as the program names them.
 pub mod request {
-    pub const ALARM: &str = "source-tower.alarm";
     pub const CLEAR: &str = "source-tower.clear";
     pub const DRAIN_CHECK: &str = "source-tower.drain-check";
 }

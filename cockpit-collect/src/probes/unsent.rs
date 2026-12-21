@@ -24,7 +24,7 @@ pub fn unsent_keys(cfg: &Cfg) -> Kv {
 // ---------------------------------------------------------------------------------------
 // The unsent backlog: how many `spira/*` branches exist right now, across every repository,
 // classified into done/unadopted/orphan-work/round-branches/protected/batched-stranded/
-// batched-too-long/closed-stranded — and the oldest unsent branch's age.
+// closed-stranded — and the oldest unsent branch's age.
 // ---------------------------------------------------------------------------------------
 
 /// Answers when a delivering bead next turns stranded or delivering too long.
@@ -110,12 +110,6 @@ fn branch_backlog_section(out: &mut Kv, cfg: &Cfg) -> Option<i64> {
         out,
         "SP_BATCHED_STRANDED_AGES",
         t.batched_stranded_ages.join(" "),
-    );
-    push(out, "SP_BATCHED_TOO_LONG", t.batched_too_long.to_string());
-    super::push(
-        out,
-        "SP_BATCHED_TOO_LONG_NAMES",
-        t.batched_too_long_names.join(" "),
     );
     push(out, "SP_AWAITING_ROUND", t.awaiting_round.to_string());
     push_closed_stranded(out, t);
@@ -284,8 +278,6 @@ struct Tally {
     batched_stranded: usize,
     batched_stranded_names: Vec<String>,
     batched_stranded_ages: Vec<String>,
-    batched_too_long: usize,
-    batched_too_long_names: Vec<String>,
     closed_stranded: usize,
     closed_stranded_names: Vec<String>,
     closed_stranded_oldest: Option<i64>,
@@ -419,10 +411,6 @@ impl Tally {
                     if let Some(ep) = row.updated_at {
                         if ep > 0 {
                             self.turns_at(ep + batch_wait + 1, now);
-                        }
-                        if ep > 0 && (now - ep) > batch_wait {
-                            self.batched_too_long += 1;
-                            self.batched_too_long_names.push(id.to_string());
                         }
                     }
                 }
@@ -1540,7 +1528,7 @@ mod tests {
     // covers: UC-cockpit-observability-12
     #[test_id(tp9hjy4)]
     #[test]
-    fn a_batched_bead_outside_every_batch_is_stranded_and_one_waiting_past_the_wait_is_too_long() {
+    fn a_batched_bead_outside_every_batch_is_stranded() {
         let line = "spira/sp-bat 90000\n";
         let no_batch: Option<ForgeBatch> = Some(ForgeBatch::default());
         let stale = 100_000 - TEST_GRACE - 1;
@@ -1549,13 +1537,8 @@ mod tests {
             (t.batched_stranded, t.batched_stranded_names.as_slice()),
             (1, ["sp-bat".to_string()].as_slice())
         );
-        assert_eq!(t.batched_too_long, 1);
         let t = tally_of(line, &[("sp-bat", 100_000 - 5)], Some(&no_batch), 60);
-        assert_eq!(
-            (t.batched_stranded, t.batched_too_long),
-            (0, 0),
-            "inside the grace and the wait"
-        );
+        assert_eq!(t.batched_stranded, 0, "inside the grace");
         let member = Some(ForgeBatch {
             members: ["sp-bat".to_string()].into(),
         });

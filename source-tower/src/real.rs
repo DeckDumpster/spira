@@ -17,10 +17,6 @@ impl Host for Real {
         serde_json::to_string(&data).map_err(|e| e.to_string())
     }
 
-    fn alarm(&self, finding: &str) -> Result<String, String> {
-        watchtower::incident::alarm_said(finding)
-    }
-
     fn clear(&self, reference: &str) -> Result<String, String> {
         watchtower::incident::clear_said(reference)
     }

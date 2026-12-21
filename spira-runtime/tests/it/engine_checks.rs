@@ -226,7 +226,6 @@ fn each_row_that_lost_its_timer_is_woken_by_the_causes_it_decides_from() {
     }
     for (row, file) in [
         ("failed-unit", "world.halted"),
-        ("gate-silent", "world.draining"),
         ("idle-while-ready", "world.halted"),
     ] {
         let w = wake(row);

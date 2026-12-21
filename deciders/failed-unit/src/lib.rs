@@ -39,7 +39,7 @@ fn pass(d: &SweepData, now_ms: u64) -> Decision<()> {
     Decision {
         effects,
         carry: (),
-        next_wake_ms: alarm::next_wake_ms(&alarm::Carry::default(), d, now_ms, &[]),
+        next_wake_ms: alarm::next_wake_ms(d, now_ms),
     }
 }
 

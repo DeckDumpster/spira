@@ -1034,7 +1034,7 @@ fn a_retired_alarm_whose_clear_the_broker_refuses_is_cleared_at_the_next_activat
 
 #[test_id(tm1ac7c)]
 #[test]
-fn activation_on_the_shipped_list_clears_what_the_sweep_left_held_and_keeps_gate_silent() {
+fn activation_on_the_shipped_list_clears_what_the_sweep_left_held_and_keeps_an_unlisted_alarm() {
     let (broker, d) = (
         Broker::up(),
         testkit::TempDir::new("incident-retired-shipped"),
@@ -1044,7 +1044,7 @@ fn activation_on_the_shipped_list_clears_what_the_sweep_left_held_and_keeps_gate
     for reference in [
         "incident:hel-oldest-unsent",
         "incident:idle-while-ready:builder",
-        "incident:gate-silent",
+        "incident:kept-example",
     ] {
         activated.raise(reference);
     }
@@ -1053,7 +1053,7 @@ fn activation_on_the_shipped_list_clears_what_the_sweep_left_held_and_keeps_gate
     let out = activated.clear_retired();
 
     assert!(out.status.success(), "{out:?}");
-    assert_eq!(activated.held(), ["incident:gate-silent"]);
+    assert_eq!(activated.held(), ["incident:kept-example"]);
 }
 
 #[test_id(tniokxv)]

@@ -14,3 +14,6 @@ incident:slow-query
 incident:lifecycle-rowless-beads
 incident:deploy-fault:*
 incident:queue-throttle-stall
+incident:queue-batched-too-long
+incident:gate-silent
+incident:hotfix-*
