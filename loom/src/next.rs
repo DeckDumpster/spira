@@ -660,7 +660,7 @@ fn rounds(p: &Page) -> String {
 
 fn dwarves(p: &Page) -> String {
     let v = p.view;
-    let mut b = format!("<h2>Dwarves <span class=dim>{} of {} · {} working bead{} · <a href=\"/dwarves\">detail ›</a></span></h2>", crate::now::dwarves(p.snap), v.ceiling, v.working, if v.working == 1 { "" } else { "s" });
+    let mut b = format!("<h2>Dwarves <span class=dim>{} of {} · {} working bead{} · <a href=\"/dwarves\">detail ›</a></span>{}</h2>", crate::now::dwarves(p.snap), v.ceiling, v.working, if v.working == 1 { "" } else { "s" }, all_repos(v));
     if v.now_items.is_empty() {
         b.push_str(&plain("<span class=\"small dim\">no dwarf is live</span>"));
     }
@@ -804,9 +804,12 @@ fn below(p: &Page) -> String {
             let rows: String = v
                 .decide
                 .iter()
-                .map(|i| {
-                    let mark = if i.repo.is_empty() { no_repo(v) } else { "" };
-                    format!("{}{mark}", item_row(i))
+                .map(|i| match v.narrowed {
+                    Some(_) if i.repo.is_empty() => item_row(&Item {
+                        repo: "[no repo]".into(),
+                        ..i.clone()
+                    }),
+                    _ => item_row(i),
                 })
                 .collect();
             b.push_str(&fold("asks", v.narrowed.is_some(), &format!("<span class=n>{}</span><span class=k>questions for you</span><span class=\"small dim\">answer in chat or mail</span>", v.decide.len()), &rows))
