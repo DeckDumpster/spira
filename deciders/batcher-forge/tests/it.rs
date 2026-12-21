@@ -111,7 +111,7 @@ fn rig(store: &LcStore) -> TaskRig {
         .double(bf::OBSERVE, world)
         .double(bf::FETCH, |_| Ok("{}".into()))
         .double(bf::ASSEMBLE, assembled)
-        .double(bf::BATCH_OPEN, |_| Ok("{}".into()))
+        .double(bf::BATCH_OPEN, |_| Ok(r#"{"moved":["sp-one"]}"#.into()))
         .double(bf::VERDICT_WRITE, |_| Ok("{}".into()))
 }
 

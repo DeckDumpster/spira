@@ -190,7 +190,7 @@ pub fn open_pr(env: &io::Env, repo: &io::Repo, leg: &Leg) -> Result<Opened, Stri
     })
 }
 
-/// Mails the Concierge the refusal that holds a batch of these members.
+/// Mails the Concierge why a batch of these members is not open.
 pub fn tell(env: &mail::env::Env, input: &str) -> Result<String, String> {
     let leg = leg(bf::TELL, input)?;
     let members: Vec<String> = leg
@@ -199,9 +199,21 @@ pub fn tell(env: &mail::env::Env, input: &str) -> Result<String, String> {
         .map(|(id, tip)| format!("- {id} at {tip}"))
         .collect();
     let subject = format!("BATCHER: {} cannot open its batch", leg.repo);
+    let (said, next) = if leg.retried {
+        (
+            "could not be opened",
+            "The open is tried again on this round, and the batch opens by itself once the cause \
+             is gone. It is cut again when its members, their tips or the base change. This error \
+             is not sent again until a batch has opened.",
+        )
+    } else {
+        (
+            "is refused",
+            "It is tried again when its members, their tips or the base change.",
+        )
+    };
     let body = format!(
-        "## Note\nThe batch of {} is refused: {}\n\nMembers:\n{}\n\nIt is tried again when \
-         its members, their tips or the base change.\n",
+        "## Note\nThe batch of {} {said}: {}\n\nMembers:\n{}\n\n{next}\n",
         leg.repo,
         leg.why,
         members.join("\n")
@@ -221,6 +233,14 @@ pub fn tell(env: &mail::env::Env, input: &str) -> Result<String, String> {
     };
     let bd = mail::bead::BdCli { conn_retries: 1 };
     mail::cmds::send(&bd, env, &args, body).map(|o| o.delivered_path.display().to_string())
+}
+
+/// The repository's batcher condition: raised with the leg's `why`, cleared when that is empty.
+pub fn condition(p: &Ports, input: &str) -> Result<String, String> {
+    let (env, leg) = ((p.env)()?, leg(bf::CONDITION, input)?);
+    let why = Some(leg.why.as_str()).filter(|w| !w.is_empty());
+    io::lc_batcher_condition(&env, &leg.repo, why)?;
+    Ok("{}".into())
 }
 
 pub fn verdict_write(p: &Ports, input: &str) -> Result<String, String> {

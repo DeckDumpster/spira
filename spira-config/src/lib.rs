@@ -40,6 +40,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub mod amendment;
+pub mod batcher_condition;
 mod retired_keys;
 pub use retired_keys::RETIRED_SPIRA_KEYS;
 pub mod admission;

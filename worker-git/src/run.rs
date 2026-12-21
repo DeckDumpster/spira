@@ -156,6 +156,9 @@ pub const TABLE: &[(&str, Runner)] = &[
     (bf::TELL, |env, input| {
         forge::tell(&(env.concierge_mail)()?, input)
     }),
+    (bf::CONDITION, |env, input| {
+        forge::condition(&env.batcher(), input)
+    }),
     (bf::VERDICT_WRITE, |env, input| {
         forge::verdict_write(&env.batcher(), input)
     }),
@@ -1060,7 +1063,7 @@ pub(crate) mod tests {
             .iter()
             .filter(|e| e.starts_with("batcher."))
             .collect();
-        assert_eq!(batchers.len(), 40);
+        assert_eq!(batchers.len(), 41);
         for e in batchers {
             assert!(reads(e).is_ok(), "{e}: {:?}", answer(e));
         }

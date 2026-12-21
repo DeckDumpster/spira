@@ -777,6 +777,9 @@ pub struct Snapshot {
     pub duties: Vec<DutyRow>,
     #[serde(default)]
     pub duties_error: Option<String>,
+    /// The repositories whose forge batcher cannot open a batch; `None` when it could not be read.
+    #[serde(default)]
+    pub batcher_stuck: Option<Vec<StuckBatcher>>,
     /// The source and worker programs the scheduler last saw stopped.
     #[serde(default)]
     pub programs_stopped: Vec<StoppedProgram>,
@@ -877,6 +880,10 @@ pub fn carry_forward(new: &mut Snapshot, last: &Snapshot) {
     }
     if new.duties_error.is_some() {
         keep!(duties);
+    }
+    if new.batcher_stuck.is_none() && last.batcher_stuck.is_some() {
+        new.batcher_stuck = last.batcher_stuck.clone();
+        kept = true;
     }
     if new.live.is_none() && last.live.is_some() {
         new.live = last.live.clone();
@@ -995,6 +1002,47 @@ fn duties_view(s: &Snapshot) -> DutiesView {
             .cloned(),
         error: None,
     }
+}
+
+/// A repository whose forge batcher cannot open a batch, and why.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StuckBatcher {
+    pub repo: String,
+    pub why: String,
+}
+
+/// The raised conditions of a `condition list` answer.
+pub fn stuck_batchers(reply: &str) -> Result<Vec<StuckBatcher>, String> {
+    let v: serde_json::Value =
+        serde_json::from_str(reply).map_err(|e| format!("condition list: {e}"))?;
+    let rows = v["conditions"]
+        .as_array()
+        .ok_or("condition list: no conditions array")?;
+    let text = |c: &serde_json::Value, k: &str| c[k].as_str().unwrap_or_default().to_string();
+    Ok(rows
+        .iter()
+        .map(|c| StuckBatcher {
+            repo: text(c, "key"),
+            why: text(c, "message"),
+        })
+        .collect())
+}
+
+/// `s` on lines of at most `n` characters, broken at spaces; a longer word is split, never cut.
+pub fn wrap(s: &str, n: usize) -> Vec<String> {
+    let n = n.max(1);
+    let mut lines: Vec<String> = vec![];
+    for word in s.split_whitespace() {
+        let chars: Vec<char> = word.chars().collect();
+        match lines.last_mut() {
+            Some(l) if l.chars().count() + 1 + chars.len() <= n => {
+                l.push(' ');
+                l.push_str(word);
+            }
+            _ => lines.extend(chars.chunks(n).map(|c| c.iter().collect())),
+        }
+    }
+    lines
 }
 
 /// A hosted program the scheduler last saw stopped, and when.
@@ -1516,6 +1564,7 @@ pub struct View {
     pub duties: DutiesView,
     #[serde(default)]
     pub programs: ProgramsView,
+    pub batcher_stuck: Vec<StuckBatcher>,
     pub menders: Vec<SmMender>,
     /// Open epics, as the server rolled them up, ordered by repo then name.
     pub epics: Vec<EpicRow>,
@@ -2791,6 +2840,7 @@ pub fn view(s: &Snapshot) -> View {
     v.decide_error = s.asks_error.clone().filter(|_| !s.not_running);
     v.duties = duties_view(s);
     v.programs = programs_view(s);
+    v.batcher_stuck = s.batcher_stuck.clone().unwrap_or_default();
     let mut nx: Vec<&Row> = pool
         .iter()
         .copied()
@@ -2958,6 +3008,10 @@ pub fn render(v: &View, width: usize) -> Vec<String> {
     }
     for e in &v.errors {
         out.push(format!("{RED}  source failed: {}{R}", cut(e, w - 18)));
+    }
+    for b in &v.batcher_stuck {
+        out.push(format!("{RED}{B}BATCHER STUCK{R} {B}{}{R}", b.repo));
+        out.extend(wrap(&b.why, w - 2).iter().map(|l| format!("  {RED}{l}{R}")));
     }
     out.push(match (&v.decide_error, v.decide.len()) {
         (Some(e), _) => format!(
@@ -6118,6 +6172,34 @@ BATCH
             Err(e) => s.programs_error = Some(e),
         }
         s
+    }
+
+    #[test_id(tb7ws3k)]
+    #[test]
+    fn a_stuck_batcher_is_drawn_with_its_repository_and_whole_error_and_nothing_when_none_is() {
+        let why = format!(
+            "git fetch base: Unable to create '{}.lock'",
+            "long/".repeat(60)
+        );
+        let reply =
+            serde_json::json!({ "rev": 1, "conditions": [{ "key": "repo-a", "message": why }] });
+        let mut s = Snapshot {
+            batcher_stuck: Some(stuck_batchers(&reply.to_string()).unwrap()),
+            ..Default::default()
+        };
+        let drawn = render(&view(&s), 80).join("\n");
+        assert!(
+            drawn.contains("BATCHER STUCK") && drawn.contains("repo-a"),
+            "{drawn}"
+        );
+        assert!(drawn.matches("long/").count() >= 55, "{drawn}");
+        assert_eq!(
+            wrap(&why, 40).concat().matches('/').count(),
+            why.matches('/').count()
+        );
+        s.batcher_stuck = Some(stuck_batchers(r#"{"conditions":[]}"#).unwrap());
+        assert!(!render(&view(&s), 80).join("\n").contains("BATCHER STUCK"));
+        assert!(stuck_batchers("{}").is_err());
     }
 
     #[test_id(t3xg71l)]

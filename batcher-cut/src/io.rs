@@ -154,8 +154,7 @@ fn now() -> u64 {
 fn run(cmd: &mut impl crate::gitport::Argv, what: &str) -> Result<String, String> {
     let o = crate::gitport::output(cmd).map_err(|e| format!("{what}: {e}"))?;
     if !o.status.success() {
-        let err = String::from_utf8_lossy(&o.stderr);
-        let err = err.lines().last().unwrap_or("").trim();
+        let err = said_why(&String::from_utf8_lossy(&o.stderr));
         return Err(format!(
             "{what} exited {}{}",
             o.status.code().unwrap_or(-1),
@@ -167,6 +166,16 @@ fn run(cmd: &mut impl crate::gitport::Argv, what: &str) -> Result<String, String
         ));
     }
     Ok(String::from_utf8_lossy(&o.stdout).to_string())
+}
+
+/// The last stderr line, after git's `Unable to create '<path>'` line: git puts the lock it
+/// could not take first and ends on advice that does not name it.
+fn said_why(stderr: &str) -> String {
+    let last = stderr.lines().last().unwrap_or("").trim();
+    match stderr.lines().find(|l| l.contains("Unable to create '")) {
+        Some(lock) if lock.trim() != last => format!("{} / {last}", lock.trim()),
+        _ => last.to_string(),
+    }
 }
 
 fn run_status(cmd: &mut impl crate::gitport::Argv) -> bool {
@@ -241,6 +250,37 @@ pub fn lcq(env: &Env, args: &[&str]) -> Result<String, String> {
     }
     .within(std::time::Duration::from_secs(env.lc_timeout));
     lc_answer(client.call(args))
+}
+
+/// Raises the condition saying `repo`'s forge batcher cannot open its batch, with `why`; clears
+/// it when `why` is `None`.
+pub fn lc_batcher_condition(env: &Env, repo: &str, why: Option<&str>) -> Result<(), String> {
+    use spira_config::batcher_condition::{KIND, OWNER};
+    let args = match why {
+        Some(why) => vec![
+            "condition",
+            "set",
+            repo,
+            "--owner",
+            OWNER,
+            "--type",
+            KIND,
+            "--reason",
+            "OpenFailed",
+            "--message",
+            why,
+        ],
+        None => vec![
+            "condition",
+            "clear",
+            repo,
+            "--owner",
+            OWNER,
+            "--reason",
+            "Opened",
+        ],
+    };
+    lcq(env, &args).map(|_| ())
 }
 
 /// Sets the round's progress record to what `merge` makes of the one stored now, so the keys a
@@ -6542,6 +6582,29 @@ pub fn lifecycle_tests_env(dir: &Path) -> Env {
         repo: Err("no release".into()),
         home_repo: "home".into(),
         home_ships_release: Ok(true),
+    }
+}
+
+#[cfg(test)]
+mod said_why_tests {
+    use spira_test_id::test_id;
+
+    #[test_id(tr6bx2j)]
+    #[test]
+    fn the_line_naming_the_lock_is_kept_ahead_of_gits_closing_advice() {
+        let said = "error: cannot lock ref 'refs/x': Unable to create '/r/.git/refs/x.lock': File exists.\n\n\
+                    Another git process seems to be running in this repository, or the lock file may be stale\n";
+        let why = crate::io::said_why(said);
+        assert!(
+            why.contains("Unable to create '/r/.git/refs/x.lock'"),
+            "{why}"
+        );
+        assert!(why.ends_with("may be stale"), "{why}");
+        assert_eq!(crate::io::said_why("a\nfatal: no\n"), "fatal: no");
+        assert_eq!(
+            crate::io::said_why("Unable to create 'x'"),
+            "Unable to create 'x'"
+        );
     }
 }
 

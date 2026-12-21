@@ -32,6 +32,8 @@ pub const WITHDRAW: &str = "batcher.forge.withdraw";
 pub const SHOTS: &str = "batcher.forge.shots";
 pub const BATCH_OPEN: &str = "batcher.forge.batch_open";
 pub const TELL: &str = "batcher.forge.tell";
+/// Raises the repository's batcher condition with the leg's `why`, or clears it when that is empty.
+pub const CONDITION: &str = "batcher.forge.condition";
 pub const VERDICT_WRITE: &str = "batcher.forge.verdict_write";
 pub const NOTE_LEFT_OUT: &str = "batcher.forge.note_left_out";
 
@@ -46,6 +48,7 @@ pub const ACTS: &[(&str, u64)] = &[
     (SHOTS, 1_500_000),
     (BATCH_OPEN, 120_000),
     (TELL, 30_000),
+    (CONDITION, 30_000),
     (VERDICT_WRITE, 5_000),
     (NOTE_LEFT_OUT, 60_000),
 ];
@@ -60,6 +63,7 @@ pub const EFFECTS: &[&str] = &[
     SHOTS,
     BATCH_OPEN,
     TELL,
+    CONDITION,
     VERDICT_WRITE,
     NOTE_LEFT_OUT,
 ];
@@ -203,6 +207,8 @@ pub enum Trigger {
     MergedEmpty,
     Merged,
     MovedOrForeign,
+    /// The members, tips or base of a round held for another open changed.
+    RoundChanged,
     BatchOpened,
     /// A second `batch_open` while the projection shows one open.
     BatchOpen,
@@ -221,6 +227,7 @@ pub static TABLE: &[(State, Trigger, State)] = &[
     (State::Assembling, Trigger::MergedEmpty, State::Idle),
     (State::Assembling, Trigger::Merged, State::Opening),
     (State::Opening, Trigger::MovedOrForeign, State::Idle),
+    (State::Opening, Trigger::RoundChanged, State::Idle),
     (State::Opening, Trigger::BatchOpened, State::Open),
     (State::Open, Trigger::BatchSettled, State::Idle),
 ];
@@ -260,6 +267,24 @@ pub struct RepoCarry {
     /// Per member a refusal is for: how often running it has not been sent back.
     #[serde(default)]
     pub unsent_back: BTreeMap<String, u32>,
+    /// The open of the round in hand failed: it is asked again on this round, never cut again.
+    #[serde(default)]
+    pub holding: bool,
+    /// Set from a failed open until a batch opens.
+    #[serde(default)]
+    pub stuck: Option<Stuck>,
+    /// The `why` of a condition write that did not land, written again at the next observe.
+    #[serde(default)]
+    pub unwritten: Option<String>,
+}
+
+/// What has been said of the failures since the last opened batch.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stuck {
+    /// The errors that have had their red verdict and message.
+    pub said: Vec<String>,
+    /// Those whose message was not delivered.
+    pub untold: BTreeSet<String>,
 }
 
 /// A carry may hold a bare count, whose tip is unknown: it matches none, so the next conflict
@@ -352,7 +377,7 @@ impl Machine<'_> {
         match open.filter(|b| same_members(&self.rc.members, b.members.iter().map(String::as_str)))
         {
             Some(b) if b.pr != 0 => {
-                self.go(Trigger::BatchOpened);
+                self.batch_opened();
                 self.shots(Opened {
                     pr: b.pr.to_string(),
                     head: b.head.clone(),
@@ -415,6 +440,8 @@ impl Machine<'_> {
             left_noted: kept.left_noted,
             refused: kept.refused,
             unsent_back: kept.unsent_back,
+            stuck: kept.stuck,
+            unwritten: kept.unwritten,
             ..RepoCarry::default()
         };
     }
@@ -440,10 +467,21 @@ impl Machine<'_> {
     }
 
     fn observe(&mut self, policy: &Policy, enabled: bool, repo: &Repo) {
+        if let Some(why) = self.rc.unwritten.take() {
+            self.condition(&why);
+        }
         // Ahead of `unsent`: a PR opened just before a restart is adopted, not cut again.
         // A record with no PR is an open cut short, not one to adopt.
         if self.rc.state == State::Opening && self.recorded(repo).is_some_and(|b| b.pr != 0) {
-            self.go(Trigger::BatchOpened);
+            self.batch_opened();
+        }
+        if self.rc.state == State::Opening && self.rc.holding {
+            if !enabled {
+                self.go(Trigger::RoundChanged);
+                self.reset();
+            } else if self.reopen(policy, repo) {
+                return;
+            }
         }
         // Ahead of the disabled gate: a forgotten round must not be cut again under the hold.
         if let Some(effect) = self.unsent(repo) {
@@ -468,9 +506,87 @@ impl Machine<'_> {
         }
     }
 
+    fn batch_opened(&mut self) {
+        self.go(Trigger::BatchOpened);
+        self.rc.holding = false;
+        self.unstick();
+    }
+
+    fn unstick(&mut self) {
+        if self.rc.stuck.take().is_some() {
+            self.condition("");
+        }
+    }
+
+    /// Asks the open of the held round again. False once the round would differ and is dropped.
+    fn reopen(&mut self, policy: &Policy, repo: &Repo) -> bool {
+        match &repo.open_batch {
+            // A record with no PR refuses a second open until `queue.step` has swept it.
+            Some(b) if b.pr == 0 => {
+                self.settle_wanted(b.pr, &b.head);
+                return true;
+            }
+            Some(_) => {}
+            None => {
+                let same = select_split(&repo.local(), policy.max_members)
+                    .0
+                    .is_ok_and(|(_, key)| key == self.rc.selected)
+                    && repo.base_sha == self.rc.base;
+                if same {
+                    if repo
+                        .in_flight
+                        .as_ref()
+                        .is_some_and(|f| !f.iter().any(|e| e == BATCH_OPEN))
+                    {
+                        self.open(Ok(None));
+                    }
+                    return true;
+                }
+            }
+        }
+        self.go(Trigger::RoundChanged);
+        self.reset();
+        false
+    }
+
+    /// The round is kept. An error not yet said since the last opened batch gets a red verdict
+    /// and a message; the condition is raised every time, so a lost write is made up.
+    fn failed_open(&mut self, why: &str) {
+        let stuck = self.rc.stuck.get_or_insert_default();
+        let new = !stuck.said.iter().any(|s| s == why);
+        let untold = stuck.untold.remove(why);
+        if new {
+            stuck.said.push(why.into());
+            let over = stuck.said.len().saturating_sub(HELD_KEYS);
+            stuck.said.drain(..over);
+            self.verdict("red", why);
+        }
+        if new || untold {
+            self.tell(self.rc.members.clone(), why, true);
+        }
+        self.condition(why);
+        self.rc.holding = true;
+    }
+
+    fn condition(&mut self, why: &str) {
+        self.rc.unwritten = None;
+        self.acts.push(
+            Leg {
+                key: format!("{}:{}", self.repo, digest(why)),
+                why: why.into(),
+                ..Leg::on(self.repo)
+            }
+            .act(CONDITION),
+        );
+    }
+
     fn idle(&mut self, policy: &Policy, repo: &Repo) {
         // An open batch means no cut; its settlement is queue.step's.
         if let Some(b) = &repo.open_batch {
+            // Opened by hand or by an open whose answer was lost: either way a batch is open.
+            if b.pr != 0 {
+                self.unstick();
+            }
             self.go(Trigger::OpenBatch);
             self.settle_wanted(b.pr, &b.head);
             self.acts.push(
@@ -569,14 +685,20 @@ impl Machine<'_> {
                 *failed += 1;
                 if *failed == 2 {
                     let why = format!("{} could not be sent back: {}", leg.bead, body.trim());
-                    self.tell(leg.members.clone(), &why);
+                    self.tell(leg.members.clone(), &why, false);
                 }
             }
             (_, WITHDRAW) if !leg.members.is_empty() => {
                 self.rc.unsent_back.remove(&leg.bead);
             }
-            // Untold, the refusal is met and told again.
-            (_, TELL) if !ok => self.rc.refused = None,
+            // Untold, a failed open is told at its next failure; a refusal is met and told again.
+            (_, TELL) if !ok => match self.rc.stuck.as_mut() {
+                Some(stuck) if leg.retried => {
+                    stuck.untold.insert(leg.why.clone());
+                }
+                _ => self.rc.refused = None,
+            },
+            (_, CONDITION) if !ok => self.rc.unwritten = Some(leg.why.clone()),
             // Whether it ran is unknown, so it is no refusal: a leg's end is read through `unit.facts`.
             _ if lost => {}
             (State::Assembling, ASSEMBLE) => {
@@ -600,12 +722,14 @@ impl Machine<'_> {
                     self.go(Trigger::MovedOrForeign);
                     self.verdict("red", &refused_moved(&o.moved));
                     self.reset();
-                } else if o.pr.is_empty() {
+                } else if o.pr.is_empty() && body == task_names::SHADOWED {
                     self.go(Trigger::MovedOrForeign);
-                    self.verdict("red", body.trim());
+                    self.verdict("red", body);
                     self.reset();
+                } else if o.pr.is_empty() {
+                    self.failed_open(body.trim());
                 } else {
-                    self.go(Trigger::BatchOpened);
+                    self.batch_opened();
                     if let Ok(pr) = o.pr.parse() {
                         self.settle_wanted(pr, &o.head);
                     }
@@ -647,17 +771,22 @@ impl Machine<'_> {
             );
         }
         if !named {
-            self.tell(members, &refused.why);
+            self.tell(members, &refused.why, false);
+            self.rc.stuck.get_or_insert_default();
+        }
+        if self.rc.stuck.is_some() {
+            self.condition(&refused.why);
         }
         self.reset();
     }
 
-    fn tell(&mut self, members: Vec<(String, String)>, why: &str) {
+    fn tell(&mut self, members: Vec<(String, String)>, why: &str, retried: bool) {
         self.acts.push(
             Leg {
                 key: format!("{}:{}", self.repo, self.now_ms),
                 members,
                 why: why.into(),
+                retried,
                 ..Leg::on(self.repo)
             }
             .act(TELL),

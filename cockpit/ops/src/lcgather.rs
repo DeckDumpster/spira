@@ -794,6 +794,16 @@ fn gather_asks(env: &Env, s: &mut Snapshot) {
     }
 }
 
+fn gather_stuck(env: &Env, s: &mut Snapshot) {
+    use spira_config::batcher_condition::OWNER;
+    match (env.lc)(&["condition", "list", "--owner", OWNER, "--status", "True"])
+        .and_then(|t| crate::lcview::stuck_batchers(&t).map_err(LcError::Fault))
+    {
+        Ok(stuck) => s.batcher_stuck = Some(stuck),
+        Err(e) => store_failed(s, e),
+    }
+}
+
 fn gather_programs(socket: Result<String, String>, s: &mut Snapshot) {
     let asked = socket.and_then(|sock| {
         spira_config::scheduler_link::call(Path::new(sock.trim()), &["scheduler", "programs"])
@@ -988,6 +998,7 @@ pub fn gather_fast(env: &Env, now: i64, held: &mut Held) {
         |c| c.runtime_socket.clone(),
     );
     gather_programs(socket, &mut s);
+    gather_stuck(env, &mut s);
     gather_batches(env, &mut s, held);
     gather_menders(env, &mut s);
     match base_commits(env, &mut held.base) {
@@ -1858,6 +1869,29 @@ mod tests {
                 read_ended: false,
             })
         }
+    }
+
+    #[test_id(tc3yv6k)]
+    #[test]
+    fn a_raised_batcher_condition_is_gathered_onto_the_pane_and_an_unread_one_is_an_error() {
+        let dir = testkit::TempDir::new("lcgather-stuck");
+        let raised = |a: &[&str]| -> Result<String, LcError> {
+            Ok(match a {
+                ["condition", "list", "--owner", "batcher", "--status", "True"] => {
+                    r#"{"rev":1,"conditions":[{"key":"repo-a","message":"lock held"}]}"#
+                }
+                _ => "[]",
+            }
+            .into())
+        };
+        let mut held = Held::default();
+        gather_fast(&env(dir.path(), &raised), 1_000, &mut held);
+        let v = crate::lcview::view(held.fast.as_ref().unwrap());
+        assert_eq!(v.batcher_stuck.len(), 1);
+        assert_eq!(v.batcher_stuck[0].why, "lock held");
+        gather_fast(&env(dir.path(), &answered), 1_005, &mut held);
+        let kept = held.fast.as_ref().unwrap();
+        assert_eq!(kept.batcher_stuck.as_ref().map(Vec::len), Some(1));
     }
 
     #[test_id(tpnit22)]
