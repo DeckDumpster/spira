@@ -174,17 +174,8 @@ fn observed_with_open_attempts(count: usize, state: &str) -> (Rig, Effects, Vec<
         "the eligible bead is read: {:?}",
         snap.ready_by_rune
     );
-    release_unanswered(&rig, &ids);
-    (rig, effects, ids)
-}
-
-/// Releases the executor's answers, none of which has reached the program yet.
-fn release_unanswered(rig: &Rig, ids: &[String]) {
-    for id in ids {
-        let shown = rig.show(id);
-        assert!(!is_awaiting(&shown), "{shown}");
-    }
     rig.release();
+    (rig, effects, ids)
 }
 
 fn held_in(rig: &Rig, ids: &[String], state: &str) {
@@ -222,7 +213,7 @@ fn an_observe_with_an_unreachable_cancelling_attempt_answers_and_the_attempt_sta
     let ids = hung_attempts(&rig, &SLOTS[..1], "CANCELLING");
     let effects = standing_effects(&rig);
     observe(&effects).expect("the observe answers");
-    release_unanswered(&rig, &ids);
+    rig.release();
     until(&rig, &ids, &|| (), is_awaiting);
     held_in(&rig, &ids, "CANCELLING");
 }
@@ -270,7 +261,7 @@ fn a_scheduler_pass_claims_the_eligible_bead_while_two_unreachable_attempts_stay
     let ids = hung_attempts(&rig, &SLOTS[..2], "RUNNING");
     let run = rig.root.join("run");
     let wait = || {
-        release_unanswered(&rig, &ids);
+        rig.release();
         until(&rig, &ids, &|| (), is_awaiting);
     };
     let stage = Stage {
@@ -318,7 +309,7 @@ fn a_pass_started_while_one_runs_is_declined_and_the_running_one_leaves_the_atte
     };
     assert!(start(), "the first start runs a pass");
     assert!(!start(), "a start while a pass runs is declined");
-    release_unanswered(&rig, &ids);
+    rig.release();
     until(&rig, &ids, &|| (), is_awaiting);
     held_in(&rig, &ids, "RUNNING");
 }

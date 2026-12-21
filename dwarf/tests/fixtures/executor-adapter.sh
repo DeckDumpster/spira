@@ -5,7 +5,7 @@
 # `ready-answer` beside it holds (`open` when absent): `open`, `unavailable <why>`, `fail`, `silent`
 # or `hang`; a file `without-ready` makes the verb unknown, as for an adapter that lacks it.
 # `status` answers what the file `status-answer` holds (`running` when absent): `ended`,
-# `ended:<attempt>` (ended for that attempt only), `fail`, `twice`, `silent`, `hang` or `held`
+# `ended:<attempt>` (ended for that attempt only), `fail`, `twice`, `silent` or `held`
 # (fails, and the caller does not get that answer until a file `release` exists); a file
 # `without-status` makes the verb unknown. A file `fail-stop` makes `stop` exit non-zero; each
 # `stop` appends the attempt its request names to `stops`. `sync` answers what the file
@@ -118,10 +118,9 @@ status)
         echo ended
         ;;
     silent) ;;
-    hang) sleep 600 ;; # no answer until the caller's cut
     held)
         # the holder keeps the caller's pipes open from a session of its own, so no cut ends it
-        setsid sh -c 'while [ -d "$0" ] && [ ! -e "$0/release" ]; do sleep 0.05; done' "$here" &
+        setsid timeout 600 sh -c 'while [ -d "$0" ] && [ ! -e "$0/release" ]; do sleep 0.05; done' "$here" &
         echo "worker unreachable" >&2
         exit 3
         ;;
