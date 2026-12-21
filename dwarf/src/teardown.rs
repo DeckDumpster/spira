@@ -603,7 +603,66 @@ impl Run<'_> {
         spira_config::tool_usage::wait(handle, std::time::Duration::from_secs(25));
     }
 
-    fn running_sign_in(&self) -> Option<spira_config::SignInEntry> {
+    pub(crate) fn sign_in_reading(
+        &self,
+        entry: &spira_config::SignInEntry,
+    ) -> spira_config::claude_usage::Reading {
+        let read_by_tool = self
+            .s
+            .tool_sign_in
+            .as_ref()
+            .and_then(|s| s.tool.as_ref())
+            .is_some_and(|(_, section)| !section.usage_command.is_empty());
+        if read_by_tool {
+            spira_config::tool_usage::read(self.run_dir(), &entry.tool)
+                .map(|t| t.reading)
+                .unwrap_or_default()
+        } else {
+            spira_config::claude_usage::read(self.run_dir(), &entry.path).unwrap_or_default()
+        }
+    }
+
+    fn measure_builder_use(&self) {
+        if let Some(entry) = self.running_sign_in() {
+            crate::builder_load::finish(
+                self.run_dir(),
+                &entry.to_string(),
+                &entry.tool,
+                &self.sign_in_reading(&entry),
+            );
+        }
+    }
+
+    /// The sign-in's quota is used up until `at` (epoch; `0` when its message gave no time, then
+    /// the provider's window from now): its reading says so, and nothing is free on it until then.
+    fn record_used_up(&self, entry: &spira_config::SignInEntry, at: i64) {
+        let now = self.now();
+        let section = self.s.tool_sign_in.as_ref().and_then(|s| s.tool.as_ref());
+        let window = section
+            .and_then(|(_, t)| t.quota_window_secs)
+            .map_or(spira_config::tool_usage::DEFAULT_QUOTA_WINDOW_SECS, |s| {
+                s as i64
+            });
+        let until = if at > now { at } else { now + window };
+        let read_by_tool = section.is_some_and(|(_, t)| !t.usage_command.is_empty());
+        let wrote = if read_by_tool {
+            spira_config::tool_usage::record_used_up(self.run_dir(), &entry.tool, until, now)
+        } else {
+            spira_config::claude_usage::record_used_up(self.run_dir(), &entry.path, until, now)
+        };
+        self.log(&match wrote {
+            Ok(()) => format!(
+                "CAPACITY: {entry} is used up until {}; one probe is due then",
+                util::iso_utc(until)
+            ),
+            Err(e) => format!(
+                "CAPACITY: {entry} used up until {}, not recorded: {e}",
+                util::iso_utc(until)
+            ),
+        });
+    }
+
+    pub(crate) fn running_sign_in(&self) -> Option<spira_config::SignInEntry> {
         let (tool, path) = match &self.s.tool_sign_in {
             Some(t) => (t.tool.as_ref()?.0.clone(), t.dir.clone()),
             None => (
@@ -645,6 +704,7 @@ impl Run<'_> {
         let f = self.rune.name.clone();
         self.stop_heartbeat();
         self.read_tool_usage();
+        self.measure_builder_use();
         let lc = self.lc_bead(&id);
         self.s.submitted_at = lc
             .as_ref()
@@ -772,6 +832,7 @@ impl Run<'_> {
                 None
             });
         let cr = session.as_deref().and_then(crate::capacity::refused_until);
+        let quota_ended = session.as_deref().and_then(crate::capacity::quota_ended);
         let failed_sign_in = session
             .as_deref()
             .filter(|s| decide::sign_in_failed(s))
@@ -783,6 +844,9 @@ impl Run<'_> {
         } else if let Some(r) = cr {
             i.capacity = true;
             reset = r.to_string();
+        } else if let Some(secs) = quota_ended.filter(|_| self.running_sign_in().is_some()) {
+            i.capacity = true;
+            reset = secs.map_or(0, |s| self.now() + s).to_string();
         } else if failed_sign_in.is_some() {
             i.sign_in_failed = true;
         } else if disposition == Some("slain") {
@@ -883,7 +947,10 @@ impl Run<'_> {
                 };
                 let pause = account.pause_file(&self.conf);
                 let scope = account.scope();
-                if let Some(line) = crate::capacity::pause_set_in(
+                let listed = self.running_sign_in();
+                if let Some(entry) = &listed {
+                    self.record_used_up(entry, at);
+                } else if let Some(line) = crate::capacity::pause_set_in(
                     &pause,
                     scope.as_deref(),
                     &self.conf.ledger(),
@@ -897,7 +964,10 @@ impl Run<'_> {
                 }
                 self.release();
                 self.bump_requeue(&cause);
-                self.note("Returned unchanged by dwarf: the account's capacity window was spent mid-session, so this bead was never judged. No attempt was charged and nothing about the work is implied. Calling is paused until the window reopens.");
+                self.note(&match listed {
+                    Some(entry) => format!("Returned unchanged by dwarf: the quota of {entry} was used up mid-session, so this bead was never judged. No attempt was charged and nothing about the work is implied. The sign-in has no room until its reset; the bead is claimable now, on another sign-in."),
+                    None => "Returned unchanged by dwarf: the account's capacity window was spent mid-session, so this bead was never judged. No attempt was charged and nothing about the work is implied. Calling is paused until the window reopens.".to_string(),
+                });
                 self.log(&format!("{f}: {id} returned unchanged — the account ran out of capacity, no attempt charged"));
                 return self.finish(rc, &status);
             }

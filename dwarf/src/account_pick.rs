@@ -1,5 +1,5 @@
-//! Which of a rune's Claude config directories a session signs in on: the open one with the most
-//! capacity left per hour until its reset.
+//! Which of a rune's sign-ins a session starts on: the open one with the most room, counted in
+//! builder sessions, once the builders already running on it are taken off.
 
 use spira_config::claude_usage::{Held, Reading};
 use std::path::{Path, PathBuf};
@@ -8,129 +8,196 @@ use std::path::{Path, PathBuf};
 /// 15 minutes, per the Concierge's rule 3).
 pub const READING_MAX_AGE_SECS: i64 = 900;
 
+/// A sign-in needs this many sessions of room, after the builders running on it, to start one.
+const ROOM_TO_CARRY: f64 = 1.0;
+
+/// The share of each window one builder session of a kind is expected to use.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Use {
+    pub five_hour: f64,
+    pub seven_day: f64,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum DirScore {
-    /// Percent remaining per hour until reset: the lower of the two windows. A window with no
-    /// current reading puts no limit, so with neither current this is infinite.
-    Score(f64),
+    /// Sessions of room in the window that binds, and the builders already running on it.
+    Room {
+        room: f64,
+        running: usize,
+    },
+    /// A sign-in with no usage reading: it ranks below every one with measured room.
+    Unmeasured {
+        running: usize,
+    },
     Skipped(&'static str),
     /// The only directory listed; nothing was read.
     Sole,
 }
 
+impl DirScore {
+    fn free(&self) -> Option<f64> {
+        match self {
+            DirScore::Room { room, running } => Some(room - *running as f64),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pick {
-    pub index: usize,
+    /// `None` when no listed sign-in can carry a builder.
+    pub index: Option<usize>,
     pub scores: Vec<DirScore>,
 }
 
 impl Pick {
-    /// The one log line: the chosen directory, then every directory's score or why it was skipped.
+    /// The one log line: the chosen sign-in and why, then every sign-in's room, builders running
+    /// or why it was skipped.
     pub fn describe(&self, dirs: &[PathBuf]) -> String {
         let each: Vec<String> = dirs
             .iter()
             .zip(&self.scores)
             .map(|(d, s)| match s {
-                DirScore::Score(r) if *r == f64::NEG_INFINITY => {
-                    format!("{} no reading", d.display())
+                DirScore::Room { room, running } => {
+                    format!(
+                        "{} {room:.1} sessions of room, {running} running",
+                        d.display()
+                    )
                 }
-                DirScore::Score(r) if r.is_infinite() => {
-                    format!("{} no current window", d.display())
+                DirScore::Unmeasured { running } => {
+                    format!("{} no usage reading, {running} running", d.display())
                 }
-                DirScore::Score(r) => format!("{} {r:.2}%/h", d.display()),
                 DirScore::Skipped(why) => format!("{} skipped ({why})", d.display()),
                 DirScore::Sole => format!("{} only", d.display()),
             })
             .collect();
-        format!(
-            "ACCOUNT: signing in on {} — {}",
-            dirs[self.index].display(),
-            each.join("; ")
-        )
+        let head = match self.index {
+            Some(i) => {
+                let why = match &self.scores[i] {
+                    DirScore::Room { room, running } => {
+                        format!(
+                            "{:.1} sessions free of {room:.1} less {running} running, the most",
+                            room - *running as f64
+                        )
+                    }
+                    DirScore::Unmeasured { .. } => {
+                        "no sign-in with a reading has room for a builder".to_string()
+                    }
+                    _ => "the only one listed".to_string(),
+                };
+                format!("signing in on {} ({why})", dirs[i].display())
+            }
+            None => "no sign-in has room to carry a builder".to_string(),
+        };
+        format!("ACCOUNT: {head} — {}", each.join("; "))
     }
 }
 
-fn rate(w: Option<Held>, held_at: Option<i64>, now: i64) -> f64 {
-    w.filter(|h| {
-        now - h.observed_at.max(held_at.unwrap_or(i64::MIN)) <= READING_MAX_AGE_SECS
-            && now < h.reset
+fn live(h: Option<Held>, lasting: bool, held_at: Option<i64>, now: i64) -> Option<Held> {
+    h.filter(|h| {
+        h.used_up(now)
+            || (now < h.reset
+                && (lasting
+                    || now - h.observed_at.max(held_at.unwrap_or(i64::MIN))
+                        <= READING_MAX_AGE_SECS))
     })
-    .map_or(f64::INFINITY, |h| {
-        (1.0 - h.util).max(0.0) * 100.0 / ((h.reset - now) as f64 / 3600.0)
-    })
 }
 
-/// A reading that stays in use at any age until its window resets: a window past its reset
-/// counts for nothing, and with none left the account ranks below every scored one.
-fn lasting_rate(r: &Reading, now: i64) -> f64 {
-    let live = |w: Option<Held>| w.filter(|h| now < h.reset);
-    [live(r.five_hour), live(r.seven_day)]
-        .into_iter()
-        .flatten()
-        .map(|h| (1.0 - h.util).max(0.0) * 100.0 / ((h.reset - now) as f64 / 3600.0))
-        .fold(f64::NEG_INFINITY, |lo, x| {
-            if lo == f64::NEG_INFINITY {
-                x
-            } else {
-                lo.min(x)
-            }
-        })
+/// Sessions of room in the tighter live window; `None` when no window is live.
+fn room(r: &Reading, use_of: Use, lasting: bool, now: i64) -> Option<f64> {
+    [
+        (live(r.five_hour, lasting, r.held_at, now), use_of.five_hour),
+        (live(r.seven_day, lasting, r.held_at, now), use_of.seven_day),
+    ]
+    .into_iter()
+    .filter_map(|(h, used)| Some((1.0 - h?.util).max(0.0) / used))
+    .min_by(f64::total_cmp)
 }
 
-/// The highest-scoring open directory; the first listed wins a tie. With none open, the first
-/// listed, so the rune's own capacity check declines as it would for one directory.
-pub fn pick(
-    dirs: &[PathBuf],
-    reading: &dyn Fn(&Path) -> Option<Reading>,
-    open: &dyn Fn(&Path) -> bool,
-    now: i64,
-) -> Pick {
-    pick_with(dirs, reading, open, &|_| false, now)
+pub struct Basis<'a> {
+    pub reading: &'a dyn Fn(&Path) -> Option<Reading>,
+    pub open: &'a dyn Fn(&Path) -> bool,
+    /// A directory whose reading is used at any age until its window resets.
+    pub lasting: &'a dyn Fn(&Path) -> bool,
+    pub running: &'a dyn Fn(&Path) -> usize,
+    pub use_of: &'a dyn Fn(&Path) -> Use,
 }
 
-/// [`pick`], where a directory `lasting` names is scored on its reading at any age.
-pub fn pick_with(
-    dirs: &[PathBuf],
-    reading: &dyn Fn(&Path) -> Option<Reading>,
-    open: &dyn Fn(&Path) -> bool,
-    lasting: &dyn Fn(&Path) -> bool,
-    now: i64,
-) -> Pick {
+/// The open sign-in with the most room left after its running builders; the first listed wins a
+/// tie. One with less than a session of room is not picked, so with none able to carry a builder
+/// the pick names none. A sign-in with no reading is picked only when none with room is.
+pub fn pick_with(dirs: &[PathBuf], b: &Basis, now: i64) -> Pick {
     if dirs.len() == 1 {
         return Pick {
-            index: 0,
+            index: Some(0),
             scores: vec![DirScore::Sole],
         };
     }
     let scores: Vec<DirScore> = dirs
         .iter()
         .map(|d| {
-            if !open(d) {
+            if !(b.open)(d) {
                 return DirScore::Skipped("capacity paused or unreadable");
             }
-            let r = reading(d).unwrap_or_default();
-            if lasting(d) {
-                return DirScore::Score(lasting_rate(&r, now));
+            let running = (b.running)(d);
+            let lasting = (b.lasting)(d);
+            let r = (b.reading)(d).unwrap_or_default();
+            match room(&r, (b.use_of)(d), lasting, now) {
+                Some(room) => DirScore::Room { room, running },
+                None if lasting => DirScore::Unmeasured { running },
+                None => DirScore::Room {
+                    room: 1.0 / (b.use_of)(d).five_hour,
+                    running,
+                },
             }
-            DirScore::Score(rate(r.five_hour, r.held_at, now).min(rate(
-                r.seven_day,
-                r.held_at,
-                now,
-            )))
         })
         .collect();
     let mut best: Option<(usize, f64)> = None;
     for (i, s) in scores.iter().enumerate() {
-        if let DirScore::Score(p) = s {
-            if best.is_none_or(|(_, b)| *p > b) {
-                best = Some((i, *p));
+        if let Some(free) = s.free().filter(|f| *f >= ROOM_TO_CARRY) {
+            if best.is_none_or(|(_, b)| free > b) {
+                best = Some((i, free));
             }
         }
     }
+    let unmeasured = || {
+        scores
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| match s {
+                DirScore::Unmeasured { running } => Some((i, *running)),
+                _ => None,
+            })
+            .min_by_key(|(_, running)| *running)
+            .map(|(i, _)| i)
+    };
     Pick {
-        index: best.map_or(0, |(i, _)| i),
+        index: best.map(|(i, _)| i).or_else(unmeasured),
         scores,
     }
+}
+
+#[cfg(test)]
+pub fn pick(
+    dirs: &[PathBuf],
+    reading: &dyn Fn(&Path) -> Option<Reading>,
+    open: &dyn Fn(&Path) -> bool,
+    now: i64,
+) -> Pick {
+    pick_with(
+        dirs,
+        &Basis {
+            reading,
+            open,
+            lasting: &|_| false,
+            running: &|_| 0,
+            use_of: &|_| Use {
+                five_hour: 0.1,
+                seven_day: 0.01,
+            },
+        },
+        now,
+    )
 }
 
 #[cfg(test)]

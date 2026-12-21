@@ -36,6 +36,11 @@ pub struct Held {
 }
 
 impl Held {
+    /// The window is spent and has not reset: nothing is free until `reset`, whatever the age.
+    pub fn used_up(&self, now: i64) -> bool {
+        self.util >= 1.0 && now < self.reset
+    }
+
     pub fn to_json(self) -> Value {
         serde_json::json!({"util": self.util, "resets_at": self.reset, "observed_at": self.observed_at})
     }
@@ -196,6 +201,26 @@ fn write(run: &Path, dir: &Path, r: &Reading) -> std::io::Result<()> {
     let tmp = parent.join(format!(".{}.{}.tmp", account_key(dir), std::process::id()));
     std::fs::write(&tmp, serde_json::to_vec(&body).expect("json serialises"))?;
     std::fs::rename(&tmp, &path)
+}
+
+/// `r` with its five-hour window spent until `until`, as a provider's own message says; the
+/// weekly window is kept while it is live.
+pub fn spent_until(r: Reading, until: i64, now: i64) -> Reading {
+    Reading {
+        five_hour: Some(Held {
+            util: 1.0,
+            reset: until,
+            observed_at: now,
+        }),
+        seven_day: r.seven_day.filter(|h| h.reset > now),
+        held_at: None,
+    }
+}
+
+/// Records that `dir`'s quota is used up until `until`.
+pub fn record_used_up(run: &Path, dir: &Path, until: i64, now: i64) -> std::io::Result<()> {
+    let cur = read(run, dir).unwrap_or_default();
+    write(run, dir, &spent_until(cur, until, now))
 }
 
 /// Marks `dir`'s stored reading as still held at `now`; writes nothing when there is none.

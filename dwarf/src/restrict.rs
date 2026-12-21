@@ -369,17 +369,36 @@ pub fn sign_in_checked(
     let by_path = |d: &std::path::Path| entries.iter().find(|e| e.path == d).cloned();
     let picked = crate::account_pick::pick_with(
         &paths,
-        &|d| match by_path(d) {
-            Some(e) if usage.contains_key(&e.tool) => {
-                spira_config::tool_usage::read(run, &e.tool).map(|t| t.reading)
-            }
-            _ => spira_config::claude_usage::read(run, d),
+        &crate::account_pick::Basis {
+            reading: &|d| match by_path(d) {
+                Some(e) if usage.contains_key(&e.tool) => {
+                    spira_config::tool_usage::read(run, &e.tool).map(|t| t.reading)
+                }
+                _ => spira_config::claude_usage::read(run, d),
+            },
+            open: &open,
+            lasting: &|d| by_path(d).is_some_and(|e| !e.is_claude()),
+            running: &|d| {
+                by_path(d).map_or(0, |e| crate::builder_load::running(run, &e.to_string()))
+            },
+            use_of: &|d| {
+                crate::builder_load::use_of(
+                    run,
+                    by_path(d).as_ref().map_or("", |e| e.tool.as_str()),
+                )
+            },
         },
-        &open,
-        &|d| by_path(d).is_some_and(|e| usage.contains_key(&e.tool)),
         now,
     );
-    let entry = &entries[picked.index];
+    let Some(index) = picked.index else {
+        let labels: Vec<std::path::PathBuf> =
+            entries.iter().map(|e| e.to_string().into()).collect();
+        return Err(untyped(format!(
+            "{rune}: no sign-in can carry a builder now — not starting a session. {}",
+            picked.describe(&labels)
+        )));
+    };
+    let entry = &entries[index];
     if crate::signed_out::is_out(default_pause, entry) {
         return Err(untyped(format!(
             "{rune}: {entry} is out of rotation, its sign-in failed — not starting a session. Sign in again, then: dwarf capacity {} {entry}",

@@ -684,6 +684,49 @@ pub fn refused_until(session: &[Entry]) -> Option<i64> {
         .max()
 }
 
+/// A session that made calls and whose last word is a tool's own "quota reached" line: `Some` of
+/// the seconds the line says the quota lasts, `None` inside when it gives none. A mention of such
+/// a line anywhere else in the session's work is not an ending.
+pub fn quota_ended(session: &[Entry]) -> Option<Option<i64>> {
+    use saga::{Sort, Speaker};
+    if !session
+        .iter()
+        .any(|e| matches!(e.body, Body::CallStarted { .. }))
+    {
+        return None;
+    }
+    let last = session.iter().rev().find_map(|e| match &e.body {
+        Body::Message {
+            speaker: Speaker::Agent,
+            sort: Sort::Said,
+            text,
+        } if !text.trim().is_empty() => Some(text.trim()),
+        _ => None,
+    })?;
+    let first = last.lines().next().unwrap_or("").to_lowercase();
+    if last.len() > 400 || !first.contains("quota reached") {
+        return None;
+    }
+    let after = last.to_lowercase();
+    let after = after.split("resets in").nth(1);
+    let secs = after.map(|t| {
+        let mut total = 0i64;
+        let mut n = 0i64;
+        for c in t.chars().take(24) {
+            match c {
+                '0'..='9' => n = n * 10 + i64::from(c as u8 - b'0'),
+                'h' => total += std::mem::take(&mut n) * 3600,
+                'm' => total += std::mem::take(&mut n) * 60,
+                's' => total += std::mem::take(&mut n),
+                ' ' => {}
+                _ => break,
+            }
+        }
+        total
+    });
+    Some(secs.filter(|s| *s > 0))
+}
+
 /// `capacity_reset_at <saga>`: [`refused_until`] of the LAST attempt in the file; `None` when
 /// there is no saga. A saga that cannot be read is refused by name.
 pub fn reset_at(saga: &Path, mark: &str) -> Result<Option<i64>, saga::Refusal> {

@@ -687,6 +687,10 @@ pub struct ToolSection {
     /// or end; unset, 60.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage_window_secs: Option<u64>,
+    /// Seconds a used-up quota lasts when the provider's message gives no reset time; unset,
+    /// five hours.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_window_secs: Option<u64>,
 }
 
 /// `[launch_profile.<name>]` — one way to launch a persona's sessions: the executor they run on

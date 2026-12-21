@@ -11,6 +11,8 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 pub const DEFAULT_WINDOW_SECS: i64 = 60;
+/// How long a used-up quota lasts when the provider gives no reset time and the tool declares none.
+pub const DEFAULT_QUOTA_WINDOW_SECS: i64 = 5 * 3600;
 const CALL_LIMIT: Duration = Duration::from_secs(20);
 
 /// The last reading of a tool's account and whether the newest call failed.
@@ -159,6 +161,14 @@ fn run_command(src: &Source) -> Result<String, &'static str> {
     status.success().then_some(text).ok_or("call failed")
 }
 
+/// Records that the tool's quota is used up until `until`.
+pub fn record_used_up(run: &Path, tool: &str, until: i64, now: i64) -> std::io::Result<()> {
+    let mut kept = read(run, tool).unwrap_or_default();
+    kept.reading = crate::claude_usage::spent_until(kept.reading, until, now);
+    kept.failed = None;
+    write(run, tool, &kept)
+}
+
 /// Makes the call when no attempt was made in the window ending at `now`, else leaves the last
 /// reading. An attempt in flight in another process is left to finish. Returns whether it called.
 pub fn refresh(run: &Path, src: &Source, now: i64) -> bool {
@@ -173,6 +183,14 @@ pub fn refresh_with(
 ) -> bool {
     let d = dir(run);
     if std::fs::create_dir_all(&d).is_err() {
+        return false;
+    }
+    if read(run, &src.tool).is_some_and(|t| {
+        [t.reading.five_hour, t.reading.seven_day]
+            .iter()
+            .flatten()
+            .any(|h| h.used_up(now))
+    }) {
         return false;
     }
     let Ok(lock) = std::fs::OpenOptions::new()
