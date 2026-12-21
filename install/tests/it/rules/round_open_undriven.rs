@@ -106,7 +106,7 @@ fn round_open_undriven(d: &Drill) {
 
     let set = d.set();
     let page = set.summary(FORGE);
-    for want in ["$labels.repo", "$labels.pr", "no CI run in progress", "no verdict", "queue verdict", "queue abandon", "queue flush"] {
+    for want in ["FORGE BATCH {{ $labels.repo }}#{{ $labels.pr }} UNDRIVEN", "no CI run in progress", "no verdict"] {
         assert!(page.contains(want), "{want}: {page}");
     }
     assert!(!page.contains("round-recert"), "{page}");

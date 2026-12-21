@@ -61,7 +61,7 @@ groups:
           spira_rule: spira-forge-batch-undriven
           spira_escalate_after: 1h
         annotations:
-          summary: 'The forge batch of {{ $labels.repo }}, pull request #{{ $labels.pr }}, has no CI run in progress and no verdict after {{ printf "%.0f" $values.A.Value }}s, so run queue verdict {{ $labels.repo }} to judge it again and, if it stays, queue abandon {{ $labels.repo }} --reason <why> and queue flush to re-cut it'
+          summary: 'FORGE BATCH {{ $labels.repo }}#{{ $labels.pr }} UNDRIVEN: the forge batch of {{ $labels.repo }}, pull request #{{ $labels.pr }}, has no CI run in progress and no verdict after {{ printf "%.0f" $values.A.Value }}s; the runbook starts by reading the open batch and says when to re-cut it or settle its verdict'
           runbook: sop-forge-batch-undriven
       - uid: spira-round-open-undriven-no-series
         title: The sentinel has stopped pushing how long a round has been undriven
