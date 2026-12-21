@@ -202,7 +202,7 @@ fn bounds(env: &Env) -> Vec<(&'static str, u64)> {
     [
         (
             FAILED_BOUND,
-            Some(env_or("SPIRA_FAILED_UNITS_WARN_MINS", 15) * 60),
+            cfg("SPIRA_FAILED_UNITS_WARN_MINS").map(|m| m * 60),
         ),
         (RUNS_BOUND, cfg("SPIRA_FAILED_UNIT_RUNS")),
         (OOM_HOLD, Some(env_or("SPIRA_OOM_HOLD_SECS", 21600))),

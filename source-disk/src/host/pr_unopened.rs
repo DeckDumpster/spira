@@ -158,7 +158,7 @@ mod tests {
     use super::*;
 
     fn repos() -> BTreeMap<String, String> {
-        [("alpha".to_string(), "/a".to_string())].into()
+        [("alpha".to_string(), "checkout".to_string())].into()
     }
 
     fn listed(rows: &[(&str, &str, u64)]) -> String {
