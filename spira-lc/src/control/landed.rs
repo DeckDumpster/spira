@@ -205,7 +205,8 @@ impl<B: Backend> Store<B> {
         }
         let head = self.contract().head()?;
         let mut landings = Vec::new();
-        let mut after: Option<String> = None;
+        // Keys are in time order, so the read starts at the span asked for.
+        let mut after = Some(keys::landed_entry(floor, ""));
         loop {
             let page = self
                 .contract()
