@@ -66,6 +66,8 @@ pub trait World {
     fn bd_list(&self, timeout_secs: u64) -> Result<String, String>;
     fn read_store_meta(&self, metadata_json: &Path) -> Option<StoreMeta>;
     fn systemd_user_is_active(&self, unit: &str) -> bool;
+    /// `systemctl --user show <unit> -p <property> --value`; None when it could not be asked.
+    fn systemd_user_property(&self, unit: &str, property: &str) -> Option<String>;
     fn tcp_connect(&self, host: &str, port: u16) -> bool;
     /// What `dolt config --global --get metrics.disabled` answered. A read that did not finish
     /// is `Unreadable`, never `NotTrue`: it fails on its own terms.

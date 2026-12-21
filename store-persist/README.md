@@ -88,6 +88,19 @@ each of those synchronous writes is slow, and every store call waits on one. On 
 sync costs nothing, and the disk writes that make the store durable are made by the backup, off the serving
 path.
 
+**No swap.** A RAM-backed filesystem can be pushed out to swap, and a restarted server then stalls reading it
+back. The mount therefore carries `noswap`, on its `/etc/fstab` line, which the operator writes (no program
+here creates the mount):
+
+```
+tmpfs <SPIRA_DOLT_DATA> tmpfs size=<size>,mode=0700,uid=<uid>,gid=<gid>,noatime,noswap 0 0
+```
+
+`noswap` cannot be turned on by a remount, only by a fresh mount. Files that cannot be swapped count against
+`MemoryMax` in RAM. `doctor` reports a RAM-backed data directory whose mount lacks `noswap`, unless
+`dolt-beads.service` has `MemorySwapMax=0`; that setting alone does not cover files a previous server process
+left behind.
+
 **The guarantee.** Every write the server committed before the start of a finished pass is in the durable
 copy. A power cut therefore loses at most the writes since the newest finished pass began, which `age`
 measures: at most one interval plus the duration of the pass in flight. `age` turns the bound into an alarm; a

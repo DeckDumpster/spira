@@ -34,6 +34,7 @@ pub struct Fake {
     pub dolt_events: RefCell<usize>,
     pub store_meta: RefCell<BTreeMap<PathBuf, StoreMeta>>,
     pub active_units: RefCell<Vec<String>>,
+    pub unit_swap_max: RefCell<Option<String>>,
     pub tcp_open: RefCell<bool>,
     pub root_passwordless: RefCell<Option<bool>>,
     pub bd_first_id: RefCell<Option<String>>,
@@ -100,6 +101,7 @@ impl Default for Fake {
             dolt_events: RefCell::new(0),
             store_meta: RefCell::new(BTreeMap::new()),
             active_units: RefCell::new(Vec::new()),
+            unit_swap_max: RefCell::new(None),
             tcp_open: RefCell::new(false),
             root_passwordless: RefCell::new(None),
             bd_first_id: RefCell::new(None),
@@ -227,6 +229,11 @@ impl World for Fake {
     }
     fn systemd_user_is_active(&self, unit: &str) -> bool {
         self.active_units.borrow().iter().any(|u| u == unit)
+    }
+    fn systemd_user_property(&self, unit: &str, property: &str) -> Option<String> {
+        (unit == "dolt-beads.service" && property == "MemorySwapMax")
+            .then(|| self.unit_swap_max.borrow().clone())
+            .flatten()
     }
     fn tcp_connect(&self, _host: &str, _port: u16) -> bool {
         *self.tcp_open.borrow()
@@ -3529,4 +3536,44 @@ fn nix_min_free_check_names_the_lines_missing_from_nix_conf_and_passes_when_both
         .borrow_mut()
         .insert(conf, "min-free = 100\nmax-free=200\n".into());
     assert_eq!(check_nix_min_free(&f)[0].level, Level::Ok);
+}
+
+#[test_id(tk0t5pf)]
+#[test]
+fn a_store_in_ram_that_can_be_swapped_out_is_reported_and_either_protection_clears_it() {
+    let f = Fake::default();
+    f.set("SPIRA_DOLT_DATA", "srv/store");
+    let table = Path::new(system_paths::PROC).join("mounts");
+    let mounted = |options: &str| {
+        f.contents.borrow_mut().insert(
+            table.clone(),
+            format!("disk srv ext4 rw 0 0\ntmpfs srv/store tmpfs {options} 0 0\n"),
+        );
+    };
+    mounted("rw,noatime");
+    for swap_max in [None, Some("infinity")] {
+        *f.unit_swap_max.borrow_mut() = swap_max.map(String::from);
+        let out = check_store_swap(&f);
+        assert!(
+            out[0].level == Level::Warn && out[0].msg.contains("can be swapped out"),
+            "{out:?}"
+        );
+    }
+    *f.unit_swap_max.borrow_mut() = Some("0".into());
+    assert_eq!(check_store_swap(&f)[0].level, Level::Ok);
+    *f.unit_swap_max.borrow_mut() = None;
+    mounted("rw,noatime,noswap");
+    assert_eq!(check_store_swap(&f)[0].level, Level::Ok);
+}
+
+#[test_id(t67x1jq)]
+#[test]
+fn a_store_on_disk_is_not_reported_for_swap() {
+    let f = Fake::default();
+    f.set("SPIRA_DOLT_DATA", "srv/store");
+    f.contents.borrow_mut().insert(
+        Path::new(system_paths::PROC).join("mounts"),
+        "tmpfs srv/other tmpfs rw 0 0\ndisk srv ext4 rw 0 0\n".into(),
+    );
+    assert!(check_store_swap(&f).is_empty());
 }

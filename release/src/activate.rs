@@ -139,24 +139,39 @@ const WARM_READS: [&[&str]; 2] = [&["dwell"], &["list", "--state", "READY"]];
 /// The unit that serves the control store.
 const STORE_SERVER: &str = "lc-serve.service";
 
-/// Asks a just-restarted store server for the first of `WARM_READS` until it answers, up to
-/// `warm_wait`: its downtime ends there, so it is asked before any later unit is restarted.
-/// Returns how long it was asked for.
-fn first_answer(ctx: &Ctx, rel: &Path, restarted: Instant, timings: &mut Timings) -> Duration {
+/// The unit that serves the content store, and a query of rows it stored.
+const CONTENT_STORE: &str = "dolt-beads.service";
+const CONTENT_QUERY: &[&str] = &["admin-store", "config", "get", "types.custom"];
+
+/// Asks a just-restarted store unit its first query until it answers, up to `warm_wait`: its
+/// downtime ends there, so it is asked before any later unit is restarted. Returns how long it
+/// was asked for.
+fn first_answer(
+    ctx: &Ctx,
+    rel: &Path,
+    unit: &str,
+    restarted: Instant,
+    timings: &mut Timings,
+) -> Duration {
+    let (store, query) = if unit == CONTENT_STORE {
+        ("the content store", CONTENT_QUERY)
+    } else {
+        ("the store", WARM_READS[0])
+    };
     let began = (ctx.now)();
     loop {
-        let answered = ctx.reads.lc(rel, WARM_READS[0]).is_ok();
+        let answered = ctx.reads.lc(rel, query).is_ok();
         let at = (ctx.now)();
         if answered || at.duration_since(began) >= ctx.warm_wait {
-            timings.answered(STORE_SERVER, at);
+            timings.answered(unit, at);
             let bound = ctx.warm_wait.as_secs();
             (ctx.report)(&if answered {
                 format!(
-                    "release: the store answered {} ms after its restart (bound {bound} s)",
+                    "release: {store} answered {} ms after its restart (bound {bound} s)",
                     at.duration_since(restarted).as_millis()
                 )
             } else {
-                format!("release: WARN: the store did not answer inside {bound} s of its restart")
+                format!("release: WARN: {store} did not answer inside {bound} s of its restart")
             });
             return at.duration_since(began);
         }
@@ -926,7 +941,9 @@ fn switch(
             break;
         }
         timings.returned(u);
-        if waited_on.contains(u) {
+        let content_store = install_new && u == CONTENT_STORE;
+        // The content store is asked only once settled: its killed predecessor could answer.
+        if content_store || waited_on.contains(u) {
             let settled = watch
                 .settle(ctx.sc, std::slice::from_ref(u), ctx.settle)
                 .remove(0);
@@ -938,8 +955,11 @@ fn switch(
                 break;
             }
         }
+        if content_store {
+            first_answer(ctx, &rel, u, issued, &mut timings);
+        }
         if let (STORE_SERVER, Some(spent)) = (u.as_str(), store_wait.as_mut()) {
-            *spent = first_answer(ctx, &rel, issued, &mut timings);
+            *spent = first_answer(ctx, &rel, u, issued, &mut timings);
         }
     }
     if failed.is_empty() && !out.restarted.is_empty() {
@@ -1375,7 +1395,7 @@ fn heal_stale_executables(
                 out.restarted.push(unit.clone());
             }
             if let (STORE_SERVER, Some(spent)) = (unit.as_str(), store_wait.as_mut()) {
-                *spent = first_answer(ctx, new, issued, timings);
+                *spent = first_answer(ctx, new, unit, issued, timings);
             }
         }
     }

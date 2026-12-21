@@ -141,6 +141,15 @@ const RESOLVED_KEYS: &[&str] = &[
     "SPIRA_TAILSCALE",
 ];
 
+impl Real {
+    fn systemctl(&self) -> spira_config::bounded::Bounded {
+        spira_config::bounded::bounded(
+            self.env("SPIRA_SYSTEMCTL")
+                .unwrap_or_else(|| "systemctl".to_string()),
+        )
+    }
+}
+
 impl World for Real {
     fn env(&self, k: &str) -> Option<String> {
         if RESOLVED_KEYS.contains(&k) {
@@ -375,15 +384,23 @@ impl World for Real {
         })
     }
     fn systemd_user_is_active(&self, unit: &str) -> bool {
-        spira_config::bounded::bounded(
-            self.env("SPIRA_SYSTEMCTL")
-                .unwrap_or_else(|| "systemctl".to_string()),
-        )
-        .args(["--user", "is-active", "--quiet", unit])
-        .stdin(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+        self.systemctl()
+            .args(["--user", "is-active", "--quiet", unit])
+            .stdin(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+    fn systemd_user_property(&self, unit: &str, property: &str) -> Option<String> {
+        let out = self
+            .systemctl()
+            .args(["--user", "show", unit, "-p", property, "--value"])
+            .stdin(Stdio::null())
+            .output()
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
     fn tcp_connect(&self, host: &str, port: u16) -> bool {
         let addr = format!("{host}:{port}");
