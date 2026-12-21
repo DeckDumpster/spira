@@ -943,6 +943,17 @@ fn check_address(a: &Address) -> Result<(), String> {
     }
 }
 
+/// The session's `TMPDIR` is in its worktree, which the box hands to its second user, so the host
+/// user cannot write there: the host's own temp root stands in for it.
+fn host_user_env(env: &mut BTreeMap<String, String>, host: impl Fn(&str) -> Option<String>) {
+    for key in ["HOME", "XDG_RUNTIME_DIR", "TMPDIR"] {
+        match host(key) {
+            Some(v) => env.insert(key.to_string(), v),
+            None => env.remove(key),
+        };
+    }
+}
+
 /// The box's own session door, in front of the session's: the same requests are admitted, and
 /// before a submit is relayed the box's commits are brought to the host and the submit fences run
 /// there. `work checks` is answered here: the host runs the rows, each in its confined runner.
@@ -969,11 +980,7 @@ fn door(
         toolbox.to_json(),
     );
     // The container engine of the confined runner is the host user's own, not the session's.
-    for key in ["HOME", "XDG_RUNTIME_DIR"] {
-        if let Ok(v) = std::env::var(key) {
-            env.insert(key.to_string(), v);
-        }
-    }
+    host_user_env(&mut env, |k| std::env::var(k).ok());
     let on_host = Arc::new(move |args: &[&str]| {
         tree.sync(&state)?;
         bounded_for(&work, CHECKS_SECS)
@@ -1265,6 +1272,26 @@ fn remove_stale(bead: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_id(tq9z1hm)]
+    #[test]
+    fn the_host_runner_gets_the_host_users_temp_root_not_the_sessions() {
+        let session = |t: &str| {
+            BTreeMap::from([
+                ("TMPDIR".to_string(), t.to_string()),
+                ("KEEP".to_string(), "1".to_string()),
+            ])
+        };
+        let mut env = session("w/.runtime/session-tmp-1");
+        host_user_env(&mut env, |k| {
+            (k == "TMPDIR").then(|| "/host/tmp".to_string())
+        });
+        assert_eq!(env["TMPDIR"], "/host/tmp");
+        assert_eq!(env["KEEP"], "1");
+        let mut env = session("w/.runtime/session-tmp-1");
+        host_user_env(&mut env, |_| None);
+        assert!(!env.contains_key("TMPDIR"));
+    }
 
     // covers: UC-safety-fences-39
     #[test_id(tacph03)]
