@@ -66,8 +66,15 @@ fn a_backtrace_program_that_never_delivers_is_reported_as_unfinished() {
 #[test]
 fn a_backtrace_program_still_running_at_the_bound_is_killed() {
     let (line, program) = capture_with("echo $$ >$pid\nexec tail -f /dev/null");
-    // SAFETY: signal 0 only asks whether the process exists.
-    let alive = unsafe { libc::kill(program, 0) } == 0;
     assert_eq!(line.as_deref(), Some(UNFINISHED));
+    // The line can arrive from the capture's own wait before the kill and reap have landed.
+    // SAFETY: signal 0 only asks whether the process exists.
+    let exists = || unsafe { libc::kill(program, 0) } == 0;
+    // clock-safe: only caps the wait for the kill
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    while exists() && std::time::Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let alive = exists();
     assert!(!alive, "eu-stack {program} outlived the capture");
 }
