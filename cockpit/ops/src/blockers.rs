@@ -186,6 +186,7 @@ mod tests {
         s.rows.iter().find(|r| r.id == id).unwrap()
     }
 
+    #[test_id(tutfa8s)]
     #[test]
     fn a_question_and_a_bead_being_built_are_named_with_their_state_and_who_moves_them() {
         let s = snap();
@@ -197,6 +198,7 @@ mod tests {
         );
     }
 
+    #[test_id(ti5gug2)]
     #[test]
     fn a_chain_names_the_next_blocker_and_what_it_waits_on() {
         let s = snap();
@@ -206,6 +208,7 @@ mod tests {
         );
     }
 
+    #[test_id(tkud9ze)]
     #[test]
     fn a_question_holds_its_work_bead_and_every_item_blocked_on_it() {
         let s = snap();
@@ -213,6 +216,7 @@ mod tests {
         assert_eq!(held_by(&s, "sp-a"), ["sp-chain"]);
     }
 
+    #[test_id(t7vmng9)]
     #[test]
     fn the_view_names_what_a_question_holds_and_what_blocks_an_item() {
         let mut s = snap();
@@ -223,6 +227,7 @@ mod tests {
         assert!(f.contains("holds sp-a"), "{f}");
     }
 
+    #[test_id(t5y9jcx)]
     #[test]
     fn only_a_question_with_a_class_is_the_operators() {
         let s = snap();

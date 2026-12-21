@@ -429,6 +429,7 @@ pub(crate) mod tests {
         assert_eq!(view_of(&s, None).decide.len(), 3);
     }
 
+    #[test_id(tisbdnd)]
     #[test]
     fn an_item_blocked_by_a_question_to_the_operator_counts_on_you_and_not_to_build() {
         let mut s = Snapshot {
