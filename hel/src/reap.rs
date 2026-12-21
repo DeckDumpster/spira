@@ -1711,9 +1711,8 @@ mod tests {
 
         let run = tempdir();
         let mut child = Kill(Some(
-            Command::new("sleep")
-                .arg("60")
-                .stdin(Stdio::null())
+            Command::new(format!("{}/cat", system_paths::USR_BIN))
+                .stdin(Stdio::piped())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn()
@@ -1735,8 +1734,8 @@ mod tests {
 
         std::fs::write(lease_file(&pf), (now_secs() + 100).to_string()).unwrap();
         let mut proc = child.0.take().unwrap();
-        let _ = proc.kill();
-        let _ = proc.wait();
+        drop(proc.stdin.take());
+        proc.wait().unwrap();
 
         assert!(
             !holder_alive(&run, "sp-s1") && session_gone(&holder, &RealProcs),

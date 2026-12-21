@@ -9704,7 +9704,7 @@ mod tests {
                 .args(["-c", &script, "bash", &cmd])
                 .env_clear()
                 .env("HOME", home.path())
-                .env("PATH", std::env::var("PATH").unwrap())
+                .env("PATH", system_paths::USR_BIN)
                 .status()
                 .unwrap();
             assert!(status.success());
@@ -9798,7 +9798,7 @@ mod tests {
                 .args(["-c", &script, "bash", &cmd])
                 .env_clear()
                 .env("HOME", home.path())
-                .env("PATH", std::env::var("PATH").unwrap())
+                .env("PATH", system_paths::USR_BIN)
                 .output()
                 .unwrap();
             let said = String::from_utf8_lossy(&out.stderr);

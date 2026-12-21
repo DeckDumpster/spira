@@ -213,7 +213,7 @@ logs)
     if [ -n "$follow" ] && [ "$(cat "$state/$last")" = running ]; then exec tail -n +1 -f "$STUB_LOGS"; fi
     case "$last" in spira-alert-drill-*-g*) [ -z "${STUB_DRILL_LOG_FAILS:-}" ] || { echo "stub: logs of $last: no such container" >&2; exit 125; } ;; esac
     cat "$STUB_LOGS" "$STUB_DRILL/$last.log" 2>/dev/null; true ;;
-inspect) for last; do :; done; [ -z "${STUB_INSPECT_SLEEP:-}" ] || sleep "$STUB_INSPECT_SLEEP"; [ -f "$state/$last" ] || exit 1; [ "$(cat "$state/$last")" = running ] && echo true || echo false ;;
+inspect) for last; do :; done; [ -f "$state/$last" ] || exit 1; [ "$(cat "$state/$last")" = running ] && echo true || echo false ;;
 rm) for last; do :; done; [ -f "$state/$last" ] || exit 1
     if [ -n "${STUB_RM_REFUSES:-}" ]; then
         mkdir -p "$state/../refused"; seen="$(cat "$state/../refused/$last" 2>/dev/null || echo 0)"
@@ -2055,7 +2055,7 @@ fn a_rule_whose_post_is_lost_twice_is_neither_red_nor_unjudged_and_both_errors_a
     rig.set("STUB_LOST", "spira-concierge-reading");
     rig.set("STUB_LOST_ALWAYS", "1");
     rig.commit(&format!("{ALERTING}/outside-monitor.yaml"));
-    let (rc, out) = rig.grafana(&["--base", "HEAD~1", "--drill-timeout", "10"]);
+    let (rc, out) = rig.grafana(&["--base", "HEAD~1"]);
     assert_eq!(rc, 0, "{out}");
     assert!(
         !out.contains("did not fire")
@@ -2094,7 +2094,7 @@ fn a_rule_whose_post_was_lost_and_cannot_be_fired_again_could_not_run_and_does_n
     rig.set("STUB_LOST", "spira-concierge-reading");
     rig.set("STUB_NO_SECOND_STACK", "1");
     rig.commit(&format!("{ALERTING}/outside-monitor.yaml"));
-    let (rc, out) = rig.grafana(&["--base", "HEAD~1", "--drill-timeout", "10"]);
+    let (rc, out) = rig.grafana(&["--base", "HEAD~1"]);
     assert_eq!(rc, 75, "{out}");
     assert!(
         out.contains("could not run: spira-concierge-reading: it could not be fired again"),
@@ -2174,8 +2174,6 @@ fn a_rule_that_holds_for_minutes_fires_inside_the_cutoff_of_one_that_does_not() 
 #[test]
 fn a_rule_that_holds_for_minutes_is_red_at_the_cutoff_when_its_drill_is_under_threshold() {
     let mut rig = held_rig(Backend::Podman);
-    // A loaded host is slow to say Grafana still runs; that is not a Grafana that stopped.
-    rig.set("STUB_INSPECT_SLEEP", "6");
     amend(
         &rig,
         &format!("spira/metrics/alert-drills/{HELD_RULE}.toml"),
