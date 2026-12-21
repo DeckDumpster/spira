@@ -114,7 +114,7 @@ fn main() {
         std::process::exit(1);
     });
     let secs = |default: u64| args.get(2).and_then(|a| a.parse().ok()).unwrap_or(default);
-    let drawn = || lcpane::read_view(&dir, unix_now());
+    let drawn = || lcpane::read_view(&dir, unix_now(), None);
     let ui = || ui_path().map_err(|e| e.to_string());
     match mode {
         Some("tui") => {

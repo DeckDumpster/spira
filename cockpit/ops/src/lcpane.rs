@@ -6,8 +6,9 @@
 
 use crate::lctui::{layout, parent_key, Frame, Mode, Ui};
 use crate::lcview::{
-    aged, document_path, read_document_of, scheduler_writer_age, tails_path, view, View,
+    aged, document_path, read_document_of, scheduler_writer_age, tails_path, View,
 };
+use crate::narrow::view_of;
 use crossterm::event::{Event, KeyCode, KeyEventKind, MouseButton, MouseEventKind};
 use std::io;
 use std::os::unix::fs::MetadataExt;
@@ -48,11 +49,19 @@ pub(crate) fn stamp(path: &Path) -> Option<(u64, u64)> {
     std::fs::metadata(path).ok().map(|m| (m.ino(), m.len()))
 }
 
-/// The view a repaint draws at `now`, or the line saying why there is none.
-pub fn read_view(view_dir: &Path, now: i64) -> Result<View, String> {
+/// The view a repaint draws at `now`, narrowed to `repo` when one is chosen, or the line saying
+/// why there is none.
+pub fn read_view(view_dir: &Path, now: i64, repo: Option<&str>) -> Result<View, String> {
     let (doc, untouched) = read_document_of(view_dir, now, scheduler_writer_age)
         .map_err(|e| format!("lc-view: {e} — is the scheduler running?"))?;
-    Ok(view(&aged(doc, untouched, now)))
+    Ok(view_of(&aged(doc, untouched, now), repo))
+}
+
+/// The repository a row of the repository table names.
+fn repo_row(key: &str) -> Option<String> {
+    key.strip_prefix("repos/")
+        .filter(|r| !r.is_empty())
+        .map(String::from)
 }
 
 /// Applies one input; `Some(true)` leaves, `Some(false)` asks for a repaint, `None` changes nothing.
@@ -73,6 +82,14 @@ fn handle(ev: Event, ui: &mut Ui, frame: &Frame, save: &mut dyn FnMut(&Ui)) -> O
     match ev {
         Event::Key(k) if k.kind != KeyEventKind::Release => match k.code {
             KeyCode::Char('q') => return Some(true),
+            KeyCode::Enter | KeyCode::Char(' ') if repo_row(&sel).is_some() => {
+                ui.repo = repo_row(&sel);
+                save(ui);
+            }
+            KeyCode::Char('f') => {
+                ui.repo = None;
+                save(ui);
+            }
             KeyCode::Char('j') | KeyCode::Down => select(ui, frame.order.get(pos + 1)),
             KeyCode::Char('k') | KeyCode::Up => {
                 select(ui, pos.checked_sub(1).and_then(|p| frame.order.get(p)))
@@ -129,7 +146,9 @@ fn handle(ev: Event, ui: &mut Ui, frame: &Frame, save: &mut dyn FnMut(&Ui)) -> O
                 match frame.rows.iter().find(|(r, _)| *r == m.row as usize) {
                     Some((_, key)) => {
                         ui.selected = key.clone();
-                        if frame.nodes.get(key).is_some_and(|n| n.0) {
+                        if let Some(repo) = repo_row(key) {
+                            ui.repo = Some(repo);
+                        } else if frame.nodes.get(key).is_some_and(|n| n.0) {
                             ui.cycle(key);
                         }
                         save(ui);
@@ -170,9 +189,14 @@ pub fn run(
         }
         if dirty {
             let (w, h) = term.size();
-            match read_view(view_dir, now) {
+            match read_view(view_dir, now, ui.repo.as_deref()) {
                 Ok(v) => {
-                    if seen != Some(at) && v.errors.is_empty() && !frame.all_keys.is_empty() {
+                    // A narrowed tree lacks the other repositories' beads; their folds stay.
+                    if seen != Some(at)
+                        && ui.repo.is_none()
+                        && v.errors.is_empty()
+                        && !frame.all_keys.is_empty()
+                    {
                         let fresh = layout(&v, &ui, 200, 1000).all_keys;
                         ui.modes
                             .retain(|k, _| !k.contains("sp-") || fresh.contains(k));
@@ -221,7 +245,7 @@ mod tests {
             .unwrap()
             .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_000))
             .unwrap();
-        let at = |now| render(&read_view(dir.path(), now).unwrap(), 120).join("\n");
+        let at = |now| render(&read_view(dir.path(), now, None).unwrap(), 120).join("\n");
         assert_ne!(
             at(1_000 + 400),
             at(1_000 + 460),
@@ -241,7 +265,7 @@ mod tests {
     #[test]
     fn a_missing_document_is_a_line_naming_its_path() {
         let dir = testkit::TempDir::new("lcpane-missing");
-        let line = read_view(&dir.join("nowhere"), 1).err().unwrap();
+        let line = read_view(&dir.join("nowhere"), 1, None).err().unwrap();
         assert!(
             line.contains("nowhere/snapshot.json") && line.contains("scheduler"),
             "{line}"

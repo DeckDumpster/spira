@@ -849,6 +849,15 @@ pub struct Snapshot {
     pub inflight: Inflight,
     #[serde(default)]
     pub accounts: Vec<AccountUsage>,
+    /// The registered repositories, the home one first.
+    #[serde(default)]
+    pub repos: Vec<String>,
+    /// The last week's landings; `None` when they could not be read.
+    #[serde(default)]
+    pub landings: Option<Vec<crate::narrow::Landing>>,
+    /// The live rows could not be read, so the open counts are unknown.
+    #[serde(default)]
+    pub rows_unread: bool,
 }
 
 /// A source that failed this pass keeps its last good read instead of drawing an empty
@@ -868,8 +877,15 @@ pub fn carry_forward(new: &mut Snapshot, last: &Snapshot) {
             }
         };
     }
+    if new.rows.is_empty() {
+        new.rows_unread &= last.rows_unread || last.rows.is_empty();
+    }
     keep!(rows);
     keep!(meta);
+    if new.landings.is_none() && last.landings.is_some() {
+        new.landings = last.landings.clone();
+        kept = true;
+    }
     keep!(graph);
     keep!(edges);
     keep!(dwell);
@@ -1570,6 +1586,10 @@ pub struct View {
     pub epics: Vec<EpicRow>,
     pub inflight: Inflight,
     pub accounts: Vec<AccountUsage>,
+    /// One row per registered repository, whole however the view is narrowed.
+    pub repos: Vec<crate::narrow::RepoLine>,
+    /// The repository this view is narrowed to; `None` is the whole.
+    pub narrowed: Option<String>,
 }
 
 const CHAIN: [&str; 7] = [
@@ -2490,6 +2510,7 @@ pub fn view(s: &Snapshot) -> View {
         epics: s.epics.clone(),
         inflight: s.inflight.clone(),
         accounts: s.accounts.clone(),
+        repos: crate::narrow::repo_lines(s),
         ..Default::default()
     };
     v.flow = vec![

@@ -10,6 +10,7 @@ use crate::lcview::{
     GraphEdge, Inflight, LiveDwarf, MenderRow, Meta, PassProgress, Row, Snapshot, Tail, VmRun,
     DAY_SECS, EDGE_WINDOW_SECS, TAIL_BYTES,
 };
+use crate::narrow::Landing;
 use spira_config::repos::Registry;
 use spira_store::lc_call::LcError;
 use std::collections::HashMap;
@@ -711,9 +712,14 @@ fn gather_rows(env: &Env, s: &mut Snapshot) -> HashMap<i64, String> {
                 apply_claim_views(s);
                 gather_bias(env, s);
             }
+            s.rows_unread = !read;
         }
-        Err(e) => store_failed(s, e),
+        Err(e) => {
+            s.rows_unread = true;
+            store_failed(s, e);
+        }
     }
+    gather_landings(env, s);
     match (env.lc)(&["ops-view", "ops_recent", "--epics"])
         .and_then(|t| {
             serde_json::from_str::<serde_json::Value>(&t)
@@ -755,6 +761,25 @@ fn gather_rows(env: &Env, s: &mut Snapshot) -> HashMap<i64, String> {
         Err(e) => store_failed(s, e),
     }
     phases
+}
+
+fn gather_landings(env: &Env, s: &mut Snapshot) {
+    match lc_json(env, &["ops-view", "ops_landed"]) {
+        Ok(rows) => {
+            let landing = |r: &serde_json::Value| {
+                Some(Landing {
+                    repo: repo_column(r).ok()?,
+                    at: num(&r["at"])?,
+                })
+            };
+            s.landings = rows.iter().map(landing).collect();
+            if s.landings.is_none() {
+                s.errors
+                    .push("spira-lc ops-view ops_landed: a row without repo or at".into());
+            }
+        }
+        Err(e) => store_failed(s, e),
+    }
 }
 
 fn gather_asks(env: &Env, s: &mut Snapshot) {
@@ -990,6 +1015,12 @@ pub fn gather_fast(env: &Env, now: i64, held: &mut Held) {
         ..Default::default()
     };
     gather_config(env, &mut s, &mut held.config);
+    s.repos = env
+        .repos
+        .all()
+        .into_iter()
+        .filter(|r| !r.is_empty())
+        .collect();
     let phases = gather_rows(env, &mut s);
     gather_asks(env, &mut s);
     gather_duties(env, &mut s);

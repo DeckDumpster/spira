@@ -137,6 +137,9 @@ fn ranked(nodes: Vec<Node>, caps: &[(usize, u16)]) -> Vec<Node> {
 /// selected node, and a scroll offset.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Ui {
+    /// The repository the pane is narrowed to.
+    #[serde(default)]
+    pub repo: Option<String>,
     pub modes: HashMap<String, Mode>,
     #[serde(default)]
     pub selected: String,
@@ -190,9 +193,34 @@ fn dot(red: bool) -> String {
     }
 }
 
+/// In a narrowed view, the mark on a figure no one repository owns.
+fn all_repos(v: &View) -> String {
+    match v.narrowed {
+        Some(_) => format!(" {D}[all repos]{R}"),
+        None => String::new(),
+    }
+}
+
+/// In a narrowed view, the mark on a thing that names no repository.
+fn no_repo(v: &View) -> String {
+    match v.narrowed {
+        Some(_) => format!(" {D}[no repo]{R}"),
+        None => String::new(),
+    }
+}
+
 fn banner(v: &View) -> Vec<String> {
-    let mut out = vec![format!(
-        "{B}SPIRA{R} {D}{}{R}  release {B}{}{R}  {}  dwarves {B}{}/{}{R}  {D}refresh {}ms  {}{R}{}",
+    let mut out: Vec<String> = v
+        .narrowed
+        .iter()
+        .map(|repo| {
+            format!(
+                "{REV}{B} ONLY {repo} {R} {YEL}f: all repos · account lines are not {repo}'s{R}"
+            )
+        })
+        .collect();
+    out.push(format!(
+        "{B}SPIRA{R} {D}{}{R}  release {B}{}{R}  {}  dwarves {B}{}/{}{R}{}  {D}refresh {}ms  {}{R}{}",
         v.clock,
         v.release,
         if v.world_running {
@@ -202,12 +230,13 @@ fn banner(v: &View) -> Vec<String> {
         },
         v.working,
         v.ceiling,
+        all_repos(v),
         v.gather_ms,
         crate::lcview::collect_label(v),
         crate::lcview::failing_label(v, 80)
             .map(|l| format!("  {RED}{l}{R}"))
             .unwrap_or_default()
-    )];
+    ));
     out.extend(week_lines(v));
     // The running pass, pinned under the banner so it is visible whatever is collapsed or
     // scrolled (per Ryan 2026-10-09); ROUND's pass subsection keeps the detail.
@@ -342,10 +371,16 @@ fn waiting_node(v: &View) -> Node {
     if v.decide.is_empty() {
         return Node::new("decide", head("0", ""));
     }
+    // Narrowed, the questions naming no repository have their own five, so none is crowded out.
+    let mut taken = [0usize; 2];
     let mut kids: Vec<Node> = v
         .decide
         .iter()
-        .take(WAITING_SHOWN)
+        .filter(|i| {
+            let group = usize::from(v.narrowed.is_some() && i.repo.is_empty());
+            taken[group] += 1;
+            taken[group] <= WAITING_SHOWN
+        })
         .map(|i| {
             let class = if i.class.is_empty() {
                 String::new()
@@ -358,17 +393,18 @@ fn waiting_node(v: &View) -> Node {
                     "{YEL}{:<12}{R} {D}{:>4}{R} {class}{}{}",
                     i.id,
                     i.age,
-                    ask_tag(i),
+                    match v.narrowed {
+                        Some(_) if i.repo.is_empty() => format!("{D}[no repo]{R} "),
+                        _ => ask_tag(i),
+                    },
                     i.title
                 ),
             )
         })
         .collect();
-    if v.decide.len() > WAITING_SHOWN {
-        kids.push(Node::new(
-            "decide/more",
-            format!("{D}+{} more{R}", v.decide.len() - WAITING_SHOWN),
-        ));
+    let more = v.decide.len() - kids.len();
+    if more > 0 {
+        kids.push(Node::new("decide/more", format!("{D}+{more} more{R}")));
     }
     Node::new("decide", head(&v.decide.len().to_string(), "")).kids(kids)
 }
@@ -377,7 +413,8 @@ fn waiting_node(v: &View) -> Node {
 /// unreadable store is `?` with its error, not 0.
 fn duties_node(v: &View) -> Node {
     let d = &v.duties;
-    let head = |n: &str, tail: &str| format!("{YEL}{B}DUTIES{R} {B}{n}{R}{tail}");
+    let mark = no_repo(v);
+    let head = |n: &str, tail: &str| format!("{YEL}{B}DUTIES{R}{mark} {B}{n}{R}{tail}");
     if let Some(e) = &d.error {
         return Node::new("duties", head("?", &format!(" {RED}{}{R}", cut(e, 90))));
     }
@@ -410,7 +447,7 @@ fn tree_at(v: &View, wrap_at: usize) -> Vec<Node> {
     out.extend(v.programs.lines.iter().map(|l| {
         Node::new(
             "programs",
-            format!("{YEL}{B}PROGRAMS{R} {RED}{}{R}", cut(l, 120)),
+            format!("{YEL}{B}PROGRAMS{R}{} {RED}{}{R}", no_repo(v), cut(l, 120)),
         )
     }));
 
@@ -441,6 +478,8 @@ fn tree_at(v: &View, wrap_at: usize) -> Vec<Node> {
                 .kids(ranked(drift, &[(3, R_DRIFT)])),
         );
     }
+
+    out.extend(repos_node(v));
 
     if !v.rounds.is_empty() || !v.vm_runs.is_empty() {
         let mut kids: Vec<Node> =
@@ -475,11 +514,12 @@ fn tree_at(v: &View, wrap_at: usize) -> Vec<Node> {
                     Node::new(key.clone(), r.line()).kids(links.chain(staged).collect())
                 })
                 .collect();
-        kids.extend(
-            v.vm_runs
-                .iter()
-                .map(|r| Node::new(format!("rounds/vm/{}", r.vm), r.line())),
-        );
+        kids.extend(v.vm_runs.iter().map(|r| {
+            Node::new(
+                format!("rounds/vm/{}", r.vm),
+                format!("{}{}", r.line(), no_repo(v)),
+            )
+        }));
         let live = v.rounds.iter().filter(|r| !r.stale).count() + v.vm_runs.len();
         out.push(Node::new("rounds", format!("{B}ROUNDS{R}  {B}{live}{R} live")).kids(kids));
     }
@@ -627,9 +667,10 @@ fn tree_at(v: &View, wrap_at: usize) -> Vec<Node> {
         Node::new(
             "now",
             format!(
-                "{B}NOW{R}    {B}{}{R} live {D}of {} — dwarf · bead · phase{R}",
+                "{B}NOW{R}    {B}{}{R} live {D}of {}{}{D} — dwarf · bead · phase{R}",
                 v.now_items.len(),
-                v.ceiling
+                v.ceiling,
+                all_repos(v)
             ),
         )
         .kids(dwarves),
@@ -781,14 +822,17 @@ fn tree_at(v: &View, wrap_at: usize) -> Vec<Node> {
     states.push(
         Node::new(
             "state/terminal",
-            format!("{D}terminal 24h  {}{R}", v.terminal),
+            format!("{D}terminal 24h  {}{R}{}", v.terminal, all_repos(v)),
         )
         .elide(R_TERMINAL),
     );
     out.push(
         Node::new(
             "state",
-            format!("{B}STATES{R}  {D}counts now · moves per hour{R}"),
+            match v.narrowed {
+                Some(_) => format!("{B}STATES{R}  {D}counts now · moves per hour [all repos]{R}"),
+                None => format!("{B}STATES{R}  {D}counts now · moves per hour{R}"),
+            },
         )
         .kids(states),
     );
@@ -836,7 +880,8 @@ fn tree_at(v: &View, wrap_at: usize) -> Vec<Node> {
         Node::new(
             "refused",
             format!(
-                "{B}REFUSED{R} {D}(1h){R} {B}{}{R}",
+                "{B}REFUSED{R} {D}(1h){R}{} {B}{}{R}",
+                all_repos(v),
                 v.refused.iter().map(|r| r.n).sum::<i64>()
             ),
         )
@@ -909,6 +954,51 @@ fn tree_at(v: &View, wrap_at: usize) -> Vec<Node> {
     out
 }
 
+/// REPOSITORIES: each registered repository's open items and landings; choosing a row narrows the
+/// pane to it.
+fn repos_node(v: &View) -> Option<Node> {
+    if v.repos.is_empty() {
+        return None;
+    }
+    let cells = |c: [String; 6]| {
+        format!(
+            "{:>9}{:>9}{:>8}{:>7}{:>8}{:>5}",
+            c[0], c[1], c[2], c[3], c[4], c[5]
+        )
+    };
+    let columns =
+        cells(["to build", "building", "to land", "on you", "done 1d", "7d"].map(String::from));
+    let kids = v
+        .repos
+        .iter()
+        .map(|l| {
+            let name = match l.repo.as_str() {
+                "" => "(no repository)",
+                r => r,
+            };
+            let chosen = v.narrowed.as_deref() == Some(l.repo.as_str());
+            let figures = [l.to_build, l.building, l.to_land, l.on_you, l.day, l.week]
+                .map(crate::lcview::shown_opt);
+            Node::new(
+                format!("repos/{}", l.repo),
+                format!(
+                    "{}{:<16}{R}{}",
+                    if chosen { REV } else { "" },
+                    cut(name, 16),
+                    cells(figures)
+                ),
+            )
+        })
+        .collect();
+    Some(
+        Node::new(
+            "repos",
+            format!("{B}{:<18}{R}{D}{columns}{R}", "REPOSITORIES"),
+        )
+        .kids(kids),
+    )
+}
+
 fn inflight_node(v: &View) -> Node {
     let seg = &v.inflight.seg;
     if seg.is_empty() {
@@ -918,6 +1008,7 @@ fn inflight_node(v: &View) -> Node {
         );
     }
     let colour = if seg.contains('?') { RED } else { "" };
+    let mark = all_repos(v);
     let rows = v
         .inflight
         .rows
@@ -930,9 +1021,12 @@ fn inflight_node(v: &View) -> Node {
             )
         })
         .collect();
-    Node::new("inflight", format!("{B}IN FLIGHT{R}  {colour}{seg}{R}"))
-        .kids(rows)
-        .fold(R_INFLIGHT_FOLD)
+    Node::new(
+        "inflight",
+        format!("{B}IN FLIGHT{R}{mark}  {colour}{seg}{R}"),
+    )
+    .kids(rows)
+    .fold(R_INFLIGHT_FOLD)
 }
 
 /// One line for a running pass: the round, the phase, and in suites a bar of suites done of
