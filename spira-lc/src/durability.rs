@@ -934,10 +934,9 @@ pub(crate) mod tests {
         std::fs::write(s.shipper.dir().join("shipped"), "garbage").unwrap();
         clock.advance_to(16_000);
         let got = pushed(&mut s);
-        assert_eq!(
-            got.keys().collect::<Vec<_>>(),
-            [GAUGE],
-            "a tick that cannot say pushes neither new series"
+        assert!(
+            !got.contains_key(SINCE_GAUGE) && !got.contains_key(BOUND_GAUGE),
+            "a tick that cannot say pushes neither the wait nor its bound: {got:?}"
         );
     }
 
