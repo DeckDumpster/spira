@@ -28,6 +28,8 @@ const BEGIN: &str = "@@box-drill begin ";
 const END: &str = "@@box-drill end ";
 /// The refusal text kept on a command's line, from its end.
 const SHOWN: usize = 3000;
+/// The box's cap and the claim's lease: `checks` and `submit` each run the repository's rows.
+const DRILL_SECS: u64 = 4 * 3600;
 /// An ask that the mail door takes, so that a refusal of it is the box's.
 const ASK_CLASS: &str = "policy";
 const ASK_DEFAULT: &str = "yes";
@@ -403,7 +405,7 @@ fn drill(args: &Args, stop: &Stop) -> Result<Ran, String> {
     let holder = format!("dwarf-drill@{pid}.{start}");
     let claim = BeadEventKind::Claim {
         holder: holder.clone(),
-        lease_until: crate::util::now_epoch() + 3600,
+        lease_until: crate::util::now_epoch() + DRILL_SECS as i64,
         stack: Default::default(),
         stack_depth: 0,
         stack_max_depth: 4,
@@ -515,7 +517,7 @@ fn drill(args: &Args, stop: &Stop) -> Result<Ran, String> {
         log: log.clone(),
         cwd: work.clone(),
         env,
-        timeout: Some(3600),
+        timeout: Some(DRILL_SECS),
         halted: None,
         boxed: Some(boxed),
     };

@@ -199,8 +199,9 @@ impl Session {
         let config = self.config()?;
         mounts.extend(release_mounts());
         mounts.push((config, system_paths::boxed::CONFIG.to_string()));
-        if let Some(copy) = self.registry()? {
-            mounts.push((copy, TEST_REGISTRY_COPY.to_string()));
+        let copy = self.registry()?;
+        if let Some(copy) = &copy {
+            mounts.push((copy.clone(), TEST_REGISTRY_COPY.to_string()));
         }
         let env = [
             (spira_config::RELEASE_ENV, system_paths::boxed::RELEASE),
@@ -215,13 +216,19 @@ impl Session {
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .to_vec();
         let source = self.source.clone();
-        self.runner()?.run(Job {
-            source: &source,
-            argv,
-            env,
-            ro_mounts: mounts,
-            timeout,
-        })
+        let ran = self.runner().and_then(|runner| {
+            runner.run(Job {
+                source: &source,
+                argv,
+                env,
+                ro_mounts: mounts,
+                timeout,
+            })
+        });
+        if let Some(copy) = copy {
+            let _ = std::fs::remove_file(copy);
+        }
+        ran
     }
 
     /// `argv` under `script`, confined.

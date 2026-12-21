@@ -249,6 +249,7 @@ fn a_command_in_the_box_cannot_read_list_or_copy_out_the_sign_in() {
     let rig = Rig::new();
     let log = rig.run_in_box(&format!(
         "echo uid=$(id -u)
+             echo identity=$(git config --system --name-only --get-regexp '^user')
              cat {SIGNIN}/token
              ls {SIGNIN}
              ls {SIGNIN_DIR}
@@ -262,6 +263,8 @@ fn a_command_in_the_box_cannot_read_list_or_copy_out_the_sign_in() {
     assert!(log.contains("the-tool-reads-its-sign-in"), "{log}");
     assert!(log.contains(&format!("uid={COMMAND_UID}")), "{log}");
     assert!(log.contains("end-of-attempts"), "{log}");
+    // The test sandbox takes this identity and so writes none of its own under `/run`.
+    assert!(log.contains("identity=user.name user."), "{log}");
     assert!(!log.contains(SECRET), "{log}");
     assert!(!log.contains("token\n"), "the directory was listed: {log}");
     let copied = std::fs::read_to_string(rig.work.join("stolen")).unwrap_or_default();
@@ -871,7 +874,17 @@ fn a_repository_with_no_check_policy_runs_its_checks_in_the_boxs_own_toolchain()
     require_backend();
     let rig = Rig::new();
     rig.declare(None);
-    land(&rig, &declaring(&[("mark", "echo row-output")], &[]));
+    std::os::unix::fs::symlink(
+        testkit::bin_exe("test-registry"),
+        rig.root.join("model-bin/test-registry"),
+    )
+    .unwrap();
+    // The host's deny list reaches the rows as a registry at the path their config names.
+    let registry = format!("test -s {}", system_paths::boxed::TEST_REGISTRY);
+    land(
+        &rig,
+        &declaring(&[("mark", "echo row-output"), ("registry", &registry)], &[]),
+    );
     let log = rig.run_in_box(
         "echo more >> a.txt; git commit -qam more
          work checks; echo checked=$?

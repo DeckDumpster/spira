@@ -6,6 +6,6 @@
   the host's test registry taken for the run.
 - The box's `/etc/gitconfig` holds a test identity and `GIT_CONFIG_SYSTEM` names it, so `work test`
   runs there.
-- A boxed `work submit` says on stderr what it is waiting on.
-- `dwarf box-drill` runs both checks and submit, which each run the repository's rows: give its caller
-  a timeout of an hour or more, or the box is ended mid-command.
+- A boxed `work checks` and `work submit` say on stderr what they are waiting on.
+- `dwarf box-drill` runs the repository's rows twice (`checks`, then `submit`), so its box may now run
+  for four hours. Give its caller a timeout to match, or the box is ended mid-command.
