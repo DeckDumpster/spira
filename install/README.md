@@ -26,6 +26,7 @@ calls `spira-config` for values, `doctor` for the preflight, `release` for hooks
 | `--no-session-hook` | Skip the agent client's session hook. |
 | `--system-user` | Run as root: create only the lifecycle store's system user and system unit. |
 | `--proc-starts` | Run as root: install and start only `spira-proc-starts.service`. |
+| `--system-io` | Run as root: turn IO accounting on for the system manager (`/etc/systemd/system.conf.d/spira-io-accounting.conf`, then `daemon-reexec`). |
 | `--channel-plugin` | Install only the agent client's `spira-sub` channel plugin. |
 
 Exit codes of `spira-install`:

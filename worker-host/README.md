@@ -6,7 +6,7 @@ run, for the scheduler. It runs the shared unit verbs (`unit.start`, `unit.stop`
 hold-file write, `broker.exec`'s work requests, `asks.verify`'s
 check commands, `overrides`'s apply pass and `watch.store_unit`'s unit read. It reads the host
 for the watchers: the cgroup counters `watch.dwarf_usage` and `watch.unit_usage` sample and push
-(the unit sampler's previous counters live here), the backup stamps of `watch.backup_age`, the
+(the unit sampler's running totals are in `$SPIRA_RUN/unit-usage.json`), the backup stamps of `watch.backup_age`, the
 alarm-attempt record of `incident.probe`, the design pages and mail of `design-asks`, the store's
 grant verdict and the release's waiting record of `writer-grants`, and the filing outboxes
 `intake.filings` reads and acknowledges over ssh.

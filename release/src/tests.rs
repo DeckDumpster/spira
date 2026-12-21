@@ -7551,6 +7551,9 @@ fn the_forge_wake_alerts_go_to_the_contact_point_and_the_two_latency_alerts_fire
         "spira_runtime_forge_delivery_parts_seconds",
         "spira_runtime_task_runs_total",
         "spira_archive_bytes_written",
+        "spira_unit_io_read_bytes",
+        "spira_unit_io_write_bytes",
+        "spira_unit_system_io_accounted",
     ];
     let strangers = |exprs: &str| -> Vec<String> {
         let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';

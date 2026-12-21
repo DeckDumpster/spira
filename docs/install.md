@@ -384,11 +384,12 @@ SPIRA_TOML=<file> SPIRA_RELEASE=<release> spira-install [<instance>]
 | 5 | A conflict with another installation. |
 
 `--dry-run` prints what would happen. `--no-session-hook` leaves out the agent client's session
-hook. Three flags do one thing each and nothing else. `--system-user`, run as root, creates a separate
+hook. Four flags do one thing each and nothing else. `--system-user`, run as root, creates a separate
 system user and system unit for the lifecycle store. `--proc-starts`, run as root once per machine after
 the normal install, installs and starts the kernel process-start counter; it needs no environment, because
 it takes the release from the path it is run by and the configuration path from the installed scheduler
-unit. `--channel-plugin`, unprivileged, installs only the `spira-sub` channel plugin, and fails when `claude` is absent.
+unit. `--system-io`, run as root once per machine, turns IO accounting on for the system manager, without
+which no system service appears in the per-unit I/O series. `--channel-plugin`, unprivileged, installs only the `spira-sub` channel plugin, and fails when `claude` is absent.
 
 A conflict (exit 5) names its remedy. When the other copy's units are meant to be taken over, re-running
 with `SPIRA_INSTALL_CONFLICT_CONSIDERED=1` repoints them. The database phase refuses a database directory

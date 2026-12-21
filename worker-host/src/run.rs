@@ -134,7 +134,6 @@ pub const TABLE: &[(&str, Runner)] = &[
         crate::unit_usage::sample(
             &env.usage_roots,
             env.metrics_endpoint.as_deref(),
-            &env.unit_usage,
             &env.store,
         )
     }),
@@ -411,7 +410,6 @@ mod tests {
                 bases: vec![],
                 tmp: root.join("tmp"),
             },
-            unit_usage: Default::default(),
             store: crate::unit_usage::Store {
                 unit: "dolt-beads.service".into(),
                 target_mib: 1,
@@ -632,31 +630,36 @@ mod tests {
 
     #[test_id(tqrjwlo)]
     #[test]
-    fn a_second_unit_sample_adds_the_increase_over_the_counters_the_first_left_in_the_program() {
+    fn a_unit_sample_by_another_worker_host_adds_to_the_totals_the_first_left() {
         let root = testkit::TempDir::new("host-unit-usage");
         let units = Arc::new(Started::default());
-        let e = env(root.path(), &units);
-        manager_at(root.path(), 1_000_000);
-        let first = run(&e, deciders::watch_unit_usage::SAMPLE, "").unwrap_err();
-        assert!(
-            first.contains("metrics endpoint is not configured"),
-            "{first}"
-        );
-        manager_at(root.path(), 4_000_000);
-        run(&e, deciders::watch_unit_usage::SAMPLE, "").unwrap_err();
-        let series = e
-            .unit_usage
-            .lock()
-            .unwrap()
-            .series(std::time::SystemTime::UNIX_EPOCH);
-        let total = series
-            .iter()
-            .find(|s| {
-                s.name == crate::unit_usage::CPU_SECONDS
-                    && s.labels.iter().any(|(k, v)| k == "class" && v == "_total")
-            })
-            .unwrap();
-        assert_eq!(total.value, 3.0);
+        let total = |e: &Env| {
+            crate::unit_usage::Tracker::load(&e.run_dir.join("unit-usage.json"))
+                .unwrap()
+                .0
+                .series(std::time::SystemTime::UNIX_EPOCH)
+                .into_iter()
+                .find(|s| {
+                    s.name == crate::unit_usage::CPU_SECONDS
+                        && s.labels.iter().any(|(k, v)| k == "class" && v == "_total")
+                })
+                .unwrap()
+                .value
+        };
+        // Each `env` is one worker-host: a second instance, or the next after an activation.
+        let sample = |usec| {
+            let e = env(root.path(), &units);
+            manager_at(root.path(), usec);
+            let said = run(&e, deciders::watch_unit_usage::SAMPLE, "").unwrap_err();
+            assert!(
+                said.contains("metrics endpoint is not configured"),
+                "{said}"
+            );
+            total(&e)
+        };
+        assert_eq!(sample(1_000_000), 0.0);
+        assert_eq!(sample(4_000_000), 3.0);
+        assert_eq!(sample(9_000_000), 8.0);
     }
 
     #[test_id(tw6wg5k)]

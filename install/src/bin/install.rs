@@ -8,12 +8,13 @@
 //! them are this bead's scope.
 //!
 //! usage: spira-install [<instance>] [--dry-run] [--ephemeral]
-//!                       [--no-session-hook] [--system-user] [--proc-starts]
+//!                       [--no-session-hook] [--system-user] [--proc-starts] [--system-io]
 //!                       [--channel-plugin]
 //!   --ephemeral skips the session hook and the channel plugin, which both write the client's
 //!   own user settings.
 //!   --system-user is standalone: root, phase 6.5 only.
 //!   --proc-starts is standalone: root, installs and starts spira-proc-starts.service only.
+//!   --system-io is standalone: root, turns IO accounting on for the system manager's units.
 //!   --channel-plugin is standalone: unprivileged, installs the spira-sub channel plugin only;
 //!   exits 2 when the client refuses or is absent. `release activate` runs it. --dry-run (--dry) prints.
 
@@ -39,6 +40,7 @@ struct Opts {
     no_session_hook: bool,
     system_user: bool,
     proc_starts: bool,
+    system_io: bool,
     channel_plugin: bool,
 }
 
@@ -50,6 +52,7 @@ fn parse_args_from(args: impl IntoIterator<Item = String>) -> Result<Opts, Strin
         no_session_hook: false,
         system_user: false,
         proc_starts: false,
+        system_io: false,
         channel_plugin: false,
     };
     for a in args {
@@ -59,6 +62,7 @@ fn parse_args_from(args: impl IntoIterator<Item = String>) -> Result<Opts, Strin
             "--no-session-hook" => o.no_session_hook = true,
             "--system-user" => o.system_user = true,
             "--proc-starts" => o.proc_starts = true,
+            "--system-io" => o.system_io = true,
             "--channel-plugin" => o.channel_plugin = true,
             s if s.starts_with("--") => return Err(format!("unknown flag: {s}")),
             s if o.instance.is_none() => o.instance = Some(s.to_string()),
@@ -756,6 +760,18 @@ fn run_main() -> (ExitCode, Endpoint) {
             return (ExitCode::from(2), Endpoint::Process);
         }
     };
+    if opts.system_io {
+        // Before the declared-environment check: it reads no config, so plain sudo will do.
+        let conf = Path::new(system_paths::ETC_SYSTEMD_SYSTEM).with_file_name("system.conf.d");
+        let code = standalone_system_io(
+            is_root(),
+            &conf,
+            Path::new(system_paths::SYS_FS_CGROUP),
+            &run_ok,
+            opts.dry,
+        );
+        return (ExitCode::from(code), Endpoint::Derived(None));
+    }
     match proc_starts_or_declared(opts.proc_starts, opts.system_user, || {
         require_declared_config_and_release(opts.channel_plugin || opts.system_user)
     }) {
@@ -2197,6 +2213,53 @@ fn proc_starts_or_declared(
 
 type RunCmd<'a> = &'a dyn Fn(&str, &[&str]) -> Result<(), String>;
 
+/// The one root step the unit sampler needs: without the io controller below `system.slice`
+/// no system service has an `io.stat`.
+fn system_io_phase(conf_dir: &Path, cgroup: &Path, run: RunCmd) -> Result<(), String> {
+    let dest = conf_dir.join("spira-io-accounting.conf");
+    std::fs::create_dir_all(conf_dir).map_err(|e| format!("{}: {e}", conf_dir.display()))?;
+    std::fs::write(&dest, unit_run::ACCOUNTING_DROPIN)
+        .map_err(|e| format!("{}: {e}", dest.display()))?;
+    info(&format!("install {}", dest.display()));
+    run("systemctl", &["daemon-reexec"])?;
+    info("re-exec systemd");
+    let on = cgroup.join("system.slice/cgroup.subtree_control");
+    if !unit_run::io_controller_available(&on) {
+        return Err(format!(
+            "the io controller is still off below system.slice ({})",
+            on.display()
+        ));
+    }
+    info("io controller on below system.slice");
+    Ok(())
+}
+
+/// The exit code: 0 done, 1 refused, 2 the phase failed.
+fn standalone_system_io(
+    is_root: bool,
+    conf_dir: &Path,
+    cgroup: &Path,
+    run: RunCmd,
+    dry: bool,
+) -> u8 {
+    phase("system-io: IO accounting for system services");
+    if dry {
+        would("would set DefaultIOAccounting=yes for the system manager and re-exec it");
+        return 0;
+    }
+    if !is_root {
+        eprintln!("install: --system-io requires root and runs only the system-io phase");
+        return 1;
+    }
+    match system_io_phase(conf_dir, cgroup, run) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("install: phase system-io failed — {e}");
+            2
+        }
+    }
+}
+
 const PROC_STARTS_PHASE_FAILED: &str = "phase proc-starts failed — ";
 
 fn standalone_proc_starts(instance: Option<&str>, dry: bool) -> (ExitCode, Endpoint) {
@@ -3075,6 +3138,30 @@ mod spira_env_tests {
 #[cfg(test)]
 mod proc_starts_phase_tests {
     use super::*;
+
+    #[test_id(tn6v2qa)]
+    #[test]
+    fn system_io_writes_the_dropin_reexecs_and_fails_while_the_controller_stays_off() {
+        let td = testkit::TempDir::new("system-io");
+        let (conf, cg) = (td.path().join("system.conf.d"), td.path().join("cg"));
+        let on = cg.join("system.slice/cgroup.subtree_control");
+        std::fs::create_dir_all(on.parent().unwrap()).unwrap();
+        std::fs::write(&on, "cpu memory pids\n").unwrap();
+        let idle = |_: &str, _: &[&str]| Ok(());
+        assert_eq!(standalone_system_io(false, &conf, &cg, &idle, false), 1);
+        assert_eq!(standalone_system_io(true, &conf, &cg, &idle, true), 0);
+        assert!(!conf.exists(), "a refusal and a dry run write nothing");
+        assert_eq!(standalone_system_io(true, &conf, &cg, &idle, false), 2);
+        let reexec = |prog: &str, args: &[&str]| {
+            assert_eq!((prog, args), ("systemctl", &["daemon-reexec"][..]));
+            std::fs::write(&on, "cpu io memory pids\n").map_err(|e| e.to_string())
+        };
+        assert_eq!(standalone_system_io(true, &conf, &cg, &reexec, false), 0);
+        assert_eq!(
+            std::fs::read_to_string(conf.join("spira-io-accounting.conf")).unwrap(),
+            "[Manager]\nDefaultIOAccounting=yes\n"
+        );
+    }
 
     #[test_id(trkxi50)]
     #[test]
