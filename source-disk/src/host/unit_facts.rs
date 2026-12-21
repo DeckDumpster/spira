@@ -1,6 +1,6 @@
 //! What each unit's alarms are judged from, pushed on every sentinel pass: when a failed run was
-//! first seen, how many runs in a row have failed, an OOM kill, and when a unit was first seen off
-//! the current release. The bounds are the rules'.
+//! first seen, how many runs in a row have failed, when it was last OOM-killed, when it was first
+//! seen off the current release, and the configured bounds the rules judge those by.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -14,8 +14,12 @@ use crate::sentinel::Env;
 
 pub const FAILED_SINCE: &str = "spira_unit_failed_since";
 pub const FAILED_RUNS: &str = "spira_unit_failed_runs";
-pub const OOM_KILLED: &str = "spira_unit_oom_killed";
+pub const OOM_KILLED_AT: &str = "spira_unit_oom_killed_at";
 pub const OFF_SINCE: &str = "spira_unit_off_release_since";
+pub const FAILED_BOUND: &str = "spira_unit_failed_bound_seconds";
+pub const RUNS_BOUND: &str = "spira_unit_failed_runs_bound";
+pub const OOM_HOLD: &str = "spira_unit_oom_hold_seconds";
+pub const OFF_BOUND: &str = "spira_unit_off_release_bound_seconds";
 
 const SIGTERM: i32 = 15;
 const CARRY: &str = "unit-facts.json";
@@ -34,6 +38,7 @@ pub struct Failed {
 pub struct Carry {
     pub failed: BTreeMap<String, Failed>,
     pub off: BTreeMap<String, u64>,
+    pub oom: BTreeMap<String, u64>,
 }
 
 /// The unit's tally after this look; `None` drops it. A stop by SIGTERM is no failure, and a
@@ -101,10 +106,11 @@ struct Looked<'a> {
     failed: Option<&'a [String]>,
     oom: Option<Vec<String>>,
     off: Option<Vec<String>>,
+    oom_hold: u64,
 }
 
-/// The carry after this pass, and each sample as series, unit and value. A unit no longer failed
-/// or off the release is told 0 once.
+/// The carry after this pass, and each sample as series, unit and value. A unit no longer failed,
+/// off the release or inside its OOM hold is told 0 once.
 fn step(
     units: &dyn Units,
     carry: &Carry,
@@ -128,8 +134,16 @@ fn step(
             samples.push((FAILED_RUNS, unit.clone(), 0));
         }
     }
-    for unit in looked.oom.into_iter().flatten() {
-        samples.push((OOM_KILLED, unit, 1));
+    if let Some(killed) = looked.oom {
+        next.oom
+            .retain(|_, at| now.saturating_sub(*at) < looked.oom_hold);
+        next.oom.extend(killed.into_iter().map(|u| (u, now)));
+        for (unit, at) in &next.oom {
+            samples.push((OOM_KILLED_AT, unit.clone(), *at));
+        }
+        for unit in carry.oom.keys().filter(|u| !next.oom.contains_key(*u)) {
+            samples.push((OOM_KILLED_AT, unit.clone(), 0));
+        }
     }
     if let Some(off) = looked.off {
         next.off = off
@@ -177,6 +191,28 @@ fn write_carry(path: &Path, carry: &Carry) -> std::io::Result<()> {
     std::fs::rename(tmp, path)
 }
 
+/// Each bound that reads, as its series and value.
+fn bounds(env: &Env) -> Vec<(&'static str, u64)> {
+    let env_or = |key: &str, default: u64| {
+        (env.getenv)(key)
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(default)
+    };
+    let cfg = |key: &str| (env.cfg)(key).ok()?.trim().parse::<u64>().ok();
+    [
+        (
+            FAILED_BOUND,
+            Some(env_or("SPIRA_FAILED_UNITS_WARN_MINS", 15) * 60),
+        ),
+        (RUNS_BOUND, cfg("SPIRA_FAILED_UNIT_RUNS")),
+        (OOM_HOLD, Some(env_or("SPIRA_OOM_HOLD_SECS", 21600))),
+        (OFF_BOUND, cfg("SPIRA_RELEASE_STALE_SECS")),
+    ]
+    .into_iter()
+    .filter_map(|(name, value)| Some((name, value?)))
+    .collect()
+}
+
 pub fn push_for(env: &Env) {
     let Ok(run) = (env.cfg)("SPIRA_RUN") else {
         return;
@@ -185,6 +221,7 @@ pub fn push_for(env: &Env) {
     let failed =
         watchtower::failed_units::gather(&*units).map(watchtower::ctrl_gate::without_suspended);
     let glob = (env.getenv)("SPIRA_OOM_UNITS").unwrap_or_else(|| "spira-*".into());
+    let bounds = bounds(env);
     let path = Path::new(&run).join(CARRY);
     let (next, samples) = step(
         &*units,
@@ -194,6 +231,10 @@ pub fn push_for(env: &Env) {
             oom: units.list(&glob).ok().map(|l| oom_killed(&l)),
             off: super::release_currency::read(env)
                 .map(|off| off.into_iter().map(|o| o.unit).collect()),
+            oom_hold: bounds
+                .iter()
+                .find(|(n, _)| *n == OOM_HOLD)
+                .map_or(0, |(_, v)| *v),
         },
         wall_now().max(0) as u64,
     );
@@ -201,10 +242,17 @@ pub fn push_for(env: &Env) {
         eprintln!("source-disk: {}: {e}", path.display());
     }
     let endpoint = (env.cfg)("SPIRA_METRICS_ENDPOINT").ok();
-    push(
-        &spira_otel::metrics::sink_for(endpoint.as_deref(), crate::NAME),
-        &samples,
-    );
+    let sink = spira_otel::metrics::sink_for(endpoint.as_deref(), crate::NAME);
+    push(&sink, &samples);
+    for (name, value) in bounds {
+        sink.push(
+            &[Point::Gauge {
+                name,
+                value: value as f64,
+            }],
+            &[],
+        );
+    }
 }
 
 #[cfg(test)]
@@ -265,6 +313,7 @@ mod tests {
             failed,
             oom: None,
             off,
+            oom_hold: 60,
         };
         let (carry, _) = step(
             &units,
@@ -299,12 +348,34 @@ mod tests {
         assert_eq!(oom_killed(&listed), ["a.service"]);
     }
 
+    #[test_id(tx4m8sq)]
+    #[test]
+    fn a_kill_is_told_until_its_hold_passes_and_a_later_kill_restarts_it() {
+        let units = scripted();
+        let look = |oom: &[&str]| Looked {
+            failed: None,
+            oom: Some(oom.iter().map(|u| u.to_string()).collect()),
+            off: None,
+            oom_hold: 60,
+        };
+        let told = |at| [(OOM_KILLED_AT, "a.service".to_string(), at)];
+        let (carry, samples) = step(&units, &Carry::default(), look(&["a.service"]), 100);
+        assert_eq!(samples, told(100));
+        let (carry, samples) = step(&units, &carry, look(&[]), 159);
+        assert_eq!(samples, told(100));
+        let (again, samples) = step(&units, &carry, look(&["a.service"]), 159);
+        assert_eq!(samples, told(159));
+        let (carry, samples) = step(&units, &again, look(&[]), 219);
+        assert_eq!(samples, told(0));
+        assert_eq!(carry, Carry::default());
+    }
+
     #[test_id(t5hw2cz)]
     #[test]
     fn each_sample_is_pushed_under_its_unit() {
-        let ((), got) = fixture::capture(|s| push(s, &[(OOM_KILLED, "a.service".into(), 1)]));
+        let ((), got) = fixture::capture(|s| push(s, &[(OOM_KILLED_AT, "a.service".into(), 1)]));
         assert_eq!(got.len(), 1);
-        assert_eq!(got[0].name, OOM_KILLED);
+        assert_eq!(got[0].name, OOM_KILLED_AT);
         assert_eq!(
             got[0].labels.get("unit").map(String::as_str),
             Some("a.service")
