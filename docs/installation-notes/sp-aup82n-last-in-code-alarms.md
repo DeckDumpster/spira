@@ -11,8 +11,9 @@ Unit drift and a held round slot are Grafana rules:
 - `spira-round-slot-held` pages when one holder keeps the host round slot through three
   `SPIRA_ROUND_CERTIFY_WALL_SECS` while a pass waits. Runbook `sop-alarm-round-slot-held`.
 
-The "drift check cannot run" alarm (`incident:drift-unreadable-units`) is deleted and no rule replaces
-it: a probe with no verdict pushes nothing, and the drift rule reads no data as OK.
+The "drift check cannot run" alarm (`incident:drift-unreadable-units`) is deleted. A probe with no
+verdict pushes nothing, and `spira-unit-drift-no-series` pages when the series stays missing. Same
+runbook as `spira-unit-drift`.
 
 Activation clears the held `incident:queue-throttle-engaged`, `incident:queue-throttle-lifted`,
 `incident:unit-drift`, `incident:drift-unreadable-units` and the retained `alarm/host-round-slot`. An

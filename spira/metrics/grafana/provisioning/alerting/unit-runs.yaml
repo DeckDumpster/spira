@@ -64,6 +64,37 @@ groups:
         annotations:
           summary: '{{ $values.A.Value }} installed units or drop-ins are {{ $labels.kind }}: the unit directory differs from what the active release ships'
           runbook: sop-unit-drift-deliberate-local-units
+      - uid: spira-unit-drift-no-series
+        title: The unit drift reading is missing
+        condition: C
+        noDataState: Alerting
+        execErrState: OK
+        # The bound: a restart under 90s plus the drift read's 120s pass, rounded up to the 300s evaluation.
+        for: 5m
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: count(spira_unit_drift_files) * 0
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        labels:
+          spira_liveness: "true"
+          spira_page: "true"
+          spira_rule: spira-unit-drift-no-series
+          spira_escalate_after: 1h
+        annotations:
+          summary: 'spira_unit_drift_files is missing: the unit drift check is giving no verdict, so drift is not being watched'
+          runbook: sop-unit-drift-deliberate-local-units
       - uid: spira-timer-unarmed
         title: An active timer has no next trigger
         condition: C

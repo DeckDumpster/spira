@@ -1,0 +1,2 @@
+# The rule fires once spira_unit_drift_files has no sample for its bound.
+samples = []
