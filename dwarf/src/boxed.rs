@@ -1287,9 +1287,9 @@ mod tests {
         };
         let mut env = session("w/.runtime/session-tmp-1");
         host_user_env(&mut env, |k| {
-            (k == "TMPDIR").then(|| "/host/tmp".to_string())
+            (k == "TMPDIR").then(|| "host-tmp".to_string())
         });
-        assert_eq!(env["TMPDIR"], "/host/tmp");
+        assert_eq!(env["TMPDIR"], "host-tmp");
         assert_eq!(env["KEEP"], "1");
         let mut env = session("w/.runtime/session-tmp-1");
         host_user_env(&mut env, |_| None);
