@@ -967,4 +967,4 @@ lake_splits_file
 lake_split_cmd
 gate_cpu_some_avg10_max
 gate_mem_available_min_mib
-SPIRA_FAILED_UNITS_WARN_MINS
+failed_units_warn_mins
