@@ -4,7 +4,7 @@ Drains the local gate queue and files one verdict per job.
 A wake asks `worker-git` to observe (the queue, the host's measured headroom, whether a host round
 is open and how each started leg ended). From that snapshot an idle slot claims the next job
 (fix branches, then express, then overdue, then gate-owned, then priority, then the repository
-running the fewest, then the oldest; only an express, gate-owned or off-host job while a host round is open; and no further gate while the host's cpu or io pressure `some avg10` is above `SPIRA_GATE_CPU_SOME_AVG10_MAX` / `SPIRA_GATE_IO_SOME_AVG10_MAX` or `MemAvailable` is under `SPIRA_GATE_MEM_AVAILABLE_MIN_MIB`, the same for every repository, until the pressure falls or a gate ends), the claim asks the branch's tip, a tip
+running the fewest, then the oldest; only an express, gate-owned or off-host job while a host round is open; and, unless no gate is running and no host round is open, no gate while the host's cpu or io pressure `some avg10` is above `SPIRA_GATE_CPU_SOME_AVG10_MAX` / `SPIRA_GATE_IO_SOME_AVG10_MAX` or `MemAvailable` is under `SPIRA_GATE_MEM_AVAILABLE_MIN_MIB`, the same for every repository, until the pressure falls or a gate ends), the claim asks the branch's tip, a tip
 that matches starts the gate as a transient unit keyed by its slot, and one that moved or is gone
 discards the claim.
 

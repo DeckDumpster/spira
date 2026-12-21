@@ -1,7 +1,7 @@
 TYPE=string
 GROUP=call
-DOC=Host cpu pressure (PSI some avg10, percent) above which a further gate does not start.
-SCHEMA=A number. The gate worker reads /proc/pressure/cpu before claiming a gate; while another gate runs, cpu some avg10 above this defers the claim until the pressure falls or a gate ends.
+DOC=Host cpu pressure (PSI some avg10, percent) above which a further gate, or any gate while a host round is open, does not start.
+SCHEMA=A number. The gate worker reads /proc/pressure/cpu before claiming a gate; while another gate runs or a host round is open, cpu some avg10 above this defers the claim until the pressure falls.
 DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
     : "${SPIRA_GATE_CPU_SOME_AVG10_MAX:=80}"
 SPIRA_CONF_DEFAULT_EOF

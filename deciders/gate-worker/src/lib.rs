@@ -342,9 +342,9 @@ pub fn startable_now(keeps_host: bool, host_round_open: bool) -> bool {
 
 /// Whether the host has headroom for another gate: cpu and io pressure at or under their lines
 /// and `MemAvailable` at or over its floor. A reading that could not be taken admits. Nothing
-/// here names a repository, and a gate with none running is always admitted.
+/// here names a repository, and with no host round open a gate with none running is always admitted.
 pub fn admits_gate(running: usize, snap: &Snapshot, config: &Config) -> bool {
-    running == 0
+    (running == 0 && !snap.host_round_open)
         || (snap.io_some_avg10.is_none_or(|v| v <= config.io_some_avg10_max)
             && snap.cpu_some_avg10.is_none_or(|v| v <= config.cpu_some_avg10_max)
             && snap

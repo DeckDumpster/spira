@@ -1099,7 +1099,7 @@ fn the_hold_on_a_further_gate_is_the_same_whichever_repository_runs_or_waits() {
 
 #[test_id(ttlqvlr)]
 #[test]
-fn the_first_gate_is_always_admitted_and_a_further_one_is_held_by_a_reading_over_its_line() {
+fn a_first_gate_is_held_by_a_reading_over_its_line_only_while_a_host_round_is_open() {
     let cfg = config();
     let mut snap = snapshot(vec![]);
     snap.io_some_avg10 = Some(99.0);
@@ -1107,6 +1107,22 @@ fn the_first_gate_is_always_admitted_and_a_further_one_is_held_by_a_reading_over
     assert!(!admits_gate(1, &snap, &cfg));
     snap.io_some_avg10 = None;
     assert!(admits_gate(1, &snap, &cfg));
+
+    let owned = Job {
+        gate_owned: true,
+        ..job("a", "x", "1")
+    };
+    let others = job("b", "y", "2");
+    for waiting in [owned, others] {
+        let mut snap = snapshot(vec![waiting.clone()]);
+        snap.host_round_open = true;
+        snap.host_round_repo = Some("a".into());
+        snap.io_some_avg10 = Some(74.0);
+        let idle = carry(vec![Slot::default()]);
+        assert!(names(&observed(&idle, &snap)).is_empty(), "{}", waiting.key());
+        snap.io_some_avg10 = Some(20.0);
+        assert_eq!(requests(&observed(&idle, &snap))[0].key, waiting.key());
+    }
 }
 
 fn express(branch: &str) -> Job {
@@ -1421,10 +1437,11 @@ fn a_forge_lane_job_behind_a_gate_owned_stream_is_claimed_within_the_count_while
     let mut host = Host::new();
     host.inbox = vec![forge];
     host.round_open = true;
-    host.io = Some(95.0);
     let mut next = 0;
     for now in (0..8 * LEG).step_by(CADENCE_MS as usize) {
         host.now = now;
+        let gating = (0..2).any(|slot| host.running(slot));
+        host.io = Some(if gating { 95.0 } else { 5.0 });
         feed_gate_owned(&mut host, &mut next);
         host.step();
     }
