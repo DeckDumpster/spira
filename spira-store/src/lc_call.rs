@@ -167,6 +167,9 @@ const WATCH_ANSWER: Duration = Duration::from_secs(2);
 /// The one hold every watcher sends, and what a watch naming none waits: the service's longest.
 pub const WATCH_HOLD_MS: u64 = 30_000;
 
+/// How `ops_recent` and `ops_landed` begin their answer while the landed list is still filling.
+pub const LANDED_FILLING: &str = "the landed list is filling";
+
 /// Why a call has no answer to act on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LcError {

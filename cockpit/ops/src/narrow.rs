@@ -38,12 +38,18 @@ pub struct RepoTable<'a> {
     pub totals: Option<Vec<(usize, &'static str)>>,
     /// One line for each source whose columns are left out.
     pub unread: Vec<&'static str>,
+    /// A source still being built, so its columns are left out without having failed.
+    pub quiet: Vec<String>,
 }
 
 const OPEN_HEADS: [&str; 4] = ["to build", "building", "to land", "on you"];
 const DONE_HEADS: [&str; 2] = ["done 1d", "7d"];
 
-pub fn repo_table<'a>(lines: &'a [RepoLine], chosen: Option<&str>) -> RepoTable<'a> {
+pub fn repo_table<'a>(
+    lines: &'a [RepoLine],
+    chosen: Option<&str>,
+    filling: Option<&str>,
+) -> RepoTable<'a> {
     let open = |l: &RepoLine| Some([l.to_build?, l.building?, l.to_land?, l.on_you?]);
     let done = |l: &RepoLine| Some([l.day?, l.week?]);
     let open_read = lines.iter().all(|l| open(l).is_some());
@@ -59,6 +65,8 @@ pub fn repo_table<'a>(lines: &'a [RepoLine], chosen: Option<&str>) -> RepoTable<
     }
     if done_read {
         t.heads.extend(DONE_HEADS);
+    } else if let Some(how_far) = filling {
+        t.quiet.push(format!("done 1d, 7d: {how_far}"));
     } else {
         t.unread
             .push("done 1d, 7d not read: spira-lc ops-view ops_landed failed");
@@ -370,18 +378,41 @@ pub(crate) mod tests {
         for l in &lines {
             assert_eq!(figures(l).1, [None; 6], "{}", l.repo);
         }
-        let t = repo_table(&lines, None);
+        let t = repo_table(&lines, None, None);
         assert_eq!((t.heads.len(), t.totals, t.unread.len()), (0, None, 2));
         assert!(t.idle.is_empty(), "unread is not nothing open");
         assert!(t.busy.iter().all(|(_, f)| f.is_empty()));
         s.rows_unread = false;
         let lines = view(&s).repos;
-        let t = repo_table(&lines, None);
+        let t = repo_table(&lines, None, None);
         assert_eq!(t.heads, OPEN_HEADS);
         assert_eq!(
             t.unread,
             ["done 1d, 7d not read: spira-lc ops-view ops_landed failed"]
         );
+    }
+
+    #[test_id(t3o75bp)]
+    #[test]
+    fn done_columns_of_a_list_still_filling_are_one_quiet_line_not_an_unread_source() {
+        let s = two_repos();
+        let mut lines = view(&s).repos;
+        for l in &mut lines {
+            (l.day, l.week) = (None, None);
+        }
+        let t = repo_table(
+            &lines,
+            None,
+            Some("the landed list is filling: read 5 of 9"),
+        );
+        assert!(t.unread.is_empty(), "{:?}", t.unread);
+        assert_eq!(
+            t.quiet,
+            ["done 1d, 7d: the landed list is filling: read 5 of 9"]
+        );
+        assert_eq!(t.heads, OPEN_HEADS);
+        let t = repo_table(&lines, None, None);
+        assert_eq!((t.unread.len(), t.quiet.len()), (1, 0));
     }
 
     // covers: UC-cockpit-observability-54
@@ -390,7 +421,7 @@ pub(crate) mod tests {
     fn a_repository_with_nothing_open_or_landed_today_is_set_apart_and_the_totals_cover_all() {
         let lines = view(&two_repos()).repos;
         let names = |f: &[Figures]| f.iter().map(|(r, _)| r.to_string()).collect::<Vec<_>>();
-        let t = repo_table(&lines, None);
+        let t = repo_table(&lines, None, None);
         assert_eq!(names(&t.busy), ["alpha", "beta"]);
         assert_eq!(names(&t.idle), ["idle"]);
         assert_eq!(
@@ -398,7 +429,7 @@ pub(crate) mod tests {
                 .map(|t| t.iter().map(|(n, _)| *n).collect::<Vec<_>>()),
             Some(vec![2, 1, 1, 2])
         );
-        let chosen = repo_table(&lines, Some("idle"));
+        let chosen = repo_table(&lines, Some("idle"), None);
         assert!(chosen.idle.is_empty());
     }
 

@@ -215,7 +215,9 @@ fn ops_round<B: Backend>(store: &Store<B>) -> Result<Vec<Value>, String> {
 /// key, so the call's work follows the day's landings and not the audit log.
 fn ops_recent<B: Backend>(store: &Store<B>, now: i64) -> Result<Vec<Value>, String> {
     let ids = match store.landed_ids(now).map_err(|e| e.to_string())? {
-        LandedList::Filling { covered_from } => return Err(still_filling(covered_from)),
+        LandedList::Filling { covered_from, read } => {
+            return Err(still_filling(covered_from, read))
+        }
         LandedList::Ready(ids) => ids,
     };
     recent_of(store, now, &ids)
@@ -227,7 +229,9 @@ fn ops_landed<B: Backend>(store: &Store<B>, now: i64) -> Result<Vec<Value>, Stri
         .landed_within(now, KEPT_S)
         .map_err(|e| e.to_string())?
     {
-        LandedList::Filling { covered_from } => return Err(still_filling(covered_from)),
+        LandedList::Filling { covered_from, read } => {
+            return Err(still_filling(covered_from, read))
+        }
         LandedList::Ready(landings) => landings,
     };
     let latest: BTreeMap<_, _> = landings.into_iter().map(|l| (l.id.clone(), l)).collect();
@@ -243,11 +247,13 @@ fn ops_landed<B: Backend>(store: &Store<B>, now: i64) -> Result<Vec<Value>, Stri
         .collect())
 }
 
-fn still_filling(covered_from: Option<i64>) -> String {
-    format!(
-        "the landed list is filling: covered from {}",
-        covered_from.map_or("none".to_string(), |at| at.to_string())
-    )
+fn still_filling(covered_from: Option<i64>, read: Option<(u64, u64)>) -> String {
+    let head = spira_store::lc_call::LANDED_FILLING;
+    match (read, covered_from) {
+        (Some((rev, to)), _) if rev < to => format!("{head}: read {rev} of {to} revisions"),
+        (_, Some(at)) => format!("{head}: covered from {at}"),
+        _ => format!("{head}: covered from none"),
+    }
 }
 
 #[cfg(test)]
@@ -2209,7 +2215,13 @@ mod tests {
             .unwrap();
         let (rc, out) = view_rows(&s, "ops_recent", now);
         assert_eq!(rc, 2, "{out}");
-        assert!(out.contains("the landed list is filling: "), "{out}");
+        assert!(
+            out.contains(&format!(
+                "cannot tell: {}: read 0 of {head} revisions",
+                spira_store::lc_call::LANDED_FILLING
+            )),
+            "{out}"
+        );
         let empty = logged_store(&[]);
         empty.fold_landed(now, 10_000).unwrap();
         assert_eq!(view_rows(&empty, "ops_recent", now), (0, "[]".to_string()));

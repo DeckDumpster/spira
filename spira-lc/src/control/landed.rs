@@ -28,7 +28,10 @@ pub const KEPT_S: i64 = 7 * DAY_S;
 /// What the list answers: the landings of the span asked for, or that it is still filling.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Landed<T = String> {
-    Filling { covered_from: Option<i64> },
+    Filling {
+        covered_from: Option<i64>,
+        read: Option<(u64, u64)>,
+    },
     Ready(Vec<T>),
 }
 
@@ -182,7 +185,7 @@ impl<B: Backend> Store<B> {
     /// The beads that landed in the day before `now`, or that the list is still filling.
     pub fn landed_ids(&self, now: i64) -> Result<Landed> {
         Ok(match self.landed_within(now, DAY_S)? {
-            Landed::Filling { covered_from } => Landed::Filling { covered_from },
+            Landed::Filling { covered_from, read } => Landed::Filling { covered_from, read },
             Landed::Ready(landings) => {
                 let ids: std::collections::BTreeSet<String> =
                     landings.into_iter().map(|l| l.id).collect();
@@ -195,12 +198,16 @@ impl<B: Backend> Store<B> {
     /// yet cover them.
     pub fn landed_within(&self, now: i64, span: i64) -> Result<Landed<Landing>> {
         let Some((cursor, _)) = self.landed_cursor()? else {
-            return Ok(Landed::Filling { covered_from: None });
+            return Ok(Landed::Filling {
+                covered_from: None,
+                read: None,
+            });
         };
         let floor = now - span;
         if cursor.rev < cursor.fill_to || cursor.filled_from > floor {
             return Ok(Landed::Filling {
                 covered_from: Some(cursor.filled_from),
+                read: Some((cursor.rev, cursor.fill_to)),
             });
         }
         let head = self.contract().head()?;
