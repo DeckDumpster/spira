@@ -23,7 +23,10 @@ fn running_dir(run: &Path, entry: &str) -> PathBuf {
 }
 
 fn alive(pid: &str) -> bool {
-    Path::new("/proc").join(pid).exists()
+    pid.parse::<i32>().is_ok_and(|p| {
+        // SAFETY: signal 0 only checks that the process exists.
+        unsafe { libc::kill(p, 0) == 0 || *libc::__errno_location() == libc::EPERM }
+    })
 }
 
 /// The pids of the live builders on `entry`.
