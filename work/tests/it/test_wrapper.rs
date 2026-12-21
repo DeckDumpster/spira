@@ -42,7 +42,7 @@ fn fixture(
     write(
         &repo,
         "Cargo.toml",
-        "[workspace]\nresolver = \"2\"\nmembers = [\"wrap\", \"tiny\"]\n",
+        "[workspace]\nresolver = \"2\"\nmembers = [\"wrap\", \"tiny\", \"plain\"]\n",
     );
     write(
         &repo,
@@ -56,6 +56,12 @@ fn fixture(
         "[package]\nname = \"tiny\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[features]\nintegration = []\n",
     );
     write(&repo, "tiny/src/lib.rs", "#[test]\nfn it_runs() {}\n");
+    write(
+        &repo,
+        "plain/Cargo.toml",
+        "[package]\nname = \"plain\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    write(&repo, "plain/src/lib.rs", "#[test]\nfn plain_runs() {}\n");
     write(&repo, ".gitignore", "target\n");
     write(
         &repo,
@@ -79,10 +85,15 @@ fn fixture(
 }
 
 fn work_test(dir: &testkit::TempDir, repo: &Path) -> Output {
+    work_test_of(dir, repo, &["tiny"])
+}
+
+fn work_test_of(dir: &testkit::TempDir, repo: &Path, packages: &[&str]) -> Output {
     let home = testkit::manifest_dir().join("../spira");
     let complete = home.join("testlib/complete.toml");
     let mut c = Command::new(testkit::bin_exe("work"));
-    c.args(["test", "-p", "tiny"])
+    c.arg("test")
+        .args(packages.iter().flat_map(|p| ["-p", p]))
         .current_dir(repo)
         .env_clear()
         .env("SPIRA_HOME", home)
@@ -147,4 +158,32 @@ fn a_branch_behind_the_landing_ref_with_a_wrapper_that_takes_the_deadline_runs_i
     assert_eq!(ran.status.code(), Some(0), "{out}");
     assert!(out.contains("it_runs"), "{out}");
     assert!(!out.contains("git merge"), "{out}");
+}
+
+#[test_id(tjfjt3z)]
+#[test]
+fn the_integration_feature_is_asked_for_only_when_a_selected_package_declares_it() {
+    let dir = testkit::TempDir::new("work-test-no-integration");
+    let repo = fixture(&dir, NEW_WRAPPER, NEW_WRAPPER);
+    let test_line = |out: &str| {
+        out.lines()
+            .find(|l| l.contains(" nextest run "))
+            .unwrap_or_else(|| panic!("no test command: {out}"))
+            .to_string()
+    };
+
+    let ran = work_test_of(&dir, &repo, &["plain"]);
+    let out = text(&ran);
+    assert_eq!(ran.status.code(), Some(0), "{out}");
+    assert!(out.contains("plain_runs"), "{out}");
+    assert!(!test_line(&out).contains("--features"), "{out}");
+
+    let ran = work_test_of(&dir, &repo, &["plain", "tiny"]);
+    let out = text(&ran);
+    assert_eq!(ran.status.code(), Some(0), "{out}");
+    assert!(
+        out.contains("plain_runs") && out.contains("it_runs"),
+        "{out}"
+    );
+    assert!(test_line(&out).contains("--features integration"), "{out}");
 }

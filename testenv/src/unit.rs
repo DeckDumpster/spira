@@ -1268,6 +1268,7 @@ mod tests {
             test_bins: vec![],
             bins: vec![],
             test_wrapper: false,
+            integration: false,
             reads: vec![],
         };
         let members = [

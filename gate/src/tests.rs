@@ -9267,6 +9267,7 @@ fn the_tools_closure_follows_build_dependencies_and_not_dev_ones() {
         reads: vec![],
         bins: vec![],
         test_wrapper: false,
+        integration: false,
     };
     let ms = [
         m("lint", &["config"], &["testkit"]),

@@ -776,8 +776,9 @@ pub fn whole_crates(args: &[String], members: &[gate::compose::Member]) -> Optio
 }
 
 /// The cargo commands `work test <args>` runs, in order; empty when there is nothing to test.
-/// `selection` stands in for `-p` words when `args` name no package. Tests always compile with
-/// `integration`, as the gate does; without it or a target flag the run is `--lib --bins`, the
+/// `selection` stands in for `-p` words when `args` name no package. Tests compile with
+/// `integration`, as the gate does, when a selected crate declares it; without the caller's own
+/// spelling of it or a target flag the run is `--lib --bins`, the
 /// gate's unit tier. The selected crates' declared test-bins are built first, in the gate's words. `Err` is the flag that asks for the whole workspace.
 pub fn test_plan(
     args: &[String],
@@ -811,10 +812,18 @@ pub fn test_plan(
             .chain(rest)
             .collect::<Vec<_>>()
     };
+    // cargo refuses `--features integration` when no selected package declares it.
+    let declares = |names: &[String]| {
+        members
+            .iter()
+            .any(|m| m.integration && names.contains(&m.name))
+    };
     let at = cargo_words(&test).len();
     let mut extra: Vec<String> = Vec::new();
     if !enables_integration(&test) {
-        extra.extend(["--features", "integration"].map(String::from));
+        if declares(&crates) {
+            extra.extend(["--features", "integration"].map(String::from));
+        }
         if !names_a_target(&test) {
             extra.extend(["--lib", "--bins"].map(String::from));
         }
@@ -838,7 +847,10 @@ pub fn test_plan(
             .map(|b| format!("-p {b}"))
             .collect::<Vec<_>>()
             .join(" ");
-        let words = spira_config::unit_tier::bin_build_words(&selection);
+        let mut words = spira_config::unit_tier::bin_build_words(&selection);
+        if !declares(&bins) {
+            words = words.replace("--features integration ", "");
+        }
         plan.push(
             ["cargo".to_string()]
                 .into_iter()

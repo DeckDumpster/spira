@@ -330,6 +330,7 @@ pub static ENTRIES: &[Entry] = &[
         args: &["[-p <crate>]… [cargo test args] [-- <libtest args>]   (every argument reaches `cargo nextest run` unchanged, except `-h`/`--help`, which anywhere prints this entry; for libtest's own help run the test binary cargo names)"],
         checks: &[
             "run it inside your worktree",
+            "`--features integration` is added only when a selected crate declares that feature",
             "the build step runs whenever a selected crate declares test-bins, in the gate's words; a caller's own `--features integration` spelling is kept",
             "a failed build exits with its code and runs no tests; otherwise the exit code is nextest's",
             "a compile (the test-bins build, or the test compile up to nextest's `Starting` line) still running at `SPIRA_TESTENV_BUILD_HANG_SECS` seconds is ended with its process tree, named with the seconds and the key, and exits 124 with no test run; a missing or zero key is refused before any cargo command",

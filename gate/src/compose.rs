@@ -51,6 +51,8 @@ pub struct Member {
     pub bins: Vec<String>,
     /// It builds the wrapper nextest runs around every test (`[package.metadata.spira] test-wrapper`).
     pub test_wrapper: bool,
+    /// Its `[features]` declare `integration`.
+    pub integration: bool,
     /// Tree paths its sources read outside its own directory ([`with_reads`]).
     pub reads: Vec<String>,
 }
@@ -623,6 +625,7 @@ pub fn parse_metadata(json: &str) -> Result<Vec<Member>, String> {
         Vec<String>,
         Vec<String>,
         bool,
+        bool,
     )> = Vec::new();
     for p in pkgs {
         let id = p.get("id").and_then(|x| x.as_str()).unwrap_or("");
@@ -694,7 +697,17 @@ pub fn parse_metadata(json: &str) -> Result<Vec<Member>, String> {
             .pointer("/metadata/spira/test-wrapper")
             .and_then(|w| w.as_bool())
             .unwrap_or(false);
-        raw.push((name, dir, dep_dirs, targets, bins, test_bins, test_wrapper));
+        let integration = p.pointer("/features/integration").is_some();
+        raw.push((
+            name,
+            dir,
+            dep_dirs,
+            targets,
+            bins,
+            test_bins,
+            test_wrapper,
+            integration,
+        ));
     }
     let by_dir: HashMap<String, String> = raw
         .iter()
@@ -707,29 +720,32 @@ pub fn parse_metadata(json: &str) -> Result<Vec<Member>, String> {
     };
     let mut out: Vec<Member> = raw
         .iter()
-        .map(|(n, d, deps, targets, bins, test_bins, test_wrapper)| {
-            let names = |all: bool| -> Vec<String> {
-                let mut v: Vec<String> = deps
-                    .iter()
-                    .filter(|(_, dev)| all || !dev)
-                    .filter_map(|(dd, _)| by_dir.get(dd).cloned())
-                    .collect();
-                v.sort();
-                v.dedup();
-                v
-            };
-            Member {
-                name: n.clone(),
-                dir: rel(d),
-                deps: names(true),
-                build_deps: names(false),
-                targets: *targets,
-                test_bins: test_bins.clone(),
-                bins: bins.clone(),
-                test_wrapper: *test_wrapper,
-                reads: Vec::new(),
-            }
-        })
+        .map(
+            |(n, d, deps, targets, bins, test_bins, test_wrapper, integration)| {
+                let names = |all: bool| -> Vec<String> {
+                    let mut v: Vec<String> = deps
+                        .iter()
+                        .filter(|(_, dev)| all || !dev)
+                        .filter_map(|(dd, _)| by_dir.get(dd).cloned())
+                        .collect();
+                    v.sort();
+                    v.dedup();
+                    v
+                };
+                Member {
+                    name: n.clone(),
+                    dir: rel(d),
+                    deps: names(true),
+                    build_deps: names(false),
+                    targets: *targets,
+                    test_bins: test_bins.clone(),
+                    bins: bins.clone(),
+                    test_wrapper: *test_wrapper,
+                    integration: *integration,
+                    reads: Vec::new(),
+                }
+            },
+        )
         .collect();
     out.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(out)
@@ -1431,6 +1447,7 @@ mod tests {
             test_bins: vec![],
             bins: vec![],
             test_wrapper: false,
+            integration: false,
             reads: vec![],
         }
     }
