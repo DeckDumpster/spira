@@ -24,7 +24,7 @@ Verbs handled locally, with no socket:
 | `crates [<base>]` | Prints `-p <crate>` words for the crates the diff touches plus their direct dependents. |
 | `checks [--list]` | (In a box, see [A boxed session's checks](#a-boxed-sessions-checks).) Runs the repository's `[[check]]` rows from `.spira/checks.toml`, plus one `fence-<name>` row per fence in `gate.steps`. |
 | `review [--timeout S] [--base REF] [--input]` | Runs one read-only reviewer session over the bead text and the branch diff; prints findings. In a box the session's own tool reviews, run by the host (`dwarf/README.md`, "A session in a box"); `--input` prints what it is given and starts nobody. |
-| `test [-p <crate>]… [args]` | Runs tests with `cargo nextest` under the test sandbox; with no target flag, the unit tier. |
+| `test [-p <crate>]… [args]` | Runs tests with `cargo nextest` under the test sandbox; with no target flag, the unit tier. Where the worktree has no sandbox it runs the repository's suite with `testenv` (see [Tests](#tests)). |
 
 Verbs bound to the session's own bead (refused without `SPIRA_WORK_BEAD_ID`):
 
@@ -56,6 +56,19 @@ default `dwarf`), `SPIRA_LC_SOCKET`, `SPIRA_ID_PREFIX`, `SPIRA_AGENT` and `SPIRA
 `SPIRA_LAW_BOOK` (for `law`), `SPIRA_STATUTE_GUARDS` and `SPIRA_STATUTE_DIR` (for `statute-check`),
 `CARGO_TARGET_DIR`, `SPIRA_METRICS_ENDPOINT`. Callers: the model session, and the `commit-msg` hook, which
 runs `work cite-check -` inside a dwarf session.
+
+## Tests
+
+A worktree that holds `tools/test-sandbox/runner` has its Rust tests run with `cargo nextest` under it.
+
+Any other repository has its declared suite run as `testenv <commit> <repo>` with no `--suites`: the check
+policy's gate checks if it has one, else the default tiers of `.spira/testenv.toml` (testenv/README.md). The
+verdict is testenv's and only green exits 0. testenv tests the branch's last commit, so uncommitted and
+untracked files are named as not tested. A repository that declares no suite (`reason=no-test-entry`) is told
+so, which is not a pass. The suite is run whole, so any argument is refused.
+
+In a box the host makes this run, through the session door, on the box's commit. A repository with no check
+policy has its tiers run as the commit declares them, in containers that are not cut off from the network.
 
 ## A boxed session's checks
 

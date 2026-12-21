@@ -1042,7 +1042,8 @@ fn host_user_env(env: &mut BTreeMap<String, String>, host: impl Fn(&str) -> Opti
 
 /// The box's own session door, in front of the session's: the same requests are admitted, and
 /// before a submit is relayed the box's commits are brought to the host and the submit fences run
-/// there. `work checks` is answered here: the host runs the rows, each in its confined runner.
+/// there. `work checks` is answered here: the host runs the rows, each in its confined runner, and
+/// `work test` where the tree has no sandbox of its own: the host runs testenv.
 fn door(
     spec: &SessionSpec,
     bx: &BoxSpec,
@@ -1099,6 +1100,7 @@ fn door(
     let answers: AnswerHere = Box::new(move |verb, asked| {
         let host: &[&str] = match verb {
             "review" => &["review", "--input"],
+            "test" => &["test", "--confined"],
             _ => &["checks", "--confined"],
         };
         let mut args = host.to_vec();

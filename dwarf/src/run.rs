@@ -2670,7 +2670,7 @@ impl<'a> Run<'a> {
         let amendments = spira_config::amendment::all(&self.conf.s("SPIRA_MAIL"), &bead);
         let leads = self.lead_briefs(work, &head, &amendments);
         let history = brief::amendment_history_brief(&amendments);
-        let task = brief::static_prompt(
+        let mut task = brief::static_prompt(
             &leads,
             &brief::TaskFacts {
                 id: &bead,
@@ -2687,6 +2687,9 @@ impl<'a> Run<'a> {
                 prior: &prior,
             },
         );
+        if !work.join("tools/test-sandbox/runner").is_file() {
+            task.push_str(brief::SUITE_TESTS);
+        }
         let _ = std::fs::write(self.run_dir().join(format!("{bead}.system.md")), sys);
         let _ = std::fs::write(self.run_dir().join(format!("{bead}.task.md")), task);
         Ok(())

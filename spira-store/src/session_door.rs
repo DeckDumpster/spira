@@ -94,11 +94,11 @@ pub struct DoorAnswer {
     pub err: String,
 }
 
-/// Answers `work checks` and `work review`, given the verb and the arguments after it. The service
+/// Answers `work checks`, `work review` and `work test`, given the verb and the arguments after it. The service
 /// never sees the request.
 pub type AnswerHere = Box<dyn Fn(&str, &[String]) -> DoorAnswer + Send + Sync>;
 
-const ANSWERED_HERE: [&str; 2] = ["checks", "review"];
+const ANSWERED_HERE: [&str; 3] = ["checks", "review", "test"];
 const ASK_FLAGS: [&str; 2] = ["--ask-attempt", "--ask-id"];
 
 struct Shared {
@@ -1035,7 +1035,7 @@ mod tests {
             let stream = crate::lc_call::connect_within(&path, DEADLINE).unwrap();
             crate::lc_call::exchange_once(stream, &argv, None).unwrap()
         };
-        for verb in ["checks", "review"] {
+        for verb in ["checks", "review", "test"] {
             let own = ask("sp-x", verb);
             assert_eq!(
                 (own.code, own.out, own.err.as_str()),
