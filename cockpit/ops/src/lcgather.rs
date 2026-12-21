@@ -793,6 +793,16 @@ fn gather_asks(env: &Env, s: &mut Snapshot) {
     }
 }
 
+fn gather_stuck(env: &Env, s: &mut Snapshot) {
+    use spira_config::batcher_condition::OWNER;
+    match (env.lc)(&["condition", "list", "--owner", OWNER, "--status", "True"])
+        .and_then(|t| crate::lcview::stuck_batchers(&t).map_err(LcError::Fault))
+    {
+        Ok(stuck) => s.batcher_stuck = Some(stuck),
+        Err(e) => store_failed(s, e),
+    }
+}
+
 fn gather_programs(socket: Result<String, String>, s: &mut Snapshot) {
     let asked = socket.and_then(|sock| {
         spira_config::scheduler_link::call(Path::new(sock.trim()), &["scheduler", "programs"])
@@ -987,6 +997,7 @@ pub fn gather_fast(env: &Env, now: i64, held: &mut Held) {
         |c| c.runtime_socket.clone(),
     );
     gather_programs(socket, &mut s);
+    gather_stuck(env, &mut s);
     gather_batches(env, &mut s, held);
     gather_menders(env, &mut s);
     match base_commits(env, &mut held.base) {

@@ -409,6 +409,19 @@ pub fn tree(v: &View) -> Vec<Node> {
         )
     }));
 
+    out.extend(v.batcher_stuck.iter().map(|b| {
+        let why = crate::lcview::wrap(&b.why, 100)
+            .into_iter()
+            .enumerate()
+            .map(|(i, l)| Node::new(format!("batcher/{}/{i}", b.repo), format!("{RED}{l}{R}")))
+            .collect();
+        Node::new(
+            format!("batcher/{}", b.repo),
+            format!("{YEL}{B}BATCHER STUCK{R} {RED}{}{R}", b.repo),
+        )
+        .kids(why)
+    }));
+
     // DRIFT is an alarm, not a section (per Ryan 2026-10-09): beads whose own commit is on the
     // base while the lifecycle still says READY/REWORK. The content-on-base reconciler closes
     // these within a pass, so a line here means it is behind or down.

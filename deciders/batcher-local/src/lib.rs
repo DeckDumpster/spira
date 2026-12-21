@@ -1407,6 +1407,9 @@ pub struct Leg {
     /// How many members were ejected before this abandon, when the leg knows.
     #[serde(default)]
     pub ejected: Option<usize>,
+    /// The failure a `tell` reports is of an open that is being retried on its round.
+    #[serde(default)]
+    pub retried: bool,
     /// The suites a red certify named, for the abandon to keep their evidence.
     #[serde(default)]
     pub reds: Vec<String>,

@@ -284,7 +284,8 @@ impl Decide {
                             recorded,
                         );
                         let mut stepped = self.stepped(input, next, acts);
-                        if !ok && matches!(effect, ASSEMBLE | BATCH_OPEN) {
+                        let held = stepped.carry.carry.repos.get(&leg.repo).is_some_and(|r| r.holding);
+                        if (!ok && effect == ASSEMBLE) || (effect == BATCH_OPEN && (!ok || held)) {
                             stepped.next_wake_ms = self.look_again(input).next_wake_ms;
                         }
                         stepped

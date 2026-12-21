@@ -184,4 +184,25 @@ fn a_member_carrying_a_non_members_commits_is_named_and_sent_back_to_rework() {
         said.contains("sp-stray") && said.contains("sp-aaa"),
         "{said}"
     );
+
+    let held = |why: &str| Leg {
+        why: why.into(),
+        ..Leg::on("spira")
+    };
+    let raised = || {
+        store.ok(&[
+            "condition",
+            "list",
+            "--owner",
+            "batcher",
+            "--status",
+            "True",
+        ])
+    };
+    let failed = serde_json::to_string(&held("fetch: Unable to create 'x.lock'")).unwrap();
+    forge::condition(&ports, &failed).unwrap();
+    assert!(raised().contains("x.lock"), "{}", raised());
+    let opened = serde_json::to_string(&held("")).unwrap();
+    forge::condition(&ports, &opened).unwrap();
+    assert!(!raised().contains("x.lock"), "{}", raised());
 }

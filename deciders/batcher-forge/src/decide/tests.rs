@@ -726,35 +726,133 @@ fn the_observe_adopts_an_open_batch_whose_pr_holds_the_rounds_members_and_asks_n
 
 #[test_id(tmebp80)]
 #[test]
-fn a_refused_open_writes_a_red_verdict_and_forgets_the_round() {
+fn a_failed_open_writes_a_red_verdict_tells_once_and_keeps_the_round() {
     let open = opening(&["b1"]);
-    let refused = |outcome: Outcome| turn(answer(&open, BATCH_OPEN, outcome), &open.carry, &none());
-    let failed = refused(Outcome::Failed(" b1 is a foreign commit ".into()));
-    assert_eq!(names(&failed), [VERDICT_WRITE]);
+    let failed = fail_open(&open, &open.carry, " fetch: lock held ");
+    assert_eq!(names(&failed), [VERDICT_WRITE, TELL, CONDITION]);
     let v = leg_asked(&failed, VERDICT_WRITE);
-    assert_eq!(
-        (v.bead.as_str(), v.why.as_str()),
-        ("red", "b1 is a foreign commit")
-    );
+    assert_eq!((v.bead.as_str(), v.why.as_str()), ("red", "fetch: lock held"));
     assert_eq!(request(&failed, VERDICT_WRITE).key, format!("{R}:{NOW}"));
-    assert_eq!(state_of(&failed.carry), State::Idle);
-    assert!(failed.carry.carry.repos[R].members.is_empty());
-    let retried = turn(observed(pooled(&["b1"])), &failed.carry, &none());
-    assert_eq!(names(&retried), [FETCH, ASSEMBLE], "it can pass by itself");
-    let moved = refused(Outcome::Succeeded(r#"{"moved":["b1"]}"#.into()));
+    let told = leg_asked(&failed, TELL);
+    assert!(told.retried);
+    assert_eq!((told.why.as_str(), told.members), ("fetch: lock held", merged(&["b1"])));
+    assert_eq!(leg_asked(&failed, CONDITION).why, "fetch: lock held");
+    assert_eq!(state_of(&failed.carry), State::Opening);
+    let moved = turn(
+        answer(&open, BATCH_OPEN, Outcome::Succeeded(r#"{"moved":["b1"]}"#.into())),
+        &open.carry,
+        &none(),
+    );
     assert_eq!(
         leg_asked(&moved, VERDICT_WRITE).why,
         "refused to open — b1 changed since the round was built (new patches); rebuild and retest"
     );
     assert_eq!(state_of(&moved.carry), State::Idle);
-    assert_eq!(
-        moved.next_wake_ms,
-        None,
-        "looked at again"
+    assert_eq!(moved.next_wake_ms, None, "looked at again");
+    let no_pr = turn(
+        answer(&open, BATCH_OPEN, Outcome::Succeeded("{}".into())),
+        &open.carry,
+        &waiting(),
     );
-    let no_pr = refused(Outcome::Succeeded("{}".into()));
-    assert_eq!(names(&no_pr), [VERDICT_WRITE]);
-    assert_eq!(state_of(&no_pr.carry), State::Idle);
+    assert_eq!(names(&no_pr), [VERDICT_WRITE, TELL, CONDITION]);
+    assert_eq!(no_pr.next_wake_ms, Some(NOW + CADENCE_MS));
+}
+
+fn fail_open(open: &Decision<Kept>, carried: &Kept, why: &str) -> Decision<Kept> {
+    turn(
+        answer(open, BATCH_OPEN, Outcome::Failed(why.into())),
+        carried,
+        &waiting(),
+    )
+}
+
+#[test_id(tk3ho1v)]
+#[test]
+fn a_held_round_is_opened_again_without_a_new_cut_and_the_same_error_is_not_said_twice() {
+    let open = opening(&["b1"]);
+    let first = fail_open(&open, &open.carry, "lock");
+    let retry = look(&first.carry, pooled(&["b1"]));
+    assert_eq!(names(&retry), [BATCH_OPEN]);
+    assert_eq!(request(&retry, BATCH_OPEN), request(&open, BATCH_OPEN));
+    let second = fail_open(&retry, &retry.carry, "lock");
+    assert_eq!(names(&second), [CONDITION]);
+    assert_eq!(second.next_wake_ms, Some(NOW + CADENCE_MS));
+    let again = look(&second.carry, pooled(&["b1"]));
+    assert_eq!(names(&again), [BATCH_OPEN]);
+    let other = fail_open(&again, &again.carry, "forge down");
+    assert_eq!(names(&other), [VERDICT_WRITE, TELL, CONDITION]);
+    let back = fail_open(&again, &other.carry, "lock");
+    assert_eq!(names(&back), [CONDITION], "already said");
+    let third = look(&back.carry, pooled(&["b1"]));
+    let opened = turn(
+        answer(&third, BATCH_OPEN, opened_body("9", "h9")),
+        &third.carry,
+        &none(),
+    );
+    assert_eq!(names(&opened), [CONDITION, SETTLE_WANTED, SHOTS]);
+    assert_eq!(leg_asked(&opened, CONDITION).why, "");
+    assert_eq!(state_of(&opened.carry), State::Open);
+    assert_eq!(opened.carry.carry.repos[R].stuck, None);
+    let unclear = turn(
+        answer(&opened, CONDITION, Outcome::Failed("store down".into())),
+        &opened.carry,
+        &none(),
+    );
+    assert!(unclear.carry.carry.repos[R].stuck.is_some(), "cleared next time");
+}
+
+#[test_id(tw8cz4n)]
+#[test]
+fn a_held_round_whose_members_tips_or_base_changed_is_cut_again_and_stays_quiet_about_the_same_error(
+) {
+    let open = opening(&["b1", "b2"]);
+    let failed = fail_open(&open, &open.carry, "lock");
+    let mut tipped = pooled(&["b1", "b2"]);
+    tipped.pool[1].tip = "tip-new".into();
+    tipped.pool[1].sifted_tip = Some("tip-new".into());
+    let mut rebased = pooled(&["b1", "b2"]);
+    rebased.base_sha = "base1".into();
+    for changed in [tipped, rebased, pooled(&["b1", "b2", "b3"])] {
+        let cut = look(&failed.carry, changed);
+        assert_eq!(names(&cut), [FETCH, ASSEMBLE]);
+        assert_eq!(state_of(&cut.carry), State::Assembling);
+    }
+    let cut = look(&failed.carry, pooled(&["b1", "b2", "b3"]));
+    let built = turn(
+        answer(&cut, ASSEMBLE, assembled_body(&["b1", "b2", "b3"])),
+        &cut.carry,
+        &none(),
+    );
+    assert_eq!(names(&fail_open(&built, &built.carry, "lock")), [CONDITION]);
+}
+
+#[test_id(tn5rj7d)]
+#[test]
+fn a_held_round_waits_on_a_record_with_no_pr_and_is_dropped_under_the_disabled_hold() {
+    let open = opening(&["b1"]);
+    let failed = fail_open(&open, &open.carry, "push refused");
+    let half = facts(&[batch_row(None, "b1:tip-b1")], "[]");
+    let swept = turn(observed(pooled(&[])), &failed.carry, &half);
+    assert_eq!(names(&swept), [SETTLE_WANTED]);
+    assert_eq!(state_of(&swept.carry), State::Opening);
+    let off = turn_as(false, observed(pooled(&["b1"])), &failed.carry, &none());
+    assert!(off.effects.is_empty());
+    assert_eq!(state_of(&off.carry), State::Disabled);
+}
+
+#[test_id(tz2mf8q)]
+#[test]
+fn a_message_that_was_not_delivered_is_sent_at_the_next_failure_of_the_same_round() {
+    let open = opening(&["b1"]);
+    let failed = fail_open(&open, &open.carry, "lock");
+    let untold = turn(
+        answer(&failed, TELL, Outcome::Failed("no mail".into())),
+        &failed.carry,
+        &none(),
+    );
+    let retry = look(&untold.carry, pooled(&["b1"]));
+    assert_eq!(names(&retry), [BATCH_OPEN]);
+    assert_eq!(names(&fail_open(&retry, &retry.carry, "lock")), [TELL, CONDITION]);
 }
 
 /// The turn that heard the open of `ids` refused as one that would recur.
@@ -801,7 +899,7 @@ fn a_refusal_for_one_member_sends_it_back_and_the_batch_is_cut_without_it() {
 #[test]
 fn a_refusal_naming_no_member_is_told_once_and_not_cut_again_until_the_round_would_differ() {
     let (_, d) = refused(&["b1", "b2"], &[]);
-    assert_eq!(names(&d), [VERDICT_WRITE, TELL]);
+    assert_eq!(names(&d), [VERDICT_WRITE, TELL, CONDITION]);
     let told = leg_asked(&d, TELL);
     assert_eq!((told.why.as_str(), told.members), ("no", merged(&["b1", "b2"])));
     let same = look(&d.carry, pooled(&["b1", "b2"]));
