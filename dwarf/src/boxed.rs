@@ -946,12 +946,15 @@ fn check_address(a: &Address) -> Result<(), String> {
 /// The session's `TMPDIR` is in its worktree, which the box hands to its second user, so the host
 /// user cannot write there: the host's own temp root stands in for it.
 fn host_user_env(env: &mut BTreeMap<String, String>, host: impl Fn(&str) -> Option<String>) {
-    for key in ["HOME", "XDG_RUNTIME_DIR", "TMPDIR"] {
-        match host(key) {
-            Some(v) => env.insert(key.to_string(), v),
-            None => env.remove(key),
-        };
+    for key in ["HOME", "XDG_RUNTIME_DIR"] {
+        if let Some(v) = host(key) {
+            env.insert(key.to_string(), v);
+        }
     }
+    match host("TMPDIR") {
+        Some(v) => env.insert("TMPDIR".to_string(), v),
+        None => env.remove("TMPDIR"),
+    };
 }
 
 /// The box's own session door, in front of the session's: the same requests are admitted, and
