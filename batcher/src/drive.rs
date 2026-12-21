@@ -1037,6 +1037,7 @@ fn judge_reds<R: RoundRunner, O: RoundOps>(
     }
     let mut returned: BTreeMap<Id, (Vec<String>, Vec<String>)> = BTreeMap::new();
     let mut flips: Vec<(String, String)> = vec![];
+    let mut flip_verdicts: Vec<String> = vec![];
     let mut unjudged: Vec<Unjudged> = vec![];
     let mut mended = false;
     let mut precarried = Carried::default();
@@ -1126,7 +1127,10 @@ fn judge_reds<R: RoundRunner, O: RoundOps>(
             Said::Flaky => {
                 let why = said.lapsed().filter(|_| settled).unwrap_or(said.diagnosis);
                 match &red.tests {
-                    Some(ids) => flips.extend(flips_with(ids, &why)),
+                    Some(ids) => {
+                        flips.extend(flips_with(ids, &why));
+                        flip_verdicts.push(what);
+                    }
                     None => {
                         flips.extend(flips_with(&named_ids(&red.failed), &why));
                         unjudged.push(Unjudged::of(
@@ -1197,7 +1201,11 @@ fn judge_reds<R: RoundRunner, O: RoundOps>(
         if let Err(e) = ops.disable_flips(&flips) {
             unjudged.push(Unjudged::of(
                 &names,
-                format!("cannot disable the flip {}: {e}", disabled.join(", ")),
+                format!(
+                    "{}; cannot disable the flip {}: {e}",
+                    flip_verdicts.join("; "),
+                    disabled.join(", ")
+                ),
             ));
         }
     }
@@ -3136,6 +3144,9 @@ mod tests {
             why.contains("registry locked") && why.contains("test:t0facta"),
             "{why}"
         );
+        // incident keeps a red carrying this wording open across green rounds.
+        let flaky = format!("red: {}", mender_said("Flaky"));
+        assert!(why.contains(&flaky), "{why}");
     }
 
     fn flaky_pass(failed: &[String], answer: Failure) -> (Fake, Ops, RoundEnd) {

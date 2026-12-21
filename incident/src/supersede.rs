@@ -165,7 +165,8 @@ impl Superseder for RealSuperseder<'_> {
             let rows =
                 self.bd
                     .list_beads(crate::decide::Scope::Unfinished, Some(label), None, None)?;
-            rows.into_iter()
+            Ok(rows
+                .into_iter()
                 .map(|(row, bead)| {
                     let last_seen = last_filed(&bead, &row.labels);
                     let claimed = row.status == crate::decide::BeadStatus::InProgress;
@@ -174,34 +175,30 @@ impl Superseder for RealSuperseder<'_> {
                         .as_deref()
                         .is_some_and(|r| r.starts_with("basefail-local:"));
                     let said = row.labels.iter().any(|l| l == FLAKY_LABEL)
-                        || [
-                            bead.get("title").and_then(|v| v.as_str()),
-                            row.external_ref.as_deref(),
-                            bead.get("description").and_then(|v| v.as_str()),
-                        ]
-                        .into_iter()
-                        .flatten()
-                        .any(mender_said_flaky);
-                    let flaky =
-                        if said || !is_local_red || claimed || bead.get("description").is_some() {
-                            Some(said)
-                        } else {
-                            self.bd.show_checked(&row.id).ok().map(|shown| {
-                                shown
-                                    .get("description")
-                                    .and_then(|v| v.as_str())
-                                    .is_some_and(mender_said_flaky)
-                            })
-                        };
-                    Ok(OpenRed {
+                        || bead
+                            .get("title")
+                            .and_then(|v| v.as_str())
+                            .is_some_and(mender_said_flaky);
+                    // The list is brief: only `show` carries the description.
+                    let flaky = if said || claimed || !is_local_red {
+                        Some(said)
+                    } else {
+                        self.bd.show(&row.id).map(|shown| {
+                            shown
+                                .get("description")
+                                .and_then(|v| v.as_str())
+                                .is_some_and(mender_said_flaky)
+                        })
+                    };
+                    OpenRed {
                         id: row.id,
                         external_ref: row.external_ref,
                         last_seen,
                         claimed,
                         flaky,
-                    })
+                    }
                 })
-                .collect::<Result<Vec<_>, String>>()
+                .collect::<Vec<_>>())
         });
         Ok(merge_open(lists.collect::<Result<_, String>>()?))
     }
@@ -212,10 +209,7 @@ impl Superseder for RealSuperseder<'_> {
     }
 
     fn close(&self, id: &str, evidence: &str) -> Result<(), String> {
-        self.bd.with_client(|c| {
-            spira_store::lifecycle_row::close_on(c, id, evidence, "incident", &[])
-                .map_err(|e| format!("close {id}: {e}"))
-        })
+        spira_store::lifecycle_row::close(id, evidence, "incident", None)
     }
 }
 
@@ -536,29 +530,21 @@ mod tests {
     #[test_id(t8waqmb)]
     #[test]
     fn real_superseder_reads_claims_and_flaky_verdicts_from_the_store() {
-        /// Wraps `fake::Content` to strip `description` from `--brief` lists, matching the real door.
-        struct Brief(spira_store::lc_call::fake::Content);
-        impl spira_store::lc_call::Transport for Brief {
+        /// `fake::Content`, except that `content show sp-unreadable` fails.
+        struct Unreadable(spira_store::lc_call::fake::Content);
+        impl spira_store::lc_call::Transport for Unreadable {
             fn exchange(
                 &self,
                 argv: &[String],
                 stdin: Option<&str>,
                 timeout: std::time::Duration,
             ) -> Result<spira_store::lc_call::Reply, String> {
-                let mut r = self.0.exchange(argv, stdin, timeout)?;
-                if argv.get(..2) == Some(&["content".to_string(), "list".to_string()][..])
-                    && argv.iter().any(|a| a == "--brief")
+                if argv.get(..3)
+                    == Some(&["content", "show", "sp-unreadable"].map(String::from)[..])
                 {
-                    if let Ok(serde_json::Value::Array(mut rows)) = serde_json::from_str(&r.out) {
-                        for row in &mut rows {
-                            if let Some(obj) = row.as_object_mut() {
-                                obj.remove("description");
-                            }
-                        }
-                        r.out = serde_json::Value::Array(rows).to_string();
-                    }
+                    return Err("store away".into());
                 }
-                Ok(r)
+                self.0.exchange(argv, stdin, timeout)
             }
         }
 
@@ -567,6 +553,7 @@ mod tests {
             serde_json::json!({"bead_id": "sp-flaky-title", "state": "READY", "version": 1}),
             serde_json::json!({"bead_id": "sp-flaky-body", "state": "READY", "version": 1}),
             serde_json::json!({"bead_id": "sp-plain", "state": "READY", "version": 1}),
+            serde_json::json!({"bead_id": "sp-unreadable", "state": "READY", "version": 1}),
         ];
         let rows = vec![
             serde_json::json!({
@@ -599,8 +586,15 @@ mod tests {
                 "labels": ["plan"],
                 "created_at": "2026-12-05T10:00:00Z",
             }),
+            serde_json::json!({
+                "id": "sp-unreadable",
+                "title": "fx: local round red (unattributed) on t5 — nothing can land",
+                "external_ref": "basefail-local:fx:t5:unattributed:55555555",
+                "labels": ["plan"],
+                "created_at": "2026-12-05T10:00:00Z",
+            }),
         ];
-        let fake = std::sync::Arc::new(Brief(
+        let fake = std::sync::Arc::new(Unreadable(
             spira_store::lc_call::fake::Content::new(rows).with_live(live),
         ));
         let bd = crate::real::RealBd {
@@ -616,6 +610,22 @@ mod tests {
         assert!(!by("sp-flaky-title").claimed && by("sp-flaky-title").flaky == Some(true));
         assert!(!by("sp-flaky-body").claimed && by("sp-flaky-body").flaky == Some(true));
         assert!(!by("sp-plain").claimed && by("sp-plain").flaky == Some(false));
+
+        assert_eq!(by("sp-unreadable").flaky, None);
+        let out = supersede(
+            &Fake::of(vec![by("sp-unreadable")]),
+            "fx",
+            "r",
+            "abc",
+            i64::MAX,
+        );
+        assert_eq!(
+            out.unwrap(),
+            [Outcome::Kept {
+                id: "sp-unreadable".into(),
+                why: "its mender's verdict cannot be read"
+            }]
+        );
 
         // `content show` was only called for the unclaimed local reds whose title did not already say flaky.
         let shown: Vec<String> = fake

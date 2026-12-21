@@ -41,26 +41,18 @@ impl RealBd {
         })
     }
 
-    /// `content show <id> --json`: the bead as the door gives it, failing closed on error.
-    pub(crate) fn show_checked(&self, id: &str) -> Result<serde_json::Value, String> {
-        let (rc, out, err) = self.run_lc(&["content", "show", id, "--json"])?;
-        if rc != 0 {
-            return Err(format!("content show {id} exited {rc}: {}", err.trim()));
-        }
-        let v: serde_json::Value = serde_json::from_str(json_only(&out))
-            .map_err(|e| format!("content show {id} answered something that is not JSON: {e}"))?;
-        if v.is_array() {
-            v.get(0)
-                .cloned()
-                .ok_or_else(|| format!("content show {id} returned an empty array"))
-        } else {
-            Ok(v)
-        }
-    }
-
     /// `content show <id> --json`: the bead as the door gives it, or `None` when it cannot.
-    fn show(&self, id: &str) -> Option<serde_json::Value> {
-        self.show_checked(id).ok()
+    pub(crate) fn show(&self, id: &str) -> Option<serde_json::Value> {
+        let (rc, out, _) = self.run_lc(&["content", "show", id, "--json"]).ok()?;
+        if rc != 0 {
+            return None;
+        }
+        let v: serde_json::Value = serde_json::from_str(json_only(&out)).ok()?;
+        if v.is_array() {
+            v.get(0).cloned()
+        } else {
+            Some(v)
+        }
     }
 
     /// One `content list --all --limit 0 --json --brief` request, its rows as JSON.
