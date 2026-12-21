@@ -1,13 +1,17 @@
-//! `release-currency.read`, for `release-currency-check`: the current release and the units off it.
+//! The units running a release other than the current one.
 
 use std::path::{Path, PathBuf};
 
-use deciders::release_currency_check::{Off, Seen};
 use runtime::units::{UnitDetail, Units};
 
 use crate::sentinel::Env;
 
-pub const FACT: &str = "release-currency.read";
+/// One unit off the current release, and the release it started from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Off {
+    pub unit: String,
+    pub started: String,
+}
 
 /// A process's executable: the path `/proc/<pid>/exe` links to, which names its release, and a
 /// path its bytes can be read through, which outlasts a pruned release.
@@ -86,36 +90,29 @@ fn process_exe(pid: u32) -> Option<Exe> {
     })
 }
 
-/// What `units` and the store under `releases` show; no current release when the store has no
-/// `current` link or the manager cannot list `glob`.
-pub fn seen(
+/// The units off the current release; `None` when the store has no `current` link or the manager
+/// cannot list `glob`.
+pub fn off_units(
     units: &dyn Units,
     releases: &str,
     glob: &str,
     running: &dyn Fn(u32) -> Option<Exe>,
-) -> Seen {
+) -> Option<Vec<Off>> {
     let current = std::fs::read_link(Path::new(releases).join("current"))
         .ok()
-        .map(|t| sha_of(&t.to_string_lossy()).to_string());
-    let (Some(current), Ok(listed)) = (current, units.list(glob)) else {
-        return Seen::default();
-    };
-    Seen {
-        off: units_off_current(&listed, releases, &current, running),
-        current: Some(current),
-    }
+        .map(|t| sha_of(&t.to_string_lossy()).to_string())?;
+    let listed = units.list(glob).ok()?;
+    Some(units_off_current(&listed, releases, &current, running))
 }
 
-pub fn read(env: &Env) -> Result<String, String> {
-    let releases = (env.cfg)("SPIRA_RELEASES")?;
-    let seen = if releases.is_empty() {
-        Seen::default()
-    } else {
-        let glob = (env.cfg)("SPIRA_RELEASE_CURRENCY_UNITS")?;
-        let units = super::units(env);
-        seen(&*units, &releases, &glob, &process_exe)
-    };
-    super::said(FACT, &seen)
+/// The units off the current release as this host has them.
+pub fn read(env: &Env) -> Option<Vec<Off>> {
+    let releases = (env.cfg)("SPIRA_RELEASES").ok()?;
+    if releases.is_empty() {
+        return None;
+    }
+    let glob = (env.cfg)("SPIRA_RELEASE_CURRENCY_UNITS").ok()?;
+    off_units(&*super::units(env), &releases, &glob, &process_exe)
 }
 
 #[cfg(test)]
@@ -188,26 +185,22 @@ mod tests {
 
     #[test_id(tm9epbv)]
     #[test]
-    fn the_reading_names_the_current_release_and_is_unknown_without_a_link_or_a_manager() {
+    fn the_reading_is_unknown_without_a_link_or_a_manager() {
         let dir = testkit::TempDir::new("source-release-currency-seen");
         let releases = store(dir.path());
         let scripted = Arc::new(ScriptedUnits::new(Arc::new(
             runtime::ports::VirtualClock::new(0),
         )));
         scripted.install_detail(unit("spira-a.service", &format!("{releases}/old"), 0));
-        let s = seen(&*scripted, &releases, "spira-*", &|_| None);
-        assert_eq!(s.current.as_deref(), Some("new"));
-        assert_eq!(s.off.len(), 1);
+        let off = off_units(&*scripted, &releases, "spira-*", &|_| None);
+        assert_eq!(off.map(|o| o.len()), Some(1));
         let down = runtime::units::unreachable("no manager");
-        assert_eq!(
-            seen(&*down, &releases, "spira-*", &|_| None),
-            Seen::default()
-        );
+        assert_eq!(off_units(&*down, &releases, "spira-*", &|_| None), None);
         let bare = dir.path().join("bare");
         std::fs::create_dir(&bare).unwrap();
         assert_eq!(
-            seen(&*scripted, &bare.to_string_lossy(), "spira-*", &|_| None),
-            Seen::default()
+            off_units(&*scripted, &bare.to_string_lossy(), "spira-*", &|_| None),
+            None
         );
     }
 }

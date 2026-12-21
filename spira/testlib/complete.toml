@@ -254,6 +254,7 @@ upgrades = ""
 eviction_escalate_at = "3"
 exporter = ""
 failed_unit_runs = 3
+failed_units_warn_mins = 20
 runes = [
     "spike",
     "builder",

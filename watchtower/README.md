@@ -1,7 +1,7 @@
 # watchtower
 
 `watchtower` is the host's general-purpose watch: the collection of checks that do not belong to one
-component. It has three jobs. It gathers a sweep, a reading of the whole system. It runs twelve narrow detectors, each of which either applies a small deterministic
+component. It has three jobs. It gathers a sweep, a reading of the whole system. It runs narrow detectors, each of which either applies a small deterministic
 remedy or raises an alarm through the `incident` library. And it publishes the `Host` section, the
 host's contribution to the goodput
 loop, and applies the steps that loop chooses. Two hosts call the library: the sentinel's pass runs the
@@ -15,12 +15,11 @@ The detectors, by the name the sentinel runs them under (`<name>-check`):
 | Detector | Finds | Does |
 |---|---|---|
 | `throttle` | Landing queue depth over its limit | Writes the throttle stamp while the queue drains and lifts it after; a deep queue that is not draining is not throttled. Reads refs in the home repository's repo-map checkout, and refuses to run when the map names none. |
-| `pr-stall` | A certified pr-mode bead with no pull request | A certified pr-mode bead older than the stall window: raise. |
 | `lock-holders` | In a stalled queue, a held landing, gate or queue lock, unless every held lock is a live `round` verb of its repository's open round | Raises it once for the stall, naming each lock and its record (priority 1 when a recorded holder is dead or missing); clears it when the stall ends. Reads refs in the home repository's repo-map checkout, and refuses to run when the map names none. |
 | `release-skew` | Running programs from a release other than the active one | Raises it. |
 | `deploy-fault` | A recorded activation fault | Reads the checkout of the repository the marker's directory names from the repo map, never from `$SPIRA_REPO`. Clears a fault the release in force already contains. When it cannot tell (no row, git or `release status` cannot answer), retries nothing. Otherwise retries the build or activation at most once per interval, never repeating a failed one until the release binary or the configuration changes. |
 | `sccache-wedge` | A build cache server that accepts connections and answers nothing | Stops the server and raises it. |
-| `conditions` | Seven standing host conditions (below) | Raises one alarm per standing condition that no open bead holds; when the condition ends, clears the alarm and closes any open bead on its reference. |
+| `conditions` | Four standing host conditions (below) | Raises one alarm per standing condition that no open bead holds; when the condition ends, clears the alarm and closes any open bead on its reference. |
 | `drift` | Installed files that differ from the active release | Raises it. |
 | `session-leftover` | A container or volume of the selected backend (podman or rootless Docker) or a user unit that names the worktree or bead of a session that has ended and whose bead has no live holder, gate run or round | A container is first offered to the runbook that matches its title, and raises `incident:session-leftover-container-<name>` only when it still stands after that; a volume or unit raises at once. The alarm names the kind, the object, the bead and the session uuid, and clears when the object is gone or the bead has a holder again. The check itself removes and stops nothing. |
 
@@ -47,7 +46,7 @@ Never raised: a `spira-run-*` unit and testenv's containers and volumes (`spira-
 `session` fact. A listing that cannot be read ends the pass as skipped and unobservable, never clean. At most
 20 objects are newly raised per pass; the result line names the rest. `SPIRA_SYSTEMCTL` names the systemctl.
 
-The standing conditions are `release-currency`, `failing-units`, `oom-restarts`, `pressure`,
+The standing conditions are `pressure`,
 `cold-overlap`, `release-store` and `content-drift`.
 
 Library modules beyond the detectors: `sweep` (`collect`, `escalate`, `cfg`), `incident`
@@ -55,7 +54,7 @@ Library modules beyond the detectors: `sweep` (`collect`, `escalate`, `cfg`), `i
 `host_section` and `host_real`, `pressure_topic`, `failed_units`, `cpu_throttle`, `disk_mem`, `fsstat`,
 `gate_wait`, `lapsed`, `branch_guard`, `ctrl_gate`, `deadline`, `env`, `lc`, `log`, `process`.
 
-Other detector keys: `SPIRA_PR_STALL_MINS` (`pr-stall`); `SPIRA_RELEASE_SKEW_MAX_SECS` and
+Other detector keys: `SPIRA_RELEASE_SKEW_MAX_SECS` and
 `SPIRA_RELEASE_SKEW_DWARF_MAX_SECS` (`release-skew`); `SPIRA_DEPLOY_FAULT_RETRY_SECS` (`deploy-fault`);
 `SPIRA_SCCACHE_WEDGE_MINS` (`sccache-wedge`); `SPIRA_CONDITIONS_MAX_FILE` (the number
 of conditions raised per pass). The sweep's own limits include `SPIRA_DRAIN_WARN_MINS`,
@@ -81,7 +80,7 @@ References all begin `incident:`, for example `incident:queue-throttle-engaged`,
 | `<run>/cpu-throttle.state`, `<run>/release-skew.since` | Previous readings the sweep and the skew detector compare against. |
 | `<run>/conditions/unit-drift.list` | The unshipped unit files `drift` last raised; a different list is raised at once. |
 | `<run>/conditions/pressure-band.json` | The band last published on `host/pressure`. |
-| `<run>/conditions/<name>.state` for `content-drift`, `oom-restarts` | Previous readings of those probes. |
+| `<run>/conditions/content-drift.state` | Previous readings of those probes. |
 | `<run>/conditions/{pending,filed,unread}/<probe>/<key>` | Per standing condition: since when it stands, the reference raised for it, and the last store error logged. |
 | The `Host` section in the store | Disk room, memory, pressure and gate slot count, with their conditions. |
 
@@ -116,7 +115,7 @@ apart, because throttling a queue that has stopped draining delays the repair in
 
 The gap between the two depth limits is the hysteresis. A depth that could not be read skips the pass.
 
-The `conditions` detector is shaped differently because its seven probes describe states, not events. Each
+The `conditions` detector is shaped differently because its four probes describe states, not events. Each
 probe returns `Standing` or `Unknown`. Once a condition has stood for its sustain period,
 `conditions::reconcile`
 asks the store whether an open bead holds its reference and raises the alarm only when none does, at most
@@ -128,9 +127,6 @@ What each probe reads:
 
 | Condition | Stands when | Keys |
 |---|---|---|
-| `release-currency` | A unit in `SPIRA_RELEASE_CURRENCY_UNITS` renders a release other than the active one, or renders the active one while its main process runs from another, for the stale period. A process whose executable is byte-identical to the active release's is current. | `SPIRA_RELEASE_STALE_SECS` |
-| `failing-units` | A harness unit has failed a number of consecutive invocations. Its reference, `incident:failed-unit-<unit>`, is the one the sweep uses, so the two raise one alarm. | `SPIRA_FAILED_UNIT_RUNS` |
-| `oom-restarts` | A restarting unit in `SPIRA_OOM_UNITS` was stopped by the out-of-memory killer within the hold period. | `SPIRA_OOM_HOLD_SECS` |
 | `pressure` | The temp filesystem has less free than the floor, or is a tmpfs holding more than a share of memory. A temp filesystem smaller than the floor is not reported: no pass could clear it. | `SPIRA_TMPFS_SHED_FREE_MIB`, `SPIRA_TMPFS_HELD_MAX_PCT` |
 | `cold-overlap` | Two or more cold builds hold the cold-build pool while io pressure is at the line. | `SPIRA_PSI_FULL_AVG60`, `SPIRA_PSI_SUSTAIN_SECS` |
 | `release-store` | The release store holds more trees than pruning keeps plus a slack. | `SPIRA_RELEASES_KEEP`, `SPIRA_RELEASE_STORE_SLACK` |
@@ -164,7 +160,7 @@ declined by `ctrl_gate` before its detector acts.
 | A finding's cause is suspended in the control file | Logged and not raised. |
 | A clear fails | `<reference> ended but was not cleared: <error>`; the alarm stays listed and is tried again. |
 | The store does not answer whether a bead holds a condition | Logged once per distinct error; the condition is neither raised nor closed. |
-| The store is unreachable for `throttle` or `pr-stall`; units cannot be listed for `release-skew` | The check logs `skipped` with the reason and changes nothing. |
+| The store is unreachable for `throttle`; units cannot be listed for `release-skew` | The check logs `skipped` with the reason and changes nothing. |
 | An activation retry cannot proceed (release not accepted, lock held, the retry fails) | The reason is logged and carried in the alarm; the fault marker stays. |
 | Units cannot be listed | `sccache-wedge` logs skipped and clears nothing. |
 | The pressure band cannot be recorded, or a pressure file lacks its line | An error naming the file; with the broker down the pass returns and a later pass publishes the crossing. |
@@ -172,7 +168,7 @@ declined by `ctrl_gate` before its detector acts.
 ## How it is tested
 
 Every module has unit tests on scripted readings and temp directories; raises and clears are captured by a
-per-thread recorder in `incident.rs` in place of a broker. The larger sets: `probes` (60), `sweep/escalate` (19), `sweep/collect` (19), `pr_stall` (18), `release_skew` (16),
+per-thread recorder in `incident.rs` in place of a broker. The larger sets: `probes` (60), `sweep/escalate` (19), `sweep/collect` (19), `release_skew` (16),
 `cpu_throttle` (12), `failed_units` (12), `gate_wait` (11), `throttle` (11), `drift` (10),
 `branch_guard` (9), `incident` (5), `conditions` (8).
 

@@ -1,0 +1,6 @@
+TYPE=u32
+GROUP=watchtower
+DOC=Minutes a spira unit may stand failed before it is reported.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_FAILED_UNITS_WARN_MINS:=15}"
+SPIRA_CONF_DEFAULT_EOF

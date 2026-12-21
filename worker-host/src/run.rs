@@ -124,9 +124,6 @@ pub const TABLE: &[(&str, Runner)] = &[
     (deciders::watch_store_unit::OBSERVE, |env, _input| {
         crate::store_unit::observe(env.units.as_deref())
     }),
-    (deciders::watch_off_box::OBSERVE, |env, _input| {
-        crate::off_box::observe(&env.run_dir)
-    }),
     (deciders::watch_dwarf_usage::SAMPLE, |env, _input| {
         crate::dwarf_usage::sample(&env.usage_roots, env.metrics_endpoint.as_deref())
     }),

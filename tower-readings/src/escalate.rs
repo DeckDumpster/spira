@@ -4,7 +4,6 @@
 
 use crate::data::SweepData;
 use crate::finding::Finding;
-use crate::time::fmt_iso;
 
 /// Where a finding is filed.
 pub struct Who<'a> {
@@ -53,28 +52,6 @@ pub fn failed_unit_ended(d: &SweepData, reference: &str) -> bool {
     d.failed_units
         .as_ref()
         .is_some_and(|units| !units.iter().any(|u| u == unit))
-}
-
-/// The failed-unit alarm for `unit`, failing since `first_seen` (epoch seconds) at `now`.
-pub fn failed_unit_finding(
-    who: &Who,
-    unit: &str,
-    invocation: &str,
-    first_seen: i64,
-    now: i64,
-) -> Finding {
-    let first_disp = fmt_iso(first_seen);
-    let age_mins = (now - first_seen) / 60;
-    let body = format!("{unit} has one failed run (invocation {invocation}) standing for {age_mins}m (it failed at {first_disp}); it has not been re-run since\n\nCheck: systemctl --user status {unit}\n");
-    Finding::new(
-        who.db,
-        who.repo,
-        &format!("FAILED UNIT: {unit} failing for {age_mins}m"),
-        &body,
-    )
-    .priority(1)
-    .reference(format!("{FAILED_UNIT_PREFIX}{unit}"))
-    .cause("failed-unit")
 }
 
 /// The commit a release status says is running unlanded past its threshold: exactly 40
