@@ -13,7 +13,7 @@ use super::{declared_wake, registration, Pins};
 
 const DECLARATION: &str = include_str!("../task.toml");
 const CONFIG: &[(&str, &str)] = &[
-        ("SPIRA_GATE_TIMEOUT", "600"),
+    ("SPIRA_GATE_TIMEOUT", "600"),
     ("SPIRA_GATE_LOCK_WAIT", ""),
     ("SPIRA_RUN", "run/x"),
     ("SPIRA_BUILD_CPU_WEIGHT", ""),

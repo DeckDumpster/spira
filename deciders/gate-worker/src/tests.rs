@@ -1017,7 +1017,7 @@ fn the_hold_on_a_further_gate_is_the_same_whichever_repository_runs_or_waits() {
 
 #[test_id(ttlqvlr)]
 #[test]
-fn the_admission_decision_counts_the_gates_started_in_the_same_pass() {
+fn the_first_gate_is_always_admitted_and_a_further_one_is_held_by_a_reading_over_its_line() {
     let cfg = config();
     let mut snap = snapshot(vec![]);
     snap.io_some_avg10 = Some(99.0);
