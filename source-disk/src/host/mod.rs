@@ -15,6 +15,7 @@ mod pr_unopened;
 mod release_currency;
 pub mod rounds;
 mod rowless;
+mod series;
 mod unit_facts;
 
 use crate::sentinel::Env;
@@ -27,6 +28,7 @@ pub const FACTS: &[&str] = &[
     drift::FACT,
     liveness::FACT,
     rowless::FACT,
+    series::FACT,
 ];
 
 /// The answer to `fact`, when it is one of the host checks'.
@@ -37,6 +39,7 @@ pub fn answer(env: &Env, fact: &str, input: &str) -> Option<Result<String, Strin
         drift::FACT => drift::read(env),
         liveness::FACT => liveness::read(env),
         rowless::FACT => rowless::read(env, input),
+        series::FACT => series::read(env),
         _ => return None,
     })
 }
@@ -55,6 +58,7 @@ pub fn parses(fact: &str, body: &str) -> Result<(), String> {
         drift::FACT => as_::<deciders::drift_check::Seen>(body),
         liveness::FACT => as_::<deciders::sentinel_wire::Liveness>(body),
         rowless::FACT => as_::<deciders::rowless_beads_check::Seen>(body),
+        series::FACT => as_::<serde_json::Value>(body),
         other => Err(format!("{other} is not a host fact")),
     }
 }

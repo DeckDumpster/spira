@@ -9,7 +9,8 @@
     "deploy.faults",
     "drift.read",
     "rowless.read",
-    "liveness.read"
+    "liveness.read",
+    "series.push"
   ],
   "default_answers": {
     "wiki.dirty": "{\"wiki\":\"\",\"not_repo\":false,\"dirty\":[]}",
@@ -20,6 +21,7 @@
     "deploy.faults": "{\"repos\":[],\"band\":{\"band\":{\"cpu\":0.0,\"io\":0.0,\"cpu_over\":false,\"io_over\":false}},\"retry_secs\":1800,\"build_timeout_secs\":1800,\"release_bin\":\"\",\"releases\":null,\"noted\":[]}",
     "drift.read": "{\"units\":\"clean\",\"units_suspended\":false,\"noted\":[]}",
     "rowless.read": "{\"asked\":{\"at\":0,\"created_after\":null,\"carried\":[],\"watermark\":null},\"watermark\":null,\"unmoved\":false,\"missing\":{\"Ok\":[]},\"limits\":{\"sustain_secs\":300,\"full_secs\":3600}}",
-    "liveness.read": "{\"holder_alive\":{},\"session_gone\":{},\"repo_resolves\":{}}"
+    "liveness.read": "{\"holder_alive\":{},\"session_gone\":{},\"repo_resolves\":{}}",
+    "series.push": "{}"
   }
 }

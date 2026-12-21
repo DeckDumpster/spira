@@ -321,7 +321,6 @@ mod tests {
                 .collect(),
             stamped,
             noted: noted.iter().map(|s| s.to_string()).collect(),
-            ..QueueSeen::default()
         }
     }
 

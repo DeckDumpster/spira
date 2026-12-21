@@ -2,7 +2,7 @@
 
 **Trigger:** A sampler of two minutes
 
-**Reads:** Nothing
+**Reads:** `source-disk.series.push`, which pushes the series the alert rules read
 
 **Writes or publishes:** Each pass, the pressure band and the host section published (`sentinel-pass.host_section`)
 

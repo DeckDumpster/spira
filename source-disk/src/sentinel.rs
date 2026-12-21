@@ -156,7 +156,6 @@ pub fn queue_read(env: &Env, text: &str) -> Result<String, String> {
         rows: branches(env, &repo, land_ref.as_deref(), &ask.rows),
         stamped: stamp_path(env, &run).is_file(),
         noted: noted(&run),
-        ..QueueSeen::default()
     };
     said("queue.read", &seen)
 }

@@ -1,11 +1,13 @@
-//! PRESSURE: each pass has the pressure band and the host section published.
+//! PRESSURE: each pass has the alert series pushed and the pressure band and host section published.
 
 use decider::{Ask, Decider, Decision, Event, Input, Values};
 
 use crate::host_checks_wire::{request, Carry, HOST_SECTION};
-use crate::sentinel_wire::EVERY_MS;
+use crate::sentinel_wire::{read, EVERY_MS};
 
 pub const NAME: &str = "pressure-check";
+/// The message that has the alert series pushed.
+pub const PUSH: &str = "source-disk.series.push";
 
 #[derive(Clone, Debug, Default)]
 pub struct Decide;
@@ -42,8 +44,10 @@ impl Decider for Decide {
         };
         if matches!(input.event, Event::Woke) {
             d.next_wake_ms = Some(input.now_ms + EVERY_MS);
-            d.effects
-                .push(request(HOST_SECTION, "publish", &(), input.now_ms));
+            d.effects = vec![
+                read(PUSH, &()),
+                request(HOST_SECTION, "publish", &(), input.now_ms),
+            ];
         }
         d
     }
@@ -69,11 +73,12 @@ mod tests {
 
     #[test_id(tdv8uft)]
     #[test]
-    fn a_wake_publishes_the_host_section_and_wakes_again_a_pass_later() {
+    fn a_wake_pushes_the_series_publishes_the_host_section_and_wakes_again_a_pass_later() {
         let d = at(1_000, &Event::Woke);
-        let [Effect::Request(r)] = &d.effects[..] else {
+        let [Effect::Probe(push), Effect::Request(r)] = &d.effects[..] else {
             panic!("{:?}", d.effects)
         };
+        assert_eq!(push.name, PUSH);
         assert_eq!(r.name, HOST_SECTION);
         assert_eq!(d.next_wake_ms, Some(1_000_000 + EVERY_MS));
     }

@@ -1,4 +1,4 @@
 name = "pressure-check"
 mode = "act"
-effects = ["sentinel-pass.host_section"]
+effects = ["source-disk.series.push", "sentinel-pass.host_section"]
 keys = []
