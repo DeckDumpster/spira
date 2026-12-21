@@ -249,6 +249,44 @@ fn statute_check(env: &Env, subject: &str, body: &str) -> Result<Option<String>,
     }
 }
 
+/// The question's own words: subject, default and the body without its account of what was read.
+fn question_words(subject: &str, default: &str, body: &str) -> String {
+    let mut keep = true;
+    let mut out = format!("{subject}\n{default}\n");
+    for line in body.lines() {
+        if let Some(head) = line.strip_prefix("## ") {
+            keep = !matches!(head.trim(), "What was read" | "Class basis");
+            continue;
+        }
+        if keep {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// The rulings that may already answer a question, answers-sentences first. A failure is the
+/// caller's to report; it never stops the question.
+fn find_rulings(
+    env: &Env,
+    subject: &str,
+    default: &str,
+    body: &str,
+) -> Result<Vec<statute_check::Ranked>, String> {
+    if env.statute_dir.as_os_str().is_empty() {
+        return Err("no statute directory is configured".to_string());
+    }
+    let shelf = statute_check::load_shelf(&env.statute_dir)?;
+    let vocab = statute_check::Vocab::load(&env.home.join("statute-vocab")).unwrap_or_default();
+    Ok(statute_check::candidates(
+        &shelf,
+        &vocab,
+        &question_words(subject, default, body),
+        statute_check::DEFAULT_MAX,
+    ))
+}
+
 pub type DeliverFn<'a> = &'a dyn Fn(&Path, &str, &str, bool) -> Result<PathBuf, String>;
 
 /// The delivery [`send`] makes.
@@ -378,6 +416,27 @@ pub fn send_with(
         if let Some(line) = statute_check(env, args.subject, &body)? {
             steps.push(line.clone());
             body = format!("{line}\n\n{body}");
+        }
+    }
+    let mut found: Vec<String> = Vec::new();
+    if (mailbox == "operator" || mailbox == "concierge")
+        && matches!(args.kind, "question" | "decision")
+    {
+        match find_rulings(env, args.subject, args.default, &body) {
+            Ok(hits) if !hits.is_empty() => {
+                found = hits.iter().map(|h| h.statute.slug.clone()).collect();
+                eprintln!(
+                    "mail: these rulings may already answer this question. If one does, withdraw it, quoting the ruling:\n\n{}",
+                    statute_check::render(&hits)
+                );
+                let line = format!("Rulings found that may already answer this: {}", found.join(", "));
+                steps.push(line.clone());
+                body = format!("{line}\n\n{body}");
+            }
+            Ok(_) => {}
+            Err(e) => eprintln!(
+                "mail: the ruling lookup failed ({e}); the question is delivered without it, so this is not \"no ruling found\""
+            ),
         }
     }
     steps.push(match mailbox.as_str() {
@@ -556,7 +615,7 @@ pub fn send_with(
         let created = match bead::create_tracking_bead(
             bd,
             true,
-            args.subject,
+            &bead::titled_with_rulings(args.subject, &found),
             &decision,
             &env.ask_label,
             work_bead,
@@ -1062,6 +1121,7 @@ mod probe_tests {
             repeat_considered: Some("test".into()),
             operator_considered: None,
             statute_guards: String::new(),
+            statute_dir: std::path::PathBuf::new(),
             statute_considered: None,
             allow_blocking: false,
             bead_id: None,
@@ -2373,6 +2433,80 @@ mod probe_tests {
             .unwrap()
             .path();
         std::fs::read_to_string(f).unwrap()
+    }
+
+    fn shelved(root: &Path) -> Env {
+        let dir = root.join("shelf");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("law-disk-growth.txt"),
+            "Proposals to grow the scratch disk are refused.",
+        )
+        .unwrap();
+        let mut e = env(root);
+        e.statute_dir = dir;
+        e
+    }
+
+    #[test_id(tr8m2qv)]
+    #[test]
+    fn a_question_on_a_ruled_matter_names_its_rulings_on_the_message_and_an_unruled_one_does_not() {
+        let t = testkit::TempDir::new("mail-rulings");
+        for d in ["mail/operator/new", "mail/concierge/new", "run"] {
+            std::fs::create_dir_all(t.path().join(d)).unwrap();
+        }
+        let e = shelved(t.path());
+        let body = "## Class basis\nit is policy\n## What was read\nthe statutes\n";
+        let ruled = SendArgs {
+            class: "policy",
+            default: "refuse",
+            ..args("Grow the scratch disk?", false)
+        };
+        send(&FakeBd::new(vec![]), &e, &ruled, body.into()).unwrap();
+        assert!(body_of(t.path()).contains("law-disk-growth"), "ruled");
+        let to_concierge = SendArgs {
+            mailbox: "concierge",
+            ..ruled
+        };
+        send(&FakeBd::new(vec![]), &e, &to_concierge, body.into()).unwrap();
+        let sent = std::fs::read_dir(t.path().join("mail/concierge/new"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert!(std::fs::read_to_string(sent)
+            .unwrap()
+            .contains("law-disk-growth"));
+        let other = SendArgs {
+            class: "policy",
+            default: "refuse",
+            ..args("Rename the zebra?", false)
+        };
+        let t2 = testkit::TempDir::new("mail-rulings-none");
+        std::fs::create_dir_all(t2.path().join("mail/operator/new")).unwrap();
+        std::fs::create_dir_all(t2.path().join("run")).unwrap();
+        let e2 = shelved(t2.path());
+        send(&FakeBd::new(vec![]), &e2, &other, body.into()).unwrap();
+        assert!(!body_of(t2.path()).contains("Rulings found"));
+    }
+
+    #[test_id(tf5j7wn)]
+    #[test]
+    fn a_failed_ruling_lookup_still_delivers_the_question() {
+        let t = testkit::TempDir::new("mail-rulings-fail");
+        std::fs::create_dir_all(t.path().join("mail/operator/new")).unwrap();
+        std::fs::create_dir_all(t.path().join("run")).unwrap();
+        let mut e = env(t.path());
+        e.statute_dir = t.path().join("no-such-shelf");
+        let ask = SendArgs {
+            class: "policy",
+            default: "refuse",
+            ..args("Grow the scratch disk?", false)
+        };
+        let body = "## Class basis\nit is policy\n## What was read\nthe statutes\n";
+        send(&FakeBd::new(vec![]), &e, &ask, body.into()).unwrap();
+        assert!(!body_of(t.path()).contains("Rulings found"));
     }
 
     #[test_id(tky36fa)]

@@ -24,6 +24,7 @@ spira-config = { path = "../spira-config" }
 spira-store = { path = "../spira-store" }
 spira-otel = { path = "../spira-otel" }
 bead = { path = "../bead" }
+statute-check = { path = "../statute-check" }
 tsd = { path = "../tsd" }
 
 [[bin]]

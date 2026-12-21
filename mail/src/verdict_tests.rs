@@ -32,6 +32,7 @@ fn env(root: &std::path::Path, allow_blocking: bool) -> Env {
         repeat_considered: Some("test".into()),
         operator_considered: Some("test".into()),
         statute_guards: String::new(),
+        statute_dir: std::path::PathBuf::new(),
         statute_considered: None,
         allow_blocking,
         bead_id: None,

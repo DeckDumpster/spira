@@ -1863,6 +1863,7 @@ dependencies = [
  "spira-otel",
  "spira-store",
  "spira-test-id",
+ "statute-check",
  "system-paths",
  "testkit",
  "tsd",

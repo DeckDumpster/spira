@@ -564,6 +564,21 @@ pub fn open_ask_ids(bd: &dyn Bd, ask_label: &str) -> Result<Vec<String>, String>
 
 /// The open ask a new operator ask duplicates: the same question on the same work bead, or,
 /// with no work bead, one carrying the same normalized subject. `Err` when the store cannot answer.
+/// What a title says after the rulings found for its question; the repeat checks read past it.
+const FOUND_MARK: &str = " — rulings found: ";
+
+pub fn titled_with_rulings(subject: &str, slugs: &[String]) -> String {
+    if slugs.is_empty() {
+        subject.to_string()
+    } else {
+        format!("{subject}{FOUND_MARK}{}", slugs.join(", "))
+    }
+}
+
+fn without_rulings(title: &str) -> &str {
+    title.split(FOUND_MARK).next().unwrap_or(title)
+}
+
 pub fn open_duplicate_ask(
     bd: &dyn Bd,
     ask_label: &str,
@@ -593,7 +608,7 @@ pub fn open_duplicate_ask(
         let Some(id) = x.get("id").and_then(Value::as_str) else {
             continue;
         };
-        let title = x.get("title").and_then(Value::as_str).unwrap_or("");
+        let title = without_rulings(x.get("title").and_then(Value::as_str).unwrap_or(""));
         let same_bead = !work_bead.is_empty()
             && x.get("labels")
                 .and_then(Value::as_array)

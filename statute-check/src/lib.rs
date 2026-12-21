@@ -168,6 +168,39 @@ const KEEP_SHARE: f64 = 0.4;
 /// The statutes governing `query`, best first, at most `max`. Empty when no word of the query
 /// reaches any statute.
 pub fn rank(shelf: &[Statute], vocab: &Vocab, query: &str, max: usize) -> Vec<Ranked> {
+    rank_over(shelf, vocab, query, max, false)
+}
+
+/// The rulings that may already answer `query`: those whose `--answers` sentences match it
+/// first, then those that match by slug or text, at most `max`.
+pub fn candidates(shelf: &[Statute], vocab: &Vocab, query: &str, max: usize) -> Vec<Ranked> {
+    let mut out = rank_over(shelf, vocab, query, max, true);
+    for r in rank_over(shelf, vocab, query, max, false) {
+        if !out.iter().any(|o| o.statute.slug == r.statute.slug) {
+            out.push(r);
+        }
+    }
+    out.truncate(max);
+    out
+}
+
+fn rank_over(
+    shelf: &[Statute],
+    vocab: &Vocab,
+    query: &str,
+    max: usize,
+    answers_only: bool,
+) -> Vec<Ranked> {
+    let shelf: Vec<Statute> = if answers_only {
+        shelf
+            .iter()
+            .filter(|s| !s.answers.is_empty())
+            .cloned()
+            .collect()
+    } else {
+        shelf.to_vec()
+    };
+    let shelf = &shelf[..];
     let qterms = terms(query);
     let mut weights: BTreeMap<String, f64> = BTreeMap::new();
     for t in &qterms {
@@ -183,6 +216,9 @@ pub fn rank(shelf: &[Statute], vocab: &Vocab, query: &str, max: usize) -> Vec<Ra
     let docs: Vec<(Vec<String>, Vec<String>)> = shelf
         .iter()
         .map(|s| {
+            if answers_only {
+                return (Vec::new(), terms(&s.answers.join("\n")));
+            }
             (
                 terms(&s.slug.trim_start_matches("law-").replace('-', " ")),
                 terms(&format!("{}\n{}", s.text, s.answers.join("\n"))),
@@ -239,4 +275,41 @@ pub fn render(hits: &[Ranked]) -> String {
         .map(|h| format!("{}\n{}\n", h.statute.slug, h.statute.text))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn law(slug: &str, text: &str, answers: &[&str]) -> Statute {
+        Statute {
+            slug: slug.into(),
+            text: text.into(),
+            answers: answers.iter().map(|a| a.to_string()).collect(),
+        }
+    }
+
+    #[test_id(tcn4d01)]
+    #[test]
+    fn a_ruling_whose_answers_match_is_listed_ahead_of_one_matching_by_text() {
+        let shelf = vec![
+            law(
+                "law-aaa-text",
+                "Proposals to expand the volume are refused outright, volume volume volume.",
+                &[],
+            ),
+            law(
+                "law-zzz-answers",
+                "Unrelated wording.",
+                &["whether to expand the volume"],
+            ),
+        ];
+        let q = "expand the volume";
+        let plain = rank(&shelf, &Vocab::default(), q, DEFAULT_MAX);
+        assert_eq!(plain[0].statute.slug, "law-aaa-text", "control: text leads");
+        let got = candidates(&shelf, &Vocab::default(), q, DEFAULT_MAX);
+        assert_eq!(got[0].statute.slug, "law-zzz-answers");
+        assert_eq!(got.len(), 2);
+        assert!(candidates(&shelf, &Vocab::default(), "zebra", DEFAULT_MAX).is_empty());
+    }
 }

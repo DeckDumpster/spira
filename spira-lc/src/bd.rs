@@ -676,7 +676,7 @@ fn ask_via((mail_sh, secs): (&str, &str), argv: &[String], body: &str) -> Result
     if !out.status.success() {
         return Err(format!("{stdout}{}", String::from_utf8_lossy(&out.stderr)));
     }
-    Ok(stdout)
+    Ok(format!("{stdout}{}", String::from_utf8_lossy(&out.stderr)))
 }
 
 /// A content write in bd's argv with `stdin` piped in when given: the lane verbs' one door.
@@ -1078,6 +1078,20 @@ mod filing_tests {
         assert!(
             r.is_ok(),
             "an ask mail still filing at its deadline was cut and read as undelivered: {r:?}"
+        );
+    }
+
+    #[test_id(tak9f3x)]
+    #[test]
+    fn what_mail_prints_beside_a_delivered_ask_reaches_the_asker() {
+        let dir = testkit::TempDir::new("ask-stderr-mail");
+        let p = dir.path().join("mail");
+        testkit::write_exe(&p, "#!/bin/sh\ncat >/dev/null\necho 'law-found-one' >&2\necho 'mail send: sent m1 to operator'\n");
+        let prog = p.to_string_lossy().into_owned();
+        let said = ask_via((&prog, "5"), &[], "## Question\nq\n").unwrap();
+        assert!(
+            said.contains("law-found-one") && said.contains("sent m1"),
+            "{said}"
         );
     }
 

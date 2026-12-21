@@ -116,6 +116,7 @@ mod tests {
             repeat_considered: Some("test".into()),
             operator_considered: None,
             statute_guards: String::new(),
+            statute_dir: Default::default(),
             statute_considered: None,
             allow_blocking: false,
             bead_id: None,
