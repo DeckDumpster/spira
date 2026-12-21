@@ -1092,14 +1092,16 @@ fn drill_stack(
         }
     }
 
-    let running = client
-        .call(5, &["inspect", "-f", "{{.State.Running}}", &grafana], "")
-        .is_ok_and(|s| s.trim() == "true");
-    if !running {
-        return Err(format!(
-            "Grafana was not running after {}s",
-            limit.as_secs()
-        ));
+    let running = client.call(30, &["inspect", "-f", "{{.State.Running}}", &grafana], "");
+    let secs = limit.as_secs();
+    match running {
+        Ok(s) if s.trim() == "true" => {}
+        Ok(_) => return Err(format!("Grafana was not running after {secs}s")),
+        Err(e) => {
+            return Err(format!(
+                "could not ask whether Grafana was running after {secs}s: {e}"
+            ))
+        }
     }
     listening(&client, &store, &receiving.lines)?;
     let log = match grafana_log(&client, &grafana) {
