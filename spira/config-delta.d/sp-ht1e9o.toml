@@ -1,1 +1,1 @@
-removed = ["spira.notify_age", "spira.mail_unread_age", "spira.release_store_slack", "spira.untagged_images_max", "spira.tmpfs_held_max_pct"]
+removed = ["spira.notify_age", "spira.mail_unread_age", "spira.release_store_slack", "spira.untagged_images_max", "spira.tmpfs_held_max_pct", "spira.psi_full_avg60", "spira.psi_sustain_secs", "spira.bdi_capped", "spira.bdi_max_ratio", "spira.bdi_sysfs"]

@@ -201,14 +201,13 @@ fn each_row_that_lost_its_timer_is_woken_by_the_causes_it_decides_from() {
             .unwrap_or_else(|| panic!("{row} is not registered with a wake"))
     };
     let mut missing = vec![];
-    for row in ["cold-overlap-check", "dead-holder-reclaim", "failed-unit"] {
+    for row in ["dead-holder-reclaim", "failed-unit"] {
         let w = wake(row);
         if !w.units.iter().any(|u| u == "*") || !w.topics.iter().any(|t| t.starts_with("unit/")) {
             missing.push(format!("{row}: a unit's end, {:?} {:?}", w.units, w.topics));
         }
     }
     for (row, topic) in [
-        ("cold-overlap-check", "host/pressure"),
         ("concierge.ensure", "subscriber/concierge/#"),
         ("throttle-check", "ref/#"),
     ] {

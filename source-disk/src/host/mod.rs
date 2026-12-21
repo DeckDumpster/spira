@@ -5,7 +5,6 @@
 
 mod batch_waits;
 mod build_cpu;
-mod cold_overlap;
 mod deploy_faults;
 mod drift;
 pub mod landing;
@@ -27,7 +26,6 @@ pub const FACTS: &[&str] = &[
     deploy_faults::FACT,
     drift::FACT,
     liveness::FACT,
-    cold_overlap::FACT,
     rowless::FACT,
 ];
 
@@ -38,7 +36,6 @@ pub fn answer(env: &Env, fact: &str, input: &str) -> Option<Result<String, Strin
         deploy_faults::FACT => deploy_faults::read(env),
         drift::FACT => drift::read(env),
         liveness::FACT => liveness::read(env),
-        cold_overlap::FACT => cold_overlap::read(env),
         rowless::FACT => rowless::read(env, input),
         _ => return None,
     })
@@ -57,7 +54,6 @@ pub fn parses(fact: &str, body: &str) -> Result<(), String> {
         deploy_faults::FACT => as_::<deciders::deploy_fault_check::Seen>(body),
         drift::FACT => as_::<deciders::drift_check::Seen>(body),
         liveness::FACT => as_::<deciders::sentinel_wire::Liveness>(body),
-        cold_overlap::FACT => as_::<deciders::cold_overlap_check::Seen>(body),
         rowless::FACT => as_::<deciders::rowless_beads_check::Seen>(body),
         other => Err(format!("{other} is not a host fact")),
     }

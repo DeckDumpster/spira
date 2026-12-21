@@ -1,11 +1,10 @@
-//! `drift.read`, for `drift-check`: the checkout target, the checkout, unit and bulk-disk drift
-//! probes' verdicts, whether `unit-drift` is suspended, and the held alarms.
+//! `drift.read`, for `drift-check`: the unit drift probe's verdict, whether `unit-drift` is
+//! suspended, and the held alarms.
 
 use std::collections::BTreeSet;
 use std::path::Path;
 
 use deciders::drift_check::{unit_files, Probed, Seen};
-use install::checkout_drift::Probe;
 use install::unit_drift::UnitDrift;
 use spira_otel::metrics::{MetricsSink, Point};
 
@@ -25,26 +24,6 @@ fn unshipped(report: &str) -> usize {
         .into_iter()
         .collect::<BTreeSet<_>>()
         .len()
-}
-
-/// The checkout the probe reads: the named repository, else the release in force.
-pub fn checkout_target(repo: Option<String>, release: Option<String>) -> Option<String> {
-    repo.filter(|r| !r.is_empty())
-        .or_else(|| release.filter(|r| !r.is_empty()))
-}
-
-/// A directory without `.git` is a release tree, which git status cannot read.
-pub fn is_retired_release(target: &Path) -> bool {
-    target.is_dir() && !target.join(".git").exists()
-}
-
-fn probed(p: Probe) -> Probed {
-    match p {
-        Probe::Clean => Probed::Clean,
-        Probe::Drift(t) => Probed::Drift(t),
-        Probe::Unreadable => Probed::Unreadable,
-        Probe::NoAnswer => Probed::NoAnswer,
-    }
 }
 
 /// A process that is not the release in force gives no unit verdict; one whose own release
@@ -112,19 +91,6 @@ pub fn read(env: &Env) -> Result<String, String> {
 }
 
 fn read_with(env: &Env, units: impl FnOnce(&MetricsSink) -> Probed) -> Result<String, String> {
-    let target = checkout_target((env.getenv)("SPIRA_REPO"), (env.getenv)("SPIRA_RELEASE"))
-        .unwrap_or_default();
-    let retired = !target.is_empty() && is_retired_release(Path::new(&target));
-    let checkout = if retired || target.is_empty() {
-        Probed::Unreadable
-    } else {
-        probed(install::checkout_drift::checkout(&target))
-    };
-    let bdi = probed(install::bdi_drift::bdi_drift(
-        &(env.cfg)("SPIRA_BDI_CAPPED")?,
-        &(env.cfg)("SPIRA_BDI_MAX_RATIO")?,
-        Path::new(&(env.cfg)("SPIRA_BDI_SYSFS")?),
-    ));
     let run = (env.cfg)("SPIRA_RUN")?;
     let sink = spira_otel::metrics::sink_for(
         (env.cfg)("SPIRA_METRICS_ENDPOINT").ok().as_deref(),
@@ -133,11 +99,7 @@ fn read_with(env: &Env, units: impl FnOnce(&MetricsSink) -> Probed) -> Result<St
     super::said(
         FACT,
         &Seen {
-            target,
-            retired,
-            checkout,
             units: units(&sink),
-            bdi,
             units_suspended: watchtower::ctrl_gate::condition_suspended("unit-drift"),
             noted: watchtower::incident::noted(Path::new(&run)),
         },
@@ -147,28 +109,6 @@ fn read_with(env: &Env, units: impl FnOnce(&MetricsSink) -> Probed) -> Result<St
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test_id(ti6gn4u)]
-    #[test]
-    fn a_directory_without_git_is_a_retired_release_and_a_checkout_or_nothing_is_not() {
-        let dir = testkit::TempDir::new("source-drift");
-        let release = dir.path().join("release");
-        let checkout = dir.path().join("checkout");
-        std::fs::create_dir_all(&release).unwrap();
-        std::fs::create_dir_all(checkout.join(".git")).unwrap();
-        assert!(is_retired_release(&release));
-        assert!(!is_retired_release(&checkout));
-        assert!(!is_retired_release(&dir.path().join("absent")));
-    }
-
-    #[test_id(tnlf131)]
-    #[test]
-    fn the_target_is_the_named_repository_else_the_release_and_an_empty_one_is_none() {
-        let some = |s: &str| Some(s.to_string());
-        assert_eq!(checkout_target(some("r"), some("x")), some("r"));
-        assert_eq!(checkout_target(some(""), some("x")), some("x"));
-        assert_eq!(checkout_target(None, some("")), None);
-    }
 
     #[test_id(tw5k1zc)]
     #[test]

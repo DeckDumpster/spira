@@ -17,3 +17,7 @@ incident:queue-throttle-stall
 incident:queue-batched-too-long
 incident:gate-silent
 incident:hotfix-*
+incident:checkout-drift
+incident:bdi-drift
+incident:drift-unreadable-checkout
+incident:drift-unreadable-bdi
