@@ -375,4 +375,7 @@ pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[
     RetiredKey { key: "runtime_trigger_mimir_secs", bead: "sp-1nxsfc" },
     RetiredKey { key: "runtime_trigger_warden_secs", bead: "sp-1nxsfc" },
     RetiredKey { key: "warden_label", bead: "sp-1nxsfc" },
+    RetiredKey { key: "cockpit_dashboards", bead: "sp-lefz29" },
+    RetiredKey { key: "epic_labels", bead: "sp-lefz29" },
+    RetiredKey { key: "default_watchers", bead: "sp-lefz29" },
 ];

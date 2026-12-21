@@ -1,3 +1,0 @@
-[period]
-duty = "backstop"
-why = "the reconciler's slow look for a drift that no event reports"

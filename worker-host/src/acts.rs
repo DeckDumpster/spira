@@ -1,6 +1,6 @@
 //! What the sentinel's deciders ask a host program to run, one function for each effect: the
 //! alarm and condition bookkeeping, the queue throttle's stamp, the unit starts and restarts, the
-//! landing leg and the reflect leg, the questions to the Concierge, and the epic close. A runner
+//! landing leg and the reflect leg, and the questions to the Concierge. A runner
 //! is handed where the host's run directory, store socket and unit manager are, never a task.
 
 use std::path::Path;
@@ -11,8 +11,6 @@ use spira_store::lc_call::LcClient;
 
 /// How long a store call of a runner may take.
 const STORE_MS: u64 = 5_000;
-/// How long the epic close, which tells each subscriber first, may take.
-const CLOSE_MS: u64 = 30_000;
 
 /// The landing leg's key under its decider's name.
 pub const LANDING_KEY: &str = "landing";
@@ -22,11 +20,9 @@ pub const LANDING_TASK: &str = "landing-start";
 pub const REFLECT_TASK: &str = "reflect-judge";
 
 pub const CONTENT_LABEL: &str = "sentinel-pass.content_label";
-pub const RECOMPUTE_BLOCKED: &str = "sentinel-pass.recompute_blocked";
 pub const STOP_HOLDER: &str = "sentinel-pass.stop_holder";
 pub const STOP_DOOMED: &str = "sentinel-pass.stop_doomed";
 pub const LANDING_START: &str = "sentinel-pass.landing_start";
-pub const PILGRIMAGE_CLOSE: &str = "sentinel-pass.pilgrimage_close";
 pub const ASK: &str = "sentinel-pass.ask";
 pub const INCIDENT_EVENT: &str = "sentinel-pass.incident_event";
 pub const REFLECT: &str = "sentinel-pass.reflect";
@@ -69,15 +65,9 @@ pub struct Write {
     pub log_cap_mb: u64,
     #[serde(default)]
     pub log_keep: u64,
-    /// CHECK 1's notice and CHECK 2d's event title.
+    /// CHECK 2d's event title.
     #[serde(default)]
     pub subject: String,
-    /// CHECK 1: the addresses a completion is delivered to.
-    #[serde(default)]
-    pub subscribers: Vec<String>,
-    /// CHECK 1: the epic's child count.
-    #[serde(default)]
-    pub total: usize,
     /// CHECK 8: the open plan beads judgement is shown.
     #[serde(default)]
     pub ids: Vec<String>,
@@ -114,77 +104,6 @@ pub fn content_label(site: &Site, input: &str) -> Result<String, String> {
         &client(site, STORE_MS),
         &["content", "label", op, &w.id, &w.label],
     )
-}
-
-/// `sentinel-pass.recompute_blocked` (bd `recompute-blocked`): the store's content door does
-/// not serve the verb, so it is refused naming it, never a bd child.
-pub fn recompute_blocked() -> Result<String, String> {
-    Err(format!(
-        "{RECOMPUTE_BLOCKED}: unserved — the store's content door has no `recompute-blocked` verb"
-    ))
-}
-
-/// `sentinel-pass.pilgrimage_close`: CHECK 1's delivery, then the close. Every subscriber is
-/// told first; one that cannot be reached leaves the epic open with a note and fails the
-/// effect, so the marker drops and the next pass retries.
-pub fn pilgrimage_close(site: &Site, input: &str) -> Result<String, String> {
-    use sentinel::pilgrimage::{self, Address};
-    let w = write_of(input, PILGRIMAGE_CLOSE)?;
-    let lc = client(site, CLOSE_MS);
-    let operator = spira_config::process::cfg("SPIRA_OPERATOR_ACTOR").unwrap_or_default();
-    let mut failed = vec![];
-    for addr in &w.subscribers {
-        let delivered = match pilgrimage::address(addr, &operator) {
-            Address::Operator => {
-                let body = pilgrimage::note_body(&w.subject, &w.id, &w.text);
-                sentinel::ask::send(&sentinel::ask::Mail {
-                    mailbox: "operator",
-                    from: "Pilgrimage <pilgrimage@spira>",
-                    subject: &w.subject,
-                    kind: "note",
-                    default: "",
-                    body: &body,
-                    bead: "",
-                    own_dedup: false,
-                })
-            }
-            Address::Bead(id) => lc
-                .call_stdin(
-                    &["content", "note", &id, "--stdin", "--writer", "worker-host"],
-                    &format!("{}\n{}", w.subject, w.text),
-                )
-                .map_err(|e| e.to_string())
-                .and_then(|r| if r.code == 0 { Ok(()) } else { Err(r.why()) }),
-            Address::Log => Ok(()),
-            Address::Unknown(a) => Err(format!("unknown subscriber address '{a}'")),
-        };
-        if let Err(why) = delivered {
-            failed.push(format!("{addr}: {why}"));
-        }
-    }
-    if !failed.is_empty() {
-        let _ = lc.call_stdin(
-            &[
-                "content",
-                "note",
-                &w.id,
-                "--stdin",
-                "--writer",
-                "worker-host",
-            ],
-            pilgrimage::UNDELIVERED_NOTE,
-        );
-        return Err(format!("{}: DELIVERY FAILED — {}", w.id, failed.join("; ")));
-    }
-    answer(
-        &lc,
-        &[
-            "close-epic",
-            &w.id,
-            &pilgrimage::close_reason(w.total, &w.subscribers),
-        ],
-    )
-    .map(|_| w.subject.clone())
 }
 
 /// `sentinel-pass.ask`: one question to the Concierge, in-process over the mail library.

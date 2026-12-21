@@ -13,7 +13,6 @@ pub const SOURCE: &str = "source-host";
 
 pub const UNITS_READ: &str = "source-host.units.read";
 pub const DISK_READ: &str = "source-host.disk.read";
-pub const COCKPIT_READ: &str = "source-host.cockpit.read";
 pub const RELEASE_READ: &str = "source-host.release.read";
 pub const IMAGES_READ: &str = "source-host.images.read";
 pub const LOCKS_READ: &str = "source-host.queue-locks.read";
@@ -26,8 +25,6 @@ pub const UNIT_ENABLE: &str = "host.unit.enable";
 pub const DISK_PRUNE: &str = "host.disk.prune";
 /// `systemctl --user start --no-block` of the store's online collection.
 pub const STORE_GC: &str = "host.store.gc";
-pub const COCKPIT_REBUILD: &str = "host.cockpit.rebuild";
-pub const COCKPIT_ENSURE: &str = "host.cockpit.ensure";
 
 /// How long a message to the source may wait.
 pub const READ_DEADLINE_MS: u64 = 5_000;
@@ -113,29 +110,6 @@ pub struct DiskSeen {
     /// not be named, or its `info` failed or has not answered. Absent when it answered, or when
     /// its client is not installed.
     pub backend_refused: Option<String>,
-}
-
-/// The input of [`COCKPIT_READ`].
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct CockpitAsk {
-    pub sessions: Vec<String>,
-    pub dashboards: Vec<String>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct CockpitSeen {
-    pub held: Option<String>,
-    /// `layout down` was run: the operator dismissed the cockpit on purpose.
-    pub stood_down: bool,
-    pub server_up: bool,
-    /// The first session asked for that the server does not have.
-    pub missing_session: Option<String>,
-    /// The `@cockpit` tag of each pane of the dashboard window.
-    pub tags: Vec<String>,
-    /// The first cockpit change hook the server lacks.
-    pub missing_hook: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
