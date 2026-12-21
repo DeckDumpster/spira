@@ -9823,7 +9823,9 @@ mod tests {
                 .unwrap();
             let said = String::from_utf8_lossy(&out.stderr);
             let shown = said.find(verdict).unwrap_or_else(|| panic!("{said}"));
-            assert!(shown < said.find("noise").unwrap(), "{said}");
+            let noise = said.find("noise");
+            assert_eq!(noise.is_none(), rc == 0, "{said}");
+            assert!(noise.is_none_or(|n| shown < n), "{said}");
         }
     }
 
