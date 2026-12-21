@@ -66,7 +66,7 @@ esac
 exec "$(dirname "$0")/../sysbin/timeout" "$@"
 "#;
 /// The scripted client's `exec` for an alert drill: what is written to a store is kept, and its
-/// `nc` relays what the scripted Grafana and the probes send to that store's stand-in.
+/// stand-in relays what the scripted Grafana and the probes send to that store's stand-in.
 const DRILL_EXEC: &str = r#"#!/bin/bash
 [ "$1" != -i ] || shift
 store="$1"; shift
@@ -74,7 +74,7 @@ mkdir -p "$STUB_DRILL"
 case "$1" in
 sh) case "$3" in *samples*) cat >> "$STUB_DRILL/$store.samples" ;; *) cat >/dev/null ;; esac ;;
 wget) echo "/probe probe" >> "$STUB_DRILL/$store.heard" ;;
-nc) touch "$STUB_DRILL/$store.heard"; exec tail -n +1 -f "$STUB_DRILL/$store.heard" >&2 ;;
+*/stand-in) touch "$STUB_DRILL/$store.heard"; exec tail -n +1 -f "$STUB_DRILL/$store.heard" >&2 ;;
 esac
 "#;
 /// The scripted Grafana, started beside a store: a rule of `$STUB_RULES` (`uid address metric
@@ -110,6 +110,7 @@ while read -r uid address metric threshold; do
         done < "$STUB_DRILL/$store.samples"
         [ -n "$over" ] || continue
     fi
+    echo "logger=ngalert.sender.router rule_uid=$uid org_id=1 level=info msg=\"Sending alerts to local notifier\" count=1" >> "$STUB_DRILL/${store%-v*}-g${store##*-v}.log"
     if [ "$uid" = "${STUB_LOST:-}" ] && { [ -n "${STUB_LOST_ALWAYS:-}" ] || ! [ -e "$STUB_DRILL/lost-$uid" ]; }; then
         : > "$STUB_DRILL/lost-$uid"
         echo "stand-in: the connection for /$path was reset" >> "$STUB_DRILL/$store.heard"
@@ -194,6 +195,7 @@ run)
         done
     fi
     if [ -p "${STUB_RUN_HELD:-}" ]; then echo "$name" > "$STUB_RUN_HELD"; read -r _ < "$STUB_RUN_HELD.release"; fi
+    if [ -n "${STUB_NO_SECOND_STACK:-}" ] && [ "$network" = none ] && ls "$STUB_DRILL"/lost-* >/dev/null 2>&1; then echo "stub: no second stack" >&2; exit 125; fi
     exec 8>"$state/$name"   # an exit after `rm` must not bring the container back
     echo running >&8
     case "$network" in container:*) mkdir -p "$state/../netns"; echo "${network#container:}" > "$state/../netns/$name" ;; esac
@@ -2048,20 +2050,22 @@ fn a_silent_rule_whose_grafana_log_cannot_be_read_could_not_run_and_is_not_calle
 // covers: UC-safety-fences-36
 #[test_id(td04tlf)]
 #[test]
-fn a_rule_whose_post_the_stand_in_keeps_losing_could_not_run_and_quotes_both_errors() {
+fn a_rule_whose_post_is_lost_twice_is_neither_red_nor_unjudged_and_both_errors_are_quoted() {
     let mut rig = drill_rig(Backend::Podman);
     rig.set("STUB_LOST", "spira-concierge-reading");
     rig.set("STUB_LOST_ALWAYS", "1");
     rig.commit(&format!("{ALERTING}/outside-monitor.yaml"));
     let (rc, out) = rig.grafana(&["--base", "HEAD~1", "--drill-timeout", "10"]);
-    assert_eq!(rc, 75, "{out}");
+    assert_eq!(rc, 0, "{out}");
     assert!(
-        !out.contains("did not fire") && !out.contains("red:"),
+        !out.contains("did not fire")
+            && !out.contains("could not run")
+            && !out.contains("alert-drill: red"),
         "{out}"
     );
     let verdict = out
         .lines()
-        .find(|l| l.starts_with("alert-drill: could not run: spira-concierge-reading:"))
+        .find(|l| l.starts_with("alert-drill: spira-concierge-reading: fired, its post was lost:"))
         .unwrap_or_else(|| panic!("{out}"));
     assert!(
         verdict.contains(
@@ -2076,8 +2080,25 @@ fn a_rule_whose_post_the_stand_in_keeps_losing_could_not_run_and_quotes_both_err
     let line = drilled(&out);
     assert!(
         line.starts_with("fence: alert-drill checked 2 rules: spira-alert-path-alive ")
-            && line.ends_with(", spira-concierge-reading not run"),
+            && line.ends_with(", spira-concierge-reading fired, post lost"),
         "{line}"
+    );
+    rig.assert_nothing_left();
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tjz3t7x)]
+#[test]
+fn a_rule_whose_post_was_lost_and_cannot_be_fired_again_could_not_run_and_does_not_pass() {
+    let mut rig = drill_rig(Backend::Podman);
+    rig.set("STUB_LOST", "spira-concierge-reading");
+    rig.set("STUB_NO_SECOND_STACK", "1");
+    rig.commit(&format!("{ALERTING}/outside-monitor.yaml"));
+    let (rc, out) = rig.grafana(&["--base", "HEAD~1", "--drill-timeout", "10"]);
+    assert_eq!(rc, 75, "{out}");
+    assert!(
+        out.contains("could not run: spira-concierge-reading: it could not be fired again"),
+        "{out}"
     );
     rig.assert_nothing_left();
 }
