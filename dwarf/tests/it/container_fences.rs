@@ -2057,7 +2057,9 @@ fn a_rule_whose_post_is_lost_twice_is_neither_red_nor_unjudged_and_both_errors_a
     let (rc, out) = rig.grafana(&["--base", "HEAD~1", "--drill-timeout", "10"]);
     assert_eq!(rc, 0, "{out}");
     assert!(
-        !out.contains("did not fire") && !out.contains("could not run") && !out.contains("red"),
+        !out.contains("did not fire")
+            && !out.contains("could not run")
+            && !out.contains("alert-drill: red"),
         "{out}"
     );
     let verdict = out
