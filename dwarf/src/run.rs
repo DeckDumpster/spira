@@ -862,6 +862,13 @@ impl<'a> Run<'a> {
             .and_then(restrict::SignIn::claude_dir)
             .map(Path::to_path_buf);
         self.s.tool_sign_in = signed.filter(|s| s.tool.is_some());
+        if let Some(entry) = self.running_sign_in() {
+            crate::builder_load::register(
+                self.run_dir(),
+                &entry.to_string(),
+                &self.sign_in_reading(&entry),
+            );
+        }
     }
 
     /// The store's record of `id`, raw and as its row.

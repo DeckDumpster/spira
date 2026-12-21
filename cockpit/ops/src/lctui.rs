@@ -386,6 +386,15 @@ fn account_clause(a: &AccountUsage, now: i64, tight: u8) -> String {
     };
     let name = format!("{name}{out}");
     let live = |w: UsageWindow| w.pct.is_some() || w.resets_at.is_some();
+    if let Some(probe) = [a.five_hour, a.seven_day]
+        .into_iter()
+        .filter(|w| w.pct.is_some_and(|p| p >= 100))
+        .filter_map(|w| w.resets_at)
+        .max()
+    {
+        let at = pacific_clock(probe, now).unwrap_or_else(|| "?".into());
+        return format!("{name} {RED}USED UP{R}{sep}probe {at}");
+    }
     if a.no_usage {
         return format!("{name} {D}reports no usage{R}");
     }
@@ -2368,7 +2377,7 @@ mod tests {
     fn the_longest_week_line_still_fits_84_columns_with_every_reading_on_it() {
         let day = 23 * 3600 + 59 * 60;
         let window = UsageWindow {
-            pct: Some(100),
+            pct: Some(99),
             resets_at: Some(NOW + day),
         };
         for name in ["builder3", "a-config-directory-with-a-long-name"] {
@@ -2389,14 +2398,34 @@ mod tests {
                 let line = strip(&rows(&week_view(vec![account]))[0]);
                 assert!(line.chars().count() <= 78, "{line}");
                 assert!(
-                    line.contains("5h 100%")
-                        && line.contains("7d 100%")
+                    line.contains("5h 99%")
+                        && line.contains("7d 99%")
                         && line.matches("Tue 05:45").count() == 2
                         && line.contains("(99999m"),
                     "{line}"
                 );
             }
         }
+    }
+
+    #[test_id(tuq0001)]
+    #[test]
+    fn a_used_up_account_says_so_and_when_its_probe_is_due() {
+        let used = AccountUsage {
+            five_hour: UsageWindow {
+                pct: Some(100),
+                resets_at: Some(NOW + 3_600),
+            },
+            no_usage: true,
+            ..live_account()
+        };
+        let line = account_line(&used, NOW);
+        let probe = pacific_clock(NOW + 3_600, NOW).unwrap();
+        assert!(
+            line.contains("USED UP") && line.contains(&format!("probe {probe}")),
+            "{line}"
+        );
+        assert!(!account_line(&live_account(), NOW).contains("USED UP"));
     }
 
     // covers: UC-cockpit-observability-52

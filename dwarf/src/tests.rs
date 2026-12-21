@@ -2804,6 +2804,9 @@ pub(crate) mod verdict_run {
         );
     }
 
+    const USAGE_OK: &str = r#"usage_command = ["sh", "-c", "echo '{\"five_hour\":{\"utilization\":0.1,\"resets_at\":4102444800}}'"]
+"#;
+
     fn signed_in_dir(root: &Path) -> PathBuf {
         let dir = root.join("accounts/builder");
         std::fs::create_dir_all(&dir).unwrap();
@@ -3040,7 +3043,7 @@ pub(crate) mod verdict_run {
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join("auth"), "x").unwrap();
         let over = format!(
-            "[tool.a]\ncommand = [\"~/a\", \"acp\"]\nask_mode = \"ask\"\naddresses = [\"h.example:443\"]\n\
+            "[tool.a]\ncommand = [\"~/a\", \"acp\"]\n{USAGE_OK}ask_mode = \"ask\"\naddresses = [\"h.example:443\"]\n\
              [persona.builder]\nmodel = \"m\"\nsign_ins = \"a:{}\"\n",
             home.display()
         );
@@ -4379,7 +4382,7 @@ pub(crate) mod verdict_run {
     fn listing(entries: &[String]) -> String {
         let listed: Vec<String> = entries.iter().map(|e| format!("\"{e}\"")).collect();
         format!(
-            "[tool.stand]\ncommand = [\"~/stand\", \"acp\"]\n[persona.builder]\nmodel = \"claude-x\"\nsign_ins = [{}]\n",
+            "[tool.stand]\ncommand = [\"~/stand\", \"acp\"]\n{USAGE_OK}[persona.builder]\nmodel = \"claude-x\"\nsign_ins = [{}]\n",
             listed.join(", ")
         )
     }
@@ -4427,8 +4430,8 @@ pub(crate) mod verdict_run {
             "claude-code claude-x"
         );
 
-        // A measured Claude account loses to one with no current window.
-        let spec = listed_session(root.path(), &both, &claude, Some(0.5), &exec);
+        // A Claude account with less than a session of room loses to a tool with no reading.
+        let spec = listed_session(root.path(), &both, &claude, Some(0.995), &exec);
         let bx = spec.boxed.as_ref().expect("the tool's box");
         assert_eq!(bx.tool.signin, home.display().to_string());
         let builds = bx.builds.as_ref().expect("the box's build pool");
@@ -4453,7 +4456,7 @@ pub(crate) mod verdict_run {
 
     #[test_id(tvbxp97)]
     #[test]
-    fn giving_out_a_session_never_waits_on_the_usage_call_and_a_failure_names_no_account() {
+    fn a_start_waits_for_the_first_usage_call_only_once_and_a_failure_names_no_account() {
         let root = testkit::TempDir::new("dwarf-signin-usage");
         let claude = signed_in_dir(root.path());
         let home = stand_home(root.path());
@@ -4492,7 +4495,7 @@ pub(crate) mod verdict_run {
             (1_000, "echo $HOME; exit 4", "call failed"),
         ] {
             testkit::write_exe(&script, &format!("#!/bin/sh\n{body}\n"));
-            assert!(at(t) < std::time::Duration::from_secs(1), "{body}");
+            assert!(at(t) < std::time::Duration::from_secs(20), "{body}");
             assert!(at(t + 1) < std::time::Duration::from_secs(1));
             let end = std::time::Instant::now() + std::time::Duration::from_secs(8);
             let failed = loop {
@@ -4526,9 +4529,9 @@ pub(crate) mod verdict_run {
         let root = testkit::TempDir::new("dwarf-signin-missing");
         let empty = root.path().join("empty");
         std::fs::create_dir_all(&empty).unwrap();
-        let over = "[tool.agy]\ncommand = [\"agy\", \"acp\"]\nhook = \"agy\"\n\
-                    [tool.codex]\ncommand = [\"~/bin/codex-acp\"]\nsigned_in = \"auth.json\"\n";
-        let spec = spec_over(root.path(), over);
+        let over = format!("[tool.agy]\ncommand = [\"agy\", \"acp\"]\nhook = \"agy\"\n{USAGE_OK}\
+                    [tool.codex]\ncommand = [\"~/bin/codex-acp\"]\nsigned_in = \"auth.json\"\n{USAGE_OK}");
+        let spec = spec_over(root.path(), &over);
         let run = root.path().join("run");
         for (entry, how) in [
             (
@@ -4580,7 +4583,7 @@ pub(crate) mod verdict_run {
         std::fs::create_dir_all(checkout.join(".git")).unwrap();
         let stand = format!("stand:{}", home.display());
         let chosen = |entries: &[String], left_out: &str, repo: &str, rejections: usize| {
-            // The tool is listed first, so the rune's own pick is the tool.
+            // The Claude sign-in has two sessions of room and the tool nine, so the rune's own pick is the tool.
             let over = format!(
                 "{}[repo.out]\npath = \"{}\"\nmode = \"queue.local\"\nbase = \"local/main\"\n",
                 listing(entries).replace(
@@ -4593,6 +4596,10 @@ pub(crate) mod verdict_run {
             vars.insert("SPIRA_REPO".into(), "shared".into());
             vars.remove("SPIRA_REPO_MAP");
             vars.insert("SPIRA_TOML".into(), spec_over(root.path(), &over));
+            vars.insert(
+                "SPIRA_RUN".into(),
+                root.path().join("run").display().to_string(),
+            );
             let bd = RepoBd(Box::leak(format!("repo:{repo}").into_boxed_str()));
             let exec = Asked {
                 rejections,
@@ -4609,6 +4616,18 @@ pub(crate) mod verdict_run {
                 &Capture(Default::default()),
                 "",
                 |r| {
+                    let (now, full) = (
+                        r.now(),
+                        serde_json::json!({"utilization": 0.98, "resetsAt": r.now() + 3600}),
+                    );
+                    spira_config::claude_usage::record(
+                        r.run_dir(),
+                        &claude,
+                        &(None, Some(full)),
+                        now,
+                        now,
+                    )
+                    .unwrap();
                     r.resolve_sign_in().unwrap();
                     assert!(r.s.tool_sign_in.is_some(), "the rune's pick is the tool");
                     r.sign_in_for("sp-x", false).map(|c| c.map(|c| c.dir))
@@ -4689,8 +4708,8 @@ pub(crate) mod verdict_run {
         assert_eq!(picks.len(), 1, "{lines}");
         assert!(
             picks[0].contains(&format!("signing in on {}", b.display()))
-                && picks[0].contains("3.00%/h")
-                && picks[0].contains("60.00%/h"),
+                && picks[0].contains("3.0 sessions of room")
+                && picks[0].contains("60.0 sessions of room"),
             "{}",
             picks[0]
         );
@@ -5848,13 +5867,14 @@ pub(crate) mod verdict_run {
     #[test]
     fn a_refused_session_pauses_its_runes_own_account_and_a_default_one_pauses_the_default() {
         let own = refused_builder_run(Some("accounts/builder"));
-        let pause =
-            std::fs::read_to_string(own.path().join("capacity-pause.d/builder@accounts%builder"))
-                .unwrap();
-        assert_eq!(pause.lines().nth(1), Some("accounts/builder"), "{pause}");
+        let spent = spira_config::claude_usage::read(own.path(), Path::new("accounts/builder"))
+            .and_then(|r| r.five_hour)
+            .expect("a used-up reading");
+        assert_eq!((spent.util, spent.reset), (1.0, 4_102_444_800));
         assert!(
-            !own.path().join("capacity-pause").exists(),
-            "the default pause is not written"
+            !own.path().join("capacity-pause").exists()
+                && !own.path().join("capacity-pause.d").exists(),
+            "a listed sign-in is not paused: its reading says it is used up"
         );
         let default = refused_builder_run(None);
         assert!(default.path().join("capacity-pause").exists());
@@ -5966,6 +5986,97 @@ pub(crate) mod verdict_run {
         ));
         assert!(crate::signed_out::clear(&default, &entry.to_string()));
         assert!(crate::restrict::sign_in_open("builder", entry, &default, 0));
+    }
+
+    #[test_id(tqe0002)]
+    #[test]
+    fn a_tool_session_ended_by_its_used_up_quota_goes_straight_back_and_records_when_to_probe() {
+        let entry = SignInEntry::parse("stand:accounts/home").unwrap();
+        let dir = testkit::TempDir::new("dwarf-quota-ended");
+        let mut vars = crate::tests::complete_vars();
+        vars.insert("SPIRA_RUN".into(), dir.path().display().to_string());
+        vars.insert(
+            "SPIRA_CAPACITY_PAUSE".into(),
+            dir.path().join("capacity-pause").display().to_string(),
+        );
+        let log = dir.path().join("sp-a.log");
+        std::fs::write(
+            saga::saga_path(&log),
+            saga::make::opened()
+                + &saga::make::call("c", "Bash", serde_json::json!({}))
+                + &saga::make::said("Individual quota reached. Resets in 1h30m."),
+        )
+        .unwrap();
+        let (seam, exec) = (Seams(Default::default()), Calls(Default::default()));
+        let notes = Notes(Default::default());
+        with_run_over(
+            vars,
+            &notes,
+            Dirty(vec![]),
+            &exec,
+            &|| 1_000,
+            &seam,
+            "",
+            |r| {
+                r.ledger = Ledger {
+                    path: dir.path().join("dwarf-ledger.log"),
+                    dry: false,
+                };
+                r.s.bead = "sp-a".into();
+                r.s.logf = Some(log.clone());
+                r.s.tool_sign_in = Some(crate::restrict::SignIn {
+                    dir: entry.path.clone(),
+                    tool: Some((entry.tool.clone(), Default::default())),
+                    pick_line: None,
+                });
+                r.hb_done.store(true, std::sync::atomic::Ordering::SeqCst);
+                r.teardown(0);
+            },
+        );
+        let calls = exec.0.lock().unwrap();
+        assert!(
+            !calls.iter().any(|(p, a, _)| (p == "spira-lc"
+                && a.first().map(String::as_str) == Some("hold"))
+                || (p == "env" && a.contains(&"mail".to_string()))),
+            "no snooze hold and no mail: {calls:?}"
+        );
+        let spent = spira_config::claude_usage::read(dir.path(), &entry.path)
+            .and_then(|r| r.five_hour)
+            .expect("a used-up reading");
+        assert_eq!((spent.util, spent.reset), (1.0, 1_000 + 5_400));
+        assert!(!dir.path().join("capacity-pause.d").exists());
+    }
+
+    #[test_id(tuq0004)]
+    #[test]
+    fn no_listed_sign_in_with_room_refuses_the_start_and_a_probe_after_the_reset_reopens_it() {
+        let dir = testkit::TempDir::new("dwarf-none-can-carry");
+        let entries: Vec<_> = ["claude:accounts/a", "quiet:quiet-home"]
+            .iter()
+            .map(|e| SignInEntry::parse(e).unwrap())
+            .collect();
+        let at = |now: i64| {
+            crate::restrict::sign_in_checked(
+                "builder",
+                "",
+                &entries,
+                dir.path(),
+                &dir.path().join("capacity-pause"),
+                now,
+                None,
+                false,
+            )
+        };
+        let reset = 10_000;
+        for e in &entries {
+            spira_config::claude_usage::record_used_up(dir.path(), &e.path, reset, 1_000).unwrap();
+        }
+        let refused = at(2_000).expect_err("nothing has room").text;
+        assert!(
+            refused.contains("no sign-in can carry a builder"),
+            "{refused}"
+        );
+        assert!(at(reset).is_ok(), "the reset has passed: a session probes");
     }
 
     #[test_id(tsg5a2k)]

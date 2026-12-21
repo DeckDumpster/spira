@@ -13,6 +13,7 @@ pub mod box_review;
 pub mod boxed;
 pub mod boxed_init;
 pub mod brief;
+pub mod builder_load;
 pub mod capacity;
 pub mod capacity_cli;
 pub mod checkpoint;

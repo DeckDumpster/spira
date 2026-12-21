@@ -11,6 +11,8 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 pub const DEFAULT_WINDOW_SECS: i64 = 60;
+/// How long a used-up quota lasts when the provider gives no reset time and the tool declares none.
+pub const DEFAULT_QUOTA_WINDOW_SECS: i64 = 5 * 3600;
 const CALL_LIMIT: Duration = Duration::from_secs(20);
 
 /// The last reading of a tool's account and whether the newest call failed.
@@ -159,6 +161,14 @@ fn run_command(src: &Source) -> Result<String, &'static str> {
     status.success().then_some(text).ok_or("call failed")
 }
 
+/// Records that the tool's quota is used up until `until`.
+pub fn record_used_up(run: &Path, tool: &str, until: i64, now: i64) -> std::io::Result<()> {
+    let mut kept = read(run, tool).unwrap_or_default();
+    kept.reading = crate::claude_usage::spent_until(kept.reading, until, now);
+    kept.failed = None;
+    write(run, tool, &kept)
+}
+
 /// Makes the call when no attempt was made in the window ending at `now`, else leaves the last
 /// reading. An attempt in flight in another process is left to finish. Returns whether it called.
 pub fn refresh(run: &Path, src: &Source, now: i64) -> bool {
@@ -173,6 +183,14 @@ pub fn refresh_with(
 ) -> bool {
     let d = dir(run);
     if std::fs::create_dir_all(&d).is_err() {
+        return false;
+    }
+    if read(run, &src.tool).is_some_and(|t| {
+        [t.reading.five_hour, t.reading.seven_day]
+            .iter()
+            .flatten()
+            .any(|h| h.used_up(now))
+    }) {
         return false;
     }
     let Ok(lock) = std::fs::OpenOptions::new()
@@ -282,6 +300,27 @@ mod tests {
         assert!(refresh(&run, &src, T0 + 60));
         assert!(!refresh(&run, &src, T0 + 61));
         assert_eq!(calls(d.path()), 2);
+    }
+
+    #[test_id(tuq0003)]
+    #[test]
+    fn a_used_up_quota_is_not_asked_about_until_its_reset_and_then_one_call_replaces_it() {
+        let d = testkit::TempDir::new("tool-usage-used-up");
+        let later = format!(
+            r#"{{"five_hour":{{"utilization":0.25,"resets_at":{}}}}}"#,
+            T0 + 10_800
+        );
+        let src = command(d.path(), &later, 0, "0");
+        let run = d.path().join("run");
+        record_used_up(&run, "t", T0 + 7_200, T0).unwrap();
+        assert!((0..50).all(|i| !refresh(&run, &src, T0 + i * 100)));
+        assert_eq!(calls(d.path()), 0);
+        assert!(refresh(&run, &src, T0 + 7_200));
+        assert_eq!(calls(d.path()), 1);
+        assert_eq!(
+            read(&run, "t").unwrap().reading.five_hour.unwrap().util,
+            0.25
+        );
     }
 
     #[test_id(t0b55sz)]
