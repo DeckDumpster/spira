@@ -5109,7 +5109,9 @@ mod tests {
         let toml =
             spira_config::process::fixture_toml(d.path(), &[("SPIRA_BUILD_CPU_WEIGHT", "37")]);
         let _env = testkit::env(&[("SPIRA_TOML", toml.to_str())]);
-        let props = prebuild_props(Path::new("prebuild.log")).unwrap();
+        let props = spira_config::process::with_fresh(|| prebuild_props(Path::new("prebuild.log")))
+            .unwrap()
+            .unwrap();
         assert_eq!(props.cpu_weight, Some(37));
         assert_eq!(
             props.output_append.as_deref(),

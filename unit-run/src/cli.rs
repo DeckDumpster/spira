@@ -1248,8 +1248,13 @@ mod tests {
             "spira-unit-run",
             Duration::from_secs(2),
         );
+        let dead = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .to_string();
         w.metrics = spira_otel::metrics::MetricsSink::new(
-            Some("127.0.0.1:1"),
+            Some(&dead),
             "spira-unit-run",
             Duration::from_secs(2),
         );
