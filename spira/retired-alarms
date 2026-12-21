@@ -21,3 +21,12 @@ incident:checkout-drift
 incident:bdi-drift
 incident:drift-unreadable-checkout
 incident:drift-unreadable-bdi
+incident:session-leftover-*
+incident:release-skew
+incident:release-store-growth
+incident:queue-lock-holders
+incident:lifecycle-content-drift
+incident:sccache-wedge
+incident:pressure-tmp-held
+incident:pressure-tmp-free
+incident:pressure-cold-overlap

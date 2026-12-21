@@ -1044,6 +1044,8 @@ fn activation_on_the_shipped_list_clears_what_the_sweep_left_held_and_keeps_an_u
     for reference in [
         "incident:hel-oldest-unsent",
         "incident:idle-while-ready:builder",
+        "incident:session-leftover-volume-v1",
+        "incident:sccache-wedge",
         "incident:kept-example",
     ] {
         activated.raise(reference);

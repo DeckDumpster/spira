@@ -15,50 +15,18 @@ The detectors, by the name the sentinel runs them under (`<name>-check`):
 | Detector | Finds | Does |
 |---|---|---|
 | `throttle` | Landing queue depth over its limit | Writes the throttle stamp while the queue drains and lifts it after; a deep queue that is not draining is not throttled. Reads refs in the home repository's repo-map checkout, and refuses to run when the map names none. |
-| `lock-holders` | In a stalled queue, a held landing, gate or queue lock, unless every held lock is a live `round` verb of its repository's open round | Raises it once for the stall, naming each lock and its record (priority 1 when a recorded holder is dead or missing); clears it when the stall ends. Reads refs in the home repository's repo-map checkout, and refuses to run when the map names none. |
-| `release-skew` | Running programs from a release other than the active one | Raises it. |
 | `deploy-fault` | A recorded activation fault | Reads the checkout of the repository the marker's directory names from the repo map, never from `$SPIRA_REPO`. Clears a fault the release in force already contains. When it cannot tell (no row, git or `release status` cannot answer), retries nothing. Otherwise retries the build or activation at most once per interval, never repeating a failed one until the release binary or the configuration changes. |
-| `sccache-wedge` | A build cache server that accepts connections and answers nothing | Stops the server and raises it. |
-| `conditions` | Four standing host conditions (below) | Raises one alarm per standing condition that no open bead holds; when the condition ends, clears the alarm and closes any open bead on its reference. |
-| `drift` | Installed files that differ from the active release | Raises it. |
-| `session-leftover` | A container or volume of the selected backend (podman or rootless Docker) or a user unit that names the worktree or bead of a session that has ended and whose bead has no live holder, gate run or round | A container is first offered to the runbook that matches its title, and raises `incident:session-leftover-container-<name>` only when it still stands after that; a volume or unit raises at once. The alarm names the kind, the object, the bead and the session uuid, and clears when the object is gone or the bead has a holder again. The check itself removes and stops nothing. |
+| `sccache-wedge` | A build cache server that accepts connections and answers nothing | Stops the server. |
+| `drift` | Installed unit files that differ from the active release | Raises it. |
 
-### Host state a session leaves outside its control group
-
-A session's unit ends with its control group, and only what is in it. Anything the session started through
-a tool or fence that lands elsewhere survives it, whether it ended by finishing, by its cap, by a kill or
-by a host restart. The kinds, and whether `session-leftover` covers each:
-
-| Kind | Where it lives | Covered | Why |
-|---|---|---|---|
-| podman container | Its own `libpod-*.scope` under the user manager | yes | Listed with its mounts, working directory, create command and labels; named by a worktree path or bead id. |
-| docker container | The rootless daemon, not the session's control group | yes | As podman, without the create command, which Docker does not record; the alarm lists it as unsupported. |
-| podman or docker volume | the backend's storage | yes, by name or label | A volume that carries the bead id in its name or labels. One named by something else (a project's own short name for the work) is not attributable. |
-| podman image | podman's storage | no | An image is shared and content-addressed; nothing in its definition says which session built it. |
-| user unit, transient (`systemd-run --user`) | The user manager | yes | Its working directory, exec lines, environment and fragment path name the worktree or bead. |
-| user unit, installed under the user's systemd config directory | That directory | yes | Its `WorkingDirectory=` and `Exec*=` lines; comments never attribute. |
-| timers, paths and sockets of those units | The user manager | yes | Listed with the units. |
-| files outside the worktree (config directories, caches, temp files) | The filesystem | no | There is no list of them to read, and a path is not owned by naming a bead. Disk pressure is the disk alert rules'. |
-| processes a session detaches | The process table | no | Never scanned (`law-nothing-scans-the-process-table`); one that lives in a unit or container is covered as that. |
-
-Never raised: a `spira-run-*` unit and testenv's containers and volumes (`spira-testenv*`, `spira-warm-*`,
-`spira-unit-cargo-target*`), which their own components bound; an object that names no bead; a bead with no
-`session` fact. A listing that cannot be read ends the pass as skipped and unobservable, never clean. At most
-20 objects are newly raised per pass; the result line names the rest. `SPIRA_SYSTEMCTL` names the systemctl.
-
-The standing conditions are `pressure`,
-`cold-overlap`, `release-store` and `content-drift`.
-
-Library modules beyond the detectors: `sweep` (`collect`, `escalate`, `cfg`), `incident`
+Library modules beyond the detectors: `sweep` (`collect`, `cfg`), `incident`
 (the seam to the incident library: `Finding`, `alarm`, `clear`, `clear_ended`),
 `host_section` and `host_real`, `pressure_topic`, `failed_units`, `cpu_throttle`, `disk_mem`, `fsstat`,
 `gate_wait`, `lapsed`, `branch_guard`, `ctrl_gate`, `deadline`, `env`, `lc`, `log`, `process`.
 
-Other detector keys: `SPIRA_RELEASE_SKEW_MAX_SECS` and
-`SPIRA_RELEASE_SKEW_DWARF_MAX_SECS` (`release-skew`); `SPIRA_DEPLOY_FAULT_RETRY_SECS` (`deploy-fault`);
+Other detector keys: `SPIRA_DEPLOY_FAULT_RETRY_SECS` (`deploy-fault`);
 `SPIRA_SCCACHE_WEDGE_MINS` (`sccache-wedge`); `SPIRA_CONDITIONS_MAX_FILE` (the number
 of conditions raised per pass). The sweep's own limits include `SPIRA_DRAIN_WARN_MINS`,
-`SPIRA_FAILED_UNITS_WARN_MINS`,
 `SPIRA_IDLE_WHILE_READY_N`, `SPIRA_DISK_WARN_PCT` and `SPIRA_MEM_WARN_MB`.
 
 Topics: `host/pressure`, published when a pressure reading crosses its line. Alarm topics go through the
@@ -66,8 +34,7 @@ incident library.
 
 "Raises" in this document means the incident library's `alarm`: a retained alarm topic for the reference,
 announced once a day while it stands. A bead is filed only when the reference already has a closed bead.
-References all begin `incident:`, for example `incident:queue-throttle-engaged`,
-`incident:failed-unit-<unit>`, `incident:release-skew`.
+References all begin `incident:`, for example `incident:queue-throttle-engaged`.
 
 ## State it owns
 
@@ -77,10 +44,9 @@ References all begin `incident:`, for example `incident:queue-throttle-engaged`,
 | `<queue dir>/<repo>/deploy-fault` | Read, and removed when the fault clears. |
 | `<run>/deploy-fault-retry.<repo>`, `<run>/deploy-fault-blind.<repo>` | The last retry of a standing fault; the blind file is only removed with a cleared fault. |
 | `<run>/lapsed/` | Leases found lapsed. |
-| `<run>/cpu-throttle.state`, `<run>/release-skew.since` | Previous readings the sweep and the skew detector compare against. |
+| `<run>/cpu-throttle.state` | Previous readings the sweep compares against. |
 | `<run>/conditions/unit-drift.list` | The unshipped unit files `drift` last raised; a different list is raised at once. |
 | `<run>/conditions/pressure-band.json` | The band last published on `host/pressure`. |
-| `<run>/conditions/content-drift.state` | Previous readings of those probes. |
 | `<run>/conditions/{pending,filed,unread}/<probe>/<key>` | Per standing condition: since when it stands, the reference raised for it, and the last store error logged. |
 | The `Host` section in the store | Disk room, memory, pressure and gate slot count, with their conditions. |
 
@@ -89,10 +55,9 @@ References all begin `incident:`, for example `incident:queue-throttle-engaged`,
 ### The sweep
 
 `source-tower`'s `gather::collect` reads the fields of the one part a fact asks for, under a per-probe deadline, so one
-slow source cannot stall the reading; a field that could not be read reads as `?`, never as zero. One decider per escalation (`deciders/`) raises what
-`escalate` finds in it (a pending hotfix, batches open too long, a silent gate and failed units). The `drain` and
-`idle-while-ready` deciders only take their readings, which the Grafana rules read. A nominal sweep raises nothing. A sweep that is
-not halted clears the alarms whose condition `escalate::ended` positively reads as ended.
+slow source cannot stall the reading; a field that could not be read reads as `?`, never as zero. The `drain` and
+`idle-while-ready` deciders only take their readings, which the Grafana rules read, and `failed-unit` clears
+held alarms that have ended.
 
 ### Detectors
 
@@ -115,23 +80,6 @@ apart, because throttling a queue that has stopped draining delays the repair in
 
 The gap between the two depth limits is the hysteresis. A depth that could not be read skips the pass.
 
-The `conditions` detector is shaped differently because its four probes describe states, not events. Each
-probe returns `Standing` or `Unknown`. Once a condition has stood for its sustain period,
-`conditions::reconcile`
-asks the store whether an open bead holds its reference and raises the alarm only when none does, at most
-a configured number per pass. When a raised condition is no longer in the reading it clears the alarm and
-closes any open bead on the reference. For `Unknown` it does neither: a probe that could not be taken
-never clears anything.
-
-What each probe reads:
-
-| Condition | Stands when | Keys |
-|---|---|---|
-| `pressure` | The temp filesystem has less free than the floor, or is a tmpfs holding more than a share of memory. A temp filesystem smaller than the floor is not reported: no pass could clear it. | `SPIRA_TMPFS_SHED_FREE_MIB`, `SPIRA_TMPFS_HELD_MAX_PCT` |
-| `cold-overlap` | Two or more cold builds hold the cold-build pool while io pressure is at the line. | `SPIRA_PSI_FULL_AVG60`, `SPIRA_PSI_SUSTAIN_SECS` |
-| `release-store` | The release store holds more trees than pruning keeps plus a slack. | `SPIRA_RELEASES_KEEP`, `SPIRA_RELEASE_STORE_SLACK` |
-| `content-drift` | More beads than a slack are open in content while their lifecycle says they should be closed. A pass runs when a bead's terminal state, content open/closed status or ask state changes, and reads only the beads and asks changed since the last pass, and those still drifted. | `SPIRA_CONTENT_DRIFT_SUSTAIN_SECS`, `SPIRA_CONTENT_DRIFT_SLACK` |
-
 `host/pressure` is a separate reading (`pressure_topic`): the cpu `some avg300` and io `full avg300`
 pressure values against `SPIRA_PRESSURE_CPU_AVG300` and `SPIRA_PRESSURE_IO_AVG300`. A value is published
 only when either reading changes side of its line; the band the broker took is kept in
@@ -153,31 +101,27 @@ declined by `ctrl_gate` before its detector acts.
 
 | Trigger | Result |
 |---|---|
-| A probe passes its deadline | The field reads `?`, the sweep logs `slow probe(s) rendered ?`, and an escalation that needs the field neither raises nor clears. |
+| A probe passes its deadline | The field reads `?` and the sweep logs `slow probe(s) rendered ?`. |
 | World halted | Every detector logs `<check> skipped — world is halted`. The sweep still gathers, logs `halted since ... — sweep skipped`, writes nothing, raises nothing and clears nothing. |
 | A config key does not resolve when building the sweep | The sweep is refused, naming the key. |
 | The incident library cannot raise (broker refuses, lock busy, bead store port unavailable) | `watchtower: not filing <title>: <error>`. Nothing is kept by the detector; a standing condition is raised again on a later pass because the alarm was not recorded. |
 | A finding's cause is suspended in the control file | Logged and not raised. |
 | A clear fails | `<reference> ended but was not cleared: <error>`; the alarm stays listed and is tried again. |
 | The store does not answer whether a bead holds a condition | Logged once per distinct error; the condition is neither raised nor closed. |
-| The store is unreachable for `throttle`; units cannot be listed for `release-skew` | The check logs `skipped` with the reason and changes nothing. |
+| The store is unreachable for `throttle` | The check logs `skipped` with the reason and changes nothing. |
 | An activation retry cannot proceed (release not accepted, lock held, the retry fails) | The reason is logged and carried in the alarm; the fault marker stays. |
-| Units cannot be listed | `sccache-wedge` logs skipped and clears nothing. |
+| Units cannot be listed | `sccache-wedge` logs skipped. |
 | The pressure band cannot be recorded, or a pressure file lacks its line | An error naming the file; with the broker down the pass returns and a later pass publishes the crossing. |
 
 ## How it is tested
 
 Every module has unit tests on scripted readings and temp directories; raises and clears are captured by a
-per-thread recorder in `incident.rs` in place of a broker. The larger sets: `probes` (60), `sweep/escalate` (19), `sweep/collect` (19), `release_skew` (16),
-`cpu_throttle` (12), `failed_units` (12), `gate_wait` (11), `throttle` (11), `drift` (10),
-`branch_guard` (9), `incident` (5), `conditions` (8).
+per-thread recorder in `incident.rs` in place of a broker.
 
 Integration tests need the `integration` feature:
 
 | File | Covers |
 |---|---|
-| `tests/alarm_in_process.rs` | A held condition starts no program, is noted once and still clears. |
-| `tests/conditions_on_store.rs` | A standing condition is raised once when the store holds no item for it and never when it holds one. |
 | `tests/pressure_topic.rs` | Against a test broker: a crossing published once, a new process republishing the recorded band, a stopped broker not blocking the pass, and a malformed pressure file refused. |
 | `tests/no_fork_edges.rs` | No unmarked launch of a harness program remains in the source. |
 
