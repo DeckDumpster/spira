@@ -100,7 +100,7 @@ settings a launcher passes to the agent client.
 | `hooks/reference-transaction` | git | Refuses deletion of a bead branch (`refs/heads/spira/*`) unless it comes through the sanctioned removal path. | `exclude.sh install`, `worktree-hooks.sh` |
 | `hooks/session.sh` | agent, session start | Prints one line per watcher (name, health, unread count) and unread mail. | `release session-hook install` |
 | `hooks/dwarf-fence.sh` | agent, pre-tool | Blocks queue-operating commands inside a dwarf session by printing a block decision. | `dwarf` |
-| `hooks/dwarf-amend-block.sh` | agent, pre-tool | Blocks every tool call while an amendment to the dwarf's bead is unanswered, except `work ack`. | `dwarf` |
+| `hooks/dwarf-amend-block.sh` | agent, pre-tool | Blocks every tool call while an amendment to the dwarf's bead is unanswered, except `work ack` and `work help ack` (alone, or with output redirected or piped to a plain reader). | `dwarf` |
 | `hooks/dwarf-mail-deliver.sh` | agent, post-tool | Moves new messages from the dwarf's mailbox to `cur/` and returns them as additional context. | `dwarf` |
 | `hooks/statute-check-hook.sh` | agent, pre-tool and post-compact | Finds `statute-check` and runs `statute-check hook`, which stops a decision command governed by a statute the session has not been shown; with `--compacted`, after a compaction, forgets what it was shown. | `dwarf`, `concierge.sh` |
 | `hooks/concierge-raw-pr-fence.sh` | agent, pre-tool | In the Concierge session, refuses `gh pr create` and `gh pr merge` against a registered repository. | `concierge.sh` |

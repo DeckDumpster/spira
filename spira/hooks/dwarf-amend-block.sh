@@ -56,6 +56,12 @@ def words(cmd):
             started, i = True, i + 1
         elif c == "\\" and i + 1 < len(cmd) and cmd[i + 1] != "\n":
             cur, started, i = cur + cmd[i + 1], True, i + 2
+        elif c == "|" and not started:
+            out.append(("|",))
+            i += 1
+        elif c == ">" and cur in ("", "1", "2") and re.match(r">(&1|/dev/null)(\s|$)", cmd[i:]):
+            i += re.match(r">(&1|/dev/null)", cmd[i:]).end()
+            cur, started = "", False
         elif c in ";&|<>()$`\n\\#*?[]{}~!":
             return None
         else:
@@ -64,11 +70,43 @@ def words(cmd):
         out.append(cur)
     return out
 
-cmd = sys.stdin.read()
-w = words(cmd.strip())
-if w and w[:2] == ["work", "ack"] and w[3:4] in (["--accept"], ["--decline"]) and len(w) == (4 if w[3] == "--accept" else 5) and w[4:5] != [""] and any(r["id"] == w[2] for r in pending):
-    sys.exit(0)
-print("\n\n---\n\n".join(
+def stages(w):
+    out = [[]]
+    for t in w:
+        if t == ("|",):
+            out.append([])
+        else:
+            out[-1].append(t)
+    return out
+
+def plain_reader(s):
+    return bool(s) and s[0] in ("tail", "head", "cat", "wc") and all(re.match(r"^(-[nc]?\d*|\d+)$", a) for a in s[1:])
+
+def ack_target(args):
+    if len(args) == 2 and "--accept" in args:
+        rest = [a for a in args if a != "--accept"]
+    elif len(args) == 3 and "--decline" in args[:2] and args[args.index("--decline") + 1] != "":
+        k = args.index("--decline")
+        rest = [a for j, a in enumerate(args) if j not in (k, k + 1)]
+    else:
+        return None
+    return rest[0] if len(rest) == 1 else None
+
+cmd = sys.stdin.read().strip()
+w = words(cmd)
+if w:
+    first, *readers = stages(w)
+    if all(plain_reader(s) for s in readers):
+        if first[:2] == ["work", "ack"] and any(r["id"] == ack_target(first[2:]) for r in pending):
+            sys.exit(0)
+        if first == ["work", "help", "ack"]:
+            sys.exit(0)
+head = ""
+if re.search(r"\bwork\s+ack\b", cmd):
+    named = [r["id"] for r in pending if r["id"] in cmd]
+    use = (named or [pending[0]["id"]])[0]
+    head = "Refused: `work ack` runs only as the whole command, with its output redirected (`2>&1`) or piped to tail, head, cat or wc. Remove everything else on the line (chained commands, `cd ...;`, substitutions, other pipes) and run exactly `work ack %s --accept` alone, or `work ack %s --decline \"<why>\"`.\n\n" % (use, use)
+print(head + "\n\n---\n\n".join(
     "Amendment %s from %s must be answered before you do anything else.\n\n%s\n\nRun `work ack %s --accept` to take it on, or `work ack %s --decline \"<why>\"`. Unanswered by its deadline, or declined, the amender may slay this session and requeue the bead with the amendment merged in."
     % (r["id"], r.get("amender", "the amender"), r.get("text", "").strip(), r["id"], r["id"])
     for r in pending))
