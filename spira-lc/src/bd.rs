@@ -150,6 +150,11 @@ fn sql_only(args: &[String], stdin: Option<&str>) -> Result<String, Failure> {
             args.first().map(String::as_str).unwrap_or(""),
         )));
     }
+    if let Some(arg) = crate::content_write::create_refusal(args) {
+        return Err(Failure::Request(format!(
+            "`bd create` is not served: {arg}"
+        )));
+    }
     Err(Failure::Request(format!(
         "`bd {}` is not a write the SQL writer serves",
         args.join(" ")
