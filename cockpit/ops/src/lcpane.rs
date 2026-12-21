@@ -278,7 +278,7 @@ mod tests {
     fn choosing_a_repository_row_narrows_the_pane_and_f_returns_it_to_all() {
         let s = crate::narrow::tests::two_repos();
         let mut ui = Ui::default();
-        let mut press = |ui: &mut Ui, code| {
+        let press = |ui: &mut Ui, code| {
             let frame = layout(&view_of(&s, ui.repo.as_deref()), ui, 70, 80);
             let key = Event::Key(crossterm::event::KeyEvent::new(
                 code,
