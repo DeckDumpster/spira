@@ -584,6 +584,17 @@ impl reap::ClaimProbe for Real {
     fn probe(&self, id: &str) -> Result<Option<spira_store::lc_state::Row>, String> {
         spira_store::lc_state::row_on(&self.lc()?, id)
     }
+
+    fn note(&self, id: &str, text: &str) -> Result<(), String> {
+        let argv = ["content", "note", id, "--stdin", "--writer", "hel"];
+        let r = self
+            .lc()?
+            .call_stdin(&argv, text)
+            .map_err(|e| e.to_string())?;
+        (r.code == 0)
+            .then_some(())
+            .ok_or_else(|| format!("content note exited {}: {}", r.code, r.out.trim()))
+    }
 }
 
 const REAPLOG_NAME: &str = "reap.log";

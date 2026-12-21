@@ -64,7 +64,8 @@ Removing a worktree runs these checks in order, and any failure refuses the remo
 2. Nobody holds it. The witnesses are a hold pidfile whose process is alive, a dwarf lease whose deadline
    has not passed, and a lifecycle state of working. If the lifecycle store cannot be reached, the answer
    is that somebody may be home.
-3. Uncommitted work is salvaged to `<run>/reaped/`. A failed salvage aborts the removal.
+3. Uncommitted work is salvaged to `<run>/reaped/`. A failed salvage aborts the removal. When the item is not
+   finished, a note on it says where the salvage is.
 
 Deleting a branch has its own checks. A bead that is certified or in delivery is never deleted; the refusal
 is `certified-queued`. A branch that a worktree has checked out is refused. Unless the caller has already
@@ -79,10 +80,11 @@ are tried in this order:
 
 | Condition | Disposition |
 |---|---|
-| content is on the base, with a commit naming the bead or a landed row | send: content landed |
-| content is on the base, without that evidence | keep, or archive |
-| superseded by another branch, and safe to drop | reap: superseded-safe |
-| superseded, but ahead and merging cleanly | archive if the bead ended, else keep: superseded-unsafe |
+| content is on the base, item open | send if a commit on the base names the item, or the item was handed on and the branch's own commits name it; else keep |
+| content is on the base, item ended or no item | send, or (without evidence) keep or archive |
+| superseded by another branch, item open | keep: unlanded |
+| superseded, item ended, nothing of its own left to merge | reap: superseded-safe |
+| superseded, item ended, ahead and merging cleanly | archive |
 | submitted, and a merged pull request's head equals the tip | reap: squash-merged |
 | bead landed, changes not on the base and not landed under another subject | archive |
 | bead landed otherwise | send: landed by another pull request |
@@ -90,8 +92,8 @@ are tried in this order:
 | bead still open | keep: unlanded |
 | no bead at all | orphan: the tip is parked at `refs/archive/<branch>`, read back, then the branch is reaped |
 
-Only content decides. A branch is deleted when the base already holds every change it makes, never on a
-tip comparison and never on the bead's status alone. The sweep fetches the base's remote first and ignores
+A tip or tree equal to the base's is not evidence that an open item landed: a branch with no commits is
+equal the moment it is cut. An item that is not finished keeps its worktree and branch. The sweep fetches the base's remote first and ignores
 a failed fetch, so an unreachable remote leaves a stale base; the branch then reads as unlanded and is
 kept, which is the recoverable direction to fail in.
 
@@ -107,7 +109,8 @@ land at the landing ref's commit. The chokepoint re-checks at the moment of dele
 held or queued since it was judged is reported (`HELD … (mid-send)`, or `SKIP … waiting for verdict`) and
 is neither a failure nor counted as sent.
 
-A second pass removes worktrees whose branch is gone; a run for one bead skips it. Each line of output
+A second pass removes worktrees whose branch is gone, unless the item is not finished; a run for one bead
+skips it. Each line of output
 starts with what happened: `SKIP`, `HELD`, `KEEP`, `WOULD` (dry run), `SENT`, `REAPED`, `FAILED` or
 `UNJUDGED`. A real sweep ends with `hel: <n> sent, <m> failed`; a dry run ends with the count of each kind.
 `hel` with no arguments prints usage and exits 2.
@@ -130,12 +133,10 @@ A git checkout due for removal is still kept when its HEAD holds commits that ne
 any branch or archive ref reaches, or when git cannot say. A worktree attached to its own branch holds
 nothing unsaved, because the branch keeps the commits.
 
-`reap-stale` applies three rules in order to each worktree: its bead is finished; or its branch is
-already in the landing ref and the tree has been idle for an hour (the grace exists because a branch with
-no commits is an ancestor of the landing ref the moment it is cut); or it has been idle for the idle
-window (48 hours by default, at most 4 hours for a tree no bead names). Idleness is measured from the newest
-modification of the tree's directory and of its git `HEAD` and index. It never removes a tree some process
-has as its working directory, and removal is always the chokepoint's.
+`reap-stale` removes a worktree whose item is finished, and one that no item names once it has been idle for
+the idle window (at most 4 hours, or `--idle-hours` if shorter). An open item's worktree has no idle limit.
+Idleness is measured from the newest modification of the tree's directory and of its git `HEAD` and index.
+It never removes a tree a holder record names, and removal is always the chokepoint's.
 
 ## How it fails
 

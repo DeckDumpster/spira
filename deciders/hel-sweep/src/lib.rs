@@ -27,7 +27,6 @@ pub const SEND: &str = "hel.sweep.send";
 pub const CONTENT_ON_BASE: &str = "hel.sweep.content_on_base";
 pub const CLOSE_ON_LAND: &str = "hel.sweep.close_on_land";
 pub const ARCHIVE: &str = "hel.sweep.archive";
-pub const FREE_WORKTREE: &str = "hel.sweep.free_worktree";
 pub const ORPHAN_WORKTREE: &str = "hel.sweep.orphan_worktree";
 pub const PRUNE: &str = "hel.sweep.prune";
 pub const EFFECTS: &[&str] = &[
@@ -37,7 +36,6 @@ pub const EFFECTS: &[&str] = &[
     CONTENT_ON_BASE,
     CLOSE_ON_LAND,
     ARCHIVE,
-    FREE_WORKTREE,
     ORPHAN_WORKTREE,
     PRUNE,
 ];
@@ -235,7 +233,7 @@ pub struct Carry {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Job {
-    /// The effect that answers it: [`SEND`] (by `unit.ran`), [`ARCHIVE`], [`FREE_WORKTREE`], [`ORPHAN_WORKTREE`].
+    /// The effect that answers it: [`SEND`] (by `unit.ran`), [`ARCHIVE`], [`ORPHAN_WORKTREE`].
     pub effect: String,
     pub repo: String,
     pub id: String,
@@ -463,6 +461,11 @@ fn job(jobs: &mut BTreeMap<String, Job>, kind: &str, t: &Target, inputs: String)
     )
 }
 
+/// With the rows unread, an item with none here may still be open.
+fn unknown(s: &Snapshot, id: &str) -> bool {
+    s.inputs_unread && !s.rows.contains_key(id)
+}
+
 /// One repository's acts: `rules::judge` per branch (round branches and held beads skipped),
 /// then the orphaned worktrees. Also answers how many branches `refused` held back.
 pub fn plan(
@@ -474,7 +477,7 @@ pub fn plan(
     let mut acts = vec![];
     let mut held_back = 0;
     for b in &s.branches {
-        if b.id.starts_with("round-") || s.holders.contains_key(&b.id) {
+        if b.id.starts_with("round-") || s.holders.contains_key(&b.id) || unknown(s, &b.id) {
             continue;
         }
         let inputs = inputs_of(s, &b.id, &b.tip);
@@ -495,29 +498,24 @@ pub fn plan(
         };
         let terminal = s.rows.get(&b.id).is_some_and(|r| is_terminal(r));
         let landed = s.rows.get(&b.id).is_some_and(|r| r == "LANDED");
-        match rules::judge(&Snap {
+        let facts = Snap {
             s,
             b,
             submitted_label: label,
-        }) {
+        };
+        match rules::judge(&facts) {
             Disp::KeepUnlanded => {}
             // Kept, not attempted and refused: lifting the hold moves nothing a refusal is judged from.
             Disp::SendContentLanded | Disp::SendOtherPr | Disp::ReapSquashMerged
                 if s.asking.contains(&b.id) => {}
-            Disp::KeepSupersededUnsafe => {
-                if b.worktree.is_some() {
-                    acts.push(job(jobs, FREE_WORKTREE, &target, inputs)?);
-                }
-            }
             Disp::OrphanNoBead | Disp::ArchiveTerminal => {
                 acts.push(job(jobs, ARCHIVE, &target, inputs)?)
             }
             Disp::SendContentLanded => {
                 let ahead = u64::from(b.ahead);
                 if !landed
-                    && rules::needs_evidence(
-                        ahead,
-                        terminal,
+                    && rules::keeps_content_landed(
+                        &facts,
                         || b.has_own_commit,
                         || b.only_stacked_base,
                         || !b.base_names.is_empty(),
@@ -544,7 +542,8 @@ pub fn plan(
         }
     }
     for o in &s.orphans {
-        if s.holders.contains_key(&o.id) {
+        let open = s.rows.get(&o.id).is_some_and(|r| !is_terminal(r));
+        if s.holders.contains_key(&o.id) || open || unknown(s, &o.id) {
             continue;
         }
         acts.push(job(
@@ -784,7 +783,7 @@ fn ran(carry: &Carry, key: &str, exit: &Exit) -> Stepped {
 }
 
 fn outcome(carry: &Carry, effect: &str, ok: bool, named: Option<&str>) -> Stepped {
-    let acted = [SEND, ARCHIVE, FREE_WORKTREE, ORPHAN_WORKTREE].contains(&effect);
+    let acted = [SEND, ARCHIVE, ORPHAN_WORKTREE].contains(&effect);
     if !acted {
         return match [CLOSE_ON_LAND, PRUNE, CONTENT_ON_BASE, PR_TIP].contains(&effect) {
             true => Ok((carry.clone(), vec![])),

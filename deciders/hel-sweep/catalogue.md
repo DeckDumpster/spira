@@ -4,7 +4,7 @@
 
 **Reads:** Per repository: `spira/*` branches, their rows, worktrees and pull request tips (the observe); the live rows holding an ask (a store read the decider declares)
 
-**Writes or publishes:** Sends a finished branch onward, marks content already on the base, closes on land, archives a branch under `refs/archive/`, frees or orphans worktrees (with a tar salvage), prunes worktree metadata
+**Writes or publishes:** Sends a finished branch onward, marks content already on the base, closes on land, archives a branch under `refs/archive/`, removes orphaned worktrees of finished or unnamed items (with a tar salvage), prunes worktree metadata
 
 **Decider:** `deciders/hel-sweep`, whose rules the `hel` binary's sweep reads too; the runners are `hel`'s
 

@@ -119,6 +119,7 @@ fn branch(id: &str) -> Branch {
 fn on_base(id: &str) -> Branch {
     Branch {
         content_on_base: true,
+        base_names: vec![id.into()],
         ..branch(id)
     }
 }
@@ -270,10 +271,12 @@ fn a_branch_ahead_of_the_base_is_sent_with_proof_only_with_a_commit_of_its_own_o
     let own = Branch {
         ahead: 2,
         has_own_commit: true,
+        base_names: vec![],
         ..on_base("own")
     };
     let bare = Branch {
         ahead: 2,
+        base_names: vec![],
         ..on_base("bare")
     };
     let d = observed(snap(
@@ -386,45 +389,47 @@ fn an_archive_read_back_chains_the_send_of_the_parked_branch() {
 
 #[test_id(tqxxqwl)]
 #[test]
-fn a_superseded_branch_is_reaped_without_closing_its_row_or_frees_its_worktree_when_it_merges_clean(
-) {
+fn a_superseded_branch_is_kept_while_its_item_is_open_and_reaped_without_closing_its_row_after() {
     let mut s = snap(vec![branch("a")], &[("a", "WORKING")]);
     s.beads.insert("a".into(), bead(&["b"], &[]));
+    assert_eq!(observed(s.clone()).effects, vec![]);
+    s.rows.insert("a".into(), "SUPERSEDED".into());
     let reaped = observed(s);
     assert_eq!(names(&reaped), [SEND]);
     assert!(!reaped.carry.jobs["r:spira/a:tip-a"].close);
     let done = turn(&reaped.carry, ran("r:spira/a:tip-a", Exit::Code(0)), 2_000);
     assert_eq!(names(&done), [PRUNE]);
+}
 
-    let clean = |id: &str, tree: Option<&str>| Branch {
-        ahead: 1,
-        merges_clean: true,
-        worktree: tree.map(str::to_string),
-        ..branch(id)
+#[test_id(tq7m2vr)]
+#[test]
+fn an_open_items_branch_on_the_base_is_kept_until_the_land_ref_names_it() {
+    let empty = Branch {
+        content_on_base: true,
+        worktree: Some("trees/a".into()),
+        ..branch("a")
     };
-    let mut s = snap(
-        vec![clean("w", Some("trees/w")), clean("k", None)],
-        &[("w", "WORKING"), ("k", "WORKING")],
-    );
-    s.beads.insert("w".into(), bead(&["x"], &[]));
-    s.beads.insert("k".into(), bead(&["x"], &[]));
-    let freed = observed(s);
-    assert_eq!(names(&freed), [FREE_WORKTREE]);
-    let t: Target = input_of(&freed, FREE_WORKTREE);
-    assert_eq!((t.id.as_str(), t.path.as_str()), ("w", "trees/w"));
-    let answered_ok = turn(
-        &freed.carry,
-        answered(
-            FREE_WORKTREE,
-            &target("w", "tip-w"),
-            Outcome::Succeeded(String::new()),
-        ),
-        2_000,
-    );
-    assert_eq!(
-        (answered_ok.carry.tally.sent, names(&answered_ok)),
-        (1, vec![PRUNE])
-    );
+    for state in ["READY", "REWORK", "SUBMITTED"] {
+        let d = observed(snap(vec![empty.clone()], &[("a", state)]));
+        assert_eq!(d.effects, vec![], "{state}");
+    }
+    let named = observed(snap(vec![on_base("a")], &[("a", "READY")]));
+    assert_eq!(names(&named), [SEND]);
+}
+
+#[test_id(tz4c9kh)]
+#[test]
+fn an_orphaned_worktree_of_an_open_item_and_any_item_whose_row_is_unread_are_kept() {
+    let mut s = snap(vec![], &[("o", "READY")]);
+    s.orphans.push(Orphan {
+        id: "o".into(),
+        path: "trees/o".into(),
+        br: "spira/o".into(),
+    });
+    assert_eq!(observed(s).effects, vec![]);
+    let mut unread = snap(vec![on_base("a")], &[]);
+    unread.inputs_unread = true;
+    assert_eq!(observed(unread).effects, vec![]);
 }
 
 #[test_id(toxxuwf)]

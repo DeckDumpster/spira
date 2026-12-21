@@ -13,7 +13,7 @@ use unit_model::{EventKind, UnitRan, UNIT_RAN};
 use super::{
     budget_ms, job_of_request, mark_handled, observe_next, park_cursor, persisted, pruned, step,
     PULL_REQUEST_DELIVERY,
-    Carry, Config, Phase, Pruned, Send, Snapshot, Step, Target, BUDGET_KEY, FREE_WORKTREE,
+    Carry, Config, Phase, Pruned, Send, Snapshot, Step, BUDGET_KEY,
     MIN_GAP_MS, NAME, OBSERVE, PRUNE, SEND, SUBMITTED_LABEL_KEY,
 };
 
@@ -139,11 +139,6 @@ impl Decide {
                 SEND => {
                     if let Ok(s) = serde_json::from_str::<Send>(&asked.input) {
                         mark_handled(&mut carry.cursors, &s.repo, &s.br);
-                    }
-                }
-                FREE_WORKTREE => {
-                    if let Ok(t) = serde_json::from_str::<Target>(&asked.input) {
-                        mark_handled(&mut carry.cursors, &t.repo, &t.br);
                     }
                 }
                 PRUNE => {
