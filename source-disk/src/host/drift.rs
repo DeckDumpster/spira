@@ -2,7 +2,6 @@
 //! `spira-unit-drift` rule reads.
 
 use std::collections::BTreeSet;
-use std::path::Path;
 
 use deciders::drift_check::{Probed, Seen};
 use install::unit_drift::UnitDrift;
@@ -116,6 +115,7 @@ fn read_with(env: &Env, units: impl FnOnce(&MetricsSink) -> Probed) -> Result<St
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+    use std::path::Path;
 
     #[test_id(tw5k1zc)]
     #[test]
