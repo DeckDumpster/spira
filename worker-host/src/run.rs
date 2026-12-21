@@ -635,6 +635,8 @@ mod tests {
         let units = Arc::new(Started::default());
         let total = |e: &Env| {
             crate::unit_usage::Tracker::load(&e.run_dir.join("unit-usage.json"))
+                .unwrap()
+                .0
                 .series(std::time::SystemTime::UNIX_EPOCH)
                 .into_iter()
                 .find(|s| {

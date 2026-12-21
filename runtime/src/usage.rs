@@ -796,9 +796,14 @@ pub fn system_io_accounted(roots: &Roots) -> Option<bool> {
         .cgroup
         .join(SYSTEM_SLICE)
         .join("cgroup.subtree_control");
-    std::fs::read_to_string(on)
-        .ok()
-        .map(|t| t.split_whitespace().any(|c| c == "io"))
+    on.is_file().then(|| unit_run::io_controller_available(&on))
+}
+
+/// The kernel's id for this boot; empty where it cannot be read.
+pub fn boot_id(roots: &Roots) -> String {
+    read(&roots.proc_dir.join("sys/kernel/random/boot_id"))
+        .trim()
+        .to_string()
 }
 
 /// Every service and scope directory below `dir`, through any slices.

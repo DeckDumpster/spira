@@ -2218,18 +2218,16 @@ type RunCmd<'a> = &'a dyn Fn(&str, &[&str]) -> Result<(), String>;
 fn system_io_phase(conf_dir: &Path, cgroup: &Path, run: RunCmd) -> Result<(), String> {
     let dest = conf_dir.join("spira-io-accounting.conf");
     std::fs::create_dir_all(conf_dir).map_err(|e| format!("{}: {e}", conf_dir.display()))?;
-    std::fs::write(&dest, "[Manager]\nDefaultIOAccounting=yes\n")
+    std::fs::write(&dest, unit_run::ACCOUNTING_DROPIN)
         .map_err(|e| format!("{}: {e}", dest.display()))?;
     info(&format!("install {}", dest.display()));
     run("systemctl", &["daemon-reexec"])?;
     info("re-exec systemd");
     let on = cgroup.join("system.slice/cgroup.subtree_control");
-    let text = std::fs::read_to_string(&on).map_err(|e| format!("{}: {e}", on.display()))?;
-    if !text.split_whitespace().any(|c| c == "io") {
+    if !unit_run::io_controller_available(&on) {
         return Err(format!(
-            "the io controller is still off below system.slice ({} reads {:?})",
-            on.display(),
-            text.trim()
+            "the io controller is still off below system.slice ({})",
+            on.display()
         ));
     }
     info("io controller on below system.slice");

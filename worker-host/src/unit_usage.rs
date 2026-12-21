@@ -96,6 +96,7 @@ mod pairs {
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Tracker {
     primed: bool,
+    boot: String,
     seen: BTreeMap<String, Seen>,
     #[serde(with = "pairs")]
     cpu_usec: BTreeMap<Unit, u64>,
@@ -107,12 +108,33 @@ pub struct Tracker {
 }
 
 impl Tracker {
-    /// The totals `state` holds; a fresh baseline where there is none to read.
-    pub fn load(state: &Path) -> Tracker {
-        std::fs::read(state)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+    /// The totals `state` holds, and what to say about it: a fresh baseline when there is no
+    /// file, and when there is one that cannot be used, which is set aside.
+    pub fn load(state: &Path) -> Result<(Tracker, Option<String>), String> {
+        let why = match std::fs::read(state) {
+            Ok(b) => match serde_json::from_slice(&b) {
+                Ok(t) => return Ok((t, None)),
+                Err(e) => e.to_string(),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
+            Err(e) => e.to_string(),
+        };
+        let bad = state.with_extension("bad");
+        std::fs::rename(state, &bad)
+            .map_err(|e| format!("unit usage totals {}: {why}; {e}", state.display()))?;
+        let said = format!(
+            "totals RESTART from zero: {why}; the old file is {}",
+            bad.display()
+        );
+        Ok((Tracker::default(), Some(said)))
+    }
+
+    /// The kernel's counters restart with the machine, the totals do not.
+    pub fn booted(&mut self, boot: &str) {
+        if self.boot != boot {
+            self.seen.clear();
+            self.boot = boot.into();
+        }
     }
 
     fn save(&self, state: &Path) -> Result<(), String> {
@@ -295,12 +317,21 @@ pub fn store_series(rows: &[UnitCounters], store: &Store, at: SystemTime) -> Vec
 const SYSTEM_IO_OFF: &str = "system services are NOT counted: the io controller is off below \
      system.slice (run once: sudo spira-install --system-io)";
 
+/// What one sample reads.
+pub struct Reading {
+    pub rows: Vec<UnitCounters>,
+    pub boot: String,
+    /// [`usage::system_io_accounted`].
+    pub system_io: Option<bool>,
+    pub at: SystemTime,
+}
+
 /// One sample: what `read` finds into the totals in `run_dir`, those totals through `exporter`;
 /// says how many series went. `read` runs under the totals' lock: rows older than another
 /// process's sample would read as counters that had gone down.
 pub fn push(
     run_dir: &Path,
-    read: impl FnOnce() -> (Vec<UnitCounters>, Option<bool>, SystemTime),
+    read: impl FnOnce() -> Reading,
     store: &Store,
     exporter: &dyn Exporter,
 ) -> Result<String, String> {
@@ -309,12 +340,18 @@ pub fn push(
     let lock = std::fs::File::create(&lock_path)
         .and_then(|f| f.lock().map(|()| f))
         .map_err(|e| format!("unit usage lock {}: {e}", lock_path.display()))?;
-    let (rows, system_io, at) = read();
+    let Reading {
+        rows,
+        boot,
+        system_io,
+        at,
+    } = read();
     if rows.is_empty() {
         return Ok("no unit cgroup".into());
     }
     let state = run_dir.join("unit-usage.json");
-    let mut tracker = Tracker::load(&state);
+    let (mut tracker, restarted) = Tracker::load(&state)?;
+    tracker.booted(&boot);
     tracker.observe(&rows);
     // Saved before the push: a total once pushed must never be lower next time.
     tracker.save(&state)?;
@@ -331,12 +368,15 @@ pub fn push(
     tracker.save(&state)?;
     drop(lock);
     pushed?;
-    let off = match system_io {
-        Some(false) => format!("; {SYSTEM_IO_OFF}"),
-        _ => String::new(),
-    };
+    let off = (system_io == Some(false)).then_some(SYSTEM_IO_OFF);
+    let notes: String = restarted
+        .iter()
+        .map(String::as_str)
+        .chain(off)
+        .map(|n| format!("; {n}"))
+        .collect();
     Ok(format!(
-        "{} unit(s): {} series pushed{off}",
+        "{} unit(s): {} series pushed{notes}",
         rows.len(),
         s.len()
     ))
@@ -357,12 +397,11 @@ pub fn sample(
     let sink = MetricsSink::for_component(endpoint, "spira-runtime");
     push(
         &roots.run_dir,
-        || {
-            (
-                usage::units(roots),
-                usage::system_io_accounted(roots),
-                SystemTime::now(),
-            )
+        || Reading {
+            rows: usage::units(roots),
+            boot: usage::boot_id(roots),
+            system_io: usage::system_io_accounted(roots),
+            at: SystemTime::now(),
         },
         store,
         &sink,
@@ -530,17 +569,20 @@ mod tests {
 
     fn pushed_from(dir: &Path, rows: &[UnitCounters], system_io: Option<bool>) -> Pushed {
         let rec = Recorder::new(false);
-        let said = push(
-            dir,
-            || (rows.to_vec(), system_io, UNIX_EPOCH),
-            &store(),
-            &rec,
-        )
-        .unwrap();
+        let said = push(dir, || reading(rows, "boot-a", system_io), &store(), &rec).unwrap();
         (said, rec.pushed.into_inner().pop().unwrap_or_default())
     }
 
     type Pushed = (String, Vec<Series>);
+
+    fn reading(rows: &[UnitCounters], boot: &str, system_io: Option<bool>) -> Reading {
+        Reading {
+            rows: rows.to_vec(),
+            boot: boot.into(),
+            system_io,
+            at: UNIX_EPOCH,
+        }
+    }
 
     #[test_id(tq3n7xd)]
     #[test]
@@ -603,6 +645,64 @@ mod tests {
         assert_eq!(gauge(&s), 1.0);
     }
 
+    #[test_id(tb3w8kr)]
+    #[test]
+    fn after_a_reboot_a_counter_already_past_its_old_reading_is_counted_whole() {
+        let dir = testkit::TempDir::new("unit-usage-reboot");
+        let sample = |boot: &str, bytes| {
+            let rows = [row("u1", 0, bytes, 1, 1)];
+            let rec = Recorder::new(false);
+            push(dir.path(), || reading(&rows, boot, None), &store(), &rec).unwrap();
+            let pushed = rec.pushed.into_inner();
+            value(&pushed[0], IO_WRITE_BYTES, "u1")
+        };
+        sample("boot-a", 100);
+        assert_eq!(sample("boot-a", 400), 300.0);
+        assert_eq!(sample("boot-b", 1_000), 1_300.0);
+    }
+
+    #[test_id(td6q1vn)]
+    #[test]
+    fn a_damaged_totals_file_is_set_aside_and_the_restart_is_said() {
+        let dir = testkit::TempDir::new("unit-usage-damaged");
+        let rows = [row("u1", 0, 10, 1, 1)];
+        std::fs::write(dir.path().join("unit-usage.json"), "{half").unwrap();
+        let (said, _) = pushed_from(dir.path(), &rows, None);
+        assert!(said.contains("totals RESTART from zero"), "{said}");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("unit-usage.bad")).unwrap(),
+            "{half"
+        );
+        let (said, _) = pushed_from(dir.path(), &rows, None);
+        assert!(!said.contains("RESTART"), "{said}");
+    }
+
+    /// Reads the saved totals at the moment of the push, then refuses it.
+    struct SavedAtPush<'a>(&'a Path, RefCell<f64>);
+
+    impl Exporter for SavedAtPush<'_> {
+        fn export(&self, _: &[Series]) -> Result<(), String> {
+            let (saved, _) = Tracker::load(&self.0.join("unit-usage.json"))?;
+            *self.1.borrow_mut() = value(&saved.series(UNIX_EPOCH), IO_WRITE_BYTES, "u1");
+            Err("refused".into())
+        }
+    }
+
+    #[test_id(tp4z7cs)]
+    #[test]
+    fn the_sample_is_read_under_the_lock_and_saved_before_it_is_pushed() {
+        let dir = testkit::TempDir::new("unit-usage-order");
+        pushed_from(dir.path(), &[row("u1", 0, 100, 1, 1)], None);
+        let exporter = SavedAtPush(dir.path(), RefCell::new(0.0));
+        let held = || {
+            let other = std::fs::File::open(dir.path().join("unit-usage.lock")).unwrap();
+            assert!(other.try_lock().is_err(), "the lock is held while reading");
+            reading(&[row("u1", 0, 170, 1, 1)], "boot-a", None)
+        };
+        push(dir.path(), held, &store(), &exporter).unwrap_err();
+        assert_eq!(*exporter.1.borrow(), 70.0);
+    }
+
     #[test_id(tb7uge0)]
     #[test]
     fn push_with_no_unit_cgroup_exports_nothing() {
@@ -627,7 +727,7 @@ mod tests {
         let rows = vec![row("u1", 1, 1, 1, 1)];
         let err = push(
             dir.path(),
-            || (rows, None, UNIX_EPOCH),
+            || reading(&rows, "boot-a", None),
             &store(),
             &Recorder::new(true),
         )
