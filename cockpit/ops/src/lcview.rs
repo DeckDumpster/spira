@@ -1938,7 +1938,7 @@ fn state_machine(s: &Snapshot, on_base: &dyn Fn(&str) -> bool) -> Vec<SmState> {
                 } else if r.holds.iter().any(|h| h == "poison") {
                     poison += 1;
                 } else if r.holds.iter().any(|h| h == "wait")
-                    && crate::blockers::paused(&s, r).is_none()
+                    && crate::blockers::paused(s, r).is_none()
                 {
                     blocked += 1;
                     for b in bead_ids_in(r.reason.as_deref().unwrap_or("")) {
