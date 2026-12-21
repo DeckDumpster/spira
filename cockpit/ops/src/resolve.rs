@@ -11,6 +11,8 @@
 
 use std::path::Path;
 
+use crate::classify::Class;
+
 pub struct BdResult {
     pub success: bool,
     pub combined: String,
@@ -31,9 +33,9 @@ pub trait Closer {
     /// `spira-lc close-ask <id> --exit withdrawn --quote <reason>` → its exit code and output;
     /// it also lifts the `ask` hold on the work bead the ask names.
     fn withdraw_ask_row(&self, id: &str, reason: &str) -> (i32, String);
-    /// `spira-lc <argv>`, a `close-ask`, → its exit code and output. A closer that records no
-    /// answer leaves the default, a cannot-tell.
-    fn close_ask(&self, _argv: &[&str]) -> (i32, String) {
+    /// `spira-lc <argv>`, an ask machine verb, → its exit code and output. A closer that records
+    /// no answer leaves the default, a cannot-tell.
+    fn ask_machine(&self, _argv: &[&str]) -> (i32, String) {
         (2, "this closer records no answer".into())
     }
 }
@@ -81,13 +83,18 @@ pub fn usage_error(id: &str, reason: &str) -> bool {
     id.is_empty() || reason.is_empty()
 }
 
-pub const USAGE: &str = "usage: resolve <bead-id> \"<reason with evidence>\"   (or - to read stdin)\n       resolve --ask <ask-id> --chat-answer \"<his words>\" --account \"<what you did>\"";
+pub const USAGE: &str = "usage: resolve <bead-id> \"<reason with evidence>\"   (or - to read stdin)\n       resolve --ask <ask-id> --chat-answer \"<his words>\" --account \"<what you did>\" [<class>]\n       resolve --ask <ask-id> <class>   (an answer already recorded, by any route)\n       <class>: --becomes <slug> [-- enact|point <rule.sh arguments after the slug>] | --one-off \"<why>\" | --was-governed-by <slug>";
 
 pub const HELP: &str = "\
   <bead-id> \"<reason>\"   close an ask without the operator's answer: its record reads WITHDRAWN
   --ask <ask-id>           with the next two: record the answer the operator gave in chat
   --chat-answer <words>    his words, verbatim and nothing else: the record's quote
   --account <text>         what you did about them: the bead's close reason
+  --becomes <slug>         the answer is law: the question's words become a case of the ruling,
+                           which `-- enact ...` or `-- point ...` enters in the same step
+  --one-off <why>          the answer does not generalise, and why
+  --was-governed-by <slug> the ruling had already answered this: a miss, a repeat if it had a case
+                           with none of the three, the answer counts as a one-off with no reason
   -                        as the reason, the words or the account: read it from standard input
   -h, --help               this text
 exit: 0 closed; 1 refused or failed (the message says what clears it); 2 usage";
@@ -102,6 +109,11 @@ pub enum Invocation {
         id: String,
         words: String,
         account: String,
+        class: Option<Class>,
+    },
+    Classify {
+        id: String,
+        class: Class,
     },
     Help,
 }
@@ -122,32 +134,86 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
             })
         };
     }
-    let (mut id, mut words, mut account) = (String::new(), String::new(), String::new());
-    let mut rest = args.iter();
+    let (flags, write) = match args.iter().position(|a| a == "--") {
+        Some(at) => (&args[..at], Some(args[at + 1..].to_vec())),
+        None => (args, None),
+    };
+    let (mut id, mut words, mut account) = (None, None, None);
+    let (mut becomes, mut one_off, mut governed) = (None, None, None);
+    let mut rest = flags.iter();
     while let Some(flag) = rest.next() {
         let slot = match flag.as_str() {
             "--ask" => &mut id,
             "--chat-answer" => &mut words,
             "--account" => &mut account,
-            other => return Err(format!("resolve: unexpected argument {other:?}; name each value with --ask, --chat-answer or --account\n{USAGE}")),
+            "--becomes" => &mut becomes,
+            "--one-off" => &mut one_off,
+            "--was-governed-by" => &mut governed,
+            other => {
+                return Err(format!(
+                    "resolve: unexpected argument {other:?}; name each value with a flag\n{USAGE}"
+                ))
+            }
         };
-        *slot = rest.next().cloned().unwrap_or_default();
+        *slot = Some(rest.next().cloned().unwrap_or_default());
     }
-    for (flag, value) in [
-        ("--ask", &id),
-        ("--chat-answer", &words),
-        ("--account", &account),
-    ] {
-        if value.trim().is_empty() {
+    let required = |flag: &str, value: Option<String>| match value {
+        Some(v) if !v.trim().is_empty() => Ok(v),
+        _ => Err(format!(
+            "resolve: {flag} is required and takes a value\n{USAGE}"
+        )),
+    };
+    if [&becomes, &one_off, &governed]
+        .iter()
+        .filter(|c| c.is_some())
+        .count()
+        > 1
+    {
+        return Err(format!(
+            "resolve: give one of --becomes, --one-off and --was-governed-by\n{USAGE}"
+        ));
+    }
+    if let Some(w) = &write {
+        if w.iter().any(|a| a == "--dry-run") {
             return Err(format!(
-                "resolve: {flag} is required and takes a value\n{USAGE}"
+                "resolve: --dry-run writes no ruling, so the answer would be classed as law with none\n{USAGE}"
+            ));
+        }
+        if becomes.is_none() || !matches!(w.first().map(String::as_str), Some("enact" | "point")) {
+            return Err(format!(
+                "resolve: `-- enact ...` or `-- point ...` follows --becomes\n{USAGE}"
             ));
         }
     }
+    let class = if becomes.is_some() {
+        Some(Class::Becomes {
+            slug: required("--becomes", becomes)?,
+            write: write.unwrap_or_default(),
+        })
+    } else if one_off.is_some() {
+        Some(Class::OneOff(required("--one-off", one_off)?))
+    } else if governed.is_some() {
+        Some(Class::Governed(required("--was-governed-by", governed)?))
+    } else {
+        None
+    };
+    let id = required("--ask", id)?;
+    if words.is_none() && account.is_none() {
+        if let Some(class) = class {
+            return Ok(Invocation::Classify { id, class });
+        }
+    }
+    let words = required("--chat-answer", words)?;
+    let account = required("--account", account)?;
     if words == "-" && account == "-" {
         return Err("resolve: only one of --chat-answer and --account can be read from standard input; pass the other as an argument".into());
     }
-    Ok(Invocation::ChatAnswer { id, words, account })
+    Ok(Invocation::ChatAnswer {
+        id,
+        words,
+        account,
+        class,
+    })
 }
 
 /// What `id` is to this tool: whether the ask machine holds it, and the work beads a legacy ask
@@ -247,12 +313,12 @@ Exit: put the question to the operator in a new ask and record his answer on tha
         "--account",
         account,
     ];
-    let said = match closer.close_ask(&argv) {
+    let said = match closer.ask_machine(&argv) {
         (0, out) => out,
         (3, out) => {
             return Outcome::Failed(format!(
                 "resolve: ask {id} would not take the answer ({}); nothing was changed. \
-Exit: `spira-lc show-ask {id}`: while it reads OPEN, run this again; a closed ask is not answered again, so put it to the operator in a new ask and record his answer on that one",
+Exit: `spira-lc show-ask {id}`: while it reads OPEN, run this again. A closed ask is not answered again: one reading ANSWERED is classed by `resolve --ask {id}` with --becomes, --one-off or --was-governed-by alone",
                 out.trim()
             ))
         }
@@ -678,7 +744,7 @@ mod tests {
         fn withdraw_ask_row(&self, _id: &str, _reason: &str) -> (i32, String) {
             panic!("an answered ask is not withdrawn")
         }
-        fn close_ask(&self, argv: &[&str]) -> (i32, String) {
+        fn ask_machine(&self, argv: &[&str]) -> (i32, String) {
             self.writes
                 .borrow_mut()
                 .push(argv.iter().map(|a| a.to_string()).collect());
@@ -821,7 +887,25 @@ mod tests {
             id: "sp-a".into(),
             words: "yes".into(),
             account: "did it".into(),
+            class: None,
         };
+        assert_eq!(
+            parsed(&["--ask", "sp-a", "--one-off", "this once"]),
+            Ok(Invocation::Classify {
+                id: "sp-a".into(),
+                class: Class::OneOff("this once".into())
+            })
+        );
+        assert_eq!(
+            parsed(&["--ask", "sp-a", "--becomes", "disks", "--", "enact", "No."]),
+            Ok(Invocation::Classify {
+                id: "sp-a".into(),
+                class: Class::Becomes {
+                    slug: "disks".into(),
+                    write: vec!["enact".into(), "No.".into()]
+                }
+            })
+        );
         assert_eq!(
             parsed(&[
                 "--ask",
@@ -872,6 +956,26 @@ mod tests {
                 "standard input",
             ),
             (&["sp-a"][..], "usage:"),
+            (
+                &["--ask", "sp-a", "--one-off", "x", "--becomes", "y"][..],
+                "one of",
+            ),
+            (
+                &["--ask", "sp-a", "--one-off", "x", "--", "enact"][..],
+                "follows --becomes",
+            ),
+            (
+                &[
+                    "--ask",
+                    "sp-a",
+                    "--becomes",
+                    "y",
+                    "--",
+                    "enact",
+                    "--dry-run",
+                ][..],
+                "writes no ruling",
+            ),
         ] {
             let e = parsed(args).expect_err(&format!("{args:?}"));
             assert!(e.contains(names), "{args:?}: {e}");

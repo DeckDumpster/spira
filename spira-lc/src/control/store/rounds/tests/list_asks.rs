@@ -22,6 +22,7 @@ fn ask_rec(
         subject: None,
         opened_at: at,
         closed_at: None,
+        class: None,
     }
 }
 

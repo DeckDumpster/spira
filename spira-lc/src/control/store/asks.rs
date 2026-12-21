@@ -23,6 +23,44 @@ pub struct AskRecord {
     pub opened_at: i64,
     #[serde(default)]
     pub closed_at: Option<i64>,
+    /// How his answer was classed. An answer with none is a one-off with no reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<AskClass>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AskClass {
+    /// The ruling his answer became.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub law: Option<String>,
+    /// Why his answer does not generalise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub one_off: Option<String>,
+    /// The ruling that had already answered the question.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub missed: Option<Miss>,
+}
+
+/// The closing agent's judgement: the ruling's text is kept to be read beside his words.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Miss {
+    pub slug: String,
+    pub ruling: String,
+    /// The ruling already had a case.
+    pub repeat: bool,
+    /// The finder returned the ruling for this question.
+    pub found: bool,
+}
+
+/// What [`Store::class_ask`] did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Classed {
+    NoAsk,
+    /// Only an answered ask is classed.
+    NotAnswered(AskState),
+    Done,
+    LostRace,
 }
 
 /// What a close did.
@@ -51,6 +89,7 @@ impl<B: Backend> Store<B> {
             subject: subject.map(str::to_string),
             opened_at: at,
             closed_at: None,
+            class: None,
         };
         let sub = sub_request(req, "create-ask", serde_json::Value::Null);
         match self
@@ -78,6 +117,30 @@ impl<B: Backend> Store<B> {
 
     pub fn ask(&self, id: &str) -> Result<Option<AskRecord>> {
         Ok(self.read(&keys::ask(id), None)?.map(|(r, _)| r.value))
+    }
+
+    /// Replaces how ask `id`'s answer is classed. His words, state and close time stay, and law
+    /// keeps a miss already counted; only a one-off says there was none.
+    pub fn class_ask(&self, id: &str, class: AskClass, req: &Request) -> Result<Classed> {
+        let key = keys::ask(id);
+        let mut c = Cascade::new();
+        let Some(mut rec) = c.get::<B, AskRecord>(self, &key)? else {
+            return Ok(Classed::NoAsk);
+        };
+        if rec.row.state != AskState::Answered {
+            return Ok(Classed::NotAnswered(rec.row.state));
+        }
+        let mut class = class;
+        if class.law.is_some() {
+            class.missed = rec.class.and_then(|c| c.missed);
+        }
+        rec.class = Some(class);
+        c.put(self, &key, &rec, &[])?;
+        let sub = sub_request(req, "class-ask", encode(&rec)?);
+        Ok(match self.contract().txn(&c.txn(), &sub)?.succeeded {
+            true => Classed::Done,
+            false => Classed::LostRace,
+        })
     }
 
     /// Every ask, from one snapshot, in id order.

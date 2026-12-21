@@ -270,6 +270,13 @@ that is not an ask is a work bead and is refused. Otherwise it closes the bead t
 withdrawn` for an ask on the ask machine, or `withdraw-ask <work-bead> claude` for each labelled work bead.
 The record of an ask closed this way reads `WITHDRAWN`: the operator did not answer it.
 
+Every answer of his is classed: `--becomes <slug>` (law; `-- enact …` or `-- point …` enters the ruling in
+the same step, and the question's words become its case), `--one-off "<why>"`, or `--was-governed-by <slug>`
+(a ruling had already answered it: a miss, and a repeat with a defect against the finder when the ruling had a
+case). The flags go on the chat close, or alone on an answer already recorded by any route. The finder's
+rulings are printed for the closer to judge. An answer with no class counts as a one-off with no reason. The
+answer is recorded first, so a failed ruling write or finder run loses nothing and is reported.
+
 When he answered in chat, `resolve --ask <ask-id> --chat-answer "<his words>" --account "<what you did>"` records
 that instead. It issues `close-ask --exit answered --channel chat` with his words alone as the quote and `claude`
 as the closer, which lifts the hold and closes the bead with `ask answered: <words>` followed by the account. Only

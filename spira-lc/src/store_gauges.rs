@@ -161,6 +161,142 @@ pub fn file_series<B: Backend>(
     Ok(out)
 }
 
+pub const ASK_WEEK_GAUGE: &str = "spira_ask_week";
+pub const ASK_ONE_OFF_GAUGE: &str = "spira_ask_week_one_off";
+pub const ASK_CASES_GAUGE: &str = "spira_ask_cases";
+const WEEK_S: i64 = 7 * 86_400;
+/// Under the metrics store's limit on a label, past which it keeps no series.
+const LABEL_CHARS: usize = 1_500;
+
+/// The seven days up to `at`: `spira_ask_week` by figure, every figure named so a quiet week
+/// reads 0, and one series per one-off answer carrying what was asked and what he said.
+pub fn ask_week_series(asks: &[crate::control::store::AskRecord], at: SystemTime) -> Vec<Series> {
+    use lifecycle::ask::AskState::{Answered, Withdrawn};
+    let since = at
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+        - WEEK_S;
+    let ruled_out = |a: &crate::control::store::AskRecord| {
+        a.row.state == Withdrawn && a.row.quote.as_deref().is_some_and(cites_a_ruling)
+    };
+    let created: Vec<_> = asks.iter().filter(|a| a.opened_at > since).collect();
+    let withdrawn = created.iter().filter(|a| ruled_out(a)).count();
+    let (mut law, mut reasoned, mut bare, mut misses, mut repeats) = (0, 0, 0, 0, 0);
+    let mut out = Vec::new();
+    for a in asks
+        .iter()
+        .filter(|a| a.row.state == Answered && a.closed_at.is_some_and(|t| t > since))
+    {
+        let class = a.class.clone().unwrap_or_default();
+        if let Some(miss) = &class.missed {
+            misses += 1;
+            repeats += usize::from(miss.repeat);
+        }
+        if class.law.is_some() || class.missed.is_some() {
+            law += 1;
+            continue;
+        }
+        match class.one_off {
+            Some(_) => reasoned += 1,
+            None => bare += 1,
+        }
+        let clip = |s: &str| match s.char_indices().nth(LABEL_CHARS) {
+            Some((end, _)) => format!("{}… (cut; `spira-lc show-ask {}`)", &s[..end], a.row.ask_id),
+            None => s.to_string(),
+        };
+        out.push(Series {
+            name: ASK_ONE_OFF_GAUGE.into(),
+            value: 1.0,
+            labels: vec![
+                ("ask".into(), a.row.ask_id.clone()),
+                (
+                    "question".into(),
+                    clip(a.subject.as_deref().unwrap_or("(no subject)")),
+                ),
+                (
+                    "words".into(),
+                    clip(a.row.quote.as_deref().unwrap_or_default()),
+                ),
+                (
+                    "reason".into(),
+                    clip(class.one_off.as_deref().unwrap_or("none given")),
+                ),
+            ],
+            at,
+        });
+    }
+    for (figure, value) in [
+        ("created", created.len()),
+        ("withdrawn_citing_a_ruling", withdrawn),
+        ("delivered", created.len() - withdrawn),
+        ("misses", misses),
+        ("repeats", repeats),
+        ("answered_as_law", law),
+        ("one_off_with_a_reason", reasoned),
+        ("one_off_with_none", bare),
+    ] {
+        out.push(Series {
+            name: ASK_WEEK_GAUGE.into(),
+            value: value as f64,
+            labels: vec![("figure".into(), figure.into())],
+            at,
+        });
+    }
+    out
+}
+
+/// Whether `text` names a `law-<slug>`, not merely a word ending in "law".
+fn cites_a_ruling(text: &str) -> bool {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+        .any(|w| w.strip_prefix("law-").is_some_and(|slug| !slug.is_empty()))
+}
+
+/// The stored cases of the rulings in force, by whether the finder found each when last run;
+/// `memories` is what the content store's `memories --json` printed.
+pub fn ask_case_series(memories: &str, at: SystemTime) -> Result<Vec<Series>, String> {
+    let book: std::collections::BTreeMap<String, serde_json::Value> =
+        serde_json::from_str(memories).map_err(|e| format!("memories: not JSON: {e}"))?;
+    let (mut found, mut missed) = (0, 0);
+    for (key, value) in &book {
+        let Some(slug) = key.strip_prefix(statute_check::ruling::PREFIX) else {
+            continue;
+        };
+        let ruling = statute_check::ruling::Ruling::parse(value.as_str().unwrap_or_default())
+            .map_err(|e| format!("{key}: {e}"))?;
+        if !book.contains_key(slug) && ruling.at.is_none() {
+            continue;
+        }
+        for case in &ruling.cases {
+            *(if case.found { &mut found } else { &mut missed }) += 1;
+        }
+    }
+    Ok([("found", found), ("missed", missed)]
+        .map(|(result, n): (&str, u32)| Series {
+            name: ASK_CASES_GAUGE.into(),
+            value: f64::from(n),
+            labels: vec![("result".into(), result.into())],
+            at,
+        })
+        .into())
+}
+
+/// Holds the week's question gauges. A read that fails holds nothing, so its figures read as
+/// missing rather than 0.
+pub fn hold_ask_week<B: Backend>(
+    store: &crate::control::store::Store<B>,
+    memories: Result<String, String>,
+    now: SystemTime,
+) {
+    match store.asks() {
+        Ok(asks) => crate::slow::hold_gauges(ask_week_series(&asks, now)),
+        Err(e) => eprintln!("spira-lc serve: question gauges: {e}"),
+    }
+    match memories.and_then(|m| ask_case_series(&m, now)) {
+        Ok(series) => crate::slow::hold_gauges(series),
+        Err(e) => eprintln!("spira-lc serve: case recall gauges: {e}"),
+    }
+}
+
 /// The attempts not yet terminal, by state, every state named so a drained one reads 0; and the
 /// stale events this process has refused, as a running total.
 pub fn attempt_series(
@@ -213,6 +349,41 @@ mod tests {
             waited_on(&waits("fleet-idle", None), state, ask),
             "not tracked"
         );
+    }
+
+    // covers: UC-operator-channel-51
+    #[test_id(tz8h2nf)]
+    #[test]
+    fn case_recall_counts_the_cases_of_rulings_in_force_and_an_unreadable_book_is_an_error() {
+        let record =
+            |found: bool| format!(r#"{{"answers":[],"cases":[{{"words":"w","found":{found}}}]}}"#);
+        let book = serde_json::json!({
+            "law-a": "A.", "ruling-law-a": record(true),
+            "law-b": "B.", "ruling-law-b": record(false),
+            "ruling-law-retired": record(false),
+        });
+        let got: Vec<f64> = ask_case_series(&book.to_string(), SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .iter()
+            .map(|s| s.value)
+            .collect();
+        assert_eq!(got, [1.0, 1.0]);
+        assert!(ask_case_series("down", SystemTime::UNIX_EPOCH).is_err());
+    }
+
+    // covers: UC-operator-channel-51
+    #[test_id(ty4c7pm)]
+    #[test]
+    fn the_questions_dashboard_queries_every_gauge_and_names_the_unmeasured_figure() {
+        let board = include_str!("../../spira/metrics/grafana/dashboards/asks.json");
+        for want in [
+            ASK_WEEK_GAUGE,
+            ASK_ONE_OFF_GAUGE,
+            ASK_CASES_GAUGE,
+            "not yet measured",
+        ] {
+            assert!(board.contains(want), "{want}");
+        }
     }
     use state_store::{MemBackend, Rev, Write};
     use std::time::Duration;

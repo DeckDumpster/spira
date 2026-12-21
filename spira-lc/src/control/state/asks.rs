@@ -1,5 +1,5 @@
 //! The ask machine's verbs on the control store, answering as their dolt paths do:
-//! `create-ask`, `show-ask`, `list-asks`, `close-ask`, and the follow-through duty an answer is
+//! `create-ask`, `show-ask`, `list-asks`, `close-ask`, `class-ask`, and the follow-through duty an answer is
 //! owed, `list-ask-duties-owed` and `open-ask-duty`, and the note it owes its item,
 //! `list-ask-notes-owed` and `settle-ask-note`. An ask's bead is the planning
 //! plane's: closing the ask writes its state here, and the bead's status is written from it.
@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use state_store::{Backend, Request};
 
 use super::{cannot_tell, duties, number, text, Call};
-use crate::control::store::{AskClose, AskRecord, DutyRecord, Store};
+use crate::control::store::{AskClass, AskClose, AskRecord, Classed, DutyRecord, Store};
 use crate::cutover::is_row_key;
 use crate::{flag, CANNOT_TELL, REFUSED};
 
@@ -19,6 +19,7 @@ pub const VERBS: &[&str] = &[
     "show-ask",
     "list-asks",
     "close-ask",
+    "class-ask",
     "list-ask-duties-owed",
     "open-ask-duty",
     "list-ask-notes-owed",
@@ -32,6 +33,7 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, 
         Some("show-ask") => show(store, rest),
         Some("list-asks") => list(store, rest),
         Some("close-ask") => close(store, rest, call),
+        Some("class-ask") => class(store, rest, call),
         Some("list-ask-duties-owed") => owed(store),
         Some("open-ask-duty") => open_duty(store, rest, call),
         Some("list-ask-notes-owed") => notes_owed(store),
@@ -81,6 +83,7 @@ fn view(a: &AskRecord) -> Value {
         "quote": row.quote,
         "channel": row.channel,
         "version": row.version,
+        "class": a.class,
     })
 }
 
@@ -132,6 +135,7 @@ fn list<B: Backend>(store: &Store<B>, args: &[String]) -> (i32, String) {
                 "version": number(Some(row.version as i64)),
                 "opened_at": number(Some(a.opened_at)),
                 "closed_at": number(a.closed_at),
+                "class": a.class,
                 "title": text(None),
             })
         })
@@ -197,6 +201,48 @@ fn close<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, St
         ),
         Ok(AskClose::Refused(r)) => (REFUSED, format!("refused: {:?}", Some(r))),
         Ok(AskClose::LostRace) => (REFUSED, "refused: lost the race to another writer".into()),
+        Err(e) => cannot_tell(e),
+    }
+}
+
+/// `class-ask <id> --class <json> --actor A`: how an answered ask's answer is classed, said
+/// again as often as it is corrected.
+fn class<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, String) {
+    let (Some(id), Some(class), Some(actor)) =
+        (args.first(), flag(args, "--class"), flag(args, "--actor"))
+    else {
+        return (
+            CANNOT_TELL,
+            "usage: class-ask <ask-id> --class <json> --actor A".into(),
+        );
+    };
+    let class: AskClass = match serde_json::from_str(&class) {
+        Ok(c) => c,
+        Err(e) => return (CANNOT_TELL, format!("class-ask: --class: {e}")),
+    };
+    let headings = [
+        class.law.is_some(),
+        class.one_off.is_some(),
+        class.missed.is_some(),
+    ];
+    if headings.iter().filter(|h| **h).count() != 1 {
+        return (
+            CANNOT_TELL,
+            "class-ask: --class names one of law, one_off or missed".into(),
+        );
+    }
+    let req = Request::new(call.request, &actor, "lc.class-ask");
+    match store.class_ask(id, class, &req) {
+        Ok(Classed::Done) => (0, String::new()),
+        Ok(Classed::NoAsk) => (1, format!("class-ask: {id} is no ask")),
+        Ok(Classed::NotAnswered(state)) => (
+            REFUSED,
+            format!(
+                "refused: {id} reads {}; only an answer is classed",
+                state.as_str()
+            ),
+        ),
+        Ok(Classed::LostRace) => (REFUSED, "refused: lost the race to another writer".into()),
         Err(e) => cannot_tell(e),
     }
 }

@@ -32,6 +32,9 @@ const VERBS: &[(&str, Verb)] = &[
     ("point", |home, rest| {
         with_book(|book| cmd_point(book, home, rest))
     }),
+    ("case", |home, rest| {
+        with_book(|book| cmd_case(book, home, rest))
+    }),
     ("retire", |home, rest| {
         with_book(|book| cmd_retire(book, home, rest))
     }),
@@ -495,6 +498,28 @@ fn cmd_point(book: &Book, home: &str, rest: &[String]) -> i32 {
         rm_memories_cache();
         mirror_book(&memories)?;
         println!("pointed {slug} at {}", add.at.unwrap_or_default());
+        check_cases(book, home, &memories);
+        Ok(())
+    };
+    match run() {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
+fn cmd_case(book: &Book, home: &str, rest: &[String]) -> i32 {
+    let run = || -> Result<(), String> {
+        let [slug, words] = rest else {
+            return Err("usage: rule.sh case <slug> \"<the words>\"".into());
+        };
+        let slug = slugify(slug);
+        let mut memories = book.memories()?;
+        ruling::add_case(book, &mut memories, &slug, words)?;
+        rm_memories_cache();
+        mirror_book(&memories)?;
         check_cases(book, home, &memories);
         Ok(())
     };

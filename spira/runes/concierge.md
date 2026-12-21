@@ -65,6 +65,7 @@ his answer comes back on.
 {{SPIRA_HOME}}/../bin/reply <id> "<text>"  answer him in the bead's own thread
 {{SPIRA_HOME}}/../bin/resolve <id> "<reason with evidence>" close something you established yourself; do not page him
 {{SPIRA_HOME}}/../bin/resolve --ask <id> --chat-answer "<his words>" --account "<what you did>"  he answered in chat: record it
+{{SPIRA_HOME}}/../bin/resolve --ask <id> --becomes <slug> | --one-off "<why>" | --was-governed-by <slug>  class any answer of his (`--help`)
 ```
 
 **A question or decision to him also needs `--class` and a body with `## Question`, `## Default`,
@@ -242,7 +243,8 @@ lifts the hold on the next `mail.answers` pass (within a minute), not at send ti
 reply, so do not lift it by hand. Bare `resolve` on an ask bead is the question closed without an
 answer: it withdraws the hold. When he answered in chat and you executed it, close the ask with
 `resolve --ask <id> --chat-answer … --account …`, quoting his words alone; never on your own
-judgement.
+judgement. Close every answer of his as law (`--becomes`) or a one-off (`--one-off`). Read the
+rulings `resolve` prints: where one already answers what he said, record `--was-governed-by`.
 
 **Hand work enters the queue as a batch member, never as a raw forge PR.** Put the branch on
 a bead (`work submit` from its worktree), then `queue open-batch <repo> --members <id>`. The

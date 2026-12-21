@@ -1,0 +1,192 @@
+{
+ "uid": "spira-asks",
+ "title": "Spira questions and law",
+ "schemaVersion": 39,
+ "version": 1,
+ "editable": false,
+ "time": {
+  "from": "now-7d",
+  "to": "now"
+ },
+ "refresh": "5m",
+ "tags": [
+  "spira"
+ ],
+ "templating": {
+  "list": [
+   {
+    "name": "DS_VM",
+    "type": "datasource",
+    "query": "prometheus",
+    "label": "data source"
+   }
+  ]
+ },
+ "annotations": {
+  "list": []
+ },
+ "panels": [
+  {
+   "id": 1,
+   "type": "stat",
+   "title": "questions to the operator, last 7 days",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_VM}"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 0,
+    "w": 24,
+    "h": 9
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "textMode": "value_and_name",
+    "colorMode": "none",
+    "graphMode": "none"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "noValue": "no data"
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "decisions found in chat"
+      },
+      "properties": [
+       {
+        "id": "mappings",
+        "value": [
+         {
+          "type": "value",
+          "options": {
+           "-1": {
+            "text": "not yet measured"
+           }
+          }
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "finder recall on stored cases"
+      },
+      "properties": [
+       {
+        "id": "unit",
+        "value": "percentunit"
+       },
+       {
+        "id": "noValue",
+        "value": "no data"
+       }
+      ]
+     }
+    ]
+   },
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_VM}"
+     },
+     "expr": "spira_ask_week",
+     "legendFormat": "{{figure}}",
+     "refId": "A",
+     "instant": true
+    },
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_VM}"
+     },
+     "expr": "spira_ask_week{figure=\"decisions_in_chat\"} or label_replace(vector(-1), \"figure\", \"decisions found in chat\", \"\", \"\")",
+     "legendFormat": "decisions found in chat",
+     "refId": "B",
+     "instant": true
+    },
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_VM}"
+     },
+     "expr": "sum(spira_ask_cases{result=\"found\"}) / (sum(spira_ask_cases) > 0)",
+     "legendFormat": "finder recall on stored cases",
+     "refId": "C",
+     "instant": true
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "type": "table",
+   "title": "one-offs, last 7 days",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_VM}"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 9,
+    "w": 24,
+    "h": 12
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {
+      "wrapText": true
+     }
+    },
+    "overrides": []
+   },
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_VM}"
+     },
+     "expr": "spira_ask_week_one_off",
+     "legendFormat": "",
+     "refId": "A",
+     "instant": true,
+     "format": "table"
+    }
+   ],
+   "transformations": [
+    {
+     "id": "organize",
+     "options": {
+      "excludeByName": {
+       "Time": true,
+       "Value": true,
+       "__name__": true,
+       "instance": true,
+       "job": true
+      },
+      "indexByName": {
+       "question": 0,
+       "words": 1,
+       "reason": 2,
+       "ask": 3
+      },
+      "renameByName": {
+       "words": "his words"
+      }
+     }
+    }
+   ]
+  }
+ ]
+}

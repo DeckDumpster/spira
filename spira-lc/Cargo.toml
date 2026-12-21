@@ -12,7 +12,7 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["spira-claim/integration", "drafts/integration", "system-paths/integration", "bead/integration", "lifecycle/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-desired-state/integration", "spira-otel/integration", "spira-pub/integration", "state-store/integration", "state-store-sqlite/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration", "ports/integration", "mail/integration", "store-persist/integration", "watcher-pure/integration", "deciders/integration"]
+integration = ["spira-claim/integration", "drafts/integration", "system-paths/integration", "bead/integration", "lifecycle/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-desired-state/integration", "spira-otel/integration", "spira-pub/integration", "state-store/integration", "state-store-sqlite/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration", "ports/integration", "mail/integration", "store-persist/integration", "watcher-pure/integration", "deciders/integration", "statute-check/integration"]
 
 [dependencies]
 system-paths = { path = "../system-paths" }
@@ -34,6 +34,7 @@ serde_path_to_error = "0.1"
 sha2 = { version = "0.10", features = ["compress"] }
 libc = "0.2"
 state-store = { path = "../state-store" }
+statute-check = { path = "../statute-check" }
 state-store-sqlite = { path = "../state-store-sqlite" }
 runtime = { path = "../runtime" }
 ports = { path = "../ports" }

@@ -134,6 +134,11 @@ fn metrics_pass(
         }
         crate::store_gauges::hold_owed_overdue(store, SystemTime::now());
         hold_waits(store, &mut pushed.waits);
+        let memories = crate::content_sql::served().and_then(|r| {
+            r.read(&["memories".into(), "--json".into()])
+                .map_err(|e| crate::composed::ReadError::from(e).text)
+        });
+        crate::store_gauges::hold_ask_week(store, memories, SystemTime::now());
         match store.open_attempts() {
             Ok(open) => {
                 let states: Vec<_> = open.iter().map(|a| a.row.state).collect();

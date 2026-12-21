@@ -267,7 +267,7 @@ impl Cascade {
     }
 
     /// The txn: each written key compared at the revision it was read at, then written.
-    fn txn(&self) -> Txn {
+    pub(super) fn txn(&self) -> Txn {
         let written = || self.slots.iter().filter(|s| s.dirty);
         let mut t = Txn::new();
         for s in written() {
