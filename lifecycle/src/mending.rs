@@ -156,6 +156,11 @@ pub fn settled_at_deadline(kind: &str) -> String {
     format!("settled at its deadline on the mender's provisional {kind}")
 }
 
+/// How a mender's own verdict is worded, in the round's log and the incident a red files.
+pub fn mender_said(verdict: &str) -> String {
+    format!("its mender said {verdict}")
+}
+
 /// The process running a mender's `work test`: a pid and its start time, since a pid is reused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Reporter {

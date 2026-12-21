@@ -42,7 +42,7 @@ impl RealBd {
     }
 
     /// `content show <id> --json`: the bead as the door gives it, or `None` when it cannot.
-    fn show(&self, id: &str) -> Option<serde_json::Value> {
+    pub(crate) fn show(&self, id: &str) -> Option<serde_json::Value> {
         let (rc, out, _) = self.run_lc(&["content", "show", id, "--json"]).ok()?;
         if rc != 0 {
             return None;

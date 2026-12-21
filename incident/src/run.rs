@@ -268,6 +268,7 @@ fn bump_and_note(
     let n = ev_n.unwrap_or(0) + 1;
 
     bd.label_add(cfg.db, id, &format!("ref:{}", decide::ref_hash(reference)));
+    label_flaky(bd, cfg, id, title, payload, log);
 
     let prev_hash = bd
         .label_list(cfg.db, id)
@@ -526,7 +527,26 @@ fn file_new(
         label_delivers(bd, cfg, &id, log);
     }
     bd.label_add(cfg.db, &id, &format!("ref:{}", decide::ref_hash(reference)));
+    label_flaky(bd, cfg, &id, title, payload, log);
     FileOutcome::Filed(id)
+}
+
+/// Read from the whole payload: a recurrence note keeps only its first 2000 bytes.
+fn label_flaky(
+    bd: &dyn Bd,
+    cfg: &FileConfig,
+    id: &str,
+    title: &str,
+    payload: &[u8],
+    log: &mut Vec<String>,
+) {
+    use crate::supersede::{mender_said_flaky, FLAKY_LABEL};
+    let said = mender_said_flaky(title) || mender_said_flaky(&String::from_utf8_lossy(payload));
+    if said && !bd.label_add(cfg.db, id, FLAKY_LABEL) {
+        log.push(format!(
+            "warning: {id}: its mender said flaky but the {FLAKY_LABEL} label was not written"
+        ));
+    }
 }
 
 fn label_delivers(bd: &dyn Bd, cfg: &FileConfig, id: &str, log: &mut Vec<String>) {
@@ -676,6 +696,44 @@ mod tests {
         };
         crate::alarm::page(mailer, state, reference, &tally, &paging, now).unwrap();
         tally
+    }
+
+    #[test_id(ta7flk2)]
+    #[test]
+    fn a_red_first_filed_unsure_that_recurs_flaky_is_labelled_flaky() {
+        let bd = FakeBd::new();
+        let mailer = FakeMailer::default();
+        let known = vec!["fx".to_string()];
+        let c = cfg(&known);
+        let file = |verdict: &str| {
+            let evidence = format!(
+                "{}\nt1 red: {}: why",
+                "x".repeat(3000),
+                lifecycle::mending::mender_said(verdict)
+            );
+            file_one(
+                &bd,
+                &mailer,
+                &FixedClock(1_000_000),
+                &c,
+                "basefail-local:fx:t1:unattributed:1234abcd",
+                "fx: local round red (unattributed) on t1 — nothing can land",
+                evidence.as_bytes(),
+                "incident,repo:fx",
+                &mut Vec::new(),
+            )
+        };
+        let FileOutcome::Filed(id) = file("Unsure") else {
+            panic!("not filed");
+        };
+        let flaky = |id: &str| {
+            bd.label_list("db", id)
+                .iter()
+                .any(|l| l == crate::supersede::FLAKY_LABEL)
+        };
+        assert!(!flaky(&id));
+        assert!(matches!(file("Flaky"), FileOutcome::Filed(again) if again == id));
+        assert!(flaky(&id));
     }
 
     #[test_id(tji7unx)]
