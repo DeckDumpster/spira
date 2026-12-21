@@ -56,11 +56,11 @@ pub(crate) fn releases_in_effect(
 }
 
 /// The gate each SUBMITTED bead is in, from the queued and claimed jobs and the gate's admission
-/// leases (`who` is the job's branch); `host_round_open` is the host round slot's state. A claimed job with no lease is still waiting for a slot.
+/// leases (`who` is the job's branch); `host_round` is the host round slot's state. A claimed job with no lease is still waiting for a slot.
 pub fn gates_of(
     jobs: &[(landing_pass::gateq::Where, landing_pass::gateq::Job)],
     holders: &[spira_config::admission::Lease],
-    host_round_open: bool,
+    host_round: &deciders::gate_worker::HostRound,
 ) -> BTreeMap<String, Gating> {
     use landing_pass::gateq::Where;
     jobs.iter()
@@ -70,7 +70,7 @@ pub fn gates_of(
                 .then(|| holders.iter().find(|l| l.who == j.branch))
                 .flatten();
             let held = *w == Where::Inbox
-                && !deciders::gate_worker::startable_now(j.keeps_host(), host_round_open);
+                && !deciders::gate_worker::startable_now(j.keeps_host(), host_round.holds(&j.repo));
             (
                 j.bead.clone(),
                 lease.map_or(
@@ -92,19 +92,19 @@ pub fn mark_read(
     snap: &mut Snapshot,
     jobs: &[(landing_pass::gateq::Where, landing_pass::gateq::Job)],
     holders: Option<&[spira_config::admission::Lease]>,
-    host_round_open: Option<bool>,
+    host_round: Option<deciders::gate_worker::HostRound>,
     backoffs: &[(String, u64)],
 ) {
     use landing_pass::gateq::Where;
     let (known, unknown): (Vec<_>, Vec<_>) = jobs.iter().cloned().partition(|(w, _)| match w {
-        Where::Inbox => host_round_open.is_some(),
+        Where::Inbox => host_round.is_some(),
         Where::Claimed => holders.is_some(),
         _ => true,
     });
     let gates = gates_of(
         &known,
         holders.unwrap_or_default(),
-        host_round_open.unwrap_or_default(),
+        &host_round.unwrap_or_default(),
     );
     mark_gated(snap, &gates, backoffs);
     for b in &mut snap.beads {
@@ -498,7 +498,14 @@ mod tests {
             (Where::Done, job("b4", "br4", false)),
             (Where::Inbox, job("b5", "br5", true)),
         ];
-        let open = gates_of(&jobs, std::slice::from_ref(&lease), true);
+        let open = gates_of(
+            &jobs,
+            std::slice::from_ref(&lease),
+            &deciders::gate_worker::HostRound {
+                open: true,
+                repo: None,
+            },
+        );
         assert_eq!(open["b1"], Gating::HeldByHostRound);
         assert_eq!(open["b2"], Gating::Running { since: 55 });
         assert_eq!(open["b3"], Gating::Queued);
@@ -508,9 +515,21 @@ mod tests {
             gate_owned: true,
             ..job("b6", "br6", false)
         };
-        let marked = gates_of(&[(Where::Inbox, owned)], &[], true);
+        let marked = gates_of(
+            &[(Where::Inbox, owned)],
+            &[],
+            &deciders::gate_worker::HostRound {
+                open: true,
+                repo: None,
+            },
+        );
         assert_eq!(marked["b6"], Gating::Queued);
-        let closed = gates_of(&jobs, &[lease], false);
+        let other = deciders::gate_worker::HostRound {
+            open: true,
+            repo: Some("other".into()),
+        };
+        assert_eq!(gates_of(&jobs, &[], &other)["b1"], Gating::Queued);
+        let closed = gates_of(&jobs, &[lease], &Default::default());
         assert_eq!(closed["b1"], Gating::Queued);
     }
 }

@@ -50,7 +50,7 @@ impl Read {
 pub struct Found {
     pub jobs: Option<Vec<(Where, Job)>>,
     pub admission: Option<Occupancy>,
-    pub host_round: Option<bool>,
+    pub host_round: Option<deciders::gate_worker::HostRound>,
     pub backoffs: Option<Vec<(String, u64)>>,
 }
 
@@ -75,7 +75,7 @@ pub struct Dirs {
 enum Value {
     Queue(Vec<(Where, Job)>),
     Admission(Occupancy),
-    HostSlot(bool),
+    HostSlot(deciders::gate_worker::HostRound),
     Backoffs(Vec<(String, u64)>),
 }
 
@@ -83,11 +83,10 @@ fn value_of(read: Read, dirs: &Dirs) -> Value {
     match read {
         Read::Queue => Value::Queue(GateQueue::new(&dirs.run).pending()),
         Read::Admission => Value::Admission(gate_occupancy(&dirs.run, dirs.certify_par)),
-        Read::HostSlot => Value::HostSlot(
-            dirs.host_slot
-                .as_deref()
-                .is_some_and(round_vm::host::HostSlot::is_held),
-        ),
+        Read::HostSlot => {
+            let (open, repo) = crate::gate_worker::host_round_in(dirs.host_slot.as_deref());
+            Value::HostSlot(deciders::gate_worker::HostRound { open, repo })
+        }
         Read::Backoffs => Value::Backoffs(landing_pass::records::gate_backoffs(&dirs.run)),
     }
 }

@@ -849,7 +849,7 @@ impl Alerted {
                 &mut snap,
                 jobs,
                 found.admission.as_ref().map(|pool| pool.holders.as_slice()),
-                found.host_round,
+                found.host_round.clone(),
                 found.backoffs.as_deref().unwrap_or_default(),
             );
         }

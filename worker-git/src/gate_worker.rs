@@ -108,8 +108,8 @@ fn read_leg(rc_path: &str, out_path: &str) -> (Option<i32>, String) {
 
 /// A round placed on this host holds the host round slot; a round on a VM or the forge never
 /// takes it. No directory reads as no host round.
-pub fn host_round_open_in(state_dir: Option<&std::path::Path>) -> bool {
-    state_dir.is_some_and(round_vm::host::HostSlot::is_held)
+pub fn host_round_in(state_dir: Option<&std::path::Path>) -> (bool, Option<String>) {
+    state_dir.map_or((false, None), round_vm::host::HostSlot::state)
 }
 
 /// `MemAvailable` of a `/proc/meminfo` text, in MiB.
@@ -141,7 +141,7 @@ pub fn observe(p: &Ports, input: &str) -> Result<String, String> {
         .into_iter()
         .map(|(r, n)| (r, n as u32))
         .collect();
-    snap.host_round_open = host_round_open_in(p.vm_state_dir);
+    (snap.host_round_open, snap.host_round_repo) = host_round_in(p.vm_state_dir);
     snap.io_some_avg10 = round_vm::pressure::read_psi(round_vm::pressure::PSI_IO, "some", "avg10");
     snap.cpu_some_avg10 =
         round_vm::pressure::read_psi(round_vm::pressure::PSI_CPU, "some", "avg10");

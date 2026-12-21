@@ -76,7 +76,8 @@ fn observed(carried: &Carry, snap: &Snapshot) -> Decision<Carry> {
 }
 
 fn observed_at(carried: &Carry, snap: &Snapshot, now: u64) -> Decision<Carry> {
-    turn(carried,
+    turn(
+        carried,
         Event::Answered {
             asked: Asked {
                 name: OBSERVE.into(),
@@ -89,7 +90,8 @@ fn observed_at(carried: &Carry, snap: &Snapshot, now: u64) -> Decision<Carry> {
 }
 
 fn answer(carried: &Carry, name: &str, j: &Job, slot: usize, outcome: Outcome) -> Decision<Carry> {
-    turn(carried,
+    turn(
+        carried,
         Event::Answered {
             asked: Asked {
                 name: name.into(),
@@ -216,7 +218,10 @@ fn a_pass_claims_one_job_and_wakes_for_the_next_so_the_headroom_is_read_again() 
     let d = observed(&carry(vec![Slot::default()]), &snapshot(jobs));
     assert_eq!(requests(&d).len(), 1);
     assert_eq!(d.next_wake_ms, Some(NOW + CADENCE_MS));
-    let d = observed(&carry(vec![Slot::default()]), &snapshot(vec![job("r", "a", "1")]));
+    let d = observed(
+        &carry(vec![Slot::default()]),
+        &snapshot(vec![job("r", "a", "1")]),
+    );
     assert_eq!(d.next_wake_ms, None);
 }
 
@@ -246,6 +251,67 @@ fn while_a_host_round_is_open_only_an_express_job_is_claimed() {
     assert!(
         startable_now(true, true) && !startable_now(false, true) && startable_now(false, false)
     );
+}
+
+fn running_leg() -> Leg {
+    Leg {
+        running: true,
+        ..Leg::default()
+    }
+}
+
+#[test_id(tr7h2dk)]
+#[test]
+fn a_round_for_one_repository_holds_back_only_that_repositorys_gates() {
+    let (own, other) = (job("a", "x", "1"), job("b", "y", "2"));
+    let mut snap = snapshot(vec![own.clone(), other.clone()]);
+    snap.host_round_open = true;
+    snap.host_round_repo = Some("a".into());
+    let d = observed(&carry(vec![Slot::default()]), &snap);
+    assert_eq!(requests(&d)[0].key, other.key());
+    snap.inbox = vec![own.clone()];
+    assert!(names(&observed(&carry(vec![Slot::default()]), &snap)).is_empty());
+    let express = Job {
+        express: true,
+        ..own.clone()
+    };
+    snap.inbox = vec![express.clone()];
+    let d = observed(&carry(vec![Slot::default()]), &snap);
+    assert_eq!(requests(&d)[0].key, express.key());
+}
+
+#[test_id(tm4c8ws)]
+#[test]
+fn another_repositorys_round_leaves_a_running_gate_alone_and_headroom_still_gates_its_start() {
+    let (own, other) = (job("a", "x", "1"), job("b", "y", "2"));
+    let carried = carry(vec![gating(&own), gating(&other)]);
+    let running = Leg {
+        running: true,
+        ..Leg::default()
+    };
+    let mut snap = snapshot(vec![]);
+    snap.legs.insert(0, running.clone());
+    snap.legs.insert(1, running);
+    snap.host_round_open = true;
+    snap.host_round_repo = Some("a".into());
+    let d = observed(&carried, &snap);
+    let [cancel] = requests(&d)[..] else {
+        panic!("{:?}", d.effects)
+    };
+    assert_eq!(
+        (cancel.name.as_str(), cancel.input.as_str()),
+        (CANCEL, slot_input(0, &own).as_str())
+    );
+
+    let mut short = snapshot(vec![other]);
+    short.host_round_open = true;
+    short.host_round_repo = Some("a".into());
+    short.cpu_some_avg10 = Some(99.0);
+    let busy = carry(vec![gating(&job("b", "z", "3")), Slot::default()]);
+    short.legs.insert(0, running_leg());
+    assert!(names(&observed(&busy, &short)).is_empty());
+    short.cpu_some_avg10 = Some(1.0);
+    assert_eq!(names(&observed(&busy, &short)).len(), 1);
 }
 
 #[test_id(taq8kwi)]
@@ -363,10 +429,7 @@ fn a_leg_that_ended_with_no_verdict_is_kept_and_filed_like_a_failure() {
         verdict: None,
         reason: None,
     };
-    let d = observed(
-        &carry(vec![gating(&j)]),
-        &with_leg(snapshot(vec![]), ended),
-    );
+    let d = observed(&carry(vec![gating(&j)]), &with_leg(snapshot(vec![]), ended));
     assert_eq!(names(&d), [RETAIN_OUTPUT, COMPLETE]);
 }
 
@@ -466,7 +529,10 @@ fn a_claim_that_succeeded_asks_for_the_branch_tip_and_one_that_failed_frees_the_
     assert_eq!(d.carry, carried);
     for outcome in [failed(), timed_out()] {
         let d = answer(&carried, CLAIM, &j, 0, outcome);
-        assert_eq!((d.effects, d.carry), (vec![], carry(vec![Slot::default(); 2])));
+        assert_eq!(
+            (d.effects, d.carry),
+            (vec![], carry(vec![Slot::default(); 2]))
+        );
         assert_eq!(d.next_wake_ms, None);
     }
 }
@@ -618,10 +684,7 @@ fn a_completed_filing_frees_the_slot_and_asks_to_be_woken_at_once_and_a_failed_o
     );
     for outcome in [failed(), timed_out()] {
         let kept = answer(&carried, COMPLETE, &j, 0, outcome);
-        assert_eq!(
-            (kept.carry, kept.next_wake_ms),
-            (carried.clone(), None)
-        );
+        assert_eq!((kept.carry, kept.next_wake_ms), (carried.clone(), None));
     }
 }
 
@@ -657,7 +720,8 @@ fn an_answer_lost_at_a_restart_or_shadowed_is_left_to_the_watchdog() {
 }
 
 fn started(j: &Job, outcome: Outcome, carried: &Carry) -> Decision<Carry> {
-    turn(carried,
+    turn(
+        carried,
         Event::Answered {
             asked: Asked {
                 name: UNIT_START.into(),
@@ -703,7 +767,8 @@ fn a_leg_start_for_a_slot_not_gating_or_a_key_that_names_none_changes_nothing() 
     let carried = carry(vec![slot(State::Idle, &j)]);
     let d = started(&j, failed(), &carried);
     assert_eq!((d.effects, d.carry), (vec![], carried.clone()));
-    let nameless = turn(&carried,
+    let nameless = turn(
+        &carried,
         Event::Answered {
             asked: Asked {
                 name: UNIT_START.into(),
@@ -737,7 +802,8 @@ fn a_leg_writes_under_its_slot_and_a_slot_is_read_back_from_its_unit_key() {
 fn an_observe_that_failed_or_timed_out_asks_to_look_again_and_changes_nothing() {
     let carried = carry(vec![Slot::default()]);
     for outcome in [failed(), timed_out()] {
-        let d = turn(&carried,
+        let d = turn(
+            &carried,
             Event::Answered {
                 asked: Asked {
                     name: OBSERVE.into(),
@@ -752,7 +818,8 @@ fn an_observe_that_failed_or_timed_out_asks_to_look_again_and_changes_nothing() 
             (vec![], carried.clone(), None)
         );
     }
-    let unreadable = turn(&carried,
+    let unreadable = turn(
+        &carried,
         Event::Answered {
             asked: Asked {
                 name: OBSERVE.into(),
@@ -772,7 +839,8 @@ fn an_observe_that_failed_or_timed_out_asks_to_look_again_and_changes_nothing() 
 #[test]
 fn an_unchanged_carry_is_handed_back_as_it_was_so_an_idle_pass_journals_nothing() {
     let carried = carry(vec![Slot::default()]);
-    let wide = turn(&carried,
+    let wide = turn(
+        &carried,
         Event::Answered {
             asked: Asked {
                 name: OBSERVE.into(),
@@ -806,12 +874,25 @@ fn the_headroom_lines_and_the_lock_wait_folded_from_the_timeout_are_read_from_th
         ("r", 200, Some(30))
     );
     assert_eq!(
-        (c.io_some_avg10_max, c.cpu_some_avg10_max, c.mem_available_min_mib),
+        (
+            c.io_some_avg10_max,
+            c.cpu_some_avg10_max,
+            c.mem_available_min_mib
+        ),
         (12.5, 70.0, 2048)
     );
-    assert_eq!(Decide::configure(&values("100", "900")).unwrap().lock_wait, 900);
-    assert_eq!(Decide::configure(&values("100", "30")).unwrap().lock_wait, 200);
-    assert_eq!(Decide::configure(&values("x", "")).unwrap().lock_wait, 5_400);
+    assert_eq!(
+        Decide::configure(&values("100", "900")).unwrap().lock_wait,
+        900
+    );
+    assert_eq!(
+        Decide::configure(&values("100", "30")).unwrap().lock_wait,
+        200
+    );
+    assert_eq!(
+        Decide::configure(&values("x", "")).unwrap().lock_wait,
+        5_400
+    );
     assert!(Decide::configure(&Values::of([("SPIRA_GATE_TIMEOUT", "1")])).is_err());
     assert_eq!(lock_wait(Some("100"), None), 200);
     assert_eq!(lock_wait(None, None), 5400);
@@ -897,16 +978,16 @@ fn withdrawals(d: &Decision<Carry>) -> Vec<String> {
 #[test_id(t7tokhl)]
 #[test]
 fn a_bead_heard_leaving_submitted_for_rework_is_asked_to_withdraw_its_gate_and_owed_until_it_has() {
-    let d = woke_hearing(
-        &carry(vec![]),
-        &[moved("sp-a", "SUBMITTED", "REWORK")],
-        NOW,
-    );
+    let d = woke_hearing(&carry(vec![]), &[moved("sp-a", "SUBMITTED", "REWORK")], NOW);
     assert_eq!(withdrawals(&d), ["sp-a"]);
-    assert!(d.effects.iter().any(|e| matches!(e, Effect::Probe(r) if r.name == OBSERVE)));
+    assert!(d
+        .effects
+        .iter()
+        .any(|e| matches!(e, Effect::Probe(r) if r.name == OBSERVE)));
     assert!(d.carry.owed.contains("sp-a"));
 
-    let done = turn(&d.carry,
+    let done = turn(
+        &d.carry,
         Event::Answered {
             asked: Asked {
                 name: WITHDRAW.into(),
@@ -926,7 +1007,8 @@ fn a_refused_withdrawal_stays_owed_and_is_asked_again_at_the_next_wake() {
         owed: ["sp-a".to_string()].into(),
         ..carry(vec![])
     };
-    let refused = turn(&owed,
+    let refused = turn(
+        &owed,
         Event::Answered {
             asked: Asked {
                 name: WITHDRAW.into(),
@@ -1161,7 +1243,11 @@ impl Host {
         let mut snap = snapshot(self.inbox.clone());
         snap.host_round_open = self.round_open;
         snap.io_some_avg10 = self.io;
-        snap.claimed = self.claimed.iter().map(|(i, j)| (*i, vec![j.clone()])).collect();
+        snap.claimed = self
+            .claimed
+            .iter()
+            .map(|(i, j)| (*i, vec![j.clone()]))
+            .collect();
         for (i, (_, cancelled)) in &self.legs {
             let ended = match cancelled {
                 true => leg(Some(75), "NO_VERDICT"),
@@ -1310,8 +1396,12 @@ fn a_gate_owned_job_is_taken_ahead_of_an_older_backlog_when_no_round_holds_the_h
 fn feed_gate_owned(host: &mut Host, next: &mut u64) {
     while host.inbox.iter().filter(|j| j.gate_owned).count() < 2 {
         *next += 1;
-        host.inbox
-            .push(queued_job(&format!("owned-{next}"), true, 1, host.now + *next));
+        host.inbox.push(queued_job(
+            &format!("owned-{next}"),
+            true,
+            1,
+            host.now + *next,
+        ));
     }
 }
 
@@ -1345,7 +1435,11 @@ fn a_forge_lane_job_behind_a_gate_owned_stream_is_claimed_within_the_count_while
         host.claims
     );
     assert!(host.filed.contains_key("forge"), "{:?}", host.filed);
-    assert!(!host.cancels.iter().any(|b| b == "forge"), "{:?}", host.cancels);
+    assert!(
+        !host.cancels.iter().any(|b| b == "forge"),
+        "{:?}",
+        host.cancels
+    );
 }
 
 #[test_id(tcyopqu)]
@@ -1375,7 +1469,9 @@ fn a_spira_job_behind_a_gate_owned_stream_is_claimed_within_the_count_in_a_gap_b
             host.claims
         );
         assert!(
-            host.claims.iter().all(|(bead, open)| !open || bead != "plain"),
+            host.claims
+                .iter()
+                .all(|(bead, open)| !open || bead != "plain"),
             "arriving at {arrives}: {:?}",
             host.claims
         );
@@ -1438,11 +1534,14 @@ fn each_claim_counts_against_the_jobs_left_waiting_and_the_count_is_kept_as_its_
 
 #[test_id(ta5k86y)]
 #[test]
-fn a_gate_owned_job_arriving_behind_overdue_jobs_a_round_holds_back_waits_for_them_and_is_claimed() {
+fn a_gate_owned_job_arriving_behind_overdue_jobs_a_round_holds_back_waits_for_them_and_is_claimed()
+{
     let cycle = GAP + ROUND;
     let arrives = 2 * cycle + GAP + MIN;
     let mut host = Host::new();
-    host.inbox = (0..8).map(|n| queued_job(&format!("plain-{n}"), false, 3, n)).collect();
+    host.inbox = (0..8)
+        .map(|n| queued_job(&format!("plain-{n}"), false, 3, n))
+        .collect();
     let mut claims_at_arrival = 0;
     for now in (0..arrives + 8 * cycle).step_by(CADENCE_MS as usize) {
         host.now = now;
