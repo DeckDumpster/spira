@@ -2414,6 +2414,33 @@ mod tests {
         assert_ne!(file_stamp(&path), before, "a row's state changed");
     }
 
+    // covers: UC-cockpit-observability-54
+    #[test_id(tt4is5k)]
+    #[test]
+    fn the_weeks_landings_are_read_and_a_failed_read_leaves_them_unknown() {
+        let dir = testkit::TempDir::new("lcgather-landed");
+        let read = |lc: &dyn Fn(&[&str]) -> Result<String, LcError>| {
+            let mut held = Held::default();
+            gather_fast(&env(dir.path(), lc), 1_000, &mut held);
+            let s = held.fast.unwrap();
+            (s.landings, s.rows_unread)
+        };
+        let answers = |args: &[&str]| -> Result<String, LcError> {
+            Ok(match args {
+                ["ops-view", "ops_landed"] => r#"[{"bead_id":"sp-a","repo":"alpha","at":"900"}]"#,
+                _ => "[]",
+            }
+            .into())
+        };
+        let landed = Landing {
+            repo: "alpha".into(),
+            at: 900,
+        };
+        assert_eq!(read(&answers), (Some(vec![landed]), false));
+        let fails = |_: &[&str]| Err(LcError::Fault("down".into()));
+        assert_eq!(read(&fails), (None, true));
+    }
+
     /// Gather and write as the scheduler's tier does, over a stub store, counting the writes.
     struct Passes<'a> {
         env: Env<'a>,

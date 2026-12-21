@@ -271,4 +271,36 @@ mod tests {
             "{line}"
         );
     }
+
+    // covers: UC-cockpit-observability-54
+    #[test_id(taz6erh)]
+    #[test]
+    fn choosing_a_repository_row_narrows_the_pane_and_f_returns_it_to_all() {
+        let s = crate::narrow::tests::two_repos();
+        let mut ui = Ui::default();
+        let mut press = |ui: &mut Ui, code| {
+            let frame = layout(&view_of(&s, ui.repo.as_deref()), ui, 70, 80);
+            let key = Event::Key(crossterm::event::KeyEvent::new(
+                code,
+                crossterm::event::KeyModifiers::NONE,
+            ));
+            handle(key, ui, &frame, &mut |_| {});
+            layout(&view_of(&s, ui.repo.as_deref()), ui, 70, 80)
+                .lines
+                .join("\n")
+        };
+        ui.selected = "repos/alpha".into();
+        let narrowed = press(&mut ui, KeyCode::Enter);
+        assert!(narrowed.contains("ONLY alpha"), "{narrowed}");
+        assert!(narrowed.contains("[no repo]"), "{narrowed}");
+        assert!(narrowed.contains("question sp-q3"), "{narrowed}");
+        assert!(!narrowed.contains("question sp-q2"), "{narrowed}");
+        assert!(!narrowed.contains("BATCHER STUCK"), "{narrowed}");
+        let whole = press(&mut ui, KeyCode::Char('f'));
+        assert!(
+            !whole.contains("ONLY ") && !whole.contains("[no repo]"),
+            "{whole}"
+        );
+        assert!(whole.contains("BATCHER STUCK"), "{whole}");
+    }
 }

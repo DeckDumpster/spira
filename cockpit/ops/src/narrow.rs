@@ -196,7 +196,7 @@ pub fn view_of(s: &Snapshot, repo: Option<&str>) -> View {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::lcview::{AskRow, BatchRow, LiveDwarf, StuckBatcher};
 
@@ -222,7 +222,7 @@ mod tests {
         }
     }
 
-    fn two_repos() -> Snapshot {
+    pub(crate) fn two_repos() -> Snapshot {
         let landed = |repo: &str, ago: i64| Landing {
             repo: repo.into(),
             at: NOW - ago,
