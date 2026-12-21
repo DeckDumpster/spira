@@ -58,33 +58,34 @@ pub fn forge_undriven(repos: &[String], reads: &Reads, now: u64) -> Vec<(String,
         .collect()
 }
 
-/// Pushes the forge batches' series; the alert rule reads it against the forge's own run wait.
-pub fn push_forge(sink: &MetricsSink, since: &[(String, String, u64)], at: std::time::SystemTime) {
-    let series: Vec<Series> = since
-        .iter()
-        .map(|(repo, pr, t)| Series {
-            name: FORGE_SERIES.into(),
-            value: *t as f64,
-            labels: vec![("repo".into(), repo.clone()), ("pr".into(), pr.clone())],
-            at,
-        })
-        .collect();
-    if series.is_empty() {
-        return;
-    }
-    if let Err(e) = sink.try_push_series(&series) {
-        eprintln!("source-disk: {FORGE_SERIES}: {e}"); // loop-safe: no event loop here
-    }
-}
-
 /// Pushes the series, fire-and-forget: a failed push is said and the pass goes on.
 pub fn push(sink: &MetricsSink, since: &[(String, u64)], at: std::time::SystemTime) {
-    let series: Vec<Series> = since
+    let rows = since
         .iter()
-        .map(|(repo, t)| Series {
-            name: SERIES.into(),
-            value: *t as f64,
-            labels: vec![("repo".into(), repo.clone())],
+        .map(|(repo, t)| (vec![("repo".into(), repo.clone())], *t));
+    send(sink, SERIES, rows, at);
+}
+
+/// Pushes the forge batches' series; the alert rule reads it against the forge-batch waits.
+pub fn push_forge(sink: &MetricsSink, since: &[(String, String, u64)], at: std::time::SystemTime) {
+    let rows = since.iter().map(|(repo, pr, t)| {
+        let labels = vec![("repo".into(), repo.clone()), ("pr".into(), pr.clone())];
+        (labels, *t)
+    });
+    send(sink, FORGE_SERIES, rows, at);
+}
+
+fn send(
+    sink: &MetricsSink,
+    name: &str,
+    rows: impl Iterator<Item = (Vec<(String, String)>, u64)>,
+    at: std::time::SystemTime,
+) {
+    let series: Vec<Series> = rows
+        .map(|(labels, t)| Series {
+            name: name.into(),
+            value: t as f64,
+            labels,
             at,
         })
         .collect();
@@ -92,7 +93,7 @@ pub fn push(sink: &MetricsSink, since: &[(String, u64)], at: std::time::SystemTi
         return;
     }
     if let Err(e) = sink.try_push_series(&series) {
-        eprintln!("source-disk: {SERIES}: {e}"); // loop-safe: no event loop here
+        eprintln!("source-disk: {name}: {e}"); // loop-safe: no event loop here
     }
 }
 
@@ -135,7 +136,10 @@ pub fn push_undriven(env: &Env) {
     let sink = spira_otel::metrics::sink_for(Some(&endpoint), crate::NAME);
     let at = std::time::SystemTime::now();
     push(&sink, &undriven(&repos, &reads, now), at);
-    push_forge(&sink, &forge_undriven(&repos, &reads, now), at);
+    // A halted world pushes no waits, so a forge batch would look undriven.
+    if !run.join("world.halted").exists() {
+        push_forge(&sink, &forge_undriven(&repos, &reads, now), at);
+    }
 }
 
 #[cfg(test)]

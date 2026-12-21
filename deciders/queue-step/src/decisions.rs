@@ -1617,15 +1617,19 @@ fn a_forge_batch_wait_ends_with_its_pull_request_and_a_hand_opened_batch_waits_o
     let hand = no_run().round(&[("owner", "concierge")]);
     let d = hand.look(&Carry::default(), T0);
     assert_eq!(waiting(&d.carry).kind, None);
-    let running = World::new("queue")
-        .said("OPEN", Some("pending"))
-        .run(Some(1_000), None)
-        .round(&[("owner", "operator")]);
-    let first = running.look(&Carry::default(), T0);
-    let later = running.look(&first.carry, T0 + 60_000);
-    assert_eq!(kind(&later.carry), Some(WaitKind::CiRun));
-    assert_eq!(waiting(&later.carry).since_ms, T0);
-    assert!(names(&later).is_empty(), "{:?}", later.effects);
+    for owner in ["operator", "concierge"] {
+        let running = World::new("queue")
+            .said("OPEN", Some("pending"))
+            .run(Some(1_000), None)
+            .round(&[("owner", owner)]);
+        let first = running.look(&Carry::default(), T0);
+        let later = running.look(&first.carry, T0 + 60_000);
+        assert_eq!(kind(&later.carry), Some(WaitKind::HandCiRun), "{owner}");
+        assert_eq!(waiting(&later.carry).since_ms, T0, "{owner}");
+        assert!(names(&later).is_empty(), "{:?}", later.effects);
+        let done = running.said("OPEN", Some("green")).look(&later.carry, T0 + 120_000);
+        assert_eq!(rc(&done.carry).last_check, Check::Green, "{owner}");
+    }
 }
 
 #[test_id(toy96lv)]

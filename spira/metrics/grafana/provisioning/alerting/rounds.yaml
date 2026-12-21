@@ -47,7 +47,7 @@ groups:
             model:
               refId: A
               instant: true
-              expr: 'max by (repo, pr) (time() - spira_forge_batch_undriven_since unless on (repo) spira_forge_batch_wait_since)'
+              expr: 'max by (repo, pr) (time() - spira_forge_batch_undriven_since unless on (repo) spira_forge_batch_wait_since{wait=~"ci_run|hand_ci_run|auto_merge|verdict"})'
           - refId: C
             datasourceUid: __expr__
             model:

@@ -60,14 +60,17 @@ fn round_open_undriven(d: &Drill) {
     batch(21).quiet(UID, "a forge batch is not a local round");
     pushed(21).quiet(FORGE, "a local round is not a forge batch");
     let running = batch(90);
-    running.sample(10, WAIT_SERIES, (running.at - 3600) as f64, &[("repo", "spira"), ("wait", "ci_run")]);
+    running.sample(10, WAIT_SERIES, (running.at - 3600) as f64, &[("repo", "spira"), ("wait", "hand_ci_run")]);
     running.quiet(FORGE, "the forge's own run is the driver");
     let other = batch(90);
-    other.sample(10, WAIT_SERIES, (other.at - 3600) as f64, &[("repo", "elsewhere"), ("wait", "ci_run")]);
+    other.sample(10, WAIT_SERIES, (other.at - 3600) as f64, &[("repo", "elsewhere"), ("wait", "hand_ci_run")]);
     other.fires(FORGE, &forge, FORGE_RUNBOOK);
     let waiting = batch(90);
     waiting.sample(10, WAIT_SERIES, (waiting.at - 60) as f64, &[("repo", "spira"), ("wait", "auto_merge")]);
-    waiting.quiet(FORGE, "a wait the queue already pages on is not an undriven batch");
+    waiting.quiet(FORGE, "a green pull request waiting to merge has its verdict");
+    let unstarted = batch(90);
+    unstarted.sample(10, WAIT_SERIES, (unstarted.at - 3600) as f64, &[("repo", "spira"), ("wait", "ci_not_started")]);
+    unstarted.fires(FORGE, &forge, FORGE_RUNBOOK);
 
     // The producer's start-up and first pass, rounded up to a whole evaluation.
     let bound = EVERY;
