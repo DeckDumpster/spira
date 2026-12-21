@@ -46,7 +46,6 @@ const R_STATE_BEADS: u16 = 23;
 const R_STATE_FOLD: u16 = 24;
 const R_TERMINAL: u16 = 25;
 const R_EPIC_FOLD: u16 = 26;
-const R_CAPACITY_FOLD: u16 = 27;
 const R_INFLIGHT_FOLD: u16 = 41;
 const R_NOW_FOLD: u16 = 40;
 
@@ -270,10 +269,11 @@ const TIGHTEST: u8 = 4;
 const NAME_CUT: usize = 12;
 
 /// The builder sign-ins as a group: how many are in rotation, how many out and the tightest on
-/// the header; a row each, under its kind when there is more than one. Loom's header draws it too.
+/// the header; a row each, under its kind when there is more than one. Only the operator folds it:
+/// AUTO never hides a sign-in. Loom's header draws it too.
 pub fn capacity_node(v: &View) -> Node {
     let head = |rest: String| format!("{B}CAPACITY{R}{}  {rest}", all_repos(v));
-    let group = |line: String| Node::new("capacity", line).fold(R_CAPACITY_FOLD);
+    let group = |line: String| Node::new("capacity", line);
     if v.accounts.is_empty() {
         return group(head(format!("{B}?{R} {D}sign-in list unread{R}")));
     }
@@ -2390,6 +2390,11 @@ mod tests {
         ] {
             assert!(has(&open, want), "{want}: {open:#?}");
         }
+        let short = text(&layout(&v, &Ui::default(), 100, 8));
+        assert!(
+            short.iter().any(|l| l.contains("Gemini agy-home")),
+            "a short pane never folds it: {short:#?}"
+        );
         let mut ui = Ui::default();
         ui.set("capacity", Mode::Collapsed);
         let shut = frame(&ui);
