@@ -795,11 +795,7 @@ const SUITE_SECS: &str = "0";
 /// the last commit, which the host makes for a box.
 fn suite_test(args: &[String]) -> i32 {
     if !args.is_empty() {
-        eprintln!(
-            "{}",
-            refusal(R::TestNarrow, "test", &[("words", &args.join(" "))])
-        );
-        return REFUSED;
+        return refuse_narrowing(args);
     }
     let dirty = match git_output(&["status", "--porcelain", "-z", "--no-renames"]) {
         Ok(s) => s,
@@ -834,6 +830,12 @@ fn suite_test(args: &[String]) -> i32 {
     }
 }
 
+fn refuse_narrowing(args: &[String]) -> i32 {
+    let words = args.join(" ");
+    eprintln!("{}", refusal(R::TestNarrow, "test", &[("words", &words)]));
+    REFUSED
+}
+
 /// testenv on the branch's commit; `confined` is the host's run for a box, started outside the
 /// box's tree so that testenv never builds in it.
 fn suite_run(confined: bool) -> i32 {
@@ -859,6 +861,8 @@ fn suite_run(confined: bool) -> i32 {
     if confined {
         command.current_dir(&session.common);
     }
+    // testenv does not say where its compiles end, and it bounds the whole run itself.
+    let _mark = mark_session();
     let ran = command.spawn().and_then(|mut child| {
         let mut verdict = String::new();
         if let Some(out) = child.stdout.take() {
@@ -902,9 +906,13 @@ fn test(args: &[String]) -> i32 {
         eprintln!("{}", refusal(id, "test", vars));
         REFUSED
     };
-    if let [flag] = args {
-        if flag == "--confined" {
-            return suite_run(true);
+    // The door puts a box's own words after this flag: none of them may reach cargo on the host.
+    if let [first, rest @ ..] = args {
+        if first == "--confined" {
+            return match rest {
+                [] => suite_run(true),
+                _ => refuse_narrowing(rest),
+            };
         }
     }
     let Some(root) = git_line(&["rev-parse", "--show-toplevel"]) else {

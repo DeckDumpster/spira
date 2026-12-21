@@ -1040,6 +1040,18 @@ fn host_user_env(env: &mut BTreeMap<String, String>, host: impl Fn(&str) -> Opti
     };
 }
 
+/// What the host's `work` is run with for a verb the box's door answers itself.
+fn host_argv<'a>(verb: &str, asked: &'a [String]) -> Vec<&'a str> {
+    let host: [&str; 2] = match verb {
+        "review" => ["review", "--input"],
+        "test" => ["test", "--confined"],
+        _ => ["checks", "--confined"],
+    };
+    host.into_iter()
+        .chain(asked.iter().map(String::as_str))
+        .collect()
+}
+
 /// The box's own session door, in front of the session's: the same requests are admitted, and
 /// before a submit is relayed the box's commits are brought to the host and the submit fences run
 /// there. `work checks` is answered here: the host runs the rows, each in its confined runner, and
@@ -1098,13 +1110,7 @@ fn door(
     });
     let (session, session_box) = (spec.clone(), bx.clone());
     let answers: AnswerHere = Box::new(move |verb, asked| {
-        let host: &[&str] = match verb {
-            "review" => &["review", "--input"],
-            "test" => &["test", "--confined"],
-            _ => &["checks", "--confined"],
-        };
-        let mut args = host.to_vec();
-        args.extend(asked.iter().map(String::as_str));
+        let args = host_argv(verb, asked);
         let ran = match on_host(&args) {
             Ok(o) => DoorAnswer {
                 code: o.status.code().unwrap_or(2),
@@ -1434,6 +1440,19 @@ fn remove_stale(bead: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_id(t4hb7nc)]
+    #[test]
+    fn each_verb_the_box_door_answers_runs_its_own_host_form_with_the_boxs_words_after_it() {
+        let asked = ["x".to_string()];
+        for (verb, flag) in [
+            ("checks", "--confined"),
+            ("review", "--input"),
+            ("test", "--confined"),
+        ] {
+            assert_eq!(host_argv(verb, &asked), [verb, flag, "x"]);
+        }
+    }
 
     #[test_id(tq9z1hm)]
     #[test]

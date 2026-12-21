@@ -65,7 +65,8 @@ Any other repository has its declared suite run as `testenv <commit> <repo>` wit
 policy's gate checks if it has one, else the default tiers of `.spira/testenv.toml` (testenv/README.md). The
 verdict is testenv's and only green exits 0. testenv tests the branch's last commit, so uncommitted and
 untracked files are named as not tested. A repository that declares no suite (`reason=no-test-entry`) is told
-so, which is not a pass. The suite is run whole, so any argument is refused.
+so, which is not a pass. The suite is run whole, so any argument is refused. A session's wall-clock cap stands
+still while testenv runs.
 
 In a box the host makes this run, through the session door, on the box's commit. A repository with no check
 policy has its tiers run as the commit declares them, in containers that are not cut off from the network.

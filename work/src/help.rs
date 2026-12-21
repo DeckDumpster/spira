@@ -342,7 +342,7 @@ pub static ENTRIES: &[Entry] = &[
             "a test that runs past the gate's per-test deadline for its kind (the unit keys for `--lib`/`--bins`, the integration keys for `tests/` targets, `SPIRA_*_TEST_DEADLINE_*`) is ended with its process tree, named with the seconds, and the run exits non-zero; a missing or zero key is refused",
             "tests run under nextest, as the gate runs them: doctests are not run, and `--doc` is nextest's to refuse",
             "with no `-p` and a diff that touches no crate, it says so and exits 0",
-            "without `tools/test-sandbox/runner`: `testenv <last commit> <repo>` runs what it runs when no suite is named (the check policy's gate checks, else the default tiers of `.spira/testenv.toml`) and the exit code is testenv's verdict: 0 only for green; uncommitted changes are named as not tested; a repository that declares no suite is not a pass; a box has the host run it; the other rows here are about the sandbox",
+            "without `tools/test-sandbox/runner`: `testenv <last commit> <repo>` runs what it runs when no suite is named (the check policy's gate checks, else the default tiers of `.spira/testenv.toml`) and the exit code is testenv's verdict: 0 only for green; uncommitted changes are named as not tested; a session's wall-clock cap stands still for the whole run; a repository that declares no suite is not a pass; a box has the host run it; the other rows here are about the sandbox",
         ],
         refusals: &[
             Refusal { id: R::TestWorkspace, text: "{flag} is refused", fix: "name the crates with `-p`, or name none to test your diff's crates" },

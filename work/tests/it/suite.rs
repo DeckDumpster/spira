@@ -89,4 +89,8 @@ fn narrowing_is_refused_for_a_repository_with_no_sandbox_and_nothing_runs() {
     assert_eq!(code, Some(work::REFUSED), "{said}");
     assert!(said.contains("cannot narrow to `--test drill`"), "{said}");
     assert!(!said.contains("VERDICT"), "{said}");
+
+    let (code, said) = w.work("0 GREEN ran=3", &["--confined", "-p", "x"]);
+    assert_eq!(code, Some(work::REFUSED), "{said}");
+    assert!(!said.contains("VERDICT"), "{said}");
 }
