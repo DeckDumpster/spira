@@ -47,6 +47,8 @@ pub struct Hosted {
     pub catchup: Handles,
     /// The `forge.changed` source's counters.
     pub forge_counts: Arc<Counts>,
+    /// Where the `forge.changed` source pushes tier times.
+    pub metrics_endpoint: Option<String>,
     pub units: Backend,
     pub marker: Arc<dyn Marker>,
     pub clock: Arc<dyn Clock>,
@@ -104,6 +106,7 @@ pub fn compose(settings: &Settings, edges: Edges) -> Hosted {
         ..Effects::default()
     });
     Hosted {
+        metrics_endpoint: settings.host.metrics_endpoint.clone(),
         sink,
         effects,
         board,
@@ -153,6 +156,7 @@ impl Hosted {
             repos: repos.slugs,
             names: repos.names,
             dial: Some(self.effects.dial.clone()),
+            metrics_endpoint: self.metrics_endpoint.clone(),
             kinds: COMPOSITION.forge_kinds(settings),
             catchup: self.catchup.clone(),
             counts: self.forge_counts.clone(),

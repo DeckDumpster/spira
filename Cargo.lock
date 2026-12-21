@@ -2643,6 +2643,7 @@ dependencies = [
 name = "runtime-host"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "bytes",
  "decider",
  "desired-state-pure",
@@ -2657,6 +2658,7 @@ dependencies = [
  "libc",
  "mail",
  "margin-client",
+ "miniz_oxide",
  "ports",
  "reconciler-pure",
  "ring",

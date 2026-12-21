@@ -15,6 +15,7 @@ path = "src/lib.rs"
 integration = ["forge/integration", "hel/integration", "gh-intake/integration", "mail/integration", "reconciler-pure/integration", "desired-state-pure/integration", "spira-otel/integration", "watchdog/integration", "held-inputs/integration", "margin-client/integration", "runtime/integration", "spira-config/integration", "spira-pub/integration", "spira-store/integration", "store-view/integration", "task-kernel/integration", "spira-test-id/integration", "testkit/integration", "decider/integration", "ports/integration"]
 
 [dependencies]
+base64 = "0.22"
 bytes = "1"
 decider = { path = "../decider" }
 forge = { path = "../forge" }
@@ -33,6 +34,7 @@ http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1", "server"] }
 hyper-util = { version = "0.1", features = ["http1", "server", "service", "tokio"] }
 margin-client = { path = "../margin-client" }
+miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
 ring = "0.17"
 rumqttc = { version = "0.25.1", default-features = false }
 runtime = { path = "../runtime" }
