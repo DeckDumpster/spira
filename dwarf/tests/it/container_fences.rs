@@ -197,7 +197,7 @@ run)
     exec 8>"$state/$name"   # an exit after `rm` must not bring the container back
     echo running >&8
     case "$network" in container:*) mkdir -p "$state/../netns"; echo "${network#container:}" > "$state/../netns/$name" ;; esac
-    case "$network" in container:*) drill-grafana "${network#container:}" ;; esac
+    case "$network" in container:*) drill-grafana "${network#container:}"; [ -z "${STUB_GRAFANA_EXITS:-}" ] || echo exited > /proc/self/fd/8 ;; esac
     if [ "$detached" = 1 ]; then [ -z "${STUB_DETACHED_SLEEP:-}" ] || sleep "$STUB_DETACHED_SLEEP"; echo "$name"; exit 0; fi
     [ ! -f "$STUB_RUN_OUT" ] || cat "$STUB_RUN_OUT"
     [ -z "${STUB_RUN_SLEEP:-}" ] || sleep "$STUB_RUN_SLEEP"
@@ -211,7 +211,7 @@ logs)
     if [ -n "$follow" ] && [ "$(cat "$state/$last")" = running ]; then exec tail -n +1 -f "$STUB_LOGS"; fi
     case "$last" in spira-alert-drill-*-g*) [ -z "${STUB_DRILL_LOG_FAILS:-}" ] || { echo "stub: logs of $last: no such container" >&2; exit 125; } ;; esac
     cat "$STUB_LOGS" "$STUB_DRILL/$last.log" 2>/dev/null; true ;;
-inspect) for last; do :; done; [ -f "$state/$last" ] || exit 1; [ "$(cat "$state/$last")" = running ] && echo true || echo false ;;
+inspect) for last; do :; done; [ -z "${STUB_INSPECT_SLEEP:-}" ] || sleep "$STUB_INSPECT_SLEEP"; [ -f "$state/$last" ] || exit 1; [ "$(cat "$state/$last")" = running ] && echo true || echo false ;;
 rm) for last; do :; done; [ -f "$state/$last" ] || exit 1
     if [ -n "${STUB_RM_REFUSES:-}" ]; then
         mkdir -p "$state/../refused"; seen="$(cat "$state/../refused/$last" 2>/dev/null || echo 0)"
@@ -2152,17 +2152,42 @@ fn a_rule_that_holds_for_minutes_fires_inside_the_cutoff_of_one_that_does_not() 
 #[test_id(tpztrh1)]
 #[test]
 fn a_rule_that_holds_for_minutes_is_red_at_the_cutoff_when_its_drill_is_under_threshold() {
-    let rig = held_rig(Backend::Podman);
+    let mut rig = held_rig(Backend::Podman);
+    // A loaded host is slow to say Grafana still runs; that is not a Grafana that stopped.
+    rig.set("STUB_INSPECT_SLEEP", "6");
     amend(
         &rig,
         &format!("spira/metrics/alert-drills/{HELD_RULE}.toml"),
         "value = 3,",
         "value = 0,",
     );
-    let (rc, out) = rig.grafana(&["--base", "HEAD~1", "--drill-timeout", "60"]);
+    let (rc, out) = rig.grafana(&["--base", "HEAD~1", "--drill-timeout", "3"]);
     assert_eq!(rc, 1, "{out}");
     assert!(
-        out.contains(&format!("red: {HELD_RULE}: did not fire within 60s")),
+        out.contains(&format!("red: {HELD_RULE}: did not fire within 3s")),
+        "{out}"
+    );
+    rig.assert_nothing_left();
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tdmf73g)]
+#[test]
+fn a_drill_whose_grafana_stopped_could_not_run_and_is_not_red_against_the_rule() {
+    let mut rig = drill_rig(Backend::Podman);
+    rig.set("STUB_GRAFANA_EXITS", "1");
+    amend(
+        &rig,
+        &format!("spira/metrics/alert-drills/{HELD_RULE}.toml"),
+        "value = 3,",
+        "value = 0,",
+    );
+    let (rc, out) = rig.grafana(&["--base", "HEAD~1", "--drill-timeout", "3"]);
+    assert_eq!(rc, 75, "{out}");
+    assert!(
+        out.contains(&format!(
+            "could not run: {HELD_RULE}: Grafana was not running after 3s"
+        )) && !out.contains("red:"),
         "{out}"
     );
     rig.assert_nothing_left();
