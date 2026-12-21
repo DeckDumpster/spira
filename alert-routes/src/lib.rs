@@ -17,8 +17,9 @@ pub const WATCHDOG_KEY: &str = "SPIRA_WATCHDOG_BOUND_SECS";
 pub const CUT_KEY: &str = "SPIRA_TRANSITIONS_CUT_BOUND";
 pub const PR_KEY: &str = "SPIRA_TRANSITIONS_PR_BOUND";
 pub const ASK_KEY: &str = "SPIRA_TRANSITIONS_ASK_BOUND";
+pub const ROUNDS_KEY: &str = "SPIRA_ROUND_MAX_OPEN";
 
-/// The configured seconds a rule file may name by `${KEY}` placeholder.
+/// The configured numbers a rule file may name by `${KEY}` placeholder.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bounds {
     pub stall_secs: u64,
@@ -26,22 +27,24 @@ pub struct Bounds {
     pub cut_secs: u64,
     pub pr_secs: u64,
     pub ask_secs: u64,
+    pub round_max_open: u64,
 }
 
 impl Bounds {
-    /// Each bound as `seconds_of` reads its key.
-    pub fn read(seconds_of: impl Fn(&str) -> Result<u64, String>) -> Result<Bounds, String> {
+    /// Each bound as `number_of` reads its key.
+    pub fn read(number_of: impl Fn(&str) -> Result<u64, String>) -> Result<Bounds, String> {
         Ok(Bounds {
-            stall_secs: seconds_of(STALL_KEY)?,
-            watchdog_secs: seconds_of(WATCHDOG_KEY)?,
-            cut_secs: seconds_of(CUT_KEY)?,
-            pr_secs: seconds_of(PR_KEY)?,
-            ask_secs: seconds_of(ASK_KEY)?,
+            stall_secs: number_of(STALL_KEY)?,
+            watchdog_secs: number_of(WATCHDOG_KEY)?,
+            cut_secs: number_of(CUT_KEY)?,
+            pr_secs: number_of(PR_KEY)?,
+            ask_secs: number_of(ASK_KEY)?,
+            round_max_open: number_of(ROUNDS_KEY)?,
         })
     }
 }
 
-/// `text` with each `${KEY}` placeholder of `bounds` replaced by its seconds.
+/// `text` with each `${KEY}` placeholder of `bounds` replaced by its number.
 pub fn with_bounds(text: &str, bounds: Bounds) -> String {
     [
         (STALL_KEY, bounds.stall_secs),
@@ -49,6 +52,7 @@ pub fn with_bounds(text: &str, bounds: Bounds) -> String {
         (CUT_KEY, bounds.cut_secs),
         (PR_KEY, bounds.pr_secs),
         (ASK_KEY, bounds.ask_secs),
+        (ROUNDS_KEY, bounds.round_max_open),
     ]
     .iter()
     .fold(text.to_string(), |text, (key, secs)| {
@@ -153,13 +157,14 @@ mod tests {
                 WATCHDOG_KEY => 240,
                 CUT_KEY => 11,
                 PR_KEY => 12,
-                _ => 13,
+                ASK_KEY => 13,
+                _ => 14,
             })
         };
         let bounds = Bounds::read(keyed).unwrap();
         assert_eq!(with_bounds(text, bounds), "[7200s] from: 7200 [5m] > 240");
-        let transitions = "${SPIRA_TRANSITIONS_CUT_BOUND} ${SPIRA_TRANSITIONS_PR_BOUND} ${SPIRA_TRANSITIONS_ASK_BOUND}";
-        assert_eq!(with_bounds(transitions, bounds), "11 12 13");
+        let transitions = "${SPIRA_TRANSITIONS_CUT_BOUND} ${SPIRA_TRANSITIONS_PR_BOUND} ${SPIRA_TRANSITIONS_ASK_BOUND} ${SPIRA_ROUND_MAX_OPEN}";
+        assert_eq!(with_bounds(transitions, bounds), "11 12 13 14");
     }
 
     fn route(rule: &str) -> String {

@@ -39,10 +39,12 @@ fn each_waiting_item_is_on_its_repositorys_edge_and_a_closed_round_or_a_landing_
 
     let r = Rig::new();
     green_round(&r);
+    assert_eq!(r.s.waits(&none).unwrap().rounds["spira"], 1);
     assert_eq!(r.s.wait_moves("spira").unwrap(), Default::default());
     let req = r.req();
     let p = r.s.plan_land("b-1", &fast_forward(4), AT, &req).unwrap();
     r.s.run_planned(p, &req, "land").unwrap();
     let moved = r.s.wait_moves("spira").unwrap();
     assert_eq!((moved.landed, moved.round_closed), (AT, AT), "{moved:?}");
+    assert!(r.s.waits(&none).unwrap().rounds.is_empty());
 }

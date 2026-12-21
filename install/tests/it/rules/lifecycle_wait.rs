@@ -67,6 +67,21 @@ fn lifecycle_wait(d: &Drill) {
             false => set.fires(STALLED, &labels(edge), RUNBOOK),
         }
     }
+    // The drill renders two rounds as a full set.
+    let delivery = "CERTIFIED→IN_DELIVERY";
+    for (edge, open, excused) in [
+        (delivery, 2.0, true),
+        (delivery, 1.0, false),
+        (delivery, 0.0, false),
+        ("SUBMITTED→CERTIFIED", 2.0, false),
+    ] {
+        let set = waiting(edge, old);
+        told(&set, "spira_lifecycle_rounds_open", open, &[]);
+        match excused {
+            true => set.quiet(STALLED, "a full set of open rounds"),
+            false => set.fires(STALLED, &labels(edge), RUNBOOK),
+        }
+    }
     let ask = "ASK→ANSWERED";
     let set = waiting(ask, old);
     told(&set, "spira_lane_stopped", 1.0, &[("lane", "land")]);

@@ -821,6 +821,7 @@ fn each_runbook_rule_fires_on_its_condition_with_its_runbook_and_not_otherwise()
                 alert_routes::CUT_KEY => 2000,
                 alert_routes::PR_KEY => 700,
                 alert_routes::ASK_KEY => 3000,
+                alert_routes::ROUNDS_KEY => 2,
                 other => return Err(format!("{other} has no drill value")),
             })
         })

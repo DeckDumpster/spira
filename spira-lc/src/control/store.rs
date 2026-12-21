@@ -1569,6 +1569,7 @@ mod incoming;
 mod mending;
 mod readiness;
 mod rounds;
+pub(super) use rounds::batch_key;
 mod submits;
 
 pub use asks::{AskClose, AskRecord};
