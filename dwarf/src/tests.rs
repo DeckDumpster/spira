@@ -6068,7 +6068,7 @@ pub(crate) mod verdict_run {
         for e in &entries {
             spira_config::claude_usage::record_used_up(dir.path(), &e.path, reset, 1_000).unwrap();
         }
-        let refused = at(2_000).err().expect("nothing has room").text;
+        let refused = at(2_000).expect_err("nothing has room").text;
         assert!(
             refused.contains("no sign-in can carry a builder"),
             "{refused}"
