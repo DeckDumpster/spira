@@ -4,6 +4,7 @@
 # the worktree. The worker's own clone lives beside this script. `ready` answers what the file
 # `ready-answer` beside it holds (`open` when absent): `open`, `unavailable <why>`, `fail`, `silent`
 # or `hang`; a file `without-ready` makes the verb unknown, as for an adapter that lacks it.
+# `ready` is answered before the request is read, so the verb spawns nothing a loaded box can starve.
 # `status` answers what the file `status-answer` holds (`running` when absent): `ended`,
 # `ended:<attempt>` (ended for that attempt only), `fail`, `twice`, `silent` or `held`
 # (fails, and the caller does not get that answer until a file `release` exists); a file
@@ -15,6 +16,26 @@
 # A file `placement` beside it is copied to the request's `placement_file` during `prepare`.
 verb=$1
 req=$2
+if [ "$verb" = ready ]; then
+    here=${0%/*}
+    echo ready >> "$here/verbs"
+    if [ -e "$here/without-ready" ]; then
+        echo "executor-adapter: unknown verb $verb" >&2
+        exit 2
+    fi
+    answer=open
+    [ -e "$here/ready-answer" ] && answer=$(cat "$here/ready-answer")
+    case "$answer" in
+    fail)
+        echo "worker unreachable" >&2
+        exit 3
+        ;;
+    silent) ;;
+    hang) sleep 600 ;;
+    *) echo "$answer" ;;
+    esac
+    exit 0
+fi
 here=$(cd "$(dirname "$0")" && pwd)
 worker=$here/worker
 f() { jq -r "$1" "$req"; }
@@ -78,23 +99,6 @@ sync)
 tip)
     [ -e "$here/tip-answer" ] || exit 3
     cat "$here/tip-answer"
-    ;;
-ready)
-    if [ -e "$here/without-ready" ]; then
-        echo "executor-adapter: unknown verb $verb" >&2
-        exit 2
-    fi
-    answer=open
-    [ -e "$here/ready-answer" ] && answer=$(cat "$here/ready-answer")
-    case "$answer" in
-    fail)
-        echo "worker unreachable" >&2
-        exit 3
-        ;;
-    silent) ;;
-    hang) sleep 600 ;;
-    *) echo "$answer" ;;
-    esac
     ;;
 compiling)
     [ -e "$here/compiling" ]
