@@ -1893,6 +1893,7 @@ mod tests {
             id: id.into(),
             tip: "tip-1".into(),
             round: "B1".into(),
+            since_ms: 0,
         });
         let tips = [("moved", "tip-2"), ("other", "tip-3")]
             .map(|(id, tip)| (id.to_string(), tip.to_string()))
