@@ -6154,7 +6154,7 @@ BATCH
     fn a_stuck_batcher_is_drawn_with_its_repository_and_whole_error_and_nothing_when_none_is() {
         let why = format!(
             "git fetch base: Unable to create '{}.lock'",
-            "/long".repeat(60)
+            "long/".repeat(60)
         );
         let reply =
             serde_json::json!({ "rev": 1, "conditions": [{ "key": "repo-a", "message": why }] });
@@ -6167,7 +6167,7 @@ BATCH
             drawn.contains("BATCHER STUCK") && drawn.contains("repo-a"),
             "{drawn}"
         );
-        assert!(drawn.matches("/long").count() >= 55, "{drawn}");
+        assert!(drawn.matches("long/").count() >= 55, "{drawn}");
         assert_eq!(
             wrap(&why, 40).concat().matches('/').count(),
             why.matches('/').count()
