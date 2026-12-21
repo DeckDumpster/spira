@@ -96,6 +96,11 @@ impl Session {
         })
     }
 
+    /// The repository's registry name.
+    pub fn registered(&self) -> Option<&str> {
+        self.repo.as_deref()
+    }
+
     /// The text of `path` in the commit under test; `None` when it holds no such file. Never read
     /// from the work tree, where the session could put a link to anything of the host's.
     fn committed(&self, path: &str) -> Result<Option<String>, String> {

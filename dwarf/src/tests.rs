@@ -7082,6 +7082,23 @@ pub(crate) mod verdict_run {
         }
     }
 
+    #[test_id(t9kq3ve)]
+    #[test]
+    fn a_builder_in_a_repository_with_no_test_sandbox_is_told_to_run_work_test() {
+        static LC: BlockedLc = BlockedLc("sp-dep");
+        let tree = testkit::TempDir::new("dwarf-suite-brief");
+        let brief_of = |work: &Path| {
+            let builder = Rune::from_vars("builder", &Default::default());
+            rendered_task(&LC, "other", builder, |r| {
+                r.write_static_prompt(work, "", "", "")
+            })
+        };
+        assert!(brief_of(tree.path()).contains(crate::brief::SUITE_TESTS));
+        std::fs::create_dir_all(tree.path().join("tools/test-sandbox")).unwrap();
+        std::fs::write(tree.path().join("tools/test-sandbox/runner"), "").unwrap();
+        assert!(!brief_of(tree.path()).contains("Tests in this repository"));
+    }
+
     fn task_brief_over(exec: &dyn Exec) -> String {
         task_brief_in(exec, "other")
     }

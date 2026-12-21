@@ -372,7 +372,8 @@ it may reach, its install directories). Claude Code runs on the host; an ACP too
   host.
 - **Tests.** `work test` runs in the box, which is its own sandbox. The box's config carries the
   host's compile and test deadline keys, and its system git config holds an identity, so that the
-  test sandbox writes none under `/run`.
+  test sandbox writes none under `/run`. A repository with no test sandbox is tested by `testenv` on
+  the host instead, on the session's commit, as the door answers (`work/README.md`, "Tests").
 - **Git.** The box commits into its own git directory, with the host's objects read-only. Only the
   session's branch comes back, as copied objects: nothing in the box's git directory is run or read as
   config, and no hook runs in the box. A box holding commits that do not come back (a detached HEAD,

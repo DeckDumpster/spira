@@ -53,6 +53,8 @@ pub enum R {
     TestDeadline,
     TestRunner,
     TestWrapper,
+    TestNarrow,
+    TestSuite,
     SubmitScratch,
     SubmitReads,
     SubmitBrief,
@@ -107,6 +109,8 @@ impl R {
         R::TestDeadline,
         R::TestRunner,
         R::TestWrapper,
+        R::TestNarrow,
+        R::TestSuite,
         R::SubmitScratch,
         R::SubmitReads,
         R::SubmitBrief,
@@ -326,7 +330,7 @@ pub static ENTRIES: &[Entry] = &[
     Entry {
         verb: "test",
         does: "Run tests; plain test commands are refused.",
-        when: "To run Rust tests; bare `cargo test` is refused. With no target flag it runs `--lib --bins`, the gate's unit tier; to run the `tests/` targets pass `--features integration` or a target flag such as `--test <name>`.",
+        when: "To run tests; bare `cargo test` is refused. In a worktree that holds `tools/test-sandbox/runner` it runs Rust tests: with no target flag `--lib --bins`, the gate's unit tier; to run the `tests/` targets pass `--features integration` or a target flag such as `--test <name>`. In any other repository it takes no arguments and runs the repository's declared suite with `testenv`.",
         args: &["[-p <crate>]… [cargo test args] [-- <libtest args>]   (every argument reaches `cargo nextest run` unchanged, except `-h`/`--help`, which anywhere prints this entry; for libtest's own help run the test binary cargo names)"],
         checks: &[
             "run it inside your worktree",
@@ -339,6 +343,7 @@ pub static ENTRIES: &[Entry] = &[
             "a test that runs past the gate's per-test deadline for its kind (the unit keys for `--lib`/`--bins`, the integration keys for `tests/` targets, `SPIRA_*_TEST_DEADLINE_*`) is ended with its process tree, named with the seconds, and the run exits non-zero; a missing or zero key is refused",
             "tests run under nextest, as the gate runs them: doctests are not run, and `--doc` is nextest's to refuse",
             "with no `-p` and a diff that touches no crate, it says so and exits 0",
+            "without `tools/test-sandbox/runner`: `testenv <last commit> <repo>` runs what it runs when no suite is named (the check policy's gate checks, else the default tiers of `.spira/testenv.toml`) and the exit code is testenv's verdict: 0 only for green; uncommitted changes are named as not tested; a session's wall-clock cap stands still for the whole run; a repository that declares no suite is not a pass; a box has the host run it; the other rows here are about the sandbox",
         ],
         refusals: &[
             Refusal { id: R::TestWorkspace, text: "{flag} is refused", fix: "name the crates with `-p`, or name none to test your diff's crates" },
@@ -349,8 +354,10 @@ pub static ENTRIES: &[Entry] = &[
             CARGO_NOT_RUN,
             Refusal { id: R::TestSelect, text: "{err}", fix: "if the diff could not be mapped to crates, name the crate with `-p <crate>`; otherwise fix the `Cargo.toml` it names" },
             Refusal { id: R::TestDeadline, text: "{err}", fix: "set the named key to a positive number (see spira/conf.d)" },
-            Refusal { id: R::TestRunner, text: "cannot run the test sandbox runner: {err}", fix: "run it from a worktree that holds `tools/test-sandbox/runner`" },
+            Refusal { id: R::TestRunner, text: "cannot run the test sandbox runner: {err}", fix: "check the path it names is runnable and its directory writable" },
             Refusal { id: R::TestWrapper, text: "this branch is older than the released `work` can test: its test wrapper does not take `{words}`", fix: "run `git merge {base}`, then `work test` again" },
+            Refusal { id: R::TestNarrow, text: "cannot narrow to `{words}` in this repository: it has no test sandbox, and testenv runs its suite whole", fix: "run `work test` with no arguments" },
+            Refusal { id: R::TestSuite, text: "cannot run this repository's suite: {err}", fix: "run it from your worktree, on its branch" },
         ],
     },
     Entry {

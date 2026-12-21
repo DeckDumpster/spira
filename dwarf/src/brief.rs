@@ -477,6 +477,12 @@ pub fn static_task(f: &TaskFacts) -> String {
     s
 }
 
+/// Told only where the worktree has no test sandbox, so `work test` runs the repository's suite.
+pub const SUITE_TESTS: &str = "
+## Tests in this repository
+Run them with `work test`, with no arguments, not with `cargo` or the repository's own scripts. It runs the repository's declared suite in the test container, on your last commit: commit first.
+";
+
 /// The builder's task prompt: the send-back sections, then the task.
 pub fn static_prompt(lead: &str, f: &TaskFacts) -> String {
     format!("{lead}{}", static_task(f))

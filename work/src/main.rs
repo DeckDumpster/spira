@@ -786,17 +786,141 @@ fn check_target_dir(root: &std::path::Path) -> std::path::PathBuf {
     work::check_target(std::env::var_os("CARGO_TARGET_DIR"), root)
 }
 
+const TEST_RUNNER: &str = "tools/test-sandbox/runner";
+
+// batch-job: testenv bounds its own queueing, compiles and tiers.
+const SUITE_SECS: &str = "0";
+
+/// `work test` where the worktree has no test sandbox: testenv's run of the repository's suite on
+/// the last commit, which the host makes for a box.
+fn suite_test(args: &[String]) -> i32 {
+    if !args.is_empty() {
+        return refuse_narrowing(args);
+    }
+    let dirty = match git_output(&["status", "--porcelain", "-z", "--no-renames"]) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("work test: cannot tell what is uncommitted: {e}");
+            return CANNOT_TELL;
+        }
+    };
+    let dirty: Vec<&str> = dirty.split('\0').filter_map(|e| e.get(3..)).collect();
+    if !dirty.is_empty() {
+        println!(
+            "work test: testenv tests the last commit; NOT tested, uncommitted: {}",
+            dirty.join(", ")
+        );
+    }
+    if !in_a_box() {
+        return suite_run(false);
+    }
+    let bead = std::env::var(env_names::WORK_BEAD_ID).unwrap_or_default();
+    let req = ["work", &bead, "test"].map(String::from);
+    eprintln!("work: waiting for the host to run the repository's tests");
+    match ask_host(&req) {
+        Ok(reply) => {
+            print!("{}", reply.out);
+            eprint!("{}", reply.err);
+            reply.code
+        }
+        Err(e) => {
+            eprintln!("work test: {e}");
+            CANNOT_TELL
+        }
+    }
+}
+
+fn refuse_narrowing(args: &[String]) -> i32 {
+    let words = args.join(" ");
+    eprintln!("{}", refusal(R::TestNarrow, "test", &[("words", &words)]));
+    REFUSED
+}
+
+/// testenv on the branch's commit; `confined` is the host's run for a box, started outside the
+/// box's tree so that testenv never builds in it.
+fn suite_run(confined: bool) -> i32 {
+    let refuse = |err: &str| {
+        eprintln!("{}", refusal(R::TestSuite, "test", &[("err", err)]));
+        REFUSED
+    };
+    let bead = std::env::var(env_names::WORK_BEAD_ID).unwrap_or_default();
+    let session = match confined_session(&bead) {
+        Ok(s) => s,
+        Err(e) => return refuse(&e),
+    };
+    let dirs = work::trusted::process_dirs(false);
+    let Some(testenv) = work::trusted::resolve("testenv", &dirs) else {
+        return refuse("there is no testenv on PATH or in the release");
+    };
+    let checkout = session.source.repo.to_string_lossy().into_owned();
+    let repo = session.registered().unwrap_or(&checkout);
+    let mut command = spira_config::bounded::bounded_for(&testenv, SUITE_SECS);
+    command
+        .args([session.source.commit.as_str(), repo])
+        .stdout(std::process::Stdio::piped());
+    if confined {
+        command.current_dir(&session.common);
+    }
+    // testenv does not say where its compiles end, and it bounds the whole run itself.
+    let _mark = mark_session();
+    let ran = command.spawn().and_then(|mut child| {
+        let mut verdict = String::new();
+        if let Some(out) = child.stdout.take() {
+            std::io::BufRead::split(std::io::BufReader::new(out), b'\n')
+                .map_while(Result::ok)
+                .for_each(|line| {
+                    let line = String::from_utf8_lossy(&line);
+                    println!("{line}");
+                    if line.starts_with("VERDICT ") {
+                        verdict = line.into_owned();
+                    }
+                });
+        }
+        Ok((child.wait()?, verdict))
+    });
+    let (status, verdict) = match ran {
+        Ok(r) => r,
+        Err(e) => return refuse(&e.to_string()),
+    };
+    if verdict
+        .split_whitespace()
+        .any(|w| w == "reason=no-test-entry")
+    {
+        println!("work test: this repository declares no test suite — nothing was tested, and that is not a pass");
+    }
+    let code = status
+        .code()
+        .unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
+    if code == 0 && !verdict.starts_with("VERDICT GREEN ") {
+        eprintln!("work test: testenv exited 0 without a green verdict");
+        return CANNOT_TELL;
+    }
+    code
+}
+
 /// `work test [cargo test args]`: `work::test_plan`'s commands, each under the worktree's test
-/// sandbox. The first that fails ends the run with its code.
+/// sandbox. The first that fails ends the run with its code. Without a sandbox, [`suite_test`].
 fn test(args: &[String]) -> i32 {
     use std::sync::mpsc::RecvTimeoutError;
     let refuse = |id: R, vars: &[(&str, &str)]| {
         eprintln!("{}", refusal(id, "test", vars));
         REFUSED
     };
+    // The door puts a box's own words after this flag: none of them may reach cargo on the host.
+    if let [first, rest @ ..] = args {
+        if first == "--confined" {
+            return match rest {
+                [] => suite_run(true),
+                _ => refuse_narrowing(rest),
+            };
+        }
+    }
     let Some(root) = git_line(&["rev-parse", "--show-toplevel"]) else {
         return refuse(R::TestWorktree, &[]);
     };
+    if !std::path::Path::new(&root).join(TEST_RUNNER).is_file() {
+        return suite_test(args);
+    }
     let hang = match work::compile_hang_guard(spira_config::process::cfg) {
         Ok(h) => h,
         Err(e) => return refuse(R::TestDeadline, &[("err", &e)]),
@@ -852,7 +976,7 @@ fn test(args: &[String]) -> i32 {
             &[("err", &format!("{}: {e}", config.display()))],
         );
     }
-    let runner = root.join("tools/test-sandbox/runner");
+    let runner = root.join(TEST_RUNNER);
     let mut check = check_of(args, &members).and_then(|c| RowCompile::begin(Some(&c)));
     let per_command_row = check.is_none();
     let wrapper = members.iter().any(|m| m.test_wrapper).then(|| {
