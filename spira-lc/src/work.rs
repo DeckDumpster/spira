@@ -2366,18 +2366,28 @@ fn cmd_blocked(host: &Host, bead_id: &str, args: &[String]) -> (i32, String) {
             )
         }
     };
-    if let Err(e) = sent {
-        return (REFUSED, format!("refused: work blocked: the question could not be delivered, so no hold was applied: {e}"));
-    }
+    let said = match sent {
+        Ok(said) => said,
+        Err(e) => return (REFUSED, format!("refused: work blocked: the question could not be delivered, so no hold was applied: {e}")),
+    };
     let hold = BeadEventKind::Hold {
         kind: HoldKind::Ask,
         cause: HoldCause::OperatorQuestion,
         detail: Some(question.clone()),
     };
     match apply_ask_hold(host, bead_id, &actor, hold) {
-        (0, _) => (0, format!("ask filed; hold applied for {bead_id}")),
+        (0, _) => (0, format!("{}ask filed; hold applied for {bead_id}", mail_said(&said))),
         (code, e) => (code, format!("the question WAS delivered (do not ask again), but the ask hold on {bead_id} was not applied: {e}")),
     }
+}
+
+/// What mail printed beside a delivered question (the rulings it found), ahead of the result line.
+fn mail_said(said: &str) -> String {
+    let said = said.trim();
+    if said.is_empty() {
+        return String::new();
+    }
+    format!("{said}\n")
 }
 
 /// `work sheet -`: Skuld's one answer. Ready hands this same item to the builders, with the

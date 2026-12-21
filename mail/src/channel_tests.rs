@@ -32,6 +32,7 @@ fn env(root: &Path) -> Env {
         repeat_considered: None,
         operator_considered: Some("operator mailbox under test".into()),
         statute_guards: String::new(),
+        statute_dir: std::path::PathBuf::new(),
         statute_considered: None,
         allow_blocking: false,
         bead_id: None,

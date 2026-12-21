@@ -74,6 +74,7 @@ impl Inputs for Mailed {
             operator_actor: "operator".into(),
             run_dir: root.join("run"),
             statute_guards: home.join("statute-guards").display().to_string(),
+            statute_dir: Default::default(),
             home,
             mail_from: None,
             lint_considered: None,
