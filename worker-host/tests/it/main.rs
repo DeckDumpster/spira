@@ -15,7 +15,6 @@ mod bead_sweep;
 mod flow_watch;
 mod hold_sweep;
 mod intake;
-mod off_box;
 mod overrides;
 mod pending;
 mod reconcile;

@@ -1,0 +1,5 @@
+# The value is when the snapshot was staged: any time long past is past the bound.
+samples = [
+    { series = 'spira_lc_snapshot_staged_since', value = 1, age = 40 },
+    { series = 'spira_lc_snapshot_staged_bound_seconds', value = 3600, age = 40 },
+]

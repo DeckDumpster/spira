@@ -10,6 +10,7 @@ use runtime::ports::Clock;
 use spira_otel::metrics::{MetricsSink, Point};
 use state_store_sqlite::durability::dolt;
 use state_store_sqlite::durability::put::{Dest, PutNew, S3Creds, Uploader, MAX_PUT_BYTES};
+use state_store_sqlite::durability::revlog::{REVLOG, SNAPSHOT};
 use state_store_sqlite::durability::ship::{self, ShipConfig, Shipper, Snapshotter};
 use state_store_sqlite::SqliteBackend;
 use watcher_pure::off_box::cycle_s;
@@ -19,13 +20,20 @@ use crate::{CANNOT_TELL, REFUSED};
 pub const GAUGE: &str = "spira_lc_ship_oldest_unshipped_seconds";
 const SINCE_GAUGE: &str = "spira_lc_unshipped_since";
 const BOUND_GAUGE: &str = "spira_lc_unshipped_bound_seconds";
+const REFUSED_GAUGE: &str = "spira_lc_upload_refused";
+const REFUSED_BOUND_GAUGE: &str = "spira_lc_unshipped_refused_bound_seconds";
+const SNAPSHOT_SINCE_GAUGE: &str = "spira_lc_snapshot_staged_since";
+const SNAPSHOT_BOUND_GAUGE: &str = "spira_lc_snapshot_staged_bound_seconds";
 const MAX_MAINS: usize = 10_000;
+const LAST_DRAIN: &str = "last-drain.json";
 
 pub struct Shipping {
     pub shipper: Shipper,
     pub snapshotter: Snapshotter,
     pub every: Duration,
     bound_s: u64,
+    refused_bound_s: u64,
+    snapshot_bound_s: u64,
     published: Arc<Published>,
 }
 
@@ -237,6 +245,8 @@ fn staging(
         shipper,
         every: Duration::from_secs(every),
         bound_s: cycle_s(max_age_secs, every),
+        refused_bound_s: max_age_secs,
+        snapshot_bound_s: snapshot_secs,
     })
 }
 
@@ -252,8 +262,34 @@ pub fn status_json(head: u64, waiting: Option<Option<(u64, u64)>>) -> serde_json
     said
 }
 
+/// Whether the last drain of runs was refused. `lc.ship` records each drain in
+/// `<ship dir>/last-drain.json`; none yet is none refused.
+fn upload_refused(dir: &Path) -> Result<bool, String> {
+    let path = dir.join(LAST_DRAIN);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let drain: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(drain["kind"] == REVLOG && drain["error"].is_string())
+}
+
+/// When the oldest snapshot still staged was written, in epoch seconds; 0 with none staged.
+fn oldest_snapshot_s(dir: &Path) -> Result<f64, String> {
+    let staged = dir.join("queue").join(SNAPSHOT);
+    let oldest = ship::names(&runtime::ports::RealFs, &staged)?
+        .iter()
+        .filter_map(|n| std::fs::metadata(staged.join(n)).ok()?.modified().ok())
+        .filter_map(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .min();
+    Ok(oldest.map_or(0.0, |d| d.as_secs_f64()))
+}
+
 /// One shipper tick as lc-serve runs it. It pushes when the oldest unshipped revision began
-/// waiting (0: none) and the bound on that wait, both or, unable to say, neither.
+/// waiting (0: none) and the bound on that wait, both or, unable to say, neither; then whether
+/// the last upload was refused and when the oldest staged snapshot was written, with their bounds.
 pub fn tick(s: &mut Shipping, metrics: &MetricsSink) {
     let oldest = match s.shipper.tick() {
         Ok(t) => {
@@ -277,6 +313,20 @@ pub fn tick(s: &mut Shipping, metrics: &MetricsSink) {
         let since_ms = waiting.map_or(0, |(_, since)| since);
         points.push(gauge(SINCE_GAUGE, since_ms as f64 / 1_000.0));
         points.push(gauge(BOUND_GAUGE, s.bound_s as f64));
+    }
+    match upload_refused(s.shipper.dir()) {
+        Ok(refused) => {
+            points.push(gauge(REFUSED_GAUGE, f64::from(u8::from(refused))));
+            points.push(gauge(REFUSED_BOUND_GAUGE, s.refused_bound_s as f64));
+        }
+        Err(e) => eprintln!("spira-lc serve: ship: {e}"),
+    }
+    match oldest_snapshot_s(s.shipper.dir()) {
+        Ok(since) => {
+            points.push(gauge(SNAPSHOT_SINCE_GAUGE, since));
+            points.push(gauge(SNAPSHOT_BOUND_GAUGE, s.snapshot_bound_s as f64));
+        }
+        Err(e) => eprintln!("spira-lc serve: ship: {e}"),
     }
     metrics.push(&points, &[]);
 }
@@ -779,6 +829,29 @@ pub(crate) mod tests {
     fn pushed(s: &mut Shipping) -> std::collections::BTreeMap<String, f64> {
         let ((), got) = spira_otel::metrics::fixture::capture(|sink| tick(s, sink));
         got.into_iter().map(|p| (p.name, p.value)).collect()
+    }
+
+    #[test_id(tq7v2md)]
+    #[test]
+    fn only_a_refused_run_upload_is_told_and_a_staged_snapshot_by_its_age() {
+        let dir = TempDir::new("lc-ship-facts");
+        let said = |text: &str| {
+            std::fs::write(dir.path().join(LAST_DRAIN), text).unwrap();
+            upload_refused(dir.path())
+        };
+        assert_eq!(upload_refused(dir.path()), Ok(false));
+        assert_eq!(said(r#"{"kind":"revlog","error":"403"}"#), Ok(true));
+        assert_eq!(said(r#"{"kind":"snapshot","error":"403"}"#), Ok(false));
+        assert_eq!(said(r#"{"kind":"revlog","error":null}"#), Ok(false));
+        assert!(said("torn").is_err());
+
+        assert_eq!(oldest_snapshot_s(dir.path()), Ok(0.0));
+        let staged = dir.path().join("queue").join(SNAPSHOT);
+        std::fs::create_dir_all(&staged).unwrap();
+        let file = std::fs::File::create(staged.join("snap-1")).unwrap();
+        file.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(700))
+            .unwrap();
+        assert_eq!(oldest_snapshot_s(dir.path()), Ok(700.0));
     }
 
     #[test_id(tni32sc)]
