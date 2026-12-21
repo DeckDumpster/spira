@@ -1315,16 +1315,19 @@ fn drill_all(args: &Args, stage: &Stage, stacks: &[Stack]) -> Vec<(String, Outco
                 };
                 let mut second = Vec::new();
                 let ran = drill_stack(args, stage, stacks.len() + index, &again, &mut second);
-                for (uid, outcome) in second {
-                    if let Some(first) = results.iter_mut().find(|(u, _)| *u == uid) {
-                        first.1 = outcome;
-                    }
-                }
+                // A rule the rerun did not reach was fired once only: no verdict, never a pass.
                 if let Err(why) = ran {
                     for (_, outcome) in results.iter_mut() {
                         if let Outcome::PostLost(first) = outcome {
-                            *first = format!("{first}\nthe second run on a fresh stack: {why}");
+                            *outcome = Outcome::CouldNotRun(format!(
+                                "it could not be fired again on a fresh stack: {why}\nthe first run: {first}"
+                            ));
                         }
+                    }
+                }
+                for (uid, outcome) in second {
+                    if let Some(first) = results.iter_mut().find(|(u, _)| *u == uid) {
+                        first.1 = outcome;
                     }
                 }
             }

@@ -1763,7 +1763,7 @@ fence_unjudged=""
 fence_res="$HOME/round-work/.runtime/spira/batch-results"
 # A fence's verdict lines go ahead of its head, which its containers' logs can fill.
 fence_excerpt() {
-    grep -E '^alert-drill: (red|could not run)|^fence:|could not run' "$1" | head -n 40
+    grep -E '^alert-drill: (red|could not run)|^fence:|could not run|fired, its post was lost' "$1" | head -n 40
     head -40 "$1"
 }
 fence_run() {
@@ -1791,6 +1791,8 @@ fence_run() {
         phase_failed "fence-$name" "$frc"
         cp ~/round-fence-"$name".out "$fence_res/fence-$name.out"
         echo "red $(date +%s) $(( $(date +%s) - t0 )) - - - $frc" > "$fence_res/fence-$name.result"
+    elif grep 'fired, its post was lost' ~/round-fence-"$name".out >&2; then
+        cp ~/round-fence-"$name".out "$fence_res/fence-$name.out"
     fi
 }
 phase fences
@@ -9803,6 +9805,7 @@ mod tests {
         for (rc, verdict) in [
             (75, "alert-drill: could not run: r: why"),
             (1, "alert-drill: red: r: did not fire"),
+            (0, "alert-drill: r: fired, its post was lost: why"),
         ] {
             let home = TempDir::new();
             fs::create_dir_all(home.path().join("round-work")).unwrap();

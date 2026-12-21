@@ -4,7 +4,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::process::{Command, Stdio};
 use std::time::Duration;
-use testkit::TempDir;
+use testkit::{ChildGuard, TempDir};
 
 /// Posts arriving while the receiver is not scheduled, as on a loaded host, are all taken. The
 /// receiver is stopped, so that they are all waiting on it at once whatever the host is doing.
@@ -20,12 +20,8 @@ fn posts_that_arrive_together_are_all_taken_and_each_stays_one_whole_line() {
         .args([&written, &binary])
         .status();
     assert!(copied.unwrap().success());
-    let mut child = Command::new(&binary)
-        .arg("0")
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+    let mut child = ChildGuard::spawn(Command::new(&binary).arg("0").stderr(Stdio::piped()));
+    let mut lines = BufReader::new(child.pipes().1.unwrap()).lines();
     let first = lines.next().unwrap().unwrap();
     let port = first.strip_prefix("listening ").unwrap().parse().unwrap();
     let address = SocketAddr::from(([127, 0, 0, 1], port));
@@ -63,8 +59,6 @@ fn posts_that_arrive_together_are_all_taken_and_each_stays_one_whole_line() {
         }
     });
     let heard = reader.join().unwrap();
-    child.kill().unwrap();
-    child.wait().unwrap();
     let whole: Vec<String> = bodies.iter().map(|b| format!("/hook {b}")).collect(); // not a path: a request path
     assert!(heard == whole, "{} lines heard", heard.len());
 }

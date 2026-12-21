@@ -195,6 +195,7 @@ run)
         done
     fi
     if [ -p "${STUB_RUN_HELD:-}" ]; then echo "$name" > "$STUB_RUN_HELD"; read -r _ < "$STUB_RUN_HELD.release"; fi
+    if [ -n "${STUB_NO_SECOND_STACK:-}" ] && [ "$network" = none ] && ls "$STUB_DRILL"/lost-* >/dev/null 2>&1; then echo "stub: no second stack" >&2; exit 125; fi
     exec 8>"$state/$name"   # an exit after `rm` must not bring the container back
     echo running >&8
     case "$network" in container:*) mkdir -p "$state/../netns"; echo "${network#container:}" > "$state/../netns/$name" ;; esac
@@ -2081,6 +2082,23 @@ fn a_rule_whose_post_is_lost_twice_is_neither_red_nor_unjudged_and_both_errors_a
         line.starts_with("fence: alert-drill checked 2 rules: spira-alert-path-alive ")
             && line.ends_with(", spira-concierge-reading fired, post lost"),
         "{line}"
+    );
+    rig.assert_nothing_left();
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tjz3t7x)]
+#[test]
+fn a_rule_whose_post_was_lost_and_cannot_be_fired_again_could_not_run_and_does_not_pass() {
+    let mut rig = drill_rig(Backend::Podman);
+    rig.set("STUB_LOST", "spira-concierge-reading");
+    rig.set("STUB_NO_SECOND_STACK", "1");
+    rig.commit(&format!("{ALERTING}/outside-monitor.yaml"));
+    let (rc, out) = rig.grafana(&["--base", "HEAD~1", "--drill-timeout", "10"]);
+    assert_eq!(rc, 75, "{out}");
+    assert!(
+        out.contains("could not run: spira-concierge-reading: it could not be fired again"),
+        "{out}"
     );
     rig.assert_nothing_left();
 }
