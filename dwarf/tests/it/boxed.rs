@@ -641,9 +641,14 @@ impl Rig {
         let dir = self.root.join("complete");
         std::fs::create_dir_all(&dir).unwrap();
         let socket = self.door.path().display().to_string();
+        let registry = self.root.join("test-registry.sqlite").display().to_string();
         let complete = spira_config::process::fixture_toml(
             &dir,
-            &[("SPIRA_ID_PREFIX", "sp"), ("SPIRA_LC_SOCKET", &socket)],
+            &[
+                ("SPIRA_ID_PREFIX", "sp"),
+                ("SPIRA_LC_SOCKET", &socket),
+                ("SPIRA_TEST_REGISTRY_PATH", &registry),
+            ],
         );
         let mut toml = std::fs::read_to_string(complete).unwrap();
         toml.push_str(&format!(
