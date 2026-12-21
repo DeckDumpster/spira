@@ -11,6 +11,7 @@ mod deploy_faults;
 mod drift;
 pub mod landing;
 mod landing_waiting;
+mod lanes;
 mod leftovers;
 mod liveness;
 mod pr_unopened;
