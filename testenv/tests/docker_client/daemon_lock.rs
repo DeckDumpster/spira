@@ -46,6 +46,8 @@ fn a_tier_needing_docker_rootless_waits_for_the_daemons_holder_and_then_runs() {
         pids_limit: None,
         ends_itself: false,
         offline: false,
+        rootfs: false,
+        tmpfs: Vec::new(),
     };
     let vm = RoundVm {
         round_vm: Ok(dir.join("round-vm")),

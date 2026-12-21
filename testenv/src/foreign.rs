@@ -1122,6 +1122,8 @@ impl TierRun<'_> {
             pids_limit: Some(self.pids_limit),
             ends_itself: true,
             offline: self.isolated.is_some(),
+            rootfs: false,
+            tmpfs: Vec::new(),
         };
         running.log(&req.output);
         if req.offline {
@@ -1223,6 +1225,8 @@ impl TierRun<'_> {
             pids_limit: Some(self.pids_limit),
             ends_itself: false,
             offline: false,
+            rootfs: false,
+            tmpfs: Vec::new(),
         };
         running.log(&req.output);
         running.step("host");

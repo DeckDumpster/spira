@@ -89,6 +89,7 @@ pub mod locate;
 pub mod mark;
 mod test_daemon;
 pub mod tool_usage;
+pub mod toolbox;
 pub use nonwork_pure as nonwork;
 pub mod kept_suspects;
 pub mod launch;

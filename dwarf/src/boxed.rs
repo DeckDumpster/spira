@@ -561,12 +561,18 @@ impl Prepared {
         lay_rootfs(&root, &mounts)?;
         lay_etc(&root, &self.bx)?;
 
-        self.door = Some(door(spec, &self.bx, self.tree.clone(), host.work.clone())?);
+        self.door = Some(door(
+            spec,
+            &self.bx,
+            self.tree.clone(),
+            host.work.clone(),
+            toolbox(&host),
+        )?);
         let (relays, listen, hosts) = relays(&self.bx)?;
         self.relays = Some(relays);
         put(&root.join("etc/hosts"), &hosts)?;
 
-        let inside = inside(spec, &self.bx, &host, listen);
+        let inside = inside(spec, &self.bx, &host, &self.tree, listen);
         let inside = serde_json::to_string(&inside).map_err(|e| e.to_string())?;
         put(&state.join("status/box.json"), &inside)?;
         self.args = engine_args(&self.bx.bead, mounts, &root)?;
@@ -640,6 +646,7 @@ struct HostTools {
     env_bin: PathBuf,
     work: PathBuf,
     registry: PathBuf,
+    toml_registry: Option<PathBuf>,
 }
 
 impl HostTools {
@@ -663,6 +670,7 @@ impl HostTools {
             .map(PathBuf::from)
             .ok_or_else(|| format!("{} is unset: no config registry", env_names::RELEASE))?;
         let registry = release.join("spira/conf.d");
+        let toml_registry = Some(release.join("spira/conf.toml.d")).filter(|r| r.is_dir());
         if !registry.is_dir() {
             return Err(format!("{} holds no config registry", registry.display()));
         }
@@ -673,6 +681,7 @@ impl HostTools {
             env_bin: PathBuf::from(spira_config::spira_env_bin(home)),
             work,
             registry,
+            toml_registry,
         })
     }
 }
@@ -740,6 +749,9 @@ fn mounts(tree: &Tree, bx: &BoxSpec, host: &HostTools) -> Result<Mounts, String>
     m.add(&bx.state.join("status"), STATUS, "rw");
     m.add(&bx.state.join("mail"), MAIL, "rw");
     m.add(&host.registry, &format!("{RELEASE}/spira/conf.d"), "ro");
+    if let Some(r) = &host.toml_registry {
+        m.add(r, &format!("{RELEASE}/spira/conf.toml.d"), "ro");
+    }
     m.add(&host.work, BIN_WORK, "ro");
     m.add(&bx.init, INIT, "ro");
     shim_shells(&mut m, &bx.init)?;
@@ -939,6 +951,7 @@ fn door(
     bx: &BoxSpec,
     tree: Tree,
     work: PathBuf,
+    toolbox: spira_config::toolbox::Toolbox,
 ) -> Result<SessionDoor, String> {
     let need = |k: &str| {
         spec.env
@@ -951,6 +964,10 @@ fn door(
     let prefix = bx.id_prefix.clone();
     let state = bx.state.clone();
     let mut env = spec.env.clone();
+    env.insert(
+        system_paths::boxed::TOOLBOX_ENV.to_string(),
+        toolbox.to_json(),
+    );
     // The container engine of the confined runner is the host user's own, not the session's.
     for key in ["HOME", "XDG_RUNTIME_DIR"] {
         if let Ok(v) = std::env::var(key) {
@@ -1019,8 +1036,56 @@ fn door(
     )
 }
 
+/// The box's own toolchain, for the checks that run beside it where the repository declares no image.
+fn toolbox(host: &HostTools) -> spira_config::toolbox::Toolbox {
+    use system_paths::{ETC_ALTERNATIVES, ETC_SSL, NIX, USR};
+    let cargo_home = format!("{}/.cargo", system_paths::TMP);
+    let dirs = [
+        Path::new(USR),
+        Path::new(NIX),
+        Path::new(ETC_ALTERNATIVES),
+        Path::new(ETC_SSL),
+        &host.cargo_bin,
+        &host.rustup,
+        &host.env_bin,
+    ];
+    let path = [
+        shown(&host.env_bin),
+        system_paths::SYSTEM_PATH_MIN.to_string(),
+        shown(&host.cargo_bin),
+    ]
+    .join(":");
+    spira_config::toolbox::Toolbox {
+        dirs: dirs
+            .iter()
+            .filter(|d| d.is_dir())
+            .map(|d| d.to_path_buf())
+            .collect(),
+        mounts: Some(&host.cargo_registry)
+            .filter(|r| r.is_dir())
+            .map(|r| (r.clone(), format!("{cargo_home}/registry")))
+            .into_iter()
+            .collect(),
+        env: [
+            ("PATH", path),
+            ("HOME", system_paths::TMP.to_string()),
+            ("TMPDIR", system_paths::TMP.to_string()),
+            ("RUSTUP_HOME", shown(&host.rustup)),
+            ("CARGO_HOME", cargo_home.clone()),
+        ]
+        .map(|(k, v)| (k.to_string(), v))
+        .to_vec(),
+    }
+}
+
 /// The environments: the commands', and the tool's, which alone names the sign-in.
-fn inside(spec: &SessionSpec, bx: &BoxSpec, host: &HostTools, listen: Listen) -> Inside {
+fn inside(
+    spec: &SessionSpec,
+    bx: &BoxSpec,
+    host: &HostTools,
+    tree: &Tree,
+    listen: Listen,
+) -> Inside {
     let path = [
         BIN.to_string(),
         shown(&host.env_bin),
@@ -1044,6 +1109,20 @@ fn inside(spec: &SessionSpec, bx: &BoxSpec, host: &HostTools, listen: Listen) ->
     .iter()
     .filter_map(|k| Some((k.to_string(), spec.env.get(*k)?.clone())))
     .collect();
+    let reg = spira_config::repos::Registry::from_env_checkout(
+        spec.env.clone().into_iter().collect(),
+        tree.common.parent().unwrap_or(&tree.common),
+    );
+    if let Some(land) = spira_config::repos::landref(
+        &reg,
+        &tree
+            .common
+            .parent()
+            .unwrap_or(&tree.common)
+            .to_string_lossy(),
+    ) {
+        common.insert(system_paths::boxed::LANDREF_ENV.to_string(), land);
+    }
     for (k, v) in [
         ("PATH", path.as_str()),
         ("HOME", HOME),

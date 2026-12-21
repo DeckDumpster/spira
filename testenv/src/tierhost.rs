@@ -178,6 +178,8 @@ mod tests {
             pids_limit: None,
             ends_itself: false,
             offline: false,
+            rootfs: false,
+            tmpfs: Vec::new(),
         }
     }
 
