@@ -55,6 +55,12 @@ fn owing(ids: &[&str]) -> Kept {
     unjudged(&observed(&Kept::default(), on("base0", ids)), "B1").carry
 }
 
+/// `ids` owing after their solo trial went unjudged too: the free members' turn.
+fn free_turn(ids: &[&str]) -> Kept {
+    let trial = observed(&owing(ids), on("base0s", ids));
+    unjudged(&trial, "B1s").carry
+}
+
 fn cut_of(d: &Decision<Kept>) -> Vec<String> {
     if !names(d).contains(&ASSEMBLE.to_string()) {
         return vec![];
@@ -118,27 +124,36 @@ fn a_round_judged_environment_owes_no_solo_trial_and_its_members_are_cut_togethe
 #[test]
 fn a_round_with_a_red_nobody_judged_still_owes_the_solo_trial_whatever_else_was_judged() {
     let d = observed(&owing(&["a", "b"]), on("base0", &["a", "b", "c"]));
-    assert_eq!(cut_of(&d), ["c"]);
-    assert_eq!(tag_of(&d, "a"), "unjudged-solo");
+    assert_eq!(cut_of(&d), ["a"]);
     assert_eq!(tag_of(&d, "b"), "unjudged-solo");
+    assert_eq!(tag_of(&d, "c"), "solo-round");
 }
 
 #[test_id(tm2l40y)]
 #[test]
-fn free_members_are_cut_first_and_the_owing_one_is_told_why() {
-    let d = observed(&owing(&["a"]), on("base0", &["a", "b", "c"]));
+fn the_cut_after_an_unjudged_round_is_the_owing_one_alone_and_the_free_are_told_why() {
+    let d = observed(&owing(&["a"]), on("base1", &["a", "b", "c"]));
+    assert_eq!(cut_of(&d), ["a"]);
+    assert!(noted(&d)["b"].contains("a alone"), "{:?}", noted(&d));
+    assert_eq!(tag_of(&d, "c"), "solo-round");
+    assert!(!alarmed(&d), "{:?}", names(&d));
+}
+
+#[test_id(tf0jg6j)]
+#[test]
+fn after_an_unjudged_solo_trial_the_free_members_are_cut_and_the_owing_one_is_told_why() {
+    let d = observed(&free_turn(&["a"]), on("base0", &["a", "b", "c"]));
     assert_eq!(cut_of(&d), ["b", "c"]);
     assert_eq!(tag_of(&d, "a"), "unjudged-solo");
     let line = &noted(&d)["a"];
-    assert!(line.contains("B1"), "{line}");
+    assert!(line.contains("B1s"), "{line}");
     assert!(line.contains("a green round at this tip, or a new commit"), "{line}");
-    assert!(!alarmed(&d), "{:?}", names(&d));
 }
 
 #[test_id(t599npl)]
 #[test]
 fn the_solo_cut_follows_a_free_one_and_the_mark_survives_a_landing() {
-    let free = observed(&owing(&["a"]), on("base0", &["a", "b", "c"]));
+    let free = observed(&free_turn(&["a"]), on("base0", &["a", "b", "c"]));
     let d = observed(&landed(&free, "B2"), on("base1", &["a", "d"]));
     assert_eq!(cut_of(&d), ["a"]);
     assert_eq!(tag_of(&d, "d"), "solo-round");
@@ -148,7 +163,7 @@ fn the_solo_cut_follows_a_free_one_and_the_mark_survives_a_landing() {
 #[test_id(ttwilxl)]
 #[test]
 fn a_refused_solo_cut_blocks_nothing() {
-    let free = observed(&owing(&["a"]), on("base0", &["a", "b", "c"]));
+    let free = observed(&free_turn(&["a"]), on("base0", &["a", "b", "c"]));
     let d = observed(&emptied(&free, "B2"), on("base0", &["a", "d"]));
     assert_eq!(cut_of(&d), ["d"]);
     assert!(!alarmed(&d), "{:?}", names(&d));
@@ -201,57 +216,65 @@ fn when_neither_side_can_be_cut_the_alarm_offers_the_recut() {
 #[test]
 fn every_member_of_a_larger_round_is_tried_alone_in_turn() {
     let first = observed(&owing(&["a", "b"]), on("base0", &["a", "b", "c"]));
-    assert_eq!(cut_of(&first), ["c"]);
-    let second = observed(&landed(&first, "B2"), on("base1", &["a", "b", "d"]));
-    assert_eq!(cut_of(&second), ["a"]);
+    assert_eq!(cut_of(&first), ["a"]);
+    let second = observed(&landed(&first, "B2"), on("base1", &["b", "c"]));
+    assert_eq!(cut_of(&second), ["c"]);
     let third = observed(&landed(&second, "B3"), on("base2", &["b", "d"]));
-    assert_eq!(cut_of(&third), ["d"]);
-    let fourth = observed(&landed(&third, "B4"), on("base3", &["b"]));
-    assert_eq!(cut_of(&fourth), ["b"]);
+    assert_eq!(cut_of(&third), ["b"]);
 }
 
 #[test_id(tdo5so6)]
 #[test]
-fn a_second_unjudged_round_gives_the_free_members_the_turn_again() {
-    let of_c = observed(&owing(&["a"]), on("base0", &["a", "c"]));
+fn a_second_unjudged_round_does_not_put_the_owed_member_off_again() {
+    let of_c = observed(&free_turn(&["a"]), on("base0", &["a", "c"]));
     assert_eq!(cut_of(&of_c), ["c"]);
-    let both = unjudged(&of_c, "B2").carry;
-    let d = observed(&both, on("base0", &["a", "c", "d"]));
-    assert_eq!(cut_of(&d), ["d"]);
-    let next = observed(&landed(&d, "B3"), on("base1", &["a", "c", "e"]));
-    assert_eq!(cut_of(&next), ["a"]);
+    let d = observed(&unjudged(&of_c, "B2").carry, on("base1", &["a", "c", "e"]));
+    assert_eq!(cut_of(&d), ["a"]);
+}
+
+#[test_id(tmk0tkw)]
+#[test]
+fn an_unjudged_solo_trial_does_not_put_its_member_ahead_of_another_owing_one() {
+    let first = observed(&owing(&["a", "b"]), on("base0", &["a", "b"]));
+    assert_eq!(cut_of(&first), ["a"]);
+    let free = observed(&unjudged(&first, "B2").carry, on("base1", &["a", "b", "c"]));
+    assert_eq!(cut_of(&free), ["c"]);
+    let d = observed(&landed(&free, "B3"), on("base2", &["a", "b", "e"]));
+    assert_eq!(cut_of(&d), ["b"]);
 }
 
 #[test_id(twhza09)]
 #[test]
-fn a_solo_cut_that_opens_no_round_passes_the_turn() {
-    let free = observed(&owing(&["a"]), on("base0", &["a", "b"]));
-    let solo = observed(&landed(&free, "B2"), on("base1", &["a", "d"]));
-    assert_eq!(cut_of(&solo), ["a"]);
-    let merged = Assembled {
-        merged: members(&["a"]),
-        wt: "wt0".into(),
-        base: "base1".into(),
-        ..Assembled::default()
-    };
-    let asked = reply(&solo, ASSEMBLE, ok(&merged));
-    let refused = reply(&asked, ROUND_OPEN, failed("queue round open refused"));
-    let after = observed(&refused.carry, on("base1", &["a", "d"]));
-    let after = if cut_of(&after).is_empty() {
-        observed(&after.carry, on("base1", &["a", "d"]))
-    } else {
-        after
-    };
-    assert_eq!(cut_of(&after), ["d"]);
+fn a_solo_cut_that_opens_no_round_waits_one_free_round_and_yields_to_another_owing_member() {
+    for (ids, next) in [(vec!["a"], "a"), (vec!["a", "f"], "f")] {
+        let mut pool = ids.clone();
+        pool.push("d");
+        let solo = observed(&owing(&ids), on("base0f", &pool));
+        assert_eq!(cut_of(&solo), ["a"]);
+        let merged = Assembled {
+            merged: members(&["a"]),
+            wt: "wt0".into(),
+            base: "base0f".into(),
+            ..Assembled::default()
+        };
+        let asked = reply(&solo, ASSEMBLE, ok(&merged));
+        let refused = reply(&asked, ROUND_OPEN, failed("queue round open refused"));
+        let mut free = observed(&refused.carry, on("base1", &pool));
+        if cut_of(&free).is_empty() {
+            free = observed(&free.carry, on("base1", &pool));
+        }
+        assert_eq!(cut_of(&free), ["d"]);
+        let d = observed(&landed(&free, "B3"), on("base2", &pool));
+        assert_eq!(cut_of(&d), [next]);
+    }
 }
 
 #[test_id(t1ztxhg)]
 #[test]
 fn a_free_base_fix_goes_ahead_of_the_solo_cut() {
-    let free = observed(&owing(&["a"]), on("base0", &["a", "b"]));
     let mut repo = on("base1", &["a", "f"]);
     repo.pool[1].base_fix = true;
-    assert_eq!(cut_of(&observed(&landed(&free, "B2"), repo)), ["f"]);
+    assert_eq!(cut_of(&observed(&owing(&["a"]), repo)), ["f"]);
 }
 
 #[test_id(tgptynh)]
@@ -267,7 +290,7 @@ fn a_new_tip_readmits_the_member() {
 #[test_id(tx0ite3)]
 #[test]
 fn a_green_round_at_the_tip_readmits_the_member() {
-    let free = observed(&owing(&["a"]), on("base0", &["a", "c"]));
+    let free = observed(&free_turn(&["a"]), on("base0", &["a", "c"]));
     let solo = observed(&landed(&free, "B2"), on("base1", &["a"]));
     let kept = green_unlanded(&solo, "B3");
     let d = observed(&kept, on("base1", &["a", "b"]));
@@ -279,7 +302,8 @@ fn a_green_round_at_the_tip_readmits_the_member() {
 fn an_absence_from_the_pool_does_not_lift_the_mark() {
     let away = observed(&owing(&["a"]), on("base1", &[]));
     let d = observed(&away.carry, on("base1", &["a", "b"]));
-    assert_eq!(cut_of(&d), ["b"]);
+    assert_eq!(cut_of(&d), ["a"]);
+    assert_eq!(tag_of(&d, "b"), "solo-round");
 }
 
 #[test_id(tycfc8n)]
@@ -296,13 +320,14 @@ fn a_marked_branch_that_moved_or_is_gone_lifts_the_mark_while_the_member_is_away
     repo.marked_tips = [("a".to_string(), Some("tip-a".to_string()))].into();
     let away = observed(&owing(&["a"]), repo);
     let d = observed(&away.carry, on("base1", &["a", "b"]));
-    assert_eq!(cut_of(&d), ["b"]);
+    assert_eq!(cut_of(&d), ["a"]);
+    assert_eq!(tag_of(&d, "b"), "solo-round");
 }
 
 #[test_id(tdyshw7)]
 #[test]
 fn free_members_whose_own_cut_is_held_are_not_told_the_next_cut_takes_them() {
-    let free = observed(&owing(&["a"]), on("base0", &["a", "c"]));
+    let free = observed(&free_turn(&["a"]), on("base0", &["a", "c"]));
     let merged_nothing = Assembled {
         wt: "wt0".into(),
         base: "base0".into(),
@@ -321,7 +346,7 @@ fn stacked_solo() -> Decision<Kept> {
         max_open: 2,
         ..Policy::default()
     };
-    let free = observed(&owing(&["a"]), on("base0", &["a", "c"]));
+    let free = observed(&free_turn(&["a"]), on("base0", &["a", "c"]));
     let mut below = certifying(&free, "B2");
     below.carry.repos.get_mut(R).unwrap().head = "h1".into();
     let repo = Repo {
@@ -361,7 +386,7 @@ fn a_solo_round_held_green_over_a_round_below_readmits_its_member() {
 #[test_id(tw3yxod)]
 #[test]
 fn a_solo_round_the_queue_lists_green_readmits_its_member() {
-    let free = observed(&owing(&["a"]), on("base0", &["a", "c"]));
+    let free = observed(&free_turn(&["a"]), on("base0", &["a", "c"]));
     let solo = observed(&landed(&free, "B2"), on("base1", &["a"]));
     let kept = certifying(&solo, "B3");
     let repo = Repo {
@@ -407,4 +432,16 @@ fn an_adopted_green_round_at_the_tip_readmits_its_member() {
     let d = observed(&kept, repo);
     assert_eq!(state_of(&d.carry), State::Landing);
     assert!(rc(&d.carry).owing.is_empty());
+}
+
+#[test_id(t1j2ofn)]
+#[test]
+fn a_member_marked_again_keeps_the_time_it_was_first_owed() {
+    let first = owing(&["a"]);
+    let since = rc(&first).owing[0].since_ms;
+    let mut later = observed(&first, on("base1", &["a"]));
+    later.carry.carry.repos.get_mut(R).unwrap().owing[0].since_ms = since - 1;
+    let again = unjudged(&later, "B2").carry;
+    assert_eq!(rc(&again).owing[0].round, "B2");
+    assert_eq!(rc(&again).owing[0].since_ms, since - 1);
 }

@@ -927,10 +927,10 @@ pub struct RepoCarry {
     /// Round identities that ended unjudged since the repo's last landing: none is cut again.
     #[serde(default)]
     pub unjudged: Vec<Unjudged>,
-    /// Members that owe a solo trial, the earliest marked first. A landing does not clear it.
+    /// Members that owe a solo trial, next to be tried first. A landing does not clear it.
     #[serde(default)]
     pub owing: Vec<Owing>,
-    /// The next cut belongs to an owing member: a free cut was the last one asked for.
+    /// The next cut belongs to an owing member.
     #[serde(default)]
     pub owing_turn: bool,
     /// The identity a cut was last refused for, until a round is cut or the repo lands.

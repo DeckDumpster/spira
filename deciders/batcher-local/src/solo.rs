@@ -15,6 +15,9 @@ pub struct Owing {
     pub tip: String,
     /// The last round holding it that ended unjudged.
     pub round: String,
+    /// When it was first marked at this tip.
+    #[serde(default)]
+    pub since_ms: u64,
 }
 
 /// What a cut takes, if anything, and what it leaves out.
@@ -54,7 +57,7 @@ fn free_of(repo: &Repo, owing: &[Owing]) -> (Repo, Vec<cut::LeftOut>) {
     )
 }
 
-/// The owing members that could be cut alone, the earliest marked first.
+/// The owing members that could be cut alone, in the order they are owed a turn.
 fn solo_candidates(repo: &Repo, owing: &[Owing]) -> Vec<core::Member> {
     owing
         .iter()
@@ -76,19 +79,33 @@ impl Machine<'_> {
     pub fn owe_solo(&mut self) -> String {
         let batch = self.rc.batch.clone().unwrap_or_default();
         let mut said = Vec::new();
+        let solo_trial = self
+            .rc
+            .members
+            .iter()
+            .all(|(id, _)| self.rc.owing.iter().any(|o| &o.id == id));
         for (id, tip) in &self.rc.members {
             let owed = Owing {
                 id: id.clone(),
                 tip: tip.clone(),
                 round: batch.clone(),
+                since_ms: self.now_ms,
             };
             match self.rc.owing.iter_mut().find(|o| &o.id == id) {
-                Some(o) => *o = owed,
+                Some(o) => {
+                    *o = Owing {
+                        since_ms: o.since_ms,
+                        ..owed
+                    }
+                }
                 None => self.rc.owing.push(owed),
             }
             said.push(format!("{id} at {tip}"));
         }
-        self.rc.owing_turn = false;
+        // After a solo trial the turn stays where its cut left it: the others are not passed over.
+        if !solo_trial {
+            self.rc.owing_turn = true;
+        }
         format!(
             "each now owes a solo trial: {} — left out of any round with other members until a green round at this tip, or a new commit",
             said.join(", ")
@@ -106,6 +123,9 @@ impl Machine<'_> {
     /// Lifts the mark of a member whose branch tip moved or whose branch is gone. An absence from
     /// the pool alone says neither.
     pub fn lift_moved(&mut self, repo: &Repo) {
+        for o in self.rc.owing.iter_mut().filter(|o| o.since_ms == 0) {
+            o.since_ms = self.now_ms;
+        }
         self.rc.owing.retain(|o| {
             let pooled = repo.pool.iter().find(|m| m.id == o.id);
             let moved = pooled.is_some_and(|m| m.tip != o.tip);
@@ -184,6 +204,13 @@ impl Machine<'_> {
                     .map(|(err, n)| super::assemble_failed_why(err, *n));
                 if !owing.is_empty() {
                     self.rc.owing_turn = *side == Side::Free;
+                }
+                // To the back, so one whose cut never opens a round does not starve the rest.
+                if *side == Side::Solo {
+                    if let Some(i) = self.rc.owing.iter().position(|o| o.id == pool[0].id) {
+                        let tried = self.rc.owing.remove(i);
+                        self.rc.owing.push(tried);
+                    }
                 }
                 let free_could_be_made = selection
                     .as_ref()

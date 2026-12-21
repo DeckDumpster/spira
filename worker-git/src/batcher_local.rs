@@ -341,6 +341,9 @@ pub fn observe(p: &Ports, input: &str) -> Result<String, String> {
                 Some(marked_tips(&rc.owing, &tips))
             })
             .unwrap_or_default();
+        if let Some(rc) = carried.repos.get(&name) {
+            push_oldest_owed(&name, &rc.owing);
+        }
         seen.scoped_batches = units.and_then(|u| scoped_batches_in(u, &name, &carried));
         let backend_fault = std::cell::RefCell::new(None);
         seen.images_present = carried
@@ -374,6 +377,22 @@ pub fn observe(p: &Ports, input: &str) -> Result<String, String> {
     snap.rows_covered = handed.covered();
     *env.handed.lock().unwrap_or_else(|e| e.into_inner()) = None;
     json(&snap)
+}
+
+/// When the oldest solo trial still owed was first marked. A repo that owes none pushes nothing,
+/// so its series ends.
+fn push_oldest_owed(repo: &str, owing: &[bl::Owing]) {
+    let Some(since) = owing.iter().map(|o| o.since_ms).filter(|at| *at > 0).min() else {
+        return;
+    };
+    let endpoint = spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok();
+    spira_otel::metrics::sink_for(endpoint.as_deref(), "batcher").push(
+        &[spira_otel::metrics::Point::Gauge {
+            name: "spira_batcher_solo_owed_oldest_at",
+            value: since as f64 / 1e3,
+        }],
+        &[("repo", repo)],
+    );
 }
 
 /// The overrides the repo's carry can still use; the rest are removed. A repo with no carry
@@ -1874,6 +1893,7 @@ mod tests {
             id: id.into(),
             tip: "tip-1".into(),
             round: "B1".into(),
+            since_ms: 0,
         });
         let tips = [("moved", "tip-2"), ("other", "tip-3")]
             .map(|(id, tip)| (id.to_string(), tip.to_string()))

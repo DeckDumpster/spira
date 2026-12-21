@@ -366,6 +366,39 @@
           "refId": "C"
         }
       ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "oldest owed solo trial by repository",
+      "description": "Seconds since the oldest member still owing a solo trial was first marked. No series where none is owed.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_VM}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 40,
+        "w": 24,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VM}"
+          },
+          "expr": "time() - min by (repo) (last_over_time(spira_batcher_solo_owed_oldest_at[15m]))",
+          "legendFormat": "{{repo}}",
+          "refId": "A"
+        }
+      ]
     }
   ]
 }
