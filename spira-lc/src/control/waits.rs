@@ -1,5 +1,5 @@
 //! Each waiting item as a fact the alert rules judge: when its wait on an edge began, whether an
-//! unlanded prerequisite of it is moving, and how many items each repository has waiting. A round
+//! unlanded prerequisite of it is moving, and how many items and open rounds each repository has. A round
 //! closing and another item landing move a wait, so their times are recorded as they commit.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,12 +12,13 @@ use spira_otel::metrics::Series;
 use state_store::{Backend, Object, Request, Result, Txn};
 
 use super::records::LifecycleRecord;
-use super::store::{sub_request, Store};
+use super::store::{batch_key, sub_request, Store};
 use crate::keys;
 
 pub const SINCE: &str = "spira_lifecycle_wait_since";
 pub const PREREQUISITE: &str = "spira_lifecycle_prerequisite_live";
 pub const WAITS: &str = "spira_lifecycle_waits";
+pub const ROUNDS_OPEN: &str = "spira_lifecycle_rounds_open";
 
 const TO_CERTIFIED: &str = "SUBMITTED→CERTIFIED";
 const TO_DELIVERY: &str = "CERTIFIED→IN_DELIVERY";
@@ -41,6 +42,8 @@ pub struct Waits {
     pub since: BTreeMap<(String, &'static str, String), i64>,
     /// (repo, item, prerequisite) to whether the prerequisite is being worked.
     pub prerequisites: BTreeMap<(String, String, String), bool>,
+    /// Each repository's rounds not yet ended.
+    pub rounds: BTreeMap<String, usize>,
 }
 
 fn live(r: &LifecycleRecord) -> bool {
@@ -139,12 +142,17 @@ impl<B: Backend> Store<B> {
                 *start = (*start).min(ask.opened_at).max(1);
             }
         }
+        for (key, _) in self.open_batches()? {
+            if let Some((repo, _)) = batch_key(&key) {
+                *out.rounds.entry(repo.to_string()).or_default() += 1;
+            }
+        }
         Ok(out)
     }
 }
 
 /// The series of one pass: each wait, 0 once for each told last pass and gone now, each
-/// prerequisite, and every repository's count of waiting items.
+/// prerequisite, and every repository's counts of waiting items and open rounds.
 pub fn series(waits: &Waits, repos: &[String], told: &mut Told, at: SystemTime) -> Vec<Series> {
     let labels = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
         pairs
@@ -193,6 +201,8 @@ pub fn series(waits: &Waits, repos: &[String], told: &mut Told, at: SystemTime) 
     for repo in every {
         let count = items.iter().filter(|(r, _)| *r == repo).count();
         out.push(one(WAITS, count as f64, &[("repo", repo)]));
+        let open = waits.rounds.get(repo).copied().unwrap_or(0);
+        out.push(one(ROUNDS_OPEN, open as f64, &[("repo", repo)]));
     }
     out
 }
@@ -207,6 +217,7 @@ mod tests {
         let key = |item: &str| ("alpha".to_string(), TO_CERTIFIED, item.to_string());
         let mut waits = Waits::default();
         waits.since.insert(key("sp-a"), 500);
+        waits.rounds.insert("beta".to_string(), 2);
         let repos = ["alpha".to_string(), "beta".to_string()];
         let mut told = Told::new();
         let said = |waits: &Waits, told: &mut Told| -> Vec<(String, String, f64)> {
@@ -225,14 +236,18 @@ mod tests {
             [
                 row(SINCE, wait, 500.0),
                 row(WAITS, "alpha", 1.0),
-                row(WAITS, "beta", 0.0)
+                row(ROUNDS_OPEN, "alpha", 0.0),
+                row(WAITS, "beta", 0.0),
+                row(ROUNDS_OPEN, "beta", 2.0)
             ]
         );
         waits.since.clear();
         let zero = [
             row(SINCE, wait, 0.0),
             row(WAITS, "alpha", 0.0),
+            row(ROUNDS_OPEN, "alpha", 0.0),
             row(WAITS, "beta", 0.0),
+            row(ROUNDS_OPEN, "beta", 2.0),
         ];
         assert_eq!(said(&waits, &mut told), zero);
         assert_eq!(said(&waits, &mut told), zero[1..]);
