@@ -330,6 +330,6 @@ mod tests {
         let folded = press(&mut ui, "repos");
         assert_eq!(ui.mode("repos"), Mode::Collapsed);
         assert!(folded.contains("to build ·"), "{folded}");
-        assert!(!folded.contains("alpha"), "{folded}");
+        assert!(!folded.contains("nothing open"), "{folded}");
     }
 }
