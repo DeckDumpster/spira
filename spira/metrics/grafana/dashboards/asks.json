@@ -29,6 +29,7 @@
   {
    "id": 1,
    "type": "stat",
+   "description": "Finder recall on stored cases: the share of stored cases whose words find their ruling when that case is left out of the search, so a case never counts for finding itself.",
    "title": "questions to the operator, last 7 days",
    "datasource": {
     "type": "prometheus",

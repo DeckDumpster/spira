@@ -350,6 +350,7 @@ mod tests {
                 slug: "law-disks".into(),
                 text: "The toolchain stays off the data disk.".into(),
                 answers: Vec::new(),
+                cases: Vec::new(),
             }];
             Ok((shelf, Vocab::default()))
         }

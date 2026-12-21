@@ -19,6 +19,19 @@ pub struct Statute {
     pub text: String,
     /// The ruling's `--answers` sentences: ranked with the text, never shown as it.
     pub answers: Vec<String>,
+    /// The words of the ruling's stored cases: ranked with the text, never shown as it.
+    pub cases: Vec<String>,
+}
+
+impl Statute {
+    fn sentences(&self) -> String {
+        self.answers
+            .iter()
+            .chain(&self.cases)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
 }
 
 /// How many statutes a ranking returns unless `--max` says otherwise.
@@ -67,6 +80,7 @@ pub fn load_shelf(dir: &Path) -> Result<Vec<Statute>, String> {
                 slug: slug.to_string(),
                 text: text.trim().to_string(),
                 answers: Vec::new(),
+                cases: Vec::new(),
             });
             continue;
         }
@@ -80,6 +94,7 @@ pub fn load_shelf(dir: &Path) -> Result<Vec<Statute>, String> {
     for s in &mut out {
         if let Some(r) = rulings.remove(&s.slug) {
             s.answers = r.answers;
+            s.cases = r.cases.into_iter().map(|c| c.words).collect();
         }
     }
     for (slug, r) in rulings {
@@ -88,6 +103,7 @@ pub fn load_shelf(dir: &Path) -> Result<Vec<Statute>, String> {
                 slug,
                 text,
                 answers: r.answers,
+                cases: r.cases.into_iter().map(|c| c.words).collect(),
             });
         }
     }
@@ -171,8 +187,8 @@ pub fn rank(shelf: &[Statute], vocab: &Vocab, query: &str, max: usize) -> Vec<Ra
     rank_over(shelf, vocab, query, max, false)
 }
 
-/// The rulings that may already answer `query`: those whose `--answers` sentences match it
-/// first, then those that match by slug or text, at most `max`.
+/// The rulings that may already answer `query`: those whose `--answers` sentences or stored
+/// cases match it first, then those that match by slug or text, at most `max`.
 pub fn candidates(shelf: &[Statute], vocab: &Vocab, query: &str, max: usize) -> Vec<Ranked> {
     let mut out = rank_over(shelf, vocab, query, max, true);
     for r in rank_over(shelf, vocab, query, max, false) {
@@ -194,7 +210,7 @@ fn rank_over(
     let shelf: Vec<Statute> = if answers_only {
         shelf
             .iter()
-            .filter(|s| !s.answers.is_empty())
+            .filter(|s| !s.answers.is_empty() || !s.cases.is_empty())
             .cloned()
             .collect()
     } else {
@@ -217,11 +233,11 @@ fn rank_over(
         .iter()
         .map(|s| {
             if answers_only {
-                return (Vec::new(), terms(&s.answers.join("\n")));
+                return (Vec::new(), terms(&s.sentences()));
             }
             (
                 terms(&s.slug.trim_start_matches("law-").replace('-', " ")),
-                terms(&format!("{}\n{}", s.text, s.answers.join("\n"))),
+                terms(&format!("{}\n{}", s.text, s.sentences())),
             )
         })
         .collect();
@@ -286,7 +302,31 @@ mod tests {
             slug: slug.into(),
             text: text.into(),
             answers: answers.iter().map(|a| a.to_string()).collect(),
+            cases: Vec::new(),
         }
+    }
+
+    #[test_id(tcn4d02)]
+    #[test]
+    fn a_stored_case_finds_its_ruling_by_both_lookups() {
+        let q = "relocate the toolchain onto another disk";
+        let mut ruling = law("law-placement", "Follow the model.", &[]);
+        let filler = [
+            law("law-other", "Pause the queue when drained.", &[]),
+            law("law-more", "Land the branch before repair.", &[]),
+        ];
+        let mut shelf = vec![ruling.clone(), filler[0].clone(), filler[1].clone()];
+        let vocab = Vocab::default();
+        assert!(!finds(&shelf, &vocab, "law-placement", q));
+        assert!(candidates(&shelf, &vocab, q, DEFAULT_MAX).is_empty());
+        ruling.cases = vec![q.to_string()];
+        shelf[0] = ruling;
+        assert!(finds(&shelf, &vocab, "law-placement", q));
+        assert_eq!(
+            candidates(&shelf, &vocab, q, DEFAULT_MAX)[0].statute.slug,
+            "law-placement"
+        );
+        assert!(!render(&rank(&shelf, &vocab, q, DEFAULT_MAX)).contains(q));
     }
 
     #[test_id(tcn4d01)]
