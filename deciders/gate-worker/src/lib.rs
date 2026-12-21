@@ -17,6 +17,8 @@ pub const RETURN: &str = "gate.worker.return";
 pub const WITHDRAW: &str = "gate.worker.withdraw";
 pub const CANCEL: &str = "gate.worker.cancel";
 pub const UNIT_START: &str = "unit.start";
+/// The caller a leg names itself by: a gate it admitted by headroom takes no pool slot of its own.
+pub const CALLER: &str = "gate-worker";
 /// The file under the round VM state directory a round writes as it takes the host.
 pub const HOST_SLOT_FILE: &str = "host-round.lock";
 
@@ -30,12 +32,13 @@ pub const STUCK_MS: u64 = 120_000;
 pub const MAX_CLAIMS_AHEAD: u32 = 4;
 
 pub const KEYS: &[&str] = &[
-    "SPIRA_CERTIFY_PAR",
     "SPIRA_GATE_TIMEOUT",
     "SPIRA_GATE_LOCK_WAIT",
     "SPIRA_RUN",
     "SPIRA_BUILD_CPU_WEIGHT",
     "SPIRA_GATE_IO_SOME_AVG10_MAX",
+    "SPIRA_GATE_CPU_SOME_AVG10_MAX",
+    "SPIRA_GATE_MEM_AVAILABLE_MIN_MIB",
     "SPIRA_ROUND_VM_STATE_DIR",
 ];
 
@@ -82,8 +85,6 @@ pub struct Snapshot {
     pub inbox: Vec<Job>,
     pub claimed: BTreeMap<usize, Vec<Job>>,
     pub running_by_repo: BTreeMap<String, u32>,
-    /// Free slots of the host gate admission.
-    pub free_slots: u32,
     /// Each slot's running leg, for the slots in `gating` whose leg started.
     #[serde(default)]
     pub legs: BTreeMap<usize, Leg>,
@@ -106,6 +107,12 @@ pub struct Snapshot {
     /// The host's io pressure `some avg10`; `None` when it could not be read.
     #[serde(default)]
     pub io_some_avg10: Option<f64>,
+    /// The host's cpu pressure `some avg10`; `None` when it could not be read.
+    #[serde(default)]
+    pub cpu_some_avg10: Option<f64>,
+    /// `MemAvailable` in MiB; `None` when it could not be read.
+    #[serde(default)]
+    pub mem_available_mib: Option<u64>,
     /// What a transient unit does not inherit: release, PATH, HOME and the config spec.
     #[serde(default)]
     pub base_env: Vec<(String, String)>,
@@ -158,7 +165,7 @@ pub struct Stall {
     pub since_ms: u64,
 }
 
-/// One slot per `SPIRA_CERTIFY_PAR`, each single-flight.
+/// One slot per gate in flight, each single-flight, and one spare idle slot.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "WrittenCarry", into = "WrittenCarry")]
 pub struct Carry {
@@ -300,10 +307,16 @@ pub fn startable_now(keeps_host: bool, host_round_open: bool) -> bool {
     keeps_host || !host_round_open
 }
 
-/// Whether a gate may start with `running` others held: a second one waits while a round
-/// certifies and the host's io pressure is above `limit`. An unread pressure admits.
-pub fn admits_gate(running: usize, host_round_open: bool, io_some_avg10: Option<f64>, limit: f64) -> bool {
-    running == 0 || !host_round_open || io_some_avg10.is_none_or(|io| io <= limit)
+/// Whether the host has headroom for another gate: cpu and io pressure at or under their lines
+/// and `MemAvailable` at or over its floor. A reading that could not be taken admits. Nothing
+/// here names a repository, and a gate with none running is always admitted.
+pub fn admits_gate(running: usize, snap: &Snapshot, config: &Config) -> bool {
+    running == 0
+        || (snap.io_some_avg10.is_none_or(|v| v <= config.io_some_avg10_max)
+            && snap.cpu_some_avg10.is_none_or(|v| v <= config.cpu_some_avg10_max)
+            && snap
+                .mem_available_mib
+                .is_none_or(|v| v >= config.mem_available_min_mib))
 }
 
 /// The order jobs are taken in, smallest first: base fixes, then express, then the lowest
@@ -446,13 +459,15 @@ fn with_defaults(
 
 #[derive(Debug)]
 pub struct Config {
-    /// `SPIRA_CERTIFY_PAR`: how many slots drain at once.
-    pub slots: usize,
     pub run_dir: String,
     pub lock_wait: u64,
     pub cpu_weight: Option<u64>,
     /// `SPIRA_GATE_IO_SOME_AVG10_MAX`.
     pub io_some_avg10_max: f64,
+    /// `SPIRA_GATE_CPU_SOME_AVG10_MAX`.
+    pub cpu_some_avg10_max: f64,
+    /// `SPIRA_GATE_MEM_AVAILABLE_MIN_MIB`.
+    pub mem_available_min_mib: u64,
 }
 
 fn act(name: &str, key: impl Into<String>, input: impl Into<String>) -> Effect {
@@ -495,6 +510,7 @@ fn leg_start(config: &Config, env: &[(String, String)], slot: usize, leg: &str, 
             config.lock_wait.to_string(),
         ),
         ("SPIRA_GATE_BEAD".to_string(), job.bead.clone()),
+        ("SPIRA_GATE_CALLER".to_string(), CALLER.to_string()),
     ];
     let key = leg_key(slot, leg, job);
     let start = Start {
@@ -578,7 +594,6 @@ fn pass(config: &Config, carry: &Carry, snap: &Snapshot, now_ms: u64) -> (Carry,
             ));
         }
     }
-    let mut free = snap.free_slots;
     let mut running = held.len();
     let waiting = |j: &&Job| !held.contains(&j.key());
     let mut queue = Snapshot {
@@ -604,13 +619,7 @@ fn pass(config: &Config, carry: &Carry, snap: &Snapshot, now_ms: u64) -> (Carry,
         }
         match (slot.state, slot.job.clone()) {
             (State::Idle, _)
-                if free > 0
-                    && admits_gate(
-                        running,
-                        snap.host_round_open,
-                        snap.io_some_avg10,
-                        config.io_some_avg10_max,
-                    ) =>
+                if admits_gate(running, snap, config) =>
             {
                 let Some(job) = pick(&queue) else { continue };
                 running += 1;
@@ -621,7 +630,6 @@ fn pass(config: &Config, carry: &Carry, snap: &Snapshot, now_ms: u64) -> (Carry,
                     *ahead = ahead.saturating_add(1);
                 }
                 *queue.running_by_repo.entry(job.repo.clone()).or_default() += 1;
-                free -= 1;
                 acts.push(act(CLAIM, job.key(), slot_input(i, &job)));
                 *slot = Slot {
                     state: State::Claimed,
@@ -797,11 +805,9 @@ impl Decider for Decide {
     const HEARS: &'static [&'static str] = &[UNIT_RAN];
     const WATCHES: &'static [decider::Watch] = &[
         decider::Watch::File(decider::Root::Run, "gate-worker/legs"),
-        decider::Watch::File(decider::Root::Run, "gate-admission"),
         decider::Watch::File(decider::Root::Run, "rounds"),
         decider::Watch::PathUnder("SPIRA_ROUND_VM_STATE_DIR", HOST_SLOT_FILE),
         decider::Watch::RepoMap,
-        decider::Watch::Numbered(decider::Root::Run, "gate-worker/legs", "SPIRA_CERTIFY_PAR"),
     ];
 
     fn min_gap_ms(_: &Config) -> u64 {
@@ -812,7 +818,6 @@ impl Decider for Decide {
         let timeout = Some(values.get("SPIRA_GATE_TIMEOUT")?);
         let explicit = Some(values.get("SPIRA_GATE_LOCK_WAIT")?).filter(|v| !v.trim().is_empty());
         Ok(Config {
-            slots: values.positive("SPIRA_CERTIFY_PAR")?,
             run_dir: values.get("SPIRA_RUN")?.to_string(),
             lock_wait: lock_wait(timeout, explicit),
             cpu_weight: values
@@ -825,6 +830,16 @@ impl Decider for Decide {
                 .trim()
                 .parse()
                 .map_err(|_| "SPIRA_GATE_IO_SOME_AVG10_MAX must be a number".to_string())?,
+            cpu_some_avg10_max: values
+                .get("SPIRA_GATE_CPU_SOME_AVG10_MAX")?
+                .trim()
+                .parse()
+                .map_err(|_| "SPIRA_GATE_CPU_SOME_AVG10_MAX must be a number".to_string())?,
+            mem_available_min_mib: values
+                .get("SPIRA_GATE_MEM_AVAILABLE_MIN_MIB")?
+                .trim()
+                .parse()
+                .map_err(|_| "SPIRA_GATE_MEM_AVAILABLE_MIN_MIB must be a whole number".to_string())?,
         })
     }
 
@@ -834,15 +849,14 @@ impl Decider for Decide {
 
     fn decide(&self, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
         let config = input.config;
-        // N slots, each single-flight; a carry recorded under a smaller N grows, never shrinks
-        // past a slot still holding a job.
+        // One slot per job held, and a spare to claim into; the pool's width is headroom's to set.
         let mut carry = input.carried.clone();
         let keep = carry
             .slots
             .iter()
             .rposition(|s| s.job.is_some())
             .map_or(0, |i| i + 1);
-        carry.slots.resize(config.slots.max(keep), Slot::default());
+        carry.slots.resize(keep + 1, Slot::default());
         let probe = || {
             Effect::Probe(Request {
                 name: OBSERVE.to_string(),
@@ -883,6 +897,13 @@ impl Decider for Decide {
                             if effects
                                 .iter()
                                 .any(|e| matches!(e, Effect::Request(r) if r.name == CANCEL))
+                            {
+                                wakes.push(now + CADENCE_MS);
+                            }
+                            if effects
+                                .iter()
+                                .any(|e| matches!(e, Effect::Request(r) if r.name == CLAIM))
+                                && snap.inbox.len() > 1
                             {
                                 wakes.push(now + CADENCE_MS);
                             }

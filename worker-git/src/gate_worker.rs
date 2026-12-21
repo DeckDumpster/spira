@@ -53,8 +53,8 @@ pub fn pins(pinned: &BTreeMap<String, String>) -> Snapshot {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Runners, run by the program that owns git, rounds and gates: the queue is `landing_pass::gateq`
-// and admission `landing_pass::real::admission_free`; the legs run as transient units.
+// Runners, run by the program that owns git, rounds and gates: the queue is `landing_pass::gateq`;
+// the legs run as transient units.
 
 /// What the runners reach outside themselves through.
 pub struct Ports<'a> {
@@ -112,7 +112,13 @@ pub fn host_round_open_in(state_dir: Option<&std::path::Path>) -> bool {
     state_dir.is_some_and(round_vm::host::HostSlot::is_held)
 }
 
-/// The snapshot: the queue's inbox, claims and per-repo running counts; free admission; and for
+/// `MemAvailable` of a `/proc/meminfo` text, in MiB.
+pub fn mem_available_mib(meminfo: &str) -> Option<u64> {
+    let line = meminfo.lines().find(|l| l.starts_with("MemAvailable:"))?;
+    Some(line.split_whitespace().nth(1)?.parse::<u64>().ok()? / 1024)
+}
+
+/// The snapshot: the queue's inbox, claims and per-repo running counts; the host's measured headroom; and for
 /// each slot whose leg started, whether it still runs and, once ended, how.
 pub fn observe(p: &Ports, input: &str) -> Result<String, String> {
     let carry: Carry = serde_json::from_str(input).unwrap_or_default();
@@ -120,10 +126,6 @@ pub fn observe(p: &Ports, input: &str) -> Result<String, String> {
     for k in KEYS {
         pinned.insert(k.to_string(), (p.pins)(k)?);
     }
-    let par: usize = pinned["SPIRA_CERTIFY_PAR"]
-        .trim()
-        .parse()
-        .map_err(|_| "SPIRA_CERTIFY_PAR must be a positive integer".to_string())?;
     let q = queue(p);
     spira_config::process::spec()?;
     let mut snap = pins(&pinned);
@@ -139,10 +141,11 @@ pub fn observe(p: &Ports, input: &str) -> Result<String, String> {
         .into_iter()
         .map(|(r, n)| (r, n as u32))
         .collect();
-    snap.free_slots =
-        landing_pass::real::admission_free(&p.run_dir.join("gate-admission"), par) as u32;
     snap.host_round_open = host_round_open_in(p.vm_state_dir);
     snap.io_some_avg10 = round_vm::pressure::read_psi(round_vm::pressure::PSI_IO, "some", "avg10");
+    snap.cpu_some_avg10 =
+        round_vm::pressure::read_psi(round_vm::pressure::PSI_CPU, "some", "avg10");
+    snap.mem_available_mib = mem_available_mib(&round_vm::pressure::meminfo());
     snap.now_ms = p.now_ms;
     for (i, slot) in carry.slots.iter().enumerate() {
         let (Some(job), true) = (&slot.job, slot.leg_started) else {
@@ -207,9 +210,22 @@ pub fn tip(p: &Ports, input: &str) -> Result<String, String> {
 /// Claim the chosen job for the slot: one rename, refused when it is already claimed.
 pub fn claim(p: &Ports, input: &str) -> Result<String, String> {
     let sj = slot_job(input, CLAIM)?;
-    queue(p)
-        .claim_job(sj.slot, &sj.job.repo, &sj.job.branch, &sj.job.tip)
+    let q = queue(p);
+    let submitted_at = q
+        .queued()
+        .iter()
+        .find(|j| j.repo == sj.job.repo && j.branch == sj.job.branch && j.tip == sj.job.tip)
+        .map_or(0, |j| j.submitted_at);
+    q.claim_job(sj.slot, &sj.job.repo, &sj.job.branch, &sj.job.tip)
         .map(|_| {
+            if submitted_at > 0 {
+                landing_pass::telemetry::queue_interval(
+                    &landing_pass::telemetry::sink(),
+                    &sj.job.repo,
+                    "gate_start",
+                    (p.now_ms / 1000).saturating_sub(submitted_at) as f64,
+                );
+            }
             if let Err(e) = landing_pass::review::start(&sj.job.repo, &sj.job.bead, &sj.job.tip) {
                 eprintln!("{CLAIM}: no test review for {}: {e}", sj.job.key());
             }
@@ -393,6 +409,26 @@ pub use task_kernel::unit_env::base_env;
 #[cfg(test)]
 mod tests {
     use task_kernel::unit_env::leg_env;
+
+    #[test_id(tgwmem1)]
+    #[test]
+    fn mem_available_is_read_in_mib_from_the_meminfo_text() {
+        let text = "MemTotal:       65000000 kB\nMemAvailable:   2097152 kB\n";
+        assert_eq!(crate::gate_worker::mem_available_mib(text), Some(2048));
+        assert_eq!(
+            crate::gate_worker::mem_available_mib("MemTotal: 1 kB\n"),
+            None
+        );
+    }
+
+    #[test_id(tgw7adm)]
+    #[test]
+    fn the_caller_a_leg_names_is_the_one_the_gate_skips_its_pool_for() {
+        assert_eq!(
+            deciders::gate_worker::CALLER,
+            spira_config::admission::WORKER_CALLER
+        );
+    }
 
     #[test_id(tag71v7)]
     #[test]

@@ -80,6 +80,9 @@ pub struct Job {
     /// Gate runs of this tip that died at the cap, each as its `ran=` and `phases=` evidence.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deaths: Vec<String>,
+    /// When the item entered SUBMITTED, epoch seconds; 0 when not known.
+    #[serde(default)]
+    pub submitted_at: u64,
 }
 
 fn no_priority() -> i64 {
@@ -191,7 +194,12 @@ impl Job {
             gate_owned: false,
             rounds_off_host: false,
             deaths: Vec::new(),
+            submitted_at: 0,
         }
+    }
+    pub fn with_submitted_at(mut self, at: u64) -> Job {
+        self.submitted_at = at;
+        self
     }
     pub fn with_priority(mut self, priority: i64) -> Job {
         self.priority = priority;

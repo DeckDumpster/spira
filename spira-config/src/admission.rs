@@ -19,6 +19,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// value): nothing under it takes a slot of its own. The gate sets it on every command it
 /// runs; testenv on its build.
 pub const INHERIT_ENV: &str = "SPIRA_ADMISSION";
+pub const CALLER_ENV: &str = "SPIRA_GATE_CALLER";
+/// The `SPIRA_GATE_CALLER` of a gate the gate worker admitted by measured headroom: it takes no
+/// slot of the pool.
+pub const WORKER_CALLER: &str = "gate-worker";
 /// The binary: `status`.
 pub const BIN: &str = "spira-admit";
 /// The call jitter's key (seconds; 0 disables).

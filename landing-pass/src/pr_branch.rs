@@ -707,6 +707,7 @@ mod tests {
             base_remote: Some("origin".into()),
             base_branch: "main".into(),
             forge_ref: Some("refs/remotes/origin/main".into()),
+            gate_column: String::new(),
         }
     }
 
@@ -943,6 +944,7 @@ mod tests {
             base_remote: Some("origin".into()),
             base_branch: "master".into(),
             forge_ref: Some("refs/remotes/origin/master".into()),
+            gate_column: String::new(),
         };
         let log = |m: &str| f.logs.borrow_mut().push(m.to_string());
         let ctx = Ctx {

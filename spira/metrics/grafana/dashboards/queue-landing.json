@@ -315,6 +315,57 @@
           "refId": "A"
         }
       ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "queue wait by repository: Submit to gate start, to GateNothing, and to landed (push)",
+      "description": "Seconds from an item entering SUBMITTED to its gate starting (gate_start), to its admission with no gate (gate_nothing), and for a push item that needs no testing to its landing (landed).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_VM}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 32,
+        "w": 24,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VM}"
+          },
+          "expr": "max by (repo) (max_over_time(spira_landing_queue_wait_seconds{interval=\"gate_start\"}[$__interval]))",
+          "legendFormat": "{{repo}} gate_start",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VM}"
+          },
+          "expr": "max by (repo) (max_over_time(spira_landing_queue_wait_seconds{interval=\"gate_nothing\"}[$__interval]))",
+          "legendFormat": "{{repo}} gate_nothing",
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VM}"
+          },
+          "expr": "max by (repo) (max_over_time(spira_landing_queue_wait_seconds{interval=\"landed\"}[$__interval]))",
+          "legendFormat": "{{repo}} landed",
+          "refId": "C"
+        }
+      ]
     }
   ]
 }

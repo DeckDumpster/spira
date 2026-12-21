@@ -166,6 +166,7 @@ pub fn parse_context(answer: &str, home: &Path) -> Result<(Settings, Vec<RepoRow
             let mode = LandMode::parse(&reg.land(&name));
             let (landref, base_fq, base_remote, base_branch, forge_ref) =
                 resolve_base_refs(&reg, &name, &path, &mode);
+            let gate_column = reg.gate(&name).unwrap_or_default();
             RepoRow {
                 name,
                 path,
@@ -175,6 +176,7 @@ pub fn parse_context(answer: &str, home: &Path) -> Result<(Settings, Vec<RepoRow
                 base_remote,
                 base_branch,
                 forge_ref,
+                gate_column,
             }
         })
         .collect();

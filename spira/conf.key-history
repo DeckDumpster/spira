@@ -965,3 +965,5 @@ sim_scenarios
 batcher_land_lock_deadline
 lake_splits_file
 lake_split_cmd
+gate_cpu_some_avg10_max
+gate_mem_available_min_mib
