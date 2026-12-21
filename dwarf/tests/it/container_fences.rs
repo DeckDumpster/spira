@@ -2055,7 +2055,7 @@ fn a_rule_whose_post_is_lost_twice_is_neither_red_nor_unjudged_and_both_errors_a
     rig.set("STUB_LOST", "spira-concierge-reading");
     rig.set("STUB_LOST_ALWAYS", "1");
     rig.commit(&format!("{ALERTING}/outside-monitor.yaml"));
-    let (rc, out) = rig.grafana(&["--base", "HEAD~1"]);
+    let (rc, out) = rig.grafana(&["--base", "HEAD~1", "--drill-timeout", "10"]);
     assert_eq!(rc, 0, "{out}");
     assert!(
         !out.contains("did not fire")
@@ -2094,7 +2094,7 @@ fn a_rule_whose_post_was_lost_and_cannot_be_fired_again_could_not_run_and_does_n
     rig.set("STUB_LOST", "spira-concierge-reading");
     rig.set("STUB_NO_SECOND_STACK", "1");
     rig.commit(&format!("{ALERTING}/outside-monitor.yaml"));
-    let (rc, out) = rig.grafana(&["--base", "HEAD~1"]);
+    let (rc, out) = rig.grafana(&["--base", "HEAD~1", "--drill-timeout", "10"]);
     assert_eq!(rc, 75, "{out}");
     assert!(
         out.contains("could not run: spira-concierge-reading: it could not be fired again"),

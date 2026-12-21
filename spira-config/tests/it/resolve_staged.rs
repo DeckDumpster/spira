@@ -444,7 +444,7 @@ fn a_failed_resolve_for_a_tree_that_is_not_current_is_counted_as_not_the_active_
     assert_eq!(code, Some(1), "{stderr}");
     let text = sink.expect(&[POINT], Duration::from_secs(30));
     assert!(
-        super::resolve_alarm::labelled(&text, "active_release", "false"),
+        crate::resolve_alarm::labelled(&text, "active_release", "false"),
         "{text:?}"
     );
 }

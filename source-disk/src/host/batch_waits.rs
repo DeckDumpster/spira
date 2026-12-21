@@ -119,11 +119,15 @@ mod tests {
             }],
             &[],
         );
-        cap.settled()
-            .into_iter()
-            .filter(|s| s.name == SERIES)
-            .map(|s| (s.labels["repo"].clone(), s.labels["wait"].clone(), s.value))
-            .collect()
+        cap.wait_until(
+            |all| all.iter().any(|s| s.name == "control"),
+            std::time::Duration::from_secs(30),
+        )
+        .1
+        .into_iter()
+        .filter(|s| s.name == SERIES)
+        .map(|s| (s.labels["repo"].clone(), s.labels["wait"].clone(), s.value))
+        .collect()
     }
 
     #[test_id(tdath75)]
