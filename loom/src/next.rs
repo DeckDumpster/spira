@@ -102,7 +102,8 @@ details>summary.line:after{content:'›';margin-left:auto;padding-left:.3rem;col
 .row .t{flex:1 1 100%;min-width:0}.dim{color:var(--dim)}.red{color:var(--red)}.amber{color:var(--amber)}.green{color:var(--green)}.small{font-size:.8rem}.s{font-size:.8rem;color:var(--dim)}\
 .bar{display:inline-block;width:5.5rem;height:6px;border-radius:3px;background:var(--bar);overflow:hidden;vertical-align:middle}.bar i{display:block;height:100%;background:var(--acc)}.bar i.red{background:var(--red)}\
 pre{white-space:pre-wrap;font-size:.75rem;margin:.2rem 0;color:var(--dim)}\
-table.repos{width:100%;border-collapse:collapse;font-size:.8rem}table.repos th,table.repos td{padding:.25rem .3rem;text-align:right;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}table.repos tr>th:first-child{text-align:left;padding-left:.75rem}table.repos tr.on{background:var(--row)}\
+summary.line>.totals{display:flex;flex-wrap:wrap;gap:0 .6rem;flex:1 1 0;min-width:0;font-size:.8rem;color:var(--dim)}.totals>span{white-space:nowrap}.totals b{color:var(--fg)}\
+table.repos{width:100%;table-layout:fixed;border-collapse:collapse;font-size:.8rem}table.repos th,table.repos td{width:3.1rem;padding:.25rem .15rem;text-align:right;overflow-wrap:normal;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}table.repos th{font-size:.72rem}table.repos tr>th:first-child{width:auto;text-align:left;padding-left:.75rem;font-size:.8rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}table.repos tr.on{background:var(--bar)}\
 .badge{display:inline-block;font-size:.72rem;padding:0 .35rem;border-radius:4px;background:var(--bar)}.badge.red{background:var(--redbg);color:var(--red)}";
 
 /// Fragment refresh plus remembered open/closed state. Storage can be blocked; every access is
@@ -199,28 +200,63 @@ fn repositories(v: &View) -> String {
     if v.repos.is_empty() {
         return String::new();
     }
-    let mut b = String::from(
-        "<h2>Repositories</h2><table class=repos><tr><th></th><th>to build</th><th>building</th><th>to land</th><th>on you</th><th>done 1d</th><th>7d</th></tr>",
-    );
-    for l in &v.repos {
-        let name = if l.repo.is_empty() {
-            "(no repository)".to_string()
-        } else {
-            format!("<a class=id href=\"/?repo={0}\">{0}</a>", esc(&l.repo))
-        };
-        let chosen = if v.narrowed.as_deref() == Some(l.repo.as_str()) {
-            " class=on"
-        } else {
-            ""
-        };
-        let cells: String = [l.to_build, l.building, l.to_land, l.on_you, l.day, l.week]
+    let t = cockpit_ops::narrow::repo_table(&v.repos, v.narrowed.as_deref());
+    let table = |head: bool, lines: &[cockpit_ops::narrow::Figures]| {
+        let mut b = String::from("<table class=repos>");
+        if head {
+            let heads: String = t.heads.iter().map(|h| format!("<th>{h}</th>")).collect();
+            b.push_str(&format!("<tr><th></th>{heads}</tr>"));
+        }
+        for (repo, figures) in lines {
+            let name = if repo.is_empty() {
+                "(no repository)".to_string()
+            } else {
+                format!("<a class=id href=\"/?repo={0}\">{0}</a>", esc(repo))
+            };
+            let chosen = if v.narrowed.as_deref() == Some(*repo) {
+                " class=on"
+            } else {
+                ""
+            };
+            let cells: String = figures.iter().map(|n| format!("<td>{n}</td>")).collect();
+            b.push_str(&format!("<tr{chosen}><th>{name}</th>{cells}</tr>"));
+        }
+        b.push_str("</table>");
+        b
+    };
+    let totals = match &t.totals {
+        Some(t) => t
             .iter()
-            .map(|n| format!("<td>{}</td>", lcview::shown_opt(*n)))
-            .collect();
-        b.push_str(&format!("<tr{chosen}><th>{name}</th>{cells}</tr>"));
+            .map(|(n, head)| format!("<span><b>{n}</b> {head}</span>"))
+            .collect(),
+        None => "<span class=red>totals not read</span>".to_string(),
+    };
+    let mut body: String = t
+        .unread
+        .iter()
+        .map(|l| plain(&format!("<span class=\"small red\">{l}</span>")))
+        .collect();
+    body.push_str(&table(true, &t.busy));
+    if !t.idle.is_empty() {
+        body.push_str(&fold(
+            "repos-idle",
+            false,
+            &format!(
+                "<span class=k>{} more with nothing open</span>",
+                t.idle.len()
+            ),
+            &table(false, &t.idle),
+        ));
     }
-    b.push_str("</table>");
-    b
+    fold(
+        "repos",
+        false,
+        &format!(
+            "<span class=n>{}</span><span class=k>repositories</span><span class=totals>{totals}</span>",
+            v.repos.len()
+        ),
+        &body,
+    )
 }
 
 /// One line: world, release, dwarves, data age, and the pane's own diagnostics in grey. Red chips
@@ -981,7 +1017,41 @@ mod tests {
         assert!(html.contains("ONLY alpha"), "{html}");
         assert!(html.contains("href=\"/\">show all repos"), "{html}");
         assert!(html.contains("href=\"/?repo=beta\""), "{html}");
-        assert!(html.contains("<td>?</td>"), "{html}");
+        assert!(
+            html.contains("<details data-k=\"repos\"><summary"),
+            "{html}"
+        );
+        assert!(html.contains("totals not read"), "{html}");
+        assert_eq!(
+            html.matches("spira-lc ops-view ops_landed failed").count(),
+            1,
+            "{html}"
+        );
+        assert!(!html.contains("<td>"), "{html}");
+    }
+
+    // covers: UC-cockpit-observability-54
+    #[test_id(tn5r8kd)]
+    #[test]
+    fn the_folded_repositories_header_carries_totals_and_the_idle_ones_sit_behind_one_row() {
+        let row = |repo: &str| cockpit_ops::lcview::Row {
+            id: "sp-a".into(),
+            repo: repo.into(),
+            state: "READY".into(),
+            ..Default::default()
+        };
+        let snap = Snapshot {
+            repos: vec!["alpha".into(), "beta".into()],
+            rows: vec![row("alpha")],
+            landings: Some(Vec::new()),
+            ..Default::default()
+        };
+        let html = repositories(&lcview::view(&snap));
+        let (head, body) = html.split_once("</summary>").unwrap();
+        assert!(head.contains("<b>1</b> to build"), "{html}");
+        let (busy, idle) = body.split_once("1 more with nothing open").unwrap();
+        assert!(busy.contains("?repo=alpha") && !busy.contains("?repo=beta"));
+        assert!(idle.contains("?repo=beta"), "{html}");
     }
 
     const STOPPED: &str = r#"[{"name":"worker-git","kind":"worker","state":"stopped","how":"exit status: 3","since":1000},{"name":"source-net","kind":"source","state":"running"}]"#;

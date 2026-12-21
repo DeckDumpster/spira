@@ -35,6 +35,10 @@ const R_REFUSED_ALL: u16 = 15;
 const R_BLOCKED_SOME: u16 = 16;
 const R_BLOCKED_ALL: u16 = 17;
 const R_DRIFT: u16 = 18;
+/// Folded, the repository table still says its totals.
+const R_REPOS_FOLD: u16 = 19;
+/// The row the repositories with nothing open sit behind; `+` keeps it off any repository's name.
+pub(crate) const REPOS_IDLE: &str = "repos/+idle";
 // EPICS gives up its hold lines first, then folds each repo to its own line.
 const R_EPIC_HOLDS: u16 = 19;
 // The state machine gives up, in order (per Ryan 2026-10-09): idle transitions, beads past each
@@ -960,42 +964,64 @@ fn repos_node(v: &View) -> Option<Node> {
     if v.repos.is_empty() {
         return None;
     }
-    let cells = |c: [String; 6]| {
-        format!(
-            "{:>9}{:>9}{:>8}{:>7}{:>8}{:>5}",
-            c[0], c[1], c[2], c[3], c[4], c[5]
+    let t = crate::narrow::repo_table(&v.repos, v.narrowed.as_deref());
+    let width = |head: &str| (head.len() + 1).max(5);
+    let columns: String = t
+        .heads
+        .iter()
+        .map(|h| format!("{h:>w$}", w = width(h)))
+        .collect();
+    let row = |(repo, figures): &crate::narrow::Figures| {
+        let name = match *repo {
+            "" => "(no repository)",
+            r => r,
+        };
+        let chosen = v.narrowed.as_deref() == Some(*repo);
+        let cells: String = t
+            .heads
+            .iter()
+            .zip(figures)
+            .map(|(h, n)| format!("{n:>w$}", w = width(h)))
+            .collect();
+        Node::new(
+            format!("repos/{repo}"),
+            format!(
+                "{}{:<16}{R}{cells}",
+                if chosen { REV } else { "" },
+                cut(name, 16)
+            ),
         )
     };
-    let columns =
-        cells(["to build", "building", "to land", "on you", "done 1d", "7d"].map(String::from));
-    let kids = v
-        .repos
-        .iter()
-        .map(|l| {
-            let name = match l.repo.as_str() {
-                "" => "(no repository)",
-                r => r,
-            };
-            let chosen = v.narrowed.as_deref() == Some(l.repo.as_str());
-            let figures = [l.to_build, l.building, l.to_land, l.on_you, l.day, l.week]
-                .map(crate::lcview::shown_opt);
+    let mut kids: Vec<Node> = t.busy.iter().map(row).collect();
+    if !t.idle.is_empty() {
+        kids.push(
             Node::new(
-                format!("repos/{}", l.repo),
-                format!(
-                    "{}{:<16}{R}{}",
-                    if chosen { REV } else { "" },
-                    cut(name, 16),
-                    cells(figures)
-                ),
+                REPOS_IDLE,
+                format!("{D}{} more with nothing open{R}", t.idle.len()),
             )
-        })
-        .collect();
+            .kids(t.idle.iter().map(row).collect())
+            .closed(),
+        );
+    }
+    kids.extend(
+        t.unread
+            .iter()
+            .enumerate()
+            .map(|(i, l)| Node::new(format!("repos/+unread{i}"), format!("{RED}{l}{R}"))),
+    );
+    let totals = match &t.totals {
+        Some(t) => t
+            .iter()
+            .map(|(n, head)| format!("{B}{n}{R} {head}"))
+            .collect::<Vec<_>>()
+            .join(" · "),
+        None => format!("{RED}totals not read{R}"),
+    };
     Some(
-        Node::new(
-            "repos",
-            format!("{B}{:<18}{R}{D}{columns}{R}", "REPOSITORIES"),
-        )
-        .kids(kids),
+        Node::new("repos", format!("{B}REPOSITORIES{R}  {totals}"))
+            .open_line(format!("{B}{:<18}{R}{D}{columns}{R}", "REPOSITORIES"))
+            .kids(kids)
+            .fold(R_REPOS_FOLD),
     )
 }
 

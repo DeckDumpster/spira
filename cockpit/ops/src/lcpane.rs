@@ -60,7 +60,7 @@ pub fn read_view(view_dir: &Path, now: i64, repo: Option<&str>) -> Result<View, 
 /// The repository a row of the repository table names.
 fn repo_row(key: &str) -> Option<String> {
     key.strip_prefix("repos/")
-        .filter(|r| !r.is_empty())
+        .filter(|r| !r.is_empty() && !r.starts_with('+'))
         .map(String::from)
 }
 
@@ -302,5 +302,34 @@ mod tests {
             "{whole}"
         );
         assert!(whole.contains("BATCHER STUCK"), "{whole}");
+    }
+
+    // covers: UC-cockpit-observability-54
+    #[test_id(th3m9xa)]
+    #[test]
+    fn the_repository_group_folds_to_its_totals_and_opens_its_idle_row() {
+        let v = view_of(&crate::narrow::tests::two_repos(), None);
+        let mut ui = Ui::default();
+        let press = |ui: &mut Ui, key: &str| {
+            ui.selected = key.into();
+            let frame = layout(&v, ui, 80, 200);
+            let enter = Event::Key(crossterm::event::KeyEvent::new(
+                KeyCode::Enter,
+                crossterm::event::KeyModifiers::NONE,
+            ));
+            handle(enter, ui, &frame, &mut |_| {});
+            layout(&v, ui, 80, 200).lines.join("\n")
+        };
+        let whole = layout(&v, &ui, 80, 200).lines.join("\n");
+        assert!(whole.contains("1 more with nothing open"), "{whole}");
+        assert!(!whole.contains("idle  "), "{whole}");
+        let shown = press(&mut ui, crate::lctui::REPOS_IDLE);
+        assert!(shown.contains("idle  "), "{shown}");
+        assert_eq!(ui.repo, None, "that row is no repository");
+        press(&mut ui, "repos");
+        let folded = press(&mut ui, "repos");
+        assert_eq!(ui.mode("repos"), Mode::Collapsed);
+        assert!(folded.contains("to build ·"), "{folded}");
+        assert!(!folded.contains("alpha"), "{folded}");
     }
 }
