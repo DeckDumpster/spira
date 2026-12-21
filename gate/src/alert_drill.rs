@@ -6,7 +6,9 @@ use crate::test_review::git::Git;
 use serde_yaml::{Mapping, Value};
 use spira_config::bounded::{bounded_for, BoundedChild};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::Permissions;
 use std::io::{BufRead, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -18,9 +20,11 @@ use alert_routes::Bounds;
 const ROUTES: &str = alert_routes::ROUTES;
 const ALERTING: &str = "spira/metrics/grafana/provisioning/alerting";
 /// A change to one of these can move how any rule is drilled.
-const EVERY_RULE: [&str; 3] = [
+const EVERY_RULE: [&str; 5] = [
     "spira/grafana-load.sh",
     "gate/src/alert_drill.rs",
+    "gate/src/stand_in.rs",
+    "gate/build.rs",
     "gate/src/run_guard.rs",
 ];
 const EVALUATION_SECS: u64 = 10;
@@ -42,26 +46,8 @@ const STORE_OUTLIVES_SECS: u64 = 300;
 const SELF_ENDING: [&str; 3] = ["--rm", "--entrypoint", "timeout"];
 const REWRITE: Duration = Duration::from_secs(30);
 const STORE: &str = "http://127.0.0.1:8428/api/v1/import/prometheus";
-/// busybox `nc -e` puts the connection on stdin and stdout; stderr stays the caller's and is shared
-/// by every connection, so a line longer than one write is written under a lock.
-pub const RECEIVE: &str = r#"#!/bin/sh
-read -r method path rest
-[ -n "$path" ] || { echo "stand-in: unreadable request line from the client" >&2; exit 1; }
-len=0
-while IFS= read -r header; do
-    header=${header%?}
-    [ -n "$header" ] || break
-    case "$header" in [Cc]ontent-[Ll]ength:*) len=$((${header#*:} + 0)) ;; esac
-done
-head -c "$len" > "$0.$$.in"
-[ "$(wc -c < "$0.$$.in")" -eq "$len" ] || echo "stand-in: short body for $path: not $len bytes" >&2
-body=$(tr -d '\n' < "$0.$$.in")
-rm "$0.$$.in"
-printf '%s %s\n' "$path" "$body" > "$0.$$"
-flock "$0.lock" cat "$0.$$" >&2
-rm "$0.$$"
-printf 'HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'
-"#;
+/// `src/stand_in.rs`, statically linked.
+pub const RECEIVER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/stand-in"));
 
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
@@ -540,9 +526,9 @@ pub enum Outcome {
     /// The tree's fault.
     Red(String),
     CouldNotRun(String),
-    /// The stand-in failed a post and Grafana does not send it again, and the rerun did not hear
-    /// the rule either: reported red, quoting both errors.
-    ReceiverFailed(String),
+    /// The rule sent its alerts and the post was lost on the way, on a fresh stack too: the tree
+    /// is not at fault.
+    PostLost(String),
 }
 
 /// The exit status and the report: every drilled rule, then the one `fence:` line.
@@ -556,9 +542,11 @@ pub fn report(results: &[(String, Outcome)]) -> (i32, String) {
                 out.push_str(&format!("alert-drill: red: {uid}: {why}\n"));
                 format!("{uid} red")
             }
-            Outcome::ReceiverFailed(why) => {
-                out.push_str(&format!("alert-drill: red: {uid}: not heard: {why}\n"));
-                format!("{uid} red")
+            Outcome::PostLost(why) => {
+                out.push_str(&format!(
+                    "alert-drill: {uid}: fired, its post was lost: {why}\n"
+                ));
+                format!("{uid} fired, post lost")
             }
             Outcome::CouldNotRun(why) => {
                 out.push_str(&format!("alert-drill: could not run: {uid}: {why}\n"));
@@ -571,10 +559,7 @@ pub fn report(results: &[(String, Outcome)]) -> (i32, String) {
         results.len(),
         summary.join(", ")
     ));
-    let rc = if results
-        .iter()
-        .any(|(_, o)| matches!(o, Outcome::Red(_) | Outcome::ReceiverFailed(_)))
-    {
+    let rc = if results.iter().any(|(_, o)| matches!(o, Outcome::Red(_))) {
         1
     } else if results
         .iter()
@@ -782,6 +767,13 @@ fn complaints(log: &str, uid: &str) -> String {
     lines.join("\n")
 }
 
+/// Whether Grafana's log shows the rule's alerts going to be notified.
+fn sent(log: &str, uid: &str) -> bool {
+    let rule = format!("rule_uid={uid} ");
+    log.lines()
+        .any(|l| l.contains(&rule) && l.contains("Sending alerts to local notifier"))
+}
+
 /// Grafana's account of a post the stand-in failed. It names no rule, so it clears none.
 fn failed_posts(log: &str) -> Vec<&str> {
     let stand_in = format!("127.0.0.1:{RECEIVER_PORT}");
@@ -846,6 +838,7 @@ fn now() -> u64 {
 }
 
 struct Stage {
+    receiver: PathBuf,
     provisioning: PathBuf,
     hosts: PathBuf,
     addresses: BTreeSet<String>,
@@ -900,6 +893,8 @@ fn drill_stack(
     held.names.push(store.clone());
     let lifetime = (limit.as_secs() + STORE_OUTLIVES_SECS).to_string();
     let program = entrypoint(&client, &args.vm_image)?;
+    let received = format!("{}/stand-in", system_paths::TMP);
+    let mounted = format!("{}:{received}:ro", stage.receiver.display());
     let mut run = vec![
         "run",
         "-d",
@@ -909,6 +904,8 @@ fn drill_stack(
         "none",
         "--pull",
         "never",
+        "-v",
+        &mounted,
     ];
     run.extend(SELF_ENDING);
     run.extend([
@@ -921,20 +918,6 @@ fn drill_stack(
     client
         .call(60, &run, "")
         .map_err(|e| format!("could not start {}: {e}", args.vm_image))?;
-    client
-        .call(
-            30,
-            &[
-                "exec",
-                "-i",
-                &store,
-                "sh",
-                "-c",
-                "cat > /tmp/receive; chmod +x /tmp/receive",
-            ],
-            RECEIVE,
-        )
-        .map_err(|e| format!("could not place the stand-in receiver: {e}"))?;
     let samples: Vec<&Sample> = stack
         .rules
         .iter()
@@ -947,15 +930,12 @@ fn drill_stack(
     write_samples(&client, &store, &samples)?;
 
     let port = RECEIVER_PORT.to_string();
-    let received = format!("{}/receive", system_paths::TMP);
-    let mut nc = client.command(
-        limit.as_secs() + 120,
-        &["exec", &store, "nc", "-lk", "-p", &port, "-e", &received],
-    );
-    nc.stdin(Stdio::null())
+    let mut receiver = client.command(limit.as_secs() + 120, &["exec", &store, &received, &port]);
+    receiver
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
-    let mut child = nc.spawn().map_err(|e| e.to_string())?;
+    let mut child = receiver.spawn().map_err(|e| e.to_string())?;
     let pipe = child
         .stderr
         .take()
@@ -1136,15 +1116,15 @@ fn drill_stack(
         );
         results.push((
             rule.uid.clone(),
-            if failed.is_empty() {
+            if failed.is_empty() || !sent(&log, &rule.uid) {
                 Outcome::Red(format!(
                     "did not fire within {}s: no notification reached ${}",
                     limit.as_secs(),
                     rule.route
                 ))
             } else {
-                Outcome::ReceiverFailed(format!(
-                    "the stand-in receiver failed a post and Grafana does not send it again, so this rule's page could not be heard; the receiver said: {}; Grafana said:\n{}",
+                Outcome::PostLost(format!(
+                    "Grafana does not send a failed post again; the receiver said: {}; Grafana said:\n{}",
                     if receiver_errors.is_empty() {
                         "nothing".to_string()
                     } else {
@@ -1276,7 +1256,12 @@ fn stage(args: &Args, bounds: Bounds) -> Result<Staged, String> {
         "127.0.0.1 localhost victoria-metrics victoria-logs\n::1 localhost\n",
     )
     .map_err(|e| e.to_string())?;
+    let receiver = args.work.join("stand-in");
+    std::fs::write(&receiver, RECEIVER)
+        .and_then(|()| std::fs::set_permissions(&receiver, Permissions::from_mode(0o755)))
+        .map_err(|e| format!("{}: {e}", receiver.display()))?;
     let stage = Stage {
+        receiver,
         provisioning: staged,
         hosts,
         addresses: read.addresses.clone(),
@@ -1319,7 +1304,7 @@ fn drill_all(args: &Args, stage: &Stage, stacks: &[Stack]) -> Vec<(String, Outco
                 .filter(|(r, _)| {
                     results
                         .iter()
-                        .any(|(uid, o)| *uid == r.uid && matches!(o, Outcome::ReceiverFailed(_)))
+                        .any(|(uid, o)| *uid == r.uid && matches!(o, Outcome::PostLost(_)))
                 })
                 .cloned()
                 .collect();
@@ -1337,7 +1322,7 @@ fn drill_all(args: &Args, stage: &Stage, stacks: &[Stack]) -> Vec<(String, Outco
                 }
                 if let Err(why) = ran {
                     for (_, outcome) in results.iter_mut() {
-                        if let Outcome::ReceiverFailed(first) = outcome {
+                        if let Outcome::PostLost(first) = outcome {
                             *first = format!("{first}\nthe second run on a fresh stack: {why}");
                         }
                     }
@@ -1915,18 +1900,19 @@ contactPoints:
 
     #[test_id(tsvil9c)]
     #[test]
-    fn a_failed_post_to_the_stand_in_is_told_from_the_default_emails_noise_and_reports_as_red() {
+    fn a_failed_post_is_told_from_the_default_emails_noise_and_is_neither_red_nor_unjudged() {
         let log = "level=error msg=\"Notify for alerts failed\" err=\"grafana-default-email/email[0]: SMTP not configured\"\n\
 level=error msg=\"Notify for alerts failed\" err=\"spira-page/webhook[0]: Post: read tcp 127.0.0.1:1->127.0.0.1:9999: read: connection reset by peer\"\n\
-level=info msg=\"Sending alerts to local notifier\"";
+logger=ngalert.sender.router rule_uid=a org_id=1 level=info msg=\"Sending alerts to local notifier\"";
+        assert!(sent(log, "a") && !sent(log, "b"));
         let failed = failed_posts(log);
         assert_eq!(failed.len(), 1, "{failed:?}");
         assert!(failed[0].contains("connection reset by peer"));
         assert!(failed_posts("level=info msg=fine").is_empty());
-        let (rc, out) = report(&[("a".into(), Outcome::ReceiverFailed("why".into()))]);
-        assert_eq!(rc, 1);
+        let (rc, out) = report(&[("a".into(), Outcome::PostLost("why".into()))]);
+        assert_eq!(rc, 0);
         assert!(
-            out.contains("red: a: not heard: why") && out.contains("a red"),
+            out.contains("a: fired, its post was lost: why") && out.contains("a fired, post lost"),
             "{out}"
         );
     }

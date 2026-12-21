@@ -1761,6 +1761,11 @@ fi
 fence_fail=""
 fence_unjudged=""
 fence_res="$HOME/round-work/.runtime/spira/batch-results"
+# A fence's verdict lines go ahead of its head, which its containers' logs can fill.
+fence_excerpt() {
+    grep -E '^alert-drill: (red|could not run)|^fence:|could not run' "$1" | head -n 40
+    head -40 "$1"
+}
 fence_run() {
     local name="$1" cmd="$2" t0 frc
     t0=$(date +%s)
@@ -1775,13 +1780,13 @@ fence_run() {
     fi
     if [ "$frc" -eq 75 ]; then
         echo "round-vm: FENCE $name: NO VERDICT (rc=75)" >&2
-        { grep -m 3 'could not run' ~/round-fence-"$name".out; head -40 ~/round-fence-"$name".out; } >&2
+        fence_excerpt ~/round-fence-"$name".out >&2
         fence_unjudged="$fence_unjudged $name"
         fault_phase="fence-$name" fault_rc=75
         cp ~/round-fence-"$name".out "$fence_res/fence-$name.out"
     elif [ "$frc" -ne 0 ]; then
         echo "round-vm: FENCE $name: RED (rc=$frc)" >&2
-        head -40 ~/round-fence-"$name".out >&2
+        fence_excerpt ~/round-fence-"$name".out >&2
         fence_fail="$fence_fail $name"
         phase_failed "fence-$name" "$frc"
         cp ~/round-fence-"$name".out "$fence_res/fence-$name.out"
@@ -9696,7 +9701,7 @@ mod tests {
     #[test_id(t9de9dw)]
     #[test]
     fn a_preflight_fence_ships_its_kept_log_and_stage_times_on_rc_0_and_on_red() {
-        let func = REMOTE_SCRIPT.find("fence_run() {").unwrap();
+        let func = REMOTE_SCRIPT.find("fence_excerpt() {").unwrap();
         let loop_at = REMOTE_SCRIPT
             .find("fence_run \"$fname\" \"$fcmd\"")
             .unwrap();
@@ -9775,7 +9780,7 @@ mod tests {
     #[test_id(tpxgipw)]
     #[test]
     fn a_fence_runs_with_the_step_inputs_file_in_the_results_it_ships() {
-        let func = REMOTE_SCRIPT.find("fence_run() {").unwrap();
+        let func = REMOTE_SCRIPT.find("fence_excerpt() {").unwrap();
         let loop_at = REMOTE_SCRIPT
             .find("fence_run \"$fname\" \"$fcmd\"")
             .unwrap();
@@ -9786,10 +9791,43 @@ mod tests {
         assert!(names(body), "{body}");
     }
 
+    #[test_id(tf5wrcb)]
+    #[test]
+    fn a_fences_verdict_lines_are_shown_ahead_of_a_noisy_head() {
+        let func = REMOTE_SCRIPT.find("fence_excerpt() {").unwrap();
+        let loop_at = REMOTE_SCRIPT
+            .find("fence_run \"$fname\" \"$fcmd\"")
+            .unwrap();
+        let body = &REMOTE_SCRIPT[func..loop_at];
+        let body = body[..body.find("\nphase fences").unwrap()].to_string();
+        for (rc, verdict) in [
+            (75, "alert-drill: could not run: r: why"),
+            (1, "alert-drill: red: r: did not fire"),
+        ] {
+            let home = TempDir::new();
+            fs::create_dir_all(home.path().join("round-work")).unwrap();
+            let cmd =
+                format!("for i in $(seq 60); do echo noise; done; echo '{verdict}'; exit {rc}");
+            let script = format!(
+                "phase_failed() {{ :; }}\nfence_res=\"$HOME/res\"\n{body}\nfence_run g \"$1\"\n"
+            );
+            let out = std::process::Command::new("bash")
+                .args(["-c", &script, "bash", &cmd])
+                .env_clear()
+                .env("HOME", home.path())
+                .env("PATH", std::env::var("PATH").unwrap())
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stderr);
+            let shown = said.find(verdict).unwrap_or_else(|| panic!("{said}"));
+            assert!(shown < said.find("noise").unwrap(), "{said}");
+        }
+    }
+
     #[test_id(tz5raxb)]
     #[test]
     fn a_fence_that_exits_75_ends_the_pass_unjudged_not_red() {
-        let func = REMOTE_SCRIPT.find("fence_run() {").unwrap();
+        let func = REMOTE_SCRIPT.find("fence_excerpt() {").unwrap();
         let loop_at = REMOTE_SCRIPT
             .find("fence_run \"$fname\" \"$fcmd\"")
             .unwrap();
