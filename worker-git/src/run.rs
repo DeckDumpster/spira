@@ -1075,10 +1075,7 @@ pub(crate) mod tests {
                 other => panic!("{other} is not an observe"),
             }
         };
-        for e in [
-            skew_decides::OBSERVE,
-            watch_throughput::OBSERVE,
-        ] {
+        for e in [skew_decides::OBSERVE, watch_throughput::OBSERVE] {
             assert!(reads(e).is_ok(), "{e}: {:?}", answer(e));
         }
         let quiet: skew_decides::Snapshot =
