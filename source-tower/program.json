@@ -3,20 +3,13 @@
   "facts": [
     "sweep.failed-units",
     "sweep.drain",
-    "sweep.counters",
-    "sweep.release",
-    "sweep.gate",
     "sweep.idle",
-    "alarm",
     "clear",
     "drain-check"
   ],
   "default_answers": {
     "sweep.failed-units": "{}",
     "sweep.drain": "{}",
-    "sweep.counters": "{}",
-    "sweep.release": "{}",
-    "sweep.gate": "{}",
     "sweep.idle": "{}"
   }
 }

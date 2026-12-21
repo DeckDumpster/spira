@@ -35,7 +35,7 @@ The hold sweep carries its own state in its task's journaled book (`hold-sweep.j
 
 Every duty is a decider on the scheduler (`deciders/<name>/`): `fleet` and `lc-orphans` among them, each handed the unit facts it needs by the host program (`unit.live_dwarves`, `unit.live_rounds`) rather than reading the unit manager.
 
-`junk-row` and `hold-lift` take one step per turn from the store and hand a gap they cannot close to an incident. `units`, `disk`, `release`, `untagged-images` and `queue-lock-age` are deciders over what the `source-host` program reads, which also runs their steps. `batch-landed`, `queue-mergeable`, `queue-stranded-runs`, `main-health` and
+`junk-row` and `hold-lift` take one step per turn from the store and hand a gap they cannot close to an incident. `units`, `disk`, `release` and `queue-lock-age` are deciders over what the `source-host` program reads, which also runs their steps. `batch-landed`, `queue-mergeable`, `queue-stranded-runs`, `main-health` and
 `transition-topics` are deciders over what the `source-reconciler` program reads of git, the forge and the broker;
 `observe_main_health` is the fence read it runs.
 

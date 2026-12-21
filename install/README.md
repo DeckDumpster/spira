@@ -52,7 +52,7 @@ stops, disables and deletes units the release no longer ships.
 
 Other crates use `manifest::build` (which units an instance has), `values::render` (fill a template),
 `decide::decide` (what to do with one unit), `bootstrap::{unit_dir, templates_dir, host_from_env}`, and the
-drift checks `unit_drift`, `checkout_drift` and `bdi_drift`.
+drift check `unit_drift`.
 
 ### Environment and keys
 

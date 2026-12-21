@@ -2,7 +2,7 @@
 //! check, which pushes the drain's start time again for the rule that reads it.
 
 use decider::{Ask, Decider, Decision, Effect, Event, Input, Values, Watch};
-use tower_readings::alarm::{self, Carry, CADENCE_MS, WORLD};
+use tower_readings::alarm::{self, CADENCE_MS, WORLD};
 use tower_readings::{fact, request};
 
 pub const NAME: &str = "drain";
@@ -52,7 +52,7 @@ impl Decider for Decide {
             effects: check.into_iter().collect::<Vec<Effect>>(),
             carry: (),
             next_wake_ms: [
-                alarm::next_wake_ms(&Carry::default(), &d, input.now_ms, &[]),
+                alarm::next_wake_ms(&d, input.now_ms),
                 d.draining().then(|| input.now_ms + REREAD_MS),
             ]
             .into_iter()

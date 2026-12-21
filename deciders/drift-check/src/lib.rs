@@ -1,7 +1,5 @@
-//! DRIFT: untracked or modified files in the production checkout, installed units and drop-ins
-//! this install does not ship, or a declared bulk disk without its per-device dirty cap. One
-//! incident per class, and each escalates while nobody acts on it. A class whose probe gives no
-//! verdict `UNREADABLE_LIMIT` times in a row raises its own incident.
+//! DRIFT: installed units and drop-ins this install does not ship, escalating while nobody acts on
+//! it. A probe that gives no verdict `UNREADABLE_LIMIT` times in a row raises its own incident.
 
 use std::collections::BTreeMap;
 
@@ -11,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::sentinel_wire::{heard, read, Alarm, Heard, ALARM, EVERY_MS};
 
 pub const NAME: &str = "drift-check";
-/// The message that asks for the three drift probes' verdicts.
+/// The message that asks for the unit drift probe's verdict.
 pub const READ: &str = "source-disk.drift.read";
 pub const UNREADABLE_LIMIT: u32 = 3;
 const UNIT_DRIFT: &str = "incident:unit-drift";
@@ -23,8 +21,6 @@ pub enum Probed {
     Clean,
     Drift(String),
     Unreadable,
-    /// The probe never finished: it says nothing.
-    NoAnswer,
     /// The probe ran from a release that is not the one in force: it gives no verdict, and
     /// neither raises, clears nor counts as blind.
     Outgoing,
@@ -32,13 +28,7 @@ pub enum Probed {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Seen {
-    /// The checkout the probe reads; empty when none is named.
-    pub target: String,
-    /// Whether the target is a release directory rather than a git checkout.
-    pub retired: bool,
-    pub checkout: Probed,
     pub units: Probed,
-    pub bdi: Probed,
     /// Whether the control plane suspends the `unit-drift` cause.
     pub units_suspended: bool,
     pub noted: Vec<String>,
@@ -147,35 +137,13 @@ fn pass(seen: &Seen, was: &State, now_ms: u64) -> (State, Vec<Effect>) {
             effects.push(Alarm::Clear { references }.effect(now_ms));
         }
     };
-    let classes = [
-        (
-            "checkout-drift",
-            "checkout",
-            &seen.checkout,
-            format!(
-                "CHECKOUT DRIFT: {} carries untracked or modified files git does not expect",
-                seen.target
-            ),
-        ),
-        ("unit-drift", "units", &seen.units, String::new()),
-        (
-            "bdi-drift",
-            "bdi",
-            &seen.bdi,
-            "BDI DRIFT: a declared bulk disk is missing its per-device dirty cap".to_string(),
-        ),
-    ];
+    let classes = [("unit-drift", "units", &seen.units, String::new())];
     for (cause, what, probe, title) in classes {
         if *probe == Probed::Outgoing {
             continue;
         }
         let blind_ref = format!("incident:drift-unreadable-{what}");
-        if what == "checkout" && seen.retired {
-            next.unreadable.remove(what);
-            clear(&mut effects, &[format!("incident:{cause}"), blind_ref]);
-            continue;
-        }
-        let blind = matches!(probe, Probed::Unreadable | Probed::NoAnswer);
+        let blind = matches!(probe, Probed::Unreadable);
         let n = if blind {
             let n = was.unreadable.get(what).copied().unwrap_or(0) + 1;
             next.unreadable.insert(what.into(), n);
@@ -193,10 +161,10 @@ fn pass(seen: &Seen, was: &State, now_ms: u64) -> (State, Vec<Effect>) {
                     next.relist = relist;
                 }
             }
-            Probed::Unreadable | Probed::NoAnswer if n >= UNREADABLE_LIMIT => {
+            Probed::Unreadable if n >= UNREADABLE_LIMIT => {
                 effects.push(blind_alarm(what, n).effect(now_ms));
             }
-            Probed::Unreadable | Probed::NoAnswer | Probed::Outgoing => {}
+            Probed::Unreadable | Probed::Outgoing => {}
             Probed::Clean => {
                 clear(&mut effects, &[format!("incident:{cause}")]);
                 if what == "units" {
@@ -308,24 +276,24 @@ mod tests {
 
         assert_eq!(
             unit_files(probe),
-            ["shop-sweep.timer", "shop-web.service", "spira-x-prod.service"]
+            [
+                "shop-sweep.timer",
+                "shop-web.service",
+                "spira-x-prod.service"
+            ]
         );
     }
 
-    fn seen(checkout: Probed, units: Probed, bdi: Probed, noted: &[&str]) -> Seen {
+    fn seen(units: Probed, noted: &[&str]) -> Seen {
         Seen {
-            target: "checkout-x".into(),
-            retired: false,
-            checkout,
             units,
-            bdi,
             units_suspended: false,
             noted: noted.iter().map(|s| s.to_string()).collect(),
         }
     }
 
     fn clean(noted: &[&str]) -> Seen {
-        seen(Probed::Clean, Probed::Clean, Probed::Clean, noted)
+        seen(Probed::Clean, noted)
     }
 
     fn turn(event: &Event, carried: &State) -> Decision<State> {
@@ -388,57 +356,14 @@ mod tests {
         assert_eq!(d.next_wake_ms, Some(NOW_MS + EVERY_MS));
     }
 
-    #[test_id(ta630z0)]
-    #[test]
-    fn checkout_drift_raises_an_escalating_incident_if_due_and_a_clean_checkout_clears_the_held_one(
-    ) {
-        let d = reading(
-            &seen(
-                Probed::Drift("?? stray".into()),
-                Probed::Clean,
-                Probed::Clean,
-                &[],
-            ),
-            &State::default(),
-        );
-        let [Alarm::Raise {
-            title,
-            body,
-            reference,
-            cause,
-            if_due: true,
-            escalates: true,
-            ..
-        }] = &alarms(&d)[..]
-        else {
-            panic!("{:?}", d.effects)
-        };
-        assert!(
-            title.starts_with("CHECKOUT DRIFT: checkout-x carries"),
-            "{title}"
-        );
-        assert_eq!(
-            (body.as_str(), reference.as_str(), cause.as_str()),
-            ("?? stray", "incident:checkout-drift", "checkout-drift")
-        );
-        let held = reading(&clean(&["incident:checkout-drift"]), &State::default());
-        assert_eq!(
-            alarms(&held),
-            [Alarm::Clear {
-                references: vec!["incident:checkout-drift".into()]
-            }]
-        );
-        assert!(reading(&clean(&[]), &State::default()).effects.is_empty());
-    }
-
     #[test_id(tbc3r27)]
     #[test]
     fn a_blind_probe_raises_at_exactly_the_unreadable_limit_and_not_one_pass_before() {
         let after = |n: u32| State {
-            unreadable: [("bdi".to_string(), n)].into(),
+            unreadable: [("units".to_string(), n)].into(),
             ..State::default()
         };
-        let blind = seen(Probed::Clean, Probed::Clean, Probed::NoAnswer, &[]);
+        let blind = seen(Probed::Unreadable, &[]);
         let below = reading(&blind, &after(UNREADABLE_LIMIT - 2));
         assert!(below.effects.is_empty(), "{:?}", below.effects);
         assert_eq!(below.carry, after(UNREADABLE_LIMIT - 1));
@@ -453,14 +378,14 @@ mod tests {
         else {
             panic!("{:?}", at.effects)
         };
-        assert_eq!(reference, "incident:drift-unreadable-bdi");
+        assert_eq!(reference, "incident:drift-unreadable-units");
         assert!(title.contains("could not run 3 times in a row"), "{title}");
-        let seen_again = reading(&clean(&["incident:drift-unreadable-bdi"]), &at.carry);
+        let seen_again = reading(&clean(&["incident:drift-unreadable-units"]), &at.carry);
         assert_eq!(seen_again.carry, State::default());
         assert_eq!(
             alarms(&seen_again),
             [Alarm::Clear {
-                references: vec!["incident:drift-unreadable-bdi".into()]
+                references: vec!["incident:drift-unreadable-units".into()]
             }]
         );
     }
@@ -468,12 +393,7 @@ mod tests {
     #[test_id(tp9tv1w)]
     #[test]
     fn a_changed_unit_list_clears_the_old_alarm_then_raises_and_is_kept_once_the_raise_is_taken() {
-        let drift = seen(
-            Probed::Clean,
-            Probed::Drift(UNITS.into()),
-            Probed::Clean,
-            &[],
-        );
+        let drift = seen(Probed::Drift(UNITS.into()), &[]);
         let first = reading(&drift, &State::default());
         assert_eq!(
             alarms(&first),
@@ -529,12 +449,7 @@ mod tests {
     #[test_id(t8x37q7)]
     #[test]
     fn a_refused_unit_raise_keeps_no_list_and_a_suspended_cause_raises_if_due_without_clearing() {
-        let drift = seen(
-            Probed::Clean,
-            Probed::Drift(UNITS.into()),
-            Probed::Clean,
-            &[],
-        );
+        let drift = seen(Probed::Drift(UNITS.into()), &[]);
         let first = reading(&drift, &State::default());
         let cleared = turn(
             &answered(
@@ -561,36 +476,6 @@ mod tests {
         let [Alarm::Raise { if_due: true, .. }] = &alarms(&d)[..] else {
             panic!("{:?}", d.effects)
         };
-    }
-
-    #[test_id(trfmhcc)]
-    #[test]
-    fn a_retired_release_target_clears_the_checkout_alarms_it_holds_and_resets_its_count() {
-        let mut retired = seen(
-            Probed::Unreadable,
-            Probed::Clean,
-            Probed::Clean,
-            &[
-                "incident:checkout-drift",
-                "incident:drift-unreadable-checkout",
-            ],
-        );
-        retired.retired = true;
-        let was = State {
-            unreadable: [("checkout".to_string(), 5)].into(),
-            ..State::default()
-        };
-        let d = reading(&retired, &was);
-        assert_eq!(d.carry, State::default());
-        assert_eq!(
-            alarms(&d),
-            [Alarm::Clear {
-                references: vec![
-                    "incident:checkout-drift".into(),
-                    "incident:drift-unreadable-checkout".into()
-                ]
-            }]
-        );
     }
 
     #[test_id(tt8cztt)]
@@ -622,9 +507,7 @@ mod tests {
             ..State::default()
         };
         let outgoing = seen(
-            Probed::Clean,
             Probed::Outgoing,
-            Probed::Clean,
             &[UNIT_DRIFT, "incident:drift-unreadable-units"],
         );
         let d = reading(&outgoing, &was);

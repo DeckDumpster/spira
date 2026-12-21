@@ -1,14 +1,12 @@
 //! The sweep's readings, taken from the host: one part for each fact a decider asks for. Each
 //! reading keeps its own probe cap; a reading that could not be taken is left unread, never zero.
 
-use tower_readings::{
-    Count, DiskMem, Drain, GateWait, Halt, Lapsed, Limits, Silence, SweepData, ThrottleState,
-};
+use tower_readings::{Count, DiskMem, Drain, Halt, Lapsed, Limits, SweepData, ThrottleState};
 use watchtower::sweep::dues;
 use watchtower::sweep::Cfg;
 use watchtower::{
-    branch_guard, cpu_throttle, disk_mem, env::Env, failed_units, gate_wait, lapsed, lc,
-    log::fmt_compact, seams,
+    branch_guard, cpu_throttle, disk_mem, env::Env, failed_units, lapsed, lc, log::fmt_compact,
+    seams,
 };
 
 /// What a fact carries of the sweep.
@@ -16,9 +14,6 @@ use watchtower::{
 pub enum Part {
     FailedUnits,
     Drain,
-    Counters,
-    Release,
-    Gate,
     Idle,
 }
 
@@ -28,9 +23,6 @@ impl Part {
         Some(match fact {
             FAILED_UNITS => Part::FailedUnits,
             DRAIN => Part::Drain,
-            COUNTERS => Part::Counters,
-            RELEASE => Part::Release,
-            GATE => Part::Gate,
             IDLE => Part::Idle,
             _ => return None,
         })
@@ -128,17 +120,6 @@ fn read_drain(run: &std::path::Path, now: i64) -> Drain {
     Drain::Draining { since, mins }
 }
 
-/// The claimable count the claim view gives, or `?` when it is missing or stale.
-fn claim_ready(view_dir: Option<&std::path::Path>, now: i64) -> String {
-    let claim = view_dir.and_then(|d| {
-        cockpit_ops::lcview::read_fresh_claim(d, now, cockpit_ops::lcview::scheduler_writer_age)
-    });
-    claim
-        .map(|c| cockpit_ops::lcview::claim_keys(&c))
-        .and_then(|k| k.into_iter().find(|(k, _)| k == "SP_READY"))
-        .map_or_else(|| "?".to_string(), |(_, v)| v)
-}
-
 pub fn collect(
     now: i64,
     cfg: &Cfg,
@@ -212,69 +193,12 @@ pub fn collect(
             .collect();
     }
 
-    // COCKPIT SNAPSHOT -------------------------------------------------------------------
     let mut env = Env::new();
-    let mut snap_age = None;
-    if takes(&[Part::Counters]) {
-        let snapshot = spira_pub::cockpit::read(&cfg.broker_socket).ok();
-        let (age, no_reply) =
-            read_snapshot(&mut env, snapshot.as_deref(), &cfg.scheduler_socket, now);
-        snap_age = age;
-        env.set(
-            "SP_READY",
-            claim_ready(cfg.cockpit_view_dir.as_deref(), now),
-        );
-        out.snap_age_disp_raw = age.map(|s| s.to_string()).unwrap_or_else(|| "?".into());
-        out.snap_age_disp = match age {
-            Some(s) if s >= cfg.snap_stale_s => {
-                format!("FAULT ({s}s, stale above {}s)", cfg.snap_stale_s)
-            }
-            Some(s) => format!("{s}s"),
-            None if no_reply => "FAULT (no last fire from the scheduler)".to_string(),
-            None => "?s".to_string(),
-        };
-        out.snap_age = age;
-        out.unsent_inflight_disp = match (
-            env.raw("SP_UNSENT").and_then(|v| v.parse::<i64>().ok()),
-            env.raw("SP_CLOSED_STRANDED")
-                .and_then(|v| v.parse::<i64>().ok()),
-        ) {
-            (Some(u), Some(c)) => (u - c).to_string(),
-            _ => "?".to_string(),
-        };
-    }
     // LANDING FIELD ------------------------------------------------------------------
     if takes(&[]) {
         let (since_land_disp, last_land_id) = landing_field(&cfg.lc, now);
         out.since_land_disp = since_land_disp;
         out.last_land_id = last_land_id;
-    }
-
-    // GATE WAIT ------------------------------------------------------------------------
-    let mut gate_queued = vec![];
-    if takes(&[Part::Gate]) {
-        let gate_log_text = std::fs::read_to_string(cfg.gate_log()).unwrap_or_default();
-        let gw = gate_wait::compute(&gate_log_text, now, cfg.gate_window_s);
-        out.gate_wait = GateWait {
-            oldest_wait: gw.oldest_wait,
-            oldest_branch: gw.oldest_branch,
-        };
-        out.gate_win_label = gate_wait::window_label(cfg.gate_window_s);
-        out.gate_build_p90 = gate_wait::build_p90(&gate_log_text, now, 86400);
-        let (read, silence, queued) = read_gate_queue(
-            run,
-            &gate_log_text,
-            host_state_dir().as_deref(),
-            now,
-            cfg.gate_silence_window_s,
-        );
-        out.gate_read = read;
-        out.gate_silence = silence.map(|s| Silence {
-            waiting: s.waiting,
-            last_gate: s.last_gate,
-            host_round_open: s.host_round_open,
-        });
-        gate_queued = queued;
     }
 
     // YIELD ------------------------------------------------------------------------------
@@ -413,21 +337,16 @@ pub fn collect(
         };
     }
 
-    // RELEASE STATUS -----------------------------------------------------------------------
-    if takes(&[Part::Release]) {
-        out.release_status = release_status();
-    }
-
     out.due_at = dues::named(&dues::Readings {
         now,
-        snap_age,
+        snap_age: None,
         snap_stale_s: cfg.snap_stale_s,
         drain_mins: match &drain {
             Drain::Draining { mins, .. } if takes(&[Part::Drain]) => *mins,
             _ => None,
         },
         drain_warn_mins: cfg.drain_warn_mins,
-        gate_queued,
+        gate_queued: vec![],
         gate_silence_window_s: cfg.gate_silence_window_s,
         noverdict_mtimes: if takes(&[]) && cfg.noverdict_window_s > 0 {
             noverdict_mtimes(&run.join("noverdict"))
@@ -445,59 +364,6 @@ pub fn collect(
     out.slow_probes = watchtower::deadline::slow_probes();
     out
 }
-/// `pending()` answers empty for a missing directory, so the queue counts as read only when
-/// its inbox exists.
-fn read_gate_queue(
-    run: &std::path::Path,
-    gate_log_text: &str,
-    host_state_dir: Option<&std::path::Path>,
-    now: i64,
-    window_s: i64,
-) -> (bool, Option<gate_wait::Silence>, Vec<i64>) {
-    if !run.join("gate-worker").join("inbox").is_dir() {
-        return (false, None, vec![]);
-    }
-    let pending = landing_pass::gateq::GateQueue::new(run).pending();
-    let queued = pending
-        .iter()
-        .filter(|(w, _)| matches!(w, landing_pass::gateq::Where::Inbox))
-        .map(|(_, j)| (j.queued / 1_000_000_000) as i64)
-        .collect();
-    let (host_round_open, round_repo) =
-        host_state_dir.map_or((false, None), round_vm::host::HostSlot::state);
-    let hold = gate_wait::Hold {
-        host_round_open,
-        released_at: newest_mtime(&run.join("rounds")),
-        startable: &|keeps_host, repo| {
-            deciders::gate_worker::startable_now(
-                keeps_host,
-                deciders::gate_worker::round_holds(host_round_open, round_repo.as_deref(), repo),
-            )
-        },
-    };
-    (
-        true,
-        gate_wait::silence(&pending, gate_log_text, &hold, now, window_s),
-        queued,
-    )
-}
-
-/// The state dir the gate worker reads the host round slot from; `None` reads as no host round.
-fn host_state_dir() -> Option<std::path::PathBuf> {
-    round_vm::config::Config::load()
-        .ok()
-        .map(|c| round_vm::cli::pool_for(&c).state_dir)
-}
-
-/// The newest modification time among the files directly under `dir`.
-fn newest_mtime(dir: &std::path::Path) -> Option<i64> {
-    std::fs::read_dir(dir)
-        .ok()?
-        .flatten()
-        .filter_map(|e| mtime_secs(&e.path()))
-        .max()
-}
-
 /// The modification times of the counters `worst_noverdict` reads.
 fn noverdict_mtimes(dir: &std::path::Path) -> Vec<i64> {
     let Ok(rd) = std::fs::read_dir(dir) else {
@@ -534,13 +400,6 @@ fn extract_kv(line: &str, key: &str) -> Option<String> {
 fn tmp_pct() -> String {
     watchtower::fsstat::usage(system_paths::TMP)
         .map_or_else(|| "?".to_string(), |u| format!("{}%", u.used_pct))
-}
-
-/// What `release status` prints; `None` when it cannot answer.
-fn release_status() -> Option<String> {
-    use release::config::{process_env, Config, Flags};
-    let cfg = Config::resolve(&Flags::default(), &process_env()).ok()?;
-    release::activate::status(&cfg).ok()
 }
 
 /// Whether the sweep could be read, and its idle-while-ready hits; a sweep that was read
@@ -647,205 +506,6 @@ fn idle_while_ready_hits(
         }
     }
     out
-}
-
-/// Reads the snapshot at `file` into `env`, every stored time as its age at `now`. Answers the
-/// snapshot's age, which is the cockpit writer's (`None` with no snapshot or no answer), and
-/// whether a snapshot was there that the scheduler gave no answer for.
-fn read_snapshot(
-    env: &mut Env,
-    snapshot: Option<&str>,
-    scheduler_socket: &std::path::Path,
-    now: i64,
-) -> (Option<i64>, bool) {
-    let Some(text) = snapshot else {
-        return (None, false);
-    };
-    let reply = (!scheduler_socket.as_os_str().is_empty())
-        .then(|| {
-            spira_config::scheduler_link::tasks(
-                scheduler_socket,
-                &cockpit_ops::health::ages::reply_tasks(),
-            )
-            .ok()
-        })
-        .flatten();
-    let reply = spira_config::scheduler_link::with_cockpit_writer(reply);
-    let (content, age) = cockpit_ops::health::ages::with_scheduler(text, reply.as_deref(), now);
-    env.merge_lines(&content, "SP_");
-    env.age_forms(now);
-    (age, age.is_none())
-}
-
-#[cfg(test)]
-mod gate_silence_tests {
-    use super::*;
-    use landing_pass::gateq::{GateQueue, Job};
-
-    const NOW: i64 = 1_800_000_000;
-    const WINDOW: i64 = 3600;
-
-    struct Fixture {
-        run: testkit::TempDir,
-        state: testkit::TempDir,
-    }
-
-    fn fixture() -> Fixture {
-        let f = Fixture {
-            run: testkit::TempDir::new("gate-silence-run"),
-            state: testkit::TempDir::new("gate-silence-state"),
-        };
-        std::fs::create_dir_all(f.run.path().join("gate-worker").join("inbox")).unwrap();
-        f
-    }
-
-    impl Fixture {
-        fn queue(&self, bead: &str, age_s: i64, express: bool) {
-            let mut job = Job::new("repo", &format!("spira/{bead}"), bead, "tip", false)
-                .with_express(express);
-            job.queued = ((NOW - age_s) as u128) * 1_000_000_000;
-            GateQueue::new(self.run.path()).enqueue(&job).unwrap();
-        }
-
-        fn round_ended(&self, ago_s: i64) {
-            let dir = self.run.path().join("rounds");
-            std::fs::create_dir_all(&dir).unwrap();
-            let f = std::fs::File::create(dir.join("round-1.out")).unwrap();
-            f.set_modified(
-                std::time::UNIX_EPOCH + std::time::Duration::from_secs((NOW - ago_s) as u64),
-            )
-            .unwrap();
-        }
-
-        fn read(&self, log: &str) -> (bool, Option<gate_wait::Silence>) {
-            let (read, silence, _) =
-                read_gate_queue(self.run.path(), log, Some(self.state.path()), NOW, WINDOW);
-            (read, silence)
-        }
-    }
-
-    fn row_ago(s: i64) -> String {
-        format!(
-            "{} gate repo spira/x PASS waited=5\n",
-            watchtower::log::fmt_iso(NOW - s)
-        )
-    }
-
-    #[test_id(tjg7l1c)]
-    #[test]
-    fn a_gate_that_finished_inside_the_window_is_not_silent() {
-        let f = fixture();
-        f.queue("sp-a", 3601, false);
-        let (read, silence) = f.read(&row_ago(300));
-        assert!(read);
-        assert!(silence.is_none());
-    }
-
-    #[test_id(tq2m9fe)]
-    #[test]
-    fn a_job_a_held_host_round_keeps_back_is_not_silence() {
-        let f = fixture();
-        for i in 0..6 {
-            f.queue(&format!("sp-{i}"), 3601 + i, false);
-        }
-        let _slot = round_vm::host::HostSlot::try_take(f.state.path(), None)
-            .unwrap()
-            .unwrap();
-        assert!(f.read("").1.is_none());
-    }
-
-    #[test_id(t5xk0wd)]
-    #[test]
-    fn a_job_is_not_silence_until_a_window_after_the_slot_was_released() {
-        let f = fixture();
-        f.queue("sp-a", 3601, false);
-        f.round_ended(60);
-        assert!(f.read("").1.is_none());
-        f.round_ended(3601);
-        assert!(f.read("").1.is_some());
-    }
-
-    #[test_id(tc4l9mx)]
-    #[test]
-    fn a_job_waiting_while_another_is_claimed_is_not_silence() {
-        let f = fixture();
-        f.queue("sp-old", 5000, false);
-        f.queue("sp-new", 100, false);
-        let q = GateQueue::new(f.run.path());
-        assert!(q.claim(0).is_some());
-        assert!(f.read("").1.is_none());
-    }
-
-    #[test_id(tn8b4ay)]
-    #[test]
-    fn an_express_job_is_silence_while_the_slot_is_held() {
-        let f = fixture();
-        f.queue("sp-x", 3601, true);
-        f.queue("sp-n", 3700, false);
-        let _slot = round_vm::host::HostSlot::try_take(f.state.path(), None)
-            .unwrap()
-            .unwrap();
-        let s = f
-            .read("")
-            .1
-            .expect("the worker would start the express job");
-        assert_eq!(s.waiting.len(), 1);
-        assert_eq!(s.waiting[0].0, "sp-x");
-        assert!(s.host_round_open);
-    }
-
-    #[test_id(tszrcvn)]
-    #[test]
-    fn a_gate_owned_job_is_silence_while_the_slot_is_held() {
-        let f = fixture();
-        let job = landing_pass::gateq::Job {
-            queued: (NOW as u128 - 3601) * 1_000_000_000,
-            ..landing_pass::gateq::Job::new("spira", "spira/sp-g", "sp-g", "t", false)
-        };
-        GateQueue::new(f.run.path())
-            .enqueue(&job.with_gate_owned(true))
-            .unwrap();
-        f.round_ended(60);
-        let _slot = round_vm::host::HostSlot::try_take(f.state.path(), None)
-            .unwrap()
-            .unwrap();
-        let s = f
-            .read("")
-            .1
-            .expect("the worker would start the gate-owned job");
-        assert_eq!(s.waiting[0].0, "sp-g");
-    }
-
-    #[test_id(tw3c6vz)]
-    #[test]
-    fn a_startable_job_with_no_claim_and_no_row_is_silence_and_its_body_says_what_was_measured() {
-        let f = fixture();
-        f.queue("sp-a", 3601, false);
-        let s = f.read("").1.expect("silence");
-        assert!(!s.host_round_open);
-        let d = tower_readings::SweepData {
-            gate_read: true,
-            gate_silence: Some(Silence {
-                waiting: s.waiting,
-                last_gate: s.last_gate,
-                host_round_open: s.host_round_open,
-            }),
-            ..Default::default()
-        };
-        let who = tower_readings::escalate::Who {
-            db: "db",
-            repo: "repo",
-        };
-        let body = &tower_readings::escalate::gate_silent(&d, &who)[0].body;
-        assert!(body.contains("sp-a (repo, queued 3601s ago)"), "{body}");
-        assert!(body.contains("Last claim: none in the window"), "{body}");
-        assert!(
-            body.contains("Last finished gate: none in the window"),
-            "{body}"
-        );
-        assert!(body.contains("Host round slot: free"), "{body}");
-        assert!(!body.contains("Nothing is claiming them"), "{body}");
-    }
 }
 
 #[cfg(test)]

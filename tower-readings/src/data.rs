@@ -64,15 +64,6 @@ pub struct GateWait {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Silence {
-    /// Each inbox job the worker could have started for longer than the window: bead, repo,
-    /// seconds since it was queued; longest wait first.
-    pub waiting: Vec<(String, String, i64)>,
-    pub last_gate: Option<String>,
-    pub host_round_open: bool,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiskMem {
     pub disk_breach: bool,
     pub disk_disp: String,
@@ -120,11 +111,8 @@ pub struct SweepData {
     pub last_land_id: Option<String>,
     pub gate_wait: GateWait,
     pub gate_win_label: String,
-    /// `gate.log` was read and the queue listed: only then does an empty `gate_silence` say the gate is heard from.
-    pub gate_read: bool,
     /// The dwarf ledger was read: only then does a rune missing from `idle_while_ready` say it is not idle.
     pub idle_read: bool,
-    pub gate_silence: Option<Silence>,
     pub gate_build_p90: Option<i64>,
     pub nv_worst: i64,
     pub nv_worst_key: Option<String>,
@@ -155,7 +143,6 @@ pub struct SweepData {
     pub config_file: String,
     /// (rune, ready, last idle reason)
     pub idle_while_ready: Vec<(String, u32, String)>,
-    pub release_status: Option<String>,
     pub slow_probes: Vec<String>,
     /// Epoch seconds at which a reading next crosses its threshold with no write.
     pub due_at: Vec<Due>,

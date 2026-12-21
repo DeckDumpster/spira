@@ -121,12 +121,11 @@ pub const CONDITION_ENDED: i32 = 10;
 
 /// Whether the alarm condition `key` (`<owner>:<detail>`) is still raised, asked of the owner's
 /// own binary as `<tool> condition <detail>`.
-pub fn condition_raised(key: &str, run_dir: &Path) -> bool {
+pub fn condition_raised(key: &str) -> bool {
     let Some((owner, detail)) = key.split_once(':') else {
         return true;
     };
     let tool = match owner {
-        "mail-health" => return mail_health_raised(run_dir, detail),
         "strand" => "strand",
         "watchd" => "watchd",
         _ => return true,
@@ -138,15 +137,6 @@ pub fn condition_raised(key: &str, run_dir: &Path) -> bool {
         return true;
     };
     ask_owner(&program, &envs, detail)
-}
-
-/// A mail-health alarm stands while its state file does; a name that could not be a state file
-/// reads as standing.
-pub fn mail_health_raised(run_dir: &Path, detail: &str) -> bool {
-    if detail.is_empty() || detail.contains('/') || detail.starts_with('.') {
-        return true;
-    }
-    run_dir.join("mail-health").join(detail).exists()
 }
 
 fn ask_owner(program: &str, envs: &[(String, String)], detail: &str) -> bool {
@@ -279,7 +269,7 @@ mod tests {
         fresh_s: u64,
     ) -> Result<Pass, String> {
         pass_asking(bd, db_configured, mail_root, fresh_s, &mut |key| {
-            condition_raised(key, mail_root)
+            condition_raised(key)
         })
     }
 
@@ -735,35 +725,12 @@ mod tests {
     #[test]
     fn a_condition_whose_owner_cannot_be_asked_reads_as_raised() {
         let d = testkit::TempDir::new("raised-no-owner");
-        let run = d.path();
-        assert!(condition_raised("no-colon", run));
-        assert!(condition_raised("nobody:x", run));
+        let _run = d.path();
+        assert!(condition_raised("no-colon"));
+        assert!(condition_raised("nobody:x"));
         assert!(
-            condition_raised("strand:p:k:i", run),
+            condition_raised("strand:p:k:i"),
             "no release is named in the test environment"
         );
-    }
-
-    #[test_id(tfq8k2m)]
-    #[test]
-    fn a_mail_health_alarm_stands_exactly_while_its_state_file_does() {
-        let d = testkit::TempDir::new("mail-health-raised");
-        let state = d.path().join("mail-health");
-        std::fs::create_dir_all(&state).unwrap();
-        assert!(
-            !condition_raised("mail-health:concierge", d.path()),
-            "no state file: ended"
-        );
-        std::fs::write(state.join("concierge"), "1\n").unwrap();
-        assert!(
-            condition_raised("mail-health:concierge", d.path()),
-            "state file present: standing"
-        );
-        for odd in ["", "../x", "a/b", ".hidden"] {
-            assert!(
-                condition_raised(&format!("mail-health:{odd}"), d.path()),
-                "{odd:?} cannot name a state file, so it stands"
-            );
-        }
     }
 }

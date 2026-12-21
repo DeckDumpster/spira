@@ -33,7 +33,6 @@ impl Clock for ProgramClock {
 pub trait Host {
     /// The readings of `part` at `now_s`, as the JSON the deciders read.
     fn reading(&self, part: Part, now_s: i64) -> Result<String, String>;
-    fn alarm(&self, finding: &str) -> Result<String, String>;
     fn clear(&self, reference: &str) -> Result<String, String>;
     fn drain_check(&self, deadline_ms: u64) -> Result<String, String>;
 }
@@ -50,7 +49,6 @@ fn answer(clock: &dyn Clock, host: &dyn Host, request: &Request) -> Result<Strin
         return host.reading(part, (request.now_ms / 1000) as i64);
     }
     match request.fact.as_str() {
-        "alarm" => host.alarm(&request.input),
         "clear" => host.clear(&request.input),
         "drain-check" => host.drain_check(request.deadline_ms),
         other => Err(format!("{NAME} publishes no fact {other:?}")),
@@ -122,11 +120,6 @@ mod tests {
             Ok("{}".into())
         }
 
-        fn alarm(&self, finding: &str) -> Result<String, String> {
-            self.0.lock().unwrap().push(format!("alarm {finding}"));
-            Ok("noted".into())
-        }
-
         fn clear(&self, reference: &str) -> Result<String, String> {
             self.0.lock().unwrap().push(format!("clear {reference}"));
             match reference {
@@ -182,7 +175,7 @@ mod tests {
         }
         let said = host.0.lock().unwrap().join("\n");
         assert!(said.contains("Idle at 1000"), "{said}");
-        assert!(said.contains("alarm in") && said.contains("clear in"));
+        assert!(said.contains("clear in"));
         assert!(said.contains("drain-check 5000"), "{said}");
     }
 
@@ -209,9 +202,9 @@ mod tests {
     #[test]
     fn every_fact_a_decider_asks_for_names_a_part_the_program_takes() {
         use tower_readings::fact::*;
-        for fact in [FAILED_UNITS, DRAIN, COUNTERS, RELEASE, GATE, IDLE] {
+        for fact in [FAILED_UNITS, DRAIN, IDLE] {
             assert!(Part::of_fact(fact).is_some(), "{fact}");
         }
-        assert_eq!(Part::of_fact("alarm"), None);
+        assert_eq!(Part::of_fact("clear"), None);
     }
 }

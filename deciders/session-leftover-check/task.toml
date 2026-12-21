@@ -1,5 +1,0 @@
-name = "session-leftover-check"
-mode = "act"
-wakes = ["lifecycle/"]
-effects = ["source-disk.leftovers.read", "sentinel-pass.alarm", "source-watchers.sop_match", "source-watchers.sop_result"]
-keys = []

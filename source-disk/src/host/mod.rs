@@ -5,56 +5,41 @@
 
 mod batch_waits;
 mod build_cpu;
-mod cold_overlap;
-mod content_drift;
 mod deploy_faults;
 mod drift;
 pub mod landing;
 mod landing_waiting;
 mod lanes;
-mod leftovers;
 mod liveness;
 mod pr_unopened;
-mod pressure;
 mod release_currency;
-mod release_store;
 pub mod rounds;
 mod rowless;
+mod series;
 mod unit_facts;
-mod units_releases;
 
 use crate::sentinel::Env;
 
 /// The facts this module answers, by the name the program publishes them under.
 #[cfg(test)]
 pub const FACTS: &[&str] = &[
-    release_store::FACT,
-    units_releases::FACT,
     build_cpu::FACT,
     deploy_faults::FACT,
     drift::FACT,
-    leftovers::FACT,
     liveness::FACT,
-    pressure::FACT,
-    cold_overlap::FACT,
     rowless::FACT,
-    content_drift::FACT,
+    series::FACT,
 ];
 
 /// The answer to `fact`, when it is one of the host checks'.
 pub fn answer(env: &Env, fact: &str, input: &str) -> Option<Result<String, String>> {
     Some(match fact {
-        release_store::FACT => release_store::read(env),
-        units_releases::FACT => units_releases::read(env),
         build_cpu::FACT => build_cpu::read(env),
         deploy_faults::FACT => deploy_faults::read(env),
         drift::FACT => drift::read(env),
-        leftovers::FACT => leftovers::read(env),
         liveness::FACT => liveness::read(env),
-        pressure::FACT => pressure::read(env, input),
-        cold_overlap::FACT => cold_overlap::read(env),
         rowless::FACT => rowless::read(env, input),
-        content_drift::FACT => content_drift::read(env, input),
+        series::FACT => series::read(env),
         _ => return None,
     })
 }
@@ -68,19 +53,20 @@ pub fn parses(fact: &str, body: &str) -> Result<(), String> {
             .map_err(|e| e.to_string())
     }
     match fact {
-        release_store::FACT => as_::<deciders::release_store_check::Seen>(body),
-        units_releases::FACT => as_::<deciders::release_skew_check::Seen>(body),
         build_cpu::FACT => as_::<deciders::sccache_wedge_check::Seen>(body),
         deploy_faults::FACT => as_::<deciders::deploy_fault_check::Seen>(body),
         drift::FACT => as_::<deciders::drift_check::Seen>(body),
-        leftovers::FACT => as_::<deciders::session_leftover_check::Seen>(body),
         liveness::FACT => as_::<deciders::sentinel_wire::Liveness>(body),
-        pressure::FACT => as_::<deciders::pressure_check::Seen>(body),
-        cold_overlap::FACT => as_::<deciders::cold_overlap_check::Seen>(body),
         rowless::FACT => as_::<deciders::rowless_beads_check::Seen>(body),
-        content_drift::FACT => as_::<deciders::content_drift_check::Seen>(body),
+        series::FACT => as_::<serde_json::Value>(body),
         other => Err(format!("{other} is not a host fact")),
     }
+}
+
+fn wall_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
 }
 
 /// The unit manager the host checks read.

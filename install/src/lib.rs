@@ -14,10 +14,8 @@ extern crate spira_test_id;
 mod cells;
 
 pub mod adapter;
-pub mod bdi_drift;
 pub mod bootstrap;
 pub mod broker;
-pub mod checkout_drift;
 pub mod checks;
 pub mod claude_channel;
 pub mod decide;

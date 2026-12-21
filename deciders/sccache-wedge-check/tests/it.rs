@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use deciders::host_checks_wire::{Restart, SCCACHE_NOTE, UNIT_RESTART};
 use deciders::sccache_wedge_check::{BuildUnit, Seen, READ};
-use deciders::sentinel_wire::{ALARM, EVERY_MS};
+use deciders::sentinel_wire::EVERY_MS;
 use runtime::taskrig::TaskRig;
 
 use super::registration;
@@ -33,13 +33,11 @@ fn rig(step: u64) -> (TaskRig, &'static str, runtime::event::EventKind) {
                 }],
                 stale_secs: 60,
                 server: SERVER.into(),
-                noted: vec![],
             })
             .unwrap())
         })
         .double(UNIT_RESTART, |_| Ok("restarted".into()))
-        .double(SCCACHE_NOTE, |_| Ok("noted".into()))
-        .double(ALARM, |_| Ok(String::new()));
+        .double(SCCACHE_NOTE, |_| Ok("noted".into()));
     (rig, stream, tick)
 }
 

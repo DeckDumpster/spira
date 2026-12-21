@@ -23,7 +23,6 @@ const CONFIG_VARS: &[&str] = &[
     "SPIRA_WATCHERS_OVERLAY",
     "SPIRA_ACTIONABLE",
     "SPIRA_HEALTH_TIMEOUT",
-    "SPIRA_NOTIFY_AGE",
     "SPIRA_ID_PREFIX",
     "SPIRA_RELEASES",
 ];
@@ -36,7 +35,6 @@ pub struct Context {
     pub conf_file: String,
     pub actionable: String,
     pub health_timeout: String,
-    pub notify_age: String,
     pub id_prefix: String,
     /// The ten `WATCHD_KEYS` placeholder values, keyed by name — everything an `@KEY@` in a
     /// manifest row may reference.
@@ -90,7 +88,6 @@ pub fn load(home: &Path) -> Result<Context, String> {
         conf_file: take("SPIRA_CONF_FILE"),
         actionable: take("SPIRA_ACTIONABLE"),
         health_timeout: take("SPIRA_HEALTH_TIMEOUT"),
-        notify_age: take("SPIRA_NOTIFY_AGE"),
         id_prefix: take("SPIRA_ID_PREFIX"),
         placeholders,
         systemctl: std::env::var("SPIRA_SYSTEMCTL").unwrap_or_else(|_| "systemctl".to_string()),
@@ -166,17 +163,6 @@ impl Context {
 
     pub fn health_timeout(&self) -> std::time::Duration {
         std::time::Duration::from_secs(self.health_timeout.parse().unwrap_or(10))
-    }
-
-    /// `SPIRA_NOTIFY_AGE` parsed strictly — `notify` refuses rather than silently treating
-    /// junk as "never escalate" (the exact failure the bash's own check exists to end).
-    pub fn notify_age(&self) -> Result<i64, String> {
-        self.notify_age.parse::<i64>().map_err(|_| {
-            format!(
-                "watchd: SPIRA_NOTIFY_AGE is '{}' — it must be a whole number of seconds",
-                self.notify_age
-            )
-        })
     }
 }
 

@@ -42,8 +42,6 @@ fn rig(
                 rows: vec![],
                 stamped: false,
                 noted: vec![],
-                holders: vec![],
-                lock_files: 0,
             })
             .unwrap())
         })

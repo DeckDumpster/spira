@@ -10,12 +10,11 @@ pub use deciders::mail_tidy::{ARCHIVE, OBSERVE, STATUS};
 
 fn read(env: &Env, mailbox: &str) -> Result<Vec<Msg>, String> {
     let root = env.pin(MAIL_KEY)?;
-    let run_dir = env.run_dir();
     Ok(mail::tidy::scan(Path::new(&root), mailbox)?
         .into_iter()
         .map(|m| {
             let condition_raised = (!m.unread && !m.condition.is_empty())
-                .then(|| mail::tidy::condition_raised(&m.condition, run_dir));
+                .then(|| mail::tidy::condition_raised(&m.condition));
             Msg {
                 path: m.path.display().to_string(),
                 mtime: m.mtime,

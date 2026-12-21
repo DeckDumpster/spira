@@ -61,7 +61,7 @@ disk on a fixed cadence regardless of any finding.
 | `desired-state` | The desired-state composite and the section schemas | [README](../../desired-state/README.md) |
 | `heimdall` | Judges whether the loop is running; conditions and alarm topics | [README](../../heimdall/README.md) |
 | `strand` | Why work is not moving, per partition; dwarf liveness probes | [README](../../strand/README.md) |
-| `watchtower` | The host sweep's readings, twelve host detectors raising alarms, the `Host` section | [README](../../watchtower/README.md) |
+| `watchtower` | The host sweep's readings, host detectors, the `Host` section | [README](../../watchtower/README.md) |
 | `watchd` | Read cursors over watched logs; unread backlog becomes an operator ask | [README](../../watchd/README.md) |
 | `incident` | One bead per reference, alarm topics, self-closing, operator pages | [README](../../incident/README.md) |
 | `census` | Ranks failure classes; hides those with a remedy in flight | [README](../../census/README.md) |
@@ -74,7 +74,6 @@ disk on a fixed cadence regardless of any finding.
 | `source-reconciler` | Reads git, the forge and the broker for the reconciler's remaining rows. | — |
 | `source-strand` | Publishes `strand`'s classification of live work and runs its escalations. | — |
 | `source-tower` | Takes the pipeline sweep's readings for the scheduler. | — |
-| `source-watchers` | Reads the watcher manifest and runs what the watcher deciders request. | — |
 | `tower-readings` | What the pipeline sweep reads and each escalation's finding. | — |
 | `watcher-pure` | What the watcher deciders and their source program share. | — |
 | `watchtower-dues` | When the sweep's readings next change with no write. | — |
@@ -96,8 +95,10 @@ detector acts and what every other observer does. Four words mark an observer th
 | A declared unit is down or disabled | `reconciler` `units`: enable or restart; a gap its step does not close becomes an incident. `watchtower` sweep: alarm `incident:failed-unit-<unit>` once per failure. alert rules `spira-unit-failed`, `spira-unit-oom-killed` | `watchd` unit health: unfed (the shipped manifest has no unit rows). `incident systemd`: a manual door |
 | Disk below its floor | `reconciler` `disk`: reap and prune. alert rules `spira-root-disk-filling`, `spira-build-pool-disk-filling`. `reclaim`: frees space on a timer whatever the level | `watchtower` sweep: reports |
 | Ready work with too few dwarves | `reconciler` `fleet`: asks the call pass to run. `strand` `starved`: operator mail after its grace. `watchtower` sweep: alarm `incident:idle-while-ready:<rune>` | `strand` `fleet-saturated`: reports |
-| Landing loop stalled or deadlocked | `watchtower` `throttle`: stamps the throttle (the stall itself is a Grafana rule); its sweep raises alarms for batches stranded or open too long. | none |
-| Queue lock held too long | `reconciler` `queue-lock-age`: incident after grace. `watchtower` `lock-holders`: alarm naming each held lock from its locker's record | none |
+| Landing loop stalled or deadlocked | `watchtower` `throttle`: stamps the throttle (the stall itself is a Grafana rule). | none |
+| Release not current | alert rule `spira-unit-off-release`. `reconciler` `release`: incident when the production checkout is off the activated release | none |
+| A container, volume or user unit left by an ended session | `testenv session-reap` at the session's end | none |
+| Queue lock held too long | `reconciler` `queue-lock-age`: incident after grace | none |
 | CI job queued with no runner | decider `queue-stranded-runs`: re-runs the workflow; a job's queued delivery arms a deadline `SPIRA_STRANDED_RUNNER_MIN_AGE` after it, which a started or completed delivery disarms, and it reads the forge at no other time | none |
 | Base ref red | decider `main-health`: runs the lint and lifecycle fences on the landing ref and files an incident for a red one. `heimdall` `gate-red-streak/<repo>`: condition and alarm when several beads fail at one line. The gate and landing crates file the round-red incident themselves | none |
 | Gate producing no verdicts | `heimdall` `gate-noverdict-streak/<repo>`: condition and alarm. `watchtower` sweep: alarm for a silent gate | none |
@@ -105,8 +106,6 @@ detector acts and what every other observer does. Four words mark an observer th
 | Sentinel not running | `heimdall` `sentinel-stale`: condition and alarm. `strand` `<task>-silent`: operator mail | none |
 | Work held by a dead dwarf | `reconciler` `lc-orphans`: requeue | `watchtower` `lapsed`: reports in the sweep. `strand`: reports the partition |
 | Slow store reads | alert rules `spira-lc-slow-statement`, `spira-lc-connect-slow`, `spira-lc-requests-over-limit` | none |
-| Release not current | `watchtower` `release-skew`: alarm. alert rule `spira-unit-off-release`. `reconciler` `release`: incident when the production checkout is off the activated release | none |
-| A container, volume or user unit left by an ended session | `testenv session-reap` at the session's end; `watchtower` `session-leftover`: the runbook's command for a container, then an alarm per object still standing, naming its bead and session | `sop-alarm-session-leftover-container` |
 | Scheduler not running | outside this group; see [runtime](runtime.md) | none |
 | Broker down | `heimdall` `broker-down`: condition and one operator mail | none |
 | Unread actionable log lines | `watchd notify`: operator mail | none |

@@ -1,5 +1,5 @@
 //! Everything `watchd` asks systemd, `mail` or `/proc` to do, behind one trait so the
-//! command logic (`cmd_status`, `cmd_notify`, …) is unit tested with a Fake
+//! command logic (`cmd_status`, `cmd_restart`, …) is unit tested with a Fake
 //! rather than a real systemd user manager or mailbox. `Real` is the production
 //! implementation; DESIGN.md "Test strategy".
 
@@ -9,33 +9,6 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 
 use runtime::units::{UnitHandle, Units};
-
-#[derive(Debug, PartialEq, Eq, Clone)]
-pub struct SopMatch {
-    pub slug: String,
-    pub runs: bool,
-}
-
-/// Column 1 is the slug, column 4 `run` when the SOP declares `RUN:`. A line of four columns
-/// (symptom in the fourth) comes from an older `sop`, and counts as runnable so `sop show` decides.
-pub fn parse_match_output(out: &str) -> Vec<SopMatch> {
-    out.lines()
-        .filter_map(|l| {
-            let cols: Vec<&str> = l.splitn(5, '\t').collect();
-            let slug = cols[0];
-            if slug.is_empty() {
-                return None;
-            }
-            let runs = cols.len() < 5 || cols[3] == "run";
-            Some(SopMatch {
-                slug: slug.to_string(),
-                runs,
-            })
-        })
-        .collect()
-}
-
-pub use watcher_pure::text::ask_alert_body;
 
 pub trait Ops {
     /// The manager's `ActiveState` word for each unit, in the same order; `"?"` when the
@@ -54,65 +27,11 @@ pub trait Ops {
     /// which holds an exclusive flock on one of its own open files — `"pid <pid> holds
     /// <path>"`, or `None`.
     fn orphan_lock(&self, target: &str) -> Option<String>;
-
-    /// Send an escalation through `mail send operator …`.
-    fn mail_ask(
-        &self,
-        subject: &str,
-        default: &str,
-        why: &str,
-        evidence: &str,
-    ) -> Result<(), String>;
-
-    /// `watchd::mail_health`'s exit code (0 nothing to say, 1 escalated, 3 could not check).
-    fn mail_health(&self) -> i32;
-
-    /// `sop match`: every SOP whose `MATCH:` fires on the payload, best first.
-    fn sop_match(&self, payload: &str) -> Result<Vec<SopMatch>, String>;
-
-    /// `sop show <slug>`: the SOP's full text.
-    fn sop_show(&self, slug: &str) -> Result<String, String>;
-
-    /// Run `program` (a bare name, resolved only in the active release's `bin/`) in its own
-    /// systemd unit, killed at `deadline_secs`.
-    fn run_tool(&self, program: &str, args: &[String], deadline_secs: u64) -> ToolRun;
-
-    /// `sop applied <slug> --bead|--pass <target> --check <check> --held unknown`.
-    fn sop_applied(
-        &self,
-        slug: &str,
-        target: &Target,
-        check: &str,
-        why: &str,
-    ) -> Result<(), String>;
-
-    /// `mail send concierge --kind <kind>`.
-    fn mail_concierge(&self, kind: &str, subject: &str, body: &str) -> Result<(), String>;
-}
-
-/// What an application is recorded against: the incident's bead if it names one, else a
-/// pass id built from the watcher row.
-pub enum Target {
-    Bead(String),
-    Pass(String),
-}
-
-pub enum ToolRun {
-    Exited {
-        code: i32,
-        output: String,
-    },
-    TimedOut {
-        output: String,
-    },
-    /// Never started: not in the release's `bin/`, or the unit could not be launched.
-    Unavailable(String),
 }
 
 pub struct Real {
     pub systemctl: String,
     pub units: Arc<dyn Units>,
-    pub systemd_run: String,
 }
 
 impl Real {
@@ -120,25 +39,7 @@ impl Real {
         Real {
             systemctl,
             units: runtime::units::host(systemctl_override),
-            systemd_run: std::env::var("SPIRA_SYSTEMD_RUN")
-                .unwrap_or_else(|_| "systemd-run".to_string()),
         }
-    }
-}
-
-/// `<release>/bin/<program>` for the release `$SPIRA_RELEASE` names — never `PATH`, so a SOP
-/// can only name what the release ships.
-fn release_bin_tool(program: &str) -> Result<std::path::PathBuf, String> {
-    let p = spira_config::release_env::release_root_for_process()?
-        .join("bin")
-        .join(program);
-    if p.is_file() {
-        Ok(p)
-    } else {
-        Err(format!(
-            "{program} is not in the active release's bin/ ({})",
-            p.display()
-        ))
     }
 }
 
@@ -244,142 +145,6 @@ impl Ops for Real {
         }
         None
     }
-
-    fn mail_ask(
-        &self,
-        subject: &str,
-        default: &str,
-        why: &str,
-        evidence: &str,
-    ) -> Result<(), String> {
-        crate::send::alert_operator_configured(
-            subject,
-            &ask_alert_body(subject, default, why, evidence),
-        )
-    }
-
-    fn mail_health(&self) -> i32 {
-        crate::mail_health::run()
-    }
-
-    fn sop_match(&self, payload: &str) -> Result<Vec<SopMatch>, String> {
-        // FORK-EDGE: sop match reads the shelf through bash lib.sh bdjson (needs a served content memories verb).
-        let out = run_capture(
-            spira_config::bounded::bounded_for("sop", "30")
-                .arg("match")
-                .arg("-"),
-            payload,
-        )?;
-        if out.0 != 0 {
-            return Err(format!("sop match exited {}: {}", out.0, out.1.trim()));
-        }
-        Ok(parse_match_output(&out.1))
-    }
-
-    fn sop_show(&self, slug: &str) -> Result<String, String> {
-        // FORK-EDGE: sop show reads the shelf through bash lib.sh bdjson (needs a served content memories verb).
-        let out = run_capture(
-            spira_config::bounded::bounded_for("sop", "30")
-                .arg("show")
-                .arg(slug),
-            "",
-        )?;
-        if out.0 != 0 {
-            return Err(format!(
-                "sop show {slug} exited {}: {}",
-                out.0,
-                out.1.trim()
-            ));
-        }
-        Ok(out.1)
-    }
-
-    fn run_tool(&self, program: &str, args: &[String], deadline_secs: u64) -> ToolRun {
-        let path = match release_bin_tool(program) {
-            Ok(p) => p,
-            Err(e) => return ToolRun::Unavailable(e),
-        };
-        let child_env = match spira_config::release_env::child_path_env_for_process() {
-            Ok(e) => e,
-            Err(e) => return ToolRun::Unavailable(e),
-        };
-        let spec = match spira_config::process::spec() {
-            Ok(spec) => spec,
-            Err(e) => {
-                return ToolRun::Unavailable(format!("{e}; {program} would run without config"))
-            }
-        };
-        // FORK-EDGE: a release tool run in its own transient unit with --wait --pipe: needs a Units start that pipes output and waits (Units::start returns at once).
-        let mut cmd = spira_config::bounded::bounded_for(&self.systemd_run, "0");
-        cmd.args(["--user", "--collect", "--wait", "--pipe", "--quiet"])
-            .arg(format!("--setenv=SPIRA_TOML={spec}"));
-        for (k, v) in child_env {
-            cmd.arg(format!("--setenv={k}={v}"));
-        }
-        cmd.arg("--")
-            .args(["timeout", "--kill-after=5", &deadline_secs.to_string()])
-            .arg(&path)
-            .args(args);
-        match run_capture(&mut cmd, "") {
-            Err(e) => ToolRun::Unavailable(e),
-            Ok((124, output)) => ToolRun::TimedOut { output },
-            Ok((code, output)) => ToolRun::Exited { code, output },
-        }
-    }
-
-    fn sop_applied(
-        &self,
-        slug: &str,
-        target: &Target,
-        check: &str,
-        why: &str,
-    ) -> Result<(), String> {
-        let (flag, id) = match target {
-            Target::Bead(id) => ("--bead", id),
-            Target::Pass(id) => ("--pass", id),
-        };
-        // FORK-EDGE: sop applied writes its ledger and metric in the sop binary; its shelf reads fork bash lib.sh bdjson, so a library call would carry the same fork (needs a served content memories verb).
-        let mut cmd = spira_config::bounded::bounded_for("sop", "60");
-        cmd.args([
-            "applied", slug, flag, id, "--check", check, "--held", "unknown", "--why", "-",
-        ]);
-        match run_capture(&mut cmd, why)? {
-            (0, _) => Ok(()),
-            (code, out) => Err(format!("sop applied exited {code}: {}", out.trim())),
-        }
-    }
-
-    fn mail_concierge(&self, kind: &str, subject: &str, body: &str) -> Result<(), String> {
-        crate::send::send_configured(&crate::send::Letter {
-            mailbox: "concierge",
-            subject,
-            kind,
-            default: "",
-            body,
-        })
-    }
-}
-
-/// Runs `cmd` with `stdin_body` on stdin; returns its exit code and stdout+stderr together.
-/// `Err` only when the process could not be started or waited on.
-fn run_capture(
-    cmd: &mut spira_config::bounded::Bounded,
-    stdin_body: &str,
-) -> Result<(i32, String), String> {
-    use std::io::Write;
-    let mut child = cmd
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    if let Some(mut s) = child.stdin.take() {
-        let _ = s.write_all(stdin_body.as_bytes());
-    }
-    let out = child.wait_with_output().map_err(|e| e.to_string())?;
-    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
-    text.push_str(&String::from_utf8_lossy(&out.stderr));
-    Ok((out.status.code().unwrap_or(-1), text))
 }
 
 /// Every pid under `proc_root` (but `except`) whose first three argv elements include `prog`,
@@ -424,7 +189,6 @@ fn is_locked_by_someone(path: &std::path::Path) -> bool {
 #[cfg(test)]
 pub mod fake {
     use super::*;
-    use std::cell::RefCell;
 
     #[derive(Default)]
     pub struct Fake {
@@ -432,22 +196,6 @@ pub mod fake {
         pub shown: HashMap<String, (String, String)>,
         pub units: HashMap<(String, String), String>,
         pub orphans: HashMap<String, String>,
-        pub asks: RefCell<Vec<(String, String, String, String)>>,
-        pub refuse_asks: bool,
-        pub mail_health_rc: i32,
-        /// (slug, full text): `sop_match` fires on a slug whose text's `MATCH:` regex hits.
-        pub sops: Vec<(String, String)>,
-        pub tool_result: Option<ToolRunFake>,
-        pub tool_calls: RefCell<Vec<(String, Vec<String>, u64)>>,
-        pub applied: RefCell<Vec<(String, String, String)>>,
-        pub concierge_mail: RefCell<Vec<(String, String, String)>>,
-    }
-
-    #[derive(Clone)]
-    pub enum ToolRunFake {
-        Exit(i32, String),
-        Timeout(String),
-        Unavailable(String),
     }
 
     impl Ops for Fake {
@@ -477,84 +225,6 @@ pub mod fake {
         fn orphan_lock(&self, target: &str) -> Option<String> {
             self.orphans.get(target).cloned()
         }
-        fn mail_ask(
-            &self,
-            subject: &str,
-            default: &str,
-            why: &str,
-            evidence: &str,
-        ) -> Result<(), String> {
-            if self.refuse_asks {
-                return Err("refused".into());
-            }
-            self.asks.borrow_mut().push((
-                subject.into(),
-                default.into(),
-                why.into(),
-                evidence.into(),
-            ));
-            Ok(())
-        }
-        fn mail_health(&self) -> i32 {
-            self.mail_health_rc
-        }
-        fn sop_match(&self, payload: &str) -> Result<Vec<SopMatch>, String> {
-            Ok(self
-                .sops
-                .iter()
-                .filter(|(_, text)| {
-                    sop::validate::match_line(text)
-                        .and_then(|p| regex::Regex::new(&p).ok())
-                        .is_some_and(|re| re.is_match(payload))
-                })
-                .map(|(k, text)| SopMatch {
-                    slug: k.clone(),
-                    runs: sop::run_spec::declares_run(text),
-                })
-                .collect())
-        }
-        fn sop_show(&self, slug: &str) -> Result<String, String> {
-            self.sops
-                .iter()
-                .find(|(k, _)| k == slug)
-                .map(|(_, t)| t.clone())
-                .ok_or_else(|| "no such SOP".to_string())
-        }
-        fn run_tool(&self, program: &str, args: &[String], deadline_secs: u64) -> ToolRun {
-            self.tool_calls
-                .borrow_mut()
-                .push((program.to_string(), args.to_vec(), deadline_secs));
-            match self
-                .tool_result
-                .clone()
-                .unwrap_or(ToolRunFake::Exit(0, String::new()))
-            {
-                ToolRunFake::Exit(code, output) => ToolRun::Exited { code, output },
-                ToolRunFake::Timeout(output) => ToolRun::TimedOut { output },
-                ToolRunFake::Unavailable(why) => ToolRun::Unavailable(why),
-            }
-        }
-        fn sop_applied(
-            &self,
-            slug: &str,
-            target: &Target,
-            check: &str,
-            _why: &str,
-        ) -> Result<(), String> {
-            let id = match target {
-                Target::Bead(i) | Target::Pass(i) => i.clone(),
-            };
-            self.applied
-                .borrow_mut()
-                .push((slug.to_string(), id, check.to_string()));
-            Ok(())
-        }
-        fn mail_concierge(&self, kind: &str, subject: &str, body: &str) -> Result<(), String> {
-            self.concierge_mail
-                .borrow_mut()
-                .push((kind.into(), subject.into(), body.into()));
-            Ok(())
-        }
     }
 }
 
@@ -580,28 +250,10 @@ mod real_tests {
         assert_eq!(pids_with_arg(&root, "usr/bin/foo", 13), vec![10, 11]);
     }
 
-    #[test_id(thv5sf8)]
-    #[test]
-    fn match_output_reads_the_run_column_and_treats_a_legacy_line_as_runnable() {
-        let m = |slug: &str, runs| SopMatch {
-            slug: slug.into(),
-            runs,
-        };
-        assert_eq!(
-            parse_match_output("sop-a\tMATCH\t1\trun\tsym\nsop-b\tMATCH\t1\t-\tsym\n"),
-            vec![m("sop-a", true), m("sop-b", false)]
-        );
-        assert_eq!(
-            parse_match_output("sop-c\tMATCH\t1\tsym\n"),
-            vec![m("sop-c", true)]
-        );
-    }
-
     fn real_over(u: runtime::units::ScriptedUnits) -> Real {
         Real {
             systemctl: "nonexistent/systemctl".into(),
             units: Arc::new(u),
-            systemd_run: "systemd-run".into(),
         }
     }
 
@@ -654,7 +306,6 @@ mod real_tests {
         let r = Real {
             systemctl: "x".into(),
             units: runtime::units::unreachable("down"),
-            systemd_run: "x".into(),
         };
         assert_eq!(r.is_active(&["a.service".into()]), ["?"]);
         assert!(r.show(&["a.service".into()]).is_empty());

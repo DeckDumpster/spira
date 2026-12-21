@@ -1,5 +1,0 @@
-name = "lock-holders-check"
-mode = "act"
-wakes = ["batches/", "deliveries/", "lifecycle/", "planning/"]
-effects = ["source-disk.queue.read", "sentinel-pass.alarm"]
-keys = ["SPIRA_QUEUE_THROTTLE_STALL_MINS", "SPIRA_QUEUE_DIR"]

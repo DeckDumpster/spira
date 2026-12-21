@@ -241,7 +241,7 @@ impl Decider for Decide {
                     (None, true) => vec![],
                     (None, false) => return decision,
                 };
-                decision.effects = vec![read(QUEUE_READ, &QueueAsk { rows, locks: false })];
+                decision.effects = vec![read(QUEUE_READ, &QueueAsk { rows })];
             }
             Heard::Read { body: Ok(body), .. } => {
                 let (Ok(facts), Ok(seen)) = (input.facts, serde_json::from_str::<QueueSeen>(body))
@@ -321,7 +321,6 @@ mod tests {
                 .collect(),
             stamped,
             noted: noted.iter().map(|s| s.to_string()).collect(),
-            ..QueueSeen::default()
         }
     }
 
@@ -383,8 +382,8 @@ mod tests {
         };
         let asked: QueueAsk = serde_json::from_str(&p.input).unwrap();
         assert_eq!(
-            (p.name.as_str(), asked.rows.len(), asked.locks),
-            (QUEUE_READ, 3, false)
+            (p.name.as_str(), asked.rows.len()),
+            (QUEUE_READ, 3)
         );
         assert_eq!(d.next_wake_ms, None);
     }

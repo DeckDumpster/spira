@@ -2,9 +2,9 @@
 
 **Trigger:** A sampler of two minutes
 
-**Reads:** The `drift.read` fact of `source-disk`: the checkout target and whether it is a release directory, the checkout, unit and bulk-disk probes' verdicts, whether `unit-drift` is suspended, and the held alarms
+**Reads:** The `drift.read` fact of `source-disk`: the unit probe's verdict, whether `unit-drift` is suspended, and the held alarms
 
-**Writes or publishes:** Incidents `incident:checkout-drift`, `incident:unit-drift` and `incident:bdi-drift` while each drift stands, and `incident:drift-unreadable-<class>` after three passes without a verdict, each cleared when it ends (`sentinel-pass.alarm`)
+**Writes or publishes:** Incidents `incident:unit-drift` while the drift stands, and `incident:drift-unreadable-units` after three passes without a verdict, each cleared when it ends (`sentinel-pass.alarm`)
 
 **Library:** `deciders` (the decision), `sentinel-wire` (the messages); `source-disk` (the read)
 

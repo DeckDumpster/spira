@@ -177,7 +177,6 @@ pub fn reconciler_fixture(k: &str) -> Option<&'static str> {
         "SPIRA_MENDER_LABEL" => "mender-q",
         "SPIRA_SCOPE_LABEL" => "q",
         "SPIRA_DISK_FLOOR_PCT" => "11",
-        "SPIRA_UNTAGGED_IMAGES_MAX" => "19",
         "SPIRA_RECONCILER_GRACE_SECS" => "13",
         "SPIRA_MAIN_HEALTH_ACTIVATION_GRACE_SECS"
         | "SPIRA_MAIN_HEALTH_FENCE_DEADLINE_SECS"

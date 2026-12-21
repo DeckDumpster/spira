@@ -419,7 +419,6 @@ What the common findings mean:
 | `broker-down` | heimdall | The message broker refuses connections; nothing is delivered to sessions. | `systemctl --user status spira-broker-<instance>.service` |
 | `builder-still:<bead>` | heimdall | A live builder has written nothing for too long. | `<run>/<bead>.log` |
 | `incident:failed-unit-<unit>` | watchtower | A unit is in the failed state. | The unit's log under `<run>` |
-| `incident:release-skew` | watchtower | Running programs come from a release other than the active one. | `release status`, `units-install --diff` |
 | `pressure` | watchtower | A standing host condition. | `<run>/watchtower.log` |
 | `STRANDED <kind> <id>` (mail) | strand | Ready work has not moved past its grace period. | `strand report` |
 | An incident filed by a reconciler row | reconciler | A row's step did not close its gap, or it declares none and the gap stood past grace. | `<run>/reconciler.log` |

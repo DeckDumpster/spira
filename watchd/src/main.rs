@@ -4,13 +4,13 @@
 #[cfg(test)]
 #[macro_use]
 extern crate spira_test_id;
-use watchd::{commands, context, filter, manifest, notify, ops, tail};
+use watchd::{commands, context, filter, manifest, ops, tail};
 
 use manifest::Row;
 use ops::Real;
 
 fn usage() -> &'static str {
-    "usage: watchd manifest|keys|status|drain [name] [--all]|peek [name] [--all] [--limit N]|tail <name> [--all] [--takeover] [--from-start]|tailers|restart [name]|notify|prune|health-ids <file>"
+    "usage: watchd manifest|keys|status|drain [name] [--all]|peek [name] [--all] [--limit N]|tail <name> [--all] [--takeover] [--from-start]|tailers|restart [name]|prune|health-ids <file>"
 }
 
 fn load_context() -> context::Context {
@@ -54,13 +54,6 @@ fn dispatch(sub: &str, rest: &[String]) -> Option<i32> {
             let rows = need_rows(&ctx);
             commands::cmd_manifest(&rows);
             0
-        }
-        "condition" => {
-            let Some(name) = rest.first() else {
-                eprintln!("usage: watchd condition <notify|notify-health>");
-                std::process::exit(2);
-            };
-            watchd::notify::condition_exit(&load_context().run, name)
         }
         "keys" => {
             commands::cmd_keys();
@@ -163,25 +156,6 @@ fn dispatch(sub: &str, rest: &[String]) -> Option<i32> {
             match commands::cmd_restart(&rows, &real, &ctx, rest.first().map(|s| s.as_str())) {
                 Ok(()) => 0,
                 Err(code) => code,
-            }
-        }
-        "notify" => {
-            if !rest.is_empty() {
-                eprintln!("usage: watchd notify");
-                std::process::exit(3);
-            }
-            let ctx = load_context();
-            let real = Real::new(ctx.systemctl.clone(), ctx.systemctl_override.as_deref());
-            let rows = need_rows(&ctx);
-            match notify::cmd_notify(&rows, &real, &ctx) {
-                Ok(out) => {
-                    print!("{}", out.report);
-                    out.code
-                }
-                Err(e) => {
-                    eprintln!("{e}");
-                    3
-                }
             }
         }
         "prune" => {

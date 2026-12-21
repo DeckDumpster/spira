@@ -71,7 +71,6 @@ pub fn read(env: &Env) -> Result<String, String> {
             units,
             stale_secs: mins * 60,
             server: format!("{}.service", spira_config::build::SERVER_UNIT),
-            noted: watchtower::incident::noted(Path::new(&(env.cfg)("SPIRA_RUN")?)),
         },
     )
 }

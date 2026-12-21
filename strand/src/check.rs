@@ -594,141 +594,6 @@ pub fn report(cfg: &Config, c: &Classified, json: bool) {
 // the runners of the strand-check decider's requests
 // ------------------------------------------------------------------------------------------
 
-/// One row to escalate, as the strand-check decider asks for it.
-pub struct Escalation<'a> {
-    pub part: &'a str,
-    pub kind: &'a str,
-    pub id: &'a str,
-    pub title: &'a str,
-    pub detail: &'a str,
-    pub action: &'a str,
-    /// When the episode was first seen.
-    pub first: i64,
-}
-
-/// What an escalation did: it reached someone, saying this, or it is withheld for now, and why.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Raised {
-    Escalated(String),
-    Withheld(String),
-}
-
-/// Live dwarves of the partition's personas, read now rather than from the classification's
-/// snapshot. None when the roster cannot be read.
-fn lane_live_now(cfg: &Config, specs: Result<Vec<probe::PartitionSpec>, String>) -> Option<u32> {
-    let specs = specs.ok()?;
-    let live = probe::live_units(cfg).ok()?;
-    Some(
-        specs
-            .iter()
-            .flat_map(|s| s.runes.iter())
-            .map(|f| {
-                live.iter()
-                    .filter(|u| runtime::units::is_dwarf_of(u, f, f))
-                    .count() as u32
-            })
-            .sum(),
-    )
-}
-
-/// Only a lane read as live withholds the ask; a failed probe must not suppress it silently.
-fn starved_stands(live: Option<u32>) -> bool {
-    !matches!(live, Some(n) if n > 0)
-}
-
-/// Escalates one row: a `starved` lane live again by now withholds it; a row naming a bead is
-/// diagnosed first; otherwise, or when no verdict will come and the fallback allows, the operator
-/// is alerted.
-pub fn escalate(
-    cfg: &Config,
-    door: &Result<spira_store::lc_call::LcClient, String>,
-    e: &Escalation,
-) -> Raised {
-    if e.kind == "starved" {
-        let live = lane_live_now(cfg, probe::roster(cfg, Some(e.part)));
-        if !starved_stands(live) {
-            return Raised::Withheld(format!("[{}] starved cleared at raise time", e.part));
-        }
-        if live.is_none() {
-            warn(&format!("check: [{}] lane liveness unreadable at raise time — escalating on the classification", e.part));
-        }
-    }
-    let episode = crate::diagnose::Episode {
-        part: e.part,
-        kind: e.kind,
-        bead: e.id,
-        detail: e.detail,
-        action: e.action,
-        first: e.first,
-    };
-    let mut no_verdict = None;
-    if crate::diagnose::names_a_bead(&cfg.id_prefix, e.id) {
-        match crate::diagnose::look(cfg, door, &episode, timefmt::now().max(0) as u64) {
-            crate::diagnose::Outcome::Acted => {
-                return Raised::Escalated(format!(
-                    "[{}] {} ({}) diagnosed and its verdict acted on",
-                    e.part, e.id, e.kind
-                ))
-            }
-            crate::diagnose::Outcome::Pending => {
-                return Raised::Withheld(format!("{}: its diagnosis is pending", e.id))
-            }
-            crate::diagnose::Outcome::Missing(reason) if cfg.diagnosis_fallback => {
-                no_verdict = Some(reason)
-            }
-            crate::diagnose::Outcome::Missing(reason) => {
-                return Raised::Withheld(format!("[{}] {} ({}) has no diagnosis and the alert is not allowed to stand in: {reason}", e.part, e.id, e.kind));
-            }
-        }
-    }
-    let bead = match door {
-        _ if e.id.is_empty() || e.id == "-" => None,
-        Ok(lc) => probe::show(lc, e.id),
-        Err(err) => {
-            warn(&format!(
-                "WARN the escalation for {} carries no bead context: {err}",
-                e.id
-            ));
-            None
-        }
-    };
-    let ctx = format!(
-        "{}\n\nWHY THIS IS ESCALATED\n{}",
-        bead_context(bead.as_ref(), e.id, timefmt::now()),
-        e.detail
-    );
-    let missing = no_verdict
-        .as_ref()
-        .map(|r| format!("\n\nNo diagnosis: {r}"))
-        .unwrap_or_default();
-    let why = format!(
-        "{} — nothing in the plan below it can move until this clears{missing}",
-        e.detail
-    );
-    let body = escalation_body(e.title, e.action, &why, &ctx);
-    let condition = condition_key(e.part, e.kind, e.id);
-    let sent = probe::run(
-        &cfg.mail_bin,
-        &operator_send_args(e.title, &condition),
-        Some(body.as_bytes()),
-        &[OPERATOR_CONSIDERED],
-    );
-    if !sent.ok {
-        let status = sent
-            .code
-            .map_or_else(|| "no exit code".to_string(), |c| format!("exit {c}"));
-        return Raised::Withheld(format!(
-            "[{}] escalation mail failed: {} ({status})",
-            e.part,
-            sent.stderr.trim()
-        ));
-    }
-    if no_verdict.is_some() {
-        crate::diagnose::close(cfg, &episode);
-    }
-    Raised::Escalated(format!("STRANDED {} {} — {}", e.kind, e.id, e.detail))
-}
-
 fn publisher(reporter: &Reporter) -> Result<spira_pub::Publisher, spira_pub::PubError> {
     reporter.publisher_ended(Ended::Clears, topics::ALARMS)
 }
@@ -746,13 +611,6 @@ fn alarm_topic(episode: &str) -> String {
         "alarm/strand/{}",
         spira_pub::segment(&format!("{CONDITION_PREFIX}{episode}"))
     )
-}
-
-/// Raises, or says again, the retained alarm of the unrostered episode `key`.
-pub fn hold_alarm(reporter: &Reporter, key: &str, line: &str, since: i64) -> Result<(), String> {
-    let value = serde_json::json!({ "text": line, "since": since, "at": since });
-    retain(reporter, &alarm_topic(key), Some(&value))
-        .map_err(|e| format!("the alarm of {key} reached no one: {e}"))
 }
 
 /// Clears the retained alarm of the ended episode `key`.
@@ -809,87 +667,6 @@ fn wall_clock_now() -> i64 {
         .unwrap_or(0)
 }
 
-/// lib.sh bead_context: the bead itself, not just its id.
-pub fn bead_context(bead: Option<&crate::model::Bead>, id: &str, now: i64) -> String {
-    if id.is_empty() || id == "-" {
-        return "(no single bead — this is about the plan as a whole)".into();
-    }
-    let Some(b) = bead else {
-        return "(could not read the bead — say so rather than pretend)".into();
-    };
-    let age = b
-        .created_at
-        .as_deref()
-        .and_then(timefmt::parse_rfc3339)
-        .map(|t| {
-            let h = (now - t) / 3600;
-            if h < 48 {
-                format!("{h}h")
-            } else {
-                format!("{}d", h / 24)
-            }
-        })
-        .unwrap_or_else(|| "?".into());
-    let mut out = format!(
-        "BEAD    {}  [{}, P{}, open {}]\n",
-        b.id,
-        b.status.as_str(),
-        b.priority
-            .map(|p| p.to_string())
-            .unwrap_or_else(|| "?".into()),
-        age
-    );
-    out.push_str(&format!(
-        "TITLE   {}\n",
-        b.title
-            .as_deref()
-            .filter(|t| !t.is_empty())
-            .unwrap_or("(none)")
-    ));
-    let labs = if b.labels.is_empty() {
-        "(none)".to_string()
-    } else {
-        b.labels.join(", ")
-    };
-    out.push_str(&format!("LABELS  {labs}\n\nWHAT THIS BEAD IS FOR\n"));
-    let desc = b
-        .description
-        .as_deref()
-        .map(str::trim)
-        .filter(|d| !d.is_empty());
-    out.push_str(desc.unwrap_or("(no description — that is itself the problem)"));
-    if let Some(notes) = b.notes.as_ref().filter(|n| !n.0.is_empty()) {
-        out.push_str("\n\nMOST RECENT NOTES");
-        let start = notes.0.len().saturating_sub(3);
-        for n in &notes.0[start..] {
-            let n: String = n.trim().chars().take(400).collect();
-            out.push_str(&format!("\n  - {n}"));
-        }
-    }
-    out
-}
-
-pub fn escalation_body(title: &str, action: &str, why: &str, ctx: &str) -> String {
-    format!("## Alert\n{title}\n\nAction: {action}\n\n{why}\n\n{ctx}\n")
-}
-
-/// A stranded-work alert is about the very mailboxes a dead reader leaves unread; it is an alert
-/// to the operator with the bypass, without which it is rerouted to the concierge.
-pub fn operator_send_args<'a>(title: &'a str, condition: &'a str) -> Vec<&'a str> {
-    vec![
-        "send",
-        "operator",
-        "--from",
-        "Strand check <strand@spira>",
-        "--subject",
-        title,
-        "--kind",
-        "alert",
-        "--condition",
-        condition,
-    ]
-}
-
 /// The `X-Spira-Condition` of a stranded-work alarm: the owner `mail.tidy` asks, and the episode
 /// key in `strands.json`.
 pub fn condition_key(part: &str, kind: &str, id: &str) -> String {
@@ -912,11 +689,6 @@ pub fn condition_exit(cfg: &Config, episode: &str) -> i32 {
     }
 }
 
-pub const OPERATOR_CONSIDERED: (&str, &str) = (
-    "SPIRA_MAIL_OPERATOR_CONSIDERED",
-    "strand-check alerts the operator about stranded work whoever reads the concierge",
-);
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -930,69 +702,6 @@ mod tests {
             said.as_ref().is_err_and(|e| e.contains("events.log")),
             "{said:?}"
         );
-    }
-
-    fn no_door() -> Result<spira_store::lc_call::LcClient, String> {
-        Err("no door in this test".into())
-    }
-
-    // covers: UC-ops-detection-remediation-21
-    #[test_id(tzo74cq)]
-    #[test]
-    // Runs a mail script (§1.29): the program's exit status and stderr are the behaviour under test.
-    fn an_escalation_mail_that_fails_is_withheld_saying_why_and_one_that_is_taken_is_escalated() {
-        let run = testkit::TempDir::new("strand-check-mail");
-        let mail = run.join("mail");
-        testkit::write_exe(
-            &mail,
-            "#!/bin/sh\ncat >/dev/null\necho 'mailbox is full' >&2\nexit 3\n",
-        );
-        let cfg = Config {
-            run: Some(run.to_path_buf()),
-            mail_bin: mail.to_string_lossy().into_owned(),
-            ..Config::test_fixture()
-        };
-        let row = Escalation {
-            part: "spira,plan",
-            kind: "stuck",
-            id: "-",
-            title: "Spira: the [spira,plan] queue is stranded (stuck)",
-            detail: "d",
-            action: "a",
-            first: 100,
-        };
-        let Raised::Withheld(why) = escalate(&cfg, &no_door(), &row) else {
-            panic!("an escalation that reached no one is not escalated")
-        };
-        assert!(
-            why.contains("[spira,plan] escalation mail failed: mailbox is full")
-                && why.contains("exit 3"),
-            "{why}"
-        );
-        testkit::write_exe(&mail, "#!/bin/sh\ncat >/dev/null\n");
-        assert_eq!(
-            escalate(&cfg, &no_door(), &row),
-            Raised::Escalated("STRANDED stuck - — d".into())
-        );
-    }
-
-    #[test_id(twmcflu)]
-    #[test]
-    fn a_stranded_alert_is_an_alert_to_the_operator_with_the_bypass_and_no_question() {
-        let a = operator_send_args("t", "strand:p:k:i");
-        assert_eq!(a[1], "operator");
-        assert!(a.windows(2).any(|w| w == ["--kind", "alert"]), "{a:?}");
-        assert!(
-            !a.contains(&"--default") && !a.contains(&"question"),
-            "{a:?}"
-        );
-        assert!(
-            a.windows(2).any(|w| w == ["--condition", "strand:p:k:i"]),
-            "{a:?}"
-        );
-        assert_eq!(OPERATOR_CONSIDERED.0, "SPIRA_MAIL_OPERATOR_CONSIDERED");
-        let b = escalation_body("T", "do x", "why", "ctx");
-        assert!(b.starts_with("## Alert\n") && b.contains("do x"), "{b}");
     }
 
     #[test_id(txfb4en)]
@@ -1038,29 +747,6 @@ mod tests {
             1,
             "a corrupt state is not an ended episode"
         );
-    }
-
-    #[test_id(t1lxolo)]
-    #[test]
-    fn the_raise_time_lane_count_reads_units_whatever_the_call_mode_and_none_when_unreadable() {
-        let t = testkit::TempDir::new("strand-lane-live");
-        let spec = || {
-            vec![probe::PartitionSpec {
-                labels: "spira,plan".into(),
-                exclude: String::new(),
-                runes: vec!["builder".into()],
-            }]
-        };
-        let sc = t.join("systemctl");
-        testkit::write_exe(&sc, "#!/bin/sh\ncase \"$*\" in *spira-run-sentinel*) printf 'Id=spira-run-sentinel_2dcall-builder_2d1_2d0.service\\nLoadState=loaded\\nActiveState=active\\nSubState=running\\n\\n';; esac\n");
-        let cfg = Config {
-            call: "runtime".into(),
-            systemctl: sc.to_string_lossy().into_owned(),
-            ..Config::test_fixture()
-        };
-        assert_eq!(lane_live_now(&cfg, Ok(spec())), Some(1));
-        testkit::write_exe(&sc, "#!/bin/sh\nexit 1\n");
-        assert_eq!(lane_live_now(&cfg, Ok(spec())), None);
     }
 
     #[test_id(twy1nfa)]
