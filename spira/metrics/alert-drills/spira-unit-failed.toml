@@ -1,0 +1,5 @@
+# A value of 1 where the series holds a time: any time long past is past the bound.
+samples = [
+    { series = 'spira_unit_failed_since{unit="spira-drill.service"}', value = 1, age = 40 },
+    { series = 'spira_unit_failed_bound_seconds', value = 900, age = 40 },
+]

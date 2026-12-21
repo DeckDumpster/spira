@@ -9,6 +9,8 @@ pub const INCOMING_HELD: &str = "incoming-held/";
 pub const BIAS_CURRENT: &str = "bias/current";
 pub const READINESS: &str = "readiness/";
 pub const DELIVERIES: &str = "deliveries/";
+/// When each repository's waits last moved, `waits/moved/<repo>`; see `control::waits`.
+pub const WAIT_MOVED: &str = "waits/moved/";
 pub const ASKS: &str = "asks/";
 /// One empty row per answered ask whose follow-through duty is not yet open: written in the txn
 /// that answers it, deleted in the txn that opens the duty.
@@ -130,6 +132,10 @@ pub fn gate(id: &str) -> String {
 
 pub fn readiness(id: &str) -> String {
     format!("{READINESS}{id}")
+}
+
+pub fn wait_moved(repo: &str) -> String {
+    format!("{WAIT_MOVED}{}", component(repo))
 }
 
 pub fn delivery(id: &str) -> String {

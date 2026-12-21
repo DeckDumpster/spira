@@ -1,0 +1,5 @@
+samples = [
+    { series = 'spira_unit_oom_killed_at{unit="spira-drill.service"}', value = 1, age = 40 },
+    # A hold no time of kill can be past.
+    { series = 'spira_unit_oom_hold_seconds', value = 4000000000, age = 40 },
+]

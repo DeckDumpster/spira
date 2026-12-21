@@ -5,9 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use deciders::sentinel_wire::{
-    Branch, BranchesAsk, BranchesSeen, Certified, Found, HeldSeen, Holder, QueueAsk, QueueSeen,
-};
+use deciders::sentinel_wire::{Branch, Certified, HeldSeen, Holder, QueueAsk, QueueSeen};
 
 /// What the program reads configuration, the environment, the repository map and git through.
 pub struct Env<'a> {
@@ -175,34 +173,6 @@ pub fn queue_read(env: &Env, text: &str) -> Result<String, String> {
             .collect();
     }
     said("queue.read", &seen)
-}
-
-/// `repo.branches`: the first registered repository holding each asked branch, and whether it
-/// lands by pull request.
-pub fn repo_branches(env: &Env, text: &str) -> Result<String, String> {
-    let ask: BranchesAsk = input("repo.branches", text)?;
-    let run = run_dir(env)?;
-    let roots = env.repos.roots()?;
-    let mut found = vec![];
-    for id in ask.ids {
-        let refname = format!("refs/heads/spira/{id}");
-        let repo = roots
-            .iter()
-            .find(|(_, root)| env.git.ref_exists(root, &refname))
-            .map(|(name, _)| name.clone());
-        let pr = match &repo {
-            Some(name) => env.repos.is_pr(name)?,
-            None => false,
-        };
-        found.push(Found { id, repo, pr });
-    }
-    said(
-        "repo.branches",
-        &BranchesSeen {
-            found,
-            noted: noted(&run),
-        },
-    )
 }
 
 /// `alarms.held`: the references the intake holds an alarm for.
@@ -414,39 +384,6 @@ mod tests {
         assert_eq!(seen.lock_files, 1);
         assert_eq!(seen.holders.len(), 1);
         assert!(seen.holders[0].lock.ends_with("landing.lock") && seen.holders[0].suspect());
-    }
-
-    #[test_id(tcauobk)]
-    #[test]
-    fn a_branch_is_found_in_the_first_repository_that_holds_it_and_reports_how_that_repository_lands(
-    ) {
-        let dir = testkit::TempDir::new("source-branches");
-        let mut f = fixture(dir.path());
-        f.refs = vec![
-            ("root-b".into(), "refs/heads/spira/sp-b".into()),
-            ("root-a".into(), "refs/heads/spira/sp-a".into()),
-            ("root-b".into(), "refs/heads/spira/sp-a".into()),
-        ];
-        f.pr = vec!["beta".into()];
-        let ask = serde_json::to_string(&BranchesAsk {
-            ids: vec!["sp-a".into(), "sp-b".into(), "sp-none".into()],
-        })
-        .unwrap();
-        let seen: BranchesSeen =
-            serde_json::from_str(&with(&f, |e| repo_branches(e, &ask)).unwrap()).unwrap();
-        let by: Vec<_> = seen
-            .found
-            .iter()
-            .map(|x| (x.id.as_str(), x.repo.as_deref(), x.pr))
-            .collect();
-        assert_eq!(
-            by,
-            [
-                ("sp-a", Some("alpha"), false),
-                ("sp-b", Some("beta"), true),
-                ("sp-none", None, false)
-            ]
-        );
     }
 
     #[test_id(tha4e2u)]

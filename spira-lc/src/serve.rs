@@ -78,6 +78,31 @@ struct MetricsPushed {
     main_file: crate::store_gauges::MainBytes,
     children: u64,
     overflow: u64,
+    waits: crate::control::waits::Told,
+}
+
+fn hold_waits(
+    store: &crate::control::store::Store<crate::control::served::Served>,
+    told: &mut crate::control::waits::Told,
+) {
+    let env = std::env::vars().collect();
+    let registry = crate::composed::LiveContent::held_registry()
+        .get(&env, &spira_config::process::spira_home());
+    let repos = registry.names();
+    let pr = repos
+        .iter()
+        .filter(|r| registry.land(r) == "pr")
+        .cloned()
+        .collect();
+    match store.waits(&pr) {
+        Ok(waits) => crate::slow::hold_gauges(crate::control::waits::series(
+            &waits,
+            &repos,
+            told,
+            SystemTime::now(),
+        )),
+        Err(e) => eprintln!("spira-lc serve: wait gauges: {e}"),
+    }
 }
 
 /// One push of everything the metrics thread reports.
@@ -108,6 +133,7 @@ fn metrics_pass(
             Err(e) => eprintln!("spira-lc serve: store file gauges: {e}"),
         }
         crate::store_gauges::hold_owed_overdue(store, SystemTime::now());
+        hold_waits(store, &mut pushed.waits);
         match store.open_attempts() {
             Ok(open) => {
                 let states: Vec<_> = open.iter().map(|a| a.row.state).collect();

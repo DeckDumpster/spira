@@ -1,0 +1,7 @@
+- receiver: spira-page
+  object_matchers: [[spira_rule, "=", spira-unit-failed]]
+  continue: true
+  group_by: [grafana_folder, alertname, unit]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 8760h

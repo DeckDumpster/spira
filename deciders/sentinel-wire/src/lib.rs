@@ -10,8 +10,6 @@ pub const SOURCE: &str = "source-disk";
 
 /// The message that asks for the queue's branch and lock readings.
 pub const QUEUE_READ: &str = "source-disk.queue.read";
-/// The message that asks which repository holds each certified branch.
-pub const REPO_BRANCHES: &str = "source-disk.repo.branches";
 /// The message that asks which alarms the intake holds.
 pub const ALARMS_HELD: &str = "source-disk.alarms.held";
 
@@ -299,26 +297,6 @@ pub fn depth(rows: &[Certified], seen: &[Branch]) -> i64 {
             s.branch && (b.tip.is_empty() || b.tip == "none" || s.landed != Some(true))
         })
         .count() as i64
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BranchesAsk {
-    pub ids: Vec<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Found {
-    pub id: String,
-    /// The first registered repository holding the branch.
-    pub repo: Option<String>,
-    /// Whether that repository lands by pull request.
-    pub pr: bool,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BranchesSeen {
-    pub found: Vec<Found>,
-    pub noted: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

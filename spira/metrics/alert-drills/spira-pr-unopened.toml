@@ -1,0 +1,5 @@
+# The value is when the item was certified: any time long past is past the window.
+samples = [
+    { series = 'spira_pr_unopened_since{repo="spira",item="sp-drill"}', value = 1, age = 40 },
+    { series = 'spira_pr_unopened_bound_seconds', value = 1800, age = 40 },
+]

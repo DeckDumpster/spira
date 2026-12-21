@@ -25,12 +25,13 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["release/integration", "sentinel/integration", "spira-store/integration", "strand/integration", "watchtower/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "decider/integration", "task-kernel/integration", "runtime/integration", "spira-config/integration", "ports/integration", "spira-otel/integration", "system-paths/integration", "install/integration", "testenv/integration", "hel/integration", "worker-git/integration", "batcher-cut/integration"]
+integration = ["release/integration", "sentinel/integration", "spira-store/integration", "strand/integration", "watchtower/integration", "deciders/integration", "forge/integration", "spira-test-id/integration", "testkit/integration", "decider/integration", "task-kernel/integration", "runtime/integration", "spira-config/integration", "ports/integration", "spira-otel/integration", "system-paths/integration", "install/integration", "testenv/integration", "hel/integration", "worker-git/integration", "batcher-cut/integration"]
 
 [dependencies]
 decider = { path = "../decider" }
 batcher-cut = { path = "../batcher-cut" }
 deciders = { path = "../deciders" }
+forge = { path = "../forge" }
 hel = { path = "../hel" }
 install = { path = "../install" }
 release = { path = "../release" }

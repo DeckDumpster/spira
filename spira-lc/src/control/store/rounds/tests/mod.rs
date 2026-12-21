@@ -42,6 +42,7 @@ mod queue_fields;
 mod readiness;
 mod requeue_orphans;
 mod stack_on;
+mod waits;
 
 const AT: i64 = 1_767_225_600;
 
