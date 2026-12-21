@@ -95,7 +95,7 @@ fn lifecycle_wait(d: &Drill) {
     let missing = [
         ("spira_escalate_after", "1h"),
         ("spira_liveness", "true"),
-        ("spira_page", "false"),
+        ("spira_page", "true"),
         ("spira_rule", MISSING),
     ];
     let set = d.set();

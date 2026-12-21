@@ -28,7 +28,7 @@ groups:
               conditions:
                 - evaluator: { type: gt, params: [0] }
         labels:
-          spira_page: "false"
+          spira_page: "true"
           spira_rule: spira-lifecycle-edge-stalled
           spira_escalate_after: 1h
         annotations:
@@ -58,7 +58,7 @@ groups:
                 - evaluator: { type: gt, params: [0] }
         labels:
           spira_liveness: "true"
-          spira_page: "false"
+          spira_page: "true"
           spira_rule: spira-lifecycle-edge-stalled-no-series
           spira_escalate_after: 1h
         annotations:
