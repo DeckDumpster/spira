@@ -486,6 +486,71 @@ mod tests {
         assert_eq!(inner.committed_ids(), ["e2"]);
     }
 
+    #[test_id(tcmtovi)]
+    #[test]
+    fn a_turn_committed_through_the_wrapped_journal_ships_a_record_naming_its_event_ids() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (lines, received) = std::sync::mpsc::channel::<serde_json::Value>();
+        std::thread::spawn(move || {
+            for mut conn in listener.incoming().flatten() {
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                let body = loop {
+                    let n = conn.read(&mut buf).unwrap_or(0);
+                    raw.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&raw).into_owned();
+                    if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                        let len = head
+                            .to_lowercase()
+                            .split("content-length: ")
+                            .nth(1)
+                            .and_then(|l| l.split("\r\n").next()?.parse::<usize>().ok())
+                            .unwrap_or(0);
+                        if body.len() >= len || n == 0 {
+                            break body.to_string();
+                        }
+                    }
+                    if n == 0 {
+                        break String::new();
+                    }
+                };
+                let _ = conn.write_all(b"HTTP/1.0 200 OK\r\n\r\n");
+                for line in body.lines() {
+                    let _ = lines.send(serde_json::from_str(line).unwrap());
+                }
+            }
+        });
+        let shipper = spira_otel::vlogs::Shipper::start(&url);
+        let inner = runtime::socket::SocketJournal::new("nowhere.sock", shipper).as_writer(
+            runtime::socket::Start {
+                writer: "w1".into(),
+                program: "p".into(),
+                commit: "c".into(),
+                configuration: "h".into(),
+                at: 1,
+            },
+        );
+        let wrapped = Overheard {
+            inner: Arc::new(inner),
+            startup: Arc::new(Startup::new(
+                START_BOUND,
+                JOURNAL_BOOT_BOUND,
+                Arc::new(|_| {}),
+            )),
+        };
+        wrapped.committed(&["e2".to_string(), "e3".to_string()], 7);
+        let shipped = loop {
+            let record = received.recv().unwrap();
+            if record["kind_tag"] == runtime::socket::TURN_COMMITTED {
+                break record;
+            }
+        };
+        assert_eq!(shipped["writer"], "w1");
+        assert_eq!(shipped["body"], r#"["e2","e3"]"#);
+    }
+
     #[test_id(tltijvx)]
     #[test]
     fn a_start_cut_at_its_bound_names_the_step_the_reads_answered_and_the_read_outstanding() {
