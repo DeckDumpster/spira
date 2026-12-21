@@ -5026,7 +5026,7 @@ pub fn run_composed<W: World>(
                 None
             };
         let compiled = if unit_test {
-            parse::test_compile_secs(&o, wall)
+            parse::test_build_secs(&o, wall)
         } else {
             0
         };

@@ -1182,6 +1182,13 @@ pub const TEST_PARTS: [&str; 5] = [
     "test-other",
 ];
 
+/// The seconds of a `Finished` line that ends a compile naming a unit (`named` carries that
+/// between lines). Cargo's time over a fresh build is a wait on the host, not a compile.
+fn built_secs(named: &mut bool, line: &str) -> Option<f64> {
+    *named |= line.trim_start().starts_with("Compiling ");
+    finished_secs(line).filter(|_| std::mem::take(named))
+}
+
 /// The unit test phase's wall split into [`TEST_PARTS`] by the `gate-substep` markers the phase
 /// prints. Each compile is credited to the command whose marker follows it and is capped at that
 /// command's seconds; each part is capped at what the wall has left, and `test-other` takes the
@@ -1189,8 +1196,9 @@ pub const TEST_PARTS: [&str; 5] = [
 pub fn test_split(out: &str, wall: u64) -> Option<Vec<(String, u64)>> {
     let (mut compile, mut unit, mut integ) = (0.0, None, None);
     let mut pending = 0.0;
+    let mut named = false;
     for line in out.lines() {
-        if let Some(s) = finished_secs(line) {
+        if let Some(s) = built_secs(&mut named, line) {
             pending += s;
             continue;
         }
@@ -1207,6 +1215,7 @@ pub fn test_split(out: &str, wall: u64) -> Option<Vec<(String, u64)>> {
         };
         let own = pending.min(secs);
         pending = 0.0;
+        named = false;
         match label {
             "unit" => unit = Some((secs, own)),
             "integration" => integ = Some((secs, own)),
@@ -1235,6 +1244,13 @@ pub fn test_split(out: &str, wall: u64) -> Option<Vec<(String, u64)>> {
 /// The seconds cargo reports compiling in `out` (its `Finished ... in` lines), at most `wall`.
 pub fn test_compile_secs(out: &str, wall: u64) -> u64 {
     let secs: f64 = out.lines().filter_map(finished_secs).sum();
+    (secs.round() as u64).min(wall)
+}
+
+/// [`test_compile_secs`] of the compiles that named a unit: the `test-build` phase.
+pub fn test_build_secs(out: &str, wall: u64) -> u64 {
+    let mut named = false;
+    let secs: f64 = out.lines().filter_map(|l| built_secs(&mut named, l)).sum();
     (secs.round() as u64).min(wall)
 }
 
@@ -1278,7 +1294,7 @@ mod test_split_tests {
     #[test_id(tj2kpvr)]
     #[test]
     fn a_minutes_and_seconds_duration_is_read_as_seconds() {
-        let out = format!("{FIN} 3m 27s\ngate-substep unit secs=210\n     Summary [   1.000s] 1 test run: 1 passed, 0 skipped\n");
+        let out = format!("   Compiling a v0.1.0\n{FIN} 3m 27s\ngate-substep unit secs=210\n     Summary [   1.000s] 1 test run: 1 passed, 0 skipped\n");
         let p = test_split(&out, 211).unwrap();
         assert_eq!(p[0], ("test-build".to_string(), 207));
         assert_eq!(p[1], ("test-list".to_string(), 2));
