@@ -60,6 +60,10 @@ pub mod boxed {
     pub const RELEASE: &str = "/spira/release";
     /// The box's own config.
     pub const CONFIG: &str = "/spira/config.toml";
+    /// A copy of the host's test registry, as mounted in a boxed session's check containers.
+    pub const TEST_REGISTRY_COPY: &str = "/spira/test-registry.sqlite";
+    /// Where a check container copies that to, to open it.
+    pub const TEST_REGISTRY: &str = "/tmp/test-registry.sqlite";
     /// The box's system git config.
     pub const GITCONFIG: &str = "/etc/gitconfig";
     /// What waits for `work` to print.

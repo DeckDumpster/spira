@@ -6,15 +6,14 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use spira_provider_sdk::env_names;
+use system_paths::boxed::{TEST_REGISTRY, TEST_REGISTRY_COPY};
 use testenv::confined::{git, Confined, Job, Ran, Source};
 
 /// The rows' PATH: the release before the image's own, as it is before the host's.
-const WITH_RELEASE: &str = r#"[ ! -f /spira/test-registry.sqlite ] || cp /spira/test-registry.sqlite /tmp/test-registry.sqlite; PATH="$SPIRA_RELEASE/bin:$SPIRA_RELEASE/spira:$PATH"; export PATH; exec "$@""#;
+const WITH_RELEASE: &str =
+    r#"PATH="$SPIRA_RELEASE/bin:$SPIRA_RELEASE/spira:$PATH"; export PATH; exec "$@""#;
 /// A row that declares `build`: `$1` is its package and its program.
-const BUILD_THEN_RUN: &str = r#"[ ! -f /spira/test-registry.sqlite ] || cp /spira/test-registry.sqlite /tmp/test-registry.sqlite; PATH="$SPIRA_RELEASE/bin:$SPIRA_RELEASE/spira:$PATH"; export PATH; cargo build -p "$1" --bin "$1" && exec "${CARGO_TARGET_DIR:-target}/debug/$@""#;
-/// A copy of the host's test registry, and where the scripts above copy it to be opened.
-const REGISTRY_COPY: &str = "/spira/test-registry.sqlite";
-const REGISTRY: &str = "/tmp/test-registry.sqlite";
+const BUILD_THEN_RUN: &str = r#"PATH="$SPIRA_RELEASE/bin:$SPIRA_RELEASE/spira:$PATH"; export PATH; cargo build -p "$1" --bin "$1" && exec "${CARGO_TARGET_DIR:-target}/debug/$@""#;
 /// Where `{record}` points, below the container's own temporary directory.
 const RECORD: &str = "spira-check-record.json";
 const METADATA_TIMEOUT: Duration = Duration::from_secs(60);
@@ -201,7 +200,7 @@ impl Session {
         mounts.extend(release_mounts());
         mounts.push((config, system_paths::boxed::CONFIG.to_string()));
         if let Some(copy) = self.registry()? {
-            mounts.push((copy, REGISTRY_COPY.to_string()));
+            mounts.push((copy, TEST_REGISTRY_COPY.to_string()));
         }
         let env = [
             (spira_config::RELEASE_ENV, system_paths::boxed::RELEASE),
@@ -233,7 +232,11 @@ impl Session {
         mounts: Vec<(PathBuf, String)>,
         timeout: Duration,
     ) -> Result<Ran, String> {
-        let mut all = ["sh", "-c", script, "sh"].map(String::from).to_vec();
+        // The registry is opened for writing, so from a copy of the read-only one.
+        let script = format!(
+            "[ ! -f {TEST_REGISTRY_COPY} ] || cp {TEST_REGISTRY_COPY} {TEST_REGISTRY}; {script}"
+        );
+        let mut all = ["sh", "-c", &script, "sh"].map(String::from).to_vec();
         all.extend(argv.iter().cloned());
         self.run(all, mounts, timeout)
     }
@@ -358,7 +361,7 @@ fn confined_config(
     let mut spira = table(host.remove("spira"));
     spira.insert("instance".into(), "prod".into());
     spira.insert("id_prefix".into(), id_prefix.into());
-    spira.insert("test_registry_path".into(), REGISTRY.into());
+    spira.insert("test_registry_path".into(), TEST_REGISTRY.into());
     // A program here builds its children's PATH from the container's HOME and `spira.path`, so
     // the toolbox's own directories are reached only through the latter.
     let path = toolbox.and_then(|t| t.env.iter().find(|(k, _)| k == "PATH"));
