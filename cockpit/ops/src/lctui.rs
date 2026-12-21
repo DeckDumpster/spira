@@ -398,6 +398,11 @@ fn duties_node(v: &View) -> Node {
 /// beads under it; READY's header and rows carry the claimability NEXT used to show), and DRIFT only as an alarm,
 /// BLOCKED, DRIFT, REFUSED, HOLDS, RECENT.
 pub fn tree(v: &View) -> Vec<Node> {
+    tree_at(v, 100)
+}
+
+/// [`tree`] with an error that must be read whole wrapped at `wrap_at` columns.
+fn tree_at(v: &View, wrap_at: usize) -> Vec<Node> {
     let mut out = Vec::new();
 
     out.push(waiting_node(v));
@@ -410,7 +415,7 @@ pub fn tree(v: &View) -> Vec<Node> {
     }));
 
     out.extend(v.batcher_stuck.iter().map(|b| {
-        let why = crate::lcview::wrap(&b.why, 100)
+        let why = crate::lcview::wrap(&b.why, wrap_at)
             .into_iter()
             .enumerate()
             .map(|(i, l)| Node::new(format!("batcher/{}/{i}", b.repo), format!("{RED}{l}{R}")))
@@ -1298,7 +1303,7 @@ fn walk(a: &[Flat], ids: &[usize], show: &[Show], out: &mut Vec<usize>) {
 pub fn layout(v: &View, ui: &Ui, w: usize, h: usize) -> Frame {
     let mut top = banner(v);
     let mut a = Vec::new();
-    let roots = flatten(tree(v), 0, None, &mut a);
+    let roots = flatten(tree_at(v, w.saturating_sub(10)), 0, None, &mut a);
     let n = a.len();
     let pinned: Vec<usize> = (0..n)
         .filter(|&i| a[i].key == "decide" || a[i].key.starts_with("decide/"))
@@ -2694,6 +2699,29 @@ mod tests {
             assert!(has(&t, &format!("sp-ask{k}")), "{t:#?}");
         }
         assert!(f.lines.len() <= 24 && f.lines.iter().all(|l| visible_len(l) <= 80));
+    }
+
+    #[test_id(tq5nb8w)]
+    #[test]
+    fn a_stuck_batchers_whole_error_is_on_a_narrow_pane() {
+        let why = format!(
+            "Unable to create '{}x.lock': File exists",
+            "long/".repeat(40)
+        );
+        let mut v = busy_view();
+        v.batcher_stuck = vec![crate::lcview::StuckBatcher {
+            repo: "repo-a".into(),
+            why,
+        }];
+        let t = text(&layout(&v, &Ui::default(), 70, 200));
+        assert!(
+            t.iter().any(|l| l.contains("BATCHER STUCK repo-a")),
+            "{t:#?}"
+        );
+        let bare = |s: &str| s.replace(' ', "");
+        let drawn: String = t.iter().map(|l| bare(l)).collect();
+        let why = bare(&v.batcher_stuck[0].why);
+        assert!(drawn.contains(&why), "{t:#?}");
     }
 
     #[test_id(tpvzz06)]

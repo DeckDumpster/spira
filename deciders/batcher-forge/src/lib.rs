@@ -273,6 +273,9 @@ pub struct RepoCarry {
     /// Set from a failed open until a batch opens.
     #[serde(default)]
     pub stuck: Option<Stuck>,
+    /// The `why` of a condition write that did not land, written again at the next observe.
+    #[serde(default)]
+    pub unwritten: Option<String>,
 }
 
 /// What has been said of the failures since the last opened batch.
@@ -438,6 +441,7 @@ impl Machine<'_> {
             refused: kept.refused,
             unsent_back: kept.unsent_back,
             stuck: kept.stuck,
+            unwritten: kept.unwritten,
             ..RepoCarry::default()
         };
     }
@@ -463,6 +467,9 @@ impl Machine<'_> {
     }
 
     fn observe(&mut self, policy: &Policy, enabled: bool, repo: &Repo) {
+        if let Some(why) = self.rc.unwritten.take() {
+            self.condition(&why);
+        }
         // Ahead of `unsent`: a PR opened just before a restart is adopted, not cut again.
         // A record with no PR is an open cut short, not one to adopt.
         if self.rc.state == State::Opening && self.recorded(repo).is_some_and(|b| b.pr != 0) {
@@ -502,6 +509,10 @@ impl Machine<'_> {
     fn batch_opened(&mut self) {
         self.go(Trigger::BatchOpened);
         self.rc.holding = false;
+        self.unstick();
+    }
+
+    fn unstick(&mut self) {
         if self.rc.stuck.take().is_some() {
             self.condition("");
         }
@@ -558,6 +569,7 @@ impl Machine<'_> {
     }
 
     fn condition(&mut self, why: &str) {
+        self.rc.unwritten = None;
         self.acts.push(
             Leg {
                 key: format!("{}:{}", self.repo, digest(why)),
@@ -571,6 +583,10 @@ impl Machine<'_> {
     fn idle(&mut self, policy: &Policy, repo: &Repo) {
         // An open batch means no cut; its settlement is queue.step's.
         if let Some(b) = &repo.open_batch {
+            // Opened by hand or by an open whose answer was lost: either way a batch is open.
+            if b.pr != 0 {
+                self.unstick();
+            }
             self.go(Trigger::OpenBatch);
             self.settle_wanted(b.pr, &b.head);
             self.acts.push(
@@ -682,10 +698,7 @@ impl Machine<'_> {
                 }
                 _ => self.rc.refused = None,
             },
-            // A clear that did not land is asked again by the next opened batch.
-            (_, CONDITION) if !ok && leg.why.is_empty() => {
-                self.rc.stuck.get_or_insert_default();
-            }
+            (_, CONDITION) if !ok => self.rc.unwritten = Some(leg.why.clone()),
             // Whether it ran is unknown, so it is no refusal: a leg's end is read through `unit.facts`.
             _ if lost => {}
             (State::Assembling, ASSEMBLE) => {
@@ -760,6 +773,8 @@ impl Machine<'_> {
         if !named {
             self.tell(members, &refused.why, false);
             self.rc.stuck.get_or_insert_default();
+        }
+        if self.rc.stuck.is_some() {
             self.condition(&refused.why);
         }
         self.reset();

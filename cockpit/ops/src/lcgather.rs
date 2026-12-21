@@ -1870,6 +1870,29 @@ mod tests {
         }
     }
 
+    #[test_id(tc3yv6k)]
+    #[test]
+    fn a_raised_batcher_condition_is_gathered_onto_the_pane_and_an_unread_one_is_an_error() {
+        let dir = testkit::TempDir::new("lcgather-stuck");
+        let raised = |a: &[&str]| -> Result<String, LcError> {
+            Ok(match a {
+                ["condition", "list", "--owner", "batcher", "--status", "True"] => {
+                    r#"{"rev":1,"conditions":[{"key":"repo-a","message":"lock held"}]}"#
+                }
+                _ => "[]",
+            }
+            .into())
+        };
+        let mut held = Held::default();
+        gather_fast(&env(dir.path(), &raised), 1_000, &mut held);
+        let v = crate::lcview::view(held.fast.as_ref().unwrap());
+        assert_eq!(v.batcher_stuck.len(), 1);
+        assert_eq!(v.batcher_stuck[0].why, "lock held");
+        gather_fast(&env(dir.path(), &answered), 1_005, &mut held);
+        let kept = held.fast.as_ref().unwrap();
+        assert_eq!(kept.batcher_stuck.as_ref().map(Vec::len), Some(1));
+    }
+
     #[test_id(tpnit22)]
     #[test]
     fn a_second_gather_with_no_store_change_sends_no_live_or_round_list() {

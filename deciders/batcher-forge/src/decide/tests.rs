@@ -798,7 +798,33 @@ fn a_held_round_is_opened_again_without_a_new_cut_and_the_same_error_is_not_said
         &opened.carry,
         &none(),
     );
-    assert!(unclear.carry.carry.repos[R].stuck.is_some(), "cleared next time");
+    let cleared = look(&unclear.carry, pooled(&["b1"]));
+    assert_eq!(leg_asked(&cleared, CONDITION).why, "");
+}
+
+#[test_id(th4xq9b)]
+#[test]
+fn a_condition_that_was_not_raised_is_raised_at_the_next_observe_of_a_refused_round() {
+    let (_, d) = refused(&["b1"], &[]);
+    let unraised = turn(
+        answer(&d, CONDITION, Outcome::Failed("store down".into())),
+        &d.carry,
+        &none(),
+    );
+    let next = look(&unraised.carry, pooled(&["b1"]));
+    assert_eq!(names(&next), [CONDITION]);
+    assert_eq!(leg_asked(&next, CONDITION).why, "no");
+}
+
+#[test_id(tm7pd2s)]
+#[test]
+fn a_batch_opened_by_hand_clears_the_condition() {
+    let open = opening(&["b1"]);
+    let failed = fail_open(&open, &open.carry, "lock");
+    let by_hand = facts(&[batch_row(Some("7"), "zz:tip-zz")], "[]");
+    let d = turn(observed(pooled(&["b1"])), &failed.carry, &by_hand);
+    assert_eq!(names(&d), [CONDITION, SETTLE_WANTED, ARM]);
+    assert_eq!(leg_asked(&d, CONDITION).why, "");
 }
 
 #[test_id(tw8cz4n)]
