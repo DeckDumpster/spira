@@ -60,6 +60,8 @@ pub mod boxed {
     pub const RELEASE: &str = "/spira/release";
     /// The box's own config.
     pub const CONFIG: &str = "/spira/config.toml";
+    /// The box's system git config.
+    pub const GITCONFIG: &str = "/etc/gitconfig";
     /// What waits for `work` to print.
     pub const MAIL: &str = "/spira/mail";
     /// Names, to `work`, the directory holding what waits for it; set in the box or outside one.

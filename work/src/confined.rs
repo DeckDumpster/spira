@@ -143,30 +143,18 @@ impl Session {
             .map_err(|why| cannot_run(&names(rows), &why))
     }
 
-    /// The config the container reads: this repository's registry entry, at the checkout.
+    /// The config the container reads, written where it can be mounted from.
     fn config(&self) -> Result<PathBuf, String> {
         let repo = self
             .repo
             .as_deref()
             .ok_or("the repository is not registered")?;
         let spec = spira_config::discover(None).ok_or("there is no config to read")?;
-        let mut entry = spira_config::merge_layers(&spec.to_string_lossy())?
-            .get("repo")
-            .and_then(|r| r.get(repo))
-            .and_then(|r| r.as_table())
-            .cloned()
-            .unwrap_or_default();
-        entry.insert("path".into(), system_paths::guest::WORK.into());
-        let table = |k: &str, v: toml::Value| toml::map::Map::from_iter([(k.to_string(), v)]);
-        let spira = toml::map::Map::from_iter([
-            ("instance".to_string(), "prod".into()),
-            (
-                "id_prefix".to_string(),
-                spira_config::process::cfg("SPIRA_ID_PREFIX")?.into(),
-            ),
-        ]);
-        let mut doc = table("spira", spira.into());
-        doc.insert("repo".into(), table(repo, entry.into()).into());
+        let doc = confined_config(
+            spira_config::merge_layers(&spec.to_string_lossy())?,
+            repo,
+            &spira_config::process::cfg("SPIRA_ID_PREFIX")?,
+        );
         let dir = self.git_dir.join("spira-confined");
         let at = dir.join(format!("config-{}.toml", std::process::id()));
         let text = toml::to_string(&doc).map_err(|e| format!("cannot write the config: {e}"))?;
@@ -317,6 +305,29 @@ impl Session {
     }
 }
 
+/// The host's `[spira]` table whole, since a resolve in the container refuses any key left
+/// undeclared, and of the registry only this repository's entry, at the checkout.
+fn confined_config(
+    mut host: toml::map::Map<String, toml::Value>,
+    repo: &str,
+    id_prefix: &str,
+) -> toml::map::Map<String, toml::Value> {
+    let table = |v: Option<toml::Value>| match v {
+        Some(toml::Value::Table(t)) => t,
+        _ => toml::map::Map::new(),
+    };
+    let mut spira = table(host.remove("spira"));
+    spira.insert("instance".into(), "prod".into());
+    spira.insert("id_prefix".into(), id_prefix.into());
+    let mut entry = table(table(host.remove("repo")).remove(repo));
+    entry.insert("path".into(), system_paths::guest::WORK.into());
+    let repos = toml::map::Map::from_iter([(repo.to_string(), entry.into())]);
+    toml::map::Map::from_iter([
+        ("spira".to_string(), spira.into()),
+        ("repo".to_string(), repos.into()),
+    ])
+}
+
 fn names(rows: &[habits::config::Check]) -> Vec<&str> {
     rows.iter().map(|r| r.name.as_str()).collect()
 }
@@ -345,6 +356,27 @@ pub fn needs_refusal(rows: &[habits::config::Check]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_id(tqm4v8d)]
+    #[test]
+    fn the_confined_config_declares_every_key_the_host_does_and_only_this_repository() {
+        let host = toml::from_str(
+            "[spira]\nhome_repo = \"h\"\nid_prefix = \"old\"\n\
+             [repo.r]\npath = \"host-path\"\nbase = \"main\"\n\
+             [repo.other]\npath = \"o\"\n[persona.p]\nsign_ins = []\n",
+        )
+        .unwrap();
+        let doc = confined_config(host, "r", "sp");
+        assert_eq!(doc["spira"]["home_repo"].as_str(), Some("h"));
+        assert_eq!(doc["spira"]["id_prefix"].as_str(), Some("sp"));
+        assert_eq!(doc["spira"]["instance"].as_str(), Some("prod"));
+        assert_eq!(doc["repo"]["r"]["base"].as_str(), Some("main"));
+        assert_eq!(
+            doc["repo"]["r"]["path"].as_str(),
+            Some(system_paths::guest::WORK)
+        );
+        assert!(doc["repo"].get("other").is_none() && !doc.contains_key("persona"));
+    }
 
     #[test_id(tn7q2ka)]
     #[test]

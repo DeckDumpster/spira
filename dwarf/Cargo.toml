@@ -54,6 +54,7 @@ spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }
 spira-claim = { path = "../spira-claim" }
 saga-contract = { path = "../saga-contract" }
+mail = { path = "../mail" }
 
 [[test]]
 name = "it"

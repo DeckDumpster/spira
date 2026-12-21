@@ -785,6 +785,7 @@ dependencies = [
  "gate",
  "libc",
  "lifecycle",
+ "mail",
  "ports",
  "regex",
  "release",

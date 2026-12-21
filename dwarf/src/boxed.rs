@@ -26,8 +26,8 @@ use crate::box_review::{self, Reviewer};
 use crate::session::{self, SessionClock, SessionSpec, Stop};
 
 use system_paths::boxed::{
-    AGY_WORK_CONFIG, BIN, BIN_WORK, CONFIG, GIT, HOME, HOOK_COMMAND, INIT, MAIL, MARKER, OBJECTS,
-    REAL_SHELLS, RELEASE, RESUME_COMMAND, RUN, SIGNIN, SIGNIN_DIR, SOCKETS, STATUS, WORK,
+    AGY_WORK_CONFIG, BIN, BIN_WORK, CONFIG, GIT, GITCONFIG, HOME, HOOK_COMMAND, INIT, MAIL, MARKER,
+    OBJECTS, REAL_SHELLS, RELEASE, RESUME_COMMAND, RUN, SIGNIN, SIGNIN_DIR, SOCKETS, STATUS, WORK,
     WORK_DOTGIT,
 };
 
@@ -896,13 +896,18 @@ fn lay_etc(root: &Path, bx: &BoxSpec) -> Result<(), String> {
         &format!("root:x:0:\nworker:x:{uid}:\n"),
     )?;
     put(&root.join("etc/nsswitch.conf"), "hosts: files\n")?;
-    // Two users share one tree, so git's ownership check can only get in the way.
-    put(&root.join("etc/gitconfig"), "[safe]\n\tdirectory = *\n")?;
+    put(&root.join(GITCONFIG.trim_start_matches('/')), BOX_GITCONFIG)?;
     put(
         &root.join(CONFIG.trim_start_matches('/')),
         &box_config(&bx.id_prefix, spira_config::process::cfg),
     )
 }
+
+/// Two users share one tree, so git's ownership check can only get in the way. The identity is
+/// for the test sandbox, which takes a system git config that has one and else writes its own
+/// under `/run`, where the box's commands cannot.
+const BOX_GITCONFIG: &str = "[safe]\n\tdirectory = *\n\
+    [user]\n\tname = spirauser\n\temail = spirauser@localhost\n";
 
 /// The host's keys `work test` reads in the box; with one undeclared there, it refuses.
 const TEST_KEYS: [&str; 5] = [
@@ -1210,6 +1215,7 @@ fn inside(
         ("RUSTUP_HOME", &shown(&host.rustup)),
         ("CARGO_HOME", &format!("{HOME}/.cargo")),
         ("CARGO_NET_OFFLINE", "true"),
+        ("GIT_CONFIG_SYSTEM", GITCONFIG),
         (system_paths::boxed::MAIL_ENV, MAIL),
     ] {
         common.insert(k.to_string(), v.to_string());

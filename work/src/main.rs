@@ -135,6 +135,7 @@ fn main() {
     let boxed = in_a_box();
     if verb == "submit" && (boxed || !checks_passed_at_tip()) && {
         let (code, waived) = if boxed {
+            eprintln!("work submit: waiting for the host to run the repository's checks");
             relayed_checks(&bound, work::unit_red_on_base(&prefix, &verb_args))
         } else {
             run_checks(&[], base_red, "submit", None)
@@ -255,6 +256,9 @@ fn main() {
         true => TOOL_TIMEOUT,
         false => REPLY_WAIT,
     };
+    if verb == "submit" && boxed {
+        eprintln!("work submit: waiting for the host to judge the commit and record the submit");
+    }
     let answer = answered(&send, &req, wait);
     match answer {
         Ok((code, out)) => {
