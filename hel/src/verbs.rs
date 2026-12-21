@@ -76,15 +76,15 @@ pub fn real_world(status: Option<&str>) -> Result<Real, String> {
         .with_reaplog(real::reaplog_path_in(&run)))
 }
 
-/// `hel destroy-worktree [--status-from <f>] <id> <path> <repo> <why>`: `Ok(true)` removed (or
-/// nothing to remove), `Ok(false)` refused or failed, `Err` what the CLI would die with.
+/// `hel destroy-worktree [--status-from <f>] <id> <path> <repo> <why>`: `Ok(Ok(()))` removed (or
+/// nothing to remove), `Ok(Err(why))` refused or failed, `Err` what the CLI would die with.
 pub fn destroy_worktree(
     status_from: Option<&str>,
     id: &str,
     path: &str,
     repo: &str,
     why: &str,
-) -> Result<bool, String> {
+) -> Result<Result<(), String>, String> {
     let w = real_world(status_from)?;
     Ok(w.destroy_worktree(id, Path::new(path), Path::new(repo), why))
 }
@@ -320,7 +320,7 @@ pub mod hand_tree {
         reaplog_path: &Path,
         name: &str,
         bd: &dyn ClaimProbe,
-    ) -> Result<bool, String> {
+    ) -> Result<(), String> {
         let path = tree_path(run, name)?;
         let repo = if path.exists() {
             crate::terminal::repo_of(&path)
@@ -328,7 +328,7 @@ pub mod hand_tree {
         } else {
             run.to_path_buf()
         };
-        let ok = reap::destroy_worktree_as(
+        reap::destroy_worktree_as(
             run,
             reaplog_path,
             name,
@@ -337,13 +337,11 @@ pub mod hand_tree {
             "hel hand-tree drop",
             bd,
             true,
-        );
-        if ok {
-            for r in [format!("hold-{name}.pid"), format!("hold-{name}.unit")] {
-                let _ = std::fs::remove_file(run.join(r));
-            }
+        )?;
+        for r in [format!("hold-{name}.pid"), format!("hold-{name}.unit")] {
+            let _ = std::fs::remove_file(run.join(r));
         }
-        Ok(ok)
+        Ok(())
     }
 }
 
@@ -484,14 +482,16 @@ mod tests {
         assert!(ht::list(&run, &NoRow)
             .iter()
             .any(|l| l.starts_with("hand-a\t") && l.ends_with("held")));
-        assert_eq!(ht::drop_tree(&run, &log, "hand-a", &NoRow), Ok(false));
+        assert!(ht::drop_tree(&run, &log, "hand-a", &NoRow)
+            .unwrap_err()
+            .contains("a live process holds it"));
         assert!(tree.exists());
 
         std::fs::write(run.join("hold-hand-a.pid"), "999999999").unwrap();
         assert!(ht::list(&run, &NoRow)
             .iter()
             .any(|l| l.ends_with("holder gone")));
-        assert_eq!(ht::drop_tree(&run, &log, "hand-a", &NoRow), Ok(true));
+        assert_eq!(ht::drop_tree(&run, &log, "hand-a", &NoRow), Ok(()));
         assert!(!tree.exists() && !run.join("hold-hand-a.pid").exists());
 
         let tree = ht::add(&run, "hand-b", &repo, "main").unwrap();
@@ -511,10 +511,12 @@ mod tests {
         let fixture = t.join("cg");
         std::fs::create_dir_all(&fixture).unwrap();
         std::fs::write(&rec, format!("u.service\n{}\n", fixture.display())).unwrap();
-        assert_eq!(ht::drop_tree(&run, &log, "hand-b", &NoRow), Ok(false));
+        assert!(ht::drop_tree(&run, &log, "hand-b", &NoRow)
+            .unwrap_err()
+            .contains("a live process holds it"));
         assert!(tree.exists());
         std::fs::remove_dir_all(&fixture).unwrap();
-        assert_eq!(ht::drop_tree(&run, &log, "hand-b", &NoRow), Ok(true));
+        assert_eq!(ht::drop_tree(&run, &log, "hand-b", &NoRow), Ok(()));
         assert!(!tree.exists() && !rec.exists());
     }
 }

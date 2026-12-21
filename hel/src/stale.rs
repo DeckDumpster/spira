@@ -272,15 +272,17 @@ pub fn run(w: &dyn World, repos: &[Repo], opts: Opts) -> Tally {
             if opts.dry {
                 w.emit(&format!("WOULD  {id}  {why}"));
                 t.removed += 1;
-            } else if w.destroy_worktree(id, &tr.path, &rs.root, &format!("reaper: {why}")) {
-                w.emit(&format!("REAPED {id}  {why}"));
-                t.removed += 1;
             } else {
-                w.emit(&format!(
-                    "FAILED {id}  {why}; not removed, see {}",
-                    w.reaplog()
-                ));
-                t.failed += 1;
+                match w.destroy_worktree(id, &tr.path, &rs.root, &format!("reaper: {why}")) {
+                    Ok(()) => {
+                        w.emit(&format!("REAPED {id}  {why}"));
+                        t.removed += 1;
+                    }
+                    Err(err) => {
+                        w.emit(&format!("FAILED {id}  {why}; {err} (see {})", w.reaplog()));
+                        t.failed += 1;
+                    }
+                }
             }
         }
         if !opts.dry {

@@ -981,12 +981,12 @@ impl<'a> Sweep<'a> {
                 ));
                 continue;
             }
-            if !self
-                .w
-                .destroy_worktree(&id, &w, root, &format!("orphan: branch {br} is gone"))
+            if let Err(err) =
+                self.w
+                    .destroy_worktree(&id, &w, root, &format!("orphan: branch {br} is gone"))
             {
                 self.say(&format!(
-                    "FAILED {id}  orphaned worktree {} was not removed — see {}",
+                    "FAILED {id}  orphaned worktree {} was not removed: {err} — see {}",
                     w.display(),
                     self.w.reaplog()
                 ));
@@ -1032,7 +1032,7 @@ impl<'a> Sweep<'a> {
                             w.display()
                         ));
                     } else {
-                        self.w.destroy_worktree(
+                        let _ = self.w.destroy_worktree(
                             id,
                             &w,
                             c.repo,

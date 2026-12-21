@@ -92,19 +92,18 @@ pub fn destroy(real: &hel::real::Real, effect: &str, input: &str) -> Result<Stri
 pub fn destroy_unnamed(real: &hel::real::Real, input: &str) -> Result<String, String> {
     use hel::ports::World;
     let d: stale::Destroy = serde_json::from_str(input).map_err(|e| e.to_string())?;
-    if real.destroy_worktree(
+    match real.destroy_worktree(
         &d.id,
         std::path::Path::new(&d.path),
         std::path::Path::new(&d.root),
         &d.why,
     ) {
-        Ok(d.id)
-    } else {
-        Err(format!(
-            "{} not removed, see {}",
+        Ok(()) => Ok(d.id),
+        Err(why) => Err(format!(
+            "{} not removed: {why} (see {})",
             d.id,
             real.reaplog_path().display()
-        ))
+        )),
     }
 }
 
@@ -190,11 +189,9 @@ pub fn remove_scratch(real: &hel::real::Real, name: &str) -> Result<String, Stri
             "{name} is a git checkout — refusing to remove it as scratch"
         ));
     }
-    if hel::terminal::remove_scratch(&root, &path) {
-        Ok(name.to_string())
-    } else {
-        Err(format!("{name}: scratch removal did not complete"))
-    }
+    hel::terminal::remove_scratch(&root, &path)
+        .map(|()| name.to_string())
+        .map_err(|why| format!("{name}: {why}"))
 }
 
 /// The runner of [`terminal::PRUNE`]: `git worktree prune` on one repository.

@@ -81,8 +81,8 @@ pub trait World {
     fn send(&self, id: &str, br: &str, repo: &Path, why: &str, caller: &str) -> Sent;
     /// Record the landing as a `ContentOnBase` bead event, if the row still has one to record.
     fn close_on_land(&self, id: &str, sha: &str);
-    /// spira_destroy_worktree; true when removed (or nothing to remove).
-    fn destroy_worktree(&self, id: &str, w: &Path, repo: &Path, why: &str) -> bool;
+    /// spira_destroy_worktree; Ok(()) when removed (or nothing to remove), Err(why) when refused or failed.
+    fn destroy_worktree(&self, id: &str, w: &Path, repo: &Path, why: &str) -> Result<(), String>;
     /// spira_prune_worktrees.
     fn prune(&self, repo: &Path);
     /// The lifecycle row says the builder has handed the bead on (SUBMITTED or later — what bd

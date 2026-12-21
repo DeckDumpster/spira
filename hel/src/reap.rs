@@ -447,39 +447,35 @@ pub fn holder_witnesses(run: &Path, id: &str, lc: &dyn ClaimProbe) -> Option<Str
 }
 
 /// Salvage before destroying, and REFUSE TO DESTROY IF IT FAILS. `Ok(None)`: nothing to
-/// save (a clean tree). `Ok(Some(path))`: the patch written. `Err(())`: salvage failed — the
+/// save (a clean tree). `Ok(Some(path))`: the patch written. `Err(why)`: salvage failed — the
 /// removal must not proceed. Untracked files are carried by CONTENT, not by name, in a tar
 /// beside the patch; the filename carries a timestamp so a second reap of the same bead does
 /// not destroy the first salvage.
-#[allow(clippy::result_unit_err)]
-pub fn salvage(run: &Path, reaplog_path: &Path, id: &str, w: &Path) -> Result<Option<PathBuf>, ()> {
+pub fn salvage(
+    run: &Path,
+    reaplog_path: &Path,
+    id: &str,
+    w: &Path,
+) -> Result<Option<PathBuf>, String> {
     let g = Git(w);
     // A worktree whose status cannot be read is not a clean one; it is a question. Fail
     // closed — the caller aborts its removal.
     let Some(dirty) = g.status_porcelain() else {
-        reaplog(
-            reaplog_path,
-            "SALVAGE",
-            id,
-            &format!(
-                "cannot read the status of {} — refusing to call it clean",
-                w.display()
-            ),
+        let msg = format!(
+            "cannot read the status of {} — refusing to call it clean",
+            w.display()
         );
-        return Err(());
+        reaplog(reaplog_path, "SALVAGE", id, &msg);
+        return Err(msg);
     };
     if dirty.trim().is_empty() {
         return Ok(None);
     }
     let out_dir = run.join("reaped");
-    if std::fs::create_dir_all(&out_dir).is_err() {
-        reaplog(
-            reaplog_path,
-            "SALVAGE",
-            id,
-            &format!("cannot create {}", out_dir.display()),
-        );
-        return Err(());
+    if let Err(e) = std::fs::create_dir_all(&out_dir) {
+        let msg = format!("cannot create {}: {e}", out_dir.display());
+        reaplog(reaplog_path, "SALVAGE", id, &msg);
+        return Err(msg);
     }
     // %Y%m%dT%H%M%SZ — `date -u +%Y%m%dT%H%M%SZ`, built from the same clock read as
     // `utc_now` (YYYY-MM-DDTHH:MM:SSZ) with the punctuation stripped.
@@ -509,10 +505,19 @@ pub fn salvage(run: &Path, reaplog_path: &Path, id: &str, w: &Path) -> Result<Op
     body.push_str("\n\n");
     body.push_str(&g.diff_head().unwrap_or_default());
 
-    let mut rc_ok = !body.trim().is_empty();
-    if rc_ok {
-        rc_ok = std::fs::write(&patch_path, &body).is_ok();
-    }
+    let mut failed: Option<String> = if body.trim().is_empty() {
+        Some(format!(
+            "FAILED to write {} (empty salvage) — the removal must not proceed",
+            patch_path.display()
+        ))
+    } else {
+        std::fs::write(&patch_path, &body).err().map(|e| {
+            format!(
+                "FAILED to write {}: {e} — the removal must not proceed",
+                patch_path.display()
+            )
+        })
+    };
 
     let untracked = g.ls_files_others_nul();
     let mut wrote_tar = false;
@@ -520,22 +525,17 @@ pub fn salvage(run: &Path, reaplog_path: &Path, id: &str, w: &Path) -> Result<Op
         let tar_path = PathBuf::from(format!("{}.untracked.tar", base.display()));
         wrote_tar = tar_create(w, &untracked, &tar_path)
             && tar_path.metadata().map(|m| m.len() > 0).unwrap_or(false);
-        if !wrote_tar {
-            rc_ok = false;
+        if !wrote_tar && failed.is_none() {
+            failed = Some(format!(
+                "FAILED to write {} — the removal must not proceed",
+                tar_path.display()
+            ));
         }
     }
 
-    if !rc_ok {
-        reaplog(
-            reaplog_path,
-            "SALVAGE",
-            id,
-            &format!(
-                "FAILED to write {} — the removal must not proceed",
-                patch_path.display()
-            ),
-        );
-        return Err(());
+    if let Some(msg) = failed {
+        reaplog(reaplog_path, "SALVAGE", id, &msg);
+        return Err(msg);
     }
     reaplog(
         reaplog_path,
@@ -808,8 +808,8 @@ fn remove_empty_claude_worktrees(dir: Option<&Path>) {
     }
 }
 
-/// lib.sh `spira_destroy_worktree <id> <path> <repo> <why>`. `true`: removed, or nothing to
-/// remove. `false`: refused or failed (a reap-log line names which).
+/// lib.sh `spira_destroy_worktree <id> <path> <repo> <why>`. `Ok(())`: removed, or nothing to
+/// remove. `Err(why)`: refused or failed (the same reason written to the reap log).
 pub fn destroy_worktree(
     run: &Path,
     reaplog_path: &Path,
@@ -818,7 +818,7 @@ pub fn destroy_worktree(
     repo: &Path,
     why: &str,
     bd: &dyn ClaimProbe,
-) -> bool {
+) -> Result<(), String> {
     destroy_worktree_as(run, reaplog_path, id, w, repo, why, bd, false)
 }
 
@@ -842,40 +842,32 @@ pub fn destroy_worktree_as(
     why: &str,
     bd: &dyn ClaimProbe,
     released: bool,
-) -> bool {
+) -> Result<(), String> {
     if w.as_os_str().is_empty() {
-        return true;
+        return Ok(());
     }
     // ABSENT DIRECTORY FIRST — before the fence. Nothing on disk is left to remove; only a
     // dangling registration might remain, and `git worktree prune` touches nothing on disk,
     // so it is safe regardless of where the path points.
     if !w.exists() {
         prune_worktrees(reaplog_path, repo);
-        return true;
+        return Ok(());
     }
     // THE FENCE. Guards only paths whose directories exist; the absent case is handled above.
     let wt_root = run.join("worktree");
     if !inside_worktree_root(run, w) {
-        reaplog(
-            reaplog_path,
-            "REFUSED",
-            id,
-            &format!(
-                "{} is not under {} — refusing to remove it",
-                w.display(),
-                wt_root.display()
-            ),
+        let msg = format!(
+            "{} is not under {} — refusing to remove it",
+            w.display(),
+            wt_root.display()
         );
-        return false;
+        reaplog(reaplog_path, "REFUSED", id, &msg);
+        return Err(msg);
     }
     if let Some(held) = holder_witnesses(run, id, bd) {
-        reaplog(
-            reaplog_path,
-            "REFUSED",
-            id,
-            &format!("worktree {} — {held}", w.display()),
-        );
-        return false;
+        let msg = format!("worktree {} — {held}", w.display());
+        reaplog(reaplog_path, "REFUSED", id, &msg);
+        return Err(msg);
     }
     // A WORKTREE PATH IS KEYED ON THE BEAD (its directory name), independent of whichever
     // branch happens to be checked out inside it (sp-87csm): check the path's own id too
@@ -886,30 +878,23 @@ pub fn destroy_worktree_as(
         .unwrap_or_default();
     if path_id != id {
         if let Some(held) = holder_witnesses(run, &path_id, bd) {
-            reaplog(
-                reaplog_path,
-                "REFUSED",
-                id,
-                &format!("worktree {} — {held} (as {path_id})", w.display()),
-            );
-            return false;
+            let msg = format!("worktree {} — {held} (as {path_id})", w.display());
+            reaplog(reaplog_path, "REFUSED", id, &msg);
+            return Err(msg);
         }
     }
     if !released && unrecorded_rowless(run, id, &path_id, w, bd) {
-        reaplog(reaplog_path, "REFUSED", id, &format!("worktree {} — no bead row and no holder record, so who holds it cannot be read; record it with 'hel hand-tree hold {path_id} …' or remove it with 'hel hand-tree drop {path_id}'", w.display()));
-        return false;
+        let msg = format!("worktree {} — no bead row and no holder record, so who holds it cannot be read; record it with 'hel hand-tree hold {path_id} …' or remove it with 'hel hand-tree drop {path_id}'", w.display());
+        reaplog(reaplog_path, "REFUSED", id, &msg);
+        return Err(msg);
     }
-    if salvage(run, reaplog_path, id, w).is_err() {
-        reaplog(
-            reaplog_path,
-            "REFUSED",
-            id,
-            &format!(
-                "worktree {} — salvage failed, so the removal is abandoned",
-                w.display()
-            ),
+    if let Err(why) = salvage(run, reaplog_path, id, w) {
+        let msg = format!(
+            "worktree {} — salvage failed ({why}), so the removal is abandoned",
+            w.display()
         );
-        return false;
+        reaplog(reaplog_path, "REFUSED", id, &msg);
+        return Err(msg);
     }
     // Logged BEFORE the act as well as after: a process killed between the two leaves a
     // record that it was about to delete this tree.
@@ -920,18 +905,20 @@ pub fn destroy_worktree_as(
         &format!("worktree {} ({why})", w.display()),
     );
     let g = Git(repo);
-    if !g.worktree_remove_force(w) {
-        let _ = std::fs::remove_dir_all(w);
+    let rm_err = if !g.worktree_remove_force(w) {
+        let err = std::fs::remove_dir_all(w).err();
         prune_worktrees(reaplog_path, repo);
-    }
+        err
+    } else {
+        None
+    };
     if w.exists() {
-        reaplog(
-            reaplog_path,
-            "FAILED",
-            id,
-            &format!("worktree {} survived removal", w.display()),
-        );
-        return false;
+        let msg = match rm_err {
+            Some(e) => format!("worktree {} survived removal: {e}", w.display()),
+            None => format!("worktree {} survived removal", w.display()),
+        };
+        reaplog(reaplog_path, "FAILED", id, &msg);
+        return Err(msg);
     }
     for record in hold_records(run, id)
         .into_iter()
@@ -945,7 +932,7 @@ pub fn destroy_worktree_as(
         id,
         &format!("worktree {}", w.display()),
     );
-    true
+    Ok(())
 }
 
 /// No lifecycle row under either name, no hold record and no keep marker: nothing says who
@@ -1277,9 +1264,9 @@ pub fn reap_landed_branch(
             if let Some(failed) = release_outside_root(run, reaplog_path, id, &w, bd, log) {
                 return failed;
             }
-        } else if !destroy_worktree(run, reaplog_path, id, &w, repo, why, bd) {
+        } else if let Err(err) = destroy_worktree(run, reaplog_path, id, &w, repo, why, bd) {
             return ReapOutcome::Failed(format!(
-                "worktree {} was not removed — see {}",
+                "worktree {} was not removed: {err} — see {}",
                 w.display(),
                 reaplog_path.display()
             ));
@@ -1480,15 +1467,9 @@ mod tests {
         let rowless = FakeBd {
             state: Some(String::new()),
         };
-        assert!(!destroy_worktree(
-            &run,
-            &log,
-            "concierge-x",
-            &w,
-            &run,
-            "idle",
-            &rowless
-        ));
+        let why =
+            destroy_worktree(&run, &log, "concierge-x", &w, &run, "idle", &rowless).unwrap_err();
+        assert!(why.contains("hel hand-tree drop concierge-x"), "{why}");
         assert!(w.exists());
         let last = std::fs::read_to_string(&log)
             .unwrap()
@@ -1523,15 +1504,9 @@ mod tests {
         let rowless = FakeBd {
             state: Some(String::new()),
         };
-        assert!(!destroy_worktree(
-            &run,
-            &log,
-            "concierge-x",
-            &w,
-            &run,
-            "idle",
-            &rowless
-        ));
+        let why =
+            destroy_worktree(&run, &log, "concierge-x", &w, &run, "idle", &rowless).unwrap_err();
+        assert!(why.contains("a live process holds it"), "{why}");
         assert!(std::fs::read_to_string(&log)
             .unwrap()
             .contains("a live process holds it"));
@@ -1546,15 +1521,7 @@ mod tests {
             "an unparseable record fails closed"
         );
 
-        assert!(destroy_worktree(
-            &run,
-            &log,
-            "concierge-x",
-            &w,
-            &run,
-            "idle",
-            &rowless
-        ));
+        assert!(destroy_worktree(&run, &log, "concierge-x", &w, &run, "idle", &rowless).is_ok());
         assert!(!w.exists());
         assert!(
             !run.join("hold-concierge-x.unit").exists()
@@ -2385,15 +2352,9 @@ mod tests {
         let w = run.join("worktree").join("sp-m3");
         std::fs::create_dir_all(&w).unwrap();
         let log = run.join("reap.log");
-        assert!(!destroy_worktree(
-            &run,
-            &log,
-            "sp-m3",
-            &w,
-            &run,
-            "stale",
-            &Held(true)
-        ));
+        let why =
+            destroy_worktree(&run, &log, "sp-m3", &w, &run, "stale", &Held(true)).unwrap_err();
+        assert!(why.contains("manual hold"), "{why}");
         assert!(w.exists());
         assert!(std::fs::read_to_string(&log)
             .unwrap()

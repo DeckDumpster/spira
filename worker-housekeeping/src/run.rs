@@ -219,7 +219,12 @@ mod tests {
             &input,
         )
         .unwrap_err();
-        assert!(said.starts_with("sp-x not removed, see "), "{said}");
+        assert!(
+            said.starts_with("sp-x not removed: ")
+                && said.contains("is not under")
+                && said.contains("reap.log"),
+            "{said}"
+        );
         assert!(stray.exists());
     }
 

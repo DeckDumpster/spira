@@ -183,10 +183,10 @@ impl Git for RealGit {
         gitops::park(repo, refname, br)
     }
     fn salvage(&self, id: &str, wt: &Path) -> Result<Option<PathBuf>, SalvageFailed> {
-        self.world.salvage(id, wt).map_err(|()| SalvageFailed)
+        self.world.salvage(id, wt).map_err(|_| SalvageFailed)
     }
     fn destroy_worktree(&self, id: &str, wt: &Path, repo: &Path, why: &str) -> bool {
-        self.world.destroy_worktree(id, wt, repo, why)
+        self.world.destroy_worktree(id, wt, repo, why).is_ok()
     }
     fn destroy_branch(&self, id: &str, br: &str, repo: &Path, why: &str) -> Result<(), String> {
         let base = self.world.base(repo).map(|b| b.landref);
