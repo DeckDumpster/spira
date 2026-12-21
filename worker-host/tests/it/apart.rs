@@ -1,5 +1,5 @@
-// An observe asked with the decider's own deadline, judged on the wall clock, answers while the
-// registered attempts' executors do not.
+// An observe answers while the registered attempts' executors do not: their answers are held until
+// the test releases them, and reply deadlines are judged on a clock that stands still.
 
 use std::sync::Arc;
 
@@ -7,6 +7,7 @@ use serde_json::Value;
 
 use deciders::sentinel_call as sc;
 use runtime::host::EffectRunner;
+use runtime::ports::VirtualClock;
 use runtime::EffectSpec;
 use runtime_host::programs::Hosted;
 use spira_runtime::Effects;
@@ -78,8 +79,7 @@ fn program_env(rig: &Rig, config: &str) -> Vec<(&'static str, String)> {
     ]
 }
 
-/// The program's effects with each reply's deadline judged on the wall clock.
-fn wall_effects(rig: &Rig) -> Effects {
+fn standing_effects(rig: &Rig) -> Effects {
     let declared = runtime::programs::declared(&testkit::manifest_dir().join("..")).unwrap();
     let effects = declared
         .into_iter()
@@ -88,6 +88,7 @@ fn wall_effects(rig: &Rig) -> Effects {
         .unwrap_or_default();
     let env = program_env(rig, &executors(rig));
     let programs = Hosted::new([PROGRAM.to_string()], Arc::new(Program { env, up: true }))
+        .on_virtual_clock(VirtualClock::new(0))
         .running(PROGRAM, effects);
     Effects {
         world: task_kernel::world::World {
@@ -118,7 +119,7 @@ fn observe(effects: &Effects) -> Result<sc::Snapshot, String> {
 }
 
 fn hung_attempts(rig: &Rig, slots: &[&str], state: &str) -> Vec<String> {
-    rig.adapter_says("hang");
+    rig.adapter_says("held");
     slots.iter().map(|s| rig.on_executor(s, state)).collect()
 }
 
@@ -154,7 +155,7 @@ fn until(rig: &Rig, ids: &[String], kick: &dyn Fn(), ready: impl Fn(&Value) -> b
 }
 
 fn asked(effects: &Effects) {
-    observe(effects).expect("the observe answers inside its deadline");
+    observe(effects).expect("the observe answers");
 }
 
 fn is_awaiting(shown: &Value) -> bool {
@@ -164,8 +165,8 @@ fn is_awaiting(shown: &Value) -> bool {
 fn observed_with_open_attempts(count: usize, state: &str) -> (Rig, Effects, Vec<String>) {
     let rig = rig();
     let ids = hung_attempts(&rig, &SLOTS[..count], state);
-    let effects = wall_effects(&rig);
-    let snap = observe(&effects).expect("the observe answers inside its deadline");
+    let effects = standing_effects(&rig);
+    let snap = observe(&effects).expect("the observe answers");
     assert_eq!(snap.world, sc::World::Running);
     assert_eq!(
         snap.ready_by_rune.get("builder"),
@@ -173,6 +174,7 @@ fn observed_with_open_attempts(count: usize, state: &str) -> (Rig, Effects, Vec<
         "the eligible bead is read: {:?}",
         snap.ready_by_rune
     );
+    rig.release();
     (rig, effects, ids)
 }
 
@@ -209,8 +211,9 @@ fn an_observe_with_an_unreachable_cancelling_attempt_answers_and_the_attempt_sta
     let rig = rig();
     rig.flag("hang-stop");
     let ids = hung_attempts(&rig, &SLOTS[..1], "CANCELLING");
-    let effects = wall_effects(&rig);
-    observe(&effects).expect("the observe answers inside its deadline");
+    let effects = standing_effects(&rig);
+    observe(&effects).expect("the observe answers");
+    rig.release();
     until(&rig, &ids, &|| (), is_awaiting);
     held_in(&rig, &ids, "CANCELLING");
 }
@@ -257,10 +260,12 @@ fn a_scheduler_pass_claims_the_eligible_bead_while_two_unreachable_attempts_stay
     let rig = rig();
     let ids = hung_attempts(&rig, &SLOTS[..2], "RUNNING");
     let run = rig.root.join("run");
-    let wait = || until(&rig, &ids, &|| (), is_awaiting);
+    let wait = || {
+        rig.release();
+        until(&rig, &ids, &|| (), is_awaiting);
+    };
     let stage = Stage {
         store: Some(&rig.store),
-        wall_clock: true,
         config: executors(&rig),
         before_end: Some(&wait),
         env: vec![("SPIRA_RELEASE", release_of(&rig))],
@@ -304,6 +309,7 @@ fn a_pass_started_while_one_runs_is_declined_and_the_running_one_leaves_the_atte
     };
     assert!(start(), "the first start runs a pass");
     assert!(!start(), "a start while a pass runs is declined");
+    rig.release();
     until(&rig, &ids, &|| (), is_awaiting);
     held_in(&rig, &ids, "RUNNING");
 }
@@ -315,7 +321,7 @@ fn a_local_attempt_whose_unit_is_gone_is_settled_before_the_observe_answers() {
     let id = rig.reserve(SLOT);
     rig.ok(&["start-attempt", &id]);
     rig.ok(&["run-attempt", &id]);
-    let effects = wall_effects(&rig);
+    let effects = standing_effects(&rig);
     observe(&effects).expect("the observe answers");
     let shown = rig.show(&id);
     assert_eq!(shown["state"], "FAILED", "{shown}");
