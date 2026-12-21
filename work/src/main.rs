@@ -1004,6 +1004,9 @@ fn own_landing_ref() -> String {
 
 /// `work review`: the bound bead's text and the branch diff, read by one reviewer session.
 fn review(args: &[String]) -> i32 {
+    if in_a_box() {
+        return relayed_review(args);
+    }
     let opts = match work::review::parse_args(args) {
         Ok(o) => o,
         Err(e) => {
@@ -1048,7 +1051,13 @@ fn review(args: &[String]) -> i32 {
     };
     let base = opts.base.clone().unwrap_or_else(own_landing_ref);
     let diff = match spira_config::bounded::bounded("git")
-        .args(["diff", &format!("{base}...HEAD")])
+        .args([
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--end-of-options",
+            &format!("{base}...HEAD"),
+        ])
         .output()
     {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -1057,6 +1066,11 @@ fn review(args: &[String]) -> i32 {
             return REFUSED;
         }
     };
+    let input = work::review::input(&item, &diff);
+    if opts.input {
+        print!("{input}");
+        return 0;
+    }
     let cfg = |k: &str| spira_config::process::cfg(k);
     let persona = session_persona();
     let spec = spira_config::process::spec();
@@ -1088,7 +1102,7 @@ fn review(args: &[String]) -> i32 {
     match work::review::run(
         &agent,
         &work::review::agent_argv(&model),
-        &work::review::input(&item, &diff),
+        &input,
         &cwd,
         opts.timeout,
     ) {
@@ -1335,6 +1349,34 @@ fn boxed_fences(bead: &str, submit_args: &[String]) -> Result<(), String> {
     contract_gate(Some(&mut session)).map_err(contract_refusal)
 }
 
+/// `work review` in a box: the host runs the box's own tool over the diff, in a box of its own.
+fn relayed_review(args: &[String]) -> i32 {
+    let bead = std::env::var(env_names::WORK_BEAD_ID).unwrap_or_default();
+    let mut req = ["work", &bead, "review"].map(String::from).to_vec();
+    req.extend(args.iter().cloned());
+    match ask_host(&req) {
+        Ok(reply) => {
+            print!("{}", reply.out);
+            eprint!("{}", reply.err);
+            reply.code
+        }
+        Err(e) => {
+            eprintln!("work review: {e}");
+            CANNOT_TELL
+        }
+    }
+}
+
+/// One request the box's door answers itself, held open while the host does the work.
+fn ask_host(req: &[String]) -> Result<spira_store::lc_call::Reply, String> {
+    use spira_store::lc_call::{connect_within, exchange_once};
+    spira_config::process::cfg("SPIRA_LC_SOCKET").and_then(|socket| {
+        connect_within(std::path::Path::new(&socket), RELAYED_CHECKS_WAIT)
+            .and_then(|s| exchange_once(s, req, None))
+            .map_err(|f| f.into_text())
+    })
+}
+
 /// `work checks` in a box: asks the host to run the rows on the branch's commit, prints what it
 /// says, and takes up any commit the rows' fixes made.
 fn relayed_checks(bead: &str, red_on_base: Option<&str>) -> (i32, Vec<String>) {
@@ -1364,13 +1406,7 @@ fn relayed_checks(bead: &str, red_on_base: Option<&str>) -> (i32, Vec<String>) {
     if !dirty.is_empty() {
         req.extend(["--uncommitted".to_string(), dirty.join("\n")]);
     }
-    use spira_store::lc_call::{connect_within, exchange_once};
-    let reply = spira_config::process::cfg("SPIRA_LC_SOCKET").and_then(|socket| {
-        connect_within(std::path::Path::new(&socket), RELAYED_CHECKS_WAIT)
-            .and_then(|s| exchange_once(s, &req, None))
-            .map_err(|f| f.into_text())
-    });
-    let reply = match reply {
+    let reply = match ask_host(&req) {
         Ok(r) => r,
         Err(e) => return failed(e),
     };
@@ -2194,6 +2230,8 @@ fn unresolved_programs() -> Vec<String> {
         }
     };
     match agent {
+        // A box's review is run by its host, on the box's own tool.
+        _ if in_a_box() => {}
         Ok(a) if !a.is_empty() && work::trusted::resolve(&a, &dirs).is_none() => out.push(format!(
             "the reviewer {a:?} ({whose}) does not resolve; `work review` cannot launch it"
         )),

@@ -32,6 +32,25 @@ pub const SCRATCH_NAME: &str = "smoke-repo";
 const EXECUTOR_NAME: &str = "independent";
 const EXECUTOR_PERSONA: &str = "builder";
 const EXECUTOR_PREFIX: &str = "executor ";
+/// The scratch repository's one crate, added for the box drill's `work test`. Its sandbox runner
+/// runs the command as it is: in a box, the box is the sandbox.
+const PROBE: &str = "drill-probe";
+const PROBE_FILES: [(&str, &str); 5] = [
+    (".gitignore", "target\n"),
+    (
+        "Cargo.toml",
+        "[package]\nname = \"drill-probe\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+    ),
+    (
+        "Cargo.lock",
+        "version = 4\n\n[[package]]\nname = \"drill-probe\"\nversion = \"0.0.0\"\n",
+    ),
+    ("src/lib.rs", "#[test]\nfn probe() {}\n"),
+    (
+        "tools/test-sandbox/runner",
+        "#!/bin/sh\nshift\nexec \"$@\"\n",
+    ),
+];
 /// How much of a session's own record a failure shows, from the end.
 const SAID_BYTES: usize = 4000;
 /// The container backend the smoke's config declares.
@@ -895,6 +914,7 @@ pub fn run(h: &dyn Host, o: &Opts) -> Result<Verdict, Vec<String>> {
     if let Some(exe) = o.executor.as_deref() {
         s.executor_item(exe);
     }
+    s.box_drill();
     let verdict = format!(
         "{} passed, {} failed\nverdict: {}",
         s.pass,
@@ -989,6 +1009,68 @@ impl Smoke<'_> {
                 );
             }
         }
+    }
+
+    /// Every `work` command a builder needs, in the box of the installed release, with a stand-in
+    /// for the tool's review.
+    fn box_drill(&mut self) {
+        let name = "box drill";
+        if !self.begin(name) {
+            return;
+        }
+        if let Err(why) = self.add_probe() {
+            return self.bad(name, &why);
+        }
+        let test = format!("-p {PROBE}");
+        let c = self.tool("dwarf").args([
+            "box-drill",
+            "--stand-in",
+            "--repo",
+            SCRATCH_NAME,
+            "--test",
+            &test,
+        ]);
+        let o = self.h.run(&c);
+        if o.rc == 0 {
+            return self.ok(name);
+        }
+        let refused: Vec<&str> = o
+            .out
+            .lines()
+            .filter(|l| l.contains(": refused: "))
+            .collect();
+        match refused.is_empty() {
+            true => self.bad(name, &format!("`{}` {}", c.line(), whole(&o))),
+            false => self.bad(name, &refused.join("\n")),
+        }
+    }
+
+    fn add_probe(&self) -> Result<(), String> {
+        let repo = self.o.scratch();
+        for (file, body) in PROBE_FILES {
+            let at = repo.join(file);
+            at.parent()
+                .map_or(Ok(()), fs::create_dir_all)
+                .and_then(|()| fs::write(&at, body))
+                .map_err(|e| format!("{}: {e}", at.display()))?;
+        }
+        let steps = [
+            self.git(&["pull", "--rebase", "origin", "main"]),
+            self.git(&["add", "-A"]),
+            self.git(&["update-index", "--chmod=+x", "tools/test-sandbox/runner"]),
+            self.git(&["commit", "-m", "the box drill's crate"]),
+            self.git(&["push", "origin", "main"]),
+        ];
+        let runner = repo.join("tools/test-sandbox/runner");
+        fs::set_permissions(&runner, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .map_err(|e| format!("{}: {e}", runner.display()))?;
+        for c in &steps {
+            let o = self.h.run(c);
+            if o.rc != 0 {
+                return Err(format!("`{}` {}", c.line(), whole(&o)));
+            }
+        }
+        Ok(())
     }
 
     fn install_unreached(&mut self) {

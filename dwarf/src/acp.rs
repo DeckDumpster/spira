@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use spira_config::ToolSection;
 use system_paths::boxed::{SIGNIN, WORK};
 
+use crate::box_review::{Reviewer, REVIEWER_PROMPT};
 use crate::boxed::{Address, BoxSpec, Declares, COMMAND_UID};
 use crate::executor::ExecutorBox;
 
@@ -84,8 +85,8 @@ impl Launch {
             let socket = state.join("sock").join(system_paths::boxed::HOOK_SOCKET);
             flag("--hook", socket.display().to_string());
         }
-        for fence in fences {
-            flag("--fence", fence);
+        for fence in &fences {
+            flag("--fence", fence.clone());
         }
         adapter.push("--".to_string());
 
@@ -108,6 +109,39 @@ impl Launch {
         if ask.tool.command.is_empty() {
             return Err("the tool names no command".to_string());
         }
+        let command: Vec<String> = ask.tool.command.iter().map(inside).collect();
+        let reviewer = ask.saga.map(|_| {
+            let state = ask.run.join(format!("{}.review-box", ask.bead));
+            let saga = ask.run.join(format!("{}.review.saga", ask.bead));
+            let mut outer = vec![ask.adapter.clone()];
+            outer.extend(["acp", "--cwd", WORK].map(String::from));
+            let mut flag = |name: &str, value: String| outer.extend([name.to_string(), value]);
+            if let Some(mode) = &ask.tool.ask_mode {
+                flag("--ask-mode", mode.clone());
+            }
+            flag("--tool", ask.name.to_string());
+            flag("--system-bytes", REVIEWER_PROMPT.len().to_string());
+            flag(
+                "--silence-secs",
+                (ask.silence_secs * 3 / 4).max(1).to_string(),
+            );
+            flag("--saga", saga.display().to_string());
+            if hooked {
+                let socket = state.join("sock").join(system_paths::boxed::HOOK_SOCKET);
+                flag("--hook", socket.display().to_string());
+            }
+            for fence in &fences {
+                flag("--fence", fence.clone());
+            }
+            outer.push("--".to_string());
+            Reviewer {
+                outer,
+                prog: command[0].clone(),
+                args: command[1..].to_vec(),
+                state,
+                saga,
+            }
+        });
         let mut outer = vec![ask.adapter];
         outer.extend(adapter.iter().cloned());
         Ok(Launch {
@@ -126,8 +160,10 @@ impl Launch {
                 init: ask.init.into(),
                 command_uid: COMMAND_UID,
                 outer,
+                read_only: false,
+                reviewer,
             },
-            tool: ask.tool.command.iter().map(inside).collect(),
+            tool: command,
         })
     }
 
@@ -243,6 +279,13 @@ mod tests {
             Path::new(&here.adapter[at + 1]),
             d.join("run/sp-x.box/sock/hook.sock")
         );
+        let reviewer = here.boxed.reviewer.unwrap();
+        let at = reviewer.outer.iter().position(|a| a == "--hook").unwrap();
+        assert_eq!(
+            Path::new(&reviewer.outer[at + 1]),
+            d.join("run/sp-x.review-box/sock/hook.sock")
+        );
+        assert_eq!(reviewer.prog, here.tool[0]);
         assert!(launch(None).unwrap_err().contains("installs no hook"));
     }
 }

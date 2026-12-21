@@ -15,12 +15,15 @@ pub struct Args {
     pub timeout: Duration,
     /// `None`: the repository's own landing ref.
     pub base: Option<String>,
+    /// Print what the reviewer would be given and start none: the host's half of a boxed review.
+    pub input: bool,
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut out = Args {
         timeout: DEFAULT_TIMEOUT,
         base: None,
+        input: false,
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -35,7 +38,12 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
                 }
                 out.timeout = Duration::from_secs(n);
             }
-            "--base" => out.base = Some(it.next().ok_or("--base wants a ref")?.clone()),
+            "--input" => out.input = true,
+            // A boxed caller's ref reaches the host's git, where a leading dash is an option.
+            "--base" => match it.next() {
+                Some(v) if !v.starts_with('-') => out.base = Some(v.clone()),
+                _ => return Err("--base wants a ref".to_string()),
+            },
             other => return Err(format!("unknown argument {other:?}")),
         }
     }
@@ -53,6 +61,9 @@ mod base_tests {
         assert_eq!(parse_args(&[]).unwrap().base, None);
         let named = parse_args(&["--base".to_string(), "x".to_string()]).unwrap();
         assert_eq!(named.base.as_deref(), Some("x"));
+        assert!(!named.input);
+        assert!(parse_args(&["--input".to_string()]).unwrap().input);
+        assert!(parse_args(&["--base".to_string(), "--output=x".to_string()]).is_err());
     }
 }
 
