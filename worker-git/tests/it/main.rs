@@ -9,7 +9,6 @@ extern crate spira_test_id;
 mod abandon_refused;
 mod batcher_executor;
 mod batcher_gate_red;
-mod ci_spill;
 mod conflict_note;
 mod gate_records;
 mod landed_ancestry;

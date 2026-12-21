@@ -239,9 +239,6 @@ pub fn last_landed(audit: &str) -> Option<i64> {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueueAsk {
     pub rows: Vec<Certified>,
-    /// Whether to probe the queue's lock files.
-    #[serde(default)]
-    pub locks: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -254,31 +251,12 @@ pub struct Branch {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Holder {
-    pub lock: String,
-    pub pid: Option<u32>,
-    pub who: String,
-    pub alive: bool,
-}
-
-impl Holder {
-    pub fn suspect(&self) -> bool {
-        self.pid.is_none() || !self.alive
-    }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueueSeen {
     pub rows: Vec<Branch>,
     /// Whether the throttle stamp file exists.
     pub stamped: bool,
     /// The references the intake holds an alarm for.
     pub noted: Vec<String>,
-    #[serde(default)]
-    pub holders: Vec<Holder>,
-    /// How many lock files exist.
-    #[serde(default)]
-    pub lock_files: usize,
 }
 
 /// CERTIFIED beads whose branch still exists and whose tip is not yet on the land ref. A stale row

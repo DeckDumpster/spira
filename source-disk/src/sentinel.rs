@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use deciders::sentinel_wire::{Branch, Certified, HeldSeen, Holder, QueueAsk, QueueSeen};
+use deciders::sentinel_wire::{Branch, Certified, HeldSeen, QueueAsk, QueueSeen};
 
 /// What the program reads configuration, the environment, the repository map and git through.
 pub struct Env<'a> {
@@ -143,7 +143,7 @@ fn branches(env: &Env, repo: &str, land_ref: Option<&str>, rows: &[Certified]) -
 }
 
 /// `queue.read`: which of the asked rows have a branch and a tip not yet landed, whether the
-/// throttle stamp is there, which alarms the intake holds and, when asked, who holds the locks.
+/// throttle stamp is there, and which alarms the intake holds.
 pub fn queue_read(env: &Env, text: &str) -> Result<String, String> {
     let ask: QueueAsk = input("queue.read", text)?;
     let run = run_dir(env)?;
@@ -152,26 +152,12 @@ pub fn queue_read(env: &Env, text: &str) -> Result<String, String> {
         env.repos
             .landref(&(env.cfg)("SPIRA_HOME_REPO").unwrap_or_default())
     });
-    let mut seen = QueueSeen {
+    let seen = QueueSeen {
         rows: branches(env, &repo, land_ref.as_deref(), &ask.rows),
         stamped: stamp_path(env, &run).is_file(),
         noted: noted(&run),
         ..QueueSeen::default()
     };
-    if ask.locks {
-        let queue = PathBuf::from((env.cfg)("SPIRA_QUEUE_DIR")?);
-        let files = watchtower::lock_holders::lock_files(&run, &queue);
-        seen.lock_files = files.len();
-        seen.holders = watchtower::lock_holders::holders(&files)
-            .into_iter()
-            .map(|h| Holder {
-                lock: h.lock.display().to_string(),
-                pid: h.pid,
-                who: h.who,
-                alive: h.alive,
-            })
-            .collect();
-    }
     said("queue.read", &seen)
 }
 
@@ -181,25 +167,6 @@ pub fn alarms_held(env: &Env) -> Result<String, String> {
         "alarms.held",
         &HeldSeen {
             noted: noted(&run_dir(env)?),
-        },
-    )
-}
-
-/// `stack-conflicts.read`: each prerequisite's stack-conflict marker, as its recorded tip and age.
-pub fn stack_conflicts(env: &Env) -> Result<String, String> {
-    use spira_config::stack_conflict as markers;
-    let run = run_dir(env)?;
-    said(
-        "stack-conflicts.read",
-        &deciders::queue_starved::Seen {
-            report_secs: markers::REPORT_AGE.as_secs(),
-            markers: markers::marked(&run)
-                .into_iter()
-                .filter_map(|p| {
-                    let (tip, age) = markers::recorded(&run, &p)?;
-                    Some((p, (tip, age.as_secs())))
-                })
-                .collect(),
         },
     )
 }
@@ -316,7 +283,6 @@ mod tests {
                 row("sp-c", "none"),
                 row("sp-d", "tip-d"),
             ],
-            locks: false,
         };
         let said = with(&f, |e| queue_read(e, &serde_json::to_string(&ask).unwrap())).unwrap();
         let seen: QueueSeen = serde_json::from_str(&said).unwrap();
@@ -334,7 +300,7 @@ mod tests {
                 ("sp-d", false, None)
             ]
         );
-        assert!(seen.stamped && seen.holders.is_empty());
+        assert!(seen.stamped);
     }
 
     #[test_id(t3nqbwq)]
@@ -353,7 +319,6 @@ mod tests {
         std::fs::write(&stamp, "since=x").unwrap();
         let ask = serde_json::to_string(&QueueAsk {
             rows: vec![row("sp-a", "tip-a")],
-            locks: false,
         })
         .unwrap();
         let seen: QueueSeen =
@@ -364,46 +329,6 @@ mod tests {
             "the fixture lands only on origin/main"
         );
         assert!(seen.stamped);
-    }
-
-    #[test_id(top3ixj)]
-    #[test]
-    fn a_queue_read_asked_for_the_locks_names_each_held_one_and_how_many_files_there_are() {
-        let dir = testkit::TempDir::new("source-queue-locks");
-        let f = fixture(dir.path());
-        std::fs::write(dir.path().join("landing.lock"), "").unwrap();
-        let ask = serde_json::to_string(&QueueAsk {
-            rows: vec![],
-            locks: true,
-        })
-        .unwrap();
-        let held = std::fs::File::open(dir.path().join("landing.lock")).unwrap();
-        held.lock().unwrap();
-        let seen: QueueSeen =
-            serde_json::from_str(&with(&f, |e| queue_read(e, &ask)).unwrap()).unwrap();
-        assert_eq!(seen.lock_files, 1);
-        assert_eq!(seen.holders.len(), 1);
-        assert!(seen.holders[0].lock.ends_with("landing.lock") && seen.holders[0].suspect());
-    }
-
-    #[test_id(tha4e2u)]
-    #[test]
-    fn each_stack_conflict_marker_is_read_as_its_recorded_tip_and_age_with_the_age_that_reports_it()
-    {
-        let dir = testkit::TempDir::new("source-stack-conflicts");
-        let f = fixture(dir.path());
-        let none: deciders::queue_starved::Seen =
-            serde_json::from_str(&with(&f, stack_conflicts).unwrap()).unwrap();
-        assert!(none.markers.is_empty());
-        spira_config::stack_conflict::record(dir.path(), "sp-p", "tip1");
-        let seen: deciders::queue_starved::Seen =
-            serde_json::from_str(&with(&f, stack_conflicts).unwrap()).unwrap();
-        assert_eq!(
-            seen.report_secs,
-            spira_config::stack_conflict::REPORT_AGE.as_secs()
-        );
-        assert_eq!(seen.markers.keys().collect::<Vec<_>>(), ["sp-p"]);
-        assert_eq!(seen.markers["sp-p"].0, "tip1");
     }
 
     #[test_id(tk3f57l)]

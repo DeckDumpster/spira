@@ -11,7 +11,7 @@ use testkit::broker::{retain, Broker, Subscriber};
 
 const FAILSAFE: Duration = Duration::from_secs(30);
 
-const ROWS: [&str; 16] = [
+const ROWS: [&str; 15] = [
     "watch/brain-dirty",
     "watch/wake-audit",
     "watch/writer-grants",
@@ -23,7 +23,6 @@ const ROWS: [&str; 16] = [
     "watch/submission-provision",
     "watch/asks-verify",
     "watch/off-box",
-    "watch/ci-spill",
     "watch/store-unit",
     "watch/intake-gh",
     "watch/intake-filings",

@@ -46,7 +46,6 @@ fn answer(clock: &dyn Clock, env: &Env, request: &Request) -> Result<String, Str
         host::landing::FACT => host::landing::read(env, request.now_ms),
         "queue.read" => sentinel::queue_read(env, &request.input),
         "alarms.held" => sentinel::alarms_held(env),
-        "stack-conflicts.read" => sentinel::stack_conflicts(env),
         other => host::answer(env, other, &request.input)
             .unwrap_or_else(|| Err(format!("{NAME} publishes no fact {other:?}"))),
     }
@@ -196,7 +195,6 @@ mod tests {
             "alarms.held",
             host::landing::FACT,
             "queue.read",
-            "stack-conflicts.read",
             decider::WIKI_DIRTY,
         ]
         .iter()
@@ -219,8 +217,6 @@ mod tests {
         let wire = |fact: &str| ours.default_answers[fact].as_str();
         serde_json::from_str::<deciders::sentinel_wire::QueueSeen>(wire("queue.read")).unwrap();
         serde_json::from_str::<deciders::sentinel_wire::HeldSeen>(wire("alarms.held")).unwrap();
-        serde_json::from_str::<deciders::queue_starved::Seen>(wire("stack-conflicts.read"))
-            .unwrap();
         serde_json::from_str::<deciders::landing_start::Seen>(wire(host::landing::FACT)).unwrap();
     }
 }

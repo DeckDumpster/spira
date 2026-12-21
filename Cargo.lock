@@ -636,7 +636,6 @@ dependencies = [
  "serde_json",
  "sha2",
  "sim",
- "source-watchers",
  "spira-config",
  "spira-pub",
  "spira-store",
@@ -3367,22 +3366,6 @@ dependencies = [
  "testkit",
  "tower-readings",
  "watchtower",
-]
-
-[[package]]
-name = "source-watchers"
-version = "0.1.0"
-dependencies = [
- "ports",
- "runtime",
- "serde",
- "serde_json",
- "spira-config",
- "spira-otel",
- "spira-test-id",
- "testkit",
- "watchd",
- "watcher-pure",
 ]
 
 [[package]]

@@ -281,9 +281,6 @@ pub const TABLE: &[(&str, Runner)] = &[
         watch_skew::escalate(input)
     }),
     (skew_decides::LOG, |_, input| watch_skew::log(input)),
-    (deciders::watch_ci_spill::OBSERVE, |env, input| {
-        crate::ci_spill::observe(&env.repo_map, &env.home_repo, input)
-    }),
     (watch_throughput::OBSERVE, |env, input| {
         env.alerted.throughput_snapshot(input)
     }),
@@ -1082,9 +1079,6 @@ pub(crate) mod tests {
                 skew_decides::OBSERVE => {
                     serde_json::from_str::<skew_decides::Snapshot>(&a).map(drop)
                 }
-                deciders::watch_ci_spill::OBSERVE => {
-                    serde_json::from_str::<deciders::watch_ci_spill::Snapshot>(&a).map(drop)
-                }
                 watch_throughput::OBSERVE => {
                     serde_json::from_str::<watch_throughput::Snapshot>(&a).map(drop)
                 }
@@ -1096,7 +1090,6 @@ pub(crate) mod tests {
         };
         for e in [
             skew_decides::OBSERVE,
-            deciders::watch_ci_spill::OBSERVE,
             watch_throughput::OBSERVE,
             watch_transitions::OBSERVE,
         ] {
