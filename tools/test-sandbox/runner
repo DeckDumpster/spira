@@ -179,6 +179,9 @@ if [ -n "$is_held" ]; then
         mkdir -p "${gitconfig%/*}" && printf "$identity" > "$gitconfig.$$" && mv -f "$gitconfig.$$" "$gitconfig" ||
             die "cannot write $gitconfig in ${gitconfig%/*} as $(id -un)"
     fi
+    # No mount can put cargo-config.toml over the workspace's, so cargo is handed a runner by env.
+    setenv CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER /usr/bin/env
+    setenv CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER /usr/bin/env
     exec /usr/bin/env -i "${env[@]}" "$@"
 fi
 
