@@ -1746,7 +1746,7 @@ fn kebab(s: &str) -> String {
     out
 }
 
-fn bead_ids_in(text: &str) -> Vec<String> {
+pub(crate) fn bead_ids_in(text: &str) -> Vec<String> {
     text.split_whitespace()
         .map(|w| {
             w.trim_matches(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '.'))
@@ -1782,7 +1782,7 @@ fn kind_of(holds: &[String]) -> String {
 
 /// Where a SUBMITTED, CERTIFIED or IN_DELIVERY bead is and why: (group for the header, line for
 /// the bead). A bead nothing places lands in "unplaced", never out of the count.
-fn place(r: &Row, in_batch: &HashMap<&str, &BatchRow>) -> (String, String) {
+fn place(s: &Snapshot, r: &Row, in_batch: &HashMap<&str, &BatchRow>) -> (String, String) {
     let unplaced = || ("unplaced".to_string(), "unplaced".to_string());
     let repo = if r.repo.is_empty() {
         "?"
@@ -1827,7 +1827,10 @@ fn place(r: &Row, in_batch: &HashMap<&str, &BatchRow>) -> (String, String) {
                 let by = if ids.is_empty() {
                     r.blocker.clone().unwrap_or_default()
                 } else {
-                    ids.join(" ")
+                    ids.iter()
+                        .map(|b| format!("{b} ({})", crate::blockers::state_words(s, b)))
+                        .collect::<Vec<_>>()
+                        .join(" ")
                 };
                 return ("blocked".into(), format!("blocked by {by}"));
             }
@@ -1840,7 +1843,11 @@ fn place(r: &Row, in_batch: &HashMap<&str, &BatchRow>) -> (String, String) {
             if r.blocker.is_some() {
                 return (
                     "blocked".into(),
-                    format!("blocked by {}", r.blocker.clone().unwrap_or_default()),
+                    format!(
+                        "blocked by {} ({})",
+                        r.blocker.clone().unwrap_or_default(),
+                        crate::blockers::state_words(s, r.blocker.as_deref().unwrap_or_default())
+                    ),
                 );
             }
             (
@@ -1875,7 +1882,7 @@ fn placement_parts(s: &Snapshot, rows: &[&Row]) -> Vec<String> {
     let idx = batch_index(s);
     let mut by: BTreeMap<String, usize> = BTreeMap::new();
     for r in rows {
-        *by.entry(place(r, &idx).0).or_default() += 1;
+        *by.entry(place(s, r, &idx).0).or_default() += 1;
     }
     let mut v: Vec<(String, usize)> = by.into_iter().collect();
     v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
@@ -2559,7 +2566,7 @@ pub fn view(s: &Snapshot) -> View {
             .take(cap)
             .map(|r| {
                 let note = if PLACED.contains(&st.name.as_str()) {
-                    place(r, &idx).1
+                    place(s, r, &idx).1
                 } else if st.name == "LANDED" {
                     s.batches
                         .iter()
@@ -2868,6 +2875,14 @@ pub fn view(s: &Snapshot) -> View {
                 class: a.class.clone(),
                 repo: repo_of(&a.work_bead),
                 work_bead: a.work_bead.clone(),
+                note: {
+                    let held = crate::blockers::held_by(s, &a.id);
+                    if held.is_empty() {
+                        String::new()
+                    } else {
+                        format!("holds {}", held.join(" "))
+                    }
+                },
                 title: Some(a.title.clone())
                     .filter(|t| !t.is_empty())
                     .unwrap_or_else(|| title(&a.id)),
@@ -2904,7 +2919,7 @@ pub fn view(s: &Snapshot) -> View {
             item(
                 r,
                 r.since,
-                format!("{} <- {}", r.id, r.blocker.as_deref().unwrap_or("")),
+                format!("{} <- {}", r.id, crate::blockers::note(s, r)),
             )
         })
         .collect();
@@ -2932,14 +2947,18 @@ pub fn view(s: &Snapshot) -> View {
             return "ask: see WAITING ON YOU".into();
         }
         if let Some(b) = r.blocker.as_deref().filter(|b| !b.is_empty()) {
-            return format!("blocked: {b}");
+            return format!("blocked: {b} ({})", crate::blockers::state_words(s, b));
         }
         if r.holds.iter().any(|h| h == "wait") {
             let ids = bead_ids_in(r.reason.as_deref().unwrap_or(""));
             return if ids.is_empty() {
                 "blocked".into()
             } else {
-                format!("blocked: {}", ids.join(" "))
+                let named: Vec<String> = ids
+                    .iter()
+                    .map(|b| format!("{b} ({})", crate::blockers::state_words(s, b)))
+                    .collect();
+                format!("blocked: {}", named.join(" "))
             };
         }
         if let Some(h) = r.holds.first() {
@@ -3066,7 +3085,7 @@ pub fn render(v: &View, width: usize) -> Vec<String> {
             format!("{} ", i.class)
         };
         out.push(format!(
-            "  {YEL}{:<12}{R} {D}{:>4}{R} {class}{}{}",
+            "  {YEL}{:<12}{R} {D}{:>4}{R} {class}{}{}{}",
             i.id,
             i.age,
             ask_tag(i),
@@ -3080,7 +3099,12 @@ pub fn render(v: &View, width: usize) -> Vec<String> {
                             i.repo.len().max(1) + 1
                         }
                 )
-            )
+            ),
+            if i.note.is_empty() {
+                String::new()
+            } else {
+                format!(" {D}· {}{R}", i.note)
+            }
         ));
     }
     if v.decide.len() > 5 {
@@ -3572,7 +3596,7 @@ mod tests {
             .unwrap()
             .claim
             .clone();
-        assert_eq!(claim, "blocked: sp-p");
+        assert!(claim.starts_with("blocked: sp-p (in a round"), "{claim}");
     }
 
     const LIVE_CLAIM_VIEW: &str = include_str!("../tests/fixtures/live-claim-view.json");
@@ -3732,7 +3756,7 @@ mod tests {
         };
         assert_eq!(claim("sp-first"), "#1");
         assert_eq!(claim("sp-second"), "#2");
-        assert_eq!(claim("sp-blk"), "blocked: sp-dep");
+        assert_eq!(claim("sp-blk"), "blocked: sp-dep (not in the lifecycle)");
         assert_eq!(claim("sp-held"), "held: deferred");
         assert_eq!(claim("sp-nolane"), "no persona lane");
         let t = ready_pane(&v);
@@ -5726,7 +5750,9 @@ BATCH
             .map(|b| b.note.clone())
             .collect();
         assert!(
-            notes.iter().any(|n| n == "blocked by sp-up1")
+            notes
+                .iter()
+                .any(|n| n == "blocked by sp-up1 (not in the lifecycle)")
                 && notes
                     .iter()
                     .any(|n| n.starts_with("held (manual): operator hold")),

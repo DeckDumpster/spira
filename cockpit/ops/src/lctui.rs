@@ -466,14 +466,19 @@ fn waiting_node(v: &View) -> Node {
             Node::new(
                 format!("decide/{}", i.id),
                 format!(
-                    "{YEL}{:<12}{R} {D}{:>4}{R} {class}{}{}",
+                    "{YEL}{:<12}{R} {D}{:>4}{R} {class}{}{}{}",
                     i.id,
                     i.age,
                     match v.narrowed {
                         Some(_) if i.repo.is_empty() => format!("{D}[no repo]{R} "),
                         _ => ask_tag(i),
                     },
-                    i.title
+                    i.title,
+                    if i.note.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" {D}· {}{R}", i.note)
+                    }
                 ),
             )
         })

@@ -82,12 +82,19 @@ pub fn repo_table<'a>(lines: &'a [RepoLine], chosen: Option<&str>) -> RepoTable<
 }
 
 /// The column an open item counts in; an ask hold wins, so none counts twice.
-fn column(r: &Row) -> Option<usize> {
+fn column(s: &Snapshot, r: &Row) -> Option<usize> {
     let open = !matches!(
         r.state.as_str(),
         "LANDED" | "DROPPED" | "SUPERSEDED" | "DONE"
     );
     if open && r.holds.iter().any(|h| h == "ask") {
+        return Some(3);
+    }
+    let on_operator = matches!(r.state.as_str(), "READY" | "REWORK")
+        && crate::blockers::blockers_of(s, r)
+            .iter()
+            .any(|b| crate::blockers::to_operator(s, b));
+    if on_operator {
         return Some(3);
     }
     match r.state.as_str() {
@@ -113,7 +120,7 @@ pub fn repo_lines(s: &Snapshot) -> Vec<RepoLine> {
     let at = |repo: &str| s.repos.iter().position(|r| r == repo).unwrap_or(other);
     let mut open = vec![[0usize; 4]; other + 1];
     for r in s.rows.iter().filter(|r| !is_ask_bead(&r.id)) {
-        if let Some(c) = column(r) {
+        if let Some(c) = column(s, r) {
             open[at(&r.repo)][c] += 1;
         }
     }
@@ -420,5 +427,33 @@ pub(crate) mod tests {
         assert_eq!((b.now_items.len(), b.rounds.len()), (1, 1));
         assert_eq!(b.batcher_stuck.len(), 1);
         assert_eq!(view_of(&s, None).decide.len(), 3);
+    }
+
+    #[test]
+    fn an_item_blocked_by_a_question_to_the_operator_counts_on_you_and_not_to_build() {
+        let mut s = Snapshot {
+            repos: vec!["spira".into()],
+            ..Default::default()
+        };
+        let mut r = |id: &str, b: &str| {
+            s.rows.push(Row {
+                id: id.into(),
+                state: "READY".into(),
+                repo: "spira".into(),
+                blocker: Some(b.into()),
+                ..Default::default()
+            })
+        };
+        r("sp-x", "sp-qop");
+        r("sp-y", "sp-qcon");
+        for (id, class) in [("sp-qop", "design"), ("sp-qcon", "")] {
+            s.asks.push(AskRow {
+                id: id.into(),
+                class: class.into(),
+                ..Default::default()
+            });
+        }
+        let l = &repo_lines(&s)[0];
+        assert_eq!((l.to_build, l.on_you), (Some(1), Some(1)));
     }
 }

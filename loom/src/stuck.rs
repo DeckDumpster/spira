@@ -43,7 +43,7 @@ pub fn num(v: &Value) -> Option<i64> {
         .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
 }
 
-fn text(v: &Value) -> String {
+pub fn text(v: &Value) -> String {
     v.as_str().unwrap_or_default().to_string()
 }
 
@@ -411,7 +411,7 @@ pub fn render_bead(now: i64, id: &str, detail: &Value, rounds: &str) -> String {
     shell("stuck", id, 30, &b)
 }
 
-pub fn render_ask(now: i64, id: &str, ask: &Value, content: &Value) -> String {
+pub fn render_ask(now: i64, id: &str, held: &[String], ask: &Value, content: &Value) -> String {
     let content = content
         .as_array()
         .and_then(|a| a.first())
@@ -422,9 +422,8 @@ pub fn render_ask(now: i64, id: &str, ask: &Value, content: &Value) -> String {
         "<div style=\"padding:.5rem .8rem\"><div>ask <b>{}</b></div>",
         esc(&state)
     ));
-    let work = text(&ask["work_bead"]);
-    if !work.is_empty() {
-        b.push_str(&format!("<div>holds <a class=id href=\"/beads/{0}\" style=\"text-decoration:underline\">{0}</a></div>", esc(&work)));
+    for h in held {
+        b.push_str(&format!("<div>holds <a class=id href=\"/beads/{0}\" style=\"text-decoration:underline\">{0}</a></div>", esc(h)));
     }
     if let Some(at) = num(&ask["opened_at"]) {
         b.push_str(&format!(
@@ -448,4 +447,29 @@ pub fn render_ask(now: i64, id: &str, ask: &Value, content: &Value) -> String {
     }
     b.push_str("</div>");
     shell("stuck", id, 30, &b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_question_page_links_every_item_it_holds_and_shows_its_text() {
+        let held = vec!["sp-one".to_string(), "sp-two".to_string()];
+        let html = render_ask(
+            100,
+            "sp-q",
+            &held,
+            &json!({"state": "OPEN", "opened_at": 40}),
+            &json!({"title": "which way", "description": "pick left or right"}),
+        );
+        for want in [
+            "href=\"/beads/sp-one\"",
+            "href=\"/beads/sp-two\"",
+            "pick left or right",
+        ] {
+            assert!(html.contains(want), "{html}");
+        }
+    }
 }

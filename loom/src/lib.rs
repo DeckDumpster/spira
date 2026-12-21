@@ -934,10 +934,17 @@ async fn ask_page_or_missing(loom: &Loom, id: &str) -> Response {
             let content = lc_json(loom, &["content", "show", id, "--json"])
                 .await
                 .unwrap_or(Value::Null);
+            let mut held = lifecycle_snapshot(loom)
+                .map(|(s, _)| cockpit_ops::blockers::held_by(&s, id))
+                .unwrap_or_default();
+            let work = stuck::text(&ask["work_bead"]);
+            if !work.is_empty() && !held.contains(&work) {
+                held.insert(0, work);
+            }
             html_response(
                 StatusCode::OK,
                 shell::with_bar(
-                    &stuck::render_ask(now_s(), id, &ask, &content),
+                    &stuck::render_ask(now_s(), id, &held, &ask, &content),
                     &page_bar(loom),
                 ),
             )
