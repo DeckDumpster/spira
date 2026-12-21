@@ -2173,7 +2173,7 @@ fn a_rule_that_holds_for_minutes_fires_inside_the_cutoff_of_one_that_does_not() 
 #[test_id(tpztrh1)]
 #[test]
 fn a_rule_that_holds_for_minutes_is_red_at_the_cutoff_when_its_drill_is_under_threshold() {
-    let mut rig = held_rig(Backend::Podman);
+    let rig = held_rig(Backend::Podman);
     amend(
         &rig,
         &format!("spira/metrics/alert-drills/{HELD_RULE}.toml"),
