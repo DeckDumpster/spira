@@ -3970,17 +3970,15 @@ impl Executor for Engine {
         let Some(p) = self.pending.get(key).cloned() else {
             return Ok(false);
         };
+        let detail = match outcome {
+            // Nothing answered, so the record itself has to say what was asked.
+            Outcome::TimedOut => format!("{} {} timed out", p.spec.name, p.spec.key),
+            _ => outcome.detail(),
+        };
         let ev = Event {
             id: EventId(derive_id(format!("{key}/outcome"))),
             stream: p.stream.clone(),
-            kind: EventKind::new(
-                outcome.tag(),
-                &match outcome {
-                    // Nothing answered, so the record itself has to say what was asked.
-                    Outcome::TimedOut => format!("{} {} timed out", p.spec.name, p.spec.key),
-                    _ => outcome.detail(),
-                },
-            ),
+            kind: EventKind::new(outcome.tag(), &detail),
             at: self.clock.now_ms(),
             cause: Some(EventId(key.into())),
             correlation: p.correlation.clone(),
@@ -4006,7 +4004,7 @@ impl Executor for Engine {
             if !matches!(outcome, Outcome::Succeeded(_)) {
                 track.failure = Some(EffectFailure {
                     effect: p.spec.name.clone(),
-                    detail: clip(&outcome.detail(), EFFECT_DETAIL_MAX).into(),
+                    detail: clip(&detail, EFFECT_DETAIL_MAX).into(),
                     at: ev.at,
                 });
             }
@@ -4504,8 +4502,6 @@ mod tests {
             None
         );
         assert_eq!(answered(200, "w.observe", Outcome::TimedOut), None);
-        let timed_out = e.status().tasks[0].last_failure.clone().unwrap().detail;
-        assert!(timed_out.contains("w.observe"), "{timed_out}");
         assert_eq!(answered(300, "w.land", ok()), None);
         assert_eq!(answered(400, "other.observe", ok()), None);
         assert_eq!(answered(500, "w.observe", ok()), Some(500));
@@ -4515,6 +4511,9 @@ mod tests {
         );
         assert_eq!(answered(700, "w.land", ok()), Some(500));
         assert_eq!(answered(800, "w.observe", ok()), Some(800));
+        answered(900, "w.observe", Outcome::TimedOut);
+        let timed_out = e.status().tasks[0].last_failure.clone().unwrap().detail;
+        assert!(timed_out.contains("w.observe"), "{timed_out}");
     }
 
     #[test_id(txyowbj)]
