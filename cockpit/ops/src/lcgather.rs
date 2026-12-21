@@ -758,6 +758,7 @@ fn gather_rows(env: &Env, s: &mut Snapshot) -> HashMap<i64, String> {
 }
 
 fn gather_asks(env: &Env, s: &mut Snapshot) {
+    s.unrecorded_trees = hel::refused::unrecorded(env.run_dir);
     match (env.lc)(&["list-asks"]).and_then(|t| crate::lcview::ask_rows(&t).map_err(LcError::Fault))
     {
         Ok(asks) => {

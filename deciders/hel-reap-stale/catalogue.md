@@ -8,4 +8,4 @@
 
 **Library:** `hel`
 
-**On failure:** The same refusals as `hel.reap_terminal`.
+**On failure:** The same refusals as `hel.reap_terminal`. A refusal answers the request rather than failing it, and the tree is not asked again until the reason changes.

@@ -8,4 +8,4 @@
 
 **Library:** `hel`
 
-**On failure:** Refuses a path outside the worktree root, a live holder or a working row. A symlink is unlinked, never followed. A halted world or a refused list leaves only the probe.
+**On failure:** Refuses a path outside the worktree root, a live holder or a working row. A symlink is unlinked, never followed. A halted world or a refused list leaves only the probe. A refusal answers the request rather than failing it, and the tree is not asked again until the reason changes.

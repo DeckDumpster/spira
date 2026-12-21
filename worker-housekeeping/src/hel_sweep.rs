@@ -582,15 +582,14 @@ fn destroy_worktree_unnamed(
     } else {
         format!("branch {} kept as superseded; worktree freed", t.id)
     };
-    if real.destroy_worktree(&t.id, std::path::Path::new(&t.path), &root, &why) {
-        Ok(format!("{kind}:{}:{}", t.repo, t.id))
-    } else {
-        Err(format!(
-            "{}: worktree {} was not removed — see {}",
+    match real.destroy_worktree(&t.id, std::path::Path::new(&t.path), &root, &why) {
+        Ok(()) => Ok(format!("{kind}:{}:{}", t.repo, t.id)),
+        Err(err) => Err(format!(
+            "{}: worktree {} was not removed: {err} (see {})",
             t.id,
             t.path,
             real.reaplog_path().display()
-        ))
+        )),
     }
 }
 

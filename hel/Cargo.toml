@@ -9,6 +9,7 @@ description = "hel — the Hel: delete the branch and worktree of every bead who
 [features]
 integration = ["cockpit-collect/integration", "forge/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "system-paths/integration", "testkit/integration", "spira-test-id/integration", "spira-pub/integration", "deciders/integration"]
 [dependencies]
+serde = { version = "1", features = ["derive"] }
 libc = "0.2"
 deciders = { path = "../deciders" }
 spira-pub = { path = "../spira-pub" }

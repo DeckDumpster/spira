@@ -126,10 +126,10 @@ impl World for Fake {
     fn close_on_land(&self, id: &str, sha: &str) {
         self.call(format!("close {id} {sha}"));
     }
-    fn destroy_worktree(&self, id: &str, w: &Path, repo: &Path, _why: &str) -> bool {
+    fn destroy_worktree(&self, id: &str, w: &Path, repo: &Path, _why: &str) -> Result<(), String> {
         self.call(format!("destroy {id}"));
         if self.destroy_fails {
-            return false;
+            return Err("destroy refused".into());
         }
         let _ = Command::new("git")
             .arg("-C")
@@ -137,7 +137,7 @@ impl World for Fake {
             .args(["worktree", "remove", "--force"])
             .arg(w)
             .output();
-        true
+        Ok(())
     }
     fn now(&self) -> std::time::Instant {
         let e = self.elapsed.get();

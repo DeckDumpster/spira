@@ -410,6 +410,14 @@ fn an_answered_removal_leaves_open_and_the_last_one_prunes_each_repository_that_
         (vec!["b".into(), "c".into()], 0)
     );
     let second = turn(&first.carry, ok("b"), Ok(&Facts::default()));
+    // A refusal names the entry it answers for and leaves its repository unpruned.
+    let refused = turn(
+        &reaping(&["a", "b"], &[("a", "r1"), ("b", "r2")]),
+        ok(&format!("b{REFUSED}held")),
+        Ok(&Facts::default()),
+    );
+    assert_eq!(refused.carry.open, ["a"]);
+    assert!(refused.carry.prune.is_empty());
     let last = turn(&second.carry, ok("c"), Ok(&Facts::default()));
     let pruned: Vec<_> = requests(&last)
         .iter()

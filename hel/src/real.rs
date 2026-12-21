@@ -331,8 +331,7 @@ impl Real {
     }
 
     /// `hel salvage`'s own entry point.
-    #[allow(clippy::result_unit_err)]
-    pub fn salvage(&self, id: &str, w: &Path) -> Result<Option<PathBuf>, ()> {
+    pub fn salvage(&self, id: &str, w: &Path) -> Result<Option<PathBuf>, String> {
         reap::salvage(&self.run(), &self.reaplog_path(), id, w)
     }
 }
@@ -481,7 +480,7 @@ impl World for Real {
             self.log(&format!("close_on_land {id}: {e}"));
         }
     }
-    fn destroy_worktree(&self, id: &str, w: &Path, repo: &Path, why: &str) -> bool {
+    fn destroy_worktree(&self, id: &str, w: &Path, repo: &Path, why: &str) -> Result<(), String> {
         reap::destroy_worktree(&self.run(), &self.reaplog_path(), id, w, repo, why, self)
     }
     fn resume_after(&self, repo: &str) -> Option<String> {

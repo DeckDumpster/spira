@@ -204,8 +204,7 @@ mod tests {
 
     #[test_id(tn6f0qa)]
     #[test]
-    fn a_worktree_outside_the_run_directorys_worktree_root_is_refused_and_named_with_the_reap_log()
-    {
+    fn a_worktree_outside_the_run_directorys_worktree_root_is_refused_as_an_answer_not_a_failure() {
         let root = testkit::TempDir::new("housekeeping-destroy");
         let stray = root.path().join("stray");
         std::fs::create_dir_all(&stray).unwrap();
@@ -218,8 +217,11 @@ mod tests {
             hel_reap_stale::DESTROY_WORKTREE,
             &input,
         )
-        .unwrap_err();
-        assert!(said.starts_with("sp-x not removed, see "), "{said}");
+        .unwrap();
+        assert!(
+            said.starts_with("sp-x refused: ") && said.contains("is not under"),
+            "{said}"
+        );
         assert!(stray.exists());
     }
 

@@ -211,24 +211,27 @@ pub fn run(w: &dyn World, states: &HashMap<String, String>, max_age: Duration, d
                     w.emit(&format!("WOULD   remove {name}  {tag}"));
                     continue;
                 }
-                let ok = match &repo {
+                let res = match &repo {
                     Some(r) => {
-                        let ok =
+                        let res =
                             w.destroy_worktree(&name, &path, r, &format!("reap-terminal: {tag}"));
-                        if ok && !repos.contains(r) {
+                        if res.is_ok() && !repos.contains(r) {
                             repos.push(r.clone());
                         }
-                        ok
+                        res
                     }
-                    None if is_git => false,
+                    None if is_git => Err("git checkout whose repository does not resolve".into()),
                     None => remove_scratch(&root, &path),
                 };
-                if ok {
-                    removed += 1;
-                    w.emit(&format!("REAPED  {name}  {tag}"));
-                } else {
-                    failed += 1;
-                    w.emit(&format!("FAILED  {name}  {tag} removal did not complete"));
+                match res {
+                    Ok(()) => {
+                        removed += 1;
+                        w.emit(&format!("REAPED  {name}  {tag}"));
+                    }
+                    Err(why) => {
+                        failed += 1;
+                        w.emit(&format!("FAILED  {name}  {tag}: {why}"));
+                    }
                 }
             }
         }
@@ -246,19 +249,29 @@ pub fn run(w: &dyn World, states: &HashMap<String, String>, max_age: Duration, d
 
 /// A non-git entry, removed only when it sits directly under the worktree root; a symlink is
 /// unlinked, never followed.
-pub fn remove_scratch(root: &Path, path: &Path) -> bool {
+pub fn remove_scratch(root: &Path, path: &Path) -> Result<(), String> {
     if path.parent() != Some(root) {
-        return false;
+        return Err(format!(
+            "{} is not directly under {}",
+            path.display(),
+            root.display()
+        ));
     }
     let Ok(m) = std::fs::symlink_metadata(path) else {
-        return true;
+        return Ok(());
     };
     let r = if m.is_dir() {
         std::fs::remove_dir_all(path)
     } else {
         std::fs::remove_file(path)
     };
-    r.is_ok() && !path.exists()
+    if let Err(e) = r {
+        return Err(format!("cannot remove {}: {e}", path.display()));
+    }
+    if path.exists() {
+        return Err(format!("{} survived removal", path.display()));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

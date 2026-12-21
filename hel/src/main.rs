@@ -82,7 +82,8 @@ fn cmd_destroy_worktree(mut args: Vec<String>) -> ExitCodeLike {
         return die("destroy-worktree [--status-from <f>] <id> <path> <repo> <why>");
     }
     match hel::verbs::destroy_worktree(status.as_deref(), &args[0], &args[1], &args[2], &args[3]) {
-        Ok(ok) => i32::from(!ok),
+        Ok(Ok(())) => 0,
+        Ok(Err(why)) => fail(&why),
         Err(e) => die(&e),
     }
 }
@@ -398,11 +399,7 @@ fn cmd_hand_tree(mut args: Vec<String>) -> ExitCodeLike {
             }
             Ok(())
         }
-        ("drop", Some(n)) => match ht::drop_tree(&run, &log, n, &w) {
-            Ok(true) => Ok(()),
-            Ok(false) => return fail(&format!("{n} was not removed; see the reap log")),
-            Err(e) => Err(e),
-        },
+        ("drop", Some(n)) => ht::drop_tree(&run, &log, n, &w),
         _ => return die(ht::USAGE),
     };
     match result {

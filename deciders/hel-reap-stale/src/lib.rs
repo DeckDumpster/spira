@@ -30,6 +30,9 @@ pub const KEYS: &[&str] = &[
     "SPIRA_RELEASE",
 ];
 
+/// Stands between the id and the reason in the answer of a removal that was refused.
+pub const REFUSED: &str = " refused: ";
+
 /// The holder records whose writing or removal wakes the row; `hel::reap::HOLDER_RECORDS` is the
 /// list a holder is read from.
 pub const HOLDER_RECORDS: [&str; 3] = ["dwarf-*.pid", "hold-*.pid", "hold-*.unit"];
@@ -402,7 +405,7 @@ impl Decide {
                 }
             }
             (OBSERVE, _) => self.unchanged(input),
-            (DESTROY_WORKTREE, Outcome::Succeeded(id)) => {
+            (DESTROY_WORKTREE, Outcome::Succeeded(id)) if !id.contains(REFUSED) => {
                 let prune = Effect::Request(Request {
                     name: PRUNE.into(),
                     key: format!("prune:{id}"),
