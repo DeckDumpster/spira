@@ -307,6 +307,15 @@ fn preflight_publish(a: &AddArgs, t: &Targets) -> Result<Vec<(String, String)>, 
 }
 
 pub fn add(a: &AddArgs, t: &Targets) -> Result<Vec<String>, String> {
+    add_landing(a, t, &|_| Ok(Vec::new()))
+}
+
+/// [`add`], handing `land` the seed commit a queue.local registration made.
+pub fn add_landing(
+    a: &AddArgs,
+    t: &Targets,
+    land: &dyn Fn(&str) -> Result<Vec<String>, String>,
+) -> Result<Vec<String>, String> {
     let mut did = Vec::new();
     if !valid_name(&a.name) {
         return Err(format!(
@@ -408,7 +417,14 @@ pub fn add(a: &AddArgs, t: &Targets) -> Result<Vec<String>, String> {
         fetch_publish_target(a, t, &mut did)?;
     }
 
-    seed(a, &land_ref, &mut did)?;
+    if let Some(sha) = seed(a, &land_ref, &mut did)? {
+        if a.queue == Queue::Local {
+            match land(&sha) {
+                Ok(more) => did.extend(more),
+                Err(why) => did.push(format!("did not publish the seed commit {sha}: {why}")),
+            }
+        }
+    }
     Ok(did)
 }
 
@@ -494,7 +510,7 @@ impl Drop for ScratchDir {
 
 /// Commits the templates the landing ref lacks onto it through a private index, so what is
 /// checked out has no say in where the commit goes.
-fn seed(a: &AddArgs, land_ref: &str, did: &mut Vec<String>) -> Result<(), String> {
+fn seed(a: &AddArgs, land_ref: &str, did: &mut Vec<String>) -> Result<Option<String>, String> {
     let repo = a.path.as_path();
     let mut missing: Vec<(&str, &str)> = Vec::new();
     // A queue.forge landing ref is remote-tracking: its local branch takes the commit.
@@ -512,7 +528,7 @@ fn seed(a: &AddArgs, land_ref: &str, did: &mut Vec<String>) -> Result<(), String
         }
     }
     if missing.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let names = missing
         .iter()
@@ -523,7 +539,7 @@ fn seed(a: &AddArgs, land_ref: &str, did: &mut Vec<String>) -> Result<(), String
         did.push(format!(
             "did not seed {names}: there is no local branch {branch}"
         ));
-        return Ok(());
+        return Ok(None);
     };
     let scratch = ScratchDir::new()?;
     let index = scratch.0.join("index");
@@ -554,7 +570,7 @@ fn seed(a: &AddArgs, land_ref: &str, did: &mut Vec<String>) -> Result<(), String
             follow_head(&tree, rel)?;
         }
     }
-    Ok(())
+    Ok(Some(new))
 }
 
 /// Every working tree, linked ones included, that has `full_ref` checked out.

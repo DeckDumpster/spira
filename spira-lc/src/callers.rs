@@ -2626,6 +2626,13 @@ pub fn close(
                         ..Default::default()
                     };
                 }
+                if actor == "incident" && state == "WORKING" {
+                    return Answer {
+                        code: REFUSED,
+                        stderr: format!("spira-lc close: {id}: a work bead in {state} is not closed by incident — a builder holds it\n"),
+                        ..Default::default()
+                    };
+                }
                 let kind = match by.as_deref().filter(|b| !b.is_empty()) {
                     Some(b) => BeadEventKind::Supersede { by: b.to_string() },
                     None if delivered => BeadEventKind::Done {

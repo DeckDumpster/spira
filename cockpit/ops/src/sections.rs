@@ -11,7 +11,7 @@ pub struct Section {
     pub view_field: &'static str,
 }
 
-pub const SECTIONS: [Section; 14] = [
+pub const SECTIONS: [Section; 15] = [
     Section {
         key: "decide",
         view_field: "decide",
@@ -27,6 +27,10 @@ pub const SECTIONS: [Section; 14] = [
     Section {
         key: "drift",
         view_field: "drift",
+    },
+    Section {
+        key: "repos",
+        view_field: "repos",
     },
     Section {
         key: "rounds",
@@ -198,6 +202,10 @@ mod tests {
             ..Default::default()
         }];
         v.blocked = vec![item()];
+        v.repos = vec![crate::narrow::RepoLine {
+            repo: "r".into(),
+            ..Default::default()
+        }];
         v.refused = vec![SmRefusal {
             what: "w".into(),
             n: 1,

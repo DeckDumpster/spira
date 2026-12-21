@@ -273,6 +273,7 @@ fn classes_of(argv: &[&str]) -> Option<u16> {
         ["ops-view", "ops_live", ..] => Some(RECORDS | CONTENT),
         ["ops-view", "ops_round", ..] => Some(ROUNDS | CONTENT),
         ["ops-view", "ops_recent", ..] => Some(LANDINGS | CONTENT),
+        ["ops-view", "ops_landed", ..] => Some(LANDINGS),
         ["ops-view", "ops_edges", ..] => Some(EDGE_TALLY),
         ["ops-view", "ops_dwell", ..] => Some(RECORDS | STAY_TALLY | CONTENT),
         ["ops-view", "ops_dwell_p95", ..] => Some(STAY_TALLY),
@@ -284,8 +285,8 @@ fn classes_of(argv: &[&str]) -> Option<u16> {
 }
 
 /// Whether the clock alone can move `argv`'s answer, which no watch event reports, so it is held
-/// no longer than [`WINDOW_HOLD`]. `ops_recent` is not one: a landing leaving its day is a key
-/// the store deletes.
+/// no longer than [`WINDOW_HOLD`]. `ops_landed` is not one: it answers each landing with its
+/// time, and a landing leaving the week is a key the store deletes.
 fn clock_moves(argv: &[&str]) -> bool {
     argv.contains(&"--window")
         || matches!(
@@ -293,7 +294,11 @@ fn clock_moves(argv: &[&str]) -> bool {
             ["claimable", ..]
                 | ["plan", "inflow", ..]
                 | ["section", "snapshot"]
-                | ["ops-view", "ops_edges" | "ops_dwell" | "ops_dwell_p95", ..]
+                | [
+                    "ops-view",
+                    "ops_recent" | "ops_edges" | "ops_dwell" | "ops_dwell_p95",
+                    ..
+                ]
         )
 }
 
@@ -1653,6 +1658,7 @@ mod tests {
             &["ops-view", "ops_recent", "--epics"],
             &["landed/at/0000000009/sp-a", "planning/watermark"],
         ),
+        (&["ops-view", "ops_landed"], &["landed/at/0000000009/sp-a"]),
         (&["ops-view", "ops_edges"], &["edges/0000000009"]),
         (
             &["ops-view", "ops_dwell"],
@@ -1767,6 +1773,7 @@ mod tests {
         let aged: &[&[&str]] = &[
             &["claimable"],
             &["section", "snapshot"],
+            &["ops-view", "ops_recent", "--epics"],
             &["ops-view", "ops_edges"],
             &["ops-view", "ops_dwell"],
             &["ops-view", "ops_dwell_p95"],
@@ -1776,7 +1783,7 @@ mod tests {
         let kept: &[&[&str]] = &[
             &["list-asks"],
             &["mending", "list", "--live"],
-            &["ops-view", "ops_recent", "--epics"],
+            &["ops-view", "ops_landed"],
             &["plan", "repo-labels", "--valid", "a"],
             &["ops-graph"],
             &["content", "memories", "--json"],

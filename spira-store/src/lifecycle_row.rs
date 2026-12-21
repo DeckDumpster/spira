@@ -160,13 +160,18 @@ pub fn bead_event_on(
 }
 
 /// Not offered for claim until `until` (epoch seconds): the timed snooze a `wait` hold carries.
+/// Refuses a `WORKING` row so a claimed item is never held out from under its builder.
 pub fn snooze_on(c: &LcClient, id: &str, until: i64, why: &str, actor: &str) -> Result<(), String> {
+    let (state, version) = markable_row(c, id)?;
+    if crate::lc_state::is_working(&state) {
+        return Err(format!("{id}: claimed by a builder ({state})"));
+    }
     let kind = BeadEventKind::Hold {
         kind: HoldKind::Wait,
         cause: HoldCause::NoProgressBackoff,
         detail: Some(format!("{}{until} {why}", crate::lc_state::SNOOZE_PREFIX)),
     };
-    bead_event_on(c, id, &kind, actor)
+    send_bead_event(c, id, &state, &version, &kind, actor)
 }
 
 /// The live row's state and version; a row that cannot be read is an error.
@@ -1322,5 +1327,40 @@ mod tests {
         assert_eq!(created_ids("sp-abc\n"), vec!["sp-abc"]);
         assert!(created_ids("{\"error\":\"boom\"}").is_empty());
         assert!(created_ids("Imported 2 issues").is_empty());
+    }
+
+    #[test_id(toz7xv8)]
+    #[test]
+    fn snooze_refuses_a_working_row_and_sends_no_hold() {
+        let working = Arc::new(Socket {
+            row: held_row("WORKING", "[]"),
+            event: 0,
+            seen: Mutex::new(Vec::new()),
+        });
+        let err = snooze_on(
+            &LcClient::over(working.clone(), true),
+            "sp-held",
+            999,
+            "cleared",
+            "incident",
+        )
+        .unwrap_err();
+        assert!(err.contains("WORKING"), "{err}");
+        assert_eq!(working.seen.lock().unwrap().len(), 1);
+
+        let ready = Arc::new(Socket {
+            row: held_row("READY", "[]"),
+            event: 0,
+            seen: Mutex::new(Vec::new()),
+        });
+        snooze_on(
+            &LcClient::over(ready.clone(), true),
+            "sp-open",
+            999,
+            "cleared",
+            "incident",
+        )
+        .unwrap();
+        assert_eq!(ready.seen.lock().unwrap().len(), 2);
     }
 }

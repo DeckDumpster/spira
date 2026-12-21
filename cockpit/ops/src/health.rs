@@ -27,10 +27,9 @@ pub fn once_text(
     rows: usize,
     cols: usize,
 ) -> String {
-    match read_view(view_dir, now) {
-        Ok(view) => layout(&view, &load_ui(ui_path), cols, rows)
-            .lines
-            .join("\n"),
+    let ui = load_ui(ui_path);
+    match read_view(view_dir, now, ui.repo.as_deref()) {
+        Ok(view) => layout(&view, &ui, cols, rows).lines.join("\n"),
         Err(e) => e,
     }
 }

@@ -32,8 +32,7 @@ fn json<T: serde::Serialize>(answer: &T) -> Result<String, String> {
 }
 
 /// The runner of [`stale::OBSERVE`]: with no rows, the ids of the trees no holder keeps; with the
-/// rows of those, `hel::stale::scan` in-process, git asked whether a branch is merged only for an
-/// undecided tree.
+/// rows of those, `hel::stale::scan` in-process.
 pub fn stale_observe(real: &hel::real::Real, input: &str) -> Result<String, String> {
     let asked: stale::ObserveIn =
         serde_json::from_str(input).map_err(|e| format!("bad observe input: {e}"))?;
@@ -63,7 +62,6 @@ pub fn stale_observe(real: &hel::real::Real, input: &str) -> Result<String, Stri
         .map(|r| stale::Repo {
             name: r.name,
             root: r.root.display().to_string(),
-            landrefs: r.landrefs,
             worktrees: r
                 .trees
                 .into_iter()
@@ -74,7 +72,6 @@ pub fn stale_observe(real: &hel::real::Real, input: &str) -> Result<String, Stri
                     holder: t
                         .holder
                         .or_else(|| hel::refused::standing(&real.run(), &t.id)),
-                    merged_into: t.merged_into,
                     idle_secs: t.idle_secs,
                 })
                 .collect(),

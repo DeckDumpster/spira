@@ -23,6 +23,7 @@ pub mod lcio;
 pub mod lcpane;
 pub mod lctui;
 pub mod lcview;
+pub mod narrow;
 pub mod procfs;
 pub mod rebuild;
 pub mod remote;

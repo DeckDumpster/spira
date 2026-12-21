@@ -10,6 +10,7 @@ use crate::lcview::{
     GraphEdge, Inflight, LiveDwarf, MenderRow, Meta, PassProgress, Row, Snapshot, Tail, VmRun,
     DAY_SECS, EDGE_WINDOW_SECS, TAIL_BYTES,
 };
+use crate::narrow::Landing;
 use spira_config::repos::Registry;
 use spira_store::lc_call::LcError;
 use std::collections::HashMap;
@@ -711,9 +712,14 @@ fn gather_rows(env: &Env, s: &mut Snapshot) -> HashMap<i64, String> {
                 apply_claim_views(s);
                 gather_bias(env, s);
             }
+            s.rows_unread = !read;
         }
-        Err(e) => store_failed(s, e),
+        Err(e) => {
+            s.rows_unread = true;
+            store_failed(s, e);
+        }
     }
+    gather_landings(env, s);
     match (env.lc)(&["ops-view", "ops_recent", "--epics"])
         .and_then(|t| {
             serde_json::from_str::<serde_json::Value>(&t)
@@ -755,6 +761,25 @@ fn gather_rows(env: &Env, s: &mut Snapshot) -> HashMap<i64, String> {
         Err(e) => store_failed(s, e),
     }
     phases
+}
+
+fn gather_landings(env: &Env, s: &mut Snapshot) {
+    match lc_json(env, &["ops-view", "ops_landed"]) {
+        Ok(rows) => {
+            let landing = |r: &serde_json::Value| {
+                Some(Landing {
+                    repo: repo_column(r).ok()?,
+                    at: num(&r["at"])?,
+                })
+            };
+            s.landings = rows.iter().map(landing).collect();
+            if s.landings.is_none() {
+                s.errors
+                    .push("spira-lc ops-view ops_landed: a row without repo or at".into());
+            }
+        }
+        Err(e) => store_failed(s, e),
+    }
 }
 
 fn gather_asks(env: &Env, s: &mut Snapshot) {
@@ -990,6 +1015,12 @@ pub fn gather_fast(env: &Env, now: i64, held: &mut Held) {
         ..Default::default()
     };
     gather_config(env, &mut s, &mut held.config);
+    s.repos = env
+        .repos
+        .all()
+        .into_iter()
+        .filter(|r| !r.is_empty())
+        .collect();
     let phases = gather_rows(env, &mut s);
     gather_asks(env, &mut s);
     gather_duties(env, &mut s);
@@ -2322,19 +2353,21 @@ mod tests {
             write_document(&view, &held, &held, now).unwrap();
         };
         let drawn = |now: i64| {
-            let v = crate::lcpane::read_view(&view, now).unwrap();
+            let v = crate::lcpane::read_view(&view, now, None).unwrap();
             let it = &v.now_items[0];
             (it.out.clone(), it.out_age.clone(), it.out_level.clone())
         };
 
         said(&["first line"], 1_000);
         pass(1_010);
-        let row = &crate::lcpane::read_view(&view, 1_010).unwrap().now_items[0];
+        let row = &crate::lcpane::read_view(&view, 1_010, None)
+            .unwrap()
+            .now_items[0];
         assert_eq!(
             row.ran, "stand-in untold",
             "the row names the tool and model"
         );
-        let v = crate::lcpane::read_view(&view, 1_010).unwrap();
+        let v = crate::lcpane::read_view(&view, 1_010, None).unwrap();
         let text = crate::lcview::render(&v, 120).join("\n");
         let head = crate::lctui::tree(&v);
         assert!(
@@ -2381,6 +2414,33 @@ mod tests {
         assert_ne!(file_stamp(&path), before, "a row's state changed");
     }
 
+    // covers: UC-cockpit-observability-54
+    #[test_id(tt4is5k)]
+    #[test]
+    fn the_weeks_landings_are_read_and_a_failed_read_leaves_them_unknown() {
+        let dir = testkit::TempDir::new("lcgather-landed");
+        let read = |lc: &dyn Fn(&[&str]) -> Result<String, LcError>| {
+            let mut held = Held::default();
+            gather_fast(&env(dir.path(), lc), 1_000, &mut held);
+            let s = held.fast.unwrap();
+            (s.landings, s.rows_unread)
+        };
+        let answers = |args: &[&str]| -> Result<String, LcError> {
+            Ok(match args {
+                ["ops-view", "ops_landed"] => r#"[{"bead_id":"sp-a","repo":"alpha","at":"900"}]"#,
+                _ => "[]",
+            }
+            .into())
+        };
+        let landed = Landing {
+            repo: "alpha".into(),
+            at: 900,
+        };
+        assert_eq!(read(&answers), (Some(vec![landed]), false));
+        let fails = |_: &[&str]| Err(LcError::Fault("down".into()));
+        assert_eq!(read(&fails), (None, true));
+    }
+
     /// Gather and write as the scheduler's tier does, over a stub store, counting the writes.
     struct Passes<'a> {
         env: Env<'a>,
@@ -2419,7 +2479,7 @@ mod tests {
         }
 
         fn view(&self, now: i64) -> crate::lcview::View {
-            crate::lcpane::read_view(&self.view, now).unwrap()
+            crate::lcpane::read_view(&self.view, now, None).unwrap()
         }
     }
 

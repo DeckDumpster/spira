@@ -73,6 +73,7 @@ impl Rig {
     /// One stale pass: every listed tree nothing holds is asked for. The names asked.
     fn stale_pass(&self) -> Vec<String> {
         let input = serde_json::to_string(&stale::ObserveIn {
+            ids: vec![],
             rows: Some(BTreeMap::new()),
         })
         .unwrap();

@@ -13,7 +13,7 @@ use crate::git::Git;
 use crate::ports::{Base, PrFailure, PrView, Repo, Sent, World};
 
 pub use deciders::hel_sweep::rules::{
-    is_stack_merge, judge, needs_evidence, only_stack_merges, Disp, Facts,
+    is_stack_merge, judge, keeps_content_landed, needs_evidence, only_stack_merges, Disp, Facts,
 };
 
 /// Which repositories one invocation sweeps.
@@ -594,7 +594,7 @@ fn scan_with(
         // A merged branch asks git nothing, so it needs no key and none of the key's store reads.
         let key = land_sha
             .as_ref()
-            .filter(|_| !facts.merged)
+            .filter(|_| !facts.merged || (facts.has_bead() && !facts.terminal()))
             .map(|land| MemoKey {
                 tip: tip.clone(),
                 land: land.clone(),
@@ -617,9 +617,8 @@ fn scan_with(
         {
             let ahead = facts.ahead().unwrap_or(0);
             let terminal = facts.terminal();
-            let kept = needs_evidence(
-                ahead,
-                terminal,
+            let kept = keeps_content_landed(
+                &facts,
                 || {
                     has_own_commit = facts
                         .recall(
@@ -645,7 +644,7 @@ fn scan_with(
                     base_names
                 },
             );
-            if kept && !terminal {
+            if kept && !terminal && ahead > 0 {
                 let said = facts.held.borrow().only_stacked_base.is_some();
                 only_stacked_base = facts
                     .recall(
@@ -974,6 +973,12 @@ impl<'a> Sweep<'a> {
                 self.say(&format!("HELD   {id}  orphaned worktree kept — {held}"));
                 continue;
             }
+            if self.w.lc_state(&id).is_some() && !self.w.lc_terminal(&id) {
+                self.say(&format!(
+                    "KEEP   {id}  orphaned worktree kept — the item is not finished"
+                ));
+                continue;
+            }
             if self.opts.dry {
                 self.say(&format!(
                     "WOULD  {id}  remove orphaned worktree {}",
@@ -1016,31 +1021,6 @@ impl<'a> Sweep<'a> {
             }
         };
         match d {
-            Disp::KeepSupersededUnsafe => {
-                let files = g.diff_names(lr, br);
-                self.say(&format!(
-                    "KEEP   {id}  superseded but {} unlanded commit(s) add content absent from {lr}: {}",
-                    q(g.ahead(lr, br)),
-                    if files.is_empty() { "unknown files" } else { &files }
-                ));
-                // The branch stays; its worktree does not — the worktree was never what made
-                // the branch unsafe, and the witnesses already said nobody is home.
-                if let Some(w) = g.worktree_of(br) {
-                    if dry {
-                        self.say(&format!(
-                            "WOULD  {id}  free worktree {} (branch kept)",
-                            w.display()
-                        ));
-                    } else {
-                        let _ = self.w.destroy_worktree(
-                            id,
-                            &w,
-                            c.repo,
-                            &format!("branch {id} kept as superseded; worktree freed"),
-                        );
-                    }
-                }
-            }
             Disp::KeepUnlanded => self.say(&format!(
                 "KEEP   {id}  unlanded — {} commit(s) not in {lr}",
                 q(g.ahead(lr, br))
@@ -1057,10 +1037,15 @@ impl<'a> Sweep<'a> {
                 // record is the proof, and a diff that is on the base loses nothing.
                 let ahead = g.ahead(lr, br).unwrap_or(0);
                 let terminal = self.w.lc_terminal(id);
+                let facts = Live {
+                    c,
+                    id,
+                    br,
+                    bead: std::cell::OnceCell::new(),
+                };
                 if !self.w.lc_landed(id)
-                    && needs_evidence(
-                        ahead,
-                        terminal,
+                    && keeps_content_landed(
+                        &facts,
                         || g.has_own_commit(lr, br, id),
                         || g.only_stacked_base(lr, br, id),
                         || g.base_names(lr, id, 2000),
@@ -1077,6 +1062,10 @@ impl<'a> Sweep<'a> {
                     if g.only_stacked_base(lr, br, id) {
                         let why = no_own_work(self.w, id, br, ahead, lr);
                         self.say(&format!("KEEP   {id}  {why}"));
+                        return;
+                    }
+                    if ahead == 0 {
+                        self.say(&format!("KEEP   {id}  no commit on {lr} names it — a tip on {lr} is not evidence of landing"));
                         return;
                     }
                     self.say(&format!("KEEP   {id}  {ahead} commit(s) not in {lr}, none naming the bead — an empty diff is not evidence of landing"));

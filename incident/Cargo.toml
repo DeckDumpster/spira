@@ -24,6 +24,7 @@ system-paths = { path = "../system-paths" }
 bead = { path = "../bead" }
 spira-config = { path = "../spira-config" }
 spira-store = { path = "../spira-store" }
+lifecycle = { path = "../lifecycle" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 regex = "1"
@@ -52,4 +53,3 @@ path = "src/bin/incident-stub-bd.rs"
 spira-test-id = { path = "../spira-test-id" }
 serde_yaml = "0.9"
 testkit = { path = "../testkit" }
-lifecycle = { path = "../lifecycle" }

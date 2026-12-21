@@ -9,7 +9,6 @@ pub enum Disp {
     SendOtherPr,
     ReapSupersededSafe,
     ReapSquashMerged,
-    KeepSupersededUnsafe,
     KeepUnlanded,
     OrphanNoBead,
     /// The lifecycle row is terminal and the base lacks the branch's work: nothing will
@@ -25,7 +24,6 @@ impl Disp {
             Disp::SendOtherPr => "SEND other-pr",
             Disp::ReapSupersededSafe => "REAP superseded-safe",
             Disp::ReapSquashMerged => "REAP squash-merged",
-            Disp::KeepSupersededUnsafe => "KEEP superseded-unsafe",
             Disp::KeepUnlanded => "KEEP unlanded",
             Disp::OrphanNoBead => "ORPHAN no-bead",
             Disp::ArchiveTerminal => "ARCHIVE terminal",
@@ -60,16 +58,15 @@ pub fn judge(f: &dyn Facts) -> Disp {
     }
     let has_bead = f.has_bead();
 
-    // A SUPERSEDED BEAD'S BRANCH: its work landed under the successor's id. The edge is a
-    // claim, not a proof — reap only when merging it would conflict (nothing of its own is
-    // missing from the base), or when it carries nothing at all.
+    // A SUPERSEDED BEAD'S BRANCH: its work landed under the successor's id. While the item is
+    // open it keeps everything. The edge is a claim, not a proof — reap only when merging it
+    // would conflict (nothing of its own is missing from the base), or when it carries nothing.
     if has_bead && f.superseded() {
-        let n = f.ahead();
-        if n != Some(0) && f.merges_clean() {
-            if f.terminal() {
-                return Disp::ArchiveTerminal;
-            }
-            return Disp::KeepSupersededUnsafe;
+        if !f.terminal() {
+            return Disp::KeepUnlanded;
+        }
+        if f.ahead() != Some(0) && f.merges_clean() {
+            return Disp::ArchiveTerminal;
         }
         return Disp::ReapSupersededSafe;
     }
@@ -139,4 +136,25 @@ pub fn needs_evidence(
     base_names: impl FnOnce() -> bool,
 ) -> bool {
     ahead > 0 && !has_own_commit() && !(terminal && only_stacked_base()) && !base_names()
+}
+
+/// Whether the sweep keeps a content-on-base branch. An open item's tip or tree equalling the
+/// base is not evidence: the land ref must name it, or hold the commits it was handed on with.
+pub fn keeps_content_landed(
+    f: &dyn Facts,
+    has_own_commit: impl FnOnce() -> bool,
+    only_stacked_base: impl FnOnce() -> bool,
+    base_names: impl FnOnce() -> bool,
+) -> bool {
+    let ahead = f.ahead().unwrap_or(0);
+    if f.has_bead() && !f.terminal() {
+        return !(ahead > 0 && f.submitted() && has_own_commit()) && !base_names();
+    }
+    needs_evidence(
+        ahead,
+        f.terminal(),
+        has_own_commit,
+        only_stacked_base,
+        base_names,
+    )
 }

@@ -38,9 +38,6 @@ pub const TABLE: &[(&str, Runner)] = &[
     (hel_sweep::ARCHIVE, |env, input| {
         hel_sweep::archive(&env.sweep_world()?, input)
     }),
-    (hel_sweep::FREE_WORKTREE, |env, input| {
-        hel_sweep::destroy_worktree(&env.sweep_world()?, hel_sweep::FREE_WORKTREE, input)
-    }),
     (hel_sweep::ORPHAN_WORKTREE, |env, input| {
         hel_sweep::destroy_worktree(&env.sweep_world()?, hel_sweep::ORPHAN_WORKTREE, input)
     }),

@@ -3780,6 +3780,61 @@ fn a_mail_close_never_drops_a_live_work_bead_unless_the_reply_says_drop() {
     assert_eq!(f.state("sp-w"), "DROPPED");
 }
 
+#[test_id(t4yr1nd)]
+#[test]
+fn an_incident_close_never_drops_a_working_bead_while_an_operator_drop_and_an_unclaimed_close_still_work(
+) {
+    let mut f = Fake::default();
+    f.bead("sp-held", BeadState::Working);
+    let mut bd = FakeBd::default();
+    let refused = close(
+        &v(&[
+            "sp-held",
+            "--reason",
+            "already-fixed-by deadbeef",
+            "--actor",
+            "incident",
+        ]),
+        &mut f,
+        &mut bd,
+        &mut no_file,
+    );
+    assert_eq!(refused.code, REFUSED, "{}", refused.stderr);
+    assert_eq!(f.state("sp-held"), "WORKING");
+    assert!(bd.closed.is_empty() && f.events.is_empty());
+
+    let by_person = close(
+        &v(&[
+            "sp-held",
+            "--reason",
+            "dropping by hand",
+            "--actor",
+            "operator",
+        ]),
+        &mut f,
+        &mut bd,
+        &mut no_file,
+    );
+    assert_eq!(by_person.code, APPLIED, "{}", by_person.stderr);
+    assert_eq!(f.state("sp-held"), "DROPPED");
+
+    f.bead("sp-open", BeadState::Rework);
+    let unclaimed = close(
+        &v(&[
+            "sp-open",
+            "--reason",
+            "already-fixed-by deadbeef",
+            "--actor",
+            "incident",
+        ]),
+        &mut f,
+        &mut bd,
+        &mut no_file,
+    );
+    assert_eq!(unclaimed.code, APPLIED, "{}", unclaimed.stderr);
+    assert_eq!(f.state("sp-open"), "DROPPED");
+}
+
 #[test_id(t6q6amn)]
 #[test]
 fn close_withdraws_an_open_ask_first_and_names_a_successor() {
