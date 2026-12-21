@@ -142,18 +142,19 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
     let (mut becomes, mut one_off, mut governed) = (None, None, None);
     let mut rest = flags.iter();
     while let Some(flag) = rest.next() {
-        let slot =
-            match flag.as_str() {
-                "--ask" => &mut id,
-                "--chat-answer" => &mut words,
-                "--account" => &mut account,
-                "--becomes" => &mut becomes,
-                "--one-off" => &mut one_off,
-                "--was-governed-by" => &mut governed,
-                other => return Err(format!(
+        let slot = match flag.as_str() {
+            "--ask" => &mut id,
+            "--chat-answer" => &mut words,
+            "--account" => &mut account,
+            "--becomes" => &mut becomes,
+            "--one-off" => &mut one_off,
+            "--was-governed-by" => &mut governed,
+            other => {
+                return Err(format!(
                     "resolve: unexpected argument {other:?}; name each value with a flag\n{USAGE}"
-                )),
-            };
+                ))
+            }
+        };
         *slot = Some(rest.next().cloned().unwrap_or_default());
     }
     let required = |flag: &str, value: Option<String>| match value {
