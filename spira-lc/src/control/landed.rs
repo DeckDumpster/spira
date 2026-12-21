@@ -41,6 +41,8 @@ pub struct Landing {
 }
 
 const PAGE: usize = 500;
+/// The entries one fold writes and deletes: under the store's per-txn ops, with the cursor's.
+const TXN_ENTRIES: usize = 120;
 
 /// When an entry written for a landing at `at` has aged out of the week.
 fn expires_at(at: i64) -> i64 {
@@ -96,17 +98,26 @@ impl<B: Backend> Store<B> {
         };
         let mut t = Txn::new().when(Compare::Value(keys::LANDED_CURSOR.into(), guard.clone()));
         let mut first_new = None::<i64>;
+        let mut stopped_at = None::<u64>;
+        let mut read_to = None::<u64>;
         for item in &page {
-            for a in branch(item) {
-                let Some(m) = move_of(item.mod_rev.main, a).filter(|m| {
+            let moves: Vec<_> = branch(item)
+                .into_iter()
+                .filter_map(|a| move_of(item.mod_rev.main, a))
+                .filter(|m| {
                     m.machine == "bead"
                         && m.applied
                         && m.to_state == "LANDED"
                         && m.from_state != m.to_state
                         && m.at >= floor
-                }) else {
-                    continue;
-                };
+                })
+                .collect();
+            if done.landed > 0 && done.landed + moves.len() > TXN_ENTRIES {
+                stopped_at = read_to;
+                break;
+            }
+            read_to = Some(item.mod_rev.main);
+            for m in moves {
                 let repo = self.record(m.lc_key)?.and_then(|r| r.value.repo);
                 t = t.put(
                     &keys::landed_entry(m.at, m.lc_key),
@@ -122,11 +133,12 @@ impl<B: Backend> Store<B> {
             let held = self
                 .contract()
                 .range_at(keys::LANDED_AT, None, PAGE, head)?;
-            for stale in held.iter().take_while(|i| i.key < stale_below) {
+            let room = TXN_ENTRIES.saturating_sub(done.landed);
+            for stale in held.iter().take_while(|i| i.key < stale_below).take(room) {
                 t = t.delete(&stale.key);
                 done.expired += 1;
             }
-            due = if done.expired == PAGE {
+            due = if done.expired == room {
                 Some(now)
             } else {
                 held.get(done.expired)
@@ -135,10 +147,10 @@ impl<B: Backend> Store<B> {
             };
         }
         let due = due.into_iter().chain(first_new.map(expires_at)).min();
-        cursor.rev = if page.len() < max_revs {
-            head
-        } else {
-            page.last().map_or(head, |i| i.mod_rev.main)
+        cursor.rev = match stopped_at {
+            Some(rev) => rev,
+            None if page.len() < max_revs => head,
+            None => page.last().map_or(head, |i| i.mod_rev.main),
         };
         let filling = cursor.rev < cursor.fill_to;
         let lags = cursor.rev.saturating_sub(stored) >= max_revs as u64;

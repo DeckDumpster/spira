@@ -241,7 +241,7 @@ mod tests {
                 row("sp-a2", "alpha", "REWORK", &["wait"]),
                 row("sp-a3", "alpha", "CERTIFIED", &[]),
                 row("sp-a4", "alpha", "READY", &["ask"]),
-                row("sp-bbbb1", "beta", "WORKING", &[]),
+                row("sp-beta", "beta", "WORKING", &[]),
                 row("sp-b2", "beta", "SUBMITTED", &["ask"]),
             ],
             landings: Some(vec![

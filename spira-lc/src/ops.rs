@@ -21,7 +21,7 @@ use crate::control::stays::Tally as StayTally;
 use crate::control::store::Store;
 
 /// The only views `ops-view` will name; the argument is matched, never interpolated.
-pub const VIEWS: [&str; 6] = [
+pub const VIEWS: [&str; 7] = [
     "ops_live",
     "ops_round",
     "ops_recent",
@@ -2890,8 +2890,8 @@ mod tests {
         );
     }
 
-    /// Verbs whose answer is a page of 1_000 audits or more grow with the history below that size; `watch_holds_one_page_of_the_log_however_long_it_is` and `audits_newest_walking_the_whole_window_holds_one_chunk` bound them above it.
-    const PAGED_ABOVE_THE_FIXTURE: [&str; 2] = ["watch", "audits --newest"];
+    /// Verbs whose answer is a page of 1_000 audits or more grow with the history below that size; `watch_holds_one_page_of_the_log_however_long_it_is` and `audits_newest_walking_the_whole_window_holds_one_chunk` bound them above it. `ops_landed` answers each landing of the week, and the fixture's whole history is inside one.
+    const PAGED_ABOVE_THE_FIXTURE: [&str; 3] = ["watch", "audits --newest", "ops_landed"];
 
     #[test_id(t4fqhcn)]
     #[test]

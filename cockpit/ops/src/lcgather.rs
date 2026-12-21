@@ -2353,19 +2353,21 @@ mod tests {
             write_document(&view, &held, &held, now).unwrap();
         };
         let drawn = |now: i64| {
-            let v = crate::lcpane::read_view(&view, now).unwrap();
+            let v = crate::lcpane::read_view(&view, now, None).unwrap();
             let it = &v.now_items[0];
             (it.out.clone(), it.out_age.clone(), it.out_level.clone())
         };
 
         said(&["first line"], 1_000);
         pass(1_010);
-        let row = &crate::lcpane::read_view(&view, 1_010).unwrap().now_items[0];
+        let row = &crate::lcpane::read_view(&view, 1_010, None)
+            .unwrap()
+            .now_items[0];
         assert_eq!(
             row.ran, "stand-in untold",
             "the row names the tool and model"
         );
-        let v = crate::lcpane::read_view(&view, 1_010).unwrap();
+        let v = crate::lcpane::read_view(&view, 1_010, None).unwrap();
         let text = crate::lcview::render(&v, 120).join("\n");
         let head = crate::lctui::tree(&v);
         assert!(
@@ -2450,7 +2452,7 @@ mod tests {
         }
 
         fn view(&self, now: i64) -> crate::lcview::View {
-            crate::lcpane::read_view(&self.view, now).unwrap()
+            crate::lcpane::read_view(&self.view, now, None).unwrap()
         }
     }
 
