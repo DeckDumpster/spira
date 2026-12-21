@@ -1519,7 +1519,11 @@ async fn next_route(State(loom): State<Arc<Loom>>, uri: axum::http::Uri) -> Resp
         snap.progress = Some(p);
     }
     snap.loom_base = Some(String::new());
-    let view = cockpit_ops::lcview::view(&snap);
+    let repo = uri
+        .query()
+        .and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("repo=")))
+        .filter(|r| !r.is_empty());
+    let view = cockpit_ops::narrow::view_of(&snap, repo);
     let flight = inflight(&loom).await;
     let held = loom.units_held();
     let units = match held.as_ref() {

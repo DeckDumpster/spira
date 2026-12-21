@@ -256,3 +256,8 @@ statement = "The ops pane and lifecycle page show one line per roster account, w
 id = "UC-cockpit-observability-53"
 tier = "T1"
 statement = "`spira-lc events` reads one event stream's records from VictoriaLogs oldest first, at most `--limit`, under a deadline, sending only query requests"
+
+[[use_case]]
+id = "UC-cockpit-observability-54"
+tier = "T1"
+statement = "The ops pane and Loom's overview list every registered repository with its open items counted once each and its landings in the last day and week, and narrow to one repository, naming it and marking what belongs to none; an unread figure is `?`"

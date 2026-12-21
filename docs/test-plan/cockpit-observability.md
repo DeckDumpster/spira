@@ -262,6 +262,7 @@ The cockpit gives the operator a view of Spira that is **read-only and honest**.
 | UC-cockpit-observability-46 | `rebuild`:<br>• from a dead server, creates the sessions, then runs `layout up` in `brain:0`, then links `brain:0` into the `cockpit` session, so the cockpit windows are **linked**;<br>• verifies itself and fails naming the session pane when the brief is missing;<br>• against a healthy server creates and kills nothing;<br>• reports an over-long socket as unusable. | REC, IDM | T1 (scripted tmux, order of commands asserted) |
 | UC-cockpit-observability-47 | `tmux-env.sh` scrubs the Claude session identity from the server's global env. Panes opened afterwards do not inherit it, and a second run is idempotent. | CON, IDM | T2 bCI |
 | UC-cockpit-observability-50 | `ready.sh` loom grace pass: a loom that refuses the first probe and opens its port later is retried until it answers (pass, not FAIL). A loom that never answers is FAIL, bounded by `SPIRA_LOOM_READY_GRACE` rather than the default. | OBS, CTR | T1 cert (real probe loop, localhost port) |
+| UC-cockpit-observability-54 | The ops pane and Loom's overview list every registered repository with its open items counted once each and its landings in the last day and week, and narrow to one repository, naming it and marking what belongs to none. An unread figure is `?`. | OBS | T1 (pure view and renderers) |
 
 ## 3. Coverage map
 

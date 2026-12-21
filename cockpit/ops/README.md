@@ -47,6 +47,8 @@ Keys in `lc-view tui`:
 | `A` | Reset every node |
 | `PageUp`, `PageDown`, mouse wheel | Scroll |
 | left click | Select the row, cycling it if it has children |
+| `Enter`, space or a click on a repository row | Narrow the whole pane to that repository |
+| `f` | Return the pane to all repositories |
 | `q` | Quit |
 
 Library entry points used by other crates:
@@ -54,6 +56,7 @@ Library entry points used by other crates:
 | Module | Used by | For |
 |---|---|---|
 | `lcgather` (`gather_fast`, `gather_slow`, `write_document`, `publish_once`) | `spira-runtime` | Reading and writing the ops document |
+| `narrow` (`view_of`, `elsewhere`) | `loom` | The view narrowed to one repository |
 | `lcview` (`Snapshot`, `View`, `view`, `read_document`, `read_fresh_claim`, `claim_keys`) | `loom`, `spira-runtime` | The document's shape and everything derived from it |
 | `lctui` (`tree`, `layout`) and `sections` | `loom` | The navigable tree and the registry of its sections |
 | `layout::Conf` | `spira-runtime` (`cockpit.ensure`) | The cockpit's configuration, as `layout` resolves it |
@@ -112,7 +115,7 @@ no process reaches it through the stamp.
 | `<run>/cockpit-heal.log` | `layout ensure` | One timestamped line per repair |
 | `<run>/.cockpit-heal-stamp` | `layout ensure` | Empty; its modification time rate-limits rebuild attempts |
 | `<run>/cockpit.moved` | tmux hooks installed by `layout ensure` | Empty; touched whenever the tmux layout changes. Read by `cockpit.ensure` |
-| `<run>/lcview/ui.json` | `lc-view tui` | The operator's folds, selection and scroll, written by rename |
+| `<run>/lcview/ui.json` | `lc-view tui` | The operator's folds, selection, scroll and chosen repository, written by rename |
 | `$XDG_RUNTIME_DIR/spira-cockpit/snapshot.json` | `lcgather::write_document`, called inside the scheduler | The ops document: one JSON `Snapshot`, its log tails left empty |
 | `$XDG_RUNTIME_DIR/spira-cockpit/tails.json` | `lcgather::write_document` | The log tails of working beads, by bead id; `read_document` puts them in the `Snapshot` |
 
@@ -188,7 +191,8 @@ per cooldown. `ensure` prints nothing when nothing was wrong and always exits 0.
 
 The pane gathers nothing. The scheduler runs two groups of reads in its own process, through
 `lcgather::Env`: a fast group (lifecycle rows, rounds, asks, live dwarves, VM runs, log tails, configuration)
-and a slow group (the state machine's edges and dwell times, and 24-hour counts). Each group keeps its last
+and a slow group (the state machine's edges and dwell times, and 24-hour counts).
+The fast group also names the registered repositories and reads the last week's landings (`ops-view ops_landed`). Each group keeps its last
 answer in a `Held`, so a source that fails shows its last good value with the error named.
 `write_document` merges the two and writes `snapshot.json` only when what it shows differs from the last
 write apart from clock fields. The log tails go to `tails.json`, so a dwarf's growing log rewrites only that
@@ -221,7 +225,13 @@ frame gives up detail in a fixed order, least important first: recent landings, 
 beads and drift thin out; then the state machine drops idle transitions, then empty states; the round and
 the "now" sections are never cut. Lines are truncated to the pane width, never wrapped.
 
-`sections::SECTIONS` declares the twelve top-level sections (`decide`, `drift`, `rounds`, `round`, `epics`,
+`narrow` makes the repository table and narrows the view. Each open item counts in one column: an item
+with an `ask` hold is "on you" and nothing else, and an epic (`OPEN`) is in none. Narrowed, another
+repository's beads, rounds, questions and builders are left out; what names no repository stays, marked
+`[no repo]`, and figures no one repository owns (capacity, hourly rates, refusals) are marked `[all repos]`.
+The table itself stays whole. A figure that was not read is `?`.
+
+`sections::SECTIONS` declares the top-level sections (`decide`, `repos`, `drift`, `rounds`, `round`, `epics`,
 `now`, `inflight`, `state`, `blocked`, `refused`, `holds`, `recent`) once. The terminal pane and loom's web
 page both draw the same tree over the same `View`, and `sections::violations` reports any section drawn on
 one surface and not the other.

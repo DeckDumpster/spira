@@ -307,7 +307,7 @@ decides.
 A bead is `LANDED` only on proof. `close-on-land <id> [sha]` acts on rows in `SUBMITTED`, `CERTIFIED`,
 `IN_DELIVERY` or `LANDED`, sends
 `ContentOnBase` with the proof, and removes the bead's branch; it always exits 0. `content-landed` answers
-whether a branch's content is already on the base (0 yes, 1 no). The `landed/at/` tally lists landings by time.
+whether a branch's content is already on the base (0 yes, 1 no). The `landed/at/` tally lists the last week's landings by time, each with its repository; `ops-view ops_recent` answers the day's from it and `ops-view ops_landed` the week's.
 
 ### Closing and reopening
 

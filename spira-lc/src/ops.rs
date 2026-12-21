@@ -15,16 +15,17 @@ use crate::control::served::Host;
 
 #[cfg(test)]
 use crate::control::edges::HOUR_S;
-use crate::control::landed::Landed as LandedList;
+use crate::control::landed::{Landed as LandedList, KEPT_S};
 use crate::control::refusals::{Class, Group as TallyGroup, RefusalTally};
 use crate::control::stays::Tally as StayTally;
 use crate::control::store::Store;
 
 /// The only views `ops-view` will name; the argument is matched, never interpolated.
-pub const VIEWS: [&str; 6] = [
+pub const VIEWS: [&str; 7] = [
     "ops_live",
     "ops_round",
     "ops_recent",
+    "ops_landed",
     "ops_edges",
     "ops_dwell",
     "ops_dwell_p95",
@@ -214,15 +215,39 @@ fn ops_round<B: Backend>(store: &Store<B>) -> Result<Vec<Value>, String> {
 /// key, so the call's work follows the day's landings and not the audit log.
 fn ops_recent<B: Backend>(store: &Store<B>, now: i64) -> Result<Vec<Value>, String> {
     let ids = match store.landed_ids(now).map_err(|e| e.to_string())? {
-        LandedList::Filling { covered_from } => {
-            return Err(format!(
-                "the landed list is filling: covered from {}",
-                covered_from.map_or("none".to_string(), |at| at.to_string())
-            ))
-        }
+        LandedList::Filling { covered_from } => return Err(still_filling(covered_from)),
         LandedList::Ready(ids) => ids,
     };
     recent_of(store, now, &ids)
+}
+
+/// `ops_landed`: the repository and time of each bead that landed in the last week, once each.
+fn ops_landed<B: Backend>(store: &Store<B>, now: i64) -> Result<Vec<Value>, String> {
+    let landings = match store
+        .landed_within(now, KEPT_S)
+        .map_err(|e| e.to_string())?
+    {
+        LandedList::Filling { covered_from } => return Err(still_filling(covered_from)),
+        LandedList::Ready(landings) => landings,
+    };
+    let latest: BTreeMap<_, _> = landings.into_iter().map(|l| (l.id.clone(), l)).collect();
+    Ok(latest
+        .into_values()
+        .map(|l| {
+            object(vec![
+                ("bead_id", text(&l.id)),
+                ("repo", opt(l.repo.as_ref())),
+                ("at", text(l.at)),
+            ])
+        })
+        .collect())
+}
+
+fn still_filling(covered_from: Option<i64>) -> String {
+    format!(
+        "the landed list is filling: covered from {}",
+        covered_from.map_or("none".to_string(), |at| at.to_string())
+    )
 }
 
 #[cfg(test)]
@@ -603,6 +628,7 @@ fn view_rows<B: Backend>(store: &Store<B>, view: &str, now: i64) -> (i32, String
         "ops_live" => ops_live(store),
         "ops_round" => ops_round(store),
         "ops_recent" => ops_recent(store, now),
+        "ops_landed" => ops_landed(store, now),
         "ops_edges" => ops_edges(store, now),
         "ops_dwell_p95" => ops_dwell_p95(store, now),
         _ => ops_dwell(store, now),
@@ -2191,10 +2217,20 @@ mod tests {
 
     #[test_id(tnd2iqs)]
     #[test]
-    fn a_landing_older_than_a_day_is_not_listed_and_the_next_fold_deletes_it() {
+    fn a_landing_leaves_the_days_list_after_a_day_and_the_kept_list_after_a_week() {
         let now = 2_000_000_000;
         let old = now - DAY_S + 30;
+        let oldest = now - KEPT_S + 30;
         let s = logged_store(&[
+            audit(
+                "sp-week",
+                "FastForward",
+                "CERTIFIED",
+                "LANDED",
+                true,
+                "d",
+                oldest,
+            ),
             audit(
                 "sp-old",
                 "FastForward",
@@ -2214,11 +2250,30 @@ mod tests {
                 now - 100,
             ),
         ]);
+        keep_record(&s, "sp-old", BeadState::Landed, old);
         s.fold_landed(now, 10_000).unwrap();
-        let stale = crate::control::keys::landed_entry(old, "sp-old");
+        let week = |at| {
+            rows_of(&s, "ops_landed", at)
+                .iter()
+                .map(|r| {
+                    let id = r["bead_id"].as_str().unwrap().to_string();
+                    (id, r["repo"].as_str().map(String::from))
+                })
+                .collect::<Vec<_>>()
+        };
+        let named = |id: &str, repo: Option<&str>| (id.to_string(), repo.map(String::from));
+        assert_eq!(
+            week(now),
+            [
+                named("sp-a", None),
+                named("sp-old", Some("harness")),
+                named("sp-week", None)
+            ]
+        );
+        let stale = crate::control::keys::landed_entry(oldest, "sp-week");
         assert!(
             landed_keys(&s).iter().any(|(k, _)| *k == stale),
-            "the entry is held while inside the day"
+            "the entry is held while inside the week"
         );
         let later = now + 120;
         let listed = || match s.landed_ids(later).unwrap() {
@@ -2228,12 +2283,17 @@ mod tests {
         assert_eq!(
             listed(),
             ["sp-a"],
-            "an entry older than a day is not listed"
+            "a landing older than a day is not in the day's list"
+        );
+        assert_eq!(
+            week(later),
+            [named("sp-a", None), named("sp-old", Some("harness"))],
+            "it stays in the week's"
         );
         s.fold_landed(later, 10_000).unwrap();
         assert!(
             landed_keys(&s).iter().all(|(k, _)| *k != stale),
-            "the stale entry is deleted by the next fold"
+            "the entry older than a week is deleted by the next fold"
         );
         assert_eq!(listed(), ["sp-a"]);
     }
@@ -2830,8 +2890,8 @@ mod tests {
         );
     }
 
-    /// Verbs whose answer is a page of 1_000 audits or more grow with the history below that size; `watch_holds_one_page_of_the_log_however_long_it_is` and `audits_newest_walking_the_whole_window_holds_one_chunk` bound them above it.
-    const PAGED_ABOVE_THE_FIXTURE: [&str; 2] = ["watch", "audits --newest"];
+    /// Verbs whose answer is a page of 1_000 audits or more grow with the history below that size; `watch_holds_one_page_of_the_log_however_long_it_is` and `audits_newest_walking_the_whole_window_holds_one_chunk` bound them above it. `ops_landed` answers each landing of the week, and the fixture's whole history is inside one.
+    const PAGED_ABOVE_THE_FIXTURE: [&str; 3] = ["watch", "audits --newest", "ops_landed"];
 
     #[test_id(t4fqhcn)]
     #[test]

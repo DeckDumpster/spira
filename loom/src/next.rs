@@ -67,6 +67,8 @@ pub const VIEW_HOMES: &[(&str, &str)] = &[
     ("menders", "rounds › menders"),
     ("epics", "more › epics"),
     ("inflight", "rounds › in flight"),
+    ("repos", "repositories"),
+    ("narrowed", "header (the chip that returns to all)"),
     ("accounts", "header (a week line per account)"),
 ];
 
@@ -100,6 +102,7 @@ details>summary.line:after{content:'›';margin-left:auto;padding-left:.3rem;col
 .row .t{flex:1 1 100%;min-width:0}.dim{color:var(--dim)}.red{color:var(--red)}.amber{color:var(--amber)}.green{color:var(--green)}.small{font-size:.8rem}.s{font-size:.8rem;color:var(--dim)}\
 .bar{display:inline-block;width:5.5rem;height:6px;border-radius:3px;background:var(--bar);overflow:hidden;vertical-align:middle}.bar i{display:block;height:100%;background:var(--acc)}.bar i.red{background:var(--red)}\
 pre{white-space:pre-wrap;font-size:.75rem;margin:.2rem 0;color:var(--dim)}\
+table.repos{width:100%;border-collapse:collapse;font-size:.8rem}table.repos th,table.repos td{padding:.25rem .3rem;text-align:right;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}table.repos tr>th:first-child{text-align:left;padding-left:.75rem}table.repos tr.on{background:var(--row)}\
 .badge{display:inline-block;font-size:.72rem;padding:0 .35rem;border-radius:4px;background:var(--bar)}.badge.red{background:var(--redbg);color:var(--red)}";
 
 /// Fragment refresh plus remembered open/closed state. Storage can be blocked; every access is
@@ -107,7 +110,7 @@ pre{white-space:pre-wrap;font-size:.75rem;margin:.2rem 0;color:var(--dim)}\
 const JS: &str = "(function(){var K='loom-next-open';function load(){try{return JSON.parse(localStorage.getItem(K)||'{}')}catch(e){return{}}}\
 function save(m){try{localStorage.setItem(K,JSON.stringify(m))}catch(e){}}\
 function apply(){var m=load();document.querySelectorAll('details[data-k]').forEach(function(d){var k=d.getAttribute('data-k');if(k in m)d.open=m[k];d.addEventListener('toggle',function(){var n=load();n[k]=d.open;save(n)})})}\
-function tick(){fetch(location.pathname+'?fragment=1',{cache:'no-store'}).then(function(r){return r.json()}).then(function(f){document.getElementById('head').outerHTML=f.head;document.getElementById('main').innerHTML=f.main;apply()}).catch(function(){var h=document.getElementById('head');if(h&&!h.querySelector('.offline'))h.insertAdjacentHTML('beforeend',\"<span class='chip bad offline'>offline</span>\")})}\
+function tick(){fetch(location.pathname+(location.search?location.search+'&':'?')+'fragment=1',{cache:'no-store'}).then(function(r){return r.json()}).then(function(f){document.getElementById('head').outerHTML=f.head;document.getElementById('main').innerHTML=f.main;apply()}).catch(function(){var h=document.getElementById('head');if(h&&!h.querySelector('.offline'))h.insertAdjacentHTML('beforeend',\"<span class='chip bad offline'>offline</span>\")})}\
 apply();setInterval(tick,5000)})();";
 
 fn short(sha: &str) -> &str {
@@ -175,11 +178,62 @@ pub fn world_chip(v: &View) -> String {
     )
 }
 
+/// In a narrowed view, the mark on a figure no one repository owns.
+fn all_repos(v: &View) -> &'static str {
+    match v.narrowed {
+        Some(_) => " <span class=dim>[all repos]</span>",
+        None => "",
+    }
+}
+
+/// In a narrowed view, the mark on a thing that names no repository.
+fn no_repo(v: &View) -> &'static str {
+    match v.narrowed {
+        Some(_) => " <span class=dim>[no repo]</span>",
+        None => "",
+    }
+}
+
+/// Every registered repository's open items and landings; its name narrows the page to it.
+fn repositories(v: &View) -> String {
+    if v.repos.is_empty() {
+        return String::new();
+    }
+    let mut b = String::from(
+        "<h2>Repositories</h2><table class=repos><tr><th></th><th>to build</th><th>building</th><th>to land</th><th>on you</th><th>done 1d</th><th>7d</th></tr>",
+    );
+    for l in &v.repos {
+        let name = if l.repo.is_empty() {
+            "(no repository)".to_string()
+        } else {
+            format!("<a class=id href=\"/?repo={0}\">{0}</a>", esc(&l.repo))
+        };
+        let chosen = if v.narrowed.as_deref() == Some(l.repo.as_str()) {
+            " class=on"
+        } else {
+            ""
+        };
+        let cells: String = [l.to_build, l.building, l.to_land, l.on_you, l.day, l.week]
+            .iter()
+            .map(|n| format!("<td>{}</td>", lcview::shown_opt(*n)))
+            .collect();
+        b.push_str(&format!("<tr{chosen}><th>{name}</th>{cells}</tr>"));
+    }
+    b.push_str("</table>");
+    b
+}
+
 /// One line: world, release, dwarves, data age, and the pane's own diagnostics in grey. Red chips
 /// appear only when something is wrong.
 pub fn header(p: &Page) -> String {
     let v = p.view;
     let mut chips = String::new();
+    if let Some(repo) = &v.narrowed {
+        chips.push_str(&format!(
+            "<span class=\"chip warn\">ONLY {}</span><a class=\"chip ok\" href=\"/\">show all repos</a><span class=dim>accounts are [all repos]</span>",
+            esc(repo)
+        ));
+    }
     if p.age_s > crate::LIFECYCLE_STALE_S {
         chips.push_str(&format!(
             "<span class=\"chip bad\">stale {}</span>",
@@ -198,12 +252,13 @@ pub fn header(p: &Page) -> String {
         .map(|l| format!("<div class=week>{}</div>", cockpit_ops::lctui::ansi_html(l)))
         .collect();
     format!(
-        "<header class=top id=head>{}<span class=dim title=\"{}\">{}</span><span>dwarves {}/{}</span><span class=dim>{} · {} ms · {}</span>{chips}{week}</header>",
+        "<header class=top id=head>{}<span class=dim title=\"{}\">{}</span><span>dwarves {}/{}{}</span><span class=dim>{} · {} ms · {}</span>{chips}{week}</header>",
         world_chip(v),
         esc(&v.release),
         esc(short(&v.release)),
         crate::now::dwarves(p.snap),
         v.ceiling,
+        all_repos(v),
         if p.age_s <= 1 { "now".to_string() } else { format!("{} ago", dur(p.age_s)) },
         v.gather_ms,
         cockpit_ops::lcview::collect_label(v),
@@ -267,8 +322,10 @@ fn items(list: &[Item]) -> String {
 /// moves; tapping a line opens its edges and beads. Red states say so on the line itself.
 fn pipeline(p: &Page) -> String {
     let v = p.view;
-    let mut b =
-        String::from("<h2>States <span class=dim>count · moves in/out per hour</span></h2>");
+    let mut b = format!(
+        "<h2>States <span class=dim>count · moves in/out per hour</span>{}</h2>",
+        all_repos(v)
+    );
     for s in &v.machine {
         let out: i64 = s.edges.iter().map(|e| e.rate_1h).sum();
         let inn: i64 = v
@@ -293,7 +350,7 @@ fn pipeline(p: &Page) -> String {
         let summary = format!(
             "<span class=\"n{c}\">{count}</span><span class=\"k{c}\">{name}</span><span class=\"small dim\">{detail}{out}{refused}</span>{dot}",
             c = if s.red { " red" } else { "" },
-            count = s.count,
+            count = lcview::shown(s.count, s.unknown),
             name = esc(&s.name),
             detail = esc(&s.detail),
             out = out_chip,
@@ -556,19 +613,32 @@ fn rounds(p: &Page) -> String {
     }));
     extra.extend(v.batch.iter().map(|x| {
         format!(
-            "<div class=\"row small{}\">batch · {} · {} · {}</div>",
+            "<div class=\"row small{}\">batch · {} · {} · {}{}</div>",
             if x.red { " red" } else { "" },
             esc(&x.name),
             x.count,
-            esc(&x.detail)
+            esc(&x.detail),
+            if x.name == "LANDED" { all_repos(v) } else { "" }
         )
     }));
-    extra.extend(
-        v.vm_runs
-            .iter()
-            .map(|r| format!("<div class=\"row small dim\">{}</div>", esc(&r.line()))),
-    );
-    for r in p.flight.rows.iter().filter(|r| r.kind != "round") {
+    extra.extend(v.vm_runs.iter().map(|r| {
+        format!(
+            "<div class=\"row small dim\">{}{}</div>",
+            esc(&r.line()),
+            no_repo(v)
+        )
+    }));
+    let theirs = |subject: &str| {
+        v.narrowed
+            .as_deref()
+            .is_some_and(|repo| cockpit_ops::narrow::elsewhere(p.snap, repo, subject))
+    };
+    for r in p
+        .flight
+        .rows
+        .iter()
+        .filter(|r| r.kind != "round" && !theirs(&r.subject))
+    {
         let age = r
             .started
             .map_or("?".to_string(), |t| dur((p.now - t).max(0)));
@@ -590,7 +660,7 @@ fn rounds(p: &Page) -> String {
 
 fn dwarves(p: &Page) -> String {
     let v = p.view;
-    let mut b = format!("<h2>Dwarves <span class=dim>{} of {} · {} working bead{} · <a href=\"/dwarves\">detail ›</a></span></h2>", crate::now::dwarves(p.snap), v.ceiling, v.working, if v.working == 1 { "" } else { "s" });
+    let mut b = format!("<h2>Dwarves <span class=dim>{} of {} · {} working bead{} · <a href=\"/dwarves\">detail ›</a></span>{}</h2>", crate::now::dwarves(p.snap), v.ceiling, v.working, if v.working == 1 { "" } else { "s" }, all_repos(v));
     if v.now_items.is_empty() {
         b.push_str(&plain("<span class=\"small dim\">no dwarf is live</span>"));
     }
@@ -647,7 +717,12 @@ fn below(p: &Page) -> String {
         .dwell
         .iter()
         .filter_map(|d| d.p95_s.map(|q| (p.now - d.entered_at - q, d)))
-        .filter(|(o, _)| *o > 0)
+        .filter(|(o, d)| {
+            *o > 0
+                && v.narrowed
+                    .as_deref()
+                    .is_none_or(|repo| !cockpit_ops::narrow::elsewhere(p.snap, repo, &d.bead_id))
+        })
         .collect();
     past.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.bead_id.cmp(&b.1.bead_id)));
     if !past.is_empty() {
@@ -706,8 +781,9 @@ fn below(p: &Page) -> String {
                 "units",
                 false,
                 &format!(
-                    "<span class=\"n red\">{}</span><span class=k>units failing or late</span>",
-                    bad.len()
+                    "<span class=\"n red\">{}</span><span class=k>units failing or late</span>{}",
+                    bad.len(),
+                    no_repo(v)
                 ),
                 &rows,
             ));
@@ -717,13 +793,27 @@ fn below(p: &Page) -> String {
     }
     for l in &v.programs.lines {
         b.push_str(&plain(&format!(
-            "<span class=\"n red\">!</span><span class=k>programs</span><span class=\"small red\">{}</span>",
-            esc(l)
+            "<span class=\"n red\">!</span><span class=k>programs</span><span class=\"small red\">{}</span>{}",
+            esc(l),
+            no_repo(v)
         )));
     }
     match &v.decide_error {
         Some(e) => b.push_str(&plain(&format!("<span class=\"n red\">?</span><span class=k>questions for you</span><span class=\"small red\">{}</span>", linked(e)))),
-        None => b.push_str(&fold("asks", false, &format!("<span class=n>{}</span><span class=k>questions for you</span><span class=\"small dim\">answer in chat or mail</span>", v.decide.len()), &items(&v.decide))),
+        None => {
+            let rows: String = v
+                .decide
+                .iter()
+                .map(|i| match v.narrowed {
+                    Some(_) if i.repo.is_empty() => item_row(&Item {
+                        repo: "[no repo]".into(),
+                        ..i.clone()
+                    }),
+                    _ => item_row(i),
+                })
+                .collect();
+            b.push_str(&fold("asks", v.narrowed.is_some(), &format!("<span class=n>{}</span><span class=k>questions for you</span><span class=\"small dim\">answer in chat or mail</span>", v.decide.len()), &rows))
+        }
     }
     let epics: String = v
         .epics
@@ -759,8 +849,9 @@ fn below(p: &Page) -> String {
         "more › refused",
         false,
         &format!(
-            "<span class=\"n{}\">{refused_n}</span><span class=k>refused (1 h)</span>",
-            if refused_red { " red" } else { "" }
+            "<span class=\"n{}\">{refused_n}</span><span class=k>refused (1 h)</span>{}",
+            if refused_red { " red" } else { "" },
+            all_repos(v)
         ),
         &refused,
     ));
@@ -788,7 +879,14 @@ fn below(p: &Page) -> String {
 }
 
 pub fn main_html(p: &Page) -> String {
-    format!("{}{}{}{}", pipeline(p), rounds(p), dwarves(p), below(p))
+    format!(
+        "{}{}{}{}{}",
+        repositories(p.view),
+        pipeline(p),
+        rounds(p),
+        dwarves(p),
+        below(p)
+    )
 }
 
 pub const TABS: [(&str, &str); 5] = [
@@ -858,6 +956,32 @@ mod tests {
             age_s: 0,
         };
         main_html(&page)
+    }
+
+    // covers: UC-cockpit-observability-54
+    #[test_id(t8dgyje)]
+    #[test]
+    fn a_narrowed_overview_names_its_repository_and_keeps_the_table_and_the_way_back() {
+        let snap = Snapshot {
+            repos: vec!["alpha".into(), "beta".into()],
+            rows_unread: true,
+            ..Default::default()
+        };
+        let view = cockpit_ops::narrow::view_of(&snap, Some("alpha"));
+        let flight =
+            Flight::from_snapshot(&cockpit_ops::health::model::Snapshot::parse(""), None, 60);
+        let html = page(&Page {
+            snap: &snap,
+            view: &view,
+            flight: &flight,
+            units: &UnitsState::Pending,
+            now: 0,
+            age_s: 0,
+        });
+        assert!(html.contains("ONLY alpha"), "{html}");
+        assert!(html.contains("href=\"/\">show all repos"), "{html}");
+        assert!(html.contains("href=\"/?repo=beta\""), "{html}");
+        assert!(html.contains("<td>?</td>"), "{html}");
     }
 
     const STOPPED: &str = r#"[{"name":"worker-git","kind":"worker","state":"stopped","how":"exit status: 3","since":1000},{"name":"source-net","kind":"source","state":"running"}]"#;
