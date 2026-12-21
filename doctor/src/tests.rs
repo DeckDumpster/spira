@@ -3503,3 +3503,30 @@ fn a_funnel_port_that_also_serves_other_handlers_is_reported_as_publishing_them(
         "{out:?}"
     );
 }
+
+#[test_id(tn1x7fr)]
+#[test]
+fn nix_min_free_check_names_the_lines_missing_from_nix_conf_and_passes_when_both_are_set() {
+    let f = Fake::default();
+    f.env.borrow_mut().insert("NIX_CONF_DIR".into(), "n".into());
+    let conf = PathBuf::from("n/nix.conf");
+    let out = check_nix_min_free(&f);
+    assert!(
+        out[0].level == Level::Warn && out[0].msg.contains("min-free or max-free"),
+        "{out:?}"
+    );
+    f.contents
+        .borrow_mut()
+        .insert(conf.clone(), "# min-free = 1\nmin-free = 100\n".into());
+    let out = check_nix_min_free(&f);
+    assert!(
+        out[0].level == Level::Warn
+            && out[0].msg.contains("max-free")
+            && !out[0].msg.contains("min-free"),
+        "{out:?}"
+    );
+    f.contents
+        .borrow_mut()
+        .insert(conf, "min-free = 100\nmax-free=200\n".into());
+    assert_eq!(check_nix_min_free(&f)[0].level, Level::Ok);
+}

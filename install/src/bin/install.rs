@@ -234,7 +234,7 @@ fn spira_env_plan(has_flake: bool, nix: Option<&str>, home: &str) -> Result<bool
 /// Builds the pinned tool environment (`flake.nix` at the release root) into
 /// `~/.local/lib/spira-env`; every unit's PATH and `dolt-beads.service`'s ExecStart resolve
 /// dolt and bd from it. Idempotent: an unchanged lock rebuilds to the same store path. Once the
-/// previous env is rooted it starts a garbage collection, which the install does not wait for.
+/// previous env is rooted.
 fn build_spira_env(dry: bool, home: &str, release_root: Option<&Path>) -> Result<(), String> {
     let root = release_root.filter(|r| release::spira_env::has_flake(r));
     if !spira_env_plan(root.is_some(), which_prog("nix").as_deref(), home)? {
@@ -243,41 +243,10 @@ fn build_spira_env(dry: bool, home: &str, release_root: Option<&Path>) -> Result
     }
     let root = root.expect("a plan to build implies a flake");
     let tailscale = tailscale_opted_in()?;
-    let gc = match gc_plan(
-        spira_config::process::cfg("SPIRA_NIX_PROFILE_BIN"),
-        spira_config::process::cfg("SPIRA_RUN"),
-        root,
-    ) {
-        Ok(g) => Some(g),
-        Err(e) => {
-            warn(&format!(
-                "nix garbage will not be collected by this install: {e}"
-            ));
-            None
-        }
-    };
-    let backend = runtime::units::from_env(std::sync::Arc::new(runtime::ports::WallClock));
-    let units = match &backend {
-        Ok(b) => Some(b.units()),
-        Err(e) => {
-            warn(&format!(
-                "nix garbage will not be collected by this install: {e}"
-            ));
-            None
-        }
-    };
-    build_spira_env_with(
-        dry,
-        home,
-        root,
-        tailscale,
-        &run_ok,
-        units.as_deref(),
-        gc.as_ref(),
-    )
+    build_spira_env_with(dry, home, root, tailscale, &run_ok)
 }
 
-use release::spira_env::{collect_nix_garbage, gc_plan, GcPlan, Runner};
+use release::spira_env::Runner;
 
 fn build_spira_env_with(
     dry: bool,
@@ -285,16 +254,11 @@ fn build_spira_env_with(
     root: &Path,
     tailscale: bool,
     run: Runner,
-    units: Option<&dyn runtime::units::Units>,
-    gc: Option<&GcPlan>,
 ) -> Result<(), String> {
     let out = Path::new(home).join(spira_config::SPIRA_ENV_REL);
     if dry {
         let target = release::spira_env::target(root, tailscale);
         would(&format!("run: nix build {target} -o {}", out.display()));
-        would(
-            "start nix-collect-garbage as a background unit once the previous spira-env is rooted",
-        );
         return Ok(());
     }
     let run = |prog: &str, args: &[&str]| {
@@ -321,12 +285,6 @@ fn build_spira_env_with(
         ));
     }
     info(&format!("built spira-env at {}", out.display()));
-    if let (Some(units), Some(gc)) = (units, gc) {
-        match collect_nix_garbage(units, gc, &out) {
-            Ok(name) => info(&format!("started nix garbage collection as {name}")),
-            Err(w) => warn(&w),
-        }
-    }
     Ok(())
 }
 
@@ -2966,49 +2924,23 @@ mod dolt_metrics_tests {
 }
 
 #[cfg(test)]
-mod nix_gc_tests {
+mod spira_env_tests {
     use super::*;
-    use runtime::units::{ScriptedUnits, Units};
     use std::cell::RefCell;
-    use std::sync::Arc;
 
     struct Fixture {
         td: testkit::TempDir,
         root: PathBuf,
-        units: Arc<ScriptedUnits>,
-        gc: GcPlan,
     }
 
     fn fixture() -> Fixture {
-        let td = testkit::TempDir::new("nix-gc");
+        let td = testkit::TempDir::new("spira-env");
         let root = td.path().join("spira-rel");
         std::fs::create_dir_all(&root).unwrap();
         for f in ["flake.nix", "flake.lock"] {
             std::fs::write(root.join(f), "{}\n").unwrap();
         }
-        let profile = td.path().join("profile/bin");
-        std::fs::create_dir_all(&profile).unwrap();
-        let bin = profile.join("nix-collect-garbage");
-        testkit::write_exe(&bin, "#!/bin/sh\n");
-        let units = Arc::new(ScriptedUnits::new(Arc::new(
-            runtime::ports::VirtualClock::new(0),
-        )));
-        units.script(
-            install::NIX_GC_UNIT_TASK,
-            1_000,
-            runtime::units::Exit::Code(0),
-        );
-        let gc = GcPlan {
-            profile_bin: profile,
-            log: td.path().join("run/nix-gc.log"),
-            key: "rel1".into(),
-        };
-        Fixture {
-            td,
-            root,
-            units,
-            gc,
-        }
+        Fixture { td, root }
     }
 
     /// A `nix build` that repoints the env link at `store/<n>`, and a `nix-store` that records its call.
@@ -3048,7 +2980,7 @@ mod nix_gc_tests {
 
     #[test_id(t6y1y9n)]
     #[test]
-    fn a_switched_env_link_is_rooted_then_collected_by_one_background_unit_under_the_idle_limits() {
+    fn a_switched_env_link_roots_the_previous_env_and_starts_no_collection() {
         let f = fixture();
         let home = home_with_env(&f);
         let calls = RefCell::new(vec![]);
@@ -3058,93 +2990,14 @@ mod nix_gc_tests {
             &f.root,
             false,
             &runner(&f, "new", &calls, false),
-            Some(&*f.units as &dyn Units),
-            Some(&f.gc),
         )
         .unwrap();
         assert_eq!(*calls.borrow(), ["nix", "nix-store"]);
-        let started = f.units.calls();
-        assert_eq!(started.len(), 1, "{started:?}");
-        let name = runtime::units::UnitHandle::of(install::NIX_GC_UNIT_TASK, "rel1")
-            .unwrap()
-            .name;
-        assert!(started[0].contains(&name), "{started:?}");
-        let props = f.units.props(&name);
-        assert_eq!(
-            (
-                props.cpu_quota_pct,
-                props.nice,
-                props.io_class.as_deref(),
-                props.runtime_max_ms
-            ),
-            (Some(20), Some(10), Some("idle"), Some(1_800_000))
-        );
-        assert_eq!(props.output_append, Some(f.gc.log.clone()));
-    }
-
-    #[test_id(thyvcek)]
-    #[test]
-    fn an_unchanged_env_link_still_collects() {
-        let f = fixture();
-        let home = home_with_env(&f);
-        let calls = RefCell::new(vec![]);
-        build_spira_env_with(
-            false,
-            &home,
-            &f.root,
-            false,
-            &runner(&f, "old", &calls, false),
-            Some(&*f.units as &dyn Units),
-            Some(&f.gc),
-        )
-        .unwrap();
-        assert_eq!(*calls.borrow(), ["nix"]);
-        assert_eq!(f.units.calls().len(), 1);
-    }
-
-    #[test_id(t64w7cu)]
-    #[test]
-    fn the_plan_takes_the_profile_bin_the_run_dir_and_the_release_name_and_refuses_what_does_not_resolve(
-    ) {
-        let td = testkit::TempDir::new("nix-gc-plan");
-        let root = td.path().join("spira-rel9");
-        std::fs::create_dir_all(&root).unwrap();
-        let (bin, run) = (td.path().join("p/bin"), td.path().join("r"));
-        let g = gc_plan(
-            Ok(bin.display().to_string()),
-            Ok(run.display().to_string()),
-            &root,
-        )
-        .unwrap();
-        assert_eq!(
-            (g.profile_bin, g.log, g.key),
-            (
-                bin.clone(),
-                run.join("nix-gc.log"),
-                "spira-rel9".to_string()
-            )
-        );
-        assert_eq!(
-            gc_plan(
-                Err("no profile".into()),
-                Ok(run.display().to_string()),
-                &root
-            )
-            .err()
-            .as_deref(),
-            Some("no profile")
-        );
-        assert_eq!(
-            gc_plan(Ok(bin.display().to_string()), Err("no run".into()), &root)
-                .err()
-                .as_deref(),
-            Some("no run")
-        );
     }
 
     #[test_id(tsfe9w7)]
     #[test]
-    fn a_dry_run_starts_nothing() {
+    fn a_dry_run_runs_nothing() {
         let f = fixture();
         let home = home_with_env(&f);
         let calls = RefCell::new(vec![]);
@@ -3154,17 +3007,14 @@ mod nix_gc_tests {
             &f.root,
             false,
             &runner(&f, "new", &calls, false),
-            Some(&*f.units as &dyn Units),
-            Some(&f.gc),
         )
         .unwrap();
         assert!(calls.borrow().is_empty());
-        assert!(f.units.calls().is_empty());
     }
 
     #[test_id(tc0iyep)]
     #[test]
-    fn a_failed_previous_env_root_returns_the_error_and_starts_nothing() {
+    fn a_failed_previous_env_root_returns_the_error() {
         let f = fixture();
         let home = home_with_env(&f);
         let calls = RefCell::new(vec![]);
@@ -3174,57 +3024,9 @@ mod nix_gc_tests {
             &f.root,
             false,
             &runner(&f, "new", &calls, true),
-            Some(&*f.units as &dyn Units),
-            Some(&f.gc),
         )
         .unwrap_err();
         assert!(err.contains("cannot root the previous spira-env"), "{err}");
-        assert!(f.units.calls().is_empty());
-    }
-
-    #[test_id(ts5fyab)]
-    #[test]
-    fn a_unit_the_manager_refuses_leaves_the_install_succeeding() {
-        let f = fixture();
-        let home = home_with_env(&f);
-        let calls = RefCell::new(vec![]);
-        let unscripted = ScriptedUnits::new(Arc::new(runtime::ports::VirtualClock::new(0)));
-        build_spira_env_with(
-            false,
-            &home,
-            &f.root,
-            false,
-            &runner(&f, "new", &calls, false),
-            Some(&unscripted as &dyn Units),
-            Some(&f.gc),
-        )
-        .unwrap();
-        assert!(unscripted.calls().is_empty());
-    }
-
-    #[test_id(tb7tarb)]
-    #[test]
-    fn a_missing_binary_starts_no_unit_and_leaves_the_install_succeeding() {
-        let f = fixture();
-        let home = home_with_env(&f);
-        let calls = RefCell::new(vec![]);
-        let mut gc = GcPlan {
-            profile_bin: f.gc.profile_bin.clone(),
-            log: f.gc.log.clone(),
-            key: f.gc.key.clone(),
-        };
-        gc.profile_bin = f.td.path().join("nowhere");
-        build_spira_env_with(
-            false,
-            &home,
-            &f.root,
-            false,
-            &runner(&f, "new", &calls, false),
-            Some(&*f.units as &dyn Units),
-            Some(&gc),
-        )
-        .unwrap();
-        assert!(f.units.calls().is_empty(), "no binary, no unit");
     }
 
     #[test_id(t5ryp44)]
@@ -3245,7 +3047,7 @@ mod nix_gc_tests {
                 }
                 Ok(())
             };
-            build_spira_env_with(false, &home, &f.root, tailscale, &run, None, None).unwrap();
+            build_spira_env_with(false, &home, &f.root, tailscale, &run).unwrap();
             targets.into_inner()
         };
         let [off] = &built(false)[..] else {

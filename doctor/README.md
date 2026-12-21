@@ -63,7 +63,7 @@ In the tables below, "install" means `SPIRA_DOCTOR_INSTALLING` is set and "fixtu
 | config files | Four steps, stopping at the first failure: `SPIRA_TOML` is set; every layer exists; the merged document validates; every key file under `<home>/conf.d` whose name starts `SPIRA_` or `COCKPIT_` resolves. | `FAIL` at each step; the last names every key that does not resolve. |
 | runes overlays | Rune overlay files under `SPIRA_RUNES_OVERLAY`. | Always `ok`; lists each active overlay. |
 | operator overrides | The overrides tool's own self-check. | One `FAIL override: <line>` per line it reports. |
-| spira-env | The digest stamped beside the installed tool environment against the digest of this release's `flake.nix` and `flake.lock`; then each program `deps.toml` marks as provided by the environment. | All `warn`: not installed; no stamp; drifted (shows both digests); a provided program missing from the environment; one that resolves from outside it; one whose version line contains `dev:`. Advice: re-run install or activate a release. Runs no `nix`. |
+| spira-env | The digest stamped beside the installed tool environment against the digest of this release's `flake.nix` and `flake.lock`; then each program `deps.toml` marks as provided by the environment. | All `warn`: not installed; no stamp; drifted (shows both digests); a provided program missing from the environment; one that resolves from outside it; one whose version line contains `dev:`. Advice: re-run install or activate a release. Runs no `nix`. Also reads nix.conf (`$NIX_CONF_DIR`, else `/etc/nix`): `warn` naming `min-free` / `max-free` when either is unset, with the lines to add; it changes nothing. |
 
 ### Store
 
