@@ -62,9 +62,6 @@ pub const TABLE: &[(&str, Runner)] = &[
     (acts::CONTENT_LABEL, |env, input| {
         acts::content_label(&env.site(), input)
     }),
-    (acts::RECOMPUTE_BLOCKED, |_env, _input| {
-        acts::recompute_blocked()
-    }),
     (acts::STOP_HOLDER, |env, input| {
         acts::stop_holder(&env.site(), input)
     }),
@@ -73,9 +70,6 @@ pub const TABLE: &[(&str, Runner)] = &[
     }),
     (acts::LANDING_START, |env, input| {
         acts::landing_start(&env.site(), input)
-    }),
-    (acts::PILGRIMAGE_CLOSE, |env, input| {
-        acts::pilgrimage_close(&env.site(), input)
     }),
     (acts::ASK, |_env, input| acts::ask(input)),
     (acts::INCIDENT_EVENT, |_env, input| {

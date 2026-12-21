@@ -207,7 +207,6 @@ fn each_row_that_lost_its_timer_is_woken_by_the_causes_it_decides_from() {
         "failed-unit",
         "release-skew-check",
         "session-leftover-check",
-        "takeover-end",
     ] {
         let w = wake(row);
         if !w.units.iter().any(|u| u == "*") || !w.topics.iter().any(|t| t.starts_with("unit/")) {
@@ -219,7 +218,6 @@ fn each_row_that_lost_its_timer_is_woken_by_the_causes_it_decides_from() {
         ("concierge.ensure", "subscriber/concierge/#"),
         ("lock-holders-check", "ref/#"),
         ("throttle-check", "ref/#"),
-        ("pilgrimage-close", "ref/+/refs/heads/spira/#"),
     ] {
         let w = wake(row);
         if !w.topics.iter().any(|t| t == topic) {

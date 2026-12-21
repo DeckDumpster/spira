@@ -40,10 +40,6 @@ pub struct Fake {
     pub absent: Vec<String>,
     /// Why the seams cannot be resolved.
     pub seams_refused: Option<String>,
-    pub server: Option<String>,
-    pub sessions: Vec<String>,
-    pub panes: String,
-    pub hooks: String,
     /// A program whose every run fails.
     pub failing: Option<String>,
     pub calls: Mutex<Vec<String>>,
@@ -75,10 +71,6 @@ impl Default for Fake {
             released: Default::default(),
             absent: vec![],
             seams_refused: None,
-            server: None,
-            sessions: vec![],
-            panes: String::new(),
-            hooks: String::new(),
             failing: None,
             calls: Mutex::default(),
             memo: Mutex::default(),
@@ -178,10 +170,6 @@ impl Fake {
         fake.config
             .insert("SPIRA_CONTAINER_CLEANUP".into(), "spira".into());
         fake
-    }
-
-    pub fn tmux_asked(&self) -> Vec<String> {
-        self.with("tmux ")
     }
 
     pub fn ran(&self) -> Vec<String> {
@@ -291,25 +279,6 @@ impl Host for Fake {
 
     fn installed(&self, program: &str) -> bool {
         !self.absent.iter().any(|a| a == program)
-    }
-
-    fn tmux_ok(&self, args: &[&str]) -> bool {
-        self.call(format!("tmux {}", args.join(" ")));
-        let session = args.last().map(|s| s.trim_start_matches('='));
-        session.is_some_and(|s| self.sessions.iter().any(|h| h == s))
-    }
-
-    fn tmux(&self, args: &[&str]) -> String {
-        self.call(format!("tmux {}", args.join(" ")));
-        if args[0] == "list-panes" {
-            self.panes.clone()
-        } else {
-            self.hooks.clone()
-        }
-    }
-
-    fn tmux_server(&self) -> Option<String> {
-        self.server.clone()
     }
 
     fn on_main(&self, _: &Path) -> Option<bool> {

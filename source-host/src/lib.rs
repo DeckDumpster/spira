@@ -64,10 +64,9 @@ pub const WAIVED_AT: &str = "spira_source_host_waived_at";
 /// The unix time a read last answered within its deadline, labelled by `read`.
 pub const ANSWERED_AT: &str = "spira_source_host_answered_at";
 
-const READS: [&str; 6] = [
+const READS: [&str; 5] = [
     "units.read",
     "disk.read",
-    "cockpit.read",
     "release.read",
     "images.read",
     "queue-locks.read",
@@ -144,16 +143,12 @@ fn answer_fact(clock: &dyn Clock, host: &dyn Host, request: &Request) -> Result<
     match fact {
         "units.read" => said(&read::units(host)),
         "disk.read" => said(&read::disk(host, &input(fact, text)?)),
-        "cockpit.read" => said(&read::cockpit(host, &input(fact, text)?)),
         "release.read" => said(&read::release(host)),
         "images.read" => said(&read::images(host)?),
         "queue-locks.read" => said(&read::locks(host)),
-        wire::UNIT_START
-        | wire::UNIT_ENABLE
-        | wire::DISK_PRUNE
-        | wire::STORE_GC
-        | wire::COCKPIT_REBUILD
-        | wire::COCKPIT_ENSURE => steps::run(host, fact, text),
+        wire::UNIT_START | wire::UNIT_ENABLE | wire::DISK_PRUNE | wire::STORE_GC => {
+            steps::run(host, fact, text)
+        }
         other => Err(format!("{NAME} publishes no fact {other:?}")),
     }
 }
@@ -313,8 +308,6 @@ mod tests {
         assert_eq!(
             effects,
             [
-                wire::COCKPIT_ENSURE,
-                wire::COCKPIT_REBUILD,
                 wire::DISK_PRUNE,
                 wire::STORE_GC,
                 wire::UNIT_ENABLE,
@@ -326,8 +319,6 @@ mod tests {
         assert!(units.units.is_empty() && units.unlisted.is_none());
         let disk: wire::DiskSeen = serde_json::from_str(read("disk.read")).unwrap();
         assert!(disk.paths.is_empty());
-        let cockpit: wire::CockpitSeen = serde_json::from_str(read("cockpit.read")).unwrap();
-        assert!(cockpit.stood_down);
         let release: wire::ReleaseSeen = serde_json::from_str(read("release.read")).unwrap();
         assert_eq!(release.on_main, Some(true));
         let images: wire::ImagesSeen = serde_json::from_str(read("images.read")).unwrap();

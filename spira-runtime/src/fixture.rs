@@ -169,7 +169,6 @@ pub fn reconciler_fixture(k: &str) -> Option<&'static str> {
         | "SPIRA_RUNES"
         | "SPIRA_LC_PASSWORD_FILE" => "q",
         "SPIRA_INSTANCE" => "prod",
-        "COCKPIT_DASHBOARDS" => "health queue",
         "SPIRA_DISK_PATHS" => "/",
         "SPIRA_RECONCILER_CANCEL_WAIT_SECS" => "125",
         "SPIRA_NO_PROGRESS_BREAKER_CLAIMS" | "SPIRA_NO_PROGRESS_BREAKER_WINDOW_MINUTES" => "3",

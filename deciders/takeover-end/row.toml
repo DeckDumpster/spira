@@ -1,3 +1,0 @@
-[period]
-duty = "sampler"
-why = "an owner's session dying sends no event"

@@ -100,8 +100,7 @@ minute apart) the task reads, without starting a program:
 It starts the unit on its first tick, and afterwards only when that observation differs from the one the
 last start ran against; elapsed time starts nothing. A failed run is not retried until an observed input
 moves. The task reads no `/proc`; a change that ends
-no process reaches it through the stamp. The `reconciler` crate's cockpit check reads the same two
-records and the installed hooks.
+no process reaches it through the stamp.
 
 ## State it owns
 
@@ -112,7 +111,7 @@ records and the installed hooks.
 | `<run>/cockpit.down` | `layout down` | A timestamp line; its presence says the dashboards were removed on purpose |
 | `<run>/cockpit-heal.log` | `layout ensure` | One timestamped line per repair |
 | `<run>/.cockpit-heal-stamp` | `layout ensure` | Empty; its modification time rate-limits rebuild attempts |
-| `<run>/cockpit.moved` | tmux hooks installed by `layout ensure` | Empty; touched whenever the tmux layout changes. Read by `cockpit.ensure` and the `reconciler` crate |
+| `<run>/cockpit.moved` | tmux hooks installed by `layout ensure` | Empty; touched whenever the tmux layout changes. Read by `cockpit.ensure` |
 | `<run>/lcview/ui.json` | `lc-view tui` | The operator's folds, selection and scroll, written by rename |
 | `$XDG_RUNTIME_DIR/spira-cockpit/snapshot.json` | `lcgather::write_document`, called inside the scheduler | The ops document: one JSON `Snapshot`, its log tails left empty |
 | `$XDG_RUNTIME_DIR/spira-cockpit/tails.json` | `lcgather::write_document` | The log tails of working beads, by bead id; `read_document` puts them in the `Snapshot` |

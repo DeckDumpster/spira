@@ -204,21 +204,6 @@ pub fn stack_conflicts(env: &Env) -> Result<String, String> {
     )
 }
 
-/// `push-branches.read`: each bead whose `spira/<id>` branch a push-mode repository holds, and the
-/// repositories holding it.
-pub fn push_branches(env: &Env) -> Result<String, String> {
-    let mut branches: std::collections::BTreeMap<String, Vec<String>> = Default::default();
-    for (name, root) in env.repos.push_roots()? {
-        for id in env.git.spira_branches(&root) {
-            branches.entry(id).or_default().push(name.clone());
-        }
-    }
-    said(
-        "push-branches.read",
-        &deciders::pilgrimage_close::Seen { branches },
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
