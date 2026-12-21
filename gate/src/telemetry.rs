@@ -130,6 +130,48 @@ pub struct GateRun {
     pub tools_dir_growth_bytes: Option<u64>,
     pub build_dir_growth_bytes: Option<u64>,
     pub test_binaries_linked: Option<u64>,
+    /// gate.log's `outside=` value: the seconds of `ran_secs` no phase holds.
+    pub outside: String,
+}
+
+/// Where the whole of `ran=` went, as disjoint named parts: each phase (a name that repeats is
+/// summed), then the setup and wrapup less the spans measured inside them, then those spans.
+pub fn ran_parts(phases: &str, outside: &str) -> Vec<(String, u64)> {
+    let mut parts: Vec<(String, u64)> = Vec::new();
+    let mut add = |name: &str, v: u64| match parts.iter_mut().find(|(n, _)| n == name) {
+        Some(p) => p.1 += v,
+        None => parts.push((name.to_string(), v)),
+    };
+    for (n, v) in phases.split(',').filter_map(|p| p.rsplit_once(':')) {
+        if let Ok(v) = v.parse() {
+            add(n, v);
+        }
+    }
+    let get = |k: &str| {
+        outside
+            .split(',')
+            .filter_map(|p| p.split_once(':'))
+            .find(|(n, _)| *n == k)
+            .and_then(|(_, v)| v.parse::<u64>().ok())
+    };
+    let (take_on, wait, hand_on) = (get("take_on"), get("prebuild_wait"), get("hand_on"));
+    if let Some(setup) = get("setup") {
+        let inner = take_on.unwrap_or(0) + wait.unwrap_or(0);
+        add("setup", setup.saturating_sub(inner));
+    }
+    if let Some(wrapup) = get("wrapup") {
+        add("wrapup", wrapup.saturating_sub(hand_on.unwrap_or(0)));
+    }
+    for (name, v) in [
+        ("take_on", take_on),
+        ("prebuild_wait", wait),
+        ("hand_on", hand_on),
+    ] {
+        if let Some(v) = v {
+            add(name, v);
+        }
+    }
+    parts
 }
 
 impl GateRun {
@@ -500,6 +542,18 @@ pub fn push_metrics(sink: &spira_otel::metrics::MetricsSink, r: &GateRun) {
             ("branch_type", bt),
         ],
     );
+    for (phase, v) in ran_parts(&r.phases, &r.outside) {
+        sink.push(
+            &[secs("spira_gate_phase_seconds", v)],
+            &[
+                ("repo", &r.repo),
+                ("status", &r.status),
+                ("gate_mode", mode),
+                ("branch_type", bt),
+                ("phase", &phase),
+            ],
+        );
+    }
     if parts.iter().any(|(n, _)| *n == "test-build") {
         for (part, v) in parts
             .iter()
@@ -791,6 +845,40 @@ mod tests {
         push_metrics(&sink, &r);
         done.store(true, std::sync::atomic::Ordering::SeqCst);
         h.join().unwrap()
+    }
+
+    #[test_id(tph4se1)]
+    #[test]
+    fn the_parts_of_ran_add_up_to_the_phases_and_the_outside() {
+        let parts = ran_parts(
+            "tools:99,fences:263,build:0,build:20,test:6",
+            "setup:335,wrapup:13,take_on:29,hand_on:12,prebuild_wait:302",
+        );
+        let of = |n: &str| parts.iter().find(|(p, _)| p == n).map(|(_, v)| *v);
+        assert_eq!(of("build"), Some(20));
+        assert_eq!(of("setup"), Some(4));
+        assert_eq!(of("wrapup"), Some(1));
+        assert_eq!(
+            parts.iter().map(|(_, v)| v).sum::<u64>(),
+            99 + 263 + 20 + 6 + 335 + 13
+        );
+        assert_eq!(ran_parts("fences:5", ""), vec![("fences".to_string(), 5)]);
+    }
+
+    #[test_id(tph4se2)]
+    #[test]
+    fn a_trial_pushes_each_phase_and_the_outside_under_one_name() {
+        let body = pushed(GateRun {
+            repo: "r".into(),
+            status: "PASS".into(),
+            phases: "tools:9,fences:4".into(),
+            outside: "setup:30,wrapup:2,take_on:20".into(),
+            ..Default::default()
+        });
+        assert!(body.contains("spira_gate_phase_seconds"), "{body}");
+        for phase in ["tools", "fences", "setup", "wrapup", "take_on"] {
+            assert!(body.contains(phase), "{phase} missing: {body}");
+        }
     }
 
     #[test_id(tbrmt3o)]

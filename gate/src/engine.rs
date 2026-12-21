@@ -4081,6 +4081,10 @@ impl<'w, W: World> Trial<'w, W> {
                 slowest_step,
                 reruns: self.s.reruns.join(","),
                 rebuilt: self.s.rebuilt.suffix().trim_start().to_string(),
+                outside: outside
+                    .trim_start()
+                    .trim_start_matches("outside=")
+                    .to_string(),
                 ..Default::default()
             }
             .with_compile(&self.s.compile);
