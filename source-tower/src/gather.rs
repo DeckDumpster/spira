@@ -463,11 +463,17 @@ fn read_gate_queue(
         .filter(|(w, _)| matches!(w, landing_pass::gateq::Where::Inbox))
         .map(|(_, j)| (j.queued / 1_000_000_000) as i64)
         .collect();
-    let host_round_open = host_state_dir.is_some_and(round_vm::host::HostSlot::is_held);
+    let (host_round_open, round_repo) =
+        host_state_dir.map_or((false, None), round_vm::host::HostSlot::state);
     let hold = gate_wait::Hold {
         host_round_open,
         released_at: newest_mtime(&run.join("rounds")),
-        startable: &|keeps_host| deciders::gate_worker::startable_now(keeps_host, host_round_open),
+        startable: &|keeps_host, repo| {
+            deciders::gate_worker::startable_now(
+                keeps_host,
+                deciders::gate_worker::round_holds(host_round_open, round_repo.as_deref(), repo),
+            )
+        },
     };
     (
         true,
@@ -742,7 +748,7 @@ mod gate_silence_tests {
         for i in 0..6 {
             f.queue(&format!("sp-{i}"), 3601 + i, false);
         }
-        let _slot = round_vm::host::HostSlot::try_take(f.state.path())
+        let _slot = round_vm::host::HostSlot::try_take(f.state.path(), None)
             .unwrap()
             .unwrap();
         assert!(f.read("").1.is_none());
@@ -776,7 +782,7 @@ mod gate_silence_tests {
         let f = fixture();
         f.queue("sp-x", 3601, true);
         f.queue("sp-n", 3700, false);
-        let _slot = round_vm::host::HostSlot::try_take(f.state.path())
+        let _slot = round_vm::host::HostSlot::try_take(f.state.path(), None)
             .unwrap()
             .unwrap();
         let s = f
@@ -800,7 +806,7 @@ mod gate_silence_tests {
             .enqueue(&job.with_gate_owned(true))
             .unwrap();
         f.round_ended(60);
-        let _slot = round_vm::host::HostSlot::try_take(f.state.path())
+        let _slot = round_vm::host::HostSlot::try_take(f.state.path(), None)
             .unwrap()
             .unwrap();
         let s = f

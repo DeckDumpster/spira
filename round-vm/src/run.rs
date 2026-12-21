@@ -4991,7 +4991,14 @@ fn place_on_host(
         .then(|| "no --round-repo names the repository's warm cache".to_string());
     if args.pin_host {
         return match checked {
-            Ok(absent) => pin_to_host(env, absent, nameless, progress, results_dir),
+            Ok(absent) => pin_to_host(
+                env,
+                args.round_repo.as_deref(),
+                absent,
+                nameless,
+                progress,
+                results_dir,
+            ),
             Err(why) => HostPlacement::Refused {
                 why: format!("{why}; the run was pinned by --place host and never runs on a VM"),
             },
@@ -5017,7 +5024,7 @@ fn place_on_host(
     if absent.is_some() {
         return HostPlacement::NotOffered(None);
     }
-    match wait_for_host_slot(env, progress, results_dir) {
+    match wait_for_host_slot(env, args.round_repo.as_deref(), progress, results_dir) {
         Ok((slot, waited)) => {
             let why = match waited {
                 Some(w) => format!(
@@ -5054,6 +5061,7 @@ pub const SLOT_ALARM: &str = "alarm/host-round-slot";
 /// [`SLOT_ALARM_BOUNDS`] of them is raised.
 fn wait_for_host_slot(
     env: &RunEnv,
+    repo: Option<&str>,
     progress: &Mutex<crate::progress::Progress>,
     results_dir: &Path,
 ) -> Result<(crate::host::HostSlot, Option<Duration>), String> {
@@ -5071,7 +5079,7 @@ fn wait_for_host_slot(
                 if ahead > 0 {
                     return Ok(Err(ahead));
                 }
-                Ok(crate::host::HostSlot::try_take(&env.cfg.state_dir)?.ok_or(0))
+                Ok(crate::host::HostSlot::try_take(&env.cfg.state_dir, repo)?.ok_or(0))
             },
             holder: &|| crate::host::HostSlot::holder(&env.cfg.state_dir),
             elapsed: &mut || started.elapsed(),
@@ -5226,6 +5234,7 @@ const PINNED_WHY: &str = "pinned: --place host";
 /// `--place host`: the round runs on this host or not at all.
 fn pin_to_host(
     env: &RunEnv,
+    repo: Option<&str>,
     absent: Option<String>,
     nameless: Option<String>,
     progress: &Mutex<crate::progress::Progress>,
@@ -5243,7 +5252,7 @@ fn pin_to_host(
     let Some(plan) = env.host_plan else {
         return refuse("this run cannot be placed on the host (the host is off)".into());
     };
-    match wait_for_host_slot(env, progress, results_dir) {
+    match wait_for_host_slot(env, repo, progress, results_dir) {
         Ok((slot, _)) => HostPlacement::Host(
             slot,
             Decision {
@@ -14007,7 +14016,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         plan: &crate::host::HostPlan,
         a: &RunArgs,
     ) -> (i32, Option<String>) {
-        let held = crate::host::HostSlot::try_take(&fx.cfg.state_dir)
+        let held = crate::host::HostSlot::try_take(&fx.cfg.state_dir, None)
             .unwrap()
             .expect("the slot was free");
         let heard = fx.said.clone();
@@ -14200,7 +14209,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
     ) {
         let d = TempDir::new();
         let state = d.path().to_path_buf();
-        let held = crate::host::HostSlot::try_take(&state)
+        let held = crate::host::HostSlot::try_take(&state, None)
             .unwrap()
             .expect("slot free");
         let order = Mutex::new(Vec::new());
@@ -14224,7 +14233,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
                                 if ahead > 0 {
                                     return Ok(Err(ahead));
                                 }
-                                Ok(crate::host::HostSlot::try_take(state)?.ok_or(0))
+                                Ok(crate::host::HostSlot::try_take(state, None)?.ok_or(0))
                             },
                             holder: &|| crate::host::HostSlot::holder(state),
                             elapsed: &mut || {
@@ -14839,7 +14848,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
     #[test]
     fn a_pinned_round_whose_host_slot_frees_runs_on_the_host_under_heavy_load() {
         let fx = fixture();
-        let held = crate::host::HostSlot::try_take(&fx.cfg.state_dir)
+        let held = crate::host::HostSlot::try_take(&fx.cfg.state_dir, None)
             .unwrap()
             .expect("slot free");
         let hot = crate::pressure::HostLoad {
@@ -14885,7 +14894,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
     fn a_held_host_slot_is_seen_as_held_by_this_process() {
         let fx = fixture();
         fs::create_dir_all(&fx.cfg.state_dir).unwrap();
-        let held = crate::host::HostSlot::try_take(&fx.cfg.state_dir).unwrap();
+        let held = crate::host::HostSlot::try_take(&fx.cfg.state_dir, None).unwrap();
         assert!(holds_open(&fx.cfg.state_dir.join(crate::host::SLOT_FILE)));
         drop(held);
         assert!(!holds_open(&fx.cfg.state_dir.join(crate::host::SLOT_FILE)));

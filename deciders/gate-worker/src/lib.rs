@@ -104,6 +104,10 @@ pub struct Snapshot {
     /// is claimed meanwhile.
     #[serde(default)]
     pub host_round_open: bool,
+    /// The repository the open round is for; `None` with a round open is a round that named none,
+    /// which holds back every repository.
+    #[serde(default)]
+    pub host_round_repo: Option<String>,
     /// The host's io pressure `some avg10`; `None` when it could not be read.
     #[serde(default)]
     pub io_some_avg10: Option<f64>,
@@ -301,8 +305,37 @@ pub struct Filing {
     pub finished_ms: u64,
 }
 
-/// Whether a queued job may start now: a host round holds back every job but one that keeps
-/// the host.
+/// Whether an open host round holds back the gates of `job_repo`: only those of the repository
+/// it is for, or all of them when it named none.
+pub fn round_holds(open: bool, round_repo: Option<&str>, job_repo: &str) -> bool {
+    open && round_repo.is_none_or(|r| r == job_repo)
+}
+
+/// The host round slot as read: whether a round holds it, and the repository it is for.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HostRound {
+    pub open: bool,
+    pub repo: Option<String>,
+}
+
+impl HostRound {
+    pub fn holds(&self, job_repo: &str) -> bool {
+        round_holds(self.open, self.repo.as_deref(), job_repo)
+    }
+}
+
+impl Snapshot {
+    pub fn round_holds(&self, job_repo: &str) -> bool {
+        round_holds(
+            self.host_round_open,
+            self.host_round_repo.as_deref(),
+            job_repo,
+        )
+    }
+}
+
+/// Whether a queued job may start now: a round that holds back its repository holds back every
+/// job but one that keeps the host.
 pub fn startable_now(keeps_host: bool, host_round_open: bool) -> bool {
     keeps_host || !host_round_open
 }
@@ -338,7 +371,7 @@ pub fn order_key(
 /// starts either (fix and express apart), so the slot is free for it in the gap.
 pub fn pick(snap: &Snapshot) -> Option<Job> {
     let running = |repo: &str| snap.running_by_repo.get(repo).copied().unwrap_or(0) as usize;
-    let startable = |j: &Job| startable_now(j.keeps_host(), snap.host_round_open);
+    let startable = |j: &Job| startable_now(j.keeps_host(), snap.round_holds(&j.repo));
     let passed = |j: &Job| snap.passed.get(&j.key()).copied().unwrap_or(0);
     let overdue = |j: &Job| passed(j) >= MAX_CLAIMS_AHEAD;
     let turn = |j: &Job| (Reverse(passed(j)), j.enqueued_ms);
@@ -553,7 +586,7 @@ fn watchdog(slot: &mut Slot, now_ms: u64) -> bool {
 /// A gate that does not keep the host gives it to a round: an unasked leg's claim goes back to the queue, a
 /// running or starting one is asked to cancel, again on each pass until it ends.
 fn yield_to_round(slot: &mut Slot, i: usize, job: &Job, snap: &Snapshot) -> Option<Effect> {
-    if !snap.host_round_open || job.keeps_host() {
+    if !snap.round_holds(&job.repo) || job.keeps_host() {
         return None;
     }
     let running_or_starting = !slot.leg_started || snap.legs.get(&i).is_some_and(|l| l.running);

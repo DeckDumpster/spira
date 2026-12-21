@@ -307,11 +307,16 @@ pub struct HostSlot {
 }
 
 impl HostSlot {
-    /// `None` when another host round holds it.
-    pub fn try_take(state_dir: &Path) -> Result<Option<HostSlot>, String> {
+    /// `None` when another host round holds it. `repo` is the repository the round is for, so a
+    /// gate of any other repository is not held back by it.
+    pub fn try_take(state_dir: &Path, repo: Option<&str>) -> Result<Option<HostSlot>, String> {
         let path = state_dir.join(SLOT_FILE);
         Ok(FileLock::try_exclusive(&path)?.map(|_lock| {
-            let _ = fs::write(&path, format!("pid {}", std::process::id()));
+            let text = match repo {
+                Some(r) => format!("pid {} repo {r}", std::process::id()),
+                None => format!("pid {}", std::process::id()),
+            };
+            let _ = fs::write(&path, text);
             HostSlot { _lock }
         }))
     }
@@ -321,6 +326,20 @@ impl HostSlot {
     pub fn is_held(state_dir: &Path) -> bool {
         let path = state_dir.join(SLOT_FILE);
         path.exists() && matches!(FileLock::try_exclusive(&path), Ok(None))
+    }
+
+    /// Whether a round holds the slot, and the repository it recorded; `None` there is a holder
+    /// that named none, which holds back every repository.
+    pub fn state(state_dir: &Path) -> (bool, Option<String>) {
+        if !Self::is_held(state_dir) {
+            return (false, None);
+        }
+        let text = fs::read_to_string(state_dir.join(SLOT_FILE)).unwrap_or_default();
+        let repo = text
+            .split_once(" repo ")
+            .map(|(_, r)| r.trim().to_string())
+            .filter(|r| !r.is_empty());
+        (true, repo)
     }
 
     /// Who holds the slot, as its holder recorded it.
@@ -1314,7 +1333,7 @@ mod tests {
     use super::*;
 
     fn free(d: &Path) -> bool {
-        matches!(HostSlot::try_take(d), Ok(Some(_)))
+        matches!(HostSlot::try_take(d, None), Ok(Some(_)))
     }
 
     fn wait_until_free(d: &Path) {
@@ -1770,21 +1789,35 @@ mod tests {
     fn the_slot_reads_as_held_only_while_a_round_holds_it_and_is_not_taken_by_the_asking() {
         let d = dir("slot-held");
         assert!(!HostSlot::is_held(d.path()), "no slot file yet");
-        let held = HostSlot::try_take(d.path()).unwrap().expect("free");
+        let held = HostSlot::try_take(d.path(), None).unwrap().expect("free");
         assert!(HostSlot::is_held(d.path()));
         drop(held);
         assert!(!HostSlot::is_held(d.path()));
         assert!(free(d.path()), "asking left the slot free");
     }
 
+    #[test_id(tq5n3bg)]
+    #[test]
+    fn the_slot_names_the_repository_its_round_is_for_and_a_nameless_round_names_none() {
+        let d = dir("slot-repo");
+        assert_eq!(HostSlot::state(d.path()), (false, None));
+        let held = HostSlot::try_take(d.path(), Some("alpha"))
+            .unwrap()
+            .expect("free");
+        assert_eq!(HostSlot::state(d.path()), (true, Some("alpha".into())));
+        drop(held);
+        let _held = HostSlot::try_take(d.path(), None).unwrap().expect("free");
+        assert_eq!(HostSlot::state(d.path()), (true, None));
+    }
+
     #[test_id(tzk2yvj)]
     #[test]
     fn a_second_host_round_finds_the_slot_taken_until_the_first_ends() {
         let d = dir("slot");
-        let first = HostSlot::try_take(d.path()).unwrap();
+        let first = HostSlot::try_take(d.path(), None).unwrap();
         assert!(first.is_some());
         assert!(!free(d.path()));
-        assert!(HostSlot::try_take(d.path()).unwrap().is_none());
+        assert!(HostSlot::try_take(d.path(), None).unwrap().is_none());
         drop(first);
         // A sibling test's fork holds the descriptor until its exec closes it.
         wait_until_free(d.path());
