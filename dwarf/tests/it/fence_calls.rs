@@ -601,6 +601,13 @@ fn a_held_session_can_run_every_form_of_the_ack_work_accepts_and_nothing_else() 
         "work ack am-1f --decline \"line one\nline two\"\n",
         "work ack am-1f --decline it\\'s",
         "  work ack am-1f --accept  ",
+        "work ack am-1f --accept 2>&1 | tail -5",
+        "work ack --accept am-1f",
+        "work ack --decline why am-1f",
+        "work ack am-1f --accept >/dev/null 2>&1",
+        "work ack am-1f --accept | head -n 3 | cat",
+        "work help ack",
+        "work help ack 2>&1 | tail -20",
     ];
     let refused_calls = [
         "ls",
@@ -611,6 +618,12 @@ fn a_held_session_can_run_every_form_of_the_ack_work_accepts_and_nothing_else() 
         "work ack am-1f --decline a b",
         "cd /tmp && work ack am-1f --accept",
         "work ack am-1f --accept; echo hi",
+        "cd /tmp; work ack am-1f --accept 2>&1 | tail -5",
+        "work ack am-1f --accept | sh",
+        "work ack am-1f --accept | tail -f x",
+        "work ack am-1f --accept > out.txt",
+        "work help ack; ls",
+        "work help show",
         "work ack am-1f --accept\necho hi",
         "work ack am-1f --decline \"$(echo hi)\"",
         "work ack am-1f --decline \"`echo hi`\"",
@@ -629,6 +642,12 @@ fn a_held_session_can_run_every_form_of_the_ack_work_accepts_and_nothing_else() 
         if !refused(&o) {
             wrong.push(format!("refuse {c:?}: {}", said(&o)));
         }
+    }
+    let told = said(&judge("cd /tmp; work ack am-1f --accept 2>&1 | tail -5"));
+    if !told.contains("Refused: `work ack`")
+        || !told.contains("run exactly `work ack am-1f --accept` alone")
+    {
+        wrong.push(format!("refusal does not say what to run: {told}"));
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }

@@ -120,7 +120,7 @@ One template has no key file and is therefore never started by `dwarf`: `reviewe
 | Hook | When | Effect |
 |---|---|---|
 | `spira/hooks/dwarf-fence.sh` | before every tool call | Blocks commands that operate the queue, the stores or their credentials from inside a dwarf. |
-| `spira/hooks/dwarf-amend-block.sh` | before every tool call | Blocks everything except `work ack` while a live amendment is pending. |
+| `spira/hooks/dwarf-amend-block.sh` | before every tool call | Blocks everything except `work ack` (flag before or after the id, output redirected or piped to tail/head/cat/wc) and `work help ack` while a live amendment is pending. |
 | `spira/hooks/statute-check-hook.sh` | before every tool call; with `--compacted`, after a compaction | Runs the statute check on the proposed action; after a compaction, forgets which statutes the session was shown. |
 | `spira/script-running-guard.sh` | before every tool call | Refuses an in-place write to a script that is running. |
 | `dwarf search-fence` | before every tool call | Refuses a recursive search of the run directory. |
