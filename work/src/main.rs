@@ -255,6 +255,9 @@ fn main() {
         true => TOOL_TIMEOUT,
         false => REPLY_WAIT,
     };
+    if verb == "submit" && boxed {
+        eprintln!("work submit: waiting for the host to judge the commit and record the submit");
+    }
     let answer = answered(&send, &req, wait);
     match answer {
         Ok((code, out)) => {
@@ -1406,6 +1409,7 @@ fn relayed_checks(bead: &str, red_on_base: Option<&str>) -> (i32, Vec<String>) {
     if !dirty.is_empty() {
         req.extend(["--uncommitted".to_string(), dirty.join("\n")]);
     }
+    eprintln!("work: waiting for the host to run the repository's checks");
     let reply = match ask_host(&req) {
         Ok(r) => r,
         Err(e) => return failed(e),

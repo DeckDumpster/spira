@@ -28,6 +28,14 @@ const BEGIN: &str = "@@box-drill begin ";
 const END: &str = "@@box-drill end ";
 /// The refusal text kept on a command's line, from its end.
 const SHOWN: usize = 3000;
+/// The box's cap and the claim's lease: `checks` and `submit` each run the repository's rows.
+const DRILL_SECS: u64 = 4 * 3600;
+/// An ask that the mail door takes, so that a refusal of it is the box's.
+const ASK_CLASS: &str = "policy";
+const ASK_DEFAULT: &str = "yes";
+const ASK_BODY: &str = "## Question\nDoes the box drill reach the door?\n\n## Default\nyes\n\n\
+## Class basis\nNone is needed: this is the box drill's probe and it is delivered to nobody.\n\n\
+## What was read\nThe box drill's own description; the probe asks for no decision.\n";
 
 #[derive(Debug, PartialEq)]
 pub struct Args {
@@ -80,7 +88,9 @@ pub fn script(test: &[String]) -> String {
             "note" => " 'box drill'".to_string(),
             "test" => format!(" {}", test.join(" ")),
             // --dry-run: the question takes the whole path and is delivered to nobody.
-            "ask" => " --subject 'Does the box drill reach the door?' --kind question --default yes --dry-run".to_string(),
+            "ask" => format!(
+                " --subject 'Does the box drill reach the door?' --kind question --default {ASK_DEFAULT} --class {ASK_CLASS} --body-file - --dry-run <<'ASK'\n{ASK_BODY}ASK"
+            ),
             _ => String::new(),
         };
         out.push_str(&format!("r {name} work {name}{rest}\n"));
@@ -98,7 +108,12 @@ pub fn report(log: &str, ended: &str) -> Vec<(&'static str, Option<String>)> {
                 return (*name, Some(format!("the box ended before it ran: {ended}")));
             };
             let Some((said, code)) = after.split_once(&format!("{END}{name} ")) else {
-                return (*name, Some(one_line(&format!("{after}\n{ended}"))));
+                let said = match one_line(after) {
+                    s if s.is_empty() => "nothing".to_string(),
+                    s => s,
+                };
+                let why = format!("the box was ended while it ran ({ended}); it had said: {said}");
+                return (*name, Some(why));
             };
             let code = code.lines().next().unwrap_or_default().trim();
             (*name, (code != "0").then(|| one_line(said)))
@@ -390,7 +405,7 @@ fn drill(args: &Args, stop: &Stop) -> Result<Ran, String> {
     let holder = format!("dwarf-drill@{pid}.{start}");
     let claim = BeadEventKind::Claim {
         holder: holder.clone(),
-        lease_until: crate::util::now_epoch() + 3600,
+        lease_until: crate::util::now_epoch() + DRILL_SECS as i64,
         stack: Default::default(),
         stack_depth: 0,
         stack_max_depth: 4,
@@ -502,15 +517,18 @@ fn drill(args: &Args, stop: &Stop) -> Result<Ran, String> {
         log: log.clone(),
         cwd: work.clone(),
         env,
-        timeout: Some(3600),
+        timeout: Some(DRILL_SECS),
         halted: None,
         boxed: Some(boxed),
     };
     let rc = RealLauncher.run(&session, stop);
     let said = std::fs::read_to_string(&log).unwrap_or_default();
-    let ended = stop
-        .executor_failure()
-        .unwrap_or_else(|| format!("rc={rc}"));
+    let ended = stop.executor_failure().unwrap_or_else(|| {
+        let signal = stop
+            .signalled()
+            .map(|s| format!(", the drill got signal {s}"));
+        format!("rc={rc}{}", signal.unwrap_or_default())
+    });
     drop(door);
     Ok((report(&said, &ended), scratch.clean()))
 }
@@ -583,7 +601,10 @@ mod tests {
             line(lines[1].0, lines[1].1.as_deref()),
             "work show: refused: work show: refused: | no registry"
         );
-        assert_eq!(lines[2].1.as_deref(), Some("half | rc=137"));
+        assert_eq!(
+            lines[2].1.as_deref(),
+            Some("the box was ended while it ran (rc=137); it had said: half")
+        );
         assert!(lines[7]
             .1
             .as_deref()
@@ -597,13 +618,18 @@ mod tests {
         let script = script(&words("-p a it's"));
         let ran: Vec<&str> = script
             .lines()
-            .skip(1)
-            .filter_map(|l| l.split(' ').nth(1))
+            .filter_map(|l| l.strip_prefix("r "))
+            .filter_map(|l| l.split(' ').next())
             .collect();
         assert_eq!(ran, COMMANDS);
         assert!(script.contains(r"work test '-p' 'a' 'it'\''s'"), "{script}");
         let ask = script.lines().find(|l| l.starts_with("r ask ")).unwrap();
-        assert!(ask.ends_with(" --dry-run"), "{ask}");
+        assert!(ask.contains(" --dry-run <<"), "{ask}");
+        assert!(script.contains(ASK_BODY), "{script}");
+        assert_eq!(
+            mail::cmds::ask_shape_gaps(ASK_CLASS, ASK_DEFAULT, ASK_BODY),
+            Vec::<String>::new()
+        );
     }
 
     /// Answers each host command, records it, and fails those holding `fails`.

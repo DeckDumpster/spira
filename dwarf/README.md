@@ -367,7 +367,8 @@ it may reach, its install directories). Claude Code runs on the host; an ACP too
 - **Review.** The door answers `work review` too (`box_review.rs`): the session's tool reviews in a
   second box whose work tree is read-only and which has no door, behind the same adapter and fences.
 - **Tests.** `work test` runs in the box, which is its own sandbox. The box's config carries the
-  host's compile and test deadline keys.
+  host's compile and test deadline keys, and its system git config holds an identity, so that the
+  test sandbox writes none under `/run`.
 - **Git.** The box commits into its own git directory, with the host's objects read-only. Only the
   session's branch comes back, as copied objects: nothing in the box's git directory is run or read as
   config, and no hook runs in the box. A box holding commits that do not come back (a detached HEAD,
@@ -381,6 +382,8 @@ it may reach, its install directories). Claude Code runs on the host; an ACP too
 **The box drill.** `dwarf box-drill` (`drill.rs`) starts the box a builder session gets (the same
 mounts, users, environment and door), with a shell in the tool's place, and runs `work prime`, `show`,
 `note`, `checks`, `test`, `review`, `ask` and `submit`, one line each: `ran`, or `refused` with the text.
+A command the box was ended during is `refused` with how it ended and what it had said, which for a boxed
+`submit` names what it was waiting on.
 It files a scratch item in `--repo` (the Home repository unless named), claims it, puts a manual hold on it
 so no landing pool takes it, and cuts its branch; when it ends the item is dropped and the branch removed. `ask` is `--dry-run`, so
 it reaches nobody. `review` is a real review on the sign-in: `--sign-in`, else the builder's first
