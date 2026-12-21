@@ -8,7 +8,6 @@
     "cgroup.build-cpu",
     "deploy.faults",
     "drift.read",
-    "pressure.read",
     "cold-overlap.read",
     "rowless.read",
     "liveness.read"
@@ -18,10 +17,9 @@
     "queue.read": "{\"rows\":[],\"stamped\":false,\"noted\":[]}",
     "alarms.held": "{\"noted\":[]}",
     "landing.read": "{\"running\":false,\"age_secs\":null,\"world_running\":true,\"skew\":null,\"log_tail\":\"\",\"rejudge\":[],\"deny_expiry_ms\":null}",
-    "cgroup.build-cpu": "{\"units\":[],\"stale_secs\":600,\"server\":\"spira-sccache-server.service\",\"noted\":[]}",
+    "cgroup.build-cpu": "{\"units\":[],\"stale_secs\":600,\"server\":\"spira-sccache-server.service\"}",
     "deploy.faults": "{\"repos\":[],\"band\":{\"band\":{\"cpu\":0.0,\"io\":0.0,\"cpu_over\":false,\"io_over\":false}},\"retry_secs\":1800,\"build_timeout_secs\":1800,\"release_bin\":\"\",\"releases\":null,\"noted\":[]}",
     "drift.read": "{\"target\":\"\",\"retired\":false,\"checkout\":\"clean\",\"units\":\"clean\",\"bdi\":\"clean\",\"units_suspended\":false,\"noted\":[]}",
-    "pressure.read": "{\"tmp_path\":\"\",\"tmp_floor_mib\":0,\"tmp\":null}",
     "cold-overlap.read": "{\"io\":null,\"held\":null}",
     "rowless.read": "{\"asked\":{\"at\":0,\"created_after\":null,\"carried\":[],\"watermark\":null},\"watermark\":null,\"unmoved\":false,\"missing\":{\"Ok\":[]},\"limits\":{\"sustain_secs\":300,\"full_secs\":3600}}",
     "liveness.read": "{\"holder_alive\":{},\"session_gone\":{},\"repo_resolves\":{}}"

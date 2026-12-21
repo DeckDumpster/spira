@@ -13,7 +13,6 @@ mod landing_waiting;
 mod lanes;
 mod liveness;
 mod pr_unopened;
-mod pressure;
 mod release_currency;
 pub mod rounds;
 mod rowless;
@@ -28,7 +27,6 @@ pub const FACTS: &[&str] = &[
     deploy_faults::FACT,
     drift::FACT,
     liveness::FACT,
-    pressure::FACT,
     cold_overlap::FACT,
     rowless::FACT,
 ];
@@ -40,7 +38,6 @@ pub fn answer(env: &Env, fact: &str, input: &str) -> Option<Result<String, Strin
         deploy_faults::FACT => deploy_faults::read(env),
         drift::FACT => drift::read(env),
         liveness::FACT => liveness::read(env),
-        pressure::FACT => pressure::read(env, input),
         cold_overlap::FACT => cold_overlap::read(env),
         rowless::FACT => rowless::read(env, input),
         _ => return None,
@@ -60,11 +57,16 @@ pub fn parses(fact: &str, body: &str) -> Result<(), String> {
         deploy_faults::FACT => as_::<deciders::deploy_fault_check::Seen>(body),
         drift::FACT => as_::<deciders::drift_check::Seen>(body),
         liveness::FACT => as_::<deciders::sentinel_wire::Liveness>(body),
-        pressure::FACT => as_::<deciders::pressure_check::Seen>(body),
         cold_overlap::FACT => as_::<deciders::cold_overlap_check::Seen>(body),
         rowless::FACT => as_::<deciders::rowless_beads_check::Seen>(body),
         other => Err(format!("{other} is not a host fact")),
     }
+}
+
+fn wall_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
 }
 
 /// The unit manager the host checks read.

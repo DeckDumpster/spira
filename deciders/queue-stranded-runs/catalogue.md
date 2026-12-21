@@ -4,7 +4,7 @@
 
 **Reads:** `source-reconciler.stranded.read` for the repositories whose deadline is due
 
-**Writes or publishes:** `reconciler.forge.rerun` of one run, run by `source-reconciler`; an incident `reconciler:queue-stranded-runs`
+**Writes or publishes:** `reconciler.forge.rerun` of one run, run by `source-reconciler`
 
 **Library:** `decider`
 

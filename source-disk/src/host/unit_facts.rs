@@ -9,7 +9,7 @@ use runtime::units::{Exit, UnitDetail, UnitHandle, UnitState, Units};
 use serde::{Deserialize, Serialize};
 use spira_otel::metrics::{MetricsSink, Point};
 
-use super::pressure::wall_now;
+use super::wall_now;
 use crate::sentinel::Env;
 
 pub const FAILED_SINCE: &str = "spira_unit_failed_since";

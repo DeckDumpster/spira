@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use spira_config::scoped_stop::{repo_stops_strict, RepoStop};
 use spira_otel::metrics::{MetricsSink, Point};
 
-use super::pressure::wall_now;
+use super::wall_now;
 use crate::sentinel::Env;
 
 pub const STOPPED_SERIES: &str = "spira_lane_stopped";

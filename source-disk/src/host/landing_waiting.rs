@@ -7,7 +7,7 @@ use spira_otel::metrics::{MetricsSink, Point};
 use spira_store::history::epoch;
 use spira_store::lc_call::LcClient;
 
-use super::pressure::wall_now;
+use super::wall_now;
 use crate::sentinel::Env;
 
 pub const SERIES: &str = "spira_landing_waiting";

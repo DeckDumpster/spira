@@ -127,7 +127,7 @@ git -C "$TREE" ls-files -z --cached --others --exclude-standard \
 # No --tmpdir: a fresh libpod tmpdir runs refresh, which frees every lock in uid-wide SHM shared with running containers (sp-s2gurw).
 [ "$CTR_BACKEND" != podman ] || CTR=(podman --root "$ROOT/storage" --runroot "$ROOT/run")
 cname="spira-round-image-preflight-$$"
-# pressure-check knows this container as a writer by this file; it reads /tmp, not TMPDIR.
+# The cidfile is under /tmp, not TMPDIR.
 cidfile="/tmp/$cname.cid"
 rm -f "$cidfile"
 mounts=(-v "$TREE:/src:ro" -v "$list:/tree.list:ro" -v "$HERE/round-image-preflight-guest.sh:/guest.sh:ro"

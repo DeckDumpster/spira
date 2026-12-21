@@ -146,10 +146,23 @@ fn judge(outcome: &Outcome, now: u64, cancel_wait_secs: u64) -> (Reading, Option
     (reading, rerun)
 }
 
+/// The effects of a look that do not file an incident: the repair is retried at its backoff and
+/// raises nothing.
+fn without_incidents(effects: Vec<Effect>) -> impl Iterator<Item = Effect> {
+    effects
+        .into_iter()
+        .filter(|e| !matches!(e, Effect::Request(r) if hysteresis::is_raise(&r.input)))
+}
+
 /// The earlier of the row's own wake and the next deadline still ahead.
 fn wake_at(carry: &Carry, now: u64, limits: &Limits) -> Option<u64> {
     let ahead = carry.stranded.values().copied().filter(|d| *d > now);
-    carry.keep.next_wake_ms(now, limits).into_iter().chain(ahead).min()
+    carry
+        .keep
+        .next_wake_ms(now, limits)
+        .into_iter()
+        .chain(ahead)
+        .min()
 }
 
 impl Decider for Decide {
@@ -171,7 +184,10 @@ impl Decider for Decide {
                 .map_err(|_| format!("{key} is not a valid value: {raw:?}"))
         };
         Ok(Config {
-            limits: Limits::configure(values)?,
+            limits: Limits {
+                handoff: u32::MAX,
+                ..Limits::configure(values)?
+            },
             min_age_ms: secs(MIN_AGE_KEY)?.saturating_mul(1000),
             cancel_wait_secs: secs(CANCEL_WAIT_KEY)?,
         })
@@ -194,12 +210,7 @@ impl Decider for Decide {
             Event::Woke => {
                 let repos = due(&carry.stranded, now);
                 if repos.is_empty() {
-                    effects.extend(
-                        carry
-                            .keep
-                            .look(now, Reading::Gap(0.0), &ROW, &cfg.limits)
-                            .effects,
-                    );
+                    carry.keep.look(now, Reading::Gap(0.0), &ROW, &cfg.limits);
                 } else {
                     effects.push(read(wire::STRANDED_READ, &StrandedAsk { repos }));
                     carry.asked_ms = now;
@@ -210,7 +221,7 @@ impl Decider for Decide {
                 let (reading, rerun) = judge(outcome, at, cfg.cancel_wait_secs);
                 let settled = reading == Reading::Gap(0.0);
                 let looked = carry.keep.look(at, reading, &ROW, &cfg.limits);
-                effects.extend(looked.effects);
+                effects.extend(without_incidents(looked.effects));
                 if let (Some(gap), Some(rerun)) = (looked.step_on, rerun) {
                     carry.keep.stepped(at, gap, &ROW, &cfg.limits);
                     effects.push(rerun);
@@ -222,11 +233,7 @@ impl Decider for Decide {
                         .retain(|key, due| !(read.contains(slug_of(key)) && *due <= at));
                 }
             }
-            Event::Answered { asked, outcome } => {
-                if hysteresis::is_raise(&asked.input) && !matches!(outcome, Outcome::Succeeded(_)) {
-                    carry.keep.handoff_refused();
-                }
-            }
+            Event::Answered { .. } => {}
         }
         let next_wake_ms = wake_at(&carry, now, &cfg.limits);
         Decision {
@@ -248,15 +255,18 @@ mod tests {
         incidents, limits, values, BACKSTOP_MS, GRACE_MS, HANDOFF,
     };
 
-    const MIN_AGE_MS: u64 = 600_000;
-
     fn config() -> Config {
         Config {
-            limits: limits(),
+            limits: Limits {
+                handoff: u32::MAX,
+                ..limits()
+            },
             min_age_ms: MIN_AGE_MS,
             cancel_wait_secs: 45,
         }
     }
+
+    const MIN_AGE_MS: u64 = 600_000;
 
     fn at(carried: &Carry, now: u64, event: &Event) -> Decision<Carry> {
         Decide.decide(&Input {
@@ -493,7 +503,7 @@ mod tests {
 
     #[test_id(t7xqgzy)]
     #[test]
-    fn a_source_reported_down_reruns_nothing_and_is_handed_on_past_the_grace() {
+    fn a_source_reported_down_reruns_nothing_and_raises_nothing_past_the_grace() {
         let (mut carried, mut now, mut raised) = (armed(0), 0, vec![]);
         while now <= GRACE_MS {
             let d = looked(&carried, now, &down());
@@ -502,19 +512,13 @@ mod tests {
             carried = d.carry;
             now += BACKSTOP_MS;
         }
-        assert_eq!(
-            raised,
-            [(
-                "reconciler:queue-stranded-runs".to_string(),
-                "reconciler row queue-stranded-runs: its reading has gone unanswered past grace"
-                    .to_string()
-            )]
-        );
+        assert!(raised.is_empty(), "{raised:?}");
     }
 
     #[test_id(tk1esyf)]
     #[test]
-    fn reruns_that_do_not_close_the_gap_are_handed_on_at_the_handoff_count() {
+    fn reruns_that_do_not_close_the_gap_go_on_at_their_backoff_past_the_old_handoff_count_and_raise_nothing(
+    ) {
         let (mut carried, mut now, mut reran, mut raised) = (armed(0), 0, 0, vec![]);
         while now <= 3_600_000 {
             let d = looked(&carried, now, &answer(&runs(1)));
@@ -523,14 +527,8 @@ mod tests {
             carried = d.carry;
             now += BACKSTOP_MS;
         }
-        assert_eq!(reran, HANDOFF as usize);
-        assert_eq!(
-            raised,
-            [(
-                "reconciler:queue-stranded-runs".to_string(),
-                "reconciler row queue-stranded-runs: its steps do not close the gap".to_string()
-            )]
-        );
+        assert!(reran > HANDOFF as usize, "{reran}");
+        assert!(raised.is_empty(), "{raised:?}");
     }
 
     #[test_id(t3asns5)]
