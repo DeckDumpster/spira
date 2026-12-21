@@ -293,6 +293,10 @@ pub fn sign_in_open(
             ))
 }
 
+/// The longest a start waits for the first usage reading of a tool, which it cannot be started
+/// without.
+const USAGE_FIRST_READING_WAIT: std::time::Duration = std::time::Duration::from_secs(25);
+
 /// The tools among `entries` whose account's usage is read, each with its call.
 pub fn usage_sources(
     entries: &[SignInEntry],
@@ -333,7 +337,7 @@ pub fn usage_source(
 }
 
 /// The sign-in a session takes of `entries`: `None` when there are none (the default Claude
-/// sign-in); one is used as is; of several, [`crate::account_pick::pick_with`] takes the open one with
+/// sign-in); [`crate::account_pick::pick_with`] takes the open one with
 /// the most room in sessions, less the builders running on it; with none able to carry one it is an
 /// `Err`. With `check`, the chosen one must hold its
 /// tool's sign-in, else an `Err` refusal: it never moves on to the next. `tools` asks a podman
@@ -365,7 +369,16 @@ pub fn sign_in_checked(
     };
     let usage = usage_sources(entries, spec);
     for src in usage.values() {
-        spira_config::tool_usage::refresh_detached(run, src.clone(), now);
+        let handle = spira_config::tool_usage::refresh_detached(run, src.clone(), now);
+        let current = spira_config::tool_usage::read(run, &src.tool).is_some_and(|t| {
+            [t.reading.five_hour, t.reading.seven_day]
+                .iter()
+                .flatten()
+                .any(|h| now < h.reset)
+        });
+        if !current {
+            spira_config::tool_usage::wait(handle, USAGE_FIRST_READING_WAIT);
+        }
     }
     let by_path = |d: &std::path::Path| entries.iter().find(|e| e.path == d).cloned();
     let picked = crate::account_pick::pick_with(
@@ -378,7 +391,12 @@ pub fn sign_in_checked(
                 _ => spira_config::claude_usage::read(run, d),
             },
             open: &open,
-            lasting: &|d| by_path(d).is_some_and(|e| !e.is_claude()),
+            lasting: &|_| true,
+            first_by_session: &|d| by_path(d).is_some_and(|e| e.is_claude()),
+            why_unknown: &|d| match by_path(d) {
+                Some(e) if !usage.contains_key(&e.tool) => "no usage_command configured",
+                _ => "no usage reading: the call failed, was unreadable, or has not answered yet",
+            },
             running: &|d| {
                 by_path(d).map_or(0, |e| crate::builder_load::running(run, &e.to_string()))
             },
@@ -391,13 +409,19 @@ pub fn sign_in_checked(
         },
         now,
     );
-    let Some(index) = picked.index else {
+    let no_room = || {
         let labels: Vec<std::path::PathBuf> =
             entries.iter().map(|e| e.to_string().into()).collect();
-        return Err(untyped(format!(
+        untyped(format!(
             "{rune}: no sign-in can carry a builder now — not starting a session. {}",
             picked.describe(&labels)
-        )));
+        ))
+    };
+    // A sole entry is checked for its sign-in first: that refusal says what to do.
+    let index = match (picked.index, entries.len()) {
+        (Some(i), _) => i,
+        (None, 1) => 0,
+        (None, _) => return Err(no_room()),
     };
     let entry = &entries[index];
     if crate::signed_out::is_out(default_pause, entry) {
@@ -432,6 +456,9 @@ pub fn sign_in_checked(
                 }
             })?;
         }
+        if picked.index.is_none() {
+            return Err(no_room());
+        }
         return Ok(Some(SignIn {
             dir,
             tool: None,
@@ -462,6 +489,9 @@ pub fn sign_in_checked(
             };
             untyped(format!("{rune}: persona.{rune}.sign_ins names {entry}, which holds no {name} sign-in ({why}) — not starting a session. Sign in once, with {name}'s own login: HOME={home} {program}; {off}"))
         })?;
+    }
+    if picked.index.is_none() {
+        return Err(no_room());
     }
     Ok(Some(SignIn {
         dir,

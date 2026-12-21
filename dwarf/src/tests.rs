@@ -2804,6 +2804,9 @@ pub(crate) mod verdict_run {
         );
     }
 
+    const USAGE_OK: &str = r#"usage_command = ["sh", "-c", "echo '{\"five_hour\":{\"utilization\":0.1,\"resets_at\":4102444800}}'"]
+"#;
+
     fn signed_in_dir(root: &Path) -> PathBuf {
         let dir = root.join("accounts/builder");
         std::fs::create_dir_all(&dir).unwrap();
@@ -3040,7 +3043,7 @@ pub(crate) mod verdict_run {
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join("auth"), "x").unwrap();
         let over = format!(
-            "[tool.a]\ncommand = [\"~/a\", \"acp\"]\nask_mode = \"ask\"\naddresses = [\"h.example:443\"]\n\
+            "[tool.a]\ncommand = [\"~/a\", \"acp\"]\n{USAGE_OK}ask_mode = \"ask\"\naddresses = [\"h.example:443\"]\n\
              [persona.builder]\nmodel = \"m\"\nsign_ins = \"a:{}\"\n",
             home.display()
         );
@@ -4379,7 +4382,7 @@ pub(crate) mod verdict_run {
     fn listing(entries: &[String]) -> String {
         let listed: Vec<String> = entries.iter().map(|e| format!("\"{e}\"")).collect();
         format!(
-            "[tool.stand]\ncommand = [\"~/stand\", \"acp\"]\n[persona.builder]\nmodel = \"claude-x\"\nsign_ins = [{}]\n",
+            "[tool.stand]\ncommand = [\"~/stand\", \"acp\"]\n{USAGE_OK}[persona.builder]\nmodel = \"claude-x\"\nsign_ins = [{}]\n",
             listed.join(", ")
         )
     }
@@ -4453,7 +4456,7 @@ pub(crate) mod verdict_run {
 
     #[test_id(tvbxp97)]
     #[test]
-    fn giving_out_a_session_never_waits_on_the_usage_call_and_a_failure_names_no_account() {
+    fn a_start_waits_for_the_first_usage_call_only_once_and_a_failure_names_no_account() {
         let root = testkit::TempDir::new("dwarf-signin-usage");
         let claude = signed_in_dir(root.path());
         let home = stand_home(root.path());
@@ -4492,7 +4495,7 @@ pub(crate) mod verdict_run {
             (1_000, "echo $HOME; exit 4", "call failed"),
         ] {
             testkit::write_exe(&script, &format!("#!/bin/sh\n{body}\n"));
-            assert!(at(t) < std::time::Duration::from_secs(1), "{body}");
+            assert!(at(t) < std::time::Duration::from_secs(20), "{body}");
             assert!(at(t + 1) < std::time::Duration::from_secs(1));
             let end = std::time::Instant::now() + std::time::Duration::from_secs(8);
             let failed = loop {
@@ -4526,9 +4529,9 @@ pub(crate) mod verdict_run {
         let root = testkit::TempDir::new("dwarf-signin-missing");
         let empty = root.path().join("empty");
         std::fs::create_dir_all(&empty).unwrap();
-        let over = "[tool.agy]\ncommand = [\"agy\", \"acp\"]\nhook = \"agy\"\n\
-                    [tool.codex]\ncommand = [\"~/bin/codex-acp\"]\nsigned_in = \"auth.json\"\n";
-        let spec = spec_over(root.path(), over);
+        let over = format!("[tool.agy]\ncommand = [\"agy\", \"acp\"]\nhook = \"agy\"\n{USAGE_OK}\
+                    [tool.codex]\ncommand = [\"~/bin/codex-acp\"]\nsigned_in = \"auth.json\"\n{USAGE_OK}");
+        let spec = spec_over(root.path(), &over);
         let run = root.path().join("run");
         for (entry, how) in [
             (
@@ -4580,7 +4583,7 @@ pub(crate) mod verdict_run {
         std::fs::create_dir_all(checkout.join(".git")).unwrap();
         let stand = format!("stand:{}", home.display());
         let chosen = |entries: &[String], left_out: &str, repo: &str, rejections: usize| {
-            // The Claude sign-in has no session of room, so the rune's own pick is the tool.
+            // The Claude sign-in has two sessions of room and the tool nine, so the rune's own pick is the tool.
             let over = format!(
                 "{}[repo.out]\npath = \"{}\"\nmode = \"queue.local\"\nbase = \"local/main\"\n",
                 listing(entries).replace(
@@ -4615,7 +4618,7 @@ pub(crate) mod verdict_run {
                 |r| {
                     let (now, full) = (
                         r.now(),
-                        serde_json::json!({"utilization": 0.995, "resetsAt": r.now() + 3600}),
+                        serde_json::json!({"utilization": 0.98, "resetsAt": r.now() + 3600}),
                     );
                     spira_config::claude_usage::record(
                         r.run_dir(),

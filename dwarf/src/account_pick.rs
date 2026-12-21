@@ -25,13 +25,12 @@ pub enum DirScore {
         room: f64,
         running: usize,
     },
-    /// A sign-in with no usage reading: it ranks below every one with measured room.
+    /// No current knowledge of the sign-in's quota: no builder is started on it.
     Unmeasured {
         running: usize,
+        why: &'static str,
     },
     Skipped(&'static str),
-    /// The only directory listed; nothing was read.
-    Sole,
 }
 
 impl DirScore {
@@ -64,11 +63,13 @@ impl Pick {
                         d.display()
                     )
                 }
-                DirScore::Unmeasured { running } => {
-                    format!("{} no usage reading, {running} running", d.display())
+                DirScore::Unmeasured { running, why } => {
+                    format!(
+                        "{} usage unknown, not used ({why}), {running} running",
+                        d.display()
+                    )
                 }
                 DirScore::Skipped(why) => format!("{} skipped ({why})", d.display()),
-                DirScore::Sole => format!("{} only", d.display()),
             })
             .collect();
         let head = match self.index {
@@ -80,10 +81,7 @@ impl Pick {
                             room - *running as f64
                         )
                     }
-                    DirScore::Unmeasured { .. } => {
-                        "no sign-in with a reading has room for a builder".to_string()
-                    }
-                    _ => "the only one listed".to_string(),
+                    _ => unreachable!("only a sign-in with room is picked"),
                 };
                 format!("signing in on {} ({why})", dirs[i].display())
             }
@@ -119,20 +117,19 @@ pub struct Basis<'a> {
     pub open: &'a dyn Fn(&Path) -> bool,
     /// A directory whose reading is used at any age until its window resets.
     pub lasting: &'a dyn Fn(&Path) -> bool,
+    /// A directory whose own sessions are the only source of its reading: with none yet it may
+    /// start one session, which makes the first.
+    pub first_by_session: &'a dyn Fn(&Path) -> bool,
+    /// Why a directory has no current reading.
+    pub why_unknown: &'a dyn Fn(&Path) -> &'static str,
     pub running: &'a dyn Fn(&Path) -> usize,
     pub use_of: &'a dyn Fn(&Path) -> Use,
 }
 
 /// The open sign-in with the most room left after its running builders; the first listed wins a
 /// tie. One with less than a session of room is not picked, so with none able to carry a builder
-/// the pick names none. A sign-in with no reading is picked only when none with room is.
+/// the pick names none. A sign-in with no current reading is never picked.
 pub fn pick_with(dirs: &[PathBuf], b: &Basis, now: i64) -> Pick {
-    if dirs.len() == 1 {
-        return Pick {
-            index: Some(0),
-            scores: vec![DirScore::Sole],
-        };
-    }
     let scores: Vec<DirScore> = dirs
         .iter()
         .map(|d| {
@@ -144,10 +141,13 @@ pub fn pick_with(dirs: &[PathBuf], b: &Basis, now: i64) -> Pick {
             let r = (b.reading)(d).unwrap_or_default();
             match room(&r, (b.use_of)(d), lasting, now) {
                 Some(room) => DirScore::Room { room, running },
-                None if lasting => DirScore::Unmeasured { running },
-                None => DirScore::Room {
+                None if (b.first_by_session)(d) => DirScore::Room {
                     room: 1.0 / (b.use_of)(d).five_hour,
                     running,
+                },
+                None => DirScore::Unmeasured {
+                    running,
+                    why: (b.why_unknown)(d),
                 },
             }
         })
@@ -160,19 +160,8 @@ pub fn pick_with(dirs: &[PathBuf], b: &Basis, now: i64) -> Pick {
             }
         }
     }
-    let unmeasured = || {
-        scores
-            .iter()
-            .enumerate()
-            .filter_map(|(i, s)| match s {
-                DirScore::Unmeasured { running } => Some((i, *running)),
-                _ => None,
-            })
-            .min_by_key(|(_, running)| *running)
-            .map(|(i, _)| i)
-    };
     Pick {
-        index: best.map(|(i, _)| i).or_else(unmeasured),
+        index: best.map(|(i, _)| i),
         scores,
     }
 }
@@ -190,6 +179,8 @@ pub fn pick(
             reading,
             open,
             lasting: &|_| false,
+            first_by_session: &|_| true,
+            why_unknown: &|_| "test",
             running: &|_| 0,
             use_of: &|_| Use {
                 five_hour: 0.1,
@@ -277,6 +268,8 @@ mod tests {
                 reading: &|d| by.get(d).copied().flatten(),
                 open: &|_| true,
                 lasting: &|d| named(d, lasting),
+                first_by_session: &|d| !named(d, lasting),
+                why_unknown: &|_| "test",
                 running: &|d| {
                     running
                         .iter()
@@ -432,6 +425,8 @@ mod tests {
                         reading: &rd,
                         open: &|_| true,
                         lasting: &|_| true,
+                        first_by_session: &|d| d == Path::new("acc/b"),
+                        why_unknown: &|_| "test",
                         running: &|_| 0,
                         use_of: &|_| Use {
                             five_hour: 0.1,
@@ -452,7 +447,11 @@ mod tests {
             );
         }
         let after = run(reset, &[]);
-        assert_eq!(after.index, Some(0), "its reset has come: the probe is due");
+        assert_eq!(
+            after.index,
+            Some(1),
+            "its reset has come but a tool's room is not known until the probe answers"
+        );
         assert!(matches!(after.scores[0], DirScore::Unmeasured { .. }));
     }
 
@@ -479,33 +478,25 @@ mod tests {
 
     #[test_id(tnu0001)]
     #[test]
-    fn a_tool_with_no_usage_reading_ranks_below_every_sign_in_with_room_but_is_not_infinite() {
+    fn a_tool_with_no_usage_reading_is_not_used_and_is_not_infinite() {
         let none = [
-            ("acc/a", Some(reading(ending(0.8, 1), None))),
-            ("acc/b", None),
-        ];
-        let p = pick_on(&none, &[], &["acc/b"], &[]);
-        assert_eq!(p.scores[1], DirScore::Unmeasured { running: 0 });
-        assert_eq!(
-            p.index,
-            Some(0),
-            "8 tenths used still has a session of room"
-        );
-        let spent = [
             ("acc/a", Some(reading(ending(0.95, 1), None))),
             ("acc/b", None),
         ];
+        let p = pick_on(&none, &[], &["acc/b"], &[]);
+        assert!(matches!(
+            p.scores[1],
+            DirScore::Unmeasured { running: 0, .. }
+        ));
         assert_eq!(
-            pick_on(&spent, &[], &["acc/b"], &[]).index,
-            Some(1),
-            "picked only when no sign-in with a reading can carry a builder"
+            p.index, None,
+            "never the fallback when nothing else is open"
         );
-        let two = [("acc/a", None), ("acc/b", None)];
-        assert_eq!(
-            pick_on(&two, &[("acc/a", 2)], &["acc/a", "acc/b"], &[]).index,
-            Some(1),
-            "among unmeasured ones the fewer running"
-        );
+        let room = [
+            ("acc/a", Some(reading(ending(0.8, 1), None))),
+            ("acc/b", None),
+        ];
+        assert_eq!(pick_on(&room, &[], &["acc/b"], &[]).index, Some(0));
     }
 
     #[test_id(t06pzi5)]
@@ -534,22 +525,34 @@ mod tests {
         assert_eq!(p.index, Some(1));
     }
 
-    #[test_id(tudrpzw)]
+    #[test_id(t4sole7)]
     #[test]
-    fn a_one_element_list_returns_it_and_reads_nothing() {
-        let p = pick(
+    fn a_sole_tool_with_no_usage_reading_is_not_picked_but_a_sole_idle_claude_sign_in_is() {
+        let tool = pick_on(&[("acc/a", None)], &[], &["acc/a"], &[]);
+        assert_eq!(tool.index, None);
+        assert!(matches!(tool.scores[0], DirScore::Unmeasured { .. }));
+        assert!(tool
+            .describe(&dirs()[..1])
+            .contains("usage unknown, not used (test)"));
+        let idle = reading(ending(0.3, 4), None);
+        let by: BTreeMap<PathBuf, Reading> = [(PathBuf::from("acc/a"), idle)].into();
+        let p = pick_with(
             &dirs()[..1],
-            &|_| panic!("read a reading"),
-            &|_| panic!("asked whether open"),
-            NOW,
+            &Basis {
+                reading: &|d| by.get(d).copied(),
+                open: &|_| true,
+                lasting: &|_| true,
+                first_by_session: &|_| true,
+                why_unknown: &|_| "test",
+                running: &|_| 0,
+                use_of: &|_| Use {
+                    five_hour: 0.1,
+                    seven_day: 0.01,
+                },
+            },
+            NOW + 3600,
         );
-        assert_eq!(
-            p,
-            Pick {
-                index: Some(0),
-                scores: vec![DirScore::Sole]
-            }
-        );
+        assert_eq!(p.index, Some(0), "an idle reading holds until its reset");
     }
 
     #[test_id(t2wwbxb)]
@@ -575,7 +578,7 @@ mod tests {
         );
         assert_eq!(
             p.describe(&dirs()),
-            "ACCOUNT: signing in on acc/b (6.0 sessions free of 8.0 less 2 running, the most) — acc/a 5.0 sessions of room, 0 running; acc/b 8.0 sessions of room, 2 running; acc/c no usage reading, 0 running"
+            "ACCOUNT: signing in on acc/b (6.0 sessions free of 8.0 less 2 running, the most) — acc/a 5.0 sessions of room, 0 running; acc/b 8.0 sessions of room, 2 running; acc/c usage unknown, not used (test), 0 running"
         );
     }
 }
