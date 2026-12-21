@@ -3,6 +3,7 @@
 //! (suite runs) or `RoundOps` (git, the bead store, incidents), so the whole path runs against
 //! fakes in tests.
 
+use lifecycle::mending::mender_said;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::buildattr;
@@ -1059,8 +1060,9 @@ fn judge_reds<R: RoundRunner, O: RoundOps>(
             let what = match said.lapsed() {
                 Some(lapse) => format!("{name} red: {lapse}"),
                 None => format!(
-                    "{name} red: its mender said {:?}: {}",
-                    said.outcome, said.diagnosis
+                    "{name} red: {}: {}",
+                    mender_said(&format!("{:?}", said.outcome)),
+                    said.diagnosis
                 ),
             };
             if said.outcome != Said::Unreached {

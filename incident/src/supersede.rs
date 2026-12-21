@@ -8,10 +8,15 @@ pub fn red_ref_prefix(repo: &str) -> String {
     format!("basefail-local:{repo}:")
 }
 
+/// Put on an item by any filing that carries a flaky verdict: a recurrence keeps the original text.
+pub const FLAKY_LABEL: &str = "mender-flaky";
+
 /// Whether a round-red item's text carries a flaky mender verdict (direct or deadline-settled).
 pub fn mender_said_flaky(text: &str) -> bool {
-    text.contains("red: its mender said Flaky")
-        || text.contains("red: settled at its deadline on the mender's provisional flaky")
+    use lifecycle::mending::{mender_said, settled_at_deadline};
+    [mender_said("Flaky"), settled_at_deadline("flaky")]
+        .iter()
+        .any(|said| text.contains(&format!("red: {said}")))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,8 +28,8 @@ pub struct OpenRed {
     pub last_seen: Option<i64>,
     /// A builder holds a live claim (`WORKING` on its lifecycle row).
     pub claimed: bool,
-    /// Filed from a round red whose mender judged it flaky.
-    pub flaky: bool,
+    /// Filed from a round red whose mender judged it flaky; `None` if that cannot be read.
+    pub flaky: Option<bool>,
 }
 
 pub trait Superseder {
@@ -83,11 +88,13 @@ pub fn supersede(
             Some((b, suites))
         })
         .map(|(b, suites)| {
-            if b.flaky {
-                return Outcome::Kept {
-                    id: b.id,
-                    why: "mender judged it flaky",
-                };
+            let held = match b.flaky {
+                Some(true) => Some("mender judged it flaky"),
+                None => Some("its mender's verdict cannot be read"),
+                Some(false) => None,
+            };
+            if let Some(why) = held {
+                return Outcome::Kept { id: b.id, why };
             }
             if b.claimed {
                 return Outcome::Kept {
@@ -166,21 +173,26 @@ impl Superseder for RealSuperseder<'_> {
                         .external_ref
                         .as_deref()
                         .is_some_and(|r| r.starts_with("basefail-local:"));
-                    let mut flaky = [
-                        bead.get("title").and_then(|v| v.as_str()),
-                        row.external_ref.as_deref(),
-                        bead.get("description").and_then(|v| v.as_str()),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .any(mender_said_flaky);
-                    if is_local_red && !claimed && !flaky && bead.get("description").is_none() {
-                        let shown = self.bd.show_checked(&row.id)?;
-                        flaky = shown
-                            .get("description")
-                            .and_then(|v| v.as_str())
-                            .is_some_and(mender_said_flaky);
-                    }
+                    let said = row.labels.iter().any(|l| l == FLAKY_LABEL)
+                        || [
+                            bead.get("title").and_then(|v| v.as_str()),
+                            row.external_ref.as_deref(),
+                            bead.get("description").and_then(|v| v.as_str()),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .any(mender_said_flaky);
+                    let flaky =
+                        if said || !is_local_red || claimed || bead.get("description").is_some() {
+                            Some(said)
+                        } else {
+                            self.bd.show_checked(&row.id).ok().map(|shown| {
+                                shown
+                                    .get("description")
+                                    .and_then(|v| v.as_str())
+                                    .is_some_and(mender_said_flaky)
+                            })
+                        };
                     Ok(OpenRed {
                         id: row.id,
                         external_ref: row.external_ref,
@@ -262,7 +274,7 @@ mod tests {
             external_ref: Some(format!("basefail-local:{repo}:{suite}:local-tier:1234abcd")),
             last_seen,
             claimed: false,
-            flaky: false,
+            flaky: Some(false),
         }
     }
 
@@ -318,7 +330,7 @@ mod tests {
             external_ref: Some("land-deploy-fault:fx:abc".into()),
             last_seen: Some(1),
             claimed: false,
-            flaky: false,
+            flaky: Some(false),
         };
         let f = Fake::of(vec![
             other,
@@ -421,19 +433,19 @@ mod tests {
         assert!(!mender_said_flaky(unsure_mentioning_flaky));
 
         let with_cause = OpenRed {
-            flaky: mender_said_flaky(named_cause),
+            flaky: Some(mender_said_flaky(named_cause)),
             ..red("sp-flaky-cause", "fx", "unit-tests", Some(100))
         };
         let without_cause = OpenRed {
-            flaky: mender_said_flaky(bare_flaky),
+            flaky: Some(mender_said_flaky(bare_flaky)),
             ..red("sp-flaky-bare", "fx", "unit-tests", Some(100))
         };
         let provisional = OpenRed {
-            flaky: mender_said_flaky(&provisional_flaky),
+            flaky: Some(mender_said_flaky(&provisional_flaky)),
             ..red("sp-flaky-prov", "fx", "unit-tests", Some(100))
         };
         let unsure = OpenRed {
-            flaky: mender_said_flaky(unsure_mentioning_flaky),
+            flaky: Some(mender_said_flaky(unsure_mentioning_flaky)),
             ..red("sp-unsure", "fx", "unit-tests", Some(100))
         };
         let f = Fake::of(vec![with_cause, without_cause, provisional, unsure]);
@@ -474,7 +486,7 @@ mod tests {
         held.claimed = true;
         let mut held_flaky = red("sp-held-flaky", "fx", "t2.sh", Some(100));
         held_flaky.claimed = true;
-        held_flaky.flaky = true;
+        held_flaky.flaky = Some(true);
 
         let f = Fake::of(vec![held.clone(), held_flaky.clone()]);
         let out = supersede(&f, "fx", "round-8", "deadbeef", 300).unwrap();
@@ -600,10 +612,10 @@ mod tests {
         };
         let open = s.open_incidents().unwrap();
         let by = |id: &str| open.iter().find(|r| r.id == id).unwrap().clone();
-        assert!(by("sp-working").claimed && !by("sp-working").flaky);
-        assert!(!by("sp-flaky-title").claimed && by("sp-flaky-title").flaky);
-        assert!(!by("sp-flaky-body").claimed && by("sp-flaky-body").flaky);
-        assert!(!by("sp-plain").claimed && !by("sp-plain").flaky);
+        assert!(by("sp-working").claimed && by("sp-working").flaky == Some(false));
+        assert!(!by("sp-flaky-title").claimed && by("sp-flaky-title").flaky == Some(true));
+        assert!(!by("sp-flaky-body").claimed && by("sp-flaky-body").flaky == Some(true));
+        assert!(!by("sp-plain").claimed && by("sp-plain").flaky == Some(false));
 
         // `content show` was only called for the unclaimed local reds whose title did not already say flaky.
         let shown: Vec<String> = fake

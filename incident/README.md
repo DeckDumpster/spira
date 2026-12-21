@@ -158,7 +158,7 @@ clears them.
 incidents whose last filing (creation or recurrence stamp; a claim or note is not one) is not later than the
 landing is closed, and is snoozed out of the claim offer first so a refused close leaves it unoffered —
 except any round-red item whose mender judged it flaky (which stays open across green rounds until finished
-or closed) or that a builder currently holds (`WORKING`, left untouched with neither a drop nor a hold; once
+or closed; a filing that carries the verdict, first or repeat, labels the item `mender-flaky`) or that a builder currently holds (`WORKING`, left untouched with neither a drop nor a hold; once
 its claim is gone, a later green round treats it like any other item).
 
 ### The alarms pass
