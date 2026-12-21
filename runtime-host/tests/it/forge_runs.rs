@@ -1,5 +1,5 @@
-//! A finished dispatched run, from a signed delivery (live or replayed from the delivery log) to
-//! the retained `run/<repo>/<workflow>` value on a real broker.
+//! A finished run, from a signed delivery (live or replayed from the delivery log) to the retained
+//! `run/<repo>/<workflow>` value on a real broker and the tier times pushed to a metrics store.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
@@ -36,6 +36,10 @@ struct Forge {
     annotations: Mutex<BTreeMap<u64, Value>>,
     logs: Mutex<BTreeMap<u64, String>>,
     tags: Mutex<BTreeSet<String>>,
+    /// The `ci-timings` zip of a run, by run id, which is its artifact id too.
+    zips: Mutex<BTreeMap<u64, Vec<u8>>>,
+    /// Workflow texts by path.
+    files: Mutex<BTreeMap<String, String>>,
     unreadable: Mutex<BTreeSet<&'static str>>,
     failing: AtomicUsize,
     /// Told the id of each read.
@@ -69,6 +73,21 @@ impl RunReader for Forge {
 
     fn is_tag(&self, _: &str, name: &str) -> Result<bool, String> {
         Ok(self.tags.lock().unwrap().contains(name))
+    }
+
+    fn artifacts(&self, _: &str, run: u64, name: &str) -> Result<Value, String> {
+        let held = self.zips.lock().unwrap().contains_key(&run);
+        let listed = held.then(|| json!({"id": run, "name": name, "expired": false}));
+        Ok(json!({"artifacts": listed.into_iter().collect::<Vec<_>>()}))
+    }
+
+    fn download(&self, _: &str, artifact: u64) -> Result<Vec<u8>, String> {
+        let zip = self.zips.lock().unwrap().get(&artifact).cloned();
+        zip.ok_or_else(|| "status code 404".into())
+    }
+
+    fn file(&self, _: &str, path: &str, _: &str) -> Result<Option<String>, String> {
+        Ok(self.files.lock().unwrap().get(path).cloned())
     }
 
     fn run(&self, slug: &str, run: u64) -> Result<Value, String> {
@@ -136,6 +155,7 @@ struct Rig {
     counts: Arc<Counts>,
     woken: Arc<Mutex<Vec<String>>>,
     funnel: Handles,
+    metrics: Option<Metrics>,
 }
 
 impl Rig {
@@ -150,6 +170,7 @@ impl Rig {
             counts: Arc::default(),
             woken: Arc::default(),
             funnel: Handles::default(),
+            metrics: None,
         }
     }
 
@@ -201,6 +222,7 @@ impl Rig {
                 ("acme/gadgets".into(), "gadgets".into()),
             ]),
             dial: Some(self.dial()),
+            metrics_endpoint: self.metrics.as_ref().map(|m| m.endpoint.clone()),
         };
         let mut hook = ForgeHook::configured(&cfg, admit, clock.clone()).unwrap();
         Arc::get_mut(&mut hook.runs).unwrap().reader = self.forge.clone();
@@ -1107,4 +1129,145 @@ fn a_release_run_the_forge_cannot_be_read_for_stays_owed_and_is_published_once_o
     let event = only(said_until(&mut sub, 130), "release-run/widgets/gate.yml");
     assert_eq!(event["error"], "cut refused");
     assert_eq!(rig.counts.of(Reason::RunUnread), 1);
+}
+
+// ---- tier times ----
+
+/// A metrics store that answers every push and hands on its body.
+struct Metrics {
+    endpoint: String,
+    pushes: mpsc::Receiver<Vec<u8>>,
+}
+
+impl Metrics {
+    fn up() -> Metrics {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = listener.local_addr().unwrap().to_string();
+        let (tx, pushes) = mpsc::channel();
+        std::thread::spawn(move || {
+            for mut c in listener.incoming().flatten() {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                loop {
+                    let n = c.read(&mut chunk).unwrap();
+                    buf.extend_from_slice(&chunk[..n]);
+                    let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
+                        continue;
+                    };
+                    let head = String::from_utf8_lossy(&buf[..i]).to_lowercase();
+                    let length = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:"))
+                        .map_or(0, |v| v.trim().parse::<usize>().unwrap());
+                    if buf.len() >= i + 4 + length {
+                        let _ = tx.send(buf.split_off(i + 4));
+                        break;
+                    }
+                }
+                c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .unwrap();
+            }
+        });
+        Metrics { endpoint, pushes }
+    }
+
+    fn next(&self) -> String {
+        let body = self.pushes.recv_timeout(FAILSAFE).unwrap();
+        String::from_utf8_lossy(&body).into_owned()
+    }
+}
+
+/// A zip holding `text` as the deflated member `name`, its sizes only in the central directory, as
+/// a streamed upload leaves them.
+fn zipped(name: &str, text: &str) -> Vec<u8> {
+    let packed = miniz_oxide::deflate::compress_to_vec(text.as_bytes(), 6);
+    let size = (packed.len() as u32).to_le_bytes();
+    let (whole, len) = ((text.len() as u32).to_le_bytes(), name.len() as u16);
+    let mut zip = b"PK\x03\x04".to_vec();
+    zip.extend([20, 0, 8, 0, 8, 0]);
+    zip.extend([0; 16]);
+    zip.extend(len.to_le_bytes());
+    zip.extend([0; 2]);
+    zip.extend(name.as_bytes());
+    zip.extend(&packed);
+    let central = zip.len() as u32;
+    zip.extend(b"PK\x01\x02");
+    zip.extend([20, 0, 20, 0, 8, 0, 8, 0]);
+    zip.extend([0; 8]);
+    zip.extend([size, whole].concat());
+    zip.extend(len.to_le_bytes());
+    zip.extend([0; 16]);
+    zip.extend(name.as_bytes());
+    zip.extend(b"PK\x05\x06");
+    zip.extend([0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0]);
+    zip.extend(central.to_le_bytes());
+    zip.extend([0; 2]);
+    zip
+}
+
+const UPLOADS: &str =
+    "steps:\n  - uses: actions/upload-artifact@v4\n    with:\n      name: ci-timings\n";
+
+impl Rig {
+    fn timed() -> Rig {
+        let mut rig = Rig::new();
+        rig.metrics = Some(Metrics::up());
+        let mut files = rig.forge.files.lock().unwrap();
+        files.insert(".github/workflows/ci.yml".into(), UPLOADS.into());
+        files.insert(".github/workflows/deploy.yml".into(), "steps: []\n".into());
+        drop(files);
+        rig
+    }
+
+    fn pushed(&self) -> String {
+        self.metrics.as_ref().unwrap().next()
+    }
+}
+
+#[test_id(t6q2m9x)]
+#[test]
+fn a_red_pull_request_run_pushes_each_tier_with_its_own_outcome_and_publishes_no_topic() {
+    let rig = Rig::timed();
+    rig.forge_holds(run(61, "pull_request", "ci.yml", 1));
+    let lines = "{\"tier\":\"lint\",\"outcome\":\"pass\",\"seconds\":12}\n\
+                 {\"tier\":\"unit\",\"outcome\":\"fail\",\"seconds\":340}\n";
+    let zip = zipped("tiers.jsonl", lines);
+    rig.forge.zips.lock().unwrap().insert(61, zip);
+    let (_rt, addr) = rig.serve();
+
+    rig.deliver_run(addr, "acme/widgets", 61, "pull_request");
+
+    let body = rig.pushed();
+    for word in [
+        "spira_ci_tier_seconds",
+        "widgets",
+        "ci.yml",
+        "lint",
+        "pass",
+        "unit",
+        "fail",
+    ] {
+        assert!(body.contains(word), "{word}: {body}");
+    }
+    assert!(!body.contains("spira_ci_timings_missing"), "{body}");
+    assert!(rig.held().is_empty());
+}
+
+#[test_id(t3h8v4k)]
+#[test]
+fn a_run_with_no_artifact_is_missing_only_where_its_workflow_uploads_one() {
+    let rig = Rig::timed();
+    rig.forge_holds(run(62, "workflow_dispatch", "deploy.yml", 1));
+    rig.forge_holds(run(63, "pull_request", "ci.yml", 2));
+    let (_rt, addr) = rig.serve();
+
+    rig.deliver_run(addr, "acme/widgets", 62, "workflow_dispatch");
+    rig.deliver_run(addr, "acme/widgets", 63, "pull_request");
+
+    let body = rig.pushed();
+    assert!(
+        body.contains("spira_ci_timings_missing") && body.contains("ci.yml"),
+        "{body}"
+    );
+    assert!(!body.contains("deploy.yml"), "{body}");
 }

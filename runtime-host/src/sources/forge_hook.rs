@@ -1,7 +1,7 @@
 //! The `forge.changed` source: an HTTP listener on a loopback port that takes GitHub App webhook
 //! deliveries on `/github`, reduces each verified one to `{repository, kind, number}` and submits it
 //! as one journaled event. A delivery is a wake, never a message: the rest of the payload is dropped.
-//! A dispatched run's finish is instead read from the forge and published ([`forge_runs`](super::forge_runs)).
+//! A run's finish is instead read from the forge ([`forge_runs`](super::forge_runs)).
 
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::future::Future;
@@ -23,7 +23,7 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use super::forge_catchup::{CatchUp, GithubLog, Handles, Problem, Scan, Step, MAX_PAGES};
-use super::forge_runs::{GithubRuns, Owed, Runs, DELIVERY, DISPATCH, PUSH};
+use super::forge_runs::{GithubRuns, Owed, Runs, DELIVERY};
 use crate::dial::Dial;
 
 pub const NAME: &str = "forge.changed";
@@ -229,7 +229,7 @@ fn decode_hex(s: &str) -> Option<Vec<u8>> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Reduced {
     Change(ForgeChanged),
-    /// A dispatched run of `repository` finished.
+    /// A run of `repository` finished.
     Run {
         repository: String,
         run: u64,
@@ -251,9 +251,7 @@ pub fn reduce(event: &str, body: &[u8]) -> Result<Reduced, Reason> {
             .ok_or(Reason::Malformed)
     };
     if event == DELIVERY {
-        if v["action"] != "completed"
-            || ![DISPATCH, PUSH].contains(&v["workflow_run"]["event"].as_str().unwrap_or_default())
-        {
+        if v["action"] != "completed" {
             return Ok(Reduced::Dropped(Reason::Kind));
         }
         return Ok(Reduced::Run {
@@ -511,6 +509,8 @@ pub struct Admit {
     pub names: BTreeMap<String, String>,
     /// How the `run/` topics reach the broker; none publishes nothing.
     pub dial: Option<Dial>,
+    /// Where tier times are pushed; none reads no artifact.
+    pub metrics_endpoint: Option<String>,
 }
 
 /// The repositories a delivery may be about.
@@ -934,6 +934,7 @@ impl ForgeHook {
             counts,
             names,
             dial,
+            metrics_endpoint,
         } = admit;
         let num = |k: &str| -> Result<u64, String> {
             cfg(k)?
@@ -956,6 +957,7 @@ impl ForgeHook {
             Arc::new(GithubRuns { api: api.clone() }),
             dial,
             names,
+            metrics_endpoint.as_deref(),
             run_dir.clone(),
         ));
         let log = GithubLog {
@@ -1087,6 +1089,7 @@ impl Source for ForgeHook {
 mod tests {
     use super::*;
     use crate::sources::forge_catchup::{DeliveryLog, Entry, Page};
+    use crate::sources::forge_runs::PUSH;
     use ports::VirtualClock;
 
     const BODY: &[u8] = br#"{"repository":{"full_name":"acme/widgets"}}"#;
@@ -1146,6 +1149,7 @@ mod tests {
             Arc::new(GithubRuns { api: String::new() }),
             None,
             [("acme/widgets".to_string(), "widgets".to_string())].into(),
+            None,
             run_dir.clone(),
         ));
         let ctx = Arc::new(Ctx {

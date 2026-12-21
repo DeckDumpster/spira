@@ -28,6 +28,7 @@ pub mod forge_catchup;
 pub mod forge_hook;
 pub mod forge_release;
 pub mod forge_runs;
+pub mod forge_timings;
 pub mod funnel;
 pub mod mail;
 pub mod margin_changed;

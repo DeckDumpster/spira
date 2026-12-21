@@ -1,19 +1,23 @@
-//! The `run/<repo>/<workflow>` topics: each workflow's latest finished `workflow_dispatch` run,
-//! read from the forge after its delivery and retained. Read on demand; nothing is woken by it.
+//! Each finished run, read from the forge after its delivery: its tier times pushed to the metrics
+//! store ([`forge_timings`](super::forge_timings)), and a workflow's latest `workflow_dispatch`
+//! run retained on `run/<repo>/<workflow>`. Nothing is woken by it.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use base64::Engine as _;
 use runtime::sources::on_pool;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use spira_otel::metrics::MetricsSink;
 use tokio::sync::Notify;
 use tokio::time::timeout;
 
 use super::forge_hook::{Counts, Reason, NAME};
 use super::forge_release;
+use super::forge_timings;
 use crate::dial::Dial;
 use crate::resident_topics::ResidentTopics;
 
@@ -23,7 +27,7 @@ pub const DISPATCH: &str = "workflow_dispatch";
 pub const PUSH: &str = "push";
 
 /// Finished runs owed to the broker that are kept; the oldest goes first.
-const OWED_CAP: usize = 32;
+const OWED_CAP: usize = 128;
 const DEADLINE: Duration = Duration::from_secs(5);
 
 /// What the forge answers about one run of a repository. Blocking.
@@ -37,6 +41,12 @@ pub trait RunReader: Send + Sync {
     fn log(&self, slug: &str, job: u64) -> Result<String, String>;
     /// Whether `name` is a tag of the repository.
     fn is_tag(&self, slug: &str, name: &str) -> Result<bool, String>;
+    /// The run's artifacts called `name`, as `{artifacts: [...]}`.
+    fn artifacts(&self, slug: &str, run: u64, name: &str) -> Result<Value, String>;
+    /// The zip of one artifact.
+    fn download(&self, slug: &str, artifact: u64) -> Result<Vec<u8>, String>;
+    /// The text of the file at `path` as of `sha`; `None` when there is no such file.
+    fn file(&self, slug: &str, path: &str, sha: &str) -> Result<Option<String>, String>;
 }
 
 /// The forge's REST API under the App installation token.
@@ -96,6 +106,42 @@ impl RunReader for GithubRuns {
             404 => Ok(false),
             other => Err(format!("{route}: status code {other}")),
         }
+    }
+
+    fn artifacts(&self, slug: &str, run: u64, name: &str) -> Result<Value, String> {
+        self.json(&format!(
+            // not a path: a GitHub API route
+            "repos/{slug}/actions/runs/{run}/artifacts?name={name}&per_page=100"
+        ))
+    }
+
+    fn download(&self, slug: &str, artifact: u64) -> Result<Vec<u8>, String> {
+        let route = format!("repos/{slug}/actions/artifacts/{artifact}/zip"); // not a path: a GitHub API route
+        let (status, body) = self.get(&route)?;
+        if status != 200 {
+            return Err(format!("{route}: status code {status}"));
+        }
+        Ok(body)
+    }
+
+    fn file(&self, slug: &str, path: &str, sha: &str) -> Result<Option<String>, String> {
+        let route = format!("repos/{slug}/contents/{path}?ref={sha}"); // not a path: a GitHub API route
+        let (status, body) = self.get(&route)?;
+        match status {
+            200 => {}
+            404 => return Ok(None),
+            other => return Err(format!("{route}: status code {other}")),
+        }
+        let answer: Value = serde_json::from_slice(&body).map_err(|e| format!("{route}: {e}"))?;
+        let packed: String = answer["content"]
+            .as_str()
+            .ok_or_else(|| format!("{route}: no content"))?
+            .split_whitespace()
+            .collect();
+        let text = base64::engine::general_purpose::STANDARD
+            .decode(packed)
+            .map_err(|e| format!("{route}: {e}"))?;
+        Ok(Some(String::from_utf8_lossy(&text).into_owned()))
     }
 }
 
@@ -179,6 +225,8 @@ pub struct Runs {
     pub dial: Option<Dial>,
     /// Lowercase forge slug to the registered repository's name.
     pub names: BTreeMap<String, String>,
+    /// `None`: no artifact is read.
+    metrics: Option<MetricsSink>,
     run_dir: PathBuf,
     writing: Mutex<()>,
     publisher: Mutex<Option<ResidentTopics>>,
@@ -190,12 +238,16 @@ impl Runs {
         reader: Arc<dyn RunReader>,
         dial: Option<Dial>,
         names: BTreeMap<String, String>,
+        metrics_endpoint: Option<&str>,
         run_dir: PathBuf,
     ) -> Self {
         Runs {
             reader,
             dial,
             names,
+            metrics: metrics_endpoint
+                .filter(|e| !e.trim().is_empty())
+                .map(|e| MetricsSink::for_component(Some(e), "spira-runtime")),
             run_dir,
             writing: Mutex::new(()),
             publisher: Mutex::new(None),
@@ -362,6 +414,20 @@ impl Runs {
         Ok(dropped)
     }
 
+    /// Pushes the run's tier times, and says whether it had anything to push. Blocking.
+    fn push_timings(&self, slug: &str, name: &str, run: &Value) -> Result<bool, String> {
+        let Some(sink) = &self.metrics else {
+            return Ok(false);
+        };
+        let samples = forge_timings::samples(self.reader.as_ref(), slug, name, run)?;
+        if samples.is_empty() {
+            return Ok(false);
+        }
+        sink.try_push_series(&samples)
+            .map_err(|e| format!("tier times not pushed: {e}"))?;
+        Ok(true)
+    }
+
     /// Tries each owed run once. What cannot be read or published stays owed and is counted.
     async fn pass(self: &Arc<Self>, counts: &Counts) {
         let runs = self.clone();
@@ -396,11 +462,13 @@ impl Runs {
                     .await
                     .map_err(|_| "the forge did not answer within its deadline".to_string())?
                     .map_err(|e| e.to_string())??;
-                match finish(&run)? {
+                let finish = finish(&run)?.map(Arc::new);
+                let run = Arc::new(run);
+                let published = match finish {
                     None => Some(Reason::Kind),
                     Some(f) => {
-                        let (runs, name, f) = (self.clone(), name.clone(), Arc::new(f));
-                        let (slug, run) = (owed.repository.clone(), Arc::new(run));
+                        let (runs, name, run) = (self.clone(), name.clone(), run.clone());
+                        let slug = owed.repository.clone();
                         on_pool(
                             "forge run publish",
                             Arc::new(move || runs.publish_finish(&slug, &name, &f, &run)),
@@ -408,7 +476,15 @@ impl Runs {
                         .await
                         .map_err(|e| e.to_string())??
                     }
-                }
+                };
+                let (runs, name, slug) = (self.clone(), name.clone(), owed.repository.clone());
+                let timed = on_pool(
+                    "forge run timings",
+                    Arc::new(move || runs.push_timings(&slug, &name, &run)),
+                )
+                .await
+                .map_err(|e| e.to_string())??;
+                published.filter(|_| !timed)
             }
         };
         if let Some(dropped) = finished {

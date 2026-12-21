@@ -108,6 +108,78 @@
       ]
     },
     {
+      "id": 8,
+      "type": "timeseries",
+      "title": "tier wall seconds by tier",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_VM}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 24,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "drawStyle": "points",
+            "pointSize": 6
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VM}"
+          },
+          "expr": "max_over_time(spira_ci_tier_seconds{repo=~\"$repo\"}[$__interval])",
+          "legendFormat": "{{tier}} {{outcome}} ({{repo}} {{workflow}})",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "CI runs with no timings artifact",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_VM}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 24,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "points",
+            "pointSize": 6
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VM}"
+          },
+          "expr": "sum by (repo, workflow) (sum_over_time(spira_ci_timings_missing{repo=~\"$repo\"}[$__interval]))",
+          "legendFormat": "{{repo}} {{workflow}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
       "id": 3,
       "type": "timeseries",
       "title": "queue time p90 by repo",
@@ -117,7 +189,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 8,
+        "y": 24,
         "w": 12,
         "h": 8
       },
@@ -149,7 +221,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 8,
+        "y": 24,
         "w": 12,
         "h": 8
       },
@@ -181,7 +253,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 16,
+        "y": 32,
         "w": 12,
         "h": 8
       },
@@ -213,7 +285,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 16,
+        "y": 32,
         "w": 12,
         "h": 8
       },
@@ -245,7 +317,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 24,
+        "y": 40,
         "w": 24,
         "h": 8
       },

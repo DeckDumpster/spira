@@ -198,10 +198,15 @@ Rows outside the six that make a GitHub read from the clock. `reconciler` declar
 
 `deploy.verdict` is outside the six but reads GitHub from no clock. It is woken by the `push` and `check` kinds of `forge.changed` and by the one time it arms for a queued commit's `SPIRA_PR_DEPLOY_GIVEUP`. A check delivery is a `check_suite` completed delivery, and GitHub Actions opens one check suite per workflow run, so it announces both a `deploy.yml` run and the scheduled acceptance run finishing. Its calls are counted under `deploy.verdict` by the forge spend report. A forge read it makes is `actions/workflows/deploy.yml/runs?head_sha=`, `actions/workflows/acceptance-daily.yml/runs?branch=main&status=completed&per_page=1`, and `actions/runs/{id}/jobs` and `check-runs/{id}/annotations` for failure lines.
 
-## The one read that publishes
+## The reads of a finished run
 
-A `workflow_run` completed delivery for a run whose event is `workflow_dispatch` or `push` wakes no
-task. The `forge.changed` source reads `GET /repos/{slug}/actions/runs/{id}`. A dispatched run's
+A `workflow_run` completed delivery, whatever started the run, wakes no task. The `forge.changed`
+source reads `GET /repos/{slug}/actions/runs/{id}`, then the run's tier times: the `tiers.jsonl` of
+its `ci-timings` artifact (`actions/runs/{id}/artifacts`, `actions/artifacts/{id}/zip`), pushed to
+the metrics store as `spira_ci_tier_seconds{repo,workflow,tier,outcome}` at the run's finish time.
+A run with no artifact, or none with a tier line, is pushed as `spira_ci_timings_missing` when its
+workflow file (`contents/{path}?ref={sha}`) has a `name: ci-timings` line, and as nothing
+otherwise. An upload made only by a composite or reusable workflow is not seen by that line. A dispatched run's
 answer is retained on `run/<repo>/<workflow>`, for whoever subscribes (`spira-sub add 'run/<repo>/+'`).
 
 A run that is a release run is also retained, with what went wrong, on `release-run/<repo>/<workflow>`,
