@@ -666,6 +666,18 @@ pub fn priority_note(actor: &str, old: Option<i64>, new: i64, reason: Option<&st
     note
 }
 
+/// The metadata key naming who gave an item's priority; a cover sheet never changes one that has it.
+pub const PRIORITY_GIVEN_KEY: &str = "priority_given_by";
+
+/// Whether an item's priority was given by a person or the Concierge, so a sheet leaves it be.
+pub fn priority_given(shown: &str, metadata: &serde_json::Map<String, serde_json::Value>) -> bool {
+    metadata
+        .get(PRIORITY_GIVEN_KEY)
+        .and_then(|v| v.as_str())
+        .is_some_and(|who| !who.is_empty())
+        || priority_amended(shown)
+}
+
 /// Whether a bead's shown text carries a priority note `amend` wrote: its priority was set by hand.
 pub fn priority_amended(shown: &str) -> bool {
     shown.lines().any(|l| {
@@ -1175,6 +1187,20 @@ pub fn lint(src: &dyn LintSource, cfg: &LintCfg) -> (i32, Vec<String>) {
 
 #[cfg(test)]
 mod tests {
+    #[test_id(t0pgv01)]
+    #[test]
+    fn a_sheet_changes_a_priority_only_where_nobody_gave_one() {
+        let given = serde_json::json!({ PRIORITY_GIVEN_KEY: "concierge" });
+        let given = given.as_object().unwrap();
+        let none = serde_json::Map::new();
+        let amended = "Priority changed P1 (was P2) by someone.";
+        assert!(priority_given("priority: P0", given));
+        assert!(!priority_given("priority: P0", &none));
+        assert!(priority_given(amended, &none));
+        assert!(!priority_given("", &none));
+        let blank = serde_json::json!({ PRIORITY_GIVEN_KEY: "" });
+        assert!(!priority_given("", blank.as_object().unwrap()));
+    }
 
     const DESIGN: &str = "# Agent tools\n\n## Intent\n\nLet an agent save a card.\n\n## User path\n\n1. Sign in.\n2. Save a card.\n\n## Test strategy\n\nfoo\n";
 
