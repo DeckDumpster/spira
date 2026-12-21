@@ -63,6 +63,9 @@ pub const ASKED_SINCE: &str = "spira_source_host_asked_since";
 pub const WAIVED_AT: &str = "spira_source_host_waived_at";
 /// The unix time a read last answered within its deadline, labelled by `read`.
 pub const ANSWERED_AT: &str = "spira_source_host_answered_at";
+/// When the program declaring a read started, labelled by `read`: the alert holds only the reads
+/// the newest start declares, so one a release removed is not counted as unanswered.
+pub const DECLARED_AT: &str = "spira_source_host_declared_at";
 
 const READS: [&str; 5] = [
     "units.read",
@@ -82,6 +85,12 @@ fn push_read(host: &dyn Host, name: &str, read: &str, at: u64) {
     );
 }
 
+fn declare(host: &dyn Host, started: u64) {
+    for read in READS {
+        push_read(host, DECLARED_AT, read, started);
+    }
+}
+
 fn asked(host: &dyn Host) -> Option<Asked> {
     match host.run_dir() {
         Ok(run) => Asked::under(run, NAME, host.life()),
@@ -95,6 +104,7 @@ fn asked(host: &dyn Host) -> Option<Asked> {
 /// A new scheduler life has not yet asked any read an earlier one did, so until it does none of
 /// them owes an answer. A read no life has asked is left unsaid: nothing may ever ask it.
 fn announce(host: &dyn Host, now_secs: u64) {
+    declare(host, now_secs);
     let Some(asked) = asked(host) else {
         return;
     };
@@ -108,7 +118,12 @@ fn announce(host: &dyn Host, now_secs: u64) {
 /// The fact a message asks for under the name the scheduler sent: a fact without the program's
 /// prefix, a step by its own name. A read pushes since when it has been owed an answer before it
 /// is taken, and when it answered.
-fn answer(clock: &dyn Clock, host: &dyn Host, request: &Request) -> Result<String, String> {
+fn answer(
+    clock: &dyn Clock,
+    host: &dyn Host,
+    started: u64,
+    request: &Request,
+) -> Result<String, String> {
     let fact = request.fact.as_str();
     if !READS.contains(&fact) {
         return answer_fact(clock, host, request);
@@ -120,6 +135,7 @@ fn answer(clock: &dyn Clock, host: &dyn Host, request: &Request) -> Result<Strin
     {
         push_read(host, ASKED_SINCE, fact, since);
     }
+    declare(host, started);
     let answered = answer_fact(clock, host, request);
     if answered.is_ok() {
         push_read(host, ANSWERED_AT, fact, clock.now_ms() / 1000);
@@ -153,11 +169,11 @@ fn answer_fact(clock: &dyn Clock, host: &dyn Host, request: &Request) -> Result<
     }
 }
 
-fn respond(clock: &dyn Clock, host: &dyn Host, line: &str) -> Response {
+fn respond(clock: &dyn Clock, host: &dyn Host, started: u64, line: &str) -> Response {
     let (id, answered) = match serde_json::from_str::<Request>(line) {
         Ok(request) => {
             let began = Instant::now();
-            let answered = answer(clock, host, &request);
+            let answered = answer(clock, host, started, &request);
             if let Some(said) = slow(&request.fact, began.elapsed(), host.slow_after()) {
                 host.say(said);
             }
@@ -206,8 +222,9 @@ pub fn run(
     clock: &dyn Clock,
     host: &dyn Host,
 ) -> std::io::Result<()> {
-    announce(host, clock.now_ms() / 1000);
-    serve(from, to, clock, host)
+    let started = clock.now_ms() / 1000;
+    announce(host, started);
+    serve(from, to, clock, host, started)
 }
 
 /// Answers each line of `from` on `to` until `from` ends. Each is answered on its own thread, so
@@ -217,6 +234,7 @@ pub fn serve(
     to: impl Write + Send,
     clock: &dyn Clock,
     host: &dyn Host,
+    started: u64,
 ) -> std::io::Result<()> {
     let to = Mutex::new((to, Ok(())));
     let running = AtomicUsize::new(0);
@@ -230,7 +248,7 @@ pub fn serve(
             running.fetch_add(1, Ordering::SeqCst);
             let (to, running) = (&to, &running);
             scope.spawn(move || {
-                let response = respond(clock, host, &line);
+                let response = respond(clock, host, started, &line);
                 running.fetch_sub(1, Ordering::SeqCst);
                 send(to, &response);
             });
@@ -277,6 +295,7 @@ mod tests {
             &mut out,
             &At(1_000),
             host,
+            1,
         )
         .unwrap();
         serde_json::from_slice(&out).unwrap()
@@ -342,7 +361,7 @@ mod tests {
         };
         let mut out = vec![];
         let line = format!("{}\n", serde_json::to_string(&request).unwrap());
-        serve(line.as_bytes(), &mut out, &At(1_000), &Fake::default()).unwrap();
+        serve(line.as_bytes(), &mut out, &At(1_000), &Fake::default(), 1).unwrap();
         let r: Response = serde_json::from_slice(&out).unwrap();
         assert!(r.ok.is_none() && r.err.unwrap().contains("deadline"));
     }
@@ -356,7 +375,7 @@ mod tests {
         std::thread::scope(|s| {
             s.spawn(|| {
                 let from = BufReader::new(theirs.try_clone().unwrap());
-                serve(from, &theirs, &At(1_000), host).unwrap();
+                serve(from, &theirs, &At(1_000), host, 1).unwrap();
             });
             for (id, fact, input) in asks {
                 let request = Request {
@@ -492,7 +511,8 @@ mod tests {
             assert_eq!(seen.root.is_some(), hung == "images");
             let slow = seen.slow.expect("a reason");
             assert_eq!(slow, format!("{command} was cut off after 5003 ms"));
-            assert_eq!(sink.samples(1)[0].name, ANSWERED_AT);
+            let first = sink.samples(1).into_iter().find(|s| s.name != DECLARED_AT);
+            assert_eq!(first.expect("a push").name, ANSWERED_AT);
         }
     }
 
@@ -511,6 +531,7 @@ mod tests {
         let pushed: Vec<_> = sink
             .samples(1)
             .iter()
+            .filter(|s| s.name != DECLARED_AT)
             .map(|s| s.label("read").unwrap().to_string())
             .collect();
         assert_eq!(pushed, ["units.read"]);
@@ -551,7 +572,7 @@ mod tests {
         };
         let mut out = vec![];
         let line = format!("{}\n", serde_json::to_string(&request).unwrap());
-        serve(line.as_bytes(), &mut out, &At(now_ms), host).unwrap();
+        serve(line.as_bytes(), &mut out, &At(now_ms), host, 1).unwrap();
         serde_json::from_slice(&out).unwrap()
     }
 
@@ -611,6 +632,18 @@ mod tests {
         assert_eq!(pushed(&sink, WAIVED_AT), [("units.read".to_string(), 3)]);
     }
 
+    #[test_id(t59c7p3)]
+    #[test]
+    fn a_start_and_each_read_declare_every_read_as_of_that_start() {
+        let run_dir = testkit::TempDir::new("source-host-declares");
+        let (host, sink) = units_pushes(&run_dir, "a");
+        let all = |at: u64| READS.map(|r| (r.to_string(), at)).to_vec();
+        start(&host, 5);
+        assert_eq!(pushed(&sink, DECLARED_AT), all(5));
+        ask_at(&host, "units.read", 9);
+        assert_eq!(pushed(&sink, DECLARED_AT), [all(5), all(1)].concat());
+    }
+
     #[test_id(t9bcr5f)]
     #[test]
     fn a_read_pushes_when_it_was_first_asked_while_it_is_still_running() {
@@ -629,7 +662,7 @@ mod tests {
             };
             let line = format!("{}\n", serde_json::to_string(&request).unwrap());
             let host = &host;
-            s.spawn(move || serve(line.as_bytes(), vec![], &At(7_000), host).unwrap());
+            s.spawn(move || serve(line.as_bytes(), vec![], &At(7_000), host, 1).unwrap());
             let first = sink.samples(1);
             host.release();
             assert_eq!(first[0].name, ASKED_SINCE);

@@ -110,7 +110,7 @@ groups:
             model:
               refId: A
               instant: true
-              expr: time() - max by (read) (union(last_over_time(spira_source_host_answered_at[15m]), last_over_time(spira_source_host_asked_since[15m]), last_over_time(spira_source_host_waived_at[15m])))
+              expr: time() - max by (read) (union(last_over_time(spira_source_host_answered_at[15m]), last_over_time(spira_source_host_asked_since[15m]), last_over_time(spira_source_host_waived_at[15m]))) and on (read) (max by (read) (last_over_time(spira_source_host_declared_at[15m])) >= scalar(max(last_over_time(spira_source_host_declared_at[15m]))))
           - refId: C
             datasourceUid: __expr__
             model:
