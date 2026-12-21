@@ -10,7 +10,11 @@ use tower_readings::{fact, SweepData};
 pub const NAME: &str = "failed-unit";
 
 /// References nothing raises any more, so a held one has no other way to clear.
-const RETIRED: [&str; 2] = ["incident:oom-killed-", "incident:release-stale-"];
+const RETIRED: [&str; 3] = [
+    "incident:oom-killed-",
+    "incident:release-stale-",
+    "incident:pr-stall-unopened:",
+];
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Decide;

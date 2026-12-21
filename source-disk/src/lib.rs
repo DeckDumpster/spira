@@ -45,7 +45,6 @@ fn answer(clock: &dyn Clock, env: &Env, request: &Request) -> Result<String, Str
         decider::WIKI_DIRTY => wiki_dirty(&request.input),
         host::landing::FACT => host::landing::read(env, request.now_ms),
         "queue.read" => sentinel::queue_read(env, &request.input),
-        "repo.branches" => sentinel::repo_branches(env, &request.input),
         "alarms.held" => sentinel::alarms_held(env),
         "stack-conflicts.read" => sentinel::stack_conflicts(env),
         "push-branches.read" => sentinel::push_branches(env),
@@ -198,7 +197,6 @@ mod tests {
             "alarms.held",
             host::landing::FACT,
             "queue.read",
-            "repo.branches",
             "stack-conflicts.read",
             "push-branches.read",
             decider::WIKI_DIRTY,
@@ -222,8 +220,6 @@ mod tests {
         serde_json::from_str::<decider::Wiki>(&ours.default_answers[decider::WIKI_DIRTY]).unwrap();
         let wire = |fact: &str| ours.default_answers[fact].as_str();
         serde_json::from_str::<deciders::sentinel_wire::QueueSeen>(wire("queue.read")).unwrap();
-        serde_json::from_str::<deciders::sentinel_wire::BranchesSeen>(wire("repo.branches"))
-            .unwrap();
         serde_json::from_str::<deciders::sentinel_wire::HeldSeen>(wire("alarms.held")).unwrap();
         serde_json::from_str::<deciders::queue_starved::Seen>(wire("stack-conflicts.read"))
             .unwrap();

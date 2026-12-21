@@ -15,6 +15,12 @@ pub(crate) const CASE: RuleCase = RuleCase {
             runbook: true,
         },
         Declared {
+            uid: UNOPENED,
+            group_by: &["repo", "item"],
+            repeat: "8760h",
+            runbook: true,
+        },
+        Declared {
             uid: UNGATED,
             group_by: &["repo"],
             repeat: "8760h",
@@ -34,6 +40,7 @@ pub(crate) const CASE: RuleCase = RuleCase {
 const STALLED: &str = "spira-landing-stalled";
 const MISSING: &str = "spira-landing-stalled-no-series";
 const UNGATED: &str = "spira-submitted-ungated";
+const UNOPENED: &str = "spira-pr-unopened";
 const STALLED_RUNBOOK: &str = "sop-throughput-stall-red-tip-refuses-cut";
 const UNGATED_RUNBOOK: &str = "sop-landing-pass-bead-read-blinded";
 
@@ -113,6 +120,19 @@ fn landing_flow(d: &Drill) {
     for bad in ["[no value]", "%!", "release ", "run "] {
         assert!(!page.contains(bad), "{bad}: {page}");
     }
+
+    // An item with an open pull request is told no time, or 0 once it had been told one.
+    let item = [("repo", "spira"), ("item", "sp-a")];
+    let certified = |since: fn(u64) -> u64| {
+        let set = d.set();
+        set.sample(60, "spira_pr_unopened_since", since(set.at) as f64, &item);
+        set.sample(60, "spira_pr_unopened_bound_seconds", 1000.0, &[]);
+        set
+    };
+    certified(|at| at - 1001).fires(UNOPENED, &item, "sop-alarm-pr-unopened");
+    certified(|at| at - 999).quiet(UNOPENED, "inside the window");
+    certified(|_| 0).quiet(UNOPENED, "its pull request is open");
+    d.set().quiet(UNOPENED, "nothing is waiting without one");
 
     // The series holds a time: `time() - value` is the age, so a value is set from the evaluation.
     let age = |set: &Set, secs: u64| {

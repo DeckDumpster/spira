@@ -231,6 +231,7 @@ pub fn read(env: &Env, input: &str) -> Result<String, String> {
     super::rounds::push_undriven(env);
     super::batch_waits::push_for(env);
     super::unit_facts::push_for(env);
+    super::pr_unopened::push_for(env);
     super::said(FACT, &seen)
 }
 

@@ -96,3 +96,32 @@ groups:
         annotations:
           summary: 'a SUBMITTED item on {{ $labels.repo }} has had no gate for {{ printf "%.0f" $values.A.Value }}s'
           runbook: sop-landing-pass-bead-read-blinded
+      - uid: spira-pr-unopened
+        title: A certified item has no pull request
+        condition: C
+        noDataState: OK
+        execErrState: OK
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: (time() - (max by (repo, item) (last_over_time(spira_pr_unopened_since[5m])) > 0)) > on () group_left max(last_over_time(spira_pr_unopened_bound_seconds[5m]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-pr-unopened
+          spira_escalate_after: 1h
+        annotations:
+          summary: '{{ $labels.item }} in {{ $labels.repo }} has been certified past its window with no pull request open'
+          runbook: sop-alarm-pr-unopened
