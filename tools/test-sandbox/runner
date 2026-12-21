@@ -63,7 +63,8 @@ fi
 # Already inside a sandbox that holds the policy (testenv's runs cargo under bwrap, and a
 # kernel confining bwrap's children refuses a nested user namespace): read from the kernel,
 # not from a variable — root read-only, every hidden home and /run a tmpfs, only loopback.
-# Then no mounts are left to make; the environment is cleared and the binary runs in place.
+# Then no mounts are left to make; the environment is cleared, cargo is handed a plain `env` runner
+# in place of the config's, and the binary runs in place.
 held() {
     local root="" runfs="" mp opts rest fs if t
     local -A fsat=()
@@ -179,7 +180,7 @@ if [ -n "$is_held" ]; then
         mkdir -p "${gitconfig%/*}" && printf "$identity" > "$gitconfig.$$" && mv -f "$gitconfig.$$" "$gitconfig" ||
             die "cannot write $gitconfig in ${gitconfig%/*} as $(id -un)"
     fi
-    # No mount can put cargo-config.toml over the workspace's, so cargo is handed a runner by env.
+    # No mount can replace the workspace's config; an env runner beats it, and the command is already boxed.
     setenv CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER /usr/bin/env
     setenv CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER /usr/bin/env
     exec /usr/bin/env -i "${env[@]}" "$@"
