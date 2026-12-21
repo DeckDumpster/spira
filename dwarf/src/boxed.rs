@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use spira_config::bounded::bounded_for;
+use spira_config::build_dir as bd;
 use spira_provider_sdk::env_names;
 use spira_store::session_door::{
     AnswerHere, BeforeSubmit, Binding, DoorAnswer, SessionDoor, SubmitStep,
@@ -27,8 +28,8 @@ use crate::session::{self, SessionClock, SessionSpec, Stop};
 
 use system_paths::boxed::{
     AGY_WORK_CONFIG, BIN, BIN_WORK, CONFIG, GIT, GITCONFIG, HOME, HOOK_COMMAND, INIT, MAIL, MARKER,
-    OBJECTS, REAL_SHELLS, RELEASE, RESUME_COMMAND, RUN, SIGNIN, SIGNIN_DIR, SOCKETS, STATUS, WORK,
-    WORK_DOTGIT,
+    OBJECTS, REAL_SHELLS, RELEASE, RESUME_COMMAND, RUN, SIGNIN, SIGNIN_DIR, SOCKETS, STATUS,
+    TARGET, WORK, WORK_DOTGIT,
 };
 
 pub const LABEL: &str = "spira.box";
@@ -79,6 +80,16 @@ pub struct BoxSpec {
     pub read_only: bool,
     /// Who `work review` in this box asks.
     pub reviewer: Option<Reviewer>,
+    /// Where the box's build directory is leased from; `None` for a box that builds nothing.
+    pub builds: Option<Builds>,
+}
+
+/// The build folders a box's repository draws on.
+#[derive(Debug, Clone)]
+pub struct Builds {
+    pub bases: Vec<PathBuf>,
+    pub repo: String,
+    pub ceiling: usize,
 }
 
 impl BoxSpec {
@@ -508,6 +519,7 @@ struct Prepared {
     args: Vec<String>,
     relays: Option<Relays>,
     door: Option<SessionDoor>,
+    build: Option<bd::Lease>,
 }
 
 impl Prepared {
@@ -538,6 +550,7 @@ impl Prepared {
             args: Vec::new(),
             relays: None,
             door: None,
+            build: None,
         };
         p.lay_out(spec)?;
         Ok(p)
@@ -575,8 +588,16 @@ impl Prepared {
         std::fs::set_permissions(state.join("mail"), std::fs::Permissions::from_mode(0o777))
             .map_err(|e| cannot_write(&state.join("mail"), e))?;
 
+        if let Some(builds) = &self.bx.builds {
+            self.build = Some(lease(builds, &self.bx.bead, &self.tree.work)?);
+        }
+        let build = self.build.as_ref().map(|l| l.dir().to_path_buf());
+        if let Some(dir) = &build {
+            purge(dir)?;
+        }
+
         let host = HostTools::of(spec)?;
-        let mounts = mounts(&self.tree, &self.bx, &host)?;
+        let mounts = mounts(&self.tree, &self.bx, &host, build.as_deref())?;
         let root = state.join("rootfs");
         lay_rootfs(&root, &mounts)?;
         lay_etc(&root, &self.bx)?;
@@ -594,7 +615,12 @@ impl Prepared {
         self.relays = Some(relays);
         put(&root.join("etc/hosts"), &hosts)?;
 
-        let inside = inside(spec, &self.bx, &host, &self.tree, listen);
+        let mut inside = inside(spec, &self.bx, &host, &self.tree, listen);
+        if build.is_some() {
+            for env in [&mut inside.tool_env, &mut inside.command_env] {
+                env.insert("CARGO_TARGET_DIR".to_string(), TARGET.to_string());
+            }
+        }
         let inside = serde_json::to_string(&inside).map_err(|e| e.to_string())?;
         put(&state.join("status/box.json"), &inside)?;
         self.args = engine_args(&self.bx.key(), mounts, &root)?;
@@ -737,7 +763,12 @@ impl Mounts {
     }
 }
 
-fn mounts(tree: &Tree, bx: &BoxSpec, host: &HostTools) -> Result<Mounts, String> {
+fn mounts(
+    tree: &Tree,
+    bx: &BoxSpec,
+    host: &HostTools,
+    build: Option<&Path>,
+) -> Result<Mounts, String> {
     let mut m = Mounts::default();
     use system_paths::{ETC_ALTERNATIVES, ETC_SSL, NIX, USR};
     for p in [USR, NIX, ETC_ALTERNATIVES, ETC_SSL] {
@@ -770,6 +801,9 @@ fn mounts(tree: &Tree, bx: &BoxSpec, host: &HostTools) -> Result<Mounts, String>
     m.add(&bx.state.join("sock"), SOCKETS, "rw");
     m.add(&bx.state.join("status"), STATUS, "rw");
     m.add(&bx.state.join("mail"), MAIL, "rw");
+    if let Some(dir) = build {
+        m.add(dir, TARGET, "rw");
+    }
     m.add(&host.registry, &format!("{RELEASE}/spira/conf.d"), "ro");
     if let Some(r) = &host.toml_registry {
         m.add(r, &format!("{RELEASE}/spira/conf.toml.d"), "ro");
@@ -1266,6 +1300,9 @@ fn engine_args(bead: &str, mounts: Mounts, root: &Path) -> Result<Vec<String>, S
         format!("{RUN}:rw,mode=0755"),
         "--tmpfs".to_string(),
         format!("{HOME}:rw,exec,mode=1777"),
+        // Stated, or it takes the root-only mode of the rootfs directory and no command writes it.
+        "--tmpfs".to_string(),
+        format!("{}:rw,exec,mode=1777", system_paths::TMP),
         "--name".to_string(),
     ]);
     args.push(name_of(bead));
@@ -1298,6 +1335,16 @@ impl Drop for Prepared {
             note(why);
         }
         drop((self.relays.take(), self.door.take()));
+        if let Some(lease) = self.build.take() {
+            if let Err(why) = purge(lease.dir()) {
+                note(why);
+            }
+            let report = lease.report(&self.bx.bead);
+            let released = lease.release();
+            session::note(&self.log, &format!("box: {report}"));
+            bd::meter_report(&report);
+            bd::meter_evictions(&released.deleted);
+        }
         if self.bx.read_only {
             if let Err(why) = discard(&self.bx.state) {
                 note(why);
@@ -1330,6 +1377,32 @@ impl Drop for Prepared {
             note(format!("cannot remove {}: {e}", self.bx.state.display()));
         }
     }
+}
+
+fn lease(builds: &Builds, bead: &str, work: &Path) -> Result<bd::Lease, String> {
+    let mut lease = bd::lease_for(
+        &builds.bases,
+        bead,
+        &bd::boxed_pool(&builds.repo),
+        builds.ceiling,
+        bd::HolderKind::Dwarf,
+    )
+    .map_err(|e| format!("cannot lease a build directory: {e}"))?;
+    lease.note_tree_path(work);
+    Ok(lease)
+}
+
+/// Empties a box's build directory, whoever in the box made what it holds. Done before a box is
+/// given it and after: the host's selective clean is not run on what a box can write, so nothing
+/// vouches for it across sessions.
+fn purge(dir: &Path) -> Result<(), String> {
+    give_back(&[dir])?;
+    let dir = shown(dir);
+    call(
+        "podman",
+        &["unshare", "find", &dir, "-mindepth", "1", "-delete"],
+    )
+    .map(drop)
 }
 
 /// Files the second user made belong to a subordinate id on the host; make them the host user's.

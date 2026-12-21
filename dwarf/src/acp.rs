@@ -162,6 +162,7 @@ impl Launch {
                 outer,
                 read_only: false,
                 reviewer,
+                builds: None,
             },
             tool: command,
         })

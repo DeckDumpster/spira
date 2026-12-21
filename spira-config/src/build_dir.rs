@@ -78,6 +78,14 @@ pub const CEILING_ENV: &str = "SPIRA_DWARF_BUILD_FOLDERS_PER_REPO";
 /// `spira/unit-tests.sh` and by the lease path.
 pub const CLEAN_SCRIPT: &str = "target-clean.sh";
 
+const BOXED_SUFFIX: &str = "@box";
+
+/// The pool a box builds in for `repo`. No build on the host leases from it, so nothing compiled
+/// in a box reaches one.
+pub fn boxed_pool(repo: &str) -> String {
+    format!("{repo}{BOXED_SUFFIX}")
+}
+
 /// The directory of the `spawn-tally` fence's clippy config copies under cargo's home, one per
 /// content: a file there is never rewritten and belongs to no checkout.
 pub const KEPT_CLIPPY_CONF: &str = "spira-spawn-tally";
@@ -1944,7 +1952,10 @@ pub fn evict_unregistered(
         .iter()
         .flat_map(|b| repo_dirs(b))
         .filter_map(|d| d.file_name()?.to_str().map(str::to_string))
-        .filter(|r| !registered.contains(r))
+        .filter(|r| {
+            let of = r.strip_suffix(BOXED_SUFFIX).unwrap_or(r);
+            !registered.iter().any(|n| n == of)
+        })
         .collect();
     let mut gone = Vec::new();
     for repo in gone_repos {
@@ -5243,6 +5254,12 @@ mod tests {
                 .len(),
             1,
             "positive control"
+        );
+        let boxed = idle_folders(&bases, &boxed_pool("home"), 1);
+        evict_unregistered(&bases, "home", &["home".to_string()]).unwrap();
+        assert!(
+            boxed[0].join("x").exists(),
+            "a registered repository's box pool stays"
         );
     }
 

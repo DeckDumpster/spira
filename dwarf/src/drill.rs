@@ -508,6 +508,11 @@ fn drill(args: &Args, stop: &Stop) -> Result<Ran, String> {
     // The box of a session, with the commands run where the tool would be.
     let mut boxed = launch.boxed.clone();
     boxed.outer = Vec::new();
+    boxed.builds = Some(crate::boxed::Builds {
+        bases: spira_config::build_dir::configured_bases(),
+        repo: name.clone(),
+        ceiling: spira_config::process::cfg_parse(spira_config::build_dir::CEILING_ENV)?,
+    });
     let stdin = run.join(format!("{item}.drill.in"));
     std::fs::write(&stdin, "").map_err(|e| format!("{}: {e}", stdin.display()))?;
     let session = SessionSpec {

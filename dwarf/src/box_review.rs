@@ -81,6 +81,7 @@ pub fn run(
             outer: reviewer.outer.clone(),
             read_only: true,
             reviewer: None,
+            builds: None,
             ..bx.clone()
         }),
         ..session.clone()

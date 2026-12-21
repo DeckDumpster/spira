@@ -4330,6 +4330,13 @@ pub(crate) mod verdict_run {
                 let _ = std::fs::remove_file(root.join("log"));
                 let _ = std::fs::remove_file(root.join("log.saga"));
                 r.rune = Rune::from_vars("builder", &Default::default());
+                r.rune.builds = true;
+                r.rune.reactive = true;
+                r.s.repo_name = "spira".into();
+                r.conf.v.insert(
+                    spira_config::build_dir::BASE_ENV.into(),
+                    root.join("build").display().to_string(),
+                );
                 let bin = root.join("model-bin");
                 std::fs::create_dir_all(&bin).unwrap();
                 testkit::write_exe(bin.join("work"), "#!/bin/sh\n");
@@ -4424,6 +4431,9 @@ pub(crate) mod verdict_run {
         let spec = listed_session(root.path(), &both, &claude, Some(0.5), &exec);
         let bx = spec.boxed.as_ref().expect("the tool's box");
         assert_eq!(bx.tool.signin, home.display().to_string());
+        let builds = bx.builds.as_ref().expect("the box's build pool");
+        assert_eq!(builds.bases, [root.path().join("build")]);
+        assert_eq!(builds.repo, "spira");
         assert!(
             !spec.env.contains_key("CLAUDE_CONFIG_DIR"),
             "{:?}",
