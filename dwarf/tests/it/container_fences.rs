@@ -197,7 +197,7 @@ run)
     exec 8>"$state/$name"   # an exit after `rm` must not bring the container back
     echo running >&8
     case "$network" in container:*) mkdir -p "$state/../netns"; echo "${network#container:}" > "$state/../netns/$name" ;; esac
-    case "$network" in container:*) drill-grafana "${network#container:}"; [ -z "${STUB_GRAFANA_EXITS:-}" ] || echo exited > /proc/self/fd/8 ;; esac
+    case "$network" in container:*) drill-grafana "${network#container:}"; [ -z "${STUB_GRAFANA_EXITS:-}" ] || unlink "$state/$name" ;; esac
     if [ "$detached" = 1 ]; then [ -z "${STUB_DETACHED_SLEEP:-}" ] || sleep "$STUB_DETACHED_SLEEP"; echo "$name"; exit 0; fi
     [ ! -f "$STUB_RUN_OUT" ] || cat "$STUB_RUN_OUT"
     [ -z "${STUB_RUN_SLEEP:-}" ] || sleep "$STUB_RUN_SLEEP"
@@ -2186,7 +2186,7 @@ fn a_drill_whose_grafana_stopped_could_not_run_and_is_not_red_against_the_rule()
     assert_eq!(rc, 75, "{out}");
     assert!(
         out.contains(&format!(
-            "could not run: {HELD_RULE}: Grafana was not running after 3s"
+            "could not run: {HELD_RULE}: could not ask whether Grafana was running after 3s: exit status: 1"
         )) && !out.contains("red:"),
         "{out}"
     );

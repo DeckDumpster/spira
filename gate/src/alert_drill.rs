@@ -31,7 +31,7 @@ const FAULT: &str = "stand-in:";
 const PROBES: u32 = 30;
 /// A loaded host can be slow to tear a container down, and a leaked one is worse.
 const REMOVE_SECS: u64 = 90;
-/// Asking after a stack that ran its whole cutoff, on a host busy with other work.
+/// Reading the log of a stack that ran its whole cutoff, on a host busy with other work.
 const LOG_SECS: u64 = 120;
 const REMOVE_ATTEMPTS: u32 = 3;
 const LIST_SECS: u64 = 30;
@@ -1092,17 +1092,16 @@ fn drill_stack(
         }
     }
 
-    let running = client.call(
-        LOG_SECS,
-        &["inspect", "-f", "{{.State.Running}}", &grafana],
-        "",
-    );
-    if !matches!(&running, Ok(s) if s.trim() == "true") {
-        let said = running.err().map(|e| format!(": {e}")).unwrap_or_default();
-        return Err(format!(
-            "Grafana was not running after {}s{said}",
-            limit.as_secs()
-        ));
+    let running = client.call(30, &["inspect", "-f", "{{.State.Running}}", &grafana], "");
+    let secs = limit.as_secs();
+    match running {
+        Ok(s) if s.trim() == "true" => {}
+        Ok(_) => return Err(format!("Grafana was not running after {secs}s")),
+        Err(e) => {
+            return Err(format!(
+                "could not ask whether Grafana was running after {secs}s: {e}"
+            ))
+        }
     }
     listening(&client, &store, &receiving.lines)?;
     let log = match grafana_log(&client, &grafana) {
