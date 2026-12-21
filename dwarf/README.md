@@ -366,6 +366,10 @@ it may reach, its install directories). Claude Code runs on the host; an ACP too
   "A boxed session's checks").
 - **Review.** The door answers `work review` too (`box_review.rs`): the session's tool reviews in a
   second box whose work tree is read-only and which has no door, behind the same adapter and fences.
+- **Builds.** A building session's box leases a build folder of its own, from the repository's `@box`
+  pool, and its commands' `CARGO_TARGET_DIR` is that folder. It is emptied before the box gets it and
+  when the box ends, so it is cold in every session and nothing built in a box reaches a build on the
+  host.
 - **Tests.** `work test` runs in the box, which is its own sandbox. The box's config carries the
   host's compile and test deadline keys, and its system git config holds an identity, so that the
   test sandbox writes none under `/run`.

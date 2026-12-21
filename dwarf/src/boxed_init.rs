@@ -18,7 +18,7 @@ use spira_config::bounded::Counted as _;
 
 use system_paths::boxed::{
     GIT, HOOK_COMMAND, HOOK_SOCKET, INIT, REAL_SHELLS, RESUME_COMMAND, RUN, SIGNIN, SOCKETS,
-    STATUS, WORK,
+    STATUS, TARGET, WORK,
 };
 
 use crate::boxed::{forward_tcp, forward_unix, Inside, NOT_SET_UP};
@@ -271,6 +271,10 @@ fn hand_over(uid: u32, keep: &[PathBuf]) -> std::io::Result<()> {
     own(Path::new(WORK), uid, keep)?;
     own(Path::new(GIT), uid, keep)?;
     lchown(GIT, Some(uid), Some(uid))?;
+    // Handed out empty, so only the directory itself.
+    if Path::new(TARGET).is_dir() {
+        lchown(TARGET, Some(uid), Some(uid))?;
+    }
     lchown(WORK, None, Some(uid))?;
     let mode = std::fs::metadata(WORK)?.permissions().mode();
     std::fs::set_permissions(WORK, PermissionsExt::from_mode(mode | 0o2070))
@@ -281,6 +285,10 @@ fn give_back(keep: &[PathBuf]) -> std::io::Result<()> {
     own(Path::new(WORK), 0, keep)?;
     own(Path::new(GIT), 0, keep)?;
     lchown(GIT, Some(0), Some(0))?;
+    if Path::new(TARGET).is_dir() {
+        own(Path::new(TARGET), 0, keep)?;
+        lchown(TARGET, Some(0), Some(0))?;
+    }
     lchown(WORK, None, Some(0))
 }
 

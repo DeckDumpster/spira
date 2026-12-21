@@ -3314,6 +3314,14 @@ impl<'a> Run<'a> {
         let request = crate::executor::request_path(self.run_dir(), &bead);
         let door = self.open_door(&bead, &child, &request)?;
         spec_env.insert("SPIRA_LC_SOCKET".into(), door.path().display().to_string());
+        // A tool on this host runs in its box; a registered executor boxes its own.
+        let boxed = match acp.as_ref().filter(|_| self.s.executor.is_none()) {
+            Some(a) => Some(crate::boxed::BoxSpec {
+                builds: self.box_builds()?,
+                ..a.boxed.clone()
+            }),
+            None => None,
+        };
         let spec = SessionSpec {
             prog,
             args,
@@ -3323,11 +3331,7 @@ impl<'a> Run<'a> {
             env: spec_env,
             timeout: self.rune.timeout_seconds,
             halted: Some(self.run_dir().join("world.halted")),
-            // A tool on this host runs in its box; a registered executor boxes its own.
-            boxed: acp
-                .as_ref()
-                .filter(|_| self.s.executor.is_none())
-                .map(|a| a.boxed.clone()),
+            boxed,
         };
         if let Some(why) = brief::spent_wall(self.s.wall_deadline, self.now()) {
             pilgrim_site::close(self.d.exec, signin.as_ref());
@@ -3518,12 +3522,7 @@ impl<'a> Run<'a> {
             if bases.is_empty() {
                 return Err(Abort::Harness(format!("{} is not set — a building dwarf has no build directory; set dwarf_build_base in the config document", bd::BASE_ENV)));
             }
-            // A reactive call is never held back by the party's limits, this one included.
-            let ceiling = if self.rune.reactive {
-                usize::MAX
-            } else {
-                spira_config::process::cfg_parse(bd::CEILING_ENV).map_err(Abort::Harness)?
-            };
+            let ceiling = self.build_ceiling()?;
             let mut lease = bd::lease_for(
                 &bases,
                 &self.s.bead,
@@ -3599,6 +3598,28 @@ impl<'a> Run<'a> {
                 .set("CARGO_TARGET_DIR", &l.dir().display().to_string());
         }
         Ok(())
+    }
+
+    /// A reactive call is never held back by the party's limits, this one included.
+    fn build_ceiling(&self) -> Result<usize, Abort> {
+        if self.rune.reactive {
+            return Ok(usize::MAX);
+        }
+        spira_config::process::cfg_parse(spira_config::build_dir::CEILING_ENV)
+            .map_err(Abort::Harness)
+    }
+
+    /// Where this session's box leases its own build directory; `None` for a rune that builds none.
+    pub(crate) fn box_builds(&self) -> Result<Option<crate::boxed::Builds>, Abort> {
+        use spira_config::build_dir as bd;
+        if !self.rune.builds {
+            return Ok(None);
+        }
+        Ok(Some(crate::boxed::Builds {
+            bases: bd::parse_bases(&self.conf.s(bd::BASE_ENV)),
+            repo: self.s.repo_name.clone(),
+            ceiling: self.build_ceiling()?,
+        }))
     }
 
     /// Release the build directory to idle at the end of the run, recording the worktree's tree

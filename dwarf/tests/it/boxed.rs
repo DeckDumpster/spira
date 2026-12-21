@@ -12,7 +12,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use dwarf::box_review::Reviewer;
-use dwarf::boxed::{Address, BoxSpec, Declares, COMMAND_UID, NOT_SET_UP};
+use dwarf::boxed::{Address, BoxSpec, Builds, Declares, COMMAND_UID, NOT_SET_UP};
 use dwarf::session::{Launcher, RealLauncher, SessionSpec, Stop};
 use spira_store::session_door::{Binding, SessionDoor};
 use spira_test_id::test_id;
@@ -211,6 +211,7 @@ impl Rig {
                 outer: Vec::new(),
                 read_only: false,
                 reviewer: None,
+                builds: None,
             }),
         }
     }
@@ -269,6 +270,41 @@ fn a_command_in_the_box_cannot_read_list_or_copy_out_the_sign_in() {
     assert!(!log.contains("token\n"), "the directory was listed: {log}");
     let copied = std::fs::read_to_string(rig.work.join("stolen")).unwrap_or_default();
     assert!(!copied.contains(SECRET), "{copied}");
+}
+
+#[test_id(tbxbd7q)]
+#[test]
+#[ignore = "needs nested containers"]
+fn a_command_builds_in_a_leased_directory_that_is_empty_and_the_hosts_again_afterwards() {
+    require_backend();
+    let rig = Rig::new();
+    let base = rig.root.join("build");
+    // What a killed session left in the folder the box is about to be given.
+    std::fs::create_dir_all(base.join("rig@box/1")).unwrap();
+    std::fs::write(base.join("rig@box/1.lock"), "").unwrap();
+    std::fs::write(base.join("rig@box/1/left"), "x").unwrap();
+    let mut spec = rig.spec(
+        "test ! -e \"$CARGO_TARGET_DIR/left\" && echo t > \"$TMPDIR/t\" && echo target=$CARGO_TARGET_DIR && \
+         mkdir -p \"$CARGO_TARGET_DIR/debug/shut\" && echo x > \"$CARGO_TARGET_DIR/debug/shut/out\" && \
+         chmod 500 \"$CARGO_TARGET_DIR/debug/shut\"",
+    );
+    spec.boxed.as_mut().unwrap().builds = Some(Builds {
+        bases: vec![base.clone()],
+        repo: "rig".into(),
+        ceiling: 1,
+    });
+    let (rc, log, stop) = rig.launch(&spec);
+    assert_eq!(stop.executor_failure(), None, "{log}");
+    assert_eq!(rc, 0, "{log}");
+    assert!(log.contains("target=/spira/target"), "{log}");
+    let folder = base.join("rig@box/1");
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0, "{log}");
+    assert_eq!(
+        std::fs::metadata(&folder).unwrap().uid(),
+        std::fs::metadata(&base).unwrap().uid()
+    );
+    assert!(spira_config::build_dir::held(&[base]).is_empty());
+    assert!(!rig.work.join("target").exists());
 }
 
 #[test_id(tj3zegd)]

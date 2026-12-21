@@ -52,6 +52,8 @@ pub mod boxed {
     pub const RUN: &str = "/spira/run";
     /// The box's own git directory.
     pub const GIT: &str = "/spira/git";
+    /// The build directory a box leases, its commands' `CARGO_TARGET_DIR`.
+    pub const TARGET: &str = "/spira/target";
     /// The host's objects, read-only.
     pub const OBJECTS: &str = "/spira/objects";
     /// The commands' `HOME`.
