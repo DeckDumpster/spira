@@ -897,6 +897,8 @@ fn every_unit_is_one_row_and_the_manager_is_the_total() {
         [UnitDisk {
             device: "sdc".into(),
             role: "ssd-b".into(),
+            on: vec![],
+            read_bytes: 1,
             write_bytes: 500,
             write_ios: 7
         }]
@@ -929,6 +931,8 @@ fn every_unit_is_one_row_and_the_manager_is_the_total() {
         [UnitDisk {
             device: "sdc".into(),
             role: "ssd-b".into(),
+            on: vec![],
+            read_bytes: 0,
             write_bytes: 150,
             write_ios: 5
         }],
@@ -937,19 +941,71 @@ fn every_unit_is_one_row_and_the_manager_is_the_total() {
     assert_eq!(by("round").cpu_usec, 1_000_000);
     assert_eq!(by("run").class, "run");
     assert_eq!(by("spira-runtime-prod.service").class, "spira-runtime");
-    let disk = |device: &str, role: &str, write_bytes, write_ios| UnitDisk {
+    let disk = |device: &str, role: &str, read_bytes, write_bytes, write_ios| UnitDisk {
         device: device.into(),
         role: role.into(),
+        on: vec![],
+        read_bytes,
         write_bytes,
         write_ios,
     };
     assert_eq!(
         by("builder").io,
         [
-            disk("7:0", "7:0", 0, 0),
-            disk("sdb", "ssd-a", 1000, 1),
-            disk("sdc", "ssd-b", 3_000_000_000, 9)
+            disk("7:0", "7:0", 512, 0, 0),
+            disk("sdb", "ssd-a", 8192, 1000, 1),
+            disk("sdc", "ssd-b", 4096, 3_000_000_000, 9)
         ]
     );
     assert_eq!(got.iter().filter(|u| u.class == "_total").count(), 1);
+}
+
+#[test_id(tw4c8ne)]
+#[test]
+fn system_units_are_rows_and_a_stacked_disk_names_the_disks_under_it() {
+    let f = fixture();
+    write(
+        &f.roots
+            .sys
+            .join("devices/virtual/block/dm-0/slaves/sdb1/dev"),
+        "8:17\n",
+    );
+    let system = f.roots.cgroup.join("system.slice");
+    write(
+        &system.join("cron.service/io.stat"),
+        "252:0 rbytes=5 wbytes=6 rios=1 wios=2\n8:16 rbytes=5 wbytes=6 rios=1 wios=2\n",
+    );
+    for unit in [
+        "system-getty.slice/getty@tty1.service",
+        "run-u12.service",
+        "tmp.mount",
+    ] {
+        write(&system.join(unit).join("cpu.stat"), "usage_usec 1\n");
+    }
+    assert_eq!(system_io_accounted(&f.roots), None);
+    write(&system.join("cgroup.subtree_control"), "cpu memory pids\n");
+    assert_eq!(system_io_accounted(&f.roots), Some(false));
+    write(
+        &system.join("cgroup.subtree_control"),
+        "cpu io memory pids\n",
+    );
+    assert_eq!(system_io_accounted(&f.roots), Some(true));
+
+    let got: Vec<UnitCounters> = units(&f.roots).into_iter().filter(|u| u.system).collect();
+    assert_eq!(
+        got.iter()
+            .map(|u| (u.class.as_str(), u.unit.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("system", "cron.service"),
+            ("system", "run"),
+            ("system", "getty@.service")
+        ]
+    );
+    let on: Vec<(&str, &[String])> = got[0]
+        .io
+        .iter()
+        .map(|d| (d.device.as_str(), d.on.as_slice()))
+        .collect();
+    assert_eq!(on, [("dm-0", &["sdb".to_string()][..]), ("sdb", &[][..])]);
 }

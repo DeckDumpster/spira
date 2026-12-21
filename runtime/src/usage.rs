@@ -644,11 +644,14 @@ pub fn sample(roots: &Roots) -> Vec<Sample> {
 /// The class every unit's counts fold into for the manager cgroup itself.
 pub const TOTAL_CLASS: &str = "_total";
 
-/// One disk's cumulative writes for one cgroup, the disk named by [`disks`].
+/// One disk's cumulative I/O for one cgroup, the disk named by [`disks`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UnitDisk {
     pub device: String,
     pub role: String,
+    /// The disks a device-mapper or md disk sits on; the kernel counts its I/O on them too.
+    pub on: Vec<String>,
+    pub read_bytes: u64,
     pub write_bytes: u64,
     pub write_ios: u64,
 }
@@ -658,6 +661,8 @@ pub struct UnitDisk {
 pub struct UnitCounters {
     pub class: String,
     pub unit: String,
+    /// A unit of the system manager, not the user's: only its I/O is counted.
+    pub system: bool,
     /// The cgroup's path under the cgroup2 mount.
     pub cgroup: String,
     pub cpu_usec: u64,
@@ -753,8 +758,67 @@ pub fn unit_class(name: &str) -> (String, String) {
     )
 }
 
-/// Every unit directory in each slice of the user manager, and the manager itself as
-/// [`TOTAL_CLASS`], with the counters the kernel keeps for each. Reads only the cgroup files.
+/// The kernel names of the whole disks directly under `MAJ:MIN`, from its `slaves/`.
+fn disks_below(sys: &Path, majmin: &str) -> Vec<String> {
+    let Ok(rd) = std::fs::read_dir(sys.join("dev/block").join(majmin).join("slaves")) else {
+        return vec![];
+    };
+    let below: BTreeSet<String> = rd
+        .flatten()
+        .filter_map(|e| whole_disk(sys, read(&e.path().join("dev")).trim()))
+        .map(|(_, name)| name)
+        .collect();
+    below.into_iter().collect()
+}
+
+/// The class of every unit of the system manager.
+pub const SYSTEM_CLASS: &str = "system";
+
+const SYSTEM_SLICE: &str = "system.slice";
+
+/// The (class, unit) pair of a system unit: transient units and template instances fold.
+fn system_unit_class(name: &str) -> (String, String) {
+    let unit = match name.split_once('@') {
+        Some((template, instance)) => {
+            let kind = instance.rsplit_once('.').map_or("", |(_, k)| k);
+            format!("{template}@.{kind}")
+        }
+        None if name.starts_with("run-") => "run".into(),
+        None => unit_class(name).1,
+    };
+    (SYSTEM_CLASS.into(), unit)
+}
+
+/// Whether the io controller is on below `system.slice`, without which no system service has
+/// an `io.stat`; `None` where there is no `system.slice`.
+pub fn system_io_accounted(roots: &Roots) -> Option<bool> {
+    let on = roots
+        .cgroup
+        .join(SYSTEM_SLICE)
+        .join("cgroup.subtree_control");
+    std::fs::read_to_string(on)
+        .ok()
+        .map(|t| t.split_whitespace().any(|c| c == "io"))
+}
+
+/// Every service and scope directory below `dir`, through any slices.
+fn units_below(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for p in rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
+        let name = basename(&p);
+        if name.ends_with(".slice") {
+            units_below(&p, out);
+        } else if name.ends_with(".service") || name.ends_with(".scope") {
+            out.push(p);
+        }
+    }
+}
+
+/// Every unit directory in each slice of the user manager, the manager itself as
+/// [`TOTAL_CLASS`], and every unit under `system.slice`, with the counters the kernel keeps
+/// for each. Reads only the cgroup files and sysfs.
 pub fn units(roots: &Roots) -> Vec<UnitCounters> {
     let Some(manager) = manager(roots) else {
         return vec![];
@@ -771,6 +835,9 @@ pub fn units(roots: &Roots) -> Vec<UnitCounters> {
         let mut io: Vec<UnitDisk> = vec![];
         for d in c.io {
             let whole = whole_disk(&roots.sys, &d.majmin);
+            let on = whole
+                .as_ref()
+                .map_or(vec![], |(mm, _)| disks_below(&roots.sys, mm));
             let (device, role) = match whole.as_ref().and_then(|(mm, _)| mounted.get(mm)) {
                 Some(m) => (m.device.clone(), m.role.clone()),
                 None => {
@@ -780,12 +847,15 @@ pub fn units(roots: &Roots) -> Vec<UnitCounters> {
             };
             match io.iter_mut().find(|u| u.device == device) {
                 Some(u) => {
+                    u.read_bytes += d.read_bytes;
                     u.write_bytes += d.write_bytes;
                     u.write_ios += d.write_ios;
                 }
                 None => io.push(UnitDisk {
                     device,
                     role,
+                    on,
+                    read_bytes: d.read_bytes,
                     write_bytes: d.write_bytes,
                     write_ios: d.write_ios,
                 }),
@@ -795,6 +865,7 @@ pub fn units(roots: &Roots) -> Vec<UnitCounters> {
         UnitCounters {
             class,
             unit,
+            system: false,
             cgroup: rel(dir),
             cpu_usec: c.cpu_usec,
             io,
@@ -830,6 +901,16 @@ pub fn units(roots: &Roots) -> Vec<UnitCounters> {
             let (class, unit) = unit_class(&name);
             out.push(one(&dir, class, unit));
         }
+    }
+    let mut system = vec![];
+    units_below(&roots.cgroup.join(SYSTEM_SLICE), &mut system);
+    system.sort();
+    for dir in system {
+        let (class, unit) = system_unit_class(&basename(&dir));
+        out.push(UnitCounters {
+            system: true,
+            ..one(&dir, class, unit)
+        });
     }
     out
 }

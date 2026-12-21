@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use crate::sentinel_call::{Calling, ProcessCalling};
 use runtime::ports::Proc;
@@ -25,8 +25,6 @@ pub struct Env {
     pub metrics_endpoint: Option<String>,
     /// Where the samplers read the cgroup counters, the process table and the disks.
     pub usage_roots: runtime::usage::Roots,
-    /// The unit counters the previous `watch.unit_usage.sample` saw, and the totals so far.
-    pub unit_usage: Mutex<crate::unit_usage::Tracker>,
     pub store: crate::unit_usage::Store,
     /// The filing hosts' outboxes, over ssh, and the store's beads.
     pub filings: Box<dyn filings_collect::World + Send + Sync>,
@@ -54,7 +52,6 @@ impl Env {
             ask_label: spira_config::process::cfg("SPIRA_ASK_LABEL")?,
             metrics_endpoint: spira_config::process::metrics_endpoint(),
             usage_roots: runtime::usage::Roots::live(&run_dir),
-            unit_usage: Mutex::default(),
             store: crate::unit_usage::Store {
                 unit: spira_config::process::cfg("SPIRA_DOLT_UNIT")?,
                 target_mib: spira_config::process::cfg("SPIRA_DOLT_MEM_LIMIT_MIB")?
