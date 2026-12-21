@@ -2151,16 +2151,13 @@ impl Scripts for RealScripts {
         }
     }
     fn prebuild_start(&self, repo: &str, head: &str, log: &Path) -> Result<(), String> {
-        use runtime::units::{UnitProps, Units};
+        use runtime::units::Units;
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let units =
             runtime::units::SystemdUnits::connect(std::sync::Arc::new(runtime::ports::WallClock))
                 .map_err(|e| e.0)?;
         let spec = prebuild_spec(&exe, repo, head, std::env::vars().collect());
-        let props = UnitProps {
-            output_append: Some(log.to_path_buf()),
-            ..UnitProps::default()
-        };
+        let props = prebuild_props(log)?;
         units.start_with(&spec, &props).map(drop).map_err(|e| e.0)
     }
     fn rebase_waiting_start(&self, repo: &str) -> bool {
@@ -2200,6 +2197,14 @@ fn prebuild_spec(
         env,
         cwd: None,
     }
+}
+
+fn prebuild_props(log: &Path) -> Result<runtime::units::UnitProps, String> {
+    Ok(runtime::units::UnitProps {
+        cpu_weight: Some(spira_config::process::build_cpu_weight()?),
+        output_append: Some(log.to_path_buf()),
+        ..Default::default()
+    })
 }
 
 /// round-vm's words for what a pass of the harness's own tree is judged against.
@@ -5095,6 +5100,21 @@ mod tests {
         assert_eq!(spec.argv, ["rel/bin/gate", "prebuild", "spira"]);
         assert_eq!(spec.key, "spira/abc123");
         assert_eq!(spec.env, [("SPIRA_TOML".to_string(), "t".to_string())]);
+    }
+
+    #[test_id(t1vwcky)]
+    #[test]
+    fn the_prebuild_unit_starts_under_the_build_cpu_weight() {
+        let d = testkit::TempDir::new("queue-prebuild-weight");
+        let toml =
+            spira_config::process::fixture_toml(d.path(), &[("SPIRA_BUILD_CPU_WEIGHT", "37")]);
+        let _env = testkit::env(&[("SPIRA_TOML", toml.to_str())]);
+        let props = prebuild_props(Path::new("prebuild.log")).unwrap();
+        assert_eq!(props.cpu_weight, Some(37));
+        assert_eq!(
+            props.output_append.as_deref(),
+            Some(Path::new("prebuild.log"))
+        );
     }
 
     #[test_id(tcphvkn)]
