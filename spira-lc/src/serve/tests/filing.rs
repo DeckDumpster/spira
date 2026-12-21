@@ -650,8 +650,8 @@ fn a_refused_recorded_filing_sent_again_under_its_request_id_is_judged_again() {
     let ans = door(request(&CREATE, SPEC, Some("r-2")));
     release.send(()).unwrap();
     assert_eq!(awaited(&door, &ans).code, bead::guard::REFUSED);
-    release.send(()).unwrap();
     let again = door(request(&CREATE, SPEC, Some("r-2")));
+    release.send(()).unwrap();
     let filed = awaited(&door, &again);
     assert_eq!(
         (filed.code, filed.stdout.as_str()),

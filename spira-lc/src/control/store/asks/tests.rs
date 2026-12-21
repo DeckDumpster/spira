@@ -381,3 +381,102 @@ fn a_duty_that_could_not_be_opened_stays_owed_until_one_call_opens_it() {
     assert_eq!(r.duties().len(), 1);
     assert_eq!(r.json(&["list-ask-duties-owed"]), json!([]));
 }
+
+// covers: UC-operator-channel-51
+#[test_id(tk6w3dz)]
+#[test]
+fn an_answer_by_mail_counts_as_a_bare_one_off_until_classed_and_is_then_counted_once() {
+    let r = Rig::new();
+    let at = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(AT as u64 + 60);
+    let week = || {
+        crate::store_gauges::ask_week_series(&r.s.asks().unwrap(), at)
+            .into_iter()
+            .map(|s| {
+                let label = |k: &str| s.labels.iter().find(|l| l.0 == k).map(|l| l.1.clone());
+                match s.name.as_str() {
+                    crate::store_gauges::ASK_WEEK_GAUGE => {
+                        format!("{}={}", label("figure").unwrap(), s.value)
+                    }
+                    _ => format!(
+                        "one-off {}|{}|{}",
+                        label("question").unwrap(),
+                        label("words").unwrap(),
+                        label("reason").unwrap()
+                    ),
+                }
+            })
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let has = |wants: &[&str]| {
+        let got = week();
+        for w in wants {
+            assert!(got.contains(*w), "{w} missing from {got:?}");
+        }
+    };
+    let class = |json: &str| {
+        r.lc_args(&["class-ask", "sp-q", "--class", json, "--actor", "claude"].map(String::from))
+    };
+
+    r.ok(&["create-ask", "sp-q", "--subject", "Move it?"]);
+    r.ok(&["create-ask", "sp-w", "--subject", "Moot?"]);
+    r.ok(&[
+        "close-ask",
+        "sp-w",
+        "--exit",
+        "withdrawn",
+        "--quote",
+        "law-disks rules it",
+        "--actor",
+        "t",
+    ]);
+    assert_eq!(
+        class(r#"{"one_off":"x"}"#).0,
+        crate::REFUSED,
+        "an open ask has no answer"
+    );
+    r.ok(&[
+        "close-ask",
+        "sp-q",
+        "--exit",
+        "answered",
+        "--channel",
+        "mail",
+        "--quote",
+        "no",
+        "--actor",
+        "operator",
+    ]);
+    has(&[
+        "created=2",
+        "withdrawn_citing_a_ruling=1",
+        "delivered=1",
+        "one_off_with_none=1",
+        "one-off Move it?|no|none given",
+    ]);
+
+    assert_eq!(class(r#"{"one_off":"this disk"}"#).0, 0);
+    has(&[
+        "one_off_with_none=0",
+        "one_off_with_a_reason=1",
+        "one-off Move it?|no|this disk",
+    ]);
+
+    let miss =
+        r#"{"missed":{"slug":"law-disks","ruling":"Stay put.","repeat":true,"found":false}}"#;
+    assert_eq!(class(miss).0, 0);
+    has(&[
+        "one_off_with_a_reason=0",
+        "answered_as_law=1",
+        "misses=1",
+        "repeats=1",
+    ]);
+    assert!(!week().iter().any(|l| l.starts_with("one-off ")));
+    let shown = r.json(&["show-ask", "sp-q"]);
+    assert_eq!(shown["quote"], "no");
+    assert_eq!(shown["class"]["missed"]["ruling"], "Stay put.");
+
+    assert_eq!(
+        class(r#"{"law":"law-a","one_off":"b"}"#).0,
+        crate::CANNOT_TELL
+    );
+}

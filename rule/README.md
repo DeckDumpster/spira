@@ -20,6 +20,7 @@ without `law-`.
 |---|---|
 | `enact <slug> "<text>" (--tool <cmd> \| --mechanism <bead> \| --tool none --reason <why>) --part <n> [--answers <decision>]… [--case <words>]… [--dry-run]` | write or overwrite a statute and file it in a Part |
 | `point <slug> --at <path> --words <his words> --answers <decision>… [--case <words>]…` | enter a ruling that lives elsewhere, by pointer |
+| `case <slug> <words>` | store the words of a question a ruling in force should have answered, and run the cases |
 | `retire <slug> --reason <why> [--replaced-by <slug> \| --merged-into <slug>]` | remove a statute, leaving a pointer |
 | `list` | every statute in force: slug, word count, start of its first sentence |
 | `show <slug \| §N.M>` | one statute's text, following pointers from old numbers and retired slugs |

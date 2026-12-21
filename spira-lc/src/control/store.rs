@@ -1572,7 +1572,7 @@ mod rounds;
 pub(super) use rounds::batch_key;
 mod submits;
 
-pub use asks::{AskClose, AskRecord};
+pub use asks::{AskClass, AskClose, AskRecord, Classed};
 pub use attempts::STALE_REFUSED;
 pub use attempts::{AttemptMove, AttemptRecord, NewAttempt, Reserved};
 pub use direct::{Carrier, Edge, RepoSet};

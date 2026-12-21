@@ -654,6 +654,7 @@ mod tests {
                 subject: subject.map(str::to_string),
                 opened_at: 100,
                 closed_at: None,
+                class: None,
             };
             ask_message(&ask).payload["subject"].clone()
         };
@@ -670,6 +671,7 @@ mod tests {
             subject: None,
             opened_at: 100,
             closed_at: None,
+            class: None,
         };
         assert!(ledger.admits(
             4,
@@ -692,6 +694,7 @@ mod tests {
             subject: None,
             opened_at: 100,
             closed_at: Some(140),
+            class: None,
         };
         Outbox(outbox).ask_closed(4, &ask);
         let said: Vec<_> = rx.try_iter().collect();

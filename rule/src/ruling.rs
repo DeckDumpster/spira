@@ -121,6 +121,24 @@ pub fn record(
     Ok(true)
 }
 
+/// Stores `words` as a case of a ruling in force; a slug that names none is refused.
+pub fn add_case(
+    book: &Book,
+    memories: &mut Memories,
+    slug: &str,
+    words: &str,
+) -> Result<(), String> {
+    let pointed = read(memories, slug)?.is_some_and(|r| r.at.is_some());
+    if !memories.contains_key(slug) && !pointed {
+        return Err(format!("rule: no ruling {slug} is in force, so it takes no case. Enter it with `rule.sh enact` or `rule.sh point`."));
+    }
+    let add = Addition {
+        cases: vec![words.to_string()],
+        ..Addition::default()
+    };
+    record(book, memories, slug, &add).map(|_| ())
+}
+
 fn put(book: &Book, memories: &mut Memories, key: String, value: String) -> Result<(), String> {
     book.remember(&key, &value)?;
     memories.insert(key, serde_json::Value::String(value));
@@ -272,6 +290,13 @@ mod tests {
             crate::mirror::read(t.path()).unwrap(),
             *store.0.lock().unwrap()
         );
+
+        add_case(&book, &mut memories, "law-disks", "One more question?").unwrap();
+        assert_eq!(
+            read(&memories, "law-disks").unwrap().unwrap().cases.len(),
+            3
+        );
+        assert!(add_case(&book, &mut memories, "law-absent", CASE).is_err());
 
         assert!(forget_pointed(&book, t.path(), "law-disks", true).is_err());
         assert!(!forget_pointed(&book, t.path(), "law-other", false).unwrap());

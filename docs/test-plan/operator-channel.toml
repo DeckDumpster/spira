@@ -372,3 +372,8 @@ statement = "The Concierge session's status line is off: its settings carry an e
 reason = "retired: no Spira statusLine is registered for the Concierge session to override."
 date = "2026-12-08"
 bead = "sp-ud7p43"
+
+[[use_case]]
+id = "UC-operator-channel-51"
+tier = "T1"
+statement = "Every answer of the operator's is classed as law, a one-off with a reason or a one-off with none, by whatever route it came; a ruling that had already answered it is recorded as a miss, and as a repeat with a defect against the finder when the ruling had a case; the week's counts and one-offs are on one dashboard."
