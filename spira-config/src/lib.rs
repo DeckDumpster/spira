@@ -130,6 +130,7 @@ pub mod runes;
 pub mod scheduler_link;
 pub mod scoped_stop;
 pub mod scratch;
+pub mod seed_landing;
 pub mod send_back;
 pub mod sendback;
 pub mod session;

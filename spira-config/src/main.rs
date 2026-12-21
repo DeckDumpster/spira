@@ -820,7 +820,8 @@ fn cmd_repo_add(args: &[String]) -> ExitCode {
         publish_mode,
         existing_issues,
     };
-    match spira_config::repo_admin::add(&a, &targets) {
+    let land = |sha: &str| land_seed(name, sha);
+    match spira_config::repo_admin::add_landing(&a, &targets, &land) {
         Ok(did) => {
             for d in &did {
                 println!("repo add: {d}");
@@ -842,6 +843,29 @@ fn cmd_repo_add(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Records the seed as the registration's landing, then publishes it. A publish that fails here
+/// is retried by the publisher, which reads the same record.
+fn land_seed(repo: &str, sha: &str) -> Result<Vec<String>, String> {
+    let dir = |key| spira_config::process::cfg(key).map(std::path::PathBuf::from);
+    spira_config::seed_landing::record(
+        &dir("SPIRA_QUEUE_DIR")?,
+        &dir("SPIRA_RUN")?,
+        repo,
+        sha,
+        spira_config::vtime::now_epoch(),
+    )?;
+    let queue = spira_config::release_env::tool("queue")?;
+    let out = spira_config::bounded::bounded_for(queue, "600")
+        .args(["publish", repo])
+        .output()
+        .map_err(|e| format!("cannot run queue publish: {e}"))?;
+    let said = |b: &[u8]| String::from_utf8_lossy(b).trim().to_string();
+    if !out.status.success() {
+        return Err(format!("queue publish: {}", said(&out.stderr)));
+    }
+    Ok(said(&out.stdout).lines().map(str::to_string).collect())
 }
 
 /// The landing contract's clauses for a repository just added; informative, never fails the add.
