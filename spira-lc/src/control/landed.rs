@@ -102,7 +102,7 @@ impl<B: Backend> Store<B> {
         let mut read_to = None::<u64>;
         for item in &page {
             let moves: Vec<_> = branch(item)
-                .into_iter()
+                .iter()
                 .filter_map(|a| move_of(item.mod_rev.main, a))
                 .filter(|m| {
                     m.machine == "bead"
