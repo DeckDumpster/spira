@@ -1571,13 +1571,13 @@ fn interrupted_leaves_nothing(rig: &Rig, script: &str, args: &[&str], container:
     let mut child = rig.command(script, args).spawn().unwrap();
     let prefix = format!("{container}-{}", child.id());
     let started = || rig.state().iter().any(|n| n.starts_with(&prefix));
-    for _ in 0..600 {
-        if started() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50)); // clock-safe: capped wait for the scripted client's marker
+    while !started() {
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "the fence exited before it started its container"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50)); // clock-safe: ends at the marker or the script's exit; the runner's per-test deadline bounds a hang
     }
-    assert!(started(), "the fence never started its container");
     unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
     child.wait().unwrap();
     if script == "metrics-ready.sh" {
