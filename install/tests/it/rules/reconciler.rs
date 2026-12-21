@@ -225,6 +225,17 @@ fn read_silence(d: &Drill) {
     answered(&set, 10);
     set.quiet(SOURCE_HOST, "a release removed the read");
 
+    // Past the bound and still inside the 15 minutes the answer is remembered for.
+    for age in (601..900).step_by(13).chain([899]) {
+        let set = d.set();
+        declared(&set, "units.read", age);
+        asked(&set, age + 300, age + 300);
+        answered(&set, age + 300);
+        asked(&set, age, age);
+        answered(&set, age);
+        set.quiet(SOURCE_HOST, "a release removed the read's asker");
+    }
+
     let set = d.set();
     answered(&set, 680);
     set.quiet(SOURCE_HOST, "a read the running program never declared");
@@ -249,6 +260,9 @@ fn unanswered(
             declared(&set, "other", 900);
         }
         set.sample(age, series, (set.at - age) as f64, &[(label, name)]);
+        if series == READ_ANSWERED {
+            set.sample(10, READ_ASKED, (set.at - age) as f64, &[(label, name)]);
+        }
         set.sample(60, series, (set.at - 60) as f64, &[(label, "other")]);
         set
     };
