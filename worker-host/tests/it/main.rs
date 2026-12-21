@@ -412,8 +412,6 @@ pub(crate) fn hour_of(
 pub(crate) struct Stage<'a> {
     /// The served store the program reads; its own when none.
     pub(crate) store: Option<&'a LcStore>,
-    /// Judge each reply's deadline on the wall clock, as production does.
-    pub(crate) wall_clock: bool,
     /// Text appended to the program's config file.
     pub(crate) config: String,
     /// Run when the hour is over and the program still runs.
@@ -493,13 +491,9 @@ pub(crate) fn hour_staged(
         .find(|d| d.program == PROGRAM)
         .map(|d| d.effects)
         .unwrap_or_default();
-    let hosted = Hosted::new([PROGRAM.to_string()], Arc::new(Program { env, up }));
-    let programs = if stage.wall_clock {
-        hosted
-    } else {
-        hosted.on_virtual_clock(VirtualClock::new(0))
-    }
-    .running(PROGRAM, effects);
+    let programs = Hosted::new([PROGRAM.to_string()], Arc::new(Program { env, up }))
+        .on_virtual_clock(VirtualClock::new(0))
+        .running(PROGRAM, effects);
     let world = task_kernel::world::World {
         lc_socket: store.socket().to_path_buf(),
         run_dir: run.to_path_buf(),

@@ -130,6 +130,11 @@ impl Rig {
         self.root.join("run")
     }
 
+    /// Lets every `held` answer reach its caller.
+    pub(crate) fn release(&self) {
+        self.flag("release");
+    }
+
     pub(crate) fn flag(&self, name: &str) {
         std::fs::write(self.adapter.join(name), "").unwrap();
     }
