@@ -37,6 +37,10 @@ pub enum Cause {
     GateUnjudged {
         paths: Vec<String>,
     },
+    /// The review of its tip's changed tests is running, was sent back, gave no verdict, or has not begun.
+    TestReview {
+        why: String,
+    },
     NotInForce {
         dep: String,
     },
@@ -109,6 +113,7 @@ impl LeftOut {
             Cause::RoundFull { .. } => "round-full".into(),
             Cause::OutsideFeature { .. } => "outside-feature".into(),
             Cause::GateUnjudged { .. } => "gate-unjudged".into(),
+            Cause::TestReview { .. } => "test-review".into(),
             Cause::NotInForce { .. } | Cause::NotInForceAt { .. } => "blocked-not-in-force".into(),
             Cause::InForceUnread { .. } | Cause::BlockerUnjudged { .. } => "in-force-unread".into(),
             Cause::Uncertified => "uncertified".into(),
@@ -204,6 +209,10 @@ impl LeftOut {
                     format!("a PASS from its gate at {tip} (state CERTIFIED) readmits it; a no-verdict or red keeps it out"),
                 )
             }
+            Cause::TestReview { why } => (
+                format!("it changes a test and its test review does not stand at {tip}: {why}"),
+                format!("a clean review at {tip}, or a new commit, readmits it"),
+            ),
             Cause::NotInForce { dep } => (
                 format!("it depends on {dep}, a change to the round machinery that the running release does not yet carry"),
                 format!("a release carrying {dep} becoming active readmits it"),

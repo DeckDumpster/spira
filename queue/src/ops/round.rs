@@ -2611,7 +2611,8 @@ fn open_with_steps(
                             let state = w.lc.bead_row(dep).map(|d| d.state).unwrap_or_else(|| "unknown".into());
                             skips.push(skip(&m.id, "blocked", format!("{}: depends on {dep} ({state}) — not admitted until it lands", m.id)))
                         }
-                        None => match (r.state == "SUBMITTED").then(|| own_gate.refusal(&m.id, &tip)).flatten() {
+                        None => match super::review_gate::refusal(&c, &path, &m.id, &tip)
+                            .or_else(|| (r.state == "SUBMITTED").then(|| own_gate.refusal(&m.id, &tip)).flatten()) {
                             Some(refused) => skips.push(refused),
                             None if super::simple::lands_by_lint(w, &c, &path, &base, &tip) => {
                                 skips.push(skip(&m.id, "text-only", crate::text_only::skip_line(&m.id)))

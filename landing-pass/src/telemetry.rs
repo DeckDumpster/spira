@@ -83,6 +83,17 @@ pub fn wrong_send_back(sink: &MetricsSink) {
     );
 }
 
+/// Send-backs of the test code reviewer that stood when their item landed.
+pub fn landed_send_backs(sink: &MetricsSink, n: u64) {
+    sink.push(
+        &[metrics::Point::Count {
+            name: "test_review_sendbacks_landed",
+            value: n,
+        }],
+        &[("component", COMPONENT)],
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

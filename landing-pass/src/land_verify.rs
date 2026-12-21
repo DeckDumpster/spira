@@ -261,6 +261,7 @@ pub fn close_on_land(
     out.log(&format!(
         "land-close {id}: closed at {shown_sha} (submitted -> landed)"
     ));
+    crate::review::count_landed_send_backs(id);
 
     let (Some(repo_label), Some(branch_label)) = (
         label_value(&row.labels, "repo:"),

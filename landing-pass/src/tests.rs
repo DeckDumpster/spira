@@ -7005,17 +7005,32 @@ mod review {
 
     #[test_id(t1wlu5r)]
     #[test]
-    fn a_pass_while_the_review_runs_certifies_without_waiting_and_records_it_as_ended_by_the_pass()
-    {
+    fn a_pass_while_the_review_runs_waits_for_it_and_returns_the_item_when_it_sends_back() {
+        let h = armed();
+        review_is(&h, rec(State::Running, false));
+        *h.tools.review_ends_with.borrow_mut() = Some(rec(State::Ended, true));
+        h.run();
+        assert_eq!(*h.tools.review_waits.borrow(), vec![1090]);
+        assert!(h.lc.certified.borrow().is_empty());
+        let r = reopens(&h);
+        assert_eq!(r.len(), 1, "{r:?}");
+        assert!(r[0].contains("Send-back: krate/tests/it.rs:10"), "{}", r[0]);
+    }
+
+    #[test_id(tn0v3rd)]
+    #[test]
+    fn a_pass_while_a_review_that_never_answers_runs_returns_the_item_with_no_verdict() {
         let h = armed();
         review_is(&h, rec(State::Running, false));
         h.run();
-        assert_eq!(*h.lc.certified.borrow(), vec!["sp-a t1 pass".to_string()]);
-        assert!(h.tools.review_waits.borrow().is_empty());
         assert_eq!(
             *h.tools.review_ended.borrow(),
-            vec![("sp-a".to_string(), EndedBy::Pass)]
+            vec![("sp-a".to_string(), EndedBy::Cut)]
         );
+        assert!(h.lc.certified.borrow().is_empty());
+        let r = reopens(&h);
+        assert_eq!(r.len(), 1, "{r:?}");
+        assert!(r[0].contains("the test review gave no verdict"), "{}", r[0]);
     }
 
     #[test_id(tefr47x)]

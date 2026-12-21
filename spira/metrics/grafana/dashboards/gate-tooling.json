@@ -492,6 +492,15 @@
           "expr": "last_over_time(build_dir_reap_bytes[1d])",
           "legendFormat": "waiting to be reaped",
           "refId": "E"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VM}"
+          },
+          "expr": "sum(sum_over_time(test_review_sendbacks_landed[1d])) or vector(0)",
+          "legendFormat": "send-backs that landed at the same commit",
+          "refId": "F"
         }
       ]
     },

@@ -27,6 +27,30 @@ pub fn start(repo: &str, bead: &str, tip: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Counts `test_review_sendbacks_landed` when `bead` landed with a review of its own that still stands as a send-back.
+pub fn count_landed_send_backs(bead: &str) {
+    let Ok(run) = spira_config::process::cfg("SPIRA_RUN") else {
+        return;
+    };
+    let prefix = format!("{bead}-");
+    let n = std::fs::read_dir(Path::new(&run).join("test-review"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| {
+            let f = e.file_name().to_string_lossy().into_owned();
+            f.starts_with(&prefix) && f.ends_with(".state.json")
+        })
+        .filter_map(|e| {
+            serde_json::from_str::<Record>(&std::fs::read_to_string(e.path()).ok()?).ok()
+        })
+        .filter(|r| r.bead == bead && r.sends_back())
+        .count();
+    if n > 0 {
+        crate::telemetry::landed_send_backs(&crate::telemetry::sink(), n as u64);
+    }
+}
+
 pub fn look(bead: &str, tip: &str) -> Option<Record> {
     let run = spira_config::process::cfg("SPIRA_RUN").ok()?;
     record::read(Path::new(&run), bead, tip)
