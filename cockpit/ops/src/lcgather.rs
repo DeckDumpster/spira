@@ -2024,7 +2024,8 @@ mod tests {
             },
             full: crate::lcview::FullAt::At(full),
             observed_at: Some(observed),
-            failed: false,
+            kind: "?".into(),
+            ..Default::default()
         }
     }
 
@@ -2578,7 +2579,10 @@ mod tests {
         let probe = |at: i64, pct: i64| {
             *retained.borrow_mut() = one_account(pct, 900_000, at);
         };
-        let line = |passes: &Passes, now: i64| crate::lctui::week_lines(&passes.view(now)).join("");
+        let line = |passes: &Passes, now: i64| {
+            let group = crate::lctui::capacity_node(&passes.view(now));
+            group.kids.into_iter().map(|k| k.line).collect::<String>()
+        };
         let mut due = None;
         for now in (1_000..=2_230).step_by(15) {
             probe(now, 13);

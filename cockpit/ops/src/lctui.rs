@@ -46,6 +46,7 @@ const R_STATE_BEADS: u16 = 23;
 const R_STATE_FOLD: u16 = 24;
 const R_TERMINAL: u16 = 25;
 const R_EPIC_FOLD: u16 = 26;
+const R_CAPACITY_FOLD: u16 = 27;
 const R_INFLIGHT_FOLD: u16 = 41;
 const R_NOW_FOLD: u16 = 40;
 
@@ -215,7 +216,7 @@ fn banner(v: &View) -> Vec<String> {
         .iter()
         .map(|repo| {
             format!(
-                "{REV}{B} ONLY {repo} {R} {YEL}f: all repos · account lines are not {repo}'s{R}"
+                "{REV}{B} ONLY {repo} {R} {YEL}f: all repos · capacity is not {repo}'s alone{R}"
             )
         })
         .collect();
@@ -237,7 +238,6 @@ fn banner(v: &View) -> Vec<String> {
             .map(|l| format!("  {RED}{l}{R}"))
             .unwrap_or_default()
     ));
-    out.extend(week_lines(v));
     // The running pass, pinned under the banner so it is visible whatever is collapsed or
     // scrolled (per Ryan 2026-10-09); ROUND's pass subsection keeps the detail.
     if let Some(p) = v.progress.as_ref().filter(|p| p.running(v.now)) {
@@ -261,28 +261,86 @@ fn banner(v: &View) -> Vec<String> {
     out
 }
 
-/// The width each account's line must fit whole, whatever it has to say.
-const WEEK_COLS: usize = 84;
+/// The width each sign-in's row must fit whole: 84 columns less the deepest row's indent.
+const ROW_COLS: usize = 78;
 /// Shortening steps, cumulative: the estimate, separators, filler words, then a long name;
 /// never a reading.
 const TIGHTEST: u8 = 4;
 /// What the last step cuts an account's name to.
 const NAME_CUT: usize = 12;
 
-/// One line per roster account, pinned under the banner. Loom's header draws the same lines.
-pub fn week_lines(v: &View) -> Vec<String> {
+/// The builder sign-ins as a group: how many are in rotation, how many out and the tightest on
+/// the header; a row each, under its kind when there is more than one. Loom's header draws it too.
+pub fn capacity_node(v: &View) -> Node {
+    let head = |rest: String| format!("{B}CAPACITY{R}{}  {rest}", all_repos(v));
+    let group = |line: String| Node::new("capacity", line).fold(R_CAPACITY_FOLD);
     if v.accounts.is_empty() {
-        return vec!["week ?".into()];
+        return group(head(format!("{B}?{R} {D}sign-in list unread{R}")));
     }
-    v.accounts
+    let tightest = v
+        .accounts
         .iter()
-        .map(|a| {
-            (0..TIGHTEST)
-                .map(|tight| account_clause(a, v.now, tight))
-                .find(|l| visible_len(l) <= WEEK_COLS)
-                .unwrap_or_else(|| account_clause(a, v.now, TIGHTEST))
+        .filter(|a| !a.out)
+        .flat_map(|a| {
+            [("5h", a.five_hour), ("7d", a.seven_day)]
+                .into_iter()
+                .filter_map(move |(label, w)| Some((100 - w.pct?, label, a)))
         })
-        .collect()
+        .min_by_key(|(left, _, _)| *left)
+        .map_or(format!("{D}no reading{R}"), |(left, label, a)| {
+            format!(
+                "tightest {} {} {}{left}% left{R} of {label}",
+                a.kind,
+                cut(&a.name, NAME_CUT),
+                band(100 - left)
+            )
+        });
+    let counts = |of: &[&AccountUsage]| {
+        let out = of.iter().filter(|a| a.out).count();
+        let red = if out > 0 { RED } else { "" };
+        format!("{B}{}{R} in rotation · {red}{out} out{R}", of.len() - out)
+    };
+    let all: Vec<&AccountUsage> = v.accounts.iter().collect();
+    let line = head(format!("{} · {tightest}", counts(&all)));
+    let row = |key: String, a: &AccountUsage| Node::new(key, account_line(a, v.now));
+    let mut kinds: Vec<&str> = Vec::new();
+    for a in &all {
+        if !kinds.contains(&a.kind.as_str()) {
+            kinds.push(&a.kind);
+        }
+    }
+    let kids = if kinds.len() < 2 {
+        all.iter()
+            .enumerate()
+            .map(|(i, a)| row(format!("capacity/{i}"), a))
+            .collect()
+    } else {
+        kinds
+            .iter()
+            .map(|kind| {
+                let of: Vec<&AccountUsage> =
+                    all.iter().filter(|a| a.kind == *kind).copied().collect();
+                let rows = of
+                    .iter()
+                    .enumerate()
+                    .map(|(i, a)| row(format!("capacity/{kind}/{i}"), a))
+                    .collect();
+                Node::new(
+                    format!("capacity/{kind}"),
+                    format!("{B}{kind}{R}  {}", counts(&of)),
+                )
+                .kids(rows)
+            })
+            .collect()
+    };
+    group(line).kids(kids)
+}
+
+fn account_line(a: &AccountUsage, now: i64) -> String {
+    (0..TIGHTEST)
+        .map(|tight| account_clause(a, now, tight))
+        .find(|l| visible_len(l) <= ROW_COLS)
+        .unwrap_or_else(|| account_clause(a, now, TIGHTEST))
 }
 
 fn band(pct: i64) -> &'static str {
@@ -315,10 +373,24 @@ fn account_clause(a: &AccountUsage, now: i64, tight: u8) -> String {
     } else {
         a.name.clone()
     };
+    let name = format!("{} {name}", a.kind);
     let sep = if tight >= 2 { " " } else { " · " };
+    let out = match (a.out, tight >= 2) {
+        (false, _) => String::new(),
+        (true, false) => format!(" {RED}OUT of rotation{R}"),
+        (true, true) => format!(" {RED}OUT{R}"),
+    };
+    let name = format!("{name}{out}");
     let live = |w: UsageWindow| w.pct.is_some() || w.resets_at.is_some();
+    if a.no_usage {
+        return format!("{name} {D}reports no usage{R}");
+    }
     if a.observed_at.is_none() && !live(a.five_hour) && !live(a.seven_day) {
-        return format!("{name} ?");
+        return if a.failed {
+            format!("{name} {RED}last usage read failed{R}")
+        } else {
+            format!("{name} {D}usage not read yet{R}")
+        };
     }
     let resets = if tight >= 3 { "→" } else { "resets " };
     let mut parts: Vec<String> = [("5h", a.five_hour), ("7d", a.seven_day)]
@@ -442,6 +514,7 @@ pub fn tree(v: &View) -> Vec<Node> {
 fn tree_at(v: &View, wrap_at: usize) -> Vec<Node> {
     let mut out = Vec::new();
 
+    out.push(capacity_node(v));
     out.push(waiting_node(v));
     out.push(duties_node(v));
     out.extend(v.programs.lines.iter().map(|l| {
@@ -1396,6 +1469,8 @@ fn walk(a: &[Flat], ids: &[usize], show: &[Show], out: &mut Vec<usize>) {
 /// Lay the tree out into at most `h` rows of at most `w` columns.
 pub fn layout(v: &View, ui: &Ui, w: usize, h: usize) -> Frame {
     let mut top = banner(v);
+    // The group goes under the SPIRA line, which the narrowed view's own line precedes.
+    let under = 1 + usize::from(v.narrowed.is_some());
     let mut a = Vec::new();
     let roots = flatten(tree_at(v, w.saturating_sub(10)), 0, None, &mut a);
     let n = a.len();
@@ -1514,14 +1589,30 @@ pub fn layout(v: &View, ui: &Ui, w: usize, h: usize) -> Frame {
         }
         keys.push(f.key.clone());
     }
+    // CAPACITY is the tree's first node and stays under the banner while the rest scrolls.
+    let held = keys
+        .iter()
+        .take_while(|k| *k == "capacity" || k.starts_with("capacity/"))
+        .count();
+    let group: Vec<String> = body.drain(..held).collect();
+    let group_keys: Vec<String> = keys[..held].to_vec();
+    let body_h = h.saturating_sub(top.len() + held).max(1);
+    for row in &mut pinned_rows {
+        row.0 += held;
+    }
+    pinned_rows.splice(0..0, (0..held).map(|i| (under + i, group_keys[i].clone())));
+    top.splice(under..under, group);
     // Still too tall (OPEN is never cut): a window that keeps the selection in view.
     let mut start = 0;
     if body.len() > body_h {
         let max_start = body.len() - body_h;
-        start = (sel_row.saturating_sub(body_h / 3) + ui.scroll).min(max_start);
-        if sel_row < start {
-            start = sel_row;
-        }
+        start = match sel_row.checked_sub(held) {
+            Some(row) => {
+                let start = (row.saturating_sub(body_h / 3) + ui.scroll).min(max_start);
+                start.min(row)
+            }
+            None => ui.scroll.min(max_start),
+        };
     }
     let end = (start + body_h).min(body.len());
     let mut lines: Vec<String> = top.iter().map(|l| clip(l, w)).collect();
@@ -1532,7 +1623,7 @@ pub fn layout(v: &View, ui: &Ui, w: usize, h: usize) -> Frame {
         } else if k + 1 == end && end < body.len() {
             format!("{D}↓ {} more below{R}", body.len() - end)
         } else {
-            rows.push((lines.len(), keys[k].clone()));
+            rows.push((lines.len(), keys[held + k].clone()));
             body[k].clone()
         };
         lines.push(clip(&text, w));
@@ -2015,7 +2106,22 @@ mod tests {
             full: FullAt::At(NOW + 101_000),
             observed_at: Some(NOW),
             failed: false,
+            kind: "Claude".into(),
+            out: false,
+            no_usage: false,
         }
+    }
+
+    fn rows(v: &View) -> Vec<String> {
+        fn walk(n: &Node, out: &mut Vec<String>) {
+            if n.kids.is_empty() {
+                out.push(n.line.clone());
+            }
+            n.kids.iter().for_each(|k| walk(k, out));
+        }
+        let mut out = Vec::new();
+        capacity_node(v).kids.iter().for_each(|k| walk(k, &mut out));
+        out
     }
 
     fn week_view(accounts: Vec<AccountUsage>) -> View {
@@ -2041,13 +2147,18 @@ mod tests {
     #[test_id(tv2e4ex)]
     #[test]
     fn the_week_line_is_the_window_alone() {
-        let lines = week_lines(&week_view(vec![live_account()]));
+        let lines = rows(&week_view(vec![live_account()]));
         assert_eq!(lines.len(), 1, "{lines:#?}");
         assert_eq!(
             strip(&lines[0]),
-            "builder 7d 13% resets Sun 11:16 · full in ~1d4h · 0m ago"
+            "Claude builder 7d 13% resets Sun 11:16 · full in ~1d4h · 0m ago"
         );
-        assert!(week_frame(&week_view(vec![live_account()]))[1].contains("7d 13%"));
+        let frame = week_frame(&week_view(vec![live_account()]));
+        assert!(
+            frame[1].contains("CAPACITY  1 in rotation · 0 out · tightest Claude builder 87% left"),
+            "{frame:#?}"
+        );
+        assert!(frame[2].contains("7d 13%"), "{frame:#?}");
     }
 
     // covers: UC-cockpit-observability-52
@@ -2062,34 +2173,34 @@ mod tests {
             "now": now, "release": "", "world": "", "base": "", "rows": [], "meta": {},
             "on_base": {}, "ceiling": 0, "tails": {}, "errors": [],
             "accounts": [
-                {"name": "builder", "five_hour": window(40, now + 3 * 3600),
+                {"name": "builder", "kind": "Claude", "five_hour": window(40, now + 3 * 3600),
                  "seven_day": window(99, now + 2 * 86_400 + 11 * 3600),
                  "full": "Unknown", "observed_at": now - 180},
-                {"name": "builder2", "five_hour": none,
+                {"name": "builder2", "kind": "Claude", "five_hour": none,
                  "seven_day": window(93, now + 20 * 3600),
                  "full": "NotBeforeReset", "observed_at": now - 3600},
-                {"name": "builder3", "five_hour": none, "seven_day": none,
+                {"name": "builder3", "kind": "Claude", "five_hour": none, "seven_day": none,
                  "full": "Unknown", "observed_at": null},
             ],
         }))
         .unwrap();
-        let lines = week_lines(&crate::lcview::view(&snap));
-        assert!(lines.iter().all(|l| visible_len(l) <= 84), "{lines:#?}");
+        let lines = rows(&crate::lcview::view(&snap));
+        assert!(lines.iter().all(|l| visible_len(l) <= 78), "{lines:#?}");
         let lines: Vec<String> = lines.iter().map(|l| strip(l)).collect();
         assert_eq!(lines.len(), 3, "{lines:#?}");
         for want in [
-            "builder ",
+            "Claude builder ",
             "5h 40% resets 13:00",
             "7d 99% resets Sun 21:00",
             "3m ago",
         ] {
             assert!(lines[0].contains(want), "{want}: {lines:#?}");
         }
-        for want in ["builder2 ", "7d 93% resets Sat 06:00", "(60m ago)"] {
+        for want in ["Claude builder2 ", "7d 93% resets Sat 06:00", "(60m ago)"] {
             assert!(lines[1].contains(want), "{want}: {lines:#?}");
         }
         assert!(!lines[1].contains("5h"), "{lines:#?}");
-        assert_eq!(lines[2], "builder3 ?", "{lines:#?}");
+        assert_eq!(lines[2], "Claude builder3 usage not read yet", "{lines:#?}");
     }
 
     // covers: UC-cockpit-observability-52
@@ -2099,7 +2210,7 @@ mod tests {
         let old = serde_json::json!({"now":NOW,"release":"","world":"","base":"","rows":[],"meta":{},"on_base":{},"ceiling":0,"tails":{},"errors":[]});
         let snap: crate::lcview::Snapshot = serde_json::from_value(old).unwrap();
         let t = text(&layout(&crate::lcview::view(&snap), &Ui::default(), 84, 40));
-        assert_eq!(t[1], "week ?", "{t:#?}");
+        assert!(t[1].ends_with("CAPACITY  ? sign-in list unread"), "{t:#?}");
     }
 
     // covers: UC-cockpit-observability-52
@@ -2107,13 +2218,15 @@ mod tests {
     #[test]
     fn the_collectors_unknown_and_not_before_reset_answers_reach_the_week_line() {
         let read = |env: &str| {
-            let env = format!("SP_RATELIM_N='1'\nSP_RATELIM0_NAME='builder'\n{env}");
+            let env = format!(
+                "SP_RATELIM_N='1'\nSP_RATELIM0_NAME='builder'\nSP_RATELIM0_KIND='Claude'\n{env}"
+            );
             let env = crate::health::model::Snapshot::parse(&env);
-            week_frame(&week_view(AccountUsage::roster_from_cockpit_env(&env)))[1].clone()
+            strip(&rows(&week_view(AccountUsage::roster_from_cockpit_env(&env)))[0])
         };
         let observed = format!("SP_RATELIM0_AGE='{NOW}'\n");
         let unread = read("SP_RATELIM0_7D_PCT='?'\nSP_RATELIM0_7D_ETA='?'\nSP_RATELIM0_7D_MIN='?'\nSP_RATELIM0_AGE='?'\n");
-        assert!(unread.starts_with("builder ?"), "{unread}");
+        assert_eq!(unread, "Claude builder usage not read yet");
         let holds = read(&format!(
             "SP_RATELIM0_7D_PCT='13'\nSP_RATELIM0_7D_ETA='-'\nSP_RATELIM0_7D_MIN='{}'\n{observed}",
             NOW + 8_970 * 60
@@ -2140,7 +2253,7 @@ mod tests {
         assert!(!slope.contains("read failed"), "{slope}");
         let unrostered = crate::health::model::Snapshot::parse("SP_RATELIM_N='?'\n");
         let none = week_view(AccountUsage::roster_from_cockpit_env(&unrostered));
-        assert_eq!(week_frame(&none)[1], "week ?");
+        assert!(week_frame(&none)[1].contains("CAPACITY  ?"));
     }
 
     // covers: UC-cockpit-observability-52
@@ -2148,11 +2261,12 @@ mod tests {
     #[test]
     fn a_reading_as_old_as_the_health_panes_stale_bound_carries_its_age() {
         let aged = |secs: i64| {
-            week_frame(&week_view(vec![AccountUsage {
-                observed_at: Some(NOW - secs),
-                ..live_account()
-            }]))[1]
-                .clone()
+            strip(
+                &rows(&week_view(vec![AccountUsage {
+                    observed_at: Some(NOW - secs),
+                    ..live_account()
+                }]))[0],
+            )
         };
         assert!(
             aged(3600).contains("full in ~1d4h (60m ago)"),
@@ -2168,18 +2282,18 @@ mod tests {
     #[test]
     fn the_week_is_coloured_by_the_health_bands() {
         let line = |p: i64| {
-            banner(&week_view(vec![AccountUsage {
+            rows(&week_view(vec![AccountUsage {
                 seven_day: UsageWindow {
                     pct: Some(p),
                     ..live_account().seven_day
                 },
                 ..live_account()
-            }]))[1]
+            }]))[0]
                 .clone()
         };
         for (p, colour) in [(69, GRN), (70, YEL), (89, YEL), (90, RED)] {
             assert!(
-                line(p).starts_with(&format!("builder 7d {colour}{p}%")),
+                line(p).starts_with(&format!("Claude builder 7d {colour}{p}%")),
                 "{p}: {:?}",
                 line(p)
             );
@@ -2208,10 +2322,10 @@ mod tests {
                     seven_day: window,
                     full,
                     observed_at: Some(NOW - 99_999 * 60),
-                    failed: false,
+                    ..live_account()
                 };
-                let line = strip(&banner(&week_view(vec![account]))[1]);
-                assert!(line.chars().count() <= 84, "{line}");
+                let line = strip(&rows(&week_view(vec![account]))[0]);
+                assert!(line.chars().count() <= 78, "{line}");
                 assert!(
                     line.contains("5h 100%")
                         && line.contains("7d 100%")
@@ -2221,6 +2335,86 @@ mod tests {
                 );
             }
         }
+    }
+
+    // covers: UC-cockpit-observability-52
+    #[test_id(tcapgrp)]
+    #[test]
+    fn capacity_groups_by_kind_says_each_state_apart_and_folds_to_figures() {
+        let sign_in = |kind: &str, name: &str| AccountUsage {
+            kind: kind.into(),
+            name: name.into(),
+            ..Default::default()
+        };
+        let v = week_view(vec![
+            live_account(),
+            AccountUsage {
+                name: "builder2".into(),
+                seven_day: UsageWindow {
+                    pct: Some(94),
+                    ..live_account().seven_day
+                },
+                ..live_account()
+            },
+            AccountUsage {
+                name: "gone".into(),
+                out: true,
+                seven_day: UsageWindow {
+                    pct: Some(100),
+                    ..live_account().seven_day
+                },
+                ..live_account()
+            },
+            AccountUsage {
+                no_usage: true,
+                ..sign_in("Gemini", "agy-home")
+            },
+            sign_in("later", "new-home"),
+            AccountUsage {
+                failed: true,
+                ..sign_in("later", "broken")
+            },
+        ]);
+        let frame = |ui: &Ui| text(&layout(&v, ui, 100, 200));
+        let open = frame(&Ui::default());
+        let head = "CAPACITY  5 in rotation · 1 out · tightest Claude builder2 6% left of 7d";
+        assert!(open[1].contains(head), "{open:#?}");
+        for want in [
+            "Claude  2 in rotation · 1 out",
+            "Gemini  1 in rotation · 0 out",
+            "later  2 in rotation · 0 out",
+            "Claude gone OUT of rotation",
+            "Gemini agy-home reports no usage",
+            "later new-home usage not read yet",
+            "later broken last usage read failed",
+        ] {
+            assert!(has(&open, want), "{want}: {open:#?}");
+        }
+        let mut ui = Ui::default();
+        ui.set("capacity", Mode::Collapsed);
+        let shut = frame(&ui);
+        assert!(
+            shut[1].contains("▸ ") && shut[1].contains(head),
+            "{shut:#?}"
+        );
+        assert!(!has(&shut, "Gemini"), "{shut:#?}");
+        assert!(shut[2].contains("WAITING ON YOU"), "{shut:#?}");
+        assert_eq!(
+            layout(&v, &ui, 100, 200).rows[0],
+            (1, "capacity".to_string()),
+            "the group takes clicks and keys"
+        );
+        let narrowed = View {
+            narrowed: Some("alpha".into()),
+            ..v.clone()
+        };
+        let f = layout(&narrowed, &ui, 120, 200);
+        let lines = text(&f);
+        assert!(lines[1].starts_with("SPIRA"), "{lines:#?}");
+        assert!(lines[2].contains("CAPACITY [all repos]"), "{lines:#?}");
+        assert_eq!(f.rows[0], (2, "capacity".to_string()));
+        let one_kind = capacity_node(&week_view(vec![live_account()]));
+        assert_eq!(one_kind.kids[0].key, "capacity/0", "no kind level");
     }
 
     #[test_id(tm5asba)]

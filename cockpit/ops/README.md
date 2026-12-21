@@ -189,6 +189,10 @@ per cooldown. `ensure` prints nothing when nothing was wrong and always exits 0.
 
 ### The ops pane
 
+`capacity` is the builder's sign-ins as the collector published them: one row each, under its kind when there
+is more than one, with a header that carries the counts and the tightest sign-in. It folds like any section
+and stays under the banner while the rest scrolls.
+
 The pane gathers nothing. The scheduler runs two groups of reads in its own process, through
 `lcgather::Env`: a fast group (lifecycle rows, rounds, asks, live dwarves, VM runs, log tails, configuration)
 and a slow group (the state machine's edges and dwell times, and 24-hour counts).
@@ -231,7 +235,7 @@ repository's beads, rounds, questions and builders are left out; what names no r
 `[no repo]`, and figures no one repository owns (capacity, hourly rates, refusals) are marked `[all repos]`.
 The table itself stays whole. A figure that was not read is `?`.
 
-`sections::SECTIONS` declares the top-level sections (`decide`, `repos`, `drift`, `rounds`, `round`, `epics`,
+`sections::SECTIONS` declares the top-level sections (`capacity`, `decide`, `repos`, `drift`, `rounds`, `round`, `epics`,
 `now`, `inflight`, `state`, `blocked`, `refused`, `holds`, `recent`) once. The terminal pane and loom's web
 page both draw the same tree over the same `View`, and `sections::violations` reports any section drawn on
 one surface and not the other.

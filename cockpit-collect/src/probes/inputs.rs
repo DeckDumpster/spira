@@ -151,10 +151,13 @@ pub fn named_time(name: &str, kv: &Kv, after: i64) -> Option<i64> {
         .min()
 }
 
-/// What the account readings depend on: the config naming the accounts and their reading files.
+/// What the account readings depend on: the config naming the sign-ins, their reading files, and
+/// which are out of rotation.
 fn ratelim_inputs(i: &mut Inputs, run: &Path) {
     i.config();
     i.tree(&run.join("account-reading.d"), 1);
+    i.tree(&run.join("tool-usage.d"), 1);
+    i.tree(&dwarf::signed_out::dir(&super::capacity_pause_file(run)), 1);
 }
 
 #[cfg(test)]
@@ -203,6 +206,11 @@ mod tests {
         )
         .unwrap();
         assert_ne!(key(), one);
+        let before = key();
+        let out = dwarf::signed_out::dir(&crate::probes::capacity_pause_file(run.path()));
+        std::fs::create_dir(&out).unwrap();
+        std::fs::write(out.join("agy:home"), "why").unwrap();
+        assert_ne!(key(), before, "a sign-in gone out of rotation moves it");
         std::fs::write(run.path().join("unrelated"), "x").unwrap();
         assert_eq!(key(), key());
     }
