@@ -119,7 +119,8 @@ impl<B: Backend> Store<B> {
         Ok(self.read(&keys::ask(id), None)?.map(|(r, _)| r.value))
     }
 
-    /// Replaces how ask `id`'s answer is classed. His words, state and close time stay.
+    /// Replaces how ask `id`'s answer is classed. His words, state and close time stay, and law
+    /// keeps a miss already counted; only a one-off says there was none.
     pub fn class_ask(&self, id: &str, class: AskClass, req: &Request) -> Result<Classed> {
         let key = keys::ask(id);
         let mut c = Cascade::new();
@@ -128,6 +129,10 @@ impl<B: Backend> Store<B> {
         };
         if rec.row.state != AskState::Answered {
             return Ok(Classed::NotAnswered(rec.row.state));
+        }
+        let mut class = class;
+        if class.law.is_some() {
+            class.missed = rec.class.and_then(|c| c.missed);
         }
         rec.class = Some(class);
         c.put(self, &key, &rec, &[])?;

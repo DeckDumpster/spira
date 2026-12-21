@@ -479,4 +479,20 @@ fn an_answer_by_mail_counts_as_a_bare_one_off_until_classed_and_is_then_counted_
         class(r#"{"law":"law-a","one_off":"b"}"#).0,
         crate::CANNOT_TELL
     );
+    assert_eq!(class(r#"{"law":"law-disks"}"#).0, 0);
+    has(&["answered_as_law=1", "misses=1", "repeats=1"]);
+    assert_eq!(class(r#"{"one_off":"no miss after all"}"#).0, 0);
+    has(&["misses=0", "one_off_with_a_reason=1"]);
+
+    crate::slow::forget_held();
+    crate::store_gauges::hold_ask_week(&r.s, Ok("{}".into()), at);
+    let held: std::collections::BTreeSet<_> =
+        crate::slow::held().into_iter().map(|s| s.name).collect();
+    for gauge in [
+        crate::store_gauges::ASK_WEEK_GAUGE,
+        crate::store_gauges::ASK_ONE_OFF_GAUGE,
+        crate::store_gauges::ASK_CASES_GAUGE,
+    ] {
+        assert!(held.contains(gauge), "{gauge} not held: {held:?}");
+    }
 }

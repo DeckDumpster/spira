@@ -165,7 +165,8 @@ pub const ASK_WEEK_GAUGE: &str = "spira_ask_week";
 pub const ASK_ONE_OFF_GAUGE: &str = "spira_ask_week_one_off";
 pub const ASK_CASES_GAUGE: &str = "spira_ask_cases";
 const WEEK_S: i64 = 7 * 86_400;
-const LABEL_CHARS: usize = 600;
+/// Under the metrics store's limit on a label, past which it keeps no series.
+const LABEL_CHARS: usize = 1_500;
 
 /// The seven days up to `at`: `spira_ask_week` by figure, every figure named so a quiet week
 /// reads 0, and one series per one-off answer carrying what was asked and what he said.
@@ -176,13 +177,12 @@ pub fn ask_week_series(asks: &[crate::control::store::AskRecord], at: SystemTime
         .map_or(0, |d| d.as_secs() as i64)
         - WEEK_S;
     let ruled_out = |a: &crate::control::store::AskRecord| {
-        a.row.state == Withdrawn && a.row.quote.as_deref().is_some_and(|q| q.contains("law-"))
+        a.row.state == Withdrawn && a.row.quote.as_deref().is_some_and(cites_a_ruling)
     };
     let created: Vec<_> = asks.iter().filter(|a| a.opened_at > since).collect();
     let withdrawn = created.iter().filter(|a| ruled_out(a)).count();
     let (mut law, mut reasoned, mut bare, mut misses, mut repeats) = (0, 0, 0, 0, 0);
     let mut out = Vec::new();
-    let clip = |s: &str| s.chars().take(LABEL_CHARS).collect::<String>();
     for a in asks
         .iter()
         .filter(|a| a.row.state == Answered && a.closed_at.is_some_and(|t| t > since))
@@ -200,6 +200,10 @@ pub fn ask_week_series(asks: &[crate::control::store::AskRecord], at: SystemTime
             Some(_) => reasoned += 1,
             None => bare += 1,
         }
+        let clip = |s: &str| match s.char_indices().nth(LABEL_CHARS) {
+            Some((end, _)) => format!("{}… (cut; `spira-lc show-ask {}`)", &s[..end], a.row.ask_id),
+            None => s.to_string(),
+        };
         out.push(Series {
             name: ASK_ONE_OFF_GAUGE.into(),
             value: 1.0,
@@ -239,6 +243,12 @@ pub fn ask_week_series(asks: &[crate::control::store::AskRecord], at: SystemTime
         });
     }
     out
+}
+
+/// Whether `text` names a `law-<slug>`, not merely a word ending in "law".
+fn cites_a_ruling(text: &str) -> bool {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+        .any(|w| w.strip_prefix("law-").is_some_and(|slug| !slug.is_empty()))
 }
 
 /// The stored cases of the rulings in force, by whether the finder found each when last run;

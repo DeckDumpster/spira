@@ -174,6 +174,11 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
         ));
     }
     if let Some(w) = &write {
+        if w.iter().any(|a| a == "--dry-run") {
+            return Err(format!(
+                "resolve: --dry-run writes no ruling, so the answer would be classed as law with none\n{USAGE}"
+            ));
+        }
         if becomes.is_none() || !matches!(w.first().map(String::as_str), Some("enact" | "point")) {
             return Err(format!(
                 "resolve: `-- enact ...` or `-- point ...` follows --becomes\n{USAGE}"
@@ -958,6 +963,18 @@ mod tests {
             (
                 &["--ask", "sp-a", "--one-off", "x", "--", "enact"][..],
                 "follows --becomes",
+            ),
+            (
+                &[
+                    "--ask",
+                    "sp-a",
+                    "--becomes",
+                    "y",
+                    "--",
+                    "enact",
+                    "--dry-run",
+                ][..],
+                "writes no ruling",
             ),
         ] {
             let e = parsed(args).expect_err(&format!("{args:?}"));
