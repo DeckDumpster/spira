@@ -1773,10 +1773,13 @@ fn rollback_publishing(w: &World, sc: &FakeSystemctl, socket: &Path) -> Result<S
 
 #[cfg(feature = "integration")]
 fn retained_on(socket: &Path, filter: &str) -> Result<spira_pub::Values, String> {
+    // Each reader stays connected, and the broker drops the older of two clients sharing an id.
+    static READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let read = READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     spira_pub::Retained::on(
         socket,
         filter,
-        &format!("release-test-{}", std::process::id()),
+        &format!("release-test-{}-{read}", std::process::id()),
     )?
     .values(Duration::from_secs(5))
 }
