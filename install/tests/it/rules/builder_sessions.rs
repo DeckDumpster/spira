@@ -61,32 +61,32 @@ fn builder_sessions(d: &Drill) {
         set.quiet(NO_SUBMIT, done);
     }
 
-    let five_steward_sessions = |set: &Set| {
+    let five_sessions = |set: &Set| {
         for _ in 0..5 {
-            set.session_of("steward", "sp-f", "released");
+            set.session("sp-f", "released");
         }
     };
     for terminal in ["LANDED", "SUPERSEDED", "DROPPED", "DONE"] {
         let set = d.set();
-        five_steward_sessions(&set);
+        five_sessions(&set);
         set.moved("bead", "sp-f", terminal, true);
         set.quiet(NO_SUBMIT, terminal);
     }
 
     let set = d.set();
-    five_steward_sessions(&set);
+    five_sessions(&set);
     set.moved("bead", "sp-f", "DROPPED", false);
     set.moved("bead", "sp-f", "REWORK", true);
     set.moved("bead", "sp-other", "DROPPED", true);
     set.moved("batch", "sp-f", "LANDED", true);
     set.fires(
         NO_SUBMIT,
-        &[("bead", "sp-f"), ("rune", "steward")],
+        &[("bead", "sp-f"), ("rune", "builder")],
         "sop-escalation-staleness-wall-burn",
     );
     let summaries = set.summaries(NO_SUBMIT);
     assert!(
-        summaries[0].starts_with("sp-f has had ") && summaries[0].contains(" steward sessions "),
+        summaries[0].starts_with("sp-f has had ") && summaries[0].contains(" builder sessions "),
         "{summaries:?}"
     );
 
@@ -101,15 +101,16 @@ fn builder_sessions(d: &Drill) {
     );
 
     let set = d.set();
-    set.session_of("skuld", "sp-i", "operator-wait");
-    set.session_of("skuld", "sp-i", "decision-blocked");
-    set.session_of("skuld", "sp-i", "handed-on");
+    for status in ["operator-wait", "decision-blocked", "handed-on"] {
+        set.session("sp-i", status);
+    }
     set.quiet(NO_SUBMIT, "sessions that ended on an ask or a hand-on");
 
     let set = d.set();
-    for rune in ["builder", "steward"] {
-        set.session_of(rune, "sp-h", "released");
-        set.session_of(rune, "sp-h", "released");
-    }
-    set.quiet(NO_SUBMIT, "two sessions of each rune");
+    set.session_of("skuld", "sp-h", "released");
+    set.session_of("skuld", "sp-h", "released");
+    set.session("sp-h", "released");
+    set.quiet(NO_SUBMIT, "two skuld sessions and one builder session");
+    set.session_of("skuld", "sp-h", "released");
+    set.quiet(NO_SUBMIT, "three skuld sessions are not builder sessions");
 }
