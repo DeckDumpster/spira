@@ -345,6 +345,46 @@
           "refId": "A"
         }
       ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "gate run by phase, with setup and wrapup",
+      "description": "Average seconds of ran= each phase held, per gate. The parts are disjoint and add up to ran=: phases, setup and wrapup less the spans measured inside them, take_on, prebuild_wait and hand_on.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_VM}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 48,
+        "w": 24,
+        "h": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            },
+            "fillOpacity": 40
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VM}"
+          },
+          "expr": "sum by (phase) (avg_over_time(spira_gate_phase_seconds{repo=~\"$repo\",status=\"PASS\"}[$__interval]))",
+          "legendFormat": "{{phase}}",
+          "refId": "A"
+        }
+      ]
     }
   ]
 }
