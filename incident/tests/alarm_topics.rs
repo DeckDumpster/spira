@@ -829,20 +829,21 @@ fn an_alarm_grafana_no_longer_reports_firing_is_cleared_at_the_receivers_next_st
     ]));
     let _receiver = GrafanaReceiver::start_beside(&broker, &d, &grafana);
 
-    let kept = ["alarm/grafana/firing", "alarm/grafana/unevaluated"];
-    let end = std::time::Instant::now() + Duration::from_secs(30);
-    // clock-safe: waits on the receiver's own startup read of a fake Grafana.
-    while grafana_topics(&broker).len() > 2 && std::time::Instant::now() < end {
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let held = grafana_topics(&broker);
-    assert_eq!(
-        held.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(),
-        kept
+    // Wait for the state file, written only after the broker has taken every clear.
+    let state: Value = testkit::await_file(
+        &d.join("grafana-alarms.json"),
+        Duration::from_secs(30),
+        |p| {
+            let state: Value = serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()?;
+            (state.as_object()?.len() < 4).then_some(state)
+        },
     );
-    let state: Value =
-        serde_json::from_str(&std::fs::read_to_string(d.join("grafana-alarms.json")).unwrap())
-            .unwrap();
+    let mut held: Vec<String> = grafana_topics(&broker)
+        .into_iter()
+        .map(|(t, _)| t)
+        .collect();
+    held.sort();
+    assert_eq!(held, ["alarm/grafana/firing", "alarm/grafana/unevaluated"]);
     assert_eq!(
         state.as_object().unwrap().keys().collect::<Vec<_>>(),
         ["firing", "unevaluated"]
