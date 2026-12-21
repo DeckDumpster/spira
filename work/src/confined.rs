@@ -9,10 +9,12 @@ use spira_provider_sdk::env_names;
 use testenv::confined::{git, Confined, Job, Ran, Source};
 
 /// The rows' PATH: the release before the image's own, as it is before the host's.
-const WITH_RELEASE: &str =
-    r#"PATH="$SPIRA_RELEASE/bin:$SPIRA_RELEASE/spira:$PATH"; export PATH; exec "$@""#;
+const WITH_RELEASE: &str = r#"[ ! -f /spira/test-registry.sqlite ] || cp /spira/test-registry.sqlite /tmp/test-registry.sqlite; PATH="$SPIRA_RELEASE/bin:$SPIRA_RELEASE/spira:$PATH"; export PATH; exec "$@""#;
 /// A row that declares `build`: `$1` is its package and its program.
-const BUILD_THEN_RUN: &str = r#"PATH="$SPIRA_RELEASE/bin:$SPIRA_RELEASE/spira:$PATH"; export PATH; cargo build -p "$1" --bin "$1" && exec "${CARGO_TARGET_DIR:-target}/debug/$@""#;
+const BUILD_THEN_RUN: &str = r#"[ ! -f /spira/test-registry.sqlite ] || cp /spira/test-registry.sqlite /tmp/test-registry.sqlite; PATH="$SPIRA_RELEASE/bin:$SPIRA_RELEASE/spira:$PATH"; export PATH; cargo build -p "$1" --bin "$1" && exec "${CARGO_TARGET_DIR:-target}/debug/$@""#;
+/// A copy of the host's test registry, and where the scripts above copy it to be opened.
+const REGISTRY_COPY: &str = "/spira/test-registry.sqlite";
+const REGISTRY: &str = "/tmp/test-registry.sqlite";
 /// Where `{record}` points, below the container's own temporary directory.
 const RECORD: &str = "spira-check-record.json";
 const METADATA_TIMEOUT: Duration = Duration::from_secs(60);
@@ -119,15 +121,10 @@ impl Session {
             let repo = self.repo.as_deref().ok_or(
                 "needs an image the repository does not declare (it is not in the repo registry)",
             )?;
-            let toolbox = spira_config::toolbox::Toolbox::parse(
-                std::env::var(system_paths::boxed::TOOLBOX_ENV)
-                    .ok()
-                    .as_deref(),
-            )?;
             self.runner = Some(Confined::open(
                 repo,
                 self.git_dir.join("spira-confined"),
-                toolbox,
+                toolbox()?,
             )?);
         }
         self.runner.as_ref().ok_or_else(|| "no runner".to_string())
@@ -143,6 +140,35 @@ impl Session {
             .map_err(|why| cannot_run(&names(rows), &why))
     }
 
+    /// The host's test registry as it stands, so that a row's deny list is the host's; `None`
+    /// from a release that ships no registry.
+    fn registry(&self) -> Result<Option<PathBuf>, String> {
+        let dirs = crate::trusted::process_dirs(false);
+        let Some(exe) = crate::trusted::resolve("test-registry", &dirs) else {
+            return Ok(None);
+        };
+        let dir = self.git_dir.join("spira-confined");
+        let at = dir.join(format!("test-registry-{}.sqlite", std::process::id()));
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let _ = std::fs::remove_file(&at);
+        let call = |args: &[&std::ffi::OsStr]| {
+            let out = spira_config::bounded::bounded_for(&exe, "60")
+                .args(args)
+                .output()
+                .map_err(|e| format!("cannot run test-registry: {e}"))?;
+            out.status.success().then_some(()).ok_or_else(|| {
+                format!(
+                    "the test registry cannot be copied: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                )
+            })
+        };
+        // A registry no one has opened has no file to copy; reading it makes one.
+        call(&["deny-list".as_ref(), "--at".as_ref(), "0".as_ref()])?;
+        call(&["backup".as_ref(), "--out".as_ref(), at.as_os_str()])?;
+        Ok(Some(at))
+    }
+
     /// The config the container reads, written where it can be mounted from.
     fn config(&self) -> Result<PathBuf, String> {
         let repo = self
@@ -154,6 +180,7 @@ impl Session {
             spira_config::merge_layers(&spec.to_string_lossy())?,
             repo,
             &spira_config::process::cfg("SPIRA_ID_PREFIX")?,
+            toolbox()?.as_ref(),
         );
         let dir = self.git_dir.join("spira-confined");
         let at = dir.join(format!("config-{}.toml", std::process::id()));
@@ -173,6 +200,9 @@ impl Session {
         let config = self.config()?;
         mounts.extend(release_mounts());
         mounts.push((config, system_paths::boxed::CONFIG.to_string()));
+        if let Some(copy) = self.registry()? {
+            mounts.push((copy, REGISTRY_COPY.to_string()));
+        }
         let env = [
             (spira_config::RELEASE_ENV, system_paths::boxed::RELEASE),
             (env_names::TOML, system_paths::boxed::CONFIG),
@@ -305,12 +335,21 @@ impl Session {
     }
 }
 
+fn toolbox() -> Result<Option<spira_config::toolbox::Toolbox>, String> {
+    spira_config::toolbox::Toolbox::parse(
+        std::env::var(system_paths::boxed::TOOLBOX_ENV)
+            .ok()
+            .as_deref(),
+    )
+}
+
 /// The host's `[spira]` table whole, since a resolve in the container refuses any key left
 /// undeclared, and of the registry only this repository's entry, at the checkout.
 fn confined_config(
     mut host: toml::map::Map<String, toml::Value>,
     repo: &str,
     id_prefix: &str,
+    toolbox: Option<&spira_config::toolbox::Toolbox>,
 ) -> toml::map::Map<String, toml::Value> {
     let table = |v: Option<toml::Value>| match v {
         Some(toml::Value::Table(t)) => t,
@@ -319,6 +358,15 @@ fn confined_config(
     let mut spira = table(host.remove("spira"));
     spira.insert("instance".into(), "prod".into());
     spira.insert("id_prefix".into(), id_prefix.into());
+    spira.insert("test_registry_path".into(), REGISTRY.into());
+    // A program here builds its children's PATH from the container's HOME and `spira.path`, so
+    // the toolbox's own directories are reached only through the latter.
+    let path = toolbox.and_then(|t| t.env.iter().find(|(k, _)| k == "PATH"));
+    if let Some((_, path)) = path {
+        let host = spira.get("path").and_then(|p| p.as_str()).unwrap_or("");
+        let both = [host, path].join(":").trim_matches(':').to_string();
+        spira.insert("path".into(), both.into());
+    }
     let mut entry = table(table(host.remove("repo")).remove(repo));
     entry.insert("path".into(), system_paths::guest::WORK.into());
     let repos = toml::map::Map::from_iter([(repo.to_string(), entry.into())]);
@@ -366,7 +414,12 @@ mod tests {
              [repo.other]\npath = \"o\"\n[persona.p]\nsign_ins = []\n",
         )
         .unwrap();
-        let doc = confined_config(host, "r", "sp");
+        let tools = spira_config::toolbox::Toolbox {
+            env: vec![("PATH".into(), "tools".into())],
+            ..Default::default()
+        };
+        let doc = confined_config(host, "r", "sp", Some(&tools));
+        assert_eq!(doc["spira"]["path"].as_str(), Some("tools"));
         assert_eq!(doc["spira"]["home_repo"].as_str(), Some("h"));
         assert_eq!(doc["spira"]["id_prefix"].as_str(), Some("sp"));
         assert_eq!(doc["spira"]["instance"].as_str(), Some("prod"));
